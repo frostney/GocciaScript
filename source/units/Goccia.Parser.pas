@@ -312,6 +312,7 @@ type
     FAmbiguousTopLevelAwait: Boolean;
     FDeferredAwaitIdentifier: TGocciaToken;
     FStaticBlockFunctionDepth: Integer;
+    FPlainArrowParamFunctionDepth: Integer;
     FInClassFieldInitializer: Boolean;
     // super.x / super[x] is allowed here: false in a plain function's body and parameters (ES2026 15.2.1)
     FSuperPropertyAllowed: Boolean;
@@ -500,6 +501,8 @@ type
     function IsAwaitUsingDeclarationStart(
       out ADroppedGoalSensitiveToken: Boolean): Boolean; overload;
     procedure ValidateAwaitIdentifier(const AToken: TGocciaToken);
+    procedure ValidateReservedIdentifierName(const AToken: TGocciaToken;
+      const AStrictMode: Boolean);
     procedure ValidateIdentifierReference(const AToken: TGocciaToken);
     procedure RejectEvalOrArgumentsBinding(const AName: string;
       const ALine, AColumn: Integer);
@@ -1166,6 +1169,7 @@ begin
   FWarningCount := 0;
   FInAsyncFunction := 0;
   FStaticBlockFunctionDepth := -1;
+  FPlainArrowParamFunctionDepth := -1;
   FInClassFieldInitializer := False;
   FSuperPropertyAllowed := True;
   FInGeneratorFunction := 0;
@@ -1200,6 +1204,7 @@ begin
   FWarningCount := 0;
   FInAsyncFunction := 0;
   FStaticBlockFunctionDepth := -1;
+  FPlainArrowParamFunctionDepth := -1;
   FInClassFieldInitializer := False;
   FSuperPropertyAllowed := True;
   FInGeneratorFunction := 0;
@@ -3071,23 +3076,29 @@ begin
     FDeferredAwaitIdentifier := AToken;
 end;
 
+procedure TGocciaParser.ValidateReservedIdentifierName(
+  const AToken: TGocciaToken; const AStrictMode: Boolean);
+begin
+  // ES2026 §12.7.2 ReservedWord: `debugger` is a reserved word, however it is
+  // written, and an escaped reserved word is a SyntaxError.
+  if AToken.Lexeme = KEYWORD_DEBUGGER then
+    raise TGocciaSyntaxError.Create('Unexpected reserved word "debugger"',
+      AToken.Line, AToken.Column, FFileName, FSourceLines);
+  if AToken.ContainsEscape and IsReservedKeywordName(AToken.Lexeme) then
+    raise TGocciaSyntaxError.Create(
+      'Keyword must not contain escaped characters',
+      AToken.Line, AToken.Column, FFileName, FSourceLines);
+  if AStrictMode and IsStrictModeReservedKeyword(AToken.Lexeme) then
+    RaiseReservedWordError(AToken, 'Strict mode code must not use reserved word ''',
+      ''' as an identifier');
+end;
+
 procedure TGocciaParser.ValidateIdentifierReference(const AToken: TGocciaToken);
 begin
   ValidateAwaitIdentifier(AToken);
   if FEarlyErrorsChecked then
     Exit;
-  // debugger is a reserved word (ES2026 12.7.2), however it is written
-  if AToken.Lexeme = KEYWORD_DEBUGGER then
-    raise TGocciaSyntaxError.Create('Unexpected reserved word "debugger"', AToken.Line, AToken.Column, FFileName,
-      FSourceLines);
-  if AToken.ContainsEscape and IsReservedKeywordName(AToken.Lexeme) then
-    raise TGocciaSyntaxError.Create(
-      'Keyword must not contain escaped characters',
-      AToken.Line, AToken.Column, FFileName, FSourceLines);
-  if (not EffectiveNonStrictModeEnabled) and
-     IsStrictModeReservedKeyword(AToken.Lexeme) then
-    RaiseReservedWordError(AToken, 'Strict mode code must not use reserved word ''',
-      ''' as an identifier');
+  ValidateReservedIdentifierName(AToken, not EffectiveNonStrictModeEnabled);
 end;
 
 // ES2026 §13.1.1 Static Semantics: Early Errors (BindingIdentifier)
@@ -7016,6 +7027,7 @@ var
   SavedActiveLabels, SavedActiveIterationLabels: TUnicodeStringList;
   SavedDirectLabelStart: Integer;
   SavedInAsyncFunction, SavedInGeneratorFunction: Integer;
+  SavedPlainArrowParamFunctionDepth: Integer;
   ParametersParsedInAwaitContext: Boolean;
   ParametersParsedInYieldContext: Boolean;
   OuterDirectEvalUsage, ArrowDirectEvalUsage: TGocciaDirectEvalUsage;
@@ -7034,16 +7046,20 @@ begin
 
   SavedInAsyncFunction := FInAsyncFunction;
   SavedInGeneratorFunction := FInGeneratorFunction;
+  SavedPlainArrowParamFunctionDepth := FPlainArrowParamFunctionDepth;
   Inc(FFunctionDepth);
   if Assigned(FCompileProfile) then
     BeginProfiledFunction(Line, Column);
   if AIsAsync then
-    FInAsyncFunction := 1;
+    FInAsyncFunction := 1
+  else
+    FPlainArrowParamFunctionDepth := FFunctionDepth;
   OuterDirectEvalUsage := EnterDirectEvalScope;
   try
     Parameters := ParseParameterList;
     Consume(gttRightParen, 'Expected ")" after parameters',
       SSuggestCloseParenParameterList);
+    FPlainArrowParamFunctionDepth := SavedPlainArrowParamFunctionDepth;
     ParametersParsedInAwaitContext := FInAsyncFunction > 0;
     ParametersParsedInYieldContext := FInGeneratorFunction > 0;
     ValidateParameterEarlyErrors(Parameters, Line, Column, True,
@@ -7085,6 +7101,7 @@ begin
     end;
   finally
     ArrowDirectEvalUsage := LeaveDirectEvalScope(OuterDirectEvalUsage);
+    FPlainArrowParamFunctionDepth := SavedPlainArrowParamFunctionDepth;
     FInGeneratorFunction := SavedInGeneratorFunction;
     FInAsyncFunction := SavedInAsyncFunction;
     Dec(FFunctionDepth);
@@ -11098,37 +11115,35 @@ var
 
   procedure ValidateImplementsTypeName(const AToken: TGocciaToken);
   begin
-    // ES2026 §12.7.2 ReservedWord: `debugger` is a reserved word, however it is
-    // written, and an escaped reserved word is a SyntaxError.
-    if AToken.Lexeme = KEYWORD_DEBUGGER then
-      raise TGocciaSyntaxError.Create('Unexpected reserved word "debugger"',
-        AToken.Line, AToken.Column, FFileName, FSourceLines);
-    if AToken.ContainsEscape and IsReservedKeywordName(AToken.Lexeme) then
-      raise TGocciaSyntaxError.Create(
-        'Keyword must not contain escaped characters',
-        AToken.Line, AToken.Column, FFileName, FSourceLines);
-
-    // ES2026 §11.2.2 Strict Mode Code, §13.1.1 Static Semantics: Early Errors:
-    // class definitions are always strict mode, so strict-mode future reserved
-    // words, `let` and `yield` are not valid identifiers in `implements`
-    // (TypeScript TS1213; `implements` itself is TS1097/TS1175).
-    if IsStrictModeReservedKeyword(AToken.Lexeme) or
-       (AToken.Lexeme = KEYWORD_YIELD) or
-       (AToken.Lexeme = KEYWORD_LET) then
+    // ES2026 §11.2.2 Strict Mode Code: class definitions are always strict mode,
+    // so `debugger`, escaped reserved words, and strict-mode future reserved
+    // words are rejected here (TypeScript TS1213; `implements` itself is
+    // TS1097/TS1175), as are `yield` and `let` (ES2026 §13.1.1 Static Semantics:
+    // Early Errors).
+    ValidateReservedIdentifierName(AToken, True);
+    if (AToken.Lexeme = KEYWORD_YIELD) or (AToken.Lexeme = KEYWORD_LET) then
       RaiseReservedWordError(AToken,
         'Strict mode code must not use reserved word ''',
         ''' as an identifier');
 
-    // TypeScript heritage clauses parse ExpressionWithTypeArguments under the
-    // enclosing [Await] context (ES2026 §15.8, §15.7
-    // ClassStaticBlockStatementList, §16.2 Module; field initializers reset
-    // [~Await] per ES2026 §15.7 FieldDefinition). Unlike an ES2026 Module
-    // IdentifierReference, `await` is accepted as an erased interface name
-    // inside non-async functions, arrows, methods and field initializers even
-    // in module code.
+    // `implements` is TypeScript syntax (ECMA-262 ClassHeritage has no
+    // `implements` clause). TypeScript's parser rejects `await` as the
+    // implemented interface's name wherever its await context is active: inside
+    // an async function, method, or arrow (including its parameter list;
+    // ES2026 §15.8 / §15.9), inside a class static block (ES2026 §15.7
+    // ClassStaticBlockStatementList sets `[+Await]`), and at the top level of a
+    // module (ES2026 §16.2 Module). TypeScript clears its await context inside
+    // non-async functions, methods, plain arrow parameter lists and bodies
+    // (unlike ES2026 §15.3 ArrowParameters, which inherits `[?Await]` for
+    // JavaScript `await`), and class field initializers (TypeScript and engine
+    // behaviour; ES2026 §15.7 FieldDefinition inherits `[?Await]` — see
+    // ParseClassFieldInitializer). In those non-await contexts `await` is
+    // accepted as an erased interface name even in module code (unlike an
+    // ES2026 §13.1.1 Module IdentifierReference).
     if AToken.Lexeme = KEYWORD_AWAIT then
     begin
-      if (FInAsyncFunction > 0) or
+      if ((FInAsyncFunction > 0) and
+          (FPlainArrowParamFunctionDepth <> FFunctionDepth)) or
          ((not FInClassFieldInitializer) and
           (FStaticBlockFunctionDepth = FFunctionDepth)) then
         RaiseReservedWordError(AToken, 'Unexpected reserved word ''', '''')
@@ -11197,10 +11212,18 @@ begin
     end;
 
     if Token.TokenType <> gttLeftBrace then
-      raise TGocciaSyntaxError.Create(
-        'Expected "," or "{" after implemented interface',
-        Token.Line, Token.Column, FFileName, FSourceLines,
-        SSuggestOpenBraceClassBody);
+    begin
+      if Token.TokenType = gttExtends then
+        raise TGocciaSyntaxError.Create(
+          'Expected "," or "{" after implemented interface',
+          Token.Line, Token.Column, FFileName, FSourceLines,
+          SSuggestExtendsBeforeImplements)
+      else
+        raise TGocciaSyntaxError.Create(
+          'Expected "," or "{" after implemented interface',
+          Token.Line, Token.Column, FFileName, FSourceLines,
+          SSuggestOpenBraceClassBody);
+    end;
 
     Break;
   end;

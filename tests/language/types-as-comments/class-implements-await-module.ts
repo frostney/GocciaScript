@@ -6,6 +6,8 @@ description: >
 features: [modules, classes, types-as-comments]
 ---*/
 
+const topLevelThis = this;
+
 export {};
 
 interface await {
@@ -19,6 +21,10 @@ declare namespace await {
 }
 
 describe("implements await in module non-await contexts", () => {
+  test("runs as a module with undefined top-level this", () => {
+    expect(topLevelThis).toBeUndefined();
+  });
+
   test("inside an arrow function in a module", () => {
     const make = () => {
       class C implements await {

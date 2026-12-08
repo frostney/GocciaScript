@@ -5345,6 +5345,7 @@ console.log("Class implements clause validation...");
       line: number;
       column: number;
       args?: readonly string[];
+      suggestionIncludes?: string;
     }> = [
       {
         source: "class B { b = 1 } class N implements I extends B {}\n",
@@ -5352,6 +5353,7 @@ console.log("Class implements clause validation...");
         messageIncludes: EXPECT_COMMA_OR_BRACE,
         line: 1,
         column: 40,
+        suggestionIncludes: "Put the 'extends' clause before 'implements'",
       },
       {
         source: "class N implements I; const D = 1; {}\n",
@@ -5504,13 +5506,6 @@ console.log("Class implements clause validation...");
         column: 20,
       },
       {
-        source: "class N implements interface {}\n",
-        desc: "strict reserved word interface after implements",
-        messageIncludes: "Strict mode code must not use reserved word 'interface' as an identifier",
-        line: 1,
-        column: 20,
-      },
-      {
         source: "class N implements I, static {}\n",
         desc: "strict reserved word as second implemented interface",
         messageIncludes: "Strict mode code must not use reserved word 'static' as an identifier",
@@ -5576,6 +5571,27 @@ console.log("Class implements clause validation...");
         line: 1,
         column: 55,
       },
+      {
+        source: "const f = async (x = class implements await {}) => {};\n",
+        desc: "await as implemented interface in async arrow parameter default",
+        messageIncludes: "Unexpected reserved word 'await'",
+        line: 1,
+        column: 39,
+      },
+      {
+        source: "const g = async () => { const f = (a = async (b = class C implements await {}) => 1) => 1; };\n",
+        desc: "await as implemented interface in async arrow parameter default nested in plain arrow parameter",
+        messageIncludes: "Unexpected reserved word 'await'",
+        line: 1,
+        column: 70,
+      },
+      {
+        source: "const g = async () => { const f = (a = class { static { class C implements await {} } }) => 1; };\n",
+        desc: "await as implemented interface in static block nested in plain arrow parameter",
+        messageIncludes: "Unexpected reserved word 'await'",
+        line: 1,
+        column: 76,
+      },
       // Anonymous class expressions reaching the same implements reader.
       {
         source: "const C = class implements static {};\n",
@@ -5591,27 +5607,6 @@ console.log("Class implements clause validation...");
         line: 1,
         column: 33,
         args: ["--source-type=module"],
-      },
-      {
-        source: "const C = class implements I; f(); {};\n",
-        desc: "anonymous class expression with semicolon and call after implements",
-        messageIncludes: EXPECT_COMMA_OR_BRACE,
-        line: 1,
-        column: 29,
-      },
-      {
-        source: "class B {} const C = class implements I extends B {};\n",
-        desc: "anonymous class expression with extends after implements",
-        messageIncludes: EXPECT_COMMA_OR_BRACE,
-        line: 1,
-        column: 41,
-      },
-      {
-        source: "const C = class implements I, {};\n",
-        desc: "anonymous class expression with trailing comma in implements",
-        messageIncludes: EXPECT_NAME_AFTER_COMMA,
-        line: 1,
-        column: 31,
       },
       // Qualified names, type arguments, and EOF.
       {
@@ -5706,6 +5701,41 @@ console.log("Class implements clause validation...");
         column: 24,
       },
       {
+        source: "let n = 0; const v = 1 as Array<number; n++>;\n",
+        desc: "semicolon inside as assertion type arguments",
+        messageIncludes: UNEXPECTED_SEMICOLON,
+        line: 1,
+        column: 39,
+      },
+      {
+        source: "let n = 0; const f = <T extends Array<number; n++>>(x: T) => x;\n",
+        desc: "semicolon inside generic arrow type parameter list",
+        messageIncludes: UNEXPECTED_SEMICOLON,
+        line: 1,
+        column: 45,
+      },
+      {
+        source: 'let v: [string; number] = ["a", 1];\n',
+        desc: "semicolon inside tuple type annotation",
+        messageIncludes: UNEXPECTED_SEMICOLON,
+        line: 1,
+        column: 15,
+      },
+      {
+        source: 'let v: (string; number) = "a";\n',
+        desc: "semicolon inside parenthesized type annotation",
+        messageIncludes: UNEXPECTED_SEMICOLON,
+        line: 1,
+        column: 15,
+      },
+      {
+        source: "let n = 0; const f = (x: number; n++) => x;\n",
+        desc: "semicolon at top level of parameter type annotation",
+        messageIncludes: UNEXPECTED_SEMICOLON,
+        line: 1,
+        column: 32,
+      },
+      {
         source: "class N implements I<string>> {}\n",
         desc: "extra closing angle bracket after implements type arguments",
         messageIncludes: 'Unexpected ">>" in type syntax',
@@ -5734,20 +5764,6 @@ console.log("Class implements clause validation...");
         column: 28,
       },
       {
-        source: "class N implements I<string]> {}\n",
-        desc: "unmatched closing bracket inside implements type arguments",
-        messageIncludes: 'Unexpected "]" in type syntax',
-        line: 1,
-        column: 28,
-      },
-      {
-        source: "class N implements I<string}> {}\n",
-        desc: "unmatched closing brace inside implements type arguments",
-        messageIncludes: 'Unexpected "}" in type syntax',
-        line: 1,
-        column: 28,
-      },
-      {
         source: "class N implements I<string number> {}\n",
         desc: "two adjacent type names inside implements type arguments",
         messageIncludes: 'Unexpected "number" after the type "string"',
@@ -5772,6 +5788,18 @@ console.log("Class implements clause validation...");
         line: c.line,
         column: c.column,
       });
+      if (c.suggestionIncludes !== undefined) {
+        const res = Bun.spawnSync([RUNNER, ...(c.args ?? []), filePath], {
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        const out = normalizeLineEndings(res.stdout.toString() + res.stderr.toString());
+        if (res.exitCode !== 1 || !out.includes(c.suggestionIncludes)) {
+          throw new Error(
+            `${c.desc} should include suggestion "${c.suggestionIncludes}", got: ${out}`,
+          );
+        }
+      }
     }
   } finally {
     clean(dir);

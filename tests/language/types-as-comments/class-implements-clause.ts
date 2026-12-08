@@ -320,4 +320,58 @@ describe("class implements clauses", () => {
     }
     expect(new C().ready).toBe(true);
   });
+
+  test("await as an implemented interface name in a plain arrow parameter default inside a static block", () => {
+    let result = false;
+    class A {
+      static {
+        const f = (
+          a = class C implements await {
+            ready = true;
+          }
+        ) => new a().ready;
+        result = f();
+      }
+    }
+    expect(A.name).toBe("A");
+    expect(result).toBe(true);
+  });
+
+  test("await as an implemented interface name in a plain arrow parameter default inside an async arrow", async () => {
+    const g = async () => {
+      const f = (
+        a = class C implements await {
+          ready = true;
+        }
+      ) => new a().ready;
+      return f();
+    };
+    expect(await g()).toBe(true);
+  });
+
+  test("await as an implemented interface name in a nested plain arrow parameter default inside an async arrow", async () => {
+    const g = async () => {
+      const f = (
+        a = (
+          b = class C implements await {
+            ready = true;
+          }
+        ) => new b().ready
+      ) => a();
+      return f();
+    };
+    expect(await g()).toBe(true);
+  });
+
+  test("await as an implemented interface name in a generic plain arrow parameter default inside an async arrow", async () => {
+    const g = async () => {
+      const f = <T,>(
+        a = class C implements await {
+          ready = true;
+        }
+      ) => new a().ready;
+      return f<number>();
+    };
+    expect(await g()).toBe(true);
+  });
 });
