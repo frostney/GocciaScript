@@ -434,10 +434,13 @@ describe("DOMException constructor", () => {
     }
   });
 
-  test("exposes the 25 legacy code constants in Web IDL order on DOMException and DOMException.prototype", () => {
+  test("exposes the 25 legacy code constants in Web IDL order, and no other own property, on DOMException and DOMException.prototype", () => {
     const names = EXPECTED_CONSTANTS.map(([name]) => name);
     expect(Object.keys(DOMException)).toEqual(names);
     expect(Object.keys(DOMException.prototype)).toEqual(["name", "message", "code", ...names]);
+    expect(Object.getOwnPropertyNames(DOMException)).toEqual(["length", "name", "prototype", ...names]);
+    expect(Object.getOwnPropertyNames(DOMException.prototype)).toEqual(["constructor", "name", "message", "code", ...names]);
+    expect(Object.getOwnPropertySymbols(DOMException)).toEqual([]);
   });
 
   test("does not expose the misnamed URLMISMATCH_ERR constant", () => {
@@ -537,8 +540,8 @@ describe("DOMException constructor", () => {
     expect(sub instanceof Error).toBe(true);
     expect(sub.code).toBe(10);
 
-    const viaReflect = Reflect.construct(DOMException, ["m", "AbortError"], SubDOMException);
+    const viaReflect = Reflect.construct(DOMException, ["m", "InUseAttributeError"], SubDOMException);
     expect(Object.getPrototypeOf(viaReflect)).toBe(SubDOMException.prototype);
-    expect(viaReflect.code).toBe(20);
+    expect(viaReflect.code).toBe(10);
   });
 });
