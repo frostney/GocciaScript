@@ -3373,11 +3373,19 @@ console.log("Expressions inside type syntax (computed keys and defaults)...");
     // than the assertion-specific parenthesization suggestion.
     const bracketSuggPath = join(tmp, "bracket-suggestion.ts");
     writeFileSync(bracketSuggPath, "let v: [) = 1;\n");
-    const bracketSuggRes = runLoaderJson("", [bracketSuggPath]);
-    if (bracketSuggRes.exitCode !== 1 || bracketSuggRes.json.ok !== false)
+    const bracketSuggRes = Bun.spawnSync([RUNNER, bracketSuggPath], {
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const bracketSuggText = normalizeLineEndings(
+      bracketSuggRes.stdout.toString() + bracketSuggRes.stderr.toString(),
+    );
+    if (bracketSuggRes.exitCode !== 1)
       throw new Error(`bracket suggestion: expected exit 1, got ${bracketSuggRes.exitCode}`);
-    if (bracketSuggRes.json.error?.suggestion !== "Match each opening and closing bracket in the type syntax")
-      throw new Error(`bracket suggestion: unexpected suggestion ${JSON.stringify(bracketSuggRes.json.error?.suggestion)}`);
+    if (!bracketSuggText.includes("Suggestion: Match each opening and closing bracket in the type syntax"))
+      throw new Error(`bracket suggestion: unexpected output ${JSON.stringify(bracketSuggText)}`);
+    if (bracketSuggText.includes("parenthesize the assertion"))
+      throw new Error(`bracket suggestion: should not mention assertions: ${JSON.stringify(bracketSuggText)}`);
 
     // Under --warning-unsupported-features, an unbalanced bracket in a skipped
     // function signature is a SyntaxError, while an unclosed body still ends
