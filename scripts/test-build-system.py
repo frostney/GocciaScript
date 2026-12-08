@@ -253,6 +253,8 @@ with tempfile.TemporaryDirectory(prefix="goccia-build-check-") as directory:
     # Fake cross-compile mode in the fpc wrapper when -Pwasm32 is passed:
     # write a dummy output file instead of invoking real wasm32 cross-compile.
     wasm_wrapper = root / "bin/fpc"
+    snap_args_file = root / "snapshot-args.json"
+    snap_args_lit = json.dumps(str(snap_args_file)).replace('"', '\\"')
     wasm_wrapper.write_text(f"#!{sys.executable}\n" +
         "import json, os, pathlib, subprocess, sys, time\n" +
         "if sys.argv[1:] == ['-iV'] and os.environ.get('GOCCIA_BUILD_CHECK_FPC_VERSION'):\n" +
@@ -269,9 +271,10 @@ with tempfile.TemporaryDirectory(prefix="goccia-build-check-") as directory:
         "    sys.exit(0)\n" +
         "out = next((a[2:] for a in sys.argv[1:] if a.startswith('-o')), None)\n" +
         "if out and 'build/engine/host/' in out:\n" +
-        "    # Stub host binary that writes an empty snapshot when GOCCIA_SNAPSHOT_OUT is set.\n" +
+        "    # Stub host binary that records its arguments and writes an empty snapshot when GOCCIA_SNAPSHOT_OUT is set.\n" +
         "    p = pathlib.Path(out); p.parent.mkdir(parents=True, exist_ok=True)\n" +
-        f"    p.write_text('#!{sys.executable}\\nimport os, pathlib\\n'"
+        f"    p.write_text('#!{sys.executable}\\nimport json, os, pathlib, sys\\n'"
+        f"        'pathlib.Path({snap_args_lit}).write_text(json.dumps(sys.argv[1:]))\\n'"
         "        's = os.environ.get(\"GOCCIA_SNAPSHOT_OUT\")\\n'"
         "        'if s: pathlib.Path(s).write_bytes(bytes([0]))\\n')\n" +
         "    p.chmod(0o755); sys.exit(0)\n" +
@@ -303,6 +306,8 @@ with tempfile.TemporaryDirectory(prefix="goccia-build-check-") as directory:
     # 3. GOCCIA_WASM_OPT=0 skips wasm-opt and omits target_features retention.
     clear_trace()
     out = run_wasm("--prod", "runner", extra_env={"GOCCIA_WASM_OPT": "0"})
+    snap_args = json.loads(snap_args_file.read_text())
+    assert "--sandbox" in snap_args, snap_args
     wasm_args = [r["args"] for r in traces() if "-Pwasm32" in r["args"]][0]
     assert "-k--compress-relocations" in wasm_args and "-k-O2" in wasm_args, wasm_args
     assert "-k--keep-section=target_features" not in wasm_args, wasm_args

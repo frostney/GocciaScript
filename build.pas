@@ -1065,6 +1065,9 @@ begin
   Proc := TProcess.Create(nil);
   try
     Proc.Executable := AExecutable;
+    { include <goccia:sandbox> alongside the regular host preludes so sandbox runs do not compile it on every startup }
+    if ATarget = 'runner' then
+      Proc.Parameters.Add('--sandbox');
     Proc.Parameters.Add(Empty);
     for K := 0 to GetEnvironmentVariableCount - 1 do
       Proc.Environment.Add(GetEnvironmentString(K));
