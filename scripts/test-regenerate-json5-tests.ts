@@ -3,10 +3,12 @@
  * test-regenerate-json5-tests.ts
  *
  * Self-contained tests for scripts/regenerate-json5-tests.js: verifies ESM test
- * loading via node:module registerHooks, nested describe/suite/it/test/t.test
- * and hooks, skip/todo/only handling, node:assert/strict and local test helpers,
- * value/error case serialization, ignoring multi-argument parse calls, and loud
- * failures for unsupported layouts, imports, node:test forms, assertions,
+ * loading via node:module registerHooks, exact generated file text and full
+ * encodeValue serialization, call-time value encoding, nested
+ * describe/suite/it/test/t.test and hooks, skip/todo/only handling,
+ * node:assert/strict and local test helpers, ignoring multi-argument parse
+ * calls, and loud failures for unattributable parse calls, non-SyntaxError
+ * parse throws, unsupported layouts, imports, node:test forms, assertions,
  * unrun tests, duplicate ids, and revision mismatches.
  *
  * Run: bun run scripts/test-regenerate-json5-tests.ts
@@ -114,6 +116,19 @@ function assert(condition: unknown, message: string): asserts condition {
   }
 }
 
+async function runVariantsSettled<T>(
+  items: T[],
+  fn: (item: T) => Promise<void>,
+): Promise<void> {
+  const settled = await Promise.allSettled(items.map((item) => fn(item)));
+  const errors = settled
+    .filter((r): r is PromiseRejectedResult => r.status === "rejected")
+    .map((r) => (r.reason instanceof Error ? r.reason.message : String(r.reason)));
+  if (errors.length > 0) {
+    throw new Error(errors.join("\n"));
+  }
+}
+
 function parseGeneratedCases(outputFile: string): Array<{ id: string; valid: boolean; source: string; expected?: unknown }> {
   const generated = readFileSync(outputFile, "utf8");
   const match = generated.match(/^const cases = (\[.*\]);$/m);
@@ -133,16 +148,24 @@ export function parse(text, reviverOrOptions) {
     return 42n;
   }
   if (text === "{}") return {};
+  if (text === "{a:{b:2}}") return { a: { b: 2 } };
+  if (text === "[1,true,null,'s']") return [1, true, null, "s"];
+  if (text === "null") return null;
+  if (text === "true") return true;
+  if (text === "false") return false;
   if (text === "-0") return -0;
   if (text === "NaN") return NaN;
   if (text === "Infinity") return Infinity;
   if (text === "-Infinity") return -Infinity;
   if (text === '{"__proto__":1}') return Object.defineProperty({}, "__proto__", { value: 1, enumerable: true });
   if (text === "12345") return 12345;
+  if (text === '"a\\\\\\"\\\\\\\\\\\\n\\u2028\\u2029"') return 'a"\\\\\\n\\u2028\\u2029';
   if (text === '"\\u2028\\u2029"') return "\\u2028\\u2029";
   if (text === "1") return 1;
   if (text === "2") return 2;
   if (text === "3") return 3;
+  if (text === "undef") return undefined;
+  if (text === "range") throw new RangeError("JSON5: value out of range");
   const err = new SyntaxError("JSON5: invalid input");
   err.lineNumber = 1;
   err.columnNumber = 1;
@@ -291,6 +314,10 @@ const checks: CheckSpec[] = [
       assert(ids[6] === "single-arg call after ignored multi-arg call", `unexpected id[6]: ${ids[6]}`);
       assert(ids[7] === "async test support", `unexpected id[7]: ${ids[7]}`);
       assert(ids[8] === "escapes line and paragraph separators", `unexpected id[8]: ${ids[8]}`);
+      assert(
+        JSON.stringify(cases[8].expected) === JSON.stringify({ type: "string", value: "\u2028\u2029" }),
+        `expected string case value, got: ${JSON.stringify(cases[8].expected)}`,
+      );
       assert(ids[9] === "throws on empty input" && cases[9].valid === false && cases[9].source === "", "invalid case 1 mismatch");
       assert(ids[10] === "throws on multiple cases in one test (1)" && cases[10].source === "bad1", "invalid case 2 mismatch");
       assert(ids[11] === "throws on multiple cases in one test (2)" && cases[11].source === "bad2", "invalid case 3 mismatch");
@@ -305,7 +332,199 @@ const checks: CheckSpec[] = [
     },
   },
 
-  // 2. Nested describe/suite/it/test/t.test, hooks, node:assert/strict, bare assert, t.assert, and local test helper.
+  // 2. Full generated file byte-for-byte comparison, every encodeValue branch, and call-time value encoding.
+  {
+    label: "exact generated file text, all encodeValue branches, and call-time encoding",
+    async run() {
+      const repo = await makeFakeRepo(tmp, "exact-output", {
+        "package.json": JSON.stringify({ name: "json5", type: "module" }),
+        "lib/index.js": VALID_LIB_INDEX,
+        "test/parse.test.js": `
+          import { test } from "node:test";
+          import assert from "node:assert";
+          import * as JSON5 from "../lib/index.js";
+
+          test("parse: null", () => { assert.strictEqual(JSON5.parse("null"), null); });
+          test("parse: true", () => { assert.strictEqual(JSON5.parse("true"), true); });
+          test("parse: false", () => { assert.strictEqual(JSON5.parse("false"), false); });
+          test("parse: finite number", () => { assert.strictEqual(JSON5.parse("12345"), 12345); });
+          test("parse: negative zero", () => { assert.ok(Object.is(JSON5.parse("-0"), -0)); });
+          test("parse: NaN", () => { assert.ok(Number.isNaN(JSON5.parse("NaN"))); });
+          test("parse: Infinity", () => { assert.strictEqual(JSON5.parse("Infinity"), Infinity); });
+          test("parse: -Infinity", () => { assert.strictEqual(JSON5.parse("-Infinity"), -Infinity); });
+          test("parse: escaped string", () => {
+            assert.strictEqual(
+              JSON5.parse('"a\\\\\\"\\\\\\\\\\\\n\\u2028\\u2029"'),
+              'a"\\\\\\n\\u2028\\u2029',
+            );
+          });
+          test("parse: array", () => {
+            assert.deepStrictEqual(JSON5.parse("[1,true,null,'s']"), [1, true, null, "s"]);
+          });
+          test("parse: nested object", () => {
+            assert.deepStrictEqual(JSON5.parse("{a:{b:2}}"), { a: { b: 2 } });
+          });
+          test("parse: __proto__ key", () => {
+            assert.strictEqual(JSON5.parse('{"__proto__":1}').__proto__, 1);
+          });
+          test("parse: mutates parsed object before assert", () => {
+            const obj = JSON5.parse("{}");
+            obj.mutated = 99;
+            assert.strictEqual(obj.mutated, 99);
+          });
+        `,
+        "test/errors.test.js": `
+          import { test } from "node:test";
+          import assert from "node:assert";
+          import * as JSON5 from "../lib/index.js";
+
+          test("parse errors: syntax error", () => {
+            assert.throws(() => JSON5.parse("bad"), SyntaxError);
+          });
+        `,
+      });
+      const out = join(tmp, "exact-out.js");
+      const res = await runGenerator(repo.dir, repo.sha, out);
+      assert(res.exitCode === 0, `expected exit 0, got ${res.exitCode}: ${res.stderr}`);
+      const actual = readFileSync(out, "utf8");
+
+      const expectedCases = [
+        { id: "null", valid: true, source: "null", expected: { type: "null" } },
+        { id: "true", valid: true, source: "true", expected: { type: "boolean", value: true } },
+        { id: "false", valid: true, source: "false", expected: { type: "boolean", value: false } },
+        { id: "finite number", valid: true, source: "12345", expected: { type: "number", value: "12345" } },
+        { id: "negative zero", valid: true, source: "-0", expected: { type: "number", value: "-0" } },
+        { id: "NaN", valid: true, source: "NaN", expected: { type: "number", value: "NaN" } },
+        { id: "Infinity", valid: true, source: "Infinity", expected: { type: "number", value: "Infinity" } },
+        { id: "-Infinity", valid: true, source: "-Infinity", expected: { type: "number", value: "-Infinity" } },
+        {
+          id: "escaped string",
+          valid: true,
+          source: '"a\\"\\\\\\n\u2028\u2029"',
+          expected: { type: "string", value: 'a"\\\n\u2028\u2029' },
+        },
+        {
+          id: "array",
+          valid: true,
+          source: "[1,true,null,'s']",
+          expected: {
+            type: "array",
+            items: [
+              { type: "number", value: "1" },
+              { type: "boolean", value: true },
+              { type: "null" },
+              { type: "string", value: "s" },
+            ],
+          },
+        },
+        {
+          id: "nested object",
+          valid: true,
+          source: "{a:{b:2}}",
+          expected: {
+            type: "object",
+            entries: [
+              {
+                key: "a",
+                value: {
+                  type: "object",
+                  entries: [{ key: "b", value: { type: "number", value: "2" } }],
+                },
+              },
+            ],
+          },
+        },
+        {
+          id: "__proto__ key",
+          valid: true,
+          source: '{"__proto__":1}',
+          expected: {
+            type: "object",
+            entries: [{ key: "__proto__", value: { type: "number", value: "1" } }],
+          },
+        },
+        {
+          id: "mutates parsed object before assert",
+          valid: true,
+          source: "{}",
+          expected: { type: "object", entries: [] },
+        },
+        { id: "syntax error", valid: false, source: "bad" },
+      ];
+      const expectedSerialized = JSON.stringify(expectedCases)
+        .replaceAll("\u2028", "\\u2028")
+        .replaceAll("\u2029", "\\u2029");
+      const expectedFile = `// Generated by scripts/regenerate-json5-tests.js.
+// Upstream json5/json5 revision: ${repo.sha}
+import * as JSON5 from "goccia:json5";
+
+const cases = ${expectedSerialized};
+
+const encode = (value) => {
+  if (value === null) return { type: "null" };
+  if (typeof value === "boolean") return { type: "boolean", value };
+  if (typeof value === "string") return { type: "string", value };
+  if (typeof value === "number") {
+    if (Number.isNaN(value)) return { type: "number", value: "NaN" };
+    if (value === Infinity) return { type: "number", value: "Infinity" };
+    if (value === -Infinity) return { type: "number", value: "-Infinity" };
+    if (Object.is(value, -0)) return { type: "number", value: "-0" };
+    return { type: "number", value: String(value) };
+  }
+  if (Array.isArray(value)) {
+    return { type: "array", items: value.map((item) => encode(item)) };
+  }
+  return {
+    type: "object",
+    entries: Object.getOwnPropertyNames(value).map((key) => ({
+      key,
+      value: encode(value[key]),
+    })),
+  };
+};
+
+for (const testCase of cases) {
+  test(testCase.id, () => {
+    if (!testCase.valid) {
+      expect(() => JSON5.parse(testCase.source)).toThrow(SyntaxError);
+      return;
+    }
+    const actual = JSON5.parse(testCase.source);
+    expect(JSON.stringify(encode(actual))).toBe(
+      JSON.stringify(testCase.expected),
+    );
+  });
+}
+`;
+      assert(
+        actual === expectedFile,
+        `generated file text mismatch:\n--- actual ---\n${actual}\n--- expected ---\n${expectedFile}`,
+      );
+
+      // Unsupported value type returned by single-argument parse fails loudly.
+      const repoUndef = await makeFakeRepo(tmp, "encode-unsupported", {
+        "package.json": JSON.stringify({ name: "json5", type: "module" }),
+        "lib/index.js": VALID_LIB_INDEX,
+        "test/parse.test.js": `
+          import { test } from "node:test";
+          import assert from "node:assert";
+          import * as JSON5 from "../lib/index.js";
+          test("parse: unsupported return type", () => {
+            assert.strictEqual(JSON5.parse("undef"), undefined);
+          });
+        `,
+        "test/errors.test.js": VALID_ERRORS_TEST,
+      });
+      const resUndef = await runGenerator(repoUndef.dir, repoUndef.sha, join(tmp, "encode-undef-out.js"));
+      assert(resUndef.exitCode !== 0, "expected non-zero exit for unsupported expected value type");
+      assert(
+        resUndef.stderr.includes("Unsupported expected value type: undefined"),
+        `unexpected stderr for unsupported value type: ${resUndef.stderr}`,
+      );
+    },
+  },
+
+  // 3. Nested describe/suite/it/test/t.test, hooks, node:assert/strict, bare assert, t.assert, and local test helper.
   {
     label: "nested describe/suite/it/test, hooks, assert/strict, and local test helper",
     async run() {
@@ -323,7 +542,6 @@ const checks: CheckSpec[] = [
           import { describe, suite, it, test, before, after, beforeEach, afterEach } from "node:test";
           import strictAssert, { equal } from "node:assert/strict";
           import bareAssert from "assert";
-          import path from "node:path";
           import * as JSON5 from "../lib/index.js";
           import { checkOne } from "./helper.js";
 
@@ -377,7 +595,6 @@ const checks: CheckSpec[] = [
 
               test("uses local helper and bare assert", () => {
                 events.push("leaf2");
-                bareAssert.strictEqual(path.basename("a/b"), "b");
                 bareAssert.strictEqual(JSON5.parse("1"), 1);
                 checkOne();
               });
@@ -414,7 +631,7 @@ const checks: CheckSpec[] = [
     },
   },
 
-  // 3. Skipped/todo tests (options, .skip/.todo, t.skip/t.todo rollback) and .only behavior.
+  // 4. Skipped/todo tests (options, .skip/.todo, t.skip/t.todo rollback) and .only behavior.
   {
     label: "skip, todo, t.skip/t.todo rollback, and only handling",
     async run() {
@@ -504,7 +721,7 @@ const checks: CheckSpec[] = [
     },
   },
 
-  // 4. Wrong argument count exits 2 with usage on stderr.
+  // 5. Wrong argument count exits 2 with usage on stderr.
   {
     label: "wrong argument count exits 2",
     async run() {
@@ -514,7 +731,7 @@ const checks: CheckSpec[] = [
     },
   },
 
-  // 5. Missing test file fails loudly naming what was expected.
+  // 6. Missing test file fails loudly naming what was expected.
   {
     label: "missing test file fails loudly",
     async run() {
@@ -532,7 +749,7 @@ const checks: CheckSpec[] = [
     },
   },
 
-  // 6. Zero-case test files fail loudly (0 registered tests and 0 matching cases).
+  // 7. Zero-case test files fail loudly (0 registered tests and 0 matching cases).
   {
     label: "zero-case test files fail loudly",
     async run() {
@@ -564,7 +781,7 @@ const checks: CheckSpec[] = [
     },
   },
 
-  // 7. Non-ESM upstream layout and missing lib/index.js or parse export fail loudly.
+  // 8. Non-ESM upstream layout and missing lib/index.js or parse export fail loudly.
   {
     label: "non-ESM layout and missing library entry fail loudly",
     async run() {
@@ -608,9 +825,9 @@ const checks: CheckSpec[] = [
     },
   },
 
-  // 8. Unasserted single-argument parse and uncaught SyntaxError state fail loudly.
+  // 9. Unasserted single-argument parse and uncaught error state fail loudly.
   {
-    label: "unasserted parse and uncaught SyntaxError state fail loudly",
+    label: "unasserted parse and uncaught parse error state fail loudly",
     async run() {
       const repoUnasserted = await makeFakeRepo(tmp, "unasserted-parse", {
         "package.json": JSON.stringify({ name: "json5", type: "module" }),
@@ -625,7 +842,8 @@ const checks: CheckSpec[] = [
       const resUnasserted = await runGenerator(repoUnasserted.dir, repoUnasserted.sha, join(tmp, "unasserted-out.js"));
       assert(resUnasserted.exitCode !== 0, "expected non-zero exit for unasserted JSON5.parse");
       assert(
-        resUnasserted.stderr.includes("Unasserted single-argument JSON5.parse"),
+        resUnasserted.stderr.includes("Unasserted single-argument JSON5.parse") &&
+          resUnasserted.stderr.includes("parse.test.js"),
         `unexpected stderr for unasserted parse: ${resUnasserted.stderr}`,
       );
 
@@ -644,13 +862,222 @@ const checks: CheckSpec[] = [
       const resUncaughtErr = await runGenerator(repoUncaughtErr.dir, repoUncaughtErr.sha, join(tmp, "uncaught-err-out.js"));
       assert(resUncaughtErr.exitCode !== 0, "expected non-zero exit for swallowed JSON5.parse SyntaxError");
       assert(
-        resUncaughtErr.stderr.includes("Uncaught tracked JSON5.parse error state"),
+        resUncaughtErr.stderr.includes("Uncaught tracked JSON5.parse error state") &&
+          resUncaughtErr.stderr.includes("parse.test.js"),
         `unexpected stderr for swallowed SyntaxError: ${resUncaughtErr.stderr}`,
       );
     },
   },
 
-  // 9. Revision mismatch fails loudly.
+  // 10. Single-argument parse calls outside a test body (top-level, suite body, hooks, after last test) fail loudly.
+  {
+    label: "unattributable parse calls outside tests fail loudly",
+    async run() {
+      const variants: Array<{
+        name: string;
+        parseTest?: string;
+        errorsTest?: string;
+        expectSubstr: string[];
+      }> = [
+        {
+          name: "top-level-unasserted",
+          parseTest: `
+            import { test } from "node:test";
+            import assert from "node:assert";
+            import * as JSON5 from "../lib/index.js";
+            JSON5.parse("{}");
+            test("parse: ok", () => { assert.strictEqual(JSON5.parse("1"), 1); });
+          `,
+          expectSubstr: ["top level", "parse.test.js", "cannot be attributed to a test"],
+        },
+        {
+          name: "top-level-asserted",
+          parseTest: `
+            import { test } from "node:test";
+            import assert from "node:assert";
+            import * as JSON5 from "../lib/index.js";
+            assert.deepStrictEqual(JSON5.parse("{}"), {});
+            test("parse: ok", () => { assert.strictEqual(JSON5.parse("1"), 1); });
+          `,
+          expectSubstr: ["top level", "parse.test.js", "cannot be attributed to a test"],
+        },
+        {
+          name: "top-level-swallowed",
+          parseTest: `
+            import { test } from "node:test";
+            import assert from "node:assert";
+            import * as JSON5 from "../lib/index.js";
+            try { JSON5.parse("{}"); } catch {}
+            test("parse: ok", () => { assert.strictEqual(JSON5.parse("1"), 1); });
+          `,
+          expectSubstr: ["top level", "parse.test.js", "cannot be attributed to a test"],
+        },
+        {
+          name: "after-last-test-registration",
+          parseTest: `
+            import { test } from "node:test";
+            import assert from "node:assert";
+            import * as JSON5 from "../lib/index.js";
+            test("parse: ok", () => { assert.strictEqual(JSON5.parse("1"), 1); });
+            assert.strictEqual(JSON5.parse("2"), 2);
+          `,
+          expectSubstr: ["top level", "parse.test.js", "cannot be attributed to a test"],
+        },
+        {
+          name: "errors-file-top-level-throws",
+          errorsTest: `
+            import { test } from "node:test";
+            import assert from "node:assert";
+            import * as JSON5 from "../lib/index.js";
+            assert.throws(() => JSON5.parse("bad0"));
+            test("parse errors: ok", () => { assert.throws(() => JSON5.parse("bad"), SyntaxError); });
+          `,
+          expectSubstr: ["top level", "errors.test.js", "cannot be attributed to a test"],
+        },
+        {
+          name: "suite-body",
+          parseTest: `
+            import { describe, it } from "node:test";
+            import assert from "node:assert";
+            import * as JSON5 from "../lib/index.js";
+            describe("parse: suite body", () => {
+              assert.deepStrictEqual(JSON5.parse("{}"), {});
+              it("leaf", () => { assert.strictEqual(JSON5.parse("1"), 1); });
+            });
+          `,
+          expectSubstr: ['suite "parse: suite body"', "parse.test.js", "cannot be attributed to a test"],
+        },
+        {
+          name: "root-before-hook",
+          parseTest: `
+            import { test, before } from "node:test";
+            import assert from "node:assert";
+            import * as JSON5 from "../lib/index.js";
+            before(() => { assert.deepStrictEqual(JSON5.parse("{}"), {}); });
+            test("parse: ok", () => { assert.strictEqual(JSON5.parse("1"), 1); });
+          `,
+          expectSubstr: ["before hook", "parse.test.js", "cannot be attributed to a test"],
+        },
+        {
+          name: "root-after-hook",
+          parseTest: `
+            import { test, after } from "node:test";
+            import assert from "node:assert";
+            import * as JSON5 from "../lib/index.js";
+            after(() => { assert.deepStrictEqual(JSON5.parse("{}"), {}); });
+            test("parse: ok", () => { assert.strictEqual(JSON5.parse("1"), 1); });
+          `,
+          expectSubstr: ["after hook", "parse.test.js", "cannot be attributed to a test"],
+        },
+        {
+          name: "nested-before-hook",
+          parseTest: `
+            import { describe, it, before } from "node:test";
+            import assert from "node:assert";
+            import * as JSON5 from "../lib/index.js";
+            describe("parse: group", () => {
+              before(() => { JSON5.parse("{}"); });
+              it("leaf", () => { assert.strictEqual(JSON5.parse("1"), 1); });
+            });
+          `,
+          expectSubstr: ["before hook", "parse: group", "parse.test.js", "cannot be attributed to a test"],
+        },
+        {
+          name: "before-each-hook",
+          parseTest: `
+            import { test, beforeEach } from "node:test";
+            import assert from "node:assert";
+            import * as JSON5 from "../lib/index.js";
+            beforeEach(() => { assert.deepStrictEqual(JSON5.parse("{}"), {}); });
+            test("parse: target test", () => { assert.strictEqual(JSON5.parse("1"), 1); });
+          `,
+          expectSubstr: ["beforeEach hook", "parse: target test", "parse.test.js", "cannot be attributed to a test"],
+        },
+        {
+          name: "after-each-hook",
+          parseTest: `
+            import { test, afterEach } from "node:test";
+            import assert from "node:assert";
+            import * as JSON5 from "../lib/index.js";
+            afterEach(() => { assert.deepStrictEqual(JSON5.parse("{}"), {}); });
+            test("parse: target test", () => { assert.strictEqual(JSON5.parse("1"), 1); });
+          `,
+          expectSubstr: ["afterEach hook", "parse: target test", "parse.test.js", "cannot be attributed to a test"],
+        },
+      ];
+
+      await runVariantsSettled(variants, async (variant) => {
+        const repo = await makeFakeRepo(tmp, `unattr-${variant.name}`, {
+          "package.json": JSON.stringify({ name: "json5", type: "module" }),
+          "lib/index.js": VALID_LIB_INDEX,
+          "test/parse.test.js": variant.parseTest ?? VALID_PARSE_TEST,
+          "test/errors.test.js": variant.errorsTest ?? VALID_ERRORS_TEST,
+        });
+        const out = join(tmp, `unattr-${variant.name}-out.js`);
+        const res = await runGenerator(repo.dir, repo.sha, out);
+        assert(res.exitCode !== 0, `expected non-zero exit for ${variant.name}`);
+        assert(!existsSync(out), `should not write output for ${variant.name}`);
+        for (const sub of variant.expectSubstr) {
+          assert(
+            res.stderr.includes(sub),
+            `expected stderr for ${variant.name} to include ${JSON.stringify(sub)}, got: ${res.stderr}`,
+          );
+        }
+      });
+    },
+  },
+
+  // 11. Non-SyntaxError parse throws are refused inside assert.throws and propagate outside.
+  {
+    label: "non-SyntaxError parse throws fail loudly inside and outside assert.throws",
+    async run() {
+      const repoInThrows = await makeFakeRepo(tmp, "non-syntax-in-throws", {
+        "package.json": JSON.stringify({ name: "json5", type: "module" }),
+        "lib/index.js": VALID_LIB_INDEX,
+        "test/parse.test.js": VALID_PARSE_TEST,
+        "test/errors.test.js": `
+          import { test } from "node:test";
+          import assert from "node:assert";
+          import * as JSON5 from "../lib/index.js";
+          test("parse errors: range error in throws", () => {
+            assert.throws(() => JSON5.parse("range"), RangeError);
+          });
+          test("parse errors: valid syntax error", () => {
+            assert.throws(() => JSON5.parse("bad"), SyntaxError);
+          });
+        `,
+      });
+      const resInThrows = await runGenerator(repoInThrows.dir, repoInThrows.sha, join(tmp, "non-syntax-in-throws-out.js"));
+      assert(resInThrows.exitCode !== 0, "expected non-zero exit for RangeError inside assert.throws");
+      assert(
+        resInThrows.stderr.includes("Unsupported non-SyntaxError (RangeError)") &&
+          resInThrows.stderr.includes("parse errors: range error in throws") &&
+          resInThrows.stderr.includes("errors.test.js"),
+        `unexpected stderr for RangeError inside assert.throws: ${resInThrows.stderr}`,
+      );
+
+      const repoOutside = await makeFakeRepo(tmp, "non-syntax-outside-throws", {
+        "package.json": JSON.stringify({ name: "json5", type: "module" }),
+        "lib/index.js": VALID_LIB_INDEX,
+        "test/parse.test.js": `
+          import { test } from "node:test";
+          import * as JSON5 from "../lib/index.js";
+          test("parse: uncaught range error", () => {
+            JSON5.parse("range");
+          });
+        `,
+        "test/errors.test.js": VALID_ERRORS_TEST,
+      });
+      const resOutside = await runGenerator(repoOutside.dir, repoOutside.sha, join(tmp, "non-syntax-outside-out.js"));
+      assert(resOutside.exitCode !== 0, "expected non-zero exit for uncaught RangeError outside assert.throws");
+      assert(
+        resOutside.stderr.includes("JSON5: value out of range"),
+        `unexpected stderr for uncaught RangeError outside assert.throws: ${resOutside.stderr}`,
+      );
+    },
+  },
+
+  // 12. Revision mismatch fails loudly.
   {
     label: "revision mismatch fails loudly",
     async run() {
@@ -669,7 +1096,7 @@ const checks: CheckSpec[] = [
     },
   },
 
-  // 10. Failing upstream assertion (and node:assert/strict strictness) aborts without writing output.
+  // 13. Failing upstream assertion (and node:assert/strict strictness) aborts without writing output.
   {
     label: "failing upstream assertion and assert/strict enforcement fail loudly",
     async run() {
@@ -709,7 +1136,7 @@ const checks: CheckSpec[] = [
     },
   },
 
-  // 11. Successful JSON5.parse inside assert.throws fails loudly.
+  // 14. Successful JSON5.parse inside assert.throws fails loudly.
   {
     label: "successful parse inside assert.throws fails loudly",
     async run() {
@@ -738,7 +1165,7 @@ const checks: CheckSpec[] = [
     },
   },
 
-  // 12. Duplicate generated case ids fail loudly.
+  // 15. Duplicate generated case ids fail loudly.
   {
     label: "duplicate case names fail loudly",
     async run() {
@@ -763,7 +1190,7 @@ const checks: CheckSpec[] = [
     },
   },
 
-  // 13. Registered test that never runs fails loudly naming it.
+  // 16. Registered test that never runs fails loudly naming it.
   {
     label: "registered test that never runs fails loudly",
     async run() {
@@ -797,7 +1224,7 @@ const checks: CheckSpec[] = [
     },
   },
 
-  // 14. Unsupported imports from test/ fail loudly (other lib/ files, outside-test files, bypass node: builtins).
+  // 17. Unsupported imports from test/ fail loudly (other lib/ files, outside-test files, non-answered builtins).
   {
     label: "unsupported imports from test/ fail loudly",
     async run() {
@@ -818,7 +1245,7 @@ const checks: CheckSpec[] = [
       const resLibParse = await runGenerator(repoLibParse.dir, repoLibParse.sha, join(tmp, "lib-parse-out.js"));
       assert(resLibParse.exitCode !== 0, "expected non-zero exit when importing ../lib/parse.js");
       assert(
-        resLibParse.stderr.includes("Unsupported upstream library import") &&
+        resLibParse.stderr.includes('Unsupported import "../lib/parse.js"') &&
           resLibParse.stderr.includes("parse.test.js") &&
           resLibParse.stderr.includes("parse.js"),
         `unexpected stderr for ../lib/parse.js import: ${resLibParse.stderr}`,
@@ -841,7 +1268,7 @@ const checks: CheckSpec[] = [
       const resOutside = await runGenerator(repoOutside.dir, repoOutside.sha, join(tmp, "outside-out.js"));
       assert(resOutside.exitCode !== 0, "expected non-zero exit when importing ../dist/index.mjs");
       assert(
-        resOutside.stderr.includes("Unsupported import") &&
+        resOutside.stderr.includes('Unsupported import "../dist/index.mjs"') &&
           resOutside.stderr.includes("parse.test.js") &&
           resOutside.stderr.includes("index.mjs"),
         `unexpected stderr for ../dist/index.mjs import: ${resOutside.stderr}`,
@@ -860,15 +1287,14 @@ const checks: CheckSpec[] = [
       const resNodeMod = await runGenerator(repoNodeMod.dir, repoNodeMod.sha, join(tmp, "node-mod-out.js"));
       assert(resNodeMod.exitCode !== 0, "expected non-zero exit when importing node:module");
       assert(
-        resNodeMod.stderr.includes("Unsupported Node.js built-in import") &&
-          resNodeMod.stderr.includes("node:module") &&
+        resNodeMod.stderr.includes('Unsupported import "node:module"') &&
           resNodeMod.stderr.includes("parse.test.js"),
         `unexpected stderr for node:module import: ${resNodeMod.stderr}`,
       );
     },
   },
 
-  // 15. Unsupported node:test forms fail with clear messages (never bare TypeError).
+  // 18. Unsupported node:test forms and context properties fail with clear messages (never bare TypeError).
   {
     label: "unsupported node:test forms refuse clearly",
     async run() {
@@ -879,7 +1305,7 @@ const checks: CheckSpec[] = [
             import { test } from "node:test";
             test.expectFailure("parse: expected fail", () => {});
           `,
-          expectSubstr: ["expectFailure", "expected fail"],
+          expectSubstr: ['option "expectFailure"', "expected fail"],
         },
         {
           name: "option-plan",
@@ -904,6 +1330,15 @@ const checks: CheckSpec[] = [
             test("parse: done callback", (t, done) => { done(); });
           `,
           expectSubstr: ["done parameter", "done callback"],
+        },
+        {
+          name: "hook-options",
+          code: `
+            import { test, before } from "node:test";
+            before(() => {}, { signal: new AbortController().signal });
+            test("parse: hook opt", () => {});
+          `,
+          expectSubstr: ["hook options", "before"],
         },
         {
           name: "mock-feature",
@@ -945,35 +1380,51 @@ const checks: CheckSpec[] = [
           `,
           expectSubstr: ["t.assert.snapshot", "t.assert.snapshot usage"],
         },
+        {
+          name: "suite-context-property",
+          code: `
+            import { describe } from "node:test";
+            describe("parse: suite ctx", (s) => { s.test("x", () => {}); });
+          `,
+          expectSubstr: ["SuiteContext property", '"test"', "parse: suite ctx"],
+        },
+        {
+          name: "form-property",
+          code: `
+            import test from "node:test";
+            test.describe("parse: default test.describe", () => {});
+          `,
+          expectSubstr: ['form property "test.describe"', "parse.test.js"],
+        },
       ];
 
-      await Promise.all(
-        variants.map(async (variant) => {
-          const repo = await makeFakeRepo(tmp, `unsupported-${variant.name}`, {
-            "package.json": JSON.stringify({ name: "json5", type: "module" }),
-            "lib/index.js": VALID_LIB_INDEX,
-            "test/parse.test.js": variant.code,
-            "test/errors.test.js": VALID_ERRORS_TEST,
-          });
-          const res = await runGenerator(repo.dir, repo.sha, join(tmp, `unsupported-${variant.name}-out.js`));
-          assert(res.exitCode !== 0, `expected non-zero exit for ${variant.name}`);
-          assert(!res.stderr.includes("TypeError"), `must not fail with bare TypeError for ${variant.name}: ${res.stderr}`);
-          for (const sub of variant.expectSubstr) {
-            assert(
-              res.stderr.includes(sub),
-              `expected stderr for ${variant.name} to include ${JSON.stringify(sub)}, got: ${res.stderr}`,
-            );
-          }
-        }),
-      );
+      await runVariantsSettled(variants, async (variant) => {
+        const repo = await makeFakeRepo(tmp, `unsupported-${variant.name}`, {
+          "package.json": JSON.stringify({ name: "json5", type: "module" }),
+          "lib/index.js": VALID_LIB_INDEX,
+          "test/parse.test.js": variant.code,
+          "test/errors.test.js": VALID_ERRORS_TEST,
+        });
+        const res = await runGenerator(repo.dir, repo.sha, join(tmp, `unsupported-${variant.name}-out.js`));
+        assert(res.exitCode !== 0, `expected non-zero exit for ${variant.name}`);
+        assert(!res.stderr.includes("TypeError"), `must not fail with bare TypeError for ${variant.name}: ${res.stderr}`);
+        for (const sub of variant.expectSubstr) {
+          assert(
+            res.stderr.includes(sub),
+            `expected stderr for ${variant.name} to include ${JSON.stringify(sub)}, got: ${res.stderr}`,
+          );
+        }
+      });
     },
   },
 ];
 
+let failed = false;
 try {
   const started = performance.now();
-  // Run independent check groups concurrently so the whole check stays fast.
-  const results = await Promise.all(
+  // Run independent check groups concurrently so the whole check stays fast,
+  // and wait for every group to settle before removing the temp directory.
+  const settled = await Promise.allSettled(
     checks.map(async (check) => {
       try {
         await check.run();
@@ -984,11 +1435,33 @@ try {
       return check.label;
     }),
   );
-  for (const label of results) {
-    console.log(`ok: ${label}`);
+  const failures: string[] = [];
+  for (const result of settled) {
+    if (result.status === "fulfilled") {
+      console.log(`ok: ${result.value}`);
+    } else {
+      const reason =
+        result.reason instanceof Error
+          ? result.reason.message
+          : String(result.reason);
+      failures.push(reason);
+      console.error(`FAIL: ${reason}`);
+    }
   }
   const elapsed = ((performance.now() - started) / 1000).toFixed(2);
-  console.log(`All ${results.length} regenerate-json5-tests checks passed in ${elapsed} s.`);
+  if (failures.length > 0) {
+    failed = true;
+    console.error(
+      `${failures.length} of ${checks.length} regenerate-json5-tests checks failed in ${elapsed} s.`,
+    );
+  } else {
+    console.log(
+      `All ${checks.length} regenerate-json5-tests checks passed in ${elapsed} s.`,
+    );
+  }
 } finally {
   rmSync(tmp, { recursive: true, force: true });
+}
+if (failed) {
+  process.exit(1);
 }

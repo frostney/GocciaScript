@@ -526,7 +526,7 @@ Maintainers regenerate the JavaScript suite from an already-prepared checkout:
 node scripts/regenerate-json5-tests.js /path/to/json5 <pinned-sha> tests/built-ins/JSON5/upstream-parse.js
 ```
 
-Regeneration uses Node.js 22.15+ (on the 22.x line) or 23.5+ (for synchronous ESM module hooks via `module.registerHooks`) to execute the upstream ES module reference tests, verifies and records the checkout commit, and is intentionally separate from normal compliance runs. It reads upstream's ES module layout (`test/parse.test.js` and `test/errors.test.js`) and refuses a checkout from before upstream adopted it on 15 Oct 2026.
+Regeneration uses Node.js 22.15+ on the 22.x line or 23.5+ (both provide synchronous ESM module hooks via `module.registerHooks`) to execute the upstream ES module reference tests, verifies and records the checkout commit, and is intentionally separate from normal compliance runs. It reads upstream's ES module layout (`test/parse.test.js` and `test/errors.test.js`) and refuses a checkout from before upstream adopted it on 15 Oct 2026.
 
 **web-platform-tests URL cases**
 

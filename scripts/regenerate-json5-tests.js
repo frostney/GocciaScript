@@ -10,15 +10,14 @@ const path = require("node:path");
 const { fileURLToPath, pathToFileURL } = require("node:url");
 
 const HARNESS_KEY = Symbol.for("goccia.regenerateJson5Tests.harness");
-const DISALLOWED_NODE_BUILTINS = new Set([
-  "child_process",
-  "inspector",
-  "inspector/promises",
-  "module",
-  "repl",
-  "vm",
-  "worker_threads",
-]);
+const SUPPORTED_TEST_OPTIONS = new Set(["skip", "todo", "only"]);
+const RECORDED_ASSERT_METHODS = [
+  "ok",
+  "equal",
+  "strictEqual",
+  "deepStrictEqual",
+  "deepEqual",
+];
 
 if (process.argv.length !== 5) {
   console.error(
@@ -32,39 +31,20 @@ const revision = process.argv[3];
 const outputPath = path.resolve(process.argv[4]);
 
 function encodeNumber(value) {
-  if (Number.isNaN(value)) {
-    return { type: "number", value: "NaN" };
-  }
-  if (value === Infinity) {
-    return { type: "number", value: "Infinity" };
-  }
-  if (value === -Infinity) {
-    return { type: "number", value: "-Infinity" };
-  }
-  if (Object.is(value, -0)) {
-    return { type: "number", value: "-0" };
-  }
+  if (Number.isNaN(value)) return { type: "number", value: "NaN" };
+  if (value === Infinity) return { type: "number", value: "Infinity" };
+  if (value === -Infinity) return { type: "number", value: "-Infinity" };
+  if (Object.is(value, -0)) return { type: "number", value: "-0" };
   return { type: "number", value: String(value) };
 }
 
 function encodeValue(value) {
-  if (value === null) {
-    return { type: "null" };
-  }
-  if (typeof value === "boolean") {
-    return { type: "boolean", value };
-  }
-  if (typeof value === "string") {
-    return { type: "string", value };
-  }
-  if (typeof value === "number") {
-    return encodeNumber(value);
-  }
+  if (value === null) return { type: "null" };
+  if (typeof value === "boolean") return { type: "boolean", value };
+  if (typeof value === "string") return { type: "string", value };
+  if (typeof value === "number") return encodeNumber(value);
   if (Array.isArray(value)) {
-    return {
-      type: "array",
-      items: value.map((item) => encodeValue(item)),
-    };
+    return { type: "array", items: value.map((item) => encodeValue(item)) };
   }
   if (typeof value === "object") {
     return {
@@ -80,6 +60,29 @@ function encodeValue(value) {
 
 function normalizeTestName(name) {
   return String(name).replace(/^(?:parse|parse errors): /, "");
+}
+
+function describeErrorName(error) {
+  if (error !== null && typeof error === "object") {
+    if (error.constructor && typeof error.constructor.name === "string" && error.constructor.name.length > 0) {
+      return error.constructor.name;
+    }
+    if (typeof error.name === "string" && error.name.length > 0) {
+      return error.name;
+    }
+  }
+  return typeof error;
+}
+
+function formatLocation(url) {
+  if (typeof url === "string" && url.startsWith("file:")) {
+    try {
+      return fileURLToPath(url.split(/[?#]/, 1)[0]);
+    } catch {
+      return url;
+    }
+  }
+  return String(url);
 }
 
 function validateUpstreamCheckout(dirPath, expectedRevision) {
@@ -152,15 +155,14 @@ function validateUpstreamCheckout(dirPath, expectedRevision) {
 async function main() {
   if (typeof Module.registerHooks !== "function") {
     throw new Error(
-      `Node.js 22.15.0+ (on the 22.x line) or 23.5.0+ (with module.registerHooks) is required to load upstream ESM tests; running ${process.version}`,
+      `Node.js 22.15.0+ on the 22.x line or 23.5.0+ (both provide module.registerHooks) is required to load upstream ESM tests; running ${process.version}`,
     );
   }
 
-  const { suiteDir, libEntryPath, testDir, parseTestPath, errorsTestPath } =
+  const { libEntryPath, testDir, parseTestPath, errorsTestPath } =
     validateUpstreamCheckout(rawSuiteDir, revision);
 
   const libIndexUrl = pathToFileURL(libEntryPath).href;
-  const libDirUrlPrefix = `${pathToFileURL(path.join(suiteDir, "lib")).href}/`;
   const testDirUrlPrefix = `${pathToFileURL(testDir).href}/`;
   const realJSON5 = await import(libIndexUrl);
   if (typeof realJSON5.parse !== "function") {
@@ -173,31 +175,53 @@ async function main() {
   const parseQueue = [];
   let fileRegisteredEntries = [];
   let activeScope = null;
-  let currentTestName = null;
-  let lastThrownSource = null;
+  let currentFilePath = null;
+  let currentTest = null;
+  let currentContext = null;
+  let lastThrown = null;
   let insideThrowsDepth = 0;
+  let fatalError = null;
 
-  function formatLocation(url) {
-    if (typeof url === "string" && url.startsWith("file:")) {
-      try {
-        return fileURLToPath(url.split(/[?#]/, 1)[0]);
-      } catch {
-        return url;
+  function failFatal(message) {
+    const error = new Error(message);
+    if (fatalError === null) fatalError = error;
+    throw error;
+  }
+
+  function checkFatal() {
+    if (fatalError !== null) throw fatalError;
+  }
+
+  function formatUnattributableParseError() {
+    if (currentContext !== null) {
+      if (currentContext.kind === "top-level") {
+        return `Single-argument JSON5.parse call at top level of ${currentContext.filePath} cannot be attributed to a test`;
+      }
+      if (currentContext.kind === "suite") {
+        return `Single-argument JSON5.parse call in suite "${currentContext.name}" (${currentContext.filePath}) cannot be attributed to a test`;
+      }
+      if (currentContext.kind === "hook") {
+        if (currentContext.testName) {
+          return `Single-argument JSON5.parse call in ${currentContext.hookKind} hook for test "${currentContext.testName}" (${currentContext.filePath}) cannot be attributed to a test`;
+        }
+        if (currentContext.ownerName) {
+          return `Single-argument JSON5.parse call in ${currentContext.hookKind} hook of "${currentContext.ownerName}" (${currentContext.filePath}) cannot be attributed to a test`;
+        }
+        return `Single-argument JSON5.parse call in ${currentContext.hookKind} hook of ${currentContext.filePath} cannot be attributed to a test`;
       }
     }
-    return String(url);
+    return `Single-argument JSON5.parse call outside any test (${currentFilePath ?? "unknown file"}) cannot be attributed to a test`;
   }
 
   function recordValidCase() {
-    if (insideThrowsDepth > 0 || parseQueue.length === 0) {
-      return;
-    }
+    if (insideThrowsDepth > 0 || parseQueue.length === 0) return;
+    if (currentTest === null) failFatal(formatUnattributableParseError());
     const record = parseQueue.shift();
     cases.push({
-      id: currentTestName || `valid-${cases.length + 1}`,
+      id: currentTest.normalizedName,
       valid: true,
       source: record.source,
-      expected: encodeValue(record.value),
+      expected: record.expected,
     });
   }
 
@@ -206,15 +230,14 @@ async function main() {
       if (arguments.length > 1) {
         return realJSON5.parse(text, ...rest);
       }
+      if (currentTest === null) failFatal(formatUnattributableParseError());
       const source = String(text);
       try {
         const value = realJSON5.parse(text);
-        parseQueue.push({ source, value });
+        parseQueue.push({ source, expected: encodeValue(value) });
         return value;
       } catch (error) {
-        if (error instanceof SyntaxError) {
-          lastThrownSource = source;
-        }
+        lastThrown = { source, error };
         throw error;
       }
     },
@@ -228,65 +251,52 @@ async function main() {
       baseAssert(...args);
       recordValidCase();
     }
-    Object.assign(harness, baseAssert, {
-      ok(...args) {
-        baseAssert.ok(...args);
+    Object.assign(harness, baseAssert);
+    for (const method of RECORDED_ASSERT_METHODS) {
+      harness[method] = (...args) => {
+        baseAssert[method](...args);
         recordValidCase();
-      },
-      equal(...args) {
-        baseAssert.equal(...args);
-        recordValidCase();
-      },
-      strictEqual(...args) {
-        baseAssert.strictEqual(...args);
-        recordValidCase();
-      },
-      deepStrictEqual(...args) {
-        baseAssert.deepStrictEqual(...args);
-        recordValidCase();
-      },
-      deepEqual(...args) {
-        baseAssert.deepEqual(...args);
-        recordValidCase();
-      },
-      throws(fn, errorMatcher, message) {
-        const queueLengthBefore = parseQueue.length;
-        let thrownSource = null;
-        insideThrowsDepth += 1;
-        try {
-          const wrappedFn = () => {
-            lastThrownSource = null;
-            try {
-              return fn();
-            } finally {
-              thrownSource = lastThrownSource;
-              lastThrownSource = null;
-            }
-          };
-          if (arguments.length === 1) {
-            baseAssert.throws(wrappedFn);
-          } else if (arguments.length === 2) {
-            baseAssert.throws(wrappedFn, errorMatcher);
-          } else {
-            baseAssert.throws(wrappedFn, errorMatcher, message);
+      };
+    }
+    harness.throws = function throws(fn, errorMatcher, message) {
+      const queueLengthBefore = parseQueue.length;
+      let thrown = null;
+      insideThrowsDepth += 1;
+      try {
+        const wrappedFn = () => {
+          lastThrown = null;
+          try {
+            return fn();
+          } finally {
+            thrown = lastThrown;
+            lastThrown = null;
           }
-        } finally {
-          insideThrowsDepth -= 1;
-        }
-        if (parseQueue.length !== queueLengthBefore) {
+        };
+        if (arguments.length === 1) baseAssert.throws(wrappedFn);
+        else if (arguments.length === 2) baseAssert.throws(wrappedFn, errorMatcher);
+        else baseAssert.throws(wrappedFn, errorMatcher, message);
+      } finally {
+        insideThrowsDepth -= 1;
+      }
+      if (parseQueue.length !== queueLengthBefore) {
+        throw new Error(
+          `Unexpected successful JSON5.parse inside assert.throws in "${currentTest?.fullName ?? "<unknown>"}" (${currentFilePath ?? "unknown file"})`,
+        );
+      }
+      if (thrown !== null) {
+        if (currentTest === null) failFatal(formatUnattributableParseError());
+        if (!(thrown.error instanceof SyntaxError)) {
           throw new Error(
-            `Unexpected successful JSON5.parse inside assert.throws in "${currentTestName}"`,
+            `Unsupported non-SyntaxError (${describeErrorName(thrown.error)}) thrown by JSON5.parse inside assert.throws in "${currentTest.fullName}" (${currentTest.filePath})`,
           );
         }
-        if (thrownSource !== null) {
-          cases.push({
-            id: currentTestName || `invalid-${cases.length + 1}`,
-            valid: false,
-            source: thrownSource,
-          });
-        }
-      },
-    });
+        cases.push({
+          id: currentTest.normalizedName,
+          valid: false,
+          source: thrown.source,
+        });
+      }
+    };
     return harness;
   }
 
@@ -307,152 +317,55 @@ async function main() {
     };
   }
 
-  function createUnsupportedProxy(featureName, getLocation) {
-    const target = function unsupportedNodeTestFeature() {};
-    return new Proxy(target, {
-      apply() {
-        throw new Error(
-          `Unsupported node:test form "${featureName}" in ${getLocation()}`,
-        );
-      },
-      get(_, prop) {
-        if (typeof prop === "symbol" || prop === "then") {
-          return undefined;
+  function createContextProxy(impl, kind, prefix, getLocation) {
+    return new Proxy(impl, {
+      get(target, prop, receiver) {
+        if (typeof prop === "symbol" || prop === "then" || prop in target) {
+          return Reflect.get(target, prop, receiver);
         }
         throw new Error(
-          `Unsupported node:test form "${featureName}.${String(prop)}" in ${getLocation()}`,
+          `Unsupported node:test ${kind} "${prefix}${String(prop)}" in ${getLocation()}`,
         );
       },
     });
   }
 
-  function createContextAssert(fullName) {
-    const unsupportedMethods = [
-      "snapshot",
-      "fileSnapshot",
-      "called",
-      "callCount",
-      "lastCalledWith",
-      "nthCalledWith",
-    ];
-    const ctxAssert = Object.assign({}, assertHarness);
-    for (const method of unsupportedMethods) {
-      ctxAssert[method] = () => {
-        throw new Error(
-          `Unsupported node:test TestContext method "t.assert.${method}" in "${fullName}"`,
-        );
-      };
+  function validateCallback(formName, ownerName, fn) {
+    if (typeof fn !== "function") {
+      throw new Error(`Expected test callback in "${formName}" for ${ownerName}`);
     }
-    return ctxAssert;
-  }
-
-  function createSuiteContext(name, fullName, filePath) {
-    const suiteContext = {
-      name,
-      fullName,
-      filePath,
-      attempt: 0,
-      passed: true,
-      diagnostic() {},
-      log() {},
-    };
-    Object.defineProperty(suiteContext, "signal", {
-      enumerable: true,
-      get() {
-        throw new Error(
-          `Unsupported node:test SuiteContext property "signal" in "${fullName}"`,
-        );
-      },
-    });
-    for (const method of [
-      "test",
-      "skip",
-      "todo",
-      "before",
-      "after",
-      "beforeEach",
-      "afterEach",
-      "plan",
-      "waitFor",
-      "runOnly",
-    ]) {
-      suiteContext[method] = () => {
-        throw new Error(
-          `Unsupported node:test SuiteContext method "${method}" in "${fullName}" (use module-level forms inside suites)`,
-        );
-      };
+    if (fn.length >= 2) {
+      throw new Error(
+        `Unsupported callback-style node:test callback (done parameter) in "${formName}" for ${ownerName}`,
+      );
     }
-    for (const prop of ["assert", "mock"]) {
-      Object.defineProperty(suiteContext, prop, {
-        enumerable: true,
-        get() {
-          throw new Error(
-            `Unsupported node:test SuiteContext property "${prop}" in "${fullName}"`,
-          );
-        },
-      });
-    }
-    return suiteContext;
   }
 
   function parseTestArgs(formName, isSuite, args, forcedOptions) {
-    const [arg0, arg1, arg2] = args;
-    let rawName;
+    const [rawName, arg1, arg2] = args;
     let rawOptions;
     let rawFn;
-
-    if (typeof arg0 === "function") {
-      rawFn = arg0;
-    } else if (arg0 !== null && typeof arg0 === "object") {
-      rawOptions = arg0;
-      if (typeof arg1 === "function") {
-        rawFn = arg1;
-      } else if (arg1 !== undefined) {
-        throw new Error(
-          `Invalid callback argument in node:test form "${formName}"`,
-        );
-      }
+    if (typeof arg1 === "function") {
+      rawFn = arg1;
+    } else if (arg1 !== null && typeof arg1 === "object") {
+      rawOptions = arg1;
+      rawFn = arg2;
+    } else if (arg1 === undefined) {
+      rawFn = arg2;
     } else {
-      rawName = arg0;
-      if (typeof arg1 === "function") {
-        rawFn = arg1;
-      } else if (arg1 !== null && typeof arg1 === "object") {
-        rawOptions = arg1;
-        rawFn = arg2;
-      } else if (arg1 === undefined) {
-        rawFn = arg2;
-      } else {
-        throw new Error(
-          `Invalid options argument in node:test form "${formName}" for "${String(rawName)}"`,
-        );
-      }
+      throw new Error(
+        `Invalid options argument in node:test form "${formName}" for "${String(rawName)}"`,
+      );
     }
 
     const options = { ...(rawOptions || {}), ...(forcedOptions || {}) };
-    const resolvedFn = typeof options.fn === "function" ? options.fn : rawFn;
-    const resolvedName =
-      options.name !== undefined
-        ? String(options.name)
-        : rawName !== undefined
-          ? String(rawName)
-          : resolvedFn && resolvedFn.name
-            ? resolvedFn.name
-            : "<anonymous>";
-
-    if (options.expectFailure) {
-      throw new Error(
-        `Unsupported node:test form "${formName}" (expectFailure) for "${resolvedName}"`,
-      );
-    }
-    if (options.plan !== undefined) {
-      throw new Error(
-        `Unsupported node:test option "plan" in "${formName}" for "${resolvedName}"`,
-      );
-    }
-    if (options.signal !== undefined) {
-      throw new Error(
-        `Unsupported node:test option "signal" in "${formName}" for "${resolvedName}"`,
-      );
+    const resolvedName = String(rawName);
+    for (const key of Object.keys(options)) {
+      if (!SUPPORTED_TEST_OPTIONS.has(key) && options[key] !== undefined) {
+        throw new Error(
+          `Unsupported node:test option "${key}" in "${formName}" for "${resolvedName}"`,
+        );
+      }
     }
 
     let omitKind = null;
@@ -466,23 +379,13 @@ async function main() {
     }
 
     if (omitKind === null) {
-      if (typeof resolvedFn !== "function") {
-        throw new Error(
-          `Expected test callback in "${formName}" for "${resolvedName}"`,
-        );
-      }
-      if (resolvedFn.length >= 2) {
-        throw new Error(
-          `Unsupported callback-style node:test callback (done parameter) in "${formName}" for "${resolvedName}"`,
-        );
-      }
+      validateCallback(formName, `"${resolvedName}"`, rawFn);
     }
 
     return {
       name: resolvedName,
-      formName,
       isSuite,
-      fn: resolvedFn,
+      fn: rawFn,
       omitKind,
       omitMessage,
       only: Boolean(options.only),
@@ -505,153 +408,95 @@ async function main() {
   }
 
   function registerHook(targetScope, hookKind, fn, options) {
-    const owner =
-      targetScope && targetScope.fullName
-        ? `"${targetScope.fullName}"`
-        : targetScope
-          ? targetScope.filePath
-          : "unknown scope";
     if (targetScope === null) {
       throw new Error(
         `Registered node:test hook "${hookKind}" outside test file execution`,
       );
     }
-    if (typeof fn !== "function") {
+    const owner = targetScope.fullName
+      ? `"${targetScope.fullName}"`
+      : targetScope.filePath;
+    validateCallback(hookKind, owner, fn);
+    if (options !== undefined) {
       throw new Error(
-        `Expected callback for node:test hook "${hookKind}" in ${owner}`,
-      );
-    }
-    if (fn.length >= 2) {
-      throw new Error(
-        `Unsupported callback-style node:test hook "${hookKind}" (done parameter) in ${owner}`,
-      );
-    }
-    if (options && options.signal !== undefined) {
-      throw new Error(
-        `Unsupported node:test hook option "signal" in "${hookKind}" for ${owner}`,
+        `Unsupported node:test hook options in "${hookKind}" for ${owner}`,
       );
     }
     targetScope[`${hookKind}Hooks`].push(fn);
   }
 
-  async function runHook(hookFn, hookKind, context, ownerName, hookScope) {
+  async function runHook(hookFn, hookKind, context, hookScope, testName = null) {
     const previousScope = activeScope;
+    const previousTest = currentTest;
+    const previousContext = currentContext;
     activeScope = hookScope;
-    const queueLengthBefore = parseQueue.length;
-    const thrownBefore = lastThrownSource;
+    currentTest = null;
+    currentContext = {
+      kind: "hook",
+      hookKind,
+      filePath: hookScope.filePath,
+      ownerName: testName === null && hookScope.fullName ? hookScope.fullName : null,
+      testName,
+    };
     try {
       await hookFn(context);
     } finally {
       activeScope = previousScope;
-    }
-    if (parseQueue.length !== queueLengthBefore) {
-      throw new Error(
-        `Unasserted single-argument JSON5.parse call(s) in ${hookKind} hook of "${ownerName}"`,
-      );
-    }
-    if (lastThrownSource !== thrownBefore) {
-      throw new Error(
-        `Uncaught tracked JSON5.parse error state in ${hookKind} hook of "${ownerName}"`,
-      );
+      currentTest = previousTest;
+      currentContext = previousContext;
     }
   }
 
-  function makeTestFunction(formName, isSuite, forcedOptions) {
-    return function nodeTestForm(...args) {
-      return registerEntry(
-        activeScope,
-        formName,
-        isSuite,
-        args,
-        forcedOptions,
-      );
-    };
+  async function runCleanupHooks(hookList, hookKind, context, hookScope, testName, firstError) {
+    let error = firstError;
+    for (const hookFn of hookList) {
+      try {
+        await runHook(hookFn, hookKind, context, hookScope, testName);
+      } catch (caught) {
+        if (error === null) error = caught;
+      }
+    }
+    return error;
   }
-
-  const testFn = makeTestFunction("test", false, {});
-  const itFn = makeTestFunction("it", false, {});
-  const describeFn = makeTestFunction("describe", true, {});
-  const suiteFn = makeTestFunction("suite", true, {});
-
-  const beforeFn = (fn, options) =>
-    registerHook(activeScope, "before", fn, options);
-  const afterFn = (fn, options) =>
-    registerHook(activeScope, "after", fn, options);
-  const beforeEachFn = (fn, options) =>
-    registerHook(activeScope, "beforeEach", fn, options);
-  const afterEachFn = (fn, options) =>
-    registerHook(activeScope, "afterEach", fn, options);
 
   const currentLocation = () =>
-    currentTestName
-      ? `"${currentTestName}"`
+    currentTest !== null
+      ? `"${currentTest.fullName}"`
       : activeScope
         ? activeScope.filePath
         : "test module";
-  const unsupportedMock = createUnsupportedProxy("mock", currentLocation);
-  const unsupportedRun = createUnsupportedProxy("run", currentLocation);
-  const unsupportedSnapshot = createUnsupportedProxy(
-    "snapshot",
-    currentLocation,
-  );
-  const unsupportedTestAssert = createUnsupportedProxy(
-    "assert",
-    currentLocation,
-  );
-  const unsupportedGetTestContext = createUnsupportedProxy(
-    "getTestContext",
-    currentLocation,
-  );
 
-  function attachVariants(fn, name, isSuite) {
-    fn.skip = makeTestFunction(`${name}.skip`, isSuite, { skip: true });
-    fn.todo = makeTestFunction(`${name}.todo`, isSuite, { todo: true });
-    fn.only = makeTestFunction(`${name}.only`, isSuite, { only: true });
-    fn.expectFailure = makeTestFunction(`${name}.expectFailure`, isSuite, {
-      expectFailure: true,
-    });
+  function makeTestForm(name, isSuite) {
+    const make = (formName, forced) => (...args) =>
+      registerEntry(activeScope, formName, isSuite, args, forced);
+    const fn = make(name, {});
+    fn.skip = make(`${name}.skip`, { skip: true });
+    fn.todo = make(`${name}.todo`, { todo: true });
+    fn.only = make(`${name}.only`, { only: true });
+    fn.expectFailure = make(`${name}.expectFailure`, { expectFailure: true });
+    return createContextProxy(fn, "form property", `${name}.`, currentLocation);
   }
 
-  attachVariants(testFn, "test", false);
-  attachVariants(itFn, "it", false);
-  attachVariants(describeFn, "describe", true);
-  attachVariants(suiteFn, "suite", true);
+  const testFn = makeTestForm("test", false);
+  const itFn = makeTestForm("it", false);
+  const describeFn = makeTestForm("describe", true);
+  const suiteFn = makeTestForm("suite", true);
 
-  for (const fn of [testFn, itFn]) {
-    fn.test = testFn;
-    fn.it = itFn;
-    fn.describe = describeFn;
-    fn.suite = suiteFn;
-    fn.before = beforeFn;
-    fn.after = afterFn;
-    fn.beforeEach = beforeEachFn;
-    fn.afterEach = afterEachFn;
-    fn.mock = unsupportedMock;
-    fn.run = unsupportedRun;
-    fn.snapshot = unsupportedSnapshot;
-    fn.assert = unsupportedTestAssert;
-  }
+  const beforeFn = (fn, options) => registerHook(activeScope, "before", fn, options);
+  const afterFn = (fn, options) => registerHook(activeScope, "after", fn, options);
+  const beforeEachFn = (fn, options) => registerHook(activeScope, "beforeEach", fn, options);
+  const afterEachFn = (fn, options) => registerHook(activeScope, "afterEach", fn, options);
 
-  async function executeEntry(
-    entry,
-    parentPrefix,
-    inheritedBeforeEach,
-    inheritedAfterEach,
-    filePath,
-  ) {
+  const unsupportedMock = createContextProxy({}, "form", "mock.", currentLocation);
+
+  async function executeEntry(entry, parentPrefix, inheritedBeforeEach, inheritedAfterEach, filePath) {
     entry.handled = true;
-    const fullName = parentPrefix
-      ? `${parentPrefix}: ${entry.name}`
-      : entry.name;
+    const fullName = parentPrefix ? `${parentPrefix}: ${entry.name}` : entry.name;
     const normalizedName = normalizeTestName(fullName);
 
     if (entry.omitKind !== null) {
-      const detail = entry.omitMessage
-        ? `${entry.omitKind}: ${entry.omitMessage}`
-        : entry.omitKind;
-      console.error(
-        `Skipping ${entry.isSuite ? "suite" : "test"} "${fullName}" (${detail})`,
-      );
+      const detail = entry.omitMessage ? `${entry.omitKind}: ${entry.omitMessage}` : entry.omitKind;
+      console.error(`Skipping ${entry.isSuite ? "suite" : "test"} "${fullName}" (${detail})`);
       return;
     }
 
@@ -664,112 +509,62 @@ async function main() {
     const childScope = createScope(fullName, filePath);
     let runtimeOmit = null;
     let entryError = null;
+    const location = () => JSON.stringify(fullName);
 
-    let context;
-    if (entry.isSuite) {
-      context = createSuiteContext(entry.name, fullName, filePath);
-    } else {
-      context = {
-        name: entry.name,
-        fullName,
-        filePath,
-        attempt: 0,
-        workerId: 0,
-        test(...args) {
-          return registerEntry(childScope, "t.test", false, args, {});
-        },
-        skip(message) {
-          runtimeOmit = {
-            kind: "skip",
-            message: message === undefined ? "" : String(message),
-          };
-        },
-        todo(message) {
-          runtimeOmit = {
-            kind: "todo",
-            message: message === undefined ? "" : String(message),
-          };
-        },
-        runOnly() {},
-        diagnostic() {},
-        log() {},
-        before(fn, options) {
-          registerHook(childScope, "before", fn, options);
-        },
-        after(fn, options) {
-          registerHook(childScope, "after", fn, options);
-        },
-        beforeEach(fn, options) {
-          registerHook(childScope, "beforeEach", fn, options);
-        },
-        afterEach(fn, options) {
-          registerHook(childScope, "afterEach", fn, options);
-        },
-        assert: createContextAssert(fullName),
-        plan() {
-          throw new Error(
-            `Unsupported node:test TestContext method "t.plan" in "${fullName}"`,
-          );
-        },
-        waitFor() {
-          throw new Error(
-            `Unsupported node:test TestContext method "t.waitFor" in "${fullName}"`,
-          );
-        },
-        mock: createUnsupportedProxy("t.mock", () => JSON.stringify(fullName)),
-      };
-      Object.defineProperties(context, {
-        signal: {
-          enumerable: true,
-          get() {
-            throw new Error(
-              `Unsupported node:test TestContext property "t.signal" in "${fullName}"`,
-            );
+    const context = entry.isSuite
+      ? createContextProxy({}, "SuiteContext property", "", location)
+      : createContextProxy(
+          {
+            test: (...args) => registerEntry(childScope, "t.test", false, args, {}),
+            skip(message) {
+              runtimeOmit = { kind: "skip", message: message === undefined ? "" : String(message) };
+            },
+            todo(message) {
+              runtimeOmit = { kind: "todo", message: message === undefined ? "" : String(message) };
+            },
+            after: (fn, options) => registerHook(childScope, "after", fn, options),
+            assert: createContextProxy(assertHarness, "TestContext property", "t.assert.", location),
           },
-        },
-        passed: {
-          enumerable: true,
-          get() {
-            return entryError === null;
-          },
-        },
-        error: {
-          enumerable: true,
-          get() {
-            return entryError;
-          },
-        },
-      });
-    }
+          "TestContext property",
+          "t.",
+          location,
+        );
 
     const startIndex = cases.length;
-    currentTestName = normalizedName;
-    parseQueue.length = 0;
-    lastThrownSource = null;
-
     let beforeEachRan = false;
     try {
       if (!entry.isSuite) {
         beforeEachRan = true;
         for (const hookFn of inheritedBeforeEach) {
-          await runHook(hookFn, "beforeEach", context, fullName, childScope);
+          await runHook(hookFn, "beforeEach", context, childScope, fullName);
         }
       }
 
       if (runtimeOmit === null) {
         const previousScope = activeScope;
+        const previousTest = currentTest;
+        const previousContext = currentContext;
         activeScope = childScope;
+        if (entry.isSuite) {
+          currentTest = null;
+          currentContext = { kind: "suite", filePath, name: fullName };
+        } else {
+          currentTest = { filePath, fullName, normalizedName };
+          currentContext = null;
+        }
         try {
           await entry.fn(context);
         } finally {
           activeScope = previousScope;
+          currentTest = previousTest;
+          currentContext = previousContext;
         }
       }
 
       if (runtimeOmit !== null) {
         cases.length = startIndex;
         parseQueue.length = 0;
-        lastThrownSource = null;
+        lastThrown = null;
         const detail = runtimeOmit.message
           ? `t.${runtimeOmit.kind}(): ${runtimeOmit.message}`
           : `t.${runtimeOmit.kind}()`;
@@ -785,12 +580,12 @@ async function main() {
 
       if (parseQueue.length > 0) {
         throw new Error(
-          `Unasserted single-argument JSON5.parse call(s) in "${fullName}" (${parseQueue.length} remaining)`,
+          `Unasserted single-argument JSON5.parse call(s) in "${fullName}" (${filePath}) (${parseQueue.length} remaining)`,
         );
       }
-      if (lastThrownSource !== null) {
+      if (lastThrown !== null) {
         throw new Error(
-          `Uncaught tracked JSON5.parse error state in "${fullName}"`,
+          `Uncaught tracked JSON5.parse error state in "${fullName}" (${filePath})`,
         );
       }
 
@@ -804,51 +599,27 @@ async function main() {
       const childrenToRun = childScope.children.slice();
       if (childrenToRun.length > 0) {
         for (const hookFn of childScope.beforeHooks) {
-          await runHook(hookFn, "before", context, fullName, childScope);
+          await runHook(hookFn, "before", context, childScope);
         }
-        const nextBeforeEach = [
-          ...inheritedBeforeEach,
-          ...childScope.beforeEachHooks,
-        ];
-        const nextAfterEach = [
-          ...childScope.afterEachHooks,
-          ...inheritedAfterEach,
-        ];
+        const nextBeforeEach = [...inheritedBeforeEach, ...childScope.beforeEachHooks];
+        const nextAfterEach = [...childScope.afterEachHooks, ...inheritedAfterEach];
         for (const child of childrenToRun) {
-          await executeEntry(
-            child,
-            fullName,
-            nextBeforeEach,
-            nextAfterEach,
-            filePath,
-          );
+          await executeEntry(child, fullName, nextBeforeEach, nextAfterEach, filePath);
         }
       }
     } catch (error) {
       entryError = error;
       throw error;
     } finally {
+      if (entryError !== null) {
+        parseQueue.length = 0;
+        lastThrown = null;
+      }
       let afterError = null;
       if (beforeEachRan) {
-        for (const hookFn of inheritedAfterEach) {
-          try {
-            await runHook(hookFn, "afterEach", context, fullName, childScope);
-          } catch (error) {
-            if (afterError === null) {
-              afterError = error;
-            }
-          }
-        }
+        afterError = await runCleanupHooks(inheritedAfterEach, "afterEach", context, childScope, fullName, afterError);
       }
-      for (const hookFn of childScope.afterHooks) {
-        try {
-          await runHook(hookFn, "after", context, fullName, childScope);
-        } catch (error) {
-          if (afterError === null) {
-            afterError = error;
-          }
-        }
-      }
+      afterError = await runCleanupHooks(childScope.afterHooks, "after", context, childScope, null, afterError);
       if (entryError === null && afterError !== null) {
         throw afterError;
       }
@@ -857,77 +628,71 @@ async function main() {
 
   async function runTestFile(filePath, expectedKind) {
     fileRegisteredEntries = [];
+    currentFilePath = filePath;
+    currentTest = null;
+    currentContext = { kind: "top-level", filePath };
     const rootScope = createScope("", filePath);
     activeScope = rootScope;
     try {
-      await import(pathToFileURL(filePath).href);
-    } finally {
-      activeScope = null;
-    }
-    if (rootScope.children.length === 0) {
-      throw new Error(
-        `Upstream test file registered no tests: ${filePath} (expected test(...) calls imported from "node:test")`,
-      );
-    }
-
-    const startIndex = cases.length;
-    const rootContext = createSuiteContext(filePath, filePath, filePath);
-    const testsToRun = rootScope.children.slice();
-    let runError = null;
-    try {
-      for (const hookFn of rootScope.beforeHooks) {
-        await runHook(hookFn, "before", rootContext, filePath, rootScope);
+      try {
+        await import(pathToFileURL(filePath).href);
+      } finally {
+        activeScope = null;
+        currentContext = null;
       }
-      for (const entry of testsToRun) {
-        await executeEntry(
-          entry,
-          "",
-          rootScope.beforeEachHooks,
-          rootScope.afterEachHooks,
-          filePath,
+      checkFatal();
+      if (rootScope.children.length === 0) {
+        throw new Error(
+          `Upstream test file registered no tests: ${filePath} (expected test(...) calls imported from "node:test")`,
         );
       }
-    } catch (error) {
-      runError = error;
-      throw error;
-    } finally {
-      let afterError = null;
-      for (const hookFn of rootScope.afterHooks) {
-        try {
-          await runHook(hookFn, "after", rootContext, filePath, rootScope);
-        } catch (error) {
-          if (afterError === null) {
-            afterError = error;
-          }
+
+      const startIndex = cases.length;
+      const rootContext = createContextProxy({}, "SuiteContext property", "", () => JSON.stringify(filePath));
+      const testsToRun = rootScope.children.slice();
+      let runError = null;
+      try {
+        for (const hookFn of rootScope.beforeHooks) {
+          await runHook(hookFn, "before", rootContext, rootScope);
+        }
+        for (const entry of testsToRun) {
+          await executeEntry(entry, "", rootScope.beforeEachHooks, rootScope.afterEachHooks, filePath);
+        }
+      } catch (error) {
+        runError = error;
+        throw error;
+      } finally {
+        const afterError = await runCleanupHooks(rootScope.afterHooks, "after", rootContext, rootScope, null, null);
+        if (runError === null && afterError !== null) {
+          throw afterError;
         }
       }
-      if (runError === null && afterError !== null) {
-        throw afterError;
+
+      checkFatal();
+
+      const unrunEntries = fileRegisteredEntries.filter((entry) => !entry.handled);
+      if (unrunEntries.length > 0) {
+        const names = unrunEntries
+          .map((entry) =>
+            JSON.stringify(entry.parentPrefixHint ? `${entry.parentPrefixHint}: ${entry.name}` : entry.name),
+          )
+          .join(", ");
+        throw new Error(`Registered test(s) never ran in ${filePath}: ${names}`);
       }
-    }
 
-    const unrunEntries = fileRegisteredEntries.filter((entry) => !entry.handled);
-    if (unrunEntries.length > 0) {
-      const names = unrunEntries
-        .map((entry) =>
-          JSON.stringify(
-            entry.parentPrefixHint
-              ? `${entry.parentPrefixHint}: ${entry.name}`
-              : entry.name,
-          ),
-        )
-        .join(", ");
-      throw new Error(`Registered test(s) never ran in ${filePath}: ${names}`);
-    }
-
-    const addedCases = cases.slice(startIndex);
-    const matchingCount = addedCases.filter((testCase) =>
-      expectedKind === "valid" ? testCase.valid : !testCase.valid,
-    ).length;
-    if (matchingCount === 0) {
-      throw new Error(
-        `Upstream test file yielded no ${expectedKind} parse cases: ${filePath} (expected at least one single-argument JSON5.parse ${expectedKind === "valid" ? "value" : "SyntaxError"} assertion)`,
-      );
+      const addedCases = cases.slice(startIndex);
+      const matchingCount = addedCases.filter((testCase) =>
+        expectedKind === "valid" ? testCase.valid : !testCase.valid,
+      ).length;
+      if (matchingCount === 0) {
+        throw new Error(
+          `Upstream test file yielded no ${expectedKind} parse cases: ${filePath} (expected at least one single-argument JSON5.parse ${expectedKind === "valid" ? "value" : "SyntaxError"} assertion)`,
+        );
+      }
+    } finally {
+      currentTest = null;
+      currentContext = null;
+      currentFilePath = null;
     }
   }
 
@@ -936,19 +701,11 @@ async function main() {
     it: itFn,
     describe: describeFn,
     suite: suiteFn,
-    skip: testFn.skip,
-    todo: testFn.todo,
-    only: testFn.only,
-    expectFailure: testFn.expectFailure,
     before: beforeFn,
     after: afterFn,
     beforeEach: beforeEachFn,
     afterEach: afterEachFn,
     mock: unsupportedMock,
-    run: unsupportedRun,
-    snapshot: unsupportedSnapshot,
-    testAssert: unsupportedTestAssert,
-    getTestContext: unsupportedGetTestContext,
     assert: assertHarness,
     strictAssert: strictAssertHarness,
     json5: wrappedJSON5,
@@ -963,47 +720,26 @@ async function main() {
         if (specifier === "node:assert" || specifier === "assert") {
           return { shortCircuit: true, url: "goccia-json5-virtual:assert" };
         }
-        if (
-          specifier === "node:assert/strict" ||
-          specifier === "assert/strict"
-        ) {
-          return {
-            shortCircuit: true,
-            url: "goccia-json5-virtual:assert-strict",
-          };
+        if (specifier === "node:assert/strict" || specifier === "assert/strict") {
+          return { shortCircuit: true, url: "goccia-json5-virtual:assert-strict" };
         }
-        if (specifier.startsWith("node:") || Module.isBuiltin(specifier)) {
-          const builtinName = specifier.startsWith("node:")
-            ? specifier.slice("node:".length)
-            : specifier;
-          if (
-            DISALLOWED_NODE_BUILTINS.has(builtinName) ||
-            builtinName.startsWith("test/")
-          ) {
-            throw new Error(
-              `Unsupported Node.js built-in import "${specifier}" in ${formatLocation(context.parentURL)}`,
-            );
+        let resolvedDetail = "";
+        if (!specifier.startsWith("node:") && !Module.isBuiltin(specifier)) {
+          const resolved = nextResolve(specifier, context);
+          const resolvedUrlBase = resolved.url.split(/[?#]/, 1)[0];
+          if (resolvedUrlBase === libIndexUrl) {
+            return { shortCircuit: true, url: "goccia-json5-virtual:lib" };
           }
-          return nextResolve(specifier, context);
-        }
-        const resolved = nextResolve(specifier, context);
-        const resolvedUrlBase = resolved.url.split(/[?#]/, 1)[0];
-        if (resolvedUrlBase === libIndexUrl) {
-          return { shortCircuit: true, url: "goccia-json5-virtual:lib" };
-        }
-        if (resolvedUrlBase.startsWith(libDirUrlPrefix)) {
-          throw new Error(
-            `Unsupported upstream library import "${specifier}" in ${formatLocation(context.parentURL)}: resolves to ${formatLocation(resolvedUrlBase)} (only lib/index.js is intercepted)`,
-          );
-        }
-        if (
-          resolvedUrlBase.startsWith(testDirUrlPrefix) &&
-          !resolvedUrlBase.includes("/node_modules/")
-        ) {
-          return resolved;
+          if (
+            resolvedUrlBase.startsWith(testDirUrlPrefix) &&
+            !resolvedUrlBase.includes("/node_modules/")
+          ) {
+            return resolved;
+          }
+          resolvedDetail = `: resolves to ${formatLocation(resolvedUrlBase)}`;
         }
         throw new Error(
-          `Unsupported import "${specifier}" in ${formatLocation(context.parentURL)}: resolves to ${formatLocation(resolvedUrlBase)} (only test/ helpers and lib/index.js are supported)`,
+          `Unsupported import "${specifier}" in ${formatLocation(context.parentURL)}${resolvedDetail} (only node:test, node:assert, node:assert/strict, test/ helpers, and lib/index.js are supported)`,
         );
       }
       return nextResolve(specifier, context);
@@ -1015,60 +751,19 @@ async function main() {
           format: "module",
           source:
             `const h = globalThis[Symbol.for("goccia.regenerateJson5Tests.harness")];\n` +
-            `export const test = h.test;\n` +
-            `export const it = h.it;\n` +
-            `export const describe = h.describe;\n` +
-            `export const suite = h.suite;\n` +
-            `export const skip = h.skip;\n` +
-            `export const todo = h.todo;\n` +
-            `export const only = h.only;\n` +
-            `export const expectFailure = h.expectFailure;\n` +
-            `export const before = h.before;\n` +
-            `export const after = h.after;\n` +
-            `export const beforeEach = h.beforeEach;\n` +
-            `export const afterEach = h.afterEach;\n` +
-            `export const mock = h.mock;\n` +
-            `export const run = h.run;\n` +
-            `export const snapshot = h.snapshot;\n` +
-            `export const assert = h.testAssert;\n` +
-            `export const getTestContext = h.getTestContext;\n` +
+            `export const { test, it, describe, suite, before, after, beforeEach, afterEach, mock } = h;\n` +
             `export default h.test;\n`,
         };
       }
-      if (
-        url === "goccia-json5-virtual:assert" ||
-        url === "goccia-json5-virtual:assert-strict"
-      ) {
-        const prop =
-          url === "goccia-json5-virtual:assert-strict"
-            ? "strictAssert"
-            : "assert";
+      if (url === "goccia-json5-virtual:assert" || url === "goccia-json5-virtual:assert-strict") {
+        const prop = url === "goccia-json5-virtual:assert-strict" ? "strictAssert" : "assert";
         return {
           shortCircuit: true,
           format: "module",
           source:
             `const a = globalThis[Symbol.for("goccia.regenerateJson5Tests.harness")].${prop};\n` +
             `export default a;\n` +
-            `export const ok = a.ok;\n` +
-            `export const equal = a.equal;\n` +
-            `export const strictEqual = a.strictEqual;\n` +
-            `export const deepStrictEqual = a.deepStrictEqual;\n` +
-            `export const deepEqual = a.deepEqual;\n` +
-            `export const throws = a.throws;\n` +
-            `export const strict = a.strict;\n` +
-            `export const match = a.match;\n` +
-            `export const doesNotMatch = a.doesNotMatch;\n` +
-            `export const doesNotThrow = a.doesNotThrow;\n` +
-            `export const fail = a.fail;\n` +
-            `export const ifError = a.ifError;\n` +
-            `export const notEqual = a.notEqual;\n` +
-            `export const notStrictEqual = a.notStrictEqual;\n` +
-            `export const notDeepEqual = a.notDeepEqual;\n` +
-            `export const notDeepStrictEqual = a.notDeepStrictEqual;\n` +
-            `export const partialDeepStrictEqual = a.partialDeepStrictEqual;\n` +
-            `export const rejects = a.rejects;\n` +
-            `export const doesNotReject = a.doesNotReject;\n` +
-            `export const AssertionError = a.AssertionError;\n`,
+            `export const { ok, equal, strictEqual, deepStrictEqual, deepEqual, throws, strict } = a;\n`,
         };
       }
       if (url === "goccia-json5-virtual:lib") {
@@ -1077,8 +772,7 @@ async function main() {
           format: "module",
           source:
             `const j = globalThis[Symbol.for("goccia.regenerateJson5Tests.harness")].json5;\n` +
-            `export const parse = j.parse;\n` +
-            `export const stringify = j.stringify;\n` +
+            `export const { parse, stringify } = j;\n` +
             `export default j;\n`,
         };
       }
@@ -1101,9 +795,7 @@ async function main() {
   const seenIds = new Set();
   for (const testCase of cases) {
     if (seenIds.has(testCase.id)) {
-      throw new Error(
-        `Duplicate generated test case id: ${JSON.stringify(testCase.id)}`,
-      );
+      throw new Error(`Duplicate generated test case id: ${JSON.stringify(testCase.id)}`);
     }
     seenIds.add(testCase.id);
   }
