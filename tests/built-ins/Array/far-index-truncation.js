@@ -33,7 +33,8 @@ const getNurseryBytes = () => {
 
 // Calibrates bytes allocated before and during the tracked store, then sweeps
 // fillNurseryLeaving across that window so a minor collection falls inside the store
-// regardless of nursery size or surrounding allocations.
+// regardless of nursery size or surrounding allocations. Throws when none does, so no
+// test passes without one: the helper's steps bypass a nursery below about 3 KiB.
 const sweepCollectionInStore = (body) => {
   const nursery = getNurseryBytes();
   let beforeStore = 0;
@@ -78,21 +79,25 @@ const sweepCollectionInStore = (body) => {
       if (collectionsInStore > 0 && --remainingAfterHit <= 0) break;
     }
   }
-  return collectionsInStore;
+  if (collectionsInStore === 0) {
+    throw new Error(
+      "sweepCollectionInStore: no minor collection fell inside the tracked store (nursery measured as " +
+        nursery + " bytes), so the test did not reach the store it is about"
+    );
+  }
 };
 
 describe.runIf(hasGocciaGc)("Array far-index length truncation across garbage collection", () => {
   test("arr.length = 10 removes a far element when collection falls during assignment", () => {
     let badLength = 0;
     let surviving = 0;
-    const collections = sweepCollectionInStore((trackStore) => {
+    sweepCollectionInStore((trackStore) => {
       const arr = [];
       trackStore(() => { arr[FAR] = "far"; });
       arr.length = 10;
       if (arr.length !== 10) badLength += 1;
       if (arr[FAR] !== undefined) surviving += 1;
     });
-    expect(collections).toBeGreaterThan(0);
     expect(badLength).toBe(0);
     expect(surviving).toBe(0);
   });
@@ -100,14 +105,13 @@ describe.runIf(hasGocciaGc)("Array far-index length truncation across garbage co
   test("Object.defineProperty on length removes a far element across collection", () => {
     let badLength = 0;
     let surviving = 0;
-    const collections = sweepCollectionInStore((trackStore) => {
+    sweepCollectionInStore((trackStore) => {
       const arr = [];
       trackStore(() => { arr[FAR] = "far"; });
       Object.defineProperty(arr, "length", { value: 10 });
       if (arr.length !== 10) badLength += 1;
       if (arr[FAR] !== undefined) surviving += 1;
     });
-    expect(collections).toBeGreaterThan(0);
     expect(badLength).toBe(0);
     expect(surviving).toBe(0);
   });
@@ -116,14 +120,13 @@ describe.runIf(hasGocciaGc)("Array far-index length truncation across garbage co
     let badResult = 0;
     let badLength = 0;
     let surviving = 0;
-    const collections = sweepCollectionInStore((trackStore) => {
+    sweepCollectionInStore((trackStore) => {
       const arr = [];
       trackStore(() => { arr[FAR] = "far"; });
       if (!Reflect.defineProperty(arr, "length", { value: 10 })) badResult += 1;
       if (arr.length !== 10) badLength += 1;
       if (arr[FAR] !== undefined) surviving += 1;
     });
-    expect(collections).toBeGreaterThan(0);
     expect(badResult).toBe(0);
     expect(badLength).toBe(0);
     expect(surviving).toBe(0);
@@ -133,14 +136,13 @@ describe.runIf(hasGocciaGc)("Array far-index length truncation across garbage co
     let badResult = 0;
     let badLength = 0;
     let surviving = 0;
-    const collections = sweepCollectionInStore((trackStore) => {
+    sweepCollectionInStore((trackStore) => {
       const arr = [];
       trackStore(() => { arr[FAR] = "far"; });
       if (!Reflect.set(arr, "length", 10)) badResult += 1;
       if (arr.length !== 10) badLength += 1;
       if (arr[FAR] !== undefined) surviving += 1;
     });
-    expect(collections).toBeGreaterThan(0);
     expect(badResult).toBe(0);
     expect(badLength).toBe(0);
     expect(surviving).toBe(0);
@@ -150,7 +152,7 @@ describe.runIf(hasGocciaGc)("Array far-index length truncation across garbage co
     let badDense = 0;
     let badLength = 0;
     let surviving = 0;
-    const collections = sweepCollectionInStore((trackStore) => {
+    sweepCollectionInStore((trackStore) => {
       const arr = [1, 2, 3];
       trackStore(() => { arr[FAR] = "far"; });
       arr.length = 10;
@@ -158,7 +160,6 @@ describe.runIf(hasGocciaGc)("Array far-index length truncation across garbage co
       if (arr[0] !== 1 || arr[1] !== 2 || arr[2] !== 3 || arr[3] !== undefined) badDense += 1;
       if (arr[FAR] !== undefined) surviving += 1;
     });
-    expect(collections).toBeGreaterThan(0);
     expect(badDense).toBe(0);
     expect(badLength).toBe(0);
     expect(surviving).toBe(0);
@@ -167,14 +168,13 @@ describe.runIf(hasGocciaGc)("Array far-index length truncation across garbage co
   test("arr.length = 0 removes a far element across collection", () => {
     let badLength = 0;
     let surviving = 0;
-    const collections = sweepCollectionInStore((trackStore) => {
+    sweepCollectionInStore((trackStore) => {
       const arr = [];
       trackStore(() => { arr[FAR] = "far"; });
       arr.length = 0;
       if (arr.length !== 0) badLength += 1;
       if (arr[FAR] !== undefined) surviving += 1;
     });
-    expect(collections).toBeGreaterThan(0);
     expect(badLength).toBe(0);
     expect(surviving).toBe(0);
   });
@@ -183,7 +183,7 @@ describe.runIf(hasGocciaGc)("Array far-index length truncation across garbage co
     let badPop = 0;
     let badLength = 0;
     let surviving = 0;
-    const collections = sweepCollectionInStore((trackStore) => {
+    sweepCollectionInStore((trackStore) => {
       const arr = [];
       trackStore(() => { arr[FAR] = "far"; });
       const popped = arr.pop();
@@ -191,7 +191,6 @@ describe.runIf(hasGocciaGc)("Array far-index length truncation across garbage co
       if (arr.length !== FAR) badLength += 1;
       if (arr[FAR] !== undefined) surviving += 1;
     });
-    expect(collections).toBeGreaterThan(0);
     expect(badPop).toBe(0);
     expect(badLength).toBe(0);
     expect(surviving).toBe(0);
@@ -201,7 +200,7 @@ describe.runIf(hasGocciaGc)("Array far-index length truncation across garbage co
     let badShift = 0;
     let badLength = 0;
     let badElements = 0;
-    const collections = sweepCollectionInStore((trackStore) => {
+    sweepCollectionInStore((trackStore) => {
       const arr = ["head"];
       trackStore(() => { arr[FAR] = "far"; });
       const shifted = arr.shift();
@@ -209,7 +208,6 @@ describe.runIf(hasGocciaGc)("Array far-index length truncation across garbage co
       if (arr.length !== FAR) badLength += 1;
       if (arr[FAR - 1] !== "far" || arr[FAR] !== undefined) badElements += 1;
     });
-    expect(collections).toBeGreaterThan(0);
     expect(badShift).toBe(0);
     expect(badLength).toBe(0);
     expect(badElements).toBe(0);
@@ -219,7 +217,7 @@ describe.runIf(hasGocciaGc)("Array far-index length truncation across garbage co
     let badRemoved = 0;
     let badLength = 0;
     let surviving = 0;
-    const collections = sweepCollectionInStore((trackStore) => {
+    sweepCollectionInStore((trackStore) => {
       const arr = [];
       trackStore(() => { arr[FAR] = "far"; });
       const removed = arr.splice(FAR, 1);
@@ -227,7 +225,6 @@ describe.runIf(hasGocciaGc)("Array far-index length truncation across garbage co
       if (arr.length !== FAR) badLength += 1;
       if (arr[FAR] !== undefined) surviving += 1;
     });
-    expect(collections).toBeGreaterThan(0);
     expect(badRemoved).toBe(0);
     expect(badLength).toBe(0);
     expect(surviving).toBe(0);
@@ -236,7 +233,7 @@ describe.runIf(hasGocciaGc)("Array far-index length truncation across garbage co
   test("fill() writing a far index after a length-shrinking coercion extends length and truncates cleanly", () => {
     let badExtended = 0;
     let surviving = 0;
-    const collections = sweepCollectionInStore((trackStore) => {
+    sweepCollectionInStore((trackStore) => {
       const arr = new Array(FAR + 1);
       const start = {
         valueOf() {
@@ -249,7 +246,6 @@ describe.runIf(hasGocciaGc)("Array far-index length truncation across garbage co
       arr.length = 10;
       if (arr.length !== 10 || arr[FAR] !== undefined) surviving += 1;
     });
-    expect(collections).toBeGreaterThan(0);
     expect(badExtended).toBe(0);
     expect(surviving).toBe(0);
   });
@@ -257,7 +253,7 @@ describe.runIf(hasGocciaGc)("Array far-index length truncation across garbage co
   test("assigning a fifth far index extends length and removes that element on truncation across collection", () => {
     let badExtended = 0;
     let badAfter = 0;
-    const collections = sweepCollectionInStore((trackStore) => {
+    sweepCollectionInStore((trackStore) => {
       const arr = [];
       arr[FAR] = "a";
       arr[FAR + 1] = "b";
@@ -277,7 +273,6 @@ describe.runIf(hasGocciaGc)("Array far-index length truncation across garbage co
         badAfter += 1;
       }
     });
-    expect(collections).toBeGreaterThan(0);
     expect(badExtended).toBe(0);
     expect(badAfter).toBe(0);
   });
@@ -286,7 +281,7 @@ describe.runIf(hasGocciaGc)("Array far-index length truncation across garbage co
     let badExtended = 0;
     let missingThrow = 0;
     let badState = 0;
-    const collections = sweepCollectionInStore((trackStore) => {
+    sweepCollectionInStore((trackStore) => {
       const arr = [];
       Object.defineProperty(arr, FAR, PINNED_DESC);
       arr[FAR + 1] = "a";
@@ -310,7 +305,6 @@ describe.runIf(hasGocciaGc)("Array far-index length truncation across garbage co
         badState += 1;
       }
     });
-    expect(collections).toBeGreaterThan(0);
     expect(badExtended).toBe(0);
     expect(missingThrow).toBe(0);
     expect(badState).toBe(0);
