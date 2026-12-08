@@ -531,8 +531,8 @@ function ReserveHeap(Bytes: Int64): Boolean;
   elements a longer length allocates reserved first (ReserveHeap): False with the RangeError when they do not fit.
   Collects }
 function ArraySetLengthReserved(A: TValue; NewLen: Int64): Boolean;
-{ 10.4.2.4 ArraySetLength steps 3-5: converts V with ToUint32 then ToNumber (rooting V across the first conversion),
-  throws RangeError unless SameValueZero(newLength, numberLength), and returns newLength. Collects }
+{ ES2026 §10.4.2.4 ArraySetLength(A, Desc) steps 3-5: converts V with ToUint32 then ToNumber (rooting V across the
+  first conversion), throws RangeError unless SameValueZero(newLen, numberLen), and returns newLen. Collects }
 function ArrayLengthFromValue(V: TValue; var NewLen: Int64): Boolean;
 function ErrorHostSuggestion(E: TValue; out Text: UnicodeString): Boolean;
 function ErrorSourceLocation(E: TValue; out Source: UnicodeString; out Line, Column: Integer): Boolean;
@@ -3395,7 +3395,7 @@ begin
   Result := True;
 end;
 
-{ ES2026 §10.4.2.4 ArraySetLength steps 3-5 }
+{ ES2026 §10.4.2.4 ArraySetLength(A, Desc) steps 3-5 }
 function ArrayLengthFromValue(V: TValue; var NewLen: Int64): Boolean;
 var D1, D2: Double; U: UInt32;
 begin
@@ -3413,9 +3413,9 @@ begin
     Exit(False);
   end;
   PopRoots(1);
-  { ES2026 §10.4.2.4 step 3: newLength is ToUint32(V) }
+  { ES2026 §10.4.2.4 step 3: newLen is ToUint32(V) }
   U := DoubleToUint32Mod(D1);
-  { ES2026 §10.4.2.4 step 5: throw RangeError unless SameValueZero(newLength, numberLength) }
+  { ES2026 §10.4.2.4 step 5: throw RangeError unless SameValueZero(newLen, numberLen) }
   if IsNaN(D2) or (Double(U) <> D2) then
     Exit(ThrowError('RangeError', 'Invalid array length'));
   NewLen := Int64(U);
@@ -4457,7 +4457,8 @@ begin
       if not ArrayLengthFromValue(V, NewLen) then begin PopRoots(1); Exit(False); end;
       O := ObjOf(RootAt(TempTop - 1));
       PopRoots(1);
-      { 10.2.4.? a read-only length the conversion made (a valueOf that froze the array): false }
+      { ES2026 §10.4.2.4 ArraySetLength(A, Desc) steps 12-13: a read-only length the conversion made (a valueOf
+        that froze the array): false }
       if (O^.OFlags and 128) <> 0 then begin SetFailReason := sfReadOnly; Ok := False; Exit(True); end;
       if NewLen < ArrayLength(O) then
       begin

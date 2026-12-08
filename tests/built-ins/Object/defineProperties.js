@@ -245,3 +245,17 @@ test("Object.defineProperties throws RangeError on array length when valueOf ret
   expect(value.calls).toBe(2);
   expect(arr.length).toBe(2);
 });
+
+test("Object.defineProperties throws RangeError on array length for -1", () => {
+  const arr = [1, 2];
+  expect(() => Object.defineProperties(arr, { length: { value: -1 } })).toThrow(RangeError);
+  expect(arr.length).toBe(2);
+});
+
+test("Object.defineProperties throws RangeError on array length when valueOf returns -1 then 0", () => {
+  const arr = [1, 2];
+  const value = definePropsLengthPair(-1, 0);
+  expect(() => Object.defineProperties(arr, { length: { value } })).toThrow(RangeError);
+  expect(value.calls).toBe(2);
+  expect(arr.length).toBe(2);
+});

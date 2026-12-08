@@ -484,8 +484,8 @@ begin
     if D.HasWritable and not D.Writable then P^.OFlags := P^.OFlags or ofLenReadOnly or ofElemGuard;
     Exit(True);
   end;
-  { ES2026 §10.4.2.4 steps 3-5: convert D.Value with ToUint32 and ToNumber (rooting D.Value across the first
-    conversion inside ArrayLengthFromValue) and require SameValueZero(newLength, numberLength) }
+  { ES2026 §10.4.2.4 ArraySetLength(A, Desc) steps 3-5: ToUint32 and ToNumber of D.Value, which must agree
+    (SameValueZero(newLen, numberLen)) }
   PushRoot(O);
   if not ArrayLengthFromValue(D.Value, NewLen) then begin PopRoots(1); Exit(False); end;
   { the conversions ran the value's valueOf, which may have failed a write of its own: this define's refusals below

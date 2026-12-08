@@ -319,6 +319,20 @@ describe("Reflect.defineProperty", () => {
     expect(arr.length).toBe(2);
   });
 
+  test("throws RangeError on array length for -1", () => {
+    const arr = [1, 2];
+    expect(() => Reflect.defineProperty(arr, "length", { value: -1 })).toThrow(RangeError);
+    expect(arr.length).toBe(2);
+  });
+
+  test("throws RangeError on array length when valueOf returns -1 then 0", () => {
+    const arr = [1, 2];
+    const value = makePair(-1, 0);
+    expect(() => Reflect.defineProperty(arr, "length", { value })).toThrow(RangeError);
+    expect(value.calls).toBe(2);
+    expect(arr.length).toBe(2);
+  });
+
   test("returns false on a read-only array length after two conversions for a different valid length", () => {
     const arr = [1, 2];
     Object.defineProperty(arr, "length", { writable: false });
