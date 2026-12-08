@@ -3060,6 +3060,367 @@ console.log("Arrow return types that are function or constructor types...");
   }
 }
 
+// -- Expressions inside type syntax (computed keys and defaults) -----------------
+
+console.log("Expressions inside type syntax (computed keys and defaults)...");
+{
+  // #2729: computed property keys and parameter/destructuring defaults inside
+  // type syntax are stepped over as expressions, while type syntax outside or
+  // after them — and index signatures / mapped types — remains validated.
+  const rejected = [
+    {
+      desc: "call in member type after a computed key holding '<'",
+      source: "let x: { [a < b]: number(1) };\n",
+      message: 'Unexpected "(" after the type "number"',
+      line: 1,
+      column: 25,
+    },
+    {
+      desc: "two type names after a computed key holding '<'",
+      source: "let x: { [a < b]: string number };\n",
+      message: 'Unexpected "number" after the type "string"',
+      line: 1,
+      column: 26,
+    },
+    {
+      desc: "two type names in a parameter after a default holding '<'",
+      source: "const f = (): (x = a < b, y: string number) => number => 5;\n",
+      message: 'Unexpected "number" after the type "string"',
+      line: 1,
+      column: 37,
+    },
+    {
+      desc: "two type names in the type annotation after a computed-key binding parameter",
+      source: "const f = (): ({ [a < b]: z }: string number) => number => 5;\n",
+      message: 'Unexpected "number" after the type "string"',
+      line: 1,
+      column: 39,
+    },
+    {
+      desc: "'<<' inside a mapped type constraint stays rejected",
+      source: "let x: { [K in a << b]: number };\n",
+      message: '"<<" is not valid type syntax',
+      line: 1,
+      column: 18,
+    },
+    {
+      desc: "line break after 'out' type parameter modifier on a computed-key method signature stays rejected",
+      source: "let x: { [a < b]<out\n  T>(): T };\n",
+      message: 'Unexpected "T" after the type "out"',
+      line: 2,
+      column: 3,
+    },
+    {
+      desc: "mismatched closer '[)' in variable annotation is rejected instead of swallowing the rest of the file",
+      source: 'let v: [) = 1;\nconsole.log("second");\n',
+      message: 'Unexpected ")" in type syntax',
+      line: 1,
+      column: 9,
+    },
+    {
+      desc: "mismatched closer '>' inside '(' in variable annotation is rejected instead of swallowing the rest of the file",
+      source: 'let v: Array<(number> = 1;\nconsole.log("second");\n',
+      message: 'Unexpected ">" in type syntax',
+      line: 1,
+      column: 21,
+    },
+    {
+      desc: "mismatched closer '[)' in interface heritage is rejected instead of swallowing the rest of the file",
+      source: 'interface I extends A<[)> { } console.log("ok");\n',
+      message: 'Unexpected ")" in type syntax',
+      line: 1,
+      column: 24,
+    },
+    {
+      desc: "stray closer ')' in variable annotation is rejected",
+      source: 'let v: number) = 1;\nconsole.log("after");\n',
+      message: 'Unexpected ")" in type syntax',
+      line: 1,
+      column: 14,
+    },
+    {
+      desc: "unclosed '[' in variable annotation is rejected instead of swallowing the rest of the file",
+      source: 'let v: [number = 1;\nconsole.log("after");\n',
+      message: 'Unclosed "[" in type syntax',
+      line: 1,
+      column: 8,
+    },
+    {
+      desc: "mismatched closer '[)' in declare class type parameter is rejected",
+      source: 'declare class D<T = [)> { }\nconsole.log("after");\n',
+      message: 'Unexpected ")" in type syntax',
+      line: 1,
+      column: 22,
+    },
+    {
+      desc: "unclosed interface body is rejected instead of swallowing the rest of the file",
+      source: 'interface I { a: number\nconsole.log("after");\n',
+      message: 'Unclosed "{" in type syntax',
+      line: 1,
+      column: 13,
+    },
+    {
+      desc: "mismatched closer '[)' in class type parameter is rejected",
+      source: 'class C<T = [)> { }\nconsole.log("after");\n',
+      message: 'Unexpected ")" in type syntax',
+      line: 1,
+      column: 14,
+    },
+    {
+      desc: "adjacent names in parameter default are rejected",
+      source: 'let v: (x = a b) => number = () => 1;\n',
+      message: 'Unexpected "b" in expression',
+      line: 1,
+      column: 15,
+    },
+    {
+      desc: "adjacent names in object type computed key are rejected",
+      source: 'let v: { [a b]: number } = {};\n',
+      message: 'Unexpected "b" in expression',
+      line: 1,
+      column: 13,
+    },
+    {
+      desc: "unparenthesized arrow after binary operator in parameter default is rejected",
+      source: 'let v: (x = a + (y) => y) => number = () => 1;\n',
+      message: 'Unexpected "=>" in expression',
+      line: 1,
+      column: 21,
+    },
+    {
+      desc: "assignment operator after unparenthesized assertion in parameter default is rejected",
+      source: 'let v: (x = a as number /= b) => number = () => 1;\n',
+      message: 'Unexpected "/=" after asserted type',
+      line: 1,
+      column: 25,
+    },
+    {
+      desc: "top-level colon without '?' in computed key is rejected",
+      source: 'let v: { [a + 1 : b]: number } = {};\n',
+      message: 'Unexpected ":" in expression',
+      line: 1,
+      column: 17,
+    },
+    {
+      desc: "unparenthesized return-typed arrow after '<' in computed key is rejected",
+      source: 'let v: { [a < (y: number): number => y]: number } = {};\n',
+      message: 'Unexpected "=>" in expression',
+      line: 1,
+      column: 35,
+    },
+    {
+      desc: "unparenthesized void return-typed arrow after '+' in parameter default is rejected",
+      source: 'let v: (x = a + (): void => 1) => number = () => 1;\n',
+      message: 'Unexpected "=>" in expression',
+      line: 1,
+      column: 26,
+    },
+    {
+      desc: "top-level colon after asserted type without '?' in computed key is rejected",
+      source: 'let v: { [a as number : b]: number } = {};\n',
+      message: 'Unexpected ":" in expression',
+      line: 1,
+      column: 23,
+    },
+    {
+      desc: "fat arrow directly after non-parenthesized asserted type in computed key is rejected",
+      source: 'let v: { [a as number => b]: number } = {};\n',
+      message: 'Unexpected "=>" in expression',
+      line: 1,
+      column: 23,
+    },
+    {
+      desc: "statement keyword after operand in computed key is rejected",
+      source: 'let v: { [a if]: number } = {};\n',
+      message: 'Unexpected "if" in expression',
+      line: 1,
+      column: 13,
+    },
+    {
+      desc: "unparenthesized arrow after unary '!' in parameter default is rejected",
+      source: 'let v: (x = !(y) => y) => number = () => 1;\n',
+      message: 'Unexpected "=>" in expression',
+      line: 1,
+      column: 18,
+    },
+    {
+      desc: "assignment operator after unparenthesized satisfies assertion in parameter default is rejected",
+      source: 'let v: (x = a satisfies number = b) => number = () => 1;\n',
+      message: 'Unexpected "=" after asserted type',
+      line: 1,
+      column: 32,
+    },
+    {
+      desc: "adjacent names in computed key inside as assertion are rejected",
+      source: 'const x = 1 as { [a b]: number };\n',
+      message: 'Unexpected "b" in expression',
+      line: 1,
+      column: 21,
+    },
+    {
+      desc: "unparenthesized return-typed arrow after binary operator inside as assertion is rejected",
+      source: 'const x = 1 as (y = a + (z: number): number => z) => number;\n',
+      message: 'Unexpected "=>" in expression',
+      line: 1,
+      column: 45,
+    },
+    {
+      desc: "assignment after unparenthesized assertion inside as assertion default is rejected",
+      source: 'const x = 1 as (y = a as number /= b) => number;\n',
+      message: 'Unexpected "/=" after asserted type',
+      line: 1,
+      column: 33,
+    },
+    {
+      desc: "stray top-level colon in computed key inside as assertion is rejected",
+      source: 'const x = 1 as { [a + 1 : b]: number };\n',
+      message: 'Unexpected ":" in expression',
+      line: 1,
+      column: 25,
+    },
+    {
+      desc: "adjacent names in computed key inside satisfies assertion are rejected",
+      source: 'const x = 1 satisfies { [a b]: number };\n',
+      message: 'Unexpected "b" in expression',
+      line: 1,
+      column: 28,
+    },
+    {
+      desc: "unparenthesized return-typed arrow after '<' inside satisfies assertion is rejected",
+      source: 'const x = 1 satisfies (y = a < (z: number): number => z) => number;\n',
+      message: 'Unexpected "=>" in expression',
+      line: 1,
+      column: 52,
+    },
+    {
+      desc: "assignment after unparenthesized satisfies assertion inside satisfies default is rejected",
+      source: 'const x = 1 satisfies (y = a satisfies number = b) => number;\n',
+      message: 'Unexpected "=" after asserted type',
+      line: 1,
+      column: 47,
+    },
+    {
+      desc: "stray top-level colon in computed key inside satisfies assertion is rejected",
+      source: 'const x = 1 satisfies { [a + 1 : b]: number };\n',
+      message: 'Unexpected ":" in expression',
+      line: 1,
+      column: 32,
+    },
+    {
+      desc: "adjacent names in computed key inside generic arrow type parameter are rejected",
+      source: 'const f = <T = { [a b]: number }>(x: T) => x;\n',
+      message: 'Unexpected "b" in expression',
+      line: 1,
+      column: 21,
+    },
+    {
+      desc: "unparenthesized return-typed arrow after '+' inside generic arrow type parameter is rejected",
+      source: 'const f = <T = (y = a + (z: number): number => z) => number>(x: T) => x;\n',
+      message: 'Unexpected "=>" in expression',
+      line: 1,
+      column: 45,
+    },
+    {
+      desc: "assignment after unparenthesized assertion inside generic arrow type parameter is rejected",
+      source: 'const f = <T = (y = a as number /= b) => number>(x: T) => x;\n',
+      message: 'Unexpected "/=" after asserted type',
+      line: 1,
+      column: 33,
+    },
+    {
+      desc: "stray top-level colon in computed key inside generic arrow type parameter is rejected",
+      source: 'const f = <T = { [a + 1 : b]: number }>(x: T) => x;\n',
+      message: 'Unexpected ":" in expression',
+      line: 1,
+      column: 25,
+    },
+    {
+      desc: "mismatched closer '[)' in declare class extends type arguments is rejected",
+      source: 'declare class D extends B<A<[)> {}\nconsole.log("after");\n',
+      message: 'Unexpected ")" in type syntax',
+      line: 1,
+      column: 30,
+    },
+    {
+      desc: "mismatched closer '[)' in declare class implements clause after extends expression is rejected",
+      source: 'declare class D extends f(a > b) implements I<[)> {}\nconsole.log("after");\n',
+      message: 'Unexpected ")" in type syntax',
+      line: 1,
+      column: 48,
+    },
+    {
+      desc: "unparenthesized arrow with function return type after '+' in parameter default is rejected",
+      source: 'let v: (x = a + (): () => void => 1) => number = () => 1;\n',
+      message: 'Unexpected "=>" in expression',
+      line: 1,
+      column: 32,
+    },
+  ] as const;
+
+  const tmp = mkdtemp("goccia-expr-in-type-syntax-");
+  try {
+    for (const { desc, source, message, line, column } of rejected) {
+      const path = join(tmp, "rejected.ts");
+      writeFileSync(path, source);
+      assertSyntaxError("", desc, [path], {
+        messageIncludes: message,
+        line,
+        column,
+      });
+    }
+
+    // Type-bracket errors outside assertions print a bracket suggestion rather
+    // than the assertion-specific parenthesization suggestion.
+    const bracketSuggPath = join(tmp, "bracket-suggestion.ts");
+    writeFileSync(bracketSuggPath, "let v: [) = 1;\n");
+    const bracketSuggRes = Bun.spawnSync([RUNNER, bracketSuggPath], {
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const bracketSuggText = normalizeLineEndings(
+      bracketSuggRes.stdout.toString() + bracketSuggRes.stderr.toString(),
+    );
+    if (bracketSuggRes.exitCode !== 1)
+      throw new Error(`bracket suggestion: expected exit 1, got ${bracketSuggRes.exitCode}`);
+    if (!bracketSuggText.includes("Suggestion: Match each opening and closing bracket in the type syntax"))
+      throw new Error(`bracket suggestion: unexpected output ${JSON.stringify(bracketSuggText)}`);
+    if (bracketSuggText.includes("parenthesize the assertion"))
+      throw new Error(`bracket suggestion: should not mention assertions: ${JSON.stringify(bracketSuggText)}`);
+
+    // Under --warning-unsupported-features, an unbalanced bracket in a skipped
+    // function signature is a SyntaxError, while an unclosed body still ends
+    // with the block-skipper's `Expected "}"` message.
+    const warnSigPath = join(tmp, "warn-sig-unbalanced.ts");
+    writeFileSync(warnSigPath, 'function foo(h: [) { return 1; }\nconsole.log("after");\n');
+    assertSyntaxError(
+      "",
+      "unbalanced bracket in warning-skipped function signature is rejected",
+      ["--warning-unsupported-features", warnSigPath],
+      { messageIncludes: 'Unexpected ")" in type syntax', line: 1, column: 18 },
+    );
+    const warnBodyPath = join(tmp, "warn-body-unclosed.js");
+    writeFileSync(warnBodyPath, 'function foo(s) { if (s) /}/.test(s); return 1;\n');
+    assertSyntaxError(
+      "",
+      "unclosed body of warning-skipped function keeps Expected '}' message",
+      ["--warning-unsupported-features", warnBodyPath],
+      { messageIncludes: 'Expected "}"', line: 2, column: 1 },
+    );
+
+    // Under ASI, skipping a type alias must not lex a leading '/' on the next
+    // line as a division operator.
+    const asiPath = join(tmp, "asi-regex.ts");
+    writeFileSync(asiPath, 'type F = number\n/abc/.test("abc")\nconsole.log("ok");\n');
+    const asiRes = runLoaderJson("", ["--compat-asi", asiPath]);
+    if (asiRes.exitCode !== 0 || asiRes.json.ok !== true)
+      throw new Error(`ASI regex after type alias: expected exit 0, got exit ${asiRes.exitCode} ${JSON.stringify(asiRes.json.error)}`);
+    if (normalizeLineEndings(asiRes.json.output) !== "ok\n")
+      throw new Error(`ASI regex after type alias: expected "ok\\n", got ${JSON.stringify(asiRes.json.output)}`);
+  } finally {
+    clean(tmp);
+  }
+}
+
 // -- Line break before is, as and satisfies --------------------------------------
 
 console.log("Line break before is, as and satisfies...");
