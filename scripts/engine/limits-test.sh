@@ -207,4 +207,99 @@ got=$("$ENGINE" 2>&1); rc=$?
 [ "$got" = "Usage: goccia [options] <file>" ] && [ $rc -eq 2 ] ||
   { echo "FAIL no-file: exit $rc, output: $got"; fails=$((fails + 1)); }
 
+# pre-parser nesting limit and native stack guard (#2817): deeply nested source in lazy mode stops with the
+# nesting limit (or native stack guard on a small stack) and exit status 2 rather than overflowing the stack.
+NEST_MSG='parse error: Nesting exceeds the supported limit of 1024 levels'
+STACK_MSG='parse error: Nesting is too deep for the native stack that is left'
+python3 - "$D" <<'PY'
+import os, sys
+d = sys.argv[1]
+cases = [
+    ("preparse-parens", "const x = " + "(" * 100000 + "1" + ")" * 100000 + ";"),
+    ("preparse-arrays", "const x = " + "[" * 100000 + "1" + "]" * 100000 + ";"),
+    ("preparse-objects", "const x = " + "{a:" * 100000 + "1" + "}" * 100000 + ";"),
+    ("preparse-calls", "const f = v => v; const x = " + "f(" * 100000 + "1" + ")" * 100000 + ";"),
+    ("preparse-arrows", "const x = " + "() => " * 100000 + "1;"),
+    ("preparse-arrows-block", "const x = " + "() => { return " * 100000 + "1" + "; }" * 100000 + ";"),
+    ("preparse-templates", "const x = " + "`${" * 100000 + "1" + "}`" * 100000 + ";"),
+    ("preparse-blocks", "{" * 100000 + "1;" + "}" * 100000),
+    ("preparse-decl-array-pat", "const " + "[" * 100000 + "a" + "]" * 100000 + " = [];"),
+    ("preparse-decl-obj-pat", "const " + "{a:" * 100000 + "b" + "}" * 100000 + " = {};"),
+    ("preparse-decl-rest-pat", "const " + "[..." * 200000 + "a" + "]" * 200000 + " = [];"),
+    ("preparse-param-array-pat", "function f(" + "[" * 100000 + "a" + "]" * 100000 + ") {}"),
+    ("preparse-param-obj-pat", "function f(" + "{a:" * 100000 + "b" + "}" * 100000 + ") {}"),
+    ("preparse-param-default", "function f(a = " + "(" * 100000 + "1" + ")" * 100000 + ") {}"),
+    ("preparse-assign-array-pat", "let a; " + "[" * 100000 + "a" + "]" * 100000 + " = [];"),
+    ("preparse-assign-obj-pat", "let b; (" + "{a:" * 100000 + "b" + "}" * 100000 + " = {});"),
+    ("preparse-class-extends", "const C = " + "class extends " * 100000 + "class {}" + " {}" * 100000 + ";"),
+    ("preparse-class-in-field", "const C = " + "class { a = " * 100000 + "1" + " }" * 100000 + ";"),
+    ("preparse-class-in-method", "class C { " + "m() { class D { " * 100000 + "x() {}" + " } }" * 100000 + " }"),
+    ("preparse-class-in-static", "class C { " + "static { class D { " * 100000 + "x = 1;" + " } }" * 100000 + " }"),
+    ("preparse-class-decorator", "const d = () => x => x; const C = " + "@(d(" * 100000 + "1" + ")) class {}" * 100000 + ";"),
+    ("preparse-fn-decl", "function f() { " * 100000 + "return 1;" + " }" * 100000),
+    ("preparse-obj-method", "const o = " + "{ m() { return " * 100000 + "1" + "; } }" * 100000 + ";"),
+    ("preparse-cond-test", "const x = " + "(" * 100000 + "1" + " ? 2 : 3)" * 100000 + ";"),
+    ("preparse-cond-conseq", "const x = " + "1 ? " * 100000 + "2" + " : 3" * 100000 + ";"),
+    ("preparse-cond-alt", "const x = " + "1 ? 2 : " * 100000 + "3;"),
+    ("preparse-computed-member", "const a = {}; const x = " + "a[" * 100000 + "0" + "]" * 100000 + ";"),
+    ("preparse-opt-computed", "const a = {}; const x = " + "a?.[" * 100000 + "0" + "]" * 100000 + ";"),
+    ("preparse-yield-chain", "function* g() { return " + "yield " * 100000 + "1; }"),
+    ("preparse-exp-chain", "const x = " + "2 ** " * 100000 + "1;"),
+    ("preparse-assign-chain", "let a = 0; " + "a = " * 100000 + "1;"),
+    ("preparse-obj-computed-key", "const x = " + "{[" * 100000 + "1" + "]:1}" * 100000 + ";"),
+    ("preparse-array-spread", "const x = " + "[..." * 100000 + "[]" + "]" * 100000 + ";"),
+    ("preparse-if-else-if", "if (0) {} " + "else if (0) {} " * 100000 + "else {}"),
+    ("preparse-nested-for", "for (;0;) " * 100000 + "1;"),
+    ("preparse-nested-while", "while (0) " * 100000 + "1;"),
+    ("preparse-nested-do", "do " * 100000 + "1;" + " while (0);" * 100000),
+    ("preparse-nested-switch", "switch (0) { case 0: " * 100000 + "break;" + " }" * 100000),
+    ("preparse-nested-try", "try { " * 100000 + "1;" + " } catch {}" * 100000),
+    ("preparse-nested-labels", "".join(f"L{i}: " for i in range(100000)) + "1;"),
+    ("preparse-nested-with", "with ({}) " * 100000 + "1;"),
+    ("preparse-unary-bang", "const x = " + "!" * 250000 + "1;"),
+    ("preparse-await-chain", "async function f() { return " + "await " * 250000 + "1; }"),
+    ("preparse-inc-chain", "let x = 0; " + "++ " * 250000 + "x;"),
+    ("preparse-new-chain", "const C = function() {}; const x = " + "new " * 250000 + "C;"),
+]
+for name, src in cases:
+    with open(os.path.join(d, name + ".js"), "w") as f:
+        f.write(src + "\n")
+with open(os.path.join(d, "preparse-import-module.js"), "w") as f:
+    f.write('import("./preparse-parens.js").catch(e => console.log(e.name + ": " + e.message));\n')
+PY
+for name in \
+  preparse-parens preparse-arrays preparse-objects preparse-calls preparse-arrows preparse-arrows-block \
+  preparse-templates preparse-blocks preparse-decl-array-pat preparse-decl-obj-pat preparse-decl-rest-pat \
+  preparse-param-array-pat preparse-param-obj-pat preparse-param-default preparse-assign-array-pat \
+  preparse-assign-obj-pat preparse-class-extends preparse-class-in-field preparse-class-in-method \
+  preparse-class-in-static preparse-class-decorator preparse-fn-decl preparse-obj-method \
+  preparse-cond-test preparse-cond-conseq preparse-cond-alt preparse-computed-member preparse-opt-computed \
+  preparse-yield-chain preparse-exp-chain preparse-assign-chain preparse-obj-computed-key \
+  preparse-array-spread preparse-if-else-if preparse-nested-for preparse-nested-while preparse-nested-do \
+  preparse-nested-switch preparse-nested-try preparse-nested-labels preparse-nested-with \
+  preparse-unary-bang preparse-await-chain preparse-inc-chain preparse-new-chain; do
+  got=$(timeout 20 "$ENGINE" "$D/$name.js" 2>&1); rc=$?
+  if [ "$got" != "$NEST_MSG" ] || [ $rc -ne 2 ]; then
+    echo "FAIL $name: exit $rc, output: $got (want exit 2: $NEST_MSG)"
+    fails=$((fails + 1))
+  fi
+done
+got=$(timeout 20 "$ENGINE" "$D/preparse-import-module.js" 2>&1); rc=$?
+if [ "$got" != "SyntaxError: Nesting exceeds the supported limit of 1024 levels" ] || [ $rc -ne 0 ]; then
+  echo "FAIL preparse-import-module: exit $rc, output: $got"
+  fails=$((fails + 1))
+fi
+for name in preparse-parens preparse-blocks preparse-unary-bang preparse-new-chain; do
+  got=$( (ulimit -s 1024 && timeout 20 "$ENGINE" "$D/$name.js") 2>&1 ); rc=$?
+  if { [ "$got" != "$NEST_MSG" ] && [ "$got" != "$STACK_MSG" ]; } || [ $rc -ne 2 ]; then
+    echo "FAIL $name (ulimit -s 1024): exit $rc, output: $got (want exit 2: nesting limit or stack guard)"
+    fails=$((fails + 1))
+  fi
+done
+got=$( (ulimit -s 512 && timeout 20 "$ENGINE" "$D/preparse-parens.js") 2>&1 ); rc=$?
+if { [ "$got" != "$NEST_MSG" ] && [ "$got" != "$STACK_MSG" ]; } || [ $rc -ne 2 ]; then
+  echo "FAIL preparse-parens (ulimit -s 512): exit $rc, output: $got (want exit 2: nesting limit or stack guard)"
+  fails=$((fails + 1))
+fi
+
 [ $fails -eq 0 ] && echo "limits: all passed" || { echo "limits: $fails failed"; exit 1; }

@@ -194,12 +194,16 @@ type
     FExportLocalTop: Integer;
     FWithDepth: Integer;
     FContainerStart: Integer;   { the object literal or class whose methods are being parsed, -1 none }
+    FNestingDepth: Integer;
     procedure EndContainer(Start, FirstRec, Stop: Integer);
     { errors }
     procedure Err(const Msg: string; Pos: Integer);
     procedure ErrHere(const Msg: string);
     procedure ErrName(const Prefix: string; A: PStr; const Suffix: string; Pos: Integer);
     procedure Unexpected;
+    procedure RaiseNestingLimitExceeded; noinline;
+    procedure EnterNesting; inline;
+    procedure LeaveNesting; inline;
     { tokens }
     function F: Integer; inline;
     function IsId(A: PStr): Boolean; inline;
@@ -236,6 +240,7 @@ type
     function ParseYield(Fl: Integer): TX;
     function ParseConditional(Fl: Integer): TX;
     function ParseBinary(MinPrec, Fl: Integer): TX;
+    function NestedUnary(Fl: Integer): TX; inline;
     function ParseUnary(Fl: Integer): TX;
     function ParsePostfix(Fl: Integer): TX;
     function ParseLHS(Fl: Integer): TX;
@@ -326,7 +331,7 @@ function PreParseSource(const Src: UnicodeString; Goal: TParseGoal; Strict: Bool
 implementation
 
 uses
-  Goccia.RegExp.Engine, Goccia.EngineFault;
+  Goccia.RegExp.Engine, Goccia.EngineFault, Goccia.NestingLimit, Goccia.Error.Messages;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
   (`call U_$...`, for the AFL build, -Aas): called through a local copy, it is called through a register }
@@ -512,6 +517,7 @@ begin
   SetLength(FreeNames, 256);
   FCoverErr := -1;
   FContainerStart := -1;
+  FNestingDepth := 0;
   CtxTop := 0;
   if AGoal = pgModule then PushCtx(fkModule, False, False) else PushCtx(fkScript, False, False);
   Ctxs[0].IsStrict := AStrict or (AGoal = pgModule);
@@ -560,6 +566,27 @@ begin
   if (S.Kind = tkIdent) and (S.EscapedReserved <> tkIdent) then ErrHere('Keyword must not contain escaped characters');
   if S.Kind = tkEOF then ErrHere('Unexpected end of input');
   ErrHere('Unexpected token ' + TokName);
+end;
+
+{ out of line so EnterNesting and its callers need no managed temporaries or exception frames }
+procedure TPreParser.RaiseNestingLimitExceeded;
+begin
+  if FNestingDepth > MAX_NESTING_DEPTH then
+    ErrHere(Format(SErrorNestingLimitExceeded, [MAX_NESTING_DEPTH]))
+  else
+    ErrHere(SErrorNestingStackExhausted);
+end;
+
+procedure TPreParser.EnterNesting;
+begin
+  Inc(FNestingDepth);
+  if NestingDepthExceeded(FNestingDepth) then
+    RaiseNestingLimitExceeded;
+end;
+
+procedure TPreParser.LeaveNesting;
+begin
+  Dec(FNestingDepth);
 end;
 
 function TPreParser.F: Integer;
@@ -1088,7 +1115,13 @@ end;
 function TPreParser.ParseAssignment(Fl: Integer): TX;
 var Saved, Pos: Integer; M: TMark; HaveMark: Boolean; K: TTok;
 begin
-  if Ctxs[F].YieldOp and IsId(AYield) then Exit(ParseYield(Fl));
+  EnterNesting;
+  if Ctxs[F].YieldOp and IsId(AYield) then
+  begin
+    Result := ParseYield(Fl);
+    LeaveNesting;
+    Exit;
+  end;
   Saved := FCoverErr;
   FCoverErr := -1;
   HaveMark := (S.Kind = tkLBracket) or (S.Kind = tkLBrace);
@@ -1131,6 +1164,7 @@ begin
       Err(FCoverMsg, FCoverErr);
   end
   else FCoverErr := Saved;
+  LeaveNesting;
 end;
 
 function TPreParser.ParseConditional(Fl: Integer): TX;
@@ -1174,7 +1208,13 @@ begin
       ErrHere('Unary operator used immediately before exponentiation expression. Parenthesis must be used to ' +
         'disambiguate operator precedence');
     S.Next(sgRegExp);
-    if K = tkStarStar then R := ParseBinary(P, Fl) else R := ParseBinary(P + 1, Fl);
+    if K = tkStarStar then
+    begin
+      EnterNesting;
+      R := ParseBinary(P, Fl);
+      LeaveNesting;
+    end
+    else R := ParseBinary(P + 1, Fl);
     if R.K = xArrow then ErrHere('Malformed arrow function parameter list');
     if K = tkQQ then
     begin
@@ -1192,6 +1232,13 @@ begin
   end;
 end;
 
+function TPreParser.NestedUnary(Fl: Integer): TX;
+begin
+  EnterNesting;
+  Result := ParseUnary(Fl);
+  LeaveNesting;
+end;
+
 function TPreParser.ParseUnary(Fl: Integer): TX;
 var K: TTok; Pos: Integer;
 begin
@@ -1201,7 +1248,7 @@ begin
       begin
         Pos := S.TokStart;
         S.Next(sgRegExp);
-        Result := ParseUnary(Fl);
+        Result := NestedUnary(Fl);
         if Result.K = xArrow then ErrHere('Malformed arrow function parameter list');
         if K = tkDelete then
         begin
@@ -1215,7 +1262,7 @@ begin
       begin
         S.Next(sgRegExp);
         Pos := S.TokStart;
-        Result := ParseUnary(Fl);
+        Result := NestedUnary(Fl);
         if Result.K = xArrow then ErrHere('Malformed arrow function parameter list');
         CheckSimpleTarget(Result, tgUpdate, Pos);
         Result := MakeX(xOther);
@@ -1225,7 +1272,7 @@ begin
       begin
         if Ctxs[F].InParams then ErrHere('Illegal await-expression in formal parameters of async function');
         S.Next(sgRegExp);
-        Result := ParseUnary(Fl);
+        Result := NestedUnary(Fl);
         if Result.K = xArrow then ErrHere('Malformed arrow function parameter list');
         Result := MakeX(xOther);
         Result.Op := opUnary;
@@ -1361,6 +1408,7 @@ begin
     S.Next(sgDiv);
     Exit(MakeX(xOther));
   end;
+  EnterNesting;
   case S.Kind of
     tkNew: Result := ParseNew();
     tkSuper: Result := ParseSuper(True);
@@ -1370,6 +1418,7 @@ begin
     if Result.K = xArrow then ErrHere('Malformed arrow function parameter list');
   end;
   ParseCallTail(Result, True);
+  LeaveNesting;
   if S.Kind = tkLParen then ParseArguments(False);
   Result := MakeX(xOther);
 end;
@@ -1867,6 +1916,7 @@ begin
     tkIdent: BindingIdent(K);
     tkLBracket:
       begin
+        EnterNesting;
         S.Next(sgDiv);
         while S.Kind <> tkRBracket do
         begin
@@ -1887,9 +1937,11 @@ begin
           else if S.Kind <> tkRBracket then Unexpected;
         end;
         S.Next(sgDiv);
+        LeaveNesting;
       end;
     tkLBrace:
       begin
+        EnterNesting;
         S.Next(sgDiv);
         while S.Kind <> tkRBrace do
         begin
@@ -1936,6 +1988,7 @@ begin
           else if S.Kind <> tkRBrace then Unexpected;
         end;
         S.Next(sgDiv);
+        LeaveNesting;
       end;
   else
     Unexpected;
@@ -1956,6 +2009,7 @@ end;
 procedure TPreParser.ParseAssignPattern;
 var A: PStr; Pos: Integer; Esc: TTok; Name: PStr; IsComputed: Boolean; X: TX;
 begin
+  EnterNesting;
   if S.Kind = tkLBracket then
   begin
     S.Next(sgRegExp);
@@ -1984,60 +2038,63 @@ begin
       else if S.Kind <> tkRBracket then Unexpected;
     end;
     S.Next(sgDiv);
-    Exit;
-  end;
-  S.Next(sgDiv);
-  while S.Kind <> tkRBrace do
+  end
+  else
   begin
-    if S.Kind = tkEllipsis then
+    S.Next(sgDiv);
+    while S.Kind <> tkRBrace do
     begin
-      S.Next(sgRegExp);
-      Pos := S.TokStart;
-      X := ParseLHS(0);
-      if X.K = xArrow then ErrHere('Malformed arrow function parameter list');
-      if FCoverErr >= 0 then Err(FCoverMsg, FCoverErr);
-      if (X.K in [xObject, xArray]) and not X.Paren then
-        Err('`...` must be followed by an assignable reference in assignment contexts', Pos);
-      CheckSimpleTarget(X, tgPattern, Pos);
-      if S.Kind <> tkRBrace then ErrHere('Rest element must be last element');
-      Break;
-    end;
-    if S.Kind = tkIdent then
-    begin
-      A := S.Atom;
-      Pos := S.TokStart;
-      Esc := S.EscapedReserved;
-      S.Next(sgDiv);
-      if S.Kind = tkColon then
+      if S.Kind = tkEllipsis then
       begin
         S.Next(sgRegExp);
-        ParseAssignTarget;
+        Pos := S.TokStart;
+        X := ParseLHS(0);
+        if X.K = xArrow then ErrHere('Malformed arrow function parameter list');
+        if FCoverErr >= 0 then Err(FCoverMsg, FCoverErr);
+        if (X.K in [xObject, xArray]) and not X.Paren then
+          Err('`...` must be followed by an assignable reference in assignment contexts', Pos);
+        CheckSimpleTarget(X, tgPattern, Pos);
+        if S.Kind <> tkRBrace then ErrHere('Rest element must be last element');
+        Break;
+      end;
+      if S.Kind = tkIdent then
+      begin
+        A := S.Atom;
+        Pos := S.TokStart;
+        Esc := S.EscapedReserved;
+        S.Next(sgDiv);
+        if S.Kind = tkColon then
+        begin
+          S.Next(sgRegExp);
+          ParseAssignTarget;
+        end
+        else
+        begin
+          if Esc <> tkIdent then Err('Keyword must not contain escaped characters', Pos);
+          CheckIdentRef(A, Pos);
+          if Ctxs[F].IsStrict and ((A = AEval) or (A = AArguments)) then
+            Err('Unexpected eval or arguments in strict mode', Pos);
+          AddRef(A);
+        end;
       end
       else
       begin
-        if Esc <> tkIdent then Err('Keyword must not contain escaped characters', Pos);
-        CheckIdentRef(A, Pos);
-        if Ctxs[F].IsStrict and ((A = AEval) or (A = AArguments)) then
-          Err('Unexpected eval or arguments in strict mode', Pos);
-        AddRef(A);
+        ParsePropertyName(Name, IsComputed);
+        if S.Kind <> tkColon then Unexpected;
+        S.Next(sgRegExp);
+        ParseAssignTarget;
       end;
-    end
-    else
-    begin
-      ParsePropertyName(Name, IsComputed);
-      if S.Kind <> tkColon then Unexpected;
-      S.Next(sgRegExp);
-      ParseAssignTarget;
+      if S.Kind = tkAssign then
+      begin
+        S.Next(sgRegExp);
+        ParseAssignment(0);
+      end;
+      if S.Kind = tkComma then S.Next(sgDiv)
+      else if S.Kind <> tkRBrace then Unexpected;
     end;
-    if S.Kind = tkAssign then
-    begin
-      S.Next(sgRegExp);
-      ParseAssignment(0);
-    end;
-    if S.Kind = tkComma then S.Next(sgDiv)
-    else if S.Kind <> tkRBrace then Unexpected;
+    S.Next(sgDiv);
   end;
-  S.Next(sgDiv);
+  LeaveNesting;
 end;
 
 { a DestructuringAssignmentTarget: a nested pattern, or a simple assignment target }
@@ -2397,26 +2454,30 @@ begin
   while S.Kind = tkAt do
   begin
     S.Next(sgRegExp);
+    EnterNesting;
     if S.Kind = tkLParen then
     begin
       S.Next(sgRegExp);
       ParseExpression(0);
       Expect(tkRParen, sgDiv);
-      Continue;
-    end;
-    if S.Kind <> tkIdent then Unexpected;
-    if S.EscapedReserved <> tkIdent then ErrHere('Keyword must not contain escaped characters');
-    CheckIdentRef(S.Atom, S.TokStart);
-    AddRef(S.Atom);
-    S.Next(sgDiv);
-    while S.Kind = tkDot do
+    end
+    else
     begin
+      if S.Kind <> tkIdent then Unexpected;
+      if S.EscapedReserved <> tkIdent then ErrHere('Keyword must not contain escaped characters');
+      CheckIdentRef(S.Atom, S.TokStart);
+      AddRef(S.Atom);
       S.Next(sgDiv);
-      if S.Kind = tkPrivateName then UsePrivate(S.Atom, S.TokStart)
-      else if not IsIdentName then Unexpected;
-      S.Next(sgDiv);
+      while S.Kind = tkDot do
+      begin
+        S.Next(sgDiv);
+        if S.Kind = tkPrivateName then UsePrivate(S.Atom, S.TokStart)
+        else if not IsIdentName then Unexpected;
+        S.Next(sgDiv);
+      end;
+      if S.Kind = tkLParen then ParseArguments(False);
     end;
-    if S.Kind = tkLParen then ParseArguments(False);
+    LeaveNesting;
   end;
 end;
 
@@ -2444,7 +2505,9 @@ begin
   if S.Kind = tkExtends then
   begin
     S.Next(sgRegExp);
+    EnterNesting;
     X := ParseLHS(0);
+    LeaveNesting;
     if X.K = xArrow then ErrHere('Unexpected token: an arrow function is not a class heritage');
     Derived := True;
   end;
@@ -3069,6 +3132,7 @@ end;
 procedure TPreParser.ParseStatement(Ctx: TStmtCtx);
 var Pending, I, Start: Integer; IsAwait, IsGen: Boolean; M: TMark; K: TTok;
 begin
+  EnterNesting;
   Pending := FPendingLabels;
   FPendingLabels := 0;
   K := S.Kind;
@@ -3192,6 +3256,7 @@ begin
   else
     ParseExpressionStatement;
   end;
+  LeaveNesting;
 end;
 
 { modules }
@@ -3548,6 +3613,7 @@ end;
 procedure TPreParser.ParseProgram;
 var I, D, SI: Integer;
 begin
+  FNestingDepth := 0;
   S.Next(sgRegExp);
   if FGoal = pgModule then PushScope(skModule) else PushScope(skScript);
   if FGoal = pgScript then ParseDirectives;
