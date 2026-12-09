@@ -326,10 +326,16 @@ var
                                        none, -2 more than one) }
   ONumUse: array of Boolean;         { OptCompile: the template's registers its code from the entry on reads as numbers }
   OMap: array of Integer;            { the building block's register map }
+  { per upvalue of the frame's own closure: the node its last opSetUpv stored (OUpvNode), valid while OUpvEpoch is
+    its OUpvEp and the block is its OUpvBlk. OEmitNode moves the epoch on for any node that is not plain arithmetic
+    (one that can run other code, which may write the upvalue's cell) and for any change of block }
+  OUpvNode, OUpvEp, OUpvBlk: array of Integer;
+  OUpvEpoch, OUpvB: Integer;
   OFail: Boolean;
   OSpills: Integer;
   OFrame: Integer;                   { bytes below the saved r15 }
   OUsesR14: Boolean;                 { r14 in the pool: an exit into the baseline loads the template's ICs back }
+  OBPSlot: Integer;                  { rbp given to a node: the spill slot of the baseline's flags (ebp), else -1 }
   OScratch: Integer;                 { the scratch slot's offset from rsp }
   OEntry: Integer;
   OGuards: array of Integer;         { nodes and blocks needing a cold stub: >= 0 node, < 0 -1 - block (exit) }
@@ -1724,6 +1730,12 @@ function OEmitNode(B, Op, Kind, X, Y: Integer; Imm: Int64): Integer;
 begin
   Result := ONew(Op, Kind, X, Y, Imm);
   if not OFail then OAppend(B, Result);
+  if (B <> OUpvB) or not (Op in [onConst, onAddI..onNotI, onAddD..onNegD, onI2D, onD2I, onCmpI, onCmpD, onNotB,
+     onTruthyI, onTruthyD, onStoreTag, onLoadKTag, onCopyTag, onUnbox, onUpvGet, onCheckHole]) then
+  begin
+    Inc(OUpvEpoch);
+    OUpvB := B;
+  end;
 end;
 
 function OConstI(B: Integer; X: Int64): Integer;
@@ -1734,7 +1746,7 @@ begin Result := OEmitNode(B, onConst, vkDbl, -1, -1, PInt64(@D)^); end;
 
 { register R's value as kind K (an int converted to a double; a bool to an int) }
 function OGetAs(B, R, K: Integer): Integer;
-var V, SK: Integer;
+var V, SK: Integer; D: Double; T: Int64;
 begin
   V := OMap[R];
   if V < 0 then
@@ -1754,6 +1766,17 @@ begin
   end;
   if (ON[V].Kind = vkDbl) and (K = vkInt) then
   begin
+    { a constant's ToInt32 (0xffffffff is -1) folded }
+    if ON[V].Op = onConst then
+    begin
+      D := PDouble(@ON[V].Imm)^;
+      if (D = D) and (Abs(D) < 9.0e18) then
+      begin
+        T := Trunc(D) and $FFFFFFFF;
+        if T >= $80000000 then T := T - $100000000;
+        Exit(OConstI(B, T));
+      end;
+    end;
     { ToInt32 (a bitwise operand): its code deopts past 2^63 (Infinity, NaN), so it is a guard at this instruction }
     Result := OEmitNode(B, onD2I, vkInt, V, -1, 0);
     if not OFail then OGuard(Result, OCurPC);
@@ -1992,6 +2015,17 @@ begin
   if OEmbed[PC] then
   begin
     OEmbedInstr(B, PC, I);
+    { the frame's own closure's upvalue set: what it stored, for the reads after it (opGetUpv) }
+    if not OFail and (Op = opSetUpv) and (OVFrame[PC] < 0) and (OMap[A] >= 0) then
+    begin
+      X := OB_(I);
+      if X >= Length(OUpvNode) then
+      begin
+        SetLength(OUpvNode, X + 8); SetLength(OUpvEp, X + 8); SetLength(OUpvBlk, X + 8);
+        for Y := X to X + 7 do OUpvEp[Y] := -1;
+      end;
+      OUpvNode[X] := OMap[A]; OUpvEp[X] := OUpvEpoch; OUpvBlk[X] := B;
+    end;
     Exit;
   end;
   if OVRole[PC] = 1 then
@@ -2115,6 +2149,12 @@ begin
       begin
         { an inlined callee's: its own closure's (in its call's register, the guard checked) }
         if OVFrame[PC] >= 0 then X := OSites[OVFrame[PC]].A else X := -1;
+        { the value the frame's own closure's last set of it in this block stored, nothing since able to change it }
+        if (X < 0) and (OB_(I) < Length(OUpvNode)) and (OUpvEp[OB_(I)] = OUpvEpoch) and (OUpvBlk[OB_(I)] = B) then
+        begin
+          OMap[A] := OUpvNode[OB_(I)];
+          Exit;
+        end;
         OEmitNode(B, onUpvGet, vkNone, X, A, OB_(I));
         OMap[A] := -1;
         Exit;
@@ -3151,6 +3191,8 @@ begin
   for K := 0 to OOrderCount - 1 do OB[OOrder[K]].RPO := K;
   { the blocks in that order }
   SetLength(OMap, ORegs);
+  SetLength(OUpvNode, 0); SetLength(OUpvEp, 0); SetLength(OUpvBlk, 0);
+  OUpvEpoch := 0; OUpvB := -1;
   SetLength(OFactShape, ORegs);
   SetLength(OFactKind, ORegs);
   SetLength(OFactCap, ORegs);
@@ -3632,9 +3674,10 @@ begin
           if OB[S].Preds[P] = B then AddWt(OPhiArg[ON[OB[S].Phis[Ph]].PhiArgs + P], Pos);
     end;
   end;
-  { linear scan: GPRs rsi, rdi, r8 - r11, r15; XMM 2 - 15. r14 too in a region with no embedded instruction: only
-    the baseline's instruction code reads it (the template's ICs), so an exit that jumps into the baseline loads it
-    back first (OUsesR14), and an exit through the epilogue restores the caller's }
+  { linear scan: GPRs rsi, rdi, r8 - r11, r15; XMM 2 - 15. r14 and rbp too in a region with no embedded
+    instruction: only the baseline's instruction code reads them (the template's ICs, the frame's flags), so an exit
+    that jumps into the baseline loads them back first (OUsesR14, OBPSlot: the entry saves ebp there), and an exit
+    through the epilogue restores the caller's }
   for J := 0 to 15 do begin FreeG[J] := False; FreeX[J] := J >= 2; end;
   FreeG[jSI] := True; FreeG[jDI] := True; FreeG[jR8] := True; FreeG[jR9] := True; FreeG[jR10] := True;
   FreeG[jR11] := True; FreeG[jR15] := True;
@@ -3642,6 +3685,7 @@ begin
   for N := 0 to ONCount - 1 do
     if ON[N].Op = onEmbed then begin FreeG[jR14] := False; Break; end;
   OUsesR14 := FreeG[jR14];
+  FreeG[jBP] := FreeG[jR14];
   SetLength(Sorted, ONCount);
   NW := 0;
   for N := 0 to ONCount - 1 do
@@ -3713,10 +3757,11 @@ begin
         Continue;
       end;
     end;
-    { a free register of its class }
+    { a free register of its class (rbp the last: its entry and exits save and load the baseline's flags) }
     P := -1;
     for K := 0 to 15 do
-      if (IsX(N) and FreeX[K]) or (not IsX(N) and FreeG[K]) then begin P := K; Break; end;
+      if (IsX(N) and FreeX[K]) or (not IsX(N) and FreeG[K] and (K <> jBP)) then begin P := K; Break; end;
+    if (P < 0) and not IsX(N) and FreeG[jBP] then P := jBP;
     if P >= 0 then
     begin
       ON[N].Loc := P;
@@ -3742,6 +3787,9 @@ begin
     end;
   end;
   { the frame below the saved r15: the spill slots, rsp kept 16-byte aligned }
+  OBPSlot := -1;
+  for K := 0 to ONCount - 1 do
+    if HasValue(K) and (ON[K].Loc = jBP) and not IsX(K) then begin OBPSlot := OSpills; Inc(OSpills); Break; end;
   { the cached typed array views' length and elements' address }
   SetLength(OTASlot, Length(OElemTA));
   for K := 0 to High(OTASlot) do OTASlot[K] := -1;
@@ -3794,6 +3842,17 @@ procedure OStoreG(V, R: Integer);
 begin
   if OInReg(V) then begin if ON[V].Loc <> R then begin JRex(False, R, 0, ON[V].Loc); JB($89); JModRR(R, ON[V].Loc); end; end
   else Mov32MR(jSP, OSlot(V), R);
+end;
+
+{ the flags of int (or bool) X - Y, each read where it is: a register, an immediate or a spill slot (X through ecx
+  unless it is in a register) }
+procedure OCmpG(X, Y: Integer);
+var RX: Integer;
+begin
+  if OInReg(X) then RX := ON[X].Loc else begin OLoadG(jCX, X); RX := jCX; end;
+  if OIsConst(Y) then AluRI(7, RX, Int32(ON[Y].Imm), False)
+  else if OInReg(Y) then AluRR($39, RX, ON[Y].Loc, False)
+  else Cmp32RM(RX, jSP, OSlot(Y));
 end;
 
 procedure OLoadX(X, V: Integer);
@@ -4567,9 +4626,7 @@ begin
     onCmpI:
       begin
         if ON[N].Dead then Exit;
-        OLoadG(jCX, ON[N].X);
-        OLoadG(jDX, ON[N].Y);
-        AluRR($39, jCX, jDX, False);
+        OCmpG(ON[N].X, ON[N].Y);
         OSetCC(OIntCC(ON[N].Imm));
         OStoreG(N, jAX);
       end;
@@ -5791,6 +5848,7 @@ begin
     MovMR(jAX, 0, jCX);
     PatchHere(L3);
   end;
+  if OBPSlot >= 0 then MovRM(jBP, jSP, OBPSlot * 8);   { the baseline's flags back }
   AluRI(0, jSP, OFrame, True);
   JB($41); JB($5F);                                       { pop r15 }
   if OVFrame[PC] >= 0 then
@@ -6037,6 +6095,7 @@ begin
   { the entry: r15 saved, the spill frame }
   JB($41); JB($57);                                       { push r15 }
   AluRI(5, jSP, OFrame, True);
+  if OBPSlot >= 0 then MovMR(jSP, OBPSlot * 8, jBP);   { the baseline's flags (ebp), rbp then the region's }
   { the inlined callees' registers past the frame's covered by StackTop (XOptCoverRegs) }
   OCover := OCoverNeeded;
   { the dead stores dropped; those of registers past the frame's listed for the exits, unless StackTop covers the
@@ -6124,8 +6183,7 @@ begin
           case OB[B].TermTest of
             otbCmpI:
               begin
-                OLoadG(jCX, OB[B].TermX); OLoadG(jDX, OB[B].TermY);
-                AluRR($39, jCX, jDX, False);
+                OCmpG(OB[B].TermX, OB[B].TermY);
                 CC := OIntCC(OB[B].TermCC);
               end;
             otbCmpD:
