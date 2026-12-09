@@ -63,7 +63,7 @@ The first. On POSIX hosts every reader of a host name on the way into the sandbo
 - **Config paths.** A config's `copy`, `copy-rw`, `diff-file` and `alias` values are UTF-8 text already and are not
   read a second time. A relative entry is joined to the config's directory read the same way
   (`SandboxConfigHostPath`), and is refused when that directory's name is not UTF-8 (exit 2). The input pins read the
-  config's path the same way, so an absolute `copy-rw` entry of such a config is refused where it is pinned.
+  config's path the same way, so an absolute `copy-rw` entry of such a config is refused where it is pinned (exit 1).
 - **Existence checks.** The command line's and the config's checks that an input exists call `stat` on the UTF-8
   bytes (`UTF8HostFileExists`, `UTF8HostDirectoryExists`).
 

@@ -422,7 +422,8 @@ begin
   if not HostPathFromCodePageText(ExpandHostFileName(AConfigPath),
      ConfigPath) then
     RaiseOutsideConfigDirectory(APath, AConfigPath, AKey, AFlag,
-      'is below a directory whose name is not UTF-8');
+      'cannot be shown to be inside the config''s directory, whose name ' +
+      'is not UTF-8');
   if not TryPinBeneath(ExtractFileDir(ConfigPath), APinTarget, Result,
      Problem) then
     RaiseOutsideConfigDirectory(APath, AConfigPath, AKey, AFlag, Problem);

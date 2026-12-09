@@ -14256,6 +14256,17 @@ await section("Runner sandbox mode: an edit to a copied file reaches the host fi
           check(`config "copy-rw": ["tree"] in the directory C E9 with ${row.label}`,
             configured.exitCode === 2 && configured.stderr.includes(`"sandbox.copy-rw" entry "tree": the config's directory has a name that is not UTF-8`),
             `expected the config refused with the reason and exit 2, got exit=${configured.exitCode} stderr=${configured.stderr}`);
+          // An absolute copy-rw entry of that config is refused where it is pinned: the config's directory has no
+          // reading to place the entry in.
+          mkdirSync(join(work, "elsewhere", "tree"), { recursive: true });
+          writeFileSync(join(work, "elsewhere", "tree", "e.js"), "1;\n");
+          writeFileSync(Buffer.concat([configDir, Buffer.from("/goccia.json")]),
+            JSON.stringify({ sandbox: { "copy-rw": [join(work, "elsewhere", "tree")], entry: "/tree/e.js" } }));
+          const pinned = runShell(row, work, `cd "$(printf 'c\\351')" && exec "$1" -P`);
+          check(`config "copy-rw": ["<absolute>"] in the directory C E9 with ${row.label}`,
+            pinned.exitCode === 1 && pinned.stderr.includes(`"sandbox.copy-rw" writes to ${join(work, "elsewhere", "tree")}, ` +
+              "which cannot be shown to be inside the config's directory, whose name is not UTF-8"),
+            `expected the entry refused with the reason and exit 1, got exit=${pinned.exitCode} stderr=${pinned.stderr}`);
           writeFileSync(Buffer.concat([Buffer.from(`${work}/`), Buffer.from([0xe9]), Buffer.from(".js")]), "1;\n");
           const entered = runShell(row, work, `exec "$1" "$(printf '\\351.js')" --sandbox`);
           check(`the entry E9 2E 6A 73 with ${row.label}`,
