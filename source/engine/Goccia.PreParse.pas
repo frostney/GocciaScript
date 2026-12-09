@@ -285,7 +285,8 @@ type
     procedure PopPrivClass;
     { statements }
     procedure ParseStatementList(EndTok: TTok);
-    procedure ParseStatement(Ctx: TStmtCtx);
+    procedure ParseStatement(Ctx: TStmtCtx); inline;
+    procedure UnguardedStatement(Ctx: TStmtCtx);
     procedure ParseBlock(G: TScanGoal);
     procedure ParseVarDecls(K: TDeclKind; ForHead: Boolean; out Count, MissingInit: Integer;
       out HasInit, IsPattern: Boolean);
@@ -604,6 +605,14 @@ end;
 
 { The guarded entries: each counts the level of nesting the parser counts there and calls the routine that reads it.
   Inline, and defined before their callers so that they are inlined: no frame is added per level }
+
+{ a statement is a level of nesting, as in the parser }
+procedure TPreParser.ParseStatement(Ctx: TStmtCtx);
+begin
+  EnterNesting;
+  UnguardedStatement(Ctx);
+  LeaveNesting;
+end;
 
 { an AssignmentExpression is a level of nesting, as in the parser }
 function TPreParser.ParseAssignment(Fl: Integer): TX;
@@ -3165,10 +3174,9 @@ begin
   Semi;
 end;
 
-procedure TPreParser.ParseStatement(Ctx: TStmtCtx);
+procedure TPreParser.UnguardedStatement(Ctx: TStmtCtx);
 var Pending, I, Start: Integer; IsAwait, IsGen: Boolean; M: TMark; K: TTok;
 begin
-  EnterNesting;
   Pending := FPendingLabels;
   FPendingLabels := 0;
   K := S.Kind;
@@ -3292,7 +3300,6 @@ begin
   else
     ParseExpressionStatement;
   end;
-  LeaveNesting;
 end;
 
 { modules }
