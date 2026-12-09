@@ -194,12 +194,17 @@ type
     FExportLocalTop: Integer;
     FWithDepth: Integer;
     FContainerStart: Integer;   { the object literal or class whose methods are being parsed, -1 none }
+    FNestingDepth: Integer;     { levels of nesting open: no fewer than the parser counts (Goccia.NestingLimit) }
     procedure EndContainer(Start, FirstRec, Stop: Integer);
     { errors }
     procedure Err(const Msg: string; Pos: Integer);
     procedure ErrHere(const Msg: string);
     procedure ErrName(const Prefix: string; A: PStr; const Suffix: string; Pos: Integer);
     procedure Unexpected;
+    procedure RaiseNestingLimitExceeded(Depth: Integer); noinline;
+    procedure EnterNesting; inline;
+    procedure LeaveNesting; inline;
+    procedure LeafNesting; inline;
     { tokens }
     function F: Integer; inline;
     function IsId(A: PStr): Boolean; inline;
@@ -232,10 +237,13 @@ type
     procedure CheckSimpleTarget(const X: TX; Kind: Integer; Pos: Integer);
     { expressions }
     function ParseExpression(Fl: Integer): TX;
-    function ParseAssignment(Fl: Integer): TX;
+    function ParseAssignment(Fl: Integer): TX; inline;
+    function UnguardedAssignment(Fl: Integer): TX;
     function ParseYield(Fl: Integer): TX;
     function ParseConditional(Fl: Integer): TX;
     function ParseBinary(MinPrec, Fl: Integer): TX;
+    function NestedBinary(MinPrec, Fl: Integer): TX; inline;
+    function NestedUnary(Fl: Integer): TX; inline;
     function ParseUnary(Fl: Integer): TX;
     function ParsePostfix(Fl: Integer): TX;
     function ParseLHS(Fl: Integer): TX;
@@ -269,14 +277,16 @@ type
     function ParsePropertyName(out Name: PStr; out IsComputed: Boolean): Boolean;
     procedure ParseClass(Start: Integer; IsExpr: Boolean; DefaultExport: Boolean);
     procedure ParseClassBody(Derived: Boolean; CStart: Integer);
-    procedure ParseDecorators;
+    procedure ParseDecorators; inline;
+    procedure UnguardedDecorators;
     procedure DeclarePrivate(A: PStr; Pos: Integer; Kind: Byte; IsSt: Boolean);
     procedure UsePrivate(A: PStr; Pos: Integer);
     procedure PushPrivClass;
     procedure PopPrivClass;
     { statements }
     procedure ParseStatementList(EndTok: TTok);
-    procedure ParseStatement(Ctx: TStmtCtx);
+    procedure ParseStatement(Ctx: TStmtCtx); inline;
+    procedure UnguardedStatement(Ctx: TStmtCtx);
     procedure ParseBlock(G: TScanGoal);
     procedure ParseVarDecls(K: TDeclKind; ForHead: Boolean; out Count, MissingInit: Integer;
       out HasInit, IsPattern: Boolean);
@@ -326,7 +336,7 @@ function PreParseSource(const Src: UnicodeString; Goal: TParseGoal; Strict: Bool
 implementation
 
 uses
-  Goccia.RegExp.Engine, Goccia.EngineFault;
+  Goccia.RegExp.Engine, Goccia.EngineFault, Goccia.NestingLimit, Goccia.Error.Messages;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
   (`call U_$...`, for the AFL build, -Aas): called through a local copy, it is called through a register }
@@ -512,6 +522,7 @@ begin
   SetLength(FreeNames, 256);
   FCoverErr := -1;
   FContainerStart := -1;
+  FNestingDepth := 0;
   CtxTop := 0;
   if AGoal = pgModule then PushCtx(fkModule, False, False) else PushCtx(fkScript, False, False);
   Ctxs[0].IsStrict := AStrict or (AGoal = pgModule);
@@ -562,6 +573,80 @@ begin
   ErrHere('Unexpected token ' + TokName);
 end;
 
+{ out of line so EnterNesting and its callers need no managed temporaries or exception frames; Depth is the level
+  being entered }
+procedure TPreParser.RaiseNestingLimitExceeded(Depth: Integer);
+begin
+  if Depth > MAX_NESTING_DEPTH then
+    ErrHere(Format(SErrorNestingLimitExceeded, [MAX_NESTING_DEPTH]))
+  else
+    ErrHere(SErrorNestingStackExhausted);
+end;
+
+procedure TPreParser.EnterNesting;
+begin
+  Inc(FNestingDepth);
+  if NestingDepthExceeded(FNestingDepth) then
+    RaiseNestingLimitExceeded(FNestingDepth);
+end;
+
+procedure TPreParser.LeaveNesting;
+begin
+  Dec(FNestingDepth);
+end;
+
+{ a level the parser counts that a fast path here reads without recursing (a lone literal element or property value,
+  a name as a nested binding): refused at the parser's depth, without counting it }
+procedure TPreParser.LeafNesting;
+begin
+  if FNestingDepth >= MAX_NESTING_DEPTH then
+    RaiseNestingLimitExceeded(FNestingDepth + 1);
+end;
+
+{ The guarded entries: each counts the level of nesting the parser counts there and calls the routine that reads it.
+  Inline, and defined before their callers so that they are inlined: no frame is added per level }
+
+{ a statement is a level of nesting, as in the parser }
+procedure TPreParser.ParseStatement(Ctx: TStmtCtx);
+begin
+  EnterNesting;
+  UnguardedStatement(Ctx);
+  LeaveNesting;
+end;
+
+{ an AssignmentExpression is a level of nesting, as in the parser }
+function TPreParser.ParseAssignment(Fl: Integer): TX;
+begin
+  EnterNesting;
+  Result := UnguardedAssignment(Fl);
+  LeaveNesting;
+end;
+
+{ a level of nesting while the decorators are read, as the parser counts each decorator: they lie side by side, so
+  one level around them all puts each at the parser's depth (every caller is at an `@`) }
+procedure TPreParser.ParseDecorators;
+begin
+  EnterNesting;
+  UnguardedDecorators;
+  LeaveNesting;
+end;
+
+{ the right operand of `**`: `2 ** 2 ** 2` recurses once per operator }
+function TPreParser.NestedBinary(MinPrec, Fl: Integer): TX;
+begin
+  EnterNesting;
+  Result := ParseBinary(MinPrec, Fl);
+  LeaveNesting;
+end;
+
+{ the operand of a prefix operator: `!!!x` recurses once per operator }
+function TPreParser.NestedUnary(Fl: Integer): TX;
+begin
+  EnterNesting;
+  Result := ParseUnary(Fl);
+  LeaveNesting;
+end;
+
 function TPreParser.F: Integer;
 begin
   Result := CtxTop - 1;
@@ -581,7 +666,10 @@ begin
   P := S.TokEnd;
   while (P < S.Len) and ((S.Src[P] = ' ') or (S.Src[P] = #9)) do Inc(P);
   Result := (P < S.Len) and ((S.Src[P] = ',') or (S.Src[P] = Close));
-  if Result and S.LegacyOctal and Ctxs[F].IsStrict then
+  if not Result then Exit;
+  { the parser reads the literal as an AssignmentExpression, a level of nesting }
+  LeafNesting;
+  if S.LegacyOctal and Ctxs[F].IsStrict then
     if S.Kind = tkNumber then ErrHere('Octal literals are not allowed in strict mode.')
     else ErrHere('Octal escape sequences are not allowed in strict mode.');
 end;
@@ -1085,7 +1173,7 @@ begin
   Result := MakeX(xOther);
 end;
 
-function TPreParser.ParseAssignment(Fl: Integer): TX;
+function TPreParser.UnguardedAssignment(Fl: Integer): TX;
 var Saved, Pos: Integer; M: TMark; HaveMark: Boolean; K: TTok;
 begin
   if Ctxs[F].YieldOp and IsId(AYield) then Exit(ParseYield(Fl));
@@ -1174,7 +1262,7 @@ begin
       ErrHere('Unary operator used immediately before exponentiation expression. Parenthesis must be used to ' +
         'disambiguate operator precedence');
     S.Next(sgRegExp);
-    if K = tkStarStar then R := ParseBinary(P, Fl) else R := ParseBinary(P + 1, Fl);
+    if K = tkStarStar then R := NestedBinary(P, Fl) else R := ParseBinary(P + 1, Fl);
     if R.K = xArrow then ErrHere('Malformed arrow function parameter list');
     if K = tkQQ then
     begin
@@ -1201,7 +1289,7 @@ begin
       begin
         Pos := S.TokStart;
         S.Next(sgRegExp);
-        Result := ParseUnary(Fl);
+        Result := NestedUnary(Fl);
         if Result.K = xArrow then ErrHere('Malformed arrow function parameter list');
         if K = tkDelete then
         begin
@@ -1215,7 +1303,7 @@ begin
       begin
         S.Next(sgRegExp);
         Pos := S.TokStart;
-        Result := ParseUnary(Fl);
+        Result := NestedUnary(Fl);
         if Result.K = xArrow then ErrHere('Malformed arrow function parameter list');
         CheckSimpleTarget(Result, tgUpdate, Pos);
         Result := MakeX(xOther);
@@ -1225,7 +1313,7 @@ begin
       begin
         if Ctxs[F].InParams then ErrHere('Illegal await-expression in formal parameters of async function');
         S.Next(sgRegExp);
-        Result := ParseUnary(Fl);
+        Result := NestedUnary(Fl);
         if Result.K = xArrow then ErrHere('Malformed arrow function parameter list');
         Result := MakeX(xOther);
         Result.Op := opUnary;
@@ -1361,6 +1449,7 @@ begin
     S.Next(sgDiv);
     Exit(MakeX(xOther));
   end;
+  EnterNesting;
   case S.Kind of
     tkNew: Result := ParseNew();
     tkSuper: Result := ParseSuper(True);
@@ -1370,6 +1459,7 @@ begin
     if Result.K = xArrow then ErrHere('Malformed arrow function parameter list');
   end;
   ParseCallTail(Result, True);
+  LeaveNesting;
   if S.Kind = tkLParen then ParseArguments(False);
   Result := MakeX(xOther);
 end;
@@ -1867,6 +1957,7 @@ begin
     tkIdent: BindingIdent(K);
     tkLBracket:
       begin
+        EnterNesting;
         S.Next(sgDiv);
         while S.Kind <> tkRBracket do
         begin
@@ -1878,6 +1969,7 @@ begin
           if S.Kind = tkEllipsis then
           begin
             S.Next(sgDiv);
+            if S.Kind = tkIdent then LeafNesting;
             ParseBindingTarget(K);
             if S.Kind <> tkRBracket then ErrHere('Rest element must be last element');
             Break;
@@ -1887,9 +1979,11 @@ begin
           else if S.Kind <> tkRBracket then Unexpected;
         end;
         S.Next(sgDiv);
+        LeaveNesting;
       end;
     tkLBrace:
       begin
+        EnterNesting;
         S.Next(sgDiv);
         while S.Kind <> tkRBrace do
         begin
@@ -1897,6 +1991,7 @@ begin
           begin
             S.Next(sgDiv);
             if S.Kind <> tkIdent then Unexpected;
+            LeafNesting;
             BindingIdent(K);
             if S.Kind <> tkRBrace then ErrHere('Rest element must be last element');
             Break;
@@ -1936,14 +2031,18 @@ begin
           else if S.Kind <> tkRBrace then Unexpected;
         end;
         S.Next(sgDiv);
+        LeaveNesting;
       end;
   else
     Unexpected;
   end;
 end;
 
+{ an element of a binding pattern. The parser counts a level for every nested binding, a name included (so do the
+  rest targets in ParseBindingTarget); a declaration's or a parameter's own name is not nested and takes none }
 procedure TPreParser.ParseBindingElement(K: TDeclKind);
 begin
+  if S.Kind = tkIdent then LeafNesting;
   ParseBindingTarget(K);
   if S.Kind = tkAssign then
   begin
@@ -1952,7 +2051,11 @@ begin
   end;
 end;
 
-{ an AssignmentPattern (§13.15.5), read again after the literal it covers was followed by = }
+(* an AssignmentPattern (§13.15.5), read again after the literal it covers was followed by =. It counts no level of
+  nesting: the parser reads the pattern as that literal, which ParseAssignment counted, and converts it without
+  counting, and ParseAssignTarget reads each nested pattern as a literal first too, so this reading never goes deeper
+  than one already counted. A level here would refuse a shorthand default, `({a = (((1)))} = {})`, one level before
+  the parser *)
 procedure TPreParser.ParseAssignPattern;
 var A: PStr; Pos: Integer; Esc: TTok; Name: PStr; IsComputed: Boolean; X: TX;
 begin
@@ -2098,7 +2201,10 @@ begin
     P := S.TokStart;
     UseStrict := (S.TokEnd - P = 12) and SrcIs(S.Src + P + 1, 'use strict');
     Oct := S.LegacyOctal;
+    { the parser reads a directive as an expression statement: a level for the statement, then the expression's }
+    EnterNesting;
     X := ParseExpression(0);
+    LeaveNesting;
     Semi;
     if (X.K <> xString) or X.Paren then Exit;
     if Oct and (OctPos < 0) then OctPos := P;
@@ -2392,7 +2498,7 @@ begin
   Dec(PrivClassTop);
 end;
 
-procedure TPreParser.ParseDecorators;
+procedure TPreParser.UnguardedDecorators;
 begin
   while S.Kind = tkAt do
   begin
@@ -2444,7 +2550,9 @@ begin
   if S.Kind = tkExtends then
   begin
     S.Next(sgRegExp);
+    EnterNesting;
     X := ParseLHS(0);
+    LeaveNesting;
     if X.K = xArrow then ErrHere('Unexpected token: an arrow function is not a class heritage');
     Derived := True;
   end;
@@ -3066,7 +3174,7 @@ begin
   Semi;
 end;
 
-procedure TPreParser.ParseStatement(Ctx: TStmtCtx);
+procedure TPreParser.UnguardedStatement(Ctx: TStmtCtx);
 var Pending, I, Start: Integer; IsAwait, IsGen: Boolean; M: TMark; K: TTok;
 begin
   Pending := FPendingLabels;

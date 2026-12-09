@@ -236,4 +236,131 @@ got=$("$ENGINE" 2>&1); rc=$?
 [ "$got" = "Usage: goccia [options] [--] <file>" ] && [ $rc -eq 2 ] ||
   { echo "FAIL no-file: exit $rc, output: $got"; fails=$((fails + 1)); }
 
+# pre-parser nesting limit and native stack guard (#2817). In lazy mode, the default, the pre-parser reads the whole
+# file first and the parser then skips the bodies of functions not yet called, so only the pre-parser bounds those.
+# Each generated case is refused with the nesting limit's message and exit status 2. Two kinds:
+# - 100,000 levels or more, most at the top level and some inside a function, a method or a class body: the pre-parser
+#   stops with the error instead of overflowing the native stack.
+# - preparse-at-limit-*: one level past the parser's limit, in a function that is never called. A pre-parser that
+#   counts a level fewer than the parser there accepts the file, the body is never parsed and the program runs; each
+#   case names the routine of source/engine/Goccia.PreParse.pas whose count it needs. (A pre-parser that counts a
+#   level more refuses the file, which then goes to the eager parse: the result is the same, so no case here shows it.
+#   It does so in a for-in or for-of head that is an expression and in most parameter defaults of an arrow function.)
+# After the generated cases: an import() of such a file rejects with a SyntaxError that the importing program catches
+# (exit status 0), and five runs on a small stack, which may end with the stack guard's message instead.
+NEST_MSG='parse error: Nesting exceeds the supported limit of 1024 levels'
+STACK_MSG='parse error: Nesting is too deep for the native stack that is left'
+PREPARSE_CASES=$(python3 - "$D" <<'PY'
+import os, sys
+d = sys.argv[1]
+N = 100000
+cases = [
+    ("preparse-parens", "const x = " + "(" * N + "1" + ")" * N + ";"),
+    ("preparse-arrays", "const x = " + "[" * N + "1" + "]" * N + ";"),
+    ("preparse-objects", "const x = " + "{a:" * N + "1" + "}" * N + ";"),
+    ("preparse-calls", "const f = v => v; const x = " + "f(" * N + "1" + ")" * N + ";"),
+    ("preparse-arrows", "const x = " + "() => " * N + "1;"),
+    ("preparse-arrows-block", "const x = " + "() => { return " * N + "1" + "; }" * N + ";"),
+    ("preparse-templates", "const x = " + "`${" * N + "1" + "}`" * N + ";"),
+    ("preparse-blocks", "{" * N + "1;" + "}" * N),
+    ("preparse-decl-array-pat", "const " + "[" * N + "a" + "]" * N + " = [];"),
+    ("preparse-decl-obj-pat", "const " + "{a:" * N + "b" + "}" * N + " = {};"),
+    ("preparse-decl-rest-pat", "const " + "[..." * (2 * N) + "a" + "]" * (2 * N) + " = [];"),
+    ("preparse-param-array-pat", "function f(" + "[" * N + "a" + "]" * N + ") {}"),
+    ("preparse-param-obj-pat", "function f(" + "{a:" * N + "b" + "}" * N + ") {}"),
+    ("preparse-param-default", "function f(a = " + "(" * N + "1" + ")" * N + ") {}"),
+    ("preparse-assign-array-pat", "let a; " + "[" * N + "a" + "]" * N + " = [];"),
+    ("preparse-assign-obj-pat", "let b; (" + "{a:" * N + "b" + "}" * N + " = {});"),
+    ("preparse-class-extends", "const C = " + "class extends " * N + "class {}" + " {}" * N + ";"),
+    ("preparse-class-in-field", "const C = " + "class { a = " * N + "1" + " }" * N + ";"),
+    ("preparse-class-in-method", "class C { " + "m() { class D { " * N + "x() {}" + " } }" * N + " }"),
+    ("preparse-class-in-static", "class C { " + "static { class D { " * N + "x = 1;" + " } }" * N + " }"),
+    ("preparse-class-decorator", "const d = () => x => x; const C = " + "@(d(" * N + "1" + ")) class {}" * N + ";"),
+    ("preparse-fn-decl", "function f() { " * N + "return 1;" + " }" * N),
+    ("preparse-obj-method", "const o = " + "{ m() { return " * N + "1" + "; } }" * N + ";"),
+    ("preparse-cond-test", "const x = " + "(" * N + "1" + " ? 2 : 3)" * N + ";"),
+    ("preparse-cond-conseq", "const x = " + "1 ? " * N + "2" + " : 3" * N + ";"),
+    ("preparse-cond-alt", "const x = " + "1 ? 2 : " * N + "3;"),
+    ("preparse-computed-member", "const a = {}; const x = " + "a[" * N + "0" + "]" * N + ";"),
+    ("preparse-opt-computed", "const a = {}; const x = " + "a?.[" * N + "0" + "]" * N + ";"),
+    ("preparse-yield-chain", "function* g() { return " + "yield " * N + "1; }"),
+    ("preparse-exp-chain", "const x = " + "2 ** " * N + "1;"),
+    ("preparse-assign-chain", "let a = 0; " + "a = " * N + "1;"),
+    ("preparse-obj-computed-key", "const x = " + "{[" * N + "1" + "]:1}" * N + ";"),
+    ("preparse-array-spread", "const x = " + "[..." * N + "[]" + "]" * N + ";"),
+    ("preparse-if-else-if", "if (0) {} " + "else if (0) {} " * N + "else {}"),
+    ("preparse-nested-for", "for (;0;) " * N + "1;"),
+    ("preparse-nested-while", "while (0) " * N + "1;"),
+    ("preparse-nested-do", "do " * N + "1;" + " while (0);" * N),
+    ("preparse-nested-switch", "switch (0) { case 0: " * N + "break;" + " }" * N),
+    ("preparse-nested-try", "try { " * N + "1;" + " } catch {}" * N),
+    ("preparse-nested-labels", "".join(f"L{i}: " for i in range(N)) + "1;"),
+    ("preparse-nested-with", "with ({}) " * N + "1;"),
+    ("preparse-unary-bang", "const x = " + "!" * 250000 + "1;"),
+    ("preparse-await-chain", "async function f() { return " + "await " * 250000 + "1; }"),
+    # invalid at any depth (`++ ++x` has no simple target): it reaches the pre-parser's nesting limit through
+    # NestedUnary before the target is checked, so it shows that `++` and `--` count their operand
+    ("preparse-inc-chain", "let x = 0; " + "++ " * 250000 + "x;"),
+    ("preparse-new-chain", "const C = function() {}; const x = " + "new " * 250000 + "C;"),
+]
+# one level past the parser's limit, inside g, which is never called. Beside its steps a shape has three levels, g's
+# declaration among them, so a shape of one level per step runs with 1,021 steps and is refused with 1,022
+def g(body):
+    return "function g() { " + body + " }\nconsole.log(\"ran\");"
+cases += [
+    ("preparse-at-limit-statement", g("{" * 1022 + "1;" + "}" * 1022)),  # ParseStatement
+    ("preparse-at-limit-assignment", g("const x = " + "(" * 1022 + "1" + ")" * 1022 + ";")),  # ParseAssignment
+    ("preparse-at-limit-exponent", g("const x = " + "2 ** " * 1022 + "1;")),  # NestedBinary
+    ("preparse-at-limit-prefix", g("const x = " + "!" * 1022 + "1;")),  # NestedUnary
+    ("preparse-at-limit-new", g("const x = " + "new " * 1022 + "C;")),  # ParseNew
+    ("preparse-at-limit-extends", g("const C = " + "class extends " * 1022 + "class {}" + " {}" * 1022 + ";")),  # ParseClass
+    # three levels a step (the decorator, its parenthesized expression and the call's argument) and two more innermost
+    ("preparse-at-limit-decorator", g("const C = " + "@(d(" * 340 + "((1))" + ")) class {}" * 340 + ";")),  # ParseDecorators
+    # two levels a step: the directive's statement and its expression
+    ("preparse-at-limit-directive", g('"x" + function(){ ' * 511 + "x" + " }" * 511 + ";")),  # ParseDirectives
+    ("preparse-at-limit-array-literal", g("const x = " + "[" * 1022 + "1" + "]" * 1022 + ";")),  # LoneLiteral
+    ("preparse-at-limit-object-literal", g("const x = " + "{a:" * 1022 + "1" + "}" * 1022 + ";")),  # LoneLiteral
+    # ParseBindingTarget's patterns, and the name innermost (ParseBindingElement, and its rest targets)
+    ("preparse-at-limit-array-pattern", g("const " + "[" * 1022 + "a" + "]" * 1022 + " = [];")),
+    ("preparse-at-limit-object-pattern", g("const " + "{a:" * 1022 + "b" + "}" * 1022 + " = {};")),
+    ("preparse-at-limit-array-rest", g("const " + "[..." * 1022 + "a" + "]" * 1022 + " = [];")),
+    ("preparse-at-limit-object-rest", g("const " + "{a:" * 1021 + "{...r}" + "}" * 1021 + " = {};")),
+]
+for name, src in cases:
+    with open(os.path.join(d, name + ".js"), "w") as f:
+        f.write(src + "\n")
+    print(name)
+with open(os.path.join(d, "preparse-import-module.js"), "w") as f:
+    f.write('import("./preparse-parens.js").catch(e => console.log(e.name + ": " + e.message));\n')
+PY
+) || { echo "FAIL preparse: the case generator failed"; fails=$((fails + 1)); }
+for name in $PREPARSE_CASES; do
+  got=$(timeout 20 "$ENGINE" "$D/$name.js" 2>&1); rc=$?
+  if [ "$got" != "$NEST_MSG" ] || [ $rc -ne 2 ]; then
+    echo "FAIL $name: exit $rc, output: $got (want exit 2: $NEST_MSG)"
+    fails=$((fails + 1))
+  fi
+done
+got=$(timeout 20 "$ENGINE" "$D/preparse-import-module.js" 2>&1); rc=$?
+if [ "$got" != "SyntaxError: Nesting exceeds the supported limit of 1024 levels" ] || [ $rc -ne 0 ]; then
+  echo "FAIL preparse-import-module: exit $rc, output: $got"
+  fails=$((fails + 1))
+fi
+# On a small stack. Once the pre-parser refuses a file, the parser reads it and prints its own error, so the message
+# is the parser's. Measured on macOS arm64: every case below prints the stack guard's message. Without the
+# pre-parser's stack guard the four 1 MiB cases still pass, since the pre-parser reaches the 1,024-level limit within
+# 1 MiB there; only the 512 KiB case shows the guard, as a segmentation fault without it.
+for name in preparse-parens preparse-blocks preparse-unary-bang preparse-new-chain; do
+  got=$( (ulimit -s 1024 && timeout 20 "$ENGINE" "$D/$name.js") 2>&1 ); rc=$?
+  if { [ "$got" != "$NEST_MSG" ] && [ "$got" != "$STACK_MSG" ]; } || [ $rc -ne 2 ]; then
+    echo "FAIL $name (ulimit -s 1024): exit $rc, output: $got (want exit 2: nesting limit or stack guard)"
+    fails=$((fails + 1))
+  fi
+done
+got=$( (ulimit -s 512 && timeout 20 "$ENGINE" "$D/preparse-parens.js") 2>&1 ); rc=$?
+if { [ "$got" != "$NEST_MSG" ] && [ "$got" != "$STACK_MSG" ]; } || [ $rc -ne 2 ]; then
+  echo "FAIL preparse-parens (ulimit -s 512): exit $rc, output: $got (want exit 2: nesting limit or stack guard)"
+  fails=$((fails + 1))
+fi
+
 [ $fails -eq 0 ] && echo "limits: all passed" || { echo "limits: $fails failed"; exit 1; }

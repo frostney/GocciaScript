@@ -6,11 +6,17 @@ interface
 
 const
   // How deeply source code and regular expression patterns may nest. The
-  // parser and the RegExp pattern compiler are recursive descent: each level
-  // of nesting costs native stack frames, and the production build has no
-  // stack check of its own, so a deep enough program or pattern would run
-  // into the guard page and kill the process. Both count their nesting and
-  // report a SyntaxError once the count passes this limit.
+  // parser, the engine's pre-parser (Goccia.PreParse, which reads a file
+  // first where the engine compiles lazily) and the RegExp pattern compiler
+  // are recursive descent: each level of nesting costs native stack frames,
+  // and the production build has no stack check of its own, so a deep enough
+  // program or pattern would run into the guard page and kill the process.
+  // All three count their nesting and refuse the source once the count
+  // passes this limit. The pre-parser counts no fewer levels than the
+  // parser, so it accepts no file the parser refuses. In some places it
+  // counts one more (a for-in or for-of head that is an expression, most
+  // parameter defaults of an arrow function); a file it refuses is read by
+  // the parser, whose result stands.
   //
   // The parser counts one level for each nested statement, each
   // AssignmentExpression (an array element, a property value, a call
