@@ -37,7 +37,8 @@ loader calls it.
   `goccia:semver` return the same object on every import, `goccia:json5` and `node:async_hooks` a new object over the
   same functions.
 - **Eager mode.** When deferred set-up is off (`GOCCIA_LAZY_SETUP=0`, `SetLazySetup(False)`), `InstallHostGlobals`
-  runs every build its preludes declared before it returns. A build that throws is an engine fault, as in ADR 0266.
+  runs every build its preludes declared before it returns, and one that throws fails that install, as ADR 0266's
+  builds do at an install. A build that throws at a first import is an engine fault, as in ADR 0266.
 - **The other host preludes stay eager in this step.** `console.js`, `modules.js`, `host.js` and `timers.js` make the
   host itself. The web platform's preludes (`url.js`, `web.js`, `events.js`, `fetch.js`) define globals and read each
   other's at install and at call time, so deferring them needs placeholders and captures shared between groups. That
