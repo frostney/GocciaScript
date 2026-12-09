@@ -19,9 +19,11 @@ scripts never use:
 - `semver.js`: `goccia:semver`;
 - `asynchooks.js`: `node:async_hooks`.
 
-Nothing they define is reachable before one of those modules or files is imported. Each registers a function under
-the module's specifier in `shared.hostModules` and under each file extension in `shared.dataFormats`, and the module
-loader calls it.
+Nothing they define is reachable before one of those modules or files is imported, or before the host reads a
+globals, module-manifest or virtual-module config file in JSON5, TOML or YAML, which it parses with that module's
+`parse`. Each registers a function under the module's specifier in `shared.hostModules` and under each file extension
+in `shared.dataFormats`, and the module loader (and, for those host files, `DataParser` in `Goccia.HostAPI`) calls
+it.
 
 ## Decision
 
@@ -46,7 +48,8 @@ loader calls it.
 
 ## Consequences
 
-- An engine whose script imports none of the six modules or data formats does not build them. On darwin-arm64,
+- An engine whose script imports none of the six modules or data formats, and whose host reads no JSON5, TOML or YAML
+  globals, manifest or config file, does not build them. On darwin-arm64,
   preparing the host fell from about 1.32 ms to 1.04 ms per engine (medians of runs of 100 engines in one process).
 - What a script sees is unchanged. `tests/built-ins/prelude-intrinsics/lazy-setup-host-modules.js` imports each module
   for the first time under the tripwire and expects no lookup, and `lazy-setup-host-data.js` does the same with a

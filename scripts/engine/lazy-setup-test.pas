@@ -16,7 +16,12 @@ program LazySetupTest;
   waits for it), a host's abort requested inside a build (Intl's, which builds Temporal's inside it: the request is
   held until the outer build ends, then ends the run), a run the host ended before its first use (it ends there, as
   the engine without deferred set-up ends it at its next call), and a memory refusal waiting for the next call when
-  the first use comes (thrown at that call, not at the read). Prints "Lazy set-up: passed". }
+  the first use comes (thrown at that call, not at the read). Prints "Lazy set-up: passed".
+
+  Four probes do the same for the host modules set up on their first import (ADR 0267: goccia:json5, jsonl, csv, tsv,
+  yaml, toml, semver and node:async_hooks): their first imports with the global listing before and after, first uses
+  that throw, first imports after a script changed the intrinsics, and first imports with Object.prototype answering
+  every name the preludes their builds run spell. }
 
 {$mode delphiunicode}{$H+}
 
@@ -220,8 +225,15 @@ const
        'log(typeof Temporal, listing());'; CompatOnly: False),
     (Name: 'the host modules, first imported';
      Source: 'const SPECS = ["goccia:json5", "goccia:jsonl", "goccia:csv", "goccia:tsv", "goccia:yaml", "goccia:toml", "goccia:semver", "node:async_hooks"];' + LineEnding +
-       'if (typeof console === "undefined") log("bare: no host modules");' + LineEnding +
-       'else for (const s of SPECS) import(s).then((m) => console.log(s, Reflect.ownKeys(m).map(String).join(), typeof m.parse === "function" ? m.parse.name + m.parse.length : ""));'; CompatOnly: False),
+       'if (typeof console === "undefined") log("bare: no host modules", listing(), tests());' + LineEnding +
+       { the global object's keys and the locale methods' prototypes, with their attributes, before the first imports
+         and after they settle: a build that defined or changed anything shared would show here }
+       'else {' + LineEnding +
+       '  const attrs = () => Reflect.ownKeys(globalThis).map((k) => show(globalThis, k)).join("|");' + LineEnding +
+       '  console.log("before:", listing(), tests(), attrs());' + LineEnding +
+       '  Promise.all(SPECS.map((s) => import(s).then((m) => `${s} ${Reflect.ownKeys(m).map(String).join()} ${typeof m.parse === "function" ? m.parse.name + m.parse.length : ""}`)))' + LineEnding +
+       '    .then((rows) => { for (const r of rows) console.log(r); console.log("after:", listing(), tests(), attrs()); });' + LineEnding +
+       '}'; CompatOnly: False),
     (Name: 'a host module whose first use throws';
      Source: 'if (typeof console === "undefined") log("bare: no host modules");' + LineEnding +
        'else {' + LineEnding +
@@ -311,13 +323,14 @@ begin
 end;
 
 { a lookup a host module's build makes of a name an object lacks reaches Object.prototype, where a script can answer it
-  (the tripwire wraps only properties that exist): every name the six host-module preludes spell (after a dot, or as
-  a quoted word) that Object.prototype lacks gets a getter and a setter there that record the access and behave as
-  if it were absent, and each module's first import prints what was recorded. A build that reads or writes such a
+  (the tripwire wraps only properties that exist): every name the six host-module preludes and web.js spell (after a
+  dot, or as a quoted word) that Object.prototype lacks gets a getter and a setter there that record the access and
+  behave as if it were absent, and each module's first import prints what was recorded. A build that reads or writes such a
   name records it with deferred set-up only (eagerly it ran before the script) }
 const
-  HOST_PRELUDES: array[0..5] of string = ('json5.js', 'jsonl.js', 'delimited.js', 'datatree.js', 'semver.js',
-    'asynchooks.js');
+  { web.js too: jsonl's build constructs its TextDecoder }
+  HOST_PRELUDES: array[0..6] of string = ('json5.js', 'jsonl.js', 'delimited.js', 'datatree.js', 'semver.js',
+    'asynchooks.js', 'web.js');
 
 function JsStringLiteral(const S: UnicodeString): UnicodeString;
 var I: Integer; C: WideChar;

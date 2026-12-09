@@ -3777,8 +3777,12 @@ var Msg: TValue;
 begin
   Result := LazyFinishInstall(Mark);
   if not Result then
+  begin
     if ToStringV(Pending, Msg) and IsString(Msg) then Err := StrToUnicode(StrOf(Msg))
     else Err := 'a host prelude''s deferred build failed';
+    { the failure is Err now, as CallPrelude leaves it }
+    Pending := VUndefined;
+  end;
 end;
 
 function InstallHostGlobals(ShadowRealm, TestMode: Boolean; const ConfigJson: UnicodeString;
@@ -3832,7 +3836,13 @@ begin
     Result := CallPrelude('<goccia:modules>', ModulesSrc, Base, 3, R, Err) and
       CallPrelude('<goccia:web>', WebSrc, Base, 3, R, Err) and
       CallPrelude('<goccia:host>', HostSrc, Base, 7, Goccia, Err);
-    if Result then Result := FinishHostInstall(Mark, Err);
+    { rooted while the builds may allocate }
+    if Result then
+    begin
+      PushRoot(Goccia);
+      Result := FinishHostInstall(Mark, Err);
+      Goccia := RootAt(TempTop - 1);
+    end;
     { import resolution and import.meta as the CLIs have them; no host modules (goccia:*) and no timers }
     if Result then
     begin

@@ -11843,8 +11843,8 @@ await section("TestRunner: the prelude tripwire watches Temporal's and Intl's bu
 await section("TestRunner: the host-module tripwire watches each module's build, not what was built before...", async () => {
   // ADR 0267: tests/built-ins/prelude-intrinsics/lazy-setup-host-modules.js imports each host module for the first
   // time with every intrinsic wired and expects no lookup, which holds in every mode, and prints what each import
-  // allocated; lazy-setup-host-data.js does the same for a data file of each group's format, whose import builds the
-  // module too. The first import of each group runs that group's build inside the watch with deferred set-up, so it
+  // allocated; lazy-setup-host-data.js and lazy-setup-host-data-shared.js do the same for a data file of each
+  // format, whose import builds its module too. The first import of each group runs that group's build inside the watch with deferred set-up, so it
   // allocates more than the same import with GOCCIA_LAZY_SETUP=0 or heap snapshots (which run every build before the
   // file); a tripwire or a harness that built them before the watch would leave it equal.
   const tmp = makeNativeTmp();
@@ -11854,6 +11854,8 @@ await section("TestRunner: the host-module tripwire watches each module's build,
       ["lazy-setup-host-modules.js", ["goccia:json5", "goccia:jsonl", "goccia:csv", "goccia:yaml", "goccia:semver", "node:async_hooks"]],
       // a data file of each group's format (YAML shares TOML's group)
       ["lazy-setup-host-data.js", ["./helpers/lazy-fixture.json5", "./helpers/lazy-fixture.jsonl", "./helpers/module-fixture.csv", "./helpers/lazy-fixture.toml"]],
+      // the formats that share those groups, each first in an engine of its own
+      ["lazy-setup-host-data-shared.js", ["./helpers/lazy-fixture.jsonc", "./helpers/lazy-fixture.tsv", "./helpers/lazy-fixture.yaml"]],
     ];
     const BUILD_BYTES = 1000;
     const allocated = (name: string, firsts: string[], mode: string, env: Record<string, string>, args: string[]) => {
