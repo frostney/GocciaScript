@@ -1088,11 +1088,16 @@ begin
     One that is not has been moved or swapped for a link while the run was
     going on, and one that could not be pinned when it was copied has no
     directory to compare against; a half-applied write-back is worse than
-    none, so nothing is written. }
+    none, so nothing is written. An input counts as written under when the
+    run changed a file below it, also when that file is refused or skipped
+    here: one skipped for its name would have been written under another
+    locale, and the other inputs' files are not written beside a replaced
+    input either way. }
   Replaced := False;
   for I := 0 to High(APlan) do
     if (APlan[I].Action in [swaWrite, swaSkipOutside,
-       swaSkipUnknownRealPath]) and (APlan[I].OriginIndex >= 0) and
+       swaSkipUnknownRealPath, swaSkipNameUnpairedSurrogate,
+       swaSkipNameNotInCodePage]) and (APlan[I].OriginIndex >= 0) and
        FOrigins[APlan[I].OriginIndex].ReadWrite then
     begin
       Origin := FOrigins[APlan[I].OriginIndex];

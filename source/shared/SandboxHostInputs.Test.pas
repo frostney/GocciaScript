@@ -107,6 +107,8 @@ type
     procedure TestWriteBackSkipsNamesWithAnUnpairedSurrogate;
     procedure TestWriteBackWritesNamesTheCodePageSpells;
     procedure TestWriteBackJudgesOnlyTheNamesBelowTheInput;
+    procedure TestReplacedInputWithOnlyAnUnspellableNameStopsWriteBack;
+    procedure TestReplacedInputWithOnlyASurrogateNameStopsWriteBack;
     procedure TestWriteBackPlanFoldsASCIICase;
   protected
     procedure BeforeEach; override;
@@ -235,6 +237,9 @@ begin
     TestWriteBackWritesNamesTheCodePageSpells);
   Test('Write-back judges only the names below the input, whatever the ' +
     'input''s own sandbox path', TestWriteBackJudgesOnlyTheNamesBelowTheInput);
+  Test('A replaced input whose only change is a name the code page cannot ' +
+    'spell stops every input''s write-back',
+    TestReplacedInputWithOnlyAnUnspellableNameStopsWriteBack);
   {$ELSE}
   Skip('Write-back skips a name the code page cannot spell and writes no ' +
     'other name in its place', TestWriteBackSkipsNamesTheCodePageCannotSpell,
@@ -245,9 +250,16 @@ begin
   Skip('Write-back judges only the names below the input, whatever the ' +
     'input''s own sandbox path', TestWriteBackJudgesOnlyTheNamesBelowTheInput,
     'this host writes a name without converting it to the process code page');
+  Skip('A replaced input whose only change is a name the code page cannot ' +
+    'spell stops every input''s write-back',
+    TestReplacedInputWithOnlyAnUnspellableNameStopsWriteBack,
+    'this host writes a name without converting it to the process code page');
   {$IFEND}
   Test('Write-back skips a name with an unpaired surrogate',
     TestWriteBackSkipsNamesWithAnUnpairedSurrogate);
+  Test('A replaced input whose only change is a name with an unpaired ' +
+    'surrogate stops every input''s write-back',
+    TestReplacedInputWithOnlyASurrogateNameStopsWriteBack);
   Test('Write-back plans paths in code point order with ASCII case folded',
     TestWriteBackPlanFoldsASCIICase);
 end;
@@ -1887,6 +1899,104 @@ begin
     Expect<string>(Report[1]).ToBe('write-back: ' + HostPath('rw/plain.txt'));
     Expect<string>(Report[2]).ToBe(
       'write-back: 1 file(s) written, 1 skipped');
+  finally
+    Report.Free;
+    Baseline.Free;
+  end;
+end;
+
+procedure TSandboxHostInputsTests.TestReplacedInputWithOnlyAnUnspellableNameStopsWriteBack;
+var
+  Baseline: TSandboxVirtualFileSystem;
+  Plan: TSandboxWriteBackPlan;
+  Report: TStringList;
+  Saved: TProcessCodePages;
+  Written: Boolean;
+begin
+  ForceDirectories(HostPath('out'));
+  WriteHostFile('other/g.txt', 'orig');
+  FInputs.CopyIn(HostPath('out'), '/out', True);
+  FInputs.CopyIn(HostPath('other'), '/other', True);
+  Baseline := FFs.Fork;
+  Report := TStringList.Create;
+  try
+    { an ASCII locale }
+    Saved := UseProcessCodePage(CP_ASCII);
+    try
+      FFs.WriteAllText('/out/' + LATIN_SMALL_E_ACUTE + '.txt', 'a');
+      FFs.WriteAllText('/other/g.txt', 'NEW');
+      Plan := FInputs.PlanWriteBack(Baseline);
+      Expect<Integer>(Length(Plan)).ToBe(2);
+      Expect<string>(Plan[0].SandboxPath).ToBe('/other/g.txt');
+      Expect<Boolean>(Plan[0].Action = swaWrite).ToBe(True);
+      Expect<string>(Plan[1].SandboxPath).ToBe('/out/' + LATIN_SMALL_E_ACUTE +
+        '.txt');
+      Expect<Boolean>(Plan[1].Action = swaSkipNameNotInCodePage).ToBe(True);
+      { During the run the input whose one changed file is skipped for its
+        name is moved away and a new directory takes its name. The run still
+        changed a file under it, so it counts among the inputs that must be
+        the directories that were copied. }
+      Expect<Boolean>(RenameFile(HostPath('out'), HostPath('out.real')))
+        .ToBe(True);
+      ForceDirectories(HostPath('out'));
+      Written := FInputs.ApplyWriteBack(Plan, Report);
+    finally
+      RestoreProcessCodePages(Saved);
+    end;
+    Expect<Boolean>(Written).ToBe(False);
+    Expect<string>(ReadHostText('other/g.txt')).ToBe('orig');
+    Expect<string>(HostEntries('out')).ToBe('');
+    Expect<Boolean>(Report.IndexOf('write-back: ' + HostPath('out') +
+      ' was replaced during the run; nothing written') >= 0).ToBe(True);
+    Expect<string>(Report[Report.Count - 1]).ToBe(
+      'write-back: 0 file(s) written, 2 skipped');
+  finally
+    Report.Free;
+    Baseline.Free;
+  end;
+end;
+
+procedure TSandboxHostInputsTests.TestReplacedInputWithOnlyASurrogateNameStopsWriteBack;
+var
+  Baseline: TSandboxVirtualFileSystem;
+  Plan: TSandboxWriteBackPlan;
+  Report: TStringList;
+  Saved: TProcessCodePages;
+  Written: Boolean;
+begin
+  ForceDirectories(HostPath('out'));
+  WriteHostFile('other/g.txt', 'orig');
+  FInputs.CopyIn(HostPath('out'), '/out', True);
+  FInputs.CopyIn(HostPath('other'), '/other', True);
+  Baseline := FFs.Fork;
+  Report := TStringList.Create;
+  try
+    Saved := UseProcessCodePage(CP_UTF8);
+    try
+      FFs.WriteAllText('/out/' + HIGH_SURROGATE_FIRST + '.txt', 'a');
+      FFs.WriteAllText('/other/g.txt', 'NEW');
+      Plan := FInputs.PlanWriteBack(Baseline);
+      Expect<Integer>(Length(Plan)).ToBe(2);
+      Expect<string>(Plan[0].SandboxPath).ToBe('/other/g.txt');
+      Expect<Boolean>(Plan[0].Action = swaWrite).ToBe(True);
+      Expect<string>(Plan[1].SandboxPath).ToBe('/out/' + HIGH_SURROGATE_FIRST +
+        '.txt');
+      Expect<Boolean>(Plan[1].Action = swaSkipNameUnpairedSurrogate).ToBe(True);
+      { as above, with the other reason a name is skipped for }
+      Expect<Boolean>(RenameFile(HostPath('out'), HostPath('out.real')))
+        .ToBe(True);
+      ForceDirectories(HostPath('out'));
+      Written := FInputs.ApplyWriteBack(Plan, Report);
+    finally
+      RestoreProcessCodePages(Saved);
+    end;
+    Expect<Boolean>(Written).ToBe(False);
+    Expect<string>(ReadHostText('other/g.txt')).ToBe('orig');
+    Expect<string>(HostEntries('out')).ToBe('');
+    Expect<Boolean>(Report.IndexOf('write-back: ' + HostPath('out') +
+      ' was replaced during the run; nothing written') >= 0).ToBe(True);
+    Expect<string>(Report[Report.Count - 1]).ToBe(
+      'write-back: 0 file(s) written, 2 skipped');
   finally
     Report.Free;
     Baseline.Free;
