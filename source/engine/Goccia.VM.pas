@@ -529,7 +529,7 @@ function NoteReserveRefusal: Boolean;
 function ReserveHeap(Bytes: Int64): Boolean;
 { Goccia.Core's SubString, else ThrowMemoryLimit: a substring a script asked for, whose copy (of a buffered string)
   is refused before it is made when it does not fit, as ReserveHeap refuses. Collects }
-function SubStringValue(S: PStr; Start, Len: Integer; out Res: TValue): Boolean;
+function SubStringValue(S: PStr; Start, Len: Integer; out Res: TValue): Boolean; inline;
 { an array's length set to any valid one (ArraySetLengthAny, the caller removed what lies at or past it), the
   elements a longer length allocates reserved first (ReserveHeap): False with the RangeError when they do not fit.
   Collects }
@@ -3382,9 +3382,10 @@ begin
   Result := HeapReserve(Bytes) or ThrowMemoryLimit;
 end;
 
-function SubStringValue(S: PStr; Start, Len: Integer; out Res: TValue): Boolean;
+function SubStringValue(S: PStr; Start, Len: Integer; out Res: TValue): Boolean; inline;
 begin
-  Result := SubString(S, Start, Len, Res) or ThrowMemoryLimit;
+  Result := SubString(S, Start, Len, Res);
+  if not Result then Result := ThrowMemoryLimit;
 end;
 
 function ArraySetLengthReserved(A: TValue; NewLen: Int64): Boolean;

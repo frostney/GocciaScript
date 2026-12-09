@@ -2527,7 +2527,8 @@ begin
   Result := PREPEND_OK;
 end;
 
-function ShortSubString(S: PStr; Start, Len: Integer): TValue;
+{ ShortSubString's body, inlined into SubString so that a short substring costs it no extra call }
+function CopyShortSubString(S: PStr; Start, Len: Integer): TValue; inline;
 var R: PStr; C: Integer;
 begin
   if Len <= 0 then Exit(MkPtr(AtomOf('')));
@@ -2549,6 +2550,11 @@ begin
   Result := MkPtr(R);
 end;
 
+function ShortSubString(S: PStr; Start, Len: Integer): TValue;
+begin
+  Result := CopyShortSubString(S, Start, Len);
+end;
+
 function SubString(S: PStr; Start, Len: Integer; out Res: TValue): Boolean;
 var R: PStr;
 begin
@@ -2560,7 +2566,7 @@ begin
   end;
   if Len < SLICE_MIN then
   begin
-    Res := ShortSubString(S, Start, Len);
+    Res := CopyShortSubString(S, Start, Len);
     Exit;
   end;
   { a long substring of a flat string or a slice: a slice of the flat string (no copy) }
