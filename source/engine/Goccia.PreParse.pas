@@ -194,7 +194,7 @@ type
     FExportLocalTop: Integer;
     FWithDepth: Integer;
     FContainerStart: Integer;   { the object literal or class whose methods are being parsed, -1 none }
-    FNestingDepth: Integer;     { levels of nesting open, counted as the parser counts them (Goccia.NestingLimit) }
+    FNestingDepth: Integer;     { levels of nesting open: no fewer than the parser counts (Goccia.NestingLimit) }
     procedure EndContainer(Start, FirstRec, Stop: Integer);
     { errors }
     procedure Err(const Msg: string; Pos: Integer);

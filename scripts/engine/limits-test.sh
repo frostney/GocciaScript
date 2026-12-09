@@ -238,12 +238,16 @@ got=$("$ENGINE" 2>&1); rc=$?
 
 # pre-parser nesting limit and native stack guard (#2817). In lazy mode, the default, the pre-parser reads the whole
 # file first and the parser then skips the bodies of functions not yet called, so only the pre-parser bounds those.
-# Every case below is refused with the nesting limit's message and exit status 2. Two kinds:
-# - 100,000 levels at the top level: the pre-parser stops with the error instead of overflowing the native stack.
+# Each generated case is refused with the nesting limit's message and exit status 2. Two kinds:
+# - 100,000 levels or more, most at the top level and some inside a function, a method or a class body: the pre-parser
+#   stops with the error instead of overflowing the native stack.
 # - preparse-at-limit-*: one level past the parser's limit, in a function that is never called. A pre-parser that
 #   counts a level fewer than the parser there accepts the file, the body is never parsed and the program runs; each
 #   case names the routine of source/engine/Goccia.PreParse.pas whose count it needs. (A pre-parser that counts a
-#   level more refuses the file, which then goes to the eager parse: the result is the same, so no case here shows it.)
+#   level more refuses the file, which then goes to the eager parse: the result is the same, so no case here shows it.
+#   It does so in a for-in or for-of head that is an expression and in most parameter defaults of an arrow function.)
+# After the generated cases: an import() of such a file rejects with a SyntaxError that the importing program catches
+# (exit status 0), and five runs on a small stack, which may end with the stack guard's message instead.
 NEST_MSG='parse error: Nesting exceeds the supported limit of 1024 levels'
 STACK_MSG='parse error: Nesting is too deep for the native stack that is left'
 PREPARSE_CASES=$(python3 - "$D" <<'PY'
@@ -299,8 +303,8 @@ cases = [
     ("preparse-inc-chain", "let x = 0; " + "++ " * 250000 + "x;"),
     ("preparse-new-chain", "const C = function() {}; const x = " + "new " * 250000 + "C;"),
 ]
-# one level past the parser's limit, inside g, which is never called: g's declaration and the statement in its body
-# take two levels, so a shape of one level per step stops at 1,021 steps
+# one level past the parser's limit, inside g, which is never called. Beside its steps a shape has three levels, g's
+# declaration among them, so a shape of one level per step runs with 1,021 steps and is refused with 1,022
 def g(body):
     return "function g() { " + body + " }\nconsole.log(\"ran\");"
 cases += [
@@ -310,8 +314,8 @@ cases += [
     ("preparse-at-limit-prefix", g("const x = " + "!" * 1022 + "1;")),  # NestedUnary
     ("preparse-at-limit-new", g("const x = " + "new " * 1022 + "C;")),  # ParseNew
     ("preparse-at-limit-extends", g("const C = " + "class extends " * 1022 + "class {}" + " {}" * 1022 + ";")),  # ParseClass
-    # three levels a step: the decorator, its parenthesized expression and the call's argument
-    ("preparse-at-limit-decorator", g("const C = " + "@(d(" * 341 + "1" + ")) class {}" * 341 + ";")),  # ParseDecorators
+    # three levels a step (the decorator, its parenthesized expression and the call's argument) and two more innermost
+    ("preparse-at-limit-decorator", g("const C = " + "@(d(" * 340 + "((1))" + ")) class {}" * 340 + ";")),  # ParseDecorators
     # two levels a step: the directive's statement and its expression
     ("preparse-at-limit-directive", g('"x" + function(){ ' * 511 + "x" + " }" * 511 + ";")),  # ParseDirectives
     ("preparse-at-limit-array-literal", g("const x = " + "[" * 1022 + "1" + "]" * 1022 + ";")),  # LoneLiteral
