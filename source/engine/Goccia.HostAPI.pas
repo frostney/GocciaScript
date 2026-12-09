@@ -2760,11 +2760,10 @@ end;
 const
   READ_DENIAL_REASONS: array[TReadDenial] of string = ('read is denied for this path',
     'the path is outside the project and no read grant covers it', 'a computed import specifier needs a read grant',
-    'the path''s real path has no text form in this process, or the host could not resolve it, so no read scope ' +
-    'can judge it');
+    'the path''s real path ' + HOST_REAL_PATH_UNKNOWN_CLAUSE + ', so no read scope can judge it');
 
 { what a read event names: the canonical path, or, when that is unknown, the path as requested made absolute (its
-  links not followed), which the event's reason marks as unresolved }
+  links not followed), which the event's reason says is unknown }
 function ReadSubject(const Canonical, Requested: string): string;
 begin
   if Canonical <> '' then Result := Canonical else Result := ExpandHostFileName(Requested);

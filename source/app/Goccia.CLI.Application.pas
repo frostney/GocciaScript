@@ -1171,8 +1171,7 @@ begin
     inside it. }
   Canonical := CanonicalCapabilityPath(APath);
   if Canonical = '' then
-    Exit('has a real path with no text form in this process, or one the ' +
-      'host could not resolve');
+    Exit(HOST_PATH_REAL_PATH_UNKNOWN);
   if not IsPathWithinScope(Canonical, CanonicalCapabilityPath(Directory)) then
     Result := 'is outside ' + Directory;
 end;

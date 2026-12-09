@@ -172,7 +172,7 @@ function IsPathInsideDirectory(const APath, ADirectory: string): Boolean;
   answer than before this check existed, but the physical guarantee is only
   as good as the host's ability to resolve links.
   docs/module-resolution.md records which hosts those are. When either side
-  exists and its real path is unknown (hrpUnrepresentable, hrpUnresolved),
+  exists and its real path is unknown (HostRealPathIsUnknown),
   the answer is False: the link may lead anywhere. }
 function IsPathPhysicallyInsideDirectory(const APath,
   ADirectory: string): Boolean;
@@ -697,8 +697,8 @@ begin
 
   DirectoryKind := ResolveHostRealPath(ADirectory, CanonicalDirectory);
   PathKind := ResolveHostRealPath(APath, CanonicalPath);
-  if (DirectoryKind in [hrpUnrepresentable, hrpUnresolved]) or
-     (PathKind in [hrpUnrepresentable, hrpUnresolved]) then
+  if HostRealPathIsUnknown(DirectoryKind) or
+     HostRealPathIsUnknown(PathKind) then
     Exit(False);
   if (DirectoryKind <> hrpResolved) or (PathKind <> hrpResolved) then
     Exit(True);

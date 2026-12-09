@@ -2574,10 +2574,11 @@ console.log("FFI.open loads the path it judged, whatever the locale's encoding..
           PATH_NOT_IN_ENCODING,
         );
 
-        // The path of the file that was opened is judged as UTF-8 too, as every scope is resolved. An ASCII link
-        // leads into a directory named with the byte E9, whose path is not UTF-8 and so compares with no scope:
-        // the library is refused, also under ISO-8859-1 beside a granted directory named ok-é, which is how
-        // that locale would read the E9 directory's name.
+        // An ASCII link leads into a directory named with the byte E9. The library's real path is not UTF-8 and
+        // so compares with no scope: the ffi check refuses it before anything is opened, also under ISO-8859-1
+        // beside a granted directory named ok-é, which is how that locale would read the E9 directory's name.
+        // (The path of a file that was opened is judged as UTF-8 too; only a link swapped between the check and
+        // the open reaches that second refusal, and no check here does.)
         const twin = join(tmp, "twin");
         mkdirSync(join(twin, "sub"), { recursive: true });
         mkdirSync(join(twin, "ok-é"), { recursive: true });
@@ -2762,6 +2763,83 @@ console.log("A path whose real path is unknown is refused, never judged by its s
       expectIncludes(absent.stdout, "absent.js", "a missing module under --allow-read=./data");
     } finally {
       clean(tmp);
+    }
+  }
+
+  // A directory whose real path is just under the platform's limit holds a directory whose real path is past it.
+  // `realpath` fails for everything in the inner directory (ENAMETOOLONG), while the kernel still opens a short
+  // spelling through the links. Judged by the deepest ancestor that resolves, a link in the inner directory that
+  // leads out of the tree would be read under a grant on the tree, past a deny scope on its target.
+  if (!isWindows) {
+    const tmp = makeTmp();
+    const startDirectory = process.cwd();
+    const inner = "s".repeat(10);
+    let deep = "";
+    try {
+      const limit = Number(Bun.spawnSync(["getconf", "PATH_MAX", "/"]).stdout.toString().trim());
+      if (!Number.isInteger(limit) || limit < 512) throw new Error(`getconf PATH_MAX / gave ${limit}`);
+      // The padding keeps the link's text plus the rest of a request inside the limit wherever the temp folder is.
+      const base = join(tmp, "p".repeat(24));
+      const proj = join(base, "proj");
+      const data = join(proj, "data");
+      const outside = join(base, "outside");
+      mkdirSync(data, { recursive: true });
+      mkdirSync(outside, { recursive: true });
+      writeFileSync(join(outside, "key.txt"), "SECRET-PLAIN\n");
+      // <base>/deep/<names of 200 bytes>..., ending 8 bytes short of the limit.
+      const names: string[] = [];
+      let left = limit - 8 - Buffer.byteLength(join(base, "deep"));
+      while (left > 202) {
+        names.push("d".repeat(200));
+        left -= 201;
+      }
+      names.push("d".repeat(left - 1));
+      deep = join(base, "deep", ...names);
+      mkdirSync(deep, { recursive: true });
+      // Past the limit only a relative name reaches a file.
+      process.chdir(deep);
+      writeFileSync("key-in-deep.txt", "SECRET-LONG\n");
+      mkdirSync(inner);
+      symlinkSync(outside, join(inner, "evil"));
+      process.chdir(startDirectory);
+      symlinkSync(join("..", "..", "deep", ...names), join(data, "long"));
+      const throughLink = `./data/long/${inner}/evil/key.txt`;
+      const pastLimit = "./data/long/key-in-deep.txt";
+      writeFileSync(join(proj, "main.mjs"), textProbe([throughLink, pastLimit]));
+
+      for (const grants of [[`--allow-read=${join(base, "deep")}`, `--deny-read=${outside}`], ["--allow-read"]]) {
+        const label = `a real path past the limit under ${grants.join(" ")}`;
+        rmSync(join(proj, "audit.jsonl"), { force: true });
+        const result = run(RUNNER, ["main.mjs", ...grants, "--audit-log=audit.jsonl"], { cwd: proj });
+        expectExit(result, 0, label);
+        expectLine(result, `${throughLink} PermissionDenied: read: ${throughLink}`, label);
+        expectLine(result, `${pastLimit} PermissionDenied: read: ${pastLimit}`, label);
+        expectExcludes(result.stdout, "SECRET-", label);
+        const events = readEvents(join(proj, "audit.jsonl"));
+        expectEvent(events, join(data, "long", inner, "evil", "key.txt"), "deny", UNRESOLVED_REASON, label);
+        expectEvent(events, join(data, "long", "key-in-deep.txt"), "deny", UNRESOLVED_REASON, label);
+      }
+
+      // The tree itself resolves and is a scope; a scope inside the inner directory cannot be compared with a
+      // request and is refused at start.
+      const treeScope = run(RUNNER, ["main.mjs", "--allow-read=./data/long"], { cwd: proj });
+      expectExit(treeScope, 0, "--allow-read on a tree just under the limit");
+      const innerScope = run(RUNNER, ["main.mjs", `--deny-read=./data/long/${inner}`], { cwd: proj });
+      expectExit(innerScope, 1, "--deny-read past the limit");
+      expectIncludes(innerScope.combined, `Invalid scope for --deny-read: "./data/long/${inner}" (${UNRESOLVED_SCOPE})`, "--deny-read past the limit");
+    } finally {
+      // The inner directory is past the limit, so its entries go by relative name before the tree is removed.
+      try {
+        if (deep !== "") {
+          process.chdir(deep);
+          rmSync(join(inner, "evil"), { force: true });
+          if (existsSync(inner)) rmdirSync(inner);
+          rmSync("key-in-deep.txt", { force: true });
+        }
+      } finally {
+        process.chdir(startDirectory);
+        clean(tmp);
+      }
     }
   }
 

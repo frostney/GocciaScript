@@ -221,7 +221,7 @@ function TryParseCapabilityName(const AName: string;
 
   The walk steps up only past a path the host reports missing. It stops at
   the first one that exists, and when that one's real path is unknown
-  (ResolveHostRealPath: hrpUnrepresentable, hrpUnresolved) the result is '':
+  (HostRealPathIsUnknown, of ResolveHostRealPath's answer) the result is '':
   the host would open what the link names, so neither the path's spelling
   nor any ancestor describes it. '' is also the answer for an empty APath.
   Every capability check reads '' as a refusal (AllowsCanonicalPath,
@@ -281,9 +281,8 @@ const
   CAPABILITY_NAMES: array[TGocciaCapability] of string = (
     'read', 'net', 'ffi', 'import');
   NODE_MODULES_CEILING_SEPARATOR = '=';
-  UNRESOLVED_SCOPE_REASON = 'its real path has no text form in this ' +
-    'process, or the host could not resolve it, so no request can be ' +
-    'compared with it';
+  UNRESOLVED_SCOPE_REASON = 'its real path ' +
+    HOST_REAL_PATH_UNKNOWN_CLAUSE + ', so no request can be compared with it';
   MAX_PORT = 65535;
 
 function CapabilityName(const ACapability: TGocciaCapability): string;

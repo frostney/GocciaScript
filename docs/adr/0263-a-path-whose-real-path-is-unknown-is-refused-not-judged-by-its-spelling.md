@@ -27,15 +27,20 @@ A `--deny-read` on the target's directory did not stop it, and the audit log nam
 limit (ENAMETOOLONG), a directory that cannot be searched (EACCES), an I/O error. For some of those the host still
 opens the path, through the same links, after the capability allowed its spelling.
 
+The over-long path is a second way past a scope, on Linux and macOS alike. Below a directory whose real path is
+longer than the limit (4,096 bytes on Linux, 1,024 on macOS) `realpath` fails for every name, while the kernel still
+opens a shorter spelling that reaches the directory through a link. A link in that directory that leads out of a
+granted tree was judged as a path inside the tree and read, past a `--deny-read` on its target.
+
 A scope goes through the same function, so a `--deny-read` that named such a link was resolved to the link's own
 path: a deny that covered nothing the host would open.
 
 ## Decision
 
 The host's answer is a kind, not a string (`ResolveHostRealPath` in `FileUtils`): resolved to this text; missing
-(`realpath` failed with ENOENT or ENOTDIR, or the name is one no host file can have); exists, with a real path that
-has no text form here; the host could not answer (any other error); and, on the Lakon lane, no canonicalization at
-all.
+(`realpath` failed with ENOENT or ENOTDIR, or the name is empty or has an unpaired surrogate, which no host file
+can have); exists, with a real path that has no text form here; the host could not answer (any other error); and, on
+the Lakon lane, no canonicalization at all.
 
 1. **Only a missing path is judged by an ancestor.** `CanonicalCapabilityPath` steps up past a path the host
    reports missing and stops at the first one that exists. When that one's real path is unknown, the answer is the
@@ -47,24 +52,33 @@ all.
    nothing, or an allow scope that covers the link's target, is never taken.
 3. **The refusal says why.** A `read.file` deny carries the reason `the path's real path has no text form in this
    process, or the host could not resolve it, so no read scope can judge it`, and its subject is the requested path
-   made absolute, its links not followed: the real path has no text to show, and the reason says the subject is
-   unresolved. `ffi.open` uses the same words for a library.
+   made absolute, its links not followed: the real path has no text to show, and the reason says so. An `ffi.open`
+   deny says the same of a library: `the library's real path has no text form in this process, or the host could
+   not resolve it, so no ffi scope describes it`.
 4. **The callers that confine a write or a package by real path take the same answer.** A config's output path and
-   a sandbox `copy-rw` path are refused when they reach such a path, and a package's export target is not taken to
-   be inside its package. Callers that only label a path (diagnostics, coverage keys, a bundle's collision check)
-   keep its spelling.
+   a sandbox `copy-rw` path are refused when they reach such a path, a write-back target below one is skipped and
+   reported, and a package's export target is not taken to be inside its package. Callers that only label a path
+   (diagnostics, a bundle's collision check, the base directory of a relative import) keep its spelling.
 
-The Lakon lane has no canonicalization and keeps its lexical check: it never produces the "unknown" answer. On
-Windows a path the metadata probe can open but whose final path Windows will not report is unknown, as it is on
-the Unix family.
+The Lakon lane has no canonicalization and keeps its lexical check: it never produces the "unknown" answer.
+
+Windows is unchanged. A path the metadata probe cannot open, or whose final path Windows does not report, is still
+answered as missing and judged by an ancestor. `GetFinalPathNameByHandleW` documents when it reports none: a volume
+with no drive letter has no path of the form asked for, for any file on it, so answering "unknown" would refuse every
+path on such a volume, a project stored there included. A link that leads to such a volume is therefore still judged
+by its spelling; [#2878](https://github.com/frostney/GocciaScript/issues/2878) tracks it.
 
 ## Consequences
 
+- The rule holds on Linux, macOS and the BSDs. Windows keeps the gap described above until #2878 is decided.
 - On Linux, a granted directory that holds a link to a target whose name is not UTF-8 no longer grants that target,
   and the audit log names the refusal instead of an allow.
 - A link loop, an over-long resolved path or an unsearchable directory on the way is a `PermissionDenied`, where the
   host would have failed later with its own error or, for some of them, opened the file. A scope that names one is
   an error at start; a deny scope below a directory the process cannot search is one of those.
+- A file whose real path is longer than the platform's limit cannot be read under any grant, where it was read
+  through a shorter spelling before. Resolving such a path name by name would give it a real path again; this
+  decision does not do that.
 - With `--allow-read` unscoped, such a path is still refused. An unscoped grant with no deny scope could have
   allowed it safely, but one rule for every capability path keeps "unknown" from ever meaning "allowed".
 - A read scope cannot name a directory whose own name is not UTF-8: the command line and a config are text. That is

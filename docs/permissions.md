@@ -61,9 +61,9 @@ A path scope must be absolute; a relative scope is rejected with `EGocciaCapabil
 are canonicalized with symbolic links resolved (`CanonicalHostPath`), so a scope spelled through a link covers the
 directory it names, and a request cannot reach a denied directory through a link. A path that does not exist yet is
 judged by its deepest existing ancestor. Matching stops at a separator: `/a/b` covers `/a/b/c.js` but not `/a/bc`. A
-path that exists but whose real path has no text form here (on Linux, a link to a name that is not UTF-8) or that
-`realpath` cannot resolve (a link loop) is refused whatever the grants, as is any path below it, and audited as unresolved;
-a scope of that kind is an invalid value ([ADR 0263](adr/0263-a-path-whose-real-path-is-unknown-is-refused-not-judged-by-its-spelling.md)).
+path whose real path is unknown is refused whatever the grants, on Linux, macOS and the BSDs, with every path below it,
+names that do not exist yet included: its real path has no text form here (on Linux, a link to a name that is not
+UTF-8), or `realpath` fails for a reason other than a missing name (a link loop, a directory the process may not search, a result longer than the platform's limit). A scope of that kind is an invalid value and ends the run at start, a `--deny-read` below a directory the process may not search included; Windows is unchanged ([ADR 0263](adr/0263-a-path-whose-real-path-is-unknown-is-refused-not-judged-by-its-spelling.md)).
 
 `FFI.open("./lib.so")` is judged, and then loaded, at its canonical path. A
 directory on that path could be swapped between the check and the load, so the

@@ -383,14 +383,12 @@ begin
     Existing := ExcludeTrailingHostPathDelimiter(ExtractFileDir(Existing));
     Kind := ResolveHostRealPath(Existing, Result);
   end;
-  case Kind of
-    hrpResolved:
-      Result := ExcludeTrailingHostPathDelimiter(Result);
-    hrpUnrepresentable, hrpUnresolved:
-      Exit('');
+  if HostRealPathIsUnknown(Kind) then
+    Exit('');
+  if Kind = hrpResolved then
+    Result := ExcludeTrailingHostPathDelimiter(Result)
   else
     Result := ExcludeTrailingHostPathDelimiter(ExpandHostFileName(Existing));
-  end;
   if Tail <> '' then
     Result := IncludeTrailingPathDelimiter(Result) + Tail;
 end;
@@ -411,8 +409,7 @@ begin
   Target := CanonicalWithMissingTail(APath);
   if Target = '' then
   begin
-    AError := 'has a real path with no text form in this process, or one ' +
-      'the host could not resolve';
+    AError := HOST_PATH_REAL_PATH_UNKNOWN;
     Exit(False);
   end;
   if not HostPathIsWithin(Target, APin.Root) then
@@ -886,33 +883,34 @@ end;
 
 { True when writing AHostPath stays inside the recorded root once symbolic
   links are resolved: the target itself is not a link, and its nearest
-  existing ancestor resolves inside the root. The write repeats the check
-  component by component (ReplaceHostFileBeneath); this one only lets the
-  plan report such a file instead of failing on it. }
+  existing ancestor resolves inside the root. The walk steps up only past a
+  name the host reports missing (ResolveHostRealPath); an ancestor whose
+  real path is unknown is outside. The write repeats the check component by
+  component (ReplaceHostFileBeneath); this one only lets the plan report
+  such a file instead of failing on it. }
 function WriteStaysInside(const AHostPath, AWriteRoot: string): Boolean;
 var
   Ancestor, CanonicalAncestor: string;
+  Kind: THostRealPathKind;
 begin
   if HostPathIsSymlink(ExcludeTrailingPathDelimiter(AHostPath)) then
     Exit(False);
   Ancestor := ExcludeTrailingHostPathDelimiter(ExtractFileDir(AHostPath));
-  while (Ancestor <> '') and not HostDirectoryExists(Ancestor) do
+  Kind := ResolveHostRealPath(Ancestor, CanonicalAncestor);
+  while (Kind = hrpMissing) and (Ancestor <> '') and
+     (ExtractFileDir(Ancestor) <> Ancestor) do
   begin
-    if ExtractFileDir(Ancestor) = Ancestor then
-      Break;
     Ancestor := ExcludeTrailingHostPathDelimiter(ExtractFileDir(Ancestor));
+    Kind := ResolveHostRealPath(Ancestor, CanonicalAncestor);
   end;
-  case ResolveHostRealPath(Ancestor, CanonicalAncestor) of
-    hrpResolved:
-      ;
-    hrpUnrepresentable, hrpUnresolved:
-      { It exists, and where it leads is unknown. }
-      Exit(False);
-  else
-    { The host cannot canonicalize (Lakon/WASI, no links); the lexical check
-      in HostPathForSandboxPath already holds. }
+  { It exists, or may, and where it leads is unknown. }
+  if HostRealPathIsUnknown(Kind) then
+    Exit(False);
+  { Nothing up to the root resolves, or the host cannot canonicalize
+    (Lakon/WASI, no links): the lexical check in HostPathForSandboxPath
+    already holds. }
+  if Kind <> hrpResolved then
     Exit(True);
-  end;
   CanonicalAncestor := ExcludeTrailingHostPathDelimiter(CanonicalAncestor);
   Result := HostPathIsWithin(CanonicalAncestor, AWriteRoot) or
     HostPathIsWithin(AWriteRoot, CanonicalAncestor);

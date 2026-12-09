@@ -61,6 +61,7 @@ type
     procedure TestHostPathFromUTF8Bytes;
     procedure TestHostRealPathFromBytes;
     procedure TestHostRealPathKindOfError;
+    procedure TestHostRealPathIsUnknown;
     procedure TestResolveHostRealPathTellsMissingFromPresent;
     procedure TestResolveHostRealPathOfALinkLoopIsUnresolved;
   public
@@ -179,6 +180,9 @@ begin
   Test('HostRealPathKindOfError reads ENOENT and ENOTDIR as missing and ' +
     'every other error as unresolved', TestHostRealPathKindOfError);
   {$IFEND}
+  Test('HostRealPathIsUnknown is true for an existing path with no text ' +
+    'form and for one the host could not resolve, and for no other answer',
+    TestHostRealPathIsUnknown);
   Test('ResolveHostRealPath tells a missing path from a present one',
     TestResolveHostRealPathTellsMissingFromPresent);
   {$IFDEF UNIX}
@@ -1288,6 +1292,16 @@ begin
   {$IFEND}
 end;
 
+procedure TFileUtilsTests.TestHostRealPathIsUnknown;
+begin
+  Expect<Boolean>(HostRealPathIsUnknown(hrpUnrepresentable)).ToBe(True);
+  Expect<Boolean>(HostRealPathIsUnknown(hrpUnresolved)).ToBe(True);
+  { These three let a caller fall back to the spelling or use the answer. }
+  Expect<Boolean>(HostRealPathIsUnknown(hrpResolved)).ToBe(False);
+  Expect<Boolean>(HostRealPathIsUnknown(hrpMissing)).ToBe(False);
+  Expect<Boolean>(HostRealPathIsUnknown(hrpUnavailable)).ToBe(False);
+end;
+
 procedure TFileUtilsTests.TestResolveHostRealPathTellsMissingFromPresent;
 var
   RealPath: string;
@@ -1321,12 +1335,18 @@ begin
   LinkPath := FTempDir + PathDelim + 'loop';
   Expect<Boolean>(fpSymlink(PAnsiChar(AnsiString(LinkPath)),
     PAnsiChar(AnsiString(LinkPath))) = 0).ToBe(True);
-  Expect<Integer>(Ord(ResolveHostRealPath(LinkPath, RealPath))).ToBe(
-    Ord(hrpUnresolved));
-  Expect<string>(RealPath).ToBe('');
-  Expect<Integer>(Ord(ResolveHostRealPath(LinkPath + PathDelim + 'new.txt',
-    RealPath))).ToBe(Ord(hrpUnresolved));
-  Expect<string>(CanonicalHostPath(LinkPath)).ToBe('');
+  try
+    Expect<Integer>(Ord(ResolveHostRealPath(LinkPath, RealPath))).ToBe(
+      Ord(hrpUnresolved));
+    Expect<string>(RealPath).ToBe('');
+    Expect<Integer>(Ord(ResolveHostRealPath(LinkPath + PathDelim + 'new.txt',
+      RealPath))).ToBe(Ord(hrpUnresolved));
+    Expect<string>(CanonicalHostPath(LinkPath)).ToBe('');
+  finally
+    { The teardown lists the directory through a stat, which fails on a
+      link to itself, so it would leave the link and its directory behind. }
+    fpUnlink(PAnsiChar(AnsiString(LinkPath)));
+  end;
   {$ENDIF}
 end;
 
