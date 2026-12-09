@@ -109,8 +109,8 @@
     constructor(o) { super(o); }
     static { hasBlobBrand = (v) => isObject(v) && #b in v; }
   }
-  // built on the first use of either, of structuredClone on an object, or of Headers, Response or fetch (deferred
-  // set-up, ADR 0269), from what the lines above captured
+  // built on the first use of either, of structuredClone on a Blob or File, or of Headers, Response or fetch
+  // (deferred set-up, ADR 0269), from what the lines above captured
   const blobGroup = lazy.group(() => {
     // the decoder Blob's text() uses, made with the TextDecoder build's class (forced here, inside this build)
     const encoding = force(encodingGroup);

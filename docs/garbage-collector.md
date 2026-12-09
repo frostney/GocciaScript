@@ -188,7 +188,7 @@ short script runs under: on darwin-arm64 about 0.95 MiB for one that uses neithe
 platform's deferred globals, which are set up on their first use
 ([ADR 0266](adr/0266-temporal-and-intl-are-set-up-on-their-first-use.md),
 [ADR 0269](adr/0269-the-web-platform-is-set-up-on-its-first-use.md)), about 1.3 MiB once it uses Temporal, and about
-1.95 MiB with that deferred set-up off (`GOCCIA_LAZY_SETUP=0`).
+1.93 MiB with that deferred set-up off (`GOCCIA_LAZY_SETUP=0`).
 
 The nursery never holds more than the ceiling leaves free: `NurseryFitCeiling` sets the nursery's bound to the room
 between old space plus external bytes and the ceiling, at least 64 KiB (`NURSERY_MIN_ROOM`) and at most the nursery's

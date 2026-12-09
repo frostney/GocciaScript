@@ -42,25 +42,26 @@ engine, and each nested `runScript` child pays the same set-up again.
   `queueMicrotask` and `onerror` (the host reports uncaught errors through them; their ErrorEvent comes from the
   events group through `force`), `atob`, `btoa` and `structuredClone`. They are small, and every run reaches the
   global object's EventTarget methods.
-- **structuredClone's refused prototypes are collected at the install and made into a set on first need.** The
-  install still reads the global values, each compiled function's `prototype` and the hidden iterator prototypes the
-  set is made of (`shared.collectCloneProtos`, which `host.js` calls on every install), so a script that replaces a
-  global or a prelude function's `prototype` later cannot change what is refused. The set's build tests each
-  function's source text, the costly part, which no script can change. The set itself is a group forced by the first clone of an object. A deferred global
-  is reached through `n.lazy.whenDefined`, whose callback adds its class's prototype when the group's build defines it
-  (URL's, the events', Headers' and the others); a class whose global is an interface-object Proxy adds its own
-  prototype from its build (`shared.addCloneProto`: DOMException's, Blob's and File's). A prototype added before the
-  set exists waits in a list the set's build takes in.
+- **structuredClone's refused prototypes are collected at the install and made into a set on first need.** The install
+  still reads the global values, each compiled function's `prototype` and the hidden iterator prototypes the set is made
+  of (`shared.collectCloneProtos`, which `host.js` calls on every install), so a script that replaces a global or a
+  prelude function's `prototype` later cannot change what is refused. The set's build tests each function's source text,
+  the costly part, which no script can change. The set itself is a group forced by the first clone that needs it: an
+  object that is none of the kinds structuredClone serializes by its slots (a Map, a Date, an Error, a Blob and the
+  others). A deferred global is reached through `n.lazy.whenDefined`, whose callback adds its class's prototype when the
+  group's build defines it (URL's, the events', Headers' and the others); a class whose global is an interface-object
+  Proxy adds its own prototype from its build (`shared.addCloneProto`: DOMException's, Blob's and File's). A prototype
+  added before the set exists waits in a list the set's build takes in.
 - **A build and the host's install leave no match in RegExp's legacy statics.** Builds can run regular expressions:
   structuredClone's prototype check, which `n.lazy.whenDefined` runs when a build defines a global, tests a class's
-  source text with one, and so does the build of its set. Before this change a deferred build's own match showed in `RegExp.$1`, `RegExp.input`
-  and the others after a script's first use of Temporal, and a script started with whatever the host's install matched
-  last. `Goccia.LazySetup`'s `Force` now mutes the recording in every realm's record while a build runs
-  (`RegExpLegacyMute`, `RegExpLegacyUnmute`; a build of another realm's group runs in that realm), and `InstallHost`
-  clears them (`RegExpLegacyReset`). Muting is the same as restoring, since a build runs no script code that could read
-  them. Prelude code that runs after the install still records its matches in both modes: the host's parse of a JSON5,
-  YAML or TOML globals, manifest or config file, and calls such as `new Headers(...)` and `atob(...)`. That is the rest
-  of issue #2649.
+  source text with one, and so does the build of its set. Before this change a deferred build's own match showed in
+  `RegExp.$1`, `RegExp.input` and the others after a script's first use of Temporal, and a script started with whatever
+  the host's install matched last. `Goccia.LazySetup`'s `Force` now mutes the recording in every realm's record while a
+  build runs (`RegExpLegacyMute`, `RegExpLegacyUnmute`; a build of another realm's group runs in that realm), and
+  `InstallHost` clears them (`RegExpLegacyReset`). Muting is the same as restoring, since a build runs no script code
+  that could read them. Prelude code that runs after the install still records its matches in both modes: the host's
+  parse of a JSON5 globals, manifest or config file (YAML and TOML parse natively and record nothing), and calls such as
+  `new Headers(...)` and `atob(...)`. That is the rest of issue #2649.
 - **Eager mode is unchanged.** With `GOCCIA_LAZY_SETUP=0` (`SetLazySetup(False)`) `InstallHostGlobals` runs every
   build at the end of the install in the order the groups were made. Set-up stays uncharged in both modes: no
   instructions, its time added to the deadline, the memory limit and a host abort held until it ends.
@@ -68,7 +69,7 @@ engine, and each nested `runScript` child pays the same set-up again.
 ## Consequences
 
 - An engine whose script never names the deferred globals does not build them. Medians of 11 runs of 300 engines each
-  in one process, alternating the commit before (0df960ea) and this change, µs per engine; the nested child row is the
+  in one process, alternating the base commit 0df960ea and this change, µs per engine; the nested child row is the
   p50 of a `runScript({ sandbox: true })` child printing one line, medians of 7 alternating runs:
 
   | Phase | darwin-arm64 | Linux x86-64 machine | GitHub-hosted ubuntu runner |
@@ -98,7 +99,7 @@ engine, and each nested `runScript` child pays the same set-up again.
   `scripts/engine/lazy-setup-test.pas` gains six probes (48 in all): listings and attributes before each first use,
   the globals deleted, defined or assigned first, first uses that throw, errors reported first, first uses with
   `Object.prototype` answering every name the web preludes spell, and the legacy statics.
-- Instruction counts are equal with deferred set-up on and off. Against the commit before, the wrappers and the brand
+- Instruction counts are equal with deferred set-up on and off. Against the base commit, the wrappers and the brand
   stamps move a few instructions the same way in both modes (least instruction limits of small scripts): a cloned Blob
   47 more, an AbortController abort and a CustomEvent 22 more, an atob error 21 more, a DOMException and a `Response`
   over URLSearchParams 13 more each, a Blob and a File and a `data:` fetch 10 more each, a `reportError` 8 more, a
