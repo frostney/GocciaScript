@@ -11722,6 +11722,64 @@ await section("Runner sandbox mode: a nested isolated child cannot read the pare
   }
 });
 
+await section("Runner sandbox mode: a nested child's first use of Temporal and Intl reads as the engine without deferred set-up...", async () => {
+  // ADR 0266: Temporal and Intl are set up on their first use. A sandbox child is an engine of its own on a thread
+  // of its own; its first use, by each path below, under the parent's deadline and instruction limit, must print
+  // what it prints when every build runs with the engine's set-up (GOCCIA_LAZY_SETUP=0).
+  const tmp = makeNativeTmp();
+  try {
+    const child = [
+      "const keys = (o) => Reflect.ownKeys(o).map(String).join(',');",
+      "const before = [keys(globalThis), keys(Number.prototype), keys(Date.prototype), keys(String.prototype)].join('|');",
+      "console.log('in:', 'Temporal' in globalThis, 'Intl' in globalThis, Object.keys(globalThis).includes('Temporal'));",
+      "const d = Object.getOwnPropertyDescriptor(globalThis, 'Temporal');",
+      "console.log('desc:', typeof d.value, d.writable, d.enumerable, d.configurable, 'get' in d);",
+      "console.log('delete Intl:', delete globalThis.Intl, typeof globalThis.Intl);",
+      "console.log('locale:', (1234.5).toLocaleString('de'), 'a'.localeCompare('b'));",
+      "try { Temporal.PlainDate.from('bad'); } catch (e) { console.log('throws:', e.name); }",
+      "console.log('date:', Temporal.PlainDate.from('2020-01-02').add({ days: 1 }).toString());",
+      "const after = [keys(globalThis), keys(Number.prototype), keys(Date.prototype), keys(String.prototype)].join('|');",
+      "console.log('keys kept:', before.replace(',Intl', '') === after.replace(',Intl', ''), after.includes('Intl'));",
+    ].join("\n");
+    const tree = writeSandboxTree(tmp, [
+      { path: "/child.js", text: child },
+      {
+        path: "/main.js",
+        text: [
+          'import { runScript } from "goccia";',
+          'const isolated = runScript("/child.js", { sandbox: true, copy: [{ path: "/child.js", text: ' +
+            JSON.stringify(child) +
+            " }] });",
+          "console.log(isolated.ok, isolated.stdout, isolated.stderr);",
+          'const shared = runScript("/child.js");',
+          "console.log(shared.ok, shared.stdout, shared.stderr);",
+          "console.log('parent:', typeof Temporal, Reflect.ownKeys(globalThis).includes('Intl'));",
+        ].join("\n"),
+      },
+    ]);
+    const run = (env: Record<string, string>) =>
+      Bun.spawnSync(
+        [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module", "--timeout=60s", "--max-instructions=200000000"],
+        { stdout: "pipe", stderr: "pipe", env: { ...process.env, ...env } },
+      );
+    const deferred = run({});
+    const eager = run({ GOCCIA_LAZY_SETUP: "0" });
+    const deferredOut = normalizeLineEndings(deferred.stdout.toString());
+    const eagerOut = normalizeLineEndings(eager.stdout.toString());
+    // Both engines read the same declarations, so an attribute the declaration gets wrong would match in both: hold
+    // the eager run to the standard's answers too (Temporal is writable, configurable and not enumerable).
+    const expected = ["in: true true false", "desc: object true false true false", "delete Intl: true undefined", "date: 2020-01-03", "keys kept: true false"];
+    if (eager.exitCode !== 0 || !expected.every((line) => eagerOut.split("\n").filter((l) => l.endsWith(line)).length === 2))
+      throw new Error(`Sandbox first use: the eager run failed (exit ${eager.exitCode}): ${eagerOut}${eager.stderr.toString()}`);
+    if (deferred.exitCode !== eager.exitCode || deferredOut !== eagerOut)
+      throw new Error(
+        `Sandbox first use: deferred set-up printed\n${deferredOut}${deferred.stderr.toString()}\nwhere the eager engine printed\n${eagerOut}`,
+      );
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("Runner sandbox mode: a legitimate error in the child's own module still renders its code frame...", async () => {
   // Feature-survival counterpart to the disclosure test: a genuine throw inside
   // a module the child itself loaded must still produce that module's code frame

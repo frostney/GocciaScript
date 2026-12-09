@@ -210,7 +210,7 @@ function CurrentResolver: TModuleResolver;
 implementation
 
 uses
-  FileUtils, Math, MemoryDetection, Generics.Collections, Goccia.Artifact, Goccia.Builtins, Goccia.Instructions, Goccia.VM, Goccia.Typed, Goccia.Modules, Goccia.Snapshot, Goccia.Promise, Goccia.Atomics, Goccia.Eval, Goccia.Weak, Goccia.HeapSnapshot,
+  FileUtils, Math, MemoryDetection, Generics.Collections, Goccia.Artifact, Goccia.LazySetup, Goccia.Builtins, Goccia.Instructions, Goccia.VM, Goccia.Typed, Goccia.Modules, Goccia.Snapshot, Goccia.Promise, Goccia.Atomics, Goccia.Eval, Goccia.Weak, Goccia.HeapSnapshot,
   Goccia.DiagnosticPaths, Goccia.Spec.Data, Goccia.Version, Goccia.Platform, Goccia.URL.Parser, Goccia.SourcePipeline, Goccia.Vitest.MockHoist,
   Goccia.AST.Report, Goccia.FileExtensions, TextSemantics, TextEncoding, Goccia.HostSemver, Goccia.DataTree,
   Goccia.YAML, Goccia.TOML, Goccia.URI, Goccia.NativeLimits, Goccia.Modules.Virtual, Goccia.Packages.Address, Goccia.Error.Suggestions,
@@ -3734,6 +3734,10 @@ begin
   DefineNative(RootAt(TempTop - 1), 'nameProxy', Host_NameProxy, 2);
   DefineFetchNatives(RootAt(TempTop - 1));
   if SandboxActive then DefineSandboxNatives(RootAt(TempTop - 1));
+  { deferred set-up (Goccia.LazySetup): the host preludes' whenDefined, and the group of a prelude built on first use }
+  PushRoot(LazyNatives);
+  DefineOwn(RootAt(TempTop - 2), AtomOf('lazy'), RootAt(TempTop - 1), pfHidden);
+  PopRoots(1);
   Result := RootAt(TempTop - 1);
   PopRoots(1);
 end;

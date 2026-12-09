@@ -58,7 +58,7 @@ implementation
 
 uses
   Generics.Collections, Math, BigInteger, Goccia.VM, Goccia.ObjModel, Goccia.BigIntV, Goccia.Builtins, Goccia.Builtins3, Goccia.Eval,
-  Goccia.Modules, Goccia.ThreadCleanupRegistry, Goccia.DiagnosticPaths;
+  Goccia.Modules, Goccia.ThreadCleanupRegistry, Goccia.DiagnosticPaths, Goccia.LazySetup;
 
 const
   SNAP_MAGIC = $32484732;   { '2GH2' }
@@ -168,6 +168,10 @@ var Cells: TList<Pointer>; Paths: TStringList; Seen: TDictionary<Pointer, Boolea
   end;
 
 begin
+  { the built-ins as a full set-up has them: every deferred build (Goccia.LazySetup) run first, so the writer's names
+    and fingerprints and the restorer's agree whatever either run used (one that cannot run now leaves its
+    placeholders, whose fingerprints a restore then refuses) }
+  if not LazyRunAll then Pending := VUndefined;
   if FirstInEngine(NamedRootGen) then
   begin
     NamedCells := VUndefined;

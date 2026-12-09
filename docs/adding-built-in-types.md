@@ -206,6 +206,17 @@ its first import outside the test runner, is two functions: the one `InstallHost
 library calls and returns the one `InstallTestingAPI` calls on that import, which makes the library from those
 captures alone. Its CLI test watches the import with the tripwire below and expects no lookup.
 
+A prelude set up on its first use ([ADR 0266](adr/0266-temporal-and-intl-are-set-up-on-their-first-use.md)) keeps
+the same rule. `temporal.js` and `intl.js` run their capture prologue with the engine's set-up and hand the rest to
+`lazy.group(build)` (`Goccia.LazySetup`), and a build reads only what its prologue captured or the engine passed
+it. Each property a build defines on an object a script can reach first (a global, a method on an existing
+prototype) is declared in the prologue with `lazy.property(group, object, key, attributes)`, configurable, at its
+place in the object's key order, and the build writes it with `lazy.resolve` or `lazy.resolveAccessor`. A host
+prelude that reads or extends a deferred built-in at its own install registers with
+`lazy.whenDefined(object, key, f)` instead of reading it. `lazy-setup-temporal-first.js` and
+`lazy-setup-intl-first.js` watch each build with the tripwire and expect no lookup, and
+`scripts/engine/lazy-setup-test.pas` compares each first use with the engine set up eagerly.
+
 - **Globals.** Bind each global a function body uses at the top: `const { TypeError, String } = G;`, or a
   renamed local (`var TypeErr = TypeError`). Capture static functions too (`var ObjectKeys = Object.keys`,
   `MathFloor = Math.floor`): `Math.floor(x)` reads `floor` from the live `Math`.

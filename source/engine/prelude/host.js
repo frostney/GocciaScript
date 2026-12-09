@@ -227,24 +227,27 @@
     defineProperty(G, 'Performance', { __proto__: null, value: Performance, writable: true, enumerable: false, configurable: true });
   }
   // GocciaScript's Temporal.PlainMonthDay.compare (not in Temporal): by month, then day, each operand converted as
-  // PlainMonthDay.from converts it
-  const Temporal = G.Temporal;
-  if (Temporal && Temporal.PlainMonthDay && !Object.prototype.hasOwnProperty.call(Temporal.PlainMonthDay, 'compare')) {
-    const PMD = Temporal.PlainMonthDay, PMDFrom = PMD.from;
-    const monthCodeOf = uncurryThis(getOwnPropertyDescriptor(PMD.prototype, 'monthCode').get);
-    const dayOf = uncurryThis(getOwnPropertyDescriptor(PMD.prototype, 'day').get);
-    const monthOf = (md) => NumberCtor(StringPrototypeSlice(monthCodeOf(md), 1, 3));
-    const compare = {
-      compare(one, two) {
-        const a = ReflectApply(PMDFrom, PMD, [one]), b = ReflectApply(PMDFrom, PMD, [two]);
-        const ma = monthOf(a), mb = monthOf(b);
-        if (ma !== mb) return ma < mb ? -1 : 1;
-        const da = dayOf(a), db = dayOf(b);
-        return da === db ? 0 : da < db ? -1 : 1;
-      }
-    }.compare;
-    defineProperty(PMD, 'compare', { __proto__: null, value: compare, writable: true, enumerable: false, configurable: true });
-  }
+  // PlainMonthDay.from converts it. Added to Temporal as its deferred build defines it (ADR 0266), with only what
+  // this prelude captured: the build may run after a script changed the globals
+  const addPlainMonthDayCompare = (Temporal) => {
+    if (Temporal && Temporal.PlainMonthDay && !ObjectHasOwn(Temporal.PlainMonthDay, 'compare')) {
+      const PMD = Temporal.PlainMonthDay, PMDFrom = PMD.from;
+      const monthCodeOf = uncurryThis(getOwnPropertyDescriptor(PMD.prototype, 'monthCode').get);
+      const dayOf = uncurryThis(getOwnPropertyDescriptor(PMD.prototype, 'day').get);
+      const monthOf = (md) => NumberCtor(StringPrototypeSlice(monthCodeOf(md), 1, 3));
+      const compare = {
+        compare(one, two) {
+          const a = ReflectApply(PMDFrom, PMD, [one]), b = ReflectApply(PMDFrom, PMD, [two]);
+          const ma = monthOf(a), mb = monthOf(b);
+          if (ma !== mb) return ma < mb ? -1 : 1;
+          const da = dayOf(a), db = dayOf(b);
+          return da === db ? 0 : da < db ? -1 : 1;
+        }
+      }.compare;
+      defineProperty(PMD, 'compare', { __proto__: null, value: compare, writable: true, enumerable: false, configurable: true });
+    }
+  };
+  if (!n.lazy.whenDefined(G, 'Temporal', addPlainMonthDayCompare)) addPlainMonthDayCompare(G.Temporal);
   // GocciaScript's globalThis cannot be reassigned
   defineProperty(G, 'globalThis', { __proto__: null, writable: false });
 

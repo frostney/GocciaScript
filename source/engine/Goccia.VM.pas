@@ -18,18 +18,25 @@ const
   { the frames a thread holds: 200,000 nested calls below the entry's frame (GocciaScript's deepest --max-stack)
     and the three a run keeps besides them (SetMaxFrames) }
   FRAME_MAX = 200003;
+  { the frames past FRAME_MAX that deferred set-up code (RunSetup, Goccia.LazySetup) may take: a script reaches at
+    most FRAME_MAX, so a first use at its deepest still finds the room the set-up takes at the engine's start }
+  SETUP_FRAMES = 1024;
+  FRAME_CAP = FRAME_MAX + SETUP_FRAMES;
   {$IFDEF CPUWASM}
   { on WebAssembly, Frames is a fixed-address chunk table so startup allocates one 1024-frame chunk (~48 KB)
     instead of zero-filling all FRAME_MAX (~9.6 MB), while PFrame pointers never move when chunks are added }
   FRAME_CHUNK_BITS = 10;
   FRAME_CHUNK_SIZE = 1 shl FRAME_CHUNK_BITS;
   FRAME_CHUNK_MASK = FRAME_CHUNK_SIZE - 1;
-  FRAME_CHUNK_COUNT = (FRAME_MAX + FRAME_CHUNK_SIZE - 1) div FRAME_CHUNK_SIZE;
+  FRAME_CHUNK_COUNT = (FRAME_CAP + FRAME_CHUNK_SIZE - 1) div FRAME_CHUNK_SIZE;
   {$ENDIF}
   { the longest list of arguments an array-like makes (apply, Reflect.apply / construct), as GocciaScript's }
   MAX_ARGUMENTS_LIST_LENGTH = 1048576;
   okAsyncGen = 26;  { an async generator: Aux1 closure, Aux2 state, as okGenerator }
   STACK_MAX = 4 * 1024 * 1024;
+  { the registers past STACK_MAX that deferred set-up code may take (StackLimit), as SETUP_FRAMES }
+  SETUP_SLOTS = 65536;
+  STACK_CAP = STACK_MAX + SETUP_SLOTS;
   INTRINSIC_CLASS = $80000000;   { TObj.Pad of a function: a built-in class (MarkIntrinsicClass) }
 
 const
@@ -153,6 +160,8 @@ threadvar
   JitBlocked: Boolean;
   VStack: PValue;
   StackTop: Integer;          { first value-stack slot not used by any frame }
+  { the register bound every call checks: STACK_MAX, and STACK_CAP while deferred set-up code runs (RunSetup) }
+  StackLimit: Integer;
   {$IFDEF CPUWASM}
   FrameChunks: array[0..FRAME_CHUNK_COUNT - 1] of PFrame;
   FrameCap: Integer;
@@ -699,6 +708,19 @@ procedure RealmInts(const P: array of Pointer);
 procedure SwitchRealm(R: Integer);
 { 9.3.1 InitializeHostDefinedRealm for a new realm, left as the running realm's sibling: R its index }
 function CreateRealm(var R: Integer): Boolean;
+{ deferred set-up code (Goccia.LazySetup, ADR 0266): F called with no arguments as the engine's set-up calls its
+  preludes, wherever a script is when it runs. No limit is charged or checked meanwhile: instructions are not counted,
+  the deadline waits (the run gets the time back), the memory limit, the frame bound and a host's abort request are
+  held, and each is in force again once F returns. Coverage and the profile do not see it, and it has the native
+  stack the error path keeps lent to it, as a realm's set-up has. A run that a limit or the host has already ended
+  ends here instead (the abort, or a memory refusal's RangeError, pending), as at its next back edge, and F does not
+  run. F has the frames and registers past a script's deepest (SETUP_FRAMES, SETUP_SLOTS) on top of what the stack
+  holds, so a first use at a script's deepest call runs it as the engine's start did; no compiled code runs in it.
+  False with the exception pending when F did not run (Ran False) or threw. }
+function RunSetup(F: TValue; var Res: TValue; var Ran: Boolean): Boolean;
+{ V appended to the running realm's list of the intrinsics preludes register (MapIntrinsic maps one realm's to
+  another's by place); Goccia.LazySetup holds a deferred build's place with its group }
+procedure AppendIntrinsicRaw(V: TValue);
 function FnRealm(O: PObj): Integer; inline;
 { 7.3.24 GetFunctionRealm }
 function GetFunctionRealm(F: TValue; var R: Integer): Boolean;
@@ -721,7 +743,8 @@ implementation
 
 uses
   {$IFDEF LINUX}Syscall, {$ENDIF}Classes, NumericText, NativeStackBounds, Goccia.Coverage, Goccia.Error.Messages,
-  Goccia.Error.Suggestions, Goccia.NativeLimits, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, Goccia.DiagnosticPaths;
+  Goccia.Error.Suggestions, Goccia.NativeLimits, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, Goccia.DiagnosticPaths,
+  Goccia.LazySetup;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
   (`call U_$...`, for the AFL build, -Aas): called through a local copy, it is called through a register }
@@ -2125,6 +2148,74 @@ begin
   Result := True;
 end;
 
+function RunSetup(F: TValue; var Res: TValue; var Ran: Boolean): Boolean;
+var SavedCounted, SavedCov, SavedProf, SavedJit: Boolean; SavedCeiling, Paused: Int64;
+  SavedBase, SavedLimit, SavedStack: Integer;
+  SavedPending: TValue; Loan: TNativeStackLoan; Signal: IRunAbortSignal; OldDeadline: QWord;
+begin
+  Ran := False;
+  { the deadline waits: once it has been moved out, the timer can only have fired for the old one if that has passed
+    (the timer reads the clock before the deadline), so a passed deadline ends the run here }
+  OldDeadline := 0;
+  if LimitTimer <> nil then OldDeadline := LimitTimer.Deadline;
+  Paused := LimitsSuspend;
+  { a host's abort request waits too: Unbind publishes nothing more, and one published before it is in Interrupt }
+  Signal := ActiveRunAbort;
+  if Signal <> nil then Signal.Unbind;
+  ReadBarrier;
+  if (Interrupt <> 0) or Aborting or ((LimitTimer <> nil) and (GetTickCount64 >= OldDeadline)) then
+  begin
+    if Signal <> nil then Signal.Bind(@Interrupt, @FrameLimit);
+    LimitsResume(Paused);
+    if (Interrupt = 0) and not Aborting then
+    begin
+      InterLockedExchange(Interrupt, 1);
+      FrameLimit := 0;
+    end;
+    Exit(AbortInterrupted);
+  end;
+  SavedCounted := InstrCounted;
+  SavedCov := CoverageOn;
+  SavedProf := ProfileOn;
+  SavedCeiling := HeapCeiling;
+  SavedBase := FrameLimitBase;
+  SavedLimit := FrameLimit;
+  SavedPending := Pending;
+  PushRoot(SavedPending);
+  InstrCounted := False;
+  CoverageOn := False;
+  ProfileOn := False;
+  SavedStack := StackLimit;
+  SavedJit := JitBlocked;
+  HeapCeiling := 0;
+  { the reserve past a script's deepest call; compiled code checks the script's bounds, so it does not run here }
+  FrameLimitBase := FRAME_CAP;
+  FrameLimit := FRAME_CAP;
+  StackLimit := STACK_CAP;
+  JitBlocked := True;
+  Result := False;
+  Ran := True;
+  NativeStackLend(Loan);
+  try
+    Result := CallValue(F, VUndefined, nil, 0, Res);
+  finally
+    NativeStackReturn(Loan);
+    InstrCounted := SavedCounted;
+    CoverageOn := SavedCov;
+    ProfileOn := SavedProf;
+    HeapCeiling := SavedCeiling;
+    NurseryFitCeiling;
+    FrameLimitBase := SavedBase;
+    FrameLimit := SavedLimit;
+    StackLimit := SavedStack;
+    JitBlocked := SavedJit;
+    if Result then Pending := RootAt(TempTop - 1);
+    PopRoots(1);
+    if Signal <> nil then Signal.Bind(@Interrupt, @FrameLimit);
+    LimitsResume(Paused);
+  end;
+end;
+
 function FnRealm(O: PObj): Integer; inline;
 begin
   Result := (O^.Pad shr REALM_SHIFT) and REALM_MAX;
@@ -2173,7 +2264,20 @@ begin
   if ToR = CurRealm then LT := RealmValSlots[IntrinsicListIdx]^ else LT := Realms[ToR].Vals[IntrinsicListIdx];
   if not IsObject(LF) or not IsObject(LT) then Exit;
   for I := 0 to Min(ArrayLen(ObjOf(LF)), ArrayLen(ObjOf(LT))) - 1 do
+  begin
+    { a deferred build's place (Goccia.LazySetup): its own list, matched with the other realm's build there }
+    if IsInt(ObjOf(LF)^.Elements^.Data[I]) then
+    begin
+      if IsInt(ObjOf(LT)^.Elements^.Data[I]) and
+         LazyMapIntrinsic(IntOf(ObjOf(LF)^.Elements^.Data[I]), IntOf(ObjOf(LT)^.Elements^.Data[I]), V, Result) then Exit;
+      Result := V;
+      { (the lists may have moved: the other realm's build ran) }
+      if FromR = CurRealm then LF := RealmValSlots[IntrinsicListIdx]^ else LF := Realms[FromR].Vals[IntrinsicListIdx];
+      if ToR = CurRealm then LT := RealmValSlots[IntrinsicListIdx]^ else LT := Realms[ToR].Vals[IntrinsicListIdx];
+      Continue;
+    end;
     if ObjOf(LF)^.Elements^.Data[I] = V then Exit(ObjOf(LT)^.Elements^.Data[I]);
+  end;
 end;
 
 procedure ScanRealms;
@@ -2205,7 +2309,7 @@ begin
     E := FrameAt(I)^.Base + Max(T^.MaxRegs, T^.CoverRegs);
     if E > Hi then Hi := E;
   end;
-  if Hi > STACK_MAX then Hi := STACK_MAX;
+  if Hi > STACK_CAP then Hi := STACK_CAP;
   for I := StackTop to Hi - 1 do
     if IsPtr(VStack[I]) then VStack[I] := VUndefined;
 end;
@@ -3869,12 +3973,19 @@ begin
   end;
 end;
 
-procedure AppendIntrinsic(V: TValue);
+procedure AppendIntrinsicRaw(V: TValue);
 begin
   PushRoot(V);
   if not IsObject(IntrinsicList) then IntrinsicList := MkPtr(NewArray(0, 64));
   ArrayPush(ObjOf(IntrinsicList), RootAt(TempTop - 1));
   PopRoots(1);
+end;
+
+{ an intrinsic a prelude registers: in its realm's list, or the list of the deferred build registering it
+  (Goccia.LazySetup), which holds that build's place in the realm's list }
+procedure AppendIntrinsic(V: TValue);
+begin
+  if not LazyAddIntrinsic(V) then AppendIntrinsicRaw(V);
 end;
 
 { markIntrinsic(V), for preludes: V is an intrinsic. A function is a built-in class (DefaultConstructProto):
@@ -4376,6 +4487,20 @@ begin
   for I := 0 to SetFailNameLen - 1 do SetFailName[I] := Nm[I + 1];
 end;
 
+function SetOnObjectOk(Obj: TValue; Key: PStr; V: TValue; var Ok: Boolean): Boolean; forward;
+
+{ SetOnObjectOk at a deferred property's placeholder (Goccia.LazySetup), slot S of H (Obj itself or an object it
+  inherits from): the build, then the set again from the start, which finds the property the build defined }
+function SetLazyAgain(H: PObj; S: Integer; Obj: TValue; Key: PStr; V: TValue; var Ok: Boolean): Boolean; noinline;
+begin
+  PushRoot(Obj); PushRoot(V);
+  if not LazyMaterialize(H, S) then begin PopRoots(2); Exit(False); end;
+  V := RootAt(TempTop - 1);
+  Obj := RootAt(TempTop - 2);
+  PopRoots(2);
+  Result := SetOnObjectOk(Obj, Key, V, Ok);
+end;
+
 { 10.1.9.2 OrdinarySetWithOwnDescriptor (receiver = the object): Ok False where [[Set]] returns false }
 function SetOnObjectOk(Obj: TValue; Key: PStr; V: TValue; var Ok: Boolean): Boolean;
 var O, W: PObj; S: Integer; Flags: Byte; P: TValue; Acc: PAccessor; Idx, NewLen: Int64; Dummy: TValue;
@@ -4424,6 +4549,8 @@ begin
     Flags := O^.Shape^.PFlags[S];
     if (Flags and pfAccessor) <> 0 then
     begin
+      { a deferred property (Goccia.LazySetup): its build first, then the set again }
+      if LazySlot(O, S) then Exit(SetLazyAgain(O, S, Obj, Key, V, Ok));
       Acc := PAccessor(PtrOf(GetSlot(O, S)));
       if Acc^.Setter = VUndefined then begin SetFailReason := sfGetterOnly; NoteSetFailName(Obj); Ok := False; Exit(True); end;
       Exit(CallValue(Acc^.Setter, Obj, @V, 1, Dummy));
@@ -4507,6 +4634,7 @@ begin
         Flags := W^.Shape^.PFlags[S];
         if (Flags and pfAccessor) <> 0 then
         begin
+          if LazySlot(W, S) then Exit(SetLazyAgain(W, S, Obj, Key, V, Ok));
           Acc := PAccessor(PtrOf(GetSlot(W, S)));
           if Acc^.Setter = VUndefined then begin SetFailReason := sfGetterOnly; NoteSetFailName(Obj); Ok := False; Exit(True); end;
           { strict-types: a typed var's accessor on a global object the receiver inherits from }
@@ -5878,7 +6006,7 @@ begin
   { the arguments go to the value stack first: Args may be an unrooted buffer }
   SavedTop := StackTop;
   Base := StackTop;
-  if Base + Argc + 4 >= STACK_MAX then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
+  if Base + Argc + 4 >= StackLimit then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
   VStack[Base] := PV; VStack[Base + 1] := This;
   if Args <> nil then Move(Args^, VStack[Base + 2], Argc * SizeOf(TValue));
   StackTop := Base + Argc + 2;
@@ -5911,7 +6039,7 @@ begin
   if not IsConstructorV(PV) then Exit(ThrowTypeError('value is not a constructor'));
   SavedTop := StackTop;
   Base := StackTop;
-  if Base + Argc + 4 >= STACK_MAX then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
+  if Base + Argc + 4 >= StackLimit then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
   VStack[Base] := PV; VStack[Base + 1] := NewTarget;
   if Args <> nil then Move(Args^, VStack[Base + 2], Argc * SizeOf(TValue));
   StackTop := Base + Argc + 2;
@@ -5979,7 +6107,7 @@ begin
     Inc(Total, PValueArray(PtrOf(L^.Aux2))^.Len - 1);
     L := ObjOf(L^.Aux1);
   end;
-  if StackTop + Total + 2 >= STACK_MAX then
+  if StackTop + Total + 2 >= StackLimit then
   begin
     ThrowError('RangeError', 'Maximum call stack size exceeded');
     Exit(-1);
@@ -6042,7 +6170,7 @@ begin
         else if NativeStackLow then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
         SavedTop := StackTop;
         Base := StackTop;
-        if Base + Argc + 2 >= STACK_MAX then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
+        if Base + Argc + 2 >= StackLimit then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
         { args may point into the value stack: copy before writing }
         VStack[Base] := This;
         if Args <> nil then Move(Args^, VStack[Base + 1], Argc * SizeOf(TValue));
@@ -6101,7 +6229,7 @@ begin
       {$ENDIF}
       SavedTop := StackTop;
       ArgBase := StackTop;
-      if ArgBase + Argc + 2 >= STACK_MAX then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
+      if ArgBase + Argc + 2 >= StackLimit then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
       VStack[ArgBase] := This;
       if Args <> nil then Move(Args^, VStack[ArgBase + 1], Argc * SizeOf(TValue));
       StackTop := ArgBase + Argc + 1;
@@ -6243,7 +6371,7 @@ begin
     (Reflect.construct's list), which a collection moves }
   SavedTop := StackTop;
   ArgBase := StackTop;
-  if ArgBase + Argc + 2 >= STACK_MAX then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
+  if ArgBase + Argc + 2 >= StackLimit then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
   VStack[ArgBase] := VUndefined;
   if Args <> nil then Move(Args^, VStack[ArgBase + 1], Argc * SizeOf(TValue));
   StackTop := ArgBase + Argc + 1;
@@ -6342,7 +6470,7 @@ begin
   T := PFuncTemplate(FObj^.Native);
   if (T^.Lazy <> nil) and not CallLazyCompileHook(T) then Exit(False);
   Base := (Args - VStack) - 1;
-  if (Base + T^.MaxRegs >= STACK_MAX) or FramesFull then
+  if (Base + T^.MaxRegs >= StackLimit) or FramesFull then
     Exit(XFrameOverflow);
   FV := MkPtr(FObj);
   R := @VStack[Base];
@@ -6533,7 +6661,7 @@ begin
      (not T^.IsStrict and not T^.IsArrow and not IsObject(This)) then
     Exit(PushBytecodeFrameFull(FObj, This, Args, Argc, RetIdx, Kind, NewTarget));
   Base := (Args - VStack) - 1;
-  if (Base + T^.MaxRegs >= STACK_MAX) or FramesFull then
+  if (Base + T^.MaxRegs >= StackLimit) or FramesFull then
     Exit(XFrameOverflow);
   R := @VStack[Base];
   R[0] := This;
@@ -7612,7 +7740,7 @@ begin
   State := PValueArray(PtrOf(G^.Aux2));
   SavedTop := StackTop;
   Base := StackTop;
-  if (Base + T^.MaxRegs + 4 >= STACK_MAX) or FramesFull then
+  if (Base + T^.MaxRegs + 4 >= StackLimit) or FramesFull then
   begin
     ResumeRefused := True;
     Exit(XFrameOverflow);
@@ -7796,7 +7924,7 @@ begin
   T := PFuncTemplate(ObjOf(G^.Aux1)^.Native);
   State := PValueArray(PtrOf(G^.Aux2));
   Base := StackTop;
-  if (Base + T^.MaxRegs + 4 >= STACK_MAX) or FramesFull then
+  if (Base + T^.MaxRegs + 4 >= StackLimit) or FramesFull then
     Exit(XFrameOverflow);
   NLive := IntOf(State^.Data[T^.MaxRegs + 1]);
   Move(State^.Data[0], VStack[Base], NLive * SizeOf(TValue));
@@ -8622,7 +8750,7 @@ begin
       send the call back to Execute }
     O := ObjOf(VStack[Fr^.Base + A + 2]);
     Argc := ArrayLen(O);
-    if Fr^.Base + A + 2 + Argc + 4 >= STACK_MAX then Exit(0);
+    if Fr^.Base + A + 2 + Argc + 4 >= StackLimit then Exit(0);
     for J := 0 to Argc - 1 do
     begin
       V := O^.Elements^.Data[J];
@@ -8858,7 +8986,7 @@ begin
     if Assigned(T^.FieldInit) and not XPushFieldInit then Exit(-1);
     Exit(2);
   end;
-  if (Base + T^.MaxRegs >= STACK_MAX) or FramesFull then
+  if (Base + T^.MaxRegs >= StackLimit) or FramesFull then
   begin
     { PushBytecodeFrame's RangeError }
     if not PushBytecodeFrame(ObjOf(VA), R[A + 1], @R[A + 2], Argc, Base - 1, 1, VA) then Exit(-1);
@@ -8953,7 +9081,7 @@ begin
   if (O^.OKind <> okFunction) or ((O^.OFlags and 1) <> 0) then Exit;
   T := PFuncTemplate(O^.Native);
   if not T^.FastCall then Exit;
-  if (FrameAt(FrameTop - 1)^.Base + A + 1 + T^.MaxRegs >= STACK_MAX) or FramesFull then Exit;
+  if (FrameAt(FrameTop - 1)^.Base + A + 1 + T^.MaxRegs >= StackLimit) or FramesFull then Exit;
   if Argc = 0 then This := VUndefined else This := R[A + 2];
   if not T^.IsStrict and not T^.IsArrow and not IsObject(This) and (This <> VUndefined) and (This <> VNull) then Exit;
   Result := 1;
@@ -9319,7 +9447,7 @@ LGetProp:
               if V = VUndefined then begin R[A] := VUndefined; Continue; end;
               if not IsObject(V) or MultiRealmAny then goto LBail;
               O2 := ObjOf(V);
-              if (O2^.OKind = okNative) and (StackTop + 2 < STACK_MAX) then
+              if (O2^.OKind = okNative) and (StackTop + 2 < StackLimit) then
               begin
                 { a built-in getter (byteLength, size): called here, its throw Execute's with the PC past this }
                 Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
@@ -9335,7 +9463,7 @@ LGetProp:
               if T^.IsAsync or T^.IsGenerator or (T^.RestReg >= 0) or (T^.ArgsReg >= 0) or (T^.Lazy <> nil) then
                 goto LBail;
               Base := StackTop;
-              if (Base + T^.MaxRegs >= STACK_MAX) or FramesFull then goto LBail;
+              if (Base + T^.MaxRegs >= StackLimit) or FramesFull then goto LBail;
               Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
               VS[Base] := VB;
               if T^.MaxRegs > 1 then FillUndef(@VS[Base + 1], T^.MaxRegs - 1);
@@ -10010,7 +10138,7 @@ LSetPropSlow:
           T := PFuncTemplate(O^.Native);
           if not T^.FastCall then goto LBail;
           Base := Fr^.Base + A + 1;
-          if (Base + T^.MaxRegs >= STACK_MAX) or FramesFull then goto LBail;
+          if (Base + T^.MaxRegs >= StackLimit) or FramesFull then goto LBail;
           Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
           R := @VS[Base];
           if not T^.IsStrict and not T^.IsArrow then
@@ -10132,7 +10260,7 @@ LSetPropSlow:
           if (O^.OKind = okGenerator) and (O^.OFlags <= 1) and (R[CI + 1] = GenNextFn) and not MultiRealmAny then
           begin
             T := PFuncTemplate(ObjOf(O^.Aux1)^.Native);
-            if (StackTop + T^.MaxRegs + 4 >= STACK_MAX) or FramesFull then goto LBail;
+            if (StackTop + T^.MaxRegs + 4 >= StackLimit) or FramesFull then goto LBail;
             Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
             if not XGenInline(VB, Fr^.Base + A) then goto LBail;
             Fr := FrameAt(FrameTop - 1);
@@ -11391,7 +11519,7 @@ LReload:
             if Tpl^.Loaded and not OpdArray(R[A + 2]) then begin Fr^.PC := PC; XBadOperand; goto LThrow; end;
             O := ObjOf(R[A + 2]);
             Argc := ArrayLen(O);
-            if Fr^.Base + A + 2 + Argc + 4 >= STACK_MAX then
+            if Fr^.Base + A + 2 + Argc + 4 >= StackLimit then
             begin
               Fr^.PC := PC; ThrowError('RangeError', 'Maximum call stack size exceeded'); goto LThrow;
             end;
@@ -11586,7 +11714,7 @@ LReload:
             O := ObjOf(R[A + 2]);
             Argc := ArrayLen(O);
             { the arguments go to the registers past R[A + 1]: as many as the value stack holds (opCallV's check) }
-            if Fr^.Base + A + 2 + Argc + 4 >= STACK_MAX then
+            if Fr^.Base + A + 2 + Argc + 4 >= StackLimit then
             begin
               Fr^.PC := PC; ThrowError('RangeError', 'Maximum call stack size exceeded'); goto LThrow;
             end;
@@ -12208,7 +12336,7 @@ LReload:
             if Tpl^.Loaded and not OpdArray(R[A + 2]) then begin XBadOperand; goto LThrow; end;
             O := ObjOf(R[A + 2]);
             Argc := ArrayLen(O);
-            if Fr^.Base + A + 2 + Argc + 4 >= STACK_MAX then
+            if Fr^.Base + A + 2 + Argc + 4 >= StackLimit then
             begin
               ThrowError('RangeError', 'Maximum call stack size exceeded'); goto LThrow;
             end;
@@ -12789,12 +12917,12 @@ begin
   Atoms := TypeofAtoms;
   if Atoms <> nil then Dispose(Atoms);
   TypeofAtoms := nil;
-  OSFree(VStack, STACK_MAX * SizeOf(TValue));
+  OSFree(VStack, STACK_CAP * SizeOf(TValue));
   VStack := nil; StackTop := 0;
   {$IFDEF CPUWASM}
   FreeFrameChunks;
   {$ELSE}
-  OSFree(Frames, FRAME_MAX * SizeOf(TFrame));
+  OSFree(Frames, FRAME_CAP * SizeOf(TFrame));
   Frames := nil;
   {$ENDIF}
   FrameTop := 0; Handlers := nil; HandlerTop := 0;
@@ -12835,9 +12963,10 @@ begin
   GCDescribeNative := @DescribeTemplate;
   { Zeroed pages on first touch: an eager GetMem + FillChar of the 32 MB stack
     was 8,192 page faults and 32 MB of RSS in every run, empty script included. }
-  VStack := OSAllocReserved(STACK_MAX * SizeOf(TValue));
+  VStack := OSAllocReserved(STACK_CAP * SizeOf(TValue));
   if VStack = nil then raise EOutOfMemory.Create('cannot reserve the register stack');
   StackTop := 0;
+  StackLimit := STACK_MAX;
   {$IFDEF CPUWASM}
   FillChar(FrameChunks, SizeOf(FrameChunks), 0);
   FrameChunks[0] := AllocMem(FRAME_CHUNK_SIZE * SizeOf(TFrame));
@@ -12846,7 +12975,7 @@ begin
   {$ELSE}
   { zeroed pages on first touch, as the register stack's: SetLength(Frames, FRAME_MAX) zero-filled all 200,003 frames
     (about 11 MB) in every engine's set-up, a script that never recurses included (#2861) }
-  Frames := OSAllocReserved(FRAME_MAX * SizeOf(TFrame));
+  Frames := OSAllocReserved(FRAME_CAP * SizeOf(TFrame));
   if Frames = nil then raise EOutOfMemory.Create('cannot reserve the call frame stack');
   {$ENDIF}
   FrameTop := 0;
@@ -13020,7 +13149,7 @@ begin
   {$IFDEF CPUWASM}
   FreeFrameChunks;
   {$ELSE}
-  OSFree(Frames, FRAME_MAX * SizeOf(TFrame));
+  OSFree(Frames, FRAME_CAP * SizeOf(TFrame));
   Frames := nil;
   {$ENDIF}
   Handlers := nil;

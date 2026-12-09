@@ -34,6 +34,14 @@ const setHas = Set.prototype.has;
 const setAdd = Set.prototype.add;
 const symDescription = getOwnDesc(Symbol.prototype, "description").get;
 
+// the built-ins the engine sets up on their first use (ADR 0266), as owner.key: installTripwire({ defer }) leaves them
+// as they are, so that a test can watch that first use
+export const DEFERRED_SETUP = [
+  "globalThis.Temporal", "globalThis.Intl", "Number.prototype.toLocaleString", "BigInt.prototype.toLocaleString",
+  "Date.prototype.toLocaleString", "Date.prototype.toLocaleDateString", "Date.prototype.toLocaleTimeString",
+  "String.prototype.localeCompare", "String.prototype.toLocaleLowerCase", "String.prototype.toLocaleUpperCase",
+];
+
 // the realm's globals that are not intrinsics: the test framework's
 const FRAMEWORK = [
   "describe", "test", "it", "expect", "beforeEach", "afterEach", "beforeAll", "afterAll", "vi", "jest", "mock",
@@ -44,8 +52,9 @@ const keyName = (k) => (typeof k === "symbol" ? `[${apply(symDescription, k, [])
 
 const isObjectLike = (v) => v !== null && (typeof v === "object" || typeof v === "function");
 
-// the hidden intrinsics a script reaches only through a value
-const hiddenIntrinsics = () => {
+// the hidden intrinsics a script reaches only through a value; withIntl false leaves out those only Intl reaches (a
+// deferred Intl stays waiting)
+const hiddenIntrinsics = (withIntl) => {
   const list = [];
   const add = (name, get) => {
     try {
@@ -72,12 +81,17 @@ const hiddenIntrinsics = () => {
   add("%TypedArray%.prototype", () => getProto(Int8Array.prototype));
   add("%IteratorHelperPrototype%", () => getProto(Iterator.prototype.map.call([][Symbol.iterator](), (x) => x)));
   add("%WrapForValidIteratorPrototype%", () => getProto(Iterator.from({ next() { return { done: true }; } })));
-  add("%SegmentsPrototype%", () => getProto(new Intl.Segmenter().segment("")));
-  add("%SegmentIteratorPrototype%", () => getProto(new Intl.Segmenter().segment("")[Symbol.iterator]()));
+  if (withIntl) {
+    add("%SegmentsPrototype%", () => getProto(new Intl.Segmenter().segment("")));
+    add("%SegmentIteratorPrototype%", () => getProto(new Intl.Segmenter().segment("")[Symbol.iterator]()));
+  }
   return list;
 };
 
-export const installTripwire = () => {
+// defer lists properties (owner.key, as DEFERRED_SETUP names them) the tripwire neither reads nor wires: a built-in
+// set up on first use stays waiting until a test uses it
+export const installTripwire = ({ defer = [] } = {}) => {
+  const deferred = (ownerName, key) => typeof key === "string" && defer.includes(`${ownerName}.${key}`);
   let armed = false;
   let hits = [];
   const record = (name) => {
@@ -91,6 +105,7 @@ export const installTripwire = () => {
   const seen = new SetCtor();
 
   const wireProperty = (owner, ownerName, key) => {
+    if (deferred(ownerName, key)) return;
     const d = getOwnDesc(owner, key);
     if (d === undefined || !d.configurable) return;
     const name = `${ownerName}${typeof key === "symbol" ? "" : "."}${keyName(key)}`;
@@ -132,7 +147,7 @@ export const installTripwire = () => {
     objects[objects.length] = [name, v];
     // a namespace's or constructor's own constructors and namespaces (Intl.Locale, Temporal.PlainDate)
     for (const k of ownKeys(v)) {
-      if (typeof k !== "string" || k === "prototype" || k === "constructor") continue;
+      if (typeof k !== "string" || k === "prototype" || k === "constructor" || deferred(name, k)) continue;
       const d = getOwnDesc(v, k);
       if (!("value" in d) || !isObjectLike(d.value)) continue;
       const inner = d.value;
@@ -144,11 +159,11 @@ export const installTripwire = () => {
     }
   };
   for (const k of ownKeys(globalThis)) {
-    if (typeof k !== "string" || FRAMEWORK.includes(k) || k === "globalThis") continue;
+    if (typeof k !== "string" || FRAMEWORK.includes(k) || k === "globalThis" || deferred("globalThis", k)) continue;
     const d = getOwnDesc(globalThis, k);
     if ("value" in d) visit(k, d.value);
   }
-  for (const [name, v] of hiddenIntrinsics()) visit(name, v);
+  for (const [name, v] of hiddenIntrinsics(!deferred("globalThis", "Intl"))) visit(name, v);
 
   // the global object's own bindings first, then each intrinsic's properties
   for (const k of ownKeys(globalThis)) {
