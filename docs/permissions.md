@@ -757,7 +757,7 @@ mounts: they form the baseline a diff is measured against, and the host path is
 never reachable from the guest.
 
 - A host path on the command line is relative to the working directory; one in
-  the `sandbox` section is relative to the config file that declares it.
+  the `sandbox` section is relative to the config file that declares it. A host name is read as its UTF-8 bytes in every locale, so a copied `é.txt` is `/é.txt` in the sandbox under `C`, ISO-8859-1 and ISO-8859-15 as under a UTF-8 locale, and write-back writes an edit to the file it came from or, in a locale that cannot spell the name, skips it ([Write-back](#write-back)). A command-line path is read as the UTF-8 of the text it names, a config path as written there. A name below a copied directory whose bytes are not UTF-8 is refused, each byte outside UTF-8 shown as `\xHH`: `Copy path has a name that is not UTF-8 (not supported): <path>` (exit 1); so is a command-line host path that is not UTF-8 (exit 1), while a sandbox path that is not, or a config whose directory is not, is an error (exit 2). Under `C` or `POSIX` the runtime library turns each non-ASCII byte of a command-line argument into `?` before sandbox mode reads it, so such a path is not found; name it in a config or run under a UTF-8 locale.
 - The default target is `/<basename>`, for files and directories alike, so
   `--copy src` lands at `/src`. `dir=/x` copies the directory's contents into
   `/x`, and `dir=/` into the root.
@@ -808,7 +808,7 @@ the host paths they were copied from, including new files created inside a
 - when any input was copied with `--copy-rw`, changes under a `--copy`
   input, or outside every input, are reported as skipped; a run with
   no `--copy-rw` input writes nothing and prints no `write-back:` report;
-- a deletion is never applied; nor is a file written under a name its encoding for the host would change: one whose name has an unpaired surrogate, or a character the locale's encoding cannot spell (any non-ASCII one under `C` or `POSIX`), is reported as skipped with the reason and the run exits 1, while any other name is written as its UTF-8 bytes ([ADR 0265](adr/0265-write-back-skips-a-name-the-locale-cannot-spell-instead-of-writing.md));
+- a deletion is never applied; nor is a file written under a name its encoding for the host would change: one whose name has an unpaired surrogate, or a character the locale's encoding cannot spell (any non-ASCII one under `C` or `POSIX`), is reported as skipped with the reason and the run exits 1, while any other name is written as its UTF-8 bytes ([ADR 0265](adr/0265-write-back-skips-a-name-the-locale-cannot-spell-instead-of-writing.md)); the same holds for the input's own path, which the write walks one name at a time: a file input, or a file below a directory input or a config input's route, whose host path has such a character is skipped with `has a character in its path that this locale's encoding cannot spell`, and a config input whose route has one cannot be pinned, so nothing is written;
 - a symbolic link met at write-back, at the file or on its way, is refused
   and the run exits 1 (other files are still written): copy-in already
   refuses links, so one found then was planted during the run; so is a file below a path whose real path is unknown for a reason other than its length (a write goes one name at a time and has no path limit);

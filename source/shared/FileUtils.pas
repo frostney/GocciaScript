@@ -124,7 +124,8 @@ type
 
 { Every byte of APath, only when it is a regular file, read without waiting
   on it. On POSIX the name is opened without following a symbolic link and
-  without blocking, spelled as the RTL spells file names, and the opened
+  without blocking, by its UTF-8 bytes whatever the locale (the bytes
+  ListHostDirectory read the name from), and the opened
   file's own type is checked before a byte is read: a FIFO swapped in for
   the file opens at once instead of waiting for a writer, and is refused
   like a socket or a device. Exactly the size the file had when it was
@@ -271,6 +272,51 @@ function HostPathRefusal(const APath, AResolvedPath: string): string;
   represent is one it cannot compare, so it is "unknown", never a lossy
   string. }
 function HostPathFromUTF8Bytes(const ABytes: RawByteString): string;
+
+type
+  { One name in a host directory, as ListHostDirectory read it. }
+  THostDirectoryEntry = record
+    { The name's UTF-8 reading; when HasText is False, its bytes for a
+      message instead, each byte outside a well-formed UTF-8 sequence
+      written as \xHH. }
+    Name: string;
+    { False when the host's bytes for the name are not UTF-8: no text names
+      the file for a call that sends a path's UTF-8 bytes. }
+    HasText: Boolean;
+  end;
+  THostDirectoryEntries = array of THostDirectoryEntry;
+
+{ The names in the directory ADirectory, without `.` and `..`, in the
+  order the host lists them. On POSIX the directory is opened by
+  ADirectory's UTF-8 bytes and each name is read as bytes and decoded as
+  strict UTF-8, whatever the locale, so a name reads as the text that
+  names the same file in every call here that sends UTF-8 bytes
+  (ReplaceHostFileBeneath, ResolveHostRealPath). Windows, whose file calls
+  take UTF-16, and the WebAssembly builds, whose code page is UTF-8, list
+  through FindFirst, and every name there has text. False when nothing could
+  be listed. }
+function ListHostDirectory(const ADirectory: string;
+  out AEntries: THostDirectoryEntries): Boolean;
+
+{ AText, text the RTL decoded from host bytes through the process code page
+  (a command-line argument, the working directory, a path ExpandHostFileName
+  gave), as the UTF-8 reading of the bytes the RTL sends for it, in APath:
+  under a UTF-8 code page AText itself, under ISO-8859-1 or ISO-8859-15,
+  where each byte is one character, the UTF-8 reading of the bytes the
+  argument had. False, with APath '', when those bytes are not UTF-8. An
+  ASCII code page has already replaced each byte above 7F with `?`, which
+  stays. Windows and the WebAssembly builds make no such conversion, and
+  there APath is AText. }
+function HostPathFromCodePageText(const AText: string;
+  out APath: string): Boolean;
+
+{ HostDirectoryExists and HostFileExists for a path whose UTF-8 bytes are
+  its name (ListHostDirectory): a symbolic link is followed, and on POSIX
+  the path is looked up by those bytes whatever the locale. Windows and the
+  WebAssembly builds make no such conversion, and there these are the two
+  above. }
+function UTF8HostDirectoryExists(const APath: string): Boolean;
+function UTF8HostFileExists(const APath: string): Boolean;
 
 {$IFDEF MSWINDOWS}
 { Opens the existing file APath for reading and pins it: it is opened
@@ -785,24 +831,29 @@ const
 var
   Handle: cint;
   Info: Stat;
-  PathBytes: RawByteString;
+  PathBytes: TBytes;
+  ErrorOffset: Integer;
   Offset: SizeInt;
   Count: TSsize;
 begin
   ABytes := nil;
   AError := '';
   Result := rhfFailed;
-  { Spelled as the RTL spells file names, so the name opened is the one
-    FindFirst listed and FileExists checked, whatever the locale. }
-  PathBytes := ToSingleByteFileSystemEncodedFileName(APath);
-  Handle := fpOpen(PAnsiChar(PathBytes),
+  { By its UTF-8 bytes, so the name opened is the one ListHostDirectory
+    listed and the one write-back writes, whatever the locale. }
+  if not TryEncodeUTF8NullTerminated(APath, PathBytes, ErrorOffset) then
+  begin
+    AError := 'the path has an unpaired surrogate';
+    Exit;
+  end;
+  Handle := fpOpen(PAnsiChar(@PathBytes[0]),
     O_RDONLY or O_NONBLOCK or HOST_O_NOFOLLOW or HOST_O_CLOEXEC);
   if Handle < 0 then
   begin
     AError := SysErrorMessage(fpgeterrno);
     { A socket does not open at all, and a link is not followed: either is
       still something that is not a regular file. }
-    if (fpLStat(PAnsiChar(PathBytes), Info) = 0) and
+    if (fpLStat(PAnsiChar(@PathBytes[0]), Info) = 0) and
        not fpS_ISREG(Info.st_mode) then
     begin
       AError := NOT_A_REGULAR_FILE;
@@ -1098,6 +1149,163 @@ begin
   { One reading of the host's bytes for both: '' unless hrpResolved. }
   HostRealPathFromBytes(Bytes, Result);
 end;
+
+const
+  { The first room ListHostDirectory makes for entries; it doubles from
+    there. }
+  HOST_DIRECTORY_INITIAL_CAPACITY = 16;
+  HEX_DIGITS_PER_BYTE = 2;
+
+{ ABytes as text for a message: each well-formed UTF-8 sequence as its
+  character, each other byte as \xHH. }
+function HostNameBytesForMessage(const ABytes: TBytes): string;
+var
+  Start, ErrorOffset, PrefixError: Integer;
+  Rest: TBytes;
+  Text: string;
+begin
+  Result := '';
+  Start := 0;
+  while Start < Length(ABytes) do
+  begin
+    Rest := Copy(ABytes, Start, Length(ABytes) - Start);
+    if TryDecodeUTF8(Rest, Text, ErrorOffset) then
+      Exit(Result + Text);
+    if (ErrorOffset > 0) and TryDecodeUTF8(Copy(Rest, 0, ErrorOffset), Text,
+       PrefixError) then
+      Result := Result + Text;
+    Result := Result + '\x' + IntToHex(Rest[ErrorOffset], HEX_DIGITS_PER_BYTE);
+    Inc(Start, ErrorOffset + 1);
+  end;
+end;
+
+function ListHostDirectory(const ADirectory: string;
+  out AEntries: THostDirectoryEntries): Boolean;
+{$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+var
+  PathBytes, NameBytes: TBytes;
+  ErrorOffset, Count, NameLength: Integer;
+  Directory: pDir;
+  Entry: pDirent;
+  Name: PAnsiChar;
+begin
+  AEntries := nil;
+  if not TryEncodeUTF8NullTerminated(ADirectory, PathBytes, ErrorOffset) then
+    Exit(False);
+  Directory := fpOpenDir(PAnsiChar(@PathBytes[0]));
+  if Directory = nil then
+    Exit(False);
+  Count := 0;
+  try
+    repeat
+      Entry := fpReadDir(Directory^);
+      if Entry = nil then
+        Break;
+      Name := PAnsiChar(@Entry^.d_name[0]);
+      NameLength := StrLen(Name);
+      if (Name[0] = '.') and ((NameLength = 1) or
+         ((NameLength = 2) and (Name[1] = '.'))) then
+        Continue;
+      SetLength(NameBytes, NameLength);
+      Move(Name^, NameBytes[0], NameLength);
+      if Count = Length(AEntries) then
+        SetLength(AEntries, Count * 2 + HOST_DIRECTORY_INITIAL_CAPACITY);
+      AEntries[Count].HasText := TryDecodeUTF8(NameBytes,
+        AEntries[Count].Name, ErrorOffset);
+      if not AEntries[Count].HasText then
+        AEntries[Count].Name := HostNameBytesForMessage(NameBytes);
+      Inc(Count);
+    until False;
+  finally
+    fpCloseDir(Directory^);
+  end;
+  SetLength(AEntries, Count);
+  Result := True;
+end;
+{$ELSE}
+var
+  SearchRec: TSearchRec;
+  Count: Integer;
+begin
+  AEntries := nil;
+  if FindFirst(IncludeTrailingPathDelimiter(ADirectory) + '*', faAnyFile,
+     SearchRec) <> 0 then
+    Exit(False);
+  Count := 0;
+  try
+    repeat
+      if (SearchRec.Name = '.') or (SearchRec.Name = '..') then
+        Continue;
+      if Count = Length(AEntries) then
+        SetLength(AEntries, Count * 2 + HOST_DIRECTORY_INITIAL_CAPACITY);
+      AEntries[Count].Name := SearchRec.Name;
+      AEntries[Count].HasText := True;
+      Inc(Count);
+    until FindNext(SearchRec) <> 0;
+  finally
+    FindClose(SearchRec);
+  end;
+  SetLength(AEntries, Count);
+  Result := True;
+end;
+{$IFEND}
+
+function HostPathFromCodePageText(const AText: string;
+  out APath: string): Boolean;
+{$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+var
+  Encoded: RawByteString;
+  Bytes: TBytes;
+  ErrorOffset: Integer;
+begin
+  Encoded := ToSingleByteFileSystemEncodedFileName(AText);
+  SetLength(Bytes, Length(Encoded));
+  if Length(Encoded) > 0 then
+    Move(Encoded[1], Bytes[0], Length(Encoded));
+  Result := TryDecodeUTF8(Bytes, APath, ErrorOffset);
+  if not Result then
+    APath := '';
+end;
+{$ELSE}
+begin
+  APath := AText;
+  Result := True;
+end;
+{$IFEND}
+
+function UTF8HostDirectoryExists(const APath: string): Boolean;
+{$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+var
+  Info: Stat;
+  PathBytes: TBytes;
+  ErrorOffset: Integer;
+begin
+  Result := TryEncodeUTF8NullTerminated(APath, PathBytes, ErrorOffset) and
+    (fpStat(PAnsiChar(@PathBytes[0]), Info) = 0) and
+    fpS_ISDIR(Info.st_mode);
+end;
+{$ELSE}
+begin
+  Result := HostDirectoryExists(APath);
+end;
+{$IFEND}
+
+function UTF8HostFileExists(const APath: string): Boolean;
+{$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+var
+  Info: Stat;
+  PathBytes: TBytes;
+  ErrorOffset: Integer;
+begin
+  Result := TryEncodeUTF8NullTerminated(APath, PathBytes, ErrorOffset) and
+    (fpStat(PAnsiChar(@PathBytes[0]), Info) = 0) and
+    not fpS_ISDIR(Info.st_mode);
+end;
+{$ELSE}
+begin
+  Result := HostFileExists(APath);
+end;
+{$IFEND}
 
 function MatchesExtension(const AName: string; const AExtensions: array of string): Boolean;
 var

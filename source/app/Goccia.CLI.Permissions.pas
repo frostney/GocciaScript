@@ -270,6 +270,29 @@ begin
   Result := ExcludeTrailingHostPathDelimiter(Result);
 end;
 
+{ A host path a config's sandbox section names (`copy`, `copy-rw`,
+  `diff-file`), relative to the config at ALocation, as text whose UTF-8
+  bytes are its names, the names copy-in, write-back and the pins send under
+  every locale. The value is UTF-8 text from the config; the config's
+  directory is RTL text in the process code page, so it is made absolute in
+  that reading and then read as the UTF-8 of its bytes before the two are
+  joined. Raises with AWhat and the reason when those bytes are not UTF-8. }
+function SandboxConfigHostPath(const APath, ALocation, AKey,
+  AWhat: string): string;
+var
+  Directory: string;
+begin
+  if IsAbsoluteHostPath(APath) then
+    Exit(ExcludeTrailingHostPathDelimiter(ExpandHostFileName(APath)));
+  if not HostPathFromCodePageText(ExpandHostFileName(ExtractFilePath(
+     ALocation)), Directory) then
+    raise EGocciaConfigPermissionError.CreateFmt(
+      '%s: "%s" %s: the config''s directory has a name that is not UTF-8',
+      [ALocation, AKey, AWhat]);
+  Result := ExcludeTrailingHostPathDelimiter(ExpandHostFileName(
+    IncludeTrailingPathDelimiter(Directory) + APath));
+end;
+
 function ResolvePermissionScope(const ACapability: TGocciaCapability;
   const AScope, ABaseDirectory: string): string;
 var
@@ -520,7 +543,8 @@ begin
           '%s: "%s" entry "%s" names no sandbox path after "="',
           [ALocation, AEntry.Key, AEntry.Value]);
       Input.Spec := AEntry.Value;
-      Input.HostPath := AbsolutePath(HostPart, ExtractFilePath(ALocation));
+      Input.HostPath := SandboxConfigHostPath(HostPart, ALocation,
+        AEntry.Key, Format('entry "%s"', [AEntry.Value]));
       Input.SandboxPath := SandboxPart;
       Input.ReadWrite := SandboxKey = skCopyReadWrite;
       Input.SourcePath := ALocation;
@@ -560,8 +584,8 @@ begin
           '%s: "%s" names no file', [ALocation, AEntry.Key]);
       if not Overridden then
       begin
-        ARequest.DiffFile := AbsolutePath(AEntry.Value,
-          ExtractFilePath(ALocation));
+        ARequest.DiffFile := SandboxConfigHostPath(AEntry.Value, ALocation,
+          AEntry.Key, Format('"%s"', [AEntry.Value]));
         ARequest.DiffFileSourcePath := ALocation;
       end;
     end;

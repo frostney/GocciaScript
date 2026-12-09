@@ -1694,24 +1694,28 @@ begin
 end;
 
 { The sandbox path to run. A host entry inside a copied input runs from there; any other host entry is copied,
-  without write-back, to /<basename>. }
+  without write-back, to /<basename>. The entry is the command line's text, which the RTL spelled in the process
+  code page; copy-in reads a host name as its UTF-8 bytes under every locale, so it takes the entry the same way. }
 function TGocciaRunnerApp.ResolveSandboxEntry(const AHost: TGocciaSandboxHost;
   const ARequest: TGocciaSandboxModeRequest): string;
 var
-  Target: string;
+  EntryHost, Target: string;
 begin
   if ARequest.EntrySandbox <> '' then
     Exit(AHost.Context.Fs.Normalize(ARequest.EntrySandbox));
-  if AHost.Inputs.SandboxPathOfHostFile(ARequest.EntryHost, Result) then
+  if not HostPathFromCodePageText(ARequest.EntryHost, EntryHost) then
+    raise Exception.CreateFmt('the entry %s is not UTF-8, which sandbox mode reads a host name as under every ' +
+      'locale', [ARequest.EntryHost]);
+  if AHost.Inputs.SandboxPathOfHostFile(EntryHost, Result) then
     Exit;
-  Target := DefaultSandboxPathFor(ARequest.EntryHost, ARequest.EntryHost, 'the entry');
+  Target := DefaultSandboxPathFor(EntryHost, EntryHost, 'the entry');
   if AHost.Context.Fs.Exists(Target) then
     raise TCLIUsageError.CreateFmt(
       'the entry %s would be copied to %s, which a copied input already ' +
       'fills; name the entry with --entry=%s, or give that input an ' +
-      'explicit =<sandbox> path', [ExtractFileName(ARequest.EntryHost),
+      'explicit =<sandbox> path', [ExtractFileName(EntryHost),
       Target, Target]);
-  Result := AHost.CopyIn(ARequest.EntryHost, Target, False);
+  Result := AHost.CopyIn(EntryHost, Target, False);
 end;
 
 procedure TGocciaRunnerApp.WriteSandboxDiff(const AHost: TGocciaSandboxHost;

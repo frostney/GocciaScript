@@ -211,6 +211,17 @@ begin
       APath);
 end;
 
+{ A sandbox path the command line gave (`=<sandbox>`, --entry), as the
+  UTF-8 reading of the argument's bytes (HostPathFromCodePageText): the
+  spelling of the names copy-in reads from the host and of the script's own
+  source, under every locale. }
+function CommandLineSandboxPath(const APath, AWhere: string): string;
+begin
+  if not HostPathFromCodePageText(APath, Result) then
+    raise TCLIUsageError.CreateFmt('%s: the sandbox path is not UTF-8, ' +
+      'which sandbox mode reads a path as under every locale', [AWhere]);
+end;
+
 function DefaultSandboxPathFor(const AHostPath, ASpec, AOrigin: string): string;
 var
   Name: string;
@@ -246,10 +257,16 @@ begin
 
   Result.Spec := ASpec;
   Result.Origin := AOrigin;
-  Result.HostPath := ExcludeTrailingHostPathDelimiter(HostAbsolutePath(
-    HostPart, ABaseDirectory));
+  { The argument's bytes read as UTF-8, as copy-in reads every host name and
+    write-back writes it, so the file written back is the one copied. }
+  if not HostPathFromCodePageText(HostAbsolutePath(HostPart, ABaseDirectory),
+     Result.HostPath) then
+    raise Exception.CreateFmt('%s %s: copy path is not UTF-8, which sandbox ' +
+      'mode reads a host name as under every locale', [AOrigin, ASpec]);
+  Result.HostPath := ExcludeTrailingHostPathDelimiter(Result.HostPath);
   if Separator > 0 then
-    Result.SandboxPath := CheckedSandboxPath(SandboxPart, AOrigin + ' ' + ASpec)
+    Result.SandboxPath := CheckedSandboxPath(CommandLineSandboxPath(
+      SandboxPart, AOrigin + ' ' + ASpec), AOrigin + ' ' + ASpec)
   else
     Result.SandboxPath := DefaultSandboxPathFor(Result.HostPath, ASpec,
       AOrigin);
@@ -373,12 +390,19 @@ end;
 function PinInsideConfigDirectory(const APath, APinTarget, AConfigPath, AKey,
   AFlag: string): TSandboxHostPin;
 var
-  Problem: string;
+  ConfigPath, Problem: string;
 begin
-  if not TryPinBeneath(ExtractFileDir(ExpandHostFileName(AConfigPath)),
-     APinTarget, Result, Problem) then
+  { The config's path as the UTF-8 reading of its bytes, the reading
+    APath and APinTarget have (SandboxConfigHostPath, which has already
+    refused a config whose directory has no such reading). }
+  if not HostPathFromCodePageText(ExpandHostFileName(AConfigPath),
+     ConfigPath) then
+    RaiseOutsideConfigDirectory(APath, AConfigPath, AKey, AFlag,
+      'is below a directory whose name is not UTF-8');
+  if not TryPinBeneath(ExtractFileDir(ConfigPath), APinTarget, Result,
+     Problem) then
     RaiseOutsideConfigDirectory(APath, AConfigPath, AKey, AFlag, Problem);
-  Problem := ConfigOutputPathProblem(APath, AConfigPath);
+  Problem := ConfigOutputPathProblem(APath, ConfigPath);
   if Problem <> '' then
     RaiseOutsideConfigDirectory(APath, AConfigPath, AKey, AFlag, Problem);
 end;
@@ -419,7 +443,7 @@ begin
     { Write-back writes under the input's directory: the input itself, or
       a file input's directory. }
     if Input.ReadWrite then
-      if HostDirectoryExists(Input.HostPath) then
+      if UTF8HostDirectoryExists(Input.HostPath) then
         Input.Pin := PinInsideConfigDirectory(Input.HostPath, Input.HostPath,
           AConfig.Inputs[I].SourcePath, Key, COPY_READ_WRITE_FLAG)
       else
@@ -437,7 +461,7 @@ var
   Target: string;
 begin
   Target := AInput.SandboxPath;
-  if (not HostDirectoryExists(AInput.HostPath)) and ((Target = SANDBOX_ROOT) or
+  if (not UTF8HostDirectoryExists(AInput.HostPath)) and ((Target = SANDBOX_ROOT) or
      (Target[Length(Target)] = '/')) then
     Target := Target + '/' + ExtractFileName(AInput.HostPath);
   Result := SandboxTargetKey(Target);
@@ -482,8 +506,8 @@ begin
       { A file copied after a directory to the directory's own path lands
         inside it, as it would with a trailing `/`. }
       if (EffectiveTargetKey(AInputs[I]) = EffectiveTargetKey(AInputs[J])) and
-         not (HostDirectoryExists(AInputs[I].HostPath) and
-              not HostDirectoryExists(AInputs[J].HostPath)) then
+         not (UTF8HostDirectoryExists(AInputs[I].HostPath) and
+              not UTF8HostDirectoryExists(AInputs[J].HostPath)) then
         RaiseDuplicateTarget(AInputs[I], AInputs[J],
           EffectiveTargetKey(AInputs[I]));
 end;
@@ -625,8 +649,8 @@ begin
       raise TCLIUsageError.CreateFmt(
         '--entry names the sandbox entry, so a host file cannot be given ' +
         'too; drop %s or --entry', [ACommandLine.Paths[0]]);
-    Result.EntrySandbox := CheckedSandboxPath(AOptions.Entry.Value,
-      '--entry');
+    Result.EntrySandbox := CheckedSandboxPath(CommandLineSandboxPath(
+      AOptions.Entry.Value, '--entry'), '--entry');
     { The command line beats config. }
     if ConfigEntry <> '' then
     begin
@@ -686,8 +710,8 @@ begin
     Result.Inputs := CommandLineInputs(AOptions,
       ACommandLine.WorkingDirectory);
   for I := 0 to High(Result.Inputs) do
-    if not HostFileExists(Result.Inputs[I].HostPath) and
-       not HostDirectoryExists(Result.Inputs[I].HostPath) then
+    if not UTF8HostFileExists(Result.Inputs[I].HostPath) and
+       not UTF8HostDirectoryExists(Result.Inputs[I].HostPath) then
       raise Exception.CreateFmt('%s %s: copy path does not exist: %s',
         [Result.Inputs[I].Origin, Result.Inputs[I].Spec,
          Result.Inputs[I].HostPath]);
