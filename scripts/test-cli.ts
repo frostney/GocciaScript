@@ -2925,13 +2925,17 @@ console.log("--max-memory (an import refused at the ceiling reports the refusal,
   // allocates. Under a ceiling the host's set-up already nearly fills, that
   // call is refused, and the lookup used to drop the error and answer "no
   // such module": the import then failed as a bare specifier that cannot be
-  // resolved. The refusal is the import's error, and keeps its name.
+  // resolved. The refusal is the import's error, and keeps its name. How much
+  // the set-up leaves depends on the target (a 32-bit build's objects are
+  // smaller) and on what it sets up eagerly (ADR 0267 defers the host
+  // modules), so the ceilings step through 512 KiB to 2 MiB.
   const tmp = mkdtemp("goccia-import-refused-");
   try {
     const file = join(tmp, "import-jsonl.mjs");
     writeFileSync(file, 'import * as JSONLNS from "goccia:jsonl";\nconsole.log("loaded", typeof JSONLNS);\n');
     let refused = 0;
-    for (const maxMemory of [1_048_576, 1_572_864, 2_097_152, 67_108_864]) {
+    const ceilings = Array.from({ length: 13 }, (_, i) => 524_288 + i * 131_072);
+    for (const maxMemory of [...ceilings, 67_108_864]) {
       const proc = Bun.spawnSync([RUNNER, `--max-memory=${maxMemory}`, file], { stdout: "pipe", stderr: "pipe", timeout: 60_000 });
       const out = proc.stdout.toString() + proc.stderr.toString();
       if (out.includes("Cannot resolve bare module specifier"))
