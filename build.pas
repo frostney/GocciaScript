@@ -1625,12 +1625,63 @@ begin
   end;
 end;
 
+{ Runs the unit test program AExecutable with TEMP, TMP and TMPDIR naming ATempDir, an empty directory of its own:
+  Free Pascal's GetTempDir reads TEMP, then TMP, then TMPDIR on Linux and macOS and TEMP, then TMP on Windows, and a
+  child process the program starts inherits them. AOutput holds its output, stderr included; the result is its exit
+  status. scripts/run-unit-tests.sh runs the programs the same way. }
+function RunTestProgram(const AExecutable, ATempDir: string; out AOutput: string): Integer;
+var
+  Proc: TProcess;
+  ErrorOutput, Entry, Name: string;
+  K: Integer;
+begin
+  Proc := TProcess.Create(nil);
+  try
+    Proc.Executable := AExecutable;
+    for K := 0 to GetEnvironmentVariableCount - 1 do
+    begin
+      Entry := GetEnvironmentString(K);
+      Name := UpperCase(Copy(Entry, 1, Pos('=', Entry) - 1));
+      if (Name <> 'TEMP') and (Name <> 'TMP') and (Name <> 'TMPDIR') then
+        Proc.Environment.Add(Entry);
+    end;
+    Proc.Environment.Add('TEMP=' + ATempDir);
+    Proc.Environment.Add('TMP=' + ATempDir);
+    Proc.Environment.Add('TMPDIR=' + ATempDir);
+    Proc.Options := [poRunIdle, poStderrToOutPut];
+    Proc.RunCommandLoop(AOutput, ErrorOutput, Result);
+  finally
+    Proc.Free;
+  end;
+end;
+
+{ The names in ADirectory, links included (without faSymLink FindFirst on Linux and macOS leaves out a link whose
+  target is gone), separated by spaces; empty when nothing is in it }
+function DirectoryEntryNames(const ADirectory: string): string;
+var
+  Search: TSearchRec;
+begin
+  Result := '';
+  if FindFirst(IncludeTrailingPathDelimiter(ADirectory) + '*', faAnyFile or faSymLink, Search) = 0 then
+  try
+    repeat
+      if (Search.Name <> '.') and (Search.Name <> '..') then
+        Result := Trim(Result + ' ' + Search.Name);
+    until FindNext(Search) <> 0;
+  finally
+    FindClose(Search);
+  end;
+end;
+
 procedure BuildTests;
 var
   Workers: array of TTestBuildThread;
   NextTest, K, ActiveJobs: Integer;
   Failed: Boolean;
-  Output, Executable: string;
+  Output, Executable, TempRoot, TempDir, Leftovers: string;
+  { FileUtils is compiled in delphiunicode mode, where string is UnicodeString }
+  RemoveError: UnicodeString;
+  Status: Integer;
 begin
   ActiveJobs := TestJobs;
   if ActiveJobs > SelectedTests.Count then
@@ -1684,23 +1735,48 @@ begin
     Halt(1);
   WriteLn('Tests built successfully');
 
-  if RunTestsRequested then
-    for K := 0 to SelectedTests.Count - 1 do
+  if not RunTestsRequested then
+    Exit;
+  { Each program gets an empty temp folder of its own, and fails when it leaves anything in it. }
+  TempRoot := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'goccia-unit-tests-' + IntToStr(GetProcessID);
+  if not ForceDirectories(TempRoot) then
+  begin
+    WriteLn('Could not create the temp folder ', TempRoot);
+    Halt(1);
+  end;
+  Failed := False;
+  for K := 0 to SelectedTests.Count - 1 do
+  begin
+    Executable := 'build' + DirectorySeparator +
+      ChangeFileExt(ExtractFileName(SelectedTests[K]), '');
+    {$IFDEF MSWINDOWS}
+    Executable := Executable + '.exe';
+    {$ENDIF}
+    TempDir := TempRoot + DirectorySeparator + ExtractFileName(Executable);
+    if not CreateDir(TempDir) then
     begin
-      Executable := 'build' + DirectorySeparator +
-        ChangeFileExt(ExtractFileName(SelectedTests[K]), '');
-      {$IFDEF MSWINDOWS}
-      Executable := Executable + '.exe';
-      {$ENDIF}
-      WriteLn('Running ', Executable, '...');
-      if not RunCommand(Executable, [], Output, [poRunIdle, poStderrToOutPut]) then
-      begin
-        WriteLn(Output);
-        WriteLn('Test program failed: ', SelectedTests[K]);
-        Halt(1);
-      end;
-      WriteLn(Output);
+      WriteLn('Could not create the temp folder ', TempDir);
+      Failed := True;
+      Break;
     end;
+    WriteLn('Running ', Executable, '...');
+    Status := RunTestProgram(Executable, TempDir, Output);
+    WriteLn(Output);
+    Leftovers := DirectoryEntryNames(TempDir);
+    if not RemoveHostTreeBeneath(TempRoot, ExtractFileName(Executable), RemoveError) then
+      WriteLn('Could not remove ', TempDir, ': ', RemoveError);
+    if Leftovers <> '' then
+      WriteLn('Test program left this in its temp folder: ', Leftovers);
+    if (Status <> 0) or (Leftovers <> '') then
+    begin
+      WriteLn('Test program failed: ', SelectedTests[K]);
+      Failed := True;
+      Break;
+    end;
+  end;
+  RemoveDir(TempRoot);
+  if Failed then
+    Halt(1);
 end;
 
 { A compliance runner (source/app/compliance/AProgram.dpr, build.pas target ATarget). GOCCIA_VARIANT builds a

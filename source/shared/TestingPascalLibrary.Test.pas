@@ -3,6 +3,7 @@ program TestingPascalLibrary.Test;
 {$I Shared.inc}
 
 uses
+  {$IFDEF UNIX}BaseUnix,{$ENDIF}
   SysUtils,
 
   TestingPascalLibrary;
@@ -17,6 +18,14 @@ type
     procedure TestShortStringMismatchShowsBothStrings;
     procedure TestUniqueTempDirsSkipATakenName;
     procedure TestUniqueTempDirFailsAtOnceWithoutATempDir;
+    procedure TestRemoveTempTreeRemovesFilesAndDirectories;
+    procedure TestRemoveTempTreeWithNothingThereSucceeds;
+    procedure TestRemoveTempTreeRemovesDanglingAndSelfLinks;
+    procedure TestRemoveTempTreeLeavesALinkedDirectoryWhole;
+    procedure TestRemoveTempTreeLeavesALinkedFile;
+    procedure TestRemoveTempTreeRemovesALinkGivenAsThePath;
+    procedure TestRemoveTempTreeRemovesALockedDirectory;
+    procedure TestRemoveTempTreeLeavesAJunctionTargetWhole;
   public
     procedure SetupTests; override;
   end;
@@ -44,6 +53,46 @@ begin
     TestUniqueTempDirsSkipATakenName);
   Test('CreateUniqueTempDir fails at once, naming the cause, without a temp directory',
     TestUniqueTempDirFailsAtOnceWithoutATempDir);
+  Test('RemoveTempTree removes files and nested directories',
+    TestRemoveTempTreeRemovesFilesAndDirectories);
+  Test('RemoveTempTree succeeds when nothing is at the path',
+    TestRemoveTempTreeWithNothingThereSucceeds);
+  {$IFDEF UNIX}
+  Test('RemoveTempTree removes a dangling link and a link to itself',
+    TestRemoveTempTreeRemovesDanglingAndSelfLinks);
+  Test('RemoveTempTree removes a link to a directory, not what is in it',
+    TestRemoveTempTreeLeavesALinkedDirectoryWhole);
+  Test('RemoveTempTree removes a link to a file, not the file',
+    TestRemoveTempTreeLeavesALinkedFile);
+  Test('RemoveTempTree removes a link given as the path, not its target',
+    TestRemoveTempTreeRemovesALinkGivenAsThePath);
+  Test('RemoveTempTree removes a directory without read or search permission',
+    TestRemoveTempTreeRemovesALockedDirectory);
+  {$ELSE}
+  Skip('RemoveTempTree removes a dangling link and a link to itself',
+    TestRemoveTempTreeRemovesDanglingAndSelfLinks,
+    'the tests make symbolic links only on Linux and macOS');
+  Skip('RemoveTempTree removes a link to a directory, not what is in it',
+    TestRemoveTempTreeLeavesALinkedDirectoryWhole,
+    'the tests make symbolic links only on Linux and macOS');
+  Skip('RemoveTempTree removes a link to a file, not the file',
+    TestRemoveTempTreeLeavesALinkedFile,
+    'the tests make symbolic links only on Linux and macOS');
+  Skip('RemoveTempTree removes a link given as the path, not its target',
+    TestRemoveTempTreeRemovesALinkGivenAsThePath,
+    'the tests make symbolic links only on Linux and macOS');
+  Skip('RemoveTempTree removes a directory without read or search permission',
+    TestRemoveTempTreeRemovesALockedDirectory,
+    'permission bits are a Linux and macOS notion');
+  {$ENDIF}
+  {$IFDEF MSWINDOWS}
+  Test('RemoveTempTree removes a junction, not what is in its target',
+    TestRemoveTempTreeLeavesAJunctionTargetWhole);
+  {$ELSE}
+  Skip('RemoveTempTree removes a junction, not what is in its target',
+    TestRemoveTempTreeLeavesAJunctionTargetWhole,
+    'junctions exist only on Windows');
+  {$ENDIF}
 end;
 
 procedure TTestingPascalLibraryTests.TestStringMismatchShowsBothStrings;
@@ -184,6 +233,209 @@ begin
   // the first failure names the path and its cause; it does not try 100 names
   Expect<Boolean>(Pos('Could not create the temp directory ' + string(MissingTempDir(False)), Message) = 1).ToBe(True);
 end;
+
+procedure WriteTestFile(const APath, AText: string);
+var
+  Handle: THandle;
+  Bytes: RawByteString;
+begin
+  Handle := FileCreate(APath);
+  if Handle = THandle(-1) then
+    raise Exception.CreateFmt('Could not create %s', [APath]);
+  try
+    Bytes := UTF8Encode(AText);
+    if Length(Bytes) > 0 then
+      FileWrite(Handle, Bytes[1], Length(Bytes));
+  finally
+    FileClose(Handle);
+  end;
+end;
+
+{$IFDEF UNIX}
+procedure MakeLink(const ATarget, ALinkPath: string);
+begin
+  if fpSymlink(PAnsiChar(AnsiString(ATarget)),
+    PAnsiChar(AnsiString(ALinkPath))) <> 0 then
+    raise Exception.CreateFmt('Could not link %s to %s', [ALinkPath, ATarget]);
+end;
+
+// True when something, a dangling link included, is at APath
+function SomethingAt(const APath: string): Boolean;
+var
+  Info: Stat;
+begin
+  Result := fpLstat(AnsiString(APath), Info) = 0;
+end;
+{$ENDIF}
+
+// A directory outside the tree a test removes, holding the file kept.txt,
+// which must still be there after the removal; the test removes it itself,
+// without RemoveTempTree
+function CreateOutsideDir: string;
+begin
+  Result := CreateUniqueTempDir('goccia-remove-tree-outside-');
+  WriteTestFile(Result + PathDelim + 'kept.txt', 'kept');
+end;
+
+procedure RemoveOutsideDir(const ADirectory: string);
+begin
+  DeleteFile(ADirectory + PathDelim + 'kept.txt');
+  RemoveDir(ADirectory);
+end;
+
+procedure TTestingPascalLibraryTests.TestRemoveTempTreeRemovesFilesAndDirectories;
+var
+  Root: string;
+begin
+  Root := CreateUniqueTempDir('goccia-remove-tree-');
+  WriteTestFile(Root + PathDelim + 'top.txt', 'top');
+  ForceDirectories(Root + PathDelim + 'a' + PathDelim + 'b');
+  WriteTestFile(Root + PathDelim + 'a' + PathDelim + 'b' + PathDelim +
+    'deep.txt', 'deep');
+  CreateDir(Root + PathDelim + 'empty');
+  Expect<Boolean>(RemoveTempTree(Root)).ToBe(True);
+  Expect<Boolean>(DirectoryExists(Root)).ToBe(False);
+end;
+
+procedure TTestingPascalLibraryTests.TestRemoveTempTreeWithNothingThereSucceeds;
+var
+  Root: string;
+begin
+  Root := CreateUniqueTempDir('goccia-remove-tree-');
+  RemoveDir(Root);
+  Expect<Boolean>(RemoveTempTree(Root)).ToBe(True);
+end;
+
+procedure TTestingPascalLibraryTests.TestRemoveTempTreeRemovesDanglingAndSelfLinks;
+{$IFDEF UNIX}
+var
+  Root: string;
+begin
+  Root := CreateUniqueTempDir('goccia-remove-tree-');
+  CreateDir(Root + PathDelim + 'sub');
+  // the target was there and is gone, as after a test removed it
+  CreateDir(Root + PathDelim + 'gone');
+  MakeLink(Root + PathDelim + 'gone', Root + PathDelim + 'sub' + PathDelim +
+    'dangling');
+  RemoveDir(Root + PathDelim + 'gone');
+  MakeLink(Root + PathDelim + 'self', Root + PathDelim + 'self');
+  Expect<Boolean>(RemoveTempTree(Root)).ToBe(True);
+  Expect<Boolean>(SomethingAt(Root)).ToBe(False);
+end;
+{$ELSE}
+begin
+end;
+{$ENDIF}
+
+procedure TTestingPascalLibraryTests.TestRemoveTempTreeLeavesALinkedDirectoryWhole;
+{$IFDEF UNIX}
+var
+  Root, Outside: string;
+begin
+  Outside := CreateOutsideDir;
+  try
+    Root := CreateUniqueTempDir('goccia-remove-tree-');
+    MakeLink(Outside, Root + PathDelim + 'to-outside');
+    Expect<Boolean>(RemoveTempTree(Root)).ToBe(True);
+    Expect<Boolean>(SomethingAt(Root)).ToBe(False);
+    Expect<Boolean>(FileExists(Outside + PathDelim + 'kept.txt')).ToBe(True);
+  finally
+    RemoveOutsideDir(Outside);
+  end;
+end;
+{$ELSE}
+begin
+end;
+{$ENDIF}
+
+procedure TTestingPascalLibraryTests.TestRemoveTempTreeLeavesALinkedFile;
+{$IFDEF UNIX}
+var
+  Root, Outside: string;
+begin
+  Outside := CreateOutsideDir;
+  try
+    Root := CreateUniqueTempDir('goccia-remove-tree-');
+    MakeLink(Outside + PathDelim + 'kept.txt', Root + PathDelim + 'to-kept');
+    Expect<Boolean>(RemoveTempTree(Root)).ToBe(True);
+    Expect<Boolean>(SomethingAt(Root)).ToBe(False);
+    Expect<Boolean>(FileExists(Outside + PathDelim + 'kept.txt')).ToBe(True);
+  finally
+    RemoveOutsideDir(Outside);
+  end;
+end;
+{$ELSE}
+begin
+end;
+{$ENDIF}
+
+procedure TTestingPascalLibraryTests.TestRemoveTempTreeRemovesALinkGivenAsThePath;
+{$IFDEF UNIX}
+var
+  Root, Outside: string;
+begin
+  Outside := CreateOutsideDir;
+  Root := '';
+  try
+    Root := CreateUniqueTempDir('goccia-remove-tree-');
+    MakeLink(Outside, Root + PathDelim + 'link');
+    Expect<Boolean>(RemoveTempTree(Root + PathDelim + 'link')).ToBe(True);
+    Expect<Boolean>(SomethingAt(Root + PathDelim + 'link')).ToBe(False);
+    Expect<Boolean>(FileExists(Outside + PathDelim + 'kept.txt')).ToBe(True);
+  finally
+    RemoveDir(Root);
+    RemoveOutsideDir(Outside);
+  end;
+end;
+{$ELSE}
+begin
+end;
+{$ENDIF}
+
+procedure TTestingPascalLibraryTests.TestRemoveTempTreeRemovesALockedDirectory;
+{$IFDEF UNIX}
+const
+  NO_PERMISSIONS = 0;
+var
+  Root, Locked: string;
+begin
+  Root := CreateUniqueTempDir('goccia-remove-tree-');
+  Locked := Root + PathDelim + 'locked';
+  CreateDir(Locked);
+  CreateDir(Locked + PathDelim + 'inner');
+  WriteTestFile(Locked + PathDelim + 'inner' + PathDelim + 'file.txt', 'x');
+  fpChmod(AnsiString(Locked + PathDelim + 'inner'), NO_PERMISSIONS);
+  fpChmod(AnsiString(Locked), NO_PERMISSIONS);
+  Expect<Boolean>(RemoveTempTree(Root)).ToBe(True);
+  Expect<Boolean>(SomethingAt(Root)).ToBe(False);
+end;
+{$ELSE}
+begin
+end;
+{$ENDIF}
+
+procedure TTestingPascalLibraryTests.TestRemoveTempTreeLeavesAJunctionTargetWhole;
+{$IFDEF MSWINDOWS}
+var
+  Root, Outside: string;
+begin
+  Outside := CreateOutsideDir;
+  try
+    Root := CreateUniqueTempDir('goccia-remove-tree-');
+    Expect<Integer>(ExecuteProcess(GetEnvironmentVariable('ComSpec'),
+      '/c mklink /J "' + Root + PathDelim + 'junction" "' + Outside +
+      '" >NUL')).ToBe(0);
+    Expect<Boolean>(RemoveTempTree(Root)).ToBe(True);
+    Expect<Boolean>(DirectoryExists(Root)).ToBe(False);
+    Expect<Boolean>(FileExists(Outside + PathDelim + 'kept.txt')).ToBe(True);
+  finally
+    RemoveOutsideDir(Outside);
+  end;
+end;
+{$ELSE}
+begin
+end;
+{$ENDIF}
 
 begin
   TestRunnerProgram.AddSuite(TTestingPascalLibraryTests.Create(

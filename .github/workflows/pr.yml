@@ -603,21 +603,12 @@ jobs:
       - name: Add hosts-file-only names
         run: .github/scripts/add-hosts-file-fixtures.sh
 
+      # Each program runs with an empty temp folder of its own and fails the
+      # step when it leaves anything there (scripts/run-unit-tests.sh).
       - name: Run Pascal unit tests
         env:
           GOCCIA_HOSTS_FILE_FIXTURE: goccia-hosts-file.test
-        run: |
-          found=0
-          for test_bin in build/*.Test build/*.Test.exe; do
-            if [ -f "$test_bin" ]; then
-              found=1
-              "$test_bin"
-            fi
-          done
-          if [ "$found" -eq 0 ]; then
-            echo "::error::No Pascal unit test binaries found"
-            exit 1
-          fi
+        run: bash scripts/run-unit-tests.sh
 
   benchmark:
     # `needs` keeps build-main ordered before this job, but its failure must not

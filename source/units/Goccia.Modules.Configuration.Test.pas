@@ -20,7 +20,6 @@ type
     FTempDirectories: TStringList;
 
     function CreateTempDirectory: string;
-    procedure DeleteDirectoryTree(const APath: string);
     procedure WriteFixtureFile(const APath, AText: string);
     procedure WriteTextFile(const APath, AText: string);
 
@@ -64,7 +63,7 @@ var
   I: Integer;
 begin
   for I := 0 to FTempDirectories.Count - 1 do
-    DeleteDirectoryTree(FTempDirectories[I]);
+    RemoveTempTree(FTempDirectories[I]);
   FTempDirectories.Free;
   inherited AfterAll;
 end;
@@ -73,33 +72,6 @@ function TModuleConfigurationTests.CreateTempDirectory: string;
 begin
   Result := CreateUniqueTempDir('goccia-import-map-');
   FTempDirectories.Add(Result);
-end;
-
-procedure TModuleConfigurationTests.DeleteDirectoryTree(const APath: string);
-var
-  EntryPath: string;
-  SearchRec: TSearchRec;
-begin
-  if not DirectoryExists(APath) then
-    Exit;
-
-  if FindFirst(IncludeTrailingPathDelimiter(APath) + '*', faAnyFile,
-    SearchRec) = 0 then
-  begin
-    repeat
-      if (SearchRec.Name = '.') or (SearchRec.Name = '..') then
-        Continue;
-
-      EntryPath := IncludeTrailingPathDelimiter(APath) + SearchRec.Name;
-      if (SearchRec.Attr and faDirectory) = faDirectory then
-        DeleteDirectoryTree(EntryPath)
-      else
-        DeleteFile(EntryPath);
-    until FindNext(SearchRec) <> 0;
-    FindClose(SearchRec);
-  end;
-
-  RemoveDir(APath);
 end;
 
 procedure TModuleConfigurationTests.WriteTextFile(const APath, AText: string);

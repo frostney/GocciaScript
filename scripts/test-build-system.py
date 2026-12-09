@@ -199,6 +199,27 @@ with tempfile.TemporaryDirectory(prefix="goccia-build-check-") as directory:
     run("tests", "--test=Alpha")
     output = run("tests", "--test=Alpha", "--run-tests", success=False)
     assert "Test program failed:" in output and "alpha wrote this to stderr" in output, output
+    # Each program runs with an empty temp folder of its own, which goes after
+    # it; one that leaves anything there fails, and the output names it.
+    outer_temp = root / "outer-temp"
+    outer_temp.mkdir()
+    saved_env = dict(env)
+    env.update(TEMP=str(outer_temp), TMP=str(outer_temp), TMPDIR=str(outer_temp))
+    (root / "source/shared/Alpha.Test.pas").write_text(
+        "program Clean; uses SysUtils; var D: string; begin "
+        "D := GetTempDir(False) + 'made'; CreateDir(D); WriteLn('temp ', D); RemoveDir(D); end.\n")
+    output = run("tests", "--test=Alpha", "--run-tests")
+    assert f"temp {outer_temp}{os.sep}goccia-unit-tests-" in output, output
+    assert not list(outer_temp.iterdir()), list(outer_temp.iterdir())
+    (root / "source/shared/Alpha.Test.pas").write_text(
+        "program Leaves; uses SysUtils; begin "
+        "CreateDir(GetTempDir(False) + 'left-behind'); end.\n")
+    output = run("tests", "--test=Alpha", "--run-tests", success=False)
+    assert "left this in its temp folder: left-behind" in output, output
+    assert "Test program failed:" in output and "Alpha.Test.pas" in output, output
+    assert not list(outer_temp.iterdir()), list(outer_temp.iterdir())
+    env.clear()
+    env.update(saved_env)
 
     # A prelude is UTF-8 text: build.pas writes it as a Pascal constant that
     # holds its UTF-16 code units, which a delphiunicode program compiles to

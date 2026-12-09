@@ -20,7 +20,6 @@ type
     FTempDir: string;
 
     procedure WriteSource(const APath, ASource: string);
-    procedure RemoveTree(const APath: string);
     function MethodCallColumn(const ALine: string): Integer;
 
     procedure TestWritesExternalSnapshotBesideSource;
@@ -89,33 +88,10 @@ begin
   FTempDir := CreateUniqueTempDir('goccia_snapshot_host_');
 end;
 
-procedure TSnapshotHostTests.RemoveTree(const APath: string);
-var
-  ChildPath: string;
-  Search: TSearchRec;
-begin
-  if FindFirst(IncludeTrailingPathDelimiter(APath) + '*', faAnyFile,
-    Search) = 0 then
-  try
-    repeat
-      if (Search.Name = '.') or (Search.Name = '..') then
-        Continue;
-      ChildPath := IncludeTrailingPathDelimiter(APath) + Search.Name;
-      if (Search.Attr and faDirectory) <> 0 then
-        RemoveTree(ChildPath)
-      else
-        DeleteFile(ChildPath);
-    until FindNext(Search) <> 0;
-  finally
-    FindClose(Search);
-  end;
-  RemoveDir(APath);
-end;
-
 procedure TSnapshotHostTests.AfterEach;
 begin
   if DirectoryExists(FTempDir) then
-    RemoveTree(FTempDir);
+    RemoveTempTree(FTempDir);
 end;
 
 procedure TSnapshotHostTests.WriteSource(const APath, ASource: string);

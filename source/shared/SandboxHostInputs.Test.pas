@@ -264,30 +264,6 @@ begin
     TestWriteBackPlanFoldsASCIICase);
 end;
 
-procedure DeleteDirectoryTree(const APath: string);
-var
-  SearchRec: TSearchRec;
-  EntryPath: string;
-begin
-  if FindFirst(IncludeTrailingPathDelimiter(APath) + '*', faAnyFile,
-    SearchRec) = 0 then
-  begin
-    repeat
-      if (SearchRec.Name = '.') or (SearchRec.Name = '..') then
-        Continue;
-      EntryPath := IncludeTrailingPathDelimiter(APath) + SearchRec.Name;
-      if HostPathIsSymlink(EntryPath) then
-        DeleteFile(EntryPath)
-      else if (SearchRec.Attr and faDirectory) = faDirectory then
-        DeleteDirectoryTree(EntryPath)
-      else
-        DeleteFile(EntryPath);
-    until FindNext(SearchRec) <> 0;
-    FindClose(SearchRec);
-  end;
-  RemoveDir(APath);
-end;
-
 procedure TSandboxHostInputsTests.BeforeEach;
 begin
   inherited BeforeEach;
@@ -301,7 +277,7 @@ procedure TSandboxHostInputsTests.AfterEach;
 begin
   FInputs.Free;
   FFs.Free;
-  DeleteDirectoryTree(FRoot);
+  RemoveTempTree(FRoot);
   inherited AfterEach;
 end;
 

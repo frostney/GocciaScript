@@ -130,9 +130,19 @@ function CreateUniqueTempDir(const APrefix: string): string;
 // creates the file and deletes it.
 function UniqueTempFileName(const APrefix: string): string;
 
+// Removes APath and everything below it, and returns True when nothing is left
+// at APath, also when nothing was there. A link is removed as a link and never
+// followed, so whatever it points at keeps its content. The listing asks for
+// faSymLink: without it FindFirst on Linux and macOS reads each entry through
+// its link, leaves out a link whose target is gone, and reports a link to a
+// directory as that directory. A directory a test took its owner's read, write
+// or search permission from gets them back before it is listed.
+function RemoveTempTree(const APath: string): Boolean;
+
 implementation
 
 uses
+  {$IFDEF UNIX}BaseUnix,{$ENDIF}
   DateUtils,
   Generics.Defaults,
   TypInfo,
@@ -186,6 +196,87 @@ begin
   end;
   raise Exception.CreateFmt('Could not create a temp directory named %s... in %s: ' +
     'every name tried was taken', [APrefix, GetTempDir(False)]);
+end;
+
+const
+  NOTHING_AT_PATH = -1;
+
+// The attributes of the entry at APath itself, a link not followed, or
+// NOTHING_AT_PATH: faSymLink for a link, faDirectory for a directory, as
+// FindFirst gives them with faSymLink asked for
+function EntryAttributes(const APath: string): LongInt;
+{$IFDEF UNIX}
+var
+  Info: Stat;
+begin
+  if fpLstat(ToSingleByteFileSystemEncodedFileName(APath), Info) <> 0 then
+    Exit(NOTHING_AT_PATH);
+  if fpS_ISLNK(Info.st_mode) then
+    Result := faSymLink
+  else if fpS_ISDIR(Info.st_mode) then
+    Result := faDirectory
+  else
+    Result := 0;
+end;
+{$ELSE}
+begin
+  // GetFileAttributes reads a junction or a symbolic link itself, never its
+  // target, and gives FILE_ATTRIBUTE_REPARSE_POINT, which is faSymLink; it
+  // answers -1, NOTHING_AT_PATH, when nothing is there
+  Result := FileGetAttr(APath);
+end;
+{$ENDIF}
+
+procedure RemoveTreeEntry(const APath: string; const AAttributes: LongInt);
+var
+  Search: TSearchRec;
+begin
+  if (AAttributes and faSymLink) <> 0 then
+  begin
+    {$IFDEF MSWINDOWS}
+    // a junction or a link to a directory goes with RemoveDir, which removes
+    // the link and leaves its target
+    if (AAttributes and faDirectory) <> 0 then
+    begin
+      RemoveDir(APath);
+      Exit;
+    end;
+    {$ENDIF}
+    DeleteFile(APath);
+    Exit;
+  end;
+  if (AAttributes and faDirectory) = 0 then
+  begin
+    DeleteFile(APath);
+    Exit;
+  end;
+  {$IFDEF UNIX}
+  fpChmod(ToSingleByteFileSystemEncodedFileName(APath), S_IRWXU);
+  {$ENDIF}
+  if FindFirst(IncludeTrailingPathDelimiter(APath) + '*',
+    faAnyFile or faSymLink, Search) = 0 then
+  try
+    repeat
+      if (Search.Name <> '.') and (Search.Name <> '..') then
+        RemoveTreeEntry(IncludeTrailingPathDelimiter(APath) + Search.Name,
+          Search.Attr);
+    until FindNext(Search) <> 0;
+  finally
+    FindClose(Search);
+  end;
+  RemoveDir(APath);
+end;
+
+function RemoveTempTree(const APath: string): Boolean;
+var
+  Path: string;
+  Attributes: LongInt;
+begin
+  Path := ExcludeTrailingPathDelimiter(APath);
+  Attributes := EntryAttributes(Path);
+  if Attributes <> NOTHING_AT_PATH then
+    RemoveTreeEntry(Path, Attributes);
+  Result := EntryAttributes(Path) = NOTHING_AT_PATH;
 end;
 
 function TestResultToExitCode: Integer;
