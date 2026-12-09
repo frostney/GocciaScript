@@ -34,6 +34,7 @@
   const StringPrototypeToLowerCase = uncurryThis(String.prototype.toLowerCase);
   const StringPrototypeToUpperCase = uncurryThis(String.prototype.toUpperCase);
   const StringPrototypeToWellFormed = uncurryThis(String.prototype.toWellFormed);
+  const StringPrototypeSlice = uncurryThis(String.prototype.slice);
   const DateNow = Date.now;
   const ArrayPrototypeSort = uncurryThis(Array.prototype.sort);
   const ObjectPrototypeHasOwnProperty = uncurryThis(Object.prototype.hasOwnProperty);
@@ -281,9 +282,9 @@
     let a = 0, b = v.length;
     while (a < b && isHTTPSpace(v[a])) a++;
     while (b > a && isHTTPSpace(v[b - 1])) b--;
-    let r = '';
-    for (let i = a; i < b; i++) r += v[i];
-    return r;
+    // Not copied here. The engine's slice shares v's characters when v is one flat string and at least 32 are kept,
+    // so such a value keeps all of v alive: one trimmed out of megabytes of whitespace holds them.
+    return a === 0 && b === v.length ? v : StringPrototypeSlice(v, a, b);
   };
   // Web IDL ByteString: ToString (a Symbol is a TypeError), then every code unit at most U+00FF. The scan is the
   // native RegExp's, as a loop in the prelude makes a large header value slow: a valid value finds no match, which
@@ -394,10 +395,10 @@
           append(pairs, [name, byteString(init[key], what)]);
         }
       }
-      // WHATWG Fetch, fill: each pair exactly two items, then appended
+      // WHATWG Fetch, fill: each pair exactly two items, then appended (both elements are already ByteStrings)
       for (let i = 0; i < pairs.length; i++) {
         if (pairs[i].length !== 2) throw new TypeError("Failed to construct 'Headers': Invalid value");
-        this.#append(pairs[i][0], pairs[i][1], 'append');
+        this.#appendBytes(pairs[i][0], pairs[i][1], 'append');
       }
     }
     static #check(h, what) {
@@ -409,29 +410,34 @@
       if (this.#guard === 'immutable') throw new TypeError(`Failed to execute '${what}' on 'Headers': Headers are immutable`);
       return !(this.#guard === 'response' && (k === 'set-cookie' || k === 'set-cookie2'));
     }
-    static #name(name, what) {
-      const k = byteString(name, `execute '${what}' on 'Headers'`);
+    static #checkName(k, what) {
       if (RegExpPrototypeExec(TOKEN, k) === null) throw new TypeError(`Failed to execute '${what}' on 'Headers': Invalid name`);
       return StringPrototypeToLowerCase(k);
+    }
+    static #name(name, what) {
+      return Headers.#checkName(byteString(name, `execute '${what}' on 'Headers'`), what);
     }
     static #value(value, what) {
       const v = normalizeValue(value);
       if (RegExpPrototypeExec(BAD_VALUE, v) !== null) throw new TypeError(`Failed to execute '${what}' on 'Headers': Invalid value`);
       return v;
     }
+    #appendBytes(n, w, what) {
+      const k = Headers.#checkName(n, what), v = Headers.#value(w, what);
+      if (!this.#allows(k, what)) return;
+      append(this.#list, [k, v]);
+    }
     // Web IDL converts both arguments (ByteString) before the operation checks either; no destructuring, which would
     // run the array iterator a script can replace
     #append(name, value, what) {
       const where = `execute '${what}' on 'Headers'`;
       const n = byteString(name, where), w = byteString(value, where);
-      const k = Headers.#name(n, what), v = Headers.#value(w, what);
-      if (!this.#allows(k, what)) return;
-      append(this.#list, [k, v]);
+      this.#appendBytes(n, w, what);
     }
     #set(name, value) {
       const where = "execute 'set' on 'Headers'";
       const n = byteString(name, where), w = byteString(value, where);
-      const k = Headers.#name(n, 'set'), v = Headers.#value(w, 'set');
+      const k = Headers.#checkName(n, 'set'), v = Headers.#value(w, 'set');
       if (!this.#allows(k, 'set')) return;
       const at = findHeader(this.#list, k);
       if (at >= 0) { this.#list[at][1] = v; this.#list = withoutHeader(this.#list, k, at); }
@@ -746,7 +752,7 @@
     }
     return true;
   };
-  const substring = (v, from, to) => { let r = ''; for (let i = from; i < to; i++) r += v[i]; return r; };
+  const substring = (v, from, to) => StringPrototypeSlice(v, from, to);
   // where a MIME type's ";" followed by zero or more spaces and an ASCII case-insensitive "base64" ending starts,
   // or -1
   const base64SuffixStart = (m) => {

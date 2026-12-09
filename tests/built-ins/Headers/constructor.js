@@ -80,4 +80,78 @@ describe("Headers constructor", () => {
     const h = new Headers();
     expect(Object.prototype.toString.call(h)).toBe("[object Headers]");
   });
+
+  test("preserves a large header value without surrounding HTTP whitespace", () => {
+    const value = "v".repeat(64 * 1024);
+    const h = new Headers({ "X-Big": value });
+    expect(h.get("x-big")).toBe(value);
+  });
+
+  test("trims leading and trailing HTTP whitespace on a large header value", () => {
+    const core = "v".repeat(64 * 1024);
+    const h = new Headers({ "X-Big": ` \t\r\n${core}\r\n\t ` });
+    expect(h.get("x-big")).toBe(core);
+  });
+
+  test("trims a large header value that is one flat string", () => {
+    // JSON.parse returns one flat string, whose slice shares its characters; a template literal is built by
+    // concatenation, and its slice is a copy
+    const core = "v".repeat(64 * 1024);
+    const h = new Headers({ "X-Flat": JSON.parse(`"  ${core}  "`) });
+    expect(h.get("x-flat")).toBe(core);
+  });
+
+  test("normalizes an all-HTTP-whitespace header value to the empty string", () => {
+    const h = new Headers({ "X-Empty": " \t\r\n \t " });
+    expect(h.get("x-empty")).toBe("");
+  });
+
+  test("preserves non-HTTP whitespace characters around a header value", () => {
+    const value = `\f${"v".repeat(1024)}\xa0`;
+    const h = new Headers({ "X-Keep": ` \t${value}\t ` });
+    expect(h.get("x-keep")).toBe(value);
+  });
+
+  test("rejects a large header value with an embedded newline or NUL", () => {
+    const prefix = "v".repeat(32 * 1024);
+    expect(() => new Headers({ "X-Bad-LF": `${prefix}\n${prefix}` })).toThrow(TypeError);
+    expect(() => new Headers({ "X-Bad-CR": `${prefix}\r${prefix}` })).toThrow(TypeError);
+    expect(() => new Headers({ "X-Bad-NUL": `${prefix}\0${prefix}` })).toThrow(TypeError);
+  });
+
+  test("rejects an invalid header name in a record init", () => {
+    expect(() => new Headers({ "bad name": "ok" })).toThrow(TypeError);
+  });
+
+  test("preserves a large header value without surrounding HTTP whitespace in a sequence init", () => {
+    const value = "v".repeat(64 * 1024);
+    const h = new Headers([["X-Big", value]]);
+    expect(h.get("x-big")).toBe(value);
+  });
+
+  test("trims leading and trailing HTTP whitespace on a large header value in a sequence init", () => {
+    const core = "v".repeat(64 * 1024);
+    const h = new Headers([["X-Pad", ` \t${core}\r\n`]]);
+    expect(h.get("x-pad")).toBe(core);
+  });
+
+  test("throws TypeError for a value that is not a ByteString in a sequence init", () => {
+    expect(() => new Headers([["X-One", "\u0100"]])).toThrow(TypeError);
+  });
+
+  test("throws the ByteString TypeError for a name that is not a ByteString in a sequence init", () => {
+    // the name check that follows refuses this name with a TypeError too, so only the message tells the two apart
+    let caught;
+    try {
+      new Headers([["X-\u0100", "1"]]);
+    } catch (e) {
+      caught = e;
+    }
+    expect(caught instanceof TypeError).toBe(true);
+    expect(caught.message).toContain("a character greater than 255");
+  });
+
+  test("rejects an invalid header name in a sequence init", () => {
+    expect(() => new Headers([["bad name", "ok"]])).toThrow(TypeError);
+  });
 });
