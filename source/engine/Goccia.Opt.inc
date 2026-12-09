@@ -1164,13 +1164,21 @@ begin
   else Result := vkInt;
 end;
 
+{ the baseline took the double path of the add, subtract, multiply or number compare at PC (OPT_FB_DOUBLE: the same
+  bit is ofbElem at property and element instructions) }
+function OSawDbl(PC: Integer): Boolean;
+begin
+  Result := ((OFb(PC) and OPT_FB_DOUBLE) <> 0) and (OOpOf(OIns(PC)) in [opAdd, opSub, opMul, opAddI, opSubI, opIncI,
+    opJNLt, opJNLe, opJNGt, opJNGe, opLt, opLe, opGt, opGe]);
+end;
+
 { the kind tagged register R read as a number at PC is speculated to have (vkNone: no speculation): what its
-  guards there recorded, else a double when it holds one now, else an int }
+  guards there recorded or the baseline saw (OSawDbl), else a double when it holds one now, else an int }
 function OSpecR(PC, R: Integer): Integer;
 var V: TValue;
 begin
   if (OFb(PC) and ofbUnboxNo) <> 0 then Result := vkNone
-  else if (OFb(PC) and ofbUnboxDbl) <> 0 then Result := vkDbl
+  else if ((OFb(PC) and ofbUnboxDbl) <> 0) or OSawDbl(PC) then Result := vkDbl
   else
   begin
     Result := vkInt;
@@ -7723,51 +7731,91 @@ end;
 
 { the region entered at PC of frame Fr's template, compiled and installed in its JitTable; False when it cannot be }
 var
-  ODblShapes: array of PShape;   { open addressing on the shape pointer (retired shapes leave: JitForgetRetiredShapes) }
+  { open addressing on the shape pointer and slot (retired shapes leave: JitForgetRetiredShapes): a shape whose
+    number properties have all held doubles (Slot -1), or one property of it (its IC entry's slot; a prototype
+    holder's slot shares the key, which only reads that property as a double too) }
+  ODblShapes: array of record Sh: PShape; Slot: Integer; end;
   ODblShapeCount: Integer;
 
-function ODblShapeSlot(Sh: PShape; Mask: Integer): Integer; inline;
+function ODblShapeSlot(Sh: PShape; Slot, Mask: Integer): Integer; inline;
 begin
-  Result := Integer((PtrUInt(Sh) shr 4) * 2654435761) and Mask;
+  Result := Integer(((PtrUInt(Sh) shr 4) + PtrUInt(Slot + 1) * 40503) * 2654435761) and Mask;
 end;
 
-function ODblShapeHas(Sh: PShape): Boolean;
+function ODblKeyHas(Sh: PShape; Slot: Integer): Boolean;
 var J: Integer;
 begin
   Result := False;
   if (Sh = nil) or (ODblShapes = nil) then Exit;
-  J := ODblShapeSlot(Sh, High(ODblShapes));
-  while ODblShapes[J] <> nil do
+  J := ODblShapeSlot(Sh, Slot, High(ODblShapes));
+  while ODblShapes[J].Sh <> nil do
   begin
-    if ODblShapes[J] = Sh then Exit(True);
+    if (ODblShapes[J].Sh = Sh) and (ODblShapes[J].Slot = Slot) then Exit(True);
     J := (J + 1) and High(ODblShapes);
   end;
 end;
 
-procedure ODblShapeAdd(Sh: PShape);
-var Old: array of PShape; J, K: Integer;
+procedure ODblKeyAdd(Sh: PShape; Slot: Integer);
+var Old: array of record Sh: PShape; Slot: Integer; end; J, K: Integer;
 begin
-  if (Sh = nil) or ODblShapeHas(Sh) then Exit;
+  if (Sh = nil) or ODblKeyHas(Sh, Slot) then Exit;
   if (ODblShapeCount + 1) * 2 > Length(ODblShapes) then
   begin
-    Old := ODblShapes;
+    SetLength(Old, Length(ODblShapes));
+    for K := 0 to High(Old) do begin Old[K].Sh := ODblShapes[K].Sh; Old[K].Slot := ODblShapes[K].Slot; end;
     ODblShapes := nil;
     SetLength(ODblShapes, Max(64, Length(Old) * 2));
     for K := 0 to High(Old) do
-      if Old[K] <> nil then
+      if Old[K].Sh <> nil then
       begin
-        J := ODblShapeSlot(Old[K], High(ODblShapes));
-        while ODblShapes[J] <> nil do J := (J + 1) and High(ODblShapes);
-        ODblShapes[J] := Old[K];
+        J := ODblShapeSlot(Old[K].Sh, Old[K].Slot, High(ODblShapes));
+        while ODblShapes[J].Sh <> nil do J := (J + 1) and High(ODblShapes);
+        ODblShapes[J].Sh := Old[K].Sh; ODblShapes[J].Slot := Old[K].Slot;
       end;
   end;
-  J := ODblShapeSlot(Sh, High(ODblShapes));
-  while ODblShapes[J] <> nil do J := (J + 1) and High(ODblShapes);
-  ODblShapes[J] := Sh;
+  J := ODblShapeSlot(Sh, Slot, High(ODblShapes));
+  while ODblShapes[J].Sh <> nil do J := (J + 1) and High(ODblShapes);
+  ODblShapes[J].Sh := Sh; ODblShapes[J].Slot := Slot;
   Inc(ODblShapeCount);
 end;
 
-{ whether register R at K was just read from a property of a shape whose number properties have held doubles }
+procedure ODblShapeAdd(Sh: PShape);
+begin ODblKeyAdd(Sh, -1); end;
+
+{ a double stored through store cache IC (the interpreter's cached stores and the fills of the caches, the first
+  stores of a site, before the baseline compiles it; the baseline's cached stores do not check, a cost on every
+  store): the slot in the shape the store leaves, which ODblEntryHas finds from every shape that extends it. A slot
+  wrongly marked is only read as a double: an int still unboxes, anything else fails the unbox }
+procedure JitNoteDblStore(IC: PPropIC);
+var Sh: PShape;
+begin
+  if GetCurrentThreadId <> JitMainThread then Exit;
+  Sh := IC^.NewShape;
+  if Sh = nil then Sh := IC^.Shape;
+  if (Sh = nil) or Sh^.IsDict or (IC^.Slot < 0) or (IC^.Slot >= Sh^.Count) then Exit;
+  ODblKeyAdd(Sh, IC^.Slot);
+  IC^.DblNoted := 1;
+end;
+
+{ the property cache entry E reads has held doubles: every number property of its shape (a failed unbox), or its
+  own slot, a double stored into it through E's shape or a shape E's extends (a store before a subclass's fields
+  were added has the same slot); a prototype's property only shape-wide }
+function ODblEntryHas(E: PICEntry): Boolean;
+var A: PShape;
+begin
+  Result := False;
+  if (ODblShapeCount = 0) or (E^.Shape = nil) then Exit;
+  if ODblKeyHas(E^.Shape, -1) then Exit(True);
+  if E^.Depth <> 0 then Exit;
+  A := E^.Shape;
+  while (A <> nil) and (A^.Count > E^.Slot) and not A^.IsDict do
+  begin
+    if ODblKeyHas(A, E^.Slot) then Exit(True);
+    A := A^.Parent;
+  end;
+end;
+
+{ whether register R at K was just read from a property that has held doubles (ODblEntryHas) }
 function ODblRead(K, R: Integer): Boolean;
 var P, E: Integer; IC: PPropIC;
 begin
@@ -7777,14 +7825,14 @@ begin
   if (P < 0) or not (OOpOf(OIns(P)) in [opGetProp, opGetMethod]) then Exit;
   IC := @OVTpl[P]^.ICs[OCU(OIns(P))];
   for E := 0 to IC^.PolyCount - 1 do
-    if ODblShapeHas(OICEntry(IC, E)^.Shape) then Exit(True);
+    if ODblEntryHas(OICEntry(IC, E)) then Exit(True);
 end;
 
 { Goccia.Core's retired shapes leave what compiled code caches outside the templates: the define and private-member
   caches start over, the double shapes drop them (their records are freed, and a new shape can take an address).
   Only the thread that compiles has these. }
 procedure JitForgetRetiredShapes;
-var I, J, K: Integer; D: PDefCache; Old: array of PShape;
+var I, J, K: Integer; D: PDefCache; Old: array of record Sh: PShape; Slot: Integer; end;
 begin
   if GetCurrentThreadId <> JitMainThread then Exit;
   for I := 0 to JitDefListCount - 1 do
@@ -7800,15 +7848,16 @@ begin
     if (JitPrivList[I]^.Shape <> nil) and ShapeRetired(JitPrivList[I]^.Shape) then JitPrivList[I]^.Shape := nil;
   if ODblShapeCount = 0 then Exit;
   { the table again without them (open addressing: no entry can just be emptied) }
-  Old := Copy(ODblShapes);
-  FillChar(ODblShapes[0], Length(ODblShapes) * SizeOf(PShape), 0);
+  SetLength(Old, Length(ODblShapes));
+  for K := 0 to High(Old) do begin Old[K].Sh := ODblShapes[K].Sh; Old[K].Slot := ODblShapes[K].Slot; end;
+  FillChar(ODblShapes[0], Length(ODblShapes) * SizeOf(ODblShapes[0]), 0);
   ODblShapeCount := 0;
   for K := 0 to High(Old) do
-    if (Old[K] <> nil) and not ShapeRetired(Old[K]) then
+    if (Old[K].Sh <> nil) and not ShapeRetired(Old[K].Sh) then
     begin
-      J := ODblShapeSlot(Old[K], High(ODblShapes));
-      while ODblShapes[J] <> nil do J := (J + 1) and High(ODblShapes);
-      ODblShapes[J] := Old[K];
+      J := ODblShapeSlot(Old[K].Sh, Old[K].Slot, High(ODblShapes));
+      while ODblShapes[J].Sh <> nil do J := (J + 1) and High(ODblShapes);
+      ODblShapes[J].Sh := Old[K].Sh; ODblShapes[J].Slot := Old[K].Slot;
       Inc(ODblShapeCount);
     end;
 end;
@@ -7823,8 +7872,9 @@ begin
 end;
 
 function OptCompile(Fr: PFrame; PC: Integer): Boolean;
-var Kinds: array of Byte; R, R1, R2, Iter, Attempt: Integer; Grew: Boolean; V: TValue; Code: Pointer; Tbl: PPtrUInt; K: Integer; IC: PPropIC; Sh: PShape;
+var Kinds: array of Byte; R, R1, R2, Iter, Attempt: Integer; Grew: Boolean; V: TValue; Code: Pointer; Tbl: PPtrUInt; K: Integer; IC: PPropIC;
   Again: Boolean;
+
 begin
   Result := False;
   OT := Fr^.Tpl;
@@ -8098,11 +8148,10 @@ begin
               R := OEntryFor(IC, ObjOf(V)^.Shape);
               if R >= 0 then
               begin
-                Sh := OICEntry(IC, R)^.Shape;
                 V := OHolderSlot(V, OICEntry(IC, R));
                 if IsInt(V) and (OSpec(K) <> vkNone) then
                 begin
-                  if ODblShapeHas(Sh) then OPropVK[K] := vkDbl else OPropVK[K] := OSpec(K);
+                  if ODblEntryHas(OICEntry(IC, R)) then OPropVK[K] := vkDbl else OPropVK[K] := OSpec(K);
                 end
                 else if (V < DOUBLE_LIMIT) and (OSpec(K) <> vkNone) then OPropVK[K] := vkDbl;
               end;

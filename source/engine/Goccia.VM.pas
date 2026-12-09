@@ -6620,6 +6620,8 @@ type
   PMegaEntry = ^TMegaEntry;
 
 procedure JitForgetRetiredShapes; forward;
+{ a double stored through store cache IC (Goccia.Opt.inc: the optimizing tier then reads that property as a double) }
+procedure JitNoteDblStore(IC: PPropIC); forward;
 
 { Goccia.Core's GCShapeSweepHook: the templates' caches, the compiled code's, then the megamorphic cache's entries that
   name a retired shape }
@@ -8855,14 +8857,16 @@ begin
       an object that is not extensible, which can have the cached shape (Object.freeze and Object.seal leave it on
       the shapes extensible objects share): the store below refuses the add (10.1.6.3 step 2.a) }
     AddPropertyTo(O, IC^.NewShape, V);
+    if (V < DOUBLE_LIMIT) and (IC^.DblNoted = 0) then JitNoteDblStore(IC);
     Exit(True);
   end;
   CI := ShapeLookup(O^.Shape, IC^.Key);
   if (CI >= 0) and ((O^.Shape^.PFlags[CI] and (pfAccessor or pfWritable)) = pfWritable) and not O^.Shape^.IsDict and
      ((GTypeCount = 0) or (GlobalTypeCodeOf(O, IC^.Key) = 0)) then
   begin
-    IC^.Shape := O^.Shape; IC^.Slot := CI; IC^.NewShape := nil;
+    IC^.Shape := O^.Shape; IC^.Slot := CI; IC^.NewShape := nil; IC^.DblNoted := 0;
     SetSlot(O, CI, V);
+    if (V < DOUBLE_LIMIT) and (IC^.DblNoted = 0) then JitNoteDblStore(IC);
     Exit(True);
   end;
   if CI < 0 then
@@ -8883,6 +8887,8 @@ begin
       IC^.Shape := PShape(PtrOf(VB));
       IC^.NewShape := O^.Shape;
       IC^.Slot := O^.Shape^.Count - 1;
+      IC^.DblNoted := 0;
+      if (V < DOUBLE_LIMIT) and (IC^.DblNoted = 0) then JitNoteDblStore(IC);
     end;
     Exit(True);
   end;
@@ -9393,6 +9399,7 @@ LGetProp:
           O := ObjOf(VA);
           if O^.Shape <> IC^.Shape then goto LSetPropSlow;
           V := R[PWord(PByte(IP) - 5)^];
+          if (V < DOUBLE_LIMIT) and (IC^.DblNoted = 0) then JitNoteDblStore(IC);
           if IC^.Slot >= O^.InlineCap then
           begin
             { a property in the overflow slots: an existing one, or an add into their spare capacity (growing them
@@ -10711,6 +10718,7 @@ LReload:
                ((O^.OFlags and 8) = 0) then
             begin
               V := R[(I shr 24) and $FFFF];
+              if (V < DOUBLE_LIMIT) and (IC^.DblNoted = 0) then JitNoteDblStore(IC);
               O^.Shape := IC^.NewShape;
               O^.Slots[IC^.Slot] := V;
               WriteBarrier(@O^.Hdr, V);
@@ -10725,6 +10733,9 @@ LReload:
               IC^.Shape := PShape(PtrOf(VB));
               IC^.NewShape := O^.Shape;
               IC^.Slot := O^.Shape^.Count - 1;
+              IC^.DblNoted := 0;
+              V := R[(I shr 24) and $FFFF];
+              if (V < DOUBLE_LIMIT) and (IC^.DblNoted = 0) then JitNoteDblStore(IC);
             end;
             Continue;
           end
@@ -10822,6 +10833,7 @@ LReload:
             O := ObjOf(VA);
             if O^.Shape = IC^.Shape then
             begin
+              if (V < DOUBLE_LIMIT) and (IC^.DblNoted = 0) then JitNoteDblStore(IC);
               if IC^.NewShape = nil then
               begin
                 SetSlot(O, IC^.Slot, V);

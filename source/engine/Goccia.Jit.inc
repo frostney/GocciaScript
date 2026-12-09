@@ -826,6 +826,12 @@ const
     optimizing tier tests a pointer first where only the first was seen) }
   OPT_FB_TRUTHY_PTR = 64;
   OPT_FB_TRUTHY_NULLISH = 128;
+  { the bit the baseline's add, subtract, multiply and number compares set where they took their double path (a
+    double operand): the optimizing tier then reads those operands as doubles from its first compilation instead of
+    deopting and recompiling the region. Not its ofbUnboxDbl, which also marks the shapes of the property read
+    feeding the instruction as holding doubles in every number property; the tier sets bit 64 (its ofbElem, like the
+    truthiness bits) only at property and element instructions, so at these it is free }
+  OPT_FB_DOUBLE = 64;
 
 { template T's feedback bytes (TFuncTemplate.OptFb), made zeroed on first use: one set per template, shared by its
   own regions and every region that inlines it, so what one learns the others speculate with }
@@ -833,6 +839,16 @@ function OTplFb(T: PFuncTemplate): PByte;
 begin
   if T^.OptFb = nil then T^.OptFb := AllocMem(T^.CodeLen + 1);
   Result := T^.OptFb;
+end;
+
+{ the baseline's double path at T's instruction PC recorded (OPT_FB_DOUBLE). It clobbers rdx and the flags, so it
+  comes before the compare or the arithmetic whose flags the code reads. Only T's own instructions: a region embeds
+  an inlined callee's instruction at a virtual PC past T's code (and its feedback bytes, CodeLen + 1 of them) }
+procedure MarkDouble(T: PFuncTemplate; PC: Integer);
+begin
+  if PC >= T^.CodeLen then Exit;
+  MovRI(jDX, QWord(PtrUInt(OTplFb(T) + PC)));
+  JB($80); JB($0A); JB(OPT_FB_DOUBLE);   { or byte [rdx], OPT_FB_DOUBLE }
 end;
 
 type
@@ -2299,6 +2315,7 @@ begin
     if (O^.Shape = IC^.Shape) and (IC^.NewShape <> nil) and (IC^.Slot < O^.InlineCap) and ((O^.OFlags and 8) = 0) then
     begin
       V := R[(I shr 24) and $FFFF];
+      if (V < DOUBLE_LIMIT) and (IC^.DblNoted = 0) then JitNoteDblStore(IC);
       O^.Shape := IC^.NewShape;
       O^.Slots[IC^.Slot] := V;
       WriteBarrier(@O^.Hdr, V);
@@ -2313,6 +2330,9 @@ begin
       IC^.Shape := PShape(PtrOf(VB));
       IC^.NewShape := O^.Shape;
       IC^.Slot := O^.Shape^.Count - 1;
+      IC^.DblNoted := 0;
+      V := VStack[Fr^.Base + ((I shr 24) and $FFFF)];
+      if (V < DOUBLE_LIMIT) and (IC^.DblNoted = 0) then JitNoteDblStore(IC);
     end;
     Exit(True);
   end;
@@ -3473,6 +3493,7 @@ begin
         MovRI(jR8, DOUBLE_LIMIT);
         AluRR($39, jAX, jR8, True);
         JccExit(ccAE, PC);
+        MarkDouble(T, PC);
         MovqXR(0, jAX);
         MovRI(jCX, QWord(UInt32(C)));
         Cvt32ToX(1, jCX);
@@ -3513,6 +3534,7 @@ begin
         PatchHere(L2);
         ToXmm(0, jAX, PC);
         ToXmm(1, jCX, PC);
+        MarkDouble(T, PC);
         case Op of
           opAdd: SseRR($F2, $58, 0, 1);
           opSub: SseRR($F2, $5C, 0, 1);
@@ -3555,6 +3577,7 @@ begin
         PatchHere(L2);
         ToXmm(0, jAX, PC);
         ToXmm(1, jCX, PC);
+        MarkDouble(T, PC);
         { a < b is b above a (unordered sets CF: false), a <= b is b above or equal; the jump is the negation }
         case Op of
           opJNLt: begin SseRR($66, $2E, 1, 0); JccPC(ccBE, PC + 1 + C); end;
@@ -3968,6 +3991,7 @@ begin
         PatchHere(L2);
         ToXmm(0, jAX, PC);
         ToXmm(1, jCX, PC);
+        MarkDouble(T, PC);
         { a < b is b above a (unordered clears neither CF nor ZF: false), a <= b is b above or equal }
         case Op of
           opLt: begin SseRR($66, $2E, 1, 0); CC := ccA; end;
@@ -7349,6 +7373,10 @@ begin
 end;
 
 procedure JitForgetRetiredShapes;
+begin
+end;
+
+procedure JitNoteDblStore(IC: PPropIC);
 begin
 end;
 {$ENDIF}

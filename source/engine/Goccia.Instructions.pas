@@ -169,6 +169,10 @@ type
     More: PICEntryMore;     { up to three more shapes, allocated when a second one is seen: most sites
                               stay monomorphic, and four inline entries made an IC 336 bytes }
     PolyCount, PolyNext: Byte;
+    { a store cache's: a double stored through its shape and slot noted (Goccia.Opt.inc JitNoteDblStore, from the
+      interpreter's stores and cache fills; the baseline's cached stores do not check), so later doubles skip the
+      note; cleared when it caches another shape (in the padding after the counts) }
+    DblNoted: Byte;
   end;
 
   TCallSite = record
@@ -430,7 +434,7 @@ begin
       for D := 0 to Min(IC^.Depth, Length(IC^.Holder)) - 1 do Stale := Stale or Gone(IC^.Holder[D]);
       if Stale then
       begin
-        IC^.Shape := nil; IC^.NewShape := nil;
+        IC^.Shape := nil; IC^.NewShape := nil; IC^.DblNoted := 0;
         FillChar(IC^.Holder, SizeOf(IC^.Holder), 0);
         IC^.Depth := 0; IC^.Slot := -1;
       end;
