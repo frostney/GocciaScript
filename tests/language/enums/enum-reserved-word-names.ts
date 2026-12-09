@@ -199,7 +199,7 @@ test("a member named of is still a binding of later initializers", () => {
   expect(E.B).toBe(2);
 });
 
-test("members that are bindings and members that are not keep their own values", () => {
+test("reserved-word members between other members leave each later initializer its values", () => {
   enum E {
     A = 1,
     class = 2,
@@ -264,4 +264,34 @@ test("arguments names a member in a class field initializer", () => {
   }
 
   expect(new K().value).toBe(3);
+});
+
+test("an arrow function in a later initializer reads a member named await in a static block", () => {
+  const await = 5;
+  class K {
+    static values = [];
+    static {
+      enum S {
+        await = 1,
+        B = (() => await)(),
+        C = (() => await + S.await)()
+      }
+      K.values = [S.B, S.C];
+    }
+  }
+
+  expect(K.values).toEqual([1, 2]);
+});
+
+test("an arrow function in a later initializer reads a member named await in an async function", async () => {
+  const f = async () => {
+    enum E {
+      await = 1,
+      B = (() => await)(),
+      C = await Promise.resolve(3)
+    }
+    return [E.await, E.B, E.C];
+  };
+
+  expect(await f()).toEqual([1, 1, 3]);
 });

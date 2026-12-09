@@ -4437,12 +4437,13 @@ end;
 { an enum declaration (TC39 proposal-enum, as GocciaScript has it): the members, in order, are set on a scratch
   object while the enum's name and each earlier member are const bindings of the body, so an initializer can use
   them; then INTRINSIC_ENUM_FINALIZE makes the enum from the scratch object, and it initializes the declaration's
-  binding. A member is a binding unless CheckIdentKind refuses its name: a reserved word, written plainly, escaped
-  or as a string (class, "class"), yield or await where they are reserved (13.1.1), or arguments in a class field
-  initializer or static block (15.7.1). Such a member is reached through the enum (E.class). Every other name is
-  bound, a string no identifier spells ("a b") included }
+  binding. A member's name is any IdentifierName or string (proposal-enum), so it is declared without the check a
+  binding's name gets: one that is a reserved word (class, "class"), yield or await where they are reserved (13.1.1)
+  or arguments in a class field initializer or static block (15.7.1) is bound like any other. Where such a name is
+  no IdentifierReference, the reference is what is refused and the member is reached through the enum (E.class);
+  where it is one, as await is in an arrow function inside a static block, it reads the member }
 procedure TCompiler.CompileEnum(D: TGocciaEnumDeclaration);
-var Save, Obj, Reg, I: Integer; Bound: Boolean;
+var Save, Obj, Reg, I: Integer;
 begin
   Save := FS.FreeReg;
   Obj := AllocReg;
@@ -4453,12 +4454,10 @@ begin
   MarkInitialized(D.Name);
   for I := 0 to High(D.Members) do
   begin
-    Bound := CheckIdentKind(D.Members[I].Name) = 0;
-    if Bound then Reg := DeclareLocalInternal(D.Members[I].Name, True) else Reg := AllocReg;
+    Reg := DeclareLocalInternal(D.Members[I].Name, True);
     ExprTo(D.Members[I].Initializer, Reg);
-    if Bound then MarkInitialized(D.Members[I].Name);
+    MarkInitialized(D.Members[I].Name);
     Emit(Ins(opSetProp, Obj, Reg, NewIC(D.Members[I].Name)));
-    if not Bound then FreeTo(Reg);
   end;
   PopScope;
   Reg := AllocReg;   { Obj + 1: PopScope freed the scope's registers }

@@ -5994,6 +5994,18 @@ console.log("Enum member names...");
       `--compat-non-strict-mode: B should name yield, let and static, got: ${JSON.stringify(sloppy.json)}`,
     );
 
+  // In a generator, yield is reserved in the body and a variable name in an arrow function there: the arrow reads
+  // the member, not an outer variable of that name.
+  const nested = runLoaderJson(
+    "const yield = 9;\nconst g = { *run() { enum E { yield = 1, B = (() => yield)() } return E.B; } };\n" +
+      "console.log(g.run().next().value);\n",
+    ["--compat-non-strict-mode"],
+  );
+  if (nested.exitCode !== 0 || nested.json.ok !== true || normalizeLineEndings(nested.json.output) !== "1\n")
+    throw new Error(
+      `--compat-non-strict-mode: an arrow in a generator should read member yield, got: ${JSON.stringify(nested.json)}`,
+    );
+
   const MEMBER_HINT =
     'Name an enum member with an identifier or a string literal (e.g., enum Color { Red = 0, "dark red" = 1 }); ' +
     "a number, a computed name, a template literal or a private name cannot name one";
