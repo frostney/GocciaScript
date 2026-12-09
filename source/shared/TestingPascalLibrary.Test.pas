@@ -25,6 +25,9 @@ type
     procedure TestRemoveTempTreeLeavesALinkedFile;
     procedure TestRemoveTempTreeRemovesALinkGivenAsThePath;
     procedure TestRemoveTempTreeRemovesALockedDirectory;
+    procedure TestRemoveTempTreeReportsWhatItCannotRemove;
+    procedure TestRemoveTempTreeReportsWhatItCannotRead;
+    procedure TestRemoveTempTreeRefusesARelativePath;
     procedure TestRemoveTempTreeLeavesAJunctionTargetWhole;
   public
     procedure SetupTests; override;
@@ -57,6 +60,8 @@ begin
     TestRemoveTempTreeRemovesFilesAndDirectories);
   Test('RemoveTempTree succeeds when nothing is at the path',
     TestRemoveTempTreeWithNothingThereSucceeds);
+  Test('RemoveTempTree refuses a path that is not absolute',
+    TestRemoveTempTreeRefusesARelativePath);
   {$IFDEF UNIX}
   Test('RemoveTempTree removes a dangling link and a link to itself',
     TestRemoveTempTreeRemovesDanglingAndSelfLinks);
@@ -68,6 +73,10 @@ begin
     TestRemoveTempTreeRemovesALinkGivenAsThePath);
   Test('RemoveTempTree removes a directory without read or search permission',
     TestRemoveTempTreeRemovesALockedDirectory);
+  Test('RemoveTempTree answers False for an entry it cannot remove',
+    TestRemoveTempTreeReportsWhatItCannotRemove);
+  Test('RemoveTempTree answers False for an entry it cannot read',
+    TestRemoveTempTreeReportsWhatItCannotRead);
   {$ELSE}
   Skip('RemoveTempTree removes a dangling link and a link to itself',
     TestRemoveTempTreeRemovesDanglingAndSelfLinks,
@@ -83,6 +92,12 @@ begin
     'the tests make symbolic links only on Linux and macOS');
   Skip('RemoveTempTree removes a directory without read or search permission',
     TestRemoveTempTreeRemovesALockedDirectory,
+    'permission bits are a Linux and macOS notion');
+  Skip('RemoveTempTree answers False for an entry it cannot remove',
+    TestRemoveTempTreeReportsWhatItCannotRemove,
+    'permission bits are a Linux and macOS notion');
+  Skip('RemoveTempTree answers False for an entry it cannot read',
+    TestRemoveTempTreeReportsWhatItCannotRead,
     'permission bits are a Linux and macOS notion');
   {$ENDIF}
   {$IFDEF MSWINDOWS}
@@ -413,6 +428,70 @@ end;
 begin
 end;
 {$ENDIF}
+
+procedure TTestingPascalLibraryTests.TestRemoveTempTreeReportsWhatItCannotRemove;
+{$IFDEF UNIX}
+const
+  READ_AND_SEARCH = &500;
+var
+  Root, Parent, Child: string;
+  Removed: Boolean;
+begin
+  Root := CreateUniqueTempDir('goccia-remove-tree-');
+  Parent := Root + PathDelim + 'parent';
+  Child := Parent + PathDelim + 'child.txt';
+  CreateDir(Parent);
+  WriteTestFile(Child, 'x');
+  // the parent is outside the tree asked for, so it keeps its permissions and
+  // the child cannot be unlinked from it
+  fpChmod(AnsiString(Parent), READ_AND_SEARCH);
+  Removed := RemoveTempTree(Child);
+  fpChmod(AnsiString(Parent), S_IRWXU);
+  // the superuser unlinks it all the same
+  Expect<Boolean>(Removed).ToBe(fpGetEUid = 0);
+  Expect<Boolean>(RemoveTempTree(Root)).ToBe(True);
+  Expect<Boolean>(SomethingAt(Root)).ToBe(False);
+end;
+{$ELSE}
+begin
+end;
+{$ENDIF}
+
+procedure TTestingPascalLibraryTests.TestRemoveTempTreeReportsWhatItCannotRead;
+{$IFDEF UNIX}
+const
+  NO_PERMISSIONS = 0;
+var
+  Root, Parent, Child: string;
+  Removed: Boolean;
+begin
+  Root := CreateUniqueTempDir('goccia-remove-tree-');
+  Parent := Root + PathDelim + 'parent';
+  Child := Parent + PathDelim + 'child.txt';
+  CreateDir(Parent);
+  WriteTestFile(Child, 'x');
+  // without search permission on the parent the child cannot even be looked
+  // at, which is not the same as nothing being there
+  fpChmod(AnsiString(Parent), NO_PERMISSIONS);
+  Removed := RemoveTempTree(Child);
+  fpChmod(AnsiString(Parent), S_IRWXU);
+  Expect<Boolean>(Removed).ToBe(fpGetEUid = 0);
+  Expect<Boolean>(RemoveTempTree(Root)).ToBe(True);
+  Expect<Boolean>(SomethingAt(Root)).ToBe(False);
+end;
+{$ELSE}
+begin
+end;
+{$ENDIF}
+
+procedure TTestingPascalLibraryTests.TestRemoveTempTreeRefusesARelativePath;
+begin
+  // nothing has this name in the working directory, so a refusal is all that
+  // tells this from "nothing was there"; a relative path that named something
+  // would be the working directory's own content
+  Expect<Boolean>(RemoveTempTree('goccia-remove-tree-no-such-name')).ToBe(False);
+  Expect<Boolean>(RemoveTempTree('goccia-remove-tree-no-such-name' + PathDelim)).ToBe(False);
+end;
 
 procedure TTestingPascalLibraryTests.TestRemoveTempTreeLeavesAJunctionTargetWhole;
 {$IFDEF MSWINDOWS}

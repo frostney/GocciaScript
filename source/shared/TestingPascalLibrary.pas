@@ -136,7 +136,10 @@ function UniqueTempFileName(const APrefix: string): string;
 // faSymLink: without it FindFirst on Linux and macOS reads each entry through
 // its link, leaves out a link whose target is gone, and reports a link to a
 // directory as that directory. A directory a test took its owner's read, write
-// or search permission from gets them back before it is listed.
+// or search permission from gets them back before it is listed. False when
+// something is still at APath, or cannot be shown to be gone. A path that is
+// not absolute ('.', 'build') or that is a root ('/', 'C:\') is never a
+// test's temp tree: nothing is removed and the answer is False.
 function RemoveTempTree(const APath: string): Boolean;
 
 implementation
@@ -200,17 +203,26 @@ end;
 
 const
   NOTHING_AT_PATH = -1;
+  // an entry that may be there and cannot be read: removed as a file is, and
+  // RemoveTempTree answers False while it still cannot be shown to be gone
+  UNREADABLE_ENTRY = 0;
 
-// The attributes of the entry at APath itself, a link not followed, or
-// NOTHING_AT_PATH: faSymLink for a link, faDirectory for a directory, as
-// FindFirst gives them with faSymLink asked for
+// The attributes of the entry at APath itself, a link not followed:
+// faSymLink for a link, faDirectory for a directory, as FindFirst gives them
+// with faSymLink asked for. NOTHING_AT_PATH only when the system says no such
+// entry exists; any other failure (a parent without search permission, a
+// link loop above it) is UNREADABLE_ENTRY, since the entry may exist
 function EntryAttributes(const APath: string): LongInt;
 {$IFDEF UNIX}
 var
   Info: Stat;
 begin
   if fpLstat(ToSingleByteFileSystemEncodedFileName(APath), Info) <> 0 then
-    Exit(NOTHING_AT_PATH);
+  begin
+    if (fpGetErrno = ESysENOENT) or (fpGetErrno = ESysENOTDIR) then
+      Exit(NOTHING_AT_PATH);
+    Exit(UNREADABLE_ENTRY);
+  end;
   if fpS_ISLNK(Info.st_mode) then
     Result := faSymLink
   else if fpS_ISDIR(Info.st_mode) then
@@ -219,11 +231,25 @@ begin
     Result := 0;
 end;
 {$ELSE}
+const
+  // the Windows error codes for a file or a directory on the way that does not
+  // exist
+  ERROR_FILE_NOT_FOUND = 2;
+  ERROR_PATH_NOT_FOUND = 3;
+var
+  Error: Integer;
 begin
   // GetFileAttributes reads a junction or a symbolic link itself, never its
   // target, and gives FILE_ATTRIBUTE_REPARSE_POINT, which is faSymLink; it
-  // answers -1, NOTHING_AT_PATH, when nothing is there
+  // answers -1 when it fails
   Result := FileGetAttr(APath);
+  if Result <> -1 then
+    Exit;
+  Error := GetLastOSError;
+  if (Error = ERROR_FILE_NOT_FOUND) or (Error = ERROR_PATH_NOT_FOUND) then
+    Result := NOTHING_AT_PATH
+  else
+    Result := UNREADABLE_ENTRY;
 end;
 {$ENDIF}
 
@@ -267,12 +293,49 @@ begin
   RemoveDir(APath);
 end;
 
+// Whether AChar separates the names of a path: on Linux and macOS a backslash
+// is a character of a name
+function IsPathSeparator(const AChar: Char): Boolean;
+begin
+  {$IFDEF UNIX}
+  Result := AChar = PathDelim;
+  {$ELSE}
+  Result := CharInSet(AChar, AllowDirectorySeparators);
+  {$ENDIF}
+end;
+
+// Whether APath, which ends in no separator, names something below a root:
+// an absolute path with at least one name in it
+function IsBelowARoot(const APath: string): Boolean;
+{$IFDEF UNIX}
+begin
+  Result := (Length(APath) > 1) and IsPathSeparator(APath[1]);
+end;
+{$ELSE}
+var
+  Drive: string;
+begin
+  // 'C:' or '\\server\share'; empty for a path relative to the working
+  // directory or to the current drive
+  Drive := ExtractFileDrive(APath);
+  Result := (Drive <> '') and (Length(APath) > Length(Drive) + 1) and
+    IsPathSeparator(APath[Length(Drive) + 1]);
+end;
+{$ENDIF}
+
 function RemoveTempTree(const APath: string): Boolean;
 var
   Path: string;
   Attributes: LongInt;
 begin
-  Path := ExcludeTrailingPathDelimiter(APath);
+  if APath = '' then
+    Exit(True);
+  // every trailing separator goes, so '//' is seen as the root it is
+  Path := APath;
+  while (Path <> '') and IsPathSeparator(Path[Length(Path)]) do
+    SetLength(Path, Length(Path) - 1);
+  if not IsBelowARoot(Path) then
+    Exit(False);
   Attributes := EntryAttributes(Path);
   if Attributes <> NOTHING_AT_PATH then
     RemoveTreeEntry(Path, Attributes);

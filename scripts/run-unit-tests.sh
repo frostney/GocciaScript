@@ -61,10 +61,16 @@ for program in "${programs[@]}"; do
     report "$program exited with status $status"
     failed+=("$program")
   fi
-  # find does not follow links, so a dangling one is listed too
-  leftovers="$(cd "$temp" && find . -mindepth 1 | LC_ALL=C sort)"
+  # find does not follow links, so a dangling one is listed too. A folder that
+  # cannot be listed (the program removed it or took its permissions away)
+  # cannot be shown empty, so that fails as well
+  listing=0
+  leftovers="$(cd "$temp" && find . -mindepth 1 | LC_ALL=C sort)" || listing=$?
   if [ -n "$leftovers" ]; then
     report "$program left $(printf '%s\n' "$leftovers" | wc -l | tr -d ' ') entries in its temp folder: $(printf '%s\n' "$leftovers" | head -n 20 | tr '\n' ' ')"
+    left+=("$program")
+  elif [ "$listing" -ne 0 ]; then
+    report "$program removed its temp folder or took its permissions away, so it cannot be shown empty"
     left+=("$program")
   fi
   chmod -R u+rwx "$temp" 2>/dev/null

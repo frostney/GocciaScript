@@ -1082,6 +1082,28 @@ begin
   end;
 end;
 
+{ Gives AProc the caller's environment without the variables ALeaveOut names (in upper case; a name is compared
+  without regard to case, as Windows reads it). GetEnvironmentString counts from 1: index 0 answers the first entry
+  again and a loop to Count - 1 never reaches the last. }
+procedure AddCallerEnvironment(AProc: TProcess; const ALeaveOut: array of string);
+var
+  Entry, Name: string;
+  K, J: Integer;
+  LeftOut: Boolean;
+begin
+  for K := 1 to GetEnvironmentVariableCount do
+  begin
+    Entry := GetEnvironmentString(K);
+    Name := UpperCase(Copy(Entry, 1, Pos('=', Entry) - 1));
+    LeftOut := False;
+    for J := Low(ALeaveOut) to High(ALeaveOut) do
+      if Name = ALeaveOut[J] then
+        LeftOut := True;
+    if not LeftOut then
+      AProc.Environment.Add(Entry);
+  end;
+end;
+
 { Runs the stage-1 engine to snapshot its compiled preludes (Goccia.Snapshot) into Goccia.PreludeSnapshot.inc; True when
   the snapshot changed, so the engine is compiled again with it }
 function SnapshotEnginePreludes(const AExecutable, ATarget: string): Boolean;
@@ -1110,8 +1132,7 @@ begin
     if ATarget = 'runner' then
       Proc.Parameters.Add('--sandbox');
     Proc.Parameters.Add(Empty);
-    for K := 0 to GetEnvironmentVariableCount - 1 do
-      Proc.Environment.Add(GetEnvironmentString(K));
+    AddCallerEnvironment(Proc, []);
     Proc.Environment.Add('GOCCIA_SNAPSHOT_OUT=' + Snap);
     if ATarget = 'benchmarkrunner' then
     begin
@@ -1628,49 +1649,89 @@ end;
 { Runs the unit test program AExecutable with TEMP, TMP and TMPDIR naming ATempDir, an empty directory of its own:
   Free Pascal's GetTempDir reads TEMP, then TMP, then TMPDIR on Linux and macOS and TEMP, then TMP on Windows, and a
   child process the program starts inherits them. AOutput holds its output, stderr included; the result is its exit
-  status. scripts/run-unit-tests.sh runs the programs the same way. }
+  status, or TEST_PROGRAM_NOT_STARTED when it could not be run. scripts/run-unit-tests.sh runs the programs the same
+  way. }
+const
+  TEST_PROGRAM_NOT_STARTED = -1;
+
 function RunTestProgram(const AExecutable, ATempDir: string; out AOutput: string): Integer;
 var
   Proc: TProcess;
-  ErrorOutput, Entry, Name: string;
-  K: Integer;
+  ErrorOutput: string;
 begin
   Proc := TProcess.Create(nil);
   try
     Proc.Executable := AExecutable;
-    for K := 0 to GetEnvironmentVariableCount - 1 do
-    begin
-      Entry := GetEnvironmentString(K);
-      Name := UpperCase(Copy(Entry, 1, Pos('=', Entry) - 1));
-      if (Name <> 'TEMP') and (Name <> 'TMP') and (Name <> 'TMPDIR') then
-        Proc.Environment.Add(Entry);
-    end;
+    AddCallerEnvironment(Proc, ['TEMP', 'TMP', 'TMPDIR']);
     Proc.Environment.Add('TEMP=' + ATempDir);
     Proc.Environment.Add('TMP=' + ATempDir);
     Proc.Environment.Add('TMPDIR=' + ATempDir);
     Proc.Options := [poRunIdle, poStderrToOutPut];
-    Proc.RunCommandLoop(AOutput, ErrorOutput, Result);
+    { RunCommandLoop answers 0 once the program has run and leaves the status unset otherwise }
+    if Proc.RunCommandLoop(AOutput, ErrorOutput, Result) <> 0 then
+      Result := TEST_PROGRAM_NOT_STARTED;
   finally
     Proc.Free;
   end;
 end;
 
-{ The names in ADirectory, links included (without faSymLink FindFirst on Linux and macOS leaves out a link whose
-  target is gone), separated by spaces; empty when nothing is in it }
-function DirectoryEntryNames(const ADirectory: string): string;
+{ ANames: the names in ADirectory, links included (without faSymLink FindFirst on Linux and macOS leaves out a link
+  whose target is gone), separated by spaces; empty when nothing is in it. False when ADirectory cannot be listed
+  (it is gone, or its permissions were taken away), which an empty ANames alone would not tell from an empty one:
+  a directory that can be listed gives at least its own '.' entry. }
+function ListDirectoryEntryNames(const ADirectory: string; out ANames: string): Boolean;
 var
   Search: TSearchRec;
 begin
-  Result := '';
-  if FindFirst(IncludeTrailingPathDelimiter(ADirectory) + '*', faAnyFile or faSymLink, Search) = 0 then
+  ANames := '';
+  Result := DirectoryExists(ADirectory) and
+    (FindFirst(IncludeTrailingPathDelimiter(ADirectory) + '*', faAnyFile or faSymLink, Search) = 0);
+  if not Result then
+    Exit;
   try
     repeat
       if (Search.Name <> '.') and (Search.Name <> '..') then
-        Result := Trim(Result + ' ' + Search.Name);
+        ANames := Trim(ANames + ' ' + Search.Name);
     until FindNext(Search) <> 0;
   finally
     FindClose(Search);
   end;
+end;
+
+const
+  TEST_TEMP_ROOT_ATTEMPTS = 100;
+
+{ A new directory in the temp folder for this run's test programs, or '' when none could be made. CreateDir fails on
+  a name that is taken, so a directory an earlier process with this id left behind is never used again. }
+function CreateTestTempRoot: string;
+var
+  Attempt: Integer;
+begin
+  for Attempt := 1 to TEST_TEMP_ROOT_ATTEMPTS do
+  begin
+    Result := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'goccia-unit-tests-' +
+      IntToStr(GetProcessID) + '-' + IntToStr(Attempt);
+    if CreateDir(Result) then
+      Exit;
+  end;
+  Result := '';
+end;
+
+{ Removes a test program's temp folder ATempDir, named AName in ATempRoot, with whatever the program left in it. A
+  directory the program took its permissions from gets them back first, as scripts/run-unit-tests.sh gives them. }
+procedure RemoveTestTempDir(const ATempRoot, AName, ATempDir: string);
+var
+  { FileUtils is compiled in delphiunicode mode, where string is UnicodeString }
+  RemoveError: UnicodeString;
+  {$IFDEF UNIX}
+  Ignored: string;
+  {$ENDIF}
+begin
+  {$IFDEF UNIX}
+  RunCommand('chmod', ['-R', 'u+rwx', ATempDir], Ignored);
+  {$ENDIF}
+  if not RemoveHostTreeBeneath(ATempRoot, AName, RemoveError) then
+    WriteLn('Could not remove ', ATempDir, ': ', RemoveError);
 end;
 
 procedure BuildTests;
@@ -1679,9 +1740,8 @@ var
   NextTest, K, ActiveJobs: Integer;
   Failed: Boolean;
   Output, Executable, TempRoot, TempDir, Leftovers: string;
-  { FileUtils is compiled in delphiunicode mode, where string is UnicodeString }
-  RemoveError: UnicodeString;
   Status: Integer;
+  Listed: Boolean;
 begin
   ActiveJobs := TestJobs;
   if ActiveJobs > SelectedTests.Count then
@@ -1738,10 +1798,10 @@ begin
   if not RunTestsRequested then
     Exit;
   { Each program gets an empty temp folder of its own, and fails when it leaves anything in it. }
-  TempRoot := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'goccia-unit-tests-' + IntToStr(GetProcessID);
-  if not ForceDirectories(TempRoot) then
+  TempRoot := CreateTestTempRoot;
+  if TempRoot = '' then
   begin
-    WriteLn('Could not create the temp folder ', TempRoot);
+    WriteLn('Could not create a temp folder for the test programs in ', GetTempDir(False));
     Halt(1);
   end;
   Failed := False;
@@ -1762,19 +1822,23 @@ begin
     WriteLn('Running ', Executable, '...');
     Status := RunTestProgram(Executable, TempDir, Output);
     WriteLn(Output);
-    Leftovers := DirectoryEntryNames(TempDir);
-    if not RemoveHostTreeBeneath(TempRoot, ExtractFileName(Executable), RemoveError) then
-      WriteLn('Could not remove ', TempDir, ': ', RemoveError);
-    if Leftovers <> '' then
+    if Status = TEST_PROGRAM_NOT_STARTED then
+      WriteLn('Could not run ', Executable);
+    Listed := ListDirectoryEntryNames(TempDir, Leftovers);
+    RemoveTestTempDir(TempRoot, ExtractFileName(Executable), TempDir);
+    if not Listed then
+      WriteLn('Test program removed its temp folder or took its permissions away, so it cannot be shown empty')
+    else if Leftovers <> '' then
       WriteLn('Test program left this in its temp folder: ', Leftovers);
-    if (Status <> 0) or (Leftovers <> '') then
+    if (Status <> 0) or not Listed or (Leftovers <> '') then
     begin
       WriteLn('Test program failed: ', SelectedTests[K]);
       Failed := True;
       Break;
     end;
   end;
-  RemoveDir(TempRoot);
+  if not RemoveDir(TempRoot) then
+    WriteLn('Could not remove the temp folder ', TempRoot);
   if Failed then
     Halt(1);
 end;

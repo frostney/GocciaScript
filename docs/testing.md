@@ -694,13 +694,14 @@ Pascal unit tests are the tertiary testing layer for low-level internals that ar
 | `Goccia.Coverage.Test.pas` | `TGocciaCoverageTracker.MergeFrom` summing statement, branch and function hits by location, the line count as the most among the statements starting on a line, Istanbul's ordering of sites, and report path keys |
 | `Goccia.Builtins.Testing.Snapshots.Test.pas` | Snapshot creation, comparison, update and pruning in each update mode |
 
-These compile as standalone executables and run directly, or all of them through `bash scripts/run-unit-tests.sh`, which also checks the temp folder:
+These compile as standalone executables and run directly; `bash scripts/run-unit-tests.sh` runs all of them and also checks the temp folder:
 
 ```bash
 ./build.pas tests
 ./build/Goccia.Lexer.Test
 ./build/Goccia.TOML.Test
 ./build/Goccia.Coverage.Test
+bash scripts/run-unit-tests.sh
 ```
 
 ### Pascal Test Framework
@@ -748,7 +749,7 @@ On failure, `ToBe` produces descriptive messages like `Expected "hello" to be "w
 
 A test that needs files in the temp directory makes its directory with `CreateUniqueTempDir('<prefix>')` from `TestingPascalLibrary`, or names a single file with `UniqueTempFileName('<prefix>')`; never with `Random`, the process id alone or `GetTempFileName`. On Linux and macOS `Randomize` seeds from the clock in whole seconds, so test programs started in the same second, such as two worktrees running their unit tests at once, draw the same numbers, and on Unix `GetTempFileName` gives every process the same first free name (`TMP00000.tmp`). The helpers name the path with the process id and a count of the names the process has tried, so no other running process picks it, and skip a path that is already there, a leftover from a run that died under a pid now reused; `CreateUniqueTempDir` claims its name with `CreateDir`. A test that must write elsewhere, such as `Goccia.Coverage.Test`'s source file in the working directory, puts the process id in the name.
 
-A test program leaves nothing in the temp folder. A test removes the files it made by name, or a whole tree with `RemoveTempTree(<path>)` from `TestingPascalLibrary`, never with a listing of its own: without `faSymLink` in its attributes, `FindFirst` on Linux and macOS reads each entry through its link, so it leaves out a link whose target is gone, which keeps the directory, and reports a link to a directory as that directory, so a walk empties the target. `RemoveTempTree` removes a link as a link and returns `True` when nothing is left at the path. `bash scripts/run-unit-tests.sh` (CI's "Run Pascal unit tests" step) and `./build.pas tests --run-tests` run each program with `TEMP`, `TMP` and `TMPDIR` naming an empty directory of its own, which Free Pascal's `GetTempDir` reads, and fail, naming the program and what it left, when that directory is not empty afterwards.
+A unit test program, one of the `*.Test.pas` programs built on `TestingPascalLibrary`, leaves nothing in the temp folder. A test in one removes the files it made by name, or a whole tree with `RemoveTempTree(<path>)` from that library, never with a listing of its own: without `faSymLink` in its attributes, `FindFirst` on Linux and macOS reads each entry through its link, so it leaves out a link whose target is gone, which keeps the directory, and reports a link to a directory as that directory, so a walk empties the target. `RemoveTempTree` removes a link as a link and returns `True` when nothing is left at the path; it removes nothing and returns `False` for a path that is not absolute or that is a root. `bash scripts/run-unit-tests.sh` (CI's "Run Pascal unit tests" step) and `./build.pas tests --run-tests` run each program with `TEMP`, `TMP` and `TMPDIR` naming an empty directory of its own, which Free Pascal's `GetTempDir` reads, and fail, naming the program, when that directory is not empty afterwards or can no longer be listed. The script runs every program and lists everything a program left; `--run-tests` stops at the first program that fails and names the entries at the top of its folder.
 
 #### FPC 3.2.2 AArch64 Compiler Bug
 
