@@ -57,17 +57,18 @@ it.
   requires the first import of each group's module or data file to allocate more there than with `GOCCIA_LAZY_SETUP=0`
   or heap snapshots, which run the builds first, so a watch that came after the build fails it. Another makes the first
   imports in a nested `runScript` child, isolated and shared, under the parent's deadline, and requires the eager
-  engine's output and least instruction limit. `scripts/engine/lazy-setup-test.pas` imports them, makes their first use
-  throw, and imports them after a script replaced `Object.keys`, `Object.defineProperty` and `Boolean.prototype.valueOf`
-  and put a setter on `Object.prototype`, and imports them after a script gave `Object.prototype` a recording accessor
-  for every name the six preludes spell, so a build that reads a name an object lacks prints it. Each probe runs with
-  and without deferred set-up and must print the same output and count the same instructions.
+  engine's output and least instruction limit. `scripts/engine/lazy-setup-test.pas` gains four probes (42 first uses in
+  all, where ADR 0266 lists 38): it imports them, makes their first use throw, and imports them after a script replaced
+  `Object.keys`, `Object.defineProperty` and `Boolean.prototype.valueOf` and put a setter on `Object.prototype`, and
+  imports them after a script gave `Object.prototype` a recording accessor for every name the six preludes spell, so a
+  build that reads a name an object lacks prints it. Each probe runs with and without deferred set-up and must print the
+  same output and count the same instructions.
 - Accounting changes slightly, the same way with and without deferred set-up. Building is not charged, as the install
   was not. The module functions and data formats now call `n.lazy.force`, so each module's first `import` counts 2 to 4
   more instructions (`goccia:json5` and `node:async_hooks` 4, `goccia:csv`, `goccia:tsv`, `goccia:yaml` and
   `goccia:toml` 3, `goccia:jsonl` and `goccia:semver` 2). The parsers and serializers now sit one closure deeper, so
   using them counts a little less: parsing and serializing a small JSON5 document 155 fewer, a small JSONL, CSV, TSV,
   YAML or TOML parse 2 to 39 fewer, a `semver` or `AsyncLocalStorage` call 1 or 2 fewer; importing a small `.csv` file
-  counts 2 more and a small `.toml` file 7 fewer (least instruction limits against the commit before this change). The
-  memory a module's functions take is allocated at its first import instead of in `InstallHostGlobals`, with the
-  consequences ADR 0266 lists.
+  counts 2 more, and a small `.tsv`, `.toml`, `.yaml`, `.jsonl`, `.jsonc` or `.json5` file 2, 7, 21, 40, 83 or 85 fewer
+  (least instruction limits against the commit before this change). The memory a module's functions take is allocated at
+  its first import instead of in `InstallHostGlobals`, with the consequences ADR 0266 lists.
