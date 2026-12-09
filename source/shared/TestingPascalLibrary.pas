@@ -138,8 +138,10 @@ function UniqueTempFileName(const APrefix: string): string;
 // directory as that directory. A directory a test took its owner's read, write
 // or search permission from gets them back before it is listed. False when
 // something is still at APath, or cannot be shown to be gone. A path that is
-// not absolute ('.', 'build') or that is a root ('/', 'C:\') is never a
-// test's temp tree: nothing is removed and the answer is False.
+// not absolute ('.', 'build'), that is a root ('/', 'C:\'), or that has a
+// '.' or '..' among its names ('/.', '<dir>/sub/..', '<link>/.') is never a
+// test's temp tree: nothing is removed and the answer is False. An empty
+// path names nothing, so there the answer is True.
 function RemoveTempTree(const APath: string): Boolean;
 
 implementation
@@ -323,6 +325,44 @@ begin
 end;
 {$ENDIF}
 
+// Whether AName is '.' or '..', the two names that stand for a directory
+// and its parent
+function IsDotName(const AName: string): Boolean;
+{$IFDEF UNIX}
+begin
+  Result := (AName = '.') or (AName = '..');
+end;
+{$ELSE}
+var
+  Last: Integer;
+begin
+  // Windows drops the dots and spaces a name ends in, so '...' and '.. '
+  // name a directory or its parent too
+  Last := Length(AName);
+  while (Last > 0) and ((AName[Last] = '.') or (AName[Last] = ' ')) do
+    Dec(Last);
+  Result := (AName <> '') and (Last = 0);
+end;
+{$ENDIF}
+
+// Whether one of APath's names is a dot name. Such a path can name a root
+// ('/.'), a tree other than the one its last name suggests ('<dir>/sub/..'),
+// or what a link points at ('<link>/.')
+function HasDotName(const APath: string): Boolean;
+var
+  NameStart, I: Integer;
+begin
+  Result := False;
+  NameStart := 1;
+  for I := 1 to Length(APath) + 1 do
+    if (I > Length(APath)) or IsPathSeparator(APath[I]) then
+    begin
+      if IsDotName(Copy(APath, NameStart, I - NameStart)) then
+        Exit(True);
+      NameStart := I + 1;
+    end;
+end;
+
 function RemoveTempTree(const APath: string): Boolean;
 var
   Path: string;
@@ -334,7 +374,7 @@ begin
   Path := APath;
   while (Path <> '') and IsPathSeparator(Path[Length(Path)]) do
     SetLength(Path, Length(Path) - 1);
-  if not IsBelowARoot(Path) then
+  if not IsBelowARoot(Path) or HasDotName(Path) then
     Exit(False);
   Attributes := EntryAttributes(Path);
   if Attributes <> NOTHING_AT_PATH then

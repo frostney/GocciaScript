@@ -11,7 +11,10 @@
 #
 # Free Pascal's GetTempDir reads TEMP, then TMP, then TMPDIR on Linux and
 # macOS, and TEMP, then TMP on Windows, so all three name the directory; a
-# child process a test starts inherits them.
+# child process a test starts inherits them. GOCCIA_UNIT_TEST_TEMP names it
+# too, and TestingPascalLibrary.Test compares it with what GetTempDir answers:
+# a program that took its temp folder from anywhere else would leave its files
+# where this script does not look.
 
 set -uo pipefail
 
@@ -55,7 +58,8 @@ for program in "${programs[@]}"; do
     temp_for_program="$(cygpath -w "$temp")"
   fi
   echo "== $program"
-  TEMP="$temp_for_program" TMP="$temp_for_program" TMPDIR="$temp_for_program" "$program"
+  TEMP="$temp_for_program" TMP="$temp_for_program" TMPDIR="$temp_for_program" \
+    GOCCIA_UNIT_TEST_TEMP="$temp_for_program" "$program"
   status=$?
   if [ "$status" -ne 0 ]; then
     report "$program exited with status $status"

@@ -1646,30 +1646,87 @@ begin
   end;
 end;
 
-{ Runs the unit test program AExecutable with TEMP, TMP and TMPDIR naming ATempDir, an empty directory of its own:
-  Free Pascal's GetTempDir reads TEMP, then TMP, then TMPDIR on Linux and macOS and TEMP, then TMP on Windows, and a
-  child process the program starts inherits them. AOutput holds its output, stderr included; the result is its exit
-  status, or TEST_PROGRAM_NOT_STARTED when it could not be run. scripts/run-unit-tests.sh runs the programs the same
-  way. }
 const
   TEST_PROGRAM_NOT_STARTED = -1;
+  { The variables that name a unit test program's temp folder. Free Pascal's GetTempDir reads TEMP, then TMP, then
+    TMPDIR on Linux and macOS and TEMP, then TMP on Windows; TestingPascalLibrary.Test compares the last with what
+    GetTempDir answers. }
+  TEST_TEMP_VARIABLES: array[0..3] of string = ('TEMP', 'TMP', 'TMPDIR', 'GOCCIA_UNIT_TEST_TEMP');
 
+{$IFDEF MSWINDOWS}
+{ SysUtils cannot set a variable of this process, and it reads them through the OEM code page }
+function SetEnvironmentVariableW(AName, AValue: PWideChar): LongBool; stdcall;
+  external 'kernel32.dll' name 'SetEnvironmentVariableW';
+function GetEnvironmentVariableW(AName, ABuffer: PWideChar; ASize: Cardinal): Cardinal; stdcall;
+  external 'kernel32.dll' name 'GetEnvironmentVariableW';
+
+{ AValue: this process's variable AName; False when it is not set }
+function ReadOwnVariable(const AName: UnicodeString; out AValue: UnicodeString): Boolean;
+var
+  Size: Cardinal;
+begin
+  AValue := '';
+  { the length with its terminator, or 0 when the variable is not set }
+  Size := GetEnvironmentVariableW(PWideChar(AName), nil, 0);
+  Result := Size > 0;
+  if Size > 1 then
+  begin
+    SetLength(AValue, Size - 1);
+    SetLength(AValue, GetEnvironmentVariableW(PWideChar(AName), PWideChar(AValue), Size));
+  end;
+end;
+{$ENDIF}
+
+{ Runs the unit test program AExecutable with the variables of TEST_TEMP_VARIABLES naming ATempDir, an empty
+  directory of its own; a child process the program starts inherits them. AOutput holds its output, stderr included;
+  the result is its exit status, or TEST_PROGRAM_NOT_STARTED when it could not be run. scripts/run-unit-tests.sh runs
+  the programs the same way. }
 function RunTestProgram(const AExecutable, ATempDir: string; out AOutput: string): Integer;
 var
   Proc: TProcess;
   ErrorOutput: string;
+  K: Integer;
+  {$IFDEF MSWINDOWS}
+  Name: UnicodeString;
+  Saved: array[Low(TEST_TEMP_VARIABLES)..High(TEST_TEMP_VARIABLES)] of UnicodeString;
+  WasSet: array[Low(TEST_TEMP_VARIABLES)..High(TEST_TEMP_VARIABLES)] of Boolean;
+  {$ENDIF}
 begin
   Proc := TProcess.Create(nil);
   try
     Proc.Executable := AExecutable;
-    AddCallerEnvironment(Proc, ['TEMP', 'TMP', 'TMPDIR']);
-    Proc.Environment.Add('TEMP=' + ATempDir);
-    Proc.Environment.Add('TMP=' + ATempDir);
-    Proc.Environment.Add('TMPDIR=' + ATempDir);
+    {$IFDEF MSWINDOWS}
+    { With an empty list the program inherits this process's environment as Windows holds it. A list would be made
+      of what GetEnvironmentString answers, which loses every character the OEM code page cannot spell, so the
+      variables are set in this process for the length of the run and put back after it. }
+    for K := Low(TEST_TEMP_VARIABLES) to High(TEST_TEMP_VARIABLES) do
+    begin
+      Name := UnicodeString(TEST_TEMP_VARIABLES[K]);
+      WasSet[K] := ReadOwnVariable(Name, Saved[K]);
+      SetEnvironmentVariableW(PWideChar(Name), PWideChar(UnicodeString(ATempDir)));
+    end;
+    {$ELSE}
+    AddCallerEnvironment(Proc, TEST_TEMP_VARIABLES);
+    for K := Low(TEST_TEMP_VARIABLES) to High(TEST_TEMP_VARIABLES) do
+      Proc.Environment.Add(TEST_TEMP_VARIABLES[K] + '=' + ATempDir);
+    {$ENDIF}
     Proc.Options := [poRunIdle, poStderrToOutPut];
-    { RunCommandLoop answers 0 once the program has run and leaves the status unset otherwise }
-    if Proc.RunCommandLoop(AOutput, ErrorOutput, Result) <> 0 then
-      Result := TEST_PROGRAM_NOT_STARTED;
+    try
+      { RunCommandLoop answers 0 once the program has run and leaves the status unset otherwise }
+      if Proc.RunCommandLoop(AOutput, ErrorOutput, Result) <> 0 then
+        Result := TEST_PROGRAM_NOT_STARTED;
+    finally
+      {$IFDEF MSWINDOWS}
+      for K := Low(TEST_TEMP_VARIABLES) to High(TEST_TEMP_VARIABLES) do
+      begin
+        Name := UnicodeString(TEST_TEMP_VARIABLES[K]);
+        if WasSet[K] then
+          SetEnvironmentVariableW(PWideChar(Name), PWideChar(Saved[K]))
+        else
+          SetEnvironmentVariableW(PWideChar(Name), nil);
+      end;
+      {$ENDIF}
+    end;
   finally
     Proc.Free;
   end;

@@ -233,6 +233,16 @@ with tempfile.TemporaryDirectory(prefix="goccia-build-check-") as directory:
     output = run_script(success=False)
     assert "build/Alpha.Test left 1 entries in its temp folder: ./left-behind" in output, output
     assert "1 unit test programs run; 0 failed; 1 left something in the temp folder" in output, output
+    # A link whose target is gone is left behind as well: a listing that
+    # reads each entry through its link would leave it out.
+    (root / "source/shared/Alpha.Test.pas").write_text(
+        "program LeavesLink; uses SysUtils, BaseUnix; var L: AnsiString; begin "
+        "L := GetTempDir(False) + 'dangling'; fpSymlink(PAnsiChar('gone'), PAnsiChar(L)); end.\n")
+    output = run("tests", "--test=Alpha", "--run-tests", success=False)
+    assert "left this in its temp folder: dangling" in output, output
+    assert not list(outer_temp.iterdir()), list(outer_temp.iterdir())
+    output = run_script(success=False)
+    assert "build/Alpha.Test left 1 entries in its temp folder: ./dangling" in output, output
     # A program that removes the folder it was given, or takes its permissions
     # away, leaves a folder that cannot be shown empty: both runners fail it.
     (root / "source/shared/Alpha.Test.pas").write_text(
@@ -243,14 +253,16 @@ with tempfile.TemporaryDirectory(prefix="goccia-build-check-") as directory:
     assert not list(outer_temp.iterdir()), list(outer_temp.iterdir())
     output = run_script(success=False)
     assert "build/Alpha.Test removed its temp folder or took its permissions away" in output, output
-    (root / "source/shared/Alpha.Test.pas").write_text(
-        "program Locks; uses SysUtils, BaseUnix; begin "
-        "fpChmod(ExcludeTrailingPathDelimiter(GetTempDir(False)), 0); end.\n")
-    output = run("tests", "--test=Alpha", "--run-tests", success=False)
-    assert "removed its temp folder or took its permissions away" in output, output
-    assert not list(outer_temp.iterdir()), list(outer_temp.iterdir())
-    output = run_script(success=False)
-    assert "build/Alpha.Test removed its temp folder or took its permissions away" in output, output
+    # (root lists a directory whatever its mode, so there this case has nothing to show)
+    if os.geteuid() != 0:
+        (root / "source/shared/Alpha.Test.pas").write_text(
+            "program Locks; uses SysUtils, BaseUnix; begin "
+            "fpChmod(ExcludeTrailingPathDelimiter(GetTempDir(False)), 0); end.\n")
+        output = run("tests", "--test=Alpha", "--run-tests", success=False)
+        assert "removed its temp folder or took its permissions away" in output, output
+        assert not list(outer_temp.iterdir()), list(outer_temp.iterdir())
+        output = run_script(success=False)
+        assert "build/Alpha.Test removed its temp folder or took its permissions away" in output, output
     # The program gets the caller's whole environment, its last variable
     # included, with all three temp variables naming its own folder (a child
     # process that is not a Free Pascal program reads TMPDIR alone), and both
@@ -262,13 +274,14 @@ with tempfile.TemporaryDirectory(prefix="goccia-build-check-") as directory:
         "program Reads; uses SysUtils; begin "
         "WriteLn('last variable ', GetEnvironmentVariable('GOCCIA_BUILD_CHECK_LAST')); "
         "WriteLn('TEMP ', GetEnvironmentVariable('TEMP')); WriteLn('TMP ', GetEnvironmentVariable('TMP')); "
-        "WriteLn('TMPDIR ', GetEnvironmentVariable('TMPDIR')); end.\n")
+        "WriteLn('TMPDIR ', GetEnvironmentVariable('TMPDIR')); "
+        "WriteLn('GOCCIA_UNIT_TEST_TEMP ', GetEnvironmentVariable('GOCCIA_UNIT_TEST_TEMP')); end.\n")
     output = run("tests", "--test=Alpha", "--run-tests")
     assert "last variable reached" in output, output
-    for name in ("TEMP", "TMP", "TMPDIR"):
+    for name in ("TEMP", "TMP", "TMPDIR", "GOCCIA_UNIT_TEST_TEMP"):
         assert f"{name} {outer_temp}{os.sep}goccia-unit-tests-" in output, (name, output)
     output = run_script(success=True)
-    for name in ("TEMP", "TMP", "TMPDIR"):
+    for name in ("TEMP", "TMP", "TMPDIR", "GOCCIA_UNIT_TEST_TEMP"):
         assert f"{name} {outer_temp}{os.sep}goccia-unit-tests." in output, (name, output)
     assert "1 unit test programs run; 0 failed; 0 left something in the temp folder" in output, output
     env.clear()

@@ -28,12 +28,17 @@ type
     procedure TestRemoveTempTreeReportsWhatItCannotRemove;
     procedure TestRemoveTempTreeReportsWhatItCannotRead;
     procedure TestRemoveTempTreeRefusesARelativePath;
+    procedure TestRemoveTempTreeRefusesADotName;
+    procedure TestRunnerTempFolderIsTheOneRead;
     procedure TestRemoveTempTreeLeavesAJunctionTargetWhole;
   public
     procedure SetupTests; override;
   end;
 
 const
+  // scripts/run-unit-tests.sh and ./build.pas tests --run-tests set it to the
+  // folder they gave the program as its temp folder and inspect afterwards
+  RUNNER_TEMP_VARIABLE = 'GOCCIA_UNIT_TEST_TEMP';
   ACTUAL_TEXT = 'evil';
   EXPECTED_TEXT = 'Provider package file github:frostney/raylib@v1.0.0/' +
     'vendor/config.yaml changed after it was verified';
@@ -62,6 +67,15 @@ begin
     TestRemoveTempTreeWithNothingThereSucceeds);
   Test('RemoveTempTree refuses a path that is not absolute',
     TestRemoveTempTreeRefusesARelativePath);
+  Test('RemoveTempTree refuses a path with a . or .. name',
+    TestRemoveTempTreeRefusesADotName);
+  if GetEnvironmentVariable(RUNNER_TEMP_VARIABLE) <> '' then
+    Test('The temp folder a runner inspects is the one GetTempDir reads',
+      TestRunnerTempFolderIsTheOneRead)
+  else
+    Skip('The temp folder a runner inspects is the one GetTempDir reads',
+      TestRunnerTempFolderIsTheOneRead,
+      'only scripts/run-unit-tests.sh and ./build.pas tests --run-tests name that folder');
   {$IFDEF UNIX}
   Test('RemoveTempTree removes a dangling link and a link to itself',
     TestRemoveTempTreeRemovesDanglingAndSelfLinks);
@@ -491,6 +505,41 @@ begin
   // would be the working directory's own content
   Expect<Boolean>(RemoveTempTree('goccia-remove-tree-no-such-name')).ToBe(False);
   Expect<Boolean>(RemoveTempTree('goccia-remove-tree-no-such-name' + PathDelim)).ToBe(False);
+end;
+
+procedure TTestingPascalLibraryTests.TestRemoveTempTreeRefusesADotName;
+var
+  Root, Sub: string;
+begin
+  // every path here stays inside Root, so a refusal that failed could empty
+  // only this test's own directory
+  Root := CreateUniqueTempDir('goccia-remove-tree-');
+  Sub := Root + PathDelim + 'sub';
+  CreateDir(Sub);
+  WriteTestFile(Root + PathDelim + 'beside.txt', 'beside');
+  WriteTestFile(Sub + PathDelim + 'inside.txt', 'inside');
+  // the parent of sub, which is Root
+  Expect<Boolean>(RemoveTempTree(Sub + PathDelim + '..')).ToBe(False);
+  Expect<Boolean>(RemoveTempTree(Sub + PathDelim + '..' + PathDelim)).ToBe(False);
+  Expect<Boolean>(RemoveTempTree(Sub + PathDelim + '.')).ToBe(False);
+  Expect<Boolean>(RemoveTempTree(Root + PathDelim + '.' + PathDelim + 'sub')).ToBe(False);
+  {$IFDEF UNIX}
+  // through a link's own '.', which names the directory the link points at
+  MakeLink(Sub, Root + PathDelim + 'to-sub');
+  Expect<Boolean>(RemoveTempTree(Root + PathDelim + 'to-sub' + PathDelim + '.')).ToBe(False);
+  {$ENDIF}
+  Expect<Boolean>(FileExists(Root + PathDelim + 'beside.txt')).ToBe(True);
+  Expect<Boolean>(FileExists(Sub + PathDelim + 'inside.txt')).ToBe(True);
+  Expect<Boolean>(RemoveTempTree(Root)).ToBe(True);
+  Expect<Boolean>(DirectoryExists(Root)).ToBe(False);
+end;
+
+procedure TTestingPascalLibraryTests.TestRunnerTempFolderIsTheOneRead;
+begin
+  // a program that took its temp folder from anywhere else would leave its
+  // files where the runner does not look, and the runner's check would pass
+  Expect<string>(ExcludeTrailingPathDelimiter(GetTempDir(False))).ToBe(
+    ExcludeTrailingPathDelimiter(GetEnvironmentVariable(RUNNER_TEMP_VARIABLE)));
 end;
 
 procedure TTestingPascalLibraryTests.TestRemoveTempTreeLeavesAJunctionTargetWhole;
