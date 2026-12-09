@@ -24,9 +24,8 @@ function ExactDecimalTextToNumber(const AText: string): Double;
 
 // Decimal text of an integer, written as UTF-16 code units directly.
 // SysUtils.IntToStr returns an AnsiString, and assigning that to a
-// UnicodeString converts through the widestring manager (iconv on Unix):
-// about 800 machine instructions per call. Use this for a property key or any
-// other text built on a hot path.
+// UnicodeString converts through the string manager on every call. Use this
+// for a property key or any other text built on a hot path.
 function IntegerToString(const AValue: Int64): string;
 
 // ES2026 Number::toString for radix 10. The result is the shortest decimal

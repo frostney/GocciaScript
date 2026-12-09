@@ -4,7 +4,7 @@
   standard input is read as bytes and decoded as UTF-8, as a file named on
   the command line is. The RTL's Text input would decode it with the code
   page of the process instead, which is ASCII under LC_ALL=C or LC_ALL=POSIX
-  (every non-ASCII byte then reads as '?'), and on Windows with the
+  (every non-ASCII byte then reads as U+FFFD), and on Windows with the
   console's input code page, even when the input is a pipe.
 
   A Windows console delivers characters rather than bytes, so it is read as

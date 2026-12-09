@@ -1,5 +1,7 @@
 # Tooling
 
+<!-- doc-length-limit: 850 -->
+
 *Auto-formatting, editor configuration, and platform-specific pitfalls for FreePascal development.*
 
 ## Executive Summary
@@ -345,18 +347,19 @@ loop over source text. Likewise, append a scanned character to a string or
 builder directly, or copy a range of the source, instead of building a
 one-character string per character.
 
-### AnsiString RTL Calls on Windows
+### AnsiString RTL Calls and the Process Code Page
 
 GocciaScript strings are UTF-16, but FPC 3.2's RTL is not Unicode: `TFileStream`
 and `FindFirst` take and return AnsiString file names, `TStringList` holds
 AnsiStrings, and `WriteLn` converts text to the output's code page. Each of
-these converts through the system code page. That is the locale's code page on
-Linux and macOS, usually UTF-8, and the ANSI code page (1252 on most systems)
-on Windows, where a character outside it comes back as `?`. On Windows the
-`ProcessEncoding` unit makes UTF-8 the code page of those conversions and of
-the names the RTL returns, and, in a console application, of `Output`,
-`StdOut`, `ErrOutput` and `StdErr`, so output redirected to a file or a pipe
-is UTF-8 bytes; a GUI application's standard files keep the RTL's settings. When one of those
+these converts through the system code page. That is UTF-8 on Linux and macOS
+unless the locale names ASCII, ISO-8859-1 or ISO-8859-15 (the rule is below),
+and the ANSI code page (1252 on most systems) on Windows, where a character
+outside it comes back as `?`. On Windows the `ProcessEncoding` unit makes
+UTF-8 the code page of those conversions and of the names the RTL returns,
+and, in a console application, of `Output`, `StdOut`, `ErrOutput` and
+`StdErr`, so output redirected to a file or a pipe is UTF-8 bytes; a GUI
+application's standard files keep the RTL's settings. When one of those
 handles is a console, the `ConsoleOutput` unit replaces the text file's write
 function: each flush converts the UTF-8 in the buffer to UTF-16 and writes it
 with `WriteConsoleW`, so every `Write` and `WriteLn` to the console shows
@@ -364,11 +367,26 @@ characters outside the console's code page, and the code page itself is never
 changed. The RTL opens the standard text files again for each new thread, so
 this covers the main thread, which writes the output the thread pool's workers
 capture. A unit that converts strings through the RTL before `FileUtils` or
-`ConsoleOutput` is initialized lists it in its uses. Because the setting is
-process-wide, it also applies to an application that embeds the engine. On
-Linux and macOS the unit installs `cwstring`, which converts through iconv, and
-in front of it a direct conversion for ASCII text to and from UTF-8 or
-US-ASCII, which produces the same bytes without an iconv call.
+`ConsoleOutput` is initialized lists it in its uses.
+
+On Linux and macOS the unit installs a string manager of its own and takes the
+process code page from the first of `LC_ALL`, `LC_CTYPE` and `LANG` that is
+set and not empty: ASCII for `C`, `POSIX` or an ASCII codeset, ISO-8859-1 or
+ISO-8859-15 for a codeset that names one, and UTF-8 for everything else, which
+covers no variable set, a codeset the unit does not know and a locale name
+without a codeset (`en_US`). Under UTF-8, malformed bytes and a lone surrogate
+become U+FFFD. A single-byte code page loses text in both directions. Written
+out, a character it lacks becomes `?` (a surrogate pair one `?`) and a lone
+surrogate is dropped. Read in under ASCII, a byte above 0x7F becomes U+FFFD,
+so under `LC_ALL=C` a file name or an argument with a non-ASCII character does
+not arrive as written; ISO-8859-1 and ISO-8859-15 read every byte. The comment
+over the string manager in `source/shared/ProcessEncoding.pas` has the
+mechanism: no `cwstring` and no `setlocale`, iconv only for a code page that
+code sets explicitly, and ASCII case mapping.
+
+On WASI the unit installs the same string manager with UTF-8 as the process
+code page, whatever the locale variables say. On every platform the setting is
+process-wide, so it also applies to an application that embeds the engine.
 
 ### Starting a Child Process on Unix
 

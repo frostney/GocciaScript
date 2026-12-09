@@ -557,8 +557,8 @@ timestamp-only changes never appear as content modifications; under
 `--deterministic` it is empty ([Deterministic Profile](host-environment.md#deterministic-profile)).
 The unified format never includes metadata and lists files only. Every list names a path once, as the sandbox names
 it, so paths that differ only in case are separate entries: created and changed paths first, then removed ones, each
-in byte order of the names (UTF-8 unless the locale names another code page). `--diff-file=<path>` writes the diff
-to a host file instead of printing it, choosing JSON for `.json` and unified for `.diff`. An explicit
+in byte order of the names (UTF-8 unless the locale names ASCII, ISO-8859-1 or ISO-8859-15). `--diff-file=<path>`
+writes the diff to a host file instead of printing it, choosing JSON for `.json` and unified for `.diff`. An explicit
 `--diff=<format>` wins over the extension, and any other extension (`.patch` included) without one is an error.
 
 The `sandbox` config section, the removed `GocciaSandboxRunner` flags, and the
