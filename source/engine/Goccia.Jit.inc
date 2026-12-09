@@ -6041,6 +6041,13 @@ begin
   JB($57); JB($56); JB($52); JB($51);                                { push rdi; push rsi; push rdx; push rcx }
   AluRI(5, jSP, 8, True);                                            { [rsp] the old top, [rsp + 8] the generator }
   JB($41); JB($FF); JB($D1);                                         { call r9 }
+  { -7: a direct step's yield (JitEmitDirect): suspended, nothing to undo }
+  AluRI(7, jAX, -7, False);
+  L1 := JccFwd(ccNE);
+  AluRI(0, jSP, 40, True);
+  AluRR($31, jAX, jAX, False);
+  JB($C3);                                                           { ret }
+  PatchHere(L1);
   AluRI(7, jAX, -5, False);
   LNot5 := JccFwd(ccNE);
   JB($64); JB($83); JB($2C); JB($25); JD(Cardinal(JitFsJitDepth)); JB(1);     { sub dword fs:[JitDepth], 1 }
@@ -6716,6 +6723,49 @@ begin
   Result := True;
 end;
 
+{ whether the step InSet (JitDirectStep's) holds a cycle: a loop that runs without passing a yield, whose back
+  edge must poll }
+function JitStepCyclic(T: PFuncTemplate; const InSet: array of Boolean): Boolean;
+var Color, Stack, NextS: array of Integer; NS, P, Q, K: Integer; I: QWord;
+  function Succ(P, K: Integer): Integer;
+  var Op: TOp;
+  begin
+    Result := -1;
+    I := T^.Code[P];
+    Op := InsOp(I);
+    case Op of
+      opYield, opRet, opRetUndef: ;
+      opJmp: if K = 0 then Result := P + 1 + Integer(SarInt64(Int64(I), 40));
+      opJT, opJF, opJNLt, opJNLe, opJNGt, opJNGe:
+        if K = 0 then Result := P + 1 else if K = 1 then Result := P + 1 + Integer(SarInt64(Int64(I), 40));
+    else if K = 0 then Result := P + 1;
+    end;
+    if (Result >= 0) and ((Result >= T^.CodeLen) or not InSet[Result]) then Result := -1;
+  end;
+begin
+  Result := False;
+  SetLength(Color, T^.CodeLen);
+  SetLength(Stack, T^.CodeLen + 1);
+  SetLength(NextS, T^.CodeLen + 1);
+  for P := 0 to T^.CodeLen - 1 do Color[P] := 0;
+  for P := 0 to T^.CodeLen - 1 do
+  begin
+    if not InSet[P] or (Color[P] <> 0) then Continue;
+    NS := 0; Stack[0] := P; NextS[0] := 0; Color[P] := 1; NS := 1;
+    while NS > 0 do
+    begin
+      Q := Stack[NS - 1];
+      K := NextS[NS - 1];
+      if K > 1 then begin Color[Q] := 2; Dec(NS); Continue; end;
+      NextS[NS - 1] := K + 1;
+      Q := Succ(Q, K);
+      if Q < 0 then Continue;
+      if Color[Q] = 1 then Exit(True);
+      if Color[Q] = 0 then begin Color[Q] := 1; Stack[NS] := Q; NextS[NS] := 0; Inc(NS); end;
+    end;
+  end;
+end;
+
 { generator T's yields whose step has a direct copy (JitDirectStep), in JitDYield: a template whose suspensions
   save no handlers and reopen no upvalues, whose registers JitEmitResume copies }
 procedure JitDirectYields(T: PFuncTemplate);
@@ -6737,23 +6787,24 @@ begin
     end;
 end;
 
-{ the direct step's registers' callee-saved part off the stack: pop r14; pop r13; pop rbp; pop r12; pop rbx }
+{ the direct step's callee-saved registers off the stack: pop r13; pop r12; pop rbx (its instructions use no rbp
+  and no r14: no inline cache, no call, no frame) }
 procedure JitDirectPop;
 begin
-  JB($41); JB($5E); JB($41); JB($5D); JB($5D); JB($41); JB($5C); JB($5B);
+  JB($41); JB($5D); JB($41); JB($5C); JB($5B);
 end;
 
 { generator T's direct steps (JitDirectYields), past its code. The resume entry (JitEmitResume) jumps to one for a
   suspension at its yield: there the step runs on the generator's state array itself (rbx its Data, r12 the
   generator's object): no frame, no registers copied in or out. Its code is the template's own instructions
   (JitInstr0, no slow paths: each failed guard, a return, the back edge's poll, a jump out of the step) up to a
-  yield, which puts the value in the stepping frame's R[A], the suspension's words and PC, and gives -5 as
-  JitYieldFast does. A bail at PC leaves the generator suspended there, as the step's writes left its registers
+  yield, which puts the value in the stepping frame's R[A], the suspension's words and PC, and gives -7 (as
+  JitYieldFast's -5, with no frame for the stub to take off). A bail at PC leaves the generator suspended there, as the step's writes left its registers
   (all of them live, no resume register), and gives -6: JitGenStepStub's usual path resumes it there. Each bail
   counts, except at a return; past JIT_DIRECT_LIMIT the yield resumes the usual way }
 procedure JitEmitDirect(T: PFuncTemplate; Table: PPtrUInt);
-var K, P, J, MR, RC, VR, Tg, Target, L: Integer; InSet: array of Boolean; DNative, BailAt: array of Integer;
-  I: QWord; SavedInfo: POptInfo; SavedSlow: Pointer; D: Cardinal; Ctr: PInteger;
+var K, P, J, MR, RC, VR, Tg, Target, L, Q, T1, T2: Integer; InSet: array of Boolean; DNative, BailAt: array of Integer;
+  I: QWord; SavedInfo: POptInfo; SavedSlow: Pointer; D: Cardinal; Ctr: PInteger; Cyclic: Boolean; JOp: TOp;
 begin
   MR := T^.MaxRegs;
   SetLength(InSet, T^.CodeLen);
@@ -6762,6 +6813,7 @@ begin
   for K := 0 to JitDYCount - 1 do
   begin
     JitDirectStep(T, JitDYield[K].Y, InSet);
+    Cyclic := JitStepCyclic(T, InSet);
     for P := 0 to T^.CodeLen - 1 do
     begin
       DNative[P] := -1;
@@ -6782,17 +6834,18 @@ begin
     AluRI(4, jCX, cfOld or cfRemembered, False);
     AluRI(7, jCX, cfOld, False);
     JB($0F); JB($84); JD(Cardinal(JitDNormalAt - (JitLen + 4)));  { je the usual resume }
-    { push rbx; push r12; push rbp; push r13; push r14 (as the code's prologue); rbx the registers, r12 the
-      generator, r13 the pointer tag, ebp 2 (a generator step) }
-    JB($53); JB($41); JB($54); JB($55); JB($41); JB($55); JB($41); JB($56);
+    { push rbx; push r12; push r13; rbx the registers, r12 the generator, r13 the pointer tag }
+    JB($53); JB($41); JB($54); JB($41); JB($55);
     LeaRM(jBX, jDX, PtrInt(@PValueArray(nil)^.Data));
     MovRR(jR12, jAX);
     MovRI(jR13, QWord(TAG_PTR_HI) shl 48);
-    MovRI(jBP, 2);
-    { the resumed yield's register undefined (a for-of's step sends nothing) }
+    { the resumed yield's register undefined (a for-of's step sends nothing), where the code after it reads it }
     RC := Integer((T^.Code[JitDYield[K].Y] shr 8) and $FFFF);
-    MovRI(jAX, VUndefined);
-    MovMR(jBX, RC * 8, jAX);
+    if ((JitYieldLive(T, JitDYield[K].Y) shr RC) and 1) <> 0 then
+    begin
+      MovRI(jAX, VUndefined);
+      MovMR(jBX, RC * 8, jAX);
+    end;
     JitDirect := True;
     SavedInfo := JitInfo;
     SavedSlow := JitSlow;
@@ -6809,44 +6862,83 @@ begin
       case InsOp(I) of
         opYield:
           begin
-            { the value into the stepping frame's R[A] (Fr and A in the stub's slots, past the five pushes) }
+            { the value into the stepping frame's R[A] (Fr and A in the stub's slots, past the three pushes) }
             VR := Integer((I shr 24) and $FFFF);
             RC := Integer((I shr 8) and $FFFF);
             MovRM(jSI, jBX, VR * 8);
-            MovRM(jDX, jSP, 40 + 40);
+            MovRM(jDX, jSP, 24 + 40);
             MovsxdRM(jCX, jDX, PtrInt(@PFrame(nil)^.Base));
-            MovsxdRM(jDX, jSP, 40 + 32);
+            MovsxdRM(jDX, jSP, 24 + 32);
             AluRR($01, jCX, jDX, True);
             MovRFs(jAX, JitFsVStack);
             MovMRIdx(jAX, jCX, 0, jSI);
-            { the suspension's words (as JitYieldFast's: its resume register, every register live, no handlers,
-              no upvalues) and its PC }
+            { the suspension's words (as JitYieldFast's: its resume register, every register live) and its PC; its
+              words for handlers and upvalues are 0 already (every suspension of a template without handlers or
+              captures writes them so, and a bail leaves them) }
             MovRI(jAX, MkInt(RC));
             MovMR(jBX, MR * 8, jAX);
             MovRI(jAX, MkInt(MR));
             MovMR(jBX, (MR + 1) * 8, jAX);
-            MovRI(jAX, MkInt(0));
-            MovMR(jBX, (MR + 2) * 8, jAX);
-            MovMR(jBX, (MR + 3) * 8, jAX);
             Mov32MI(jR12, PtrInt(@PObj(nil)^.Pad), P + 1);
-            { the stub's -5 restores StackTop from its slot and takes a level off JitDepth: both as they were }
-            Mov32RFs(jCX, JitFsStackTop);
-            MovMR(jSP, 40 + 8, jCX);
-            JB($64); JB($83); JB($04); JB($25); JD(Cardinal(JitFsJitDepth)); JB(1);   { add dword fs:[JitDepth], 1 }
-            { a step done: the bail counter down }
+            { a step done: the bail counter down, not below 0 (cmp sets the carry for 0 alone: adc adds 0 then) }
             MovRI(jCX, QWord(PtrUInt(Ctr)));
-            JB($83); JMem(7, jCX, 0); JB(0);                         { cmp dword [rcx], 0 }
-            L := JccFwd(ccE);
-            JB($83); JMem(5, jCX, 0); JB(1);                         { sub dword [rcx], 1 }
-            PatchHere(L);
+            JB($83); JMem(7, jCX, 0); JB(1);                         { cmp dword [rcx], 1 }
+            JB($83); JMem(2, jCX, 0); JB($FF);                       { adc dword [rcx], -1 }
             JitDirectPop;
-            MovRI(jAX, $FFFFFFFB);
+            { -7: suspended with the value in R[A], no frame pushed and StackTop untouched (the stub has nothing to
+              undo) }
+            MovRI(jAX, $FFFFFFF9);
             JB($C3);
           end;
         opRet, opRetUndef: JmpExit(P);
+        { a constant or a move into a register nothing reads after it: nothing (a bail resumes on code that
+          writes it before any read) }
+        opNop, opMov, opLoadI, opLoadUndef, opLoadNull, opLoadHole, opLoadTrue, opLoadFalse:
+          if ((JitYieldLive(T, P) shr ((I shr 8) and $FFFF)) and 1) <> 0 then
+          begin
+            JitSlowCount := 0;
+            JitInstr0(T, P, I);
+          end;
+        opLt, opLe, opGt, opGe:
+          begin
+            { a compare whose boolean only a jump-if tests (through forward jumps), dead at both its targets:
+              the conditional jump of the compare itself (opJNLt and the others: its int and double paths, a
+              bail on anything else), its boolean never made }
+            Q := P + 1;
+            while (Q < T^.CodeLen) and InSet[Q] and ((InsOp(T^.Code[Q]) = opNop) or
+              ((InsOp(T^.Code[Q]) = opJmp) and (SarInt64(Int64(T^.Code[Q]), 40) >= 0))) do
+              if InsOp(T^.Code[Q]) = opNop then Inc(Q)
+              else Q := Q + 1 + Integer(SarInt64(Int64(T^.Code[Q]), 40));
+            T1 := -1; T2 := -1;
+            if (Q < T^.CodeLen) and InSet[Q] and (InsOp(T^.Code[Q]) in [opJT, opJF]) and
+               (Integer((T^.Code[Q] shr 8) and $FFFF) = Integer((I shr 8) and $FFFF)) then
+            begin
+              { T1 where the compare's false goes, T2 where its true goes }
+              if InsOp(T^.Code[Q]) = opJF then
+              begin T1 := Q + 1 + Integer(SarInt64(Int64(T^.Code[Q]), 40)); T2 := Q + 1; end
+              else begin T1 := Q + 1; T2 := Q + 1 + Integer(SarInt64(Int64(T^.Code[Q]), 40)); end;
+              if (T1 <= P) or (T2 <= P) or
+                 (((JitYieldLive(T, T1 - 1) shr ((I shr 8) and $FFFF)) and 1) <> 0) or
+                 (((JitYieldLive(T, T2 - 1) shr ((I shr 8) and $FFFF)) and 1) <> 0) then T1 := -1;
+            end;
+            JitSlowCount := 0;
+            if T1 < 0 then JitInstr0(T, P, I)
+            else
+            begin
+              case InsOp(I) of
+                opLt: JOp := opJNLt;
+                opLe: JOp := opJNLe;
+                opGt: JOp := opJNGt;
+              else JOp := opJNGe;
+              end;
+              JitInstr0(T, P, QWord(Ord(JOp)) or (((I shr 24) and $FFFF) shl 8) or (((I shr 40) and $FFFF) shl 24) or
+                (QWord(Int64(T1 - (P + 1))) shl 40));
+              JmpPC(T2);
+            end;
+          end;
       else
         begin
-          if JitBackJump(I) then JitPollExit(P);
+          if JitBackJump(I) and Cyclic then JitPollExit(P);
           JitSlowCount := 0;
           JitInstr0(T, P, I);
         end;
