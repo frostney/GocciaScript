@@ -163,7 +163,6 @@ type
     procedure CollectPaths(const AFs: TSandboxVirtualFileSystem;
       const APath: string; var APaths: TStringArray; var ACount: Integer);
     function SortedPaths(const AFs: TSandboxVirtualFileSystem): TStringArray;
-    function JsonEscape(const AValue: string): string;
     procedure AppendJsonChange(const ABuilder: TUnicodeStringList;
       var AFirst: Boolean; const AKind, APath: string;
       const AOldBytes, ANewBytes: Int64);
@@ -212,6 +211,7 @@ uses
   TextSemantics,
 
   Goccia.EngineFault,
+  Goccia.JSON.Utils,
   Goccia.NativeLimits,
   Goccia.RegExp.VM,
   Goccia.Sandbox.Search;
@@ -601,64 +601,14 @@ begin
   SortSandboxNames(Result);
 end;
 
-{ AValue as the text of a JSON string. A control character and an unpaired
-  surrogate are written as a \u escape: JSON has no other form for a lone
-  surrogate in UTF-8 text, and the escape gives JSON.parse the name back
-  code unit for code unit. }
-function TGocciaSandboxContext.JsonEscape(const AValue: string): string;
-const
-  FIRST_HIGH_SURROGATE = $D800;
-  FIRST_LOW_SURROGATE = $DC00;
-  LAST_LOW_SURROGATE = $DFFF;
-var
-  I: Integer;
-  Ch: Char;
-begin
-  Result := '';
-  I := 1;
-  while I <= Length(AValue) do
-  begin
-    Ch := AValue[I];
-    Inc(I);
-    if (Ord(Ch) >= FIRST_HIGH_SURROGATE) and
-       (Ord(Ch) <= LAST_LOW_SURROGATE) then
-    begin
-      if (Ord(Ch) < FIRST_LOW_SURROGATE) and (I <= Length(AValue)) and
-         (Ord(AValue[I]) >= FIRST_LOW_SURROGATE) and
-         (Ord(AValue[I]) <= LAST_LOW_SURROGATE) then
-      begin
-        Result := Result + Ch + AValue[I];
-        Inc(I);
-      end
-      else
-        Result := Result + '\u' + IntToHex(Ord(Ch), 4);
-      Continue;
-    end;
-    case Ch of
-      '"': Result := Result + '\"';
-      '\': Result := Result + '\\';
-      #8: Result := Result + '\b';
-      #9: Result := Result + '\t';
-      #10: Result := Result + '\n';
-      #12: Result := Result + '\f';
-      #13: Result := Result + '\r';
-    else
-      if Ord(Ch) < 32 then
-        Result := Result + '\u' + IntToHex(Ord(Ch), 4)
-      else
-        Result := Result + Ch;
-    end;
-  end;
-end;
-
 procedure TGocciaSandboxContext.AppendJsonChange(
   const ABuilder: TUnicodeStringList; var AFirst: Boolean;
   const AKind, APath: string; const AOldBytes, ANewBytes: Int64);
 begin
   if not AFirst then
     ABuilder[ABuilder.Count - 1] := ABuilder[ABuilder.Count - 1] + ',';
-  ABuilder.Add('    { "kind": "' + JsonEscape(AKind) + '", "path": "' +
-    JsonEscape(APath) + '", "oldBytes": ' + IntToStr(AOldBytes) +
+  ABuilder.Add('    { "kind": "' + EscapeJSONString(AKind) + '", "path": "' +
+    EscapeJSONString(APath) + '", "oldBytes": ' + IntToStr(AOldBytes) +
     ', "newBytes": ' + IntToStr(ANewBytes) + ' }');
   AFirst := False;
 end;
@@ -708,7 +658,7 @@ begin
 
   if not AFirst then
     ABuilder[ABuilder.Count - 1] := ABuilder[ABuilder.Count - 1] + ',';
-  ABuilder.Add('    { "path": "' + JsonEscape(APath) +
+  ABuilder.Add('    { "path": "' + EscapeJSONString(APath) +
     '", "changes": { ' + Changes + ' } }');
   AFirst := False;
 end;

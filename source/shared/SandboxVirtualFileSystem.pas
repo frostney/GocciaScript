@@ -285,6 +285,17 @@ function CompareSandboxNames(const A, B: string;
 procedure SortSandboxNames(var APaths: TStringArray;
   const AFoldASCIICase: Boolean = False);
 
+type
+  { Orders two sandbox names or paths. Negative, zero or positive, as
+    CompareStr. }
+  TSandboxNameComparison = function(const A, B: string): Integer;
+
+{ Sorts AItems by ACompare, stably: items that compare as equal keep the
+  order they came in. The one merge sort behind SortSandboxNames and
+  SandboxGlob's SortSandboxPaths. }
+procedure SortSandboxStrings(var AItems: TStringArray;
+  const ACompare: TSandboxNameComparison);
+
 implementation
 
 uses
@@ -300,8 +311,7 @@ function NormalizeSandboxPathSeparators(const APath: string): string;
 var
   Index: Integer;
 begin
-  { Not StringReplace: before FPC 3.3 its only overload takes the code
-    page's strings, so a name would go through the process code page. }
+  { A path with no '\' is returned as it is, without a copy. }
   Result := APath;
   if Pos(AlternatePathSeparator, Result) = 0 then
     Exit;
@@ -367,58 +377,76 @@ begin
     Result := 0;
 end;
 
-procedure MergeSortNames(var APaths, AScratch: TStringArray;
-  const ALow, AHigh: Integer; const AFoldASCIICase: Boolean);
+function CompareSandboxNamesExactly(const A, B: string): Integer;
+begin
+  Result := CompareSandboxNames(A, B, False);
+end;
+
+function CompareSandboxNamesFoldingASCIICase(const A, B: string): Integer;
+begin
+  Result := CompareSandboxNames(A, B, True);
+end;
+
+procedure MergeSortStrings(var AItems, AScratch: TStringArray;
+  const ALow, AHigh: Integer; const ACompare: TSandboxNameComparison);
 var
   Middle, Left, Right, Target: Integer;
 begin
   if AHigh <= ALow then
     Exit;
   Middle := (ALow + AHigh) div 2;
-  MergeSortNames(APaths, AScratch, ALow, Middle, AFoldASCIICase);
-  MergeSortNames(APaths, AScratch, Middle + 1, AHigh, AFoldASCIICase);
+  MergeSortStrings(AItems, AScratch, ALow, Middle, ACompare);
+  MergeSortStrings(AItems, AScratch, Middle + 1, AHigh, ACompare);
   Left := ALow;
   Right := Middle + 1;
   Target := ALow;
   while (Left <= Middle) and (Right <= AHigh) do
   begin
-    if CompareSandboxNames(APaths[Right], APaths[Left],
-      AFoldASCIICase) < 0 then
+    if ACompare(AItems[Right], AItems[Left]) < 0 then
     begin
-      AScratch[Target] := APaths[Right];
+      AScratch[Target] := AItems[Right];
       Inc(Right);
     end
     else
     begin
-      AScratch[Target] := APaths[Left];
+      AScratch[Target] := AItems[Left];
       Inc(Left);
     end;
     Inc(Target);
   end;
   while Left <= Middle do
   begin
-    AScratch[Target] := APaths[Left];
+    AScratch[Target] := AItems[Left];
     Inc(Left);
     Inc(Target);
   end;
   while Right <= AHigh do
   begin
-    AScratch[Target] := APaths[Right];
+    AScratch[Target] := AItems[Right];
     Inc(Right);
     Inc(Target);
   end;
   for Target := ALow to AHigh do
-    APaths[Target] := AScratch[Target];
+    AItems[Target] := AScratch[Target];
 end;
 
-procedure SortSandboxNames(var APaths: TStringArray;
-  const AFoldASCIICase: Boolean);
+procedure SortSandboxStrings(var AItems: TStringArray;
+  const ACompare: TSandboxNameComparison);
 var
   Scratch: TStringArray;
 begin
   Scratch := nil;
-  SetLength(Scratch, Length(APaths));
-  MergeSortNames(APaths, Scratch, 0, High(APaths), AFoldASCIICase);
+  SetLength(Scratch, Length(AItems));
+  MergeSortStrings(AItems, Scratch, 0, High(AItems), ACompare);
+end;
+
+procedure SortSandboxNames(var APaths: TStringArray;
+  const AFoldASCIICase: Boolean);
+begin
+  if AFoldASCIICase then
+    SortSandboxStrings(APaths, CompareSandboxNamesFoldingASCIICase)
+  else
+    SortSandboxStrings(APaths, CompareSandboxNamesExactly);
 end;
 
 function SandboxFsKindName(const AKind: TSandboxFsNodeKind): string;

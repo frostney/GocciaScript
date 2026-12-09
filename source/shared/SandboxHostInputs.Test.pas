@@ -225,12 +225,23 @@ begin
     TestCopiedRootMapsItsFilesBothWays);
   Test('A config pin at a filesystem root itself identifies the root',
     TestPinAtARootItselfIdentifiesTheRoot);
+  { The guard of HostPathSurvivesCodePage: only there does a write go
+    through the process code page. }
+  {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
   Test('Write-back skips a name the code page cannot spell and writes no ' +
     'other name in its place', TestWriteBackSkipsNamesTheCodePageCannotSpell);
-  Test('Write-back skips a name with an unpaired surrogate',
-    TestWriteBackSkipsNamesWithAnUnpairedSurrogate);
   Test('Write-back writes a name the code page spells under its UTF-8 name',
     TestWriteBackWritesNamesTheCodePageSpells);
+  {$ELSE}
+  Skip('Write-back skips a name the code page cannot spell and writes no ' +
+    'other name in its place', TestWriteBackSkipsNamesTheCodePageCannotSpell,
+    'this host writes a name without converting it to the process code page');
+  Skip('Write-back writes a name the code page spells under its UTF-8 name',
+    TestWriteBackWritesNamesTheCodePageSpells,
+    'this host writes a name without converting it to the process code page');
+  {$IFEND}
+  Test('Write-back skips a name with an unpaired surrogate',
+    TestWriteBackSkipsNamesWithAnUnpairedSurrogate);
   Test('Write-back plans paths in code point order with ASCII case folded',
     TestWriteBackPlanFoldsASCIICase);
 end;
@@ -1708,32 +1719,32 @@ begin
   FInputs.CopyIn(HostPath('rw'), '/rw', True);
   Baseline := FFs.Fork;
   Report := TStringList.Create;
-  { an ASCII locale }
-  Saved := UseProcessCodePage(CP_ASCII);
   try
-    FFs.WriteAllText('/rw/' + LATIN_SMALL_E_ACUTE + '.txt', 'a');
-    FFs.WriteAllText('/rw/' + LATIN_SMALL_U_DIAERESIS + '.txt', 'bb');
-    FFs.MakeDirectory('/rw/' + LATIN_SMALL_E_ACUTE);
-    FFs.WriteAllText('/rw/' + LATIN_SMALL_E_ACUTE + '/inner.txt', 'd');
-    FFs.WriteAllText('/rw/plain.txt', 'ccc');
-    Plan := FInputs.PlanWriteBack(Baseline);
-    Expect<Integer>(Length(Plan)).ToBe(4);
-    Expect<string>(Plan[0].SandboxPath).ToBe('/rw/plain.txt');
-    Expect<Boolean>(Plan[0].Action = swaWrite).ToBe(True);
-    Expect<string>(Plan[1].SandboxPath).ToBe('/rw/' + LATIN_SMALL_E_ACUTE +
-      '.txt');
-    Expect<Boolean>(Plan[1].Action = swaSkipNameNotInCodePage).ToBe(True);
-    Expect<string>(Plan[2].SandboxPath).ToBe('/rw/' + LATIN_SMALL_E_ACUTE +
-      '/inner.txt');
-    Expect<Boolean>(Plan[2].Action = swaSkipNameNotInCodePage).ToBe(True);
-    Expect<string>(Plan[3].SandboxPath).ToBe('/rw/' +
-      LATIN_SMALL_U_DIAERESIS + '.txt');
-    Expect<Boolean>(Plan[3].Action = swaSkipNameNotInCodePage).ToBe(True);
-    Written := FInputs.ApplyWriteBack(Plan, Report);
-  finally
-    RestoreProcessCodePages(Saved);
-  end;
-  try
+    { an ASCII locale }
+    Saved := UseProcessCodePage(CP_ASCII);
+    try
+      FFs.WriteAllText('/rw/' + LATIN_SMALL_E_ACUTE + '.txt', 'a');
+      FFs.WriteAllText('/rw/' + LATIN_SMALL_U_DIAERESIS + '.txt', 'bb');
+      FFs.MakeDirectory('/rw/' + LATIN_SMALL_E_ACUTE);
+      FFs.WriteAllText('/rw/' + LATIN_SMALL_E_ACUTE + '/inner.txt', 'd');
+      FFs.WriteAllText('/rw/plain.txt', 'ccc');
+      Plan := FInputs.PlanWriteBack(Baseline);
+      Expect<Integer>(Length(Plan)).ToBe(4);
+      Expect<string>(Plan[0].SandboxPath).ToBe('/rw/plain.txt');
+      Expect<Boolean>(Plan[0].Action = swaWrite).ToBe(True);
+      Expect<string>(Plan[1].SandboxPath).ToBe('/rw/' + LATIN_SMALL_E_ACUTE +
+        '.txt');
+      Expect<Boolean>(Plan[1].Action = swaSkipNameNotInCodePage).ToBe(True);
+      Expect<string>(Plan[2].SandboxPath).ToBe('/rw/' + LATIN_SMALL_E_ACUTE +
+        '/inner.txt');
+      Expect<Boolean>(Plan[2].Action = swaSkipNameNotInCodePage).ToBe(True);
+      Expect<string>(Plan[3].SandboxPath).ToBe('/rw/' +
+        LATIN_SMALL_U_DIAERESIS + '.txt');
+      Expect<Boolean>(Plan[3].Action = swaSkipNameNotInCodePage).ToBe(True);
+      Written := FInputs.ApplyWriteBack(Plan, Report);
+    finally
+      RestoreProcessCodePages(Saved);
+    end;
     Expect<Boolean>(Written).ToBe(False);
     Expect<string>(HostEntries('rw')).ToBe('keep.txt,plain.txt');
     Expect<string>(ReadHostText('rw/plain.txt')).ToBe('ccc');
@@ -1763,23 +1774,23 @@ begin
   FInputs.CopyIn(HostPath('rw'), '/rw', True);
   Baseline := FFs.Fork;
   Report := TStringList.Create;
-  Saved := UseProcessCodePage(CP_UTF8);
   try
-    FFs.WriteAllText('/rw/' + HIGH_SURROGATE_FIRST + '.txt', 'a');
-    FFs.WriteAllText('/rw/' + HIGH_SURROGATE_SECOND + '.txt', 'bb');
-    Plan := FInputs.PlanWriteBack(Baseline);
-    Expect<Integer>(Length(Plan)).ToBe(2);
-    Expect<string>(Plan[0].SandboxPath).ToBe('/rw/' + HIGH_SURROGATE_FIRST +
-      '.txt');
-    Expect<Boolean>(Plan[0].Action = swaSkipNameNotInCodePage).ToBe(True);
-    Expect<string>(Plan[1].SandboxPath).ToBe('/rw/' +
-      HIGH_SURROGATE_SECOND + '.txt');
-    Expect<Boolean>(Plan[1].Action = swaSkipNameNotInCodePage).ToBe(True);
-    Written := FInputs.ApplyWriteBack(Plan, Report);
-  finally
-    RestoreProcessCodePages(Saved);
-  end;
-  try
+    Saved := UseProcessCodePage(CP_UTF8);
+    try
+      FFs.WriteAllText('/rw/' + HIGH_SURROGATE_FIRST + '.txt', 'a');
+      FFs.WriteAllText('/rw/' + HIGH_SURROGATE_SECOND + '.txt', 'bb');
+      Plan := FInputs.PlanWriteBack(Baseline);
+      Expect<Integer>(Length(Plan)).ToBe(2);
+      Expect<string>(Plan[0].SandboxPath).ToBe('/rw/' + HIGH_SURROGATE_FIRST +
+        '.txt');
+      Expect<Boolean>(Plan[0].Action = swaSkipNameNotInCodePage).ToBe(True);
+      Expect<string>(Plan[1].SandboxPath).ToBe('/rw/' +
+        HIGH_SURROGATE_SECOND + '.txt');
+      Expect<Boolean>(Plan[1].Action = swaSkipNameNotInCodePage).ToBe(True);
+      Written := FInputs.ApplyWriteBack(Plan, Report);
+    finally
+      RestoreProcessCodePages(Saved);
+    end;
     Expect<Boolean>(Written).ToBe(False);
     Expect<string>(HostEntries('rw')).ToBe('');
     Expect<Integer>(Report.Count).ToBe(3);
@@ -1805,18 +1816,18 @@ begin
   FInputs.CopyIn(HostPath('rw'), '/rw', True);
   Baseline := FFs.Fork;
   Report := TStringList.Create;
-  { a single-byte code page that has U+00E9 }
-  Saved := UseProcessCodePage(CP_LATIN1);
   try
-    FFs.WriteAllText('/rw/' + LATIN_SMALL_E_ACUTE + '.txt', 'a');
-    Plan := FInputs.PlanWriteBack(Baseline);
-    Expect<Integer>(Length(Plan)).ToBe(1);
-    Expect<Boolean>(Plan[0].Action = swaWrite).ToBe(True);
-    Written := FInputs.ApplyWriteBack(Plan, Report);
-  finally
-    RestoreProcessCodePages(Saved);
-  end;
-  try
+    { a single-byte code page that has U+00E9 }
+    Saved := UseProcessCodePage(CP_LATIN1);
+    try
+      FFs.WriteAllText('/rw/' + LATIN_SMALL_E_ACUTE + '.txt', 'a');
+      Plan := FInputs.PlanWriteBack(Baseline);
+      Expect<Integer>(Length(Plan)).ToBe(1);
+      Expect<Boolean>(Plan[0].Action = swaWrite).ToBe(True);
+      Written := FInputs.ApplyWriteBack(Plan, Report);
+    finally
+      RestoreProcessCodePages(Saved);
+    end;
     Expect<Boolean>(Written).ToBe(True);
     { the write sends a name's UTF-8 bytes whatever the code page }
     Expect<string>(HostEntries('rw')).ToBe('\xC3\xA9.txt');
@@ -1842,13 +1853,21 @@ begin
     FFs.WriteAllText('/rw/_.txt', '_');
     FFs.WriteAllText('/rw/A.txt', 'A');
     FFs.WriteAllText('/rw/' + LATIN_SMALL_E_ACUTE + '.txt', 'e');
+    { three names that are one once ASCII case is folded keep code point
+      order among themselves }
+    FFs.WriteAllText('/rw/ab.txt', '1');
+    FFs.WriteAllText('/rw/aB.txt', '2');
+    FFs.WriteAllText('/rw/Ab.txt', '3');
     Plan := FInputs.PlanWriteBack(Baseline);
-    Expect<Integer>(Length(Plan)).ToBe(5);
+    Expect<Integer>(Length(Plan)).ToBe(8);
     Expect<string>(Plan[0].SandboxPath).ToBe('/rw/_.txt');
     Expect<string>(Plan[1].SandboxPath).ToBe('/rw/A.txt');
-    Expect<string>(Plan[2].SandboxPath).ToBe('/rw/b.txt');
-    Expect<string>(Plan[3].SandboxPath).ToBe('/rw/Z.txt');
-    Expect<string>(Plan[4].SandboxPath).ToBe('/rw/' + LATIN_SMALL_E_ACUTE +
+    Expect<string>(Plan[2].SandboxPath).ToBe('/rw/Ab.txt');
+    Expect<string>(Plan[3].SandboxPath).ToBe('/rw/aB.txt');
+    Expect<string>(Plan[4].SandboxPath).ToBe('/rw/ab.txt');
+    Expect<string>(Plan[5].SandboxPath).ToBe('/rw/b.txt');
+    Expect<string>(Plan[6].SandboxPath).ToBe('/rw/Z.txt');
+    Expect<string>(Plan[7].SandboxPath).ToBe('/rw/' + LATIN_SMALL_E_ACUTE +
       '.txt');
   finally
     Baseline.Free;

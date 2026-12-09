@@ -13424,6 +13424,16 @@ await section("Runner sandbox mode: a file's name is the script's string under e
   const check = (row: string, ok: boolean, detail: string): void => {
     if (!ok) failures.push(`${row}: ${detail}`);
   };
+  // A JSON diff's changes. Text that does not parse, or a file that is not there, gives none, so its row fails on its own.
+  const diffChanges = (text: string): any[] => {
+    try {
+      const changes = JSON.parse(text).changes;
+      return Array.isArray(changes) ? changes : [];
+    } catch {
+      return [];
+    }
+  };
+  const diffFileChanges = (path: string): any[] => (existsSync(path) ? diffChanges(readFileSync(path, "utf-8")) : []);
   // Windows makes UTF-8 the process code page whatever a locale variable says, so only the default locale runs there.
   const asciiLocales: [string, Record<string, string>][] = [["no locale variable", {}]];
   if (process.platform !== "win32") asciiLocales.push(["LC_ALL=C", ASCII_LOCALE]);
@@ -13483,11 +13493,9 @@ await section("Runner sandbox mode: a file's name is the script's string under e
         { cwd: work, env, stdout: "pipe", stderr: "pipe" },
       );
       const stderr = normalizeLineEndings(proc.stderr.toString());
-      const creates = existsSync(join(work, "diff.json"))
-        ? JSON.parse(readFileSync(join(work, "diff.json"), "utf-8"))
-            .changes.filter((c: any) => c.kind === "create")
-            .map((c: any) => [c.path, c.newBytes])
-        : [];
+      const creates = diffFileChanges(join(work, "diff.json"))
+        .filter((c: any) => c.kind === "create")
+        .map((c: any) => [c.path, c.newBytes]);
       const expectedCreates = [["/tree/plain.txt", 3], ["/tree/é.txt", 1], ["/tree/ü.txt", 2]];
       check(
         `rw.js --copy-rw with ${label}, create entries`,
@@ -13499,12 +13507,7 @@ await section("Runner sandbox mode: a file's name is the script's string under e
       const printedProc = Bun.spawnSync([resolve(RUNNER), "rw.js", "--sandbox", "--copy", "empty=/tree", "--diff=json"], {
         cwd: work, env, stdout: "pipe", stderr: "pipe",
       });
-      let printed: any[] = [];
-      try {
-        printed = JSON.parse(printedProc.stdout.toString()).changes.filter((c: any) => c.kind === "create");
-      } catch {
-        // an unreadable diff fails the row below
-      }
+      const printed = diffChanges(printedProc.stdout.toString()).filter((c: any) => c.kind === "create");
       check(
         `rw.js --diff=json on stdout with ${label}, create entries`,
         printedProc.exitCode === 0 && JSON.stringify(printed.map((c: any) => c.newBytes)) === "[3,1,2]",
@@ -13677,8 +13680,8 @@ await section("Runner sandbox mode: a file's name is the script's string under e
     const loneDiff = existsSync(join(lone, "diff.json")) ? readFileSync(join(lone, "diff.json"), "utf-8") : "";
     check(
       "unpaired-surrogate names under --copy-rw, the JSON diff",
-      loneDiff.includes('"/tree/\\uD800.txt"') && loneDiff.includes('"/tree/\\uD801.txt"') &&
-        JSON.stringify(JSON.parse(loneDiff).changes.map((c: any) => c.path)) ===
+      loneDiff.includes('"/tree/\\ud800.txt"') && loneDiff.includes('"/tree/\\ud801.txt"') &&
+        JSON.stringify(diffChanges(loneDiff).map((c: any) => c.path)) ===
           JSON.stringify(["/tree/plain.txt", "/tree/\uD800.txt", "/tree/\uD801.txt"]),
       `expected each name once as a \\u escape, got ${loneDiff}`,
     );
@@ -13723,9 +13726,7 @@ await section("Runner sandbox mode: a file's name is the script's string under e
       orderProc.exitCode === 0 && orderProc.stdout.toString().trim() === expectedOrder,
       `expected ${expectedOrder}, got exit=${orderProc.exitCode} stdout=${orderProc.stdout.toString()}`,
     );
-    const diffOrder = existsSync(join(order, "diff.json"))
-      ? JSON.parse(readFileSync(join(order, "diff.json"), "utf-8")).changes.map((c: any) => c.path)
-      : [];
+    const diffOrder = diffFileChanges(join(order, "diff.json")).map((c: any) => c.path);
     const expectedDiffOrder = [
       "/tree/d",
       ...["B", "a", "z", "É", "é", "中", "", "�", "￿", "\u{10000}", "\u{1F600}"].map((n) => "/tree/d/" + n),

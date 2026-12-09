@@ -3385,12 +3385,16 @@ begin
   {$ENDIF}
 end;
 
+const
+  { added to twice the count when SandboxPathOf's list of names grows }
+  SANDBOX_PATH_PARTS_CAPACITY_STEP = 8;
+
 { a sandbox path, Path against the directory Base, as the sandbox's file system canonicalizes it
   (TSandboxVirtualFileSystem.Normalize, without its root-clamp audit, since resolving a name reads nothing): '/'-rooted,
   either slash a separator, '.' dropped and '..' stopping at the root; a trailing slash stays. A host path would get a
   Windows drive from ExpandFileName. Each name stays the UTF-16 text it was given, as the file system keeps it: a
-  TStringList or StringReplace would take it through the process code page, which under an ASCII locale turns each
-  character it lacks into '?', so a module's address would name a file the sandbox does not hold. }
+  TStringList would take it through the process code page, which under an ASCII locale turns each character it lacks
+  into '?', so a module's address would name a file the sandbox does not hold. }
 function SandboxPathOf(const Path, Base: string): string;
 var Combined, Segment: string; Parts: array of string; Count, I, Start: Integer;
 begin
@@ -3411,7 +3415,7 @@ begin
       end
       else if (Segment <> '') and (Segment <> '.') then
       begin
-        if Count = Length(Parts) then SetLength(Parts, Count * 2 + 8);
+        if Count = Length(Parts) then SetLength(Parts, Count * 2 + SANDBOX_PATH_PARTS_CAPACITY_STEP);
         Parts[Count] := Segment;
         Inc(Count);
       end;
