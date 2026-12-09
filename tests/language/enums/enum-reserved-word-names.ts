@@ -198,3 +198,70 @@ test("a member named of is still a binding of later initializers", () => {
 
   expect(E.B).toBe(2);
 });
+
+test("members that are bindings and members that are not keep their own values", () => {
+  enum E {
+    A = 1,
+    class = 2,
+    B = A + 1,
+    default = 3,
+    C = A + B,
+    D = (() => A + C)()
+  }
+
+  expect([E.A, E.class, E.B, E.default, E.C, E.D]).toEqual([1, 2, 2, 3, 3, 4]);
+});
+
+test("a member named with a reserved word cannot be written or removed", () => {
+  enum E {
+    class = 1
+  }
+
+  expect(() => {
+    E.class = 2;
+  }).toThrow(TypeError);
+  expect(() => {
+    delete E.class;
+  }).toThrow(TypeError);
+  expect(E.class).toBe(1);
+});
+
+test("an enum in a function takes a reserved word as a member name", () => {
+  const f = () => {
+    enum E {
+      new = 1,
+      B = E.new + 1
+    }
+    return E.B;
+  };
+
+  expect(f()).toBe(2);
+});
+
+test("await and arguments name members in a class static block", () => {
+  class K {
+    static values = [];
+    static {
+      enum S {
+        await = 1,
+        arguments = 2
+      }
+      K.values = [S.await, S.arguments];
+    }
+  }
+
+  expect(K.values).toEqual([1, 2]);
+});
+
+test("arguments names a member in a class field initializer", () => {
+  class K {
+    value = (() => {
+      enum S {
+        arguments = 3
+      }
+      return S.arguments;
+    })();
+  }
+
+  expect(new K().value).toBe(3);
+});

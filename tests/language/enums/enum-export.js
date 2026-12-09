@@ -4,6 +4,7 @@ features: [enum-declaration, modules]
 ---*/
 
 import { Direction } from "./helpers/direction-enum.js";
+import { Keywords } from "./helpers/reserved-word-enum.js";
 
 test("imported enum members are accessible", () => {
   expect(Direction.Up).toBe(0);
@@ -21,4 +22,11 @@ test("imported enum is iterable", () => {
 
 test("imported enum has Symbol.toStringTag", () => {
   expect(Direction[Symbol.toStringTag]).toBe("Direction");
+});
+
+test("an imported enum has its members named with reserved words", () => {
+  expect(Keywords.class).toBe(1);
+  expect(Keywords.default).toBe(2);
+  expect(Keywords.new).toBe(3);
+  expect([...Keywords].map(([name]) => name)).toEqual(["class", "default", "new"]);
 });

@@ -5983,6 +5983,16 @@ console.log("Enum member names...");
   if (accepted.exitCode !== 0 || accepted.json.ok !== true || normalizeLineEndings(accepted.json.output) !== "2\n")
     throw new Error(`a multi-line enum member named yield should be declared, got: ${JSON.stringify(accepted.json)}`);
 
+  // Where yield, let and static are valid variable names, such members stay bindings of later initializers.
+  const sloppy = runLoaderJson(
+    "enum E { yield = 1, let = 2, static = 3, B = yield + let + static }\nconsole.log(E.B);\n",
+    ["--compat-non-strict-mode"],
+  );
+  if (sloppy.exitCode !== 0 || sloppy.json.ok !== true || normalizeLineEndings(sloppy.json.output) !== "6\n")
+    throw new Error(
+      `--compat-non-strict-mode: B should name yield, let and static, got: ${JSON.stringify(sloppy.json)}`,
+    );
+
   const MEMBER_HINT =
     'Name an enum member with an identifier or a string literal (e.g., enum Color { Red = 0, "dark red" = 1 }); ' +
     "a number, a computed name, a template literal or a private name cannot name one";
