@@ -56,6 +56,10 @@ const
   onFactCheck = 90;   { VStack register OFChk[Imm and $FFFFFFFF].R checked to have that record's shape, kind and inline
                         capacity, at the end of a block that lost what its successor (a join, a loop header) knows of
                         it; a failure records ofbElem at property instruction Imm shr 32 (there: not known again) }
+  onLoopOnce = 92;    { loop OLoopOnce[Imm]: its once bits cleared, at the end of each block that enters it }
+  onTACache = 91;     { loop typed-array cache OLTC[Imm]: its register's view's length and elements' address into its
+                        two spill slots (length 0 when it is no ordinary view of its kind), at the end of each
+                        block that enters its loop }
   onEntryHolder = 89; { the prototype holders of IC entry OHoldE[Imm and $FFFFFFFF], checked once at the entry to have
                         its shapes (gets in loops that change no shape then skip it); a failure records ofbElem at
                         property instruction Imm shr 32 }
@@ -241,6 +245,20 @@ var
     elements' address when nothing in the region can run code, allocate or collect (no embedded instruction, no
     allocation): no buffer can then be detached and no bytes cell moved before the region exits. -1: none }
   OTASlot: array of Integer;
+  { the views inner loops of the region access through a register the loop never writes, in a loop with no
+    embedded instruction and no allocation (nothing in it can detach a buffer or move a bytes cell): per loop
+    header H and register R, the typed array kind every access speculates, whether one stores, and the first of
+    two spill slots an onTACache fills on each edge into the loop; the accesses then check only the index }
+  OLTC: array of record H, R, Kind: Integer; W: Boolean; Slot: Integer; end;
+  OLTCCount: Integer;
+  OLTCOf: array of Integer;   { per element instruction: its OLTC entry, else -1 }
+  { the inner loops that run no code, allocate nothing and add no property: a check of constants only (a get's
+    prototype holders' shapes, a folded getter's still being its function) passes on every iteration once it passed
+    on one, so each such get of the loop has a bit of the loop's spill slot that its first pass sets and that each
+    edge into the loop clears (onLoopOnce); later iterations skip the check }
+  OLoopOnce: array of record H, Slot: Integer; end;
+  OLoopOnceCount: Integer;
+  OOnceOf: array of Integer;   { per property get: its loop's index shl 6 + its bit, else -1 }
   OFactShape: array of PShape;
   OFactKind: array of Byte;
   OEndShape: array of array of PShape;
@@ -2725,6 +2743,167 @@ begin
   end;
 end;
 
+{ the loop of header H as its code has it: the blocks that reach a jump back to H (a jump at or after H's start)
+  without passing H. OLoopBody also takes in a cycle that only the region's entry makes a loop (a region entered at
+  an inner loop's header: the outer loop's way back to it). False: none, or one the region enters elsewhere }
+function OLoopTABody(H: Integer; var Body: array of Boolean): Boolean;
+var Work: array of Integer; NW, K, P, Q: Integer; I: QWord;
+begin
+  Result := False;
+  for Q := 0 to OBCount - 1 do Body[Q] := False;
+  SetLength(Work, OBCount);
+  NW := 0;
+  Body[H] := True;
+  for K := 0 to High(OB[H].Preds) do
+  begin
+    P := OB[H].Preds[K];
+    if Body[P] or (OB[P].StartPC < 0) or (OB[P].EndPC < OB[H].StartPC) then Continue;
+    I := OIns(OB[P].EndPC);
+    if not ((OOpOf(I) = opJmp) or OIsCondJump(OOpOf(I))) or (OB[P].EndPC + 1 + OC(I) <> OB[H].StartPC) then Continue;
+    Body[P] := True; Work[NW] := P; Inc(NW);
+  end;
+  if NW = 0 then Exit;
+  while NW > 0 do
+  begin
+    Dec(NW);
+    Q := Work[NW];
+    if Q = 0 then Exit;
+    for K := 0 to High(OB[Q].Preds) do
+    begin
+      P := OB[Q].Preds[K];
+      if not Body[P] then begin Body[P] := True; Work[NW] := P; Inc(NW); end;
+    end;
+  end;
+  Result := not Body[0];
+end;
+
+{ OLoopOnce: the quiet loops and their gets' bits (the outermost such loop takes a get) }
+procedure OLoopOnceSet;
+var Body: array of Boolean; H, Q, K, P, PC, Bits: Integer; Ok: Boolean; Op: TOp;
+begin
+  OLoopOnceCount := 0;
+  SetLength(OOnceOf, OVLen + 1);
+  for PC := 0 to OVLen do OOnceOf[PC] := -1;
+  SetLength(Body, OBCount);
+  for H := 1 to OBCount - 1 do
+  begin
+    if not OLoopTABody(H, Body) then Continue;
+    Ok := True;
+    for Q := 1 to OBCount - 1 do
+    begin
+      if not Body[Q] then Continue;
+      for K := 0 to High(OB[Q].Preds) do
+      begin
+        P := OB[Q].Preds[K];
+        if not Body[P] and ((Q <> H) or (OB[P].NSucc <> 1) or (OB[P].Term = otExit)) then Ok := False;
+      end;
+      if not OBlockKeepsShapes(Q) then Ok := False;
+      for PC := OB[Q].StartPC to OB[Q].EndPC do
+      begin
+        if OExit[PC] then Break;
+        if (OEmbed[PC] and not OEmbedKeeps(PC)) or (OOpOf(OIns(PC)) in [opNewObj, opDefProp, opDefField]) then Ok := False;
+      end;
+      if not Ok then Break;
+    end;
+    if not Ok then Continue;
+    Bits := 0;
+    for Q := 1 to OBCount - 1 do
+      if Body[Q] then
+        for PC := OB[Q].StartPC to OB[Q].EndPC do
+        begin
+          if OExit[PC] then Break;
+          Op := OOpOf(OIns(PC));
+          if (Op in [opGetProp, opGetMethod]) and (OOnceOf[PC] < 0) and (Bits < 64) then
+          begin
+            OOnceOf[PC] := OLoopOnceCount shl 6 + Bits;
+            Inc(Bits);
+          end;
+        end;
+    if Bits = 0 then Continue;
+    if OLoopOnceCount >= Length(OLoopOnce) then SetLength(OLoopOnce, OLoopOnceCount * 2 + 4);
+    OLoopOnce[OLoopOnceCount].H := H;
+    OLoopOnce[OLoopOnceCount].Slot := -1;
+    Inc(OLoopOnceCount);
+  end;
+end;
+
+{ OLTC: the loops whose views can be cached on the edges into them (after OElemCheckSet, which sets OElemFrom) }
+procedure OLoopTASet;
+var Body, Wr, Wt: array of Boolean; Kd: array of Integer; H, Q, K, P, PC, R, C: Integer; Ok: Boolean; I: QWord;
+  Op: TOp;
+begin
+  OLTCCount := 0;
+  SetLength(OLTCOf, OVLen + 1);
+  for PC := 0 to OVLen do OLTCOf[PC] := -1;
+  { (a region with no typed array access has nothing to cache) }
+  Ok := False;
+  for PC := 0 to OVLen - 1 do
+    if (OElemFrom[PC] >= 0) and (OElemSpec[PC] >= 0) and (OElemSpec[PC] <> ELEM_ARRAY) then begin Ok := True; Break; end;
+  if not Ok then Exit;
+  SetLength(Body, OBCount);
+  SetLength(Wr, ORegs); SetLength(Wt, ORegs); SetLength(Kd, ORegs);
+  for H := 1 to OBCount - 1 do
+  begin
+    if not OLoopTABody(H, Body) then Continue;
+    Ok := True;
+    for R := 0 to ORegs - 1 do begin Wr[R] := False; Wt[R] := False; Kd[R] := -2; end;
+    for Q := 1 to OBCount - 1 do
+    begin
+      if not Body[Q] then Continue;
+      { the loop is entered only at its header, from blocks that go nowhere else }
+      for K := 0 to High(OB[Q].Preds) do
+      begin
+        P := OB[Q].Preds[K];
+        if not Body[P] and ((Q <> H) or (OB[P].NSucc <> 1) or (OB[P].Term = otExit)) then Ok := False;
+      end;
+      for PC := OB[Q].StartPC to OB[Q].EndPC do
+      begin
+        I := OIns(PC);
+        Op := OOpOf(I);
+        if OExit[PC] then Break;
+        if (OEmbed[PC] and not OEmbedKeeps(PC)) or (Op in [opNewObj, opDefProp, opDefField]) then begin Ok := False; Break; end;
+        if (OElemSpec[PC] >= 0) and (Op in [opGetElem, opSetElem]) and (OElemFrom[PC] >= 0) then
+        begin
+          R := OElemFrom[PC];
+          if Op = opSetElem then Wt[R] := True;
+          if OElemSpec[PC] = ELEM_ARRAY then Kd[R] := -1
+          else if Kd[R] = -2 then Kd[R] := OElemSpec[PC]
+          else if Kd[R] <> OElemSpec[PC] then Kd[R] := -1;
+        end;
+        R := OWrites(I);
+        if (R >= 0) and (R < ORegs) then Wr[R] := True;
+        case Op of
+          opCall, opNew: for R := OA(I) to ORegs - 1 do Wr[R] := True;
+          opGetMethod: if OA(I) + 1 < ORegs then Wr[OA(I) + 1] := True;
+          opNop, opJmp, opJT, opJF, opJNullish, opJNotNullish, opJUndef, opJNotUndef, opJNLt, opJNLe, opJNGt, opJNGe,
+          opJNSEq, opJSEq, opJNotArrIdx, opSetProp, opSetElem, opDefProp, opDefField, opDefFieldC, opCheckHole, opRet,
+          opRetUndef, opThrow, opThrowConst: ;
+        else
+          if (OWrites(I) < 0) and (OA(I) < ORegs) then Wr[OA(I)] := True;
+        end;
+      end;
+      if not Ok then Break;
+    end;
+    if not Ok then Continue;
+    for R := 0 to ORegs - 1 do
+    begin
+      if (Kd[R] < 0) or Wr[R] or OCaptured[R] or (OB[H].InKinds[R] <> vkTag) then Continue;
+      if OLTCCount >= Length(OLTC) then SetLength(OLTC, OLTCCount * 2 + 4);
+      C := OLTCCount;
+      OLTC[C].H := H; OLTC[C].R := R; OLTC[C].Kind := Kd[R]; OLTC[C].W := Wt[R]; OLTC[C].Slot := -1;
+      Inc(OLTCCount);
+      for Q := 1 to OBCount - 1 do
+        if Body[Q] then
+          for PC := OB[Q].StartPC to OB[Q].EndPC do
+          begin
+            if OExit[PC] then Break;
+            if (OElemSpec[PC] >= 0) and (OOpOf(OIns(PC)) in [opGetElem, opSetElem]) and (OElemFrom[PC] = R) and
+               (OLTCOf[PC] < 0) then OLTCOf[PC] := C;
+          end;
+    end;
+  end;
+end;
+
 { a check of register R at the end of block P (whose only successor is the block at PC, its frame state OMap's) that
   it holds an object of shape Sh, kind Kind (255 any) and an inline capacity of at least Cap }
 procedure ORepair(P, PC, R: Integer; Sh: PShape; Kind: Byte; Cap: Word; Fb: Integer);
@@ -2933,7 +3112,7 @@ end;
 function OBuildSSA: Boolean;
 var Stack: array of Integer; Idx: array of Integer; NS, B, S, K, R, P, PC, N, V, Ph, L: Integer;
   Flushed, SavedMap: array of Integer;
-  Phis: array of record B, R, N: Integer; end; NPhis: Integer; Visited: array of Boolean;
+  Phis: array of record B, R, N: Integer; end; NPhis: Integer; Visited, Body: array of Boolean;
   FactS: PShape; FactK: Byte; FactC, FactI: Word; NR, WF, WT: Integer; ERd: array[0..63] of Integer;
 begin
   Result := False;
@@ -3002,6 +3181,8 @@ begin
       end;
       { the element receivers the region never writes: checked here once }
       OElemCheckSet;
+      OLoopTASet;
+      OLoopOnceSet;
       for R := 0 to ORegs - 1 do
         if OElemChecked[R] then
         begin
@@ -3183,6 +3364,30 @@ begin
           Flushed[R] := B + 1;
           OEmitNode(B, onFlush, vkNone, OB[B].EndMap[R], -1, R);
         end;
+    end;
+  end;
+  { the loop typed-array caches, filled at the end of each block that enters their loop (after its flushes: VStack
+    then holds the register's value) }
+  for K := 0 to OLTCCount - 1 do
+  begin
+    SetLength(Body, OBCount);
+    OLoopTABody(OLTC[K].H, Body);
+    for P := 0 to High(OB[OLTC[K].H].Preds) do
+    begin
+      S := OB[OLTC[K].H].Preds[P];
+      if not Body[S] then OEmitNode(S, onTACache, vkNone, -1, -1, K);
+      if OFail then Exit;
+    end;
+  end;
+  for K := 0 to OLoopOnceCount - 1 do
+  begin
+    SetLength(Body, OBCount);
+    OLoopTABody(OLoopOnce[K].H, Body);
+    for P := 0 to High(OB[OLoopOnce[K].H].Preds) do
+    begin
+      S := OB[OLoopOnce[K].H].Preds[P];
+      if not Body[S] then OEmitNode(S, onLoopOnce, vkNone, -1, -1, K);
+      if OFail then Exit;
     end;
   end;
   { the phis' operands, converted at the end of their predecessors }
@@ -3546,6 +3751,11 @@ begin
   if S = 0 then
     for K := 0 to High(OTASlot) do
       if OElemTA[K] >= 0 then begin OTASlot[K] := OSpills; Inc(OSpills, 2); end;
+  for K := 0 to OLoopOnceCount - 1 do begin OLoopOnce[K].Slot := OSpills; Inc(OSpills); end;
+  { a loop's view the entry's slots already hold for the whole region: its onTACache emits nothing }
+  for K := 0 to OLTCCount - 1 do
+    if (OTASlot[OLTC[K].R] >= 0) and (OElemTA[OLTC[K].R] = OLTC[K].Kind) then OLTC[K].Slot := -1
+    else begin OLTC[K].Slot := OSpills; Inc(OSpills, 2); end;
   { the spill slots, then one scratch slot (an elements store's boxed value) }
   OScratch := OSpills * 8;
   OFrame := OSpills * 8 + 8;
@@ -3756,12 +3966,21 @@ end;
   buffer), then rdx the bytes' address (the element at rdx + rcx << size + DataOff). OLoadG's 32-bit moves leave
   rcx's upper half zero, so rcx indexes as it is }
 procedure OTAAddress(N: Integer; Store: Boolean);
-var S: Integer;
+var S, C: Integer;
 begin
-  if (ON[N].Reg < Length(OTASlot)) and (OTASlot[ON[N].Reg] >= 0) and (OElemTA[ON[N].Reg] = Integer(ON[N].Imm)) then
+  { a loop's cached view: the instruction's receiver register, or the one it was moved from in the same block (the
+    loop never writes that one, so the move's target still holds its value) }
+  C := -1;
+  if (ON[N].PC >= 0) and (ON[N].PC < Length(OLTCOf)) then C := OLTCOf[ON[N].PC];
+  if (C >= 0) and (OLTC[C].Kind = Integer(ON[N].Imm)) and (OLTC[C].Slot >= 0) then
+    S := OLTC[C].Slot * 8
+  else if (ON[N].Reg < Length(OTASlot)) and (OTASlot[ON[N].Reg] >= 0) and (OElemTA[ON[N].Reg] = Integer(ON[N].Imm)) then
+    S := OTASlot[ON[N].Reg] * 8
+  else S := -1;
+  if S >= 0 then
   begin
-    { the entry's length (0 when the buffer's bytes are not to be used directly) and elements' address }
-    S := OTASlot[ON[N].Reg] * 8;
+    { the entry's or the loop's length (0 when the buffer's bytes are not to be used directly) and elements'
+      address }
     OLoadG(jCX, ON[N].X);
     JRex(False, jCX, 0, jSP); JB($3B); JMem(jCX, jSP, S);   { cmp ecx, [rsp + S] }
     OJccGuardFb(ccAE, N, ofbElem);
@@ -4071,6 +4290,22 @@ end;
 
 { get-IC entry E's holder for the receiver in rax (of E's shape) into rax: from E's shape (a constant) along its
   prototypes, each checked to have E's holder shape }
+{ get node N's once bit (OLoopOnce): its byte's offset from rsp and its mask in it, False when it has none }
+function OOnceBit(N: Integer; out Disp: Integer; out Mask: Byte): Boolean;
+var B: Integer;
+begin
+  Result := False; Disp := 0; Mask := 0;
+  if (ON[N].PC < 0) or (ON[N].PC >= Length(OOnceOf)) then Exit;
+  B := OOnceOf[ON[N].PC];
+  if (B < 0) or (OLoopOnce[B shr 6].Slot < 0) then Exit;
+  Disp := OLoopOnce[B shr 6].Slot * 8 + (B and 63) shr 3;
+  Mask := Byte(1 shl (B and 7));
+  Result := True;
+end;
+
+procedure OOrBMI(Base, Disp: Integer; Imm: Byte);      { or byte [Base + Disp], Imm }
+begin JRex(False, 0, 0, Base); JB($80); JMem(1, Base, Disp); JB(Imm); end;
+
 procedure OPropHolder(N: Integer; E: PICEntry; Fb: Integer = ofbProp);
 var D: Integer;
 begin
@@ -4146,7 +4381,8 @@ var
   OTagRax: Int64;
 
 procedure OCode(N: Integer);
-var L, CC, LH, KH, LE, LU, R, S, L2, L3: Integer; LS: array[0..8] of Integer; D: Int64; IC: PPropIC; Quiet: Boolean;
+var L, CC, LH, KH, LE, LU, R, S, L2, L3, L4, L5, L6, L7, C: Integer; LS: array[0..8] of Integer; D: Int64; IC: PPropIC;
+  Quiet: Boolean; OnceM: Byte;
 begin
   if ON[N].Op <> onStoreTag then OTagRaxOk := False;
   case ON[N].Op of
@@ -4217,6 +4453,18 @@ begin
         if L = jAX then OStoreG(N, jAX);
       end;
     onModI:
+      if OIsConst(ON[N].Y) and (Int32(ON[ON[N].Y].Imm) > 0)
+        and (Int32(ON[ON[N].Y].Imm) and (Int32(ON[ON[N].Y].Imm) - 1) = 0) then
+      begin
+        { a power-of-two divisor: a non-negative dividend's remainder is its low bits (a negative one deopts, as
+          below) }
+        OLoadG(jAX, ON[N].X);
+        AluRR($85, jAX, jAX, False);
+        OJccGuard(ccS, N);
+        AluRI(4, jAX, Int32(ON[ON[N].Y].Imm) - 1, False);
+        OStoreG(N, jAX);
+      end
+      else
       begin
         { a non-negative dividend and a positive divisor (otherwise -0, NaN or the slow cases: the deopt) }
         OLoadG(jAX, ON[N].X);
@@ -4441,7 +4689,9 @@ begin
         if OPropAcc[ON[N].PC] <> nil then
         begin
           { a folded getter (OAccFold): the holder of its shape, its accessor's getter still a function of the
-            template, then the receiver's slot }
+            template (once per entry into a quiet loop), then the receiver's slot }
+          Quiet := OOnceBit(N, LE, OnceM);
+          if Quiet then begin TestBMI(jSP, LE, OnceM); LU := JccFwd(ccNE); end;
           OPropHolder(N, @IC^.Poly0);
           OSlotLoad(IC^.Poly0.Slot);
           AluRR($31, jAX, jR13, True);
@@ -4457,6 +4707,7 @@ begin
           MovRI(jCX, QWord(PtrUInt(OPropAcc[ON[N].PC])));
           CmpRM(jCX, jAX, PtrInt(@PObj(nil)^.Native));
           OJccGuardFb(ccNE, N, ofbProp);
+          if Quiet then begin OOrBMI(jSP, LE, OnceM); PatchHere(LU); end;
           OPropReceiver(N, True);
           OSlotLoad(Integer(ON[N].Imm and $FFFFFFFF));
         end
@@ -4465,6 +4716,8 @@ begin
           { a DataView's byteLength (ODVLenFold): the holder of its shape, its accessor's getter still the
             built-in, then DVP_ByteLength's common case: a fixed length (an int) of a view over a fixed, unshared,
             attached buffer whose length (an int) holds it past the view's offset }
+          Quiet := OOnceBit(N, LE, OnceM);
+          if Quiet then begin TestBMI(jSP, LE, OnceM); LU := JccFwd(ccNE); end;
           OPropHolder(N, @IC^.Poly0);
           OSlotLoad(IC^.Poly0.Slot);
           AluRR($31, jAX, jR13, True);
@@ -4480,6 +4733,7 @@ begin
           MovRI(jCX, QWord(PtrUInt(JitDVByteLengthFn)));
           CmpRM(jCX, jAX, PtrInt(@PObj(nil)^.Native));
           OJccGuardFb(ccNE, N, ofbProp);
+          if Quiet then begin OOrBMI(jSP, LE, OnceM); PatchHere(LU); end;
           OPropReceiver(N, True);
           ODVLength(N);
           MovMR(jSP, OScratch, jCX);
@@ -4499,6 +4753,18 @@ begin
         begin
           OPropReceiver(N, True);
           if OHoldChk[ON[N].PC] then OHolderLoad(@IC^.Poly0)
+          else if (OICEntry(IC, (ON[N].Imm shr 44) and 7)^.Depth > 0) and OOnceBit(N, LE, OnceM) then
+          begin
+            { in a quiet loop: the holders checked on the loop's first pass, only loaded after it }
+            TestBMI(jSP, LE, OnceM);
+            LU := JccFwd(ccE);
+            OHolderLoad(OICEntry(IC, (ON[N].Imm shr 44) and 7));
+            LH := JmpFwd;
+            PatchHere(LU);
+            OPropHolder(N, OICEntry(IC, (ON[N].Imm shr 44) and 7));
+            OOrBMI(jSP, LE, OnceM);
+            PatchHere(LH);
+          end
           else OPropHolder(N, OICEntry(IC, (ON[N].Imm shr 44) and 7));
           OPropSlotLoad(N, OICEntry(IC, (ON[N].Imm shr 44) and 7));
         end;
@@ -4700,6 +4966,50 @@ begin
             MovMR(jSP, S, jDX);
           end;
         end;
+      end;
+    onLoopOnce:
+      begin
+        AluRR($31, jAX, jAX, False);
+        MovMR(jSP, OLoopOnce[Integer(ON[N].Imm)].Slot * 8, jAX);
+      end;
+    onTACache:
+      begin
+        { OLTC[Imm]'s view: an object, a typed array of its kind whose buffer's bytes can be used directly and whose
+          length is fixed (else length 0: every access in the loop leaves the region) }
+        C := Integer(ON[N].Imm);
+        if OLTC[C].Slot < 0 then Exit;
+        S := OLTC[C].Slot * 8;
+        OLdTag(OLTC[C].R);
+        AluRR($31, jAX, jR13, True);
+        MovRR(jDX, jAX);
+        ShiftRI(5, jDX, 48, True);
+        L := JccFwd(ccNE);
+        CmpBMI(jAX, 4, ckObject);
+        L2 := JccFwd(ccNE);
+        CmpBMI(jAX, PtrInt(@PObj(nil)^.OKind), okTypedArray);
+        L3 := JccFwd(ccNE);
+        MovzxBRM(jDX, jAX, PtrInt(@PObj(nil)^.OFlags));
+        ShiftRI(5, jDX, 4, False);
+        AluRI(7, jDX, OLTC[C].Kind, False);
+        L4 := JccFwd(ccNE);
+        Mov32RM(jDX, jAX, PtrInt(@PObj(nil)^.Aux2));
+        MovRM(jCX, jAX, PtrInt(@PObj(nil)^.Aux1));
+        AluRR($31, jCX, jR13, True);
+        if OLTC[C].W then TestBMI(jCX, PtrInt(@PObj(nil)^.OFlags), bfNoCellWrite)
+        else TestBMI(jCX, PtrInt(@PObj(nil)^.OFlags), bfNoCellRead);
+        L5 := JccFwd(ccNE);
+        AluRR($85, jDX, jDX, False);
+        L6 := JccFwd(ccS);
+        MovRM(jCX, jCX, PtrInt(@PObj(nil)^.Aux1));
+        AluRR($31, jCX, jR13, True);
+        Mov32RM(jAX, jAX, PtrInt(@PObj(nil)^.Pad));
+        AluRR($01, jCX, jAX, True);
+        MovMR(jSP, S + 8, jCX);
+        L7 := JmpFwd;
+        PatchHere(L); PatchHere(L2); PatchHere(L3); PatchHere(L4); PatchHere(L5); PatchHere(L6);
+        AluRR($31, jDX, jDX, False);
+        PatchHere(L7);
+        MovMR(jSP, S, jDX);
       end;
     onCheckHole:
       begin
@@ -8023,7 +8333,7 @@ begin
   if OptLog then
     WriteLn(ErrOutput, 'opt ', OptName(T), ' pc ', PC, ' len ', T^.CodeLen, ' ok ', Info^.Tried[PC] = 1,
       ' nodes ', ONCount, ' blocks ', OBCount, ' spills ', OSpills, ' recompiles ', Info^.Recompiles, ' bytes ', JitLen,
-      ' inlined ', OSiteCount, OSiteList, ' embeds', OEmbedList, ' exits', OExitList);
+      ' loop views ', OLTCCount, ' quiet loops ', OLoopOnceCount, ' inlined ', OSiteCount, OSiteList, ' embeds', OEmbedList, ' exits', OExitList);
   if OptLog then Flush(ErrOutput);
 end;
 
