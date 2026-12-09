@@ -201,7 +201,7 @@ type
     procedure ErrHere(const Msg: string);
     procedure ErrName(const Prefix: string; A: PStr; const Suffix: string; Pos: Integer);
     procedure Unexpected;
-    procedure RaiseNestingLimitExceeded(const ADepth: Integer); noinline;
+    procedure RaiseNestingLimitExceeded(Depth: Integer); noinline;
     procedure EnterNesting; inline;
     procedure LeaveNesting; inline;
     procedure LeafNesting; inline;
@@ -242,8 +242,8 @@ type
     function ParseYield(Fl: Integer): TX;
     function ParseConditional(Fl: Integer): TX;
     function ParseBinary(MinPrec, Fl: Integer): TX;
-    function NestedBinary(const AMinPrec, AFlags: Integer): TX; inline;
-    function NestedUnary(const AFlags: Integer): TX; inline;
+    function NestedBinary(MinPrec, Fl: Integer): TX; inline;
+    function NestedUnary(Fl: Integer): TX; inline;
     function ParseUnary(Fl: Integer): TX;
     function ParsePostfix(Fl: Integer): TX;
     function ParseLHS(Fl: Integer): TX;
@@ -572,11 +572,11 @@ begin
   ErrHere('Unexpected token ' + TokName);
 end;
 
-{ out of line so EnterNesting and its callers need no managed temporaries or exception frames; ADepth is the level
+{ out of line so EnterNesting and its callers need no managed temporaries or exception frames; Depth is the level
   being entered }
-procedure TPreParser.RaiseNestingLimitExceeded(const ADepth: Integer);
+procedure TPreParser.RaiseNestingLimitExceeded(Depth: Integer);
 begin
-  if ADepth > MAX_NESTING_DEPTH then
+  if Depth > MAX_NESTING_DEPTH then
     ErrHere(Format(SErrorNestingLimitExceeded, [MAX_NESTING_DEPTH]))
   else
     ErrHere(SErrorNestingStackExhausted);
@@ -623,18 +623,18 @@ begin
 end;
 
 { the right operand of `**`: `2 ** 2 ** 2` recurses once per operator }
-function TPreParser.NestedBinary(const AMinPrec, AFlags: Integer): TX;
+function TPreParser.NestedBinary(MinPrec, Fl: Integer): TX;
 begin
   EnterNesting;
-  Result := ParseBinary(AMinPrec, AFlags);
+  Result := ParseBinary(MinPrec, Fl);
   LeaveNesting;
 end;
 
 { the operand of a prefix operator: `!!!x` recurses once per operator }
-function TPreParser.NestedUnary(const AFlags: Integer): TX;
+function TPreParser.NestedUnary(Fl: Integer): TX;
 begin
   EnterNesting;
-  Result := ParseUnary(AFlags);
+  Result := ParseUnary(Fl);
   LeaveNesting;
 end;
 
