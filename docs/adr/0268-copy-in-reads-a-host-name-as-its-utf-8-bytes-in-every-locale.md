@@ -1,0 +1,106 @@
+# Copy-in reads a host name as its UTF-8 bytes in every locale
+
+**Date:** 2026-12-09
+**Area:** `sandbox`, `permissions`, `cli`
+**Related:** [ADR 0099](0099-canonical-utf16-text-boundaries.md),
+[ADR 0119](0119-host-applied-sandbox-write-back.md),
+[ADR 0262](0262-a-library-or-base-config-is-opened-only-by-the-utf-8-bytes-that-were-judged.md),
+[ADR 0265](0265-write-back-skips-a-name-the-locale-cannot-spell-instead-of-writing.md),
+[Permissions — Copy inputs](../permissions.md#copy-inputs),
+[Permissions — Write-back](../permissions.md#write-back),
+[#2883](https://github.com/frostney/GocciaScript/issues/2883),
+[#2837](https://github.com/frostney/GocciaScript/issues/2837),
+[#2871](https://github.com/frostney/GocciaScript/issues/2871)
+
+## Context
+
+Sandbox mode read a host name on the way in through the process code page and wrote it back as UTF-8. Copy-in listed
+a directory with `FindFirst`, judged each entry with `fpLStat` on a `string` and read it after
+`ToSingleByteFileSystemEncodedFileName`. Each of those converts through `DefaultFileSystemCodePage`, which
+`ProcessEncoding` takes from the locale's name. Write-back (`ReplaceHostFileBeneath`) and the input pins
+(`TryHostDirectoryIdentity`, `ResolveHostRealPath`) send a name's UTF-8 bytes. So the two directions read the same
+bytes differently whenever the locale is not UTF-8:
+
+- **ISO-8859-1 and ISO-8859-15.** The host bytes `C3 A9` of `é.txt` became the sandbox name `Ã©.txt`. An edit to it
+  was written to a second host file, `C3 83 C2 A9 .txt`; the original was left unchanged, the report named the edit
+  as written, and the run exited 0. A file given on the command line (`--copy-rw fé.txt`) did the same.
+- **`C` and `POSIX`.** The name became `??.txt`, which names no file: the copy ended with
+  `Copy path could not be read: <dir>/tree/??.txt (No such file or directory)`, naming a file that does not exist and
+  giving no reason.
+
+Paths from outside the listing were mixed too: a command-line path and the working directory are code-page text,
+a config's `copy` and `copy-rw` entries are UTF-8 text from the file, and the existence checks, `ExpandFileName` and
+the pins took either kind through whichever call they used.
+
+The issue, #2883, named two ways out, each in line with a rule the repository has:
+
+1. **Read every host name as UTF-8.** Copy-in reads a host name as its UTF-8 bytes in every locale, as write-back
+   already writes it and as [ADR 0099](0099-canonical-utf16-text-boundaries.md) prescribes for Unix-family byte
+   boundaries. A name that is not UTF-8 is refused with the reason.
+2. **Refuse a non-ASCII name under these locales**, as
+   [ADR 0262](0262-a-library-or-base-config-is-opened-only-by-the-utf-8-bytes-that-were-judged.md) refuses a library
+   whose name changes in the code page.
+
+## Decision
+
+The first. On POSIX hosts every reader of a host name on the way into the sandbox uses its UTF-8 bytes:
+
+- **The listing.** `ListHostDirectory` (`FileUtils`) reads a directory with `opendir` and `readdir` on the
+  directory's UTF-8 bytes. It decodes each name as strict UTF-8 and marks the names that are not UTF-8, so
+  `CopyDirectoryContents` refuses each one with
+  `Copy path has a name that is not UTF-8 (not supported): <path>`, its bytes outside UTF-8 written as `\xHH`.
+- **The type check and the read.** `CopyEntryKind` calls `lstat`, and `ReadRegularHostFileBytes` opens the file, on
+  the name's UTF-8 bytes.
+- **Command-line paths.** The host and sandbox parts of `--copy` and `--copy-rw`, `--entry` and the positional entry
+  are re-read as the UTF-8 of the bytes they arrived as (`HostPathFromCodePageText`), the working directory
+  included. A host path that is not UTF-8 is refused (exit 1); a sandbox path that is not is a usage error (exit 2).
+- **Config paths.** A config's `copy`, `copy-rw` and `diff-file` values are UTF-8 text already; they are joined to the
+  config's directory read the same way (`SandboxConfigHostPath`), and a config whose directory is not UTF-8 is
+  refused (exit 2). The input pins read the config's path the same way.
+- **Existence checks.** The command line's and the config's checks that an input exists call `stat` on the UTF-8
+  bytes (`UTF8HostFileExists`, `UTF8HostDirectoryExists`).
+
+`ExpandFileName` is left as it is: on a `UnicodeString` it keeps every character of the path it is given, and only
+the working directory it adds to a relative path comes through the code page. Every path that reaches copy-in is
+already absolute.
+
+Write-back keeps ADR 0265's rules as they are, and applies the code-page rule to the input's own path as well as to
+the name below it, because the write still splits that path through the code page:
+
+- A file whose host path has a character the code page cannot spell is skipped with
+  `has a character in its path that this locale's encoding cannot spell, skipped (run under a UTF-8 locale to write it
+  back)`, counted as skipped, and the run exits 1.
+- A config input whose route from the config's directory has such a character cannot be pinned, with the reason; as
+  for any input that cannot be pinned, once the run changes a file under it nothing is written and the run exits 1.
+
+Windows and the WASI build keep their calls: Windows lists and opens names through the wide-character API, and WASI's
+code page is UTF-8, so `FindFirst` already reads a name as UTF-8 there.
+
+The second way was not chosen. It ends the second file, but it refuses `--copy` and `--copy-rw` of `é.txt` under
+ISO-8859-1 and ISO-8859-15, which both spell `é`, and under `C` it still has to read the name correctly to give a
+true reason. It also keeps
+the code page as the meaning of a host name, which ADR 0099 gives to strict UTF-8. The first way makes `--copy` and
+`--copy-rw` see the same names in every locale and leaves a refusal only where a name has no UTF-8 reading or the
+write cannot spell it.
+
+## Consequences
+
+- Under ISO-8859-1 and ISO-8859-15 the script sees `é.txt`, and its edit replaces the host file it came from; no
+  second file is written. ADR 0265's third consequence, that copy-in reads such a name back as `Ã©.txt` and writes an
+  edit to a second file, no longer holds.
+- Under `C` the script sees `é.txt`, and its edit is skipped at write-back with ADR 0265's reason; the run exits 1
+  and the host file is unchanged. `swaSkipNameNotInCodePage` stays reachable: under `C` for any non-ASCII name, and
+  under ISO-8859-1 for a character outside Latin-1 such as `€`.
+- What this gives up: a host file whose name is not UTF-8, such as `e9 2e 74 78 74` written by a Latin-1 program, can
+  no longer be copied in; before, ISO-8859-1 read it as `é.txt`. Such a name is refused with the reason rather than
+  read under one locale and lost under another. A command-line argument that a Latin-1 terminal typed as Latin-1
+  bytes is refused the same way; a config names the same file in UTF-8.
+- Under `C` and `POSIX` the runtime library turns each non-ASCII byte of a command-line argument into `?` before
+  sandbox mode reads it, so `--copy-rw dé` is still `copy path does not exist: <dir>/d??`. That is the argument
+  decoding of #2837 and outside this decision; a config entry or a UTF-8 locale names the file.
+- A config input with a non-ASCII host path is now found under every locale (under `C`, while the config's own
+  directory has an ASCII path); under `C` its edits are not written, because the write cannot spell the route.
+- Copying in takes the same time: a directory of 20,000 small files copied in 334 ± 11 ms before and 327 ± 21 ms
+  after (15 runs each under a UTF-8 locale, macOS arm64).
+- If #2837 decides that a host name is always UTF-8 whatever the locale, write-back can split its path without the
+  code page, and both code-page skips go; copy-in already reads names that way.
