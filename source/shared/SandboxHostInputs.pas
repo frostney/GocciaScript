@@ -90,7 +90,14 @@ type
       through that code page (SplitRelativeHostPath in FileUtils), so it
       would land under another name, with '?' for each missing character.
       Skipped, and the run fails. }
-    swaSkipNameNotInCodePage
+    swaSkipNameNotInCodePage,
+    { The input's own path below the directory write-back writes under (a
+      file input's name, a config input's route) holds such a character.
+      Copy-in reads a host name as its UTF-8 bytes in every locale, so it
+      copied the file; the write splits this part as it does the names
+      below the input, and would land under another name. Skipped, and the
+      run fails. }
+    swaSkipHostPathNotInCodePage
   );
 
   TSandboxWriteBackItem = record
@@ -232,7 +239,9 @@ implementation
 
 {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
 uses
-  BaseUnix;
+  BaseUnix,
+
+  TextEncoding;
 {$ENDIF}
 
 const
@@ -321,15 +330,19 @@ type
     cekOther);
 
 { What APath is, judged from the name itself without following a link or
-  opening anything, and spelled as the RTL spells file names, the spelling
-  FindFirst listed. One judgement decides a link, a directory, a regular
-  file and anything else, so the refusals cannot disagree about a name. }
+  opening anything, and looked up by its UTF-8 bytes, the bytes
+  ListHostDirectory read the name from. One judgement decides a link, a
+  directory, a regular file and anything else, so the refusals cannot
+  disagree about a name. }
 function CopyEntryKind(const APath: string): TCopyEntryKind;
 {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
 var
   Info: Stat;
+  PathBytes: TBytes;
+  ErrorOffset: Integer;
 begin
-  if fpLStat(APath, Info) <> 0 then
+  if not TryEncodeUTF8NullTerminated(APath, PathBytes, ErrorOffset) or
+     (fpLStat(PAnsiChar(@PathBytes[0]), Info) <> 0) then
     Result := cekMissing
   else if fpS_ISLNK(Info.st_mode) then
     Result := cekLink
@@ -606,8 +619,18 @@ begin
     Result.WriteRoot := APin.Root;
     Result.WriteRootIdentity := APin.RootIdentity;
     Result.WriteRoute := APin.Route;
-    Identified := TryHostDirectoryIdentityBeneath(APin.Root,
-      APin.RootIdentity, APin.Route, Result.WriteRouteIdentity, Problem);
+    { The route is walked one name at a time, split through the code page
+      (TryHostDirectoryIdentityBeneath, as the write): a name it cannot
+      spell would be looked up as another one. }
+    if not HostPathSurvivesCodePage(APin.Route) then
+    begin
+      Identified := False;
+      Problem := 'its path has a character that this locale''s encoding ' +
+        'cannot spell; run under a UTF-8 locale to write it back';
+    end
+    else
+      Identified := TryHostDirectoryIdentityBeneath(APin.Root,
+        APin.RootIdentity, APin.Route, Result.WriteRouteIdentity, Problem);
     { The pin was taken for the input as the config check found it: the
       input itself for a directory, its directory for a file. An input that
       has since turned from one into the other has a route that leads
@@ -688,40 +711,43 @@ begin
   FFs.WriteAllBytes(ASandboxPath, ReadHostBytes(AHostPath));
 end;
 
+{ Each name is read as its UTF-8 bytes in every locale (ListHostDirectory),
+  the bytes write-back writes it as, so a file written back is the file
+  that was copied. A name whose bytes are not UTF-8 has no such text: it is
+  refused, as a link is, rather than copied under a name write-back would
+  spell differently. }
 procedure TSandboxHostInputs.CopyDirectoryContents(const AHostDirectory,
   ASandboxDirectory: string);
 var
-  SearchRec: TSearchRec;
+  Entries: THostDirectoryEntries;
   HostChild: string;
+  I: Integer;
 begin
   FFs.MakeDirectory(ASandboxDirectory, True);
-  if FindFirst(IncludeTrailingPathDelimiter(AHostDirectory) + '*',
-     faAnyFile, SearchRec) <> 0 then
+  if not ListHostDirectory(AHostDirectory, Entries) then
     Exit;
-  try
-    repeat
-      if (SearchRec.Name = '.') or (SearchRec.Name = '..') then
-        Continue;
-      HostChild := IncludeTrailingPathDelimiter(AHostDirectory) +
-        SearchRec.Name;
-      case CopyEntryKind(HostChild) of
-        cekLink:
-          raise ESandboxHostInputError.Create(
-            'Copy path is a symlink (not supported): ' + HostChild);
-        cekDirectory:
-          CopyDirectoryContents(HostChild,
-            SandboxJoinPath(ASandboxDirectory, SearchRec.Name));
-        cekOther:
-          RefuseSpecialFile(HostChild);
-      else
-        { A regular file, or one gone since the listing, which the read
-          reports. }
-        CopyFile(HostChild, SandboxJoinPath(ASandboxDirectory,
-          SearchRec.Name));
-      end;
-    until FindNext(SearchRec) <> 0;
-  finally
-    FindClose(SearchRec);
+  for I := 0 to High(Entries) do
+  begin
+    HostChild := IncludeTrailingPathDelimiter(AHostDirectory) +
+      Entries[I].Name;
+    if not Entries[I].HasText then
+      raise ESandboxHostInputError.Create('Copy path has a name that is ' +
+        'not UTF-8 (not supported): ' + HostChild);
+    case CopyEntryKind(HostChild) of
+      cekLink:
+        raise ESandboxHostInputError.Create(
+          'Copy path is a symlink (not supported): ' + HostChild);
+      cekDirectory:
+        CopyDirectoryContents(HostChild,
+          SandboxJoinPath(ASandboxDirectory, Entries[I].Name));
+      cekOther:
+        RefuseSpecialFile(HostChild);
+    else
+      { A regular file, or one gone since the listing, which the read
+        reports. }
+      CopyFile(HostChild, SandboxJoinPath(ASandboxDirectory,
+        Entries[I].Name));
+    end;
   end;
 end;
 
@@ -1015,6 +1041,8 @@ begin
         Result[Count].Action := swaSkipNameUnpairedSurrogate
       else if not HostPathSurvivesCodePage(BelowInput) then
         Result[Count].Action := swaSkipNameNotInCodePage
+      else if not HostPathSurvivesCodePage(Result[Count].RelativePath) then
+        Result[Count].Action := swaSkipHostPathNotInCodePage
       else
         Result[Count].Action := WriteBackActionFor(HostPath,
           OriginWriteDirectory(Origin));
@@ -1082,6 +1110,15 @@ begin
         Inc(Skipped);
         Result := False;
       end;
+      swaSkipHostPathNotInCodePage:
+      begin
+        AReport.Add(WRITE_BACK_REPORT_PREFIX + APlan[I].HostPath +
+          ' has a character in its path that this locale''s encoding ' +
+          'cannot spell, skipped (run under a UTF-8 locale to write ' +
+          'it back)');
+        Inc(Skipped);
+        Result := False;
+      end;
     end;
 
   { Every input written under must still be the directory that was copied.
@@ -1097,7 +1134,7 @@ begin
   for I := 0 to High(APlan) do
     if (APlan[I].Action in [swaWrite, swaSkipOutside,
        swaSkipUnknownRealPath, swaSkipNameUnpairedSurrogate,
-       swaSkipNameNotInCodePage]) and (APlan[I].OriginIndex >= 0) and
+       swaSkipNameNotInCodePage, swaSkipHostPathNotInCodePage]) and (APlan[I].OriginIndex >= 0) and
        FOrigins[APlan[I].OriginIndex].ReadWrite then
     begin
       Origin := FOrigins[APlan[I].OriginIndex];

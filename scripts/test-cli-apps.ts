@@ -13988,6 +13988,368 @@ await section("Runner sandbox mode: a file's name is the script's string under e
   if (failures.length > 0) throw new Error(`${failures.length} row(s) failed:\n    ${failures.join("\n    ")}`);
 });
 
+await section("Runner sandbox mode: an edit to a copied file reaches the host file it came from under every locale (#2883)...", async () => {
+  // Each row is its own check; every failing row is reported, not only the first.
+  const failures: string[] = [];
+  const check = (row: string, ok: boolean, detail: string): void => {
+    if (!ok) failures.push(`${row}: ${detail}`);
+  };
+  // The script's lines, parsed one by one: output that is not JSON fails its row instead of ending the section.
+  const jsonLines = (text: string): unknown[] => {
+    try {
+      return text.trim().split("\n").filter((line) => line !== "").map((line) => JSON.parse(line));
+    } catch {
+      return [`not JSON: ${text}`];
+    }
+  };
+  // A host directory as the host has it: each name's bytes in hex, with the file's content. The listing's
+  // entries are copied into a Buffer first: Bun 1.3.14 returns them as plain byte arrays, whose toString
+  // takes no encoding and prints the bytes in decimal.
+  const hostFiles = (dir: string): string =>
+    JSON.stringify(
+      (readdirSync(dir, { encoding: "buffer" }) as Uint8Array[])
+        .map((name) => Buffer.from(name))
+        .map((name) => [name.toString("hex"), readFileSync(Buffer.concat([Buffer.from(`${dir}/`), name]), "utf-8")])
+        .sort(),
+    );
+  const hex = (name: string): string => Buffer.from(name, "utf-8").toString("hex");
+  const cannotSpellName =
+    " has a character in its name that this locale's encoding cannot spell, skipped (run under a UTF-8 locale to write it back)";
+  const cannotSpellPath =
+    " has a character in its path that this locale's encoding cannot spell, skipped (run under a UTF-8 locale to write it back)";
+  // Windows makes UTF-8 the process code page whatever a locale variable says, so only the default locale runs there.
+  // The engine takes its code page from the locale's name alone, so these rows need no installed locale. Each row
+  // decodes standard error as the locale encodes it: the report is console text.
+  type Row = { label: string; env: Record<string, string>; encoding: "utf-8" | "latin1"; ascii: boolean; latin1: boolean };
+  const rows: Row[] = [{ label: "no locale variable", env: {}, encoding: "utf-8", ascii: false, latin1: false }];
+  if (process.platform !== "win32") {
+    rows.push(
+      { label: "LC_ALL=C", env: ASCII_LOCALE, encoding: "latin1", ascii: true, latin1: false },
+      { label: "LANG=de_DE.ISO-8859-1", env: { LANG: "de_DE.ISO-8859-1" }, encoding: "latin1", ascii: false, latin1: true },
+      { label: "LANG=de_DE.ISO-8859-15", env: { LANG: "de_DE.ISO-8859-15" }, encoding: "latin1", ascii: false, latin1: false },
+    );
+  } else {
+    console.log("  skipped the rows for LC_ALL=C, ISO-8859-1 and ISO-8859-15 and every argument that is not UTF-8: " +
+      "Windows makes UTF-8 the process code page whatever a locale variable says, and passes arguments as UTF-16");
+  }
+  const run = (row: Row, cwd: string, args: string[]) => {
+    const proc = Bun.spawnSync([resolve(RUNNER), ...args], { cwd, env: localeEnv(row.env), stdout: "pipe", stderr: "pipe" });
+    return {
+      exitCode: proc.exitCode,
+      stdout: proc.stdout.toString(),
+      stderr: normalizeLineEndings(Buffer.from(proc.stderr).toString(row.encoding)),
+    };
+  };
+  // A command for /bin/sh with the runner as $1, for arguments and directories whose bytes are not UTF-8, which
+  // printf writes: Bun passes its arguments and working directory as UTF-8.
+  const runShell = (row: Row, cwd: string, command: string, program: string = RUNNER) => {
+    const proc = Bun.spawnSync(["/bin/sh", "-c", command, "sh", resolve(program)], {
+      cwd, env: localeEnv(row.env), stdout: "pipe", stderr: "pipe",
+    });
+    return {
+      exitCode: proc.exitCode,
+      stdout: proc.stdout.toString(),
+      stderr: normalizeLineEndings(Buffer.from(proc.stderr).toString(row.encoding)),
+    };
+  };
+  // A group of rows a locale cannot run says so, once per row of the table.
+  const skipped = (row: Row, what: string, why: string): void => console.log(`  skipped with ${row.label}: ${what} (${why})`);
+  const asciiArguments = "the runtime library has already turned each non-ASCII byte of an argument into ?";
+  const notUTF8HostPath = "copy path is not UTF-8, which sandbox mode reads a host name as under every locale";
+  const notUTF8SandboxPath = "the sandbox path is not UTF-8, which sandbox mode reads a path as under every locale";
+  const editScript = [
+    'import { readdirSync, readFileSync, writeFileSync } from "fs";',
+    SANDBOX_NAME_ESCAPE,
+    'for (const name of readdirSync("/tree")) {',
+    "  console.log(JSON.stringify(esc(name)));",
+    '  writeFileSync("/tree/" + name, readFileSync("/tree/" + name, "utf8") + "+edit");',
+    "}",
+    "",
+  ].join("\n");
+  const tmp = makeNativeTmp();
+  try {
+    rows.forEach((row, index) => {
+      // The issue's table: tree holds é.txt, and the script edits every name it lists.
+      const work = join(tmp, `issue-${index}`);
+      mkdirSync(join(work, "tree"), { recursive: true });
+      writeFileSync(join(work, "tree", "é.txt"), "host");
+      writeFileSync(join(work, "edit.js"), editScript);
+      const edited = run(row, work, ["edit.js", "--copy-rw", "tree"]);
+      const seen = jsonLines(edited.stdout);
+      check(`--copy-rw tree with ${row.label}, the names the script sees`, JSON.stringify(seen) === '["\\\\u00e9.txt"]',
+        `expected \\u00e9.txt, got ${JSON.stringify(seen)} (stderr ${edited.stderr})`);
+      if (row.ascii) {
+        check(`--copy-rw tree with ${row.label}, files on the host`,
+          hostFiles(join(work, "tree")) === JSON.stringify([[hex("é.txt"), "host"]]),
+          `expected only é.txt, untouched, got ${hostFiles(join(work, "tree"))}`);
+        check(`--copy-rw tree with ${row.label}, report and exit status`,
+          edited.exitCode === 1 && containsLine(edited.stderr, `write-back: /tree/?.txt${cannotSpellName}`) &&
+            containsLine(edited.stderr, "write-back: 0 file(s) written, 1 skipped"),
+          `expected the file skipped with the reason and exit 1, got exit=${edited.exitCode} stderr=${edited.stderr}`);
+      } else {
+        check(`--copy-rw tree with ${row.label}, files on the host`,
+          hostFiles(join(work, "tree")) === JSON.stringify([[hex("é.txt"), "host+edit"]]),
+          `expected only é.txt, edited, got ${hostFiles(join(work, "tree"))}`);
+        check(`--copy-rw tree with ${row.label}, report and exit status`,
+          edited.exitCode === 0 && containsLine(edited.stderr, `write-back: ${join(work, "tree", "é.txt")}`) &&
+            containsLine(edited.stderr, "write-back: 1 file(s) written, 0 skipped"),
+          `expected é.txt reported written and exit 0, got exit=${edited.exitCode} stderr=${edited.stderr}`);
+      }
+
+      // A read-only copy shows the script the same name.
+      mkdirSync(join(work, "ro"));
+      writeFileSync(join(work, "ro", "é.txt"), "host");
+      writeFileSync(join(work, "list.js"), [
+        'import { readdirSync } from "fs";',
+        SANDBOX_NAME_ESCAPE,
+        'console.log(JSON.stringify(readdirSync("/tree").map(esc)));',
+        "",
+      ].join("\n"));
+      const listed = run(row, work, ["list.js", "--copy", "ro=/tree"]);
+      check(`--copy ro=/tree with ${row.label}, the names the script sees`,
+        listed.exitCode === 0 && JSON.stringify(jsonLines(listed.stdout)) === '[["\\\\u00e9.txt"]]',
+        `expected [\\u00e9.txt] and exit 0, got exit=${listed.exitCode} stdout=${listed.stdout} stderr=${listed.stderr}`);
+
+      // A file named on the command line. Under an ASCII locale the runtime library has already turned each byte of a
+      // non-ASCII argument into ?, so that row is not here.
+      if (!row.ascii) {
+        for (const name of ["fé.txt", "f€.txt"]) {
+          const dir = join(work, `file-${hex(name)}`);
+          mkdirSync(dir);
+          writeFileSync(join(dir, name), "host");
+          writeFileSync(join(dir, "f.js"), [
+            'import { readdirSync, readFileSync, writeFileSync } from "fs";',
+            'for (const name of readdirSync("/")) {',
+            '  if (name.endsWith(".txt")) writeFileSync("/" + name, readFileSync("/" + name, "utf8") + "+edit");',
+            "}",
+            "",
+          ].join("\n"));
+          const proc = run(row, dir, ["f.js", "--copy-rw", name]);
+          // ISO-8859-1 has no euro sign; the write splits the file's name through the code page
+          if (row.latin1 && name === "f€.txt") {
+            check(`--copy-rw ${name} with ${row.label}, files on the host`,
+              hostFiles(dir) === JSON.stringify([[hex("f.js"), readFileSync(join(dir, "f.js"), "utf-8")], [hex(name), "host"]].sort()),
+              `expected only ${name}, untouched, got ${hostFiles(dir)}`);
+            check(`--copy-rw ${name} with ${row.label}, report and exit status`,
+              proc.exitCode === 1 && proc.stderr.split("\n").some((line) => line.endsWith(cannotSpellPath)) &&
+                containsLine(proc.stderr, "write-back: 0 file(s) written, 1 skipped"),
+              `expected the file skipped with the reason and exit 1, got exit=${proc.exitCode} stderr=${proc.stderr}`);
+          } else {
+            check(`--copy-rw ${name} with ${row.label}, files on the host`,
+              hostFiles(dir) === JSON.stringify([[hex("f.js"), readFileSync(join(dir, "f.js"), "utf-8")], [hex(name), "host+edit"]].sort()),
+              `expected only ${name}, edited, got ${hostFiles(dir)} (stderr ${proc.stderr})`);
+            check(`--copy-rw ${name} with ${row.label}, exit status`, proc.exitCode === 0,
+              `expected exit 0, got exit=${proc.exitCode} stderr=${proc.stderr}`);
+          }
+        }
+        // A directory named on the command line whose own name ISO-8859-1 cannot spell: the write starts at the
+        // directory, which is opened by its UTF-8 bytes, and spells only the names below it, so its file is written.
+        const euroDir = join(work, "dir-euro");
+        mkdirSync(join(euroDir, "d€"), { recursive: true });
+        writeFileSync(join(euroDir, "d€", "a.txt"), "host");
+        writeFileSync(join(euroDir, "edit.js"), editScript);
+        const fromEuroDir = run(row, euroDir, ["edit.js", "--copy-rw", "d€=/tree"]);
+        check(`--copy-rw d€=/tree with ${row.label}`,
+          fromEuroDir.exitCode === 0 && hostFiles(join(euroDir, "d€")) === JSON.stringify([[hex("a.txt"), "host+edit"]]) &&
+            containsLine(fromEuroDir.stderr, "write-back: 1 file(s) written, 0 skipped"),
+          `expected a.txt edited and exit 0, got exit=${fromEuroDir.exitCode} ${hostFiles(join(euroDir, "d€"))} stderr=${fromEuroDir.stderr}`);
+      } else {
+        skipped(row, "--copy-rw of a file and of a directory with a non-ASCII name", asciiArguments);
+      }
+
+      // A config input whose own path is non-ASCII: under ASCII the write would walk to d?, so nothing is written.
+      const configured = join(work, "configured");
+      mkdirSync(join(configured, "dé"), { recursive: true });
+      writeFileSync(join(configured, "dé", "a.txt"), "host");
+      writeFileSync(join(configured, "edit.js"), editScript);
+      writeFileSync(join(configured, "goccia.json"), JSON.stringify({ sandbox: { "copy-rw": ["dé=/tree"] } }));
+      const fromConfig = run(row, configured, ["edit.js", "-P"]);
+      if (row.ascii) {
+        check(`config "copy-rw": ["dé=/tree"] with ${row.label}, files on the host`,
+          hostFiles(join(configured, "dé")) === JSON.stringify([[hex("a.txt"), "host"]]),
+          `expected a.txt untouched, got ${hostFiles(join(configured, "dé"))}`);
+        check(`config "copy-rw": ["dé=/tree"] with ${row.label}, report and exit status`,
+          fromConfig.exitCode === 1 && fromConfig.stderr.includes(" could not be pinned when it was copied (its path has a " +
+            "character that this locale's encoding cannot spell; run under a UTF-8 locale to write it back); nothing written"),
+          `expected nothing written with the reason and exit 1, got exit=${fromConfig.exitCode} stderr=${fromConfig.stderr}`);
+      } else {
+        check(`config "copy-rw": ["dé=/tree"] with ${row.label}, files on the host`,
+          fromConfig.exitCode === 0 && hostFiles(join(configured, "dé")) === JSON.stringify([[hex("a.txt"), "host+edit"]]),
+          `expected a.txt edited and exit 0, got exit=${fromConfig.exitCode} ${hostFiles(join(configured, "dé"))} stderr=${fromConfig.stderr}`);
+      }
+
+      // --entry names a file inside a copied directory the way the script's own source names its neighbour.
+      if (!row.ascii) {
+        const entry = join(work, "entry");
+        mkdirSync(join(entry, "src", "dé"), { recursive: true });
+        writeFileSync(join(entry, "src", "dé", "data.txt"), "beside");
+        writeFileSync(join(entry, "src", "dé", "e.js"),
+          'import { readFileSync } from "fs";\nconsole.log(JSON.stringify(readFileSync("/src/d\\u00e9/data.txt", "utf8")));\n');
+        const entered = run(row, entry, ["--copy", "src", "--entry", "/src/dé/e.js"]);
+        check(`--copy src --entry /src/dé/e.js with ${row.label}`,
+          entered.exitCode === 0 && JSON.stringify(jsonLines(entered.stdout)) === '["beside"]',
+          `expected beside and exit 0, got exit=${entered.exitCode} stdout=${entered.stdout} stderr=${entered.stderr}`);
+      } else {
+        skipped(row, "--entry with a non-ASCII sandbox path", asciiArguments);
+      }
+
+      // --alias names a sandbox path, so its target is read as the copied names are: é, which ISO-8859-1 has, and €,
+      // which it has not. A config's alias is text already and is not read a second time, but the option list
+      // carries it in the process code page, so its target reaches the resolver only with characters the code page
+      // has: € does under UTF-8 and ISO-8859-15, and not under ISO-8859-1 (#2910). Under an ASCII locale the runtime
+      // library has already turned each byte of a non-ASCII argument into ?, so that row is not here.
+      if (!row.ascii) {
+        const aliased = join(work, "aliased");
+        mkdirSync(join(aliased, "lib"), { recursive: true });
+        writeFileSync(join(aliased, "main.js"), 'import { v } from "x";\nconsole.log(JSON.stringify(v));\n');
+        for (const name of ["é.js", "€.js"]) {
+          writeFileSync(join(aliased, "lib", name), `export const v = ${JSON.stringify(hex(name))};\n`);
+          const proc = run(row, aliased, ["main.js", "--copy", "lib", "--alias", `x=/lib/${name}`]);
+          check(`--copy lib --alias x=/lib/${name} with ${row.label}`,
+            proc.exitCode === 0 && JSON.stringify(jsonLines(proc.stdout)) === JSON.stringify([hex(name)]),
+            `expected the copied module and exit 0, got exit=${proc.exitCode} stdout=${proc.stdout} stderr=${proc.stderr}`);
+        }
+        writeFileSync(join(aliased, "goccia.json"), JSON.stringify({ alias: ["x=/lib/é.js"], sandbox: { copy: ["lib"] } }));
+        const fromConfigAlias = run(row, aliased, ["main.js", "-P"]);
+        check(`config "alias": ["x=/lib/é.js"] with ${row.label}`,
+          fromConfigAlias.exitCode === 0 && JSON.stringify(jsonLines(fromConfigAlias.stdout)) === JSON.stringify([hex("é.js")]),
+          `expected the copied module and exit 0, got exit=${fromConfigAlias.exitCode} stdout=${fromConfigAlias.stdout} stderr=${fromConfigAlias.stderr}`);
+        if (!row.latin1) {
+          writeFileSync(join(aliased, "goccia.json"), JSON.stringify({ alias: ["x=/lib/€.js"], sandbox: { copy: ["lib"] } }));
+          const fromConfigEuro = run(row, aliased, ["main.js", "-P"]);
+          check(`config "alias": ["x=/lib/€.js"] with ${row.label}`,
+            fromConfigEuro.exitCode === 0 && JSON.stringify(jsonLines(fromConfigEuro.stdout)) === JSON.stringify([hex("€.js")]),
+            `expected the copied module and exit 0, got exit=${fromConfigEuro.exitCode} stdout=${fromConfigEuro.stdout} stderr=${fromConfigEuro.stderr}`);
+        } else {
+          skipped(row, 'config "alias": ["x=/lib/€.js"]', "the option list carries the value in the code page, which has no €: #2910");
+        }
+      } else {
+        skipped(row, "--alias with a non-ASCII target", asciiArguments);
+        skipped(row, "a config's alias with a non-ASCII target",
+          "the option list carries the value in the code page, which has no non-ASCII character: #2910");
+      }
+
+      // Run from a directory with a non-ASCII name: the working directory is the runtime library's text in the code
+      // page, which the command line's paths and the config's directory are read through. Under an ASCII locale the
+      // runtime library has already turned each of its bytes into ?, so that row is not here.
+      if (!row.ascii) {
+        const inside = join(work, "cé");
+        mkdirSync(join(inside, "tree"), { recursive: true });
+        writeFileSync(join(inside, "tree", "a.txt"), "host");
+        writeFileSync(join(inside, "edit.js"), editScript);
+        const fromArgs = run(row, inside, ["edit.js", "--copy-rw", "tree"]);
+        check(`edit.js --copy-rw tree run from cé/ with ${row.label}`,
+          fromArgs.exitCode === 0 && hostFiles(join(inside, "tree")) === JSON.stringify([[hex("a.txt"), "host+edit"]]),
+          `expected a.txt edited and exit 0, got exit=${fromArgs.exitCode} ${hostFiles(join(inside, "tree"))} stderr=${fromArgs.stderr}`);
+        writeFileSync(join(inside, "tree", "a.txt"), "host");
+        writeFileSync(join(inside, "goccia.json"), JSON.stringify({ sandbox: { "copy-rw": ["tree"] } }));
+        const fromConfigDir = run(row, inside, ["edit.js", "-P"]);
+        check(`config "copy-rw": ["tree"] in cé/ with ${row.label}`,
+          fromConfigDir.exitCode === 0 && hostFiles(join(inside, "tree")) === JSON.stringify([[hex("a.txt"), "host+edit"]]),
+          `expected a.txt edited and exit 0, got exit=${fromConfigDir.exitCode} ${hostFiles(join(inside, "tree"))} stderr=${fromConfigDir.stderr}`);
+      } else {
+        skipped(row, "a run from the directory cé/", "the runtime library has already turned each non-ASCII byte of the working directory into ?");
+      }
+
+      // An argument whose bytes are not UTF-8 (é as a Latin-1 terminal types it, the byte E9) is refused with the
+      // reason. Under an ASCII locale the runtime library turns the byte into ?, and under UTF-8 into U+FFFD, so only
+      // the Latin rows read the byte itself.
+      if (row.encoding === "latin1" && !row.ascii && process.platform !== "win32") {
+        const args = join(work, "args");
+        mkdirSync(join(args, "src"), { recursive: true });
+        writeFileSync(join(args, "src", "e.js"), "1;\n");
+        for (const [what, command, status, reason] of [
+          ["--copy-rw d\\xE9", `exec "$1" src/e.js --copy-rw "$(printf 'd\\351')"`, 1, notUTF8HostPath],
+          ["--copy src=/x\\xE9", `exec "$1" --copy "src=$(printf '/x\\351')" --entry /x/e.js`, 2, notUTF8SandboxPath],
+          ["--entry /src/\\xE9.js", `exec "$1" --copy src --entry "$(printf '/src/\\351.js')"`, 2, `--entry: ${notUTF8SandboxPath}`],
+          ["--alias x=/src/\\xE9.js", `exec "$1" src/e.js --copy src --alias "x=$(printf '/src/\\351.js')"`, 2, notUTF8SandboxPath],
+        ] as const) {
+          const proc = runShell(row, args, command);
+          check(`${what} with ${row.label}`, proc.exitCode === status && proc.stderr.includes(reason),
+            `expected the argument refused with the reason and exit ${status}, got exit=${proc.exitCode} stderr=${proc.stderr}`);
+        }
+      } else if (process.platform !== "win32") {
+        skipped(row, "an argument whose bytes are not UTF-8",
+          row.ascii ? asciiArguments : "the runtime library has already turned each such byte into U+FFFD");
+      }
+    });
+
+    // A host name that is not UTF-8 (é as ISO-8859-1 writes it, the byte E9) is refused with the reason in every
+    // locale. macOS refuses to create such a name and Windows has none.
+    if (process.platform === "linux" || process.platform === "freebsd") {
+      rows.forEach((row, index) => {
+        const work = join(tmp, `latin1-name-${index}`);
+        mkdirSync(join(work, "tree"), { recursive: true });
+        writeFileSync(Buffer.concat([Buffer.from(`${join(work, "tree")}/`), Buffer.from([0xe9]), Buffer.from(".txt")]), "host");
+        writeFileSync(join(work, "edit.js"), editScript);
+        const proc = run(row, work, ["edit.js", "--copy-rw", "tree"]);
+        check(`--copy-rw tree holding the name E9 2E 74 78 74 with ${row.label}, files on the host`,
+          hostFiles(join(work, "tree")) === JSON.stringify([["e92e747874", "host"]]),
+          `expected the one file, untouched, got ${hostFiles(join(work, "tree"))}`);
+        check(`--copy-rw tree holding the name E9 2E 74 78 74 with ${row.label}, message and exit status`,
+          proc.exitCode === 1 &&
+            proc.stderr.includes(`Copy path has a name that is not UTF-8 (not supported): ${join(work, "tree")}/\\xE9.txt`),
+          `expected the name refused with the reason and exit 1, got exit=${proc.exitCode} stderr=${proc.stderr}`);
+
+        // The same bytes as the name of a config's directory and of the entry, under the Latin locales, which decode
+        // them as é: the config's paths and the entry have no UTF-8 reading, and are refused with the reason.
+        if (row.encoding === "latin1" && !row.ascii) {
+          const configDir = Buffer.concat([Buffer.from(`${work}/c`), Buffer.from([0xe9])]);
+          mkdirSync(configDir);
+          mkdirSync(Buffer.concat([configDir, Buffer.from("/tree")]));
+          writeFileSync(Buffer.concat([configDir, Buffer.from("/tree/e.js")]), "1;\n");
+          writeFileSync(Buffer.concat([configDir, Buffer.from("/goccia.json")]),
+            JSON.stringify({ sandbox: { "copy-rw": ["tree"], entry: "/tree/e.js" } }));
+          const configured = runShell(row, work, `cd "$(printf 'c\\351')" && exec "$1" -P`);
+          check(`config "copy-rw": ["tree"] in the directory C E9 with ${row.label}`,
+            configured.exitCode === 2 && configured.stderr.includes(`"sandbox.copy-rw" entry "tree": the config's directory has a name that is not UTF-8`),
+            `expected the config refused with the reason and exit 2, got exit=${configured.exitCode} stderr=${configured.stderr}`);
+          // The refusal belongs to the use of the entry: a run told to ignore the config's requests, a run that
+          // has not accepted them, and a program that does not use the section are not stopped by the name.
+          writeFileSync(Buffer.concat([configDir, Buffer.from("/plain.js")]), 'console.log("ran");\n');
+          const ignored = runShell(row, work, `cd "$(printf 'c\\351')" && exec "$1" plain.js --ignore-config-permissions`);
+          check(`that config with --ignore-config-permissions with ${row.label}`,
+            ignored.exitCode === 0 && ignored.stdout.includes("ran") && !ignored.stderr.includes("is not UTF-8"),
+            `expected the script to run, got exit=${ignored.exitCode} stdout=${ignored.stdout} stderr=${ignored.stderr}`);
+          const unaccepted = runShell(row, work, `cd "$(printf 'c\\351')" && exec "$1" plain.js`);
+          check(`that config, not accepted, with ${row.label}`,
+            unaccepted.exitCode === 2 && unaccepted.stderr.includes("have not been trusted") &&
+              !unaccepted.stderr.includes("is not UTF-8"),
+            `expected the request for trust and exit 2, got exit=${unaccepted.exitCode} stderr=${unaccepted.stderr}`);
+          writeFileSync(Buffer.concat([configDir, Buffer.from("/a.test.js")]), 'test("one", () => { expect(1).toBe(1); });\n');
+          const tested = runShell(row, work, `cd "$(printf 'c\\351')" && exec "$1" a.test.js --no-progress`, TESTRUNNER);
+          check(`GocciaTestRunner beside that config with ${row.label}`,
+            tested.exitCode === 0 && !tested.stderr.includes("is not UTF-8"),
+            `expected the test file to run, got exit=${tested.exitCode} stdout=${tested.stdout} stderr=${tested.stderr}`);
+          // An absolute copy-rw entry of that config is refused where it is pinned: the config's directory has no
+          // reading to place the entry in.
+          mkdirSync(join(work, "elsewhere", "tree"), { recursive: true });
+          writeFileSync(join(work, "elsewhere", "tree", "e.js"), "1;\n");
+          writeFileSync(Buffer.concat([configDir, Buffer.from("/goccia.json")]),
+            JSON.stringify({ sandbox: { "copy-rw": [join(work, "elsewhere", "tree")], entry: "/tree/e.js" } }));
+          const pinned = runShell(row, work, `cd "$(printf 'c\\351')" && exec "$1" -P`);
+          check(`config "copy-rw": ["<absolute>"] in the directory C E9 with ${row.label}`,
+            pinned.exitCode === 1 && pinned.stderr.includes(`"sandbox.copy-rw" writes to ${join(work, "elsewhere", "tree")}, ` +
+              "which cannot be shown to be inside the config's directory, whose name is not UTF-8"),
+            `expected the entry refused with the reason and exit 1, got exit=${pinned.exitCode} stderr=${pinned.stderr}`);
+          writeFileSync(Buffer.concat([Buffer.from(`${work}/`), Buffer.from([0xe9]), Buffer.from(".js")]), "1;\n");
+          const entered = runShell(row, work, `exec "$1" "$(printf '\\351.js')" --sandbox`);
+          check(`the entry E9 2E 6A 73 with ${row.label}`,
+            entered.exitCode === 1 && entered.stderr.includes("is not UTF-8, which sandbox mode reads a host name as under every locale"),
+            `expected the entry refused with the reason and exit 1, got exit=${entered.exitCode} stderr=${entered.stderr}`);
+        }
+      });
+    } else {
+      console.log("  skipped every row that needs a host name that is not UTF-8 (a copied file, a config's directory with the " +
+        "runs that do not use its sandbox section, that config's absolute copy-rw entry, the entry file): " +
+        "this host refuses such a name, or has none");
+    }
+  } finally {
+    clean(tmp);
+  }
+  if (failures.length > 0) throw new Error(`${failures.length} row(s) failed:\n    ${failures.join("\n    ")}`);
+});
+
 await section("goccia:ast expression-style example: fixes quotes, trailing commas (specifier lists included) and long lines, keeping them only under --copy-rw...", async () => {
   const tmp = makeNativeTmp();
   try {

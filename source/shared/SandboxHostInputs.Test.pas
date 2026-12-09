@@ -110,6 +110,13 @@ type
     procedure TestReplacedInputWithOnlyAnUnspellableNameStopsWriteBack;
     procedure TestReplacedInputWithOnlyASurrogateNameStopsWriteBack;
     procedure TestWriteBackPlanFoldsASCIICase;
+    procedure WriteHostFileByUTF8Name(const ARelativePath, AText: string);
+    function ReadHostTextByUTF8Name(const ARelativePath: string): string;
+    procedure TestCopyInReadsANameAsItsUTF8Bytes;
+    procedure TestWriteBackReachesTheFileACopiedNameCameFrom;
+    procedure TestCopyInRefusesANameThatIsNotUTF8;
+    procedure TestWriteBackSkipsAFileInputWhoseNameTheCodePageCannotSpell;
+    procedure TestConfigInputWithAnUnspellableRouteGetsNothingWritten;
   protected
     procedure BeforeEach; override;
     procedure AfterEach; override;
@@ -262,6 +269,43 @@ begin
     TestReplacedInputWithOnlyASurrogateNameStopsWriteBack);
   Test('Write-back plans paths in code point order with ASCII case folded',
     TestWriteBackPlanFoldsASCIICase);
+  { Copy-in reads a host name as its UTF-8 bytes on POSIX hosts, the only
+    ones whose process code page follows the locale. }
+  {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+  Test('Copy-in reads a host name as its UTF-8 bytes under every code page',
+    TestCopyInReadsANameAsItsUTF8Bytes);
+  Test('Write-back writes a copied file''s edit to the host file it came ' +
+    'from, or skips it, and never to a second file',
+    TestWriteBackReachesTheFileACopiedNameCameFrom);
+  Test('Write-back skips a file input whose own name the code page cannot ' +
+    'spell', TestWriteBackSkipsAFileInputWhoseNameTheCodePageCannotSpell);
+  Test('A config input whose route the code page cannot spell gets nothing ' +
+    'written, with the reason',
+    TestConfigInputWithAnUnspellableRouteGetsNothingWritten);
+  {$ELSE}
+  Skip('Copy-in reads a host name as its UTF-8 bytes under every code page',
+    TestCopyInReadsANameAsItsUTF8Bytes,
+    'this host reads a name without converting it to the process code page');
+  Skip('Write-back writes a copied file''s edit to the host file it came ' +
+    'from, or skips it, and never to a second file',
+    TestWriteBackReachesTheFileACopiedNameCameFrom,
+    'this host reads a name without converting it to the process code page');
+  Skip('Write-back skips a file input whose own name the code page cannot ' +
+    'spell', TestWriteBackSkipsAFileInputWhoseNameTheCodePageCannotSpell,
+    'this host writes a name without converting it to the process code page');
+  Skip('A config input whose route the code page cannot spell gets nothing ' +
+    'written, with the reason',
+    TestConfigInputWithAnUnspellableRouteGetsNothingWritten,
+    'this host writes a name without converting it to the process code page');
+  {$IFEND}
+  {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON) AND NOT DEFINED(DARWIN)}
+  Test('Copy-in refuses a host name whose bytes are not UTF-8',
+    TestCopyInRefusesANameThatIsNotUTF8);
+  {$ELSE}
+  Skip('Copy-in refuses a host name whose bytes are not UTF-8',
+    TestCopyInRefusesANameThatIsNotUTF8,
+    'this host refuses a file name that is not UTF-8, or has none');
+  {$IFEND}
 end;
 
 procedure TSandboxHostInputsTests.BeforeEach;
@@ -1640,30 +1684,6 @@ const
   UNPAIRED_SURROGATE = ' has an unpaired surrogate in its name, which no ' +
     'host file name spells, skipped';
 
-type
-  { The three code pages ProcessEncoding sets from the locale, which a test
-    sets together for its own duration, as the process has them. }
-  TProcessCodePages = record
-    System, FileSystem, RTLFileSystem: TSystemCodePage;
-  end;
-
-function UseProcessCodePage(const ACodePage: TSystemCodePage): TProcessCodePages;
-begin
-  Result.System := DefaultSystemCodePage;
-  Result.FileSystem := DefaultFileSystemCodePage;
-  Result.RTLFileSystem := DefaultRTLFileSystemCodePage;
-  DefaultSystemCodePage := ACodePage;
-  DefaultFileSystemCodePage := ACodePage;
-  DefaultRTLFileSystemCodePage := ACodePage;
-end;
-
-procedure RestoreProcessCodePages(const ASaved: TProcessCodePages);
-begin
-  DefaultSystemCodePage := ASaved.System;
-  DefaultFileSystemCodePage := ASaved.FileSystem;
-  DefaultRTLFileSystemCodePage := ASaved.RTLFileSystem;
-end;
-
 { The names in the host directory ARelativePath as the host has them, each
   byte above 7F written as \xHH, sorted and comma-separated: the bytes a
   write sent, whatever the code page would make of them. The directory's
@@ -2010,6 +2030,292 @@ begin
     Expect<string>(Plan[7].SandboxPath).ToBe('/rw/' + LATIN_SMALL_E_ACUTE +
       '.txt');
   finally
+    Baseline.Free;
+  end;
+end;
+
+const
+  CP_LATIN9 = 28605;
+  EURO_SIGN = Char($20AC);
+  CANNOT_SPELL_PATH = ' has a character in its path that this locale''s ' +
+    'encoding cannot spell, skipped (run under a UTF-8 locale to write it ' +
+    'back)';
+
+{ WriteHostFile with the name's UTF-8 bytes, whatever the process's code
+  page is while the tests run. }
+procedure TSandboxHostInputsTests.WriteHostFileByUTF8Name(const ARelativePath,
+  AText: string);
+var
+  Saved: TProcessCodePages;
+begin
+  Saved := UseProcessCodePage(CP_UTF8);
+  try
+    WriteHostFile(ARelativePath, AText);
+  finally
+    RestoreProcessCodePages(Saved);
+  end;
+end;
+
+{ ReadHostText with the name's UTF-8 bytes, whatever the process's code page
+  is while the tests run. }
+function TSandboxHostInputsTests.ReadHostTextByUTF8Name(
+  const ARelativePath: string): string;
+var
+  Saved: TProcessCodePages;
+begin
+  Saved := UseProcessCodePage(CP_UTF8);
+  try
+    Result := ReadHostText(ARelativePath);
+  finally
+    RestoreProcessCodePages(Saved);
+  end;
+end;
+
+{ The names in the sandbox directory ADirectory of AFs, comma-separated. }
+function SandboxNames(const AFs: TSandboxVirtualFileSystem;
+  const ADirectory: string): string;
+var
+  Listing: TSandboxFsStatArray;
+  I: Integer;
+begin
+  Listing := AFs.SnapshotList(ADirectory);
+  Result := '';
+  for I := 0 to High(Listing) do
+  begin
+    if I > 0 then
+      Result := Result + ',';
+    Result := Result + Copy(Listing[I].Path, Length(ADirectory) + 2, MaxInt);
+  end;
+end;
+
+procedure TSandboxHostInputsTests.TestCopyInReadsANameAsItsUTF8Bytes;
+const
+  CODE_PAGES: array[0..3] of TSystemCodePage = (CP_UTF8, CP_ASCII, CP_LATIN1,
+    CP_LATIN9);
+var
+  Fs: TSandboxVirtualFileSystem;
+  Inputs: TSandboxHostInputs;
+  Saved: TProcessCodePages;
+  I: Integer;
+  Names, Text, Nested: string;
+begin
+  WriteHostFileByUTF8Name('tree/' + LATIN_SMALL_E_ACUTE + '.txt', 'host');
+  WriteHostFileByUTF8Name('tree/d' + LATIN_SMALL_E_ACUTE + '/' + EURO_SIGN +
+    '.txt', 'nested');
+  for I := 0 to High(CODE_PAGES) do
+  begin
+    Fs := TSandboxVirtualFileSystem.Create;
+    Inputs := TSandboxHostInputs.Create(Fs);
+    try
+      Saved := UseProcessCodePage(CODE_PAGES[I]);
+      try
+        Inputs.CopyIn(HostPath('tree'), '/tree', False);
+      finally
+        RestoreProcessCodePages(Saved);
+      end;
+      Names := SandboxNames(Fs, '/tree');
+      Text := Fs.ReadAllText('/tree/' + LATIN_SMALL_E_ACUTE + '.txt');
+      Nested := Fs.ReadAllText('/tree/d' + LATIN_SMALL_E_ACUTE + '/' +
+        EURO_SIGN + '.txt');
+    finally
+      Inputs.Free;
+      Fs.Free;
+    end;
+    { under ISO-8859-1 the name was the two characters U+00C3 U+00A9, and
+      under ASCII the copy failed on ??.txt }
+    Expect<string>(Names).ToBe('d' + LATIN_SMALL_E_ACUTE + ',' +
+      LATIN_SMALL_E_ACUTE + '.txt');
+    Expect<string>(Text).ToBe('host');
+    Expect<string>(Nested).ToBe('nested');
+  end;
+end;
+
+procedure TSandboxHostInputsTests.TestWriteBackReachesTheFileACopiedNameCameFrom;
+const
+  CODE_PAGES: array[0..2] of TSystemCodePage = (CP_LATIN1, CP_LATIN9,
+    CP_ASCII);
+var
+  Fs, Baseline: TSandboxVirtualFileSystem;
+  Inputs: TSandboxHostInputs;
+  Report: TStringList;
+  Saved: TProcessCodePages;
+  Listing: TSandboxFsStatArray;
+  Plan: TSandboxWriteBackPlan;
+  I, J: Integer;
+  Written: Boolean;
+  Content: string;
+begin
+  for I := 0 to High(CODE_PAGES) do
+  begin
+    WriteHostFileByUTF8Name('tree/' + LATIN_SMALL_E_ACUTE + '.txt', 'host');
+    Fs := TSandboxVirtualFileSystem.Create;
+    Inputs := TSandboxHostInputs.Create(Fs);
+    Report := TStringList.Create;
+    Baseline := nil;
+    try
+      Saved := UseProcessCodePage(CODE_PAGES[I]);
+      try
+        Inputs.CopyIn(HostPath('tree'), '/tree', True);
+        Baseline := Fs.Fork;
+        { the issue's script: each name it lists gets an edit }
+        Listing := Fs.SnapshotList('/tree');
+        for J := 0 to High(Listing) do
+          Fs.WriteAllText(Listing[J].Path, Fs.ReadAllText(Listing[J].Path) +
+            '+edit');
+        Plan := Inputs.PlanWriteBack(Baseline);
+        Written := Inputs.ApplyWriteBack(Plan, Report);
+      finally
+        RestoreProcessCodePages(Saved);
+      end;
+      Content := ReadHostTextByUTF8Name('tree/' + LATIN_SMALL_E_ACUTE +
+        '.txt');
+      { one file on the host, the one copied in }
+      Expect<string>(HostEntries('tree')).ToBe('\xC3\xA9.txt');
+      Expect<Integer>(Length(Plan)).ToBe(1);
+      if CODE_PAGES[I] = CP_ASCII then
+      begin
+        Expect<Boolean>(Plan[0].Action = swaSkipNameNotInCodePage).ToBe(True);
+        Expect<Boolean>(Written).ToBe(False);
+        Expect<string>(Content).ToBe('host');
+        Expect<string>(Report[Report.Count - 1]).ToBe(
+          'write-back: 0 file(s) written, 1 skipped');
+      end
+      else
+      begin
+        Expect<Boolean>(Plan[0].Action = swaWrite).ToBe(True);
+        Expect<Boolean>(Written).ToBe(True);
+        Expect<string>(Content).ToBe('host+edit');
+        { the report names the file that was written }
+        Expect<string>(Report[0]).ToBe('write-back: ' + HostPath('tree/' +
+          LATIN_SMALL_E_ACUTE + '.txt'));
+        Expect<string>(Report[Report.Count - 1]).ToBe(
+          'write-back: 1 file(s) written, 0 skipped');
+      end;
+    finally
+      Baseline.Free;
+      Report.Free;
+      Inputs.Free;
+      Fs.Free;
+    end;
+  end;
+end;
+
+procedure TSandboxHostInputsTests.TestCopyInRefusesANameThatIsNotUTF8;
+{$IF DEFINED(UNIX) AND NOT DEFINED(LAKON) AND NOT DEFINED(DARWIN)}
+const
+  CODE_PAGES: array[0..2] of TSystemCodePage = (CP_UTF8, CP_LATIN1, CP_ASCII);
+  { é as ISO-8859-1 writes it, the one byte E9, then .txt }
+  NAME_NOT_UTF8: array[0..4] of Byte = ($E9, Ord('.'), Ord('t'), Ord('x'),
+    Ord('t'));
+var
+  Saved: TProcessCodePages;
+  I: Integer;
+  Error: string;
+begin
+  ForceDirectories(HostPath('tree'));
+  Expect<Boolean>(CreateFileNamedByBytes(HostPath('tree'), NAME_NOT_UTF8))
+    .ToBe(True);
+  { the host has the name as written, the one byte E9 }
+  Expect<string>(HostEntries('tree')).ToBe('\xE9.txt');
+  for I := 0 to High(CODE_PAGES) do
+  begin
+    Saved := UseProcessCodePage(CODE_PAGES[I]);
+    try
+      Error := CopyError(HostPath('tree'), '/tree');
+    finally
+      RestoreProcessCodePages(Saved);
+    end;
+    Expect<string>(Error).ToBe('Copy path has a name that is not UTF-8 (not ' +
+      'supported): ' + HostPath('tree') + PathDelim + '\xE9.txt');
+  end;
+end;
+{$ELSE}
+begin
+end;
+{$IFEND}
+
+procedure TSandboxHostInputsTests.TestWriteBackSkipsAFileInputWhoseNameTheCodePageCannotSpell;
+var
+  Baseline: TSandboxVirtualFileSystem;
+  Plan: TSandboxWriteBackPlan;
+  Report: TStringList;
+  Saved: TProcessCodePages;
+  Written: Boolean;
+begin
+  WriteHostFileByUTF8Name('in/f' + EURO_SIGN + '.txt', 'host');
+  Report := TStringList.Create;
+  Baseline := nil;
+  try
+    { ISO-8859-1 has no euro sign }
+    Saved := UseProcessCodePage(CP_LATIN1);
+    try
+      FInputs.CopyIn(HostPath('in/f' + EURO_SIGN + '.txt'), '/x.txt', True);
+      Baseline := FFs.Fork;
+      FFs.WriteAllText('/x.txt', 'host+edit');
+      Plan := FInputs.PlanWriteBack(Baseline);
+      Written := FInputs.ApplyWriteBack(Plan, Report);
+    finally
+      RestoreProcessCodePages(Saved);
+    end;
+    Expect<Integer>(Length(Plan)).ToBe(1);
+    Expect<Boolean>(Plan[0].Action = swaSkipHostPathNotInCodePage).ToBe(True);
+    Expect<Boolean>(Written).ToBe(False);
+    { the write split the name through the code page and wrote f?.txt }
+    Expect<string>(HostEntries('in')).ToBe('f\xE2\x82\xAC.txt');
+    { the report is text for the console, in the code page's spelling }
+    Expect<string>(Copy(Report[0], 1, Length('write-back: ' +
+      HostPath('in/f')))).ToBe('write-back: ' + HostPath('in/f'));
+    Expect<Boolean>(Pos('.txt' + CANNOT_SPELL_PATH, Report[0]) > 0).ToBe(True);
+    Expect<string>(Report[1]).ToBe('write-back: 0 file(s) written, 1 skipped');
+  finally
+    Report.Free;
+    Baseline.Free;
+  end;
+end;
+
+procedure TSandboxHostInputsTests.TestConfigInputWithAnUnspellableRouteGetsNothingWritten;
+var
+  Baseline: TSandboxVirtualFileSystem;
+  Report: TStringList;
+  Saved: TProcessCodePages;
+  Pin: TSandboxHostPin;
+  Problem: string;
+  Pinned, Written: Boolean;
+begin
+  WriteHostFileByUTF8Name('d' + LATIN_SMALL_E_ACUTE + '/a.txt', 'host');
+  Report := TStringList.Create;
+  Baseline := nil;
+  try
+    Saved := UseProcessCodePage(CP_ASCII);
+    try
+      { a config beside dé names it in its copy-rw }
+      Pinned := TryPinBeneath(FRoot, HostPath('d' + LATIN_SMALL_E_ACUTE), Pin,
+        Problem);
+      FInputs.CopyIn(HostPath('d' + LATIN_SMALL_E_ACUTE), '/tree', True, Pin);
+      Baseline := FFs.Fork;
+      FFs.WriteAllText('/tree/a.txt', 'host+edit');
+      Written := FInputs.ApplyWriteBack(FInputs.PlanWriteBack(Baseline),
+        Report);
+    finally
+      RestoreProcessCodePages(Saved);
+    end;
+    Expect<Boolean>(Pinned).ToBe(True);
+    Expect<Boolean>(Written).ToBe(False);
+    Expect<string>(ReadHostTextByUTF8Name('d' + LATIN_SMALL_E_ACUTE +
+      '/a.txt')).ToBe('host');
+    { the route walked through the code page met d?, which is no directory;
+      the report is text for the console, in the code page's spelling }
+    Expect<Integer>(Report.Count).ToBe(3);
+    Expect<Boolean>(Pos(CANNOT_SPELL_PATH, Report[0]) > 0).ToBe(True);
+    Expect<string>(Copy(Report[1], 1, Length('write-back: ' + FRoot)))
+      .ToBe('write-back: ' + FRoot);
+    Expect<Boolean>(Pos(' could not be pinned when it was copied (its path ' +
+      'has a character that this locale''s encoding cannot spell; run under ' +
+      'a UTF-8 locale to write it back); nothing written', Report[1]) > 0)
+      .ToBe(True);
+    Expect<string>(Report[2]).ToBe('write-back: 0 file(s) written, 1 skipped');
+  finally
+    Report.Free;
     Baseline.Free;
   end;
 end;

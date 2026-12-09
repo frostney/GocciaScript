@@ -65,6 +65,10 @@ type
     procedure TestHostRealPathIsUnknown;
     procedure TestResolveHostRealPathTellsMissingFromPresent;
     procedure TestResolveHostRealPathOfALinkLoopIsUnresolved;
+    procedure TestListHostDirectoryReadsUTF8Names;
+    procedure TestListHostDirectoryMarksANameThatIsNotUTF8;
+    procedure TestHostPathFromCodePageText;
+    procedure TestHostCallsLookUpAPathByItsUTF8Bytes;
   public
     procedure SetupTests; override;
     procedure BeforeEach; override;
@@ -199,6 +203,34 @@ begin
     TestResolveHostRealPathOfALinkLoopIsUnresolved,
     'creating a symlink is not available on this platform');
   {$ENDIF}
+  {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+  Test('ListHostDirectory reads each name as its UTF-8 bytes under every ' +
+    'code page', TestListHostDirectoryReadsUTF8Names);
+  Test('HostPathFromCodePageText reads the bytes the RTL sends for a text ' +
+    'as UTF-8', TestHostPathFromCodePageText);
+  Test('ReadRegularHostFileBytes and the UTF-8 existence checks look a path ' +
+    'up by its UTF-8 bytes under every code page',
+    TestHostCallsLookUpAPathByItsUTF8Bytes);
+  {$ELSE}
+  Skip('ListHostDirectory reads each name as its UTF-8 bytes under every ' +
+    'code page', TestListHostDirectoryReadsUTF8Names,
+    'only POSIX hosts take the process code page from the locale');
+  Skip('HostPathFromCodePageText reads the bytes the RTL sends for a text ' +
+    'as UTF-8', TestHostPathFromCodePageText,
+    'only POSIX hosts take the process code page from the locale');
+  Skip('ReadRegularHostFileBytes and the UTF-8 existence checks look a path ' +
+    'up by its UTF-8 bytes under every code page',
+    TestHostCallsLookUpAPathByItsUTF8Bytes,
+    'only POSIX hosts take the process code page from the locale');
+  {$IFEND}
+  {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON) AND NOT DEFINED(DARWIN)}
+  Test('ListHostDirectory marks a name whose bytes are not UTF-8',
+    TestListHostDirectoryMarksANameThatIsNotUTF8);
+  {$ELSE}
+  Skip('ListHostDirectory marks a name whose bytes are not UTF-8',
+    TestListHostDirectoryMarksANameThatIsNotUTF8,
+    'this host refuses a file name that is not UTF-8, or has none');
+  {$IFEND}
 end;
 
 procedure TFileUtilsTests.BeforeEach;
@@ -1387,6 +1419,212 @@ begin
   end;
   {$ENDIF}
 end;
+
+{$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+const
+  CODE_PAGE_LATIN1 = 28591;
+  CODE_PAGE_LATIN9 = 28605;
+  { é as UTF-8, as one ISO-8859-1 byte, and € as UTF-8 }
+  E_ACUTE_UTF8: array[0..1] of Byte = ($C3, $A9);
+  EURO_UTF8: array[0..2] of Byte = ($E2, $82, $AC);
+
+{ Creates the file ADirectory/<ANameBytes>.txt, named by exactly those bytes
+  whatever the code page, holding 'host'. False when the host refuses the
+  name. }
+function CreateTextFileNamedByBytes(const ADirectory: string;
+  const ANameBytes: array of Byte): Boolean;
+const
+  EXTENSION: array[0..3] of Byte = (Ord('.'), Ord('t'), Ord('x'), Ord('t'));
+var
+  Name: array of Byte;
+begin
+  SetLength(Name, Length(ANameBytes) + Length(EXTENSION));
+  if Length(ANameBytes) > 0 then
+    Move(ANameBytes[0], Name[0], Length(ANameBytes));
+  Move(EXTENSION[0], Name[Length(ANameBytes)], Length(EXTENSION));
+  Result := CreateFileNamedByBytes(ADirectory, Name, 'host');
+end;
+
+{ The entries' names in code unit order, joined with '|'; a name with no
+  text is marked so. }
+function EntryNames(const AEntries: THostDirectoryEntries): string;
+var
+  Names: array of string;
+  Swap: string;
+  I, J: Integer;
+begin
+  SetLength(Names, Length(AEntries));
+  for I := 0 to High(AEntries) do
+    if AEntries[I].HasText then
+      Names[I] := AEntries[I].Name
+    else
+      Names[I] := 'no text: ' + AEntries[I].Name;
+  for I := 1 to High(Names) do
+    for J := I downto 1 do
+      if Names[J] < Names[J - 1] then
+      begin
+        Swap := Names[J];
+        Names[J] := Names[J - 1];
+        Names[J - 1] := Swap;
+      end;
+  Result := '';
+  for I := 0 to High(Names) do
+  begin
+    if I > 0 then
+      Result := Result + '|';
+    Result := Result + Names[I];
+  end;
+end;
+{$IFEND}
+
+procedure TFileUtilsTests.TestListHostDirectoryReadsUTF8Names;
+{$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+const
+  CODE_PAGES: array[0..3] of TSystemCodePage = (CP_UTF8, CP_ASCII,
+    CODE_PAGE_LATIN1, CODE_PAGE_LATIN9);
+var
+  Entries: THostDirectoryEntries;
+  Saved: TProcessCodePages;
+  I: Integer;
+  Listed: Boolean;
+begin
+  Expect<Boolean>(CreateTextFileNamedByBytes(FTempDir, E_ACUTE_UTF8)).ToBe(True);
+  Expect<Boolean>(CreateTextFileNamedByBytes(FTempDir, EURO_UTF8)).ToBe(True);
+  CreateTempFile('plain.txt');
+  for I := 0 to High(CODE_PAGES) do
+  begin
+    Saved := UseProcessCodePage(CODE_PAGES[I]);
+    try
+      Listed := ListHostDirectory(FTempDir, Entries);
+    finally
+      RestoreProcessCodePages(Saved);
+    end;
+    Expect<Boolean>(Listed).ToBe(True);
+    { under ISO-8859-1 FindFirst listed é as the two characters Ã© }
+    Expect<string>(EntryNames(Entries)).ToBe('plain.txt|' + Char($00E9) +
+      '.txt|' + Char($20AC) + '.txt');
+  end;
+  Expect<Boolean>(ListHostDirectory(FTempDir + PathDelim + 'missing',
+    Entries)).ToBe(False);
+end;
+{$ELSE}
+begin
+end;
+{$IFEND}
+
+procedure TFileUtilsTests.TestListHostDirectoryMarksANameThatIsNotUTF8;
+{$IF DEFINED(UNIX) AND NOT DEFINED(LAKON) AND NOT DEFINED(DARWIN)}
+const
+  E_ACUTE_LATIN1: array[0..0] of Byte = ($E9);
+var
+  Entries: THostDirectoryEntries;
+begin
+  Expect<Boolean>(CreateTextFileNamedByBytes(FTempDir, E_ACUTE_LATIN1)).ToBe(True);
+  Expect<Boolean>(CreateTextFileNamedByBytes(FTempDir, E_ACUTE_UTF8)).ToBe(True);
+  Expect<Boolean>(ListHostDirectory(FTempDir, Entries)).ToBe(True);
+  Expect<string>(EntryNames(Entries)).ToBe('no text: \xE9.txt|' +
+    Char($00E9) + '.txt');
+end;
+{$ELSE}
+begin
+end;
+{$IFEND}
+
+procedure TFileUtilsTests.TestHostPathFromCodePageText;
+{$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+var
+  Saved: TProcessCodePages;
+  Path: string;
+begin
+  Saved := UseProcessCodePage(CODE_PAGE_LATIN1);
+  try
+    { the argument bytes C3 A9, which ISO-8859-1 decoded as Ã© }
+    Expect<Boolean>(HostPathFromCodePageText('/d' + Char($00C3) + Char($00A9),
+      Path)).ToBe(True);
+    Expect<string>(Path).ToBe('/d' + Char($00E9));
+    { the argument byte E9: ISO-8859-1 for é, and not UTF-8 }
+    Expect<Boolean>(HostPathFromCodePageText('/d' + Char($00E9), Path))
+      .ToBe(False);
+    Expect<string>(Path).ToBe('');
+  finally
+    RestoreProcessCodePages(Saved);
+  end;
+  Saved := UseProcessCodePage(CP_UTF8);
+  try
+    Expect<Boolean>(HostPathFromCodePageText('/d' + Char($00E9), Path))
+      .ToBe(True);
+    Expect<string>(Path).ToBe('/d' + Char($00E9));
+  finally
+    RestoreProcessCodePages(Saved);
+  end;
+  Saved := UseProcessCodePage(CP_ASCII);
+  try
+    { ASCII has already made each byte above 7F a question mark }
+    Expect<Boolean>(HostPathFromCodePageText('/d??', Path)).ToBe(True);
+    Expect<string>(Path).ToBe('/d??');
+  finally
+    RestoreProcessCodePages(Saved);
+  end;
+end;
+{$ELSE}
+begin
+end;
+{$IFEND}
+
+procedure TFileUtilsTests.TestHostCallsLookUpAPathByItsUTF8Bytes;
+{$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+const
+  CODE_PAGES: array[0..2] of TSystemCodePage = (CP_ASCII, CODE_PAGE_LATIN1,
+    CODE_PAGE_LATIN9);
+var
+  Saved: TProcessCodePages;
+  Bytes: TBytes;
+  Error, FilePath, DirectoryPath, MissingPath: string;
+  Read: TRegularHostFileRead;
+  FileFound, DirectoryFound, FileIsDirectory, DirectoryIsFile: Boolean;
+  MissingIsFile, MissingIsDirectory: Boolean;
+  I: Integer;
+begin
+  Expect<Boolean>(CreateTextFileNamedByBytes(FTempDir, E_ACUTE_UTF8)).ToBe(True);
+  FilePath := FTempDir + PathDelim + Char($00E9) + '.txt';
+  DirectoryPath := FTempDir + PathDelim + Char($20AC);
+  { nothing has this name }
+  MissingPath := FTempDir + PathDelim + Char($00E8) + '.txt';
+  Saved := UseProcessCodePage(CP_UTF8);
+  try
+    Expect<Boolean>(ForceDirectories(DirectoryPath)).ToBe(True);
+  finally
+    RestoreProcessCodePages(Saved);
+  end;
+  for I := 0 to High(CODE_PAGES) do
+  begin
+    Saved := UseProcessCodePage(CODE_PAGES[I]);
+    try
+      Read := ReadRegularHostFileBytes(FilePath, Bytes, Error);
+      FileFound := UTF8HostFileExists(FilePath);
+      FileIsDirectory := UTF8HostDirectoryExists(FilePath);
+      DirectoryFound := UTF8HostDirectoryExists(DirectoryPath);
+      DirectoryIsFile := UTF8HostFileExists(DirectoryPath);
+      MissingIsFile := UTF8HostFileExists(MissingPath);
+      MissingIsDirectory := UTF8HostDirectoryExists(MissingPath);
+    finally
+      RestoreProcessCodePages(Saved);
+    end;
+    Expect<string>(Error).ToBe('');
+    Expect<Boolean>(Read = rhfRead).ToBe(True);
+    Expect<string>(TEncoding.UTF8.GetString(Bytes)).ToBe('host');
+    Expect<Boolean>(FileFound).ToBe(True);
+    Expect<Boolean>(FileIsDirectory).ToBe(False);
+    Expect<Boolean>(DirectoryFound).ToBe(True);
+    Expect<Boolean>(DirectoryIsFile).ToBe(False);
+    Expect<Boolean>(MissingIsFile).ToBe(False);
+    Expect<Boolean>(MissingIsDirectory).ToBe(False);
+  end;
+end;
+{$ELSE}
+begin
+end;
+{$IFEND}
 
 begin
   TestRunnerProgram.AddSuite(TFileUtilsTests.Create('FileUtils'));
