@@ -446,6 +446,11 @@ begin
       Key := SANDBOX_CONFIG_KEY + '.copy-rw'
     else
       Key := SANDBOX_CONFIG_KEY + '.copy';
+    { An entry the config's reader could not resolve is refused here, where
+      it is about to be used. }
+    if AConfig.Inputs[I].HostPathProblem <> '' then
+      raise EGocciaConfigPermissionError.Create(
+        AConfig.Inputs[I].HostPathProblem);
     Input.Spec := AConfig.Inputs[I].Spec;
     Input.Origin := AConfig.Inputs[I].SourcePath;
     Input.HostPath := ExcludeTrailingHostPathDelimiter(
@@ -584,6 +589,8 @@ begin
   end
   else if AUseConfig and (AConfig.DiffFile <> '') then
   begin
+    if AConfig.DiffFileProblem <> '' then
+      raise EGocciaConfigPermissionError.Create(AConfig.DiffFileProblem);
     ARequest.DiffFilePin := PinInsideConfigDirectory(AConfig.DiffFile,
       AConfig.DiffFile, AConfig.DiffFileSourcePath,
       SANDBOX_CONFIG_KEY + '.diff-file', '--diff-file');

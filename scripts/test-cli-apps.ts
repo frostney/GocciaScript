@@ -14036,11 +14036,15 @@ await section("Runner sandbox mode: an edit to a copied file reaches the host fi
   };
   // A command for /bin/sh with the runner as $1, for arguments and directories whose bytes are not UTF-8, which
   // printf writes: Bun passes its arguments and working directory as UTF-8.
-  const runShell = (row: Row, cwd: string, command: string) => {
-    const proc = Bun.spawnSync(["/bin/sh", "-c", command, "sh", resolve(RUNNER)], {
+  const runShell = (row: Row, cwd: string, command: string, program: string = RUNNER) => {
+    const proc = Bun.spawnSync(["/bin/sh", "-c", command, "sh", resolve(program)], {
       cwd, env: localeEnv(row.env), stdout: "pipe", stderr: "pipe",
     });
-    return { exitCode: proc.exitCode, stderr: normalizeLineEndings(Buffer.from(proc.stderr).toString(row.encoding)) };
+    return {
+      exitCode: proc.exitCode,
+      stdout: proc.stdout.toString(),
+      stderr: normalizeLineEndings(Buffer.from(proc.stderr).toString(row.encoding)),
+    };
   };
   const notUTF8HostPath = "copy path is not UTF-8, which sandbox mode reads a host name as under every locale";
   const notUTF8SandboxPath = "the sandbox path is not UTF-8, which sandbox mode reads a path as under every locale";
@@ -14256,6 +14260,23 @@ await section("Runner sandbox mode: an edit to a copied file reaches the host fi
           check(`config "copy-rw": ["tree"] in the directory C E9 with ${row.label}`,
             configured.exitCode === 2 && configured.stderr.includes(`"sandbox.copy-rw" entry "tree": the config's directory has a name that is not UTF-8`),
             `expected the config refused with the reason and exit 2, got exit=${configured.exitCode} stderr=${configured.stderr}`);
+          // The refusal belongs to the use of the entry: a run told to ignore the config's requests, a run that
+          // has not accepted them, and a program that does not use the section are not stopped by the name.
+          writeFileSync(Buffer.concat([configDir, Buffer.from("/plain.js")]), 'console.log("ran");\n');
+          const ignored = runShell(row, work, `cd "$(printf 'c\\351')" && exec "$1" plain.js --ignore-config-permissions`);
+          check(`that config with --ignore-config-permissions with ${row.label}`,
+            ignored.exitCode === 0 && ignored.stdout.includes("ran") && !ignored.stderr.includes("is not UTF-8"),
+            `expected the script to run, got exit=${ignored.exitCode} stdout=${ignored.stdout} stderr=${ignored.stderr}`);
+          const unaccepted = runShell(row, work, `cd "$(printf 'c\\351')" && exec "$1" plain.js`);
+          check(`that config, not accepted, with ${row.label}`,
+            unaccepted.exitCode === 2 && unaccepted.stderr.includes("have not been trusted") &&
+              !unaccepted.stderr.includes("is not UTF-8"),
+            `expected the request for trust and exit 2, got exit=${unaccepted.exitCode} stderr=${unaccepted.stderr}`);
+          writeFileSync(Buffer.concat([configDir, Buffer.from("/a.test.js")]), 'test("one", () => { expect(1).toBe(1); });\n');
+          const tested = runShell(row, work, `cd "$(printf 'c\\351')" && exec "$1" a.test.js --no-progress`, TESTRUNNER);
+          check(`GocciaTestRunner beside that config with ${row.label}`,
+            tested.exitCode === 0 && !tested.stderr.includes("is not UTF-8"),
+            `expected the test file to run, got exit=${tested.exitCode} stdout=${tested.stdout} stderr=${tested.stderr}`);
           // An absolute copy-rw entry of that config is refused where it is pinned: the config's directory has no
           // reading to place the entry in.
           mkdirSync(join(work, "elsewhere", "tree"), { recursive: true });

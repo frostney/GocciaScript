@@ -146,6 +146,19 @@ function UniqueTempFileName(const APrefix: string): string;
 // path names nothing, so there the answer is True.
 function RemoveTempTree(const APath: string): Boolean;
 
+type
+  // The three code pages the applications set together from the locale
+  // (ProcessEncoding), as UseProcessCodePage found them.
+  TProcessCodePages = record
+    System, FileSystem, RTLFileSystem: TSystemCodePage;
+  end;
+
+// Sets the three code pages to ACodePage, as a process started under that
+// locale has them, and gives back what they were. A test sets them for its own
+// duration and puts them back with RestoreProcessCodePages in a finally.
+function UseProcessCodePage(const ACodePage: TSystemCodePage): TProcessCodePages;
+procedure RestoreProcessCodePages(const ASaved: TProcessCodePages);
+
 {$IFDEF UNIX}
 // Creates the file ADirectory/<ANameBytes>, named by exactly those bytes
 // whatever the process code page is, holding AContent. For a test that needs a
@@ -181,6 +194,23 @@ begin
   Inc(UniqueTempDirCount);
   Result := IncludeTrailingPathDelimiter(GetTempDir(False)) + APrefix +
     IntToStr(GetProcessID) + '-' + IntToStr(UniqueTempDirCount);
+end;
+
+function UseProcessCodePage(const ACodePage: TSystemCodePage): TProcessCodePages;
+begin
+  Result.System := DefaultSystemCodePage;
+  Result.FileSystem := DefaultFileSystemCodePage;
+  Result.RTLFileSystem := DefaultRTLFileSystemCodePage;
+  DefaultSystemCodePage := ACodePage;
+  DefaultFileSystemCodePage := ACodePage;
+  DefaultRTLFileSystemCodePage := ACodePage;
+end;
+
+procedure RestoreProcessCodePages(const ASaved: TProcessCodePages);
+begin
+  DefaultSystemCodePage := ASaved.System;
+  DefaultFileSystemCodePage := ASaved.FileSystem;
+  DefaultRTLFileSystemCodePage := ASaved.RTLFileSystem;
 end;
 
 function UniqueTempFileName(const APrefix: string): string;

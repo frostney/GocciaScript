@@ -1428,29 +1428,6 @@ const
   E_ACUTE_UTF8: array[0..1] of Byte = ($C3, $A9);
   EURO_UTF8: array[0..2] of Byte = ($E2, $82, $AC);
 
-type
-  { The three code pages ProcessEncoding sets from the locale. }
-  TSavedCodePages = record
-    System, FileSystem, RTLFileSystem: TSystemCodePage;
-  end;
-
-function UseCodePage(const ACodePage: TSystemCodePage): TSavedCodePages;
-begin
-  Result.System := DefaultSystemCodePage;
-  Result.FileSystem := DefaultFileSystemCodePage;
-  Result.RTLFileSystem := DefaultRTLFileSystemCodePage;
-  DefaultSystemCodePage := ACodePage;
-  DefaultFileSystemCodePage := ACodePage;
-  DefaultRTLFileSystemCodePage := ACodePage;
-end;
-
-procedure RestoreCodePages(const ASaved: TSavedCodePages);
-begin
-  DefaultSystemCodePage := ASaved.System;
-  DefaultFileSystemCodePage := ASaved.FileSystem;
-  DefaultRTLFileSystemCodePage := ASaved.RTLFileSystem;
-end;
-
 { Creates the file ADirectory/<ANameBytes>.txt, named by exactly those bytes
   whatever the code page, holding 'host'. False when the host refuses the
   name. }
@@ -1507,7 +1484,7 @@ const
     CODE_PAGE_LATIN1, CODE_PAGE_LATIN9);
 var
   Entries: THostDirectoryEntries;
-  Saved: TSavedCodePages;
+  Saved: TProcessCodePages;
   I: Integer;
   Listed: Boolean;
 begin
@@ -1516,11 +1493,11 @@ begin
   CreateTempFile('plain.txt');
   for I := 0 to High(CODE_PAGES) do
   begin
-    Saved := UseCodePage(CODE_PAGES[I]);
+    Saved := UseProcessCodePage(CODE_PAGES[I]);
     try
       Listed := ListHostDirectory(FTempDir, Entries);
     finally
-      RestoreCodePages(Saved);
+      RestoreProcessCodePages(Saved);
     end;
     Expect<Boolean>(Listed).ToBe(True);
     { under ISO-8859-1 FindFirst listed é as the two characters Ã© }
@@ -1556,10 +1533,10 @@ end;
 procedure TFileUtilsTests.TestHostPathFromCodePageText;
 {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
 var
-  Saved: TSavedCodePages;
+  Saved: TProcessCodePages;
   Path: string;
 begin
-  Saved := UseCodePage(CODE_PAGE_LATIN1);
+  Saved := UseProcessCodePage(CODE_PAGE_LATIN1);
   try
     { the argument bytes C3 A9, which ISO-8859-1 decoded as Ã© }
     Expect<Boolean>(HostPathFromCodePageText('/d' + Char($00C3) + Char($00A9),
@@ -1570,23 +1547,23 @@ begin
       .ToBe(False);
     Expect<string>(Path).ToBe('');
   finally
-    RestoreCodePages(Saved);
+    RestoreProcessCodePages(Saved);
   end;
-  Saved := UseCodePage(CP_UTF8);
+  Saved := UseProcessCodePage(CP_UTF8);
   try
     Expect<Boolean>(HostPathFromCodePageText('/d' + Char($00E9), Path))
       .ToBe(True);
     Expect<string>(Path).ToBe('/d' + Char($00E9));
   finally
-    RestoreCodePages(Saved);
+    RestoreProcessCodePages(Saved);
   end;
-  Saved := UseCodePage(CP_ASCII);
+  Saved := UseProcessCodePage(CP_ASCII);
   try
     { ASCII has already made each byte above 7F a question mark }
     Expect<Boolean>(HostPathFromCodePageText('/d??', Path)).ToBe(True);
     Expect<string>(Path).ToBe('/d??');
   finally
-    RestoreCodePages(Saved);
+    RestoreProcessCodePages(Saved);
   end;
 end;
 {$ELSE}
@@ -1600,7 +1577,7 @@ const
   CODE_PAGES: array[0..2] of TSystemCodePage = (CP_ASCII, CODE_PAGE_LATIN1,
     CODE_PAGE_LATIN9);
 var
-  Saved: TSavedCodePages;
+  Saved: TProcessCodePages;
   Bytes: TBytes;
   Error, FilePath, DirectoryPath: string;
   Read: TRegularHostFileRead;
@@ -1610,22 +1587,22 @@ begin
   Expect<Boolean>(CreateTextFileNamedByBytes(FTempDir, E_ACUTE_UTF8)).ToBe(True);
   FilePath := FTempDir + PathDelim + Char($00E9) + '.txt';
   DirectoryPath := FTempDir + PathDelim + Char($20AC);
-  Saved := UseCodePage(CP_UTF8);
+  Saved := UseProcessCodePage(CP_UTF8);
   try
     Expect<Boolean>(ForceDirectories(DirectoryPath)).ToBe(True);
   finally
-    RestoreCodePages(Saved);
+    RestoreProcessCodePages(Saved);
   end;
   for I := 0 to High(CODE_PAGES) do
   begin
-    Saved := UseCodePage(CODE_PAGES[I]);
+    Saved := UseProcessCodePage(CODE_PAGES[I]);
     try
       Read := ReadRegularHostFileBytes(FilePath, Bytes, Error);
       FileFound := UTF8HostFileExists(FilePath);
       FileIsDirectory := UTF8HostDirectoryExists(FilePath);
       DirectoryFound := UTF8HostDirectoryExists(DirectoryPath);
     finally
-      RestoreCodePages(Saved);
+      RestoreProcessCodePages(Saved);
     end;
     Expect<string>(Error).ToBe('');
     Expect<Boolean>(Read = rhfRead).ToBe(True);

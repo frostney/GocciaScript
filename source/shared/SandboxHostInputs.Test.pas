@@ -1684,30 +1684,6 @@ const
   UNPAIRED_SURROGATE = ' has an unpaired surrogate in its name, which no ' +
     'host file name spells, skipped';
 
-type
-  { The three code pages ProcessEncoding sets from the locale, which a test
-    sets together for its own duration, as the process has them. }
-  TProcessCodePages = record
-    System, FileSystem, RTLFileSystem: TSystemCodePage;
-  end;
-
-function UseProcessCodePage(const ACodePage: TSystemCodePage): TProcessCodePages;
-begin
-  Result.System := DefaultSystemCodePage;
-  Result.FileSystem := DefaultFileSystemCodePage;
-  Result.RTLFileSystem := DefaultRTLFileSystemCodePage;
-  DefaultSystemCodePage := ACodePage;
-  DefaultFileSystemCodePage := ACodePage;
-  DefaultRTLFileSystemCodePage := ACodePage;
-end;
-
-procedure RestoreProcessCodePages(const ASaved: TProcessCodePages);
-begin
-  DefaultSystemCodePage := ASaved.System;
-  DefaultFileSystemCodePage := ASaved.FileSystem;
-  DefaultRTLFileSystemCodePage := ASaved.RTLFileSystem;
-end;
-
 { The names in the host directory ARelativePath as the host has them, each
   byte above 7F written as \xHH, sorted and comma-separated: the bytes a
   write sent, whatever the code page would make of them. The directory's
