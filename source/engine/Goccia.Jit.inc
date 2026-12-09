@@ -43,6 +43,7 @@ var
   JitExitOf: array of Integer;     { each PC's exit stub offset (-1 none yet) }
   JitTakenAt: array of Boolean;    { each PC: compiled (an entry), or only its exit }
   JitLoopHead: array of Boolean;   { each PC: a back edge's target in a template the optimizing tier may compile }
+  JitHeadEntry: array of Integer;  { each loop header: its entry through the optimized table (code offset, -1 none) }
   JitMainThread: TThreadID;        { the thread the VM unit started on: the only one that compiles }
   JitSyncCore: Boolean = False;    { membarrier's SYNC_CORE registered for the process (JitOn; Linux) }
   JitTaken: Boolean;               { JitInstr compiled the instruction (False: its code is only its exit) }
@@ -379,6 +380,49 @@ begin
 end;
 
 { whether instruction I jumps backward (a loop's back edge, which the interpreter polls) }
+function OIsCondJump(Op: TOp): Boolean; forward;
+
+{ whether generator T's back edge at PC to the loop header H suspends on some path around the loop but can also be
+  reached from H without passing a yield, an await or a yield* (an iteration that suspends nothing: a filter's
+  continue). Such a back edge goes into the loop's region; one that only follows a suspension (each iteration
+  suspends, as a range's does) keeps the count-down, since each step would enter and leave the region }
+function JitQuietBackEdge(T: PFuncTemplate; H, PC: Integer): Boolean;
+var Seen: array of Boolean; Work: array of Integer; NW, P, C, K, Hi: Integer; I: QWord; Susp: Boolean;
+begin
+  Result := False;
+  { the loop: H up to its last back edge }
+  Hi := PC;
+  for K := PC to T^.CodeLen - 1 do
+    if (InsOp(T^.Code[K]) = opJmp) and (K + 1 + Integer(SarInt64(Int64(T^.Code[K]), 40)) = H) then Hi := K;
+  Susp := False;
+  for K := H to Hi do
+    if InsOp(T^.Code[K]) in [opYield, opYieldStar, opYieldStarAsync, opAwait] then Susp := True;
+  if not Susp then Exit;
+  SetLength(Seen, PC - H + 1);
+  for K := 0 to PC - H do Seen[K] := False;
+  SetLength(Work, 2 * (PC - H + 1) + 2);
+  Work[0] := H; NW := 1;
+  while NW > 0 do
+  begin
+    Dec(NW);
+    P := Work[NW];
+    if (P < H) or (P > PC) or Seen[P - H] then Continue;
+    Seen[P - H] := True;
+    if P = PC then Exit(True);
+    I := T^.Code[P];
+    C := Integer(SarInt64(Int64(I), 40));
+    case InsOp(I) of
+      opYield, opYieldStar, opYieldStarAsync, opAwait, opRet, opRetUndef, opThrow, opThrowConst: ;
+      opJmp: begin Work[NW] := P + 1 + C; Inc(NW); end;
+    else
+      begin
+        Work[NW] := P + 1; Inc(NW);
+        if OIsCondJump(InsOp(I)) or (InsOp(I) = opIterNext) then begin Work[NW] := P + 1 + C; Inc(NW); end;
+      end;
+    end;
+  end;
+end;
+
 function JitBackJump(I: QWord): Boolean;
 begin
   Result := (TOp(I and $FF) in [opJmp, opJT, opJF, opJNullish, opJNotNullish, opJUndef, opJNotUndef, opJNLt, opJNLe,
@@ -804,6 +848,8 @@ type
     Deopts, Recompiles: Integer;
     FbDrop: Integer;               { 1: a deopt recorded new feedback, so the regions go now (not a recompile) }
     FbDrops: Integer;
+    Misses, Respecs: Integer;      { calls a dispatch's targets missed (its generic call), and the regions dropped
+                                     for them (each recompile inlines the callee the frame holds then) }
     Fails: Integer;                { regions not optimized: each one makes the counter's next run longer }
     BaseTable: PPtrUInt;           { the baseline code's entry per instruction }
     Table: PPtrUInt;               { BaseTable with the optimized regions' entries, nil when none }
@@ -3344,7 +3390,14 @@ begin
     opJmp:
       begin
         if (C < 0) and (JitInfo <> nil) then JitCountDownLoop(PC + 1 + C);
-        JmpPC(PC + 1 + C);
+        { a generator's loop that suspends: its region exits at each suspension, so a back edge from an iteration
+          that suspended nothing goes in through the header's entry (the region, when there is one) }
+        if (C < 0) and (JitInfo <> nil) and T^.IsGenerator and (PC + 1 + C > 0) and
+           (JitHeadEntry[PC + 1 + C] >= 0) and JitQuietBackEdge(T, PC + 1 + C, PC) then
+        begin
+          JB($E9); JD(Cardinal(JitHeadEntry[PC + 1 + C] - (JitLen + 4)));
+        end
+        else JmpPC(PC + 1 + C);
       end;
     opJT, opJF:
       begin
@@ -7064,7 +7117,8 @@ begin
     there through the template's optimized table, so a loop's region runs on each call, not only once a count
     down ends (a back edge goes to the header's own code) }
   SetLength(JitLoopHead, T^.CodeLen + 1);
-  for PC := 0 to T^.CodeLen do JitLoopHead[PC] := False;
+  SetLength(JitHeadEntry, T^.CodeLen + 1);
+  for PC := 0 to T^.CodeLen do begin JitLoopHead[PC] := False; JitHeadEntry[PC] := -1; end;
   if Info <> nil then
     for PC := 0 to T^.CodeLen - 1 do
       if (InsOp(T^.Code[PC]) = opJmp) and (Integer(SarInt64(Int64(T^.Code[PC]), 40)) < 0) and
@@ -7074,6 +7128,7 @@ begin
   begin
     if JitLoopHead[PC] then
     begin
+      JitHeadEntry[PC] := JitLen;
       MovRI(jAX, QWord(PtrUInt(@Info^.Table)));
       MovRM(jAX, jAX, 0);
       AluRR($85, jAX, jAX, True);

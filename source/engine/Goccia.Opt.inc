@@ -14,6 +14,8 @@
 
 const
   vkNone = 0; vkInt = 1; vkDbl = 2; vkBool = 3; vkTag = 4;
+  OPT_MISS_LIMIT = 2000;   { generic calls of a polymorphic call's dispatch before its regions go (OCode's onEmbed) }
+  OPT_MAX_RESPECS = 8;     { regions a template drops for them }
 
   { nodes }
   onConst = 1; onEntry = 2; onPhi = 3;
@@ -5147,6 +5149,26 @@ begin
         begin
           OBox(OFS[L].Node);
           MovMR(jBX, OFS[L].Reg * 8, jAX);
+        end;
+        { a polymorphic call's generic call (none of its dispatch's targets): counted; past OPT_MISS_LIMIT the
+          regions go (as a deopt with new feedback does) and the next compile inlines the callee the frame holds
+          then, a few times per template at most (a call that sees many callees keeps its generic call) }
+        if (OVRole[ON[N].PC] = 5) and (OOpOf(OIns(ON[N].PC)) = opCall) then
+        begin
+          MovRI(jCX, QWord(PtrUInt(@OInfo^.Misses)));
+          JB($83); JMem(0, jCX, 0); JB(1);                          { add dword [rcx], 1 }
+          JB($81); JMem(7, jCX, 0); JD(OPT_MISS_LIMIT);             { cmp dword [rcx], LIMIT }
+          L := JccFwd(ccB);
+          Mov32MI(jCX, 0, 0);
+          JB($83); JMem(7, jCX, 4); JB(OPT_MAX_RESPECS);            { cmp dword [rcx + 4], MAX }
+          L2 := JccFwd(ccAE);
+          JB($83); JMem(0, jCX, 4); JB(1);                          { add dword [rcx + 4], 1 }
+          MovRI(jCX, QWord(PtrUInt(@OInfo^.Deopts)));
+          JB($81); JMem(0, jCX, 0); JD(OPT_MAX_DEOPTS + 1);         { add dword [rcx], OPT_MAX_DEOPTS + 1 }
+          MovRI(jCX, QWord(PtrUInt(@OInfo^.FbDrop)));
+          Mov32MI(jCX, 0, 1);
+          PatchHere(L2);
+          PatchHere(L);
         end;
         { in an inlined callee: the frame's inline descriptor its frames' (what it calls sees them, InlinedFrame) }
         { (one that calls nothing, OEmbedQuiet: no descriptor, StackTop as it was) }
