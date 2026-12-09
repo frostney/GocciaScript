@@ -468,7 +468,9 @@ begin
      (APath = StandInPath('data/badfile.txt')) then
     Result := hrpUnrepresentable
   else if APath = StandInPath('data/loop') then
-    Result := hrpUnresolved;
+    Result := hrpUnresolved
+  else if APath = StandInPath('data/long') then
+    Result := hrpTooLong;
 end;
 
 function StandInUnavailable(const APath: string;
@@ -492,6 +494,10 @@ begin
     @StandInResolve)).ToBe('');
   Expect<string>(CanonicalCapabilityPathWith(
     StandInPath('data/loop/new.txt'), @StandInResolve)).ToBe('');
+  { A path too long for the host to resolve may exist all the same, and a
+    read opens it by its spelling: the walk does not step over it either. }
+  Expect<string>(CanonicalCapabilityPathWith(
+    StandInPath('data/long/key.txt'), @StandInResolve)).ToBe('');
   { Missing below a missing directory: judged by the ancestor that exists. }
   Expect<string>(CanonicalCapabilityPathWith(StandInPath('data/nodir/new.txt'),
     @StandInResolve)).ToBe(StandInPath('real/data/nodir/new.txt'));

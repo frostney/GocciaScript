@@ -177,12 +177,12 @@ begin
     'and any other answer as an existing path with no text form',
     TestHostRealPathFromBytes);
   {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
-  Test('HostRealPathKindOfError reads ENOENT and ENOTDIR as missing and ' +
-    'every other error as unresolved', TestHostRealPathKindOfError);
+  Test('HostRealPathKindOfError reads ENOENT and ENOTDIR as missing, ' +
+    'ENAMETOOLONG as too long and every other error as unresolved',
+    TestHostRealPathKindOfError);
   {$IFEND}
-  Test('HostRealPathIsUnknown is true for an existing path with no text ' +
-    'form and for one the host could not resolve, and for no other answer',
-    TestHostRealPathIsUnknown);
+  Test('HostRealPathIsUnknown is true for every answer but resolved, ' +
+    'missing and unavailable', TestHostRealPathIsUnknown);
   Test('ResolveHostRealPath tells a missing path from a present one',
     TestResolveHostRealPathTellsMissingFromPresent);
   {$IFDEF UNIX}
@@ -1284,7 +1284,7 @@ begin
   Expect<Integer>(Ord(HostRealPathKindOfError(ESysELOOP))).ToBe(
     Ord(hrpUnresolved));
   Expect<Integer>(Ord(HostRealPathKindOfError(ESysENAMETOOLONG))).ToBe(
-    Ord(hrpUnresolved));
+    Ord(hrpTooLong));
   Expect<Integer>(Ord(HostRealPathKindOfError(ESysEIO))).ToBe(
     Ord(hrpUnresolved));
   {$ELSE}
@@ -1296,6 +1296,7 @@ procedure TFileUtilsTests.TestHostRealPathIsUnknown;
 begin
   Expect<Boolean>(HostRealPathIsUnknown(hrpUnrepresentable)).ToBe(True);
   Expect<Boolean>(HostRealPathIsUnknown(hrpUnresolved)).ToBe(True);
+  Expect<Boolean>(HostRealPathIsUnknown(hrpTooLong)).ToBe(True);
   { These three let a caller fall back to the spelling or use the answer. }
   Expect<Boolean>(HostRealPathIsUnknown(hrpResolved)).ToBe(False);
   Expect<Boolean>(HostRealPathIsUnknown(hrpMissing)).ToBe(False);
@@ -1304,13 +1305,17 @@ end;
 
 procedure TFileUtilsTests.TestResolveHostRealPathTellsMissingFromPresent;
 var
-  RealPath: string;
+  RealPath, Again: string;
 begin
   CreateTempFile('present.txt');
   Expect<Integer>(Ord(ResolveHostRealPath(FTempDir + PathDelim +
     'present.txt', RealPath))).ToBe(Ord(hrpResolved));
-  Expect<string>(RealPath).ToBe(CanonicalHostPath(FTempDir + PathDelim +
-    'present.txt'));
+  { The text names the file, and is a real path already: asked again, the
+    host gives it back. }
+  Expect<string>(ExtractFileName(RealPath)).ToBe('present.txt');
+  Expect<Integer>(Ord(ResolveHostRealPath(RealPath, Again))).ToBe(
+    Ord(hrpResolved));
+  Expect<string>(Again).ToBe(RealPath);
   Expect<Integer>(Ord(ResolveHostRealPath(FTempDir + PathDelim +
     'absent.txt', RealPath))).ToBe(Ord(hrpMissing));
   Expect<string>(RealPath).ToBe('');

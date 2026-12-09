@@ -333,6 +333,7 @@ function CanonicalCapabilityPathWith(const APath: string;
   const AResolve: TGocciaHostRealPathResolver): string;
 var
   Expanded, Parent, Canonical, Suffix: string;
+  Kind: THostRealPathKind;
 begin
   Result := '';
   if APath = '' then
@@ -342,26 +343,24 @@ begin
   Parent := Expanded;
   while Parent <> '' do
   begin
-    case AResolve(Parent, Canonical) of
-      hrpResolved:
-        begin
-          Canonical := StripTrailingDelimiter(Canonical);
-          if Suffix = '' then
-            Exit(Canonical);
-          if Canonical[Length(Canonical)] = PathDelim then
-            Exit(Canonical + Suffix);
-          Exit(Canonical + PathDelim + Suffix);
-        end;
-      hrpMissing:
-        ;
-      hrpUnavailable:
-        { The Lakon lane: no ancestor resolves either. }
-        Exit(Expanded);
-    else
-      { It exists, or may: the host would follow its links to a place
-        this spelling does not name, and no ancestor names it either. }
+    Kind := AResolve(Parent, Canonical);
+    { It exists, or may: the host would follow its links to a place this
+      spelling does not name, and no ancestor names it either. }
+    if HostRealPathIsUnknown(Kind) then
       Exit('');
+    { The Lakon lane: no ancestor resolves either. }
+    if Kind = hrpUnavailable then
+      Exit(Expanded);
+    if Kind = hrpResolved then
+    begin
+      Canonical := StripTrailingDelimiter(Canonical);
+      if Suffix = '' then
+        Exit(Canonical);
+      if Canonical[Length(Canonical)] = PathDelim then
+        Exit(Canonical + Suffix);
+      Exit(Canonical + PathDelim + Suffix);
     end;
+    { Missing: the next ancestor up is asked. }
     if IsRootPath(Parent) then
       Break;
     if Suffix = '' then

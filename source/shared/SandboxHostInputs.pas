@@ -74,7 +74,13 @@ type
     { The host path is a symbolic link, or resolves outside its input. Copy-in
       refuses links, so one met here was planted during the run: refused,
       and the run fails. }
-    swaSkipOutside
+    swaSkipOutside,
+    { The host path lies below a path whose real path is unknown
+      (HostRealPathIsUnknown) for a reason other than its length: a link
+      loop, a directory the process may not search, a real path with no text
+      form. Nothing shows the write stays inside its input: refused, and the
+      run fails. }
+    swaSkipUnknownRealPath
   );
 
   TSandboxWriteBackItem = record
@@ -881,23 +887,30 @@ begin
   Result := False;
 end;
 
-{ True when writing AHostPath stays inside the recorded root once symbolic
-  links are resolved: the target itself is not a link, and its nearest
-  existing ancestor resolves inside the root. The walk steps up only past a
-  name the host reports missing (ResolveHostRealPath); an ancestor whose
-  real path is unknown is outside. The write repeats the check component by
-  component (ReplaceHostFileBeneath); this one only lets the plan report
-  such a file instead of failing on it. }
-function WriteStaysInside(const AHostPath, AWriteRoot: string): Boolean;
+{ What the plan does with AHostPath, a changed file under a read-write
+  input whose recorded root is AWriteRoot. swaWrite when the write stays
+  inside the root once symbolic links are resolved: the target itself is not
+  a link, and its nearest ancestor the host resolves is inside the root.
+
+  The walk steps up past a name the host reports missing, and past one too
+  long for the host to resolve (ResolveHostRealPath's hrpTooLong): a
+  directory can sit below a path that long, and the write goes one name at a
+  time from the pinned root, with no such limit and following no link
+  (ReplaceHostFileBeneath). An ancestor whose real path is unknown for
+  another reason gives swaSkipUnknownRealPath. The write repeats the check
+  component by component; this one only lets the plan report such a file
+  instead of failing on it. }
+function WriteBackActionFor(const AHostPath,
+  AWriteRoot: string): TSandboxWriteBackAction;
 var
   Ancestor, CanonicalAncestor: string;
   Kind: THostRealPathKind;
 begin
   if HostPathIsSymlink(ExcludeTrailingPathDelimiter(AHostPath)) then
-    Exit(False);
+    Exit(swaSkipOutside);
   Ancestor := ExcludeTrailingHostPathDelimiter(ExtractFileDir(AHostPath));
   Kind := ResolveHostRealPath(Ancestor, CanonicalAncestor);
-  while (Kind = hrpMissing) and (Ancestor <> '') and
+  while (Kind in [hrpMissing, hrpTooLong]) and (Ancestor <> '') and
      (ExtractFileDir(Ancestor) <> Ancestor) do
   begin
     Ancestor := ExcludeTrailingHostPathDelimiter(ExtractFileDir(Ancestor));
@@ -905,15 +918,18 @@ begin
   end;
   { It exists, or may, and where it leads is unknown. }
   if HostRealPathIsUnknown(Kind) then
-    Exit(False);
+    Exit(swaSkipUnknownRealPath);
   { Nothing up to the root resolves, or the host cannot canonicalize
     (Lakon/WASI, no links): the lexical check in HostPathForSandboxPath
     already holds. }
   if Kind <> hrpResolved then
-    Exit(True);
+    Exit(swaWrite);
   CanonicalAncestor := ExcludeTrailingHostPathDelimiter(CanonicalAncestor);
-  Result := HostPathIsWithin(CanonicalAncestor, AWriteRoot) or
-    HostPathIsWithin(AWriteRoot, CanonicalAncestor);
+  if HostPathIsWithin(CanonicalAncestor, AWriteRoot) or
+     HostPathIsWithin(AWriteRoot, CanonicalAncestor) then
+    Result := swaWrite
+  else
+    Result := swaSkipOutside;
 end;
 
 function TSandboxHostInputs.PlanWriteBack(
@@ -968,10 +984,9 @@ begin
             Result[Count].RelativePath;
         if not Origin.ReadWrite then
           Result[Count].Action := swaSkipReadOnly
-        else if not WriteStaysInside(HostPath, OriginWriteDirectory(Origin)) then
-          Result[Count].Action := swaSkipOutside
         else
-          Result[Count].Action := swaWrite;
+          Result[Count].Action := WriteBackActionFor(HostPath,
+            OriginWriteDirectory(Origin));
       end;
       Inc(Count);
     end;
@@ -1014,6 +1029,14 @@ begin
         Inc(Skipped);
         Result := False;
       end;
+      swaSkipUnknownRealPath:
+      begin
+        AReport.Add(WRITE_BACK_REPORT_PREFIX + APlan[I].HostPath +
+          ' is below a path whose real path ' +
+          HOST_REAL_PATH_UNKNOWN_CLAUSE + '; refused');
+        Inc(Skipped);
+        Result := False;
+      end;
     end;
 
   { Every input written under must still be the directory that was copied.
@@ -1023,8 +1046,8 @@ begin
     none, so nothing is written. }
   Replaced := False;
   for I := 0 to High(APlan) do
-    if (APlan[I].Action in [swaWrite, swaSkipOutside]) and
-       (APlan[I].OriginIndex >= 0) and
+    if (APlan[I].Action in [swaWrite, swaSkipOutside,
+       swaSkipUnknownRealPath]) and (APlan[I].OriginIndex >= 0) and
        FOrigins[APlan[I].OriginIndex].ReadWrite then
     begin
       Origin := FOrigins[APlan[I].OriginIndex];

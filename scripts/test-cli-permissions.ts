@@ -2717,6 +2717,7 @@ console.log("A path whose real path is unknown is refused, never judged by its s
       expectIncludes(below.combined, `Invalid scope for --deny-read: "./data/loop/sub" (${UNRESOLVED_SCOPE})`, "--deny-read below a link loop");
       writeFileSync(join(proj, "goccia.json"), '{"permissions": {"deny-read": ["./data/loop"]}}\n');
       const configured = run(RUNNER, ["main.mjs", "--allow-read=./data"], { cwd: proj });
+      expectExit(configured, 1, "config deny-read on a link loop");
       expectIncludes(configured.combined, `invalid scope in "permissions.deny-read": "./data/loop" (${UNRESOLVED_SCOPE})`, "config deny-read on a link loop");
       expectExcludes(configured.stdout, "READ", "config deny-read on a link loop");
       rmSync(join(proj, "goccia.json"));
@@ -2724,6 +2725,7 @@ console.log("A path whose real path is unknown is refused, never judged by its s
       // A config's output path through such a link cannot be shown to stay in the config's directory.
       writeFileSync(join(proj, "goccia.json"), '{"audit-log": "./data/loop/audit.jsonl"}\n');
       const output = run(RUNNER, ["main.mjs", "--allow-read=./data"], { cwd: proj });
+      expectExit(output, 1, "config output path through a link loop");
       expectIncludes(
         output.combined,
         `"audit-log" writes to ${join(data, "loop", "audit.jsonl")}, which has a real path with no text form in this process, or one the host could not resolve; a config may only write inside its own directory`,

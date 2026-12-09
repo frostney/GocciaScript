@@ -39,14 +39,19 @@ path: a deny that covered nothing the host would open.
 
 The host's answer is a kind, not a string (`ResolveHostRealPath` in `FileUtils`): resolved to this text; missing
 (`realpath` failed with ENOENT or ENOTDIR, or the name is empty or has an unpaired surrogate, which no host file
-can have); exists, with a real path that has no text form here; the host could not answer (any other error); and, on
-the Lakon lane, no canonicalization at all.
+can have); exists, with a real path that has no text form here; too long for the host to resolve (ENAMETOOLONG: a
+name longer than the file system allows, or a path longer than the platform's limit as it is spelled or once its
+links are followed); the host could not answer (any other error); and, on the Lakon lane, no canonicalization at
+all. Every answer but "resolved", "missing" and the Lakon one leaves the real path unknown
+(`HostRealPathIsUnknown`), so an answer added later is unknown until it is named otherwise.
 
 1. **Only a missing path is judged by an ancestor.** `CanonicalCapabilityPath` steps up past a path the host
    reports missing and stops at the first one that exists. When that one's real path is unknown, the answer is the
    empty string, and every capability check reads it as a refusal: `read` and `ffi` deny the request whatever the
    grants, unscoped grants included, and the project and package exemptions do not apply. A missing name below such
-   a link is refused too, because the walk meets the link before it reaches the granted directory.
+   a link is refused too, because the walk meets the link before it reaches the granted directory. A name or a path
+   too long for the host is not "missing", whether or not anything is there: `realpath` gives one error for a name
+   no file can have and for a file below an over-long directory, and the limit on a name depends on the file system.
 2. **A scope of that kind is an invalid value.** `Allow` and `Deny` raise `EGocciaCapabilityScopeUnresolved`, and the
    command line and config files report it as an invalid scope with the reason. A deny scope that silently covers
    nothing, or an allow scope that covers the link's target, is never taken.
@@ -57,8 +62,15 @@ the Lakon lane, no canonicalization at all.
    not resolve it, so no ffi scope describes it`.
 4. **The callers that confine a write or a package by real path take the same answer.** A config's output path and
    a sandbox `copy-rw` path are refused when they reach such a path, a write-back target below one is skipped and
-   reported, and a package's export target is not taken to be inside its package. Callers that only label a path
-   (diagnostics, a bundle's collision check, the base directory of a relative import) keep its spelling.
+   reported (`is below a path whose real path has no text form in this process, or the host could not resolve it;
+   refused`), and a package's export target is not taken to be inside its package. Callers that only label a path
+   (the bundler's output collision check, a virtual module's key and the directory its relative addresses resolve
+   from) keep its spelling.
+5. **A write-back looks past a path that is only too long.** The write-back plan steps up past a path too long for
+   the host to resolve, as it does past a missing one. The write itself goes one name at a time from the pinned
+   input directory, follows no link and has no path limit, so it is the check that holds, and a file a script wrote
+   deeper than the limit is written back as it was before this decision. A read has no such walk: it opens the
+   path by its spelling, so for a read "too long" stays unknown.
 
 The Lakon lane has no canonicalization and keeps its lexical check: it never produces the "unknown" answer.
 
@@ -79,6 +91,10 @@ by its spelling; [#2878](https://github.com/frostney/GocciaScript/issues/2878) t
 - A file whose real path is longer than the platform's limit cannot be read under any grant, where it was read
   through a shorter spelling before. Resolving such a path name by name would give it a real path again; this
   decision does not do that.
+- A name or a path too long for the host is a `PermissionDenied` with the reason above, where the host said the file
+  does not exist, and a scope that names one is an error at start.
+- A write-back target below a link loop or a directory the process may not search is skipped with the report line
+  above and the run exits 1; before, the write itself failed there with the host's error.
 - With `--allow-read` unscoped, such a path is still refused. An unscoped grant with no deny scope could have
   allowed it safely, but one rule for every capability path keeps "unknown" from ever meaning "allowed".
 - A read scope cannot name a directory whose own name is not UTF-8: the command line and a config are text. That is

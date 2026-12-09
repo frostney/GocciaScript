@@ -153,9 +153,17 @@ type
       the bytes `realpath` returned are not UTF-8. }
     hrpUnrepresentable,
     { The host could not answer, so the path may exist: `realpath` failed
-      with any other error (EACCES, ELOOP, ENAMETOOLONG, EIO, ...) or
-      returned more than its buffer holds. }
+      with an error not named here (EACCES, ELOOP, EIO, ...) or returned
+      more than its buffer holds. }
     hrpUnresolved,
+    { The host resolves no path this long, so the path may exist: `realpath`
+      failed with ENAMETOOLONG, for a name longer than the file system
+      allows, or a path longer than the platform's limit as it is spelled or
+      once its links are followed. A file can sit below a path that long,
+      reached one name at a time; that is how a write beneath a pinned
+      directory goes (ReplaceHostFileBeneath), and why the write-back plan
+      looks past this answer where it would refuse hrpUnresolved. }
+    hrpTooLong,
     { This build has no canonicalization: the Lakon/WASI lane, whose virtual
       filesystem has no symbolic links. }
     hrpUnavailable);
@@ -163,15 +171,16 @@ type
 { APath's real path, every symbolic link along it resolved, in ARealPath
   when the result is hrpResolved and '' otherwise. A caller that judges a
   path may fall back to its spelling only for hrpMissing and hrpUnavailable
-  (nothing can be followed); for hrpUnrepresentable and hrpUnresolved
+  (nothing can be followed); for every other answer but hrpResolved
   (HostRealPathIsUnknown) the host may open something the spelling does not
   describe. }
 function ResolveHostRealPath(const APath: string;
   out ARealPath: string): THostRealPathKind;
 
-{ True for the two answers that leave a real path unknown although the path
-  exists or may exist: hrpUnrepresentable and hrpUnresolved. Code that
-  confines by real path refuses such a path. }
+{ True for the answers that leave a real path unknown although the path
+  exists or may exist: every one but hrpResolved, hrpMissing and
+  hrpUnavailable, so an answer added later is unknown until it is named
+  here. Code that confines by real path refuses such a path. }
 function HostRealPathIsUnknown(const AKind: THostRealPathKind): Boolean;
 
 const
@@ -191,7 +200,8 @@ function HostRealPathFromBytes(const ABytes: TBytes;
 
 {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
 { The result of a failed `realpath` with error number AErrorNumber:
-  hrpMissing for ENOENT and ENOTDIR, hrpUnresolved for every other. }
+  hrpMissing for ENOENT and ENOTDIR, hrpTooLong for ENAMETOOLONG,
+  hrpUnresolved for every other. }
 function HostRealPathKindOfError(const AErrorNumber: LongInt): THostRealPathKind;
 {$IFEND}
 
@@ -892,9 +902,13 @@ begin
     ENOTDIR: a component used as a directory is not one. Neither leaves
     anything to open, so the path may be judged by an existing ancestor.
     Every other error (EACCES, ELOOP, ENAMETOOLONG, EIO, ENOMEM) says the
-    host could not finish, not that nothing is there. }
+    host could not finish, not that nothing is there; ENAMETOOLONG has an
+    answer of its own because a write that goes one name at a time is not
+    held to it. }
   if (AErrorNumber = ESysENOENT) or (AErrorNumber = ESysENOTDIR) then
     Result := hrpMissing
+  else if AErrorNumber = ESysENAMETOOLONG then
+    Result := hrpTooLong
   else
     Result := hrpUnresolved;
 end;
@@ -978,7 +992,7 @@ end;
 
 function HostRealPathIsUnknown(const AKind: THostRealPathKind): Boolean;
 begin
-  Result := AKind in [hrpUnrepresentable, hrpUnresolved];
+  Result := not (AKind in [hrpResolved, hrpMissing, hrpUnavailable]);
 end;
 
 function CanonicalHostPath(const APath: string): string;
