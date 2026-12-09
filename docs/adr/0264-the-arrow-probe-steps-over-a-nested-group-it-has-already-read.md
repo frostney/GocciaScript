@@ -4,7 +4,9 @@
 **Area:** `parser`, `lexer`
 **Related:** [ADR 0079](0079-keep-speculatively-scanned-tokens.md), [Profiling](../profiling.md),
 [#2872](https://github.com/frostney/GocciaScript/issues/2872),
-[#2882](https://github.com/frostney/GocciaScript/issues/2882)
+[#2882](https://github.com/frostney/GocciaScript/issues/2882),
+[#2884](https://github.com/frostney/GocciaScript/issues/2884),
+[#2885](https://github.com/frostney/GocciaScript/issues/2885)
 
 ## Context
 
@@ -55,13 +57,21 @@ to its closing bracket instead of reading the tokens between.
 
 ## Consequences
 
-- Nested arrow defaults, patterns and parenthesized groups parse in time proportional to the source: the 100,000-deep
-  case above is refused in under 0.1 s, and the valid program with 1,000 nested defaults parses in under 0.1 s. The
-  error and its position are unchanged.
-- A refusal at the nesting limit still costs one pass over the source and no longer grows with the depth: the probe
-  reads the group to give the verdict it gave before, and only then does the parser descend and meet the limit.
+- Nested arrow defaults, patterns and parenthesized groups parse in time proportional to the source, with the
+  exceptions below: the 100,000-deep case above is refused in under 0.1 s, and the valid program with 1,000 nested
+  defaults parses in under 0.1 s. The error and its position are unchanged.
+- A refusal at the nesting limit of a nest whose brackets pair up still costs one pass over the source and no longer
+  grows with the depth: the probe reads the group to give the verdict it gave before, and only then does the parser
+  descend and meet the limit.
+- A bracket that pairs with none (a `[` closed by a `)`, a stray `]`) leaves every group still open around it
+  unrecorded, so a nest around one is still read once per level until the parser meets the nesting limit. Such a
+  file is always a syntax error. 100,000 nested defaults around `[1)` (1.1 MB) are refused in 3.1 s, where they took
+  2.8 to 2.9 s before this change (#2885).
 - A group that holds a `/` or a template with substitutions is still dropped and lexed again as ADR 0079 describes,
   and so is one behind a `>=`, `>>=` or `>>>=` that TypeScript type syntax split; the records go with the dropped
   tokens. Nesting those is still read once per level (#2882).
+- The probe's type scan is not covered. After a `:` behind a parenthesized group or a parameter name the probe reads
+  what follows as a type through `CollectTypeAnnotation`, which neither records nor steps over groups, so
+  conditionals nested in their alternates are still read once per level (#2884).
 - The other probes (`IsMatchExpressionAhead`, `LooksLikeTraditionalForHeader`, the TypeScript type-argument probe)
   neither record nor step over groups; their nested cost is unchanged.
