@@ -31,6 +31,18 @@ echo "$sha256  $work/$asset" | sha256sum -c - > /dev/null || {
   exit 1
 }
 mkdir -p "$dest"
-unzip -q -o -j "$work/$asset" "$bin/icuin${major}.dll" "$bin/icuuc${major}.dll" "$bin/icudt${major}.dll" -d "$dest"
-unzip -q -o -p "$work/$asset" LICENSE > "$dest/ICU-LICENSE.txt"
+dlls=("$bin/icuin${major}.dll" "$bin/icuuc${major}.dll" "$bin/icudt${major}.dll")
+# Git for Windows' bash has no unzip since the windows-2025-vs2026 image of 7 December 2026; 7-Zip is on every
+# Windows image
+if command -v unzip > /dev/null; then
+  unzip -q -o -j "$work/$asset" "${dlls[@]}" -d "$dest"
+  unzip -q -o -p "$work/$asset" LICENSE > "$dest/ICU-LICENSE.txt"
+else
+  7z e -y -bso0 -bsp0 -o"$dest" "$work/$asset" "${dlls[@]}"
+  7z e -so "$work/$asset" LICENSE > "$dest/ICU-LICENSE.txt"
+fi
+for f in "${dlls[@]}"; do
+  [ -s "$dest/$(basename "$f")" ] || { echo "::error::$asset did not give $f" >&2; exit 1; }
+done
+[ -s "$dest/ICU-LICENSE.txt" ] || { echo "::error::$asset did not give LICENSE" >&2; exit 1; }
 echo "ICU ${version} for ${target}: $(cd "$dest" && ls icu*${major}.dll | tr '\n' ' ')"

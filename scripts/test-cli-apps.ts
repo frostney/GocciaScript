@@ -51,11 +51,12 @@ import {
   FUZZHARNESS,
 } from "./test-cli/binaries";
 import { containsLine, normalizeLineEndings, runLoaderJson } from "./test-cli/assertions";
+import { ASCII_LOCALE } from "./test-cli/host-paths";
 import { verifySandboxFileEncoding } from "./test-cli-output-encoding";
 import { makeTmpFactory, clean } from "./test-cli/tmpdir";
 import { parseSectionArgs, SectionRunner } from "./test-cli/sections";
 import { runWithPeakRss, assertPeakRssBelow } from "./test-cli/rss";
-import { verifyAllocationProfiles, verifyCompileCounterGrowth, verifyCompileProfiles, verifyDirectoryProfiles, verifyModuleProfiles, verifyRecursiveTotals, verifyTypeArgumentProbeBound } from "./test-cli-profiling";
+import { verifyAllocationProfiles, verifyArrowProbeBound, verifyCompileCounterGrowth, verifyCompileProfiles, verifyDirectoryProfiles, verifyModuleProfiles, verifyRecursiveTotals, verifyTypeArgumentProbeBound } from "./test-cli-profiling";
 import { verifyAotModules } from "./test-cli-aot";
 import { verifyBundlerLayout } from "./test-cli-bundler-layout";
 import { verifyBundlerReproducibility, verifyBundlerPrivateIsolation } from "./test-cli-bundler-reproducibility";
@@ -10333,6 +10334,7 @@ await section("Allocation profiling: host callbacks and native re-entry...", ver
 await section("Compile profiling: per-function parse and compile records...", verifyCompileProfiles);
 await section("Compile profiling: every counter grows with its shape...", verifyCompileCounterGrowth);
 await section("Compile profiling: a chain of '<' costs probe tokens in proportion to its length...", verifyTypeArgumentProbeBound);
+await section("Compile profiling: nested arrow parameter groups cost probe tokens in proportion to their size...", verifyArrowProbeBound);
 
 await section("Directory profiling: all files, modes and deterministic captures...", verifyDirectoryProfiles);
 await section("Function profiling: module evaluation across awaits and source-goal retries...", verifyModuleProfiles);
@@ -11717,6 +11719,122 @@ await section("Runner sandbox mode: a nested isolated child cannot read the pare
       throw new Error(
         `Sandbox mode: expected the isolated child to lack FS access to /parent_secret.js, got: ${combined}`,
       );
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner sandbox mode: a nested child's first use of Temporal and Intl reads as the engine without deferred set-up...", async () => {
+  // ADR 0266: Temporal and Intl are set up on their first use. A sandbox child is an engine of its own on a thread
+  // of its own; its first use, by each path below, under the parent's deadline and instruction limit, must print
+  // what it prints when every build runs with the engine's set-up (GOCCIA_LAZY_SETUP=0).
+  const tmp = makeNativeTmp();
+  try {
+    const child = [
+      "const keys = (o) => Reflect.ownKeys(o).map(String).join(',');",
+      "const before = [keys(globalThis), keys(Number.prototype), keys(Date.prototype), keys(String.prototype)].join('|');",
+      "console.log('in:', 'Temporal' in globalThis, 'Intl' in globalThis, Object.keys(globalThis).includes('Temporal'));",
+      "const d = Object.getOwnPropertyDescriptor(globalThis, 'Temporal');",
+      "console.log('desc:', typeof d.value, d.writable, d.enumerable, d.configurable, 'get' in d);",
+      "console.log('delete Intl:', delete globalThis.Intl, typeof globalThis.Intl);",
+      "console.log('locale:', (1234.5).toLocaleString('de'), 'a'.localeCompare('b'));",
+      "try { Temporal.PlainDate.from('bad'); } catch (e) { console.log('throws:', e.name); }",
+      "console.log('date:', Temporal.PlainDate.from('2020-01-02').add({ days: 1 }).toString());",
+      "const after = [keys(globalThis), keys(Number.prototype), keys(Date.prototype), keys(String.prototype)].join('|');",
+      "console.log('keys kept:', before.replace(',Intl', '') === after.replace(',Intl', ''), after.includes('Intl'));",
+    ].join("\n");
+    const tree = writeSandboxTree(tmp, [
+      { path: "/child.js", text: child },
+      {
+        path: "/main.js",
+        text: [
+          'import { runScript } from "goccia";',
+          'const isolated = runScript("/child.js", { sandbox: true, copy: [{ path: "/child.js", text: ' +
+            JSON.stringify(child) +
+            " }] });",
+          "console.log(isolated.ok, isolated.stdout, isolated.stderr);",
+          'const shared = runScript("/child.js");',
+          "console.log(shared.ok, shared.stdout, shared.stderr);",
+          "console.log('parent:', typeof Temporal, Reflect.ownKeys(globalThis).includes('Intl'));",
+        ].join("\n"),
+      },
+    ]);
+    const run = (env: Record<string, string>, maxInstructions = 200_000_000) =>
+      Bun.spawnSync(
+        [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module", "--timeout=60s", `--max-instructions=${maxInstructions}`],
+        { stdout: "pipe", stderr: "pipe", env: { ...process.env, ...env } },
+      );
+    const deferred = run({});
+    const eager = run({ GOCCIA_LAZY_SETUP: "0" });
+    const deferredOut = normalizeLineEndings(deferred.stdout.toString());
+    const eagerOut = normalizeLineEndings(eager.stdout.toString());
+    // Both engines read the same declarations, so an attribute the declaration gets wrong would match in both: hold
+    // the eager run to the standard's answers too (Temporal is writable, configurable and not enumerable).
+    const expected = ["in: true true false", "desc: object true false true false", "delete Intl: true undefined", "date: 2020-01-03", "keys kept: true false"];
+    if (eager.exitCode !== 0 || !expected.every((line) => eagerOut.split("\n").filter((l) => l.endsWith(line)).length === 2))
+      throw new Error(`Sandbox first use: the eager run failed (exit ${eager.exitCode}): ${eagerOut}${eager.stderr.toString()}`);
+    if (deferred.exitCode !== eager.exitCode || deferredOut !== eagerOut)
+      throw new Error(
+        `Sandbox first use: deferred set-up printed\n${deferredOut}${deferred.stderr.toString()}\nwhere the eager engine printed\n${eagerOut}`,
+      );
+    // The children's instructions count against the parent's limit. The smallest limit under which the eager run
+    // prints all of it is the deferred run's too, not one less: a child is charged nothing for its builds.
+    const finishes = (env: Record<string, string>, maxInstructions: number) => {
+      const r = run(env, maxInstructions);
+      return r.exitCode === 0 && normalizeLineEndings(r.stdout.toString()) === eagerOut;
+    };
+    let fails = 0;
+    let least = 200_000_000;
+    while (least - fails > 1) {
+      const mid = Math.floor((fails + least) / 2);
+      if (finishes({ GOCCIA_LAZY_SETUP: "0" }, mid)) least = mid;
+      else fails = mid;
+    }
+    if (!finishes({}, least) || finishes({}, least - 1))
+      throw new Error(`Sandbox first use: the eager run needs ${least} instructions, the deferred run does not finish under exactly that many`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("TestRunner: the prelude tripwire watches Temporal's and Intl's builds, not what was built before...", async () => {
+  // ADR 0266: tests/built-ins/prelude-intrinsics/lazy-setup-*-first.js watch a first use of Temporal and Intl with
+  // every intrinsic wired and expect no lookup. That holds in every mode, so they pass whenever the builds ran, and
+  // print what each watch allocated: with deferred set-up a build's worth, with GOCCIA_LAZY_SETUP=0 or heap snapshots
+  // (which name every built-in before the file runs) next to nothing. A tripwire or a harness that set them up before
+  // the watch would leave the first case with next to nothing too.
+  const tmp = makeNativeTmp();
+  try {
+    const dir = "tests/built-ins/prelude-intrinsics";
+    const uses: Record<string, string[]> = {
+      "lazy-setup-temporal-first.js": ["Temporal", "Number.prototype.toLocaleString"],
+      "lazy-setup-intl-first.js": ["Intl"],
+    };
+    const BUILD_BYTES = 32 * 1024;
+    for (const [mode, env, args] of [
+      ["deferred", {}, []],
+      ["eager", { GOCCIA_LAZY_SETUP: "0" }, []],
+      ["heap-snapshots", {}, ["--heap-snapshots"]],
+    ] as const) {
+      for (const [file, names] of Object.entries(uses)) {
+        const log = join(tmp, `${file}.${mode}.log`);
+        const r = Bun.spawnSync([TESTRUNNER, "-P", join(dir, file), "--no-progress", `--log=${log}`, ...args], {
+          stdout: "pipe",
+          stderr: "pipe",
+          env: { ...process.env, ...env },
+        });
+        if (r.exitCode !== 0)
+          throw new Error(`Tripwire first use (${mode}): ${file} failed: ${r.stdout.toString()}${r.stderr.toString()}`);
+        const text = existsSync(log) ? readFileSync(log, "utf8") : "";
+        for (const name of names) {
+          const m = text.match(new RegExp(`first use allocated: ${name.replaceAll(".", "\\.")} (\\d+)`));
+          if (!m) throw new Error(`Tripwire first use (${mode}): ${file} printed no allocation for ${name}: ${text}`);
+          const bytes = Number(m[1]);
+          if (mode === "deferred" ? bytes <= BUILD_BYTES : bytes > BUILD_BYTES)
+            throw new Error(`Tripwire first use (${mode}): the watch of ${name} allocated ${bytes} bytes`);
+        }
+      }
+    }
   } finally {
     clean(tmp);
   }
@@ -13399,6 +13517,352 @@ await section("Runner sandbox mode: --copy-rw writes back only read-write inputs
   } finally {
     clean(tmp);
   }
+});
+
+/**
+ * The environment of a run with no locale variable but those in `assignments`
+ * (LANG, LC_ALL or LC_CTYPE), so the process code page follows only them.
+ */
+const localeEnv = (assignments: Record<string, string>): Record<string, string | undefined> => {
+  const env: Record<string, string | undefined> = { ...process.env };
+  delete env.LANG;
+  delete env.LC_ALL;
+  delete env.LC_CTYPE;
+  return { ...env, ...assignments };
+};
+
+// Every name a guest prints goes through this escape, so the output is ASCII whatever the locale makes of a name.
+const SANDBOX_NAME_ESCAPE =
+  'const esc = (s) => s.replace(/[^\\x20-\\x7e]/g, (c) => "\\\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));';
+
+await section("Runner sandbox mode: a file's name is the script's string under every locale (#2871)...", async () => {
+  // Each row of the issue's tables is its own check; every failing row is reported, not only the first.
+  const failures: string[] = [];
+  const check = (row: string, ok: boolean, detail: string): void => {
+    if (!ok) failures.push(`${row}: ${detail}`);
+  };
+  // A JSON diff's changes. Text that does not parse, or a file that is not there, gives none, so its row fails on its own.
+  const diffChanges = (text: string): any[] => {
+    try {
+      const changes = JSON.parse(text).changes;
+      return Array.isArray(changes) ? changes : [];
+    } catch {
+      return [];
+    }
+  };
+  const diffFileChanges = (path: string): any[] => (existsSync(path) ? diffChanges(readFileSync(path, "utf-8")) : []);
+  // Windows makes UTF-8 the process code page whatever a locale variable says, so only the default locale runs there.
+  const localeDecidesCodePage = process.platform !== "win32";
+  const asciiLocales: [string, Record<string, string>][] = [["no locale variable", {}]];
+  if (localeDecidesCodePage) asciiLocales.push(["LC_ALL=C", ASCII_LOCALE]);
+  const tmp = makeNativeTmp();
+  try {
+    // inside.js: two names that differ only in a non-ASCII character are two files, listed as written.
+    const inside = join(tmp, "inside");
+    mkdirSync(inside, { recursive: true });
+    writeFileSync(join(inside, "inside.js"), [
+      'import { writeFileSync, readFileSync, readdirSync, existsSync } from "fs";',
+      SANDBOX_NAME_ESCAPE,
+      'writeFileSync("/\\u00e9.txt", "a");',
+      'writeFileSync("/\\u00fc.txt", "bb");',
+      'console.log(JSON.stringify([readFileSync("/\\u00e9.txt", "utf8"), existsSync("/?.txt"), readdirSync("/").map(esc)]));',
+      "",
+    ].join("\n"));
+    for (const [label, assignments] of asciiLocales) {
+      const proc = Bun.spawnSync([resolve(RUNNER), "inside.js", "--sandbox"], {
+        cwd: inside, env: localeEnv(assignments), stdout: "pipe", stderr: "pipe",
+      });
+      const stdout = proc.stdout.toString().trim();
+      let out: [string, boolean, string[]] = ["", true, []];
+      try {
+        out = JSON.parse(stdout);
+      } catch {
+        failures.push(`inside.js with ${label}: exit=${proc.exitCode} stdout=${stdout} stderr=${proc.stderr.toString()}`);
+        continue;
+      }
+      check(`inside.js with ${label}, content of /é.txt`, out[0] === "a", `expected a, got ${out[0]}`);
+      check(`inside.js with ${label}, existsSync("/?.txt")`, out[1] === false, `expected false, got ${out[1]}`);
+      check(
+        `inside.js with ${label}, readdirSync("/")`,
+        JSON.stringify(out[2]) === '["inside.js","\\\\u00e9.txt","\\\\u00fc.txt"]',
+        `expected inside.js, \\u00e9.txt, \\u00fc.txt, got ${JSON.stringify(out[2])}`,
+      );
+    }
+
+    // rw.js under --copy-rw: the diff names each file once under its own name, and the write-back writes a name the
+    // locale's encoding spells and skips, reports and fails on one it cannot.
+    const rwScript = [
+      'import { writeFileSync } from "fs";',
+      'writeFileSync("/tree/\\u00e9.txt", "a");',
+      'writeFileSync("/tree/\\u00fc.txt", "bb");',
+      'writeFileSync("/tree/plain.txt", "ccc");',
+      "",
+    ].join("\n");
+    const hostFiles = (tree: string): string =>
+      JSON.stringify(readdirSync(tree).sort().map((name) => [name, readFileSync(join(tree, name), "utf-8")]));
+    for (const [label, assignments] of asciiLocales) {
+      const env = localeEnv(assignments);
+      const work = join(tmp, `rw-${Object.keys(assignments).length}`);
+      mkdirSync(join(work, "tree"), { recursive: true });
+      writeFileSync(join(work, "rw.js"), rwScript);
+      // the diff in a file is UTF-8 whatever the locale, so it shows the names exactly
+      const proc = Bun.spawnSync(
+        [resolve(RUNNER), "rw.js", "--copy-rw", "tree", "--diff=json", "--diff-file=diff.json"],
+        { cwd: work, env, stdout: "pipe", stderr: "pipe" },
+      );
+      const stderr = normalizeLineEndings(proc.stderr.toString());
+      const creates = diffFileChanges(join(work, "diff.json"))
+        .filter((c: any) => c.kind === "create")
+        .map((c: any) => [c.path, c.newBytes]);
+      const expectedCreates = [["/tree/plain.txt", 3], ["/tree/é.txt", 1], ["/tree/ü.txt", 2]];
+      check(
+        `rw.js --copy-rw with ${label}, create entries`,
+        JSON.stringify(creates) === JSON.stringify(expectedCreates),
+        `expected ${JSON.stringify(expectedCreates)}, got ${JSON.stringify(creates)}`,
+      );
+      // the printed diff has the same entries, each once, whatever a locale does to the name's spelling
+      mkdirSync(join(work, "empty"));
+      const printedProc = Bun.spawnSync([resolve(RUNNER), "rw.js", "--sandbox", "--copy", "empty=/tree", "--diff=json"], {
+        cwd: work, env, stdout: "pipe", stderr: "pipe",
+      });
+      const printed = diffChanges(printedProc.stdout.toString()).filter((c: any) => c.kind === "create");
+      check(
+        `rw.js --diff=json on stdout with ${label}, create entries`,
+        printedProc.exitCode === 0 && JSON.stringify(printed.map((c: any) => c.newBytes)) === "[3,1,2]",
+        `expected sizes 3, 1, 2, got ${printedProc.stdout.toString()}`,
+      );
+      if (label === "LC_ALL=C") {
+        const skipped =
+          " has a character in its name that this locale's encoding cannot spell, skipped (run under a UTF-8 locale to write it back)";
+        check(
+          `rw.js --copy-rw with ${label}, files on the host`,
+          hostFiles(join(work, "tree")) === JSON.stringify([["plain.txt", "ccc"]]),
+          `expected only plain.txt, got ${hostFiles(join(work, "tree"))}`,
+        );
+        check(
+          `rw.js --copy-rw with ${label}, report and exit status`,
+          proc.exitCode === 1 &&
+            stderr.split("\n").filter((line) => line.startsWith("write-back: ") && line.endsWith(skipped)).length === 2 &&
+            containsLine(stderr, `write-back: ${join(work, "tree", "plain.txt")}`) &&
+            containsLine(stderr, "write-back: 1 file(s) written, 2 skipped"),
+          `expected the two names skipped and reported and exit 1, got exit=${proc.exitCode} stderr=${stderr}`,
+        );
+      } else {
+        const expectedHost = JSON.stringify([["plain.txt", "ccc"], ["é.txt", "a"], ["ü.txt", "bb"]]);
+        check(
+          `rw.js --copy-rw with ${label}, files on the host`,
+          hostFiles(join(work, "tree")) === expectedHost,
+          `expected ${expectedHost}, got ${hostFiles(join(work, "tree"))}`,
+        );
+        check(
+          `rw.js --copy-rw with ${label}, report and exit status`,
+          proc.exitCode === 0 && containsLine(stderr, "write-back: 3 file(s) written, 0 skipped"),
+          `expected 3 written and exit 0, got exit=${proc.exitCode} stderr=${stderr}`,
+        );
+      }
+    }
+
+    // Pairs that one locale or another merged: two files in each, in code point order, under every locale here.
+    // The engine takes its code page from the locale's name alone, so these rows need no installed locale.
+    const pairs = join(tmp, "pairs");
+    mkdirSync(pairs, { recursive: true });
+    writeFileSync(join(pairs, "pairs.js"), [
+      'import { writeFileSync, readFileSync, readdirSync, mkdirSync } from "fs";',
+      SANDBOX_NAME_ESCAPE,
+      'const pairs = [["\\u00e9", "\\u00fc"], ["\\u20ac", "\\u0142"], ["\\u{1F600}", "\\u{1F601}"], ["\\uD800", "\\uD801"], ["a", "A"]];',
+      "const out = pairs.map(([first, second], i) => {",
+      "  try {",
+      '    mkdirSync("/p" + i);',
+      '    writeFileSync("/p" + i + "/" + first + ".txt", "first");',
+      '    writeFileSync("/p" + i + "/" + second + ".txt", "second");',
+      '    return [readFileSync("/p" + i + "/" + first + ".txt", "utf8"), readdirSync("/p" + i).map(esc)];',
+      "  } catch (e) {",
+      "    return [String(e.message), []];",
+      "  }",
+      "});",
+      "console.log(JSON.stringify(out));",
+      "",
+    ].join("\n"));
+    const pairNames = ["é and ü", "€ and ł", "U+1F600 and U+1F601", "unpaired U+D800 and U+D801", "a and A"];
+    const expectedPairs = [
+      ["first", ["\\u00e9.txt", "\\u00fc.txt"]],
+      ["first", ["\\u0142.txt", "\\u20ac.txt"]],
+      ["first", ["\\ud83d\\ude00.txt", "\\ud83d\\ude01.txt"]],
+      ["first", ["\\ud800.txt", "\\ud801.txt"]],
+      ["first", ["A.txt", "a.txt"]],
+    ];
+    const pairLocales: [string, Record<string, string>][] = [...asciiLocales];
+    if (localeDecidesCodePage) {
+      pairLocales.push(
+        ["LANG=de_DE.ISO-8859-1", { LANG: "de_DE.ISO-8859-1" }],
+        ["LANG=de_DE.ISO-8859-15", { LANG: "de_DE.ISO-8859-15" }],
+      );
+    }
+    for (const [label, assignments] of pairLocales) {
+      const proc = Bun.spawnSync([resolve(RUNNER), "pairs.js", "--sandbox"], {
+        cwd: pairs, env: localeEnv(assignments), stdout: "pipe", stderr: "pipe",
+      });
+      let out: unknown[] = [];
+      try {
+        out = JSON.parse(proc.stdout.toString());
+      } catch {
+        failures.push(`pairs.js with ${label}: exit=${proc.exitCode} stdout=${proc.stdout.toString()} stderr=${proc.stderr.toString()}`);
+        continue;
+      }
+      expectedPairs.forEach((expected, i) =>
+        check(
+          `names that differ only in ${pairNames[i]}, with ${label}`,
+          JSON.stringify(out[i]) === JSON.stringify(expected),
+          `expected two files ${JSON.stringify(expected)}, got ${JSON.stringify(out[i])}`,
+        ),
+      );
+    }
+
+    // A module's own address spells each name as its UTF-8 bytes under every locale: a module reads a file beside it
+    // through import.meta.url, import.meta.resolve names the file an import would load, and two modules whose names
+    // differ only in a non-ASCII character have two addresses.
+    const modules = join(tmp, "modules");
+    mkdirSync(modules, { recursive: true });
+    const besideSource = [
+      'import { readFileSync } from "fs";',
+      'export const beside = readFileSync(decodeURIComponent(new URL("./data.txt", import.meta.url).pathname), "utf8");',
+      'export const resolved = import.meta.resolve("./\\u00fc.js");',
+      "",
+    ].join("\n");
+    writeFileSync(join(modules, "modules.js"), [
+      'import { writeFileSync, mkdirSync } from "fs";',
+      'mkdirSync("/d\\u00e9");',
+      'writeFileSync("/d\\u00e9/data.txt", "beside");',
+      'writeFileSync("/d\\u00e9/\\u00e9.js", "export const url = import.meta.url;");',
+      'writeFileSync("/d\\u00e9/\\u00fc.js", "export const url = import.meta.url;");',
+      `writeFileSync("/d\\u00e9/beside.js", ${JSON.stringify(besideSource)});`,
+      "const out = [];",
+      "try {",
+      '  const beside = await import("/d\\u00e9/beside.js");',
+      "  out.push(beside.beside, beside.resolved);",
+      "} catch (e) {",
+      "  out.push(String(e.message), \"\");",
+      "}",
+      'out.push((await import("/d\\u00e9/\\u00e9.js")).url, (await import("/d\\u00e9/\\u00fc.js")).url);',
+      "console.log(JSON.stringify(out));",
+      "",
+    ].join("\n"));
+    const expectedModules = ["beside", "file:///d%C3%A9/%C3%BC.js", "file:///d%C3%A9/%C3%A9.js", "file:///d%C3%A9/%C3%BC.js"];
+    const moduleRows = [
+      "a file read through import.meta.url",
+      "import.meta.resolve of a module beside it",
+      "import.meta.url of é.js",
+      "import.meta.url of ü.js",
+    ];
+    for (const [label, assignments] of pairLocales) {
+      const proc = Bun.spawnSync([resolve(RUNNER), "modules.js", "--sandbox"], {
+        cwd: modules, env: localeEnv(assignments), stdout: "pipe", stderr: "pipe",
+      });
+      let out: unknown[] = [];
+      try {
+        out = JSON.parse(proc.stdout.toString());
+      } catch {
+        failures.push(`modules.js with ${label}: exit=${proc.exitCode} stdout=${proc.stdout.toString()} stderr=${proc.stderr.toString()}`);
+        continue;
+      }
+      expectedModules.forEach((expected, i) =>
+        check(`${moduleRows[i]}, with ${label}`, out[i] === expected, `expected ${expected}, got ${JSON.stringify(out[i])}`),
+      );
+    }
+
+    // An unpaired surrogate has no host name in any locale: skipped and reported, while the JSON diff keeps it as \u.
+    const lone = join(tmp, "lone");
+    mkdirSync(join(lone, "tree"), { recursive: true });
+    writeFileSync(join(lone, "lone.js"), [
+      'import { writeFileSync } from "fs";',
+      'writeFileSync("/tree/\\uD800.txt", "a");',
+      'writeFileSync("/tree/\\uD801.txt", "bb");',
+      'writeFileSync("/tree/plain.txt", "ccc");',
+      "",
+    ].join("\n"));
+    const loneProc = Bun.spawnSync([resolve(RUNNER), "lone.js", "--copy-rw", "tree", "--diff-file=diff.json"], {
+      cwd: lone, env: localeEnv({}), stdout: "pipe", stderr: "pipe",
+    });
+    const loneStderr = normalizeLineEndings(loneProc.stderr.toString());
+    const loneSkip = " has an unpaired surrogate in its name, which no host file name spells, skipped";
+    check(
+      "unpaired-surrogate names under --copy-rw, report and exit status",
+      loneProc.exitCode === 1 &&
+        loneStderr.split("\n").filter((line) => line.endsWith(loneSkip)).length === 2 &&
+        containsLine(loneStderr, "write-back: 1 file(s) written, 2 skipped"),
+      `expected both skipped and reported and exit 1, got exit=${loneProc.exitCode} stderr=${loneStderr}`,
+    );
+    check(
+      "unpaired-surrogate names under --copy-rw, files on the host",
+      JSON.stringify(readdirSync(join(lone, "tree"))) === '["plain.txt"]',
+      `expected only plain.txt, got ${JSON.stringify(readdirSync(join(lone, "tree")))}`,
+    );
+    const loneDiff = existsSync(join(lone, "diff.json")) ? readFileSync(join(lone, "diff.json"), "utf-8") : "";
+    check(
+      "unpaired-surrogate names under --copy-rw, the JSON diff",
+      loneDiff.includes('"/tree/\\ud800.txt"') && loneDiff.includes('"/tree/\\ud801.txt"') &&
+        JSON.stringify(diffChanges(loneDiff).map((c: any) => c.path)) ===
+          JSON.stringify(["/tree/plain.txt", "/tree/\uD800.txt", "/tree/\uD801.txt"]),
+      `expected each name once as a \\u escape, got ${loneDiff}`,
+    );
+
+    // The unified format has no escape: a --diff-file spells the surrogate as U+FFFD.
+    mkdirSync(join(lone, "empty"));
+    const loneUnified = Bun.spawnSync(
+      [resolve(RUNNER), "lone.js", "--sandbox", "--copy", "empty=/tree", "--diff-file=diff.diff"],
+      { cwd: lone, env: localeEnv({}), stdout: "pipe", stderr: "pipe" },
+    );
+    const unifiedText = existsSync(join(lone, "diff.diff")) ? readFileSync(join(lone, "diff.diff"), "utf-8") : "";
+    check(
+      "unpaired-surrogate names in a unified --diff-file",
+      loneUnified.exitCode === 0 && containsLine(unifiedText, "--- /tree/\uFFFD.txt") &&
+        containsLine(unifiedText, "+++ /tree/\uFFFD.txt"),
+      `expected U+FFFD in the name and exit 0, got exit=${loneUnified.exitCode} stderr=${loneUnified.stderr.toString()} file=${unifiedText}`,
+    );
+
+    // Guard: under a UTF-8 locale the listings keep their order, readdirSync and the diff in code point order, the
+    // shell's ls in UTF-16 code unit order (JavaScript's default sort). The diff orders whole paths, so d.txt comes
+    // before what the directory d holds: "." sorts before "/", where a walk of the tree would list d's files first.
+    const order = join(tmp, "order");
+    mkdirSync(join(order, "tree"), { recursive: true });
+    writeFileSync(join(order, "order.js"), [
+      'import { writeFileSync, readdirSync, mkdirSync } from "fs";',
+      'import { $ } from "goccia";',
+      SANDBOX_NAME_ESCAPE,
+      'const names = ["z", "B", "a", "\\u00e9", "\\u00c9", "\\u4e2d", "\\ue000", "\\ufffd", "\\uffff", "\\u{10000}", "\\u{1F600}"];',
+      'mkdirSync("/tree/d", { recursive: true });',
+      'for (const n of [...names].reverse()) writeFileSync("/tree/d/" + n, n);',
+      'writeFileSync("/tree/d.txt", "beside");',
+      'const ls = (await $`ls /tree/d`.text()).trim().split("\\n");',
+      'console.log(JSON.stringify([readdirSync("/tree/d").map(esc), ls.map(esc)]));',
+      "",
+    ].join("\n"));
+    const orderProc = Bun.spawnSync([resolve(RUNNER), "order.js", "--copy", "tree=/tree", "--diff-file=diff.json"], {
+      cwd: order, env: localeEnv({}), stdout: "pipe", stderr: "pipe",
+    });
+    const codePointOrder = ["B", "a", "z", "\\u00c9", "\\u00e9", "\\u4e2d", "\\ue000", "\\ufffd", "\\uffff", "\\ud800\\udc00", "\\ud83d\\ude00"];
+    const codeUnitOrder = ["B", "a", "z", "\\u00c9", "\\u00e9", "\\u4e2d", "\\ud800\\udc00", "\\ud83d\\ude00", "\\ue000", "\\ufffd", "\\uffff"];
+    const expectedOrder = JSON.stringify([codePointOrder, codeUnitOrder]);
+    check(
+      "listing order under UTF-8 (readdirSync, ls)",
+      orderProc.exitCode === 0 && orderProc.stdout.toString().trim() === expectedOrder,
+      `expected ${expectedOrder}, got exit=${orderProc.exitCode} stdout=${orderProc.stdout.toString()}`,
+    );
+    const diffOrder = diffFileChanges(join(order, "diff.json")).map((c: any) => c.path);
+    const expectedDiffOrder = [
+      "/tree/d",
+      "/tree/d.txt",
+      ...["B", "a", "z", "É", "é", "中", "", "�", "￿", "\u{10000}", "\u{1F600}"].map((n) => "/tree/d/" + n),
+    ];
+    check(
+      "listing order under UTF-8 (the diff)",
+      JSON.stringify(diffOrder) === JSON.stringify(expectedDiffOrder),
+      `expected code point order, got ${JSON.stringify(diffOrder)}`,
+    );
+  } finally {
+    clean(tmp);
+  }
+  if (failures.length > 0) throw new Error(`${failures.length} row(s) failed:\n    ${failures.join("\n    ")}`);
 });
 
 await section("goccia:ast expression-style example: fixes quotes, trailing commas (specifier lists included) and long lines, keeping them only under --copy-rw...", async () => {

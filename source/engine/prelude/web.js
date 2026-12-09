@@ -9,6 +9,7 @@
   const getPrototypeOf = Object.getPrototypeOf;
   const setPrototypeOf = Object.setPrototypeOf;
   const ownKeys = Reflect.ownKeys;
+  const ObjectHasOwn = Object.hasOwn;
   const apply = Reflect.apply;
   const reflectConstruct = Reflect.construct;
   const protoFrom = n.protoFrom;
@@ -292,28 +293,38 @@
   // every host prelude has run (host.js calls shared.collectCloneProtos), before any script can change the globals
   let intrinsicProtos = null;
   const fnToString = Function.prototype.toString, nativeSource = /\{\s*\[native code\]\s*\}\s*$/;
+  const ObjectProto = Object.prototype, ArrayProto = Array.prototype;
+  const SetPrototypeAdd = uncurryThis(Set.prototype.add);
   function collectIntrinsicProtos() {
     const set = new Set();
-    const add = (p) => { if (p !== null && typeof p === 'object' && p !== Object.prototype && p !== Array.prototype) set.add(p); };
-    const scan = (ns) => {
-      for (const k of ownKeys(ns)) {
-        const d = getOwnPropertyDescriptor(ns, k);
-        if (d === undefined || !('value' in d)) continue;
-        const v = d.value;
-        // a prelude's class: compiled JS whose source reads as native code (a native constructor's instances
-        // carry their kind, which plainCloneable sees, and a script's class shows its source)
-        if (typeof v === 'function' && n.isBytecode(v) && nativeSource.test(apply(fnToString, v, []))) {
-          const pd = getOwnPropertyDescriptor(v, 'prototype');
-          if (pd !== undefined && 'value' in pd) add(pd.value);
-        }
+    const add = (p) => { if (p !== null && typeof p === 'object' && p !== ObjectProto && p !== ArrayProto) SetPrototypeAdd(set, p); };
+    // a prelude's class: compiled JS whose source reads as native code (a native constructor's instances carry their
+    // kind, which plainCloneable sees, and a script's class shows its source)
+    const check = (v) => {
+      if (typeof v === 'function' && n.isBytecode(v) && RegExpPrototypeExec(nativeSource, apply(fnToString, v, [])) !== null) {
+        const pd = getOwnPropertyDescriptor(v, 'prototype');
+        if (pd !== undefined && ObjectHasOwn(pd, 'value')) add(pd.value);
       }
     };
+    // a property a deferred build defines (ADR 0266) is checked as the build defines it, with only what this
+    // prelude captured (the build may run after a script changed the globals)
+    const scan = (ns) => {
+      const keys = ownKeys(ns);
+      for (let i = 0; i < keys.length; i++) {
+        if (n.lazy.whenDefined(ns, keys[i], check)) continue;
+        const d = getOwnPropertyDescriptor(ns, keys[i]);
+        if (d === undefined || !ObjectHasOwn(d, 'value')) continue;
+        check(d.value);
+      }
+    };
+    // (for the deferred namespaces, Temporal and Intl, check finds no class: scanNamespace below reads into them)
     scan(G);
     // the global DOMException, Blob and File are Proxies over their prelude classes (their [[Construct]] converts arguments first)
     add(DOMExceptionProto);
     if (typeof shared.Blob === 'function') add(shared.Blob.prototype);
     if (typeof shared.File === 'function') add(shared.File.prototype);
-    for (const ns of ['Temporal', 'Intl']) if (G[ns] !== null && typeof G[ns] === 'object') scan(G[ns]);
+    const scanNamespace = (v) => { if (v !== null && typeof v === 'object') scan(v); };
+    for (const ns of ['Temporal', 'Intl']) if (!n.lazy.whenDefined(G, ns, scanNamespace)) scanNamespace(G[ns]);
     add(getPrototypeOf([][Symbol.iterator]()));
     add(getPrototypeOf(new Map().entries()));
     add(getPrototypeOf(new Set().values()));

@@ -34,6 +34,14 @@ const setHas = Set.prototype.has;
 const setAdd = Set.prototype.add;
 const symDescription = getOwnDesc(Symbol.prototype, "description").get;
 
+// the built-ins the engine sets up on their first use (ADR 0266), as owner.key: installTripwire({ defer }) leaves them
+// as they are, so that a test can watch that first use
+export const DEFERRED_SETUP = [
+  "globalThis.Temporal", "globalThis.Intl", "Number.prototype.toLocaleString", "BigInt.prototype.toLocaleString",
+  "Date.prototype.toLocaleString", "Date.prototype.toLocaleDateString", "Date.prototype.toLocaleTimeString",
+  "String.prototype.localeCompare", "String.prototype.toLocaleLowerCase", "String.prototype.toLocaleUpperCase",
+];
+
 // the realm's globals that are not intrinsics: the test framework's
 const FRAMEWORK = [
   "describe", "test", "it", "expect", "beforeEach", "afterEach", "beforeAll", "afterAll", "vi", "jest", "mock",
@@ -44,8 +52,9 @@ const keyName = (k) => (typeof k === "symbol" ? `[${apply(symDescription, k, [])
 
 const isObjectLike = (v) => v !== null && (typeof v === "object" || typeof v === "function");
 
-// the hidden intrinsics a script reaches only through a value
-const hiddenIntrinsics = () => {
+// the hidden intrinsics a script reaches only through a value; withIntl false leaves out those only Intl reaches (a
+// deferred Intl stays waiting)
+const hiddenIntrinsics = (withIntl) => {
   const list = [];
   const add = (name, get) => {
     try {
@@ -72,12 +81,17 @@ const hiddenIntrinsics = () => {
   add("%TypedArray%.prototype", () => getProto(Int8Array.prototype));
   add("%IteratorHelperPrototype%", () => getProto(Iterator.prototype.map.call([][Symbol.iterator](), (x) => x)));
   add("%WrapForValidIteratorPrototype%", () => getProto(Iterator.from({ next() { return { done: true }; } })));
-  add("%SegmentsPrototype%", () => getProto(new Intl.Segmenter().segment("")));
-  add("%SegmentIteratorPrototype%", () => getProto(new Intl.Segmenter().segment("")[Symbol.iterator]()));
+  if (withIntl) {
+    add("%SegmentsPrototype%", () => getProto(new Intl.Segmenter().segment("")));
+    add("%SegmentIteratorPrototype%", () => getProto(new Intl.Segmenter().segment("")[Symbol.iterator]()));
+  }
   return list;
 };
 
-export const installTripwire = () => {
+// defer lists properties (owner.key, as DEFERRED_SETUP names them) the tripwire neither reads nor wires: a built-in
+// set up on first use stays waiting until a test uses it
+export const installTripwire = ({ defer = [] } = {}) => {
+  const deferred = (ownerName, key) => typeof key === "string" && defer.includes(`${ownerName}.${key}`);
   let armed = false;
   let hits = [];
   const record = (name) => {
@@ -91,6 +105,7 @@ export const installTripwire = () => {
   const seen = new SetCtor();
 
   const wireProperty = (owner, ownerName, key) => {
+    if (deferred(ownerName, key)) return;
     const d = getOwnDesc(owner, key);
     if (d === undefined || !d.configurable) return;
     const name = `${ownerName}${typeof key === "symbol" ? "" : "."}${keyName(key)}`;
@@ -105,6 +120,7 @@ export const installTripwire = () => {
         get() { record(name); return value; },
         set: d.writable ? {
           set(v) {
+            record(`${name} set`);
             if (this === owner) value = v;
             else defineProperty(this, key, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true });
           },
@@ -112,13 +128,17 @@ export const installTripwire = () => {
         enumerable: d.enumerable,
         configurable: true,
       });
-    } else if (d.get !== undefined) {
-      apply(mapSet, originals, [name, d.get]);
+    } else if (d.get !== undefined || d.set !== undefined) {
+      if (d.get !== undefined) apply(mapSet, originals, [name, d.get]);
+      if (d.set !== undefined) apply(mapSet, originals, [`${name} setter`, d.set]);
       const get = d.get;
+      const set = d.set;
+      // each half recorded (an inherited setter such as Object.prototype.__proto__'s is reached by an assignment);
+      // a missing half stays missing
       defineProperty(owner, key, {
         __proto__: null,
-        get() { record(`${name} getter`); return apply(get, this, []); },
-        set: d.set,
+        get: get === undefined ? undefined : { get() { record(`${name} getter`); return apply(get, this, []); } }.get,
+        set: set === undefined ? undefined : { set(v) { record(`${name} setter`); apply(set, this, [v]); } }.set,
         enumerable: d.enumerable,
         configurable: true,
       });
@@ -132,7 +152,7 @@ export const installTripwire = () => {
     objects[objects.length] = [name, v];
     // a namespace's or constructor's own constructors and namespaces (Intl.Locale, Temporal.PlainDate)
     for (const k of ownKeys(v)) {
-      if (typeof k !== "string" || k === "prototype" || k === "constructor") continue;
+      if (typeof k !== "string" || k === "prototype" || k === "constructor" || deferred(name, k)) continue;
       const d = getOwnDesc(v, k);
       if (!("value" in d) || !isObjectLike(d.value)) continue;
       const inner = d.value;
@@ -144,11 +164,11 @@ export const installTripwire = () => {
     }
   };
   for (const k of ownKeys(globalThis)) {
-    if (typeof k !== "string" || FRAMEWORK.includes(k) || k === "globalThis") continue;
+    if (typeof k !== "string" || FRAMEWORK.includes(k) || k === "globalThis" || deferred("globalThis", k)) continue;
     const d = getOwnDesc(globalThis, k);
     if ("value" in d) visit(k, d.value);
   }
-  for (const [name, v] of hiddenIntrinsics()) visit(name, v);
+  for (const [name, v] of hiddenIntrinsics(!deferred("globalThis", "Intl"))) visit(name, v);
 
   // the global object's own bindings first, then each intrinsic's properties
   for (const k of ownKeys(globalThis)) {
@@ -156,6 +176,18 @@ export const installTripwire = () => {
     wireProperty(globalThis, "globalThis", k);
   }
   for (const [name, o] of objects) for (const k of ownKeys(o)) wireProperty(o, name, k);
+  // each method's and getter's own length and name, which binding it reads (Function.prototype.bind); a constructor's
+  // are wired above with its other properties
+  const wiredFunctions = new SetCtor();
+  for (const [, , d, , name] of restore.slice()) {
+    const fns = [[d.value, name], [d.get, `${name} getter`], [d.set, `${name} setter`]];
+    for (const [fn, fnName] of fns) {
+      if (typeof fn !== "function" || apply(setHas, seen, [fn]) || apply(setHas, wiredFunctions, [fn])) continue;
+      apply(setAdd, wiredFunctions, [fn]);
+      wireProperty(fn, fnName, "length");
+      wireProperty(fn, fnName, "name");
+    }
+  }
 
   const covered = new SetCtor();
   const lookup = (path) => {
@@ -215,7 +247,8 @@ export const installTripwire = () => {
     watch: run,
     // runs fn armed and awaits its result, armed throughout; await what it returns
     watchAsync: runAsync,
-    // the intrinsic property at path (a value, or a getter's function) as the realm had it, marked covered
+    // the intrinsic property at path (a value, or a getter's function; "<path> setter" a setter's) as the realm had
+    // it, marked covered
     original: lookup,
     // calls the method or getter at path on thisArg, armed
     invoke(path, thisArg, ...args) {
