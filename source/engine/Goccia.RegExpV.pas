@@ -658,6 +658,8 @@ begin
       if GS then ObjOf(Re)^.Slots[0] := MkInt(0);
       Exit(True);
     end;
+    { the match is recorded, here and in lastIndex, before its result is built (the spec's exec sets lastIndex
+      first too): a result the memory limit refuses (MatchArray) leaves both describing the match found }
     RecordLegacy(Re, Sc, S);
     if GS then ObjOf(Re)^.Slots[0] := MkInt(Sc.MatchEnd);
     if WantArray then
@@ -692,6 +694,7 @@ begin
     if GS then Exit(SetLastIndex(Re, 0));
     Exit(True);
   end;
+  { (recorded before the result is built, as above) }
   RecordLegacy(RootAt(TempTop - 2), Sc, StrOf(RootAt(TempTop - 1)));
   if GS and not SetLastIndex(Re, Sc.MatchEnd) then begin PopRoots(2); Exit(False); end;
   Result := True;
@@ -1041,7 +1044,14 @@ begin
     if not Ok then Break;
     RecordLegacy(Args[1], Sc, StrOf(Args[0]));
     Sc.TryGetGroup(0, St, En);
-    if not SubStringValue(StrOf(Args[0]), St, En - St, M) then begin PopRoots(1); Exit(False); end;
+    if not SubString(StrOf(Args[0]), St, En - St, M) then
+    begin
+      PopRoots(1);
+      { this match's copy is refused: lastIndex is the match's end, where the spec's exec sets it before it builds
+        its result (the state a refused exec leaves), then the limit's RangeError as SubStringValue throws it }
+      if not SetLastIndex(Args[1], En) then Exit(False);
+      Exit(ThrowMemoryLimit);
+    end;
     ArrayPush(ObjOf(RootAt(TempTop - 1)), M);
     if En = St then St := NextIndex(StrOf(Args[0]), En, C^.Unicode) else St := En;
     S := StrOf(Args[0]);

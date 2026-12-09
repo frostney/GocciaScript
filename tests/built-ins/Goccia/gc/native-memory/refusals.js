@@ -42,8 +42,8 @@ describe("memory limit refusals", () => {
   test("a substring copied out of a built string, before it is copied", () => {
     // a string built by concatenation keeps its characters in a growable
     // buffer, so a long substring of it is a copy: refused before it is made,
-    // the copies kept so far stay within the limit, and a collection with them
-    // still alive does not refuse again
+    // so a collection with the copies kept so far still alive does not refuse
+    // again
     let built = " ";
     for (const _ of Array.from({ length: 2000 })) built += "x".repeat(1000);
     const kept = [];
@@ -60,6 +60,25 @@ describe("memory limit refusals", () => {
     expect(afterwards).toBe("none");
     expect(copies > 0).toBe(true);
     expect(built.length).toBe(2000001);
+  });
+
+  test("a refused match with the g flag leaves lastIndex at the refused match's end", () => {
+    // the state exec leaves when its result is refused: the match was found,
+    // its copy was not made
+    let built = " ";
+    for (const _ of Array.from({ length: 2000 })) built += "x".repeat(1000);
+    const kept = [];
+    const filled = refusal(() => {
+      for (const _ of Array.from({ length: 12 })) kept.push(built.slice(1));
+    });
+    const pattern = /x+/g;
+    pattern.lastIndex = 5;
+    const refused = refusal(() => built.match(pattern));
+    const lastIndex = pattern.lastIndex;
+    kept.length = 0;
+    expect(filled).toBe("RangeError");
+    expect(refused).toBe("RangeError");
+    expect(lastIndex).toBe(2000001);
   });
 
   test("the program goes on after each refusal", () => {
