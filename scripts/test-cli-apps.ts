@@ -55,7 +55,7 @@ import { verifySandboxFileEncoding } from "./test-cli-output-encoding";
 import { makeTmpFactory, clean } from "./test-cli/tmpdir";
 import { parseSectionArgs, SectionRunner } from "./test-cli/sections";
 import { runWithPeakRss, assertPeakRssBelow } from "./test-cli/rss";
-import { verifyAllocationProfiles, verifyCompileCounterGrowth, verifyCompileProfiles, verifyDirectoryProfiles, verifyModuleProfiles, verifyRecursiveTotals, verifyTypeArgumentProbeBound } from "./test-cli-profiling";
+import { verifyAllocationProfiles, verifyArrowProbeBound, verifyCompileCounterGrowth, verifyCompileProfiles, verifyDirectoryProfiles, verifyModuleProfiles, verifyRecursiveTotals, verifyTypeArgumentProbeBound } from "./test-cli-profiling";
 import { verifyAotModules } from "./test-cli-aot";
 import { verifyBundlerLayout } from "./test-cli-bundler-layout";
 import { verifyBundlerReproducibility, verifyBundlerPrivateIsolation } from "./test-cli-bundler-reproducibility";
@@ -10333,6 +10333,7 @@ await section("Allocation profiling: host callbacks and native re-entry...", ver
 await section("Compile profiling: per-function parse and compile records...", verifyCompileProfiles);
 await section("Compile profiling: every counter grows with its shape...", verifyCompileCounterGrowth);
 await section("Compile profiling: a chain of '<' costs probe tokens in proportion to its length...", verifyTypeArgumentProbeBound);
+await section("Compile profiling: nested arrow parameter groups cost probe tokens in proportion to their size...", verifyArrowProbeBound);
 
 await section("Directory profiling: all files, modes and deterministic captures...", verifyDirectoryProfiles);
 await section("Function profiling: module evaluation across awaits and source-goal retries...", verifyModuleProfiles);

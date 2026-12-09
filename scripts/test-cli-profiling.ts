@@ -98,7 +98,7 @@ const COMPILE_COUNTERS = [
   "localLookupProbes", "upvalueResolutions", "upvalueListProbes",
   "localListScans", "parameterNameProbes", "bindingNameLookups",
   "bindingNameProbes", "directEvalRecordProbes", "typeArgumentProbeTokens",
-  "parameterInitializerVisits", "parameterInitializerSourceChecks",
+  "arrowProbeTokens", "parameterInitializerVisits", "parameterInitializerSourceChecks",
 ];
 
 /** --profile=compile: one record per source function and file, parse and
@@ -344,6 +344,53 @@ export function verifyTypeArgumentProbeBound(): void {
       });
       if (!(short > 0) || long > short * 2.5)
         throw new Error(`a chain of "${link}" ending in "${tail}${closing}" (.${extension}) must cost probe tokens in proportion to its length: ${short} at 1000 links, ${long} at 2000`);
+    }
+  } finally {
+    clean(tmp);
+  }
+}
+
+/** Groups that nest arrow parameters cost the arrow probe tokens in
+ * proportion to their size, however deep they nest (#2872). At each `(` the
+ * parser looks ahead to decide whether it opens an arrow's parameters, and the
+ * look-ahead at an outer `(` passes every group nested in it: it records where
+ * each of them closes, and the look-ahead at an inner `(` steps over a group
+ * recorded there instead of reading it again. Each shape is compiled at two
+ * depths, the second twice the first: linear work doubles the count, and
+ * reading every nested group again at each level quadruples it. */
+export function verifyArrowProbeBound(): void {
+  const tmp = mkdtemp("goccia-arrow-probes-");
+  try {
+    // The file extension, what opens each level, what holds the innermost
+    // value, and what closes each level.
+    const shapes: [string, string, string, string][] = [
+      ["js", "(a = ", "1", ") => 1"],
+      ["js", "((a, b = ", "1", ") => 1)"],
+      ["js", "({a = ", "1", "}) => 1"],
+      ["js", "([a = ", "1", "]) => 1"],
+      ["js", "({a: (", "1", ")})"],
+      ["js", "([", "1", "])"],
+      ["js", "async (a = ", "1", ") => 1"],
+      ["js", "(a = ({b = ", "1", "}) => 1) => 1"],
+      ["ts", "(a: number = ", "1", "): number => 1"],
+      ["ts", "<T>(a: T = ", "1", ") => 1"],
+      ["ts", "c ? (a): T => (", "1", ") : 1"],
+    ];
+    for (const [extension, open, inner, close] of shapes) {
+      const [short, long] = [150, 300].map((depth) => {
+        const source = join(tmp, `nest-${depth}.${extension}`);
+        const output = join(tmp, `nest-${depth}.json`);
+        writeFileSync(source, `const c = 1;
+const nest = ${open.repeat(depth)}${inner}${close.repeat(depth)};
+`);
+        const proc = Bun.spawnSync([resolve(RUNNER), source, "--profile=compile", `--profile-output=${output}`],
+          { stdout: "pipe", stderr: "pipe", timeout: 120_000 });
+        if (proc.exitCode !== 0)
+          throw new Error(`"${open}${inner}${close}" nested ${depth} deep (.${extension}) exited ${proc.exitCode}: ${proc.stderr.toString()}`);
+        return JSON.parse(readFileSync(output, "utf-8")).compile.counters.arrowProbeTokens as number;
+      });
+      if (!(short > 0) || long > short * 2.5)
+        throw new Error(`"${open}${inner}${close}" (.${extension}) must cost arrow probe tokens in proportion to its size: ${short} at 150 levels, ${long} at 300`);
     }
   } finally {
     clean(tmp);
@@ -626,6 +673,8 @@ if (import.meta.main) {
   console.log("Compile counter checks passed (every counter grows with its shape, benchmark runner).");
   verifyTypeArgumentProbeBound();
   console.log("Type argument probe checks passed (a chain of '<' costs probe tokens in proportion to its length).");
+  verifyArrowProbeBound();
+  console.log("Arrow probe checks passed (nested arrow parameter groups cost probe tokens in proportion to their size).");
   verifyDirectoryProfiles();
   console.log("Directory profiling checks passed (all modes, aggregation, determinism, failures, flame export).");
   verifyRecursiveTotals();

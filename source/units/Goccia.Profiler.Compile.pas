@@ -70,6 +70,10 @@ type
     ccBindingNameProbes,
     ccDirectEvalRecordProbes,
     ccTypeArgumentProbeTokens,
+    // Tokens the arrow-function probe steps through to decide whether a '('
+    // opens an arrow's parameters (IsArrowFunction and the skips it calls).
+    // A group the probe steps over whole costs its closing bracket only.
+    ccArrowProbeTokens,
     // Parameters visited by the accumulating default-initializer proof.
     ccParameterInitializerVisits,
     // Closure source checks for a simple parameter default destination.
@@ -218,6 +222,7 @@ const
     'bindingNameProbes',
     'directEvalRecordProbes',
     'typeArgumentProbeTokens',
+    'arrowProbeTokens',
     'parameterInitializerVisits',
     'parameterInitializerSourceChecks');
 
@@ -237,6 +242,7 @@ const
     'Binding-name probes',
     'Direct-eval record probes',
     'Type-argument probe tokens',
+    'Arrow probe tokens',
     'Parameter-initializer visits',
     'Parameter-initializer source checks');
 
