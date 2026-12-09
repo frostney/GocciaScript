@@ -1085,7 +1085,7 @@ end;
 { Gives AProc the caller's environment without the variables ALeaveOut names (in upper case; a name is compared
   without regard to case, as Windows reads it). GetEnvironmentString counts from 1: index 0 answers the first entry
   again and a loop to Count - 1 never reaches the last. }
-procedure AddCallerEnvironment(AProc: TProcess; const ALeaveOut: array of string);
+procedure AddCallerEnvironment(const AProc: TProcess; const ALeaveOut: array of string);
 var
   Entry, Name: string;
   K, J: Integer;

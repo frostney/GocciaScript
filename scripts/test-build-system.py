@@ -263,6 +263,13 @@ with tempfile.TemporaryDirectory(prefix="goccia-build-check-") as directory:
         assert not list(outer_temp.iterdir()), list(outer_temp.iterdir())
         output = run_script(success=False)
         assert "build/Alpha.Test removed its temp folder or took its permissions away" in output, output
+    # A program that exits with a status other than 0 fails the script's run
+    # as well, with nothing left behind.
+    (root / "source/shared/Alpha.Test.pas").write_text("program Fails; begin Halt(3); end.\n")
+    run("tests", "--test=Alpha")
+    output = run_script(success=False)
+    assert "build/Alpha.Test exited with status 3" in output, output
+    assert "1 unit test programs run; 1 failed; 0 left something in the temp folder" in output, output
     # The program gets the caller's whole environment, its last variable
     # included, with all three temp variables naming its own folder (a child
     # process that is not a Free Pascal program reads TMPDIR alone), and both
