@@ -20,19 +20,11 @@ function CreateRegExp(Pattern, Flags: PStr; var Res: TValue): Boolean;
   each file on a thread of its own would otherwise leave them behind with every thread }
 procedure RegExpDone;
 
-type
-  { the running realm's legacy match state (RegExp.$1-$9, input, lastMatch and the others), saved around work the
-    engine does inside a run that a script must not see: a deferred build (Goccia.LazySetup) }
-  TRegExpLegacyPos = array[0..21] of Integer;
-  TRegExpLegacyState = record
-    Pos: TRegExpLegacyPos;
-    State, N: Integer;
-  end;
-
-{ the running realm's legacy state in S, its two strings pushed as temp roots (a collection moves them):
-  RegExpLegacyRestore pops them, so each save is restored once, in the same frame }
-procedure RegExpLegacySave(out S: TRegExpLegacyState);
-procedure RegExpLegacyRestore(const S: TRegExpLegacyState);
+{ RegExp.$1-$9, input, lastMatch and the others of every realm left as they are while work the engine does inside a
+  run, which a script must not see, makes matches of its own: a deferred build (Goccia.LazySetup). Each mute is undone
+  by one unmute, in the same frame; nested pairs count }
+procedure RegExpLegacyMute;
+procedure RegExpLegacyUnmute;
 { the running realm's legacy state as before any match: a host's install leaves none of its own behind }
 procedure RegExpLegacyReset;
 
@@ -233,9 +225,10 @@ type
   TLegacy = record
     MatchStr: TValue;   { the subject of the last match; undefined before any }
     InputStr: TValue;   { [[RegExpInput]]: the subject, or what was assigned to RegExp.input }
-    Pos: TRegExpLegacyPos;   { the match, $1-$9 and the last group as start/end pairs (-1: none) }
+    Pos: array[0..21] of Integer;   { the match, $1-$9 and the last group as start/end pairs (-1: none) }
     State: Integer;     { 0 nothing matched yet, 1 valid, 2 invalidated by a RegExp without legacy features }
     N: Integer;         { the capture count: Pos holds groups 0..min(N, 9), and the last one at 20 when N > 9 }
+    Mute: Integer;      { above 0 while RegExpLegacyMute holds: a match records nothing }
   end;
 
 threadvar
@@ -253,33 +246,16 @@ begin
   Legacy := nil;
 end;
 
-procedure RegExpLegacySave(out S: TRegExpLegacyState);
+procedure RegExpLegacyMute;
+var I: Integer;
 begin
-  S := Default(TRegExpLegacyState);
-  if Legacy = nil then
-  begin
-    PushRoot(VUndefined);
-    PushRoot(VUndefined);
-    Exit;
-  end;
-  S.Pos := Legacy^.Pos;
-  S.State := Legacy^.State;
-  S.N := Legacy^.N;
-  PushRoot(Legacy^.MatchStr);
-  PushRoot(Legacy^.InputStr);
+  for I := 0 to High(LegacyAll) do Inc(LegacyAll[I]^.Mute);
 end;
 
-procedure RegExpLegacyRestore(const S: TRegExpLegacyState);
+procedure RegExpLegacyUnmute;
+var I: Integer;
 begin
-  if Legacy <> nil then
-  begin
-    Legacy^.Pos := S.Pos;
-    Legacy^.State := S.State;
-    Legacy^.N := S.N;
-    Legacy^.MatchStr := RootAt(TempTop - 2);
-    Legacy^.InputStr := RootAt(TempTop - 1);
-  end;
-  PopRoots(2);
+  for I := 0 to High(LegacyAll) do Dec(LegacyAll[I]^.Mute);
 end;
 
 procedure RegExpLegacyReset;
@@ -342,6 +318,7 @@ procedure RecordLegacy(Re: TValue; Sc: TRegexMatcher; S: PStr);
 var I, St, En, N, M: Integer; L: PLegacy;
 begin
   L := Legacy;
+  if L^.Mute > 0 then Exit;
   if (ObjOf(Re)^.OFlags and ofLegacyOff) <> 0 then
   begin
     L^.State := 2;
@@ -1578,6 +1555,7 @@ begin
   LegacyAll[High(LegacyAll)] := Legacy;
   AddRoot(@Legacy^.MatchStr); AddRoot(@Legacy^.InputStr);
   Legacy^.State := 0;
+  Legacy^.Mute := 0;
   Legacy^.MatchStr := VUndefined;
   Legacy^.InputStr := VUndefined;
   AtomLastIndex := AtomOf('lastIndex');

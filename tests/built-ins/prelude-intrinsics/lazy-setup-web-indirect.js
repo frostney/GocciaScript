@@ -1,5 +1,5 @@
 /*---
-description: The web platform's groups set up by a first use that does not name them (an atob error, structuredClone, an error report) look up nothing a script can replace
+description: The web platform's groups set up by a first use that does not name them (structuredClone, an atob error, an error report) look up nothing a script can replace, and a first clone sets up only its own refused prototypes
 features: [DOMException, structuredClone, reportError, Blob]
 ---*/
 
@@ -8,6 +8,7 @@ import { DEFERRED_SETUP, installTripwire } from "./helpers/tripwire.js";
 // captured before the tripwire, with what the tests pass them
 const atob = globalThis.atob;
 const structuredClone = globalThis.structuredClone;
+const G = globalThis;
 const reportError = globalThis.reportError;
 const plain = { a: [1, 2] };
 const error = new Error("reported");
@@ -24,18 +25,26 @@ const watched = (name, fn) => {
   return r;
 };
 
-test("atob's first error sets DOMException up with no lookup a script could change", () => {
+// first, so the tests after it show what it did not build: scripts/test-cli-apps.ts requires the atob error and the
+// Blob below to allocate their groups' builds, as they would not if the clone had built them
+test("structuredClone of an object sets up its refused prototypes with no lookup a script could change", () => {
+  const r = watched("structuredClone", () => structuredClone(plain));
+  expect(r.threw).toBe(false);
+  expect(r.value).toEqual({ a: [1, 2] });
+  expect(r.value === plain).toBe(false);
+});
+
+test("atob's first error after the first clone sets DOMException up with no lookup a script could change", () => {
   const r = watched("atob", () => atob("!"));
   expect(r.threw).toBe(true);
   expect(r.error.name).toBe("InvalidCharacterError");
   expect(r.error instanceof globalThis.DOMException).toBe(true);
 });
 
-test("structuredClone of an object sets Blob and File up with no lookup a script could change", () => {
-  const r = watched("structuredClone", () => structuredClone(plain));
+test("a Blob after the first clone still sets Blob and File up, with no lookup a script could change", () => {
+  const r = watched("BlobAfterClone", () => G.Blob);
   expect(r.threw).toBe(false);
-  expect(r.value).toEqual({ a: [1, 2] });
-  expect(r.value === plain).toBe(false);
+  expect(r.value.name).toBe("Blob");
 });
 
 test("the first error report sets the events up with no lookup a script could change", () => {

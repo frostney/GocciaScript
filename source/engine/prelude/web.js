@@ -97,6 +97,15 @@
   // built on the first use of DOMException, or of an error one is made for (deferred set-up, ADR 0269): the build reads
   // only what the lines above captured
   const ErrorCtor = Error;
+  // DOMException's brand, a private field stamped on each one its constructor makes: the brand check reads it without
+  // building the group, as structuredClone tests every object it clones
+  let hasDOMBrand;
+  class BrandStamp { constructor(o) { return o; } }
+  class DOMBrand extends BrandStamp {
+    #b;
+    constructor(o) { super(o); }
+    static { hasDOMBrand = (v) => #b in v; }
+  }
   const domGroup = lazy.group(() => {
     // Web IDL §4.4 constants and §2.8.1 DOMException names legacy codes: [constantName, code, errorName]
     // Entries with null errorName are legacy constants that no longer have an error name in §2.8.1.
@@ -155,7 +164,7 @@
         domExceptionMessage = (v) => v.#message;
       }
       constructor(message, name) {
-        super(makeError(DOMExceptionProto, name, message));
+        super(new DOMBrand(makeError(DOMExceptionProto, name, message)));
         this.#name = name;
         this.#message = message;
         // GocciaScript keeps name, message and code as own enumerable properties alongside the prototype getters
@@ -177,12 +186,9 @@
         const c = CODES[this.#name];
         return c === undefined ? 0 : c;
       }
-      static isDOMException(v) { return v !== null && typeof v === 'object' && #name in v; }
     }
     const DOMExceptionProto = DOMException.prototype;
     setPrototypeOf(DOMExceptionProto, ErrorCtor.prototype);
-    const isDOMException = DOMException.isDOMException;
-    delete DOMException.isDOMException;
     const GETTERS = ['name', 'message', 'code'];
     for (let i = 0; i < GETTERS.length; i++) {
       const d = getOwnPropertyDescriptor(DOMExceptionProto, GETTERS[i]);
@@ -206,14 +212,14 @@
     addCloneProto(DOMExceptionProto);
     lazy.resolve(G, 'DOMException', DOMExceptionCtor);
     return {
-      __proto__: null, isDOMException, name: domExceptionName, message: domExceptionMessage,
+      __proto__: null, name: domExceptionName, message: domExceptionMessage,
       make: (message, name) => new DOMException(message, name),
     };
   });
-  // a DOMException (already-converted strings), and the brand check: through the group, whether it has been built or
-  // not, so a call counts the same instructions either way
+  // a DOMException (already-converted strings): through the group, whether it has been built or not, so a call counts
+  // the same instructions either way; the brand check reads the stamp, which only a built group's constructor makes
   const makeDOMException = (message, name) => force(domGroup).make(message, name);
-  const isDOMException = (v) => v !== null && typeof v === 'object' && force(domGroup).isDOMException(v);
+  const isDOMException = (v) => v !== null && typeof v === 'object' && hasDOMBrand(v);
 
   // ---------------- atob / btoa ----------------
   const fromBase64 = Uint8Array.fromBase64;
@@ -368,11 +374,9 @@
     };
   }
   // whether v inherits from one of them: through the group, built or not, so the check counts the same instructions
-  // either way (a host that did not call collectCloneProtos makes the set at its first clone, as script code)
+  // either way (host.js calls collectCloneProtos on every install that has this prelude)
   function hasIntrinsicProto(v) {
-    let set;
-    if (protoGroup !== null) set = force(protoGroup);
-    else set = intrinsicProtos !== null ? intrinsicProtos : collectIntrinsicProtos()();
+    const set = force(protoGroup);
     for (let p = getPrototypeOf(v); p !== null; p = getPrototypeOf(p)) if (SetPrototypeHas(set, p)) return true;
     return false;
   }

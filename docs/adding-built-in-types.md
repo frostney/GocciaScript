@@ -223,8 +223,11 @@ no placeholder: its `shared.hostModules` and `shared.dataFormats` functions call
 build returned (`lazy-setup-host-modules.js`). The web platform's preludes ([ADR 0269](adr/0269-the-web-platform-is-set-up-on-its-first-use.md))
 declare their globals with placeholders and reach each other's groups only through `lazy.force`: a group passes on
 `shared` as itself (`shared.urlGroup`) or behind a wrapper that always forces it, never as a value read once it is
-built, so no call counts different instructions in the two modes. A build that adds instances structuredClone must
-refuse registers their prototype with `shared.addCloneProto` (`lazy-setup-web-first.js`).
+built, so no call counts different instructions in the two modes. A brand check that runs on values not of the group
+(structuredClone's `isDOMException`) reads a private field a prologue class stamps on each instance, so it builds
+nothing. structuredClone refuses a deferred global's instances through the `n.lazy.whenDefined` callback its prototype
+scan registers; a class whose global is an interface-object Proxy also adds its prototype from its build with
+`shared.addCloneProto` (`tests/built-ins/structuredClone/unsupported-built-first.js`).
 
 - **Globals.** Bind each global a function body uses at the top: `const { TypeError, String } = G;`, or a
   renamed local (`var TypeErr = TypeError`). Capture static functions too (`var ObjectKeys = Object.keys`,

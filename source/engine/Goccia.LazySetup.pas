@@ -233,7 +233,7 @@ end;
 { runs group G's build (once): through RunSetup, or Inline as script code (eager mode). Res its result. False with
   the exception pending when it could not start, or (Inline) threw }
 function Force(G: Integer; Inline: Boolean; var Res: TValue): Boolean;
-var State, Jobs, SavedBuilding: Integer; SavedIntrinsics, Ran: Boolean; Msg: TValue; Legacy: TRegExpLegacyState;
+var State, Jobs, SavedBuilding: Integer; SavedIntrinsics, Ran: Boolean; Msg: TValue;
 begin
   State := IntOf(At(LzGrp, G * GRP + G_STATE));
   if State = GS_DONE then
@@ -248,10 +248,10 @@ begin
   SavedBuilding := LzBuilding;
   LzBuilding := G + 1;
   Jobs := PendingJobCount;
-  { a match the build makes (a prelude's RegExp, a whenDefined function's) leaves RegExp.$1 and the others as the
-    script had them: in the middle of a run the script would see it, and at an install it would differ from what a
-    deferred build leaves }
-  RegExpLegacySave(Legacy);
+  { a match the build makes (a prelude's RegExp, a whenDefined function's) records nothing in RegExp.$1 and the
+    others, in any realm (a build of another realm's group runs in that realm): in the middle of a run the script would
+    see it, and at an install it would differ from what a deferred build leaves }
+  RegExpLegacyMute;
   try
     if Inline then
     begin
@@ -262,7 +262,7 @@ begin
   finally
     IntrinsicsInit := SavedIntrinsics;
     LzBuilding := SavedBuilding;
-    RegExpLegacyRestore(Legacy);
+    RegExpLegacyUnmute;
   end;
   if not Result then
   begin

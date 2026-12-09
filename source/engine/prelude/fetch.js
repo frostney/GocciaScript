@@ -100,6 +100,15 @@
 
 
   // ---------------- Blob and File ----------------
+  // a Blob's brand, a private field stamped on each Blob and File its constructor makes: structuredClone tests every
+  // object it clones with it, without building the group
+  let hasBlobBrand;
+  class BrandStamp { constructor(o) { return o; } }
+  class BlobBrand extends BrandStamp {
+    #b;
+    constructor(o) { super(o); }
+    static { hasBlobBrand = (v) => isObject(v) && #b in v; }
+  }
   // built on the first use of either, of structuredClone on an object, or of Headers, Response or fetch (deferred
   // set-up, ADR 0269), from what the lines above captured
   const blobGroup = lazy.group(() => {
@@ -229,6 +238,7 @@
         }
         this.#bytes = bytes;
         this.#type = type;
+        new BlobBrand(this);
       }
       static #check(b, what) {
         if (!isObject(b) || !(#bytes in b)) throw new TypeError(`Failed to execute '${what}' on 'Blob': Illegal invocation`);
@@ -1054,8 +1064,8 @@
   lazy.property(fetchGroup, G, 'Headers', 5);
   lazy.property(fetchGroup, G, 'Response', 5);
   lazy.property(fetchGroup, G, 'fetch', 5);
-  // structuredClone's serialization of a Blob or File: through the group, built or not, so a clone counts the same
-  // instructions either way
-  shared.cloneBlob = (v) => force(blobGroup).cloneBlob(v);
+  // structuredClone's serialization of a Blob or File: a value without the stamp is none (the group need not be
+  // built for it), and one with it goes through the group, which its constructor built
+  shared.cloneBlob = (v) => (hasBlobBrand(v) ? force(blobGroup).cloneBlob(v) : undefined);
   shared.runtimeGlobals.unshift('Blob', 'File');
 })

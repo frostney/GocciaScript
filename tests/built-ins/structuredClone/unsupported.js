@@ -55,6 +55,24 @@ describe("values with no serialization", () => {
     expectDataCloneError(new Headers());
   });
 
+  test("the events' objects", () => {
+    expectDataCloneError(new Event("x"));
+    expectDataCloneError(new CustomEvent("x", { detail: 1 }));
+    expectDataCloneError(new ErrorEvent("error"));
+    expectDataCloneError(new AbortController());
+    expectDataCloneError(new AbortController().signal);
+  });
+
+  test("the encoding classes", () => {
+    expectDataCloneError(new TextEncoder());
+    expectDataCloneError(new TextDecoder());
+  });
+
+  test("URLSearchParams and Response", () => {
+    expectDataCloneError(new URLSearchParams("a=1"));
+    expectDataCloneError(new Response("x"));
+  });
+
   test("an object that only inherits from Blob.prototype or File.prototype", () => {
     expectDataCloneError(Object.create(Blob.prototype));
     expectDataCloneError(Object.create(File.prototype));

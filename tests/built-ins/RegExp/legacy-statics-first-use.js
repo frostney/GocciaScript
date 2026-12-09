@@ -12,11 +12,16 @@ test("the first use of Temporal leaves the script's last match in RegExp's legac
   expect(statics()).toEqual(["xabz", "ab", "b", "x", "z", "b"]);
 });
 
-test("the first use of URL and of an error a build makes leave the script's last match", () => {
+test("the first use of URL leaves the script's last match", () => {
   /c(d)/.exec("cde");
   expect(typeof URL).toBe("function");
+  expect(statics()).toEqual(["cde", "cd", "d", "", "e", "d"]);
+});
+
+test("the first error a build makes (atob's DOMException) leaves the script's last match", () => {
+  /e(f)/.exec("efg");
   let name = "";
   try { atob("!"); } catch (e) { name = e.name; }
   expect(name).toBe("InvalidCharacterError");
-  expect(statics()).toEqual(["cde", "cd", "d", "", "e", "d"]);
+  expect(statics()).toEqual(["efg", "ef", "f", "", "g", "f"]);
 });

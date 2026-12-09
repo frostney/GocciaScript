@@ -30,23 +30,35 @@ engine, and each nested `runScript` child pays the same set-up again.
   `Object.prototype` reaches it.
 - **Groups reach each other only through `force`.** A value one group needs from another passes as the group itself
   (`shared.urlGroup`, `shared.encodingGroup`) or as a wrapper that always calls `n.lazy.force` (`makeDOMException`,
-  `isAbortSignal`, `shared.cloneBlob`). No code branches on whether a group is built, so a call counts the same
-  instructions in both modes. A build that needs another group forces it inside its own build, which runs inline.
+  `isAbortSignal`). No charged code branches on whether a group is built, so a call counts the same instructions in
+  both modes. A build that needs another group forces it inside its own build, which runs inline.
+- **Brand checks that every clone makes stay out of the groups.** structuredClone asks of every object it clones
+  whether it is a DOMException or a Blob. Both brands are private fields of small classes in the prologues
+  (`DOMBrand` in `web.js`, `BlobBrand` in `fetch.js`), stamped on each instance the built constructor makes, as
+  `events.js` stamps `EventSlots`. The check reads the stamp, which depends on the value and not on whether the group is
+  built, and only a stamped value goes on through `force` (`shared.cloneBlob`). So the first clone of a plain object
+  builds no web group.
 - **What stays at the install.** EventTarget and the global object as an EventTarget, `reportError`,
   `queueMicrotask` and `onerror` (the host reports uncaught errors through them; their ErrorEvent comes from the
   events group through `force`), `atob`, `btoa` and `structuredClone`. They are small, and every run reaches the
   global object's EventTarget methods.
 - **structuredClone's refused prototypes are collected at the install and made into a set on first need.** The
   install still reads the global values and hidden iterator prototypes the set is made of
-  (`shared.collectCloneProtos`), so a script that replaces a global later cannot change what is refused. The set itself
-  is a group forced by the first clone of an object, and each deferred build adds its own prototypes
-  (`shared.addCloneProto`): Blob's and File's, URL's, the events' and the others are refused as before.
-- **A build does not change RegExp's legacy statics.** Builds run regular expressions (URL parsing, header
-  validation). Before this change a deferred build's own match showed in `RegExp.$1`, `RegExp.input` and the others
-  after a script's first use of Temporal, and a script started with whatever the host's install matched last.
-  `Goccia.LazySetup`'s `Force` now saves the statics before a build and restores them after (`RegExpLegacySave`,
-  `RegExpLegacyRestore`), and `InstallHost` clears them (`RegExpLegacyReset`), so a script starts with them empty and
-  sees only its own matches in both modes.
+  (`shared.collectCloneProtos`, which `host.js` calls on every install), so a script that replaces a global later
+  cannot change what is refused. The set itself is a group forced by the first clone of an object. A deferred global
+  is reached through `n.lazy.whenDefined`, whose callback adds its class's prototype when the group's build defines it
+  (URL's, the events', Headers' and the others); a class whose global is an interface-object Proxy adds its own
+  prototype from its build (`shared.addCloneProto`: DOMException's, Blob's and File's). A prototype added before the
+  set exists waits in a list the set's build takes in.
+- **A build and the host's install leave no match in RegExp's legacy statics.** Builds run regular expressions (URL
+  parsing, header validation). Before this change a deferred build's own match showed in `RegExp.$1`, `RegExp.input`
+  and the others after a script's first use of Temporal, and a script started with whatever the host's install matched
+  last. `Goccia.LazySetup`'s `Force` now mutes the recording in every realm's record while a build runs
+  (`RegExpLegacyMute`, `RegExpLegacyUnmute`; a build of another realm's group runs in that realm), and `InstallHost`
+  clears them (`RegExpLegacyReset`). Muting is the same as restoring, since a build runs no script code that could read
+  them. Prelude code that runs after the install still records its matches in both modes: the host's parse of a JSON5,
+  YAML or TOML globals, manifest or config file, and calls such as `new Headers(...)` and `atob(...)`. That is the rest
+  of issue #2649.
 - **Eager mode is unchanged.** With `GOCCIA_LAZY_SETUP=0` (`SetLazySetup(False)`) `InstallHostGlobals` runs every
   build at the end of the install in the order the groups were made. Set-up stays uncharged in both modes: no
   instructions, its time added to the deadline, the memory limit and a host abort held until it ends.
@@ -73,19 +85,22 @@ engine, and each nested `runScript` child pays the same set-up again.
   pays all of it again.
 - What a script sees is unchanged. `lazy-setup-web-first.js`, `lazy-setup-web-fetch-first.js` and
   `lazy-setup-web-indirect.js` (`tests/built-ins/prelude-intrinsics`) make each first use under the tripwire and expect
-  no lookup; `tests/built-ins/RegExp/legacy-statics-first-use.js` holds the legacy statics around first uses. A
+  no lookup, and the indirect file's atob error and Blob, which come after its first clone, show that the clone built
+  neither; `tests/built-ins/structuredClone/unsupported.js` and `unsupported-built-first.js` refuse each group's
+  objects, made after and before the first clone; `tests/built-ins/RegExp/legacy-statics-first-use.js` holds the legacy
+  statics around first uses. A
   `scripts/test-cli-apps.ts` section requires each group's first use to allocate more than with `GOCCIA_LAZY_SETUP=0`
   and heap snapshots to read as the eager engine, so the deferral is real; another makes the first uses in a nested
   `runScript({ sandbox: true })` child and requires the eager engine's output and least instruction limit.
   `scripts/engine/lazy-setup-test.pas` gains six probes (48 in all): listings and attributes before each first use,
   the globals deleted, defined or assigned first, first uses that throw, errors reported first, first uses with
   `Object.prototype` answering every name the web preludes spell, and the legacy statics.
-- Instruction counts are equal with deferred set-up on and off. Against the commit before, the wrappers move a few
-  instructions the same way in both modes (least instruction limits of small scripts): a structuredClone of an object
-  59 more, a `Response` over URLSearchParams 13 more, a `data:` fetch 10 more, an AbortController abort and a
-  CustomEvent 9 more, an atob error, a cloned Blob and a `reportError` 8 more each, a `Response` 5 more, a Blob and a
-  File 18 fewer and a TextEncoder round trip 3 fewer; a hello run, URL parsing, a DOMException, `queueMicrotask` and
-  `btoa` are unchanged.
+- Instruction counts are equal with deferred set-up on and off. Against the commit before, the wrappers and the brand
+  stamps move a few instructions the same way in both modes (least instruction limits of small scripts): a cloned Blob
+  47 more, an AbortController abort and a CustomEvent 22 more, an atob error 21 more, a DOMException and a `Response`
+  over URLSearchParams 13 more each, a Blob and a File and a `data:` fetch 10 more each, a `reportError` 8 more, a
+  structuredClone of an object and a `Response` 5 more each, and a TextEncoder round trip 3 fewer; a hello run, URL
+  parsing, `queueMicrotask` and `btoa` are unchanged.
 - The smallest `--max-memory` a hello run passes under fell from about 1283 KiB to about 964 KiB on darwin-arm64,
   and with Temporal from about 1649 KiB to about 1339 KiB; with deferred set-up off it is about 1976 KiB (1960 KiB
   before). A first use allocates its group's objects then, with the consequences ADR 0266 lists.
