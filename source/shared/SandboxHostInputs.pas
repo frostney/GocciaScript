@@ -80,7 +80,15 @@ type
       loop, a subdirectory of a directory the process may not search, a real
       path with no text form. Nothing shows the write stays inside its input:
       refused, and the run fails. }
-    swaSkipUnknownRealPath
+    swaSkipUnknownRealPath,
+    { The sandbox path below the input holds an unpaired surrogate, which
+      no host file name spells, or a character the process's file system code page
+      lacks (an ASCII, ISO-8859-1 or ISO-8859-15 locale,
+      HostPathSurvivesCodePage). The write splits the path into its names
+      through that code page (SplitRelativeHostPath in FileUtils), so it
+      would land under another name, with '?' for each missing character.
+      Skipped, and the run fails. }
+    swaSkipNameNotInCodePage
   );
 
   TSandboxWriteBackItem = record
@@ -167,7 +175,8 @@ type
     function HasReadWriteInput: Boolean;
 
     { Every file of the current filesystem that differs from ABaseline (or is
-      new), sorted by sandbox path, with what write-back does with it. The
+      new), sorted by sandbox path (CompareSandboxNames, the letters A to Z
+      folded to a to z), with what write-back does with it. The
       plan is complete before anything is written, so a path that cannot be
       written is reported rather than discovered halfway. Deletions are never
       part of it. }
@@ -226,6 +235,8 @@ uses
 
 const
   SANDBOX_SEPARATOR = '/';
+  { Added to twice the count when the write-back's path array grows. }
+  PATH_CAPACITY_STEP = 16;
 
 function EnsureSandboxAbsolute(const APath: string): string;
 var
@@ -935,7 +946,10 @@ end;
 function TSandboxHostInputs.PlanWriteBack(
   const ABaseline: TSandboxVirtualFileSystem): TSandboxWriteBackPlan;
 var
-  Paths: TStringList;
+  { Not a TStringList, whose items are the process code page's strings: a
+    name that code page cannot spell would become another one. }
+  Paths: TStringArray;
+  PathCount: Integer;
   Origin: TSandboxHostOrigin;
   HostPath: string;
   I, Count: Integer;
@@ -948,52 +962,60 @@ var
     Listing := FFs.SnapshotList(ADirectory);
     for Index := 0 to High(Listing) do
       if Listing[Index].Kind = nkFile then
-        Paths.Add(Listing[Index].Path)
+      begin
+        if PathCount = Length(Paths) then
+          SetLength(Paths, PathCount * 2 + PATH_CAPACITY_STEP);
+        Paths[PathCount] := Listing[Index].Path;
+        Inc(PathCount);
+      end
       else
         Collect(Listing[Index].Path);
   end;
 
 begin
   Result := nil;
-  Paths := TStringList.Create;
-  try
-    Collect(SANDBOX_SEPARATOR);
-    Paths.Sort;
-    SetLength(Result, Paths.Count);
-    Count := 0;
-    for I := 0 to Paths.Count - 1 do
-    begin
-      if Assigned(ABaseline) and ABaseline.IsFile(Paths[I]) and
-         ABaseline.SnapshotSameBytes(Paths[I], FFs, Paths[I]) then
-        Continue;
+  Paths := nil;
+  PathCount := 0;
+  Collect(SANDBOX_SEPARATOR);
+  SetLength(Paths, PathCount);
+  SortSandboxNames(Paths, True);
+  SetLength(Result, PathCount);
+  Count := 0;
+  for I := 0 to PathCount - 1 do
+  begin
+    if Assigned(ABaseline) and ABaseline.IsFile(Paths[I]) and
+       ABaseline.SnapshotSameBytes(Paths[I], FFs, Paths[I]) then
+      Continue;
 
-      Result[Count].SandboxPath := Paths[I];
-      Result[Count].HostPath := '';
-      Result[Count].OriginIndex := -1;
-      Result[Count].RelativePath := '';
-      if not HostPathForSandboxPath(Paths[I], Origin, HostPath) then
-        Result[Count].Action := swaSkipNoOrigin
+    Result[Count].SandboxPath := Paths[I];
+    Result[Count].HostPath := '';
+    Result[Count].OriginIndex := -1;
+    Result[Count].RelativePath := '';
+    if not HostPathForSandboxPath(Paths[I], Origin, HostPath) then
+      Result[Count].Action := swaSkipNoOrigin
+    else
+    begin
+      Result[Count].HostPath := HostPath;
+      Result[Count].OriginIndex := BestOrigin(Paths[I]);
+      Result[Count].RelativePath := HostPathBelow(HostPath,
+        OriginRootPath(Origin));
+      if Origin.WriteRoute <> '' then
+        Result[Count].RelativePath := Origin.WriteRoute + PathDelim +
+          Result[Count].RelativePath;
+      if not Origin.ReadWrite then
+        Result[Count].Action := swaSkipReadOnly
+      { The names below the input are the sandbox's, checked as the script
+        gave them and before anything converts them for the host. }
+      else if not HostPathSurvivesCodePage(Copy(Paths[I],
+         Length(Origin.SandboxPath) + 1, MaxInt)) then
+        Result[Count].Action := swaSkipNameNotInCodePage
       else
-      begin
-        Result[Count].HostPath := HostPath;
-        Result[Count].OriginIndex := BestOrigin(Paths[I]);
-        Result[Count].RelativePath := HostPathBelow(HostPath,
-          OriginRootPath(Origin));
-        if Origin.WriteRoute <> '' then
-          Result[Count].RelativePath := Origin.WriteRoute + PathDelim +
-            Result[Count].RelativePath;
-        if not Origin.ReadWrite then
-          Result[Count].Action := swaSkipReadOnly
-        else
-          Result[Count].Action := WriteBackActionFor(HostPath,
-            OriginWriteDirectory(Origin));
-      end;
-      Inc(Count);
+        Result[Count].Action := WriteBackActionFor(HostPath,
+          OriginWriteDirectory(Origin));
     end;
-    SetLength(Result, Count);
-  finally
-    Paths.Free;
+    Inc(Count);
   end;
+  SetLength(Result, Count);
 end;
 
 function TSandboxHostInputs.ApplyWriteBack(const APlan: TSandboxWriteBackPlan;
@@ -1034,6 +1056,20 @@ begin
         AReport.Add(WRITE_BACK_REPORT_PREFIX + APlan[I].HostPath +
           ' is below a path whose real path ' +
           HOST_REAL_PATH_UNKNOWN_CLAUSE + '; refused');
+        Inc(Skipped);
+        Result := False;
+      end;
+      swaSkipNameNotInCodePage:
+      begin
+        if HostPathIsWellFormed(APlan[I].SandboxPath) then
+          AReport.Add(WRITE_BACK_REPORT_PREFIX + APlan[I].SandboxPath +
+            ' has a character in its name that this locale''s encoding ' +
+            'cannot spell, skipped (run under a UTF-8 locale to write ' +
+            'it back)')
+        else
+          AReport.Add(WRITE_BACK_REPORT_PREFIX + APlan[I].SandboxPath +
+            ' has an unpaired surrogate in its name, which no host file ' +
+            'name spells, skipped');
         Inc(Skipped);
         Result := False;
       end;

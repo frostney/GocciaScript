@@ -6,9 +6,13 @@
 
     - case-sensitive, '/'-separated paths; '..' clamps at root
       (chroot-jail semantics - there is no way to address the host)
+    - a name is the UTF-16 text it was given, in every locale: names are
+      kept and compared as UTF-16, never converted to the process code
+      page, so two names that differ in any code unit are two entries
     - files are TBytes: a whole-file write holds exactly its bytes, and
       writes through a handle grow the buffer by doubling; directories are
-      sorted child maps (deterministic, byte-ordered listings)
+      children sorted by name (deterministic listings in code point order,
+      CompareSandboxNames)
     - streaming handles (TSandboxFsFile) with seek / truncate / append
     - a byte quota so a sandboxed workload cannot balloon host memory
     - Fork - deep-clone the whole tree for run-and-discard execution
@@ -30,6 +34,7 @@ interface
 
 uses
   Classes,
+  Generics.Collections,
   SysUtils;
 
 type
@@ -71,6 +76,13 @@ type
   { A mutation at or under a read-only path (AddReadOnlyPath). }
   ESandboxFsReadOnly = class(ESandboxFsError);
 
+  TSandboxFsNode = class;
+
+  { A directory's children, sorted by name with CompareSandboxNames. The
+    node frees its children itself, since a move detaches a child and
+    attaches it elsewhere, so the list owns none. }
+  TSandboxFsNodeList = TObjectList<TSandboxFsNode>;
+
   TSandboxFsNode = class
   private
     FName: string;
@@ -83,8 +95,11 @@ type
     FData: TBytes;
     FSize: Int64;
     FOpenCount: Integer;
-    FChildren: TStringList;
+    FChildren: TSandboxFsNodeList;
     function FullPath: string;
+    { Binary search: the index of the child named AName, or where it would
+      be inserted when there is none. }
+    function FindChildIndex(const AName: string; out AIndex: Integer): Boolean;
     function FindChild(const AName: string): TSandboxFsNode;
     procedure AttachChild(const AChild: TSandboxFsNode;
       const ATime: TDateTime);
@@ -251,7 +266,24 @@ function SandboxDateTimeToUnixMilliseconds(const AValue: TDateTime): Double;
   this from Now. }
 function SandboxUnixNanosecondsToDateTime(
   const AEpochNanoseconds: Int64): TDateTime;
+{ APath with each '\' replaced by '/', code unit by code unit: the text
+  stays UTF-16 and nothing else in it changes. }
 function NormalizeSandboxPathSeparators(const APath: string): string;
+
+{ The order of sandbox names and paths: by Unicode code point, which for
+  well-formed text is the order of their UTF-8 bytes, compared code unit by
+  code unit without converting either string. A surrogate code unit ranks
+  above U+FFFF, so a surrogate pair sorts by the code point it encodes. An
+  unpaired high surrogate ranks as the first unit of a pair would: with
+  the characters above U+FFFF that start with it, and before any of them
+  when the next unit is not a low surrogate. An unpaired low surrogate ranks
+  above every pair. AFoldASCIICase compares the letters A to Z as a to z,
+  and nothing else. Negative, zero or positive, as CompareStr. }
+function CompareSandboxNames(const A, B: string;
+  const AFoldASCIICase: Boolean = False): Integer;
+{ Sorts APaths by CompareSandboxNames, stably. }
+procedure SortSandboxNames(var APaths: TStringArray;
+  const AFoldASCIICase: Boolean = False);
 
 implementation
 
@@ -265,9 +297,128 @@ const
   MillisecondsPerDay = 24 * 60 * 60 * 1000;
 
 function NormalizeSandboxPathSeparators(const APath: string): string;
+var
+  Index: Integer;
 begin
-  Result := StringReplace(APath, AlternatePathSeparator, PathSeparator,
-    [rfReplaceAll]);
+  { Not StringReplace: before FPC 3.3 its only overload takes the code
+    page's strings, so a name would go through the process code page. }
+  Result := APath;
+  if Pos(AlternatePathSeparator, Result) = 0 then
+    Exit;
+  UniqueString(Result);
+  for Index := 1 to Length(Result) do
+    if Result[Index] = AlternatePathSeparator then
+      Result[Index] := PathSeparator;
+end;
+
+const
+  { Added to twice the count when a path's segment array grows. }
+  SEGMENT_CAPACITY_STEP = 4;
+  FIRST_SURROGATE = $D800;
+  FIRST_AFTER_SURROGATES = $E000;
+  { What moves a surrogate above the code units U+E000 to U+FFFF and those
+    down into the place the surrogates leave. }
+  SURROGATE_RANK_SHIFT = FIRST_AFTER_SURROGATES - FIRST_SURROGATE;
+  SURROGATE_RANK_RAISE = $10000 - FIRST_AFTER_SURROGATES;
+
+function CodeUnitRank(const AUnit: Cardinal): Cardinal; inline;
+begin
+  if AUnit >= FIRST_AFTER_SURROGATES then
+    Result := AUnit - SURROGATE_RANK_SHIFT
+  else if AUnit >= FIRST_SURROGATE then
+    Result := AUnit + SURROGATE_RANK_RAISE
+  else
+    Result := AUnit;
+end;
+
+function CompareSandboxNames(const A, B: string;
+  const AFoldASCIICase: Boolean): Integer;
+var
+  Index, Shorter: Integer;
+  Left, Right: Cardinal;
+begin
+  Shorter := Length(A);
+  if Length(B) < Shorter then
+    Shorter := Length(B);
+  for Index := 1 to Shorter do
+  begin
+    Left := Ord(A[Index]);
+    Right := Ord(B[Index]);
+    if Left = Right then
+      Continue;
+    if AFoldASCIICase then
+    begin
+      if CharInSet(A[Index], ['A'..'Z']) then
+        Inc(Left, Ord('a') - Ord('A'));
+      if CharInSet(B[Index], ['A'..'Z']) then
+        Inc(Right, Ord('a') - Ord('A'));
+      if Left = Right then
+        Continue;
+    end;
+    if CodeUnitRank(Left) < CodeUnitRank(Right) then
+      Exit(-1);
+    Exit(1);
+  end;
+  if Length(A) < Length(B) then
+    Result := -1
+  else if Length(A) > Length(B) then
+    Result := 1
+  else
+    Result := 0;
+end;
+
+procedure MergeSortNames(var APaths, AScratch: TStringArray;
+  const ALow, AHigh: Integer; const AFoldASCIICase: Boolean);
+var
+  Middle, Left, Right, Target: Integer;
+begin
+  if AHigh <= ALow then
+    Exit;
+  Middle := (ALow + AHigh) div 2;
+  MergeSortNames(APaths, AScratch, ALow, Middle, AFoldASCIICase);
+  MergeSortNames(APaths, AScratch, Middle + 1, AHigh, AFoldASCIICase);
+  Left := ALow;
+  Right := Middle + 1;
+  Target := ALow;
+  while (Left <= Middle) and (Right <= AHigh) do
+  begin
+    if CompareSandboxNames(APaths[Right], APaths[Left],
+      AFoldASCIICase) < 0 then
+    begin
+      AScratch[Target] := APaths[Right];
+      Inc(Right);
+    end
+    else
+    begin
+      AScratch[Target] := APaths[Left];
+      Inc(Left);
+    end;
+    Inc(Target);
+  end;
+  while Left <= Middle do
+  begin
+    AScratch[Target] := APaths[Left];
+    Inc(Left);
+    Inc(Target);
+  end;
+  while Right <= AHigh do
+  begin
+    AScratch[Target] := APaths[Right];
+    Inc(Right);
+    Inc(Target);
+  end;
+  for Target := ALow to AHigh do
+    APaths[Target] := AScratch[Target];
+end;
+
+procedure SortSandboxNames(var APaths: TStringArray;
+  const AFoldASCIICase: Boolean);
+var
+  Scratch: TStringArray;
+begin
+  Scratch := nil;
+  SetLength(Scratch, Length(APaths));
+  MergeSortNames(APaths, Scratch, 0, High(APaths), AFoldASCIICase);
 end;
 
 function SandboxFsKindName(const AKind: TSandboxFsNodeKind): string;
@@ -367,14 +518,11 @@ begin
   FModifiedAt := ATime;
   FChangedAt := ATime;
   FBirthTime := ATime;
+  { Not a TStringList, whose items are the process code page's strings:
+    under an ASCII locale every name that differs only in non-ASCII
+    characters would be one key. }
   if AKind = nkDirectory then
-  begin
-    FChildren := TStringList.Create;
-    FChildren.Sorted := True;
-    FChildren.CaseSensitive := True;
-    FChildren.UseLocale := False;
-    FChildren.Duplicates := dupError;
-  end;
+    FChildren := TSandboxFsNodeList.Create(False);
 end;
 
 destructor TSandboxFsNode.Destroy;
@@ -384,7 +532,7 @@ begin
   if Assigned(FChildren) then
   begin
     for Index := 0 to FChildren.Count - 1 do
-      FChildren.Objects[Index].Free;
+      FChildren[Index].Free;
     FChildren.Free;
   end;
   inherited Destroy;
@@ -400,19 +548,49 @@ begin
     Result := FParent.FullPath + PathSeparator + FName;
 end;
 
+function TSandboxFsNode.FindChildIndex(const AName: string;
+  out AIndex: Integer): Boolean;
+var
+  First, Last, Middle, Order: Integer;
+begin
+  First := 0;
+  Last := FChildren.Count - 1;
+  while First <= Last do
+  begin
+    Middle := (First + Last) div 2;
+    Order := CompareSandboxNames(FChildren[Middle].FName, AName);
+    if Order = 0 then
+    begin
+      AIndex := Middle;
+      Exit(True);
+    end;
+    if Order < 0 then
+      First := Middle + 1
+    else
+      Last := Middle - 1;
+  end;
+  AIndex := First;
+  Result := False;
+end;
+
 function TSandboxFsNode.FindChild(const AName: string): TSandboxFsNode;
 var
   Index: Integer;
 begin
   Result := nil;
-  if Assigned(FChildren) and FChildren.Find(AName, Index) then
-    Result := TSandboxFsNode(FChildren.Objects[Index]);
+  if Assigned(FChildren) and FindChildIndex(AName, Index) then
+    Result := FChildren[Index];
 end;
 
 procedure TSandboxFsNode.AttachChild(const AChild: TSandboxFsNode;
   const ATime: TDateTime);
+var
+  Index: Integer;
 begin
-  FChildren.AddObject(AChild.FName, AChild);
+  if FindChildIndex(AChild.FName, Index) then
+    raise ESandboxFsExists.CreateFmt('%s: already exists',
+      [ChildPath(Self, AChild.FName)]);
+  FChildren.Insert(Index, AChild);
   AChild.FParent := Self;
   FModifiedAt := ATime;
   FChangedAt := ATime;
@@ -423,7 +601,7 @@ procedure TSandboxFsNode.DetachChild(const AChild: TSandboxFsNode;
 var
   Index: Integer;
 begin
-  if FChildren.Find(AChild.FName, Index) then
+  if FindChildIndex(AChild.FName, Index) then
     FChildren.Delete(Index);
   AChild.FParent := nil;
   FModifiedAt := ATime;
@@ -483,7 +661,10 @@ var
   Path: string;
   Base: string;
   Combined: string;
-  Segments: TStringList;
+  { Not a TStringList, which would hand each name through the process code
+    page. }
+  Segments: TStringArray;
+  SegmentCount: Integer;
   Segment: string;
   Start: Integer;
   Index: Integer;
@@ -495,14 +676,17 @@ var
       Exit;
     if AValue = '..' then
     begin
-      if Segments.Count > 0 then
-        Segments.Delete(Segments.Count - 1)
+      if SegmentCount > 0 then
+        Dec(SegmentCount)
       else
         ClampedAtRoot := True;
       { at root, '..' clamps - the jail has no upstairs }
       Exit;
     end;
-    Segments.Add(AValue);
+    if SegmentCount = Length(Segments) then
+      SetLength(Segments, SegmentCount * 2 + SEGMENT_CAPACITY_STEP);
+    Segments[SegmentCount] := AValue;
+    Inc(SegmentCount);
   end;
 
 begin
@@ -518,28 +702,25 @@ begin
   else
     Combined := Base + PathSeparator + Path;
 
-  Segments := TStringList.Create;
-  try
-    Start := 1;
-    for Index := 1 to Length(Combined) + 1 do
-      if (Index > Length(Combined)) or
-        (Combined[Index] = PathSeparator) then
-      begin
-        Segment := Copy(Combined, Start, Index - Start);
-        PushSegment(Segment);
-        Start := Index + 1;
-      end;
+  Segments := nil;
+  SegmentCount := 0;
+  Start := 1;
+  for Index := 1 to Length(Combined) + 1 do
+    if (Index > Length(Combined)) or
+      (Combined[Index] = PathSeparator) then
+    begin
+      Segment := Copy(Combined, Start, Index - Start);
+      PushSegment(Segment);
+      Start := Index + 1;
+    end;
 
-    Result := '';
-    for Index := 0 to Segments.Count - 1 do
-      Result := Result + PathSeparator + Segments[Index];
-    if Result = '' then
-      Result := PathSeparator;
-    if ClampedAtRoot and Assigned(FRootClampCallback) then
-      FRootClampCallback(APath, ABase, Result);
-  finally
-    Segments.Free;
-  end;
+  Result := '';
+  for Index := 0 to SegmentCount - 1 do
+    Result := Result + PathSeparator + Segments[Index];
+  if Result = '' then
+    Result := PathSeparator;
+  if ClampedAtRoot and Assigned(FRootClampCallback) then
+    FRootClampCallback(APath, ABase, Result);
 end;
 
 function TSandboxVirtualFileSystem.LookupNode(
@@ -794,7 +975,7 @@ begin
   Node.FAccessedAt := CurrentTime;
   SetLength(Result, Node.FChildren.Count);
   for Index := 0 to Node.FChildren.Count - 1 do
-    Result[Index] := StatOf(TSandboxFsNode(Node.FChildren.Objects[Index]));
+    Result[Index] := StatOf(Node.FChildren[Index]);
 end;
 
 procedure TSandboxVirtualFileSystem.MakeDirectory(const APath: string;
@@ -882,7 +1063,7 @@ begin
   Result := 0;
   for Index := 0 to ANode.FChildren.Count - 1 do
     Result := Result +
-      SubtreeBytes(TSandboxFsNode(ANode.FChildren.Objects[Index]));
+      SubtreeBytes(ANode.FChildren[Index]);
 end;
 
 function TSandboxVirtualFileSystem.SubtreeNodes(const ANode: TSandboxFsNode): Integer;
@@ -893,7 +1074,7 @@ begin
   if ANode.FKind = nkDirectory then
     for Index := 0 to ANode.FChildren.Count - 1 do
       Result := Result +
-        SubtreeNodes(TSandboxFsNode(ANode.FChildren.Objects[Index]));
+        SubtreeNodes(ANode.FChildren[Index]);
 end;
 
 function TSandboxVirtualFileSystem.SubtreeHasOpenHandles(
@@ -907,7 +1088,7 @@ begin
   if ANode.FKind = nkDirectory then
     for Index := 0 to ANode.FChildren.Count - 1 do
       if SubtreeHasOpenHandles(
-        TSandboxFsNode(ANode.FChildren.Objects[Index])) then
+        ANode.FChildren[Index]) then
         Exit(True);
 end;
 
@@ -1031,7 +1212,7 @@ begin
     for Index := 0 to ASource.FChildren.Count - 1 do
     begin
       Child := CloneNodePreservingMetadata(
-        TSandboxFsNode(ASource.FChildren.Objects[Index]));
+        ASource.FChildren[Index]);
       Result.AttachChild(Child, ASource.FModifiedAt);
     end;
   Result.FAccessedAt := ASource.FAccessedAt;
@@ -1059,7 +1240,7 @@ begin
     for Index := 0 to ASource.FChildren.Count - 1 do
     begin
       Child := CloneNodeForCopy(
-        TSandboxFsNode(ASource.FChildren.Objects[Index]), ATime);
+        ASource.FChildren[Index], ATime);
       Result.AttachChild(Child, ATime);
     end;
 end;
@@ -1231,7 +1412,7 @@ begin
   Node := RequireDirectory(APath);
   SetLength(Result, Node.FChildren.Count);
   for Index := 0 to Node.FChildren.Count - 1 do
-    Result[Index] := StatOf(TSandboxFsNode(Node.FChildren.Objects[Index]));
+    Result[Index] := StatOf(Node.FChildren[Index]);
 end;
 
 function TSandboxVirtualFileSystem.SnapshotReadAllBytes(

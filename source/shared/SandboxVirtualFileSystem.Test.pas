@@ -59,6 +59,7 @@ type
     procedure ProbeCopy;
     procedure ProbeCopyRecursive;
     procedure ProbeAddReadOnlyPath;
+    procedure ExpectTwoEntries(const ADirectory, AFirst, ASecond: string);
   public
     procedure SetupTests; override;
     procedure BeforeEach; override;
@@ -86,7 +87,43 @@ type
     procedure TestWholeFileWritesHoldExactlyTheirBytes;
     procedure TestHandleWritesStillGrowByDoubling;
     procedure TestWholeFileWriteRefusedByQuotaAllocatesNothing;
+    procedure TestNamesDifferingInNonASCIICharactersAreTwoEntries;
+    procedure TestNamesDifferingInUnpairedSurrogatesAreTwoEntries;
+    procedure TestNamesDifferingInCaseAreTwoEntries;
+    procedure TestListingIsInCodePointOrderInEveryCodePage;
+    procedure TestNormalizeKeepsNamesAsWritten;
+    procedure TestCompareSandboxNamesOrdersByCodePoint;
   end;
+
+const
+  CP_LATIN1 = 28591;
+  CP_LATIN9 = 28605;
+  { Each code page the process may have (ProcessEncoding): the names must
+    not depend on it. The RTL converts a string to the process code page
+    through DefaultSystemCodePage, which a test sets for its own duration. }
+  PROCESS_CODE_PAGES: array[0..3] of TSystemCodePage =
+    (CP_UTF8, CP_ASCII, CP_LATIN1, CP_LATIN9);
+
+  LATIN_SMALL_E_ACUTE = Char($00E9);
+  LATIN_SMALL_U_DIAERESIS = Char($00FC);
+  LATIN_SMALL_L_STROKE = Char($0142);
+  EURO_SIGN = Char($20AC);
+  CJK_MIDDLE = Char($4E2D);
+  PRIVATE_USE_FIRST = Char($E000);
+  REPLACEMENT_CHARACTER = Char($FFFD);
+  LAST_BMP_NONCHARACTER = Char($FFFF);
+  HIGH_SURROGATE_FIRST = Char($D800);
+  HIGH_SURROGATE_SECOND = Char($D801);
+  HIGH_SURROGATE_LAST = Char($DBFF);
+  HIGH_SURROGATE_OF_EMOJI = Char($D83D);
+  LOW_SURROGATE_FIRST = Char($DC00);
+  LOW_SURROGATE_SECOND = Char($DC01);
+  LOW_SURROGATE_LAST = Char($DFFF);
+  { U+1F600 and U+1F601 }
+  GRINNING_FACE = HIGH_SURROGATE_OF_EMOJI + Char($DE00);
+  GRINNING_FACE_WITH_SMILING_EYES = HIGH_SURROGATE_OF_EMOJI + Char($DE01);
+  { U+10000, the first code point above U+FFFF }
+  LINEAR_B_SYLLABLE_A = HIGH_SURROGATE_FIRST + LOW_SURROGATE_FIRST;
 
 function TDeterministicSandboxClock.Now: TDateTime;
 begin
@@ -136,6 +173,20 @@ begin
     TestHandleWritesStillGrowByDoubling);
   Test('A whole-file write the quota refuses allocates nothing',
     TestWholeFileWriteRefusedByQuotaAllocatesNothing);
+  Test('Names that differ only in a non-ASCII character are two entries ' +
+    'whatever the process code page',
+    TestNamesDifferingInNonASCIICharactersAreTwoEntries);
+  Test('Names that differ only in an unpaired surrogate are two entries ' +
+    'whatever the process code page',
+    TestNamesDifferingInUnpairedSurrogatesAreTwoEntries);
+  Test('Names that differ only by letter case are two entries',
+    TestNamesDifferingInCaseAreTwoEntries);
+  Test('A directory lists its names in code point order whatever the ' +
+    'process code page', TestListingIsInCodePointOrderInEveryCodePage);
+  Test('Normalize keeps every name as written whatever the process code ' +
+    'page', TestNormalizeKeepsNamesAsWritten);
+  Test('CompareSandboxNames orders by code point and folds only ASCII case',
+    TestCompareSandboxNamesOrdersByCodePoint);
 end;
 
 procedure TTestSandboxVirtualFileSystem.BeforeEach;
@@ -967,6 +1018,203 @@ begin
   finally
     LimitedFs.Free;
   end;
+end;
+
+{ AFirst and ASecond, two names in ADirectory, hold their own contents, list
+  under their own names in code point order, and are removed one at a time. }
+procedure TTestSandboxVirtualFileSystem.ExpectTwoEntries(const ADirectory,
+  AFirst, ASecond: string);
+var
+  Listing: TSandboxFsStatArray;
+  Lower, Upper: string;
+begin
+  FFs.MakeDirectory(ADirectory, True);
+  FFs.WriteAllText(ADirectory + '/' + AFirst, 'first');
+  FFs.WriteAllText(ADirectory + '/' + ASecond, 'second');
+  Expect<string>(FFs.ReadAllText(ADirectory + '/' + AFirst)).ToBe('first');
+  Expect<string>(FFs.ReadAllText(ADirectory + '/' + ASecond)).ToBe('second');
+  if CompareSandboxNames(AFirst, ASecond) < 0 then
+  begin
+    Lower := AFirst;
+    Upper := ASecond;
+  end
+  else
+  begin
+    Lower := ASecond;
+    Upper := AFirst;
+  end;
+  Listing := FFs.List(ADirectory);
+  Expect<Integer>(Length(Listing)).ToBe(2);
+  Expect<string>(Listing[0].Name).ToBe(Lower);
+  Expect<string>(Listing[0].Path).ToBe(ADirectory + '/' + Lower);
+  Expect<string>(Listing[1].Name).ToBe(Upper);
+  Expect<string>(Listing[1].Path).ToBe(ADirectory + '/' + Upper);
+
+  FFs.DeletePath(ADirectory + '/' + AFirst);
+  Expect<Boolean>(FFs.Exists(ADirectory + '/' + AFirst)).ToBe(False);
+  Expect<string>(FFs.ReadAllText(ADirectory + '/' + ASecond)).ToBe('second');
+  Expect<Integer>(Length(FFs.List(ADirectory))).ToBe(1);
+  FFs.DeletePath(ADirectory + '/' + ASecond);
+  Expect<Integer>(Length(FFs.List(ADirectory))).ToBe(0);
+end;
+
+procedure TTestSandboxVirtualFileSystem.TestNamesDifferingInNonASCIICharactersAreTwoEntries;
+var
+  Saved, CodePage: TSystemCodePage;
+  Directory: string;
+begin
+  Saved := DefaultSystemCodePage;
+  try
+    for CodePage in PROCESS_CODE_PAGES do
+    begin
+      DefaultSystemCodePage := CodePage;
+      Directory := '/cp' + IntToStr(CodePage);
+      ExpectTwoEntries(Directory + '/latin', LATIN_SMALL_E_ACUTE + '.txt',
+        LATIN_SMALL_U_DIAERESIS + '.txt');
+      ExpectTwoEntries(Directory + '/outside-latin-1',
+        EURO_SIGN + '.txt', LATIN_SMALL_L_STROKE + '.txt');
+      ExpectTwoEntries(Directory + '/astral', GRINNING_FACE + '.txt',
+        GRINNING_FACE_WITH_SMILING_EYES + '.txt');
+      { a name the code page has, and one with '?' where it lacks one }
+      ExpectTwoEntries(Directory + '/question-mark', EURO_SIGN + '.txt',
+        '?.txt');
+    end;
+  finally
+    DefaultSystemCodePage := Saved;
+  end;
+end;
+
+procedure TTestSandboxVirtualFileSystem.TestNamesDifferingInUnpairedSurrogatesAreTwoEntries;
+var
+  Saved, CodePage: TSystemCodePage;
+  Directory: string;
+begin
+  Saved := DefaultSystemCodePage;
+  try
+    for CodePage in PROCESS_CODE_PAGES do
+    begin
+      DefaultSystemCodePage := CodePage;
+      Directory := '/cp' + IntToStr(CodePage);
+      ExpectTwoEntries(Directory + '/high', HIGH_SURROGATE_FIRST + '.txt',
+        HIGH_SURROGATE_SECOND + '.txt');
+      ExpectTwoEntries(Directory + '/low', LOW_SURROGATE_FIRST + '.txt',
+        LOW_SURROGATE_SECOND + '.txt');
+      { UTF-8 has U+FFFD where a lone surrogate was; an ASCII or Latin code
+        page drops the surrogate }
+      ExpectTwoEntries(Directory + '/replaced', HIGH_SURROGATE_FIRST + '.txt',
+        REPLACEMENT_CHARACTER + '.txt');
+      ExpectTwoEntries(Directory + '/dropped', HIGH_SURROGATE_FIRST + '.txt',
+        '.txt');
+    end;
+  finally
+    DefaultSystemCodePage := Saved;
+  end;
+end;
+
+procedure TTestSandboxVirtualFileSystem.TestNamesDifferingInCaseAreTwoEntries;
+begin
+  ExpectTwoEntries('/ascii', 'a.txt', 'A.txt');
+  ExpectTwoEntries('/latin', LATIN_SMALL_E_ACUTE + '.txt', Char($00C9) +
+    '.txt');
+end;
+
+procedure TTestSandboxVirtualFileSystem.TestListingIsInCodePointOrderInEveryCodePage;
+const
+  { in code point order, which UTF-8 bytes have too: U+E000 to U+FFFF before
+    U+10000, where UTF-16 code units would put the pairs first }
+  ORDERED: array[0..10] of string = ('B', 'a', 'b', 'z',
+    LATIN_SMALL_E_ACUTE, CJK_MIDDLE, PRIVATE_USE_FIRST, REPLACEMENT_CHARACTER,
+    LAST_BMP_NONCHARACTER, LINEAR_B_SYLLABLE_A, GRINNING_FACE);
+  { written in another order than the one they list in }
+  WRITE_ORDER: array[0..10] of Integer = (8, 3, 10, 0, 5, 9, 1, 7, 2, 6, 4);
+var
+  Saved, CodePage: TSystemCodePage;
+  Directory: string;
+  Listing: TSandboxFsStatArray;
+  Index: Integer;
+begin
+  Saved := DefaultSystemCodePage;
+  try
+    for CodePage in PROCESS_CODE_PAGES do
+    begin
+      DefaultSystemCodePage := CodePage;
+      Directory := '/cp' + IntToStr(CodePage);
+      FFs.MakeDirectory(Directory);
+      for Index in WRITE_ORDER do
+        FFs.WriteAllText(Directory + '/' + ORDERED[Index], ORDERED[Index]);
+      Listing := FFs.List(Directory);
+      Expect<Integer>(Length(Listing)).ToBe(Length(ORDERED));
+      for Index := 0 to High(ORDERED) do
+      begin
+        Expect<string>(Listing[Index].Name).ToBe(ORDERED[Index]);
+        Expect<string>(FFs.ReadAllText(Listing[Index].Path)).ToBe(
+          ORDERED[Index]);
+      end;
+    end;
+  finally
+    DefaultSystemCodePage := Saved;
+  end;
+end;
+
+procedure TTestSandboxVirtualFileSystem.TestNormalizeKeepsNamesAsWritten;
+var
+  Saved, CodePage: TSystemCodePage;
+begin
+  Saved := DefaultSystemCodePage;
+  try
+    for CodePage in PROCESS_CODE_PAGES do
+    begin
+      DefaultSystemCodePage := CodePage;
+      Expect<string>(NormalizeSandboxPathSeparators('\' +
+        LATIN_SMALL_E_ACUTE + '\' + HIGH_SURROGATE_FIRST)).ToBe('/' +
+        LATIN_SMALL_E_ACUTE + '/' + HIGH_SURROGATE_FIRST);
+      Expect<string>(FFs.Normalize('\dir\' + LATIN_SMALL_E_ACUTE +
+        '\..\' + EURO_SIGN + '\' + GRINNING_FACE + '\x' +
+        HIGH_SURROGATE_FIRST)).ToBe('/dir/' + EURO_SIGN + '/' +
+        GRINNING_FACE + '/x' + HIGH_SURROGATE_FIRST);
+      Expect<string>(FFs.Normalize(LATIN_SMALL_L_STROKE, '/' + CJK_MIDDLE)).ToBe(
+        '/' + CJK_MIDDLE + '/' + LATIN_SMALL_L_STROKE);
+    end;
+  finally
+    DefaultSystemCodePage := Saved;
+  end;
+end;
+
+procedure TTestSandboxVirtualFileSystem.TestCompareSandboxNamesOrdersByCodePoint;
+begin
+  Expect<Integer>(CompareSandboxNames('a', 'a')).ToBe(0);
+  Expect<Boolean>(CompareSandboxNames('a', 'b') < 0).ToBe(True);
+  Expect<Boolean>(CompareSandboxNames('ab', 'a') > 0).ToBe(True);
+  Expect<Boolean>(CompareSandboxNames('B', 'a') < 0).ToBe(True);
+  { below the surrogates, code units are code points }
+  Expect<Boolean>(CompareSandboxNames(LATIN_SMALL_E_ACUTE, CJK_MIDDLE) <
+    0).ToBe(True);
+  { U+E000 to U+FFFF sort before every pair }
+  Expect<Boolean>(CompareSandboxNames(PRIVATE_USE_FIRST, LINEAR_B_SYLLABLE_A) <
+    0).ToBe(True);
+  Expect<Boolean>(CompareSandboxNames(LAST_BMP_NONCHARACTER,
+    LINEAR_B_SYLLABLE_A) < 0).ToBe(True);
+  Expect<Boolean>(CompareSandboxNames(LINEAR_B_SYLLABLE_A, GRINNING_FACE) <
+    0).ToBe(True);
+  Expect<Boolean>(CompareSandboxNames(GRINNING_FACE,
+    GRINNING_FACE_WITH_SMILING_EYES) < 0).ToBe(True);
+  { an unpaired high surrogate sorts with the pairs it would start, before
+    them when no low surrogate follows; an unpaired low one after every
+    pair, U+10FFFF included }
+  Expect<Boolean>(CompareSandboxNames(LAST_BMP_NONCHARACTER,
+    HIGH_SURROGATE_FIRST) < 0).ToBe(True);
+  Expect<Boolean>(CompareSandboxNames(HIGH_SURROGATE_OF_EMOJI + '.',
+    GRINNING_FACE) < 0).ToBe(True);
+  Expect<Boolean>(CompareSandboxNames(LINEAR_B_SYLLABLE_A,
+    HIGH_SURROGATE_OF_EMOJI) < 0).ToBe(True);
+  Expect<Boolean>(CompareSandboxNames(HIGH_SURROGATE_LAST + LOW_SURROGATE_LAST,
+    LOW_SURROGATE_FIRST) < 0).ToBe(True);
+  { folding: only A to Z }
+  Expect<Boolean>(CompareSandboxNames('B', 'a', True) > 0).ToBe(True);
+  Expect<Integer>(CompareSandboxNames('a.TXT', 'A.txt', True)).ToBe(0);
+  Expect<Boolean>(CompareSandboxNames('_', 'a', True) < 0).ToBe(True);
+  Expect<Boolean>(CompareSandboxNames(Char($00C9), LATIN_SMALL_E_ACUTE,
+    True) < 0).ToBe(True);
 end;
 
 begin
