@@ -184,7 +184,7 @@ website or the nightly carries is delivered once CI passes.
   `gh release view nightly --json body --jq .body` names the commit the
   release was built from, which has to be the merge or a later commit on
   `main`. GitHub delays and skips the scheduled runs, so a nightly can trail a
-  merge by many hours. The native archives hold the programs under
+  merge by many hours. The native archives hold the programs directly under
   `source/app`, and the `wasm32-wasip1` archive two of them as WebAssembly
   modules. No release ships the engine's own command-line host
   (`build/engine/goccia`), so for a change to it delivery ends with
