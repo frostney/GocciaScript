@@ -13,7 +13,10 @@ export const EXTERNAL_IMAGE_TIMEOUT_MS = 10_000;
  * timed out, not an image).
  */
 export function warnUnsizedImage(error: Error): void {
-  const cause = error.cause instanceof Error ? `: ${error.cause.message}` : "";
+  const cause =
+    error.cause instanceof Error
+      ? `: ${error.cause.message.replace(/\.+$/, "")}`
+      : "";
   console.warn(
     `${error.message}${cause}. The page keeps the image without a width and height.`,
   );
