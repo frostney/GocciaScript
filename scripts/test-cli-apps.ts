@@ -14002,10 +14002,13 @@ await section("Runner sandbox mode: an edit to a copied file reaches the host fi
       return [`not JSON: ${text}`];
     }
   };
-  // A host directory as the host has it: each name's bytes in hex, with the file's content.
+  // A host directory as the host has it: each name's bytes in hex, with the file's content. The listing's
+  // entries are copied into a Buffer first: Bun 1.3.14 returns them as plain byte arrays, whose toString
+  // takes no encoding and prints the bytes in decimal.
   const hostFiles = (dir: string): string =>
     JSON.stringify(
-      (readdirSync(dir, { encoding: "buffer" }) as Buffer[])
+      (readdirSync(dir, { encoding: "buffer" }) as Uint8Array[])
+        .map((name) => Buffer.from(name))
         .map((name) => [name.toString("hex"), readFileSync(Buffer.concat([Buffer.from(`${dir}/`), name]), "utf-8")])
         .sort(),
     );
