@@ -57,13 +57,13 @@ whether to install the `FFI` global at all.
 
 ### `read` and `ffi` paths
 
-A path scope must be absolute; a relative scope is rejected with
-`EGocciaCapabilityScopeError`. Scopes and requests are canonicalized with
-symbolic links resolved (`CanonicalHostPath`), so a scope spelled through a
-link covers the directory it names, and a request cannot reach a denied
-directory through a link. A path that does not exist yet is judged by its
-deepest existing ancestor. Matching stops at a separator: `/a/b` covers
-`/a/b/c.js` but not `/a/bc`.
+A path scope must be absolute; a relative scope is rejected with `EGocciaCapabilityScopeError`. Scopes and requests
+are canonicalized with symbolic links resolved (`CanonicalHostPath`), so a scope spelled through a link covers the
+directory it names, and a request cannot reach a denied directory through a link. A path that does not exist yet is
+judged by its deepest existing ancestor. Matching stops at a separator: `/a/b` covers `/a/b/c.js` but not `/a/bc`. A
+path that exists but whose real path has no text form here (on Linux, a link to a name that is not UTF-8) or that
+`realpath` cannot resolve (a link loop) is refused whatever the grants, as is any path below it, and audited as unresolved;
+a scope of that kind is an invalid value ([ADR 0263](adr/0263-a-path-whose-real-path-is-unknown-is-refused-not-judged-by-its-spelling.md)).
 
 `FFI.open("./lib.so")` is judged, and then loaded, at its canonical path. A
 directory on that path could be swapped between the check and the load, so the
@@ -89,7 +89,7 @@ says why (`Failed to load library: <path> (<reason>)`): one written with an embe
 on every platform, and, on macOS, Linux and other Unix systems under an ASCII (`C`, `POSIX`), ISO-8859-1 or
 ISO-8859-15 locale, a bare name with a non-ASCII character or a path that has one once resolved, its working
 directory included (every other locale runs as UTF-8, where such a path loads). On Linux an opened file whose own
-path is not UTF-8 is denied, audited as `the opened library's own path is not UTF-8, so no ffi scope describes it`. The rule and what it gives up are recorded in [ADR 0262](adr/0262-a-library-or-base-config-is-opened-only-by-the-utf-8-bytes-that-were-judged.md).
+path is not UTF-8, which a link swapped between the check and the open can lead to, is denied, audited as `the opened library's own path is not UTF-8, so no ffi scope describes it`. The rule and what it gives up are recorded in [ADR 0262](adr/0262-a-library-or-base-config-is-opened-only-by-the-utf-8-bytes-that-were-judged.md).
 
 ### `net` scopes and private ranges
 

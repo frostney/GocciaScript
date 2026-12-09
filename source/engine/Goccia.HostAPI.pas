@@ -210,7 +210,7 @@ function CurrentResolver: TModuleResolver;
 implementation
 
 uses
-  Math, MemoryDetection, Generics.Collections, Goccia.Artifact, Goccia.Builtins, Goccia.Instructions, Goccia.VM, Goccia.Typed, Goccia.Modules, Goccia.Snapshot, Goccia.Promise, Goccia.Atomics, Goccia.Eval, Goccia.Weak, Goccia.HeapSnapshot,
+  FileUtils, Math, MemoryDetection, Generics.Collections, Goccia.Artifact, Goccia.Builtins, Goccia.Instructions, Goccia.VM, Goccia.Typed, Goccia.Modules, Goccia.Snapshot, Goccia.Promise, Goccia.Atomics, Goccia.Eval, Goccia.Weak, Goccia.HeapSnapshot,
   Goccia.DiagnosticPaths, Goccia.Spec.Data, Goccia.Version, Goccia.Platform, Goccia.URL.Parser, Goccia.SourcePipeline, Goccia.Vitest.MockHoist,
   Goccia.AST.Report, Goccia.FileExtensions, TextSemantics, TextEncoding, Goccia.HostSemver, Goccia.DataTree,
   Goccia.YAML, Goccia.TOML, Goccia.URI, Goccia.NativeLimits, Goccia.Modules.Virtual, Goccia.Packages.Address, Goccia.Error.Suggestions,
@@ -2189,7 +2189,11 @@ begin
     Directory := Base;
     { Resolve the declaring directory before folding '..' in a relative address. }
     if not SandboxActive and IsAbsoluteFilePath(Base) then
+    begin
       Directory := CanonicalCapabilityPath(UTF8Encode(Base));
+      { an address base, not a grant: a directory whose real path is unknown keeps its spelling }
+      if Directory = '' then Directory := Base;
+    end;
     A[1] := StrFromUnicode(Directory);
     A[0] := RootAt(TempTop - 2);
     Result := CallValue(RootAt(TempTop - 1), VUndefined, @A[0], 2, R);
@@ -2702,7 +2706,8 @@ end;
 { ---- the read policy ---- }
 
 type
-  TReadDenial = (rdDenied, rdOutsideProject, rdComputedImport);
+  { rdUnresolved: the path's real path is unknown (CanonicalCapabilityPath gave ''), which no grant covers }
+  TReadDenial = (rdDenied, rdOutsideProject, rdComputedImport, rdUnresolved);
 
   { a host candidate the policy refused while the resolver probed it }
   EReadRefused = class(Exception)
@@ -2752,6 +2757,19 @@ begin
   GuestLoadsOn := On;
 end;
 
+const
+  READ_DENIAL_REASONS: array[TReadDenial] of string = ('read is denied for this path',
+    'the path is outside the project and no read grant covers it', 'a computed import specifier needs a read grant',
+    'the path''s real path has no text form in this process, or the host could not resolve it, so no read scope ' +
+    'can judge it');
+
+{ what a read event names: the canonical path, or, when that is unknown, the path as requested made absolute (its
+  links not followed), which the event's reason marks as unresolved }
+function ReadSubject(const Canonical, Requested: string): string;
+begin
+  if Canonical <> '' then Result := Canonical else Result := ExpandHostFileName(Requested);
+end;
+
 function GuestReadAllowed(const Path: UnicodeString; var Err: UnicodeString): Boolean;
 var Canonical: string; Denial: TReadDenial;
 begin
@@ -2761,7 +2779,7 @@ begin
   ReadPolicy.PackageDir := '';
   if ReadPolicy.Verdict(Canonical, True, Denial) then Exit;
   if Assigned(ReadPolicy.Audit) then
-    ReadPolicy.Audit(False, Canonical, 'the path is outside the project and no read grant covers it');
+    ReadPolicy.Audit(False, ReadSubject(Canonical, UTF8Encode(Path)), READ_DENIAL_REASONS[Denial]);
   Pending := VUndefined;
   Err := 'PermissionDenied: read: ' + ShownSpecifier(Path);
   Result := False;
@@ -2798,6 +2816,9 @@ end;
 
 function TReadPolicy.Verdict(const Canonical: string; Literal_: Boolean; out Denial: TReadDenial): Boolean;
 begin
+  { no scope, project or package can be compared with a path whose real path is unknown }
+  Denial := rdUnresolved;
+  if Canonical = '' then Exit(False);
   Denial := rdDenied;
   if Caps.DeniesCanonicalPath(gcRead, Canonical) then Exit(False);
   if Literal_ and IsProjectGraph(Canonical) then Exit(True);
@@ -2820,7 +2841,7 @@ begin
      not Caps.DeniesCanonicalPath(gcRead, Canonical) then Exit;
   if Verdict(Canonical, Literal, Denial) then Exit;
   E := EReadRefused.Create(Spec);
-  E.Canonical := Canonical;
+  E.Canonical := ReadSubject(Canonical, ACandidatePath);
   E.Denial := Denial;
   raise E;
 end;
@@ -2852,13 +2873,11 @@ begin
   Result := -2;
 end;
 
+{ Canonical is the event's subject (ReadSubject) }
 function DenyRead(const Spec, Canonical: string; Denial: TReadDenial): Integer;
-const
-  Reasons: array[TReadDenial] of string = ('read is denied for this path',
-    'the path is outside the project and no read grant covers it', 'a computed import specifier needs a read grant');
 var Suggestion: string;
 begin
-  if Assigned(ReadPolicy.Audit) and not ReadPolicy.Audit(False, Canonical, Reasons[Denial]) then
+  if Assigned(ReadPolicy.Audit) and not ReadPolicy.Audit(False, Canonical, READ_DENIAL_REASONS[Denial]) then
   begin
     SetResolveError(Pending);
     Pending := VUndefined;
@@ -2869,6 +2888,7 @@ begin
     rdDenied: Suggestion := Format(SSuggestReadDenied, [ShownHostPath(Canonical)]);
     rdOutsideProject: Suggestion := Format(SSuggestReadNotGranted, [ShownHostPath(Canonical),
       ShownHostPath(ExtractFileDir(Canonical))]);
+    rdUnresolved: Suggestion := Format(SSuggestReadUnresolved, [ShownHostPath(Canonical)]);
   else
     Suggestion := Format(SSuggestReadComputed, [ShownHostPath(Canonical), ShownHostPath(ExtractFileDir(Canonical))]);
   end;
@@ -3033,8 +3053,8 @@ begin
       if not ProviderAllowed and not Policy.Verdict(Canonical, Literal, Denial) then
       begin
         if (ManifestPath <> '') and (Spec = ManifestPath) then
-          Exit(DenyRead(UTF8Encode(ManifestWritten), Canonical, Denial));
-        Exit(DenyRead(UTF8Encode(Spec), Canonical, Denial));
+          Exit(DenyRead(UTF8Encode(ManifestWritten), ReadSubject(Canonical, UTF8Encode(Resolved)), Denial));
+        Exit(DenyRead(UTF8Encode(Spec), ReadSubject(Canonical, UTF8Encode(Resolved)), Denial));
       end;
       if Assigned(Policy.Audit) and not ProviderAllowed and not (Literal and Policy.IsProjectGraph(Canonical)) and
          not Policy.Audit(True, Canonical, 'a read grant covers the path') then
@@ -3216,6 +3236,8 @@ begin
   begin
     Path := ExpandFileName(UTF8Encode(Key));
     Directory := CanonicalCapabilityPath(ExtractFileDir(Path));
+    { a key, not a grant: a directory whose real path is unknown keeps its spelling }
+    if Directory = '' then Directory := ExtractFileDir(Path);
     Key := IncludeTrailingPathDelimiter(Directory) + ExtractFileName(Path);
   end;
   Res := StrFromUnicode(Key);

@@ -59,6 +59,7 @@ type
     procedure TestPhysicalContainmentAllowsAnInPackageLink;
     procedure TestPhysicalContainmentAllowsAStoreLinkedPackageRoot;
     procedure TestPhysicalContainmentRejectsAnEscapeFromALinkedRoot;
+    procedure TestPhysicalContainmentRejectsALinkLoop;
 
     procedure TestModuleFieldIsPreferredOverMain;
     procedure TestMainIsUsedWhenNoModuleField;
@@ -232,6 +233,8 @@ begin
     TestPhysicalContainmentAllowsAStoreLinkedPackageRoot);
   Test('Physical containment rejects an escape from a store-linked root',
     TestPhysicalContainmentRejectsAnEscapeFromALinkedRoot);
+  Test('Physical containment rejects a link whose real path is unknown',
+    TestPhysicalContainmentRejectsALinkLoop);
   {$ELSE}
   Skip('Physical containment rejects a package child linked outside it',
     TestPhysicalContainmentRejectsAnEscapingChildLink,
@@ -244,6 +247,9 @@ begin
     'creating a symlink is not available on this platform');
   Skip('Physical containment rejects an escape from a store-linked root',
     TestPhysicalContainmentRejectsAnEscapeFromALinkedRoot,
+    'creating a symlink is not available on this platform');
+  Skip('Physical containment rejects a link whose real path is unknown',
+    TestPhysicalContainmentRejectsALinkLoop,
     'creating a symlink is not available on this platform');
   {$ENDIF}
 
@@ -790,6 +796,28 @@ begin
     PackageDirectory)).ToBe(True);
   Expect<Boolean>(IsPathPhysicallyInsideDirectory(Candidate,
     PackageDirectory)).ToBe(False);
+end;
+
+procedure TNodeResolutionTests.TestPhysicalContainmentRejectsALinkLoop;
+var
+  Candidate, PackageDirectory, Root: string;
+begin
+  { A link the host cannot resolve (here a link to itself, ELOOP) leads
+    nowhere anyone can name, so it is not taken to be inside the package;
+    a candidate that does not exist is still judged lexically. }
+  Root := IncludeTrailingPathDelimiter(CreateTempDirectory);
+  PackageDirectory := Root + 'pkg';
+  ForceDirectories(PackageDirectory);
+  Candidate := PackageDirectory + PathDelim + 'loop.js';
+
+  Expect<Boolean>(TryCreateSymlink(Candidate, Candidate)).ToBe(True);
+
+  Expect<Boolean>(IsPathInsideDirectory(Candidate,
+    PackageDirectory)).ToBe(True);
+  Expect<Boolean>(IsPathPhysicallyInsideDirectory(Candidate,
+    PackageDirectory)).ToBe(False);
+  Expect<Boolean>(IsPathPhysicallyInsideDirectory(PackageDirectory +
+    PathDelim + 'absent.js', PackageDirectory)).ToBe(True);
 end;
 
 { ── Target selection ───────────────────────────────────────── }

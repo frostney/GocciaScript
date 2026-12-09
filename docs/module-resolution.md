@@ -199,7 +199,10 @@ checks enforce it, and a failure of any is an ordinary `Module not found:
   path — the Lakon/WASI lane, whose in-memory filesystem has no links at all,
   or a Windows file the process cannot open even for metadata — the normalized
   spelling comparison stands on its own and the boundary is lexical for that
-  resolution.
+  resolution. A path that exists but whose real path the host cannot give as
+  text (on Linux, a link to a target whose name is not UTF-8; a `realpath`
+  failure such as a link loop) is refused instead: where the link leads is
+  unknown, so it is not taken to be inside the package.
 
 The legacy no-`exports` path is stricter here than Node, which would let
 `new URL(subpath, packageURL)` walk upward. A subpath containing `..` is never

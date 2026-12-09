@@ -356,6 +356,9 @@ begin
   try
     TGocciaCapabilities.None.Allow(ACapability, AScope);
   except
+    on E: EGocciaCapabilityScopeUnresolved do
+      raise TParseError.CreateFmt('%s: invalid scope in "%s": "%s" (%s)',
+        [ALocation, AKey, AWritten, E.Message]);
     on E: EGocciaCapabilityScopeError do
       raise TParseError.CreateFmt('%s: invalid scope in "%s": "%s" (%s)',
         [ALocation, AKey, AWritten, PermissionScopeHint(ACapability)]);

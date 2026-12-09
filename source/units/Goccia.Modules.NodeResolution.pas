@@ -167,11 +167,13 @@ function IsPathInsideDirectory(const APath, ADirectory: string): Boolean;
   Resolving the root too moves the whole comparison into the store, where a
   store-internal file passes and a link that leaves the store still does not.
 
-  When either side cannot be canonicalized the lexical verdict stands alone.
-  That is the state of things on a host with no canonicalization (see
-  CanonicalHostPath) — never a weaker answer than before this check existed,
-  but the physical guarantee is only as good as the host's ability to resolve
-  links. docs/module-resolution.md records which hosts those are. }
+  When either side does not exist, or the host has no canonicalization (see
+  ResolveHostRealPath), the lexical verdict stands alone — never a weaker
+  answer than before this check existed, but the physical guarantee is only
+  as good as the host's ability to resolve links.
+  docs/module-resolution.md records which hosts those are. When either side
+  exists and its real path is unknown (hrpUnrepresentable, hrpUnresolved),
+  the answer is False: the link may lead anywhere. }
 function IsPathPhysicallyInsideDirectory(const APath,
   ADirectory: string): Boolean;
 
@@ -686,15 +688,19 @@ function IsPathPhysicallyInsideDirectory(const APath,
   ADirectory: string): Boolean;
 var
   CanonicalDirectory, CanonicalPath: string;
+  DirectoryKind, PathKind: THostRealPathKind;
 begin
   { The lexical check still runs, and first: it is the cheaper refusal, and it
     is the only one that can speak about a path the host cannot resolve. }
   if not IsPathInsideDirectory(APath, ADirectory) then
     Exit(False);
 
-  CanonicalDirectory := CanonicalHostPath(ADirectory);
-  CanonicalPath := CanonicalHostPath(APath);
-  if (CanonicalDirectory = '') or (CanonicalPath = '') then
+  DirectoryKind := ResolveHostRealPath(ADirectory, CanonicalDirectory);
+  PathKind := ResolveHostRealPath(APath, CanonicalPath);
+  if (DirectoryKind in [hrpUnrepresentable, hrpUnresolved]) or
+     (PathKind in [hrpUnrepresentable, hrpUnresolved]) then
+    Exit(False);
+  if (DirectoryKind <> hrpResolved) or (PathKind <> hrpResolved) then
     Exit(True);
 
   Result := Copy(CanonicalPath, 1,

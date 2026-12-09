@@ -856,6 +856,14 @@ begin
     PAnsiChar(AnsiString(HostPath('config/away'))))).ToBe(0);
   Expect<Boolean>(TryPinBeneath(HostPath('config'), HostPath('config/away/x'),
     Pin, Problem)).ToBe(False);
+  { A link the host cannot resolve (a link to itself) is not a missing name
+    to be judged by its spelling: where it leads is unknown. }
+  Expect<Integer>(FpSymlink(PAnsiChar(AnsiString(HostPath('config/loop'))),
+    PAnsiChar(AnsiString(HostPath('config/loop'))))).ToBe(0);
+  Expect<Boolean>(TryPinBeneath(HostPath('config'), HostPath('config/loop/x'),
+    Pin, Problem)).ToBe(False);
+  Expect<string>(Problem).ToBe('has a real path with no text form in this ' +
+    'process, or one the host could not resolve');
   {$ENDIF}
 end;
 

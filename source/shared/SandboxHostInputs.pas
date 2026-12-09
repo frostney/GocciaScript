@@ -182,7 +182,9 @@ type
 { Pins APath under the directory ARoot as it is now: ARoot canonical, which
   directory it is, and the route to APath's canonical form (its existing part
   resolved, the rest appended). False, with AError, when APath does not lie
-  within ARoot. }
+  within ARoot, or when its existing part has a real path that is unknown
+  (ResolveHostRealPath: no text form here, or the host could not resolve
+  it), which no spelling of it describes. }
 function TryPinBeneath(const ARoot, APath: string; out APin: TSandboxHostPin;
   out AError: string): Boolean;
 
@@ -359,15 +361,19 @@ begin
 end;
 
 { APath canonical where it exists, the missing rest appended, so a path
-  that does not exist yet compares against a canonical root. }
+  that does not exist yet compares against a canonical root. The walk steps
+  up only past a name the host reports missing (ResolveHostRealPath), and
+  the answer is '' when the first one that exists has a real path that is
+  unknown. }
 function CanonicalWithMissingTail(const APath: string): string;
 var
   Existing, Tail: string;
+  Kind: THostRealPathKind;
 begin
   Existing := ExcludeTrailingHostPathDelimiter(ExpandHostFileName(APath));
   Tail := '';
-  while (Existing <> '') and not HostFileExists(Existing) and
-     not HostDirectoryExists(Existing) and
+  Kind := ResolveHostRealPath(Existing, Result);
+  while (Kind = hrpMissing) and (Existing <> '') and
      (ExtractFileDir(Existing) <> Existing) do
   begin
     if Tail = '' then
@@ -375,8 +381,16 @@ begin
     else
       Tail := ExtractFileName(Existing) + PathDelim + Tail;
     Existing := ExcludeTrailingHostPathDelimiter(ExtractFileDir(Existing));
+    Kind := ResolveHostRealPath(Existing, Result);
   end;
-  Result := CanonicalOrExpanded(Existing);
+  case Kind of
+    hrpResolved:
+      Result := ExcludeTrailingHostPathDelimiter(Result);
+    hrpUnrepresentable, hrpUnresolved:
+      Exit('');
+  else
+    Result := ExcludeTrailingHostPathDelimiter(ExpandHostFileName(Existing));
+  end;
   if Tail <> '' then
     Result := IncludeTrailingPathDelimiter(Result) + Tail;
 end;
@@ -395,6 +409,12 @@ begin
     Exit(False);
   end;
   Target := CanonicalWithMissingTail(APath);
+  if Target = '' then
+  begin
+    AError := 'has a real path with no text form in this process, or one ' +
+      'the host could not resolve';
+    Exit(False);
+  end;
   if not HostPathIsWithin(Target, APin.Root) then
   begin
     AError := 'is outside ' + APin.Root;
@@ -882,11 +902,17 @@ begin
       Break;
     Ancestor := ExcludeTrailingHostPathDelimiter(ExtractFileDir(Ancestor));
   end;
-  CanonicalAncestor := CanonicalHostPath(Ancestor);
-  if CanonicalAncestor = '' then
+  case ResolveHostRealPath(Ancestor, CanonicalAncestor) of
+    hrpResolved:
+      ;
+    hrpUnrepresentable, hrpUnresolved:
+      { It exists, and where it leads is unknown. }
+      Exit(False);
+  else
     { The host cannot canonicalize (Lakon/WASI, no links); the lexical check
       in HostPathForSandboxPath already holds. }
     Exit(True);
+  end;
   CanonicalAncestor := ExcludeTrailingHostPathDelimiter(CanonicalAncestor);
   Result := HostPathIsWithin(CanonicalAncestor, AWriteRoot) or
     HostPathIsWithin(AWriteRoot, CanonicalAncestor);

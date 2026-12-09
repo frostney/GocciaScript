@@ -381,8 +381,11 @@ begin
   if not DirectoryExists(ExtractFileDir(ExpandFileName(APath))) then
     raise EHostOutputRefused.CreateFmt('Cannot write %s: the directory %s ' +
       'does not exist', [APath, ExtractFileDir(ExpandFileName(APath))]);
-  Parent := CanonicalHostPath(ExtractFileDir(ExpandFileName(APath)));
-  if (Parent <> '') and not SameHostPath(StripTrailingDelimiter(Parent),
+  { Lakon has no links, so its lexical check stands; anywhere else a
+    directory that exists and whose final path is unknown is refused like
+    one that moved. }
+  if (ResolveHostRealPath(ExtractFileDir(ExpandFileName(APath)), Parent) <>
+     hrpUnavailable) and not SameHostPath(StripTrailingDelimiter(Parent),
      StripTrailingDelimiter(ExtractFileDir(ACanonicalPath))) then
     Refuse(APath, 'its directory no longer resolves to ' +
       ExtractFileDir(ACanonicalPath));

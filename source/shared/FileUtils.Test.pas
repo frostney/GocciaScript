@@ -59,6 +59,10 @@ type
     procedure TestHostPathSurvivesEncodingOfNonASCIIPaths;
     procedure TestHostPathRefusal;
     procedure TestHostPathFromUTF8Bytes;
+    procedure TestHostRealPathFromBytes;
+    procedure TestHostRealPathKindOfError;
+    procedure TestResolveHostRealPathTellsMissingFromPresent;
+    procedure TestResolveHostRealPathOfALinkLoopIsUnresolved;
   public
     procedure SetupTests; override;
     procedure BeforeEach; override;
@@ -168,6 +172,25 @@ begin
     'path that is accepted', TestHostPathRefusal);
   Test('HostPathFromUTF8Bytes reads well-formed UTF-8 and gives an empty ' +
     'path for anything else', TestHostPathFromUTF8Bytes);
+  Test('HostRealPathFromBytes reads well-formed UTF-8 as a resolved path ' +
+    'and any other answer as an existing path with no text form',
+    TestHostRealPathFromBytes);
+  {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+  Test('HostRealPathKindOfError reads ENOENT and ENOTDIR as missing and ' +
+    'every other error as unresolved', TestHostRealPathKindOfError);
+  {$IFEND}
+  Test('ResolveHostRealPath tells a missing path from a present one',
+    TestResolveHostRealPathTellsMissingFromPresent);
+  {$IFDEF UNIX}
+  Test('ResolveHostRealPath reports a link loop, and a path below one, as ' +
+    'unresolved rather than missing',
+    TestResolveHostRealPathOfALinkLoopIsUnresolved);
+  {$ELSE}
+  Skip('ResolveHostRealPath reports a link loop, and a path below one, as ' +
+    'unresolved rather than missing',
+    TestResolveHostRealPathOfALinkLoopIsUnresolved,
+    'creating a symlink is not available on this platform');
+  {$ENDIF}
 end;
 
 procedure TFileUtilsTests.BeforeEach;
@@ -1187,6 +1210,124 @@ begin
   { An encoded surrogate is not well-formed UTF-8 either. }
   Expect<string>(HostPathFromUTF8Bytes(PathWith([$ED, $A0, $80]))).ToBe('');
   Expect<string>(HostPathFromUTF8Bytes('')).ToBe('');
+end;
+
+procedure TFileUtilsTests.TestHostRealPathFromBytes;
+const
+  LATIN_SMALL_E_ACUTE = Char($00E9);
+
+  function BytesOf(const AValues: array of Byte): TBytes;
+  var
+    Index: Integer;
+  begin
+    Result := nil;
+    SetLength(Result, Length(AValues));
+    for Index := 0 to High(AValues) do
+      Result[Index] := AValues[Index];
+  end;
+
+  { '/d-' + ABytes, byte for byte. }
+  function PathWith(const ABytes: array of Byte): TBytes;
+  var
+    Index: Integer;
+  begin
+    Result := BytesOf([Ord('/'), Ord('d'), Ord('-')]);
+    SetLength(Result, 3 + Length(ABytes));
+    for Index := 0 to High(ABytes) do
+      Result[3 + Index] := ABytes[Index];
+  end;
+
+  procedure ExpectUnrepresentable(const ABytes: TBytes);
+  var
+    RealPath: string;
+  begin
+    Expect<Integer>(Ord(HostRealPathFromBytes(ABytes, RealPath))).ToBe(
+      Ord(hrpUnrepresentable));
+    Expect<string>(RealPath).ToBe('');
+  end;
+
+var
+  RealPath: string;
+begin
+  Expect<Integer>(Ord(HostRealPathFromBytes(PathWith([Ord('e')]),
+    RealPath))).ToBe(Ord(hrpResolved));
+  Expect<string>(RealPath).ToBe('/d-e');
+  Expect<Integer>(Ord(HostRealPathFromBytes(PathWith([$C3, $A9]),
+    RealPath))).ToBe(Ord(hrpResolved));
+  Expect<string>(RealPath).ToBe('/d-' + LATIN_SMALL_E_ACUTE);
+  { The host answered, so the path exists; the answer has no text form. The
+    lone byte E9 is that letter in Latin-1 and is not UTF-8. }
+  ExpectUnrepresentable(PathWith([$E9]));
+  { An overlong form of '/'. }
+  ExpectUnrepresentable(PathWith([$C0, $AF]));
+  { A two-byte sequence cut after its lead byte. }
+  ExpectUnrepresentable(PathWith([$C3]));
+  { An encoded surrogate. }
+  ExpectUnrepresentable(PathWith([$ED, $A0, $80]));
+  { realpath always names at least the root; an empty answer is no path. }
+  ExpectUnrepresentable(nil);
+end;
+
+procedure TFileUtilsTests.TestHostRealPathKindOfError;
+begin
+  {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+  Expect<Integer>(Ord(HostRealPathKindOfError(ESysENOENT))).ToBe(
+    Ord(hrpMissing));
+  Expect<Integer>(Ord(HostRealPathKindOfError(ESysENOTDIR))).ToBe(
+    Ord(hrpMissing));
+  Expect<Integer>(Ord(HostRealPathKindOfError(ESysEACCES))).ToBe(
+    Ord(hrpUnresolved));
+  Expect<Integer>(Ord(HostRealPathKindOfError(ESysELOOP))).ToBe(
+    Ord(hrpUnresolved));
+  Expect<Integer>(Ord(HostRealPathKindOfError(ESysENAMETOOLONG))).ToBe(
+    Ord(hrpUnresolved));
+  Expect<Integer>(Ord(HostRealPathKindOfError(ESysEIO))).ToBe(
+    Ord(hrpUnresolved));
+  {$ELSE}
+  Expect<Boolean>(True).ToBe(True);
+  {$IFEND}
+end;
+
+procedure TFileUtilsTests.TestResolveHostRealPathTellsMissingFromPresent;
+var
+  RealPath: string;
+begin
+  CreateTempFile('present.txt');
+  Expect<Integer>(Ord(ResolveHostRealPath(FTempDir + PathDelim +
+    'present.txt', RealPath))).ToBe(Ord(hrpResolved));
+  Expect<string>(RealPath).ToBe(CanonicalHostPath(FTempDir + PathDelim +
+    'present.txt'));
+  Expect<Integer>(Ord(ResolveHostRealPath(FTempDir + PathDelim +
+    'absent.txt', RealPath))).ToBe(Ord(hrpMissing));
+  Expect<string>(RealPath).ToBe('');
+  Expect<Integer>(Ord(ResolveHostRealPath('', RealPath))).ToBe(
+    Ord(hrpMissing));
+  {$IFDEF UNIX}
+  { A name below a regular file (ENOTDIR) has nothing behind it either. }
+  Expect<Integer>(Ord(ResolveHostRealPath(FTempDir + PathDelim +
+    'present.txt' + PathDelim + 'below', RealPath))).ToBe(Ord(hrpMissing));
+  {$ENDIF}
+end;
+
+procedure TFileUtilsTests.TestResolveHostRealPathOfALinkLoopIsUnresolved;
+{$IFDEF UNIX}
+var
+  LinkPath, RealPath: string;
+{$ENDIF}
+begin
+  {$IFDEF UNIX}
+  { A link to itself: realpath fails with ELOOP, which is no answer about
+    whether anything is there. }
+  LinkPath := FTempDir + PathDelim + 'loop';
+  Expect<Boolean>(fpSymlink(PAnsiChar(AnsiString(LinkPath)),
+    PAnsiChar(AnsiString(LinkPath))) = 0).ToBe(True);
+  Expect<Integer>(Ord(ResolveHostRealPath(LinkPath, RealPath))).ToBe(
+    Ord(hrpUnresolved));
+  Expect<string>(RealPath).ToBe('');
+  Expect<Integer>(Ord(ResolveHostRealPath(LinkPath + PathDelim + 'new.txt',
+    RealPath))).ToBe(Ord(hrpUnresolved));
+  Expect<string>(CanonicalHostPath(LinkPath)).ToBe('');
+  {$ENDIF}
 end;
 
 begin
