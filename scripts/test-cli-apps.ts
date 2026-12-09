@@ -13435,8 +13435,9 @@ await section("Runner sandbox mode: a file's name is the script's string under e
   };
   const diffFileChanges = (path: string): any[] => (existsSync(path) ? diffChanges(readFileSync(path, "utf-8")) : []);
   // Windows makes UTF-8 the process code page whatever a locale variable says, so only the default locale runs there.
+  const localeDecidesCodePage = process.platform !== "win32";
   const asciiLocales: [string, Record<string, string>][] = [["no locale variable", {}]];
-  if (process.platform !== "win32") asciiLocales.push(["LC_ALL=C", ASCII_LOCALE]);
+  if (localeDecidesCodePage) asciiLocales.push(["LC_ALL=C", ASCII_LOCALE]);
   const tmp = makeNativeTmp();
   try {
     // inside.js: two names that differ only in a non-ASCII character are two files, listed as written.
@@ -13573,11 +13574,13 @@ await section("Runner sandbox mode: a file's name is the script's string under e
       ["first", ["\\ud800.txt", "\\ud801.txt"]],
       ["first", ["A.txt", "a.txt"]],
     ];
-    const pairLocales: [string, Record<string, string>][] = [
-      ...asciiLocales,
-      ["LANG=de_DE.ISO-8859-1", { LANG: "de_DE.ISO-8859-1" }],
-      ["LANG=de_DE.ISO-8859-15", { LANG: "de_DE.ISO-8859-15" }],
-    ];
+    const pairLocales: [string, Record<string, string>][] = [...asciiLocales];
+    if (localeDecidesCodePage) {
+      pairLocales.push(
+        ["LANG=de_DE.ISO-8859-1", { LANG: "de_DE.ISO-8859-1" }],
+        ["LANG=de_DE.ISO-8859-15", { LANG: "de_DE.ISO-8859-15" }],
+      );
+    }
     for (const [label, assignments] of pairLocales) {
       const proc = Bun.spawnSync([resolve(RUNNER), "pairs.js", "--sandbox"], {
         cwd: pairs, env: localeEnv(assignments), stdout: "pipe", stderr: "pipe",
@@ -13686,7 +13689,7 @@ await section("Runner sandbox mode: a file's name is the script's string under e
       `expected each name once as a \\u escape, got ${loneDiff}`,
     );
 
-    // The unified format has no escape: it spells the surrogate as U+FFFD, on the console and in a file alike.
+    // The unified format has no escape: a --diff-file spells the surrogate as U+FFFD.
     mkdirSync(join(lone, "empty"));
     const loneUnified = Bun.spawnSync(
       [resolve(RUNNER), "lone.js", "--sandbox", "--copy", "empty=/tree", "--diff-file=diff.diff"],
@@ -13701,7 +13704,8 @@ await section("Runner sandbox mode: a file's name is the script's string under e
     );
 
     // Guard: under a UTF-8 locale the listings keep their order, readdirSync and the diff in code point order, the
-    // shell's ls in UTF-16 code unit order (JavaScript's default sort).
+    // shell's ls in UTF-16 code unit order (JavaScript's default sort). The diff orders whole paths, so d.txt comes
+    // before what the directory d holds: "." sorts before "/", where a walk of the tree would list d's files first.
     const order = join(tmp, "order");
     mkdirSync(join(order, "tree"), { recursive: true });
     writeFileSync(join(order, "order.js"), [
@@ -13711,6 +13715,7 @@ await section("Runner sandbox mode: a file's name is the script's string under e
       'const names = ["z", "B", "a", "\\u00e9", "\\u00c9", "\\u4e2d", "\\ue000", "\\ufffd", "\\uffff", "\\u{10000}", "\\u{1F600}"];',
       'mkdirSync("/tree/d", { recursive: true });',
       'for (const n of [...names].reverse()) writeFileSync("/tree/d/" + n, n);',
+      'writeFileSync("/tree/d.txt", "beside");',
       'const ls = (await $`ls /tree/d`.text()).trim().split("\\n");',
       'console.log(JSON.stringify([readdirSync("/tree/d").map(esc), ls.map(esc)]));',
       "",
@@ -13729,6 +13734,7 @@ await section("Runner sandbox mode: a file's name is the script's string under e
     const diffOrder = diffFileChanges(join(order, "diff.json")).map((c: any) => c.path);
     const expectedDiffOrder = [
       "/tree/d",
+      "/tree/d.txt",
       ...["B", "a", "z", "É", "é", "中", "", "�", "￿", "\u{10000}", "\u{1F600}"].map((n) => "/tree/d/" + n),
     ];
     check(

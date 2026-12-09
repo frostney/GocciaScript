@@ -93,6 +93,7 @@ type
     procedure TestListingIsInCodePointOrderInEveryCodePage;
     procedure TestNormalizeKeepsNamesAsWritten;
     procedure TestCompareSandboxNamesOrdersByCodePoint;
+    procedure TestRenameAndCopyKeepADirectoryInOrder;
   end;
 
 const
@@ -187,6 +188,8 @@ begin
     'page', TestNormalizeKeepsNamesAsWritten);
   Test('CompareSandboxNames orders by code point and folds only ASCII case',
     TestCompareSandboxNamesOrdersByCodePoint);
+  Test('A rename or a copy to a name that sorts elsewhere keeps the ' +
+    'directory in order', TestRenameAndCopyKeepADirectoryInOrder);
 end;
 
 procedure TTestSandboxVirtualFileSystem.BeforeEach;
@@ -1215,6 +1218,33 @@ begin
   Expect<Boolean>(CompareSandboxNames('_', 'a', True) < 0).ToBe(True);
   Expect<Boolean>(CompareSandboxNames(Char($00C9), LATIN_SMALL_E_ACUTE,
     True) < 0).ToBe(True);
+end;
+
+procedure TTestSandboxVirtualFileSystem.TestRenameAndCopyKeepADirectoryInOrder;
+const
+  { after a.txt is renamed to z.txt and z.txt is copied to b.txt }
+  ORDERED: array[0..2] of string = ('b.txt', 'm.txt', 'z.txt');
+var
+  Listing: TSandboxFsStatArray;
+  Index: Integer;
+begin
+  FFs.MakeDirectory('/d');
+  FFs.WriteAllText('/d/a.txt', 'first');
+  FFs.WriteAllText('/d/m.txt', 'middle');
+  { A lookup is a binary search of the directory's names, so a name that
+    moved to the other end of the list must leave every name findable. }
+  FFs.MovePath('/d/a.txt', '/d/z.txt');
+  Expect<Boolean>(FFs.Exists('/d/a.txt')).ToBe(False);
+  Expect<string>(FFs.ReadAllText('/d/m.txt')).ToBe('middle');
+  Expect<string>(FFs.ReadAllText('/d/z.txt')).ToBe('first');
+  FFs.CopyPath('/d/z.txt', '/d/b.txt');
+  Expect<string>(FFs.ReadAllText('/d/b.txt')).ToBe('first');
+  Expect<string>(FFs.ReadAllText('/d/m.txt')).ToBe('middle');
+  Expect<string>(FFs.ReadAllText('/d/z.txt')).ToBe('first');
+  Listing := FFs.List('/d');
+  Expect<Integer>(Length(Listing)).ToBe(Length(ORDERED));
+  for Index := 0 to High(ORDERED) do
+    Expect<string>(Listing[Index].Name).ToBe(ORDERED[Index]);
 end;
 
 begin

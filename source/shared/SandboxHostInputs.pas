@@ -82,8 +82,10 @@ type
       refused, and the run fails. }
     swaSkipUnknownRealPath,
     { The sandbox path below the input holds an unpaired surrogate, which
-      no host file name spells, or a character the process's file system code page
-      lacks (an ASCII, ISO-8859-1 or ISO-8859-15 locale,
+      no host file name spells. Skipped, and the run fails. }
+    swaSkipNameUnpairedSurrogate,
+    { The sandbox path below the input holds a character the process's file
+      system code page lacks (an ASCII, ISO-8859-1 or ISO-8859-15 locale,
       HostPathSurvivesCodePage). The write splits the path into its names
       through that code page (SplitRelativeHostPath in FileUtils), so it
       would land under another name, with '?' for each missing character.
@@ -951,7 +953,7 @@ var
   Paths: TStringArray;
   PathCount: Integer;
   Origin: TSandboxHostOrigin;
-  HostPath: string;
+  HostPath, BelowInput: string;
   I, Count: Integer;
 
   procedure Collect(const ADirectory: string);
@@ -1002,12 +1004,16 @@ begin
       if Origin.WriteRoute <> '' then
         Result[Count].RelativePath := Origin.WriteRoute + PathDelim +
           Result[Count].RelativePath;
+      { The names below the input are the sandbox's, checked as the script
+        gave them and before anything converts them for the host. The plan
+        records which of the two reasons it met, so the report never judges
+        another part of the path than the plan did. }
+      BelowInput := Copy(Paths[I], Length(Origin.SandboxPath) + 1, MaxInt);
       if not Origin.ReadWrite then
         Result[Count].Action := swaSkipReadOnly
-      { The names below the input are the sandbox's, checked as the script
-        gave them and before anything converts them for the host. }
-      else if not HostPathSurvivesCodePage(Copy(Paths[I],
-         Length(Origin.SandboxPath) + 1, MaxInt)) then
+      else if not HostPathIsWellFormed(BelowInput) then
+        Result[Count].Action := swaSkipNameUnpairedSurrogate
+      else if not HostPathSurvivesCodePage(BelowInput) then
         Result[Count].Action := swaSkipNameNotInCodePage
       else
         Result[Count].Action := WriteBackActionFor(HostPath,
@@ -1059,17 +1065,20 @@ begin
         Inc(Skipped);
         Result := False;
       end;
+      swaSkipNameUnpairedSurrogate:
+      begin
+        AReport.Add(WRITE_BACK_REPORT_PREFIX + APlan[I].SandboxPath +
+          ' has an unpaired surrogate in its name, which no host file ' +
+          'name spells, skipped');
+        Inc(Skipped);
+        Result := False;
+      end;
       swaSkipNameNotInCodePage:
       begin
-        if HostPathIsWellFormed(APlan[I].SandboxPath) then
-          AReport.Add(WRITE_BACK_REPORT_PREFIX + APlan[I].SandboxPath +
-            ' has a character in its name that this locale''s encoding ' +
-            'cannot spell, skipped (run under a UTF-8 locale to write ' +
-            'it back)')
-        else
-          AReport.Add(WRITE_BACK_REPORT_PREFIX + APlan[I].SandboxPath +
-            ' has an unpaired surrogate in its name, which no host file ' +
-            'name spells, skipped');
+        AReport.Add(WRITE_BACK_REPORT_PREFIX + APlan[I].SandboxPath +
+          ' has a character in its name that this locale''s encoding ' +
+          'cannot spell, skipped (run under a UTF-8 locale to write ' +
+          'it back)');
         Inc(Skipped);
         Result := False;
       end;

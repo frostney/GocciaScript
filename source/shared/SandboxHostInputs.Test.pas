@@ -106,6 +106,7 @@ type
     procedure TestWriteBackSkipsNamesTheCodePageCannotSpell;
     procedure TestWriteBackSkipsNamesWithAnUnpairedSurrogate;
     procedure TestWriteBackWritesNamesTheCodePageSpells;
+    procedure TestWriteBackJudgesOnlyTheNamesBelowTheInput;
     procedure TestWriteBackPlanFoldsASCIICase;
   protected
     procedure BeforeEach; override;
@@ -232,12 +233,17 @@ begin
     'other name in its place', TestWriteBackSkipsNamesTheCodePageCannotSpell);
   Test('Write-back writes a name the code page spells under its UTF-8 name',
     TestWriteBackWritesNamesTheCodePageSpells);
+  Test('Write-back judges only the names below the input, whatever the ' +
+    'input''s own sandbox path', TestWriteBackJudgesOnlyTheNamesBelowTheInput);
   {$ELSE}
   Skip('Write-back skips a name the code page cannot spell and writes no ' +
     'other name in its place', TestWriteBackSkipsNamesTheCodePageCannotSpell,
     'this host writes a name without converting it to the process code page');
   Skip('Write-back writes a name the code page spells under its UTF-8 name',
     TestWriteBackWritesNamesTheCodePageSpells,
+    'this host writes a name without converting it to the process code page');
+  Skip('Write-back judges only the names below the input, whatever the ' +
+    'input''s own sandbox path', TestWriteBackJudgesOnlyTheNamesBelowTheInput,
     'this host writes a name without converting it to the process code page');
   {$IFEND}
   Test('Write-back skips a name with an unpaired surrogate',
@@ -1783,10 +1789,10 @@ begin
       Expect<Integer>(Length(Plan)).ToBe(2);
       Expect<string>(Plan[0].SandboxPath).ToBe('/rw/' + HIGH_SURROGATE_FIRST +
         '.txt');
-      Expect<Boolean>(Plan[0].Action = swaSkipNameNotInCodePage).ToBe(True);
+      Expect<Boolean>(Plan[0].Action = swaSkipNameUnpairedSurrogate).ToBe(True);
       Expect<string>(Plan[1].SandboxPath).ToBe('/rw/' +
         HIGH_SURROGATE_SECOND + '.txt');
-      Expect<Boolean>(Plan[1].Action = swaSkipNameNotInCodePage).ToBe(True);
+      Expect<Boolean>(Plan[1].Action = swaSkipNameUnpairedSurrogate).ToBe(True);
       Written := FInputs.ApplyWriteBack(Plan, Report);
     finally
       RestoreProcessCodePages(Saved);
@@ -1833,6 +1839,54 @@ begin
     Expect<string>(HostEntries('rw')).ToBe('\xC3\xA9.txt');
     Expect<string>(Report[Report.Count - 1]).ToBe(
       'write-back: 1 file(s) written, 0 skipped');
+  finally
+    Report.Free;
+    Baseline.Free;
+  end;
+end;
+
+procedure TSandboxHostInputsTests.TestWriteBackJudgesOnlyTheNamesBelowTheInput;
+var
+  Baseline: TSandboxVirtualFileSystem;
+  Plan: TSandboxWriteBackPlan;
+  Report: TStringList;
+  Saved: TProcessCodePages;
+  Mount: string;
+  Written: Boolean;
+begin
+  { an input at a sandbox path that itself holds an unpaired surrogate, as
+    a config file's copy-rw entry can name one }
+  Mount := '/m' + HIGH_SURROGATE_FIRST;
+  ForceDirectories(HostPath('rw'));
+  FInputs.CopyIn(HostPath('rw'), Mount, True);
+  Baseline := FFs.Fork;
+  Report := TStringList.Create;
+  try
+    { an ASCII locale }
+    Saved := UseProcessCodePage(CP_ASCII);
+    try
+      FFs.WriteAllText(Mount + '/' + LATIN_SMALL_E_ACUTE + '.txt', 'a');
+      FFs.WriteAllText(Mount + '/plain.txt', 'bb');
+      Plan := FInputs.PlanWriteBack(Baseline);
+      Expect<Integer>(Length(Plan)).ToBe(2);
+      Expect<string>(Plan[0].SandboxPath).ToBe(Mount + '/plain.txt');
+      Expect<Boolean>(Plan[0].Action = swaWrite).ToBe(True);
+      Expect<string>(Plan[1].SandboxPath).ToBe(Mount + '/' +
+        LATIN_SMALL_E_ACUTE + '.txt');
+      Expect<Boolean>(Plan[1].Action = swaSkipNameNotInCodePage).ToBe(True);
+      Written := FInputs.ApplyWriteBack(Plan, Report);
+    finally
+      RestoreProcessCodePages(Saved);
+    end;
+    Expect<Boolean>(Written).ToBe(False);
+    Expect<string>(HostEntries('rw')).ToBe('plain.txt');
+    Expect<Integer>(Report.Count).ToBe(3);
+    { the reason is the file's own name, not the input's sandbox path }
+    Expect<Boolean>(Pos(CANNOT_SPELL, Report[0]) > 0).ToBe(True);
+    Expect<Boolean>(Pos(UNPAIRED_SURROGATE, Report[0]) > 0).ToBe(False);
+    Expect<string>(Report[1]).ToBe('write-back: ' + HostPath('rw/plain.txt'));
+    Expect<string>(Report[2]).ToBe(
+      'write-back: 1 file(s) written, 1 skipped');
   finally
     Report.Free;
     Baseline.Free;
