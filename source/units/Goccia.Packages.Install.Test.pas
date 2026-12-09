@@ -115,30 +115,6 @@ begin
   Result := LowerCase(IntToHex(Length(ALine) + 4, 4)) + ALine;
 end;
 
-procedure DeleteTree(const APath: string);
-var
-  SearchRec: TSearchRec;
-  EntryPath: string;
-begin
-  if not DirectoryExists(APath) then
-    Exit;
-  if FindFirst(IncludeTrailingPathDelimiter(APath) + '*', faAnyFile,
-     SearchRec) = 0 then
-  begin
-    repeat
-      if (SearchRec.Name = '.') or (SearchRec.Name = '..') then
-        Continue;
-      EntryPath := IncludeTrailingPathDelimiter(APath) + SearchRec.Name;
-      if (SearchRec.Attr and faDirectory) = faDirectory then
-        DeleteTree(EntryPath)
-      else
-        DeleteFile(EntryPath);
-    until FindNext(SearchRec) <> 0;
-    FindClose(SearchRec);
-  end;
-  RemoveDir(APath);
-end;
-
 { TFixtureTransport }
 
 constructor TFixtureTransport.Create;
@@ -258,7 +234,7 @@ begin
   FAudit.Free;
   FLog.Free;
   FTransport.Free;
-  DeleteTree(FProject);
+  RemoveTempTree(FProject);
   inherited AfterEach;
 end;
 
@@ -540,7 +516,7 @@ begin
 
   { A lock edited in a pull request to pin a fork's commit under the
     upstream name is caught. }
-  DeleteTree(Path('.goccia'));
+  RemoveTempTree(Path('.goccia'));
   DeleteFile(Path('goccia.lock.json'));
   WriteFile('goccia.json', '{}');
   Run(AddRequest('main', 'github:frostney/raylib@' + MAIN_COMMIT +

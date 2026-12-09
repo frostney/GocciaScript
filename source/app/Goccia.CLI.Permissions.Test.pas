@@ -148,31 +148,9 @@ begin
   EnsureConfigParsersRegistered;
 end;
 
-procedure DeleteDirectoryTree(const APath: string);
-var
-  SearchRec: TSearchRec;
-  EntryPath: string;
-begin
-  if FindFirst(IncludeTrailingPathDelimiter(APath) + '*', faAnyFile,
-    SearchRec) = 0 then
-  begin
-    repeat
-      if (SearchRec.Name = '.') or (SearchRec.Name = '..') then
-        Continue;
-      EntryPath := IncludeTrailingPathDelimiter(APath) + SearchRec.Name;
-      if (SearchRec.Attr and faDirectory) = faDirectory then
-        DeleteDirectoryTree(EntryPath)
-      else
-        DeleteFile(EntryPath);
-    until FindNext(SearchRec) <> 0;
-    FindClose(SearchRec);
-  end;
-  RemoveDir(APath);
-end;
-
 procedure TPermissionsTests.AfterAll;
 begin
-  DeleteDirectoryTree(FRoot);
+  RemoveTempTree(FRoot);
   inherited AfterAll;
 end;
 

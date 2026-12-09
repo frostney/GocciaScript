@@ -22,7 +22,6 @@ type
     procedure WriteText(const APath, AText: string);
     function ReadText(const APath: string): string;
     function Refused(const APath: string): Boolean;
-    procedure RemoveTree(const APath: string);
 
     procedure TestUnregisteredPathWritesAsBefore;
     procedure TestConfinedPathWrites;
@@ -99,37 +98,7 @@ end;
 procedure THostOutputFilesTests.AfterEach;
 begin
   ClearConfinedHostOutputs;
-  RemoveTree(FTempDir);
-end;
-
-{ Links are removed, never descended into, so a test's link to the outside
-  directory cannot take its files with it. }
-procedure THostOutputFilesTests.RemoveTree(const APath: string);
-var
-  Search: TSearchRec;
-  Child: string;
-begin
-  if HostPathIsSymlink(APath) then
-  begin
-    DeleteFile(APath);
-    Exit;
-  end;
-  if FindFirst(IncludeTrailingPathDelimiter(APath) + '*',
-       faAnyFile or faSymLink, Search) = 0 then
-  try
-    repeat
-      if (Search.Name = '.') or (Search.Name = '..') then
-        Continue;
-      Child := IncludeTrailingPathDelimiter(APath) + Search.Name;
-      if HostPathIsSymlink(Child) or ((Search.Attr and faDirectory) = 0) then
-        DeleteFile(Child)
-      else
-        RemoveTree(Child);
-    until FindNext(Search) <> 0;
-  finally
-    FindClose(Search);
-  end;
-  RemoveDir(APath);
+  RemoveTempTree(FTempDir);
 end;
 
 function THostOutputFilesTests.Canonical(const APath: string): string;

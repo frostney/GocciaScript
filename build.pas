@@ -1082,6 +1082,28 @@ begin
   end;
 end;
 
+{ Gives AProc the caller's environment without the variables ALeaveOut names (in upper case; a name is compared
+  without regard to case, as Windows reads it). GetEnvironmentString counts from 1: index 0 answers the first entry
+  again and a loop to Count - 1 never reaches the last. }
+procedure AddCallerEnvironment(const AProc: TProcess; const ALeaveOut: array of string);
+var
+  Entry, Name: string;
+  K, J: Integer;
+  LeftOut: Boolean;
+begin
+  for K := 1 to GetEnvironmentVariableCount do
+  begin
+    Entry := GetEnvironmentString(K);
+    Name := UpperCase(Copy(Entry, 1, Pos('=', Entry) - 1));
+    LeftOut := False;
+    for J := Low(ALeaveOut) to High(ALeaveOut) do
+      if Name = ALeaveOut[J] then
+        LeftOut := True;
+    if not LeftOut then
+      AProc.Environment.Add(Entry);
+  end;
+end;
+
 { Runs the stage-1 engine to snapshot its compiled preludes (Goccia.Snapshot) into Goccia.PreludeSnapshot.inc; True when
   the snapshot changed, so the engine is compiled again with it }
 function SnapshotEnginePreludes(const AExecutable, ATarget: string): Boolean;
@@ -1110,8 +1132,7 @@ begin
     if ATarget = 'runner' then
       Proc.Parameters.Add('--sandbox');
     Proc.Parameters.Add(Empty);
-    for K := 0 to GetEnvironmentVariableCount - 1 do
-      Proc.Environment.Add(GetEnvironmentString(K));
+    AddCallerEnvironment(Proc, []);
     Proc.Environment.Add('GOCCIA_SNAPSHOT_OUT=' + Snap);
     if ATarget = 'benchmarkrunner' then
     begin
@@ -1625,12 +1646,162 @@ begin
   end;
 end;
 
+const
+  TEST_PROGRAM_NOT_STARTED = -1;
+  { The variables that name a unit test program's temp folder. Free Pascal's GetTempDir reads TEMP, then TMP, then
+    TMPDIR on Linux and macOS and TEMP, then TMP on Windows; TestingPascalLibrary.Test compares the last with what
+    GetTempDir answers. }
+  TEST_TEMP_VARIABLES: array[0..3] of string = ('TEMP', 'TMP', 'TMPDIR', 'GOCCIA_UNIT_TEST_TEMP');
+
+{$IFDEF MSWINDOWS}
+{ SysUtils cannot set a variable of this process, and it reads them through the OEM code page }
+function SetEnvironmentVariableW(AName, AValue: PWideChar): LongBool; stdcall;
+  external 'kernel32.dll' name 'SetEnvironmentVariableW';
+function GetEnvironmentVariableW(AName, ABuffer: PWideChar; ASize: Cardinal): Cardinal; stdcall;
+  external 'kernel32.dll' name 'GetEnvironmentVariableW';
+
+{ AValue: this process's variable AName; False when it is not set }
+function ReadOwnVariable(const AName: UnicodeString; out AValue: UnicodeString): Boolean;
+var
+  Size: Cardinal;
+begin
+  AValue := '';
+  { the length with its terminator, or 0 when the variable is not set }
+  Size := GetEnvironmentVariableW(PWideChar(AName), nil, 0);
+  Result := Size > 0;
+  if Size > 1 then
+  begin
+    SetLength(AValue, Size - 1);
+    SetLength(AValue, GetEnvironmentVariableW(PWideChar(AName), PWideChar(AValue), Size));
+  end;
+end;
+{$ENDIF}
+
+{ Runs the unit test program AExecutable with the variables of TEST_TEMP_VARIABLES naming ATempDir, an empty
+  directory of its own; a child process the program starts inherits them. AOutput holds its output, stderr included;
+  the result is its exit status, or TEST_PROGRAM_NOT_STARTED when it could not be run. scripts/run-unit-tests.sh runs
+  the programs the same way. }
+function RunTestProgram(const AExecutable, ATempDir: string; out AOutput: string): Integer;
+var
+  Proc: TProcess;
+  ErrorOutput: string;
+  K: Integer;
+  {$IFDEF MSWINDOWS}
+  Name: UnicodeString;
+  Saved: array[Low(TEST_TEMP_VARIABLES)..High(TEST_TEMP_VARIABLES)] of UnicodeString;
+  WasSet: array[Low(TEST_TEMP_VARIABLES)..High(TEST_TEMP_VARIABLES)] of Boolean;
+  {$ENDIF}
+begin
+  Proc := TProcess.Create(nil);
+  try
+    Proc.Executable := AExecutable;
+    {$IFDEF MSWINDOWS}
+    { With an empty list the program inherits this process's environment as Windows holds it. A list would be made
+      of what GetEnvironmentString answers, which loses every character the OEM code page cannot spell, so the
+      variables are set in this process for the length of the run and put back after it. }
+    for K := Low(TEST_TEMP_VARIABLES) to High(TEST_TEMP_VARIABLES) do
+    begin
+      Name := UnicodeString(TEST_TEMP_VARIABLES[K]);
+      WasSet[K] := ReadOwnVariable(Name, Saved[K]);
+      SetEnvironmentVariableW(PWideChar(Name), PWideChar(UnicodeString(ATempDir)));
+    end;
+    {$ELSE}
+    AddCallerEnvironment(Proc, TEST_TEMP_VARIABLES);
+    for K := Low(TEST_TEMP_VARIABLES) to High(TEST_TEMP_VARIABLES) do
+      Proc.Environment.Add(TEST_TEMP_VARIABLES[K] + '=' + ATempDir);
+    {$ENDIF}
+    Proc.Options := [poRunIdle, poStderrToOutPut];
+    try
+      { RunCommandLoop answers 0 once the program has run and leaves the status unset otherwise }
+      if Proc.RunCommandLoop(AOutput, ErrorOutput, Result) <> 0 then
+        Result := TEST_PROGRAM_NOT_STARTED;
+    finally
+      {$IFDEF MSWINDOWS}
+      for K := Low(TEST_TEMP_VARIABLES) to High(TEST_TEMP_VARIABLES) do
+      begin
+        Name := UnicodeString(TEST_TEMP_VARIABLES[K]);
+        if WasSet[K] then
+          SetEnvironmentVariableW(PWideChar(Name), PWideChar(Saved[K]))
+        else
+          SetEnvironmentVariableW(PWideChar(Name), nil);
+      end;
+      {$ENDIF}
+    end;
+  finally
+    Proc.Free;
+  end;
+end;
+
+{ ANames: the names in ADirectory, links included (without faSymLink FindFirst on Linux and macOS leaves out a link
+  whose target is gone), separated by spaces; empty when nothing is in it. False when ADirectory cannot be listed
+  (it is gone, or its permissions were taken away), which an empty ANames alone would not tell from an empty one:
+  a directory that can be listed gives at least its own '.' entry. }
+function ListDirectoryEntryNames(const ADirectory: string; out ANames: string): Boolean;
+var
+  Search: TSearchRec;
+begin
+  ANames := '';
+  Result := DirectoryExists(ADirectory) and
+    (FindFirst(IncludeTrailingPathDelimiter(ADirectory) + '*', faAnyFile or faSymLink, Search) = 0);
+  if not Result then
+    Exit;
+  try
+    repeat
+      if (Search.Name <> '.') and (Search.Name <> '..') then
+        ANames := Trim(ANames + ' ' + Search.Name);
+    until FindNext(Search) <> 0;
+  finally
+    FindClose(Search);
+  end;
+end;
+
+const
+  TEST_TEMP_ROOT_ATTEMPTS = 100;
+
+{ A new directory in the temp folder for this run's test programs, or '' when none could be made. CreateDir fails on
+  a name that is taken, so a directory an earlier process with this id left behind is never used again. The name is
+  short, and each program's folder in it is its number in the run, as in scripts/run-unit-tests.sh: a Windows program
+  without long-path support cannot use a path of 260 characters or more, and the package store's tests come within
+  40 of that from the temp folder alone. }
+function CreateTestTempRoot: string;
+var
+  Attempt: Integer;
+begin
+  for Attempt := 1 to TEST_TEMP_ROOT_ATTEMPTS do
+  begin
+    Result := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'goccia-ut-' +
+      IntToStr(GetProcessID) + '-' + IntToStr(Attempt);
+    if CreateDir(Result) then
+      Exit;
+  end;
+  Result := '';
+end;
+
+{ Removes a test program's temp folder ATempDir, named AName in ATempRoot, with whatever the program left in it. A
+  directory the program took its permissions from gets them back first, as scripts/run-unit-tests.sh gives them. }
+procedure RemoveTestTempDir(const ATempRoot, AName, ATempDir: string);
+var
+  { FileUtils is compiled in delphiunicode mode, where string is UnicodeString }
+  RemoveError: UnicodeString;
+  {$IFDEF UNIX}
+  Ignored: string;
+  {$ENDIF}
+begin
+  {$IFDEF UNIX}
+  RunCommand('chmod', ['-R', 'u+rwx', ATempDir], Ignored);
+  {$ENDIF}
+  if not RemoveHostTreeBeneath(ATempRoot, AName, RemoveError) then
+    WriteLn('Could not remove ', ATempDir, ': ', RemoveError);
+end;
+
 procedure BuildTests;
 var
   Workers: array of TTestBuildThread;
   NextTest, K, ActiveJobs: Integer;
   Failed: Boolean;
-  Output, Executable: string;
+  Output, Executable, TempRoot, TempName, TempDir, Leftovers: string;
+  Status: Integer;
+  Listed: Boolean;
 begin
   ActiveJobs := TestJobs;
   if ActiveJobs > SelectedTests.Count then
@@ -1684,23 +1855,53 @@ begin
     Halt(1);
   WriteLn('Tests built successfully');
 
-  if RunTestsRequested then
-    for K := 0 to SelectedTests.Count - 1 do
+  if not RunTestsRequested then
+    Exit;
+  { Each program gets an empty temp folder of its own, and fails when it leaves anything in it. }
+  TempRoot := CreateTestTempRoot;
+  if TempRoot = '' then
+  begin
+    WriteLn('Could not create a temp folder for the test programs in ', GetTempDir(False));
+    Halt(1);
+  end;
+  Failed := False;
+  for K := 0 to SelectedTests.Count - 1 do
+  begin
+    Executable := 'build' + DirectorySeparator +
+      ChangeFileExt(ExtractFileName(SelectedTests[K]), '');
+    {$IFDEF MSWINDOWS}
+    Executable := Executable + '.exe';
+    {$ENDIF}
+    TempName := IntToStr(K + 1);
+    TempDir := TempRoot + DirectorySeparator + TempName;
+    if not CreateDir(TempDir) then
     begin
-      Executable := 'build' + DirectorySeparator +
-        ChangeFileExt(ExtractFileName(SelectedTests[K]), '');
-      {$IFDEF MSWINDOWS}
-      Executable := Executable + '.exe';
-      {$ENDIF}
-      WriteLn('Running ', Executable, '...');
-      if not RunCommand(Executable, [], Output, [poRunIdle, poStderrToOutPut]) then
-      begin
-        WriteLn(Output);
-        WriteLn('Test program failed: ', SelectedTests[K]);
-        Halt(1);
-      end;
-      WriteLn(Output);
+      WriteLn('Could not create the temp folder ', TempDir);
+      Failed := True;
+      Break;
     end;
+    WriteLn('Running ', Executable, '...');
+    Status := RunTestProgram(Executable, TempDir, Output);
+    WriteLn(Output);
+    if Status = TEST_PROGRAM_NOT_STARTED then
+      WriteLn('Could not run ', Executable);
+    Listed := ListDirectoryEntryNames(TempDir, Leftovers);
+    RemoveTestTempDir(TempRoot, TempName, TempDir);
+    if not Listed then
+      WriteLn('Test program removed its temp folder or took its permissions away, so it cannot be shown empty')
+    else if Leftovers <> '' then
+      WriteLn('Test program left this in its temp folder: ', Leftovers);
+    if (Status <> 0) or not Listed or (Leftovers <> '') then
+    begin
+      WriteLn('Test program failed: ', SelectedTests[K]);
+      Failed := True;
+      Break;
+    end;
+  end;
+  if not RemoveDir(TempRoot) then
+    WriteLn('Could not remove the temp folder ', TempRoot);
+  if Failed then
+    Halt(1);
 end;
 
 { A compliance runner (source/app/compliance/AProgram.dpr, build.pas target ATarget). GOCCIA_VARIANT builds a

@@ -97,7 +97,6 @@ type
     function ServeAll: TFixtureTransport;
     function MaterializeFails(const AStore: TGocciaProviderPackageStore;
       const AProject: string; out AMessage: string): Boolean;
-    procedure DeleteDirectoryTree(const APath: string);
     procedure WriteLock(const AProject: string);
     procedure WriteText(const APath, AText: string);
 
@@ -292,7 +291,7 @@ var
   I: Integer;
 begin
   for I := 0 to FTempDirectories.Count - 1 do
-    DeleteDirectoryTree(FTempDirectories[I]);
+    RemoveTempTree(FTempDirectories[I]);
   FTempDirectories.Free;
   FAudit.Free;
   inherited AfterAll;
@@ -311,37 +310,6 @@ begin
     FAudit.Add('allow ' + ASubject + ' ' + AReason)
   else
     FAudit.Add('deny ' + ASubject + ' ' + AReason);
-end;
-
-procedure TPackageStoreTests.DeleteDirectoryTree(const APath: string);
-var
-  EntryPath: string;
-  SearchRecord: TSearchRec;
-begin
-  if HostPathIsSymlink(APath) then
-  begin
-    DeleteFile(APath);
-    Exit;
-  end;
-  if not DirectoryExists(APath) then
-    Exit;
-  if FindFirst(IncludeTrailingPathDelimiter(APath) + '*', faAnyFile or
-    faSymLink, SearchRecord) = 0 then
-  begin
-    repeat
-      if (SearchRecord.Name = '.') or (SearchRecord.Name = '..') then
-        Continue;
-      EntryPath := IncludeTrailingPathDelimiter(APath) + SearchRecord.Name;
-      if HostPathIsSymlink(EntryPath) then
-        DeleteFile(EntryPath)
-      else if (SearchRecord.Attr and faDirectory) = faDirectory then
-        DeleteDirectoryTree(EntryPath)
-      else
-        DeleteFile(EntryPath);
-    until FindNext(SearchRecord) <> 0;
-    FindClose(SearchRecord);
-  end;
-  RemoveDir(APath);
 end;
 
 function TPackageStoreTests.Bytes(const AText: string): TBytes;

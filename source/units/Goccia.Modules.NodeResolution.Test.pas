@@ -23,7 +23,6 @@ type
     FTempDirectories: TStringList;
 
     function CreateTempDirectory: string;
-    procedure DeleteDirectoryTree(const APath: string);
     procedure WriteFixtureFile(const APath, AText: string);
     function TryCreateSymlink(const ATarget, ALinkPath: string): Boolean;
     procedure TestSplitsPlainPackageName;
@@ -108,7 +107,7 @@ var
   I: Integer;
 begin
   for I := 0 to FTempDirectories.Count - 1 do
-    DeleteDirectoryTree(FTempDirectories[I]);
+    RemoveTempTree(FTempDirectories[I]);
   FTempDirectories.Free;
   inherited AfterAll;
 end;
@@ -117,39 +116,6 @@ function TNodeResolutionTests.CreateTempDirectory: string;
 begin
   Result := CreateUniqueTempDir('goccia-node-containment-');
   FTempDirectories.Add(Result);
-end;
-
-procedure TNodeResolutionTests.DeleteDirectoryTree(const APath: string);
-var
-  EntryPath: string;
-  SearchRec: TSearchRec;
-begin
-  if not DirectoryExists(APath) then
-    Exit;
-
-  { faSymLink has to be asked for: without it FindFirst stats through a link
-    and silently drops any that no longer resolves, which is exactly what the
-    escape fixtures leave behind once their target is gone. }
-  if FindFirst(IncludeTrailingPathDelimiter(APath) + '*',
-    faAnyFile or faSymLink, SearchRec) = 0 then
-  begin
-    repeat
-      if (SearchRec.Name = '.') or (SearchRec.Name = '..') then
-        Continue;
-
-      EntryPath := IncludeTrailingPathDelimiter(APath) + SearchRec.Name;
-      { A symlink to a directory must be unlinked, not descended into and
-        emptied — otherwise the teardown deletes whatever it points at. }
-      if ((SearchRec.Attr and faDirectory) = faDirectory) and
-         (not FileUtils.HostPathIsSymlink(EntryPath)) then
-        DeleteDirectoryTree(EntryPath)
-      else
-        DeleteFile(EntryPath);
-    until FindNext(SearchRec) <> 0;
-    FindClose(SearchRec);
-  end;
-
-  RemoveDir(APath);
 end;
 
 procedure TNodeResolutionTests.WriteFixtureFile(const APath, AText: string);

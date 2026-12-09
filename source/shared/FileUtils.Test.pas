@@ -207,32 +207,8 @@ begin
 end;
 
 procedure TFileUtilsTests.AfterEach;
-
-  procedure RemoveTree(const ADir: string);
-  var
-    SR: TSearchRec;
-    Path: string;
-  begin
-    if FindFirst(ADir + PathDelim + '*', faAnyFile, SR) = 0 then
-    try
-      repeat
-        if (SR.Name = '.') or (SR.Name = '..') then
-          Continue;
-        Path := ADir + PathDelim + SR.Name;
-        if (SR.Attr and faDirectory) <> 0 then
-          RemoveTree(Path)
-        else
-          DeleteFile(Path);
-      until FindNext(SR) <> 0;
-    finally
-      FindClose(SR);
-    end;
-    RemoveDir(ADir);
-  end;
-
 begin
-  if DirectoryExists(FTempDir) then
-    RemoveTree(FTempDir);
+  RemoveTempTree(FTempDir);
 end;
 
 procedure TFileUtilsTests.CreateTempFile(const ARelPath: string);

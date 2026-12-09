@@ -102,28 +102,6 @@ begin
   Test('Filesystem limits have defaults and reject zero', TestLimits);
 end;
 
-procedure DeleteDirectoryTree(const APath: string);
-var
-  SearchRec: TSearchRec;
-  EntryPath: string;
-begin
-  if FindFirst(IncludeTrailingPathDelimiter(APath) + '*', faAnyFile,
-    SearchRec) = 0 then
-  begin
-    repeat
-      if (SearchRec.Name = '.') or (SearchRec.Name = '..') then
-        Continue;
-      EntryPath := IncludeTrailingPathDelimiter(APath) + SearchRec.Name;
-      if (SearchRec.Attr and faDirectory) = faDirectory then
-        DeleteDirectoryTree(EntryPath)
-      else
-        DeleteFile(EntryPath);
-    until FindNext(SearchRec) <> 0;
-    FindClose(SearchRec);
-  end;
-  RemoveDir(APath);
-end;
-
 procedure TSandboxModeTests.BeforeAll;
 begin
   inherited BeforeAll;
@@ -144,7 +122,7 @@ end;
 procedure TSandboxModeTests.AfterAll;
 begin
   FPaths.Free;
-  DeleteDirectoryTree(FRoot);
+  RemoveTempTree(FRoot);
   inherited AfterAll;
 end;
 

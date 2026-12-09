@@ -582,8 +582,10 @@ command, failure taxonomy, and sandbox/host-surface boundaries.
 
 ```bash
 ./build.pas tests
-for t in build/Goccia.*.Test; do "$t"; done
+bash scripts/run-unit-tests.sh
 ```
+
+The script runs every program with an empty temp folder of its own and fails when one leaves anything there ([Temp Directories in Pascal Tests](#temp-directories-in-pascal-tests)).
 
 ## Writing Tests
 
@@ -692,13 +694,14 @@ Pascal unit tests are the tertiary testing layer for low-level internals that ar
 | `Goccia.Coverage.Test.pas` | `TGocciaCoverageTracker.MergeFrom` summing statement, branch and function hits by location, the line count as the most among the statements starting on a line, Istanbul's ordering of sites, and report path keys |
 | `Goccia.Builtins.Testing.Snapshots.Test.pas` | Snapshot creation, comparison, update and pruning in each update mode |
 
-These compile as standalone executables and run directly:
+These compile as standalone executables and run directly; `bash scripts/run-unit-tests.sh` runs all of them and also checks the temp folder:
 
 ```bash
 ./build.pas tests
 ./build/Goccia.Lexer.Test
 ./build/Goccia.TOML.Test
 ./build/Goccia.Coverage.Test
+bash scripts/run-unit-tests.sh
 ```
 
 ### Pascal Test Framework
@@ -744,7 +747,9 @@ On failure, `ToBe` produces descriptive messages like `Expected "hello" to be "w
 
 #### Temp Directories in Pascal Tests
 
-A test that needs files in the temp directory makes its directory with `CreateUniqueTempDir('<prefix>')` from `TestingPascalLibrary`, or names a single file with `UniqueTempFileName('<prefix>')`; never with `Random`, the process id alone or `GetTempFileName`. On Linux and macOS `Randomize` seeds from the clock in whole seconds, so test programs started in the same second, such as two worktrees running their unit tests at once, draw the same numbers, and on Unix `GetTempFileName` gives every process the same first free name (`TMP00000.tmp`). The helpers name the path with the process id and a count of the names the process has tried, so no other running process picks it, and skip a path that is already there, a leftover from a run that died under a pid now reused; `CreateUniqueTempDir` claims its name with `CreateDir`. The test still removes what it made. A test that must write elsewhere, such as `Goccia.Coverage.Test`'s source file in the working directory, puts the process id in the name.
+A test that needs files in the temp directory makes its directory with `CreateUniqueTempDir('<prefix>')` from `TestingPascalLibrary`, or names a single file with `UniqueTempFileName('<prefix>')`; never with `Random`, the process id alone or `GetTempFileName`. On Linux and macOS `Randomize` seeds from the clock in whole seconds, so test programs started in the same second, such as two worktrees running their unit tests at once, draw the same numbers, and on Unix `GetTempFileName` gives every process the same first free name (`TMP00000.tmp`). The helpers name the path with the process id and a count of the names the process has tried, so no other running process picks it, and skip a path that is already there, a leftover from a run that died under a pid now reused; `CreateUniqueTempDir` claims its name with `CreateDir`. A test that must write elsewhere, such as `Goccia.Coverage.Test`'s source file in the working directory, puts the process id in the name.
+
+A unit test program, one of the `*.Test.pas` programs built on `TestingPascalLibrary`, leaves nothing in the temp folder. A test in one removes the files it made by name, or a whole tree with `RemoveTempTree(<path>)` from that library, never with a listing of its own: without `faSymLink` in its attributes, `FindFirst` on Linux and macOS reads each entry through its link, so it leaves out a link whose target is gone, which keeps the directory, and reports a link to a directory as that directory, so a walk empties the target. `RemoveTempTree` removes a link as a link and returns `True` when nothing is left at the path; it removes nothing and returns `False` for a path that is not absolute, that is a root or that has a `.` or `..` among its names, and returns `True` for an empty path, which names nothing. `bash scripts/run-unit-tests.sh` (CI's "Run Pascal unit tests" step) and `./build.pas tests --run-tests` run each program with `TEMP`, `TMP` and `TMPDIR` naming an empty directory of its own, which Free Pascal's `GetTempDir` reads, and fail, naming the program, when that directory is not empty afterwards or can no longer be listed. `GOCCIA_UNIT_TEST_TEMP` names the directory too, and a test in `TestingPascalLibrary.Test` compares it with what `GetTempDir` answers, so a platform where the three variables did not reach a program fails instead of passing with its files somewhere else. The script runs every program and, for one that left something, gives the number of entries and names the first 20; `--run-tests` stops at the first program that fails and names the entries at the top of its folder.
 
 #### FPC 3.2.2 AArch64 Compiler Bug
 
@@ -781,7 +786,7 @@ docs, test-structure (no build)
 
 **`build`** — Installs FPC 3.3.1 (the build `toolchain.lock` pins) through `frostney/fpc-toolchain`, which ships every target for its runner's host: only the Darwin targets need a macOS runner, and the Linux and Windows targets cross-compile on Linux. It builds all binaries for its target and uploads them as intermediate artifacts. **`test-structure`** runs `scripts/check-test-structure.ts`, `scripts/check-fault-guards.ts` (every catch-all exception handler in `source/engine`, `source/units` and `source/app` re-raises, tests for an engine fault, or says in a `fault-guard:` comment why it does neither), `scripts/check-char-set-tests.ts` (in `source/`, no set literal after `in` that holds `'?'`, a range over it or a character above U+007F, and no `LastDelimiter` or `IsDelimiter` call), `scripts/check-runtime-suggestions.ts` (the engine still throws the message of every row in GocciaRunner's runtime suggestion table, [Errors — Runtime suggestions](errors.md#runtime-suggestions)) and the report-publishing helper tests without a build.
 
-**`test`** (needs build, all platforms) — Downloads pre-built binaries, runs all JavaScript tests and Pascal unit tests. Outputs JSON files via `--output=<file>` for CI timing comparison. Before the Pascal unit tests, Linux and macOS add the names only the hosts file lists (`.github/scripts/add-hosts-file-fixtures.sh`), so the resolver test in `HTTPClient.Test.pas` runs; `GOCCIA_HOSTS_FILE_FIXTURE` makes it fail, rather than skip, when its name is missing. The job then runs the three data-format compliance suites, which take seconds each, even when a step before them failed:
+**`test`** (needs build, all platforms) — Downloads pre-built binaries, runs all JavaScript tests and Pascal unit tests, the latter through `scripts/run-unit-tests.sh`, which fails a program that leaves anything in its temp folder. Outputs JSON files via `--output=<file>` for CI timing comparison. Before the Pascal unit tests, Linux and macOS add the names only the hosts file lists (`.github/scripts/add-hosts-file-fixtures.sh`), so the resolver test in `HTTPClient.Test.pas` runs; `GOCCIA_HOSTS_FILE_FIXTURE` makes it fail, rather than skip, when its name is missing. The job then runs the three data-format compliance suites, which take seconds each, even when a step before them failed:
 
 - **TOML** — `GocciaTOMLComplianceRunner` over the exact pinned `toml-test` checkout, relying on the runner exit status. CI performs only lightweight validation of the report envelope before uploading it.
 - **YAML** — `.github/scripts/run-yaml-compliance.sh`, which checks out the pinned `yaml-test-suite`, runs `GocciaYAMLComplianceRunner` and relies on its exit status, then uploads the report.

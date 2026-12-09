@@ -130,9 +130,25 @@ function CreateUniqueTempDir(const APrefix: string): string;
 // creates the file and deletes it.
 function UniqueTempFileName(const APrefix: string): string;
 
+// Removes APath and everything below it, and returns True when nothing is left
+// at APath, also when nothing was there. A link is removed as a link and never
+// followed, so whatever it points at keeps its content. The listing asks for
+// faSymLink: without it FindFirst on Linux and macOS reads each entry through
+// its link, leaves out a link whose target is gone, and reports a link to a
+// directory as that directory. A directory a test took its owner's read, write
+// or search permission from gets them back before it is listed, and on Windows
+// a file or directory with the read-only attribute loses it first. False when
+// something is still at APath, or cannot be shown to be gone. A path that is
+// not absolute ('.', 'build'), that is a root ('/', 'C:\'), or that has a
+// '.' or '..' among its names ('/.', '<dir>/sub/..', '<link>/.') is never a
+// test's temp tree: nothing is removed and the answer is False. An empty
+// path names nothing, so there the answer is True.
+function RemoveTempTree(const APath: string): Boolean;
+
 implementation
 
 uses
+  {$IFDEF UNIX}BaseUnix,{$ENDIF}
   DateUtils,
   Generics.Defaults,
   TypInfo,
@@ -186,6 +202,200 @@ begin
   end;
   raise Exception.CreateFmt('Could not create a temp directory named %s... in %s: ' +
     'every name tried was taken', [APrefix, GetTempDir(False)]);
+end;
+
+const
+  NOTHING_AT_PATH = -1;
+  // an entry that may be there and cannot be read: removed as a file is, and
+  // RemoveTempTree answers False while it still cannot be shown to be gone
+  UNREADABLE_ENTRY = 0;
+
+// The attributes of the entry at APath itself, a link not followed:
+// faSymLink for a link, faDirectory for a directory, as FindFirst gives them
+// with faSymLink asked for. NOTHING_AT_PATH only when the system says no such
+// entry exists; any other failure (a parent without search permission, a
+// link loop above it) is UNREADABLE_ENTRY, since the entry may exist
+function EntryAttributes(const APath: string): LongInt;
+{$IFDEF UNIX}
+var
+  Info: Stat;
+begin
+  if fpLstat(ToSingleByteFileSystemEncodedFileName(APath), Info) <> 0 then
+  begin
+    if (fpGetErrno = ESysENOENT) or (fpGetErrno = ESysENOTDIR) then
+      Exit(NOTHING_AT_PATH);
+    Exit(UNREADABLE_ENTRY);
+  end;
+  if fpS_ISLNK(Info.st_mode) then
+    Result := faSymLink
+  else if fpS_ISDIR(Info.st_mode) then
+    Result := faDirectory
+  else
+    Result := 0;
+end;
+{$ELSE}
+const
+  // the Windows error codes for a file or a directory on the way that does not
+  // exist
+  ERROR_FILE_NOT_FOUND = 2;
+  ERROR_PATH_NOT_FOUND = 3;
+var
+  Error: Integer;
+begin
+  // GetFileAttributes reads a junction or a symbolic link itself, never its
+  // target, and gives FILE_ATTRIBUTE_REPARSE_POINT, which is faSymLink; it
+  // answers -1 when it fails
+  Result := FileGetAttr(APath);
+  if Result <> -1 then
+    Exit;
+  Error := GetLastOSError;
+  if (Error = ERROR_FILE_NOT_FOUND) or (Error = ERROR_PATH_NOT_FOUND) then
+    Result := NOTHING_AT_PATH
+  else
+    Result := UNREADABLE_ENTRY;
+end;
+{$ENDIF}
+
+procedure RemoveTreeEntry(const APath: string; const AAttributes: LongInt);
+var
+  Search: TSearchRec;
+  {$IFDEF MSWINDOWS}
+  Writable: LongInt;
+  {$ENDIF}
+begin
+  if (AAttributes and faSymLink) <> 0 then
+  begin
+    {$IFDEF MSWINDOWS}
+    // a junction or a link to a directory goes with RemoveDir, which removes
+    // the link and leaves its target
+    if (AAttributes and faDirectory) <> 0 then
+    begin
+      RemoveDir(APath);
+      Exit;
+    end;
+    {$ENDIF}
+    DeleteFile(APath);
+    Exit;
+  end;
+  {$IFDEF MSWINDOWS}
+  // Windows removes neither a file nor a directory that has the read-only
+  // attribute, which git gives every object file it writes. A link keeps its
+  // attributes: it went above, and setting them could reach its target.
+  if (AAttributes and faReadOnly) <> 0 then
+  begin
+    Writable := AAttributes and not (faReadOnly or faDirectory);
+    if Writable = 0 then
+      Writable := faNormal;
+    FileSetAttr(APath, Writable);
+  end;
+  {$ENDIF}
+  if (AAttributes and faDirectory) = 0 then
+  begin
+    DeleteFile(APath);
+    Exit;
+  end;
+  {$IFDEF UNIX}
+  fpChmod(ToSingleByteFileSystemEncodedFileName(APath), S_IRWXU);
+  {$ENDIF}
+  if FindFirst(IncludeTrailingPathDelimiter(APath) + '*',
+    faAnyFile or faSymLink, Search) = 0 then
+  try
+    repeat
+      if (Search.Name <> '.') and (Search.Name <> '..') then
+        RemoveTreeEntry(IncludeTrailingPathDelimiter(APath) + Search.Name,
+          Search.Attr);
+    until FindNext(Search) <> 0;
+  finally
+    FindClose(Search);
+  end;
+  RemoveDir(APath);
+end;
+
+// Whether AChar separates the names of a path: on Linux and macOS a backslash
+// is a character of a name
+function IsPathSeparator(const AChar: Char): Boolean;
+begin
+  {$IFDEF UNIX}
+  Result := AChar = PathDelim;
+  {$ELSE}
+  Result := CharInSet(AChar, AllowDirectorySeparators);
+  {$ENDIF}
+end;
+
+// Whether APath, which ends in no separator, names something below a root:
+// an absolute path with at least one name in it
+function IsBelowARoot(const APath: string): Boolean;
+{$IFDEF UNIX}
+begin
+  Result := (Length(APath) > 1) and IsPathSeparator(APath[1]);
+end;
+{$ELSE}
+var
+  Drive: string;
+begin
+  // 'C:' or '\\server\share'; empty for a path relative to the working
+  // directory or to the current drive
+  Drive := ExtractFileDrive(APath);
+  Result := (Drive <> '') and (Length(APath) > Length(Drive) + 1) and
+    IsPathSeparator(APath[Length(Drive) + 1]);
+end;
+{$ENDIF}
+
+// Whether AName is '.' or '..', the two names that stand for a directory
+// and its parent
+function IsDotName(const AName: string): Boolean;
+{$IFDEF UNIX}
+begin
+  Result := (AName = '.') or (AName = '..');
+end;
+{$ELSE}
+var
+  Last: Integer;
+begin
+  // Windows drops the dots and spaces a name ends in, so '...' and '.. '
+  // name a directory or its parent too
+  Last := Length(AName);
+  while (Last > 0) and ((AName[Last] = '.') or (AName[Last] = ' ')) do
+    Dec(Last);
+  Result := (AName <> '') and (Last = 0);
+end;
+{$ENDIF}
+
+// Whether one of APath's names is a dot name. Such a path can name a root
+// ('/.'), a tree other than the one its last name suggests ('<dir>/sub/..'),
+// or what a link points at ('<link>/.')
+function HasDotName(const APath: string): Boolean;
+var
+  NameStart, I: Integer;
+begin
+  Result := False;
+  NameStart := 1;
+  for I := 1 to Length(APath) + 1 do
+    if (I > Length(APath)) or IsPathSeparator(APath[I]) then
+    begin
+      if IsDotName(Copy(APath, NameStart, I - NameStart)) then
+        Exit(True);
+      NameStart := I + 1;
+    end;
+end;
+
+function RemoveTempTree(const APath: string): Boolean;
+var
+  Path: string;
+  Attributes: LongInt;
+begin
+  if APath = '' then
+    Exit(True);
+  // every trailing separator goes, so '//' is seen as the root it is
+  Path := APath;
+  while (Path <> '') and IsPathSeparator(Path[Length(Path)]) do
+    SetLength(Path, Length(Path) - 1);
+  if not IsBelowARoot(Path) or HasDotName(Path) then
+    Exit(False);
+  Attributes := EntryAttributes(Path);
+  if Attributes <> NOTHING_AT_PATH then
+    RemoveTreeEntry(Path, Attributes);
+  Result := EntryAttributes(Path) = NOTHING_AT_PATH;
 end;
 
 function TestResultToExitCode: Integer;
