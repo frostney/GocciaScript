@@ -19,6 +19,16 @@ Edit route UI under `src/app/` and `src/components/`. Edit documentation in the 
 
 Fonts (Instrument Serif, IBM Plex Sans, and JetBrains Mono) are self-hosted: the font files live in `src/fonts` and are loaded through `next/font/local` in `src/lib/fonts.ts`, so builds make no requests to Google Fonts. The OG image generator (`src/app/opengraph-image.tsx`) reads the matching display and body fonts from `src/fonts/og`. See `src/fonts/README.md`.
 
+Images in the Markdown are sized at build time, so the page can give each
+`<img>` a `width` and `height`. An image in the repository is bundled by the
+build; an external one, such as the README's badges, is requested from its
+host while the site builds. `src/lib/docs-image-options.ts` gives each such
+request 10 seconds. An image whose host refuses, fails or does not answer in
+time is rendered without a size, and the build log names it in a warning
+(`[Remark Image] Failed obtain image size for <url>`), so an outside image host
+never fails or stalls the build (#2807). `src/__tests__/docs-images.test.ts`
+runs that step with the build's options against a refused and a silent host.
+
 ## Playground engines
 
 The playground runs real engine binaries, vendored at build time by
