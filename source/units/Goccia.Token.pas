@@ -47,8 +47,8 @@ type
   end;
   PGocciaTemplateTokenValue = ^TGocciaTemplateTokenValue;
 
-  // A token is a 24-byte record in its list's chunked storage, and
-  // TGocciaToken points at one. As class instances, a million tokens cost a
+  // A token is a record of 24 bytes on a 64-bit target and 20 on a 32-bit one
+  // in its list's chunked storage, and TGocciaToken points at one. As class instances, a million tokens cost a
   // heap block each (header, VMT, constructor frame) and a list slot. Here a
   // token's address is stable until it is deleted, the list frees them all at
   // once, and two things a token needs are kept once per list instead of per

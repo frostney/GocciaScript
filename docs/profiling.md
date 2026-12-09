@@ -196,7 +196,7 @@ One record per source function, keyed by its file and the line and column of its
 | Parameter-initializer source checks | `parameterInitializerSourceChecks` | Each initializer or pattern checked for a closure |
 | Direct-eval record probes | `directEvalRecordProbes` | Each entry of a direct eval's scope description |
 | Type-argument probe tokens | `typeArgumentProbeTokens` | Tokens the parser visits to decide whether a `<` after a callee or a constructor opens type arguments: reading the list as type syntax, scanning it, and indexing a failed probe for the `<` tokens it passed |
-| Arrow probe tokens | `arrowProbeTokens` | Tokens the parser steps through to decide whether a `(` opens an arrow function's parameters, including the parameter defaults and patterns it skips; a nested group the probe has already read costs its closing bracket only ([ADR 0264](adr/0264-the-arrow-probe-steps-over-a-nested-group-it-has-already-read.md)). Tokens inside a template literal's substitutions and inside a type annotation are not counted |
+| Arrow probe tokens | `arrowProbeTokens` | Tokens the parser steps through to decide whether a `(` opens an arrow function's parameters, including the parameter defaults and patterns it skips and, after a return type in a conditional, the rest of the conditional's branches; a nested group the probe has already read costs its closing bracket only ([ADR 0264](adr/0264-the-arrow-probe-steps-over-a-nested-group-it-has-already-read.md)). Tokens inside a template literal's substitutions and inside a type annotation are not counted |
 
 The binding-name, type-argument and arrow probe counters are the parser's (`Goccia.Parser`); the rest are `Goccia.Compiler`'s.
 

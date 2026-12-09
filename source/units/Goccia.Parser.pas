@@ -12365,6 +12365,34 @@ begin
   end;
 end;
 
+// SkipToRecordedGroupClose and CountArrowProbeToken stand here, above the
+// arrow probe and its skips, because the compiler inlines a call only where
+// the body was compiled before it.
+
+// Called by a scan that records groups right after it passed an opening
+// bracket (at FCurrent - 1). When the token list has recorded the group it
+// opens, the cursor moves to the bracket that closes it, which the scan then
+// passes as usual. The tokens between were scanned already and are paired up
+// inside the group, so passing them one by one would change none of the
+// scan's counts, its bracket stack below the group, or the tokens; only the
+// scan's own stop tests could, and each caller steps over a group only where
+// none of its stop tests can hold inside one, for the reason it gives at its
+// call.
+procedure TGocciaParser.SkipToRecordedGroupClose;
+var
+  CloseIndex: Integer;
+begin
+  CloseIndex := FTokens.GroupClose(FCurrent - 1);
+  if CloseIndex > FCurrent then
+    FCurrent := CloseIndex;
+end;
+
+procedure TGocciaParser.CountArrowProbeToken;
+begin
+  if Assigned(FCompileProfile) then
+    FCompileProfile.Count(ccArrowProbeTokens);
+end;
+
 function TGocciaParser.IsArrowFunction: Boolean;
 var
   SavedCurrent: Integer;
@@ -19768,30 +19796,6 @@ begin
     FTokens.RecordGroup(FScanBracketStack[FScanBracketTop].OpenIndex, FCurrent);
   if FScanRecordableFrom > FScanBracketTop then
     FScanRecordableFrom := FScanBracketTop;
-end;
-
-// Called by a scan that records groups right after it passed an opening
-// bracket (at FCurrent - 1). When the token list has recorded the group it
-// opens, the cursor moves to the bracket that closes it, which the scan then
-// passes as usual. The tokens between were scanned already and are paired up
-// inside the group, so passing them one by one would change none of the
-// scan's counts, its bracket stack below the group, or the tokens; only the
-// scan's own stop tests could, and each caller steps over a group only where
-// none of its stop tests can hold inside one, for the reason it gives at its
-// call.
-procedure TGocciaParser.SkipToRecordedGroupClose;
-var
-  CloseIndex: Integer;
-begin
-  CloseIndex := FTokens.GroupClose(FCurrent - 1);
-  if CloseIndex > FCurrent then
-    FCurrent := CloseIndex;
-end;
-
-procedure TGocciaParser.CountArrowProbeToken;
-begin
-  if Assigned(FCompileProfile) then
-    FCompileProfile.Count(ccArrowProbeTokens);
 end;
 
 // Whether the current '!' token is a postfix non-null assertion rather than a
