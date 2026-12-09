@@ -5970,6 +5970,80 @@ console.log("Shorthand property initializers named async, get, or set outside pa
   }
 }
 
+// -- Enum member names (#2901) ------------------------------------------------
+// TC39 proposal-enum takes any IdentifierName or StringLiteral as a member name,
+// so a reserved word names a member. A number, a computed name, a template
+// literal and a private name still do not, and a later initializer reaches a
+// member named with a reserved word only through the enum: written bare it is
+// still the reserved word, refused where it stands. The same holds for a member
+// named arguments or await where a reference to that name is an early error.
+
+console.log("Enum member names...");
+{
+  const accepted = runLoaderJson("const z = 0;\nenum E {\n  A = 1,\n  yield = 2\n}\nconsole.log(E.yield);\n");
+  if (accepted.exitCode !== 0 || accepted.json.ok !== true || normalizeLineEndings(accepted.json.output) !== "2\n")
+    throw new Error(`a multi-line enum member named yield should be declared, got: ${JSON.stringify(accepted.json)}`);
+
+  // Where yield, let and static are valid variable names, such members stay bindings of later initializers.
+  const sloppy = runLoaderJson(
+    "enum E { yield = 1, let = 2, static = 3, B = yield + let + static }\nconsole.log(E.B);\n",
+    ["--compat-non-strict-mode"],
+  );
+  if (sloppy.exitCode !== 0 || sloppy.json.ok !== true || normalizeLineEndings(sloppy.json.output) !== "6\n")
+    throw new Error(
+      `--compat-non-strict-mode: B should name yield, let and static, got: ${JSON.stringify(sloppy.json)}`,
+    );
+
+  // In a generator, yield is reserved in the body and a variable name in an arrow function there: the arrow reads
+  // the member, not an outer variable of that name.
+  const nested = runLoaderJson(
+    "const yield = 9;\nconst g = { *run() { enum E { yield = 1, B = (() => yield)() } return E.B; } };\n" +
+      "console.log(g.run().next().value);\n",
+    ["--compat-non-strict-mode"],
+  );
+  if (nested.exitCode !== 0 || nested.json.ok !== true || normalizeLineEndings(nested.json.output) !== "1\n")
+    throw new Error(
+      `--compat-non-strict-mode: an arrow in a generator should read member yield, got: ${JSON.stringify(nested.json)}`,
+    );
+
+  const MEMBER_HINT =
+    'Name an enum member with an identifier or a string literal (e.g., enum Color { Red = 0, "dark red" = 1 }); ' +
+    "a number, a computed name, a template literal or a private name cannot name one";
+  for (const [desc, source, message, line, column, hint] of [
+    ["a number as an enum member name", "enum E {\n  A = 1,\n  2 = 2\n}\n", "Expected enum member name", 3, 3, MEMBER_HINT],
+    ["a BigInt as an enum member name", "enum E {\n  1n = 1\n}\n", "Expected enum member name", 2, 3, MEMBER_HINT],
+    ["a computed enum member name", 'enum E {\n  ["a"] = 1\n}\n', "Expected enum member name", 2, 3, MEMBER_HINT],
+    ["a template literal as an enum member name", "enum E {\n  `a` = 1\n}\n", "Expected enum member name", 2, 3,
+      MEMBER_HINT],
+    ["a private name as an enum member name", "enum E {\n  #a = 1\n}\n", "Expected enum member name", 2, 3,
+      MEMBER_HINT],
+    ["a later initializer naming a member called class", "enum E {\n  class = 1,\n  B = class\n}\n",
+      'Expected "{" before class body', 4, 1, "Add '{' to start the class body"],
+    ["a later initializer naming a member called yield", "enum E {\n  yield = 1,\n  B = yield\n}\n",
+      "Unexpected reserved word 'yield'", 3, 7, ""],
+    ["a later initializer naming a member called let", "enum E {\n  let = 1,\n  B = let\n}\n",
+      "Expected expression", 3, 7, "Expected a value, variable, or expression here"],
+    ["a later initializer naming a member called class with an escape",
+      'enum E {\n  "class" = 1,\n  B = cl\\u0061ss\n}\n', "Keyword must not contain escaped characters", 3, 7, ""],
+    ["a later initializer naming a member called arguments in a class static block",
+      "class K {\n  static {\n    enum S {\n      arguments = 1,\n      B = arguments\n    }\n  }\n}\n",
+      "'arguments' is not allowed in class field initializer or static initialization block", 5, 11, ""],
+    ["a later initializer naming a member called arguments in a class field initializer",
+      "class K {\n  x = (() => {\n    enum S {\n      arguments = 1,\n      B = arguments\n    }\n  })();\n}\n",
+      "'arguments' is not allowed in class field initializer or static initialization block", 5, 11, ""],
+    ["a later initializer naming a member called await in a class static block",
+      "class K {\n  static {\n    enum S {\n      await = 1,\n      B = await\n    }\n  }\n}\n",
+      "Unexpected reserved word 'await'", 5, 11, ""],
+  ] as const) {
+    assertSyntaxError(source, desc, [], { messageIncludes: message, line, column });
+    if (hint === "") continue;
+    const text = Bun.spawnSync([RUNNER, "-"], { stdin: new TextEncoder().encode(source), stdout: "pipe", stderr: "pipe" });
+    const out = normalizeLineEndings(text.stdout.toString() + text.stderr.toString());
+    if (!out.includes(`Suggestion: ${hint}`))
+      throw new Error(`${desc} should suggest "${hint}", got: ${out}`);
+  }
+}
+
 // -- Compiler early SyntaxErrors carry source positions -------------------------
 
 console.log("Compiler early SyntaxErrors carry source positions...");
@@ -6660,13 +6734,6 @@ console.log("Compiler early SyntaxErrors carry source positions...");
       source: "let b;\n[b,\n  yield] = [];\n",
       messageIncludes: "Unexpected reserved word 'yield'",
       line: 3,
-      column: 3,
-    },
-    {
-      desc: "multi-line enum member with reserved word",
-      source: "const z = 0;\nenum E {\n  A = 1,\n  yield = 2\n}\n",
-      messageIncludes: "Unexpected reserved word 'yield'",
-      line: 4,
       column: 3,
     },
     {

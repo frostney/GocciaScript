@@ -695,8 +695,6 @@ type
     procedure PopScope;
     function DeclareLocal(const N: UnicodeString; IsConst: Boolean; Node: TGocciaASTNode): Integer; overload;
     function DeclareLocal(const N: UnicodeString; IsConst: Boolean; LineNo, ColNo: Integer): Integer; overload;
-    function DeclareLocalAtOffset(const N: UnicodeString; IsConst: Boolean; Coords: TGocciaSourceCoordinates;
-      Offset: Integer; Fallback: TGocciaASTNode): Integer;
     function DeclareLocalInternal(const N: UnicodeString; IsConst: Boolean): Integer;
     function IsVarReg(Dest: Integer): Boolean;
     function MaySideEffect(E: TGocciaExpression): Boolean;
@@ -722,8 +720,6 @@ type
     function CheckIdentKind(const N: UnicodeString): Integer;
     procedure CheckIdent(const N: UnicodeString; Node: TGocciaASTNode); overload;
     procedure CheckIdent(const N: UnicodeString; LineNo, ColNo: Integer); overload;
-    procedure CheckIdentAtOffset(const N: UnicodeString; Coords: TGocciaSourceCoordinates; Offset: Integer;
-      Fallback: TGocciaASTNode);
     function WithsFor(const N: UnicodeString; var Idx: array of Integer): Integer;
     procedure EmitWithChain(const N: UnicodeString; Dest, ThisReg: Integer; var Ends: TJumpList; ForCall: Boolean = False);
     procedure PushWithEntry(const Nm: UnicodeString; F: TFuncState; Scope, Kind, Depth: Integer);
@@ -1763,12 +1759,6 @@ begin
   RaiseEarlyError(IdentErrorText(Kind, N), LineNo, ColNo);
 end;
 
-procedure RaiseIdentKindAtOffset(Kind: Integer; const N: UnicodeString; Coords: TGocciaSourceCoordinates;
-  Offset: Integer; Fallback: TGocciaASTNode); noinline;
-begin
-  RaiseOffsetEarlyError(IdentErrorText(Kind, N), Coords, Offset, Fallback);
-end;
-
 { a label's position is its own, not its statement's, whose span starts after the labels }
 procedure RaiseLabelEarlyError(const Msg: UnicodeString; St: TGocciaStatement; Index: Integer); noinline;
 var L, C: Integer;
@@ -1825,14 +1815,6 @@ begin
   if Kind <> 0 then RaiseIdentKindAt(Kind, N, LineNo, ColNo);
 end;
 
-procedure TCompiler.CheckIdentAtOffset(const N: UnicodeString; Coords: TGocciaSourceCoordinates;
-  Offset: Integer; Fallback: TGocciaASTNode);
-var Kind: Integer;
-begin
-  Kind := CheckIdentKind(N);
-  if Kind <> 0 then RaiseIdentKindAtOffset(Kind, N, Coords, Offset, Fallback);
-end;
-
 function TCompiler.DeclareInScopeInternal(S: TScope; const N: UnicodeString; IsConst: Boolean): Integer;
 var I: Integer;
 begin
@@ -1872,13 +1854,6 @@ end;
 function TCompiler.DeclareLocal(const N: UnicodeString; IsConst: Boolean; LineNo, ColNo: Integer): Integer;
 begin
   Result := DeclareInScope(FS.Scopes[FS.ScopeCount - 1], N, IsConst, LineNo, ColNo);
-end;
-
-function TCompiler.DeclareLocalAtOffset(const N: UnicodeString; IsConst: Boolean; Coords: TGocciaSourceCoordinates;
-  Offset: Integer; Fallback: TGocciaASTNode): Integer;
-begin
-  CheckIdentAtOffset(N, Coords, Offset, Fallback);
-  Result := DeclareInScopeInternal(FS.Scopes[FS.ScopeCount - 1], N, IsConst);
 end;
 
 function TCompiler.DeclareLocalInternal(const N: UnicodeString; IsConst: Boolean): Integer;
@@ -4462,7 +4437,11 @@ end;
 { an enum declaration (TC39 proposal-enum, as GocciaScript has it): the members, in order, are set on a scratch
   object while the enum's name and each earlier member are const bindings of the body, so an initializer can use
   them; then INTRINSIC_ENUM_FINALIZE makes the enum from the scratch object, and it initializes the declaration's
-  binding }
+  binding. A member's name is any IdentifierName or string (proposal-enum), so it is declared without the check a
+  binding's name gets: one that is a reserved word (class, "class"), yield or await where they are reserved (13.1.1)
+  or arguments in a class field initializer or static block (15.7.1) is bound like any other. Where such a name is
+  no IdentifierReference, the reference is what is refused and the member is reached through the enum (E.class);
+  where it is one, as await is in an arrow function inside a static block, it reads the member }
 procedure TCompiler.CompileEnum(D: TGocciaEnumDeclaration);
 var Save, Obj, Reg, I: Integer;
 begin
@@ -4475,7 +4454,7 @@ begin
   MarkInitialized(D.Name);
   for I := 0 to High(D.Members) do
   begin
-    Reg := DeclareLocalAtOffset(D.Members[I].Name, True, D.Span.Coordinates, D.Members[I].NameOffset, D);
+    Reg := DeclareLocalInternal(D.Members[I].Name, True);
     ExprTo(D.Members[I].Initializer, Reg);
     MarkInitialized(D.Members[I].Name);
     Emit(Ins(opSetProp, Obj, Reg, NewIC(D.Members[I].Name)));

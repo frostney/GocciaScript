@@ -81,3 +81,22 @@ test("destructuring entries in for-of", () => {
   expect(keys[0]).toBe("Small");
   expect(values[0]).toBe("S");
 });
+
+test("entries name a member named with a reserved word by that word", () => {
+  enum Keywords {
+    A = 1,
+    class = 2,
+    default = 3
+  }
+
+  expect([...Keywords]).toEqual([["A", 1], ["class", 2], ["default", 3]]);
+});
+
+test("entries name a string-literal member that spells a reserved word by that word", () => {
+  enum Keywords {
+    "new" = 1,
+    "yield" = 2
+  }
+
+  expect([...Keywords]).toEqual([["new", 1], ["yield", 2]]);
+});
