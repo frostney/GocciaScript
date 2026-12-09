@@ -4437,9 +4437,10 @@ end;
 { an enum declaration (TC39 proposal-enum, as GocciaScript has it): the members, in order, are set on a scratch
   object while the enum's name and each earlier member are const bindings of the body, so an initializer can use
   them; then INTRINSIC_ENUM_FINALIZE makes the enum from the scratch object, and it initializes the declaration's
-  binding. A member is a binding only where its name can be an IdentifierReference (13.1.1): one named with a
-  reserved word, written plainly, escaped or as a string (class, "class"), or with yield or await where they are
-  reserved, is reached through the enum (E.class) }
+  binding. A member is a binding unless CheckIdentKind refuses its name: a reserved word, written plainly, escaped
+  or as a string (class, "class"), yield or await where they are reserved (13.1.1), or arguments in a class field
+  initializer or static block (15.7.1). Such a member is reached through the enum (E.class). Every other name is
+  bound, a string no identifier spells ("a b") included }
 procedure TCompiler.CompileEnum(D: TGocciaEnumDeclaration);
 var Save, Obj, Reg, I: Integer; Bound: Boolean;
 begin
