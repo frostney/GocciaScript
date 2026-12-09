@@ -14,7 +14,8 @@ uses
   Goccia.Core;
 
 procedure InitTemporal;
-{ the internals the Temporal prelude returns, for the Intl prelude (undefined before InitTemporal) }
+{ what the Temporal prelude returns, for the Intl prelude (undefined before InitTemporal): its deferred build's group
+  (Goccia.LazySetup), whose result is the internals Intl formats Temporal values with, and whenBuilt }
 function TemporalInternals: TValue;
 
 implementation
@@ -22,7 +23,7 @@ implementation
 uses
   {$IFDEF UNIX}BaseUnix, {$ENDIF}SysUtils, Classes, BigInteger, Goccia.Instructions, Goccia.VM, Goccia.BigIntV,
   Goccia.Snapshot, Goccia.Temporal.Utils, Goccia.Temporal.Calendar, Goccia.Temporal.TimeZone,
-  Goccia.Temporal.TimeZoneData, Goccia.EngineFault;
+  Goccia.Temporal.TimeZoneData, Goccia.EngineFault, Goccia.LazySetup;
 
 {$I Goccia.Temporal.inc}
 
@@ -278,8 +279,9 @@ begin
 end;
 
 procedure InitTemporal;
-var T: PFuncTemplate; Err: UnicodeString; Clo, Fn, R: TValue; CA: array[0..6] of TValue; I: Integer; Ok: Boolean;
+var T: PFuncTemplate; Err: UnicodeString; Clo, Fn, R: TValue; CA: array[0..7] of TValue; I, Mark: Integer; Ok: Boolean;
 begin
+  Mark := LazyMark;
   if FirstInEngine(TemporalRootedGen) then AddRoot(@TemporalInternalsV);
   RealmVals([@TemporalInternalsV]);
   TemporalInternalsV := VUndefined;
@@ -294,11 +296,14 @@ begin
   PushRoot(NewNativeFunction(Temporal_SystemTZ, 'systemTZ', 0));
   PushRoot(NewNativeFunction(MarkIntrinsicClass, 'markIntrinsic', 1));
   PushRoot(NewNativeFunction(Temporal_CalOp, 'calOp', 8));
+  PushRoot(LazyNatives);
   CA[0] := GlobalObj;
-  for I := 1 to 6 do CA[I] := RootAt(TempTop - 7 + I);
-  Ok := CallValue(RootAt(TempTop - 7), VUndefined, @CA[0], 7, R);
-  PopRoots(6);
+  for I := 1 to 7 do CA[I] := RootAt(TempTop - 8 + I);
+  Ok := CallValue(RootAt(TempTop - 8), VUndefined, @CA[0], 8, R);
+  PopRoots(7);
   if Ok then TemporalInternalsV := R;
+  { the build now in eager mode (Goccia.LazySetup) }
+  if Ok then Ok := LazyFinishInstall(Mark);
   if not Ok then
   begin
     PopRoots(1);

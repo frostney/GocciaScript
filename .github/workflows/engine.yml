@@ -388,6 +388,24 @@ jobs:
             -obuild/intrinsics-tenured-test scripts/engine/intrinsics-tenured-test.pas
           timeout 120 build/intrinsics-tenured-test
 
+      - name: Temporal and Intl set up on first use read as the eager engine's, in every profile and with the JIT
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+            -obuild/lazy-setup-test scripts/engine/lazy-setup-test.pas
+          timeout 300 build/lazy-setup-test
+          GOCCIA_JIT_HOT=8 timeout 300 build/lazy-setup-test
+
+      - name: Temporal and Intl of a realm that has not set them up yet are its own to another realm
+        # $262.js gives the script $262.createRealm; the last line before goccia's outcome line is the result. With
+        # deferred set-up and without.
+        run: |
+          script=scripts/engine/test262-host/lazy-setup-realms.js
+          for lazy in 1 0; do
+            out=$(GOCCIA_LAZY_SETUP=$lazy build/engine/goccia --test262 --harness '$262.js' "$script" 2>&1) || true
+            printf '%s\n' "$out"
+            test "$(printf '%s\n' "$out" | grep -v $'^\x1e' | tail -1)" = ok
+          done
+
       - name: A fetch POST holds its body once more while the request starts, for every kind of body
         run: |
           fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \

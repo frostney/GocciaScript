@@ -11724,6 +11724,122 @@ await section("Runner sandbox mode: a nested isolated child cannot read the pare
   }
 });
 
+await section("Runner sandbox mode: a nested child's first use of Temporal and Intl reads as the engine without deferred set-up...", async () => {
+  // ADR 0266: Temporal and Intl are set up on their first use. A sandbox child is an engine of its own on a thread
+  // of its own; its first use, by each path below, under the parent's deadline and instruction limit, must print
+  // what it prints when every build runs with the engine's set-up (GOCCIA_LAZY_SETUP=0).
+  const tmp = makeNativeTmp();
+  try {
+    const child = [
+      "const keys = (o) => Reflect.ownKeys(o).map(String).join(',');",
+      "const before = [keys(globalThis), keys(Number.prototype), keys(Date.prototype), keys(String.prototype)].join('|');",
+      "console.log('in:', 'Temporal' in globalThis, 'Intl' in globalThis, Object.keys(globalThis).includes('Temporal'));",
+      "const d = Object.getOwnPropertyDescriptor(globalThis, 'Temporal');",
+      "console.log('desc:', typeof d.value, d.writable, d.enumerable, d.configurable, 'get' in d);",
+      "console.log('delete Intl:', delete globalThis.Intl, typeof globalThis.Intl);",
+      "console.log('locale:', (1234.5).toLocaleString('de'), 'a'.localeCompare('b'));",
+      "try { Temporal.PlainDate.from('bad'); } catch (e) { console.log('throws:', e.name); }",
+      "console.log('date:', Temporal.PlainDate.from('2020-01-02').add({ days: 1 }).toString());",
+      "const after = [keys(globalThis), keys(Number.prototype), keys(Date.prototype), keys(String.prototype)].join('|');",
+      "console.log('keys kept:', before.replace(',Intl', '') === after.replace(',Intl', ''), after.includes('Intl'));",
+    ].join("\n");
+    const tree = writeSandboxTree(tmp, [
+      { path: "/child.js", text: child },
+      {
+        path: "/main.js",
+        text: [
+          'import { runScript } from "goccia";',
+          'const isolated = runScript("/child.js", { sandbox: true, copy: [{ path: "/child.js", text: ' +
+            JSON.stringify(child) +
+            " }] });",
+          "console.log(isolated.ok, isolated.stdout, isolated.stderr);",
+          'const shared = runScript("/child.js");',
+          "console.log(shared.ok, shared.stdout, shared.stderr);",
+          "console.log('parent:', typeof Temporal, Reflect.ownKeys(globalThis).includes('Intl'));",
+        ].join("\n"),
+      },
+    ]);
+    const run = (env: Record<string, string>, maxInstructions = 200_000_000) =>
+      Bun.spawnSync(
+        [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module", "--timeout=60s", `--max-instructions=${maxInstructions}`],
+        { stdout: "pipe", stderr: "pipe", env: { ...process.env, ...env } },
+      );
+    const deferred = run({});
+    const eager = run({ GOCCIA_LAZY_SETUP: "0" });
+    const deferredOut = normalizeLineEndings(deferred.stdout.toString());
+    const eagerOut = normalizeLineEndings(eager.stdout.toString());
+    // Both engines read the same declarations, so an attribute the declaration gets wrong would match in both: hold
+    // the eager run to the standard's answers too (Temporal is writable, configurable and not enumerable).
+    const expected = ["in: true true false", "desc: object true false true false", "delete Intl: true undefined", "date: 2020-01-03", "keys kept: true false"];
+    if (eager.exitCode !== 0 || !expected.every((line) => eagerOut.split("\n").filter((l) => l.endsWith(line)).length === 2))
+      throw new Error(`Sandbox first use: the eager run failed (exit ${eager.exitCode}): ${eagerOut}${eager.stderr.toString()}`);
+    if (deferred.exitCode !== eager.exitCode || deferredOut !== eagerOut)
+      throw new Error(
+        `Sandbox first use: deferred set-up printed\n${deferredOut}${deferred.stderr.toString()}\nwhere the eager engine printed\n${eagerOut}`,
+      );
+    // The children's instructions count against the parent's limit. The smallest limit under which the eager run
+    // prints all of it is the deferred run's too, not one less: a child is charged nothing for its builds.
+    const finishes = (env: Record<string, string>, maxInstructions: number) => {
+      const r = run(env, maxInstructions);
+      return r.exitCode === 0 && normalizeLineEndings(r.stdout.toString()) === eagerOut;
+    };
+    let fails = 0;
+    let least = 200_000_000;
+    while (least - fails > 1) {
+      const mid = Math.floor((fails + least) / 2);
+      if (finishes({ GOCCIA_LAZY_SETUP: "0" }, mid)) least = mid;
+      else fails = mid;
+    }
+    if (!finishes({}, least) || finishes({}, least - 1))
+      throw new Error(`Sandbox first use: the eager run needs ${least} instructions, the deferred run does not finish under exactly that many`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("TestRunner: the prelude tripwire watches Temporal's and Intl's builds, not what was built before...", async () => {
+  // ADR 0266: tests/built-ins/prelude-intrinsics/lazy-setup-*-first.js watch a first use of Temporal and Intl with
+  // every intrinsic wired and expect no lookup. That holds in every mode, so they pass whenever the builds ran, and
+  // print what each watch allocated: with deferred set-up a build's worth, with GOCCIA_LAZY_SETUP=0 or heap snapshots
+  // (which name every built-in before the file runs) next to nothing. A tripwire or a harness that set them up before
+  // the watch would leave the first case with next to nothing too.
+  const tmp = makeNativeTmp();
+  try {
+    const dir = "tests/built-ins/prelude-intrinsics";
+    const uses: Record<string, string[]> = {
+      "lazy-setup-temporal-first.js": ["Temporal", "Number.prototype.toLocaleString"],
+      "lazy-setup-intl-first.js": ["Intl"],
+    };
+    const BUILD_BYTES = 32 * 1024;
+    for (const [mode, env, args] of [
+      ["deferred", {}, []],
+      ["eager", { GOCCIA_LAZY_SETUP: "0" }, []],
+      ["heap-snapshots", {}, ["--heap-snapshots"]],
+    ] as const) {
+      for (const [file, names] of Object.entries(uses)) {
+        const log = join(tmp, `${file}.${mode}.log`);
+        const r = Bun.spawnSync([TESTRUNNER, "-P", join(dir, file), "--no-progress", `--log=${log}`, ...args], {
+          stdout: "pipe",
+          stderr: "pipe",
+          env: { ...process.env, ...env },
+        });
+        if (r.exitCode !== 0)
+          throw new Error(`Tripwire first use (${mode}): ${file} failed: ${r.stdout.toString()}${r.stderr.toString()}`);
+        const text = existsSync(log) ? readFileSync(log, "utf8") : "";
+        for (const name of names) {
+          const m = text.match(new RegExp(`first use allocated: ${name.replaceAll(".", "\\.")} (\\d+)`));
+          if (!m) throw new Error(`Tripwire first use (${mode}): ${file} printed no allocation for ${name}: ${text}`);
+          const bytes = Number(m[1]);
+          if (mode === "deferred" ? bytes <= BUILD_BYTES : bytes > BUILD_BYTES)
+            throw new Error(`Tripwire first use (${mode}): the watch of ${name} allocated ${bytes} bytes`);
+        }
+      }
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("Runner sandbox mode: a legitimate error in the child's own module still renders its code frame...", async () => {
   // Feature-survival counterpart to the disclosure test: a genuine throw inside
   // a module the child itself loaded must still produce that module's code frame

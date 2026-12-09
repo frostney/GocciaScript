@@ -35,6 +35,8 @@ function ToPropertyDescriptor(V: TValue; var D: TPropDesc): Boolean;
 function FromPropertyDescriptor(const D: TPropDesc; Found: Boolean): TValue;
 { [[GetOwnProperty]] }
 function GetOwnPropertyV(O: TValue; Key: PStr; var D: TPropDesc; var Found: Boolean): Boolean;
+{ 10.1.9.2 OrdinarySet's [[Set]] of O's Key to V with Receiver (Reflect.set): Ok False where it returns false }
+function SetWithReceiver(O: TValue; Key: PStr; V, Receiver: TValue; var Ok: Boolean): Boolean;
 { [[DefineOwnProperty]]: Ok the success flag (DefinePropertyOrThrow turns False into a TypeError) }
 function DefineOwnPropertyV(O: TValue; Key: PStr; const DIn: TPropDesc; var Ok: Boolean): Boolean;
 function DefinePropertyOrThrow(O: TValue; Key: PStr; const D: TPropDesc): Boolean;
@@ -63,7 +65,7 @@ function IdxAbsent(O: TValue; K: Int64): Boolean;
 implementation
 
 uses
-  SysUtils, Math, Goccia.Instructions, Goccia.VM, Goccia.Typed;
+  SysUtils, Math, Goccia.Instructions, Goccia.VM, Goccia.Typed, Goccia.LazySetup;
 
 { whether no object on O's prototype chain can have the integer key K without its atom existing: each keeps its
   keys in its shape (no exotic index handling, and no dense elements, or an ordinary array's that end before K),
@@ -318,6 +320,15 @@ begin
   S := ShapeLookup(P^.Shape, Key);
   if S >= 0 then
   begin
+    { a deferred property (Goccia.LazySetup): its build first, then the property it defined }
+    if LazySlot(P, S) then
+    begin
+      PushRoot(O);
+      if not LazyMaterialize(P, S) then begin PopRoots(1); Exit(False); end;
+      O := RootAt(TempTop - 1);
+      PopRoots(1);
+      Exit(GetOwnPropertyV0(O, Key, D, Found));
+    end;
     DescFromSlot(P, S, D);
     Found := True;
     Exit;
