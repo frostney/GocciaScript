@@ -47,6 +47,13 @@ const
                         register Imm shr 8; the callee in VStack register Reg checked }
   onElemRecv = 86;    { VStack register Imm, an element receiver no instruction of the region writes, checked once at
                         the entry to be an object (its element accesses then skip the check) }
+  onEntryShape = 88;  { VStack register Imm and $FFFFFFFF, a property receiver no instruction of the region writes,
+                        checked once at the entry to have shape OShapeChk and kind OShapeChkKind (its accesses then
+                        know it); a failure records ofbElem at property instruction Imm shr 32 (there: not checked at
+                        the entry again) }
+  onEntryHolder = 89; { the prototype holders of IC entry OHoldE[Imm and $FFFFFFFF], checked once at the entry to have
+                        its shapes (gets in loops that change no shape then skip it); a failure records ofbElem at
+                        property instruction Imm shr 32 }
   onCheckHole = 84;   { VStack register Imm checked not to be the hole (the baseline's code throws the ReferenceError) }
   onNewObj = 85;      { a plain object of inline capacity Imm and shape OPropShape allocated in the nursery into VStack
                         register Reg (the nursery full: an exit) }
@@ -176,6 +183,9 @@ var
   OFactCap: array of Word;           { per register: the inline capacity of an object the region allocated since its
                                        last embed (0 none known) }
   OEndCap: array of array of Word;
+  { per register: a lower bound of its object's inline capacity, checked (an object's never changes; 0 none known) }
+  OFactInl: array of Word;
+  OEndInl: array of array of Word;
   OQClo: PObj;                       { the region's closure for OQuickProfitable (nil at baseline compile time) }
   OQStatic: Boolean;                 { OQuickProfitable for OptPromising: a callee not known yet may inline }
   OSpecFr: PFrame;                   { the frame the region compiles from (OSpecR's values; nil none) }
@@ -200,6 +210,18 @@ var
     last write), followed through moves, else its own receiver register }
   OElemFrom: array of Integer;
   OElemTAW: array of Boolean;   { per register: an element instruction of the region stores through it }
+  { per register: the shape an onEntryShape checks it has at the entry (nil: none), the kind, and the first property
+    instruction on it (where a failed check records its feedback) }
+  OShapeChk: array of PShape;
+  OShapeChkKind: array of Byte;
+  OShapeChkPC: array of Integer;
+  OShapeChkCap: array of Word;
+  { the IC entries whose holders the entry checks (onEntryHolder), and per instruction whether its get's holders
+    are one of them (it then only loads the holder) }
+  OHoldE: array of PICEntry;
+  OHoldPC: array of Integer;
+  OHoldCount: Integer;
+  OHoldChk: array of Boolean;   { (the inline capacity its object has now, which the check also checks it has) }
   { per register OElemTA >= 0: the first of the two spill slots onElemRecv fills with the view's length and its
     elements' address when nothing in the region can run code, allocate or collect (no embedded instruction, no
     allocation): no buffer can then be detached and no bytes cell moved before the region exits. -1: none }
@@ -264,6 +286,7 @@ var
   OTplLiveCov: TOBoolArr;
   OInTry: array of Boolean;          { per PC of the template: inside a try (a handler covers it, OTryCover) }
   OInlTry: array of Boolean;         { per virtual PC: an inlined callee's code whose outermost call is in a try }
+  OLeaveFbPC: Integer = -1;         { OLeave: the instruction to record its feedback at, when not its PC }
   OLeaveNoteReg: Integer = -1;       { OLeave: an inline guard's exit records the callee in this register }
   OLeaveNotePC: Integer;             { (for the call at this PC of the template) }
   OIterDone: array of Integer;       { per PC: the embedded opIterNext whose done jump goes there (its PC; -1
@@ -1832,7 +1855,8 @@ begin
   end;
   { its own slot, inline in an object the region allocated (OFactCap: that object's inline capacity) }
   if ((Result and PROP_POLY) = 0) and (OPropAcc[PC] = nil) and (OPropNat[PC] = 0) and
-     (OICEntry(IC, (Result shr 44) and 7)^.Depth = 0) and (OFactCap[X] > (Result and $FFFFFFFF)) then
+     (OICEntry(IC, (Result shr 44) and 7)^.Depth = 0) and
+     ((OFactCap[X] > (Result and $FFFFFFFF)) or (OFactInl[X] > (Result and $FFFFFFFF))) then
     Result := Result or PROP_INL;
 end;
 
@@ -2002,6 +2026,7 @@ begin
           OMap[A + 1] := -1;
           OFactShape[A + 1] := OFactShape[X];
           OFactKind[A + 1] := OFactKind[X];
+          OFactInl[A + 1] := OFactInl[X];
         end;
         X := A + 1;
         N := OEmitNode(B, onPropGet, vkNone, -1, A, OPropImm(PC, X));
@@ -2415,12 +2440,86 @@ begin
   end;
 end;
 
+{ loop header B's blocks (those that reach a back edge into B without passing B) into Body (OBCount long): False
+  when no back edge enters B or a block of the loop comes before B (a loop entered other than through B) }
+function OLoopBody(B: Integer; var Body: array of Boolean): Boolean;
+var Work: array of Integer; NW, K, P, Q: Integer;
+begin
+  Result := False;
+  for Q := 0 to OBCount - 1 do Body[Q] := False;
+  SetLength(Work, OBCount);
+  NW := 0;
+  Body[B] := True;
+  for K := 0 to High(OB[B].Preds) do
+  begin
+    P := OB[B].Preds[K];
+    if (OB[P].RPO >= OB[B].RPO) and not Body[P] then begin Body[P] := True; Work[NW] := P; Inc(NW); end;
+  end;
+  if NW = 0 then Exit;
+  while NW > 0 do
+  begin
+    Dec(NW);
+    Q := Work[NW];
+    if OB[Q].RPO < OB[B].RPO then Exit;
+    for K := 0 to High(OB[Q].Preds) do
+    begin
+      P := OB[Q].Preds[K];
+      if not Body[P] then begin Body[P] := True; Work[NW] := P; Inc(NW); end;
+    end;
+  end;
+  Result := True;
+end;
+
+{ whether block Q's instructions can change no object's shape: it embeds none and adds no property }
+function OBlockKeepsShapes(Q: Integer): Boolean;
+var PC: Integer;
+begin
+  Result := False;
+  for PC := OB[Q].StartPC to OB[Q].EndPC do
+  begin
+    if OEmbed[PC] then Exit;
+    if (OOpOf(OIns(PC)) in [opSetProp, opDefProp, opDefField]) and ((OPropNew[PC] <> nil) or (ODefNew[PC] <> nil)) then
+      Exit;
+  end;
+  Result := True;
+end;
+
+{ the blocks of the loops a shape fact from the entry reaches (OLoopFacts at their header): loops that change no
+  shape, inside loops that change none either, after no block that does }
+procedure OFactLoops(var Good: array of Boolean);
+var Bodies: array of array of Boolean; IsLoop, Keeps: array of Boolean; H, H2, Q: Integer; Ok: Boolean;
+begin
+  SetLength(Bodies, OBCount);
+  SetLength(IsLoop, OBCount);
+  SetLength(Keeps, OBCount);
+  for Q := 0 to OBCount - 1 do begin Good[Q] := False; Keeps[Q] := OBlockKeepsShapes(Q); end;
+  for H := 1 to OBCount - 1 do
+  begin
+    SetLength(Bodies[H], OBCount);
+    IsLoop[H] := OLoopBody(H, Bodies[H]);
+  end;
+  for H := 1 to OBCount - 1 do
+  begin
+    if not IsLoop[H] then Continue;
+    Ok := True;
+    for Q := 1 to OBCount - 1 do
+      if not Keeps[Q] and (OB[Q].RPO < OB[H].RPO) then Ok := False;
+    for H2 := 1 to OBCount - 1 do
+      if IsLoop[H2] and Bodies[H2][H] then
+        for Q := 1 to OBCount - 1 do
+          if Bodies[H2][Q] and not Keeps[Q] then Ok := False;
+    if Ok then
+      for Q := 1 to OBCount - 1 do
+        if Bodies[H][Q] then Good[Q] := True;
+  end;
+end;
+
 { OElemChecked: the registers an element instruction of the region takes as its receiver (speculated: an
   elements store or a typed array) that are live at the entry, not captured, and that no instruction of the
   region writes (its own writes, an embedded instruction's, a call's from its register up; any other
   instruction counts as writing its A) }
 procedure OElemCheckSet;
-var Recv, Written: array of Boolean; MovSrc: array of Integer; B, PC, R, NR, WF, WT: Integer; I: QWord; Op: TOp;
+var Recv, Written, PBad, PUse, Good: array of Boolean; V: TValue; K, D: Integer; En: PICEntry; Same: Boolean; MovSrc: array of Integer; B, PC, R, NR, WF, WT: Integer; I: QWord; Op: TOp;
   ERd: array[0..63] of Integer;
 
   procedure W(R: Integer);
@@ -2438,6 +2537,21 @@ begin
   SetLength(MovSrc, ORegs);
   SetLength(OElemFrom, OVLen + 1);
   for PC := 0 to OVLen do OElemFrom[PC] := -1;
+  SetLength(OShapeChk, ORegs);
+  SetLength(OShapeChkKind, ORegs);
+  SetLength(OShapeChkPC, ORegs);
+  SetLength(OShapeChkCap, ORegs);
+  SetLength(PBad, ORegs);
+  SetLength(PUse, ORegs);
+  SetLength(Good, OBCount);
+  OFactLoops(Good);
+  SetLength(OHoldChk, OVLen + 1);
+  for PC := 0 to OVLen do OHoldChk[PC] := False;
+  OHoldCount := 0;
+  for R := 0 to ORegs - 1 do
+  begin
+    OShapeChk[R] := nil; OShapeChkKind[R] := 255; OShapeChkPC[R] := -1; PBad[R] := False; PUse[R] := False;
+  end;
   for R := 0 to ORegs - 1 do
   begin
     OElemChecked[R] := False; Recv[R] := False; Written[R] := False; OElemTA[R] := -2;   { -2: no access yet }
@@ -2461,6 +2575,53 @@ begin
         if OElemSpec[PC] = ELEM_ARRAY then OElemTA[R] := -1
         else if OElemTA[R] = -2 then OElemTA[R] := OElemSpec[PC]
         else if OElemTA[R] <> OElemSpec[PC] then OElemTA[R] := -1;
+      end;
+      { a one-shape get from a prototype in a loop that changes no shape: its holders checked at the entry }
+      if not OEmbed[PC] and Good[B] and (Op in [opGetProp, opGetMethod]) and (OPropShape[PC] <> nil) and
+         ((OFb(PC) and ofbElem) = 0) and
+         (OPropIC[PC] <> nil) and (OPropAcc[PC] = nil) and (OPropNat[PC] = 0) and (OPropIC[PC]^.PolyCount = 1) and
+         (OPropIC[PC]^.Poly0.Depth > 0) then
+      begin
+        En := @OPropIC[PC]^.Poly0;
+        OHoldChk[PC] := True;
+        Same := False;
+        for K := 0 to OHoldCount - 1 do
+          if (OHoldE[K]^.Shape = En^.Shape) and (OHoldE[K]^.Depth = En^.Depth) then
+          begin
+            Same := True;
+            for D := 0 to En^.Depth - 1 do
+              if OHoldE[K]^.Holder[D] <> En^.Holder[D] then Same := False;
+            if Same then Break;
+          end;
+        if not Same then
+        begin
+          if OHoldCount >= Length(OHoldE) then
+          begin
+            SetLength(OHoldE, OHoldCount * 2 + 8);
+            SetLength(OHoldPC, OHoldCount * 2 + 8);
+          end;
+          OHoldE[OHoldCount] := En;
+          OHoldPC[OHoldCount] := PC;
+          Inc(OHoldCount);
+        end;
+      end;
+      { a property receiver: every one-shape instruction on it the same shape (a get's, the same kind) }
+      if not OEmbed[PC] and (Op in [opGetProp, opGetMethod, opSetProp]) then
+      begin
+        if Op = opSetProp then R := OA(I) else R := OB_(I);
+        if (R < ORegs) and Good[B] then PUse[R] := True;
+        if (R < ORegs) and not PBad[R] then
+          if (OPropShape[PC] = nil) or ((Op = opSetProp) and (OPropNew[PC] <> nil)) or ((OFb(PC) and ofbElem) <> 0) then
+            PBad[R] := True
+          else if OShapeChk[R] = nil then
+          begin
+            OShapeChk[R] := OPropShape[PC]; OShapeChkPC[R] := PC;
+            if Op <> opSetProp then OShapeChkKind[R] := OPropKind[PC];
+          end
+          else if OShapeChk[R] <> OPropShape[PC] then PBad[R] := True
+          else if Op <> opSetProp then
+            if OShapeChkKind[R] = 255 then OShapeChkKind[R] := OPropKind[PC]
+            else if OShapeChkKind[R] <> OPropKind[PC] then PBad[R] := True;
       end;
       if OEmbed[PC] then
       begin
@@ -2488,6 +2649,93 @@ begin
   begin
     OElemChecked[R] := Recv[R] and not Written[R] and not OCaptured[R] and OLiveAt(OEntry, R);
     if not OElemChecked[R] or (OElemTA[R] < 0) then OElemTA[R] := -1;
+    { a property receiver whose value now is an object of the shape (and kind) its instructions saw, one of them in
+      a loop the fact reaches }
+    if (OShapeChk[R] <> nil) and not PBad[R] and PUse[R] and not Written[R] and not OCaptured[R] and (OSpecFr <> nil) and
+       OLiveAt(OEntry, R) then
+    begin
+      V := VStack[OSpecFr^.Base + R];
+      if IsObject(V) and (PShape(ObjOf(V)^.Shape) = OShapeChk[R]) and
+         ((OShapeChkKind[R] = 255) or (ObjOf(V)^.OKind = OShapeChkKind[R])) then
+      begin
+        OShapeChkKind[R] := ObjOf(V)^.OKind;
+        OShapeChkCap[R] := ObjOf(V)^.InlineCap;
+      end
+      else OShapeChk[R] := nil;
+    end
+    else OShapeChk[R] := nil;
+  end;
+end;
+
+{ loop header B's shape facts: each register no block of its loop writes keeps the shape and kind its entry
+  predecessors (all built) agree on, when the loop embeds no instruction and adds no property (no other code of a
+  region changes an object's shape); none for a loop entered other than through B }
+procedure OLoopFacts(B: Integer);
+var Body, Wr: array of Boolean; Work: array of Integer; NW, K, P, Q, E, PC, R: Integer; I: QWord; Same: Boolean;
+begin
+  E := -1;
+  NW := 0;
+  SetLength(Body, OBCount);
+  SetLength(Work, OBCount);
+  Body[B] := True;
+  for K := 0 to High(OB[B].Preds) do
+  begin
+    P := OB[B].Preds[K];
+    if OB[P].RPO >= OB[B].RPO then
+    begin
+      if not Body[P] then begin Body[P] := True; Work[NW] := P; Inc(NW); end;
+    end
+    else if OEndShape[P] = nil then Exit
+    else if E < 0 then E := P;
+  end;
+  if (E < 0) or (NW = 0) then Exit;
+  { the loop's blocks: those that reach a back edge without passing B }
+  while NW > 0 do
+  begin
+    Dec(NW);
+    Q := Work[NW];
+    if OB[Q].RPO < OB[B].RPO then Exit;
+    for K := 0 to High(OB[Q].Preds) do
+    begin
+      P := OB[Q].Preds[K];
+      if not Body[P] then begin Body[P] := True; Work[NW] := P; Inc(NW); end;
+    end;
+  end;
+  SetLength(Wr, ORegs);
+  for Q := 0 to OBCount - 1 do
+    if Body[Q] then
+      for PC := OB[Q].StartPC to OB[Q].EndPC do
+      begin
+        if OEmbed[PC] then Exit;
+        I := OIns(PC);
+        case OOpOf(I) of
+          opSetProp, opDefProp, opDefField:
+            if (OPropNew[PC] <> nil) or (ODefNew[PC] <> nil) then Exit;
+          opGetMethod:
+            if OA(I) + 1 < ORegs then Wr[OA(I) + 1] := True;
+        end;
+        R := OWrites(I);
+        if (R >= 0) and (R < ORegs) then Wr[R] := True;
+      end;
+  for R := 0 to ORegs - 1 do
+  begin
+    if Wr[R] or (OEndShape[E][R] = nil) then Continue;
+    Same := True;
+    for K := 0 to High(OB[B].Preds) do
+    begin
+      P := OB[B].Preds[K];
+      if (OB[P].RPO < OB[B].RPO) and
+         ((OEndShape[P][R] <> OEndShape[E][R]) or (OEndKind[P][R] <> OEndKind[E][R])) then Same := False;
+    end;
+    if Same then
+    begin
+      OFactShape[R] := OEndShape[E][R];
+      OFactKind[R] := OEndKind[E][R];
+      OFactInl[R] := OEndInl[E][R];
+      for K := 0 to High(OB[B].Preds) do
+        if (OB[OB[B].Preds[K]].RPO < OB[B].RPO) and (OEndInl[OB[B].Preds[K]][R] < OFactInl[R]) then
+          OFactInl[R] := OEndInl[OB[B].Preds[K]][R];
+    end;
   end;
 end;
 
@@ -2495,7 +2743,7 @@ function OBuildSSA: Boolean;
 var Stack: array of Integer; Idx: array of Integer; NS, B, S, K, R, P, PC, N, V, Ph, L: Integer;
   Flushed, SavedMap: array of Integer;
   Phis: array of record B, R, N: Integer; end; NPhis: Integer; Visited: array of Boolean;
-  FactS: PShape; FactK: Byte; FactC: Word;
+  FactS: PShape; FactK: Byte; FactC, FactI: Word;
 begin
   Result := False;
   FactS := nil; FactK := 255;
@@ -2537,6 +2785,8 @@ begin
   SetLength(OFactKind, ORegs);
   SetLength(OFactCap, ORegs);
   SetLength(OEndCap, OBCount);
+  SetLength(OFactInl, ORegs);
+  SetLength(OEndInl, OBCount);
   SetLength(OEndShape, OBCount);
   SetLength(OEndKind, OBCount);
   NPhis := 0;
@@ -2566,6 +2816,19 @@ begin
           ON[N].PC := OEntry;
           ON[N].FS := OFSCount; ON[N].FSN := 0;
         end;
+      for R := 0 to ORegs - 1 do
+        if OShapeChk[R] <> nil then
+        begin
+          N := OEmitNode(0, onEntryShape, vkNone, -1, -1, R or (Int64(OShapeChkPC[R]) shl 32));
+          ON[N].PC := OEntry;
+          ON[N].FS := OFSCount; ON[N].FSN := 0;
+        end;
+      for R := 0 to OHoldCount - 1 do
+      begin
+        N := OEmitNode(0, onEntryHolder, vkNone, -1, -1, R or (Int64(OHoldPC[R]) shl 32));
+        ON[N].PC := OEntry;
+        ON[N].FS := OFSCount; ON[N].FSN := 0;
+      end;
     end
     else if (Length(OB[B].Preds) = 1) and (OB[OB[B].Preds[0]].RPO < OB[B].RPO) then
       Move(OB[OB[B].Preds[0]].EndMap[0], OMap[0], ORegs * SizeOf(Integer))
@@ -2599,12 +2862,14 @@ begin
       Move(OEndShape[OB[B].Preds[0]][0], OFactShape[0], ORegs * SizeOf(PShape));
       Move(OEndKind[OB[B].Preds[0]][0], OFactKind[0], ORegs);
       Move(OEndCap[OB[B].Preds[0]][0], OFactCap[0], ORegs * SizeOf(Word));
+      Move(OEndInl[OB[B].Preds[0]][0], OFactInl[0], ORegs * SizeOf(Word));
     end
     else
     begin
       FillChar(OFactShape[0], ORegs * SizeOf(PShape), 0);
       FillChar(OFactKind[0], ORegs, 255);
       FillChar(OFactCap[0], ORegs * SizeOf(Word), 0);
+      FillChar(OFactInl[0], ORegs * SizeOf(Word), 0);
       { a merge whose predecessors all come before it: what every one of them knows at its end (a shape and kind
         they agree on, the smallest inline capacity) }
       V := Ord((B > 0) and (Length(OB[B].Preds) > 1));
@@ -2616,6 +2881,9 @@ begin
         S := OB[B].Preds[0];
         for R := 0 to ORegs - 1 do
         begin
+          OFactInl[R] := OEndInl[S][R];
+          for P := 1 to High(OB[B].Preds) do
+            if OEndInl[OB[B].Preds[P]][R] < OFactInl[R] then OFactInl[R] := OEndInl[OB[B].Preds[P]][R];
           if OEndShape[S][R] = nil then Continue;
           V := 1;
           for P := 1 to High(OB[B].Preds) do
@@ -2628,8 +2896,15 @@ begin
           for P := 1 to High(OB[B].Preds) do
             if OEndCap[OB[B].Preds[P]][R] < OFactCap[R] then OFactCap[R] := OEndCap[OB[B].Preds[P]][R];
         end;
-      end;
+      end
+      else if B > 0 then OLoopFacts(B);
     end;
+    if B = 0 then
+      for R := 0 to ORegs - 1 do
+        if OShapeChk[R] <> nil then
+        begin
+          OFactShape[R] := OShapeChk[R]; OFactKind[R] := OShapeChkKind[R]; OFactInl[R] := OShapeChkCap[R];
+        end;
     if B > 0 then
       for PC := OB[B].StartPC to OB[B].EndPC do
       begin
@@ -2639,6 +2914,7 @@ begin
         if OOpOf(OIns(PC)) = opMov then
         begin
           FactS := OFactShape[OB_(OIns(PC))]; FactK := OFactKind[OB_(OIns(PC))]; FactC := OFactCap[OB_(OIns(PC))];
+          FactI := OFactInl[OB_(OIns(PC))];
         end;
         OPendR := -1;
         OInstr(B, PC, OIns(PC));
@@ -2651,15 +2927,17 @@ begin
           FillChar(OFactShape[0], ORegs * SizeOf(PShape), 0);
           FillChar(OFactKind[0], ORegs, 255);
           FillChar(OFactCap[0], ORegs * SizeOf(Word), 0);
+          FillChar(OFactInl[0], ORegs * SizeOf(Word), 0);
         end
         else
         begin
           R := OWrites(OIns(PC));
-          if R >= 0 then begin OFactShape[R] := nil; OFactKind[R] := 255; OFactCap[R] := 0; end;
+          if R >= 0 then begin OFactShape[R] := nil; OFactKind[R] := 255; OFactCap[R] := 0; OFactInl[R] := 0; end;
           if OOpOf(OIns(PC)) = opGetMethod then OFactCap[OA(OIns(PC)) + 1] := 0;
           if OOpOf(OIns(PC)) = opMov then
           begin
             OFactShape[OA(OIns(PC))] := FactS; OFactKind[OA(OIns(PC))] := FactK; OFactCap[OA(OIns(PC))] := FactC;
+            OFactInl[OA(OIns(PC))] := FactI;
           end;
           if OPendR >= 0 then
           begin
@@ -2673,6 +2951,8 @@ begin
     Move(OFactKind[0], OEndKind[B][0], ORegs);
     SetLength(OEndCap[B], ORegs);
     Move(OFactCap[0], OEndCap[B][0], ORegs * SizeOf(Word));
+    SetLength(OEndInl[B], ORegs);
+    Move(OFactInl[0], OEndInl[B][0], ORegs * SizeOf(Word));
     OCurPC := OB[B].EndPC;
     OTerminator(B);
     if OFail then Exit;
@@ -3583,7 +3863,7 @@ end;
 
 { get-IC entry E's holder for the receiver in rax (of E's shape) into rax: from E's shape (a constant) along its
   prototypes, each checked to have E's holder shape }
-procedure OPropHolder(N: Integer; E: PICEntry);
+procedure OPropHolder(N: Integer; E: PICEntry; Fb: Integer = ofbProp);
 var D: Integer;
 begin
   if E^.Depth = 0 then Exit;
@@ -3594,8 +3874,16 @@ begin
     AluRR($31, jAX, jR13, True);
     MovRI(jCX, JitPin(E^.Holder[D]));
     CmpRM(jCX, jAX, PtrInt(@PObj(nil)^.Shape));
-    OJccGuardFb(ccNE, N, ofbProp);
+    OJccGuardFb(ccNE, N, Fb);
   end;
+end;
+
+{ the holder of IC entry E (Depth > 0) into rax, its shapes checked at the entry (onEntryHolder) }
+procedure OHolderLoad(E: PICEntry);
+begin
+  if E^.Depth = 1 then MovRI(jCX, JitPin(E^.Shape)) else MovRI(jCX, JitPin(E^.Holder[E^.Depth - 2]));
+  MovRM(jAX, jCX, PtrInt(@PShape(nil)^.Proto));
+  AluRR($31, jAX, jR13, True);
 end;
 
 { a polymorphic property get's value into rax: the receiver's shape against each IC entry's in turn (none: the
@@ -4000,7 +4288,8 @@ begin
         else
         begin
           OPropReceiver(N, True);
-          OPropHolder(N, OICEntry(IC, (ON[N].Imm shr 44) and 7));
+          if OHoldChk[ON[N].PC] then OHolderLoad(@IC^.Poly0)
+          else OPropHolder(N, OICEntry(IC, (ON[N].Imm shr 44) and 7));
           OPropSlotLoad(N, OICEntry(IC, (ON[N].Imm shr 44) and 7));
         end;
         if ON[N].Kind = vkNone then
@@ -4111,6 +4400,26 @@ begin
         for L := 0 to Integer(ON[N].Imm) - 1 do MovMR(jAX, PtrInt(@PObj(nil)^.Slots) + L * 8, jDX);
         AluRR($31, jAX, jR13, True);
         MovMR(jBX, ON[N].Reg * 8, jAX);
+      end;
+    onEntryHolder: OPropHolder(N, OHoldE[Integer(ON[N].Imm and $FFFFFFFF)], ofbElem);
+    onEntryShape:
+      begin
+        R := Integer(ON[N].Imm and $FFFFFFFF);
+        OLdTag(R);
+        AluRR($31, jAX, jR13, True);
+        MovRR(jDX, jAX);
+        ShiftRI(5, jDX, 48, True);
+        OJccGuardFb(ccNE, N, ofbElem);
+        CmpBMI(jAX, 4, ckObject);
+        OJccGuardFb(ccNE, N, ofbElem);
+        MovRI(jCX, JitPin(OShapeChk[R]));
+        CmpRM(jCX, jAX, PtrInt(@PObj(nil)^.Shape));
+        OJccGuardFb(ccNE, N, ofbElem);
+        CmpBMI(jAX, PtrInt(@PObj(nil)^.OKind), OShapeChkKind[R]);
+        OJccGuardFb(ccNE, N, ofbElem);
+        MovzxWRM(jCX, jAX, PtrInt(@PObj(nil)^.InlineCap));
+        AluRI(7, jCX, OShapeChkCap[R], False);
+        OJccGuardFb(ccB, N, ofbElem);
       end;
     onElemRecv:
       begin
@@ -4841,7 +5150,7 @@ begin
 end;
 
 procedure OLeave(FS, FSN, PC, Feedback, EpiAt: Integer);
-var K, L1, L2, L3, S, RPC: Integer; Base: PtrUInt;
+var K, L1, L2, L3, S, RPC, FP: Integer; Base: PtrUInt;
 begin
   { (an exit from an inlined callee's embedded instruction: its descriptor cleared) }
   if (PC >= 0) and (PC <= High(OVFrame)) and (OVFrame[PC] >= 0) then
@@ -4864,13 +5173,15 @@ begin
     OBox(OFS[K].Node);
     MovMR(jBX, OFS[K].Reg * 8, jAX);
   end;
-  if OptLog and (Feedback <> 0) and (PC >= 0) and (PC < OVLen) then
+  { (the instruction whose feedback it is: an entry check's, the property instruction it checked for) }
+  if OLeaveFbPC >= 0 then FP := OLeaveFbPC else FP := PC;
+  if OptLog and (Feedback <> 0) and (FP >= 0) and (FP < OVLen) then
   begin
-    MovRI(jDI, QWord(PtrUInt(OVTpl[PC])));
-    MovRI(jSI, Cardinal(PC));
-    MovRI(jDX, Cardinal(OVPC[PC]));
+    MovRI(jDI, QWord(PtrUInt(OVTpl[FP])));
+    MovRI(jSI, Cardinal(FP));
+    MovRI(jDX, Cardinal(OVPC[FP]));
     MovRI(jCX, Cardinal(Feedback));
-    MovRI(jR8, QWord(PtrUInt(OVFb[PC])));
+    MovRI(jR8, QWord(PtrUInt(OVFb[FP])));
     CallAbs(@XOptLogDeopt);
   end;
   if OLeaveNoteReg >= 0 then
@@ -4887,8 +5198,8 @@ begin
       weighs as much: the region was compiled before it was learned (its speculation reads the same bits), so it
       takes the same exit each time until it goes: when it was learned after this region was compiled (from
       another region, or an earlier exit of this one), the region goes at once }
-    MovRI(jAX, QWord(PtrUInt(OVFb[PC])));
-    if (OFb(PC) and Feedback) = 0 then
+    MovRI(jAX, QWord(PtrUInt(OVFb[FP])));
+    if (OFb(FP) and Feedback) = 0 then
     begin
       JB($F6); JB($00); JB(Byte(Feedback));               { test byte [rax], Feedback }
       L1 := JccFwd(ccE);
@@ -5386,8 +5697,10 @@ begin
           OLeaveNoteReg := ON[G].Reg;
           OLeaveNotePC := OSites[ON[G].Imm].K;
         end;
+        if ON[G].Op in [onEntryShape, onEntryHolder] then OLeaveFbPC := Integer(ON[G].Imm shr 32);
         if OGJ[K].Fb = OFB_EXIT then OLeave(ON[G].FS, ON[G].FSN, ON[G].PC, 0, Epi)
         else OLeave(ON[G].FS, ON[G].FSN, ON[G].PC, OGJ[K].Fb, Epi);
+        OLeaveFbPC := -1;
         OLeaveNoteReg := -1;
       end;
       D := Cardinal(FbAt[K] - (OGJ[K].At + 4));
