@@ -494,7 +494,6 @@ type
   // Enums
   TGocciaEnumMember = record
     Name: string;
-    NameOffset: Integer;
     Initializer: TGocciaExpression;
   end;
 

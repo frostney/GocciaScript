@@ -613,6 +613,8 @@ enum Tokens { Alpha = Symbol("alpha") }
 
 **Semantics:**
 
+- A member name is an identifier name or a string literal, as in the proposal: a reserved word (`class`, `default`, `yield`), an escaped one (`cl\u0061ss`) and a string that spells one (`"class"`) each name the member of that name. A number, a computed name (`[key]`), a template literal or a private name (`#a`) is a `SyntaxError`.
+- A later initializer can name an earlier member directly only where that name is an identifier reference: `B = A`, but not `B = class`, nor `B = yield` in strict code. A member named with a reserved word is reached through the enum (`B = E.class`).
 - All members require explicit initializers (no auto-initialization).
 - Member values must be Number, String, or Symbol — other types throw `TypeError`.
 - Enum objects have a `null` prototype and are non-extensible.

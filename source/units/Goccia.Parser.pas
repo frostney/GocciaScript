@@ -10128,7 +10128,7 @@ var
   Members: TArray<TGocciaEnumMember>;
   MemberCount: Integer;
   Initializer: TGocciaExpression;
-  Line, Column, NameOffset, MemberNameOffset: Integer;
+  Line, Column, NameOffset: Integer;
 begin
   Line := Previous.Line;
   Column := Previous.Column;
@@ -10144,12 +10144,12 @@ begin
 
   while not Check(gttRightBrace) and not IsAtEnd do
   begin
-    if Check(gttString) then
-      MemberName := Advance.Lexeme
-    else
-      MemberName := Consume(gttIdentifier, 'Expected enum member name',
-        SSuggestEnumMemberName).Lexeme;
-    MemberNameOffset := Previous.Span.StartOffset;
+    // TC39 proposal-enum, Enum Member Names: an IdentifierName, a reserved
+    // word or an escaped one included, or a StringLiteral.
+    if not (Check(gttString) or IsIdentifierNameToken(Peek.TokenType)) then
+      raise TGocciaSyntaxError.Create('Expected enum member name', Peek.Line,
+        Peek.Column, FFileName, FSourceLines, SSuggestEnumMemberName);
+    MemberName := Advance.Lexeme;
 
     Consume(gttAssign, 'Expected "=" after enum member name (enum members require explicit initializers)',
       SSuggestEnumExplicitValues);
@@ -10158,7 +10158,6 @@ begin
     Inc(MemberCount);
     SetLength(Members, MemberCount);
     Members[MemberCount - 1].Name := MemberName;
-    Members[MemberCount - 1].NameOffset := MemberNameOffset;
     Members[MemberCount - 1].Initializer := Initializer;
 
     if not Match(gttComma) then
