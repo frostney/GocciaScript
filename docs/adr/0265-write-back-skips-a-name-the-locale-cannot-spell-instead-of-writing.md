@@ -8,7 +8,8 @@
 [Permissions — Write-back](../permissions.md#write-back),
 [#2871](https://github.com/frostney/GocciaScript/issues/2871),
 [#2837](https://github.com/frostney/GocciaScript/issues/2837),
-[#2852](https://github.com/frostney/GocciaScript/issues/2852)
+[#2852](https://github.com/frostney/GocciaScript/issues/2852),
+[#2883](https://github.com/frostney/GocciaScript/issues/2883)
 
 ## Context
 
@@ -65,7 +66,9 @@ is well formed, so only the unpaired-surrogate rule applies there.
   was skipped for, and so does the diff printed to standard output. The diff written with `--diff-file` is UTF-8 and
   keeps each name.
 - Under ISO-8859-1 a sandbox `é.txt` is still written as the UTF-8 bytes C3 A9, which copy-in under the same locale
-  reads back as `Ã©.txt`. That is copy-in's reading of host names, outside this decision, and #2837's question.
+  reads back as `Ã©.txt`. That is copy-in's reading of host names, outside this decision, and #2837's question. Its
+  worst effect is #2883's: an edit to a copied host file with such a name is written to a second file, as it was before
+  this decision.
 - Choosing the first answer later is a small change: if #2837 decides that a host name is always UTF-8 whatever the
   locale, the code-page part of the check goes, the path is split without the code page, and only the
   unpaired-surrogate skip stays. Copy-in would then need to read host names as UTF-8 under every locale, or the
