@@ -30,7 +30,9 @@ interface
 uses
   SysUtils, Classes, Goccia.Core, Goccia.Instructions;
 
-function CompilePrelude(const Name, Source: UnicodeString; var T: PFuncTemplate; var Err: UnicodeString): Boolean;
+{ Kind: pkBuiltins for a prelude that defines built-ins, pkLibrary for a module library's source (TPreludeKind) }
+function CompilePrelude(const Name, Source: UnicodeString; Kind: TPreludeKind; var T: PFuncTemplate;
+  var Err: UnicodeString): Boolean;
 { reads the body of T, a template whose body the snapshot reader skipped (T^.Lazy a PLazyStub with Src nil) }
 function MaterializeSnapshotTemplate(T: PFuncTemplate): Boolean;
 
@@ -233,7 +235,7 @@ begin
   Inc(P, N * 2);
 end;
 
-function ReadTemplate(var R: TReader; Lazy: Boolean): PFuncTemplate; forward;
+function ReadTemplate(var R: TReader; Lazy: Boolean; Kind: TPreludeKind): PFuncTemplate; forward;
 
 procedure ReadBody(var R: TReader; T: PFuncTemplate);
 var I, N: Integer;
@@ -261,9 +263,9 @@ begin
     T^.ICs[I].Slot := R.I32;
   end;
   SetLength(T^.Children, R.I32);
-  for I := 0 to High(T^.Children) do T^.Children[I] := ReadTemplate(R, True);
+  for I := 0 to High(T^.Children) do T^.Children[I] := ReadTemplate(R, True, T^.Prelude);
   { a class's field initializer runs from its constructor's construction: read now }
-  if R.U8 <> 0 then T^.FieldInit := ReadTemplate(R, False) else T^.FieldInit := nil;
+  if R.U8 <> 0 then T^.FieldInit := ReadTemplate(R, False, T^.Prelude) else T^.FieldInit := nil;
   T^.SourceName := R.Text;
   T^.SourceRange.SetText(R.Text);
   FinishTemplate(T);
@@ -271,7 +273,7 @@ end;
 
 { Lazy: a function whose body is read on its first call (not a class constructor: its construction reads more of
   the template than a call's frame does) }
-function ReadTemplate(var R: TReader; Lazy: Boolean): PFuncTemplate;
+function ReadTemplate(var R: TReader; Lazy: Boolean; Kind: TPreludeKind): PFuncTemplate;
 var T: PFuncTemplate; I, BodyLen: Integer; Flags: Byte; St: PLazyStub;
 begin
   New(T);
@@ -279,7 +281,7 @@ begin
     start empty) }
   FillChar(T^, SizeOf(TFuncTemplate), 0);
   RegisterTemplate(T);
-  T^.Prelude := True;   { a snapshot holds only the preludes }
+  T^.Prelude := Kind;   { a snapshot holds only the preludes, and a nested template is of its prelude's kind }
   T^.Name := R.Str;
   T^.NumParams := R.I32; T^.MaxRegs := R.I32;
   T^.RestReg := R.I32; T^.ArgsReg := R.I32; T^.HomeReg := R.I32; T^.NewTargetReg := R.I32;
@@ -323,7 +325,7 @@ begin
   Result := True;
 end;
 
-function FromSnapshot(const Name, Source: UnicodeString; var T: PFuncTemplate): Boolean;
+function FromSnapshot(const Name, Source: UnicodeString; Kind: TPreludeKind; var T: PFuncTemplate): Boolean;
 var R: TReader; EntryName: UnicodeString; Hash: QWord; Len: Integer;
 begin
   Result := False;
@@ -339,7 +341,7 @@ begin
     if EntryName = Name then
     begin
       if Hash <> SourceHash(Source) then Exit;   { the prelude changed since the snapshot: parse it }
-      T := ReadTemplate(R, False);
+      T := ReadTemplate(R, False, Kind);
       Exit(True);
     end;
     Inc(R.P, Len);
@@ -357,14 +359,15 @@ end;
 
 { a prelude is the engine's own code: it compiles under the unrestricted profile, whatever profile an earlier run
   on this thread left active (a second engine on a thread compiles its preludes after the first engine's runs) }
-function CompilePrelude(const Name, Source: UnicodeString; var T: PFuncTemplate; var Err: UnicodeString): Boolean;
-var Saved: TLangProfile; SavedPrelude: Boolean;
+function CompilePrelude(const Name, Source: UnicodeString; Kind: TPreludeKind; var T: PFuncTemplate;
+  var Err: UnicodeString): Boolean;
+var Saved: TLangProfile; SavedPrelude: TPreludeKind;
 begin
-  if FromSnapshot(Name, Source, T) then Exit(True);
+  if FromSnapshot(Name, Source, Kind, T) then Exit(True);
   Saved := ActiveProfile;
   SavedPrelude := CompilingPrelude;
   SetActiveProfile(Default(TLangProfile));
-  CompilingPrelude := True;
+  CompilingPrelude := Kind;
   try
     Result := ParseAndCompile(Source, Name, True, T, Err);
   finally

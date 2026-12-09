@@ -50,7 +50,7 @@ end;
 procedure InitBuiltins5;
 var T: PFuncTemplate; Err: UnicodeString; Clo, Fn, R: TValue; CA: array[0..14] of TValue; Ok: Boolean; I: Integer;
 begin
-  if not CompilePrelude('<builtins5>', Builtins5Src, T, Err) then
+  if not CompilePrelude('<builtins5>', Builtins5Src, pkBuiltins, T, Err) then
     raise Exception.Create('builtins5 prelude: ' + string(Err));
   if not MakeScriptClosure(T, Clo) then raise Exception.Create('builtins5 prelude closure');
   if not CallValue(Clo, VUndefined, nil, 0, Fn) then raise Exception.Create('builtins5 prelude run');

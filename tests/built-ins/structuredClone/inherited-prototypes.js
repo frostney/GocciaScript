@@ -15,7 +15,7 @@ const expectPlainCopy = (clone, expected) => {
   expect(clone).toEqual(expected);
 };
 
-describe("an object that only inherits from a prelude class's prototype", () => {
+describe("an object that only inherits from a web platform interface's prototype", () => {
   test("Object.create(URL.prototype) clones as an empty object", () => {
     expectPlainCopy(structuredClone(Object.create(URL.prototype)), {});
   });
@@ -32,20 +32,18 @@ describe("an object that only inherits from a prelude class's prototype", () => 
     expectPlainCopy(structuredClone(Object.create(Event.prototype)), {});
   });
 
-  test("Object.create(WeakMap.prototype) clones as an empty object", () => {
-    expectPlainCopy(structuredClone(Object.create(WeakMap.prototype)), {});
+  test("Object.create(EventTarget.prototype) clones as an empty object", () => {
+    expectPlainCopy(structuredClone(Object.create(EventTarget.prototype)), {});
+  });
+
+  test("Object.create(AbortSignal.prototype) clones as an empty object", () => {
+    expectPlainCopy(structuredClone(Object.create(AbortSignal.prototype)), {});
   });
 
   test("Object.create(TextEncoder.prototype) clones as an empty object", () => {
     expectPlainCopy(structuredClone(Object.create(TextEncoder.prototype)), {});
   });
 
-  test("Object.create(DisposableStack.prototype) clones as an empty object", () => {
-    expectPlainCopy(structuredClone(Object.create(DisposableStack.prototype)), {});
-  });
-});
-
-describe("an object that only inherits from a host class's prototype", () => {
   test("Object.create(Response.prototype) clones as an empty object", () => {
     expectPlainCopy(structuredClone(Object.create(Response.prototype)), {});
   });
@@ -53,15 +51,46 @@ describe("an object that only inherits from a host class's prototype", () => {
   test("Object.create(Performance.prototype) clones as an empty object", () => {
     expectPlainCopy(structuredClone(Object.create(Performance.prototype)), {});
   });
+
+  test("Reflect.construct(Object, [], URL) makes an object of URL.prototype that clones as an empty object", () => {
+    const value = Reflect.construct(Object, [], URL);
+    expect(Object.getPrototypeOf(value)).toBe(URL.prototype);
+    expectPlainCopy(structuredClone(value), {});
+  });
 });
 
-describe("an object that only inherits from a namespace class's prototype", () => {
-  test("Object.create(Temporal.Duration.prototype) clones as an empty object", () => {
-    expectPlainCopy(structuredClone(Object.create(Temporal.Duration.prototype)), {});
+describe("an object that only inherits from an ECMAScript built-in's prototype", () => {
+  test("Object.create(WeakMap.prototype) clones as an empty object", () => {
+    expectPlainCopy(structuredClone(Object.create(WeakMap.prototype)), {});
+  });
+
+  test("Object.create(DisposableStack.prototype) clones as an empty object", () => {
+    expectPlainCopy(structuredClone(Object.create(DisposableStack.prototype)), {});
+  });
+
+  test.each([
+    ["Temporal.Duration", () => Temporal.Duration],
+    ["Temporal.PlainDate", () => Temporal.PlainDate],
+    ["Temporal.PlainTime", () => Temporal.PlainTime],
+    ["Temporal.PlainDateTime", () => Temporal.PlainDateTime],
+    ["Temporal.PlainYearMonth", () => Temporal.PlainYearMonth],
+    ["Temporal.PlainMonthDay", () => Temporal.PlainMonthDay],
+    ["Temporal.Instant", () => Temporal.Instant],
+    ["Temporal.ZonedDateTime", () => Temporal.ZonedDateTime],
+  ])("Object.create(%s.prototype) clones as an empty object", (name, constructor) => {
+    expectPlainCopy(structuredClone(Object.create(constructor().prototype)), {});
   });
 
   test("Object.create(Intl.NumberFormat.prototype) clones as an empty object", () => {
     expectPlainCopy(structuredClone(Object.create(Intl.NumberFormat.prototype)), {});
+  });
+
+  test("Object.create(Map.prototype) clones as an empty object", () => {
+    expectPlainCopy(structuredClone(Object.create(Map.prototype)), {});
+  });
+
+  test("Object.create(Promise.prototype) clones as an empty object", () => {
+    expectPlainCopy(structuredClone(Object.create(Promise.prototype)), {});
   });
 });
 
@@ -85,27 +114,13 @@ describe("an object that only inherits from an iterator or generator prototype",
   });
 });
 
-describe("an object that only inherits from an error class's prototype", () => {
+describe("an object that only inherits from an error's prototype", () => {
   test("Object.create(SuppressedError.prototype) clones as an empty object", () => {
     expectPlainCopy(structuredClone(Object.create(SuppressedError.prototype)), {});
   });
 
   test("Object.create(Error.prototype) clones as an empty object", () => {
     expectPlainCopy(structuredClone(Object.create(Error.prototype)), {});
-  });
-});
-
-describe("an object that only inherits from a native class's prototype", () => {
-  test("Object.create(Map.prototype) clones as an empty object", () => {
-    expectPlainCopy(structuredClone(Object.create(Map.prototype)), {});
-  });
-
-  test("Object.create(Date.prototype) clones as an empty object", () => {
-    expectPlainCopy(structuredClone(Object.create(Date.prototype)), {});
-  });
-
-  test("Object.create(Promise.prototype) clones as an empty object", () => {
-    expectPlainCopy(structuredClone(Object.create(Promise.prototype)), {});
   });
 });
 

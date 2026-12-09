@@ -8444,9 +8444,10 @@ begin
   Result := ThrowError('ReferenceError', StrToUnicode(Key) + ' is not defined');
 end;
 
-function XPrivateKey(Name: PStr): PStr; noinline;
+{ a new private name (Flags kfPrivate, with kfBuiltinSlot for an internal slot's) }
+function XPrivateKey(Name: PStr; Flags: Word): PStr; noinline;
 begin
-  Result := NewKeyAtom(StrToUnicode(Name), kfPrivate);
+  Result := NewKeyAtom(StrToUnicode(Name), Flags);
 end;
 
 { a private name of a prelude's class (15.7.14 ClassDefinitionEvaluation makes a new Private Name for each of the
@@ -8460,7 +8461,7 @@ end;
 function XPrivateKeyAt(Tpl: PFuncTemplate; PC: Integer; Name: PStr): PStr; noinline;
 var At: UnicodeString; I, N: Integer; E: ^TPreludePriv;
 begin
-  if not Tpl^.Prelude then Exit(XPrivateKey(Name));
+  if Tpl^.Prelude = pkNone then Exit(XPrivateKey(Name, kfPrivate));
   { the instruction: named by the prelude, the function and its index }
   At := Tpl^.SourceName + '/';
   if Tpl^.Name <> nil then At := At + StrToUnicode(Tpl^.Name);
@@ -8491,8 +8492,9 @@ begin
   if N = E^.KeyCount then
   begin
     { the first realm to evaluate the instruction an Nth time: a name only prelude code holds, marked as an internal
-      slot's (kfBuiltinSlot) }
-    Result := NewKeyAtom(StrToUnicode(Name), kfPrivate or kfBuiltinSlot);
+      slot's (kfBuiltinSlot) when the prelude defines built-ins }
+    if Tpl^.Prelude = pkBuiltins then Result := XPrivateKey(Name, kfPrivate or kfBuiltinSlot)
+    else Result := XPrivateKey(Name, kfPrivate);
     E := @PreludePriv[I];
     if E^.KeyCount >= Length(E^.Keys) then
     begin

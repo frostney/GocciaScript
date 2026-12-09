@@ -187,7 +187,8 @@
   // hands it the object to add it to): next and structuredClone (which refuses an iterator) see it whatever prototype
   // the iterator has, and an object that only inherits from the iterator prototype lacks it
   let iterState;
-  class ParamsIteratorSlots extends class { constructor(o) { return o; } } {
+  class Stamp { constructor(o) { return o; } }
+  class ParamsIteratorSlots extends Stamp {
     #state;
     constructor(o, state) { super(o); this.#state = state; }
     static { iterState = (o) => (o !== null && typeof o === 'object' && #state in o ? o.#state : undefined); }

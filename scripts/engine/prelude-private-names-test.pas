@@ -2,7 +2,8 @@ program PreludePrivateNamesTest;
 { A prelude's class gets private names of its own each time it is evaluated, and the same evaluation in another realm
   gets the same ones (a built-in's internal slots, whichever realm's methods check them), also in a realm whose index
   an abandoned set-up had. Code that is not a prelude gets names of its own for each evaluation whatever its source is
-  named: <stdin>, <evalScript> and the like. }
+  named: <stdin>, <evalScript> and the like. Only a prelude that defines built-ins marks its names as internal slots'
+  (kfBuiltinSlot): a module library's prelude and a script do not. }
 
 {$mode delphiunicode}{$H+}
 
@@ -39,18 +40,24 @@ begin
   if not ACondition then raise Exception.Create(AMessage);
 end;
 
-{ the prelude run in the running realm: its three classes }
-function RunPrelude: TValue;
+{ the prelude, as AName of AKind, run in the running realm: its three classes }
+function RunPreludeAs(const AName: UnicodeString; const AKind: TPreludeKind): TValue;
 var
   T: PFuncTemplate;
   Err: UnicodeString;
   Clo, Fn: TValue;
 begin
-  Check(CompilePrelude('<private-names-prelude>', PreludeSource, T, Err), 'prelude compile: ' + Err);
+  Check(CompilePrelude(AName, PreludeSource, AKind, T, Err), 'prelude compile: ' + Err);
   Check(MakeScriptClosure(T, Clo) and CallValue(Clo, VUndefined, nil, 0, Fn), 'prelude run');
   PushRoot(Fn);
   Check(CallValue(RootAt(TempTop - 1), VUndefined, nil, 0, Result), 'prelude call');
   PopRoots(1);
+end;
+
+{ the prelude as one that defines built-ins }
+function RunPrelude: TValue;
+begin
+  Result := RunPreludeAs('<private-names-prelude>', pkBuiltins);
 end;
 
 procedure DefineGlobal(const AName: UnicodeString; const AValue: TValue);
@@ -140,6 +147,35 @@ begin
   end;
 end;
 
+{ an instance of the first class AClasses holds, as an object HasBuiltinSlot reads }
+function MarkedInstance(const AClasses: TValue): Boolean;
+var
+  A, Arg, Obj: TValue;
+begin
+  PushRoot(AClasses);
+  Check(GetV(RootAt(TempTop - 1), AtomOf('0'), A), 'the first class');
+  PushRoot(A);
+  Arg := MkInt(1);
+  Check(Construct(RootAt(TempTop - 1), @Arg, 1, RootAt(TempTop - 1), Obj), 'an instance');
+  Result := HasBuiltinSlot(ObjOf(Obj));
+  PopRoots(2);
+end;
+
+procedure CheckMark;
+var
+  Engine: TGocciaEngine;
+begin
+  Engine := TGocciaEngine.Create;
+  try
+    Check(MarkedInstance(RunPreludeAs('<private-names-builtins>', pkBuiltins)),
+      'an instance of a class a built-ins prelude defines holds an internal slot');
+    Check(not MarkedInstance(RunPreludeAs('<private-names-library>', pkLibrary)),
+      'an instance of a class a module library''s prelude defines holds none');
+  finally
+    Engine.Free;
+  end;
+end;
+
 procedure CheckScripts;
 const
   Names: array[0..4] of string = ('<stdin>', '<evalScript>', '<agent>', '<test262-host-eval>', 'script.js');
@@ -163,6 +199,7 @@ end;
 begin
   try
     CheckPrelude;
+    CheckMark;
     CheckScripts;
     WriteLn('prelude private names: ok');
   except

@@ -602,7 +602,7 @@ var T: PFuncTemplate; Err: UnicodeString; Clo, Fn, R: TValue; CA: array[0..4] of
 begin
   Mark := LazyMark;
   CaseMapHook := @IntlCaseMap;
-  if not CompilePrelude('<intl>', IntlSrc, T, Err) then raise Exception.Create('intl prelude: ' + string(Err));
+  if not CompilePrelude('<intl>', IntlSrc, pkBuiltins, T, Err) then raise Exception.Create('intl prelude: ' + string(Err));
   if not MakeScriptClosure(T, Clo) then raise Exception.Create('intl prelude closure');
   if not CallValue(Clo, VUndefined, nil, 0, Fn) then raise Exception.Create('intl prelude run');
   PushRoot(Fn);

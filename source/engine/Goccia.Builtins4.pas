@@ -1440,7 +1440,7 @@ begin
   DefineNative(Scratch, 'toLocaleDateString', Date_ToDateString, 0);
   DefineNative(Scratch, 'toLocaleTimeString', Date_ToTimeString, 0);
 
-  if not CompilePrelude('<builtins4>', Prelude, T, Err) then
+  if not CompilePrelude('<builtins4>', Prelude, pkBuiltins, T, Err) then
     raise Exception.Create('builtins4 prelude: ' + string(Err));
   if not MakeScriptClosure(T, Clo) then raise Exception.Create('builtins4 prelude closure');
   if not CallValue(Clo, VUndefined, nil, 0, Fn) then raise Exception.Create('builtins4 prelude run');

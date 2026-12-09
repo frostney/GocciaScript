@@ -132,6 +132,14 @@ type
 
   PFuncTemplate = ^TFuncTemplate;
 
+  { whose code a template is: a script's (pkNone), or the engine's own, a prelude's (Goccia.Snapshot's CompilePrelude).
+    A prelude that defines built-ins (pkBuiltins: the engine's and the host's global objects, their namespaces and
+    their iterators) keeps their internal slots in its classes' private fields, so its private names are marked as
+    internal slots' (Goccia.Core's kfBuiltinSlot, which structuredClone refuses). A prelude that is a module library's
+    source (pkLibrary: node:async_hooks, goccia:test and the like) defines ordinary classes: an instance's private
+    fields are [[PrivateElements]], as a script class's are, and the object clones as one. }
+  TPreludeKind = (pkNone, pkBuiltins, pkLibrary);
+
   TUpvalDesc = record
     FromParentLocal: Boolean;   { True: parent register Index; False: parent upvalue Index }
     Index: Integer;
@@ -274,9 +282,9 @@ type
       template alone when it has one (Trusting) }
     Loaded: Boolean;
     Trusting: Boolean;
-    { the engine's own code: a prelude's (Goccia.Snapshot's CompilePrelude), whose classes' private names stand for
-      a built-in's internal slots (Goccia.VM's XPrivateKeyAt). Never a script's, whatever its source name. }
-    Prelude: Boolean;
+    { the engine's own code: a prelude's (Goccia.Snapshot's CompilePrelude), whose classes' private names are the same
+      in every realm (Goccia.VM's XPrivateKeyAt), and of which kind. Never a script's, whatever its source name. }
+    Prelude: TPreludeKind;
   end;
 
 function Ins(Op: TOp; A, B: Integer; C: Integer): QWord; inline;

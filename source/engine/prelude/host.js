@@ -207,7 +207,8 @@
     // object to add it to): the members' check, and structuredClone (which refuses it as a platform object), see it
     // whatever prototype the instance has, and an object that only inherits from Performance.prototype lacks it
     let isPerformance;
-    class PerformanceSlots extends class { constructor(o) { return o; } } {
+    class Stamp { constructor(o) { return o; } }
+    class PerformanceSlots extends Stamp {
       #performance = true;
       constructor(o) { super(o); }
       static { isPerformance = (o) => o !== null && typeof o === 'object' && #performance in o; }

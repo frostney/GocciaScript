@@ -3664,13 +3664,16 @@ end;
 
 { ---- installing the preludes ---- }
 
-{ calls the prelude's function value (Source's completion) with the Argc temp roots from Base; Res its result }
-function CallPrelude(const Name, Source: UnicodeString; Base, Argc: Integer; var Res: TValue;
+{ calls the prelude's function value (Source's completion) with the Argc temp roots from Base; Res its result. Kind
+  says what the prelude is (Goccia.Instructions' TPreludeKind): pkBuiltins for one that defines global objects of the
+  web platform or the host, pkLibrary for a module library's source (a goccia:* or node:* module that defines no
+  global). }
+function CallPrelude(const Name, Source: UnicodeString; Kind: TPreludeKind; Base, Argc: Integer; var Res: TValue;
   var Err: UnicodeString): Boolean;
 var T: PFuncTemplate; Clo, Fn, S: TValue; A: array[0..15] of TValue; I: Integer;
 begin
   Result := False;
-  if not CompilePrelude(Name, Source, T, Err) then Exit;
+  if not CompilePrelude(Name, Source, Kind, T, Err) then Exit;
   if MakeScriptClosure(T, Clo) and CallValue(Clo, VUndefined, nil, 0, Fn) then
   begin
     PushRoot(Fn);
@@ -3831,9 +3834,9 @@ begin
   begin
     { host.js trims the global object to the bare surface (shared.bare) }
     DefineOwn(RootAt(Base + 2), AtomOf('bare'), VTrue, pfDefault);
-    Result := CallPrelude('<goccia:modules>', ModulesSrc, Base, 3, R, Err) and
-      CallPrelude('<goccia:web>', WebSrc, Base, 3, R, Err) and
-      CallPrelude('<goccia:host>', HostSrc, Base, 7, Goccia, Err);
+    Result := CallPrelude('<goccia:modules>', ModulesSrc, pkBuiltins, Base, 3, R, Err) and
+      CallPrelude('<goccia:web>', WebSrc, pkBuiltins, Base, 3, R, Err) and
+      CallPrelude('<goccia:host>', HostSrc, pkBuiltins, Base, 7, Goccia, Err);
     { rooted while the builds may allocate }
     if Result then
     begin
@@ -3860,30 +3863,31 @@ begin
   end;
   { the timer globals and goccia:timers, or only the queue (ExposeTimers False): known to the host prelude too }
   if not ExposeTimers then DefineOwn(RootAt(Base + 2), AtomOf('exposeTimers'), VFalse, pfDefault);
-  Result := CallPrelude('<goccia:modules>', ModulesSrc, Base, 3, R, Err) and
-    CallPrelude('<goccia:console>', ConsoleSrc, Base, 3, R, Err) and
-    CallPrelude('<goccia:url>', UrlSrc, Base, 3, R, Err) and CallPrelude('<goccia:web>', WebSrc, Base, 3, R, Err) and
-    CallPrelude('<goccia:events>', EventsSrc, Base, 3, R, Err) and
-    CallPrelude('<goccia:fetch>', FetchSrc, Base, 3, R, Err) and
-    CallPrelude('<goccia:json5>', Json5Src, Base, 3, R, Err) and
-    CallPrelude('<goccia:csv>', DelimitedSrc, Base, 3, R, Err) and
-    CallPrelude('<goccia:jsonl>', JsonlSrc, Base, 3, R, Err) and
-    CallPrelude('<goccia:yaml>', DataTreeSrc, Base, 3, R, Err) and
-    CallPrelude('<goccia:semver>', SemverSrc, Base, 3, R, Err) and
-    CallPrelude('<goccia:host>', HostSrc, Base, 7, Goccia, Err);
+  Result := CallPrelude('<goccia:modules>', ModulesSrc, pkBuiltins, Base, 3, R, Err) and
+    CallPrelude('<goccia:console>', ConsoleSrc, pkBuiltins, Base, 3, R, Err) and
+    CallPrelude('<goccia:url>', UrlSrc, pkBuiltins, Base, 3, R, Err) and
+    CallPrelude('<goccia:web>', WebSrc, pkBuiltins, Base, 3, R, Err) and
+    CallPrelude('<goccia:events>', EventsSrc, pkBuiltins, Base, 3, R, Err) and
+    CallPrelude('<goccia:fetch>', FetchSrc, pkBuiltins, Base, 3, R, Err) and
+    CallPrelude('<goccia:json5>', Json5Src, pkLibrary, Base, 3, R, Err) and
+    CallPrelude('<goccia:csv>', DelimitedSrc, pkLibrary, Base, 3, R, Err) and
+    CallPrelude('<goccia:jsonl>', JsonlSrc, pkLibrary, Base, 3, R, Err) and
+    CallPrelude('<goccia:yaml>', DataTreeSrc, pkLibrary, Base, 3, R, Err) and
+    CallPrelude('<goccia:semver>', SemverSrc, pkLibrary, Base, 3, R, Err) and
+    CallPrelude('<goccia:host>', HostSrc, pkBuiltins, Base, 7, Goccia, Err);
   if Result then
   begin
     PushRoot(Goccia);
-    Result := CallPrelude('<goccia:timers>', TimersSrc, Base, 3, R, Err) and
-      CallPrelude('<node:async_hooks>', AsyncHooksSrc, Base, 3, R, Err) and
+    Result := CallPrelude('<goccia:timers>', TimersSrc, pkBuiltins, Base, 3, R, Err) and
+      CallPrelude('<node:async_hooks>', AsyncHooksSrc, pkLibrary, Base, 3, R, Err) and
       { sandbox mode's fs, goccia and goccia:search over the thread's virtual file system }
-      (not SandboxActive or CallPrelude('<goccia:sandbox>', SandboxSrc, Base, 3, R, Err));
+      (not SandboxActive or CallPrelude('<goccia:sandbox>', SandboxSrc, pkLibrary, Base, 3, R, Err));
     { goccia:test's captures, taken now: its first import may come after a script changed the intrinsics }
     if Result then
     begin
       PushRoot(GlobalObj);
       PushRoot(RootAt(Base + 2));
-      Result := CallPrelude('<goccia:test>', TestingSrc, TempTop - 2, 2, TestingInstallV, Err);
+      Result := CallPrelude('<goccia:test>', TestingSrc, pkLibrary, TempTop - 2, 2, TestingInstallV, Err);
       PopRoots(2);
     end;
     if Result then Result := FinishHostInstall(Mark, Err);
@@ -4280,7 +4284,7 @@ begin
   begin
     PushRoot(GlobalObj);
     PushRoot(SharedV);
-    Result := CallPrelude('<goccia:test>', TestingSrc, Base, 2, Install, Err);
+    Result := CallPrelude('<goccia:test>', TestingSrc, pkLibrary, Base, 2, Install, Err);
     PopRoots(2);
     if not Result then Exit;
   end;
@@ -4682,7 +4686,7 @@ begin
   DefineOwn(RootAt(TempTop - 1), AtomOf('calibrationBatch'),
     MkNumber(BenchEnvInt('GOCCIA_BENCH_CALIBRATION_BATCH', 5)), pfDefault);
   DefineOwn(RootAt(TempTop - 1), AtomOf('rounds'), MkNumber(Rounds), pfDefault);
-  Result := CallPrelude('<goccia:microbench>', MicrobenchSrc, Base, 3, BenchApiV, Err);
+  Result := CallPrelude('<goccia:microbench>', MicrobenchSrc, pkLibrary, Base, 3, BenchApiV, Err);
   PopRoots(3);
 end;
 

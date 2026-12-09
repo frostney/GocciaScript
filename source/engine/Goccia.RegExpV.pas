@@ -1600,7 +1600,7 @@ const
     DefineOwn(RootAt(TempTop - 1), AtomOf(Name), X, pfDefault);
   end;
 begin
-  if not CompilePrelude('<regexp>', RegExpSrc, T, Err) then raise Exception.Create('regexp prelude: ' + string(Err));
+  if not CompilePrelude('<regexp>', RegExpSrc, pkBuiltins, T, Err) then raise Exception.Create('regexp prelude: ' + string(Err));
   if not MakeScriptClosure(T, Clo) then raise Exception.Create('regexp prelude closure');
   if not CallValue(Clo, VUndefined, nil, 0, Fn) then raise Exception.Create('regexp prelude run');
   PushRoot(Fn);
