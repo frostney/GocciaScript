@@ -5,7 +5,10 @@ import { remarkImage } from "fumadocs-core/mdx-plugins";
 import { applyMdxPreset } from "fumadocs-mdx/config";
 import type { Image, Nodes, Root } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
-import { EXTERNAL_IMAGE_TIMEOUT_MS } from "@/lib/docs-image-options";
+import {
+  EXTERNAL_IMAGE_TIMEOUT_MS,
+  warnUnsizedImage,
+} from "@/lib/docs-image-options";
 import sourceConfig from "../../source.config";
 
 // The website compiles the repository's Markdown during `next build`, and
@@ -112,28 +115,45 @@ describe("docs images", () => {
 
   test("an error answer from the host is one short warning line, whatever its body", async () => {
     // The plugin puts the whole response body into the failure's cause: an
-    // error page of thousands of lines, one line of many kilobytes, or nothing.
+    // error page of thousands of lines, one line of many kilobytes, nothing,
+    // or text that would move the cursor or drive the terminal of whoever
+    // reads the build log.
     const bodies: [status: number, body: string, expected: string][] = [
-      [404, `<!DOCTYPE html>\n${"<p>Not found</p>\n".repeat(5_000)}`, "(404)"],
-      [500, "x".repeat(100_000), "…. The page keeps"],
-      [503, "", "(503). The page keeps"],
+      [
+        404,
+        `<!DOCTYPE html>\n${"<p>Not found</p>\n".repeat(5_000)}`,
+        "): (404): <!DOCTYPE html>. The build goes on",
+      ],
+      [500, "x".repeat(100_000), "…. The build goes on"],
+      [503, "", "): (503). The build goes on"],
+      [404, "Not Found\rInjected", "): (404): Not Found. The build goes on"],
+      [
+        500,
+        "\u001b[2J\u001b]0;title\u0007boom\u2028next",
+        "): (500):  [2J ]0;title boom. The build goes on",
+      ],
     ];
     for (const [status, body, expected] of bodies) {
-      replaceFetch(async () => new Response(body, { status }));
+      const requested = replaceFetch(
+        async () => new Response(body, { status }),
+      );
       const warn = spyOn(console, "warn").mockImplementation(() => {});
       try {
         const tree = readmeTree();
+        const urls = externalImages(tree).map((image) => image.url);
         await (await buildImageStep())(tree, { dirname: REPO_ROOT });
 
         const images = externalImages(tree);
+        expect(images.map((image) => image.url)).toEqual(urls);
+        expect(requested.length).toBe(urls.length);
         for (const image of images) expect(sizeOf(image)).toBeUndefined();
         const logged = warn.mock.calls.map((call) => String(call[0]));
-        expect(logged.length).toBe(images.length);
-        for (const image of images) {
-          expect(logged.some((line) => line.includes(image.url))).toBe(true);
+        expect(logged.length).toBe(urls.length);
+        for (const url of urls) {
+          expect(logged.some((line) => line.includes(url))).toBe(true);
         }
         for (const line of logged) {
-          expect(line).not.toContain("\n");
+          expect(line).not.toMatch(/[\p{Cc}\u2028\u2029]/u);
           expect(line.length).toBeLessThan(1_000);
           expect(line).toContain(expected);
         }
@@ -143,8 +163,83 @@ describe("docs images", () => {
     }
   });
 
-  test("the time limit is the 10 seconds the README names", () => {
+  test("the warning keeps the status after a long URL, never half a character, and a reason's question mark", () => {
+    const url = `https://example.com/${"a".repeat(300)}.png`;
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      warnUnsizedImage(
+        new Error(`[Remark Image] Failed obtain image size for ${url}`, {
+          cause: new Error(
+            `[Remark Image] Failed to fetch ${url} (429): slow down`,
+          ),
+        }),
+      );
+      warnUnsizedImage(
+        new Error("[Remark Image] Failed obtain image size for /a.png", {
+          cause: new Error(`${"x".repeat(199)}${"😀".repeat(5)}`),
+        }),
+      );
+      warnUnsizedImage(
+        new Error("[Remark Image] Failed obtain image size for /a.png", {
+          cause: new Error(
+            "Unable to connect. Is the computer able to access the url?",
+          ),
+        }),
+      );
+      const [long, cut, asked] = warn.mock.calls.map((call) => String(call[0]));
+      expect(long).toEndWith(
+        `${url}: (429): slow down. The build goes on, and the page keeps the image without its size.`,
+      );
+      expect(cut).toContain(`: ${"x".repeat(199)}😀…. The build goes on`);
+      expect(asked).toEndWith(
+        "/a.png: Unable to connect. Is the computer able to access the url? The build goes on, and the page keeps the image without its size.",
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test("an image whose size cannot be read gives a warning that says it names no image", async () => {
+    // The plugin reads `width` and `height` off what its image reader gave
+    // it outside the step that adds the URL to an error, so this failure
+    // reaches the handler without one, and the handler is not given the
+    // image.
+    const requested = replaceFetch(
+      async () =>
+        new Response(
+          '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 x 10"></svg>',
+          { headers: { "Content-Type": "image/svg+xml" } },
+        ),
+    );
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const tree = readmeTree();
+      await (await buildImageStep())(tree, { dirname: REPO_ROOT });
+
+      const images = externalImages(tree);
+      expect(requested.length).toBe(images.length);
+      const logged = warn.mock.calls.map((call) => String(call[0]));
+      expect(logged.length).toBe(images.length);
+      for (const line of logged) {
+        expect(line).toStartWith(
+          "[Remark Image] An image could not be sized, and the error does not name it: ",
+        );
+        expect(line).toEndWith(
+          ". The build goes on, and the page keeps the image without its size.",
+        );
+      }
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  test("the time limit is 10 seconds, and the README says so", () => {
     expect(EXTERNAL_IMAGE_TIMEOUT_MS).toBe(10_000);
+    expect(
+      readFileSync(join(REPO_ROOT, "website/README.md"), "utf8"),
+    ).toContain(
+      `gives each such request ${EXTERNAL_IMAGE_TIMEOUT_MS / 1_000} seconds`,
+    );
   });
 
   test("a host that never answers is given up on after the time limit", async () => {
@@ -173,7 +268,15 @@ describe("docs images", () => {
       expect(requested.length).toBe(images.length);
       expect(limits).toEqual(images.map(() => EXTERNAL_IMAGE_TIMEOUT_MS));
       for (const image of images) expect(sizeOf(image)).toBeUndefined();
-      expect(warn.mock.calls.length).toBe(images.length);
+      const logged = warn.mock.calls.map((call) => String(call[0]));
+      expect(logged.length).toBe(images.length);
+      for (const image of images) {
+        expect(logged.some((line) => line.includes(image.url))).toBe(true);
+      }
+      // the reason's own full stop is not doubled by the warning's
+      for (const line of logged) {
+        expect(line).toMatch(/[^.]\. The build goes on/);
+      }
     } finally {
       warn.mockRestore();
     }

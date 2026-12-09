@@ -8,29 +8,60 @@ import type { RemarkImageOptions } from "fumadocs-core/mdx-plugins";
 export const EXTERNAL_IMAGE_TIMEOUT_MS = 10_000;
 
 /**
- * How much of a failure's cause the warning prints. For an error status the
- * plugin puts the whole response body into the cause, and an error page can
- * be thousands of lines, or one line of many kilobytes.
+ * How many characters of a failure's reason the warning prints. For an error
+ * status the plugin puts the whole response body into the reason, and an
+ * error page can be thousands of lines, or one line of many kilobytes.
  */
-const CAUSE_MAX_LENGTH = 200;
+const REASON_MAX_LENGTH = 200;
 
-/** The cause's first line, cut at `CAUSE_MAX_LENGTH`, without the punctuation it ends in. */
+/**
+ * What the plugin puts in front of an error status: the image's URL a second
+ * time, which would use up most of the reason's length.
+ */
+const FETCH_PREFIX = /^\[Remark Image\] Failed to fetch \S+ /;
+
+/**
+ * One line of at most `max` characters for the build log: the text up to its
+ * first line break, each control character as a space, without the white
+ * space, full stops and colons it ends in. A host's answer must not move the
+ * cursor of whoever reads the log, or send their terminal an escape sequence.
+ * `…` marks a cut.
+ */
+function oneLine(text: string, max: number): string {
+  const first = text.split(/[\r\n\v\f\u0085\u2028\u2029]/, 1)[0] ?? "";
+  const characters = Array.from(first.replace(/\p{Cc}/gu, " "));
+  const kept = characters
+    .slice(0, max)
+    .join("")
+    .replace(/[\s.:]+$/, "");
+  return kept && characters.length > max ? `${kept}…` : kept;
+}
+
+/** Why the image could not be requested or read, when the error says. */
 function causeOf(error: Error): string {
   if (!(error.cause instanceof Error)) return "";
-  const firstLine = error.cause.message.split(/\r?\n/, 1)[0] ?? "";
-  const text = firstLine.slice(0, CAUSE_MAX_LENGTH).replace(/[\s.:?!]+$/, "");
-  if (!text) return "";
-  return `: ${text}${firstLine.length > CAUSE_MAX_LENGTH ? "…" : ""}`;
+  const reason = oneLine(
+    error.cause.message.replace(FETCH_PREFIX, ""),
+    REASON_MAX_LENGTH,
+  );
+  return reason ? `: ${reason}` : "";
 }
 
 /**
  * Prints an image the build could not size, on one line, and lets the build
- * go on. The plugin's message names the image's URL, and its cause says why
- * (refused, timed out, an error status, not an image).
+ * go on. For a request that failed, the plugin's message names the image's
+ * URL, and its cause says why (refused, timed out, an error status, not an
+ * image). An error from further on in the plugin names no image: a host that
+ * answers with an image whose size cannot be read from it ends there, and
+ * the handler is not given the image, so the warning says that much.
  */
 export function warnUnsizedImage(error: Error): void {
+  const what = error.message.startsWith("[Remark Image]")
+    ? error.message
+    : `[Remark Image] An image could not be sized, and the error does not name it: ${oneLine(error.message, REASON_MAX_LENGTH)}`;
+  const line = `${what}${causeOf(error)}`;
   console.warn(
-    `${error.message}${causeOf(error)}. The page keeps the image without a width and height.`,
+    `${line}${/[?!]$/.test(line) ? "" : "."} The build goes on, and the page keeps the image without its size.`,
   );
 }
 
