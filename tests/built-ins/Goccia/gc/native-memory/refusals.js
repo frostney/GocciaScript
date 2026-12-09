@@ -64,13 +64,19 @@ describe("memory limit refusals", () => {
 
   test("a refused match with the g flag leaves lastIndex at the refused match's end", () => {
     // the state exec leaves when its result is refused: the match was found,
-    // its copy was not made
+    // its copy was not made. Finding the match takes memory too (the
+    // matcher's own tables, up to 2 MB a match), and a match refused for
+    // those leaves lastIndex where the attempt began, so the room left is
+    // bounded on both sides: 3 MB copies are kept until one is refused, which
+    // leaves less than 3 MB, then one is dropped. Between 3 and 6 MB are free:
+    // the matcher fits, the 8 MB copy of its match does not.
     let built = " ";
-    for (const _ of Array.from({ length: 2000 })) built += "x".repeat(1000);
+    for (const _ of Array.from({ length: 4000 })) built += "x".repeat(1000);
     const kept = [];
     const filled = refusal(() => {
-      for (const _ of Array.from({ length: 12 })) kept.push(built.slice(1));
+      for (const _ of Array.from({ length: 16 })) kept.push(built.slice(1, 1500001));
     });
+    kept.pop();
     const pattern = /x+/g;
     pattern.lastIndex = 5;
     const refused = refusal(() => built.match(pattern));
@@ -78,7 +84,7 @@ describe("memory limit refusals", () => {
     kept.length = 0;
     expect(filled).toBe("RangeError");
     expect(refused).toBe("RangeError");
-    expect(lastIndex).toBe(2000001);
+    expect(lastIndex).toBe(4000001);
   });
 
   test("the program goes on after each refusal", () => {
