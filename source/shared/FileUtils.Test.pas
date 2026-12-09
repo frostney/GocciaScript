@@ -1453,21 +1453,33 @@ end;
 
 { Creates the file ADirectory/<ANameBytes>.txt, named by exactly those bytes
   whatever the code page, holding 'host'. False when the host refuses the
-  name. }
+  name. The path is put together as bytes: joining strings takes the name
+  through the process code page, which turns a byte that is not UTF-8 into
+  U+FFFD under a UTF-8 locale and every byte above 7F into `?` under an
+  ASCII one. }
 function CreateFileNamedByBytes(const ADirectory: string;
   const ANameBytes: array of Byte): Boolean;
-var
-  Path: RawByteString;
-  Handle: cint;
-  I: Integer;
 const
   CONTENT: AnsiString = 'host';
+  EXTENSION: array[0..3] of Byte = (Ord('.'), Ord('t'), Ord('x'), Ord('t'));
+var
+  Directory: UTF8String;
+  Path: TBytes;
+  Handle: cint;
+  Offset: Integer;
 begin
-  Path := RawByteString(AnsiString(ADirectory)) + '/';
-  for I := 0 to High(ANameBytes) do
-    Path := Path + AnsiChar(ANameBytes[I]);
-  Path := Path + '.txt';
-  Handle := fpOpen(PAnsiChar(Path), O_WRONLY or O_CREAT or O_TRUNC, &644);
+  Directory := UTF8Encode(ADirectory + '/');
+  { the directory, the name, the extension and the terminating NUL }
+  SetLength(Path, Length(Directory) + Length(ANameBytes) + Length(EXTENSION) +
+    1);
+  Move(Directory[1], Path[0], Length(Directory));
+  Offset := Length(Directory);
+  if Length(ANameBytes) > 0 then
+    Move(ANameBytes[0], Path[Offset], Length(ANameBytes));
+  Inc(Offset, Length(ANameBytes));
+  Move(EXTENSION[0], Path[Offset], Length(EXTENSION));
+  Path[High(Path)] := 0;
+  Handle := fpOpen(PAnsiChar(@Path[0]), O_WRONLY or O_CREAT or O_TRUNC, &644);
   if Handle < 0 then
     Exit(False);
   fpWrite(Handle, CONTENT[1], Length(CONTENT));

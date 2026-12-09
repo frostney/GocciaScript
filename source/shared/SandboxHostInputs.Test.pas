@@ -111,6 +111,7 @@ type
     procedure TestReplacedInputWithOnlyASurrogateNameStopsWriteBack;
     procedure TestWriteBackPlanFoldsASCIICase;
     procedure WriteHostFileByUTF8Name(const ARelativePath, AText: string);
+    function ReadHostTextByUTF8Name(const ARelativePath: string): string;
     procedure TestCopyInReadsANameAsItsUTF8Bytes;
     procedure TestWriteBackReachesTheFileACopiedNameCameFrom;
     procedure TestCopyInRefusesANameThatIsNotUTF8;
@@ -2079,6 +2080,21 @@ begin
   end;
 end;
 
+{ ReadHostText with the name's UTF-8 bytes, whatever the process's code page
+  is while the tests run. }
+function TSandboxHostInputsTests.ReadHostTextByUTF8Name(
+  const ARelativePath: string): string;
+var
+  Saved: TProcessCodePages;
+begin
+  Saved := UseProcessCodePage(CP_UTF8);
+  try
+    Result := ReadHostText(ARelativePath);
+  finally
+    RestoreProcessCodePages(Saved);
+  end;
+end;
+
 { The names in the sandbox directory ADirectory of AFs, comma-separated. }
 function SandboxNames(const AFs: TSandboxVirtualFileSystem;
   const ADirectory: string): string;
@@ -2175,12 +2191,8 @@ begin
       finally
         RestoreProcessCodePages(Saved);
       end;
-      Saved := UseProcessCodePage(CP_UTF8);
-      try
-        Content := ReadHostText('tree/' + LATIN_SMALL_E_ACUTE + '.txt');
-      finally
-        RestoreProcessCodePages(Saved);
-      end;
+      Content := ReadHostTextByUTF8Name('tree/' + LATIN_SMALL_E_ACUTE +
+        '.txt');
       { one file on the host, the one copied in }
       Expect<string>(HostEntries('tree')).ToBe('\xC3\xA9.txt');
       Expect<Integer>(Length(Plan)).ToBe(1);
@@ -2216,19 +2228,30 @@ procedure TSandboxHostInputsTests.TestCopyInRefusesANameThatIsNotUTF8;
 {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON) AND NOT DEFINED(DARWIN)}
 const
   CODE_PAGES: array[0..2] of TSystemCodePage = (CP_UTF8, CP_LATIN1, CP_ASCII);
+  { é as ISO-8859-1 writes it, the one byte E9, then .txt }
+  NAME_NOT_UTF8: array[0..4] of Byte = ($E9, Ord('.'), Ord('t'), Ord('x'),
+    Ord('t'));
 var
-  Name: RawByteString;
+  Directory: UTF8String;
+  Path: TBytes;
   Handle: cint;
   Saved: TProcessCodePages;
   I: Integer;
   Error: string;
 begin
   ForceDirectories(HostPath('tree'));
-  { é as ISO-8859-1 writes it, the one byte E9 }
-  Name := RawByteString(AnsiString(HostPath('tree'))) + '/' + #$E9 + '.txt';
-  Handle := fpOpen(PAnsiChar(Name), O_WRONLY or O_CREAT, &644);
+  { The path is put together as bytes: joining strings takes the name
+    through the process code page, and the file would get another name. }
+  Directory := UTF8Encode(HostPath('tree') + '/');
+  SetLength(Path, Length(Directory) + Length(NAME_NOT_UTF8) + 1);
+  Move(Directory[1], Path[0], Length(Directory));
+  Move(NAME_NOT_UTF8[0], Path[Length(Directory)], Length(NAME_NOT_UTF8));
+  Path[High(Path)] := 0;
+  Handle := fpOpen(PAnsiChar(@Path[0]), O_WRONLY or O_CREAT, &644);
   Expect<Boolean>(Handle >= 0).ToBe(True);
   fpClose(Handle);
+  { the host has the name as written, the one byte E9 }
+  Expect<string>(HostEntries('tree')).ToBe('\xE9.txt');
   for I := 0 to High(CODE_PAGES) do
   begin
     Saved := UseProcessCodePage(CODE_PAGES[I]);
@@ -2313,8 +2336,8 @@ begin
     end;
     Expect<Boolean>(Pinned).ToBe(True);
     Expect<Boolean>(Written).ToBe(False);
-    Expect<string>(ReadHostText('d' + LATIN_SMALL_E_ACUTE + '/a.txt'))
-      .ToBe('host');
+    Expect<string>(ReadHostTextByUTF8Name('d' + LATIN_SMALL_E_ACUTE +
+      '/a.txt')).ToBe('host');
     { the route walked through the code page met d?, which is no directory;
       the report is text for the console, in the code page's spelling }
     Expect<Integer>(Report.Count).ToBe(3);
