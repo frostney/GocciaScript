@@ -496,7 +496,16 @@ function ConcatStrings(A, B: PStr): TValue;
 { Prepends Prefix[0..PrefixLen-1] (static, non-GC memory) to string S, sharing a growable prepend backing
   buffer via cfSlice views so repeated prepends stay O(n) in memory and time. }
 function PrependChars(Prefix: PWideChar; PrefixLen: Integer; S: PStr; MaxLen: Integer; out Res: TValue): Integer;
-function SubString(S: PStr; Start, Len: Integer): TValue;
+{ the Len code units of S from Start. A result of SLICE_MIN or more code units of a flat string or a slice shares its
+  characters (a cfSlice view); one of a buffered string (a concatenation's growable buffer) is copied, and the copy is
+  reserved first (ADR 0202): False when it does not fit under HeapCeiling after a full collection, with nothing
+  allocated, Res undefined and the refusal recorded for the caller's RangeError (Goccia.VM's SubStringValue throws
+  it). Collects }
+function SubString(S: PStr; Start, Len: Integer; out Res: TValue): Boolean;
+{ a substring shorter than SLICE_MIN code units (a code unit or a code point): S itself when it is the whole of S,
+  else a one-code-unit atom or a copy, never refused (a small cell, which the nursery's bound refuses at the next
+  safe point as any other). Collects }
+function ShortSubString(S: PStr; Start, Len: Integer): TValue;
 function StrCompare(A, B: PStr): Integer;
 
 { ---- shapes ---- }
@@ -2047,7 +2056,7 @@ end;
 
 threadvar
   AtomTable: array of PStr;
-  { the atoms of the one-code-unit strings below U+0100, made on first use (SubString of length 1) }
+  { the atoms of the one-code-unit strings below U+0100, made on first use (a substring of length 1) }
   CharAtoms: array[0..255] of PStr;
   AtomCount: Integer;
   AtomMask: Integer;
@@ -2384,7 +2393,8 @@ begin
   Result := MkPtr(R);
 end;
 
-{ the atom of one code unit (out of SubString: the UnicodeString temporary would give it an exception frame) }
+{ the atom of one code unit (out of CopyShortSubString: the UnicodeString temporary would give it an exception
+  frame) }
 function CharAtom(C: WideChar): PStr; noinline;
 begin
   Result := AtomOf(UnicodeString(C));
@@ -2519,10 +2529,10 @@ begin
   Result := PREPEND_OK;
 end;
 
-function SubString(S: PStr; Start, Len: Integer): TValue;
+{ ShortSubString's body, inlined into SubString so that a short substring costs it no extra call }
+function CopyShortSubString(S: PStr; Start, Len: Integer): TValue; inline;
 var R: PStr; C: Integer;
 begin
-  if (Start = 0) and (Len = S^.Len) then Exit(MkPtr(S));
   if Len <= 0 then Exit(MkPtr(AtomOf('')));
   if Len = 1 then
   begin
@@ -2534,8 +2544,37 @@ begin
     end;
     Exit(MkPtr(CharAtom(StrChars(S)[Start])));
   end;
+  PushRoot(MkPtr(S));
+  R := NewString(Len);
+  S := StrOf(RootAt(TempTop - 1));
+  PopRoots(1);
+  Move(StrChars(S)[Start], StrChars(R)[0], Len * 2);
+  Result := MkPtr(R);
+end;
+
+function ShortSubString(S: PStr; Start, Len: Integer): TValue;
+begin
+  { the whole string (a one-character string read by index, a lone code point iterated): S, as SubString answers }
+  if (Start = 0) and (Len = S^.Len) then Exit(MkPtr(S));
+  Result := CopyShortSubString(S, Start, Len);
+end;
+
+function SubString(S: PStr; Start, Len: Integer; out Res: TValue): Boolean;
+var R: PStr;
+begin
+  Result := True;
+  if (Start = 0) and (Len = S^.Len) then
+  begin
+    Res := MkPtr(S);
+    Exit;
+  end;
+  if Len < SLICE_MIN then
+  begin
+    Res := CopyShortSubString(S, Start, Len);
+    Exit;
+  end;
   { a long substring of a flat string or a slice: a slice of the flat string (no copy) }
-  if (Len >= SLICE_MIN) and (((S^.Hdr.Flags and cfBuffered) = 0) or ((S^.Hdr.Flags and cfSlice) <> 0)) then
+  if ((S^.Hdr.Flags and cfBuffered) = 0) or ((S^.Hdr.Flags and cfSlice) <> 0) then
   begin
     if (S^.Hdr.Flags and cfSlice) <> 0 then
     begin
@@ -2545,14 +2584,23 @@ begin
     PushRoot(MkPtr(S));
     R := NewSliceFromRoot(TempTop - 1, Start, Len);
     PopRoots(1);
-    Exit(MkPtr(R));
+    Res := MkPtr(R);
+    Exit;
   end;
+  { a long substring of a buffered string: a copy as long as the script asked for, reserved before it is made (the
+    reservation may collect: S stays rooted) }
   PushRoot(MkPtr(S));
+  if not HeapReserve(StringBytes(Len)) then
+  begin
+    PopRoots(1);
+    Res := VUndefined;
+    Exit(False);
+  end;
   R := NewString(Len);
   S := StrOf(RootAt(TempTop - 1));
   PopRoots(1);
   Move(StrChars(S)[Start], StrChars(R)[0], Len * 2);
-  Result := MkPtr(R);
+  Res := MkPtr(R);
 end;
 
 { ---------------- shapes ---------------- }

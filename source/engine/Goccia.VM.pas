@@ -536,6 +536,9 @@ function NoteReserveRefusal: Boolean;
 { HeapReserve(Bytes), else ThrowMemoryLimit: the check before an allocation whose size the script chose (an array's
   elements, a built string). Collects: the caller's values are rooted, as for the allocation itself }
 function ReserveHeap(Bytes: Int64): Boolean;
+{ Goccia.Core's SubString, else ThrowMemoryLimit: a substring a script asked for, whose copy (of a buffered string)
+  is refused before it is made when it does not fit, as ReserveHeap refuses. Collects }
+function SubStringValue(S: PStr; Start, Len: Integer; out Res: TValue): Boolean; inline;
 { an array's length set to any valid one (ArraySetLengthAny, the caller removed what lies at or past it), the
   elements a longer length allocates reserved first (ReserveHeap): False with the RangeError when they do not fit.
   Collects }
@@ -3553,6 +3556,11 @@ begin
   Result := HeapReserve(Bytes) or ThrowMemoryLimit;
 end;
 
+function SubStringValue(S: PStr; Start, Len: Integer; out Res: TValue): Boolean; inline;
+begin
+  Result := SubString(S, Start, Len, Res) or ThrowMemoryLimit;
+end;
+
 function ArraySetLengthReserved(A: TValue; NewLen: Int64): Boolean;
 var P: PObj;
 begin
@@ -4265,7 +4273,7 @@ begin
         if Key = AtomLength then begin Res := MkInt(StrOf(O^.Aux1)^.Len); Exit(True); end;
         if IndexFromString(Key, Idx) and (Idx < StrOf(O^.Aux1)^.Len) then
         begin
-          Res := SubString(StrOf(O^.Aux1), Idx, 1);
+          Res := ShortSubString(StrOf(O^.Aux1), Idx, 1);
           Exit(True);
         end;
       end;
@@ -4346,7 +4354,7 @@ begin
     if Key = AtomLength then begin Res := MkInt(S^.Len); Exit(True); end;
     if IndexFromString(Key, Idx) and (Idx < S^.Len) then
     begin
-      Res := SubString(S, Idx, 1);
+      Res := ShortSubString(S, Idx, 1);
       Exit(True);
     end;
   end;
@@ -4947,7 +4955,7 @@ begin
   else if IsString(Obj) and IndexFromValue(Key, Idx) and not IsString(Key) then
   begin
     S := StrOf(Obj);
-    if Idx < S^.Len then begin Res := SubString(S, Idx, 1); Exit(True); end;
+    if Idx < S^.Len then begin Res := ShortSubString(S, Idx, 1); Exit(True); end;
     { 10.4.3.5 StringGetOwnProperty has no index past the end: the prototypes are asked (below) unless none
       has an index key }
     if not PrimitiveProtosIndexed(Obj) then begin Res := VUndefined; Exit(True); end;
@@ -5742,7 +5750,7 @@ begin
       if (Ord(StrChars(S)[I]) >= $D800) and (Ord(StrChars(S)[I]) <= $DBFF) and (I + 1 < S^.Len) and
          (Ord(StrChars(S)[I + 1]) >= $DC00) and (Ord(StrChars(S)[I + 1]) <= $DFFF) then C := 2;
       O^.Aux2 := MkInt(I + C);
-      Value := SubString(S, I, C);
+      Value := ShortSubString(S, I, C);
       Done := False;
       Exit(True);
     end;
@@ -7590,7 +7598,7 @@ begin
          (I + 1 < StrOf(RootAt(TempTop - 1))^.Len) and (Ord(StrChars(StrOf(RootAt(TempTop - 1)))[I + 1]) >= $DC00) and
          (Ord(StrChars(StrOf(RootAt(TempTop - 1)))[I + 1]) <= $DFFF) then N := 2;
       if not PollInterrupt then begin PopRoots(2); Exit(False); end;
-      V := SubString(StrOf(RootAt(TempTop - 1)), I, N);
+      V := ShortSubString(StrOf(RootAt(TempTop - 1)), I, N);
       ArrayPush(ObjOf(RootAt(TempTop - 2)), V);
       Inc(I, N);
     end;

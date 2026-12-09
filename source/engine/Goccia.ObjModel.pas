@@ -350,7 +350,7 @@ begin
     if Key = AtomLength then begin DataDesc(D, MkInt(StrOf(P^.Aux1)^.Len), False, False, False); Found := True; Exit; end;
     if IndexFromString(Key, Idx) and (Idx < StrOf(P^.Aux1)^.Len) then
     begin
-      DataDesc(D, SubString(StrOf(P^.Aux1), Idx, 1), False, True, False);
+      DataDesc(D, ShortSubString(StrOf(P^.Aux1), Idx, 1), False, True, False);
       Found := True;
       Exit;
     end;
