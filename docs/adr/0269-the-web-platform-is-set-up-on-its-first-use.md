@@ -74,18 +74,21 @@ engine, and each nested `runScript` child pays the same set-up again.
 
   | Phase | darwin-arm64 | Linux x86-64 machine | GitHub-hosted ubuntu runner |
   | --- | --- | --- | --- |
-  | Engine create | 826 → 816 (−1.2%) | 965 → 932 (−3.4%) | 1080 → 1072 (−0.7%) |
-  | Host set-up | 1400 → 909 (−35.1%) | 3340 → 2363 (−29.3%) | 3548 → 2630 (−25.9%) |
-  | Hello run | 73 → 64 (−12.3%) | 335 → 277 (−17.3%) | 283 → 245 (−13.4%) |
-  | Free | 299 → 232 (−22.4%) | 593 → 402 (−32.2%) | 598 → 481 (−19.6%) |
-  | Total | 2595 → 2024 (−22.0%) | 5239 → 3989 (−23.9%) | 5521 → 4422 (−19.9%) |
-  | Nested sandbox child p50 | 2855 → 2238 (−21.6%) | 4189 → 3293 (−21.4%) | 4144 → 3360 (−18.9%) |
+  | Engine create | 807 → 805 (−0.2%) | 765 → 754 (−1.4%) | 1561 → 1552 (−0.6%) |
+  | Host set-up | 1369 → 912 (−33.4%) | 2763 → 2087 (−24.5%) | 5797 → 4375 (−24.5%) |
+  | Hello run | 67 → 63 (−6.0%) | 202 → 183 (−9.4%) | 366 → 327 (−10.7%) |
+  | Free | 285 → 226 (−20.7%) | 386 → 299 (−22.5%) | 798 → 633 (−20.7%) |
+  | Total | 2526 → 2004 (−20.7%) | 4129 → 3322 (−19.5%) | 8532 → 6886 (−19.3%) |
+  | Nested sandbox child p50 | 3976 → 3225 (−18.9%) | 3376 → 2798 (−17.1%) | 6174 → 5010 (−18.9%) |
 
-- What still runs at the host's install, on darwin-arm64 (µs per engine): `host.js` 181, `web.js` 72 (atob, btoa,
-  structuredClone and the clone-prototype captures), `goccia:test`'s captures 57, `events.js` 56 (EventTarget and the
-  error reporting), `timers.js` 48, `console.js` 41, `fetch.js` 37, `modules.js` 26, the host modules' capture
-  prologues 82 together, and `url.js` 15: about 615 µs of preludes and about 280 µs of native set-up. A nested child
-  pays all of it again.
+  GitHub-hosted runners differ in speed from run to run: an earlier run on another runner, before review fixes that
+  barely touch start-up, measured totals of 5521 → 4422 µs (−19.9%).
+
+- What still runs at the host's install, on darwin-arm64 (µs per engine): `host.js` 192, `web.js` 78 (atob, btoa,
+  structuredClone and the clone-prototype captures), `events.js` 57 (EventTarget and the error reporting),
+  `goccia:test`'s captures 55, `timers.js` 48, `fetch.js` 42, `console.js` 41, `modules.js` 26, the host modules'
+  capture prologues 82 together, and `url.js` 15: about 635 µs of preludes and about 280 µs of native set-up. A nested
+  child pays all of it again.
 - What a script sees is unchanged. `lazy-setup-web-first.js`, `lazy-setup-web-fetch-first.js` and
   `lazy-setup-web-indirect.js` (`tests/built-ins/prelude-intrinsics`) make each first use under the tripwire and expect
   no lookup, and the indirect file's first uses of every other group, which come after its first clone, show that the
