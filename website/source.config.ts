@@ -1,5 +1,6 @@
 import { defineConfig, defineDocs } from "fumadocs-mdx/config";
 import { z } from "zod";
+import { docsImageOptions } from "./src/lib/docs-image-options";
 import { remarkAdrIndex } from "./src/lib/remark-adr-index";
 
 function titleFromMarkdown(source: string, path: string): string {
@@ -56,5 +57,9 @@ export default defineConfig({
     // The ADR index's list is generated from the ADR files rather than
     // committed (docs/adr/README.md#records).
     remarkPlugins: [remarkAdrIndex],
+    // Reading an external image's size is a request to its host while the
+    // site builds; a host that is slow, down or refusing must not fail or
+    // stall the build (#2807, src/lib/docs-image-options.ts).
+    remarkImageOptions: docsImageOptions,
   },
 });
