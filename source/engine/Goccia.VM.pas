@@ -2148,12 +2148,34 @@ begin
   Result := True;
 end;
 
+threadvar
+  { the RunSetup calls running on the thread: a build that forces another runs it inside its own }
+  SetupDepth: Integer;
+
 function RunSetup(F: TValue; var Res: TValue; var Ran: Boolean): Boolean;
-var SavedCounted, SavedCov, SavedProf, SavedJit: Boolean; SavedCeiling, Paused: Int64;
+var SavedCounted, SavedCov, SavedProf, SavedJit: Boolean; SavedCeiling, Paused, SavedObjects: Int64;
   SavedBase, SavedLimit, SavedStack: Integer;
   SavedPending: TValue; Loan: TNativeStackLoan; Signal: IRunAbortSignal; OldDeadline: QWord;
 begin
   Ran := False;
+  if SetupDepth > 0 then
+  begin
+    { inside another build, which holds the limits, the host's abort request and the hooks until it ends: releasing
+      them here would let a held cancel stop the outer build }
+    SavedPending := Pending;
+    PushRoot(SavedPending);
+    Ran := True;
+    Result := False;
+    Inc(SetupDepth);
+    try
+      Result := CallValue(F, VUndefined, nil, 0, Res);
+    finally
+      Dec(SetupDepth);
+      if Result then Pending := RootAt(TempTop - 1);
+      PopRoots(1);
+    end;
+    Exit;
+  end;
   { the deadline waits: once it has been moved out, the timer can only have fired for the old one if that has passed
     (the timer reads the clock before the deadline), so a passed deadline ends the run here }
   OldDeadline := 0;
@@ -2193,13 +2215,18 @@ begin
   FrameLimit := FRAME_CAP;
   StackLimit := STACK_CAP;
   JitBlocked := True;
+  { the profiler's allocations: the objects the build makes are not the running function's }
+  SavedObjects := ObjectsMade;
   Result := False;
   Ran := True;
+  Inc(SetupDepth);
   NativeStackLend(Loan);
   try
     Result := CallValue(F, VUndefined, nil, 0, Res);
   finally
     NativeStackReturn(Loan);
+    Dec(SetupDepth);
+    ObjectsMade := SavedObjects;
     InstrCounted := SavedCounted;
     CoverageOn := SavedCov;
     ProfileOn := SavedProf;

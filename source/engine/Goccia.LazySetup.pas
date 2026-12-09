@@ -10,8 +10,9 @@ unit Goccia.LazySetup;
   setter, which run the build and then get or set the real property (the VM's set restarts at a placeholder instead,
   so a refused set fails as it does on the real property); every path that reads or changes the descriptor runs the
   build first ([[GetOwnProperty]] calls LazyMaterialize); the paths that only list keys or test attributes see the
-  attributes the real property has; and a delete or a global declaration replaces the placeholder as it would the
-  property. The build runs through RunSetup: uncharged, outside the run's limits, as the engine's set-up ran it.
+  attributes the real property has; and a delete or a global function declaration replaces the placeholder as it
+  would the property (a var declaration of the name leaves it, as it would leave the property, and one with an
+  initializer sets it). The build runs through RunSetup: uncharged, outside the run's limits, as the engine's set-up ran it.
 
   A build writes each declared property with resolve (or resolveAccessor), not a define: the write lands in the
   placeholder's slot while it still holds that placeholder, so a property the script deleted or replaced first is
@@ -212,7 +213,10 @@ begin
         Byte(IntOf(At(LzEnt, E * ENT + E_OLDFLAGS))));
     end;
     Put(LzEnt, E * ENT + E_STATE, MkInt(ES_DONE));
-    Notify(E, At(LzEnt, E * ENT + E_OLD));
+    { a whenDefined function runs inside the build, uncharged; here the build has returned }
+    if IsObject(At(LzEnt, E * ENT + E_WHEN)) then
+      Fault('a whenDefined function waits for ' + StrToUnicode(PStr(PtrOf(At(LzEnt, E * ENT + E_KEY)))) +
+        ', which the build did not define');
   end;
 end;
 
@@ -350,6 +354,8 @@ var G, E, S, Flags: Integer; K: PStr; P: PObj; OldV, F: TValue; OldF: Byte; A: P
 begin
   GroupArg(Args, Argc, 1, G);
   if not IsObject(Arg(Args, Argc, 2)) or not IsInt(Arg(Args, Argc, 4)) then Fault('property(group, object, key, attributes)');
+  { a placeholder of a group that has built would run nothing: its build is done }
+  if IntOf(At(LzGrp, G * GRP + G_STATE)) = GS_DONE then Fault('a property declared for a group that has built');
   if not ToPropKey(Arg(Args, Argc, 3), K) then Exit(False);
   Flags := IntOf(Args[4]);
   { configurable, as every property a script can replace: a check that tests attributes without the build (a frozen

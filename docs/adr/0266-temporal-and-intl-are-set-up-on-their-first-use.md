@@ -16,9 +16,10 @@ A prelude must keep two properties when it moves out of the engine's set-up:
 
 - **What it captures is the realm's own.** A prelude's built-ins call only intrinsics it captured before any script
   ran ([Captured intrinsics](../adding-built-in-types.md#captured-intrinsics)).
-- **No script can tell.** The global object's and the prototypes' keys, their order and attributes, `typeof`, `in`,
-  `Object.getOwnPropertyNames`, `Reflect.ownKeys`, descriptors, deletes, freezes, global declarations, identity, the
-  errors a use throws, instruction counts and determinism are what they were when the prelude ran at set-up.
+- **What a script sees is unchanged.** The global object's and the prototypes' keys, their order and attributes,
+  `typeof`, `in`, `Object.getOwnPropertyNames`, `Reflect.ownKeys`, descriptors, deletes, freezes, global
+  declarations, identity, the errors a use throws, instruction counts and determinism are what they were when the
+  prelude ran at set-up. The memory figures are the exception, and the Consequences say how they change.
 
 ## Decision
 
@@ -36,14 +37,16 @@ A prelude must keep two properties when it moves out of the engine's set-up:
   value runs the build first: a get or set (the placeholder's getter and setter, and the VM's own set paths, so a
   refused set throws or stays silent as before), `[[GetOwnProperty]]` (descriptors, `defineProperty`, freezing and
   sealing) and heap snapshots. A placeholder is configurable, as every declared property is, so `delete` or a global
-  `function` or `var` declaration replaces it as it would the property, without a build. A build writes each declared
+  `function` declaration replaces it as it would the property, without a build; a `var` declaration leaves it, as it
+  would leave the property, and one with an initializer sets it, which runs the build. A build writes each declared
   property only into a slot that still holds its placeholder (`lazy.resolve`, `lazy.resolveAccessor`): one the script
   deleted or replaced first stays as the script left it.
 - **A build runs as the set-up ran it.** `RunSetup` (`Goccia.VM`) runs a build where the first use is, with
   nothing charged and no limit checked: instructions are not counted, the deadline waits and the run gets the time
-  back, the memory limit, the frame bound and a host's abort request are held, and coverage, the profiler and
-  compiled code do not see it. A run a limit or the host has already ended ends at the first use as at its next
-  back edge, and the build does not start.
+  back, the memory limit, the frame bound and a host's abort request are held, and coverage, the profiler's opcode
+  and allocation counts and compiled code do not see it. A build that forces another (Intl's forces Temporal's) runs
+  it inside its own, which keeps all of that held until the outer build ends. A run a limit or the host has already
+  ended ends at the first use as at its next back edge, and the build does not start.
 - **The stacks keep a reserve past a script's deepest call.** The frame and register stacks are allocated
   `SETUP_FRAMES` (1,024) frames and `SETUP_SLOTS` (65,536) registers longer than a script may use (`FRAME_MAX`,
   `STACK_MAX`, unchanged), and a build alone may use the rest: a first use from a script's deepest call runs as at
@@ -69,24 +72,36 @@ A prelude must keep two properties when it moves out of the engine's set-up:
 
 ## Consequences
 
-- An engine that never uses Temporal or Intl does not build them. On darwin-arm64, creating an engine fell from
-  about 1.41 ms to 0.66 ms (median of runs of 100 engines in one process).
+- An engine that never uses Temporal or Intl does not build them. Creating an engine fell from about 1.2 ms to
+  0.6 ms on darwin-arm64 and from about 1.3 ms to 0.7 ms on Linux x86-64 (medians of runs of 100 engines in one
+  process).
 - What a script sees is unchanged in every compatibility profile and in bare mode.
-  `scripts/engine/lazy-setup-test.pas` runs 35 first uses, each in a fresh engine with and without deferred set-up,
-  and requires the same output, outcome and instruction count; the `prelude-intrinsics` tests
-  `lazy-setup-temporal-first.js` and `lazy-setup-intl-first.js` watch a first use with every intrinsic wired and
-  expect no lookup; a `GocciaRunner` sandbox test makes the first use in a nested child, isolated and not, under the
-  parent's deadline and instruction limit.
+  `scripts/engine/lazy-setup-test.pas` runs 36 first uses, each in a fresh engine with and without deferred set-up,
+  and requires the same output, outcome and instruction count, then the same output with no limit, where compiled
+  code may run (its CI step runs it again with `GOCCIA_JIT=1`). It holds both engines to a listing of the keys and
+  attributes the engine printed before deferred set-up existed (`lazy-setup-listing.txt`), and checks a build slowed
+  past the deadline, a host's abort requested inside a build, and a run the host ended before its first use. The
+  `prelude-intrinsics` tests `lazy-setup-temporal-first.js` and `lazy-setup-intl-first.js` watch a first use with
+  every intrinsic wired, the methods' own `length` and `name` included, and expect no lookup. A `GocciaRunner`
+  sandbox test makes the first use in a nested child, isolated and not, under the parent's deadline, and requires
+  the smallest instruction limit the run finishes under to be the same with and without deferred set-up.
 - What changes in accounting:
   - **Instructions:** none. A build is not charged, as the engine's set-up was not, so a run counts the same
     instructions with deferred set-up as without, and a run given exactly that many still finishes.
-  - **Time:** the deadline moves out by the build's time, as set-up time never counted against a run.
+  - **Time:** the deadline moves out by the build's time, as set-up time never counted against a run. A profile's
+    times include it in the function that made the first use, as they include a collection's pause.
   - **Memory:** the built-ins' heap is allocated at their first use instead of when the engine is made, so
-    `TGocciaMemoryStats.AllocatedBytes`, `LiveBytes` and `PeakLiveBytes` and `Goccia.gc`'s figures are lower until then,
-    and collections may come at other points. A collection a build causes inside a run counts in the run's
-    `Collections`. The memory limit is held while a build runs, so a build always finishes; when the heap is then
-    past the limit, the run's next allocation check refuses as it would at any allocation. A script near its memory
-    limit that never uses Temporal or Intl has their size more room than before.
+    `TGocciaMemoryStats.AllocatedBytes`, `LiveBytes` and `PeakLiveBytes` and `Goccia.gc`'s figures, which a script
+    can read, are lower until then, and collections may come at other points. A collection a build causes inside a
+    run counts in the run's `Collections`. The memory limit is held while a build runs, so a build always finishes;
+    when the heap is then past the limit, the run's next allocation check refuses as it would at any allocation.
+    A run that never uses Temporal or Intl is refused at a limit about 420 KB lower than before. Once both are
+    built the engine holds about 90 KB more than before (darwin-arm64: 1,071,800 bytes of heap and charged
+    structures at creation before, 1,162,860 with both built), so a run that uses them is refused at a limit about
+    that much higher. Most of it is shapes: a placeholder declared on a property a prototype already has (the
+    locale methods on `Number.prototype`, `BigInt.prototype`, `Date.prototype`, `String.prototype` and Temporal's
+    prototypes) turns it into an accessor and the build turns it back: the first change gives the prototype a new
+    chain of shapes from that key on, which the realm keeps (the change back finds the old chain again).
 - A prelude that becomes deferred later follows the same rules: a capture prologue run with the set-up, a build
   that reads only its captures, and a placeholder declared for each property it defines on an object a script can
   reach first.

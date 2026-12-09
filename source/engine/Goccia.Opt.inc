@@ -3883,7 +3883,7 @@ procedure XOptCoverRegs(Fr: PFrame; N: Integer);
 var Top, I: Integer;
 begin
   Top := Fr^.Base + N;
-  if Top > STACK_CAP then Top := STACK_CAP;
+  if Top > STACK_MAX then Top := STACK_MAX;
   for I := StackTop to Top - 1 do VStack[I] := VUndefined;
   if StackTop < Top then StackTop := Top;
 end;

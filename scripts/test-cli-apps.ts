@@ -11757,9 +11757,9 @@ await section("Runner sandbox mode: a nested child's first use of Temporal and I
         ].join("\n"),
       },
     ]);
-    const run = (env: Record<string, string>) =>
+    const run = (env: Record<string, string>, maxInstructions = 200_000_000) =>
       Bun.spawnSync(
-        [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module", "--timeout=60s", "--max-instructions=200000000"],
+        [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module", "--timeout=60s", `--max-instructions=${maxInstructions}`],
         { stdout: "pipe", stderr: "pipe", env: { ...process.env, ...env } },
       );
     const deferred = run({});
@@ -11775,6 +11775,21 @@ await section("Runner sandbox mode: a nested child's first use of Temporal and I
       throw new Error(
         `Sandbox first use: deferred set-up printed\n${deferredOut}${deferred.stderr.toString()}\nwhere the eager engine printed\n${eagerOut}`,
       );
+    // The children's instructions count against the parent's limit. The smallest limit under which the eager run
+    // prints all of it is the deferred run's too, not one less: a child is charged nothing for its builds.
+    const finishes = (env: Record<string, string>, maxInstructions: number) => {
+      const r = run(env, maxInstructions);
+      return r.exitCode === 0 && normalizeLineEndings(r.stdout.toString()) === eagerOut;
+    };
+    let fails = 0;
+    let least = 200_000_000;
+    while (least - fails > 1) {
+      const mid = Math.floor((fails + least) / 2);
+      if (finishes({ GOCCIA_LAZY_SETUP: "0" }, mid)) least = mid;
+      else fails = mid;
+    }
+    if (!finishes({}, least) || finishes({}, least - 1))
+      throw new Error(`Sandbox first use: the eager run needs ${least} instructions, the deferred run does not finish under exactly that many`);
   } finally {
     clean(tmp);
   }

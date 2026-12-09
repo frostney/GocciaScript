@@ -232,8 +232,12 @@
   const addPlainMonthDayCompare = (Temporal) => {
     if (Temporal && Temporal.PlainMonthDay && !ObjectHasOwn(Temporal.PlainMonthDay, 'compare')) {
       const PMD = Temporal.PlainMonthDay, PMDFrom = PMD.from;
-      const monthCodeOf = uncurryThis(getOwnPropertyDescriptor(PMD.prototype, 'monthCode').get);
-      const dayOf = uncurryThis(getOwnPropertyDescriptor(PMD.prototype, 'day').get);
+      // the getters called through the captured Reflect.apply: binding them (uncurryThis) would read the live
+      // Function.prototype.call's length and name
+      const monthCodeGet = getOwnPropertyDescriptor(PMD.prototype, 'monthCode').get;
+      const dayGet = getOwnPropertyDescriptor(PMD.prototype, 'day').get;
+      const monthCodeOf = (md) => ReflectApply(monthCodeGet, md, []);
+      const dayOf = (md) => ReflectApply(dayGet, md, []);
       const monthOf = (md) => NumberCtor(StringPrototypeSlice(monthCodeOf(md), 1, 3));
       const compare = {
         compare(one, two) {
