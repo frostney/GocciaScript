@@ -111,9 +111,12 @@ write cannot spell it.
 - What this gives up: a host file whose name is not UTF-8, such as `e9 2e 74 78 74` written by a Latin-1 program, can
   no longer be copied in; before, ISO-8859-1 read it as `é.txt`. Such a name is refused with the reason rather than
   read under one locale and lost under another. A command-line argument that a Latin-1 terminal typed as Latin-1
-  bytes is refused too, with a message of its own; a config names the same file in UTF-8. So is every host path of a
-  run started in a working directory whose own name is not UTF-8, the entry file included: under ISO-8859-1 and
-  ISO-8859-15 such a run worked before. Under a UTF-8 locale and `C` it already ended with a path that is not found.
+  bytes is refused too, with a message of its own; a config names the same file in UTF-8. So is a relative host path
+  of a run started in a working directory whose own name is not UTF-8, the entry file included, while the path stays
+  below that directory: it is joined to the directory's name, and under ISO-8859-1 and ISO-8859-15 such a run worked
+  before. An absolute path elsewhere, and a relative one that leaves the directory through `..`, do not pass through
+  the name and are read as before. Under a UTF-8 locale and `C` a path below such a directory already ended with a
+  path that is not found.
 - Under `C` and `POSIX` the runtime library turns each non-ASCII byte of a command-line argument into `?` before
   sandbox mode reads it, so `--copy-rw dé` is still `copy path does not exist: <dir>/d??`. That is the argument
   decoding of #2837 and outside this decision; a config entry or a UTF-8 locale names the file.
