@@ -250,8 +250,9 @@ longer `length`), a copy's result before it reads its source (`toSpliced`, `toRe
 `Array.from` of an array-like: past `ArrayDenseMax` every index of the result costs `SPARSE_INDEX_BYTES`), the
 strings `String.prototype.repeat`, `padStart` and `padEnd` build in the heap and `join`, `JSON.stringify` and
 `replace` copy from their buffers, and a substring of 32 or more code units copied out of a string built by
-concatenation (`SubString`, which `slice`, `substring`, `substr`, the trims, `split` and a RegExp match's results
-reach; `SubStringValue` throws its refusal). `HeapReserve` collects, so the caller's values must be rooted, as for
+concatenation (`SubString`, which `slice`, `substring`, `substr`, the trims, `split`, a RegExp match's results and
+the legacy `RegExp.lastMatch` family reach; `SubStringValue` throws its refusal, and a `match` with the `g` flag
+throws it itself once `lastIndex` is set). `HeapReserve` collects, so the caller's values must be rooted, as for
 any allocation.
 
 For storage outside the collector, `THeapExternalCharge.TryGrow` reserves and records bytes against the owning
