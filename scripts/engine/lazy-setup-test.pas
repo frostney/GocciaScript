@@ -75,7 +75,7 @@ const
     'Number.prototype.propertyIsEnumerable("toLocaleString"), Object.isFrozen(Number.prototype), Object.isSealed(Date.prototype), ' +
     'Object.isExtensible(globalThis)].join();' + LineEnding;
 
-  PROBES: array[0..40] of TProbe = (
+  PROBES: array[0..41] of TProbe = (
     (Name: 'keys and attribute tests, then the first use';
      Source: 'const before = listing(), testsBefore = tests();' + LineEnding +
        'log(before); log(testsBefore);' + LineEnding +
@@ -241,6 +241,8 @@ const
        '  import("goccia:csv").then((m) => log2(JSON.stringify(m.parse("a,b\n1,2")), m.stringify([{ a: 1 }])));' + LineEnding +
        '  import("node:async_hooks").then((m) => log2(Object.prototype.toString.call(new m.AsyncLocalStorage())));' + LineEnding +
        '}'; CompatOnly: False),
+    (Name: 'host modules first imported with Object.prototype answering every name their preludes use';
+     Source: '#host-names'; CompatOnly: False),
     (Name: 'first use at the deepest call by frames';
      Source: 'let seen; const s = (n) => { try { s(n + 1); } catch (e) { if (seen === undefined) seen = `${n} ${typeof Temporal} ${typeof Intl} ${typeof (1).toLocaleString}`; } return 0; };' + LineEnding +
        's(0); log(seen, Temporal.PlainDate.from("2020-01-02").day);'; CompatOnly: False),
@@ -308,6 +310,72 @@ begin
     Sum + '; };' + LineEnding + 'r(0); log(seen, Temporal.PlainDate.from("2020-01-02").day);';
 end;
 
+{ a lookup a host module's build makes of a name an object lacks reaches Object.prototype, where a script can answer it
+  (the tripwire wraps only properties that exist): every name the six host-module preludes spell (after a dot, or as
+  a quoted word) that Object.prototype lacks gets a getter and a setter there that record the access and behave as
+  if it were absent, and each module's first import prints what was recorded. A build that reads or writes such a
+  name records it with deferred set-up only (eagerly it ran before the script) }
+const
+  HOST_PRELUDES: array[0..5] of string = ('json5.js', 'jsonl.js', 'delimited.js', 'datatree.js', 'semver.js',
+    'asynchooks.js');
+
+function JsStringLiteral(const S: UnicodeString): UnicodeString;
+var I: Integer; C: WideChar;
+begin
+  Result := '"';
+  for I := 1 to Length(S) do
+  begin
+    C := S[I];
+    case C of
+      '"': Result := Result + '\"';
+      '\': Result := Result + '\\';
+      #10: Result := Result + '\n';
+      #13: Result := Result + '\r';
+    else
+      if Ord(C) < 32 then Result := Result + '\u' + UnicodeString(IntToHex(Ord(C), 4))
+      else Result := Result + C;
+    end;
+  end;
+  Result := Result + '"';
+end;
+
+function HostNamesProbe: UnicodeString;
+var I: Integer; L: TStringList; Text: UnicodeString;
+begin
+  Text := '';
+  L := TStringList.Create;
+  try
+    for I := Low(HOST_PRELUDES) to High(HOST_PRELUDES) do
+    begin
+      L.LoadFromFile('source/engine/prelude/' + HOST_PRELUDES[I]);
+      Text := Text + UTF8Decode(L.Text);
+    end;
+  finally
+    L.Free;
+  end;
+  Result := 'if (typeof console === "undefined") log("bare: no host modules");' + LineEnding +
+    'else {' + LineEnding +
+    '  const SOURCE = ' + JsStringLiteral(Text) + ';' + LineEnding +
+    '  const names = new Set();' + LineEnding +
+    '  for (const m of SOURCE.matchAll(/\.([A-Za-z_$][\w$]*)|[''"]([A-Za-z_$][\w$]*)[''"]/g)) names.add(m[1] ?? m[2]);' +
+    LineEnding +
+    '  const hits = [], print = console.log, has = Object.hasOwn, define = Reflect.defineProperty, OP = Object.prototype;' +
+    LineEnding +
+    '  let answered = 0;' + LineEnding +
+    '  for (const k of names) if (k !== "then" && !has(OP, k)) { answered++; define(OP, k, { __proto__: null, get() { hits.push(`get ${k}`); ' +
+    'return undefined; }, set(v) { hits.push(`set ${k}`); define(this, k, { __proto__: null, value: v, writable: true, enumerable: true, ' +
+    'configurable: true }); }, configurable: true }); }' + LineEnding +
+    '  const SPECS = ["goccia:json5", "goccia:jsonl", "goccia:csv", "goccia:tsv", "goccia:yaml", "goccia:toml", ' +
+    '"goccia:semver", "node:async_hooks"];' + LineEnding +
+    '  (async () => {' + LineEnding +
+    '    print("names answered:", answered > 100);' + LineEnding +
+    '    for (const s of SPECS) { hits.length = 0; const m = await import(s); const fns = Reflect.ownKeys(m).filter((k) => ' +
+    'typeof m[k] === "function").map((k) => `${String(k)}/${m[k].length}`); print(s, keys(m), fns.join(), "|", hits.join()); }' +
+    LineEnding +
+    '  })().catch((e) => print("failed:", e.name, e.message));' + LineEnding +
+    '}';
+end;
+
 function CompatProfile: TLangProfile;
 begin
   Result := RecommendedProfile;
@@ -361,7 +429,9 @@ var
   Src, What: UnicodeString;
   L, Eg, Capped, PlainL, PlainE: TOutcome;
 begin
-  if P.Source = '' then Src := RegistersProbe else Src := P.Source;
+  if P.Source = '' then Src := RegistersProbe
+  else if P.Source = '#host-names' then Src := HostNamesProbe
+  else Src := P.Source;
   What := P.Name + ' (' + MODE_NAMES[Mode] + ')';
   Eg := RunProbe(False, Mode, Src, 0);
   L := RunProbe(True, Mode, Src, 0);

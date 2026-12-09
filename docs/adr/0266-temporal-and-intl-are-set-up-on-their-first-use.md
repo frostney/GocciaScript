@@ -82,21 +82,21 @@ A prelude must keep two properties when it moves out of the engine's set-up:
 - An engine that never uses Temporal or Intl does not build them. Creating an engine fell from about 1.2 ms to
   0.6 ms on darwin-arm64 and from about 1.3 ms to 0.7 ms on Linux x86-64 (medians of runs of 100 engines in one
   process).
-- What a script sees is unchanged in every compatibility profile and in bare mode.
-  `scripts/engine/lazy-setup-test.pas` runs 38 first uses, each in a fresh engine with and without deferred set-up,
-  and requires the same output, outcome and instruction count, then the same output with no limit, where compiled
-  code may run (its CI step runs it again with `GOCCIA_JIT_HOT=8`). It holds both engines to a listing of the keys
-  and attributes the engine printed before deferred set-up existed (`lazy-setup-listing.txt`), and checks a build
-  slowed past the deadline, a host's abort requested inside a build, a run the host ended before its first use, and
-  a memory refusal waiting at the first use, and makes first uses from just above the native stack guard at the depths
-  around where the eager engine's `RangeError` starts, each from starting points 64 bytes apart. `scripts/engine/test262-host/lazy-setup-realms.js` asks a realm that has
-  not built Temporal and Intl for their prototypes from another realm. The
-  `prelude-intrinsics` tests `lazy-setup-temporal-first.js` and `lazy-setup-intl-first.js` watch a first use with
-  every intrinsic wired, the methods' own `length` and `name` and the setters included, and expect no lookup; a
-  `test-cli-apps.ts` section requires each watch to allocate a build's worth with deferred set-up, and next to nothing
-  with `GOCCIA_LAZY_SETUP=0` or heap snapshots, which run the builds first. A `GocciaRunner`
-  sandbox test makes the first use in a nested child, isolated and not, under the parent's deadline, and requires
-  the smallest instruction limit the run finishes under to be the same with and without deferred set-up.
+- What a script sees is unchanged in every compatibility profile and in bare mode. `scripts/engine/lazy-setup-test.pas`
+  runs 42 first uses (four of them the host modules' of ADR 0267), each in a fresh engine with and without deferred
+  set-up, and requires the same output, outcome and instruction count, then the same output with no limit, where
+  compiled code may run (its CI step runs it again with `GOCCIA_JIT_HOT=8`). It holds both engines to a listing of the
+  keys and attributes the engine printed before deferred set-up existed (`lazy-setup-listing.txt`), and checks a build
+  slowed past the deadline, a host's abort requested inside a build, a run the host ended before its first use, and a
+  memory refusal waiting at the first use, and makes first uses from just above the native stack guard at the depths
+  around where the eager engine's `RangeError` starts, each from starting points 64 bytes apart.
+  `scripts/engine/test262-host/lazy-setup-realms.js` asks a realm that has not built Temporal and Intl for their
+  prototypes from another realm. The `prelude-intrinsics` tests `lazy-setup-temporal-first.js` and
+  `lazy-setup-intl-first.js` watch a first use with every intrinsic wired, the methods' own `length` and `name` and the
+  setters included, and expect no lookup; a `test-cli-apps.ts` section requires each watch to allocate a build's worth
+  with deferred set-up, and next to nothing with `GOCCIA_LAZY_SETUP=0` or heap snapshots, which run the builds first. A
+  `GocciaRunner` sandbox test makes the first use in a nested child, isolated and not, under the parent's deadline, and
+  requires the smallest instruction limit the run finishes under to be the same with and without deferred set-up.
 - What changes in accounting:
   - **Instructions:** none. A build is not charged, as the engine's set-up was not, so a run counts the same
     instructions with deferred set-up as without, and a run given exactly that many still finishes.

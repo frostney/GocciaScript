@@ -11843,40 +11843,47 @@ await section("TestRunner: the prelude tripwire watches Temporal's and Intl's bu
 await section("TestRunner: the host-module tripwire watches each module's build, not what was built before...", async () => {
   // ADR 0267: tests/built-ins/prelude-intrinsics/lazy-setup-host-modules.js imports each host module for the first
   // time with every intrinsic wired and expects no lookup, which holds in every mode, and prints what each import
-  // allocated. The first import of each group's module runs that group's build inside the watch with deferred set-up,
-  // so it allocates more than the same import with GOCCIA_LAZY_SETUP=0 or heap snapshots (which run every build
-  // before the file); a tripwire or a harness that built them before the watch would leave it equal.
+  // allocated; lazy-setup-host-data.js does the same for a data file of each group's format, whose import builds the
+  // module too. The first import of each group runs that group's build inside the watch with deferred set-up, so it
+  // allocates more than the same import with GOCCIA_LAZY_SETUP=0 or heap snapshots (which run every build before the
+  // file); a tripwire or a harness that built them before the watch would leave it equal.
   const tmp = makeNativeTmp();
   try {
-    const file = "tests/built-ins/prelude-intrinsics/lazy-setup-host-modules.js";
-    // the first module of each group (goccia:tsv shares csv's, goccia:toml yaml's)
-    const firsts = ["goccia:json5", "goccia:jsonl", "goccia:csv", "goccia:yaml", "goccia:semver", "node:async_hooks"];
+    const FILES: [string, string[]][] = [
+      // the first module of each group (goccia:tsv shares csv's, goccia:toml yaml's)
+      ["lazy-setup-host-modules.js", ["goccia:json5", "goccia:jsonl", "goccia:csv", "goccia:yaml", "goccia:semver", "node:async_hooks"]],
+      // a data file of each group's format (YAML shares TOML's group)
+      ["lazy-setup-host-data.js", ["./helpers/lazy-fixture.json5", "./helpers/lazy-fixture.jsonl", "./helpers/module-fixture.csv", "./helpers/lazy-fixture.toml"]],
+    ];
     const BUILD_BYTES = 1000;
-    const allocated = (mode: string, env: Record<string, string>, args: string[]) => {
-      const log = join(tmp, `host-modules.${mode}.log`);
+    const allocated = (name: string, firsts: string[], mode: string, env: Record<string, string>, args: string[]) => {
+      const file = `tests/built-ins/prelude-intrinsics/${name}`;
+      const log = join(tmp, `${name}.${mode}.log`);
       const r = Bun.spawnSync([TESTRUNNER, "-P", file, "--no-progress", `--log=${log}`, ...args], {
         stdout: "pipe",
         stderr: "pipe",
         env: { ...process.env, ...env },
       });
       if (r.exitCode !== 0)
-        throw new Error(`Host-module tripwire (${mode}): the file failed: ${r.stdout.toString()}${r.stderr.toString()}`);
+        throw new Error(`Host-module tripwire (${name}, ${mode}): the file failed: ${r.stdout.toString()}${r.stderr.toString()}`);
       const text = existsSync(log) ? readFileSync(log, "utf8") : "";
       const bytes = new Map<string, number>();
       for (const m of text.matchAll(/first import allocated: (\S+) (\d+)/g)) bytes.set(m[1], Number(m[2]));
-      for (const name of firsts)
-        if (!bytes.has(name)) throw new Error(`Host-module tripwire (${mode}): no allocation printed for ${name}: ${text}`);
+      for (const first of firsts)
+        if (!bytes.has(first)) throw new Error(`Host-module tripwire (${name}, ${mode}): no allocation printed for ${first}: ${text}`);
       return bytes;
     };
-    const deferred = allocated("deferred", {}, []);
-    const eager = allocated("eager", { GOCCIA_LAZY_SETUP: "0" }, []);
-    const snapshots = allocated("heap-snapshots", {}, ["--heap-snapshots"]);
-    for (const name of firsts) {
-      const built = deferred.get(name)! - eager.get(name)!;
-      if (built < BUILD_BYTES)
-        throw new Error(`Host-module tripwire: the first import of ${name} allocated ${built} bytes more than eager set-up`);
-      if (snapshots.get(name) !== eager.get(name))
-        throw new Error(`Host-module tripwire: with heap snapshots ${name} allocated ${snapshots.get(name)}, eager ${eager.get(name)}`);
+    for (const [name, firsts] of FILES) {
+      const deferred = allocated(name, firsts, "deferred", {}, []);
+      const eager = allocated(name, firsts, "eager", { GOCCIA_LAZY_SETUP: "0" }, []);
+      const snapshots = allocated(name, firsts, "heap-snapshots", {}, ["--heap-snapshots"]);
+      for (const first of firsts) {
+        const built = deferred.get(first)! - eager.get(first)!;
+        if (built < BUILD_BYTES)
+          throw new Error(`Host-module tripwire: the first import of ${first} allocated ${built} bytes more than eager set-up`);
+        if (snapshots.get(first) !== eager.get(first))
+          throw new Error(`Host-module tripwire: with heap snapshots ${first} allocated ${snapshots.get(first)}, eager ${eager.get(first)}`);
+      }
     }
   } finally {
     clean(tmp);

@@ -237,7 +237,7 @@
       toComparators(r, o) { return call('toComparators', str(arguments, 0, 'toComparators'), bits(optsAt(arguments, 1))); },
       coerce(v, o) { const r = call('coerce', str(arguments, 0, 'coerce'), bits(optsAt(arguments, 1))); return r === null ? null : semverObject(r); }
     };
-    const lengths = { inc: 2, intersects: 2, gt: 2, gte: 2, lt: 2, lte: 2, eq: 2, neq: 2, cmp: 3, compare: 2, rcompare: 2,
+    const lengths = { __proto__: null, inc: 2, intersects: 2, gt: 2, gte: 2, lt: 2, lte: 2, eq: 2, neq: 2, cmp: 3, compare: 2, rcompare: 2,
       compareBuild: 2, compareLoose: 2, diff: 2, satisfies: 2, maxSatisfying: 2, minSatisfying: 2, gtr: 2, ltr: 2, outside: 3,
       simplifyRange: 2, subset: 2 };
     const fnNames = ObjectKeys(fns);
