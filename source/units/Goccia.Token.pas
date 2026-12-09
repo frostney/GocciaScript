@@ -130,14 +130,14 @@ type
     // at ACloseIndex closes, with every bracket between them paired inside
     // it. A scan that passes the group again can step from one to the other
     // (GroupClose).
-    procedure RecordGroup(const AOpenIndex, ACloseIndex: Integer);
+    procedure RecordGroup(const AOpenIndex, ACloseIndex: Integer); inline;
     // The index of the bracket that closes the group the bracket at
     // AOpenIndex opens, as RecordGroup recorded it, or -1 when no record
     // holds for the tokens the list has now. Tokens only go from the end
     // and a deleted slot is zeroed, so a record holds while the closing
     // token still points back at the opening one: deleting the closer, or
     // any token before it, deletes the closer too.
-    function GroupClose(const AOpenIndex: Integer): Integer;
+    function GroupClose(const AOpenIndex: Integer): Integer; inline;
     // Unchecked: AIndex must be below Count.
     function At(const AIndex: Integer): TGocciaToken; inline;
     property Count: Integer read FCount;

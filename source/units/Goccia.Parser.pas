@@ -626,7 +626,7 @@ type
     function PopScanBracket(const AState: TScanLexicalState;
       const AFallback: TScanBracketKind;
       const ACloseType: TGocciaTokenType): TScanBracketKind;
-    procedure SkipToRecordedGroupClose;
+    procedure SkipToRecordedGroupClose; {$IFDEF FPC}inline;{$ENDIF}
     procedure CountArrowProbeToken; {$IFDEF FPC}inline;{$ENDIF}
     function IsNonNullAssertionScanToken(
       const AState: TScanLexicalState): Boolean;
