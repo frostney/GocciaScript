@@ -13595,6 +13595,58 @@ await section("Runner sandbox mode: a file's name is the script's string under e
       );
     }
 
+    // A module's own address spells each name as its UTF-8 bytes under every locale: a module reads a file beside it
+    // through import.meta.url, import.meta.resolve names the file an import would load, and two modules whose names
+    // differ only in a non-ASCII character have two addresses.
+    const modules = join(tmp, "modules");
+    mkdirSync(modules, { recursive: true });
+    const besideSource = [
+      'import { readFileSync } from "fs";',
+      'export const beside = readFileSync(decodeURIComponent(new URL("./data.txt", import.meta.url).pathname), "utf8");',
+      'export const resolved = import.meta.resolve("./\\u00fc.js");',
+      "",
+    ].join("\n");
+    writeFileSync(join(modules, "modules.js"), [
+      'import { writeFileSync, mkdirSync } from "fs";',
+      'mkdirSync("/d\\u00e9");',
+      'writeFileSync("/d\\u00e9/data.txt", "beside");',
+      'writeFileSync("/d\\u00e9/\\u00e9.js", "export const url = import.meta.url;");',
+      'writeFileSync("/d\\u00e9/\\u00fc.js", "export const url = import.meta.url;");',
+      `writeFileSync("/d\\u00e9/beside.js", ${JSON.stringify(besideSource)});`,
+      "const out = [];",
+      "try {",
+      '  const beside = await import("/d\\u00e9/beside.js");',
+      "  out.push(beside.beside, beside.resolved);",
+      "} catch (e) {",
+      "  out.push(String(e.message), \"\");",
+      "}",
+      'out.push((await import("/d\\u00e9/\\u00e9.js")).url, (await import("/d\\u00e9/\\u00fc.js")).url);',
+      "console.log(JSON.stringify(out));",
+      "",
+    ].join("\n"));
+    const expectedModules = ["beside", "file:///d%C3%A9/%C3%BC.js", "file:///d%C3%A9/%C3%A9.js", "file:///d%C3%A9/%C3%BC.js"];
+    const moduleRows = [
+      "a file read through import.meta.url",
+      "import.meta.resolve of a module beside it",
+      "import.meta.url of é.js",
+      "import.meta.url of ü.js",
+    ];
+    for (const [label, assignments] of pairLocales) {
+      const proc = Bun.spawnSync([resolve(RUNNER), "modules.js", "--sandbox"], {
+        cwd: modules, env: localeEnv(assignments), stdout: "pipe", stderr: "pipe",
+      });
+      let out: unknown[] = [];
+      try {
+        out = JSON.parse(proc.stdout.toString());
+      } catch {
+        failures.push(`modules.js with ${label}: exit=${proc.exitCode} stdout=${proc.stdout.toString()} stderr=${proc.stderr.toString()}`);
+        continue;
+      }
+      expectedModules.forEach((expected, i) =>
+        check(`${moduleRows[i]}, with ${label}`, out[i] === expected, `expected ${expected}, got ${JSON.stringify(out[i])}`),
+      );
+    }
+
     // An unpaired surrogate has no host name in any locale: skipped and reported, while the JSON diff keeps it as \u.
     const lone = join(tmp, "lone");
     mkdirSync(join(lone, "tree"), { recursive: true });

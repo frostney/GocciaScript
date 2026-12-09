@@ -214,8 +214,8 @@ uses
   Goccia.DiagnosticPaths, Goccia.Spec.Data, Goccia.Version, Goccia.Platform, Goccia.URL.Parser, Goccia.SourcePipeline, Goccia.Vitest.MockHoist,
   Goccia.AST.Report, Goccia.FileExtensions, TextSemantics, TextEncoding, Goccia.HostSemver, Goccia.DataTree,
   Goccia.YAML, Goccia.TOML, Goccia.URI, Goccia.NativeLimits, Goccia.Modules.Virtual, Goccia.Packages.Address, Goccia.Error.Suggestions,
-  Goccia.Fetch, Goccia.Sandbox, TimingUtils, Goccia.ThreadCleanupRegistry, ConsoleStreams, Goccia.EngineFault,
-  Generated.EncodingData;
+  Goccia.Fetch, Goccia.Sandbox, SandboxVirtualFileSystem, TimingUtils, Goccia.ThreadCleanupRegistry, ConsoleStreams,
+  Goccia.EngineFault, Generated.EncodingData;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
   (`call U_$...`, for the AFL build, -Aas): called through a local copy, it is called through a register }
@@ -3388,35 +3388,38 @@ end;
 { a sandbox path, Path against the directory Base, as the sandbox's file system canonicalizes it
   (TSandboxVirtualFileSystem.Normalize, without its root-clamp audit, since resolving a name reads nothing): '/'-rooted,
   either slash a separator, '.' dropped and '..' stopping at the root; a trailing slash stays. A host path would get a
-  Windows drive from ExpandFileName. }
+  Windows drive from ExpandFileName. Each name stays the UTF-16 text it was given, as the file system keeps it: a
+  TStringList or StringReplace would take it through the process code page, which under an ASCII locale turns each
+  character it lacks into '?', so a module's address would name a file the sandbox does not hold. }
 function SandboxPathOf(const Path, Base: string): string;
-var Combined, Segment: string; Parts: TStringList; I, Start: Integer;
+var Combined, Segment: string; Parts: array of string; Count, I, Start: Integer;
 begin
-  Combined := StringReplace(Path, '\', '/', [rfReplaceAll]);
+  Combined := NormalizeSandboxPathSeparators(Path);
   if (Combined = '') or (Combined[1] <> '/') then
-    Combined := StringReplace(Base, '\', '/', [rfReplaceAll]) + '/' + Combined;
-  Parts := TStringList.Create;
-  try
-    Start := 1;
-    for I := 1 to Length(Combined) + 1 do
-      if (I > Length(Combined)) or (Combined[I] = '/') then
+    Combined := NormalizeSandboxPathSeparators(Base) + '/' + Combined;
+  Parts := nil;
+  Count := 0;
+  Start := 1;
+  for I := 1 to Length(Combined) + 1 do
+    if (I > Length(Combined)) or (Combined[I] = '/') then
+    begin
+      Segment := Copy(Combined, Start, I - Start);
+      Start := I + 1;
+      if Segment = '..' then
       begin
-        Segment := Copy(Combined, Start, I - Start);
-        Start := I + 1;
-        if Segment = '..' then
-        begin
-          if Parts.Count > 0 then Parts.Delete(Parts.Count - 1);
-        end
-        else if (Segment <> '') and (Segment <> '.') then
-          Parts.Add(Segment);
+        if Count > 0 then Dec(Count);
+      end
+      else if (Segment <> '') and (Segment <> '.') then
+      begin
+        if Count = Length(Parts) then SetLength(Parts, Count * 2 + 8);
+        Parts[Count] := Segment;
+        Inc(Count);
       end;
-    Result := '';
-    for I := 0 to Parts.Count - 1 do Result := Result + '/' + Parts[I];
-    { a directory named with a trailing slash keeps it, as a URL does }
-    if (Result = '') or (Combined[Length(Combined)] = '/') then Result := Result + '/';
-  finally
-    Parts.Free;
-  end;
+    end;
+  Result := '';
+  for I := 0 to Count - 1 do Result := Result + '/' + Parts[I];
+  { a directory named with a trailing slash keeps it, as a URL does }
+  if (Result = '') or (Combined[Length(Combined)] = '/') then Result := Result + '/';
 end;
 
 { the file: URL of a module's path: a sandbox's own path, or a host path (FileURLOf) }
