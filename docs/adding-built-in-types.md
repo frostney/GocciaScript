@@ -220,7 +220,11 @@ prelude that reads or extends a deferred built-in at its own install registers w
 `scripts/engine/lazy-setup-test.pas` compares each first use with the engine set up eagerly. A host prelude that
 only backs a module or a data format ([ADR 0267](adr/0267-host-modules-are-set-up-on-their-first-import.md)) needs
 no placeholder: its `shared.hostModules` and `shared.dataFormats` functions call `lazy.force(group)` and use what the
-build returned (`lazy-setup-host-modules.js`).
+build returned (`lazy-setup-host-modules.js`). The web platform's preludes ([ADR 0269](adr/0269-the-web-platform-is-set-up-on-its-first-use.md))
+declare their globals with placeholders and reach each other's groups only through `lazy.force`: a group passes on
+`shared` as itself (`shared.urlGroup`) or behind a wrapper that always forces it, never as a value read once it is
+built, so no call counts different instructions in the two modes. A build that adds instances structuredClone must
+refuse registers their prototype with `shared.addCloneProto` (`lazy-setup-web-first.js`).
 
 - **Globals.** Bind each global a function body uses at the top: `const { TypeError, String } = G;`, or a
   renamed local (`var TypeErr = TypeError`). Capture static functions too (`var ObjectKeys = Object.keys`,
