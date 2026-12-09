@@ -51,6 +51,9 @@ const
                         checked once at the entry to have shape OShapeChk and kind OShapeChkKind (its accesses then
                         know it); a failure records ofbElem at property instruction Imm shr 32 (there: not checked at
                         the entry again) }
+  onFactCheck = 90;   { VStack register OFChk[Imm and $FFFFFFFF].R checked to have that record's shape, kind and inline
+                        capacity, at the end of a block that lost what its successor (a join, a loop header) knows of
+                        it; a failure records ofbElem at property instruction Imm shr 32 (there: not known again) }
   onEntryHolder = 89; { the prototype holders of IC entry OHoldE[Imm and $FFFFFFFF], checked once at the entry to have
                         its shapes (gets in loops that change no shape then skip it); a failure records ofbElem at
                         property instruction Imm shr 32 }
@@ -112,7 +115,8 @@ type
     Op, Kind: Byte;
     Dead: Boolean;           { an inlined callee's onStoreTag or onLoadKTag whose register no code reads after it
                                (OEmit drops it, or keeps it when the region covers the callees' registers); an
-                               onInlGuard's: its this already known to be an object (a shape fact) }
+                               onInlGuard's: its this already known to be an object (a shape fact); an onCmpI or
+                               onCmpD whose boolean nothing reads (not emitted) }
     X, Y: Integer;
     Imm: Int64;
     PC: Integer;             { a guard's (or a side exit's) instruction to resume at }
@@ -221,7 +225,16 @@ var
   OHoldE: array of PICEntry;
   OHoldPC: array of Integer;
   OHoldCount: Integer;
-  OHoldChk: array of Boolean;   { (the inline capacity its object has now, which the check also checks it has) }
+  OHoldChk: array of Boolean;
+  { the facts onFactCheck nodes check (Kind 255: any; Cap 0: none) }
+  OFChk: array of record R: Integer; Shape: PShape; Kind: Byte; Cap: Word; end;
+  OFChkCount: Integer;
+  { per loop header: the facts it assumes for registers (nil none), each back edge's block checking what it lost,
+    and the property instruction a failed check records its feedback at }
+  OAsmShape: array of array of PShape;
+  OAsmKind: array of array of Byte;
+  OAsmInl: array of array of Word;
+  OAsmFb: array of array of Integer;   { (the inline capacity its object has now, which the check also checks it has) }
   { per register OElemTA >= 0: the first of the two spill slots onElemRecv fills with the view's length and its
     elements' address when nothing in the region can run code, allocate or collect (no embedded instruction, no
     allocation): no buffer can then be detached and no bytes cell moved before the region exits. -1: none }
@@ -1114,6 +1127,7 @@ begin
 end;
 
 function OSpecValue(Fr: PFrame; K, R, Depth: Integer): TValue; forward;
+function OTruthyPtr(K, R: Integer): Boolean; forward;
 function ODblRead(K, R: Integer): Boolean; forward;
 
 { the kind a tagged value read as a number at PC is speculated to have from its guards' feedback alone }
@@ -2331,7 +2345,32 @@ begin
           OB[B].TermTest := otbTruthyTag;
           OB[B].TermX := R1;
           OB[B].TermImm := Ord(Op = opJF);
+          { (TermCC 1: tested for a pointer first) }
+          OB[B].TermCC := 0;
+          { what the baseline's test met: objects alone, undefined or null alone, else (both, or neither) as the
+            register's writer suggests }
+          case OFb(PC) and (OPT_FB_TRUTHY_PTR or OPT_FB_TRUTHY_NULLISH) of
+            OPT_FB_TRUTHY_PTR: OB[B].TermCC := 1;
+            OPT_FB_TRUTHY_NULLISH: ;
+          else if OTruthyPtr(PC, R1) then OB[B].TermCC := 1;
+          end;
           OTermGuard(B, PC);
+          Exit;
+        end;
+        if (ON[OMap[R1]].Op in [onCmpI, onCmpD]) and (ON[OMap[R1]].Blk = B) then
+        begin
+          { a compare's boolean tested: the compare's flags (the boolean computed only when something else reads it) }
+          if ON[OMap[R1]].Op = onCmpI then OB[B].TermTest := otbCmpI else OB[B].TermTest := otbCmpD;
+          OB[B].TermX := ON[OMap[R1]].X;
+          OB[B].TermY := ON[OMap[R1]].Y;
+          OB[B].TermCC := ON[OMap[R1]].Imm;
+          OB[B].TermImm := Ord(Op = opJF);
+          if (OB[B].TermTest = otbCmpD) and (OB[B].TermCC = ocNe) then
+          begin
+            { a double's != as its == negated (the branch's test takes unordered for == alone) }
+            OB[B].TermCC := ocEq;
+            OB[B].TermImm := Ord(Op = opJT);
+          end;
           Exit;
         end;
         case ON[OMap[R1]].Kind of
@@ -2470,29 +2509,40 @@ begin
   Result := True;
 end;
 
-{ whether block Q's instructions can change no object's shape: it embeds none and adds no property }
+{ whether embedded instruction PC's baseline code changes no object's shape: typeof and not run no code of the
+  program (they only write their own register) }
+function OEmbedKeeps(PC: Integer): Boolean;
+begin
+  Result := OOpOf(OIns(PC)) in [opTypeof, opNot];
+end;
+
+{ whether block Q's instructions can change no object's shape: it embeds none that can and adds no property }
 function OBlockKeepsShapes(Q: Integer): Boolean;
 var PC: Integer;
 begin
   Result := False;
   for PC := OB[Q].StartPC to OB[Q].EndPC do
   begin
-    if OEmbed[PC] then Exit;
+    if OEmbed[PC] and not OEmbedKeeps(PC) then Exit;
     if (OOpOf(OIns(PC)) in [opSetProp, opDefProp, opDefField]) and ((OPropNew[PC] <> nil) or (ODefNew[PC] <> nil)) then
       Exit;
   end;
   Result := True;
 end;
 
-{ the blocks of the loops a shape fact from the entry reaches (OLoopFacts at their header): loops that change no
-  shape, inside loops that change none either, after no block that does }
-procedure OFactLoops(var Good: array of Boolean);
-var Bodies: array of array of Boolean; IsLoop, Keeps: array of Boolean; H, H2, Q: Integer; Ok: Boolean;
+{ the blocks of the loops a shape fact from the entry reaches (OLoopFacts at their header) when no block before
+  the header changes a shape (GoodFact: the loops' back edges check again what they lost), and of those that change
+  no shape either, inside loops that change none (Good: nothing in them can change a prototype) }
+procedure OFactLoops(var Good, GoodFact: array of Boolean);
+var Bodies: array of array of Boolean; IsLoop, Keeps: array of Boolean; H, H2, Q: Integer; Ok, OkF: Boolean;
 begin
   SetLength(Bodies, OBCount);
   SetLength(IsLoop, OBCount);
   SetLength(Keeps, OBCount);
-  for Q := 0 to OBCount - 1 do begin Good[Q] := False; Keeps[Q] := OBlockKeepsShapes(Q); end;
+  for Q := 0 to OBCount - 1 do
+  begin
+    Good[Q] := False; GoodFact[Q] := False; Keeps[Q] := OBlockKeepsShapes(Q);
+  end;
   for H := 1 to OBCount - 1 do
   begin
     SetLength(Bodies[H], OBCount);
@@ -2501,16 +2551,20 @@ begin
   for H := 1 to OBCount - 1 do
   begin
     if not IsLoop[H] then Continue;
-    Ok := True;
+    OkF := True;
     for Q := 1 to OBCount - 1 do
-      if not Keeps[Q] and (OB[Q].RPO < OB[H].RPO) then Ok := False;
+      if not Keeps[Q] and (OB[Q].RPO < OB[H].RPO) then OkF := False;
+    Ok := OkF;
     for H2 := 1 to OBCount - 1 do
       if IsLoop[H2] and Bodies[H2][H] then
         for Q := 1 to OBCount - 1 do
           if Bodies[H2][Q] and not Keeps[Q] then Ok := False;
-    if Ok then
-      for Q := 1 to OBCount - 1 do
-        if Bodies[H][Q] then Good[Q] := True;
+    for Q := 1 to OBCount - 1 do
+      if Bodies[H][Q] then
+      begin
+        if Ok then Good[Q] := True;
+        if OkF then GoodFact[Q] := True;
+      end;
   end;
 end;
 
@@ -2519,7 +2573,7 @@ end;
   region writes (its own writes, an embedded instruction's, a call's from its register up; any other
   instruction counts as writing its A) }
 procedure OElemCheckSet;
-var Recv, Written, PBad, PUse, Good: array of Boolean; V: TValue; K, D: Integer; En: PICEntry; Same: Boolean; MovSrc: array of Integer; B, PC, R, NR, WF, WT: Integer; I: QWord; Op: TOp;
+var Recv, Written, PBad, PUse, Good, GoodFact: array of Boolean; V: TValue; K, D: Integer; En: PICEntry; Same: Boolean; MovSrc: array of Integer; B, PC, R, NR, WF, WT: Integer; I: QWord; Op: TOp;
   ERd: array[0..63] of Integer;
 
   procedure W(R: Integer);
@@ -2544,7 +2598,9 @@ begin
   SetLength(PBad, ORegs);
   SetLength(PUse, ORegs);
   SetLength(Good, OBCount);
-  OFactLoops(Good);
+  SetLength(GoodFact, OBCount);
+  OFactLoops(Good, GoodFact);
+  OFChkCount := 0;
   SetLength(OHoldChk, OVLen + 1);
   for PC := 0 to OVLen do OHoldChk[PC] := False;
   OHoldCount := 0;
@@ -2609,7 +2665,7 @@ begin
       if not OEmbed[PC] and (Op in [opGetProp, opGetMethod, opSetProp]) then
       begin
         if Op = opSetProp then R := OA(I) else R := OB_(I);
-        if (R < ORegs) and Good[B] then PUse[R] := True;
+        if (R < ORegs) and GoodFact[B] then PUse[R] := True;
         if (R < ORegs) and not PBad[R] then
           if (OPropShape[PC] = nil) or ((Op = opSetProp) and (OPropNew[PC] <> nil)) or ((OFb(PC) and ofbElem) <> 0) then
             PBad[R] := True
@@ -2667,59 +2723,117 @@ begin
   end;
 end;
 
-{ loop header B's shape facts: each register no block of its loop writes keeps the shape and kind its entry
-  predecessors (all built) agree on, when the loop embeds no instruction and adds no property (no other code of a
-  region changes an object's shape); none for a loop entered other than through B }
+{ a check of register R at the end of block P (whose only successor is the block at PC, its frame state OMap's) that
+  it holds an object of shape Sh, kind Kind (255 any) and an inline capacity of at least Cap }
+procedure ORepair(P, PC, R: Integer; Sh: PShape; Kind: Byte; Cap: Word; Fb: Integer);
+var N: Integer;
+begin
+  if OFChkCount >= Length(OFChk) then SetLength(OFChk, OFChkCount * 2 + 16);
+  OFChk[OFChkCount].R := R; OFChk[OFChkCount].Shape := Sh; OFChk[OFChkCount].Kind := Kind; OFChk[OFChkCount].Cap := Cap;
+  N := OEmitNode(P, onFactCheck, vkNone, -1, -1, OFChkCount or (Int64(Fb) shl 32));
+  if OFail then Exit;
+  OGuard(N, PC);
+  Inc(OFChkCount);
+end;
+
+{ the first property instruction on register R from block B on (following only successors), before anything writes
+  R or can change a shape: -1 none, or one where such a check failed before }
+function OUsedSoon(B, R: Integer): Integer;
+var Q, PC, K: Integer; I: QWord; Op: TOp;
+begin
+  Result := -1;
+  Q := B;
+  for K := 0 to 3 do
+  begin
+    for PC := OB[Q].StartPC to OB[Q].EndPC do
+    begin
+      I := OIns(PC);
+      Op := OOpOf(I);
+      if OEmbed[PC] then
+      begin
+        if not OEmbedKeeps(PC) then Exit;
+        Continue;
+      end;
+      if ((Op in [opGetProp, opGetMethod]) and (OB_(I) = R)) or ((Op = opSetProp) and (OA(I) = R)) then
+      begin
+        if (OFb(PC) and ofbElem) = 0 then Result := PC;
+        Exit;
+      end;
+      if OWrites(I) = R then Exit;
+      if (Op in [opCall, opNew]) and (OA(I) <= R) then Exit;
+    end;
+    if (OB[Q].NSucc <> 1) or (OB[Q].Term = otExit) or (OB[OB[Q].Succ[0]].RPO <= OB[Q].RPO) then Exit;
+    Q := OB[Q].Succ[0];
+  end;
+end;
+
+{ loop header B's shape facts: each register that is a property receiver in the loop, that no instruction of the
+  loop writes and that no add of the loop takes, keeps the shape, kind and inline capacity bound its entry
+  predecessors (all built) agree on. The loop's back edges (each from a block whose only successor is B) check
+  again at their end what their block lost (code the loop embeds may have changed the object). None for a loop
+  entered other than through B }
 procedure OLoopFacts(B: Integer);
-var Body, Wr: array of Boolean; Work: array of Integer; NW, K, P, Q, E, PC, R: Integer; I: QWord; Same: Boolean;
+var Body, Wr, Use, Bad: array of Boolean; Fb: array of Integer; K, P, Q, E, PC, R, NR, WF, WT, X: Integer;
+  I: QWord; Op: TOp; Same: Boolean; ERd: array[0..63] of Integer;
 begin
   E := -1;
-  NW := 0;
   SetLength(Body, OBCount);
-  SetLength(Work, OBCount);
-  Body[B] := True;
+  if not OLoopBody(B, Body) then Exit;
   for K := 0 to High(OB[B].Preds) do
   begin
     P := OB[B].Preds[K];
     if OB[P].RPO >= OB[B].RPO then
     begin
-      if not Body[P] then begin Body[P] := True; Work[NW] := P; Inc(NW); end;
+      if (OB[P].NSucc <> 1) or (OB[P].Term = otExit) then Exit;
     end
     else if OEndShape[P] = nil then Exit
     else if E < 0 then E := P;
   end;
-  if (E < 0) or (NW = 0) then Exit;
-  { the loop's blocks: those that reach a back edge without passing B }
-  while NW > 0 do
-  begin
-    Dec(NW);
-    Q := Work[NW];
-    if OB[Q].RPO < OB[B].RPO then Exit;
-    for K := 0 to High(OB[Q].Preds) do
-    begin
-      P := OB[Q].Preds[K];
-      if not Body[P] then begin Body[P] := True; Work[NW] := P; Inc(NW); end;
-    end;
-  end;
+  if E < 0 then Exit;
   SetLength(Wr, ORegs);
+  SetLength(Use, ORegs);
+  SetLength(Bad, ORegs);
+  SetLength(Fb, ORegs);
+  for R := 0 to ORegs - 1 do Fb[R] := -1;
   for Q := 0 to OBCount - 1 do
     if Body[Q] then
       for PC := OB[Q].StartPC to OB[Q].EndPC do
       begin
-        if OEmbed[PC] then Exit;
         I := OIns(PC);
-        case OOpOf(I) of
+        Op := OOpOf(I);
+        if OEmbed[PC] then
+        begin
+          OEmbedSets(I, ERd, NR, WF, WT);
+          if WF >= 0 then for R := WF to Min(WT, ORegs - 1) do Wr[R] := True;
+          Continue;
+        end;
+        X := -1;
+        case Op of
           opSetProp, opDefProp, opDefField:
-            if (OPropNew[PC] <> nil) or (ODefNew[PC] <> nil) then Exit;
-          opGetMethod:
-            if OA(I) + 1 < ORegs then Wr[OA(I) + 1] := True;
+            begin
+              if (OA(I) < ORegs) and ((OPropNew[PC] <> nil) or (ODefNew[PC] <> nil)) then Bad[OA(I)] := True;
+              if Op = opSetProp then X := OA(I);
+            end;
+          opGetProp, opGetMethod:
+            begin
+              X := OB_(I);
+              if (Op = opGetMethod) and (OA(I) + 1 < ORegs) then Wr[OA(I) + 1] := True;
+            end;
+          opCall, opNew:
+            for R := OA(I) to ORegs - 1 do Wr[R] := True;
+        end;
+        if (X >= 0) and (X < ORegs) then
+        begin
+          Use[X] := True;
+          if Fb[X] < 0 then Fb[X] := PC;
+          if (OFb(PC) and ofbElem) <> 0 then Bad[X] := True;
         end;
         R := OWrites(I);
         if (R >= 0) and (R < ORegs) then Wr[R] := True;
       end;
   for R := 0 to ORegs - 1 do
   begin
-    if Wr[R] or (OEndShape[E][R] = nil) then Continue;
+    if Wr[R] or Bad[R] or not Use[R] or OCaptured[R] or (OEndShape[E][R] = nil) then Continue;
     Same := True;
     for K := 0 to High(OB[B].Preds) do
     begin
@@ -2735,7 +2849,82 @@ begin
       for K := 0 to High(OB[B].Preds) do
         if (OB[OB[B].Preds[K]].RPO < OB[B].RPO) and (OEndInl[OB[B].Preds[K]][R] < OFactInl[R]) then
           OFactInl[R] := OEndInl[OB[B].Preds[K]][R];
+      if OAsmShape[B] = nil then
+      begin
+        SetLength(OAsmShape[B], ORegs);
+        SetLength(OAsmKind[B], ORegs);
+        SetLength(OAsmInl[B], ORegs);
+        SetLength(OAsmFb[B], ORegs);
+      end;
+      OAsmShape[B][R] := OFactShape[R];
+      OAsmKind[B][R] := OFactKind[R];
+      OAsmInl[B][R] := OFactInl[R];
+      OAsmFb[B][R] := Fb[R];
     end;
+  end;
+end;
+
+{ join B (its predecessors all built): when some predecessors know register R's shape and kind, the rest know
+  nothing of it, each of those has B as its only successor, and a property instruction soon after B takes R, those
+  check it at their end (onFactCheck, a failure resuming at B), so B knows it too }
+procedure OJoinRepair(B, R: Integer);
+var K, P, F, Fb: Integer; Cap: Word; Saved: array of Integer;
+begin
+  if OCaptured[R] then Exit;
+  F := -1;
+  for K := 0 to High(OB[B].Preds) do
+  begin
+    P := OB[B].Preds[K];
+    if OEndShape[P][R] = nil then
+    begin
+      if (OB[P].NSucc <> 1) or (OB[P].Term = otExit) or (OB[P].EndMap = nil) then Exit;
+    end
+    else if F < 0 then F := P
+    else if (OEndShape[P][R] <> OEndShape[F][R]) or (OEndKind[P][R] <> OEndKind[F][R]) then Exit;
+  end;
+  if F < 0 then Exit;
+  Cap := OEndInl[F][R];
+  for K := 0 to High(OB[B].Preds) do
+  begin
+    P := OB[B].Preds[K];
+    if (OEndShape[P][R] <> nil) and (OEndInl[P][R] < Cap) then Cap := OEndInl[P][R];
+  end;
+  Fb := -1;
+  for K := 0 to High(OB[B].Preds) do
+    if OEndShape[OB[B].Preds[K]][R] = nil then
+    begin
+      if Fb < 0 then
+      begin
+        Fb := OUsedSoon(B, R);
+        if Fb < 0 then Exit;
+      end;
+      P := OB[B].Preds[K];
+      Saved := Copy(OMap);
+      Move(OB[P].EndMap[0], OMap[0], ORegs * SizeOf(Integer));
+      ORepair(P, OB[B].StartPC, R, OEndShape[F][R], OEndKind[F][R], Cap, Fb);
+      Move(Saved[0], OMap[0], ORegs * SizeOf(Integer));
+      if OFail then Exit;
+      OEndShape[P][R] := OEndShape[F][R]; OEndKind[P][R] := OEndKind[F][R]; OEndInl[P][R] := Cap;
+      OEndCap[P][R] := 0;
+    end;
+end;
+
+{ the end of block B: what a loop header it jumps back to assumes of each register (OLoopFacts), checked again when
+  B lost it }
+procedure OLatchRepair(B: Integer);
+var H, R: Integer;
+begin
+  if (OB[B].NSucc <> 1) or (OB[B].Term = otExit) then Exit;
+  H := OB[B].Succ[0];
+  if (OB[H].RPO > OB[B].RPO) or (OAsmShape[H] = nil) then Exit;
+  for R := 0 to ORegs - 1 do
+  begin
+    if OAsmShape[H][R] = nil then Continue;
+    if (OFactShape[R] = OAsmShape[H][R]) and ((OAsmKind[H][R] = 255) or (OFactKind[R] = OAsmKind[H][R])) and
+       (OFactInl[R] >= OAsmInl[H][R]) then Continue;
+    ORepair(B, OB[H].StartPC, R, OAsmShape[H][R], OAsmKind[H][R], OAsmInl[H][R], OAsmFb[H][R]);
+    if OFail then Exit;
+    OFactShape[R] := OAsmShape[H][R]; OFactKind[R] := OAsmKind[H][R]; OFactInl[R] := OAsmInl[H][R];
   end;
 end;
 
@@ -2743,7 +2932,7 @@ function OBuildSSA: Boolean;
 var Stack: array of Integer; Idx: array of Integer; NS, B, S, K, R, P, PC, N, V, Ph, L: Integer;
   Flushed, SavedMap: array of Integer;
   Phis: array of record B, R, N: Integer; end; NPhis: Integer; Visited: array of Boolean;
-  FactS: PShape; FactK: Byte; FactC, FactI: Word;
+  FactS: PShape; FactK: Byte; FactC, FactI: Word; NR, WF, WT: Integer; ERd: array[0..63] of Integer;
 begin
   Result := False;
   FactS := nil; FactK := 255;
@@ -2787,6 +2976,8 @@ begin
   SetLength(OEndCap, OBCount);
   SetLength(OFactInl, ORegs);
   SetLength(OEndInl, OBCount);
+  SetLength(OAsmShape, 0); SetLength(OAsmKind, 0); SetLength(OAsmInl, 0); SetLength(OAsmFb, 0);
+  SetLength(OAsmShape, OBCount); SetLength(OAsmKind, OBCount); SetLength(OAsmInl, OBCount); SetLength(OAsmFb, OBCount);
   SetLength(OEndShape, OBCount);
   SetLength(OEndKind, OBCount);
   NPhis := 0;
@@ -2878,6 +3069,7 @@ begin
           if (OB[OB[B].Preds[P]].RPO >= OB[B].RPO) or (OEndShape[OB[B].Preds[P]] = nil) then V := 0;
       if V = 1 then
       begin
+        for R := 0 to ORegs - 1 do OJoinRepair(B, R);
         S := OB[B].Preds[0];
         for R := 0 to ORegs - 1 do
         begin
@@ -2921,8 +3113,19 @@ begin
         if OFail then Exit;
         { a captured register's unboxed value is the instruction's only: VStack holds it }
         for R := 0 to High(OCapList) do OMap[OCapList[R]] := -1;
-        { an embedded instruction can change any object's shape; a write forgets its register's }
-        if OEmbed[PC] then
+        { an embedded instruction can change any object's shape (typeof and not none: they forget what they write,
+          and the objects allocated since the last other embed); a write forgets its register's }
+        if OEmbed[PC] and OEmbedKeeps(PC) then
+        begin
+          FillChar(OFactCap[0], ORegs * SizeOf(Word), 0);
+          OEmbedSets(OIns(PC), ERd, NR, WF, WT);
+          if WF >= 0 then
+            for R := WF to Min(WT, ORegs - 1) do
+            begin
+              OFactShape[R] := nil; OFactKind[R] := 255; OFactInl[R] := 0;
+            end;
+        end
+        else if OEmbed[PC] then
         begin
           FillChar(OFactShape[0], ORegs * SizeOf(PShape), 0);
           FillChar(OFactKind[0], ORegs, 255);
@@ -2945,6 +3148,8 @@ begin
           end;
         end;
       end;
+    if B > 0 then OLatchRepair(B);
+    if OFail then Exit;
     SetLength(OEndShape[B], ORegs);
     SetLength(OEndKind[B], ORegs);
     Move(OFactShape[0], OEndShape[B][0], ORegs * SizeOf(PShape));
@@ -3241,8 +3446,9 @@ begin
     end
     else if HasValue(N) and (ON[N].First <> MaxInt) then
     begin
-      { never used: a register for its own def }
+      { never used: a register for its own def (a compare's dropped: its branch tests the flags) }
       ON[N].Last := ON[N].First;
+      if ON[N].Op in [onCmpI, onCmpD] then ON[N].Dead := True;
       Sorted[NW] := N; Inc(NW);
     end;
   { insertion sort by First (regions are small) }
@@ -4110,6 +4316,7 @@ begin
       end;
     onCmpI:
       begin
+        if ON[N].Dead then Exit;
         OLoadG(jCX, ON[N].X);
         OLoadG(jDX, ON[N].Y);
         AluRR($39, jCX, jDX, False);
@@ -4118,6 +4325,7 @@ begin
       end;
     onCmpD:
       begin
+        if ON[N].Dead then Exit;
         OLoadX(0, ON[N].X);
         OLoadX(1, ON[N].Y);
         CC := OUcomi(ON[N].Imm);
@@ -4402,6 +4610,31 @@ begin
         MovMR(jBX, ON[N].Reg * 8, jAX);
       end;
     onEntryHolder: OPropHolder(N, OHoldE[Integer(ON[N].Imm and $FFFFFFFF)], ofbElem);
+    onFactCheck:
+      begin
+        L := Integer(ON[N].Imm and $FFFFFFFF);
+        OLdTag(OFChk[L].R);
+        AluRR($31, jAX, jR13, True);
+        MovRR(jDX, jAX);
+        ShiftRI(5, jDX, 48, True);
+        OJccGuardFb(ccNE, N, ofbElem);
+        CmpBMI(jAX, 4, ckObject);
+        OJccGuardFb(ccNE, N, ofbElem);
+        MovRI(jCX, JitPin(OFChk[L].Shape));
+        CmpRM(jCX, jAX, PtrInt(@PObj(nil)^.Shape));
+        OJccGuardFb(ccNE, N, ofbElem);
+        if OFChk[L].Kind <> 255 then
+        begin
+          CmpBMI(jAX, PtrInt(@PObj(nil)^.OKind), OFChk[L].Kind);
+          OJccGuardFb(ccNE, N, ofbElem);
+        end;
+        if OFChk[L].Cap > 0 then
+        begin
+          MovzxWRM(jCX, jAX, PtrInt(@PObj(nil)^.InlineCap));
+          AluRI(7, jCX, OFChk[L].Cap, False);
+          OJccGuardFb(ccB, N, ofbElem);
+        end;
+      end;
     onEntryShape:
       begin
         R := Integer(ON[N].Imm and $FFFFFFFF);
@@ -5264,21 +5497,31 @@ end;
 procedure OTagTruthy(B: Integer);
 var G: Integer; LT: array[0..5] of Integer; LF: array[0..6] of Integer; NT, NF, LNI, LNP, LNO, LE, K: Integer;
   procedure Cmp(V: TValue); begin MovRI(jCX, V); AluRR($39, jAX, jCX, True); end;
+  procedure Consts;
+  begin
+    Cmp(VTrue); LT[NT] := JccFwd(ccE); Inc(NT);
+    Cmp(VFalse); LF[NF] := JccFwd(ccE); Inc(NF);
+    Cmp(VUndefined); LF[NF] := JccFwd(ccE); Inc(NF);
+    Cmp(VNull); LF[NF] := JccFwd(ccE); Inc(NF);
+  end;
+  { an int's (edx its tag): truthy unless 0 }
+  procedure IntTest;
+  begin
+    AluRI(7, jDX, TAG_INT_HI, False);
+    LNI := JccFwd(ccNE);
+    AluRR($85, jAX, jAX, False);
+    LT[NT] := JccFwd(ccNE); Inc(NT);
+    LF[NF] := JmpFwd; Inc(NF);
+    PatchHere(LNI);
+  end;
 begin
   G := OB[B].TermGuard;
   NT := 0; NF := 0;
   MovRM(jAX, jBX, OB[B].TermX * 8);
-  Cmp(VTrue); LT[NT] := JccFwd(ccE); Inc(NT);
-  Cmp(VFalse); LF[NF] := JccFwd(ccE); Inc(NF);
-  Cmp(VUndefined); LF[NF] := JccFwd(ccE); Inc(NF);
-  Cmp(VNull); LF[NF] := JccFwd(ccE); Inc(NF);
+  { a register that held a pointer when the region compiled: a pointer first, else the constants and an int }
+  if OB[B].TermCC = 0 then Consts;
   TagOf(jDX, jAX);
-  AluRI(7, jDX, TAG_INT_HI, False);
-  LNI := JccFwd(ccNE);
-  AluRR($85, jAX, jAX, False);
-  LT[NT] := JccFwd(ccNE); Inc(NT);
-  LF[NF] := JmpFwd; Inc(NF);
-  PatchHere(LNI);
+  if OB[B].TermCC = 0 then IntTest;
   AluRI(7, jDX, TAG_PTR_HI, False);
   LNP := JccFwd(ccNE);
   MovRR(jCX, jAX);
@@ -5296,6 +5539,11 @@ begin
   LT[NT] := JccFwd(ccNE); Inc(NT);
   LF[NF] := JmpFwd; Inc(NF);
   PatchHere(LNP);
+  if OB[B].TermCC <> 0 then
+  begin
+    IntTest;
+    Consts;
+  end;
   MovRI(jCX, DOUBLE_LIMIT);
   AluRR($39, jAX, jCX, True);
   OJccGuardFb(ccAE, G, ofbTagCmp);
@@ -5697,7 +5945,7 @@ begin
           OLeaveNoteReg := ON[G].Reg;
           OLeaveNotePC := OSites[ON[G].Imm].K;
         end;
-        if ON[G].Op in [onEntryShape, onEntryHolder] then OLeaveFbPC := Integer(ON[G].Imm shr 32);
+        if ON[G].Op in [onEntryShape, onEntryHolder, onFactCheck] then OLeaveFbPC := Integer(ON[G].Imm shr 32);
         if OGJ[K].Fb = OFB_EXIT then OLeave(ON[G].FS, ON[G].FSN, ON[G].PC, 0, Epi)
         else OLeave(ON[G].FS, ON[G].FSN, ON[G].PC, OGJ[K].Fb, Epi);
         OLeaveFbPC := -1;
@@ -6334,6 +6582,36 @@ begin
         end;
       end;
   end;
+end;
+
+{ whether register R tested for truthiness at K is likely a pointer: not a boolean an operator gave, and its value as
+  OSpecValue speculates it, or, read from an array's elements, the first element that array holds now (the frame's
+  own value of an inlined callee's register may be one of another call) }
+function OTruthyPtr(K, R: Integer): Boolean;
+var V: TValue; P, J, N: Integer; I: QWord; A: PValueArray;
+begin
+  Result := False;
+  if OSpecFr = nil then Exit;
+  P := OWriterOf(K, R);
+  N := 0;
+  while (P >= 0) and (OOpOf(OIns(P)) = opMov) and (N < 4) do
+  begin
+    P := OWriterOf(P, OB_(OIns(P)));
+    Inc(N);
+  end;
+  if (P >= 0) and (OOpOf(OIns(P)) in [opNot, opEq, opNe, opSEq, opSNe, opLt, opLe, opGt, opGe, opIn, opInstanceof]) then
+    Exit;
+  V := OSpecValue(OSpecFr, K, R, 0);
+  if IsPtr(V) then Exit(True);
+  if (P < 0) or (OOpOf(OIns(P)) <> opGetElem) then Exit;
+  I := OIns(P);
+  V := OSpecValue(OSpecFr, P, OB_(I), 0);
+  if not IsObject(V) or (ObjOf(V)^.Elements = nil) then Exit;
+  A := ObjOf(V)^.Elements;
+  N := A^.Len;
+  if N > 16 then N := 16;
+  for J := 0 to N - 1 do
+    if A^.Data[J] <> VHole then Exit(IsPtr(A^.Data[J]));
 end;
 
 { the native call instruction K calls as far as OSpecValue tells (nil none) }

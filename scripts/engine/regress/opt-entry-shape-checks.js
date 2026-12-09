@@ -1,8 +1,8 @@
 // optimized regions check a property receiver that no instruction of the region writes once at their entry (its
 // shape, kind and inline capacity), and the prototype holders of one-shape gets in loops that change no shape; the
 // loop's accesses then skip those checks. A later entry with another object, an object of the same shape with a
-// smaller inline capacity, or a prototype changed between entries must fail the entry's check, and a loop that runs
-// code which can change a shape keeps no shape it knew before
+// smaller inline capacity, or a prototype changed between entries must fail the entry's check, and after a loop
+// iteration or a branch that runs code which can change a shape, what was known holds only once checked again
 let bad = 0;
 function check(what, got, want) { if (!Object.is(got, want)) { bad++; console.log('FAIL', what, got, want); } }
 
@@ -82,7 +82,7 @@ function sumM(o, n) { let s = 0; for (let i = 0; i < n; i++) s += o.m() + o.v; r
 }
 
 // a loop that runs code which changes its receiver's shape (its prototype swapped): what the code before the loop
-// knew of it does not hold in the loop
+// knew of it holds in the loop only while the loop's end checks it again
 const P1 = { k: TAG }, P2 = { k: 0 };
 function swapProto(o) { Object.setPrototypeOf(o, P2); }
 function makeP1() { const o = Object.create(P1); o.c = TAG; return o; }
@@ -98,6 +98,25 @@ function loopCall(o, n, at) {
   let wrong = 0;
   for (let r = 0; r < 200; r++) if (loopCall(makeP1(), 8, r & 7) !== 2 + (r & 7)) wrong++;
   check('swapped', wrong, 0);
+}
+
+// a join after a branch that swaps the receiver's prototype: the branch's end checks again what the other way knows
+function joinRead(o, n, at) {
+  let c = 0;
+  for (let i = 0; i < n; i++) {
+    if (o.c === TAG) c++;
+    if (i === at) swapProto(o);
+    if (o.k === TAG) c += 2;
+  }
+  return c;
+}
+{
+  let ok = true;
+  for (let r = 0; r < 3000; r++) if (joinRead(makeP1(), 8, -1) !== 24) { ok = false; check('join round ' + r, joinRead(makeP1(), 8, -1), 24); break; }
+  check('join', ok, true);
+  let wrong = 0;
+  for (let r = 0; r < 200; r++) if (joinRead(makeP1(), 8, r & 7) !== 8 + 2 * (r & 7)) wrong++;
+  check('join swapped', wrong, 0);
 }
 
 console.log(bad === 0 ? 'ok' : 'bad ' + bad);

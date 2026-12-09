@@ -778,6 +778,10 @@ const
   OPT_HOT = 1000;                  { a template's function entries and loop iterations in baseline code before its
                                      region is optimized (Goccia.Opt.inc) }
   OPT_MAX_DEOPTS = 200;
+  { feedback bits the baseline's opJT / opJF set at its instruction: an object tested, undefined or null tested (the
+    optimizing tier tests a pointer first where only the first was seen) }
+  OPT_FB_TRUTHY_PTR = 64;
+  OPT_FB_TRUTHY_NULLISH = 128;
 
 { template T's feedback bytes (TFuncTemplate.OptFb), made zeroed on first use: one set per template, shared by its
   own regions and every region that inlines it, so what one learns the others speculate with }
@@ -3344,7 +3348,8 @@ begin
       end;
     opJT, opJF:
       begin
-        { true, false, undefined, null and ints decided here; anything else is the interpreter's ToBool }
+        { true, false, undefined, null and ints decided here; anything else is the interpreter's ToBool. An object
+          and undefined or null mark the template's feedback (OPT_FB_TRUTHY_PTR, OPT_FB_TRUTHY_NULLISH) }
         MovRM(jAX, jBX, A * 8);
         MovRI(jCX, VTrue);
         AluRR($39, jAX, jCX, True);
@@ -3354,10 +3359,10 @@ begin
         if Op = opJF then JccPC(ccE, PC + 1 + C) else L1 := JccFwd(ccE);
         MovRI(jCX, VUndefined);
         AluRR($39, jAX, jCX, True);
-        if Op = opJF then JccPC(ccE, PC + 1 + C) else L2 := JccFwd(ccE);
+        L2 := JccFwd(ccE);
         MovRI(jCX, VNull);
         AluRR($39, jAX, jCX, True);
-        if Op = opJF then JccPC(ccE, PC + 1 + C) else L3 := JccFwd(ccE);
+        L3 := JccFwd(ccE);
         TagOf(jDX, jAX);
         AluRI(7, jDX, TAG_INT_HI, False);
         L4 := JccFwd(ccE);
@@ -3370,6 +3375,8 @@ begin
         L6 := JccFwd(ccNE);
         TestBMI(jCX, 5, cfEmulatesUndefined);
         LS := JccFwd(ccNE);
+        MovRI(jCX, QWord(PtrUInt(OTplFb(T) + PC)));
+        JB($80); JB($09); JB(OPT_FB_TRUTHY_PTR);   { or byte [rcx], OPT_FB_TRUTHY_PTR }
         if Op = opJT then JmpPC(PC + 1 + C) else LA := JmpFwd;
         PatchHere(L6);
         CmpBMI(jCX, 4, ckString);
@@ -3388,12 +3395,18 @@ begin
         PatchHere(L4);
         AluRR($85, jAX, jAX, False);
         if Op = opJT then JccPC(ccNE, PC + 1 + C) else JccPC(ccE, PC + 1 + C);
+        L4 := JmpFwd;
+        { undefined and null: marked, then falsy }
+        PatchHere(L2); PatchHere(L3);
+        MovRI(jCX, QWord(PtrUInt(OTplFb(T) + PC)));
+        JB($80); JB($09); JB(OPT_FB_TRUTHY_NULLISH);   { or byte [rcx], OPT_FB_TRUTHY_NULLISH }
+        if Op = opJF then JmpPC(PC + 1 + C);
+        PatchHere(L4);
         PatchHere(CC);
         PatchHere(L5);
         if Op = opJF then PatchHere(LA);
         { JT: the falsy values fall through here; JF: true does }
         PatchHere(L1);
-        if Op = opJT then begin PatchHere(L2); PatchHere(L3); end;
       end;
     opAddI, opSubI, opIncI:
       begin
