@@ -337,7 +337,7 @@ A host prelude is registered in `InstallHostGlobals` as above. A new realm of a 
 
 ## Step 3: structuredClone and Heap Snapshots
 
-- **structuredClone** is `web.js`'s. It refuses an object of a native kind it does not know (`plainCloneable` accepts only `okPlain`, `okArray` and `okArgumentsOrd`) and an instance of any prelude class, with a `DataCloneError`. A cloneable type needs a branch in `structuredClone`'s `clone` function, brand-checked through an intrinsic captured at the top of the section, before the plain-object case.
+- **structuredClone** is `web.js`'s. It refuses an object of a native kind it does not know (`plainCloneable` accepts only `okPlain`, `okArray` and `okArgumentsOrd`) and an instance of any prelude class, with a `DataCloneError`. An instance of a prelude class is recognized by its private fields: a private name that prelude code makes is marked as an internal slot's (`kfBuiltinSlot`, `HasBuiltinSlot` in `Goccia.Core`), so an object holding one is refused whatever its prototype is now, and an object that only inherits from the class's prototype is copied as a plain object. A prelude type is covered with no step of its own as long as it keeps its internal slots in private fields, as the checklist below asks; state kept in a `WeakMap` or a closure instead leaves its instances cloning as plain objects. A cloneable type needs a branch in `structuredClone`'s `clone` function, brand-checked through an intrinsic captured at the top of the section, before the plain-object case.
 - **Heap snapshots** (`Goccia.HeapSnapshot`) refuse every object kind without a codec, which `GocciaTestRunner --heap-snapshots` reports as refused, not failed. Add the kind to `KindName` so the refusal names it.
 
 ## Step 4: Tests
@@ -454,7 +454,7 @@ Use this checklist when adding a new built-in type:
 - [ ] Native: every method brand-checks `this`; values rooted across allocation and calls; write barrier on direct pointer stores
 - [ ] Native: Init procedure with `AddRoot` and `RealmVals` for each threadvar it fills
 - [ ] Native: Init procedure called from `InitIntrinsics` in `Goccia.Engine`, after what it reads
-- [ ] Prelude: internal slots as private fields, `markIntrinsic` on the class, intrinsics captured, UTF-8 text
+- [ ] Prelude: internal slots as private fields (structuredClone recognizes an instance by them), `markIntrinsic` on the class, intrinsics captured, UTF-8 text
 - [ ] New prelude file: `GOCCIA_PRELUDES` row and bound in `build.pas`, `{$I}` of the generated include, installed by an Init procedure or `InstallHostGlobals`
 - [ ] `Symbol.toStringTag` on the prototype
 - [ ] structuredClone branch in `web.js` (if cloneable); `KindName` entry in `Goccia.HeapSnapshot` (native kinds)

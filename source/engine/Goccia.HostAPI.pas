@@ -590,10 +590,16 @@ begin
 end;
 
 { plainCloneable(v): an ordinary object structuredClone copies property by property (a plain object, an array or
-  an unmapped arguments object), not an exotic or platform object it cannot serialize }
+  an unmapped arguments object), not an exotic or platform object it cannot serialize. An instance of a prelude's
+  class is an ordinary object here, its internal slots private elements: it is told apart by those elements, which
+  only the class's own code can add (HasBuiltinSlot), not by its prototype, which a script can change and any
+  ordinary object can share (HTML StructuredSerializeInternal throws for a value with an internal slot other than
+  [[Prototype]], [[Extensible]] or [[PrivateElements]], or a platform object, and copies any other ordinary object's
+  own properties) }
 function Host_PlainCloneable(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
-  Res := MkBool((Argc >= 1) and IsObject(Args[1]) and (ObjOf(Args[1])^.OKind in [okPlain, okArray, okArgumentsOrd]));
+  Res := MkBool((Argc >= 1) and IsObject(Args[1]) and (ObjOf(Args[1])^.OKind in [okPlain, okArray, okArgumentsOrd]) and
+    not HasBuiltinSlot(ObjOf(Args[1])));
   Result := True;
 end;
 
@@ -1808,13 +1814,6 @@ begin
   PushAt(At, MkNumber(MultiByteStatePack(Counted)));
   Res := RootAt(At);
   PopRoots(2);
-  Result := True;
-end;
-
-{ isBytecode(f): f is a compiled JS function (a prelude's or a script's), not a native one }
-function Host_IsBytecode(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-begin
-  Res := MkBool((Argc >= 1) and IsObject(Args[1]) and (ObjOf(Args[1])^.OKind = okFunction));
   Result := True;
 end;
 
@@ -3710,7 +3709,6 @@ begin
   DefineNative(RootAt(TempTop - 1), 'encodingName', Host_EncodingName, 1);
   DefineNative(RootAt(TempTop - 1), 'singleByteDecode', Host_SingleByteDecode, 3);
   DefineNative(RootAt(TempTop - 1), 'multiByteDecode', Host_MultiByteDecode, 5);
-  DefineNative(RootAt(TempTop - 1), 'isBytecode', Host_IsBytecode, 1);
   DefineNative(RootAt(TempTop - 1), 'hrNow', Host_HrNow, 0);
   DefineNative(RootAt(TempTop - 1), 'writeLine', Host_WriteLine, 1);
   DefineNative(RootAt(TempTop - 1), 'semver', Host_Semver, 6);

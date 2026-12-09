@@ -8490,8 +8490,9 @@ begin
   N := E^.Taken[CurRealm];
   if N = E^.KeyCount then
   begin
-    { the first realm to evaluate the instruction an Nth time }
-    Result := XPrivateKey(Name);
+    { the first realm to evaluate the instruction an Nth time: a name only prelude code holds, marked as an internal
+      slot's (kfBuiltinSlot) }
+    Result := NewKeyAtom(StrToUnicode(Name), kfPrivate or kfBuiltinSlot);
     E := @PreludePriv[I];
     if E^.KeyCount >= Length(E^.Keys) then
     begin

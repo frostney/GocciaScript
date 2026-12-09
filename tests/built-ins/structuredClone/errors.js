@@ -225,8 +225,11 @@ test("clones a DOMException into an object with Error.isError true", () => {
   expect(Error.isError(clone)).toBe(true);
 });
 
-test("throws DataCloneError for Object.create(DOMException.prototype)", () => {
-  const cloneFake = () => structuredClone(Object.create(DOMException.prototype));
-  expect(cloneFake).toThrow(DOMException);
-  expect(cloneFake).toThrow(expect.objectContaining({ name: "DataCloneError", code: 25 }));
+// an ordinary object that only inherits from DOMException.prototype has no
+// [[ErrorData]] and none of a DOMException's slots: HTML's last step copies it
+test("clones Object.create(DOMException.prototype) as an empty plain object", () => {
+  const clone = structuredClone(Object.create(DOMException.prototype));
+  expect(clone instanceof DOMException).toBe(false);
+  expect(Object.getPrototypeOf(clone)).toBe(Object.prototype);
+  expect(clone).toEqual({});
 });

@@ -17,7 +17,6 @@
   const toWellFormed = uncurryThis(String.prototype.toWellFormed);
   const StringPrototypeSlice = uncurryThis(String.prototype.slice), ArrayPrototypeJoin = uncurryThis(Array.prototype.join);
   const StringPrototypeStartsWith = uncurryThis(String.prototype.startsWith);
-  const WeakMapPrototypeGet = uncurryThis(WeakMap.prototype.get), WeakMapPrototypeSet = uncurryThis(WeakMap.prototype.set);
   const usv = v => toWellFormed(String(v));
   // urlSet's setter kinds: Goccia.URL.Parser's TGocciaURLStateOverride ordinals
   const SET_PROTOCOL = 0, SET_HOST = 1, SET_HOSTNAME = 2, SET_PORT = 3, SET_PATHNAME = 4, SET_SEARCH = 5, SET_HASH = 6;
@@ -184,9 +183,17 @@
   // the iterators see the list as it changes (an index into the owner's current pairs)
   const IteratorProto = Object.getPrototypeOf(Object.getPrototypeOf([][Symbol.iterator]()));
   const ParamsIteratorProto = Object.create(IteratorProto);
-  const iterState = new WeakMap();
+  // an iterator's state is its internal slot, a private field that only this class adds (the return of its base
+  // hands it the object to add it to): next and structuredClone (which refuses an iterator) see it whatever prototype
+  // the iterator has, and an object that only inherits from the iterator prototype lacks it
+  let iterState;
+  class ParamsIteratorSlots extends class { constructor(o) { return o; } } {
+    #state;
+    constructor(o, state) { super(o); this.#state = state; }
+    static { iterState = (o) => (o !== null && typeof o === 'object' && #state in o ? o.#state : undefined); }
+  }
   hidden(ParamsIteratorProto, 'next', function next() {
-    const st = WeakMapPrototypeGet(iterState, this);
+    const st = iterState(this);
     if (st === undefined) throw new TypeError('next method called on incompatible receiver');
     const list = listOf(st.owner);
     if (st.i >= list.length) return { value: undefined, done: true };
@@ -195,9 +202,7 @@
   });
   defineProperty(ParamsIteratorProto, Symbol.toStringTag, { __proto__: null, value: 'URLSearchParams Iterator', configurable: true });
   function makeIterator(owner, kind) {
-    const it = ObjectCreate(ParamsIteratorProto);
-    WeakMapPrototypeSet(iterState, it, { i: 0, kind, owner });
-    return it;
+    return new ParamsIteratorSlots(ObjectCreate(ParamsIteratorProto), { i: 0, kind, owner });
   }
   hidden(URLSearchParams.prototype, Symbol.iterator, URLSearchParams.prototype.entries);
   defineProperty(URLSearchParams.prototype, Symbol.toStringTag, { __proto__: null, value: 'URLSearchParams', configurable: true });
