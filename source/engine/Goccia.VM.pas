@@ -6237,7 +6237,12 @@ begin
         { a native that calls a native that calls it again (join of an array nested 10,000 deep: join, ToString,
           toString, join) recurses on the native stack, which ends before the value stack does }
         if NativeGuardOff then NativeGuardOff := False
-        else if NativeStackLow then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
+        else if NativeStackLow then
+        begin
+          { a deferred property's placeholder (Goccia.LazySetup) stands for the property, whose read or write calls
+            nothing: its build borrows from the margin below the guard (RunSetup), as it would have run at set-up }
+          if not LazyAccessor(O) then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
+        end;
         SavedTop := StackTop;
         Base := StackTop;
         if StackOver(Base + Argc + 2) then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));

@@ -55,6 +55,8 @@ A prelude must keep two properties when it moves out of the engine's set-up:
   `StackLimit`, `STACK_MAX` outside a build. The native stack has no such reserve, so a build borrows from the margin
   kept below the native stack guard (`NativeStackLend`, as a realm's set-up does): its re-entries into the
   interpreter are refused only where a built-in's call is, so a first use made just above the guard still builds.
+  The placeholder's accessor is a call where the property's own read or write is none, so `CallValue` lets it past
+  the guard (`LazyAccessor`).
 - **Builds depend on each other through groups, not globals.** Intl's build forces Temporal's group, and reads
   neither `globalThis.Temporal` nor the namespace, whose properties a script may have changed by then: Temporal's
   group tells Intl when it is built (`whenBuilt`), and Intl saves each class's prototype then, to declare its
@@ -87,7 +89,7 @@ A prelude must keep two properties when it moves out of the engine's set-up:
   and attributes the engine printed before deferred set-up existed (`lazy-setup-listing.txt`), and checks a build
   slowed past the deadline, a host's abort requested inside a build, a run the host ended before its first use, and
   a memory refusal waiting at the first use, and makes first uses from just above the native stack guard at the depths
-  around where the eager engine's `RangeError` starts. `scripts/engine/test262-host/lazy-setup-realms.js` asks a realm that has
+  around where the eager engine's `RangeError` starts, each from starting points 64 bytes apart. `scripts/engine/test262-host/lazy-setup-realms.js` asks a realm that has
   not built Temporal and Intl for their prototypes from another realm. The
   `prelude-intrinsics` tests `lazy-setup-temporal-first.js` and `lazy-setup-intl-first.js` watch a first use with
   every intrinsic wired, the methods' own `length` and `name` and the setters included, and expect no lookup; a

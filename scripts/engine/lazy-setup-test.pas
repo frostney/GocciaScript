@@ -636,7 +636,10 @@ end;
   toString is a bound built-in that makes the first use, so the build starts just above the native stack guard (no
   interpreter re-entry between). Up to some depth the join ends with a TypeError (the first use's result is not a
   primitive) and past it with a RangeError; the depths around where the eager engine changes from one to the other
-  must end the same way with deferred set-up, with no engine fault from a build refused part-way }
+  must end the same way with deferred set-up: no engine fault from a build refused part-way, and no RangeError from
+  the placeholder's own accessor where the eager engine read a plain property. Where the guard falls inside a depth's
+  frames depends on how much stack the run started with, so each depth runs from STACK_SHIFTS starting points
+  STACK_SHIFT_STEP bytes apart, which together span more than one depth's frames }
 function StackSource(const First: UnicodeString; Depth: Integer): UnicodeString;
 begin
   Result := 'const g = ' + First + ';' + LineEnding + 'let a = [{ toString: g }];' + LineEnding +
@@ -670,16 +673,34 @@ begin
   end;
 end;
 
+const
+  STACK_SHIFTS = 24;
+  STACK_SHIFT_STEP = 64;
+
+var
+  StackPadSink: Byte;
+
+{ StackRun with Steps frames of at least STACK_SHIFT_STEP bytes below the caller's (Pad is read after the call, so
+  the frame stays) }
+function StackRunShifted(Steps: Integer; Lazy: Boolean; const Src: UnicodeString): UnicodeString;
+var Pad: array[0..STACK_SHIFT_STEP - 1] of Byte;
+begin
+  FillChar(Pad, SizeOf(Pad), Steps);
+  if Steps > 0 then Result := StackRunShifted(Steps - 1, Lazy, Src)
+  else Result := StackRun(Lazy, Src);
+  StackPadSink := StackPadSink xor Pad[Steps mod STACK_SHIFT_STEP];
+end;
+
 procedure CheckStack;
 const
   FIRSTS: array[0..2] of UnicodeString = ('Reflect.get.bind(null, globalThis, "Temporal")',
     'Reflect.get.bind(null, globalThis, "Intl")', 'Number.prototype.toLocaleString.bind(1234.5, "en")');
 var
-  F, Lo, Hi, Mid, D: Integer; Eg, L: UnicodeString;
+  F, Lo, Hi, Mid, D, Shift: Integer; Src, Eg, L: UnicodeString; Differs: Boolean;
 begin
   for F := Low(FIRSTS) to High(FIRSTS) do
   begin
-    { the eager engine's deepest depth that ends without a RangeError }
+    { the eager engine's deepest depth that ends without a RangeError, unshifted }
     Lo := 1000;
     Hi := 1000000;
     if Pos('RangeError', StackRun(False, StackSource(FIRSTS[F], Lo))) > 0 then
@@ -697,13 +718,22 @@ begin
       Mid := (Lo + Hi) div 2;
       if Pos('RangeError', StackRun(False, StackSource(FIRSTS[F], Mid))) > 0 then Hi := Mid else Lo := Mid;
     end;
-    for D := Lo - 8 to Lo + 8 do
+    for D := Lo - 2 to Lo + 2 do
     begin
-      Eg := StackRun(False, StackSource(FIRSTS[F], D));
-      L := StackRun(True, StackSource(FIRSTS[F], D));
-      if L <> Eg then
-        Fail('stack: ' + FIRSTS[F] + ' at depth ' + IntToStr(D) + ' (the eager engine''s RangeError starts at ' +
-          IntToStr(Hi) + ')' + LineEnding + '--- deferred' + LineEnding + L + LineEnding + '--- eager' + LineEnding + Eg);
+      Src := StackSource(FIRSTS[F], D);
+      Differs := False;
+      Shift := 0;
+      while (Shift < STACK_SHIFTS) and not Differs do
+      begin
+        Eg := StackRunShifted(Shift, False, Src);
+        L := StackRunShifted(Shift, True, Src);
+        Differs := L <> Eg;
+        if Differs then
+          Fail('stack: ' + FIRSTS[F] + ' at depth ' + IntToStr(D) + ', ' + IntToStr(Shift) + ' frames down (the ' +
+            'eager engine''s RangeError starts at ' + IntToStr(Hi) + ' unshifted)' + LineEnding + '--- deferred' +
+            LineEnding + L + LineEnding + '--- eager' + LineEnding + Eg);
+        Inc(Shift);
+      end;
     end;
   end;
 end;

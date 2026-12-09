@@ -42,6 +42,8 @@ function LazySlot(P: PObj; S: Integer): Boolean; inline;
   reads P again from a root. False with the exception pending when the build could not start (RunSetup: a run a limit
   or the host has ended) }
 function LazyMaterialize(P: PObj; S: Integer): Boolean;
+{ whether the native function O is a placeholder's getter and setter (CallValue lets it past the native stack guard) }
+function LazyAccessor(O: PObj): Boolean;
 { every build still waiting, run now; False with the exception pending as LazyMaterialize }
 function LazyRunAll: Boolean;
 { the natives a prelude declares its deferred part with: group(build), property(group, object, key, attributes),
@@ -460,6 +462,11 @@ var G: Integer;
 begin
   GroupArg(Args, Argc, 1, G);
   Result := Force(G, False, Res);
+end;
+
+function LazyAccessor(O: PObj): Boolean;
+begin
+  Result := O^.Native = Pointer(@LazyAccess);
 end;
 
 { a placeholder's getter (no argument) and setter (one): the build, then the property read or written on the
