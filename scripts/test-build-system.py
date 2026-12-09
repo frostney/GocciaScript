@@ -209,7 +209,7 @@ with tempfile.TemporaryDirectory(prefix="goccia-build-check-") as directory:
         "program Clean; uses SysUtils; var D: string; begin "
         "D := GetTempDir(False) + 'made'; CreateDir(D); WriteLn('temp ', D); RemoveDir(D); end.\n")
     output = run("tests", "--test=Alpha", "--run-tests")
-    assert f"temp {outer_temp}{os.sep}goccia-unit-tests-" in output, output
+    assert f"temp {outer_temp}{os.sep}goccia-ut-" in output, output
     assert not list(outer_temp.iterdir()), list(outer_temp.iterdir())
     (root / "source/shared/Alpha.Test.pas").write_text(
         "program Leaves; uses SysUtils; begin "
@@ -286,10 +286,10 @@ with tempfile.TemporaryDirectory(prefix="goccia-build-check-") as directory:
     output = run("tests", "--test=Alpha", "--run-tests")
     assert "last variable reached" in output, output
     for name in ("TEMP", "TMP", "TMPDIR", "GOCCIA_UNIT_TEST_TEMP"):
-        assert f"{name} {outer_temp}{os.sep}goccia-unit-tests-" in output, (name, output)
+        assert f"{name} {outer_temp}{os.sep}goccia-ut-" in output, (name, output)
     output = run_script(success=True)
     for name in ("TEMP", "TMP", "TMPDIR", "GOCCIA_UNIT_TEST_TEMP"):
-        assert f"{name} {outer_temp}{os.sep}goccia-unit-tests." in output, (name, output)
+        assert f"{name} {outer_temp}{os.sep}goccia-ut." in output, (name, output)
     assert "1 unit test programs run; 0 failed; 0 left something in the temp folder" in output, output
     env.clear()
     env.update(saved_env)

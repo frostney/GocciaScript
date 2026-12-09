@@ -136,7 +136,8 @@ function UniqueTempFileName(const APrefix: string): string;
 // faSymLink: without it FindFirst on Linux and macOS reads each entry through
 // its link, leaves out a link whose target is gone, and reports a link to a
 // directory as that directory. A directory a test took its owner's read, write
-// or search permission from gets them back before it is listed. False when
+// or search permission from gets them back before it is listed, and on Windows
+// a file or directory with the read-only attribute loses it first. False when
 // something is still at APath, or cannot be shown to be gone. A path that is
 // not absolute ('.', 'build'), that is a root ('/', 'C:\'), or that has a
 // '.' or '..' among its names ('/.', '<dir>/sub/..', '<link>/.') is never a
@@ -258,6 +259,9 @@ end;
 procedure RemoveTreeEntry(const APath: string; const AAttributes: LongInt);
 var
   Search: TSearchRec;
+  {$IFDEF MSWINDOWS}
+  Writable: LongInt;
+  {$ENDIF}
 begin
   if (AAttributes and faSymLink) <> 0 then
   begin
@@ -273,6 +277,18 @@ begin
     DeleteFile(APath);
     Exit;
   end;
+  {$IFDEF MSWINDOWS}
+  // Windows removes neither a file nor a directory that has the read-only
+  // attribute, which git gives every object file it writes. A link keeps its
+  // attributes: it went above, and setting them could reach its target.
+  if (AAttributes and faReadOnly) <> 0 then
+  begin
+    Writable := AAttributes and not (faReadOnly or faDirectory);
+    if Writable = 0 then
+      Writable := faNormal;
+    FileSetAttr(APath, Writable);
+  end;
+  {$ENDIF}
   if (AAttributes and faDirectory) = 0 then
   begin
     DeleteFile(APath);

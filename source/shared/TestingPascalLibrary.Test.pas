@@ -31,6 +31,7 @@ type
     procedure TestRemoveTempTreeRefusesADotName;
     procedure TestRunnerTempFolderIsTheOneRead;
     procedure TestRemoveTempTreeLeavesAJunctionTargetWhole;
+    procedure TestRemoveTempTreeRemovesReadOnlyEntries;
   public
     procedure SetupTests; override;
   end;
@@ -117,10 +118,15 @@ begin
   {$IFDEF MSWINDOWS}
   Test('RemoveTempTree removes a junction, not what is in its target',
     TestRemoveTempTreeLeavesAJunctionTargetWhole);
+  Test('RemoveTempTree removes read-only files and a read-only directory',
+    TestRemoveTempTreeRemovesReadOnlyEntries);
   {$ELSE}
   Skip('RemoveTempTree removes a junction, not what is in its target',
     TestRemoveTempTreeLeavesAJunctionTargetWhole,
     'junctions exist only on Windows');
+  Skip('RemoveTempTree removes read-only files and a read-only directory',
+    TestRemoveTempTreeRemovesReadOnlyEntries,
+    'the read-only attribute is a Windows notion');
   {$ENDIF}
 end;
 
@@ -559,6 +565,33 @@ begin
   finally
     RemoveOutsideDir(Outside);
   end;
+end;
+{$ELSE}
+begin
+end;
+{$ENDIF}
+
+procedure TTestingPascalLibraryTests.TestRemoveTempTreeRemovesReadOnlyEntries;
+{$IFDEF MSWINDOWS}
+var
+  Root, Directory: string;
+begin
+  Root := CreateUniqueTempDir('goccia-remove-tree-');
+  Directory := Root + PathDelim + 'objects';
+  CreateDir(Directory);
+  WriteTestFile(Directory + PathDelim + 'only', 'only');
+  WriteTestFile(Directory + PathDelim + 'archived', 'archived');
+  // as git leaves an object file, with and without another attribute beside
+  // read-only, in a directory that is read-only too
+  Expect<Integer>(FileSetAttr(Directory + PathDelim + 'only',
+    faReadOnly)).ToBe(0);
+  Expect<Integer>(FileSetAttr(Directory + PathDelim + 'archived',
+    faReadOnly or faArchive)).ToBe(0);
+  Expect<Integer>(FileSetAttr(Directory, faReadOnly)).ToBe(0);
+  // DeleteFile alone leaves such a file
+  Expect<Boolean>(DeleteFile(Directory + PathDelim + 'only')).ToBe(False);
+  Expect<Boolean>(RemoveTempTree(Root)).ToBe(True);
+  Expect<Boolean>(DirectoryExists(Root)).ToBe(False);
 end;
 {$ELSE}
 begin

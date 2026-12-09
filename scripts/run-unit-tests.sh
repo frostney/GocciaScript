@@ -44,13 +44,19 @@ fi
 # macOS's TMPDIR ends in a slash; a doubled one in the path fails tests that
 # compare a path with its normalized form
 temp_root="${TMPDIR:-/tmp}"
-base="$(mktemp -d "${temp_root%/}/goccia-unit-tests.XXXXXX")" || exit 1
+# Both names are short, and a program's folder is its number in the run, not
+# its file name: a Windows program without long-path support cannot use a path
+# of 260 characters or more, and the package store's tests come within 40 of
+# that from the temp folder alone.
+base="$(mktemp -d "${temp_root%/}/goccia-ut.XXXXXX")" || exit 1
 trap 'chmod -R u+rwx "$base" 2>/dev/null; rm -rf "$base"' EXIT
 
 failed=()
 left=()
+number=0
 for program in "${programs[@]}"; do
-  temp="$base/$(basename "$program")"
+  number=$((number + 1))
+  temp="$base/$number"
   mkdir "$temp" || exit 1
   # a native Windows program needs the Windows form of the path
   temp_for_program="$temp"

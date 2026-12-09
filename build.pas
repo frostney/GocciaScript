@@ -1759,14 +1759,17 @@ const
   TEST_TEMP_ROOT_ATTEMPTS = 100;
 
 { A new directory in the temp folder for this run's test programs, or '' when none could be made. CreateDir fails on
-  a name that is taken, so a directory an earlier process with this id left behind is never used again. }
+  a name that is taken, so a directory an earlier process with this id left behind is never used again. The name is
+  short, and each program's folder in it is its number in the run, as in scripts/run-unit-tests.sh: a Windows program
+  without long-path support cannot use a path of 260 characters or more, and the package store's tests come within
+  40 of that from the temp folder alone. }
 function CreateTestTempRoot: string;
 var
   Attempt: Integer;
 begin
   for Attempt := 1 to TEST_TEMP_ROOT_ATTEMPTS do
   begin
-    Result := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'goccia-unit-tests-' +
+    Result := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'goccia-ut-' +
       IntToStr(GetProcessID) + '-' + IntToStr(Attempt);
     if CreateDir(Result) then
       Exit;
@@ -1796,7 +1799,7 @@ var
   Workers: array of TTestBuildThread;
   NextTest, K, ActiveJobs: Integer;
   Failed: Boolean;
-  Output, Executable, TempRoot, TempDir, Leftovers: string;
+  Output, Executable, TempRoot, TempName, TempDir, Leftovers: string;
   Status: Integer;
   Listed: Boolean;
 begin
@@ -1869,7 +1872,8 @@ begin
     {$IFDEF MSWINDOWS}
     Executable := Executable + '.exe';
     {$ENDIF}
-    TempDir := TempRoot + DirectorySeparator + ExtractFileName(Executable);
+    TempName := IntToStr(K + 1);
+    TempDir := TempRoot + DirectorySeparator + TempName;
     if not CreateDir(TempDir) then
     begin
       WriteLn('Could not create the temp folder ', TempDir);
@@ -1882,7 +1886,7 @@ begin
     if Status = TEST_PROGRAM_NOT_STARTED then
       WriteLn('Could not run ', Executable);
     Listed := ListDirectoryEntryNames(TempDir, Leftovers);
-    RemoveTestTempDir(TempRoot, ExtractFileName(Executable), TempDir);
+    RemoveTestTempDir(TempRoot, TempName, TempDir);
     if not Listed then
       WriteLn('Test program removed its temp folder or took its permissions away, so it cannot be shown empty')
     else if Leftovers <> '' then
