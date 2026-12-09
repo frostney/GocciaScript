@@ -76,6 +76,7 @@ const
   PROP_ICCHK = Int64(1) shl 43;  { that add transition still in the store's IC (a prototype change forgets it) }
   PROP_EXT = Int64(1) shl 48;    { the receiver checked extensible (a class field's definition, an add's store) }
   PROP_YOUNG = Int64(1) shl 47;  { the receiver allocated by the region since its last embed: no write barrier }
+  PROP_INL = Int64(1) shl 49;    { a get's receiver allocated by the region with the slot inline: no capacity check }
   LEN_ARRAY = 1; LEN_STR = 3;   { (a typed array's length is a prototype getter a script can replace) }
 
   ELEM_ARRAY = 100;   { OElemSpec: an object with an elements store (an array, a plain object's indices) }
@@ -102,9 +103,9 @@ const
 type
   TONode = record
     Op, Kind: Byte;
-    Dead: Boolean;           { an inlined callee's onStoreTag whose register no code reads after it (OEmit drops it,
-                               or keeps it when the region covers the callees' registers); an onInlGuard's: its
-                               this already known to be an object (a shape fact) }
+    Dead: Boolean;           { an inlined callee's onStoreTag or onLoadKTag whose register no code reads after it
+                               (OEmit drops it, or keeps it when the region covers the callees' registers); an
+                               onInlGuard's: its this already known to be an object (a shape fact) }
     X, Y: Integer;
     Imm: Int64;
     PC: Integer;             { a guard's (or a side exit's) instruction to resume at }
@@ -1820,13 +1821,19 @@ begin
   begin
     Result := OPropSlot[PC];
     if (OFactShape[X] = OPropShape[PC]) and (OFactKind[X] = OPropKind[PC]) then Result := Result or PROP_KNOWN;
-    Exit;
+  end
+  else
+  begin
+    E := -1;
+    if OFactShape[X] <> nil then E := OEntryFor(IC, OFactShape[X]);
+    if (E >= 0) and (OFactKind[X] = OICEntry(IC, E)^.Kind) then
+      Result := OICEntry(IC, E)^.Slot or PROP_KNOWN or (Int64(E) shl 44)
+    else Result := PROP_POLY;
   end;
-  E := -1;
-  if OFactShape[X] <> nil then E := OEntryFor(IC, OFactShape[X]);
-  if (E >= 0) and (OFactKind[X] = OICEntry(IC, E)^.Kind) then
-    Result := OICEntry(IC, E)^.Slot or PROP_KNOWN or (Int64(E) shl 44)
-  else Result := PROP_POLY;
+  { its own slot, inline in an object the region allocated (OFactCap: that object's inline capacity) }
+  if ((Result and PROP_POLY) = 0) and (OPropAcc[PC] = nil) and (OPropNat[PC] = 0) and
+     (OICEntry(IC, (Result shr 44) and 7)^.Depth = 0) and (OFactCap[X] > (Result and $FFFFFFFF)) then
+    Result := Result or PROP_INL;
 end;
 
 { what the receiver register X of property get PC (node Imm) is known to be after it }
@@ -1866,7 +1873,7 @@ begin
 end;
 
 { node N, a store of a constant into register R by an inlined callee's instruction PC of block B, dead when no code
-  reads R after it (its frame's undefined filling the most) }
+  reads R after it (its frame's undefined filling the most; a switch's case labels compared with a folded typeof) }
 procedure OMarkDead(N, B, PC, R: Integer);
 begin
   if not OFail and (OVFrame[PC] >= 0) and not OLiveOut(B, PC, R) then ON[N].Dead := True;
@@ -2141,7 +2148,8 @@ begin
           vkBool: N := OEmitNode(B, onConst, vkBool, -1, -1, Ord(V = VTrue));
         else
           begin
-            OEmitNode(B, onLoadKTag, vkNone, A, -1, Int64(PtrUInt(@OVTpl[PC]^.Consts[OCU(I)])));
+            N := OEmitNode(B, onLoadKTag, vkNone, A, -1, Int64(PtrUInt(@OVTpl[PC]^.Consts[OCU(I)])));
+            OMarkDead(N, B, PC, A);
             OMap[A] := -1;
             Exit;
           end;
@@ -2150,7 +2158,8 @@ begin
     opTypeof:
       begin
         { a known kind's atom (OInferKinds' fold; any other typeof is embedded) }
-        OEmitNode(B, onStoreTag, vkNone, A, -1, Int64(OTypeofAtom[PC]));
+        N := OEmitNode(B, onStoreTag, vkNone, A, -1, Int64(OTypeofAtom[PC]));
+        OMarkDead(N, B, PC, A);
         OMap[A] := -1;
         Exit;
       end;
@@ -2596,6 +2605,30 @@ begin
       FillChar(OFactShape[0], ORegs * SizeOf(PShape), 0);
       FillChar(OFactKind[0], ORegs, 255);
       FillChar(OFactCap[0], ORegs * SizeOf(Word), 0);
+      { a merge whose predecessors all come before it: what every one of them knows at its end (a shape and kind
+        they agree on, the smallest inline capacity) }
+      V := Ord((B > 0) and (Length(OB[B].Preds) > 1));
+      if V = 1 then
+        for P := 0 to High(OB[B].Preds) do
+          if (OB[OB[B].Preds[P]].RPO >= OB[B].RPO) or (OEndShape[OB[B].Preds[P]] = nil) then V := 0;
+      if V = 1 then
+      begin
+        S := OB[B].Preds[0];
+        for R := 0 to ORegs - 1 do
+        begin
+          if OEndShape[S][R] = nil then Continue;
+          V := 1;
+          for P := 1 to High(OB[B].Preds) do
+            if (OEndShape[OB[B].Preds[P]][R] <> OEndShape[S][R]) or (OEndKind[OB[B].Preds[P]][R] <> OEndKind[S][R]) then
+              V := 0;
+          if V = 0 then Continue;
+          OFactShape[R] := OEndShape[S][R];
+          OFactKind[R] := OEndKind[S][R];
+          OFactCap[R] := OEndCap[S][R];
+          for P := 1 to High(OB[B].Preds) do
+            if OEndCap[OB[B].Preds[P]][R] < OFactCap[R] then OFactCap[R] := OEndCap[OB[B].Preds[P]][R];
+        end;
+      end;
     end;
     if B > 0 then
       for PC := OB[B].StartPC to OB[B].EndPC do
@@ -3379,6 +3412,31 @@ begin
   OAddCold(1, L, Slot);
 end;
 
+{ property get node N's slot of the object in rax (its receiver's, or the holder's of IC entry E) into rax: read
+  inline directly when the receiver's inline capacity is known to hold it (PROP_INL) or the holder is a prototype
+  (the object its guarded shapes lead to: its inline capacity known now; an object's never changes) that holds
+  it inline }
+procedure OPropSlotLoad(N: Integer; E: PICEntry);
+var S: Integer; H: PObj;
+begin
+  S := Integer(ON[N].Imm and $FFFFFFFF);
+  if (E^.Depth > 0) and (E^.VerMask = 0) then
+  begin
+    if E^.Depth = 1 then H := ObjOf(E^.Shape^.Proto) else H := ObjOf(E^.Holder[E^.Depth - 2]^.Proto);
+    if S < H^.InlineCap then
+    begin
+      MovRM(jAX, jAX, PtrInt(@PObj(nil)^.Slots) + S * 8);
+      Exit;
+    end;
+  end
+  else if (ON[N].Imm and PROP_INL) <> 0 then
+  begin
+    MovRM(jAX, jAX, PtrInt(@PObj(nil)^.Slots) + S * 8);
+    Exit;
+  end;
+  OSlotLoad(S);
+end;
+
 { array set node N's store into a hole (rcx the element's address, rdx the elements): OptHoleStore's store when
   the array's prototypes leave it to a dense store, else the exit (rsi, rdi, r8 - r11 and xmm2 - xmm15 kept as
   OBarrier keeps them) }
@@ -3943,7 +4001,7 @@ begin
         begin
           OPropReceiver(N, True);
           OPropHolder(N, OICEntry(IC, (ON[N].Imm shr 44) and 7));
-          OSlotLoad(Integer(ON[N].Imm and $FFFFFFFF));
+          OPropSlotLoad(N, OICEntry(IC, (ON[N].Imm shr 44) and 7));
         end;
         if ON[N].Kind = vkNone then
         begin
@@ -4566,6 +4624,7 @@ begin
       end;
     onLoadKTag:
       begin
+        if ON[N].Dead then Exit;
         MovRI(jAX, QWord(ON[N].Imm));
         MovRM(jAX, jAX, 0);
         MovMR(jBX, ON[N].X * 8, jAX);
@@ -5095,7 +5154,7 @@ begin
   SetLength(OElided, ORegs);
   for J := 0 to ORegs - 1 do OElided[J] := False;
   for J := 0 to ONCount - 1 do
-    if ON[J].Dead and (ON[J].Op = onStoreTag) then
+    if ON[J].Dead and (ON[J].Op in [onStoreTag, onLoadKTag]) then
     begin
       F := ON[J].X;
       if F >= OT^.MaxRegs then
