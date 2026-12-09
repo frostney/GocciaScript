@@ -20,6 +20,22 @@ function CreateRegExp(Pattern, Flags: PStr; var Res: TValue): Boolean;
   each file on a thread of its own would otherwise leave them behind with every thread }
 procedure RegExpDone;
 
+type
+  { the running realm's legacy match state (RegExp.$1-$9, input, lastMatch and the others), saved around work the
+    engine does inside a run that a script must not see: a deferred build (Goccia.LazySetup) }
+  TRegExpLegacyPos = array[0..21] of Integer;
+  TRegExpLegacyState = record
+    Pos: TRegExpLegacyPos;
+    State, N: Integer;
+  end;
+
+{ the running realm's legacy state in S, its two strings pushed as temp roots (a collection moves them):
+  RegExpLegacyRestore pops them, so each save is restored once, in the same frame }
+procedure RegExpLegacySave(out S: TRegExpLegacyState);
+procedure RegExpLegacyRestore(const S: TRegExpLegacyState);
+{ the running realm's legacy state as before any match: a host's install leaves none of its own behind }
+procedure RegExpLegacyReset;
+
 implementation
 
 uses
@@ -217,7 +233,7 @@ type
   TLegacy = record
     MatchStr: TValue;   { the subject of the last match; undefined before any }
     InputStr: TValue;   { [[RegExpInput]]: the subject, or what was assigned to RegExp.input }
-    Pos: array[0..21] of Integer;   { the match, $1-$9 and the last group as start/end pairs (-1: none) }
+    Pos: TRegExpLegacyPos;   { the match, $1-$9 and the last group as start/end pairs (-1: none) }
     State: Integer;     { 0 nothing matched yet, 1 valid, 2 invalidated by a RegExp without legacy features }
     N: Integer;         { the capture count: Pos holds groups 0..min(N, 9), and the last one at 20 when N > 9 }
   end;
@@ -235,6 +251,44 @@ begin
   for I := 0 to High(LegacyAll) do Dispose(LegacyAll[I]);
   LegacyAll := nil;
   Legacy := nil;
+end;
+
+procedure RegExpLegacySave(out S: TRegExpLegacyState);
+begin
+  S := Default(TRegExpLegacyState);
+  if Legacy = nil then
+  begin
+    PushRoot(VUndefined);
+    PushRoot(VUndefined);
+    Exit;
+  end;
+  S.Pos := Legacy^.Pos;
+  S.State := Legacy^.State;
+  S.N := Legacy^.N;
+  PushRoot(Legacy^.MatchStr);
+  PushRoot(Legacy^.InputStr);
+end;
+
+procedure RegExpLegacyRestore(const S: TRegExpLegacyState);
+begin
+  if Legacy <> nil then
+  begin
+    Legacy^.Pos := S.Pos;
+    Legacy^.State := S.State;
+    Legacy^.N := S.N;
+    Legacy^.MatchStr := RootAt(TempTop - 2);
+    Legacy^.InputStr := RootAt(TempTop - 1);
+  end;
+  PopRoots(2);
+end;
+
+procedure RegExpLegacyReset;
+begin
+  if Legacy = nil then Exit;
+  Legacy^.State := 0;
+  Legacy^.N := 0;
+  Legacy^.MatchStr := VUndefined;
+  Legacy^.InputStr := VUndefined;
 end;
 
 { a match that failed: the run's abort when a spent deadline interrupted it, else the matcher's limit as an

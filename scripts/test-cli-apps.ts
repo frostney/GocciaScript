@@ -11963,6 +11963,132 @@ await section("Runner sandbox mode: a nested child's first import of the host mo
   }
 });
 
+await section("TestRunner: the web-platform tripwire watches each group's build, not what was built before...", async () => {
+  // ADR 0269: tests/built-ins/prelude-intrinsics/lazy-setup-web-*.js make the first use of each web-platform group (by
+  // its globals, by fetch, which builds the others inside its own build, and by an atob error, structuredClone and an
+  // error report) with every intrinsic wired and expect no lookup, which holds in every mode, and print what each
+  // watch allocated. With deferred set-up the group's build runs inside the watch, so it allocates more than the same
+  // watch with GOCCIA_LAZY_SETUP=0 or heap snapshots (which run every build before the file); a tripwire or a harness
+  // that built them before the watch would leave it equal.
+  const tmp = makeNativeTmp();
+  try {
+    const FILES: [string, string[]][] = [
+      ["lazy-setup-web-first.js", ["DOMException", "TextEncoder", "URL", "Event", "Blob", "Headers"]],
+      ["lazy-setup-web-fetch-first.js", ["fetch"]],
+      ["lazy-setup-web-indirect.js", ["atob", "structuredClone", "reportError"]],
+    ];
+    const BUILD_BYTES = 4000;
+    const allocated = (name: string, firsts: string[], mode: string, env: Record<string, string>, args: string[]) => {
+      const file = `tests/built-ins/prelude-intrinsics/${name}`;
+      const log = join(tmp, `${name}.${mode}.log`);
+      const r = Bun.spawnSync([TESTRUNNER, "-P", file, "--no-progress", `--log=${log}`, ...args], {
+        stdout: "pipe",
+        stderr: "pipe",
+        env: { ...process.env, ...env },
+      });
+      if (r.exitCode !== 0)
+        throw new Error(`Web tripwire (${name}, ${mode}): the file failed: ${r.stdout.toString()}${r.stderr.toString()}`);
+      const text = existsSync(log) ? readFileSync(log, "utf8") : "";
+      const bytes = new Map<string, number>();
+      for (const m of text.matchAll(/first use allocated: (\S+) (\d+)/g)) bytes.set(m[1], Number(m[2]));
+      for (const first of firsts)
+        if (!bytes.has(first)) throw new Error(`Web tripwire (${name}, ${mode}): no allocation printed for ${first}: ${text}`);
+      return bytes;
+    };
+    for (const [name, firsts] of FILES) {
+      const deferred = allocated(name, firsts, "deferred", {}, []);
+      const eager = allocated(name, firsts, "eager", { GOCCIA_LAZY_SETUP: "0" }, []);
+      const snapshots = allocated(name, firsts, "heap-snapshots", {}, ["--heap-snapshots"]);
+      for (const first of firsts) {
+        const built = deferred.get(first)! - eager.get(first)!;
+        if (built < BUILD_BYTES)
+          throw new Error(`Web tripwire: the first use of ${first} allocated ${built} bytes more than eager set-up`);
+        if (snapshots.get(first) !== eager.get(first))
+          throw new Error(`Web tripwire: with heap snapshots ${first} allocated ${snapshots.get(first)}, eager ${eager.get(first)}`);
+      }
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner sandbox mode: a nested child's first use of the web platform reads as the engine without deferred set-up...", async () => {
+  // ADR 0269: URL, TextEncoder and TextDecoder, DOMException, the events, Blob and File, Headers, Response and fetch
+  // are set up on their first use. A sandbox child's first use of them, by each path below, under the parent's
+  // deadline and instruction limit, must print what it prints when every build runs with the host's install
+  // (GOCCIA_LAZY_SETUP=0), and the least instruction limit the run finishes under must be the same.
+  const tmp = makeNativeTmp();
+  try {
+    const child = [
+      "const keys = (o) => Reflect.ownKeys(o).map(String).join(',');",
+      "const W = ['URL', 'URLSearchParams', 'TextEncoder', 'TextDecoder', 'DOMException', 'ErrorEvent', 'Event', 'CustomEvent', 'AbortController', 'AbortSignal', 'Blob', 'File', 'Headers', 'Response', 'fetch'];",
+      "const before = keys(globalThis);",
+      "console.log('in:', W.every((k) => k in globalThis), Object.keys(globalThis).filter((k) => W.includes(k)).length);",
+      "const d = Object.getOwnPropertyDescriptor(globalThis, 'URL');",
+      "console.log('desc:', typeof d.value, d.writable, d.enumerable, d.configurable, 'get' in d);",
+      "console.log('delete Blob:', delete globalThis.Blob, typeof globalThis.Blob);",
+      "try { atob('!'); } catch (e) { console.log('throws:', e.name, e.code, e instanceof DOMException); }",
+      "console.log('url:', new URL('https://a.test/x?y=1').searchParams.get('y'), new TextDecoder().decode(new TextEncoder().encode('h\\u00e9')));",
+      "const c = new AbortController(); c.abort(); console.log('abort:', c.signal.aborted, c.signal.reason.name);",
+      "console.log('response:', new Response('x').status, structuredClone(new File(['ab'], 'n')).name, typeof fetch);",
+      "globalThis.onerror = (m) => { console.log('onerror:', m); return true; }; reportError(new Error('r'));",
+      "const after = keys(globalThis);",
+      "console.log('keys kept:', before.replace(',Blob', '') === after, after.includes('Blob'));",
+    ].join("\n");
+    const tree = writeSandboxTree(tmp, [
+      { path: "/child.js", text: child },
+      {
+        path: "/main.js",
+        text: [
+          'import { runScript } from "goccia";',
+          'const isolated = runScript("/child.js", { sandbox: true, copy: [{ path: "/child.js", text: ' +
+            JSON.stringify(child) +
+            " }] });",
+          "console.log(isolated.ok, isolated.stdout, isolated.stderr);",
+          'const shared = runScript("/child.js");',
+          "console.log(shared.ok, shared.stdout, shared.stderr);",
+          "console.log('parent:', typeof URL, typeof Blob);",
+        ].join("\n"),
+      },
+    ]);
+    const run = (env: Record<string, string>, maxInstructions = 200_000_000) =>
+      Bun.spawnSync(
+        [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module", "--timeout=60s", `--max-instructions=${maxInstructions}`],
+        { stdout: "pipe", stderr: "pipe", env: { ...process.env, ...env } },
+      );
+    const deferred = run({});
+    const eager = run({ GOCCIA_LAZY_SETUP: "0" });
+    const deferredOut = normalizeLineEndings(deferred.stdout.toString());
+    const eagerOut = normalizeLineEndings(eager.stdout.toString());
+    // hold the eager run to the standard's answers too (URL is writable, configurable and not enumerable)
+    const expected = ["in: true 0", "desc: function true false true false", "delete Blob: true undefined",
+      "throws: InvalidCharacterError 5 true", "url: 1 hé", "abort: true AbortError", "response: 200 n function",
+      "onerror: Uncaught Error: r", "keys kept: true false"];
+    if (eager.exitCode !== 0 || !expected.every((line) => eagerOut.split("\n").filter((l) => l.endsWith(line)).length === 2))
+      throw new Error(`Sandbox web first use: the eager run failed (exit ${eager.exitCode}): ${eagerOut}${eager.stderr.toString()}`);
+    if (deferred.exitCode !== eager.exitCode || deferredOut !== eagerOut)
+      throw new Error(
+        `Sandbox web first use: deferred set-up printed\n${deferredOut}${deferred.stderr.toString()}\nwhere the eager engine printed\n${eagerOut}`,
+      );
+    // a child is charged nothing for its builds: the eager run's least limit is the deferred run's, not one less
+    const finishes = (env: Record<string, string>, maxInstructions: number) => {
+      const r = run(env, maxInstructions);
+      return r.exitCode === 0 && normalizeLineEndings(r.stdout.toString()) === eagerOut;
+    };
+    let fails = 0;
+    let least = 200_000_000;
+    while (least - fails > 1) {
+      const mid = Math.floor((fails + least) / 2);
+      if (finishes({ GOCCIA_LAZY_SETUP: "0" }, mid)) least = mid;
+      else fails = mid;
+    }
+    if (!finishes({}, least) || finishes({}, least - 1))
+      throw new Error(`Sandbox web first use: the eager run needs ${least} instructions, the deferred run does not finish under exactly that many`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("Runner sandbox mode: a legitimate error in the child's own module still renders its code frame...", async () => {
   // Feature-survival counterpart to the disclosure test: a genuine throw inside
   // a module the child itself loaded must still produce that module's code frame
