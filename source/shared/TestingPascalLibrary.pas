@@ -166,7 +166,8 @@ procedure RestoreProcessCodePages(const ASaved: TProcessCodePages);
 // strings takes the name through the code page, which turns a byte that is not
 // UTF-8 into U+FFFD under a UTF-8 locale and every byte above 7F into `?`
 // under an ASCII one. False when the host refuses the name, as macOS does for
-// one that is not UTF-8, or the content cannot be written.
+// one that is not UTF-8, when something has that name already (a link
+// included: it is never followed), or when the content cannot be written.
 function CreateFileNamedByBytes(const ADirectory: string;
   const ANameBytes: array of Byte; const AContent: RawByteString = ''): Boolean;
 {$ENDIF}
@@ -394,7 +395,7 @@ begin
   Move(Directory[1], Path[1], Length(Directory));
   if Length(ANameBytes) > 0 then
     Move(ANameBytes[0], Path[Length(Directory) + 1], Length(ANameBytes));
-  Handle := fpOpen(PAnsiChar(Path), O_WRONLY or O_CREAT or O_TRUNC,
+  Handle := fpOpen(PAnsiChar(Path), O_WRONLY or O_CREAT or O_EXCL,
     OWNER_READ_WRITE_OTHERS_READ);
   if Handle < 0 then
     Exit(False);

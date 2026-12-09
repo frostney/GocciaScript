@@ -1273,40 +1273,6 @@ begin
 end;
 {$IFEND}
 
-function UTF8HostDirectoryExists(const APath: string): Boolean;
-{$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
-var
-  Info: Stat;
-  PathBytes: TBytes;
-  ErrorOffset: Integer;
-begin
-  Result := TryEncodeUTF8NullTerminated(APath, PathBytes, ErrorOffset) and
-    (fpStat(PAnsiChar(@PathBytes[0]), Info) = 0) and
-    fpS_ISDIR(Info.st_mode);
-end;
-{$ELSE}
-begin
-  Result := HostDirectoryExists(APath);
-end;
-{$IFEND}
-
-function UTF8HostFileExists(const APath: string): Boolean;
-{$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
-var
-  Info: Stat;
-  PathBytes: TBytes;
-  ErrorOffset: Integer;
-begin
-  Result := TryEncodeUTF8NullTerminated(APath, PathBytes, ErrorOffset) and
-    (fpStat(PAnsiChar(@PathBytes[0]), Info) = 0) and
-    not fpS_ISDIR(Info.st_mode);
-end;
-{$ELSE}
-begin
-  Result := HostFileExists(APath);
-end;
-{$IFEND}
-
 function MatchesExtension(const AName: string; const AExtensions: array of string): Boolean;
 var
   Ext: string;
@@ -1884,6 +1850,34 @@ begin
   Result := False;
 end;
 {$ENDIF}
+
+{ On POSIX the two identity functions above already look a path up by its
+  UTF-8 bytes and tell a directory from a file, so these ask them. }
+function UTF8HostDirectoryExists(const APath: string): Boolean;
+{$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+var
+  Identity: THostDirectoryIdentity;
+begin
+  Result := TryHostDirectoryIdentity(APath, Identity);
+end;
+{$ELSE}
+begin
+  Result := HostDirectoryExists(APath);
+end;
+{$IFEND}
+
+function UTF8HostFileExists(const APath: string): Boolean;
+{$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+var
+  Identity: THostDirectoryIdentity;
+begin
+  Result := TryHostFileIdentity(APath, Identity);
+end;
+{$ELSE}
+begin
+  Result := HostFileExists(APath);
+end;
+{$IFEND}
 
 function SameHostFileIdentity(const APath, AOther: string): Boolean;
 var

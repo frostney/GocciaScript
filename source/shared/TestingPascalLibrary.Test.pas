@@ -527,38 +527,28 @@ const
     Ord('t'));
 var
   Root, Nested: string;
-  System, FileSystem, RTLFileSystem: TSystemCodePage;
-  Created, Removed: Boolean;
-
-  procedure UseCodePage(const ACodePage: TSystemCodePage);
-  begin
-    DefaultSystemCodePage := ACodePage;
-    DefaultFileSystemCodePage := ACodePage;
-    DefaultRTLFileSystemCodePage := ACodePage;
-  end;
-
+  Saved: TProcessCodePages;
+  Created, CreatedAgain, Removed: Boolean;
 begin
   Root := CreateUniqueTempDir('goccia-remove-tree-');
   // a directory dé with the file €.txt in it
   Nested := Root + PathDelim + 'd' + Char($00E9);
-  System := DefaultSystemCodePage;
-  FileSystem := DefaultFileSystemCodePage;
-  RTLFileSystem := DefaultRTLFileSystemCodePage;
+  Saved := UseProcessCodePage(CP_UTF8);
   try
-    UseCodePage(CP_UTF8);
     ForceDirectories(Nested);
     WriteTestFile(Nested + PathDelim + Char($20AC) + '.txt', 'nested');
     Created := CreateFileNamedByBytes(Root, E_ACUTE_TXT, 'top');
+    // the name is taken now, and the helper never opens what is there
+    CreatedAgain := CreateFileNamedByBytes(Root, E_ACUTE_TXT, 'again');
     // an ASCII code page lists each of these names with ? for every byte
     // above 7F, and no file has that name
-    UseCodePage(CP_ASCII);
+    UseProcessCodePage(CP_ASCII);
     Removed := RemoveTempTree(Root);
   finally
-    DefaultSystemCodePage := System;
-    DefaultFileSystemCodePage := FileSystem;
-    DefaultRTLFileSystemCodePage := RTLFileSystem;
+    RestoreProcessCodePages(Saved);
   end;
   Expect<Boolean>(Created).ToBe(True);
+  Expect<Boolean>(CreatedAgain).ToBe(False);
   Expect<Boolean>(Removed).ToBe(True);
   Expect<Boolean>(SomethingAt(Root)).ToBe(False);
 end;

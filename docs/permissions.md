@@ -1,6 +1,6 @@
 # Permissions
 
-<!-- doc-length-limit: 1000 -->
+<!-- doc-length-limit: 1040 -->
 <!-- The single reference for grants, config trust, and sandbox mode (ADR 0122). -->
 
 *The capability model: what an engine may reach outside its process, how grants and denies combine, and how a denial surfaces.*
@@ -757,7 +757,36 @@ mounts: they form the baseline a diff is measured against, and the host path is
 never reachable from the guest.
 
 - A host path on the command line is relative to the working directory; one in
-  the `sandbox` section is relative to the config file that declares it. A host name is read as its UTF-8 bytes in every locale, so a copied `é.txt` is `/é.txt` in the sandbox under `C`, ISO-8859-1 and ISO-8859-15 as under a UTF-8 locale, and write-back writes an edit to the file it came from or, in a locale that cannot spell the name, skips it ([Write-back](#write-back), [ADR 0268](adr/0268-copy-in-reads-a-host-name-as-its-utf-8-bytes-in-every-locale.md)). A command-line path (the host and sandbox parts of `--copy` and `--copy-rw`, `--entry`, the entry file, an `--alias` value) is read as the UTF-8 of the bytes it was given as, a config path as written there. A name below a copied directory whose bytes are not UTF-8 is refused, each byte outside UTF-8 shown as `\xHH`: `Copy path has a name that is not UTF-8 (not supported): <path>` (exit 1). A command-line argument whose bytes are not UTF-8 reaches sandbox mode as those bytes only under ISO-8859-1 and ISO-8859-15: there a host path is refused with `copy path is not UTF-8, which sandbox mode reads a host name as under every locale` (exit 1), a sandbox path or an alias with `the sandbox path is not UTF-8, which sandbox mode reads a path as under every locale` (exit 2), and a config's relative entry with `the config's directory has a name that is not UTF-8` when the config's directory is so named (exit 2). Under a UTF-8 locale the runtime library has already turned each such byte into U+FFFD, and under `C` or `POSIX` each non-ASCII byte into `?`, before sandbox mode reads the argument, so the path is not found; name it in a config or run under a UTF-8 locale.
+  the `sandbox` section is relative to the config file that declares it.
+- A host name is read as its UTF-8 bytes in every locale, so the file `é.txt`
+  in a copied directory `tree` is `/tree/é.txt` in the sandbox under `C`,
+  ISO-8859-1 and ISO-8859-15 as under a UTF-8 locale, and write-back writes an
+  edit to the file it came from or, in a locale that cannot spell the name,
+  skips it ([Write-back](#write-back),
+  [ADR 0268](adr/0268-copy-in-reads-a-host-name-as-its-utf-8-bytes-in-every-locale.md)).
+  A name below a copied directory whose bytes are not UTF-8 stops the copy,
+  each byte outside UTF-8 shown as `\xHH`:
+  `Copy path has a name that is not UTF-8 (not supported): <path>` (exit 1).
+- A command-line path (the host and sandbox parts of `--copy` and `--copy-rw`,
+  `--entry`, the entry file, an `--alias` value) is read as the UTF-8 of the
+  bytes it was given as, and so is the working directory a relative one is
+  joined to. A path whose bytes are not UTF-8, in an argument or in the
+  working directory's own name, reaches sandbox mode as those bytes only under
+  ISO-8859-1 and ISO-8859-15, and is refused there: a host path with
+  `copy path is not UTF-8, which sandbox mode reads a host name as under every locale`
+  (exit 1), the entry file with
+  `the entry <path> is not UTF-8, which sandbox mode reads a host name as under every locale`
+  (exit 1), and a sandbox path or an alias with
+  `the sandbox path is not UTF-8, which sandbox mode reads a path as under every locale`
+  (exit 2). Under a UTF-8 locale the runtime library has already turned each
+  such byte into U+FFFD, and under `C` or `POSIX` each non-ASCII byte into `?`,
+  before sandbox mode reads the path, so the path is not found; name it in a
+  config or run under a UTF-8 locale.
+- A config path is read as written there. A relative entry of a config whose
+  own directory has a name that is not UTF-8 is refused under ISO-8859-1 and
+  ISO-8859-15 with `the config's directory has a name that is not UTF-8`
+  (exit 2), by the run that uses the entry: a run that ignores the config's
+  requests or has not accepted them is not stopped by the name.
 - The default target is `/<basename>`, for files and directories alike, so
   `--copy src` lands at `/src`. `dir=/x` copies the directory's contents into
   `/x`, and `dir=/` into the root.

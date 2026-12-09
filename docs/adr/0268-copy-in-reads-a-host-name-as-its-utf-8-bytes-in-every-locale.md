@@ -49,7 +49,7 @@ The first. On POSIX hosts every reader of a host name on the way into the sandbo
 
 - **The listing.** `ListHostDirectory` (`FileUtils`) reads a directory with `opendir` and `readdir` on the
   directory's UTF-8 bytes. It decodes each name as strict UTF-8 and marks the names that are not UTF-8, so
-  `CopyDirectoryContents` refuses each one with
+  `CopyDirectoryContents` stops the copy at the first one it meets with
   `Copy path has a name that is not UTF-8 (not supported): <path>`, its bytes outside UTF-8 written as `\xHH`.
 - **The type check and the read.** `CopyEntryKind` calls `lstat`, and `ReadRegularHostFileBytes` opens the file, on
   the name's UTF-8 bytes.
@@ -60,10 +60,17 @@ The first. On POSIX hosts every reader of a host name on the way into the sandbo
   ISO-8859-15: under a UTF-8 locale the runtime library has already made each one U+FFFD, and under `C` or `POSIX`
   `?`, so there the path is not found. The aliases go to the resolver as text (`TUnicodeStringList`): a `TStringList`
   keeps each string in the process code page, which under ISO-8859-1 has no `€`.
-- **Config paths.** A config's `copy`, `copy-rw`, `diff-file` and `alias` values are UTF-8 text already and are not
-  read a second time. A relative entry is joined to the config's directory read the same way
-  (`SandboxConfigHostPath`), and is refused when that directory's name is not UTF-8 (exit 2). The input pins read the
+- **Config paths.** A config's `copy`, `copy-rw` and `diff-file` values are UTF-8 text already and are not read a
+  second time. A relative entry is joined to the config's directory read the same way (`SandboxConfigHostPath`), and
+  is refused when that directory's name is not UTF-8 (exit 2). The reason is kept with the request and raised where
+  sandbox mode uses the entry, so a run that ignores the config's requests, a run that has not accepted them and a
+  program that does not use the section (`GocciaTestRunner`) are not stopped by the name. The input pins read the
   config's path the same way, so an absolute `copy-rw` entry of such a config is refused where it is pinned (exit 1).
+- **A config's `alias`** is UTF-8 text too, and is not read a second time either, but it is not fixed here: the
+  option list that carries it to the resolver is a `TStringList`, so a target with a character the code page lacks
+  still arrives with `?` in its place (`alias resolved to "/lib/?.js"`): any non-ASCII character under `C`, and `€`
+  under ISO-8859-1. [#2910](https://github.com/frostney/GocciaScript/issues/2910) tracks module names that come from
+  UTF-8 text.
 - **Existence checks.** The command line's and the config's checks that an input exists call `stat` on the UTF-8
   bytes (`UTF8HostFileExists`, `UTF8HostDirectoryExists`).
 
@@ -104,12 +111,19 @@ write cannot spell it.
 - What this gives up: a host file whose name is not UTF-8, such as `e9 2e 74 78 74` written by a Latin-1 program, can
   no longer be copied in; before, ISO-8859-1 read it as `é.txt`. Such a name is refused with the reason rather than
   read under one locale and lost under another. A command-line argument that a Latin-1 terminal typed as Latin-1
-  bytes is refused too, with a message of its own; a config names the same file in UTF-8.
+  bytes is refused too, with a message of its own; a config names the same file in UTF-8. So is every host path of a
+  run started in a working directory whose own name is not UTF-8, the entry file included: under ISO-8859-1 and
+  ISO-8859-15 such a run worked before. Under a UTF-8 locale and `C` it already ended with a path that is not found.
 - Under `C` and `POSIX` the runtime library turns each non-ASCII byte of a command-line argument into `?` before
   sandbox mode reads it, so `--copy-rw dé` is still `copy path does not exist: <dir>/d??`. That is the argument
   decoding of #2837 and outside this decision; a config entry or a UTF-8 locale names the file.
 - A config input with a non-ASCII host path is now found under every locale (under `C`, while the config's own
-  directory has an ASCII path); under `C` its edits are not written, because the write cannot spell the route.
+  directory has an ASCII path). In a locale that cannot spell that path its edits are not written, by the write-back
+  rules above: a directory input cannot be pinned, so nothing is written, and a file input in the config's own
+  directory is skipped on its own.
+- A config with a `sandbox` section in a directory with a non-ASCII name, trusted under ISO-8859-1 or ISO-8859-15
+  before this decision, is reported as `changed since trusted` once and has to be trusted again: the request a user
+  trusts names each input's host path, whose text is now the UTF-8 reading.
 - Copying in takes the same time: a directory of 20,000 small files copied in 334 ± 11 ms before and 327 ± 21 ms
   after (15 runs each under a UTF-8 locale, macOS arm64).
 - If #2837 decides that a host name is always UTF-8 whatever the locale, write-back can split its path without the

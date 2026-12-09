@@ -14025,6 +14025,9 @@ await section("Runner sandbox mode: an edit to a copied file reaches the host fi
       { label: "LANG=de_DE.ISO-8859-1", env: { LANG: "de_DE.ISO-8859-1" }, encoding: "latin1", ascii: false, latin1: true },
       { label: "LANG=de_DE.ISO-8859-15", env: { LANG: "de_DE.ISO-8859-15" }, encoding: "latin1", ascii: false, latin1: false },
     );
+  } else {
+    console.log("  skipped the rows for LC_ALL=C, ISO-8859-1 and ISO-8859-15 and every argument that is not UTF-8: " +
+      "Windows makes UTF-8 the process code page whatever a locale variable says, and passes arguments as UTF-16");
   }
   const run = (row: Row, cwd: string, args: string[]) => {
     const proc = Bun.spawnSync([resolve(RUNNER), ...args], { cwd, env: localeEnv(row.env), stdout: "pipe", stderr: "pipe" });
@@ -14046,6 +14049,9 @@ await section("Runner sandbox mode: an edit to a copied file reaches the host fi
       stderr: normalizeLineEndings(Buffer.from(proc.stderr).toString(row.encoding)),
     };
   };
+  // A group of rows a locale cannot run says so, once per row of the table.
+  const skipped = (row: Row, what: string, why: string): void => console.log(`  skipped with ${row.label}: ${what} (${why})`);
+  const asciiArguments = "the runtime library has already turned each non-ASCII byte of an argument into ?";
   const notUTF8HostPath = "copy path is not UTF-8, which sandbox mode reads a host name as under every locale";
   const notUTF8SandboxPath = "the sandbox path is not UTF-8, which sandbox mode reads a path as under every locale";
   const editScript = [
@@ -14133,6 +14139,19 @@ await section("Runner sandbox mode: an edit to a copied file reaches the host fi
               `expected exit 0, got exit=${proc.exitCode} stderr=${proc.stderr}`);
           }
         }
+        // A directory named on the command line whose own name ISO-8859-1 cannot spell: the write starts at the
+        // directory, which is opened by its UTF-8 bytes, and spells only the names below it, so its file is written.
+        const euroDir = join(work, "dir-euro");
+        mkdirSync(join(euroDir, "d€"), { recursive: true });
+        writeFileSync(join(euroDir, "d€", "a.txt"), "host");
+        writeFileSync(join(euroDir, "edit.js"), editScript);
+        const fromEuroDir = run(row, euroDir, ["edit.js", "--copy-rw", "d€=/tree"]);
+        check(`--copy-rw d€=/tree with ${row.label}`,
+          fromEuroDir.exitCode === 0 && hostFiles(join(euroDir, "d€")) === JSON.stringify([[hex("a.txt"), "host+edit"]]) &&
+            containsLine(fromEuroDir.stderr, "write-back: 1 file(s) written, 0 skipped"),
+          `expected a.txt edited and exit 0, got exit=${fromEuroDir.exitCode} ${hostFiles(join(euroDir, "d€"))} stderr=${fromEuroDir.stderr}`);
+      } else {
+        skipped(row, "--copy-rw of a file and of a directory with a non-ASCII name", asciiArguments);
       }
 
       // A config input whose own path is non-ASCII: under ASCII the write would walk to d?, so nothing is written.
@@ -14167,11 +14186,15 @@ await section("Runner sandbox mode: an edit to a copied file reaches the host fi
         check(`--copy src --entry /src/dé/e.js with ${row.label}`,
           entered.exitCode === 0 && JSON.stringify(jsonLines(entered.stdout)) === '["beside"]',
           `expected beside and exit 0, got exit=${entered.exitCode} stdout=${entered.stdout} stderr=${entered.stderr}`);
+      } else {
+        skipped(row, "--entry with a non-ASCII sandbox path", asciiArguments);
       }
 
       // --alias names a sandbox path, so its target is read as the copied names are: é, which ISO-8859-1 has, and €,
-      // which it has not. A config's alias is text already and is not read a second time. Under an ASCII locale the
-      // runtime library has already turned each byte of a non-ASCII argument into ?, so that row is not here.
+      // which it has not. A config's alias is text already and is not read a second time, but the option list
+      // carries it in the process code page, so its target reaches the resolver only with characters the code page
+      // has: € does under UTF-8 and ISO-8859-15, and not under ISO-8859-1 (#2910). Under an ASCII locale the runtime
+      // library has already turned each byte of a non-ASCII argument into ?, so that row is not here.
       if (!row.ascii) {
         const aliased = join(work, "aliased");
         mkdirSync(join(aliased, "lib"), { recursive: true });
@@ -14188,6 +14211,19 @@ await section("Runner sandbox mode: an edit to a copied file reaches the host fi
         check(`config "alias": ["x=/lib/é.js"] with ${row.label}`,
           fromConfigAlias.exitCode === 0 && JSON.stringify(jsonLines(fromConfigAlias.stdout)) === JSON.stringify([hex("é.js")]),
           `expected the copied module and exit 0, got exit=${fromConfigAlias.exitCode} stdout=${fromConfigAlias.stdout} stderr=${fromConfigAlias.stderr}`);
+        if (!row.latin1) {
+          writeFileSync(join(aliased, "goccia.json"), JSON.stringify({ alias: ["x=/lib/€.js"], sandbox: { copy: ["lib"] } }));
+          const fromConfigEuro = run(row, aliased, ["main.js", "-P"]);
+          check(`config "alias": ["x=/lib/€.js"] with ${row.label}`,
+            fromConfigEuro.exitCode === 0 && JSON.stringify(jsonLines(fromConfigEuro.stdout)) === JSON.stringify([hex("€.js")]),
+            `expected the copied module and exit 0, got exit=${fromConfigEuro.exitCode} stdout=${fromConfigEuro.stdout} stderr=${fromConfigEuro.stderr}`);
+        } else {
+          skipped(row, 'config "alias": ["x=/lib/€.js"]', "the option list carries the value in the code page, which has no €: #2910");
+        }
+      } else {
+        skipped(row, "--alias with a non-ASCII target", asciiArguments);
+        skipped(row, "a config's alias with a non-ASCII target",
+          "the option list carries the value in the code page, which has no non-ASCII character: #2910");
       }
 
       // Run from a directory with a non-ASCII name: the working directory is the runtime library's text in the code
@@ -14208,6 +14244,8 @@ await section("Runner sandbox mode: an edit to a copied file reaches the host fi
         check(`config "copy-rw": ["tree"] in cé/ with ${row.label}`,
           fromConfigDir.exitCode === 0 && hostFiles(join(inside, "tree")) === JSON.stringify([[hex("a.txt"), "host+edit"]]),
           `expected a.txt edited and exit 0, got exit=${fromConfigDir.exitCode} ${hostFiles(join(inside, "tree"))} stderr=${fromConfigDir.stderr}`);
+      } else {
+        skipped(row, "a run from the directory cé/", "the runtime library has already turned each non-ASCII byte of the working directory into ?");
       }
 
       // An argument whose bytes are not UTF-8 (é as a Latin-1 terminal types it, the byte E9) is refused with the
@@ -14227,6 +14265,9 @@ await section("Runner sandbox mode: an edit to a copied file reaches the host fi
           check(`${what} with ${row.label}`, proc.exitCode === status && proc.stderr.includes(reason),
             `expected the argument refused with the reason and exit ${status}, got exit=${proc.exitCode} stderr=${proc.stderr}`);
         }
+      } else if (process.platform !== "win32") {
+        skipped(row, "an argument whose bytes are not UTF-8",
+          row.ascii ? asciiArguments : "the runtime library has already turned each such byte into U+FFFD");
       }
     });
 
@@ -14296,7 +14337,9 @@ await section("Runner sandbox mode: an edit to a copied file reaches the host fi
         }
       });
     } else {
-      console.log("  skipped the host name that is not UTF-8: this host refuses one, or has none");
+      console.log("  skipped every row that needs a host name that is not UTF-8 (a copied file, a config's directory with the " +
+        "runs that do not use its sandbox section, that config's absolute copy-rw entry, the entry file): " +
+        "this host refuses such a name, or has none");
     }
   } finally {
     clean(tmp);

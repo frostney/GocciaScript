@@ -1579,14 +1579,17 @@ const
 var
   Saved: TProcessCodePages;
   Bytes: TBytes;
-  Error, FilePath, DirectoryPath: string;
+  Error, FilePath, DirectoryPath, MissingPath: string;
   Read: TRegularHostFileRead;
-  FileFound, DirectoryFound, FileIsDirectory: Boolean;
+  FileFound, DirectoryFound, FileIsDirectory, DirectoryIsFile: Boolean;
+  MissingIsFile, MissingIsDirectory: Boolean;
   I: Integer;
 begin
   Expect<Boolean>(CreateTextFileNamedByBytes(FTempDir, E_ACUTE_UTF8)).ToBe(True);
   FilePath := FTempDir + PathDelim + Char($00E9) + '.txt';
   DirectoryPath := FTempDir + PathDelim + Char($20AC);
+  { nothing has this name }
+  MissingPath := FTempDir + PathDelim + Char($00E8) + '.txt';
   Saved := UseProcessCodePage(CP_UTF8);
   try
     Expect<Boolean>(ForceDirectories(DirectoryPath)).ToBe(True);
@@ -1601,6 +1604,9 @@ begin
       FileFound := UTF8HostFileExists(FilePath);
       FileIsDirectory := UTF8HostDirectoryExists(FilePath);
       DirectoryFound := UTF8HostDirectoryExists(DirectoryPath);
+      DirectoryIsFile := UTF8HostFileExists(DirectoryPath);
+      MissingIsFile := UTF8HostFileExists(MissingPath);
+      MissingIsDirectory := UTF8HostDirectoryExists(MissingPath);
     finally
       RestoreProcessCodePages(Saved);
     end;
@@ -1610,6 +1616,9 @@ begin
     Expect<Boolean>(FileFound).ToBe(True);
     Expect<Boolean>(FileIsDirectory).ToBe(False);
     Expect<Boolean>(DirectoryFound).ToBe(True);
+    Expect<Boolean>(DirectoryIsFile).ToBe(False);
+    Expect<Boolean>(MissingIsFile).ToBe(False);
+    Expect<Boolean>(MissingIsDirectory).ToBe(False);
   end;
 end;
 {$ELSE}
