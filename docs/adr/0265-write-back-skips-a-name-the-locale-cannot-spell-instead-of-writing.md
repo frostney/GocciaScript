@@ -9,7 +9,8 @@
 [#2871](https://github.com/frostney/GocciaScript/issues/2871),
 [#2837](https://github.com/frostney/GocciaScript/issues/2837),
 [#2852](https://github.com/frostney/GocciaScript/issues/2852),
-[#2883](https://github.com/frostney/GocciaScript/issues/2883)
+[#2883](https://github.com/frostney/GocciaScript/issues/2883),
+[#2887](https://github.com/frostney/GocciaScript/issues/2887)
 
 ## Context
 
@@ -51,12 +52,19 @@ The second. Before any conversion, `PlanWriteBack` checks each path below its in
 
 Each such file counts as skipped in `write-back: N file(s) written, M skipped`, and the run exits 1, as a refused
 link or a failed write does; other files are still written. A name that survives is written as its UTF-8 bytes, as
-before. Write-back never writes a file under another name than the sandbox's, and never a `?` name. The check is the
-round trip and not [ADR 0262](0262-a-library-or-base-config-is-opened-only-by-the-utf-8-bytes-that-were-judged.md)'s
-byte comparison, because nothing judges a write-back name by its bytes: the name written is the sandbox's own, and the
-round trip is exactly the condition under which the code-page step on the way keeps it. The round trip is made on
-POSIX hosts only: on Windows, where the process code page is UTF-8, and in the WASI build, the check is that the name
-is well formed, so only the unpaired-surrogate rule applies there.
+before. Write-back never writes a file under a name the locale's encoding changed, and never a `?` name. The check is
+the round trip and not
+[ADR 0262](0262-a-library-or-base-config-is-opened-only-by-the-utf-8-bytes-that-were-judged.md)'s byte comparison,
+because nothing judges a write-back name by its bytes: the name written is the sandbox's own, and the round trip is
+exactly the condition under which the code-page step on the way keeps it. The round trip is made on POSIX hosts only:
+on Windows, where the process code page is UTF-8, and in the WASI build, the check is that the name is well formed, so
+only the unpaired-surrogate rule applies there.
+
+This departs from [ADR 0099](0099-canonical-utf16-text-boundaries.md) for write-back, for as long as #2837 is open.
+ADR 0099 gives encoding to explicit boundary adapters, not to the compiler's code-page conversion, and has
+Unix-family byte boundaries use strict UTF-8; the first answer is what it prescribes. This decision keeps the
+code-page step in the path's split and makes the process code page the test of which names are written. The last
+consequence below says how the departure ends.
 
 ## Consequences
 
@@ -69,6 +77,10 @@ is well formed, so only the unpaired-surrogate rule applies there.
   reads back as `Ã©.txt`. That is copy-in's reading of host names, outside this decision, and #2837's question. Its
   worst effect is #2883's: an edit to a copied host file with such a name is written to a second file, as it was before
   this decision.
+- A host volume that folds case or Unicode normalisation is outside this decision: two sandbox names such a volume
+  holds for one are still written to one host file, each reported as written, and a new file can replace a host file
+  whose name differs only by case (#2887). The rule here is about what the locale's encoding does to a name, not
+  about what the volume does with it.
 - Choosing the first answer later is a small change: if #2837 decides that a host name is always UTF-8 whatever the
   locale, the code-page part of the check goes, the path is split without the code page, and only the
   unpaired-surrogate skip stays. Copy-in would then need to read host names as UTF-8 under every locale, or the
