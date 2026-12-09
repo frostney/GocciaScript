@@ -43,15 +43,17 @@ engine, and each nested `runScript` child pays the same set-up again.
   events group through `force`), `atob`, `btoa` and `structuredClone`. They are small, and every run reaches the
   global object's EventTarget methods.
 - **structuredClone's refused prototypes are collected at the install and made into a set on first need.** The
-  install still reads the global values and hidden iterator prototypes the set is made of
-  (`shared.collectCloneProtos`, which `host.js` calls on every install), so a script that replaces a global later
-  cannot change what is refused. The set itself is a group forced by the first clone of an object. A deferred global
+  install still reads the global values, each compiled function's `prototype` and the hidden iterator prototypes the
+  set is made of (`shared.collectCloneProtos`, which `host.js` calls on every install), so a script that replaces a
+  global or a prelude function's `prototype` later cannot change what is refused. The set's build tests each
+  function's source text, the costly part, which no script can change. The set itself is a group forced by the first clone of an object. A deferred global
   is reached through `n.lazy.whenDefined`, whose callback adds its class's prototype when the group's build defines it
   (URL's, the events', Headers' and the others); a class whose global is an interface-object Proxy adds its own
   prototype from its build (`shared.addCloneProto`: DOMException's, Blob's and File's). A prototype added before the
   set exists waits in a list the set's build takes in.
-- **A build and the host's install leave no match in RegExp's legacy statics.** Builds run regular expressions (URL
-  parsing, header validation). Before this change a deferred build's own match showed in `RegExp.$1`, `RegExp.input`
+- **A build and the host's install leave no match in RegExp's legacy statics.** Builds can run regular expressions:
+  structuredClone's prototype check, which `n.lazy.whenDefined` runs when a build defines a global, tests a class's
+  source text with one, and so does the build of its set. Before this change a deferred build's own match showed in `RegExp.$1`, `RegExp.input`
   and the others after a script's first use of Temporal, and a script started with whatever the host's install matched
   last. `Goccia.LazySetup`'s `Force` now mutes the recording in every realm's record while a build runs
   (`RegExpLegacyMute`, `RegExpLegacyUnmute`; a build of another realm's group runs in that realm), and `InstallHost`
@@ -85,10 +87,11 @@ engine, and each nested `runScript` child pays the same set-up again.
   pays all of it again.
 - What a script sees is unchanged. `lazy-setup-web-first.js`, `lazy-setup-web-fetch-first.js` and
   `lazy-setup-web-indirect.js` (`tests/built-ins/prelude-intrinsics`) make each first use under the tripwire and expect
-  no lookup, and the indirect file's atob error and Blob, which come after its first clone, show that the clone built
-  neither; `tests/built-ins/structuredClone/unsupported.js` and `unsupported-built-first.js` refuse each group's
-  objects, made after and before the first clone; `tests/built-ins/RegExp/legacy-statics-first-use.js` holds the legacy
-  statics around first uses. A
+  no lookup, and the indirect file's first uses of every other group, which come after its first clone, show that the
+  clone built none; `tests/built-ins/structuredClone/unsupported.js` and `unsupported-built-first.js` refuse each
+  group's objects, made after and before the first clone, and `prototype-replaced-first.js` replaces prelude
+  functions' `prototype` before it; `tests/built-ins/RegExp/legacy-statics-first-use.js` holds the legacy statics
+  around first uses. A
   `scripts/test-cli-apps.ts` section requires each group's first use to allocate more than with `GOCCIA_LAZY_SETUP=0`
   and heap snapshots to read as the eager engine, so the deferral is real; another makes the first uses in a nested
   `runScript({ sandbox: true })` child and requires the eager engine's output and least instruction limit.

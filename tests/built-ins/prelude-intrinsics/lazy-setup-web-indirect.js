@@ -25,8 +25,9 @@ const watched = (name, fn) => {
   return r;
 };
 
-// first, so the tests after it show what it did not build: scripts/test-cli-apps.ts requires the atob error and the
-// Blob below to allocate their groups' builds, as they would not if the clone had built them
+// first, so the tests after it show what it did not build: scripts/test-cli-apps.ts requires the atob error,
+// TextEncoder, URL, Blob, Headers and the error report below to allocate their groups' builds, as they would not if
+// the clone had built them
 test("structuredClone of an object sets up its refused prototypes with no lookup a script could change", () => {
   const r = watched("structuredClone", () => structuredClone(plain));
   expect(r.threw).toBe(false);
@@ -41,10 +42,28 @@ test("atob's first error after the first clone sets DOMException up with no look
   expect(r.error instanceof globalThis.DOMException).toBe(true);
 });
 
+test("TextEncoder after the first clone still sets the encoding classes up, with no lookup a script could change", () => {
+  const r = watched("TextEncoderAfterClone", () => G.TextEncoder);
+  expect(r.threw).toBe(false);
+  expect(r.value.name).toBe("TextEncoder");
+});
+
+test("URL after the first clone still sets URL and URLSearchParams up, with no lookup a script could change", () => {
+  const r = watched("URLAfterClone", () => G.URL);
+  expect(r.threw).toBe(false);
+  expect(r.value.name).toBe("URL");
+});
+
 test("a Blob after the first clone still sets Blob and File up, with no lookup a script could change", () => {
   const r = watched("BlobAfterClone", () => G.Blob);
   expect(r.threw).toBe(false);
   expect(r.value.name).toBe("Blob");
+});
+
+test("Headers after the first clone still sets Headers, Response and fetch up, with no lookup a script could change", () => {
+  const r = watched("HeadersAfterClone", () => G.Headers);
+  expect(r.threw).toBe(false);
+  expect(r.value.name).toBe("Headers");
 });
 
 test("the first error report sets the events up with no lookup a script could change", () => {

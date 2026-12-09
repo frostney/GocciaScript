@@ -11967,8 +11967,8 @@ await section("TestRunner: the web-platform tripwire watches each group's build,
   // ADR 0269: tests/built-ins/prelude-intrinsics/lazy-setup-web-*.js make the first use of each web-platform group (by
   // its globals, by fetch, which builds the others inside its own build, and by structuredClone, an atob error and an
   // error report) with every intrinsic wired and expect no lookup, which holds in every mode, and print what each
-  // watch allocated. The atob error and a Blob come after the first clone, so they show that it did not build
-  // DOMException or Blob and File. With deferred set-up the group's build runs inside the watch, so it allocates more than the same
+  // watch allocated. The atob error, TextEncoder, URL, a Blob, Headers and the error report come after the first
+  // clone, so they show that it built no web group. With deferred set-up the group's build runs inside the watch, so it allocates more than the same
   // watch with GOCCIA_LAZY_SETUP=0 or heap snapshots (which run every build before the file); a tripwire or a harness
   // that built them before the watch would leave it equal.
   const tmp = makeNativeTmp();
@@ -11976,7 +11976,7 @@ await section("TestRunner: the web-platform tripwire watches each group's build,
     const FILES: [string, string[]][] = [
       ["lazy-setup-web-first.js", ["DOMException", "TextEncoder", "URL", "Event", "Blob", "Headers"]],
       ["lazy-setup-web-fetch-first.js", ["fetch"]],
-      ["lazy-setup-web-indirect.js", ["structuredClone", "atob", "BlobAfterClone", "reportError"]],
+      ["lazy-setup-web-indirect.js", ["structuredClone", "atob", "TextEncoderAfterClone", "URLAfterClone", "BlobAfterClone", "HeadersAfterClone", "reportError"]],
     ];
     const BUILD_BYTES = 4000;
     const allocated = (name: string, firsts: string[], mode: string, env: Record<string, string>, args: string[]) => {

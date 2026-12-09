@@ -332,22 +332,30 @@
   }
   // a prelude's class: compiled JS whose source reads as native code (a native constructor's instances carry their
   // kind, which plainCloneable sees, and a script's class shows its source)
+  const isPreludeClass = (v) => RegExpPrototypeExec(nativeSource, apply(fnToString, v, [])) !== null;
+  // v's "prototype" as it is now, when v is compiled JS (a prelude's class or a script's), else undefined
+  const ownPrototype = (v) => {
+    if (typeof v !== 'function' || !n.isBytecode(v)) return undefined;
+    const pd = getOwnPropertyDescriptor(v, 'prototype');
+    return pd !== undefined && ObjectHasOwn(pd, 'value') ? pd.value : undefined;
+  };
   const check = (v) => {
-    if (typeof v === 'function' && n.isBytecode(v) && RegExpPrototypeExec(nativeSource, apply(fnToString, v, [])) !== null) {
-      const pd = getOwnPropertyDescriptor(v, 'prototype');
-      if (pd !== undefined && ObjectHasOwn(pd, 'value')) addCloneProto(pd.value);
-    }
+    const p = ownPrototype(v);
+    if (p !== undefined && isPreludeClass(v)) addCloneProto(p);
   };
   // a property a deferred build defines (ADR 0266, ADR 0269) is checked as the build defines it, with only what this
-  // prelude captured (the build may run after a script changed the globals); each other one's value is kept for the set
+  // prelude captured (the build may run after a script changed the globals). Each other compiled function is kept for
+  // the set with its "prototype" read now, as a script may replace a prelude function's "prototype" before the set is
+  // made; the set's build tests its source, the costly part, which no script can change
   const scan = (ns, values) => {
     const keys = ownKeys(ns);
     for (let i = 0; i < keys.length; i++) {
       if (n.lazy.whenDefined(ns, keys[i], check)) continue;
       const d = getOwnPropertyDescriptor(ns, keys[i]);
       if (d === undefined || !ObjectHasOwn(d, 'value')) continue;
-      if (values === null) check(d.value);
-      else append(values, d.value);
+      if (values === null) { check(d.value); continue; }
+      const p = ownPrototype(d.value);
+      if (p !== undefined) append(values, [d.value, p]);
     }
   };
   // the global object's values and the hidden prototypes, taken now, and the function that makes the set from them
@@ -368,7 +376,7 @@
     return () => {
       intrinsicProtos = new SetCtor();
       for (let i = 0; i < laterProtos.length; i++) SetPrototypeAdd(intrinsicProtos, laterProtos[i]);
-      for (let i = 0; i < values.length; i++) check(values[i]);
+      for (let i = 0; i < values.length; i++) if (isPreludeClass(values[i][0])) addCloneProto(values[i][1]);
       for (let i = 0; i < hidden.length; i++) addCloneProto(hidden[i]);
       return intrinsicProtos;
     };

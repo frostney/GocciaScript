@@ -9,10 +9,13 @@ const made = [
   new URL("http://example.com/"),
   new URLSearchParams("a=1"),
   new TextEncoder(),
+  new TextDecoder(),
   new Event("x"),
+  new AbortController(),
   new AbortController().signal,
   new Headers(),
   new Response("x"),
+  Object.create(Blob.prototype),
 ];
 const blob = new Blob(["ab"]);
 

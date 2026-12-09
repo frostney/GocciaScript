@@ -246,6 +246,7 @@ begin
   Legacy := nil;
 end;
 
+{ every realm made so far: a build runs no script code, so no realm is made between a mute and its unmute }
 procedure RegExpLegacyMute;
 var I: Integer;
 begin
