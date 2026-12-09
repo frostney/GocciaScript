@@ -1502,7 +1502,7 @@ begin
     Exit;
   { Opened for no access at all, only to ask which file it is; backup
     semantics lets a directory be opened. }
-  Handle := CreateFileW(PWideChar(APath), 0,
+  Handle := CreateFileW(PWideChar(UnicodeString(APath)), 0,
     FILE_SHARE_READ or FILE_SHARE_WRITE or FILE_SHARE_DELETE, nil,
     OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, 0);
   if Handle = INVALID_HANDLE_VALUE then
@@ -1579,7 +1579,7 @@ begin
   if not FileExists(APath) or DirectoryExists(APath) then
     Exit;
   { Opened for no access at all, only to ask which file it is. }
-  Handle := CreateFileW(PWideChar(APath), 0,
+  Handle := CreateFileW(PWideChar(UnicodeString(APath)), 0,
     FILE_SHARE_READ or FILE_SHARE_WRITE or FILE_SHARE_DELETE, nil,
     OPEN_EXISTING, 0, 0);
   if Handle = INVALID_HANDLE_VALUE then
