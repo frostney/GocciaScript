@@ -302,7 +302,7 @@ position the parser recorded it at, and counts its own work under the old compil
 | `parameterInitializerVisits` | each parameter the closure check visits |
 | `parameterInitializerSourceChecks` | each initializer or pattern checked for a closure |
 
-The binding-name and type-argument counters are the shared parser's. A `Function` constructor's source is a unit
+The binding-name, type-argument and arrow probe counters are the shared parser's. A `Function` constructor's source is a unit
 of its own, and its parameters and body are parsed on their own as units too, as GocciaScript validates them;
 under the compile profile the engine parses them for that, ignoring the results.
 

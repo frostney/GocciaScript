@@ -60,6 +60,7 @@ type
     procedure TestTemplateLineContinuationRawNormalizesTerminators;
     procedure TestUnicodeEscapeOverflowRaisesLexerError;
     procedure TestTokenSpansUseUTF16CodeUnitOffsets;
+    procedure TestGroupRecordAnswersOnlyForTheTokensItPaired;
   public
     procedure TestAstralIdentifierAllocations;
     procedure SetupTests; override;
@@ -99,6 +100,92 @@ begin
   Test('Unicode escape overflow raises lexer error', TestUnicodeEscapeOverflowRaisesLexerError);
   Test('Token spans use zero-based half-open UTF-16 code-unit offsets',
     TestTokenSpansUseUTF16CodeUnitOffsets);
+  Test('A group record answers only for the two tokens it paired',
+    TestGroupRecordAnswersOnlyForTheTokensItPaired);
+end;
+
+// A group record (TGocciaTokenList.RecordGroup) is trusted only while its
+// closing bracket still points back at its opening one. A slot whose token
+// was deleted starts again without a partner, so the opening bracket that
+// still names the slot gets no answer, whatever token the slot holds now.
+procedure TLexerTests.TestGroupRecordAnswersOnlyForTheTokensItPaired;
+var
+  Tokens: TGocciaTokenList;
+
+  // ( a [ b ] c ) d
+  procedure AddEightTokens;
+  begin
+    Tokens.Add(gttLeftParen, '(', 0, 1);
+    Tokens.Add(gttIdentifier, 'a', 1, 2);
+    Tokens.Add(gttLeftBracket, '[', 2, 3);
+    Tokens.Add(gttIdentifier, 'b', 3, 4);
+    Tokens.Add(gttRightBracket, ']', 4, 5);
+    Tokens.Add(gttIdentifier, 'c', 5, 6);
+    Tokens.Add(gttRightParen, ')', 6, 7);
+    Tokens.Add(gttIdentifier, 'd', 7, 8);
+  end;
+
+begin
+  Tokens := TGocciaTokenList.Create(nil);
+  try
+    AddEightTokens;
+    Tokens.RecordGroup(2, 4);
+    Tokens.RecordGroup(0, 6);
+
+    // Intact: each opening bracket answers with its closing one, and no
+    // other token answers.
+    Expect<Integer>(Tokens.GroupClose(0)).ToBe(6);
+    Expect<Integer>(Tokens.GroupClose(2)).ToBe(4);
+    Expect<Integer>(Tokens.GroupClose(1)).ToBe(-1);
+    Expect<Integer>(Tokens.GroupClose(4)).ToBe(-1);
+    Expect<Integer>(Tokens.GroupClose(6)).ToBe(-1);
+    Expect<Integer>(Tokens.GroupClose(-1)).ToBe(-1);
+    Expect<Integer>(Tokens.GroupClose(8)).ToBe(-1);
+
+    // A pair that is no pair leaves no record.
+    Tokens.RecordGroup(5, 5);
+    Tokens.RecordGroup(7, 5);
+    Tokens.RecordGroup(5, 8);
+    Expect<Integer>(Tokens.GroupClose(5)).ToBe(-1);
+    Expect<Integer>(Tokens.GroupClose(7)).ToBe(-1);
+
+    // The ')' and what follows it go. The '(' still names slot 6, first
+    // past the end of the list and then holding another token.
+    Tokens.Delete(7);
+    Tokens.Delete(6);
+    Expect<Integer>(Tokens.GroupClose(0)).ToBe(-1);
+    Tokens.Add(gttIdentifier, 'e', 6, 7);
+    Tokens.Add(gttIdentifier, 'f', 7, 8);
+    Expect<Integer>(Tokens.GroupClose(0)).ToBe(-1);
+    // The inner group lost neither bracket.
+    Expect<Integer>(Tokens.GroupClose(2)).ToBe(4);
+
+    // Slot 6 closes another group now: it answers for that one only.
+    Tokens.Delete(7);
+    Tokens.Delete(6);
+    Tokens.Delete(5);
+    Tokens.Add(gttLeftParen, '(', 5, 6);
+    Tokens.Add(gttRightParen, ')', 6, 7);
+    Tokens.RecordGroup(5, 6);
+    Expect<Integer>(Tokens.GroupClose(5)).ToBe(6);
+    Expect<Integer>(Tokens.GroupClose(0)).ToBe(-1);
+
+    // A new record for the old opening bracket holds again.
+    Tokens.Add(gttRightParen, ')', 7, 8);
+    Tokens.RecordGroup(0, 7);
+    Expect<Integer>(Tokens.GroupClose(0)).ToBe(7);
+    Expect<Integer>(Tokens.GroupClose(5)).ToBe(6);
+
+    // Reset keeps the storage and no record: the same tokens in the same
+    // slots answer nothing until a scan pairs them again.
+    Tokens.Reset;
+    AddEightTokens;
+    Expect<Integer>(Tokens.GroupClose(0)).ToBe(-1);
+    Expect<Integer>(Tokens.GroupClose(2)).ToBe(-1);
+    Expect<Integer>(Tokens.GroupClose(5)).ToBe(-1);
+  finally
+    Tokens.Free;
+  end;
 end;
 
 procedure TLexerTests.TestTokenSpansUseUTF16CodeUnitOffsets;

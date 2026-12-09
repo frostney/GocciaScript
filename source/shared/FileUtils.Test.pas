@@ -57,6 +57,7 @@ type
     procedure TestHostPathIsWellFormed;
     procedure TestHostPathSurvivesEncoding;
     procedure TestHostPathSurvivesEncodingOfNonASCIIPaths;
+    procedure TestHostPathSurvivesCodePage;
     procedure TestHostPathRefusal;
     procedure TestHostPathFromUTF8Bytes;
     procedure TestHostRealPathFromBytes;
@@ -169,6 +170,9 @@ begin
   Test('HostPathSurvivesEncoding accepts a non-ASCII path unless a ' +
     'single-byte code page would convert it to other bytes than its UTF-8',
     TestHostPathSurvivesEncodingOfNonASCIIPaths);
+  Test('HostPathSurvivesCodePage accepts a path whose characters the file ' +
+    'system code page has and refuses lone surrogates',
+    TestHostPathSurvivesCodePage);
   Test('HostPathRefusal names why a path is refused and is empty for a ' +
     'path that is accepted', TestHostPathRefusal);
   Test('HostPathFromUTF8Bytes reads well-formed UTF-8 and gives an empty ' +
@@ -1140,6 +1144,59 @@ begin
     '/lib-e.dylib')).ToBe(True);
 end;
 {$IFEND}
+
+procedure TFileUtilsTests.TestHostPathSurvivesCodePage;
+const
+  LATIN_SMALL_E_ACUTE = Char($00E9);
+  LATIN_SMALL_L_STROKE = Char($0142);
+  EURO_SIGN = Char($20AC);
+  GRINNING_FACE = Char($D83D) + Char($DE00);
+  HIGH_SURROGATE = Char($D800);
+  LOW_SURROGATE = Char($DC00);
+{$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+  CP_LATIN1 = 28591;
+  CP_LATIN9 = 28605;
+var
+  Saved: TSystemCodePage;
+begin
+  Saved := DefaultFileSystemCodePage;
+  try
+    DefaultFileSystemCodePage := CP_UTF8;
+    Expect<Boolean>(HostPathSurvivesCodePage('dir/plain.txt')).ToBe(True);
+    Expect<Boolean>(HostPathSurvivesCodePage(LATIN_SMALL_E_ACUTE + EURO_SIGN +
+      GRINNING_FACE)).ToBe(True);
+    Expect<Boolean>(HostPathSurvivesCodePage('a' + HIGH_SURROGATE)).ToBe(False);
+    Expect<Boolean>(HostPathSurvivesCodePage(LOW_SURROGATE + 'a')).ToBe(False);
+    Expect<Boolean>(HostPathSurvivesCodePage('a' + #0 + 'b')).ToBe(False);
+
+    DefaultFileSystemCodePage := CP_ASCII;
+    Expect<Boolean>(HostPathSurvivesCodePage('dir/plain?.txt')).ToBe(True);
+    Expect<Boolean>(HostPathSurvivesCodePage(LATIN_SMALL_E_ACUTE)).ToBe(False);
+    Expect<Boolean>(HostPathSurvivesCodePage(GRINNING_FACE)).ToBe(False);
+    Expect<Boolean>(HostPathSurvivesCodePage(HIGH_SURROGATE)).ToBe(False);
+
+    DefaultFileSystemCodePage := CP_LATIN1;
+    Expect<Boolean>(HostPathSurvivesCodePage(LATIN_SMALL_E_ACUTE)).ToBe(True);
+    Expect<Boolean>(HostPathSurvivesCodePage(EURO_SIGN)).ToBe(False);
+    Expect<Boolean>(HostPathSurvivesCodePage(HIGH_SURROGATE)).ToBe(False);
+
+    DefaultFileSystemCodePage := CP_LATIN9;
+    Expect<Boolean>(HostPathSurvivesCodePage(EURO_SIGN)).ToBe(True);
+    Expect<Boolean>(HostPathSurvivesCodePage(LATIN_SMALL_L_STROKE)).ToBe(False);
+  finally
+    DefaultFileSystemCodePage := Saved;
+  end;
+end;
+{$ELSE}
+begin
+  { No conversion through a process code page on this host: a well-formed
+    path is all that is asked. }
+  Expect<Boolean>(HostPathSurvivesCodePage(LATIN_SMALL_E_ACUTE + EURO_SIGN +
+    LATIN_SMALL_L_STROKE + GRINNING_FACE)).ToBe(True);
+  Expect<Boolean>(HostPathSurvivesCodePage('a' + HIGH_SURROGATE)).ToBe(False);
+  Expect<Boolean>(HostPathSurvivesCodePage(LOW_SURROGATE + 'a')).ToBe(False);
+end;
+{$ENDIF}
 
 procedure TFileUtilsTests.TestHostPathRefusal;
 const

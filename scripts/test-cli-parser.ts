@@ -3875,6 +3875,56 @@ console.log("Nesting limit...");
       line: desc === "calls" || desc === "a call chain" ? 2 : 1,
     });
 
+  // Nested arrow parameter groups (#2872): the arrow probe at each "(" steps
+  // over a nested group it has already read, so these are refused after one
+  // pass over the source instead of one pass per level. The columns are the
+  // ones the parser reported before that change, which must not move. The
+  // timeout only stops a hang; the cost is checked by verifyArrowProbeBound in
+  // test-cli-profiling.ts, which counts probe tokens instead of timing a run.
+  const arrowShapes: Array<[string, string, string, string, number, string]> = [
+    ["arrow defaults", "(a = ", "1", ") => 1", 5126, NESTING],
+    ["second-parameter defaults", "((a, b = ", "1", ") => 1)", 4611, NESTING],
+    ["object pattern defaults", "({a = ", "1", "}) => 1", 3078, NESTING],
+    ["array pattern defaults", "([a = ", "1", "]) => 1", 3078, NESTING],
+    ["parenthesized object values", "({a: (", "1", ")})", 2057, NESTING],
+    ["parenthesized arrays", "([", "1", "])", 1034, NESTING],
+    ["async arrow defaults", "async (a = ", "1", ") => 1", 11264, NESTING],
+    ["arrow defaults in object patterns", "(a = ({b = ", "1", "}) => 1) => 1", 3762, NESTING],
+  ];
+  for (const [desc, open, inner, close, column, message] of arrowShapes)
+    assertSyntaxError(`const f = ${open.repeat(deep)}${inner}${close.repeat(deep)};\n`,
+      `${desc} nested ${deep} deep`, [], { messageIncludes: message, line: 1, column, timeout: 60_000 });
+
+  // A malformed group deep inside nested defaults: the probe's verdict at each
+  // enclosing "(" and the parser's error position stay what they were.
+  const malformed: Array<[string, string, string, string, number, string]> = [
+    ["a mismatched bracket in nested defaults", "(a = ", "[1)", ") => 1", 1013, "Expected \"]\" after array elements"],
+    ["a mismatched brace in nested patterns", "({a = ", "(1}", "}) => 1", 1213, "Expected \")\" after expression"],
+    ["a regular expression before a mismatched bracket", "(a = ", "/)/ + [1)", ") => 1", 1019, "Expected \"]\" after array elements"],
+  ];
+  for (const [desc, open, inner, close, column, message] of malformed)
+    assertSyntaxError(`const f = ${open.repeat(200)}${inner}${close.repeat(200)};\n`,
+      `${desc} 200 deep`, [], { messageIncludes: message, line: 1, column });
+
+  // The outer probe records "[x, y]" as a group. After the stray "]" the
+  // inner default's skip has one bracket too many closed, so the "[" brings it
+  // back to none open and the skip stops at the "," inside: the inner "(" is
+  // no arrow's parameter list, and the parser reports the ":" where a
+  // parenthesized expression needs ")". Stepping over the recorded group would
+  // pass that ",", reach "=>" and read the inner "(" as an arrow.
+  assertSyntaxError("const f = (a = (b: T = ] [x, y] [) => 1) => 1;\n",
+    "a stray bracket before a recorded group in a nested default", [],
+    { messageIncludes: "Expected \")\" after expression", line: 1, column: 18 });
+
+  // Inside the outer default the ")" after "[" closes a bracket of another
+  // kind, so the "(" before "c" is never recorded as a group: recorded, the
+  // inner probe would step from it to the ")" before "=>" and read "(c: T"
+  // as an arrow's parameters, and the parser would report the "[" group's
+  // ")" instead of the ":".
+  assertSyntaxError("const f = (b = (c: T = ([) )) => 1;\n",
+    "a mismatched bracket inside a group in a nested default", [],
+    { messageIncludes: "Expected \")\" after expression", line: 1, column: 18 });
+
   // Below the limits the same shapes run: nested arrays, and a chain of
   // 2,000 method calls, the shape of the Unicode tables in Babel's bundle.
   const belowLimit: Array<[string, string, string]> = [

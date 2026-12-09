@@ -34,6 +34,7 @@ tests/built-ins/RegExp/nesting-limit.js                                         
 tests/language/expressions/assignment-array-index-prototype-chain.js                          # a recursion with no limit of its own overflows the host stack and ends the instance
 tests/language/expressions/in/symbol-key-prototype-chain.js                                   # a recursion with no limit of its own overflows the host stack and ends the instance
 tests/language/functions/native-reentry-stack-depth.js                                        # nested calls through built-ins end at 300, callbacks at 250 (NATIVE_DEPTH_MAX)
+tests/language/nesting-limit/arrow-parameters.js                                              # source nests at most 256 levels and trees 1,536 tall (Goccia.NestingLimit)
 tests/language/nesting-limit/chains.js                                                        # source nests at most 256 levels and trees 1,536 tall (Goccia.NestingLimit)
 tests/language/nesting-limit/expressions.js                                                   # source nests at most 256 levels and trees 1,536 tall (Goccia.NestingLimit)
 tests/language/nesting-limit/statements.js                                                    # source nests at most 256 levels and trees 1,536 tall (Goccia.NestingLimit)
