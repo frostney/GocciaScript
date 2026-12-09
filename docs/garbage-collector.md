@@ -248,7 +248,9 @@ buffer's maximum), `SharedArrayBuffer` blocks (`Goccia.Atomics`), a `Response` b
 reads and search memory (`Goccia.Sandbox`), an array's elements allocated at once (`ArrayCreate`, `new Array(n)`, a
 longer `length`), a copy's result before it reads its source (`toSpliced`, `toReversed`, `toSorted`, `with`,
 `Array.from` of an array-like: past `ArrayDenseMax` every index of the result costs `SPARSE_INDEX_BYTES`), and the
-strings `String.prototype.repeat`, `padStart` and `padEnd` build in the heap, and `join`, `JSON.stringify` and
+strings `String.prototype.repeat`, `padStart` and `padEnd` build in the heap, a substring of 32 or more code units
+copied out of a string built by concatenation (`SubString`, which `slice`, `substring`, `substr`, the trims, `split`
+and a RegExp match's results reach; `SubStringValue` throws its refusal), and `join`, `JSON.stringify` and
 `replace` copy from their buffers. `HeapReserve` collects, so the caller's values must be rooted, as for any
 allocation.
 

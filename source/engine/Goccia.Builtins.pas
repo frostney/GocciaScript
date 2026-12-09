@@ -1601,7 +1601,7 @@ begin
   if not ThisStr(Args, S) then Exit(False);
   if not IntArg(Args, Argc, 1, 0, X) then Exit(False);
   S := StrOf(Args[0]);
-  if (X < 0) or (X >= S^.Len) then Res := MkPtr(AtomOf('')) else Res := SubString(S, X, 1);
+  if (X < 0) or (X >= S^.Len) then Res := MkPtr(AtomOf('')) else Res := ShortSubString(S, X, 1);
   Result := True;
 end;
 
@@ -1772,8 +1772,7 @@ begin
   S := StrOf(Args[0]);
   A := RelIndex(X, S^.Len); B := RelIndex(Y, S^.Len);
   if B < A then B := A;
-  Res := SubString(S, A, B - A);
-  Result := True;
+  Result := SubStringValue(S, A, B - A, Res);
 end;
 
 function StrProto_Substring(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
@@ -1785,8 +1784,7 @@ begin
   S := StrOf(Args[0]);
   A := Max(0, Min(X, S^.Len)); B := Max(0, Min(Y, S^.Len));
   if A > B then begin T := A; A := B; B := T; end;
-  Res := SubString(S, A, B - A);
-  Result := True;
+  Result := SubStringValue(S, A, B - A, Res);
 end;
 
 function StrProto_Substr(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
@@ -1798,8 +1796,7 @@ begin
   S := StrOf(Args[0]);
   A := RelIndex(X, S^.Len);
   L := Max(0, Min(Y, S^.Len - A));
-  Res := SubString(S, A, L);
-  Result := True;
+  Result := SubStringValue(S, A, L, Res);
 end;
 
 { 22.1.3.28 / 22.1.3.30 toLowerCase / toUpperCase: ASCII in place (the string itself when nothing changes), the
@@ -1914,8 +1911,7 @@ begin
   A := 0; B := S^.Len;
   if Mode <> 2 then while (A < B) and IsJSWhite(StrChars(S)[A]) do Inc(A);
   if Mode <> 1 then while (B > A) and IsJSWhite(StrChars(S)[B - 1]) do Dec(B);
-  if (A = 0) and (B = S^.Len) then Res := MkPtr(S) else Res := SubString(S, A, B - A);
-  Result := True;
+  Result := SubStringValue(S, A, B - A, Res);
 end;
 
 function StrProto_Trim(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
@@ -1932,7 +1928,7 @@ begin
   if not IntArg(Args, Argc, 1, 0, N) then Exit(False);
   S := StrOf(Args[0]);
   if N < 0 then N := N + S^.Len;
-  if (N < 0) or (N >= S^.Len) then Res := VUndefined else Res := SubString(S, N, 1);
+  if (N < 0) or (N >= S^.Len) then Res := VUndefined else Res := ShortSubString(S, N, 1);
   Result := True;
 end;
 
@@ -2053,7 +2049,7 @@ begin
     begin
       if ArrayLen(ObjOf(RootAt(TempTop - 2))) >= Lim then Break;
       if not PollInterrupt then begin PopRoots(2); Exit(False); end;
-      Part := SubString(StrOf(Args[0]), I, 1);
+      Part := ShortSubString(StrOf(Args[0]), I, 1);
       ArrayPush(ObjOf(RootAt(TempTop - 2)), Part);
     end;
   end
@@ -2065,7 +2061,7 @@ begin
       P := FindIn(StrOf(Args[0]), StrOf(RootAt(TempTop - 1)), Start);
       if P < 0 then Break;
       if not PollInterrupt then begin PopRoots(2); Exit(False); end;
-      Part := SubString(StrOf(Args[0]), Start, P - Start);
+      if not SubStringValue(StrOf(Args[0]), Start, P - Start, Part) then begin PopRoots(2); Exit(False); end;
       ArrayPush(ObjOf(RootAt(TempTop - 2)), Part);
       if ArrayLen(ObjOf(RootAt(TempTop - 2))) >= Lim then
       begin
@@ -2075,7 +2071,11 @@ begin
       end;
       Start := P + StrOf(RootAt(TempTop - 1))^.Len;
     end;
-    Part := SubString(StrOf(Args[0]), Start, StrOf(Args[0])^.Len - Start);
+    if not SubStringValue(StrOf(Args[0]), Start, StrOf(Args[0])^.Len - Start, Part) then
+    begin
+      PopRoots(2);
+      Exit(False);
+    end;
     ArrayPush(ObjOf(RootAt(TempTop - 2)), Part);
   end;
   Res := RootAt(TempTop - 2);

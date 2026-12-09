@@ -3,6 +3,8 @@ description: String.prototype.split works correctly
 features: [String.prototype.split]
 ---*/
 
+import { builtText, flatText, TEXT_LENGTH } from "./helpers/built-strings.js";
+
 test("String.prototype.split splits strings", () => {
   const str = "hello world";
   expect(str.split(" ")).toEqual(["hello", "world"]);
@@ -312,3 +314,18 @@ test.runIf(hasGocciaGc)(
     expect(parts[49]).toBe("abcdefgh");
   }
 );
+
+test("String.prototype.split of a string built by concatenation gives the flat string's parts", () => {
+  const built = builtText() + "|" + builtText();
+  const parts = built.split("|");
+  expect(parts.length).toBe(2);
+  expect(parts[0].length).toBe(TEXT_LENGTH);
+  expect(parts).toEqual((flatText() + "|" + flatText()).split("|"));
+});
+
+test("String.prototype.split of a built string keeps the unpaired surrogates of each part", () => {
+  const parts = builtText().split("e");
+  expect(parts.length).toBe(41);
+  expect(parts[0]).toBe("ab\u{1F600}c\uD800d\uDC00");
+  expect(parts[39].charCodeAt(5)).toBe(0xd800);
+});
