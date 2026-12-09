@@ -77,9 +77,9 @@ type
     swaSkipOutside,
     { The host path lies below a path whose real path is unknown
       (HostRealPathIsUnknown) for a reason other than its length: a link
-      loop, a directory the process may not search, a real path with no text
-      form. Nothing shows the write stays inside its input: refused, and the
-      run fails. }
+      loop, a subdirectory of a directory the process may not search, a real
+      path with no text form. Nothing shows the write stays inside its input:
+      refused, and the run fails. }
     swaSkipUnknownRealPath
   );
 
@@ -898,8 +898,8 @@ end;
   time from the pinned root, with no such limit and following no link
   (ReplaceHostFileBeneath). An ancestor whose real path is unknown for
   another reason gives swaSkipUnknownRealPath. The write repeats the check
-  component by component; this one only lets the plan report such a file
-  instead of failing on it. }
+  component by component and is the one that holds: this one lets the plan
+  report a file it can tell will be refused, instead of failing on it. }
 function WriteBackActionFor(const AHostPath,
   AWriteRoot: string): TSandboxWriteBackAction;
 var

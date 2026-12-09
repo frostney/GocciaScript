@@ -202,8 +202,9 @@ checks enforce it, and a failure of any is an ordinary `Module not found:
   its own and the boundary is lexical for that resolution. On Linux, macOS and
   the BSDs a path that exists but whose real path the host cannot give as text
   (on Linux, a link to a target whose name is not UTF-8) or cannot resolve (a
-  link loop, a directory the process may not search) is refused instead: where
-  the link leads is unknown, so it is not taken to be inside the package.
+  link loop, a directory the process may not search, a name or a path longer
+  than the host's limit) is refused instead: where it leads is unknown, so it
+  is not taken to be inside the package.
 
 The legacy no-`exports` path is stricter here than Node, which would let
 `new URL(subpath, packageURL)` walk upward. A subpath containing `..` is never

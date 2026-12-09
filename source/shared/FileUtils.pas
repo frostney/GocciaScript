@@ -901,10 +901,10 @@ begin
   { ENOENT: a component, or the link a component names, does not exist.
     ENOTDIR: a component used as a directory is not one. Neither leaves
     anything to open, so the path may be judged by an existing ancestor.
-    Every other error (EACCES, ELOOP, ENAMETOOLONG, EIO, ENOMEM) says the
-    host could not finish, not that nothing is there; ENAMETOOLONG has an
-    answer of its own because a write that goes one name at a time is not
-    held to it. }
+    Every other error says the host could not finish, not that nothing is
+    there: EACCES, ELOOP, EIO, ENOMEM, and ENAMETOOLONG, which has an answer
+    of its own because a write that goes one name at a time is not held to
+    it. }
   if (AErrorNumber = ESysENOENT) or (AErrorNumber = ESysENOTDIR) then
     Result := hrpMissing
   else if AErrorNumber = ESysENAMETOOLONG then

@@ -91,10 +91,14 @@ by its spelling; [#2878](https://github.com/frostney/GocciaScript/issues/2878) t
 - A file whose real path is longer than the platform's limit cannot be read under any grant, where it was read
   through a shorter spelling before. Resolving such a path name by name would give it a real path again; this
   decision does not do that.
-- A name or a path too long for the host is a `PermissionDenied` with the reason above, where the host said the file
-  does not exist, and a scope that names one is an error at start.
-- A write-back target below a link loop or a directory the process may not search is skipped with the report line
-  above and the run exits 1; before, the write itself failed there with the host's error.
+- A request that `realpath` answers with ENAMETOOLONG is a `PermissionDenied` with the reason above, where the host
+  said the file does not exist, and a scope that names one is an error at start. That is a name longer than the file
+  system allows; on macOS any path spelled longer than the limit; and on Linux with glibc such a path once every
+  name up to the limit exists, because glibc reports a missing name first.
+- A write-back target below a link loop, or in a subdirectory of a directory the process may not search, is skipped
+  with the report line above. The run exits 1 as it did before, when the write itself failed there with the host's
+  error. A file directly in a directory the process may not search still fails that way: the directory's own real
+  path resolves.
 - With `--allow-read` unscoped, such a path is still refused. An unscoped grant with no deny scope could have
   allowed it safely, but one rule for every capability path keeps "unknown" from ever meaning "allowed".
 - A read scope cannot name a directory whose own name is not UTF-8: the command line and a config are text. That is
