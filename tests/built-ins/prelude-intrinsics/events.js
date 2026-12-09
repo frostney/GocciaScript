@@ -50,7 +50,7 @@ test("ErrorEvent, reportError and onerror", () => {
   const seen = [];
   // the global object is read before the watched calls, which would record reading globalThis
   const global = globalThis;
-  const setOnerror = Object.getOwnPropertyDescriptor(global, "onerror").set;
+  const setOnerror = wire.original("globalThis.onerror setter");
   // the handler cancels the event by returning true, so the reported error stays handled
   expectClean(wire.watch(() => wire.call(setOnerror, global, (message) => { seen[seen.length] = message; return true; })));
   expectClean(wire.invoke("globalThis.reportError", undefined, error));
@@ -72,7 +72,7 @@ test("AbortController and AbortSignal", () => {
   wire.covers("AbortSignal.prototype", signal, [
     ["onabort", [], null], ["aborted", [], false], ["reason", [], undefined], ["throwIfAborted", []],
   ]);
-  const setOnabort = Object.getOwnPropertyDescriptor(AbortSignal.prototype, "onabort").set;
+  const setOnabort = wire.original("AbortSignal.prototype.onabort setter");
   expectClean(wire.watch(() => wire.call(setOnabort, signal, () => { fired[fired.length] = "onabort"; })));
   const any = expectClean(wire.invoke("AbortSignal.any", AbortSignal, [signal]), ARRAY_ITERATION);
   wire.covers("AbortController.prototype", c, [["signal", [], signal], ["abort", ["why"]]]);

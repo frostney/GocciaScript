@@ -9,13 +9,14 @@ program LazySetupTest;
   profile and in bare mode (a probe that needs every compatibility flag only there), under a deadline and with its
   instructions counted: what it prints, the outcome and the instruction count must be the same. A second pass gives
   each probe exactly the instructions the engine without deferred set-up counted: a first use charged for its set-up
-  would run out. A third runs each with no limit, where compiled code may run (GOCCIA_JIT=1): the output and the
-  outcome must be the same.
+  would run out. A third runs each with no limit, where compiled code may run: the output and the outcome must be the
+  same.
 
   Then the limits around a build, which a script cannot reach: a build slowed past the run's deadline (the deadline
   waits for it), a host's abort requested inside a build (Intl's, which builds Temporal's inside it: the request is
-  held until the outer build ends, then ends the run), and a run the host ended before its first use (it ends there,
-  as the engine without deferred set-up ends it at its next call). Prints "Lazy set-up: passed". }
+  held until the outer build ends, then ends the run), a run the host ended before its first use (it ends there, as
+  the engine without deferred set-up ends it at its next call), and a memory refusal waiting for the next call when
+  the first use comes (thrown at that call, not at the read). Prints "Lazy set-up: passed". }
 
 {$mode delphiunicode}{$H+}
 
@@ -559,6 +560,69 @@ begin
   end;
 end;
 
+{ a memory refusal waiting for the next back edge or call when the first use comes: the build runs and the refusal is
+  thrown at that call, as without deferred set-up (reading a property never throws it). The script keeps about 4.5 MB,
+  then makes an array literal with no back edge or call in it, reads Temporal and calls g; limits in 32 KiB steps put
+  the refusal at each point of it, between the literal and the call among them. Prints s=1 when the read threw, s=2
+  when the call did }
+function MemorySource: UnicodeString;
+var I: Integer;
+begin
+  Result := 'const keep = [];' + LineEnding +
+    'for (const i of Array.from({ length: 280 }, (_, k) => k)) keep.push(new Array(2000));' + LineEnding +
+    'let s = 0, err = "none";' + LineEnding + 'const g = () => 0;' + LineEnding + 'try { const a = [';
+  for I := 0 to 7999 do
+  begin
+    if I > 0 then Result := Result + ',';
+    Result := Result + '[' + UnicodeString(IntToStr(I)) + ']';
+  end;
+  Result := Result + ']; s = 1; const t = Temporal; s = 2; g(); s = 3; keep.push(a, t); } catch (e) { err = e.name; }' +
+    LineEnding + 'console.log(`s=${s} ${err}`);';
+end;
+
+procedure CheckMemory;
+var
+  Lazy: Boolean; Limit: Int64; Src, Text: UnicodeString; Sink: TSink; E: TGocciaEngine; Err: UnicodeString;
+  AtRead, AtCall: array[Boolean] of Integer;
+begin
+  Src := MemorySource;
+  for Lazy := False to True do
+  begin
+    AtRead[Lazy] := 0;
+    AtCall[Lazy] := 0;
+    Limit := 4 * 1024 * 1024;
+    while Limit <= 10 * 1024 * 1024 do
+    begin
+      SetLazySetup(Lazy);
+      Sink := TSink.Create;
+      E := TGocciaEngine.Create;
+      try
+        E.SourceKind := gskScript;
+        E.ExposeTimers := False;
+        E.OnConsole := Sink.Line;
+        E.MaxMemory := Limit;
+        if not E.PrepareHost(Err) then raise Exception.Create('prepare: ' + string(Err));
+        E.Run('/memory.js', Src);
+        Text := UnicodeString(Sink.Lines.Text);
+        if Pos('s=1 RangeError', Text) > 0 then Inc(AtRead[Lazy]);
+        if Pos('s=2 RangeError', Text) > 0 then Inc(AtCall[Lazy]);
+      finally
+        E.Free;
+        Sink.Free;
+        SetLazySetup(True);
+      end;
+      Inc(Limit, 32 * 1024);
+    end;
+  end;
+  if AtRead[True] > 0 then
+    Fail('memory: under ' + IntToStr(AtRead[True]) + ' limits a refusal waiting for the next call was thrown at the ' +
+      'first use of Temporal');
+  if AtRead[False] > 0 then Fail('memory: the eager engine threw a refusal at a read of Temporal');
+  if (AtCall[True] = 0) or (AtCall[False] = 0) then
+    Fail('memory: no limit left a refusal waiting at the first use (deferred ' + IntToStr(AtCall[True]) + ', eager ' +
+      IntToStr(AtCall[False]) + ')');
+end;
+
 var
   I: Integer;
   Mode: TMode;
@@ -568,6 +632,7 @@ begin
       if not PROBES[I].CompatOnly or (Mode = mCompat) then CheckProbe(PROBES[I], Mode);
   CheckListing;
   CheckLimits;
+  CheckMemory;
   if Failures > 0 then
   begin
     WriteLn(Failures, ' lazy set-up checks failed');

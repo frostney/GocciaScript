@@ -317,6 +317,7 @@
         check(d.value);
       }
     };
+    // (for the deferred namespaces, Temporal and Intl, check finds no class: scanNamespace below reads into them)
     scan(G);
     // the global DOMException, Blob and File are Proxies over their prelude classes (their [[Construct]] converts arguments first)
     add(DOMExceptionProto);

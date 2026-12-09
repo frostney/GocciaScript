@@ -121,7 +121,7 @@ begin
   { the target, then this and the arguments wrapped for the target's realm, on the value stack (roots) }
   SavedTop := StackTop;
   Base := StackTop;
-  if Base + Argc + 2 >= StackLimit then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
+  if ValueStackFull(Base + Argc + 2) then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
   VStack[Base] := ObjOf(NativeSelf)^.Aux1;
   for I := 0 to Argc do VStack[Base + 1 + I] := VUndefined;
   StackTop := Base + Argc + 2;

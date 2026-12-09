@@ -46,7 +46,8 @@ A prelude must keep two properties when it moves out of the engine's set-up:
   back, the memory limit, the frame bound and a host's abort request are held, and coverage, the profiler's opcode
   and allocation counts and compiled code do not see it. A build that forces another (Intl's forces Temporal's) runs
   it inside its own, which keeps all of that held until the outer build ends. A run a limit or the host has already
-  ended ends at the first use as at its next back edge, and the build does not start.
+  ended ends at the first use as at its next back edge, and the build does not start; a memory refusal waiting for
+  the next back edge or call is not an end, so the build runs and the refusal is thrown there, not at the first use.
 - **The stacks keep a reserve past a script's deepest call.** The frame and register stacks are allocated
   `SETUP_FRAMES` (1,024) frames and `SETUP_SLOTS` (65,536) registers longer than a script may use (`FRAME_MAX`,
   `STACK_MAX`, unchanged), and a build alone may use the rest: a first use from a script's deepest call runs as at
@@ -66,9 +67,9 @@ A prelude must keep two properties when it moves out of the engine's set-up:
   cycle with another build or leaves a declared new property undefined is a defect in the engine's preludes, not a
   script's error: it raises `EAssertionFailed`.
 - **Realms made later and the switch.** A realm `CreateRealm` makes after the engine's set-up (`ShadowRealm`,
-  `$262.createRealm`) runs its builds at the end of each install, charged as before. `GOCCIA_LAZY_SETUP=0`, or
-  `SetLazySetup(False)` in Pascal, does the same for the first realm: the engine as it was, which the tests compare
-  against.
+  `$262.createRealm`) runs its builds at the end of each install, charged as before but for memory (Consequences).
+  `GOCCIA_LAZY_SETUP=0`, or `SetLazySetup(False)` in Pascal, does the same for the first realm: the engine as it was
+  in what a script sees and in instruction counts, which the tests compare against, though not in memory.
 
 ## Consequences
 
@@ -78,11 +79,15 @@ A prelude must keep two properties when it moves out of the engine's set-up:
 - What a script sees is unchanged in every compatibility profile and in bare mode.
   `scripts/engine/lazy-setup-test.pas` runs 36 first uses, each in a fresh engine with and without deferred set-up,
   and requires the same output, outcome and instruction count, then the same output with no limit, where compiled
-  code may run (its CI step runs it again with `GOCCIA_JIT=1`). It holds both engines to a listing of the keys and
-  attributes the engine printed before deferred set-up existed (`lazy-setup-listing.txt`), and checks a build slowed
-  past the deadline, a host's abort requested inside a build, and a run the host ended before its first use. The
+  code may run (its CI step runs it again with `GOCCIA_JIT_HOT=8`). It holds both engines to a listing of the keys
+  and attributes the engine printed before deferred set-up existed (`lazy-setup-listing.txt`), and checks a build
+  slowed past the deadline, a host's abort requested inside a build, a run the host ended before its first use, and
+  a memory refusal waiting at the first use. `scripts/engine/test262-host/lazy-setup-realms.js` asks a realm that has
+  not built Temporal and Intl for their prototypes from another realm. The
   `prelude-intrinsics` tests `lazy-setup-temporal-first.js` and `lazy-setup-intl-first.js` watch a first use with
-  every intrinsic wired, the methods' own `length` and `name` included, and expect no lookup. A `GocciaRunner`
+  every intrinsic wired, the methods' own `length` and `name` and the setters included, and expect no lookup; a
+  `test-cli-apps.ts` section requires each watch to allocate a build's worth with deferred set-up, and next to nothing
+  with `GOCCIA_LAZY_SETUP=0` or heap snapshots, which run the builds first. A `GocciaRunner`
   sandbox test makes the first use in a nested child, isolated and not, under the parent's deadline, and requires
   the smallest instruction limit the run finishes under to be the same with and without deferred set-up.
 - What changes in accounting:
@@ -94,14 +99,16 @@ A prelude must keep two properties when it moves out of the engine's set-up:
     `TGocciaMemoryStats.AllocatedBytes`, `LiveBytes` and `PeakLiveBytes` and `Goccia.gc`'s figures, which a script
     can read, are lower until then, and collections may come at other points. A collection a build causes inside a
     run counts in the run's `Collections`. The memory limit is held while a build runs, so a build always finishes;
-    when the heap is then past the limit, the run's next allocation check refuses as it would at any allocation.
-    A run that never uses Temporal or Intl is refused at a limit about 420 KB lower than before. Once both are
-    built the engine holds about 90 KB more than before (darwin-arm64: 1,071,800 bytes of heap and charged
-    structures at creation before, 1,162,860 with both built), so a run that uses them is refused at a limit about
-    that much higher. Most of it is shapes: a placeholder declared on a property a prototype already has (the
-    locale methods on `Number.prototype`, `BigInt.prototype`, `Date.prototype`, `String.prototype` and Temporal's
-    prototypes) turns it into an accessor and the build turns it back: the first change gives the prototype a new
-    chain of shapes from that key on, which the realm keeps (the change back finds the old chain again).
+    when the heap is then past the limit, the run's next allocation check refuses as it would at any allocation. A
+    run that never uses Temporal or Intl is refused at a limit about 420 KB lower than before. The placeholders leave
+    memory behind: a placeholder declared on a property a prototype already has (the locale methods on
+    `Number.prototype`, `BigInt.prototype`, `Date.prototype`, `String.prototype` and Temporal's prototypes) turns it
+    into an accessor and the build turns it back, and the first change gives the prototype a new chain of shapes
+    from that key on, which the realm keeps (the change back finds the old chain again). So once both are built a run
+    needs a higher limit than before, and so do the engine set up eagerly and each realm made later, which declare
+    and build at once ([Embedding — Memory Limit](../embedding.md#memory-limit) has the figures). Removing that
+    would need `Goccia.Core` to retire a branch of the shape tree no object uses; it retires shapes only when their
+    prototype dies.
 - A prelude that becomes deferred later follows the same rules: a capture prologue run with the set-up, a build
   that reads only its captures, and a placeholder declared for each property it defines on an object a script can
   reach first.

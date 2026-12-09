@@ -128,13 +128,17 @@ export const installTripwire = ({ defer = [] } = {}) => {
         enumerable: d.enumerable,
         configurable: true,
       });
-    } else if (d.get !== undefined) {
-      apply(mapSet, originals, [name, d.get]);
+    } else if (d.get !== undefined || d.set !== undefined) {
+      if (d.get !== undefined) apply(mapSet, originals, [name, d.get]);
+      if (d.set !== undefined) apply(mapSet, originals, [`${name} setter`, d.set]);
       const get = d.get;
+      const set = d.set;
+      // each half recorded (an inherited setter such as Object.prototype.__proto__'s is reached by an assignment);
+      // a missing half stays missing
       defineProperty(owner, key, {
         __proto__: null,
-        get() { record(`${name} getter`); return apply(get, this, []); },
-        set: d.set,
+        get: get === undefined ? undefined : { get() { record(`${name} getter`); return apply(get, this, []); } }.get,
+        set: set === undefined ? undefined : { set(v) { record(`${name} setter`); apply(set, this, [v]); } }.set,
         enumerable: d.enumerable,
         configurable: true,
       });
@@ -243,7 +247,8 @@ export const installTripwire = ({ defer = [] } = {}) => {
     watch: run,
     // runs fn armed and awaits its result, armed throughout; await what it returns
     watchAsync: runAsync,
-    // the intrinsic property at path (a value, or a getter's function) as the realm had it, marked covered
+    // the intrinsic property at path (a value, or a getter's function; "<path> setter" a setter's) as the realm had
+    // it, marked covered
     original: lookup,
     // calls the method or getter at path on thisArg, armed
     invoke(path, thisArg, ...args) {

@@ -11795,6 +11795,49 @@ await section("Runner sandbox mode: a nested child's first use of Temporal and I
   }
 });
 
+await section("TestRunner: the prelude tripwire watches Temporal's and Intl's builds, not what was built before...", async () => {
+  // ADR 0266: tests/built-ins/prelude-intrinsics/lazy-setup-*-first.js watch a first use of Temporal and Intl with
+  // every intrinsic wired and expect no lookup. That holds in every mode, so they pass whenever the builds ran, and
+  // print what each watch allocated: with deferred set-up a build's worth, with GOCCIA_LAZY_SETUP=0 or heap snapshots
+  // (which name every built-in before the file runs) next to nothing. A tripwire or a harness that set them up before
+  // the watch would leave the first case with next to nothing too.
+  const tmp = makeNativeTmp();
+  try {
+    const dir = "tests/built-ins/prelude-intrinsics";
+    const uses: Record<string, string[]> = {
+      "lazy-setup-temporal-first.js": ["Temporal", "Number.prototype.toLocaleString"],
+      "lazy-setup-intl-first.js": ["Intl"],
+    };
+    const BUILD_BYTES = 32 * 1024;
+    for (const [mode, env, args] of [
+      ["deferred", {}, []],
+      ["eager", { GOCCIA_LAZY_SETUP: "0" }, []],
+      ["heap-snapshots", {}, ["--heap-snapshots"]],
+    ] as const) {
+      for (const [file, names] of Object.entries(uses)) {
+        const log = join(tmp, `${file}.${mode}.log`);
+        const r = Bun.spawnSync([TESTRUNNER, "-P", join(dir, file), "--no-progress", `--log=${log}`, ...args], {
+          stdout: "pipe",
+          stderr: "pipe",
+          env: { ...process.env, ...env },
+        });
+        if (r.exitCode !== 0)
+          throw new Error(`Tripwire first use (${mode}): ${file} failed: ${r.stdout.toString()}${r.stderr.toString()}`);
+        const text = existsSync(log) ? readFileSync(log, "utf8") : "";
+        for (const name of names) {
+          const m = text.match(new RegExp(`first use allocated: ${name.replaceAll(".", "\\.")} (\\d+)`));
+          if (!m) throw new Error(`Tripwire first use (${mode}): ${file} printed no allocation for ${name}: ${text}`);
+          const bytes = Number(m[1]);
+          if (mode === "deferred" ? bytes <= BUILD_BYTES : bytes > BUILD_BYTES)
+            throw new Error(`Tripwire first use (${mode}): the watch of ${name} allocated ${bytes} bytes`);
+        }
+      }
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("Runner sandbox mode: a legitimate error in the child's own module still renders its code frame...", async () => {
   // Feature-survival counterpart to the disclosure test: a genuine throw inside
   // a module the child itself loaded must still produce that module's code frame

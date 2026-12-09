@@ -35,9 +35,9 @@ function ToPropertyDescriptor(V: TValue; var D: TPropDesc): Boolean;
 function FromPropertyDescriptor(const D: TPropDesc; Found: Boolean): TValue;
 { [[GetOwnProperty]] }
 function GetOwnPropertyV(O: TValue; Key: PStr; var D: TPropDesc; var Found: Boolean): Boolean;
-{ [[DefineOwnProperty]]: Ok the success flag (DefinePropertyOrThrow turns False into a TypeError) }
 { 10.1.9.2 OrdinarySet's [[Set]] of O's Key to V with Receiver (Reflect.set): Ok False where it returns false }
 function SetWithReceiver(O: TValue; Key: PStr; V, Receiver: TValue; var Ok: Boolean): Boolean;
+{ [[DefineOwnProperty]]: Ok the success flag (DefinePropertyOrThrow turns False into a TypeError) }
 function DefineOwnPropertyV(O: TValue; Key: PStr; const DIn: TPropDesc; var Ok: Boolean): Boolean;
 function DefinePropertyOrThrow(O: TValue; Key: PStr; const D: TPropDesc): Boolean;
 { 7.3.15 SetIntegrityLevel (Frozen: frozen, else sealed); Ok False when a proxy refused }

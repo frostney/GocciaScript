@@ -197,6 +197,14 @@ begin
   PopRoots(2);
 end;
 
+{ entry E defined: the value it replaced and its placeholder, which nothing reads once it is done, can go }
+procedure Done(E: Integer);
+begin
+  Put(LzEnt, E * ENT + E_STATE, MkInt(ES_DONE));
+  Put(LzEnt, E * ENT + E_OLD, VUndefined);
+  Put(LzEnt, E * ENT + E_CELL, VUndefined);
+end;
+
 { group G's entries still waiting once its build returned: the value from before the declaration back, or a fault
   for a new property the build never defined }
 procedure Settle(G: Integer);
@@ -212,7 +220,7 @@ begin
       DefineOwn(At(LzEnt, E * ENT + E_HOLDER), PStr(PtrOf(At(LzEnt, E * ENT + E_KEY))), At(LzEnt, E * ENT + E_OLD),
         Byte(IntOf(At(LzEnt, E * ENT + E_OLDFLAGS))));
     end;
-    Put(LzEnt, E * ENT + E_STATE, MkInt(ES_DONE));
+    Done(E);
     { a whenDefined function runs inside the build, uncharged; here the build has returned }
     if IsObject(At(LzEnt, E * ENT + E_WHEN)) then
       Fault('a whenDefined function waits for ' + StrToUnicode(PStr(PtrOf(At(LzEnt, E * ENT + E_KEY)))) +
@@ -264,6 +272,8 @@ begin
   PushRoot(Res);
   Put(LzGrp, G * GRP + G_RESULT, Res);
   Put(LzGrp, G * GRP + G_STATE, MkInt(GS_DONE));
+  { the build is not called again: what it holds can go }
+  Put(LzGrp, G * GRP + G_BUILD, VUndefined);
   Settle(G);
   Res := RootAt(TempTop - 1);
   PopRoots(1);
@@ -414,7 +424,7 @@ begin
   if (IntOf(At(LzEnt, E * ENT + E_STATE)) = ES_WAITING) and (PlaceholderSlot(E) >= 0) then
     DefineOwn(At(LzEnt, E * ENT + E_HOLDER), PStr(PtrOf(At(LzEnt, E * ENT + E_KEY))), V,
       Byte(IntOf(At(LzEnt, E * ENT + E_FLAGS))));
-  Put(LzEnt, E * ENT + E_STATE, MkInt(ES_DONE));
+  Done(E);
   { whenDefined's functions see the value the build defined, whether the script deleted the property or not }
   Notify(E, V);
 end;
@@ -471,8 +481,9 @@ begin
   else
   begin
     Result := SetWithReceiver(At(LzEnt, E * ENT + E_HOLDER), K, RootAt(TempTop - 1), RootAt(TempTop - 2), Ok);
-    if Result and not Ok then
-      Result := ThrowTypeError('Cannot assign to read only property ''' + StrToUnicode(K) + '''');
+    { the VM's set paths meet a placeholder before its setter and set the built property themselves, refusing as
+      they refuse; a refusal here could not be the caller's (silent when it is not strict) }
+    if Result and not Ok then Fault('a refused set reached the placeholder of ' + StrToUnicode(K));
     Res := VUndefined;
   end;
   PopRoots(2);
