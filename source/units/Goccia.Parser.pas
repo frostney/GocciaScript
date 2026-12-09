@@ -19776,9 +19776,9 @@ end;
 // passes as usual. The tokens between were scanned already and are paired up
 // inside the group, so passing them one by one would change none of the
 // scan's counts, its bracket stack below the group, or the tokens; only the
-// scan's own stop tests could, and its callers step over a group only where
-// none of them can hold inside one (their counts of open brackets were not
-// below zero before the opening bracket).
+// scan's own stop tests could, and each caller steps over a group only where
+// none of its stop tests can hold inside one, for the reason it gives at its
+// call.
 procedure TGocciaParser.SkipToRecordedGroupClose;
 var
   CloseIndex: Integer;
@@ -20109,7 +20109,6 @@ end;
 procedure TGocciaParser.SkipDestructuringPattern;
 var
   BracketCount, BraceCount: Integer;
-  CanStepOver: Boolean;
   CurrentType: TGocciaTokenType;
   ScanState: TScanLexicalState;
 
@@ -20156,10 +20155,6 @@ begin
         Continue;
       end;
 
-      // With neither count below zero before an opening bracket, both stay
-      // at least what they were inside a group whose brackets pair up inside
-      // it, so the loop runs on through it.
-      CanStepOver := (BracketCount >= 0) and (BraceCount >= 0);
       case CurrentType of
         gttLeftBracket:
           Inc(BracketCount);
@@ -20172,8 +20167,10 @@ begin
       end;
       AdvanceScanLexicalState(ScanState, CurrentType);
       Advance;
-      if CanStepOver and
-         (CurrentType in [gttLeftParen, gttLeftBracket, gttLeftBrace]) then
+      // The loop runs while one of its counts is above zero, and that count
+      // stays at least what it was all through a group whose brackets pair
+      // up inside it, so the loop cannot end in the group.
+      if CurrentType in [gttLeftParen, gttLeftBracket, gttLeftBrace] then
         SkipToRecordedGroupClose;
     end;
   finally

@@ -35,16 +35,23 @@ to its closing bracket instead of reading the tokens between.
 - **What is trusted.** `GroupClose` returns the recorded closer only when that closer still points back at the
   opener and lies inside the list. Tokens leave the list only from its end (`RestoreCheckpoint`, `SkipTo`) or all at
   once (`Restart`), and a freed slot is zeroed, so a recorded pair is either intact or no longer answered. The
-  records go with the token list, which the parser frees.
+  records go with the token list, which the lexer frees.
 - **Where it is used.** The three skips step over a recorded group only where none of their stop tests can hold
-  inside it: their counts of open brackets were not below zero before its opening bracket, so the opening bracket's
-  own count stays above zero through the group. A closing bracket that pairs with none can put a count below zero,
-  and the skip then reads the next group token by token. Stepping over changes none of the counts, the scan's
-  bracket stack below the group or the tokens, so the probe's verdict at every `(` is what it was.
-- **How it is measured.** The compile profile counts `arrowProbeTokens`, the steps the probe and its skips take. A
-  group stepped over costs its closing bracket. `verifyArrowProbeBound` in `scripts/test-cli-profiling.ts` compiles
-  each nested shape at 150 and 300 levels and fails when the count grows more than 2.5 times, so the check fails on
-  growth and not on the machine's speed.
+  inside it. `SkipAssignmentExpressionForProbe` makes every stop test at depth zero, and `SkipDestructuringPattern`
+  runs while one of its two counts is above zero. A group whose brackets pair up keeps that depth, and that count,
+  at least what it was at the opening bracket, so both step over every recorded group.
+  `SkipExpressionWithLexicalGoal` stops at a comma or a closing parenthesis when its three counts are all zero. A
+  closing bracket that pairs with none can put a count below zero, the next opening bracket of its kind brings it
+  back to zero, and the skip then stops at a comma inside the group. So it steps over a group only when no count
+  was below zero before the opening bracket, and reads the group token by token otherwise. Stepping over changes
+  none of the counts, the scan's bracket stack below the group or the tokens, so the probe's verdict at every `(` is
+  what it was.
+- **How it is measured.** The compile profile counts `arrowProbeTokens`, the steps the probe and its three skips
+  take. A group stepped over costs its closing bracket. A template's substitutions and a type annotation are passed
+  by routines other callers share (`SkipTemplateLiteral`, `CollectTypeAnnotation`), and the tokens inside them are
+  not counted. `verifyArrowProbeBound` in `scripts/test-cli-profiling.ts` compiles each nested shape at 150 and 300
+  levels and fails when the count grows more than 2.5 times, so the check fails on growth and not on the machine's
+  speed.
 
 ## Consequences
 
@@ -54,7 +61,7 @@ to its closing bracket instead of reading the tokens between.
 - A refusal at the nesting limit still costs one pass over the source and no longer grows with the depth: the probe
   reads the group to give the verdict it gave before, and only then does the parser descend and meet the limit.
 - A group that holds a `/` or a template with substitutions is still dropped and lexed again as ADR 0079 describes,
-  and so is one behind a `>=` that TypeScript type syntax split; the records go with the dropped tokens. Nesting
-  those is still read once per level (#2882).
+  and so is one behind a `>=`, `>>=` or `>>>=` that TypeScript type syntax split; the records go with the dropped
+  tokens. Nesting those is still read once per level (#2882).
 - The other probes (`IsMatchExpressionAhead`, `LooksLikeTraditionalForHeader`, the TypeScript type-argument probe)
   neither record nor step over groups; their nested cost is unchanged.

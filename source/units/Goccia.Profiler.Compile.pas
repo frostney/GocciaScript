@@ -71,8 +71,11 @@ type
     ccDirectEvalRecordProbes,
     ccTypeArgumentProbeTokens,
     // Tokens the arrow-function probe steps through to decide whether a '('
-    // opens an arrow's parameters (IsArrowFunction and the skips it calls).
-    // A group the probe steps over whole costs its closing bracket only.
+    // opens an arrow's parameters (IsArrowFunction and the three skips it
+    // calls). A group the probe steps over whole costs its closing bracket
+    // only. Tokens inside a template's substitutions and inside a type
+    // annotation are passed by routines other callers share and are not
+    // counted.
     ccArrowProbeTokens,
     // Parameters visited by the accumulating default-initializer proof.
     ccParameterInitializerVisits,
