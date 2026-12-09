@@ -5,6 +5,11 @@ features: [Goccia]
 
 import { installTripwire } from "./helpers/tripwire.js";
 
+// a first import builds inside the watch, which allocates what the build makes: each test prints what its watch
+// allocated, and scripts/test-cli-apps.ts requires a build's worth of it (a test that ran after the build would pass
+// for nothing). With GOCCIA_LAZY_SETUP=0, or with heap snapshots (which run every build first), the builds have run
+// before
+const gc = Goccia.gc;
 const wire = installTripwire();
 afterAll(() => wire.uninstall());
 
@@ -14,7 +19,9 @@ const SPECIFIERS = ["goccia:json5", "goccia:jsonl", "goccia:csv", "goccia:tsv", 
 
 for (const specifier of SPECIFIERS) {
   test(`the first import of ${specifier} sets it up with no lookup a script could change`, async () => {
+    const before = gc.bytesAllocated;
     const r = await wire.watchAsync(() => import(specifier));
+    console.log(`first import allocated: ${specifier} ${gc.bytesAllocated - before}`);
     expect(r.threw).toBe(false);
     expect(r.hits).toEqual([]);
     expect(Object.keys(r.value).length > 0).toBe(true);

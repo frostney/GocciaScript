@@ -49,7 +49,11 @@ loader calls it.
 - An engine whose script imports none of the six modules or data formats does not build them. On darwin-arm64,
   preparing the host fell from about 1.32 ms to 1.04 ms per engine (medians of runs of 100 engines in one process).
 - What a script sees is unchanged. `tests/built-ins/prelude-intrinsics/lazy-setup-host-modules.js` imports each module
-  for the first time under the tripwire and expects no lookup. `scripts/engine/lazy-setup-test.pas` imports them,
+  for the first time under the tripwire and expects no lookup; a `scripts/test-cli-apps.ts` section requires the first
+  import of each group's module to allocate more there than with `GOCCIA_LAZY_SETUP=0` or heap snapshots, which run the
+  builds first, so a watch that came after the build fails it. Another makes the first imports in a nested `runScript`
+  child, isolated and shared, under the parent's deadline, and requires the eager engine's output and least
+  instruction limit. `scripts/engine/lazy-setup-test.pas` imports them,
   makes their first use throw, and imports them after a script replaced `Object.keys`, `Object.defineProperty` and
   `Boolean.prototype.valueOf` and put a setter on `Object.prototype`. Each probe runs with and without deferred set-up
   and must print the same output and count the same instructions.

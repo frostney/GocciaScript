@@ -11840,6 +11840,120 @@ await section("TestRunner: the prelude tripwire watches Temporal's and Intl's bu
   }
 });
 
+await section("TestRunner: the host-module tripwire watches each module's build, not what was built before...", async () => {
+  // ADR 0267: tests/built-ins/prelude-intrinsics/lazy-setup-host-modules.js imports each host module for the first
+  // time with every intrinsic wired and expects no lookup, which holds in every mode, and prints what each import
+  // allocated. The first import of each group's module runs that group's build inside the watch with deferred set-up,
+  // so it allocates more than the same import with GOCCIA_LAZY_SETUP=0 or heap snapshots (which run every build
+  // before the file); a tripwire or a harness that built them before the watch would leave it equal.
+  const tmp = makeNativeTmp();
+  try {
+    const file = "tests/built-ins/prelude-intrinsics/lazy-setup-host-modules.js";
+    // the first module of each group (goccia:tsv shares csv's, goccia:toml yaml's)
+    const firsts = ["goccia:json5", "goccia:jsonl", "goccia:csv", "goccia:yaml", "goccia:semver", "node:async_hooks"];
+    const BUILD_BYTES = 1000;
+    const allocated = (mode: string, env: Record<string, string>, args: string[]) => {
+      const log = join(tmp, `host-modules.${mode}.log`);
+      const r = Bun.spawnSync([TESTRUNNER, "-P", file, "--no-progress", `--log=${log}`, ...args], {
+        stdout: "pipe",
+        stderr: "pipe",
+        env: { ...process.env, ...env },
+      });
+      if (r.exitCode !== 0)
+        throw new Error(`Host-module tripwire (${mode}): the file failed: ${r.stdout.toString()}${r.stderr.toString()}`);
+      const text = existsSync(log) ? readFileSync(log, "utf8") : "";
+      const bytes = new Map<string, number>();
+      for (const m of text.matchAll(/first import allocated: (\S+) (\d+)/g)) bytes.set(m[1], Number(m[2]));
+      for (const name of firsts)
+        if (!bytes.has(name)) throw new Error(`Host-module tripwire (${mode}): no allocation printed for ${name}: ${text}`);
+      return bytes;
+    };
+    const deferred = allocated("deferred", {}, []);
+    const eager = allocated("eager", { GOCCIA_LAZY_SETUP: "0" }, []);
+    const snapshots = allocated("heap-snapshots", {}, ["--heap-snapshots"]);
+    for (const name of firsts) {
+      const built = deferred.get(name)! - eager.get(name)!;
+      if (built < BUILD_BYTES)
+        throw new Error(`Host-module tripwire: the first import of ${name} allocated ${built} bytes more than eager set-up`);
+      if (snapshots.get(name) !== eager.get(name))
+        throw new Error(`Host-module tripwire: with heap snapshots ${name} allocated ${snapshots.get(name)}, eager ${eager.get(name)}`);
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner sandbox mode: a nested child's first import of the host modules reads as the engine without deferred set-up...", async () => {
+  // ADR 0267: the host modules are set up on their first import. A sandbox child's first import of them, under the
+  // parent's deadline and instruction limit, must print what it prints when the host sets every module up with its
+  // install (GOCCIA_LAZY_SETUP=0), and the least instruction limit the run finishes under must be the same.
+  const tmp = makeNativeTmp();
+  try {
+    const child = [
+      "const keys = (o) => Reflect.ownKeys(o).map(String).join(',');",
+      "(async () => {",
+      "const JSON5 = await import('goccia:json5');",
+      "console.log('json5:', keys(JSON5), JSON.stringify(JSON5.parse('{a: [1,], b: .5}')), JSON5.stringify({ a: 1 }));",
+      "try { JSON5.parse('{a:'); } catch (e) { console.log('json5 throws:', e.name); }",
+      "const CSV = await import('goccia:csv');",
+      "console.log('csv:', keys(CSV), JSON.stringify(CSV.parse('a,b\\n1,2')));",
+      "const YAML = await import('goccia:yaml');",
+      "console.log('yaml:', keys(YAML), JSON.stringify(YAML.parse('a: [1, 2]')));",
+      "const semver = await import('goccia:semver');",
+      "console.log('semver:', semver.satisfies('1.2.3', '^1'), semver.valid('x'));",
+      "const { AsyncLocalStorage } = await import('node:async_hooks');",
+      "const s = new AsyncLocalStorage(); console.log('als:', s.run(5, () => s.getStore()));",
+      "})().catch((e) => console.log('failed:', e.name, e.message));",
+    ].join("\n");
+    const tree = writeSandboxTree(tmp, [
+      { path: "/child.js", text: child },
+      {
+        path: "/main.js",
+        text: [
+          'import { runScript } from "goccia";',
+          'const isolated = runScript("/child.js", { sandbox: true, copy: [{ path: "/child.js", text: ' +
+            JSON.stringify(child) +
+            " }] });",
+          "console.log(isolated.ok, isolated.stdout, isolated.stderr);",
+          'const shared = runScript("/child.js");',
+          "console.log(shared.ok, shared.stdout, shared.stderr);",
+        ].join("\n"),
+      },
+    ]);
+    const run = (env: Record<string, string>, maxInstructions = 200_000_000) =>
+      Bun.spawnSync(
+        [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module", "--timeout=60s", `--max-instructions=${maxInstructions}`],
+        { stdout: "pipe", stderr: "pipe", env: { ...process.env, ...env } },
+      );
+    const deferred = run({});
+    const eager = run({ GOCCIA_LAZY_SETUP: "0" });
+    const deferredOut = normalizeLineEndings(deferred.stdout.toString());
+    const eagerOut = normalizeLineEndings(eager.stdout.toString());
+    const expected = ["json5 throws: SyntaxError", "semver: true null", "als: 5"];
+    if (eager.exitCode !== 0 || !expected.every((line) => eagerOut.split("\n").filter((l) => l.endsWith(line)).length === 2))
+      throw new Error(`Sandbox first import: the eager run failed (exit ${eager.exitCode}): ${eagerOut}${eager.stderr.toString()}`);
+    if (deferred.exitCode !== eager.exitCode || deferredOut !== eagerOut)
+      throw new Error(
+        `Sandbox first import: deferred set-up printed\n${deferredOut}${deferred.stderr.toString()}\nwhere the eager engine printed\n${eagerOut}`,
+      );
+    const finishes = (env: Record<string, string>, maxInstructions: number) => {
+      const r = run(env, maxInstructions);
+      return r.exitCode === 0 && normalizeLineEndings(r.stdout.toString()) === eagerOut;
+    };
+    let fails = 0;
+    let least = 200_000_000;
+    while (least - fails > 1) {
+      const mid = Math.floor((fails + least) / 2);
+      if (finishes({ GOCCIA_LAZY_SETUP: "0" }, mid)) least = mid;
+      else fails = mid;
+    }
+    if (!finishes({}, least) || finishes({}, least - 1))
+      throw new Error(`Sandbox first import: the eager run needs ${least} instructions, the deferred run does not finish under exactly that many`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("Runner sandbox mode: a legitimate error in the child's own module still renders its code frame...", async () => {
   // Feature-survival counterpart to the disclosure test: a genuine throw inside
   // a module the child itself loaded must still produce that module's code frame
