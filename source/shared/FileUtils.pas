@@ -246,6 +246,19 @@ function HostPathIsWellFormed(const APath: string): Boolean;
   this is HostPathIsWellFormed. }
 function HostPathSurvivesEncoding(const APath: string): Boolean;
 
+{ True when APath is well-formed (HostPathIsWellFormed) and, on POSIX hosts,
+  converting it to the process's file system code page and back gives
+  APath again: every character in it is one that code page has. Code that
+  splits a path into its names through that code page (SplitRelativeHostPath,
+  for the sandbox's write-back) keeps only such a path's names; any other
+  character becomes '?'. Under a UTF-8 code page every well-formed path
+  passes; under an ASCII locale only an ASCII one; under ISO-8859-1 or
+  ISO-8859-15 one whose characters that code page has. Unlike
+  HostPathSurvivesEncoding this does not ask for the converted bytes to be
+  the UTF-8 ones. Windows and the Lakon lane make no such conversion, and
+  there this is HostPathIsWellFormed. }
+function HostPathSurvivesCodePage(const APath: string): Boolean;
+
 { Why APath, a path as written, and AResolvedPath, the path it resolved to,
   cannot be handed to the host unchanged, in the words an error gives for
   it, and '' when they can: HostPathIsWellFormed of the first and
@@ -1034,6 +1047,24 @@ begin
     if Byte(Encoded[Index + 1]) <> UTF8Bytes[Index] then
       Exit(False);
   Result := True;
+end;
+{$ELSE}
+begin
+  Result := HostPathIsWellFormed(APath);
+end;
+{$IFEND}
+
+function HostPathSurvivesCodePage(const APath: string): Boolean;
+{$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+var
+  Encoded: RawByteString;
+  Decoded: UnicodeString;
+begin
+  if not HostPathIsWellFormed(APath) then
+    Exit(False);
+  Encoded := ToSingleByteFileSystemEncodedFileName(APath);
+  Decoded := UnicodeString(Encoded);
+  Result := Decoded = APath;
 end;
 {$ELSE}
 begin
