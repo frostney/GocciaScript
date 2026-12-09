@@ -1,6 +1,6 @@
 # Workflow
 
-*Local setup, GocciaScript change steps, and verification for every contributor.*
+*Local setup, GocciaScript change steps, verification, and what follows a merge, for every contributor.*
 
 ## Executive Summary
 
@@ -8,6 +8,7 @@
 - **Change workflow** — Git and pull request mechanics follow known-good-route `git-workflow`; a GocciaScript change adds spec verification, tests, and docs or ADR updates
 - **Pull request titles** — Conventional Commits, because `cliff.toml` builds the changelog from the squash-merge subject
 - **Verification** — Run the JavaScript suite before every push: `./build.pas testrunner` and `./build/GocciaTestRunner -P tests` ([Testing requirements](../../CONTRIBUTING.md#3-testing-requirements) explains `-P`)
+- **After a merge** — `main` is delivered without a further step: CI runs on it, docs changes go live on the website, and a later nightly prerelease, built from a passing `main` commit that contains the merge, carries the programs ([After a merge](#after-a-merge))
 
 ## Local setup
 
@@ -139,3 +140,66 @@ request, and it belongs to the commit it started from, so check the run for
 the branch's current head SHA rather than the newest run. The Engine workflow
 (`engine.yml`) can be dispatched the same way; the engine guide's
 [Gate](../engine/README.md#gate) says what it runs and which runs cancel which.
+
+## After a merge
+
+A squash merge to `main` is delivered in up to three places without a further
+step. Delivery is complete when each place that applies to the change has a
+build that contains the merged commit; a merge that changes nothing the
+website or the nightly carries is delivered once CI passes.
+
+- **CI on `main`**, for every merge. The push starts `ci.yml` and
+  `engine.yml`: `gh run list --branch main --commit <full sha>` lists their
+  runs, and both have to end in `success`. A newer push cancels the runs of an
+  older `main` commit (`ci.yml` through its `supersede` job,
+  [Build System](../build-system.md#ciyml--push-to-main--tags); `engine.yml`
+  through its concurrency group, [Gate](../engine/README.md#gate)), so a
+  cancelled run says nothing about the merge: read the runs of the next commit
+  on `main` whose runs completed, which contains it. A run that failed is
+  handled under `git-workflow`'s
+  [default-branch health](https://github.com/frostney/known-good-route/blob/main/git-workflow/SKILL.md#default-branch-health).
+- **The website**, for a change to one of the `site_paths` in
+  `website/scripts/vercel-ignore.sh`, such as anything under `docs/` or
+  `website/`. [gocciascript.dev](https://www.gocciascript.dev) publishes
+  `README.md` and `docs/` as its documentation, so a merged docs change goes
+  live. Vercel builds a `main` commit for production when a file in
+  `site_paths` changed since the last built commit, or a
+  [release is missing from the site](../../website/README.md#releases-reach-the-site),
+  and otherwise skips it. The commit's newest `Vercel` status says which:
+  `gh api repos/frostney/GocciaScript/commits/<sha>/statuses --jq 'map(select(.context=="Vercel"))[0].description'`
+  prints `Vercel is deploying your app` while the build runs, `Deployment has
+  completed` once it is live, `Canceled by Ignored Build Step` for a skipped
+  commit, and a line that starts with `Deployment has failed` for a broken
+  build, after which the site stays on the last build that completed. A later
+  build of `main` that completes contains the merge as well. A page's address
+  joins its path under `docs/` with `-`, a directory's `README.md` is the
+  directory, and the root `README.md` is `/docs`: this page is
+  `/docs/contributing-workflow`, and `docs/adr/README.md` is `/docs/adr`.
+- **The nightly prerelease**, for a change to what its archives carry: the
+  programs built from `source/`, and `tests/`, `benchmarks/` and `examples/`.
+  `nightly.yml` republishes the `nightly` release from a `main` commit whose
+  `ci.yml` run passed;
+  [Build System](../build-system.md#ciyml--push-to-main--tags) says which
+  commit it takes, when it publishes nothing and what a manual run does.
+  `gh release view nightly --json body --jq .body` names the commit the
+  release was built from, which has to be the merge or a later commit on
+  `main`. GitHub delays and skips the scheduled runs, so a nightly can trail a
+  merge by many hours. The native archives hold the programs directly under
+  `source/app`, and the `wasm32-wasip1` archive two of them as WebAssembly
+  modules. No release ships the engine's own command-line host
+  (`build/engine/goccia`), so for a change to it delivery ends with
+  `engine.yml`'s run on `main`.
+
+  To try a nightly by hand, run its test runner from a checkout of the commit
+  its notes name. From inside the unpacked archive, the bundled tests that
+  read `fixtures/` fail
+  ([#2874](https://github.com/frostney/GocciaScript/issues/2874)). With the
+  macOS or Linux archive for your machine unpacked into `<dir>`:
+
+  ```bash
+  git fetch origin
+  git worktree add --detach ../goccia-nightly <commit>
+  cd ../goccia-nightly
+  ./fixtures/ffi/build.sh
+  <dir>/gocciascript-nightly-<platform>/GocciaTestRunner -P tests
+  ```
