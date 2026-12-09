@@ -115,8 +115,10 @@ write cannot spell it.
   of a run started in a working directory whose own name is not UTF-8, the entry file included, while the path stays
   below that directory: it is joined to the directory's name, and under ISO-8859-1 and ISO-8859-15 such a run worked
   before. An absolute path elsewhere, and a relative one that leaves the directory through `..`, do not pass through
-  the name and are read as before. Under a UTF-8 locale and `C` a path below such a directory already ended with a
-  path that is not found.
+  the name and are read as before. A config in such a directory loses its relative `copy` entries under those two
+  locales, where they were applied before; its relative `copy-rw` entries were already refused there, as
+  `is not a directory`. Under a UTF-8 locale and `C` a path below such a directory already ended with a path that is
+  not found.
 - Under `C` and `POSIX` the runtime library turns each non-ASCII byte of a command-line argument into `?` before
   sandbox mode reads it, so `--copy-rw dé` is still `copy path does not exist: <dir>/d??`. That is the argument
   decoding of #2837 and outside this decision; a config entry or a UTF-8 locale names the file.
