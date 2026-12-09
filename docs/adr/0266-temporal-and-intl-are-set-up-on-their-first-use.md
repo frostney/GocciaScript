@@ -55,9 +55,10 @@ A prelude must keep two properties when it moves out of the engine's set-up:
   `StackLimit`, `STACK_MAX` outside a build. The native stack has no such reserve, so a build borrows from the margin
   kept below the native stack guard (`NativeStackLend`, as a realm's set-up does): its re-entries into the
   interpreter are refused only where a built-in's call is, so a first use made just above the guard still builds.
-- **Builds depend on each other through groups, not globals.** Intl's build forces Temporal's group and reads the
-  namespace that group built, not `globalThis.Temporal`; Temporal's group tells Intl when it is built
-  (`whenBuilt`), so that Intl can declare its `toLocaleString` placeholders on Temporal's prototypes. A host prelude
+- **Builds depend on each other through groups, not globals.** Intl's build forces Temporal's group, and reads
+  neither `globalThis.Temporal` nor the namespace, whose properties a script may have changed by then: Temporal's
+  group tells Intl when it is built (`whenBuilt`), and Intl saves each class's prototype then, to declare its
+  `toLocaleString` placeholders on. A host prelude
   that reads or adds to a deferred built-in at its own install (`web.js`'s structured-clone prototype scan,
   `host.js`'s `Temporal.PlainMonthDay.compare`) registers with `lazy.whenDefined(object, key, f)` and is called
   inside the build.
