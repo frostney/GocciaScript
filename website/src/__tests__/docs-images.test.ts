@@ -110,6 +110,43 @@ describe("docs images", () => {
     }
   });
 
+  test("an error answer from the host is one short warning line, whatever its body", async () => {
+    // The plugin puts the whole response body into the failure's cause: an
+    // error page of thousands of lines, one line of many kilobytes, or nothing.
+    const bodies: [status: number, body: string, expected: string][] = [
+      [404, `<!DOCTYPE html>\n${"<p>Not found</p>\n".repeat(5_000)}`, "(404)"],
+      [500, "x".repeat(100_000), "…. The page keeps"],
+      [503, "", "(503). The page keeps"],
+    ];
+    for (const [status, body, expected] of bodies) {
+      replaceFetch(async () => new Response(body, { status }));
+      const warn = spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        const tree = readmeTree();
+        await (await buildImageStep())(tree, { dirname: REPO_ROOT });
+
+        const images = externalImages(tree);
+        for (const image of images) expect(sizeOf(image)).toBeUndefined();
+        const logged = warn.mock.calls.map((call) => String(call[0]));
+        expect(logged.length).toBe(images.length);
+        for (const image of images) {
+          expect(logged.some((line) => line.includes(image.url))).toBe(true);
+        }
+        for (const line of logged) {
+          expect(line).not.toContain("\n");
+          expect(line.length).toBeLessThan(1_000);
+          expect(line).toContain(expected);
+        }
+      } finally {
+        warn.mockRestore();
+      }
+    }
+  });
+
+  test("the time limit is the 10 seconds the README names", () => {
+    expect(EXTERNAL_IMAGE_TIMEOUT_MS).toBe(10_000);
+  });
+
   test("a host that never answers is given up on after the time limit", async () => {
     // Every request is cut short at once, but only through the signal the
     // plugin passes: one that never asks for a time limit waits forever and
