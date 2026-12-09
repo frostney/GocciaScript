@@ -52,7 +52,9 @@ A prelude must keep two properties when it moves out of the engine's set-up:
   `SETUP_FRAMES` (1,024) frames and `SETUP_SLOTS` (65,536) registers longer than a script may use (`FRAME_MAX`,
   `STACK_MAX`, unchanged), and a build alone may use the rest: a first use from a script's deepest call runs as at
   the engine's start, and a script's deepest call is where it was. The register bound the VM checks is a per-thread
-  `StackLimit`, `STACK_MAX` outside a build.
+  `StackLimit`, `STACK_MAX` outside a build. The native stack has no such reserve, so a build borrows from the margin
+  kept below the native stack guard (`NativeStackLend`, as a realm's set-up does): its re-entries into the
+  interpreter are refused only where a built-in's call is, so a first use made just above the guard still builds.
 - **Builds depend on each other through groups, not globals.** Intl's build forces Temporal's group and reads the
   namespace that group built, not `globalThis.Temporal`; Temporal's group tells Intl when it is built
   (`whenBuilt`), so that Intl can declare its `toLocaleString` placeholders on Temporal's prototypes. A host prelude
@@ -63,9 +65,10 @@ A prelude must keep two properties when it moves out of the engine's set-up:
   intrinsics, and the intrinsics its build registers go in the group's own list, so a realm's intrinsic maps to the
   same one in another realm (`MapIntrinsic`, `GetPrototypeFromConstructor` across realms) whichever ran its build
   first.
-- **A build that fails is an engine fault.** A build that throws, queues a job, uses its own placeholder, forms a
-  cycle with another build or leaves a declared new property undefined is a defect in the engine's preludes, not a
-  script's error: it raises `EAssertionFailed`.
+- **A deferred build that fails is an engine fault.** A build run at a first use that throws, queues a job, uses its
+  own placeholder, forms a cycle with another build or leaves a declared new property undefined is a defect in the
+  engine's preludes, not a script's error: it raises `EAssertionFailed`. A build run at an install (the switch below,
+  a realm made later) runs inside that install, and one that throws fails the install, as the eager set-up did.
 - **Realms made later and the switch.** A realm `CreateRealm` makes after the engine's set-up (`ShadowRealm`,
   `$262.createRealm`) runs its builds at the end of each install, charged as before but for memory (Consequences).
   `GOCCIA_LAZY_SETUP=0`, or `SetLazySetup(False)` in Pascal, does the same for the first realm: the engine as it was
@@ -77,12 +80,13 @@ A prelude must keep two properties when it moves out of the engine's set-up:
   0.6 ms on darwin-arm64 and from about 1.3 ms to 0.7 ms on Linux x86-64 (medians of runs of 100 engines in one
   process).
 - What a script sees is unchanged in every compatibility profile and in bare mode.
-  `scripts/engine/lazy-setup-test.pas` runs 36 first uses, each in a fresh engine with and without deferred set-up,
+  `scripts/engine/lazy-setup-test.pas` runs 38 first uses, each in a fresh engine with and without deferred set-up,
   and requires the same output, outcome and instruction count, then the same output with no limit, where compiled
   code may run (its CI step runs it again with `GOCCIA_JIT_HOT=8`). It holds both engines to a listing of the keys
   and attributes the engine printed before deferred set-up existed (`lazy-setup-listing.txt`), and checks a build
   slowed past the deadline, a host's abort requested inside a build, a run the host ended before its first use, and
-  a memory refusal waiting at the first use. `scripts/engine/test262-host/lazy-setup-realms.js` asks a realm that has
+  a memory refusal waiting at the first use, and makes first uses from just above the native stack guard at the depths
+  around where the eager engine's `RangeError` starts. `scripts/engine/test262-host/lazy-setup-realms.js` asks a realm that has
   not built Temporal and Intl for their prototypes from another realm. The
   `prelude-intrinsics` tests `lazy-setup-temporal-first.js` and `lazy-setup-intl-first.js` watch a first use with
   every intrinsic wired, the methods' own `length` and `name` and the setters included, and expect no lookup; a

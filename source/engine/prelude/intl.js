@@ -40,7 +40,7 @@
   // Temporal: temporal is its prelude's handle (its group and whenBuilt) here, and the internals its build returns
   // once Intl's build has forced it. What Intl reads of Temporal comes from the build as it ran, before a script could
   // change it: the namespace, Duration.from and Duration.prototype's getters
-  var temporalHandle = temporal, temporalNS, temporalDurationFrom, temporalDurationGetters;
+  var temporalHandle = temporal, temporalProtos, temporalDurationFrom, temporalDurationGetters;
   temporal = undefined;
   // %IteratorPrototype%, the prototype of %SegmentIteratorPrototype%: reached through an array's iterator, whose
   // Array.prototype[Symbol.iterator] a script may replace before the build runs
@@ -1610,9 +1610,10 @@
     lazy.resolve(DateProto, "toLocaleTimeString", { toLocaleTimeString(locales = undefined, options = undefined) { return dateLocale(this, locales, options, "time", "time"); } }.toLocaleTimeString);
     // the Temporal prototypes' toLocaleString (the Temporal proposal's ECMA-402 amendments)
     if (temporal !== undefined) {
-      var TP = temporalNS;
+      // the prototypes as Temporal's build made them (whenBuilt below): the namespace's properties are a script's to change
+      var TP = temporalProtos;
       var tls = function (cls, kind, required, defaults) {
-        lazy.resolve(TP[cls].prototype, "toLocaleString", { toLocaleString(locales = undefined, options = undefined) {
+        lazy.resolve(TP[cls], "toLocaleString", { toLocaleString(locales = undefined, options = undefined) {
           if (temporal.kind(this) !== kind) throw typeError("Temporal." + cls + ".prototype.toLocaleString called on an incompatible receiver");
           return FormatDateTime(CreateDateTimeFormat(locales, options, required, defaults), this);
         } }.toLocaleString);
@@ -1623,7 +1624,7 @@
       tls("PlainMonthDay", "PlainMonthDay", "date", "date");
       tls("PlainTime", "PlainTime", "time", "time");
       tls("PlainYearMonth", "PlainYearMonth", "date", "date");
-      lazy.resolve(TP.ZonedDateTime.prototype, "toLocaleString", { toLocaleString(locales = undefined, options = undefined) {
+      lazy.resolve(TP.ZonedDateTime, "toLocaleString", { toLocaleString(locales = undefined, options = undefined) {
         if (temporal.kind(this) !== "ZonedDateTime") throw typeError("Temporal.ZonedDateTime.prototype.toLocaleString called on an incompatible receiver");
         var tz = temporal.timeZone(this);
         var s = CreateDateTimeFormat(locales, options, "any", "all", tz);
@@ -2248,7 +2249,7 @@
     } }.resolvedOptions);
 
     if (temporal !== undefined) {
-      lazy.resolve(TP.Duration.prototype, "toLocaleString", { toLocaleString(locales = undefined, options = undefined) {
+      lazy.resolve(TP.Duration, "toLocaleString", { toLocaleString(locales = undefined, options = undefined) {
         if (temporal.kind(this) !== "Duration") throw typeError("Temporal.Duration.prototype.toLocaleString called on an incompatible receiver");
         var df = new DurationFormat(locales, options), p = PartitionDurationFormatPattern(Slots.get(df), durationRecord(this)), r = "";
         for (var i = 0; i < p.length; i++) r += p[i][1];
@@ -2270,7 +2271,8 @@
     var ns = built.ns, dp = ns.Duration.prototype, i;
     var units = ["years", "months", "weeks", "days", "hours", "minutes", "seconds", "milliseconds", "microseconds", "nanoseconds", "sign"];
     var classes = ["Instant", "PlainDate", "PlainDateTime", "PlainMonthDay", "PlainTime", "PlainYearMonth", "ZonedDateTime", "Duration"];
-    temporalNS = ns;
+    temporalProtos = ObjectCreate(null);
+    for (i = 0; i < classes.length; i++) temporalProtos[classes[i]] = ns[classes[i]].prototype;
     temporalDurationFrom = ns.Duration.from;
     temporalDurationGetters = ObjectCreate(null);
     for (i = 0; i < units.length; i++) temporalDurationGetters[units[i]] = ObjectGetOwnPropertyDescriptor(dp, units[i]).get;

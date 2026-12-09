@@ -75,7 +75,7 @@ const
     'Number.prototype.propertyIsEnumerable("toLocaleString"), Object.isFrozen(Number.prototype), Object.isSealed(Date.prototype), ' +
     'Object.isExtensible(globalThis)].join();' + LineEnding;
 
-  PROBES: array[0..35] of TProbe = (
+  PROBES: array[0..37] of TProbe = (
     (Name: 'keys and attribute tests, then the first use';
      Source: 'const before = listing(), testsBefore = tests();' + LineEnding +
        'log(before); log(testsBefore);' + LineEnding +
@@ -154,6 +154,15 @@ const
      Source: 'function Temporal() { return 1; }' + LineEnding +
        'var Intl;' + LineEnding +
        'log(typeof Temporal, typeof Intl, show(globalThis, "Temporal"), show(globalThis, "Intl"), listing());'; CompatOnly: True),
+    (Name: 'a var declaration with an initializer over one first';
+     Source: 'var Intl = 5;' + LineEnding +
+       'log(Intl, show(globalThis, "Intl"), (1234.5).toLocaleString("en"), listing());'; CompatOnly: True),
+    (Name: 'Temporal''s namespace changed between its first use and Intl''s';
+     Source: 'log(typeof Temporal.Now);' + LineEnding +
+       'Temporal.PlainDate = { prototype: {} }; delete Temporal.Instant; Temporal.Duration = class {};' + LineEnding +
+       'Object.defineProperty(Temporal, "ZonedDateTime", { get() { log("a getter ran"); return 1; }, configurable: true });' + LineEnding +
+       'log((1234.5).toLocaleString("en"), typeof Intl, keys(Temporal));' + LineEnding +
+       'log(Temporal.PlainTime.from("12:00").toLocaleString("en"), keys(Temporal.PlainDate.prototype));'; CompatOnly: False),
     (Name: 'Annex B accessor lookups first';
      Source: 'log(typeof globalThis.__lookupGetter__("Temporal"), typeof globalThis.__lookupSetter__("Intl"),' + LineEnding +
        '  typeof Number.prototype.__lookupGetter__("toLocaleString"), typeof Date.prototype.__lookupSetter__("toLocaleString"));' + LineEnding +
@@ -623,6 +632,82 @@ begin
       IntToStr(AtCall[False]) + ')');
 end;
 
+{ a first use where the native stack is nearly spent: an array nested N deep is joined, and the innermost element's
+  toString is a bound built-in that makes the first use, so the build starts just above the native stack guard (no
+  interpreter re-entry between). Up to some depth the join ends with a TypeError (the first use's result is not a
+  primitive) and past it with a RangeError; the depths around where the eager engine changes from one to the other
+  must end the same way with deferred set-up, with no engine fault from a build refused part-way }
+function StackSource(const First: UnicodeString; Depth: Integer): UnicodeString;
+begin
+  Result := 'const g = ' + First + ';' + LineEnding + 'let a = [{ toString: g }];' + LineEnding +
+    'for (const i of Array(' + UnicodeString(IntToStr(Depth)) + ').keys()) a = [a];' + LineEnding +
+    'try { a.join(); console.log("ok"); } catch (e) { console.log(String(e)); }';
+end;
+
+function StackRun(Lazy: Boolean; const Src: UnicodeString): UnicodeString;
+var Sink: TSink; E: TGocciaEngine; Err: UnicodeString; R: TGocciaRunResult;
+begin
+  SetLazySetup(Lazy);
+  Sink := TSink.Create;
+  E := TGocciaEngine.Create;
+  try
+    try
+      E.SourceKind := gskScript;
+      E.ExposeTimers := False;
+      E.OnConsole := Sink.Line;
+      if not E.PrepareHost(Err) then raise Exception.Create('prepare: ' + string(Err));
+      R := E.Run('/stack.js', Src);
+      Result := UnicodeString(Sink.Lines.Text);
+      if not R.Ok then Result := Result + 'error: ' + R.ErrorMessage;
+    except
+      on X: Exception do Result := UnicodeString(Sink.Lines.Text) + 'raised ' + UnicodeString(X.ClassName) + ': ' +
+        UnicodeString(X.Message);
+    end;
+  finally
+    E.Free;
+    Sink.Free;
+    SetLazySetup(True);
+  end;
+end;
+
+procedure CheckStack;
+const
+  FIRSTS: array[0..2] of UnicodeString = ('Reflect.get.bind(null, globalThis, "Temporal")',
+    'Reflect.get.bind(null, globalThis, "Intl")', 'Number.prototype.toLocaleString.bind(1234.5, "en")');
+var
+  F, Lo, Hi, Mid, D: Integer; Eg, L: UnicodeString;
+begin
+  for F := Low(FIRSTS) to High(FIRSTS) do
+  begin
+    { the eager engine's deepest depth that ends without a RangeError }
+    Lo := 1000;
+    Hi := 1000000;
+    if Pos('RangeError', StackRun(False, StackSource(FIRSTS[F], Lo))) > 0 then
+    begin
+      Fail('stack: ' + FIRSTS[F] + ' threw a RangeError at depth ' + IntToStr(Lo));
+      Continue;
+    end;
+    if Pos('RangeError', StackRun(False, StackSource(FIRSTS[F], Hi))) = 0 then
+    begin
+      Fail('stack: ' + FIRSTS[F] + ' threw no RangeError at depth ' + IntToStr(Hi));
+      Continue;
+    end;
+    while Hi - Lo > 1 do
+    begin
+      Mid := (Lo + Hi) div 2;
+      if Pos('RangeError', StackRun(False, StackSource(FIRSTS[F], Mid))) > 0 then Hi := Mid else Lo := Mid;
+    end;
+    for D := Lo - 8 to Lo + 8 do
+    begin
+      Eg := StackRun(False, StackSource(FIRSTS[F], D));
+      L := StackRun(True, StackSource(FIRSTS[F], D));
+      if L <> Eg then
+        Fail('stack: ' + FIRSTS[F] + ' at depth ' + IntToStr(D) + ' (the eager engine''s RangeError starts at ' +
+          IntToStr(Hi) + ')' + LineEnding + '--- deferred' + LineEnding + L + LineEnding + '--- eager' + LineEnding + Eg);
+    end;
+  end;
+end;
+
 var
   I: Integer;
   Mode: TMode;
@@ -633,6 +718,7 @@ begin
   CheckListing;
   CheckLimits;
   CheckMemory;
+  CheckStack;
   if Failures > 0 then
   begin
     WriteLn(Failures, ' lazy set-up checks failed');

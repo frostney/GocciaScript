@@ -2049,11 +2049,13 @@ type
     Limit, Floor, Backstop: PtrUInt;
     FloorSet: Boolean;
     {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
-    DepthLent: Integer;
+    DepthLent, DepthGrant: Integer;
     {$ENDIF}
   end;
 
-procedure NativeStackLend(var L: TNativeStackLoan); forward;
+{ Setup: a lazy build's loan (RunSetup), whose re-entries are refused only where a built-in's call is, since a build
+  refused part-way is an engine fault rather than an error the script can catch }
+procedure NativeStackLend(var L: TNativeStackLoan; Setup: Boolean); forward;
 procedure NativeStackReturn(const L: TNativeStackLoan); forward;
 
 type
@@ -2122,7 +2124,7 @@ begin
   RealmInit := True;
   { the realm's preludes run to a fixed depth: they may use part of the margin the error path keeps, so a realm can
     be made from deep in a recursion (the code it then runs meets the guard as usual) }
-  NativeStackLend(Loan);
+  NativeStackLend(Loan, False);
   try
     try
       RealmInitProc;
@@ -2256,7 +2258,7 @@ begin
   Result := False;
   Ran := True;
   Inc(SetupDepth);
-  NativeStackLend(Loan);
+  NativeStackLend(Loan, True);
   try
     Result := CallValue(F, VUndefined, nil, 0, Res);
   finally
@@ -6633,6 +6635,10 @@ threadvar
   ReentryFloorSet: Boolean;
   { PushBytecodeFrame's floor, REENTRY_BACKSTOP_SLACK below ReentryFloor (0 where the bounds are unknown) }
   ReentryBackstop: PtrUInt;
+  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
+  { the depth a lazy build's loan (NativeStackLend's Setup) takes off REENTRY_DEPTH_HEADROOM }
+  ReentryDepthGrant: Integer;
+  {$ENDIF}
 
 const
   { how far below the re-entry floor a frame push from the interpreter may still go: the native entries (CallValue,
@@ -6668,18 +6674,25 @@ const
   { what a realm's set-up borrows of the native stack's error margin (Goccia.Core NATIVE_STACK_MARGIN, 512 KB) }
   REALM_STACK_LOAN = 128 * 1024;
 
-procedure NativeStackLend(var L: TNativeStackLoan);
+procedure NativeStackLend(var L: TNativeStackLoan; Setup: Boolean);
+var Lowered: PtrUInt;
 begin
   if not ReentryFloorSet then SetReentryFloor;
   L.Limit := NativeGuardLend(REALM_STACK_LOAN);
   {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
   L.DepthLent := NativeDepthLend;
+  L.DepthGrant := ReentryDepthGrant;
+  if Setup then ReentryDepthGrant := L.DepthGrant + REENTRY_DEPTH_HEADROOM;
   {$ENDIF}
   L.Floor := ReentryFloor;
   L.Backstop := ReentryBackstop;
   L.FloorSet := ReentryFloorSet;
-  if ReentryFloor > REALM_STACK_LOAN then ReentryFloor := ReentryFloor - REALM_STACK_LOAN;
-  if ReentryBackstop > REALM_STACK_LOAN then ReentryBackstop := ReentryBackstop - REALM_STACK_LOAN;
+  { a realm's set-up keeps the headroom above the lowered guard; a lazy build starts wherever its first use was, so
+    it may enter the interpreter down to the lowered guard itself (still inside NATIVE_STACK_MARGIN) }
+  Lowered := REALM_STACK_LOAN;
+  if Setup then Lowered := REENTRY_HEADROOM + REALM_STACK_LOAN;
+  if L.Floor > Lowered then ReentryFloor := L.Floor - Lowered;
+  if L.Backstop > Lowered then ReentryBackstop := L.Backstop - Lowered;
 end;
 
 procedure NativeStackReturn(const L: TNativeStackLoan);
@@ -6687,6 +6700,7 @@ begin
   NativeGuardRestore(L.Limit);
   {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
   NativeDepthRestore(L.DepthLent);
+  ReentryDepthGrant := L.DepthGrant;
   {$ENDIF}
   ReentryFloor := L.Floor;
   ReentryBackstop := L.Backstop;
@@ -6694,13 +6708,14 @@ begin
 end;
 
 function ReentryTooDeep: Boolean; noinline;
-var Marker: Byte; {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Depth: Integer;{$ENDIF}
+var Marker: Byte; {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Depth, Grant: Integer;{$ENDIF}
 begin
   if not ReentryFloorSet then SetReentryFloor;
   Result := PtrUInt(@Marker) < ReentryFloor;
   {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
   Depth := NativeDepth;
-  if Depth >= NativeDepthLimit - REENTRY_DEPTH_HEADROOM then Result := True;
+  Grant := ReentryDepthGrant;
+  if Depth + REENTRY_DEPTH_HEADROOM - Grant >= NativeDepthLimit then Result := True;
   {$ENDIF}
   if Result then ThrowError('RangeError', 'Maximum call stack size exceeded');
 end;
