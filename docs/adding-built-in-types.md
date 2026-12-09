@@ -215,7 +215,10 @@ place in the object's key order, and the build writes it with `lazy.resolve` or 
 prelude that reads or extends a deferred built-in at its own install registers with
 `lazy.whenDefined(object, key, f)` instead of reading it. `lazy-setup-temporal-first.js` and
 `lazy-setup-intl-first.js` watch each build with the tripwire and expect no lookup, and
-`scripts/engine/lazy-setup-test.pas` compares each first use with the engine set up eagerly.
+`scripts/engine/lazy-setup-test.pas` compares each first use with the engine set up eagerly. A host prelude that
+only backs a module or a data format ([ADR 0267](adr/0267-host-modules-are-set-up-on-their-first-import.md)) needs
+no placeholder: its `shared.hostModules` and `shared.dataFormats` functions call `lazy.force(group)` and use what the
+build returned (`lazy-setup-host-modules.js`).
 
 - **Globals.** Bind each global a function body uses at the top: `const { TypeError, String } = G;`, or a
   renamed local (`var TypeErr = TypeError`). Capture static functions too (`var ObjectKeys = Object.keys`,

@@ -1,0 +1,60 @@
+# Host modules are set up on their first import
+
+**Date:** 2026-12-09
+**Area:** `engine`, `runtime`
+**Related:** refines [ADR 0266](0266-temporal-and-intl-are-set-up-on-their-first-use.md),
+[Adding built-in types — Captured intrinsics](../adding-built-in-types.md#captured-intrinsics)
+
+## Context
+
+Once Temporal and Intl wait for their first use ([ADR 0266](0266-temporal-and-intl-are-set-up-on-their-first-use.md)),
+the host's preludes are the largest part of an engine's set-up for a script that prints one line:
+`InstallHostGlobals` runs them all before the first run. Six of them only back modules and data file imports that most
+scripts never use:
+
+- `json5.js`: `goccia:json5`, and `.json5` and `.jsonc` files;
+- `jsonl.js`: `goccia:jsonl` and `.jsonl` files;
+- `delimited.js`: `goccia:csv` and `goccia:tsv`, and `.csv` and `.tsv` files;
+- `datatree.js`: `goccia:yaml` and `goccia:toml`, and `.yaml`, `.yml` and `.toml` files;
+- `semver.js`: `goccia:semver`;
+- `asynchooks.js`: `node:async_hooks`.
+
+Nothing they define is reachable before one of those modules or files is imported. Each registers a function under
+the module's specifier in `shared.hostModules` and under each file extension in `shared.dataFormats`, and the module
+loader calls it.
+
+## Decision
+
+- **Each of the six is split as ADR 0266 splits a prelude.** Its capture prologue still runs in `InstallHostGlobals`.
+  The rest is a group's build (`n.lazy.group`), which returns what the module functions and the formats need and
+  reads only the prologue's captures. A build must not read anything a script can change, so the values the install
+  used to read live are captured in the prologue (`Object.keys`, `Object.defineProperty`, `Symbol.toStringTag`,
+  `Boolean.prototype.valueOf`). For the same reason a build uses index loops instead of `for...of`, and
+  `CreateDataPropertyOrThrow` instead of an assignment that a setter on `Object.prototype` would see.
+- **No placeholders.** The module functions and the format functions call `n.lazy.force(group)`. The first call runs
+  the build through `RunSetup`, uncharged and outside the run's limits, and every call returns the build's result. A
+  module object is what it was: `goccia:jsonl`, `goccia:csv`, `goccia:tsv`, `goccia:yaml`, `goccia:toml` and
+  `goccia:semver` return the same object on every import, `goccia:json5` and `node:async_hooks` a new object over the
+  same functions.
+- **Eager mode.** When deferred set-up is off (`GOCCIA_LAZY_SETUP=0`, `SetLazySetup(False)`), `InstallHostGlobals`
+  runs every build its preludes declared before it returns. A build that throws is an engine fault, as in ADR 0266.
+- **The other host preludes stay eager in this step.** `console.js`, `modules.js`, `host.js` and `timers.js` make the
+  host itself. The web platform's preludes (`url.js`, `web.js`, `events.js`, `fetch.js`) define globals and read each
+  other's at install and at call time, so deferring them needs placeholders and captures shared between groups. That
+  is a later change.
+
+## Consequences
+
+- An engine whose script imports none of the six modules or data formats does not build them. On darwin-arm64,
+  preparing the host fell from about 1.32 ms to 1.04 ms per engine (medians of runs of 100 engines in one process).
+- What a script sees is unchanged. `tests/built-ins/prelude-intrinsics/lazy-setup-host-modules.js` imports each module
+  for the first time under the tripwire and expects no lookup. `scripts/engine/lazy-setup-test.pas` imports them,
+  makes their first use throw, and imports them after a script replaced `Object.keys`, `Object.defineProperty` and
+  `Boolean.prototype.valueOf` and put a setter on `Object.prototype`. Each probe runs with and without deferred set-up
+  and must print the same output and count the same instructions.
+- Accounting changes slightly, the same way with and without deferred set-up. Building is not charged, as the install
+  was not. The module functions now call `n.lazy.force`, so a first `import` of `goccia:json5` counts 4 more
+  instructions. The parsers and serializers now sit one closure deeper, so using them counts a little less: parsing
+  and serializing a small JSON5 document 155 fewer, a small JSONL, CSV, YAML or TOML parse 7 to 39 fewer, a `semver`
+  or `AsyncLocalStorage` call 1 or 2 fewer. The memory a module's functions take is allocated at its first import
+  instead of in `InstallHostGlobals`, with the consequences ADR 0266 lists.

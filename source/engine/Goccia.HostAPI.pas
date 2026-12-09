@@ -3764,10 +3764,22 @@ begin
   else PermissionDeniedCtor := VUndefined;
 end;
 
+{ LazyFinishInstall for the host's install: in eager mode the builds of the preludes it ran, now (Goccia.LazySetup) }
+function FinishHostInstall(Mark: Integer; var Err: UnicodeString): Boolean;
+var Msg: TValue;
+begin
+  Result := LazyFinishInstall(Mark);
+  if not Result then
+    if ToStringV(Pending, Msg) and IsString(Msg) then Err := StrToUnicode(StrOf(Msg))
+    else Err := 'a host prelude''s deferred build failed';
+end;
+
 function InstallHostGlobals(ShadowRealm, TestMode: Boolean; const ConfigJson: UnicodeString;
   var Err: UnicodeString; ExposeTimers: Boolean; Bare: Boolean; AnnexB: Boolean): Boolean;
-var Goccia, R: TValue; Base: Integer; T: PFuncTemplate;
+var Goccia, R: TValue; Base, Mark: Integer; T: PFuncTemplate;
 begin
+  { the host preludes' deferred builds (ADR 0266) run at the end of this install in eager mode }
+  Mark := LazyMark;
   if HeapCeiling <= 0 then HeapCeiling := DefaultHeapCeiling;
   RealmHostInit := @CLIRealmInit;
   HostRealm := CurRealm;
@@ -3813,6 +3825,7 @@ begin
     Result := CallPrelude('<goccia:modules>', ModulesSrc, Base, 3, R, Err) and
       CallPrelude('<goccia:web>', WebSrc, Base, 3, R, Err) and
       CallPrelude('<goccia:host>', HostSrc, Base, 7, Goccia, Err);
+    if Result then Result := FinishHostInstall(Mark, Err);
     { import resolution and import.meta as the CLIs have them; no host modules (goccia:*) and no timers }
     if Result then
     begin
@@ -3858,6 +3871,7 @@ begin
       Result := CallPrelude('<goccia:test>', TestingSrc, TempTop - 2, 2, TestingInstallV, Err);
       PopRoots(2);
     end;
+    if Result then Result := FinishHostInstall(Mark, Err);
     { (read after the last call that allocates: a collection moves it) }
     Goccia := RootAt(TempTop - 1);
     { shared.timers.fireNext, for the event loop }

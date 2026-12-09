@@ -65,7 +65,7 @@ const
     'Number.prototype.propertyIsEnumerable("toLocaleString"), Object.isFrozen(Number.prototype), Object.isSealed(Date.prototype), ' +
     'Object.isExtensible(globalThis)].join();' + LineEnding;
 
-  PROBES: array[0..34] of TProbe = (
+  PROBES: array[0..37] of TProbe = (
     (Name: 'keys and attribute tests, then the first use';
      Source: 'const before = listing(), testsBefore = tests();' + LineEnding +
        'log(before); log(testsBefore);' + LineEnding +
@@ -199,6 +199,29 @@ const
        '  log(r.evaluate("typeof Temporal + typeof Intl + Reflect.ownKeys(globalThis).length + (1).toLocaleString(\"en\")"));' + LineEnding +
        '} else log("no ShadowRealm");' + LineEnding +
        'log(typeof Temporal, listing());'; Unrestricted: False),
+    (Name: 'the host modules, first imported';
+     Source: 'const SPECS = ["goccia:json5", "goccia:jsonl", "goccia:csv", "goccia:tsv", "goccia:yaml", "goccia:toml", "goccia:semver", "node:async_hooks"];' + LineEnding +
+       'if (typeof console === "undefined") log("bare: no host modules");' + LineEnding +
+       'else for (const s of SPECS) import(s).then((m) => console.log(s, Reflect.ownKeys(m).map(String).join(), typeof m.parse === "function" ? m.parse.name + m.parse.length : ""));'; Unrestricted: False),
+    (Name: 'a host module whose first use throws';
+     Source: 'if (typeof console === "undefined") log("bare: no host modules");' + LineEnding +
+       'else {' + LineEnding +
+       '  import("goccia:json5").then((m) => m.parse("{a:")).catch((e) => console.log(e.name, e.message, e.lineNumber, e.columnNumber));' + LineEnding +
+       '  import("goccia:semver").then((m) => new m.SemVer("not a version")).catch((e) => console.log(e.name, e.message));' + LineEnding +
+       '  import("goccia:csv").then((m) => m.parse(1, 2, 3)).catch((e) => console.log(e.name, e.message));' + LineEnding +
+       '}'; Unrestricted: False),
+    (Name: 'host modules first imported after a script changed the intrinsics';
+     Source: 'if (typeof console === "undefined") log("bare: no host modules");' + LineEnding +
+       'else {' + LineEnding +
+       '  const ownKeys = Reflect.ownKeys, log2 = console.log;' + LineEnding +
+       '  Object.keys = () => ["changed"]; Object.defineProperty = () => { throw new Error("changed defineProperty"); };' + LineEnding +
+       '  Boolean.prototype.valueOf = () => "changed";' + LineEnding +
+       '  Reflect.defineProperty(Object.prototype, "satisfies", { set(v) { log2("a setter saw satisfies"); }, configurable: true });' + LineEnding +
+       '  import("goccia:json5").then((m) => log2(m.stringify({ a: [1, new Boolean(true)], b: "x" }), JSON.stringify(m.parse("{a: [1,], b: .5}"))));' + LineEnding +
+       '  import("goccia:semver").then((m) => log2(ownKeys(m.functions).length, m.satisfies("1.2.3", "^1"), m.parse.length));' + LineEnding +
+       '  import("goccia:csv").then((m) => log2(JSON.stringify(m.parse("a,b\n1,2")), m.stringify([{ a: 1 }])));' + LineEnding +
+       '  import("node:async_hooks").then((m) => log2(Object.prototype.toString.call(new m.AsyncLocalStorage())));' + LineEnding +
+       '}'; Unrestricted: False),
     (Name: 'first use at the deepest call by frames';
      Source: 'let seen; const s = (n) => { try { s(n + 1); } catch (e) { if (seen === undefined) seen = `${n} ${typeof Temporal} ${typeof Intl} ${typeof (1).toLocaleString}`; } return 0; };' + LineEnding +
        's(0); log(seen, Temporal.PlainDate.from("2020-01-02").day);'; Unrestricted: False),
