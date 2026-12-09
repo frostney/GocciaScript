@@ -440,6 +440,8 @@ const
   SSuggestReadNotGranted = 'the read capability does not cover %s; grant it with --allow-read=%s, or "allow-read" in the "permissions" block of goccia.json';
   SSuggestReadComputed = 'a computed import() specifier is not part of the module graph, so %s needs a read grant: --allow-read=%s, or "allow-read" in the "permissions" block of goccia.json';
   SSuggestReadDenied = 'a read deny (--deny-read or "deny-read" in goccia.json) covers %s';
+  SSuggestReadUnresolved = 'the real path of %s has no text form in this process, or the host could not resolve it, ' +
+    'so no read scope can describe it and no grant allows it';
   SSuggestFFINotGranted = 'the ffi capability does not cover %s; grant it with --allow-ffi=%s, or "allow-ffi" in the "permissions" block of goccia.json';
   SSuggestProviderImportNotGranted = 'the import capability does not cover %s; grant it with --allow-import=%s (or %s, or github), or "allow-import" in the "permissions" block of goccia.json';
   SSuggestFFIDenied = 'an ffi deny (--deny-ffi or "deny-ffi" in goccia.json) covers %s';

@@ -9,6 +9,7 @@ uses
   Classes,
   SysUtils,
 
+  FileUtils,
   TestingPascalLibrary,
 
   Goccia.Capabilities,
@@ -31,6 +32,11 @@ type
     procedure TestRelativeScopesRejected;
     procedure TestMalformedNetScopesRejected;
     procedure TestSymlinkCanonicalization;
+    procedure TestWalkStopsAtAnUnknownRealPath;
+    procedure TestWalkKeepsTheSpellingWithoutCanonicalization;
+    procedure TestAnUnknownRealPathIsNeverAllowed;
+    procedure TestALinkLoopIsNotJudgedByItsSpelling;
+    procedure TestAScopeWithAnUnknownRealPathIsRefused;
     procedure TestNetHostAndPort;
     procedure TestNetWildcard;
     procedure TestNetNonASCIIHost;
@@ -89,6 +95,25 @@ begin
   Test('Malformed net scopes are rejected', TestMalformedNetScopesRejected);
   Test('Path scopes and requests are symlink-canonicalized',
     TestSymlinkCanonicalization);
+  Test('The canonical walk steps up only past a missing path and stops at ' +
+    'one whose real path is unknown', TestWalkStopsAtAnUnknownRealPath);
+  Test('The canonical walk keeps the spelling where the host has no ' +
+    'canonicalization', TestWalkKeepsTheSpellingWithoutCanonicalization);
+  Test('A path whose real path is unknown is denied and never allowed',
+    TestAnUnknownRealPathIsNeverAllowed);
+  {$IFDEF UNIX}
+  Test('A request through a link loop is refused, not judged by its spelling',
+    TestALinkLoopIsNotJudgedByItsSpelling);
+  Test('A read or ffi scope whose real path is unknown is refused',
+    TestAScopeWithAnUnknownRealPathIsRefused);
+  {$ELSE}
+  Skip('A request through a link loop is refused, not judged by its spelling',
+    TestALinkLoopIsNotJudgedByItsSpelling,
+    'creating a symlink is not available on this platform');
+  Skip('A read or ffi scope whose real path is unknown is refused',
+    TestAScopeWithAnUnknownRealPathIsRefused,
+    'creating a symlink is not available on this platform');
+  {$ENDIF}
   Test('net host scopes match host and optional port', TestNetHostAndPort);
   Test('net wildcard scopes match subdomains only', TestNetWildcard);
   Test('A non-ASCII net host matches in its UTS #46 ToASCII form',
@@ -401,6 +426,172 @@ begin
     DeleteFile(LinkDirectory);
     RemoveDir(RealDirectory + '/inner');
     RemoveDir(RealDirectory);
+    RemoveDir(Base);
+  end;
+  {$ELSE}
+  Expect<Boolean>(True).ToBe(True);
+  {$ENDIF}
+end;
+
+{ The host as the walk tests see it, below RootPath's directory: `data` is
+  real/data, `data/key.txt` a file in it, `data/badlink` a link to a
+  directory and `data/badfile.txt` a link to a file whose real paths are not
+  UTF-8, `data/loop` a link the host cannot resolve; every other name is
+  missing. }
+function StandInPath(const ARelative: string): string;
+begin
+  {$IFDEF MSWINDOWS}
+  Result := 'C:\capability-test\' + StringReplace(ARelative, '/', '\',
+    [rfReplaceAll]);
+  {$ELSE}
+  Result := '/capability-test/' + ARelative;
+  {$ENDIF}
+end;
+
+function StandInResolve(const APath: string;
+  out ARealPath: string): THostRealPathKind;
+begin
+  ARealPath := '';
+  Result := hrpMissing;
+  if APath = StandInPath('data') then
+  begin
+    ARealPath := StandInPath('real/data');
+    Result := hrpResolved;
+  end
+  else if APath = StandInPath('data/key.txt') then
+  begin
+    ARealPath := StandInPath('real/data/key.txt');
+    Result := hrpResolved;
+  end
+  else if (APath = StandInPath('data/badlink')) or
+     (APath = StandInPath('data/badlink/key.txt')) or
+     (APath = StandInPath('data/badfile.txt')) then
+    Result := hrpUnrepresentable
+  else if APath = StandInPath('data/loop') then
+    Result := hrpUnresolved
+  else if APath = StandInPath('data/long') then
+    Result := hrpTooLong;
+end;
+
+function StandInUnavailable(const APath: string;
+  out ARealPath: string): THostRealPathKind;
+begin
+  ARealPath := '';
+  Result := hrpUnavailable;
+end;
+
+procedure TCapabilitiesTests.TestWalkStopsAtAnUnknownRealPath;
+begin
+  Expect<string>(CanonicalCapabilityPathWith(StandInPath('data/key.txt'),
+    @StandInResolve)).ToBe(StandInPath('real/data/key.txt'));
+  Expect<string>(CanonicalCapabilityPathWith(StandInPath('data/badlink/key.txt'),
+    @StandInResolve)).ToBe('');
+  Expect<string>(CanonicalCapabilityPathWith(StandInPath('data/badfile.txt'),
+    @StandInResolve)).ToBe('');
+  { Missing below the link: the walk meets the link and stops there, rather
+    than stepping over it to data. }
+  Expect<string>(CanonicalCapabilityPathWith(StandInPath('data/badlink/new.txt'),
+    @StandInResolve)).ToBe('');
+  Expect<string>(CanonicalCapabilityPathWith(
+    StandInPath('data/loop/new.txt'), @StandInResolve)).ToBe('');
+  { A path too long for the host to resolve may exist all the same, and a
+    read opens it by its spelling: the walk does not step over it either. }
+  Expect<string>(CanonicalCapabilityPathWith(
+    StandInPath('data/long/key.txt'), @StandInResolve)).ToBe('');
+  { Missing below a missing directory: judged by the ancestor that exists. }
+  Expect<string>(CanonicalCapabilityPathWith(StandInPath('data/nodir/new.txt'),
+    @StandInResolve)).ToBe(StandInPath('real/data/nodir/new.txt'));
+end;
+
+procedure TCapabilitiesTests.TestWalkKeepsTheSpellingWithoutCanonicalization;
+begin
+  Expect<string>(CanonicalCapabilityPathWith(StandInPath('data/badlink/key.txt'),
+    @StandInUnavailable)).ToBe(StandInPath('data/badlink/key.txt'));
+end;
+
+procedure TCapabilitiesTests.TestAnUnknownRealPathIsNeverAllowed;
+begin
+  Expect<Boolean>(TGocciaCapabilities.Unrestricted.AllowsCanonicalPath(gcRead,
+    '')).ToBe(False);
+  Expect<Boolean>(TGocciaCapabilities.Unrestricted.AllowsCanonicalPath(gcFFI,
+    '')).ToBe(False);
+  Expect<Boolean>(TGocciaCapabilities.None.DeniesCanonicalPath(gcRead,
+    '')).ToBe(True);
+end;
+
+procedure TCapabilitiesTests.TestALinkLoopIsNotJudgedByItsSpelling;
+{$IFDEF UNIX}
+var
+  Base, Loop, Dangling: string;
+  Capabilities: TGocciaCapabilities;
+{$ENDIF}
+begin
+  {$IFDEF UNIX}
+  Base := ExcludeTrailingPathDelimiter(CanonicalHostPath(
+    CreateUniqueTempDir('goccia-capabilities-')));
+  Loop := Base + '/loop';
+  Dangling := Base + '/dangling';
+  try
+    if (fpSymlink(PAnsiChar(AnsiString(Loop)), PAnsiChar(AnsiString(Loop))) <> 0)
+       or (fpSymlink(PAnsiChar(AnsiString(Base + '/absent')),
+       PAnsiChar(AnsiString(Dangling))) <> 0) then
+      Fail('could not create the test symlinks');
+    Capabilities := TGocciaCapabilities.None.Allow(gcRead, Base);
+    Expect<string>(CanonicalCapabilityPath(Loop + '/key.txt')).ToBe('');
+    Expect<Boolean>(Capabilities.AllowsPath(gcRead, Loop + '/key.txt'))
+      .ToBe(False);
+    Expect<Boolean>(Capabilities.AllowsPath(gcRead, Loop)).ToBe(False);
+    { A link whose target does not exist is missing, as before: judged by
+      the directory it is in. }
+    Expect<string>(CanonicalCapabilityPath(Dangling)).ToBe(Dangling);
+    { A name that does not exist yet is judged by its existing ancestor. }
+    Expect<Boolean>(Capabilities.AllowsPath(gcRead,
+      Base + '/not-yet/created.js')).ToBe(True);
+  finally
+    DeleteFile(Loop);
+    DeleteFile(Dangling);
+    RemoveDir(Base);
+  end;
+  {$ELSE}
+  Expect<Boolean>(True).ToBe(True);
+  {$ENDIF}
+end;
+
+procedure TCapabilitiesTests.TestAScopeWithAnUnknownRealPathIsRefused;
+{$IFDEF UNIX}
+var
+  Base, Loop: string;
+  Capability: TGocciaCapability;
+  Refusals: Integer;
+{$ENDIF}
+begin
+  {$IFDEF UNIX}
+  Base := ExcludeTrailingPathDelimiter(CanonicalHostPath(
+    CreateUniqueTempDir('goccia-capabilities-')));
+  Loop := Base + '/loop';
+  Refusals := 0;
+  try
+    if fpSymlink(PAnsiChar(AnsiString(Loop)), PAnsiChar(AnsiString(Loop))) <> 0
+       then
+      Fail('could not create the test symlink');
+    for Capability in [gcRead, gcFFI] do
+    begin
+      try
+        TGocciaCapabilities.None.Allow(Capability, Loop + '/sub');
+      except
+        on E: EGocciaCapabilityScopeUnresolved do
+          Inc(Refusals);
+      end;
+      try
+        TGocciaCapabilities.None.Deny(Capability, Loop);
+      except
+        on E: EGocciaCapabilityScopeUnresolved do
+          Inc(Refusals);
+      end;
+    end;
+    Expect<Integer>(Refusals).ToBe(4);
+  finally
+    DeleteFile(Loop);
     RemoveDir(Base);
   end;
   {$ELSE}

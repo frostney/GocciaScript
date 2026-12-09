@@ -461,6 +461,9 @@ begin
       TGocciaCapabilities.None.Allow(ACapability, ResolveOptionScope(AOption,
         ACapability, I, AWorkingDirectory));
     except
+      on E: EGocciaCapabilityScopeUnresolved do
+        raise TParseError.CreateFmt('Invalid scope for --%s: "%s" (%s)',
+          [AOption.LongName, AOption.Scopes[I], E.Message]);
       on E: EGocciaCapabilityScopeError do
         raise TParseError.CreateFmt('Invalid scope for --%s: "%s" (%s)',
           [AOption.LongName, AOption.Scopes[I],

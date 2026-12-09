@@ -36,7 +36,7 @@ consulted it, allow and deny alike:
 | Kind | Meaning |
 |------|---------|
 | `capabilities.effective` | The engine's capability set, as JSON in `subject`; once per root engine |
-| `read.file` | A host read that needed the `read` capability; `subject` is the canonical path |
+| `read.file` | A host read that needed the `read` capability; `subject` is the canonical path, or, in a denial whose reason says the real path is unknown, the requested path made absolute with its links not followed ([ADR 0263](adr/0263-a-path-whose-real-path-is-unknown-is-refused-not-judged-by-its-spelling.md)) |
 | `net.fetch` | A `net` decision for a fetch destination: the host name, the address it resolved to, and every redirect hop |
 | `net.dispatch` | An allowed fetch request reached the dispatch boundary; `subject` is the URL as the script passed it, before the host's ASCII form ([ADR 0221](adr/0221-fetch-and-net-scopes-give-a-non-ascii-host-its-ascii-form.md)) |
 | `ffi.open` | An `ffi` decision for a library-open attempt |

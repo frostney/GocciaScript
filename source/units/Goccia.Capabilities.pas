@@ -23,12 +23,23 @@ unit Goccia.Capabilities;
 interface
 
 uses
-  SysUtils;
+  SysUtils,
+
+  FileUtils;
 
 type
   TGocciaCapability = (gcRead, gcNet, gcFFI, gcImport);
 
   EGocciaCapabilityScopeError = class(Exception);
+  { A read or ffi scope whose real path is unknown: it exists and has no
+    text form in this process, or the host could not resolve it. Its
+    message says so, without the scope. }
+  EGocciaCapabilityScopeUnresolved = class(EGocciaCapabilityScopeError);
+
+  { The host call CanonicalCapabilityPath asks for a path's real path
+    (ResolveHostRealPath); CanonicalCapabilityPathWith takes a stand-in. }
+  TGocciaHostRealPathResolver = function(const APath: string;
+    out ARealPath: string): THostRealPathKind;
 
   TGocciaCapabilityScopes = array of string;
 
@@ -65,7 +76,9 @@ type
 
     { Returns a copy with AScope allowed (or denied) for ACapability in the
       innermost layer. An empty scope means every scope of that capability.
-      Raises EGocciaCapabilityScopeError for a malformed or relative scope. }
+      Raises EGocciaCapabilityScopeError for a malformed or relative scope,
+      and EGocciaCapabilityScopeUnresolved for a read or ffi scope whose
+      real path is unknown (CanonicalCapabilityPath gives ''). }
     function Allow(const ACapability: TGocciaCapability;
       const AScope: string = ''): TGocciaCapabilities;
     function Deny(const ACapability: TGocciaCapability;
@@ -204,8 +217,21 @@ function TryParseCapabilityName(const AName: string;
 
 { Absolute, symlink-resolved spelling of APath without a trailing separator.
   The deepest existing ancestor is canonicalized and the rest appended, so a
-  path that does not exist yet still compares against canonical scopes. }
+  path that does not exist yet still compares against canonical scopes.
+
+  The walk steps up only past a path the host reports missing. It stops at
+  the first one that exists, and when that one's real path is unknown
+  (HostRealPathIsUnknown, of ResolveHostRealPath's answer) the result is '':
+  the host would open what the link names, so neither the path's spelling
+  nor any ancestor describes it. '' is also the answer for an empty APath.
+  Every capability check reads '' as a refusal (AllowsCanonicalPath,
+  DeniesCanonicalPath), and a scope that gives it is refused
+  (EGocciaCapabilityScopeUnresolved). On a build with no canonicalization
+  (hrpUnavailable) the lexical spelling is the answer. }
 function CanonicalCapabilityPath(const APath: string): string;
+{ CanonicalCapabilityPath with AResolve asked in place of the host. }
+function CanonicalCapabilityPathWith(const APath: string;
+  const AResolve: TGocciaHostRealPathResolver): string;
 
 { True when APath equals AScope or lives beneath it. Both must already be
   canonical. /a/b does not contain /a/bc. }
@@ -214,7 +240,6 @@ function IsPathWithinScope(const APath, AScope: string): Boolean;
 implementation
 
 uses
-  FileUtils,
   NetworkAddress,
 
   Goccia.JSON.Utils,
@@ -256,6 +281,8 @@ const
   CAPABILITY_NAMES: array[TGocciaCapability] of string = (
     'read', 'net', 'ffi', 'import');
   NODE_MODULES_CEILING_SEPARATOR = '=';
+  UNRESOLVED_SCOPE_REASON = 'its real path ' +
+    HOST_REAL_PATH_UNKNOWN_CLAUSE + ', so no request can be compared with it';
   MAX_PORT = 65535;
 
 function CapabilityName(const ACapability: TGocciaCapability): string;
@@ -302,9 +329,11 @@ begin
     Delete(Result, Length(Result), 1);
 end;
 
-function CanonicalCapabilityPath(const APath: string): string;
+function CanonicalCapabilityPathWith(const APath: string;
+  const AResolve: TGocciaHostRealPathResolver): string;
 var
   Expanded, Parent, Canonical, Suffix: string;
+  Kind: THostRealPathKind;
 begin
   Result := '';
   if APath = '' then
@@ -314,8 +343,15 @@ begin
   Parent := Expanded;
   while Parent <> '' do
   begin
-    Canonical := CanonicalHostPath(Parent);
-    if Canonical <> '' then
+    Kind := AResolve(Parent, Canonical);
+    { It exists, or may: the host would follow its links to a place this
+      spelling does not name, and no ancestor names it either. }
+    if HostRealPathIsUnknown(Kind) then
+      Exit('');
+    { The Lakon lane: no ancestor resolves either. }
+    if Kind = hrpUnavailable then
+      Exit(Expanded);
+    if Kind = hrpResolved then
     begin
       Canonical := StripTrailingDelimiter(Canonical);
       if Suffix = '' then
@@ -324,6 +360,7 @@ begin
         Exit(Canonical + Suffix);
       Exit(Canonical + PathDelim + Suffix);
     end;
+    { Missing: the next ancestor up is asked. }
     if IsRootPath(Parent) then
       Break;
     if Suffix = '' then
@@ -335,9 +372,14 @@ begin
       Break;
     Parent := Canonical;
   end;
-  { No ancestor could be canonicalized (the Lakon lane, or an unreadable
-    root): the lexical spelling is the best answer available. }
+  { Not even the root resolved: the lexical spelling is the best answer
+    available. }
   Result := Expanded;
+end;
+
+function CanonicalCapabilityPath(const APath: string): string;
+begin
+  Result := CanonicalCapabilityPathWith(APath, @ResolveHostRealPath);
 end;
 
 function IsPathWithinScope(const APath, AScope: string): Boolean;
@@ -364,6 +406,11 @@ begin
       '%s scope must be an absolute path: %s',
       [CapabilityName(ACapability), AScope]);
   Result := CanonicalCapabilityPath(AScope);
+  { A deny scope that matched nothing would be silently void, and an allow
+    scope spelled where the host follows a link elsewhere would grant the
+    link's target; neither is taken. }
+  if Result = '' then
+    raise EGocciaCapabilityScopeUnresolved.Create(UNRESOLVED_SCOPE_REASON);
 end;
 
 { ── net scopes ────────────────────────────────────────────────── }

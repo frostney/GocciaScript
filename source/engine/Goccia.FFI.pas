@@ -1645,6 +1645,7 @@ function FFI_Open(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 const
   NOT_COVERED_REASON = 'the ffi capability does not cover this library';
   CHANGED_REASON = 'the library changed between the ffi check and the load';
+  UNRESOLVED_REASON = 'the library''s real path ' + HOST_REAL_PATH_UNKNOWN_CLAUSE + ', so no ffi scope describes it';
   {$IFDEF LINUX}
   PATH_NOT_UTF8_REASON = 'the opened library''s own path is not UTF-8, so no ffi scope describes it';
   {$ENDIF}
@@ -1703,6 +1704,8 @@ begin
   else
   begin
     LoadPath := CanonicalCapabilityPath(LoadPath);
+    { a real path that is unknown is refused before any scope is asked (CanonicalCapabilityPath) }
+    if LoadPath = '' then Exit(Deny(UNRESOLVED_REASON, UNRESOLVED_REASON));
     Allowed := Caps.AllowsPath(gcFFI, LoadPath);
     { the paths as diagnostics show them (--hide-paths, Goccia.DiagnosticPaths) }
     if Caps.DeniesPath(gcFFI, LoadPath) then Detail := Format(SSuggestFFIDenied, [ShownHostPath(UTF8Encode(LoadPath))])

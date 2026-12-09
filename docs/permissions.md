@@ -57,13 +57,13 @@ whether to install the `FFI` global at all.
 
 ### `read` and `ffi` paths
 
-A path scope must be absolute; a relative scope is rejected with
-`EGocciaCapabilityScopeError`. Scopes and requests are canonicalized with
-symbolic links resolved (`CanonicalHostPath`), so a scope spelled through a
-link covers the directory it names, and a request cannot reach a denied
-directory through a link. A path that does not exist yet is judged by its
-deepest existing ancestor. Matching stops at a separator: `/a/b` covers
-`/a/b/c.js` but not `/a/bc`.
+A path scope must be absolute; a relative scope is rejected with `EGocciaCapabilityScopeError`. Scopes and requests
+are canonicalized with symbolic links resolved (`CanonicalHostPath`), so a scope spelled through a link covers the
+directory it names, and a request cannot reach a denied directory through a link. A path that does not exist yet is
+judged by its deepest existing ancestor. Matching stops at a separator: `/a/b` covers `/a/b/c.js` but not `/a/bc`. A
+path whose real path is unknown is refused whatever the grants, on Linux, macOS and the BSDs, with every path below it,
+names that do not exist yet included: its real path has no text form here (on Linux, a link to a name that is not
+UTF-8), or `realpath` fails for a reason other than a missing name (a link loop, a directory the process may not search, a name or a path longer than the host's limit, whether or not anything is there). The denial is audited with the reason `the path's real path has no text form in this process, or the host could not resolve it, so no read scope can judge it`, and for `FFI.open` with `the library's real path has no text form in this process, or the host could not resolve it, so no ffi scope describes it`. A scope of that kind is an invalid value and ends the run at start, a `--deny-read` below a directory the process may not search included; Windows is unchanged ([ADR 0263](adr/0263-a-path-whose-real-path-is-unknown-is-refused-not-judged-by-its-spelling.md)).
 
 `FFI.open("./lib.so")` is judged, and then loaded, at its canonical path. A
 directory on that path could be swapped between the check and the load, so the
@@ -89,7 +89,7 @@ says why (`Failed to load library: <path> (<reason>)`): one written with an embe
 on every platform, and, on macOS, Linux and other Unix systems under an ASCII (`C`, `POSIX`), ISO-8859-1 or
 ISO-8859-15 locale, a bare name with a non-ASCII character or a path that has one once resolved, its working
 directory included (every other locale runs as UTF-8, where such a path loads). On Linux an opened file whose own
-path is not UTF-8 is denied, audited as `the opened library's own path is not UTF-8, so no ffi scope describes it`. The rule and what it gives up are recorded in [ADR 0262](adr/0262-a-library-or-base-config-is-opened-only-by-the-utf-8-bytes-that-were-judged.md).
+path is not UTF-8, which a link swapped between the check and the open can lead to, is denied, audited as `the opened library's own path is not UTF-8, so no ffi scope describes it`. The rule and what it gives up are recorded in [ADR 0262](adr/0262-a-library-or-base-config-is-opened-only-by-the-utf-8-bytes-that-were-judged.md).
 
 ### `net` scopes and private ranges
 
@@ -811,7 +811,7 @@ the host paths they were copied from, including new files created inside a
 - a deletion is never applied;
 - a symbolic link met at write-back, at the file or on its way, is refused
   and the run exits 1 (other files are still written): copy-in already
-  refuses links, so one found then was planted during the run;
+  refuses links, so one found then was planted during the run; so is a file below a path whose real path is unknown for a reason other than its length (a write goes one name at a time and has no path limit);
 - each file is written to an exclusively created temporary beside it and then
   replaces it in one rename, so a failed write leaves the original intact.
 

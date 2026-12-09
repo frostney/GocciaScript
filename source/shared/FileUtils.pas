@@ -136,8 +136,78 @@ type
 function ReadRegularHostFileBytes(const APath: string; out ABytes: TBytes;
   out AError: string): TRegularHostFileRead;
 
+type
+  { What the host answers when asked for a path's real path
+    (ResolveHostRealPath). Only hrpResolved carries a path. }
+  THostRealPathKind = (
+    { The path exists, and its real path is the text returned. }
+    hrpResolved,
+    { The host names nothing to follow, so the path is judged by an existing
+      ancestor. On POSIX nothing is there: `realpath` failed with ENOENT or
+      ENOTDIR, or the name is empty or has an unpaired surrogate, which no
+      host name can hold. On Windows it is the answer whenever the probe
+      cannot open the path or cannot read its final path, as before this
+      result had kinds (see ResolveHostRealPath's Windows branch). }
+    hrpMissing,
+    { The path exists, and its real path has no text form in this process:
+      the bytes `realpath` returned are not UTF-8. }
+    hrpUnrepresentable,
+    { The host could not answer, so the path may exist: `realpath` failed
+      with an error not named here (EACCES, ELOOP, EIO, ...) or returned
+      more than its buffer holds. }
+    hrpUnresolved,
+    { The host resolves no path this long, so the path may exist: `realpath`
+      failed with ENAMETOOLONG, for a name longer than the file system
+      allows, or a path longer than the platform's limit as it is spelled or
+      once its links are followed. A file can sit below a path that long,
+      reached one name at a time; that is how a write beneath a pinned
+      directory goes (ReplaceHostFileBeneath), and why the write-back plan
+      looks past this answer where it would refuse hrpUnresolved. }
+    hrpTooLong,
+    { This build has no canonicalization: the Lakon/WASI lane, whose virtual
+      filesystem has no symbolic links. }
+    hrpUnavailable);
+
+{ APath's real path, every symbolic link along it resolved, in ARealPath
+  when the result is hrpResolved and '' otherwise. A caller that judges a
+  path may fall back to its spelling only for hrpMissing and hrpUnavailable
+  (nothing can be followed); for every other answer but hrpResolved
+  (HostRealPathIsUnknown) the host may open something the spelling does not
+  describe. }
+function ResolveHostRealPath(const APath: string;
+  out ARealPath: string): THostRealPathKind;
+
+{ True for the answers that leave a real path unknown although the path
+  exists or may exist: every one but hrpResolved, hrpMissing and
+  hrpUnavailable, so an answer added later is unknown until it is named
+  here. Code that confines by real path refuses such a path. }
+function HostRealPathIsUnknown(const AKind: THostRealPathKind): Boolean;
+
+const
+  { What a refusal says of a real path that is unknown
+    (HostRealPathIsUnknown), after naming whose real path it is. }
+  HOST_REAL_PATH_UNKNOWN_CLAUSE = 'has no text form in this process, or ' +
+    'the host could not resolve it';
+  { The same, said of the path itself. }
+  HOST_PATH_REAL_PATH_UNKNOWN = 'has a real path with no text form in this ' +
+    'process, or one the host could not resolve';
+
+{ The step from a real path the host returned, as bytes, to a result:
+  hrpResolved with the text when ABytes is well-formed UTF-8, and
+  hrpUnrepresentable with '' when it is not or is empty. }
+function HostRealPathFromBytes(const ABytes: TBytes;
+  out ARealPath: string): THostRealPathKind;
+
+{$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+{ The result of a failed `realpath` with error number AErrorNumber:
+  hrpMissing for ENOENT and ENOTDIR, hrpTooLong for ENAMETOOLONG,
+  hrpUnresolved for every other. }
+function HostRealPathKindOfError(const AErrorNumber: LongInt): THostRealPathKind;
+{$IFEND}
+
 { APath with every symbolic link along it resolved to the file it physically
-  names, or '' when the host cannot answer.
+  names, or '' when the host cannot answer (ResolveHostRealPath, which tells
+  the reasons apart).
 
   ExpandHostFileName only normalizes a *spelling*: it collapses `.` and `..`
   and makes the path absolute, but it never touches the filesystem, so a path
@@ -148,9 +218,12 @@ function ReadRegularHostFileBytes(const APath: string; out ABytes: TBytes;
   '' means "unknown", never "root", and a caller must decide for itself what an
   unknown means. It is returned when the path does not exist (POSIX
   `realpath` and the Windows handle open both require it to), when the name
-  cannot be encoded for the host, and on builds with no canonicalization
-  available — currently the Lakon/WASI lane, whose filesystem is the virtual
-  one in SandboxVirtualFileSystem and has no symbolic links at all. }
+  cannot be encoded for the host, when the path exists but its real path has
+  no text form here, when the host cannot answer, and on builds with no
+  canonicalization available — currently the Lakon/WASI lane, whose
+  filesystem is the virtual one in SandboxVirtualFileSystem and has no
+  symbolic links at all. A caller that would fall back to the spelling
+  for '' calls ResolveHostRealPath instead. }
 function CanonicalHostPath(const APath: string): string;
 
 { True when APath has no embedded NUL or unpaired UTF-16 surrogate. Use this
@@ -803,7 +876,46 @@ begin
 end;
 {$ENDIF}
 
-function CanonicalHostPath(const APath: string): string;
+function HostRealPathFromBytes(const ABytes: TBytes;
+  out ARealPath: string): THostRealPathKind;
+var
+  ErrorOffset: Integer;
+begin
+  ARealPath := '';
+  { A path the host handed back is bytes, and the host does not promise they
+    are UTF-8. A name this process cannot represent is one it cannot compare
+    either, so it never becomes a lossy string; and since the host did hand
+    it back, the path exists. }
+  if (Length(ABytes) = 0) or
+     not TryDecodeUTF8(ABytes, ARealPath, ErrorOffset) then
+  begin
+    ARealPath := '';
+    Exit(hrpUnrepresentable);
+  end;
+  Result := hrpResolved;
+end;
+
+{$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+function HostRealPathKindOfError(const AErrorNumber: LongInt): THostRealPathKind;
+begin
+  { ENOENT: a component, or the link a component names, does not exist.
+    ENOTDIR: a component used as a directory is not one. Neither leaves
+    anything to open, so the path may be judged by an existing ancestor.
+    Every other error says the host could not finish, not that nothing is
+    there: EACCES, ELOOP, EIO, ENOMEM, and ENAMETOOLONG, which has an answer
+    of its own because a write that goes one name at a time is not held to
+    it. }
+  if (AErrorNumber = ESysENOENT) or (AErrorNumber = ESysENOTDIR) then
+    Result := hrpMissing
+  else if AErrorNumber = ESysENAMETOOLONG then
+    Result := hrpTooLong
+  else
+    Result := hrpUnresolved;
+end;
+{$IFEND}
+
+function ResolveHostRealPath(const APath: string;
+  out ARealPath: string): THostRealPathKind;
 {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
 const
   HOST_PATH_MAX_BYTES = 4096;
@@ -812,57 +924,82 @@ var
   PathBytes, ResolvedBytes: TBytes;
   ErrorOffset, Length_: Integer;
 begin
-  Result := '';
+  ARealPath := '';
+  { No host file has an empty name, or one with an unpaired surrogate in
+    it, which has no UTF-8 bytes. A NUL is not refused here: `realpath`
+    reads the name up to it. }
   if APath = '' then
-    Exit;
+    Exit(hrpMissing);
   if not TryEncodeUTF8NullTerminated(APath, PathBytes, ErrorOffset) then
-    Exit;
+    Exit(hrpMissing);
   FillChar(Buffer[0], SizeOf(Buffer), 0);
   if HostRealPath(PAnsiChar(@PathBytes[0]), @Buffer[0]) = nil then
-    Exit;
+    Exit(HostRealPathKindOfError(fpgetCerrno));
   Length_ := 0;
   while (Length_ < SizeOf(Buffer)) and (Buffer[Length_] <> #0) do
     Inc(Length_);
+  { realpath writes at most PATH_MAX bytes with the NUL; an answer that
+    fills the buffer was not written as POSIX promises, and is not read. }
+  if Length_ = SizeOf(Buffer) then
+    Exit(hrpUnresolved);
   SetLength(ResolvedBytes, Length_);
   if Length_ > 0 then
     Move(Buffer[0], ResolvedBytes[0], Length_);
-  { A path the host handed back is bytes, and the host does not promise they
-    are UTF-8. A name this process cannot represent is one it cannot compare
-    either, so it stays "unknown" rather than becoming a lossy string. }
-  if not TryDecodeUTF8(ResolvedBytes, Result, ErrorOffset) then
-    Result := '';
+  Result := HostRealPathFromBytes(ResolvedBytes, ARealPath);
 end;
 {$ELSE}
 {$IFDEF MSWINDOWS}
 var
   Handle: THandle;
 begin
-  Result := '';
+  ARealPath := '';
   if APath = '' then
-    Exit;
+    Exit(hrpMissing);
   { FILE_FLAG_BACKUP_SEMANTICS is what lets a *directory* be opened at all, and
     zero desired access asks only for the metadata this needs — no read rights,
     so an unreadable file still canonicalizes. Every share mode is granted so
-    the probe never blocks whoever else has the file open. }
+    the probe never blocks whoever else has the file open. A probe that
+    cannot open the path is read as a path that is not there. }
   Handle := CreateFileW(PWideChar(APath), 0,
     FILE_SHARE_READ or FILE_SHARE_WRITE or FILE_SHARE_DELETE, nil,
     OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, 0);
   if Handle = INVALID_HANDLE_VALUE then
-    Exit;
+    Exit(hrpMissing);
   try
-    Result := FinalPathOfHandle(Handle);
+    ARealPath := FinalPathOfHandle(Handle);
   finally
     CloseHandle(Handle);
   end;
+  { A final path Windows does not report is answered like a path the probe
+    cannot open, as it always was here. GetFinalPathNameByHandleW documents
+    the case: a volume with no drive letter has no path of the form asked for
+    (ERROR_PATH_NOT_FOUND), for any file on it, so "unknown" would refuse
+    every path on such a volume. Issue #2878 tracks the link that leads to
+    one. }
+  if ARealPath = '' then
+    Exit(hrpMissing);
+  Result := hrpResolved;
 end;
 {$ELSE}
 begin
   { No canonicalization on this lane. Callers fall back to their lexical check;
     see the interface comment. }
-  Result := '';
+  ARealPath := '';
+  Result := hrpUnavailable;
 end;
 {$ENDIF}
 {$ENDIF}
+
+function HostRealPathIsUnknown(const AKind: THostRealPathKind): Boolean;
+begin
+  Result := not (AKind in [hrpResolved, hrpMissing, hrpUnavailable]);
+end;
+
+function CanonicalHostPath(const APath: string): string;
+begin
+  if ResolveHostRealPath(APath, Result) <> hrpResolved then
+    Result := '';
+end;
 
 function TryEncodeWellFormedHostPath(const APath: string;
   out AUTF8Bytes: TBytes): Boolean;
@@ -921,15 +1058,14 @@ end;
 function HostPathFromUTF8Bytes(const ABytes: RawByteString): string;
 var
   Bytes: TBytes;
-  ErrorOffset: Integer;
 begin
   Result := '';
   if ABytes = '' then
     Exit;
   SetLength(Bytes, Length(ABytes));
   Move(ABytes[1], Bytes[0], Length(ABytes));
-  if not TryDecodeUTF8(Bytes, Result, ErrorOffset) then
-    Result := '';
+  { One reading of the host's bytes for both: '' unless hrpResolved. }
+  HostRealPathFromBytes(Bytes, Result);
 end;
 
 function MatchesExtension(const AName: string; const AExtensions: array of string): Boolean;

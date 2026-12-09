@@ -74,6 +74,8 @@ type
     procedure TestWriteBackNewFilesInsideReadWriteDirectory;
     procedure TestWriteBackNeverDeletes;
     procedure TestWriteBackSkipsSymlinkedTarget;
+    procedure TestWriteBackSkipsTargetBelowUnresolvableLink;
+    procedure TestWriteBackWritesBelowAPathTooLongToResolve;
     procedure TestWriteBackRefusesReplacedRoot;
     procedure TestWriteBackRefusesDirectorySwappedAfterPlan;
     procedure TestWriteBackRefusesFileInputDirectoryReplaced;
@@ -167,6 +169,10 @@ begin
   Test('Write-back never deletes a host file', TestWriteBackNeverDeletes);
   Test('Write-back skips a target that became a symlink',
     TestWriteBackSkipsSymlinkedTarget);
+  Test('Write-back skips a target below a link the host cannot resolve',
+    TestWriteBackSkipsTargetBelowUnresolvableLink);
+  Test('Write-back writes below a path too long for the host to resolve',
+    TestWriteBackWritesBelowAPathTooLongToResolve);
   Test('Write-back writes nothing when an input was swapped for a link',
     TestWriteBackRefusesReplacedRoot);
   Test('Write-back does not follow a directory swapped after planning',
@@ -650,6 +656,143 @@ begin
   {$ENDIF}
 end;
 
+procedure TSandboxHostInputsTests.TestWriteBackSkipsTargetBelowUnresolvableLink;
+{$IFDEF UNIX}
+var
+  Baseline: TSandboxVirtualFileSystem;
+  Plan: TSandboxWriteBackPlan;
+  Report: TStringList;
+{$ENDIF}
+begin
+  {$IFDEF UNIX}
+  WriteHostFile('out/sub/file.txt', 'old');
+  FInputs.CopyIn(HostPath('out'), '/out', True);
+  Baseline := FFs.Fork;
+  Report := TStringList.Create;
+  try
+    { After the copy, the host directory is swapped for a link to itself:
+      the host cannot say where it leads (ELOOP), which is not the same as
+      a directory that is not there yet. }
+    DeleteFile(HostPath('out/sub/file.txt'));
+    RemoveDir(HostPath('out/sub'));
+    Expect<Integer>(FpSymlink(PAnsiChar(AnsiString(HostPath('out/sub'))),
+      PAnsiChar(AnsiString(HostPath('out/sub'))))).ToBe(0);
+    try
+      FFs.WriteAllText('/out/sub/file.txt', 'new');
+      Plan := FInputs.PlanWriteBack(Baseline);
+      Expect<Integer>(Length(Plan)).ToBe(1);
+      Expect<Boolean>(Plan[0].Action = swaSkipUnknownRealPath).ToBe(True);
+      Expect<Boolean>(FInputs.ApplyWriteBack(Plan, Report)).ToBe(False);
+      Expect<string>(Report[0]).ToBe('write-back: ' +
+        HostPath('out/sub/file.txt') + ' is below a path whose real path ' +
+        'has no text form in this process, or the host could not resolve ' +
+        'it; refused');
+    finally
+      { The teardown lists a directory through a stat, which fails on a
+        link to itself, so it would leave the link behind. }
+      FpUnlink(PAnsiChar(AnsiString(HostPath('out/sub'))));
+    end;
+  finally
+    Report.Free;
+    Baseline.Free;
+  end;
+  {$ELSE}
+  { The scenario needs symbolic links, which Windows creates only with
+    elevated rights. }
+  Expect<Boolean>(True).ToBe(True);
+  {$ENDIF}
+end;
+
+procedure TSandboxHostInputsTests.TestWriteBackWritesBelowAPathTooLongToResolve;
+{$IFDEF UNIX}
+const
+  { Twenty-two names of 200 bytes pass the path limit of Linux (4,096 bytes)
+    and of macOS and the BSDs (1,024). }
+  LEVEL_COUNT = 22;
+  LEVEL_NAME_LENGTH = 200;
+var
+  Baseline: TSandboxVirtualFileSystem;
+  Plan: TSandboxWriteBackPlan;
+  Report: TStringList;
+  Level, Deep, StartDirectory, RealPath: string;
+  I: Integer;
+
+  { Walks down the levels below the input on the host, making each when
+    AMake is set, and answers how many it entered. No path spells them from
+    the root, so they are reached one name at a time. }
+  function EnterLevels(const AMake: Boolean): Integer;
+  begin
+    Result := 0;
+    if not SetCurrentDir(HostPath('out')) then
+      Exit;
+    while Result < LEVEL_COUNT do
+    begin
+      if AMake then
+        CreateDir(Level);
+      if not SetCurrentDir(Level) then
+        Exit;
+      Inc(Result);
+    end;
+  end;
+
+  procedure RemoveLevels;
+  var
+    Entered: Integer;
+  begin
+    Entered := EnterLevels(False);
+    DeleteFile('deep.txt');
+    while Entered > 0 do
+    begin
+      SetCurrentDir('..');
+      RemoveDir(Level);
+      Dec(Entered);
+    end;
+  end;
+{$ENDIF}
+begin
+  {$IFDEF UNIX}
+  WriteHostFile('out/keep.txt', 'keep');
+  FInputs.CopyIn(HostPath('out'), '/out', True);
+  Baseline := FFs.Fork;
+  Report := TStringList.Create;
+  Level := StringOfChar('d', LEVEL_NAME_LENGTH);
+  Deep := '';
+  for I := 1 to LEVEL_COUNT do
+    Deep := Deep + '/' + Level;
+  StartDirectory := GetCurrentDir;
+  try
+    { The directories are on the host already, so the first ancestor asked
+      exists: the host resolves no path this long, which says nothing about
+      where it leads. }
+    Expect<Integer>(EnterLevels(True)).ToBe(LEVEL_COUNT);
+    SetCurrentDir(StartDirectory);
+    Expect<Integer>(Ord(ResolveHostRealPath(HostPath('out') + Deep,
+      RealPath))).ToBe(Ord(hrpTooLong));
+    FFs.MakeDirectory('/out' + Deep, True);
+    FFs.WriteAllText('/out' + Deep + '/deep.txt', 'deep');
+    Plan := FInputs.PlanWriteBack(Baseline);
+    Expect<Integer>(Length(Plan)).ToBe(1);
+    Expect<Boolean>(Plan[0].Action = swaWrite).ToBe(True);
+    { The write goes one name at a time from the input, so the limit does
+      not hold it. }
+    Expect<Boolean>(FInputs.ApplyWriteBack(Plan, Report)).ToBe(True);
+    Expect<string>(Report[Report.Count - 1]).ToBe(
+      'write-back: 1 file(s) written, 0 skipped');
+    Expect<Integer>(EnterLevels(False)).ToBe(LEVEL_COUNT);
+    Expect<string>(ReadUTF8FileText('deep.txt')).ToBe('deep');
+  finally
+    { The teardown removes by path and cannot name these. }
+    RemoveLevels;
+    SetCurrentDir(StartDirectory);
+    Report.Free;
+    Baseline.Free;
+  end;
+  {$ELSE}
+  { The scenario needs a path past the POSIX limit, walked one name at a
+    time. }
+  Expect<Boolean>(True).ToBe(True);
+  {$ENDIF}
+end;
 
 procedure TSandboxHostInputsTests.TestWriteBackRefusesReplacedRoot;
 {$IFDEF UNIX}
@@ -856,6 +999,20 @@ begin
     PAnsiChar(AnsiString(HostPath('config/away'))))).ToBe(0);
   Expect<Boolean>(TryPinBeneath(HostPath('config'), HostPath('config/away/x'),
     Pin, Problem)).ToBe(False);
+  { A link the host cannot resolve (a link to itself) is not a missing name
+    to be judged by its spelling: where it leads is unknown. }
+  Expect<Integer>(FpSymlink(PAnsiChar(AnsiString(HostPath('config/loop'))),
+    PAnsiChar(AnsiString(HostPath('config/loop'))))).ToBe(0);
+  try
+    Expect<Boolean>(TryPinBeneath(HostPath('config'),
+      HostPath('config/loop/x'), Pin, Problem)).ToBe(False);
+    Expect<string>(Problem).ToBe('has a real path with no text form in ' +
+      'this process, or one the host could not resolve');
+  finally
+    { The teardown lists a directory through a stat, which fails on a link
+      to itself, so it would leave the link behind. }
+    FpUnlink(PAnsiChar(AnsiString(HostPath('config/loop'))));
+  end;
   {$ENDIF}
 end;
 
