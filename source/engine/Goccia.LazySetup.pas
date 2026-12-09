@@ -10,8 +10,9 @@ unit Goccia.LazySetup;
   setter, which run the build and then get or set the real property (the VM's set restarts at a placeholder instead,
   so a refused set fails as it does on the real property); every path that reads or changes the descriptor runs the
   build first ([[GetOwnProperty]] calls LazyMaterialize); the paths that only list keys or test attributes see the
-  attributes the real property has; and a delete or a global declaration replaces the placeholder as it would the
-  property. The build runs through RunSetup: uncharged, outside the run's limits, as the engine's set-up ran it.
+  attributes the real property has; and a delete or a global function declaration replaces the placeholder as it
+  would the property (a var declaration of the name leaves it, as it would leave the property, and one with an
+  initializer sets it). The build runs through RunSetup: uncharged, outside the run's limits, as the engine's set-up ran it.
 
   A build writes each declared property with resolve (or resolveAccessor), not a define: the write lands in the
   placeholder's slot while it still holds that placeholder, so a property the script deleted or replaced first is
@@ -41,6 +42,8 @@ function LazySlot(P: PObj; S: Integer): Boolean; inline;
   reads P again from a root. False with the exception pending when the build could not start (RunSetup: a run a limit
   or the host has ended) }
 function LazyMaterialize(P: PObj; S: Integer): Boolean;
+{ whether the native function O is a placeholder's getter and setter (CallValue lets it past the native stack guard) }
+function LazyAccessor(O: PObj): Boolean;
 { every build still waiting, run now; False with the exception pending as LazyMaterialize }
 function LazyRunAll: Boolean;
 { the natives a prelude declares its deferred part with: group(build), property(group, object, key, attributes),
@@ -196,6 +199,14 @@ begin
   PopRoots(2);
 end;
 
+{ entry E defined: the value it replaced and its placeholder, which nothing reads once it is done, can go }
+procedure Done(E: Integer);
+begin
+  Put(LzEnt, E * ENT + E_STATE, MkInt(ES_DONE));
+  Put(LzEnt, E * ENT + E_OLD, VUndefined);
+  Put(LzEnt, E * ENT + E_CELL, VUndefined);
+end;
+
 { group G's entries still waiting once its build returned: the value from before the declaration back, or a fault
   for a new property the build never defined }
 procedure Settle(G: Integer);
@@ -211,8 +222,11 @@ begin
       DefineOwn(At(LzEnt, E * ENT + E_HOLDER), PStr(PtrOf(At(LzEnt, E * ENT + E_KEY))), At(LzEnt, E * ENT + E_OLD),
         Byte(IntOf(At(LzEnt, E * ENT + E_OLDFLAGS))));
     end;
-    Put(LzEnt, E * ENT + E_STATE, MkInt(ES_DONE));
-    Notify(E, At(LzEnt, E * ENT + E_OLD));
+    Done(E);
+    { a whenDefined function runs inside the build, uncharged; here the build has returned }
+    if IsObject(At(LzEnt, E * ENT + E_WHEN)) then
+      Fault('a whenDefined function waits for ' + StrToUnicode(PStr(PtrOf(At(LzEnt, E * ENT + E_KEY)))) +
+        ', which the build did not define');
   end;
 end;
 
@@ -260,6 +274,8 @@ begin
   PushRoot(Res);
   Put(LzGrp, G * GRP + G_RESULT, Res);
   Put(LzGrp, G * GRP + G_STATE, MkInt(GS_DONE));
+  { the build is not called again: what it holds can go }
+  Put(LzGrp, G * GRP + G_BUILD, VUndefined);
   Settle(G);
   Res := RootAt(TempTop - 1);
   PopRoots(1);
@@ -350,6 +366,8 @@ var G, E, S, Flags: Integer; K: PStr; P: PObj; OldV, F: TValue; OldF: Byte; A: P
 begin
   GroupArg(Args, Argc, 1, G);
   if not IsObject(Arg(Args, Argc, 2)) or not IsInt(Arg(Args, Argc, 4)) then Fault('property(group, object, key, attributes)');
+  { a placeholder of a group that has built would run nothing: its build is done }
+  if IntOf(At(LzGrp, G * GRP + G_STATE)) = GS_DONE then Fault('a property declared for a group that has built');
   if not ToPropKey(Arg(Args, Argc, 3), K) then Exit(False);
   Flags := IntOf(Args[4]);
   { configurable, as every property a script can replace: a check that tests attributes without the build (a frozen
@@ -408,7 +426,7 @@ begin
   if (IntOf(At(LzEnt, E * ENT + E_STATE)) = ES_WAITING) and (PlaceholderSlot(E) >= 0) then
     DefineOwn(At(LzEnt, E * ENT + E_HOLDER), PStr(PtrOf(At(LzEnt, E * ENT + E_KEY))), V,
       Byte(IntOf(At(LzEnt, E * ENT + E_FLAGS))));
-  Put(LzEnt, E * ENT + E_STATE, MkInt(ES_DONE));
+  Done(E);
   { whenDefined's functions see the value the build defined, whether the script deleted the property or not }
   Notify(E, V);
 end;
@@ -446,6 +464,11 @@ begin
   Result := Force(G, False, Res);
 end;
 
+function LazyAccessor(O: PObj): Boolean;
+begin
+  Result := O^.Native = Pointer(@LazyAccess);
+end;
+
 { a placeholder's getter (no argument) and setter (one): the build, then the property read or written on the
   object that holds it, the receiver this }
 function LazyAccess(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
@@ -465,8 +488,9 @@ begin
   else
   begin
     Result := SetWithReceiver(At(LzEnt, E * ENT + E_HOLDER), K, RootAt(TempTop - 1), RootAt(TempTop - 2), Ok);
-    if Result and not Ok then
-      Result := ThrowTypeError('Cannot assign to read only property ''' + StrToUnicode(K) + '''');
+    { the VM's set paths meet a placeholder before its setter and set the built property themselves, refusing as
+      they refuse; a refusal here could not be the caller's (silent when it is not strict) }
+    if Result and not Ok then Fault('a refused set reached the placeholder of ' + StrToUnicode(K));
     Res := VUndefined;
   end;
   PopRoots(2);

@@ -120,6 +120,7 @@ export const installTripwire = ({ defer = [] } = {}) => {
         get() { record(name); return value; },
         set: d.writable ? {
           set(v) {
+            record(`${name} set`);
             if (this === owner) value = v;
             else defineProperty(this, key, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true });
           },
@@ -127,13 +128,17 @@ export const installTripwire = ({ defer = [] } = {}) => {
         enumerable: d.enumerable,
         configurable: true,
       });
-    } else if (d.get !== undefined) {
-      apply(mapSet, originals, [name, d.get]);
+    } else if (d.get !== undefined || d.set !== undefined) {
+      if (d.get !== undefined) apply(mapSet, originals, [name, d.get]);
+      if (d.set !== undefined) apply(mapSet, originals, [`${name} setter`, d.set]);
       const get = d.get;
+      const set = d.set;
+      // each half recorded (an inherited setter such as Object.prototype.__proto__'s is reached by an assignment);
+      // a missing half stays missing
       defineProperty(owner, key, {
         __proto__: null,
-        get() { record(`${name} getter`); return apply(get, this, []); },
-        set: d.set,
+        get: get === undefined ? undefined : { get() { record(`${name} getter`); return apply(get, this, []); } }.get,
+        set: set === undefined ? undefined : { set(v) { record(`${name} setter`); apply(set, this, [v]); } }.set,
         enumerable: d.enumerable,
         configurable: true,
       });
@@ -171,6 +176,18 @@ export const installTripwire = ({ defer = [] } = {}) => {
     wireProperty(globalThis, "globalThis", k);
   }
   for (const [name, o] of objects) for (const k of ownKeys(o)) wireProperty(o, name, k);
+  // each method's and getter's own length and name, which binding it reads (Function.prototype.bind); a constructor's
+  // are wired above with its other properties
+  const wiredFunctions = new SetCtor();
+  for (const [, , d, , name] of restore.slice()) {
+    const fns = [[d.value, name], [d.get, `${name} getter`], [d.set, `${name} setter`]];
+    for (const [fn, fnName] of fns) {
+      if (typeof fn !== "function" || apply(setHas, seen, [fn]) || apply(setHas, wiredFunctions, [fn])) continue;
+      apply(setAdd, wiredFunctions, [fn]);
+      wireProperty(fn, fnName, "length");
+      wireProperty(fn, fnName, "name");
+    }
+  }
 
   const covered = new SetCtor();
   const lookup = (path) => {
@@ -230,7 +247,8 @@ export const installTripwire = ({ defer = [] } = {}) => {
     watch: run,
     // runs fn armed and awaits its result, armed throughout; await what it returns
     watchAsync: runAsync,
-    // the intrinsic property at path (a value, or a getter's function) as the realm had it, marked covered
+    // the intrinsic property at path (a value, or a getter's function; "<path> setter" a setter's) as the realm had
+    // it, marked covered
     original: lookup,
     // calls the method or getter at path on thisArg, armed
     invoke(path, thisArg, ...args) {

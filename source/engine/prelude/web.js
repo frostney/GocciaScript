@@ -9,6 +9,7 @@
   const getPrototypeOf = Object.getPrototypeOf;
   const setPrototypeOf = Object.setPrototypeOf;
   const ownKeys = Reflect.ownKeys;
+  const ObjectHasOwn = Object.hasOwn;
   const apply = Reflect.apply;
   const reflectConstruct = Reflect.construct;
   const protoFrom = n.protoFrom;
@@ -302,7 +303,7 @@
     const check = (v) => {
       if (typeof v === 'function' && n.isBytecode(v) && RegExpPrototypeExec(nativeSource, apply(fnToString, v, [])) !== null) {
         const pd = getOwnPropertyDescriptor(v, 'prototype');
-        if (pd !== undefined && 'value' in pd) add(pd.value);
+        if (pd !== undefined && ObjectHasOwn(pd, 'value')) add(pd.value);
       }
     };
     // a property a deferred build defines (ADR 0266) is checked as the build defines it, with only what this
@@ -312,10 +313,11 @@
       for (let i = 0; i < keys.length; i++) {
         if (n.lazy.whenDefined(ns, keys[i], check)) continue;
         const d = getOwnPropertyDescriptor(ns, keys[i]);
-        if (d === undefined || !('value' in d)) continue;
+        if (d === undefined || !ObjectHasOwn(d, 'value')) continue;
         check(d.value);
       }
     };
+    // (for the deferred namespaces, Temporal and Intl, check finds no class: scanNamespace below reads into them)
     scan(G);
     // the global DOMException, Blob and File are Proxies over their prelude classes (their [[Construct]] converts arguments first)
     add(DOMExceptionProto);

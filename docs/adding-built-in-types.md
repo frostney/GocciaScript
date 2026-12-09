@@ -211,7 +211,9 @@ the same rule. `temporal.js` and `intl.js` run their capture prologue with the e
 `lazy.group(build)` (`Goccia.LazySetup`), and a build reads only what its prologue captured or the engine passed
 it. Each property a build defines on an object a script can reach first (a global, a method on an existing
 prototype) is declared in the prologue with `lazy.property(group, object, key, attributes)`, configurable, at its
-place in the object's key order, and the build writes it with `lazy.resolve` or `lazy.resolveAccessor`. A host
+place in the object's key order, and the build writes it with `lazy.resolve` or `lazy.resolveAccessor`. One on an
+object another group builds is declared from that group's `whenBuilt` (Intl's `toLocaleString` on Temporal's
+prototypes), which runs inside that build before anything else can reach the object. A host
 prelude that reads or extends a deferred built-in at its own install registers with
 `lazy.whenDefined(object, key, f)` instead of reading it. `lazy-setup-temporal-first.js` and
 `lazy-setup-intl-first.js` watch each build with the tripwire and expect no lookup, and

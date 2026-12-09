@@ -183,8 +183,10 @@ its own `THeapExternalCharge` reservations, including retained RegExp programs a
 buffers of `Array.prototype.join`, `JSON.stringify` and `String.prototype.replace` while they build. And it charges
 its own structures for keys and layouts (`HeapNativeCharge`): atoms, key atoms and symbols, which live as long as the
 engine (`HeapPermanentBytes`), and each shape's record and the key, flag and hash arrays it owns (`ShapeRecharge`),
-given back when the shape is freed. The engine's built-ins take about 1.5 MB of these at startup, so a ceiling
-under about 2 MiB refuses even a short script.
+given back when the shape is freed. The built-ins' share of these and of old space sets the smallest ceiling a
+short script runs under: on darwin-arm64 about 1.5 MB for one that uses neither Temporal nor Intl, which are set up
+on their first use ([ADR 0266](adr/0266-temporal-and-intl-are-set-up-on-their-first-use.md)), about 1.85 MB once it
+uses Temporal, and about 2 MB with that deferred set-up off (`GOCCIA_LAZY_SETUP=0`).
 
 The nursery never holds more than the ceiling leaves free: `NurseryFitCeiling` sets the nursery's bound to the room
 between old space plus external bytes and the ceiling, at least 64 KiB (`NURSERY_MIN_ROOM`) and at most the nursery's

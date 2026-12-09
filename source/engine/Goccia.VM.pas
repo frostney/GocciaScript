@@ -713,11 +713,14 @@ function CreateRealm(var R: Integer): Boolean;
   the deadline waits (the run gets the time back), the memory limit, the frame bound and a host's abort request are
   held, and each is in force again once F returns. Coverage and the profile do not see it, and it has the native
   stack the error path keeps lent to it, as a realm's set-up has. A run that a limit or the host has already ended
-  ends here instead (the abort, or a memory refusal's RangeError, pending), as at its next back edge, and F does not
-  run. F has the frames and registers past a script's deepest (SETUP_FRAMES, SETUP_SLOTS) on top of what the stack
-  holds, so a first use at a script's deepest call runs it as the engine's start did; no compiled code runs in it.
-  False with the exception pending when F did not run (Ran False) or threw. }
+  ends here instead (the abort pending), as at its next back edge, and F does not run; a memory refusal waiting for
+  the next back edge or call waits through F and is thrown there, as without deferred set-up. F has the frames and
+  registers past a script's deepest (SETUP_FRAMES, SETUP_SLOTS) on top of what the stack holds, so a first use at
+  a script's deepest call runs it as the engine's start did; no compiled code runs in it. False with
+  the exception pending when F did not run (Ran False) or threw. }
 function RunSetup(F: TValue; var Res: TValue; var Ran: Boolean): Boolean;
+{ Top past the register bound every call checks (STACK_MAX, more while RunSetup runs F) }
+function ValueStackFull(Top: Integer): Boolean; noinline;
 { V appended to the running realm's list of the intrinsics preludes register (MapIntrinsic maps one realm's to
   another's by place); Goccia.LazySetup holds a deferred build's place with its group }
 procedure AppendIntrinsicRaw(V: TValue);
@@ -1149,6 +1152,19 @@ begin
   L := FrameLimit;
   T := FrameTop;
   Result := T >= L - 2;
+end;
+
+{ Top past the register bound (StackLimit), read in a statement of its own (docs/core-patterns.md) }
+function StackOver(Top: Integer): Boolean; inline;
+var L: Integer;
+begin
+  L := StackLimit;
+  Result := Top >= L;
+end;
+
+function ValueStackFull(Top: Integer): Boolean;
+begin
+  Result := StackOver(Top);
 end;
 
 function FrameAt(I: Integer): PFrame; inline;
@@ -2033,11 +2049,13 @@ type
     Limit, Floor, Backstop: PtrUInt;
     FloorSet: Boolean;
     {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
-    DepthLent: Integer;
+    DepthLent, DepthGrant: Integer;
     {$ENDIF}
   end;
 
-procedure NativeStackLend(var L: TNativeStackLoan); forward;
+{ Setup: a lazy build's loan (RunSetup), whose re-entries are refused only where a built-in's call is, since a build
+  refused part-way is an engine fault rather than an error the script can catch }
+procedure NativeStackLend(var L: TNativeStackLoan; Setup: Boolean); forward;
 procedure NativeStackReturn(const L: TNativeStackLoan); forward;
 
 type
@@ -2106,7 +2124,7 @@ begin
   RealmInit := True;
   { the realm's preludes run to a fixed depth: they may use part of the margin the error path keeps, so a realm can
     be made from deep in a recursion (the code it then runs meets the guard as usual) }
-  NativeStackLend(Loan);
+  NativeStackLend(Loan, False);
   try
     try
       RealmInitProc;
@@ -2148,12 +2166,35 @@ begin
   Result := True;
 end;
 
+threadvar
+  { the RunSetup calls running on the thread: a build that forces another runs it inside its own }
+  SetupDepth: Integer;
+
 function RunSetup(F: TValue; var Res: TValue; var Ran: Boolean): Boolean;
-var SavedCounted, SavedCov, SavedProf, SavedJit: Boolean; SavedCeiling, Paused: Int64;
+var SavedCounted, SavedCov, SavedProf, SavedJit: Boolean; SavedCeiling, Paused, SavedObjects: Int64;
   SavedBase, SavedLimit, SavedStack: Integer;
   SavedPending: TValue; Loan: TNativeStackLoan; Signal: IRunAbortSignal; OldDeadline: QWord;
+  MemHeld, Stop, Ended: Boolean;
 begin
   Ran := False;
+  if SetupDepth > 0 then
+  begin
+    { inside another build, which holds the limits, the host's abort request and the hooks until it ends: releasing
+      them here would let a held cancel stop the outer build }
+    SavedPending := Pending;
+    PushRoot(SavedPending);
+    Ran := True;
+    Result := False;
+    Inc(SetupDepth);
+    try
+      Result := CallValue(F, VUndefined, nil, 0, Res);
+    finally
+      Dec(SetupDepth);
+      if Result then Pending := RootAt(TempTop - 1);
+      PopRoots(1);
+    end;
+    Exit;
+  end;
   { the deadline waits: once it has been moved out, the timer can only have fired for the old one if that has passed
     (the timer reads the clock before the deadline), so a passed deadline ends the run here }
   OldDeadline := 0;
@@ -2163,11 +2204,30 @@ begin
   Signal := ActiveRunAbort;
   if Signal <> nil then Signal.Unbind;
   ReadBarrier;
-  if (Interrupt <> 0) or Aborting or ((LimitTimer <> nil) and (GetTickCount64 >= OldDeadline)) then
+  { a memory refusal waiting for the next back edge or call does not end the run: the build runs, and the refusal
+    is still there for that back edge or call, as in an engine set up eagerly (the build's own polls do not meet it).
+    Each threadvar read in a statement of its own (docs/core-patterns.md) }
+  Stop := Interrupt <> 0;
+  Ended := Aborting;
+  MemHeld := False;
+  if Stop and not Ended then
+  begin
+    MemHeld := MemRefusePending;
+    if MemHeld then MemHeld := AbortKind = 0;
+    if MemHeld then MemHeld := not RunAbortRequested;
+  end;
+  if MemHeld then
+  begin
+    InterLockedExchange(Interrupt, 0);
+    Stop := False;
+  end;
+  if not Stop and (LimitTimer <> nil) then Stop := GetTickCount64 >= OldDeadline;
+  if Stop or Ended then
   begin
     if Signal <> nil then Signal.Bind(@Interrupt, @FrameLimit);
     LimitsResume(Paused);
-    if (Interrupt = 0) and not Aborting then
+    Stop := Interrupt = 0;
+    if Stop and not Ended then
     begin
       InterLockedExchange(Interrupt, 1);
       FrameLimit := 0;
@@ -2193,13 +2253,18 @@ begin
   FrameLimit := FRAME_CAP;
   StackLimit := STACK_CAP;
   JitBlocked := True;
+  { the profiler's allocations: the objects the build makes are not the running function's }
+  SavedObjects := ObjectsMade;
   Result := False;
   Ran := True;
-  NativeStackLend(Loan);
+  Inc(SetupDepth);
+  NativeStackLend(Loan, True);
   try
     Result := CallValue(F, VUndefined, nil, 0, Res);
   finally
     NativeStackReturn(Loan);
+    Dec(SetupDepth);
+    ObjectsMade := SavedObjects;
     InstrCounted := SavedCounted;
     CoverageOn := SavedCov;
     ProfileOn := SavedProf;
@@ -2211,6 +2276,11 @@ begin
     JitBlocked := SavedJit;
     if Result then Pending := RootAt(TempTop - 1);
     PopRoots(1);
+    if MemHeld then
+    begin
+      InterLockedExchange(Interrupt, 1);
+      FrameLimit := 0;
+    end;
     if Signal <> nil then Signal.Bind(@Interrupt, @FrameLimit);
     LimitsResume(Paused);
   end;
@@ -6006,7 +6076,7 @@ begin
   { the arguments go to the value stack first: Args may be an unrooted buffer }
   SavedTop := StackTop;
   Base := StackTop;
-  if Base + Argc + 4 >= StackLimit then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
+  if StackOver(Base + Argc + 4) then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
   VStack[Base] := PV; VStack[Base + 1] := This;
   if Args <> nil then Move(Args^, VStack[Base + 2], Argc * SizeOf(TValue));
   StackTop := Base + Argc + 2;
@@ -6039,7 +6109,7 @@ begin
   if not IsConstructorV(PV) then Exit(ThrowTypeError('value is not a constructor'));
   SavedTop := StackTop;
   Base := StackTop;
-  if Base + Argc + 4 >= StackLimit then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
+  if StackOver(Base + Argc + 4) then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
   VStack[Base] := PV; VStack[Base + 1] := NewTarget;
   if Args <> nil then Move(Args^, VStack[Base + 2], Argc * SizeOf(TValue));
   StackTop := Base + Argc + 2;
@@ -6107,7 +6177,7 @@ begin
     Inc(Total, PValueArray(PtrOf(L^.Aux2))^.Len - 1);
     L := ObjOf(L^.Aux1);
   end;
-  if StackTop + Total + 2 >= StackLimit then
+  if StackOver(StackTop + Total + 2) then
   begin
     ThrowError('RangeError', 'Maximum call stack size exceeded');
     Exit(-1);
@@ -6167,10 +6237,15 @@ begin
         { a native that calls a native that calls it again (join of an array nested 10,000 deep: join, ToString,
           toString, join) recurses on the native stack, which ends before the value stack does }
         if NativeGuardOff then NativeGuardOff := False
-        else if NativeStackLow then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
+        else if NativeStackLow then
+        begin
+          { a deferred property's placeholder (Goccia.LazySetup) stands for the property, whose read or write calls
+            nothing: its build borrows from the margin below the guard (RunSetup), as it would have run at set-up }
+          if not LazyAccessor(O) then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
+        end;
         SavedTop := StackTop;
         Base := StackTop;
-        if Base + Argc + 2 >= StackLimit then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
+        if StackOver(Base + Argc + 2) then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
         { args may point into the value stack: copy before writing }
         VStack[Base] := This;
         if Args <> nil then Move(Args^, VStack[Base + 1], Argc * SizeOf(TValue));
@@ -6229,7 +6304,7 @@ begin
       {$ENDIF}
       SavedTop := StackTop;
       ArgBase := StackTop;
-      if ArgBase + Argc + 2 >= StackLimit then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
+      if StackOver(ArgBase + Argc + 2) then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
       VStack[ArgBase] := This;
       if Args <> nil then Move(Args^, VStack[ArgBase + 1], Argc * SizeOf(TValue));
       StackTop := ArgBase + Argc + 1;
@@ -6371,7 +6446,7 @@ begin
     (Reflect.construct's list), which a collection moves }
   SavedTop := StackTop;
   ArgBase := StackTop;
-  if ArgBase + Argc + 2 >= StackLimit then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
+  if StackOver(ArgBase + Argc + 2) then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
   VStack[ArgBase] := VUndefined;
   if Args <> nil then Move(Args^, VStack[ArgBase + 1], Argc * SizeOf(TValue));
   StackTop := ArgBase + Argc + 1;
@@ -6470,7 +6545,7 @@ begin
   T := PFuncTemplate(FObj^.Native);
   if (T^.Lazy <> nil) and not CallLazyCompileHook(T) then Exit(False);
   Base := (Args - VStack) - 1;
-  if (Base + T^.MaxRegs >= StackLimit) or FramesFull then
+  if StackOver(Base + T^.MaxRegs) or FramesFull then
     Exit(XFrameOverflow);
   FV := MkPtr(FObj);
   R := @VStack[Base];
@@ -6565,6 +6640,10 @@ threadvar
   ReentryFloorSet: Boolean;
   { PushBytecodeFrame's floor, REENTRY_BACKSTOP_SLACK below ReentryFloor (0 where the bounds are unknown) }
   ReentryBackstop: PtrUInt;
+  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
+  { the depth a lazy build's loan (NativeStackLend's Setup) takes off REENTRY_DEPTH_HEADROOM }
+  ReentryDepthGrant: Integer;
+  {$ENDIF}
 
 const
   { how far below the re-entry floor a frame push from the interpreter may still go: the native entries (CallValue,
@@ -6600,18 +6679,25 @@ const
   { what a realm's set-up borrows of the native stack's error margin (Goccia.Core NATIVE_STACK_MARGIN, 512 KB) }
   REALM_STACK_LOAN = 128 * 1024;
 
-procedure NativeStackLend(var L: TNativeStackLoan);
+procedure NativeStackLend(var L: TNativeStackLoan; Setup: Boolean);
+var Lowered: PtrUInt;
 begin
   if not ReentryFloorSet then SetReentryFloor;
   L.Limit := NativeGuardLend(REALM_STACK_LOAN);
   {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
   L.DepthLent := NativeDepthLend;
+  L.DepthGrant := ReentryDepthGrant;
+  if Setup then ReentryDepthGrant := L.DepthGrant + REENTRY_DEPTH_HEADROOM;
   {$ENDIF}
   L.Floor := ReentryFloor;
   L.Backstop := ReentryBackstop;
   L.FloorSet := ReentryFloorSet;
-  if ReentryFloor > REALM_STACK_LOAN then ReentryFloor := ReentryFloor - REALM_STACK_LOAN;
-  if ReentryBackstop > REALM_STACK_LOAN then ReentryBackstop := ReentryBackstop - REALM_STACK_LOAN;
+  { a realm's set-up keeps the headroom above the lowered guard; a lazy build starts wherever its first use was, so
+    it may enter the interpreter down to the lowered guard itself (still inside NATIVE_STACK_MARGIN) }
+  Lowered := REALM_STACK_LOAN;
+  if Setup then Lowered := REENTRY_HEADROOM + REALM_STACK_LOAN;
+  if L.Floor > Lowered then ReentryFloor := L.Floor - Lowered;
+  if L.Backstop > Lowered then ReentryBackstop := L.Backstop - Lowered;
 end;
 
 procedure NativeStackReturn(const L: TNativeStackLoan);
@@ -6619,6 +6705,7 @@ begin
   NativeGuardRestore(L.Limit);
   {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
   NativeDepthRestore(L.DepthLent);
+  ReentryDepthGrant := L.DepthGrant;
   {$ENDIF}
   ReentryFloor := L.Floor;
   ReentryBackstop := L.Backstop;
@@ -6626,13 +6713,14 @@ begin
 end;
 
 function ReentryTooDeep: Boolean; noinline;
-var Marker: Byte; {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Depth: Integer;{$ENDIF}
+var Marker: Byte; {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Depth, Grant: Integer;{$ENDIF}
 begin
   if not ReentryFloorSet then SetReentryFloor;
   Result := PtrUInt(@Marker) < ReentryFloor;
   {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
   Depth := NativeDepth;
-  if Depth >= NativeDepthLimit - REENTRY_DEPTH_HEADROOM then Result := True;
+  Grant := ReentryDepthGrant;
+  if Depth + REENTRY_DEPTH_HEADROOM - Grant >= NativeDepthLimit then Result := True;
   {$ENDIF}
   if Result then ThrowError('RangeError', 'Maximum call stack size exceeded');
 end;
@@ -6661,7 +6749,7 @@ begin
      (not T^.IsStrict and not T^.IsArrow and not IsObject(This)) then
     Exit(PushBytecodeFrameFull(FObj, This, Args, Argc, RetIdx, Kind, NewTarget));
   Base := (Args - VStack) - 1;
-  if (Base + T^.MaxRegs >= StackLimit) or FramesFull then
+  if StackOver(Base + T^.MaxRegs) or FramesFull then
     Exit(XFrameOverflow);
   R := @VStack[Base];
   R[0] := This;
@@ -7740,7 +7828,7 @@ begin
   State := PValueArray(PtrOf(G^.Aux2));
   SavedTop := StackTop;
   Base := StackTop;
-  if (Base + T^.MaxRegs + 4 >= StackLimit) or FramesFull then
+  if StackOver(Base + T^.MaxRegs + 4) or FramesFull then
   begin
     ResumeRefused := True;
     Exit(XFrameOverflow);
@@ -7924,7 +8012,7 @@ begin
   T := PFuncTemplate(ObjOf(G^.Aux1)^.Native);
   State := PValueArray(PtrOf(G^.Aux2));
   Base := StackTop;
-  if (Base + T^.MaxRegs + 4 >= StackLimit) or FramesFull then
+  if StackOver(Base + T^.MaxRegs + 4) or FramesFull then
     Exit(XFrameOverflow);
   NLive := IntOf(State^.Data[T^.MaxRegs + 1]);
   Move(State^.Data[0], VStack[Base], NLive * SizeOf(TValue));
@@ -8750,7 +8838,7 @@ begin
       send the call back to Execute }
     O := ObjOf(VStack[Fr^.Base + A + 2]);
     Argc := ArrayLen(O);
-    if Fr^.Base + A + 2 + Argc + 4 >= StackLimit then Exit(0);
+    if StackOver(Fr^.Base + A + 2 + Argc + 4) then Exit(0);
     for J := 0 to Argc - 1 do
     begin
       V := O^.Elements^.Data[J];
@@ -8986,7 +9074,7 @@ begin
     if Assigned(T^.FieldInit) and not XPushFieldInit then Exit(-1);
     Exit(2);
   end;
-  if (Base + T^.MaxRegs >= StackLimit) or FramesFull then
+  if StackOver(Base + T^.MaxRegs) or FramesFull then
   begin
     { PushBytecodeFrame's RangeError }
     if not PushBytecodeFrame(ObjOf(VA), R[A + 1], @R[A + 2], Argc, Base - 1, 1, VA) then Exit(-1);
@@ -9081,7 +9169,7 @@ begin
   if (O^.OKind <> okFunction) or ((O^.OFlags and 1) <> 0) then Exit;
   T := PFuncTemplate(O^.Native);
   if not T^.FastCall then Exit;
-  if (FrameAt(FrameTop - 1)^.Base + A + 1 + T^.MaxRegs >= StackLimit) or FramesFull then Exit;
+  if StackOver(FrameAt(FrameTop - 1)^.Base + A + 1 + T^.MaxRegs) or FramesFull then Exit;
   if Argc = 0 then This := VUndefined else This := R[A + 2];
   if not T^.IsStrict and not T^.IsArrow and not IsObject(This) and (This <> VUndefined) and (This <> VNull) then Exit;
   Result := 1;
@@ -9447,7 +9535,7 @@ LGetProp:
               if V = VUndefined then begin R[A] := VUndefined; Continue; end;
               if not IsObject(V) or MultiRealmAny then goto LBail;
               O2 := ObjOf(V);
-              if (O2^.OKind = okNative) and (StackTop + 2 < StackLimit) then
+              if (O2^.OKind = okNative) and not StackOver(StackTop + 2) then
               begin
                 { a built-in getter (byteLength, size): called here, its throw Execute's with the PC past this }
                 Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
@@ -9463,7 +9551,7 @@ LGetProp:
               if T^.IsAsync or T^.IsGenerator or (T^.RestReg >= 0) or (T^.ArgsReg >= 0) or (T^.Lazy <> nil) then
                 goto LBail;
               Base := StackTop;
-              if (Base + T^.MaxRegs >= StackLimit) or FramesFull then goto LBail;
+              if StackOver(Base + T^.MaxRegs) or FramesFull then goto LBail;
               Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
               VS[Base] := VB;
               if T^.MaxRegs > 1 then FillUndef(@VS[Base + 1], T^.MaxRegs - 1);
@@ -10138,7 +10226,7 @@ LSetPropSlow:
           T := PFuncTemplate(O^.Native);
           if not T^.FastCall then goto LBail;
           Base := Fr^.Base + A + 1;
-          if (Base + T^.MaxRegs >= StackLimit) or FramesFull then goto LBail;
+          if StackOver(Base + T^.MaxRegs) or FramesFull then goto LBail;
           Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
           R := @VS[Base];
           if not T^.IsStrict and not T^.IsArrow then
@@ -10260,7 +10348,7 @@ LSetPropSlow:
           if (O^.OKind = okGenerator) and (O^.OFlags <= 1) and (R[CI + 1] = GenNextFn) and not MultiRealmAny then
           begin
             T := PFuncTemplate(ObjOf(O^.Aux1)^.Native);
-            if (StackTop + T^.MaxRegs + 4 >= StackLimit) or FramesFull then goto LBail;
+            if StackOver(StackTop + T^.MaxRegs + 4) or FramesFull then goto LBail;
             Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
             if not XGenInline(VB, Fr^.Base + A) then goto LBail;
             Fr := FrameAt(FrameTop - 1);
@@ -11519,7 +11607,7 @@ LReload:
             if Tpl^.Loaded and not OpdArray(R[A + 2]) then begin Fr^.PC := PC; XBadOperand; goto LThrow; end;
             O := ObjOf(R[A + 2]);
             Argc := ArrayLen(O);
-            if Fr^.Base + A + 2 + Argc + 4 >= StackLimit then
+            if StackOver(Fr^.Base + A + 2 + Argc + 4) then
             begin
               Fr^.PC := PC; ThrowError('RangeError', 'Maximum call stack size exceeded'); goto LThrow;
             end;
@@ -11714,7 +11802,7 @@ LReload:
             O := ObjOf(R[A + 2]);
             Argc := ArrayLen(O);
             { the arguments go to the registers past R[A + 1]: as many as the value stack holds (opCallV's check) }
-            if Fr^.Base + A + 2 + Argc + 4 >= StackLimit then
+            if StackOver(Fr^.Base + A + 2 + Argc + 4) then
             begin
               Fr^.PC := PC; ThrowError('RangeError', 'Maximum call stack size exceeded'); goto LThrow;
             end;
@@ -12336,7 +12424,7 @@ LReload:
             if Tpl^.Loaded and not OpdArray(R[A + 2]) then begin XBadOperand; goto LThrow; end;
             O := ObjOf(R[A + 2]);
             Argc := ArrayLen(O);
-            if Fr^.Base + A + 2 + Argc + 4 >= StackLimit then
+            if StackOver(Fr^.Base + A + 2 + Argc + 4) then
             begin
               ThrowError('RangeError', 'Maximum call stack size exceeded'); goto LThrow;
             end;

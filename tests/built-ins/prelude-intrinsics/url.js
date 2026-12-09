@@ -10,7 +10,7 @@ afterAll(() => wire.uninstall());
 
 test("URL", () => {
   const u = expectClean(wire.construct("globalThis.URL", "../b?x=1#h", "https://user:pw@example.com:8080/a/c"));
-  const setter = (k) => Object.getOwnPropertyDescriptor(URL.prototype, k).set;
+  const setter = (k) => wire.original(`URL.prototype.${k} setter`);
   const set = (k, v) => { const f = setter(k); expectClean(wire.watch(() => wire.call(f, u, v))); };
   wire.covers("URL.prototype", u, [
     ["href", [], "https://user:pw@example.com:8080/b?x=1#h"], ["origin", [], "https://example.com:8080"],
