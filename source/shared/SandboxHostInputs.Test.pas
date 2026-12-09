@@ -2232,24 +2232,13 @@ const
   NAME_NOT_UTF8: array[0..4] of Byte = ($E9, Ord('.'), Ord('t'), Ord('x'),
     Ord('t'));
 var
-  Directory: UTF8String;
-  Path: TBytes;
-  Handle: cint;
   Saved: TProcessCodePages;
   I: Integer;
   Error: string;
 begin
   ForceDirectories(HostPath('tree'));
-  { The path is put together as bytes: joining strings takes the name
-    through the process code page, and the file would get another name. }
-  Directory := UTF8Encode(HostPath('tree') + '/');
-  SetLength(Path, Length(Directory) + Length(NAME_NOT_UTF8) + 1);
-  Move(Directory[1], Path[0], Length(Directory));
-  Move(NAME_NOT_UTF8[0], Path[Length(Directory)], Length(NAME_NOT_UTF8));
-  Path[High(Path)] := 0;
-  Handle := fpOpen(PAnsiChar(@Path[0]), O_WRONLY or O_CREAT, &644);
-  Expect<Boolean>(Handle >= 0).ToBe(True);
-  fpClose(Handle);
+  Expect<Boolean>(CreateFileNamedByBytes(HostPath('tree'), NAME_NOT_UTF8))
+    .ToBe(True);
   { the host has the name as written, the one byte E9 }
   Expect<string>(HostEntries('tree')).ToBe('\xE9.txt');
   for I := 0 to High(CODE_PAGES) do

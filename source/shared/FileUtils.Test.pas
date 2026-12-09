@@ -1453,38 +1453,19 @@ end;
 
 { Creates the file ADirectory/<ANameBytes>.txt, named by exactly those bytes
   whatever the code page, holding 'host'. False when the host refuses the
-  name. The path is put together as bytes: joining strings takes the name
-  through the process code page, which turns a byte that is not UTF-8 into
-  U+FFFD under a UTF-8 locale and every byte above 7F into `?` under an
-  ASCII one. }
-function CreateFileNamedByBytes(const ADirectory: string;
+  name. }
+function CreateTextFileNamedByBytes(const ADirectory: string;
   const ANameBytes: array of Byte): Boolean;
 const
-  CONTENT: AnsiString = 'host';
   EXTENSION: array[0..3] of Byte = (Ord('.'), Ord('t'), Ord('x'), Ord('t'));
 var
-  Directory: UTF8String;
-  Path: TBytes;
-  Handle: cint;
-  Offset: Integer;
+  Name: array of Byte;
 begin
-  Directory := UTF8Encode(ADirectory + '/');
-  { the directory, the name, the extension and the terminating NUL }
-  SetLength(Path, Length(Directory) + Length(ANameBytes) + Length(EXTENSION) +
-    1);
-  Move(Directory[1], Path[0], Length(Directory));
-  Offset := Length(Directory);
+  SetLength(Name, Length(ANameBytes) + Length(EXTENSION));
   if Length(ANameBytes) > 0 then
-    Move(ANameBytes[0], Path[Offset], Length(ANameBytes));
-  Inc(Offset, Length(ANameBytes));
-  Move(EXTENSION[0], Path[Offset], Length(EXTENSION));
-  Path[High(Path)] := 0;
-  Handle := fpOpen(PAnsiChar(@Path[0]), O_WRONLY or O_CREAT or O_TRUNC, &644);
-  if Handle < 0 then
-    Exit(False);
-  fpWrite(Handle, CONTENT[1], Length(CONTENT));
-  fpClose(Handle);
-  Result := True;
+    Move(ANameBytes[0], Name[0], Length(ANameBytes));
+  Move(EXTENSION[0], Name[Length(ANameBytes)], Length(EXTENSION));
+  Result := CreateFileNamedByBytes(ADirectory, Name, 'host');
 end;
 
 { The entries' names in code unit order, joined with '|'; a name with no
@@ -1530,8 +1511,8 @@ var
   I: Integer;
   Listed: Boolean;
 begin
-  Expect<Boolean>(CreateFileNamedByBytes(FTempDir, E_ACUTE_UTF8)).ToBe(True);
-  Expect<Boolean>(CreateFileNamedByBytes(FTempDir, EURO_UTF8)).ToBe(True);
+  Expect<Boolean>(CreateTextFileNamedByBytes(FTempDir, E_ACUTE_UTF8)).ToBe(True);
+  Expect<Boolean>(CreateTextFileNamedByBytes(FTempDir, EURO_UTF8)).ToBe(True);
   CreateTempFile('plain.txt');
   for I := 0 to High(CODE_PAGES) do
   begin
@@ -1561,8 +1542,8 @@ const
 var
   Entries: THostDirectoryEntries;
 begin
-  Expect<Boolean>(CreateFileNamedByBytes(FTempDir, E_ACUTE_LATIN1)).ToBe(True);
-  Expect<Boolean>(CreateFileNamedByBytes(FTempDir, E_ACUTE_UTF8)).ToBe(True);
+  Expect<Boolean>(CreateTextFileNamedByBytes(FTempDir, E_ACUTE_LATIN1)).ToBe(True);
+  Expect<Boolean>(CreateTextFileNamedByBytes(FTempDir, E_ACUTE_UTF8)).ToBe(True);
   Expect<Boolean>(ListHostDirectory(FTempDir, Entries)).ToBe(True);
   Expect<string>(EntryNames(Entries)).ToBe('no text: \xE9.txt|' +
     Char($00E9) + '.txt');
@@ -1626,7 +1607,7 @@ var
   FileFound, DirectoryFound, FileIsDirectory: Boolean;
   I: Integer;
 begin
-  Expect<Boolean>(CreateFileNamedByBytes(FTempDir, E_ACUTE_UTF8)).ToBe(True);
+  Expect<Boolean>(CreateTextFileNamedByBytes(FTempDir, E_ACUTE_UTF8)).ToBe(True);
   FilePath := FTempDir + PathDelim + Char($00E9) + '.txt';
   DirectoryPath := FTempDir + PathDelim + Char($20AC);
   Saved := UseCodePage(CP_UTF8);

@@ -14165,6 +14165,27 @@ await section("Runner sandbox mode: an edit to a copied file reaches the host fi
           `expected beside and exit 0, got exit=${entered.exitCode} stdout=${entered.stdout} stderr=${entered.stderr}`);
       }
 
+      // --alias names a sandbox path, so its target is read as the copied names are: é, which ISO-8859-1 has, and €,
+      // which it has not. A config's alias is text already and is not read a second time. Under an ASCII locale the
+      // runtime library has already turned each byte of a non-ASCII argument into ?, so that row is not here.
+      if (!row.ascii) {
+        const aliased = join(work, "aliased");
+        mkdirSync(join(aliased, "lib"), { recursive: true });
+        writeFileSync(join(aliased, "main.js"), 'import { v } from "x";\nconsole.log(JSON.stringify(v));\n');
+        for (const name of ["é.js", "€.js"]) {
+          writeFileSync(join(aliased, "lib", name), `export const v = ${JSON.stringify(hex(name))};\n`);
+          const proc = run(row, aliased, ["main.js", "--copy", "lib", "--alias", `x=/lib/${name}`]);
+          check(`--copy lib --alias x=/lib/${name} with ${row.label}`,
+            proc.exitCode === 0 && JSON.stringify(jsonLines(proc.stdout)) === JSON.stringify([hex(name)]),
+            `expected the copied module and exit 0, got exit=${proc.exitCode} stdout=${proc.stdout} stderr=${proc.stderr}`);
+        }
+        writeFileSync(join(aliased, "goccia.json"), JSON.stringify({ alias: ["x=/lib/é.js"], sandbox: { copy: ["lib"] } }));
+        const fromConfigAlias = run(row, aliased, ["main.js", "-P"]);
+        check(`config "alias": ["x=/lib/é.js"] with ${row.label}`,
+          fromConfigAlias.exitCode === 0 && JSON.stringify(jsonLines(fromConfigAlias.stdout)) === JSON.stringify([hex("é.js")]),
+          `expected the copied module and exit 0, got exit=${fromConfigAlias.exitCode} stdout=${fromConfigAlias.stdout} stderr=${fromConfigAlias.stderr}`);
+      }
+
       // Run from a directory with a non-ASCII name: the working directory is the runtime library's text in the code
       // page, which the command line's paths and the config's directory are read through. Under an ASCII locale the
       // runtime library has already turned each of its bytes into ?, so that row is not here.
@@ -14196,6 +14217,7 @@ await section("Runner sandbox mode: an edit to a copied file reaches the host fi
           ["--copy-rw d\\xE9", `exec "$1" src/e.js --copy-rw "$(printf 'd\\351')"`, 1, notUTF8HostPath],
           ["--copy src=/x\\xE9", `exec "$1" --copy "src=$(printf '/x\\351')" --entry /x/e.js`, 2, notUTF8SandboxPath],
           ["--entry /src/\\xE9.js", `exec "$1" --copy src --entry "$(printf '/src/\\351.js')"`, 2, `--entry: ${notUTF8SandboxPath}`],
+          ["--alias x=/src/\\xE9.js", `exec "$1" src/e.js --copy src --alias "x=$(printf '/src/\\351.js')"`, 2, notUTF8SandboxPath],
         ] as const) {
           const proc = runShell(row, args, command);
           check(`${what} with ${row.label}`, proc.exitCode === status && proc.stderr.includes(reason),

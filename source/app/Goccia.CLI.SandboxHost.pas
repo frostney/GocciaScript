@@ -26,6 +26,7 @@ uses
   SandboxHostInputs,
   SandboxVirtualFileSystem,
   ThreadLaunch,
+  UnicodeStringList,
 
   Goccia.Capabilities,
   Goccia.Embed,
@@ -84,7 +85,9 @@ type
     FMaxInstructions: Int64;
     FInspectDepth: Integer;
     FImportMapPath: string;
-    FAliases: TStringList;
+    { The --alias specs. Not a TStringList, which keeps each string in the
+      process code page and loses what that cannot spell. }
+    FAliases: TUnicodeStringList;
     FRootCapabilities: TGocciaCapabilities;
     FOnConfigureEngine: TGocciaSandboxEngineConfigurator;
     FOnFormatFailure: TGocciaSandboxFailureFormatter;
@@ -131,7 +134,7 @@ type
       the default }
     property InspectDepth: Integer read FInspectDepth write FInspectDepth;
     property ImportMapPath: string read FImportMapPath write FImportMapPath;
-    property Aliases: TStringList read FAliases;
+    property Aliases: TUnicodeStringList read FAliases;
     property RootCapabilities: TGocciaCapabilities read FRootCapabilities
       write FRootCapabilities;
     { the deterministic profile (--deterministic) for every run }
@@ -521,7 +524,7 @@ begin
   FContext := TGocciaSandboxContext.Create(AQuotaBytes, ANodeQuota, AClock);
   FContext.RunScriptCallback := ExecuteNested;
   FInputs := TSandboxHostInputs.Create(FContext.Fs);
-  FAliases := TStringList.Create;
+  FAliases := TUnicodeStringList.Create;
   FRootCapabilities := TGocciaCapabilities.None;
 end;
 

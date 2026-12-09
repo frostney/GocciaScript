@@ -21,6 +21,7 @@ uses
 
   CLI.Options,
   SandboxHostInputs,
+  UnicodeStringList,
 
   Goccia.CLI.Options,
   Goccia.CLI.Permissions;
@@ -143,6 +144,16 @@ procedure RejectHostCapabilityFlags(const AFlags: array of string;
 procedure RejectHostModeOptions(const AOptions: array of string;
   const AReason: string);
 
+{ The --alias values for a sandbox run, added to ATarget. A config's are
+  text already. The command line's arrived through the process code page and
+  name sandbox paths, so each is read as the UTF-8 of its argument's bytes,
+  the spelling copy-in gives the names an alias points at under every locale.
+  ATarget keeps them as text: a TStrings would put each back into the code
+  page. Raises TCLIUsageError for a command-line value whose bytes are not
+  UTF-8. }
+procedure AddSandboxAliases(const AAliases: TRepeatableOption;
+  const ATarget: TUnicodeStringList);
+
 { The help note that follows the options list. }
 function SandboxModeHelpNote: string;
 
@@ -220,6 +231,19 @@ begin
   if not HostPathFromCodePageText(APath, Result) then
     raise TCLIUsageError.CreateFmt('%s: the sandbox path is not UTF-8, ' +
       'which sandbox mode reads a path as under every locale', [AWhere]);
+end;
+
+procedure AddSandboxAliases(const AAliases: TRepeatableOption;
+  const ATarget: TUnicodeStringList);
+var
+  I: Integer;
+begin
+  for I := 0 to AAliases.Values.Count - 1 do
+    if AAliases.FromCommandLine then
+      ATarget.Add(CommandLineSandboxPath(AAliases.Values[I],
+        '--alias ' + AAliases.Values[I]))
+    else
+      ATarget.Add(AAliases.Values[I]);
 end;
 
 function DefaultSandboxPathFor(const AHostPath, ASpec, AOrigin: string): string;

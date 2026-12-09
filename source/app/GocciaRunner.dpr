@@ -1938,7 +1938,7 @@ begin
     Host.MaxInstructions := EngineOptions.MaxInstructions.ValueOr(0);
     Host.InspectDepth := InspectDepthOf(EngineOptions);
     Host.ImportMapPath := EngineOptions.ImportMap.ValueOr('');
-    Host.Aliases.Assign(EngineOptions.Aliases.Values);
+    AddSandboxAliases(EngineOptions.Aliases, Host.Aliases);
     { filtered to net by HonoredCapabilities }
     Host.RootCapabilities := ResolveEngineCapabilities('');
     Host.Deterministic := SandboxDeterministic;

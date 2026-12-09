@@ -132,10 +132,11 @@ function UniqueTempFileName(const APrefix: string): string;
 
 // Removes APath and everything below it, and returns True when nothing is left
 // at APath, also when nothing was there. A link is removed as a link and never
-// followed, so whatever it points at keeps its content. The listing asks for
-// faSymLink: without it FindFirst on Linux and macOS reads each entry through
-// its link, leaves out a link whose target is gone, and reports a link to a
-// directory as that directory. A directory a test took its owner's read, write
+// followed, so whatever it points at keeps its content. On Linux and macOS the
+// names below APath are read and removed as the bytes the system has them by,
+// so a name the process code page cannot spell, or one that is no text at all,
+// goes too. Elsewhere the listing asks for faSymLink, so a link is listed as
+// the link it is. A directory a test took its owner's read, write
 // or search permission from gets them back before it is listed, and on Windows
 // a file or directory with the read-only attribute loses it first. False when
 // something is still at APath, or cannot be shown to be gone. A path that is
@@ -144,6 +145,18 @@ function UniqueTempFileName(const APrefix: string): string;
 // test's temp tree: nothing is removed and the answer is False. An empty
 // path names nothing, so there the answer is True.
 function RemoveTempTree(const APath: string): Boolean;
+
+{$IFDEF UNIX}
+// Creates the file ADirectory/<ANameBytes>, named by exactly those bytes
+// whatever the process code page is, holding AContent. For a test that needs a
+// name the code page cannot spell, or one that is not UTF-8: joining a path as
+// strings takes the name through the code page, which turns a byte that is not
+// UTF-8 into U+FFFD under a UTF-8 locale and every byte above 7F into `?`
+// under an ASCII one. False when the host refuses the name, as macOS does for
+// one that is not UTF-8, or the content cannot be written.
+function CreateFileNamedByBytes(const ADirectory: string;
+  const ANameBytes: array of Byte; const AContent: RawByteString = ''): Boolean;
+{$ENDIF}
 
 implementation
 
@@ -256,6 +269,110 @@ begin
 end;
 {$ENDIF}
 
+{$IFDEF UNIX}
+const
+  // the first room RemoveDirectoryByBytes makes for a directory's names; it
+  // doubles from there
+  DIRECTORY_NAMES_INITIAL_CAPACITY = 16;
+
+// ADirectory, a separator and AName as one path of bytes. They are not joined
+// as strings: that takes them through the process code page, which gives a
+// name it cannot spell other bytes
+function ChildPathBytes(const ADirectory: RawByteString;
+  const AName: PAnsiChar): RawByteString;
+var
+  NameLength: SizeInt;
+begin
+  NameLength := StrLen(AName);
+  SetLength(Result, Length(ADirectory) + 1 + NameLength);
+  Move(ADirectory[1], Result[1], Length(ADirectory));
+  Result[Length(ADirectory) + 1] := PathDelim;
+  Move(AName^, Result[Length(ADirectory) + 2], NameLength);
+end;
+
+// Removes the directory at APath, a path as the bytes the system has it by,
+// with everything in it. The owner gets read, write and search permission
+// first. The names are read before any is removed: removing entries while a
+// directory is read may leave some out. An entry that is no directory, or
+// that cannot be read, is removed as a file is, so a link goes and its
+// target stays
+procedure RemoveDirectoryByBytes(const APath: RawByteString);
+var
+  Directory: pDir;
+  Entry: pDirent;
+  Name: PAnsiChar;
+  Children: array of RawByteString;
+  Info: Stat;
+  Count, I: Integer;
+begin
+  fpChmod(PAnsiChar(APath), S_IRWXU);
+  Children := nil;
+  Count := 0;
+  Directory := fpOpenDir(PAnsiChar(APath));
+  if Directory <> nil then
+  try
+    repeat
+      Entry := fpReadDir(Directory^);
+      if Entry = nil then
+        Break;
+      Name := PAnsiChar(@Entry^.d_name[0]);
+      if (Name[0] = '.') and ((Name[1] = #0) or
+         ((Name[1] = '.') and (Name[2] = #0))) then
+        Continue;
+      if Count = Length(Children) then
+        SetLength(Children, Count * 2 + DIRECTORY_NAMES_INITIAL_CAPACITY);
+      Children[Count] := ChildPathBytes(APath, Name);
+      Inc(Count);
+    until False;
+  finally
+    fpCloseDir(Directory^);
+  end;
+  for I := 0 to Count - 1 do
+    if (fpLstat(PAnsiChar(Children[I]), @Info) = 0) and
+       fpS_ISDIR(Info.st_mode) then
+      RemoveDirectoryByBytes(Children[I])
+    else
+      fpUnlink(PAnsiChar(Children[I]));
+  fpRmdir(PAnsiChar(APath));
+end;
+
+// AAttributes are EntryAttributes' answer for APath: faDirectory for a
+// directory, and anything else (a link, a file, an entry that cannot be read)
+// is removed as a file is
+procedure RemoveTreeEntry(const APath: string; const AAttributes: LongInt);
+var
+  Path: RawByteString;
+begin
+  Path := ToSingleByteFileSystemEncodedFileName(APath);
+  if AAttributes = faDirectory then
+    RemoveDirectoryByBytes(Path)
+  else
+    fpUnlink(PAnsiChar(Path));
+end;
+
+function CreateFileNamedByBytes(const ADirectory: string;
+  const ANameBytes: array of Byte; const AContent: RawByteString): Boolean;
+const
+  OWNER_READ_WRITE_OTHERS_READ = &644;
+var
+  Directory: UTF8String;
+  Path: RawByteString;
+  Handle: cint;
+begin
+  Directory := UTF8Encode(IncludeTrailingPathDelimiter(ADirectory));
+  SetLength(Path, Length(Directory) + Length(ANameBytes));
+  Move(Directory[1], Path[1], Length(Directory));
+  if Length(ANameBytes) > 0 then
+    Move(ANameBytes[0], Path[Length(Directory) + 1], Length(ANameBytes));
+  Handle := fpOpen(PAnsiChar(Path), O_WRONLY or O_CREAT or O_TRUNC,
+    OWNER_READ_WRITE_OTHERS_READ);
+  if Handle < 0 then
+    Exit(False);
+  Result := (AContent = '') or
+    (fpWrite(Handle, AContent[1], Length(AContent)) = Length(AContent));
+  fpClose(Handle);
+end;
+{$ELSE}
 procedure RemoveTreeEntry(const APath: string; const AAttributes: LongInt);
 var
   Search: TSearchRec;
@@ -294,9 +411,6 @@ begin
     DeleteFile(APath);
     Exit;
   end;
-  {$IFDEF UNIX}
-  fpChmod(ToSingleByteFileSystemEncodedFileName(APath), S_IRWXU);
-  {$ENDIF}
   if FindFirst(IncludeTrailingPathDelimiter(APath) + '*',
     faAnyFile or faSymLink, Search) = 0 then
   try
@@ -310,6 +424,7 @@ begin
   end;
   RemoveDir(APath);
 end;
+{$ENDIF}
 
 // Whether AChar separates the names of a path: on Linux and macOS a backslash
 // is a character of a name

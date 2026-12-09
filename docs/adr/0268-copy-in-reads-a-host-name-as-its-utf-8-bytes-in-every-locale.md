@@ -2,10 +2,12 @@
 
 **Date:** 2026-12-09
 **Area:** `sandbox`, `permissions`, `cli`
+**Refines:** [ADR 0265](0265-write-back-skips-a-name-the-locale-cannot-spell-instead-of-writing.md), whose third
+consequence, that copy-in reads `é.txt` back as `Ã©.txt` under ISO-8859-1 and an edit goes to a second file, no
+longer holds
 **Related:** [ADR 0099](0099-canonical-utf16-text-boundaries.md),
 [ADR 0119](0119-host-applied-sandbox-write-back.md),
 [ADR 0262](0262-a-library-or-base-config-is-opened-only-by-the-utf-8-bytes-that-were-judged.md),
-[ADR 0265](0265-write-back-skips-a-name-the-locale-cannot-spell-instead-of-writing.md),
 [Permissions — Copy inputs](../permissions.md#copy-inputs),
 [Permissions — Write-back](../permissions.md#write-back),
 [#2883](https://github.com/frostney/GocciaScript/issues/2883),
@@ -51,12 +53,17 @@ The first. On POSIX hosts every reader of a host name on the way into the sandbo
   `Copy path has a name that is not UTF-8 (not supported): <path>`, its bytes outside UTF-8 written as `\xHH`.
 - **The type check and the read.** `CopyEntryKind` calls `lstat`, and `ReadRegularHostFileBytes` opens the file, on
   the name's UTF-8 bytes.
-- **Command-line paths.** The host and sandbox parts of `--copy` and `--copy-rw`, `--entry` and the positional entry
-  are re-read as the UTF-8 of the bytes they arrived as (`HostPathFromCodePageText`), the working directory
-  included. A host path that is not UTF-8 is refused (exit 1); a sandbox path that is not is a usage error (exit 2).
-- **Config paths.** A config's `copy`, `copy-rw` and `diff-file` values are UTF-8 text already; they are joined to the
-  config's directory read the same way (`SandboxConfigHostPath`), and a config whose directory is not UTF-8 is
-  refused (exit 2). The input pins read the config's path the same way.
+- **Command-line paths.** The host and sandbox parts of `--copy` and `--copy-rw`, `--entry`, the positional entry
+  and each `--alias` value are re-read as the UTF-8 of the bytes they arrived as (`HostPathFromCodePageText`), the
+  working directory included. A host path that is not UTF-8 is refused (exit 1); a sandbox path or an alias that is
+  not is a usage error (exit 2). These bytes reach sandbox mode as they were given only under ISO-8859-1 and
+  ISO-8859-15: under a UTF-8 locale the runtime library has already made each one U+FFFD, and under `C` or `POSIX`
+  `?`, so there the path is not found. The aliases go to the resolver as text (`TUnicodeStringList`): a `TStringList`
+  keeps each string in the process code page, which under ISO-8859-1 has no `€`.
+- **Config paths.** A config's `copy`, `copy-rw`, `diff-file` and `alias` values are UTF-8 text already and are not
+  read a second time. A relative entry is joined to the config's directory read the same way
+  (`SandboxConfigHostPath`), and is refused when that directory's name is not UTF-8 (exit 2). The input pins read the
+  config's path the same way, so an absolute `copy-rw` entry of such a config is refused where it is pinned.
 - **Existence checks.** The command line's and the config's checks that an input exists call `stat` on the UTF-8
   bytes (`UTF8HostFileExists`, `UTF8HostDirectoryExists`).
 
@@ -64,14 +71,17 @@ The first. On POSIX hosts every reader of a host name on the way into the sandbo
 the working directory it adds to a relative path comes through the code page. Every path that reaches copy-in is
 already absolute.
 
-Write-back keeps ADR 0265's rules as they are, and applies the code-page rule to the input's own path as well as to
-the name below it, because the write still splits that path through the code page:
+Write-back keeps ADR 0265's rules as they are, and applies the code-page rule to the part of an input's own path
+that the write still spells through the code page:
 
-- A file whose host path has a character the code page cannot spell is skipped with
+- A file input whose own name has a character the code page cannot spell is skipped with
   `has a character in its path that this locale's encoding cannot spell, skipped (run under a UTF-8 locale to write it
   back)`, counted as skipped, and the run exits 1.
 - A config input whose route from the config's directory has such a character cannot be pinned, with the reason; as
   for any input that cannot be pinned, once the run changes a file under it nothing is written and the run exits 1.
+- A command-line directory input is opened by its UTF-8 bytes and the write walks only the names below it, so its
+  own path may have such a character: `--copy-rw d€` under ISO-8859-1 writes its files. A name below a directory
+  input keeps ADR 0265's reason, `has a character in its name`.
 
 Windows and the WASI build keep their calls: Windows lists and opens names through the wide-character API, and WASI's
 code page is UTF-8, so `FindFirst` already reads a name as UTF-8 there.
@@ -94,7 +104,7 @@ write cannot spell it.
 - What this gives up: a host file whose name is not UTF-8, such as `e9 2e 74 78 74` written by a Latin-1 program, can
   no longer be copied in; before, ISO-8859-1 read it as `é.txt`. Such a name is refused with the reason rather than
   read under one locale and lost under another. A command-line argument that a Latin-1 terminal typed as Latin-1
-  bytes is refused the same way; a config names the same file in UTF-8.
+  bytes is refused too, with a message of its own; a config names the same file in UTF-8.
 - Under `C` and `POSIX` the runtime library turns each non-ASCII byte of a command-line argument into `?` before
   sandbox mode reads it, so `--copy-rw dé` is still `copy path does not exist: <dir>/d??`. That is the argument
   decoding of #2837 and outside this decision; a config entry or a UTF-8 locale names the file.
