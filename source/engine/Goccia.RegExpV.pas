@@ -501,7 +501,7 @@ end;
 { the groups object of the current match (22.2.7.2 steps 33-34): a name shared by several groups gets the
   value of the one that participated. False with the memory limit's RangeError when a group's copy does not fit }
 function GroupsObject(Sc: TRegexMatcher; S: PStr; Indices: TValue; out Res: TValue): Boolean;
-var G: PObj; NG: TGocciaRegExpNamedGroups; I, St, En, K: Integer; V: TValue; Seen: array of PStr; Key: PStr;
+var G: PObj; NG: TGocciaRegExpNamedGroups; I, K: Integer; V: TValue; Seen: array of PStr; Key: PStr;
   Dup: Boolean;
 begin
   GroupsInOrder(Sc, NG);
@@ -517,16 +517,12 @@ begin
     if Dup then Continue;
     if IsObject(RootAt(TempTop - 2)) then
       V := ObjOf(RootAt(TempTop - 2))^.Elements^.Data[NG[I].Index]
-    else if Sc.TryGetGroup(NG[I].Index, St, En) then
+    else if not CaptureValue(Sc, NG[I].Index, StrOf(RootAt(TempTop - 3)), V) then
     begin
-      if not SubStringValue(StrOf(RootAt(TempTop - 3)), St, En - St, V) then
-      begin
-        PopRoots(3);
-        Res := VUndefined;
-        Exit(False);
-      end;
-    end
-    else V := VUndefined;
+      PopRoots(3);
+      Res := VUndefined;
+      Exit(False);
+    end;
     DefineOwn(RootAt(TempTop - 1), Key, V, pfDefault);
     if V <> VUndefined then
     begin
@@ -617,6 +613,8 @@ begin
       V := IndexPair(Sc, I);
       ValueArrayStore(ObjOf(RootAt(TempTop - 1))^.Elements, I, V);
     end;
+    { given the indices array, GroupsObject reads its pairs and copies no substring, so nothing refuses it today:
+      the exit keeps the roots balanced should that change }
     if not Sc.HasNamedGroups then V := VUndefined
     else if not GroupsObject(Sc, StrOf(RootAt(TempTop - 3)), RootAt(TempTop - 1), V) then
     begin
@@ -1403,7 +1401,7 @@ end;
 
 { 22.2.6.14 for an unmodified RegExp (and RegExp's own species): the sticky splitter is unobservable }
 function Str_Split(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var S: PStr; C: PCompiled; A: PObj; Sc: TRegexMatcher; Ok: Boolean; P, Q, St, En, G, K, L, SLen: Integer;
+var S: PStr; C: PCompiled; A: PObj; Sc: TRegexMatcher; Ok: Boolean; P, Q, St, En, G, SLen: Integer;
   Lim: Int64; V: TValue;
 begin
   if not IsObject(Arg(Args, Argc, 1)) then Exit(TNativeFn(ObjOf(StrSplitOrig)^.Native)(Args, Argc, Res));
@@ -1447,8 +1445,7 @@ begin
     for G := 1 to Sc.CaptureCount do
     begin
       S := StrOf(Args[0]);
-      if not Sc.TryGetGroup(G, K, L) then V := VUndefined
-      else if not SubStringValue(S, K, L - K, V) then begin PopRoots(1); Exit(False); end;
+      if not CaptureValue(Sc, G, S, V) then begin PopRoots(1); Exit(False); end;
       ArrayPush(ObjOf(RootAt(TempTop - 1)), V);
       if ArrayLen(ObjOf(RootAt(TempTop - 1))) >= Lim then begin Res := RootAt(TempTop - 1); PopRoots(1); Exit(True); end;
     end;

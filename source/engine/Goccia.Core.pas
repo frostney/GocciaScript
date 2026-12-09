@@ -502,8 +502,9 @@ function PrependChars(Prefix: PWideChar; PrefixLen: Integer; S: PStr; MaxLen: In
   allocated, Res undefined and the refusal recorded for the caller's RangeError (Goccia.VM's SubStringValue throws
   it). Collects }
 function SubString(S: PStr; Start, Len: Integer; out Res: TValue): Boolean;
-{ a substring shorter than SLICE_MIN code units (a code unit or a code point): a one-code-unit atom or a copy, never
-  refused (a small cell, which the nursery's bound refuses at the next safe point as any other). Collects }
+{ a substring shorter than SLICE_MIN code units (a code unit or a code point): S itself when it is the whole of S,
+  else a one-code-unit atom or a copy, never refused (a small cell, which the nursery's bound refuses at the next
+  safe point as any other). Collects }
 function ShortSubString(S: PStr; Start, Len: Integer): TValue;
 function StrCompare(A, B: PStr): Integer;
 
@@ -2055,7 +2056,7 @@ end;
 
 threadvar
   AtomTable: array of PStr;
-  { the atoms of the one-code-unit strings below U+0100, made on first use (SubString of length 1) }
+  { the atoms of the one-code-unit strings below U+0100, made on first use (a substring of length 1) }
   CharAtoms: array[0..255] of PStr;
   AtomCount: Integer;
   AtomMask: Integer;
@@ -2392,7 +2393,8 @@ begin
   Result := MkPtr(R);
 end;
 
-{ the atom of one code unit (out of SubString: the UnicodeString temporary would give it an exception frame) }
+{ the atom of one code unit (out of CopyShortSubString: the UnicodeString temporary would give it an exception
+  frame) }
 function CharAtom(C: WideChar): PStr; noinline;
 begin
   Result := AtomOf(UnicodeString(C));
@@ -2552,6 +2554,8 @@ end;
 
 function ShortSubString(S: PStr; Start, Len: Integer): TValue;
 begin
+  { the whole string (a one-character string read by index, a lone code point iterated): S, as SubString answers }
+  if (Start = 0) and (Len = S^.Len) then Exit(MkPtr(S));
   Result := CopyShortSubString(S, Start, Len);
 end;
 

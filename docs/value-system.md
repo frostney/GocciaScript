@@ -45,7 +45,7 @@ The old engine's number designs are recorded in [ADR 0001](adr/0001-number-dual-
 
 ### Strings and Atoms
 
-A string is a `ckString` cell (`TStr`): length, a cached hash and UTF-16 code units, so `length` and indexing follow ECMAScript's code-unit semantics. Concatenations of 256 or more characters build views on a growable `ckStrBuf` buffer (`ConcatStrings`), so a loop of `s += x` appends in place; a substring of 32 or more characters of a flat string shares its characters (`SubString`, `cfSlice`), and one of a buffered string is a copy, reserved against the memory limit before it is made. `NewString`, `StrFromUnicode` and `StrToUnicode` convert to and from Pascal strings.
+A string is a `ckString` cell (`TStr`): length, a cached hash and UTF-16 code units, so `length` and indexing follow ECMAScript's code-unit semantics. Concatenations of 256 or more characters build views on a growable `ckStrBuf` buffer (`ConcatStrings`), so a loop of `s += x` appends in place; a substring of 32 or more characters of a flat string or of a slice shares its characters (`SubString`, `cfSlice`), and one of a buffered string is a copy, reserved against the memory limit before it is made. `NewString`, `StrFromUnicode` and `StrToUnicode` convert to and from Pascal strings.
 
 Property keys are atoms: interned `TStr` records outside the collected heap, compared by pointer. `AtomOf` interns Pascal text, `Atomize` a string cell, `IntAtom` an integer's decimal text. Keys no source text can name are key atoms (`NewKeyAtom`) told apart by `Hdr.Extra`: `kfSymbol` for a symbol's key, `kfPrivate` for a class's private name, `kfInternal` for an engine slot.
 

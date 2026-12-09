@@ -3384,8 +3384,7 @@ end;
 
 function SubStringValue(S: PStr; Start, Len: Integer; out Res: TValue): Boolean; inline;
 begin
-  Result := SubString(S, Start, Len, Res);
-  if not Result then Result := ThrowMemoryLimit;
+  Result := SubString(S, Start, Len, Res) or ThrowMemoryLimit;
 end;
 
 function ArraySetLengthReserved(A: TValue; NewLen: Int64): Boolean;

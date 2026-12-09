@@ -18145,23 +18145,33 @@ await section("Memory budget: aggregated small-object growth is bounded (ADR 020
 // copy that did not fit was made and kept, the live heap passed the limit,
 // and the refusal that followed came again inside the script's catch block.
 // Each program keeps copies until one is refused: the handler's line must be
-// printed and the peak live heap must stay within the limit.
+// printed and the peak live heap must stay within the limit. The count before
+// the refusal is expected too, so that a reservation that refuses a copy that
+// fits is caught as well: the string and each copy take 4 MB of the 16 MiB, so
+// two kept copies fit and a third does not. A form that makes two copies a
+// call (the match and its capture) fits once, and one that makes three (a
+// named group's value as well) never does.
 await section("Memory budget: a substring of a built string is reserved before it is copied (#2855)...", async () => {
   const tmp = makeTmp();
   try {
-    const cases: Record<string, string> = {
-      "slice": "s.slice(1)",
-      "substring": "s.substring(1)",
-      "substr": "s.substr(1)",
-      "trimStart": "s.trimStart()",
-      "split by a string": 's.split("|")[0]',
-      "split by a RegExp with a capture": "s.split(/(x+)/)[1]",
-      "a RegExp capture": "/(x+)/.exec(s)[1]",
-      "a named group": "/(?<run>x+)/.exec(s).groups.run",
-      "RegExp.lastMatch": "(/x+/.exec(s), RegExp.lastMatch)",
+    const cases: Record<string, [expression: string, made: number]> = {
+      "slice": ["s.slice(1)", 2],
+      "substring": ["s.substring(1)", 2],
+      "substr": ["s.substr(1)", 2],
+      "trimStart": ["s.trimStart()", 2],
+      "split by a string": ['s.split("|")[0]', 2],
+      "the tail of a split by a string": ['s.split(" ")[1]', 2],
+      "split by a RegExp with a capture": ["s.split(/(x+)/)[1]", 2],
+      "a RegExp capture": ["/(x+)/.exec(s)[1]", 1],
+      "a RegExp capture with the d flag": ["/(x+)/d.exec(s)[1]", 1],
+      "a named group": ["/(?<run>x+)/.exec(s).groups.run", 0],
+      "a named group with the d flag": ["/(?<run>x+)/d.exec(s).groups.run", 0],
+      "RegExp.lastMatch": ["(/x+/.exec(s), RegExp.lastMatch)", 2],
+      "match with the g flag": ["s.match(/x+/g)[0]", 2],
+      "matchAll": ["[...s.matchAll(/x+/g)][0][0]", 2],
     };
     const failures: string[] = [];
-    for (const [label, expression] of Object.entries(cases)) {
+    for (const [label, [expression, made]] of Object.entries(cases)) {
       const file = join(tmp, "substring.js");
       writeFileSync(
         file,
@@ -18194,9 +18204,9 @@ await section("Memory budget: a substring of a built string is reserved before i
         continue;
       }
       const gc = json.memory?.gc;
-      if (run.exitCode !== 0 || !/^made=\d+, caught RangeError$/m.test(json.stdout ?? ""))
-        failures.push(`${label}: the refusal should reach the script's catch block, got exit ${run.exitCode}: ` +
-          `${JSON.stringify(json.error ?? json.stdout)}`);
+      if (run.exitCode !== 0 || (json.stdout ?? "").trim() !== `made=${made}, caught RangeError`)
+        failures.push(`${label}: the refusal should reach the script's catch block after ${made} kept ` +
+          `${made === 1 ? "copy" : "copies"}, got exit ${run.exitCode}: ${JSON.stringify(json.error ?? json.stdout)}`);
       if (typeof gc?.peakLiveBytes !== "number" || gc.peakLiveBytes > gc.limitBytes)
         failures.push(`${label}: the live heap should stay within the limit, peak ${gc?.peakLiveBytes} of ${gc?.limitBytes}`);
     }
