@@ -401,10 +401,12 @@ jobs:
       - name: Engines cloned from an engine image run as built engines do, on fresh and reused threads, with the JIT and under GCStress
         # scripts/engine/engine-image-test.pas: the main thread holds the JIT, so its clones must compile the hot
         # function as its built engines do; a build that leaves a global pointing at its memory must be refused
+        # (it serves a module through the sandbox's resolver, so it links against the runner's units)
         run: |
-          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
-            -obuild/engine-image-test scripts/engine/engine-image-test.pas
-          out=$(timeout 300 build/engine-image-test)
+          fixture=$(mktemp -d build/engine-image.XXXXXX)
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/runner -FU"$fixture" \
+            -o"$fixture/engine-image-test" scripts/engine/engine-image-test.pas
+          out=$(timeout 300 "$fixture/engine-image-test")
           printf '%s\n' "$out"
           printf '%s\n' "$out" | grep -q '^main thread (GCStress False): .* compiled$'
           printf '%s\n' "$out" | grep -q '^main thread (GCStress True): .* compiled$'
