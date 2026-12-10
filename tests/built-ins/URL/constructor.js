@@ -233,3 +233,51 @@ describe("URL constructor", () => {
     expect(manySegments.pathname).toBe("/a".repeat(1000));
   });
 });
+
+describe("URL's operations, as Web IDL defines them", () => {
+  test.each([
+    ["toString", 0],
+    ["toJSON", 0],
+  ])("URL.prototype.%s is an enumerable, writable, configurable method", (key, length) => {
+    const desc = Object.getOwnPropertyDescriptor(URL.prototype, key);
+    expect(typeof desc.value).toBe("function");
+    expect(desc.enumerable).toBe(true);
+    expect(desc.writable).toBe(true);
+    expect(desc.configurable).toBe(true);
+    expect(desc.value.name).toBe(key);
+    expect(desc.value.length).toBe(length);
+  });
+
+  test.each([
+    ["toString"],
+    ["toJSON"],
+  ])("an instance has no own %s", (key) => {
+    expect(Object.hasOwn(new URL("https://a.example/"), key)).toBe(false);
+  });
+
+  test.each([
+    ["parse", 1],
+    ["canParse", 1],
+  ])("URL.%s is an enumerable, writable, configurable static method", (key, length) => {
+    const desc = Object.getOwnPropertyDescriptor(URL, key);
+    expect(typeof desc.value).toBe("function");
+    expect(desc.enumerable).toBe(true);
+    expect(desc.writable).toBe(true);
+    expect(desc.configurable).toBe(true);
+    expect(desc.value.name).toBe(key);
+    expect(desc.value.length).toBe(length);
+  });
+
+  test("Object.keys lists the prototype's members in the order they are defined", () => {
+    expect(Object.keys(URL.prototype)).toEqual(["href", "origin", "protocol", "username", "password", "host", "hostname", "port", "pathname", "search", "searchParams", "hash", "toString", "toJSON"]);
+  });
+
+  test("Object.keys lists the static operations in the order they are defined", () => {
+    expect(Object.keys(URL)).toEqual(["canParse", "parse"]);
+  });
+
+  test("constructor and its symbol-keyed members stay not enumerable", () => {
+    expect(URL.prototype.propertyIsEnumerable("constructor")).toBe(false);
+    expect(URL.prototype.propertyIsEnumerable(Symbol.toStringTag)).toBe(false);
+  });
+});

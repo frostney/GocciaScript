@@ -131,3 +131,28 @@ describe("Response init non-finite status", () => {
     expect(() => new Response(null, { status: NaN })).toThrow(RangeError);
   });
 });
+
+describe("Response's operations, as Web IDL defines them", () => {
+  test.each([
+    ["error", 0],
+    ["redirect", 1],
+    ["json", 1],
+  ])("Response.%s is an enumerable, writable, configurable static method", (key, length) => {
+    const desc = Object.getOwnPropertyDescriptor(Response, key);
+    expect(typeof desc.value).toBe("function");
+    expect(desc.enumerable).toBe(true);
+    expect(desc.writable).toBe(true);
+    expect(desc.configurable).toBe(true);
+    expect(desc.value.name).toBe(key);
+    expect(desc.value.length).toBe(length);
+  });
+
+  test("Object.keys lists the static operations in the order they are defined", () => {
+    expect(Object.keys(Response)).toEqual(["error", "json", "redirect"]);
+  });
+
+  test("constructor and its symbol-keyed members stay not enumerable", () => {
+    expect(Response.prototype.propertyIsEnumerable("constructor")).toBe(false);
+    expect(Response.prototype.propertyIsEnumerable(Symbol.toStringTag)).toBe(false);
+  });
+});

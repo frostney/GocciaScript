@@ -27,3 +27,28 @@ describe("AbortController constructor", () => {
     expect(() => new AbortSignal()).toThrow(TypeError);
   });
 });
+
+describe("AbortController's operations, as Web IDL defines them", () => {
+  test.each([
+    ["abort", 0],
+  ])("AbortController.prototype.%s is an enumerable, writable, configurable method", (key, length) => {
+    const desc = Object.getOwnPropertyDescriptor(AbortController.prototype, key);
+    expect(typeof desc.value).toBe("function");
+    expect(desc.enumerable).toBe(true);
+    expect(desc.writable).toBe(true);
+    expect(desc.configurable).toBe(true);
+    expect(desc.value.name).toBe(key);
+    expect(desc.value.length).toBe(length);
+  });
+
+  test.each([
+    ["abort"],
+  ])("an instance has no own %s", (key) => {
+    expect(Object.hasOwn(new AbortController(), key)).toBe(false);
+  });
+
+  test("constructor and its symbol-keyed members stay not enumerable", () => {
+    expect(AbortController.prototype.propertyIsEnumerable("constructor")).toBe(false);
+    expect(AbortController.prototype.propertyIsEnumerable(Symbol.toStringTag)).toBe(false);
+  });
+});

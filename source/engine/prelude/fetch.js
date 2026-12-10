@@ -7,20 +7,9 @@
   'use strict';
   const defineProperty = Object.defineProperty;
   const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
-  const apply = Reflect.apply, ObjectHasOwn = Object.hasOwn;
+  const apply = Reflect.apply;
   const hidden = (o, k, v) => defineProperty(o, k, { __proto__: null, value: v, writable: true, enumerable: false, configurable: true });
   const isObject = (v) => v !== null && (typeof v === 'object' || typeof v === 'function');
-  // Web IDL: an interface's operations and attributes are enumerable (an index loop and a descriptor without a
-  // prototype: a deferred build may run after a script changed the array iterator or Object.prototype)
-  function webIDL(C, names) {
-    const proto = C.prototype;
-    for (let i = 0; i < names.length; i++) {
-      const d = getOwnPropertyDescriptor(proto, names[i]);
-      const desc = { __proto__: null, enumerable: true, configurable: d.configurable };
-      if (ObjectHasOwn(d, 'value')) { desc.value = d.value; desc.writable = d.writable; } else { desc.get = d.get; desc.set = d.set; }
-      defineProperty(proto, names[i], desc);
-    }
-  }
   const getter = (proto, k) => getOwnPropertyDescriptor(proto, k).get;
   const abByteLength = getter(ArrayBuffer.prototype, 'byteLength');
   const abResizable = getter(ArrayBuffer.prototype, 'resizable');
@@ -96,7 +85,7 @@
   // what web.js and url.js give: the deferred groups of TextEncoder and TextDecoder and of URL, and the helpers
   const lazy = n.lazy, force = lazy.force;
   const encodingGroup = shared.encodingGroup, urlGroup = shared.urlGroup;
-  const interfaceObject = shared.interfaceObject, isDOMException = shared.isDOMException;
+  const interfaceObject = shared.interfaceObject, isDOMException = shared.isDOMException, webIDL = shared.webIDL;
 
 
   // ---------------- Blob and File ----------------
@@ -757,7 +746,7 @@
     }
     defineProperty(Response.prototype, SymToStringTag, { __proto__: null, value: 'Response', configurable: true });
     webIDL(Response, ['status', 'statusText', 'ok', 'headers', 'type', 'url', 'redirected', 'bodyUsed', 'body', 'text',
-      'json', 'arrayBuffer', 'bytes', 'blob', 'clone']);
+      'json', 'arrayBuffer', 'bytes', 'blob', 'clone'], ['error', 'redirect', 'json']);
 
     // ---------------- data: URLs ----------------
     // WHATWG Fetch, the data: URL processor, and the MIME type parser and serializer of WHATWG MIME Sniffing

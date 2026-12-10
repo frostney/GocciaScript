@@ -30,20 +30,15 @@
   const keepPairs = (list, keep) => { const r = []; for (let i = 0; i < list.length; i++) if (keep(list[i], i)) append(r, list[i]); return r; };
 
   function hidden(o, k, v) { defineProperty(o, k, { __proto__: null, value: v, writable: true, enumerable: false, configurable: true }); }
-  // each accessor enumerable, as Web IDL makes an interface's attributes (the descriptor has no prototype: a field a
-  // script put on Object.prototype is not read)
-  function accessorsEnumerable(proto, names) {
-    for (let i = 0; i < names.length; i++) {
-      const d = getOwnPropertyDescriptor(proto, names[i]);
-      defineProperty(proto, names[i], { __proto__: null, get: d.get, set: d.set, enumerable: true, configurable: d.configurable });
-    }
-  }
   const lazy = n.lazy;
 
   // The rest builds URL and URLSearchParams on the first use of either (deferred set-up, ADR 0269): the global
   // properties are placeholders until then, and the build reads nothing a script can change, only what the lines
   // above captured. Its result is what fetch.js builds Response.redirect, data: URLs and URLSearchParams bodies on.
   const group = lazy.group(() => {
+    // web.js's helper that makes an interface's members enumerable, as Web IDL defines them: web.js runs after this
+    // prelude and before any build, and shared is the preludes' own, which no script reaches
+    const webIDL = shared.webIDL;
     // ---------------- URLSearchParams ----------------
     let paramsList, listOf, isParams;   // set by URLSearchParams's static block
 
@@ -200,21 +195,23 @@
       constructor(o, state) { super(o); this.#state = state; }
       static { iterState = (o) => (o !== null && typeof o === 'object' && #state in o ? o.#state : undefined); }
     }
-    hidden(ParamsIteratorProto, 'next', function next() {
+    // Web IDL: the iterator prototype object's next is writable, enumerable and configurable
+    defineProperty(ParamsIteratorProto, 'next', { __proto__: null, value: function next() {
       const st = iterState(this);
       if (st === undefined) throw new TypeError('next method called on incompatible receiver');
       const list = listOf(st.owner);
       if (st.i >= list.length) return { value: undefined, done: true };
       const p = list[st.i++];
       return { value: st.kind === 0 ? p[0] : st.kind === 1 ? p[1] : [p[0], p[1]], done: false };
-    });
+    }, writable: true, enumerable: true, configurable: true });
     defineProperty(ParamsIteratorProto, SymToStringTag, { __proto__: null, value: 'URLSearchParams Iterator', configurable: true });
     function makeIterator(owner, kind) {
       return new ParamsIteratorSlots(ObjectCreate(ParamsIteratorProto), { i: 0, kind, owner });
     }
     hidden(URLSearchParams.prototype, SymIterator, URLSearchParams.prototype.entries);
     defineProperty(URLSearchParams.prototype, SymToStringTag, { __proto__: null, value: 'URLSearchParams', configurable: true });
-    accessorsEnumerable(URLSearchParams.prototype, ['size']);
+    webIDL(URLSearchParams, ['size', 'append', 'delete', 'get', 'getAll', 'has', 'set', 'sort', 'entries', 'keys', 'values',
+      'forEach', 'toString']);
 
     // ---------------- URL ----------------
     let urlSetQueryFromParams;
@@ -387,8 +384,8 @@
       }
     }
     defineProperty(URL.prototype, SymToStringTag, { __proto__: null, value: 'URL', configurable: true });
-    accessorsEnumerable(URL.prototype, ['href', 'origin', 'protocol', 'username', 'password', 'host', 'hostname', 'port',
-      'pathname', 'search', 'searchParams', 'hash']);
+    webIDL(URL, ['href', 'origin', 'protocol', 'username', 'password', 'host', 'hostname', 'port', 'pathname', 'search',
+      'searchParams', 'hash', 'toString', 'toJSON'], ['parse', 'canParse']);
 
     lazy.resolve(G, 'URL', URL);
     lazy.resolve(G, 'URLSearchParams', URLSearchParams);

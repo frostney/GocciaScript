@@ -152,3 +152,69 @@ describe("URLSearchParams constructor", () => {
     expect(params.get("a")).toBe("\uFFFD");
   });
 });
+
+describe("URLSearchParams's operations, as Web IDL defines them", () => {
+  test.each([
+    ["append", 2],
+    ["delete", 1],
+    ["get", 1],
+    ["getAll", 1],
+    ["has", 1],
+    ["set", 2],
+    ["sort", 0],
+    ["entries", 0],
+    ["keys", 0],
+    ["values", 0],
+    ["forEach", 1],
+    ["toString", 0],
+  ])("URLSearchParams.prototype.%s is an enumerable, writable, configurable method", (key, length) => {
+    const desc = Object.getOwnPropertyDescriptor(URLSearchParams.prototype, key);
+    expect(typeof desc.value).toBe("function");
+    expect(desc.enumerable).toBe(true);
+    expect(desc.writable).toBe(true);
+    expect(desc.configurable).toBe(true);
+    expect(desc.value.name).toBe(key);
+    expect(desc.value.length).toBe(length);
+  });
+
+  test.each([
+    ["append"],
+    ["delete"],
+    ["get"],
+    ["getAll"],
+    ["has"],
+    ["set"],
+    ["sort"],
+    ["entries"],
+    ["keys"],
+    ["values"],
+    ["forEach"],
+    ["toString"],
+  ])("an instance has no own %s", (key) => {
+    expect(Object.hasOwn(new URLSearchParams("a=1"), key)).toBe(false);
+  });
+
+  test("its iterators' next is an enumerable, writable, configurable method", () => {
+    const desc = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(new URLSearchParams("a=1").keys()), "next");
+    expect(typeof desc.value).toBe("function");
+    expect(desc.enumerable).toBe(true);
+    expect(desc.writable).toBe(true);
+    expect(desc.configurable).toBe(true);
+    expect(desc.value.name).toBe("next");
+    expect(desc.value.length).toBe(0);
+  });
+
+  test("Object.keys lists the prototype's members in the order they are defined", () => {
+    expect(Object.keys(URLSearchParams.prototype)).toEqual(["size", "append", "delete", "get", "getAll", "has", "set", "sort", "toString", "forEach", "keys", "values", "entries"]);
+  });
+
+  test("Object.keys lists the static operations in the order they are defined", () => {
+    expect(Object.keys(URLSearchParams)).toEqual([]);
+  });
+
+  test("constructor and its symbol-keyed members stay not enumerable", () => {
+    expect(URLSearchParams.prototype.propertyIsEnumerable("constructor")).toBe(false);
+    expect(URLSearchParams.prototype.propertyIsEnumerable(Symbol.iterator)).toBe(false);
+    expect(URLSearchParams.prototype.propertyIsEnumerable(Symbol.toStringTag)).toBe(false);
+  });
+});

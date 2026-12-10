@@ -56,3 +56,40 @@ describe("EventTarget constructor", () => {
     expect(Object.getPrototypeOf(AbortSignal)).toBe(EventTarget);
   });
 });
+
+describe("EventTarget's operations, as Web IDL defines them", () => {
+  test.each([
+    ["addEventListener", 2],
+    ["removeEventListener", 2],
+    ["dispatchEvent", 1],
+  ])("EventTarget.prototype.%s is an enumerable, writable, configurable method", (key, length) => {
+    const desc = Object.getOwnPropertyDescriptor(EventTarget.prototype, key);
+    expect(typeof desc.value).toBe("function");
+    expect(desc.enumerable).toBe(true);
+    expect(desc.writable).toBe(true);
+    expect(desc.configurable).toBe(true);
+    expect(desc.value.name).toBe(key);
+    expect(desc.value.length).toBe(length);
+  });
+
+  test.each([
+    ["addEventListener"],
+    ["removeEventListener"],
+    ["dispatchEvent"],
+  ])("an instance has no own %s", (key) => {
+    expect(Object.hasOwn(new EventTarget(), key)).toBe(false);
+  });
+
+  test("Object.keys lists the prototype's members in the order they are defined", () => {
+    expect(Object.keys(EventTarget.prototype)).toEqual(["addEventListener", "removeEventListener", "dispatchEvent"]);
+  });
+
+  test("Object.keys lists the static operations in the order they are defined", () => {
+    expect(Object.keys(EventTarget)).toEqual([]);
+  });
+
+  test("constructor and its symbol-keyed members stay not enumerable", () => {
+    expect(EventTarget.prototype.propertyIsEnumerable("constructor")).toBe(false);
+    expect(EventTarget.prototype.propertyIsEnumerable(Symbol.toStringTag)).toBe(false);
+  });
+});
