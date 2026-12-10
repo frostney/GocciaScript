@@ -589,8 +589,10 @@ begin
   Result := True;
 end;
 
-{ plainCloneable(v): an ordinary object structuredClone copies property by property (a plain object, an array or
-  an unmapped arguments object), not an exotic or platform object it cannot serialize. An instance of a prelude's
+{ plainCloneable(v): an ordinary object structuredClone copies property by property (a plain object or an array),
+  not an exotic or platform object it cannot serialize. An arguments object is none in either of its kinds: it has
+  a [[ParameterMap]] slot whether or not it maps parameters, and after a write has turned it into okArgumentsOrd
+  too (ECMA-262 CreateUnmappedArgumentsObject and CreateMappedArgumentsObject). An instance of a prelude's
   class is an ordinary object here, its internal slots private elements: it is told apart by those elements, which
   only the class's own code can add (HasBuiltinSlot), not by its prototype, which a script can change and any
   ordinary object can share (HTML StructuredSerializeInternal throws for a value with an internal slot other than
@@ -598,7 +600,7 @@ end;
   own properties) }
 function Host_PlainCloneable(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
-  Res := MkBool((Argc >= 1) and IsObject(Args[1]) and (ObjOf(Args[1])^.OKind in [okPlain, okArray, okArgumentsOrd]) and
+  Res := MkBool((Argc >= 1) and IsObject(Args[1]) and (ObjOf(Args[1])^.OKind in [okPlain, okArray]) and
     not HasBuiltinSlot(ObjOf(Args[1])));
   Result := True;
 end;
