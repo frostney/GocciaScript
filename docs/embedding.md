@@ -158,7 +158,7 @@ Each `TGocciaEngine` owns its thread's heap, atoms, shapes, stacks, intrinsics a
 - **Hosts of untrusted scripts** create an engine per script, so each starts from a clean realm.
 - **REPLs and sessions** keep one engine, so a change one input makes to the realm is seen by the next.
 
-A `ShadowRealm` (with `Profile.ShadowRealm`) is a realm of its own inside the engine. An engine sets up Temporal and Intl on their first use, not when it is made: a script that uses neither never pays for them ([ADR 0266](adr/0266-temporal-and-intl-are-set-up-on-their-first-use.md)). Their keys, order, attributes, identity, errors and instruction counts are what they were when the engine set them up. The host's `goccia:json5`, `goccia:jsonl`, `goccia:csv`, `goccia:tsv`, `goccia:yaml`, `goccia:toml`, `goccia:semver` and `node:async_hooks` modules and its data file formats wait for their first import likewise, and what they define is unchanged; their calls count a few instructions more or fewer than before, with deferred set-up and without ([ADR 0267](adr/0267-host-modules-are-set-up-on-their-first-import.md)). So do the web platform's URL, URLSearchParams, TextEncoder, TextDecoder, DOMException, Event, CustomEvent, ErrorEvent, AbortController, AbortSignal, Blob, File, Headers, Response and `fetch`, which wait for their first use ([ADR 0269](adr/0269-the-web-platform-is-set-up-on-its-first-use.md)). The build is charged as the engine's set-up is: no instructions, its time added to the deadline, and the memory limit and an abort request held until it ends. The memory figures change, for an embedder and for a script that reads `Goccia.gc` ([Memory Limit](#memory-limit)). `SetLazySetup(False)` (`Goccia.LazySetup`), before the engine is made, or `GOCCIA_LAZY_SETUP=0` in the process environment sets the engine up eagerly as before, its memory figures aside; a realm made later (`ShadowRealm`, `$262.createRealm`) always sets up Temporal and Intl eagerly (it has no host modules).
+A `ShadowRealm` (with `Profile.ShadowRealm`) is a realm of its own inside the engine. An engine sets up Temporal and Intl on their first use, not when it is made: a script that uses neither never pays for them ([ADR 0266](adr/0266-temporal-and-intl-are-set-up-on-their-first-use.md)). Their keys, order, attributes, identity, errors and instruction counts are what they were when the engine set them up. The host's `goccia:json5`, `goccia:jsonl`, `goccia:csv`, `goccia:tsv`, `goccia:yaml`, `goccia:toml`, `goccia:semver` and `node:async_hooks` modules and its data file formats wait for their first import likewise, and what they define is unchanged; their calls count a few instructions more or fewer than before, with deferred set-up and without ([ADR 0267](adr/0267-host-modules-are-set-up-on-their-first-import.md)). So do the web platform's URL, URLSearchParams, TextEncoder, TextDecoder, DOMException, Event, CustomEvent, ErrorEvent, AbortController, AbortSignal, Blob, File, Headers, Response and `fetch`, which wait for their first use ([ADR 0269](adr/0269-the-web-platform-is-set-up-on-its-first-use.md)). A host that takes one of them before any script runs holds it rather than reading it, so that it is built only when the host first needs it ([Holding a built-in before a script runs](#holding-a-built-in-before-a-script-runs)). The build is charged as the engine's set-up is: no instructions, its time added to the deadline, and the memory limit and an abort request held until it ends. The memory figures change, for an embedder and for a script that reads `Goccia.gc` ([Memory Limit](#memory-limit)). `SetLazySetup(False)` (`Goccia.LazySetup`), before the engine is made, or `GOCCIA_LAZY_SETUP=0` in the process environment sets the engine up eagerly as before, its memory figures aside; a realm made later (`ShadowRealm`, `$262.createRealm`) always sets up Temporal and Intl eagerly (it has no host modules).
 
 ### Threading
 
@@ -396,6 +396,44 @@ end;
 ```
 
 `DefineHostFunction('add', @NativeAdd, 2)` then makes `add(40, 2)` return 42, and `add(1)` throws the `TypeError`. `ToStringV`, `StrFromUnicode` and `StrToUnicode` convert strings; `NewNativeFunctionData` attaches a 32-bit value a native reads back. The capability set governs only what the engine does itself; a native is host code the engine does not check, so it authorizes what it reaches itself.
+
+### Holding a built-in before a script runs
+
+A native that builds values of the realm's own classes, such as a `Blob` it returns or a `DOMException` it throws,
+takes each class before any script runs, so that a script that replaces the global cannot change what the native
+makes. Reading a global the engine sets up on its first use is that first use: it builds the global's group in every
+engine, whether its script reaches the native or not ([ADR 0269](adr/0269-the-web-platform-is-set-up-on-its-first-use.md)).
+Hold such a global instead (`Goccia.LazySetup`, [ADR 0273](adr/0273-an-embedder-holds-a-deferred-global-without-building-it.md)),
+after `PrepareHost`, on the engine's thread:
+
+```pascal
+uses
+  Goccia.Core, Goccia.LazySetup, Goccia.VM;
+
+threadvar
+  BlobHold: Integer;
+
+// after PrepareHost, before any script: builds nothing
+if not LazyHold(GlobalObj, AtomOf('Blob'), BlobHold) then Exit(False);
+
+// in a native, at its first need: the realm's own Blob, built now if no script has used it
+if not LazyHeld(BlobHold, BlobCtor) then Exit(False);  // the exception is pending
+```
+
+- `LazyHold(O, K, H)` keeps the place of `O`'s own property `K` when it is a deferred placeholder, without running
+  its build; for any other property, the global object's `Uint8Array` or a name it does not have, it reads the value
+  now (undefined for a missing one), and returns False with the exception pending when a getter throws. A deferred
+  property held twice gives the same `H`.
+- `LazyHeld(H, V)` gives the value the build defined, running the build first when it has not run, uncharged as every
+  build. A script that assigned, deleted or redefined the property before its first use keeps its change, and `V` is
+  still the realm's own value. It returns False with the exception pending only when the build could not start
+  (the run's limit or the host has ended it), as a placeholder's own read does.
+- The engine roots the held values; `H` is an integer. Root `V` as any value before anything allocates. Holds belong
+  to their engine: the next engine on the thread starts with none, and `LazyHeld` raises
+  `EArgumentOutOfRangeException` for a hold its engine did not give. A deferred accessor property is refused with
+  `EArgumentException`.
+- With deferred set-up off (`SetLazySetup(False)`) every hold reads the property at the hold.
+  `scripts/engine/lazy-hold-test.pas` exercises the contract.
 
 ### Sharing native bytes with a script
 
