@@ -16,7 +16,8 @@
  *   - every file in `public/`, which the site serves as it is;
  *   - each file that a relative word of an install or build lifecycle script
  *     (`LIFECYCLE_SCRIPTS` in `package.json`) names, resolved from `website/`
- *     as `bun <file>` resolves it. The words are a POSIX shell's, unquoted.
+ *     as `bun <file>` resolves it, with the symbolic links the word passes
+ *     through. The words are a POSIX shell's, unquoted.
  *     Any word that names a script of the same `package.json` adds that
  *     script and its `pre` and `post` scripts, once, as `bun run <name>`,
  *     `npm run <name>` and `bun <name>` run them; so `build` in `next build`
@@ -33,7 +34,8 @@
  *     nothing unless the site's `tsconfig.json` sets `verbatimModuleSyntax`;
  *   - a stylesheet: what Lightning CSS (the bundler's CSS parser) and
  *     Tailwind's PostCSS plugin load, `@import` and `url()` in any letter case
- *     and Tailwind's `@reference`, `@plugin` and `@config` (a path without
+ *     and Tailwind's `@reference`, `@plugin` and `@config`, with white space
+ *     or comments where a stylesheet may have them (a path without
  *     its query, and a `url()` also without its fragment), but no URL with a
  *     scheme (a web address, `data:`) or that is only a fragment, nor a
  *     `url()` that starts with `/`, which the bundler leaves to the browser;
@@ -43,8 +45,10 @@
  *     that starts with `/` from `public/`;
  *   - configuration: the files TypeScript reads for the site's
  *     `tsconfig.json` (its `extends`), and for a code file outside `website/`
- *     the nearest `tsconfig.json` or `jsconfig.json` above it, which Bun
- *     resolves the file's imports with.
+ *     the nearest `tsconfig.json` or `jsconfig.json` above it (the first of
+ *     the two where a directory holds both), which Bun resolves the file's
+ *     imports with: its path aliases are the ones that file's imports are
+ *     read by.
  *
  * A module is resolved as Bun resolves it, and a bare name that does not
  * resolve is tried as Next.js' own copy, `next/dist/compiled/<name>`, as
@@ -82,7 +86,9 @@
  *     load files this check does not read;
  *   - a lifecycle script whose words only the shell can work out (`$`, a
  *     backtick, a backslash, a glob, parentheses, braces, `~`, a quote left
- *     open), or that changes directory (`DIRECTORY_CHANGES`).
+ *     open), that changes directory (`DIRECTORY_CHANGES`), or that names a
+ *     directory out of `website/`, where a `package.json` or an index file
+ *     picks the file.
  *
  * What it cannot see, so `site_paths` names it by hand with its reason: files
  * a build step opens by path at run time (the ADR index reads `docs/adr/`
@@ -327,10 +333,13 @@ function lifecycleWords(scripts: Record<string, string>): {
   return { words, refused };
 }
 
-/** The files the build starts from, as absolute paths, and the lifecycle
- *  scripts the check cannot read. */
+/** The files the build starts from, as absolute paths, the symbolic links
+ *  a lifecycle script's word passes through on the way to its file, and the
+ *  lifecycle scripts the check cannot read. `siteDir` is the website
+ *  directory's real path. */
 export function startingFiles(siteDir: string): {
   files: string[];
+  links: string[];
   refused: string[];
 } {
   const tracked = git(siteDir, ["ls-files", "-z", "--", "."])
@@ -347,17 +356,28 @@ export function startingFiles(siteDir: string): {
     readFileSync(path.join(siteDir, "package.json"), "utf8"),
   ) as { scripts?: Record<string, string> };
   const { words, refused } = lifecycleWords(pkg.scripts ?? {});
-  const named = new Set(
-    words.flatMap((word) => {
-      if (path.isAbsolute(word)) return [];
-      try {
-        const file = Bun.resolveSync(path.join(siteDir, word), siteDir);
-        return [toPosix(path.relative(siteDir, file))];
-      } catch {
-        return [];
-      }
-    }),
-  );
+  const named = new Set<string>();
+  const links = new Set<string>();
+  for (const word of words) {
+    if (path.isAbsolute(word)) continue;
+    let file: string;
+    try {
+      file = realpathSync(Bun.resolveSync(path.join(siteDir, word), siteDir));
+    } catch {
+      continue;
+    }
+    // Bun answers with the file's real path, so the links on the way to it
+    // are read from the word as it is written.
+    const way = writtenWay(siteDir, word, file);
+    if (!way.direct && !isInside(siteDir, file)) {
+      refused.push(
+        `website/package.json: a lifecycle script's "${word}" names a directory out of website/, where a package.json or an index file picks the file; name the file`,
+      );
+      continue;
+    }
+    named.add(toPosix(path.relative(siteDir, file)));
+    for (const link of way.links) links.add(link);
+  }
 
   const files = tracked.filter(
     (file) =>
@@ -368,6 +388,7 @@ export function startingFiles(siteDir: string): {
   const outside = [...named].filter((file) => file.startsWith(".."));
   return {
     files: [...files, ...outside].map((file) => path.join(siteDir, file)),
+    links: [...links],
     refused,
   };
 }
@@ -546,13 +567,34 @@ export function codeReferences(
   return { references, unreadable };
 }
 
+/** What may stand between two tokens of a stylesheet: white space and
+ *  comments. */
+const CSS_GAP = String.raw`(?:\s|\/\*[\s\S]*?\*\/)*`;
+
+/** A stylesheet's string in either quote, with its text (two groups),
+ *  escapes included: the check refuses a path that holds one. */
+const CSS_STRING = String.raw`(?:"((?:[^"\\\n]|\\[\s\S])*)"|'((?:[^'\\\n]|\\[\s\S])*)')`;
+
 /** A stylesheet's comments and strings, which load nothing, and its
  *  references: `@import` or a Tailwind at-rule with a string (1: its name,
- *  2 or 3: the string), `url()` (4, 5 or 6), and the forms the check refuses:
- *  a string at the top of `image-set()`, `source("...")`, and an escape in an
- *  at-rule or function name. */
-const CSS_PIECES =
-  /\/\*[\s\S]*?(?:\*\/|$)|@(import|reference|plugin|config|source)\s*(?:url\(\s*)?(?:"([^"]*)"|'([^']*)')|\burl\(\s*(?:"([^"]*)"|'([^']*)'|([^"'()\s]*))\s*\)|(?:-webkit-)?image-set\((?:[^()"']|\([^()]*\))*["']|\bsource\(\s*["']|@[\w-]*\\|[\w-]*(?:\\(?:[\da-f]{1,6}\s?|[^\n])[\w-]*)+\(|"(?:[^"\\\n]|\\[\s\S])*"|'(?:[^'\\\n]|\\[\s\S])*'/gi;
+ *  2 or 3: the string), `url()` with a string (4 or 5) or with the text of an
+ *  unquoted URL up to its `)`, escapes and white space included (6), and the
+ *  forms the check refuses: a string at the top of `image-set()`,
+ *  `source("...")`, and an escape in an at-rule or function name. */
+const CSS_PIECES = new RegExp(
+  [
+    String.raw`\/\*[\s\S]*?(?:\*\/|$)`,
+    String.raw`@(import|reference|plugin|config|source)${CSS_GAP}(?:url\(\s*)?${CSS_STRING}`,
+    String.raw`\burl\(\s*(?:${CSS_STRING}${CSS_GAP}\)|((?:[^"'()\\]|\\[\s\S])*)\))`,
+    String.raw`(?:-webkit-)?image-set\((?:[^()"']|\([^()]*\))*["']`,
+    String.raw`\bsource\(\s*["']`,
+    String.raw`@[\w-]*\\`,
+    String.raw`[\w-]*(?:\\(?:[\da-f]{1,6}\s?|[^\n])[\w-]*)+\(`,
+    String.raw`"(?:[^"\\\n]|\\[\s\S])*"`,
+    String.raw`'(?:[^'\\\n]|\\[\s\S])*'`,
+  ].join("|"),
+  "gi",
+);
 
 /** The files a stylesheet loads, and the forms the walk cannot read.
  *  Lightning CSS matches `@import` and `url()` in any letter case and reads
@@ -566,7 +608,8 @@ export function cssReferences(text: string): {
   const unreadable: Unreadable[] = [];
   for (const match of text.matchAll(CSS_PIECES)) {
     const [piece, at] = match;
-    const specifier = match[2] ?? match[3] ?? match[4] ?? match[5] ?? match[6];
+    const specifier =
+      match[2] ?? match[3] ?? match[4] ?? match[5] ?? match[6]?.trim();
     const line = text.slice(0, match.index).split("\n").length;
     const refuse = (why: string) => unreadable.push({ line, why });
     if (
@@ -579,6 +622,8 @@ export function cssReferences(text: string): {
       refuse("@source names files for Tailwind to scan");
     } else if (specifier?.includes("\\")) {
       refuse(`"${specifier}" holds an escape; write the path plainly`);
+    } else if (match[6] !== undefined && /\s/.test(specifier ?? "")) {
+      // White space inside an unquoted url() makes it no URL: it loads nothing.
     } else if (specifier !== undefined) {
       // A web address, a fragment, and a url() that starts with `/`, which
       // the bundler leaves to the browser; Tailwind resolves `@import "/x"`.
@@ -738,9 +783,9 @@ type Target = { file: string; links: string[]; refused?: string };
  *  name that does not resolve is tried as Next.js' own copy of it, which is
  *  how Next.js serves `server-only` and its other built-in aliases. Out of
  *  `website/`, a module is followed only to the file its path names, written
- *  relative or through a `tsconfig.json` alias: by a package name or a
- *  directory, a manifest and the build's conditions pick the file, and the
- *  check refuses it. */
+ *  relative or through a path alias of `options`, the configuration Bun
+ *  reads for `fromFile`: by a package name or a directory, a manifest and
+ *  the build's conditions pick the file, and the check refuses it. */
 function resolveReference(
   { specifier, how }: Reference,
   fromFile: string,
@@ -833,13 +878,16 @@ export function findSiteInputs(siteDir: string): SiteInputs {
 
   // A symbolic link on the way in the repository is a file the site is built
   // from too: git records where it leads under its own path.
-  const reach = ({ file: real, links }: Target, from: string) => {
+  const reachLinks = (links: readonly string[], from: string) => {
     for (const link of links) {
       const recorded = isInside(repoRoot, link) && !isInside(site, link);
       if (recorded && !inputs.has(link)) {
         inputs.set(link, { file: rel(link), referencedBy: rel(from) });
       }
     }
+  };
+  const reach = ({ file: real, links }: Target, from: string) => {
+    reachLinks(links, from);
     if (isInside(packages, real)) return;
     if (!isInside(site, real) && !inputs.has(real)) {
       inputs.set(real, { file: rel(real), referencedBy: rel(from) });
@@ -866,6 +914,7 @@ export function findSiteInputs(siteDir: string): SiteInputs {
   // outside website/ is one a lifecycle script names.
   const starting = startingFiles(site);
   unfollowed.push(...starting.refused);
+  reachLinks(starting.links, path.join(site, "package.json"));
   for (const file of starting.files) {
     const from = isInside(site, file) ? file : path.join(site, "package.json");
     const found = follow(site, path.relative(site, file));
@@ -882,6 +931,8 @@ export function findSiteInputs(siteDir: string): SiteInputs {
     const extension = path.extname(file);
     let references: Reference[] = [];
     let unreadable: Unreadable[] = [];
+    // The configuration whose path aliases the file's imports are read by.
+    let own = options;
     if (CODE_EXTENSIONS.has(extension)) {
       ({ references, unreadable } = codeReferences(
         file,
@@ -889,15 +940,20 @@ export function findSiteInputs(siteDir: string): SiteInputs {
         options.verbatimModuleSyntax,
       ));
       // Bun resolves the imports of a file outside website/ with the nearest
-      // tsconfig.json or jsconfig.json above it.
+      // tsconfig.json or jsconfig.json above it, the first of the two where
+      // a directory holds both, and with no configuration where none is.
       let dir = file;
+      if (!isInside(site, file)) own = {};
       while (!isInside(site, file) && isInside(repoRoot, dir)) {
         dir = path.dirname(dir);
         const configs = ["tsconfig.json", "jsconfig.json"]
           .map((name) => path.join(dir, name))
           .filter((name) => existsSync(name));
-        for (const name of configs) reachConfig(name, file);
-        if (configs.length > 0) break;
+        const read = configs.map((name) => reachConfig(name, file));
+        if (read.length > 0) {
+          own = read[0];
+          break;
+        }
       }
     } else if (CSS_EXTENSIONS.has(extension)) {
       ({ references, unreadable } = cssReferences(readFileSync(file, "utf8")));
@@ -920,7 +976,7 @@ export function findSiteInputs(siteDir: string): SiteInputs {
       ) {
         continue;
       }
-      const target = resolveReference(reference, file, site, options);
+      const target = resolveReference(reference, file, site, own);
       if (target === "directory") continue;
       if (target?.refused) {
         unfollowed.push(
@@ -958,7 +1014,8 @@ export function sitePathViolations(
   const tracked = filesCoveredBy(repoRoot, [":(top)"]);
   const { inputs, unfollowed } = findSiteInputs(site);
   const problems = [...unfollowed];
-  for (const file of startingFiles(site).files) {
+  const starting = startingFiles(site);
+  for (const file of [...starting.files, ...starting.links]) {
     const name = toPosix(path.relative(repoRoot, file));
     if (isInside(site, file) && !covered.has(name)) {
       problems.push(

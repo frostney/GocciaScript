@@ -709,18 +709,68 @@ describe("sitePathViolations", () => {
         '.y { background: url("../../../styles/c\\2e png"); }',
         '.z::before { content: "\\201C"; }',
         ".hover\\:z:is(.a) { color: red; }",
+        ".w { background: url(../../../styles/d\\ e.png); }",
+        ".v { background: url(../../../styles/f\\2f g.png); }",
+        '.u { background: url("../../../styles/h\\"i.png"); }',
       ],
       {
         "styles/a.css": "\n",
         "styles/b.png": "png\n",
         "styles/c.png": "png\n",
+        "styles/d e.png": "png\n",
+        "styles/f/g.png": "png\n",
+        'styles/h"i.png': "png\n",
       },
     );
     expect(sitePathViolations(site)).toEqual([
       "website/src/app/site.css:1: an escape in an at-rule or function name; write it plainly",
       "website/src/app/site.css:2: an escape in an at-rule or function name; write it plainly",
       'website/src/app/site.css:3: "../../../styles/c\\2e png" holds an escape; write the path plainly',
+      'website/src/app/site.css:6: "../../../styles/d\\ e.png" holds an escape; write the path plainly',
+      'website/src/app/site.css:7: "../../../styles/f\\2f g.png" holds an escape; write the path plainly',
+      'website/src/app/site.css:8: "../../../styles/h\\"i.png" holds an escape; write the path plainly',
     ]);
+  });
+
+  test("reads a reference with a comment between its tokens, as Lightning CSS and Tailwind do", () => {
+    const site = cssSite(
+      [
+        '@import /* theme */ "../../../styles/a.css";',
+        "@import/**/'../../../styles/b.css';",
+        '@reference /* one */ /* two */ "../../../styles/c.css";',
+        '@plugin /* plugin */ "../../../styles/plugin.mjs";',
+        '@config /* config */ "../../../styles/config.mjs";',
+        '.x { background: url("../../../styles/d.png" /* art */); }',
+        '@source /* scanned */ "../../../docs";',
+      ],
+      {
+        "styles/a.css": "\n",
+        "styles/b.css": "\n",
+        "styles/c.css": "\n",
+        "styles/plugin.mjs": "export default {};\n",
+        "styles/config.mjs": "export default {};\n",
+        "styles/d.png": "png\n",
+      },
+    );
+    expect(sitePathViolations(site)).toEqual([
+      "website/src/app/site.css:7: @source names files for Tailwind to scan",
+      ...[
+        "styles/a.css",
+        "styles/b.css",
+        "styles/c.css",
+        "styles/config.mjs",
+        "styles/d.png",
+        "styles/plugin.mjs",
+      ].map(fromCss),
+    ]);
+  });
+
+  test("reads nothing from an unquoted url() with white space in it, which is no URL", () => {
+    const site = cssSite(
+      [".x { background: url(../../../styles/not a url.png); }"],
+      { "styles/not a url.png": "png\n" },
+    );
+    expect(sitePathViolations(site)).toEqual([]);
   });
 
   test("follows Tailwind's at-rules in lower case, and fails on what it scans", () => {
@@ -901,6 +951,79 @@ describe("sitePathViolations", () => {
     );
     expect(sitePathViolations(site)).toEqual([
       uncovered("scripts/tsconfig.json", "scripts/lib/x.mjs"),
+    ]);
+  });
+
+  test("reads a path alias in a file outside website/ from the tsconfig.json Bun reads for that file", () => {
+    const site = siteRepo(
+      {
+        "website/tsconfig.json": JSON.stringify({
+          compilerOptions: { paths: { "@/*": ["./src/*"] } },
+        }),
+        "website/src/lib/a.ts": 'import "../../../scripts/gen.ts";\n',
+        "website/src/y.ts": "export {};\n",
+        "scripts/gen.ts": 'import "@root/x";\nimport "@/y";\n',
+        "tsconfig.json": JSON.stringify({
+          compilerOptions: {
+            paths: { "@root/*": ["./lib/*"], "@/*": ["./lib/*"] },
+          },
+        }),
+        "lib/x.ts": "export {};\n",
+        "lib/y.ts": { symlinkTo: "real-y.ts" },
+        "lib/real-y.ts": "export {};\n",
+      },
+      [...COVERS_SITE, ":(top)scripts/gen.ts", ":(top)tsconfig.json"],
+    );
+    expect(sitePathViolations(site)).toEqual([
+      uncovered("lib/real-y.ts", "scripts/gen.ts"),
+      uncovered("lib/x.ts", "scripts/gen.ts"),
+      uncovered("lib/y.ts", "scripts/gen.ts"),
+    ]);
+  });
+
+  test("reads the aliases of a file outside website/ from tsconfig.json before jsconfig.json, as Bun does", () => {
+    const paths = (dir: string) =>
+      JSON.stringify({ compilerOptions: { paths: { "@lib/*": [dir] } } });
+    const site = siteRepo(
+      {
+        "website/src/lib/a.ts": 'import "../../../scripts/gen.ts";\n',
+        "scripts/gen.ts": 'import "@lib/y";\n',
+        "scripts/tsconfig.json": paths("./ts/*"),
+        "scripts/jsconfig.json": paths("./js/*"),
+        "scripts/ts/y.ts": "export {};\n",
+        "scripts/js/y.ts": "export {};\n",
+      },
+      [
+        ...COVERS_SITE,
+        ":(top)scripts/gen.ts",
+        ":(top)scripts/tsconfig.json",
+        ":(top)scripts/jsconfig.json",
+      ],
+    );
+    expect(sitePathViolations(site)).toEqual([
+      uncovered("scripts/ts/y.ts", "scripts/gen.ts"),
+    ]);
+  });
+
+  test("reads no alias for a file outside website/ with no configuration above it", () => {
+    const site = siteRepo(
+      {
+        "website/tsconfig.json": JSON.stringify({
+          compilerOptions: { paths: { shared: ["../shared/index.ts"] } },
+        }),
+        "website/src/lib/a.ts": 'import "../../../scripts/gen.ts";\n',
+        "scripts/gen.ts": 'import "shared";\n',
+        "shared/package.json": JSON.stringify({
+          name: "shared",
+          main: "./index.ts",
+        }),
+        "shared/index.ts": "export {};\n",
+      },
+      [...COVERS_SITE, ":(top)scripts", ":(top)shared"],
+      { untracked: { "node_modules/shared": { symlinkTo: "../shared" } } },
+    );
+    expect(sitePathViolations(site)).toEqual([
+      'scripts/gen.ts:1: "shared" leads out of website/ by a package name, to shared/index.ts; import the file by its relative path',
     ]);
   });
 
@@ -1095,6 +1218,53 @@ describe("sitePathViolations", () => {
     expect(sitePathViolations(site)).toEqual([
       uncovered("scripts/gen.ts", "website/package.json"),
       uncovered("scripts/lib/x.mjs", "scripts/gen.ts"),
+    ]);
+  });
+
+  test("names a symbolic link that a lifecycle script's word passes through", () => {
+    const files: Files = {
+      "scripts/build.ts": { symlinkTo: "real/gen.ts" },
+      "scripts/real/gen.ts": "export {};\n",
+      tools: { symlinkTo: "scripts" },
+    };
+    const target = [...COVERS_SITE, ":(top)scripts/real"];
+    const run = (script: string, sitePaths = target) =>
+      sitePathViolations(
+        siteRepo(files, sitePaths, { scripts: { postinstall: script } }),
+      );
+    const link = uncovered("scripts/build.ts", "website/package.json");
+    expect(run("bun ../scripts/build.ts")).toEqual([link]);
+    expect(run("bun ../scripts/build")).toEqual([link]);
+    expect(run("bun ../tools/real/gen.ts")).toEqual([
+      uncovered("tools", "website/package.json"),
+    ]);
+    expect(
+      run("bun ../scripts/build.ts", [...target, ":(top)scripts/build.ts"]),
+    ).toEqual([]);
+  });
+
+  test("counts a link under website/ that a lifecycle script's word names as a file the build starts from", () => {
+    const site = siteRepo(
+      {
+        "website/scripts/build.ts": { symlinkTo: "../../scripts/gen.ts" },
+        "scripts/gen.ts": "export {};\n",
+      },
+      [":(top)scripts"],
+      { scripts: { postinstall: "bun scripts/build.ts" } },
+    );
+    expect(sitePathViolations(site)).toEqual([
+      "website/scripts/build.ts: the build starts from it, but no site_paths entry covers it",
+    ]);
+  });
+
+  test("fails on a lifecycle script's word that names a directory outside website/", () => {
+    const site = siteRepo(
+      { "tools/index.ts": "export {};\n" },
+      [...COVERS_SITE, ":(top)tools"],
+      { scripts: { postinstall: "bun ../tools" } },
+    );
+    expect(sitePathViolations(site)).toEqual([
+      'website/package.json: a lifecycle script\'s "../tools" names a directory out of website/, where a package.json or an index file picks the file; name the file',
     ]);
   });
 
