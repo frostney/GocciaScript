@@ -1,6 +1,12 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -315,3 +321,156 @@ for (const cwdCase of CWD_CASES) {
     });
   });
 }
+
+/** The GitHub token of the release check (#2877): `GITHUB_TOKEN`, else
+ *  `GITHUB_ARTIFACT_TOKEN`, sent to `https://api.github.com/` only, and a
+ *  refused one sent again without it. A stand-in `curl` first on `PATH`
+ *  answers for GitHub, records each request's URL and the token it carried,
+ *  and reads `file://` fixtures for everything else. The tokens are made
+ *  up. */
+describe("release freshness — the GitHub token", () => {
+  let stubDir: string;
+  let requestLog: string;
+
+  beforeAll(() => {
+    stubDir = mkdtempSync(path.join(tmpdir(), "goccia-ignore-curl-"));
+    requestLog = path.join(stubDir, "requests.log");
+    const curl = path.join(stubDir, "curl");
+    writeFileSync(
+      curl,
+      `#!/bin/bash
+url="" token="none" write_out=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -H)
+      case "$2" in "Authorization: Bearer "*) token="\${2#Authorization: Bearer }" ;; esac
+      shift 2 ;;
+    -w) write_out="$2"; shift 2 ;;
+    --max-time | --retry) shift 2 ;;
+    -*) shift ;;
+    *) url="$1"; shift ;;
+  esac
+done
+printf '%s %s\\n' "$url" "$token" >> "$STUB_REQUEST_LOG"
+case "$url" in
+  https://api.github.com/*)
+    if [ "$token" = "none" ]; then status="$STUB_STATUS_WITHOUT_TOKEN"; else status="$STUB_STATUS_WITH_TOKEN"; fi
+    body='{"tag_name": "0.11.0"}'
+    [ "$status" = "200" ] || body='{"message": "refused"}'
+    if [ -n "$write_out" ]; then printf '%s\\n%s' "$body" "$status"; exit 0; fi
+    [ "$status" = "200" ] || exit 22
+    printf '%s' "$body" ;;
+  file://*) cat "\${url#file://}" 2>/dev/null || exit 37 ;;
+  *) exit 6 ;;
+esac
+`,
+      { mode: 0o755 },
+    );
+  });
+
+  afterAll(() => {
+    rmSync(stubDir, { recursive: true, force: true });
+  });
+
+  /** Run the release check against the stand-in; returns its output and the
+   *  token each request carried (`none` for none). */
+  function runWithStub(env: Record<string, string>): {
+    code: number;
+    output: string;
+    requests: string[];
+  } {
+    writeFileSync(requestLog, "");
+    const site = writeFixture(
+      "site-token.json",
+      '{"defaultVersion":"0.11.0","vendored":["0.11.0","nightly"]}',
+    );
+    const { code, output } = runIgnore(
+      {
+        VERCEL_GIT_PREVIOUS_SHA: websiteChangeSha,
+        VERCEL_GIT_COMMIT_SHA: releaseOnlySha,
+        GOCCIA_SITE_VERSIONS_URL: site,
+        PATH: `${stubDir}:${process.env.PATH ?? ""}`,
+        STUB_REQUEST_LOG: requestLog,
+        STUB_STATUS_WITH_TOKEN: "200",
+        STUB_STATUS_WITHOUT_TOKEN: "200",
+        ...env,
+      },
+      path.join(repo, "website"),
+    );
+    const requests = readFileSync(requestLog, "utf8")
+      .split("\n")
+      .filter(Boolean);
+    return { code, output, requests };
+  }
+
+  const LATEST =
+    "https://api.github.com/repos/frostney/GocciaScript/releases/latest";
+
+  test("sends GITHUB_TOKEN", () => {
+    const { output, requests } = runWithStub({ GITHUB_TOKEN: "token-a" });
+    expect(requests[0]).toBe(`${LATEST} token-a`);
+    expect(output).toContain("GitHub answered HTTP 200 with GITHUB_TOKEN.");
+  });
+
+  test("sends GITHUB_ARTIFACT_TOKEN when it is the only one set", () => {
+    const { output, requests } = runWithStub({
+      GITHUB_ARTIFACT_TOKEN: "token-b",
+    });
+    expect(requests[0]).toBe(`${LATEST} token-b`);
+    expect(output).toContain(
+      "GitHub answered HTTP 200 with GITHUB_ARTIFACT_TOKEN.",
+    );
+  });
+
+  test("prefers GITHUB_TOKEN when both are set", () => {
+    const { requests } = runWithStub({
+      GITHUB_TOKEN: "token-a",
+      GITHUB_ARTIFACT_TOKEN: "token-b",
+    });
+    expect(requests[0]).toBe(`${LATEST} token-a`);
+  });
+
+  test("passes over an empty GITHUB_TOKEN", () => {
+    const { requests } = runWithStub({
+      GITHUB_TOKEN: "",
+      GITHUB_ARTIFACT_TOKEN: "token-b",
+    });
+    expect(requests[0]).toBe(`${LATEST} token-b`);
+  });
+
+  test("asks again without a token GitHub refuses, and decides on that answer", () => {
+    const { code, output, requests } = runWithStub({
+      GITHUB_ARTIFACT_TOKEN: "token-b",
+      STUB_STATUS_WITH_TOKEN: "401",
+    });
+    expect(requests.slice(0, 2)).toEqual([
+      `${LATEST} token-b`,
+      `${LATEST} none`,
+    ]);
+    expect(output).toContain(
+      "GitHub answered HTTP 401 with GITHUB_ARTIFACT_TOKEN.",
+    );
+    expect(output).toContain("Live site already vendors release 0.11.0.");
+    expect(code).toBe(0);
+  });
+
+  test("sends no token to a release address off api.github.com", () => {
+    const latest = writeFixture("latest-token.json", '{"tag_name": "0.11.0"}');
+    const { requests } = runWithStub({
+      GITHUB_TOKEN: "token-a",
+      GOCCIA_LATEST_RELEASE_URL: latest,
+    });
+    expect(requests.map((line) => line.split(" ")[1])).toEqual([
+      "none",
+      "none",
+    ]);
+  });
+
+  test("never prints the token", () => {
+    const { output } = runWithStub({
+      GITHUB_TOKEN: "token-a",
+      STUB_STATUS_WITH_TOKEN: "401",
+    });
+    expect(output).not.toContain("token-a");
+  });
+});

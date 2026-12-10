@@ -27,8 +27,14 @@
 # makes it idempotent: once a deployment has vendored the tag the check goes
 # quiet, however many deployments the release triggered on the way.
 #
-# GITHUB_TOKEN is used when set. Unauthenticated GitHub API access is 60
-# requests/hour per IP; on exhaustion this script fails toward building.
+# The GitHub token is GITHUB_TOKEN, or GITHUB_ARTIFACT_TOKEN when that is
+# unset or empty (the order website/src/lib/github.ts's githubToken keeps), and
+# goes to https://api.github.com/ only. A request GitHub refuses with it (401,
+# 403 or 429: a token it no longer accepts, or its limit) is sent once more
+# without it, and the log names the variable and the status. Unauthenticated
+# GitHub API access is 60 requests/hour per IP; on exhaustion this script fails
+# toward building. The build itself then vendors what the live site serves
+# instead of failing (scripts/fetch-binaries.ts).
 set -u
 
 target="${VERCEL_GIT_COMMIT_SHA:-HEAD}"
@@ -41,6 +47,13 @@ site_paths=(":(top)website" ":(top)README.md" ":(top)docs" ":(top)scripts/lib/ad
 repo="${GOCCIA_REPO:-frostney/GocciaScript}"
 latest_release_url="${GOCCIA_LATEST_RELEASE_URL:-https://api.github.com/repos/${repo}/releases/latest}"
 site_versions_url="${GOCCIA_SITE_VERSIONS_URL:-https://www.gocciascript.dev/api/versions}"
+
+github_token_variable=""
+if [ -n "${GITHUB_TOKEN:-}" ]; then
+  github_token_variable="GITHUB_TOKEN"
+elif [ -n "${GITHUB_ARTIFACT_TOKEN:-}" ]; then
+  github_token_variable="GITHUB_ARTIFACT_TOKEN"
+fi
 
 ensure_commit() {
   git cat-file -e "$1^{commit}" 2>/dev/null && return 0
@@ -58,15 +71,30 @@ ensure_commit() {
 }
 
 # Echo a URL's body, or nothing on any failure. The GitHub token goes to the
-# GitHub API only, never to the site.
+# GitHub API only, never to the site. Status lines go to stderr, since the
+# body is captured.
 fetch_url() {
   case "$1" in
     https://api.github.com/*)
-      if [ -n "${GITHUB_TOKEN:-}" ]; then
-        curl -fsS --max-time 10 --retry 1 \
+      if [ -n "$github_token_variable" ]; then
+        # The body, then the status on a line of its own.
+        answer="$(curl -sS --max-time 10 --retry 1 -w '\n%{http_code}' \
           -H "Accept: application/vnd.github+json" \
-          -H "Authorization: Bearer ${GITHUB_TOKEN}" "$1" 2>/dev/null
-        return
+          -H "Authorization: Bearer ${!github_token_variable}" "$1" 2>/dev/null)"
+        status="${answer##*$'\n'}"
+        echo "GitHub answered HTTP ${status} with ${github_token_variable}." >&2
+        case "$status" in
+          2??)
+            printf '%s' "${answer%$'\n'*}"
+            return 0
+            ;;
+          401 | 403 | 429)
+            echo "Retrying without a token." >&2
+            ;;
+          *)
+            return 1
+            ;;
+        esac
       fi
       curl -fsS --max-time 10 --retry 1 \
         -H "Accept: application/vnd.github+json" "$1" 2>/dev/null

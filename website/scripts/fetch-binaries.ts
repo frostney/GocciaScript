@@ -34,6 +34,22 @@
  * `checkVendorManifestFloor`. Individual tag failures stay warnings above
  * that floor.
  *
+ * The release lookups (`scripts/lib/release-lookup.ts`) ask GitHub's API,
+ * with `GITHUB_TOKEN`, or `GITHUB_ARTIFACT_TOKEN` when that is unset or
+ * empty, and the log names which variable a lookup used and the status of
+ * each attempt. A lookup GitHub refuses with the token (401, 403 or 429) is
+ * sent once more without it. Without a usable token the API allows 60
+ * requests an hour per address, which shared build hosts use up; when the
+ * releases list is refused then, the build does not fail: it vendors the
+ * tags the live site's `/api/versions` lists (`GOCCIA_SITE_VERSIONS_URL`),
+ * plus `nightly`, from their release download addresses, which that limit
+ * does not count, and says so in one warning line. Those archives are not
+ * checked against GitHub's digests, their entries carry no publication
+ * date, and such a build cannot learn of a release newer than the site
+ * serves (the ignore step builds again when GitHub's newest stable release is
+ * missing from the site). It fails only when the site's list cannot be read
+ * either, naming both refusals.
+ *
  * Set `SKIP_VENDOR_FETCH=1` to bypass when offline or when the binaries
  * have already been hand-placed under `vendor/`.
  *
@@ -43,11 +59,16 @@
  *   GOCCIA_PLAYGROUND_TAGS   — comma-separated tag list to vendor instead of
  *                              the precedence-picked set (debug only;
  *                              `nightly` is always implicitly included)
- *   GITHUB_TOKEN             — used as Bearer for higher-quota API calls.
- *                              Unauthenticated GitHub API access is 60
- *                              requests/hour per IP, which shared CI/build
- *                              IPs exhaust; set it in the Vercel project so
- *                              release listing never silently 403s.
+ *   GITHUB_TOKEN             — Bearer token for GitHub's API (and only for
+ *                              `https://api.github.com/`)
+ *   GITHUB_ARTIFACT_TOKEN    — the same, read when GITHUB_TOKEN is unset or
+ *                              empty
+ *   GOCCIA_GITHUB_API_URL    — the API root the lookups use (default:
+ *                              https://api.github.com; for stand-ins: no
+ *                              token is sent anywhere else)
+ *   GOCCIA_SITE_VERSIONS_URL — the live site's version list, read when
+ *                              GitHub refuses the releases list (default:
+ *                              https://www.gocciascript.dev/api/versions)
  *   ALLOW_NIGHTLY_ONLY_PLAYGROUND=1
  *                            — downgrade the deployability floor to a warning
  *                              (early-stage repo with no safe stable release)
@@ -69,7 +90,6 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { pickPrecedenceVersions } from "../src/lib/github";
 import {
   checkVendorManifestFloor,
   type VendorWasmModules,
@@ -80,6 +100,12 @@ import {
 } from "./ensure-generated-manifest";
 import { resolveArchiveBinaryNames } from "./lib/archive-binaries";
 import { probeVendoredEntries } from "./lib/probe-binary";
+import {
+  type GhAsset,
+  type GhRelease,
+  type LookupContext,
+  planReleases,
+} from "./lib/release-lookup";
 import {
   checkAssetDigest,
   pruneStagedEngines,
@@ -103,21 +129,6 @@ type PlatformAsset = {
   os: "linux" | "macos" | "windows";
   arch: "x64" | "arm64" | "x86";
   ext: "zip" | "tar.gz";
-};
-
-type GhAsset = {
-  name: string;
-  browser_download_url: string;
-  digest?: string | null;
-};
-
-type GhRelease = {
-  tag_name: string;
-  name?: string | null;
-  draft?: boolean;
-  prerelease?: boolean;
-  published_at?: string | null;
-  assets: GhAsset[];
 };
 
 type FeatureSet = {
@@ -177,47 +188,12 @@ function platformAsset(): PlatformAsset {
   throw new Error(`unsupported build host: ${p}/${a}`);
 }
 
-function ghHeaders(): Record<string, string> {
-  const headers: Record<string, string> = {
-    Accept: "application/vnd.github+json",
-    "X-GitHub-Api-Version": "2022-11-28",
-    "User-Agent": USER_AGENT,
-  };
-  if (process.env.GITHUB_TOKEN) {
-    headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
-  }
-  return headers;
-}
-
-async function fetchReleases(): Promise<GhRelease[]> {
-  const url = `https://api.github.com/repos/${REPO}/releases?per_page=30`;
-  const res = await fetch(url, { headers: ghHeaders() });
-  if (!res.ok) {
-    throw new Error(`releases list HTTP ${res.status} ${res.statusText}`);
-  }
-  return (await res.json()) as GhRelease[];
-}
-
-async function fetchSingleRelease(tag: string): Promise<GhRelease> {
-  const url = `https://api.github.com/repos/${REPO}/releases/tags/${encodeURIComponent(tag)}`;
-  const res = await fetch(url, { headers: ghHeaders() });
-  if (!res.ok) {
-    throw new Error(`release ${tag} HTTP ${res.status} ${res.statusText}`);
-  }
-  return (await res.json()) as GhRelease;
-}
-
-function pickStableTags(releases: GhRelease[]): string[] {
-  const stable: string[] = [];
-  for (const r of releases) {
-    if (r.draft || r.prerelease) continue;
-    const tag = r.tag_name;
-    if (typeof tag !== "string") continue;
-    if (tag.toLowerCase() === NIGHTLY_TAG.toLowerCase()) continue;
-    stable.push(tag);
-  }
-  return pickPrecedenceVersions(stable);
-}
+const lookupContext: LookupContext = {
+  fetch: (url, init) => fetch(url, init),
+  env: process.env,
+  log: (line) => console.log(`[fetch-binaries] ${line}`),
+  warn: (line) => console.warn(`[fetch-binaries] WARN: ${line}`),
+};
 
 function selectExplicitTags(): string[] | null {
   const raw = process.env.GOCCIA_PLAYGROUND_TAGS;
@@ -230,16 +206,20 @@ function selectExplicitTags(): string[] | null {
   return tags.filter((t) => t.toLowerCase() !== NIGHTLY_TAG.toLowerCase());
 }
 
+/** The platform archive's name: `gocciascript-<tag>-<os>-<arch>.<ext>` from
+ *  0.4.0 onward (and for nightly). Older releases don't ship the same
+ *  matrix; precedence picks always select the latest patch in each line, so
+ *  they are not picked. */
+function platformArchiveName(tag: string, asset: PlatformAsset): string {
+  return `gocciascript-${tag}-${asset.os}-${asset.arch}.${asset.ext}`;
+}
+
 function findAsset(
   release: GhRelease,
   asset: PlatformAsset,
   tag: string,
 ): GhAsset {
-  // Asset filenames follow `gocciascript-<tag>-<os>-<arch>.<ext>` from 0.4.0
-  // onward (and for nightly). Older releases don't ship the same matrix; we
-  // skip vendoring them in `pickStableTags` indirectly because precedence
-  // picks always select the latest patch in each line.
-  const wanted = `gocciascript-${tag}-${asset.os}-${asset.arch}.${asset.ext}`;
+  const wanted = platformArchiveName(tag, asset);
   const match = release.assets.find((a) => a.name === wanted);
   if (!match) {
     throw new Error(
@@ -539,22 +519,27 @@ async function main(): Promise<void> {
   }
 
   // Pick which stable tags to vendor. `GOCCIA_PLAYGROUND_TAGS` overrides for
-  // debugging; otherwise fall back to the precedence picker. Either way we
+  // debugging; otherwise the precedence picker over GitHub's releases, or
+  // over the live site's tags when GitHub refuses the list. Either way we
   // always include `nightly`.
-  const explicit = selectExplicitTags();
-  let stableTags: string[];
-  if (explicit) {
-    stableTags = explicit.slice(0, STABLE_PICKS);
-    console.log(
-      `[fetch-binaries] GOCCIA_PLAYGROUND_TAGS override: ${stableTags.join(", ")}`,
-    );
-  } else {
-    const releases = await fetchReleases();
-    stableTags = pickStableTags(releases);
-    console.log(
-      `[fetch-binaries] precedence picks: ${stableTags.join(", ") || "(none)"}`,
-    );
-  }
+  const plan = await planReleases(
+    {
+      repo: REPO,
+      nightlyTag: NIGHTLY_TAG,
+      explicitTags: selectExplicitTags()?.slice(0, STABLE_PICKS) ?? null,
+      assetNames: (tag) => [
+        platformArchiveName(tag, asset),
+        wasmArchiveName(tag),
+      ],
+    },
+    lookupContext,
+  );
+  const stableTags = plan.stableTags;
+  console.log(
+    plan.source === "explicit"
+      ? `[fetch-binaries] GOCCIA_PLAYGROUND_TAGS override: ${stableTags.join(", ")}`
+      : `[fetch-binaries] precedence picks${plan.source === "site" ? " (from the live site)" : ""}: ${stableTags.join(", ") || "(none)"}`,
+  );
 
   await mkdir(VENDOR_DIR, { recursive: true });
 
@@ -564,7 +549,7 @@ async function main(): Promise<void> {
   // in the manifest order — that mirrors the dropdown UX.
   for (const tag of stableTags) {
     try {
-      const release = await fetchSingleRelease(tag);
+      const release = await plan.release(tag);
       const cached = cachedByTag.get(tag) ?? null;
       const entry = await fetchOne(tag, release, asset, cached);
       versions.push(await withWasmModules(tag, release, entry, cached));
@@ -581,7 +566,7 @@ async function main(): Promise<void> {
   // matching the existing fail-loud behavior of fetch-nightly-binary.mjs.
   let nightlyEntry: ManifestEntry | null = null;
   try {
-    const release = await fetchSingleRelease(NIGHTLY_TAG);
+    const release = await plan.release(NIGHTLY_TAG);
     const cached = cachedByTag.get(NIGHTLY_TAG) ?? null;
     nightlyEntry = await withWasmModules(
       NIGHTLY_TAG,

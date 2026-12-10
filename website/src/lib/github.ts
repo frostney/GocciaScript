@@ -6,6 +6,32 @@ const GITHUB_RELEASES_API_URL =
 const GITHUB_RELEASES_LIST_URL =
   "https://api.github.com/repos/frostney/GocciaScript/releases?per_page=20";
 
+/** The variables a GitHub API token is read from, in order. The site's
+ *  hosting project sets `GITHUB_ARTIFACT_TOKEN`, which the test262 backfill
+ *  also reads; `GITHUB_TOKEN` wins when both are set. */
+export const GITHUB_TOKEN_VARIABLES = [
+  "GITHUB_TOKEN",
+  "GITHUB_ARTIFACT_TOKEN",
+] as const;
+
+export type GithubToken = {
+  /** The variable the token came from, for logs. Never log `value`. */
+  variable: (typeof GITHUB_TOKEN_VARIABLES)[number];
+  value: string;
+};
+
+/** The token GitHub API calls send: the first of `GITHUB_TOKEN_VARIABLES`
+ *  that is set and not empty, or `null` when none is. */
+export function githubToken(
+  env: Record<string, string | undefined> = process.env,
+): GithubToken | null {
+  for (const variable of GITHUB_TOKEN_VARIABLES) {
+    const value = env[variable];
+    if (value) return { variable, value };
+  }
+  return null;
+}
+
 export type ReleaseInfo = {
   tagName: string;
   name: string | null;
@@ -28,8 +54,9 @@ export async function fetchLatestRelease(): Promise<ReleaseInfo | null> {
       Accept: "application/vnd.github+json",
       "X-GitHub-Api-Version": "2022-11-28",
     };
-    if (process.env.GITHUB_TOKEN) {
-      headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
+    const token = githubToken();
+    if (token) {
+      headers.Authorization = `Bearer ${token.value}`;
     }
     const res = await fetch(GITHUB_RELEASES_API_URL, {
       headers,
@@ -143,8 +170,9 @@ export async function fetchRecentStableTags(count = 3): Promise<string[]> {
       Accept: "application/vnd.github+json",
       "X-GitHub-Api-Version": "2022-11-28",
     };
-    if (process.env.GITHUB_TOKEN) {
-      headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
+    const token = githubToken();
+    if (token) {
+      headers.Authorization = `Bearer ${token.value}`;
     }
     const res = await fetch(GITHUB_RELEASES_LIST_URL, {
       headers,
