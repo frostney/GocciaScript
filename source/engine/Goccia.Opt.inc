@@ -16,6 +16,8 @@ const
   vkNone = 0; vkInt = 1; vkDbl = 2; vkBool = 3; vkTag = 4;
   OPT_MISS_LIMIT = 2000;   { generic calls of a polymorphic call's dispatch before its regions go (OCode's onEmbed) }
   OPT_MAX_RESPECS = 8;     { regions a template drops for them }
+  OPT_QUICK_RETRIES = 3;   { a region whose first estimate failed with an upvalue's callee in it: asked again (another frame's
+                             callee may be one the tier inlines) }
 
   { nodes }
   onConst = 1; onEntry = 2; onPhi = 3;
@@ -7873,10 +7875,11 @@ begin
       N := OB[B].Nodes[K];
       case ON[N].Op of
         onAddI, onSubI, onMulI, onModI, onNegI, onAndI, onOrI, onXorI, onShlI, onShrI, onUShrI, onNotI,
-        onAddD, onSubD, onMulD, onDivD, onNegD, onCmpI, onCmpD, onNotB, onTAGet, onTASet, onArrGet, onArrSet, onLength, onMath: Inc(Gain);
+        onAddD, onSubD, onMulD, onDivD, onNegD, onCmpI, onCmpD, onNotB, onTAGet, onTASet, onArrGet, onArrSet, onLength: Inc(Gain);
         onUnbox, onFlush: Inc(Cost);
-        { an inlined call: its call and return gone; an allocation or add without the baseline's helper }
-        onInlGuard, onNewObj, onDVF64: Inc(Gain, OPT_INL_GAIN);
+        { an inlined call: its call and return gone; an allocation or add without the baseline's helper; a Math
+          native computed inline (its native call gone) }
+        onInlGuard, onNewObj, onDVF64, onMath: Inc(Gain, OPT_INL_GAIN);
         onPropSet: if (ON[N].Imm and PROP_ADD) <> 0 then Inc(Gain);
         { an embedded call clobbers every register the region holds values in (they move to r15 or slots) }
         onEmbed:
@@ -9044,6 +9047,9 @@ begin
   for R := 0 to IC^.PolyCount - 1 do ODblShapeAdd(OICEntry(IC, R)^.Shape);
 end;
 
+var
+  OQuickFailed: Boolean;   { OptCompile's False came from the first estimate (OQuickProfitable) }
+
 function OptCompile(Fr: PFrame; PC: Integer): Boolean;
 var Kinds: array of Byte; R, R1, R2, Iter, Attempt: Integer; Grew: Boolean; V: TValue; Code: Pointer; Tbl: PPtrUInt; K: Integer; IC: PPropIC;
   Again: Boolean;
@@ -9056,8 +9062,10 @@ begin
   OSpecFr := Fr;
   { the first estimate, before anything is built (most regions fail it) }
   if IsObject(Fr^.Closure) then OQClo := ObjOf(Fr^.Closure) else OQClo := nil;
+  OQuickFailed := False;
   if not OQuickProfitable(PC) then
   begin
+    OQuickFailed := True;
     OQClo := nil;
     if OptLog then WriteLn(ErrOutput, 'opt ', OptName(OT), ' pc ', PC, ' not profitable (quick)');
     Exit;
@@ -9552,6 +9560,31 @@ begin
   end;
 end;
 
+{ whether template T calls a function it read from an upvalue (the callee then differs between its closures: a
+  filter's callback), as far as the instructions before the call in its straight-line run show }
+function OHasUpvCall(T: PFuncTemplate): Boolean;
+var K, J, R: Integer;
+begin
+  Result := False;
+  for K := 0 to T^.CodeLen - 1 do
+  begin
+    if InsOp(T^.Code[K]) <> opCall then Continue;
+    R := Integer((T^.Code[K] shr 8) and $FFFF);
+    J := K - 1;
+    while (J >= 0) and (K - J <= 16) do
+    begin
+      if InsOp(T^.Code[J]) in [opJmp, opJT, opJF, opRet, opRetUndef, opYield] then Break;
+      if Integer((T^.Code[J] shr 8) and $FFFF) = R then
+      begin
+        if InsOp(T^.Code[J]) = opGetUpv then Exit(True);
+        if InsOp(T^.Code[J]) <> opMov then Break;
+        R := Integer((T^.Code[J] shr 24) and $FFFF);
+      end;
+      Dec(J);
+    end;
+  end;
+end;
+
 procedure OptMaybe(Fr: PFrame; PC: Integer); noinline;
 var Info: POptInfo; T: PFuncTemplate; Again: Boolean;
 begin
@@ -9612,7 +9645,14 @@ begin
   end
   else
   begin
-    Info^.Tried[PC] := 2;
+    { a first estimate that failed for the callees this frame's calls have, a callee read from an upvalue among
+      them: asked again a few times, each after a longer count, since the template's other closures may call ones
+      the tier inlines }
+    if OQuickFailed and OHasUpvCall(T) and (Info^.Tried[PC] < 20 + OPT_QUICK_RETRIES) then
+    begin
+      if Info^.Tried[PC] < 20 then Info^.Tried[PC] := 20 else Inc(Info^.Tried[PC]);
+    end
+    else Info^.Tried[PC] := 2;
     Inc(Info^.Fails);
     Info^.Count := OPT_HOT shl Min(Info^.Fails, 20);
   end;

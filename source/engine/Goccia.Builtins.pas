@@ -2438,6 +2438,24 @@ function M_Cbrt(Args: TArgs; Argc: Integer; var Res: TValue): Boolean; begin Res
 function M_MinMax(Args: TArgs; Argc: Integer; var Res: TValue; IsMax: Boolean): Boolean;
 var I: Integer; D, R: Double; AllInt: Boolean; IR: Int32;
 begin
+  if (Argc = 2) and IsNumber(Args[1]) and IsNumber(Args[2]) then
+  begin
+    if IsInt(Args[1]) and IsInt(Args[2]) then
+    begin
+      if (IntOf(Args[2]) > IntOf(Args[1])) = IsMax then Res := Args[2] else Res := Args[1];
+      Exit(True);
+    end;
+    R := NumOf(Args[1]);
+    D := NumOf(Args[2]);
+    if IsNaN(R) or IsNaN(D) then R := NaN
+    else if IsMax then
+    begin
+      if (D > R) or ((D = 0) and (R = 0) and (PQWord(@R)^ <> 0)) then R := D;
+    end
+    else if (D < R) or ((D = 0) and (R = 0) and (PQWord(@D)^ <> 0)) then R := D;
+    Res := MkNumber(R);
+    Exit(True);
+  end;
   AllInt := Argc > 0;
   for I := 1 to Argc do if not IsInt(Args[I]) then begin AllInt := False; Break; end;
   if AllInt then
