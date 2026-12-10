@@ -3,12 +3,14 @@
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import hashlib
 import json
 import math
 import os
 import re
+import shutil
 import signal
 import subprocess
 import tempfile
@@ -16,7 +18,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 from urllib.parse import quote
 
 
@@ -46,6 +48,10 @@ class TransientError(WaitError):
     """A temporary transport failure that may recover before the deadline."""
 
 
+class _DeadlineReached(WaitError):
+    """The wait's deadline or stop signal ended the active observation's budget."""
+
+
 # REST core requests a wait leaves unspent for the account's other work: the
 # publication guard, reviews and people. Below it, a wait observes nothing
 # more until the budget resets.
@@ -61,6 +67,11 @@ CORE_SHARE = 0.25
 SECONDARY_BACKOFF = 60
 # A retry for a follow-up read that is already due waits this long first.
 FOLLOW_UP_RETRY = 5
+# Homebrew unlinks a formula's old version before it links the new one, so
+# while `brew upgrade` replaces gh, gh is missing from PATH for a few seconds.
+# A program still missing after MISSING_GRACE seconds is taken to be absent.
+MISSING_GRACE = 60
+MISSING_POLL = 1
 NEXT_LINK = re.compile(r'<([^>]+)>\s*;\s*rel="next"')
 # A commit's full object ID: SHA-1, or SHA-256 in a repository that uses it.
 FULL_SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
@@ -186,6 +197,40 @@ def parse_included(stdout: str) -> tuple[int | None, dict[str, str], str]:
     return int(match.group(1)), headers, ""
 
 
+def run_present(
+    command: list[str], halt: Callable[[], bool] | None = None, **options: Any
+) -> subprocess.CompletedProcess[str]:
+    """subprocess.run(COMMAND), waiting up to MISSING_GRACE seconds while its program is missing from PATH.
+
+    Raises FileNotFoundError once that time has passed, or when a second
+    start in a row fails with the program on PATH: something else is
+    missing, such as the working directory or a script's interpreter.
+    HALT, checked before each look again, gives up early, even when the
+    program is back.
+    """
+    give_up = time.monotonic() + MISSING_GRACE
+    found = False
+    while True:
+        try:
+            return subprocess.run(command, **options)
+        except FileNotFoundError:
+            if halt is not None and halt():
+                raise
+            if shutil.which(command[0]) is not None:
+                # It may have been linked just after the failed start.
+                if found:
+                    raise
+                found = True
+                continue
+            found = False
+            left = give_up - time.monotonic()
+            if left <= 0:
+                raise
+            time.sleep(min(MISSING_POLL, left))
+            if halt is not None and halt():
+                raise
+
+
 class Gh:
     """`gh` calls that spend as little of the account's REST core budget as they can.
 
@@ -193,7 +238,10 @@ class Gh:
     304 Not Modified, which its primary rate limit does not count. Each REST
     answer reports the core budget left, which `pace` uses to slow a wait down.
     A wait sets `reserve`: with less than that left, a REST read raises
-    RateLimited without asking GitHub.
+    RateLimited without asking GitHub. A wait wraps each observation in
+    `observation(deadline, stop)` to give its requests one deadline budget; a
+    caller outside `observation()` can set `halt` to end a look for a missing
+    `gh` on PATH at its deadline.
     """
 
     def __init__(self, metrics: Metrics, timeout: int = 30, reserve: int | None = None) -> None:
@@ -209,31 +257,207 @@ class Gh:
         self.retry_at: float | None = None  # From a Retry-After header.
         self.spent = 0  # REST requests GitHub counted against the core budget
         self.paced_spent = 0
+        self.halt: Callable[[], bool] | None = None
+        self._stop: Callable[[], bool] | None = None
+        self.deadline: float | None = None
+        self._allowance_exhausted = False
+
+    def observation_deadline(self, deadline: float, now: float | None = None) -> float:
+        """One observation's time budget: the wait deadline, or one transport timeout when already past."""
+        now = time.time() if now is None else now
+        return deadline if now < deadline else now + self.timeout
+
+    @contextlib.contextmanager
+    def observation(
+        self,
+        deadline: float | None = None,
+        stop: Callable[[], bool] | None = None,
+        now: float | None = None,
+    ) -> Iterator[None]:
+        """Bind one observation to a single deadline budget, stop predicate, and allowance snapshot."""
+        now = time.time() if now is None else now
+        prev_deadline = self.deadline
+        prev_stop = self._stop
+        prev_halt = self.halt
+        prev_exhausted = self._allowance_exhausted
+        self.deadline = deadline
+        self._stop = stop
+        self._allowance_exhausted = self._allowance_spent(now)
+        self.halt = lambda: (
+            (stop is not None and stop())
+            or (deadline is not None and time.time() >= deadline)
+            or (prev_halt is not None and prev_halt())
+        )
+        try:
+            yield
+        finally:
+            self.deadline = prev_deadline
+            self._stop = prev_stop
+            self.halt = prev_halt
+            self._allowance_exhausted = prev_exhausted
+
+    def _allowance_spent(self, now: float) -> bool:
+        return (
+            self.core is not None
+            and now < self.core[1]
+            and self.window.get("allowance", 0) <= self.window.get("spent", 0)
+        )
+
+    def _rest_holds(
+        self,
+        now: float,
+        *,
+        include_reserve: bool = True,
+        include_allowance: bool = True,
+    ) -> list[tuple[float, str]]:
+        """Active REST holds as (until_epoch, reason) pairs."""
+        holds: list[tuple[float, str]] = []
+        if self.retry_at is not None and self.retry_at > now:
+            holds.append((self.retry_at, f"GitHub REST retry-after holds requests until {timestamp(self.retry_at)}"))
+        if include_reserve and self.core is not None and now < self.core[1]:
+            reset_at = self.core[1] + 1
+            if self.below_reserve(now):
+                holds.append((
+                    reset_at,
+                    f"{self.core[0]} REST requests left, under the {self.kept()} kept for other work, "
+                    "until the budget resets",
+                ))
+            elif include_allowance and self._allowance_spent(now):
+                holds.append((reset_at, "this wait has spent its REST allowance until the budget resets"))
+        return holds
+
+    def rest_hold_reason(self, now: float | None = None) -> str | None:
+        """Why a REST read must wait before calling GitHub, or None when it may go."""
+        now = time.time() if now is None else now
+        holds = self._rest_holds(
+            now,
+            include_reserve=self.reserve is not None,
+            include_allowance=self._allowance_exhausted,
+        )
+        return holds[0][1] if holds else None
+
+    def pacing(self, rest_primary: bool) -> tuple[Callable[[float], float], Callable[[], float | None] | None]:
+        """The (pace, not_before) pair for a wait: REST-primary waits honour REST holds between observations."""
+        if rest_primary:
+            return self.pace, self.not_before
+        return (lambda delay: self.pace(delay, hold_on_exhaustion=False)), None
 
     def call(self, args: list[str], stdin: str | None = None) -> subprocess.CompletedProcess[str]:
+        if self._stop is not None and self._stop():
+            raise _DeadlineReached("wait stopped before request")
+        timeout: float = self.timeout
+        if self.deadline is not None:
+            remaining = self.deadline - time.time()
+            if remaining <= 0:
+                raise _DeadlineReached("wait deadline reached before request")
+            timeout = min(timeout, remaining)
         self.metrics.api_requests += 1
         try:
-            return subprocess.run(
+            return run_present(
                 ["gh", *args],
+                halt=self.halt,
                 input=stdin,
                 text=True,
                 capture_output=True,
-                timeout=self.timeout,
+                timeout=timeout,
                 check=False,
             )
         except FileNotFoundError as error:
-            raise WaitError("gh is not installed or not on PATH") from error
+            if self.halt is not None and self.halt():
+                # The caller ends on its own terms: cancelled or at its deadline.
+                raise TransientError("gh is not on PATH") from error
+            if shutil.which("gh") is not None:
+                raise WaitError(f"gh could not run: {error}") from error
+            raise WaitError(f"gh is not installed or not on PATH: still missing after {MISSING_GRACE}s") from error
         except subprocess.TimeoutExpired as error:
-            raise TransientError(f"gh request timed out after {self.timeout}s") from error
+            if self.deadline is not None and time.time() >= self.deadline:
+                raise _DeadlineReached("wait deadline reached during request") from error
+            duration = f"{timeout:.1f}s" if timeout != self.timeout else f"{self.timeout}s"
+            raise TransientError(f"gh request timed out after {duration}") from error
+
+    HTTP_STATUS_RE = re.compile(r"\bHTTP (\d{3})\b", re.IGNORECASE)
+    RATE_LIMIT_MARKERS = ("rate limit", "rate-limit", "quota")
+    GRAPHQL_BACKEND_MARKERS = (
+        "something went wrong while executing your query",
+        "timed out",
+    )
+    TIMEOUT_MARKERS = (
+        "timed out",
+        "i/o timeout",
+        "tls handshake timeout",
+        "context deadline exceeded",
+        "timeout awaiting response headers",
+        "client.timeout exceeded",
+    )
+    # Transport, HTTP/2 stream, truncated-stream, and gateway drop markers.
+    TRANSIENT_MARKERS = (
+        *TIMEOUT_MARKERS,
+        "something went wrong while executing your query",
+        "connection reset",
+        "temporary failure",
+        "could not resolve host",
+        "bad gateway",
+        "service unavailable",
+        "gateway timeout",
+        "unexpected end of json input",
+        "unexpected eof",
+        "stream error: stream id",
+        "http2: transport:",
+        "http2: client connection",
+        "http2: server sent goaway",
+        "network is unreachable",
+        "broken pipe",
+    )
+
+    @classmethod
+    def _is_rate_limited_text(cls, lowered: str) -> bool:
+        return any(marker in lowered for marker in cls.RATE_LIMIT_MARKERS)
+
+    @classmethod
+    def _is_transient_text(cls, lowered: str) -> bool:
+        if any(marker in lowered for marker in cls.TRANSIENT_MARKERS):
+            return True
+        if lowered.endswith(": eof"):
+            return True
+        if "error connecting to " in lowered and "check your internet connection" in lowered:
+            return True
+        return False
+
+    @classmethod
+    def _classify_graphql_errors(cls, errors: Any) -> None:
+        message = json.dumps(errors, sort_keys=True)
+        lowered = message.lower()
+        if cls._is_rate_limited_text(lowered):
+            raise RateLimited(message)
+        if isinstance(errors, list) and errors and all(
+            isinstance(err, dict)
+            and str(err.get("type") or "").upper() != "NOT_FOUND"
+            and any(
+                marker in str(err.get("message") or "").lower()
+                for marker in cls.GRAPHQL_BACKEND_MARKERS
+            )
+            for err in errors
+        ):
+            raise TransientError(f"GitHub GraphQL transient error: {message}")
+        raise WaitError(f"GitHub GraphQL error: {message}")
 
     @staticmethod
-    def fail(completed: subprocess.CompletedProcess[str], body: str | None = None) -> None:
+    def fail(
+        completed: subprocess.CompletedProcess[str],
+        body: str | None = None,
+        status: int | None = None,
+    ) -> None:
         message = (completed.stderr or (completed.stdout if body is None else body)).strip()
         lowered = message.lower()
-        if "rate limit" in lowered or "rate-limit" in lowered or "quota" in lowered or "http 429" in lowered:
+        if status is None:
+            match = Gh.HTTP_STATUS_RE.search(message)
+            if match:
+                status = int(match.group(1))
+        if status == 429 or Gh._is_rate_limited_text(lowered):
             raise RateLimited(message or "GitHub API rate limit exceeded")
-        if any(marker in lowered for marker in ("timeout", "timed out", "connection reset", "temporary failure", "could not resolve host", "http 502", "http 503", "http 504")):
-            raise TransientError(message or "temporary GitHub transport failure")
+        client_error = status is not None and 400 <= status < 500 and status != 408
+        if status in (408, 502, 503, 504) or (not client_error and Gh._is_transient_text(lowered)):
+            raise TransientError(message or (f"temporary GitHub HTTP {status} failure" if status else "temporary GitHub transport failure"))
         raise WaitError(message or f"gh exited {completed.returncode}")
 
     @staticmethod
@@ -243,17 +467,26 @@ class Gh:
         except json.JSONDecodeError as error:
             raise WaitError("gh returned malformed JSON") from error
         if isinstance(payload, dict) and payload.get("errors"):
-            message = json.dumps(payload["errors"], sort_keys=True)
-            lowered = message.lower()
-            if "rate limit" in lowered or "rate-limit" in lowered or "quota" in lowered:
-                raise RateLimited(message)
-            raise WaitError(f"GitHub GraphQL error: {message}")
+            Gh._classify_graphql_errors(payload["errors"])
         return payload
 
     def run(self, args: list[str], stdin: str | None = None) -> Any:
         completed = self.call(args, stdin)
         if completed.returncode != 0:
-            self.fail(completed)
+            match = self.HTTP_STATUS_RE.search(completed.stderr or "")
+            status = int(match.group(1)) if match else None
+            if status is None or status < 400:
+                # Real `gh api graphql` exits 1 with HTTP 200 when the response
+                # contains `errors`, printing the JSON payload (with `type`) on stdout.
+                text = completed.stdout.strip()
+                if text.startswith("{"):
+                    try:
+                        payload = json.loads(text)
+                    except json.JSONDecodeError:
+                        payload = None
+                    if isinstance(payload, dict) and payload.get("errors"):
+                        self._classify_graphql_errors(payload["errors"])
+            self.fail(completed, status=status)
         return self.decode(completed.stdout)
 
     def note_rate(self, headers: dict[str, str], spent: bool = True) -> None:
@@ -282,12 +515,8 @@ class Gh:
     def not_before(self, now: float | None = None) -> float | None:
         """The earliest time GitHub's limits let this client's next REST read go, or None for now."""
         now = time.time() if now is None else now
-        times = [self.retry_at] if self.retry_at is not None and self.retry_at > now else []
-        if self.core is not None and now < self.core[1] and (
-            self.below_reserve(now) or self.window.get("allowance", 0) <= self.window.get("spent", 0)
-        ):
-            times.append(self.core[1] + 1)
-        return max(times) if times else None
+        holds = self._rest_holds(now, include_allowance=True)
+        return max(until for until, _ in holds) if holds else None
 
     def below_reserve(self, now: float | None = None) -> bool:
         now = time.time() if now is None else now
@@ -319,9 +548,9 @@ class Gh:
 
     def get(self, endpoint: str) -> tuple[Any, str | None]:
         """One REST page and the URL of the next, revalidated against its last ETag."""
-        if self.reserve is not None and self.below_reserve():
-            raise RateLimited(f"{self.core[0]} REST requests left, under the {self.kept()} kept for other work, "
-                              "until the budget resets")
+        hold = self.rest_hold_reason()
+        if hold is not None:
+            raise RateLimited(hold)
         cached = self.cached.get(endpoint)
         args = ["api", "--include", endpoint]
         if cached:
@@ -342,10 +571,10 @@ class Gh:
             self.spent += 1
             self.note_rate(headers)
             if status in (403, 429) and "retry-after" not in headers and headers.get("x-ratelimit-remaining") != "0":
-                if status == 429 or "rate limit" in (completed.stderr + body).lower():
+                if status == 429 or self._is_rate_limited_text((completed.stderr + body).lower()):
                     self.retry_at = max(self.retry_at or 0.0, time.time() + SECONDARY_BACKOFF)
         if completed.returncode != 0 or status is None or not 200 <= status < 300:
-            self.fail(completed, body)
+            self.fail(completed, body, status=status)
         payload = self.decode(body)
         link = NEXT_LINK.search(headers.get("link", ""))
         following = link.group(1) if link else None
@@ -379,33 +608,31 @@ class Gh:
             pages.append(page)
         return pages
 
-    def pace(self, interval: float, now: float | None = None) -> float:
+    def pace(self, interval: float, now: float | None = None, *, hold_on_exhaustion: bool = True) -> float:
         """The pause before the next observation, stretched while the core budget runs low.
 
         A window's allowance is CORE_SHARE of the budget above the reserve
         when this client first saw it. After an observation that spent some
         budget, the pause spreads what is left of the allowance evenly up to
-        the reset, at that observation's cost. With the allowance used up or
-        less than the reserve left, the next observation waits for the reset.
-        An observation that cost nothing keeps the interval. A Retry-After
-        GitHub sent is always honoured.
+        the reset, at that observation's cost. When HOLD_ON_EXHAUSTION is true
+        (REST-primary waits), an exhausted allowance, a budget below reserve, or
+        a Retry-After delays the next observation until the hold clears.
+        GraphQL-primary waits pass hold_on_exhaustion=False so they still pace
+        when an observation spends REST without stalling GraphQL on REST holds.
         """
         now = time.time() if now is None else now
         cost = self.spent - self.paced_spent
         self.paced_spent = self.spent
         wake = interval
-        if self.retry_at is not None and self.retry_at > now:
-            wake = max(wake, self.retry_at - now)
-        if self.core is None or now >= self.core[1]:
+        if hold_on_exhaustion:
+            for until, _ in self._rest_holds(now, include_allowance=False):
+                wake = max(wake, until - now)
+        if self.core is None or now >= self.core[1] or not cost:
             return wake
         until_reset = self.core[1] - now + 1
-        if self.below_reserve(now):
-            return max(wake, until_reset)
-        if not cost:
-            return wake
         left = self.window.get("allowance", 0) - self.window.get("spent", 0)
         if left < cost:
-            return max(wake, until_reset)
+            return max(wake, until_reset) if hold_on_exhaustion else wake
         return max(wake, min(until_reset, until_reset * cost / left))
 
 
@@ -871,14 +1098,14 @@ def result_envelope(
     reason: str,
 ) -> dict[str, Any]:
     return {
-        "schemaVersion": 1,
-        "kind": kind,
         "state": state,
         "reason": reason,
+        "kind": kind,
         "timestamp": utc_now(),
+        "schemaVersion": 1,
         "identity": identity,
-        "observation": observation,
         "metrics": metrics.result(),
+        "observation": observation,
     }
 
 
@@ -1005,75 +1232,81 @@ def wait_for_transition(
             if blocked >= deadline:
                 held = blocked
             nap(min(blocked, deadline) - time.time())
+        last_error: str | None = None
+
+        def base_checkpoint(**extra: Any) -> dict[str, Any]:
+            return {
+                "schemaVersion": 1,
+                "kind": kind,
+                "identity": identity,
+                "observation": prior.get("observation", {}) if prior else {},
+                "digest": prior.get("digest") if prior else None,
+                "reason": last_reason,
+                "updatedAt": utc_now(),
+                **extra,
+            }
+
+        def end_at_deadline(note: str | None = None, *, error: str | None = None) -> dict[str, Any]:
+            observation = prior.get("observation", {}) if prior else {}
+            result = result_envelope(
+                kind,
+                deadline_result[0],
+                identity,
+                observation,
+                metrics,
+                unmet(note) if note else unmet(),
+            )
+            extra: dict[str, Any] = {"terminalResult": result}
+            if error:
+                extra["connectivity"] = {"state": "unavailable", "error": error}
+            save(state_path, base_checkpoint(**extra))
+            return result
+
         while True:
             if stopped:
                 observation = prior.get("observation", {}) if prior else {}
                 result = result_envelope(kind, "cancelled", identity, observation, metrics, "interrupted")
-                save(state_path, {"schemaVersion": 1, "kind": kind, "identity": identity, "observation": observation, "digest": prior.get("digest") if prior else None, "reason": last_reason, "updatedAt": utc_now(), "terminalResult": result})
+                save(state_path, base_checkpoint(terminalResult=result))
                 return result
             if held is not None and time.time() >= deadline:
-                observation = prior.get("observation", {}) if prior else {}
                 at = datetime.fromtimestamp(held, timezone.utc).isoformat().replace("+00:00", "Z")
-                result = result_envelope(
-                    kind, deadline_result[0], identity, observation, metrics,
-                    unmet(f"the GitHub REST budget held the next observation until {at}"),
-                )
-                base = prior or {"schemaVersion": 1, "kind": kind, "identity": identity, "observation": {}, "digest": None}
-                save(state_path, {**base, "updatedAt": utc_now(), "terminalResult": result})
-                return result
+                return end_at_deadline(f"the GitHub REST budget held the next observation until {at}")
+            now = time.time()
             try:
-                observation = observe()
+                if isinstance(limits, Gh):
+                    with limits.observation(limits.observation_deadline(deadline, now), stop=lambda: stopped, now=now):
+                        observation = observe()
+                else:
+                    observation = observe()
+            except _DeadlineReached:
+                if stopped:
+                    continue
+                if time.time() >= deadline:
+                    note = (
+                        f"the last read failed: {last_error}"
+                        if last_error
+                        else ("the deadline passed before an observation completed" if not prior or not prior.get("observation") else None)
+                    )
+                    return end_at_deadline(note, error=last_error)
+                # Guards against wall-clock steps backwards between the raise and this check.
+                nap(min(interval, max(0.0, deadline - time.time())))
+                continue
             except (RateLimited, TransientError) as error:
+                if stopped:
+                    continue
+                last_error = str(error)
                 metrics.retries += 1
                 if time.time() >= deadline:
-                    observation = prior.get("observation", {}) if prior else {}
-                    result = result_envelope(
-                        kind,
-                        deadline_result[0],
-                        identity,
-                        observation,
-                        metrics,
-                        unmet(f"the last read failed: {error}"),
-                    )
-                    save(
-                        state_path,
-                        {
-                            "schemaVersion": 1,
-                            "kind": kind,
-                            "identity": identity,
-                            "observation": observation,
-                            "digest": prior.get("digest") if prior else None,
-                            "reason": last_reason,
-                            "updatedAt": utc_now(),
-                            "connectivity": {
-                                "state": "unavailable",
-                                "error": str(error),
-                            },
-                            "terminalResult": result,
-                        },
-                    )
-                    return result
+                    return end_at_deadline(f"the last read failed: {last_error}", error=last_error)
                 # A retry still looks again when the last observation asked to.
                 delay = follow_up(prior.get("observation") or {} if prior else {}, pause(), retry=True)
                 retry_at = min(deadline, time.time() + delay)
                 save(
                     state_path,
-                    {
-                        "schemaVersion": 1,
-                        "kind": kind,
-                        "identity": identity,
-                        "observation": prior.get("observation", {}) if prior else {},
-                        "digest": prior.get("digest") if prior else None,
-                        "reason": last_reason,
-                        "updatedAt": utc_now(),
-                        "connectivity": {
-                            "state": "retrying",
-                            "error": str(error),
-                        },
-                        "nextAttemptAt": datetime.fromtimestamp(
-                            retry_at, timezone.utc
-                        ).isoformat().replace("+00:00", "Z"),
-                    },
+                    base_checkpoint(
+                        connectivity={"state": "retrying", "error": str(error)},
+                        nextAttemptAt=datetime.fromtimestamp(retry_at, timezone.utc).isoformat().replace("+00:00", "Z"),
+                    ),
                 )
                 nap(min(delay, max(0.0, deadline - time.time())))
                 continue
@@ -1083,6 +1316,7 @@ def wait_for_transition(
                 base = prior or {"schemaVersion": 1, "kind": kind, "identity": identity, "observation": {}, "digest": None}
                 save(state_path, {**base, "updatedAt": utc_now()})
                 raise
+            last_error = None
             metrics.observations += 1
             delay = pause()
             terminal, reason = classify(observation)
@@ -1171,8 +1405,19 @@ def held_result(
     return result_envelope(kind, state, identity, prior.get("observation", {}) if same else {}, metrics, reason)
 
 
+def _sort_nested(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {key: _sort_nested(value[key]) for key in sorted(value)}
+    if isinstance(value, (list, tuple)):
+        return [_sort_nested(item) for item in value]
+    return value
+
+
 def emit(result: dict[str, Any], as_json: bool) -> None:
     if as_json:
-        print(json.dumps(result, sort_keys=True, separators=(",", ":")))
+        # Keep top-level envelope key order (state and reason first) so truncated
+        # single-line reads still show the verdict, while sorting nested values.
+        ordered = {key: _sort_nested(value) for key, value in result.items()}
+        print(json.dumps(ordered, separators=(",", ":")))
     else:
         print(f"{result['state']}: {result['reason']}")
