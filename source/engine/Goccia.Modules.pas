@@ -3145,7 +3145,8 @@ begin
   NSDeferHook := @DeferEval;
   AddRoot(@AMSCtor); AddRoot(@HostModSource); AddRoot(@JSModSourceProto);
   RealmVals([@AMSCtor, @HostModSource, @JSModSourceProto]);
-  JSModSourceKey := NewKeyAtom('%moduleSource', kfInternal);
+  { one per agent: a source object made before a ShadowRealm keeps its mark after the realm is made }
+  if not RealmInit then JSModSourceKey := NewKeyAtom('%moduleSource', kfInternal);
   { the module map and the pending dynamic imports belong to the agent's first realm }
   if RealmInit then Exit;
   Mods := TList<TModRec>.Create;
