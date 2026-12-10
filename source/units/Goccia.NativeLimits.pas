@@ -65,6 +65,7 @@ type
     const ATimeoutMilliseconds: Cardinal): Boolean;
 
 threadvar
+  { thread-owned: the embedder's native memory charge, set on the thread before or after its engine exists }
   NativeBytesHook: TNativeBytesHook;
   { Set by the engine (Goccia.VM) for the life of the thread's VM: what
     CheckNativeWork charges. }

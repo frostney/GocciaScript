@@ -108,6 +108,9 @@ type
     TestMode: Boolean;
     Bare: Boolean;
     Deterministic: Boolean;
+    { the thread runs a sandbox (Goccia.Sandbox SetSandbox) when the host is installed: its fs, goccia and
+      goccia:search modules are installed then }
+    Sandbox: Boolean;
   end;
 
   TGocciaEngine = class
@@ -437,6 +440,10 @@ type
   private
     FSettings: TGocciaHostSettings;
     FImage: TEngineImage;
+    { a sandbox template's builds: a sandbox each, made here (outside every arena) and apart, so a build that kept
+      its sandbox anywhere differs from the others there and the image is refused }
+    FCaptureBoxes: array[0..3] of TObject;
+    FCaptureBox: LongInt;
     function GetAvailable: Boolean;
     function GetReason: UnicodeString;
   public
@@ -465,7 +472,7 @@ uses
   Math, TimingUtils, BigInteger, Goccia.Temporal.TimeZone, Goccia.Engine, Goccia.Eval,
   Goccia.Promise, Goccia.Builtins, Goccia.BigIntV, Goccia.ObjModel, Goccia.FFI, Goccia.Fetch, Goccia.Compiler, Goccia.Sandbox, Goccia.Profile, Goccia.Profiler.Compile, Goccia.Weak,
   Goccia.HeapSnapshot, Goccia.Bytecode.Profile, Goccia.EngineFault, Goccia.DiagnosticPaths, Goccia.FileExtensions, Goccia.RegExpV{$IFDEF GOCCIA_FAULT_INJECTION}, Goccia.FaultInjection{$ENDIF},
-  Goccia.ThreadState;
+  Goccia.ThreadState, Goccia.Sandbox.Context;
 
 var
   { the Math.random seeds InstallHost made in this process (FreshRandomSeed's count), shared by every engine thread }
@@ -692,7 +699,8 @@ function SameHostSettings(const A, B: TGocciaHostSettings): Boolean;
 begin
   Result := CompareByte(A.Profile, B.Profile, SizeOf(TLangProfile)) = 0;
   Result := Result and (A.ConfigJson = B.ConfigJson) and (A.ExposeTimers = B.ExposeTimers) and
-    (A.TestMode = B.TestMode) and (A.Bare = B.Bare) and (A.Deterministic = B.Deterministic);
+    (A.TestMode = B.TestMode) and (A.Bare = B.Bare) and (A.Deterministic = B.Deterministic) and
+    (A.Sandbox = B.Sandbox);
 end;
 
 { GOCCIA_CLONE=1 (a test mode): every engine Create makes is a clone of one image of a bare engine (EngineInit), made
@@ -1224,6 +1232,7 @@ begin
   Result.TestMode := FTestMode;
   Result.Bare := FBare;
   Result.Deterministic := FDeterministic;
+  Result.Sandbox := SandboxActive;
 end;
 
 function TGocciaEngine.InstallHost(var Err: UnicodeString): Boolean;
@@ -2287,10 +2296,21 @@ end;
   for an engine with no capabilities, limits or callbacks; each input copied first, so the engine keeps nothing that
   is not its own }
 function BuildHostImage(Data: Pointer; var Err: UnicodeString): Boolean;
-var S: TGocciaHostSettings;
+var S: TGocciaHostSettings; T: TGocciaEngineTemplate; K: LongInt;
 begin
-  S := TGocciaHostSettings(Data^);
-  SetString(S.ConfigJson, PWideChar(TGocciaHostSettings(Data^).ConfigJson), Length(TGocciaHostSettings(Data^).ConfigJson));
+  T := TGocciaEngineTemplate(Data);
+  S := T.FSettings;
+  SetString(S.ConfigJson, PWideChar(T.FSettings.ConfigJson), Length(T.FSettings.ConfigJson));
+  if S.Sandbox then
+  begin
+    K := InterLockedIncrement(T.FCaptureBox) - 1;
+    if (K < 0) or (K > High(T.FCaptureBoxes)) then
+    begin
+      Err := 'engine template: more builds than sandboxes';
+      Exit(False);
+    end;
+    SetSandbox(TGocciaSandboxContext(T.FCaptureBoxes[K]));
+  end;
   EngineInit;
   if S.Deterministic then DeterministicClocks
   else SeedMathRandom(1);   { each clone takes a fresh seed (ApplyEngineSettings) }
@@ -2303,14 +2323,22 @@ end;
 
 procedure TeardownHostImage(Data: Pointer);
 begin
-  HostEngineDone(TGocciaHostSettings(Data^).Deterministic);
+  HostEngineDone(TGocciaEngineTemplate(Data).FSettings.Deterministic);
+  if TGocciaEngineTemplate(Data).FSettings.Sandbox then SetSandbox(nil);
 end;
 
 constructor TGocciaEngineTemplate.Create(const Settings: TGocciaHostSettings);
+var K: Integer;
 begin
   inherited Create;
   FSettings := Settings;
-  FImage := TEngineImage.Create(@BuildHostImage, @TeardownHostImage, @FSettings);
+  if FSettings.Sandbox then
+    for K := 0 to High(FCaptureBoxes) do FCaptureBoxes[K] := TGocciaSandboxContext.Create;
+  try
+    FImage := TEngineImage.Create(@BuildHostImage, @TeardownHostImage, Self);
+  finally
+    for K := 0 to High(FCaptureBoxes) do FreeAndNil(FCaptureBoxes[K]);
+  end;
 end;
 
 destructor TGocciaEngineTemplate.Destroy;

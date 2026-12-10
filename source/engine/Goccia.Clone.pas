@@ -459,12 +459,6 @@ type
   end;
   PDlPhdrInfo = ^TDlPhdrInfo;
   TPhdrCallback = function(Info: PDlPhdrInfo; Size: SizeUInt; Data: Pointer): LongInt; cdecl;
-  TGlobalScan = record
-    Lo, Hi: PtrUInt;
-    Found: PtrUInt;
-    Hits: Integer;
-  end;
-  PGlobalScan = ^TGlobalScan;
 
 function dl_iterate_phdr(Callback: TPhdrCallback; Data: Pointer): LongInt; cdecl; external 'c';
 
@@ -472,40 +466,62 @@ const
   PT_LOAD = 1;
   PF_W = 2;
 
-function ScanModule(Info: PDlPhdrInfo; Size: SizeUInt; Data: Pointer): LongInt; cdecl;
-var I: Integer; Ph: PElfPhdr; P, E: PPtrUInt; Scan: PGlobalScan;
+type
+  TGlobalSegment = record
+    Base: PPtrUInt;
+    Words: PtrInt;
+    Copy: array of PtrUInt;
+  end;
+  TGlobalCopy = array of TGlobalSegment;
+  PGlobalCopy = ^TGlobalCopy;
+
+{ the writable segments of every loaded module, word-aligned }
+function CopyModule(Info: PDlPhdrInfo; Size: SizeUInt; Data: Pointer): LongInt; cdecl;
+var I, N: Integer; Ph: PElfPhdr; P, E: PtrUInt; Copy: PGlobalCopy;
 begin
-  Scan := Data;
+  Copy := Data;
   for I := 0 to Info^.dlpi_phnum - 1 do
   begin
     Ph := PElfPhdr(PByte(Info^.dlpi_phdr) + I * SizeOf(TElfPhdr));
     if (Ph^.p_type <> PT_LOAD) or (Ph^.p_flags and PF_W = 0) then Continue;
-    P := PPtrUInt((Info^.dlpi_addr + Ph^.p_vaddr + 7) and not PtrUInt(7));
-    E := PPtrUInt(Info^.dlpi_addr + Ph^.p_vaddr + Ph^.p_memsz - 7);
-    while PtrUInt(P) < PtrUInt(E) do
-    begin
-      if (P^ >= Scan^.Lo) and (P^ < Scan^.Hi) then
-      begin
-        if Scan^.Hits = 0 then Scan^.Found := PtrUInt(P);
-        Inc(Scan^.Hits);
-      end;
-      Inc(P);
-    end;
+    P := (Info^.dlpi_addr + Ph^.p_vaddr + 7) and not PtrUInt(7);
+    E := (Info^.dlpi_addr + Ph^.p_vaddr + Ph^.p_memsz) and not PtrUInt(7);
+    if E <= P then Continue;
+    N := Length(Copy^);
+    SetLength(Copy^, N + 1);
+    Copy^[N].Base := PPtrUInt(P);
+    Copy^[N].Words := (E - P) div SizeOf(PtrUInt);
+    SetLength(Copy^[N].Copy, Copy^[N].Words);
+    Move(Pointer(P)^, Copy^[N].Copy[0], Copy^[N].Words * SizeOf(PtrUInt));
   end;
   Result := 0;
 end;
 
-{ the first global holding an address in [Lo, Hi), 0 for none }
-function GlobalPointingInto(Lo, Hi: PtrUInt; out Hits: Integer): PtrUInt;
-var Scan: TGlobalScan;
+{ a copy of the program's globals, taken before the capture's builds }
+function CopyGlobals: TGlobalCopy;
 begin
-  Scan.Lo := Lo;
-  Scan.Hi := Hi;
-  Scan.Found := 0;
-  Scan.Hits := 0;
-  dl_iterate_phdr(@ScanModule, @Scan);
-  Hits := Scan.Hits;
-  Result := Scan.Found;
+  Result := nil;
+  dl_iterate_phdr(@CopyModule, @Result);
+end;
+
+{ the first global the builds changed to an address in [Lo, Hi), 0 for none. Only a changed word counts: the
+  program's constant tables hold words that read as arena addresses by chance (two 32-bit code points near U+1000
+  make one), and a build that wrote no global left none pointing at its memory. }
+function GlobalPointingInto(const Before: TGlobalCopy; Lo, Hi: PtrUInt; out Hits: Integer): PtrUInt;
+var S: Integer; I: PtrInt; W: PtrUInt;
+begin
+  Result := 0;
+  Hits := 0;
+  for S := 0 to High(Before) do
+    for I := 0 to Before[S].Words - 1 do
+    begin
+      W := Before[S].Base[I];
+      if (W <> Before[S].Copy[I]) and (W >= Lo) and (W < Hi) then
+      begin
+        if Hits = 0 then Result := PtrUInt(@Before[S].Base[I]);
+        Inc(Hits);
+      end;
+    end;
 end;
 {$ENDIF}
 
@@ -572,7 +588,6 @@ begin
     except
       on E: Exception do
       begin
-        if GetEnvironmentVariable('GOCCIA_CLONE_DEBUG') <> '' then DumpExceptionBackTrace(StdOut);
         if IsEngineFault(E) then AbortOnEngineFault('engine image capture', E);
         Ok := False;
         Err := 'engine image capture: ' + UnicodeString(E.Message);
@@ -698,6 +713,9 @@ var
   Msg: UnicodeString;
   Started: Int64;
   Hits: Integer;
+  {$IFDEF LINUX}
+  Globals: TGlobalCopy;
+  {$ENDIF}
   procedure Refuse(const Why: UnicodeString);
   begin
     if FReason = '' then FReason := Why;
@@ -749,6 +767,9 @@ begin
       Refuse(Warm.Err);
       Exit;
     end;
+    {$IFDEF LINUX}
+    Globals := CopyGlobals;
+    {$ENDIF}
     for K := 0 to 2 do
     begin
       T[K] := TCaptureThread.Create(True);
@@ -802,10 +823,10 @@ begin
     if FReason = '' then
       for K := 0 to 2 do
       begin
-        W0 := GlobalPointingInto(PtrUInt(B0[K]), PtrUInt(B0[K]) + FUsed, Hits);
+        W0 := GlobalPointingInto(Globals, PtrUInt(B0[K]), PtrUInt(B0[K]) + FUsed, Hits);
         if W0 <> 0 then
         begin
-          Refuse(UnicodeString(Format('engine image: %d word(s) of the program''s globals point into the engine''s '
+          Refuse(UnicodeString(Format('engine image: %d word(s) of the program''s globals were set to point into the engine''s '
             + 'memory (the first at $%s)', [Hits, HexStr(W0, 16)])));
           Break;
         end;

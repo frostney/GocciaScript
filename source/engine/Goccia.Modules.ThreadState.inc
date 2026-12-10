@@ -24,8 +24,8 @@ ThreadStateAdd(HostModuleKey, SizeOf(HostModuleKey), 'Goccia.Modules.HostModuleK
 ThreadStateAdd(HostModuleWithoutSource, SizeOf(HostModuleWithoutSource), 'Goccia.Modules.HostModuleWithoutSource');
 ThreadStateAdd(HostFileFormats, SizeOf(HostFileFormats), 'Goccia.Modules.HostFileFormats');
 ThreadStateAdd(HostResolve, SizeOf(HostResolve), 'Goccia.Modules.HostResolve');
-ThreadStateAdd(FileRead, SizeOf(FileRead), 'Goccia.Modules.FileRead');
-ThreadStateAdd(FileTime, SizeOf(FileTime), 'Goccia.Modules.FileTime');
+{ thread-owned: Goccia.Modules.FileRead }
+{ thread-owned: Goccia.Modules.FileTime }
 ThreadStateAdd(ContentCheck, SizeOf(ContentCheck), 'Goccia.Modules.ContentCheck');
 ThreadStateAdd(ContentRefused, SizeOf(ContentRefused), 'Goccia.Modules.ContentRefused');
 ThreadStateAdd(LoadingUnsupported, SizeOf(LoadingUnsupported), 'Goccia.Modules.LoadingUnsupported');

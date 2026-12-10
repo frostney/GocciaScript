@@ -16,6 +16,9 @@ uses
   Goccia.Engine,
   Goccia.Eval,
   Goccia.Instructions,
+  Goccia.Modules,
+  Goccia.Sandbox.Context,
+  Goccia.Sandbox.Modules,
   Goccia.VM,
   Goccia.ThreadCleanupRegistry,
   TimingUtils;
@@ -37,6 +40,23 @@ end;
 
 procedure TeardownBare(Data: Pointer);
 begin
+  EngineDone;
+end;
+
+var
+  { a build that leaves a global pointing at its memory: the capture must refuse it where it scans globals }
+  Leaked: Pointer;
+
+function BuildLeaky(Data: Pointer; var Err: UnicodeString): Boolean;
+begin
+  EngineInit;
+  Leaked := GetMem(64);
+  Result := True;
+end;
+
+procedure TeardownLeaky(Data: Pointer);
+begin
+  FreeMem(Leaked);
   EngineDone;
 end;
 
@@ -216,6 +236,99 @@ begin
   end;
 end;
 
+{ a thread's own file source, set before its engine exists (SetFileReadHook): it serves /served.js only }
+function ServeFile(const Path: UnicodeString; var B: RawByteString): Boolean;
+begin
+  Result := Path = '/served.js';
+  if Result then B := 'export const v = "served";' else B := '';
+end;
+
+type
+  { one thread, engines from a template in turn, its file source set before each: the clone (on a thread an engine
+    used, from the second on) keeps it, as a built engine does }
+  THookThread = class(TThread)
+  protected
+    procedure Execute; override;
+  public
+    Template: TGocciaEngineTemplate;
+    Results: array of UnicodeString;
+    Clones: Integer;
+  end;
+
+procedure THookThread.Execute;
+var
+  K: Integer; E: TGocciaEngine; R: TGocciaRunResult; PrepErr: UnicodeString;
+  Ctx: TGocciaSandboxContext; Resolver: TGocciaSandboxModuleResolver;
+begin
+  { the resolver finds /served.js in a file system of its own (no sandbox runs: the thread's source serves it) }
+  Ctx := TGocciaSandboxContext.Create;
+  Ctx.Fs.WriteAllText('/served.js', 'export const v = "from the resolver file system";');
+  Resolver := TGocciaSandboxModuleResolver.Create(Ctx.Fs, '/');
+  for K := 1 to 3 do
+  begin
+    SetFileReadHook(ServeFile);
+    try
+      if Template <> nil then E := Template.NewEngine else E := TGocciaEngine.Create;
+      try
+        if not E.PrepareHost(PrepErr) then
+        begin
+          SetLength(Results, Length(Results) + 1);
+          Results[High(Results)] := 'prepare: ' + PrepErr;
+          Continue;
+        end;
+        if E.Cloned then Inc(Clones);
+        E.Resolver := Resolver;
+        E.SourceKind := gskModule;
+        E.ResultForm := grfString;
+        R := E.Run('/main.js', 'import { v } from "./served.js"; v;');
+        SetLength(Results, Length(Results) + 1);
+        if R.Ok then Results[High(Results)] := UnicodeString(R.ResultText)
+        else Results[High(Results)] := 'error: ' + UnicodeString(R.ErrorMessage);
+      finally
+        E.Free;
+      end;
+    finally
+      SetFileReadHook(nil);
+    end;
+  end;
+  Resolver.Free;
+  Ctx.Free;
+  RunThreadvarCleanups;
+end;
+
+{ on the calling thread: a hot function over a new global AName, run on an engine from ATemplate (or built with its
+  settings); its result and the function's JIT state. The main thread holds the JIT (it loaded Goccia.VM), so where
+  the JIT is built a clone must compile as a built engine does. }
+function RunHot(ATemplate: TGocciaEngineTemplate; const ASettings: TGocciaHostSettings; const AName: UnicodeString;
+  out ACloned: Boolean): UnicodeString;
+var E: TGocciaEngine; R: TGocciaRunResult; Closure: TValue; T: PFuncTemplate; PrepErr: UnicodeString;
+begin
+  if ATemplate <> nil then E := ATemplate.NewEngine
+  else
+  begin
+    E := TGocciaEngine.Create;
+    E.Profile := ASettings.Profile;
+  end;
+  try
+    if not E.PrepareHost(PrepErr) then Exit('prepare: ' + PrepErr);
+    ACloned := E.Cloned;
+    E.ResultForm := grfString;
+    R := E.Run('hot-' + AName + '.js', 'globalThis.' + AName + ' = (n) => { const o = { n, s: "k" + (n % 5) }; ' +
+      'return o.n + o.s.length; }; let sum = 0; for (let i = 0; i < 5000; i++) sum += ' + AName + '(i); ' +
+      'String(sum) + [1, 2, 3].map((x) => x * sum).join(",");');
+    if not R.Ok then Exit('error: ' + UnicodeString(R.ErrorMessage));
+    Result := UnicodeString(R.ResultText);
+    if GetV(GlobalObj, AtomOf(AName), Closure) and IsObject(Closure) and (ObjOf(Closure)^.OKind = okFunction) then
+    begin
+      T := PFuncTemplate(ObjOf(Closure)^.Native);
+      if (T^.JitState = 1) and (T^.Jit <> nil) then Result := Result + ' compiled' else Result := Result + ' interpreted';
+    end
+    else Result := Result + ' no closure';
+  finally
+    E.Free;
+  end;
+end;
+
 var
   Image: TEngineImage;
   Template: TGocciaEngineTemplate;
@@ -226,6 +339,9 @@ var
   Nanos, BuildNs, CloneNs: Int64;
   Err: UnicodeString;
   S: TEngineImageStats;
+  Hot, HotClone: UnicodeString;
+  HookThread: THookThread;
+  WasCloned: Boolean;
 
 procedure Fail(const Msg: UnicodeString);
 begin
@@ -281,6 +397,20 @@ begin
   finally
     Image.Free;
   end;
+  { a global the builds set to their memory: refused on Linux, the one platform that scans the program's globals }
+  {$IFDEF LINUX}
+  if EngineCloningSupported then
+  begin
+    Image := TEngineImage.Create(@BuildLeaky, @TeardownLeaky, nil);
+    try
+      if Image.Available then Fail('an image whose builds left a global pointing at their memory was taken')
+      else if Pos('globals', Image.Reason) = 0 then Fail('leaky image refused for another reason: ' + Image.Reason);
+    finally
+      Image.Free;
+    end;
+    Leaked := nil;
+  end;
+  {$ENDIF}
   { templates: the host installed, in the default and the deterministic profile }
   for Det := False to True do
   begin
@@ -318,6 +448,63 @@ begin
       Template.Free;
     end;
   end;
+  { a thread's own file source, set before each engine, outlives the clones made over it as it outlives built engines }
+  for Det := False to True do
+  begin
+    if Det then Template := TGocciaEngineTemplate.Create(DefaultHostSettings) else Template := nil;
+    HookThread := THookThread.Create(True, 64 * 1024 * 1024);
+    try
+      HookThread.Template := Template;
+      HookThread.Start;
+      HookThread.WaitFor;
+      if not Det then Want := Copy(HookThread.Results)
+      else
+      begin
+        WriteLn('over a thread''s file source: ', string.Join(', ', HookThread.Results));
+        if Length(HookThread.Results) <> Length(Want) then Fail('the file source threads ran differently');
+        for I := 0 to High(HookThread.Results) do
+          if (I > High(Want)) or (HookThread.Results[I] <> Want[I]) then
+            Fail(Format('engine %d over a thread''s file source: %s, built: %s', [I + 1, HookThread.Results[I],
+              Want[I]]));
+        if Template.Available and (HookThread.Clones <> 3) then
+          Fail(Format('%d of 3 engines over a thread''s file source were clones', [HookThread.Clones]));
+      end;
+    finally
+      HookThread.Free;
+      Template.Free;
+    end;
+  end;
+  { the main thread, which holds the JIT: clones and built engines in turn, then under GCStress (a collection at
+    every allocation moves what a clone copied in) }
+  Settings := DefaultHostSettings;
+  Settings.Profile.ForLoop := True;
+  Template := TGocciaEngineTemplate.Create(Settings);
+  try
+    for Det := False to True do
+    begin
+      GCStress := Det;
+      try
+        for K := 1 to 3 do
+        begin
+          Hot := RunHot(nil, Settings, 'built' + IntToStr(K), WasCloned);
+          HotClone := RunHot(Template, Settings, 'clone' + IntToStr(K), WasCloned);
+          if Template.Available and not WasCloned then Fail('a main-thread template engine was built');
+          if HotClone <> Hot then
+            Fail(Format('main thread (GCStress %s), engine %d: clone %s, built %s', [BoolToStr(Det, True), K, HotClone,
+              Hot]));
+          if K = 1 then
+            WriteLn(Format('main thread (GCStress %s): %s', [BoolToStr(Det, True), HotClone]));
+        end;
+      finally
+        GCStress := False;
+      end;
+    end;
+  finally
+    Template.Free;
+  end;
+  { a thread's caches made by its last engine live in that engine's arena until the thread's cleanups run (a thread's
+    end, or its next clone): the main thread runs them here }
+  RunThreadvarCleanups;
   if EngineCloneArenasHeld <> 0 then
     Fail(Format('%d arena(s) still held after every template engine ended', [EngineCloneArenasHeld]));
   if Failures > 0 then

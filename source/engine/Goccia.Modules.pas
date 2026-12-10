@@ -388,7 +388,9 @@ threadvar
   HostModuleKey, HostModuleWithoutSource: THostModuleKeyHook;
   HostFileFormats: Boolean;
   HostResolve: THostResolveHook;
+  { thread-owned: the thread's file source (SetFileReadHook: a sandbox, an embedder), set before its engine exists }
   FileRead: TFileReadHook;
+  { thread-owned: set with FileRead }
   FileTime: TFileTimeHook;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
