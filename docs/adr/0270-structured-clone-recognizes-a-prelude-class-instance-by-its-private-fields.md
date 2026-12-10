@@ -82,8 +82,8 @@ they make, stamped by a slots class whose parent no script reaches. `AbortSignal
 `Object.setPrototypeOf(AbortSignal, class { constructor() { return victim; } })` the call `AbortSignal.abort()`
 returned `victim` as a signal. It is now built the same way: a slots class holds its fields, and the public class,
 defined inside it, extends `null`, while `AbortSignal` and its prototype still inherit from `EventTarget` and
-`EventTarget.prototype`. `DOMException`, `Blob` and `File` extend another class too, but a script reaches only the
-Proxy in front of each, never the class.
+`EventTarget.prototype`. `DOMException` and `File` extend another class too, but a script reaches only the Proxy in
+front of each, never the class.
 
 How it holds the six:
 
@@ -145,5 +145,5 @@ Four other ways were weighed:
   construct every built-in. [Adding built-in types](../adding-built-in-types.md#step-3-structuredclone-and-heap-snapshots)
   says so.
 - A new prelude built-in must not reach its parent's constructor through a [[Prototype]] a script can replace: it
-  extends `null` and stamps an object it made, as `Event` does.
+  extends `null` and stamps an object it made, as `CustomEvent` and `AbortSignal` do.
 - A script's own private fields are not marked, so an instance of a script class is cloned as before.

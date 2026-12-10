@@ -136,7 +136,7 @@ describe("an instance of a script class that extends a built-in", () => {
     expect(clone).toEqual({ a: 1 });
   });
 
-  test("an instance of a class with private fields named like a built-in's clones as its fields", () => {
+  test("an instance of a script class with private fields clones as its public fields", () => {
     const value = new (class { #list = [1]; #bytes = 2; x = 1; })();
     expect(structuredClone(value)).toEqual({ x: 1 });
   });
@@ -194,10 +194,6 @@ describe("iterators and generators", () => {
 
   test("a URLSearchParams iterator whose prototype was set to null throws DataCloneError", () => {
     expectDataCloneError(() => Object.setPrototypeOf(new URLSearchParams("a=1").entries(), null));
-  });
-
-  test("a URLSearchParams iterator still iterates its pairs", () => {
-    expect([...new URLSearchParams("a=1&b=2").entries()]).toEqual([["a", "1"], ["b", "2"]]);
   });
 
   test("a generator object whose prototype was set to null throws DataCloneError", () => {

@@ -3665,9 +3665,9 @@ end;
 { ---- installing the preludes ---- }
 
 { calls the prelude's function value (Source's completion) with the Argc temp roots from Base; Res its result. Kind
-  says what the prelude is (Goccia.Instructions' TPreludeKind): pkBuiltins for one that defines global objects of the
-  web platform or the host, pkLibrary for a module library's source (a goccia:* or node:* module that defines no
-  global). }
+  says what the prelude is (Goccia.Instructions' TPreludeKind): pkBuiltins for one that defines built-in objects of
+  the web platform or the host, pkLibrary for a library module's source (node:async_hooks, goccia:test and the like,
+  whose classes are ordinary classes). }
 function CallPrelude(const Name, Source: UnicodeString; Kind: TPreludeKind; Base, Argc: Integer; var Res: TValue;
   var Err: UnicodeString): Boolean;
 var T: PFuncTemplate; Clo, Fn, S: TValue; A: array[0..15] of TValue; I: Integer;

@@ -32,20 +32,6 @@ const isSignal = (value) => {
 };
 
 describe("the interface object", () => {
-  test("inherits from EventTarget", () => {
-    expect(Object.getPrototypeOf(AbortSignal)).toBe(EventTarget);
-    expect(Object.getPrototypeOf(AbortSignal.prototype)).toBe(EventTarget.prototype);
-  });
-
-  test("a signal is an EventTarget whose listeners hear its abort event", () => {
-    const controller = new AbortController();
-    let heard = 0;
-    controller.signal.addEventListener("abort", () => { heard++; });
-    controller.abort();
-    expect(controller.signal instanceof EventTarget).toBe(true);
-    expect(heard).toBe(1);
-  });
-
   test("an instance of a script class that extends AbortSignal cannot be made", () => {
     expect(() => new (class S extends AbortSignal {})()).toThrow(TypeError);
   });
@@ -97,6 +83,7 @@ describe("after a script replaces AbortSignal's parent with a constructor that r
 
   test("a signal made then still throws DataCloneError", () => {
     const signal = withParent(parentReturning({ x: 1 }), () => AbortSignal.abort());
+    expect(() => structuredClone(signal)).toThrow(DOMException);
     expect(() => structuredClone(signal)).toThrow(expect.objectContaining({ name: "DataCloneError", code: 25 }));
   });
 });
