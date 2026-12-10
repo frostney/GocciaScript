@@ -10,7 +10,7 @@
  *   npx tsx scripts/doc-checks/markdown-files.self-test.ts
  */
 
-import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "fs";
+import { mkdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "fs";
 import { spawnSync } from "child_process";
 import { dirname, join, relative } from "path";
 import { clean, mkdtemp } from "../test-cli/tmpdir";
@@ -86,6 +86,20 @@ try {
     "docs/page.mdx",
     "docs/untracked.md",
   ]);
+
+  // The same tree reached through a symlinked path, as a temp directory under
+  // macOS's /var is: a link's resolved target must still match the listed file.
+  const linkedRoot = `${root}-linked`;
+  symlinkSync(root, linkedRoot, "dir");
+  try {
+    expectFiles(
+      "git checkout: through a symlinked path the symlinked duplicate is still dropped",
+      discover(linkedRoot),
+      inGit,
+    );
+  } finally {
+    unlinkSync(linkedRoot);
+  }
 
   // A git failure inside a work tree must not fall back to the walk, which
   // would scan the gitignored copy.

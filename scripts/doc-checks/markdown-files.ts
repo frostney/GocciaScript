@@ -87,7 +87,12 @@ export const findMarkdownFiles = (root: string, dir: string): string[] => {
     if (lstatSync(full).isSymbolicLink()) links.push(full);
     else files.push(full);
   }
-  const seen = new Set(files);
+  if (links.length === 0) return files;
+  // realpathSync resolves every symlink on the way to a link's target, so the
+  // listed files are resolved the same way before the two are compared. A tree
+  // reached through a symlinked path (macOS's /var, a linked project directory)
+  // would otherwise list the link beside its target.
+  const seen = new Set(files.map((file) => realpathSync(file)));
   for (const link of links) {
     const real = realpathSync(link);
     if (!seen.has(real)) {

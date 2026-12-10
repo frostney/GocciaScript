@@ -949,18 +949,18 @@ Source parsed, or a pattern compiled, where the native stack is already deep, su
 
 ## Strictness Guarantees
 
-GocciaScript operates in an implicit strict mode (see [Errors](errors.md) for the full error type reference):
+GocciaScript operates in an implicit strict mode (see [Errors](errors.md) for the full error type reference). Three kinds of code are non-strict, each unless it has a `"use strict"` directive (one of the string statements it starts with, not only the first): script source under `--compat-non-strict-mode`, where a class, its name included, a function with that directive and an import binding stay strict; and, in every profile, the body of a function that the `Function` constructor or one of its generator and async counterparts (`GeneratorFunction`, `AsyncFunction`, `AsyncGeneratorFunction`) made, and the source given to `ShadowRealm.prototype.evaluate`. Such a body or source is parsed as code of its own (ES2026 §20.2.1.1.1 CreateDynamicFunction; the ShadowRealm proposal's PerformShadowRealmEval), so it is non-strict also when strict code or a module made the call. Strict code guarantees the following, and "non-strict" below means any of the three:
 
-- All variables must be declared before use.
+- All variables must be declared before use; in non-strict code an assignment to an undeclared name creates a global property instead.
 - Duplicate parameter names are forbidden.
-- Binding or assigning to `eval` or `arguments`, and a legacy octal escape (`\1`, `\07`, `\0` before a digit), `\8` or `\9` in a string literal that is an expression, a property, class member or destructuring key, an enum member name, a module specifier, an import or export name, or an import attribute's key or value, is a `SyntaxError` unless the code is non-strict script code (`--compat-non-strict-mode`); a class, its name included, a `"use strict"` function and an import binding stay strict there. A string in a type annotation (`type T = "\1"`, a string-named member of an interface or of an object type) is erased with the annotation and is not checked. A type-only import specifier (`import { type eval }`) binds no variable and may have either name, as in TypeScript. The body of a function made by the `Function` constructor is non-strict code unless it says `"use strict"`.
+- Binding or assigning to `eval` or `arguments`, and a legacy octal escape (`\1`, `\07`, `\0` before a digit), `\8` or `\9` in a string literal that is an expression, a property, class member or destructuring key, an enum member name, a module specifier, an import or export name, or an import attribute's key or value, is a `SyntaxError` unless the code is non-strict. A string in a type annotation (`type T = "\1"`, a string-named member of an interface or of an object type) is erased with the annotation and is not checked. A type-only import specifier (`import { type eval }`) binds no variable and may have either name, as in TypeScript.
 - Temporal Dead Zone is enforced for `let`/`const`.
 - `const` reassignment throws `TypeError`.
 - Accessing undeclared variables throws `ReferenceError`.
-- Assigning to read-only properties, setter-less accessors, or non-extensible objects throws `TypeError` unless script source `--compat-non-strict-mode` is enabled.
-- Deleting an unqualified identifier or non-configurable property is an error unless script source `--compat-non-strict-mode` is enabled.
-- `this` is `undefined` in standalone function calls unless script source `--compat-non-strict-mode` is enabled.
-- Modules remain strict regardless of `--compat-non-strict-mode`.
+- Assigning to read-only properties, setter-less accessors, or non-extensible objects throws `TypeError` unless the code is non-strict.
+- Deleting an unqualified identifier or non-configurable property is an error unless the code is non-strict.
+- `this` is `undefined` in standalone function calls unless the called function is non-strict.
+- A module's own code remains strict regardless of `--compat-non-strict-mode`.
 - Symbol values cannot be implicitly converted to strings or numbers — throws `TypeError`.
 
 ### `this` Binding (Strict Mode Semantics)
@@ -975,8 +975,8 @@ GocciaScript follows ECMAScript strict mode `this` semantics:
 | Shorthand method (`method() {}`) | Call-site object (the receiver) |
 | Class method | Call-site object (the instance) |
 | Getter/setter | Call-site object |
-| Standalone function call | `undefined` by default; `globalThis` for ordinary functions with script source `--compat-non-strict-mode` |
-| `fn.call(thisArg)` / `fn.apply(thisArg)` | Explicit `thisArg`; nullish `thisArg` becomes `globalThis` for ordinary functions with script source `--compat-non-strict-mode` |
+| Standalone function call | `undefined` by default; `globalThis` for an ordinary function that is [non-strict](#strictness-guarantees) |
+| `fn.call(thisArg)` / `fn.apply(thisArg)` | Explicit `thisArg`; nullish `thisArg` becomes `globalThis` for an ordinary function that is non-strict |
 | `fn.bind(thisArg)` | Bound `thisArg` |
 
 Arrow functions **never** receive their own `this` — they always inherit from their defining scope:
