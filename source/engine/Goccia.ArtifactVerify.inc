@@ -11,7 +11,7 @@
 
 const
   { the instructions that trust a register's kind and are checked only in Execute (Goccia.VM's Opd* checks; opDefField
-    is checked in every tier) }
+    and opDefEnumMember are checked in every tier) }
   KIND_TRUSTING_OPS = [opArrPush, opArrHole, opArrSpread, opCallV, opNewV, opSuperCallV, opObjSpread, opCopyDataProps,
     opDefProp, opDefPropC, opDefMethod, opDefMethodC, opDefGetter, opDefSetter, opDefGetterC, opDefSetterC,
     opDefFieldC, opSetProtoLit, opSetFnName, opSetHome, opClassSetup, opClassField, opSuperCallUp,
@@ -290,7 +290,7 @@ begin
           Reg(C);
         end;
       opPrivIn: begin Reg(A); Reg(B); Reg(C); end;
-      opDefField: begin Reg(A); Reg(B); IC(C); end;
+      opDefField, opDefEnumMember: begin Reg(A); Reg(B); IC(C); end;
       opDefFieldC: begin Reg(A); Reg(B); Reg(C); end;
       opSetHome: begin Reg(A); Reg(B); end;
       opYieldStar: begin Reg(A); Regs(B, 4); end;

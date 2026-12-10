@@ -599,6 +599,15 @@ begin
   Result := True;
 end;
 
+{ EnumMemberHook: an enum member's DefinePropertyOrThrow (proposal-enum's desugaring, Object.defineProperty with the
+  member's value, not writable, enumerable, not configurable) }
+function EnumMemberOM(O: TValue; Key: PStr; V: TValue): Boolean;
+var D: TPropDesc;
+begin
+  DataDesc(D, V, False, True, False);
+  Result := DefinePropertyOrThrow(O, Key, D);
+end;
+
 function DefineOwnPropertyV(O: TValue; Key: PStr; const DIn: TPropDesc; var Ok: Boolean): Boolean;
 var P: PObj; Cur, M, D: TPropDesc; Found, Mapped: Boolean; Idx, MappedIdx: Int64; Ext: Boolean; Dbl: Double;
   CurVal: TValue;
@@ -1887,6 +1896,7 @@ var O, R: TValue; Ok_: Boolean;
   end;
 begin
   CreateDataHook := @CreateDataOM;
+  EnumMemberHook := @EnumMemberOM;
   ProxySetHook := @ProxySetOM;
   TemplateFreezeHook := @FreezeTemplate;
   TemplateCache := VUndefined;

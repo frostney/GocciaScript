@@ -425,9 +425,9 @@ register JavaScript reads hands over only an empty object with no prototype, no 
 `Execute` checks it, FastLoop and the baseline JIT hand
 those instructions to `Execute`, and the optimizing tier leaves such templates alone. An async function's
 promise register is checked each time the function resumes, and a function whose promise is gone is not resumed. A class field's definition
-(`opDefField`) is checked in every tier instead: FastLoop and the baseline JIT test that the receiver is an object
-inline (the JIT's slow path in `JH_DefField`), and the optimizing tier's receiver guard deoptimizes, so field
-initializers keep the fast tiers and the inliner. The compiler's own code keeps its fast paths.
+(`opDefField`) and an enum member's (`opDefEnumMember`) are checked in every tier instead: FastLoop and the baseline
+JIT test that the receiver is an object inline (the JIT's slow path in `JH_DefField`), and the optimizing tier's
+receiver guard deoptimizes, so field initializers and enum members keep the fast tiers and the inliner. The compiler's own code keeps its fast paths.
 `GOCCIA_ARTIFACT_SCRAMBLE=<seed>` (tests only) rewrites register operands after reading, so code that passes the
 verifier puts the wrong kinds in registers. `scripts/engine/artifact-tamper-tests.py` points a field definition's
 receiver at a value that turns from an object into a number once the code is hot in each tier, and expects the

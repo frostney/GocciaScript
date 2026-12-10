@@ -132,6 +132,9 @@ var
   BytesHook: function(const B: RawByteString; var Res: TValue): Boolean = nil;
   { CreateDataPropertyOrThrow on an exotic object through its [[DefineOwnProperty]] (Goccia.ObjModel) }
   CreateDataHook: function(O: TValue; Key: PStr; V: TValue): Boolean = nil;
+  { an enum member's DefinePropertyOrThrow (value V, not writable, enumerable, not configurable) through the object's
+    [[DefineOwnProperty]] and ValidateAndApplyPropertyDescriptor (Goccia.ObjModel) }
+  EnumMemberHook: function(O: TValue; Key: PStr; V: TValue): Boolean = nil;
   { the native of %Function.prototype.call% (Goccia.Builtins): Execute calls f.call(t, ...)'s f itself }
   FuncCallNative: Pointer = nil;
   { the native of %Array% (Goccia.Builtins): compiled code's new Array(...) calls it directly (XJitNew) }
@@ -8246,9 +8249,8 @@ begin
   Result := True;
 end;
 
-{ 7.3.6 CreateDataPropertyOrThrow: a class field's (opDefField, opDefFieldC), an enum member's (opDefField) and a
-  prelude's (opDefFieldC, the compiler's CreateDataPropertyOrThrow(O, P, V)); nothing on the prototype chain is
-  consulted }
+{ 7.3.6 CreateDataPropertyOrThrow: a class field's (opDefField, opDefFieldC) and a prelude's (opDefFieldC, the
+  compiler's CreateDataPropertyOrThrow(O, P, V)); nothing on the prototype chain is consulted }
 function CreateDataPropOrThrow(Obj: TValue; Key: PStr; V: TValue): Boolean;
 var O: PObj; CI: Integer; Idx: Int64;
 begin
@@ -8274,6 +8276,26 @@ begin
   if (GTypeCount <> 0) and not GlobalTypeOK(O, Key, V) then Exit(False);
   DefineOwn(Obj, Key, V, pfDefault);
   Result := True;
+end;
+
+{ opDefEnumMember: an enum member's DefinePropertyOrThrow(O, P, the data descriptor of value V, not writable,
+  enumerable, not configurable), the proposal's desugaring's Object.defineProperty. A name the
+  ordinary object does not have is added (a TypeError when it is not extensible); a property an initializer made
+  under the name goes through [[DefineOwnProperty]]: a configurable one is replaced, a non-configurable one stays
+  only when it is that member already. Nothing on the prototype chain is consulted }
+function DefineEnumMemberOrThrow(Obj: TValue; Key: PStr; V: TValue): Boolean;
+var O: PObj;
+begin
+  O := ObjOf(Obj);
+  if (O^.OKind = okPlain) and (ShapeLookup(O^.Shape, Key) < 0) then
+  begin
+    if (O^.OFlags and 8) <> 0 then
+      Exit(ThrowTypeError('Cannot define property ' + StrToUnicode(Key) + ', object is not extensible'));
+    if (GTypeCount <> 0) and not GlobalTypeOK(O, Key, V) then Exit(False);
+    DefineOwn(Obj, Key, V, pfEnumerable);
+    Exit(True);
+  end;
+  Result := EnumMemberHook(Obj, Key, V);
 end;
 
 { opDefFieldC: CreateDataPropertyOrThrow(R[A], ToPropertyKey(R[C]), R[B]), the registers VStack[Base + ...]; an
@@ -8891,12 +8913,12 @@ var
 
 procedure InitFastOps;
 const
-  Ops: array[0..83] of TOp = (opSuperCall, opSuperCallV, opClosure, opNew, opNewObj, opDefProp, opIterNext, opYield, opNop, opMov, opLoadK, opLoadI, opLoadUndef, opLoadNull, opLoadTrue, opLoadFalse,
+  Ops: array[0..84] of TOp = (opSuperCall, opSuperCallV, opClosure, opNew, opNewObj, opDefProp, opIterNext, opYield, opNop, opMov, opLoadK, opLoadI, opLoadUndef, opLoadNull, opLoadTrue, opLoadFalse,
     opLoadHole, opGetUpv, opSetUpv, opModGet, opModGetC, opModGetUC, opModGetU, opGetProp, opGetLength, opGetMethod, opSetProp, opGetElem, opSetElem, opAdd, opAddI, opSubI, opIncI, opBitAndI, opBitOrI, opBitXorI, opShlI, opShrI, opUShrI, opCheckHole, opGetGlobal, opInstanceof, opSub,
     opMul, opDiv, opMod, opShr, opUShr, opBitAnd, opBitOr, opBitXor, opShl, opNeg, opBitNot, opNot, opSEq, opSNe,
     opLt, opLe, opGt, opGe, opJmp, opJT, opJF, opJNullish, opJNotNullish, opJUndef, opJNotUndef, opJNLt, opJNLe,
     opJNGt, opJNGe, opJNSEq, opJSEq, opCall, opRet, opRetUndef, opToNum, opToNumeric, opEq, opNe, opTypeof, opDefField,
-    opDefFieldC);
+    opDefFieldC, opDefEnumMember);
 var Op: TOp;
 begin
   for Op in Ops do FastOp[Ord(Op)] := True;
@@ -9281,10 +9303,10 @@ end;
 { ---- a bytecode file's code (Goccia.Artifact; TFuncTemplate.Loaded): the instructions that trust a register's kind
   check it there, since the file can put anything in a register. The compiler's code always passes, so its
   templates skip the checks (FastLoop hands these instructions to Execute for a loaded template, the baseline JIT
-  exits to the interpreter for them, the optimizing tier leaves such templates alone). opDefField is the exception:
-  every tier checks its receiver is an object (FastLoop and the baseline JIT inline, their slow path in JH_DefField,
-  the optimizing tier's receiver guard), so a class's field initializers and an enum's members keep the fast
-  tiers. ---- }
+  exits to the interpreter for them, the optimizing tier leaves such templates alone). opDefField and
+  opDefEnumMember are the exception: every tier checks its receiver is an object (FastLoop and the baseline JIT
+  inline, their slow path in JH_DefField, the optimizing tier's receiver guard), so a class's field initializers and
+  an enum's members keep the fast tiers. ---- }
 
 { a dense array (no length past its elements) }
 function OpdArray(V: TValue): Boolean;
@@ -9685,10 +9707,10 @@ LSetPropSlow:
             Exit(-1);
           end;
         end;
-      opDefField:
+      opDefField, opDefEnumMember:
         begin
-          { a class field's cached add transition (an extensible object with the cached shape); a bytecode file's
-            receiver may be no object (Execute's TypeError) }
+          { a class field's or an enum member's cached add transition (an extensible object with the cached shape);
+            a bytecode file's receiver may be no object (Execute's TypeError) }
           if Fr^.Tpl^.Loaded and not IsObject(R[A]) then goto LBail;
           O := ObjOf(R[A]);
           IC := @ICs[(PCardinal(PByte(IP) - 4)^ shr 8)];
@@ -10962,14 +10984,15 @@ LReload:
           end;
           if ShapeLookup(ObjOf(VB)^.Shape, PStr(PtrOf(R[I shr 40]))) >= 0 then R[A] := VTrue else R[A] := VFalse;
         end;
-      opDefField, opDefFieldC:
+      opDefField, opDefFieldC, opDefEnumMember:
         begin
           Fr^.PC := PC;
           if Tpl^.Loaded and not (IsObject(R[A])) then begin Fr^.PC := PC; XBadOperand; goto LThrow; end;
-          if TOp(I and $FF) = opDefField then
+          if TOp(I and $FF) <> opDefFieldC then
           begin
-            { a field's CreateDataPropertyOrThrow ignores the prototype chain: an extensible object with the
-              cached shape (so without the key) takes the cached add transition }
+            { a field's CreateDataPropertyOrThrow and an enum member's define ignore the prototype chain: an
+              extensible object with the cached shape (so without the key) takes the cached add transition, which
+              adds the key with the attributes the first define gave it }
             IC := @Tpl^.ICs[I shr 40];
             Key := IC^.Key;
             O := ObjOf(R[A]);
@@ -10983,7 +11006,11 @@ LReload:
               Continue;
             end;
             VB := MkPtr(O^.Shape);
-            if not CreateDataPropOrThrow(R[A], Key, R[(I shr 24) and $FFFF]) then goto LThrow;
+            if TOp(I and $FF) = opDefField then
+            begin
+              if not CreateDataPropOrThrow(R[A], Key, R[(I shr 24) and $FFFF]) then goto LThrow;
+            end
+            else if not DefineEnumMemberOrThrow(R[A], Key, R[(I shr 24) and $FFFF]) then goto LThrow;
             O := ObjOf(R[A]);
             if (O^.OKind = okPlain) and not O^.Shape^.IsDict and (O^.Shape^.Parent = PShape(PtrOf(VB))) and
                (O^.Shape^.Count > 0) and (O^.Shape^.Keys[O^.Shape^.Count - 1] = Key) then

@@ -69,13 +69,7 @@ test("a member is refused once an earlier initializer froze the object the enum'
 test("a member is refused when an earlier initializer made a non-configurable property of its name", () => {
   expect(() => {
     enum E { A = (Object.defineProperty(E, "B", { value: 9 }), 1), B = 2 }
-  }).toThrow(TypeError);
-});
-
-test("a member that a later initializer deleted through the enum's name is refused by name", () => {
-  expect(() => {
-    enum E { A = 1, B = (delete E.A, 2) }
-  }).toThrow(new TypeError("Enum member 'A' was deleted before the enum was made"));
+  }).toThrow(new TypeError("Cannot redefine property: B"));
 });
 
 test("a declaration evaluated many times still refuses a member once an initializer froze the object the enum's name refers to", () => {

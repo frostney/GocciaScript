@@ -349,7 +349,7 @@ begin
     opEq, opNe, opSEq, opSNe, opLt, opLe, opGt, opGe,
     opJmp, opJT, opJF, opJNullish, opJNotNullish, opJUndef, opJNotUndef,
     opJNLt, opJNLe, opJNGt, opJNGe, opJNSEq, opJSEq, opGetElem, opSetElem, opGetProp, opSetProp,
-    opGetLength, opGetGlobal, opGetMethod, opGetUpv, opCheckHole, opDefField: Result := True;
+    opGetLength, opGetGlobal, opGetMethod, opGetUpv, opCheckHole, opDefField, opDefEnumMember: Result := True;
   else Result := False;
   end;
 end;
@@ -368,7 +368,7 @@ begin
     opAddI, opSubI, opIncI, opBitAndI, opBitOrI, opBitXorI, opShlI, opShrI, opUShrI:
       begin R(B); WFrom := A; WTo := A; end;
     opGetMethod: begin R(B); WFrom := A; WTo := A + 1; end;
-    opSetProp, opDefProp, opDefField, opArrPush: begin R(A); R(B); end;
+    opSetProp, opDefProp, opDefField, opDefEnumMember, opArrPush: begin R(A); R(B); end;
     opArrHole, opSetGlobal, opSetUpv: R(A);
     opMov: begin R(B); WFrom := A; WTo := A; end;
     opLoadK, opLoadI, opLoadUndef, opLoadNull, opLoadTrue, opLoadFalse, opClosure: begin WFrom := A; WTo := A; end;
@@ -692,7 +692,7 @@ begin
             OReads(I, R1, R2);
             SetBit(R1); SetBit(R2);
             if OOpOf(I) = opSetElem then begin SetBit(OA(I)); SetBit(OB_(I)); SetBit(OCU(I)); end;
-            if OOpOf(I) in [opSetProp, opDefProp, opDefField] then begin SetBit(OA(I)); SetBit(OB_(I)); end;
+            if OOpOf(I) in [opSetProp, opDefProp, opDefField, opDefEnumMember] then begin SetBit(OA(I)); SetBit(OB_(I)); end;
             if OOpOf(I) = opGetMethod then begin ClrBit(OA(I) + 1); SetBit(OB_(I)); end;
             { an intrinsic call's this: the baseline's call (a failed guard) reads it }
             if OOpOf(I) = opCall then SetBit(OA(I) + 1);
@@ -1096,7 +1096,7 @@ begin
             end;
             Continue;
           end;
-          if Op in [opSetProp, opDefField] then
+          if Op in [opSetProp, opDefField, opDefEnumMember] then
           begin
             { a speculated receiver; any value }
             if (Cur[OA(I)] <> vkTag) or (OPropSlot[PC] < 0) or (Cur[OB_(I)] = vkNone) then
@@ -1487,7 +1487,7 @@ begin
         OMap[A] := -1;
         Exit;
       end;
-    opSetProp, opDefProp, opDefField:
+    opSetProp, opDefProp, opDefField, opDefEnumMember:
       begin
         X := A;
         if OMap[OB_(I)] >= 0 then Y := OMap[OB_(I)] else Y := -1 - OB_(I);
@@ -1500,7 +1500,8 @@ begin
         { an add's store: an object that is not extensible may have the cached shape (XSetPropSlow's); one the
           region allocated since its last embed is extensible }
         if OFactCap[X] > OPropSlot[PC] then Imm := Imm or PROP_YOUNG
-        else if (Op = opDefField) or ((Op = opSetProp) and (OPropNew[PC] <> nil)) then Imm := Imm or PROP_EXT;
+        else if (Op in [opDefField, opDefEnumMember]) or ((Op = opSetProp) and (OPropNew[PC] <> nil)) then
+          Imm := Imm or PROP_EXT;
         if OFactShape[X] = OPropShape[PC] then Imm := Imm or PROP_KNOWN else OFactKind[X] := 255;
         N := OEmitNode(B, onPropSet, vkNone, -1, Y, Imm);
         if OFail then Exit;
@@ -1887,7 +1888,8 @@ begin
         opCall, opNew: for R := OA(I) to ORegs - 1 do Written[R] := True;
         opGetMethod: if OA(I) + 1 < ORegs then Written[OA(I) + 1] := True;
         opNop, opJmp, opJT, opJF, opJNullish, opJNotNullish, opJUndef, opJNotUndef, opJNLt, opJNLe, opJNGt, opJNGe,
-        opJNSEq, opJSEq, opSetProp, opSetElem, opDefProp, opDefField, opDefFieldC, opCheckHole, opRet, opRetUndef,
+        opJNSEq, opJSEq, opSetProp, opSetElem, opDefProp, opDefField, opDefFieldC, opDefEnumMember, opCheckHole, opRet,
+        opRetUndef,
         opThrow, opThrowConst: ;
       else
         if (OWrites(I) < 0) and (OA(I) < ORegs) then Written[OA(I)] := True;
@@ -4701,7 +4703,7 @@ begin
     opNeg, opBitNot, opNot, opToNum, opToNumeric, opEq, opNe, opSEq, opSNe, opLt, opLe, opGt, opGe,
     opJmp, opJT, opJF, opJNullish, opJNotNullish, opJUndef, opJNotUndef, opJNLt, opJNLe, opJNGt, opJNGe,
     opJNSEq, opJSEq, opGetProp, opSetProp, opGetElem, opSetElem, opGetLength, opGetGlobal, opGetMethod, opRet,
-    opRetUndef, opCall, opNew, opNewObj, opDefProp, opDefField, opGetUpv, opCheckHole, opTypeof, opThrow,
+    opRetUndef, opCall, opNew, opNewObj, opDefProp, opDefField, opDefEnumMember, opGetUpv, opCheckHole, opTypeof, opThrow,
     opThrowConst: Result := True;
   else Result := False;
   end;
@@ -4722,7 +4724,7 @@ begin
     opLoadK, opLoadI, opLoadUndef, opLoadNull, opLoadTrue, opLoadFalse, opLoadHole, opGetGlobal, opCall, opNew, opNewObj,
     opGetUpv:
       Result := OMk(Op, A + Off, B, CU);
-    opDefProp, opDefField: Result := OMk(Op, A + Off, B + Off, CU);
+    opDefProp, opDefField, opDefEnumMember: Result := OMk(Op, A + Off, B + Off, CU);
     opJmp: Result := OMk(Op, A, B, 2 * C + 1);
     opJT, opJF, opJNullish, opJNotNullish, opJUndef, opJNotUndef: Result := OMk(Op, A + Off, B, 2 * C + 1);
     opCheckHole: Result := OMk(Op, A + Off, B, CU);
@@ -4812,7 +4814,7 @@ begin
         if (OB_(I) = 0) or (OCU(I) = 0) then Exit;
       opJT, opJF, opJNullish, opJNotNullish, opJUndef, opJNotUndef, opCheckHole, opRet, opThrow:
         if OA(I) = 0 then Exit;
-      opJNLt, opJNLe, opJNGt, opJNGe, opJNSEq, opJSEq, opSetProp, opDefProp, opDefField:
+      opJNLt, opJNLe, opJNGt, opJNGe, opJNSEq, opJSEq, opSetProp, opDefProp, opDefField, opDefEnumMember:
         if (OA(I) = 0) or (OB_(I) = 0) then Exit;
       opSetElem:
         if (OA(I) = 0) or (OB_(I) = 0) or (OCU(I) = 0) then Exit;
@@ -4917,7 +4919,7 @@ var IC: PPropIC;
 begin
   Result := False;
   case OOpOf(OIns(K)) of
-    opGetProp, opGetMethod, opGetLength, opSetProp, opGetGlobal, opDefField:
+    opGetProp, opGetMethod, opGetLength, opSetProp, opGetGlobal, opDefField, opDefEnumMember:
       begin
         IC := @OVTpl[K]^.ICs[OCU(OIns(K))];
         Result := (IC^.Shape = nil) and (IC^.PolyCount = 0) and (IC^.Poly0.Shape = nil) and (IC^.NewShape = nil);
@@ -5648,9 +5650,9 @@ begin
           OPropShape[K] := ODefShape[K];
           OPropNew[K] := ODefNew[K];
         end;
-      opDefField:
+      opDefField, opDefEnumMember:
         begin
-          { a class field's cached add transition (as the baseline's) }
+          { a class field's or an enum member's cached add transition (as the baseline's) }
           IC := @OVTpl[K]^.ICs[OCU(OIns(K))];
           if (IC^.Shape <> nil) and not IC^.Shape^.IsDict and (IC^.NewShape <> nil) and not IC^.NewShape^.IsDict and
              (IC^.Slot >= 0) and (IC^.NewShape^.Count - 1 = IC^.Slot) then

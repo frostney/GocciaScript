@@ -1186,24 +1186,21 @@
   def(Math, "sumPrecise", mathStatics.sumPrecise);
 
   // ---------------- enum declarations (TC39 proposal-enum, as GocciaScript has them) ----------------
-  // opIntrinsic INTRINSIC_ENUM_FINALIZE: the enum made from the scratch object the declaration's members were defined on
-  // and their names in declaration order, each once: a non-extensible object with a null prototype, each member
-  // enumerable but neither writable nor configurable and a Number, String or Symbol, Symbol.iterator yielding
-  // [name, value] entries in declaration order ("for each declared enum member, in document order", which no
-  // object's own-key order keeps) and Symbol.toStringTag the name. An initializer reaches the scratch object through
-  // the enum's name and can delete a member from it: such a name is a TypeError, never read from the prototype chain
+  // opIntrinsic INTRINSIC_ENUM_FINALIZE: the end of the proposal's desugaring. e is the enum object itself (null
+  // prototype), on which the declaration defined each member in turn, enumerable but neither writable nor
+  // configurable, and names the member names in declaration order, each once. Each member must be a Number, String or
+  // Symbol (checked here, after every initializer ran); Symbol.iterator yields [name, value] entries in declaration
+  // order ("for each declared enum member, in document order", which no object's own-key order keeps) and
+  // Symbol.toStringTag is the name; then e is made non-extensible. A member cannot be missing or changed here: once
+  // defined it is non-configurable, so an initializer could neither delete nor redefine it
   var preventExtensions = Object.preventExtensions, ArrayValues = Array.prototype.values;
   var SymToStringTag = Symbol.toStringTag;
-  function enumFinalize(scratch, name, names) {
-    var e = create(null), entries = [];
+  function enumFinalize(e, name, names) {
+    var entries = [];
     for (var i = 0; i < names.length; i++) {
-      var k = names[i];
-      if (!apply(hasOwnProp, scratch, [k]))
-        throw new TypeErr("Enum member '" + k + "' was deleted before the enum was made");
-      var v = scratch[k], t = typeof v;
+      var k = names[i], v = e[k], t = typeof v;
       if (t !== "number" && t !== "string" && t !== "symbol")
         throw new TypeErr("Enum member '" + k + "' must be a number, string, or symbol");
-      defineProperty(e, k, { __proto__: null, value: v, writable: false, enumerable: true, configurable: false });
       push(entries, [k, v]);
     }
     var iterate = { "[Symbol.iterator]"() { return apply(ArrayValues, entries, []); } }["[Symbol.iterator]"];

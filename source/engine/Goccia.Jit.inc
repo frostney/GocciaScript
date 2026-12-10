@@ -2110,8 +2110,8 @@ begin
   Result := RunFieldInit(Fr^.Closure, V);
 end;
 
-{ opDefField / opDefFieldC (Execute's case): a class field's CreateDataPropertyOrThrow; opDefField caches the add
-  transition }
+{ opDefField / opDefFieldC / opDefEnumMember (Execute's case): a class field's CreateDataPropertyOrThrow, an enum
+  member's define; opDefField and opDefEnumMember cache the add transition }
 function JH_DefField(Fr: PFrame; I: QWord): Boolean;
 var R: PValue; A: Integer; IC: PPropIC; Key: PStr; O: PObj; V, VB: TValue;
 begin
@@ -2119,7 +2119,7 @@ begin
   A := (I shr 8) and $FFFF;
   { a bytecode file's receiver may be no object (the inline path's checks send that here) }
   if Fr^.Tpl^.Loaded and not IsObject(R[A]) then Exit(XBadOperand);
-  if TOp(I and $FF) = opDefField then
+  if TOp(I and $FF) <> opDefFieldC then
   begin
     IC := @Fr^.Tpl^.ICs[I shr 40];
     Key := IC^.Key;
@@ -2133,7 +2133,11 @@ begin
       Exit(True);
     end;
     VB := MkPtr(O^.Shape);
-    if not CreateDataPropOrThrow(R[A], Key, R[(I shr 24) and $FFFF]) then Exit(False);
+    if TOp(I and $FF) = opDefField then
+    begin
+      if not CreateDataPropOrThrow(R[A], Key, R[(I shr 24) and $FFFF]) then Exit(False);
+    end
+    else if not DefineEnumMemberOrThrow(R[A], Key, R[(I shr 24) and $FFFF]) then Exit(False);
     O := ObjOf(VStack[Fr^.Base + A]);
     if (O^.OKind = okPlain) and not O^.Shape^.IsDict and (O^.Shape^.Parent = PShape(PtrOf(VB))) and
        (O^.Shape^.Count > 0) and (O^.Shape^.Keys[O^.Shape^.Count - 1] = Key) then
@@ -3180,9 +3184,10 @@ begin
         { an overflow slot of the cached shape (an own store; an add transition the helper's): cold }
         DeferCold(5, PC, I, A, B, [L2]);
       end;
-    opDefField:
+    opDefField, opDefEnumMember:
       begin
-        { a class field's cached add transition: an extensible object with the cached shape and an inline slot }
+        { a class field's or an enum member's cached add transition: an extensible object with the cached shape and
+          an inline slot }
         IC := @T^.ICs[CU];
         MovRM(jAX, jBX, A * 8);
         UntagPtr(jAX, PC);
@@ -4017,7 +4022,7 @@ begin
     opGetGlobal: JitSlow := @JH_GetGlobal;
     opSetGlobal: JitSlow := @JH_SetGlobal;
     opSetProp: JitSlow := @JH_SetProp;
-    opDefField: JitSlow := @JH_DefField;
+    opDefField, opDefEnumMember: JitSlow := @JH_DefField;
     opGetElem: JitSlow := @JH_GetElem;
     opSetElem: JitSlow := @JH_SetElem;
     opAdd, opSub, opMul, opAddI, opSubI, opIncI, opBitAndI, opBitOrI, opBitXorI, opShlI, opShrI, opBitAnd, opBitOr,

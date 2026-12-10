@@ -107,26 +107,27 @@ test("a non-writable data property on Object.prototype does not refuse a member 
   }
 });
 
-test("a member that a later initializer deleted takes no value from Object.prototype", () => {
+test("a member a later initializer tries to delete stays, while Object.prototype has a property of its name", () => {
   Object.prototype.enumMemberInherited = 5;
   try {
+    let read;
     expect(() => {
-      enum E { enumMemberInherited = 1, B = (delete E.enumMemberInherited, 2) }
-    }).toThrow(new TypeError("Enum member 'enumMemberInherited' was deleted before the enum was made"));
+      enum E { enumMemberInherited = (read = () => E, 1), B = (delete E.enumMemberInherited, 2) }
+    }).toThrow(TypeError);
+    expect(read().enumMemberInherited).toBe(1);
   } finally {
     delete Object.prototype.enumMemberInherited;
   }
 });
 
-test("a member that a later initializer deleted is not read through a prototype the initializer set", () => {
+test("a member is read as its own property, not through a prototype an initializer set", () => {
   const asked = [];
+  enum E {
+    a = 1,
+    B = (Object.setPrototypeOf(E, new Proxy({}, { get(t, k) { asked.push(k); return 7; } })), 2),
+  }
 
-  expect(() => {
-    enum E {
-      a = 1,
-      B = (Object.setPrototypeOf(E, new Proxy({}, { get(t, k) { asked.push(k); return 7; } })), delete E.a, 2),
-    }
-  }).toThrow(new TypeError("Enum member 'a' was deleted before the enum was made"));
+  expect([...E]).toEqual([["a", 1], ["B", 2]]);
   expect(asked).toEqual([]);
 });
 
@@ -147,6 +148,6 @@ test("a property that an initializer adds through the enum's name is not a membe
   enum E { A = (E.extra = 5, 1), B = 2 }
 
   expect([...E]).toEqual([["A", 1], ["B", 2]]);
-  expect(Object.getOwnPropertyNames(E)).toEqual(["A", "B"]);
-  expect(E.extra).toBe(undefined);
+  expect(Object.getOwnPropertyNames(E)).toEqual(["extra", "A", "B"]);
+  expect(E.extra).toBe(5);
 });
