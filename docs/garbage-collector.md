@@ -175,7 +175,7 @@ These hold for every native, built-in and host routine in `source/engine` and fo
 `HeapCeiling` (per engine thread, in `Goccia.Core`) bounds the heap. It is set from `--max-memory=<bytes>`, the
 `max-memory` key of `goccia.json`, or `TGocciaEngine.MaxMemory`; without one it is `DefaultHeapCeiling` (`Goccia.HostAPI`):
 half of `GetAvailableMemoryBytes` (`MemoryDetection`: the smallest memory limit of the process's own Linux cgroup and of each cgroup above it,
-such as a `systemd-run` scope or a container, when one is set, else physical memory), at most 8 GB on a 64-bit build or 700 MB on a 32-bit one. Where neither can be read, the default is that cap.
+such as a `systemd-run` scope or a container, when one is set, else physical memory), at most 8 GB on a 64-bit build or 700 MB on a 32-bit one. Where neither can be read, the default is that cap. The process reads it once, at the first engine that needs it, and every later engine and run takes that value.
 
 What counts against the ceiling is old space (`GCOldBytes`) plus the external bytes charged to it. The shared
 counter covers SharedArrayBuffer blocks and a sandbox search's native working memory. Each engine also tracks
@@ -313,7 +313,7 @@ test counts every thread's external bytes.
 | `Goccia.gc()` | `function` | A full collection, the nursery first; returns `undefined` |
 | `Goccia.gc.bytesAllocated` | `number` | Old space plus the nursery's used part, garbage included (read-only getter) |
 | `Goccia.gc.maxBytes` | `number` | The ceiling in force (read-only getter) |
-| `Goccia.gc.suggestedMaxBytes` | `number` | The default ceiling, `DefaultHeapCeiling` (read-only getter) |
+| `Goccia.gc.suggestedMaxBytes` | `number` | The default ceiling, `DefaultHeapCeiling`, from the memory available when the process first asked for it (read-only getter) |
 
 The functions come from `Goccia.HostAPI`'s natives and the getters from the host prelude (`source/engine/prelude/host.js`).
 The ceiling changes only from the host: `--max-memory`, `goccia.json` or `TGocciaEngine.MaxMemory`.
