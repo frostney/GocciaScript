@@ -58,5 +58,6 @@ describe("structuredClone of an arguments object", () => {
     });
     expectDataCloneError(() => value);
     expect(reads).toBe(0);
+    expect(() => structuredClone(value)).toThrow(expect.objectContaining({ message: "Arguments object could not be cloned." }));
   });
 });

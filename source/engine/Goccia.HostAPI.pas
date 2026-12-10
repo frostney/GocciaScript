@@ -608,14 +608,21 @@ end;
 { cloneRefusalTag(v): what structuredClone calls an object plainCloneable refused, found without running script
   (HTML StructuredSerializeInternal throws for such an object before it reads a property of it, so no getter and no
   Proxy trap may run for the message): the string data property @@toStringTag the object has or inherits, and where
-  an accessor, a Proxy or a module namespace ends that walk, "Arguments" for an arguments object and "Object" for
-  any other, the only kinds with a tag of their own that reach the refusal }
+  an accessor, a Proxy or a module namespace ends that walk, "Arguments" for an arguments object, "Proxy" for a
+  Proxy and "Object" for any other. Of the kinds Object.prototype.toString has a tag of its own for, only an
+  arguments object reaches the refusal: structuredClone copies or refuses every other before it }
 function Host_CloneRefusalTag(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Tag: UnicodeString;
 begin
   if (Argc < 1) or not StringDataProperty(Args[1], SymKey(SymToStringTagW), Tag) then
-    if (Argc >= 1) and IsObject(Args[1]) and (ObjOf(Args[1])^.OKind in [okArguments, okArgumentsOrd]) then Tag := 'Arguments'
-    else Tag := 'Object';
+  begin
+    Tag := 'Object';
+    if (Argc >= 1) and IsObject(Args[1]) then
+      case ObjOf(Args[1])^.OKind of
+        okArguments, okArgumentsOrd: Tag := 'Arguments';
+        okProxy: Tag := 'Proxy';
+      end;
+  end;
   Res := StrFromUnicode(Tag);
   Result := True;
 end;
