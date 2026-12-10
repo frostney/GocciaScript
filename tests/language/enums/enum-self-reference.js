@@ -13,6 +13,15 @@ test("member references prior member by name", () => {
   expect(Numbers.Three).toBe(3);
 });
 
+test("member references a prior bigint member by name", () => {
+  enum Wide {
+    A = 2n ** 64n,
+    B = A + 1n
+  }
+
+  expect(Wide.B).toBe(18446744073709551617n);
+});
+
 test("member references enum by name", () => {
   enum Flags {
     Read = 1,
