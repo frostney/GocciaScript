@@ -106,7 +106,7 @@ type
     procedure RefreshTypeText(const ATokenType: TGocciaTokenType);
     procedure RaiseUnexpectedCharacter(const AChar: Char);
     procedure AppendStringEscape(var ASB: TStringBuffer; const AKind: Char;
-      const AOctalValue: Integer);
+      const AOctalValue, AEscapeStart: Integer);
     procedure ScanIdentifierSlow;
     procedure GrowIdentTable;
     function GetSourceLines: TStringList;
@@ -129,7 +129,7 @@ type
     procedure AddToken(const ATokenType: TGocciaTokenType; const ALiteral: string;
       const AContainsEscape: Boolean = False); overload;
     procedure AddTemplateToken(const ATokenType: TGocciaTokenType;
-      const ACooked, ARaw: string; const ACookedValid: Boolean);
+      const ACooked, ARaw: string; const AInvalidEscapeOffset: Integer);
     procedure ScanToken(const ALexicalGoal: TGocciaLexicalGoal);
     procedure ScanString;
     procedure ScanTemplateStart;
@@ -139,15 +139,19 @@ type
     procedure ScanRegexLiteral;
     procedure ScanNumber;
     procedure ScanIdentifier;
-    function ScanUnicodeEscape: string;
-    function ScanHexEscape: string;
-    procedure ProcessEscapeSequence(var ASB: TStringBuffer);
+    // The escape readers of strings and identifiers. AEscapeStart is the index
+    // in FSource of the escape's backslash, where an error in it is reported.
+    function ScanUnicodeEscape(const AEscapeStart: Integer): string;
+    function ScanHexEscape(const AEscapeStart: Integer): string;
+    procedure ProcessEscapeSequence(var ASB: TStringBuffer; const AEscapeStart: Integer);
+    procedure RaiseEscapeError(const AMessage, ASuggestion: string;
+      const AEscapeStart: Integer);
     // TC39 Template Literal Revision — template-aware variants that return
     // False on malformed escapes instead of raising, allowing tagged templates
     // to set cooked=undefined while preserving the raw source text.
     function ScanUnicodeEscapeForTemplate(var ASB: TStringBuffer): Boolean;
     function ScanHexEscapeForTemplate(var ASB: TStringBuffer): Boolean;
-    procedure ProcessTemplateEscapeSequence(var ASB: TStringBuffer; var ASegmentValid: Boolean);
+    function ProcessTemplateEscapeSequence(var ASB: TStringBuffer): Boolean;
     procedure SkipWhitespace;
     procedure SkipHashbang;
     procedure SkipComment;
@@ -799,10 +803,10 @@ begin
 end;
 
 procedure TGocciaLexer.AddTemplateToken(const ATokenType: TGocciaTokenType;
-  const ACooked, ARaw: string; const ACookedValid: Boolean);
+  const ACooked, ARaw: string; const AInvalidEscapeOffset: Integer);
 begin
   FTokens.AddTemplate(ATokenType, ACooked, ARaw,
-    ACookedValid, FStart - 1, FCurrent - 1);
+    AInvalidEscapeOffset, FStart - 1, FCurrent - 1);
 end;
 
 // ES2026 §12.3 LineTerminator :: <LF> | <CR> | <LS> | <PS>
@@ -1165,7 +1169,21 @@ begin
     FFileName, GetSourceLines, SSuggestCloseBlockComment);
 end;
 
-function TGocciaLexer.ScanUnicodeEscape: string;
+// An error in an escape names the escape's backslash, at AEscapeStart. The
+// readers find the fault after reading past it, and the line count does not
+// follow every line break they may pass (a raw U+2028 in a string), so the
+// position comes from the source's coordinates.
+procedure TGocciaLexer.RaiseEscapeError(const AMessage, ASuggestion: string;
+  const AEscapeStart: Integer);
+var
+  Line, Column: Integer;
+begin
+  FSourceCoordinates.PositionAtOffset(AEscapeStart - 1, Line, Column);
+  raise TGocciaLexerError.Create(AMessage, Line, Column, FFileName,
+    GetSourceLines, ASuggestion);
+end;
+
+function TGocciaLexer.ScanUnicodeEscape(const AEscapeStart: Integer): string;
 var
   CodePoint, LowSurrogate: Cardinal;
   HexStr: string;
@@ -1179,16 +1197,13 @@ begin
     while (Peek <> '}') and not IsAtEnd do
       Advance;
     if IsAtEnd then
-      raise TGocciaLexerError.Create('Unterminated unicode escape', FLine, FColumn, FFileName, GetSourceLines,
-        SSuggestUnicodeEscapeFormat);
+      RaiseEscapeError('Unterminated unicode escape', SSuggestUnicodeEscapeFormat, AEscapeStart);
     HexStr := Copy(FSource, HexStart, FCurrent - HexStart);
     if not IsValidHexString(HexStr) then
-      raise TGocciaLexerError.Create('Invalid unicode escape', FLine, FColumn, FFileName, GetSourceLines,
-        SSuggestUnicodeHexDigits);
+      RaiseEscapeError('Invalid unicode escape', SSuggestUnicodeHexDigits, AEscapeStart);
     Advance; // consume '}'
     if not TryParseUnicodeCodePointHex(HexStr, CodePoint) then
-      raise TGocciaLexerError.Create('Invalid unicode code point', FLine, FColumn, FFileName, GetSourceLines,
-        SSuggestUnicodeCodePointRange);
+      RaiseEscapeError('Invalid unicode code point', SSuggestUnicodeCodePointRange, AEscapeStart);
   end
   else
   begin
@@ -1196,14 +1211,12 @@ begin
     for I := 1 to 4 do
     begin
       if IsAtEnd then
-        raise TGocciaLexerError.Create('Invalid unicode escape', FLine, FColumn, FFileName, GetSourceLines,
-          SSuggestUnicodeHexDigits);
+        RaiseEscapeError('Invalid unicode escape', SSuggestUnicodeHexDigits, AEscapeStart);
       Advance;
     end;
     HexStr := Copy(FSource, HexStart, FCurrent - HexStart);
     if not IsValidHexString(HexStr) then
-      raise TGocciaLexerError.Create('Invalid unicode escape', FLine, FColumn, FFileName, GetSourceLines,
-        SSuggestUnicodeHexDigits);
+      RaiseEscapeError('Invalid unicode escape', SSuggestUnicodeHexDigits, AEscapeStart);
     CodePoint := StrToInt('$' + HexStr);
   end;
 
@@ -1246,12 +1259,11 @@ begin
   end;
 
   if CodePoint > MAX_UNICODE_CODE_POINT then
-    raise TGocciaLexerError.Create('Invalid unicode code point', FLine, FColumn, FFileName, GetSourceLines,
-      SSuggestUnicodeCodePointRange);
+    RaiseEscapeError('Invalid unicode code point', SSuggestUnicodeCodePointRange, AEscapeStart);
   Result := TextEncoding.CodePointToUTF16(CodePoint);
 end;
 
-function TGocciaLexer.ScanHexEscape: string;
+function TGocciaLexer.ScanHexEscape(const AEscapeStart: Integer): string;
 var
   HexStr: string;
   HexStart: Integer;
@@ -1259,35 +1271,33 @@ var
 begin
   // Called after consuming '\x', Peek is the first hex digit
   if IsAtEnd then
-    raise TGocciaLexerError.Create('Invalid hex escape', FLine, FColumn, FFileName, GetSourceLines,
-      SSuggestHexEscapeFormat);
+    RaiseEscapeError('Invalid hex escape', SSuggestHexEscapeFormat, AEscapeStart);
   HexStart := FCurrent;
   Advance;
   if IsAtEnd then
-    raise TGocciaLexerError.Create('Invalid hex escape', FLine, FColumn, FFileName, GetSourceLines,
-      SSuggestHexEscapeFormat);
+    RaiseEscapeError('Invalid hex escape', SSuggestHexEscapeFormat, AEscapeStart);
   Advance;
   HexStr := Copy(FSource, HexStart, 2);
   if not IsValidHexString(HexStr) then
-    raise TGocciaLexerError.Create('Invalid hex escape', FLine, FColumn, FFileName, GetSourceLines,
-      SSuggestHexEscapeFormat);
+    RaiseEscapeError('Invalid hex escape', SSuggestHexEscapeFormat, AEscapeStart);
 
   CodePoint := StrToInt('$' + HexStr);
   Result := TextEncoding.CodePointToUTF16(CodePoint);
 end;
 
 procedure TGocciaLexer.AppendStringEscape(var ASB: TStringBuffer;
-  const AKind: Char; const AOctalValue: Integer);
+  const AKind: Char; const AOctalValue, AEscapeStart: Integer);
 begin
   case AKind of
-    'u': ASB.Append(ScanUnicodeEscape);
-    'x': ASB.Append(ScanHexEscape);
+    'u': ASB.Append(ScanUnicodeEscape(AEscapeStart));
+    'x': ASB.Append(ScanHexEscape(AEscapeStart));
   else
     ASB.Append(TextEncoding.CodePointToUTF16(AOctalValue));
   end;
 end;
 
-procedure TGocciaLexer.ProcessEscapeSequence(var ASB: TStringBuffer);
+procedure TGocciaLexer.ProcessEscapeSequence(var ASB: TStringBuffer;
+  const AEscapeStart: Integer);
 var
   FirstDigit: Char;
   OctalValue: Integer;
@@ -1328,10 +1338,10 @@ begin
           OctalValue := OctalValue * 8 + Ord(Peek) - Ord('0');
           Advance;
         end;
-        AppendStringEscape(ASB, '0', OctalValue);
+        AppendStringEscape(ASB, '0', OctalValue, AEscapeStart);
       end;
-    'u': begin Advance; AppendStringEscape(ASB, 'u', 0); end;
-    'x': begin Advance; AppendStringEscape(ASB, 'x', 0); end;
+    'u': begin Advance; AppendStringEscape(ASB, 'u', 0, AEscapeStart); end;
+    'x': begin Advance; AppendStringEscape(ASB, 'x', 0, AEscapeStart); end;
   else
     ASB.AppendChar(Peek);
     Advance;
@@ -1457,11 +1467,11 @@ begin
 end;
 
 // TC39 Template Literal Revision — process an escape sequence in template
-// context. On valid escapes, appends the resolved value to ASB. On invalid
-// escape sequences, sets ASegmentValid to False and does not append to ASB.
-procedure TGocciaLexer.ProcessTemplateEscapeSequence(var ASB: TStringBuffer;
-  var ASegmentValid: Boolean);
+// context. A valid escape appends its resolved value to ASB and returns True;
+// an invalid one (a NotEscapeSequence) appends nothing and returns False.
+function TGocciaLexer.ProcessTemplateEscapeSequence(var ASB: TStringBuffer): Boolean;
 begin
+  Result := True;
   case Peek of
     'b': begin ASB.AppendChar(#8); Advance; end;
     'f': begin ASB.AppendChar(#12); Advance; end;
@@ -1473,27 +1483,25 @@ begin
     '0':
     begin
       if CharInSet(PeekNext, ['0'..'9']) then
-        ASegmentValid := False
+        Result := False
       else
         ASB.AppendChar(#0);
       Advance;
     end;
     '1'..'9':
     begin
-      ASegmentValid := False;
+      Result := False;
       Advance;
     end;
     'u':
     begin
       Advance;
-      if not ScanUnicodeEscapeForTemplate(ASB) then
-        ASegmentValid := False;
+      Result := ScanUnicodeEscapeForTemplate(ASB);
     end;
     'x':
     begin
       Advance;
-      if not ScanHexEscapeForTemplate(ASB) then
-        ASegmentValid := False;
+      Result := ScanHexEscapeForTemplate(ASB);
     end;
   else
     ASB.AppendChar(Peek);
@@ -1505,6 +1513,7 @@ procedure TGocciaLexer.ScanString;
 var
   SB: TStringBuffer;
   Quote: Char;
+  EscapeStart: Integer;
 begin
   Quote := FSource[FStart];
   SB := TStringBuffer.Create;
@@ -1516,6 +1525,7 @@ begin
 
     if Peek = '\' then
     begin
+      EscapeStart := FCurrent;
       Advance;
       if not IsAtEnd then
       begin
@@ -1523,7 +1533,7 @@ begin
           '''': begin SB.AppendChar(''''); Advance; end;
           '"': begin SB.AppendChar('"'); Advance; end;
         else
-          ProcessEscapeSequence(SB);
+          ProcessEscapeSequence(SB, EscapeStart);
         end;
       end;
     end
@@ -1561,12 +1571,11 @@ var
   SB: TStringBuffer;
   RawSB: TStringBuffer;
   C: Char;
-  RawStart, J: Integer;
-  SegmentValid: Boolean;
+  RawStart, J, EscapeStart, InvalidEscapeOffset: Integer;
 begin
   SB := TStringBuffer.Create;
   RawSB := TStringBuffer.Create;
-  SegmentValid := True;
+  InvalidEscapeOffset := NO_INVALID_ESCAPE;
   while (Peek <> '`') and not IsAtEnd do
   begin
     C := Peek;
@@ -1577,6 +1586,7 @@ begin
       Continue
     else if C = '\' then
     begin
+      EscapeStart := FCurrent;
       Advance; // consume '\'
       if not IsAtEnd then
       begin
@@ -1606,7 +1616,11 @@ begin
             // Use the template-aware variant that tolerates malformed escapes.
             RawSB.AppendChar('\');
             RawStart := FCurrent;
-            ProcessTemplateEscapeSequence(SB, SegmentValid);
+            // The span's first escape with no cooked value is the one an
+            // untagged template's SyntaxError names (as a source offset).
+            if not ProcessTemplateEscapeSequence(SB) and
+               (InvalidEscapeOffset = NO_INVALID_ESCAPE) then
+              InvalidEscapeOffset := EscapeStart - 1;
             // Copy the raw source text consumed by the escape sequence
             for J := RawStart to FCurrent - 1 do
               RawSB.AppendChar(FSource[J]);
@@ -1619,7 +1633,7 @@ begin
       Advance; // consume $
       Advance; // consume {
       AddTemplateToken(AContinuationTokenType, SB.ToString, RawSB.ToString,
-        SegmentValid);
+        InvalidEscapeOffset);
       Exit;
     end
     else
@@ -1636,7 +1650,7 @@ begin
 
   Advance; // Closing backtick
   AddTemplateToken(AEndTokenType, SB.ToString, RawSB.ToString,
-    SegmentValid);
+    InvalidEscapeOffset);
 end;
 
 procedure TGocciaLexer.ScanRegexLiteral;
@@ -1989,6 +2003,7 @@ var
   EscapedText: string;
   Text: string;
   HadEscape: Boolean;
+  EscapeStart: Integer;
   TokenType: TGocciaTokenType;
 begin
   // An identifier with an escape or a non-ASCII character, from its start.
@@ -1998,12 +2013,13 @@ begin
   begin
     if (Peek = '\') and (PeekNext = 'u') then
     begin
+      EscapeStart := FCurrent;
       Advance;
       Advance;
-      EscapedText := ScanUnicodeEscape;
+      EscapedText := ScanUnicodeEscape(EscapeStart);
       if not IsValidEscapedIdentifierText(EscapedText, SB.Length = 0) then
-        raise TGocciaLexerError.Create('Invalid identifier escape', FLine,
-          FColumn, FFileName, GetSourceLines, SSuggestInvalidCharacter);
+        RaiseEscapeError('Invalid identifier escape', SSuggestInvalidCharacter,
+          EscapeStart);
       SB.Append(EscapedText);
       HadEscape := True;
     end

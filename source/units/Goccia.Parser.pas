@@ -4413,19 +4413,22 @@ procedure AppendTemplateSegment(const AToken: TGocciaToken;
   var ACookedStrings, ARawStrings: TGocciaTemplateStrings;
   var ACookedValid: TGocciaTemplateCookedValid);
 var
-  Cooked, Raw: string;
-  CookedIsValid: Boolean;
+  Value: TGocciaTemplateTokenValue;
+  Escape: TGocciaSourceSpan;
 begin
-  Cooked := AToken.TemplateValue.Cooked;
-  Raw := AToken.TemplateValue.Raw;
-  CookedIsValid := AToken.TemplateValue.CookedValid;
-  if (not ATagged) and not CookedIsValid then
+  Value := AToken.TemplateValue;
+  if (not ATagged) and not Value.CookedValid then
+  begin
+    // At the backslash of the span's first escape with no cooked value.
+    Escape := AToken.Span.InSameSource(Value.InvalidEscapeOffset,
+      Value.InvalidEscapeOffset);
     raise TGocciaSyntaxError.Create('Invalid escape sequence in template literal',
-      AToken.StartLine, AToken.Column, AFileName, ASourceLines(), '');
+      Escape.StartLine, Escape.StartColumn, AFileName, ASourceLines(), '');
+  end;
 
-  AppendTemplateString(ACookedStrings, Cooked);
-  AppendTemplateString(ARawStrings, Raw);
-  AppendTemplateCookedValid(ACookedValid, CookedIsValid);
+  AppendTemplateString(ACookedStrings, Value.Cooked);
+  AppendTemplateString(ARawStrings, Value.Raw);
+  AppendTemplateCookedValid(ACookedValid, Value.CookedValid);
 end;
 
 function TGocciaParser.ConsumeTemplateContinuation: TGocciaToken;
