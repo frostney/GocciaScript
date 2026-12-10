@@ -52,6 +52,9 @@ const
 
   { object kinds (TObj.OKind) }
   okPlain = 0;
+  { the least inline capacity of a plain object (NewObject raises a smaller one): optimized code reads slots below it
+    of an object it checked to be plain with no capacity check }
+  PLAIN_MIN_CAP = 4;
   okArray = 1;      { OFlags ofBigLen: Aux2 holds the length (a Number), past the elements }
   okFunction = 2;   { bytecode closure: Native = PFuncTemplate, Aux2 = upvalue array }
   okNative = 3;     { native function: Native = TNativeFn, Aux1 = data }
@@ -3057,6 +3060,7 @@ end;
 function NewObject(Shape: PShape; InlineCap: Integer; OKind: Byte): PObj;
 begin
   if CountObjects then Inc(ObjectsMade);
+  if (OKind = okPlain) and (InlineCap < PLAIN_MIN_CAP) then InlineCap := PLAIN_MIN_CAP;
   Result := PObj(AllocCell(SizeOf(TObj) - SizeOf(TValue) + InlineCap * SizeOf(TValue), ckObject));
   Result^.Shape := Shape;
   Result^.Elements := nil;

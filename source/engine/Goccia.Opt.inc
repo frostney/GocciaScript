@@ -95,7 +95,9 @@ const
   PROP_ICCHK = Int64(1) shl 43;  { that add transition still in the store's IC (a prototype change forgets it) }
   PROP_EXT = Int64(1) shl 48;    { the receiver checked extensible (a class field's definition, an add's store) }
   PROP_YOUNG = Int64(1) shl 47;  { the receiver allocated by the region since its last embed: no write barrier }
-  PROP_INL = Int64(1) shl 49;    { a get's receiver allocated by the region with the slot inline: no capacity check }
+  PROP_OBJ = Int64(1) shl 50;    { the receiver known to be an object (OIsObj): no pointer or cell kind check }
+  PROP_INL = Int64(1) shl 49;    { the slot known inline in the receiver (allocated by the region with it inline, or
+                                   known plain with the slot below PLAIN_MIN_CAP): no capacity check }
   LEN_ARRAY = 1; LEN_STR = 3;   { (a typed array's length is a prototype getter a script can replace) }
 
   ELEM_ARRAY = 100;   { OElemSpec: an object with an elements store (an array, a plain object's indices) }
@@ -212,6 +214,10 @@ var
     and the gets since the last write that could change their result (receiver value, key, the register holding
     the result with its value number, its node when unboxed); per block end, for a block with one predecessor }
   OValId: array of Integer;
+  OObjVal: array of Integer;         { OBuildSSA: per value number, the block where it is known to be an object (the true
+                                       edge of a truthy test, OObjMark; -1 none). The number is the same on the false
+                                       edge and past a merge, so the fact holds in that block alone }
+  OObjB: Integer;                    { OBuildSSA: the block being built }
   OValNext: Integer;
   OLd: array of TOLoad;
   OLdN: Integer;
@@ -318,6 +324,7 @@ var
   OptAlloc: Integer = -1;             { GOCCIA_OPTALLOC=0 turns inline allocation and inlined constructors off }
   OFS: array of TOFSPair;
   OFSCount: Integer;
+  OMaskSlot: Integer;                { the spill slot holding TAG_MASK (OTestTagMask) }
   OPhiArg: array of Integer;
   OPhiArgCount: Integer;
   ORepl: array of Integer;           { trivial phis' replacements }
@@ -1983,6 +1990,27 @@ begin
   end;
 end;
 
+{ value number V known to be an object in block B (the tested value on a TermCC 2 truthy branch's true edge) }
+procedure OObjMark(V, B: Integer);
+var K: Integer;
+begin
+  if V >= Length(OObjVal) then
+  begin
+    K := Length(OObjVal);
+    SetLength(OObjVal, V * 2 + 64);
+    while K < Length(OObjVal) do begin OObjVal[K] := -1; Inc(K); end;
+  end;
+  OObjVal[V] := B;
+end;
+
+{ register R's value known to be an object in the block being built (not a captured register: an inlined upvalue
+  store could write it with no new value number) }
+function OIsObj(R: Integer): Boolean;
+begin
+  Result := (R >= 0) and (R < ORegs) and not OCaptured[R] and (OValId[R] < Length(OObjVal)) and
+    (OObjVal[OValId[R]] = OObjB) and (OObjB >= 0);
+end;
+
 { property get PC's node Imm for receiver register X: one shape's slot (PROP_KNOWN: the receiver's shape already
   known to be it), a polymorphic IC's entry the receiver's known shape picks, else PROP_POLY }
 function OPropImm(PC, X: Integer): Int64;
@@ -2002,11 +2030,15 @@ begin
       Result := OICEntry(IC, E)^.Slot or PROP_KNOWN or (Int64(E) shl 44)
     else Result := PROP_POLY;
   end;
-  { its own slot, inline in an object the region allocated (OFactCap: that object's inline capacity) }
+  { its own slot, inline in an object the region allocated (OFactCap: that object's inline capacity), or below
+    PLAIN_MIN_CAP of a plain object (the entry's kind, checked with its shape or known) }
   if ((Result and PROP_POLY) = 0) and (OPropAcc[PC] = nil) and (OPropNat[PC] = 0) and
      (OICEntry(IC, (Result shr 44) and 7)^.Depth = 0) and
-     ((OFactCap[X] > (Result and $FFFFFFFF)) or (OFactInl[X] > (Result and $FFFFFFFF))) then
+     ((OFactCap[X] > (Result and $FFFFFFFF)) or (OFactInl[X] > (Result and $FFFFFFFF)) or
+      ((OICEntry(IC, (Result shr 44) and 7)^.Kind = okPlain) and ((Result and $FFFFFFFF) < PLAIN_MIN_CAP))) then
     Result := Result or PROP_INL;
+  { (the instruction's own receiver register: a method get's X is the copy it makes, whose number is not yet its) }
+  if OIsObj(OB_(OIns(PC))) then Result := Result or PROP_OBJ;
 end;
 
 { what the receiver register X of property get PC (node Imm) is known to be after it }
@@ -2236,6 +2268,10 @@ begin
         if OFactCap[X] > OPropSlot[PC] then Imm := Imm or PROP_YOUNG
         else if (Op = opDefField) or ((Op = opSetProp) and (OPropNew[PC] <> nil)) then Imm := Imm or PROP_EXT;
         if OFactShape[X] = OPropShape[PC] then Imm := Imm or PROP_KNOWN else OFactKind[X] := 255;
+        { a slot below PLAIN_MIN_CAP of an object known plain: inline (no capacity check) }
+        if ((Imm and PROP_KNOWN) <> 0) and (OFactKind[X] = okPlain) and (OPropSlot[PC] < PLAIN_MIN_CAP) then
+          Imm := Imm or PROP_INL;
+        if OIsObj(X) then Imm := Imm or PROP_OBJ;
         N := OEmitNode(B, onPropSet, vkNone, -1, Y, Imm);
         if OFail then Exit;
         ON[N].Reg := X;
@@ -2532,6 +2568,9 @@ begin
             OPT_FB_TRUTHY_NULLISH: ;
           else if OTruthyPtr(PC, R1) then OB[B].TermCC := 1;
           end;
+          { (TermCC 2: objects met, and no other truthy value has failed this test: an object is truthy, undefined
+            and null falsy, anything else the deopt; the true edge knows the register an object) }
+          if ((OFb(PC) and OPT_FB_TRUTHY_PTR) <> 0) and ((OFb(PC) and ofbTagCmp) = 0) then OB[B].TermCC := 2;
           OTermGuard(B, PC);
           Exit;
         end;
@@ -3509,6 +3548,8 @@ begin
   Result := False;
   FactS := nil; FactK := 255;
   SetLength(OValId, ORegs);
+  SetLength(OObjVal, 0);
+  OObjB := -1;
   SetLength(OEndValId, 0); SetLength(OEndValId, OBCount);
   SetLength(OEndLd, 0); SetLength(OEndLd, OBCount);
   SetLength(OLd, 64);
@@ -3741,6 +3782,16 @@ begin
     begin
       for R := 0 to ORegs - 1 do OValNew(R);
       OLdN := 0;
+    end;
+    { the true edge of a TermCC 2 truthy branch, its block's only one: the tested register an object here }
+    OObjB := B;
+    if (B > 0) and (Length(OB[B].Preds) = 1) then
+    begin
+      P := OB[B].Preds[0];
+      if (OB[P].RPO < OB[B].RPO) and (OB[P].Term = otBr) and (OB[P].TermTest = otbTruthyTag) and
+         (OB[P].TermCC = 2) and (OB[P].Succ[0] <> OB[P].Succ[1]) and (OB[P].Succ[Ord(OB[P].TermImm <> 0)] = B) and
+         not OCaptured[OB[P].TermX] then
+        OObjMark(OValId[OB[P].TermX], B);
     end;
     if B > 0 then
       for PC := OB[B].StartPC to OB[B].EndPC do
@@ -4241,6 +4292,7 @@ begin
     for K := 0 to High(OTASlot) do
       if OElemTA[K] >= 0 then begin OTASlot[K] := OSpills; Inc(OSpills, 2); end;
   for K := 0 to OLoopOnceCount - 1 do begin OLoopOnce[K].Slot := OSpills; Inc(OSpills); end;
+  OMaskSlot := OSpills; Inc(OSpills);
   { a loop's view the entry's slots already hold for the whole region: its onTACache emits nothing }
   for K := 0 to OLTCCount - 1 do
     if (OTASlot[OLTC[K].R] >= 0) and (OElemTA[OLTC[K].R] = OLTC[K].Kind) then OLTC[K].Slot := -1
@@ -4455,14 +4507,19 @@ begin
   MovRM(jAX, jBX, R * 8);
 end;
 
+{ R (a value xored with r13) against the tag mask in the region's slot (OMaskSlot): NE unless it was a pointer }
+procedure OTestTagMask(R: Integer = jAX);
+begin
+  JRex(True, R, 0, jSP); JB($85); JMem(R, jSP, OMaskSlot * 8);   { test [rsp + OMaskSlot * 8], R }
+end;
+
 { the receiver of element node N (VStack register Reg) as an object in rax, else N's deopt }
 procedure OElemReceiver(N: Integer);
 begin
   OLdTag(ON[N].Reg);
   AluRR($31, jAX, jR13, True);
   if (ON[N].Reg < Length(OElemChecked)) and OElemChecked[ON[N].Reg] then Exit;
-  MovRR(jDX, jAX);
-  ShiftRI(5, jDX, 48, True);
+  OTestTagMask;
   OJccGuardFb(ccNE, N, ofbElem);
   CmpBMI(jAX, 4, ckObject);
   OJccGuardFb(ccNE, N, ofbElem);
@@ -4580,11 +4637,13 @@ begin
   OLdTag(ON[N].Reg);
   AluRR($31, jAX, jR13, True);
   if (ON[N].Imm and PROP_KNOWN) <> 0 then Exit;
-  MovRR(jDX, jAX);
-  ShiftRI(5, jDX, 48, True);
-  OJccGuardFb(ccNE, N, ofbProp);
-  CmpBMI(jAX, 4, ckObject);
-  OJccGuardFb(ccNE, N, ofbProp);
+  if (ON[N].Imm and PROP_OBJ) = 0 then
+  begin
+    OTestTagMask;
+    OJccGuardFb(ccNE, N, ofbProp);
+    CmpBMI(jAX, 4, ckObject);
+    OJccGuardFb(ccNE, N, ofbProp);
+  end;
   MovRI(jCX, JitPin(OPropShape[ON[N].PC]));
   CmpRM(jCX, jAX, PtrInt(@PObj(nil)^.Shape));
   OJccGuardFb(ccNE, N, ofbProp);
@@ -4919,11 +4978,13 @@ var E, L, ND: Integer; En: PICEntry; Done: array[0..3] of Integer;
 begin
   OLdTag(ON[N].Reg);
   AluRR($31, jAX, jR13, True);
-  MovRR(jDX, jAX);
-  ShiftRI(5, jDX, 48, True);
-  OJccGuardFb(ccNE, N, ofbProp);
-  CmpBMI(jAX, 4, ckObject);
-  OJccGuardFb(ccNE, N, ofbProp);
+  if (ON[N].Imm and PROP_OBJ) = 0 then
+  begin
+    OTestTagMask;
+    OJccGuardFb(ccNE, N, ofbProp);
+    CmpBMI(jAX, 4, ckObject);
+    OJccGuardFb(ccNE, N, ofbProp);
+  end;
   ND := 0;
   for E := 0 to IC^.PolyCount - 1 do
   begin
@@ -4934,7 +4995,10 @@ begin
     CmpBMI(jAX, PtrInt(@PObj(nil)^.OKind), En^.Kind);
     OJccGuardFb(ccNE, N, ofbProp);
     OPropHolder(N, En);
-    OSlotLoad(En^.Slot);
+    { (an own slot below PLAIN_MIN_CAP of a plain object: inline) }
+    if (En^.Depth = 0) and (En^.Kind = okPlain) and (En^.Slot < PLAIN_MIN_CAP) then
+      MovRM(jAX, jAX, PtrInt(@PObj(nil)^.Slots) + En^.Slot * 8)
+    else OSlotLoad(En^.Slot);
     Done[ND] := JmpFwd;
     Inc(ND);
     PatchHere(L);
@@ -5348,8 +5412,7 @@ begin
           AluRR($31, jAX, jR13, True);
           MovRM(jAX, jAX, PtrInt(@PAccessor(nil)^.Getter));
           AluRR($31, jAX, jR13, True);
-          MovRR(jDX, jAX);
-          ShiftRI(5, jDX, 48, True);
+          OTestTagMask;
           OJccGuardFb(ccNE, N, ofbProp);
           CmpBMI(jAX, 4, ckObject);
           OJccGuardFb(ccNE, N, ofbProp);
@@ -5374,8 +5437,7 @@ begin
           AluRR($31, jAX, jR13, True);
           MovRM(jAX, jAX, PtrInt(@PAccessor(nil)^.Getter));
           AluRR($31, jAX, jR13, True);
-          MovRR(jDX, jAX);
-          ShiftRI(5, jDX, 48, True);
+          OTestTagMask;
           OJccGuardFb(ccNE, N, ofbProp);
           CmpBMI(jAX, 4, ckObject);
           OJccGuardFb(ccNE, N, ofbProp);
@@ -5534,7 +5596,7 @@ begin
           AluRR($39, jCX, jDX, True);
           OJccGuardFb(ccNE, N, ofbProp);
         end;
-        if ((ON[N].Imm and PROP_YOUNG) = 0) and ((ON[N].Imm and PROP_ADD) <> 0) then OPropInline(N);
+        if ((ON[N].Imm and (PROP_YOUNG or PROP_INL)) = 0) and ((ON[N].Imm and PROP_ADD) <> 0) then OPropInline(N);
         { (a run of adds to a young object with no check between them: only the last one's shape, which holds the
           others' properties) }
         if ((ON[N].Imm and PROP_ADD) <> 0) and not OAddDefers(N) then
@@ -5544,7 +5606,7 @@ begin
         end;
         if VK then MovRI(jCX, QWord(D))
         else if ON[N].Y >= 0 then MovRM(jCX, jSP, OScratch) else MovRM(jCX, jBX, (-1 - ON[N].Y) * 8);
-        if ((ON[N].Imm and PROP_YOUNG) = 0) and ((ON[N].Imm and PROP_ADD) = 0) then
+        if ((ON[N].Imm and (PROP_YOUNG or PROP_INL)) = 0) and ((ON[N].Imm and PROP_ADD) = 0) then
         begin
           { an own store: an inline slot, or past the inline capacity the overflow store's (a cold fragment) }
           MovzxWRM(jDX, jAX, PtrInt(@PObj(nil)^.InlineCap));
@@ -5597,8 +5659,7 @@ begin
         L := Integer(ON[N].Imm and $FFFFFFFF);
         OLdTag(OFChk[L].R);
         AluRR($31, jAX, jR13, True);
-        MovRR(jDX, jAX);
-        ShiftRI(5, jDX, 48, True);
+        OTestTagMask;
         OJccGuardFb(ccNE, N, ofbElem);
         CmpBMI(jAX, 4, ckObject);
         OJccGuardFb(ccNE, N, ofbElem);
@@ -5622,8 +5683,7 @@ begin
         R := Integer(ON[N].Imm and $FFFFFFFF);
         OLdTag(R);
         AluRR($31, jAX, jR13, True);
-        MovRR(jDX, jAX);
-        ShiftRI(5, jDX, 48, True);
+        OTestTagMask;
         OJccGuardFb(ccNE, N, ofbElem);
         CmpBMI(jAX, 4, ckObject);
         OJccGuardFb(ccNE, N, ofbElem);
@@ -5640,8 +5700,7 @@ begin
       begin
         OLdTag(Integer(ON[N].Imm));
         AluRR($31, jAX, jR13, True);
-        MovRR(jDX, jAX);
-        ShiftRI(5, jDX, 48, True);
+        OTestTagMask;
         OJccGuard(ccNE, N);
         CmpBMI(jAX, 4, ckObject);
         OJccGuard(ccNE, N);
@@ -5695,8 +5754,7 @@ begin
         S := OLTC[C].Slot * 8;
         OLdTag(OLTC[C].R);
         AluRR($31, jAX, jR13, True);
-        MovRR(jDX, jAX);
-        ShiftRI(5, jDX, 48, True);
+        OTestTagMask;
         L := JccFwd(ccNE);
         CmpBMI(jAX, 4, ckObject);
         L2 := JccFwd(ccNE);
@@ -5811,8 +5869,7 @@ begin
           { the callee: a function of the inlined template (as JitCallStub checks one) }
           OLdTag(ON[N].Reg);
           AluRR($31, jAX, jR13, True);
-          MovRR(jDX, jAX);
-          ShiftRI(5, jDX, 48, True);
+          OTestTagMask;
           OJccGuardFb(ccNE, N, ofbProp);
           CmpBMI(jAX, 4, ckObject);
           OJccGuardFb(ccNE, N, ofbProp);
@@ -5879,8 +5936,7 @@ begin
             end;
             MovRR(jAX, jCX);
             AluRR($31, jAX, jR13, True);
-            MovRR(jDX, jAX);
-            ShiftRI(5, jDX, 48, True);
+            OTestTagMask;
             OJccGuardFb(ccNE, N, ofbProp);
             CmpBMI(jAX, 4, ckObject);
             OJccGuardFb(ccNE, N, ofbProp);
@@ -5897,8 +5953,7 @@ begin
         begin
           MovRM(jAX, jBX, (ON[N].Reg + 1) * 8);
           AluRR($31, jAX, jR13, True);
-          MovRR(jDX, jAX);
-          ShiftRI(5, jDX, 48, True);
+          OTestTagMask;
           OJccGuardFb(ccNE, N, ofbProp);
           CmpBMI(jAX, 4, ckObject);
           OJccGuardFb(ccNE, N, ofbProp);
@@ -5921,8 +5976,7 @@ begin
         { the callee: the native function the feedback named }
         OLdTag(ON[N].Reg);
         AluRR($31, jAX, jR13, True);
-        MovRR(jDX, jAX);
-        ShiftRI(5, jDX, 48, True);
+        OTestTagMask;
         OJccGuardFb(ccNE, N, ofbProp);
         CmpBMI(jAX, 4, ckObject);
         OJccGuardFb(ccNE, N, ofbProp);
@@ -5967,8 +6021,7 @@ begin
         { the callee: the built-in the feedback named }
         OLdTag(ON[N].Reg);
         AluRR($31, jAX, jR13, True);
-        MovRR(jDX, jAX);
-        ShiftRI(5, jDX, 48, True);
+        OTestTagMask;
         OJccGuardFb(ccNE, N, ofbProp);
         CmpBMI(jAX, 4, ckObject);
         OJccGuardFb(ccNE, N, ofbProp);
@@ -5982,8 +6035,7 @@ begin
           bytes, the view inside it) }
         MovRM(jAX, jBX, (ON[N].Reg + 1) * 8);
         AluRR($31, jAX, jR13, True);
-        MovRR(jDX, jAX);
-        ShiftRI(5, jDX, 48, True);
+        OTestTagMask;
         OJccGuardFb(ccNE, N, ofbProp);
         CmpBMI(jAX, 4, ckObject);
         OJccGuardFb(ccNE, N, ofbProp);
@@ -6064,8 +6116,7 @@ begin
       begin
         OLdTag(ON[N].Reg);
         AluRR($31, jAX, jR13, True);
-        MovRR(jDX, jAX);
-        ShiftRI(5, jDX, 48, True);
+        OTestTagMask;
         OJccGuardFb(ccNE, N, ofbProp);
         if ON[N].Imm = LEN_STR then
         begin
@@ -6626,6 +6677,34 @@ begin
   G := OB[B].TermGuard;
   NT := 0; NF := 0; NI := 0;
   OLdTag(OB[B].TermX);
+  if OB[B].TermCC = 2 then
+  begin
+    { an object (not [[IsHTMLDDA]]) truthy, undefined and null falsy, anything else the deopt }
+    MovRR(jCX, jAX);
+    AluRR($31, jCX, jR13, True);
+    OTestTagMask(jCX);
+    LNP := JccFwd(ccNE);
+    CmpBMI(jCX, 4, ckObject);
+    OJccGuardFb(ccNE, G, ofbTagCmp);
+    TestBMI(jCX, 5, cfEmulatesUndefined);
+    OJccGuardFb(ccNE, G, ofbTagCmp);
+    if TrueBlk >= 0 then OJmpBlock(-1, TrueBlk) else begin LT[NT] := JmpFwd; Inc(NT); end;
+    PatchHere(LNP);
+    Cmp(VUndefined);
+    if FalseBlk >= 0 then OJmpBlock(ccE, FalseBlk) else begin LF[NF] := JccFwd(ccE); Inc(NF); end;
+    Cmp(VNull);
+    if FalseBlk >= 0 then OJmpBlock(ccE, FalseBlk) else begin LF[NF] := JccFwd(ccE); Inc(NF); end;
+    OJccGuardFb(-1, G, ofbTagCmp);
+    if NT > 0 then
+    begin
+      LE := JmpFwd;
+      for K := 0 to NT - 1 do PatchHere(LT[K]);
+      AluRR($85, jSP, jSP, True);
+      PatchHere(LE);
+    end;
+    for K := 0 to NF - 1 do PatchHere(LF[K]);
+    Exit;
+  end;
   { a register that held a pointer when the region compiled: a pointer first, else the constants and an int }
   if OB[B].TermCC = 0 then Consts;
   TagOf(jDX, jAX);
@@ -6816,6 +6895,9 @@ begin
   { the entry: r15 saved, the spill frame }
   JB($41); JB($57);                                       { push r15 }
   AluRI(5, jSP, OFrame, True);
+  { the tag mask, for the pointer checks (OTestTagMask) }
+  MovRI(jCX, TAG_MASK);
+  MovMR(jSP, OMaskSlot * 8, jCX);
   if OBPSlot >= 0 then MovMR(jSP, OBPSlot * 8, jBP);   { the baseline's flags (ebp), rbp then the region's }
   { the inlined callees' registers past the frame's covered by StackTop (XOptCoverRegs) }
   OCover := OCoverNeeded;
@@ -6968,8 +7050,7 @@ begin
                 OLdTag(OB[B].TermX);
                 AluRR($31, jAX, jR13, True);
                 MovRI(jCX, 1);
-                MovRR(jDX, jAX);
-                ShiftRI(5, jDX, 48, True);
+                OTestTagMask;
                 L1 := JccFwd(ccNE);
                 CmpBMI(jAX, 4, ckObject);
                 L2 := JccFwd(ccNE);
