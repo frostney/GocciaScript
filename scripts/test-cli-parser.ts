@@ -855,6 +855,74 @@ console.log("Tokens that span lines...");
     ["--compat-asi"], { messageIncludes: "Illegal newline after throw", line: 2, column: 3 });
 }
 
+// -- Strict-mode escapes in a string that names something -----------------------
+
+console.log("Strict-mode escapes in a string that names something...");
+{
+  // ES2026 §12.9.4.1: in strict code no StringLiteral holds a
+  // LegacyOctalEscapeSequence or a NonOctalDecimalEscapeSequence, wherever the
+  // grammar uses one: LiteralPropertyName (§13.2.5), ModuleSpecifier,
+  // ModuleExportName, AttributeKey and an attribute's value (§16.2), and an
+  // enum member name. The error names the string's first character, as for a
+  // string expression.
+  const DECIMAL = "Strict mode string literals must not contain decimal escapes";
+  const MODULE = ["--source-type=module"];
+  const NON_STRICT = ["--compat-non-strict-mode"];
+  const rows: [string, string, number, string[]][] = [
+    ["an object literal key", 'const o = { "a\\1b": 1 };\n', 13, []],
+    ["an object literal key with \\8", 'const o = { "\\8": 1 };\n', 13, []],
+    ["an object literal key with \\0 before a digit", 'const o = { "\\08": 1 };\n', 13, []],
+    ["an object literal key with \\07", 'const o = { "\\07": 1 };\n', 13, []],
+    ["an object literal key with \\1 after a line continuation", 'const o = { "a\\\nb\\1": 1 };\n', 13, []],
+    ["an object literal method name", 'const o = { "a\\1b"() { return 1; } };\n', 13, []],
+    ["an object literal getter name", 'const o = { get "a\\1b"() { return 1; } };\n', 17, []],
+    ["an object literal setter name", 'const o = { set "a\\1"(v) {} };\n', 17, []],
+    ["a class method name", 'class C { "a\\1b"() { return 1; } }\n', 11, []],
+    ["a class getter name", 'class C { get "a\\1"() { return 1; } }\n', 15, []],
+    ["a static async generator method name", 'class C { static async *"a\\1"() {} }\n', 25, []],
+    ["a static field name", 'class C { static "a\\7" = 1; }\n', 18, []],
+    ["a field name after a private field", 'class C { #p = 1; "a\\9" = 2; }\n', 19, []],
+    ["an accessor name", 'class C { accessor "a\\1" = 1; }\n', 20, []],
+    ["an arrow parameter's destructuring key", 'const f = ({ "a\\1b": q }) => q;\n', 14, []],
+    ["a declaration's destructuring key", 'const { "a\\1": q } = {};\n', 9, []],
+    ["a for-of head's destructuring key", 'for (const { "a\\1": q } of []) {}\n', 14, []],
+    ["an assignment pattern's key", 'let q; ({ "a\\1": q } = {});\n', 11, []],
+    ["a key in an is pattern", 'const v = {}; const r = v is { "a\\1": 1 };\n', 32, []],
+    ["a key in a match pattern", 'const v = {}; const r = match (v) { { "a\\1": 1 }: 1, default: 2 };\n', 39, []],
+    ["an enum member name", 'enum E { "a\\1b" = 1 }\n', 10, []],
+    ["an import name", 'import { "a\\1b" as x } from "./dep.mjs";\n', 10, MODULE],
+    ["an import name without as", 'import { "a\\1" } from "./m.mjs";\n', 10, MODULE],
+    ["an export name", 'const v = 1; export { v as "a\\1b" };\n', 28, MODULE],
+    ["a namespace export name", 'export * as "n\\1" from "./dep.mjs";\n', 13, MODULE],
+    ["a re-exported name", 'export { "a\\1" as b } from "./m.mjs";\n', 10, MODULE],
+    ["a re-export's export name", 'export { b as "a\\1" } from "./m.mjs";\n', 15, MODULE],
+    ["an import's module specifier", 'import x from "./m2\\60dep.mjs";\n', 15, MODULE],
+    ["a bare import's module specifier", 'import "./m\\1.mjs";\n', 8, MODULE],
+    ["a namespace import's module specifier", 'import * as ns from "./m\\1.mjs";\n', 21, MODULE],
+    ["a deferred import's module specifier", 'import defer * as ns from "./m\\1.mjs";\n', 27, MODULE],
+    ["a source import's module specifier", 'import source s from "./m\\1.wasm";\n', 22, MODULE],
+    ["a re-export's module specifier", 'export { x } from "./m\\1.mjs";\n', 19, MODULE],
+    ["an export star's module specifier", 'export * from "./m\\1.mjs";\n', 15, MODULE],
+    ["an import attribute key", 'import d from "./d.json" with { "ty\\160e": "json" };\n', 33, MODULE],
+    ["an import attribute value", 'import d from "./d.json" with { type: "js\\157n" };\n', 39, MODULE],
+    ["an export star's attribute key", 'export * from "./d.json" with { "t\\1": "json" };\n', 33, MODULE],
+    ["an export star's attribute value", 'export * from "./d.json" with { type: "j\\1" };\n', 39, MODULE],
+    // A class is strict code in non-strict code: its heritage and its body.
+    ["a class method name in non-strict code", 'class C { "a\\1b"() {} }\n', 11, NON_STRICT],
+    ["a key in a class heritage in non-strict code", 'class C extends ({ "a\\1": 1 }).constructor {}\n', 20,
+      NON_STRICT],
+    ["a key in a class field's initializer in non-strict code",
+      'const C = class { static x = { "a\\1": 1 }; };\n', 32, NON_STRICT],
+    // A function whose body says "use strict" is strict code in non-strict code.
+    ["a key in a strict function in non-strict code", 'function f() { "use strict"; return { "a\\1": 1 }; }\n',
+      39, [...NON_STRICT, "--compat-function"]],
+    ["a destructuring key in a strict function in non-strict code",
+      'function f() { "use strict"; const { "a\\1": q } = {}; }\n', 38, [...NON_STRICT, "--compat-function"]],
+  ];
+  for (const [desc, source, column, args] of rows)
+    assertSyntaxError(source, `\\1, \\8 or \\9 in ${desc}`, args, { messageIncludes: DECIMAL, line: 1, column });
+}
+
 // -- [no LineTerminator here] restrictions ------------------------------------
 
 console.log("[no LineTerminator here] restrictions...");
