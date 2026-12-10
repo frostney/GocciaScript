@@ -67,7 +67,10 @@ const
   onNewObj = 85;      { a plain object of inline capacity Imm and shape OPropShape allocated in the nursery into VStack
                         register Reg (the nursery full: an exit) }
   onInlGuard = 82;    { inlined call site Imm (OSites): its callee in VStack register Reg checked to be the inlined
-                        template, room for its registers and a frame }
+                        template }
+  onRoom = 93;        { room for the registers of the outermost inlined sites' callees (and of the callees inlined in
+                        them) and for their frames should one deopt, checked once at the entry (Base and FrameTop the
+                        same while the region runs; too little: the baseline's code runs the region) }
 
   OPT_INLINE_MAX = 60;   { an inlined callee's instructions at most }
   { the instructions an inlined callee's code may embed: the baseline's code of these uses neither its template's
@@ -259,6 +262,12 @@ var
   OLoopOnce: array of record H, Slot: Integer; end;
   OLoopOnceCount: Integer;
   OOnceOf: array of Integer;   { per property get: its loop's index shl 6 + its bit, else -1 }
+  { in a loop that also stores nothing (no property, element, upvalue or global, nor a captured register), the get,
+    upvalue read or global read of an inlined call's callee just before the call: per that instruction its site
+    (else -1), and per the site's guard that instruction (else -1). The read's first pass sets its once bit when it
+    found the closure the guard compares with; later passes take that closure from its cell, and the guard skips
+    the compare }
+  OOnceCallee, OOnceGuardW: array of Integer;
   OFactShape: array of PShape;
   OFactKind: array of Byte;
   OEndShape: array of array of PShape;
@@ -2163,7 +2172,9 @@ begin
           OMap[A] := OUpvNode[OB_(I)];
           Exit;
         end;
-        OEmitNode(B, onUpvGet, vkNone, X, A, OB_(I));
+        N := OEmitNode(B, onUpvGet, vkNone, X, A, OB_(I));
+        { (an inlined call's callee: its read's once bit is found by its instruction) }
+        if not OFail and (OOnceCallee[PC] >= 0) then ON[N].PC := PC;
         OMap[A] := -1;
         Exit;
       end;
@@ -2826,12 +2837,39 @@ begin
 end;
 
 { OLoopOnce: the quiet loops and their gets' bits (the outermost such loop takes a get) }
+{ whether instruction PC (of a loop OLoopOnceSet keeps) stores nothing a read of a callee could see: no property,
+  element, upvalue, global or captured register, and no code of its own (an embed) }
+function OStoresNothing(PC: Integer): Boolean;
+var I: QWord; R: Integer;
+begin
+  Result := False;
+  if OEmbed[PC] then Exit;
+  I := OIns(PC);
+  case OOpOf(I) of
+    opNop, opMov, opLoadK, opLoadI, opLoadUndef, opLoadNull, opLoadTrue, opLoadFalse, opLoadHole,
+    opAdd, opSub, opMul, opDiv, opMod, opBitAnd, opBitOr, opBitXor, opShl, opShr, opUShr,
+    opAddI, opSubI, opIncI, opBitAndI, opBitOrI, opBitXorI, opShlI, opShrI, opUShrI,
+    opNeg, opBitNot, opNot, opToNum, opToNumeric, opTypeof,
+    opEq, opNe, opSEq, opSNe, opLt, opLe, opGt, opGe, opGetElem, opGetProp, opGetLength, opGetGlobal, opGetUpv,
+    opGetMethod, opCall, opRet, opRetUndef, opCheckHole,
+    opJmp, opJT, opJF, opJNullish, opJNotNullish, opJUndef, opJNotUndef, opJNLt, opJNLe, opJNGt, opJNGe, opJNSEq,
+    opJSEq, opJNotArrIdx: ;
+  else Exit;
+  end;
+  R := OWrites(I);
+  if (R >= 0) and (R < ORegs) and OCaptured[R] then Exit;
+  if (OOpOf(I) = opGetMethod) and (OA(I) + 1 < ORegs) and OCaptured[OA(I) + 1] then Exit;
+  Result := True;
+end;
+
 procedure OLoopOnceSet;
-var Body: array of Boolean; H, Q, K, P, PC, Bits: Integer; Ok: Boolean; Op: TOp;
+var Body: array of Boolean; H, Q, K, P, PC, W, A, S, Bits: Integer; Ok, Quiet: Boolean; Op: TOp; I: QWord;
 begin
   OLoopOnceCount := 0;
   SetLength(OOnceOf, OVLen + 1);
-  for PC := 0 to OVLen do OOnceOf[PC] := -1;
+  SetLength(OOnceCallee, OVLen + 1);
+  SetLength(OOnceGuardW, OVLen + 1);
+  for PC := 0 to OVLen do begin OOnceOf[PC] := -1; OOnceCallee[PC] := -1; OOnceGuardW[PC] := -1; end;
   SetLength(Body, OBCount);
   for H := 1 to OBCount - 1 do
   begin
@@ -2867,6 +2905,53 @@ begin
             Inc(Bits);
           end;
         end;
+    { a loop that stores nothing: its inlined calls' callees read once per entry into it }
+    Quiet := True;
+    for Q := 1 to OBCount - 1 do
+      if Body[Q] then
+        for PC := OB[Q].StartPC to OB[Q].EndPC do
+        begin
+          if OExit[PC] then Break;
+          if not OStoresNothing(PC) and (OVRole[PC] <> 1) then begin Quiet := False; Break; end;
+        end;
+    if Quiet then
+      for Q := 1 to OBCount - 1 do
+        if Body[Q] then
+          for PC := OB[Q].StartPC to OB[Q].EndPC do
+          begin
+            if OExit[PC] then Break;
+            { an inlined call (a jump to its site's guard, which compares with a closure) }
+            if (OVRole[PC] <> 3) or (OVSite[PC] < 0) then Continue;
+            S := OVSite[PC];
+            if (OSites[S].Cell = nil) or OSites[S].IsNew or OSites[S].IsFI or (OOpOf(OIns(PC)) <> opJmp) or
+               (PC + 1 + OC(OIns(PC)) <> OSites[S].Guard) or (OBlockOf[OSites[S].Guard] < 0) or
+               not Body[OBlockOf[OSites[S].Guard]] then Continue;
+            { the instruction of this block that last wrote the callee's register: a read of a callee }
+            A := OSites[S].A;
+            W := PC - 1;
+            while W >= OB[Q].StartPC do
+            begin
+              I := OIns(W);
+              if (OWrites(I) = A) or ((OOpOf(I) = opGetMethod) and (OA(I) + 1 = A)) or
+                 ((OOpOf(I) in [opCall, opNew]) and (OA(I) <= A)) or (OVRole[W] = 1) then Break;
+              Dec(W);
+            end;
+            if (W < OB[Q].StartPC) or (OVRole[W] = 1) or (OWrites(OIns(W)) <> A) then Continue;
+            Op := OOpOf(OIns(W));
+            if Op in [opGetProp, opGetMethod] then
+            begin
+              if (OOnceOf[W] < 0) or (OOnceOf[W] shr 6 <> OLoopOnceCount) then Continue;
+            end
+            else if Op in [opGetUpv, opGetGlobal] then
+            begin
+              if (OOnceOf[W] >= 0) or (Bits >= 64) then Continue;
+              OOnceOf[W] := OLoopOnceCount shl 6 + Bits;
+              Inc(Bits);
+            end
+            else Continue;
+            OOnceCallee[W] := S;
+            OOnceGuardW[OSites[S].Guard] := W;
+          end;
     if Bits = 0 then Continue;
     if OLoopOnceCount >= Length(OLoopOnce) then SetLength(OLoopOnce, OLoopOnceCount * 2 + 4);
     OLoopOnce[OLoopOnceCount].H := H;
@@ -3250,6 +3335,12 @@ begin
       for R := 0 to OHoldCount - 1 do
       begin
         N := OEmitNode(0, onEntryHolder, vkNone, -1, -1, R or (Int64(OHoldPC[R]) shl 32));
+        ON[N].PC := OEntry;
+        ON[N].FS := OFSCount; ON[N].FSN := 0;
+      end;
+      if OSiteCount > 0 then
+      begin
+        N := OEmitNode(0, onRoom, vkNone, -1, -1, 0);
         ON[N].PC := OEntry;
         ON[N].FS := OFSCount; ON[N].FSN := 0;
       end;
@@ -4358,20 +4449,56 @@ end;
 { get-IC entry E's holder for the receiver in rax (of E's shape) into rax: from E's shape (a constant) along its
   prototypes, each checked to have E's holder shape }
 { get node N's once bit (OLoopOnce): its byte's offset from rsp and its mask in it, False when it has none }
-function OOnceBit(N: Integer; out Disp: Integer; out Mask: Byte): Boolean;
+function OOnceBitAt(PC: Integer; out Disp: Integer; out Mask: Byte): Boolean;
 var B: Integer;
 begin
   Result := False; Disp := 0; Mask := 0;
-  if (ON[N].PC < 0) or (ON[N].PC >= Length(OOnceOf)) then Exit;
-  B := OOnceOf[ON[N].PC];
+  if (PC < 0) or (PC >= Length(OOnceOf)) then Exit;
+  B := OOnceOf[PC];
   if (B < 0) or (OLoopOnce[B shr 6].Slot < 0) then Exit;
   Disp := OLoopOnce[B shr 6].Slot * 8 + (B and 63) shr 3;
   Mask := Byte(1 shl (B and 7));
   Result := True;
 end;
 
+function OOnceBit(N: Integer; out Disp: Integer; out Mask: Byte): Boolean;
+begin
+  Result := OOnceBitAt(ON[N].PC, Disp, Mask);
+end;
+
 procedure OOrBMI(Base, Disp: Integer; Imm: Byte);      { or byte [Base + Disp], Imm }
 begin JRex(False, 0, 0, Base); JB($80); JMem(1, Base, Disp); JB(Imm); end;
+
+{ read node N of an inlined call's callee (OOnceCallee) with its once bit: before its read (Lf: the jump past it
+  when the bit is set) }
+function OCalleeOnceBegin(N: Integer; out Disp: Integer; out Mask: Byte; out Lf: Integer): Boolean;
+begin
+  Result := (ON[N].PC >= 0) and (ON[N].PC < Length(OOnceCallee)) and (OOnceCallee[ON[N].PC] >= 0) and
+    (ON[N].Kind = vkNone) and OOnceBitAt(ON[N].PC, Disp, Mask);
+  Lf := -1;
+  if not Result then Exit;
+  TestBMI(jSP, Disp, Mask);
+  Lf := JccFwd(ccNE);
+end;
+
+{ after its read (the value in rax): the bit set when it is the closure the site's guard compares with; with the bit
+  set, that closure from its cell instead (Skip: a jump from the read that sets no bit, -1 none) }
+procedure OCalleeOnceEnd(N, Disp: Integer; Mask: Byte; Lf, Skip: Integer);
+var Cell: QWord; L1, L2: Integer;
+begin
+  Cell := QWord(PtrUInt(OSites[OOnceCallee[ON[N].PC]].Cell));
+  MovRI(jCX, Cell);
+  CmpRM(jAX, jCX, 0);
+  L1 := JccFwd(ccNE);
+  OOrBMI(jSP, Disp, Mask);
+  L2 := JmpFwd;
+  PatchHere(Lf);
+  MovRI(jCX, Cell);
+  MovRM(jAX, jCX, 0);
+  PatchHere(L1);
+  PatchHere(L2);
+  if Skip >= 0 then PatchHere(Skip);
+end;
 
 procedure OPropHolder(N: Integer; E: PICEntry; Fb: Integer = ofbProp);
 var D: Integer;
@@ -4814,6 +4941,18 @@ begin
           AluRR($09, jAX, jCX, True);
         end
         else if (ON[N].Imm and PROP_POLY) <> 0 then OPropPolyGet(N, IC)
+        else if (OICEntry(IC, (ON[N].Imm shr 44) and 7)^.Depth > 0) and (OPropAcc[ON[N].PC] = nil) and
+                (ON[N].Kind = vkNone) and (OOnceCallee[ON[N].PC] >= 0) and OOnceBitAt(ON[N].PC, LE, OnceM) then
+        begin
+          { an inlined call's callee from a prototype, in a loop that stores nothing: read on the loop's first pass
+            (its holders checked), from the guard's cell after it }
+          OPropReceiver(N, True);
+          OCalleeOnceBegin(N, LE, OnceM, LU);
+          if OHoldChk[ON[N].PC] then OHolderLoad(@IC^.Poly0)
+          else OPropHolder(N, OICEntry(IC, (ON[N].Imm shr 44) and 7));
+          OPropSlotLoad(N, OICEntry(IC, (ON[N].Imm shr 44) and 7));
+          OCalleeOnceEnd(N, LE, OnceM, LU, -1);
+        end
         else
         begin
           OPropReceiver(N, True);
@@ -5087,6 +5226,9 @@ begin
       begin
         { the closure's upvalue array (Aux2), its cell, then the register it is open on or its value (as the
           baseline's opGetUpv) }
+        { (an inlined call's callee in a loop that stores nothing, from a closed cell: from the guard's cell after
+          the loop's first pass; an open cell's register can change) }
+        Quiet := OCalleeOnceBegin(N, LE, OnceM, LU);
         if ON[N].X >= 0 then OLdTag(ON[N].X) else MovRM(jAX, jR12, PtrInt(@PFrame(nil)^.Closure));
         MovRI(jDX, PTR_MASK);
         AluRR($21, jAX, jDX, True);
@@ -5102,12 +5244,15 @@ begin
         CC := JmpFwd;
         PatchHere(L);
         MovRM(jAX, jAX, PtrInt(@PUpval(nil)^.Value));
-        PatchHere(CC);
+        if Quiet then OCalleeOnceEnd(N, LE, OnceM, LU, CC) else PatchHere(CC);
         MovMR(jBX, ON[N].Y * 8, jAX);
         OSetRax(ON[N].Y);
       end;
     onGlobalGet:
       begin
+        { (an inlined call's callee in a loop that stores nothing: from the guard's cell after the loop's first
+          pass) }
+        Quiet := OCalleeOnceBegin(N, LE, OnceM, LU);
         MovRFs(jAX, JitFsGlobalObj);
         AluRR($31, jAX, jR13, True);
         MovRI(jCX, JitPin(OPropShape[ON[N].PC]));
@@ -5120,6 +5265,7 @@ begin
           MovRM(jAX, jAX, PtrInt(@PObj(nil)^.Overflow));
           MovRM(jAX, jAX, PtrInt(@PValueArray(nil)^.Data) + (D - Integer(ON[N].Imm shr 32)) * 8);
         end;
+        if Quiet then OCalleeOnceEnd(N, LE, OnceM, LU, -1);
         MovMR(jBX, ON[N].Y * 8, jAX);
         OSetRax(ON[N].Y);
       end;
@@ -5127,11 +5273,19 @@ begin
       begin
         if OSites[ON[N].Imm].Cell <> nil then
         begin
-          { the callee: the closure it was (another one: the template's checks next time) }
+          { the callee: the closure it was (another one: the template's checks next time); read from its cell once
+            its read's once bit is set (OOnceCallee) }
+          LU := -1;
+          if (OOnceGuardW[ON[N].PC] >= 0) and OOnceBitAt(OOnceGuardW[ON[N].PC], LE, OnceM) then
+          begin
+            TestBMI(jSP, LE, OnceM);
+            LU := JccFwd(ccNE);
+          end;
           OLdTag(ON[N].Reg);
           MovRI(jCX, QWord(PtrUInt(OSites[ON[N].Imm].Cell)));
           CmpRM(jAX, jCX, 0);
           OJccGuardFb(ccNE, N, ofbTagCmp);
+          if LU >= 0 then PatchHere(LU);
         end
         else
         begin
@@ -5209,17 +5363,18 @@ begin
           CmpBMI(jAX, 4, ckObject);
           OJccGuardFb(ccNE, N, ofbProp);
         end;
-        { room for the registers of the callee and of the callees inlined in it, and for their frames should one
-          deopt: checked at the outermost site (Base and FrameTop the same while the region runs) }
-        if OSites[ON[N].Imm].Depth = 0 then
-        begin
-          Mov32RM(jAX, jR12, PtrInt(@PFrame(nil)^.Base));
-          AluRI(7, jAX, STACK_MAX - OSiteTop[ON[N].Imm], False);
-          OJccGuardFb(ccGE, N, ofbProp);
-          Mov32RFs(jAX, JitFsFrameTop);
-          AluRI(7, jAX, FRAME_MAX - 4 - OPT_INLINE_DEPTH, False);
-          OJccGuardFb(ccGE, N, ofbProp);
-        end;
+      end;
+    onRoom:
+      begin
+        D := 0;
+        for C := 0 to OSiteCount - 1 do
+          if (OSites[C].Parent < 0) and (OSiteTop[C] > D) then D := OSiteTop[C];
+        Mov32RM(jAX, jR12, PtrInt(@PFrame(nil)^.Base));
+        AluRI(7, jAX, Integer(STACK_MAX - D), False);
+        OJccGuardFb(ccGE, N, OFB_EXIT);
+        Mov32RFs(jAX, JitFsFrameTop);
+        AluRI(7, jAX, FRAME_MAX - 4 - OPT_INLINE_DEPTH, False);
+        OJccGuardFb(ccGE, N, OFB_EXIT);
       end;
     onMath:
       begin
