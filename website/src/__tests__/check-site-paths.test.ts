@@ -14,6 +14,7 @@ import {
   readSitePaths,
   sitePathViolations,
 } from "../../scripts/check-site-paths";
+import { gitEnv } from "./git-env";
 
 /** `site_paths` in `scripts/vercel-ignore.sh` decides which commits rebuild
  *  the site, so a file the site is built from that it does not name changes
@@ -54,16 +55,11 @@ afterAll(() => {
   for (const repo of repos) rmSync(repo, { recursive: true, force: true });
 });
 
-/** git with no configuration of this machine. */
 function git(cwd: string, ...args: string[]): void {
   const result = spawnSync("git", args, {
     cwd,
     encoding: "utf8",
-    env: {
-      ...process.env,
-      GIT_CONFIG_GLOBAL: "/dev/null",
-      GIT_CONFIG_NOSYSTEM: "1",
-    },
+    env: gitEnv(),
   });
   if (result.status !== 0) {
     throw new Error(`git ${args.join(" ")} failed: ${result.stderr}`);
@@ -204,18 +200,20 @@ describe("sitePathViolations", () => {
   });
 
   test("names a file that a site file imports through another site file", () => {
+    // A file in website/scripts/ that no lifecycle script names is not a
+    // starting file, so only the walk from page.tsx reaches it.
     const site = siteRepo(
       {
         "website/src/app/page.tsx":
-          'import { b } from "../lib/b";\nexport default b;\n',
-        "website/src/lib/b.ts":
-          'export { c as b } from "../../../scripts/lib/c.mjs";\n',
+          'import { b } from "../../scripts/b";\nexport default b;\n',
+        "website/scripts/b.ts":
+          'export { c as b } from "../../scripts/lib/c.mjs";\n',
         "scripts/lib/c.mjs": "export const c = 1;\n",
       },
       COVERS_SITE,
     );
     expect(sitePathViolations(site)).toEqual([
-      uncovered("scripts/lib/c.mjs", "website/src/lib/b.ts"),
+      uncovered("scripts/lib/c.mjs", "website/scripts/b.ts"),
     ]);
   });
 
@@ -384,19 +382,22 @@ describe("sitePathViolations", () => {
     ]);
   });
 
-  test("follows a package whose exports map leads out of website/", () => {
-    const site = siteRepo(
+  /** A package outside website/, linked as `bun install` links a `file:` or
+   *  workspace dependency, whose manifest is `exports`. */
+  function packageSite(exports: unknown): string {
+    return siteRepo(
       {
         "website/src/lib/a.ts": 'import "net-rules";\n',
         "packages/net-rules/package.json": JSON.stringify({
           name: "net-rules",
-          exports: { ".": "./rules.mjs" },
+          exports,
         }),
         "packages/net-rules/rules.mjs": "export {};\n",
+        "packages/net-rules/rules.cjs": "module.exports = {};\n",
+        "packages/net-rules/browser.mjs": "export {};\n",
       },
-      COVERS_SITE,
+      [...COVERS_SITE, ":(top)packages"],
       {
-        // What `bun install` makes of a `file:` or workspace dependency.
         untracked: {
           "website/node_modules/net-rules": {
             symlinkTo: "../../packages/net-rules",
@@ -404,8 +405,103 @@ describe("sitePathViolations", () => {
         },
       },
     );
+  }
+
+  test("fails on a package name that leads out of website/", () => {
+    expect(sitePathViolations(packageSite({ ".": "./rules.mjs" }))).toEqual([
+      'website/src/lib/a.ts:1: "net-rules" leads out of website/ by a package name, to packages/net-rules/rules.mjs; import the file by its relative path',
+    ]);
+  });
+
+  test("fails on a package out of website/ whose exports pick a file by condition", () => {
+    const site = packageSite({
+      ".": {
+        browser: "./browser.mjs",
+        import: "./rules.mjs",
+        require: "./rules.cjs",
+      },
+    });
+    const problems = sitePathViolations(site);
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toStartWith(
+      'website/src/lib/a.ts:1: "net-rules" leads out of website/ by a package name',
+    );
+  });
+
+  test("fails on a relative import of a directory outside website/", () => {
+    const site = siteRepo(
+      {
+        "website/src/lib/a.ts": [
+          'import "../../../scripts/indexed";',
+          'import "../../../scripts/manifest";',
+          "",
+        ].join("\n"),
+        "scripts/indexed/index.mjs": "export {};\n",
+        "scripts/manifest/package.json": JSON.stringify({ main: "main.mjs" }),
+        "scripts/manifest/main.mjs": "export {};\n",
+      },
+      [...COVERS_SITE, ":(top)scripts"],
+    );
     expect(sitePathViolations(site)).toEqual([
-      uncovered("packages/net-rules/rules.mjs", "website/src/lib/a.ts"),
+      'website/src/lib/a.ts:1: "../../../scripts/indexed" leads out of website/ through a directory, to scripts/indexed/index.mjs; import the file by its relative path',
+      'website/src/lib/a.ts:2: "../../../scripts/manifest" leads out of website/ through a directory, to scripts/manifest/main.mjs; import the file by its relative path',
+    ]);
+  });
+
+  test("follows a relative import outside website/ written without its extension", () => {
+    const site = siteRepo(
+      {
+        "website/src/lib/a.ts": 'import "../../../scripts/lib/x";\n',
+        "scripts/lib/x.ts": "export {};\n",
+      },
+      COVERS_SITE,
+    );
+    expect(sitePathViolations(site)).toEqual([
+      uncovered("scripts/lib/x.ts", "website/src/lib/a.ts"),
+    ]);
+  });
+
+  test("names a symbolic link outside website/ that an import passes through", () => {
+    const files: Files = {
+      "website/src/lib/a.ts": 'import "../../../links/x.mjs";\n',
+      "links/x.mjs": { symlinkTo: "../scripts/lib/x.mjs" },
+      "scripts/lib/x.mjs": "export {};\n",
+    };
+    const target = ":(top)scripts/lib/x.mjs";
+    expect(
+      sitePathViolations(siteRepo(files, [...COVERS_SITE, target])),
+    ).toEqual([uncovered("links/x.mjs", "website/src/lib/a.ts")]);
+    const named = [...COVERS_SITE, target, ":(top)links/x.mjs"];
+    expect(sitePathViolations(siteRepo(files, named))).toEqual([]);
+  });
+
+  test("names a linked directory outside website/ on the way to a file", () => {
+    const site = siteRepo(
+      {
+        "website/src/lib/a.ts": 'import "../../../shared/lib/x.mjs";\n',
+        shared: { symlinkTo: "scripts" },
+        "scripts/lib/x.mjs": "export {};\n",
+      },
+      [...COVERS_SITE, ":(top)scripts/lib/x.mjs"],
+    );
+    expect(sitePathViolations(site)).toEqual([
+      uncovered("shared", "website/src/lib/a.ts"),
+    ]);
+  });
+
+  test("names each link of a chain outside website/", () => {
+    const site = siteRepo(
+      {
+        "website/src/lib/a.ts": 'import "../../../links/first.mjs";\n',
+        "links/first.mjs": { symlinkTo: "second.mjs" },
+        "links/second.mjs": { symlinkTo: "../website/src/lib/b.mjs" },
+        "website/src/lib/b.mjs": "export {};\n",
+      },
+      COVERS_SITE,
+    );
+    expect(sitePathViolations(site)).toEqual([
+      uncovered("links/first.mjs", "website/src/lib/a.ts"),
+      uncovered("links/second.mjs", "website/src/lib/a.ts"),
     ]);
   });
 
@@ -449,6 +545,51 @@ describe("sitePathViolations", () => {
     ]);
   });
 
+  test("fails on an MDX file's import or export statement, not on one in a code block", () => {
+    const site = siteRepo(
+      {
+        "website/src/lib/docs.ts":
+          'import * as page from "../../../docs/page.mdx?collection=docs";\nexport { page };\n',
+        "docs/page.mdx": [
+          'import { Note } from "../scripts/note.tsx"',
+          "",
+          "# Page",
+          "",
+          "export const meta = { title: 'Page' }",
+          "",
+          "```js",
+          'import x from "./x.mjs"',
+          "```",
+          "",
+          "![logo](../logo.png)",
+          "",
+        ].join("\n"),
+        "scripts/note.tsx": "export const Note = 1;\n",
+        "logo.png": "png\n",
+      },
+      [...COVERS_SITE, ":(top)docs", ":(top)logo.png"],
+    );
+    expect(sitePathViolations(site)).toEqual([
+      "docs/page.mdx:1: an MDX import or export statement, whose modules this check does not follow",
+      "docs/page.mdx:5: an MDX import or export statement, whose modules this check does not follow",
+    ]);
+  });
+
+  test("reads an MDX file with no statement for its images", () => {
+    const site = siteRepo(
+      {
+        "website/src/lib/docs.ts":
+          'import * as page from "../../../docs/page.mdx?collection=docs";\nexport { page };\n',
+        "docs/page.mdx": "# Page\n\n![logo](../logo.png)\n",
+        "logo.png": "png\n",
+      },
+      [...COVERS_SITE, ":(top)docs"],
+    );
+    expect(sitePathViolations(site)).toEqual([
+      uncovered("logo.png", "docs/page.mdx"),
+    ]);
+  });
+
   test("names a file a stylesheet pulls in", () => {
     const site = siteRepo(
       {
@@ -476,7 +617,9 @@ describe("sitePathViolations", () => {
         "website/src/lib/a.ts": [
           'import type { T } from "../../../scripts/lib/types.ts";',
           'export type { U } from "../../../scripts/lib/types.ts";',
-          "export const t: T | undefined = undefined;",
+          'import { type V, type W } from "../../../scripts/lib/types.ts";',
+          'export { type X } from "../../../scripts/lib/types.ts";',
+          "export const t: T | V | W | undefined = undefined;",
           "",
         ].join("\n"),
         "scripts/lib/types.ts": "export type T = 1;\nexport type U = 2;\n",
@@ -484,6 +627,64 @@ describe("sitePathViolations", () => {
       COVERS_SITE,
     );
     expect(sitePathViolations(site)).toEqual([]);
+  });
+
+  /** A site whose a.ts has `lines`, each importing from its own file. */
+  function importSite(lines: string[], tsconfig?: object): string {
+    const files: Files = {
+      "website/src/lib/a.ts": `${lines.join("\n")}\n`,
+    };
+    lines.forEach((_, i) => {
+      files[`scripts/lib/m${i}.ts`] =
+        "export const v = 1;\nexport type T = 1;\n";
+    });
+    if (tsconfig) files["website/tsconfig.json"] = JSON.stringify(tsconfig);
+    return siteRepo(files, COVERS_SITE);
+  }
+  const fromA = (i: number) =>
+    uncovered(`scripts/lib/m${i}.ts`, "website/src/lib/a.ts");
+
+  test("follows an import that loads a module beside its types", () => {
+    const site = importSite([
+      'import { type T, v } from "../../../scripts/lib/m0";',
+      'import v1, { type T as T1 } from "../../../scripts/lib/m1";',
+      'import * as m2 from "../../../scripts/lib/m2";',
+      'import "../../../scripts/lib/m3";',
+      'import {} from "../../../scripts/lib/m4";',
+      'export { type T as T5, v as v5 } from "../../../scripts/lib/m5";',
+      'export {} from "../../../scripts/lib/m6";',
+    ]);
+    expect(sitePathViolations(site)).toEqual([0, 1, 2, 3, 4, 5, 6].map(fromA));
+  });
+
+  test("follows `{ type A }` alone when the site's tsconfig sets verbatimModuleSyntax", () => {
+    const site = importSite(
+      [
+        'import { type T } from "../../../scripts/lib/m0";',
+        'export { type T } from "../../../scripts/lib/m1";',
+        'import type { T as U } from "../../../scripts/lib/m2";',
+      ],
+      { compilerOptions: { verbatimModuleSyntax: true } },
+    );
+    expect(sitePathViolations(site)).toEqual([0, 1].map(fromA));
+  });
+
+  test("reads verbatimModuleSyntax through the tsconfig's extends", () => {
+    const site = siteRepo(
+      {
+        "website/tsconfig.base.json": JSON.stringify({
+          compilerOptions: { verbatimModuleSyntax: true },
+        }),
+        "website/tsconfig.json": JSON.stringify({
+          extends: "./tsconfig.base.json",
+        }),
+        "website/src/lib/a.ts":
+          'import { type T } from "../../../scripts/lib/m0";\n',
+        "scripts/lib/m0.ts": "export type T = 1;\n",
+      },
+      COVERS_SITE,
+    );
+    expect(sitePathViolations(site)).toEqual([fromA(0)]);
   });
 
   test("does not follow what only the tests import", () => {
@@ -530,6 +731,38 @@ describe("sitePathViolations", () => {
     expect(sitePathViolations(site)).toEqual([
       "website/src/app/page.tsx: the build starts from it, but no site_paths entry covers it",
     ]);
+  });
+
+  test("reads the site's own repository whatever git variables the caller sets", () => {
+    const other = siteRepo({}, [":(top)docs"]);
+    const site = siteRepo(
+      {
+        "website/src/lib/a.ts": 'import "../../../scripts/lib/x.mjs";\n',
+        "scripts/lib/x.mjs": "export {};\n",
+      },
+      COVERS_SITE,
+    );
+    const otherGit = path.join(other, "..", ".git");
+    const caller = {
+      GIT_DIR: otherGit,
+      GIT_WORK_TREE: path.join(other, ".."),
+      GIT_INDEX_FILE: path.join(otherGit, "index"),
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "core.worktree",
+      GIT_CONFIG_VALUE_0: path.join(other, ".."),
+    };
+    const saved = { ...process.env };
+    Object.assign(process.env, caller);
+    try {
+      expect(sitePathViolations(site)).toEqual([
+        uncovered("scripts/lib/x.mjs", "website/src/lib/a.ts"),
+      ]);
+    } finally {
+      for (const name of Object.keys(caller)) {
+        if (saved[name] === undefined) delete process.env[name];
+        else process.env[name] = saved[name];
+      }
+    }
   });
 
   test("says so when the file it names is not tracked by git", () => {

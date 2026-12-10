@@ -9,6 +9,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { EMPTY_GIT_CONFIG, gitEnv } from "./git-env";
 
 /** `scripts/vercel-ignore.sh` decides whether Vercel builds at all, so its
  *  failure modes are invisible until the site is already stale. These run the
@@ -54,38 +55,12 @@ function writeFixture(name: string, body: string): string {
   return fixtureUrl(name);
 }
 
-/** git's environment for every call here, the script's included: no global
- *  or system configuration (a machine's may sign commits or refuse `file://`)
- *  and no repository that a caller such as a git hook names. */
 const gitConfigDir = mkdtempSync(
   path.join(tmpdir(), "goccia-ignore-gitconfig-"),
 );
-const EMPTY_GIT_CONFIG = path.join(gitConfigDir, "empty.gitconfig");
 /** Where the script fetches from in a clone with no `origin`, unless a test
  *  names another address: nowhere, so no test reaches the network. */
 const NO_REPOSITORY = path.join(gitConfigDir, "no-repository");
-writeFileSync(EMPTY_GIT_CONFIG, "");
-const GIT_CALLER_VARIABLES = new Set([
-  "GIT_DIR",
-  "GIT_WORK_TREE",
-  "GIT_INDEX_FILE",
-  "GIT_CONFIG_PARAMETERS",
-  "GIT_CONFIG_COUNT",
-]);
-
-function gitEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
-  return {
-    ...Object.fromEntries(
-      Object.entries(process.env).filter(
-        ([name]) => !GIT_CALLER_VARIABLES.has(name),
-      ),
-    ),
-    NODE_ENV: process.env.NODE_ENV,
-    GIT_CONFIG_GLOBAL: EMPTY_GIT_CONFIG,
-    GIT_CONFIG_NOSYSTEM: "1",
-    ...extra,
-  };
-}
 
 function git(...args: string[]): void {
   const result = spawnSync("git", args, {

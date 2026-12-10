@@ -15,37 +15,52 @@
  *     `scripts/`. A file in `scripts/` starts the walk only when one of the
  *     install or build lifecycle scripts in `package.json` names it
  *     (`LIFECYCLE_SCRIPTS`); the others are maintenance commands.
- *   - From each code file, the modules it loads: `import` and `export ... from`
- *     (not `import type` or `export type`, which load nothing), `import()`,
- *     `require()`, `require.resolve()`, `import.meta.resolve()` and
- *     `new URL(..., import.meta.url)`, the last as a path. Each module is
- *     resolved as Bun resolves it, with `tsconfig.json` path aliases and
- *     package `exports` maps (a bare name that does not resolve is tried as
- *     Next.js' own copy, `next/dist/compiled/<name>`, as `server-only` is),
- *     and every file then to its real path, so a symbolic link counts where it
- *     points. A package whose real path is inside `website/node_modules/` is
- *     not followed; one whose real path is elsewhere in the repository is a
- *     file of the site like any other.
+ *   - From each code file, the modules it loads: `import` and
+ *     `export ... from`, `import()`, `require()`, `require.resolve()`,
+ *     `import.meta.resolve()` and `new URL(..., import.meta.url)`, the last as
+ *     a path. Not `import type`, `export type`, nor an `import { type A }` or
+ *     `export { type A } from` whose names are all marked `type`, which load
+ *     nothing unless the site's `tsconfig.json` (read as TypeScript reads it)
+ *     sets `verbatimModuleSyntax`. Each module is resolved as Bun resolves
+ *     it, and a bare name that does not resolve is tried as Next.js' own
+ *     copy, `next/dist/compiled/<name>`, as `server-only` is. A module whose
+ *     real path is inside `website/node_modules/` is not followed. Out of
+ *     `website/`, a module is followed only to the file its path names,
+ *     written as a path (`./`, `../`, `/`) or through a `tsconfig.json` path
+ *     alias, with or without its extension.
  *   - From each CSS file, its `@import` and `url()` references.
  *   - From each Markdown file (the documentation collection reaches the build
  *     as imports from Fumadocs' generated `.source/`), the local images it
  *     shows, which Fumadocs' image plugin bundles: `![...](path)`.
  *
+ * Each file counts at its real path, and beside it each symbolic link outside
+ * `website/` that the reference passes through: the file it names, a
+ * directory on the way to it, or a link another link leads to. Git records
+ * where a link leads under the link's own path.
+ *
  * The check fails, naming the file and the file that referenced it, when such
  * a file is not one that `git ls-files` lists for the script's own `site_paths`
- * (git's own pathspec matching, the matching the script's `git diff` uses), or
- * when a reference cannot be followed: a specifier that does not resolve, or a
- * load whose target is not written as a string (`import(name)`), so that a
- * form the walk cannot read fails instead of passing unseen.
+ * (git's own pathspec matching, the matching the script's `git diff` uses, in
+ * the repository of the website directory whatever the caller's `GIT_DIR`,
+ * `GIT_WORK_TREE`, `GIT_INDEX_FILE` or `GIT_CONFIG_COUNT` say). It also
+ * fails, naming the file and line, on each reference it does not follow, so
+ * that a form the walk cannot read fails instead of passing unseen:
+ * a specifier that does not resolve; a load whose target is not written as a
+ * string (`import(name)`); a module out of `website/` reached by a package
+ * name or through a directory, where a `package.json` (`exports` and its
+ * `import`, `require` or `browser` conditions, or `main`) or an index file
+ * picks the file; and a line of an `.mdx` file outside a code block that
+ * starts with `import ` or `export `, which MDX can read as a statement.
  *
  * What it cannot see, so `site_paths` names it by hand with its reason: files
  * a build step opens by path at run time (the ADR index reads `docs/adr/` that
  * way; Tailwind's source scan reads the repository's `.gitignore`). Nor does
  * it see an alias that `next.config.mjs` sets for the bundler
- * (`turbopack.resolveAlias`), JSX `<img>` in MDX, or what a page fetches over
- * the network, which no commit changes. Imports that only tests make are not
- * followed: `next build` type-checks the tests and so reads them, but they
- * cannot change what the site serves.
+ * (`turbopack.resolveAlias`), JSX `<img>` or an `import()` in an MDX
+ * expression, or what a page fetches over the network, which no commit
+ * changes. Imports that only tests make are not followed: `next build`
+ * type-checks the tests and so reads them, but they cannot change what the
+ * site serves.
  *
  * It needs the website's dependencies installed (`bun install`, whose
  * `postinstall` writes `.source/`), as in CI's `website` job, which runs it as
@@ -55,7 +70,15 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
 import { isBuiltin } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -102,8 +125,38 @@ export type SiteInputs = {
   unfollowed: string[];
 };
 
+/** Variables that point git at another repository, index or configuration
+ *  than the directory a command runs in, as a caller such as a git hook sets
+ *  them. */
+const GIT_CALLER_VARIABLES = [
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_INDEX_FILE",
+  "GIT_COMMON_DIR",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_CONFIG_PARAMETERS",
+  "GIT_CONFIG_COUNT",
+];
+
+/** This process's environment without those variables, plus `extra`: git
+ *  then reads the repository of the directory it runs in. */
+export function gitEnvironment(
+  extra: Record<string, string> = {},
+): NodeJS.ProcessEnv {
+  return {
+    ...Object.fromEntries(
+      Object.entries(process.env).filter(
+        ([name]) => !GIT_CALLER_VARIABLES.includes(name),
+      ),
+    ),
+    NODE_ENV: process.env.NODE_ENV,
+    ...extra,
+  };
+}
+
 function git(cwd: string, args: string[]): string {
-  const result = spawnSync("git", args, { cwd, encoding: "utf8" });
+  const env = gitEnvironment();
+  const result = spawnSync("git", args, { cwd, encoding: "utf8", env });
   if (result.status !== 0) {
     throw new Error(`git ${args.join(" ")} failed: ${result.stderr.trim()}`);
   }
@@ -251,6 +304,7 @@ function loadingCall(node: ts.CallExpression): string | undefined {
 export function codeReferences(
   file: string,
   text: string,
+  verbatimModuleSyntax = false,
 ): { references: Reference[]; unreadable: Unreadable[] } {
   const source = ts.createSourceFile(
     file,
@@ -279,13 +333,32 @@ export function codeReferences(
     }
   };
 
+  // `import { type A } from` and `export { type A } from` load nothing, as
+  // `import type` does, unless `verbatimModuleSyntax` keeps them.
+  const typesOnly = (
+    named: ts.NamedImportBindings | ts.NamedExportBindings | undefined,
+  ) =>
+    !verbatimModuleSyntax &&
+    named !== undefined &&
+    (ts.isNamedImports(named) || ts.isNamedExports(named)) &&
+    named.elements.length > 0 &&
+    named.elements.every((element) => element.isTypeOnly);
+
   const visit = (node: ts.Node): void => {
     if (ts.isImportDeclaration(node)) {
-      if (!node.importClause?.isTypeOnly) {
+      const clause = node.importClause;
+      if (
+        !clause?.isTypeOnly &&
+        !(clause && !clause.name && typesOnly(clause.namedBindings))
+      ) {
         take("import", node.moduleSpecifier, node);
       }
     } else if (ts.isExportDeclaration(node)) {
-      if (node.moduleSpecifier && !node.isTypeOnly) {
+      if (
+        node.moduleSpecifier &&
+        !node.isTypeOnly &&
+        !typesOnly(node.exportClause)
+      ) {
         take("export ... from", node.moduleSpecifier, node);
       }
     } else if (
@@ -331,22 +404,35 @@ export function cssReferences(text: string): Reference[] {
   return references;
 }
 
-/** The local images a Markdown file shows, as Fumadocs' image plugin finds
- *  them (`parseSrc` in its `remark-image`): each `image` node whose URL is a
+type MarkdownNode = {
+  type: string;
+  url?: string;
+  position?: { start: { line: number }; end: { line: number } };
+  children?: MarkdownNode[];
+};
+
+/** A Markdown file's local images, as Fumadocs' image plugin finds them
+ *  (`parseSrc` in its `remark-image`): each `image` node whose URL is a
  *  `file:` URL or a relative path. A web address is fetched, not bundled, and
- *  an absolute path names a file in `public/`. */
-export function markdownImages(text: string): Reference[] {
+ *  an absolute path names a file in `public/`. With `mdx`, also the lines
+ *  that MDX may read as an `import` or `export` statement: each line outside a
+ *  code block that starts with `import ` or `export `, the start MDX's
+ *  `mdxjsEsm` construct takes. */
+export function markdownReferences(
+  text: string,
+  mdx = false,
+): { images: Reference[]; statements: number[] } {
   const tree = fromMarkdown(text, {
     extensions: [gfm()],
     mdastExtensions: [gfmFromMarkdown()],
   });
   const images: Reference[] = [];
-  const visit = (node: {
-    type: string;
-    url?: string;
-    position?: { start: { line: number } };
-    children?: unknown[];
-  }): void => {
+  const inCode = new Set<number>();
+  const visit = (node: MarkdownNode): void => {
+    if (node.type === "code" && node.position) {
+      const { start, end } = node.position;
+      for (let line = start.line; line <= end.line; line++) inCode.add(line);
+    }
     if (node.type === "image" && node.url) {
       let url = node.url;
       try {
@@ -359,40 +445,163 @@ export function markdownImages(text: string): Reference[] {
         images.push({ specifier: url, line, how: "path" });
       }
     }
-    for (const child of node.children ?? []) visit(child as typeof node);
+    for (const child of node.children ?? []) visit(child);
   };
-  visit(tree);
-  return images;
+  visit(tree as MarkdownNode);
+  const statements = mdx
+    ? text
+        .split(/\r\n|\r|\n/)
+        .flatMap((line, i) =>
+          /^(import|export) /.test(line) && !inCode.has(i + 1) ? [i + 1] : [],
+        )
+    : [];
+  return { images, statements };
 }
+
+/** Where a path written from the real directory `from` leads, as the file
+ *  system follows it, and each symbolic link it passes through on the way:
+ *  one the path names, as the file or as a directory, and one a link leads
+ *  to. Null when nothing is there. */
+function follow(
+  from: string,
+  written: string,
+): { file: string; links: string[] } | null {
+  const links: string[] = [];
+  let at = path.isAbsolute(written) ? path.parse(written).root : from;
+  const parts = written.split(/[\\/]/);
+  while (parts.length > 0) {
+    const part = parts.shift() ?? "";
+    if (part === "" || part === ".") continue;
+    if (part === "..") {
+      at = path.dirname(at);
+      continue;
+    }
+    const next = path.join(at, part);
+    if (!existsSync(next)) return null;
+    if (!lstatSync(next).isSymbolicLink()) {
+      at = next;
+      continue;
+    }
+    links.push(next);
+    const target = readlinkSync(next);
+    if (path.isAbsolute(target)) at = path.parse(target).root;
+    parts.unshift(...target.split(/[\\/]/));
+  }
+  return { file: realpathSync(at), links };
+}
+
+/** The links a module path written from `from` passes through on the way to
+ *  `resolved`, the file it resolves to, and whether it names that file, as
+ *  written or with an extension added, rather than a directory whose index
+ *  file or `package.json` picks it. */
+function writtenWay(
+  from: string,
+  written: string,
+  resolved: string,
+): { links: string[]; direct: boolean } {
+  const parent = follow(from, path.posix.dirname(written));
+  const base = path.posix.basename(written);
+  if (parent && statSync(parent.file).isDirectory()) {
+    for (const name of readdirSync(parent.file)) {
+      if (name !== base && !name.startsWith(`${base}.`)) continue;
+      const entry = follow(parent.file, name);
+      if (entry?.file === resolved) {
+        return { links: [...parent.links, ...entry.links], direct: true };
+      }
+    }
+  }
+  return { links: follow(from, written)?.links ?? [], direct: false };
+}
+
+/** The paths the `tsconfig.json` aliases whose pattern matches a specifier
+ *  map it to: every one, since the walk keeps the one that leads to the file
+ *  the specifier resolves to. */
+function aliasTargets(options: ts.CompilerOptions, specifier: string) {
+  return Object.entries(options.paths ?? {}).flatMap(([pattern, targets]) => {
+    const [prefix, suffix] = pattern.split("*");
+    const matches =
+      suffix === undefined
+        ? pattern === specifier
+        : specifier.length >= prefix.length + suffix.length &&
+          specifier.startsWith(prefix) &&
+          specifier.endsWith(suffix);
+    const end = specifier.length - (suffix?.length ?? 0);
+    const star = specifier.slice(prefix.length, end);
+    return matches ? targets.map((target) => target.replace("*", star)) : [];
+  });
+}
+
+/** A file a reference leads to, the links on the way, and why the check
+ *  refuses to follow it, if it does. */
+type Target = { file: string; links: string[]; refused?: string };
 
 /** Where a reference leads: a file, a directory (which loads nothing), or
  *  nowhere. A module specifier is resolved as Bun resolves it, and a bare
  *  name that does not resolve is tried as Next.js' own copy of it, which is
- *  how Next.js serves `server-only` and its other built-in aliases. */
+ *  how Next.js serves `server-only` and its other built-in aliases. Out of
+ *  `website/`, a module is followed only to the file its path names, written
+ *  relative or through a `tsconfig.json` alias: by a package name or a
+ *  directory, a manifest and the build's conditions pick the file, and the
+ *  check refuses it. */
 function resolveReference(
   { specifier, how }: Reference,
   fromFile: string,
-): string | "directory" | null {
+  site: string,
+  options: ts.CompilerOptions,
+): Target | "directory" | null {
   const dir = path.dirname(fromFile);
   if (how === "path") {
-    const file = specifier.startsWith("file:")
-      ? fileURLToPath(specifier)
-      : path.join(dir, specifier.replace(/[?#].*$/, ""));
-    if (!existsSync(file)) return null;
-    return statSync(file).isDirectory() ? "directory" : file;
+    const found = specifier.startsWith("file:")
+      ? follow("/", fileURLToPath(specifier))
+      : follow(dir, specifier.replace(/[?#].*$/, ""));
+    if (!found) return null;
+    return statSync(found.file).isDirectory() ? "directory" : found;
   }
   const name = specifier.replace(/\?.*$/, "");
-  const attempts = /^\.{0,2}\//.test(name)
-    ? [name]
-    : [name, `next/dist/compiled/${name}`];
+  const relative = /^\.{0,2}\//.test(name);
+  const written = relative ? [name] : aliasTargets(options, name);
+  const attempts =
+    written.length > 0 ? [name] : [name, `next/dist/compiled/${name}`];
+  let resolved: string | undefined;
   for (const attempt of attempts) {
     try {
-      return Bun.resolveSync(attempt, dir);
+      resolved = realpathSync(Bun.resolveSync(attempt, dir));
+      break;
     } catch {
       // Not this one.
     }
   }
-  return null;
+  if (!resolved) return null;
+  const outside = !isInside(site, resolved);
+  if (written.length === 0) {
+    const refused = outside ? "by a package name" : undefined;
+    return { file: resolved, links: [], refused };
+  }
+  const base = relative
+    ? dir
+    : realpathSync(
+        options.baseUrl ??
+          (options as { pathsBasePath?: string }).pathsBasePath ??
+          site,
+      );
+  const ways = written.map((w) => writtenWay(base, w, resolved));
+  const way = ways.find((w) => w.direct) ?? ways[0];
+  const refused = !way?.direct && outside ? "through a directory" : undefined;
+  return { file: resolved, links: way?.links ?? [], refused };
+}
+
+/** The site's `tsconfig.json` options, as TypeScript reads the file,
+ *  `extends` included. */
+function siteCompilerOptions(site: string): ts.CompilerOptions {
+  const file = path.join(site, "tsconfig.json");
+  if (!existsSync(file)) return {};
+  const { config, error } = ts.readConfigFile(file, ts.sys.readFile);
+  if (error) {
+    throw new Error(ts.flattenDiagnosticMessageText(error.messageText, "\n"));
+  }
+  // Only the options: no need to list the files it includes.
+  const host = { ...ts.sys, readDirectory: () => [] };
+  return ts.parseJsonConfigFileContent(config, host, site).options;
 }
 
 /** Every file outside the website directory that the site is built from, and
@@ -403,6 +612,7 @@ export function findSiteInputs(siteDir: string): SiteInputs {
     git(site, ["rev-parse", "--show-toplevel"]).trim(),
   );
   const packages = path.join(site, "node_modules");
+  const options = siteCompilerOptions(site);
   const rel = (file: string) => toPosix(path.relative(repoRoot, file));
 
   const inputs = new Map<string, SiteInput>();
@@ -410,8 +620,14 @@ export function findSiteInputs(siteDir: string): SiteInputs {
   const seen = new Set<string>();
   const queue: string[] = [];
 
-  const reach = (target: string, from: string) => {
-    const real = realpathSync(target);
+  // A symbolic link on the way is a file the site is built from too: git
+  // records where it leads under its own path.
+  const reach = ({ file: real, links }: Target, from: string) => {
+    for (const link of links) {
+      if (!isInside(site, link) && !inputs.has(link)) {
+        inputs.set(link, { file: rel(link), referencedBy: rel(from) });
+      }
+    }
     if (isInside(packages, real)) return;
     if (!isInside(site, real) && !inputs.has(real)) {
       inputs.set(real, { file: rel(real), referencedBy: rel(from) });
@@ -423,7 +639,11 @@ export function findSiteInputs(siteDir: string): SiteInputs {
   };
 
   // A starting file that is a symbolic link reaches where it points.
-  for (const file of startingFiles(site)) reach(file, file);
+  for (const file of startingFiles(site)) {
+    const found = follow(site, path.relative(site, file));
+    if (found) reach(found, file);
+    else unfollowed.push(`${rel(file)}: does not resolve`);
+  }
 
   for (let i = 0; i < queue.length; i++) {
     const file = queue[i];
@@ -443,7 +663,7 @@ export function findSiteInputs(siteDir: string): SiteInputs {
     const text = readFileSync(file, "utf8");
     let references: Reference[];
     if (kind === "code") {
-      const found = codeReferences(file, text);
+      const found = codeReferences(file, text, options.verbatimModuleSyntax);
       references = found.references;
       for (const { form, line } of found.unreadable) {
         unfollowed.push(
@@ -453,7 +673,13 @@ export function findSiteInputs(siteDir: string): SiteInputs {
     } else if (kind === "css") {
       references = cssReferences(text);
     } else {
-      references = markdownImages(text);
+      const found = markdownReferences(text, extension === ".mdx");
+      references = found.images;
+      for (const line of found.statements) {
+        unfollowed.push(
+          `${rel(file)}:${line}: an MDX import or export statement, whose modules this check does not follow`,
+        );
+      }
     }
     for (const reference of references) {
       const { specifier, line, how } = reference;
@@ -463,9 +689,13 @@ export function findSiteInputs(siteDir: string): SiteInputs {
       ) {
         continue;
       }
-      const target = resolveReference(reference, file);
+      const target = resolveReference(reference, file, site, options);
       if (target === "directory") continue;
-      if (target) {
+      if (target?.refused) {
+        unfollowed.push(
+          `${rel(file)}:${line}: "${specifier}" leads out of website/ ${target.refused}, to ${rel(target.file)}; import the file by its relative path`,
+        );
+      } else if (target) {
         reach(target, file);
       } else {
         unfollowed.push(

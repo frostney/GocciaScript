@@ -46,10 +46,10 @@ production_branch="${GOCCIA_PRODUCTION_BRANCH:-main}"
 # Pathspecs relative to the repository root, so they hold whether Vercel runs
 # this from website/ (its Root Directory) or from the root. Each names a whole
 # file or directory: git matches the files under a directory, never a longer
-# name that starts with an entry. Outside website/ they name files, as a
-# directory such as scripts/lib would also rebuild the site for the files in
-# it that the site never reads. website/scripts/check-site-paths.ts reads this
-# list.
+# name that starts with an entry. Outside website/ and docs/ (whose every
+# Markdown file the docs build compiles) they name files, as a directory such
+# as scripts/lib would also rebuild the site for the files in it that the site
+# never reads. website/scripts/check-site-paths.ts reads this list.
 site_paths=(
   ":(top)website"
   # The repository Markdown that website/source.config.ts compiles into the
