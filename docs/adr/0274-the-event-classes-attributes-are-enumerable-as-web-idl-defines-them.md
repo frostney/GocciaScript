@@ -1,0 +1,89 @@
+# The attributes of the event classes are enumerable, as Web IDL defines them
+
+**Date:** 2026-12-10
+**Area:** `runtime`
+**Supersedes in part:** [ADR 0104](0104-whatwg-eventtarget-base.md)'s second deviation: "the accessors this runtime
+installs on `Event.prototype` — and `onabort` on `AbortSignal` — are non-enumerable, where WebIDL specifies interface
+attributes as enumerable" and "Consistency within the runtime is preferred over matching WebIDL enumerability for one
+interface"; ADR 0104's other decisions stand.
+**Related:** [#2922](https://github.com/frostney/GocciaScript/issues/2922), [#2942](https://github.com/frostney/GocciaScript/pull/2942),
+[Fetch Runtime APIs: Event and EventTarget](../built-ins-fetch.md#eventtarget-event-and-customevent),
+[Adding built-in types](../adding-built-in-types.md)
+
+## Context
+
+ADR 0104 gave `Event`, `CustomEvent`, `AbortSignal` and `AbortController` accessors that are not enumerable, and
+recorded it as "a second deliberate deviation": the accessors on `Event.prototype`, and `onabort` on `AbortSignal`, "are
+non-enumerable, where WebIDL specifies interface attributes as enumerable". It followed "the house convention already set
+by" the `aborted` and `reason` accessors that `AbortSignal` already had, and gave one reason: "Consistency within the
+runtime is preferred over matching WebIDL enumerability for one interface."
+
+`ErrorEvent` (ADR 0260) followed the same convention. The reason was consistency within the runtime, and it no longer
+holds: the attributes of every other web interface here are enumerable, as Web IDL defines them. The accessors of `URL`,
+`URLSearchParams`, `TextEncoder`, `TextDecoder` and `DOMException` were made enumerable by their preludes, and those of
+`Blob`, `File`, `Headers` and `Response` by the fetch prelude, before
+[#2942](https://github.com/frostney/GocciaScript/pull/2942); `Performance`'s are enumerable too. That change made every
+operation of these interfaces, and the operations of the event classes, enumerable as well, through one statement of
+the rule, `webIDL(C, members, statics)` in `source/engine/prelude/web.js`, which the other preludes reach as
+`shared.webIDL`. A walk over the sixteen interfaces (`URL`, `URLSearchParams`, `Response`, `Headers`, `Blob`, `File`,
+`TextDecoder`, `TextEncoder`, `DOMException`, `Performance`, `EventTarget`, `Event`, `CustomEvent`, `ErrorEvent`,
+`AbortSignal`, `AbortController`: every own string-keyed member of each prototype and of each interface object) then
+listed 172 members, 150 of them enumerable. The 22 that were not were all accessors of the event classes, so the
+exception ADR 0104 made for consistency had become the only inconsistency.
+
+Web IDL §3.7.6 "Attributes" (`https://webidl.spec.whatwg.org/`, read on 2026-12-10, last modified 2026-12-07) defines
+"define the attributes": for each attribute it creates a getter, creates a setter (`undefined` when the attribute is read
+only), and defines the property with "the PropertyDescriptor{\[\[Getter]]: getter, \[\[Setter]]: setter,
+\[\[Enumerable]]: true, \[\[Configurable]]: configurable}", `configurable` being false for an unforgeable attribute and
+true otherwise. "Define the regular attributes" puts them on the interface prototype object, except an unforgeable
+attribute, which "define the unforgeable regular attributes" puts on each object that implements the interface, with the
+same descriptor. Which attributes the event classes have, and which are read only, is in the DOM Standard (§2.2
+Interface Event, §2.4 Interface CustomEvent, §3.1 Interface AbortController, §3.2 Interface AbortSignal, read
+2026-12-10) and the HTML Standard ("The ErrorEvent interface", read 2026-12-10): `cancelBubble`, `returnValue` and
+`onabort` have a setter, the other 19 do not.
+
+The runtime's accessors for them already matched that, except for `enumerable`: a getter, a setter exactly for those three,
+and `configurable: true`.
+
+## Decision
+
+The 22 attributes are enumerable, as Web IDL defines them: `type`, `target`, `srcElement`, `currentTarget`,
+`eventPhase`, `bubbles`, `cancelable`, `composed`, `defaultPrevented`, `returnValue`, `cancelBubble` and `timeStamp` on
+`Event.prototype`, `detail` on `CustomEvent.prototype`, `message`, `filename`, `lineno`, `colno` and `error` on
+`ErrorEvent.prototype`, `aborted`, `reason` and `onabort` on `AbortSignal.prototype`, and `signal` on
+`AbortController.prototype`. Only `enumerable` changes: each getter, setter and `configurable` stay as they were. The
+prelude names them in the same `webIDL` calls that name the operations, in the order they are defined, so
+`Object.keys` lists a prototype's attributes before its operations and constants.
+
+`constructor` and the symbol-keyed members (`Symbol.toStringTag`) stay not enumerable, as Web IDL has them.
+
+This replaces ADR 0104's deviation. The owner decided it on 2026-12-10, when he was told that the 22 were all that kept
+the runtime from matching Web IDL here and that the recommendation was to make them enumerable with a decision record:
+"Let's make them enumarable then".
+
+`isTrusted` is not one of the 22. `[LegacyUnforgeable]` makes it an own property of each event, which "define the
+unforgeable regular attributes" also defines as enumerable (and not configurable), and Bun defines it that way. Node
+defines it on `Event.prototype`, enumerable and not configurable, not on the event. This record leaves it not
+enumerable, as it is: making it enumerable gives an event an own enumerable key, so `console.log(new Event("x"))` prints
+`{ isTrusted: false }` where it prints `{}`, and `Object.keys`, a spread, `Object.assign` and `JSON.stringify` of an event
+list it.
+
+## Consequences
+
+Measured with a probe on a build of `main` and on a build with this change, with Node 24.18 and Bun 1.4.5 as references:
+
+- The walk over the sixteen interfaces prints 172 of 172 members enumerable. Bun has all 22 enumerable; Node has all but
+  `AbortSignal.prototype.reason` and has no global `ErrorEvent`.
+- `Object.keys` of `Event.prototype`, `CustomEvent.prototype`, `ErrorEvent.prototype`, `AbortSignal.prototype` and
+  `AbortController.prototype` now lists the attributes, in the order they are defined, before the operations and the
+  phase constants; `ErrorEvent.prototype`'s was empty.
+- `for...in` over an event, a signal or a controller (`--compat-for-in-loop`) now lists the attributes in front of the
+  operations and constants it listed, as it does in Bun and Node.
+- An instance has no own enumerable property from the 22, so `Object.keys`, `{ ...x }`, `Object.assign({}, x)`,
+  `JSON.stringify(x)` and `console.log(x)` of an event, a custom event, a signal and a controller give what they gave
+  before (`[]`, `{}`, `{}`, `{}` and `{}`).
+- `structuredClone(Event.prototype)` and `structuredClone(AbortSignal.prototype)` now throw a `TypeError` instead of a
+  `DataCloneError`: the HTML algorithm reads each own enumerable property in order, these prototypes start with an
+  attribute now where they started with an operation, and the getter throws "Illegal invocation" on a receiver that
+  is not an event or a signal. `structuredClone(EventTarget.prototype)` is still a `DataCloneError`. Node and Bun throw a
+  `DataCloneError` for these two, because their first key is an operation.
