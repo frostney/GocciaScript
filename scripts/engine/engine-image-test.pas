@@ -63,6 +63,16 @@ begin
   EngineDone;
 end;
 
+{ a build that fails after the warm-up (the first build of a capture), with a reason made as it fails }
+function BuildFailing(Data: Pointer; var Err: UnicodeString): Boolean;
+var N: LongInt;
+begin
+  EngineInit;
+  N := InterLockedIncrement(PLongInt(Data)^);
+  Result := N = 1;
+  if not Result then Err := UnicodeString(Format('a build that fails, call %d', [N]));
+end;
+
 { runs the script on the thread's engine: its completion value, or the error }
 function RunOne(const Source: UnicodeString): UnicodeString;
 var T: PFuncTemplate; Err: UnicodeString; V, S: TValue;
@@ -146,12 +156,14 @@ type
   public
     Image: TEngineImage;
     AfterBuilt: Boolean;
-    State: array of Byte;
+    { per registered threadvar: whether it holds anything (a nonzero byte); False for those a clone sets as it
+      attaches, which differ from engine to engine by design }
+    Holds: array of Boolean;
     Err: UnicodeString;
   end;
 
 procedure TStateThread.Execute;
-var I, K: Integer; V: TThreadStateVar; Tb: PByte;
+var I, J: Integer; V: TThreadStateVar; Tb: PByte; Attached: TArray<Pointer>; P: PByte;
 begin
   try
     if AfterBuilt then
@@ -162,15 +174,23 @@ begin
     end;
     if not Image.Clone(Err) then Exit;
     Tb := ThreadStateBase;
-    K := 0;
-    for I := 0 to ThreadStateCount - 1 do Inc(K, ThreadStateAt(I).Size);
-    SetLength(State, K);
-    K := 0;
+    SetLength(Holds, ThreadStateCount);
     for I := 0 to ThreadStateCount - 1 do
     begin
       V := ThreadStateAt(I);
-      Move((Tb + V.Offset)^, State[K], V.Size);
-      Inc(K, V.Size);
+      P := Tb + V.Offset;
+      for J := 0 to V.Size - 1 do
+        if P[J] <> 0 then
+        begin
+          Holds[I] := True;
+          Break;
+        end;
+    end;
+    Attached := EngineAttachedVars;
+    for I := 0 to High(Attached) do
+    begin
+      J := ThreadStateFind(Attached[I]);
+      if J >= 0 then Holds[J] := False;
     end;
     EngineDone;
   except
@@ -179,10 +199,11 @@ begin
   RunThreadvarCleanups;
 end;
 
-{ the threadvars a clone after a built engine holds where a clone on a fresh thread holds zeroes: what the built
-  engine left (pointers into each clone's own arena differ between the two, so only zero against nonzero counts) }
+{ the threadvars that hold something in a clone after a built engine and are all zeroes in a clone on a fresh
+  thread: what the built engine left. Whole threadvars are compared, not bytes (a pointer into each clone's own arena,
+  or a count, can have a zero byte in one and not the other), and those a clone sets as it attaches are left out }
 function StaleAfterBuilt(Image: TEngineImage; out Err: UnicodeString): UnicodeString;
-var T: array[Boolean] of TStateThread; B: Boolean; I, J, K: Integer; V: TThreadStateVar;
+var T: array[Boolean] of TStateThread; B: Boolean; I: Integer;
 begin
   Result := '';
   for B := False to True do
@@ -195,20 +216,13 @@ begin
   end;
   try
     Err := T[False].Err + T[True].Err;
-    if (Err <> '') or (Length(T[False].State) <> Length(T[True].State)) then Exit;
-    K := 0;
-    for I := 0 to ThreadStateCount - 1 do
-    begin
-      V := ThreadStateAt(I);
-      for J := 0 to V.Size - 1 do
-        if (T[True].State[K + J] <> 0) and (T[False].State[K + J] = 0) then
-        begin
-          if Result <> '' then Result := Result + ', ';
-          Result := Result + UnicodeString(V.Name);
-          Break;
-        end;
-      Inc(K, V.Size);
-    end;
+    if (Err <> '') or (Length(T[False].Holds) <> Length(T[True].Holds)) then Exit;
+    for I := 0 to High(T[True].Holds) do
+      if T[True].Holds[I] and not T[False].Holds[I] then
+      begin
+        if Result <> '' then Result := Result + ', ';
+        Result := Result + UnicodeString(ThreadStateAt(I).Name);
+      end;
   finally
     T[False].Free;
     T[True].Free;
@@ -300,13 +314,14 @@ end;
 
 type
   { an engine of a deterministic template made nondeterministic before its host, then a built engine on the same
-    thread: each reads the system's clock, not the template's frozen one }
+    thread, then one built after such an engine was freed unprepared: each reads the system's clock, not the
+    template's frozen one }
   TClockThread = class(TThread)
   protected
     procedure Execute; override;
   public
     Template: TGocciaEngineTemplate;
-    Results: array[0..1] of UnicodeString;
+    Results: array[0..2] of UnicodeString;
     Err: UnicodeString;
   end;
 
@@ -314,14 +329,24 @@ procedure TClockThread.Execute;
 var I: Integer; E: TGocciaEngine; Res: TGocciaRunResult; PrepErr: UnicodeString;
 begin
   try
-    for I := 0 to 1 do
+    for I := 0 to 2 do
     begin
       if I = 0 then
       begin
         E := Template.NewEngine;
         E.Deterministic := False;
       end
-      else E := TGocciaEngine.Create;
+      else
+      begin
+        if I = 2 then
+        begin
+          { a template engine made nondeterministic, then freed before its host was prepared }
+          E := Template.NewEngine;
+          E.Deterministic := False;
+          E.Free;
+        end;
+        E := TGocciaEngine.Create;
+      end;
       try
         if not E.PrepareHost(PrepErr) then raise Exception.Create(string(PrepErr));
         E.SourceKind := gskModule;
@@ -512,6 +537,8 @@ var
   Nanos, BuildNs, CloneNs: Int64;
   Err, Stale: UnicodeString;
   ClockThread: TClockThread;
+  Broken: Integer;
+  Calls: LongInt;
   S: TEngineImageStats;
   Hot, HotClone: UnicodeString;
   HookThread: THookThread;
@@ -597,6 +624,27 @@ begin
     Leaked := nil;
   end;
   {$ENDIF}
+  { a capture whose build fails is refused with the build's reason, and gives its arena back }
+  if EngineCloningSupported then
+  begin
+    Broken := EngineCloneArenasBroken;
+    for K := 1 to 3 do
+    begin
+      Calls := 0;
+      Image := TEngineImage.Create(@BuildFailing, @TeardownBare, @Calls);
+      try
+        if Image.Available then Fail('an image whose build failed was taken')
+        else if Pos('a build that fails', Image.Reason) = 0 then Fail('failed build refused for another reason: ' +
+          Image.Reason);
+      finally
+        Image.Free;
+      end;
+    end;
+    if EngineCloneArenasBroken <> Broken then
+      Fail(Format('failed captures left %d arena(s) mapped for good', [EngineCloneArenasBroken - Broken]));
+    if EngineCloneArenasHeld <> 0 then
+      Fail(Format('failed captures hold %d arena(s)', [EngineCloneArenasHeld]));
+  end;
   { templates: the host installed, in the default and the deterministic profile }
   for Det := False to True do
   begin
@@ -640,12 +688,13 @@ begin
           ClockThread.Start;
           ClockThread.WaitFor;
           if ClockThread.Err <> '' then Fail('nondeterministic engine of a deterministic template: ' + ClockThread.Err);
-          for I := 0 to 1 do
+          for I := 0 to 2 do
             if not ClockThread.Results[I].StartsWith('truetrue') then
               Fail(Format('%s after a deterministic template engine turned nondeterministic: %s',
-                [IfThen(I = 0, 'that engine', 'the next built engine'), ClockThread.Results[I]]));
+                [IfThen(I = 0, 'that engine', IfThen(I = 1, 'the next built engine',
+                'a built engine after one freed unprepared')), ClockThread.Results[I]]));
           WriteLn('deterministic template engine made nondeterministic: ', ClockThread.Results[0], ', next built: ',
-            ClockThread.Results[1]);
+            ClockThread.Results[1], ', built after one freed unprepared: ', ClockThread.Results[2]);
         finally
           ClockThread.Free;
         end;

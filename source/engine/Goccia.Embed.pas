@@ -1123,7 +1123,9 @@ begin
   {$IFDEF GOCCIA_FAULT_INJECTION}
   InjectFaultAt('engine-free');
   {$ENDIF}
-  HostEngineDone(FDeterministic);
+  { a clone whose host was never prepared still has its deterministic template's clocks, whatever Deterministic says
+    now }
+  HostEngineDone(FDeterministic or (FClonePending and FTemplate.Settings.Deterministic));
   inherited Destroy;
 end;
 

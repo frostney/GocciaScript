@@ -121,11 +121,13 @@ export function scanUnit(
   const stack: Frame[] = [];
   let unit: string | null = null;
   const conditions = () => stack.map((f) => f.open + f.branches.join(""));
+  // the section state runs through includes as the compiler reads them: an include inside a threadvar section
+  // declares threadvars, and one that opens or ends a section leaves it so for the text after it
+  let inSection = false;
+  let owned: string | null = null;
 
   const walk = (tokens: Token[], file: string, depth: number) => {
     if (depth > 16) throw new Error(`${file}: includes nested too deeply`);
-    let inSection = false;
-    let owned: string | null = null;
     let i = 0;
     const directive = (t: Token): boolean => {
       if (t.kind !== "directive") return false;
@@ -328,6 +330,8 @@ threadvar
 {$ELSE}
   R: record A: Integer; case Byte of 0: (B: Byte); end;
 {$ENDIF}
+{$I vars.inc}
+  Q: Integer;
 implementation
 {$IF DEFINED(FOO)}
 {$I part.inc}
@@ -337,7 +341,8 @@ threadvar Z: array[0..3] of array of Byte;
 initialization
 end.`;
   const part = "threadvar\n  P1: string;\n";
-  const r = scanUnit(src, (n) => (n === "part.inc" ? part : null));
+  const vars = "  { thread-owned: kept across engines }\n  Kept: Pointer;\n  Pending: Pointer;\n";
+  const r = scanUnit(src, (n) => (n === "part.inc" ? part : n === "vars.inc" ? vars : null));
   const got = r.vars.map((v) => `${v.name}|${v.conditions.join("")}|${v.owned ?? ""}`);
   const want = [
     "X||",
@@ -345,6 +350,9 @@ end.`;
     "Run||the run this thread carries",
     "H|{$IFDEF UNIX}|",
     "R|{$IFDEF UNIX}{$ELSE}|",
+    "Kept||kept across engines",
+    "Pending||",
+    "Q||",
     "P1|{$IF DEFINED(FOO)}|",
     "Z||",
   ];

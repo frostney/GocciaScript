@@ -92,6 +92,8 @@ function EngineCloningSupported: Boolean;
 { the clones made in this process, and the arenas they hold now (for tests and diagnostics) }
 function EngineClonesMade: Int64;
 function EngineCloneArenasHeld: Integer;
+{ the arenas left mapped for good because a capture's blocks outlived its teardown }
+function EngineCloneArenasBroken: Integer;
 
 implementation
 
@@ -186,6 +188,14 @@ begin
   Result := 0;
   for I := 0 to MAX_SLOTS - 1 do
     if Slots[I].State in [SLOT_CLONE, SLOT_CAPTURE, SLOT_BUSY] then Inc(Result);
+end;
+
+function EngineCloneArenasBroken: Integer;
+var I: Integer;
+begin
+  Result := 0;
+  for I := 0 to MAX_SLOTS - 1 do
+    if Slots[I].State = SLOT_BROKEN then Inc(Result);
 end;
 
 {$IFDEF GOCCIA_CLONE_ARENAS}
@@ -590,7 +600,7 @@ type
   end;
 
 procedure TCaptureThread.Execute;
-var Built: Boolean;
+var Built: Boolean; Reason: UnicodeString;
 begin
   Built := False;
   try
@@ -622,6 +632,13 @@ begin
         System.WriteBarrier;
         { the free blocks' list points into the arena: no global may when the image checks the program's }
         FillChar(Buckets, SizeOf(Buckets), 0);
+      end;
+      { a refusal's reason, made in the arena, copied out of it: the image keeps it after the arena's blocks are
+        counted, and one left there would hold the arena for good }
+      if Err <> '' then
+      begin
+        SetString(Reason, PWideChar(Err), Length(Err));
+        Err := Reason;
       end;
       Overflow := CaptureOverflow;
       ForeignFrees := CaptureForeignFrees;
