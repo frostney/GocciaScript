@@ -28,13 +28,13 @@
 # quiet, however many deployments the release triggered on the way.
 #
 # The GitHub token is GITHUB_TOKEN, or GITHUB_ARTIFACT_TOKEN when that is
-# unset or empty (the order website/src/lib/github.ts's githubToken keeps), and
+# unset or empty (the order website/scripts/lib/github-token.ts keeps), and
 # goes to https://api.github.com/ only. A request GitHub refuses with it (401,
 # 403 or 429: a token it no longer accepts, or its limit) is sent once more
-# without it, and the log names the variable and the status. Unauthenticated
-# GitHub API access is 60 requests/hour per IP; on exhaustion this script fails
-# toward building. The build itself then vendors what the live site serves
-# instead of failing (scripts/fetch-binaries.ts).
+# without it, and the log names the variable and the status the token got.
+# Unauthenticated GitHub API access is 60 requests/hour per IP; on exhaustion
+# this script fails toward building, and the build then vendors what the live
+# site serves (website/scripts/lib/release-lookup.ts).
 set -u
 
 target="${VERCEL_GIT_COMMIT_SHA:-HEAD}"

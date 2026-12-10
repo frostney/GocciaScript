@@ -438,20 +438,31 @@ esac
     expect(requests[0]).toBe(`${LATEST} token-b`);
   });
 
-  test("asks again without a token GitHub refuses, and decides on that answer", () => {
-    const { code, output, requests } = runWithStub({
-      GITHUB_ARTIFACT_TOKEN: "token-b",
-      STUB_STATUS_WITH_TOKEN: "401",
+  for (const status of ["401", "403", "429"]) {
+    test(`asks again without a token GitHub refuses with ${status}, and decides on that answer`, () => {
+      const { code, output, requests } = runWithStub({
+        GITHUB_ARTIFACT_TOKEN: "token-b",
+        STUB_STATUS_WITH_TOKEN: status,
+      });
+      expect(requests.slice(0, 2)).toEqual([
+        `${LATEST} token-b`,
+        `${LATEST} none`,
+      ]);
+      expect(output).toContain(
+        `GitHub answered HTTP ${status} with GITHUB_ARTIFACT_TOKEN.`,
+      );
+      expect(output).toContain("Live site already vendors release 0.11.0.");
+      expect(code).toBe(0);
     });
-    expect(requests.slice(0, 2)).toEqual([
-      `${LATEST} token-b`,
-      `${LATEST} none`,
-    ]);
-    expect(output).toContain(
-      "GitHub answered HTTP 401 with GITHUB_ARTIFACT_TOKEN.",
-    );
-    expect(output).toContain("Live site already vendors release 0.11.0.");
-    expect(code).toBe(0);
+  }
+
+  test("does not ask again after a failure that is not a refusal, and builds", () => {
+    const { code, requests } = runWithStub({
+      GITHUB_ARTIFACT_TOKEN: "token-b",
+      STUB_STATUS_WITH_TOKEN: "500",
+    });
+    expect(requests).toEqual([`${LATEST} token-b`]);
+    expect(code).toBe(1);
   });
 
   test("sends no token to a release address off api.github.com", () => {

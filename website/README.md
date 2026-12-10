@@ -192,14 +192,15 @@ Two settings live outside this repo:
 
 - **Vercel → project → Environment Variables → `GITHUB_TOKEN` or
   `GITHUB_ARTIFACT_TOKEN`** (optional but recommended): the token for GitHub
-  API calls while vendoring, in the ignore step and at request time.
-  `GITHUB_TOKEN` is read first, and `GITHUB_ARTIFACT_TOKEN` when it is unset or
-  empty. The token goes to `api.github.com` only. A request GitHub refuses with
-  it (401, 403 or 429, as for an expired token) is sent again without it. The
-  build log names the variable and each lookup's status, so a build shows
-  whether the stored token still works; at request time only a refusal is
-  logged. Without a usable token those calls share a limit of 60/hour per IP
-  with every other caller on the build host:
+  API calls while vendoring and in the ignore step. `GITHUB_TOKEN` is read
+  first, and `GITHUB_ARTIFACT_TOKEN` when it is unset or empty. The token goes
+  to `api.github.com` only. A request GitHub refuses with it (401, 403 or 429,
+  as for an expired token) is sent again without it. Both steps log the
+  variable's name and the status GitHub answered the token with, so a build
+  shows whether the stored token still works. The pages' own lookups at
+  request time (`src/lib/github.ts`) read `GITHUB_TOKEN` only. Without a
+  usable token the build's calls share a limit of 60/hour per IP with every
+  other caller on the build host:
   - the ignore step fails toward building, which costs build minutes;
   - the vendoring step (`scripts/fetch-binaries.ts`) does not fail when GitHub
     refuses its release list. It vendors the tags the live site's

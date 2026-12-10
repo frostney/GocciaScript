@@ -6,64 +6,6 @@ const GITHUB_RELEASES_API_URL =
 const GITHUB_RELEASES_LIST_URL =
   "https://api.github.com/repos/frostney/GocciaScript/releases?per_page=20";
 
-/** The variables a GitHub API token is read from, in order. The site's
- *  hosting project sets `GITHUB_ARTIFACT_TOKEN`, which the test262 backfill
- *  also reads; `GITHUB_TOKEN` wins when both are set. */
-export const GITHUB_TOKEN_VARIABLES = [
-  "GITHUB_TOKEN",
-  "GITHUB_ARTIFACT_TOKEN",
-] as const;
-
-export type GithubToken = {
-  /** The variable the token came from, for logs. Never log `value`. */
-  variable: (typeof GITHUB_TOKEN_VARIABLES)[number];
-  value: string;
-};
-
-/** The token GitHub API calls send: the first of `GITHUB_TOKEN_VARIABLES`
- *  that is set and not empty, or `null` when none is. */
-export function githubToken(
-  env: Record<string, string | undefined> = process.env,
-): GithubToken | null {
-  for (const variable of GITHUB_TOKEN_VARIABLES) {
-    const value = env[variable];
-    if (value) return { variable, value };
-  }
-  return null;
-}
-
-/** Statuses that refuse the caller rather than the thing asked for: a
- *  credential GitHub does not accept, or a rate limit. */
-export const GITHUB_REFUSED_STATUSES: ReadonlySet<number> = new Set([
-  401, 403, 429,
-]);
-
-/** GET a GitHub API address for a page, kept for half an hour: with the token
- *  when one is set, and once more without it when GitHub refuses the token
- *  (`GITHUB_REFUSED_STATUSES`). A token GitHub no longer accepts then costs a
- *  request and one log line naming its variable, and the pages get what they
- *  get without a token. */
-async function githubApiGet(url: string): Promise<Response> {
-  const headers = {
-    Accept: "application/vnd.github+json",
-    "X-GitHub-Api-Version": "2022-11-28",
-  };
-  const send = (token: GithubToken | null) =>
-    fetch(url, {
-      headers: token
-        ? { ...headers, Authorization: `Bearer ${token.value}` }
-        : headers,
-      next: { revalidate: 1800 },
-    });
-  const token = githubToken();
-  const res = await send(token);
-  if (!token || !GITHUB_REFUSED_STATUSES.has(res.status)) return res;
-  console.warn(
-    `[github] HTTP ${res.status} with ${token.variable}; asking again without a token`,
-  );
-  return send(null);
-}
-
 export type ReleaseInfo = {
   tagName: string;
   name: string | null;
@@ -82,7 +24,17 @@ export function isPreStable(release: ReleaseInfo | null | undefined): boolean {
 
 export async function fetchLatestRelease(): Promise<ReleaseInfo | null> {
   try {
-    const res = await githubApiGet(GITHUB_RELEASES_API_URL);
+    const headers: Record<string, string> = {
+      Accept: "application/vnd.github+json",
+      "X-GitHub-Api-Version": "2022-11-28",
+    };
+    if (process.env.GITHUB_TOKEN) {
+      headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
+    }
+    const res = await fetch(GITHUB_RELEASES_API_URL, {
+      headers,
+      next: { revalidate: 1800 },
+    });
     if (!res.ok) return null;
     const data = (await res.json()) as {
       tag_name?: string;
@@ -187,7 +139,17 @@ export function pickPrecedenceVersions(tags: string[]): string[] {
  *  filtered out so the caller can append `nightly` separately. */
 export async function fetchRecentStableTags(count = 3): Promise<string[]> {
   try {
-    const res = await githubApiGet(GITHUB_RELEASES_LIST_URL);
+    const headers: Record<string, string> = {
+      Accept: "application/vnd.github+json",
+      "X-GitHub-Api-Version": "2022-11-28",
+    };
+    if (process.env.GITHUB_TOKEN) {
+      headers.Authorization = `Bearer ${process.env.GITHUB_TOKEN}`;
+    }
+    const res = await fetch(GITHUB_RELEASES_LIST_URL, {
+      headers,
+      next: { revalidate: 1800 },
+    });
     if (!res.ok) return [];
     const list = (await res.json()) as Array<{
       tag_name?: string;

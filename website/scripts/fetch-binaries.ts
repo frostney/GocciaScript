@@ -34,21 +34,11 @@
  * `checkVendorManifestFloor`. Individual tag failures stay warnings above
  * that floor.
  *
- * The release lookups (`scripts/lib/release-lookup.ts`) ask GitHub's API,
- * with `GITHUB_TOKEN`, or `GITHUB_ARTIFACT_TOKEN` when that is unset or
- * empty, and the log names which variable a lookup used and the status of
- * each attempt. A lookup GitHub refuses with the token (401, 403 or 429) is
- * sent once more without it. Without a usable token the API allows 60
- * requests an hour per address, which shared build hosts use up; when the
- * releases list is refused then, the build does not fail: it vendors the
- * tags the live site's `/api/versions` lists (`GOCCIA_SITE_VERSIONS_URL`),
- * plus `nightly`, from their release download addresses, which that limit
- * does not count, and says so in one warning line. Those archives are not
- * checked against GitHub's digests, their entries carry no publication
- * date, and such a build cannot learn of a release newer than the site
- * serves (the ignore step builds again when GitHub's newest stable release is
- * missing from the site). It fails only when the site's list cannot be read
- * either, naming both refusals.
+ * The release lookups ask GitHub's API with `GITHUB_TOKEN`, or
+ * `GITHUB_ARTIFACT_TOKEN` when that is unset or empty. When GitHub refuses the
+ * releases list, the build vendors what the live site serves instead of
+ * failing: `scripts/lib/release-lookup.ts` says how, and what such a build
+ * goes without.
  *
  * Set `SKIP_VENDOR_FETCH=1` to bypass when offline or when the binaries
  * have already been hand-placed under `vendor/`.
@@ -105,6 +95,7 @@ import {
   type GhRelease,
   type LookupContext,
   planReleases,
+  USER_AGENT,
 } from "./lib/release-lookup";
 import {
   checkAssetDigest,
@@ -123,7 +114,6 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const VENDOR_DIR = path.resolve(here, "..", "vendor");
 const MANIFEST_PATH = path.join(VENDOR_DIR, "manifest.json");
 const PUBLIC_DIR = path.resolve(here, "..", "public");
-const USER_AGENT = "gocciascript-website-build";
 
 type PlatformAsset = {
   os: "linux" | "macos" | "windows";

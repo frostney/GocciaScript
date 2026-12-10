@@ -1,25 +1,28 @@
 /** The release lookups of `scripts/fetch-binaries.ts`: which tags to vendor
  *  and the release record each one is downloaded from.
  *
- *  GitHub's API answers them. A token (`githubToken`) goes to
- *  `https://api.github.com/` only. A lookup GitHub refuses with a token
- *  (401, 403 or 429: an expired or revoked token, or its limit) is sent once
- *  more without one. When the releases list is still refused that way, which
- *  is how GitHub answers an unauthenticated caller over its hourly limit, the
- *  build vendors what the live site serves: the tags of its `/api/versions`,
- *  each from its release download address on `github.com`, which the API's
- *  limit does not count. Any other failure (a 404, a 5xx, the network) is not
- *  a refusal and fails as it always did.
+ *  GitHub's API answers them, usually in one request: the releases list
+ *  holds each release's record, and only a tag no list gave (`nightly` once
+ *  30 newer releases exist, or a `GOCCIA_PLAYGROUND_TAGS` tag) is asked for
+ *  by itself. A token (`githubToken`) goes to `https://api.github.com/`
+ *  only. A lookup GitHub refuses with a token (401, 403 or 429: an expired
+ *  or revoked token, or its limit) is sent once more without one, with a
+ *  warning that names the variable. When the releases list is still
+ *  refused that way, which is how GitHub answers an unauthenticated caller
+ *  over its hourly limit, the build vendors what the live site serves: the
+ *  tags of its `/api/versions`, and `nightly`, each from its release download
+ *  address on `github.com`, which the API's limit does not count. Those
+ *  archives are not checked against GitHub's digests, their entries carry no
+ *  publication date, and such a build cannot learn of a release newer than
+ *  the site serves (the ignore step builds again when GitHub's newest stable
+ *  release is missing from the site). Any other failure (a 404, a 5xx, the
+ *  network) is not a refusal and fails as it always did.
  *
  *  Everything reaches the network through the `fetch` the caller passes, so
  *  the tests run these lookups against stand-ins. */
 
-import {
-  GITHUB_REFUSED_STATUSES,
-  type GithubToken,
-  githubToken,
-  pickPrecedenceVersions,
-} from "../../src/lib/github";
+import { pickPrecedenceVersions } from "../../src/lib/github";
+import { type GithubToken, githubToken } from "./github-token";
 
 /** The one origin a GitHub token is sent to. */
 export const GITHUB_API_ORIGIN = "https://api.github.com";
@@ -29,7 +32,12 @@ export const GITHUB_API_ORIGIN = "https://api.github.com";
 export const DEFAULT_SITE_VERSIONS_URL =
   "https://www.gocciascript.dev/api/versions";
 
-const USER_AGENT = "gocciascript-website-build";
+/** What the build's requests call themselves. */
+export const USER_AGENT = "gocciascript-website-build";
+
+/** Statuses that refuse the caller rather than the thing asked for: a
+ *  credential GitHub does not accept, or a rate limit. */
+const REFUSED_STATUSES: ReadonlySet<number> = new Set([401, 403, 429]);
 
 /** A stable release's tag as the live site may list it: `0.20.0` or
  *  `v0.20.0`, nothing more. */
@@ -89,9 +97,10 @@ export function githubApiRoot(env: LookupContext["env"]): string {
 
 /** GET a GitHub API resource and parse its JSON. Logs each attempt's status
  *  and the variable its token came from (never the token). A token GitHub
- *  refuses gets one more attempt without it. Throws `GithubRefusalError`
- *  when the last attempt was refused, and a plain `Error` with today's
- *  `<label> HTTP <status>` text for any other failure. */
+ *  refuses is a warning line, and the lookup gets one more attempt without
+ *  it. Throws `GithubRefusalError` when the last attempt was refused, and a
+ *  plain `Error` with today's `<label> HTTP <status>` text for any other
+ *  failure. */
 export async function githubApiGet<T>(
   url: string,
   label: string,
@@ -109,17 +118,21 @@ export async function githubApiGet<T>(
     const status = `HTTP ${res.status}${res.statusText ? ` ${res.statusText}` : ""}`;
     const attempt = `${status} ${token ? `with ${token.variable}` : "without a token"}`;
     attempts.push(attempt);
-    ctx.log(`${label}: ${attempt}`);
+    if (token && REFUSED_STATUSES.has(res.status)) {
+      ctx.warn(`${label}: ${attempt}; asking again without a token`);
+    } else {
+      ctx.log(`${label}: ${attempt}`);
+    }
     return res;
   };
 
   const token = isGithubApiUrl(url) ? githubToken(ctx.env) : null;
   let res = await send(token);
-  if (token && GITHUB_REFUSED_STATUSES.has(res.status)) {
+  if (token && REFUSED_STATUSES.has(res.status)) {
     res = await send(null);
   }
   if (res.ok) return (await res.json()) as T;
-  if (GITHUB_REFUSED_STATUSES.has(res.status)) {
+  if (REFUSED_STATUSES.has(res.status)) {
     throw new GithubRefusalError(label, attempts);
   }
   throw new Error(`${label} HTTP ${res.status} ${res.statusText}`);
@@ -219,38 +232,28 @@ export async function planReleases(
   const fromDownloads = (tag: string) =>
     downloadAddressRelease(repo, tag, options.assetNames(tag), isNightly(tag));
 
-  /** The single-release lookup. A refused one falls back to the record the
-   *  releases list gave for the tag, or for `nightly` to its download
-   *  address; anything else throws as before. */
-  const lookUp =
-    (listed: Map<string, GhRelease>) =>
-    async (tag: string): Promise<GhRelease> => {
-      try {
-        return await githubApiGet<GhRelease>(
-          `${repoUrl}/releases/tags/${encodeURIComponent(tag)}`,
-          `release ${tag}`,
-          ctx,
-        );
-      } catch (err) {
-        if (!(err instanceof GithubRefusalError)) throw err;
-        const record = listed.get(tag);
-        if (record) {
-          ctx.warn(`${err.message}; using its record from the releases list`);
-          return record;
-        }
-        if (isNightly(tag)) {
-          ctx.warn(`${err.message}; using its release download address`);
-          return fromDownloads(tag);
-        }
-        throw err;
-      }
-    };
+  /** The single-release lookup, for a tag no releases list gave a record
+   *  for. A refused one for `nightly` falls back to its download address;
+   *  anything else throws as before. */
+  const lookUp = async (tag: string): Promise<GhRelease> => {
+    try {
+      return await githubApiGet<GhRelease>(
+        `${repoUrl}/releases/tags/${encodeURIComponent(tag)}`,
+        `release ${tag}`,
+        ctx,
+      );
+    } catch (err) {
+      if (!(err instanceof GithubRefusalError) || !isNightly(tag)) throw err;
+      ctx.warn(`${err.message}; using its release download address`);
+      return fromDownloads(tag);
+    }
+  };
 
   if (options.explicitTags) {
     return {
       stableTags: options.explicitTags,
       source: "explicit",
-      release: lookUp(new Map()),
+      release: lookUp,
     };
   }
 
@@ -289,9 +292,14 @@ export async function planReleases(
     };
   }
 
+  // The list holds each published release's record, so a build asks the API
+  // once. A draft can carry a published release's tag, so none is kept.
+  const listed = new Map(
+    releases.filter((r) => !r.draft).map((r) => [r.tag_name, r]),
+  );
   return {
     stableTags: pickStableTags(releases, nightlyTag),
     source: "github",
-    release: lookUp(new Map(releases.map((r) => [r.tag_name, r]))),
+    release: async (tag) => listed.get(tag) ?? lookUp(tag),
   };
 }
