@@ -8,7 +8,7 @@ features: [structuredClone]
 // instead of copying its properties into a plain object. A Proxy throws too,
 // even around an array, which the spec's IsArray step would see through: this
 // follows V8 and SpiderMonkey.
-const expectDataCloneError = (value) => {
+const expectDataCloneError = (value, message) => {
   let error;
   try {
     structuredClone(value);
@@ -17,6 +17,7 @@ const expectDataCloneError = (value) => {
   }
   expect(error instanceof DOMException).toBe(true);
   expect(error.name).toBe("DataCloneError");
+  if (message !== undefined) expect(error.message).toBe(message);
 };
 
 describe("values with no serialization", () => {
@@ -71,6 +72,39 @@ describe("values with no serialization", () => {
   test("URLSearchParams and Response", () => {
     expectDataCloneError(new URLSearchParams("a=1"));
     expectDataCloneError(new Response("x"));
+  });
+
+  test("the message names the object by the string Symbol.toStringTag it has or inherits", () => {
+    expectDataCloneError(new WeakMap(), "WeakMap object could not be cloned.");
+    const tagged = Object.defineProperty(new WeakMap(), Symbol.toStringTag, { value: "Custom" });
+    expectDataCloneError(tagged, "Custom object could not be cloned.");
+  });
+
+  test("is refused without running a Symbol.toStringTag getter", () => {
+    const value = new WeakMap();
+    let reads = 0;
+    Object.defineProperty(value, Symbol.toStringTag, {
+      get() {
+        reads++;
+        throw new Error("the getter ran");
+      },
+    });
+    expectDataCloneError(value, "Object object could not be cloned.");
+    expect(reads).toBe(0);
+  });
+
+  test("a Proxy that cannot be called is refused without running a trap, also once it is revoked", () => {
+    let calls = 0;
+    const trap = () => {
+      calls++;
+      throw new Error("a trap ran");
+    };
+    const handler = new Proxy({}, { get: () => trap });
+    expectDataCloneError(new Proxy([], handler), "Proxy object could not be cloned.");
+    expect(calls).toBe(0);
+    const revocable = Proxy.revocable({}, {});
+    revocable.revoke();
+    expectDataCloneError(revocable.proxy, "Proxy object could not be cloned.");
   });
 
   test("inside another value", () => {

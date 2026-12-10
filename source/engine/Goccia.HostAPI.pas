@@ -210,7 +210,7 @@ function CurrentResolver: TModuleResolver;
 implementation
 
 uses
-  FileUtils, Math, MemoryDetection, Generics.Collections, Goccia.Artifact, Goccia.LazySetup, Goccia.Builtins, Goccia.Instructions, Goccia.VM, Goccia.Typed, Goccia.Modules, Goccia.Snapshot, Goccia.Promise, Goccia.Atomics, Goccia.Eval, Goccia.Weak, Goccia.HeapSnapshot,
+  FileUtils, Math, MemoryDetection, Generics.Collections, Goccia.Artifact, Goccia.LazySetup, Goccia.Builtins, Goccia.ObjModel, Goccia.Instructions, Goccia.VM, Goccia.Typed, Goccia.Modules, Goccia.Snapshot, Goccia.Promise, Goccia.Atomics, Goccia.Eval, Goccia.Weak, Goccia.HeapSnapshot,
   Goccia.DiagnosticPaths, Goccia.Spec.Data, Goccia.Version, Goccia.Platform, Goccia.URL.Parser, Goccia.SourcePipeline, Goccia.Vitest.MockHoist,
   Goccia.AST.Report, Goccia.FileExtensions, TextSemantics, TextEncoding, Goccia.HostSemver, Goccia.DataTree,
   Goccia.YAML, Goccia.TOML, Goccia.URI, Goccia.NativeLimits, Goccia.Modules.Virtual, Goccia.Packages.Address, Goccia.Error.Suggestions,
@@ -589,8 +589,10 @@ begin
   Result := True;
 end;
 
-{ plainCloneable(v): an ordinary object structuredClone copies property by property (a plain object, an array or
-  an unmapped arguments object), not an exotic or platform object it cannot serialize. An instance of a prelude's
+{ plainCloneable(v): an ordinary object structuredClone copies property by property (a plain object or an array),
+  not an exotic or platform object it cannot serialize. An arguments object is none in either of its kinds: it has
+  a [[ParameterMap]] slot whether or not it maps parameters, and after a write has turned it into okArgumentsOrd
+  too (ECMA-262 CreateUnmappedArgumentsObject and CreateMappedArgumentsObject). An instance of a prelude's
   class is an ordinary object here, its internal slots private elements: it is told apart by those elements, which
   only the class's own code can add (HasBuiltinSlot), not by its prototype, which a script can change and any
   ordinary object can share (HTML StructuredSerializeInternal throws for a value with an internal slot other than
@@ -598,8 +600,30 @@ end;
   own properties) }
 function Host_PlainCloneable(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
-  Res := MkBool((Argc >= 1) and IsObject(Args[1]) and (ObjOf(Args[1])^.OKind in [okPlain, okArray, okArgumentsOrd]) and
+  Res := MkBool((Argc >= 1) and IsObject(Args[1]) and (ObjOf(Args[1])^.OKind in [okPlain, okArray]) and
     not HasBuiltinSlot(ObjOf(Args[1])));
+  Result := True;
+end;
+
+{ cloneRefusalTag(v): what structuredClone calls an object plainCloneable refused, found without running script
+  (HTML StructuredSerializeInternal throws for such an object before it reads a property of it, so no getter and no
+  Proxy trap may run for the message): the string data property @@toStringTag the object has or inherits, and where
+  an accessor, a Proxy or a module namespace ends that walk, "Arguments" for an arguments object, "Proxy" for a
+  Proxy and "Object" for any other. Of the kinds Object.prototype.toString has a tag of its own for, only an
+  arguments object reaches the refusal: structuredClone copies or refuses every other before it }
+function Host_CloneRefusalTag(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var Tag: UnicodeString;
+begin
+  if (Argc < 1) or not StringDataProperty(Args[1], SymKey(SymToStringTagW), Tag) then
+  begin
+    Tag := 'Object';
+    if (Argc >= 1) and IsObject(Args[1]) then
+      case ObjOf(Args[1])^.OKind of
+        okArguments, okArgumentsOrd: Tag := 'Arguments';
+        okProxy: Tag := 'Proxy';
+      end;
+  end;
+  Res := StrFromUnicode(Tag);
   Result := True;
 end;
 
@@ -3703,6 +3727,7 @@ begin
   DefineNative(RootAt(TempTop - 1), 'formParse', Host_FormParse, 1);
   DefineNative(RootAt(TempTop - 1), 'formSerialize', Host_FormSerialize, 2);
   DefineNative(RootAt(TempTop - 1), 'plainCloneable', Host_PlainCloneable, 1);
+  DefineNative(RootAt(TempTop - 1), 'cloneRefusalTag', Host_CloneRefusalTag, 1);
   DefineNative(RootAt(TempTop - 1), 'viewInfo', Host_ViewInfo, 1);
   DefineNative(RootAt(TempTop - 1), 'utf8Length', Host_Utf8Length, 1);
   DefineNative(RootAt(TempTop - 1), 'utf8Write', Host_Utf8Write, 3);
