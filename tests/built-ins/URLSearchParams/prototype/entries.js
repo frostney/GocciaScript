@@ -70,4 +70,15 @@ describe("URLSearchParams.prototype.entries", () => {
     const iteratorPrototype = Object.getPrototypeOf(new URLSearchParams("a=1").entries());
     expect(() => iteratorPrototype.next.call({})).toThrow(TypeError);
   });
+
+  test("the iterator's next is a writable, configurable property of the iterator's prototype, a function named next with length 0 and native source", () => {
+    const iteratorPrototype = Object.getPrototypeOf(new URLSearchParams("a=1").entries());
+    const descriptor = Object.getOwnPropertyDescriptor(iteratorPrototype, "next");
+    expect(descriptor.value).toBe(iteratorPrototype.next);
+    expect(descriptor.writable).toBe(true);
+    expect(descriptor.configurable).toBe(true);
+    expect(iteratorPrototype.next.name).toBe("next");
+    expect(iteratorPrototype.next.length).toBe(0);
+    expect(Function.prototype.toString.call(iteratorPrototype.next)).toBe("function next() { [native code] }");
+  });
 });

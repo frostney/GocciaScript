@@ -1,12 +1,15 @@
 // The built-in functions a script can reach, for the test that only the standards' constructors construct.
 //
 // reachableFunctions() follows every own property of every object it reaches (string- and symbol-keyed; values,
-// getters and setters) and every [[Prototype]], with a seen-set and no depth limit, from the global object, from the
-// intrinsics a script reaches only through a value (the iterator prototypes, the generator and async function
-// constructors, %TypedArray%) and from the functions a built-in hands to a script (a Promise executor, the functions
-// Proxy.revocable and Promise.withResolvers return, the bound functions of the Intl getters). Each function comes
-// with the first path that reached it, named as a script would write it ("RegExp.prototype.compile",
-// "get Temporal.PlainDate.prototype.year"). The test framework's globals are left out: no standard describes them.
+// getters and setters) and every [[Prototype]], with a seen-set and no depth limit, from the global object and from
+// the hidden roots below: the intrinsics a script reaches only through a value (the iterator prototypes, the
+// generator and async function constructors, %TypedArray%) and the functions a built-in hands to a script or returns
+// (a Promise executor, the functions a Promise combinator passes to an element's then, the functions
+// Proxy.revocable and Promise.withResolvers return, the bound functions of the Intl getters). A function that
+// reaches a script only that way is checked only once it is a hidden root: one that property and prototype
+// traversal cannot find, and no root captures, is not covered. Each function comes with the first path that reached
+// it, named as a script would write it ("RegExp.prototype.compile", "get Temporal.PlainDate.prototype.year"). The
+// test framework's globals are left out: no standard describes them.
 
 const isObjectLike = (v) => v !== null && (typeof v === "object" || typeof v === "function");
 
@@ -38,15 +41,41 @@ const executorsOf = (combinator, argument) => {
   return executors;
 };
 
+// the built-in functions a combinator passes to the then of an element, which the constructor's resolve returned
+// as it was given; the capability's own resolve and reject, made here, are left out
+const elementFunctionsOf = (combinator, argumentOf) => {
+  const functions = [];
+  const resolve = () => {}, reject = () => {};
+  class Constructor {
+    constructor(executor) {
+      executor(resolve, reject);
+    }
+    static resolve(value) {
+      return value;
+    }
+  }
+  const element = {
+    then(onFulfilled, onRejected) {
+      for (const f of [onFulfilled, onRejected]) if (f !== resolve && f !== reject) functions.push(f);
+    },
+  };
+  Promise[combinator].call(Constructor, argumentOf(element));
+  return functions;
+};
+
+// { roots: [name, object] for each hidden root this realm has, missing: the names of the others }
 const hiddenRoots = () => {
-  const roots = [];
+  const roots = [], missing = [];
   const add = (name, get) => {
+    let v;
     try {
-      const v = get();
-      if (isObjectLike(v)) roots.push([name, v]);
+      v = get();
     } catch {
       // the realm does not have it (a ShadowRealm has none of the host's web globals)
     }
+    // a capture that caught nothing covers nothing, so it counts as missing too
+    if (isObjectLike(v) && !(Array.isArray(v) && v.length === 0)) roots.push([name, v]);
+    else missing.push(name);
   };
   const proto = Object.getPrototypeOf;
   add("%ArrayIteratorPrototype%", () => proto([][Symbol.iterator]()));
@@ -75,12 +104,21 @@ const hiddenRoots = () => {
   add("Promise.all's executor", () => executorsOf("all", []));
   add("Promise.allKeyed's executor", () => executorsOf("allKeyed", {}));
   add("Promise.allSettledKeyed's executor", () => executorsOf("allSettledKeyed", {}));
+  add("Promise.all's element functions", () => elementFunctionsOf("all", (element) => [element]));
+  add("Promise.allSettled's element functions", () => elementFunctionsOf("allSettled", (element) => [element]));
+  add("Promise.any's element functions", () => elementFunctionsOf("any", (element) => [element]));
+  add("Promise.allKeyed's element functions", () => elementFunctionsOf("allKeyed", (element) => ({ a: element })));
+  add("Promise.allSettledKeyed's element functions", () =>
+    elementFunctionsOf("allSettledKeyed", (element) => ({ a: element })));
   add("new Intl.Collator().compare", () => new Intl.Collator().compare);
   add("new Intl.DateTimeFormat().format", () => new Intl.DateTimeFormat().format);
   add("new Intl.NumberFormat().format", () => new Intl.NumberFormat().format);
   add("new AbortController().signal", () => new AbortController().signal);
-  return roots;
+  return { roots, missing };
 };
+
+// the names of the hidden roots this realm lacks: none in the main realm
+export const missingHiddenRoots = () => hiddenRoots().missing;
 
 const keyPath = (path, k) => {
   if (typeof k === "symbol") return `${path}[${k.description}]`;
@@ -97,7 +135,7 @@ export const reachableFunctions = () => {
     if (d.get !== undefined) roots.push([`get ${k}`, d.get]);
     if (d.set !== undefined) roots.push([`set ${k}`, d.set]);
   }
-  for (const root of hiddenRoots()) roots.push(root);
+  for (const root of hiddenRoots().roots) roots.push(root);
   const seen = new Set([globalThis]);
   for (const k of FRAMEWORK) if (isObjectLike(globalThis[k])) seen.add(globalThis[k]);
   const queue = [];
@@ -125,9 +163,10 @@ export const reachableFunctions = () => {
 
 // The functions the standards identify as constructors, by the path reachableFunctions() names them with. ECMA-262's
 // constructors include Symbol and BigInt, which throw when constructed, and the abstract %TypedArray% and Iterator;
-// the web platform's are its interface objects with a constructor operation. PermissionDenied is GocciaScript's own
-// Error subclass. A new constructor goes here; any other built-in function is written so that it is not a constructor
-// (docs/adding-built-in-types.md).
+// the web platform's are its interface objects, which Web IDL 3.7.1 makes constructors whether or not the interface
+// has a constructor operation: one without it, such as AbortSignal, throws when it is constructed. PermissionDenied
+// is GocciaScript's own Error subclass. A new constructor goes here; any other built-in function is written so that
+// it is not a constructor (docs/adding-built-in-types.md).
 export const CONSTRUCTORS = [
   "AbortController", "AbortSignal", "AggregateError", "Array", "ArrayBuffer", "AsyncDisposableStack", "BigInt",
   "BigInt64Array", "BigUint64Array", "Blob", "Boolean", "CustomEvent", "DOMException", "DataView", "Date",
@@ -147,9 +186,10 @@ export const CONSTRUCTORS = [
 // ECMA-262 28.2.1: the Proxy constructor "does not have a "prototype" property"
 export const CONSTRUCTORS_WITHOUT_PROTOTYPE = ["Proxy"];
 
-// interface objects of the web platform whose interface has no constructor operation: Web IDL 3.7.1 gives them a
-// "prototype" and has them throw "both as a function and as a constructor". GocciaScript's Performance is not a
-// constructor yet (docs/built-ins.md), so neither the lists above nor the walk's findings cover these.
+// interface objects of the web platform that GocciaScript does not make constructors yet. Performance has no
+// constructor operation, so Web IDL 3.7.1 has it throw "both as a function and as a constructor", but it is a
+// constructor with a "prototype" there all the same; GocciaScript's is neither yet (docs/built-ins.md), so neither
+// the lists above nor the walk's findings cover it.
 export const INTERFACE_OBJECTS_WITHOUT_CONSTRUCTOR = ["Performance"];
 
 // what the walk found, as JSON text (a ShadowRealm hands back only primitives and callables): the paths of the
