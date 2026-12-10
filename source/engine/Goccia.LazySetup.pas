@@ -73,10 +73,10 @@ procedure SetLazySetup(Lazy: Boolean);
   K is O's own deferred property, keeps the placeholder's place without running the build it waits for; LazyHeld
   then gives that value, running the build first when nothing has run it yet, whatever a script has done to the
   property since. A hold on O's own deferred property runs no build; the first use of anything its group defines
-  runs it, by a script (Blob's group also for File or Headers, DOMException's also for an atob that throws) or by
-  the host's LazyHeld, whichever comes first. A hold on any other property reads it, which builds an inherited
-  deferred property as a script's read does. Holds belong to the engine that gave them: the next engine starts
-  with none. }
+  runs it, by a script (Blob's group also for File or Headers, DOMException's also for an atob that throws a
+  DOMException) or by the host's LazyHeld, whichever comes first. A hold on any other property reads it, which
+  builds an inherited deferred property as a script's read does. Holds belong to the engine that gave them: the
+  next engine starts with none. }
 { H: the hold on O's property K (the same hold for a deferred property held twice). Reading a property that is not
   deferred may run a getter: False with its exception pending. EArgumentException when O is not an object, and for
   a deferred accessor property, which has no value to hold }

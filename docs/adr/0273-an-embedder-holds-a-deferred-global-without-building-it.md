@@ -53,12 +53,13 @@ the install, and nothing outside a prelude can force a group without reading one
 
 - A hold on an own deferred property runs no build. The first use of anything its group defines runs it: the host's
   `LazyHeld`, or the script's own use, such as reading, assigning or defining the global while its placeholder is in
-  place, using `File` (`Blob`'s group), `Headers` (whose group's build builds `Blob`'s) or an `atob` that throws
-  (`DOMException`'s). A hold on any other
-  property reads it as a script would, which builds an inherited deferred property. A
-  host that holds `Blob` and `DOMException` at its set-up and reads them at the first native that needs them builds
-  neither group for a script that neither uses those globals nor reaches that native. In the measurement above, an engine that held
-  both took 4336 µs, within the noise of the 4302 µs without either (batch minima 3828 µs and 4013 µs).
+  place, using `File` (`Blob`'s group), `Headers` (whose group's build builds `Blob`'s) or an `atob` that throws a
+  `DOMException` (`DOMException`'s). A hold on any other property reads it as a script would, which builds an
+  inherited deferred property. A host that holds `Blob` and `DOMException` at its set-up and reads them at the first
+  native that needs them builds neither group for a script that uses nothing either group defines, directly or
+  through another global such as `File`, `Headers` or `atob`, and never reaches that native. In the measurement
+  above, an engine that held both took 4336 µs, within the noise of the 4302 µs without either (batch minima
+  3828 µs and 4013 µs).
 - What a script sees is unchanged: a hold changes no property, no listing and no instruction count, and a build the
   hold runs is the build a script's first use runs. `scripts/engine/lazy-hold-test.pas` holds `Blob`,
   `DOMException`, `Uint8Array` and a missing name, checks that the holds and a script that never uses them leave the
