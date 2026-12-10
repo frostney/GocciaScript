@@ -385,13 +385,16 @@ var
 
 function DefaultHeapCeiling: Int64;
 const Cap = {$IFDEF CPU64}Int64(8) * 1024 * 1024 * 1024{$ELSE}Int64(700) * 1024 * 1024{$ENDIF};
+var Published: Int64;
 begin
   Result := InterlockedCompareExchange64(DefaultCeilingRead, 0, 0);
   if Result > 0 then Exit;
   Result := GetAvailableMemoryBytes div 2;
   if (Result <= 0) or (Result > Cap) then Result := Cap;
-  { two threads that read it at once store the same value; the first store stays }
-  InterlockedCompareExchange64(DefaultCeilingRead, Result, 0);
+  { the first value published stays, and every caller returns it: a thread that read the memory at the same time as
+    another (which can read another value while a cgroup limit changes) takes the published one }
+  Published := InterlockedCompareExchange64(DefaultCeilingRead, Result, 0);
+  if Published > 0 then Result := Published;
 end;
 
 function Host_GCSuggestedMaxBytes(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
