@@ -27,9 +27,11 @@ operation of these interfaces, and the operations of the event classes, enumerab
 the rule, `webIDL(C, members, statics)` in `source/engine/prelude/web.js`, which the other preludes reach as
 `shared.webIDL`. A walk over the sixteen interfaces (`URL`, `URLSearchParams`, `Response`, `Headers`, `Blob`, `File`,
 `TextDecoder`, `TextEncoder`, `DOMException`, `Performance`, `EventTarget`, `Event`, `CustomEvent`, `ErrorEvent`,
-`AbortSignal`, `AbortController`: every own string-keyed member of each prototype and of each interface object) then
-listed 172 members, 150 of them enumerable. The 22 that were not were all accessors of the event classes, so the
-exception ADR 0104 made for consistency had become the only inconsistency.
+`AbortSignal`, `AbortController`) then listed 172 members, 150 of them enumerable. It counts every own string-keyed
+key of each prototype and of each interface object except the four that Web IDL and ECMAScript define as not
+enumerable: `constructor` on a prototype, and `prototype`, `name` and `length` on an interface object. The 22 that
+were not enumerable were all accessors of the event classes, so the exception ADR 0104 made for consistency had become
+the only inconsistency.
 
 Web IDL §3.7.6 "Attributes" (`https://webidl.spec.whatwg.org/`, read on 2026-12-10, last modified 2026-12-07) defines
 "define the attributes": for each attribute it creates a getter, creates a setter (`undefined` when the attribute is read
