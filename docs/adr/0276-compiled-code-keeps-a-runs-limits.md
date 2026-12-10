@@ -63,9 +63,10 @@ give a run's thread the JIT for that run.**
   cost the baseline JIT 2 to 8% on them (the medians of 7 runs, three alternating rounds against `main`).
 - ADR 0198's consequence that a run with an armed handle uses only the interpreter no longer holds.
 - An engine made for each short run pays for compiling what passes the threshold in that run. In one embedder that
-  does, 29 workloads on Linux x86-64 took 26% longer in all at the default threshold of 20 than in the interpreter
-  (the medians of 9 runs each), about the same at 100 and 300, and 4% less at 1000, where the most call-heavy one
-  took 17% less; workloads whose time is spent in native code kept their time.
+  does, 29 workloads on Linux x86-64 (the medians of 9 runs each) took 12% longer in total than in the interpreter at
+  the default threshold of 20, each 26% longer on average (the geometric mean of their ratios); about the same at 100
+  and 300; and 3% less in total at 1000, each 4% less on average, where the most call-heavy one took 17% less.
+  Workloads whose time is spent in native code kept their time.
 - `jit-limits-test` compares the interpreter and the JIT on thousands of capped, shared-budget and frame-limited runs,
   on built engines and on engines cloned from an image ([ADR 0274](0274-engine-clone-from-a-verified-image.md)), and
   stops compiled loops that allocate nothing by deadline, abort handle and cap; `sandbox-host-jit-test` covers
