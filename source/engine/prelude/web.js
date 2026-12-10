@@ -230,7 +230,7 @@
   const fromBase64 = Uint8Array.fromBase64;
   const toBase64 = Uint8Array.prototype.toBase64;
   const fromCharCode = String.fromCharCode;
-  function atob(data) {
+  const atob = { atob(data) {
     if (arguments.length < 1) throw new TypeError("Failed to execute 'atob': 1 argument required, but only 0 present.");
     let s = String(data);
     if (RegExpPrototypeExec(/[\t\n\f\r ]/, s) !== null) s = strip(s, true);
@@ -249,8 +249,8 @@
       out += apply(fromCharCode, null, chunk);
     }
     return out;
-  }
-  function btoa(data) {
+  } }.atob;
+  const btoa = { btoa(data) {
     if (arguments.length < 1) throw new TypeError("Failed to execute 'btoa': 1 argument required, but only 0 present.");
     const s = String(data);
     const bytes = new Uint8Array(s.length);
@@ -261,7 +261,7 @@
       bytes[i] = c;
     }
     return apply(toBase64, bytes, []);
-  }
+  } }.btoa;
 
   // ---------------- structuredClone ----------------
   // brand checks through the intrinsics, captured now so later changes to the prototypes cannot reach them
@@ -348,7 +348,7 @@
     }
   }
 
-  function structuredClone(value, options = undefined) {
+  const structuredClone = { structuredClone(value, options = undefined) {
     if (arguments.length < 1)
       throw new TypeError("Failed to execute 'structuredClone': 1 argument required, but only 0 present.");
     // HTML StructuredSerializeWithTransfer, steps 1 and 2: every transferable an ArrayBuffer (GocciaScript has no
@@ -532,7 +532,7 @@
       apply(abTransferToFixedLength, t, [0]);
     }
     return result;
-  }
+  } }.structuredClone;
 
   // ---------------- TextEncoder / TextDecoder (WHATWG Encoding: UTF-8, and every other encoding to decode) ----------------
   // built on the first use of either (deferred set-up, ADR 0269), from what the lines above captured

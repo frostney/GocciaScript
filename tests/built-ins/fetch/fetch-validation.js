@@ -14,6 +14,16 @@ describe("fetch", () => {
     expect(typeof fetch).toBe("function");
   });
 
+  test("is a writable, configurable property of the global object, a function named fetch with length 1 and native source", () => {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, "fetch");
+    expect(descriptor.value).toBe(fetch);
+    expect(descriptor.writable).toBe(true);
+    expect(descriptor.configurable).toBe(true);
+    expect(fetch.name).toBe("fetch");
+    expect(fetch.length).toBe(1);
+    expect(Function.prototype.toString.call(fetch)).toBe("function fetch() { [native code] }");
+  });
+
   test("rejects with TypeError when called with no arguments", async () => {
     await rejectsWith(fetch(), TypeError, /requires a URL argument/);
   });

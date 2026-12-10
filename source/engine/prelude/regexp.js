@@ -130,7 +130,7 @@
   }
 
   // B.2.4.1 RegExp.prototype.compile ( pattern, flags )
-  function compile(pattern, flags) {
+  var compile = { compile(pattern, flags) {
     var O = this;
     if (!isRE(O)) throw new TypeErr("RegExp.prototype.compile called on an incompatible receiver");
     if (!N.legacy(O)) throw new TypeErr("RegExp.prototype.compile called on a RegExp subclass instance");
@@ -144,7 +144,7 @@
       F = flags;
     }
     return initialize(O, P, F);
-  }
+  } }.compile;
 
   // 22.2.6.4 get RegExp.prototype.flags
   var flagsGetter = {

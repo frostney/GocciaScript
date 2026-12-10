@@ -271,6 +271,20 @@ const CROSS_SURFACE_CONTRACT_ALLOWLIST = new Map<string, AllowlistEntry>([
         "one weak-collection non-enumerability contract spanning APIs absent together",
     },
   ],
+  [
+    "tests/built-ins/Temporal/calendar-getter-accessors.js",
+    {
+      reason:
+        "one contract that each calendar getter of the five Temporal date types is an accessor of one shape (no setter, not enumerable, configurable, a get function named get <key> with length 0 and native source text), the same requirement across 61 getters without repeating the matrix in a file for each",
+    },
+  ],
+  [
+    "tests/built-ins/built-in-function-objects/not-constructors.js",
+    {
+      reason:
+        "one contract that no built-in function other than the constructors the standards name is a constructor or has an own prototype, checked by one walk from the global object and the hidden roots its helper lists, in the main realm and in a ShadowRealm",
+    },
+  ],
 ]);
 
 // Dynamic rejection assertions are limited to the API contract and the two

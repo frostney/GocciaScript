@@ -450,6 +450,8 @@ type
     function Consume(const ATokenType: TGocciaTokenType; const AMessage: string): TGocciaToken; overload;
     function Consume(const ATokenType: TGocciaTokenType; const AMessage, ASuggestion: string): TGocciaToken; overload;
     procedure ConsumeSemicolonOrASI(const AMessage, ASuggestion: string);
+    function AdvanceStringLiteral: TGocciaToken;
+    function ConsumeStringLiteral(const AMessage, ASuggestion: string): TGocciaToken;
     function ConsumeModuleSpecifier(const AMessage: string): string;
     procedure RecordModuleSpecifier(const ADeclaration: TGocciaStatement);
     procedure RecordImportAttribute(const AKeyToken, AValueToken: TGocciaToken);
@@ -2353,6 +2355,45 @@ begin
   raise Error;
 end;
 
+function StringLiteralSourceHasStrictForbiddenEscape(const ASource: string;
+  const AFirst, ALast: Integer): Boolean; forward;
+
+// ES2026 §12.9.4.1 Static Semantics: Early Errors: in strict code no
+// StringLiteral holds a LegacyOctalEscapeSequence or a
+// NonOctalDecimalEscapeSequence. The rule is on the literal wherever the
+// grammar uses one, so every reader that takes the string token at the
+// cursor as a StringLiteral takes it here: a string expression, a property,
+// class element or binding pattern key, an enum member name, a module
+// specifier, a module export name, and an import attribute's key or value.
+// The strictness is the code's the string is in (a class body is strict code
+// in a non-strict file). A string in a type annotation is not a StringLiteral
+// of ECMA-262 and is not read here. The error names the string's first
+// character.
+function TGocciaParser.AdvanceStringLiteral: TGocciaToken;
+var
+  Span: TGocciaSourceSpan;
+begin
+  Result := Advance;
+  if not FStrictModeActive then
+    Exit;
+  Span := Result.Span;
+  if StringLiteralSourceHasStrictForbiddenEscape(Span.Source,
+       Span.StartOffset + 1, Span.EndOffset) then
+    raise TGocciaSyntaxError.Create(
+      'Strict mode string literals must not contain decimal escapes',
+      Result.StartLine, Result.Column, FFileName, FSourceLines);
+end;
+
+// Consume for a string token taken as a StringLiteral.
+function TGocciaParser.ConsumeStringLiteral(const AMessage,
+  ASuggestion: string): TGocciaToken;
+begin
+  if Check(gttString) then
+    Exit(AdvanceStringLiteral);
+  // Raises: the token at the cursor is no string.
+  Result := Consume(gttString, AMessage, ASuggestion);
+end;
+
 // ES2026 §12.10.1 Rules of Automatic Semicolon Insertion: a LineTerminator
 // separates two adjacent tokens when the earlier one ends on a line before
 // the one the later one starts on. A token can span lines (a template literal
@@ -2407,7 +2448,7 @@ function TGocciaParser.ConsumeModuleSpecifier(const AMessage: string): string;
 var
   Token: TGocciaToken;
 begin
-  Token := Consume(gttString, AMessage, SSuggestProvideModulePath);
+  Token := ConsumeStringLiteral(AMessage, SSuggestProvideModulePath);
   FModuleSpecifierStart := Token.Span.StartOffset;
   FModuleSpecifierEnd := Token.Span.EndOffset;
   Result := Token.Lexeme;
@@ -2806,7 +2847,7 @@ var
   Error: TGocciaSyntaxError;
 begin
   if Check(gttString) then
-    Exit(Advance.Lexeme);
+    Exit(AdvanceStringLiteral.Lexeme);
 
   if Check(gttNumber) then
     Exit(NumberToString(ConvertNumberLiteral(Advance.Lexeme)));
@@ -2833,7 +2874,7 @@ begin
         'String-literal module export names must be well-formed Unicode',
         Peek.StartLine, Peek.Column, FFileName, FSourceLines,
         SSuggestUnicodeCodePointRange);
-    Exit(Advance);
+    Exit(AdvanceStringLiteral);
   end;
 
   if IsIdentifierNameToken(Peek.TokenType) then
@@ -2855,7 +2896,7 @@ begin
         'String-literal module export names must be well-formed Unicode',
         Peek.StartLine, Peek.Column, FFileName, FSourceLines,
         SSuggestUnicodeCodePointRange);
-    Exit(Advance);
+    Exit(AdvanceStringLiteral);
   end;
 
   if IsIdentifierNameToken(Peek.TokenType) then
@@ -2982,9 +3023,6 @@ begin
     (NextToken.Lexeme = KEYWORD_OF) and not NextToken.ContainsEscape);
 end;
 
-function StringLiteralSourceHasStrictForbiddenEscape(
-  const ASource: string): Boolean; forward;
-
 function TGocciaParser.StatementIsDirective(const AStatement: TGocciaStatement;
   out AIsUseStrict, AHasStrictForbiddenEscape: Boolean): Boolean;
 var
@@ -3007,8 +3045,8 @@ begin
 
   Result := True;
   SourceText := TGocciaLiteralExpression(Expression).SourceText;
-  AHasStrictForbiddenEscape :=
-    StringLiteralSourceHasStrictForbiddenEscape(SourceText);
+  AHasStrictForbiddenEscape := StringLiteralSourceHasStrictForbiddenEscape(
+    SourceText, 1, Length(SourceText));
   AIsUseStrict := (SourceText = #34 + USE_STRICT_DIRECTIVE + #34) or
     (SourceText = #39 + USE_STRICT_DIRECTIVE + #39);
 end;
@@ -4270,12 +4308,18 @@ begin
   Result := True;
 end;
 
-function StringLiteralSourceHasStrictForbiddenEscape(const ASource: string): Boolean;
+// Whether the string literal ASource[AFirst..ALast], its quotes included,
+// holds an escape strict code refuses: a LegacyOctalEscapeSequence (`\1`,
+// `\07`, `\0` before a digit) or a NonOctalDecimalEscapeSequence (`\8`, `\9`).
+function StringLiteralSourceHasStrictForbiddenEscape(const ASource: string;
+  const AFirst, ALast: Integer): Boolean;
 var
   I: Integer;
 begin
-  I := 2; // Skip opening quote.
-  while I < Length(ASource) do
+  if (AFirst < 1) or (ALast > Length(ASource)) then
+    Exit(False);
+  I := AFirst + 1; // Skip opening quote.
+  while I < ALast do
   begin
     if ASource[I] <> '\' then
     begin
@@ -4284,7 +4328,7 @@ begin
     end;
 
     Inc(I);
-    if I >= Length(ASource) then
+    if I >= ALast then
       Exit(False);
 
     case ASource[I] of
@@ -4293,12 +4337,12 @@ begin
       #13:
         begin
           Inc(I);
-          if (I < Length(ASource)) and (ASource[I] = #10) then
+          if (I < ALast) and (ASource[I] = #10) then
             Inc(I);
         end;
       '0':
         begin
-          if (I < Length(ASource)) and
+          if (I < ALast) and
              CharInSet(ASource[I + 1], ['0'..'9']) then
             Exit(True);
           Inc(I);
@@ -4712,13 +4756,8 @@ begin
       end;
     gttString:
       begin
-        Token := Advance;
+        Token := AdvanceStringLiteral;
         SourceText := ExtractSourceRange(Token.StartLine, Token.Column);
-        if FStrictModeActive and
-           StringLiteralSourceHasStrictForbiddenEscape(SourceText) then
-          raise TGocciaSyntaxError.Create(
-            'Strict mode string literals must not contain decimal escapes',
-            Token.StartLine, Token.Column, FFileName, FSourceLines);
         Result := TGocciaLiteralExpression.CreateString(Token.Lexeme,
           Token.Span, SourceText);
       end;
@@ -5736,7 +5775,7 @@ begin
           SSuggestCloseBracketComputedPropertyName);
       end
       else if Check(gttString) then
-        Key := Advance.Lexeme
+        Key := AdvanceStringLiteral.Lexeme
       else if Check(gttNumber) then
       begin
         NumericValue := ConvertNumberLiteral(Advance.Lexeme);
@@ -6199,7 +6238,7 @@ begin
           SSuggestCloseBracketComputedPropertyName);
       end
       else if Check(gttString) then
-        Key := Advance.Lexeme
+        Key := AdvanceStringLiteral.Lexeme
       else if Check(gttIdentifier) then
       begin
         Key := Advance.Lexeme;
@@ -10168,7 +10207,8 @@ begin
         IsBinding := True;
       MemberLine := Peek.StartLine;
       MemberColumn := Peek.Column;
-      MemberName := Advance.Lexeme;
+      MemberName := ConsumeLiteralPropertyName('Expected enum member name',
+        SSuggestEnumMemberName);
 
       Consume(gttAssign, 'Expected "=" after enum member name (enum members require explicit initializers)',
         SSuggestEnumExplicitValues);
@@ -10254,7 +10294,7 @@ var
       AttributeKeyColumn := Previous.Column;
       Consume(gttColon, 'Expected ":" after import attribute key',
         'Add ":" between the attribute key and value');
-      AttributeValueToken := Consume(gttString,
+      AttributeValueToken := ConsumeStringLiteral(
         'Expected string import attribute value',
         'Import attribute values must be string literals');
       RecordImportAttribute(AttributeKeyToken, AttributeValueToken);
@@ -10502,7 +10542,7 @@ begin
   begin
     Imports := TStringStringMap.Create;
     try
-      ModulePath := Advance.Lexeme;
+      ModulePath := AdvanceStringLiteral.Lexeme;
       FModuleSpecifierStart := Previous.Span.StartOffset;
       FModuleSpecifierEnd := Previous.Span.EndOffset;
       AttributeType := ParseImportAttributeTypeIfPresent;
@@ -10687,7 +10727,7 @@ var
       AttributeKeyColumn := Previous.Column;
       Consume(gttColon, 'Expected ":" after import attribute key',
         'Add ":" between the attribute key and value');
-      AttributeValueToken := Consume(gttString,
+      AttributeValueToken := ConsumeStringLiteral(
         'Expected string import attribute value',
         'Import attribute values must be string literals');
       RecordImportAttribute(AttributeKeyToken, AttributeValueToken);
@@ -19117,7 +19157,7 @@ begin
         end
         else if Check(gttString) then
         begin
-          Key := Advance.Lexeme;
+          Key := AdvanceStringLiteral.Lexeme;
         end
         else if Check(gttNumber) then
         begin

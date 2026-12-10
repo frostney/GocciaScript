@@ -266,10 +266,20 @@ b"() { return 1; } };
     expect(obj[name].toString()).toBe(`"${name}"() { return 1; }`);
   });
 
+  test("object method named by a string with a hexadecimal escape returns its source text as written", () => {
+    const obj = { "a\x41"() { return 1; } };
+    expect(obj.aA.toString()).toBe('"a\\x41"() { return 1; }');
+  });
+
   test("class method named by a string with a line continuation returns its whole source text", () => {
     class C { "a\
 b"() { return 1; } }
     expect(C.prototype.ab.toString()).toBe('"a\\\nb"() { return 1; }');
+  });
+
+  test("class method named by a string with a hexadecimal escape returns its source text as written", () => {
+    class C { "a\x41"() { return 1; } }
+    expect(C.prototype.aA.toString()).toBe('"a\\x41"() { return 1; }');
   });
 
   test("class static method named by a string with a line continuation returns its source text from the name", () => {

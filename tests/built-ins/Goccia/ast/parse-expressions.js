@@ -208,6 +208,21 @@ describe("ast.parse with expressions", () => {
     ]);
   });
 
+  test("a member named by a string with escapes reports the string as its key", () => {
+    const source = 'const o = { "a\\x41": 1, "b\\0"() {} };\nclass C { "c\\\\1" = 1; }\n';
+    const result = parseExpressions(source);
+    const keys = [
+      ...findAll(result.root, "Property"),
+      ...findAll(result.root, "PropertyDefinition"),
+    ].map((member) => `${member.children[0].kind}(${text(result, member.children[0])})`);
+
+    expect(keys).toEqual([
+      'StringLiteral("a\\x41")',
+      'StringLiteral("b\\0")',
+      'StringLiteral("c\\\\1")',
+    ]);
+  });
+
   test("an object reports each member as a Property with its flags", () => {
     const source =
       "const o = { a: 1, b, [c]: 2, d() { return 1; }, get e() { return 2; }, ...f };\n";
