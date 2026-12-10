@@ -73,8 +73,10 @@ const hiddenRoots = () => {
     } catch {
       // the realm does not have it (a ShadowRealm has none of the host's web globals)
     }
-    // a capture that caught nothing covers nothing, so it counts as missing too
-    if (isObjectLike(v) && !(Array.isArray(v) && v.length === 0)) roots.push([name, v]);
+    // a capture is an array of functions: one that caught nothing, or something that is no function, covers
+    // nothing, so it counts as missing too
+    const present = Array.isArray(v) ? v.length > 0 && v.every((f) => typeof f === "function") : isObjectLike(v);
+    if (present) roots.push([name, v]);
     else missing.push(name);
   };
   const proto = Object.getPrototypeOf;
@@ -183,13 +185,13 @@ export const CONSTRUCTORS = [
   "%GeneratorFunction%", "%TypedArray%",
 ];
 
-// ECMA-262 28.2.1: the Proxy constructor "does not have a "prototype" property"
+// ECMA-262 28.2.2: the Proxy constructor "does not have a "prototype" property"
 export const CONSTRUCTORS_WITHOUT_PROTOTYPE = ["Proxy"];
 
 // interface objects of the web platform that GocciaScript does not make constructors yet. Performance has no
 // constructor operation, so Web IDL 3.7.1 has it throw "both as a function and as a constructor", but it is a
-// constructor with a "prototype" there all the same; GocciaScript's is neither yet (docs/built-ins.md), so neither
-// the lists above nor the walk's findings cover it.
+// constructor with a "prototype" there all the same; GocciaScript's has the "prototype" and is not a constructor
+// yet, so neither the lists above nor the walk's findings cover it.
 export const INTERFACE_OBJECTS_WITHOUT_CONSTRUCTOR = ["Performance"];
 
 // what the walk found, as JSON text (a ShadowRealm hands back only primitives and callables): the paths of the
