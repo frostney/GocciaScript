@@ -4437,7 +4437,10 @@ end;
   (AddDisposableResource) }
 { an enum declaration (TC39 proposal-enum, as GocciaScript has it): each member is defined on a scratch object in
   turn, an own data property whatever its name and whatever Object.prototype holds (__proto__, a setter there), while
-  the enum's name and each earlier member are const bindings of the body, so an initializer can use them; then
+  the enum's name and each earlier member are const bindings of the body, so an initializer can use them. The define
+  is opDefField's CreateDataPropertyOrThrow and not an object literal's opDefProp, which checks nothing: an
+  initializer reaches the scratch object through the enum's name, so it may have frozen it or given it a
+  non-configurable property of a later member's name, and the define then throws a TypeError. Then
   INTRINSIC_ENUM_FINALIZE makes the enum from the scratch object and the member names in declaration order (the
   iterator's order, which no own-key order of an object keeps: integer-like names come first there), and it
   initializes the declaration's binding. A member's name is any IdentifierName or string (proposal-enum). One that
@@ -4464,7 +4467,7 @@ begin
     else Reg := AllocReg;
     ExprTo(D.Members[I].Initializer, Reg);
     if D.Members[I].IsBinding then MarkInitialized(D.Members[I].Name);
-    Emit(Ins(opDefProp, Obj, Reg, AtomConst(D.Members[I].Name)));
+    Emit(Ins(opDefField, Obj, Reg, NewIC(D.Members[I].Name)));
   end;
   PopScope;
   Reg := AllocReg;   { Obj + 1: PopScope freed the scope's registers }

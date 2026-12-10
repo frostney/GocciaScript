@@ -59,3 +59,15 @@ test("the value check names the first member in declaration order whose value is
     enum E { b = {}, "1" = [] }
   }).toThrow(new TypeError("Enum member 'b' must be a number, string, or symbol"));
 });
+
+test("a member is refused once an earlier initializer froze the object the enum's name refers to", () => {
+  expect(() => {
+    enum E { A = (Object.freeze(E), 1), B = 2 }
+  }).toThrow(TypeError);
+});
+
+test("a member is refused when an earlier initializer made a non-configurable property of its name", () => {
+  expect(() => {
+    enum E { A = (Object.defineProperty(E, "B", { value: 9 }), 1), B = 2 }
+  }).toThrow(TypeError);
+});
