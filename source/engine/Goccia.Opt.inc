@@ -5386,7 +5386,28 @@ begin
           CmpRM(jCX, jAX, PtrInt(@PObj(nil)^.Native));
           OJccGuardFb(ccNE, N, ofbProp);
         end;
-        if OSites[ON[N].Imm].IsNew then
+        if OSites[ON[N].Imm].IsNew and (OSites[ON[N].Imm].Cell <> nil) then
+        begin
+          { the constructor the cell holds (InlineOne): with its shape, its prototype and field initializer are the
+            ones it had }
+          AluRR($31, jAX, jR13, True);
+          MovRI(jCX, JitPin(OSites[ON[N].Imm].Tc^.CtorFnShape));
+          CmpRM(jCX, jAX, PtrInt(@PObj(nil)^.Shape));
+          OJccGuardFb(ccNE, N, ofbProp);
+          if OSites[ON[N].Imm].FiSite >= 0 then
+          begin
+            if OSites[ON[N].Imm].Tc^.FISlot < OSites[ON[N].Imm].FnCap then
+              MovRM(jCX, jAX, PtrInt(@PObj(nil)^.Slots) + OSites[ON[N].Imm].Tc^.FISlot * 8)
+            else
+            begin
+              MovRM(jCX, jAX, PtrInt(@PObj(nil)^.Overflow));
+              MovRM(jCX, jCX, PtrInt(@PValueArray(nil)^.Data) +
+                (OSites[ON[N].Imm].Tc^.FISlot - OSites[ON[N].Imm].FnCap) * 8);
+            end;
+            MovMR(jBX, OSites[OSites[ON[N].Imm].FiSite].A * 8, jCX);
+          end;
+        end
+        else if OSites[ON[N].Imm].IsNew then
         begin
           { a constructor: XFastNew's caches hold (its shape, its prototype the new object's shape's) }
           MovRI(jCX, JitPin(OSites[ON[N].Imm].Tc^.CtorFnShape));
@@ -7730,11 +7751,23 @@ var K, Total: Integer; Sig: PtrUInt;
     OSites[S].IsNew := OOpOf(I) = opNew;
     { a call whose callee was one closure of T so far (no failed guard of it said otherwise): the guard compares
       with that closure }
-    if not OSites[S].IsNew and ((OFb(VC) and ofbTagCmp) = 0) then
+    if (OFb(VC) and ofbTagCmp) = 0 then
     begin
       V := OSpecValue(Fr, VC, OA(I), 0);
-      if IsObject(V) and (ObjOf(V)^.OKind = okFunction) and (ObjOf(V)^.Native = Pointer(T)) and
-        ((ObjOf(V)^.OFlags and 1) = 0) then OSites[S].Cell := OptCellFor(V);
+      if not OSites[S].IsNew then
+      begin
+        if IsObject(V) and (ObjOf(V)^.OKind = okFunction) and (ObjOf(V)^.Native = Pointer(T)) and
+          ((ObjOf(V)^.OFlags and 1) = 0) then OSites[S].Cell := OptCellFor(V);
+      end
+      { a constructor too, when its prototype is a read-only, non-configurable data property in an inline slot
+        (a class's): that closure keeping its shape keeps its prototype and its field initializer (an internal
+        read-only slot), so its guard checks only the closure and its shape }
+      else if IsObject(V) and (ObjOf(V)^.OKind = okFunction) and (ObjOf(V)^.Native = Pointer(T)) and
+        (Pointer(ObjOf(V)^.Shape) = T^.CtorFnShape) and (T^.CtorProtoSlot >= 0) and
+        (T^.CtorProtoSlot < ObjOf(V)^.InlineCap) and (T^.CtorProtoSlot < ObjOf(V)^.Shape^.Count) and
+        ((ObjOf(V)^.Shape^.PFlags[T^.CtorProtoSlot] and (pfWritable or pfConfigurable or pfAccessor)) = 0) and
+        (PShape(T^.CtorRootShape)^.Proto = GetSlot(ObjOf(V), T^.CtorProtoSlot)) then
+        OSites[S].Cell := OptCellFor(V);
     end;
     OSites[S].Room := 1 + T^.MaxRegs;
     if Par < 0 then begin OSites[S].K := VC; OSites[S].Depth := 0; end
