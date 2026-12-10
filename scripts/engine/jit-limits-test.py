@@ -1,0 +1,43 @@
+#!/usr/bin/env python3
+"""Compiled code charges instructions and keeps frame limits as the interpreter does (ADR 0221).
+
+Runs `jit-limits-test counts DIR` with the interpreter (GOCCIA_JIT=0) and with every template compiled on its first
+entry (GOCCIA_JIT_HOT=1), and requires the same line for every run: how it ended, its instruction count and its
+output. The JIT's run must have compiled code (its jitmap on stderr). Then `jit-limits-test stops` in both modes.
+"""
+
+import os
+import subprocess
+import sys
+
+binary, programs = sys.argv[1], sys.argv[2]
+
+
+def run(args, extra_env):
+    env = dict(os.environ)
+    env.pop("GOCCIA_JIT", None)
+    env.update(extra_env)
+    done = subprocess.run([binary, *args], env=env, capture_output=True, text=True, timeout=900)
+    if done.returncode != 0:
+        sys.stdout.write(done.stdout)
+        sys.stderr.write(done.stderr[-4000:])
+        sys.exit(f"{' '.join(args)} failed with {extra_env}: exit {done.returncode}")
+    return done
+
+
+interpreted = run(["counts", programs], {"GOCCIA_JIT": "0"}).stdout.splitlines()
+compiled_run = run(["counts", programs], {"GOCCIA_JIT": "1", "GOCCIA_JIT_HOT": "1", "GOCCIA_JITMAP": "1"})
+compiled = compiled_run.stdout.splitlines()
+if not any(line.startswith("jitmap ") and " base " in line for line in compiled_run.stderr.splitlines()):
+    sys.exit("the JIT's run compiled nothing")
+if len(interpreted) != len(compiled):
+    sys.exit(f"{len(interpreted)} runs interpreted, {len(compiled)} compiled")
+differ = [(a, b) for a, b in zip(interpreted, compiled) if a != b]
+for a, b in differ[:20]:
+    print(f"interpreter: {a}\njit:         {b}")
+if differ:
+    sys.exit(f"{len(differ)} of {len(compiled)} runs differ")
+print(f"{len(compiled)} runs agree")
+
+for env in ({"GOCCIA_JIT": "0"}, {"GOCCIA_JIT": "1", "GOCCIA_JIT_HOT": "1"}):
+    sys.stdout.write(run(["stops"], env).stdout)

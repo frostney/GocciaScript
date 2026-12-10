@@ -1,0 +1,324 @@
+program JitLimitsTest;
+
+{ Compiled code keeps the limits the interpreter keeps (ADR 0221).
+
+  jit-limits-test counts DIR: runs every .js file in DIR measured, then capped at many instruction counts (a private
+  cap and a shared budget), then measured under a frame limit, each on a new engine, and prints one line per run:
+  how it ended, its instruction count, and its console output's line count and hash. The interpreter's lines
+  (GOCCIA_JIT=0) and the JIT's (GOCCIA_JIT_HOT=1) must be equal: jit-limits-test.py compares them.
+
+  jit-limits-test stops: on a thread that claims the JIT (JitClaimThread), stops compiled loops that allocate
+  nothing by their deadline, by an abort handle requested from another thread and by an instruction cap, each in
+  time, and checks that the claim is one thread's at a time and goes back on release. }
+
+{$mode delphiunicode}{$H+}
+{ the builds with the JIT (Goccia.Checks.inc) }
+{$IF defined(CPUX86_64) and defined(LINUX)}{$DEFINE GOCCIA_JIT}{$IFEND}
+
+uses
+  {$IFDEF UNIX}cthreads,{$ENDIF}
+  Classes,
+  SysUtils,
+  Goccia.Core,
+  Goccia.Embed,
+  Goccia.InstructionBudget,
+  Goccia.VM;
+
+type
+  TSink = class
+    Lines: TStringList;
+    ReadyGate: PRTLEvent;
+    procedure Line(const AKind, AText: UnicodeString);
+  end;
+
+  TAbortRequester = class(TThread)
+  private
+    FGate: PRTLEvent;
+    FHandle: IGocciaAbortHandle;
+    FRequestedAt: QWord;
+  protected
+    procedure Execute; override;
+  public
+    constructor Create(const AHandle: IGocciaAbortHandle; AGate: PRTLEvent);
+    property RequestedAt: QWord read FRequestedAt;
+  end;
+
+  TStopsThread = class(TThread)
+  protected
+    procedure Execute; override;
+  public
+    Failure: string;
+  end;
+
+procedure TSink.Line(const AKind, AText: UnicodeString);
+begin
+  if (AText = 'ready') and (ReadyGate <> nil) then RTLEventSetEvent(ReadyGate)
+  else Lines.Add(UTF8Encode(AText));
+end;
+
+constructor TAbortRequester.Create(const AHandle: IGocciaAbortHandle; AGate: PRTLEvent);
+begin
+  inherited Create(True);
+  FHandle := AHandle;
+  FGate := AGate;
+  Start;
+end;
+
+procedure TAbortRequester.Execute;
+begin
+  RTLEventWaitFor(FGate, 10000);
+  { long enough for the loop to be compiled and running in its code }
+  Sleep(150);
+  FRequestedAt := GetTickCount64;
+  FHandle.Request;
+end;
+
+procedure Check(ACondition: Boolean; const AMessage: string);
+begin
+  if not ACondition then raise Exception.Create(AMessage);
+end;
+
+function NewEngine(ASink: TSink): TGocciaEngine;
+var P: TLangProfile; ErrorText: UnicodeString;
+begin
+  Result := TGocciaEngine.Create;
+  P := Result.Profile;
+  P.Asi := True; P.VarDecl := True; P.FuncDecl := True; P.ForLoop := True; P.WhileLoop := True; P.Labels := True;
+  P.ForIn := True; P.LooseEq := True; P.NonStrict := True; P.ArgumentsObject := True;
+  Result.Profile := P;
+  Check(Result.PrepareHost(ErrorText), 'host: ' + UTF8Encode(ErrorText));
+  Result.OnConsole := ASink.Line;
+  Result.ResultForm := grfString;
+end;
+
+function OutputHash(ALines: TStringList): QWord;
+var I, J: Integer; S: string;
+begin
+  Result := 1469598103934665603;
+  for I := 0 to ALines.Count - 1 do
+  begin
+    S := ALines[I] + #10;
+    for J := 1 to Length(S) do Result := (Result xor Ord(S[J])) * 1099511628211;
+  end;
+end;
+
+{ one run of Source on a new engine: Cap > 0 a private cap, Cap < 0 a shared budget of -Cap, 0 measured; Frames > 0
+  the frame limit }
+function RunOnce(const AName, ASource: UnicodeString; ACap: Int64; AFrames: Integer): string;
+var Engine: TGocciaEngine; Sink: TSink; R: TGocciaRunResult;
+begin
+  Sink := TSink.Create;
+  Sink.Lines := TStringList.Create;
+  try
+    Engine := NewEngine(Sink);
+    try
+      if ACap > 0 then Engine.MaxInstructions := ACap
+      else if ACap < 0 then Engine.InstructionBudget := NewInstructionBudget(-ACap)
+      else Engine.MeasureInstructions := True;
+      if AFrames > 0 then Engine.MaxFrames := AFrames;
+      R := Engine.Run(AName, ASource);
+      Result := Format('ok=%s aborted=%d count=%d lines=%d out=%s',
+        [BoolToStr(R.Ok, True), Ord(R.Aborted), R.InstructionCount, Sink.Lines.Count,
+         IntToHex(OutputHash(Sink.Lines), 16)]);
+    finally
+      Engine.Free;
+    end;
+  finally
+    Sink.Lines.Free;
+    Sink.Free;
+  end;
+end;
+
+procedure RunCounts(const ADir: string);
+var
+  Files: TStringList; Info: TSearchRec; Src: TStringList; I, K: Integer; Name, Source: UnicodeString;
+  Total, Cap, Seed: Int64; Caps: TList; Line: string;
+
+  procedure AddCap(AValue: Int64);
+  begin
+    if (AValue > 0) and (Caps.IndexOf(Pointer(PtrInt(AValue))) < 0) then Caps.Add(Pointer(PtrInt(AValue)));
+  end;
+
+begin
+  Files := TStringList.Create;
+  Files.Sorted := True;
+  if FindFirst(IncludeTrailingPathDelimiter(ADir) + '*.js', faAnyFile, Info) = 0 then
+  begin
+    repeat
+      Files.Add(Info.Name);
+    until FindNext(Info) <> 0;
+    FindClose(Info);
+  end;
+  Check(Files.Count > 0, 'no programs in ' + ADir);
+  Src := TStringList.Create;
+  Caps := TList.Create;
+  try
+    for I := 0 to Files.Count - 1 do
+    begin
+      Src.LoadFromFile(IncludeTrailingPathDelimiter(ADir) + Files[I]);
+      Name := UnicodeString(Files[I]);
+      Source := UnicodeString(Src.Text);
+      Line := RunOnce(Name, Source, 0, 0);
+      WriteLn(Files[I], ' measured ', Line);
+      Total := StrToInt64(Copy(Line, Pos('count=', Line) + 6, Pos(' lines=', Line) - Pos('count=', Line) - 6));
+      Caps.Clear;
+      for K := 1 to 24 do AddCap(K);
+      for K := 1 to 64 do AddCap(Total * K div 64);
+      for K := -2 to 1 do AddCap(Total + K);
+      Seed := Total;
+      for K := 1 to 24 do
+      begin
+        Seed := (Seed * 6364136223846793005 + 1442695040888963407) and High(Int64);
+        AddCap(1 + (Seed shr 16) mod Total);
+      end;
+      for K := 0 to Caps.Count - 1 do
+      begin
+        Cap := PtrInt(Caps[K]);
+        WriteLn(Files[I], ' cap ', Cap, ' ', RunOnce(Name, Source, Cap, 0));
+        WriteLn(Files[I], ' shared ', Cap, ' ', RunOnce(Name, Source, -Cap, 0));
+      end;
+      WriteLn(Files[I], ' frames 300 ', RunOnce(Name, Source, 0, 300));
+      WriteLn(Files[I], ' frames 40 ', RunOnce(Name, Source, 0, 40));
+    end;
+  finally
+    Caps.Free;
+    Src.Free;
+    Files.Free;
+  end;
+end;
+
+const
+  TIGHT_LOOP = 'console.log("ready"); let i = 0; for (;;) { i = (i + 1) | 0; }';
+
+{ a compiled loop that allocates nothing, stopped by its deadline, by the abort handle and by its cap, each with and
+  without a shared budget (a counted run) }
+procedure RunStops;
+var
+  Engine: TGocciaEngine; Sink: TSink; R: TGocciaRunResult; T0, Took: QWord; Requester: TAbortRequester;
+  Shared: Boolean;
+begin
+  Sink := TSink.Create;
+  Sink.Lines := TStringList.Create;
+  Sink.ReadyGate := RTLEventCreate;
+  try
+    for Shared := False to True do
+    begin
+      { the deadline }
+      Engine := NewEngine(Sink);
+      try
+        Engine.TimeoutMs := 300;
+        if Shared then Engine.InstructionBudget := NewInstructionBudget(High(Int64) div 4);
+        T0 := GetTickCount64;
+        R := Engine.Run('deadline.js', TIGHT_LOOP);
+        Took := GetTickCount64 - T0;
+        Check(R.Aborted = gaTimeout, Format('deadline (shared %s): not a timeout: %d %s',
+          [BoolToStr(Shared, True), Ord(R.Aborted), UTF8Encode(R.ErrorMessage)]));
+        Check((Took >= 290) and (Took < 800), Format('deadline (shared %s): ended after %d ms, not about 300',
+          [BoolToStr(Shared, True), Took]));
+        WriteLn('deadline shared=', Shared, ' ended after ', Took, ' ms');
+      finally
+        Engine.Free;
+      end;
+      { the abort handle, from another thread }
+      Engine := NewEngine(Sink);
+      try
+        if Shared then Engine.InstructionBudget := NewInstructionBudget(High(Int64) div 4);
+        RTLEventResetEvent(Sink.ReadyGate);
+        Requester := TAbortRequester.Create(Engine.CaptureAbortHandle, Sink.ReadyGate);
+        try
+          R := Engine.Run('abort.js', TIGHT_LOOP);
+          Took := GetTickCount64;
+          Requester.WaitFor;
+          Check(R.Aborted = gaHostAbort, Format('abort (shared %s): not a host abort: %d %s',
+            [BoolToStr(Shared, True), Ord(R.Aborted), UTF8Encode(R.ErrorMessage)]));
+          Took := Took - Requester.RequestedAt;
+          Check(Took < 250, Format('abort (shared %s): ended %d ms after the request', [BoolToStr(Shared, True), Took]));
+          WriteLn('abort shared=', Shared, ' ended ', Took, ' ms after the request');
+        finally
+          Requester.Free;
+        end;
+      finally
+        Engine.Free;
+      end;
+      { the cap }
+      Engine := NewEngine(Sink);
+      try
+        if Shared then Engine.InstructionBudget := NewInstructionBudget(30000000)
+        else Engine.MaxInstructions := 30000000;
+        T0 := GetTickCount64;
+        R := Engine.Run('cap.js', TIGHT_LOOP);
+        Took := GetTickCount64 - T0;
+        Check(R.Aborted = gaInstructionLimit, Format('cap (shared %s): not the instruction limit: %d %s',
+          [BoolToStr(Shared, True), Ord(R.Aborted), UTF8Encode(R.ErrorMessage)]));
+        WriteLn('cap shared=', Shared, ' ended after ', Took, ' ms, count ', R.InstructionCount);
+      finally
+        Engine.Free;
+      end;
+    end;
+  finally
+    RTLEventDestroy(Sink.ReadyGate);
+    Sink.Lines.Free;
+    Sink.Free;
+  end;
+end;
+
+var
+  ClaimSeen: Integer = 0;
+
+procedure TStopsThread.Execute;
+begin
+  try
+    {$IFDEF GOCCIA_JIT}
+    Check(JitClaimThread, 'the run thread could not claim the JIT');
+    { held: no other thread takes it }
+    InterLockedExchange(ClaimSeen, 1);
+    {$ENDIF}
+    try
+      RunStops;
+    finally
+      {$IFDEF GOCCIA_JIT}JitReleaseThread;{$ENDIF}
+    end;
+  except
+    on E: Exception do Failure := E.Message;
+  end;
+end;
+
+var
+  Stops: TStopsThread;
+begin
+  try
+    if ParamStr(1) = 'counts' then RunCounts(ParamStr(2))
+    else if ParamStr(1) = 'stops' then
+    begin
+      Stops := TStopsThread.Create(True, 64 * 1024 * 1024);
+      try
+        Stops.Start;
+        {$IFDEF GOCCIA_JIT}
+        while (ClaimSeen = 0) and not Stops.Finished do Sleep(1);
+        if ClaimSeen = 1 then Check(not JitClaimThread, 'a second thread claimed the JIT while it was held');
+        {$ENDIF}
+        Stops.WaitFor;
+        Check(Stops.Failure = '', Stops.Failure);
+      finally
+        Stops.Free;
+      end;
+      {$IFDEF GOCCIA_JIT}
+      { released: the claim is free again }
+      Check(JitClaimThread, 'the claim was not released');
+      JitReleaseThread;
+      {$ENDIF}
+      WriteLn('stops ok');
+    end
+    else
+    begin
+      WriteLn('usage: jit-limits-test counts DIR | stops');
+      Halt(2);
+    end;
+  except
+    on E: Exception do
+    begin
+      WriteLn('FAIL: ', E.Message);
+      Halt(1);
+    end;
+  end;
+end.

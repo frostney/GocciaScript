@@ -5749,6 +5749,8 @@ begin
   end;
   OInfo^.Table[PC] := PtrUInt(Code);
   OT^.JitTable := OInfo^.Table;
+  { this engine's counted or frame-bounded runs stay in the interpreter (JitBlockedNow) }
+  OptInstalled := True;
   Result := True;
 end;
 

@@ -7,8 +7,9 @@ program GocciaFuzzHarness;
   each time on an engine of its own:
 
     [bytecode]  under the engine's limits (timeout, instruction budget,
-                frame limit, memory ceiling). Armed limits keep the JIT
-                off, so this run fuzzes the interpreter and the limits.
+                frame limit, memory ceiling), in the interpreter
+                (JitInterpretThread), so this run fuzzes the interpreter and
+                the limits.
     [jit]       with no engine limits, so the baseline JIT and the
                 optimizing tier compile what gets hot (GOCCIA_JIT_HOT lowers
                 the threshold). The memory ceiling still holds; a watchdog
@@ -435,6 +436,9 @@ end;
 function NewFuzzEngine(ABounded: Boolean;
   ADeadline: Boolean = True): TGocciaEngine;
 begin
+  { the bounded run is the interpreter's (compiled code keeps the limits too,
+    but the grammar's differential compares the interpreter with the JIT) }
+  JitInterpretThread(ABounded);
   Result := TGocciaEngine.Create;
   Result.Profile := FuzzProfile;
   Result.OnConsole := GConsole.Discard;
