@@ -429,11 +429,15 @@ promise register is checked each time the function resumes, and a function whose
 JIT test that the receiver is an object inline (the JIT's slow path in `JH_DefField`), and the optimizing tier's
 receiver guard deoptimizes, so field initializers keep the fast tiers and the inliner. An enum member's definition
 (`opDefEnumMember`) is checked wherever it runs: inline in FastLoop and in `JH_DefField`, which is the baseline JIT's
-code for it; the optimizing tier does not take the instruction. The compiler's own code keeps its fast paths.
+code for it; the optimizing tier does not take the instruction. In a template read from a file it is always the
+uncached define (FastLoop hands it to `Execute`), which neither takes nor fills the inline cache, so a function with
+the cached shape in the register, or a class field's define pointed at the same cache, changes no member's
+attributes. The compiler's own code keeps its fast paths.
 `GOCCIA_ARTIFACT_SCRAMBLE=<seed>` (tests only) rewrites register operands after reading, so code that passes the
 verifier puts the wrong kinds in registers. `scripts/engine/artifact-tamper-tests.py` points a field definition's
 and an enum member definition's receiver at a value that turns from an object into a number once the code is hot in each tier, and expects the
-TypeError.
+TypeError. It also points an enum member's receiver at ordinary objects with a function's shape and then at a
+function, and points an enum member's and a class field's define at one cache, and expects each define's own result.
 
 Code for a file names no global lexical binding by its index in the compiling engine's table: another engine
 numbers them differently, so such a binding is found by name at run time. `Goccia.Modules` loads a `.gbc` file as

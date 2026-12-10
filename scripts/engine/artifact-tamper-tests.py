@@ -14,6 +14,13 @@ tier does not take it). Its cases point the receiver of an enum's first member d
 holds the member's value: while that is an object the member lands on it, and the next initializer defines the
 member on the enum, so the declaration still finishes.
 
+In code read from a file an enum member's definition also never takes or fills its inline cache, which is right
+only for the compiler's code. Two kinds of case hold that, in each tier. In one the member is named prototype and
+its receiver is pointed at its value: ordinary objects with a function's shape for a while, which would fill the
+cache, and then a function, whose own prototype property must refuse the member with a TypeError. In the other
+two enums are declared in one function, one's first member definition is turned into a class field's (opDefField)
+and both are pointed at one cache: the member must still be read-only and the field writable, whichever runs first.
+
 Three cases tamper with a module's import reads (opModGetC, and opModGetUC in a nested function): one points a read
 at an array the module made, which must be refused as a cell table; one turns every read into a copy of the table,
 which must hand JavaScript only an inert object, with no array, property or cell to reach (#2421); and one points
@@ -90,6 +97,44 @@ try { for (let i = 0; i < %d; i++) last = make(); console.log("no throw", n); }
 catch (e) { console.log(e.constructor.name + ": " + e.message + " at " + n); }
 ''' % (n, n + 10)))
 
+# (case, switch point, program): the member named prototype gets g()'s value, an ordinary object with the shape of
+# a function until the switch point and then a function, whose own prototype property is not configurable
+ENUM_FUNCTION_FLAGS = FLAGS + ['--compat-function']
+ENUM_FUNCTION_CASES = []
+for tier, n in (('interpreter', 50), ('baseline JIT', 3000), ('hot loop', 60000)):
+    ENUM_FUNCTION_CASES.append(('enum member on a function, ' + tier, n, '''let n = 0;
+const shaped = () => {
+  const o = Object.setPrototypeOf({}, Function.prototype);
+  Object.defineProperty(o, "length", { value: 0, configurable: true });
+  Object.defineProperty(o, "name", { value: "", configurable: true });
+  return o;
+};
+const g = () => { n++; return n < %d ? shaped() : function () {}; };
+const make = () => {
+  enum E { prototype = g(), y = (Object.defineProperty(E, "prototype", { value: 1, enumerable: true }), 2) }
+  return E;
+};
+let last;
+try { for (let i = 0; i < %d; i++) last = make(); console.log("no throw", n); }
+catch (e) { console.log(e.constructor.name + ": " + e.message + " at " + n); }
+''' % (n, n + 10)))
+
+# (tier, runs): two enums in one function; d is the descriptor of F's member a while F is being declared
+SHARED_CACHE_PROGRAM = '''let d, readOnly = 0, writable = 0;
+const make = () => {
+  enum E { a = 1, b = 2 }
+  enum F { a = 1, b = (d = Object.getOwnPropertyDescriptor(F, "a"), 2) }
+  return F;
+};
+for (let i = 0; i < %d; i++) {
+  make();
+  if (!d.writable && !d.configurable) readOnly++;
+  if (d.writable && d.configurable) writable++;
+}
+console.log("read-only", readOnly, "writable", writable);
+'''
+SHARED_CACHE_TIERS = (('interpreter', 50), ('baseline JIT', 3000), ('hot loop', 60000))
+
 
 def defines(data, op):
     """the file offsets of the instructions of opcode op, DefField or DefEnumMember (A, B registers and a small IC
@@ -106,11 +151,11 @@ def defines(data, op):
 
 
 def run_case(tmp, name, n, program, op=OP_DEFFIELD,
-             what='DefField instructions, expected the two fields x and y'):
+             what='DefField instructions, expected the two fields x and y', flags=FLAGS, want=None):
     js = os.path.join(tmp, 'case.js')
     gbc = os.path.join(tmp, 'case.gbc')
     open(js, 'w').write(program)
-    p = subprocess.run([BUNDLER] + FLAGS + [js, '--output=' + gbc], capture_output=True, timeout=120)
+    p = subprocess.run([BUNDLER] + flags + [js, '--output=' + gbc], capture_output=True, timeout=120)
     if p.returncode != 0:
         return 'compile failed: ' + p.stdout.decode('utf-8', 'replace')[-200:]
     data = bytearray(open(gbc, 'rb').read())
@@ -120,11 +165,45 @@ def run_case(tmp, name, n, program, op=OP_DEFFIELD,
     off, b, c = hits[0]
     struct.pack_into('<Q', data, off, op | (b << 8) | (b << 24) | (c << 40))
     open(gbc, 'wb').write(data)
+    p = subprocess.run(['bash', '-c', 'ulimit -v 4000000; exec "$@"', 'goccia', RUNNER] + flags + [gbc],
+                       capture_output=True, timeout=120)
+    out = p.stdout.decode('utf-8', 'replace').splitlines()
+    lines = [l for l in out if not l.startswith('Running ') and 'Lex:' not in l]
+    if want is None:
+        want = EXPECT + str(n)
+    if p.returncode != 0 or lines != [want]:
+        return 'rc %d, got %r, expected %r' % (p.returncode, (lines + [p.stderr.decode('utf-8', 'replace')])[:3], want)
+    return None
+
+
+def run_shared_cache_case(tmp, n, field_first):
+    """two enums' first member definitions pointed at one inline cache, one of them turned into a class field's
+    define (opDefField): E's when field_first, so the field's define runs before F's member, else F's, so E's
+    member runs before the field. F's a must be the member (read-only) in the first case and the field (writable
+    and configurable) in the second, on every run: neither define may take the transition the other would cache."""
+    js = os.path.join(tmp, 'shared.js')
+    gbc = os.path.join(tmp, 'shared.gbc')
+    open(js, 'w').write(SHARED_CACHE_PROGRAM % n)
+    p = subprocess.run([BUNDLER] + FLAGS + [js, '--output=' + gbc], capture_output=True, timeout=120)
+    if p.returncode != 0:
+        return 'compile failed: ' + p.stdout.decode('utf-8', 'replace')[-200:]
+    data = bytearray(open(gbc, 'rb').read())
+    hits = defines(data, OP_DEFENUMMEMBER)
+    if len(hits) != 4:
+        return ('found %d DefEnumMember instructions, expected the members a and b of E and of F '
+                '(has the encoding changed?)' % len(hits))
+    off_e, off_f = hits[0][0], hits[2][0]
+    (ins_e,), (ins_f,) = struct.unpack_from('<Q', data, off_e), struct.unpack_from('<Q', data, off_f)
+    cache = ins_e >> 40
+    op_e, op_f = (OP_DEFFIELD, OP_DEFENUMMEMBER) if field_first else (OP_DEFENUMMEMBER, OP_DEFFIELD)
+    struct.pack_into('<Q', data, off_e, (ins_e & ~0xFF) | op_e)
+    struct.pack_into('<Q', data, off_f, (ins_f & 0xFFFFFFFF00) | op_f | (cache << 40))
+    open(gbc, 'wb').write(data)
     p = subprocess.run(['bash', '-c', 'ulimit -v 4000000; exec "$@"', 'goccia', RUNNER] + FLAGS + [gbc],
                        capture_output=True, timeout=120)
     out = p.stdout.decode('utf-8', 'replace').splitlines()
     lines = [l for l in out if not l.startswith('Running ') and 'Lex:' not in l]
-    want = EXPECT + str(n)
+    want = 'read-only %d writable 0' % n if field_first else 'read-only 0 writable %d' % n
     if p.returncode != 0 or lines != [want]:
         return 'rc %d, got %r, expected %r' % (p.returncode, (lines + [p.stderr.decode('utf-8', 'replace')])[:3], want)
     return None
@@ -326,6 +405,25 @@ with tempfile.TemporaryDirectory() as tmp:
             print('BAD %s: %s' % (name, why))
         else:
             print('OK %s' % name)
+    for name, n, program in ENUM_FUNCTION_CASES:
+        why = run_case(tmp, name, n, program, OP_DEFENUMMEMBER,
+                       'DefEnumMember instructions, expected the two members prototype and y',
+                       ENUM_FUNCTION_FLAGS, 'TypeError: Cannot redefine property: prototype at %d' % n)
+        if why:
+            bad += 1
+            print('BAD %s: %s' % (name, why))
+        else:
+            print('OK %s' % name)
+    for tier, n in SHARED_CACHE_TIERS:
+        for field_first, order in ((True, 'a class field then an enum member'),
+                                   (False, 'an enum member then a class field')):
+            name = '%s sharing a cache, %s' % (order, tier)
+            why = run_shared_cache_case(tmp, n, field_first)
+            if why:
+                bad += 1
+                print('BAD %s: %s' % (name, why))
+            else:
+                print('OK %s' % name)
     why = run_modget_case(tmp)
     if why:
         bad += 1

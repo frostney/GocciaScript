@@ -4441,9 +4441,11 @@ end;
   turn with opDefEnumMember, the desugaring's Object.defineProperty: an own data property whatever its name and
   whatever Object.prototype holds (__proto__, a setter there), enumerable but neither writable nor configurable from
   that moment, so a later initializer cannot assign, delete or redefine it, and a define over a property an
-  initializer made in its place throws a TypeError where Object.defineProperty would (a non-configurable one; any
-  name once the object is frozen, sealed or not extensible). The object stays extensible until the end, as in the desugaring: a
-  property an initializer adds is an own property but no member. Each earlier member is a const binding of the body.
+  initializer made in its place throws a TypeError where Object.defineProperty with that descriptor would (a
+  non-configurable accessor, non-enumerable property or read-only property of another value), as does a define that
+  has to add the name once the object is frozen, sealed or not extensible. The object stays extensible until the end,
+  as in the desugaring: a property an initializer adds is an own property but no member. Each earlier member is a
+  const binding of the body.
   Then INTRINSIC_ENUM_FINALIZE finishes that same object with the member names in declaration order (the iterator's
   order, which no own-key order of an object keeps: integer-like names come first there) and the declaration's
   binding is initialized with it. A member's name is any IdentifierName or string (proposal-enum). One that

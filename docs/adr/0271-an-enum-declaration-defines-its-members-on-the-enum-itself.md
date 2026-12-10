@@ -72,13 +72,16 @@ DefinePropertyOrThrow with that descriptor. It follows the README's sentence on 
 - A name the object does not have is added; a `TypeError` when an initializer froze or sealed the object or prevented
   its extension.
 - A configurable property an initializer made under the name is replaced by the member, whatever it was.
-- A non-configurable one is a `TypeError`, unless it is that member already.
+- A non-configurable one goes through the object's \[\[DefineOwnProperty]] like any redefinition: an enumerable data
+  property that is still writable takes the member's value and becomes read-only, and one that already is that member
+  stays. Any other (an accessor, a non-enumerable property, a read-only one of another value) is a `TypeError`.
+- Redefining a property the object has does not ask whether the object is extensible; only adding a name does.
 - From then on a later initializer's assignment, `delete` or redefinition of the member throws a `TypeError`, as it
   does on the finished enum.
 
 Members were enumerable before this decision and stay so, as the members of a TypeScript enum are. The sketch's
-descriptor would hide every member from `Object.keys`, `Object.entries` and object spread; the README names only
-\[\[Writable]] and \[\[Configurable]].
+descriptor adds a member as a non-enumerable property, which would hide it from `Object.keys`, `Object.entries` and
+object spread; the README names only \[\[Writable]] and \[\[Configurable]].
 
 **The helper finishes the same object.** `enumFinalize` checks each member's value (Number, String or Symbol), defines
 `Symbol.iterator` and `Symbol.toStringTag` and prevents extensions. It no longer makes or copies an object. The value
@@ -87,7 +90,8 @@ it.
 
 **Until its last step the object is an ordinary extensible object, as in the sketch.** A property an initializer adds
 through the name stays an own property of the finished enum; it is no member, is not iterated, and leaves the enum
-not frozen. A prototype an initializer sets stays. The README's sentence that an enum object's \[\[Prototype]] is
+not frozen while it is writable or configurable (`E.Z = 9` does; `Object.defineProperty(E, "Z", { value: 9 })` does
+not). A prototype an initializer sets stays. The README's sentence that an enum object's \[\[Prototype]] is
 `null` is read as how the object is made, which is all the sketch does for it (`Object.create(null)`); neither the
 sketch nor the README makes that prototype unchangeable.
 
@@ -101,10 +105,12 @@ Other ways were weighed:
 - **Bind the name to the final object, define members as class fields are defined, and lock them at the end.** A
   member would stay writable and deletable while later initializers run, against the README's sentence on members.
 - **Pass only `{ value }`, as the sketch does.** See point 1: a member made over an initializer's own property would
-  stay writable and configurable, and every member would become non-enumerable, which changes `Object.keys`,
-  `Object.entries` and spread for every enum in existing code.
-- **Remove what an initializer added, or freeze the enum at the end.** Neither is in the sketch or the README, and a
-  property a program set and can still read through a kept reference would vanish.
+  keep that property's attributes, so it could stay writable and configurable, and every member added as a new
+  property would be non-enumerable, which changes `Object.keys`, `Object.entries` and spread for every enum in
+  existing code.
+- **Remove what an initializer added, or freeze the enum at the end.** Neither is in the sketch or the README.
+  Removing would make a property vanish that a program set and can still read through a kept reference; freezing
+  would keep it and make it read-only, which the program did not ask for.
 - **Set the prototype back to `null` at the end, or make it unchangeable.** The README's object is an ordinary
   object, whose prototype can be set while it is extensible, and the sketch has no such step.
 
@@ -112,8 +118,8 @@ Other ways were weighed:
 
 - `enum E { A = 1, B = (E.A = 5, 2) }` throws a `TypeError` at the assignment, and so does `delete E.A` there. The
   helper's message "Enum member 'A' was deleted before the enum was made" is gone: a member cannot be deleted.
-- A property an initializer adds through the name is kept, where it was dropped, and such an enum is not frozen
-  (`Object.isFrozen` is `false`; it is still not extensible).
+- A property an initializer adds through the name is kept, where it was dropped, and while that property is
+  writable or configurable the enum is not frozen (`Object.isFrozen` is `false`; it is still not extensible).
 - `Object.setPrototypeOf(E, p)` in an initializer leaves `p` as the finished enum's prototype, where the helper used
   to make the enum with a null prototype whatever the scratch object's was.
 - `typeof E.toString` in an initializer is `"undefined"`, and code there that relied on an inherited method of the
@@ -126,6 +132,9 @@ Other ways were weighed:
   for an enum that is no object's prototype yet. On an enum an initializer already made a prototype
   (`Object.create(E)`), a read-only member has to tell the caches that hold an add transition for the objects below
   it, which the uncached define does. The optimizing tier does not take the instruction. Wherever it runs, it checks
-  that its receiver is an object, since a bytecode file can put anything in the register.
+  that its receiver is an object, since a bytecode file can put anything in the register. In code read from a
+  bytecode file it also never takes or fills the cache: the cached transition is right only for the object the
+  declaration made and a cache no other instruction uses, and a file can put a function of the cached shape in the
+  register or point a class field's define at the same cache.
 - The value check and the list of allowed value types are as before: Number, String and Symbol. The README also
   allows a BigInt, which is still refused ([#2930](https://github.com/frostney/GocciaScript/issues/2930)).

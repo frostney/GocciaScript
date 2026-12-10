@@ -1186,13 +1186,14 @@
   def(Math, "sumPrecise", mathStatics.sumPrecise);
 
   // ---------------- enum declarations (TC39 proposal-enum, as GocciaScript has them) ----------------
-  // opIntrinsic INTRINSIC_ENUM_FINALIZE: the end of the proposal's desugaring. e is the enum object itself (null
-  // prototype), on which the declaration defined each member in turn, enumerable but neither writable nor
-  // configurable, and names the member names in declaration order, each once. Each member must be a Number, String or
-  // Symbol (checked here, after every initializer ran); Symbol.iterator yields [name, value] entries in declaration
-  // order ("for each declared enum member, in document order", which no object's own-key order keeps) and
-  // Symbol.toStringTag is the name; then e is made non-extensible. A member cannot be missing or changed here: once
-  // defined it is non-configurable, so an initializer could neither delete nor redefine it
+  // opIntrinsic INTRINSIC_ENUM_FINALIZE: the end of the proposal's desugaring. e is the enum object itself (made with
+  // a null prototype, which an initializer may have changed), on which the declaration defined each member in turn,
+  // enumerable but neither writable nor configurable, and names the member names in declaration order, each once.
+  // Each member must be a Number, String or Symbol (checked here, after every initializer ran); Symbol.iterator yields
+  // [name, value] entries in declaration order ("for each declared enum member, in document order", which no
+  // object's own-key order keeps) and Symbol.toStringTag is the name; then e is made non-extensible. A member cannot
+  // be missing or changed here: once defined it is non-configurable, so an initializer could neither delete nor
+  // redefine it
   var preventExtensions = Object.preventExtensions, ArrayValues = Array.prototype.values;
   var SymToStringTag = Symbol.toStringTag;
   function enumFinalize(e, name, names) {

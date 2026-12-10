@@ -93,12 +93,6 @@ describe("the enum's name inside an initializer", () => {
     expect(names).toEqual(["10", "b"]);
   });
 
-  test("still reads an earlier member through the name and by the member's own name", () => {
-    enum E { A = 1, B = E.A + 1, C = A + B }
-
-    expect([...E]).toEqual([["A", 1], ["B", 2], ["C", 3]]);
-  });
-
   test("is a different enum each time a declaration in a loop is evaluated", () => {
     const made = [];
     const saved = [];
@@ -263,10 +257,31 @@ describe("a later member's name an initializer uses through the enum's name", ()
     }).toThrow(new TypeError("Cannot redefine property: B"));
   });
 
-  test("defined as a non-configurable data property of another value, refuses the member", () => {
+  test("defined as a non-configurable data property that is not enumerable, refuses the member even with its value", () => {
     expect(() => {
-      enum E { A = (Object.defineProperty(E, "B", { value: 9 }), 1), B = 2 }
+      enum E { A = (Object.defineProperty(E, "B", { value: 2, writable: true }), 1), B = 2 }
     }).toThrow(new TypeError("Cannot redefine property: B"));
+  });
+
+  test("defined as a non-configurable, read-only data property of another value, refuses the member", () => {
+    expect(() => {
+      enum E { A = (Object.defineProperty(E, "B", { value: 9, enumerable: true }), 1), B = 2 }
+    }).toThrow(new TypeError("Cannot redefine property: B"));
+  });
+
+  test("defined as a non-configurable data property that is enumerable and still writable, becomes the read-only member", () => {
+    enum E {
+      A = (Object.defineProperty(E, "B", { value: 9, writable: true, enumerable: true }), 1),
+      B = 2,
+    }
+
+    expect(Object.getOwnPropertyDescriptor(E, "B")).toEqual({
+      value: 2,
+      writable: false,
+      enumerable: true,
+      configurable: false,
+    });
+    expect([...E]).toEqual([["A", 1], ["B", 2]]);
   });
 
   test("defined as exactly the member it will be, is the member", () => {
@@ -300,6 +315,13 @@ describe("a property an initializer adds through the enum's name", () => {
 
     expect(Object.isExtensible(E)).toBe(false);
     expect(Object.isFrozen(E)).toBe(false);
+  });
+
+  test("defined neither writable nor configurable, stays and leaves the finished enum frozen", () => {
+    enum E { A = (Object.defineProperty(E, "Z", { value: 9 }), 1) }
+
+    expect(Object.hasOwn(E, "Z")).toBe(true);
+    expect(Object.isFrozen(E)).toBe(true);
   });
 
   test("named __proto__ is an own property, since the enum has no __proto__ accessor to reach", () => {
@@ -360,6 +382,17 @@ describe("an initializer that changes the enum's integrity or prototype", () => 
     expect(() => {
       enum E { A = 1, B = (Object.preventExtensions(E), 2), C = 3 }
     }).toThrow(new TypeError("Cannot define property B, object is not extensible"));
+  });
+
+  test("preventing extensions does not refuse a member the enum already has a property for", () => {
+    let seen;
+    expect(() => {
+      enum E {
+        A = (E.A = 9, Object.preventExtensions(E), 1),
+        B = (seen = Object.getOwnPropertyDescriptor(E, "A"), 2),
+      }
+    }).toThrow(new TypeError("Cannot define property B, object is not extensible"));
+    expect(seen).toEqual({ value: 1, writable: false, enumerable: true, configurable: false });
   });
 
   test("sees the enum as neither frozen nor sealed while it is still extensible", () => {

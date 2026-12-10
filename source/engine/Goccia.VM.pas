@@ -8281,8 +8281,10 @@ end;
 { opDefEnumMember: an enum member's 7.3.8 DefinePropertyOrThrow(O, P, the data descriptor of value V, not writable,
   enumerable, not configurable), the proposal's desugaring's Object.defineProperty. A name the ordinary object does
   not have is added (a TypeError when it is not extensible, worded as CreateDataPropertyOrThrow's above); a property
-  an initializer made under the name goes through [[DefineOwnProperty]]: a configurable one is replaced, a
-  non-configurable one stays only when it is that member already. Nothing on the prototype chain is consulted }
+  an initializer made under the name goes through [[DefineOwnProperty]] (10.1.6.3), extensible or not: a
+  configurable one is replaced; a non-configurable one becomes the member when it is an enumerable data property that
+  is still writable, stays when it is that member already, and is a TypeError otherwise. Nothing on the prototype
+  chain is consulted }
 function DefineEnumMemberOrThrow(Obj: TValue; Key: PStr; V: TValue): Boolean;
 var O: PObj;
 begin
@@ -9711,8 +9713,9 @@ LSetPropSlow:
       opDefField, opDefEnumMember:
         begin
           { a class field's or an enum member's cached add transition (an extensible object with the cached shape);
-            a bytecode file's receiver may be no object (Execute's TypeError) }
-          if Fr^.Tpl^.Loaded and not IsObject(R[A]) then goto LBail;
+            a bytecode file's receiver may be no object (Execute's TypeError), and its enum member's define is
+            Execute's too, which leaves the cache alone }
+          if Fr^.Tpl^.Loaded and (not IsObject(R[A]) or (TOp(PByte(IP)[-8]) = opDefEnumMember)) then goto LBail;
           O := ObjOf(R[A]);
           IC := @ICs[(PCardinal(PByte(IP) - 4)^ shr 8)];
           if (O^.Shape <> IC^.Shape) or (IC^.NewShape = nil) or (IC^.Slot >= O^.InlineCap) or
@@ -10992,7 +10995,15 @@ LReload:
         begin
           Fr^.PC := PC;
           if Tpl^.Loaded and not (IsObject(R[A])) then begin Fr^.PC := PC; XBadOperand; goto LThrow; end;
-          if TOp(I and $FF) <> opDefFieldC then
+          if (TOp(I and $FF) = opDefEnumMember) and Tpl^.Loaded then
+          begin
+            { a bytecode file's enum member: always the define itself, and the cache is neither read nor filled. The
+              cached add transition is right only for the compiler's code, whose receiver is the ordinary object the
+              declaration made and whose cache no other instruction has: a file can put a function with the cached
+              shape in the register, or point a class field's define at the same cache }
+            if not DefineEnumMemberOrThrow(R[A], Tpl^.ICs[I shr 40].Key, R[(I shr 24) and $FFFF]) then goto LThrow;
+          end
+          else if TOp(I and $FF) <> opDefFieldC then
           begin
             { a field's CreateDataPropertyOrThrow and an enum member's define ignore the prototype chain: an
               extensible object with the cached shape (so without the key) takes the cached add transition, which

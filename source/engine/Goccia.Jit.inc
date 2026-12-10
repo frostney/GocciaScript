@@ -2112,7 +2112,8 @@ end;
 
 { opDefField / opDefFieldC / opDefEnumMember (Execute's case): a class field's CreateDataPropertyOrThrow, an enum
   member's define; opDefField and opDefEnumMember cache the add transition, which an enum that is already some
-  object's prototype does not take (its read-only member is AddProperty's, which tells the prototype caches) }
+  object's prototype does not take (its read-only member is AddProperty's, which tells the prototype caches), and
+  which a bytecode file's enum member never takes or fills }
 function JH_DefField(Fr: PFrame; I: QWord): Boolean;
 var R: PValue; A: Integer; IC: PPropIC; Key: PStr; O: PObj; V, VB: TValue;
 begin
@@ -2120,6 +2121,8 @@ begin
   A := (I shr 8) and $FFFF;
   { a bytecode file's receiver may be no object (the inline path's checks send that here) }
   if Fr^.Tpl^.Loaded and not IsObject(R[A]) then Exit(XBadOperand);
+  if (TOp(I and $FF) = opDefEnumMember) and Fr^.Tpl^.Loaded then
+    Exit(DefineEnumMemberOrThrow(R[A], Fr^.Tpl^.ICs[I shr 40].Key, R[(I shr 24) and $FFFF]));
   if TOp(I and $FF) <> opDefFieldC then
   begin
     IC := @Fr^.Tpl^.ICs[I shr 40];
