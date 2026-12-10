@@ -36,6 +36,15 @@ const
   { TCellHeader.Extra of an accessor cell that is a deferred property's placeholder (other accessors have 0) }
   LAZY_PLACEHOLDER = $4C5A;
 
+type
+  { An embedder's hold (LazyHold): the engine that gave it, by a number no other engine in the process has, and its
+    place in that engine's holds. A hold another engine gave, an earlier one on this thread or one on another thread,
+    never reads this engine's values; Default(TLazyHold) is no engine's hold. }
+  TLazyHold = record
+    Engine: Int64;
+    Index: Integer;
+  end;
+
 { whether slot S of P holds a deferred property's placeholder }
 function LazySlot(P: PObj; S: Integer): Boolean; inline;
 { runs the build the placeholder in slot S of P waits for: the slot then holds the property. May collect: the caller
@@ -59,6 +68,25 @@ function LazyEager: Boolean;
   thread: off, each install runs its builds at its end, as the engine did before deferred set-up (tests compare the
   two) }
 procedure SetLazySetup(Lazy: Boolean);
+{ An embedder's hold on a property as the engine's set-up left it (ADR 0273), taken on the engine's thread before
+  any script runs, such as a global constructor the embedder builds with. LazyHold reads O's property K now, or, when
+  K is O's own deferred property, keeps the placeholder's place without running the build it waits for; LazyHeld
+  then gives that value, running the build first when nothing has run it yet, whatever a script has done to the
+  property since. A hold on O's own deferred property runs no build; the first use of anything its group defines
+  runs it, by a script (Blob's group also for File or Headers, DOMException's also for an atob that throws a
+  DOMException) or by the host's LazyHeld, whichever comes first. A hold on any other property reads it, which
+  builds an inherited deferred property as a script's read does. Holds belong to the engine that gave them: the
+  next engine starts with none. }
+{ H: the hold on O's property K (the same hold for a deferred property held twice). Reading a property that is not
+  deferred may run a getter: False with its exception pending. EArgumentException when O is not an object, and for
+  a deferred accessor property, which has no value to hold }
+function LazyHold(O: TValue; K: PStr; var H: TLazyHold): Boolean;
+{ the value hold H keeps: the property's value when it was held, or, for a deferred property, the value its build
+  defined, or the value the property had before its declaration when the build left it (undefined when it had
+  none). Runs the build when it has not run, uncharged as every build: False with the exception pending when it
+  could not start (a run a limit or the host has ended), as LazyMaterialize. EArgumentOutOfRangeException for a hold
+  this engine did not give }
+function LazyHeld(const H: TLazyHold; var V: TValue): Boolean;
 { Goccia.VM's AppendIntrinsic while a build runs: V in that build's own list of the intrinsics it registers (its
   group holds its place in the realm's list, so that the places match across realms whenever each build runs). False
   when no build runs }
@@ -76,9 +104,13 @@ uses
 const
   { an entry: the object, its key (an atom), the group, the attributes the property ends with, the slot's value and
     attributes before the declaration (VHole: none), the placeholder's accessor cell, its state, the functions
-    whenDefined registered (an array, or undefined) }
+    whenDefined registered (an array, or undefined), the embedder's hold on it (LazyHold: its index, or undefined) }
   E_HOLDER = 0; E_KEY = 1; E_GROUP = 2; E_FLAGS = 3; E_OLD = 4; E_OLDFLAGS = 5; E_CELL = 6; E_STATE = 7; E_WHEN = 8;
-  ENT = 9;
+  E_HOLD = 9;
+  ENT = 10;
+  { a hold (LazyHold): the entry it waits for (-1 once it has its value), its value }
+  H_ENTRY = 0; H_VALUE = 1;
+  HLD = 2;
   { entry states }
   ES_WAITING = 0; ES_DONE = 1;
   { a group: its build, the build's result, its state, whether it builds intrinsics (IntrinsicsInit), the intrinsics
@@ -89,13 +121,18 @@ const
 
 threadvar
   LzGen: Integer;
-  { this engine's entries and groups (arrays, rooted; undefined until the first declaration) }
-  LzEnt, LzGrp: TValue;
+  { this engine's number among the process's engines (Ready), which its holds carry }
+  LzSerial: Int64;
+  { this engine's entries, groups and holds (arrays, rooted; undefined until the first declaration or hold) }
+  LzEnt, LzGrp, LzHeld: TValue;
   { the group whose build runs, plus one (0: none) }
   LzBuilding: Integer;
 
 var
   EagerEnv: Integer = -1;
+  { the last engine number given (LzSerial), in every thread: 64 bits, so that it never comes round to 0, the
+    number of no engine (Default(TLazyHold)), or to a number given before }
+  LzSerials: Int64 = 0;
 
 function Arg(Args: PValue; Argc, I: Integer): TValue; inline;
 begin
@@ -131,8 +168,11 @@ begin
   begin
     AddRoot(@LzEnt);
     AddRoot(@LzGrp);
+    AddRoot(@LzHeld);
+    LzSerial := InterLockedExchangeAdd64(LzSerials, 1) + 1;
     LzEnt := VUndefined;
     LzGrp := VUndefined;
+    LzHeld := VUndefined;
   end;
   Result := LzEnt <> VUndefined;
 end;
@@ -142,6 +182,7 @@ begin
   if Ready then Exit;
   LzEnt := MkPtr(NewArray(0, ENT * 32));
   LzGrp := MkPtr(NewArray(0, GRP * 16));
+  LzHeld := MkPtr(NewArray(0, HLD * 4));
 end;
 
 function Count(T: TValue; Stride: Integer): Integer; inline;
@@ -200,6 +241,17 @@ begin
   PopRoots(2);
 end;
 
+{ entry E's hold, if an embedder took one, given V: the value the entry's property ends with }
+procedure KeepHeld(E: Integer; V: TValue);
+var H: TValue;
+begin
+  H := At(LzEnt, E * ENT + E_HOLD);
+  if not IsInt(H) then Exit;
+  if V = VHole then V := VUndefined;
+  Put(LzHeld, IntOf(H) * HLD + H_VALUE, V);
+  Put(LzHeld, IntOf(H) * HLD + H_ENTRY, MkInt(-1));
+end;
+
 { entry E defined: the value it replaced and its placeholder, which nothing reads once it is done, can go }
 procedure Done(E: Integer);
 begin
@@ -223,6 +275,8 @@ begin
       DefineOwn(At(LzEnt, E * ENT + E_HOLDER), PStr(PtrOf(At(LzEnt, E * ENT + E_KEY))), At(LzEnt, E * ENT + E_OLD),
         Byte(IntOf(At(LzEnt, E * ENT + E_OLDFLAGS))));
     end;
+    { the build left the property: its hold keeps the value from before the declaration }
+    KeepHeld(E, At(LzEnt, E * ENT + E_OLD));
     Done(E);
     { a whenDefined function runs inside the build, uncharged; here the build has returned }
     if IsObject(At(LzEnt, E * ENT + E_WHEN)) then
@@ -287,14 +341,19 @@ begin
   PopRoots(1);
 end;
 
-function LazyMaterialize(P: PObj; S: Integer): Boolean;
-var E, G: Integer; R: TValue;
+{ the build entry E waits for, run (once): by a read of its placeholder or by the embedder's hold on it }
+function ForceEntry(E: Integer): Boolean;
+var G: Integer; R: TValue;
 begin
-  E := EntryOfCell(P, S);
   G := IntOf(At(LzEnt, E * ENT + E_GROUP));
   if IntOf(At(LzGrp, G * GRP + G_STATE)) = GS_RUNNING then
     Fault('a build used ' + StrToUnicode(PStr(PtrOf(At(LzEnt, E * ENT + E_KEY)))) + ' before defining it');
   Result := Force(G, False, R);
+end;
+
+function LazyMaterialize(P: PObj; S: Integer): Boolean;
+begin
+  Result := ForceEntry(EntryOfCell(P, S));
 end;
 
 function LazyRunAll: Boolean;
@@ -409,6 +468,7 @@ begin
   ArrayPush(ObjOf(LzEnt), RootAt(TempTop - 1));
   ArrayPush(ObjOf(LzEnt), MkInt(ES_WAITING));
   ArrayPush(ObjOf(LzEnt), VUndefined);
+  ArrayPush(ObjOf(LzEnt), VUndefined);
   PopRoots(5);
   Res := VUndefined;
   Result := True;
@@ -432,6 +492,8 @@ begin
   if (IntOf(At(LzEnt, E * ENT + E_STATE)) = ES_WAITING) and (PlaceholderSlot(E) >= 0) then
     DefineOwn(At(LzEnt, E * ENT + E_HOLDER), PStr(PtrOf(At(LzEnt, E * ENT + E_KEY))), V,
       Byte(IntOf(At(LzEnt, E * ENT + E_FLAGS))));
+  { the embedder's hold, like whenDefined's functions, keeps the value the build defined, whatever the script did }
+  KeepHeld(E, V);
   Done(E);
   { whenDefined's functions see the value the build defined, whether the script deleted the property or not }
   Notify(E, V);
@@ -526,6 +588,86 @@ begin
   ArrayPush(ObjOf(Fns), RootAt(TempTop - 1));
   PopRoots(1);
   Res := VTrue;
+end;
+
+{ ---- an embedder's holds ---- }
+
+{ hold I of this engine }
+function MakeHold(I: Integer): TLazyHold;
+begin
+  Result.Engine := LzSerial;
+  Result.Index := I;
+end;
+
+function LazyHold(O: TValue; K: PStr; var H: TLazyHold): Boolean;
+var P: PObj; S, E: Integer; V: TValue;
+begin
+  if not IsObject(O) then
+    raise EArgumentException.Create('LazyHold: ' + string(StrToUnicode(K)) + ' of a value that is not an object');
+  PushRoot(O);
+  PushRoot(MkPtr(K));
+  EnsureTables;
+  O := RootAt(TempTop - 2);
+  K := PStr(PtrOf(RootAt(TempTop - 1)));
+  E := -1;
+  P := ObjOf(O);
+  S := ShapeLookup(P^.Shape, K);
+  if (S >= 0) and LazySlot(P, S) then
+  begin
+    E := EntryOfCell(P, S);
+    if IntOf(At(LzEnt, E * ENT + E_STATE)) <> ES_WAITING then E := -1;
+  end;
+  if E >= 0 then
+  begin
+    PopRoots(2);
+    if (IntOf(At(LzEnt, E * ENT + E_FLAGS)) and pfAccessor) <> 0 then
+      raise EArgumentException.Create('LazyHold: ' + string(StrToUnicode(K)) + ' is a deferred accessor');
+    { held already: the same hold }
+    if IsInt(At(LzEnt, E * ENT + E_HOLD)) then
+    begin
+      H := MakeHold(IntOf(At(LzEnt, E * ENT + E_HOLD)));
+      Exit(True);
+    end;
+    H := MakeHold(Count(LzHeld, HLD));
+    ArrayPush(ObjOf(LzHeld), MkInt(E));
+    ArrayPush(ObjOf(LzHeld), VUndefined);
+    Put(LzEnt, E * ENT + E_HOLD, MkInt(H.Index));
+    Exit(True);
+  end;
+  { not deferred, or no such property: its value now }
+  V := VUndefined;
+  Result := GetV(O, K, V);
+  PopRoots(2);
+  if not Result then Exit;
+  PushRoot(V);
+  H := MakeHold(Count(LzHeld, HLD));
+  ArrayPush(ObjOf(LzHeld), MkInt(-1));
+  ArrayPush(ObjOf(LzHeld), RootAt(TempTop - 1));
+  PopRoots(1);
+end;
+
+function LazyHeld(const H: TLazyHold; var V: TValue): Boolean;
+var E, N: Integer; Serial: Int64; Ours: Boolean;
+begin
+  { Ready first: it numbers this engine (LzSerial) when nothing has used its tables yet. Each threadvar is read in a
+    statement of its own (Core patterns, Thread Variables on Hot Paths) }
+  Ours := Ready;
+  if Ours then
+  begin
+    Serial := LzSerial;
+    Ours := H.Engine = Serial;
+  end;
+  if Ours then
+  begin
+    N := Count(LzHeld, HLD);
+    Ours := (H.Index >= 0) and (H.Index < N);
+  end;
+  if not Ours then
+    raise EArgumentOutOfRangeException.Create('LazyHeld: not a hold of this engine');
+  E := IntOf(At(LzHeld, H.Index * HLD + H_ENTRY));
+  if (E >= 0) and not ForceEntry(E) then Exit(False);
+  V := At(LzHeld, H.Index * HLD + H_VALUE);
+  Result := True;
 end;
 
 function LazyAddIntrinsic(V: TValue): Boolean;
