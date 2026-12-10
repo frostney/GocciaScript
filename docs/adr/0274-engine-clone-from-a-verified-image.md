@@ -75,11 +75,6 @@ building the same engine three times and comparing the builds, not by describing
 - A new threadvar must be registered or marked thread-owned, or CI fails. A threadvar the build sets to a value that
   differs from engine to engine (a number from a process counter, an address outside the engine) refuses the image
   until it is set at attach instead. That failure is safe: the engines are built.
-- The same holds for a byte of engine memory the build never wrote: a record's padding copied from the stack differs
-  between the builds' threads. A record the engine keeps starts from zeroed memory, as a compiled regular expression's
-  program does (`TRegExpCompiler.Compile`, `ClearStartCheck`; #2981: the start check's padding refused the image of
-  a program linked against the engine target's units).
-  `scripts/engine/engine-image-engine-units-test.pas` holds the engine target's units to an image.
 - A cache a clone's thread makes during its run can live in the clone's arena until the thread's cleanups run (when
   the thread ends or makes its next clone), so a thread holds at most one arena beyond its engine's. At most 256
   arenas exist at a time; past that, `NewEngine` builds.
