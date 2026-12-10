@@ -355,12 +355,12 @@ describe("failures that are not a refusal keep today's result", () => {
 
 describe("the token goes to https://api.github.com only", () => {
   test.each([
-    ["a private repository", true],
-    ["https://api.github.com:443/repos/a/b", true],
-    ["a private repository", false],
-    ["https://api.github.com.example.net/repos/a/b", false],
-    ["a private repository", false],
-    ["http://127.0.0.1:4000/repos/a/b", false],
+    [`${API}/releases`, true],
+    [`https://api.github.com:443/repos/${REPO}`, true],
+    [`http://api.github.com/repos/${REPO}`, false],
+    [`https://api.github.com.example.net/repos/${REPO}`, false],
+    [`https://github.com/${REPO}/releases/download/nightly/x.zip`, false],
+    [`http://127.0.0.1:4000/repos/${REPO}`, false],
     ["not a url", false],
   ])("isGithubApiUrl(%p) is %p", (url, expected) => {
     expect(isGithubApiUrl(url)).toBe(expected);
