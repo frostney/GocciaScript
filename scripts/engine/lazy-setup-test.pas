@@ -21,7 +21,14 @@ program LazySetupTest;
   Four probes do the same for the host modules set up on their first import (ADR 0267: goccia:json5, jsonl, csv, tsv,
   yaml, toml, semver and node:async_hooks): their first imports with the global listing before and after, first uses
   that throw, first imports after a script changed the intrinsics, and first imports with Object.prototype answering
-  every name the preludes their builds run spell. }
+  every name the preludes their builds run spell.
+
+  Five more do the same for the web platform set up on first use (ADR 0269: URL and URLSearchParams, TextEncoder and
+  TextDecoder, DOMException, the events, Blob and File, Headers, Response and fetch): listings and attributes before
+  each first use, the globals deleted, defined or assigned first, first uses that throw, errors reported first, and
+  first uses with Object.prototype answering every name the web preludes spell. One more holds RegExp's legacy statics
+  (RegExp.$1, input, lastMatch and the others) at a script's start and around first uses to the eager engine's: a
+  build's own matches are not the script's. }
 
 {$mode delphiunicode}{$H+}
 
@@ -80,7 +87,7 @@ const
     'Number.prototype.propertyIsEnumerable("toLocaleString"), Object.isFrozen(Number.prototype), Object.isSealed(Date.prototype), ' +
     'Object.isExtensible(globalThis)].join();' + LineEnding;
 
-  PROBES: array[0..41] of TProbe = (
+  PROBES: array[0..47] of TProbe = (
     (Name: 'keys and attribute tests, then the first use';
      Source: 'const before = listing(), testsBefore = tests();' + LineEnding +
        'log(before); log(testsBefore);' + LineEnding +
@@ -255,6 +262,55 @@ const
        '}'; CompatOnly: False),
     (Name: 'host modules first imported with Object.prototype answering every name their preludes use';
      Source: '#host-names'; CompatOnly: False),
+    (Name: 'the web platform: keys and attribute tests, then each first use';
+     Source: 'const W = ["URL", "URLSearchParams", "TextEncoder", "TextDecoder", "DOMException", "ErrorEvent", "Event", "CustomEvent", "AbortController", "AbortSignal", "Blob", "File", "Headers", "Response", "fetch"];' + LineEnding +
+       'const before = listing();' + LineEnding +
+       'log(W.map((k) => `${k in globalThis}${Object.hasOwn(globalThis, k)}${globalThis.propertyIsEnumerable(k)}`).join());' + LineEnding +
+       'for (const k of W) { const v = globalThis[k]; log(k, typeof v, typeof v === "function" ? `${v.name}/${v.length} ${keys(v)}` : "", v && v.prototype ? keys(v.prototype) : ""); }' + LineEnding +
+       'log(listing() === before, W.map((k) => show(globalThis, k)).join("|"));' + LineEnding +
+       'if (typeof EventTarget === "function") log(Object.getPrototypeOf(globalThis) === EventTarget.prototype, Object.getPrototypeOf(Event.prototype) === Object.prototype,' + LineEnding +
+       '  Object.getPrototypeOf(File) === Blob, Object.getPrototypeOf(AbortSignal.prototype) === EventTarget.prototype, Object.getPrototypeOf(DOMException.prototype) === Error.prototype,' + LineEnding +
+       '  Object.getPrototypeOf(CustomEvent) === Event, new File([], "f") instanceof Blob, AbortSignal.abort() instanceof EventTarget);'; CompatOnly: False),
+    (Name: 'web globals deleted, defined and assigned before their first use';
+     Source: 'log(delete globalThis.URL, delete globalThis.DOMException, typeof globalThis.URL, typeof globalThis.DOMException);' + LineEnding +
+       'Object.defineProperty(globalThis, "TextEncoder", { value: 1 }); globalThis.Event = 5; globalThis.Blob = 6;' + LineEnding +
+       'log(show(globalThis, "TextEncoder"), show(globalThis, "Event"), show(globalThis, "Blob"), listing());' + LineEnding +
+       'try { atob("!"); } catch (e) { log(e.name, e.code, Object.prototype.toString.call(e), e instanceof Error); }' + LineEnding +
+       'if (typeof fetch === "function") {' + LineEnding +
+       '  const r = new Response("hi", { headers: { "x-a": "1" } }); log(r.headers.get("x-a"), r.status, Object.prototype.toString.call(r));' + LineEnding +
+       '  log(new TextDecoder().decode(new Uint8Array([104, 105])), new URLSearchParams("a=1").get("a"), structuredClone(new File(["ab"], "n")).name);' + LineEnding +
+       '  const c = new AbortController(); c.abort(); log(c.signal.reason.name, typeof globalThis.Event, typeof CustomEvent, listing());' + LineEnding +
+       '}'; CompatOnly: False),
+    (Name: 'web first uses that throw';
+     Source: 'const t = (f) => { try { f(); log("no throw"); } catch (e) { log(e.name, e.message); } };' + LineEnding +
+       't(() => atob("!")); t(() => btoa("\u0100")); t(() => new DOMException(Symbol()));' + LineEnding +
+       't(() => structuredClone(() => 1)); t(() => structuredClone(Symbol()));' + LineEnding +
+       'if (typeof URL === "function") {' + LineEnding +
+       '  t(() => new URL("not a url")); t(() => new TextDecoder("nope")); t(() => new Event()); t(() => AbortSignal.timeout(-1));' + LineEnding +
+       '  t(() => new Blob(1)); t(() => new Headers([["bad name", "x"]])); t(() => new File([])); t(() => Response.json(1n));' + LineEnding +
+       '  t(() => new AbortSignal()); t(() => URLSearchParams.prototype.get.call({}, "a")); t(() => TextEncoder.prototype.encode.call(1));' + LineEnding +
+       '  fetch("data:,x", { signal: 1 }).catch((e) => console.log("fetch:", e.name, e.message));' + LineEnding +
+       '}'; CompatOnly: False),
+    (Name: 'web errors reported first';
+     Source: 'if (typeof addEventListener !== "function") log("bare: no events", typeof reportError, typeof queueMicrotask);' + LineEnding +
+       'else {' + LineEnding +
+       '  globalThis.onerror = (m, s, l, c, e) => { console.log("onerror", m, e && e.message); return true; };' + LineEnding +
+       '  reportError(new Error("first"));' + LineEnding +
+       '  addEventListener("error", (e) => { console.log("listener", e.constructor.name, e.message, e.isTrusted, e.cancelable); e.preventDefault(); });' + LineEnding +
+       '  reportError(new TypeError("second"));' + LineEnding +
+       '  queueMicrotask(() => { throw new RangeError("third"); });' + LineEnding +
+       '  const c = new AbortController(); addEventListener("x", () => console.log("x ran"), { signal: c.signal }); c.abort();' + LineEnding +
+       '  dispatchEvent(new Event("x")); console.log(typeof ErrorEvent, keys(ErrorEvent.prototype), listing());' + LineEnding +
+       '}'; CompatOnly: False),
+    (Name: 'web globals first used with Object.prototype answering every name their preludes use';
+     Source: '#web-names'; CompatOnly: False),
+    (Name: 'RegExp''s legacy statics at the start and around first uses';
+     Source: 'const statics = () => JSON.stringify([RegExp.input, RegExp.lastMatch, RegExp.lastParen, RegExp.leftContext, RegExp.rightContext, RegExp.$1, RegExp.$2]);' + LineEnding +
+       'log("start", statics());' + LineEnding +
+       '/a(b)(c)?/.exec("xabz");' + LineEnding +
+       'log(typeof Temporal.Now, (1).toLocaleString("en"), typeof URL, typeof TextEncoder, typeof DOMException, typeof Event, typeof Headers);' + LineEnding +
+       'log("after the first uses", statics());' + LineEnding +
+       'try { atob("!"); } catch (e) { log(e.name); } log("after a build an error made", statics());'; CompatOnly: False),
     (Name: 'first use at the deepest call by frames';
      Source: 'let seen; const s = (n) => { try { s(n + 1); } catch (e) { if (seen === undefined) seen = `${n} ${typeof Temporal} ${typeof Intl} ${typeof (1).toLocaleString}`; } return 0; };' + LineEnding +
        's(0); log(seen, Temporal.PlainDate.from("2020-01-02").day);'; CompatOnly: False),
@@ -389,6 +445,47 @@ begin
     '}';
 end;
 
+{ the same for the web platform (ADR 0269): every name url.js, web.js, events.js and fetch.js spell that Object.prototype
+  lacks answers there, and each first use prints what was recorded. A build that reads or writes such a name records it
+  with deferred set-up only }
+const
+  WEB_PRELUDES: array[0..3] of string = ('url.js', 'web.js', 'events.js', 'fetch.js');
+
+function WebNamesProbe: UnicodeString;
+var I: Integer; L: TStringList; Text: UnicodeString;
+begin
+  Text := '';
+  L := TStringList.Create;
+  try
+    for I := Low(WEB_PRELUDES) to High(WEB_PRELUDES) do
+    begin
+      L.LoadFromFile('source/engine/prelude/' + WEB_PRELUDES[I]);
+      Text := Text + UTF8Decode(L.Text);
+    end;
+  finally
+    L.Free;
+  end;
+  Result := 'if (typeof fetch === "undefined") log("bare: no fetch", typeof DOMException);' + LineEnding +
+    'else {' + LineEnding +
+    '  const SOURCE = ' + JsStringLiteral(Text) + ';' + LineEnding +
+    '  const names = new Set();' + LineEnding +
+    '  for (const m of SOURCE.matchAll(/\.([A-Za-z_$][\w$]*)|[''"]([A-Za-z_$][\w$]*)[''"]/g)) names.add(m[1] ?? m[2]);' +
+    LineEnding +
+    '  const hits = [], print = console.log, has = Object.hasOwn, define = Reflect.defineProperty, OP = Object.prototype;' +
+    LineEnding +
+    '  let answered = 0;' + LineEnding +
+    '  for (const k of names) if (k !== "then" && !has(OP, k)) { answered++; define(OP, k, { __proto__: null, get() { hits.push(`get ${k}`); ' +
+    'return undefined; }, set(v) { hits.push(`set ${k}`); define(this, k, { __proto__: null, value: v, writable: true, enumerable: true, ' +
+    'configurable: true }); }, configurable: true }); }' + LineEnding +
+    '  print("names answered:", answered > 100);' + LineEnding +
+    '  const USES = [["DOMException", () => new DOMException("m", "AbortError").code], ["TextEncoder", () => new TextEncoder().encode("ab").length], ' +
+    '["URL", () => new URL("https://a.test/?x=1").search], ["Event", () => typeof Event], ["AbortSignal", () => AbortSignal.abort().aborted], ' +
+    '["Blob", () => typeof Blob], ["fetch", () => typeof fetch], ["Response", () => new Response("x").status], ' +
+    '["structuredClone", () => structuredClone(new Blob(["ab"])).size]];' + LineEnding +
+    '  for (const [k, f] of USES) { hits.length = 0; let r; try { r = f(); } catch (e) { r = `${e.name}: ${e.message}`; } print(k, r, "|", hits.join()); }' +
+    LineEnding + '}';
+end;
+
 function CompatProfile: TLangProfile;
 begin
   Result := RecommendedProfile;
@@ -444,6 +541,7 @@ var
 begin
   if P.Source = '' then Src := RegistersProbe
   else if P.Source = '#host-names' then Src := HostNamesProbe
+  else if P.Source = '#web-names' then Src := WebNamesProbe
   else Src := P.Source;
   What := P.Name + ' (' + MODE_NAMES[Mode] + ')';
   Eg := RunProbe(False, Mode, Src, 0);

@@ -70,7 +70,7 @@ function LazyMapIntrinsic(GF, GT: Integer; V: TValue; var R: TValue): Boolean;
 implementation
 
 uses
-  SysUtils, Goccia.VM, Goccia.ObjModel, Goccia.Promise;
+  SysUtils, Goccia.VM, Goccia.ObjModel, Goccia.Promise, Goccia.RegExpV;
 
 const
   { an entry: the object, its key (an atom), the group, the attributes the property ends with, the slot's value and
@@ -248,6 +248,10 @@ begin
   SavedBuilding := LzBuilding;
   LzBuilding := G + 1;
   Jobs := PendingJobCount;
+  { a match the build makes (a prelude's RegExp, a whenDefined function's) records nothing in RegExp.$1 and the
+    others, in any realm (a build of another realm's group runs in that realm): in the middle of a run the script would
+    see it, and at an install it would differ from what a deferred build leaves }
+  RegExpLegacyMute;
   try
     if Inline then
     begin
@@ -258,6 +262,7 @@ begin
   finally
     IntrinsicsInit := SavedIntrinsics;
     LzBuilding := SavedBuilding;
+    RegExpLegacyUnmute;
   end;
   if not Result then
   begin

@@ -34,12 +34,16 @@ const setHas = Set.prototype.has;
 const setAdd = Set.prototype.add;
 const symDescription = getOwnDesc(Symbol.prototype, "description").get;
 
-// the built-ins the engine sets up on their first use (ADR 0266), as owner.key: installTripwire({ defer }) leaves them
-// as they are, so that a test can watch that first use
+// the built-ins the engine sets up on their first use (ADR 0266 and, for the web platform, ADR 0269), as owner.key:
+// installTripwire({ defer }) leaves them as they are, so that a test can watch that first use
 export const DEFERRED_SETUP = [
   "globalThis.Temporal", "globalThis.Intl", "Number.prototype.toLocaleString", "BigInt.prototype.toLocaleString",
   "Date.prototype.toLocaleString", "Date.prototype.toLocaleDateString", "Date.prototype.toLocaleTimeString",
   "String.prototype.localeCompare", "String.prototype.toLocaleLowerCase", "String.prototype.toLocaleUpperCase",
+  "globalThis.URL", "globalThis.URLSearchParams", "globalThis.TextEncoder", "globalThis.TextDecoder",
+  "globalThis.DOMException", "globalThis.ErrorEvent", "globalThis.Event", "globalThis.CustomEvent",
+  "globalThis.AbortController", "globalThis.AbortSignal", "globalThis.Blob", "globalThis.File", "globalThis.Headers",
+  "globalThis.Response", "globalThis.fetch",
 ];
 
 // the realm's globals that are not intrinsics: the test framework's

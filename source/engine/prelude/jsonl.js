@@ -20,13 +20,15 @@
   const taTag = uncurryThis(Object.getOwnPropertyDescriptor(TAP, Symbol.toStringTag).get), isView = ArrayBuffer.isView;
   // a list append that defines the index (a setter on Array.prototype must not see it)
   const append = (list, v) => { defineProperty(list, list.length, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true }); };
-  const TextDecoder = G.TextDecoder, decode = uncurryThis(TextDecoder.prototype.decode);
+  // TextDecoder's deferred group (web.js, ADR 0269): this build forces it for its decoder
+  const encodingGroup = shared.encodingGroup;
   const lazyGroup = n.lazy.group, force = n.lazy.force;
 
   // The rest builds the parser on the module's first import or a .jsonl file's (deferred set-up, ADR 0266): the build
   // reads only the captures above.
   const group = lazyGroup(() => {
-    const decoder = new TextDecoder();
+    const encoding = force(encodingGroup), decode = encoding.decode;
+    const decoder = new encoding.TextDecoder();
     // whether text could still become a JSON text by appending to it (it ends inside a value)
     function isJSONPrefix(text) {
       let i = 0;
