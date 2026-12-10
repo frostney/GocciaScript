@@ -141,10 +141,13 @@ describe("a member a later initializer reaches through the enum's name", () => {
     }).toThrow(TypeError);
   });
 
-  test("cannot be deleted", () => {
+  test("cannot be deleted, and stays", () => {
+    let read;
+
     expect(() => {
-      enum E { A = 1, B = (delete E.A, 2) }
+      enum E { A = (read = () => E, 1), B = (delete E.A, 2) }
     }).toThrow(TypeError);
+    expect(read().A).toBe(1);
   });
 
   test("cannot be redefined as an accessor", () => {
@@ -451,5 +454,26 @@ describe("an enum declaration evaluated many times", () => {
     const protos = Array.from({ length: 5000 }, () => make());
 
     expect(protos.every((p) => p === null)).toBe(true);
+  });
+});
+
+describe("an enum that an initializer made the prototype of another object", () => {
+  test("refuses an assignment to that object under a member's name once the member is defined, also after evaluations that made no such object", () => {
+    const assignC = (o) => { o.c = 2; };
+    const run = (asPrototype) => {
+      let child = null;
+      let caught = "nothing";
+      enum E {
+        a = 1,
+        c = (asPrototype ? (assignC(Object.create(E)), child = Object.create(E)) : 0, 3),
+        d = ((() => { try { if (asPrototype) assignC(child); } catch (e) { caught = e.constructor.name; } })(), 4),
+      }
+      return asPrototype ? [caught, Object.hasOwn(child, "c"), child.c] : null;
+    };
+    const results = [false, true, false, true, true, false, true].map((asPrototype) => run(asPrototype));
+
+    expect(results.filter((result) => result !== null)).toEqual(
+      Array.from({ length: 4 }, () => ["TypeError", false, 3]),
+    );
   });
 });

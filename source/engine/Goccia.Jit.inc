@@ -2111,7 +2111,8 @@ begin
 end;
 
 { opDefField / opDefFieldC / opDefEnumMember (Execute's case): a class field's CreateDataPropertyOrThrow, an enum
-  member's define; opDefField and opDefEnumMember cache the add transition }
+  member's define; opDefField and opDefEnumMember cache the add transition, which an enum that is already some
+  object's prototype does not take (its read-only member is AddProperty's, which tells the prototype caches) }
 function JH_DefField(Fr: PFrame; I: QWord): Boolean;
 var R: PValue; A: Integer; IC: PPropIC; Key: PStr; O: PObj; V, VB: TValue;
 begin
@@ -2124,7 +2125,8 @@ begin
     IC := @Fr^.Tpl^.ICs[I shr 40];
     Key := IC^.Key;
     O := ObjOf(R[A]);
-    if (O^.Shape = IC^.Shape) and (IC^.NewShape <> nil) and (IC^.Slot < O^.InlineCap) and ((O^.OFlags and 8) = 0) then
+    if (O^.Shape = IC^.Shape) and (IC^.NewShape <> nil) and (IC^.Slot < O^.InlineCap) and ((O^.OFlags and 8) = 0) and
+       ((O^.Hdr.Extra = 0) or (TOp(I and $FF) = opDefField)) then
     begin
       V := R[(I shr 24) and $FFFF];
       O^.Shape := IC^.NewShape;
@@ -3184,10 +3186,9 @@ begin
         { an overflow slot of the cached shape (an own store; an add transition the helper's): cold }
         DeferCold(5, PC, I, A, B, [L2]);
       end;
-    opDefField, opDefEnumMember:
+    opDefField:
       begin
-        { a class field's or an enum member's cached add transition: an extensible object with the cached shape and
-          an inline slot }
+        { a class field's cached add transition: an extensible object with the cached shape and an inline slot }
         IC := @T^.ICs[CU];
         MovRM(jAX, jBX, A * 8);
         UntagPtr(jAX, PC);
@@ -3211,7 +3212,9 @@ begin
         MovMRIdx(jAX, jDX, PtrInt(@PObj(nil)^.Slots), jCX);
         Barrier(jAX, jCX);
       end;
-    opDefFieldC: EmitHelper(@JH_DefField, PC, I);
+    { an enum member's define is the helper's too: its cached add transition needs the helper's check that the enum
+      is no object's prototype yet }
+    opDefFieldC, opDefEnumMember: EmitHelper(@JH_DefField, PC, I);
     opSuperCall, opSuperCallV: EmitHelper(@JH_SuperCall, PC, I);
     opLoadCallee:
       begin
@@ -4022,7 +4025,7 @@ begin
     opGetGlobal: JitSlow := @JH_GetGlobal;
     opSetGlobal: JitSlow := @JH_SetGlobal;
     opSetProp: JitSlow := @JH_SetProp;
-    opDefField, opDefEnumMember: JitSlow := @JH_DefField;
+    opDefField: JitSlow := @JH_DefField;
     opGetElem: JitSlow := @JH_GetElem;
     opSetElem: JitSlow := @JH_SetElem;
     opAdd, opSub, opMul, opAddI, opSubI, opIncI, opBitAndI, opBitOrI, opBitXorI, opShlI, opShrI, opBitAnd, opBitOr,

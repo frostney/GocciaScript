@@ -8278,11 +8278,11 @@ begin
   Result := True;
 end;
 
-{ opDefEnumMember: an enum member's DefinePropertyOrThrow(O, P, the data descriptor of value V, not writable,
-  enumerable, not configurable), the proposal's desugaring's Object.defineProperty. A name the
-  ordinary object does not have is added (a TypeError when it is not extensible); a property an initializer made
-  under the name goes through [[DefineOwnProperty]]: a configurable one is replaced, a non-configurable one stays
-  only when it is that member already. Nothing on the prototype chain is consulted }
+{ opDefEnumMember: an enum member's 7.3.8 DefinePropertyOrThrow(O, P, the data descriptor of value V, not writable,
+  enumerable, not configurable), the proposal's desugaring's Object.defineProperty. A name the ordinary object does
+  not have is added (a TypeError when it is not extensible, worded as CreateDataPropertyOrThrow's above); a property
+  an initializer made under the name goes through [[DefineOwnProperty]]: a configurable one is replaced, a
+  non-configurable one stays only when it is that member already. Nothing on the prototype chain is consulted }
 function DefineEnumMemberOrThrow(Obj: TValue; Key: PStr; V: TValue): Boolean;
 var O: PObj;
 begin
@@ -9304,9 +9304,10 @@ end;
   check it there, since the file can put anything in a register. The compiler's code always passes, so its
   templates skip the checks (FastLoop hands these instructions to Execute for a loaded template, the baseline JIT
   exits to the interpreter for them, the optimizing tier leaves such templates alone). opDefField and
-  opDefEnumMember are the exception: every tier checks its receiver is an object (FastLoop and the baseline JIT
-  inline, their slow path in JH_DefField, the optimizing tier's receiver guard), so a class's field initializers and
-  an enum's members keep the fast tiers. ---- }
+  opDefEnumMember are the exception: every tier that runs one checks its receiver is an object (FastLoop inline; the
+  baseline JIT inline for a field, in JH_DefField for a field's slow path and for an enum member; the optimizing
+  tier's receiver guard for a field, and it does not take an enum member), so a class's field initializers and an
+  enum's members keep the fast tiers. ---- }
 
 { a dense array (no length past its elements) }
 function OpdArray(V: TValue): Boolean;
@@ -9716,6 +9717,9 @@ LSetPropSlow:
           IC := @ICs[(PCardinal(PByte(IP) - 4)^ shr 8)];
           if (O^.Shape <> IC^.Shape) or (IC^.NewShape = nil) or (IC^.Slot >= O^.InlineCap) or
              ((O^.OFlags and 8) <> 0) then goto LBail;
+          { an enum that is already some object's prototype (Hdr.Extra) gains a read-only property: Execute's, whose
+            define tells the caches that hold an add transition below it (Goccia.Core AddProperty's ProtoChanged) }
+          if (O^.Hdr.Extra <> 0) and (TOp(PByte(IP)[-8]) = opDefEnumMember) then goto LBail;
           V := R[PWord(PByte(IP) - 5)^];
           if ((O^.Hdr.Flags and (cfOld or cfRemembered)) = cfOld) and ((V shr 48) = TAG_PTR_HI) and
              (PByte(PtrUInt(V and PTR_MASK)) >= NS) and (PByte(PtrUInt(V and PTR_MASK)) < NL) then Remember(@O^.Hdr);
@@ -10992,12 +10996,14 @@ LReload:
           begin
             { a field's CreateDataPropertyOrThrow and an enum member's define ignore the prototype chain: an
               extensible object with the cached shape (so without the key) takes the cached add transition, which
-              adds the key with the attributes the first define gave it }
+              adds the key with the attributes the first define gave it. Not an enum that is already some object's
+              prototype (Hdr.Extra): its member is read-only, so the define below adds it and tells the caches that
+              hold an add transition below the enum (Goccia.Core AddProperty's ProtoChanged) }
             IC := @Tpl^.ICs[I shr 40];
             Key := IC^.Key;
             O := ObjOf(R[A]);
             if (O^.Shape = IC^.Shape) and (IC^.NewShape <> nil) and (IC^.Slot < O^.InlineCap) and
-               ((O^.OFlags and 8) = 0) then
+               ((O^.OFlags and 8) = 0) and ((O^.Hdr.Extra = 0) or (TOp(I and $FF) = opDefField)) then
             begin
               V := R[(I shr 24) and $FFFF];
               O^.Shape := IC^.NewShape;

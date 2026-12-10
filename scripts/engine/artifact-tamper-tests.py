@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A class field's definition in a tampered bytecode file, in every tier of the engine.
+"""A class field's and an enum member's definition in a tampered bytecode file, in every tier of the engine.
 
 opDefField trusts its receiver register to hold an object, and in code read from a file (Goccia.Artifact) every
 tier checks that instead of handing the instruction to Execute: Execute, FastLoop, the baseline JIT (inline and
@@ -8,6 +8,11 @@ small program with GocciaBundler, points the receiver of the class's first field
 holds the field's value, and runs the file with GocciaRunner. The value is an object for a while, so the code
 gets hot in the tier the case names, and then a number: the run must end in Execute's TypeError ("Invalid
 bytecode: ...") at that point, not a crash or a write through a number.
+
+opDefEnumMember is checked the same way (Execute, FastLoop, and JH_DefField for the baseline JIT; the optimizing
+tier does not take it). Its cases point the receiver of an enum's first member definition at the register that
+holds the member's value: while that is an object the member lands on it, and the next initializer defines the
+member on the enum, so the declaration still finishes.
 
 Three cases tamper with a module's import reads (opModGetC, and opModGetUC in a nested function): one points a read
 at an array the module made, which must be refused as a cell table; one turns every read into a copy of the table,
@@ -37,6 +42,7 @@ def opcode(name):
 
 
 OP_DEFFIELD = opcode('opDefField')
+OP_DEFENUMMEMBER = opcode('opDefEnumMember')
 OP_MODGET = opcode('opModGet')
 OP_MODGETC = opcode('opModGetC')
 OP_MODGETUC = opcode('opModGetUC')
@@ -69,13 +75,28 @@ try { for (j = 0; j < 100; j++) { if (j === %d) G = 5; run(3000); } console.log(
 catch (e) { console.log(e.constructor.name + ": " + e.message + " at " + j); }
 ''' % j))
 
+# (case, switch point, program): the member x's value comes from g(), an object until the switch point; the
+# member y's initializer defines x on the enum as the member it would have been
+ENUM_CASES = []
+for tier, n in (('interpreter', 50), ('baseline JIT', 3000), ('hot loop', 60000)):
+    ENUM_CASES.append(('enum member, ' + tier, n, '''let n = 0;
+const g = () => { n++; return n < %d ? { k: n } : 5; };
+const make = () => {
+  enum E { x = g(), y = (Object.defineProperty(E, "x", { value: 1, enumerable: true }), 2) }
+  return E;
+};
+let last;
+try { for (let i = 0; i < %d; i++) last = make(); console.log("no throw", n); }
+catch (e) { console.log(e.constructor.name + ": " + e.message + " at " + n); }
+''' % (n, n + 10)))
 
-def defields(data):
-    """the file offsets of DefField instructions (A, B registers and a small IC index): an instruction is a
-    little-endian u64, opcode | A << 8 | B << 24 | C << 40"""
+
+def defines(data, op):
+    """the file offsets of the instructions of opcode op, DefField or DefEnumMember (A, B registers and a small IC
+    index): an instruction is a little-endian u64, opcode | A << 8 | B << 24 | C << 40"""
     hits = []
     for off in range(len(data) - 8):
-        if data[off] != OP_DEFFIELD:
+        if data[off] != op:
             continue
         (ins,) = struct.unpack_from('<Q', data, off)
         a, b, c = (ins >> 8) & 0xFFFF, (ins >> 24) & 0xFFFF, ins >> 40
@@ -84,7 +105,8 @@ def defields(data):
     return hits
 
 
-def run_case(tmp, name, n, program):
+def run_case(tmp, name, n, program, op=OP_DEFFIELD,
+             what='DefField instructions, expected the two fields x and y'):
     js = os.path.join(tmp, 'case.js')
     gbc = os.path.join(tmp, 'case.gbc')
     open(js, 'w').write(program)
@@ -92,11 +114,11 @@ def run_case(tmp, name, n, program):
     if p.returncode != 0:
         return 'compile failed: ' + p.stdout.decode('utf-8', 'replace')[-200:]
     data = bytearray(open(gbc, 'rb').read())
-    hits = defields(data)
+    hits = defines(data, op)
     if len(hits) != 2:
-        return 'found %d DefField instructions, expected the two fields x and y (has the encoding changed?)' % len(hits)
+        return 'found %d %s (has the encoding changed?)' % (len(hits), what)
     off, b, c = hits[0]
-    struct.pack_into('<Q', data, off, OP_DEFFIELD | (b << 8) | (b << 24) | (c << 40))
+    struct.pack_into('<Q', data, off, op | (b << 8) | (b << 24) | (c << 40))
     open(gbc, 'wb').write(data)
     p = subprocess.run(['bash', '-c', 'ulimit -v 4000000; exec "$@"', 'goccia', RUNNER] + FLAGS + [gbc],
                        capture_output=True, timeout=120)
@@ -291,6 +313,14 @@ bad = 0
 with tempfile.TemporaryDirectory() as tmp:
     for name, n, program in CASES:
         why = run_case(tmp, name, n, program)
+        if why:
+            bad += 1
+            print('BAD %s: %s' % (name, why))
+        else:
+            print('OK %s' % name)
+    for name, n, program in ENUM_CASES:
+        why = run_case(tmp, name, n, program, OP_DEFENUMMEMBER,
+                       'DefEnumMember instructions, expected the two members x and y')
         if why:
             bad += 1
             print('BAD %s: %s' % (name, why))

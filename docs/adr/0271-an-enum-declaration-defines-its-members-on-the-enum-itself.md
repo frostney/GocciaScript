@@ -87,7 +87,9 @@ it.
 
 **Until its last step the object is an ordinary extensible object, as in the sketch.** A property an initializer adds
 through the name stays an own property of the finished enum; it is no member, is not iterated, and leaves the enum
-not frozen. A prototype an initializer sets stays.
+not frozen. A prototype an initializer sets stays. The README's sentence that an enum object's \[\[Prototype]] is
+`null` is read as how the object is made, which is all the sketch does for it (`Object.create(null)`); neither the
+sketch nor the README makes that prototype unchangeable.
 
 The bytecode format becomes version 205: `opDefEnumMember` is a new instruction, and `INTRINSIC_ENUM_FINALIZE` now
 takes the enum object where it took the scratch object.
@@ -117,10 +119,13 @@ Other ways were weighed:
 - `typeof E.toString` in an initializer is `"undefined"`, and code there that relied on an inherited method of the
   scratch object (`E.hasOwnProperty("A")`) now throws; `Object.hasOwn(E, "A")` works.
 - A `.gbc` file of version 204 is refused and has to be compiled again.
-- A declaration costs less, since nothing is copied. On macOS arm64, a three-member enum declared 200,000 times took
-  562 to 566 ms before and 295 to 299 ms after; a 2,000-member enum declared once took 1.27 to 1.30 ms before and
-  0.36 to 0.37 ms after.
-- `opDefEnumMember` shares `opDefField`'s cached add transition in the interpreter, the baseline JIT and the
-  optimizing tier, and like it checks in every tier that its receiver is an object, since a bytecode file can put
-  anything in the register.
-- The value check and the list of allowed value types are as before.
+- A declaration costs less, since nothing is copied. On macOS arm64, as medians of ten runs, a three-member enum
+  declared 200,000 times took 586 ms before and 302 ms after; a 2,000-member enum declared once took 1.29 ms before
+  and 0.38 ms after.
+- `opDefEnumMember` shares `opDefField`'s cached add transition in the interpreter and in the baseline JIT's helper,
+  for an enum that is no object's prototype yet. On an enum an initializer already made a prototype
+  (`Object.create(E)`), a read-only member has to tell the caches that hold an add transition for the objects below
+  it, which the uncached define does. The optimizing tier does not take the instruction. Wherever it runs, it checks
+  that its receiver is an object, since a bytecode file can put anything in the register.
+- The value check and the list of allowed value types are as before: Number, String and Symbol. The README also
+  allows a BigInt, which is still refused ([#2930](https://github.com/frostney/GocciaScript/issues/2930)).
