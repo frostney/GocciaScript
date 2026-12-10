@@ -109,7 +109,7 @@ describe("reportError", () => {
     expect(reason.message === "").toBe(false);
   });
 
-  test("reports a DOMException without an empty message as its name alone", () => {
+  test("reports a DOMException with an empty message as its name alone", () => {
     const events = report(new DOMException("", "AbortError"));
     expect(events[0].message).toBe("Uncaught AbortError");
   });

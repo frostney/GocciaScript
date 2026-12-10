@@ -174,6 +174,12 @@ describe("toMatchObject", () => {
     expect(Object.create(f)).not.toMatchObject({ x: 1 });
   });
 
+  test("does not read a key a received function inherits", () => {
+    const f = () => {};
+    Object.setPrototypeOf(f, { x: 1 });
+    expect(f).not.toMatchObject({ x: 1 });
+  });
+
   test("reads a property inherited from a null-prototype object", () => {
     const base = Object.assign(Object.create(null), { x: 1 });
     expect(Object.create(base)).toMatchObject({ x: 1 });

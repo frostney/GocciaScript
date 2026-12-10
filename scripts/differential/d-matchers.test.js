@@ -229,6 +229,9 @@ describe("error equality", () => {
     // DOMException's name, message and code are prototype getters, not own
     // properties: the kind of error (Object.prototype.toString) tells them apart.
     expect(new DOMException("m")).not.toEqual(new Error("m"));
+  });
+
+  test("an Error is not equal to a DOMException with the same name and message", () => {
     expect(new Error("m")).not.toEqual(new DOMException("m"));
   });
 
@@ -265,6 +268,12 @@ describe("error equality", () => {
     const f = () => {};
     f.x = 1;
     expect(Object.create(f)).not.toMatchObject({ x: 1 });
+  });
+
+  test("toMatchObject does not read a key a received function inherits", () => {
+    const f = () => {};
+    Object.setPrototypeOf(f, { x: 1 });
+    expect(f).not.toMatchObject({ x: 1 });
   });
 
   test("toMatchObject reads a key inherited from a null-prototype object", () => {
