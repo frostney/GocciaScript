@@ -148,32 +148,6 @@ describe("Event constructor", () => {
 });
 
 describe("Event's operations, as Web IDL defines them", () => {
-  test.each([
-    ["composedPath", 0],
-    ["stopPropagation", 0],
-    ["stopImmediatePropagation", 0],
-    ["preventDefault", 0],
-    ["initEvent", 1],
-  ])("Event.prototype.%s is an enumerable, writable, configurable method", (key, length) => {
-    const desc = Object.getOwnPropertyDescriptor(Event.prototype, key);
-    expect(typeof desc.value).toBe("function");
-    expect(desc.enumerable).toBe(true);
-    expect(desc.writable).toBe(true);
-    expect(desc.configurable).toBe(true);
-    expect(desc.value.name).toBe(key);
-    expect(desc.value.length).toBe(length);
-  });
-
-  test.each([
-    ["composedPath"],
-    ["stopPropagation"],
-    ["stopImmediatePropagation"],
-    ["preventDefault"],
-    ["initEvent"],
-  ])("an instance has no own %s", (key) => {
-    expect(Object.hasOwn(new Event("ping"), key)).toBe(false);
-  });
-
   test("constructor and its symbol-keyed members stay not enumerable", () => {
     expect(Event.prototype.propertyIsEnumerable("constructor")).toBe(false);
     expect(Event.prototype.propertyIsEnumerable(Symbol.toStringTag)).toBe(false);

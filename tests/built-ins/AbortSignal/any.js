@@ -4,6 +4,16 @@ features: [AbortSignal, AbortController, EventTarget]
 ---*/
 
 describe("AbortSignal.any", () => {
+  test("is an enumerable, writable, configurable static method", () => {
+    const desc = Object.getOwnPropertyDescriptor(AbortSignal, "any");
+    expect(typeof desc.value).toBe("function");
+    expect(desc.enumerable).toBe(true);
+    expect(desc.writable).toBe(true);
+    expect(desc.configurable).toBe(true);
+    expect(desc.value.name).toBe("any");
+    expect(desc.value.length).toBe(1);
+  });
+
   test("returns a signal that aborts with the first source's reason", () => {
     const first = new AbortController();
     const second = new AbortController();
