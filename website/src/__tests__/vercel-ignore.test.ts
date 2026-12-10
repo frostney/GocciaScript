@@ -61,6 +61,9 @@ const gitConfigDir = mkdtempSync(
   path.join(tmpdir(), "goccia-ignore-gitconfig-"),
 );
 const EMPTY_GIT_CONFIG = path.join(gitConfigDir, "empty.gitconfig");
+/** Where the script fetches from in a clone with no `origin`, unless a test
+ *  names another address: nowhere, so no test reaches the network. */
+const NO_REPOSITORY = path.join(gitConfigDir, "no-repository");
 writeFileSync(EMPTY_GIT_CONFIG, "");
 const GIT_CALLER_VARIABLES = new Set([
   "GIT_DIR",
@@ -132,6 +135,7 @@ function runIgnore(
       HOME: process.env.HOME ?? "",
       GIT_CONFIG_GLOBAL: EMPTY_GIT_CONFIG,
       GIT_CONFIG_NOSYSTEM: "1",
+      GOCCIA_REPO_URL: `file://${NO_REPOSITORY}`,
       ...env,
     },
   });
@@ -547,9 +551,11 @@ esac
 /** A branch's first deployment (#2927). Vercel leaves
  *  `VERCEL_GIT_PREVIOUS_SHA` empty until a deployment of the branch has
  *  succeeded, so the step compares the branch with where it left `main`,
- *  fetched from `origin`, and not the last commit with its parent. These run
- *  the script in clones of a throwaway upstream: full ones, and shallow ones
- *  as Vercel makes them, so the fetches run. Its `main` changes a site file
+ *  and not the last commit with its parent. It fetches `main` from `origin`,
+ *  or from the repository's address in a clone with no remote, as Vercel's
+ *  is. These run the script in clones of a throwaway upstream: full ones,
+ *  and shallow ones as Vercel makes them, so the fetches run, with and
+ *  without their `origin`. Its `main` changes a site file
  *  after the branches left it, which a comparison with `main`'s tip would
  *  count as the branch's own change. */
 describe("a branch's first deployment", () => {
@@ -627,6 +633,21 @@ describe("a branch's first deployment", () => {
     ]);
     return path.join(dir, "website");
   }
+
+  /** A clone as Vercel leaves it: `depth` commits of one branch and no
+   *  remote. Returns its `website/`. */
+  function cloneWithoutRemote(branch: string, depth: number): string {
+    const website = cloneOf(branch, depth);
+    gitIn(website, ["remote", "remove", "origin"]);
+    return website;
+  }
+
+  /** The variable that names the throwaway upstream as the repository's
+   *  address. */
+  const upstreamAddress = () => ({ GOCCIA_REPO_URL: `file://${upstream}` });
+
+  const noRemote = (from: string) =>
+    `This clone has no remote named origin; fetching main from ${from}.`;
 
   function isShallow(website: string): string {
     return gitIn(website, ["rev-parse", "--is-shallow-repository"]);
@@ -903,8 +924,91 @@ exec "${realGit()}" "$@"
     expect(output).not.toContain("remote.invalid");
   });
 
-  test("builds, and says why, in a clone with no origin", () => {
-    // The throwaway repository at the top of this file has no remote at all.
+  test("in a clone with no remote, as Vercel's, fetches main from the repository's address and builds a branch whose site change is in an earlier commit", () => {
+    const website = cloneWithoutRemote("site-early", 3);
+    const { code, output } = runIgnore(
+      { ...firstDeployment("site-early", siteEarlyTip), ...upstreamAddress() },
+      website,
+    );
+    expect(output).toContain(noRemote("the address in GOCCIA_REPO_URL"));
+    expect(output).toContain(leftMain(branchPoint, mainDocs));
+    expect(output).toContain("Website or docs changes detected; building.");
+    expect(code).toBe(1);
+    // An address a variable gives may hold credentials: the log never shows it.
+    expect(output).not.toContain(upstream);
+  });
+
+  test("in a clone with no remote, skips a branch that changed no site file", () => {
+    const { code, output } = runIgnore(
+      { ...firstDeployment("no-site", noSiteTip), ...upstreamAddress() },
+      cloneWithoutRemote("no-site", 3),
+    );
+    expect(output).toContain(noRemote("the address in GOCCIA_REPO_URL"));
+    expect(output).toContain(leftMain(branchPoint, mainDocs));
+    expect(output).toContain("Skipping build.");
+    expect(code).toBe(0);
+  });
+
+  test("in a clone with no remote, both fetches go to the repository's address: the window, then the whole history", () => {
+    const website = cloneWithoutRemote("site-early", 1);
+    const since = windowStart(website, siteEarlyTip);
+    const stub = loggingGit();
+    const { code, output } = runIgnore(
+      {
+        ...firstDeployment("site-early", siteEarlyTip),
+        ...upstreamAddress(),
+        ...stub.env,
+      },
+      website,
+    );
+    expect(output).toContain(leftMain(branchPoint, mainDocs));
+    expect(code).toBe(1);
+    expect(stub.fetches()).toEqual([
+      `${FETCH} --shallow-since=@${since} file://${upstream} refs/heads/main`,
+      `${FETCH} --unshallow file://${upstream} ${mainDocs} ${siteEarlyTip}`,
+    ]);
+  });
+
+  test("in a clone with no remote, the address is the repository's on GitHub unless a variable names another, and the log names it", () => {
+    // A stand-in `git` refuses every fetch, so nothing reaches the network,
+    // and logs what it was asked to fetch.
+    const website = cloneWithoutRemote("no-site", 1);
+    const stubDir = mkdtempSync(path.join(clones, "git-stub-"));
+    const fetchLog = path.join(stubDir, "fetches.log");
+    writeFileSync(fetchLog, "");
+    writeFileSync(
+      path.join(stubDir, "git"),
+      `#!/bin/sh
+case " $* " in *" fetch "*) printf '%s\\n' "$*" >> "${fetchLog}"; exit 128 ;; esac
+exec "${realGit()}" "$@"
+`,
+      { mode: 0o755 },
+    );
+    const { code, output } = runIgnore(
+      {
+        ...firstDeployment("no-site", noSiteTip),
+        GOCCIA_REPO_URL: "",
+        PATH: `${stubDir}:${process.env.PATH ?? ""}`,
+      },
+      website,
+    );
+    expect(output).toContain(noRemote("github.com/frostney/GocciaScript"));
+    expect(output).toContain(
+      "Could not work out what this branch changed against main: fetching main from github.com/frostney/GocciaScript failed; building.",
+    );
+    expect(code).toBe(1);
+    const fetches = readFileSync(fetchLog, "utf8").split("\n").filter(Boolean);
+    expect(fetches.length).toBe(2);
+    for (const fetch of fetches) {
+      expect(fetch).toContain(
+        " https://github.com/frostney/GocciaScript.git refs/heads/main",
+      );
+    }
+  });
+
+  test("builds, and says why, in a clone with no remote when the repository's address cannot be fetched", () => {
+    // The throwaway repository at the top of this file has no remote at all,
+    // and the address every run here is given does not exist.
     const { code, output } = runIgnore(
       {
         VERCEL_GIT_COMMIT_SHA: engineOnlySha,
@@ -912,10 +1016,12 @@ exec "${realGit()}" "$@"
       },
       path.join(repo, "website"),
     );
+    expect(output).toContain(noRemote("the address in GOCCIA_REPO_URL"));
     expect(output).toContain(
-      "Could not work out what this branch changed against main: fetching main from origin failed; building.",
+      "Could not work out what this branch changed against main: fetching main from the address in GOCCIA_REPO_URL failed; building.",
     );
     expect(code).toBe(1);
+    expect(output).not.toContain(NO_REPOSITORY);
   });
 
   test("builds, and says why, for a branch that shares no history with main", () => {

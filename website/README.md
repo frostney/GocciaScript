@@ -197,10 +197,12 @@ one, or when a release is missing from the site (below). The base:
   and not only when its last commit did. The two commits' files are
   compared, so a change the branch made and took back does not count.
 
-Vercel's clone is ten commits deep and holds one branch, so to find where a
-branch left `main` the step fetches `main` from `origin`: its commits since a
-day before the oldest commit in the clone, and both histories whole when
-those do not reach the branch point. The comments on `fetch_quietly` and
+Vercel's clone is ten commits deep, holds one branch and has no remote, so to
+find where a branch left `main` the step fetches `main` from the repository's
+address on GitHub (`GOCCIA_REPO` names the repository, `GOCCIA_REPO_URL`
+another address), and from `origin` in a clone that has one: its commits
+since a day before the oldest commit in the clone, and both histories whole
+when those do not reach the branch point. The comments on `fetch_quietly` and
 `find_branch_base` in the script say how these fetches are made and why.
 
 When the step can compare, its log names the base commit and why it was
@@ -208,9 +210,10 @@ chosen, in a line starting `Comparing with`, before the line with its
 decision. When it cannot, it builds, and the log says why: `main` or the
 branch's whole history cannot be fetched, the branch shares no history with
 `main`, a commit is neither in the clone nor fetchable, or the commit is
-already on the `main` that `origin` has. In the last case nothing tells the
-branch's changes from `main`'s; a fork's pull request from its own `main`
-looks like this when the clone's `origin` is the fork.
+already on the `main` that was fetched. In the last case nothing tells the
+branch's changes from `main`'s: a branch pushed with no commit of its own
+looks like this, and so does a fork's `main` in a clone whose `origin` is the
+fork.
 
 ### Releases reach the site
 

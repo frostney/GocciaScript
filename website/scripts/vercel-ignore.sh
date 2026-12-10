@@ -49,6 +49,8 @@ production_branch="${GOCCIA_PRODUCTION_BRANCH:-main}"
 site_paths=(":(top)website" ":(top)README.md" ":(top)docs" ":(top)scripts/lib/adr-index.ts")
 
 repo="${GOCCIA_REPO:-frostney/GocciaScript}"
+# Where git fetches the repository from in a clone with no `origin`.
+repo_url="${GOCCIA_REPO_URL:-https://github.com/${repo}.git}"
 latest_release_url="${GOCCIA_LATEST_RELEASE_URL:-https://api.github.com/repos/${repo}/releases/latest}"
 site_versions_url="${GOCCIA_SITE_VERSIONS_URL:-https://www.gocciascript.dev/api/versions}"
 
@@ -176,6 +178,21 @@ find_branch_base() {
   fi
   target_sha="$(git rev-parse --verify --quiet "${target}^{commit}")"
 
+  # A clone with an `origin` fetches from it. Vercel's clone has no remote,
+  # so there the production branch comes from the repository's own address,
+  # which needs no credentials while the repository is public. The log names
+  # that address only when it is the default: one a variable gives may hold
+  # credentials.
+  if git config --get remote.origin.url >/dev/null 2>&1; then
+    remote="origin" remote_name="origin"
+  else
+    remote="$repo_url" remote_name="github.com/${repo}"
+    if [ -n "${GOCCIA_REPO_URL:-}" ]; then
+      remote_name="the address in GOCCIA_REPO_URL"
+    fi
+    echo "This clone has no remote named origin; fetching ${production_branch} from ${remote_name}."
+  fi
+
   oldest=""
   if is_shallow; then
     oldest="$(git log --format=%ct "$target_sha" 2>/dev/null | sort -n | head -n 1)"
@@ -187,15 +204,15 @@ find_branch_base() {
   # that has not moved since then, so a refused window is followed by a fetch
   # of both histories whole. A full clone fetches the branch as it is.
   if [ -n "$oldest" ] &&
-    fetch_quietly --shallow-since="@$((oldest - 86400))" origin \
+    fetch_quietly --shallow-since="@$((oldest - 86400))" "$remote" \
       "refs/heads/${production_branch}"; then
     :
   elif [ -n "$oldest" ]; then
-    fetch_quietly --unshallow origin "refs/heads/${production_branch}"
+    fetch_quietly --unshallow "$remote" "refs/heads/${production_branch}"
   else
-    fetch_quietly origin "refs/heads/${production_branch}"
+    fetch_quietly "$remote" "refs/heads/${production_branch}"
   fi || {
-    base_reason="fetching ${production_branch} from origin failed"
+    base_reason="fetching ${production_branch} from ${remote_name} failed"
     return 1
   }
   production_tip="$(git rev-parse --verify --quiet 'FETCH_HEAD^{commit}')"
@@ -203,7 +220,7 @@ find_branch_base() {
   if ! base="$(git merge-base "$production_tip" "$target_sha" 2>/dev/null)" &&
     is_shallow; then
     # Not reached within that window: fetch both histories whole.
-    fetch_quietly --unshallow origin "$production_tip" "$target_sha" || {
+    fetch_quietly --unshallow "$remote" "$production_tip" "$target_sha" || {
       base_reason="fetching the whole history of this branch and ${production_branch} failed"
       return 1
     }
@@ -215,10 +232,11 @@ find_branch_base() {
   fi
 
   if [ "$base" = "$target_sha" ]; then
-    # origin's production branch already holds this commit, so nothing tells
-    # the branch's own changes from the production branch's. A fork's pull
-    # request from its own production branch looks like this when origin is
-    # the fork, and its last commit alone says too little: build.
+    # The production branch that was fetched already holds this commit, so
+    # nothing tells the branch's own changes from the production branch's. A
+    # fork's pull request from its own production branch looks like this in
+    # a clone whose origin is the fork, and its last commit alone says too
+    # little: build.
     base=""
     base_reason="this commit is already on ${production_branch}, so the branch's own changes cannot be told from ${production_branch}'s"
     return 1
