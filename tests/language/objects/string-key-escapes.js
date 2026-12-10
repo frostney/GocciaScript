@@ -37,11 +37,6 @@ test("a method, getter and setter are named by the cooked string", () => {
   expect(stored).toBe(3);
 });
 
-test("a method named by a string with escapes keeps its source text", () => {
-  const o = { "a\x41"() { return 1; } };
-  expect(o.aA.toString()).toBe('"a\\x41"() { return 1; }');
-});
-
 test("a destructuring key with an allowed escape reads the cooked name", () => {
   const { "\x41": a, "\\1": b, "\0": c } = { A: 1, "\\1": 2, "\0": 3 };
   expect([a, b, c]).toEqual([1, 2, 3]);

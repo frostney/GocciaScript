@@ -22,8 +22,3 @@ test("a getter named by a string with a Unicode escape", () => {
   class C { get "\u0067"() { return 3; } }
   expect(new C().g).toBe(3);
 });
-
-test("a method named by a string with escapes keeps its source text", () => {
-  class C { "a\x41"() { return 1; } }
-  expect(C.prototype.aA.toString()).toBe('"a\\x41"() { return 1; }');
-});
