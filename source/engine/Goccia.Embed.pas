@@ -540,38 +540,10 @@ begin
   R.ErrorColumn := StrToIntDef(string(Copy(Loc, C2 + 1, MaxInt)), 0);
 end;
 
-{ an own or inherited string data property, read without running script: the report is made after the run, so an
-  accessor, a Proxy (its traps) or a module namespace (a deferred one evaluates its module) ends the walk unread,
-  as GocciaRunner's TryGetStringDataProperty does }
-function StringDataProperty(V: TValue; Key: PStr; out Text: UnicodeString): Boolean;
-var D: TPropDesc; Found: Boolean;
-begin
-  Result := False;
-  Text := '';
-  while IsObject(V) do
-  begin
-    if ObjOf(V)^.OKind in [okProxy, okModuleNS] then Exit;
-    if not GetOwnPropertyV(V, Key, D, Found) then
-    begin
-      Pending := VUndefined;
-      Exit;
-    end;
-    if Found then
-    begin
-      if D.HasValue and IsString(D.Value) then
-      begin
-        Text := StrToUnicode(StrOf(D.Value));
-        Result := True;
-      end;
-      Exit;
-    end;
-    V := ProtoOf(ObjOf(V));
-  end;
-end;
-
-{ the uncaught value as text without running script: a primitive's string, a symbol's descriptive string, an
-  object with a string name or message as Error.prototype.toString joins them (20.5.3.4), any other object as
-  "[object Tag]" (GocciaRunner's ThrownValueFallbackText) }
+{ the uncaught value as text without running script (the report is made after the run; its string properties come
+  from Goccia.ObjModel's StringDataProperty, as GocciaRunner's TryGetStringDataProperty reads them): a primitive's
+  string, a symbol's descriptive string, an object with a string name or message as Error.prototype.toString joins
+  them (20.5.3.4), any other object as "[object Tag]" (GocciaRunner's ThrownValueFallbackText) }
 function ThrownText(V: TValue): UnicodeString;
 const
   okDate = 18; { Goccia.Date's }

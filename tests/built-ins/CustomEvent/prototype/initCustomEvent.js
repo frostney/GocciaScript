@@ -4,6 +4,20 @@ features: [CustomEvent, Event, EventTarget]
 ---*/
 
 describe("CustomEvent.prototype.initCustomEvent", () => {
+  test("is an enumerable, writable, configurable method", () => {
+    const desc = Object.getOwnPropertyDescriptor(CustomEvent.prototype, "initCustomEvent");
+    expect(typeof desc.value).toBe("function");
+    expect(desc.enumerable).toBe(true);
+    expect(desc.writable).toBe(true);
+    expect(desc.configurable).toBe(true);
+    expect(desc.value.name).toBe("initCustomEvent");
+    expect(desc.value.length).toBe(1);
+  });
+
+  test("is not an own property of an instance", () => {
+    expect(Object.hasOwn(new CustomEvent("ping"), "initCustomEvent")).toBe(false);
+  });
+
   test("sets the type, flags and detail", () => {
     const event = new CustomEvent("ping");
     event.initCustomEvent("pong", true, true, 7);

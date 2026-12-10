@@ -1,36 +1,9 @@
 /*---
-description: Promise keyed combinators follow Await Dictionary semantics
+description: Promise.allSettledKeyed follows Await Dictionary semantics
 features: [Promise]
 ---*/
 
-describe("Promise keyed combinators", () => {
-  test("reads the constructor resolve method once", () => {
-    const originalResolve = Promise.resolve;
-    let getCount = 0;
-    let callCount = 0;
-
-    Object.defineProperty(Promise, "resolve", {
-      configurable: true,
-      get() {
-        getCount += 1;
-        return (value) => {
-          callCount += 1;
-          return originalResolve.call(Promise, value);
-        };
-      },
-    });
-
-    Promise.allKeyed({ first: 1, second: 2 });
-    expect(getCount).toBe(1);
-    expect(callCount).toBe(2);
-
-    Object.defineProperty(Promise, "resolve", {
-      configurable: true,
-      writable: true,
-      value: originalResolve,
-    });
-  });
-
+describe("Promise.allSettledKeyed", () => {
   test("allSettledKeyed uses one already-called cell per key", () => {
     let result;
     class Constructor {

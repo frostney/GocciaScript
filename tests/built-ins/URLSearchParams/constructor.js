@@ -152,3 +152,19 @@ describe("URLSearchParams constructor", () => {
     expect(params.get("a")).toBe("\uFFFD");
   });
 });
+
+describe("URLSearchParams's operations, as Web IDL defines them", () => {
+  test("Object.keys lists the prototype's members in the order they are defined", () => {
+    expect(Object.keys(URLSearchParams.prototype)).toEqual(["size", "append", "delete", "get", "getAll", "has", "set", "sort", "toString", "forEach", "keys", "values", "entries"]);
+  });
+
+  test("Object.keys lists the static operations in the order they are defined", () => {
+    expect(Object.keys(URLSearchParams)).toEqual([]);
+  });
+
+  test("constructor and its symbol-keyed members stay not enumerable", () => {
+    expect(URLSearchParams.prototype.propertyIsEnumerable("constructor")).toBe(false);
+    expect(URLSearchParams.prototype.propertyIsEnumerable(Symbol.iterator)).toBe(false);
+    expect(URLSearchParams.prototype.propertyIsEnumerable(Symbol.toStringTag)).toBe(false);
+  });
+});

@@ -4,6 +4,20 @@ features: [URLSearchParams]
 ---*/
 
 describe("URLSearchParams.prototype.set", () => {
+  test("is an enumerable, writable, configurable method", () => {
+    const desc = Object.getOwnPropertyDescriptor(URLSearchParams.prototype, "set");
+    expect(typeof desc.value).toBe("function");
+    expect(desc.enumerable).toBe(true);
+    expect(desc.writable).toBe(true);
+    expect(desc.configurable).toBe(true);
+    expect(desc.value.name).toBe("set");
+    expect(desc.value.length).toBe(2);
+  });
+
+  test("is not an own property of an instance", () => {
+    expect(Object.hasOwn(new URLSearchParams("a=1"), "set")).toBe(false);
+  });
+
   test("setting via url.searchParams updates url.search", () => {
     const url = new URL("https://example.com/?a=1&b=2");
     url.searchParams.set("a", "99");

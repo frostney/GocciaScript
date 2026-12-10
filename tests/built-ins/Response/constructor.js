@@ -131,3 +131,14 @@ describe("Response init non-finite status", () => {
     expect(() => new Response(null, { status: NaN })).toThrow(RangeError);
   });
 });
+
+describe("Response's operations, as Web IDL defines them", () => {
+  test("Object.keys lists the static operations in the order they are defined", () => {
+    expect(Object.keys(Response)).toEqual(["error", "json", "redirect"]);
+  });
+
+  test("constructor and its symbol-keyed members stay not enumerable", () => {
+    expect(Response.prototype.propertyIsEnumerable("constructor")).toBe(false);
+    expect(Response.prototype.propertyIsEnumerable(Symbol.toStringTag)).toBe(false);
+  });
+});

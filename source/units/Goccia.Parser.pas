@@ -450,6 +450,8 @@ type
     function Consume(const ATokenType: TGocciaTokenType; const AMessage: string): TGocciaToken; overload;
     function Consume(const ATokenType: TGocciaTokenType; const AMessage, ASuggestion: string): TGocciaToken; overload;
     procedure ConsumeSemicolonOrASI(const AMessage, ASuggestion: string);
+    function AdvanceStringLiteral: TGocciaToken;
+    function ConsumeStringLiteral(const AMessage, ASuggestion: string): TGocciaToken;
     function ConsumeModuleSpecifier(const AMessage: string): string;
     procedure RecordModuleSpecifier(const ADeclaration: TGocciaStatement);
     procedure RecordImportAttribute(const AKeyToken, AValueToken: TGocciaToken);
@@ -1254,10 +1256,9 @@ begin
   Result := Previous.Span.InSameSource(Offset, EndOffset);
 end;
 
-{ The span from AToken's start to the end of the last token consumed. For a
-  token on one line it is SourceSpanAtPosition(AToken.Line, AToken.Column),
-  without working out a line and column only to turn them back into an
-  offset. }
+{ The span from AToken's start to the end of the last token consumed: what
+  SourceSpanAtPosition(AToken.StartLine, AToken.Column) gives, without working
+  out a line and column only to turn them back into an offset. }
 function TGocciaParser.SourceSpanFromToken(
   const AToken: TGocciaToken): TGocciaSourceSpan;
 var
@@ -1330,14 +1331,14 @@ begin
     Message := Format(SErrorNestingLimitExceeded, [MAX_NESTING_DEPTH])
   else
     Message := SErrorNestingStackExhausted;
-  raise TGocciaSyntaxError.Create(Message, Peek.Line, Peek.Column, FFileName,
+  raise TGocciaSyntaxError.Create(Message, Peek.StartLine, Peek.Column, FFileName,
     FSourceLines, SSuggestNestingLimitExceeded);
 end;
 
 procedure TGocciaParser.RaiseTreeHeightExceeded;
 begin
   raise TGocciaSyntaxError.Create(
-    Format(SErrorTreeHeightExceeded, [MAX_TREE_HEIGHT]), Peek.Line,
+    Format(SErrorTreeHeightExceeded, [MAX_TREE_HEIGHT]), Peek.StartLine,
     Peek.Column, FFileName, FSourceLines, SSuggestNestingLimitExceeded);
 end;
 
@@ -1931,7 +1932,7 @@ begin
   if Assigned(Context) and not Context.DeclareName(AName, AKind, AIsStatic) then
     raise TGocciaSyntaxError.Create(
       Format('Duplicate private field ''#%s''', [AName]),
-      Previous.Line, Previous.Column, FFileName, FSourceLines,
+      Previous.StartLine, Previous.Column, FFileName, FSourceLines,
       SSuggestDeclarePrivateField);
 end;
 
@@ -2336,7 +2337,7 @@ begin
   if Check(ATokenType) then
     Exit(Advance);
 
-  raise TGocciaSyntaxError.Create(AMessage, Peek.Line, Peek.Column,
+  raise TGocciaSyntaxError.Create(AMessage, Peek.StartLine, Peek.Column,
     FFileName, FSourceLines);
 end;
 
@@ -2348,22 +2349,62 @@ begin
   if Check(ATokenType) then
     Exit(Advance);
 
-  Error := TGocciaSyntaxError.Create(AMessage, Peek.Line, Peek.Column,
+  Error := TGocciaSyntaxError.Create(AMessage, Peek.StartLine, Peek.Column,
     FFileName, FSourceLines);
   Error.Suggestion := ASuggestion;
   raise Error;
 end;
 
+function StringLiteralSourceHasStrictForbiddenEscape(const ASource: string;
+  const AFirst, ALast: Integer): Boolean; forward;
+
+// ES2026 §12.9.4.1 Static Semantics: Early Errors: in strict code no
+// StringLiteral holds a LegacyOctalEscapeSequence or a
+// NonOctalDecimalEscapeSequence. The rule is on the literal wherever the
+// grammar uses one, so every reader that takes the string token at the
+// cursor as a StringLiteral takes it here: a string expression, a property,
+// class element or binding pattern key, an enum member name, a module
+// specifier, a module export name, and an import attribute's key or value.
+// The strictness is the code's the string is in (a class body is strict code
+// in a non-strict file). A string in a type annotation is not a StringLiteral
+// of ECMA-262 and is not read here. The error names the string's first
+// character.
+function TGocciaParser.AdvanceStringLiteral: TGocciaToken;
+var
+  Span: TGocciaSourceSpan;
+begin
+  Result := Advance;
+  if not FStrictModeActive then
+    Exit;
+  Span := Result.Span;
+  if StringLiteralSourceHasStrictForbiddenEscape(Span.Source,
+       Span.StartOffset + 1, Span.EndOffset) then
+    raise TGocciaSyntaxError.Create(
+      'Strict mode string literals must not contain decimal escapes',
+      Result.StartLine, Result.Column, FFileName, FSourceLines);
+end;
+
+// Consume for a string token taken as a StringLiteral.
+function TGocciaParser.ConsumeStringLiteral(const AMessage,
+  ASuggestion: string): TGocciaToken;
+begin
+  if Check(gttString) then
+    Exit(AdvanceStringLiteral);
+  // Raises: the token at the cursor is no string.
+  Result := Consume(gttString, AMessage, ASuggestion);
+end;
+
 // ES2026 §12.10.1 Rules of Automatic Semicolon Insertion: a LineTerminator
 // separates two adjacent tokens when the earlier one ends on a line before
-// the one the later one starts on. A token can span lines (a template literal,
-// a string with a LineContinuation); the LineTerminator inside it is part of
-// the token, so the check compares the earlier token's end line with the
-// later token's start line. A multi-line comment between them still counts.
+// the one the later one starts on. A token can span lines (a template literal
+// or the part of one after a substitution, a string with a LineContinuation
+// or an unescaped U+2028 or U+2029); the line break inside it is part of the
+// token, so the check compares the earlier token's end line with the later
+// token's start line. A multi-line comment between them still counts.
 function TGocciaParser.HasLineTerminatorBetween(const ABefore,
   AAfter: TGocciaToken): Boolean;
 begin
-  Result := ABefore.Line < AAfter.StartLine;
+  Result := ABefore.EndLine < AAfter.StartLine;
 end;
 
 // ES2026 §12.10.1 [no LineTerminator here] between the previous token and Peek
@@ -2397,7 +2438,7 @@ end;
 procedure TGocciaParser.RaiseLineTerminatorBeforeArrow;
 begin
   raise TGocciaSyntaxError.Create('Line break before "=>" is not allowed',
-    Peek.Line, Peek.Column, FFileName, FSourceLines,
+    Peek.StartLine, Peek.Column, FFileName, FSourceLines,
     SSuggestArrowSameLine);
 end;
 
@@ -2407,7 +2448,7 @@ function TGocciaParser.ConsumeModuleSpecifier(const AMessage: string): string;
 var
   Token: TGocciaToken;
 begin
-  Token := Consume(gttString, AMessage, SSuggestProvideModulePath);
+  Token := ConsumeStringLiteral(AMessage, SSuggestProvideModulePath);
   FModuleSpecifierStart := Token.Span.StartOffset;
   FModuleSpecifierEnd := Token.Span.EndOffset;
   Result := Token.Lexeme;
@@ -2466,7 +2507,7 @@ begin
   else if CollectExpressionTypeAnnotation(AForTarget) = '' then
     raise TGocciaSyntaxError.Create(
       Format('Expected type annotation after "%s"', [Word]),
-      Peek.Line, Peek.Column, FFileName, FSourceLines);
+      Peek.StartLine, Peek.Column, FFileName, FSourceLines);
   RecordTypeAssertion(AOperand, Kind, AssertionStart,
     Previous.Span.EndOffset, TypeRangesBetween(tsType, TypeStart, FCurrent));
   Result := True;
@@ -2806,7 +2847,7 @@ var
   Error: TGocciaSyntaxError;
 begin
   if Check(gttString) then
-    Exit(Advance.Lexeme);
+    Exit(AdvanceStringLiteral.Lexeme);
 
   if Check(gttNumber) then
     Exit(NumberToString(ConvertNumberLiteral(Advance.Lexeme)));
@@ -2817,7 +2858,7 @@ begin
   if IsIdentifierNameToken(Peek.TokenType) then
     Exit(Advance.Lexeme);
 
-  Error := TGocciaSyntaxError.Create(AMessage, Peek.Line, Peek.Column,
+  Error := TGocciaSyntaxError.Create(AMessage, Peek.StartLine, Peek.Column,
     FFileName, FSourceLines);
   Error.Suggestion := ASuggestion;
   raise Error;
@@ -2831,15 +2872,15 @@ begin
     if not IsWellFormedModuleExportName(Peek.Lexeme) then
       raise TGocciaSyntaxError.Create(
         'String-literal module export names must be well-formed Unicode',
-        Peek.Line, Peek.Column, FFileName, FSourceLines,
+        Peek.StartLine, Peek.Column, FFileName, FSourceLines,
         SSuggestUnicodeCodePointRange);
-    Exit(Advance);
+    Exit(AdvanceStringLiteral);
   end;
 
   if IsIdentifierNameToken(Peek.TokenType) then
     Exit(Advance);
 
-  raise TGocciaSyntaxError.Create(AMessage, Peek.Line, Peek.Column,
+  raise TGocciaSyntaxError.Create(AMessage, Peek.StartLine, Peek.Column,
     FFileName, FSourceLines);
 end;
 
@@ -2853,15 +2894,15 @@ begin
     if not IsWellFormedModuleExportName(Peek.Lexeme) then
       raise TGocciaSyntaxError.Create(
         'String-literal module export names must be well-formed Unicode',
-        Peek.Line, Peek.Column, FFileName, FSourceLines,
+        Peek.StartLine, Peek.Column, FFileName, FSourceLines,
         SSuggestUnicodeCodePointRange);
-    Exit(Advance);
+    Exit(AdvanceStringLiteral);
   end;
 
   if IsIdentifierNameToken(Peek.TokenType) then
     Exit(Advance);
 
-  Error := TGocciaSyntaxError.Create(AMessage, Peek.Line, Peek.Column,
+  Error := TGocciaSyntaxError.Create(AMessage, Peek.StartLine, Peek.Column,
     FFileName, FSourceLines);
   Error.Suggestion := ASuggestion;
   raise Error;
@@ -2982,9 +3023,6 @@ begin
     (NextToken.Lexeme = KEYWORD_OF) and not NextToken.ContainsEscape);
 end;
 
-function StringLiteralSourceHasStrictForbiddenEscape(
-  const ASource: string): Boolean; forward;
-
 function TGocciaParser.StatementIsDirective(const AStatement: TGocciaStatement;
   out AIsUseStrict, AHasStrictForbiddenEscape: Boolean): Boolean;
 var
@@ -3007,8 +3045,8 @@ begin
 
   Result := True;
   SourceText := TGocciaLiteralExpression(Expression).SourceText;
-  AHasStrictForbiddenEscape :=
-    StringLiteralSourceHasStrictForbiddenEscape(SourceText);
+  AHasStrictForbiddenEscape := StringLiteralSourceHasStrictForbiddenEscape(
+    SourceText, 1, Length(SourceText));
   AIsUseStrict := (SourceText = #34 + USE_STRICT_DIRECTIVE + #34) or
     (SourceText = #39 + USE_STRICT_DIRECTIVE + #39);
 end;
@@ -3087,7 +3125,7 @@ begin
     Exit;
   if FModuleSource then
     raise TGocciaSyntaxError.Create('Module code must not use await as an identifier',
-      AToken.Line, AToken.Column, FFileName, FSourceLines);
+      AToken.StartLine, AToken.Column, FFileName, FSourceLines);
   if FDetectModuleGoal and not Assigned(FDeferredAwaitIdentifier) then
     FDeferredAwaitIdentifier := AToken;
 end;
@@ -3099,11 +3137,11 @@ begin
   // written, and an escaped reserved word is a SyntaxError.
   if AToken.Lexeme = KEYWORD_DEBUGGER then
     raise TGocciaSyntaxError.Create('Unexpected reserved word "debugger"',
-      AToken.Line, AToken.Column, FFileName, FSourceLines);
+      AToken.StartLine, AToken.Column, FFileName, FSourceLines);
   if AToken.ContainsEscape and IsReservedKeywordName(AToken.Lexeme) then
     raise TGocciaSyntaxError.Create(
       'Keyword must not contain escaped characters',
-      AToken.Line, AToken.Column, FFileName, FSourceLines);
+      AToken.StartLine, AToken.Column, FFileName, FSourceLines);
   if AStrictMode and IsStrictModeReservedKeyword(AToken.Lexeme) then
     RaiseReservedWordError(AToken, 'Strict mode code must not use reserved word ''',
       ''' as an identifier');
@@ -3163,18 +3201,18 @@ begin
     Exit;
   // debugger is a reserved word (ES2026 12.7.2), however it is written
   if AToken.Lexeme = KEYWORD_DEBUGGER then
-    raise TGocciaSyntaxError.Create('Unexpected reserved word "debugger"', AToken.Line, AToken.Column, FFileName,
+    raise TGocciaSyntaxError.Create('Unexpected reserved word "debugger"', AToken.StartLine, AToken.Column, FFileName,
       FSourceLines);
   if AToken.ContainsEscape and IsReservedKeywordName(AToken.Lexeme) then
     raise TGocciaSyntaxError.Create(
       'Keyword must not contain escaped characters',
-      AToken.Line, AToken.Column, FFileName, FSourceLines);
+      AToken.StartLine, AToken.Column, FFileName, FSourceLines);
   if (not EffectiveNonStrictModeEnabled) and
      IsStrictModeReservedKeyword(AToken.Lexeme) then
     RaiseReservedWordError(AToken, 'Strict mode code must not bind reserved word ''',
       '''');
   if not EffectiveNonStrictModeEnabled then
-    RejectEvalOrArgumentsBinding(AToken.Lexeme, AToken.Line, AToken.Column);
+    RejectEvalOrArgumentsBinding(AToken.Lexeme, AToken.StartLine, AToken.Column);
 end;
 
 // An import specifier without `as` (`import { x }`, `import { type x }`): its name is also its ImportedBinding, a
@@ -3210,7 +3248,7 @@ begin
   // No strictness test: to ECMAScript an import declaration is module code, which
   // is always strict, so the name is checked even where this build accepts an
   // import in a non-strict script (docs/language.md)
-  RejectEvalOrArgumentsBinding(AToken.Lexeme, AToken.Line, AToken.Column);
+  RejectEvalOrArgumentsBinding(AToken.Lexeme, AToken.StartLine, AToken.Column);
 end;
 
 function TGocciaParser.ConsumeImportBinding(const AMessage, ASuggestion: string): TGocciaToken;
@@ -3223,7 +3261,7 @@ procedure TGocciaParser.RaiseReservedWordError(const AToken: TGocciaToken;
   const APrefix, ASuffix: string; const ASuggestion: string);
 begin
   raise TGocciaSyntaxError.Create(APrefix + AToken.Lexeme + ASuffix,
-    AToken.Line, AToken.Column, FFileName, FSourceLines, ASuggestion);
+    AToken.StartLine, AToken.Column, FFileName, FSourceLines, ASuggestion);
 end;
 
 function TGocciaParser.ConvertFractionLiteral(const ADigits: string): Double;
@@ -3235,7 +3273,7 @@ function TGocciaParser.ConsumeIdentifierBinding(
   const AMessage: string): TGocciaToken;
 begin
   if not IsIdentifierBindingToken(Peek.TokenType) then
-    raise TGocciaSyntaxError.Create(AMessage, Peek.Line, Peek.Column,
+    raise TGocciaSyntaxError.Create(AMessage, Peek.StartLine, Peek.Column,
       FFileName, FSourceLines);
   Result := Advance;
   ValidateIdentifierBinding(Result);
@@ -3248,7 +3286,7 @@ var
 begin
   if not IsIdentifierBindingToken(Peek.TokenType) then
   begin
-    Error := TGocciaSyntaxError.Create(AMessage, Peek.Line, Peek.Column,
+    Error := TGocciaSyntaxError.Create(AMessage, Peek.StartLine, Peek.Column,
       FFileName, FSourceLines);
     Error.Suggestion := ASuggestion;
     raise Error;
@@ -3383,7 +3421,7 @@ begin
   begin
     if MatchedQuestion then
     begin
-      Line := Previous.Line;
+      Line := Previous.StartLine;
       Column := Previous.Column;
       Condition := Result;
       // ConditionalExpression : ShortCircuitExpression ? AssignmentExpression[+In]
@@ -3407,7 +3445,7 @@ begin
       // DecimalDigit. If the lexer already formed ?. before a decimal literal,
       // recover the intended ternary tokenization: ? .DecimalDigits.
       QuestionToken := Advance;
-      Line := QuestionToken.Line;
+      Line := QuestionToken.StartLine;
       Column := QuestionToken.Column;
       NumberToken := Advance;
       Condition := Result;
@@ -3473,7 +3511,7 @@ begin
         not Right.Parenthesized) then
       raise TGocciaSyntaxError.Create(
         'Nullish coalescing cannot be mixed with logical OR without parentheses',
-        Op.Line, Op.Column, FFileName, FSourceLines);
+        Op.StartLine, Op.Column, FFileName, FSourceLines);
     Result := MakeBinary(Result, Op.TokenType, Right,
       Op.Span);
     CountChainLink;
@@ -3498,7 +3536,7 @@ begin
         not Right.Parenthesized) then
       raise TGocciaSyntaxError.Create(
         'Nullish coalescing cannot be mixed with logical AND without parentheses',
-        Op.Line, Op.Column, FFileName, FSourceLines);
+        Op.StartLine, Op.Column, FFileName, FSourceLines);
     Result := MakeBinary(Result, Op.TokenType, Right,
       Op.Span);
     CountChainLink;
@@ -3542,11 +3580,11 @@ begin
           if Op.TokenType = gttLooseEqual then
             AddUnsupportedFeatureWarning('''=='' (loose equality) is not supported in GocciaScript',
               'Use ''==='' (strict equality), or enable --compat-loose-equality',
-              Op.Line, Op.Column)
+              Op.StartLine, Op.Column)
           else
             AddUnsupportedFeatureWarning('''!='' (loose inequality) is not supported in GocciaScript',
               'Use ''!=='' (strict inequality), or enable --compat-loose-equality',
-              Op.Line, Op.Column);
+              Op.StartLine, Op.Column);
           Result := TGocciaLiteralExpression.CreateUndefined(Op.Span);
         finally
           DiscardedLeft.Free;
@@ -3603,12 +3641,12 @@ begin
   if not FAllowInExpression then
     raise TGocciaSyntaxError.Create(
       'The ''in'' operator is not allowed in this for-loop initializer',
-      Peek.Line, Peek.Column, FFileName, FSourceLines);
+      Peek.StartLine, Peek.Column, FFileName, FSourceLines);
   PrivateToken := Advance;
   PrivateName := Consume(gttIdentifier,
     'Expected private field name after "#"',
     SSuggestPrivateFieldMustFollow).Lexeme;
-  RecordPrivateNameReference(PrivateName, Previous.Line, Previous.Column);
+  RecordPrivateNameReference(PrivateName, Previous.StartLine, Previous.Column);
   PrivateNameSpan := PrivateToken.Span.Cover(Previous.Span);
   Consume(gttIn, 'Expected "in" after private field name',
     SSuggestExpressionExpected);
@@ -3845,7 +3883,7 @@ begin
       FAmbiguousTopLevelAwait := True;
       if Assigned(FDeferredAwaitIdentifier) then
         raise TGocciaSyntaxError.Create('Module code must not use await as an identifier',
-          FDeferredAwaitIdentifier.Line, FDeferredAwaitIdentifier.Column,
+          FDeferredAwaitIdentifier.StartLine, FDeferredAwaitIdentifier.Column,
           FFileName, FSourceLines);
     end;
   end;
@@ -3867,7 +3905,7 @@ begin
       PrivateToken := Advance;
       PrivateName := Consume(gttIdentifier, 'Expected private field name after "#"',
         SSuggestPrivateFieldMustFollow).Lexeme;
-      RecordPrivateNameReference(PrivateName, Previous.Line, Previous.Column);
+      RecordPrivateNameReference(PrivateName, Previous.StartLine, Previous.Column);
       Right := TGocciaPrivateMemberExpression.Create(
         TGocciaThisExpression.Create(PrivateToken.Span),
         PrivateName, PrivateToken.Span.Cover(Previous.Span));
@@ -3881,7 +3919,7 @@ begin
      CheckUnescapedIdentifierKeyword(KEYWORD_AWAIT) and
      not IsAwaitOperandStart then
     raise TGocciaSyntaxError.Create('Expected expression after "await"',
-      Peek.Line, Peek.Column, FFileName, FSourceLines,
+      Peek.StartLine, Peek.Column, FFileName, FSourceLines,
       SSuggestExpressionExpected);
 
   // ES2026 §13.5 - §13.13: YieldExpression is an AssignmentExpression and
@@ -3889,7 +3927,7 @@ begin
   if (FInGeneratorFunction > 0) and CheckUnescapedIdentifierKeyword(KEYWORD_YIELD) then
     raise TGocciaSyntaxError.Create(
       'An arrow function or yield expression must be parenthesized to be an operand',
-      Peek.Line, Peek.Column, FFileName, FSourceLines,
+      Peek.StartLine, Peek.Column, FFileName, FSourceLines,
       SSuggestExpressionExpected);
 
   case Peek.TokenType of
@@ -3903,7 +3941,7 @@ begin
            not EffectiveNonStrictModeEnabled then
           raise TGocciaSyntaxError.Create(
             'Delete of an unqualified identifier in strict mode',
-            Operator.Line, Operator.Column, FFileName, FSourceLines);
+            Operator.StartLine, Operator.Column, FFileName, FSourceLines);
         Result := TGocciaUnaryExpression.Create(Operator.TokenType, Right,
           Operator.Span);
       end;
@@ -3921,13 +3959,13 @@ begin
                 (Right is TGocciaMemberExpression) or
                 (Right is TGocciaPrivateMemberExpression)) then
           raise TGocciaSyntaxError.Create('Invalid target for increment/decrement',
-            Operator.Line, Operator.Column, FFileName, FSourceLines,
+            Operator.StartLine, Operator.Column, FFileName, FSourceLines,
             SSuggestValidIncrementTarget);
         if Right is TGocciaIdentifierExpression then
           CheckStrictAssignmentName(TGocciaIdentifierExpression(Right).Name, Right.Line, Right.Column)
         else if IsInOptionalChain(Right) then
           raise TGocciaSyntaxError.Create('Invalid target for increment/decrement',
-            Operator.Line, Operator.Column, FFileName, FSourceLines,
+            Operator.StartLine, Operator.Column, FFileName, FSourceLines,
             SSuggestValidIncrementTarget);
 
         Result := TGocciaIncrementExpression.Create(Right, Operator.TokenType, True,
@@ -3965,7 +4003,7 @@ begin
   if IsOptionalChain and (AReceiver is TGocciaSuperExpression) then
     raise TGocciaSyntaxError.Create(
       'Optional chaining is not allowed directly on super',
-      SegmentToken.Line, SegmentToken.Column, FFileName, FSourceLines);
+      SegmentToken.StartLine, SegmentToken.Column, FFileName, FSourceLines);
 
   case CurrentType of
     gttDot, gttOptionalChaining:
@@ -3976,7 +4014,7 @@ begin
           Token := Consume(gttIdentifier, 'Expected private field name after "#"',
             SSuggestPrivateFieldMustFollow);
           PropertyName := Token.Lexeme;
-          RecordPrivateNameReference(PropertyName, Token.Line, Token.Column);
+          RecordPrivateNameReference(PropertyName, Token.StartLine, Token.Column);
           Result := TGocciaPrivateMemberExpression.Create(
             AReceiver, PropertyName, SourceSpanFromToken(SegmentToken),
             IsOptionalChain);
@@ -4031,7 +4069,7 @@ begin
           end
           else
             raise TGocciaSyntaxError.Create('Expected property name after "."',
-              Peek.Line, Peek.Column, FFileName, FSourceLines,
+              Peek.StartLine, Peek.Column, FFileName, FSourceLines,
               SSuggestPropertyNameIdentifier);
 
           Result := TGocciaMemberExpression.Create(AReceiver, PropertyName,
@@ -4043,7 +4081,7 @@ begin
         Token := Consume(gttIdentifier, 'Expected private field name after "#"',
           SSuggestPrivateFieldMustFollow);
         PropertyName := Token.Lexeme;
-        RecordPrivateNameReference(PropertyName, Token.Line, Token.Column);
+        RecordPrivateNameReference(PropertyName, Token.StartLine, Token.Column);
         Result := TGocciaPrivateMemberExpression.Create(AReceiver, PropertyName,
           SourceSpanFromToken(SegmentToken));
       end;
@@ -4057,7 +4095,7 @@ begin
       end;
   else
     raise TGocciaSyntaxError.Create('Expected member access',
-      Token.Line, Token.Column, FFileName, FSourceLines);
+      Token.StartLine, Token.Column, FFileName, FSourceLines);
   end;
 end;
 
@@ -4199,7 +4237,7 @@ begin
           // the next statement (with ASI inserting a semicolon, or with an
           // explicit semicolon required otherwise).
           Token := Advance;
-          Line := Token.Line;
+          Line := Token.StartLine;
           Column := Token.Column;
 
           // ES2026 B.3.9: f()++ calls, then throws a ReferenceError
@@ -4231,7 +4269,7 @@ begin
           if ExpressionIsOptionalChainTag(Result) then
             raise TGocciaSyntaxError.Create(
               'Optional chains cannot be used as unparenthesized template tags',
-              Peek.Line, Peek.Column, FFileName, FSourceLines);
+              Peek.StartLine, Peek.Column, FFileName, FSourceLines);
           TypeArguments := PendingTypeArguments;
           PendingTypeArguments := nil;
           Token := Advance;
@@ -4270,12 +4308,18 @@ begin
   Result := True;
 end;
 
-function StringLiteralSourceHasStrictForbiddenEscape(const ASource: string): Boolean;
+// Whether the string literal ASource[AFirst..ALast], its quotes included,
+// holds an escape strict code refuses: a LegacyOctalEscapeSequence (`\1`,
+// `\07`, `\0` before a digit) or a NonOctalDecimalEscapeSequence (`\8`, `\9`).
+function StringLiteralSourceHasStrictForbiddenEscape(const ASource: string;
+  const AFirst, ALast: Integer): Boolean;
 var
   I: Integer;
 begin
-  I := 2; // Skip opening quote.
-  while I < Length(ASource) do
+  if (AFirst < 1) or (ALast > Length(ASource)) then
+    Exit(False);
+  I := AFirst + 1; // Skip opening quote.
+  while I < ALast do
   begin
     if ASource[I] <> '\' then
     begin
@@ -4284,7 +4328,7 @@ begin
     end;
 
     Inc(I);
-    if I >= Length(ASource) then
+    if I >= ALast then
       Exit(False);
 
     case ASource[I] of
@@ -4293,12 +4337,12 @@ begin
       #13:
         begin
           Inc(I);
-          if (I < Length(ASource)) and (ASource[I] = #10) then
+          if (I < ALast) and (ASource[I] = #10) then
             Inc(I);
         end;
       '0':
         begin
-          if (I < Length(ASource)) and
+          if (I < ALast) and
              CharInSet(ASource[I + 1], ['0'..'9']) then
             Exit(True);
           Inc(I);
@@ -4377,7 +4421,7 @@ begin
   CookedIsValid := AToken.TemplateValue.CookedValid;
   if (not ATagged) and not CookedIsValid then
     raise TGocciaSyntaxError.Create('Invalid escape sequence in template literal',
-      AToken.Line, AToken.Column, AFileName, ASourceLines(), '');
+      AToken.StartLine, AToken.Column, AFileName, ASourceLines(), '');
 
   AppendTemplateString(ACookedStrings, Cooked);
   AppendTemplateString(ARawStrings, Raw);
@@ -4389,7 +4433,7 @@ begin
   Result := AdvanceWithLexicalGoal(glgInputElementTemplateTail);
   if not (Result.TokenType in [gttTemplateMiddle, gttTemplateTail]) then
     raise TGocciaSyntaxError.Create('Expected template continuation',
-      Result.Line, Result.Column, FFileName, FSourceLines,
+      Result.StartLine, Result.Column, FFileName, FSourceLines,
       SSuggestCloseTemplate);
 end;
 
@@ -4427,9 +4471,7 @@ begin
     raise;
   end;
 
-  { From the template's first character. A template token's Line is the line
-    it ends on, so a position built from Line and Column does not name its
-    start once the template spans lines. }
+  // From the template's first character.
   Result := TGocciaTaggedTemplateExpression.Create(ATag, CookedStrings, RawStrings,
     CookedValid, Expressions, SourceSpanFromToken(ATemplateToken));
 end;
@@ -4711,13 +4753,8 @@ begin
       end;
     gttString:
       begin
-        Token := Advance;
-        SourceText := ExtractSourceRange(Token.Line, Token.Column);
-        if FStrictModeActive and
-           StringLiteralSourceHasStrictForbiddenEscape(SourceText) then
-          raise TGocciaSyntaxError.Create(
-            'Strict mode string literals must not contain decimal escapes',
-            Token.Line, Token.Column, FFileName, FSourceLines);
+        Token := AdvanceStringLiteral;
+        SourceText := ExtractSourceRange(Token.StartLine, Token.Column);
         Result := TGocciaLiteralExpression.CreateString(Token.Lexeme,
           Token.Span, SourceText);
       end;
@@ -4744,7 +4781,7 @@ begin
       begin
         Token := Advance;
         if not FSuperPropertyAllowed and (Check(gttDot) or Check(gttLeftBracket)) then
-          raise TGocciaSyntaxError.Create('"super" property access is only valid in methods', Token.Line, Token.Column,
+          raise TGocciaSyntaxError.Create('"super" property access is only valid in methods', Token.StartLine, Token.Column,
             FFileName, FSourceLines, '');
         Result := TGocciaSuperExpression.Create(Token.Span);
       end;
@@ -4764,12 +4801,12 @@ begin
             begin
               if FDeferredImportMetaLine = 0 then
               begin
-                FDeferredImportMetaLine := Token.Line;
+                FDeferredImportMetaLine := Token.StartLine;
                 FDeferredImportMetaColumn := Token.Column;
               end;
             end
             else if not FImportMetaAllowed then
-              RaiseImportMetaOutsideModuleError(Token.Line, Token.Column);
+              RaiseImportMetaOutsideModuleError(Token.StartLine, Token.Column);
             Advance;
             Result := TGocciaImportMetaExpression.Create(SourceSpanFromToken(Token));
           end
@@ -4788,7 +4825,7 @@ begin
           else
             raise TGocciaSyntaxError.Create(
               'Expected "meta", "source", or "defer" after "import."',
-              Peek.Line, Peek.Column, FFileName, FSourceLines,
+              Peek.StartLine, Peek.Column, FFileName, FSourceLines,
               SSuggestImportMetaSyntax);
         end;
       end;
@@ -4814,7 +4851,7 @@ begin
     gttNew:
       begin
         Token := Advance;
-        Line := Token.Line;
+        Line := Token.StartLine;
         Column := Token.Column;
         // ES2026 §13.3.12 MetaProperty — new.target
         if Check(gttDot) and CheckNext(gttIdentifier) and
@@ -4823,7 +4860,7 @@ begin
           if FTokens[FCurrent + 1].ContainsEscape then
             raise TGocciaSyntaxError.Create(
               'new.target must not contain escaped characters',
-              FTokens[FCurrent + 1].Line, FTokens[FCurrent + 1].Column,
+              FTokens[FCurrent + 1].StartLine, FTokens[FCurrent + 1].Column,
               FFileName, FSourceLines);
           Advance; // consume '.'
           Advance; // consume 'target'
@@ -4845,7 +4882,7 @@ begin
         if Check(gttOptionalChaining) then
           raise TGocciaSyntaxError.Create(
             'Optional chaining is not allowed in an unparenthesized new expression',
-            Peek.Line, Peek.Column, FFileName, FSourceLines);
+            Peek.StartLine, Peek.Column, FFileName, FSourceLines);
         while Check(gttTemplate) or Check(gttTemplateHead) do
         begin
           Token := Advance;
@@ -4914,7 +4951,7 @@ begin
             TGocciaArrowFunctionExpression(Expr).IsAsync := True;
             // Override source text to include `async` prefix
             TGocciaArrowFunctionExpression(Expr).SourceRange :=
-              ExtractSourceRangeLazy(Token.Line, Token.Column);
+              ExtractSourceRangeLazy(Token.StartLine, Token.Column);
             Result := Expr;
           end
           else
@@ -4940,7 +4977,7 @@ begin
                   PeekWithLexicalGoal(glgInputElementDiv).TokenType) and
                 CheckNextWithLexicalGoal(gttArrow, glgInputElementDiv) then
         begin
-          Line := Token.Line;
+          Line := Token.StartLine;
           Column := Token.Column;
           Token := Advance; // consume param identifier
           Name := Token.Lexeme;
@@ -4962,7 +4999,7 @@ begin
           Parameters[0].TypeAnnotation := '';
           Parameters[0].StartOffset := Token.Span.StartOffset;
           Parameters[0].EndOffset := Token.Span.EndOffset;
-          Parameters[0].Line := Token.Line;
+          Parameters[0].Line := Token.StartLine;
           Parameters[0].Column := Token.Column;
 
 
@@ -5001,7 +5038,7 @@ begin
         end
         else if (Name = KEYWORD_ASYNC) and not Token.ContainsEscape then
         begin
-          AsyncStartLine := Token.Line;
+          AsyncStartLine := Token.StartLine;
           AsyncStartColumn := Token.Column;
           case TryConsumeAsyncFunction(AsyncStartLine, AsyncStartColumn) of
             afcNotMatched:
@@ -5026,7 +5063,7 @@ begin
                 ValidateIdentifierBinding(Token);
                 Name := Token.Lexeme;
                 NameOffset := Token.Span.StartOffset;
-                NameLine := Token.Line;
+                NameLine := Token.StartLine;
                 NameColumn := Token.Column;
               end;
               CollectGenericParameters(TypeRanges);
@@ -5055,7 +5092,7 @@ begin
       begin
         if not EffectiveNonStrictModeEnabled then
           raise TGocciaSyntaxError.Create('Expected expression',
-            Peek.Line, Peek.Column, FFileName, FSourceLines,
+            Peek.StartLine, Peek.Column, FFileName, FSourceLines,
             SSuggestExpressionExpected);
 
         Token := Advance;
@@ -5090,7 +5127,7 @@ begin
         begin
           AddUnsupportedFeatureWarning('''function'' expressions are not supported in GocciaScript',
             'Use arrow functions: const f = (...) => { ... }; for wrappers needing call-site this, use method shorthand: ({ m(...) {} }).m',
-            Token.Line, Token.Column);
+            Token.StartLine, Token.Column);
           SkipUnsupportedFunctionSignature;
           Result := TGocciaLiteralExpression.CreateUndefined(Token.Span);
         end
@@ -5099,22 +5136,22 @@ begin
           Advance;
           Name := '';
           NameOffset := 0;
-          NameLine := Token.Line;
+          NameLine := Token.StartLine;
           NameColumn := Token.Column;
           if IsIdentifierBindingToken(Peek.TokenType) then
           begin
             Name := ConsumeIdentifierBinding(
               'Expected generator function name').Lexeme;
             NameOffset := Previous.Span.StartOffset;
-            NameLine := Previous.Line;
+            NameLine := Previous.StartLine;
             NameColumn := Previous.Column;
           end;
           CollectGenericParameters(TypeRanges);
-          Result := ParseFunctionBodyExpression(Token.Line, Token.Column, False, True);
+          Result := ParseFunctionBodyExpression(Token.StartLine, Token.Column, False, True);
           Result.AddTypeRanges(TypeRanges);
           ValidateStrictFunctionBindingName(Name,
             TGocciaFunctionExpression(Result), NameLine, NameColumn);
-          TGocciaFunctionExpression(Result).SourceRange := ExtractSourceRangeLazy(Token.Line, Token.Column);
+          TGocciaFunctionExpression(Result).SourceRange := ExtractSourceRangeLazy(Token.StartLine, Token.Column);
           TGocciaFunctionExpression(Result).IsGenerator := True;
           // ES2026 §15.5: GeneratorDeclaration / GeneratorExpression have their own
           // `prototype` data property (per OrdinaryFunctionCreate + MakeConstructor).
@@ -5129,7 +5166,7 @@ begin
         begin
           Name := '';
           NameOffset := 0;
-          NameLine := Token.Line;
+          NameLine := Token.StartLine;
           NameColumn := Token.Column;
           // (let names a function expression outside strict mode code)
           if IsIdentifierBindingToken(Peek.TokenType) or
@@ -5138,15 +5175,15 @@ begin
             Name := ConsumeVarBindingName(
               'Expected function name', '').Lexeme;
             NameOffset := Previous.Span.StartOffset;
-            NameLine := Previous.Line;
+            NameLine := Previous.StartLine;
             NameColumn := Previous.Column;
           end;
           CollectGenericParameters(TypeRanges);
-          Result := ParseFunctionBodyExpression(Token.Line, Token.Column);
+          Result := ParseFunctionBodyExpression(Token.StartLine, Token.Column);
           Result.AddTypeRanges(TypeRanges);
           ValidateStrictFunctionBindingName(Name,
             TGocciaFunctionExpression(Result), NameLine, NameColumn);
-          TGocciaFunctionExpression(Result).SourceRange := ExtractSourceRangeLazy(Token.Line, Token.Column);
+          TGocciaFunctionExpression(Result).SourceRange := ExtractSourceRangeLazy(Token.StartLine, Token.Column);
           // ES2026 §15.2: FunctionDeclaration / FunctionExpression have their own
           // `prototype` data property whose `[[Value]]` is a fresh ordinary object
           // and whose `constructor` data property points back at the function.
@@ -5177,12 +5214,12 @@ begin
         // the previous "Expected expression" error when it is not.
         if not TryParseGenericArrowFunction(Result) then
           raise TGocciaSyntaxError.Create('Expected expression',
-            Peek.Line, Peek.Column, FFileName, FSourceLines,
+            Peek.StartLine, Peek.Column, FFileName, FSourceLines,
             SSuggestExpressionExpected);
       end
   else
     raise TGocciaSyntaxError.Create('Expected expression',
-      Peek.Line, Peek.Column, FFileName, FSourceLines,
+      Peek.StartLine, Peek.Column, FFileName, FSourceLines,
       SSuggestExpressionExpected);
   end;
 end;
@@ -5205,7 +5242,7 @@ begin
   Result := False;
   AExpression := nil;
 
-  Line := Peek.Line;
+  Line := Peek.StartLine;
   Column := Peek.Column;
   SavedCurrent := FCurrent;
   if Assigned(FLexer) then
@@ -5248,7 +5285,7 @@ begin
 
   if Assigned(AAsyncToken) then
   begin
-    Line := AAsyncToken.Line;
+    Line := AAsyncToken.StartLine;
     Column := AAsyncToken.Column;
     AExpression := ArrowFunction(True, AAsyncToken);
     TGocciaArrowFunctionExpression(AExpression).IsAsync := True;
@@ -5290,7 +5327,7 @@ begin
       begin
         if Assigned(DefaultExpression) then
           raise TGocciaSyntaxError.Create('Duplicate default match clause',
-            Previous.Line, Previous.Column, FFileName, FSourceLines,
+            Previous.StartLine, Previous.Column, FFileName, FSourceLines,
             'Keep only one default clause in this match expression');
         Consume(gttColon, 'Expected ":" after default match clause',
           SSuggestTernaryColon);
@@ -5557,10 +5594,10 @@ var
   HasRestWildcard: Boolean;
 begin
   if Match(gttLeftBracket) then
-    Exit(ParseArrayMatchPattern(Previous.Line, Previous.Column));
+    Exit(ParseArrayMatchPattern(Previous.StartLine, Previous.Column));
 
   if Match(gttLeftBrace) then
-    Exit(ParseObjectMatchPattern(Previous.Line, Previous.Column));
+    Exit(ParseObjectMatchPattern(Previous.StartLine, Previous.Column));
 
   if Match(gttLeftParen) then
   begin
@@ -5735,7 +5772,7 @@ begin
           SSuggestCloseBracketComputedPropertyName);
       end
       else if Check(gttString) then
-        Key := Advance.Lexeme
+        Key := AdvanceStringLiteral.Lexeme
       else if Check(gttNumber) then
       begin
         NumericValue := ConvertNumberLiteral(Advance.Lexeme);
@@ -5750,18 +5787,18 @@ begin
       end
       else
         raise TGocciaSyntaxError.Create('Expected property name in object pattern',
-          Peek.Line, Peek.Column, FFileName, FSourceLines,
+          Peek.StartLine, Peek.Column, FFileName, FSourceLines,
           SSuggestPropertyKeysFormat);
 
       if Match(gttColon) then
         Pattern := ParseMatchPatternOr
       else if IsComputed then
         raise TGocciaSyntaxError.Create('Computed pattern properties require a value pattern',
-          Peek.Line, Peek.Column, FFileName, FSourceLines,
+          Peek.StartLine, Peek.Column, FFileName, FSourceLines,
           SSuggestComputedPropertyNeedsValue)
       else if not CanUseShorthand then
         raise TGocciaSyntaxError.Create('Object pattern shorthand requires an identifier property name',
-          Previous.Line, Previous.Column, FFileName, FSourceLines,
+          Previous.StartLine, Previous.Column, FFileName, FSourceLines,
           'Use a ":" value pattern for string, numeric, or keyword property names')
       else
         Pattern := TGocciaValueMatchPattern.Create(
@@ -5803,7 +5840,7 @@ begin
         Consume(gttIdentifier, 'Expected private field name after "#"',
           SSuggestPrivateFieldMustFollow);
         PropertyName := Previous.Lexeme;
-        RecordPrivateNameReference(PropertyName, Previous.Line, Previous.Column);
+        RecordPrivateNameReference(PropertyName, Previous.StartLine, Previous.Column);
         Result := TGocciaPrivateMemberExpression.Create(Result, PropertyName,
           Token.Span);
         CountChainLink;
@@ -5814,7 +5851,7 @@ begin
         Token := Advance
       else
         raise TGocciaSyntaxError.Create('Expected property name after "."',
-          Peek.Line, Peek.Column, FFileName, FSourceLines,
+          Peek.StartLine, Peek.Column, FFileName, FSourceLines,
           SSuggestPropertyNameIdentifier);
       PropertyName := Token.Lexeme;
       Result := TGocciaMemberExpression.Create(Result, PropertyName, False,
@@ -5993,7 +6030,7 @@ var
   SpreadSpan: TGocciaSourceSpan;
 begin
   RestThenComma := False;
-  Line := Previous.Line;
+  Line := Previous.StartLine;
   Column := Previous.Column;
   Elements := TObjectList<TGocciaExpression>.Create(True);
   try
@@ -6046,7 +6083,7 @@ begin
   if Check(gttLeftParen) or (AAllowTypeParameters and Check(gttLess)) then
     Exit;
   raise TGocciaSyntaxError.Create('Expected "(" after a method name',
-    Peek.Line, Peek.Column, FFileName, FSourceLines,
+    Peek.StartLine, Peek.Column, FFileName, FSourceLines,
     SSuggestOpenParenMethodParameterList);
 end;
 
@@ -6082,7 +6119,7 @@ var
   RestThenComma: Boolean;
 begin
   RestThenComma := False;
-  Line := Previous.Line;
+  Line := Previous.StartLine;
   Column := Previous.Column;
   Properties := TGocciaExpressionMap.Create;
   PropertyOrder := TStringList.Create;
@@ -6107,7 +6144,7 @@ begin
       IsAsync := False;
       IsGenerator := False;
       CanBeShorthand := False;
-      MemberStartLine := Peek.Line;
+      MemberStartLine := Peek.StartLine;
       MemberStartColumn := Peek.Column;
       MemberStartOffset := Peek.Span.StartOffset;
       KeyRange.StartOffset := 0;
@@ -6146,7 +6183,7 @@ begin
       begin
         if IsGetter or IsSetter then
           raise TGocciaSyntaxError.Create('Accessor methods cannot be generator methods',
-            Peek.Line, Peek.Column, FFileName, FSourceLines,
+            Peek.StartLine, Peek.Column, FFileName, FSourceLines,
             'Remove the "*" from the getter or setter declaration');
         Advance;
         IsGenerator := True;
@@ -6198,7 +6235,7 @@ begin
           SSuggestCloseBracketComputedPropertyName);
       end
       else if Check(gttString) then
-        Key := Advance.Lexeme
+        Key := AdvanceStringLiteral.Lexeme
       else if Check(gttIdentifier) then
       begin
         Key := Advance.Lexeme;
@@ -6223,7 +6260,7 @@ begin
           ((Previous.TokenType = gttLet) and EffectiveNonStrictModeEnabled);
       end
       else
-        raise TGocciaSyntaxError.Create('Expected property name', Peek.Line, Peek.Column, FFileName, FSourceLines,
+        raise TGocciaSyntaxError.Create('Expected property name', Peek.StartLine, Peek.Column, FFileName, FSourceLines,
           SSuggestPropertyKeysFormat);
 
       // The key is the token just consumed; `get`, `async` and `*` before it
@@ -6341,7 +6378,7 @@ begin
           // Shorthand property: { name } means { name: name }
           // Also handle default values in shorthand: { name = defaultValue }
           if IsComputed then
-            raise TGocciaSyntaxError.Create('Computed property names require a value', Peek.Line, Peek.Column, FFileName, FSourceLines,
+            raise TGocciaSyntaxError.Create('Computed property names require a value', Peek.StartLine, Peek.Column, FFileName, FSourceLines,
               SSuggestComputedPropertyNeedsValue);
           if not CanBeShorthand then
             raise TGocciaSyntaxError.Create(
@@ -6499,7 +6536,7 @@ begin
       Result[ParamCount].IsOptional := False;
       Result[ParamCount].TypeAnnotation := '';
       Result[ParamCount].StartOffset := Peek.Span.StartOffset;
-      Result[ParamCount].Line := Peek.Line;
+      Result[ParamCount].Line := Peek.StartLine;
       Result[ParamCount].Column := Peek.Column;
 
       if Match(gttSpread) then
@@ -6627,7 +6664,7 @@ var
   SavedInAsyncFunction, SavedInGeneratorFunction: Integer;
   OuterDirectEvalUsage: TGocciaDirectEvalUsage;
 begin
-  Line := Previous.Line;
+  Line := Previous.StartLine;
   Column := Previous.Column;
   Consume(gttLeftParen, 'Expected "(" after getter name',
     SSuggestOpenParenGetterParameterList);
@@ -6757,7 +6794,7 @@ var
   SavedInAsyncFunction, SavedInGeneratorFunction: Integer;
   OuterDirectEvalUsage: TGocciaDirectEvalUsage;
 begin
-  Line := Previous.Line;
+  Line := Previous.StartLine;
   Column := Previous.Column;
   OuterDirectEvalUsage := EnterDirectEvalScope;
   try
@@ -6765,16 +6802,16 @@ begin
       SSuggestOpenParenSetterParameterList);
     if Check(gttRightParen) then
       raise TGocciaSyntaxError.Create('Setter must have exactly one parameter',
-        Peek.Line, Peek.Column, FFileName, FSourceLines,
+        Peek.StartLine, Peek.Column, FFileName, FSourceLines,
         SSuggestSetterOneParameter);
     Params := ParseParameterList;
     if Length(Params) <> 1 then
       raise TGocciaSyntaxError.Create('Setter must have exactly one parameter',
-        Previous.Line, Previous.Column, FFileName, FSourceLines,
+        Previous.StartLine, Previous.Column, FFileName, FSourceLines,
         SSuggestSetterOneParameter);
     if Params[0].IsRest then
       raise TGocciaSyntaxError.Create('Setter parameter cannot be a rest parameter',
-        Previous.Line, Previous.Column, FFileName, FSourceLines,
+        Previous.StartLine, Previous.Column, FFileName, FSourceLines,
         SSuggestSetterOneParameter);
     Consume(gttRightParen, 'Expected ")" after setter parameter',
       SSuggestCloseParenSetterParameter);
@@ -6948,7 +6985,7 @@ var
   PrologueHasForbiddenEscape: Boolean;
   CloseOffset, LazyId: Integer;
 begin
-  BraceLine := Previous.Line;
+  BraceLine := Previous.StartLine;
   BraceColumn := Previous.Column;
   if Assigned(FBodySkipper) and Assigned(FLexer) and
      FBodySkipper(FBodySkipperData, Previous.Span.StartOffset, CloseOffset, LazyId) then
@@ -7048,7 +7085,7 @@ var
   ParametersParsedInYieldContext: Boolean;
   OuterDirectEvalUsage, ArrowDirectEvalUsage: TGocciaDirectEvalUsage;
 begin
-  Line := Previous.Line;
+  Line := Previous.StartLine;
   Column := Previous.Column;
   { An async arrow begins at `async` and a generic one at its type parameter
     list, both consumed by the caller before the `(` that Previous is. The
@@ -7196,7 +7233,7 @@ begin
   if Check(gttStar) and HasLineTerminatorBetween(Operator, Peek) then
     raise TGocciaSyntaxError.Create(
       'Line break between "yield" and "*" is not allowed',
-      Peek.Line, Peek.Column, FFileName, FSourceLines,
+      Peek.StartLine, Peek.Column, FFileName, FSourceLines,
       SSuggestYieldDelegateSameLine);
   if Match(gttStar) then
     Result := TGocciaYieldExpression.Create(Assignment, True, Operator.Span)
@@ -7286,7 +7323,7 @@ begin
   begin
     OperatorToken := Advance;
     Operator := OperatorToken.TokenType;
-    Line := OperatorToken.Line;
+    Line := OperatorToken.StartLine;
     Column := OperatorToken.Column;
     Right := AssignmentInheritingConsequentDepth;
 
@@ -7398,7 +7435,7 @@ var
   ClassDef: TGocciaClassDefinition;
   Line, Column, NameOffset: Integer;
 begin
-  Line := Previous.Line;
+  Line := Previous.StartLine;
   Column := Previous.Column;
   NameOffset := 0;
 
@@ -7470,7 +7507,7 @@ var
       What := 'An export';
     raise TGocciaSyntaxError.Create(
       What + ' declaration may only appear at the top level of a module',
-      AToken.Line, AToken.Column, FFileName, FSourceLines,
+      AToken.StartLine, AToken.Column, FFileName, FSourceLines,
       'Move it to the top level of the file; import() loads a module anywhere');
   end;
 
@@ -7564,7 +7601,7 @@ begin
     Exit(BlockStatement);
   if CheckUnescapedIdentifierKeyword(KEYWORD_TYPE) and IsTypeDeclaration then
   begin
-    Line := Peek.Line;
+    Line := Peek.StartLine;
     Column := Peek.Column;
     TypeStart := FCurrent;
     Advance;
@@ -7576,7 +7613,7 @@ begin
   end
   else if CheckUnescapedIdentifierKeyword(KEYWORD_INTERFACE) and IsTypeDeclaration then
   begin
-    Line := Peek.Line;
+    Line := Peek.StartLine;
     Column := Peek.Column;
     TypeStart := FCurrent;
     Advance;
@@ -7589,7 +7626,7 @@ begin
   end
   else if IsAmbientDeclarationStart then
   begin
-    Line := Peek.Line;
+    Line := Peek.StartLine;
     Column := Peek.Column;
     ErasedFirstToken := FCurrent;
     SkipAmbientDeclaration;
@@ -7670,7 +7707,7 @@ begin
       Exit;
     end;
 
-    Line := Peek.Line;
+    Line := Peek.StartLine;
     Column := Peek.Column;
     Advance; // consume 'async'
     case TryConsumeAsyncFunction(Line, Column) of
@@ -7738,7 +7775,7 @@ begin
     Result := ExpressionStatement
   else if IsInvalidConciseMethodStatementStart then
     raise TGocciaSyntaxError.Create('Method definitions are only valid inside object literals or class bodies',
-      Peek.Line, Peek.Column, FFileName, FSourceLines,
+      Peek.StartLine, Peek.Column, FFileName, FSourceLines,
       'Wrap the method in an object literal or declare a function instead')
   // ES2026 §13.1 LabelIdentifier[Yield, Await] excludes `yield` when [+Yield].
   // Scan the colon lookahead for `yield` in a generator under
@@ -7760,7 +7797,7 @@ begin
       Result := LabeledStatement
     else
     begin
-      Line := Peek.Line;
+      Line := Peek.StartLine;
       Column := Peek.Column;
       AddUnsupportedFeatureWarning('Labeled statements are not supported in GocciaScript',
         'Enable --compat-label for JavaScript labeled break/continue compatibility',
@@ -7878,17 +7915,17 @@ begin
      IsReservedKeywordName(LabelToken.Lexeme) then
     raise TGocciaSyntaxError.Create(
       'Keyword must not contain escaped characters',
-      LabelToken.Line, LabelToken.Column, FFileName, FSourceLines);
+      LabelToken.StartLine, LabelToken.Column, FFileName, FSourceLines);
   if (not EffectiveNonStrictModeEnabled) and
      ((LabelToken.Lexeme = KEYWORD_LET) or
       (LabelToken.Lexeme = KEYWORD_STATIC)) then
     raise TGocciaSyntaxError.Create(
       'Strict mode code must not use reserved word ''' + LabelToken.Lexeme +
       ''' as a label',
-      LabelToken.Line, LabelToken.Column, FFileName, FSourceLines);
+      LabelToken.StartLine, LabelToken.Column, FFileName, FSourceLines);
   if FActiveLabels.IndexOf(LabelToken.Lexeme) >= 0 then
     raise TGocciaSyntaxError.Create('Duplicate statement label',
-      LabelToken.Line, LabelToken.Column, FFileName, FSourceLines,
+      LabelToken.StartLine, LabelToken.Column, FFileName, FSourceLines,
       'Use a unique label name for nested labeled statements');
 
   Consume(gttColon, 'Expected ":" after statement label',
@@ -7904,7 +7941,7 @@ begin
     begin
       Result.Free;
       raise TGocciaSyntaxError.Create('Invalid labeled declaration',
-        LabelToken.Line, LabelToken.Column, FFileName, FSourceLines,
+        LabelToken.StartLine, LabelToken.Column, FFileName, FSourceLines,
         'Labels can only target statements, not lexical declarations');
     end;
     Result.AddLabel(LabelToken.Lexeme, LabelToken.Span.StartOffset);
@@ -7934,7 +7971,7 @@ begin
   if AIsConst then
     raise TGocciaSyntaxError.Create(
       'A definite assignment assertion is not permitted on a const declaration',
-      Peek.Line, Peek.Column, FFileName, FSourceLines,
+      Peek.StartLine, Peek.Column, FFileName, FSourceLines,
       SSuggestDefiniteAssignmentNotOnConst);
 
   Advance;
@@ -7948,7 +7985,7 @@ procedure TGocciaParser.RejectDefiniteAssignmentWithoutAnnotation;
 begin
   raise TGocciaSyntaxError.Create(
     'Declarations with definite assignment assertions must also have type annotations',
-    Previous.Line, Previous.Column, FFileName, FSourceLines,
+    Previous.StartLine, Previous.Column, FFileName, FSourceLines,
     SSuggestDefiniteAssignmentNeedsAnnotation);
 end;
 
@@ -7961,7 +7998,7 @@ var
   Variables: TArray<TGocciaVariableInfo>;
   VariableCount: Integer;
 begin
-  Line := Previous.Line;
+  Line := Previous.StartLine;
   Column := Previous.Column;
   IsConst := Previous.TokenType = gttConst;
   VariableCount := 0;
@@ -8009,7 +8046,7 @@ begin
       if HasDefiniteAssignment and Check(gttAssign) then
         raise TGocciaSyntaxError.Create(
           'Declarations with initializers cannot also have definite assignment assertions',
-          Peek.Line, Peek.Column, FFileName, FSourceLines,
+          Peek.StartLine, Peek.Column, FFileName, FSourceLines,
           SSuggestDefiniteAssignmentNoInitializer);
 
       if Match(gttAssign) then
@@ -8046,7 +8083,7 @@ var
   Variables: TArray<TGocciaVariableInfo>;
   VariableCount: Integer;
 begin
-  Line := Peek.Line;
+  Line := Peek.StartLine;
   Column := Peek.Column;
   IsAwait := False;
   VariableCount := 0;
@@ -8106,7 +8143,7 @@ begin
     operator rather than the operand it was applied to — `use(next);` would
     start at the `(`. A statement starts at its first token, and this is the
     parser's only chance to see it. }
-  Line := Peek.Line;
+  Line := Peek.StartLine;
   Column := Peek.Column;
 
   Expr := Expression;
@@ -8114,16 +8151,16 @@ begin
   if (Expr is TGocciaCallExpression) and Check(gttLeftBrace) and
      not HasLineTerminatorBeforePeek then
     raise TGocciaSyntaxError.Create('Method definitions are only valid inside object literals or class bodies',
-      Peek.Line, Peek.Column, FFileName, FSourceLines,
+      Peek.StartLine, Peek.Column, FFileName, FSourceLines,
       'Wrap the method in an object literal or declare a function instead');
   if Check(gttNumber) and not HasLineTerminatorBeforePeek then
     raise TGocciaSyntaxError.Create('Unexpected numeric literal after expression',
-      Peek.Line, Peek.Column, FFileName, FSourceLines,
+      Peek.StartLine, Peek.Column, FFileName, FSourceLines,
       'Insert an operator or separate the statements with a semicolon');
   if not Check(gttSemicolon) and not Check(gttRightBrace) and
      not Check(gttEOF) and not HasLineTerminatorBeforePeek then
     raise TGocciaSyntaxError.Create('Expected ";" between expressions',
-      Peek.Line, Peek.Column, FFileName, FSourceLines,
+      Peek.StartLine, Peek.Column, FFileName, FSourceLines,
       'Insert a semicolon or place the next statement on a new line');
 
   // Only require semicolon if we're not in a class method
@@ -8142,7 +8179,7 @@ var
   Nodes: TObjectList<TGocciaASTNode>;
   Line, Column: Integer;
 begin
-  Line := Previous.Line;
+  Line := Previous.StartLine;
   Column := Previous.Column;
   Nodes := TObjectList<TGocciaASTNode>.Create(True);
   try
@@ -8167,7 +8204,7 @@ var
   Consequent, Alternate: TGocciaStatement;
   Line, Column: Integer;
 begin
-  Line := Previous.Line;
+  Line := Previous.StartLine;
   Column := Previous.Column;
 
   Consume(gttLeftParen, 'Expected "(" after "if"',
@@ -8537,7 +8574,7 @@ var
       SSuggestProvideVariableName);
   end;
 begin
-  Line := Previous.Line;
+  Line := Previous.StartLine;
   Column := Previous.Column;
 
   if not FVarDeclarationsEnabled then
@@ -8594,7 +8631,7 @@ begin
       if HasDefiniteAssignment and Check(gttAssign) then
         raise TGocciaSyntaxError.Create(
           'Declarations with initializers cannot also have definite assignment assertions',
-          Peek.Line, Peek.Column, FFileName, FSourceLines,
+          Peek.StartLine, Peek.Column, FFileName, FSourceLines,
           SSuggestDefiniteAssignmentNoInitializer);
 
       if Match(gttAssign) then
@@ -8639,7 +8676,7 @@ var
   DroppedGoalSensitiveAfterAwait: Boolean;
   Token: TGocciaToken;
 begin
-  Line := Previous.Line;
+  Line := Previous.StartLine;
   Column := Previous.Column;
 
   // Try to parse for...of / for-await-of
@@ -8693,7 +8730,7 @@ begin
       if CheckEscapedIdentifierKeyword(KEYWORD_OF) then
         raise TGocciaSyntaxError.Create(
           'Keyword must not contain escaped characters',
-          Peek.Line, Peek.Column, FFileName, FSourceLines);
+          Peek.StartLine, Peek.Column, FFileName, FSourceLines);
 
       if CheckContextualKeyword(KEYWORD_OF) then
       begin
@@ -8745,7 +8782,7 @@ begin
       if CheckEscapedIdentifierKeyword(KEYWORD_OF) then
         raise TGocciaSyntaxError.Create(
           'Keyword must not contain escaped characters',
-          Peek.Line, Peek.Column, FFileName, FSourceLines);
+          Peek.StartLine, Peek.Column, FFileName, FSourceLines);
 
       if CheckContextualKeyword(KEYWORD_OF) then
       begin
@@ -8821,11 +8858,11 @@ begin
       if CheckEscapedIdentifierKeyword(KEYWORD_IS) then
         raise TGocciaSyntaxError.Create(
           'Keyword must not contain escaped characters',
-          Peek.Line, Peek.Column, FFileName, FSourceLines);
+          Peek.StartLine, Peek.Column, FFileName, FSourceLines);
 
       if Assigned(BindingPattern) and CheckContextualKeyword(KEYWORD_IS) then
         raise TGocciaSyntaxError.Create('Pattern-filtered for...of requires an identifier binding before "is"',
-          Peek.Line, Peek.Column, FFileName, FSourceLines,
+          Peek.StartLine, Peek.Column, FFileName, FSourceLines,
           'Use for (const item is Pattern of items), not a destructuring subject before "is"');
 
       if (BindingName <> '') and MatchContextualKeyword(KEYWORD_IS) then
@@ -8834,18 +8871,18 @@ begin
       // Check for 'of' keyword
       if Assigned(MatchPattern) and not CheckContextualKeyword(KEYWORD_OF) then
         raise TGocciaSyntaxError.Create('Expected "of" after pattern-filtered for loop pattern',
-          Peek.Line, Peek.Column, FFileName, FSourceLines,
+          Peek.StartLine, Peek.Column, FFileName, FSourceLines,
           'Use for (const item is Pattern of iterable)');
 
       if CheckEscapedIdentifierKeyword(KEYWORD_IN) then
         raise TGocciaSyntaxError.Create(
           'Keyword must not contain escaped characters',
-          Peek.Line, Peek.Column, FFileName, FSourceLines);
+          Peek.StartLine, Peek.Column, FFileName, FSourceLines);
 
       if CheckEscapedIdentifierKeyword(KEYWORD_OF) then
         raise TGocciaSyntaxError.Create(
           'Keyword must not contain escaped characters',
-          Peek.Line, Peek.Column, FFileName, FSourceLines);
+          Peek.StartLine, Peek.Column, FFileName, FSourceLines);
 
       if Check(gttIn) then
       begin
@@ -8964,7 +9001,7 @@ begin
       if CheckEscapedIdentifierKeyword(KEYWORD_OF) then
         raise TGocciaSyntaxError.Create(
           'Keyword must not contain escaped characters',
-          Peek.Line, Peek.Column, FFileName, FSourceLines);
+          Peek.StartLine, Peek.Column, FFileName, FSourceLines);
 
       if CheckContextualKeyword(KEYWORD_OF) then
       begin
@@ -8978,7 +9015,7 @@ begin
             ((TGocciaIdentifierExpression(TargetExpr).Name = 'async') and
              not IsAwait and (TargetEnd = FCurrent))) then
           raise TGocciaSyntaxError.Create('The left-hand side of a for-of loop may not be ''let'' or ''async''',
-            Peek.Line, Peek.Column, FFileName, FSourceLines);
+            Peek.StartLine, Peek.Column, FFileName, FSourceLines);
         AssignmentTarget := ForHeadTargetPattern(TargetExpr);
         Advance; // consume 'of'
         IterableExpr := Assignment;
@@ -9337,7 +9374,7 @@ begin
   else if IsForHeadLexicalDeclarationStart or
           (FVarDeclarationsEnabled and Check(gttVar)) then
   begin
-    DeclLine := Peek.Line;
+    DeclLine := Peek.StartLine;
     DeclColumn := Peek.Column;
     IsVarKeyword := Check(gttVar);
     IsConst := Check(gttConst);
@@ -9480,7 +9517,7 @@ begin
   begin
     AddUnsupportedFeatureWarning('''var'' in for-init requires --compat-var',
       'Use ''let''/''const'' or enable --compat-var',
-      Peek.Line, Peek.Column);
+      Peek.StartLine, Peek.Column);
     SkipUntilSemicolon(ssmVarDeclaration);
     InitStmt := nil;
   end
@@ -9494,7 +9531,7 @@ begin
   end
   else if CheckUnescapedIdentifierKeyword(KEYWORD_AWAIT) then
   begin
-    DeclLine := Peek.Line;
+    DeclLine := Peek.StartLine;
     DeclColumn := Peek.Column;
     InitExpr := ExpressionNoIn;
     Consume(gttSemicolon, 'Expected '';'' after for-init expression',
@@ -9509,7 +9546,7 @@ begin
   end
   else
   begin
-    DeclLine := Peek.Line;
+    DeclLine := Peek.StartLine;
     DeclColumn := Peek.Column;
     InitExpr := ExpressionNoIn;
     Consume(gttSemicolon, 'Expected '';'' after for-init expression',
@@ -9550,7 +9587,7 @@ var
   Condition: TGocciaExpression;
   BodyStmt: TGocciaStatement;
 begin
-  Line := Previous.Line;
+  Line := Previous.StartLine;
   Column := Previous.Column;
 
   if not FWhileLoopsEnabled then
@@ -9586,7 +9623,7 @@ var
   BodyStmt: TGocciaStatement;
   Condition: TGocciaExpression;
 begin
-  Line := Previous.Line;
+  Line := Previous.StartLine;
   Column := Previous.Column;
 
   if not FWhileLoopsEnabled then
@@ -9633,7 +9670,7 @@ var
   ObjectExpr: TGocciaExpression;
   BodyStmt: TGocciaStatement;
 begin
-  Line := Previous.Line;
+  Line := Previous.StartLine;
   Column := Previous.Column;
 
   if FStrictModeSourceActive then
@@ -9689,7 +9726,7 @@ begin
   end
   else
   begin
-    Line := Previous.Line;
+    Line := Previous.StartLine;
     Column := Previous.Column;
   end;
 
@@ -9724,7 +9761,7 @@ begin
   end;
   FunctionExpr.AddTypeRanges(TypeParameters);
   ValidateStrictFunctionBindingName(NameToken.Lexeme, FunctionExpr,
-    NameToken.Line, NameToken.Column);
+    NameToken.StartLine, NameToken.Column);
   FunctionExpr.SourceRange := ExtractSourceRangeLazy(Line, Column);
   FunctionExpr.IsAsync := AIsAsync;
   FunctionExpr.IsGenerator := AIsGenerator;
@@ -9743,7 +9780,7 @@ var
   Value: TGocciaExpression;
   Line, Column: Integer;
 begin
-  Line := Previous.Line;
+  Line := Previous.StartLine;
   Column := Previous.Column;
   // ES2026 15.1.1 / 15.7.1: return is only valid in a function body, not in global or module code or a class
   // static block
@@ -9771,7 +9808,7 @@ var
   Value: TGocciaExpression;
   Line, Column: Integer;
 begin
-  Line := Previous.Line;
+  Line := Previous.StartLine;
   Column := Previous.Column;
 
   // ES2026 §12.10.1 restricted production: throw [no LineTerminator here] Expression
@@ -9798,7 +9835,7 @@ var
   CatchPattern: TGocciaMatchPattern;
   CatchBindingPattern: TGocciaDestructuringPattern;
 begin
-  Line := Previous.Line;
+  Line := Previous.StartLine;
   Column := Previous.Column;
 
   Consume(gttLeftBrace, 'Expected "{" after "try"',
@@ -9826,7 +9863,7 @@ begin
         ParamToken := ConsumeVarBindingName('Expected catch parameter',
           SSuggestProvideCatchParameter);
         CatchParam := ParamToken.Lexeme;
-        CatchLine := ParamToken.Line;
+        CatchLine := ParamToken.StartLine;
         CatchColumn := ParamToken.Column;
         if Check(gttColon) then
         begin
@@ -9901,7 +9938,7 @@ var
   SavedInAsyncFunction, SavedInGeneratorFunction: Integer;
   OuterDirectEvalUsage: TGocciaDirectEvalUsage;
 begin
-  Line := Previous.Line;
+  Line := Previous.StartLine;
   Column := Previous.Column;
 
   MethodGenericParams := CollectGenericParameters(MethodTypeRanges);
@@ -9978,7 +10015,7 @@ var
   ClassDef: TGocciaClassDefinition;
   Line, Column, NameOffset: Integer;
 begin
-  Line := Previous.Line;
+  Line := Previous.StartLine;
   Column := Previous.Column;
 
   Name := ConsumeClassBindingName('Expected class name',
@@ -10051,14 +10088,14 @@ begin
     end
     else if Match(gttDot) then
     begin
-      Line := Previous.Line;
+      Line := Previous.StartLine;
       Column := Previous.Column;
       if Match(gttHash) then
       begin
         PropertyName := Consume(gttIdentifier,
           'Expected private field name after "#"',
           SSuggestPrivateFieldMustFollow).Lexeme;
-        RecordPrivateNameReference(PropertyName, Previous.Line, Previous.Column);
+        RecordPrivateNameReference(PropertyName, Previous.StartLine, Previous.Column);
         Result := TGocciaPrivateMemberExpression.Create(
           Result, PropertyName, SourceSpanAtPosition(Line, Column));
       end
@@ -10069,7 +10106,7 @@ begin
         else
           raise TGocciaSyntaxError.Create(
             'Expected property name after "."',
-            Peek.Line, Peek.Column, FFileName, FSourceLines,
+            Peek.StartLine, Peek.Column, FFileName, FSourceLines,
             SSuggestPropertyNameIdentifier);
         Result := TGocciaMemberExpression.Create(
           Result, PropertyName, False, SourceSpanFromToken(Previous));
@@ -10110,7 +10147,7 @@ begin
   MatchAbstractClassModifier;
   Consume(gttClass, 'Decorators can only be applied to class declarations',
     SSuggestDecoratorsOnlyClasses);
-  Line := Previous.Line;
+  Line := Previous.StartLine;
   Column := Previous.Column;
 
   Name := ConsumeClassBindingName('Expected class name',
@@ -10134,7 +10171,7 @@ var
   IsBinding: Boolean;
   MemberNames: TOrderedStringMap<Boolean>;
 begin
-  Line := Previous.Line;
+  Line := Previous.StartLine;
   Column := Previous.Column;
 
   Name := ConsumeIdentifierBinding('Expected enum name',
@@ -10153,7 +10190,7 @@ begin
       // TC39 proposal-enum, Enum Member Names: an IdentifierName, a reserved
       // word or an escaped one included, or a StringLiteral.
       if not (Check(gttString) or IsIdentifierNameToken(Peek.TokenType)) then
-        raise TGocciaSyntaxError.Create('Expected enum member name', Peek.Line,
+        raise TGocciaSyntaxError.Create('Expected enum member name', Peek.StartLine,
           Peek.Column, FFileName, FSourceLines, SSuggestEnumMemberName);
       // "An IdentifierReference in an enum member initializer may refer to the
       // name of a prior declaration": a string that spells no identifier name
@@ -10165,9 +10202,10 @@ begin
         IsBinding := Assigned(FLexer) and FLexer.IsIdentifierNameText(Peek.Lexeme)
       else
         IsBinding := True;
-      MemberLine := Peek.Line;
+      MemberLine := Peek.StartLine;
       MemberColumn := Peek.Column;
-      MemberName := Advance.Lexeme;
+      MemberName := ConsumeLiteralPropertyName('Expected enum member name',
+        SSuggestEnumMemberName);
 
       Consume(gttAssign, 'Expected "=" after enum member name (enum members require explicit initializers)',
         SSuggestEnumExplicitValues);
@@ -10249,11 +10287,11 @@ var
         'Expected import attribute key',
         'Use an identifier or string key in the import attribute bag');
       AttributeKeyToken := Previous;
-      AttributeKeyLine := Previous.Line;
+      AttributeKeyLine := Previous.StartLine;
       AttributeKeyColumn := Previous.Column;
       Consume(gttColon, 'Expected ":" after import attribute key',
         'Add ":" between the attribute key and value');
-      AttributeValueToken := Consume(gttString,
+      AttributeValueToken := ConsumeStringLiteral(
         'Expected string import attribute value',
         'Import attribute values must be string literals');
       RecordImportAttribute(AttributeKeyToken, AttributeValueToken);
@@ -10305,7 +10343,7 @@ begin
   DuplicateBinding := '';
   FSpecifiers := nil;
   FImportAttributes := nil;
-  Line := Previous.Line;
+  Line := Previous.StartLine;
   Column := Previous.Column;
 
   if CheckUnescapedIdentifierKeyword(KEYWORD_TYPE) and
@@ -10456,7 +10494,7 @@ begin
           else if ImportedNameToken.TokenType = gttString then
             raise TGocciaSyntaxError.Create(
               'String-literal import names require "as" and a local identifier',
-              ImportedNameToken.Line, ImportedNameToken.Column, FFileName,
+              ImportedNameToken.StartLine, ImportedNameToken.Column, FFileName,
               FSourceLines,
               SSuggestStringImportAs)
           else
@@ -10501,7 +10539,7 @@ begin
   begin
     Imports := TStringStringMap.Create;
     try
-      ModulePath := Advance.Lexeme;
+      ModulePath := AdvanceStringLiteral.Lexeme;
       FModuleSpecifierStart := Previous.Span.StartOffset;
       FModuleSpecifierEnd := Previous.Span.EndOffset;
       AttributeType := ParseImportAttributeTypeIfPresent;
@@ -10543,7 +10581,7 @@ begin
       else if ImportedNameToken.TokenType = gttString then
         raise TGocciaSyntaxError.Create(
           'String-literal import names require "as" and a local identifier',
-          ImportedNameToken.Line, ImportedNameToken.Column, FFileName,
+          ImportedNameToken.StartLine, ImportedNameToken.Column, FFileName,
           FSourceLines,
           SSuggestStringImportAs)
       else
@@ -10682,11 +10720,11 @@ var
       AttributeKey := ConsumeLiteralPropertyName('Expected import attribute key',
         'Use an identifier or string key in the import attribute bag');
       AttributeKeyToken := Previous;
-      AttributeKeyLine := Previous.Line;
+      AttributeKeyLine := Previous.StartLine;
       AttributeKeyColumn := Previous.Column;
       Consume(gttColon, 'Expected ":" after import attribute key',
         'Add ":" between the attribute key and value');
-      AttributeValueToken := Consume(gttString,
+      AttributeValueToken := ConsumeStringLiteral(
         'Expected string import attribute value',
         'Import attribute values must be string literals');
       RecordImportAttribute(AttributeKeyToken, AttributeValueToken);
@@ -10711,7 +10749,7 @@ var
 begin
   FSpecifiers := nil;
   FImportAttributes := nil;
-  Line := Previous.Line;
+  Line := Previous.StartLine;
   Column := Previous.Column;
 
   // proposal-decorators ExportDeclaration early errors: decorators before
@@ -10719,7 +10757,7 @@ begin
   // both before and after `export` (or `export default`).
   if Assigned(ALeadingStart) then
   begin
-    Line := ALeadingStart.Line;
+    Line := ALeadingStart.StartLine;
     Column := ALeadingStart.Column;
     if Match(gttDefault) then
     begin
@@ -10922,7 +10960,7 @@ begin
      (FTokens[FCurrent + 1].TokenType = gttFunction) then
   begin
     Advance; // consume 'async'
-    AsyncLine := Previous.Line;
+    AsyncLine := Previous.StartLine;
     AsyncColumn := Previous.Column;
     case TryConsumeAsyncFunction(AsyncLine, AsyncColumn) of
       afcNotMatched:
@@ -11041,7 +11079,7 @@ begin
       LocalNames[SpecifierCount] := LocalName;
       ExportedNames[SpecifierCount] := ExportedName;
       LocalNameTokenTypes[SpecifierCount] := NameToken.TokenType;
-      LocalNameLines[SpecifierCount] := NameToken.Line;
+      LocalNameLines[SpecifierCount] := NameToken.StartLine;
       LocalNameColumns[SpecifierCount] := NameToken.Column;
       Inc(SpecifierCount);
     end;
@@ -11156,14 +11194,14 @@ var
          (FTokens[I + 1].TokenType in [gttGreater, gttRightShift,
            gttUnsignedRightShift]) then
         raise TGocciaSyntaxError.Create('Type argument list cannot be empty',
-          FTokens[I + 1].Line, FTokens[I + 1].Column, FFileName, FSourceLines,
+          FTokens[I + 1].StartLine, FTokens[I + 1].Column, FFileName, FSourceLines,
           SSuggestImplementsTypeArgument);
 
     if (AEndIndex - AStartIndex >= 3) and
        (FTokens[AEndIndex - 2].TokenType = gttComma) and
        (FTokens[AEndIndex - 1].TokenType = gttGreater) then
       raise TGocciaSyntaxError.Create('Expected a type after ","',
-        FTokens[AEndIndex - 1].Line, FTokens[AEndIndex - 1].Column,
+        FTokens[AEndIndex - 1].StartLine, FTokens[AEndIndex - 1].Column,
         FFileName, FSourceLines, SSuggestImplementsTypeArgument);
   end;
 
@@ -11218,12 +11256,12 @@ begin
     begin
       if AfterComma then
         raise TGocciaSyntaxError.Create('Expected interface name after ","',
-          Token.Line, Token.Column, FFileName, FSourceLines,
+          Token.StartLine, Token.Column, FFileName, FSourceLines,
           SSuggestProvideImplementsName)
       else
         raise TGocciaSyntaxError.Create(
           'Expected interface name after "implements"',
-          Token.Line, Token.Column, FFileName, FSourceLines,
+          Token.StartLine, Token.Column, FFileName, FSourceLines,
           SSuggestProvideImplementsName);
     end;
 
@@ -11241,7 +11279,7 @@ begin
       Token := PeekWithLexicalGoal(glgInputElementDiv);
       if not IsIdentifierNameToken(Token.TokenType) then
         raise TGocciaSyntaxError.Create('Expected interface name after "."',
-          Token.Line, Token.Column, FFileName, FSourceLines,
+          Token.StartLine, Token.Column, FFileName, FSourceLines,
           SSuggestQualifiedTypeNameIdentifier);
       Buffer.Append(Advance.Lexeme);
     end;
@@ -11270,12 +11308,12 @@ begin
       if Token.TokenType = gttExtends then
         raise TGocciaSyntaxError.Create(
           'Expected "," or "{" after implemented interface',
-          Token.Line, Token.Column, FFileName, FSourceLines,
+          Token.StartLine, Token.Column, FFileName, FSourceLines,
           SSuggestExtendsBeforeImplements)
       else
         raise TGocciaSyntaxError.Create(
           'Expected "," or "{" after implemented interface',
-          Token.Line, Token.Column, FFileName, FSourceLines,
+          Token.StartLine, Token.Column, FFileName, FSourceLines,
           SSuggestOpenBraceClassBody);
     end;
 
@@ -11397,7 +11435,7 @@ begin
       LeaveNesting;
       if not Assigned(SuperClassExpression) then
         raise TGocciaSyntaxError.Create('Expected superclass expression',
-          Previous.Line, Previous.Column, FFileName, FSourceLines,
+          Previous.StartLine, Previous.Column, FFileName, FSourceLines,
           SSuggestProvideSuperclassName);
       if SuperClassExpression is TGocciaIdentifierExpression then
         SuperClass := TGocciaIdentifierExpression(SuperClassExpression).Name
@@ -11475,7 +11513,7 @@ begin
       MemberRangeStart := Peek.Span.StartOffset;
       MemberDecorators := ParseDecorators;
       IsAccessor := False;
-      MemberStartLine := Peek.Line;
+      MemberStartLine := Peek.StartLine;
       MemberStartColumn := Peek.Column;
       MemberSourceLine := MemberStartLine;
       MemberSourceColumn := MemberStartColumn;
@@ -11492,7 +11530,7 @@ begin
           if Length(MemberDecorators) > 0 then
             raise TGocciaSyntaxError.Create(
               'Decorators cannot be applied to static blocks',
-              Peek.Line, Peek.Column, FFileName, FSourceLines,
+              Peek.StartLine, Peek.Column, FFileName, FSourceLines,
               SSuggestStaticBlockNoDecorators);
           Consume(gttLeftBrace, 'Expected "{" after "static"',
             SSuggestOpenBraceClassBody);
@@ -11532,7 +11570,7 @@ begin
         IsStatic := True;
       end;
 
-      MemberSourceLine := Peek.Line;
+      MemberSourceLine := Peek.StartLine;
       MemberSourceColumn := Peek.Column;
 
       // TC39 Decorators §15.7 FieldDefinition :
@@ -11648,7 +11686,7 @@ begin
         if IsPrivate then
           raise TGocciaSyntaxError.Create(
             'Computed private fields are not allowed',
-            Peek.Line, Peek.Column, FFileName, FSourceLines,
+            Peek.StartLine, Peek.Column, FFileName, FSourceLines,
             SSuggestPrivateFieldMustFollow);
         Advance;
         ComputedKeyExpression := AssignmentAllowIn;
@@ -12015,7 +12053,7 @@ begin
       end
       else
         raise TGocciaSyntaxError.Create('Expected "(" for method, "=" for property assignment, or ";" for property declaration',
-          Peek.Line, Peek.Column, FFileName, FSourceLines,
+          Peek.StartLine, Peek.Column, FFileName, FSourceLines,
           SSuggestClassMemberExpectedSyntax);
     end;
     CloseClassMemberRanges(Elements, FieldOrder, ElementMark, FieldMark,
@@ -12095,7 +12133,7 @@ procedure TGocciaParser.RaiseDecoratorsBothSidesOfExport;
 begin
   raise TGocciaSyntaxError.Create(
     'Decorators cannot appear both before and after "export"',
-    Peek.Line, Peek.Column, FFileName, FSourceLines,
+    Peek.StartLine, Peek.Column, FFileName, FSourceLines,
     SSuggestDecoratorsOneSideOfExport);
 end;
 
@@ -12123,9 +12161,9 @@ end;
 procedure TGocciaParser.CheckAwaitStatement(const AConstruct: string);
 begin
   if FStaticBlockFunctionDepth = FFunctionDepth then
-    RaiseAwaitInClassStaticBlock(Peek.Line, Peek.Column);
+    RaiseAwaitInClassStaticBlock(Peek.StartLine, Peek.Column);
   if ScriptRefusesTopLevelAwait then
-    RaiseScriptTopLevelAwait(AConstruct, Peek.Line, Peek.Column);
+    RaiseScriptTopLevelAwait(AConstruct, Peek.StartLine, Peek.Column);
   // the static block check above leaves only depth 0 outside static blocks
   if FFunctionDepth = 0 then
   begin
@@ -12141,7 +12179,7 @@ begin
   if (FInAsyncFunction = 0) and (FFunctionDepth > 0) then
     raise TGocciaSyntaxError.Create(
       '''await using'' is only valid in async functions and at the top level of modules',
-      Peek.Line, Peek.Column, FFileName, FSourceLines,
+      Peek.StartLine, Peek.Column, FFileName, FSourceLines,
       'Wrap in an async function or use ''using'' for synchronous disposal');
 end;
 
@@ -12183,7 +12221,7 @@ begin
   if FScriptAwaitFallback and (FModuleSyntaxDetected or
      FTopLevelAwaitStatement) then
     raise TGocciaSyntaxError.Create('Module declarations prevent Script fallback',
-      Peek.Line, Peek.Column, FFileName, FSourceLines);
+      Peek.StartLine, Peek.Column, FFileName, FSourceLines);
   // a top-level for await is top-level await too (ES2026 §14.7.5: only with
   // [+Await], which a ScriptBody lacks), and so is a top-level await using
   // declaration or for (await using …) head (ES2027 §14.3.1, §14.7.5;
@@ -12194,7 +12232,7 @@ begin
   begin
     if Assigned(FDeferredAwaitIdentifier) then
       raise TGocciaSyntaxError.Create('Module code must not use await as an identifier',
-        FDeferredAwaitIdentifier.Line, FDeferredAwaitIdentifier.Column,
+        FDeferredAwaitIdentifier.StartLine, FDeferredAwaitIdentifier.Column,
         FFileName, FSourceLines);
     if FDeferredWithLine > 0 then
       RaiseModuleWithStatementError(FDeferredWithLine, FDeferredWithColumn);
@@ -12317,7 +12355,7 @@ begin
         begin
           FModuleDeclarationStart.Found := True;
           FModuleDeclarationStart.IsImport := Check(gttImport);
-          FModuleDeclarationStart.Line := Peek.Line;
+          FModuleDeclarationStart.Line := Peek.StartLine;
           FModuleDeclarationStart.Column := Peek.Column;
           FModuleDeclarationStart.StartOffset := Peek.Span.StartOffset;
           FModuleDeclarationStart.EndOffset := Peek.Span.EndOffset;
@@ -13535,7 +13573,7 @@ procedure TGocciaParser.RaiseUnexpectedTypeBracket(const AToken: TGocciaToken);
 begin
   raise TGocciaSyntaxError.Create(
     Format('Unexpected "%s" in type syntax', [AToken.Lexeme]),
-    AToken.Line, AToken.Column, FFileName, FSourceLines,
+    AToken.StartLine, AToken.Column, FFileName, FSourceLines,
     SSuggestMatchTypeBrackets);
 end;
 
@@ -13543,7 +13581,7 @@ procedure TGocciaParser.RaiseUnclosedTypeBracket(const AToken: TGocciaToken);
 begin
   raise TGocciaSyntaxError.Create(
     Format('Unclosed "%s" in type syntax', [AToken.Lexeme]),
-    AToken.Line, AToken.Column, FFileName, FSourceLines,
+    AToken.StartLine, AToken.Column, FFileName, FSourceLines,
     SSuggestMatchTypeBrackets);
 end;
 
@@ -13921,7 +13959,7 @@ var
     const AToken: TGocciaToken): Boolean;
   begin
     if ACheckMode = tecmValidate then
-      raise TGocciaSyntaxError.Create(AMessage, AToken.Line, AToken.Column,
+      raise TGocciaSyntaxError.Create(AMessage, AToken.StartLine, AToken.Column,
         FFileName, FSourceLines, ASuggestion);
     Result := ACheckMode <> tecmProbeKey;
   end;
@@ -15130,7 +15168,7 @@ begin
   begin
     if ACheckMode = tecmValidate then
       raise TGocciaSyntaxError.Create('Expected "=>" after return type',
-        PreviousToken.Line, PreviousToken.Column, FFileName, FSourceLines,
+        PreviousToken.StartLine, PreviousToken.Column, FFileName, FSourceLines,
         SSuggestArrowFunctionSyntax);
     Exit(False);
   end;
@@ -15348,10 +15386,10 @@ var
       raise TGocciaSyntaxError.Create(
         Format('Unexpected %s after the type "%s"',
           [Unexpected, PreviousMeaningful.Lexeme]),
-        Token.Line, Token.Column, FFileName, FSourceLines, ASuggestion);
+        Token.StartLine, Token.Column, FFileName, FSourceLines, ASuggestion);
     raise TGocciaSyntaxError.Create(
       Format('Unexpected %s after a type', [Unexpected]),
-      Token.Line, Token.Column, FFileName, FSourceLines, ASuggestion);
+      Token.StartLine, Token.Column, FFileName, FSourceLines, ASuggestion);
   end;
 
 begin
@@ -15394,13 +15432,13 @@ begin
     if (Token.TokenType = gttLeftShift) and not AInExpression then
       raise TGocciaSyntaxError.Create(
         Format('"%s" is not valid type syntax', [Token.Lexeme]),
-        Token.Line, Token.Column, FFileName, FSourceLines,
+        Token.StartLine, Token.Column, FFileName, FSourceLines,
         SSuggestTypeSyntaxOperator);
     if Token.TokenType in [gttLeftShiftAssign, gttRightShiftAssign,
         gttUnsignedRightShiftAssign] then
       raise TGocciaSyntaxError.Create(
         Format('"%s" is not valid type syntax', [Token.Lexeme]),
-        Token.Line, Token.Column, FFileName, FSourceLines,
+        Token.StartLine, Token.Column, FFileName, FSourceLines,
         SSuggestTypeSyntaxOperator);
     // A type takes no call. Erasing the '(' with the type erases a call
     // with it, `x as Foo(f())`, or the whole next statement when the
@@ -15426,7 +15464,7 @@ begin
       Assigned(PreviousMeaningful) and
       (PreviousMeaningful.TokenType in [gttLess, gttComma]) then
       raise TGocciaSyntaxError.Create('Expected a type before ","',
-        Token.Line, Token.Column, FFileName, FSourceLines,
+        Token.StartLine, Token.Column, FFileName, FSourceLines,
         SSuggestTypeExpected);
 
     // A ':' inside type syntax always introduces a type — an object member, a
@@ -15438,7 +15476,7 @@ begin
       (Token.TokenType in [gttSemicolon, gttComma, gttRightBrace,
         gttRightBracket, gttRightParen, gttGreater]) then
       raise TGocciaSyntaxError.Create('Expected a type after ":"',
-        Token.Line, Token.Column, FFileName, FSourceLines, SSuggestTypeExpected);
+        Token.StartLine, Token.Column, FFileName, FSourceLines, SSuggestTypeExpected);
 
     // Outside an object type ({ ... }), a semicolon cannot appear in type
     // syntax (computed property keys and parameter/destructuring defaults were
@@ -15447,7 +15485,7 @@ begin
     // terminator from being silently erased: `Array<B; n++;>`.
     if (Token.TokenType = gttSemicolon) and not BracketStack.InObjectType then
       raise TGocciaSyntaxError.Create('Unexpected ";" in type syntax',
-        Token.Line, Token.Column, FFileName, FSourceLines,
+        Token.StartLine, Token.Column, FFileName, FSourceLines,
         SSuggestTypeSemicolon);
 
     // A name or a literal after a complete type is a second type with nothing
@@ -15529,7 +15567,7 @@ begin
 
   if FCurrent = StartIndex then
     raise TGocciaSyntaxError.Create('Expected a type annotation',
-      Peek.Line, Peek.Column, FFileName, FSourceLines, SSuggestTypeExpected);
+      Peek.StartLine, Peek.Column, FFileName, FSourceLines, SSuggestTypeExpected);
 
   ValidateTypeSyntaxTokens(StartIndex, FCurrent);
 end;
@@ -16151,7 +16189,7 @@ begin
           raise TGocciaSyntaxError.Create(
             Format('"%s" in the type of this assertion is never closed',
               [Opener.Lexeme]),
-            Opener.Line, Opener.Column, FFileName, FSourceLines,
+            Opener.StartLine, Opener.Column, FFileName, FSourceLines,
             SSuggestCloseAssertedType);
         if ARaiseOnBracketError then
           CheckUnclosedTypeBracket(BracketStack);
@@ -16306,7 +16344,7 @@ begin
             ((TokenType = gttLeftShift) and not AInExpression)) then
           raise TGocciaSyntaxError.Create(
             Format('"%s" is not valid type syntax', [Peek.Lexeme]),
-            Peek.Line, Peek.Column, FFileName, FSourceLines,
+            Peek.StartLine, Peek.Column, FFileName, FSourceLines,
             SSuggestTypeSyntaxOperator);
     end;
 
@@ -18867,7 +18905,7 @@ begin
       if FStrictModeActive then
         raise TGocciaSyntaxError.Create(
           'Legacy octal integer literals are not allowed in strict mode',
-          Peek.Line, Peek.Column, FFileName, FSourceLines,
+          Peek.StartLine, Peek.Column, FFileName, FSourceLines,
           SSuggestNumberFormatValid);
 
       Exit(TBigInteger.FromOctalString(NormalizedLexeme).ToDouble);
@@ -18879,7 +18917,7 @@ begin
      (NormalizedLexeme[2] in ['0'..'9']) then
     raise TGocciaSyntaxError.Create(
       'Decimals with leading zeros are not allowed in strict mode',
-      Peek.Line, Peek.Column, FFileName, FSourceLines,
+      Peek.StartLine, Peek.Column, FFileName, FSourceLines,
       SSuggestNumberFormatValid);
 
   // NumericLiteral grammar is owned by the lexer/parser; NumericText owns the
@@ -18888,7 +18926,7 @@ begin
   if not IsNan(Value) then
     Exit(Value);
 
-  raise TGocciaSyntaxError.Create('Invalid number format: ' + ALexeme, Peek.Line, Peek.Column,
+  raise TGocciaSyntaxError.Create('Invalid number format: ' + ALexeme, Peek.StartLine, Peek.Column,
     FFileName, FSourceLines,
     SSuggestNumberFormatValid);
 end;
@@ -18989,7 +19027,7 @@ begin
       BindingToken.Lexeme, BindingToken.Span);
   end
   else
-    raise TGocciaSyntaxError.Create('Expected destructuring pattern', Peek.Line, Peek.Column, FFileName, FSourceLines,
+    raise TGocciaSyntaxError.Create('Expected destructuring pattern', Peek.StartLine, Peek.Column, FFileName, FSourceLines,
       SSuggestDestructuringArrayOrObject);
 end;
 
@@ -19000,7 +19038,7 @@ var
   RestSpan: TGocciaSourceSpan;
   Line, Column: Integer;
 begin
-  Line := Previous.Line;
+  Line := Previous.StartLine;
   Column := Previous.Column;
   Elements := TObjectList<TGocciaDestructuringPattern>.Create(True);
 
@@ -19068,7 +19106,7 @@ var
   KeyToken: TGocciaToken;
   RestSpan: TGocciaSourceSpan;
 begin
-  Line := Previous.Line;
+  Line := Previous.StartLine;
   Column := Previous.Column;
   Properties := TObjectList<TGocciaDestructuringProperty>.Create(True);
 
@@ -19116,7 +19154,7 @@ begin
         end
         else if Check(gttString) then
         begin
-          Key := Advance.Lexeme;
+          Key := AdvanceStringLiteral.Lexeme;
         end
         else if Check(gttNumber) then
         begin
@@ -19128,7 +19166,7 @@ begin
           Key := ConvertBigIntLiteralName(Advance.Lexeme);
         end
         else
-          raise TGocciaSyntaxError.Create('Expected property name in object pattern', Peek.Line, Peek.Column, FFileName, FSourceLines,
+          raise TGocciaSyntaxError.Create('Expected property name in object pattern', Peek.StartLine, Peek.Column, FFileName, FSourceLines,
             SSuggestObjectPatternPropertyName);
 
         // Check for shorthand or full syntax
@@ -19149,12 +19187,12 @@ begin
           if not CanUseShorthand then
             raise TGocciaSyntaxError.Create(
               'Object pattern shorthand requires an identifier property name',
-              Previous.Line, Previous.Column, FFileName, FSourceLines,
+              Previous.StartLine, Previous.Column, FFileName, FSourceLines,
               'Use "key: binding" for string, numeric, or computed keys');
           if not IsIdentifierBindingToken(KeyToken.TokenType) then
             raise TGocciaSyntaxError.Create(
               'Object pattern shorthand requires an identifier binding',
-              KeyToken.Line, KeyToken.Column, FFileName, FSourceLines,
+              KeyToken.StartLine, KeyToken.Column, FFileName, FSourceLines,
               'Use "key: binding" when the property name is a keyword');
           ValidateIdentifierBinding(KeyToken);
           // Shorthand syntax: {name} means {name: name}
@@ -19562,7 +19600,7 @@ var
   Statements: TObjectList<TGocciaStatement>;
   Line, Column, CaseLine, CaseColumn: Integer;
 begin
-  Line := Previous.Line;
+  Line := Previous.StartLine;
   Column := Previous.Column;
 
   // Parse discriminant: switch (expression)
@@ -19585,7 +19623,7 @@ begin
         it begins: the whole switch is not an answer a rule can slice. }
       if Match(gttCase) then
       begin
-        CaseLine := Previous.Line;
+        CaseLine := Previous.StartLine;
         CaseColumn := Previous.Column;
         // Parse case value
         TestExpression := Expression;
@@ -19594,7 +19632,7 @@ begin
       end
       else if Match(gttDefault) then
       begin
-        CaseLine := Previous.Line;
+        CaseLine := Previous.StartLine;
         CaseColumn := Previous.Column;
         // Default case
         TestExpression := nil;
@@ -19604,7 +19642,7 @@ begin
       else
       begin
         raise TGocciaSyntaxError.Create('Expected "case" or "default" in switch body',
-          Peek.Line, Peek.Column, FFileName, FSourceLines,
+          Peek.StartLine, Peek.Column, FFileName, FSourceLines,
           SSuggestSwitchCaseOrDefault);
       end;
 
@@ -19650,7 +19688,7 @@ var
   Line, Column: Integer;
   TargetLabel: string;
 begin
-  Line := Previous.Line;
+  Line := Previous.StartLine;
   Column := Previous.Column;
   TargetLabel := '';
 
@@ -19661,7 +19699,7 @@ begin
     TargetLabel := Advance.Lexeme;
     if FActiveLabels.IndexOf(TargetLabel) < 0 then
       raise TGocciaSyntaxError.Create('Undefined break target',
-        Previous.Line, Previous.Column, FFileName, FSourceLines,
+        Previous.StartLine, Previous.Column, FFileName, FSourceLines,
         'Use the name of an enclosing statement label');
   end;
 
@@ -19675,7 +19713,7 @@ var
   Line, Column: Integer;
   TargetLabel: string;
 begin
-  Line := Previous.Line;
+  Line := Previous.StartLine;
   Column := Previous.Column;
   TargetLabel := '';
 
@@ -19686,11 +19724,11 @@ begin
     TargetLabel := Advance.Lexeme;
     if FActiveLabels.IndexOf(TargetLabel) < 0 then
       raise TGocciaSyntaxError.Create('Undefined continue target',
-        Previous.Line, Previous.Column, FFileName, FSourceLines,
+        Previous.StartLine, Previous.Column, FFileName, FSourceLines,
         'Use the name of an enclosing iteration label');
     if FActiveIterationLabels.IndexOf(TargetLabel) < 0 then
       raise TGocciaSyntaxError.Create('Invalid continue target',
-        Previous.Line, Previous.Column, FFileName, FSourceLines,
+        Previous.StartLine, Previous.Column, FFileName, FSourceLines,
         'Use the name of an enclosing iteration label');
   end;
 

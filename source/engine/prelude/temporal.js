@@ -2647,23 +2647,24 @@
     }
     function dateGetters(C, get, slotDate) {
       function cd(o) { var s = get(o); return CalendarISOToDate(s.calendar, slotDate(s)); }
+      // methods, not function expressions: a built-in getter is not a constructor and has no prototype
       var g = {
-        calendarId: function () { return get(this).calendar; },
-        era: function () { return cd(this).era; },
-        eraYear: function () { return cd(this).eraYear; },
-        year: function () { return cd(this).year; },
-        month: function () { return cd(this).month; },
-        monthCode: function () { return cd(this).monthCode; },
-        day: function () { return cd(this).day; },
-        dayOfWeek: function () { return cd(this).dayOfWeek; },
-        dayOfYear: function () { return cd(this).dayOfYear; },
-        weekOfYear: function () { return cd(this).weekOfYear.week; },
-        yearOfWeek: function () { return cd(this).weekOfYear.year; },
-        daysInWeek: function () { return cd(this).daysInWeek; },
-        daysInMonth: function () { return cd(this).daysInMonth; },
-        daysInYear: function () { return cd(this).daysInYear; },
-        monthsInYear: function () { return cd(this).monthsInYear; },
-        inLeapYear: function () { return cd(this).inLeapYear; }
+        calendarId() { return get(this).calendar; },
+        era() { return cd(this).era; },
+        eraYear() { return cd(this).eraYear; },
+        year() { return cd(this).year; },
+        month() { return cd(this).month; },
+        monthCode() { return cd(this).monthCode; },
+        day() { return cd(this).day; },
+        dayOfWeek() { return cd(this).dayOfWeek; },
+        dayOfYear() { return cd(this).dayOfYear; },
+        weekOfYear() { return cd(this).weekOfYear.week; },
+        yearOfWeek() { return cd(this).weekOfYear.year; },
+        daysInWeek() { return cd(this).daysInWeek; },
+        daysInMonth() { return cd(this).daysInMonth; },
+        daysInYear() { return cd(this).daysInYear; },
+        monthsInYear() { return cd(this).monthsInYear; },
+        inLeapYear() { return cd(this).inLeapYear; }
       };
       return g;
     }

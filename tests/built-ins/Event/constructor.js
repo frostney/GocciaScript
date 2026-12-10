@@ -130,9 +130,13 @@ describe("Event constructor", () => {
   // Deliberate deviation from WebIDL, recorded in ADR 0104: this runtime's
   // accessors are non-enumerable, matching the pre-existing AbortSignal
   // `aborted` and `reason` accessors rather than WebIDL's enumerable
-  // interface attributes.
+  // interface attributes. Its operations and constants are enumerable, as
+  // WebIDL defines them, so they are the only keys.
   test("exposes its accessors as non-enumerable, unlike WebIDL", () => {
-    expect(Object.keys(Event.prototype)).toEqual(["NONE", "CAPTURING_PHASE", "AT_TARGET", "BUBBLING_PHASE"]);
+    expect(Object.keys(Event.prototype)).toEqual([
+      "composedPath", "stopPropagation", "stopImmediatePropagation", "preventDefault", "initEvent",
+      "NONE", "CAPTURING_PHASE", "AT_TARGET", "BUBBLING_PHASE",
+    ]);
 
     for (const name of ["type", "bubbles", "cancelable", "defaultPrevented"]) {
       const descriptor = Object.getOwnPropertyDescriptor(Event.prototype, name);
@@ -140,5 +144,12 @@ describe("Event constructor", () => {
       expect(descriptor.enumerable).toBe(false);
       expect(descriptor.configurable).toBe(true);
     }
+  });
+});
+
+describe("Event's operations, as Web IDL defines them", () => {
+  test("constructor and its symbol-keyed members stay not enumerable", () => {
+    expect(Event.prototype.propertyIsEnumerable("constructor")).toBe(false);
+    expect(Event.prototype.propertyIsEnumerable(Symbol.toStringTag)).toBe(false);
   });
 });

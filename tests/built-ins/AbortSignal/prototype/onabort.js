@@ -103,13 +103,14 @@ describe("AbortSignal.prototype.onabort", () => {
 
   // Deliberate deviation from WebIDL, recorded in ADR 0104: onabort matches the
   // pre-existing `aborted` and `reason` accessors rather than WebIDL's
-  // enumerable interface attributes.
+  // enumerable interface attributes. Its one operation, throwIfAborted, is
+  // enumerable, as WebIDL defines it, so it is the only key.
   test("is non-enumerable, like aborted and reason", () => {
     const descriptor = Object.getOwnPropertyDescriptor(
       AbortSignal.prototype,
       "onabort"
     );
     expect(descriptor.enumerable).toBe(false);
-    expect(Object.keys(AbortSignal.prototype)).toEqual([]);
+    expect(Object.keys(AbortSignal.prototype)).toEqual(["throwIfAborted"]);
   });
 });
