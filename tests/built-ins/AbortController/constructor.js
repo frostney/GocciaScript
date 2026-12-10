@@ -51,4 +51,10 @@ describe("AbortController's operations, as Web IDL defines them", () => {
     expect(AbortController.prototype.propertyIsEnumerable("constructor")).toBe(false);
     expect(AbortController.prototype.propertyIsEnumerable(Symbol.toStringTag)).toBe(false);
   });
+
+  // The `signal` accessor stays not enumerable (ADR 0104), so the operation
+  // is the only key.
+  test("Object.keys lists the prototype's members in the order they are defined", () => {
+    expect(Object.keys(AbortController.prototype)).toEqual(["abort"]);
+  });
 });
