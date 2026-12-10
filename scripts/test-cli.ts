@@ -3521,8 +3521,8 @@ console.log("--max-memory (builtin result builders survive mid-build collections
 // end without the error: in an async generator `yield` awaits its operand
 // (ES2026 §27.5.3.7 Yield), and a refusal met where a job resumes the
 // generator from that await is thrown at the `yield`. Uncaught there it ends
-// the generator, every later next() answers done, and the script, which
-// allocates nothing more, exits 0 (#2956). So the await shape catches around
+// the generator, every later next() answers done, and the script, whose
+// `keep` no longer grows, exits 0 (#2956). So the await shape catches around
 // its `yield` as well as around its own await.
 {
   const hold = 'for (const j of Array(1000).keys()) keep.push({ j, s: "x" + j });';
