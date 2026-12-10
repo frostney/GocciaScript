@@ -73,11 +73,6 @@ describe("values with no serialization", () => {
     expectDataCloneError(new Response("x"));
   });
 
-  test("an object that only inherits from Blob.prototype or File.prototype", () => {
-    expectDataCloneError(Object.create(Blob.prototype));
-    expectDataCloneError(Object.create(File.prototype));
-  });
-
   test("inside another value", () => {
     expectDataCloneError({ nested: Promise.resolve() });
     expectDataCloneError([new Proxy({}, {})]);
@@ -123,5 +118,19 @@ describe("values that still clone through the property walk", () => {
   test("namespace objects without internal slots", () => {
     expect(structuredClone(Math)).toEqual({});
     expect(structuredClone(JSON)).toEqual({});
+  });
+
+  // neither has a Blob's bytes: HTML's last step copies each as any other
+  // ordinary object
+  test("an object that only inherits from Blob.prototype", () => {
+    const clone = structuredClone(Object.create(Blob.prototype));
+    expect(clone instanceof Blob).toBe(false);
+    expect(clone).toEqual({});
+  });
+
+  test("an object that only inherits from File.prototype", () => {
+    const clone = structuredClone(Object.create(File.prototype));
+    expect(clone instanceof File).toBe(false);
+    expect(clone).toEqual({});
   });
 });

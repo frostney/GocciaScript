@@ -1,5 +1,5 @@
 /*---
-description: The web platform's groups set up by a first use that does not name them (structuredClone, an atob error, an error report) look up nothing a script can replace, and a first clone sets up only its own refused prototypes
+description: The web platform's groups set up by a first use that does not name them (an atob error, an error report) look up nothing a script can replace, and the first clone of an object sets up no group
 features: [DOMException, structuredClone, reportError, Blob]
 ---*/
 
@@ -28,7 +28,7 @@ const watched = (name, fn) => {
 // first, so the tests after it show what it did not build: scripts/test-cli-apps.ts requires the atob error,
 // TextEncoder, URL, Blob, Headers and the error report below to allocate their groups' builds, as they would not if
 // the clone had built them
-test("structuredClone of an object sets up its refused prototypes with no lookup a script could change", () => {
+test("the first structuredClone of an object makes no lookup a script could change", () => {
   const r = watched("structuredClone", () => structuredClone(plain));
   expect(r.threw).toBe(false);
   expect(r.value).toEqual({ a: [1, 2] });

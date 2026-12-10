@@ -112,9 +112,10 @@ threadvar
   { goal 3: the module info of the last CompileProgram (the caller owns it), and the module id its templates get }
   LastModuleInfo: TModuleInfo;
   CompilingModuleId: Integer;
-  { the templates being made are a prelude's (TFuncTemplate.Prelude): set by Goccia.Snapshot's CompilePrelude, whose
-    compile is not lazy (ParseAndCompile with AsExpression; the snapshot's templates are marked as they are read) }
-  CompilingPrelude: Boolean;
+  { the templates being made are a prelude's of this kind (TFuncTemplate.Prelude): set by Goccia.Snapshot's
+    CompilePrelude, whose compile is not lazy (ParseAndCompile with AsExpression; the snapshot's templates are marked as
+    they are read) }
+  CompilingPrelude: TPreludeKind;
 
 implementation
 
@@ -357,7 +358,7 @@ begin
   Result := CompilingModuleId;
 end;
 
-function CompilingPreludeOf: Boolean; noinline;
+function CompilingPreludeOf: TPreludeKind; noinline;
 begin
   Result := CompilingPrelude;
 end;
@@ -6378,7 +6379,7 @@ end;
 function TCompiler.IsPreludeDefine(E: TGocciaExpression): Boolean;
 var F: TFuncState; S: TScope; J: Integer;
 begin
-  Result := CompilingPrelude and (E is TGocciaCallExpression) and
+  Result := (CompilingPrelude <> pkNone) and (E is TGocciaCallExpression) and
     (TGocciaCallExpression(E).Callee is TGocciaIdentifierExpression) and
     (TGocciaIdentifierExpression(TGocciaCallExpression(E).Callee).Name = 'CreateDataPropertyOrThrow') and
     not FindBinding('CreateDataPropertyOrThrow', F, S, J);

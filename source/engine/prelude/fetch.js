@@ -96,7 +96,7 @@
   // what web.js and url.js give: the deferred groups of TextEncoder and TextDecoder and of URL, and the helpers
   const lazy = n.lazy, force = lazy.force;
   const encodingGroup = shared.encodingGroup, urlGroup = shared.urlGroup;
-  const interfaceObject = shared.interfaceObject, addCloneProto = shared.addCloneProto, isDOMException = shared.isDOMException;
+  const interfaceObject = shared.interfaceObject, isDOMException = shared.isDOMException;
 
 
   // ---------------- Blob and File ----------------
@@ -342,8 +342,6 @@
       if (name !== undefined) return new File(BLOB_INIT, pieces, blobType(v), false, name, fileLastModified(v));
       return new Blob(BLOB_INIT, pieces, blobType(v), false);
     };
-    addCloneProto(Blob.prototype);
-    addCloneProto(File.prototype);
     lazy.resolve(G, 'Blob', BlobCtor);
     lazy.resolve(G, 'File', FileCtor);
     return { __proto__: null, Blob, BLOB_INIT, blobBytes, blobType, decode, cloneBlob };

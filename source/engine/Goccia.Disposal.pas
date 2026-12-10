@@ -29,7 +29,7 @@ var T: PFuncTemplate; Err: UnicodeString; Clo, Fn, R, H: TValue; CA: array[0..2]
 const
   Names: array[0..2] of UnicodeString = ('add', 'dispose', 'disposeAsync');
 begin
-  if not CompilePrelude('<disposal>', DisposalSrc, T, Err) then raise Exception.Create('disposal prelude: ' + string(Err));
+  if not CompilePrelude('<disposal>', DisposalSrc, pkBuiltins, T, Err) then raise Exception.Create('disposal prelude: ' + string(Err));
   if not MakeScriptClosure(T, Clo) then raise Exception.Create('disposal prelude closure');
   if not CallValue(Clo, VUndefined, nil, 0, Fn) then raise Exception.Create('disposal prelude run');
   PushRoot(Fn);

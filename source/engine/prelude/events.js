@@ -297,10 +297,15 @@
     // what the AbortSignal class gives fetch.js, the timers and EventTarget, filled in by its static block
     const signals = { __proto__: null, isAbortSignal: undefined, onAbort: undefined, isAborted: undefined,
       expireTimeouts: undefined, abortReason: undefined, signalRemaining: undefined };
-    let creating = false;
-    let signalAbort;
+    let signalAbort, createSignal;
     let nextTimeoutOrder = 0;
-    class AbortSignal extends EventTarget {
+    // AbortSignal has no constructor a script can call: the engine makes each signal, an EventTarget's object that the
+    // slots class below stamps with the signal's internal slots, its private fields. As with Event, making one never
+    // calls AbortSignal's current parent, which a script may replace (a parent's constructor could hand back an object of
+    // the script's own to be stamped): the public class extends null, and it is defined inside the slots class so that
+    // its methods read the slots class's fields
+    let AbortSignal;
+    class AbortSignalSlots extends Stamp {
       #aborted = false;
       #reason = undefined;
       #algorithms = [];
@@ -314,40 +319,10 @@
       #dependent = false;
       #sources = [];
       #dependents = [];
-      constructor() {
-        if (!creating) throw new TypeError('Illegal constructor');
-        super();
-      }
-      static #check(s, what) {
-        if (!isObject(s) || !(#aborted in s)) throw new TypeError(`AbortSignal.prototype.${what}: Illegal invocation`);
-      }
-      static #create() {
-        creating = true;
-        try { return new AbortSignal(); } finally { creating = false; }
-      }
+      constructor(o) { super(o); }
       #timeOut() {
         this.#deadline = -1;
         this.#signalAbort(makeDOMException('The operation timed out.', 'TimeoutError'));
-      }
-      get aborted() { AbortSignal.#check(this, 'aborted'); return this.#aborted; }
-      get reason() { AbortSignal.#check(this, 'reason'); return this.#reason; }
-      throwIfAborted() { AbortSignal.#check(this, 'throwIfAborted'); if (this.#aborted) throw this.#reason; }
-      get onabort() { AbortSignal.#check(this, 'onabort'); return this.#onabort; }
-      set onabort(v) {
-        AbortSignal.#check(this, 'onabort');
-        const fn = typeof v === 'function' ? v : null;
-        if (fn === null) {
-          if (v !== null && v !== undefined && !isObject(v)) return;
-          if (this.#onabortListener !== null) { ReflectApply(removeListener, this, ['abort', this.#onabortListener]); this.#onabortListener = null; }
-          this.#onabort = null;
-          return;
-        }
-        this.#onabort = fn;
-        if (this.#onabortListener === null) {
-          // one listener for the attribute keeps its place when the handler is replaced
-          this.#onabortListener = (event) => { const h = this.#onabort; if (h !== null) return ReflectApply(h, this, [event]); };
-          ReflectApply(addListener, this, ['abort', this.#onabortListener]);
-        }
       }
       // DOM § 3.2 "signal abort": the signal and every dependent not yet aborted take the reason first; then the
       // signal runs its abort steps, and then each of those dependents in order. A dependent that has its reason
@@ -390,104 +365,134 @@
         append(sources, new WeakRefCtor(source));
         append(source.#dependents, this);
       }
-      static abort(reason = undefined) {
-        const s = AbortSignal.#create();
-        s.#aborted = true;
-        s.#reason = reason === undefined ? makeDOMException('This operation was aborted', 'AbortError') : reason;
-        return s;
-      }
-      static timeout(milliseconds) {
-        if (arguments.length < 1) throw new TypeError("Failed to execute 'timeout' on 'AbortSignal': 1 argument required, but only 0 present.");
-        const ms = Number(milliseconds);
-        if (!NumberIsFinite(ms) || ms < 0 || ms > MAX_SAFE_INTEGER)
-          throw new TypeError("Failed to execute 'timeout' on 'AbortSignal': Value is outside the 'unsigned long long' value range.");
-        // DOM § 3.2 AbortSignal.timeout: the signal aborts on a timer task after ms ("run steps after a timeout"),
-        // never before the code that created it yields. The timer is the host's, so fake timers do not move it
-        // (ADR 0258); the deadline bounds a fetch's I/O, and the fetch pump aborts the signal once it has passed
-        const s = AbortSignal.#create();
-        s.#deadline = n.hrNow() + ms;
-        s.#timeoutOrder = nextTimeoutOrder++;
-        shared.timers.add(() => { if (!s.#aborted) s.#timeOut(); }, ms, [], false, true);
-        return s;
-      }
-      static any(signals) {
-        // WebIDL sequence<AbortSignal>: the argument's own iterator
-        const list = [...signals];
-        for (let i = 0; i < list.length; i++) if (!isObject(list[i]) || !(#aborted in list[i])) throw new TypeError("Failed to execute 'any' on 'AbortSignal': member is not of type 'AbortSignal'.");
-        // DOM § 3.2.1 "create a dependent abort signal"
-        const s = AbortSignal.#create();
-        for (let i = 0; i < list.length; i++) if (list[i].#aborted) { s.#aborted = true; s.#reason = list[i].#reason; return s; }
-        s.#dependent = true;
-        for (let i = 0; i < list.length; i++) {
-          const x = list[i];
-          if (!x.#dependent) s.#linkTo(x);
-          else {
-            for (let j = 0; j < x.#sources.length; j++) {
-              const source = ReflectApply(weakDeref, x.#sources[j], []);
-              if (source !== undefined) s.#linkTo(source);
-            }
-          }
-        }
-        return s;
-      }
       static {
-        signalAbort = (s, reason) => s.#signalAbort(reason);
-        signals.isAbortSignal = (v) => #aborted in v;
-        signals.onAbort = (s, fn) => { if (!s.#aborted) append(s.#algorithms, fn); };
-        signals.isAborted = (s) => s.#aborted;
-        // the fetch pump found a deadline passed while requests waited on their signals: the timer tasks of the timeout
-        // signals past their deadlines, on the wall clock the requests' I/O keeps. A dependent signal (AbortSignal.any's)
-        // has no deadline of its own: its sources that are timeout signals do. Every due one among all the waiting
-        // requests' signals times out in the order their timer tasks would run, by deadline and then by creation, so
-        // the source due first aborts first and its reason is the one its dependents take (#2635)
-        signals.expireTimeouts = (list) => {
-          const now = n.hrNow();
-          const due = [];
-          const consider = (source) => {
-            if (source === undefined || source.#deadline < 0 || source.#aborted || now < source.#deadline) return;
-            // insertion keeps due sorted; a repeat has the same key, so the scan meets it
-            let i = due.length;
-            while (i > 0) {
-              const d = due[i - 1];
-              if (d === source) return;
-              if (d.#deadline < source.#deadline || (d.#deadline === source.#deadline && d.#timeoutOrder < source.#timeoutOrder)) break;
-              i--;
+        AbortSignal = class AbortSignal extends null {
+          constructor() { throw new TypeError('Illegal constructor'); }
+          static #check(s, what) {
+            if (!isObject(s) || !(#aborted in s)) throw new TypeError(`AbortSignal.prototype.${what}: Illegal invocation`);
+          }
+          static #create() { return new AbortSignalSlots(new TargetSlots(ObjectCreate(AbortSignal.prototype))); }
+          get aborted() { AbortSignal.#check(this, 'aborted'); return this.#aborted; }
+          get reason() { AbortSignal.#check(this, 'reason'); return this.#reason; }
+          throwIfAborted() { AbortSignal.#check(this, 'throwIfAborted'); if (this.#aborted) throw this.#reason; }
+          get onabort() { AbortSignal.#check(this, 'onabort'); return this.#onabort; }
+          set onabort(v) {
+            AbortSignal.#check(this, 'onabort');
+            const fn = typeof v === 'function' ? v : null;
+            if (fn === null) {
+              if (v !== null && v !== undefined && !isObject(v)) return;
+              if (this.#onabortListener !== null) { ReflectApply(removeListener, this, ['abort', this.#onabortListener]); this.#onabortListener = null; }
+              this.#onabort = null;
+              return;
             }
-            append(due, undefined);
-            for (let j = due.length - 1; j > i; j--) due[j] = due[j - 1];
-            due[i] = source;
-          };
-          for (let i = 0; i < list.length; i++) {
-            const s = list[i];
-            if (!s.#dependent) consider(s);
-            else for (let j = 0; j < s.#sources.length; j++) consider(ReflectApply(weakDeref, s.#sources[j], []));
+            this.#onabort = fn;
+            if (this.#onabortListener === null) {
+              // one listener for the attribute keeps its place when the handler is replaced
+              this.#onabortListener = (event) => { const h = this.#onabort; if (h !== null) return ReflectApply(h, this, [event]); };
+              ReflectApply(addListener, this, ['abort', this.#onabortListener]);
+            }
           }
-          for (let i = 0; i < due.length; i++) if (!due[i].#aborted && due[i].#deadline >= 0) due[i].#timeOut();
-        };
-        signals.abortReason = (s) => s.#reason;
-        // the milliseconds left on an AbortSignal.timeout signal, for fetch's worker: for a dependent signal the least
-        // left on its sources that are timeout signals; -1 for a signal with no deadline
-        const remaining = (s) => s.#deadline < 0 ? -1 : MathMax(0, s.#deadline - n.hrNow());
-        signals.signalRemaining = (s) => {
-          if (!s.#dependent) return remaining(s);
-          let least = -1;
-          for (let i = 0; i < s.#sources.length; i++) {
-            const source = ReflectApply(weakDeref, s.#sources[i], []);
-            const left = source === undefined ? -1 : remaining(source);
-            if (left >= 0 && (least < 0 || left < least)) least = left;
+          static abort(reason = undefined) {
+            const s = AbortSignal.#create();
+            s.#aborted = true;
+            s.#reason = reason === undefined ? makeDOMException('This operation was aborted', 'AbortError') : reason;
+            return s;
           }
-          return least;
+          static timeout(milliseconds) {
+            if (arguments.length < 1) throw new TypeError("Failed to execute 'timeout' on 'AbortSignal': 1 argument required, but only 0 present.");
+            const ms = Number(milliseconds);
+            if (!NumberIsFinite(ms) || ms < 0 || ms > MAX_SAFE_INTEGER)
+              throw new TypeError("Failed to execute 'timeout' on 'AbortSignal': Value is outside the 'unsigned long long' value range.");
+            // DOM § 3.2 AbortSignal.timeout: the signal aborts on a timer task after ms ("run steps after a timeout"),
+            // never before the code that created it yields. The timer is the host's, so fake timers do not move it
+            // (ADR 0258); the deadline bounds a fetch's I/O, and the fetch pump aborts the signal once it has passed
+            const s = AbortSignal.#create();
+            s.#deadline = n.hrNow() + ms;
+            s.#timeoutOrder = nextTimeoutOrder++;
+            shared.timers.add(() => { if (!s.#aborted) s.#timeOut(); }, ms, [], false, true);
+            return s;
+          }
+          static any(signals) {
+            // WebIDL sequence<AbortSignal>: the argument's own iterator
+            const list = [...signals];
+            for (let i = 0; i < list.length; i++) if (!isObject(list[i]) || !(#aborted in list[i])) throw new TypeError("Failed to execute 'any' on 'AbortSignal': member is not of type 'AbortSignal'.");
+            // DOM § 3.2.1 "create a dependent abort signal"
+            const s = AbortSignal.#create();
+            for (let i = 0; i < list.length; i++) if (list[i].#aborted) { s.#aborted = true; s.#reason = list[i].#reason; return s; }
+            s.#dependent = true;
+            for (let i = 0; i < list.length; i++) {
+              const x = list[i];
+              if (!x.#dependent) s.#linkTo(x);
+              else {
+                for (let j = 0; j < x.#sources.length; j++) {
+                  const source = ReflectApply(weakDeref, x.#sources[j], []);
+                  if (source !== undefined) s.#linkTo(source);
+                }
+              }
+            }
+            return s;
+          }
+          static {
+            signalAbort = (s, reason) => s.#signalAbort(reason);
+            createSignal = () => AbortSignal.#create();
+            signals.isAbortSignal = (v) => #aborted in v;
+            signals.onAbort = (s, fn) => { if (!s.#aborted) append(s.#algorithms, fn); };
+            signals.isAborted = (s) => s.#aborted;
+            // the fetch pump found a deadline passed while requests waited on their signals: the timer tasks of the timeout
+            // signals past their deadlines, on the wall clock the requests' I/O keeps. A dependent signal (AbortSignal.any's)
+            // has no deadline of its own: its sources that are timeout signals do. Every due one among all the waiting
+            // requests' signals times out in the order their timer tasks would run, by deadline and then by creation, so
+            // the source due first aborts first and its reason is the one its dependents take (#2635)
+            signals.expireTimeouts = (list) => {
+              const now = n.hrNow();
+              const due = [];
+              const consider = (source) => {
+                if (source === undefined || source.#deadline < 0 || source.#aborted || now < source.#deadline) return;
+                // insertion keeps due sorted; a repeat has the same key, so the scan meets it
+                let i = due.length;
+                while (i > 0) {
+                  const d = due[i - 1];
+                  if (d === source) return;
+                  if (d.#deadline < source.#deadline || (d.#deadline === source.#deadline && d.#timeoutOrder < source.#timeoutOrder)) break;
+                  i--;
+                }
+                append(due, undefined);
+                for (let j = due.length - 1; j > i; j--) due[j] = due[j - 1];
+                due[i] = source;
+              };
+              for (let i = 0; i < list.length; i++) {
+                const s = list[i];
+                if (!s.#dependent) consider(s);
+                else for (let j = 0; j < s.#sources.length; j++) consider(ReflectApply(weakDeref, s.#sources[j], []));
+              }
+              for (let i = 0; i < due.length; i++) if (!due[i].#aborted && due[i].#deadline >= 0) due[i].#timeOut();
+            };
+            signals.abortReason = (s) => s.#reason;
+            // the milliseconds left on an AbortSignal.timeout signal, for fetch's worker: for a dependent signal the least
+            // left on its sources that are timeout signals; -1 for a signal with no deadline
+            const remaining = (s) => s.#deadline < 0 ? -1 : MathMax(0, s.#deadline - n.hrNow());
+            signals.signalRemaining = (s) => {
+              if (!s.#dependent) return remaining(s);
+              let least = -1;
+              for (let i = 0; i < s.#sources.length; i++) {
+                const source = ReflectApply(weakDeref, s.#sources[i], []);
+                const left = source === undefined ? -1 : remaining(source);
+                if (left >= 0 && (least < 0 || left < least)) least = left;
+              }
+              return least;
+            };
+          }
         };
       }
     }
+    // AbortSignal inherits from EventTarget as an interface
+    ObjectSetPrototypeOf(AbortSignal, EventTarget);
+    ObjectSetPrototypeOf(AbortSignal.prototype, EventTarget.prototype);
     defineProperty(AbortSignal.prototype, SymToStringTag, { __proto__: null, value: 'AbortSignal', configurable: true });
 
     class AbortController {
       #signal;
-      constructor() {
-        creating = true;
-        try { this.#signal = new AbortSignal(); } finally { creating = false; }
-      }
+      constructor() { this.#signal = createSignal(); }
       static #check(c, what) {
         if (!isObject(c) || !(#signal in c)) throw new TypeError(`AbortController.prototype.${what}: Illegal invocation`);
       }

@@ -225,9 +225,10 @@ declare their globals with placeholders and reach each other's groups only throu
 `shared` as itself (`shared.urlGroup`) or behind a wrapper that always forces it, never as a value read once it is
 built, so no call counts different instructions in the two modes. A brand check that runs on values not of the group
 (structuredClone's `isDOMException`) reads a private field a prologue class stamps on each instance, so it builds
-nothing. structuredClone refuses a deferred global's instances through the `n.lazy.whenDefined` callback its prototype
-scan registers; a class whose global is an interface-object Proxy also adds its prototype from its build with
-`shared.addCloneProto` (`tests/built-ins/structuredClone/unsupported-built-first.js`).
+nothing. structuredClone refuses an instance of a class a deferred build defines as it refuses any other built-in's,
+by the private fields the class added ([ADR 0270](adr/0270-structured-clone-recognizes-a-prelude-class-instance-by-its-private-fields.md)),
+so it reads no prototype and a build registers nothing for it
+(`tests/built-ins/structuredClone/unsupported-built-first.js`).
 
 - **Globals.** Bind each global a function body uses at the top: `const { TypeError, String } = G;`, or a
   renamed local (`var TypeErr = TypeError`). Capture static functions too (`var ObjectKeys = Object.keys`,
@@ -312,7 +313,7 @@ none of them.
      procedure InitFoo;
      var T: PFuncTemplate; Err: UnicodeString; Clo, Fn, R: TValue; A: array[0..1] of TValue; Ok: Boolean;
      begin
-       if not CompilePrelude('<foo>', FooSrc, T, Err) then
+       if not CompilePrelude('<foo>', FooSrc, pkBuiltins, T, Err) then
          raise Exception.Create('foo prelude: ' + string(Err));
        if not MakeScriptClosure(T, Clo) or not CallValue(Clo, VUndefined, nil, 0, Fn) then
          raise Exception.Create('foo prelude run');
@@ -326,7 +327,7 @@ none of them.
      end;
      ```
 
-   - **Host prelude.** Add a `CallPrelude('<goccia:foo>', FooSrc, Base, 3, R, Err)` to the chain in `InstallHostGlobals`, at the point in the install order where what it uses exists. Host preludes take `(G, n, shared)`: the global object, the host's natives (`HostNatives`, where a new native is one more `DefineNative` line) and the preludes' shared internals. A global it installs is added to `shared.runtimeGlobals`, which the `runtimeGlobals` list on the `Goccia` global reports; a module is registered as `shared.hostModules['goccia:foo'] = () => exports`.
+   - **Host prelude.** Add a `CallPrelude('<goccia:foo>', FooSrc, pkBuiltins, Base, 3, R, Err)` to the chain in `InstallHostGlobals`, at the point in the install order where what it uses exists. The kind is `pkBuiltins` for a prelude that defines built-in objects of the language, the web platform or the host, and `pkLibrary` for the source of a library module, such as `node:async_hooks` or `goccia:test`, whose classes are ordinary classes (`TPreludeKind` in `Goccia.Instructions`): only a `pkBuiltins` prelude's private fields count as internal slots, which `structuredClone` refuses (Step 3). Host preludes take `(G, n, shared)`: the global object, the host's natives (`HostNatives`, where a new native is one more `DefineNative` line) and the preludes' shared internals. A global it installs is added to `shared.runtimeGlobals`, which the `runtimeGlobals` list on the `Goccia` global reports; a module is registered as `shared.hostModules['goccia:foo'] = () => exports`.
 
 5. Build. The build compiles each program once, runs it to snapshot the preludes it compiles (`Goccia.Snapshot`, `SnapshotEnginePreludes` in `build.pas`) and compiles it again with their bytecode embedded, so start-up does not parse them. `CompilePrelude` takes a snapshot entry only while the prelude's source still matches it, and otherwise parses the source.
 
@@ -344,7 +345,7 @@ A host prelude is registered in `InstallHostGlobals` as above. A new realm of a 
 
 ## Step 3: structuredClone and Heap Snapshots
 
-- **structuredClone** is `web.js`'s. It refuses an object of a native kind it does not know (`plainCloneable` accepts only `okPlain`, `okArray` and `okArgumentsOrd`) and an instance of any prelude class, with a `DataCloneError`. A cloneable type needs a branch in `structuredClone`'s `clone` function, brand-checked through an intrinsic captured at the top of the section, before the plain-object case.
+- **structuredClone** is `web.js`'s. It refuses an object of a native kind it does not know (`plainCloneable` accepts only `okPlain`, `okArray` and `okArgumentsOrd`) and an instance of a class that a `pkBuiltins` prelude defines, with a `DataCloneError`. Such an instance is recognized by its private fields: a private name that a `pkBuiltins` prelude makes is marked as an internal slot's (`kfBuiltinSlot`, `HasBuiltinSlot` in `Goccia.Core`), so an object holding one is refused whatever its prototype is now, and an object that only inherits from the class's prototype is copied as a plain object. A class must add those fields only to an object it made: a derived class's `super()` calls whatever its [[Prototype]] is now, which a script can replace with a constructor that returns an object of its own, so a built-in that inherits from another extends `null` and stamps an object it made through a slots class, as `CustomEvent` and `AbortSignal` in `events.js` do. A `pkLibrary` prelude's classes are ordinary classes, and their instances clone as a script class's do. A prelude type is covered with no step of its own as long as it keeps its internal slots in private fields, as the checklist below asks; state kept in a `WeakMap` or a closure instead leaves its instances cloning as plain objects ([ADR 0270](adr/0270-structured-clone-recognizes-a-prelude-class-instance-by-its-private-fields.md)). A cloneable type needs a branch in `structuredClone`'s `clone` function, brand-checked through an intrinsic captured at the top of the section, before the plain-object case.
 - **Heap snapshots** (`Goccia.HeapSnapshot`) refuse every object kind without a codec, which `GocciaTestRunner --heap-snapshots` reports as refused, not failed. Add the kind to `KindName` so the refusal names it.
 
 ## Step 4: Tests
@@ -461,7 +462,7 @@ Use this checklist when adding a new built-in type:
 - [ ] Native: every method brand-checks `this`; values rooted across allocation and calls; write barrier on direct pointer stores
 - [ ] Native: Init procedure with `AddRoot` and `RealmVals` for each threadvar it fills
 - [ ] Native: Init procedure called from `InitIntrinsics` in `Goccia.Engine`, after what it reads
-- [ ] Prelude: internal slots as private fields, `markIntrinsic` on the class, intrinsics captured, UTF-8 text
+- [ ] Prelude: internal slots as private fields (structuredClone recognizes an instance by them), `markIntrinsic` on the class, intrinsics captured, UTF-8 text
 - [ ] New prelude file: `GOCCIA_PRELUDES` row and bound in `build.pas`, `{$I}` of the generated include, installed by an Init procedure or `InstallHostGlobals`
 - [ ] `Symbol.toStringTag` on the prototype
 - [ ] structuredClone branch in `web.js` (if cloneable); `KindName` entry in `Goccia.HeapSnapshot` (native kinds)

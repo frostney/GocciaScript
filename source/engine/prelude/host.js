@@ -20,7 +20,6 @@
   const StringPrototypePadStart = uncurryThis(String.prototype.padStart);
   const NumberPrototypeToString = uncurryThis(Number.prototype.toString);
   const ArrayPrototypeJoin = uncurryThis(Array.prototype.join);
-  const WeakSetPrototypeHas = uncurryThis(WeakSet.prototype.has);
   // a list append that defines the index (a setter on Array.prototype must not see it)
   const append = (list, v) => { defineProperty(list, list.length, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true }); };
   const info = JSON.parse(infoJson);
@@ -204,10 +203,19 @@
   // members enumerable as WebIDL makes them; the global performance is its one instance
   if (typeof G.performance === 'object' && G.performance !== null) {
     const host = G.performance, nowFn = host.now;
+    // the instance's internal slot, a private field that only this class adds (the return of its base hands it the
+    // object to add it to): the members' check, and structuredClone (which refuses it as a platform object), see it
+    // whatever prototype the instance has, and an object that only inherits from Performance.prototype lacks it
+    let isPerformance;
+    class Stamp { constructor(o) { return o; } }
+    class PerformanceSlots extends Stamp {
+      #performance = true;
+      constructor(o) { super(o); }
+      static { isPerformance = (o) => o !== null && typeof o === 'object' && #performance in o; }
+    }
     // the engine's time origin (the epoch time it started at, taken again once a host's clock is in place: a
     // deterministic run's is 0); every realm of the engine shares it
-    const brand = new WeakSet();
-    const check = (o) => { if (!WeakSetPrototypeHas(brand, o)) throw new TypeErrorCtor('Illegal invocation'); };
+    const check = (o) => { if (!isPerformance(o)) throw new TypeErrorCtor('Illegal invocation'); };
     const Performance = { Performance() { throw new TypeErrorCtor('Illegal constructor'); } }.Performance;
     const proto = {};
     const members = {
@@ -220,8 +228,7 @@
     defineProperty(proto, 'timeOrigin', { __proto__: null, get: Object.getOwnPropertyDescriptor(members, 'timeOrigin').get, set: undefined, enumerable: true, configurable: true });
     defineProperty(proto, Symbol.toStringTag, { __proto__: null, value: 'Performance', writable: false, enumerable: false, configurable: true });
     defineProperty(Performance, 'prototype', { __proto__: null, value: proto, writable: false, enumerable: false, configurable: false });
-    const perf = Object.create(proto);
-    brand.add(perf);
+    const perf = new PerformanceSlots(Object.create(proto));
     const d = Object.getOwnPropertyDescriptor(G, 'performance');
     defineProperty(G, 'performance', { __proto__: null, value: perf, writable: d.writable, enumerable: d.enumerable, configurable: d.configurable });
     defineProperty(G, 'Performance', { __proto__: null, value: Performance, writable: true, enumerable: false, configurable: true });
@@ -270,9 +277,6 @@
   defineProperty(PermissionDenied, 'prototype', { __proto__: null, value: permissionDeniedProto, writable: false, enumerable: false, configurable: false });
   defineProperty(G, 'PermissionDenied', { __proto__: null, value: PermissionDenied, writable: true, enumerable: false, configurable: true });
   shared.PermissionDenied = PermissionDenied;
-
-  // the prototypes structuredClone refuses, now that every prelude class exists and before any script runs
-  if (typeof shared.collectCloneProtos === 'function') shared.collectCloneProtos();
 
   const Goccia = {
     version: info.version,

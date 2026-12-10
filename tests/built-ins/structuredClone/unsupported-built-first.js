@@ -3,8 +3,8 @@ description: structuredClone refuses the web platform's objects whose set-up ran
 features: [structuredClone, URL, TextEncoder, EventTarget, Blob, fetch]
 ---*/
 
-// made before any clone: each group is set up first (ADR 0269), and the set of prototypes structuredClone refuses is
-// made later, at the first test's clone
+// made before any clone: each object's class is defined by a deferred build (ADR 0269), which runs here, before
+// structuredClone is first called
 const made = [
   new URL("http://example.com/"),
   new URLSearchParams("a=1"),
@@ -15,7 +15,6 @@ const made = [
   new AbortController().signal,
   new Headers(),
   new Response("x"),
-  Object.create(Blob.prototype),
 ];
 const blob = new Blob(["ab"]);
 

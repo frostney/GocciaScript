@@ -11965,18 +11965,21 @@ await section("Runner sandbox mode: a nested child's first import of the host mo
 
 await section("TestRunner: the web-platform tripwire watches each group's build, not what was built before...", async () => {
   // ADR 0269: tests/built-ins/prelude-intrinsics/lazy-setup-web-*.js make the first use of each web-platform group (by
-  // its globals, by fetch, which builds the others inside its own build, and by structuredClone, an atob error and an
-  // error report) with every intrinsic wired and expect no lookup, which holds in every mode, and print what each
-  // watch allocated. The atob error, TextEncoder, URL, a Blob, Headers and the error report come after the first
-  // clone, so they show that it built no web group. With deferred set-up the group's build runs inside the watch, so it allocates more than the same
-  // watch with GOCCIA_LAZY_SETUP=0 or heap snapshots (which run every build before the file); a tripwire or a harness
-  // that built them before the watch would leave it equal.
+  // its globals, by fetch, which builds the others inside its own build, and by an atob error and an error report)
+  // with every intrinsic wired and expect no lookup, which holds in every mode, and print what each watch allocated.
+  // The atob error, TextEncoder, URL, a Blob, Headers and the error report come after the first clone of an object, so
+  // they show that it built no web group. With deferred set-up the group's build runs inside the watch, so it allocates
+  // more than the same watch with GOCCIA_LAZY_SETUP=0 or heap snapshots (which run every build before the file); a
+  // tripwire or a harness that built them before the watch would leave it equal. The first clone itself builds
+  // nothing (ADR 0270: structuredClone recognizes a built-in's instance by its private fields and keeps no set of
+  // prototypes), so its watch allocates the same in the three modes.
   const tmp = makeNativeTmp();
   try {
-    const FILES: [string, string[]][] = [
-      ["lazy-setup-web-first.js", ["DOMException", "TextEncoder", "URL", "Event", "Blob", "Headers"]],
-      ["lazy-setup-web-fetch-first.js", ["fetch"]],
-      ["lazy-setup-web-indirect.js", ["structuredClone", "atob", "TextEncoderAfterClone", "URLAfterClone", "BlobAfterClone", "HeadersAfterClone", "reportError"]],
+    // per file: the first uses that build a group, then the ones that build nothing
+    const FILES: [string, string[], string[]][] = [
+      ["lazy-setup-web-first.js", ["DOMException", "TextEncoder", "URL", "Event", "Blob", "Headers"], []],
+      ["lazy-setup-web-fetch-first.js", ["fetch"], []],
+      ["lazy-setup-web-indirect.js", ["atob", "TextEncoderAfterClone", "URLAfterClone", "BlobAfterClone", "HeadersAfterClone", "reportError"], ["structuredClone"]],
     ];
     const BUILD_BYTES = 4000;
     const allocated = (name: string, firsts: string[], mode: string, env: Record<string, string>, args: string[]) => {
@@ -11996,10 +11999,15 @@ await section("TestRunner: the web-platform tripwire watches each group's build,
         if (!bytes.has(first)) throw new Error(`Web tripwire (${name}, ${mode}): no allocation printed for ${first}: ${text}`);
       return bytes;
     };
-    for (const [name, firsts] of FILES) {
-      const deferred = allocated(name, firsts, "deferred", {}, []);
-      const eager = allocated(name, firsts, "eager", { GOCCIA_LAZY_SETUP: "0" }, []);
-      const snapshots = allocated(name, firsts, "heap-snapshots", {}, ["--heap-snapshots"]);
+    for (const [name, firsts, unbuilt] of FILES) {
+      const watches = [...firsts, ...unbuilt];
+      const deferred = allocated(name, watches, "deferred", {}, []);
+      const eager = allocated(name, watches, "eager", { GOCCIA_LAZY_SETUP: "0" }, []);
+      const snapshots = allocated(name, watches, "heap-snapshots", {}, ["--heap-snapshots"]);
+      for (const first of unbuilt) {
+        if (deferred.get(first) !== eager.get(first) || snapshots.get(first) !== eager.get(first))
+          throw new Error(`Web tripwire: ${first} builds nothing, but its watch allocated ${deferred.get(first)} deferred, ${eager.get(first)} eager and ${snapshots.get(first)} with heap snapshots`);
+      }
       for (const first of firsts) {
         const built = deferred.get(first)! - eager.get(first)!;
         if (built < BUILD_BYTES)

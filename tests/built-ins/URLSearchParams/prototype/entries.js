@@ -60,4 +60,14 @@ describe("URLSearchParams.prototype.entries", () => {
     }
     expect(entries).toEqual([["a", "1"], ["b", "2"]]);
   });
+
+  test("the iterator's next throws a TypeError for an object that only inherits from the iterator's prototype", () => {
+    const iteratorPrototype = Object.getPrototypeOf(new URLSearchParams("a=1").entries());
+    expect(() => iteratorPrototype.next.call(Object.create(iteratorPrototype))).toThrow(TypeError);
+  });
+
+  test("the iterator's next throws a TypeError for a plain object", () => {
+    const iteratorPrototype = Object.getPrototypeOf(new URLSearchParams("a=1").entries());
+    expect(() => iteratorPrototype.next.call({})).toThrow(TypeError);
+  });
 });

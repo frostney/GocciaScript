@@ -2,8 +2,8 @@
 // structuredClone (HTML StructuredSerialize / StructuredDeserialize within one realm), and TextEncoder and TextDecoder
 // (WHATWG Encoding). Called once per realm with the global object, the host's natives (n) and the preludes' shared
 // internals; installs atob, btoa and structuredClone, declares DOMException, TextEncoder and TextDecoder, which deferred
-// builds define on their first use (ADR 0269), and gives the other host preludes atob, addCloneProto,
-// collectCloneProtos, interfaceObject, makeDOMException, isDOMException and encodingGroup on shared.
+// builds define on their first use (ADR 0269), and gives the other host preludes atob, interfaceObject,
+// makeDOMException, isDOMException and encodingGroup on shared.
 (function (G, n, shared) {
   'use strict';
   const defineProperty = Object.defineProperty;
@@ -11,7 +11,6 @@
   const getPrototypeOf = Object.getPrototypeOf;
   const setPrototypeOf = Object.setPrototypeOf;
   const ownKeys = Reflect.ownKeys;
-  const ObjectHasOwn = Object.hasOwn;
   const apply = Reflect.apply;
   const reflectConstruct = Reflect.construct;
   const protoFrom = n.protoFrom;
@@ -30,7 +29,7 @@
   const ObjectPrototypeHasOwnProperty = uncurryThis(Object.prototype.hasOwnProperty);
   const ObjectPrototypeToString = uncurryThis(Object.prototype.toString);
   const MapPrototypeHas = uncurryThis(Map.prototype.has), MapPrototypeGet = uncurryThis(Map.prototype.get);
-  const MapPrototypeSet = uncurryThis(Map.prototype.set), SetPrototypeHas = uncurryThis(Set.prototype.has);
+  const MapPrototypeSet = uncurryThis(Map.prototype.set);
   const TAP = getPrototypeOf(Uint8Array.prototype);
   const TypedArrayPrototypeSet = uncurryThis(TAP.set);
   const taTagOf = uncurryThis(getOwnPropertyDescriptor(TAP, Symbol.toStringTag).get);
@@ -209,7 +208,6 @@
       defineProperty(DOMExceptionCtor, entry[0], desc);
       defineProperty(DOMExceptionProto, entry[0], desc);
     }
-    addCloneProto(DOMExceptionProto);
     lazy.resolve(G, 'DOMException', DOMExceptionCtor);
     return {
       __proto__: null, name: domExceptionName, message: domExceptionMessage,
@@ -311,83 +309,6 @@
 
   // the nesting a clone follows before it gives up, as a RangeError
   const MAX_DEPTH = 256;
-  // the prototypes of the engine's and the host's classes (a prelude's class keeps its internal slots in private
-  // fields, so an instance is an ordinary object): an object that inherits from one has no serialization. The values
-  // to look at are taken once every host prelude has run (host.js calls shared.collectCloneProtos), before any script
-  // can change the globals; the set is made from them by a deferred build on the first clone that needs it (ADR 0269),
-  // as reading each class's source is the larger part of the work
-  let intrinsicProtos = null;
-  let protoGroup = null;
-  const fnToString = Function.prototype.toString, nativeSource = /\{\s*\[native code\]\s*\}\s*$/;
-  const ObjectProto = Object.prototype, ArrayProto = Array.prototype;
-  const SetPrototypeAdd = uncurryThis(Set.prototype.add);
-  // the prototypes found before the set exists: a class a deferred build defines (Temporal's, the events'), and the
-  // classes behind an interface object (DOMException here, Blob and File in fetch.js), which the scan cannot see
-  // through, whose builds add their own
-  const laterProtos = [];
-  function addCloneProto(p) {
-    if (p === null || typeof p !== 'object' || p === ObjectProto || p === ArrayProto) return;
-    if (intrinsicProtos !== null) SetPrototypeAdd(intrinsicProtos, p);
-    else append(laterProtos, p);
-  }
-  // a prelude's class: compiled JS whose source reads as native code (a native constructor's instances carry their
-  // kind, which plainCloneable sees, and a script's class shows its source)
-  const isPreludeClass = (v) => RegExpPrototypeExec(nativeSource, apply(fnToString, v, [])) !== null;
-  // v's "prototype" as it is now, when v is compiled JS (a prelude's class or a script's), else undefined
-  const ownPrototype = (v) => {
-    if (typeof v !== 'function' || !n.isBytecode(v)) return undefined;
-    const pd = getOwnPropertyDescriptor(v, 'prototype');
-    return pd !== undefined && ObjectHasOwn(pd, 'value') ? pd.value : undefined;
-  };
-  const check = (v) => {
-    const p = ownPrototype(v);
-    if (p !== undefined && isPreludeClass(v)) addCloneProto(p);
-  };
-  // a property a deferred build defines (ADR 0266, ADR 0269) is checked as the build defines it, with only what this
-  // prelude captured (the build may run after a script changed the globals). Each other compiled function is kept for
-  // the set with its "prototype" read now, as a script may replace a prelude function's "prototype" before the set is
-  // made; the set's build tests its source, the costly part, which no script can change
-  const scan = (ns, values) => {
-    const keys = ownKeys(ns);
-    for (let i = 0; i < keys.length; i++) {
-      if (n.lazy.whenDefined(ns, keys[i], check)) continue;
-      const d = getOwnPropertyDescriptor(ns, keys[i]);
-      if (d === undefined || !ObjectHasOwn(d, 'value')) continue;
-      if (values === null) { check(d.value); continue; }
-      const p = ownPrototype(d.value);
-      if (p !== undefined) append(values, [d.value, p]);
-    }
-  };
-  // the global object's values and the hidden prototypes, taken now, and the function that makes the set from them
-  // (protoGroup's build)
-  function collectIntrinsicProtos() {
-    const values = [];
-    // (for the deferred namespaces, Temporal and Intl, check finds no class: scanNamespace below reads into them)
-    scan(G, values);
-    const scanNamespace = (v) => { if (v !== null && typeof v === 'object') scan(v, null); };
-    const NAMESPACES = ['Temporal', 'Intl'];
-    for (let i = 0; i < NAMESPACES.length; i++) if (!n.lazy.whenDefined(G, NAMESPACES[i], scanNamespace)) scanNamespace(G[NAMESPACES[i]]);
-    const hidden = [
-      getPrototypeOf([][SymIterator]()), getPrototypeOf(new Map().entries()), getPrototypeOf(new Set().values()),
-      getPrototypeOf(''[SymIterator]()), getPrototypeOf('a'.matchAll(/a/g)), getPrototypeOf([].values().map((x) => x)),
-      getPrototypeOf(function* () {}.prototype), getPrototypeOf(async function* () {}.prototype),
-    ];
-    if (typeof Iterator === 'function') append(hidden, Iterator.prototype);
-    return () => {
-      intrinsicProtos = new SetCtor();
-      for (let i = 0; i < laterProtos.length; i++) SetPrototypeAdd(intrinsicProtos, laterProtos[i]);
-      for (let i = 0; i < values.length; i++) if (isPreludeClass(values[i][0])) addCloneProto(values[i][1]);
-      for (let i = 0; i < hidden.length; i++) addCloneProto(hidden[i]);
-      return intrinsicProtos;
-    };
-  }
-  // whether v inherits from one of them: through the group, built or not, so the check counts the same instructions
-  // either way (host.js calls collectCloneProtos on every install that has this prelude)
-  function hasIntrinsicProto(v) {
-    const set = force(protoGroup);
-    for (let p = getPrototypeOf(v); p !== null; p = getPrototypeOf(p)) if (SetPrototypeHas(set, p)) return true;
-    return false;
-  }
 
   // Web IDL, StructuredSerializeOptions: the dictionary's transfer member as a sequence<object>, read through the
   // iterator method it was looked up with (an absent member is the empty list)
@@ -560,7 +481,10 @@
         out = shared.cloneBlob(v);
         if (out !== undefined) { MapPrototypeSet(memory, v, out); return out; }
       }
-      if (!n.plainCloneable(v) || hasIntrinsicProto(v)) throw cloneError(StringPrototypeSlice(ObjectPrototypeToString(v), 8, -1) + ' object');
+      // an ordinary object, unless it is an instance of a prelude's class (its internal slots are private fields:
+      // plainCloneable sees them on a real instance, whichever prototype it has now, and on no object that only
+      // inherits from the class's prototype, which HTML's last step copies as any other ordinary object)
+      if (!n.plainCloneable(v)) throw cloneError(StringPrototypeSlice(ObjectPrototypeToString(v), 8, -1) + ' object');
       if (isArray(v)) {
         out = new ArrayCtor(v.length);
         MapPrototypeSet(memory, v, out);
@@ -765,8 +689,6 @@
   shared.atob = atob;
   hidden(G, 'btoa', btoa);
   hidden(G, 'structuredClone', structuredClone);
-  shared.collectCloneProtos = () => { protoGroup = lazy.group(collectIntrinsicProtos()); };
-  shared.addCloneProto = addCloneProto;
   shared.interfaceObject = interfaceObject;
   shared.makeDOMException = makeDOMException;
   shared.isDOMException = isDOMException;

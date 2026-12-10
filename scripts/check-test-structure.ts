@@ -223,6 +223,13 @@ const CROSS_SURFACE_CONTRACT_ALLOWLIST = new Map<string, AllowlistEntry>([
     },
   ],
   [
+    "tests/built-ins/AbortSignal/replaced-parent.js",
+    {
+      reason:
+        "one contract across every way to make a signal (AbortSignal.abort(), timeout(), any() and the AbortController constructor): none calls AbortSignal's parent, which a script can replace, so the signal is never an object the script handed back",
+    },
+  ],
+  [
     "tests/built-ins/Date/prototype/receiver-branding.js",
     {
       reason:

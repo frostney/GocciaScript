@@ -285,7 +285,7 @@ begin
   if FirstInEngine(TemporalRootedGen) then AddRoot(@TemporalInternalsV);
   RealmVals([@TemporalInternalsV]);
   TemporalInternalsV := VUndefined;
-  if not CompilePrelude('<temporal>', TemporalSrc, T, Err) then raise Exception.Create('temporal prelude: ' + string(Err));
+  if not CompilePrelude('<temporal>', TemporalSrc, pkBuiltins, T, Err) then raise Exception.Create('temporal prelude: ' + string(Err));
   if not MakeScriptClosure(T, Clo) then raise Exception.Create('temporal prelude closure');
   if not CallValue(Clo, VUndefined, nil, 0, Fn) then raise Exception.Create('temporal prelude run');
   PushRoot(Fn);
