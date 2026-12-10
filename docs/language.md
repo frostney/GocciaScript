@@ -615,11 +615,12 @@ enum Tokens { Alpha = Symbol("alpha") }
 
 - A member name is an identifier name or a string literal, as in the proposal: a reserved word (`class`, `default`, `yield`), an escaped one (`cl\u0061ss`) and a string that spells one (`"class"`) each name the member of that name. A number, a computed name (`[key]`), a template literal or a private name (`#a`) is a `SyntaxError`.
 - A later initializer can name an earlier member directly only where that name is an identifier reference: `B = A`, but not `B = class`, nor `B = yield` in strict code. A member named with a reserved word is reached through the enum (`B = E.class`). Where such a name is an identifier reference, it reads the member: `await` inside an arrow function in an `async` function or a class static block, for example.
+- A string name that spells no identifier name (`"a b"`, `""`, `"1a"`, `"%this"`) binds nothing in later initializers and shadows nothing there, so `this`, `super`, `new.target`, `arguments` and private names keep their meaning; the member is reached through the enum (`E["a b"]`). A string that spells an identifier name (`"x"`, `"\u0078"`) is a binding like `x`.
 - All members require explicit initializers (no auto-initialization).
 - Member values must be Number, String, or Symbol — other types throw `TypeError`.
 - Enum objects have a `null` prototype and are non-extensible.
-- Members are non-writable and non-configurable.
-- `Symbol.iterator` yields `[key, value]` entry pairs in declaration order.
+- Members are own properties of the enum, non-writable and non-configurable, whatever their names (`__proto__` included); nothing on `Object.prototype` (a setter, a getter, a read-only property, or `Object.prototype` frozen) changes which members a declaration has.
+- `Symbol.iterator` yields `[key, value]` entry pairs in declaration order, whatever the names: `enum E { b = 1, "10" = 2, "2" = 3 }` iterates `b`, `10`, `2`. `Object.keys(E)` and the other own-key listings follow the ordinary property order of an object, which lists integer-like names first (`2`, `10`, `b`).
 - `Symbol.toStringTag` is set to the enum name.
 - `export enum` is supported for module exports.
 

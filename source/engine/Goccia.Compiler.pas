@@ -4435,16 +4435,21 @@ end;
 
 { 14.3.1 using / await using: each binding is const; its value joins the block's capability
   (AddDisposableResource) }
-{ an enum declaration (TC39 proposal-enum, as GocciaScript has it): the members, in order, are set on a scratch
-  object while the enum's name and each earlier member are const bindings of the body, so an initializer can use
-  them; then INTRINSIC_ENUM_FINALIZE makes the enum from the scratch object, and it initializes the declaration's
-  binding. A member's name is any IdentifierName or string (proposal-enum), so it is declared without the check a
-  binding's name gets: one that is a reserved word (class, "class"), yield or await where they are reserved (13.1.1)
-  or arguments in a class field initializer or static block (15.7.1) is bound like any other. Where such a name is
-  no IdentifierReference, the reference is what is refused and the member is reached through the enum (E.class);
-  where it is one, as await is in an arrow function inside a static block, it reads the member }
+{ an enum declaration (TC39 proposal-enum, as GocciaScript has it): each member is defined on a scratch object in
+  turn, an own data property whatever its name and whatever Object.prototype holds (__proto__, a setter there), while
+  the enum's name and each earlier member are const bindings of the body, so an initializer can use them; then
+  INTRINSIC_ENUM_FINALIZE makes the enum from the scratch object and the member names in declaration order (the
+  iterator's order, which no own-key order of an object keeps: integer-like names come first there), and it
+  initializes the declaration's binding. A member's name is any IdentifierName or string (proposal-enum). One that
+  is an identifier name (IsBinding: written as one, or a string that spells one) is declared without the check a
+  binding's name gets: a reserved word (class, "class"), yield or await where they are reserved (13.1.1) or
+  arguments in a class field initializer or static block (15.7.1) is bound like any other. Where such a name is no
+  IdentifierReference, the reference is what is refused and the member is reached through the enum (E.class);
+  where it is one, as await is in an arrow function inside a static block, it reads the member. Any other string
+  ("%this", "#a", "a b", "") binds nothing: the compiler's own locals (%this, %home, %newtarget, a class's #name
+  keys) have such names, and a member must not shadow them }
 procedure TCompiler.CompileEnum(D: TGocciaEnumDeclaration);
-var Save, Obj, Reg, I: Integer;
+var Save, Obj, Reg, Names, I: Integer; Seen: TOrderedStringMap<Boolean>;
 begin
   Save := FS.FreeReg;
   Obj := AllocReg;
@@ -4455,15 +4460,32 @@ begin
   MarkInitialized(D.Name);
   for I := 0 to High(D.Members) do
   begin
-    Reg := DeclareLocalInternal(D.Members[I].Name, True);
+    if D.Members[I].IsBinding then Reg := DeclareLocalInternal(D.Members[I].Name, True)
+    else Reg := AllocReg;
     ExprTo(D.Members[I].Initializer, Reg);
-    MarkInitialized(D.Members[I].Name);
-    Emit(Ins(opSetProp, Obj, Reg, NewIC(D.Members[I].Name)));
+    if D.Members[I].IsBinding then MarkInitialized(D.Members[I].Name);
+    Emit(Ins(opDefProp, Obj, Reg, AtomConst(D.Members[I].Name)));
   end;
   PopScope;
   Reg := AllocReg;   { Obj + 1: PopScope freed the scope's registers }
   LoadString(D.Name, Reg);
-  EmitIntrinsic(INTRINSIC_ENUM_FINALIZE, Obj, 2);
+  { Obj + 2: the names, each once, where it first appears (a later member of the same name replaced its value) }
+  Names := AllocReg;
+  Emit(Ins(opNewArr, Names, 0, 0));
+  Reg := AllocReg;
+  Seen := TOrderedStringMap<Boolean>.Create;
+  try
+    for I := 0 to High(D.Members) do
+      if not Seen.ContainsKey(D.Members[I].Name) then
+      begin
+        Seen.Add(D.Members[I].Name, True);
+        LoadString(D.Members[I].Name, Reg);
+        Emit(Ins(opArrPush, Names, Reg, 0));
+      end;
+  finally
+    Seen.Free;
+  end;
+  EmitIntrinsic(INTRINSIC_ENUM_FINALIZE, Obj, 3);
   StoreIdentStatic(D.Name, Obj, True);
   MarkInitialized(D.Name);
   FreeTo(Save);

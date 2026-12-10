@@ -266,7 +266,7 @@ A private name is a key atom with `kfPrivate`, made fresh each time a script's c
 
 ### Enums
 
-An `enum` declaration (TC39 proposal-enum, as GocciaScript has it) compiles to an object whose members are set in order, then finalized by the `enumFinalize` helper of the builtins5 prelude (`INTRINSIC_ENUM_FINALIZE`): a non-extensible object with a null prototype, each member enumerable, non-writable and non-configurable, members restricted to Number, String and Symbol values (`TypeError` otherwise), a `Symbol.iterator` that yields `[name, value]` entries and `Symbol.toStringTag` set to the enum's name.
+An `enum` declaration (TC39 proposal-enum, as GocciaScript has it) compiles to an object on which each member is defined in order as an own data property (whatever its name, `__proto__` included, and whatever `Object.prototype` holds), then finalized by the `enumFinalize` helper of the builtins5 prelude (`INTRINSIC_ENUM_FINALIZE`) from that object and the member names in declaration order: a non-extensible object with a null prototype, each member enumerable, non-writable and non-configurable, members restricted to Number, String and Symbol values (`TypeError` otherwise), a `Symbol.iterator` that yields `[name, value]` entries in declaration order (not the object's own-key order, which puts integer-like names first) and `Symbol.toStringTag` set to the enum's name.
 
 ## Collections
 

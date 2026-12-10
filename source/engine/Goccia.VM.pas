@@ -246,7 +246,7 @@ threadvar
   GenReturnFn: TValue;  { %GeneratorPrototype%.return (Goccia.Builtins2 sets it): a generator's close resumes it directly }
 const
   { opIntrinsic's helpers (the builtins5 prelude's internals, by these indices) }
-  INTRINSIC_ENUM_FINALIZE = 0;    { (scratch, name): the enum (TC39 proposal-enum) its declaration's members make }
+  INTRINSIC_ENUM_FINALIZE = 0;    { (scratch, name, names): the enum (TC39 proposal-enum) its declaration's members make }
   INTRINSIC_MATCH_VALUE = 1;      { (subject, matcher): whether a value pattern matches (pattern matching) }
   INTRINSIC_MATCH_HAS = 2;        { (subject, key): whether an object pattern's key is present }
   INTRINSIC_MATCH_EXTRACT = 3;    { (subject, matcher): an extractor pattern's values, or false }

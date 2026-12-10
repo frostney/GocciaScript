@@ -38,3 +38,24 @@ test("rejects function value", () => {
     enum E { A = () => {} }
   }).toThrow(TypeError);
 });
+
+test("the value check names the member", () => {
+  expect(() => {
+    enum E { A = 1, B = {} }
+  }).toThrow(new TypeError("Enum member 'B' must be a number, string, or symbol"));
+});
+
+test("the value check runs after every initializer", () => {
+  const ran = [];
+
+  expect(() => {
+    enum E { A = (ran.push("A"), {}), B = (ran.push("B"), 2) }
+  }).toThrow(TypeError);
+  expect(ran).toEqual(["A", "B"]);
+});
+
+test("the value check names the first member in declaration order whose value is refused", () => {
+  expect(() => {
+    enum E { b = {}, "1" = [] }
+  }).toThrow(new TypeError("Enum member 'b' must be a number, string, or symbol"));
+});

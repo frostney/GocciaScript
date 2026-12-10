@@ -220,6 +220,10 @@ type
     // accepts any non-ASCII character (emoji identifiers).
     property StandardIdentifiers: Boolean read FStandardIdentifiers
       write FStandardIdentifiers;
+    // Whether AText, written in source, would read as one IdentifierName
+    // (ES2026 §12.7) under this lexer's rules, the extension above included:
+    // a string spelling a name an identifier reference can have.
+    function IsIdentifierNameText(const AText: string): Boolean;
     property ScanTimeNanoseconds: Int64 read FScanTimeNanoseconds;
     // Two clock reads per token: off unless a profile asks for the lexing time.
     property MeasureScanTime: Boolean read FMeasureScanTime write FMeasureScanTime;
@@ -1892,6 +1896,25 @@ begin
 
   Result := IsIdentifierPartCodePoint(ACodePoint) or
     ((ACodePoint > $7F) and not FStandardIdentifiers);
+end;
+
+function TGocciaLexer.IsIdentifierNameText(const AText: string): Boolean;
+var
+  Index, ByteLength: Integer;
+  CodePoint: Cardinal;
+begin
+  Result := AText <> '';
+  Index := 1;
+  while Result and (Index <= Length(AText)) do
+  begin
+    if not TryReadCodePointAt(AText, Index, CodePoint, ByteLength) then
+      Exit(False);
+    if Index = 1 then
+      Result := IsSourceIdentifierStartCodePoint(CodePoint)
+    else
+      Result := IsSourceIdentifierPartCodePoint(CodePoint);
+    Inc(Index, ByteLength);
+  end;
 end;
 
 function TGocciaLexer.TryReadIdentifierCodePoint(out ACodePoint: Cardinal;
