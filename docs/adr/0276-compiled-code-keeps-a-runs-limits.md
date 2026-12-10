@@ -66,9 +66,10 @@ give a run's thread the JIT for that run.**
   does, 29 workloads on Linux x86-64 took 26% longer in all at the default threshold of 20 than in the interpreter
   (the medians of 9 runs each), about the same at 100 and 300, and 4% less at 1000, where the most call-heavy one
   took 17% less; workloads whose time is spent in native code kept their time.
-- `jit-limits-test` compares the interpreter and the JIT on thousands of capped, shared-budget and frame-limited runs
-  and stops compiled loops that allocate nothing by deadline, abort handle and cap; `sandbox-host-jit-test` covers
-  `CompileRootRuns`. The JavaScript suite also runs compiled under an instruction count.
+- `jit-limits-test` compares the interpreter and the JIT on thousands of capped, shared-budget and frame-limited runs,
+  on built engines and on engines cloned from an image ([ADR 0274](0274-engine-clone-from-a-verified-image.md)), and
+  stops compiled loops that allocate nothing by deadline, abort handle and cap; `sandbox-host-jit-test` covers
+  `CompileRootRuns` on built and cloned engines. The JavaScript suite also runs compiled under an instruction count.
 - One thread compiles at a time, as before: other threads, nested runs and parallel workers run interpreted.
 - An op added to the blocks' list (`JitBatchOp`) must run no script code and charge no native work on its fast path,
   and leave only to the next instruction, its own exit or a throw.

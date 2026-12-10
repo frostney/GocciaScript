@@ -2,9 +2,10 @@
 """Compiled code charges instructions and keeps frame limits as the interpreter does (ADR 0276).
 
 Runs `jit-limits-test counts DIR` with the interpreter (GOCCIA_JIT=0) and with every template compiled on its first
-entry (GOCCIA_JIT_HOT=1), and requires the same line for every run: how it ended, its instruction count and its
-output. The JIT's run must have compiled code (its jitmap on stderr). Then `jit-limits-test stops` and
-`jit-limits-test handoff` in both modes, and `jit-limits-test threshold` under two thresholds.
+entry (GOCCIA_JIT_HOT=1), on built engines and on engines cloned from an engine image, and requires the same line
+for every run: how it ended, its instruction count and its output. The JIT's runs must have compiled code (their
+jitmap on stderr). Then `jit-limits-test stops` and `jit-limits-test handoff` in both modes, and
+`jit-limits-test threshold` under two thresholds.
 """
 
 import os
@@ -40,6 +41,21 @@ for a, b in differ[:20]:
 if differ:
     sys.exit(f"{len(differ)} of {len(compiled)} runs differ")
 print(f"{len(compiled)} runs agree")
+
+# the same runs on engines cloned from an engine image (ADR 0274), compiled: the interpreter's lines again
+cloned_run = run(["counts", programs, "clone"], {"GOCCIA_JIT": "1", "GOCCIA_JIT_HOT": "1", "GOCCIA_JITMAP": "1"})
+cloned = cloned_run.stdout.splitlines()
+clone_counts = [line for line in cloned_run.stderr.splitlines() if line.startswith("cloned ")]
+if not clone_counts or clone_counts[-1] == "cloned 0":
+    sys.exit("no engine was a clone of the template")
+if not any(line.startswith("jitmap ") and " base " in line for line in cloned_run.stderr.splitlines()):
+    sys.exit("the cloned engines compiled nothing")
+differ = [(a, b) for a, b in zip(interpreted, cloned) if a != b]
+for a, b in differ[:20]:
+    print(f"interpreter: {a}\nclone, jit:  {b}")
+if differ or len(cloned) != len(interpreted):
+    sys.exit(f"{len(differ)} of {len(cloned)} cloned runs differ ({len(interpreted)} interpreted)")
+print(f"{len(cloned)} runs agree on cloned engines ({clone_counts[-1]})")
 
 for env in ({"GOCCIA_JIT": "0"}, {"GOCCIA_JIT": "1", "GOCCIA_JIT_HOT": "1"}):
     sys.stdout.write(run(["stops"], env).stdout)

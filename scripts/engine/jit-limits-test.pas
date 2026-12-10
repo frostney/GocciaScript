@@ -2,10 +2,11 @@ program JitLimitsTest;
 
 { Compiled code keeps the limits the interpreter keeps (ADR 0276).
 
-  jit-limits-test counts DIR: runs every .js file in DIR measured, then capped at many instruction counts (a private
-  cap and a shared budget), then measured under a frame limit, each on a new engine, and prints one line per run:
-  how it ended, its instruction count, and its console output's line count and hash. The interpreter's lines
-  (GOCCIA_JIT=0) and the JIT's (GOCCIA_JIT_HOT=1) must be equal: jit-limits-test.py compares them.
+  jit-limits-test counts DIR [clone]: runs every .js file in DIR measured, then capped at many instruction counts (a
+  private cap and a shared budget), then measured under a frame limit, each on a new engine, and prints one line per
+  run: how it ended, its instruction count, and its console output's line count and hash. The interpreter's lines
+  (GOCCIA_JIT=0) and the JIT's (GOCCIA_JIT_HOT=1) must be equal: jit-limits-test.py compares them. With clone, every
+  engine is a clone of one engine template's image (ADR 0274) and the last line says how many were.
 
   jit-limits-test stops: on a thread that claims the JIT (JitClaimThread), stops compiled loops that allocate
   nothing by their deadline, by an abort handle requested from another thread and by an instruction cap, each in
@@ -27,6 +28,7 @@ uses
   Classes,
   SysUtils,
   Goccia.Core,
+  Goccia.Clone,
   Goccia.Embed,
   Goccia.InstructionBudget,
   Goccia.VM;
@@ -85,15 +87,30 @@ begin
   if not ACondition then raise Exception.Create(AMessage);
 end;
 
-function NewEngine(ASink: TSink): TGocciaEngine;
-var P: TLangProfile; ErrorText: UnicodeString;
+var
+  { counts ... clone: the template every engine comes from, and how many of them were clones }
+  Template: TGocciaEngineTemplate = nil;
+  ClonedEngines: Integer = 0;
+
+function TestProfile: TLangProfile;
 begin
-  Result := TGocciaEngine.Create;
-  P := Result.Profile;
-  P.Asi := True; P.VarDecl := True; P.FuncDecl := True; P.ForLoop := True; P.WhileLoop := True; P.Labels := True;
-  P.ForIn := True; P.LooseEq := True; P.NonStrict := True; P.ArgumentsObject := True;
-  Result.Profile := P;
+  Result := RecommendedProfile;
+  Result.Asi := True; Result.VarDecl := True; Result.FuncDecl := True; Result.ForLoop := True;
+  Result.WhileLoop := True; Result.Labels := True; Result.ForIn := True; Result.LooseEq := True;
+  Result.NonStrict := True; Result.ArgumentsObject := True;
+end;
+
+function NewEngine(ASink: TSink): TGocciaEngine;
+var ErrorText: UnicodeString;
+begin
+  if Template <> nil then Result := Template.NewEngine
+  else
+  begin
+    Result := TGocciaEngine.Create;
+    Result.Profile := TestProfile;
+  end;
   Check(Result.PrepareHost(ErrorText), 'host: ' + UTF8Encode(ErrorText));
+  if Result.Cloned then Inc(ClonedEngines);
   Result.OnConsole := ASink.Line;
   Result.ResultForm := grfString;
 end;
@@ -401,9 +418,25 @@ end;
 
 var
   Stops: TStopsThread;
+  Settings: TGocciaHostSettings;
 begin
   try
-    if ParamStr(1) = 'counts' then RunCounts(ParamStr(2))
+    if ParamStr(1) = 'counts' then
+    begin
+      if ParamStr(3) = 'clone' then
+      begin
+        Settings := DefaultHostSettings;
+        Settings.Profile := TestProfile;
+        Template := TGocciaEngineTemplate.Create(Settings);
+        Check(Template.Available or not EngineCloningSupported, 'template refused: ' + UTF8Encode(Template.Reason));
+      end;
+      try
+        RunCounts(ParamStr(2));
+      finally
+        FreeAndNil(Template);
+      end;
+      if ParamStr(3) = 'clone' then WriteLn(ErrOutput, 'cloned ', ClonedEngines);
+    end
     else if ParamStr(1) = 'stops' then
     begin
       Stops := TStopsThread.Create(True, 64 * 1024 * 1024);
@@ -439,7 +472,7 @@ begin
     end
     else
     begin
-      WriteLn('usage: jit-limits-test counts DIR | stops | handoff | threshold N');
+      WriteLn('usage: jit-limits-test counts DIR [clone] | stops | handoff | threshold N');
       Halt(2);
     end;
   except
