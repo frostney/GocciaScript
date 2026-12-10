@@ -223,6 +223,8 @@ var
   OMathSpec: array of Integer;       { per call: the OptMathFns entry its inline caches name (-1 none) }
   ODVSpec: array of Byte;            { per call: 1 DataView getFloat64, 2 setFloat64 its inline caches name (ODVIndex), 0 none }
   OPropNat: array of Byte;           { per GetProp: 1 DataView byteLength's getter folded (ODVLenFold) }
+  OInlMax: array of Integer;         { per GetProp: the highest own slot it and the gets after it of its receiver
+                                       in its block read, checked inline by it once (-1: its own check) }
   OSse41: Integer = -1;              { whether the CPU has roundsd (-1 not asked yet) }
   { shapes known to hold while the SSA is built: per register, the shape its object was checked to have (nil
     none) and that object's kind (255 not checked); per block, the facts at its end }
@@ -1933,6 +1935,36 @@ begin
   if WF >= 0 then for R := WF to WT do if R < ORegs then OMap[R] := -1;
 end;
 
+{ get PC's own slot of its receiver's single cached shape, read where it lies: no getter, no prototype holder }
+function OOwnGet(PC: Integer): Boolean;
+begin
+  Result := (OOpOf(OIns(PC)) = opGetProp) and not OEmbed[PC] and (OVRole[PC] <> 1) and (OPropShape[PC] <> nil) and
+    (OPropSlot[PC] >= 0) and (OPropAcc[PC] = nil) and (OPropNat[PC] = 0) and (OPropIC[PC] <> nil) and
+    (OPropIC[PC]^.Poly0.Depth = 0);
+end;
+
+{ the inline capacity get PC (block B, receiver X, not known to hold its slot) checks once for the gets of X after
+  it in B with its shape: the highest of their slots, while nothing writes X or runs the baseline's code (-1: none
+  higher than its own, or a check of it failed before: ofbElem) }
+function OInlHoist(B, PC, X: Integer): Integer;
+var P: Integer; I: QWord; Op: TOp;
+begin
+  Result := -1;
+  if not OOwnGet(PC) or ((OFb(PC) and ofbElem) <> 0) or (OA(OIns(PC)) = X) then Exit;
+  for P := PC + 1 to OB[B].EndPC do
+  begin
+    I := OIns(P);
+    Op := OOpOf(I);
+    if OEmbed[P] or (OVRole[P] = 1) or not (Op in [opGetProp, opGetMethod, opSetProp, opDefField, opMov, opLoadK,
+       opLoadI, opLoadUndef, opLoadNull, opLoadTrue, opLoadFalse, opAdd, opSub, opMul, opDiv, opMod, opBitAnd, opBitOr,
+       opBitXor, opShl, opShr, opUShr, opAddI, opSubI, opIncI, opBitAndI, opBitOrI, opBitXorI, opShlI, opShrI,
+       opUShrI, opNeg, opBitNot, opNot, opEq, opNe, opSEq, opSNe, opLt, opLe, opGt, opGe]) then Break;
+    if (Op = opGetProp) and (OB_(I) = X) and OOwnGet(P) and (OPropShape[P] = OPropShape[PC]) and
+       (OPropSlot[P] > Max(Result, OPropSlot[PC])) then Result := OPropSlot[P];
+    if (OWrites(I) = X) or ((Op = opGetMethod) and (OA(I) + 1 = X)) then Break;
+  end;
+end;
+
 { property get PC's node Imm for receiver register X: one shape's slot (PROP_KNOWN: the receiver's shape already
   known to be it), a polymorphic IC's entry the receiver's known shape picks, else PROP_POLY }
 function OPropImm(PC, X: Integer): Int64;
@@ -2139,6 +2171,12 @@ begin
         ON[N].Reg := X;
         OGuard(N, PC);
         OPropFact(PC, X, ON[N].Imm);
+        { the later gets of X in the block read inline once this one checks the capacity they need }
+        if (ON[N].Imm and (PROP_INL or PROP_POLY)) = 0 then
+        begin
+          OInlMax[PC] := OInlHoist(B, PC, X);
+          if OInlMax[PC] >= 0 then OFactInl[X] := Max(OFactInl[X], OInlMax[PC] + 1);
+        end;
         { a number unboxed into the node; anything else into VStack }
         if Y = vkNone then OMap[A] := -1 else OMap[A] := N;
         Exit;
@@ -4566,6 +4604,16 @@ begin
   begin
     MovRM(jAX, jAX, PtrInt(@PObj(nil)^.Slots) + S * 8);
     Exit;
+  end
+  else if OInlMax[ON[N].PC] >= 0 then
+  begin
+    { the capacity the later gets of its receiver need (OInlHoist): too little leaves (ofbElem: next time each
+      checks its own) }
+    MovzxWRM(jCX, jAX, PtrInt(@PObj(nil)^.InlineCap));
+    AluRI(7, jCX, OInlMax[ON[N].PC], False);
+    OJccGuardFb(ccBE, N, ofbElem);
+    MovRM(jAX, jAX, PtrInt(@PObj(nil)^.Slots) + S * 8);
+    Exit;
   end;
   OSlotLoad(S);
 end;
@@ -4876,10 +4924,73 @@ var
     code which bumps it (an add store's transition then holds without its IC's check) }
   OEpochOk: Boolean;
   OEpoch: Integer;
+  { GPR OUntagR (rax or rdx) holds VStack register OUntagReg's object untagged at code position OUntagAt (a store
+    into a young object left it there) }
+  OUntagReg, OUntagR, OUntagAt: Integer;
+  { the block whose nodes OCode emits and the index of the current one in its Nodes }
+  OCurBlk, OCurIdx: Integer;
+
+{ add store PC's transition checked by the prototype epoch alone: its IC caches it at the compile's epoch (a class
+  field's define reads no prototype) }
+function OAddByEpoch(PC: Integer): Boolean;
+begin
+  Result := (OPropIC[PC]^.NewShape = OPropNew[PC]) and
+    ((OOpOf(OIns(PC)) = opDefField) or ((OPropIC[PC]^.Depth = OEpoch) and not AddICUnsafe));
+end;
+
+{ ProtoEpoch the compile's, unless checked since the block's start (OEpochOk): add store N's check }
+procedure OEpochCheck(N: Integer);
+begin
+  if OEpochOk then Exit;
+  MovRI(jCX, QWord(PtrUInt(@ProtoEpoch)));
+  JRex(False, 0, 0, jCX); JB($81); JMem(7, jCX, 0); JD(Cardinal(OEpoch));   { cmp dword [rcx], OEpoch }
+  OJccGuardFb(ccNE, N, ofbProp);
+  OEpochOk := True;
+end;
+
+{ store node N's value a constant int or boolean node (its tagged value into V: no boxing through rax) }
+function OPropSetConst(N: Integer; out V: Int64): Boolean;
+var Y: Integer;
+begin
+  Result := False;
+  V := 0;
+  Y := ON[N].Y;
+  if (Y < 0) or not (OIsConst(Y) and (ON[Y].Kind in [vkInt, vkBool])) then Exit;
+  if ON[Y].Kind = vkInt then V := Int64(TAG_INT or QWord(Cardinal(Int32(ON[Y].Imm))))
+  else if ON[Y].Imm <> 0 then V := Int64(VTrue)
+  else V := Int64(VFalse);
+  Result := True;
+end;
+
+{ add store N to a young object leaves its shape to the next store's: the next node that does more than store a
+  constant or copy a tagged register is an add store to the same young object, known to have N's new shape, whose
+  code checks nothing (the prototype epoch already checked, no pending callee read to flush), so nothing between
+  them can leave the region or look at the shape (an add after a literal's own properties on the same register
+  with the epoch not yet checked cannot be written today: a literal is built in a temporary register) }
+function OAddDefers(N: Integer): Boolean;
+var J, M: Integer;
+begin
+  Result := False;
+  if (ON[N].Imm and (PROP_ADD or PROP_YOUNG or PROP_KNOWN)) <> (PROP_ADD or PROP_YOUNG or PROP_KNOWN) then Exit;
+  if OOnceFastL >= 0 then Exit;
+  M := -1;
+  for J := OCurIdx + 1 to High(OB[OCurBlk].Nodes) do
+    if not (ON[OB[OCurBlk].Nodes[J]].Op in [onConst, onStoreTag, onLoadKTag, onCopyTag]) then
+    begin
+      M := OB[OCurBlk].Nodes[J];
+      Break;
+    end;
+  if (M < 0) or (ON[M].Op <> onPropSet) or (ON[M].Reg <> ON[N].Reg) then Exit;
+  if (ON[M].Imm and (PROP_ADD or PROP_YOUNG or PROP_KNOWN or PROP_EXT)) <> (PROP_ADD or PROP_YOUNG or PROP_KNOWN) then
+    Exit;
+  if OPropShape[ON[M].PC] <> OPropNew[ON[N].PC] then Exit;
+  if ((ON[M].Imm and PROP_ICCHK) <> 0) and not (OEpochOk and OAddByEpoch(ON[M].PC)) then Exit;
+  Result := True;
+end;
 
 procedure OCode(N: Integer);
 var L, CC, LH, KH, LE, LU, R, S, L2, L3, L4, L5, L6, L7, C: Integer; LS: array[0..8] of Integer; D: Int64; IC: PPropIC;
-  Quiet: Boolean; OnceM: Byte;
+  Quiet, VK: Boolean; OnceM: Byte;
 begin
   if (OOnceFastL >= 0) and (ON[N].Op <> onConst) and not OOnceFastFor(N) then OOnceFlush;
   if ON[N].Op <> onStoreTag then OTagRaxOk := False;
@@ -5314,31 +5425,63 @@ begin
         end;
       end;
     onPropSet:
+      if ((ON[N].Imm and (PROP_KNOWN or PROP_YOUNG)) = (PROP_KNOWN or PROP_YOUNG)) and
+         (((ON[N].Imm and PROP_ICCHK) = 0) or OAddByEpoch(ON[N].PC)) then
       begin
-        if ON[N].Y >= 0 then
+        { a store into a young object of a known shape: nothing to check but the prototype epoch, no barrier. The
+          object in R (rdx under a boxed value in rax, else rax; the register an earlier such store left it in),
+          a constant value straight }
+        VK := OPropSetConst(N, D);
+        if (ON[N].Y >= 0) and not VK then OBox(ON[N].Y);
+        if (OUntagReg = ON[N].Reg) and (OUntagAt = JitLen) then R := OUntagR   { (no boxing code since) }
+        else
+        begin
+          if (ON[N].Y >= 0) and not VK then R := jDX else R := jAX;
+          if R = jAX then OLdTag(ON[N].Reg) else MovRM(R, jBX, ON[N].Reg * 8);
+          AluRR($31, R, jR13, True);
+        end;
+        if (ON[N].Imm and PROP_ICCHK) <> 0 then OEpochCheck(N);
+        if ((ON[N].Imm and PROP_ADD) <> 0) and not OAddDefers(N) then
+        begin
+          MovRI(jCX, JitPin(OPropNew[ON[N].PC]));
+          MovMR(R, PtrInt(@PObj(nil)^.Shape), jCX);
+        end;
+        if VK then
+        begin
+          MovRI(jCX, QWord(D));
+          MovMR(R, PtrInt(@PObj(nil)^.Slots) + Integer(ON[N].Imm and $FFFFFFFF) * 8, jCX);
+        end
+        else if ON[N].Y >= 0 then
+          MovMR(R, PtrInt(@PObj(nil)^.Slots) + Integer(ON[N].Imm and $FFFFFFFF) * 8, jAX)
+        else
+        begin
+          MovRM(jCX, jBX, (-1 - ON[N].Y) * 8);
+          MovMR(R, PtrInt(@PObj(nil)^.Slots) + Integer(ON[N].Imm and $FFFFFFFF) * 8, jCX);
+        end;
+        OUntagReg := ON[N].Reg; OUntagR := R; OUntagAt := JitLen;
+      end
+      else
+      begin
+        { a constant value: into rcx where it is stored }
+        VK := OPropSetConst(N, D);
+        if (ON[N].Y >= 0) and not VK then
         begin
           OBox(ON[N].Y);
           MovMR(jSP, OScratch, jAX);
         end;
-        OPropReceiver(N, False);
+        if ((ON[N].Imm and PROP_KNOWN) = 0) or (OUntagReg <> ON[N].Reg) or (OUntagAt <> JitLen) or (OUntagR <> jAX) then
+          OPropReceiver(N, False);
         if (ON[N].Imm and PROP_EXT) <> 0 then
         begin
           TestBMI(jAX, PtrInt(@PObj(nil)^.OFlags), 8);
           OJccGuardFb(ccNE, N, ofbProp);
         end;
-        if ((ON[N].Imm and PROP_ICCHK) <> 0) and (OPropIC[ON[N].PC]^.NewShape = OPropNew[ON[N].PC]) and
-          ((OOpOf(OIns(ON[N].PC)) = opDefField) or ((OPropIC[ON[N].PC]^.Depth = OEpoch) and not AddICUnsafe)) then
+        if ((ON[N].Imm and PROP_ICCHK) <> 0) and OAddByEpoch(ON[N].PC) then
         begin
           { no prototype changed since the IC cached the transition at the compile's epoch (Goccia.Core's
             ProtoChanged bumps it before it forgets add transitions; a class field's define reads no prototype, and
             its transition's shapes retire only with an object's): one check for a run of adds }
-          if not OEpochOk then
-          begin
-            MovRI(jCX, QWord(PtrUInt(@ProtoEpoch)));
-            JRex(False, 0, 0, jCX); JB($81); JMem(7, jCX, 0); JD(Cardinal(OEpoch));   { cmp dword [rcx], OEpoch }
-            OJccGuardFb(ccNE, N, ofbProp);
-            OEpochOk := True;
-          end;
+          OEpochCheck(N);
         end
         else if (ON[N].Imm and PROP_ICCHK) <> 0 then
         begin
@@ -5350,12 +5493,15 @@ begin
           OJccGuardFb(ccNE, N, ofbProp);
         end;
         if ((ON[N].Imm and PROP_YOUNG) = 0) and ((ON[N].Imm and PROP_ADD) <> 0) then OPropInline(N);
-        if (ON[N].Imm and PROP_ADD) <> 0 then
+        { (a run of adds to a young object with no check between them: only the last one's shape, which holds the
+          others' properties) }
+        if ((ON[N].Imm and PROP_ADD) <> 0) and not OAddDefers(N) then
         begin
           MovRI(jCX, JitPin(OPropNew[ON[N].PC]));
           MovMR(jAX, PtrInt(@PObj(nil)^.Shape), jCX);
         end;
-        if ON[N].Y >= 0 then MovRM(jCX, jSP, OScratch) else MovRM(jCX, jBX, (-1 - ON[N].Y) * 8);
+        if VK then MovRI(jCX, QWord(D))
+        else if ON[N].Y >= 0 then MovRM(jCX, jSP, OScratch) else MovRM(jCX, jBX, (-1 - ON[N].Y) * 8);
         if ((ON[N].Imm and PROP_YOUNG) = 0) and ((ON[N].Imm and PROP_ADD) = 0) then
         begin
           { an own store: an inline slot, or past the inline capacity the overflow store's (a cold fragment) }
@@ -5372,6 +5518,7 @@ begin
           MovRR(jAX, jCX);
           OBarrier;
         end;
+        if (ON[N].Imm and PROP_YOUNG) <> 0 then begin OUntagReg := ON[N].Reg; OUntagR := jAX; OUntagAt := JitLen; end;
       end;
     onNewObj:
       begin
@@ -5400,6 +5547,7 @@ begin
         for L := 0 to Integer(ON[N].Imm) - 1 do MovMR(jAX, PtrInt(@PObj(nil)^.Slots) + L * 8, jDX);
         AluRR($31, jAX, jR13, True);
         MovMR(jBX, ON[N].Reg * 8, jAX);
+        OSetRax(ON[N].Reg);
       end;
     onEntryHolder: OPropHolder(N, OHoldE[Integer(ON[N].Imm and $FFFFFFFF)], ofbElem);
     onFactCheck:
@@ -6692,11 +6840,17 @@ begin
     Labels[B] := JitLen;
     OTagRaxOk := False;
     OEpochOk := False;
+    OUntagReg := -1;
+    OCurBlk := B;
     { rax keeps the register the previous block's last node left in it only when that block falls through into
       this one, its only way in, with no code between }
     if not ((K > 0) and (Length(OB[B].Preds) = 1) and (OB[B].Preds[0] = OOrder[K - 1]) and (ORaxAt = JitLen)) then
       ORaxReg := -1;
-    for J := 0 to High(OB[B].Nodes) do OCode(OB[B].Nodes[J]);
+    for J := 0 to High(OB[B].Nodes) do
+    begin
+      OCurIdx := J;
+      OCode(OB[B].Nodes[J]);
+    end;
     { (a pending callee path carried into the next block when this one falls into it, its only way in, with no code:
       the call's jump to its guard) }
     if not ((OB[B].Term = otJmp) and not OB[B].TermPoll and (K + 1 < OOrderCount) and
@@ -8643,6 +8797,8 @@ begin
   SetLength(OPropAcc, OVLen + 1);
   SetLength(OPropNat, OVLen + 1);
   SetLength(OPropNew, OVLen + 1);
+  SetLength(OInlMax, OVLen + 1);
+  for K := 0 to OVLen do OInlMax[K] := -1;
   { the receiver shapes whose number properties have held doubles: a property read whose unbox as an int failed
     marks the shapes of its cache (ODblShapes), and every number property of those shapes is read as a double }
   for K := 0 to OVLen - 1 do
