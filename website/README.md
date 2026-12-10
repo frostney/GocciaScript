@@ -194,7 +194,8 @@ one, or when a release is missing from the site (below). The base:
   changed a site file, not only its last. Vercel's clone is ten commits deep,
   so the step fetches `main` from `origin`: its commits since the branch's
   oldest one in the clone, and its whole history only when that does not
-  reach the branch point. When the branch point cannot be found (a failed
+  reach the branch point or `main` has no commit that new. When the branch
+  point cannot be found (a failed
   fetch, a branch with no history in common with `main`), it builds.
 
 The step's log names the base it compared with and why, in a line starting

@@ -621,6 +621,10 @@ describe("a branch's first deployment", () => {
     gitIn(upstream, ["switch", "-q", "--orphan", "unrelated"]);
     unrelatedTip = commitOn(10, "website/package.json", '{"x":1}\n');
 
+    // A production branch that stopped at the branch point, five days before
+    // the other branches' commits.
+    gitIn(upstream, ["branch", "quiet", branchPoint]);
+
     gitIn(upstream, ["switch", "-q", "-f", "main"]);
     mainDocs = commitOn(11, "docs/news.md", "# News\n");
   });
@@ -711,6 +715,26 @@ exec "${realGit}" "$@"
     expect(isShallow(website)).toBe("false");
   });
 
+  test("in a shallow clone, fetches the whole history when the production branch has no commit as new as the clone's", () => {
+    // git refuses a fetch window that holds no commit ("no commits selected
+    // for shallow requests"). That is no failed fetch: the branch point is
+    // found in the whole history, and a branch with no site change is skipped.
+    const website = cloneOf("no-site", 1);
+    const { code, output } = runIgnore(
+      {
+        ...firstDeployment("no-site", noSiteTip),
+        GOCCIA_PRODUCTION_BRANCH: "quiet",
+      },
+      website,
+    );
+    expect(output).toContain(
+      `Comparing with ${branchPoint}: where this branch left quiet, whose tip is ${branchPoint}, as the branch has no successful deployment yet.`,
+    );
+    expect(output).toContain("Skipping build.");
+    expect(code).toBe(0);
+    expect(isShallow(website)).toBe("false");
+  });
+
   test("in a shallow clone, skips a branch that changed no site file", () => {
     const { code, output } = runIgnore(
       firstDeployment("no-site", noSiteTip),
@@ -763,6 +787,26 @@ exec "${realGit}" "$@"
       "Could not work out what this branch changed against main: this branch shares no history with main; building.",
     );
     expect(code).toBe(1);
+  });
+
+  test("says a branch shares no history, not that a fetch failed, once the whole history is there", () => {
+    // `quiet` has no commit as new as this clone's, so the first fetch
+    // already made the clone complete; a second whole-history fetch of a
+    // complete clone is an error of git's own, which would be the wrong
+    // reason to report.
+    const website = cloneOf("unrelated", 1);
+    const { code, output } = runIgnore(
+      {
+        ...firstDeployment("unrelated", unrelatedTip),
+        GOCCIA_PRODUCTION_BRANCH: "quiet",
+      },
+      website,
+    );
+    expect(output).toContain(
+      "Could not work out what this branch changed against quiet: this branch shares no history with quiet; building.",
+    );
+    expect(code).toBe(1);
+    expect(isShallow(website)).toBe("false");
   });
 
   test("compares with the production branch GOCCIA_PRODUCTION_BRANCH names", () => {
