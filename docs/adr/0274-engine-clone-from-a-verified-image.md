@@ -81,3 +81,7 @@ building the same engine three times and comparing the builds, not by describing
 - The JavaScript suite runs on clones in CI (`engine.yml`), on every worker and with the JIT, and
   `scripts/engine/engine-image-test.pas` and `scripts/engine/sandbox-host-template-test.pas` hold clones to built
   engines' output, under GCStress, with the JIT, on reused threads and across nested sandbox runs.
+- The memory-manager wrappers forward to the manager taken when `Goccia.Clone` initializes, before any thread can
+  call them, because they read it with no barrier. A program that installs its own manager after start-up gets no
+  image (`scripts/engine/engine-image-manager-test.pas`); one installed in an earlier unit's initialization, such as
+  `cmem` or `heaptrc`, is wrapped.

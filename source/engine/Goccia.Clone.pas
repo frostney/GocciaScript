@@ -432,11 +432,19 @@ begin
   Result := N;
 end;
 
-{ wraps the memory manager in place now (once): later managers would not know the arenas' blocks }
-procedure InstallWrapper;
+{ wraps the memory manager in place now (once): later managers would not know the arenas' blocks. The wrappers read
+  OldMM with no barrier while other threads allocate, so OldMM is taken at start-up (this unit's initialization),
+  before the threads that can call them exist, and never written again: a thread sees it as it was when the thread
+  was made. A manager installed after start-up (OldMM no longer the one in use) is not wrapped, and no image is made }
+function InstallWrapper: Boolean;
+var Cur: TMemoryManager;
 begin
-  if Installed then Exit;
-  GetMemoryManager(OldMM);
+  if Installed then Exit(True);
+  GetMemoryManager(Cur);
+  if (@Cur.GetMem <> @OldMM.GetMem) or (@Cur.FreeMem <> @OldMM.FreeMem) or
+     (@Cur.FreeMemSize <> @OldMM.FreeMemSize) or (@Cur.AllocMem <> @OldMM.AllocMem) or
+     (@Cur.ReAllocMem <> @OldMM.ReAllocMem) or (@Cur.MemSize <> @OldMM.MemSize) then
+    Exit(False);
   NewMM := OldMM;
   NewMM.GetMem := @WGetMem;
   NewMM.FreeMem := @WFreeMem;
@@ -446,6 +454,7 @@ begin
   NewMM.MemSize := @WMemSize;
   SetMemoryManager(NewMM);
   Installed := True;
+  Result := True;
 end;
 
 function WrapperInPlace: Boolean;
@@ -814,7 +823,11 @@ begin
   end;
   EnterCriticalSection(CaptureLock);
   try
-    InstallWrapper;
+    if not InstallWrapper then
+    begin
+      Refuse('engine image: the memory manager was replaced after start-up');
+      Exit;
+    end;
     { the warm-up: the process's own caches (Goccia.HostAPI's and the others made on first use) filled outside any
       arena, so no capture makes them }
     Warm := TCaptureThread.Create(True);
@@ -1194,5 +1207,9 @@ end;
 
 initialization
   InitCriticalSection(CaptureLock);
+  {$IFDEF GOCCIA_CLONE_ARENAS}
+  { the manager the wrappers forward to, taken before any thread can call them (InstallWrapper) }
+  GetMemoryManager(OldMM);
+  {$ENDIF}
 
 end.
