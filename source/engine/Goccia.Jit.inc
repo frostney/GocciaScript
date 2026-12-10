@@ -2110,8 +2110,10 @@ begin
   Result := RunFieldInit(Fr^.Closure, V);
 end;
 
-{ opDefField / opDefFieldC (Execute's case): a class field's CreateDataPropertyOrThrow; opDefField caches the add
-  transition }
+{ opDefField / opDefFieldC / opDefEnumMember (Execute's case): a class field's CreateDataPropertyOrThrow, an enum
+  member's define; opDefField and opDefEnumMember cache the add transition, which an enum that is already some
+  object's prototype does not take (its read-only member is AddProperty's, which tells the prototype caches), and
+  which a bytecode file's enum member never takes or fills }
 function JH_DefField(Fr: PFrame; I: QWord): Boolean;
 var R: PValue; A: Integer; IC: PPropIC; Key: PStr; O: PObj; V, VB: TValue;
 begin
@@ -2119,12 +2121,15 @@ begin
   A := (I shr 8) and $FFFF;
   { a bytecode file's receiver may be no object (the inline path's checks send that here) }
   if Fr^.Tpl^.Loaded and not IsObject(R[A]) then Exit(XBadOperand);
-  if TOp(I and $FF) = opDefField then
+  if (TOp(I and $FF) = opDefEnumMember) and Fr^.Tpl^.Loaded then
+    Exit(DefineEnumMemberOrThrow(R[A], Fr^.Tpl^.ICs[I shr 40].Key, R[(I shr 24) and $FFFF]));
+  if TOp(I and $FF) <> opDefFieldC then
   begin
     IC := @Fr^.Tpl^.ICs[I shr 40];
     Key := IC^.Key;
     O := ObjOf(R[A]);
-    if (O^.Shape = IC^.Shape) and (IC^.NewShape <> nil) and (IC^.Slot < O^.InlineCap) and ((O^.OFlags and 8) = 0) then
+    if (O^.Shape = IC^.Shape) and (IC^.NewShape <> nil) and (IC^.Slot < O^.InlineCap) and ((O^.OFlags and 8) = 0) and
+       ((O^.Hdr.Extra = 0) or (TOp(I and $FF) = opDefField)) then
     begin
       V := R[(I shr 24) and $FFFF];
       O^.Shape := IC^.NewShape;
@@ -2133,7 +2138,11 @@ begin
       Exit(True);
     end;
     VB := MkPtr(O^.Shape);
-    if not CreateDataPropOrThrow(R[A], Key, R[(I shr 24) and $FFFF]) then Exit(False);
+    if TOp(I and $FF) = opDefField then
+    begin
+      if not CreateDataPropOrThrow(R[A], Key, R[(I shr 24) and $FFFF]) then Exit(False);
+    end
+    else if not DefineEnumMemberOrThrow(R[A], Key, R[(I shr 24) and $FFFF]) then Exit(False);
     O := ObjOf(VStack[Fr^.Base + A]);
     if (O^.OKind = okPlain) and not O^.Shape^.IsDict and (O^.Shape^.Parent = PShape(PtrOf(VB))) and
        (O^.Shape^.Count > 0) and (O^.Shape^.Keys[O^.Shape^.Count - 1] = Key) then
@@ -3206,7 +3215,9 @@ begin
         MovMRIdx(jAX, jDX, PtrInt(@PObj(nil)^.Slots), jCX);
         Barrier(jAX, jCX);
       end;
-    opDefFieldC: EmitHelper(@JH_DefField, PC, I);
+    { an enum member's define is the helper's too: its cached add transition needs the helper's check that the enum
+      is no object's prototype yet }
+    opDefFieldC, opDefEnumMember: EmitHelper(@JH_DefField, PC, I);
     opSuperCall, opSuperCallV: EmitHelper(@JH_SuperCall, PC, I);
     opLoadCallee:
       begin

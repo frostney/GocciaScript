@@ -4435,15 +4435,20 @@ end;
 
 { 14.3.1 using / await using: each binding is const; its value joins the block's capability
   (AddDisposableResource) }
-{ an enum declaration (TC39 proposal-enum, as GocciaScript has it): each member is defined on a scratch object in
-  turn, an own data property whatever its name and whatever Object.prototype holds (__proto__, a setter there), while
-  the enum's name and each earlier member are const bindings of the body, so an initializer can use them. The define
-  is opDefField's CreateDataPropertyOrThrow and not an object literal's opDefProp, which checks nothing: an
-  initializer reaches the scratch object through the enum's name, so it may have frozen it or given it a
-  non-configurable property of a later member's name, and the define then throws a TypeError. Then
-  INTRINSIC_ENUM_FINALIZE makes the enum from the scratch object and the member names in declaration order (the
-  iterator's order, which no own-key order of an object keeps: integer-like names come first there), and it
-  initializes the declaration's binding. A member's name is any IdentifierName or string (proposal-enum). One that
+{ an enum declaration (TC39 proposal-enum, as GocciaScript has it), as the proposal's desugaring makes it: the enum
+  object is made first, with a null prototype, and the enum's name refers to it in the body, so an initializer that
+  names the enum or keeps a reference to it has the enum itself ("much like a class"). Each member is defined on it in
+  turn with opDefEnumMember, the desugaring's Object.defineProperty: an own data property whatever its name and
+  whatever Object.prototype holds (__proto__, a setter there), enumerable but neither writable nor configurable from
+  that moment, so a later initializer cannot assign, delete or redefine it, and a define over a property an
+  initializer made in its place throws a TypeError where Object.defineProperty with that descriptor would (a
+  non-configurable accessor, non-enumerable property or read-only property of another value), as does a define that
+  has to add the name once the object is frozen, sealed or not extensible. The object stays extensible until the end,
+  as in the desugaring: a property an initializer adds is an own property but no member. Each earlier member is a
+  const binding of the body.
+  Then INTRINSIC_ENUM_FINALIZE finishes that same object with the member names in declaration order (the iterator's
+  order, which no own-key order of an object keeps: integer-like names come first there) and the declaration's
+  binding is initialized with it. A member's name is any IdentifierName or string (proposal-enum). One that
   is an identifier name (IsBinding: written as one, or a string that spells one) is declared without the check a
   binding's name gets: a reserved word (class, "class"), yield or await where they are reserved (13.1.1) or
   arguments in a class field initializer or static block (15.7.1) is bound like any other. Where such a name is no
@@ -4457,6 +4462,10 @@ begin
   Save := FS.FreeReg;
   Obj := AllocReg;
   Emit(Ins(opNewObj, Obj, 0, Min(Length(D.Members), 60)));
+  Reg := AllocReg;
+  Emit(Ins(opLoadNull, Reg, 0, 0));
+  Emit(Ins(opSetProtoLit, Obj, Reg, 0));
+  FreeTo(Obj + 1);
   PushScope(False);
   Reg := DeclareLocal(D.Name, True, D);
   Emit(Ins(opMov, Reg, Obj, 0));
@@ -4467,7 +4476,7 @@ begin
     else Reg := AllocReg;
     ExprTo(D.Members[I].Initializer, Reg);
     if D.Members[I].IsBinding then MarkInitialized(D.Members[I].Name);
-    Emit(Ins(opDefField, Obj, Reg, NewIC(D.Members[I].Name)));
+    Emit(Ins(opDefEnumMember, Obj, Reg, NewIC(D.Members[I].Name)));
   end;
   PopScope;
   Reg := AllocReg;   { Obj + 1: PopScope freed the scope's registers }
