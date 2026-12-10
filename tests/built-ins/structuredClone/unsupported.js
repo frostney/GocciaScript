@@ -93,7 +93,7 @@ describe("values with no serialization", () => {
     expect(reads).toBe(0);
   });
 
-  test("a Proxy is refused without running a trap, also once it is revoked", () => {
+  test("a Proxy that cannot be called is refused without running a trap, also once it is revoked", () => {
     let calls = 0;
     const trap = () => {
       calls++;
