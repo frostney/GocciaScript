@@ -59,7 +59,8 @@ give a run's thread the JIT for that run.**
 
 - A bounded run's hot code runs compiled. With instructions counted, five micro-benchmarks (integer arithmetic,
   classes, closures, recursion, object literals) ran 3 to 9 times faster than the counted interpreter on Linux
-  x86-64; with nothing counted, the guard costs the baseline JIT 1 to 5% on them.
+  x86-64; with nothing counted, the guards (the count's byte read at each block, the frame-bound and abort checks)
+  cost the baseline JIT 2 to 8% on them (the medians of 7 runs, three alternating rounds against `main`).
 - ADR 0198's consequence that a run with an armed handle uses only the interpreter no longer holds.
 - An engine made for each short run pays for compiling what passes the threshold in that run. In one embedder that
   does, 29 workloads on Linux x86-64 took 26% longer in all at the default threshold of 20 than in the interpreter
