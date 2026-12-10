@@ -61,21 +61,6 @@ elif [ -n "${GITHUB_ARTIFACT_TOKEN:-}" ]; then
   github_token_variable="GITHUB_ARTIFACT_TOKEN"
 fi
 
-ensure_commit() {
-  git cat-file -e "$1^{commit}" 2>/dev/null && return 0
-  git fetch --depth=1 origin "$1" >/dev/null 2>&1 &&
-    git cat-file -e "$1^{commit}" 2>/dev/null &&
-    return 0
-
-  if [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = "true" ]; then
-    git fetch --unshallow >/dev/null 2>&1 &&
-      git cat-file -e "$1^{commit}" 2>/dev/null &&
-      return 0
-  fi
-
-  return 1
-}
-
 # Echo a URL's body, or nothing on any failure. The GitHub token goes to the
 # GitHub API only, never to the site. Status lines go to stderr, since the
 # body is captured.
@@ -168,6 +153,51 @@ is_shallow() {
   [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = "true" ]
 }
 
+# Set `remote` to where git fetches the repository from and `remote_name` to
+# what the log calls it. A clone with an `origin` fetches from it. Vercel's
+# clone has no remote, so there commits come from the repository's own
+# address, which needs no credentials while the repository is public. The log
+# names that address only when it is the default: one a variable gives may
+# hold credentials.
+choose_remote() {
+  if git config --get remote.origin.url >/dev/null 2>&1; then
+    remote="origin" remote_name="origin"
+  else
+    remote="$repo_url" remote_name="github.com/${repo}"
+    if [ -n "${GOCCIA_REPO_URL:-}" ]; then
+      remote_name="the address in GOCCIA_REPO_URL"
+    fi
+  fi
+}
+
+# 0 when the commit is in the clone, after fetching it when it was not: the
+# commit alone, and when that fails in a shallow clone, the history the clone
+# lacks. `origin` gives the history of the branches the clone tracks. An
+# address tracks none, so there the history asked for is that of the commit
+# to deploy, which holds this branch's earlier deployments and a production
+# commit's parent.
+ensure_commit() {
+  git cat-file -e "$1^{commit}" 2>/dev/null && return 0
+  choose_remote
+  echo "Commit $1 is not in this clone; fetching it from ${remote_name}."
+  fetch_quietly --depth=1 "$remote" "$1" &&
+    git cat-file -e "$1^{commit}" 2>/dev/null &&
+    return 0
+
+  if is_shallow; then
+    if [ "$remote" = "origin" ]; then
+      fetch_quietly --unshallow origin
+    else
+      deploy_sha="$(git rev-parse --verify --quiet "${target}^{commit}")" &&
+        fetch_quietly --unshallow "$remote" "$deploy_sha"
+    fi &&
+      git cat-file -e "$1^{commit}" 2>/dev/null &&
+      return 0
+  fi
+
+  return 1
+}
+
 # Set `base` to where this branch left the production branch and
 # `base_reason` to say so; on failure, `base_reason` says why.
 find_branch_base() {
@@ -178,18 +208,8 @@ find_branch_base() {
   fi
   target_sha="$(git rev-parse --verify --quiet "${target}^{commit}")"
 
-  # A clone with an `origin` fetches from it. Vercel's clone has no remote,
-  # so there the production branch comes from the repository's own address,
-  # which needs no credentials while the repository is public. The log names
-  # that address only when it is the default: one a variable gives may hold
-  # credentials.
-  if git config --get remote.origin.url >/dev/null 2>&1; then
-    remote="origin" remote_name="origin"
-  else
-    remote="$repo_url" remote_name="github.com/${repo}"
-    if [ -n "${GOCCIA_REPO_URL:-}" ]; then
-      remote_name="the address in GOCCIA_REPO_URL"
-    fi
+  choose_remote
+  if [ "$remote" != "origin" ]; then
     echo "This clone has no remote named origin; fetching ${production_branch} from ${remote_name}."
   fi
 
