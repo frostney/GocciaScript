@@ -67,4 +67,31 @@ describe("Promise keyed combinators", () => {
       expect(descriptor.configurable).toBe(true);
     });
   });
+
+  test("allKeyed hands the constructor an anonymous executor of length 2", () => {
+    let executor;
+    class Constructor {
+      constructor(e) {
+        executor = e;
+        e(() => {}, () => {});
+      }
+    }
+    Constructor.resolve = (value) => value;
+    Promise.allKeyed.call(Constructor, {});
+    expect(executor.name).toBe("");
+    expect(executor.length).toBe(2);
+  });
+
+  test("allKeyed's executor throws a TypeError when called once its functions are set", () => {
+    let second;
+    class Constructor {
+      constructor(e) {
+        e(() => {}, () => {});
+        second = () => e(() => {}, () => {});
+      }
+    }
+    Constructor.resolve = (value) => value;
+    Promise.allKeyed.call(Constructor, {});
+    expect(second).toThrow(TypeError);
+  });
 });

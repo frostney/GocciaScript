@@ -417,7 +417,7 @@
   function newPromiseCapability(C) {
     if (!isConstructor(C)) throw new TypeErr("Promise capability constructor is not a constructor");
     var resolve, reject;
-    var executor = (0, function (res, rej) {
+    var executor = (0, (res, rej) => {
       if (resolve !== undefined) throw new TypeErr("Promise capability resolve already set");
       if (reject !== undefined) throw new TypeErr("Promise capability reject already set");
       resolve = res;

@@ -946,7 +946,7 @@
     // A promise-returning operation (Web IDL): an error converting or checking the arguments, or the net capability's
     // refusal, rejects the returned promise; fetch itself never throws. The checks run in fetch's own frame and the
     // rejection goes through the captured Promise.reject, so a call enters no more frames than the checks themselves
-    function fetch(input, init = undefined) {
+    const fetch = { fetch(input, init = undefined) {
       let url, dataURL = null;
       let method = 'GET';
       let redirect = 0;
@@ -1030,7 +1030,7 @@
         // an abort algorithm: the rejection comes inside abort(), before the abort event
         if (signal !== null) shared.onAbort(signal, onFetchAbort(id));
       });
-    }
+    } }.fetch;
     // kind 0: a response; 1: a rejection; 2: a signal deadline passed (every timeout signal past it aborts);
     // 3: nothing (the run's interrupt ends the run at this call)
     n.fetchRegister((id, kind, a, b, c, d, e, f) => {

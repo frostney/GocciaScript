@@ -200,14 +200,14 @@
       constructor(o, state) { super(o); this.#state = state; }
       static { iterState = (o) => (o !== null && typeof o === 'object' && #state in o ? o.#state : undefined); }
     }
-    hidden(ParamsIteratorProto, 'next', function next() {
+    hidden(ParamsIteratorProto, 'next', { next() {
       const st = iterState(this);
       if (st === undefined) throw new TypeError('next method called on incompatible receiver');
       const list = listOf(st.owner);
       if (st.i >= list.length) return { value: undefined, done: true };
       const p = list[st.i++];
       return { value: st.kind === 0 ? p[0] : st.kind === 1 ? p[1] : [p[0], p[1]], done: false };
-    });
+    } }.next);
     defineProperty(ParamsIteratorProto, SymToStringTag, { __proto__: null, value: 'URLSearchParams Iterator', configurable: true });
     function makeIterator(owner, kind) {
       return new ParamsIteratorSlots(ObjectCreate(ParamsIteratorProto), { i: 0, kind, owner });
