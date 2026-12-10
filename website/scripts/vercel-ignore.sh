@@ -138,7 +138,8 @@ release_is_missing_from_site() {
   return 0
 }
 
-# `git fetch` with the given arguments. It never prompts for credentials and
+# `git fetch` with the given arguments. Git's own terminal prompt for
+# credentials is off (a configured askpass program still runs), and the fetch
 # prints nothing, not even its remote's address. Automatic maintenance stays
 # off: with it on, a fetch starts `git maintenance run --auto` detached, which
 # replaces .git/shallow just after the fetch has returned, and a second fetch
@@ -172,10 +173,10 @@ choose_remote() {
 
 # 0 when the commit is in the clone, after fetching it when it was not: the
 # commit alone, and when that fails in a shallow clone, the history the clone
-# lacks. `origin` gives the history of the branches the clone tracks. An
-# address tracks none, so there the history asked for is that of the commit
-# to deploy, which holds this branch's earlier deployments and a production
-# commit's parent.
+# lacks. `origin` gives the history of the branches the clone tracks, without
+# their tags, as every fetch here. An address tracks none, so there the
+# history asked for is that of the commit to deploy, which holds this
+# branch's earlier deployments and a production commit's parent.
 ensure_commit() {
   git cat-file -e "$1^{commit}" 2>/dev/null && return 0
   choose_remote

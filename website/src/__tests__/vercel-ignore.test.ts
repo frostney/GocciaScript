@@ -1353,14 +1353,20 @@ exec "${realGit()}" "$@"
       expect(isShallow(website)).toBe("false");
     });
 
-    test("says nothing about fetching when the base commit is in the clone", () => {
+    test("fetches nothing and says nothing about fetching when the base commit is in the clone", () => {
+      const stub = loggingGit();
       const { code, output } = runIgnore(
-        { ...laterDeployment(siteEarlyDocs), ...upstreamAddress() },
+        {
+          ...laterDeployment(siteEarlyDocs),
+          ...upstreamAddress(),
+          ...stub.env,
+        },
         cloneWithoutRemote("site-early", 3),
       );
       expect(output).not.toContain("is not in this clone");
       expect(output).toContain(lastDeployment(siteEarlyDocs));
       expect(code).toBe(0);
+      expect(stub.fetches()).toEqual([]);
     });
   });
 
