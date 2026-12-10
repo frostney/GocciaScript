@@ -179,9 +179,13 @@ Intl with ICU's data when `GOCCIA_WASM_ICU_DATA` names the file.
 
 Vercel runs `scripts/vercel-ignore.sh` before every build, production and
 pull request previews alike. It builds when a file the site is built from
-(`site_paths` in the script: `website/`, `README.md`, `docs/` and
-`scripts/lib/adr-index.ts`) differs between a base commit and the deployed
-one, or when a release is missing from the site (below). The base:
+differs between a base commit and the deployed one, or when a release is
+missing from the site (below). `site_paths` in the script lists those files,
+each with why it is there: `website/`, and the files outside it that the build
+reads. `scripts/check-site-paths.ts`, which `bun run test` runs, fails when
+the site is built from a file outside `website/` that the list does not cover,
+or from a reference it cannot follow; its header says what it follows and what
+it cannot see. The base:
 
 - `VERCEL_GIT_PREVIOUS_SHA`, the last successful deployment of the branch,
   whenever Vercel sets it.

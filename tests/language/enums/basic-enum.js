@@ -40,6 +40,17 @@ test("enum with symbol values", () => {
   expect(Tokens.Alpha).not.toBe(Tokens.Beta);
 });
 
+test("enum with bigint values", () => {
+  enum Sizes {
+    Small = 1n,
+    Large = 2n ** 64n
+  }
+
+  expect(typeof Sizes.Small).toBe("bigint");
+  expect(Sizes.Small).toBe(1n);
+  expect(Sizes.Large).toBe(18446744073709551616n);
+});
+
 test("typeof enum is object", () => {
   enum E { A = 1 }
   expect(typeof E).toBe("object");
