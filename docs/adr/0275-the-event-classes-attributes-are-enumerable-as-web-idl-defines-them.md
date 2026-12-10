@@ -99,5 +99,9 @@ Measured with a probe on a build of `main` and on a build with this change, with
   `structuredClone` of `CustomEvent.prototype` and `AbortController.prototype` changes the same way, and of
   `ErrorEvent.prototype`, which had no enumerable member and cloned as `{}`, throws the `TypeError` too. An event, a
   signal or a controller itself is still a `DataCloneError`.
-- The test library's `toEqual` compares own enumerable properties, so an event no longer equals `{}`; it equals
-  `{ isTrusted: false }`, and two events still equal each other.
+- The test library's `toEqual` compares own enumerable properties, so an event a script creates no longer equals
+  `{}`; it equals `{ isTrusted: false }`, and two such events still equal each other. An event the engine dispatches
+  (a signal's `abort`, for one) has `isTrusted` `true`, so it no longer equals an event a script creates, where it
+  did.
+- A conversion to a Web IDL record reads an event's own enumerable keys, so `new Headers(new Event("x"))` holds
+  `["istrusted", "false"]` and `new URLSearchParams(new Event("x"))` is `isTrusted=false`, where both were empty.
