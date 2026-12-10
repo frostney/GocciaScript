@@ -204,7 +204,7 @@ find_branch_base() {
     is_shallow; then
     # Not reached within that window: fetch both histories whole.
     fetch_quietly --unshallow origin "$production_tip" "$target_sha" || {
-      base_reason="fetching the whole history of ${production_branch} failed"
+      base_reason="fetching the whole history of this branch and ${production_branch} failed"
       return 1
     }
     base="$(git merge-base "$production_tip" "$target_sha" 2>/dev/null)"

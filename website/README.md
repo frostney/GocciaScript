@@ -203,14 +203,14 @@ day before the oldest commit in the clone, and both histories whole when
 those do not reach the branch point. The comments on `fetch_quietly` and
 `find_branch_base` in the script say how these fetches are made and why.
 
-When the step has a base, its log names the commit and why it was chosen, in
-a line starting `Comparing with`, before the line with its decision. When it
-has none, it builds, and the log says why: `main` cannot be fetched, the
-branch shares no history with `main`, a commit is neither in the clone nor
-fetchable, or the commit is already on the `main` that `origin` has. In the
-last case nothing tells the branch's changes from `main`'s; a fork's pull
-request from its own `main` looks like this when the clone's `origin` is the
-fork.
+When the step can compare, its log names the base commit and why it was
+chosen, in a line starting `Comparing with`, before the line with its
+decision. When it cannot, it builds, and the log says why: `main` or the
+branch's whole history cannot be fetched, the branch shares no history with
+`main`, a commit is neither in the clone nor fetchable, or the commit is
+already on the `main` that `origin` has. In the last case nothing tells the
+branch's changes from `main`'s; a fork's pull request from its own `main`
+looks like this when the clone's `origin` is the fork.
 
 ### Releases reach the site
 

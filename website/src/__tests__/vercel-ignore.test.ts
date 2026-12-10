@@ -897,7 +897,7 @@ exec "${realGit()}" "$@"
       website,
     );
     expect(output).toContain(
-      "Could not work out what this branch changed against main: fetching the whole history of main failed; building.",
+      "Could not work out what this branch changed against main: fetching the whole history of this branch and main failed; building.",
     );
     expect(code).toBe(1);
     expect(output).not.toContain("remote.invalid");

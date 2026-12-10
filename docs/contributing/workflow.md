@@ -163,7 +163,7 @@ website or the nightly carries is delivered once CI passes.
   `website/`. [gocciascript.dev](https://www.gocciascript.dev) publishes
   `README.md` and `docs/` as its documentation, so a merged docs change goes
   live. Vercel builds a `main` commit for production when a file in
-  `site_paths` changed since the last successful deployment
+  `site_paths` changed since its base commit
   ([which commits are built](../../website/README.md#which-commits-are-built)), or a
   [release is missing from the site](../../website/README.md#releases-reach-the-site),
   and otherwise skips it. The commit's newest `Vercel` status says which:
