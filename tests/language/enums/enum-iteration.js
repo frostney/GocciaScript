@@ -148,9 +148,3 @@ test("a member with a whole-number name is read by that number", () => {
 
   expect(E[2]).toBe(3);
 });
-
-test("entries name a repeated member once, where it first appears, with its last value", () => {
-  enum E { A = 1, B = 2, A = 3 }
-
-  expect([...E]).toEqual([["A", 3], ["B", 2]]);
-});

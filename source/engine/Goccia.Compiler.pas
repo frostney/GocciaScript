@@ -4452,7 +4452,7 @@ end;
   ("%this", "#a", "a b", "") binds nothing: the compiler's own locals (%this, %home, %newtarget, a class's #name
   keys) have such names, and a member must not shadow them }
 procedure TCompiler.CompileEnum(D: TGocciaEnumDeclaration);
-var Save, Obj, Reg, Names, I: Integer; Seen: TOrderedStringMap<Boolean>;
+var Save, Obj, Reg, Names, I: Integer;
 begin
   Save := FS.FreeReg;
   Obj := AllocReg;
@@ -4472,21 +4472,14 @@ begin
   PopScope;
   Reg := AllocReg;   { Obj + 1: PopScope freed the scope's registers }
   LoadString(D.Name, Reg);
-  { Obj + 2: the names, each once, where it first appears (a later member of the same name replaced its value) }
+  { Obj + 2: the names in declaration order (the parser refuses a name that appears twice) }
   Names := AllocReg;
   Emit(Ins(opNewArr, Names, 0, 0));
   Reg := AllocReg;
-  Seen := TOrderedStringMap<Boolean>.Create;
-  try
-    for I := 0 to High(D.Members) do
-      if not Seen.ContainsKey(D.Members[I].Name) then
-      begin
-        Seen.Add(D.Members[I].Name, True);
-        LoadString(D.Members[I].Name, Reg);
-        Emit(Ins(opArrPush, Names, Reg, 0));
-      end;
-  finally
-    Seen.Free;
+  for I := 0 to High(D.Members) do
+  begin
+    LoadString(D.Members[I].Name, Reg);
+    Emit(Ins(opArrPush, Names, Reg, 0));
   end;
   EmitIntrinsic(INTRINSIC_ENUM_FINALIZE, Obj, 3);
   StoreIdentStatic(D.Name, Obj, True);

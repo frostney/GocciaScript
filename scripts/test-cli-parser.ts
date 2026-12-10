@@ -6044,6 +6044,53 @@ console.log("Enum member names...");
   }
 }
 
+// -- Enum member names repeated (#2908) --------------------------------------
+// TC39 proposal-enum, Enum Member Names: "An enum may not have duplicate member
+// names." Names are compared as string values, so an identifier, a string and
+// either written with escapes name one member. The error is at the second
+// member and comes before any code runs: nothing is printed.
+
+console.log("Enum member names repeated...");
+{
+  const DUPLICATE_HINT =
+    'Give each enum member a name of its own; an identifier and a string literal with the same text (A and "A") ' +
+    "name the same member";
+  const enumOf = (members: string) => `console.log("start");\nenum E {\n  ${members}\n}\n`;
+  const cases: Array<[string, string, string, number, number, string[]]> = [
+    ["an enum with two members named A", enumOf("A = 1,\n  A = 2"), "A", 4, 3, []],
+    ["an enum with members named A and \"A\"", enumOf('A = 1,\n  "A" = 2,\n  B = A'), "A", 4, 3, []],
+    ["an enum whose later member A names a member between", enumOf("A = 1,\n  B = 2,\n  A = B"), "A", 5, 3, []],
+    ["an enum with A and A written with a Unicode escape", enumOf("A = 1,\n  \\u0041 = 2"), "A", 4, 3, []],
+    ["an enum with A and A written with a braced Unicode escape", enumOf("A = 1,\n  \\u{41} = 2"), "A", 4, 3, []],
+    ["an enum with A and a string with a Unicode escape", enumOf('A = 1,\n  "\\u0041" = 2'), "A", 4, 3, []],
+    ["an enum with A and a single-quoted 'A'", enumOf("A = 1,\n  'A' = 2"), "A", 4, 3, []],
+    ["an enum with class and \"class\"", enumOf('class = 1,\n  "class" = 2'), "class", 4, 3, []],
+    ["an enum with class and an escaped class", enumOf("class = 1,\n  cl\\u0061ss = 2"), "class", 4, 3, []],
+    ["an enum with __proto__ twice", enumOf("__proto__ = 1,\n  __proto__ = 2"), "__proto__", 4, 3, []],
+    ["an enum with \"__proto__\" and __proto__", enumOf('"__proto__" = 1,\n  __proto__ = 2'), "__proto__", 4, 3, []],
+    ["an enum with \"1\" twice", enumOf('"1" = 1,\n  "1" = 2'), "1", 4, 3, []],
+    ["an enum with the empty name twice", enumOf('"" = 1,\n  "" = 2'), "", 4, 3, []],
+    ["an enum with three members named A", enumOf("A = 1,\n  A = 2,\n  A = 3"), "A", 4, 3, []],
+    ["an enum in a function", 'console.log("start");\nconst f = () => {\n  enum E { A = 1, A = 2 }\n};\n',
+      "A", 3, 19, []],
+    ["an enum in a block", 'console.log("start");\n{\n  enum E { A = 1, A = 2 }\n}\n', "A", 3, 19, []],
+    ["an exported enum", 'console.log("start");\nexport enum E {\n  A = 1,\n  A = 2\n}\n', "A", 4, 3,
+      ["--source-type=module"]],
+    ["an enum in a module", enumOf("A = 1,\n  A = 2"), "A", 4, 3, ["--source-type=module"]],
+  ];
+  for (const [desc, source, name, line, column, args] of cases) {
+    assertSyntaxError(source, desc, args, { messageIncludes: `Duplicate enum member '${name}'`, line, column });
+    const { json } = runLoaderJson(source, args);
+    if (normalizeLineEndings(json.output) !== "")
+      throw new Error(`${desc} should run no code, got output: ${JSON.stringify(json.output)}`);
+  }
+  const [desc, source] = cases[0];
+  const text = Bun.spawnSync([RUNNER, "-"], { stdin: new TextEncoder().encode(source), stdout: "pipe", stderr: "pipe" });
+  const out = normalizeLineEndings(text.stdout.toString() + text.stderr.toString());
+  if (!out.includes(`Suggestion: ${DUPLICATE_HINT}`))
+    throw new Error(`${desc} should suggest "${DUPLICATE_HINT}", got: ${out}`);
+}
+
 // -- Compiler early SyntaxErrors carry source positions -------------------------
 
 console.log("Compiler early SyntaxErrors carry source positions...");
