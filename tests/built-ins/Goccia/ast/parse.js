@@ -556,4 +556,22 @@ describe("ast.parse using declaration source goals", () => {
   test("rejects lone surrogates in source text with a SyntaxError", () => {
     expect(() => parse("1 + \uD800 2")).toThrow(SyntaxError);
   });
+
+  test("a string that names a property, a member or a module holds no \\1 or \\8, as a string expression does not", () => {
+    const messageOf = (source) => {
+      try {
+        parse(source);
+      } catch (error) {
+        expect(error instanceof SyntaxError).toBe(true);
+        return error.message;
+      }
+      return "parsed";
+    };
+    const decimal = "Strict mode string literals must not contain decimal escapes";
+
+    expect(messageOf('const s = "a\\1";')).toBe(`${decimal} (1:11)`);
+    expect(messageOf('const o = { "a\\1": 1 };')).toBe(`${decimal} (1:13)`);
+    expect(messageOf('class C { "\\8"() {} }')).toBe(`${decimal} (1:11)`);
+    expect(messageOf('import x from "./m\\1.js";')).toBe(`${decimal} (1:15)`);
+  });
 });
