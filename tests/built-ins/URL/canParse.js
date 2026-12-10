@@ -4,6 +4,16 @@ features: [URL]
 ---*/
 
 describe("URL.canParse", () => {
+  test("is an enumerable, writable, configurable static method", () => {
+    const desc = Object.getOwnPropertyDescriptor(URL, "canParse");
+    expect(typeof desc.value).toBe("function");
+    expect(desc.enumerable).toBe(true);
+    expect(desc.writable).toBe(true);
+    expect(desc.configurable).toBe(true);
+    expect(desc.value.name).toBe("canParse");
+    expect(desc.value.length).toBe(1);
+  });
+
   test("returns true for a valid absolute URL", () => {
     expect(URL.canParse("https://example.com")).toBe(true);
   });

@@ -2,7 +2,7 @@
 // structuredClone (HTML StructuredSerialize / StructuredDeserialize within one realm), and TextEncoder and TextDecoder
 // (WHATWG Encoding). Called once per realm with the global object, the host's natives (n) and the preludes' shared
 // internals; installs atob, btoa and structuredClone, declares DOMException, TextEncoder and TextDecoder, which deferred
-// builds define on their first use (ADR 0269), and gives the other host preludes atob, interfaceObject,
+// builds define on their first use (ADR 0269), and gives the other host preludes atob, interfaceObject, webIDL,
 // makeDOMException, isDOMException and encodingGroup on shared.
 (function (G, n, shared) {
   'use strict';
@@ -17,6 +17,18 @@
   const makeError = n.newError;
   const nameProxy = n.nameProxy;
   const hidden = (o, k, v) => defineProperty(o, k, { __proto__: null, value: v, writable: true, enumerable: false, configurable: true });
+  // Web IDL: an interface's attributes and operations, static ones included, are enumerable, where class syntax makes
+  // a method or an accessor not enumerable: each named member of C.prototype, and each named static member of C, made
+  // enumerable, its other attributes kept (a descriptor with only [[Enumerable]]). An index loop and descriptors without
+  // a prototype: a deferred build may run after a script changed the array iterator or Object.prototype. Shared with
+  // url.js, events.js and fetch.js (shared.webIDL), whose interfaces it is called for.
+  const enumerable = (o, names) => {
+    for (let i = 0; i < names.length; i++) defineProperty(o, names[i], { __proto__: null, enumerable: true });
+  };
+  function webIDL(C, members, statics = []) {
+    enumerable(C.prototype, members);
+    enumerable(C, statics);
+  }
   // what the functions below call, captured before any script runs: a script that replaces a prototype method or a
   // global does not reach into these built-ins
   const { TypeError, RangeError, String, Uint8Array, ArrayBuffer, SharedArrayBuffer, DataView, Map, Date, RegExp, Error } = G;
@@ -188,11 +200,7 @@
     }
     const DOMExceptionProto = DOMException.prototype;
     setPrototypeOf(DOMExceptionProto, ErrorCtor.prototype);
-    const GETTERS = ['name', 'message', 'code'];
-    for (let i = 0; i < GETTERS.length; i++) {
-      const d = getOwnPropertyDescriptor(DOMExceptionProto, GETTERS[i]);
-      defineProperty(DOMExceptionProto, GETTERS[i], { __proto__: null, get: d.get, set: d.set, enumerable: true, configurable: d.configurable });
-    }
+    webIDL(DOMException, ['name', 'message', 'code']);
     defineProperty(DOMExceptionProto, SymToStringTag, { __proto__: null, value: 'DOMException', configurable: true });
     // Web IDL §3.7.1 sets an uninherited interface object's [[Prototype]] to %Function.prototype%; only the interface
     // prototype object takes %Error.prototype% (§3.7.3 / §3.14.1).
@@ -664,14 +672,8 @@
       }
     }
     defineProperty(TextDecoder.prototype, SymToStringTag, { __proto__: null, value: 'TextDecoder', configurable: true });
-    const ATTRIBUTES = [[TextEncoder, ['encoding']], [TextDecoder, ['encoding', 'fatal', 'ignoreBOM']]];
-    for (let i = 0; i < ATTRIBUTES.length; i++) {
-      const proto = ATTRIBUTES[i][0].prototype, names = ATTRIBUTES[i][1];
-      for (let j = 0; j < names.length; j++) {
-        const d = getOwnPropertyDescriptor(proto, names[j]);
-        defineProperty(proto, names[j], { __proto__: null, get: d.get, set: d.set, enumerable: true, configurable: d.configurable });
-      }
-    }
+    webIDL(TextEncoder, ['encoding', 'encode', 'encodeInto']);
+    webIDL(TextDecoder, ['encoding', 'fatal', 'ignoreBOM', 'decode']);
     lazy.resolve(G, 'TextEncoder', TextEncoder);
     lazy.resolve(G, 'TextDecoder', TextDecoder);
     // the methods fetch.js and jsonl.js call, taken before a script can reach the prototypes, and called through the
@@ -692,6 +694,7 @@
   hidden(G, 'btoa', btoa);
   hidden(G, 'structuredClone', structuredClone);
   shared.interfaceObject = interfaceObject;
+  shared.webIDL = webIDL;
   shared.makeDOMException = makeDOMException;
   shared.isDOMException = isDOMException;
   shared.encodingGroup = encodingGroup;

@@ -16,6 +16,16 @@ const nextTask = () => new Promise((resolve) => setTimeout(resolve, 0));
 const aborted = (signal) => new Promise((resolve) => signal.addEventListener("abort", resolve));
 
 describe("AbortSignal.timeout", () => {
+  test("is an enumerable, writable, configurable static method", () => {
+    const desc = Object.getOwnPropertyDescriptor(AbortSignal, "timeout");
+    expect(typeof desc.value).toBe("function");
+    expect(desc.enumerable).toBe(true);
+    expect(desc.writable).toBe(true);
+    expect(desc.configurable).toBe(true);
+    expect(desc.value.name).toBe("timeout");
+    expect(desc.value.length).toBe(1);
+  });
+
   test("returns a live AbortSignal for a future deadline", () => {
     const signal = AbortSignal.timeout(60000);
     expect(signal instanceof AbortSignal).toBe(true);

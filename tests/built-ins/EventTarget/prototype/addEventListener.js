@@ -4,6 +4,20 @@ features: [EventTarget, Event]
 ---*/
 
 describe("EventTarget.prototype.addEventListener", () => {
+  test("is an enumerable, writable, configurable method", () => {
+    const desc = Object.getOwnPropertyDescriptor(EventTarget.prototype, "addEventListener");
+    expect(typeof desc.value).toBe("function");
+    expect(desc.enumerable).toBe(true);
+    expect(desc.writable).toBe(true);
+    expect(desc.configurable).toBe(true);
+    expect(desc.value.name).toBe("addEventListener");
+    expect(desc.value.length).toBe(2);
+  });
+
+  test("is not an own property of an instance", () => {
+    expect(Object.hasOwn(new EventTarget(), "addEventListener")).toBe(false);
+  });
+
   test("invokes the listener for a matching type only", () => {
     const target = new EventTarget();
     let calls = 0;

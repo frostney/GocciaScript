@@ -134,3 +134,20 @@ describe("values that still clone through the property walk", () => {
     expect(clone).toEqual({});
   });
 });
+
+// An interface's prototype object is an ordinary object: the property walk
+// reads its own enumerable properties, and its operations are enumerable
+// (Web IDL), so it reaches a function, which has no serialization.
+describe("an interface prototype object, whose operations are enumerable", () => {
+  test("EventTarget.prototype throws DataCloneError", () => {
+    expectDataCloneError(EventTarget.prototype);
+  });
+
+  test("Event.prototype throws DataCloneError", () => {
+    expectDataCloneError(Event.prototype);
+  });
+
+  test("AbortSignal.prototype throws DataCloneError", () => {
+    expectDataCloneError(AbortSignal.prototype);
+  });
+});

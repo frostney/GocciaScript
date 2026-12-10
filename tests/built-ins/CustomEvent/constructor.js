@@ -114,3 +114,16 @@ describe("CustomEvent constructor", () => {
     expect(() => getter.call(new Event("ping"))).toThrow(TypeError);
   });
 });
+
+describe("CustomEvent's operations, as Web IDL defines them", () => {
+  test("constructor and its symbol-keyed members stay not enumerable", () => {
+    expect(CustomEvent.prototype.propertyIsEnumerable("constructor")).toBe(false);
+    expect(CustomEvent.prototype.propertyIsEnumerable(Symbol.toStringTag)).toBe(false);
+  });
+
+  // The `detail` accessor stays not enumerable (ADR 0104), so the operation
+  // is the only key.
+  test("Object.keys lists the prototype's members in the order they are defined", () => {
+    expect(Object.keys(CustomEvent.prototype)).toEqual(["initCustomEvent"]);
+  });
+});

@@ -4,6 +4,16 @@ features: [fetch]
 ---*/
 
 describe("Response.json", () => {
+  test("is an enumerable, writable, configurable static method", () => {
+    const desc = Object.getOwnPropertyDescriptor(Response, "json");
+    expect(typeof desc.value).toBe("function");
+    expect(desc.enumerable).toBe(true);
+    expect(desc.writable).toBe(true);
+    expect(desc.configurable).toBe(true);
+    expect(desc.value.name).toBe("json");
+    expect(desc.value.length).toBe(1);
+  });
+
   test("sets application/json when init names no content type", async () => {
     const r = Response.json({ a: 1 }, { status: 201, headers: { "X-A": "1" } });
     expect(r.status).toBe(201);
