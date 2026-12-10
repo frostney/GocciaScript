@@ -359,7 +359,7 @@ describe("an initializer that changes the enum's integrity or prototype", () => 
     }).toThrow(new TypeError("Cannot define property B, object is not extensible"));
   });
 
-  test("sees the members defined so far as read-only but the enum as not yet frozen", () => {
+  test("sees the enum as neither frozen nor sealed while it is still extensible", () => {
     let seen;
     enum E { A = 1, B = (seen = [Object.isFrozen(E), Object.isSealed(E)], 2) }
 
