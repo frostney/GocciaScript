@@ -65,6 +65,7 @@ type
     const ATimeoutMilliseconds: Cardinal): Boolean;
 
 threadvar
+  { thread-owned: the embedder's native memory charge, set on the thread before or after its engine exists }
   NativeBytesHook: TNativeBytesHook;
   { Set by the engine (Goccia.VM) for the life of the thread's VM: what
     CheckNativeWork charges. }
@@ -87,7 +88,8 @@ uses
   StringJoin,
 
   Goccia.Error.Messages,
-  Goccia.Error.Suggestions;
+  Goccia.Error.Suggestions,
+  Goccia.ThreadState;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
   (`call U_$...`, for the AFL build, -Aas): called through a local copy, it is called through a register }
@@ -184,5 +186,8 @@ begin
   else if ABytes < 0 then
     ReleaseNativeBytes(-ABytes);
 end;
+
+initialization
+  {$I Goccia.NativeLimits.ThreadState.inc}
 
 end.

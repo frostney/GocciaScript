@@ -256,6 +256,7 @@ var
 threadvar
   { True on the thread whose integrity check claimed the report
     (BeginEngineCheckReport): its StopOnEngineCheck writes the diagnostic. }
+  { thread-owned: the process's fault report, not an engine's }
   GOwnsReport: Boolean;
 
 {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}

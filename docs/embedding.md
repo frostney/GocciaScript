@@ -170,6 +170,21 @@ One engine exists per thread at a time; values never cross threads. Engines on d
 - Compiled code keeps every limit of a run: its instruction budget and count (the interpreter's, instruction for instruction), its deadline, its abort handle and its frame limit ([ADR 0276](adr/0276-compiled-code-keeps-a-runs-limits.md)). Only the optimizing tier stays out of a counted or frame-bounded run.
 - The VM checks the native stack (`Goccia.Core` `NativeStackLow`) and throws `RangeError: Maximum call stack size exceeded` before it runs out, whatever the thread's stack size. The CLI hosts give a file thread a 64 MiB stack (`FILE_THREAD_STACK`), so native recursion reaches as deep as on the main thread.
 
+### Engine Templates
+
+A host that makes many engines with the same settings can make them from a template ([ADR 0274](adr/0274-engine-clone-from-a-verified-image.md)): the template captures an image of an engine with its host installed once (about half a second), and `NewEngine` copies it into a new engine, which skips set-up. The engines are separate, as built ones are.
+
+```pascal
+Settings := DefaultHostSettings;
+Settings.Deterministic := True;
+Template := TGocciaEngineTemplate.Create(Settings);
+Engine := Template.NewEngine;   // a clone, or built when not Template.Available (Template.Reason says why)
+```
+
+- **Settings.** `TGocciaHostSettings` fixes the profile, `ConfigJson`, `ExposeTimers`, `TestMode`, `Bare`, `Deterministic` and `Sandbox`; change one on an engine from the template and its `PrepareHost` builds it instead. Limits, callbacks, capabilities and the resolver are set after `NewEngine`, as on a built engine, and each clone gets a fresh `Math.random` seed (or the deterministic stream).
+- **Sandbox hosts.** `TGocciaSandboxHost.OnEngineTemplate` gives the root run and each nested `runScript` run an engine from a template made with `ExposeTimers := False` and `Sandbox := True`.
+- **Threads and platforms.** Engines from a template can be made on any thread, one per thread at a time, while the template lives. Templates work on 64-bit Linux and macOS; elsewhere `Available` is `False` and `NewEngine` builds. `GOCCIA_CLONE=1` makes every `TGocciaEngine.Create` a clone of a bare engine's image, to test a host on clones.
+
 ## Preprocessors and Compatibility
 
 `Profile` is a `TLangProfile` (`Goccia.Core`). `RecommendedProfile` returns the recommended profile: `Restricted` set and every switch off. A host changes switches on a copy and assigns it before the run:
@@ -683,8 +698,7 @@ A capped entry reports its count in `TGocciaRunResult`, including the charge tha
 Set `MeasureInstructions` to count the same units in an uncapped entry. Both modes count the entry and its event
 loop on that engine thread, including native work charged there. Engines that share one job count against a
 [shared budget](#sharing-an-instruction-budget) instead. Set neither setting to keep the ordinary fast
-path and leave `HasInstructionCount` false. Counter-enabled entries keep the JIT: compiled code charges the same
-units, and leaves a shared budget's next reserve to the interpreter at the instruction that needs it.
+path and leave `HasInstructionCount` false. Counter-enabled entries keep the JIT; compiled code charges the same units.
 
 ### Memory Limit
 

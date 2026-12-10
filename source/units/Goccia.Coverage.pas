@@ -981,6 +981,7 @@ var
   TrackerSerialCounter: Integer;
 
 threadvar
+  { thread-owned: the host's coverage tracker for the thread, kept across its engines }
   CoverageTrackerThreadInstance: TGocciaCoverageTracker;
 
 class function TGocciaCoverageTracker.Instance: TGocciaCoverageTracker;

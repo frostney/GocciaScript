@@ -110,6 +110,9 @@ function BigToU64(V: TValue): QWord;
 
 implementation
 
+uses
+  Goccia.ThreadState;
+
 function NewBuffer(Cap, Len: Int64; Proto: TValue; Flags: Byte): PObj;
 var B: PBytes;
 begin
@@ -494,5 +497,8 @@ begin
   Result^.Pad := ByteOffset;
   Result^.OFlags := Kind shl 4;
 end;
+
+initialization
+  {$I Goccia.Typed.ThreadState.inc}
 
 end.

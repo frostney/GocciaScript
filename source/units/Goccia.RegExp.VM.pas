@@ -102,7 +102,8 @@ uses
   Goccia.NativeLimits,
   Goccia.NestingLimit,
   Goccia.RegExp.UnicodeData,
-  Goccia.ThreadCleanupRegistry;
+  Goccia.ThreadCleanupRegistry,
+  Goccia.ThreadState;
 
 const
   { the run's limits are charged a unit of native work every this-plus-one PollMatcher calls }
@@ -1725,6 +1726,7 @@ begin
 end;
 
 initialization
+  {$I Goccia.RegExp.VM.ThreadState.inc}
   RegisterThreadvarCleanup(@ClearRegExpInputMemo);
 
 end.

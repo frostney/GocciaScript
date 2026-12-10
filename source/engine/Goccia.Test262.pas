@@ -45,7 +45,8 @@ implementation
 uses
   Classes, SysUtils, Goccia.Core, Goccia.Instructions, Goccia.Compiler, Goccia.VM, Goccia.Eval, Goccia.Promise, Goccia.Atomics, Goccia.Agent,
   Goccia.Engine, Goccia.TypedArrays, Goccia.Modules, Goccia.Builtins, Goccia.ThreadCleanupRegistry, Goccia.HostEnvironment,
-  TextEncoding, Goccia.EngineFault;
+  TextEncoding, Goccia.EngineFault,
+  Goccia.ThreadState;
 
 {$I Goccia.Test262Host.inc}
 
@@ -429,5 +430,6 @@ begin
 end;
 
 initialization
+  {$I Goccia.Test262.ThreadState.inc}
   RegisterThreadvarCleanup(@GocciaTest262ThreadvarCleanup);
 end.

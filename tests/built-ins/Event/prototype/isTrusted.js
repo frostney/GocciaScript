@@ -4,12 +4,25 @@ features: [Event, EventTarget, AbortController]
 ---*/
 
 describe("Event isTrusted", () => {
-  test("is an own non-configurable accessor on each event", () => {
+  test("is an own enumerable non-configurable accessor on each event", () => {
     const descriptor = Object.getOwnPropertyDescriptor(new Event("ping"), "isTrusted");
     expect(typeof descriptor.get).toBe("function");
     expect(descriptor.set).toBe(undefined);
     expect(descriptor.configurable).toBe(false);
-    expect(descriptor.enumerable).toBe(false);
+    expect(descriptor.enumerable).toBe(true);
+  });
+
+  test("is the one own enumerable key of an event", () => {
+    expect(Object.keys(new Event("ping"))).toEqual(["isTrusted"]);
+    expect(Object.keys(new CustomEvent("ping", { detail: 1 }))).toEqual(["isTrusted"]);
+  });
+
+  test("is copied by a spread", () => {
+    expect({ ...new Event("ping") }).toEqual({ isTrusted: false });
+  });
+
+  test("is serialized by JSON.stringify", () => {
+    expect(JSON.stringify(new Event("ping"))).toBe('{"isTrusted":false}');
   });
 
   test("has one getter for every event", () => {

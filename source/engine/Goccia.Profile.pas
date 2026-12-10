@@ -27,7 +27,8 @@ function GocciaOpcodeName(Op: Byte): string;
 implementation
 
 uses
-  SysUtils, TypInfo, Goccia.Profiler, Goccia.Core, Goccia.Instructions, Goccia.VM, Goccia.ThreadCleanupRegistry;
+  SysUtils, TypInfo, Goccia.Profiler, Goccia.Core, Goccia.Instructions, Goccia.VM, Goccia.ThreadCleanupRegistry,
+  Goccia.ThreadState;
 
 type
   TShadow = record
@@ -205,6 +206,7 @@ begin
 end;
 
 initialization
+  {$I Goccia.Profile.ThreadState.inc}
   RegisterThreadvarCleanup(@GocciaProfileThreadvarCleanup);
   ProfPushHook := OnPush;
   ProfStepHook := OnStep;

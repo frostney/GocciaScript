@@ -68,7 +68,8 @@ function IdxAbsent(O: TValue; K: Int64): Boolean;
 implementation
 
 uses
-  SysUtils, Math, Goccia.Instructions, Goccia.VM, Goccia.Typed, Goccia.LazySetup;
+  SysUtils, Math, Goccia.Instructions, Goccia.VM, Goccia.Typed, Goccia.LazySetup,
+  Goccia.ThreadState;
 
 { whether no object on O's prototype chain can have the integer key K without its atom existing: each keeps its
   keys in its shape (no exotic index handling, and no dense elements, or an ordinary array's that end before K),
@@ -2015,5 +2016,8 @@ begin
     PopRoots(1);
   end;
 end;
+
+initialization
+  {$I Goccia.ObjModel.ThreadState.inc}
 
 end.

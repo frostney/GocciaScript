@@ -9,7 +9,7 @@ describe("AbortSignal constructor", () => {
   });
 });
 
-describe("AbortSignal's operations, as Web IDL defines them", () => {
+describe("AbortSignal's members, as Web IDL defines them", () => {
   test("Object.keys lists the static operations in the order they are defined", () => {
     expect(Object.keys(AbortSignal)).toEqual(["abort", "timeout", "any"]);
   });
@@ -17,5 +17,9 @@ describe("AbortSignal's operations, as Web IDL defines them", () => {
   test("constructor and its symbol-keyed members stay not enumerable", () => {
     expect(AbortSignal.prototype.propertyIsEnumerable("constructor")).toBe(false);
     expect(AbortSignal.prototype.propertyIsEnumerable(Symbol.toStringTag)).toBe(false);
+  });
+
+  test("Object.keys lists the prototype's members in the order they are defined", () => {
+    expect(Object.keys(AbortSignal.prototype)).toEqual(["aborted", "reason", "throwIfAborted", "onabort"]);
   });
 });

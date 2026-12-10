@@ -23,7 +23,8 @@ implementation
 uses
   {$IFDEF UNIX}BaseUnix, {$ENDIF}SysUtils, Classes, BigInteger, Goccia.Instructions, Goccia.VM, Goccia.BigIntV,
   Goccia.Snapshot, Goccia.Temporal.Utils, Goccia.Temporal.Calendar, Goccia.Temporal.TimeZone,
-  Goccia.Temporal.TimeZoneData, Goccia.EngineFault, Goccia.LazySetup;
+  Goccia.Temporal.TimeZoneData, Goccia.EngineFault, Goccia.LazySetup,
+  Goccia.ThreadState;
 
 {$I Goccia.Temporal.inc}
 
@@ -313,5 +314,8 @@ begin
   end;
   PopRoots(1);
 end;
+
+initialization
+  {$I Goccia.Temporal.ThreadState.inc}
 
 end.

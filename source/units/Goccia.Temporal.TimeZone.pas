@@ -66,7 +66,8 @@ implementation
 uses
   CriticalSections,
 
-  Goccia.Temporal.Utils;
+  Goccia.Temporal.Utils,
+  Goccia.ThreadState;
 
 const
   UTC_TIMEZONE_ID = 'UTC';
@@ -159,6 +160,7 @@ uses
   Goccia.Temporal.Utils,
   Goccia.Temporal.TimeZoneData,
   Goccia.ThreadCleanupRegistry,
+  Goccia.ThreadState,
   TimeZoneInformationFile,
   {$IFDEF UNIX}
   BaseUnix,
@@ -2318,6 +2320,7 @@ begin
 end;
 
 initialization
+  {$I Goccia.Temporal.TimeZone.ThreadState.inc}
   CachedTimeZoneCount := 0;
   CachedTimeZonePathCount := 0;
   CachedTimeZoneCaseCount := 0;

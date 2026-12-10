@@ -271,6 +271,7 @@ const
   NODE_KIND_PREFIX = 'TGoccia';
 
 threadvar
+  { thread-owned: the host's compile profiler for the thread, kept across its engines }
   CompileProfilerThreadInstance: TGocciaCompileProfiler;
 
 { TGocciaCompileProfiler }

@@ -88,7 +88,8 @@ function SharedNotify(Block: PSharedBlock; ByteIndex: Int64; Count: Int64): Int6
 implementation
 
 uses
-  Math, CriticalSections, Goccia.ThreadCleanupRegistry;
+  Math, CriticalSections, Goccia.ThreadCleanupRegistry,
+  Goccia.ThreadState;
 
 function WaitDeadline(TimeoutMs: Double): QWord;
 const LongestWaitMs = 1e15;
@@ -325,6 +326,7 @@ var
   WaitHead, WaitTail: PWaiter;   { all waiters, oldest first }
 
 threadvar
+  { thread-owned: the thread's Atomics.wait mailbox, kept across its engines }
   MyMailbox: PMailbox;
 
 function Mailbox: PMailbox;
@@ -532,6 +534,7 @@ begin
 end;
 
 initialization
+  {$I Goccia.Shared.ThreadState.inc}
   RegisterThreadvarCleanup(@GocciaSharedThreadvarCleanup);
   InitCriticalSection(WaitLock);
 
