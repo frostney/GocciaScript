@@ -44,6 +44,8 @@ const
   onMath = 81;        { Math function Imm (OptMathFns) of X (a double; max and min of X and Y), the callee in VStack
                         register Reg checked }
   onUpvGet = 83;      { upvalue Imm of the frame's closure (open: its register's value) into VStack register Y }
+  onUpvSet = 94;      { Y (a node, boxed; or -1 - a VStack register) into upvalue Imm of the frame's own closure (open: the
+                        register it is open on; closed: its value, with the write barrier for a register's value) }
   onDVF64 = 87;       { DataView getFloat64 (Imm 1: a double) or setFloat64 (Imm 2: the double Y stored, undefined into VStack
                         register Reg) at index X (an int) of this in VStack register Reg + 1, littleEndian VStack
                         register Imm shr 8; the callee in VStack register Reg checked }
@@ -267,6 +269,11 @@ var
     elements' address when nothing in the region can run code, allocate or collect (no embedded instruction, no
     allocation): no buffer can then be detached and no bytes cell moved before the region exits. -1: none }
   OTASlot: array of Integer;
+  OTAKMax: array of Integer;         { OTAGroups: per typed array access node at index x, the largest k of a later
+                                       access at x + k in its block through the same cached view (0 none): it checks
+                                       x + k below the length too }
+  OTADisp: array of Integer;         { OTAGroups: per access node at x + k such a check covers, k (its X now x; no
+                                       bounds check, no frame state); 0 for any other }
   { the views inner loops of the region access through a register the loop never writes, in a loop with no
     embedded instruction and no allocation (nothing in it can detach a buffer or move a bytes cell): per loop
     header H and register R, the typed array kind every access speculates, whether one stores, and the first of
@@ -416,7 +423,7 @@ begin if R >= 5 then Result := 2 else Result := 1; end;
 function OHasNodeY(N: Integer): Boolean;
 begin
   Result := (ON[N].Op in [onAddI, onSubI, onMulI, onModI, onAndI, onOrI, onXorI, onShlI, onShrI, onUShrI, onAddD,
-    onSubD, onMulD, onDivD, onCmpI, onCmpD, onTASet, onArrSet, onPropSet]) or
+    onSubD, onMulD, onDivD, onCmpI, onCmpD, onTASet, onArrSet, onPropSet, onUpvSet]) or
     ((ON[N].Op = onDVF64) and ((ON[N].Imm and 3) = 2)) or ((ON[N].Op = onMath) and (OMathArgc(ON[N].Imm) = 2));
 end;
 
@@ -1650,6 +1657,8 @@ begin
           end;
           { a TDZ check writes nothing (a number or a boolean is no hole) }
           if Op = opCheckHole then Continue;
+          { an upvalue set of the frame's own closure writes no register (onUpvSet) }
+          if (Op = opSetUpv) and (OVFrame[PC] < 0) then Continue;
           if Op = opDefProp then
           begin
             { an object literal's receiver; any value }
@@ -1840,9 +1849,10 @@ begin
         Exit(OConstI(B, T));
       end;
     end;
-    { ToInt32 (a bitwise operand): its code deopts past 2^63 (Infinity, NaN), so it is a guard at this instruction }
+    { ToInt32 (a bitwise operand): no guard (past 2^63, an infinity or NaN its cold fragment computes it), so no
+      frame state either }
     Result := OEmitNode(B, onD2I, vkInt, V, -1, 0);
-    if not OFail then OGuard(Result, OCurPC);
+    if not OFail then ON[Result].PC := OCurPC;
     Exit;
   end;
   if (ON[V].Kind = vkBool) and (K = vkInt) then Exit(V);
@@ -2295,6 +2305,25 @@ begin
         N := OEmitNode(B, onCheckHole, vkNone, -1, -1, A);
         if OFail then Exit;
         OGuard(N, PC);
+        Exit;
+      end;
+    opSetUpv:
+      begin
+        { (the frame's own closure's only: an inlined callee's is embedded) }
+        if OMap[A] >= 0 then Y := OMap[A] else Y := -1 - A;
+        N := OEmitNode(B, onUpvSet, vkNone, -1, Y, OB_(I));
+        if OFail then Exit;
+        { what it stored, for the reads after it (opGetUpv), as for an embedded set }
+        if OMap[A] >= 0 then
+        begin
+          X := OB_(I);
+          if X >= Length(OUpvNode) then
+          begin
+            SetLength(OUpvNode, X + 8); SetLength(OUpvEp, X + 8); SetLength(OUpvBlk, X + 8);
+            for Y := X to X + 7 do OUpvEp[Y] := -1;
+          end;
+          OUpvNode[X] := OMap[A]; OUpvEp[X] := OUpvEpoch; OUpvBlk[X] := B;
+        end;
         Exit;
       end;
     opGetUpv:
@@ -3990,6 +4019,264 @@ begin
     ((OB[B].Term = otBr) and (OB[B].TermTest in [otbTagCmp, otbTruthyTag]));
 end;
 
+{ whether OAllocate gives the cached typed array views of the region's registers slots (OTASlot): no node that can
+  run code or allocate }
+function OTARegSlots: Boolean;
+var K: Integer;
+begin
+  for K := 0 to ONCount - 1 do
+    if ON[K].Op in [onEmbed, onNewObj] then Exit(False);
+  Result := True;
+end;
+
+{ the cached view typed array access node N reads its length and elements' address from, as OTAAddress picks it
+  (a loop's own slots: 1000000 + the loop's OLTC index; the region's slots of a register: that register), else -1 }
+function OTAView(N: Integer; RegSlots: Boolean): Integer;
+var C, R: Integer;
+begin
+  C := -1;
+  if (ON[N].PC >= 0) and (ON[N].PC < Length(OLTCOf)) then C := OLTCOf[ON[N].PC];
+  if (C >= 0) and (OLTC[C].Kind = Integer(ON[N].Imm)) then
+  begin
+    R := OLTC[C].R;
+    if not (RegSlots and (R < Length(OElemTA)) and (OElemTA[R] >= 0) and (OElemTA[R] = OLTC[C].Kind)) then
+      Exit(1000000 + C);
+  end;
+  R := ON[N].Reg;
+  if RegSlots and (R >= 0) and (R < Length(OElemTA)) and (OElemTA[R] >= 0) and (OElemTA[R] = Integer(ON[N].Imm)) then
+    Result := R
+  else Result := -1;
+end;
+
+{ double adds and subtracts whose result only a ToInt32 reads (x & m, x | 0, x ^ y ...), directly or through
+  others of them, with int operands or integral constants: the exact integer sum (each one below 2^53, so the double
+  arithmetic is exact) has the low 32 bits of the 32-bit wrapping sum, so they become int adds with no overflow
+  check (Imm 1) and the outermost one takes the ToInt32's node. Hashes such as seed = ((seed + K) + (seed << 12)) &
+  0xffffffff, whose int add overflowed into doubles. A node an exit or a phi reads is left as it is }
+procedure OTruncAdds;
+var B, T, N, M, Q, P, U, Pass: Integer; Changed: Boolean; Cnt, User, Refs, Bits: array of Integer;
+  Cand: array of Boolean; D: Double;
+  procedure Use(M, By: Integer);
+  begin
+    if (M < 0) or (M >= ONCount) then Exit;
+    Inc(Cnt[M]);
+    User[M] := By;
+  end;
+  function IsAddD(M: Integer): Boolean;
+  begin
+    Result := (M >= 0) and (M < ONCount) and (ON[M].Op in [onAddD, onSubD]) and not ON[M].Dead;
+  end;
+  { the double constant M as an integer below 2^32 in magnitude (Ok: it is one) }
+  function ConstInt(M: Integer; out V: Int64): Boolean;
+  begin
+    Result := False;
+    if (ON[M].Op <> onConst) or (ON[M].Kind <> vkDbl) then Exit;
+    D := PDouble(@ON[M].Imm)^;
+    if not ((D > -4294967296.0) and (D < 4294967296.0)) or (Frac(D) <> 0) then Exit;
+    V := Trunc(D);
+    if (V = 0) and (PInt64(@ON[M].Imm)^ <> 0) then Exit;   { (-0) }
+    Result := True;
+  end;
+  { operand M of a candidate: its bits of magnitude (-1: not one it can take) }
+  function OperandBits(M: Integer): Integer;
+  var V: Int64;
+  begin
+    Result := -1;
+    if (M < 0) or (M >= ONCount) then Exit;
+    if IsAddD(M) then begin if Cand[M] then Result := Bits[M]; Exit; end;
+    if (ON[M].Op = onI2D) and (ON[M].X >= 0) and (ON[ON[M].X].Kind = vkInt) then Exit(31);
+    if (ON[M].Op = onConst) and (ON[M].Kind = vkInt) then Exit(31);
+    if ConstInt(M, V) and (Cnt[M] = Refs[M]) then Exit(32);
+  end;
+  { operand M as an int node (after the candidates are known) }
+  function AsInt(M: Integer): Integer;
+  var V: Int64;
+  begin
+    Result := M;
+    if ON[M].Op = onI2D then
+    begin
+      Result := ON[M].X;
+      Dec(Cnt[M]);
+      if Cnt[M] = 0 then ON[M].Dead := True;
+    end
+    else if (ON[M].Op = onConst) and (ON[M].Kind = vkDbl) and ConstInt(M, V) then
+    begin
+      ON[M].Kind := vkInt;
+      ON[M].Imm := Int32(V and $FFFFFFFF);
+    end;
+  end;
+begin
+  SetLength(Cnt, ONCount); SetLength(User, ONCount); SetLength(Refs, ONCount); SetLength(Bits, ONCount);
+  SetLength(Cand, ONCount);
+  for N := 0 to ONCount - 1 do begin Cnt[N] := 0; User[N] := -1; Cand[N] := False; end;
+  { each node's uses, and its user when that is one node's X or Y (an exit's, a phi's or an embed's: -1) }
+  for B := 0 to OBCount - 1 do
+  begin
+    for T := 0 to High(OB[B].Phis) do
+    begin
+      N := OB[B].Phis[T];
+      for P := 0 to High(OB[B].Preds) do Use(OPhiArg[ON[N].PhiArgs + P], -1);
+    end;
+    for T := 0 to High(OB[B].Nodes) do
+    begin
+      N := OB[B].Nodes[T];
+      if OHasNodeX(ON[N].Op) then
+      begin
+        Use(ON[N].X, N);
+        if OHasNodeY(N) then Use(ON[N].Y, N);
+      end;
+      if ON[N].FS >= 0 then
+        for Q := ON[N].FS to ON[N].FS + ON[N].FSN - 1 do Use(OFS[Q].Node, -1);
+      if ON[N].Op = onEmbed then
+        for Q := ON[N].X to ON[N].X + ON[N].Y - 1 do Use(OFS[Q].Node, -1);
+    end;
+    if OTermHasFS(B) then
+      for Q := OB[B].TermFS to OB[B].TermFS + OB[B].TermFSN - 1 do Use(OFS[Q].Node, -1);
+    OTermNodes(B, Q, P);
+    Use(Q, -1); Use(P, -1);
+  end;
+  { the candidates: one use, by a ToInt32 or another candidate; operands it can take; at most 52 bits }
+  for N := 0 to ONCount - 1 do
+    if IsAddD(N) and (ON[N].FS < 0) and (Cnt[N] = 1) and (User[N] >= 0) then
+    begin
+      U := User[N];
+      Cand[N] := ((ON[U].Op = onD2I) and (ON[U].X = N)) or IsAddD(U);
+    end;
+  Pass := 0;
+  repeat
+    Changed := False;
+    Inc(Pass);
+    for N := 0 to ONCount - 1 do Refs[N] := 0;
+    for N := 0 to ONCount - 1 do
+      if Cand[N] then
+      begin
+        if (ON[N].X >= 0) and (ON[N].X < ONCount) then Inc(Refs[ON[N].X]);
+        if (ON[N].Y >= 0) and (ON[N].Y < ONCount) then Inc(Refs[ON[N].Y]);
+      end;
+    { (operands before their users: a pass in node order sees an operand's bits first, the fixpoint the rest) }
+    for N := 0 to ONCount - 1 do
+      if Cand[N] then
+      begin
+        P := OperandBits(ON[N].X);
+        Q := OperandBits(ON[N].Y);
+        if IsAddD(User[N]) and not Cand[User[N]] then P := -1;
+        if (P < 0) or (Q < 0) then begin Cand[N] := False; Changed := True; Continue; end;
+        if P < Q then P := Q;
+        if P + 1 > 52 then begin Cand[N] := False; Changed := True; Continue; end;
+        if Bits[N] <> P + 1 then begin Bits[N] := P + 1; Changed := True; end;
+      end;
+  until not Changed or (Pass > 64);
+  if Changed then Exit;
+  { into wrapping int adds; the outermost into its ToInt32's node }
+  for N := 0 to ONCount - 1 do
+    if Cand[N] then
+    begin
+      ON[N].X := AsInt(ON[N].X);
+      ON[N].Y := AsInt(ON[N].Y);
+      if ON[N].Op = onAddD then ON[N].Op := onAddI else ON[N].Op := onSubI;
+      ON[N].Kind := vkInt;
+      ON[N].Imm := 1;
+    end;
+  for N := 0 to ONCount - 1 do
+    if Cand[N] and (ON[User[N]].Op = onD2I) then
+    begin
+      U := User[N];
+      ON[U].Op := ON[N].Op;
+      ON[U].X := ON[N].X;
+      ON[U].Y := ON[N].Y;
+      ON[U].Imm := 1;
+      ON[N].Dead := True;
+    end;
+end;
+
+{ typed array accesses at x and then x + k (k 1 to 7, an int add of a constant) in one block through the same cached
+  view: the access at x also checks x + (the largest k) below the cached length, so that 0 <= x + k < length holds for
+  each later one, which then needs no check of its own (nor frame state) and addresses its element from x. The view
+  is cached for the whole loop (no code runs in it) or region, so its length cannot change in between. An add left
+  with no use is not emitted }
+procedure OTAGroups;
+const MAXL = 16;
+var B, T, N, X, Base, K, J, V, NL, Q, P: Integer; RegSlots: Boolean;
+  LN, LV, LB: array[0..MAXL - 1] of Integer; Adds: array of Integer; NAdds: Integer; Cnt: array of Integer;
+  procedure Count(M: Integer); begin if (M >= 0) and (M < ONCount) then Inc(Cnt[M]); end;
+begin
+  SetLength(OTAKMax, ONCount);
+  SetLength(OTADisp, ONCount);
+  for N := 0 to ONCount - 1 do begin OTAKMax[N] := 0; OTADisp[N] := 0; end;
+  RegSlots := OTARegSlots;
+  NAdds := 0;
+  for B := 0 to OBCount - 1 do
+  begin
+    NL := 0;
+    for T := 0 to High(OB[B].Nodes) do
+    begin
+      N := OB[B].Nodes[T];
+      if not (ON[N].Op in [onTAGet, onTASet]) then Continue;
+      V := OTAView(N, RegSlots);
+      if V < 0 then Continue;
+      X := ON[N].X;
+      Base := X; K := 0;
+      if (X >= 0) and (ON[X].Op = onAddI) and (ON[X].Imm = 0) and (ON[X].Kind = vkInt) and (ON[X].Y >= 0) and (ON[ON[X].Y].Op = onConst) and
+         (ON[ON[X].Y].Imm >= 1) and (ON[ON[X].Y].Imm <= 7) and (ON[X].X >= 0) and (ON[ON[X].X].Kind = vkInt) then
+      begin
+        Base := ON[X].X;
+        K := ON[ON[X].Y].Imm;
+      end;
+      if K = 0 then
+      begin
+        { (a failed check at this access already: none) }
+        if (NL < MAXL) and ((OFb(ON[N].PC) and ofbElem) = 0) then
+        begin
+          LN[NL] := N; LV[NL] := V; LB[NL] := Base; Inc(NL);
+        end;
+        Continue;
+      end;
+      for J := 0 to NL - 1 do
+        if (LV[J] = V) and (LB[J] = Base) and (Integer(ON[LN[J]].Imm) = Integer(ON[N].Imm)) then
+        begin
+          if K > OTAKMax[LN[J]] then OTAKMax[LN[J]] := K;
+          OTADisp[N] := K;
+          ON[N].X := Base;
+          ON[N].FS := -1; ON[N].FSN := 0;
+          if NAdds >= Length(Adds) then SetLength(Adds, NAdds * 2 + 8);
+          Adds[NAdds] := X; Inc(NAdds);
+          Break;
+        end;
+    end;
+  end;
+  if NAdds = 0 then Exit;
+  { the adds the accesses no longer read: not emitted when nothing else does (OAllocate's uses) }
+  SetLength(Cnt, ONCount);
+  for N := 0 to ONCount - 1 do Cnt[N] := 0;
+  for B := 0 to OBCount - 1 do
+  begin
+    for T := 0 to High(OB[B].Phis) do
+    begin
+      N := OB[B].Phis[T];
+      for P := 0 to High(OB[B].Preds) do Count(OPhiArg[ON[N].PhiArgs + P]);
+    end;
+    for T := 0 to High(OB[B].Nodes) do
+    begin
+      N := OB[B].Nodes[T];
+      if OHasNodeX(ON[N].Op) then
+      begin
+        Count(ON[N].X);
+        if OHasNodeY(N) then Count(ON[N].Y);
+      end;
+      if ON[N].FS >= 0 then
+        for Q := ON[N].FS to ON[N].FS + ON[N].FSN - 1 do Count(OFS[Q].Node);
+      if ON[N].Op = onEmbed then
+        for Q := ON[N].X to ON[N].X + ON[N].Y - 1 do Count(OFS[Q].Node);
+    end;
+    if OTermHasFS(B) then
+      for Q := OB[B].TermFS to OB[B].TermFS + OB[B].TermFSN - 1 do Count(OFS[Q].Node);
+    OTermNodes(B, Q, P);
+    Count(Q); Count(P);
+  end;
+  for J := 0 to NAdds - 1 do
+    if Cnt[Adds[J]] = 0 then ON[Adds[J]].Dead := True;
+end;
+
 procedure OAllocate;
 var Pos, K, B, J, N, S, P, W, NW, Ph, F, NClob: Integer; Changed, Cross: Boolean; Clob: array of Integer;
   LiveIn, LiveOut: array of array of QWord; Cur: array of QWord; Bits: QWord;
@@ -4233,14 +4520,14 @@ begin
     end;
     { an op without a guard whose operand dies at it (in a register of its class): the operand's register, the
       two-operand code then needs no copy (X, or Y of an op that commutes) }
-    if (ON[N].FS < 0) and (ON[N].Op in [onAddD, onSubD, onMulD, onDivD, onAndI, onOrI, onXorI, onShlI, onShrI,
-      onNotI, onNegD]) then
+    if (ON[N].FS < 0) and ((ON[N].Op in [onAddD, onSubD, onMulD, onDivD, onAndI, onOrI, onXorI, onShlI, onShrI,
+      onNotI, onNegD]) or ((ON[N].Op in [onAddI, onSubI]) and (ON[N].Imm = 1))) then
     begin
       S := -1;
       for K := 0 to NA - 1 do
         if (ON[Active[K]].Last = ON[N].First) and (ON[Active[K]].Loc < 100) and (IsX(Active[K]) = IsX(N)) and
            ((Active[K] = ON[N].X) or ((Active[K] = ON[N].Y) and (S < 0) and
-            (ON[N].Op in [onAddD, onMulD, onAndI, onOrI, onXorI]))) then
+            ((ON[N].Op in [onAddD, onMulD, onAndI, onOrI, onXorI]) or ((ON[N].Op = onAddI) and (ON[N].Imm = 1))))) then
           if (S < 0) or (Active[K] = ON[N].X) then S := K;
       if S >= 0 then
       begin
@@ -4330,11 +4617,13 @@ begin
   else Mov32RM(R, jSP, OSlot(V));
 end;
 
-{ GPR R (32 bits) into V's place }
+{ GPR R (32 bits) into V's place. A spill slot takes all 64 bits (the upper half is never read): the edge moves
+  copy slots with 64-bit loads, which a 32-bit store before them cannot forward to, a stall in each iteration of
+  a loop that carries the value }
 procedure OStoreG(V, R: Integer);
 begin
   if OInReg(V) then begin if ON[V].Loc <> R then begin JRex(False, R, 0, ON[V].Loc); JB($89); JModRR(R, ON[V].Loc); end; end
-  else Mov32MR(jSP, OSlot(V), R);
+  else MovMR(jSP, OSlot(V), R);
 end;
 
 { the flags of int (or bool) X - Y, each read where it is: a register, an immediate or a spill slot (X through ecx
@@ -4525,6 +4814,17 @@ begin
   OJccGuardFb(ccNE, N, ofbElem);
 end;
 
+{ log2 of a typed array kind's element size }
+function OTAShift(Kind: Int64): Integer;
+begin
+  case Kind of
+    taUint8, taUint8C, taInt8: Result := 0;
+    taInt16, taUint16: Result := 1;
+    taFloat64: Result := 3;
+  else Result := 2;
+  end;
+end;
+
 { typed array element node N: rax the view (checked: its kind, the index in rcx below its length, an ordinary
   buffer), then rdx the bytes' address (the element at rdx + rcx << size + DataOff). OLoadG's 32-bit moves leave
   rcx's upper half zero, so rcx indexes as it is }
@@ -4545,11 +4845,24 @@ begin
     { the entry's or the loop's length (0 when the buffer's bytes are not to be used directly) and elements'
       address }
     OLoadG(jCX, ON[N].X);
-    JRex(False, jCX, 0, jSP); JB($3B); JMem(jCX, jSP, S);   { cmp ecx, [rsp + S] }
-    OJccGuardFb(ccAE, N, ofbElem);
+    { (an access at x + k that an earlier access's check covers: x, below the length less k) }
+    if OTADisp[N] = 0 then
+    begin
+      JRex(False, jCX, 0, jSP); JB($3B); JMem(jCX, jSP, S);   { cmp ecx, [rsp + S] }
+      OJccGuardFb(ccAE, N, ofbElem);
+      if OTAKMax[N] > 0 then
+      begin
+        { x + the largest later k below the length too (x < length < 2^31: no wrap) }
+        JB($8D); JB($41); JB(OTAKMax[N]);                        { lea eax, [rcx + k] }
+        JRex(False, jAX, 0, jSP); JB($3B); JMem(jAX, jSP, S);   { cmp eax, [rsp + S] }
+        OJccGuardFb(ccAE, N, ofbElem);
+      end;
+    end;
     MovRM(jDX, jSP, S + 8);
     Exit;
   end;
+  { (OTAGroups covers only accesses through a cached view: a guard with no frame state, so OEmit drops the region) }
+  if OTADisp[N] <> 0 then begin OJccGuardFb(-1, N, ofbElem); Exit; end;
   OElemReceiver(N);
   if (ON[N].Reg >= Length(OElemTA)) or (OElemTA[ON[N].Reg] <> Integer(ON[N].Imm)) then
   begin
@@ -5150,12 +5463,15 @@ begin
       end;
     onAddI, onSubI, onAndI, onOrI, onXorI, onMulI:
       begin
+        { (an add only typed array accesses read, which OTAGroups gave its operand and constant) }
+        if ON[N].Dead then Exit;
         case ON[N].Op of
           onAddI: CC := $03; onSubI: CC := $2B; onAndI: CC := $23; onOrI: CC := $0B; onXorI: CC := $33;
         else CC := $AF;
         end;
         L := OBinI(N, CC, ON[N].Op in [onAddI, onAndI, onOrI, onXorI, onMulI]);
-        if ON[N].Op in [onAddI, onSubI, onMulI] then OJccGuard(ccO, N);
+        { (a wrapping one, OTruncAdds': no overflow check) }
+        if (ON[N].Op = onMulI) or ((ON[N].Op in [onAddI, onSubI]) and (ON[N].Imm = 0)) then OJccGuard(ccO, N);
         if ON[N].Op = onMulI then
         begin
           { a zero product of a negative operand is -0 }
@@ -5266,6 +5582,7 @@ begin
       end;
     onI2D:
       begin
+        if ON[N].Dead then Exit;
         if OInReg(N) then L := ON[N].Loc else L := 0;
         if OInReg(ON[N].X) then Cvt32ToX(L, ON[ON[N].X].Loc)
         else begin OLoadG(jAX, ON[N].X); Cvt32ToX(L, jAX); end;
@@ -5350,7 +5667,7 @@ begin
     onTAGet:
       begin
         OTAAddress(N, False);
-        D := PtrInt(@PBytes(nil)^.Data);
+        D := PtrInt(@PBytes(nil)^.Data) + (OTADisp[N] shl OTAShift(ON[N].Imm));
         case ON[N].Imm of
           taUint8, taUint8C: SibOp(0, False, [$0F, $B6], jAX, jDX, jCX, 0, D);
           taInt8: SibOp(0, False, [$0F, $BE], jAX, jDX, jCX, 0, D);
@@ -5374,7 +5691,7 @@ begin
     onTASet:
       begin
         OTAAddress(N, True);
-        D := PtrInt(@PBytes(nil)^.Data);
+        D := PtrInt(@PBytes(nil)^.Data) + (OTADisp[N] shl OTAShift(ON[N].Imm));
         case ON[N].Imm of
           taFloat64:
             begin
@@ -5789,6 +6106,36 @@ begin
         MovRI(jCX, VHole);
         AluRR($39, jAX, jCX, True);
         OJccGuardFb(ccE, N, ofbProp);
+      end;
+    onUpvSet:
+      begin
+        { the value tagged in rcx (OBox uses rcx: first), then the frame's closure's upvalue array (Aux2) and its cell
+          in rax; open: into the register it is open on, closed: into its value (as the baseline's opSetUpv), the
+          write barrier only for a register's value (a node's boxed number cannot point into the nursery) }
+        if ON[N].Y >= 0 then begin OBox(ON[N].Y); MovRR(jCX, jAX); end
+        else MovRM(jCX, jBX, (-1 - ON[N].Y) * 8);
+        MovRM(jAX, jR12, PtrInt(@PFrame(nil)^.Closure));
+        MovRI(jDX, PTR_MASK);
+        AluRR($21, jAX, jDX, True);
+        MovRM(jAX, jAX, PtrInt(@PObj(nil)^.Aux2));
+        AluRR($21, jAX, jDX, True);
+        MovRM(jAX, jAX, PtrInt(@PValueArray(nil)^.Data) + Integer(ON[N].Imm) * 8);
+        AluRR($21, jAX, jDX, True);
+        MovRM(jDX, jAX, PtrInt(@PUpval(nil)^.StackIndex));
+        AluRR($85, jDX, jDX, True);
+        L := JccFwd(ccS);
+        MovRFs(jAX, JitFsVStack);
+        MovMRIdx(jAX, jDX, 0, jCX);
+        CC := JmpFwd;
+        PatchHere(L);
+        MovMR(jAX, PtrInt(@PUpval(nil)^.Value), jCX);
+        if ON[N].Y < 0 then
+        begin
+          MovRR(jDX, jAX);
+          MovRR(jAX, jCX);
+          OBarrier;
+        end;
+        PatchHere(CC);
       end;
     onUpvGet:
       begin
@@ -8769,6 +9116,8 @@ begin
       if (OOpOf(OIns(K)) = opNewObj) and (OVRole[K] in [0, 2]) then OAllocSpec(K);
   for K := 0 to OVLen - 1 do
     if not (OVRole[K] in [1, 4]) and not OStaticOk(OOpOf(OIns(K))) and (OMathSpec[K] < 0) and (ODVSpec[K] = 0) and
+       { (an upvalue set of the frame's own closure: onUpvSet; an inlined callee's stays the baseline's) }
+       not ((OOpOf(OIns(K)) = opSetUpv) and (OVFrame[K] < 0)) and
        not ((OOpOf(OIns(K)) = opNewObj) and (OAllocCap[K] > 0)) and
        not ((OOpOf(OIns(K)) = opDefProp) and (ODefSlot[K] >= 0)) then
     begin
@@ -9111,6 +9460,8 @@ begin
     if OB[0].InKinds[R] = vkNone then OB[0].InKinds[R] := vkTag;
   if not OBuildSSA then Exit;
   if not OProfitable then Exit;
+  OTruncAdds;
+  OTAGroups;
   OAllocate;
   Code := OEmit;
   if Code = nil then Exit;
