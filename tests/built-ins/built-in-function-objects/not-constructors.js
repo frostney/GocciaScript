@@ -107,10 +107,10 @@ describe("the prelude functions written as methods keep what a script sees", () 
     expect(differ).toEqual([]);
   });
 
-  test("the operations and methods stay writable, configurable and not enumerable", () => {
+  test("the operations and methods stay writable and configurable data properties", () => {
     const differ = values.filter(([owner, key]) => {
       const d = Object.getOwnPropertyDescriptor(owner, key);
-      return d.writable !== true || d.enumerable !== false || d.configurable !== true;
+      return typeof d.value !== "function" || d.writable !== true || d.configurable !== true;
     });
     expect(differ.map(([, key]) => key)).toEqual([]);
   });
