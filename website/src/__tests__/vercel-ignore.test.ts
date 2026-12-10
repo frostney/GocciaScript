@@ -9,6 +9,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { EMPTY_GIT_CONFIG, gitEnv } from "./git-env";
 
 /** `scripts/vercel-ignore.sh` decides whether Vercel builds at all, so its
  *  failure modes are invisible until the site is already stale. These run the
@@ -54,38 +55,12 @@ function writeFixture(name: string, body: string): string {
   return fixtureUrl(name);
 }
 
-/** git's environment for every call here, the script's included: no global
- *  or system configuration (a machine's may sign commits or refuse `file://`)
- *  and no repository that a caller such as a git hook names. */
 const gitConfigDir = mkdtempSync(
   path.join(tmpdir(), "goccia-ignore-gitconfig-"),
 );
-const EMPTY_GIT_CONFIG = path.join(gitConfigDir, "empty.gitconfig");
 /** Where the script fetches from in a clone with no `origin`, unless a test
  *  names another address: nowhere, so no test reaches the network. */
 const NO_REPOSITORY = path.join(gitConfigDir, "no-repository");
-writeFileSync(EMPTY_GIT_CONFIG, "");
-const GIT_CALLER_VARIABLES = new Set([
-  "GIT_DIR",
-  "GIT_WORK_TREE",
-  "GIT_INDEX_FILE",
-  "GIT_CONFIG_PARAMETERS",
-  "GIT_CONFIG_COUNT",
-]);
-
-function gitEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
-  return {
-    ...Object.fromEntries(
-      Object.entries(process.env).filter(
-        ([name]) => !GIT_CALLER_VARIABLES.has(name),
-      ),
-    ),
-    NODE_ENV: process.env.NODE_ENV,
-    GIT_CONFIG_GLOBAL: EMPTY_GIT_CONFIG,
-    GIT_CONFIG_NOSYSTEM: "1",
-    ...extra,
-  };
-}
 
 function git(...args: string[]): void {
   const result = spawnSync("git", args, {
@@ -152,6 +127,12 @@ let docsChangeSha: string;
 let readmeChangeSha: string;
 let adrIndexChangeSha: string;
 let engineOnlySha: string;
+let fetchDeviceNetSha: string;
+let fetchDeviceCodecSha: string;
+let logoSha: string;
+let gitignoreSha: string;
+let unreadScriptSha: string;
+let lookalikeSha: string;
 
 beforeAll(() => {
   repo = mkdtempSync(path.join(tmpdir(), "goccia-ignore-repo-"));
@@ -171,6 +152,31 @@ beforeAll(() => {
   adrIndexChangeSha = commit("scripts/lib/adr-index.ts", "export {};\n");
   // An engine-only commit: nothing the site is built from.
   engineOnlySha = commit("source/units/Engine.pas", "unit Engine;\n");
+  // Files outside website/ that the site is also built from (#2875), one per
+  // commit, on a branch of their own: the production cases below take
+  // HEAD^, so main's last commit stays the engine-only one.
+  git("switch", "-q", "-c", "site-inputs");
+  // The playground's browser runner bundles both.
+  fetchDeviceNetSha = commit(
+    "scripts/lib/fetch-device-net.mjs",
+    "export {};\n",
+  );
+  fetchDeviceCodecSha = commit(
+    "scripts/lib/fetch-device-codec.mjs",
+    "export {};\n",
+  );
+  // README.md shows it, and the docs build bundles it.
+  logoSha = commit("logo.png", "png\n");
+  // Tailwind's source scan reads it.
+  gitignoreSha = commit(".gitignore", "build/\n");
+  // A file under scripts/lib/ that the site never reads.
+  unreadScriptSha = commit(
+    "scripts/lib/owned-temp-dir.js",
+    "module.exports = {};\n",
+  );
+  // A name that starts with a listed file's name but is another file.
+  lookalikeSha = commit("scripts/lib/fetch-device-net.mjs.bak", "old\n");
+  git("switch", "-q", "main");
 });
 
 afterAll(() => {
@@ -232,6 +238,63 @@ for (const cwdCase of CWD_CASES) {
       expect(output).toContain("Website or docs changes detected; building.");
       expect(code).toBe(1);
     });
+
+    for (const [what, before, after] of [
+      [
+        "the fetch device's net rules",
+        () => engineOnlySha,
+        () => fetchDeviceNetSha,
+      ],
+      [
+        "the fetch device's codec",
+        () => fetchDeviceNetSha,
+        () => fetchDeviceCodecSha,
+      ],
+      ["the logo README.md shows", () => fetchDeviceCodecSha, () => logoSha],
+      ["the repository's .gitignore", () => logoSha, () => gitignoreSha],
+    ] as const) {
+      test(`builds when ${what} changed`, () => {
+        const { code, output } = runIgnore(
+          {
+            VERCEL_GIT_PREVIOUS_SHA: before(),
+            VERCEL_GIT_COMMIT_SHA: after(),
+            GOCCIA_SKIP_RELEASE_CHECK: "1",
+          },
+          cwdCase.dir(),
+        );
+        expect(output).toContain("Website or docs changes detected; building.");
+        expect(code).toBe(1);
+      });
+    }
+
+    for (const [what, before, after] of [
+      // A directory entry such as scripts/lib would rebuild the site for it.
+      [
+        "a file under scripts/lib/ the site never reads",
+        () => gitignoreSha,
+        () => unreadScriptSha,
+      ],
+      // A pathspec that matched by prefix would rebuild the site for it.
+      [
+        "a file whose name only starts with a listed file's",
+        () => unreadScriptSha,
+        () => lookalikeSha,
+      ],
+    ] as const) {
+      test(`skips a commit that touches only ${what}`, () => {
+        const { code, output } = runIgnore(
+          {
+            VERCEL_GIT_PREVIOUS_SHA: before(),
+            VERCEL_GIT_COMMIT_SHA: after(),
+            GOCCIA_SKIP_RELEASE_CHECK: "1",
+          },
+          cwdCase.dir(),
+        );
+        expect(output).toContain("No website or docs changes detected");
+        expect(output).toContain("Skipping build.");
+        expect(code).toBe(0);
+      });
+    }
 
     test("skips a commit that touches only engine source", () => {
       const { code, output } = runIgnore(

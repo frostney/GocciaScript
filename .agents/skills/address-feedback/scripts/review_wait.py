@@ -480,6 +480,7 @@ def main() -> int:
                 try:
                     with StateLock(state_path, until=deadline):
                         expected_head.resume(state_path, "review", identity)
+                        pace_fn, not_before_fn = gh.pacing(False)
                         output = wait_for_transition(
                             kind="review",
                             identity=identity,
@@ -491,8 +492,8 @@ def main() -> int:
                             metrics=metrics,
                             transition_key=lambda value: review_transition_key(args.head, value),
                             change_precedes_terminal=True,
-                            pace=gh.pace,
-                            not_before=gh.not_before,
+                            pace=pace_fn,
+                            not_before=not_before_fn,
                             limits=gh,
                             wake_by=ExpectedHead.due,
                             keep={"expectedHead": expected_head},
