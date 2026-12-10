@@ -6074,6 +6074,10 @@ console.log("Enum member names repeated...");
     ["an enum in a function", 'console.log("start");\nconst f = () => {\n  enum E { A = 1, A = 2 }\n};\n',
       "A", 3, 19, []],
     ["an enum in a block", 'console.log("start");\n{\n  enum E { A = 1, A = 2 }\n}\n', "A", 3, 19, []],
+    ["an enum in a block that never runs", 'console.log("start");\nif (false) {\n  enum E { A = 1, A = 2 }\n}\n',
+      "A", 3, 19, []],
+    ["an enum in a class method that is never called",
+      'console.log("start");\nclass C {\n  m() {\n    enum E { A = 1, A = 2 }\n  }\n}\n', "A", 4, 21, []],
     ["an exported enum", 'console.log("start");\nexport enum E {\n  A = 1,\n  A = 2\n}\n', "A", 4, 3,
       ["--source-type=module"]],
     ["an enum in a module", enumOf("A = 1,\n  A = 2"), "A", 4, 3, ["--source-type=module"]],
@@ -6089,6 +6093,20 @@ console.log("Enum member names repeated...");
   const out = normalizeLineEndings(text.stdout.toString() + text.stderr.toString());
   if (!out.includes(`Suggestion: ${DUPLICATE_HINT}`))
     throw new Error(`${desc} should suggest "${DUPLICATE_HINT}", got: ${out}`);
+
+  // Text given to the Function constructor is parsed when the constructor is
+  // called: the code before the call has run, and the call throws the error.
+  const res = runLoaderJson(
+    'console.log("start");\ntry {\n  new Function("enum E { A = 1, A = 2 }");\n  console.log("made");\n} catch (e) {\n' +
+    '  console.log(e.name + "|" + e.message);\n}\n',
+    ["--unsafe-function-constructor"],
+  );
+  if (res.exitCode !== 0)
+    throw new Error(`a caught duplicate enum member from the Function constructor should exit 0, got ${res.exitCode}: ` +
+      JSON.stringify(res.json.error));
+  if (normalizeLineEndings(res.json.output) !== "start\nSyntaxError|Duplicate enum member 'A'\n")
+    throw new Error(`the Function constructor should throw the duplicate enum member error, got: ` +
+      JSON.stringify(res.json.output));
 }
 
 // -- Compiler early SyntaxErrors carry source positions -------------------------
