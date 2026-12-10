@@ -18,7 +18,8 @@ procedure InitJSON;
 implementation
 
 uses
-  SysUtils, Math, NumericText, Goccia.Core, Goccia.VM, Goccia.ObjModel, Goccia.BigIntV, Goccia.ThreadCleanupRegistry;
+  SysUtils, Math, NumericText, Goccia.Core, Goccia.VM, Goccia.ObjModel, Goccia.BigIntV, Goccia.ThreadCleanupRegistry,
+  Goccia.ThreadState;
 
 const
   okRawJSON = 28;   { 25.5.3 an object with [[IsRawJSON]]: frozen, null prototype, its rawJSON property }
@@ -1078,5 +1079,6 @@ begin
 end;
 
 initialization
+  {$I Goccia.JSON.ThreadState.inc}
   RegisterThreadvarCleanup(@GocciaJSONThreadvarCleanup);
 end.

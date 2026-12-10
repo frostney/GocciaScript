@@ -72,6 +72,28 @@ jobs:
         timeout-minutes: 30
         run: build/GocciaTestRunner -P tests --jobs=1 --timeout=0 --silent --output=engine-jit-test-results.json
 
+      - name: Run all JavaScript tests on engines cloned from an engine image, on every worker and with the JIT
+        # GOCCIA_CLONE=1 makes every engine a clone of one image of a bare engine (Goccia.Clone, ADR 0274), captured
+        # at the first engine; the runner refuses to start an engine if the image is refused. The first run has a
+        # worker per core (clones made side by side, the interpreter); the second has one worker and no per-file
+        # timeout, so compiled code runs in clones as in the step above. Each must say how many engines it cloned.
+        timeout-minutes: 30
+        # Each run's standard error goes to its own log, printed when the run fails and uploaded below.
+        run: |
+          for run in "engine-clone|--output=engine-clone-test-results.json" \
+            "engine-clone-jit|--jobs=1 --timeout=0 --output=engine-clone-jit-test-results.json"; do
+            name=${run%%|*}
+            args=${run#*|}
+            status=0
+            # shellcheck disable=SC2086 # args holds several options
+            GOCCIA_CLONE=1 build/GocciaTestRunner -P tests --silent --no-progress $args 2> "$name.log" || status=$?
+            if [ "$status" -ne 0 ] || ! grep -E '^GOCCIA_CLONE: [1-9][0-9]* engine\(s\) cloned$' "$name.log"; then
+              echo "::error::$name: the runner exited $status or cloned no engine; its standard error follows"
+              tail -n 200 "$name.log"
+              exit 1
+            fi
+          done
+
       - name: Upload results
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -83,6 +105,10 @@ jobs:
             engine-test-results.json
             engine-heap-snapshots.log
             engine-jit-test-results.json
+            engine-clone-test-results.json
+            engine-clone-jit-test-results.json
+            engine-clone.log
+            engine-clone-jit.log
 
   test262:
     # Two runs side by side, each on its own runner: the JIT at its default threshold, and at 1
@@ -382,6 +408,28 @@ jobs:
             -obuild/consecutive-engines-gcstress-test scripts/engine/consecutive-engines-gcstress-test.pas
           timeout 120 build/consecutive-engines-gcstress-test
 
+      - name: Engines cloned from an engine image run as built engines do, on fresh and reused threads, with the JIT and under GCStress
+        # scripts/engine/engine-image-test.pas: the main thread holds the JIT, so its clones must compile the hot
+        # function as its built engines do; a build that leaves a global pointing at its memory must be refused
+        # (it serves a module through the sandbox's resolver, so it links against the runner's units)
+        run: |
+          fixture=$(mktemp -d build/engine-image.XXXXXX)
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/runner -FU"$fixture" \
+            -o"$fixture/engine-image-test" scripts/engine/engine-image-test.pas
+          out=$(timeout 300 "$fixture/engine-image-test")
+          printf '%s\n' "$out"
+          grep -q '^main thread (GCStress False): .* compiled$' <<< "$out"
+          grep -q '^main thread (GCStress True): .* compiled$' <<< "$out"
+
+      - name: An engine image is refused over a memory manager installed after start-up, and engines are built
+        # scripts/engine/engine-image-manager-test.pas: the wrappers forward to the manager taken at start-up, which
+        # threads read with no barrier, so a later manager is never wrapped
+        run: |
+          fixture=$(mktemp -d build/engine-image-manager.XXXXXX)
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/runner -FU"$fixture" \
+            -o"$fixture/engine-image-manager-test" scripts/engine/engine-image-manager-test.pas
+          timeout 60 "$fixture/engine-image-manager-test"
+
       - name: Set-up leaves no intrinsic or host global young, and a local copy of each survives the first collection
         run: |
           fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
@@ -497,6 +545,13 @@ jobs:
           fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/runner -FU"$fixture" \
             -o"$fixture/sandbox-host-aborts-test" scripts/engine/sandbox-host-aborts-test.pas
           timeout 60 "$fixture/sandbox-host-aborts-test"
+
+      - name: Sandbox runs and their nested runs start as clones of an engine template and print what built engines print
+        run: |
+          fixture=$(mktemp -d build/sandbox-host-template.XXXXXX)
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/runner -FU"$fixture" \
+            -o"$fixture/sandbox-host-template-test" scripts/engine/sandbox-host-template-test.pas
+          timeout 120 "$fixture/sandbox-host-template-test"
 
       - name: Source and artifacts report the failing declaration's location
         run: |

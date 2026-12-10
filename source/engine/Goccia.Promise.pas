@@ -67,7 +67,8 @@ procedure SetAsyncContext(V: TValue);
 implementation
 
 uses
-  SysUtils, Math, Goccia.Error.Messages, Goccia.Instructions, Goccia.VM, Goccia.Weak;
+  SysUtils, Math, Goccia.Error.Messages, Goccia.Instructions, Goccia.VM, Goccia.Weak,
+  Goccia.ThreadState;
 
 const
   okPromise = 20;
@@ -1762,5 +1763,8 @@ procedure ResolvePendingPromise(P, V: TValue);
 begin
   ResolvePromise(P, V);
 end;
+
+initialization
+  {$I Goccia.Promise.ThreadState.inc}
 
 end.

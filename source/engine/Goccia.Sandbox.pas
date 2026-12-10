@@ -60,9 +60,12 @@ const
   MAX_ENCODE_DEPTH = 10000;
 
 threadvar
+  { thread-owned: SetSandbox installs the run's context before its engine exists }
   Box: TGocciaSandboxContext;
+  { thread-owned: reset by SetSandbox with the context }
   CeilingHit: Boolean;
   { a nested run's audit delivery failure ended this run (NestedFailure) }
+  { thread-owned: reset by SetSandbox with the context }
   AuditFailureHit: Boolean;
 
 { ---- the virtual file system as the thread's files ---- }

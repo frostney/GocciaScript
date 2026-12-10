@@ -60,7 +60,8 @@ procedure DiscardWeakCleanup(Mark: Int64);
 implementation
 
 uses
-  Generics.Collections, Goccia.VM;
+  Generics.Collections, Goccia.VM,
+  Goccia.ThreadState;
 
 const
   WEAK_MAGIC = $57454100;   { 'WEA' and the box kind in the low byte }
@@ -632,5 +633,8 @@ begin
   end;
   State^.CleanupPending := False;
 end;
+
+initialization
+  {$I Goccia.Weak.ThreadState.inc}
 
 end.

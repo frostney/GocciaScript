@@ -96,7 +96,8 @@ procedure FreeLazySources;
 implementation
 
 uses
-  Goccia.Instructions, Goccia.ThreadCleanupRegistry;
+  Goccia.Instructions, Goccia.ThreadCleanupRegistry,
+  Goccia.ThreadState;
 
 threadvar
   AllSources: array of TLazySource;
@@ -227,6 +228,7 @@ begin
 end;
 
 initialization
+  {$I Goccia.Lazy.ThreadState.inc}
   RegisterThreadvarCleanup(@GocciaLazyThreadvarCleanup);
   FreeLazyStubHook := @FreeLazyStub;
 end.

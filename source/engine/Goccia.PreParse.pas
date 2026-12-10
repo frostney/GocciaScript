@@ -336,7 +336,8 @@ function PreParseSource(const Src: UnicodeString; Goal: TParseGoal; Strict: Bool
 implementation
 
 uses
-  Goccia.RegExp.Engine, Goccia.EngineFault, Goccia.NestingLimit, Goccia.Error.Messages;
+  Goccia.RegExp.Engine, Goccia.EngineFault, Goccia.NestingLimit, Goccia.Error.Messages,
+  Goccia.ThreadState;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
   (`call U_$...`, for the AFL build, -Aas): called through a local copy, it is called through a register }
@@ -383,9 +384,11 @@ begin
   Result := AtomOfChars(PWideChar(W), Length(W));
 end;
 
+{ from the atom's address bits below 35 only (the 32 above its alignment), so an engine image's clone, whose heap sits
+  a multiple of 2^35 away from the one it was captured from, finds every key in the slot it was put in (ADR 0274) }
 function SpecSlot(A: PStr): Integer; inline;
 begin
-  Result := Integer((PtrUInt(A) * PtrUInt($9E3779B97F4A7C15)) shr 56);
+  Result := Integer(Cardinal(QWord(Cardinal(PtrUInt(A) shr 3)) * $9E3779B1) shr 24);
 end;
 
 procedure AddSpec(A: PStr; V: Byte);
@@ -3708,5 +3711,8 @@ begin
     P.Free;
   end;
 end;
+
+initialization
+  {$I Goccia.PreParse.ThreadState.inc}
 
 end.

@@ -15,7 +15,8 @@ procedure InitShadowRealm;
 implementation
 
 uses
-  SysUtils, Math, Goccia.Core, Goccia.Instructions, Goccia.VM, Goccia.Eval, Goccia.ObjModel, Goccia.Promise;
+  SysUtils, Math, Goccia.Core, Goccia.Instructions, Goccia.VM, Goccia.Eval, Goccia.ObjModel, Goccia.Promise,
+  Goccia.ThreadState;
 
 threadvar
   ShadowRealmProto: TValue;
@@ -276,5 +277,8 @@ begin
   DefineOwn(ShadowRealmProto, SymKey(SymToStringTagW), RootAt(TempTop - 1), pfConfigurable);
   PopRoots(1);
 end;
+
+initialization
+  {$I Goccia.ShadowRealm.ThreadState.inc}
 
 end.
