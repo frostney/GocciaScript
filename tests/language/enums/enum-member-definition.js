@@ -142,3 +142,11 @@ test("a declaration evaluated many times gives the same members in the same orde
   expect(Object.getOwnPropertyNames(last)).toEqual(["10", "b", "", "__proto__"]);
   expect(Object.getPrototypeOf(last)).toBe(null);
 });
+
+test("a property that an initializer adds through the enum's name is not a member", () => {
+  enum E { A = (E.extra = 5, 1), B = 2 }
+
+  expect([...E]).toEqual([["A", 1], ["B", 2]]);
+  expect(Object.getOwnPropertyNames(E)).toEqual(["A", "B"]);
+  expect(E.extra).toBe(undefined);
+});
