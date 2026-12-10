@@ -98,6 +98,7 @@ const
   SSuggestEnumName = 'Enums require a name: enum MyEnum { ... }';
   SSuggestEnumMemberName = 'Name an enum member with an identifier or a string literal (e.g., enum Color { Red = 0, "dark red" = 1 }); a number, a computed name, a template literal or a private name cannot name one';
   SSuggestEnumExplicitValues = 'GocciaScript enums require explicit values: MemberName = value';
+  SSuggestEnumDistinctMemberNames = 'Give each enum member a name of its own; an identifier and a string literal with the same text (A and "A") name the same member';
 
   // Classes and types
   SSuggestClassMemberSyntax = 'Class members can be methods, properties, or accessors. Type modifiers (public, private, readonly) are supported as comments';

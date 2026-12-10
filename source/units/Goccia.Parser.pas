@@ -10130,8 +10130,9 @@ var
   Members: TArray<TGocciaEnumMember>;
   MemberCount: Integer;
   Initializer: TGocciaExpression;
-  Line, Column, NameOffset: Integer;
+  Line, Column, NameOffset, MemberLine, MemberColumn: Integer;
   IsBinding: Boolean;
+  MemberNames: TOrderedStringMap<Boolean>;
 begin
   Line := Previous.Line;
   Column := Previous.Column;
@@ -10145,37 +10146,58 @@ begin
   MemberCount := 0;
   SetLength(Members, 0);
 
-  while not Check(gttRightBrace) and not IsAtEnd do
-  begin
-    // TC39 proposal-enum, Enum Member Names: an IdentifierName, a reserved
-    // word or an escaped one included, or a StringLiteral.
-    if not (Check(gttString) or IsIdentifierNameToken(Peek.TokenType)) then
-      raise TGocciaSyntaxError.Create('Expected enum member name', Peek.Line,
-        Peek.Column, FFileName, FSourceLines, SSuggestEnumMemberName);
-    // "An IdentifierReference in an enum member initializer may refer to the
-    // name of a prior declaration": a string that spells no identifier name
-    // ("%this", "a b", "") names nothing a later initializer can refer to.
-    // The lexer knows which identifier rules the source is read under; a
-    // parser made from a token list has none to ask, and there no string
-    // name binds.
-    if Check(gttString) then
-      IsBinding := Assigned(FLexer) and FLexer.IsIdentifierNameText(Peek.Lexeme)
-    else
-      IsBinding := True;
-    MemberName := Advance.Lexeme;
+  MemberNames := TOrderedStringMap<Boolean>.Create;
+  try
+    while not Check(gttRightBrace) and not IsAtEnd do
+    begin
+      // TC39 proposal-enum, Enum Member Names: an IdentifierName, a reserved
+      // word or an escaped one included, or a StringLiteral.
+      if not (Check(gttString) or IsIdentifierNameToken(Peek.TokenType)) then
+        raise TGocciaSyntaxError.Create('Expected enum member name', Peek.Line,
+          Peek.Column, FFileName, FSourceLines, SSuggestEnumMemberName);
+      // "An IdentifierReference in an enum member initializer may refer to the
+      // name of a prior declaration": a string that spells no identifier name
+      // ("%this", "a b", "") names nothing a later initializer can refer to.
+      // The lexer knows which identifier rules the source is read under; a
+      // parser made from a token list has none to ask, and there no string
+      // name binds.
+      if Check(gttString) then
+        IsBinding := Assigned(FLexer) and FLexer.IsIdentifierNameText(Peek.Lexeme)
+      else
+        IsBinding := True;
+      MemberLine := Peek.Line;
+      MemberColumn := Peek.Column;
+      MemberName := Advance.Lexeme;
 
-    Consume(gttAssign, 'Expected "=" after enum member name (enum members require explicit initializers)',
-      SSuggestEnumExplicitValues);
-    Initializer := Assignment;
+      Consume(gttAssign, 'Expected "=" after enum member name (enum members require explicit initializers)',
+        SSuggestEnumExplicitValues);
+      Initializer := Assignment;
 
-    Inc(MemberCount);
-    SetLength(Members, MemberCount);
-    Members[MemberCount - 1].Name := MemberName;
-    Members[MemberCount - 1].IsBinding := IsBinding;
-    Members[MemberCount - 1].Initializer := Initializer;
+      // TC39 proposal-enum, Enum Member Names: "An enum may not have duplicate
+      // member names." A name is its string value, the lexeme with its escapes
+      // resolved, so A, "A", \u0041 and "\u0041" are one name, while names
+      // that differ only in case or in Unicode normalization form are two.
+      // The name is compared once the member has parsed, as an import
+      // attribute's key is, so a member's own grammar error comes first; the
+      // error is reported at the member's name.
+      if MemberNames.ContainsKey(MemberName) then
+        raise TGocciaSyntaxError.Create(
+          Format('Duplicate enum member ''%s''', [MemberName]),
+          MemberLine, MemberColumn, FFileName, FSourceLines,
+          SSuggestEnumDistinctMemberNames);
+      MemberNames.Add(MemberName, True);
 
-    if not Match(gttComma) then
-      Break;
+      Inc(MemberCount);
+      SetLength(Members, MemberCount);
+      Members[MemberCount - 1].Name := MemberName;
+      Members[MemberCount - 1].IsBinding := IsBinding;
+      Members[MemberCount - 1].Initializer := Initializer;
+
+      if not Match(gttComma) then
+        Break;
+    end;
+  finally
+    MemberNames.Free;
   end;
 
   Consume(gttRightBrace, 'Expected "}" after enum members',
