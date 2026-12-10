@@ -505,3 +505,378 @@ esac
     expect(output).not.toContain("token-a");
   });
 });
+
+/** A branch's first deployment (#2927). Vercel leaves
+ *  `VERCEL_GIT_PREVIOUS_SHA` empty until a deployment of the branch has
+ *  succeeded, so the step compares the branch with where it left `main`,
+ *  fetched from `origin`, and not the last commit with its parent. These run
+ *  the script in clones of a throwaway upstream: full ones, and shallow ones
+ *  as Vercel makes them, so the fetches run. Its `main` changes a site file
+ *  after the branches left it, which a comparison with `main`'s tip would
+ *  count as the branch's own change. */
+describe("a branch's first deployment", () => {
+  let upstream: string;
+  let clones: string;
+  let mainStart: string;
+  let branchPoint: string;
+  let mainDocs: string;
+  let siteEarlyDocs: string;
+  let siteEarlyTip: string;
+  let noSiteTip: string;
+  let unrelatedTip: string;
+
+  function gitIn(cwd: string, args: string[], date?: string): string {
+    const result = spawnSync("git", args, {
+      cwd,
+      encoding: "utf8",
+      env: date
+        ? { ...process.env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date }
+        : process.env,
+    });
+    if (result.status !== 0) {
+      throw new Error(`git ${args.join(" ")} failed: ${result.stderr}`);
+    }
+    return result.stdout.trim();
+  }
+
+  /** Commits one file to `upstream` on the given day of January 2026. */
+  function commitOn(day: number, file: string, contents: string): string {
+    const target = path.join(upstream, file);
+    mkdirSync(path.dirname(target), { recursive: true });
+    writeFileSync(target, contents);
+    gitIn(upstream, ["add", "-A"]);
+    const date = `2026-01-${String(day).padStart(2, "0")}T12:00:00Z`;
+    gitIn(
+      upstream,
+      [
+        "-c",
+        "user.email=t@example.com",
+        "-c",
+        "user.name=T",
+        "commit",
+        "-q",
+        "-m",
+        file,
+      ],
+      date,
+    );
+    return gitIn(upstream, ["rev-parse", "HEAD"]);
+  }
+
+  /** A clone of one branch, `depth` commits deep (all of it when omitted),
+   *  as `git clone --depth=10` makes Vercel's. Returns its `website/`. */
+  function cloneOf(branch: string, depth?: number): string {
+    const dir = mkdtempSync(path.join(clones, `${branch}-`));
+    gitIn(clones, [
+      "clone",
+      "-q",
+      "--single-branch",
+      "--branch",
+      branch,
+      ...(depth === undefined ? [] : [`--depth=${depth}`]),
+      `file://${upstream}`,
+      dir,
+    ]);
+    return path.join(dir, "website");
+  }
+
+  function isShallow(website: string): string {
+    return gitIn(website, ["rev-parse", "--is-shallow-repository"]);
+  }
+
+  function firstDeployment(
+    branch: string,
+    sha: string,
+  ): Record<string, string> {
+    return {
+      VERCEL_ENV: "preview",
+      VERCEL_GIT_COMMIT_REF: branch,
+      VERCEL_GIT_COMMIT_SHA: sha,
+      GOCCIA_SKIP_RELEASE_CHECK: "1",
+    };
+  }
+
+  const leftMain = (base: string, tip: string) =>
+    `Comparing with ${base}: where this branch left main, whose tip is ${tip}, as the branch has no successful deployment yet.`;
+
+  beforeAll(() => {
+    upstream = mkdtempSync(path.join(tmpdir(), "goccia-ignore-upstream-"));
+    clones = mkdtempSync(path.join(tmpdir(), "goccia-ignore-clones-"));
+    gitIn(upstream, ["init", "-q", "-b", "main"]);
+    mainStart = commitOn(1, "website/package.json", "{}\n");
+    // Four days on, so a window from a day before the branch point leaves
+    // mainStart out and a clone that holds the branch point stays shallow.
+    branchPoint = commitOn(5, "source/units/Engine.pas", "unit Engine;\n");
+
+    // The issue's case: the site change, then a last commit that changes none.
+    gitIn(upstream, ["switch", "-q", "-c", "site-early", branchPoint]);
+    siteEarlyDocs = commitOn(10, "docs/guide.md", "# Guide\n");
+    siteEarlyTip = commitOn(10, "source/units/A.pas", "unit A;\n");
+
+    gitIn(upstream, ["switch", "-q", "-c", "no-site", branchPoint]);
+    commitOn(10, "source/units/B.pas", "unit B;\n");
+    noSiteTip = commitOn(10, "tests/b.js", "test('b', () => {});\n");
+
+    // `switch --orphan` starts with no commit and an empty tree.
+    gitIn(upstream, ["switch", "-q", "--orphan", "unrelated"]);
+    unrelatedTip = commitOn(10, "website/package.json", '{"x":1}\n');
+
+    gitIn(upstream, ["switch", "-q", "-f", "main"]);
+    mainDocs = commitOn(11, "docs/news.md", "# News\n");
+  });
+
+  afterAll(() => {
+    rmSync(upstream, { recursive: true, force: true });
+    rmSync(clones, { recursive: true, force: true });
+  });
+
+  test("builds a branch whose site change is in an earlier commit", () => {
+    const { code, output } = runIgnore(
+      firstDeployment("site-early", siteEarlyTip),
+      cloneOf("site-early"),
+    );
+    expect(output).toContain(leftMain(branchPoint, mainDocs));
+    expect(output).toContain("Website or docs changes detected; building.");
+    expect(code).toBe(1);
+  });
+
+  test("skips a branch that changed no site file, though main changed one since", () => {
+    const { code, output } = runIgnore(
+      firstDeployment("no-site", noSiteTip),
+      cloneOf("no-site"),
+    );
+    expect(output).toContain(leftMain(branchPoint, mainDocs));
+    expect(output).toContain("No website or docs changes detected");
+    expect(output).toContain("Skipping build.");
+    expect(code).toBe(0);
+  });
+
+  test("in a shallow clone, fetches main's newer commits once when they reach the branch point", () => {
+    const website = cloneOf("site-early", 3);
+    const { code, output } = runIgnore(
+      firstDeployment("site-early", siteEarlyTip),
+      website,
+    );
+    expect(output).toContain(leftMain(branchPoint, mainDocs));
+    expect(output).toContain("Website or docs changes detected; building.");
+    expect(code).toBe(1);
+    // The window sufficed, so the whole history was not fetched.
+    expect(isShallow(website)).toBe("true");
+  });
+
+  test("in a shallow clone, fetches main once: from a day before the clone's oldest commit, with automatic maintenance off", () => {
+    // Fetching main whole would take all its history, and a background
+    // `gc --auto` after a fetch makes the next fetch of a shallow clone fail.
+    // A stand-in `git` first on PATH logs each fetch and runs the real one.
+    const website = cloneOf("site-early", 3);
+    const stubDir = mkdtempSync(path.join(clones, "git-stub-"));
+    const fetchLog = path.join(stubDir, "fetches.log");
+    const realGit = spawnSync("sh", ["-c", "command -v git"], {
+      encoding: "utf8",
+    }).stdout.trim();
+    writeFileSync(
+      path.join(stubDir, "git"),
+      `#!/bin/sh
+case " $* " in *" fetch "*) printf '%s\\n' "$*" >> "$STUB_GIT_LOG" ;; esac
+exec "${realGit}" "$@"
+`,
+      { mode: 0o755 },
+    );
+    const { code } = runIgnore(
+      {
+        ...firstDeployment("site-early", siteEarlyTip),
+        PATH: `${stubDir}:${process.env.PATH ?? ""}`,
+        STUB_GIT_LOG: fetchLog,
+      },
+      website,
+    );
+    expect(code).toBe(1);
+    const since =
+      Number(gitIn(website, ["log", "-1", "--format=%ct", branchPoint])) -
+      86400;
+    expect(readFileSync(fetchLog, "utf8").split("\n").filter(Boolean)).toEqual([
+      `-c gc.auto=0 -c maintenance.auto=false fetch --quiet --no-tags --shallow-since=@${since} origin refs/heads/main`,
+    ]);
+  });
+
+  test("in a shallow clone that ends after the branch point, fetches the whole history", () => {
+    const website = cloneOf("site-early", 1);
+    const { code, output } = runIgnore(
+      firstDeployment("site-early", siteEarlyTip),
+      website,
+    );
+    expect(output).toContain(leftMain(branchPoint, mainDocs));
+    expect(output).toContain("Website or docs changes detected; building.");
+    expect(code).toBe(1);
+    expect(isShallow(website)).toBe("false");
+  });
+
+  test("in a shallow clone, skips a branch that changed no site file", () => {
+    const { code, output } = runIgnore(
+      firstDeployment("no-site", noSiteTip),
+      cloneOf("no-site", 1),
+    );
+    expect(output).toContain(leftMain(branchPoint, mainDocs));
+    expect(output).toContain("Skipping build.");
+    expect(code).toBe(0);
+  });
+
+  test("builds, and says why, when main cannot be fetched", () => {
+    const website = cloneOf("no-site", 1);
+    gitIn(website, [
+      "remote",
+      "set-url",
+      "origin",
+      `file://${path.join(clones, "missing")}`,
+    ]);
+    const { code, output } = runIgnore(
+      firstDeployment("no-site", noSiteTip),
+      website,
+    );
+    expect(output).toContain(
+      "Could not work out what this branch changed against main: fetching main from origin failed; building.",
+    );
+    expect(code).toBe(1);
+  });
+
+  test("builds, and says why, in a clone with no origin", () => {
+    // The throwaway repository at the top of this file has no remote at all.
+    const { code, output } = runIgnore(
+      {
+        VERCEL_GIT_COMMIT_SHA: engineOnlySha,
+        GOCCIA_SKIP_RELEASE_CHECK: "1",
+      },
+      path.join(repo, "website"),
+    );
+    expect(output).toContain(
+      "Could not work out what this branch changed against main: fetching main from origin failed; building.",
+    );
+    expect(code).toBe(1);
+  });
+
+  test("builds, and says why, for a branch that shares no history with main", () => {
+    const { code, output } = runIgnore(
+      firstDeployment("unrelated", unrelatedTip),
+      cloneOf("unrelated", 1),
+    );
+    expect(output).toContain(
+      "Could not work out what this branch changed against main: this branch shares no history with main; building.",
+    );
+    expect(code).toBe(1);
+  });
+
+  test("compares with the production branch GOCCIA_PRODUCTION_BRANCH names", () => {
+    const { code, output } = runIgnore(
+      {
+        ...firstDeployment("site-early", siteEarlyTip),
+        GOCCIA_PRODUCTION_BRANCH: "no-site",
+      },
+      cloneOf("site-early", 1),
+    );
+    expect(output).toContain(
+      `Comparing with ${branchPoint}: where this branch left no-site, whose tip is ${noSiteTip}, as the branch has no successful deployment yet.`,
+    );
+    expect(code).toBe(1);
+  });
+
+  test("compares a commit already on main with its parent", () => {
+    const { code, output } = runIgnore(
+      firstDeployment("copy-of-main", mainDocs),
+      cloneOf("main"),
+    );
+    expect(output).toContain(
+      `Comparing with ${branchPoint}: the commit before this one, which is already on main.`,
+    );
+    expect(output).toContain("Website or docs changes detected; building.");
+    expect(code).toBe(1);
+  });
+
+  test("a later deployment compares with the branch's last successful one, not with main", () => {
+    // Guard: the site change came before the last successful deployment, so
+    // only the commits since it count, as before #2927.
+    const { code, output } = runIgnore(
+      {
+        VERCEL_ENV: "preview",
+        VERCEL_GIT_COMMIT_REF: "site-early",
+        VERCEL_GIT_PREVIOUS_SHA: siteEarlyDocs,
+        VERCEL_GIT_COMMIT_SHA: siteEarlyTip,
+        GOCCIA_SKIP_RELEASE_CHECK: "1",
+      },
+      cloneOf("site-early", 1),
+    );
+    expect(output).toContain(
+      `Comparing with ${siteEarlyDocs}: the last successful deployment of this branch (VERCEL_GIT_PREVIOUS_SHA).`,
+    );
+    expect(output).toContain("Skipping build.");
+    expect(code).toBe(0);
+  });
+
+  describe("a production deployment, as before #2927", () => {
+    test("compares with VERCEL_GIT_PREVIOUS_SHA", () => {
+      const { code, output } = runIgnore(
+        {
+          VERCEL_ENV: "production",
+          VERCEL_GIT_COMMIT_REF: "main",
+          VERCEL_GIT_PREVIOUS_SHA: mainStart,
+          VERCEL_GIT_COMMIT_SHA: branchPoint,
+          GOCCIA_SKIP_RELEASE_CHECK: "1",
+        },
+        cloneOf("main"),
+      );
+      expect(output).toContain(
+        `Comparing with ${mainStart}: the last successful deployment of this branch (VERCEL_GIT_PREVIOUS_SHA).`,
+      );
+      expect(output).toContain("Skipping build.");
+      expect(code).toBe(0);
+    });
+
+    test("without VERCEL_GIT_PREVIOUS_SHA, builds a commit that changed a site file", () => {
+      const { code, output } = runIgnore(
+        {
+          VERCEL_ENV: "production",
+          VERCEL_GIT_COMMIT_REF: "main",
+          VERCEL_GIT_COMMIT_SHA: mainDocs,
+          GOCCIA_SKIP_RELEASE_CHECK: "1",
+        },
+        cloneOf("main"),
+      );
+      expect(output).toContain(
+        `Comparing with ${branchPoint}: the commit before this one (HEAD^), on a deployment of main with no VERCEL_GIT_PREVIOUS_SHA.`,
+      );
+      expect(output).toContain("Website or docs changes detected; building.");
+      expect(code).toBe(1);
+    });
+
+    test("without VERCEL_GIT_PREVIOUS_SHA, skips a commit that changed none", () => {
+      // The throwaway repository's last commit changes engine source only.
+      const { code, output } = runIgnore(
+        {
+          VERCEL_ENV: "production",
+          VERCEL_GIT_COMMIT_SHA: engineOnlySha,
+          GOCCIA_SKIP_RELEASE_CHECK: "1",
+        },
+        path.join(repo, "website"),
+      );
+      expect(output).toContain(
+        `Comparing with ${adrIndexChangeSha}: the commit before this one (HEAD^), on a deployment of main with no VERCEL_GIT_PREVIOUS_SHA.`,
+      );
+      expect(output).toContain("Skipping build.");
+      expect(code).toBe(0);
+    });
+
+    test("a deployment of main without VERCEL_ENV is one too", () => {
+      const { code, output } = runIgnore(
+        {
+          VERCEL_GIT_COMMIT_REF: "main",
+          VERCEL_GIT_COMMIT_SHA: engineOnlySha,
+          GOCCIA_SKIP_RELEASE_CHECK: "1",
+        },
+        path.join(repo, "website"),
+      );
+      expect(output).toContain(
+        `Comparing with ${adrIndexChangeSha}: the commit before this one (HEAD^), on a deployment of main with no VERCEL_GIT_PREVIOUS_SHA.`,
+      );
+      expect(code).toBe(0);
+    });
+  });
+});

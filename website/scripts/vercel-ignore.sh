@@ -4,11 +4,29 @@
 #   exit 1 → build
 #
 # Two reasons to build:
-#   1. A file the site is built from changed between the last built commit and
-#      this one: anything under website/, the repository Markdown that
+#   1. A file the site is built from changed between a base commit and this
+#      one: anything under website/, the repository Markdown that
 #      website/source.config.ts compiles into the docs (README.md and docs/),
 #      or scripts/lib/adr-index.ts, which generates the ADR index page's list.
 #      Checking website/ alone left docs-only merges off the live site.
+#      The base, and one log line naming it and why:
+#      - VERCEL_GIT_PREVIOUS_SHA, the last successful deployment of this
+#        branch, whenever Vercel sets it.
+#      - Otherwise, on a production deployment (VERCEL_ENV=production) or a
+#        deployment of the production branch, HEAD^: main takes squash
+#        merges, so a commit's parent holds everything before it.
+#      - Otherwise this is a branch with no successful deployment yet (Vercel
+#        leaves the variable empty then, and a skipped build is not a
+#        successful one): the merge base with the production branch
+#        (GOCCIA_PRODUCTION_BRANCH, default main), so every commit the branch
+#        made counts, not only its last. Vercel clones ten commits deep
+#        (git clone --depth=10, which fetches one branch), so the production
+#        branch is fetched from origin with its commits since this branch's
+#        oldest one in the clone, one fetch, and the whole history only when
+#        that does not reach the merge base. A target already on the
+#        production branch has nothing of its own and is compared with its
+#        parent. When no merge base can be found (no network, a failed fetch,
+#        no common history) the step builds and says why.
 #   2. The newest published stable release is not among the tags the *live*
 #      site vendored. Release commits touch only CHANGELOG.md, so reason 1
 #      never fires for them, and the playground kept serving whatever engine
@@ -38,7 +56,7 @@
 set -u
 
 target="${VERCEL_GIT_COMMIT_SHA:-HEAD}"
-base="${VERCEL_GIT_PREVIOUS_SHA:-HEAD^}"
+production_branch="${GOCCIA_PRODUCTION_BRANCH:-main}"
 # Pathspecs relative to the repository root, so they hold whether Vercel runs
 # this from website/ (its Root Directory) or from the root. Keep them in step
 # with what website/source.config.ts reads.
@@ -147,6 +165,81 @@ release_is_missing_from_site() {
   return 0
 }
 
+# `git fetch` with the given arguments. It never prompts for credentials and
+# prints nothing, not even its remote's address. Automatic maintenance stays
+# off: after a fetch it can run `gc --auto` in the background, which rewrites
+# .git/shallow, and the next fetch then fails with "shallow file has changed
+# since we read it".
+fetch_quietly() {
+  GIT_TERMINAL_PROMPT=0 git -c gc.auto=0 -c maintenance.auto=false \
+    fetch --quiet --no-tags "$@" >/dev/null 2>&1
+}
+
+# Set `base` to where this branch left the production branch and
+# `base_reason` to say so; on failure, `base_reason` says why.
+find_branch_base() {
+  base="" base_reason=""
+  if ! ensure_commit "$target"; then
+    base_reason="target commit $target is not available"
+    return 1
+  fi
+  target_sha="$(git rev-parse --verify --quiet "${target}^{commit}")"
+
+  shallow="$(git rev-parse --is-shallow-repository 2>/dev/null)"
+  oldest=""
+  if [ "$shallow" = "true" ]; then
+    oldest="$(git log --format=%ct "$target_sha" 2>/dev/null | sort -n | head -n 1)"
+  fi
+  if [ -n "$oldest" ]; then
+    # The production branch's commits since a day before the oldest commit of
+    # this branch the clone holds; the day covers committers' clock skew.
+    fetch_quietly --shallow-since="@$((oldest - 86400))" origin \
+      "refs/heads/${production_branch}"
+  else
+    fetch_quietly origin "refs/heads/${production_branch}"
+  fi || {
+    base_reason="fetching ${production_branch} from origin failed"
+    return 1
+  }
+  production_tip="$(git rev-parse --verify --quiet 'FETCH_HEAD^{commit}')"
+
+  if ! base="$(git merge-base "$production_tip" "$target_sha" 2>/dev/null)" &&
+    [ "$shallow" = "true" ]; then
+    # Not reached within that window: fetch both histories whole.
+    fetch_quietly --unshallow origin "$production_tip" "$target_sha" || {
+      base_reason="fetching the whole history of ${production_branch} failed"
+      return 1
+    }
+    base="$(git merge-base "$production_tip" "$target_sha" 2>/dev/null)"
+  fi
+  if [ -z "$base" ]; then
+    base_reason="this branch shares no history with ${production_branch}"
+    return 1
+  fi
+
+  if [ "$base" = "$target_sha" ]; then
+    # Already on the production branch, so no change of its own: compare the
+    # commit's own change, as a production deployment does.
+    base="${target_sha}^"
+    base_reason="the commit before this one, which is already on ${production_branch}"
+  else
+    base_reason="where this branch left ${production_branch}, whose tip is ${production_tip}, as the branch has no successful deployment yet"
+  fi
+  return 0
+}
+
+if [ -n "${VERCEL_GIT_PREVIOUS_SHA:-}" ]; then
+  base="$VERCEL_GIT_PREVIOUS_SHA"
+  base_reason="the last successful deployment of this branch (VERCEL_GIT_PREVIOUS_SHA)"
+elif [ "${VERCEL_ENV:-}" = "production" ] ||
+  [ "${VERCEL_GIT_COMMIT_REF:-}" = "$production_branch" ]; then
+  base="HEAD^"
+  base_reason="the commit before this one (HEAD^), on a deployment of ${production_branch} with no VERCEL_GIT_PREVIOUS_SHA"
+elif ! find_branch_base; then
+  echo "Could not work out what this branch changed against ${production_branch}: ${base_reason}; building."
+  exit 1
+fi
+
 if ! ensure_commit "$base"; then
   echo "Previous commit $base is not available; building."
   exit 1
@@ -156,6 +249,8 @@ if ! ensure_commit "$target"; then
   echo "Target commit $target is not available; building."
   exit 1
 fi
+
+echo "Comparing with $(git rev-parse --verify --quiet "${base}^{commit}"): ${base_reason}."
 
 if ! git diff --quiet "$base" "$target" -- "${site_paths[@]}"; then
   echo "Website or docs changes detected; building."

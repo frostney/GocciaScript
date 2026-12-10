@@ -175,6 +175,31 @@ skipped. They also run
 scripts' `fetch` through the device, with the stand-in answering, and
 Intl with ICU's data when `GOCCIA_WASM_ICU_DATA` names the file.
 
+### Which commits are built
+
+Vercel runs `scripts/vercel-ignore.sh` before every build, production and
+pull request previews alike. It builds when a file the site is built from
+(`site_paths` in the script: `website/`, `README.md`, `docs/` and
+`scripts/lib/adr-index.ts`) differs between a base commit and the deployed
+one, or when a release is missing from the site (below). The base:
+
+- `VERCEL_GIT_PREVIOUS_SHA`, the last successful deployment of the branch,
+  whenever Vercel sets it.
+- On a production deployment without it (`VERCEL_ENV=production`, or a
+  deployment of `main`), the commit's parent.
+- On a branch with no successful deployment yet, for which Vercel leaves that
+  variable empty (a skipped build is no successful deployment), the commit
+  where the branch left `main` (`GOCCIA_PRODUCTION_BRANCH` names another
+  branch). So a pull request's first preview is built when any of its commits
+  changed a site file, not only its last. Vercel's clone is ten commits deep,
+  so the step fetches `main` from `origin`: its commits since the branch's
+  oldest one in the clone, and its whole history only when that does not
+  reach the branch point. When the branch point cannot be found (a failed
+  fetch, a branch with no history in common with `main`), it builds.
+
+The step's log names the base it compared with and why, in a line starting
+`Comparing with`, before the line with its decision.
+
 ### Releases reach the site
 
 A release commit touches only `CHANGELOG.md`, so `scripts/vercel-ignore.sh`
