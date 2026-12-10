@@ -147,6 +147,14 @@ describe("toMatchObject", () => {
       }
     }
     expect(new Box()).toMatchObject({ size: 3 });
+  });
+
+  test("rejects an expected value that differs from a getter on the prototype", () => {
+    class Box {
+      get size() {
+        return 3;
+      }
+    }
     expect(new Box()).not.toMatchObject({ size: 4 });
   });
 
@@ -154,7 +162,27 @@ describe("toMatchObject", () => {
     const e = new DOMException("m", "AbortError");
     expect(Object.keys(e)).toEqual([]);
     expect(e).toMatchObject({ name: "AbortError", message: "m", code: 20 });
-    expect(e).not.toMatchObject({ code: 8 });
+  });
+
+  test("rejects a DOMException code that differs", () => {
+    expect(new DOMException("m", "AbortError")).not.toMatchObject({ code: 8 });
+  });
+
+  test("does not read through a function in the prototype chain", () => {
+    const f = () => {};
+    f.x = 1;
+    expect(Object.create(f)).not.toMatchObject({ x: 1 });
+  });
+
+  test("reads a property inherited from a null-prototype object", () => {
+    const base = Object.assign(Object.create(null), { x: 1 });
+    expect(Object.create(base)).toMatchObject({ x: 1 });
+  });
+
+  test("reads an own property of a function", () => {
+    const f = () => {};
+    f.x = 1;
+    expect(f).toMatchObject({ x: 1 });
   });
 
   test("does not count a property inherited from Object.prototype", () => {

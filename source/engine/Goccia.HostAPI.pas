@@ -3187,6 +3187,26 @@ begin
   Result := True;
 end;
 
+{ errorHeader(e): [name, message], the ones an error made by newError was made with, or undefined for any other value;
+  the prelude's report of an uncaught error falls back to it where name and message are not string data properties,
+  as the host's own printers do (Goccia.Embed ThrownText), and no getter or trap runs }
+function Host_ErrorHeader(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var Nm, Msg: UnicodeString;
+begin
+  Res := VUndefined;
+  Result := True;
+  if (Argc < 1) or not ErrorHeader(Args[1], Nm, Msg) then Exit;
+  PushRoot(MkPtr(NewArray(0, 2)));
+  PushRoot(StrFromUnicode(Nm));
+  ArrayPush(ObjOf(RootAt(TempTop - 2)), RootAt(TempTop - 1));
+  PopRoots(1);
+  PushRoot(StrFromUnicode(Msg));
+  ArrayPush(ObjOf(RootAt(TempTop - 2)), RootAt(TempTop - 1));
+  PopRoots(1);
+  Res := RootAt(TempTop - 1);
+  PopRoots(1);
+end;
+
 // nameProxy(proxy, name): records the built-in function name of a prelude interface-object Proxy (DOMException, Blob,
 // File) so Function.prototype.toString prints "function <name>() { [native code] }" without running traps or getters
 // and without changing script-created Proxies. The atom lives outside the collected heap. A Proxy that is not
@@ -3800,6 +3820,7 @@ begin
   DefineNative(RootAt(TempTop - 1), 'promiseState', Host_PromiseState, 1);
   DefineNative(RootAt(TempTop - 1), 'protoFrom', Host_ProtoFrom, 2);
   DefineNative(RootAt(TempTop - 1), 'newError', Host_NewError, 3);
+  DefineNative(RootAt(TempTop - 1), 'errorHeader', Host_ErrorHeader, 1);
   DefineNative(RootAt(TempTop - 1), 'nameProxy', Host_NameProxy, 2);
   DefineFetchNatives(RootAt(TempTop - 1));
   if SandboxActive then DefineSandboxNatives(RootAt(TempTop - 1));

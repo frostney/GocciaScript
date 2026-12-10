@@ -99,6 +99,21 @@ describe("reporting an exception", () => {
     expect(event.lineno > 0).toBe(true);
   });
 
+  test("a DOMException thrown by a listener is reported with its name and message", () => {
+    const { events, stop } = listen();
+    const target = new EventTarget();
+    target.addEventListener("ping", () => {
+      throw new DOMException("from a listener", "DataCloneError");
+    });
+    try {
+      target.dispatchEvent(new Event("ping"));
+    } finally {
+      stop();
+    }
+    expect(events.length).toBe(1);
+    expect(events[0].message).toBe("Uncaught DataCloneError: from a listener");
+  });
+
   test("a timer callback's exception is reported", async () => {
     const { events, stop } = listen();
     const error = new Error("from a timer");

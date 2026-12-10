@@ -1,5 +1,5 @@
 /*---
-description: A DOMException instance has no own name, message or code; Web IDL makes them getters on DOMException.prototype
+description: A DOMException instance has no own name, message or code, whichever way its own properties are listed; Web IDL makes them getters on DOMException.prototype
 features: [DOMException]
 ---*/
 
@@ -30,15 +30,5 @@ describe("DOMException instance properties", () => {
     expect(Object.keys(e)).toEqual([]);
     expect(e instanceof SubException).toBe(true);
     expect([e.name, e.message, e.code]).toEqual(["NotFoundError", "m", 8]);
-  });
-
-  test("Error.prototype.toString reads name and message through the getters", () => {
-    expect(Error.prototype.toString.call(new DOMException("m", "AbortError"))).toBe("AbortError: m");
-  });
-
-  test("a structuredClone copy has no own name, message or code", () => {
-    const clone = structuredClone(new DOMException("m", "DataCloneError"));
-    expect(Object.keys(clone)).toEqual([]);
-    expect([clone.name, clone.message, clone.code]).toEqual(["DataCloneError", "m", 25]);
   });
 });

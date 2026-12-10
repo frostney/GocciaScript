@@ -118,6 +118,13 @@ const CROSS_SURFACE_CONTRACT_ALLOWLIST = new Map<string, AllowlistEntry>([
     },
   ],
   [
+    "tests/built-ins/DOMException/no-own-name-message-code.js",
+    {
+      reason:
+        "one Web IDL contract that a DOMException's readonly attributes name, message and code are prototype getters, so an instance has no own property for them, across Object.getOwnPropertyNames, Object.keys, Object.entries, JSON.stringify, object spread and a subclass instance",
+    },
+  ],
+  [
     "tests/built-ins/Goccia/gc/native-memory/dictionary-shapes.js",
     {
       reason:

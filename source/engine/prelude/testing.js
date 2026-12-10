@@ -673,10 +673,13 @@
 
     // toMatchObject: the expected shape describes a subset of the actual value's keys, own or inherited from a
     // prototype other than Object.prototype (Vitest's and Jest's hasPropertyInObject), so an accessor a class or an
-    // interface defines on its prototype, such as DOMException's name, counts
+    // interface defines on its prototype, such as DOMException's name, counts. As there, the walk goes through objects
+    // only: a function in the prototype chain ends it. The value's own keys count for a function too, as they did before
+    // the walk (Vitest's helper would not look at a function at all)
     const ObjectPrototype = Object.prototype;
     function hasPropertyInObject(o, k) {
-      for (let p = o; isObject(p) && p !== ObjectPrototype; p = ObjectGetPrototypeOf(p))
+      if (ObjectPrototypeHasOwnProperty(o, k)) return true;
+      for (let p = ObjectGetPrototypeOf(o); p !== null && typeof p === 'object' && p !== ObjectPrototype; p = ObjectGetPrototypeOf(p))
         if (ObjectPrototypeHasOwnProperty(p, k)) return true;
       return false;
     }

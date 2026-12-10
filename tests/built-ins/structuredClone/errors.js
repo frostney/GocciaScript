@@ -112,6 +112,12 @@ test("a DOMException clone keeps the original's stack", () => {
   expect(clone.stack).toBe(exception.stack);
 });
 
+test("a DOMException clone has no own name, message or code", () => {
+  const clone = structuredClone(new DOMException("m", "DataCloneError"));
+  expect(Object.keys(clone)).toEqual([]);
+  expect([clone.name, clone.message, clone.code]).toEqual(["DataCloneError", "m", 25]);
+});
+
 // a DOMException's name and message are getters on DOMException.prototype with no setter, so a test replaces one with an
 // own data property that shadows it
 const shadow = (e, key, value) => {

@@ -94,6 +94,67 @@ describe("reportError", () => {
     expect(events[0].filename).toBe("");
   });
 
+  test("reports a DOMException with the name and message it was made with", () => {
+    // a DOMException's name and message are getters on its prototype, not data properties
+    const events = report(new DOMException("boom", "AbortError"));
+    expect(events.length).toBe(1);
+    expect(events[0].message).toBe("Uncaught AbortError: boom");
+  });
+
+  test("reports a DOMException the engine made with its name and message", () => {
+    const reason = AbortSignal.abort().reason;
+    const events = report(reason);
+    expect(events[0].message).toBe(`Uncaught ${reason.name}: ${reason.message}`);
+    expect(reason.name).toBe("AbortError");
+    expect(reason.message === "").toBe(false);
+  });
+
+  test("reports a DOMException without an empty message as its name alone", () => {
+    const events = report(new DOMException("", "AbortError"));
+    expect(events[0].message).toBe("Uncaught AbortError");
+  });
+
+  test("reports an own string data property of a DOMException before the name it was made with", () => {
+    const exception = new DOMException("boom", "AbortError");
+    Object.defineProperty(exception, "name", { value: "Own" });
+    expect(report(exception)[0].message).toBe("Uncaught Own: boom");
+  });
+
+  test("runs no getter a script put on DOMException.prototype in place of name", () => {
+    let reads = 0;
+    const exception = new DOMException("boom", "AbortError");
+    const original = Object.getOwnPropertyDescriptor(DOMException.prototype, "name");
+    Object.defineProperty(DOMException.prototype, "name", {
+      get() {
+        reads += 1;
+        return "FromPrototype";
+      },
+      configurable: true,
+    });
+    let events;
+    try {
+      events = report(exception);
+    } finally {
+      Object.defineProperty(DOMException.prototype, "name", original);
+    }
+    expect(reads).toBe(0);
+    expect(events[0].message).toBe("Uncaught AbortError: boom");
+  });
+
+  test("runs no getter a script put on a DOMException instance in place of message", () => {
+    let reads = 0;
+    const exception = new DOMException("boom", "AbortError");
+    Object.defineProperty(exception, "message", {
+      get() {
+        reads += 1;
+        return "from the instance";
+      },
+    });
+    const events = report(exception);
+    expect(reads).toBe(0);
+    expect(events[0].message).toBe("Uncaught AbortError: boom");
+  });
+
   test("locates an error whose stack has empty lines, reading no index of String.prototype", () => {
     let reads = 0;
     Object.defineProperty(String.prototype, "-1", {

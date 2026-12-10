@@ -386,6 +386,11 @@ describe("toEqual", () => {
     const e = new DOMException("m");
     expect(e.name).toBe(new Error("m").name);
     expect(e).not.toEqual(new Error("m"));
+  });
+
+  test("does not equate an Error with a DOMException of the same name and message", () => {
+    const e = new DOMException("m");
+    expect(e.name).toBe(new Error("m").name);
     expect(new Error("m")).not.toEqual(e);
   });
 
@@ -396,6 +401,14 @@ describe("toEqual", () => {
       }
     }
     expect(new TaggedError("m")).not.toEqual(new Error("m"));
+  });
+
+  test("equates errors whose Symbol.toStringTag is the same", () => {
+    class TaggedError extends Error {
+      get [Symbol.toStringTag]() {
+        return "Tagged";
+      }
+    }
     expect(new TaggedError("m")).toEqual(new TaggedError("m"));
   });
 
