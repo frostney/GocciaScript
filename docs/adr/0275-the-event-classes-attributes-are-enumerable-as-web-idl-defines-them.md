@@ -52,8 +52,9 @@ The 22 attributes are enumerable, as Web IDL defines them: `type`, `target`, `sr
 `Event.prototype`, `detail` on `CustomEvent.prototype`, `message`, `filename`, `lineno`, `colno` and `error` on
 `ErrorEvent.prototype`, `aborted`, `reason` and `onabort` on `AbortSignal.prototype`, and `signal` on
 `AbortController.prototype`. Only `enumerable` changes: each getter, setter and `configurable` stay as they were. The
-prelude names them in the same `webIDL` calls that name the operations, in the order they are defined, so
-`Object.keys` lists a prototype's attributes before its operations and constants.
+prelude names them in the same `webIDL` calls that name the operations. `webIDL` changes the flag and nothing else, so
+a prototype's keys keep the order in which its class defines its members: the attributes come first on four of the five
+prototypes, and `AbortSignal.prototype`'s keys are `aborted`, `reason`, `throwIfAborted`, `onabort`.
 
 `constructor` and the symbol-keyed members (`Symbol.toStringTag`) stay not enumerable, as Web IDL has them.
 
@@ -74,10 +75,13 @@ Measured with a probe on a build of `main` and on a build with this change, with
 - The walk over the sixteen interfaces prints 172 of 172 members enumerable. Bun has all 22 enumerable; Node has all but
   `AbortSignal.prototype.reason` and has no global `ErrorEvent`.
 - `Object.keys` of `Event.prototype`, `CustomEvent.prototype`, `ErrorEvent.prototype`, `AbortSignal.prototype` and
-  `AbortController.prototype` now lists the attributes, in the order they are defined, before the operations and the
-  phase constants; `ErrorEvent.prototype`'s was empty.
-- `for...in` over an event, a signal or a controller (`--compat-for-in-loop`) now lists the attributes in front of the
-  operations and constants it listed, as it does in Bun and Node.
+  `AbortController.prototype` now lists the attributes with the operations and the phase constants, in the order the
+  members are defined: `Event.prototype`'s twelve attributes come before its operations and constants, and
+  `AbortSignal.prototype`'s keys are `aborted`, `reason`, `throwIfAborted`, `onabort`. `ErrorEvent.prototype`'s list
+  was empty.
+- `for...in` over an event, a signal or a controller (`--compat-for-in-loop`) now lists the attributes too, in that
+  order, with an event's own `isTrusted` first. Bun and Node list them as well; the order of the names differs between
+  the three runtimes.
 - An instance has no own property from the 22, so `Object.keys`, `{ ...x }`, `Object.assign({}, x)`,
   `JSON.stringify(x)` and `console.log(x)` of a signal and a controller give what they gave before (`[]`, `{}`, `{}`,
   `{}` and `{}`).
@@ -92,3 +96,8 @@ Measured with a probe on a build of `main` and on a build with this change, with
   for `AbortSignal.prototype`, whose first key there is the attribute `aborted` (a `TypeError`), and throws a
   `DataCloneError` for `Event.prototype`, whose first key there is the operation `initEvent`. Bun throws a
   `DataCloneError` ("The object can not be cloned.") for both, although both start with an attribute there.
+  `structuredClone` of `CustomEvent.prototype` and `AbortController.prototype` changes the same way, and of
+  `ErrorEvent.prototype`, which had no enumerable member and cloned as `{}`, throws the `TypeError` too. An event, a
+  signal or a controller itself is still a `DataCloneError`.
+- The test library's `toEqual` compares own enumerable properties, so an event no longer equals `{}`; it equals
+  `{ isTrusted: false }`, and two events still equal each other.
