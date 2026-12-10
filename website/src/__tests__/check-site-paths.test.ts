@@ -9,6 +9,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 
 import {
   readSitePaths,
@@ -144,6 +145,24 @@ describe("readSitePaths", () => {
       ":(top)website",
       ":(top)scripts/lib/a b.mjs",
     ]);
+  });
+
+  test("refuses a script that sets or changes the list after its assignment", () => {
+    const script = path.join(siteRepo({}, []), "later.sh");
+    writeFileSync(
+      script,
+      [
+        "# site_paths, in a comment, changes nothing.",
+        'site_paths=(":(top)website")',
+        // biome-ignore lint/suspicious/noTemplateCurlyInString: bash expands it.
+        'git diff -- "${site_paths[@]}"',
+        '  site_paths+=(":(top)docs")',
+        "",
+      ].join("\n"),
+    );
+    expect(() => readSitePaths(script)).toThrow(
+      "site_paths may be set or changed outside its assignment, on line 4",
+    );
   });
 
   test("refuses a script with two assignments", () => {
@@ -533,7 +552,6 @@ describe("sitePathViolations", () => {
           "",
           "![logo](../logo.png)",
           "![remote](https://example.com/badge.svg)",
-          "![public](/from-public.png)",
           "",
         ].join("\n"),
         "logo.png": "png\n",
@@ -545,48 +563,91 @@ describe("sitePathViolations", () => {
     ]);
   });
 
-  test("fails on an MDX file's import or export statement, not on one in a code block", () => {
+  test("resolves an image as the bundler resolves the import Fumadocs writes for it", () => {
     const site = siteRepo(
       {
         "website/src/lib/docs.ts":
-          'import * as page from "../../../docs/page.mdx?collection=docs";\nexport { page };\n',
-        "docs/page.mdx": [
-          'import { Note } from "../scripts/note.tsx"',
-          "",
-          "# Page",
-          "",
-          "export const meta = { title: 'Page' }",
-          "",
-          "```js",
-          'import x from "./x.mjs"',
-          "```",
-          "",
-          "![logo](../logo.png)",
-          "",
-        ].join("\n"),
-        "scripts/note.tsx": "export const Note = 1;\n",
-        "logo.png": "png\n",
+          'import * as page from "../../../docs/page.md?collection=docs";\nexport { page };\n',
+        "docs/page.md": "written below, once the repository's path is known\n",
+        "scripts/gen.ts": "export {};\n",
+        "scripts/dir/index.ts": "export {};\n",
+        "assets/by-url.png": "png\n",
       },
-      [...COVERS_SITE, ":(top)docs", ":(top)logo.png"],
+      [...COVERS_SITE, ":(top)docs", ":(top)scripts"],
+    );
+    const byUrl = pathToFileURL(path.join(site, "..", "assets", "by-url.png"));
+    writeFileSync(
+      path.join(site, "..", "docs", "page.md"),
+      [
+        "![code](../scripts/gen)",
+        "",
+        "![dir](../scripts/dir)",
+        "",
+        `![file](${byUrl.href})`,
+        "",
+      ].join("\n"),
     );
     expect(sitePathViolations(site)).toEqual([
-      "docs/page.mdx:1: an MDX import or export statement, whose modules this check does not follow",
-      "docs/page.mdx:5: an MDX import or export statement, whose modules this check does not follow",
+      'docs/page.md:3: "../scripts/dir" leads out of website/ through a directory, to scripts/dir/index.ts; import the file by its relative path',
+      uncovered("assets/by-url.png", "docs/page.md"),
     ]);
   });
 
-  test("reads an MDX file with no statement for its images", () => {
+  test("takes an image whose path starts with / from public/, as Fumadocs does", () => {
+    const files: Files = {
+      "website/src/lib/docs.ts":
+        'import * as page from "../../../docs/page.md?collection=docs";\nexport { page };\n',
+      "docs/page.md": [
+        "![linked](/linked.png)",
+        "",
+        "![plain](/plain.png)",
+        "",
+        "![missing](/missing.png)",
+        "",
+        "![protocol-relative](//host/x.png)",
+        "",
+      ].join("\n"),
+      "website/public/linked.png": { symlinkTo: "../../assets/logo.png" },
+      "website/public/plain.png": "png\n",
+      "assets/logo.png": "png\n",
+    };
+    const sitePaths = [...COVERS_SITE, ":(top)docs"];
+    const unresolved = [
+      'docs/page.md:5: "../website/public/missing.png" does not resolve',
+      'docs/page.md:7: "../website/public/host/x.png" does not resolve',
+    ];
+    expect(sitePathViolations(siteRepo(files, sitePaths))).toEqual([
+      ...unresolved,
+      uncovered("assets/logo.png", "website/public/linked.png"),
+    ]);
+    const named = [...sitePaths, ":(top)assets/logo.png"];
+    expect(sitePathViolations(siteRepo(files, named))).toEqual(unresolved);
+  });
+
+  test("counts where a link in public/ leads, whether or not a page shows it", () => {
+    const site = siteRepo(
+      {
+        "website/public/logo.png": { symlinkTo: "../../assets/logo.png" },
+        "assets/logo.png": "png\n",
+      },
+      COVERS_SITE,
+    );
+    expect(sitePathViolations(site)).toEqual([
+      uncovered("assets/logo.png", "website/public/logo.png"),
+    ]);
+  });
+
+  test("fails on an MDX file the walk reaches", () => {
     const site = siteRepo(
       {
         "website/src/lib/docs.ts":
           'import * as page from "../../../docs/page.mdx?collection=docs";\nexport { page };\n',
-        "docs/page.mdx": "# Page\n\n![logo](../logo.png)\n",
-        "logo.png": "png\n",
+        "docs/page.mdx": "# Page\n\n{import('../scripts/note.mjs')}\n",
       },
       [...COVERS_SITE, ":(top)docs"],
     );
     expect(sitePathViolations(site)).toEqual([
-      uncovered("logo.png", "docs/page.mdx"),
+      "docs/page.mdx: an MDX file, whose statements, expressions and <include> elements this check does not read",
     ]);
   });
 
@@ -608,6 +669,238 @@ describe("sitePathViolations", () => {
     expect(sitePathViolations(site)).toEqual([
       uncovered("styles/base.css", "website/src/app/site.css"),
       uncovered("styles/paper.png", "website/src/app/site.css"),
+    ]);
+  });
+
+  /** A site whose `website/src/app/site.css` is `css`. */
+  function cssSite(css: string[], files: Files = {}): string {
+    return siteRepo(
+      { "website/src/app/site.css": `${css.join("\n")}\n`, ...files },
+      COVERS_SITE,
+    );
+  }
+  const fromCss = (file: string) => uncovered(file, "website/src/app/site.css");
+
+  test("reads @import and url() in any letter case, as Lightning CSS does", () => {
+    const site = cssSite(
+      [
+        '@IMPORT "../../../styles/a.css";',
+        "@Import url('../../../styles/b.css');",
+        ".x { background: URL(../../../styles/c.png); }",
+        ".y { background: url(beside.png); }",
+      ],
+      {
+        "website/src/app/beside.png": "png\n",
+        "styles/a.css": "\n",
+        "styles/b.css": "\n",
+        "styles/c.png": "png\n",
+      },
+    );
+    expect(sitePathViolations(site)).toEqual(
+      ["styles/a.css", "styles/b.css", "styles/c.png"].map(fromCss),
+    );
+  });
+
+  test("fails on an escape in a stylesheet's at-rule or function name, or in its path", () => {
+    const site = cssSite(
+      [
+        '@im\\70ort "../../../styles/a.css";',
+        ".x { background: u\\72 l(../../../styles/b.png); }",
+        '.y { background: url("../../../styles/c\\2e png"); }',
+        '.z::before { content: "\\201C"; }',
+        ".hover\\:z:is(.a) { color: red; }",
+      ],
+      {
+        "styles/a.css": "\n",
+        "styles/b.png": "png\n",
+        "styles/c.png": "png\n",
+      },
+    );
+    expect(sitePathViolations(site)).toEqual([
+      "website/src/app/site.css:1: an escape in an at-rule or function name; write it plainly",
+      "website/src/app/site.css:2: an escape in an at-rule or function name; write it plainly",
+      'website/src/app/site.css:3: "../../../styles/c\\2e png" holds an escape; write the path plainly',
+    ]);
+  });
+
+  test("follows Tailwind's at-rules in lower case, and fails on what it scans", () => {
+    const site = cssSite(
+      [
+        '@import "./local.css" source("../../../src");',
+        '@reference "../../../styles/reference.css";',
+        '@plugin "../../../styles/plugin.mjs";',
+        '@config "../../../styles/config.mjs";',
+        '@PLUGIN "../../../styles/not-read.mjs";',
+        '@media screen { @import "../../../styles/nested.css"; }',
+        '@source "../../../docs";',
+        '@source not "../../../build";',
+        '@source inline("underline");',
+      ],
+      {
+        "website/src/app/local.css": "\n",
+        "styles/reference.css": "\n",
+        "styles/plugin.mjs": "export default {};\n",
+        "styles/config.mjs": "export default {};\n",
+        "styles/nested.css": "\n",
+      },
+    );
+    expect(sitePathViolations(site)).toEqual([
+      "website/src/app/site.css:1: source() names files for Tailwind to scan",
+      "website/src/app/site.css:7: @source names files for Tailwind to scan",
+      fromCss("styles/config.mjs"),
+      fromCss("styles/nested.css"),
+      fromCss("styles/plugin.mjs"),
+      fromCss("styles/reference.css"),
+    ]);
+  });
+
+  test("fails on a string in image-set(), and follows a url() in it", () => {
+    const site = cssSite(
+      [
+        '.x { background: image-set("../../../styles/a.png" 1x); }',
+        '.y { background: -webkit-image-set(url(../../../styles/b.png) type("image/png") 1x); }',
+      ],
+      { "styles/a.png": "png\n", "styles/b.png": "png\n" },
+    );
+    expect(sitePathViolations(site)).toEqual([
+      "website/src/app/site.css:1: image-set() names an image as a string; write it as url()",
+      fromCss("styles/b.png"),
+    ]);
+  });
+
+  test("leaves to the browser what the bundler does, resolves what Tailwind does, and reads no comment or string", () => {
+    const site = cssSite(
+      [
+        '.a::before { content: "/* url(../../../styles/in-string.png)"; }',
+        '@import "../../../styles/after-string.css";',
+        "/* @import '../../../styles/in-comment.css'; */",
+        ".b { background: url(/in-public.png); }",
+        ".c { background: url(//host/x.png); }",
+        ".d { background: url(https://host/x.png); }",
+        ".e { filter: url(#f); }",
+        '@import "/at-root.css";',
+      ],
+      { "styles/after-string.css": "\n" },
+    );
+    expect(sitePathViolations(site)).toEqual([
+      'website/src/app/site.css:8: "/at-root.css" does not resolve',
+      fromCss("styles/after-string.css"),
+    ]);
+  });
+
+  test("follows a file outside website/ written with the JavaScript extension Bun reads a TypeScript one for", () => {
+    const pairs = [
+      ["a.js", "a.ts"],
+      ["b.js", "b.tsx"],
+      ["c.js", "c.mts"],
+      ["d.jsx", "d.tsx"],
+      ["e.jsx", "e.ts"],
+      ["f.mjs", "f.mts"],
+    ];
+    const files: Files = {
+      "website/src/lib/a.ts": pairs
+        .map(([written]) => `import "../../../scripts/lib/${written}";\n`)
+        .join(""),
+    };
+    for (const [, file] of pairs) {
+      files[`scripts/lib/${file}`] = "export {};\n";
+    }
+    expect(sitePathViolations(siteRepo(files, COVERS_SITE))).toEqual(
+      pairs.map(([, file]) =>
+        uncovered(`scripts/lib/${file}`, "website/src/lib/a.ts"),
+      ),
+    );
+  });
+
+  test("follows .cjs written for .cts where Bun reads it so", () => {
+    // Bun 1.4 reads x.cts for ./x.cjs; Bun 1.3 does not resolve it.
+    const site = siteRepo(
+      {
+        "website/src/lib/a.ts": 'import "../../../scripts/lib/g.cjs";\n',
+        "scripts/lib/g.cts": "export {};\n",
+      },
+      COVERS_SITE,
+    );
+    const problems = sitePathViolations(site);
+    expect(problems).toHaveLength(1);
+    expect([
+      uncovered("scripts/lib/g.cts", "website/src/lib/a.ts"),
+      'website/src/lib/a.ts:1: "../../../scripts/lib/g.cjs" does not resolve',
+    ]).toContain(problems[0]);
+  });
+
+  test("still fails on a directory outside website/ written with a JavaScript extension", () => {
+    const site = siteRepo(
+      {
+        "website/src/lib/a.ts": 'import "../../../scripts/dir.js";\n',
+        "scripts/dir.js/index.ts": "export {};\n",
+      },
+      [...COVERS_SITE, ":(top)scripts"],
+    );
+    expect(sitePathViolations(site)).toEqual([
+      'website/src/lib/a.ts:1: "../../../scripts/dir.js" leads out of website/ through a directory, to scripts/dir.js/index.ts; import the file by its relative path',
+    ]);
+  });
+
+  test("follows the files next/font/local reads, and fails on one it cannot read", () => {
+    const site = siteRepo(
+      {
+        "website/src/lib/fonts.ts": [
+          'import localFont from "next/font/local";',
+          'const a = localFont({ src: "../../../fonts/a.woff2" });',
+          "const b = localFont({",
+          '  src: [{ path: "../../../fonts/b.woff2", weight: "400" }],',
+          "});",
+          "const name = `../../../fonts/c.woff2`;",
+          "const c = localFont({ src: name });",
+          "export { a, b, c };",
+          "",
+        ].join("\n"),
+        "fonts/a.woff2": "font\n",
+        "fonts/b.woff2": "font\n",
+      },
+      COVERS_SITE,
+      {
+        untracked: {
+          "website/node_modules/next/package.json": '{ "name": "next" }\n',
+          "website/node_modules/next/font/local.js": "export default {};\n",
+        },
+      },
+    );
+    expect(sitePathViolations(site)).toEqual([
+      "website/src/lib/fonts.ts:7: next/font/local's src names its target in a form this check cannot read; write it as a string",
+      uncovered("fonts/a.woff2", "website/src/lib/fonts.ts"),
+      uncovered("fonts/b.woff2", "website/src/lib/fonts.ts"),
+    ]);
+  });
+
+  test("counts a tsconfig.json outside website/ that the site's extends", () => {
+    const site = siteRepo(
+      {
+        "website/tsconfig.json": JSON.stringify({
+          extends: "../tsconfig.base.json",
+        }),
+        "tsconfig.base.json": JSON.stringify({ compilerOptions: {} }),
+      },
+      COVERS_SITE,
+    );
+    expect(sitePathViolations(site)).toEqual([
+      uncovered("tsconfig.base.json", "website/tsconfig.json"),
+    ]);
+  });
+
+  test("counts the tsconfig.json Bun reads for a file outside website/", () => {
+    const site = siteRepo(
+      {
+        "website/src/lib/a.ts": 'import "../../../scripts/lib/x.mjs";\n',
+        "scripts/lib/x.mjs": "export {};\n",
+        "scripts/tsconfig.json": JSON.stringify({ compilerOptions: {} }),
+        "tsconfig.json": JSON.stringify({ compilerOptions: {} }),
+      },
+      [...COVERS_SITE, ":(top)scripts/lib/x.mjs"],
+    );
+    expect(sitePathViolations(site)).toEqual([
+      uncovered("scripts/tsconfig.json", "scripts/lib/x.mjs"),
     ]);
   });
 
@@ -720,6 +1013,108 @@ describe("sitePathViolations", () => {
     );
     expect(sitePathViolations(site)).toEqual([
       uncovered("scripts/lib/build.mjs", "website/scripts/fetch.ts"),
+    ]);
+  });
+
+  /** A site whose lifecycle `scripts` run files in website/scripts/, each
+   *  importing its own file from scripts/lib/. */
+  function lifecycleSite(
+    scripts: Record<string, string>,
+    names: string[],
+  ): string {
+    const files: Files = {};
+    for (const name of names) {
+      files[`website/scripts/${name}.ts`] =
+        `import "../../scripts/lib/${name}.mjs";\n`;
+      files[`scripts/lib/${name}.mjs`] = "export {};\n";
+    }
+    return siteRepo(files, COVERS_SITE, { scripts });
+  }
+  const fromScript = (name: string) =>
+    uncovered(`scripts/lib/${name}.mjs`, `website/scripts/${name}.ts`);
+
+  test("unquotes a lifecycle script's words as a shell does", () => {
+    const site = lifecycleSite(
+      {
+        prebuild: `bun "scripts/double.ts" && bun 'scripts/single' ; bun scripts/"joined".ts`,
+      },
+      ["double", "joined", "single"],
+    );
+    expect(sitePathViolations(site)).toEqual(
+      ["double", "joined", "single"].map(fromScript),
+    );
+  });
+
+  test("follows a script a lifecycle script runs, with its pre and post scripts", () => {
+    const site = lifecycleSite(
+      {
+        build: "bun run compile && npm run compile",
+        compile: "bun scripts/compile.ts",
+        precompile: "bun scripts/before.ts",
+        postcompile: "bun scripts/after.ts",
+        backfill: "bun scripts/backfill.ts",
+      },
+      ["after", "backfill", "before", "compile"],
+    );
+    expect(sitePathViolations(site)).toEqual(
+      ["after", "before", "compile"].map(fromScript),
+    );
+  });
+
+  test("reads each script once, however the scripts run each other", () => {
+    const site = lifecycleSite(
+      {
+        build: "bun scripts/build.ts && bun run build && bun run again",
+        again: "bun again && npm run build",
+      },
+      ["build"],
+    );
+    // In a child process with a time limit, so a loop fails the test rather
+    // than hanging the run.
+    const script = `
+      import { sitePathViolations } from ${JSON.stringify(path.join(SITE, "scripts", "check-site-paths.ts"))};
+      console.log(JSON.stringify(sitePathViolations(${JSON.stringify(site)})));
+    `;
+    const result = Bun.spawnSync([process.execPath, "--eval", script], {
+      env: gitEnv(),
+      timeout: 20_000,
+    });
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    expect(JSON.parse(result.stdout.toString())).toEqual([fromScript("build")]);
+  }, 30_000);
+
+  test("follows a file outside website/ that a lifecycle script runs", () => {
+    const site = siteRepo(
+      {
+        "scripts/gen.ts": 'import "./lib/x.mjs";\n',
+        "scripts/lib/x.mjs": "export {};\n",
+      },
+      COVERS_SITE,
+      { scripts: { postinstall: "bun ../scripts/gen.ts" } },
+    );
+    expect(sitePathViolations(site)).toEqual([
+      uncovered("scripts/gen.ts", "website/package.json"),
+      uncovered("scripts/lib/x.mjs", "scripts/gen.ts"),
+    ]);
+  });
+
+  test("fails on a lifecycle script whose words only the shell can work out", () => {
+    const site = lifecycleSite(
+      {
+        preinstall: "bun scripts/$NAME.ts",
+        postinstall: "bun scripts/*.ts",
+        prebuild: "cd .. && bun scripts/gen.ts",
+        build: 'bun "scripts/$(name).ts"',
+      },
+      [],
+    );
+    const script = (name: string, what: string) =>
+      `website/package.json: the "${name}" script holds ${what}, after which this check cannot tell which files it runs`;
+    expect(sitePathViolations(site)).toEqual([
+      script("preinstall", "`$`"),
+      script("postinstall", "`*`"),
+      script("prebuild", "`cd`"),
+      script("build", '`"`'),
     ]);
   });
 
