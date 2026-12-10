@@ -2,7 +2,7 @@
 // the later gets of that receiver in the block read, and reads those inline. Objects of one shape can hold their
 // later properties inline or in their overflow store (a literal's are inline, the same properties added one by
 // one to an empty object past its first four are not); each case here reads the last properties of both kinds,
-// first only inline ones (the check compiled), then mixed.
+// first only inline ones (the check compiled), then mixed; in its own region and in an inlined callee's.
 // Every result is checked against a reference computed without the function under test
 let bad = 0;
 function check(what, got, want) { if (!Object.is(got, want)) { bad++; if (bad < 20) console.log('FAIL', what, got, want); } }
@@ -21,6 +21,18 @@ for (let r = 0; r < 40; r++) {
   let s = 0;
   for (let i = 0; i < objs.length; i++) s += ends(objs[i]);
   check('ends ' + r, s, want);
+}
+
+// the same in an inlined callee of its own (checked in its caller's region; its caches filled only from inline-only
+// objects), and a callee whose receiver variable is rebound
+// between its gets, from an inline-only object to one that may hold them in its overflow store
+function ends2(o) { return o.a + o.h + o.g; }
+function viaCall(objs) { let s = 0; for (let i = 0; i < objs.length; i++) s += ends2(objs[i]); return s; }
+function rebind(a, b) { let o = a; const s = o.a; o = b; return s + o.h + o.g; }
+function viaRebind(objs, objs2) { let s = 0; for (let i = 0; i < objs.length; i++) s += rebind(objs[i], objs2[i]); return s; }
+for (let r = 0; r < 40; r++) {
+  check('viaCall ' + r, viaCall(r < 20 ? A : M), want);
+  check('viaRebind ' + r, viaRebind(A, r < 20 ? A : M), want);
 }
 
 console.log(bad === 0 ? 'ok' : 'FAILED ' + bad);

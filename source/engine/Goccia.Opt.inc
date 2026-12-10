@@ -1790,9 +1790,21 @@ begin Result := OEmitNode(B, onConst, vkDbl, -1, -1, PInt64(@D)^); end;
 
 { register R's value as kind K (an int converted to a double; a bool to an int) }
 function OGetAs(B, R, K: Integer): Integer;
-var V, SK: Integer; D: Double; T: Int64;
+var V, SK, R2: Integer; D: Double; T: Int64;
 begin
   V := OMap[R];
+  { a register with R's value number already held as a number (a reused get's copy and the get it copies): that
+    (neither captured: only an embedded call writes one today, renewing every number, but an inlined upvalue store
+    would write it without a new one) }
+  if (V < 0) and (Length(OValId) = ORegs) then
+    for R2 := 0 to ORegs - 1 do
+      if (R2 <> R) and (OValId[R2] = OValId[R]) and (OMap[R2] >= 0) and (ON[OMap[R2]].Kind in [vkInt, vkDbl]) and
+         not OCaptured[R] and not OCaptured[R2] then
+      begin
+        V := OMap[R2];
+        OMap[R] := V;
+        Break;
+      end;
   if V < 0 then
   begin
     { a tagged register read as a number: unboxed (checked against the speculation), then held as that }
@@ -1945,22 +1957,28 @@ end;
 
 { the inline capacity get PC (block B, receiver X, not known to hold its slot) checks once for the gets of X after
   it in B with its shape: the highest of their slots, while nothing writes X or runs the baseline's code (-1: none
-  higher than its own, or a check of it failed before: ofbElem) }
+  higher than its own; a check of it, or of an earlier get of X in B, failed before: ofbElem, so a failed check
+  does not move to the next get; or X an object the region allocated, whose inline capacity it knows: its gets
+  below that read inline unchecked, the others overflow). A get whose cache was filled from an overflow slot
+  (OvfSeen: a class's fields added after its base constructor sized the object) takes no part }
 function OInlHoist(B, PC, X: Integer): Integer;
 var P: Integer; I: QWord; Op: TOp;
 begin
   Result := -1;
-  if not OOwnGet(PC) or ((OFb(PC) and ofbElem) <> 0) or (OA(OIns(PC)) = X) then Exit;
+  if not OOwnGet(PC) or ((OFb(PC) and ofbElem) <> 0) or (OA(OIns(PC)) = X) or (OFactCap[X] > 0) or
+     (OPropIC[PC]^.OvfSeen <> 0) then Exit;
+  for P := OB[B].StartPC to PC - 1 do
+    if (OOpOf(OIns(P)) = opGetProp) and (OB_(OIns(P)) = X) and ((OFb(P) and ofbElem) <> 0) then Exit;
   for P := PC + 1 to OB[B].EndPC do
   begin
     I := OIns(P);
     Op := OOpOf(I);
-    if OEmbed[P] or (OVRole[P] = 1) or not (Op in [opGetProp, opGetMethod, opSetProp, opDefField, opMov, opLoadK,
+    if OEmbed[P] or (OVRole[P] = 1) or not (Op in [opNop, opGetProp, opGetMethod, opSetProp, opDefField, opMov, opLoadK,
        opLoadI, opLoadUndef, opLoadNull, opLoadTrue, opLoadFalse, opAdd, opSub, opMul, opDiv, opMod, opBitAnd, opBitOr,
        opBitXor, opShl, opShr, opUShr, opAddI, opSubI, opIncI, opBitAndI, opBitOrI, opBitXorI, opShlI, opShrI,
        opUShrI, opNeg, opBitNot, opNot, opEq, opNe, opSEq, opSNe, opLt, opLe, opGt, opGe]) then Break;
     if (Op = opGetProp) and (OB_(I) = X) and OOwnGet(P) and (OPropShape[P] = OPropShape[PC]) and
-       (OPropSlot[P] > Max(Result, OPropSlot[PC])) then Result := OPropSlot[P];
+       (OPropIC[P]^.OvfSeen = 0) and (OPropSlot[P] > Max(Result, OPropSlot[PC])) then Result := OPropSlot[P];
     if (OWrites(I) = X) or ((Op = opGetMethod) and (OA(I) + 1 = X)) then Break;
   end;
 end;
@@ -3370,6 +3388,29 @@ begin
   Inc(OValNext);
 end;
 
+{ what property get, method get or store PC (OBuildSSA, after OLdAfter) leaves known about its receiver holds for
+  every register with the receiver's value number: the same object (an inlined field initializer's this and its
+  constructor's, a variable and the temporary it was copied from; not a captured register: only an embedded call
+  writes one today, renewing every number, but an inlined upvalue store would write it without a new one) }
+procedure OFactShare(PC: Integer);
+var I: QWord; X, R: Integer;
+begin
+  I := OIns(PC);
+  case OOpOf(I) of
+    opGetProp: begin X := OB_(I); if X = OA(I) then Exit; end;
+    opGetMethod: X := OA(I) + 1;
+    opSetProp, opDefProp, opDefField: X := OA(I);
+  else Exit;
+  end;
+  if OCaptured[X] then Exit;
+  for R := 0 to ORegs - 1 do
+    if (R <> X) and (OValId[R] = OValId[X]) and not OCaptured[R] then
+    begin
+      OFactShape[R] := OFactShape[X]; OFactKind[R] := OFactKind[X];
+      OFactCap[R] := OFactCap[X]; OFactInl[R] := OFactInl[X];
+    end;
+end;
+
 { after instruction PC (its receiver's value number RecvId before it, for a get; Reused the register it took its
   value from, -1 none): the value numbers of what it wrote, the get it adds, the gets it can change forgotten }
 procedure OLdAfter(PC, RecvId, Reused: Integer);
@@ -3766,6 +3807,7 @@ begin
           end;
         end;
         OLdAfter(PC, RecvId, OReuseT);
+        if not OEmbed[PC] and (OVRole[PC] <> 1) then OFactShare(PC);
         OReuseT := -1;
       end;
     SetLength(OEndValId[B], ORegs);

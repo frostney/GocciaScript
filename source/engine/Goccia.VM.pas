@@ -6834,7 +6834,11 @@ begin
        MegaGet(@M^.E, O, Res) then
     begin
       { what the walk would add to the site (an absent key: nothing): runs of one shape hit it inline }
-      if M^.E.Slot >= 0 then ICAddEntry(IC, M^.E);
+      if M^.E.Slot >= 0 then
+      begin
+        if (M^.E.Depth = 0) and (M^.E.Slot >= O^.InlineCap) then IC^.OvfSeen := 1;
+        ICAddEntry(IC, M^.E);
+      end;
       Exit(True);
     end;
   end;
@@ -6879,6 +6883,7 @@ begin
         {$IFDEF GOCCIA_ICSTATS}Inc(ICMissFill);{$ENDIF}
         E.Depth := D;
         E.Slot := S;
+        if (D = 0) and (S >= O^.InlineCap) then IC^.OvfSeen := 1;
         ICAddEntry(IC, E);
         MegaPut(IC^.Key, E);
       end;

@@ -173,6 +173,10 @@ type
       interpreter's stores and cache fills; the baseline's cached stores do not check), so later doubles skip the
       note; cleared when it caches another shape (in the padding after the counts) }
     DblNoted: Byte;
+    { a get cache's: an entry made for an own property read from the overflow store (the slot at or past that
+      receiver's inline capacity; ICGetMiss), so the optimizing tier does not check once, at an earlier get, that
+      later receivers hold the slot inline (Goccia.Opt.inc OInlHoist). Sticky }
+    OvfSeen: Byte;
   end;
 
   TCallSite = record
