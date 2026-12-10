@@ -1,5 +1,5 @@
 /*---
-description: Enum members must have Number, String, or Symbol values
+description: Enum members must have Number, String, Symbol, or BigInt values
 features: [enum-declaration]
 ---*/
 
@@ -39,10 +39,16 @@ test("rejects function value", () => {
   }).toThrow(TypeError);
 });
 
+test("rejects a BigInt wrapper object", () => {
+  expect(() => {
+    enum E { A = Object(1n) }
+  }).toThrow(TypeError);
+});
+
 test("the value check names the member", () => {
   expect(() => {
     enum E { A = 1, B = {} }
-  }).toThrow(new TypeError("Enum member 'B' must be a number, string, or symbol"));
+  }).toThrow(new TypeError("Enum member 'B' must be a number, string, symbol, or bigint"));
 });
 
 test("the value check runs after every initializer", () => {
@@ -57,7 +63,7 @@ test("the value check runs after every initializer", () => {
 test("the value check names the first member in declaration order whose value is refused", () => {
   expect(() => {
     enum E { b = {}, "1" = [] }
-  }).toThrow(new TypeError("Enum member 'b' must be a number, string, or symbol"));
+  }).toThrow(new TypeError("Enum member 'b' must be a number, string, symbol, or bigint"));
 });
 
 test("a declaration evaluated many times still refuses a member once an initializer froze the object the enum's name refers to", () => {
