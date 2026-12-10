@@ -335,7 +335,7 @@ var
   JitFsVStack, JitFsNurseryStart, JitFsNurseryLimit, JitFsNurseryTop, JitFsArrayIterNext, JitFsGlobalObj, JitFsGLexCells: PtrInt;   { threadvar offsets from fs }
   JitFsFrames, JitFsFrameTop, JitFsStackTop, JitFsJitDepth, JitFsJitDepthMax, JitFsStackFloor: PtrInt;
   JitFsCurNewTarget, JitFsNativeData, JitFsNativeSelf, JitFsMegaICTab, JitFsInterrupt, JitFsGCEpoch: PtrInt;
-  JitFsInstrLeft, JitFsFrameLimit, JitFsInstrCounted: PtrInt;
+  JitFsInstrLeft, JitFsFrameLimit, JitFsInstrCounted, JitFsFrameLimitBase: PtrInt;
 
 function JitFsBase: PtrUInt; assembler; nostackframe;
 asm
@@ -372,6 +372,12 @@ procedure JitPollExit(PC: Integer);
 begin
   JB($64); JB($83); JB($3C); JB($25); JD(Cardinal(JitFsInterrupt)); JB(0);   { cmp dword fs:[Interrupt], 0 }
   JB($0F); JB($85); AddFix(-1 - PC);                                         { jne: the exit at PC }
+end;
+
+{ cmp dword fs:[FrameLimitBase], FRAME_MAX: ZF clear under a frame bound (MaxFrames) }
+procedure JitCmpFrameBound;
+begin
+  JB($64); JB($81); JB($3C); JB($25); JD(Cardinal(JitFsFrameLimitBase)); JD(Cardinal(FRAME_MAX));
 end;
 
 { sub qword fs:[InstrLeft], N (N 1 .. 127) }
@@ -1463,7 +1469,9 @@ begin
      (TOp(T^.Code[1] and $FF) = opSuperCallV) and (TOp(T^.Code[2] and $FF) = opRetUndef) then
   begin
     { a derived class's implicit constructor, super(...args) (10.2.1.4 step 4: the parent constructed with these
-      arguments, not iterated, and this new.target), then the fields }
+      arguments, not iterated, and this new.target), then the fields. It runs none of the constructor's
+      instructions and pushes no frame for it, so a counted or frame-bounded run leaves it to the interpreter }
+    if InstrCounted or (FrameLimitBase <> FRAME_MAX) then Exit(1);
     V := O^.Shape^.Proto;
     if not IsConstructorV(V) then Exit(1);
     if not Construct(V, @R[A + 2], Argc, VA, V) then
@@ -1506,6 +1514,9 @@ begin
     if (Pointer(O^.Shape) <> T^.CtorFnShape) or (T^.CtorRootShape = nil) or
        (PShape(T^.CtorRootShape)^.Proto <> GetSlot(O, T^.CtorProtoSlot)) then Exit(1);
     if (Base + T^.MaxRegs >= STACK_MAX) or FramesFull then Exit(1);
+    { the fields run below before the constructor's frame is pushed, so under a frame bound they would see one frame
+      fewer than the interpreter's: such a run leaves the construction to it }
+    if Assigned(T^.FieldInit) and (FrameLimitBase <> FRAME_MAX) then Exit(1);
     R[A + 1] := MkPtr(NewObject(PShape(T^.CtorRootShape), Max(4, T^.ExpectedProps), okPlain));
     if Assigned(T^.FieldInit) then
     begin
@@ -3405,7 +3416,14 @@ begin
     { an enum member's define is the helper's too: its cached add transition needs the helper's check that the enum
       is no object's prototype yet }
     opDefFieldC, opDefEnumMember: EmitHelper(@JH_DefField, PC, I);
-    opSuperCall, opSuperCallV: EmitHelper(@JH_SuperCall, PC, I);
+    opSuperCall, opSuperCallV:
+      begin
+        { under a frame bound, the interpreter's (XSuperPush pushes the parent's frame, then its fields' frame above
+          it; Construct here runs the fields first, a frame shallower) }
+        JitCmpFrameBound;
+        JccExit(ccNE, PC);
+        EmitHelper(@JH_SuperCall, PC, I);
+      end;
     opLoadCallee:
       begin
         MovRM(jAX, jR12, PtrInt(@PFrame(nil)^.Closure));
@@ -3425,12 +3443,21 @@ begin
       end;
     opCall:
       begin
-        { a call in tail position (bit 41) once the frames are TAIL_FLOOR deep: the interpreter's, which reuses the
-          frame (compiled code runs only without a --max-stack bound, whose floor is TAIL_FLOOR) }
+        { a call in tail position (bit 41) once the frames are past the tail-call floor: the interpreter's, which
+          reuses the frame. The floor is TailFloorNow's: TAIL_FLOOR, or half the frame bound under a smaller one }
         if (I shr 41) and 1 <> 0 then
         begin
           Mov32RFs(jDX, JitFsFrameTop);
-          AluRI(7, jDX, TAIL_FLOOR, False);
+          Mov32RFs(jCX, JitFsFrameLimitBase);
+          AluRI(5, jCX, 3, False);                                     { sub ecx, 3 }
+          AluRI(7, jCX, 2 * TAIL_FLOOR, False);
+          L1 := JccFwd(ccL);
+          MovRI(jCX, TAIL_FLOOR);
+          L2 := JmpFwd;
+          PatchHere(L1);
+          ShiftRI(7, jCX, 1, False);                                   { sar ecx, 1 }
+          PatchHere(L2);
+          AluRR($39, jDX, jCX, False);                                 { cmp edx, ecx }
           JccExit(ccG, PC);
         end;
         { a compiled function's JitEnter, called here: the callee an object, a function, not a class constructor,
@@ -5030,6 +5057,9 @@ begin
   MovRM(jDX, jSI, PtrInt(@PFuncTemplate(nil)^.FieldInit));
   AluRR($85, jDX, jDX, True);
   L1 := JccFwd(ccE);
+  { (under a frame bound XJitNew's, which leaves it to the interpreter: the fields would run below the constructor's
+    frame, a frame shallower than its) }
+  JitCmpFrameBound; AddS(JccFwd(ccNE));
   MovRR(jDI, jR12);
   MovRR(jSI, jR15);
   MovRM(jDX, jR13, 0);
@@ -5919,6 +5949,7 @@ begin
   JitFsGCEpoch := PtrInt(PtrUInt(@GCEpoch) - JitFsBase);
   JitFsInstrLeft := PtrInt(PtrUInt(@InstrLeft) - JitFsBase);
   JitFsFrameLimit := PtrInt(PtrUInt(@FrameLimit) - JitFsBase);
+  JitFsFrameLimitBase := PtrInt(PtrUInt(@FrameLimitBase) - JitFsBase);
   JitFsInstrCounted := PtrInt(PtrUInt(@InstrCounted) - JitFsBase);
   { the code's fs-relative loads take a signed 32-bit displacement }
   if (Abs(JitFsVStack) > $7FFFFFF0) or (Abs(JitFsNurseryStart) > $7FFFFFF0) or (Abs(JitFsNurseryLimit) > $7FFFFFF0) or
@@ -5928,7 +5959,7 @@ begin
      (Abs(JitFsGLexCells) > $7FFFFFF0) or (Abs(JitFsCurNewTarget) > $7FFFFFF0) or
      (Abs(JitFsNativeData) > $7FFFFFF0) or (Abs(JitFsNativeSelf) > $7FFFFFF0) or (Abs(JitFsMegaICTab) > $7FFFFFF0) or
      (Abs(JitFsInterrupt) > $7FFFFFF0) or (Abs(JitFsGCEpoch) > $7FFFFFF0) or (Abs(JitFsInstrLeft) > $7FFFFFF0) or (Abs(JitFsInstrCounted) > $7FFFFFF0) or
-     (Abs(JitFsFrameLimit) > $7FFFFFF0) then
+     (Abs(JitFsFrameLimit) > $7FFFFFF0) or (Abs(JitFsFrameLimitBase) > $7FFFFFF0) then
     JitEnabled := 0;
   if JitEnabled < 0 then
     if GetEnvironmentVariable('GOCCIA_JIT') = '0' then JitEnabled := 0 else JitEnabled := 1;   { on unless GOCCIA_JIT=0 }

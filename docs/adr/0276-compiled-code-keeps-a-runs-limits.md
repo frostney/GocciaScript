@@ -35,7 +35,11 @@ give a run's thread the JIT for that run.**
   every back edge, and its call, construct and entry stubs now compare against the thread's `FrameLimit`, as
   `FramesFull` does, so a deadline, an abort or `MaxFrames` stops compiled loops and recursion as it stops the
   interpreter. After a native call, compiled code checks the abort handle as the interpreter's call does, so no
-  further native runs once a host has cancelled.
+  further native runs once a host has cancelled. A tail call's floor follows the frame bound as the interpreter's
+  does (`TailFloorNow`), and the construction shortcuts that run none of a constructor's instructions or run its
+  fields before its frame (a derived class's implicit constructor, a class with fields, a super call whose parent's
+  fields `Construct` runs before the parent's frame) leave a counted or frame-bounded run's construction to the
+  interpreter: the implicit constructor under either, the others under a frame bound.
 - The optimizing tier keeps no count or frame bound: it is not compiled or entered during a counted or frame-bounded
   run, and an engine that installed one of its regions runs such runs in the interpreter (`OptInstalled`).
 - `JitClaimThread` gives the calling thread the JIT while it holds the claim (one holder at a time), and
@@ -57,6 +61,10 @@ give a run's thread the JIT for that run.**
   classes, closures, recursion, object literals) ran 3 to 9 times faster than the counted interpreter on Linux
   x86-64; with nothing counted, the guard costs the baseline JIT 1 to 5% on them.
 - ADR 0198's consequence that a run with an armed handle uses only the interpreter no longer holds.
+- An engine made for each short run pays for compiling what passes the threshold in that run. In one embedder that
+  does, 29 workloads on Linux x86-64 took 26% longer in all at the default threshold of 20 than in the interpreter
+  (the medians of 9 runs each), about the same at 100 and 300, and 4% less at 1000, where the most call-heavy one
+  took 17% less; workloads whose time is spent in native code kept their time.
 - `jit-limits-test` compares the interpreter and the JIT on thousands of capped, shared-budget and frame-limited runs
   and stops compiled loops that allocate nothing by deadline, abort handle and cap; `sandbox-host-jit-test` covers
   `CompileRootRuns`. The JavaScript suite also runs compiled under an instruction count.

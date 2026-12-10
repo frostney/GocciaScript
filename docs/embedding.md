@@ -724,7 +724,7 @@ Use a fresh handle for every run. Capturing again before the run replaces the ea
 nothing. A request that lands while the run finishes still reports `gaHostAbort`, unless the run already ended at
 one of its limits, which it then reports. A cancelled run has no completion value. The handle holds nothing of the engine once its run ended, so the requesting thread and the engine's
 thread may each release their reference whenever they are done with it.
-A run with an armed handle runs in the interpreter, without the JIT. The handle has expired by the time `RunTests` or
+A run with an armed handle keeps the JIT: compiled code polls the handle at its back edges and after each native call ([ADR 0276](adr/0276-compiled-code-keeps-a-runs-limits.md)). The handle has expired by the time `RunTests` or
 `RunBenchmarks` runs. A nested sandbox run another thread executes does not see the request; the caller observes it
 when that run returns. `TGocciaSandboxHost` returns a cancelled run as a result ([Sandbox run outcomes](#sandbox-run-outcomes)).
 Compilation and custom blocking native functions can reach the abort only when they return or encounter an engine
