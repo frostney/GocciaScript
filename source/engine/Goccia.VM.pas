@@ -13121,12 +13121,13 @@ var I: Integer;
 begin
   OptInstalled := False;
   JitReleaseCodeMappings;
-  if GetCurrentThreadId <> JitMainThread then Exit;
-  FillChar(InstOfCache, SizeOf(InstOfCache), 0);
-  { the define and private-member caches of the engine's templates }
+  { the define and private-member caches of the engine's templates: this thread's, as its code mappings are }
   for I := 0 to JitDefListCount - 1 do FreeMem(JitDefList[I]);
   for I := 0 to JitPrivListCount - 1 do FreeMem(JitPrivList[I]);
   JitDefList := nil; JitPrivList := nil; JitDefListCount := 0; JitPrivListCount := 0;
+  { the caches only the JIT's thread's code reads and writes }
+  if GetCurrentThreadId <> JitMainThread then Exit;
+  FillChar(InstOfCache, SizeOf(InstOfCache), 0);
   ODblShapes := nil; ODblShapeCount := 0;
 end;
 {$ELSE}

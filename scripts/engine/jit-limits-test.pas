@@ -9,7 +9,11 @@ program JitLimitsTest;
 
   jit-limits-test stops: on a thread that claims the JIT (JitClaimThread), stops compiled loops that allocate
   nothing by their deadline, by an abort handle requested from another thread and by an instruction cap, each in
-  time, and checks that the claim is one thread's at a time and goes back on release. }
+  time, and checks that the claim is one thread's at a time and goes back on release.
+
+  jit-limits-test handoff: an engine on the main thread compiles code with define and private-member caches, another
+  thread claims the JIT, compiles, runs and frees an engine of its own and releases the claim, the freed memory is
+  reused, and the first engine's compiled code then runs again with its own caches intact. }
 
 {$mode delphiunicode}{$H+}
 { the builds with the JIT (Goccia.Checks.inc) }
@@ -262,6 +266,104 @@ begin
   end;
 end;
 
+const
+  { object literals (opDefProp) and private members (opGetPriv, opSetPriv) in a function compiled on its first calls }
+  HANDOFF_SETUP = 'class P { #x; constructor(v) { this.#x = v; } get x() { return this.#x; } }' + LineEnding +
+    'function mk(i) { const o = { a: i, b: i + 1, c: new P(i) }; return o.a + o.b + o.c.x; }' + LineEnding +
+    'globalThis.again = () => { let t = 0; for (let i = 0; i < 200; i++) t += mk(i); return t; };' + LineEnding +
+    'console.log(String(again()));';
+  HANDOFF_AGAIN = 'console.log(String(again()));';
+  HANDOFF_SUM = '59900';
+
+type
+  THandoffThread = class(TThread)
+  protected
+    procedure Execute; override;
+  public
+    Failure: string;
+  end;
+
+procedure THandoffThread.Execute;
+var Engine: TGocciaEngine; Sink: TSink;
+begin
+  try
+    {$IFDEF GOCCIA_JIT}Check(JitClaimThread, 'the second thread could not claim the JIT');{$ENDIF}
+    try
+      Sink := TSink.Create;
+      Sink.Lines := TStringList.Create;
+      try
+        Engine := NewEngine(Sink);
+        try
+          Engine.Run('second.js', HANDOFF_SETUP);
+        finally
+          Engine.Free;
+        end;
+        Check((Sink.Lines.Count = 1) and (Sink.Lines[0] = HANDOFF_SUM), 'the second engine printed ' + Sink.Lines.Text);
+      finally
+        Sink.Lines.Free;
+        Sink.Free;
+      end;
+    finally
+      {$IFDEF GOCCIA_JIT}JitReleaseThread;{$ENDIF}
+    end;
+  except
+    on E: Exception do Failure := E.Message;
+  end;
+end;
+
+{ the first engine's compiled caches outlive another thread's engine that held the JIT meanwhile }
+procedure RunHandoff;
+var
+  Engine: TGocciaEngine; Sink: TSink; Second: THandoffThread; Blocks: array of Pointer; I, J, Size, Changed: Integer;
+begin
+  Sink := TSink.Create;
+  Sink.Lines := TStringList.Create;
+  try
+    Engine := NewEngine(Sink);
+    try
+      Engine.Run('first.js', HANDOFF_SETUP);
+      Second := THandoffThread.Create(True, 64 * 1024 * 1024);
+      try
+        Second.Start;
+        Second.WaitFor;
+        Check(Second.Failure = '', Second.Failure);
+      finally
+        Second.Free;
+      end;
+      { what the second engine freed is taken again and written over, as a freed cache's memory would be }
+      SetLength(Blocks, 30000);
+      for I := 0 to High(Blocks) do
+      begin
+        Size := 16 + (I mod 6) * 8;
+        Blocks[I] := GetMem(Size);
+        FillChar(Blocks[I]^, Size, $A5);
+      end;
+      Engine.Run('again.js', HANDOFF_AGAIN);
+      { a cache freed under the first engine's code would be filled again by that code, into these blocks }
+      Changed := 0;
+      for I := 0 to High(Blocks) do
+      begin
+        Size := 16 + (I mod 6) * 8;
+        for J := 0 to Size - 1 do
+          if PByte(Blocks[I])[J] <> $A5 then
+          begin
+            Inc(Changed);
+            Break;
+          end;
+        FreeMem(Blocks[I]);
+      end;
+      Check(Changed = 0, Format('the first engine''s code wrote into %d blocks it no longer owns', [Changed]));
+    finally
+      Engine.Free;
+    end;
+    Check((Sink.Lines.Count = 2) and (Sink.Lines[0] = HANDOFF_SUM) and (Sink.Lines[1] = HANDOFF_SUM),
+      'the first engine printed ' + Sink.Lines.Text);
+  finally
+    Sink.Lines.Free;
+    Sink.Free;
+  end;
+end;
+
 var
   ClaimSeen: Integer = 0;
 
@@ -309,9 +411,14 @@ begin
       {$ENDIF}
       WriteLn('stops ok');
     end
+    else if ParamStr(1) = 'handoff' then
+    begin
+      RunHandoff;
+      WriteLn('handoff ok');
+    end
     else
     begin
-      WriteLn('usage: jit-limits-test counts DIR | stops');
+      WriteLn('usage: jit-limits-test counts DIR | stops | handoff');
       Halt(2);
     end;
   except

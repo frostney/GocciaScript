@@ -3,7 +3,8 @@
 
 Runs `jit-limits-test counts DIR` with the interpreter (GOCCIA_JIT=0) and with every template compiled on its first
 entry (GOCCIA_JIT_HOT=1), and requires the same line for every run: how it ended, its instruction count and its
-output. The JIT's run must have compiled code (its jitmap on stderr). Then `jit-limits-test stops` in both modes.
+output. The JIT's run must have compiled code (its jitmap on stderr). Then `jit-limits-test stops` and
+`jit-limits-test handoff` in both modes.
 """
 
 import os
@@ -41,3 +42,10 @@ print(f"{len(compiled)} runs agree")
 
 for env in ({"GOCCIA_JIT": "0"}, {"GOCCIA_JIT": "1", "GOCCIA_JIT_HOT": "1"}):
     sys.stdout.write(run(["stops"], env).stdout)
+
+# a compiled engine's define and private-member caches outlive another thread's engine that held the JIT meanwhile
+sys.stdout.write(run(["handoff"], {"GOCCIA_JIT": "0"}).stdout)
+handoff = run(["handoff"], {"GOCCIA_JIT": "1", "GOCCIA_JIT_HOT": "1", "GOCCIA_JITMAP": "1"})
+if sum(1 for line in handoff.stderr.splitlines() if line.startswith("jitmap ") and " base " in line) < 2:
+    sys.exit("the handoff compiled less than both engines' code")
+sys.stdout.write(handoff.stdout)

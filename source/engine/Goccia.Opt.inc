@@ -5345,11 +5345,11 @@ end;
 
 { Goccia.Core's retired shapes leave what compiled code caches outside the templates: the define and private-member
   caches start over, the double shapes drop them (their records are freed, and a new shape can take an address).
-  Only the thread that compiles has these. }
+  The define and private-member caches are the thread's own (a thread that compiled keeps them while another holds
+  the JIT); the double shapes are the compiling thread's. }
 procedure JitForgetRetiredShapes;
 var I, J, K: Integer; D: PDefCache; Old: array of PShape;
 begin
-  if GetCurrentThreadId <> JitMainThread then Exit;
   for I := 0 to JitDefListCount - 1 do
   begin
     D := JitDefList[I];
@@ -5361,7 +5361,7 @@ begin
   end;
   for I := 0 to JitPrivListCount - 1 do
     if (JitPrivList[I]^.Shape <> nil) and ShapeRetired(JitPrivList[I]^.Shape) then JitPrivList[I]^.Shape := nil;
-  if ODblShapeCount = 0 then Exit;
+  if (GetCurrentThreadId <> JitMainThread) or (ODblShapeCount = 0) then Exit;
   { the table again without them (open addressing: no entry can just be emptied) }
   Old := Copy(ODblShapes);
   FillChar(ODblShapes[0], Length(ODblShapes) * SizeOf(PShape), 0);

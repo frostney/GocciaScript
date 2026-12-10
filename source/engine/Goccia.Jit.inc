@@ -1944,8 +1944,11 @@ type
 var
   JitDefCaches: array of PDefCache;   { the compiling template's (DeferCold's V an index here) }
   JitDefCacheCount: Integer;
-  { every define and private-member cache compiled code has, for JitForgetRetiredShapes (Goccia.Core retires shapes
-    and frees their records) and JitEngineDone (the code goes, so do they) }
+threadvar
+  { every define and private-member cache the thread's compiled code has, for JitForgetRetiredShapes (Goccia.Core
+    retires shapes and frees their records) and JitEngineDone (the code goes, so do they). Per thread, as the code
+    mappings are: a thread that compiled keeps its caches while another thread holds the JIT (JitClaimThread) and
+    ends its own engine }
   JitDefList: array of PDefCache;
   JitPrivList: array of PPrivCache;
   JitDefListCount, JitPrivListCount: Integer;

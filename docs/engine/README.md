@@ -98,8 +98,11 @@ runs and no further job runs, and the host prints `Fatal error: file timed out a
 Execution exceeded instruction limit of N` and exits 1. A timer thread interrupts the engine thread by setting
 its `Interrupt` and dropping its frame bound to 0, which the existing frame check of each call sees, so calls pay
 nothing extra (a host without threads polls the deadline from the instruction counter instead: [WebAssembly](../webassembly.md)). Under an instruction budget `Execute` counts every instruction itself and skips `FastLoop`; the
-count is exact and the same on every run. The JIT stays off while a timeout, an instruction budget or a frame bound
-is set: compiled calls check the fixed bound and do not count instructions.
+count is exact and the same on every run. Compiled code keeps every one of these limits: it charges its
+instructions per block as the interpreter would, so the count is the same with the JIT on and off, polls the
+interrupt at its back edges and checks the thread's frame bound at its calls ([ADR 0276](../adr/0276-compiled-code-keeps-a-runs-limits.md)).
+The optimizing tier keeps no count or frame bound: a counted or frame-bounded run never enters it, and on an engine
+that installed one of its regions such a run is interpreted.
 
 The memory limit is always in force: `--max-memory`, else half of the memory available to the process (a Linux
 cgroup's limit, else physical memory) up to 8 GB (700 MB on a 32-bit build). Under a limit the nursery is no larger than the room the old space leaves below it, so the collection that
