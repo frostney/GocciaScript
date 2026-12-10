@@ -267,7 +267,9 @@
     ['u', 'unicode'], ['v', 'unicodeSets'], ['y', 'sticky']];
   for (let i = 0; i < FLAG_GETTERS.length; i++) FLAG_GETTERS[i][1] = getter(RegExp.prototype, FLAG_GETTERS[i][1]);
   const regexpFlags = (re) => { let f = ''; for (let i = 0; i < FLAG_GETTERS.length; i++) if (apply(FLAG_GETTERS[i][1], re, [])) f += FLAG_GETTERS[i][0]; return f; };
-  const isRegExp = (v) => { try { apply(regexpSource, v, []); return getPrototypeOf(v) !== null && v !== RegExp.prototype; } catch { return false; } };
+  // the source getter is the brand check: it throws for an object with no [[RegExpMatcher]] slot, whatever the
+  // object's prototype is now, and answers for RegExp.prototype itself, which has none either
+  const isRegExp = (v) => { try { apply(regexpSource, v, []); return v !== RegExp.prototype; } catch { return false; } };
   const boolValue = Boolean.prototype.valueOf, numValue = Number.prototype.valueOf, strValue = String.prototype.valueOf;
   const bigValue = BigInt.prototype.valueOf, symValue = Symbol.prototype.valueOf;
   const isBool = brand(boolValue), isNum = brand(numValue), isStr = brand(strValue), isBig = brand(bigValue);
