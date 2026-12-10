@@ -124,6 +124,17 @@ with CRLF, and macOS reports temp directories under `/private/var` while
 ([#1595](https://github.com/frostney/GocciaScript/issues/1595)), only full CI
 catches these.
 
+A change to a prelude file (`source/engine/prelude/`), or to anything else the
+engine allocates before a script starts, needs the run too. It can move the
+[heap's accounting](../garbage-collector.md#memory-ceiling) by a few bytes,
+and the `--max-memory` checks of `scripts/test-cli.ts` run their programs at
+fixed limits, where those bytes decide at which step a refusal lands,
+differently on each platform. The pull
+request's `cli` job runs on x86_64-linux only, so a check that then fails on
+another platform turns `main` red after the merge
+([#2617](https://github.com/frostney/GocciaScript/issues/2617),
+[#2956](https://github.com/frostney/GocciaScript/issues/2956)).
+
 Dispatch it once, on the head that will merge: after the review rounds' fixes
 are pushed. Its macOS jobs wait for runners the whole account shares, five at
 a time, and a run on an earlier head has to be repeated once review fixes

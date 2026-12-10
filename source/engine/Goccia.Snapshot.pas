@@ -49,7 +49,8 @@ const
   SNAP_MAGIC = $33533247;
 
 { identifies the prelude source a snapshot entry was made from: its length and about 4096 of its characters,
-  evenly spaced (the build makes the snapshot from the same sources; startup hashes every prelude) }
+  evenly spaced (the build makes the snapshot from the same sources; startup hashes every prelude, a constant one
+  once per process: SnapshotEntryData) }
 function SourceHash(const S: UnicodeString): QWord;
 var I, Stride: Integer;
 begin
@@ -325,27 +326,95 @@ begin
   Result := True;
 end;
 
-function FromSnapshot(const Name, Source: UnicodeString; Kind: TPreludeKind; var T: PFuncTemplate): Boolean;
-var R: TReader; EntryName: UnicodeString; Hash: QWord; Len: Integer;
+type
+  { an entry of the snapshot: its prelude's name and source hash, and where its template starts }
+  TSnapshotEntry = record
+    Name: UnicodeString;
+    Hash: QWord;
+    Data: PByte;
+    { the constant source whose hash matched Hash (nil none yet): a prelude's source is the same constant string in
+      every engine, so the engines after the first skip hashing it }
+    MatchedChars: PWideChar;
+    MatchedLen: Integer;
+  end;
+
+var
+  { the snapshot's entries, read once per process (SnapshotIndexed) under SnapshotLock; SnapshotOff when there is no
+    snapshot to read (none in the program, another version, or GOCCIA_NO_SNAPSHOT set) }
+  SnapshotLock: TRTLCriticalSection;
+  SnapshotIndexed: Boolean = False;
+  SnapshotOff: Boolean = False;
+  SnapshotEntries: array of TSnapshotEntry;
+
+{ under SnapshotLock }
+procedure IndexSnapshot;
+var R: TReader; Len, N: Integer;
 begin
-  Result := False;
-  if (GocciaPreludeSnapshotSize < 4) or (GetEnvironmentVariable('GOCCIA_NO_SNAPSHOT') <> '') then Exit;
+  SnapshotIndexed := True;
+  SnapshotOff := (GocciaPreludeSnapshotSize < 4) or (GetEnvironmentVariable('GOCCIA_NO_SNAPSHOT') <> '');
+  if SnapshotOff then Exit;
   R.P := @GocciaPreludeSnapshot[0];
   R.Limit := R.P + GocciaPreludeSnapshotSize;
-  if R.I32 <> SNAP_MAGIC then Exit;
+  if R.I32 <> SNAP_MAGIC then
+  begin
+    SnapshotOff := True;
+    Exit;
+  end;
+  N := 0;
   while R.P < R.Limit do
   begin
-    EntryName := R.Text;
-    Hash := R.U64;
+    if N >= Length(SnapshotEntries) then SetLength(SnapshotEntries, N * 2 + 16);
+    SnapshotEntries[N] := Default(TSnapshotEntry);
+    SnapshotEntries[N].Name := R.Text;
+    SnapshotEntries[N].Hash := R.U64;
     Len := R.I32;
-    if EntryName = Name then
-    begin
-      if Hash <> SourceHash(Source) then Exit;   { the prelude changed since the snapshot: parse it }
-      T := ReadTemplate(R, False, Kind);
-      Exit(True);
-    end;
+    SnapshotEntries[N].Data := R.P;
     Inc(R.P, Len);
+    Inc(N);
   end;
+  SetLength(SnapshotEntries, N);
+end;
+
+{ where the template for the prelude Name with this source starts, or nil: no entry, or the prelude changed since the
+  snapshot was made (its source hashes to another value) }
+function SnapshotEntryData(const Name, Source: UnicodeString): PByte;
+var I: Integer;
+begin
+  Result := nil;
+  EnterCriticalSection(SnapshotLock);
+  try
+    if not SnapshotIndexed then IndexSnapshot;
+    if SnapshotOff then Exit;
+    for I := 0 to High(SnapshotEntries) do
+      if SnapshotEntries[I].Name = Name then
+      begin
+        { a constant string (reference count below 0) keeps its characters for the life of the process: the same
+          characters and length are the same source. Any other source is hashed every time }
+        if (Source = '') or (SnapshotEntries[I].MatchedChars <> PWideChar(Source)) or
+           (SnapshotEntries[I].MatchedLen <> Length(Source)) then
+        begin
+          if SnapshotEntries[I].Hash <> SourceHash(Source) then Exit;
+          if (Source <> '') and (StringRefCount(Source) < 0) then
+          begin
+            SnapshotEntries[I].MatchedChars := PWideChar(Source);
+            SnapshotEntries[I].MatchedLen := Length(Source);
+          end;
+        end;
+        Exit(SnapshotEntries[I].Data);
+      end;
+  finally
+    LeaveCriticalSection(SnapshotLock);
+  end;
+end;
+
+function FromSnapshot(const Name, Source: UnicodeString; Kind: TPreludeKind; var T: PFuncTemplate): Boolean;
+var R: TReader;
+begin
+  R.P := SnapshotEntryData(Name, Source);
+  if R.P = nil then Exit(False);
+  R.Limit := PByte(@GocciaPreludeSnapshot[0]) + GocciaPreludeSnapshotSize;
+  T := ReadTemplate(R, False, Kind);
+  Result := True;
 end;
 
 { a prelude's functions are built-in functions: Function.prototype.toString gives them NativeFunction syntax (20.2.3.5
@@ -381,4 +450,8 @@ begin
   end;
 end;
 
+initialization
+  InitCriticalSection(SnapshotLock);
+finalization
+  DoneCriticalSection(SnapshotLock);
 end.

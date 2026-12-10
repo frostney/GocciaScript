@@ -22,7 +22,7 @@ test("a later initializer that makes this a member value fails as it does after 
     },
   };
 
-  expect(() => o.m()).toThrow(new TypeError("Enum member 'B' must be a number, string, or symbol"));
+  expect(() => o.m()).toThrow(new TypeError("Enum member 'B' must be a number, string, symbol, or bigint"));
 });
 
 test("a member named \"%home\" leaves super in a later initializer the method's", () => {

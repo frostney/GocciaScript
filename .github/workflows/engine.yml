@@ -395,6 +395,12 @@ jobs:
           timeout 300 build/lazy-setup-test
           GOCCIA_JIT_HOT=8 timeout 300 build/lazy-setup-test
 
+      - name: An embedder holds a deferred global before any script runs without building it, and gets the realm's own value
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+            -obuild/lazy-hold-test scripts/engine/lazy-hold-test.pas
+          timeout 120 build/lazy-hold-test
+
       - name: Temporal and Intl of a realm that has not set them up yet are its own to another realm
         # $262.js gives the script $262.createRealm; the last line before goccia's outcome line is the result. With
         # deferred set-up and without.

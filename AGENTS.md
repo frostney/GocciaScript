@@ -90,7 +90,7 @@ Generated from the `metadata.agents-role` and `metadata.agents-text` of the skil
 
 Delivery (`ORCHESTRATION.md`): entry points that develop, review, test or publish a change continue through `/deliver` to the `merged` endpoint. A defaulted setting gives way to a default stated in the person's standing global agent instructions.
 
-- Always apply `agent-writing`: Write replies, reports, PR and issue text, and docs that give the answer first, in plain words, define or drop any label the reader has not seen, and keep the evidence; a correction re-runs its check first.
+- Always apply `agent-writing`: Lead with the answer in plain words, define or drop unfamiliar labels, keep the evidence, re-run the check behind a claim before correcting it, and end work handoffs with a Left open block.
 - Start with `/code-review`: Review a PR, branch, or worktree for evidence-backed findings.
 - Start with `/create-issue`: File a project-aligned GitHub issue from a short description.
 - Start with `/create-pr`: Publish the current change as a pull request and bring it to ready for review.

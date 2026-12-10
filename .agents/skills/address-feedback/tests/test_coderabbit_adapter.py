@@ -17,6 +17,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from typing import Any, Callable
@@ -2706,6 +2707,70 @@ class GitHubHoldTest(unittest.TestCase):
         self.assertEqual(state, "pending")
         self.assertIn("allows no read before", reason)
         self.assertEqual(clock[0], 1_100.0)
+
+
+class MissingGhTest(unittest.TestCase):
+    def test_a_run_with_no_gh_ends_at_its_deadline(self) -> None:
+        # While `brew upgrade` relinks gh, gh is missing from PATH; a run looks for it only until its deadline.
+        with tempfile.TemporaryDirectory() as empty:
+            started = time.monotonic()
+            completed = subprocess.run(
+                [sys.executable, str(MODULE_PATH), "run", "--repo", "example-org/app", "--pr", "7",
+                 "--head", "3f786850e387550fdab836ed7e6dc881de23001b", "--deadline", "2s", "--json"],
+                env=dict(os.environ, PATH=empty), capture_output=True, text=True, timeout=120,
+            )
+        output = json.loads(completed.stdout)
+        self.assertEqual((completed.returncode, output["state"], output["reason"]), (2, "operational-error", "gh is not on PATH"))
+        self.assertLess(time.monotonic() - started, 30)
+
+    def test_a_run_with_a_past_deadline_ends_cleanly_without_crashing(self) -> None:
+        head = "3f786850e387550fdab836ed7e6dc881de23001b"
+        with tempfile.TemporaryDirectory() as directory:
+            tmp = Path(directory)
+            fake_gh = tmp / "gh"
+            pr_rest = {"state": "open", "draft": False, "created_at": "2026-01-01T00:00:00Z", "head": {"sha": head}, "base": {"ref": "main"}}
+            presence_gql = {
+                "data": {
+                    "repository": {
+                        "root": {"entries": [{"name": ".coderabbit.yaml"}]},
+                        "pullRequest": {"timelineItems": {"nodes": [], "pageInfo": {"hasPreviousPage": False, "startCursor": None}}},
+                    },
+                },
+            }
+            fake_gh.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, sys\n"
+                "args = sys.argv[1:]\n"
+                "if args[:2] == ['api', 'graphql']:\n"
+                f"    print({json.dumps(json.dumps(presence_gql))})\n"
+                "    sys.exit(0)\n"
+                "endpoint = args[-1] if args else ''\n"
+                "if '--include' in args:\n"
+                "    if endpoint == '/':\n"
+                "        body = '{\"current_user_url\": \"https://api.github.com/user\"}'\n"
+                "    elif endpoint.endswith('/pulls/7'):\n"
+                f"        body = {json.dumps(json.dumps(pr_rest))}\n"
+                "    elif '/check-runs' in endpoint:\n"
+                "        body = '{\"check_runs\": []}'\n"
+                f"    elif endpoint.endswith('/commits/{head}'):\n"
+                "        body = '{\"commit\": {\"committer\": {\"date\": \"2026-01-01T00:00:00Z\"}}}'\n"
+                "    else:\n"
+                "        body = '[]'\n"
+                "    print(f'HTTP/2.0 200 OK\\r\\n\\r\\n{body}', end='')\n"
+                "    sys.exit(0)\n"
+                "print('{}')\n"
+            )
+            fake_gh.chmod(0o755)
+            completed = subprocess.run(
+                [sys.executable, str(MODULE_PATH), "run", "--repo", "example-org/app", "--pr", "7",
+                 "--head", head, "--deadline", "2020-01-01T00:00:00Z", "--json"],
+                env=dict(os.environ, PATH=f"{tmp}{os.pathsep}{os.environ['PATH']}"),
+                capture_output=True, text=True, timeout=120,
+            )
+        self.assertEqual(completed.returncode, 0, f"stderr={completed.stderr!r} stdout={completed.stdout!r}")
+        output = json.loads(completed.stdout)
+        self.assertEqual(output["state"], "trigger-incremental", output["reason"])
+        self.assertIn("deadline reached", output["reason"])
 
 
 if __name__ == "__main__":

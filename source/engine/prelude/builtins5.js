@@ -1189,7 +1189,7 @@
   // opIntrinsic INTRINSIC_ENUM_FINALIZE: the end of the proposal's desugaring. e is the enum object itself (made with
   // a null prototype, which an initializer may have changed), on which the declaration defined each member in turn,
   // enumerable but neither writable nor configurable, and names the member names in declaration order, each once.
-  // Each member must be a Number, String or Symbol (checked here, after every initializer ran); Symbol.iterator yields
+  // Each member must be a Number, String, Symbol or BigInt (checked here, after every initializer ran); Symbol.iterator yields
   // [name, value] entries in declaration order ("for each declared enum member, in document order", which no
   // object's own-key order keeps) and Symbol.toStringTag is the name; then e is made non-extensible. A member cannot
   // be missing or changed here: once defined it is non-configurable, so an initializer could neither delete nor
@@ -1200,8 +1200,8 @@
     var entries = [];
     for (var i = 0; i < names.length; i++) {
       var k = names[i], v = e[k], t = typeof v;
-      if (t !== "number" && t !== "string" && t !== "symbol")
-        throw new TypeErr("Enum member '" + k + "' must be a number, string, or symbol");
+      if (t !== "number" && t !== "string" && t !== "symbol" && t !== "bigint")
+        throw new TypeErr("Enum member '" + k + "' must be a number, string, symbol, or bigint");
       push(entries, [k, v]);
     }
     var iterate = { "[Symbol.iterator]"() { return apply(ArrayValues, entries, []); } }["[Symbol.iterator]"];
