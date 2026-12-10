@@ -162,6 +162,7 @@ type
   TOFSPair = record Reg, Node: Integer; end;
   TQWordArr = array of QWord;
   TOBoolArr = array of Boolean;
+  TOLoad = record Recv: Integer; Key: PStr; T, TId, Node: Integer; end;
 
 var
   OptLog: Boolean = False;           { GOCCIA_OPTLOG=1: each region's compilation on stderr }
@@ -207,6 +208,16 @@ var
   OPendShape: PShape;
   OPendKind: Byte;
   OPendCap: Word;
+  { property gets OBuildSSA reuses: each register's value number (a move copies it, another write takes a new one)
+    and the gets since the last write that could change their result (receiver value, key, the register holding
+    the result with its value number, its node when unboxed); per block end, for a block with one predecessor }
+  OValId: array of Integer;
+  OValNext: Integer;
+  OLd: array of TOLoad;
+  OLdN: Integer;
+  OEndValId: array of array of Integer;
+  OEndLd: array of array of TOLoad;
+  OReuseT: Integer;                  { the register whose value property get OInstr takes now (-1: it loads) }
   OPropIC: array of PPropIC;         { per GetProp: its IC (a prototype's property: Poly0.Depth and Holder) }
   OPropAcc: array of PFuncTemplate;  { per GetProp: the getter template OAccFold folds (OPropSlot the receiver's slot it reads) }
   OMathSpec: array of Integer;       { per call: the OptMathFns entry its inline caches name (-1 none) }
@@ -2111,6 +2122,17 @@ begin
     opGetProp:
       begin
         X := OB_(I);
+        if OReuseT >= 0 then
+        begin
+          { the value an earlier get of this receiver and key left in OReuseT (OBuildSSA's table) }
+          if OMap[OReuseT] >= 0 then OMap[A] := OMap[OReuseT]
+          else
+          begin
+            if OReuseT <> A then OEmitNode(B, onCopyTag, vkNone, OReuseT, A, 0);
+            OMap[A] := -1;
+          end;
+          Exit;
+        end;
         if OPropVK[PC] = vkTag then Y := vkNone else Y := OPropVK[PC];
         N := OEmitNode(B, onPropGet, Y, -1, A, OPropImm(PC, X));
         if OFail then Exit;
@@ -3272,14 +3294,147 @@ begin
   end;
 end;
 
+{ property get PC's value can serve later gets of its receiver and key (OBuildSSA): a data property of one
+  receiver shape, no getter }
+function OLoadPlain(PC: Integer): Boolean;
+begin
+  Result := (OPropShape[PC] <> nil) and (OPropSlot[PC] >= 0) and (OPropAcc[PC] = nil) and (OPropNat[PC] = 0) and
+    (OPropIC[PC] <> nil);
+end;
+
+{ the register holding what property get PC would read (an earlier get of its receiver's value and key, the
+  register not written since), -1 none }
+function OLoadFind(PC: Integer): Integer;
+var L, Rv: Integer; K: PStr;
+begin
+  Result := -1;
+  Rv := OValId[OB_(OIns(PC))];
+  K := OPropIC[PC]^.Key;
+  for L := OLdN - 1 downto 0 do
+    if (OLd[L].Recv = Rv) and (OLd[L].Key = K) and (OValId[OLd[L].T] = OLd[L].TId) and
+       (OMap[OLd[L].T] = OLd[L].Node) then Exit(OLd[L].T);
+end;
+
+{ the gets a store of key K can change forgotten (K nil: all of them) }
+procedure OLdForget(K: PStr);
+var L, J: Integer;
+begin
+  if K = nil then begin OLdN := 0; Exit; end;
+  J := 0;
+  for L := 0 to OLdN - 1 do
+    if OLd[L].Key <> K then begin OLd[J] := OLd[L]; Inc(J); end;
+  OLdN := J;
+end;
+
+procedure OValNew(R: Integer); inline;
+begin
+  OValId[R] := OValNext;
+  Inc(OValNext);
+end;
+
+{ after instruction PC (its receiver's value number RecvId before it, for a get; Reused the register it took its
+  value from, -1 none): the value numbers of what it wrote, the get it adds, the gets it can change forgotten }
+procedure OLdAfter(PC, RecvId, Reused: Integer);
+var I: QWord; Op: TOp; R, WF, WT, NR: Integer; Rd: array[0..63] of Integer;
+begin
+  I := OIns(PC);
+  Op := OOpOf(I);
+  if OEmbed[PC] then
+  begin
+    { the baseline's code: anything }
+    OLdForget(nil);
+    for R := 0 to ORegs - 1 do OValNew(R);
+    Exit;
+  end;
+  if OVRole[PC] = 1 then
+  begin
+    { an inlined call's guard (the call made by the code after it): a constructor's new object and its field
+      initializer's closure }
+    if OSites[OVSite[PC]].IsNew then
+    begin
+      OValNew(OA(I) + 1);
+      if OSites[OVSite[PC]].FiSite >= 0 then OValNew(OSites[OSites[OVSite[PC]].FiSite].A);
+    end;
+    Exit;
+  end;
+  case Op of
+    opMov:
+      begin
+        OValId[OA(I)] := OValId[OB_(I)];
+        Exit;
+      end;
+    opGetProp:
+      begin
+        if Reused >= 0 then
+        begin
+          OValId[OA(I)] := OValId[Reused];
+          Exit;
+        end;
+        OValNew(OA(I));
+        if OLoadPlain(PC) then
+        begin
+          if OLdN >= 64 then
+          begin
+            Move(OLd[1], OLd[0], 63 * SizeOf(TOLoad));
+            OLdN := 63;
+          end;
+          if OLdN >= Length(OLd) then SetLength(OLd, 64);
+          OLd[OLdN].Recv := RecvId; OLd[OLdN].Key := OPropIC[PC]^.Key; OLd[OLdN].T := OA(I);
+          OLd[OLdN].TId := OValId[OA(I)]; OLd[OLdN].Node := OMap[OA(I)];
+          Inc(OLdN);
+        end;
+        Exit;
+      end;
+    opSetProp, opDefProp, opDefField:
+      begin
+        { a store of its key; an add to an object the region did not allocate since its last embed also changes
+          that object's shape (other registers may hold it) }
+        if (OPropIC[PC] = nil) or ((OPropNew[PC] <> nil) and not (OFactCap[OA(I)] > OPropSlot[PC])) then OLdForget(nil)
+        else OLdForget(OPropIC[PC]^.Key);
+        Exit;
+      end;
+    opGetMethod:
+      begin
+        { this: the receiver copied into A + 1 (its value), the method into A }
+        R := OValId[OB_(I)];
+        OValNew(OA(I));
+        OValId[OA(I) + 1] := R;
+        Exit;
+      end;
+    opNop, opJmp, opCheckHole: Exit;
+  end;
+  if OIsCondJump(Op) then Exit;
+  if not ((Op in [opGetMethod, opGetLength, opLoadK, opLoadI, opLoadUndef, opLoadNull, opLoadTrue, opLoadFalse,
+     opLoadHole, opAdd, opSub, opMul, opDiv, opMod, opBitAnd, opBitOr, opBitXor, opShl, opShr, opUShr, opEq, opNe,
+     opSEq, opSNe, opLt, opLe, opGt, opGe, opAddI, opSubI, opIncI, opBitAndI, opBitOrI, opBitXorI, opShlI, opShrI,
+     opUShrI, opNeg, opBitNot, opNot, opTypeof, opToNum, opToNumeric, opGetUpv, opGetGlobal, opGetElem, opNewObj,
+     opClosure, opNewArr]) or
+     ((Op = opCall) and (OMathSpec[PC] >= 0) and (ODVSpec[PC] = 0))) then OLdForget(nil);
+  if (Op = opCall) and (OMathSpec[PC] >= 0) and (ODVSpec[PC] = 0) then OValNew(OA(I))
+  else if OEmbedSets(I, Rd, NR, WF, WT) then
+  begin
+    if WF >= 0 then
+      for R := WF to Min(WT, ORegs - 1) do OValNew(R);
+  end
+  else
+    for R := 0 to ORegs - 1 do OValNew(R);
+end;
+
 function OBuildSSA: Boolean;
 var Stack: array of Integer; Idx: array of Integer; NS, B, S, K, R, P, PC, N, V, Ph, L: Integer;
   Flushed, SavedMap: array of Integer;
   Phis: array of record B, R, N: Integer; end; NPhis: Integer; Visited, Body: array of Boolean;
   FactS: PShape; FactK: Byte; FactC, FactI: Word; NR, WF, WT: Integer; ERd: array[0..63] of Integer;
+  RecvId, K2: Integer; LdPreds: array of Integer;
 begin
   Result := False;
   FactS := nil; FactK := 255;
+  SetLength(OValId, ORegs);
+  SetLength(OEndValId, 0); SetLength(OEndValId, OBCount);
+  SetLength(OEndLd, 0); SetLength(OEndLd, OBCount);
+  SetLength(OLd, 64);
+  OValNext := 0; OLdN := 0; OReuseT := -1;
+  RecvId := -1;
   { reverse postorder }
   SetLength(Visited, OBCount);
   SetLength(Stack, OBCount + 1);
@@ -3451,12 +3606,76 @@ begin
         begin
           OFactShape[R] := OShapeChk[R]; OFactKind[R] := OShapeChkKind[R]; OFactInl[R] := OShapeChkCap[R];
         end;
+    { the property gets it can reuse: its reachable predecessors' (all of them before it), a value number each
+      agrees on for a register without a phi here, the gets each has with the same numbers and nodes }
+    SetLength(LdPreds, Length(OB[B].Preds));
+    L := 0;
+    if B > 0 then
+      for P := 0 to High(OB[B].Preds) do
+        if Visited[OB[B].Preds[P]] then
+        begin
+          if (OB[OB[B].Preds[P]].RPO >= OB[B].RPO) or (Length(OEndValId[OB[B].Preds[P]]) <> ORegs) then
+          begin
+            L := -1;
+            Break;
+          end;
+          LdPreds[L] := OB[B].Preds[P];
+          Inc(L);
+        end;
+    if L > 0 then
+    begin
+      Move(OEndValId[LdPreds[0]][0], OValId[0], ORegs * SizeOf(Integer));
+      OLdN := Length(OEndLd[LdPreds[0]]);
+      for R := 0 to OLdN - 1 do OLd[R] := OEndLd[LdPreds[0]][R];
+      if L > 1 then
+      begin
+        for R := 0 to ORegs - 1 do
+        begin
+          V := 0;
+          for P := 1 to L - 1 do
+            if OEndValId[LdPreds[P]][R] <> OValId[R] then V := 1;
+          if V = 0 then
+            for Ph := 0 to High(OB[B].Phis) do
+              if ON[OB[B].Phis[Ph]].Reg = R then V := 1;
+          if V <> 0 then OValNew(R);
+        end;
+        N := 0;
+        for R := 0 to OLdN - 1 do
+        begin
+          V := 1;
+          for P := 1 to L - 1 do
+          begin
+            S := 0;
+            for K2 := 0 to High(OEndLd[LdPreds[P]]) do
+              if (OEndLd[LdPreds[P]][K2].Recv = OLd[R].Recv) and (OEndLd[LdPreds[P]][K2].Key = OLd[R].Key) and
+                 (OEndLd[LdPreds[P]][K2].T = OLd[R].T) and (OEndLd[LdPreds[P]][K2].TId = OLd[R].TId) and
+                 (OEndLd[LdPreds[P]][K2].Node = OLd[R].Node) then S := 1;
+            if S = 0 then V := 0;
+          end;
+          { (its result register's number kept, and the node it had still the register's: OLoadFind checks) }
+          if V <> 0 then begin OLd[N] := OLd[R]; Inc(N); end;
+        end;
+        OLdN := N;
+      end;
+    end
+    else
+    begin
+      for R := 0 to ORegs - 1 do OValNew(R);
+      OLdN := 0;
+    end;
     if B > 0 then
       for PC := OB[B].StartPC to OB[B].EndPC do
       begin
         if (PC = OB[B].EndPC) and ((OB[B].Term = otExit) or (OB[B].Term = otBr) or
            (OOpOf(OIns(PC)) = opJmp)) then Break;
         OCurPC := PC;
+        OReuseT := -1;
+        RecvId := -1;
+        if not OEmbed[PC] and (OVRole[PC] <> 1) and (OOpOf(OIns(PC)) = opGetProp) then
+        begin
+          RecvId := OValId[OB_(OIns(PC))];
+          if OLoadPlain(PC) then OReuseT := OLoadFind(PC);
+        end;
         if OOpOf(OIns(PC)) = opMov then
         begin
           FactS := OFactShape[OB_(OIns(PC))]; FactK := OFactKind[OB_(OIns(PC))]; FactC := OFactCap[OB_(OIns(PC))];
@@ -3500,8 +3719,21 @@ begin
           begin
             OFactShape[OPendR] := OPendShape; OFactKind[OPendR] := OPendKind; OFactCap[OPendR] := OPendCap;
           end;
+          { a reused get: what the register it copies is known to be }
+          if (OReuseT >= 0) and (OReuseT <> OA(OIns(PC))) then
+          begin
+            R := OA(OIns(PC));
+            OFactShape[R] := OFactShape[OReuseT]; OFactKind[R] := OFactKind[OReuseT];
+            OFactCap[R] := OFactCap[OReuseT]; OFactInl[R] := OFactInl[OReuseT];
+          end;
         end;
+        OLdAfter(PC, RecvId, OReuseT);
+        OReuseT := -1;
       end;
+    SetLength(OEndValId[B], ORegs);
+    Move(OValId[0], OEndValId[B][0], ORegs * SizeOf(Integer));
+    SetLength(OEndLd[B], OLdN);
+    for R := 0 to OLdN - 1 do OEndLd[B][R] := OLd[R];
     if B > 0 then OLatchRepair(B);
     if OFail then Exit;
     SetLength(OEndShape[B], ORegs);
@@ -4640,6 +4872,10 @@ var
     node's code ends it) }
   OTagRaxOk: Boolean;
   OTagRax: Int64;
+  { ProtoEpoch was checked to be the compile's (OEpoch) since this block's start, with no node since that can run
+    code which bumps it (an add store's transition then holds without its IC's check) }
+  OEpochOk: Boolean;
+  OEpoch: Integer;
 
 procedure OCode(N: Integer);
 var L, CC, LH, KH, LE, LU, R, S, L2, L3, L4, L5, L6, L7, C: Integer; LS: array[0..8] of Integer; D: Int64; IC: PPropIC;
@@ -4647,6 +4883,8 @@ var L, CC, LH, KH, LE, LU, R, S, L2, L3, L4, L5, L6, L7, C: Integer; LS: array[0
 begin
   if (OOnceFastL >= 0) and (ON[N].Op <> onConst) and not OOnceFastFor(N) then OOnceFlush;
   if ON[N].Op <> onStoreTag then OTagRaxOk := False;
+  if not ((ON[N].Op <= onCopyTag) or (ON[N].Op in [onUnbox, onFlush, onPropGet, onPropSet, onLength, onNewObj,
+    onCheckHole, onInlGuard, onUpvGet, onGlobalGet])) then OEpochOk := False;
   case ON[N].Op of
     onConst: ;   { materialized where it is used }
     onEntry:
@@ -5088,7 +5326,21 @@ begin
           TestBMI(jAX, PtrInt(@PObj(nil)^.OFlags), 8);
           OJccGuardFb(ccNE, N, ofbProp);
         end;
-        if (ON[N].Imm and PROP_ICCHK) <> 0 then
+        if ((ON[N].Imm and PROP_ICCHK) <> 0) and (OPropIC[ON[N].PC]^.NewShape = OPropNew[ON[N].PC]) and
+          ((OOpOf(OIns(ON[N].PC)) = opDefField) or ((OPropIC[ON[N].PC]^.Depth = OEpoch) and not AddICUnsafe)) then
+        begin
+          { no prototype changed since the IC cached the transition at the compile's epoch (Goccia.Core's
+            ProtoChanged bumps it before it forgets add transitions; a class field's define reads no prototype, and
+            its transition's shapes retire only with an object's): one check for a run of adds }
+          if not OEpochOk then
+          begin
+            MovRI(jCX, QWord(PtrUInt(@ProtoEpoch)));
+            JRex(False, 0, 0, jCX); JB($81); JMem(7, jCX, 0); JD(Cardinal(OEpoch));   { cmp dword [rcx], OEpoch }
+            OJccGuardFb(ccNE, N, ofbProp);
+            OEpochOk := True;
+          end;
+        end
+        else if (ON[N].Imm and PROP_ICCHK) <> 0 then
         begin
           { the store's IC still adds the property this way (Goccia.Core's ProtoChanged forgets add transitions) }
           MovRI(jCX, QWord(PtrUInt(@OPropIC[ON[N].PC]^.NewShape)));
@@ -6391,6 +6643,7 @@ begin
     end;
   ORaxReg := -1;
   OOnceFastL := -1;
+  OEpoch := ProtoEpoch;
   { each outermost inlined site's room: the highest register (and frame) of the callees inlined under it }
   SetLength(OSiteTop, OSiteCount);
   for J := 0 to OSiteCount - 1 do OSiteTop[J] := 0;
@@ -6438,6 +6691,7 @@ begin
     B := OOrder[K];
     Labels[B] := JitLen;
     OTagRaxOk := False;
+    OEpochOk := False;
     { rax keeps the register the previous block's last node left in it only when that block falls through into
       this one, its only way in, with no code between }
     if not ((K > 0) and (Length(OB[B].Preds) = 1) and (OB[B].Preds[0] = OOrder[K - 1]) and (ORaxAt = JitLen)) then
