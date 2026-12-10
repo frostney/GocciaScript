@@ -21,23 +21,43 @@ uses
   Goccia.Sandbox.Modules,
   Goccia.ThreadCleanupRegistry;
 
-const
-  MAIN_SOURCE =
+{ the scripts: with ARandom (the deterministic profile, where Math.random is seeded and a child's stream is forked
+  from its caller's) each level also prints Math.random's values, which must then repeat }
+function RandLine(ARandom: Boolean; const ALevel: string): string;
+begin
+  if ARandom then Result := 'console.log("rand ' + ALevel + '", Math.random(), Math.random());' + LineEnding
+  else Result := '';
+end;
+
+function MainSource(ARandom: Boolean): string;
+begin
+  Result :=
     'import { runScript } from "goccia";' + LineEnding +
     'const results = [0, 1, 2].map((i) => runScript("/child.js"));' + LineEnding +
     'console.log("main", JSON.stringify(results), typeof setTimeout, new URL("a", "https://x.test/b/").href);' +
     LineEnding +
-    'console.log("random", Math.random() < 1, [1, 2, 3].map((x) => x * 2).join());';
-  CHILD_SOURCE =
+    'console.log("random", Math.random() < 1, [1, 2, 3].map((x) => x * 2).join());' + LineEnding +
+    RandLine(ARandom, 'main');
+end;
+
+function ChildSource(ARandom: Boolean): string;
+begin
+  Result :=
     'import { runScript } from "goccia";' + LineEnding +
     'const inner = runScript("/grandchild.js");' + LineEnding +
     'console.log("child", new TextEncoder().encode("héllo").length, JSON.stringify(inner));' + LineEnding +
+    RandLine(ARandom, 'child') +
     'class P { #v = 2; get v() { return this.#v; } }' + LineEnding +
     '({ ok: true, v: new P().v, inner });';
-  GRANDCHILD_SOURCE =
+end;
+
+function GrandchildSource(ARandom: Boolean): string;
+begin
+  Result := RandLine(ARandom, 'grandchild') +
     'console.log("grandchild", structuredClone({ a: [1, { b: 2 }] }).a[1].b, Temporal.PlainDate.from("2026-12-10").dayOfWeek);'
       + LineEnding +
     '"deep";';
+end;
 
 type
   TFixture = class
@@ -123,9 +143,9 @@ begin
   Host := TGocciaSandboxHost.Create(DEFAULT_SANDBOX_BYTE_QUOTA, DEFAULT_SANDBOX_NODE_QUOTA);
   try
     Fixture.Template := ATemplate;
-    Host.Context.Fs.WriteAllText('/main.js', MAIN_SOURCE);
-    Host.Context.Fs.WriteAllText('/child.js', CHILD_SOURCE);
-    Host.Context.Fs.WriteAllText('/grandchild.js', GRANDCHILD_SOURCE);
+    Host.Context.Fs.WriteAllText('/main.js', MainSource(ADeterministic));
+    Host.Context.Fs.WriteAllText('/child.js', ChildSource(ADeterministic));
+    Host.Context.Fs.WriteAllText('/grandchild.js', GrandchildSource(ADeterministic));
     Host.TimeoutMilliseconds := 20000;
     Host.Deterministic := ADeterministic;
     Host.OnConfigureEngine := Fixture.Configure;
@@ -218,6 +238,7 @@ begin
     if Pos('ok True', Want) = 0 then Fail('the built run failed: ' + Want);
     if (Pos('grandchild', Want) = 0) or (Pos('child', Want) = 0) or (Pos('main', Want) = 0) then
       Fail('the built run printed no line of every level: ' + Want);
+    if Det and (Pos('rand grandchild', Want) = 0) then Fail('the deterministic run printed no random values: ' + Want);
     { the settings a sandbox run's engine gets (Goccia.CLI.SandboxHost): timers hidden, the host's profile, a sandbox }
     Settings := DefaultHostSettings;
     Settings.ExposeTimers := False;
