@@ -1,10 +1,11 @@
 // in a loop that stores nothing, the optimizing tier reads an inlined call's callee (a prototype's method, an
 // upvalue, a global) on the loop's first pass only and takes it from the site's cell after that; the site's guard
-// then skips its compare. Each function here keeps its loop store-free while the callee it reads changes between
-// runs (another closure of the same function, with other captured values), or stores inside the loop (the callee
-// replaced part way: the loop is not quiet), or reads an own property whose closure differs per receiver. Room for
-// the inlined callees' registers and frames is checked once at the region's entry: recursion runs to the register
-// stack's limit and to the frame limit with inlined callees that deopt there.
+// then skips its compare (its code right after the read: only the first pass's read reaches the compare). Each
+// function here keeps its loop store-free while the callee it reads changes between runs (another closure of the
+// same function, with other captured values), or stores inside the loop (the callee replaced part way: the loop is
+// not quiet), or reads an own property whose closure differs per receiver. Room for the inlined callees' registers
+// and frames is checked once at the region's entry: recursion runs to the register stack's limit and to the frame
+// limit with inlined callees that deopt there.
 // Every result is checked against a reference computed without the function under test
 let bad = 0;
 function check(what, got, want) { if (!Object.is(got, want)) { bad++; if (bad < 20) console.log('FAIL', what, got, want); } }
@@ -55,6 +56,18 @@ function makeUpvLoop(h) { return function (n) { let s = 0; for (let i = 0; i < n
   for (let r = 0; r < 64; r++) {
     const j = (r >> 2) % 4;
     check('upv ' + r, loops[j](2000), want[j]);
+  }
+}
+
+// a closed upvalue called with no arguments (its guard's code right after its read): each loop closure's callee a
+// function of its own
+function makeUpvLoop0(h) { return function (n) { let s = 0; for (let i = 0; i < n; i++) s += h(); return s; }; }
+{
+  const fs = [() => 1, () => 2, () => 30, () => 400];
+  const loops = fs.map(makeUpvLoop0);
+  for (let r = 0; r < 64; r++) {
+    const j = (r >> 2) % 4;
+    check('upv no args ' + r, loops[j](2000), 2000 * fs[j]());
   }
 }
 

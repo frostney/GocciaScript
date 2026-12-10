@@ -1411,7 +1411,7 @@ begin
   for PC := 0 to OVLen - 1 do
   begin
     Op := OOpOf(OIns(PC));
-    if (Op = opTypeof) or ((Op = opLoadK) and IsString(OVTpl[PC]^.Consts[OCU(OIns(PC))])) then
+    if (Op in [opTypeof, opLoadTrue, opLoadFalse]) or ((Op = opLoadK) and IsString(OVTpl[PC]^.Consts[OCU(OIns(PC))])) then
     begin
       AnyC := True;
       Break;
@@ -1499,6 +1499,18 @@ begin
               Break;
             end;
           end;
+          if (Op in [opJT, opJF]) and ((CurC[OA(I)] = VTrue) or (CurC[OA(I)] = VFalse)) then
+          begin
+            { a jump on a known boolean (a folded comparison's, a constant an inlined callee returned) }
+            Eq := (CurC[OA(I)] = VTrue) = (Op = opJT);
+            if Eq then Only := OB[B].Succ[0] else Only := OB[B].Succ[1];
+            if Fold then
+            begin
+              if Eq then OVCode[PC] := OMk(opJmp, 0, 0, OC(I)) else OVCode[PC] := OMk(opNop, 0, 0, 0);
+              Folded := True;
+              Break;
+            end;
+          end;
           if OEmbed[PC] then
           begin
             OEmbedSets(I, ERd, NR, WF, WT);
@@ -1512,6 +1524,8 @@ begin
             opLoadK: if IsString(OVTpl[PC]^.Consts[OCU(I)]) then CurC[OA(I)] := OVTpl[PC]^.Consts[OCU(I)];
             opMov: CurC[OA(I)] := CurC[OB_(I)];
             opTypeof: CurC[OA(I)] := OTypeofOfKind(Cur[OB_(I)]);
+            opLoadTrue: CurC[OA(I)] := VTrue;
+            opLoadFalse: CurC[OA(I)] := VFalse;
           end;
           for K := 0 to High(OCapList) do CurC[OCapList[K]] := VHole;
           if (Op = opJmp) or OIsCondJump(Op) then
@@ -2009,6 +2023,9 @@ var Op: TOp; A, X, Y, N, DK: Integer; V: TValue; Ovf: Boolean; D: Double; Imm: I
   function IntOp(O: Integer; Imm: Boolean): Integer;
   begin
     X := OGetAs(B, OB_(I), vkInt);
+    { x | 0, x ^ 0, x << 0, x >> 0 and x & -1: the int itself (x >>> 0 is not: it reads x as unsigned) }
+    if Imm and (((O in [onOrI, onXorI, onShlI, onShrI]) and (OC(I) = 0)) or ((O = onAndI) and (OC(I) = -1))) then
+      Exit(X);
     if Imm then Y := OConstI(B, OC(I)) else Y := OGetAs(B, OCU(I), vkInt);
     Result := OEmitNode(B, O, vkInt, X, Y, 0);
     if O = onUShrI then OGuard(Result, PC);
@@ -2021,7 +2038,11 @@ var Op: TOp; A, X, Y, N, DK: Integer; V: TValue; Ovf: Boolean; D: Double; Imm: I
     if (OMap[R1] < 0) or (OMap[R2] < 0) then begin OFail := True; Exit(0); end;
     K1 := ON[OMap[R1]].Kind; K2 := ON[OMap[R2]].Kind;
     if ((K1 = vkInt) or (K1 = vkBool)) and (K1 = K2) then
-      Result := OEmitNode(B, onCmpI, vkBool, OMap[R1], OMap[R2], CC)
+    begin
+      { an int compared with itself (a double could be NaN) }
+      if OMap[R1] = OMap[R2] then Exit(OEmitNode(B, onConst, vkBool, -1, -1, Ord(CC in [ocLe, ocGe, ocEq])));
+      Result := OEmitNode(B, onCmpI, vkBool, OMap[R1], OMap[R2], CC);
+    end
     else Result := OEmitNode(B, onCmpD, vkBool, OGetAs(B, R1, vkDbl), OGetAs(B, R2, vkDbl), CC);
   end;
 begin
@@ -2436,9 +2457,18 @@ begin
           OTermGuard(B, PC);
           Exit;
         end;
-        if (ON[OMap[R1]].Op in [onCmpI, onCmpD]) and (ON[OMap[R1]].Blk = B) then
+        if (ON[OMap[R1]].Op = onConst) and (ON[OMap[R1]].Kind in [vkInt, vkBool]) then
         begin
-          { a compare's boolean tested: the compare's flags (the boolean computed only when something else reads it) }
+          { a known int or boolean: the one way it goes }
+          OB[B].Term := otJmp;
+          if (ON[OMap[R1]].Imm <> 0) <> (Op = opJT) then OB[B].Succ[0] := OB[B].Succ[1];
+          OB[B].NSucc := 1;
+          Exit;
+        end;
+        if ON[OMap[R1]].Op in [onCmpI, onCmpD] then
+        begin
+          { a compare's boolean tested (made in this block or one before it, as an inlined callee returns it): the
+            compare's flags (the boolean computed only when something else reads it) }
           if ON[OMap[R1]].Op = onCmpI then OB[B].TermTest := otbCmpI else OB[B].TermTest := otbCmpD;
           OB[B].TermX := ON[OMap[R1]].X;
           OB[B].TermY := ON[OMap[R1]].Y;
@@ -3983,12 +4013,18 @@ begin OJccGuardFb(CC, G, 0); end;
 procedure OJmpGuard(G: Integer);
 begin OJccGuardFb(-1, G, 0); end;
 
-procedure OJmpBlock(CC, B: Integer);   { CC -1: jmp }
+{ the jump whose displacement is at At to block B's start (patched once the blocks are placed) }
+procedure OBlockFix(At, B: Integer);
 begin
   if OBranchFixCount >= Length(OBranchFix) then SetLength(OBranchFix, OBranchFixCount * 2 + 64);
-  if CC < 0 then JB($E9) else begin JB($0F); JB($80 or CC); end;
-  OBranchFix[OBranchFixCount].At := JitLen; OBranchFix[OBranchFixCount].Blk := B;
+  OBranchFix[OBranchFixCount].At := At; OBranchFix[OBranchFixCount].Blk := B;
   Inc(OBranchFixCount);
+end;
+
+procedure OJmpBlock(CC, B: Integer);   { CC -1: jmp }
+begin
+  if CC < 0 then JB($E9) else begin JB($0F); JB($80 or CC); end;
+  OBlockFix(JitLen, B);
   JD(0);
 end;
 
@@ -4481,23 +4517,54 @@ begin
   Lf := JccFwd(ccNE);
 end;
 
-{ after its read (the value in rax): the bit set when it is the closure the site's guard compares with; with the bit
-  set, that closure from its cell instead (Skip: a jump from the read that sets no bit, -1 none) }
+var
+  { a callee read's path for its bit set (OCalleeOnceEnd), placed after the read's store: by its guard when the guard's
+    code comes next (onInlGuard), else by OOnceFlush; OOnceFastL the jump to it (-1 none), OOnceFastN the read }
+  OOnceFastL, OOnceFastN: Integer;
+
+{ after its read (the value in rax): the bit set when it is the closure the site's guard compares with (Skip: a jump
+  from the read that sets no bit, -1 none); the path for the bit set left pending (OOnceFastL) }
 procedure OCalleeOnceEnd(N, Disp: Integer; Mask: Byte; Lf, Skip: Integer);
-var Cell: QWord; L1, L2: Integer;
+var L1: Integer;
 begin
-  Cell := QWord(PtrUInt(OSites[OOnceCallee[ON[N].PC]].Cell));
-  MovRI(jCX, Cell);
+  MovRI(jCX, QWord(PtrUInt(OSites[OOnceCallee[ON[N].PC]].Cell)));
   CmpRM(jAX, jCX, 0);
   L1 := JccFwd(ccNE);
   OOrBMI(jSP, Disp, Mask);
-  L2 := JmpFwd;
-  PatchHere(Lf);
-  MovRI(jCX, Cell);
-  MovRM(jAX, jCX, 0);
   PatchHere(L1);
-  PatchHere(L2);
   if Skip >= 0 then PatchHere(Skip);
+  OOnceFastL := Lf; OOnceFastN := N;
+end;
+
+{ the pending read's path for its bit set: the closure from the guard's cell into rax and the read's register }
+procedure OOnceFastPath;
+begin
+  PatchHere(OOnceFastL);
+  OOnceFastL := -1;
+  MovRI(jCX, QWord(PtrUInt(OSites[OOnceCallee[ON[OOnceFastN].PC]].Cell)));
+  MovRM(jAX, jCX, 0);
+  MovMR(jBX, ON[OOnceFastN].Y * 8, jAX);
+end;
+
+{ the pending read's path for its bit set right here, the read's own path jumping past it (both leave the closure
+  in rax and the read's register) }
+procedure OOnceFlush;
+var L: Integer;
+begin
+  if OOnceFastL < 0 then Exit;
+  L := JmpFwd;
+  OOnceFastPath;
+  PatchHere(L);
+  OSetRax(ON[OOnceFastN].Y);
+end;
+
+{ guard node N is the pending read's site's, its code next: the read's own path into its compare, the path for the
+  bit set past it }
+function OOnceFastFor(N: Integer): Boolean;
+begin
+  Result := (OOnceFastL >= 0) and (ON[N].Op = onInlGuard) and (OSites[ON[N].Imm].Cell <> nil) and
+    (ON[N].PC >= 0) and (ON[N].PC < Length(OOnceGuardW)) and (OOnceGuardW[ON[N].PC] = ON[OOnceFastN].PC) and
+    (ON[N].Reg = ON[OOnceFastN].Y) and (OOnceCallee[ON[OOnceFastN].PC] = ON[N].Imm);
 end;
 
 procedure OPropHolder(N: Integer; E: PICEntry; Fb: Integer = ofbProp);
@@ -4578,6 +4645,7 @@ procedure OCode(N: Integer);
 var L, CC, LH, KH, LE, LU, R, S, L2, L3, L4, L5, L6, L7, C: Integer; LS: array[0..8] of Integer; D: Int64; IC: PPropIC;
   Quiet: Boolean; OnceM: Byte;
 begin
+  if (OOnceFastL >= 0) and (ON[N].Op <> onConst) and not OOnceFastFor(N) then OOnceFlush;
   if ON[N].Op <> onStoreTag then OTagRaxOk := False;
   case ON[N].Op of
     onConst: ;   { materialized where it is used }
@@ -5276,7 +5344,8 @@ begin
           { the callee: the closure it was (another one: the template's checks next time); read from its cell once
             its read's once bit is set (OOnceCallee) }
           LU := -1;
-          if (OOnceGuardW[ON[N].PC] >= 0) and OOnceBitAt(OOnceGuardW[ON[N].PC], LE, OnceM) then
+          Quiet := OOnceFastFor(N);
+          if not Quiet and (OOnceGuardW[ON[N].PC] >= 0) and OOnceBitAt(OOnceGuardW[ON[N].PC], LE, OnceM) then
           begin
             TestBMI(jSP, LE, OnceM);
             LU := JccFwd(ccNE);
@@ -5285,7 +5354,15 @@ begin
           MovRI(jCX, QWord(PtrUInt(OSites[ON[N].Imm].Cell)));
           CmpRM(jAX, jCX, 0);
           OJccGuardFb(ccNE, N, ofbTagCmp);
-          if LU >= 0 then PatchHere(LU);
+          if Quiet then
+          begin
+            { (its read's path for the bit set: here, past the compare) }
+            LU := JmpFwd;
+            OOnceFastPath;
+            PatchHere(LU);
+            OSetRax(ON[N].Reg);
+          end
+          else if LU >= 0 then PatchHere(LU);
         end
         else
         begin
@@ -6045,32 +6122,47 @@ begin
   end;
 end;
 
-{ block B's tagged register's truthiness (ToBool) into eax 1 / 0: the booleans, undefined, null, ints, objects (not
-  [[IsHTMLDDA]]), strings and doubles here; anything else the deopt }
-procedure OTagTruthy(B: Integer);
-var G: Integer; LT: array[0..5] of Integer; LF: array[0..6] of Integer; NT, NF, LNI, LNP, LNO, LE, K: Integer;
+{ block B's tagged register's truthiness (ToBool) as the flags, NE when it holds: the booleans, undefined, null, ints,
+  objects (not [[IsHTMLDDA]]), strings and doubles here; anything else the deopt. Each falsy way ends equal, as do
+  true's and an object's (NE set for them by a test of rsp, which is never 0) }
+procedure OTagTruthy(B, TrueBlk, FalseBlk: Integer);
+var G: Integer; LT: array[0..5] of Integer; LF: array[0..6] of Integer; LI: array[0..3] of Integer;
+  NT, NF, NI, LNI, LNP, LNO, LE, K: Integer;
   procedure Cmp(V: TValue); begin MovRI(jCX, V); AluRR($39, jAX, jCX, True); end;
+  { true truthy; undefined, null and false falsy: straight to the false block, when it has one, as 3 - 1 below
+    true's bits (unsigned, from 2^64 - 3), else each compared, the jump's flags E; every other value (the hole
+    included) on to the tests after (rcx and rdx clobbered) }
   procedure Consts;
   begin
     Cmp(VTrue); LT[NT] := JccFwd(ccE); Inc(NT);
-    Cmp(VFalse); LF[NF] := JccFwd(ccE); Inc(NF);
-    Cmp(VUndefined); LF[NF] := JccFwd(ccE); Inc(NF);
-    Cmp(VNull); LF[NF] := JccFwd(ccE); Inc(NF);
+    if FalseBlk >= 0 then
+    begin
+      MovRR(jDX, jAX);
+      AluRR($29, jDX, jCX, True);                            { sub rdx, rcx }
+      AluRI(7, jDX, -3, True);
+      OJmpBlock(ccAE, FalseBlk);
+    end
+    else
+    begin
+      Cmp(VFalse); LF[NF] := JccFwd(ccE); Inc(NF);
+      Cmp(VUndefined); LF[NF] := JccFwd(ccE); Inc(NF);
+      Cmp(VNull); LF[NF] := JccFwd(ccE); Inc(NF);
+    end;
   end;
   { an int's (edx its tag): truthy unless 0 }
   procedure IntTest;
   begin
     AluRI(7, jDX, TAG_INT_HI, False);
     LNI := JccFwd(ccNE);
+    { (the test's flags the result: NE when the int is not 0) }
     AluRR($85, jAX, jAX, False);
-    LT[NT] := JccFwd(ccNE); Inc(NT);
-    LF[NF] := JmpFwd; Inc(NF);
+    LI[NI] := JmpFwd; Inc(NI);
     PatchHere(LNI);
   end;
 begin
   G := OB[B].TermGuard;
-  NT := 0; NF := 0;
-  MovRM(jAX, jBX, OB[B].TermX * 8);
+  NT := 0; NF := 0; NI := 0;
+  OLdTag(OB[B].TermX);
   { a register that held a pointer when the region compiled: a pointer first, else the constants and an int }
   if OB[B].TermCC = 0 then Consts;
   TagOf(jDX, jAX);
@@ -6089,8 +6181,7 @@ begin
   OJccGuardFb(ccNE, G, ofbTagCmp);
   Mov32RM(jDX, jCX, PtrInt(@PStr(nil)^.Len));
   AluRR($85, jDX, jDX, False);
-  LT[NT] := JccFwd(ccNE); Inc(NT);
-  LF[NF] := JmpFwd; Inc(NF);
+  LI[NI] := JmpFwd; Inc(NI);
   PatchHere(LNP);
   if OB[B].TermCC <> 0 then
   begin
@@ -6103,15 +6194,19 @@ begin
   MovqXR(0, jAX);
   OSse($66, $57, 1, 1);
   OSse($66, $2E, 0, 1);
-  LF[NF] := JccFwd(ccE); Inc(NF);
-  LT[NT] := JmpFwd; Inc(NT);
-  for K := 0 to NT - 1 do PatchHere(LT[K]);
-  MovRI(jAX, 1);
-  LE := JmpFwd;
+  { (a double: equal to 0 or NaN falsy, the flags as they are) }
+  if TrueBlk >= 0 then
+    { the truthy values' jumps straight to the block the branch takes for them }
+    for K := 0 to NT - 1 do OBlockFix(LT[K], TrueBlk)
+  else
+  begin
+    LE := JmpFwd;
+    for K := 0 to NT - 1 do PatchHere(LT[K]);
+    AluRR($85, jSP, jSP, True);
+    PatchHere(LE);
+  end;
   for K := 0 to NF - 1 do PatchHere(LF[K]);
-  AluRR($31, jAX, jAX, False);
-  PatchHere(LE);
-  AluRR($85, jAX, jAX, False);
+  for K := 0 to NI - 1 do PatchHere(LI[K]);
 end;
 
 { block B's strict equality with a tagged operand into ecx 1 / 0 (then tested): the same bits are equal, two
@@ -6274,6 +6369,7 @@ begin
         if not OCover then OElided[F] := True;
     end;
   ORaxReg := -1;
+  OOnceFastL := -1;
   { each outermost inlined site's room: the highest register (and frame) of the callees inlined under it }
   SetLength(OSiteTop, OSiteCount);
   for J := 0 to OSiteCount - 1 do OSiteTop[J] := 0;
@@ -6326,6 +6422,12 @@ begin
     if not ((K > 0) and (Length(OB[B].Preds) = 1) and (OB[B].Preds[0] = OOrder[K - 1]) and (ORaxAt = JitLen)) then
       ORaxReg := -1;
     for J := 0 to High(OB[B].Nodes) do OCode(OB[B].Nodes[J]);
+    { (a pending callee path carried into the next block when this one falls into it, its only way in, with no code:
+      the call's jump to its guard) }
+    if not ((OB[B].Term = otJmp) and not OB[B].TermPoll and (K + 1 < OOrderCount) and
+            (OB[B].Succ[0] = OOrder[K + 1]) and (Length(OB[OB[B].Succ[0]].Phis) = 0) and
+            (Length(OB[OB[B].Succ[0]].Preds) = 1)) then
+      OOnceFlush;
     if OB[B].TermPoll then
     begin
       { cmp dword fs:[Interrupt], 0; jne: the block's exit at its back edge }
@@ -6376,7 +6478,12 @@ begin
               end;
             otbTruthyTag:
               begin
-                OTagTruthy(B);
+                { the blocks a truthy and a falsy constant take, unless their edge has moves of its own }
+                if Neg then begin T := OB[B].Succ[1]; L1 := OB[B].Succ[0]; end
+                else begin T := OB[B].Succ[0]; L1 := OB[B].Succ[1]; end;
+                if Length(OB[T].Phis) <> 0 then T := -1;
+                if Length(OB[L1].Phis) <> 0 then L1 := -1;
+                OTagTruthy(B, T, L1);
                 CC := ccNE;
               end;
             otbTagCmp:
@@ -6387,7 +6494,7 @@ begin
             otbTpl:
               begin
                 { ecx 1 unless the register holds a function of the template }
-                MovRM(jAX, jBX, OB[B].TermX * 8);
+                OLdTag(OB[B].TermX);
                 AluRR($31, jAX, jR13, True);
                 MovRI(jCX, 1);
                 MovRR(jDX, jAX);
@@ -6408,7 +6515,7 @@ begin
           else
             begin
               { a tagged register's undefined / null test }
-              MovRM(jAX, jBX, OB[B].TermX * 8);
+              OLdTag(OB[B].TermX);
               case TOp(OB[B].TermCC) of
                 opJUndef, opJNotUndef:
                   begin
