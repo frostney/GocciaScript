@@ -291,6 +291,8 @@ var ICHit0, ICHitOther, ICMissN, ICMissFill, ICMissDepthFail: Int64;
   PrevOp: Integer;
   ICWhy: array[0..7] of Int64;   { 0 dict receiver, 1 index key, 2 absent, 3 accessor, 4 virtual, 5 dict/deep proto, 6 proxy, 7 fn prototype }
 procedure VMInit;
+{ PROTOTYPE: a cloned engine's own stacks, stack guard and JIT state }
+procedure VMAttachClone;
 { the JIT compiles on one thread only (its emitter's buffers are shared): the thread that loaded Goccia.VM, until a
   host that runs its engine on another thread hands compiling to that one. Only while no other thread compiles.
   A run on any other thread runs in the interpreter: from that thread's first engine (VMInit) and from each time its
@@ -7093,10 +7095,11 @@ begin
   end;
   Cacheable := not IndexFromString(IC^.Key, Idx);
   {$IFDEF GOCCIA_ICSTATS}if not Cacheable then Inc(ICWhy[1]);{$ENDIF}
+  { every field, the holders and versions past the walk's depth too: the entry is copied into the site and the
+    megamorphic cache whole, so it carries no stack bytes (an engine image built twice is the same) }
+  FillChar(E, SizeOf(E), 0);
   E.Shape := O^.Shape;
   E.Kind := O^.OKind;
-  E.VerMask := 0;
-  E.Acc := 0;
   P := O;
   D := 0;
   while True do
@@ -13094,6 +13097,14 @@ begin
   InjectedGLex := nil;
   GVarHash := nil; GVarCount := 0;
   GLexTypes := nil; GTypeKeys := nil; GTypeCodes := nil; GTypeRealms := nil; GTypeCount := 0;
+end;
+
+procedure VMAttachClone;
+begin
+  StackGuardInit;
+  VStack := OSAllocReserved(STACK_CAP * SizeOf(TValue));
+  Frames := OSAllocReserved(FRAME_CAP * SizeOf(TFrame));
+  JitBlocked := JitBlockedNow;
 end;
 
 procedure VMInit;

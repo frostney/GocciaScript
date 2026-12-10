@@ -314,6 +314,8 @@ threadvar
 
 function CurrentInterruptWord: PLongInt; noinline;
 procedure HeapInit(NurseryBytes: SizeInt);
+{ PROTOTYPE: a cloned engine's own temp root stack }
+procedure HeapAttachClone;
 { The engines a thread has had: once-per-engine set-up (registering a root) keeps the generation it ran for, so a
   thread's next engine (after EngineDone) runs it again. FirstInEngine: whether Gen is not this engine's yet (and
   makes it so); SameEngine: whether it is. Not inline (a threadvar read across units, tlsscan.py). }
@@ -1259,6 +1261,12 @@ var G: Integer;
 begin
   G := EngineGen;
   Result := Gen = G;
+end;
+
+procedure HeapAttachClone;
+begin
+  TempRoots := OSAllocZeroed(TEMP_ROOTS_MAX * SizeOf(TValue));
+  TempTop := 0;
 end;
 
 procedure HeapInit(NurseryBytes: SizeInt);

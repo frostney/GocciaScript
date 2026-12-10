@@ -32,6 +32,8 @@ procedure EngineInit(NurseryBytes: SizeInt = 0);
 procedure InitIntrinsics;
 { frees this thread's engine; values, templates and closures from it are invalid afterwards }
 procedure EngineDone;
+{ PROTOTYPE: the per-thread part of EngineInit, for an engine cloned into this thread }
+procedure EngineAttachClone;
 { parses, compiles and runs Source as a script, then the microtasks it queued; Err gets an uncaught error's
   message }
 function EngineRunScript(const Source, FileName: UnicodeString; var Err: UnicodeString): Boolean;
@@ -52,6 +54,14 @@ begin
   InitIntrinsics;
   { performance's time origin: the system's clocks (a host that mocks or provides them takes it again) }
   HostClock := nil;
+  TimeOriginInit;
+end;
+
+procedure EngineAttachClone;
+begin
+  SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
+  HeapAttachClone;
+  VMAttachClone;
   TimeOriginInit;
 end;
 
