@@ -4,11 +4,15 @@
 #   exit 1 → build
 #
 # Two reasons to build:
-#   1. A file the site is built from changed between the last built commit and
-#      this one: anything under website/, the repository Markdown that
+#   1. A file the site is built from changed between a base commit and this
+#      one: anything under website/, the repository Markdown that
 #      website/source.config.ts compiles into the docs (README.md and docs/),
 #      or scripts/lib/adr-index.ts, which generates the ADR index page's list.
 #      Checking website/ alone left docs-only merges off the live site.
+#      Which commit is the base (the branch's last successful deployment, a
+#      production commit's parent, or where a branch with no deployment yet
+#      left the production branch) is described in website/README.md, "Which
+#      commits are built".
 #   2. The newest published stable release is not among the tags the *live*
 #      site vendored. Release commits touch only CHANGELOG.md, so reason 1
 #      never fires for them, and the playground kept serving whatever engine
@@ -38,13 +42,15 @@
 set -u
 
 target="${VERCEL_GIT_COMMIT_SHA:-HEAD}"
-base="${VERCEL_GIT_PREVIOUS_SHA:-HEAD^}"
+production_branch="${GOCCIA_PRODUCTION_BRANCH:-main}"
 # Pathspecs relative to the repository root, so they hold whether Vercel runs
 # this from website/ (its Root Directory) or from the root. Keep them in step
 # with what website/source.config.ts reads.
 site_paths=(":(top)website" ":(top)README.md" ":(top)docs" ":(top)scripts/lib/adr-index.ts")
 
 repo="${GOCCIA_REPO:-frostney/GocciaScript}"
+# Where git fetches the repository from in a clone with no `origin`.
+repo_url="${GOCCIA_REPO_URL:-https://github.com/${repo}.git}"
 latest_release_url="${GOCCIA_LATEST_RELEASE_URL:-https://api.github.com/repos/${repo}/releases/latest}"
 site_versions_url="${GOCCIA_SITE_VERSIONS_URL:-https://www.gocciascript.dev/api/versions}"
 
@@ -147,6 +153,113 @@ release_is_missing_from_site() {
   return 0
 }
 
+# `git fetch` with the given arguments. It never prompts for credentials and
+# prints nothing, not even its remote's address. Automatic maintenance stays
+# off: with it on, a fetch starts `git maintenance run --auto` detached, which
+# replaces .git/shallow just after the fetch has returned, and a second fetch
+# that read the old file fails with "shallow file has changed since we read
+# it".
+fetch_quietly() {
+  GIT_TERMINAL_PROMPT=0 git -c gc.auto=0 -c maintenance.auto=false \
+    fetch --quiet --no-tags "$@" >/dev/null 2>&1
+}
+
+is_shallow() {
+  [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = "true" ]
+}
+
+# Set `base` to where this branch left the production branch and
+# `base_reason` to say so; on failure, `base_reason` says why.
+find_branch_base() {
+  base="" base_reason=""
+  if ! ensure_commit "$target"; then
+    base_reason="target commit $target is not available"
+    return 1
+  fi
+  target_sha="$(git rev-parse --verify --quiet "${target}^{commit}")"
+
+  # A clone with an `origin` fetches from it. Vercel's clone has no remote,
+  # so there the production branch comes from the repository's own address,
+  # which needs no credentials while the repository is public. The log names
+  # that address only when it is the default: one a variable gives may hold
+  # credentials.
+  if git config --get remote.origin.url >/dev/null 2>&1; then
+    remote="origin" remote_name="origin"
+  else
+    remote="$repo_url" remote_name="github.com/${repo}"
+    if [ -n "${GOCCIA_REPO_URL:-}" ]; then
+      remote_name="the address in GOCCIA_REPO_URL"
+    fi
+    echo "This clone has no remote named origin; fetching ${production_branch} from ${remote_name}."
+  fi
+
+  oldest=""
+  if is_shallow; then
+    oldest="$(git log --format=%ct "$target_sha" 2>/dev/null | sort -n | head -n 1)"
+  fi
+  # In a shallow clone, the production branch's commits since a day before
+  # the oldest commit of this branch the clone holds; the day covers
+  # committers' clock skew. git refuses a window that holds no commit ("no
+  # commits selected for shallow requests"), which is a production branch
+  # that has not moved since then, so a refused window is followed by a fetch
+  # of both histories whole. A full clone fetches the branch as it is.
+  if [ -n "$oldest" ] &&
+    fetch_quietly --shallow-since="@$((oldest - 86400))" "$remote" \
+      "refs/heads/${production_branch}"; then
+    :
+  elif [ -n "$oldest" ]; then
+    fetch_quietly --unshallow "$remote" "refs/heads/${production_branch}"
+  else
+    fetch_quietly "$remote" "refs/heads/${production_branch}"
+  fi || {
+    base_reason="fetching ${production_branch} from ${remote_name} failed"
+    return 1
+  }
+  production_tip="$(git rev-parse --verify --quiet 'FETCH_HEAD^{commit}')"
+
+  if ! base="$(git merge-base "$production_tip" "$target_sha" 2>/dev/null)" &&
+    is_shallow; then
+    # Not reached within that window: fetch both histories whole.
+    fetch_quietly --unshallow "$remote" "$production_tip" "$target_sha" || {
+      base_reason="fetching the whole history of this branch and ${production_branch} failed"
+      return 1
+    }
+    base="$(git merge-base "$production_tip" "$target_sha" 2>/dev/null)"
+  fi
+  if [ -z "$base" ]; then
+    base_reason="this branch shares no history with ${production_branch}"
+    return 1
+  fi
+
+  if [ "$base" = "$target_sha" ]; then
+    # The production branch that was fetched already holds this commit, so
+    # nothing tells the branch's own changes from the production branch's. A
+    # fork's pull request from its own production branch looks like this in
+    # a clone whose origin is the fork, and its last commit alone says too
+    # little: build.
+    base=""
+    base_reason="this commit is already on ${production_branch}, so the branch's own changes cannot be told from ${production_branch}'s"
+    return 1
+  fi
+  base_reason="where this branch left ${production_branch}, whose tip is ${production_tip}, as VERCEL_GIT_PREVIOUS_SHA is not set"
+  return 0
+}
+
+if [ -n "${VERCEL_GIT_PREVIOUS_SHA:-}" ]; then
+  base="$VERCEL_GIT_PREVIOUS_SHA"
+  base_reason="the last successful deployment of this branch (VERCEL_GIT_PREVIOUS_SHA)"
+elif [ "${VERCEL_ENV:-}" = "production" ] ||
+  { [ -z "${VERCEL_ENV:-}" ] &&
+    [ "${VERCEL_GIT_COMMIT_REF:-}" = "$production_branch" ]; }; then
+  # Vercel sets VERCEL_ENV on every deployment. The branch name decides only
+  # without it: a preview can be of a fork's branch of the same name.
+  base="HEAD^"
+  base_reason="the commit before this one (HEAD^), on a production deployment with no VERCEL_GIT_PREVIOUS_SHA"
+elif ! find_branch_base; then
+  echo "Could not work out what this branch changed against ${production_branch}: ${base_reason}; building."
+  exit 1
+fi
+
 if ! ensure_commit "$base"; then
   echo "Previous commit $base is not available; building."
   exit 1
@@ -156,6 +269,8 @@ if ! ensure_commit "$target"; then
   echo "Target commit $target is not available; building."
   exit 1
 fi
+
+echo "Comparing with $(git rev-parse --verify --quiet "${base}^{commit}"): ${base_reason}."
 
 if ! git diff --quiet "$base" "$target" -- "${site_paths[@]}"; then
   echo "Website or docs changes detected; building."

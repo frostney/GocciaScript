@@ -175,6 +175,46 @@ skipped. They also run
 scripts' `fetch` through the device, with the stand-in answering, and
 Intl with ICU's data when `GOCCIA_WASM_ICU_DATA` names the file.
 
+### Which commits are built
+
+Vercel runs `scripts/vercel-ignore.sh` before every build, production and
+pull request previews alike. It builds when a file the site is built from
+(`site_paths` in the script: `website/`, `README.md`, `docs/` and
+`scripts/lib/adr-index.ts`) differs between a base commit and the deployed
+one, or when a release is missing from the site (below). The base:
+
+- `VERCEL_GIT_PREVIOUS_SHA`, the last successful deployment of the branch,
+  whenever Vercel sets it.
+- Without it, on a production deployment (`VERCEL_ENV=production`, or a
+  deployment of the production branch when `VERCEL_ENV` is not set), the
+  commit's parent. The production branch is `main`, or the one
+  `GOCCIA_PRODUCTION_BRANCH` names; it takes squash merges, so each change
+  arrives as one commit, whose parent is the state before it.
+- Otherwise, the commit where the branch left `main`. On Vercel this is a
+  branch's first deployment (its documentation says the variable is "empty
+  on a branch's first deployment"), so a pull request's first preview is
+  built when the branch changed a site file, whichever of its commits did,
+  and not only when its last commit did. The two commits' files are
+  compared, so a change the branch made and took back does not count.
+
+Vercel's clone is ten commits deep, holds one branch and has no remote, so to
+find where a branch left `main` the step fetches `main` from the repository's
+address on GitHub (`GOCCIA_REPO` names the repository, `GOCCIA_REPO_URL`
+another address), and from `origin` in a clone that has one: its commits
+since a day before the oldest commit in the clone, and both histories whole
+when those do not reach the branch point. The comments on `fetch_quietly` and
+`find_branch_base` in the script say how these fetches are made and why.
+
+When the step can compare, its log names the base commit and why it was
+chosen, in a line starting `Comparing with`, before the line with its
+decision. When it cannot, it builds, and the log says why: `main` or the
+branch's whole history cannot be fetched, the branch shares no history with
+`main`, a commit is neither in the clone nor fetchable, or the commit is
+already on the `main` that was fetched. In the last case nothing tells the
+branch's changes from `main`'s: a branch pushed with no commit of its own
+looks like this, and so does a fork's `main` in a clone whose `origin` is the
+fork.
+
 ### Releases reach the site
 
 A release commit touches only `CHANGELOG.md`, so `scripts/vercel-ignore.sh`
