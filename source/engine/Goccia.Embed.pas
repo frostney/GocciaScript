@@ -611,7 +611,7 @@ end;
 function ThrownText(V: TValue): UnicodeString;
 const
   okDate = 18; { Goccia.Date's }
-var S, D: TValue; Tag, N, M: UnicodeString; HasN, HasM: Boolean;
+var S, D: TValue; Tag, N, M, HN, HM: UnicodeString; HasN, HasM: Boolean;
 begin
   if IsPtr(V) and (PCell(PtrOf(V))^.Kind = ckSymbol) then
   begin
@@ -624,6 +624,14 @@ begin
     if ObjOf(V)^.OKind = okProxy then Exit('[object Proxy]');
     HasN := StringDataProperty(V, AtomOf('name'), N);
     HasM := StringDataProperty(V, AtomOf('message'), M);
+    { a host prelude's error (a DOMException) reads them through getters: the name and message it was made with }
+    if not (HasN and HasM) and ErrorHeader(V, HN, HM) then
+    begin
+      if not HasN then N := HN;
+      if not HasM then M := HM;
+      HasN := True;
+      HasM := True;
+    end;
     if HasN or HasM then
     begin
       if not HasN then N := 'Error';
@@ -653,21 +661,33 @@ end;
 
 { the uncaught value in parts (R.ErrorMessage already holds its text), from its string data properties only }
 function DescribeThrown(V: TValue; var R: TGocciaRunResult): Boolean;
-var Stack, Text: UnicodeString;
+var Stack, Text, HN, HM: UnicodeString; HasHeader: Boolean;
 begin
   Result := False;
   if not IsObject(V) then Exit;
   PushRoot(V);
   try
+    { a host prelude's error (a DOMException) reads name and message through getters: the ones it was made with }
+    HasHeader := ErrorHeader(RootAt(TempTop - 1), HN, HM);
     if StringDataProperty(RootAt(TempTop - 1), AtomOf('name'), Text) then
     begin
       R.ErrorIsError := True;
       R.ErrorName := Text;
+    end
+    else if HasHeader then
+    begin
+      R.ErrorIsError := True;
+      R.ErrorName := HN;
     end;
     if StringDataProperty(RootAt(TempTop - 1), AtomOf('message'), Text) then
     begin
       R.ErrorIsError := True;
       R.ErrorText := Text;
+    end
+    else if HasHeader then
+    begin
+      R.ErrorIsError := True;
+      R.ErrorText := HM;
     end;
     { located only from the provenance the engine recorded when it made the error, never from a thrown value's
       own stack string, which can name any file }

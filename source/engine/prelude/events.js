@@ -607,25 +607,32 @@
     }
     return loc;
   }
-  // the string value of the nearest data property named key on o or its prototypes, '' for none; the walk stops after
-  // PROTO_DEPTH objects, as a Proxy's getPrototypeOf trap can give a chain that never ends
+  // the string value of the nearest data property named key on o or its prototypes, undefined for none (an accessor,
+  // another type, or no property); the walk stops after PROTO_DEPTH objects, as a Proxy's getPrototypeOf trap can give a
+  // chain that never ends
   const PROTO_DEPTH = 64;
   function inherited(o, key) {
     let p = o;
     for (let depth = 0; p !== null && depth < PROTO_DEPTH; depth++) {
       const d = getOwnPropertyDescriptor(p, key);
-      if (d !== undefined) { const value = dataValue(d); return typeof value === 'string' ? value : ''; }
+      if (d !== undefined) { const value = dataValue(d); return typeof value === 'string' ? value : undefined; }
       p = ObjectGetPrototypeOf(p);
     }
-    return '';
+    return undefined;
   }
   // a message describing the error, as a browser words it ("Uncaught TypeError: x is not a function"); reading the
-  // error runs no getter of its own
+  // error runs no getter of its own. Where name or message is no string data property (a DOMException's are prototype
+  // getters) it is the name or message the host recorded when it made the error, as the console and the uncaught-error
+  // report read them
   function messageOf(e) {
     if (!isObject(e)) return `Uncaught ${String(e)}`;
-    const label = inherited(e, 'name') || 'Error';
-    const text = inherited(e, 'message');
-    return text === '' ? `Uncaught ${label}` : `Uncaught ${label}: ${text}`;
+    let name = inherited(e, 'name'), text = inherited(e, 'message');
+    if (name === undefined || text === undefined) {
+      const header = n.errorHeader(e);
+      if (header !== undefined) { if (name === undefined) name = header[0]; if (text === undefined) text = header[1]; }
+    }
+    const label = name || 'Error';
+    return !text ? `Uncaught ${label}` : `Uncaught ${label}: ${text}`;
   }
 
   // HTML "report an exception" on the global: an ErrorEvent named error, cancelable, at the global object. True when

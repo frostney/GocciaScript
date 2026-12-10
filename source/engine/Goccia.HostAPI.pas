@@ -3168,8 +3168,9 @@ end;
 
 { newError(proto, name, message): allocates an okError object with [[Prototype]] = proto and attaches a stack whose
   first line comes directly from name and message (no prototype lookup, no text parsing), so a script's prototype
-  mutations cannot alter the header or inject frames. InlineCap 6 holds stack, two private fields and own name,
-  message and code without an overflow array. }
+  mutations cannot alter the header or inject frames, and records name and message for the host's report of it
+  (SetErrorHeader), as a DOMException has no own name or message. InlineCap 6 holds stack, the two header slots and
+  the private fields DOMException stamps on it without an overflow array. }
 function Host_NewError(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var O: PObj; Nm, Msg: UnicodeString;
 begin
@@ -3181,9 +3182,30 @@ begin
   Res := MkPtr(O);
   PushRoot(Res);
   AttachStackWithHeader(Res, Nm, Msg);
+  SetErrorHeader(RootAt(TempTop - 1), Nm, Msg);
   Res := RootAt(TempTop - 1);
   PopRoots(1);
   Result := True;
+end;
+
+{ errorHeader(e): [name, message], the ones an error made by newError was made with, or undefined for any other value;
+  the prelude's report of an uncaught error falls back to it where name and message are not string data properties,
+  as the host's own printers do (Goccia.Embed ThrownText), and no getter or trap runs }
+function Host_ErrorHeader(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var Nm, Msg: UnicodeString;
+begin
+  Res := VUndefined;
+  Result := True;
+  if (Argc < 1) or not ErrorHeader(Args[1], Nm, Msg) then Exit;
+  PushRoot(MkPtr(NewArray(0, 2)));
+  PushRoot(StrFromUnicode(Nm));
+  ArrayPush(ObjOf(RootAt(TempTop - 2)), RootAt(TempTop - 1));
+  PopRoots(1);
+  PushRoot(StrFromUnicode(Msg));
+  ArrayPush(ObjOf(RootAt(TempTop - 2)), RootAt(TempTop - 1));
+  PopRoots(1);
+  Res := RootAt(TempTop - 1);
+  PopRoots(1);
 end;
 
 // nameProxy(proxy, name): records the built-in function name of a prelude interface-object Proxy (DOMException, Blob,
@@ -3799,6 +3821,7 @@ begin
   DefineNative(RootAt(TempTop - 1), 'promiseState', Host_PromiseState, 1);
   DefineNative(RootAt(TempTop - 1), 'protoFrom', Host_ProtoFrom, 2);
   DefineNative(RootAt(TempTop - 1), 'newError', Host_NewError, 3);
+  DefineNative(RootAt(TempTop - 1), 'errorHeader', Host_ErrorHeader, 1);
   DefineNative(RootAt(TempTop - 1), 'nameProxy', Host_NameProxy, 2);
   DefineFetchNatives(RootAt(TempTop - 1));
   if SandboxActive then DefineSandboxNatives(RootAt(TempTop - 1));

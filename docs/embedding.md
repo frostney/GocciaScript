@@ -642,7 +642,7 @@ Engine.AuditSink := Log.Record_;
 | `Aborted` | `gaNone`, or the limit or host abort that ended the run ([Execution Limits](#execution-limits)) |
 | `HasInstructionCount`, `InstructionCount` | Whether the entry's execution was counted and the number of units charged in that entry and its event loop; with a shared [instruction budget](#sharing-an-instruction-budget), the whole job's count so far |
 | `ErrorMessage` | The uncaught value as text (`TypeError: bad input`), or the limit's message |
-| `ErrorIsError` | The thrown value had a string `name` or `message`, or the source did not compile |
+| `ErrorIsError` | The thrown value had a string `name` or `message`, or was an error the runtime made with a recorded name and message (a `DOMException`: [Reports, workers and the audit log](engine/README.md#reports-workers-and-the-audit-log)), or the source did not compile |
 | `ErrorName`, `ErrorText` | Its name and message |
 | `ErrorFile`, `ErrorLine`, `ErrorColumn` | Where it was made: the first frame of its stack, or where the source was rejected (`ErrorLine` 0 when unknown) |
 | `ErrorSuggestion` | The parser's or the host's suggestion |
