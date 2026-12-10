@@ -356,10 +356,10 @@ printf '%s %s\\n' "$url" "$token" >> "$STUB_REQUEST_LOG"
 case "$url" in
   https://api.github.com/*)
     if [ "$token" = "none" ]; then status="$STUB_STATUS_WITHOUT_TOKEN"; else status="$STUB_STATUS_WITH_TOKEN"; fi
-    # Real curl sends a request again by itself under --retry after a 429 or
-    # a 5xx.
+    # Real curl sends a request again by itself under --retry after a 408,
+    # 429, 500, 502, 503 or 504.
     if [ "$retried" = "yes" ]; then
-      case "$status" in 429 | 5??) printf '%s %s\\n' "$url" "$token" >> "$STUB_REQUEST_LOG" ;; esac
+      case "$status" in 408 | 429 | 500 | 502 | 503 | 504) printf '%s %s\\n' "$url" "$token" >> "$STUB_REQUEST_LOG" ;; esac
     fi
     body='{"tag_name": "0.11.0"}'
     [ "$status" = "200" ] || body='{"message": "refused"}'

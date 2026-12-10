@@ -78,8 +78,8 @@ fetch_url() {
     https://api.github.com/*)
       if [ -n "$github_token_variable" ]; then
         # The body, then the status on a line of its own. No --retry here:
-        # curl would send the token again by itself after a 429 or a 5xx, and
-        # wait out a Retry-After first.
+        # curl would send the token again by itself after a 408, 429, 500,
+        # 502, 503 or 504, and wait out a Retry-After first.
         answer="$(curl -sS --max-time 10 -w '\n%{http_code}' \
           -H "Accept: application/vnd.github+json" \
           -H "Authorization: Bearer ${!github_token_variable}" "$1" 2>/dev/null)"
