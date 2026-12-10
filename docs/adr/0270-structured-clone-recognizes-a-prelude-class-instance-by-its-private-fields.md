@@ -96,9 +96,10 @@ How it holds the six:
    so the clone and the class agree.
 2. The base class's field initializers run on the derived class's instance.
 3. The check does not read the prototype.
-4. Nothing is stored per instance: the flag is on the key atom, which is made once for each evaluation of a class.
-   Constructing 200,000 `URL`, `Headers` and `TextEncoder` objects took the same time as before within the spread of
-   the runs, and the heap they held was the same to the byte.
+4. Nothing is stored per instance: the flag is on the key atom, which is made once for each evaluation of a class
+   and shared by the same evaluation in every later realm. Constructing 200,000 `URL`, `Headers` and `TextEncoder`
+   objects took the same time as before within the spread of the runs, and the heap they held was the same to the
+   byte.
 5. A class added to an existing prelude that keeps its internal slots in private fields, which the checklist in
    [Adding built-in types](../adding-built-in-types.md#checklist) already asks for, is covered with no step. A new
    prelude's author has to name its kind, and the compiler refuses a call that does not.
