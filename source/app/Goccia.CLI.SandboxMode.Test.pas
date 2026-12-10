@@ -49,6 +49,7 @@ type
     procedure TestEntryRules;
     procedure TestHostCapabilitiesAndOptionsRejected;
     procedure TestConfigSectionNeedsAcceptance;
+    procedure TestConfigDirectoryNotUTF8IsRefusedWhereUsed;
     procedure TestConfigInputsMergeWithCommandLine;
     procedure TestConfigOutputPathsConfined;
     procedure TestDiffResolution;
@@ -93,6 +94,16 @@ begin
     TestHostCapabilitiesAndOptionsRejected);
   Test('A config section counts only once accepted',
     TestConfigSectionNeedsAcceptance);
+  {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+  Test('A config in a directory that is not UTF-8 is refused only where ' +
+    'sandbox mode uses its paths',
+    TestConfigDirectoryNotUTF8IsRefusedWhereUsed);
+  {$ELSE}
+  Skip('A config in a directory that is not UTF-8 is refused only where ' +
+    'sandbox mode uses its paths',
+    TestConfigDirectoryNotUTF8IsRefusedWhereUsed,
+    'this host passes a path to the system without the code page');
+  {$IFEND}
   Test('Config inputs resolve against the config and merge with the CLI',
     TestConfigInputsMergeWithCommandLine);
   Test('Config copy-rw and diff-file stay inside the config directory',
@@ -526,6 +537,76 @@ begin
     Request := ResolveSandboxMode(Options, Config, False, CommandLine);
     Expect<Boolean>(Request.Active).ToBe(False);
   finally
+    Options.Free;
+  end;
+end;
+
+procedure TSandboxModeTests.TestConfigDirectoryNotUTF8IsRefusedWhereUsed;
+const
+  CODE_PAGE_LATIN1 = 28591;
+  NOT_UTF8 = 'the config''s directory has a name that is not UTF-8';
+
+  { The request a config with ASection gives at ALocation. The text is read
+    from a real file; the location is only a path, and no directory with that
+    name is needed, because the refusal is about the path's bytes. }
+  function RequestAt(const ARelativePath, ASection,
+    ALocation: string): TGocciaSandboxRequest;
+  var
+    Entries: TConfigEntryArray;
+    I: Integer;
+  begin
+    Entries := ParseConfigFile(WriteFile(ARelativePath, ASection));
+    for I := 0 to High(Entries) do
+      Entries[I].SourcePath := ALocation;
+    Result := ReadConfigPermissionRequest(Entries, ALocation).Sandbox;
+  end;
+
+var
+  Saved: TProcessCodePages;
+  Options: TGocciaSandboxOptions;
+  Request: TGocciaSandboxModeRequest;
+  Config: TGocciaSandboxRequest;
+  Location, InputReason, DiffReason: string;
+begin
+  { Under ISO-8859-1 the directory's name is the bytes 63 E9, which are not
+    UTF-8. }
+  Location := FRoot + PathDelim + 'c' + Char($E9) + PathDelim + 'goccia.json';
+  InputReason := Location + ': "sandbox.copy" entry "tree": ' + NOT_UTF8;
+  DiffReason := Location + ': "sandbox.diff-file" "d.json": ' + NOT_UTF8;
+  Options := nil;
+  Saved := UseProcessCodePage(CODE_PAGE_LATIN1);
+  try
+    { Reading the section raises nothing: every program reads it, and one that
+      does not use it, or is told to ignore it, goes on. }
+    Config := RequestAt('not-utf8/both.json', '{"sandbox": {"copy": ' +
+      '["tree"], "diff-file": "d.json", "entry": "/tree/e.js"}}', Location);
+    Expect<Integer>(Length(Config.Inputs)).ToBe(1);
+    Expect<string>(Config.Inputs[0].HostPathProblem).ToBe(InputReason);
+    Expect<string>(Config.DiffFileProblem).ToBe(DiffReason);
+
+    { Not accepted: sandbox mode stays off and nothing is refused. }
+    Options := ParseSandboxOptions(['main.js']);
+    Request := ResolveSandboxMode(Options, Config, False, CommandLine);
+    Expect<Boolean>(Request.Active).ToBe(False);
+
+    { Accepted: the entry is refused where sandbox mode uses it. }
+    Expect<string>(ResolveError([], Config, CommandLine)).ToBe(
+      'EGocciaConfigPermissionError: ' + InputReason);
+
+    { The diff file likewise, and not when the command line names one. }
+    Config := RequestAt('not-utf8/diff.json', '{"sandbox": {"diff-file": ' +
+      '"d.json", "entry": "/e.js"}}', Location);
+    Expect<string>(ResolveError([], Config, CommandLine)).ToBe(
+      'EGocciaConfigPermissionError: ' + DiffReason);
+    Expect<string>(ResolveError(['--diff-file', FRoot + PathDelim +
+      'project' + PathDelim + 'd.json'], Config, CommandLine)).ToBe('');
+
+    { An absolute entry needs no reading of the config's directory. }
+    Config := RequestAt('not-utf8/absolute.json', '{"sandbox": {"copy": ["' +
+      FRoot + '/project"]}}', Location);
+    Expect<string>(Config.Inputs[0].HostPathProblem).ToBe('');
+  finally
+    RestoreProcessCodePages(Saved);
     Options.Free;
   end;
 end;

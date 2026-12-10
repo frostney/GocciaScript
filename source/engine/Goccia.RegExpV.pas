@@ -20,6 +20,14 @@ function CreateRegExp(Pattern, Flags: PStr; var Res: TValue): Boolean;
   each file on a thread of its own would otherwise leave them behind with every thread }
 procedure RegExpDone;
 
+{ RegExp.$1-$9, input, lastMatch and the others of every realm left as they are while work the engine does inside a
+  run, which a script must not see, makes matches of its own: a deferred build (Goccia.LazySetup). Each mute is undone
+  by one unmute, in the same frame; nested pairs count }
+procedure RegExpLegacyMute;
+procedure RegExpLegacyUnmute;
+{ the running realm's legacy state as before any match: a host's install leaves none of its own behind }
+procedure RegExpLegacyReset;
+
 implementation
 
 uses
@@ -220,6 +228,7 @@ type
     Pos: array[0..21] of Integer;   { the match, $1-$9 and the last group as start/end pairs (-1: none) }
     State: Integer;     { 0 nothing matched yet, 1 valid, 2 invalidated by a RegExp without legacy features }
     N: Integer;         { the capture count: Pos holds groups 0..min(N, 9), and the last one at 20 when N > 9 }
+    Mute: Integer;      { above 0 while RegExpLegacyMute holds: a match records nothing }
   end;
 
 threadvar
@@ -235,6 +244,28 @@ begin
   for I := 0 to High(LegacyAll) do Dispose(LegacyAll[I]);
   LegacyAll := nil;
   Legacy := nil;
+end;
+
+{ every realm made so far: a build runs no script code, so no realm is made between a mute and its unmute }
+procedure RegExpLegacyMute;
+var I: Integer;
+begin
+  for I := 0 to High(LegacyAll) do Inc(LegacyAll[I]^.Mute);
+end;
+
+procedure RegExpLegacyUnmute;
+var I: Integer;
+begin
+  for I := 0 to High(LegacyAll) do Dec(LegacyAll[I]^.Mute);
+end;
+
+procedure RegExpLegacyReset;
+begin
+  if Legacy = nil then Exit;
+  Legacy^.State := 0;
+  Legacy^.N := 0;
+  Legacy^.MatchStr := VUndefined;
+  Legacy^.InputStr := VUndefined;
 end;
 
 { a match that failed: the run's abort when a spent deadline interrupted it, else the matcher's limit as an
@@ -288,6 +319,7 @@ procedure RecordLegacy(Re: TValue; Sc: TRegexMatcher; S: PStr);
 var I, St, En, N, M: Integer; L: PLegacy;
 begin
   L := Legacy;
+  if L^.Mute > 0 then Exit;
   if (ObjOf(Re)^.OFlags and ofLegacyOff) <> 0 then
   begin
     L^.State := 2;
@@ -1524,6 +1556,7 @@ begin
   LegacyAll[High(LegacyAll)] := Legacy;
   AddRoot(@Legacy^.MatchStr); AddRoot(@Legacy^.InputStr);
   Legacy^.State := 0;
+  Legacy^.Mute := 0;
   Legacy^.MatchStr := VUndefined;
   Legacy^.InputStr := VUndefined;
   AtomLastIndex := AtomOf('lastIndex');

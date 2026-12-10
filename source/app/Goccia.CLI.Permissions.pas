@@ -52,6 +52,10 @@ type
     Spec: string;
     { The host part, made absolute against the declaring file's directory. }
     HostPath: string;
+    { '', or the whole message that refuses the entry because HostPath could
+      not be read as the names the host has. Sandbox mode raises it where it
+      uses the entry; a program that does not use the section never does. }
+    HostPathProblem: string;
     { The sandbox part as written; '' when the entry has none. }
     SandboxPath: string;
     ReadWrite: Boolean;
@@ -75,6 +79,8 @@ type
     Diff: string;
     { Absolute, against the declaring file's directory; '' when absent. }
     DiffFile: string;
+    { As an input's HostPathProblem, for DiffFile. }
+    DiffFileProblem: string;
     DiffFileSourcePath: string;
   end;
 
@@ -268,6 +274,36 @@ begin
     Result := ExpandHostFileName(IncludeTrailingPathDelimiter(ABaseDirectory) +
       APath);
   Result := ExcludeTrailingHostPathDelimiter(Result);
+end;
+
+{ A host path a config's sandbox section names (`copy`, `copy-rw`,
+  `diff-file`), relative to the config at ALocation, as text whose UTF-8
+  bytes are its names, the names copy-in, write-back and the pins send under
+  every locale. The value is UTF-8 text from the config; the config's
+  directory is RTL text in the process code page, so it is made absolute in
+  that reading and then read as the UTF-8 of its bytes before the two are
+  joined. When those bytes are not UTF-8, AProblem is the message that
+  refuses the path, naming AKey and AWhat, and the result is the code-page
+  reading, which only names the path to a reader. Nothing is raised here: the
+  section is read by every program, and only sandbox mode uses the path. }
+function SandboxConfigHostPath(const APath, ALocation, AKey, AWhat: string;
+  out AProblem: string): string;
+var
+  Directory: string;
+begin
+  AProblem := '';
+  if IsAbsoluteHostPath(APath) then
+    Exit(ExcludeTrailingHostPathDelimiter(ExpandHostFileName(APath)));
+  if not HostPathFromCodePageText(ExpandHostFileName(ExtractFilePath(
+     ALocation)), Directory) then
+  begin
+    AProblem := Format(
+      '%s: "%s" %s: the config''s directory has a name that is not UTF-8',
+      [ALocation, AKey, AWhat]);
+    Exit(AbsolutePath(APath, ExtractFilePath(ALocation)));
+  end;
+  Result := ExcludeTrailingHostPathDelimiter(ExpandHostFileName(
+    IncludeTrailingPathDelimiter(Directory) + APath));
 end;
 
 function ResolvePermissionScope(const ACapability: TGocciaCapability;
@@ -520,7 +556,9 @@ begin
           '%s: "%s" entry "%s" names no sandbox path after "="',
           [ALocation, AEntry.Key, AEntry.Value]);
       Input.Spec := AEntry.Value;
-      Input.HostPath := AbsolutePath(HostPart, ExtractFilePath(ALocation));
+      Input.HostPath := SandboxConfigHostPath(HostPart, ALocation,
+        AEntry.Key, Format('entry "%s"', [AEntry.Value]),
+        Input.HostPathProblem);
       Input.SandboxPath := SandboxPart;
       Input.ReadWrite := SandboxKey = skCopyReadWrite;
       Input.SourcePath := ALocation;
@@ -560,8 +598,9 @@ begin
           '%s: "%s" names no file', [ALocation, AEntry.Key]);
       if not Overridden then
       begin
-        ARequest.DiffFile := AbsolutePath(AEntry.Value,
-          ExtractFilePath(ALocation));
+        ARequest.DiffFile := SandboxConfigHostPath(AEntry.Value, ALocation,
+          AEntry.Key, Format('"%s"', [AEntry.Value]),
+          ARequest.DiffFileProblem);
         ARequest.DiffFileSourcePath := ALocation;
       end;
     end;

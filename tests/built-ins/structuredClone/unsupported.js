@@ -55,6 +55,24 @@ describe("values with no serialization", () => {
     expectDataCloneError(new Headers());
   });
 
+  test("the events' objects", () => {
+    expectDataCloneError(new Event("x"));
+    expectDataCloneError(new CustomEvent("x", { detail: 1 }));
+    expectDataCloneError(new ErrorEvent("error"));
+    expectDataCloneError(new AbortController());
+    expectDataCloneError(new AbortController().signal);
+  });
+
+  test("the encoding classes", () => {
+    expectDataCloneError(new TextEncoder());
+    expectDataCloneError(new TextDecoder());
+  });
+
+  test("URLSearchParams and Response", () => {
+    expectDataCloneError(new URLSearchParams("a=1"));
+    expectDataCloneError(new Response("x"));
+  });
+
   test("inside another value", () => {
     expectDataCloneError({ nested: Promise.resolve() });
     expectDataCloneError([new Proxy({}, {})]);

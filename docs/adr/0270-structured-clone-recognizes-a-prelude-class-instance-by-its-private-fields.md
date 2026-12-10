@@ -2,6 +2,8 @@
 
 **Date:** 2026-12-09
 **Area:** `engine`, `runtime`
+**Supersedes in part:** [ADR 0269](0269-the-web-platform-is-set-up-on-its-first-use.md)'s "structuredClone's refused
+prototypes are collected at the install and made into a set on first need"; ADR 0269's other decisions stand.
 **Related:** [Adding built-in types: structuredClone and heap snapshots](../adding-built-in-types.md#step-3-structuredclone-and-heap-snapshots),
 [ADR 0266](0266-temporal-and-intl-are-set-up-on-their-first-use.md)
 
@@ -147,3 +149,6 @@ Four other ways were weighed:
 - A new prelude built-in must not reach its parent's constructor through a [[Prototype]] a script can replace: it
   extends `null` and stamps an object it made, as `CustomEvent` and `AbortSignal` do.
 - A script's own private fields are not marked, so an instance of a script class is cloned as before.
+- A class that a deferred build defines (ADR 0266, ADR 0269) needs nothing from its build for the clone: the list of
+  prototypes found before the set existed, `shared.addCloneProto`, the `whenDefined` function the scan registered and
+  the group the first clone forced are removed with the set, and no clone builds a group to decide this.

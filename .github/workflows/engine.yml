@@ -388,7 +388,7 @@ jobs:
             -obuild/intrinsics-tenured-test scripts/engine/intrinsics-tenured-test.pas
           timeout 120 build/intrinsics-tenured-test
 
-      - name: Temporal, Intl and the host modules set up on first use read as the eager engine's, in every profile and with the JIT
+      - name: Temporal, Intl, the host modules and the web platform set up on first use read as the eager engine's, in every profile and with the JIT
         run: |
           fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
             -obuild/lazy-setup-test scripts/engine/lazy-setup-test.pas
