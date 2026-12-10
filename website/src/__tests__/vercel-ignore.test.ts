@@ -655,7 +655,7 @@ describe("a branch's first deployment", () => {
     expect(code).toBe(0);
   });
 
-  test("in a shallow clone, fetches main's newer commits once when they reach the branch point", () => {
+  test("in a shallow clone, finds the branch point without the whole history when main's newer commits reach it", () => {
     const website = cloneOf("site-early", 3);
     const { code, output } = runIgnore(
       firstDeployment("site-early", siteEarlyTip),
@@ -761,6 +761,43 @@ exec "${realGit}" "$@"
       "Could not work out what this branch changed against main: fetching main from origin failed; building.",
     );
     expect(code).toBe(1);
+    // git names the address it could not read; the step's log must not.
+    expect(output).not.toContain(path.join(clones, "missing"));
+  });
+
+  test("builds, and says why, when the whole history cannot be fetched", () => {
+    // main's newer commits arrive, but not the branch point, and the fetch
+    // of the whole history then fails: a stand-in `git` first on PATH refuses
+    // it with a message that names an address, and runs the real one for
+    // everything else.
+    const website = cloneOf("site-early", 1);
+    const stubDir = mkdtempSync(path.join(clones, "git-stub-"));
+    const realGit = spawnSync("sh", ["-c", "command -v git"], {
+      encoding: "utf8",
+    }).stdout.trim();
+    writeFileSync(
+      path.join(stubDir, "git"),
+      `#!/bin/sh
+case " $* " in *" --unshallow "*)
+  echo "fatal: unable to access 'https://remote.invalid/address/'" >&2
+  exit 128 ;;
+esac
+exec "${realGit}" "$@"
+`,
+      { mode: 0o755 },
+    );
+    const { code, output } = runIgnore(
+      {
+        ...firstDeployment("site-early", siteEarlyTip),
+        PATH: `${stubDir}:${process.env.PATH ?? ""}`,
+      },
+      website,
+    );
+    expect(output).toContain(
+      "Could not work out what this branch changed against main: fetching the whole history of main failed; building.",
+    );
+    expect(code).toBe(1);
+    expect(output).not.toContain("remote.invalid");
   });
 
   test("builds, and says why, in a clone with no origin", () => {
@@ -820,6 +857,18 @@ exec "${realGit}" "$@"
     expect(output).toContain(
       `Comparing with ${branchPoint}: where this branch left no-site, whose tip is ${noSiteTip}, as the branch has no successful deployment yet.`,
     );
+    expect(code).toBe(1);
+  });
+
+  test("a preview of a branch named main, as a fork's can be, is compared with where it left main", () => {
+    // Its last commit changes no site file, so a comparison with its parent
+    // would skip it.
+    const { code, output } = runIgnore(
+      firstDeployment("main", siteEarlyTip),
+      cloneOf("site-early", 3),
+    );
+    expect(output).toContain(leftMain(branchPoint, mainDocs));
+    expect(output).toContain("Website or docs changes detected; building.");
     expect(code).toBe(1);
   });
 
@@ -885,7 +934,7 @@ exec "${realGit}" "$@"
         cloneOf("main"),
       );
       expect(output).toContain(
-        `Comparing with ${branchPoint}: the commit before this one (HEAD^), on a deployment of main with no VERCEL_GIT_PREVIOUS_SHA.`,
+        `Comparing with ${branchPoint}: the commit before this one (HEAD^), on a production deployment with no VERCEL_GIT_PREVIOUS_SHA.`,
       );
       expect(output).toContain("Website or docs changes detected; building.");
       expect(code).toBe(1);
@@ -902,7 +951,7 @@ exec "${realGit}" "$@"
         path.join(repo, "website"),
       );
       expect(output).toContain(
-        `Comparing with ${adrIndexChangeSha}: the commit before this one (HEAD^), on a deployment of main with no VERCEL_GIT_PREVIOUS_SHA.`,
+        `Comparing with ${adrIndexChangeSha}: the commit before this one (HEAD^), on a production deployment with no VERCEL_GIT_PREVIOUS_SHA.`,
       );
       expect(output).toContain("Skipping build.");
       expect(code).toBe(0);
@@ -918,7 +967,7 @@ exec "${realGit}" "$@"
         path.join(repo, "website"),
       );
       expect(output).toContain(
-        `Comparing with ${adrIndexChangeSha}: the commit before this one (HEAD^), on a deployment of main with no VERCEL_GIT_PREVIOUS_SHA.`,
+        `Comparing with ${adrIndexChangeSha}: the commit before this one (HEAD^), on a production deployment with no VERCEL_GIT_PREVIOUS_SHA.`,
       );
       expect(code).toBe(0);
     });

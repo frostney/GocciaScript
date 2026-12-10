@@ -9,25 +9,10 @@
 #      website/source.config.ts compiles into the docs (README.md and docs/),
 #      or scripts/lib/adr-index.ts, which generates the ADR index page's list.
 #      Checking website/ alone left docs-only merges off the live site.
-#      The base, and one log line naming it and why:
-#      - VERCEL_GIT_PREVIOUS_SHA, the last successful deployment of this
-#        branch, whenever Vercel sets it.
-#      - Otherwise, on a production deployment (VERCEL_ENV=production) or a
-#        deployment of the production branch, HEAD^: main takes squash
-#        merges, so a commit's parent holds everything before it.
-#      - Otherwise this is a branch with no successful deployment yet (Vercel
-#        leaves the variable empty then, and a skipped build is not a
-#        successful one): the merge base with the production branch
-#        (GOCCIA_PRODUCTION_BRANCH, default main), so every commit the branch
-#        made counts, not only its last. Vercel clones ten commits deep
-#        (git clone --depth=10, which fetches one branch), so the production
-#        branch is fetched from origin with its commits since this branch's
-#        oldest one in the clone, one fetch, and the whole history only when
-#        that does not reach the merge base or holds no commit. A target
-#        already on the production branch has nothing of its own and is
-#        compared with its parent. When no merge base can be found (no
-#        network, a failed fetch, no common history) the step builds and says
-#        why.
+#      Which commit is the base (the branch's last successful deployment, a
+#      production commit's parent, or where a branch with no deployment yet
+#      left the production branch) is described in website/README.md, "Which
+#      commits are built".
 #   2. The newest published stable release is not among the tags the *live*
 #      site vendored. Release commits touch only CHANGELOG.md, so reason 1
 #      never fires for them, and the playground kept serving whatever engine
@@ -168,9 +153,10 @@ release_is_missing_from_site() {
 
 # `git fetch` with the given arguments. It never prompts for credentials and
 # prints nothing, not even its remote's address. Automatic maintenance stays
-# off: after a fetch it can run `gc --auto` in the background, which rewrites
-# .git/shallow, and the next fetch then fails with "shallow file has changed
-# since we read it".
+# off: with it on, a fetch starts `git maintenance run --auto` detached, which
+# replaces .git/shallow just after the fetch has returned, and a second fetch
+# that read the old file fails with "shallow file has changed since we read
+# it".
 fetch_quietly() {
   GIT_TERMINAL_PROMPT=0 git -c gc.auto=0 -c maintenance.auto=false \
     fetch --quiet --no-tags "$@" >/dev/null 2>&1
@@ -243,9 +229,12 @@ if [ -n "${VERCEL_GIT_PREVIOUS_SHA:-}" ]; then
   base="$VERCEL_GIT_PREVIOUS_SHA"
   base_reason="the last successful deployment of this branch (VERCEL_GIT_PREVIOUS_SHA)"
 elif [ "${VERCEL_ENV:-}" = "production" ] ||
-  [ "${VERCEL_GIT_COMMIT_REF:-}" = "$production_branch" ]; then
+  { [ -z "${VERCEL_ENV:-}" ] &&
+    [ "${VERCEL_GIT_COMMIT_REF:-}" = "$production_branch" ]; }; then
+  # Vercel sets VERCEL_ENV on every deployment. The branch name decides only
+  # without it: a preview can be of a fork's branch of the same name.
   base="HEAD^"
-  base_reason="the commit before this one (HEAD^), on a deployment of ${production_branch} with no VERCEL_GIT_PREVIOUS_SHA"
+  base_reason="the commit before this one (HEAD^), on a production deployment with no VERCEL_GIT_PREVIOUS_SHA"
 elif ! find_branch_base; then
   echo "Could not work out what this branch changed against ${production_branch}: ${base_reason}; building."
   exit 1

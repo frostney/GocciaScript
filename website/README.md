@@ -185,21 +185,35 @@ one, or when a release is missing from the site (below). The base:
 
 - `VERCEL_GIT_PREVIOUS_SHA`, the last successful deployment of the branch,
   whenever Vercel sets it.
-- On a production deployment without it (`VERCEL_ENV=production`, or a
-  deployment of `main`), the commit's parent.
-- On a branch with no successful deployment yet, for which Vercel leaves that
-  variable empty (a skipped build is no successful deployment), the commit
-  where the branch left `main` (`GOCCIA_PRODUCTION_BRANCH` names another
-  branch). So a pull request's first preview is built when any of its commits
-  changed a site file, not only its last. Vercel's clone is ten commits deep,
-  so the step fetches `main` from `origin`: its commits since the branch's
-  oldest one in the clone, and its whole history only when that does not
-  reach the branch point or `main` has no commit that new. When the branch
-  point cannot be found (a failed
-  fetch, a branch with no history in common with `main`), it builds.
+- Without it, on a production deployment (`VERCEL_ENV=production`, or a
+  deployment of `main` when `VERCEL_ENV` is not set), the commit's parent:
+  `main` takes squash merges, so a commit's parent holds everything before
+  it.
+- Otherwise the branch has no successful deployment yet (Vercel leaves the
+  variable empty then, and a skipped build is no successful deployment), and
+  the base is the commit where the branch left `main`
+  (`GOCCIA_PRODUCTION_BRANCH` names another production branch). So a pull
+  request's first preview is built when the branch changed a site file,
+  whichever of its commits did, and not only when its last commit did. The
+  two commits' files are compared, so a change the branch made and took back
+  does not count. A commit that is already on `main` has nothing of its own
+  and is compared with its parent.
 
-The step's log names the base it compared with and why, in a line starting
-`Comparing with`, before the line with its decision.
+Vercel's clone is ten commits deep and holds one branch, so to find where a
+branch left `main` the step fetches `main` from `origin`, with its commits
+since a day before the oldest commit in the clone. When that fetch fails, or
+does not reach the commit, it fetches both histories whole; git refuses a
+window that holds no commit, which is a `main` that has not moved since.
+These fetches run with git's automatic maintenance off. With it on, a fetch
+starts `git maintenance run --auto` detached, which replaces `.git/shallow`
+just after the fetch has returned, and a second fetch that read the old file
+fails with `shallow file has changed since we read it`.
+
+When the step has a base, its log names the commit and why it was chosen, in
+a line starting `Comparing with`, before the line with its decision. When it
+has none (`main` cannot be fetched, the branch shares no history with `main`,
+or a commit is neither in the clone nor fetchable), it builds, and the log
+says which of these it was.
 
 ### Releases reach the site
 
