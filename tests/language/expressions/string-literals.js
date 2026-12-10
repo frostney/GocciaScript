@@ -16,6 +16,19 @@ right").toBe("leftright");
 right').toBe("leftright");
 });
 
+// ES2026 §12.9.4.1: strict code forbids only LegacyOctalEscapeSequence and
+// NonOctalDecimalEscapeSequence. A line continuation beside an allowed escape
+// keeps the string valid.
+test("a \\0 escape next to a line continuation is allowed in strict code", () => {
+  expect("\0\
+\0x").toBe("\x00\x00x");
+});
+
+test("an escaped backslash before a digit next to a line continuation is allowed in strict code", () => {
+  expect("\\1\
+x").toBe(String.fromCharCode(0x5c) + "1x");
+});
+
 test("LS and PS are valid in string literals (ES2019)", () => {
   expect("hello world").toBe("hello" + String.fromCharCode(0x2028) + "world");
   expect('hello world').toBe("hello" + String.fromCharCode(0x2029) + "world");

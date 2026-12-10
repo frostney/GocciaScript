@@ -6587,6 +6587,19 @@ await section("Coverage: Loader and TestRunner LCOV and JSON reports...", async 
         'label: "lab";',
       ]);
       expectRecords("static block strings", blocks, ["DA:2,1", "DA:3,1", "DA:5,1", "DA:6,1", "LF:4", "LH:4"]);
+      // A statement counts on the line it starts on, also when its first token ends on a later one: the
+      // template of line 2 ends on line 3, and the string of line 4 is continued on line 5.
+      const spanning = await runCoverage("tokens-spanning-lines", [
+        "let y = 0;",
+        "`A",
+        "B`;",
+        '"C\\',
+        'D";',
+        "y = 1;",
+      ]);
+      expectRecords("statements whose first token spans lines", spanning, [
+        "DA:1,1", "DA:2,1", "DA:4,1", "DA:6,1", "LF:4", "LH:4",
+      ]);
       const unicode = await runCoverage("unicode-names", ["function \u00fc() {}", "function \u{1D4BB}() {}"]);
       expectEqual("non-ASCII function decl", reportDecls(unicode), [[1, 9, 1, 10], [2, 9, 2, 11]]);
       const empty = await runCoverage("empty-switch", ["switch (1) {}", "const a = 1 ? 2 : 3;", "switch (a) {}"]);
