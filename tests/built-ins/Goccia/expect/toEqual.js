@@ -380,6 +380,39 @@ describe("toEqual", () => {
     });
   });
 
+  test("does not equate a DOMException with an Error of the same name and message", () => {
+    // a DOMException has no own name, message or code, and new DOMException("m")
+    // is named "Error": only its kind tells it apart, as in Vitest's isErrorEqual
+    const e = new DOMException("m");
+    expect(e.name).toBe(new Error("m").name);
+    expect(e).not.toEqual(new Error("m"));
+    expect(new Error("m")).not.toEqual(e);
+  });
+
+  test("does not equate errors whose Symbol.toStringTag differs", () => {
+    class TaggedError extends Error {
+      get [Symbol.toStringTag]() {
+        return "Tagged";
+      }
+    }
+    expect(new TaggedError("m")).not.toEqual(new Error("m"));
+    expect(new TaggedError("m")).toEqual(new TaggedError("m"));
+  });
+
+  test("equates a DOMException subclass instance with a DOMException of the same name and message", () => {
+    class SubException extends DOMException {}
+    expect(new SubException("m", "AbortError")).toEqual(
+      new DOMException("m", "AbortError"),
+    );
+  });
+
+  test("does not equate DOMExceptions whose names and codes differ", () => {
+    const notFound = new DOMException("m", "NotFoundError");
+    const custom = new DOMException("m", "CustomError");
+    expect([notFound.code, custom.code]).toEqual([8, 0]);
+    expect(notFound).not.toEqual(custom);
+  });
+
   test("compares errors nested in containers", () => {
     expect([new Error("x")]).toEqual([new Error("x")]);
     expect([new Error("x")]).not.toEqual([new Error("y")]);

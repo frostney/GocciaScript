@@ -224,6 +224,27 @@ describe("error equality", () => {
     expect({ e: new Error("x") }).toMatchObject({ e: {} });
     expect({ e: new Error("x") }).toMatchObject({ e: new Error("x") });
   });
+
+  test("a DOMException is not equal to an Error with the same name and message", () => {
+    // DOMException's name, message and code are prototype getters, not own
+    // properties: the kind of error (Object.prototype.toString) tells them apart.
+    expect(new DOMException("m")).not.toEqual(new Error("m"));
+    expect(new Error("m")).not.toEqual(new DOMException("m"));
+    expect(new DOMException("m", "AbortError")).not.toEqual(new DOMException("m", "TimeoutError"));
+    expect(new DOMException("m", "AbortError")).toEqual(new DOMException("m", "AbortError"));
+  });
+
+  test("toMatchObject reads inherited getters but not Object.prototype", () => {
+    class Box {
+      get size() {
+        return 3;
+      }
+    }
+    expect(new Box()).toMatchObject({ size: 3 });
+    expect(new DOMException("m", "AbortError")).toMatchObject({ name: "AbortError", message: "m", code: 20 });
+    expect(new DOMException("m", "AbortError")).not.toMatchObject({ code: 8 });
+    expect({}).not.toMatchObject({ toString: Object.prototype.toString });
+  });
 });
 
 describe("asymmetric matchers", () => {

@@ -112,9 +112,15 @@ test("a DOMException clone keeps the original's stack", () => {
   expect(clone.stack).toBe(exception.stack);
 });
 
+// a DOMException's name and message are getters on DOMException.prototype with no setter, so a test replaces one with an
+// own data property that shadows it
+const shadow = (e, key, value) => {
+  Object.defineProperty(e, key, { value, writable: true, enumerable: true, configurable: true });
+};
+
 test("clones a DOMException whose message was replaced with a Symbol", () => {
   const original = new DOMException("orig", "AbortError");
-  original.message = Symbol("s");
+  shadow(original, "message", Symbol("s"));
   const clone = structuredClone(original);
   expect(clone instanceof DOMException).toBe(true);
   expect(clone.message).toBe("orig");
@@ -124,7 +130,7 @@ test("clones a DOMException whose message was replaced with a Symbol", () => {
 
 test("clones a DOMException whose name was replaced with a Symbol", () => {
   const original = new DOMException("orig", "AbortError");
-  original.name = Symbol("n");
+  shadow(original, "name", Symbol("n"));
   const clone = structuredClone(original);
   expect(clone instanceof DOMException).toBe(true);
   expect(clone.message).toBe("orig");
@@ -135,7 +141,7 @@ test("clones a DOMException whose name was replaced with a Symbol", () => {
 test("clones a DOMException without converting a replaced message object", () => {
   const original = new DOMException("orig", "AbortError");
   let calls = 0;
-  original.message = { toString() { calls++; return "other"; } };
+  shadow(original, "message", { toString() { calls++; return "other"; } });
   const clone = structuredClone(original);
   expect(calls).toBe(0);
   expect(clone.message).toBe("orig");
@@ -146,7 +152,7 @@ test("clones a DOMException without converting a replaced message object", () =>
 test("clones a DOMException without converting a replaced name object", () => {
   const original = new DOMException("orig", "AbortError");
   let calls = 0;
-  original.name = { toString() { calls++; return "NotFoundError"; } };
+  shadow(original, "name", { toString() { calls++; return "NotFoundError"; } });
   const clone = structuredClone(original);
   expect(calls).toBe(0);
   expect(clone.message).toBe("orig");
@@ -157,7 +163,7 @@ test("clones a DOMException without converting a replaced name object", () => {
 test("clones a DOMException without invoking Symbol.toPrimitive on a replaced message", () => {
   const original = new DOMException("orig", "AbortError");
   let calls = 0;
-  original.message = { [Symbol.toPrimitive]() { calls++; return "prim"; } };
+  shadow(original, "message", { [Symbol.toPrimitive]() { calls++; return "prim"; } });
   const clone = structuredClone(original);
   expect(calls).toBe(0);
   expect(clone.message).toBe("orig");
@@ -208,10 +214,10 @@ test("clones a DOMException from the strings its arguments converted to", () => 
   expect(clone.code).toBe(20);
 });
 
-test("clones a DOMException with the message and name it was constructed with after both are reassigned", () => {
+test("clones a DOMException with the message and name it was constructed with after own properties replace both", () => {
   const original = new DOMException("orig", "AbortError");
-  original.message = "changed";
-  original.name = "NotFoundError";
+  shadow(original, "message", "changed");
+  shadow(original, "name", "NotFoundError");
   const clone = structuredClone(original);
   expect(clone.message).toBe("orig");
   expect(clone.name).toBe("AbortError");

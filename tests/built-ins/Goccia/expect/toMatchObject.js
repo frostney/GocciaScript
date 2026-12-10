@@ -139,6 +139,28 @@ describe("toMatchObject", () => {
   test("supports negation", () => {
     expect({ a: 1, b: 2 }).not.toMatchObject({ a: 9 });
   });
+
+  test("reads an expected property through a getter on the prototype", () => {
+    class Box {
+      get size() {
+        return 3;
+      }
+    }
+    expect(new Box()).toMatchObject({ size: 3 });
+    expect(new Box()).not.toMatchObject({ size: 4 });
+  });
+
+  test("reads a DOMException's name, message and code from its prototype", () => {
+    const e = new DOMException("m", "AbortError");
+    expect(Object.keys(e)).toEqual([]);
+    expect(e).toMatchObject({ name: "AbortError", message: "m", code: 20 });
+    expect(e).not.toMatchObject({ code: 8 });
+  });
+
+  test("does not count a property inherited from Object.prototype", () => {
+    expect({}).not.toMatchObject({ toString: Object.prototype.toString });
+    expect({ a: 1 }).not.toMatchObject({ hasOwnProperty: Object.prototype.hasOwnProperty });
+  });
 });
 
 // Same exposure as toEqual: see that file for the rationale.

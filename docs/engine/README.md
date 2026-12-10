@@ -191,6 +191,8 @@ the module is located there, without its source.
 
 An uncaught value is reported from its string data properties only (`name`, `message`, `Symbol.toStringTag`): a
 getter or Proxy trap does not run, and an object without them reads as `[object Tag]`, as GocciaRunner reports it.
+An error a host prelude makes with `newError` (a `DOMException`, whose `name` and `message` are prototype getters)
+falls back to the name and message it was made with, which `newError` keeps in internal slots the script cannot see.
 
 A JSON report's `memory.gc` comes from the engine's heap: `liveBytes` is the old space and the nursery's used part,
 garbage included until a collection frees it; `peakLiveBytes` is the most the heap held at a collection or a

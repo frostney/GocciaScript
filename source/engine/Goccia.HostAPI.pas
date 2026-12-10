@@ -3133,8 +3133,9 @@ end;
 
 { newError(proto, name, message): allocates an okError object with [[Prototype]] = proto and attaches a stack whose
   first line comes directly from name and message (no prototype lookup, no text parsing), so a script's prototype
-  mutations cannot alter the header or inject frames. InlineCap 6 holds stack, two private fields and own name,
-  message and code without an overflow array. }
+  mutations cannot alter the header or inject frames, and records name and message for the host's report of it
+  (SetErrorHeader), as a DOMException has no own name or message. InlineCap 6 holds stack, the two header slots and
+  the private fields DOMException stamps on it without an overflow array. }
 function Host_NewError(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var O: PObj; Nm, Msg: UnicodeString;
 begin
@@ -3146,6 +3147,7 @@ begin
   Res := MkPtr(O);
   PushRoot(Res);
   AttachStackWithHeader(Res, Nm, Msg);
+  SetErrorHeader(RootAt(TempTop - 1), Nm, Msg);
   Res := RootAt(TempTop - 1);
   PopRoots(1);
   Result := True;
