@@ -695,13 +695,55 @@ begin
     (A.TestMode = B.TestMode) and (A.Bare = B.Bare) and (A.Deterministic = B.Deterministic);
 end;
 
+{ GOCCIA_CLONE=1 (a test mode): every engine Create makes is a clone of one image of a bare engine (EngineInit), made
+  by the first, so a whole suite runs on cloned engines }
+var
+  BareImageLock: TRTLCriticalSection;
+  BareImageMode: Integer = -1;
+  BareImage: TEngineImage;
+
+function BuildBareImage(Data: Pointer; var Err: UnicodeString): Boolean;
+begin
+  EngineInit;
+  Result := True;
+end;
+
+procedure TeardownBareImage(Data: Pointer);
+begin
+  EngineDone;
+end;
+
+function CloneBareEngine: Boolean;
+var Err: UnicodeString;
+begin
+  if BareImageMode = 0 then Exit(False);
+  EnterCriticalSection(BareImageLock);
+  try
+    if BareImageMode < 0 then
+    begin
+      if GetEnvironmentVariable('GOCCIA_CLONE') = '1' then
+      begin
+        BareImage := TEngineImage.Create(@BuildBareImage, @TeardownBareImage, nil);
+        if EngineCloningSupported and not BareImage.Available then
+          raise Exception.Create('GOCCIA_CLONE: ' + string(BareImage.Reason));
+        BareImageMode := 1;
+      end
+      else BareImageMode := 0;
+    end;
+  finally
+    LeaveCriticalSection(BareImageLock);
+  end;
+  Result := (BareImageMode = 1) and BareImage.Clone(Err);
+end;
+
 constructor TGocciaEngine.Create;
 begin
   inherited Create;
   FProfile := RecommendedProfile;
   FConfigJson := '{}';
   FExposeTimers := True;
-  EngineInit;
+  if CloneBareEngine then FCloned := True
+  else EngineInit;
   { the heap's counters start at zero with it, so all it has run so far is set-up's (InitIntrinsics ends with one) }
   FSetUpCollections := GCMinorCount + GCMajorCount;
 end;
@@ -2293,6 +2335,17 @@ begin
 end;
 
 initialization
+  InitCriticalSection(BareImageLock);
   {$I Goccia.Embed.ThreadState.inc}
 
+
+finalization
+  { the test mode says how many engines were clones, so a suite run under it shows it ran on them }
+  if BareImageMode = 1 then
+  begin
+    WriteLn(StdErr, Format('GOCCIA_CLONE: %d engine(s) cloned', [EngineClonesMade]));
+    Flush(StdErr);
+    BareImage.Free;
+  end;
+  DoneCriticalSection(BareImageLock);
 end.

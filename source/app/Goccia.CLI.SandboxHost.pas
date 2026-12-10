@@ -73,6 +73,11 @@ type
   { Configures the engine ARun.Engine was just given (language profile,
     settings, audit, deterministic profile, console). }
   TGocciaSandboxEngineConfigurator = procedure(const ARun: TGocciaSandboxRun) of object;
+  { The engine template ARun's engine comes from (TGocciaEngineTemplate.NewEngine, ADR 0274), or nil for a built
+    engine. The template's settings are the engine's once OnConfigureEngine has run: timers hidden unless it exposes
+    them, and the run's deterministic profile; an engine whose settings end up otherwise is built after all. Called on
+    the run's thread; the embedder owns the template and frees it after every run. }
+  TGocciaSandboxEngineTemplateSource = function(const ARun: TGocciaSandboxRun): TGocciaEngineTemplate of object;
   { The error text of a run that failed with a script error. }
   TGocciaSandboxFailureFormatter = function(const ARun: TGocciaSandboxRun;
     const AResult: TGocciaRunResult): string of object;
@@ -90,6 +95,7 @@ type
     FAliases: TUnicodeStringList;
     FRootCapabilities: TGocciaCapabilities;
     FOnConfigureEngine: TGocciaSandboxEngineConfigurator;
+    FOnEngineTemplate: TGocciaSandboxEngineTemplateSource;
     FOnFormatFailure: TGocciaSandboxFailureFormatter;
     FPrintRootResult: Boolean;
     FDeterministic: Boolean;
@@ -141,6 +147,8 @@ type
     property Deterministic: Boolean read FDeterministic write FDeterministic;
     property OnConfigureEngine: TGocciaSandboxEngineConfigurator
       read FOnConfigureEngine write FOnConfigureEngine;
+    property OnEngineTemplate: TGocciaSandboxEngineTemplateSource
+      read FOnEngineTemplate write FOnEngineTemplate;
     property OnFormatFailure: TGocciaSandboxFailureFormatter
       read FOnFormatFailure write FOnFormatFailure;
     { the root run's completion value as --print shows it (ResultText) }
@@ -342,6 +350,7 @@ end;
 procedure TGocciaSandboxRunThread.Execute;
 var
   Resolver: TGocciaSandboxModuleResolver;
+  Template: TGocciaEngineTemplate;
   R: TGocciaRunResult;
   Message_: string;
 begin
@@ -363,7 +372,13 @@ begin
           Resolver := TGocciaSandboxModuleResolver.Create(Run.Context.Fs,
             SANDBOX_ROOT);
           Host.ConfigureResolver(Resolver);
-          Run.Engine := TGocciaEngine.Create;
+          Template := nil;
+          if Assigned(Host.OnEngineTemplate) then
+            Template := Host.OnEngineTemplate(Run);
+          if Template <> nil then
+            Run.Engine := Template.NewEngine
+          else
+            Run.Engine := TGocciaEngine.Create;
           Run.Engine.Resolver := Resolver;
           Run.Engine.Capabilities := Run.Capabilities;
           Run.Engine.Deterministic := Run.Deterministic;
