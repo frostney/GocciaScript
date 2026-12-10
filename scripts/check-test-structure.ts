@@ -271,6 +271,13 @@ const CROSS_SURFACE_CONTRACT_ALLOWLIST = new Map<string, AllowlistEntry>([
         "one weak-collection non-enumerability contract spanning APIs absent together",
     },
   ],
+  [
+    "tests/built-ins/built-in-function-objects/not-constructors.js",
+    {
+      reason:
+        "one contract that no function a script reaches from the built-ins, other than the constructors the standards name, is a constructor or has an own prototype, checked by one walk over every built-in in the main realm and in a ShadowRealm",
+    },
+  ],
 ]);
 
 // Dynamic rejection assertions are limited to the API contract and the two
