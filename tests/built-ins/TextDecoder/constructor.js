@@ -162,3 +162,18 @@ describe("TextDecoder constructor", () => {
     expect(Object.prototype.toString.call(dec)).toBe("[object TextDecoder]");
   });
 });
+
+describe("TextDecoder's operations, as Web IDL defines them", () => {
+  test("Object.keys lists the prototype's members in the order they are defined", () => {
+    expect(Object.keys(TextDecoder.prototype)).toEqual(["encoding", "fatal", "ignoreBOM", "decode"]);
+  });
+
+  test("Object.keys lists the static operations in the order they are defined", () => {
+    expect(Object.keys(TextDecoder)).toEqual([]);
+  });
+
+  test("constructor and its symbol-keyed members stay not enumerable", () => {
+    expect(TextDecoder.prototype.propertyIsEnumerable("constructor")).toBe(false);
+    expect(TextDecoder.prototype.propertyIsEnumerable(Symbol.toStringTag)).toBe(false);
+  });
+});

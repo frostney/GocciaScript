@@ -4,6 +4,20 @@ features: [Event, EventTarget]
 ---*/
 
 describe("Event.prototype.initEvent", () => {
+  test("is an enumerable, writable, configurable method", () => {
+    const desc = Object.getOwnPropertyDescriptor(Event.prototype, "initEvent");
+    expect(typeof desc.value).toBe("function");
+    expect(desc.enumerable).toBe(true);
+    expect(desc.writable).toBe(true);
+    expect(desc.configurable).toBe(true);
+    expect(desc.value.name).toBe("initEvent");
+    expect(desc.value.length).toBe(1);
+  });
+
+  test("is not an own property of an instance", () => {
+    expect(Object.hasOwn(new Event("ping"), "initEvent")).toBe(false);
+  });
+
   test("sets the type, bubbles and cancelable", () => {
     const event = new Event("ping");
     event.initEvent("pong", true, true);

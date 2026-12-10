@@ -224,4 +224,101 @@ describe("Function.prototype.toString", () => {
     const fn = () => "é😀";
     expect(fn.toString()).toBe(`() => "é😀"`);
   });
+
+  // ES2026 §20.2.3.5: the source text of a method starts at its name. A name
+  // written as a string with a line continuation ends on a later line than it
+  // starts on, and the text still starts at the opening quote.
+  test("object method named by a string with a line continuation returns its whole source text", () => {
+    const obj = { "a\
+b"() { return 1; } };
+    expect(obj.ab.toString()).toBe('"a\\\nb"() { return 1; }');
+  });
+
+  test("object getter named by a string with a line continuation returns its whole source text", () => {
+    const obj = { get "a\
+b"() { return 1; } };
+    const desc = Object.getOwnPropertyDescriptor(obj, "ab");
+    expect(desc.get.toString()).toBe('get "a\\\nb"() { return 1; }');
+  });
+
+  test("object setter named by a string with a line continuation returns its whole source text", () => {
+    const obj = { set "a\
+b"(v) { this.x = v; } };
+    const desc = Object.getOwnPropertyDescriptor(obj, "ab");
+    expect(desc.set.toString()).toBe('set "a\\\nb"(v) { this.x = v; }');
+  });
+
+  test("object generator method named by a string with a line continuation returns its whole source text", () => {
+    const obj = { *"a\
+b"() { yield 1; } };
+    expect(obj.ab.toString()).toBe('*"a\\\nb"() { yield 1; }');
+  });
+
+  test("async object method named by a string with a line continuation returns its whole source text", () => {
+    const obj = { async "a\
+b"() { return 1; } };
+    expect(obj.ab.toString()).toBe('async "a\\\nb"() { return 1; }');
+  });
+
+  test("object method named by a string holding U+2028 returns its whole source text", () => {
+    const obj = { "a b"() { return 1; } };
+    const name = "a" + String.fromCharCode(0x2028) + "b";
+    expect(obj[name].toString()).toBe(`"${name}"() { return 1; }`);
+  });
+
+  test("class method named by a string with a line continuation returns its whole source text", () => {
+    class C { "a\
+b"() { return 1; } }
+    expect(C.prototype.ab.toString()).toBe('"a\\\nb"() { return 1; }');
+  });
+
+  test("class static method named by a string with a line continuation returns its source text from the name", () => {
+    class C { static "a\
+b"() { return 1; } }
+    expect(C.ab.toString()).toBe('"a\\\nb"() { return 1; }');
+  });
+
+  test("class method named by a string with a line continuation keeps a multi-line template in its body", () => {
+    class C { "a\
+b"() { return `x
+y`; } }
+    expect(C.prototype.ab.toString()).toBe('"a\\\nb"() { return `x\ny`; }');
+  });
+
+  test("class getter named by a string with a line continuation returns its whole source text", () => {
+    class C { get "a\
+b"() { return 1; } }
+    const desc = Object.getOwnPropertyDescriptor(C.prototype, "ab");
+    expect(desc.get.toString()).toBe('get "a\\\nb"() { return 1; }');
+  });
+
+  test("class generator method named by a string with a line continuation returns its whole source text", () => {
+    class C { *"a\
+b"() { yield 1; } }
+    expect(C.prototype.ab.toString()).toBe('*"a\\\nb"() { yield 1; }');
+  });
+
+  test("async class method named by a string with a line continuation returns its whole source text", () => {
+    class C { async "a\
+b"() { return 1; } }
+    expect(C.prototype.ab.toString()).toBe('async "a\\\nb"() { return 1; }');
+  });
+
+  test("arrow function in a class field named by a string with a line continuation returns its source text", () => {
+    class C { "a\
+b" = () => 1; }
+    expect(new C().ab.toString()).toBe("() => 1");
+  });
+
+  test("class with a method named by a string with a line continuation returns the whole class", () => {
+    class C { "a\
+b"() { return 1; } }
+    expect(C.toString()).toBe('class C { "a\\\nb"() { return 1; } }');
+  });
+
+  test("method with a computed name spanning lines returns its source text from the bracket", () => {
+    class C { ["a" +
+"b"]() { return 1; } }
+    expect(C.prototype.ab.toString()).toBe('["a" +\n"b"]() { return 1; }');
+  });
 });

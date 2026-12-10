@@ -1,13 +1,13 @@
 // Event, EventTarget, AbortController and AbortSignal (DOM Standard), and the global object as an EventTarget with
 // HTML's ErrorEvent, "report an exception", reportError and onerror, for the CLI host, as GocciaScript has them:
-// accessors are not enumerable (ADR 0104), and an exception no error listener cancels is the run's uncaught error
-// (ADR 0260). Called once per realm with the global object, the host's natives (n) and the preludes' shared internals
-// (makeDOMException, timers). EventTarget, the global's own members and the reporting of errors are set up here;
-// Event, CustomEvent, ErrorEvent, AbortController and AbortSignal by a deferred build on the first use of one of them
-// or of what needs them (ADR 0269).
+// operations are enumerable, as Web IDL defines them, accessors are not (ADR 0104), and an exception no error listener
+// cancels is the run's uncaught error (ADR 0260). Called once per realm with the global object, the host's natives (n)
+// and the preludes' shared internals (makeDOMException, webIDL, timers). EventTarget, the global's own members and the
+// reporting of errors are set up here; Event, CustomEvent, ErrorEvent, AbortController and AbortSignal by a deferred
+// build on the first use of one of them or of what needs them (ADR 0269).
 (function (G, n, shared) {
   'use strict';
-  const makeDOMException = shared.makeDOMException;
+  const makeDOMException = shared.makeDOMException, webIDL = shared.webIDL;
   // what the functions below call, captured before any script runs: a script that replaces a prototype method or a
   // global does not reach into these interfaces
   const { TypeError, String, Number } = G;
@@ -185,6 +185,7 @@
     }
   }
   defineProperty(EventTarget.prototype, SymToStringTag, { __proto__: null, value: 'EventTarget', configurable: true });
+  webIDL(EventTarget, ['addEventListener', 'removeEventListener', 'dispatchEvent']);
   // EventTarget's own methods, for AbortSignal's internal steps (a script may replace the prototype's)
   const addListener = EventTarget.prototype.addEventListener, removeListener = EventTarget.prototype.removeEventListener;
   // whether v is an AbortSignal: through the group, built or not, so the check counts the same instructions either way
@@ -245,6 +246,8 @@
     }
     ObjectSetPrototypeOf(Event.prototype, ObjectProto);
     defineProperty(Event.prototype, SymToStringTag, { __proto__: null, value: 'Event', configurable: true });
+    // the operations only: the accessors stay not enumerable (ADR 0104)
+    webIDL(Event, ['composedPath', 'stopPropagation', 'stopImmediatePropagation', 'preventDefault', 'initEvent']);
     // the eventPhase constants, on the interface and its prototype (WebIDL constants)
     const PHASES = [['NONE', 0], ['CAPTURING_PHASE', 1], ['AT_TARGET', 2], ['BUBBLING_PHASE', 3]];
     for (let i = 0; i < PHASES.length; i++) {
@@ -292,6 +295,7 @@
     ObjectSetPrototypeOf(CustomEvent.prototype, Event.prototype);
     const initEvent = Event.prototype.initEvent;
     defineProperty(CustomEvent.prototype, SymToStringTag, { __proto__: null, value: 'CustomEvent', configurable: true });
+    webIDL(CustomEvent, ['initCustomEvent']);
 
     // ---------------- AbortSignal and AbortController ----------------
     // what the AbortSignal class gives fetch.js, the timers and EventTarget, filled in by its static block
@@ -489,6 +493,7 @@
     ObjectSetPrototypeOf(AbortSignal, EventTarget);
     ObjectSetPrototypeOf(AbortSignal.prototype, EventTarget.prototype);
     defineProperty(AbortSignal.prototype, SymToStringTag, { __proto__: null, value: 'AbortSignal', configurable: true });
+    webIDL(AbortSignal, ['throwIfAborted'], ['abort', 'timeout', 'any']);
 
     class AbortController {
       #signal;
@@ -500,6 +505,7 @@
       abort(reason = undefined) { AbortController.#check(this, 'abort'); signalAbort(this.#signal, reason); }
     }
     defineProperty(AbortController.prototype, SymToStringTag, { __proto__: null, value: 'AbortController', configurable: true });
+    webIDL(AbortController, ['abort']);
 
     // ---------------- ErrorEvent ----------------
     // HTML § 8.1.4.7 ErrorEvent: message, filename, lineno, colno and error

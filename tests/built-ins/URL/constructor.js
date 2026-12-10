@@ -233,3 +233,18 @@ describe("URL constructor", () => {
     expect(manySegments.pathname).toBe("/a".repeat(1000));
   });
 });
+
+describe("URL's operations, as Web IDL defines them", () => {
+  test("Object.keys lists the prototype's members in the order they are defined", () => {
+    expect(Object.keys(URL.prototype)).toEqual(["href", "origin", "protocol", "username", "password", "host", "hostname", "port", "pathname", "search", "searchParams", "hash", "toString", "toJSON"]);
+  });
+
+  test("Object.keys lists the static operations in the order they are defined", () => {
+    expect(Object.keys(URL)).toEqual(["canParse", "parse"]);
+  });
+
+  test("constructor and its symbol-keyed members stay not enumerable", () => {
+    expect(URL.prototype.propertyIsEnumerable("constructor")).toBe(false);
+    expect(URL.prototype.propertyIsEnumerable(Symbol.toStringTag)).toBe(false);
+  });
+});

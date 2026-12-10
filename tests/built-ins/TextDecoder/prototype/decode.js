@@ -1,4 +1,18 @@
 describe("TextDecoder.prototype.decode", () => {
+  test("is an enumerable, writable, configurable method", () => {
+    const desc = Object.getOwnPropertyDescriptor(TextDecoder.prototype, "decode");
+    expect(typeof desc.value).toBe("function");
+    expect(desc.enumerable).toBe(true);
+    expect(desc.writable).toBe(true);
+    expect(desc.configurable).toBe(true);
+    expect(desc.value.name).toBe("decode");
+    expect(desc.value.length).toBe(0);
+  });
+
+  test("is not an own property of an instance", () => {
+    expect(Object.hasOwn(new TextDecoder(), "decode")).toBe(false);
+  });
+
   const dec = new TextDecoder();
 
   test("returns empty string when called with no arguments", () => {

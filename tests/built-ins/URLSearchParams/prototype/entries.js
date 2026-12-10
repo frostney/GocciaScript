@@ -4,6 +4,20 @@ features: [URLSearchParams]
 ---*/
 
 describe("URLSearchParams.prototype.entries", () => {
+  test("is an enumerable, writable, configurable method", () => {
+    const desc = Object.getOwnPropertyDescriptor(URLSearchParams.prototype, "entries");
+    expect(typeof desc.value).toBe("function");
+    expect(desc.enumerable).toBe(true);
+    expect(desc.writable).toBe(true);
+    expect(desc.configurable).toBe(true);
+    expect(desc.value.name).toBe("entries");
+    expect(desc.value.length).toBe(0);
+  });
+
+  test("is not an own property of an instance", () => {
+    expect(Object.hasOwn(new URLSearchParams("a=1"), "entries")).toBe(false);
+  });
+
   test("returns an iterator of [name, value] pairs", () => {
     const params = new URLSearchParams("a=1&b=2");
     const entries = [];
@@ -71,14 +85,14 @@ describe("URLSearchParams.prototype.entries", () => {
     expect(() => iteratorPrototype.next.call({})).toThrow(TypeError);
   });
 
-  test("the iterator's next is a writable, configurable property of the iterator's prototype, a function named next with length 0 and native source", () => {
-    const iteratorPrototype = Object.getPrototypeOf(new URLSearchParams("a=1").entries());
-    const descriptor = Object.getOwnPropertyDescriptor(iteratorPrototype, "next");
-    expect(descriptor.value).toBe(iteratorPrototype.next);
-    expect(descriptor.writable).toBe(true);
-    expect(descriptor.configurable).toBe(true);
-    expect(iteratorPrototype.next.name).toBe("next");
-    expect(iteratorPrototype.next.length).toBe(0);
-    expect(Function.prototype.toString.call(iteratorPrototype.next)).toBe("function next() { [native code] }");
+  test("the iterator's next is an enumerable, writable, configurable method", () => {
+    const desc = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(new URLSearchParams("a=1").entries()), "next");
+    expect(typeof desc.value).toBe("function");
+    expect(desc.enumerable).toBe(true);
+    expect(desc.writable).toBe(true);
+    expect(desc.configurable).toBe(true);
+    expect(desc.value.name).toBe("next");
+    expect(desc.value.length).toBe(0);
+    expect(Function.prototype.toString.call(desc.value)).toBe("function next() { [native code] }");
   });
 });

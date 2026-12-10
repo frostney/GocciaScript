@@ -755,6 +755,106 @@ console.log("ASI and line breaks inside a token...");
     throw new Error(`throw with a multi-line template should throw the template, got: ${JSON.stringify(thrown.json)}`);
 }
 
+// -- Tokens that span lines ----------------------------------------------------
+
+console.log("Tokens that span lines...");
+{
+  // A string with a LineContinuation or a raw U+2028 or U+2029, and a template
+  // literal with a line break, start on one line and end on a later one. An
+  // error at such a token is reported where it starts, and the source text of
+  // the string is read from its opening quote.
+  const LS = String.fromCharCode(0x2028);
+  const PS = String.fromCharCode(0x2029);
+  const T = "`A\nB`"; // a template on lines 2 and 3
+  const S = '"A\\\nB"'; // a string with a line continuation on lines 2 and 3
+  const H = "let y = 0;\n"; // so the token under test starts on line 2
+  const positions: [string, string, string, number, number, string[]][] = [
+    ["a string on one line", H + 'let x = 1 "A";\n', 'Expected ";"', 2, 11, []],
+    ["a string with a line continuation", H + 'let x = 1 "A\\\n";\n', 'Expected ";"', 2, 11, []],
+    ["a string with two line continuations", H + 'let x = 1 "A\\\nB\\\nC";\n', 'Expected ";"', 2, 11, []],
+    ["a string continued by CR LF", H + 'let x = 1 "A\\\r\nB";\n', 'Expected ";"', 2, 11, []],
+    ["a string continued by CR", H + 'let x = 1 "A\\\rB";\n', 'Expected ";"', 2, 11, []],
+    ["a string continued by U+2029", H + `let x = 1 "A\\${PS}B";\n`, 'Expected ";"', 2, 11, []],
+    ["a string holding U+2028", H + `let x = 1 "A${LS}B";\n`, 'Expected ";"', 2, 11, []],
+    ["a template in a class body", H + `class C { ${T} }\n`, "Expected method or property name", 2, 11, []],
+    ["a string after an object property", H + `const o = { a: 1 ${S} };\n`, 'Expected "}"', 2, 18, []],
+    ["a template as an object key", H + `const o = { ${T}: 1 };\n`, "Expected property name", 2, 13, []],
+    ["a string in a parameter list", H + `const f = (a ${S}) => a;\n`, 'Expected ")"', 2, 14, []],
+    ["a string after an import name", H + `import { a ${S} } from "./m.js";\n`, 'Expected "}"', 2, 12,
+      ["--source-type=module"]],
+    ["a template as an import name", H + `import { ${T} } from "./m.js";\n`, "Expected import name", 2, 10,
+      ["--source-type=module"]],
+    ["a string as a local export name", H + `export { ${S} };\n`, "String-literal local exports", 2, 10,
+      ["--source-type=module"]],
+    ["a repeated enum member named by a string", H + 'enum E { ab = 1, "a\\\nb" = 2 }\n', "Duplicate enum member 'ab'",
+      2, 18, []],
+    ["a template as an enum member name", H + `enum E { ${T} = 1 }\n`, "Expected enum member name", 2, 10, []],
+    ["a template after continue", H + `for (const x of [1]) { continue ${T} }\n`, 'Expected ";"', 2, 33,
+      ["--compat-asi"]],
+    ["an untagged template with an invalid escape on its second line", H + "let x = `A\n\\u{110000}`;\n",
+      "Invalid escape sequence in template literal", 2, 9, []],
+    // The part of a template after a substitution is a token of its own, which starts after the `}`.
+    ["an invalid escape on the second line of a template's part after a substitution",
+      H + "let t = `a${1}\n\\u{110000}`;\n", "Invalid escape sequence in template literal", 2, 15, []],
+    // Positions that were right before: the literal's own node, and an error
+    // inside a substitution on a template's later line.
+    ["a string as an assignment target", H + `${S} = 1;\n`, "Invalid assignment target", 2, 1, []],
+    ["a template as an assignment target", H + `${T} = 1;\n`, "Invalid assignment target", 2, 1, []],
+    ["an error in a substitution on a template's second line", H + "let t = `A\nB${ 1 + }`;\n",
+      "Expected expression", 3, 9, []],
+  ];
+  for (const [desc, source, message, line, column, args] of positions)
+    assertSyntaxError(source, `SyntaxError at ${desc}`, args, { messageIncludes: message, line, column });
+
+  // ES2026 §12.9.4.1: a LegacyOctalEscapeSequence or a
+  // NonOctalDecimalEscapeSequence is an early error in strict code, wherever a
+  // line continuation is in the string. The error names the string's start.
+  // One escape of each kind: a legacy octal one, a 0 before a digit, \8.
+  const DECIMAL = "Strict mode string literals must not contain decimal escapes";
+  const terminators: [string, string][] = [
+    ["LF", "\n"], ["CR LF", "\r\n"], ["CR", "\r"], ["U+2028", LS], ["U+2029", PS],
+  ];
+  for (const [name, terminator] of terminators) {
+    for (const escape of ["1", "09", "8"]) {
+      assertSyntaxError(`const s = "a\\${escape}b\\${terminator}c";\n`,
+        `\\${escape} before a line continuation by ${name}`, [], { messageIncludes: DECIMAL, line: 1, column: 11 });
+      assertSyntaxError(`const s = "a\\${terminator}b\\${escape}c";\n`,
+        `\\${escape} after a line continuation by ${name}`, [], { messageIncludes: DECIMAL, line: 1, column: 11 });
+    }
+  }
+  assertSyntaxError(`const s = "a${LS}\\1";\n`, "\\1 after a raw U+2028", [],
+    { messageIncludes: DECIMAL, line: 1, column: 11 });
+  assertSyntaxError(`const s = "a${PS}\\8";\n`, "\\8 after a raw U+2029", [],
+    { messageIncludes: DECIMAL, line: 1, column: 11 });
+  assertSyntaxError('"\\1\\\n";\n', "a directive-like string with \\1 and a line continuation", [],
+    { messageIncludes: DECIMAL, line: 1, column: 1 });
+  assertSyntaxError('function f() {\n  "a\\1\\\n";\n  "use strict";\n}\n',
+    "a directive with \\1 and a line continuation before use strict",
+    ["--compat-function", "--compat-non-strict-mode"],
+    { messageIncludes: "Strict mode directive prologues must not contain decimal escapes", line: 4, column: 3 });
+
+  // A line terminator separates two tokens when the earlier one ends on a line
+  // before the one the later one starts on. A token that ends on the line the
+  // next one starts on leaves no line terminator between them.
+  const sameLine: [string, string, string, number, number][] = [
+    ["a declaration after a template on its last line", `const a = ${T} let b = 1;\n`, 'Expected ";"', 2, 4],
+    ["a method after a field named by a string on its last line", `class K { ${S} m() { return 2; } }\n`,
+      'Expected "(" for method', 2, 4],
+    ["a method after a field initialized with a template on its last line",
+      `class K { a = ${T} m() { return 2; } }\n`, 'Expected ";" after property', 2, 4],
+    ["++ after a template on its last line", `let x = 1;\nconst a = ${T} ++x;\n`,
+      "Invalid target for increment/decrement", 3, 4],
+    ["++ after a string on its last line", `let x = 1;\nconst a = ${S} ++x;\n`,
+      "Invalid target for increment/decrement", 3, 4],
+  ];
+  for (const [desc, source, message, line, column] of sameLine)
+    assertSyntaxError(source, desc, ["--compat-asi"], { messageIncludes: message, line, column });
+  assertSyntaxError(`const f = (a = ${S})\n=> a;\n`, "a line break before => after a string default", ["--compat-asi"],
+    { messageIncludes: 'Line break before "=>"', line: 3, column: 1 });
+  assertSyntaxError(`try {\n  throw\n${T}\n} catch (e) {}\n`, "a line break after throw before a template",
+    ["--compat-asi"], { messageIncludes: "Illegal newline after throw", line: 2, column: 3 });
+}
+
 // -- [no LineTerminator here] restrictions ------------------------------------
 
 console.log("[no LineTerminator here] restrictions...");

@@ -505,6 +505,24 @@ describe("ast.parse", () => {
     expect(Object.hasOwn(result.comments, 0)).toBe(true);
   });
 
+  test("a statement that starts with a template spanning lines starts at its backtick", () => {
+    const result = parse("let y = 0;\n`A\nB`;\n");
+    const statement = result.root.children[1];
+
+    expect(statement.kind).toBe("ExpressionStatement");
+    expect(result.source.slice(statement.start, statement.end)).toBe("`A\nB`;");
+    expect(statement.loc.start).toEqual({ line: 2, column: 1 });
+  });
+
+  test("a statement that starts with a string with a line continuation starts at its quote", () => {
+    const result = parse("let y = 0;\n\"A\\\nB\";\n");
+    const statement = result.root.children[1];
+
+    expect(statement.kind).toBe("ExpressionStatement");
+    expect(result.source.slice(statement.start, statement.end)).toBe("\"A\\\nB\";");
+    expect(statement.loc.start).toEqual({ line: 2, column: 1 });
+  });
+
   test("preserves U+FFFE and U+FFFF in the parsed source", () => {
     const src = 'const x = "\uFFFF\uFFFE";';
     expect(parse(src).source).toBe(src);

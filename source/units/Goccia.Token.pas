@@ -72,20 +72,23 @@ type
     FGroupPartner: Integer;
     function GetSpan: TGocciaSourceSpan;
     function GetTemplateValue: TGocciaTemplateTokenValue;
-    function GetLine: Integer;
     function GetStartLine: Integer;
+    function GetEndLine: Integer;
     function GetColumn: Integer;
     function GetEndColumn: Integer;
   public
     property TokenType: TGocciaTokenType read FType;
     property Lexeme: string read FLexeme;
-    // Line is the line the token ends on and StartLine the one it starts on.
-    // They differ for a template literal or a string with a line continuation,
-    // so a line terminator separates two tokens when the first one's Line is
-    // before the second one's StartLine.
-    property Line: Integer read GetLine;
+    // StartLine and Column are where the token starts: the position an
+    // error or a node names. EndLine is the line its last character is on.
+    // They differ for a token that spans lines (a template literal, a string
+    // with a line continuation or an unescaped U+2028 or U+2029), so a line
+    // terminator separates two tokens when the first one's EndLine is before
+    // the second one's StartLine. There is no Line: a position pairs
+    // StartLine with Column, and the end line is asked for by name.
     property StartLine: Integer read GetStartLine;
     property Column: Integer read GetColumn;
+    property EndLine: Integer read GetEndLine;
     property EndColumn: Integer read GetEndColumn;
     property Span: TGocciaSourceSpan read GetSpan;
     property ContainsEscape: Boolean read FContainsEscape;
@@ -385,7 +388,7 @@ begin
   end;
 end;
 
-function TGocciaTokenRec.GetLine: Integer;
+function TGocciaTokenRec.GetEndLine: Integer;
 begin
   Result := GetSpan.EndLine;
 end;
