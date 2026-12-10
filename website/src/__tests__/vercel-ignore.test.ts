@@ -1138,6 +1138,238 @@ exec "${realGit()}" "$@"
     expect(code).toBe(0);
   });
 
+  describe("a base commit that is not in the clone", () => {
+    /** A later deployment of `site-early`, whose last successful one is the
+     *  commit before its tip: no site file changed since. */
+    const laterDeployment = (previous: string) => ({
+      VERCEL_ENV: "preview",
+      VERCEL_GIT_COMMIT_REF: "site-early",
+      VERCEL_GIT_PREVIOUS_SHA: previous,
+      VERCEL_GIT_COMMIT_SHA: siteEarlyTip,
+      GOCCIA_SKIP_RELEASE_CHECK: "1",
+    });
+
+    const notInClone = (commit: string, from: string) =>
+      `Commit ${commit} is not in this clone; fetching it from ${from}.`;
+
+    const lastDeployment = (commit: string) =>
+      `Comparing with ${commit}: the last successful deployment of this branch (VERCEL_GIT_PREVIOUS_SHA).`;
+
+    /** A stand-in `git` that logs each fetch and refuses the fetch of one
+     *  commit alone, as a server that does not serve a commit by its name. */
+    function gitRefusingOneCommit(): {
+      env: Record<string, string>;
+      fetches: () => string[];
+    } {
+      const stubDir = mkdtempSync(path.join(clones, "git-stub-"));
+      const fetchLog = path.join(stubDir, "fetches.log");
+      writeFileSync(fetchLog, "");
+      writeFileSync(
+        path.join(stubDir, "git"),
+        `#!/bin/sh
+case " $* " in *" fetch "*)
+  printf '%s\\n' "$*" >> "$STUB_GIT_LOG"
+  case " $* " in *" --depth=1 "*) exit 128 ;; esac
+  ;;
+esac
+exec "${realGit()}" "$@"
+`,
+        { mode: 0o755 },
+      );
+      return {
+        env: {
+          PATH: `${stubDir}:${process.env.PATH ?? ""}`,
+          STUB_GIT_LOG: fetchLog,
+        },
+        fetches: () =>
+          readFileSync(fetchLog, "utf8").split("\n").filter(Boolean),
+      };
+    }
+
+    test("in a clone with no remote, as Vercel's, fetches it from the repository's address and skips when no site file changed since", () => {
+      const website = cloneWithoutRemote("site-early", 1);
+      const stub = loggingGit();
+      const { code, output } = runIgnore(
+        {
+          ...laterDeployment(siteEarlyDocs),
+          ...upstreamAddress(),
+          ...stub.env,
+        },
+        website,
+      );
+      expect(output).toContain(
+        notInClone(siteEarlyDocs, "the address in GOCCIA_REPO_URL"),
+      );
+      expect(output).toContain(lastDeployment(siteEarlyDocs));
+      expect(output).toContain("Skipping build.");
+      expect(code).toBe(0);
+      expect(stub.fetches()).toEqual([
+        `${FETCH} --depth=1 file://${upstream} ${siteEarlyDocs}`,
+      ]);
+      // An address a variable gives may hold credentials: the log never shows it.
+      expect(output).not.toContain(upstream);
+    });
+
+    test("in a clone with no remote, builds when a site file changed since it", () => {
+      const { code, output } = runIgnore(
+        { ...laterDeployment(branchPoint), ...upstreamAddress() },
+        cloneWithoutRemote("site-early", 1),
+      );
+      expect(output).toContain(
+        notInClone(branchPoint, "the address in GOCCIA_REPO_URL"),
+      );
+      expect(output).toContain(lastDeployment(branchPoint));
+      expect(output).toContain("Website or docs changes detected; building.");
+      expect(code).toBe(1);
+    });
+
+    test("in a clone with no remote, the address is the repository's on GitHub unless a variable names another, and the log names it", () => {
+      // A stand-in `git` refuses every fetch, so nothing reaches the network,
+      // and logs what it was asked to fetch.
+      const website = cloneWithoutRemote("site-early", 1);
+      const stubDir = mkdtempSync(path.join(clones, "git-stub-"));
+      const fetchLog = path.join(stubDir, "fetches.log");
+      writeFileSync(fetchLog, "");
+      writeFileSync(
+        path.join(stubDir, "git"),
+        `#!/bin/sh
+case " $* " in *" fetch "*) printf '%s\\n' "$*" >> "${fetchLog}"; exit 128 ;; esac
+exec "${realGit()}" "$@"
+`,
+        { mode: 0o755 },
+      );
+      const { code, output } = runIgnore(
+        {
+          ...laterDeployment(siteEarlyDocs),
+          GOCCIA_REPO_URL: "",
+          PATH: `${stubDir}:${process.env.PATH ?? ""}`,
+        },
+        website,
+      );
+      expect(output).toContain(
+        notInClone(siteEarlyDocs, "github.com/frostney/GocciaScript"),
+      );
+      expect(output).toContain(
+        `Previous commit ${siteEarlyDocs} is not available; building.`,
+      );
+      expect(code).toBe(1);
+      expect(
+        readFileSync(fetchLog, "utf8").split("\n").filter(Boolean),
+      ).toEqual([
+        `${FETCH} --depth=1 https://github.com/frostney/GocciaScript.git ${siteEarlyDocs}`,
+        `${FETCH} --unshallow https://github.com/frostney/GocciaScript.git ${siteEarlyTip}`,
+      ]);
+    });
+
+    test("in a clone with no remote, asks for the history of the commit to deploy when the commit alone is refused", () => {
+      const website = cloneWithoutRemote("site-early", 1);
+      const stub = gitRefusingOneCommit();
+      const { code, output } = runIgnore(
+        {
+          ...laterDeployment(siteEarlyDocs),
+          ...upstreamAddress(),
+          ...stub.env,
+        },
+        website,
+      );
+      expect(output).toContain(lastDeployment(siteEarlyDocs));
+      expect(output).toContain("Skipping build.");
+      expect(code).toBe(0);
+      expect(stub.fetches()).toEqual([
+        `${FETCH} --depth=1 file://${upstream} ${siteEarlyDocs}`,
+        `${FETCH} --unshallow file://${upstream} ${siteEarlyTip}`,
+      ]);
+      expect(isShallow(website)).toBe("false");
+    });
+
+    test("in a clone with no remote, a production deployment with no VERCEL_GIT_PREVIOUS_SHA finds its parent", () => {
+      // HEAD^ names no commit the address can be asked for, so the history
+      // of the commit to deploy is fetched.
+      const { code, output } = runIgnore(
+        {
+          VERCEL_ENV: "production",
+          VERCEL_GIT_COMMIT_REF: "main",
+          VERCEL_GIT_COMMIT_SHA: mainDocs,
+          GOCCIA_SKIP_RELEASE_CHECK: "1",
+          ...upstreamAddress(),
+        },
+        cloneWithoutRemote("main", 1),
+      );
+      expect(output).toContain(
+        notInClone("HEAD^", "the address in GOCCIA_REPO_URL"),
+      );
+      expect(output).toContain(
+        `Comparing with ${branchPoint}: the commit before this one (HEAD^), on a production deployment with no VERCEL_GIT_PREVIOUS_SHA.`,
+      );
+      expect(output).toContain("Website or docs changes detected; building.");
+      expect(code).toBe(1);
+    });
+
+    test("in a clone with no remote, builds, and says why, when the address cannot be fetched", () => {
+      // Every run here is given an address that does not exist.
+      const { code, output } = runIgnore(
+        laterDeployment(siteEarlyDocs),
+        cloneWithoutRemote("site-early", 1),
+      );
+      expect(output).toContain(
+        notInClone(siteEarlyDocs, "the address in GOCCIA_REPO_URL"),
+      );
+      expect(output).toContain(
+        `Previous commit ${siteEarlyDocs} is not available; building.`,
+      );
+      expect(code).toBe(1);
+      expect(output).not.toContain(NO_REPOSITORY);
+    });
+
+    test("in a clone with an origin, fetches it from origin", () => {
+      const stub = loggingGit();
+      const { code, output } = runIgnore(
+        { ...laterDeployment(siteEarlyDocs), ...stub.env },
+        cloneOf("site-early", 1),
+      );
+      expect(output).toContain(notInClone(siteEarlyDocs, "origin"));
+      expect(output).toContain(lastDeployment(siteEarlyDocs));
+      expect(output).toContain("Skipping build.");
+      expect(code).toBe(0);
+      expect(stub.fetches()).toEqual([
+        `${FETCH} --depth=1 origin ${siteEarlyDocs}`,
+      ]);
+    });
+
+    test("in a clone with an origin, asks origin for the history of the clone's branch when the commit alone is refused", () => {
+      const website = cloneOf("site-early", 1);
+      const stub = gitRefusingOneCommit();
+      const { code, output } = runIgnore(
+        { ...laterDeployment(siteEarlyDocs), ...stub.env },
+        website,
+      );
+      expect(output).toContain(lastDeployment(siteEarlyDocs));
+      expect(output).toContain("Skipping build.");
+      expect(code).toBe(0);
+      expect(stub.fetches()).toEqual([
+        `${FETCH} --depth=1 origin ${siteEarlyDocs}`,
+        `${FETCH} --unshallow origin`,
+      ]);
+      expect(isShallow(website)).toBe("false");
+    });
+
+    test("fetches nothing and says nothing about fetching when the base commit is in the clone", () => {
+      const stub = loggingGit();
+      const { code, output } = runIgnore(
+        {
+          ...laterDeployment(siteEarlyDocs),
+          ...upstreamAddress(),
+          ...stub.env,
+        },
+        cloneWithoutRemote("site-early", 3),
+      );
+      expect(output).not.toContain("is not in this clone");
+      expect(output).toContain(lastDeployment(siteEarlyDocs));
+      expect(code).toBe(0);
+      expect(stub.fetches()).toEqual([]);
+    });
+  });
+
   describe("a production deployment, as before #2927", () => {
     test("compares with VERCEL_GIT_PREVIOUS_SHA", () => {
       const { code, output } = runIgnore(

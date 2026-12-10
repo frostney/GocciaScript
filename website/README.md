@@ -202,8 +202,10 @@ find where a branch left `main` the step fetches `main` from the repository's
 address on GitHub (`GOCCIA_REPO` names the repository, `GOCCIA_REPO_URL`
 another address), and from `origin` in a clone that has one: its commits
 since a day before the oldest commit in the clone, and both histories whole
-when those do not reach the branch point. The comments on `fetch_quietly` and
-`find_branch_base` in the script say how these fetches are made and why.
+when those do not reach the branch point. A base commit that is not in the
+clone, such as a last successful deployment more than ten commits back, is
+fetched from the same place. The comments on `fetch_quietly`, `ensure_commit`
+and `find_branch_base` in the script say how these fetches are made and why.
 
 When the step can compare, its log names the base commit and why it was
 chosen, in a line starting `Comparing with`, before the line with its
