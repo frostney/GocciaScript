@@ -1,6 +1,6 @@
 program SandboxHostJitTest;
 
-{ TGocciaSandboxHost.CompileRootRuns (ADR 0221): the root run's thread claims the JIT, so its hot code runs compiled
+{ TGocciaSandboxHost.CompileRootRuns (ADR 0276): the root run's thread claims the JIT, so its hot code runs compiled
   under the instruction cap and deadline the host sets, and stops at either in time; a runScript child, on a thread
   of its own, stays interpreted; the claim is free again once the run ends. Without the option the root run is
   interpreted. Prints "Sandbox host JIT: passed". }

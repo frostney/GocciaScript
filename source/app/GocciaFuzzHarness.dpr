@@ -14,7 +14,7 @@ program GocciaFuzzHarness;
                 optimizing tier compile what gets hot (GOCCIA_JIT_HOT lowers
                 the threshold). The memory ceiling still holds; a watchdog
                 thread ends the process with exit 0 at the deadline, since
-                JIT code does not poll the engine's timeout.
+                this run arms no engine timeout.
 
   Every limit, every uncaught JavaScript throw and every parse error is an
   outcome the engine models, and exits 0. Only what it does not model (a

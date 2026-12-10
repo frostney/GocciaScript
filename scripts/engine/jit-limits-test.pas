@@ -1,6 +1,6 @@
 program JitLimitsTest;
 
-{ Compiled code keeps the limits the interpreter keeps (ADR 0221).
+{ Compiled code keeps the limits the interpreter keeps (ADR 0276).
 
   jit-limits-test counts DIR: runs every .js file in DIR measured, then capped at many instruction counts (a private
   cap and a shared budget), then measured under a frame limit, each on a new engine, and prints one line per run:

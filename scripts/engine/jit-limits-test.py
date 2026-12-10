@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compiled code charges instructions and keeps frame limits as the interpreter does (ADR 0221).
+"""Compiled code charges instructions and keeps frame limits as the interpreter does (ADR 0276).
 
 Runs `jit-limits-test counts DIR` with the interpreter (GOCCIA_JIT=0) and with every template compiled on its first
 entry (GOCCIA_JIT_HOT=1), and requires the same line for every run: how it ended, its instruction count and its
