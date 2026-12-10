@@ -6094,6 +6094,13 @@ console.log("Enum member names repeated...");
   if (!out.includes(`Suggestion: ${DUPLICATE_HINT}`))
     throw new Error(`${desc} should suggest "${DUPLICATE_HINT}", got: ${out}`);
 
+  // A repeated member that does not parse reports its own grammar error: the
+  // name is compared once the member has parsed, as an import attribute's is.
+  assertSyntaxError(enumOf("A = 1,\n  A"), "a repeated enum member without an initializer", [],
+    { messageIncludes: 'Expected "=" after enum member name', line: 5, column: 1 });
+  assertSyntaxError(enumOf("A = 1,\n  A = )"), "a repeated enum member whose initializer does not parse", [],
+    { messageIncludes: "Expected expression", line: 4, column: 7 });
+
   // Text given to the Function constructor is parsed when the constructor is
   // called: the code before the call has run, and the call throws the error.
   const res = runLoaderJson(

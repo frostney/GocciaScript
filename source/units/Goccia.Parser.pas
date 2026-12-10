@@ -10168,20 +10168,24 @@ begin
       MemberLine := Peek.Line;
       MemberColumn := Peek.Column;
       MemberName := Advance.Lexeme;
+
+      Consume(gttAssign, 'Expected "=" after enum member name (enum members require explicit initializers)',
+        SSuggestEnumExplicitValues);
+      Initializer := Assignment;
+
       // TC39 proposal-enum, Enum Member Names: "An enum may not have duplicate
       // member names." A name is its string value, the lexeme with its escapes
       // resolved, so A, "A", \u0041 and "\u0041" are one name, while names
       // that differ only in case or in Unicode normalization form are two.
+      // The name is compared once the member has parsed, as an import
+      // attribute's key is, so a member's own grammar error comes first; the
+      // error is reported at the member's name.
       if MemberNames.ContainsKey(MemberName) then
         raise TGocciaSyntaxError.Create(
           Format('Duplicate enum member ''%s''', [MemberName]),
           MemberLine, MemberColumn, FFileName, FSourceLines,
           SSuggestEnumDistinctMemberNames);
       MemberNames.Add(MemberName, True);
-
-      Consume(gttAssign, 'Expected "=" after enum member name (enum members require explicit initializers)',
-        SSuggestEnumExplicitValues);
-      Initializer := Assignment;
 
       Inc(MemberCount);
       SetLength(Members, MemberCount);
