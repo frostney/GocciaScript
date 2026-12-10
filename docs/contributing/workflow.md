@@ -126,9 +126,10 @@ catches these.
 
 A change to a prelude file (`source/engine/prelude/`), or to anything else the
 engine allocates before a script starts, needs the run too. It can move the
-heap's accounting by a few bytes, and the `--max-memory` checks of
-`scripts/test-cli.ts` run their programs at fixed limits, where those bytes
-decide at which step a refusal lands, differently on each platform. The pull
+[heap's accounting](../garbage-collector.md#memory-ceiling) by a few bytes,
+and the `--max-memory` checks of `scripts/test-cli.ts` run their programs at
+fixed limits, where those bytes decide at which step a refusal lands,
+differently on each platform. The pull
 request's `cli` job runs on x86_64-linux only, so a check that then fails on
 another platform turns `main` red after the merge
 ([#2617](https://github.com/frostney/GocciaScript/issues/2617),
