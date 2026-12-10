@@ -1186,16 +1186,20 @@
   def(Math, "sumPrecise", mathStatics.sumPrecise);
 
   // ---------------- enum declarations (TC39 proposal-enum, as GocciaScript has them) ----------------
-  // opIntrinsic INTRINSIC_ENUM_FINALIZE: the enum made from the scratch object the declaration's members were set on, in order: a
-  // non-extensible object with a null prototype, each member enumerable but neither writable nor configurable and
-  // a Number, String or Symbol, Symbol.iterator yielding [name, value] entries and Symbol.toStringTag the name
-  var ownKeys = Reflect.ownKeys, preventExtensions = Object.preventExtensions, ArrayValues = Array.prototype.values;
+  // opIntrinsic INTRINSIC_ENUM_FINALIZE: the enum made from the scratch object the declaration's members were defined on
+  // and their names in declaration order, each once: a non-extensible object with a null prototype, each member
+  // enumerable but neither writable nor configurable and a Number, String or Symbol, Symbol.iterator yielding
+  // [name, value] entries in declaration order ("for each declared enum member, in document order", which no
+  // object's own-key order keeps) and Symbol.toStringTag the name. An initializer reaches the scratch object through
+  // the enum's name and can delete a member from it: such a name is a TypeError, never read from the prototype chain
+  var preventExtensions = Object.preventExtensions, ArrayValues = Array.prototype.values;
   var SymToStringTag = Symbol.toStringTag;
-  function enumFinalize(scratch, name) {
-    var e = create(null), entries = [], keys = ownKeys(scratch);
-    for (var i = 0; i < keys.length; i++) {
-      var k = keys[i];
-      if (typeof k !== "string") continue;
+  function enumFinalize(scratch, name, names) {
+    var e = create(null), entries = [];
+    for (var i = 0; i < names.length; i++) {
+      var k = names[i];
+      if (!apply(hasOwnProp, scratch, [k]))
+        throw new TypeErr("Enum member '" + k + "' was deleted before the enum was made");
       var v = scratch[k], t = typeof v;
       if (t !== "number" && t !== "string" && t !== "symbol")
         throw new TypeErr("Enum member '" + k + "' must be a number, string, or symbol");

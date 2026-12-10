@@ -61,6 +61,7 @@ type
     procedure TestUnicodeEscapeOverflowRaisesLexerError;
     procedure TestTokenSpansUseUTF16CodeUnitOffsets;
     procedure TestGroupRecordAnswersOnlyForTheTokensItPaired;
+    procedure TestIdentifierNameTextFollowsSourceIdentifierRules;
   public
     procedure TestAstralIdentifierAllocations;
     procedure SetupTests; override;
@@ -102,6 +103,42 @@ begin
     TestTokenSpansUseUTF16CodeUnitOffsets);
   Test('A group record answers only for the two tokens it paired',
     TestGroupRecordAnswersOnlyForTheTokensItPaired);
+  Test('Identifier name text follows the source identifier rules',
+    TestIdentifierNameTextFollowsSourceIdentifierRules);
+end;
+
+// IsIdentifierNameText says whether a string (an enum member's name) is one
+// identifier name as source text, under the lexer's rules: standard
+// ID_Start / ID_Continue, plus GocciaScript's non-ASCII extension when the
+// lexer has it.
+procedure TLexerTests.TestIdentifierNameTextFollowsSourceIdentifierRules;
+var
+  Lexer: TGocciaLexer;
+begin
+  Lexer := TGocciaLexer.Create('', '<test>');
+  try
+    Expect<Boolean>(Lexer.IsIdentifierNameText('x')).ToBe(True);
+    Expect<Boolean>(Lexer.IsIdentifierNameText('$_a1')).ToBe(True);
+    Expect<Boolean>(Lexer.IsIdentifierNameText('class')).ToBe(True);
+    Expect<Boolean>(Lexer.IsIdentifierNameText('a' + #$200C + 'b')).ToBe(True);
+    Expect<Boolean>(Lexer.IsIdentifierNameText(#$D801#$DC00)).ToBe(True);
+    Expect<Boolean>(Lexer.IsIdentifierNameText('')).ToBe(False);
+    Expect<Boolean>(Lexer.IsIdentifierNameText('%this')).ToBe(False);
+    Expect<Boolean>(Lexer.IsIdentifierNameText('#a')).ToBe(False);
+    Expect<Boolean>(Lexer.IsIdentifierNameText('a b')).ToBe(False);
+    Expect<Boolean>(Lexer.IsIdentifierNameText('1a')).ToBe(False);
+    Expect<Boolean>(Lexer.IsIdentifierNameText('\u0078')).ToBe(False);
+    Expect<Boolean>(Lexer.IsIdentifierNameText(#$D800)).ToBe(False);
+    // The extension (on by default) takes any non-ASCII character that is
+    // not whitespace, as the lexer reads an emoji identifier.
+    Expect<Boolean>(Lexer.IsIdentifierNameText(#$D83D#$DE00)).ToBe(True);
+    Expect<Boolean>(Lexer.IsIdentifierNameText('a' + #$00A0)).ToBe(False);
+    Lexer.StandardIdentifiers := True;
+    Expect<Boolean>(Lexer.IsIdentifierNameText(#$D83D#$DE00)).ToBe(False);
+    Expect<Boolean>(Lexer.IsIdentifierNameText(#$D801#$DC00)).ToBe(True);
+  finally
+    Lexer.Free;
+  end;
 end;
 
 // A group record (TGocciaTokenList.RecordGroup) is trusted only while its

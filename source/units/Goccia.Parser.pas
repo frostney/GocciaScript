@@ -1174,6 +1174,8 @@ constructor TGocciaParser.Create(const ATokens: TGocciaTokenList;
   const AFileName: string; const ASourceLines: TStringList);
 begin
   FTokens := ATokens;
+  // No lexer: an enum's string-literal member names bind nothing in later
+  // initializers (EnumDeclaration asks the lexer which names are identifiers).
   FLexer := nil;
   FCompileProfile := TGocciaCompileProfiler.Instance;
   FFileName := AFileName;
@@ -10129,6 +10131,7 @@ var
   MemberCount: Integer;
   Initializer: TGocciaExpression;
   Line, Column, NameOffset: Integer;
+  IsBinding: Boolean;
 begin
   Line := Previous.Line;
   Column := Previous.Column;
@@ -10149,6 +10152,16 @@ begin
     if not (Check(gttString) or IsIdentifierNameToken(Peek.TokenType)) then
       raise TGocciaSyntaxError.Create('Expected enum member name', Peek.Line,
         Peek.Column, FFileName, FSourceLines, SSuggestEnumMemberName);
+    // "An IdentifierReference in an enum member initializer may refer to the
+    // name of a prior declaration": a string that spells no identifier name
+    // ("%this", "a b", "") names nothing a later initializer can refer to.
+    // The lexer knows which identifier rules the source is read under; a
+    // parser made from a token list has none to ask, and there no string
+    // name binds.
+    if Check(gttString) then
+      IsBinding := Assigned(FLexer) and FLexer.IsIdentifierNameText(Peek.Lexeme)
+    else
+      IsBinding := True;
     MemberName := Advance.Lexeme;
 
     Consume(gttAssign, 'Expected "=" after enum member name (enum members require explicit initializers)',
@@ -10158,6 +10171,7 @@ begin
     Inc(MemberCount);
     SetLength(Members, MemberCount);
     Members[MemberCount - 1].Name := MemberName;
+    Members[MemberCount - 1].IsBinding := IsBinding;
     Members[MemberCount - 1].Initializer := Initializer;
 
     if not Match(gttComma) then

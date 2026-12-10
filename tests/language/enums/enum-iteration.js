@@ -100,3 +100,57 @@ test("entries name a string-literal member that spells a reserved word by that w
 
   expect([...Keywords]).toEqual([["new", 1], ["yield", 2]]);
 });
+
+test("entries keep declaration order when members have whole-number string names", () => {
+  enum E { b = 1, "10" = 2, "2" = 3, a = 4 }
+
+  expect([...E]).toEqual([["b", 1], ["10", 2], ["2", 3], ["a", 4]]);
+});
+
+test("entries keep a member named \"0\" where it was declared", () => {
+  enum E { b = 1, "0" = 2 }
+
+  expect([...E]).toEqual([["b", 1], ["0", 2]]);
+});
+
+test("entries keep a member named with the largest array index where it was declared", () => {
+  enum E { b = 1, "4294967294" = 2 }
+
+  expect([...E]).toEqual([["b", 1], ["4294967294", 2]]);
+});
+
+test("entries keep a member named one past the largest array index where it was declared", () => {
+  enum E { b = 1, "4294967295" = 2, "1" = 3 }
+
+  expect([...E]).toEqual([["b", 1], ["4294967295", 2], ["1", 3]]);
+});
+
+test("entries keep members with number-like names that are no array index where they were declared", () => {
+  enum E { b = 1, "-1" = 2, "01" = 3, "1.5" = 4, "1" = 5 }
+
+  expect([...E]).toEqual([["b", 1], ["-1", 2], ["01", 3], ["1.5", 4], ["1", 5]]);
+});
+
+test("Object.keys lists whole-number names first, as for any object", () => {
+  enum E { b = 1, "10" = 2, "2" = 3, a = 4 }
+
+  expect(Object.keys(E)).toEqual(["2", "10", "b", "a"]);
+});
+
+test("Reflect.ownKeys lists whole-number names first, then the other names, then the symbols", () => {
+  enum E { b = 1, "2" = 2 }
+
+  expect(Reflect.ownKeys(E)).toEqual(["2", "b", Symbol.iterator, Symbol.toStringTag]);
+});
+
+test("a member with a whole-number name is read by that number", () => {
+  enum E { b = 1, "2" = 3 }
+
+  expect(E[2]).toBe(3);
+});
+
+test("entries name a repeated member once, where it first appears, with its last value", () => {
+  enum E { A = 1, B = 2, A = 3 }
+
+  expect([...E]).toEqual([["A", 3], ["B", 2]]);
+});

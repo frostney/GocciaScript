@@ -494,6 +494,9 @@ type
   // Enums
   TGocciaEnumMember = record
     Name: string;
+    // A later initializer can name the member: the name is written as an
+    // identifier name, or is a string that spells one (not "%this", "a b").
+    IsBinding: Boolean;
     Initializer: TGocciaExpression;
   end;
 
