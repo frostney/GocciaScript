@@ -128,6 +128,9 @@ type
     ,opCovFn                 { nothing: under coverage, an Istanbul function counter at the start of a function's body: the
                                function registered at index C is called }
     ,opMapArgTypes           { attach the parameter type codes in Consts[C] to the arguments object in R[A] }
+    ,opDefEnumMember         { an enum member: DefinePropertyOrThrow(R[A], ICs[C].Key, the data descriptor of value R[B],
+                               not writable, enumerable, not configurable); caches the add transition as opDefField
+                               does, for an enum that is no object's prototype yet }
   );
 
   PFuncTemplate = ^TFuncTemplate;

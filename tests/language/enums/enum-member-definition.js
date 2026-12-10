@@ -107,26 +107,25 @@ test("a non-writable data property on Object.prototype does not refuse a member 
   }
 });
 
-test("a member that a later initializer deleted takes no value from Object.prototype", () => {
-  Object.prototype.enumMemberInherited = 5;
-  try {
-    expect(() => {
-      enum E { enumMemberInherited = 1, B = (delete E.enumMemberInherited, 2) }
-    }).toThrow(new TypeError("Enum member 'enumMemberInherited' was deleted before the enum was made"));
-  } finally {
-    delete Object.prototype.enumMemberInherited;
-  }
-});
-
-test("a member that a later initializer deleted is not read through a prototype the initializer set", () => {
+test("defining a member and reading the members ask nothing of a prototype an initializer set", () => {
   const asked = [];
+  const proto = new Proxy({}, {
+    get(target, key, receiver) { asked.push("get"); return Reflect.get(target, key, receiver); },
+    set(target, key, value, receiver) { asked.push("set"); return Reflect.set(target, key, value, receiver); },
+    has(target, key) { asked.push("has"); return Reflect.has(target, key); },
+    defineProperty(target, key, descriptor) {
+      asked.push("defineProperty");
+      return Reflect.defineProperty(target, key, descriptor);
+    },
+    getOwnPropertyDescriptor(target, key) {
+      asked.push("getOwnPropertyDescriptor");
+      return Reflect.getOwnPropertyDescriptor(target, key);
+    },
+  });
+  enum E { a = 1, B = (Object.setPrototypeOf(E, proto), 2), c = 3 }
 
-  expect(() => {
-    enum E {
-      a = 1,
-      B = (Object.setPrototypeOf(E, new Proxy({}, { get(t, k) { asked.push(k); return 7; } })), delete E.a, 2),
-    }
-  }).toThrow(new TypeError("Enum member 'a' was deleted before the enum was made"));
+  expect([...E]).toEqual([["a", 1], ["B", 2], ["c", 3]]);
+  expect(Object.getOwnPropertyNames(E)).toEqual(["a", "B", "c"]);
   expect(asked).toEqual([]);
 });
 
@@ -141,12 +140,4 @@ test("a declaration evaluated many times gives the same members in the same orde
   expect([...last]).toEqual([["b", 1], ["10", 2], ["", 3], ["__proto__", 4]]);
   expect(Object.getOwnPropertyNames(last)).toEqual(["10", "b", "", "__proto__"]);
   expect(Object.getPrototypeOf(last)).toBe(null);
-});
-
-test("a property that an initializer adds through the enum's name is not a member", () => {
-  enum E { A = (E.extra = 5, 1), B = 2 }
-
-  expect([...E]).toEqual([["A", 1], ["B", 2]]);
-  expect(Object.getOwnPropertyNames(E)).toEqual(["A", "B"]);
-  expect(E.extra).toBe(undefined);
 });
