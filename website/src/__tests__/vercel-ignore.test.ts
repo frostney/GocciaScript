@@ -54,8 +54,42 @@ function writeFixture(name: string, body: string): string {
   return fixtureUrl(name);
 }
 
+/** git's environment for every call here, the script's included: no global
+ *  or system configuration (a machine's may sign commits or refuse `file://`)
+ *  and no repository that a caller such as a git hook names. */
+const gitConfigDir = mkdtempSync(
+  path.join(tmpdir(), "goccia-ignore-gitconfig-"),
+);
+const EMPTY_GIT_CONFIG = path.join(gitConfigDir, "empty.gitconfig");
+writeFileSync(EMPTY_GIT_CONFIG, "");
+const GIT_CALLER_VARIABLES = new Set([
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_INDEX_FILE",
+  "GIT_CONFIG_PARAMETERS",
+  "GIT_CONFIG_COUNT",
+]);
+
+function gitEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+  return {
+    ...Object.fromEntries(
+      Object.entries(process.env).filter(
+        ([name]) => !GIT_CALLER_VARIABLES.has(name),
+      ),
+    ),
+    NODE_ENV: process.env.NODE_ENV,
+    GIT_CONFIG_GLOBAL: EMPTY_GIT_CONFIG,
+    GIT_CONFIG_NOSYSTEM: "1",
+    ...extra,
+  };
+}
+
 function git(...args: string[]): void {
-  const result = spawnSync("git", args, { cwd: repo, encoding: "utf8" });
+  const result = spawnSync("git", args, {
+    cwd: repo,
+    encoding: "utf8",
+    env: gitEnv(),
+  });
   if (result.status !== 0) {
     throw new Error(`git ${args.join(" ")} failed: ${result.stderr}`);
   }
@@ -78,6 +112,7 @@ function commit(file: string, contents: string): string {
   return spawnSync("git", ["rev-parse", "HEAD"], {
     cwd: repo,
     encoding: "utf8",
+    env: gitEnv(),
   }).stdout.trim();
 }
 
@@ -91,10 +126,12 @@ function runIgnore(
     encoding: "utf8",
     env: {
       // Deliberately minimal: the script must not depend on anything Vercel
-      // does not set.
+      // does not set. Its git calls read no configuration of this machine.
       NODE_ENV: process.env.NODE_ENV ?? "test",
       PATH: process.env.PATH ?? "",
       HOME: process.env.HOME ?? "",
+      GIT_CONFIG_GLOBAL: EMPTY_GIT_CONFIG,
+      GIT_CONFIG_NOSYSTEM: "1",
       ...env,
     },
   });
@@ -135,6 +172,7 @@ beforeAll(() => {
 afterAll(() => {
   rmSync(repo, { recursive: true, force: true });
   rmSync(fixtures, { recursive: true, force: true });
+  rmSync(gitConfigDir, { recursive: true, force: true });
 });
 
 for (const cwdCase of CWD_CASES) {
@@ -523,6 +561,7 @@ describe("a branch's first deployment", () => {
   let siteEarlyDocs: string;
   let siteEarlyTip: string;
   let noSiteTip: string;
+  let takenBackTip: string;
   let unrelatedTip: string;
 
   function gitIn(cwd: string, args: string[], date?: string): string {
@@ -530,8 +569,8 @@ describe("a branch's first deployment", () => {
       cwd,
       encoding: "utf8",
       env: date
-        ? { ...process.env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date }
-        : process.env,
+        ? gitEnv({ GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date })
+        : gitEnv(),
     });
     if (result.status !== 0) {
       throw new Error(`git ${args.join(" ")} failed: ${result.stderr}`);
@@ -539,11 +578,20 @@ describe("a branch's first deployment", () => {
     return result.stdout.trim();
   }
 
-  /** Commits one file to `upstream` on the given day of January 2026. */
-  function commitOn(day: number, file: string, contents: string): string {
+  /** Commits one file to `upstream` on the given day of January 2026, or
+   *  its removal when `contents` is null. */
+  function commitOn(
+    day: number,
+    file: string,
+    contents: string | null,
+  ): string {
     const target = path.join(upstream, file);
-    mkdirSync(path.dirname(target), { recursive: true });
-    writeFileSync(target, contents);
+    if (contents === null) {
+      rmSync(target);
+    } else {
+      mkdirSync(path.dirname(target), { recursive: true });
+      writeFileSync(target, contents);
+    }
     gitIn(upstream, ["add", "-A"]);
     const date = `2026-01-${String(day).padStart(2, "0")}T12:00:00Z`;
     gitIn(
@@ -597,7 +645,48 @@ describe("a branch's first deployment", () => {
   }
 
   const leftMain = (base: string, tip: string) =>
-    `Comparing with ${base}: where this branch left main, whose tip is ${tip}, as the branch has no successful deployment yet.`;
+    `Comparing with ${base}: where this branch left main, whose tip is ${tip}, as VERCEL_GIT_PREVIOUS_SHA is not set.`;
+
+  const realGit = () =>
+    spawnSync("sh", ["-c", "command -v git"], {
+      encoding: "utf8",
+    }).stdout.trim();
+
+  /** The arguments every fetch of `fetch_quietly` starts with. */
+  const FETCH =
+    "-c gc.auto=0 -c maintenance.auto=false fetch --quiet --no-tags";
+
+  /** A stand-in `git` that logs each fetch's arguments and runs the real
+   *  one: the environment that puts it first on PATH, and the fetches it
+   *  has logged so far. */
+  function loggingGit(): {
+    env: Record<string, string>;
+    fetches: () => string[];
+  } {
+    const stubDir = mkdtempSync(path.join(clones, "git-stub-"));
+    const fetchLog = path.join(stubDir, "fetches.log");
+    writeFileSync(fetchLog, "");
+    writeFileSync(
+      path.join(stubDir, "git"),
+      `#!/bin/sh
+case " $* " in *" fetch "*) printf '%s\\n' "$*" >> "$STUB_GIT_LOG" ;; esac
+exec "${realGit()}" "$@"
+`,
+      { mode: 0o755 },
+    );
+    return {
+      env: {
+        PATH: `${stubDir}:${process.env.PATH ?? ""}`,
+        STUB_GIT_LOG: fetchLog,
+      },
+      fetches: () => readFileSync(fetchLog, "utf8").split("\n").filter(Boolean),
+    };
+  }
+
+  /** The start of the fetch window for a clone whose oldest commit is
+   *  `oldest`: a day before it, in seconds since the epoch. */
+  const windowStart = (website: string, oldest: string) =>
+    Number(gitIn(website, ["log", "-1", "--format=%ct", oldest])) - 86400;
 
   beforeAll(() => {
     upstream = mkdtempSync(path.join(tmpdir(), "goccia-ignore-upstream-"));
@@ -616,6 +705,11 @@ describe("a branch's first deployment", () => {
     gitIn(upstream, ["switch", "-q", "-c", "no-site", branchPoint]);
     commitOn(10, "source/units/B.pas", "unit B;\n");
     noSiteTip = commitOn(10, "tests/b.js", "test('b', () => {});\n");
+
+    // A site change that the branch's next commit takes back.
+    gitIn(upstream, ["switch", "-q", "-c", "taken-back", branchPoint]);
+    commitOn(10, "docs/tmp.md", "# Tmp\n");
+    takenBackTip = commitOn(10, "docs/tmp.md", null);
 
     // `switch --orphan` starts with no commit and an empty tree.
     gitIn(upstream, ["switch", "-q", "--orphan", "unrelated"]);
@@ -669,37 +763,17 @@ describe("a branch's first deployment", () => {
   });
 
   test("in a shallow clone, fetches main once: from a day before the clone's oldest commit, with automatic maintenance off", () => {
-    // Fetching main whole would take all its history, and a background
-    // `gc --auto` after a fetch makes the next fetch of a shallow clone fail.
-    // A stand-in `git` first on PATH logs each fetch and runs the real one.
+    // Fetching main whole would take all its history; why maintenance is off
+    // is in the script, on fetch_quietly.
     const website = cloneOf("site-early", 3);
-    const stubDir = mkdtempSync(path.join(clones, "git-stub-"));
-    const fetchLog = path.join(stubDir, "fetches.log");
-    const realGit = spawnSync("sh", ["-c", "command -v git"], {
-      encoding: "utf8",
-    }).stdout.trim();
-    writeFileSync(
-      path.join(stubDir, "git"),
-      `#!/bin/sh
-case " $* " in *" fetch "*) printf '%s\\n' "$*" >> "$STUB_GIT_LOG" ;; esac
-exec "${realGit}" "$@"
-`,
-      { mode: 0o755 },
-    );
+    const stub = loggingGit();
     const { code } = runIgnore(
-      {
-        ...firstDeployment("site-early", siteEarlyTip),
-        PATH: `${stubDir}:${process.env.PATH ?? ""}`,
-        STUB_GIT_LOG: fetchLog,
-      },
+      { ...firstDeployment("site-early", siteEarlyTip), ...stub.env },
       website,
     );
     expect(code).toBe(1);
-    const since =
-      Number(gitIn(website, ["log", "-1", "--format=%ct", branchPoint])) -
-      86400;
-    expect(readFileSync(fetchLog, "utf8").split("\n").filter(Boolean)).toEqual([
-      `-c gc.auto=0 -c maintenance.auto=false fetch --quiet --no-tags --shallow-since=@${since} origin refs/heads/main`,
+    expect(stub.fetches()).toEqual([
+      `${FETCH} --shallow-since=@${windowStart(website, branchPoint)} origin refs/heads/main`,
     ]);
   });
 
@@ -720,19 +794,39 @@ exec "${realGit}" "$@"
     // for shallow requests"). That is no failed fetch: the branch point is
     // found in the whole history, and a branch with no site change is skipped.
     const website = cloneOf("no-site", 1);
+    const stub = loggingGit();
+    const since = windowStart(website, noSiteTip);
     const { code, output } = runIgnore(
       {
         ...firstDeployment("no-site", noSiteTip),
         GOCCIA_PRODUCTION_BRANCH: "quiet",
+        ...stub.env,
       },
       website,
     );
     expect(output).toContain(
-      `Comparing with ${branchPoint}: where this branch left quiet, whose tip is ${branchPoint}, as the branch has no successful deployment yet.`,
+      `Comparing with ${branchPoint}: where this branch left quiet, whose tip is ${branchPoint}, as VERCEL_GIT_PREVIOUS_SHA is not set.`,
     );
     expect(output).toContain("Skipping build.");
     expect(code).toBe(0);
     expect(isShallow(website)).toBe("false");
+    // The refused window, then the whole history, and no third fetch.
+    expect(stub.fetches()).toEqual([
+      `${FETCH} --shallow-since=@${since} origin refs/heads/quiet`,
+      `${FETCH} --unshallow origin refs/heads/quiet`,
+    ]);
+  });
+
+  test("skips a branch whose site change a later commit took back", () => {
+    // The two commits' files are compared, not each commit in between.
+    const { code, output } = runIgnore(
+      firstDeployment("taken-back", takenBackTip),
+      cloneOf("taken-back", 1),
+    );
+    expect(output).toContain(leftMain(branchPoint, mainDocs));
+    expect(output).toContain("No website or docs changes detected");
+    expect(output).toContain("Skipping build.");
+    expect(code).toBe(0);
   });
 
   test("in a shallow clone, skips a branch that changed no site file", () => {
@@ -765,6 +859,18 @@ exec "${realGit}" "$@"
     expect(output).not.toContain(path.join(clones, "missing"));
   });
 
+  test("builds, and says why, when the commit to deploy is nowhere to be found", () => {
+    const missing = "0123456789012345678901234567890123456789";
+    const { code, output } = runIgnore(
+      firstDeployment("no-site", missing),
+      cloneOf("no-site", 1),
+    );
+    expect(output).toContain(
+      `Could not work out what this branch changed against main: target commit ${missing} is not available; building.`,
+    );
+    expect(code).toBe(1);
+  });
+
   test("builds, and says why, when the whole history cannot be fetched", () => {
     // main's newer commits arrive, but not the branch point, and the fetch
     // of the whole history then fails: a stand-in `git` first on PATH refuses
@@ -772,9 +878,6 @@ exec "${realGit}" "$@"
     // everything else.
     const website = cloneOf("site-early", 1);
     const stubDir = mkdtempSync(path.join(clones, "git-stub-"));
-    const realGit = spawnSync("sh", ["-c", "command -v git"], {
-      encoding: "utf8",
-    }).stdout.trim();
     writeFileSync(
       path.join(stubDir, "git"),
       `#!/bin/sh
@@ -782,7 +885,7 @@ case " $* " in *" --unshallow "*)
   echo "fatal: unable to access 'https://remote.invalid/address/'" >&2
   exit 128 ;;
 esac
-exec "${realGit}" "$@"
+exec "${realGit()}" "$@"
 `,
       { mode: 0o755 },
     );
@@ -832,10 +935,13 @@ exec "${realGit}" "$@"
     // complete clone is an error of git's own, which would be the wrong
     // reason to report.
     const website = cloneOf("unrelated", 1);
+    const stub = loggingGit();
+    const since = windowStart(website, unrelatedTip);
     const { code, output } = runIgnore(
       {
         ...firstDeployment("unrelated", unrelatedTip),
         GOCCIA_PRODUCTION_BRANCH: "quiet",
+        ...stub.env,
       },
       website,
     );
@@ -844,6 +950,10 @@ exec "${realGit}" "$@"
     );
     expect(code).toBe(1);
     expect(isShallow(website)).toBe("false");
+    expect(stub.fetches()).toEqual([
+      `${FETCH} --shallow-since=@${since} origin refs/heads/quiet`,
+      `${FETCH} --unshallow origin refs/heads/quiet`,
+    ]);
   });
 
   test("compares with the production branch GOCCIA_PRODUCTION_BRANCH names", () => {
@@ -855,7 +965,7 @@ exec "${realGit}" "$@"
       cloneOf("site-early", 1),
     );
     expect(output).toContain(
-      `Comparing with ${branchPoint}: where this branch left no-site, whose tip is ${noSiteTip}, as the branch has no successful deployment yet.`,
+      `Comparing with ${branchPoint}: where this branch left no-site, whose tip is ${noSiteTip}, as VERCEL_GIT_PREVIOUS_SHA is not set.`,
     );
     expect(code).toBe(1);
   });
@@ -872,15 +982,33 @@ exec "${realGit}" "$@"
     expect(code).toBe(1);
   });
 
-  test("compares a commit already on main with its parent", () => {
+  test("builds a commit that origin's main already holds, and says why", () => {
+    // Nothing tells such a branch's changes from main's.
     const { code, output } = runIgnore(
-      firstDeployment("copy-of-main", mainDocs),
+      firstDeployment("copy-of-main", branchPoint),
       cloneOf("main"),
     );
     expect(output).toContain(
-      `Comparing with ${branchPoint}: the commit before this one, which is already on main.`,
+      "Could not work out what this branch changed against main: this commit is already on main, so the branch's own changes cannot be told from main's; building.",
     );
-    expect(output).toContain("Website or docs changes detected; building.");
+    expect(code).toBe(1);
+  });
+
+  test("builds a pull request from a fork's own production branch when origin is the fork, though its last commit changes no site file", () => {
+    // site-early stands for the fork's main here: origin's production branch
+    // is the pull request's branch itself, so its tip is already on it. Its
+    // site change is in an earlier commit, and its last commit alone, which
+    // this case was once judged by, changes none.
+    const { code, output } = runIgnore(
+      {
+        ...firstDeployment("site-early", siteEarlyTip),
+        GOCCIA_PRODUCTION_BRANCH: "site-early",
+      },
+      cloneOf("site-early", 3),
+    );
+    expect(output).toContain(
+      "Could not work out what this branch changed against site-early: this commit is already on site-early, so the branch's own changes cannot be told from site-early's; building.",
+    );
     expect(code).toBe(1);
   });
 

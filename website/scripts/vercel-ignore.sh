@@ -215,13 +215,15 @@ find_branch_base() {
   fi
 
   if [ "$base" = "$target_sha" ]; then
-    # Already on the production branch, so no change of its own: compare the
-    # commit's own change, as a production deployment does.
-    base="${target_sha}^"
-    base_reason="the commit before this one, which is already on ${production_branch}"
-  else
-    base_reason="where this branch left ${production_branch}, whose tip is ${production_tip}, as the branch has no successful deployment yet"
+    # origin's production branch already holds this commit, so nothing tells
+    # the branch's own changes from the production branch's. A fork's pull
+    # request from its own production branch looks like this when origin is
+    # the fork, and its last commit alone says too little: build.
+    base=""
+    base_reason="this commit is already on ${production_branch}, so the branch's own changes cannot be told from ${production_branch}'s"
+    return 1
   fi
+  base_reason="where this branch left ${production_branch}, whose tip is ${production_tip}, as VERCEL_GIT_PREVIOUS_SHA is not set"
   return 0
 }
 

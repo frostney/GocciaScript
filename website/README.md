@@ -186,34 +186,31 @@ one, or when a release is missing from the site (below). The base:
 - `VERCEL_GIT_PREVIOUS_SHA`, the last successful deployment of the branch,
   whenever Vercel sets it.
 - Without it, on a production deployment (`VERCEL_ENV=production`, or a
-  deployment of `main` when `VERCEL_ENV` is not set), the commit's parent:
-  `main` takes squash merges, so a commit's parent holds everything before
-  it.
-- Otherwise the branch has no successful deployment yet (Vercel leaves the
-  variable empty then, and a skipped build is no successful deployment), and
-  the base is the commit where the branch left `main`
-  (`GOCCIA_PRODUCTION_BRANCH` names another production branch). So a pull
-  request's first preview is built when the branch changed a site file,
-  whichever of its commits did, and not only when its last commit did. The
-  two commits' files are compared, so a change the branch made and took back
-  does not count. A commit that is already on `main` has nothing of its own
-  and is compared with its parent.
+  deployment of the production branch when `VERCEL_ENV` is not set), the
+  commit's parent. The production branch is `main`, or the one
+  `GOCCIA_PRODUCTION_BRANCH` names; it takes squash merges, so each change
+  arrives as one commit, whose parent is the state before it.
+- Otherwise, the commit where the branch left `main`. On Vercel this is a
+  branch's first deployment (its documentation says the variable is "empty
+  on a branch's first deployment"), so a pull request's first preview is
+  built when the branch changed a site file, whichever of its commits did,
+  and not only when its last commit did. The two commits' files are
+  compared, so a change the branch made and took back does not count.
 
 Vercel's clone is ten commits deep and holds one branch, so to find where a
-branch left `main` the step fetches `main` from `origin`, with its commits
-since a day before the oldest commit in the clone. When that fetch fails, or
-does not reach the commit, it fetches both histories whole; git refuses a
-window that holds no commit, which is a `main` that has not moved since.
-These fetches run with git's automatic maintenance off. With it on, a fetch
-starts `git maintenance run --auto` detached, which replaces `.git/shallow`
-just after the fetch has returned, and a second fetch that read the old file
-fails with `shallow file has changed since we read it`.
+branch left `main` the step fetches `main` from `origin`: its commits since a
+day before the oldest commit in the clone, and both histories whole when
+those do not reach the branch point. The comments on `fetch_quietly` and
+`find_branch_base` in the script say how these fetches are made and why.
 
 When the step has a base, its log names the commit and why it was chosen, in
 a line starting `Comparing with`, before the line with its decision. When it
-has none (`main` cannot be fetched, the branch shares no history with `main`,
-or a commit is neither in the clone nor fetchable), it builds, and the log
-says which of these it was.
+has none, it builds, and the log says why: `main` cannot be fetched, the
+branch shares no history with `main`, a commit is neither in the clone nor
+fetchable, or the commit is already on the `main` that `origin` has. In the
+last case nothing tells the branch's changes from `main`'s; a fork's pull
+request from its own `main` looks like this when the clone's `origin` is the
+fork.
 
 ### Releases reach the site
 
