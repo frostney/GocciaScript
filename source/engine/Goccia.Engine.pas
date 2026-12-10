@@ -14,7 +14,13 @@ unit Goccia.Engine;
 interface
 
 uses
-  SysUtils, Classes, Math, Goccia.Core, Goccia.Instructions, Goccia.VM;
+  Classes,
+  Math,
+  SysUtils,
+
+  Goccia.Core,
+  Goccia.Instructions,
+  Goccia.VM;
 
 var
   { the nursery an engine gets when its host names none (TGocciaEngine, EngineInit without one). GOCCIA_NURSERY_KB
@@ -27,32 +33,56 @@ var
   EngineNurseryBytes: SizeInt = 8 * 1024 * 1024;
   {$ENDIF}
 { builds this thread's engine: heap, VM, builtins and the JS preludes; NurseryBytes 0 EngineNurseryBytes }
-procedure EngineInit(NurseryBytes: SizeInt = 0);
+procedure EngineInit(ANurseryBytes: SizeInt = 0);
 { a realm's intrinsics and global object (the builtins' Init procedures, after HeapInit and VMInit) }
 procedure InitIntrinsics;
 { frees this thread's engine; values, templates and closures from it are invalid afterwards }
 procedure EngineDone;
 { the per-thread part of EngineInit, for an engine cloned into this thread (Goccia.Clone, ADR 0274): the floating-point
-  masks, the stacks and stack guard, the JIT's state and the time origin; EngineAttachedVars lists the threadvars it
+  masks, the stacks and stack guard, the JIT's state, the engine's lazy set-up number and the time origin; EngineAttachedVars lists the threadvars it
   sets, which an engine image leaves out }
 procedure EngineAttachClone;
 function EngineAttachedVars: TArray<Pointer>;
 { parses, compiles and runs Source as a script, then the microtasks it queued; Err gets an uncaught error's
   message }
-function EngineRunScript(const Source, FileName: UnicodeString; var Err: UnicodeString): Boolean;
+function EngineRunScript(const ASource, AFileName: UnicodeString; var AErr: UnicodeString): Boolean;
 
 implementation
 
 uses
-  Goccia.Lazy, Goccia.Builtins, Goccia.Builtins2, Goccia.RegExpV, Goccia.Eval, Goccia.Builtins3, Goccia.Promise, Goccia.Builtins4, Goccia.Atomics, Goccia.ObjModel, Goccia.ArrayProto, Goccia.IterHelpers, Goccia.TypedArrays, Goccia.Disposal, Goccia.Modules, Goccia.Builtins5, Goccia.Temporal, Goccia.JSON, Goccia.Date, Goccia.Intl, Goccia.ShadowRealm, Goccia.Weak, Goccia.Shared, Goccia.Typed;
+  Goccia.ArrayProto,
+  Goccia.Atomics,
+  Goccia.Builtins,
+  Goccia.Builtins2,
+  Goccia.Builtins3,
+  Goccia.Builtins4,
+  Goccia.Builtins5,
+  Goccia.Date,
+  Goccia.Disposal,
+  Goccia.Eval,
+  Goccia.Intl,
+  Goccia.IterHelpers,
+  Goccia.JSON,
+  Goccia.Lazy,
+  Goccia.LazySetup,
+  Goccia.Modules,
+  Goccia.ObjModel,
+  Goccia.Promise,
+  Goccia.RegExpV,
+  Goccia.ShadowRealm,
+  Goccia.Shared,
+  Goccia.Temporal,
+  Goccia.Typed,
+  Goccia.TypedArrays,
+  Goccia.Weak;
 
-procedure EngineInit(NurseryBytes: SizeInt);
+procedure EngineInit(ANurseryBytes: SizeInt);
 begin
   { JS arithmetic produces NaN and Infinity instead of trapping; the masks are per thread, and a new thread
     starts with the exceptions enabled }
   SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
-  if NurseryBytes <= 0 then NurseryBytes := EngineNurseryBytes;
-  HeapInit(NurseryBytes);
+  if ANurseryBytes <= 0 then ANurseryBytes := EngineNurseryBytes;
+  HeapInit(ANurseryBytes);
   VMInit;
   InitIntrinsics;
   { performance's time origin: the system's clocks (a host that mocks or provides them takes it again) }
@@ -65,12 +95,13 @@ begin
   SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
   HeapAttachClone;
   VMAttachClone;
+  LazyAttachClone;
   TimeOriginInit;
 end;
 
 function EngineAttachedVars: TArray<Pointer>;
 begin
-  Result := Concat(HeapAttachedVars, VMAttachedVars);
+  Result := Concat(HeapAttachedVars, VMAttachedVars, LazyAttachedVars);
 end;
 
 procedure InitIntrinsics;
@@ -121,15 +152,15 @@ begin
   RegExpDone;
 end;
 
-function EngineRunScript(const Source, FileName: UnicodeString; var Err: UnicodeString): Boolean;
+function EngineRunScript(const ASource, AFileName: UnicodeString; var AErr: UnicodeString): Boolean;
 var T: PFuncTemplate; S: TValue;
 begin
-  Err := '';
-  if not ParseAndCompile(Source, FileName, False, T, Err, 1) then Exit(False);
+  AErr := '';
+  if not ParseAndCompile(ASource, AFileName, False, T, AErr, 1) then Exit(False);
   Result := RunScript(T) and RunMicrotasks and RunHostLoop;
   if not Result then
   begin
-    if ToStringV(Pending, S) and IsString(S) then Err := StrToUnicode(StrOf(S)) else Err := 'uncaught exception';
+    if ToStringV(Pending, S) and IsString(S) then AErr := StrToUnicode(StrOf(S)) else AErr := 'uncaught exception';
     Pending := VUndefined;
   end;
 end;

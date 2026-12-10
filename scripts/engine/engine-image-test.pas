@@ -16,6 +16,7 @@ uses
   Goccia.Engine,
   Goccia.Eval,
   Goccia.Instructions,
+  Goccia.LazySetup,
   Goccia.Modules,
   Goccia.Sandbox.Context,
   Goccia.Sandbox.Modules,
@@ -296,6 +297,55 @@ begin
   RunThreadvarCleanups;
 end;
 
+type
+  { two clones in turn on one thread: each holds Blob (LazyHold, ADR 0273) as a hold of its own, and the second
+    refuses the first's hold, as a built engine refuses another engine's }
+  THoldThread = class(TThread)
+  protected
+    procedure Execute; override;
+  public
+    Template: TGocciaEngineTemplate;
+    Outcome: UnicodeString;
+  end;
+
+procedure THoldThread.Execute;
+var E: TGocciaEngine; H1, H2: TLazyHold; V: TValue; PrepErr: UnicodeString; Refused: Boolean;
+begin
+  Outcome := '';
+  try
+    E := Template.NewEngine;
+    try
+      if not E.PrepareHost(PrepErr) then raise Exception.Create(string(PrepErr));
+      H1 := Default(TLazyHold);
+      if not LazyHold(GlobalObj, AtomOf('Blob'), H1) then raise Exception.Create('first clone: no hold of Blob');
+      if not (LazyHeld(H1, V) and IsCallable(V)) then raise Exception.Create('first clone: Blob not held');
+    finally
+      E.Free;
+    end;
+    E := Template.NewEngine;
+    try
+      if not E.PrepareHost(PrepErr) then raise Exception.Create(string(PrepErr));
+      H2 := Default(TLazyHold);
+      if not LazyHold(GlobalObj, AtomOf('Blob'), H2) then raise Exception.Create('second clone: no hold of Blob');
+      if H2.Engine = H1.Engine then raise Exception.Create('two clones share an engine number');
+      if not (LazyHeld(H2, V) and IsCallable(V)) then raise Exception.Create('second clone: Blob not held');
+      Refused := False;
+      try
+        LazyHeld(H1, V);
+      except
+        on EArgumentOutOfRangeException do Refused := True;
+      end;
+      if not Refused then raise Exception.Create('the second clone took the first clone''s hold');
+    finally
+      E.Free;
+    end;
+    Outcome := 'ok';
+  except
+    on X: Exception do Outcome := UnicodeString(X.Message);
+  end;
+  RunThreadvarCleanups;
+end;
+
 { on the calling thread: a hot function over a new global AName, run on an engine from ATemplate (or built with its
   settings); its result and the function's JIT state. The main thread holds the JIT (it loaded Goccia.VM), so where
   the JIT is built a clone must compile as a built engine does. }
@@ -341,6 +391,7 @@ var
   S: TEngineImageStats;
   Hot, HotClone: UnicodeString;
   HookThread: THookThread;
+  HoldThread: THoldThread;
   WasCloned: Boolean;
 
 procedure Fail(const Msg: UnicodeString);
@@ -473,6 +524,19 @@ begin
       HookThread.Free;
       Template.Free;
     end;
+  end;
+  { holds: each clone numbers itself }
+  Template := TGocciaEngineTemplate.Create(DefaultHostSettings);
+  HoldThread := THoldThread.Create(True, 64 * 1024 * 1024);
+  try
+    HoldThread.Template := Template;
+    HoldThread.Start;
+    HoldThread.WaitFor;
+    if EngineCloningSupported and not Template.Available then Fail('hold template refused: ' + Template.Reason);
+    if HoldThread.Outcome <> 'ok' then Fail('holds on clones: ' + HoldThread.Outcome);
+  finally
+    HoldThread.Free;
+    Template.Free;
   end;
   { the main thread, which holds the JIT: clones and built engines in turn, then under GCStress (a collection at
     every allocation moves what a clone copied in) }

@@ -61,13 +61,13 @@ function LazyNatives: TValue;
 { the install about to run; LazyFinishInstall(Mark) at its end runs its builds in eager mode (False with the
   exception pending) }
 function LazyMark: Integer;
-function LazyFinishInstall(Mark: Integer): Boolean;
+function LazyFinishInstall(AMark: Integer): Boolean;
 { whether builds run at the end of their install (GOCCIA_LAZY_SETUP=0, SetLazySetup(False), or a realm being made) }
 function LazyEager: Boolean;
 { deferred set-up on (the default, unless GOCCIA_LAZY_SETUP=0) or off for the engines made from now on, in every
   thread: off, each install runs its builds at its end, as the engine did before deferred set-up (tests compare the
   two) }
-procedure SetLazySetup(Lazy: Boolean);
+procedure SetLazySetup(ALazy: Boolean);
 { An embedder's hold on a property as the engine's set-up left it (ADR 0273), taken on the engine's thread before
   any script runs, such as a global constructor the embedder builds with. LazyHold reads O's property K now, or, when
   K is O's own deferred property, keeps the placeholder's place without running the build it waits for; LazyHeld
@@ -93,13 +93,23 @@ function LazyHeld(const H: TLazyHold; var V: TValue): Boolean;
 function LazyAddIntrinsic(V: TValue): Boolean;
 { Goccia.VM's MapIntrinsic at a place groups GF and GT hold in two realms' lists: R, GT's intrinsic at V's index in
   GF's list (GT built first if it has not run). False when V is not GF's }
-function LazyMapIntrinsic(GF, GT: Integer; V: TValue; var R: TValue): Boolean;
+function LazyMapIntrinsic(AGF, AGT: Integer; V: TValue; var R: TValue): Boolean;
+{ an engine cloned from an image (Goccia.Clone, ADR 0274) gets a number of its own, so a hold of the engine the image
+  was taken from, or of another clone, is never one of its own; LazyAttachedVars lists the threadvar it sets, which an
+  engine image leaves out }
+procedure LazyAttachClone;
+function LazyAttachedVars: TArray<Pointer>;
 
 implementation
 
 uses
-  SysUtils, Goccia.VM, Goccia.ObjModel, Goccia.Promise, Goccia.RegExpV,
-  Goccia.ThreadState;
+  SysUtils,
+
+  Goccia.ObjModel,
+  Goccia.Promise,
+  Goccia.RegExpV,
+  Goccia.ThreadState,
+  Goccia.VM;
 
 const
   { an entry: the object, its key (an atom), the group, the attributes the property ends with, the slot's value and
@@ -134,14 +144,14 @@ var
     number of no engine (Default(TLazyHold)), or to a number given before }
   LzSerials: Int64 = 0;
 
-function Arg(Args: PValue; Argc, I: Integer): TValue; inline;
+function Arg(AArgs: PValue; AArgc, I: Integer): TValue; inline;
 begin
-  if I <= Argc then Result := Args[I] else Result := VUndefined;
+  if I <= AArgc then Result := AArgs[I] else Result := VUndefined;
 end;
 
-procedure Fault(const Msg: UnicodeString);
+procedure Fault(const AMsg: UnicodeString);
 begin
-  raise EAssertionFailed.Create('deferred set-up: ' + string(Msg));
+  raise EAssertionFailed.Create('deferred set-up: ' + string(AMsg));
 end;
 
 function LazySlot(P: PObj; S: Integer): Boolean; inline;
@@ -157,9 +167,9 @@ begin
   Result := (EagerEnv = 1) or RealmInit;
 end;
 
-procedure SetLazySetup(Lazy: Boolean);
+procedure SetLazySetup(ALazy: Boolean);
 begin
-  if Lazy then EagerEnv := 0 else EagerEnv := 1;
+  if ALazy then EagerEnv := 0 else EagerEnv := 1;
 end;
 
 function Ready: Boolean;
@@ -177,6 +187,16 @@ begin
   Result := LzEnt <> VUndefined;
 end;
 
+procedure LazyAttachClone;
+begin
+  LzSerial := InterLockedExchangeAdd64(LzSerials, 1) + 1;
+end;
+
+function LazyAttachedVars: TArray<Pointer>;
+begin
+  Result := [@LzSerial];
+end;
+
 procedure EnsureTables;
 begin
   if Ready then Exit;
@@ -185,9 +205,9 @@ begin
   LzHeld := MkPtr(NewArray(0, HLD * 4));
 end;
 
-function Count(T: TValue; Stride: Integer): Integer; inline;
+function Count(T: TValue; AStride: Integer): Integer; inline;
 begin
-  Result := Integer(ObjOf(T)^.Elements^.Len) div Stride;
+  Result := Integer(ObjOf(T)^.Elements^.Len) div AStride;
 end;
 
 function At(T: TValue; I: Integer): TValue; inline;
@@ -287,13 +307,13 @@ end;
 
 { runs group G's build (once): through RunSetup, or Inline as script code (eager mode). Res its result. False with
   the exception pending when it could not start, or (Inline) threw }
-function Force(G: Integer; Inline: Boolean; var Res: TValue): Boolean;
+function Force(G: Integer; AInline: Boolean; var ARes: TValue): Boolean;
 var State, Jobs, SavedBuilding: Integer; SavedIntrinsics, Ran: Boolean; Msg: TValue;
 begin
   State := IntOf(At(LzGrp, G * GRP + G_STATE));
   if State = GS_DONE then
   begin
-    Res := At(LzGrp, G * GRP + G_RESULT);
+    ARes := At(LzGrp, G * GRP + G_RESULT);
     Exit(True);
   end;
   if State = GS_RUNNING then Fault('a build needs itself');
@@ -308,12 +328,12 @@ begin
     see it, and at an install it would differ from what a deferred build leaves }
   RegExpLegacyMute;
   try
-    if Inline then
+    if AInline then
     begin
       Ran := True;
-      Result := CallValue(At(LzGrp, G * GRP + G_BUILD), VUndefined, nil, 0, Res);
+      Result := CallValue(At(LzGrp, G * GRP + G_BUILD), VUndefined, nil, 0, ARes);
     end
-    else Result := RunSetup(At(LzGrp, G * GRP + G_BUILD), Res, Ran);
+    else Result := RunSetup(At(LzGrp, G * GRP + G_BUILD), ARes, Ran);
   finally
     IntrinsicsInit := SavedIntrinsics;
     LzBuilding := SavedBuilding;
@@ -322,7 +342,7 @@ begin
   if not Result then
   begin
     { not started, or (Inline) thrown: the install or the use that wanted it fails, and it waits for the next }
-    if not Ran or Inline then
+    if not Ran or AInline then
     begin
       Put(LzGrp, G * GRP + G_STATE, MkInt(GS_WAITING));
       Exit(False);
@@ -331,13 +351,13 @@ begin
     Fault('a build threw');
   end;
   if PendingJobCount <> Jobs then Fault('a build queued a job');
-  PushRoot(Res);
-  Put(LzGrp, G * GRP + G_RESULT, Res);
+  PushRoot(ARes);
+  Put(LzGrp, G * GRP + G_RESULT, ARes);
   Put(LzGrp, G * GRP + G_STATE, MkInt(GS_DONE));
   { the build is not called again: what it holds can go }
   Put(LzGrp, G * GRP + G_BUILD, VUndefined);
   Settle(G);
-  Res := RootAt(TempTop - 1);
+  ARes := RootAt(TempTop - 1);
   PopRoots(1);
 end;
 
@@ -375,12 +395,12 @@ begin
   if Ready then Result := Count(LzGrp, GRP) else Result := 0;
 end;
 
-function LazyFinishInstall(Mark: Integer): Boolean;
+function LazyFinishInstall(AMark: Integer): Boolean;
 var G: Integer; R: TValue;
 begin
   Result := True;
   if not LazyEager or not Ready then Exit;
-  G := Mark;
+  G := AMark;
   while G < Count(LzGrp, GRP) do
   begin
     if IntOf(At(LzGrp, G * GRP + G_STATE)) = GS_WAITING then
@@ -391,10 +411,10 @@ end;
 
 { ---- the natives ---- }
 
-function GroupArg(Args: PValue; Argc, I: Integer; var G: Integer): Boolean;
+function GroupArg(AArgs: PValue; AArgc, I: Integer; var G: Integer): Boolean;
 var V: TValue;
 begin
-  V := Arg(Args, Argc, I);
+  V := Arg(AArgs, AArgc, I);
   if not IsInt(V) or not Ready or (IntOf(V) < 0) or (IntOf(V) >= Count(LzGrp, GRP)) then
     Fault('not a group');
   G := IntOf(V);
@@ -402,11 +422,11 @@ begin
 end;
 
 { group(build): a new group, its build waiting }
-function Lazy_Group(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+function Lazy_Group(AArgs: PValue; AArgc: Integer; var ARes: TValue): Boolean;
 var G: Integer;
 begin
-  if not IsCallable(Arg(Args, Argc, 1)) then Fault('a group needs a build function');
-  PushRoot(Args[1]);
+  if not IsCallable(Arg(AArgs, AArgc, 1)) then Fault('a group needs a build function');
+  PushRoot(AArgs[1]);
   EnsureTables;
   G := Count(LzGrp, GRP);
   ArrayPush(ObjOf(LzGrp), RootAt(TempTop - 1));
@@ -417,28 +437,28 @@ begin
   PopRoots(1);
   { its place among the realm's registered intrinsics, which those its build registers take }
   AppendIntrinsicRaw(MkInt(G));
-  Res := MkInt(G);
+  ARes := MkInt(G);
   Result := True;
 end;
 
-function LazyAccess(Args: PValue; Argc: Integer; var Res: TValue): Boolean; forward;
+function LazyAccess(AArgs: PValue; AArgc: Integer; var ARes: TValue): Boolean; forward;
 
 { property(group, object, key, attributes): the property group's build defines on object, a placeholder until then.
   attributes: the property's own (pfWritable 1, pfEnumerable 2, pfConfigurable 4, pfAccessor 8 for one the build
   defines with resolveAccessor) }
-function Lazy_Property(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+function Lazy_Property(AArgs: PValue; AArgc: Integer; var ARes: TValue): Boolean;
 var G, E, S, Flags: Integer; K: PStr; P: PObj; OldV, F: TValue; OldF: Byte; A: PAccessor;
 begin
-  GroupArg(Args, Argc, 1, G);
-  if not IsObject(Arg(Args, Argc, 2)) or not IsInt(Arg(Args, Argc, 4)) then Fault('property(group, object, key, attributes)');
+  GroupArg(AArgs, AArgc, 1, G);
+  if not IsObject(Arg(AArgs, AArgc, 2)) or not IsInt(Arg(AArgs, AArgc, 4)) then Fault('property(group, object, key, attributes)');
   { a placeholder of a group that has built would run nothing: its build is done }
   if IntOf(At(LzGrp, G * GRP + G_STATE)) = GS_DONE then Fault('a property declared for a group that has built');
-  if not ToPropKey(Arg(Args, Argc, 3), K) then Exit(False);
-  Flags := IntOf(Args[4]);
+  if not ToPropKey(Arg(AArgs, AArgc, 3), K) then Exit(False);
+  Flags := IntOf(AArgs[4]);
   { configurable, as every property a script can replace: a check that tests attributes without the build (a frozen
     object's, a global declaration's) then answers for the property as it is }
   if (Flags and pfConfigurable) = 0 then Fault('a deferred property must be configurable');
-  P := ObjOf(Args[2]);
+  P := ObjOf(AArgs[2]);
   S := ShapeLookup(P^.Shape, K);
   OldV := VHole;
   OldF := 0;
@@ -449,7 +469,7 @@ begin
     OldF := P^.Shape^.PFlags[S];
   end;
   E := Count(LzEnt, ENT);
-  PushRoot(Args[2]);
+  PushRoot(AArgs[2]);
   PushRoot(MkPtr(K));
   PushRoot(OldV);
   F := NewNativeFunctionData(LazyAccess, '', 0, UInt32(E));
@@ -470,7 +490,7 @@ begin
   ArrayPush(ObjOf(LzEnt), VUndefined);
   ArrayPush(ObjOf(LzEnt), VUndefined);
   PopRoots(5);
-  Res := VUndefined;
+  ARes := VUndefined;
   Result := True;
 end;
 
@@ -500,36 +520,36 @@ begin
 end;
 
 { resolve(object, key, value): a running build's data property }
-function Lazy_Resolve(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+function Lazy_Resolve(AArgs: PValue; AArgc: Integer; var ARes: TValue): Boolean;
 var K: PStr; E: Integer;
 begin
-  if not ToPropKey(Arg(Args, Argc, 2), K) then Exit(False);
-  E := RunningEntry(Arg(Args, Argc, 1), K);
+  if not ToPropKey(Arg(AArgs, AArgc, 2), K) then Exit(False);
+  E := RunningEntry(Arg(AArgs, AArgc, 1), K);
   if (IntOf(At(LzEnt, E * ENT + E_FLAGS)) and pfAccessor) <> 0 then Fault(StrToUnicode(K) + ' is an accessor');
-  ResolveEntry(E, Arg(Args, Argc, 3));
-  Res := VUndefined;
+  ResolveEntry(E, Arg(AArgs, AArgc, 3));
+  ARes := VUndefined;
   Result := True;
 end;
 
 { resolveAccessor(object, key, get, set): a running build's accessor property }
-function Lazy_ResolveAccessor(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+function Lazy_ResolveAccessor(AArgs: PValue; AArgc: Integer; var ARes: TValue): Boolean;
 var K: PStr; E: Integer; A: PAccessor;
 begin
-  if not ToPropKey(Arg(Args, Argc, 2), K) then Exit(False);
-  E := RunningEntry(Arg(Args, Argc, 1), K);
+  if not ToPropKey(Arg(AArgs, AArgc, 2), K) then Exit(False);
+  E := RunningEntry(Arg(AArgs, AArgc, 1), K);
   if (IntOf(At(LzEnt, E * ENT + E_FLAGS)) and pfAccessor) = 0 then Fault(StrToUnicode(K) + ' is a data property');
-  A := NewAccessor(Arg(Args, Argc, 3), Arg(Args, Argc, 4));
+  A := NewAccessor(Arg(AArgs, AArgc, 3), Arg(AArgs, AArgc, 4));
   ResolveEntry(E, MkPtr(A));
-  Res := VUndefined;
+  ARes := VUndefined;
   Result := True;
 end;
 
 { force(group): the group built (once), its build's result }
-function Lazy_Force(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+function Lazy_Force(AArgs: PValue; AArgc: Integer; var ARes: TValue): Boolean;
 var G: Integer;
 begin
-  GroupArg(Args, Argc, 1, G);
-  Result := Force(G, False, Res);
+  GroupArg(AArgs, AArgc, 1, G);
+  Result := Force(G, False, ARes);
 end;
 
 function LazyAccessor(O: PObj): Boolean;
@@ -539,7 +559,7 @@ end;
 
 { a placeholder's getter (no argument) and setter (one): the build, then the property read or written on the
   object that holds it, the receiver this }
-function LazyAccess(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+function LazyAccess(AArgs: PValue; AArgc: Integer; var ARes: TValue): Boolean;
 var E, G: Integer; K: PStr; Ok: Boolean;
 begin
   E := Integer(NativeData);
@@ -547,38 +567,38 @@ begin
   K := PStr(PtrOf(At(LzEnt, E * ENT + E_KEY)));
   if IntOf(At(LzGrp, G * GRP + G_STATE)) = GS_RUNNING then
     Fault('a build used ' + StrToUnicode(K) + ' before defining it');
-  PushRoot(Args[0]);
-  if Argc > 0 then PushRoot(Args[1]) else PushRoot(VUndefined);
-  if not Force(G, False, Res) then begin PopRoots(2); Exit(False); end;
+  PushRoot(AArgs[0]);
+  if AArgc > 0 then PushRoot(AArgs[1]) else PushRoot(VUndefined);
+  if not Force(G, False, ARes) then begin PopRoots(2); Exit(False); end;
   K := PStr(PtrOf(At(LzEnt, E * ENT + E_KEY)));
-  if Argc = 0 then
-    Result := GetFromObject(ObjOf(At(LzEnt, E * ENT + E_HOLDER)), K, RootAt(TempTop - 2), Res)
+  if AArgc = 0 then
+    Result := GetFromObject(ObjOf(At(LzEnt, E * ENT + E_HOLDER)), K, RootAt(TempTop - 2), ARes)
   else
   begin
     Result := SetWithReceiver(At(LzEnt, E * ENT + E_HOLDER), K, RootAt(TempTop - 1), RootAt(TempTop - 2), Ok);
     { the VM's set paths meet a placeholder before its setter and set the built property themselves, refusing as
       they refuse; a refusal here could not be the caller's (silent when it is not strict) }
     if Result and not Ok then Fault('a refused set reached the placeholder of ' + StrToUnicode(K));
-    Res := VUndefined;
+    ARes := VUndefined;
   end;
   PopRoots(2);
 end;
 
 { whenDefined(object, key, f): true when object's key is a placeholder, and then f is called with the value its build
   defines, inside the build (f may use only what its prelude captured); false otherwise, f not called }
-function Lazy_WhenDefined(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+function Lazy_WhenDefined(AArgs: PValue; AArgc: Integer; var ARes: TValue): Boolean;
 var K: PStr; P: PObj; S, E: Integer; Fns: TValue;
 begin
-  Res := VFalse;
+  ARes := VFalse;
   Result := True;
-  if not IsObject(Arg(Args, Argc, 1)) or not IsCallable(Arg(Args, Argc, 3)) then Fault('whenDefined(object, key, f)');
-  if not ToPropKey(Arg(Args, Argc, 2), K) then Exit(False);
-  P := ObjOf(Args[1]);
+  if not IsObject(Arg(AArgs, AArgc, 1)) or not IsCallable(Arg(AArgs, AArgc, 3)) then Fault('whenDefined(object, key, f)');
+  if not ToPropKey(Arg(AArgs, AArgc, 2), K) then Exit(False);
+  P := ObjOf(AArgs[1]);
   S := ShapeLookup(P^.Shape, K);
   if (S < 0) or not LazySlot(P, S) then Exit;
   E := EntryOfCell(P, S);
   if IntOf(At(LzEnt, E * ENT + E_STATE)) <> ES_WAITING then Exit;
-  PushRoot(Args[3]);
+  PushRoot(AArgs[3]);
   Fns := At(LzEnt, E * ENT + E_WHEN);
   if not IsObject(Fns) then
   begin
@@ -587,7 +607,7 @@ begin
   end;
   ArrayPush(ObjOf(Fns), RootAt(TempTop - 1));
   PopRoots(1);
-  Res := VTrue;
+  ARes := VTrue;
 end;
 
 { ---- an embedder's holds ---- }
@@ -686,23 +706,23 @@ begin
   Result := True;
 end;
 
-function LazyMapIntrinsic(GF, GT: Integer; V: TValue; var R: TValue): Boolean;
+function LazyMapIntrinsic(AGF, AGT: Integer; V: TValue; var R: TValue): Boolean;
 var L, Tmp: TValue; K: Integer;
 begin
   Result := False;
   if not Ready then Exit;
-  L := At(LzGrp, GF * GRP + G_INTRINSICS);
+  L := At(LzGrp, AGF * GRP + G_INTRINSICS);
   if not IsObject(L) then Exit;
   K := 0;
   while (K < Integer(ObjOf(L)^.Elements^.Len)) and (ObjOf(L)^.Elements^.Data[K] <> V) do Inc(K);
   if K >= Integer(ObjOf(L)^.Elements^.Len) then Exit;
   { the other realm's build, run now when it has not: the same class is its K-th }
-  if not Force(GT, False, Tmp) then
+  if not Force(AGT, False, Tmp) then
   begin
     Pending := VUndefined;
     Exit;
   end;
-  L := At(LzGrp, GT * GRP + G_INTRINSICS);
+  L := At(LzGrp, AGT * GRP + G_INTRINSICS);
   if not IsObject(L) or (K >= Integer(ObjOf(L)^.Elements^.Len)) then Exit;
   R := ObjOf(L)^.Elements^.Data[K];
   Result := True;
