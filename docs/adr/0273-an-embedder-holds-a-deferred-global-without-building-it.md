@@ -40,17 +40,22 @@ the install, and nothing outside a prelude can force a group without reading one
 - **Engine-owned and rooted.** The holds live in the engine's deferred set-up tables beside its entries and groups,
   rooted by the engine. The embedder keeps a `TLazyHold`, not a value, so it needs no root of its own until it reads
   the value. A hold carries its place in the engine's holds and the engine's number, which the engine takes from a
-  process-wide counter when its tables are made, so no other engine in the process has it, on this thread or
-  another. The next engine on the thread starts with none, and `LazyHeld` refuses a hold its engine did not give
+  process-wide 64-bit counter when its tables are made. The counter starts at 1 and never comes round, so no other
+  engine in the process has the number, on this thread or another, and no engine has 0, the number of
+  `Default(TLazyHold)`. The next engine on the thread starts with none, and `LazyHeld` refuses a hold its engine did not give
   with `EArgumentOutOfRangeException`. A deferred property held twice is one hold. A deferred accessor property has
-  no value to hold and is refused with `EArgumentException`; none of the deferred globals is one.
+  no value to hold and is refused with `EArgumentException`; none of the deferred globals is one. So is an `O` that
+  is not an object, whose property the embedder has no reason to hold.
 - **Eager mode reads.** With `SetLazySetup(False)` the install has run every build, so every hold reads the property
   as it is at the hold.
 
 ## Consequences
 
-- Taking a hold runs no build. The first operation that needs the group runs it: the host's `LazyHeld`, or the
-  script's own use of the global (reading it, assigning it, or defining it while its placeholder is in place). A
+- A hold on an own deferred property runs no build. The first use of anything its group defines runs it: the host's
+  `LazyHeld`, or the script's own use, such as reading, assigning or defining the global while its placeholder is in
+  place, using `File` (`Blob`'s group), `Headers` (whose group's build builds `Blob`'s) or an `atob` that throws
+  (`DOMException`'s). A hold on any other
+  property reads it as a script would, which builds an inherited deferred property. A
   host that holds `Blob` and `DOMException` at its set-up and reads them at the first native that needs them builds
   neither group for a script that neither uses those globals nor reaches that native. In the measurement above, an engine that held
   both took 4336 µs, within the noise of the 4302 µs without either (batch minima 3828 µs and 4013 µs).

@@ -41,7 +41,7 @@ type
     place in that engine's holds. A hold another engine gave, an earlier one on this thread or one on another thread,
     never reads this engine's values; Default(TLazyHold) is no engine's hold. }
   TLazyHold = record
-    Engine: LongInt;
+    Engine: Int64;
     Index: Integer;
   end;
 
@@ -72,11 +72,14 @@ procedure SetLazySetup(Lazy: Boolean);
   any script runs, such as a global constructor the embedder builds with. LazyHold reads O's property K now, or, when
   K is O's own deferred property, keeps the placeholder's place without running the build it waits for; LazyHeld
   then gives that value, running the build first when nothing has run it yet, whatever a script has done to the
-  property since. Taking a hold runs no build; a script's own first use of the property, or the host's LazyHeld,
-  runs it, whichever comes first. Holds belong to the engine that gave them: the next engine starts with none. }
+  property since. A hold on O's own deferred property runs no build; the first use of anything its group defines
+  runs it, by a script (Blob's group also for File or Headers, DOMException's also for an atob that throws) or by
+  the host's LazyHeld, whichever comes first. A hold on any other property reads it, which builds an inherited
+  deferred property as a script's read does. Holds belong to the engine that gave them: the next engine starts
+  with none. }
 { H: the hold on O's property K (the same hold for a deferred property held twice). Reading a property that is not
-  deferred may run a getter: False with its exception pending. EArgumentException for a deferred accessor property,
-  which has no value to hold }
+  deferred may run a getter: False with its exception pending. EArgumentException when O is not an object, and for
+  a deferred accessor property, which has no value to hold }
 function LazyHold(O: TValue; K: PStr; var H: TLazyHold): Boolean;
 { the value hold H keeps: the property's value when it was held, or, for a deferred property, the value its build
   defined, or the value the property had before its declaration when the build left it (undefined when it had
@@ -118,7 +121,7 @@ const
 threadvar
   LzGen: Integer;
   { this engine's number among the process's engines (Ready), which its holds carry }
-  LzSerial: LongInt;
+  LzSerial: Int64;
   { this engine's entries, groups and holds (arrays, rooted; undefined until the first declaration or hold) }
   LzEnt, LzGrp, LzHeld: TValue;
   { the group whose build runs, plus one (0: none) }
@@ -126,8 +129,9 @@ threadvar
 
 var
   EagerEnv: Integer = -1;
-  { the last engine number given (LzSerial), in every thread }
-  LzSerials: LongInt = 0;
+  { the last engine number given (LzSerial), in every thread: 64 bits, so that it never comes round to 0, the
+    number of no engine (Default(TLazyHold)), or to a number given before }
+  LzSerials: Int64 = 0;
 
 function Arg(Args: PValue; Argc, I: Integer): TValue; inline;
 begin
@@ -164,7 +168,7 @@ begin
     AddRoot(@LzEnt);
     AddRoot(@LzGrp);
     AddRoot(@LzHeld);
-    LzSerial := InterLockedIncrement(LzSerials);
+    LzSerial := InterLockedExchangeAdd64(LzSerials, 1) + 1;
     LzEnt := VUndefined;
     LzGrp := VUndefined;
     LzHeld := VUndefined;
@@ -597,21 +601,20 @@ end;
 function LazyHold(O: TValue; K: PStr; var H: TLazyHold): Boolean;
 var P: PObj; S, E: Integer; V: TValue;
 begin
+  if not IsObject(O) then
+    raise EArgumentException.Create('LazyHold: ' + string(StrToUnicode(K)) + ' of a value that is not an object');
   PushRoot(O);
   PushRoot(MkPtr(K));
   EnsureTables;
   O := RootAt(TempTop - 2);
   K := PStr(PtrOf(RootAt(TempTop - 1)));
   E := -1;
-  if IsObject(O) then
+  P := ObjOf(O);
+  S := ShapeLookup(P^.Shape, K);
+  if (S >= 0) and LazySlot(P, S) then
   begin
-    P := ObjOf(O);
-    S := ShapeLookup(P^.Shape, K);
-    if (S >= 0) and LazySlot(P, S) then
-    begin
-      E := EntryOfCell(P, S);
-      if IntOf(At(LzEnt, E * ENT + E_STATE)) <> ES_WAITING then E := -1;
-    end;
+    E := EntryOfCell(P, S);
+    if IntOf(At(LzEnt, E * ENT + E_STATE)) <> ES_WAITING then E := -1;
   end;
   if E >= 0 then
   begin
@@ -632,7 +635,7 @@ begin
   end;
   { not deferred, or no such property: its value now }
   V := VUndefined;
-  Result := not IsObject(O) or GetV(O, K, V);
+  Result := GetV(O, K, V);
   PopRoots(2);
   if not Result then Exit;
   PushRoot(V);
@@ -643,10 +646,22 @@ begin
 end;
 
 function LazyHeld(const H: TLazyHold; var V: TValue): Boolean;
-var E: Integer;
+var E, N: Integer; Serial: Int64; Ours: Boolean;
 begin
-  { Ready first: it numbers this engine (LzSerial) when nothing has used its tables yet }
-  if not Ready or (H.Engine <> LzSerial) or (H.Index < 0) or (H.Index >= Count(LzHeld, HLD)) then
+  { Ready first: it numbers this engine (LzSerial) when nothing has used its tables yet. Each threadvar is read in a
+    statement of its own (Core patterns, Thread Variables on Hot Paths) }
+  Ours := Ready;
+  if Ours then
+  begin
+    Serial := LzSerial;
+    Ours := H.Engine = Serial;
+  end;
+  if Ours then
+  begin
+    N := Count(LzHeld, HLD);
+    Ours := (H.Index >= 0) and (H.Index < N);
+  end;
+  if not Ours then
     raise EArgumentOutOfRangeException.Create('LazyHeld: not a hold of this engine');
   E := IntOf(At(LzHeld, H.Index * HLD + H_ENTRY));
   if (E >= 0) and not ForceEntry(E) then Exit(False);

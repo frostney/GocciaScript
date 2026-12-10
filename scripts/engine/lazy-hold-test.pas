@@ -128,8 +128,10 @@ begin
     RunOk(E, Mode + 'a script that uses neither', 'const x = [1, 2, 3].map((n) => n * 2);');
     if Lazy then
       Check(Waiting('Blob') and Waiting('DOMException'), Mode + 'a script that never used them built them');
+    CollectMinor;
     CollectMajor;
     RunOk(E, Mode + 'the script replaces them', REPLACE_THEM);
+    CollectMinor;
     CollectMajor;
     Expose(HBlob, 'heldBlob');
     Expose(HDom, 'heldDOMException');
@@ -263,6 +265,9 @@ begin
     { the script's own Blob in place of the placeholder, deleted first so that nothing builds the group before the
       native needs it }
     RunOk(E, 'the script replaces Blob', 'delete globalThis.Blob; globalThis.Blob = ScriptBlob;');
+    { File shares Blob's group and keeps its placeholder until the build: still waiting, the replacement built nothing }
+    if Pending then
+      Check(Waiting('File'), 'replacing Blob built its group');
     E.MeasureInstructions := True;
     R := RunOk(E, 'the native takes the held Blob', NATIVE_SCRIPT);
     Result := R.InstructionCount;
@@ -296,6 +301,19 @@ begin
   end;
 end;
 
+{ LazyHold refused a receiver that is not an object }
+function NotAnObjectRefused: Boolean;
+var
+  H: TLazyHold;
+begin
+  Result := False;
+  try
+    LazyHold(StrFromUnicode('text'), AtomOf('length'), H);
+  except
+    on EArgumentException do Result := True;
+  end;
+end;
+
 { the next engine on the thread refuses an earlier engine's hold, with no holds of its own and with its own hold at
   the same place }
 procedure HoldsBelongToTheirEngine;
@@ -320,6 +338,7 @@ begin
     Check(Refused(Default(TLazyHold)), 'an engine gave a value for no engine''s hold');
     V := VUndefined;
     Check(LazyHeld(Own, V) and IsCallable(V), 'the engine''s own hold');
+    Check(NotAnObjectRefused, 'a hold on a property of a string was taken');
   finally
     E.Free;
   end;

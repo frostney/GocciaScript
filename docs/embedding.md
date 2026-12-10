@@ -1,3 +1,4 @@
+<!-- doc-length-limit: 860 -->
 # Embedding the Engine
 
 *For Pascal developers who want to embed the GocciaScript engine in their own applications.*
@@ -422,12 +423,14 @@ if not LazyHeld(BlobHold, BlobCtor) then Exit(False);  // the exception is pendi
 
 - `LazyHold(O, K, H)` keeps the place of `O`'s own property `K` when it is a deferred placeholder, without running
   its build; for any other property, the global object's `Uint8Array` or a name it does not have, it reads the value
-  now (undefined for a missing one), and returns False with the exception pending when a getter throws. A deferred
-  property held twice gives the same `H`.
+  now (undefined for a missing one), as a script's read does, so an inherited deferred property is built, and returns
+  False with the exception pending when a getter throws. A deferred property held twice gives the same `H`; an `O`
+  that is not an object is refused with `EArgumentException`.
 - `LazyHeld(H, V)` gives the value the build defined, running the build first when it has not run, uncharged as every
-  build. Taking the hold runs no build: the first operation that needs the group runs it, whether it is the host's
-  `LazyHeld` or the script's own use of the global, such as reading it, assigning it or defining it while its
-  placeholder is in place (a delete first builds nothing). A script that assigned, deleted or redefined the property before its first use keeps its change, and `V` is
+  build. A hold on an own deferred property runs no build: the first use of anything its group defines runs it,
+  whether it is the host's `LazyHeld` or the script's own use, such as reading, assigning or defining the global while
+  its placeholder is in place (a delete first builds nothing), using `File`, which shares `Blob`'s group, or `Headers`,
+  whose group's build builds it, or an `atob` that throws a `DOMException`. A script that assigned, deleted or redefined the property before its first use keeps its change, and `V` is
   still the realm's own value. It returns False with the exception pending only when the build could not start
   (the run's limit or the host has ended it), as a placeholder's own read does.
 - The engine roots the held values; `H` is a `TLazyHold`, two integers: the engine that gave it, by a number no other
