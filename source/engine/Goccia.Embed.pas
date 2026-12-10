@@ -11,7 +11,7 @@ interface
 
 uses
   SysUtils, Goccia.Capabilities, Goccia.CapabilityAudit, Goccia.FetchTransport, Goccia.HostEnvironment, Goccia.ModuleResolver, Goccia.Core, Goccia.HostAPI, Goccia.Modules, Goccia.VM,
-  Goccia.Instructions, Goccia.InstructionBudget, Goccia.Artifact;
+  Goccia.Instructions, Goccia.InstructionBudget, Goccia.Artifact, Goccia.Clone;
 
 type
   { a console line and the method that wrote it (Goccia.HostAPI TConsoleSink) }
@@ -97,6 +97,19 @@ type
     ResultText: UnicodeString;
   end;
 
+  TGocciaEngineTemplate = class;
+
+  { what PrepareHost's install reads of an engine's settings, which an engine template fixes (ADR 0274): every engine
+    the template gives starts with these and its host installed }
+  TGocciaHostSettings = record
+    Profile: TLangProfile;
+    ConfigJson: UnicodeString;
+    ExposeTimers: Boolean;
+    TestMode: Boolean;
+    Bare: Boolean;
+    Deterministic: Boolean;
+  end;
+
   TGocciaEngine = class
   private
     FProfile: TLangProfile;
@@ -112,6 +125,11 @@ type
     FNextRunAbort: IRunAbortSignal;
     FMaxFrames: Integer;
     FHostReady: Boolean;
+    { the template the engine came from (NewEngine), and whether it is a clone of its image whose per-engine host
+      settings PrepareHost has still to apply }
+    FTemplate: TGocciaEngineTemplate;
+    FCloned: Boolean;
+    FClonePending: Boolean;
     { the collections that ended the engine's set-up (counted in Create) and the host's (InstallHost), left out of
       Memory's count }
     FSetUpCollections: Integer;
@@ -194,6 +212,11 @@ type
     { a run that ended before its entry ran: the shared budget's count, so the setup work it charged is reported }
     procedure ReportSharedCount(var R: TGocciaRunResult);
     function InstallHost(var Err: UnicodeString): Boolean;
+    procedure ApplyEngineSettings(Clocks: Boolean);
+    { a clone's host (PrepareHost): the per-engine settings applied, or the engine built again when a template
+      setting was changed after NewEngine }
+    function FinishClonedHost(var Err: UnicodeString): Boolean;
+    function HostSettings: TGocciaHostSettings;
     procedure SetHeapSnapshots(V: Boolean);
     procedure SetOnModuleWarning(const Value: TGocciaModuleWarningEvent);
     function RunEntry(const FileName: string; const Source: UnicodeString): TGocciaRunResult;
@@ -205,12 +228,17 @@ type
   public
     { builds this thread's engine; one at a time per thread }
     constructor Create;
+    { this thread's engine from a template (TGocciaEngineTemplate.NewEngine): its settings, a clone of its image when
+      the image is available and an arena free, else built as Create builds it }
+    constructor CreateFrom(Template: TGocciaEngineTemplate);
     { frees this thread's engine: values and closures from it are invalid afterwards }
     destructor Destroy; override;
     { the host's globals and modules (console, timers, URL, goccia:*, ...), installed before the first run: the
       ShadowRealm switch and ConfigJson (the host config as a JSON object of strings, goccia.json's keys) are
       read then. Run installs them when the host has not. }
     function PrepareHost(var Err: UnicodeString): Boolean;
+    { whether the engine is a clone of a template's image (CreateFrom) }
+    property Cloned: Boolean read FCloned;
     { Call on the engine thread before Run or RunArtifact. The returned handle targets that one entry. }
     function CaptureAbortHandle: IGocciaAbortHandle;
     function Run(const FileName: string; const Source: UnicodeString): TGocciaRunResult;
@@ -397,8 +425,36 @@ type
     property MaxMemory: Int64 read FMaxMemory write FMaxMemory;
   end;
 
+  { An engine set up once and cloned for each engine it gives (Goccia.Clone, ADR 0274). Create captures an image of an
+    engine with Settings and its host installed (on threads of its own; tens of milliseconds); NewEngine then gives
+    the calling thread an engine with those settings and the host prepared, a clone of the image, the run's own
+    settings (capabilities, limits, the resolver, callbacks) set on it as on any engine before Run or PrepareHost.
+    PrepareHost applies the per-engine part of the install (Math.random's seed or a deterministic stream, fetch's
+    policy, the inspect depth, the stack path root, FFI); a setting of Settings changed after NewEngine makes it build
+    the engine again. Where cloning is not supported, or the image was refused (Reason), NewEngine builds the engine.
+    A template is shared by every thread; free it after the engines it gave. }
+  TGocciaEngineTemplate = class
+  private
+    FSettings: TGocciaHostSettings;
+    FImage: TEngineImage;
+    function GetAvailable: Boolean;
+    function GetReason: UnicodeString;
+  public
+    constructor Create(const Settings: TGocciaHostSettings);
+    destructor Destroy; override;
+    function NewEngine: TGocciaEngine;
+    property Settings: TGocciaHostSettings read FSettings;
+    { whether NewEngine clones (else it builds, Reason why) }
+    property Available: Boolean read GetAvailable;
+    property Reason: UnicodeString read GetReason;
+    property Image: TEngineImage read FImage;
+  end;
+
 { the recommended language profile: restricted, every compatibility switch off }
 function RecommendedProfile: TLangProfile;
+{ a new engine's settings as TGocciaEngine.Create leaves them: RecommendedProfile, an empty config object, timers exposed }
+function DefaultHostSettings: TGocciaHostSettings;
+function SameHostSettings(const A, B: TGocciaHostSettings): Boolean;
 { the read capability's project for an entry (ADR 0122): the nearest goccia config's directory above it, else its
   own directory, canonical }
 function DiscoverProjectRoot(const EntryFileName: string): string;
@@ -624,6 +680,21 @@ begin
   Result.Restricted := True;
 end;
 
+function DefaultHostSettings: TGocciaHostSettings;
+begin
+  Result := Default(TGocciaHostSettings);
+  Result.Profile := RecommendedProfile;
+  Result.ConfigJson := '{}';
+  Result.ExposeTimers := True;
+end;
+
+function SameHostSettings(const A, B: TGocciaHostSettings): Boolean;
+begin
+  Result := CompareByte(A.Profile, B.Profile, SizeOf(TLangProfile)) = 0;
+  Result := Result and (A.ConfigJson = B.ConfigJson) and (A.ExposeTimers = B.ExposeTimers) and
+    (A.TestMode = B.TestMode) and (A.Bare = B.Bare) and (A.Deterministic = B.Deterministic);
+end;
+
 constructor TGocciaEngine.Create;
 begin
   inherited Create;
@@ -632,6 +703,29 @@ begin
   FExposeTimers := True;
   EngineInit;
   { the heap's counters start at zero with it, so all it has run so far is set-up's (InitIntrinsics ends with one) }
+  FSetUpCollections := GCMinorCount + GCMajorCount;
+end;
+
+constructor TGocciaEngine.CreateFrom(Template: TGocciaEngineTemplate);
+var Err: UnicodeString;
+begin
+  inherited Create;
+  FTemplate := Template;
+  FProfile := Template.Settings.Profile;
+  FConfigJson := Template.Settings.ConfigJson;
+  FExposeTimers := Template.Settings.ExposeTimers;
+  FTestMode := Template.Settings.TestMode;
+  FBare := Template.Settings.Bare;
+  FDeterministic := Template.Settings.Deterministic;
+  if (Template.FImage <> nil) and Template.FImage.Clone(Err) then
+  begin
+    FCloned := True;
+    FHostReady := True;
+    FClonePending := True;
+  end
+  else
+    EngineInit;
+  { set-up's collections, the host's included for a clone (its image's counts are the set-up's) }
   FSetUpCollections := GCMinorCount + GCMajorCount;
 end;
 
@@ -949,11 +1043,9 @@ begin
   ModuleWarningHook := Value;
 end;
 
-destructor TGocciaEngine.Destroy;
+{ the thread's engine and the host's state around it freed (Destroy's, and an engine image's capture teardown) }
+procedure HostEngineDone(Deterministic: Boolean);
 begin
-  {$IFDEF GOCCIA_FAULT_INJECTION}
-  InjectFaultAt('engine-free');
-  {$ENDIF}
   ModuleWarningHook := nil;
   SetModuleCache(nil, nil);
   SetModuleContentCheck(nil);
@@ -965,7 +1057,7 @@ begin
   HostRandom := nil;
   HostClock := nil;
   TimeZoneOverride := '';
-  if FDeterministic then SetClockOverride(NaN, NaN);
+  if Deterministic then SetClockOverride(NaN, NaN);
   LimitsDisarm;
   SetMaxFrames(0);
   HostModulesDone;
@@ -974,6 +1066,14 @@ begin
   SnapshotDone;
   HeapObserving := False;
   EngineDone;
+end;
+
+destructor TGocciaEngine.Destroy;
+begin
+  {$IFDEF GOCCIA_FAULT_INJECTION}
+  InjectFaultAt('engine-free');
+  {$ENDIF}
+  HostEngineDone(FDeterministic);
   inherited Destroy;
 end;
 
@@ -1014,37 +1114,30 @@ begin
   Result := FRandoms[0].Fork(FRandomForks);
 end;
 
-function TGocciaEngine.InstallHost(var Err: UnicodeString): Boolean;
+{ the deterministic profile's clocks and time zone, before the host's globals: performance.timeOrigin is the clock
+  when they install }
+procedure DeterministicClocks;
+begin
+  SetClockOverride(TGocciaHostEnvironment.DeterministicEpochNanoseconds / 1000000,
+    TGocciaHostEnvironment.DeterministicMonotonicNanoseconds / 1000000);
+  TimeZoneOverride := TGocciaHostEnvironment.DeterministicTimeZone;
+  { the time origin under the profile's clocks (0) }
+  TimeOriginInit;
+end;
+
+{ the host's globals for these settings (InstallHost's, and an engine image's capture) }
+function InstallHostFor(const S: TGocciaHostSettings; var Err: UnicodeString): Boolean;
+begin
+  SetModuleLoadingUnsupported(S.Bare);
+  Result := InstallHostGlobals(S.Profile.ShadowRealm, S.TestMode, S.ConfigJson, Err, S.ExposeTimers, S.Bare,
+    not S.Profile.Restricted or S.Profile.AnnexB);
+end;
+
+{ what follows the host's globals: the built-in JSON.stringify taken, the set-up's leftovers cleared, and what it
+  made old }
+procedure FinishHostInstall;
 var J: TValue;
 begin
-  { before the host's globals: performance.timeOrigin is the clock when they install }
-  if FDeterministic then
-  begin
-    SetClockOverride(TGocciaHostEnvironment.DeterministicEpochNanoseconds / 1000000,
-      TGocciaHostEnvironment.DeterministicMonotonicNanoseconds / 1000000);
-    TimeZoneOverride := TGocciaHostEnvironment.DeterministicTimeZone;
-    SetLength(FRandoms, 1);
-    if FRandomRoot <> nil then FRandoms[0] := FRandomRoot
-    else FRandoms[0] := TGocciaSeededHostRandom.Create(TGocciaHostEnvironment.DeterministicSeed);
-    FRandomForks := 0;
-    HostRandom := NextRandom;
-    { the time origin under the profile's clocks (0) }
-    TimeOriginInit;
-  end
-  else
-    { the count of the seeds this process made keeps two engines seeded in the same nanosecond apart }
-    SeedMathRandom(FreshRandomSeed(QWord(PtrUInt(Self)), QWord(LongWord(InterLockedIncrement(MathRandomSeedCount)))));
-  { fetch() judges destinations by the capability set (none without one) }
-  if FHasCapabilities then SetFetchPolicy(FCapabilities, FFetchMaxResponseBytes, FFetchTransport)
-  else SetFetchPolicy(TGocciaCapabilities.None, FFetchMaxResponseBytes, FFetchTransport);
-  SetInspectDepth(FInspectDepth);
-  SetStackPathRoot(FDiagnosticPathRoot);
-  SetModuleLoadingUnsupported(FBare);
-  Result := InstallHostGlobals(FProfile.ShadowRealm, FTestMode, FConfigJson, Err, FExposeTimers, FBare,
-    not FProfile.Restricted or FProfile.AnnexB);
-  if Result and FHasCapabilities and FCapabilities.Grants(gcFFI) then Result := InstallFFI(FCapabilities, Err);
-  FHostReady := Result;
-  if not Result then Exit;
   if FirstInEngine(StringifyRootedGen) then AddRoot(@StringifyFn);
   StringifyFn := VUndefined;
   if GetV(GlobalObj, AtomOf('JSON'), J) and IsObject(J) and GetV(J, AtomOf('stringify'), J) and IsCallable(J) then
@@ -1055,7 +1148,70 @@ begin
   { the host's globals and preludes (URL, fetch, the <goccia:test> captures) old before the script runs, as
     InitIntrinsics leaves the engine's intrinsics; the testing API a runner installs after this is young }
   CollectMinor;
+end;
+
+{ the engine's own share of the install: Math.random's seed or the deterministic profile's stream, fetch's policy,
+  the inspect depth and the stack path root; the clocks too unless they are in place (a clone's image has them) }
+procedure TGocciaEngine.ApplyEngineSettings(Clocks: Boolean);
+begin
+  if FDeterministic then
+  begin
+    if Clocks then DeterministicClocks;
+    SetLength(FRandoms, 1);
+    if FRandomRoot <> nil then FRandoms[0] := FRandomRoot
+    else FRandoms[0] := TGocciaSeededHostRandom.Create(TGocciaHostEnvironment.DeterministicSeed);
+    FRandomForks := 0;
+    HostRandom := NextRandom;
+  end
+  else
+    { the count of the seeds this process made keeps two engines seeded in the same nanosecond apart }
+    SeedMathRandom(FreshRandomSeed(QWord(PtrUInt(Self)), QWord(LongWord(InterLockedIncrement(MathRandomSeedCount)))));
+  { fetch() judges destinations by the capability set (none without one) }
+  if FHasCapabilities then SetFetchPolicy(FCapabilities, FFetchMaxResponseBytes, FFetchTransport)
+  else SetFetchPolicy(TGocciaCapabilities.None, FFetchMaxResponseBytes, FFetchTransport);
+  SetInspectDepth(FInspectDepth);
+  SetStackPathRoot(FDiagnosticPathRoot);
+  SetModuleLoadingUnsupported(FBare);
+end;
+
+function TGocciaEngine.HostSettings: TGocciaHostSettings;
+begin
+  Result.Profile := FProfile;
+  Result.ConfigJson := FConfigJson;
+  Result.ExposeTimers := FExposeTimers;
+  Result.TestMode := FTestMode;
+  Result.Bare := FBare;
+  Result.Deterministic := FDeterministic;
+end;
+
+function TGocciaEngine.InstallHost(var Err: UnicodeString): Boolean;
+begin
+  ApplyEngineSettings(True);
+  Result := InstallHostFor(HostSettings, Err);
+  if Result and FHasCapabilities and FCapabilities.Grants(gcFFI) then Result := InstallFFI(FCapabilities, Err);
+  FHostReady := Result;
+  if not Result then Exit;
+  FinishHostInstall;
   Inc(FSetUpCollections);
+end;
+
+function TGocciaEngine.FinishClonedHost(var Err: UnicodeString): Boolean;
+begin
+  FClonePending := False;
+  if not SameHostSettings(HostSettings, FTemplate.Settings) then
+  begin
+    { a setting the template fixes changed after NewEngine: the engine is built with the engine's own instead }
+    EngineDone;
+    EngineInit;
+    FCloned := False;
+    FHostReady := False;
+    FSetUpCollections := GCMinorCount + GCMajorCount;
+    Exit(InstallHost(Err));
+  end;
+  ApplyEngineSettings(False);
+  Result := True;
+  if FHasCapabilities and FCapabilities.Grants(gcFFI) then Result := InstallFFI(FCapabilities, Err);
+  FHostReady := Result;
 end;
 
 { the host prepared for a load of its own before the run, under the script's language profile (a module it evaluates
@@ -1072,6 +1228,7 @@ end;
 
 function TGocciaEngine.PrepareHost(var Err: UnicodeString): Boolean;
 begin
+  if FClonePending then Exit(FinishClonedHost(Err));
   if FHostReady then Exit(True);
   Result := InstallHost(Err);
 end;
@@ -2079,6 +2236,60 @@ begin
   PushRoot(Reason);
   Result := ThrownText(RootAt(TempTop - 1));
   PopRoots(1);
+end;
+
+
+{ ---- engine templates (ADR 0274) ---- }
+
+{ an engine image's build: the engine with the template's settings and its host installed, as InstallHost installs it
+  for an engine with no capabilities, limits or callbacks; each input copied first, so the engine keeps nothing that
+  is not its own }
+function BuildHostImage(Data: Pointer; var Err: UnicodeString): Boolean;
+var S: TGocciaHostSettings;
+begin
+  S := TGocciaHostSettings(Data^);
+  SetString(S.ConfigJson, PWideChar(TGocciaHostSettings(Data^).ConfigJson), Length(TGocciaHostSettings(Data^).ConfigJson));
+  EngineInit;
+  if S.Deterministic then DeterministicClocks
+  else SeedMathRandom(1);   { each clone takes a fresh seed (ApplyEngineSettings) }
+  SetFetchPolicy(TGocciaCapabilities.None, 0, nil);
+  SetInspectDepth(0);
+  SetStackPathRoot('');
+  Result := InstallHostFor(S, Err);
+  if Result then FinishHostInstall;
+end;
+
+procedure TeardownHostImage(Data: Pointer);
+begin
+  HostEngineDone(TGocciaHostSettings(Data^).Deterministic);
+end;
+
+constructor TGocciaEngineTemplate.Create(const Settings: TGocciaHostSettings);
+begin
+  inherited Create;
+  FSettings := Settings;
+  FImage := TEngineImage.Create(@BuildHostImage, @TeardownHostImage, @FSettings);
+end;
+
+destructor TGocciaEngineTemplate.Destroy;
+begin
+  FImage.Free;
+  inherited Destroy;
+end;
+
+function TGocciaEngineTemplate.GetAvailable: Boolean;
+begin
+  Result := (FImage <> nil) and FImage.Available;
+end;
+
+function TGocciaEngineTemplate.GetReason: UnicodeString;
+begin
+  if FImage = nil then Result := 'no image' else Result := FImage.Reason;
+end;
+
+function TGocciaEngineTemplate.NewEngine: TGocciaEngine;
+begin
+  Result := TGocciaEngine.CreateFrom(Self);
 end;
 
 initialization
