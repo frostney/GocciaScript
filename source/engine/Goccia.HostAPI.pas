@@ -318,6 +318,11 @@ begin
   Result := Result + ']';
 end;
 
+var
+  { InfoJson's text for each gcStress value ('' not built yet), for every thread of the process, under InfoJsonLock }
+  InfoJsonCache: array[Boolean] of UnicodeString;
+  InfoJsonLock: TRTLCriticalSection;
+
 { the build facts host.js reads: Goccia.version, commit, build, spec and proposal }
 function InfoJson: UnicodeString;
 
@@ -330,11 +335,27 @@ function InfoJson: UnicodeString;
     if GCStress or GCVerify then Result := 'true' else Result := 'false';
   end;
 
+var Stress: Boolean;
 begin
+  { the text is the same for every engine of the process but for gcStress: built once for each value (every engine's
+    host install reads it, and building it was about a twentieth of an engine's set-up) }
+  Stress := GCStress or GCVerify;
+  EnterCriticalSection(InfoJsonLock);
+  try
+    if InfoJsonCache[Stress] <> '' then Exit(InfoJsonCache[Stress]);
+  finally
+    LeaveCriticalSection(InfoJsonLock);
+  end;
   Result := '{"version":' + JsonStr(UnicodeString(GetVersion)) + ',"commit":' + JsonStr(UnicodeString(GetCommit)) +
     ',"date":' + JsonStr(UnicodeString(GetBuildDate)) + ',"os":' + JsonStr(UnicodeString(GetBuildOS)) +
     ',"arch":' + JsonStr(UnicodeString(GetBuildArch)) + ',"gcStress":' + GCStressText +
     ',"spec":' + GroupsJson(SpecFeatureGroups) + ',"proposal":' + GroupsJson(ProposalFeatureGroups) + '}';
+  EnterCriticalSection(InfoJsonLock);
+  try
+    InfoJsonCache[Stress] := Result;
+  finally
+    LeaveCriticalSection(InfoJsonLock);
+  end;
 end;
 
 { Goccia.gc(): a full collection, the nursery first }
@@ -356,11 +377,21 @@ end;
 { Goccia.gc.suggestedMaxBytes, and the ceiling without --max-memory or goccia.json max-memory: half of the memory
   available to the process (a Linux cgroup's limit, else physical memory; MemoryDetection), at most 8 GB (700 MB on a
   32-bit build) (docs/built-ins.md) }
+var
+  { DefaultHeapCeiling's value once the process has read it (0 not yet): the memory available is read once per process,
+    not by every engine's set-up (on Linux that reads /proc/self/mountinfo and the cgroup files, about a twelfth of an
+    engine's set-up) }
+  DefaultCeilingRead: Int64 = 0;
+
 function DefaultHeapCeiling: Int64;
 const Cap = {$IFDEF CPU64}Int64(8) * 1024 * 1024 * 1024{$ELSE}Int64(700) * 1024 * 1024{$ENDIF};
 begin
+  Result := InterlockedCompareExchange64(DefaultCeilingRead, 0, 0);
+  if Result > 0 then Exit;
   Result := GetAvailableMemoryBytes div 2;
   if (Result <= 0) or (Result > Cap) then Result := Cap;
+  { two threads that read it at once store the same value; the first store stays }
+  InterlockedCompareExchange64(DefaultCeilingRead, Result, 0);
 end;
 
 function Host_GCSuggestedMaxBytes(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
@@ -4771,6 +4802,7 @@ begin
 end;
 
 initialization
+  InitCriticalSection(InfoJsonLock);
   RegisterThreadvarCleanup(@GocciaHostAPIThreadvarCleanup);
   { a module load failure records the path its missing module resolved to }
   TakeLoadFailureResolved := @TakeResolveCandidate;
@@ -4779,4 +4811,5 @@ initialization
   BoolToStr(True, True);
 finalization
   HostModulesDone;
+  DoneCriticalSection(InfoJsonLock);
 end.
