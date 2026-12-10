@@ -3516,6 +3516,14 @@ console.log("--max-memory (builtin result builders survive mid-build collections
 // try/catch, an async function, a promise executor, Promise.all's and
 // Promise.race's iteration, an async generator's finally run by
 // `for await ... break`, and an async generator's own await.
+//
+// A shape has to catch the refusal at every await it reaches, or the run can
+// end without the error: in an async generator `yield` awaits its operand
+// (ES2026 §27.5.3.7 Yield), and a refusal met where a job resumes the
+// generator from that await is thrown at the `yield`. Uncaught there it ends
+// the generator, every later next() answers done, and the script, which
+// allocates nothing more, exits 0 (#2956). So the await shape catches around
+// its `yield` as well as around its own await.
 {
   const hold = 'for (const j of Array(1000).keys()) keep.push({ j, s: "x" + j });';
   const loop = "for (const _ of Array(100000).keys())";
@@ -3543,7 +3551,7 @@ console.log("--max-memory (builtin result builders survive mid-build collections
     ],
     [
       "async generator await",
-      `const keep = []; const grow = async () => { ${hold} }; const obj = { async *g() { ${loop} { let r; try { r = await grow(); } catch (e) { r = 0; } if (r === "WRONG") throw new Error("an await resumed with the next request's value"); yield r; } } }; const main = async () => { const it = obj.g(); ${loop} { try { await it.next("WRONG"); } catch (e) { if (!(e instanceof RangeError)) throw e; } } }; main();\n`,
+      `const keep = []; const grow = async () => { ${hold} }; const obj = { async *g() { ${loop} { let r; try { r = await grow(); } catch (e) { r = 0; } if (r === "WRONG") throw new Error("an await resumed with the next request's value"); try { yield r; } catch (e) { if (!(e instanceof RangeError)) throw e; } } } }; const main = async () => { const it = obj.g(); ${loop} { try { await it.next("WRONG"); } catch (e) { if (!(e instanceof RangeError)) throw e; } } }; main();\n`,
     ],
   ];
 
