@@ -117,7 +117,7 @@ test("members of other names leave each later initializer its values", () => {
   expect([...E]).toEqual([["a", 1], ["%this", 2], ["1", 3], ["__proto__", 4], ["a b", 5], ["b", 5]]);
 });
 
-test("an enum in a function binds only its identifier-named members", () => {
+test("an enum in a function keeps its identifier-named members bound after a member of another name", () => {
   const make = () => {
     enum E { "%this" = 1, A = 2, B = A + 1 }
     return [...E];
@@ -126,7 +126,7 @@ test("an enum in a function binds only its identifier-named members", () => {
   expect(make()).toEqual([["%this", 1], ["A", 2], ["B", 3]]);
 });
 
-test("an enum in a block binds only its identifier-named members", () => {
+test("an enum in a block keeps its identifier-named members bound after a member of another name", () => {
   let entries;
   {
     enum E { "%home" = 1, A = 2, B = A + 1 }

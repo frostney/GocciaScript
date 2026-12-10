@@ -112,7 +112,7 @@ test("a member that a later initializer deleted takes no value from Object.proto
   try {
     expect(() => {
       enum E { enumMemberInherited = 1, B = (delete E.enumMemberInherited, 2) }
-    }).toThrow(TypeError);
+    }).toThrow(new TypeError("Enum member 'enumMemberInherited' was deleted before the enum was made"));
   } finally {
     delete Object.prototype.enumMemberInherited;
   }
@@ -126,6 +126,19 @@ test("a member that a later initializer deleted is not read through a prototype 
       a = 1,
       B = (Object.setPrototypeOf(E, new Proxy({}, { get(t, k) { asked.push(k); return 7; } })), delete E.a, 2),
     }
-  }).toThrow(TypeError);
+  }).toThrow(new TypeError("Enum member 'a' was deleted before the enum was made"));
   expect(asked).toEqual([]);
+});
+
+test("a declaration evaluated many times gives the same members in the same order each time", () => {
+  const make = () => {
+    enum E { b = 1, "10" = 2, "" = 3, __proto__ = 4 }
+    return E;
+  };
+  const made = Array.from({ length: 5000 }, () => make());
+  const last = made[made.length - 1];
+
+  expect([...last]).toEqual([["b", 1], ["10", 2], ["", 3], ["__proto__", 4]]);
+  expect(Object.getOwnPropertyNames(last)).toEqual(["10", "b", "", "__proto__"]);
+  expect(Object.getPrototypeOf(last)).toBe(null);
 });

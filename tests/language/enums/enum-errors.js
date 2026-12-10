@@ -77,3 +77,14 @@ test("a member that a later initializer deleted through the enum's name is refus
     enum E { A = 1, B = (delete E.A, 2) }
   }).toThrow(new TypeError("Enum member 'A' was deleted before the enum was made"));
 });
+
+test("a declaration evaluated many times still refuses a member once an initializer froze the object the enum's name refers to", () => {
+  const make = (freeze) => {
+    enum E { A = (freeze ? Object.freeze(E) : 0, 1), B = 2 }
+    return E;
+  };
+  const made = Array.from({ length: 5000 }, () => make(false));
+
+  expect([...made[made.length - 1]]).toEqual([["A", 1], ["B", 2]]);
+  expect(() => make(true)).toThrow(TypeError);
+});

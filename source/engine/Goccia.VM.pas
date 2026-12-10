@@ -8246,8 +8246,9 @@ begin
   Result := True;
 end;
 
-{ 7.3.6 CreateDataPropertyOrThrow: a class field's (opDefField, opDefFieldC) and a prelude's (opDefFieldC, the
-  compiler's CreateDataPropertyOrThrow(O, P, V)); nothing on the prototype chain is consulted }
+{ 7.3.6 CreateDataPropertyOrThrow: a class field's (opDefField, opDefFieldC), an enum member's (opDefField) and a
+  prelude's (opDefFieldC, the compiler's CreateDataPropertyOrThrow(O, P, V)); nothing on the prototype chain is
+  consulted }
 function CreateDataPropOrThrow(Obj: TValue; Key: PStr; V: TValue): Boolean;
 var O: PObj; CI: Integer; Idx: Int64;
 begin
@@ -9282,7 +9283,8 @@ end;
   templates skip the checks (FastLoop hands these instructions to Execute for a loaded template, the baseline JIT
   exits to the interpreter for them, the optimizing tier leaves such templates alone). opDefField is the exception:
   every tier checks its receiver is an object (FastLoop and the baseline JIT inline, their slow path in JH_DefField,
-  the optimizing tier's receiver guard), so a class's field initializers keep the fast tiers. ---- }
+  the optimizing tier's receiver guard), so a class's field initializers and an enum's members keep the fast
+  tiers. ---- }
 
 { a dense array (no length past its elements) }
 function OpdArray(V: TValue): Boolean;

@@ -1192,7 +1192,7 @@
   // [name, value] entries in declaration order ("for each declared enum member, in document order", which no
   // object's own-key order keeps) and Symbol.toStringTag the name. An initializer reaches the scratch object through
   // the enum's name and can delete a member from it: such a name is a TypeError, never read from the prototype chain
-  var ownKeys = Reflect.ownKeys, preventExtensions = Object.preventExtensions, ArrayValues = Array.prototype.values;
+  var preventExtensions = Object.preventExtensions, ArrayValues = Array.prototype.values;
   var SymToStringTag = Symbol.toStringTag;
   function enumFinalize(scratch, name, names) {
     var e = create(null), entries = [];
