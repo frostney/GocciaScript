@@ -185,7 +185,7 @@ A descriptor is a `TPropDesc` record with a `Has*` flag per field, so "absent" a
 
 ### Failed Writes and Deletes
 
-`DeleteIfConfigurable` returns `False` for a non-configurable property. In strict code a `delete` that returns `false` throws `TypeError` (ES2026 §13.5.1.2), and a failed `[[Set]]` (a read-only property, a setter-less accessor, a non-extensible object) throws `TypeError` that names the reason: "Cannot add property 'b', object is not extensible", "Cannot assign to read only property 'a' of object", or "Cannot set property x of #<Object> which has only a getter" (the object named by its constructor, as V8 writes it, so GocciaRunner's suggestions match). A failed prototype write names its own reason too ("Cyclic `__proto__` value", "#<Object> is not extensible"). All code is strict unless script source enables `--compat-non-strict-mode`; then non-strict functions keep the `false` result and silent write, as the body of a function the `Function` constructor made does in every profile unless it says `"use strict"` ([Strictness Guarantees](language.md#strictness-guarantees)). Module code is always strict.
+`DeleteIfConfigurable` returns `False` for a non-configurable property. In strict code a `delete` that returns `false` throws `TypeError` (ES2026 §13.5.1.2), and a failed `[[Set]]` (a read-only property, a setter-less accessor, a non-extensible object) throws `TypeError` that names the reason: "Cannot add property 'b', object is not extensible", "Cannot assign to read only property 'a' of object", or "Cannot set property x of #<Object> which has only a getter" (the object named by its constructor, as V8 writes it, so GocciaRunner's suggestions match). A failed prototype write names its own reason too ("Cyclic `__proto__` value", "#<Object> is not extensible"). Non-strict code keeps the `false` result and the silent write: script source under `--compat-non-strict-mode` and, in every profile, the body of a function that the `Function` constructor or one of its generator and async counterparts made, unless it says `"use strict"` ([Strictness Guarantees](language.md#strictness-guarantees)). All other code is strict, a module's own code always.
 
 ## Type Conversion
 
@@ -256,7 +256,7 @@ TNativeFn = function(Args: PValue; Argc: Integer; var Result: TValue): Boolean;
 | Arrow function | the enclosing function's `this`, read through the upvalue `%this` |
 | Async and generator forms | as the non-async, non-generator form |
 
-Strict functions receive `undefined` for a call without a receiver. A non-strict function (script source with `--compat-non-strict-mode`, or a function the `Function` constructor made from a body without `"use strict"`) gets the global object for an `undefined` or `null` receiver and a wrapper for a primitive one (ES2026 §10.2.1.2 OrdinaryCallBindThis).
+Strict functions receive `undefined` for a call without a receiver. A non-strict function (script source with `--compat-non-strict-mode`, or a function that the `Function` constructor or one of its generator and async counterparts made from a body without `"use strict"`) gets the global object for an `undefined` or `null` receiver and a wrapper for a primitive one (ES2026 §10.2.1.2 OrdinaryCallBindThis).
 
 ### Classes and Private Names
 
