@@ -13,7 +13,8 @@ procedure InitBuiltins2;
 implementation
 
 uses
-  SysUtils, Math, BigInteger, Goccia.Core, Goccia.Instructions, Goccia.VM, Goccia.BigIntV, Goccia.Typed, Goccia.Builtins;
+  SysUtils, Math, BigInteger, Goccia.Core, Goccia.Instructions, Goccia.VM, Goccia.BigIntV, Goccia.Typed, Goccia.Builtins,
+  Goccia.ThreadState;
 
 type
   TArgs = PValue;
@@ -640,5 +641,8 @@ begin
   DefineNative(DataViewProto, 'setFloat32', DV_SetFloat32, 2);
   DefineNative(DataViewProto, 'setFloat64', DV_SetFloat64, 2);
 end;
+
+initialization
+  {$I Goccia.Builtins2.ThreadState.inc}
 
 end.

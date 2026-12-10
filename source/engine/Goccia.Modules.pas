@@ -226,7 +226,8 @@ uses
   SysUtils, Classes, Generics.Collections, FileUtils, Goccia.Error.Messages, Goccia.Error.Suggestions, Goccia.VM,
   Goccia.Weak, Goccia.Lazy,
   Goccia.Compiler, Goccia.Eval, Goccia.FileExtensions, Goccia.ModuleResolver, Goccia.Promise,
-  Goccia.ThreadCleanupRegistry, TextEncoding, Goccia.EngineFault, Goccia.DiagnosticPaths, Goccia.Bytecode.Profile, SHA256;
+  Goccia.ThreadCleanupRegistry, TextEncoding, Goccia.EngineFault, Goccia.DiagnosticPaths, Goccia.Bytecode.Profile, SHA256,
+  Goccia.ThreadState;
 
 
 const
@@ -3185,6 +3186,7 @@ begin
 end;
 
 initialization
+  {$I Goccia.Modules.ThreadState.inc}
   RegisterThreadvarCleanup(@GocciaModulesThreadvarCleanup);
   InitCriticalSection(StoredArtifactsLock);
   StoredArtifacts := TDictionary<RawByteString, Byte>.Create;

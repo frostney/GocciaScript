@@ -120,7 +120,8 @@ threadvar
 implementation
 
 uses
-  TypInfo, Goccia.SourceSpan, Goccia.Coverage, Goccia.Types.LocalType, Goccia.Profiler.Compile, Goccia.VM, Goccia.Lazy, Goccia.PreParse, Goccia.ThreadCleanupRegistry;
+  TypInfo, Goccia.SourceSpan, Goccia.Coverage, Goccia.Types.LocalType, Goccia.Profiler.Compile, Goccia.VM, Goccia.Lazy, Goccia.PreParse, Goccia.ThreadCleanupRegistry,
+  Goccia.ThreadState;
 
 type
   { an expression that makes a closure (a function, arrow, method, accessor or class) }
@@ -10035,5 +10036,6 @@ begin
 end;
 
 initialization
+  {$I Goccia.Compiler.ThreadState.inc}
   RegisterThreadvarCleanup(@GocciaCompilerThreadvarCleanup);
 end.

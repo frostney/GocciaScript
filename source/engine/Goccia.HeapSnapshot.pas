@@ -58,7 +58,8 @@ implementation
 
 uses
   Generics.Collections, Math, BigInteger, Goccia.VM, Goccia.ObjModel, Goccia.BigIntV, Goccia.Builtins, Goccia.Builtins3, Goccia.Eval,
-  Goccia.Modules, Goccia.ThreadCleanupRegistry, Goccia.DiagnosticPaths, Goccia.LazySetup;
+  Goccia.Modules, Goccia.ThreadCleanupRegistry, Goccia.DiagnosticPaths, Goccia.LazySetup,
+  Goccia.ThreadState;
 
 const
   SNAP_MAGIC = $32484732;   { '2GH2' }
@@ -1553,5 +1554,6 @@ begin
 end;
 
 initialization
+  {$I Goccia.HeapSnapshot.ThreadState.inc}
   RegisterThreadvarCleanup(@GocciaHeapSnapshotThreadvarCleanup);
 end.

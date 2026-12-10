@@ -70,7 +70,8 @@ function LazyMapIntrinsic(GF, GT: Integer; V: TValue; var R: TValue): Boolean;
 implementation
 
 uses
-  SysUtils, Goccia.VM, Goccia.ObjModel, Goccia.Promise, Goccia.RegExpV;
+  SysUtils, Goccia.VM, Goccia.ObjModel, Goccia.Promise, Goccia.RegExpV,
+  Goccia.ThreadState;
 
 const
   { an entry: the object, its key (an atom), the group, the attributes the property ends with, the slot's value and
@@ -577,5 +578,8 @@ begin
   Result := RootAt(TempTop - 1);
   PopRoots(1);
 end;
+
+initialization
+  {$I Goccia.LazySetup.ThreadState.inc}
 
 end.

@@ -59,7 +59,8 @@ uses
   FileUtils,
   StringBuffer,
 
-  Goccia.ThreadCleanupRegistry;
+  Goccia.ThreadCleanupRegistry,
+  Goccia.ThreadState;
 
 const
   EXTERNAL_DIAGNOSTIC_PATH = '<external>/';
@@ -353,6 +354,7 @@ begin
 end;
 
 initialization
+  {$I Goccia.DiagnosticPaths.ThreadState.inc}
   RegisterThreadvarCleanup(@ClearStackPathState);
 
 end.

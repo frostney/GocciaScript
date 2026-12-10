@@ -32,8 +32,11 @@ procedure EngineInit(NurseryBytes: SizeInt = 0);
 procedure InitIntrinsics;
 { frees this thread's engine; values, templates and closures from it are invalid afterwards }
 procedure EngineDone;
-{ PROTOTYPE: the per-thread part of EngineInit, for an engine cloned into this thread }
+{ the per-thread part of EngineInit, for an engine cloned into this thread (Goccia.Clone, ADR 0274): the floating-point
+  masks, the stacks and stack guard, the JIT's state and the time origin; EngineAttachedVars lists the threadvars it
+  sets, which an engine image leaves out }
 procedure EngineAttachClone;
+function EngineAttachedVars: TArray<Pointer>;
 { parses, compiles and runs Source as a script, then the microtasks it queued; Err gets an uncaught error's
   message }
 function EngineRunScript(const Source, FileName: UnicodeString; var Err: UnicodeString): Boolean;
@@ -63,6 +66,11 @@ begin
   HeapAttachClone;
   VMAttachClone;
   TimeOriginInit;
+end;
+
+function EngineAttachedVars: TArray<Pointer>;
+begin
+  Result := Concat(HeapAttachedVars, VMAttachedVars);
 end;
 
 procedure InitIntrinsics;

@@ -994,7 +994,8 @@ uses
   Goccia.Error.Suggestions,
   Goccia.FileExtensions,
   Goccia.Keywords.Contextual,
-  Goccia.Keywords.Reserved;
+  Goccia.Keywords.Reserved,
+  Goccia.ThreadState;
 
 function IsInOptionalChain(AExpr: TGocciaExpression): Boolean; forward;
 
@@ -20338,5 +20339,8 @@ begin
     EndScanLexicalState(ScanState);
   end;
 end;
+
+initialization
+  {$I Goccia.Parser.ThreadState.inc}
 
 end.

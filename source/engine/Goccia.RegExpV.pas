@@ -32,7 +32,8 @@ implementation
 
 uses
   Goccia.RegExp.&Program, Goccia.RegExp.Compiler, Goccia.RegExp.Engine, Goccia.Regex, Goccia.Instructions,
-  Goccia.Snapshot, Goccia.ThreadCleanupRegistry, Goccia.Error.Messages, Goccia.EngineFault;
+  Goccia.Snapshot, Goccia.ThreadCleanupRegistry, Goccia.Error.Messages, Goccia.EngineFault,
+  Goccia.ThreadState;
 
 {$I Goccia.RegExpPrelude.inc}
 
@@ -1703,5 +1704,6 @@ begin
 end;
 
 initialization
+  {$I Goccia.RegExpV.ThreadState.inc}
   RegisterThreadvarCleanup(@GocciaRegExpVThreadvarCleanup);
 end.

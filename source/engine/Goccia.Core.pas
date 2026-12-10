@@ -314,8 +314,11 @@ threadvar
 
 function CurrentInterruptWord: PLongInt; noinline;
 procedure HeapInit(NurseryBytes: SizeInt);
-{ PROTOTYPE: a cloned engine's own temp root stack }
+{ an engine cloned into this thread (Goccia.Clone, ADR 0274): what HeapInit makes for the thread rather than for the
+  engine (the temp root stack, the native stack guard) made again; HeapAttachedVars lists the threadvars it and
+  TimeOriginInit set, which an engine image leaves out }
 procedure HeapAttachClone;
+function HeapAttachedVars: TArray<Pointer>;
 { The engines a thread has had: once-per-engine set-up (registering a root) keeps the generation it ran for, so a
   thread's next engine (after EngineDone) runs it again. FirstInEngine: whether Gen is not this engine's yet (and
   makes it so); SameEngine: whether it is. Not inline (a threadvar read across units, tlsscan.py). }
@@ -748,7 +751,8 @@ implementation
 
 uses
   {$IFDEF UNIX}BaseUnix,{$ENDIF} NumericText, TimingUtils, NativeStackBounds, Goccia.ThreadCleanupRegistry, Goccia.NumberExponentiation,
-  Goccia.EngineFault, Goccia.CMath;
+  Goccia.EngineFault, Goccia.CMath,
+  Goccia.ThreadState;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
   (`call U_$...`, for the AFL build, -Aas): called through a local copy, it is called through a register }
@@ -1265,8 +1269,19 @@ end;
 
 procedure HeapAttachClone;
 begin
+  {$IFDEF CPUWASM}
+  raise Exception.Create('an engine image cannot be cloned on WebAssembly');
+  {$ELSE}
   TempRoots := OSAllocZeroed(TEMP_ROOTS_MAX * SizeOf(TValue));
+  if TempRoots = nil then raise EOutOfMemory.Create('cannot reserve the temp root stack');
   TempTop := 0;
+  StackGuardInit;
+  {$ENDIF}
+end;
+
+function HeapAttachedVars: TArray<Pointer>;
+begin
+  Result := [@TempRoots, @TempTop, @NativeStackLimit, @TimeOriginMs, @TimeOriginMonoNs];
 end;
 
 procedure HeapInit(NurseryBytes: SizeInt);
@@ -3973,6 +3988,7 @@ begin
 end;
 
 initialization
+  {$I Goccia.Core.ThreadState.inc}
   InitCriticalSection(GCFinalizeHooksLock);
   RegisterThreadvarCleanup(@GocciaCoreThreadvarCleanup);
 

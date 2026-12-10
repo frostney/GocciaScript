@@ -18,7 +18,8 @@ function SymbolRegistryObject: TValue;
 implementation
 
 uses
-  SysUtils, Math, DateUtils, TimingUtils, Goccia.VM, Goccia.Builtins, Goccia.EngineFault;
+  SysUtils, Math, DateUtils, TimingUtils, Goccia.VM, Goccia.Builtins, Goccia.EngineFault,
+  Goccia.ThreadState;
 
 const
   okDate = 18;
@@ -891,5 +892,8 @@ begin
   N(Scratch, 'has', Reflect_Has, 2);
   N(Scratch, 'getPrototypeOf', Reflect_GetPrototypeOf, 1);
 end;
+
+initialization
+  {$I Goccia.Builtins3.ThreadState.inc}
 
 end.

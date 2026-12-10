@@ -326,7 +326,8 @@ procedure ForgetRetiredShapes;
 implementation
 
 uses
-  Math, SysUtils, Goccia.ThreadCleanupRegistry;
+  Math, SysUtils, Goccia.ThreadCleanupRegistry,
+  Goccia.ThreadState;
 
 function Ins(Op: TOp; A, B: Integer; C: Integer): QWord; inline;
 begin
@@ -385,6 +386,9 @@ begin
       begin
         T^.ICs[J].Shape := nil;
         T^.ICs[J].NewShape := nil;
+        { and the epoch it was made in (opSetProp's Depth): a forgotten transition keeps nothing of when it was made,
+          so an engine image's captures, whose epochs differ, hold the same bytes (ADR 0274) }
+        T^.ICs[J].Depth := 0;
       end;
   end;
 end;
@@ -479,6 +483,7 @@ begin
 end;
 
 initialization
+  {$I Goccia.Instructions.ThreadState.inc}
   RegisterThreadvarCleanup(@GocciaInstructionsThreadvarCleanup);
   ProtoChangeHook := @ForgetAddTransitions;
 end.

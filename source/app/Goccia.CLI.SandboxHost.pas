@@ -176,6 +176,7 @@ const
 
 threadvar
   { the run this thread is carrying out: a nested run's parent }
+  { thread-owned: set before the run's engine exists }
   CurrentRun: TGocciaSandboxRun;
 
 type

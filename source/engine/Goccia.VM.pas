@@ -291,8 +291,10 @@ var ICHit0, ICHitOther, ICMissN, ICMissFill, ICMissDepthFail: Int64;
   PrevOp: Integer;
   ICWhy: array[0..7] of Int64;   { 0 dict receiver, 1 index key, 2 absent, 3 accessor, 4 virtual, 5 dict/deep proto, 6 proxy, 7 fn prototype }
 procedure VMInit;
-{ PROTOTYPE: a cloned engine's own stacks, stack guard and JIT state }
+{ an engine cloned into this thread (Goccia.Clone, ADR 0274): what VMInit makes for the thread rather than for the
+  engine (the register and frame stacks, whether the JIT runs here) made again; VMAttachedVars lists those threadvars }
 procedure VMAttachClone;
+function VMAttachedVars: TArray<Pointer>;
 { the JIT compiles on one thread only (its emitter's buffers are shared): the thread that loaded Goccia.VM, until a
   host that runs its engine on another thread hands compiling to that one. Only while no other thread compiles.
   A run on any other thread runs in the interpreter: from that thread's first engine (VMInit) and from each time its
@@ -755,7 +757,8 @@ implementation
 uses
   {$IFDEF LINUX}Syscall, {$ENDIF}Classes, NumericText, NativeStackBounds, Goccia.Coverage, Goccia.Error.Messages,
   Goccia.Error.Suggestions, Goccia.NativeLimits, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, Goccia.DiagnosticPaths,
-  Goccia.LazySetup;
+  Goccia.LazySetup,
+  Goccia.ThreadState;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
   (`call U_$...`, for the AFL build, -Aas): called through a local copy, it is called through a register }
@@ -13101,10 +13104,28 @@ end;
 
 procedure VMAttachClone;
 begin
-  StackGuardInit;
+  {$IFDEF CPUWASM}
+  raise Exception.Create('an engine image cannot be cloned on WebAssembly');
+  {$ELSE}
   VStack := OSAllocReserved(STACK_CAP * SizeOf(TValue));
+  if VStack = nil then raise EOutOfMemory.Create('cannot reserve the register stack');
   Frames := OSAllocReserved(FRAME_CAP * SizeOf(TFrame));
+  if Frames = nil then raise EOutOfMemory.Create('cannot reserve the call frame stack');
   JitBlocked := JitBlockedNow;
+  { the re-entry floor from this thread's stack guard (HeapAttachClone's StackGuardInit), as the image's set-up had it }
+  ReentryFloor := 0;
+  ReentryBackstop := 0;
+  if ReentryFloorSet then SetReentryFloor;
+  {$ENDIF}
+end;
+
+function VMAttachedVars: TArray<Pointer>;
+begin
+  {$IFDEF CPUWASM}
+  Result := [@VStack, @JitBlocked, @ReentryFloor, @ReentryBackstop];
+  {$ELSE}
+  Result := [@VStack, @Frames, @JitBlocked, @ReentryFloor, @ReentryBackstop];
+  {$ENDIF}
 end;
 
 procedure VMInit;
@@ -13335,6 +13356,7 @@ begin
 end;
 
 initialization
+  {$I Goccia.VM.ThreadState.inc}
   RegisterThreadvarCleanup(@GocciaVMThreadvarCleanup);
   BigIntegerAbortCheck := @BigAbortCheck;
   FreeJitStateHook := @FreeTemplateJitState;
