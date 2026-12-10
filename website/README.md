@@ -203,14 +203,15 @@ Two settings live outside this repo:
   other caller on the build host:
   - the ignore step fails toward building, which costs build minutes;
   - the vendoring step (`scripts/fetch-binaries.ts`) does not fail when GitHub
-    refuses its release list. It vendors the tags the live site's
-    `/api/versions` lists, and `nightly`, from their release download
-    addresses, which that limit does not count, and logs one warning that it
-    did. Those archives are not checked against GitHub's digests, and such a
-    build cannot pick up a release newer than the live site serves; the
-    ignore step builds again once GitHub's newest stable release is missing
-    from the site. Only when the site's list cannot be read either does the
-    build fail, naming both refusals.
+    refuses its release list. It vendors the plain version tags the live
+    site's `/api/versions` lists, picked by the same precedence rule, and
+    `nightly`, from their release download addresses, which that limit does
+    not count, and logs one warning that it did. Those archives are not
+    checked against GitHub's digests, and such a build cannot pick up a
+    release newer than the live site serves; the ignore step builds again
+    once GitHub's newest stable release is missing from the site. Only when
+    the site's list cannot be read either does the build fail, naming both
+    refusals.
 - **GitHub → repository → Secrets → `VERCEL_DEPLOY_HOOK_URL`**: a Vercel deploy
   hook for the production branch (Vercel → project → Settings → Git → Deploy
   Hooks). Treat the URL as a credential. Without the secret the workflow step

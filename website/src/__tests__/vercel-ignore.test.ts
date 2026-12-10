@@ -339,14 +339,15 @@ describe("release freshness — the GitHub token", () => {
     writeFileSync(
       curl,
       `#!/bin/bash
-url="" token="none" write_out=""
+url="" token="none" write_out="" retried="no"
 while [ $# -gt 0 ]; do
   case "$1" in
     -H)
       case "$2" in "Authorization: Bearer "*) token="\${2#Authorization: Bearer }" ;; esac
       shift 2 ;;
     -w) write_out="$2"; shift 2 ;;
-    --max-time | --retry) shift 2 ;;
+    --retry) retried="yes"; shift 2 ;;
+    --max-time) shift 2 ;;
     -*) shift ;;
     *) url="$1"; shift ;;
   esac
@@ -355,6 +356,11 @@ printf '%s %s\\n' "$url" "$token" >> "$STUB_REQUEST_LOG"
 case "$url" in
   https://api.github.com/*)
     if [ "$token" = "none" ]; then status="$STUB_STATUS_WITHOUT_TOKEN"; else status="$STUB_STATUS_WITH_TOKEN"; fi
+    # Real curl sends a request again by itself under --retry after a 429 or
+    # a 5xx.
+    if [ "$retried" = "yes" ]; then
+      case "$status" in 429 | 5??) printf '%s %s\\n' "$url" "$token" >> "$STUB_REQUEST_LOG" ;; esac
+    fi
     body='{"tag_name": "0.11.0"}'
     [ "$status" = "200" ] || body='{"message": "refused"}'
     if [ -n "$write_out" ]; then printf '%s\\n%s' "$body" "$status"; exit 0; fi
@@ -475,6 +481,20 @@ esac
       "none",
       "none",
     ]);
+  });
+
+  test("sends no token to the live site's list on another https host", () => {
+    const { code, requests } = runWithStub({
+      GITHUB_TOKEN: "token-a",
+      GITHUB_ARTIFACT_TOKEN: "token-b",
+      GOCCIA_SITE_VERSIONS_URL: "https://site.example/api/versions",
+    });
+    expect(requests).toEqual([
+      `${LATEST} token-a`,
+      "https://site.example/api/versions none",
+    ]);
+    // The stand-in answers nothing for that host, so the step builds.
+    expect(code).toBe(1);
   });
 
   test("never prints the token", () => {

@@ -212,6 +212,16 @@ test("leaves out a site tag that is not a plain version", async () => {
   expect(plan.stableTags).toEqual(["0.19.0"]);
 });
 
+test("keeps a site tag with a `v` before its version", async () => {
+  const { ctx } = standIn((url) =>
+    url === DEFAULT_SITE_VERSIONS_URL
+      ? json({ vendored: ["v0.20.0", "v0.19.1", "nightly"] })
+      : rateLimited(),
+  );
+  const plan = await planReleases(OPTIONS, ctx);
+  expect(plan.stableTags).toEqual(["v0.20.0", "v0.19.1"]);
+});
+
 test("reads the live site's list from GOCCIA_SITE_VERSIONS_URL", async () => {
   const siteUrl = "https://preview.example/api/versions";
   const { ctx, calls } = standIn(
@@ -223,17 +233,23 @@ test("reads the live site's list from GOCCIA_SITE_VERSIONS_URL", async () => {
 });
 
 describe("a token GitHub refuses", () => {
-  test("is not sent again: the list is asked once more without it", async () => {
-    const { ctx, calls } = standIn(
-      (_url, authorization) => (authorization ? badCredentials() : json(LIST)),
-      { GITHUB_ARTIFACT_TOKEN: FAKE_TOKEN },
-    );
-    await planReleases(OPTIONS, ctx);
-    expect(calls.map((c) => c.authorization)).toEqual([
-      `Bearer ${FAKE_TOKEN}`,
-      null,
-    ]);
-  });
+  for (const status of [401, 403, 429]) {
+    test(`is not sent again after HTTP ${status}: the list is asked once more without it`, async () => {
+      const { ctx, calls } = standIn(
+        (_url, authorization) =>
+          authorization
+            ? new Response(JSON.stringify({ message: "refused" }), { status })
+            : json(LIST),
+        { GITHUB_ARTIFACT_TOKEN: FAKE_TOKEN },
+      );
+      const plan = await planReleases(OPTIONS, ctx);
+      expect(calls.map((c) => c.authorization)).toEqual([
+        `Bearer ${FAKE_TOKEN}`,
+        null,
+      ]);
+      expect(plan.source).toBe("github");
+    });
+  }
 
   test("does not fail the lookup when GitHub answers without it", async () => {
     const { ctx } = standIn(
@@ -326,6 +342,17 @@ describe("a refused list when the live site's list cannot be read", () => {
   test("fails when the site answers without a vendored list", async () => {
     const { ctx } = standIn((url) =>
       url === DEFAULT_SITE_VERSIONS_URL ? json({ ok: true }) : rateLimited(),
+    );
+    await expect(planReleases(OPTIONS, ctx)).rejects.toThrow(
+      "could not be read either: its answer has no `vendored` list of tags",
+    );
+  });
+
+  test("fails when the site's vendored list holds something that is not a tag", async () => {
+    const { ctx } = standIn((url) =>
+      url === DEFAULT_SITE_VERSIONS_URL
+        ? json({ vendored: ["0.19.0", 20] })
+        : rateLimited(),
     );
     await expect(planReleases(OPTIONS, ctx)).rejects.toThrow(
       "could not be read either: its answer has no `vendored` list of tags",

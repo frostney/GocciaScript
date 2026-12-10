@@ -10,13 +10,14 @@
  *  warning that names the variable. When the releases list is still
  *  refused that way, which is how GitHub answers an unauthenticated caller
  *  over its hourly limit, the build vendors what the live site serves: the
- *  tags of its `/api/versions`, and `nightly`, each from its release download
- *  address on `github.com`, which the API's limit does not count. Those
- *  archives are not checked against GitHub's digests, their entries carry no
- *  publication date, and such a build cannot learn of a release newer than
- *  the site serves (the ignore step builds again when GitHub's newest stable
- *  release is missing from the site). Any other failure (a 404, a 5xx, the
- *  network) is not a refusal and fails as it always did.
+ *  plain version tags of its `/api/versions`, picked by the same precedence
+ *  rule, and `nightly`, each from its release download address on
+ *  `github.com`, which the API's limit does not count. Those archives are
+ *  not checked against GitHub's digests, their entries carry no publication
+ *  date, and such a build cannot learn of a release newer than the site
+ *  serves (the ignore step builds again when GitHub's newest stable release
+ *  is missing from the site). Any other failure (a 404, a 5xx, the network)
+ *  is not a refusal and fails as it always did.
  *
  *  Everything reaches the network through the `fetch` the caller passes, so
  *  the tests run these lookups against stand-ins. */
