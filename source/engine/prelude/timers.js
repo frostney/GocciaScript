@@ -340,10 +340,13 @@
   async function runOnlyPendingAsync() { requireFake(); await tickAsync(lastPendingDue() - now); }
 
   // ---------------- the globals and goccia:timers ----------------
-  function setTimeout(handler, timeout = 0, ...args) { return add(handler, timeout, args, false); }
-  function setInterval(handler, timeout = 0, ...args) { return add(handler, timeout, args, true); }
-  function clearTimeout(id = undefined) { clear(id); }
-  function clearInterval(id = undefined) { clear(id); }
+  // methods: an operation of Web IDL is not a constructor and has no prototype
+  const { setTimeout, setInterval, clearTimeout, clearInterval } = {
+    setTimeout(handler, timeout = 0, ...args) { return add(handler, timeout, args, false); },
+    setInterval(handler, timeout = 0, ...args) { return add(handler, timeout, args, true); },
+    clearTimeout(id = undefined) { clear(id); },
+    clearInterval(id = undefined) { clear(id); }
+  };
   // a host without timers (GocciaRunner) keeps the queue for its own users (AbortSignal.timeout) but exposes
   // neither the globals nor goccia:timers
   const exposed = shared.exposeTimers !== false;

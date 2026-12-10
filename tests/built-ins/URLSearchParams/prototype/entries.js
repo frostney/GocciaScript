@@ -93,5 +93,6 @@ describe("URLSearchParams.prototype.entries", () => {
     expect(desc.configurable).toBe(true);
     expect(desc.value.name).toBe("next");
     expect(desc.value.length).toBe(0);
+    expect(Function.prototype.toString.call(desc.value)).toBe("function next() { [native code] }");
   });
 });

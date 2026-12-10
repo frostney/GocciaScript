@@ -196,14 +196,14 @@
       static { iterState = (o) => (o !== null && typeof o === 'object' && #state in o ? o.#state : undefined); }
     }
     // Web IDL: the iterator prototype object's next is writable, enumerable and configurable
-    defineProperty(ParamsIteratorProto, 'next', { __proto__: null, value: function next() {
+    defineProperty(ParamsIteratorProto, 'next', { __proto__: null, value: { next() {
       const st = iterState(this);
       if (st === undefined) throw new TypeError('next method called on incompatible receiver');
       const list = listOf(st.owner);
       if (st.i >= list.length) return { value: undefined, done: true };
       const p = list[st.i++];
       return { value: st.kind === 0 ? p[0] : st.kind === 1 ? p[1] : [p[0], p[1]], done: false };
-    }, writable: true, enumerable: true, configurable: true });
+    } }.next, writable: true, enumerable: true, configurable: true });
     defineProperty(ParamsIteratorProto, SymToStringTag, { __proto__: null, value: 'URLSearchParams Iterator', configurable: true });
     function makeIterator(owner, kind) {
       return new ParamsIteratorSlots(ObjectCreate(ParamsIteratorProto), { i: 0, kind, owner });
