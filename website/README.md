@@ -190,11 +190,28 @@ previously vendored engines. Two pieces close that loop:
 
 Two settings live outside this repo:
 
-- **Vercel → project → Environment Variables → `GITHUB_TOKEN`** (optional but
-  recommended): used for GitHub API calls while vendoring and in the ignore
-  step. Without it those calls are limited to 60/hour per IP; the ignore step
-  fails toward building, so exhaustion costs build minutes rather than
-  freshness.
+- **Vercel → project → Environment Variables → `GITHUB_TOKEN` or
+  `GITHUB_ARTIFACT_TOKEN`** (optional but recommended): the token for GitHub
+  API calls while vendoring and in the ignore step. `GITHUB_TOKEN` is read
+  first, and `GITHUB_ARTIFACT_TOKEN` when it is unset or empty. The token goes
+  to `api.github.com` only. A request GitHub refuses with it (401, 403 or 429,
+  as for an expired token) is sent again without it. Both steps log the
+  variable's name and the status GitHub answered the token with, so a build
+  shows whether the stored token still works. The pages' own lookups at
+  request time (`src/lib/github.ts`) read `GITHUB_TOKEN` only. Without a
+  usable token the build's calls share a limit of 60/hour per IP with every
+  other caller on the build host:
+  - the ignore step fails toward building, which costs build minutes;
+  - the vendoring step (`scripts/fetch-binaries.ts`) does not fail when GitHub
+    refuses its release list. It vendors the plain version tags the live
+    site's `/api/versions` lists, picked by the same precedence rule, and
+    `nightly`, from their release download addresses, which that limit does
+    not count, and logs one warning that it did. Those archives are not
+    checked against GitHub's digests, and such a build cannot pick up a
+    release newer than the live site serves; the ignore step builds again
+    once GitHub's newest stable release is missing from the site. Only when
+    the site's list cannot be read either does the build fail, naming both
+    refusals.
 - **GitHub → repository → Secrets → `VERCEL_DEPLOY_HOOK_URL`**: a Vercel deploy
   hook for the production branch (Vercel → project → Settings → Git → Deploy
   Hooks). Treat the URL as a credential. Without the secret the workflow step
