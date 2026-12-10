@@ -2355,10 +2355,11 @@ end;
 
 // ES2026 §12.10.1 Rules of Automatic Semicolon Insertion: a LineTerminator
 // separates two adjacent tokens when the earlier one ends on a line before
-// the one the later one starts on. A token can span lines (a template literal,
-// a string with a LineContinuation); the LineTerminator inside it is part of
-// the token, so the check compares the earlier token's end line with the
-// later token's start line. A multi-line comment between them still counts.
+// the one the later one starts on. A token can span lines (a template literal
+// or the part of one after a substitution, a string with a LineContinuation
+// or an unescaped U+2028 or U+2029); the line break inside it is part of the
+// token, so the check compares the earlier token's end line with the later
+// token's start line. A multi-line comment between them still counts.
 function TGocciaParser.HasLineTerminatorBetween(const ABefore,
   AAfter: TGocciaToken): Boolean;
 begin

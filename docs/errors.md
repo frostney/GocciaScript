@@ -108,7 +108,7 @@ SyntaxError: Expected ";" after variable declaration
 
 Some errors report the start of the declaration or function they are in rather than the offending name: a duplicate `export default` reports its `export` keyword, and a duplicate parameter the start of its function.
 
-An error at a token that spans lines, a template literal with a line break or a string with a line continuation, is reported where the token starts: at its opening backtick or quote, not on the line it ends on.
+An error at a token that spans lines is reported where the token starts, not on the line it ends on. A string with a line continuation or an unescaped U+2028 or U+2029 starts at its opening quote. A template literal with a line break starts at its opening backtick, and the part of it after a `${…}` at the character after that substitution's `}`.
 
 Up to 2 lines of context are shown before and after the error line.
 

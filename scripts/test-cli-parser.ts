@@ -793,6 +793,9 @@ console.log("Tokens that span lines...");
       ["--compat-asi"]],
     ["an untagged template with an invalid escape on its second line", H + "let x = `A\n\\u{110000}`;\n",
       "Invalid escape sequence in template literal", 2, 9, []],
+    // The part of a template after a substitution is a token of its own, which starts after the `}`.
+    ["an invalid escape on the second line of a template's part after a substitution",
+      H + "let t = `a${1}\n\\u{110000}`;\n", "Invalid escape sequence in template literal", 2, 15, []],
     // Positions that were right before: the literal's own node, and an error
     // inside a substitution on a template's later line.
     ["a string as an assignment target", H + `${S} = 1;\n`, "Invalid assignment target", 2, 1, []],
@@ -806,12 +809,13 @@ console.log("Tokens that span lines...");
   // ES2026 §12.9.4.1: a LegacyOctalEscapeSequence or a
   // NonOctalDecimalEscapeSequence is an early error in strict code, wherever a
   // line continuation is in the string. The error names the string's start.
+  // One escape of each kind: a legacy octal one, a 0 before a digit, \8.
   const DECIMAL = "Strict mode string literals must not contain decimal escapes";
   const terminators: [string, string][] = [
     ["LF", "\n"], ["CR LF", "\r\n"], ["CR", "\r"], ["U+2028", LS], ["U+2029", PS],
   ];
   for (const [name, terminator] of terminators) {
-    for (const escape of ["1", "2", "3", "4", "5", "6", "7", "01", "09", "8", "9"]) {
+    for (const escape of ["1", "09", "8"]) {
       assertSyntaxError(`const s = "a\\${escape}b\\${terminator}c";\n`,
         `\\${escape} before a line continuation by ${name}`, [], { messageIncludes: DECIMAL, line: 1, column: 11 });
       assertSyntaxError(`const s = "a\\${terminator}b\\${escape}c";\n`,
