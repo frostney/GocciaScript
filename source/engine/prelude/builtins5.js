@@ -1190,13 +1190,17 @@
   // and their names in declaration order, each once: a non-extensible object with a null prototype, each member
   // enumerable but neither writable nor configurable and a Number, String or Symbol, Symbol.iterator yielding
   // [name, value] entries in declaration order ("for each declared enum member, in document order", which no
-  // object's own-key order keeps) and Symbol.toStringTag the name
+  // object's own-key order keeps) and Symbol.toStringTag the name. An initializer reaches the scratch object through
+  // the enum's name and can delete a member from it: such a name is a TypeError, never read from the prototype chain
   var ownKeys = Reflect.ownKeys, preventExtensions = Object.preventExtensions, ArrayValues = Array.prototype.values;
   var SymToStringTag = Symbol.toStringTag;
   function enumFinalize(scratch, name, names) {
     var e = create(null), entries = [];
     for (var i = 0; i < names.length; i++) {
-      var k = names[i], v = scratch[k], t = typeof v;
+      var k = names[i];
+      if (!apply(hasOwnProp, scratch, [k]))
+        throw new TypeErr("Enum member '" + k + "' was deleted before the enum was made");
+      var v = scratch[k], t = typeof v;
       if (t !== "number" && t !== "string" && t !== "symbol")
         throw new TypeErr("Enum member '" + k + "' must be a number, string, or symbol");
       defineProperty(e, k, { __proto__: null, value: v, writable: false, enumerable: true, configurable: false });

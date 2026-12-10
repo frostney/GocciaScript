@@ -1174,6 +1174,8 @@ constructor TGocciaParser.Create(const ATokens: TGocciaTokenList;
   const AFileName: string; const ASourceLines: TStringList);
 begin
   FTokens := ATokens;
+  // No lexer: an enum's string-literal member names bind nothing in later
+  // initializers (EnumDeclaration asks the lexer which names are identifiers).
   FLexer := nil;
   FCompileProfile := TGocciaCompileProfiler.Instance;
   FFileName := AFileName;
@@ -10153,6 +10155,9 @@ begin
     // "An IdentifierReference in an enum member initializer may refer to the
     // name of a prior declaration": a string that spells no identifier name
     // ("%this", "a b", "") names nothing a later initializer can refer to.
+    // The lexer knows which identifier rules the source is read under; a
+    // parser made from a token list has none to ask, and there no string
+    // name binds.
     if Check(gttString) then
       IsBinding := Assigned(FLexer) and FLexer.IsIdentifierNameText(Peek.Lexeme)
     else

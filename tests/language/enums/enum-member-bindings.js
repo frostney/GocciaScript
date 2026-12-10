@@ -94,7 +94,7 @@ test("a string-literal member that spells an identifier is a binding of later in
 });
 
 test("a string-literal member that spells an identifier with a Unicode escape is a binding of later initializers", () => {
-  enum E { "x" = 1, B = x + 1 }
+  enum E { "\u0078" = 1, B = x + 1 }
 
   expect(E.B).toBe(2);
 });

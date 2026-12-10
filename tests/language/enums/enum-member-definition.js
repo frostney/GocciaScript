@@ -106,3 +106,26 @@ test("a non-writable data property on Object.prototype does not refuse a member 
     delete Object.prototype.enumMemberReadOnly;
   }
 });
+
+test("a member that a later initializer deleted takes no value from Object.prototype", () => {
+  Object.prototype.enumMemberInherited = 5;
+  try {
+    expect(() => {
+      enum E { enumMemberInherited = 1, B = (delete E.enumMemberInherited, 2) }
+    }).toThrow(TypeError);
+  } finally {
+    delete Object.prototype.enumMemberInherited;
+  }
+});
+
+test("a member that a later initializer deleted is not read through a prototype the initializer set", () => {
+  const asked = [];
+
+  expect(() => {
+    enum E {
+      a = 1,
+      B = (Object.setPrototypeOf(E, new Proxy({}, { get(t, k) { asked.push(k); return 7; } })), delete E.a, 2),
+    }
+  }).toThrow(TypeError);
+  expect(asked).toEqual([]);
+});
