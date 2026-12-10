@@ -163,6 +163,7 @@ uses
 { TGocciaProfiler }
 
 threadvar
+  { thread-owned: the host's profiler for the thread (Initialize, Adopt), kept across its engines }
   ProfilerThreadInstance: TGocciaProfiler;
 
 class function TGocciaProfiler.Instance: TGocciaProfiler;

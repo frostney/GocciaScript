@@ -47,7 +47,8 @@ threadvar
 implementation
 
 uses
-  Goccia.Builtins2, Goccia.Promise, Goccia.ThreadCleanupRegistry;
+  Goccia.Builtins2, Goccia.Promise, Goccia.ThreadCleanupRegistry,
+  Goccia.ThreadState;
 
 threadvar
   SharedBufferProto: TValue;
@@ -739,5 +740,6 @@ begin
 end;
 
 initialization
+  {$I Goccia.Atomics.ThreadState.inc}
   RegisterThreadvarCleanup(@GocciaAtomicsThreadvarCleanup);
 end.

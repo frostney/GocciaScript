@@ -154,6 +154,23 @@ Engines never share realms: each engine builds its first realm in `EngineInit`, 
 
 A threadvar that holds realm state but was not registered keeps the last realm's value after a switch: code of one realm then sees another realm's intrinsic. Register it with `RealmVals`, `RealmPtrs` or `RealmInts` in the Init procedure that sets it. On Linux x86-64, `GOCCIA_REALMCHECK=<size of the TLS segment>` makes `CreateRealm` report every thread-local byte that the new realm's Init procedures changed and the switch back did not restore, which finds such state. Do not cache realm-scoped objects in process-wide `var`s either: other engines run on other threads.
 
+### Thread State
+
+An engine's state is its thread's threadvars and the blocks they reach, so an engine image copies the threadvars an
+engine's set-up wrote ([ADR 0274](adr/0274-engine-clone-from-a-verified-image.md)). Every threadvar is registered for
+that in a generated `<Unit>.ThreadState.inc`, which the unit includes in its `initialization` section:
+
+- After adding, removing or moving a threadvar, run `bun run scripts/generate-thread-state.ts`. CI runs it with
+  `--check`, which fails on a stale or missing include.
+- A threadvar the thread sets for itself, not its engine (a context installed before the engine exists, such as
+  `SetSandbox`'s), gets a `{ thread-owned: why }` comment directly above it, and is never copied.
+- A threadvar whose value differs from engine to engine (a number from a process-wide counter) or depends on the
+  thread (a stack's address) is set when a clone attaches, in the unit's `...AttachClone` procedure, and listed in
+  its `...AttachedVars` (`Goccia.Engine` `EngineAttachClone`). Otherwise the image's capture refuses the image and
+  names the threadvar, and engines are built.
+- A process-wide `var` that set-up changes to point at an engine's memory refuses the image on Linux. Cache such
+  values per thread, as [Realm Ownership](#realm-ownership--slot-registration) already requires.
+
 ## Terminology
 
 The canonical project glossary lives in [GocciaScript Context](../CONTEXT.md). This section expands implementation details for the Define vs Assign distinction.

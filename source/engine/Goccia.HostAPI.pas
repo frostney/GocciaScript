@@ -215,7 +215,8 @@ uses
   Goccia.AST.Report, Goccia.FileExtensions, TextSemantics, TextEncoding, Goccia.HostSemver, Goccia.DataTree,
   Goccia.YAML, Goccia.TOML, Goccia.URI, Goccia.NativeLimits, Goccia.Modules.Virtual, Goccia.Packages.Address, Goccia.Error.Suggestions,
   Goccia.Fetch, Goccia.Sandbox, SandboxVirtualFileSystem, TimingUtils, Goccia.ThreadCleanupRegistry, ConsoleStreams,
-  Goccia.EngineFault, Generated.EncodingData;
+  Goccia.EngineFault, Generated.EncodingData,
+  Goccia.ThreadState;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
   (`call U_$...`, for the AFL build, -Aas): called through a local copy, it is called through a register }
@@ -4805,6 +4806,7 @@ begin
 end;
 
 initialization
+  {$I Goccia.HostAPI.ThreadState.inc}
   InitCriticalSection(InfoJsonLock);
   RegisterThreadvarCleanup(@GocciaHostAPIThreadvarCleanup);
   { a module load failure records the path its missing module resolved to }

@@ -19,7 +19,8 @@ procedure InitDate;
 implementation
 
 uses
-  SysUtils, Math, Goccia.Temporal.TimeZone, Goccia.Core, Goccia.VM;
+  SysUtils, Math, Goccia.Temporal.TimeZone, Goccia.Core, Goccia.VM,
+  Goccia.ThreadState;
 
 {$IFDEF UNIX}{$linklib c}{$ENDIF}
 
@@ -1300,5 +1301,8 @@ begin
   F := NewNativeFunction(D_ToPrimitive, '[Symbol.toPrimitive]', 1);
   DefineOwn(DateProtoV, SymKey(SymToPrimitive), F, pfConfigurable);
 end;
+
+initialization
+  {$I Goccia.Date.ThreadState.inc}
 
 end.

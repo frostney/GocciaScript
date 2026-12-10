@@ -31,7 +31,8 @@ implementation
 
 uses
   NumericText, Goccia.ObjModel, BigInteger, Goccia.BigIntV, TextSemantics, UnicodeNormalization, Goccia.Error.Messages
-  {$IFDEF GOCCIA_FAULT_INJECTION}, Goccia.FaultInjection{$ENDIF}, Goccia.CMath;
+  {$IFDEF GOCCIA_FAULT_INJECTION}, Goccia.FaultInjection{$ENDIF}, Goccia.CMath,
+  Goccia.ThreadState;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
   (`call U_$...`, for the AFL build, -Aas): called through a local copy, it is called through a register }
@@ -3913,5 +3914,8 @@ begin
   DefineHidden(GlobalObj, 'globalThis', GlobalObj);
   N(GlobalObj, 'print', Console_Log, 0);
 end;
+
+initialization
+  {$I Goccia.Builtins.ThreadState.inc}
 
 end.

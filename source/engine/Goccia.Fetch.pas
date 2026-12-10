@@ -65,7 +65,8 @@ uses
   SysUtils, Classes, Math, HTTPTypes, HTTPClient, NetworkAddress, NetworkCancellation, ThreadLaunch, Goccia.URL.Parser,
   Goccia.Builtins,
   Goccia.Error.Messages,
-  Goccia.Error.Suggestions, Goccia.VM, Goccia.Typed, Goccia.TypedArrays, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, Goccia.NativeLimits, CriticalSections, TextEncoding;
+  Goccia.Error.Suggestions, Goccia.VM, Goccia.Typed, Goccia.TypedArrays, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, Goccia.NativeLimits, CriticalSections, TextEncoding,
+  Goccia.ThreadState;
 
 const
   MAX_FETCH_WORKERS = 16;
@@ -1646,5 +1647,6 @@ begin
 end;
 
 initialization
+  {$I Goccia.Fetch.ThreadState.inc}
   RegisterThreadvarCleanup(@GocciaFetchThreadvarCleanup);
 end.

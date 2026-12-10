@@ -132,7 +132,8 @@ type
 implementation
 
 uses
-  Goccia.NestingLimit, Goccia.RegExp.UnicodeData, Goccia.Error.Messages;
+  Goccia.NestingLimit, Goccia.RegExp.UnicodeData, Goccia.Error.Messages,
+  Goccia.ThreadState;
 
 const
   { the steps a match takes between polls of the thread's Interrupt }
@@ -1807,5 +1808,8 @@ begin
     FMatchEnd := FSlots[1];
   end;
 end;
+
+initialization
+  {$I Goccia.Regex.ThreadState.inc}
 
 end.

@@ -427,7 +427,9 @@ function FunctionSourceMayReferenceArgumentsObject(
 implementation
 
 uses
-  SysUtils;
+  SysUtils,
+
+  Goccia.ThreadState;
 
 threadvar
   GActiveASTArena: TGocciaASTArena;
@@ -951,5 +953,8 @@ begin
   for I := 0 to FBody.Count - 1 do
     AVisitor.VisitChild(FBody[I]);
 end;
+
+initialization
+  {$I Goccia.AST.Node.ThreadState.inc}
 
 end.

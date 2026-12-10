@@ -24,7 +24,8 @@ procedure InitAgentHost;
 implementation
 
 uses
-  Goccia.Engine, Goccia.Shared, Goccia.Atomics, Goccia.Promise, Goccia.ThreadCleanupRegistry, Goccia.EngineFault;
+  Goccia.Engine, Goccia.Shared, Goccia.Atomics, Goccia.Promise, Goccia.ThreadCleanupRegistry, Goccia.EngineFault,
+  Goccia.ThreadState;
 
 type
   TArgs = PValue;
@@ -52,6 +53,7 @@ var
   StartTicks: QWord;
 
 threadvar
+  { thread-owned: the agent thread, set before its engine exists }
   CurrentAgent: TAgentThread;   { nil in the main agent }
   BroadcastCallback: TValue;
   AgentObj: TValue;
@@ -277,6 +279,7 @@ begin
 end;
 
 initialization
+  {$I Goccia.Agent.ThreadState.inc}
   InitCriticalSection(AgentLock);
   Agents := TList.Create;
   Reports := TStringList.Create;
