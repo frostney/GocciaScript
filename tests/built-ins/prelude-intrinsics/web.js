@@ -75,6 +75,6 @@ test("structuredClone", () => {
   expect(moved.view[0]).toBe(7);
   const refused = wire.invoke("globalThis.structuredClone", undefined, new Headers());
   expect(refused.threw).toBe(true);
-  // the error names the value's kind, its Symbol.toStringTag (Object.prototype.toString reads it)
-  expect(refused.hits).toEqual(["Headers.prototype[Symbol.toStringTag]"]);
+  // the refusal reads no property of the value: the error names its kind without a lookup a script can see
+  expect(refused.hits).toEqual([]);
 });

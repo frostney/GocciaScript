@@ -210,7 +210,7 @@ function CurrentResolver: TModuleResolver;
 implementation
 
 uses
-  FileUtils, Math, MemoryDetection, Generics.Collections, Goccia.Artifact, Goccia.LazySetup, Goccia.Builtins, Goccia.Instructions, Goccia.VM, Goccia.Typed, Goccia.Modules, Goccia.Snapshot, Goccia.Promise, Goccia.Atomics, Goccia.Eval, Goccia.Weak, Goccia.HeapSnapshot,
+  FileUtils, Math, MemoryDetection, Generics.Collections, Goccia.Artifact, Goccia.LazySetup, Goccia.Builtins, Goccia.ObjModel, Goccia.Instructions, Goccia.VM, Goccia.Typed, Goccia.Modules, Goccia.Snapshot, Goccia.Promise, Goccia.Atomics, Goccia.Eval, Goccia.Weak, Goccia.HeapSnapshot,
   Goccia.DiagnosticPaths, Goccia.Spec.Data, Goccia.Version, Goccia.Platform, Goccia.URL.Parser, Goccia.SourcePipeline, Goccia.Vitest.MockHoist,
   Goccia.AST.Report, Goccia.FileExtensions, TextSemantics, TextEncoding, Goccia.HostSemver, Goccia.DataTree,
   Goccia.YAML, Goccia.TOML, Goccia.URI, Goccia.NativeLimits, Goccia.Modules.Virtual, Goccia.Packages.Address, Goccia.Error.Suggestions,
@@ -602,6 +602,21 @@ function Host_PlainCloneable(Args: PValue; Argc: Integer; var Res: TValue): Bool
 begin
   Res := MkBool((Argc >= 1) and IsObject(Args[1]) and (ObjOf(Args[1])^.OKind in [okPlain, okArray]) and
     not HasBuiltinSlot(ObjOf(Args[1])));
+  Result := True;
+end;
+
+{ cloneRefusalTag(v): what structuredClone calls an object plainCloneable refused, found without running script
+  (HTML StructuredSerializeInternal throws for such an object before it reads a property of it, so no getter and no
+  Proxy trap may run for the message): the string data property @@toStringTag the object has or inherits, and where
+  an accessor, a Proxy or a module namespace ends that walk, "Arguments" for an arguments object and "Object" for
+  any other, the only kinds with a tag of their own that reach the refusal }
+function Host_CloneRefusalTag(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var Tag: UnicodeString;
+begin
+  if (Argc < 1) or not StringDataProperty(Args[1], SymKey(SymToStringTagW), Tag) then
+    if (Argc >= 1) and IsObject(Args[1]) and (ObjOf(Args[1])^.OKind in [okArguments, okArgumentsOrd]) then Tag := 'Arguments'
+    else Tag := 'Object';
+  Res := StrFromUnicode(Tag);
   Result := True;
 end;
 
@@ -3705,6 +3720,7 @@ begin
   DefineNative(RootAt(TempTop - 1), 'formParse', Host_FormParse, 1);
   DefineNative(RootAt(TempTop - 1), 'formSerialize', Host_FormSerialize, 2);
   DefineNative(RootAt(TempTop - 1), 'plainCloneable', Host_PlainCloneable, 1);
+  DefineNative(RootAt(TempTop - 1), 'cloneRefusalTag', Host_CloneRefusalTag, 1);
   DefineNative(RootAt(TempTop - 1), 'viewInfo', Host_ViewInfo, 1);
   DefineNative(RootAt(TempTop - 1), 'utf8Length', Host_Utf8Length, 1);
   DefineNative(RootAt(TempTop - 1), 'utf8Write', Host_Utf8Write, 3);

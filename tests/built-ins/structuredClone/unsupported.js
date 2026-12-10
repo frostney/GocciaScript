@@ -73,6 +73,33 @@ describe("values with no serialization", () => {
     expectDataCloneError(new Response("x"));
   });
 
+  test("is refused without running a Symbol.toStringTag getter", () => {
+    const value = new WeakMap();
+    let reads = 0;
+    Object.defineProperty(value, Symbol.toStringTag, {
+      get() {
+        reads++;
+        throw new Error("the getter ran");
+      },
+    });
+    expectDataCloneError(value);
+    expect(reads).toBe(0);
+  });
+
+  test("a Proxy is refused without running a trap, also once it is revoked", () => {
+    let calls = 0;
+    const trap = () => {
+      calls++;
+      throw new Error("a trap ran");
+    };
+    const handler = new Proxy({}, { get: () => trap });
+    expectDataCloneError(new Proxy({}, handler));
+    expect(calls).toBe(0);
+    const revocable = Proxy.revocable({}, {});
+    revocable.revoke();
+    expectDataCloneError(revocable.proxy);
+  });
+
   test("inside another value", () => {
     expectDataCloneError({ nested: Promise.resolve() });
     expectDataCloneError([new Proxy({}, {})]);

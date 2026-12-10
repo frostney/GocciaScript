@@ -45,4 +45,18 @@ describe("structuredClone of an arguments object", () => {
     function f(a, b) { "use strict"; delete arguments[0]; return arguments; }
     expectDataCloneError(() => f(1, 2));
   });
+
+  test("is refused without reading its Symbol.toStringTag", () => {
+    function f(a) { return arguments; }
+    const value = f(1);
+    let reads = 0;
+    Object.defineProperty(value, Symbol.toStringTag, {
+      get() {
+        reads++;
+        throw new Error("the getter ran");
+      },
+    });
+    expectDataCloneError(() => value);
+    expect(reads).toBe(0);
+  });
 });

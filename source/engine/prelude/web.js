@@ -27,7 +27,6 @@
   const StringPrototypeCharCodeAt = uncurryThis(String.prototype.charCodeAt), StringPrototypeSlice = uncurryThis(String.prototype.slice);
   const RegExpPrototypeExec = uncurryThis(RegExp.prototype.exec);
   const ObjectPrototypeHasOwnProperty = uncurryThis(Object.prototype.hasOwnProperty);
-  const ObjectPrototypeToString = uncurryThis(Object.prototype.toString);
   const MapPrototypeHas = uncurryThis(Map.prototype.has), MapPrototypeGet = uncurryThis(Map.prototype.get);
   const MapPrototypeSet = uncurryThis(Map.prototype.set);
   const TAP = getPrototypeOf(Uint8Array.prototype);
@@ -483,8 +482,9 @@
       }
       // an ordinary object, unless it is an instance of a prelude's class (its internal slots are private fields:
       // plainCloneable sees them on a real instance, whichever prototype it has now, and on no object that only
-      // inherits from the class's prototype, which HTML's last step copies as any other ordinary object)
-      if (!n.plainCloneable(v)) throw cloneError(StringPrototypeSlice(ObjectPrototypeToString(v), 8, -1) + ' object');
+      // inherits from the class's prototype, which HTML's last step copies as any other ordinary object). The
+      // refusal reads no property of it: cloneRefusalTag names it without running a getter or a Proxy trap
+      if (!n.plainCloneable(v)) throw cloneError(n.cloneRefusalTag(v) + ' object');
       if (isArray(v)) {
         out = new ArrayCtor(v.length);
         MapPrototypeSet(memory, v, out);

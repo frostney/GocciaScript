@@ -35,6 +35,9 @@ function ToPropertyDescriptor(V: TValue; var D: TPropDesc): Boolean;
 function FromPropertyDescriptor(const D: TPropDesc; Found: Boolean): TValue;
 { [[GetOwnProperty]] }
 function GetOwnPropertyV(O: TValue; Key: PStr; var D: TPropDesc; var Found: Boolean): Boolean;
+{ an own or inherited string data property, read without running script: an accessor, a Proxy (its traps) or a
+  module namespace (a deferred one evaluates its module) ends the walk unread }
+function StringDataProperty(V: TValue; Key: PStr; out Text: UnicodeString): Boolean;
 { 10.1.9.2 OrdinarySet's [[Set]] of O's Key to V with Receiver (Reflect.set): Ok False where it returns false }
 function SetWithReceiver(O: TValue; Key: PStr; V, Receiver: TValue; var Ok: Boolean): Boolean;
 { [[DefineOwnProperty]]: Ok the success flag (DefinePropertyOrThrow turns False into a TypeError) }
@@ -284,6 +287,32 @@ begin
   begin
     U := ArgsMapCell(ObjOf(O), Key, Idx);
     if U <> nil then D.Value := ArgsMapGet(U);
+  end;
+end;
+
+function StringDataProperty(V: TValue; Key: PStr; out Text: UnicodeString): Boolean;
+var D: TPropDesc; Found: Boolean;
+begin
+  Result := False;
+  Text := '';
+  while IsObject(V) do
+  begin
+    if ObjOf(V)^.OKind in [okProxy, okModuleNS] then Exit;
+    if not GetOwnPropertyV(V, Key, D, Found) then
+    begin
+      Pending := VUndefined;
+      Exit;
+    end;
+    if Found then
+    begin
+      if D.HasValue and IsString(D.Value) then
+      begin
+        Text := StrToUnicode(StrOf(D.Value));
+        Result := True;
+      end;
+      Exit;
+    end;
+    V := ProtoOf(ObjOf(V));
   end;
 end;
 
