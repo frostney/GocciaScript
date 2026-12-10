@@ -32,6 +32,38 @@ export function githubToken(
   return null;
 }
 
+/** Statuses that refuse the caller rather than the thing asked for: a
+ *  credential GitHub does not accept, or a rate limit. */
+export const GITHUB_REFUSED_STATUSES: ReadonlySet<number> = new Set([
+  401, 403, 429,
+]);
+
+/** GET a GitHub API address for a page, kept for half an hour: with the token
+ *  when one is set, and once more without it when GitHub refuses the token
+ *  (`GITHUB_REFUSED_STATUSES`). A token GitHub no longer accepts then costs a
+ *  request and one log line naming its variable, and the pages get what they
+ *  get without a token. */
+async function githubApiGet(url: string): Promise<Response> {
+  const headers = {
+    Accept: "application/vnd.github+json",
+    "X-GitHub-Api-Version": "2022-11-28",
+  };
+  const send = (token: GithubToken | null) =>
+    fetch(url, {
+      headers: token
+        ? { ...headers, Authorization: `Bearer ${token.value}` }
+        : headers,
+      next: { revalidate: 1800 },
+    });
+  const token = githubToken();
+  const res = await send(token);
+  if (!token || !GITHUB_REFUSED_STATUSES.has(res.status)) return res;
+  console.warn(
+    `[github] HTTP ${res.status} with ${token.variable}; asking again without a token`,
+  );
+  return send(null);
+}
+
 export type ReleaseInfo = {
   tagName: string;
   name: string | null;
@@ -50,18 +82,7 @@ export function isPreStable(release: ReleaseInfo | null | undefined): boolean {
 
 export async function fetchLatestRelease(): Promise<ReleaseInfo | null> {
   try {
-    const headers: Record<string, string> = {
-      Accept: "application/vnd.github+json",
-      "X-GitHub-Api-Version": "2022-11-28",
-    };
-    const token = githubToken();
-    if (token) {
-      headers.Authorization = `Bearer ${token.value}`;
-    }
-    const res = await fetch(GITHUB_RELEASES_API_URL, {
-      headers,
-      next: { revalidate: 1800 },
-    });
+    const res = await githubApiGet(GITHUB_RELEASES_API_URL);
     if (!res.ok) return null;
     const data = (await res.json()) as {
       tag_name?: string;
@@ -166,18 +187,7 @@ export function pickPrecedenceVersions(tags: string[]): string[] {
  *  filtered out so the caller can append `nightly` separately. */
 export async function fetchRecentStableTags(count = 3): Promise<string[]> {
   try {
-    const headers: Record<string, string> = {
-      Accept: "application/vnd.github+json",
-      "X-GitHub-Api-Version": "2022-11-28",
-    };
-    const token = githubToken();
-    if (token) {
-      headers.Authorization = `Bearer ${token.value}`;
-    }
-    const res = await fetch(GITHUB_RELEASES_LIST_URL, {
-      headers,
-      next: { revalidate: 1800 },
-    });
+    const res = await githubApiGet(GITHUB_RELEASES_LIST_URL);
     if (!res.ok) return [];
     const list = (await res.json()) as Array<{
       tag_name?: string;

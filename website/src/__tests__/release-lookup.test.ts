@@ -176,6 +176,23 @@ test("never vendors a tag the live site does not list", async () => {
   expect(plan.stableTags).toEqual(["0.19.0"]);
 });
 
+test("leaves out a site tag that is not a plain version", async () => {
+  const { ctx } = standIn((url) =>
+    url === DEFAULT_SITE_VERSIONS_URL
+      ? json({
+          vendored: [
+            "0.21.0/../../outside",
+            "0.20.0-rc.1",
+            "0.19.0",
+            "nightly",
+          ],
+        })
+      : rateLimited(),
+  );
+  const plan = await planReleases(OPTIONS, ctx);
+  expect(plan.stableTags).toEqual(["0.19.0"]);
+});
+
 test("reads the live site's list from GOCCIA_SITE_VERSIONS_URL", async () => {
   const siteUrl = "https://preview.example/api/versions";
   const { ctx, calls } = standIn(

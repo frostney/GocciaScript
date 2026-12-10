@@ -87,3 +87,84 @@ describe("the request-time readers send GITHUB_ARTIFACT_TOKEN", () => {
     expect(sent).toEqual(["Bearer token-b"]);
   });
 });
+
+describe("a request-time reader whose token GitHub refuses", () => {
+  const saved = {
+    fetch: globalThis.fetch,
+    warn: console.warn,
+    GITHUB_TOKEN: process.env.GITHUB_TOKEN,
+    GITHUB_ARTIFACT_TOKEN: process.env.GITHUB_ARTIFACT_TOKEN,
+  };
+
+  afterEach(() => {
+    globalThis.fetch = saved.fetch;
+    console.warn = saved.warn;
+    for (const name of ["GITHUB_TOKEN", "GITHUB_ARTIFACT_TOKEN"] as const) {
+      if (saved[name] === undefined) delete process.env[name];
+      else process.env[name] = saved[name];
+    }
+  });
+
+  const RELEASE = {
+    tag_name: "0.20.0",
+    html_url: "https://github.com/frostney/GocciaScript/releases/tag/0.20.0",
+  };
+
+  /** Stand in for GitHub's API: `withToken` answers a request that carries a
+   *  token, `body` with 200 one that carries none. Returns the Authorization
+   *  headers sent and the warnings logged. */
+  function standIn(
+    token: string | null,
+    withToken: number,
+    body: unknown,
+  ): { sent: (string | null)[]; warnings: string[] } {
+    delete process.env.GITHUB_TOKEN;
+    if (token === null) delete process.env.GITHUB_ARTIFACT_TOKEN;
+    else process.env.GITHUB_ARTIFACT_TOKEN = token;
+    const sent: (string | null)[] = [];
+    const warnings: string[] = [];
+    console.warn = (...args: unknown[]) => {
+      warnings.push(args.join(" "));
+    };
+    globalThis.fetch = mock(async (_url: unknown, init?: RequestInit) => {
+      const authorization = new Headers(init?.headers).get("authorization");
+      sent.push(authorization);
+      return authorization
+        ? Response.json({ message: "refused" }, { status: withToken })
+        : Response.json(body);
+    }) as unknown as typeof fetch;
+    return { sent, warnings };
+  }
+
+  for (const status of [401, 403, 429]) {
+    test(`fetchLatestRelease asks again without it after HTTP ${status}`, async () => {
+      const { sent } = standIn("token-b", status, RELEASE);
+      const release = await fetchLatestRelease();
+      expect(sent).toEqual(["Bearer token-b", null]);
+      expect(release?.tagName).toBe("0.20.0");
+    });
+  }
+
+  test("fetchRecentStableTags asks again without it", async () => {
+    const { sent } = standIn("token-b", 401, [{ tag_name: "0.20.0" }]);
+    const tags = await fetchRecentStableTags();
+    expect(sent).toEqual(["Bearer token-b", null]);
+    expect(tags).toEqual(["0.20.0"]);
+  });
+
+  test("logs the status and the variable, never the token", async () => {
+    const { warnings } = standIn("token-b", 401, RELEASE);
+    await fetchLatestRelease();
+    expect(warnings).toEqual([
+      "[github] HTTP 401 with GITHUB_ARTIFACT_TOKEN; asking again without a token",
+    ]);
+  });
+
+  test("is not asked again after a failure that is not a refusal", async () => {
+    const { sent, warnings } = standIn("token-b", 500, RELEASE);
+    const release = await fetchLatestRelease();
+    expect(sent).toEqual(["Bearer token-b"]);
+    expect(release).toBeNull();
+    expect(warnings).toEqual([]);
+  });
+});

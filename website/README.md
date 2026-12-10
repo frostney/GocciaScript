@@ -195,10 +195,11 @@ Two settings live outside this repo:
   API calls while vendoring, in the ignore step and at request time.
   `GITHUB_TOKEN` is read first, and `GITHUB_ARTIFACT_TOKEN` when it is unset or
   empty. The token goes to `api.github.com` only. A request GitHub refuses with
-  it (401, 403 or 429, as for an expired token) is sent again without it, and
-  the build log names the variable and each status, so a build shows whether
-  the stored token still works. Without a usable token those calls share a
-  limit of 60/hour per IP with every other caller on the build host:
+  it (401, 403 or 429, as for an expired token) is sent again without it. The
+  build log names the variable and each lookup's status, so a build shows
+  whether the stored token still works; at request time only a refusal is
+  logged. Without a usable token those calls share a limit of 60/hour per IP
+  with every other caller on the build host:
   - the ignore step fails toward building, which costs build minutes;
   - the vendoring step (`scripts/fetch-binaries.ts`) does not fail when GitHub
     refuses its release list. It vendors the tags the live site's

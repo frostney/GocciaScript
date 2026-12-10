@@ -15,6 +15,7 @@
  *  the tests run these lookups against stand-ins. */
 
 import {
+  GITHUB_REFUSED_STATUSES,
   type GithubToken,
   githubToken,
   pickPrecedenceVersions,
@@ -30,9 +31,9 @@ export const DEFAULT_SITE_VERSIONS_URL =
 
 const USER_AGENT = "gocciascript-website-build";
 
-/** Statuses that refuse the caller rather than the thing asked for: a
- *  credential GitHub does not accept, or a rate limit. */
-const REFUSED_STATUSES = new Set([401, 403, 429]);
+/** A stable release's tag as the live site may list it: `0.20.0` or
+ *  `v0.20.0`, nothing more. */
+const PLAIN_VERSION_TAG = /^v?\d+\.\d+\.\d+$/;
 
 export type GhAsset = {
   name: string;
@@ -114,11 +115,11 @@ export async function githubApiGet<T>(
 
   const token = isGithubApiUrl(url) ? githubToken(ctx.env) : null;
   let res = await send(token);
-  if (token && REFUSED_STATUSES.has(res.status)) {
+  if (token && GITHUB_REFUSED_STATUSES.has(res.status)) {
     res = await send(null);
   }
   if (res.ok) return (await res.json()) as T;
-  if (REFUSED_STATUSES.has(res.status)) {
+  if (GITHUB_REFUSED_STATUSES.has(res.status)) {
     throw new GithubRefusalError(label, attempts);
   }
   throw new Error(`${label} HTTP ${res.status} ${res.statusText}`);
@@ -273,9 +274,10 @@ export async function planReleases(
       );
     }
     // Only tags the site lists, picked as the site picked them; nightly is
-    // vendored besides them.
+    // vendored besides them. A tag becomes a directory name and part of a
+    // download address, so one that is not a plain version is left out.
     const stableTags = pickPrecedenceVersions(
-      vendored.filter((tag) => !isNightly(tag)),
+      vendored.filter((tag) => !isNightly(tag) && PLAIN_VERSION_TAG.test(tag)),
     );
     ctx.warn(
       `${err.message}; vendoring what the live site serves instead (${[...stableTags, nightlyTag].join(", ")}, from ${siteUrl}) through the release download addresses, without GitHub's digests`,
