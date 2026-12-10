@@ -1,6 +1,6 @@
 // Event, EventTarget, AbortController and AbortSignal (DOM Standard), and the global object as an EventTarget with
 // HTML's ErrorEvent, "report an exception", reportError and onerror, for the CLI host, as GocciaScript has them:
-// attributes and operations are enumerable, as Web IDL defines them (ADR 0274, which replaces ADR 0104's deviation), and
+// attributes and operations are enumerable, as Web IDL defines them (ADR 0275, which replaces ADR 0104's deviation), and
 // an exception no error listener cancels is the run's uncaught error (ADR 0260). Called once per realm with the global
 // object, the host's natives (n) and the preludes' shared internals (makeDOMException, webIDL, timers). EventTarget,
 // the global's own members and the reporting of errors are set up here; Event, CustomEvent, ErrorEvent, AbortController
@@ -59,9 +59,9 @@
       this.#s = { type, bubbles, cancelable, composed, target: null, currentTarget: null, phase: 0,
         canceled: false, stop: false, stopNow: false, dispatching: false, inPassive: false, trusted: false,
         timeStamp: n.hrNow() };
-      // [LegacyUnforgeable]: an own, non-configurable accessor on each event, with one getter for all of them;
-      // not enumerable, unlike Web IDL's unforgeable attribute (ADR 0274)
-      defineProperty(this, 'isTrusted', { __proto__: null, get: isTrustedGetter, enumerable: false, configurable: false });
+      // [LegacyUnforgeable]: an own, enumerable, non-configurable accessor on each event, as Web IDL defines an
+      // unforgeable attribute (ADR 0275), with one getter for all of them
+      defineProperty(this, 'isTrusted', { __proto__: null, get: isTrustedGetter, enumerable: true, configurable: false });
     }
     static { eventState = (e) => (isObject(e) && #s in e ? e.#s : undefined); }
   }

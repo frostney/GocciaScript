@@ -61,12 +61,11 @@ This replaces ADR 0104's deviation. The owner decided it on 2026-12-10, when he 
 the runtime from matching Web IDL here and that the recommendation was to make them enumerable with a decision record:
 "Let's make them enumarable then".
 
-`isTrusted` is not one of the 22. `[LegacyUnforgeable]` makes it an own property of each event, which "define the
-unforgeable regular attributes" also defines as enumerable (and not configurable), and Bun defines it that way. Node
-defines it on `Event.prototype`, enumerable and not configurable, not on the event. This record leaves it not
-enumerable, as it is: making it enumerable gives an event an own enumerable key, so `console.log(new Event("x"))` prints
-`{ isTrusted: false }` where it prints `{}`, and `Object.keys`, a spread, `Object.assign` and `JSON.stringify` of an event
-list it.
+`isTrusted` is not one of the 22, and becomes enumerable with them. `[LegacyUnforgeable]` makes it an own property of
+each event, which "define the unforgeable regular attributes" also defines as enumerable (and not configurable), and Bun
+defines it that way. Node defines it on `Event.prototype`, enumerable and not configurable, not on the event. Issue #2922
+names it in its scope for that reason. It stays an own, non-configurable accessor with one getter for every event; only
+its `enumerable` flag changes.
 
 ## Consequences
 
@@ -79,11 +78,17 @@ Measured with a probe on a build of `main` and on a build with this change, with
   phase constants; `ErrorEvent.prototype`'s was empty.
 - `for...in` over an event, a signal or a controller (`--compat-for-in-loop`) now lists the attributes in front of the
   operations and constants it listed, as it does in Bun and Node.
-- An instance has no own enumerable property from the 22, so `Object.keys`, `{ ...x }`, `Object.assign({}, x)`,
-  `JSON.stringify(x)` and `console.log(x)` of an event, a custom event, a signal and a controller give what they gave
-  before (`[]`, `{}`, `{}`, `{}` and `{}`).
+- An instance has no own property from the 22, so `Object.keys`, `{ ...x }`, `Object.assign({}, x)`,
+  `JSON.stringify(x)` and `console.log(x)` of a signal and a controller give what they gave before (`[]`, `{}`, `{}`,
+  `{}` and `{}`).
+- An event's one own property, `isTrusted`, is enumerable now, so `Object.keys(new Event("x"))` is `["isTrusted"]`,
+  a spread and `Object.assign` copy `isTrusted`, `JSON.stringify` gives `{"isTrusted":false}` and `console.log` prints
+  `{ isTrusted: false }`, where each gave an empty result. Bun gives the same key for all of them; Node, which keeps
+  `isTrusted` on the prototype, gives an empty result for the own-key forms.
 - `structuredClone(Event.prototype)` and `structuredClone(AbortSignal.prototype)` now throw a `TypeError` instead of a
   `DataCloneError`: the HTML algorithm reads each own enumerable property in order, these prototypes start with an
   attribute now where they started with an operation, and the getter throws "Illegal invocation" on a receiver that
-  is not an event or a signal. `structuredClone(EventTarget.prototype)` is still a `DataCloneError`. Node and Bun throw a
-  `DataCloneError` for these two, because their first key is an operation.
+  is not an event or a signal. `structuredClone(EventTarget.prototype)` is still a `DataCloneError`. Node does the same
+  for `AbortSignal.prototype`, whose first key there is the attribute `aborted` (a `TypeError`), and throws a
+  `DataCloneError` for `Event.prototype`, whose first key there is the operation `initEvent`. Bun throws a
+  `DataCloneError` ("The object can not be cloned.") for both, although both start with an attribute there.
