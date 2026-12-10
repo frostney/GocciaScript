@@ -947,10 +947,10 @@ begin
 end;
 
 { compiled code's charge of Units instructions that InstrLeft does not hold (its cold block gave them back): as the
-  interpreter charges them one by one (ChargeInstruction), a shared budget's next reserves included. True: charged,
-  the code goes on. False: the cap refused one of them; InstrLeft then holds the units the instructions before it were
-  charged, so the interpreter, which runs them from where the code exits, charges each again and aborts the run at
-  the refused one, as it would have. Nothing counted (the uncounted InstrLeft run down, as a thread's first engine
+  interpreter charges them one by one (ChargeInstruction). True: charged, the code goes on. False: the cap refused one
+  of them, or a shared budget's next reserve is due; InstrLeft then holds the units the instructions before it were
+  charged, so the interpreter, which runs them from where the code exits, charges each again, reserves at the
+  instruction that needs it and aborts the run at the refused one, as it would have. Nothing counted (the uncounted InstrLeft run down, as a thread's first engine
   before its limits): the counter starts again }
 function JitChargeSlow(Units: PtrInt): Boolean;
 var Done: PtrInt; Left: Int64;
@@ -970,6 +970,14 @@ begin
       InstrLeft := InstrLeft - Left;
       Inc(Done, Left);
       Continue;
+    end;
+    if SharedInstructionBudget <> nil then
+    begin
+      { a shared budget's next reserve: a refusal is for good (the budget stays spent for every engine sharing it),
+        and the block's later instructions may never run (an earlier one throws), so the interpreter makes it, at
+        the instruction that needs it }
+      if Left = 0 then InstrLeft := Done;
+      Exit(False);
     end;
     if not ChargeInstructionsSlow(1) then
     begin
@@ -1042,6 +1050,18 @@ end;
   caller's code. 0 done (the result in R[A]), 1 not taken (nothing changed: the interpreter makes the call),
   -1 a throw pending (the frames above the caller gone). A callee whose code stops early is finished by a nested
   Execute; one that throws out of a nested call is handed to it with the throw. Fr^.PC is past the call. }
+{ the interpreter's checkpoint after a native call (Execute's and FastLoop's opCall): a cancellation the native
+  requested or that arrived while it ran ends the run before the next call. 0 goes on, -1 the abort's throw }
+function XJitAfterNative: Integer;
+begin
+  Result := 0;
+  if (Interrupt <> 0) and RunAbortRequested then
+  begin
+    XAbort(1);
+    Result := -1;
+  end;
+end;
+
 function XJitCall(Fr: PFrame; A, Argc, ThisFlag: Integer): Integer;
 var VA, VB, V, This: TValue; O, O2: PObj; T: PFuncTemplate; Base, J, Res: Integer; NF: PFrame; R: PValue;
 begin
@@ -1103,9 +1123,10 @@ begin
   end;
   if (O^.OKind = okNative) and (O^.Native <> FuncCallNative) then
   begin
-    { a native function, as FastLoop's opCall calls it }
+    { a native function, as FastLoop's opCall calls it, with its checkpoint after: a cancellation the native
+      requested or that arrived while it ran ends the run before the next call }
     if not XFastNative(O, R, A, (QWord(Argc) shl 24) or (QWord(ThisFlag) shl 40), Fr) then Exit(-1);
-    Exit(0);
+    Exit(XJitAfterNative);
   end;
   if (O^.OKind <> okFunction) or ((O^.OFlags and 1) <> 0) then Exit(1);
   T := PFuncTemplate(O^.Native);
@@ -4537,6 +4558,13 @@ begin
   LNatThrow := JccFwd(ccE);
   MovMR(jR13, 0, jCX);
   AluRR($31, jAX, jAX, False);
+  { the interpreter's checkpoint after a native call: with Interrupt set, XJitAfterNative (0 goes on, -1 the
+    cancellation's throw) }
+  JB($64); JB($83); JB($3C); JB($25); JD(Cardinal(JitFsInterrupt)); JB(0);   { cmp dword fs:[Interrupt], 0 }
+  L1 := JccFwd(ccE);
+  CallAbs(@XJitAfterNative);
+  JB($89); JB($C0);                                                { mov eax, eax }
+  PatchHere(L1);
   LNatOk := JmpFwd;
   PatchHere(LNatThrow);
   MovRI(jAX, $FFFFFFFF);
@@ -5649,9 +5677,9 @@ LCompile:
   JmpExit(T^.CodeLen - 1);
   JitEmitDeferred(T);
   JitCurPC := -1;
-  { the charges' cold blocks: the units back, then JitChargeSlow's charge (a shared budget's next reserve, or the cap
-    refused); charged, on into the block, else the exit at its first instruction, where the interpreter's charges
-    abort the run where it would have }
+  { the charges' cold blocks: the units back, then JitChargeSlow's charge; charged, on into the block, else (the cap
+    refused, or a shared budget's next reserve is due) the exit at its first instruction, where the interpreter's
+    charges reserve, or abort the run, where it would have }
   for I := 0 to JitChargeFailCount - 1 do
   begin
     PatchHere(JitChargeFails[I].At);
@@ -5808,6 +5836,19 @@ LCompile:
 end;
 
 {$I Goccia.Opt.inc}
+
+{ whether a counted run's entry or back edge at T calls XJitRun: T compiled, or its entries reach JitHot with this
+  one. A template not hot yet counts the entry here, as XJitRun would, without the call }
+function JitWorthRun(T: PFuncTemplate): Boolean; inline;
+begin
+  if T^.JitState <> 0 then Exit(T^.JitState <> 2);
+  if T^.JitCount + 1 < JitHot then
+  begin
+    Inc(T^.JitCount);
+    Exit(False);
+  end;
+  Result := True;
+end;
 
 { FastLoop's entry into frame Fr's code at PC: the PC the interpreter goes on with (compiles the template first
   when it has not been tried) }

@@ -11,6 +11,9 @@ program JitLimitsTest;
   nothing by their deadline, by an abort handle requested from another thread and by an instruction cap, each in
   time, and checks that the claim is one thread's at a time and goes back on release.
 
+  jit-limits-test threshold N: sets the compile threshold to N (JitSetCompileThreshold) and runs a counted program
+  whose function and loop are entered 60 times.
+
   jit-limits-test handoff: an engine on the main thread compiles code with define and private-member caches, another
   thread claims the JIT, compiles, runs and frees an engine of its own and releases the claim, the freed memory is
   reused, and the first engine's compiled code then runs again with its own caches intact. }
@@ -109,15 +112,20 @@ end;
 { one run of Source on a new engine: Cap > 0 a private cap, Cap < 0 a shared budget of -Cap, 0 measured; Frames > 0
   the frame limit }
 function RunOnce(const AName, ASource: UnicodeString; ACap: Int64; AFrames: Integer): string;
-var Engine: TGocciaEngine; Sink: TSink; R: TGocciaRunResult;
+var Engine: TGocciaEngine; Sink: TSink; R: TGocciaRunResult; Budget: IGocciaInstructionBudget;
 begin
+  Budget := nil;
   Sink := TSink.Create;
   Sink.Lines := TStringList.Create;
   try
     Engine := NewEngine(Sink);
     try
       if ACap > 0 then Engine.MaxInstructions := ACap
-      else if ACap < 0 then Engine.InstructionBudget := NewInstructionBudget(-ACap)
+      else if ACap < 0 then
+      begin
+        Budget := NewInstructionBudget(-ACap);
+        Engine.InstructionBudget := Budget;
+      end
       else Engine.MeasureInstructions := True;
       if AFrames > 0 then Engine.MaxFrames := AFrames;
       R := Engine.Run(AName, ASource);
@@ -127,6 +135,9 @@ begin
     finally
       Engine.Free;
     end;
+    { a shared budget once its engine ended: what it counted, and whether it refuses more (a refusal is for good) }
+    if Budget <> nil then
+      Result := Result + Format(' budget=%d spent=%s', [Budget.Count, BoolToStr(not Budget.TryCharge(0), True)]);
   finally
     Sink.Lines.Free;
     Sink.Free;
@@ -273,6 +284,9 @@ const
     'globalThis.again = () => { let t = 0; for (let i = 0; i < 200; i++) t += mk(i); return t; };' + LineEnding +
     'console.log(String(again()));';
   HANDOFF_AGAIN = 'console.log(String(again()));';
+  { 60 calls of hot and 60 back edges of the loop: compiled under a threshold of 50, not under one of 100 }
+  THRESHOLD_SOURCE = 'function hot(i) { return (i * 3 + 1) | 0; }' + LineEnding +
+    'let s = 0; for (let i = 0; i < 60; i++) s = (s + hot(i)) | 0; console.log(String(s));';
   HANDOFF_SUM = '59900';
 
 type
@@ -416,9 +430,16 @@ begin
       RunHandoff;
       WriteLn('handoff ok');
     end
+    else if ParamStr(1) = 'threshold' then
+    begin
+      { a host's compile threshold (JitSetCompileThreshold): with GOCCIA_JITMAP, jit-limits-test.py sees what it
+        compiled; a counted run's count is the interpreter's either way }
+      JitSetCompileThreshold(StrToInt(ParamStr(2)));
+      WriteLn('threshold ', ParamStr(2), ' ', RunOnce('threshold.js', THRESHOLD_SOURCE, 1000000, 0));
+    end
     else
     begin
-      WriteLn('usage: jit-limits-test counts DIR | stops | handoff');
+      WriteLn('usage: jit-limits-test counts DIR | stops | handoff | threshold N');
       Halt(2);
     end;
   except

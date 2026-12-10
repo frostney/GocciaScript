@@ -378,6 +378,10 @@ jobs:
           fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
             -obuild/host-run-abort-test scripts/engine/host-run-abort-test.pas
           python3 scripts/engine/host-run-abort-test.py build/host-run-abort-test
+          # compiled code stops at the same checkpoints: every function compiled on its first entry (ADR 0276)
+          if [ "$RUNNER_OS" = Linux ] && [ "$(uname -m)" = x86_64 ]; then
+            GOCCIA_JIT=1 GOCCIA_JIT_HOT=1 python3 scripts/engine/host-run-abort-test.py build/host-run-abort-test
+          fi
 
       - name: Aborted runs discard queued work on a reused engine
         run: bash scripts/engine/aborted-run-test.sh

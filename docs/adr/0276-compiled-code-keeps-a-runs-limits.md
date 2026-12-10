@@ -22,9 +22,10 @@ give a run's thread the JIT for that run.**
   its block's instructions to `InstrLeft` before any of them runs. An exit or a throw from inside a block gives back
   what it charged and will not run; an arithmetic or comparison helper that may call `valueOf` or `toString` runs
   with the rest of the block given back, then charges it again. A charge that `InstrLeft` cannot cover goes to
-  `JitChargeSlow`, which charges one instruction at a time as `ChargeInstruction` does (a shared budget's next
-  reserve included); refused, the code exits at the block's leader and the interpreter aborts the run at the
-  instruction where it would have. A yield or return that `JitGenStep` runs in the interpreter's place is charged
+  `JitChargeSlow`, which charges one instruction at a time as `ChargeInstruction` does; refused, the code exits at
+  the block's leader and the interpreter aborts the run at the instruction where it would have. A shared budget's
+  next reserve is left to the interpreter the same way, at the instruction that needs it: a refused reserve spends
+  the budget for every engine that shares it, and a block's later instructions may never run. A yield or return that `JitGenStep` runs in the interpreter's place is charged
   there. So `InstructionCount` and the instruction a cap stops at are the interpreter's.
 - `JitTable` holds an entry only at a leader, so every way into compiled code is charged.
 - A charge is skipped while nothing is counted (`InstrCounted`, one byte read). Code compiled during a counted run
@@ -33,12 +34,20 @@ give a run's thread the JIT for that run.**
 - Deadlines and the abort handle already set `Interrupt` and `FrameLimit := 0`. Compiled code polls `Interrupt` at
   every back edge, and its call, construct and entry stubs now compare against the thread's `FrameLimit`, as
   `FramesFull` does, so a deadline, an abort or `MaxFrames` stops compiled loops and recursion as it stops the
-  interpreter.
+  interpreter. After a native call, compiled code checks the abort handle as the interpreter's call does, so no
+  further native runs once a host has cancelled.
 - The optimizing tier keeps no count or frame bound: it is not compiled or entered during a counted or frame-bounded
   run, and an engine that installed one of its regions runs such runs in the interpreter (`OptInstalled`).
 - `JitClaimThread` gives the calling thread the JIT while it holds the claim (one holder at a time), and
   `JitReleaseThread` hands it back to the thread that held it before. `TGocciaSandboxHost.CompileRootRuns` claims it
   for the root run's thread; a nested run's thread never claims, so a `runScript` child stays interpreted.
+- What compiled code caches about an engine's shapes belongs to that engine's thread: the define, private-member and
+  optimizing tier's caches are per thread and emptied when its engine ends, and instanceof's cache is emptied when
+  the JIT changes hands, so an engine that ends while another thread holds the JIT leaves nothing behind.
+- `JitSetCompileThreshold` sets the entries a function needs before it is compiled (20 by default) for the process.
+  A fresh engine runs many set-up functions past 20 entries; a host whose engines each live for one short run raises
+  the threshold so a run compiles only what runs hot in it. A counted run counts entries inline until a function is
+  hot, so code not yet compiled costs no call into the JIT.
 - `JitInterpretThread(True)` keeps a thread in the interpreter whoever holds the JIT, for a host that wants the
   interpreter for a run (the fuzz harness's bounded run, which the grammar differential compares with the JIT).
 

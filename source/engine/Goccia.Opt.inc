@@ -5285,8 +5285,11 @@ begin
 end;
 
 { the region entered at PC of frame Fr's template, compiled and installed in its JitTable; False when it cannot be }
-var
-  ODblShapes: array of PShape;   { open addressing on the shape pointer (retired shapes leave: JitForgetRetiredShapes) }
+threadvar
+  { open addressing on the shape pointer (retired shapes leave: JitForgetRetiredShapes). Per thread, as the code
+    mappings are: its shapes belong to the engine of the thread that compiled, which empties it when that engine
+    ends (JitEngineDone), whichever thread holds the JIT then }
+  ODblShapes: array of PShape;
   ODblShapeCount: Integer;
 
 function ODblShapeSlot(Sh: PShape; Mask: Integer): Integer; inline;
@@ -5361,7 +5364,7 @@ begin
   end;
   for I := 0 to JitPrivListCount - 1 do
     if (JitPrivList[I]^.Shape <> nil) and ShapeRetired(JitPrivList[I]^.Shape) then JitPrivList[I]^.Shape := nil;
-  if (GetCurrentThreadId <> JitMainThread) or (ODblShapeCount = 0) then Exit;
+  if ODblShapeCount = 0 then Exit;
   { the table again without them (open addressing: no entry can just be emptied) }
   Old := Copy(ODblShapes);
   FillChar(ODblShapes[0], Length(ODblShapes) * SizeOf(PShape), 0);

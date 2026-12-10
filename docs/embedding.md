@@ -166,6 +166,7 @@ A `ShadowRealm` (with `Profile.ShadowRealm`) is a realm of its own inside the en
 One engine exists per thread at a time; values never cross threads. Engines on different threads run in parallel: `GocciaRunner`, `GocciaTestRunner` and `GocciaBenchmarkRunner` run each file on a thread of its own with its own engine, and `TGocciaSandboxHost` runs each nested `runScript` on a new thread, passing the child's value back as text.
 
 - The JIT compiles on one thread at a time: the thread that loaded `Goccia.VM`, until another thread calls `JitTakeThread` (`Goccia.VM`). The CLI hosts hand it to the first file thread that claims it. A host whose runs each get a thread of their own claims it for a run's thread with `JitClaimThread` (before the thread makes its engine; `False` when another thread holds the claim) and hands it back with `JitReleaseThread` once that engine is freed; it must not run script code on the previous holder meanwhile. Code on other threads runs in the interpreter and does not enter the JIT, from the thread's next engine or run on, so it runs as fast as with `GOCCIA_JIT=0`; `JitInterpretThread(True)` asks for that on the holder too. `TGocciaSandboxHost` runs a sandbox run on a thread of its own; with `CompileRootRuns` the root run's thread claims the JIT, while a nested `runScript` run's thread never does. `GocciaRunner --sandbox` leaves it off, so its runs are interpreted.
+- A function is compiled after 20 entries (calls and loop back edges). Each engine counts afresh, so a host that makes an engine per short run compiles set-up functions in every run; `JitSetCompileThreshold` (`Goccia.VM`, process-wide, before any engine runs code) raises the threshold so only what runs hot in a run is compiled. `GOCCIA_JIT_HOT` in the environment wins over it.
 - Compiled code keeps every limit of a run: its instruction budget and count (the interpreter's, instruction for instruction), its deadline, its abort handle and its frame limit ([ADR 0276](adr/0276-compiled-code-keeps-a-runs-limits.md)). Only the optimizing tier stays out of a counted or frame-bounded run.
 - The VM checks the native stack (`Goccia.Core` `NativeStackLow`) and throws `RangeError: Maximum call stack size exceeded` before it runs out, whatever the thread's stack size. The CLI hosts give a file thread a 64 MiB stack (`FILE_THREAD_STACK`), so native recursion reaches as deep as on the main thread.
 
@@ -682,7 +683,8 @@ A capped entry reports its count in `TGocciaRunResult`, including the charge tha
 Set `MeasureInstructions` to count the same units in an uncapped entry. Both modes count the entry and its event
 loop on that engine thread, including native work charged there. Engines that share one job count against a
 [shared budget](#sharing-an-instruction-budget) instead. Set neither setting to keep the ordinary fast
-path and leave `HasInstructionCount` false. Counter-enabled entries run in the interpreter.
+path and leave `HasInstructionCount` false. Counter-enabled entries keep the JIT: compiled code charges the same
+units, and leaves a shared budget's next reserve to the interpreter at the instruction that needs it.
 
 ### Memory Limit
 

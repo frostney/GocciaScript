@@ -311,6 +311,12 @@ procedure JitReleaseThread;
   (a host that wants the interpreter for a run, as a differential against the JIT); False: as the JIT's holder
   decides }
 procedure JitInterpretThread(AOn: Boolean);
+{ the entries (calls and loop back edges) a function needs before the baseline JIT compiles it, process-wide: 20 by
+  default, at least 1. A host whose engines each live for one short run raises it, so a fresh engine compiles what
+  runs hot in that run rather than every set-up function that reaches 20. Set it before any engine runs code.
+  GOCCIA_JIT_HOT, when set in the environment, wins over it (tests compile at once with 1). A build without the JIT
+  ignores it. }
+procedure JitSetCompileThreshold(AEntries: Integer);
 type
   IGocciaAbortHandle = interface
     { Requests the stop from any thread. A request after this run ends cannot affect a later run. }
@@ -9307,7 +9313,12 @@ end;
 
 procedure JitTakeThread;
 begin
-  {$IFDEF GOCCIA_JIT}JitMainThread := GetCurrentThreadId;{$ENDIF}
+  {$IFDEF GOCCIA_JIT}
+  { instanceof's cache holds the shapes of the previous holder's engine, which can end while this thread holds the
+    JIT and leave its addresses to this thread's objects: the new holder starts it empty }
+  if GetCurrentThreadId <> JitMainThread then FillChar(InstOfCache, SizeOf(InstOfCache), 0);
+  JitMainThread := GetCurrentThreadId;
+  {$ENDIF}
   { an engine this thread already made runs its next code compiled }
   JitBlocked := JitBlockedNow;
 end;
@@ -9337,10 +9348,21 @@ begin
   JitBlocked := JitBlockedNow;
 end;
 
+procedure JitSetCompileThreshold(AEntries: Integer);
+begin
+  {$IFDEF GOCCIA_JIT}
+  if GetEnvironmentVariable('GOCCIA_JIT_HOT') <> '' then Exit;
+  if AEntries < 1 then AEntries := 1;
+  JitHot := AEntries;
+  {$ENDIF}
+end;
+
 procedure JitReleaseThread;
 begin
   {$IFDEF GOCCIA_JIT}
   if (JitClaim <> 1) or (GetCurrentThreadId <> JitMainThread) then Exit;
+  { (instanceof's cache: this thread's shapes, which the thread the JIT goes back to never had) }
+  FillChar(InstOfCache, SizeOf(InstOfCache), 0);
   JitMainThread := JitClaimPrev;
   JitBlocked := JitBlockedNow;
   InterLockedExchange(JitClaim, 0);
@@ -10821,7 +10843,7 @@ LReload:
   {$IFDEF GOCCIA_JIT}
   { a counted run's way into compiled code, which charges its own instructions (FastLoop's way in, which a counted run
     does not take): on entering a frame, and returning or throwing into one }
-  if Counted and (JitEnabled = 1) and not JitBlocked and (Tpl^.JitState <> 2) then
+  if Counted and (JitEnabled = 1) and not JitBlocked and JitWorthRun(Tpl) then
   begin
     PC := XJitRun(Fr, PC);
     if PC < 0 then
@@ -13038,7 +13060,7 @@ LBackEdge:
     end;
     {$IFDEF GOCCIA_JIT}
     { a counted run's loop: into its compiled code }
-    if Counted and (JitEnabled = 1) and not JitBlocked and (Tpl^.JitState <> 2) then
+    if Counted and (JitEnabled = 1) and not JitBlocked and JitWorthRun(Tpl) then
     begin
       PC := XJitRun(Fr, PC);
       if PC < 0 then
@@ -13125,10 +13147,10 @@ begin
   for I := 0 to JitDefListCount - 1 do FreeMem(JitDefList[I]);
   for I := 0 to JitPrivListCount - 1 do FreeMem(JitPrivList[I]);
   JitDefList := nil; JitPrivList := nil; JitDefListCount := 0; JitPrivListCount := 0;
+  ODblShapes := nil; ODblShapeCount := 0;
   { the caches only the JIT's thread's code reads and writes }
   if GetCurrentThreadId <> JitMainThread then Exit;
   FillChar(InstOfCache, SizeOf(InstOfCache), 0);
-  ODblShapes := nil; ODblShapeCount := 0;
 end;
 {$ELSE}
 begin
