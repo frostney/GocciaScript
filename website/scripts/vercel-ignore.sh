@@ -5,10 +5,10 @@
 #
 # Two reasons to build:
 #   1. A file the site is built from changed between a base commit and this
-#      one: anything under website/, the repository Markdown that
-#      website/source.config.ts compiles into the docs (README.md and docs/),
-#      or scripts/lib/adr-index.ts, which generates the ADR index page's list.
+#      one: one of `site_paths` below, which says why each is there.
 #      Checking website/ alone left docs-only merges off the live site.
+#      website/scripts/check-site-paths.ts, part of the website's
+#      `bun run test`, fails when the site is built from a file outside them.
 #      Which commit is the base (the branch's last successful deployment, a
 #      production commit's parent, or where a branch with no deployment yet
 #      left the production branch) is described in website/README.md, "Which
@@ -44,9 +44,29 @@ set -u
 target="${VERCEL_GIT_COMMIT_SHA:-HEAD}"
 production_branch="${GOCCIA_PRODUCTION_BRANCH:-main}"
 # Pathspecs relative to the repository root, so they hold whether Vercel runs
-# this from website/ (its Root Directory) or from the root. Keep them in step
-# with what website/source.config.ts reads.
-site_paths=(":(top)website" ":(top)README.md" ":(top)docs" ":(top)scripts/lib/adr-index.ts")
+# this from website/ (its Root Directory) or from the root. Each names a whole
+# file or directory: git matches the files under a directory, never a longer
+# name that starts with an entry. Outside website/ they name files, as a
+# directory such as scripts/lib would also rebuild the site for the files in
+# it that the site never reads. website/scripts/check-site-paths.ts reads this
+# list.
+site_paths=(
+  ":(top)website"
+  # The repository Markdown that website/source.config.ts compiles into the
+  # docs, and the image README.md shows, which the docs build bundles.
+  ":(top)README.md"
+  ":(top)docs"
+  ":(top)logo.png"
+  # Generates the ADR index page's list.
+  ":(top)scripts/lib/adr-index.ts"
+  # The playground's browser runner bundles both
+  # (website/src/lib/fetch-device.ts).
+  ":(top)scripts/lib/fetch-device-codec.mjs"
+  ":(top)scripts/lib/fetch-device-net.mjs"
+  # Tailwind's source scan reads it to choose the files under website/ that
+  # it scans for class names.
+  ":(top).gitignore"
+)
 
 repo="${GOCCIA_REPO:-frostney/GocciaScript}"
 # Where git fetches the repository from in a clone with no `origin`.

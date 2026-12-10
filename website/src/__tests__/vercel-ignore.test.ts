@@ -152,6 +152,12 @@ let docsChangeSha: string;
 let readmeChangeSha: string;
 let adrIndexChangeSha: string;
 let engineOnlySha: string;
+let fetchDeviceNetSha: string;
+let fetchDeviceCodecSha: string;
+let logoSha: string;
+let gitignoreSha: string;
+let unreadScriptSha: string;
+let lookalikeSha: string;
 
 beforeAll(() => {
   repo = mkdtempSync(path.join(tmpdir(), "goccia-ignore-repo-"));
@@ -171,6 +177,31 @@ beforeAll(() => {
   adrIndexChangeSha = commit("scripts/lib/adr-index.ts", "export {};\n");
   // An engine-only commit: nothing the site is built from.
   engineOnlySha = commit("source/units/Engine.pas", "unit Engine;\n");
+  // Files outside website/ that the site is also built from (#2875), one per
+  // commit, on a branch of their own: the production cases below take
+  // HEAD^, so main's last commit stays the engine-only one.
+  git("switch", "-q", "-c", "site-inputs");
+  // The playground's browser runner bundles both.
+  fetchDeviceNetSha = commit(
+    "scripts/lib/fetch-device-net.mjs",
+    "export {};\n",
+  );
+  fetchDeviceCodecSha = commit(
+    "scripts/lib/fetch-device-codec.mjs",
+    "export {};\n",
+  );
+  // README.md shows it, and the docs build bundles it.
+  logoSha = commit("logo.png", "png\n");
+  // Tailwind's source scan reads it.
+  gitignoreSha = commit(".gitignore", "build/\n");
+  // A file under scripts/lib/ that the site never reads.
+  unreadScriptSha = commit(
+    "scripts/lib/owned-temp-dir.js",
+    "module.exports = {};\n",
+  );
+  // A name that starts with a listed file's name but is another file.
+  lookalikeSha = commit("scripts/lib/fetch-device-net.mjs.bak", "old\n");
+  git("switch", "-q", "main");
 });
 
 afterAll(() => {
@@ -232,6 +263,63 @@ for (const cwdCase of CWD_CASES) {
       expect(output).toContain("Website or docs changes detected; building.");
       expect(code).toBe(1);
     });
+
+    for (const [what, before, after] of [
+      [
+        "the fetch device's net rules",
+        () => engineOnlySha,
+        () => fetchDeviceNetSha,
+      ],
+      [
+        "the fetch device's codec",
+        () => fetchDeviceNetSha,
+        () => fetchDeviceCodecSha,
+      ],
+      ["the logo README.md shows", () => fetchDeviceCodecSha, () => logoSha],
+      ["the repository's .gitignore", () => logoSha, () => gitignoreSha],
+    ] as const) {
+      test(`builds when ${what} changed`, () => {
+        const { code, output } = runIgnore(
+          {
+            VERCEL_GIT_PREVIOUS_SHA: before(),
+            VERCEL_GIT_COMMIT_SHA: after(),
+            GOCCIA_SKIP_RELEASE_CHECK: "1",
+          },
+          cwdCase.dir(),
+        );
+        expect(output).toContain("Website or docs changes detected; building.");
+        expect(code).toBe(1);
+      });
+    }
+
+    for (const [what, before, after] of [
+      // A directory entry such as scripts/lib would rebuild the site for it.
+      [
+        "a file under scripts/lib/ the site never reads",
+        () => gitignoreSha,
+        () => unreadScriptSha,
+      ],
+      // A pathspec that matched by prefix would rebuild the site for it.
+      [
+        "a file whose name only starts with a listed file's",
+        () => unreadScriptSha,
+        () => lookalikeSha,
+      ],
+    ] as const) {
+      test(`skips a commit that touches only ${what}`, () => {
+        const { code, output } = runIgnore(
+          {
+            VERCEL_GIT_PREVIOUS_SHA: before(),
+            VERCEL_GIT_COMMIT_SHA: after(),
+            GOCCIA_SKIP_RELEASE_CHECK: "1",
+          },
+          cwdCase.dir(),
+        );
+        expect(output).toContain("No website or docs changes detected");
+        expect(output).toContain("Skipping build.");
+        expect(code).toBe(0);
+      });
+    }
 
     test("skips a commit that touches only engine source", () => {
       const { code, output } = runIgnore(
