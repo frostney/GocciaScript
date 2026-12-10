@@ -37,7 +37,10 @@ uses
 
 type
   { builds the calling thread's engine as every clone of the image is to start (EngineInit and any set-up after
-    it); False with Err set stops the capture. Runs on a thread of the image's own. }
+    it); False with Err set stops the capture. Runs on a thread of the image's own. A word equal in every build is
+    kept as it is, so a pointer to memory the build did not allocate (static data, a process-wide cache) is shared by
+    every clone and never released by one: the build copies each value it hands the engine from outside (a string, a
+    buffer, an object) rather than lend the caller's }
   TEngineImageBuild = function(Data: Pointer; var Err: UnicodeString): Boolean;
   { tears the calling thread's engine down (EngineDone and whatever the build set up around it) }
   TEngineImageTeardown = procedure(Data: Pointer);
@@ -504,24 +507,64 @@ begin
   dl_iterate_phdr(@CopyModule, @Result);
 end;
 
+type
+  TGlobalScan = record
+    Before: PGlobalCopy;
+    Lo, Hi: PtrUInt;
+    Hits: Integer;
+    First: PtrUInt;
+  end;
+  PGlobalScan = ^TGlobalScan;
+
+{ one loaded module's writable segments against their copies. It runs inside dl_iterate_phdr, which holds the loader's
+  lock, so a module listed here stays mapped while it is read: a module another thread unloaded since the copy (an FFI
+  library closed, say) is not listed and not read. A segment is compared only where the copy has one at the same
+  address and size }
+function ScanModule(Info: PDlPhdrInfo; Size: SizeUInt; Data: Pointer): LongInt; cdecl;
+var I, S: Integer; J: PtrInt; Ph: PElfPhdr; P, E, W: PtrUInt; Scan: PGlobalScan; Seg: ^TGlobalSegment;
+begin
+  Scan := Data;
+  for I := 0 to Info^.dlpi_phnum - 1 do
+  begin
+    Ph := PElfPhdr(PByte(Info^.dlpi_phdr) + I * SizeOf(TElfPhdr));
+    if (Ph^.p_type <> PT_LOAD) or (Ph^.p_flags and PF_W = 0) then Continue;
+    P := (Info^.dlpi_addr + Ph^.p_vaddr + 7) and not PtrUInt(7);
+    E := (Info^.dlpi_addr + Ph^.p_vaddr + Ph^.p_memsz) and not PtrUInt(7);
+    if E <= P then Continue;
+    for S := 0 to High(Scan^.Before^) do
+    begin
+      Seg := @Scan^.Before^[S];
+      if (PtrUInt(Seg^.Base) <> P) or (Seg^.Words <> PtrInt((E - P) div SizeOf(PtrUInt))) then Continue;
+      for J := 0 to Seg^.Words - 1 do
+      begin
+        W := Seg^.Base[J];
+        if (W <> Seg^.Copy[J]) and (W >= Scan^.Lo) and (W < Scan^.Hi) then
+        begin
+          if Scan^.Hits = 0 then Scan^.First := PtrUInt(@Seg^.Base[J]);
+          Inc(Scan^.Hits);
+        end;
+      end;
+      Break;
+    end;
+  end;
+  Result := 0;
+end;
+
 { the first global the builds changed to an address in [Lo, Hi), 0 for none. Only a changed word counts: the
   program's constant tables hold words that read as arena addresses by chance (two 32-bit code points near U+1000
-  make one), and a build that wrote no global left none pointing at its memory. }
+  make one), and a build that wrote no global left none pointing at its memory. The copy's addresses are read again
+  only for the modules still loaded (ScanModule) }
 function GlobalPointingInto(const Before: TGlobalCopy; Lo, Hi: PtrUInt; out Hits: Integer): PtrUInt;
-var S: Integer; I: PtrInt; W: PtrUInt;
+var Scan: TGlobalScan;
 begin
-  Result := 0;
-  Hits := 0;
-  for S := 0 to High(Before) do
-    for I := 0 to Before[S].Words - 1 do
-    begin
-      W := Before[S].Base[I];
-      if (W <> Before[S].Copy[I]) and (W >= Lo) and (W < Hi) then
-      begin
-        if Hits = 0 then Result := PtrUInt(@Before[S].Base[I]);
-        Inc(Hits);
-      end;
-    end;
+  Scan.Before := @Before;
+  Scan.Lo := Lo;
+  Scan.Hi := Hi;
+  Scan.Hits := 0;
+  Scan.First := 0;
+  dl_iterate_phdr(@ScanModule, @Scan);
+  Hits := Scan.Hits;
+  Result := Scan.First;
 end;
 {$ENDIF}
 

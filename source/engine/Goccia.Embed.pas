@@ -1251,7 +1251,15 @@ begin
   FClonePending := False;
   if not SameHostSettings(HostSettings, FTemplate.Settings) then
   begin
-    { a setting the template fixes changed after NewEngine: the engine is built with the engine's own instead }
+    { a setting the template fixes changed after NewEngine: the engine is built with the engine's own instead. A
+      deterministic template's clocks and time zone go with its engine, as its host's teardown takes them
+      (HostEngineDone); the engine's own settings set them again when they ask for them. The rest of that teardown
+      would take what the caller has set up since NewEngine (its modules, providers and hooks), so it stays }
+    if FTemplate.Settings.Deterministic then
+    begin
+      SetClockOverride(NaN, NaN);
+      TimeZoneOverride := '';
+    end;
     EngineDone;
     EngineInit;
     FCloned := False;

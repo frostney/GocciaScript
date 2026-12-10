@@ -78,12 +78,20 @@ jobs:
         # worker per core (clones made side by side, the interpreter); the second has one worker and no per-file
         # timeout, so compiled code runs in clones as in the step above. Each must say how many engines it cloned.
         timeout-minutes: 30
+        # Each run's standard error goes to its own log, printed when the run fails and uploaded below.
         run: |
-          for args in "--output=engine-clone-test-results.json" \
-            "--jobs=1 --timeout=0 --output=engine-clone-jit-test-results.json"; do
+          for run in "engine-clone|--output=engine-clone-test-results.json" \
+            "engine-clone-jit|--jobs=1 --timeout=0 --output=engine-clone-jit-test-results.json"; do
+            name=${run%%|*}
+            args=${run#*|}
+            status=0
             # shellcheck disable=SC2086 # args holds several options
-            GOCCIA_CLONE=1 build/GocciaTestRunner -P tests --silent --no-progress $args 2> engine-clone.log
-            grep -E '^GOCCIA_CLONE: [1-9][0-9]* engine\(s\) cloned$' engine-clone.log
+            GOCCIA_CLONE=1 build/GocciaTestRunner -P tests --silent --no-progress $args 2> "$name.log" || status=$?
+            if [ "$status" -ne 0 ] || ! grep -E '^GOCCIA_CLONE: [1-9][0-9]* engine\(s\) cloned$' "$name.log"; then
+              echo "::error::$name: the runner exited $status or cloned no engine; its standard error follows"
+              tail -n 200 "$name.log"
+              exit 1
+            fi
           done
 
       - name: Upload results
@@ -99,6 +107,8 @@ jobs:
             engine-jit-test-results.json
             engine-clone-test-results.json
             engine-clone-jit-test-results.json
+            engine-clone.log
+            engine-clone-jit.log
 
   test262:
     # Two runs side by side, each on its own runner: the JIT at its default threshold, and at 1
@@ -408,8 +418,8 @@ jobs:
             -o"$fixture/engine-image-test" scripts/engine/engine-image-test.pas
           out=$(timeout 300 "$fixture/engine-image-test")
           printf '%s\n' "$out"
-          printf '%s\n' "$out" | grep -q '^main thread (GCStress False): .* compiled$'
-          printf '%s\n' "$out" | grep -q '^main thread (GCStress True): .* compiled$'
+          grep -q '^main thread (GCStress False): .* compiled$' <<< "$out"
+          grep -q '^main thread (GCStress True): .* compiled$' <<< "$out"
 
       - name: Set-up leaves no intrinsic or host global young, and a local copy of each survives the first collection
         run: |

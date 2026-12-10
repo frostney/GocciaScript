@@ -30,7 +30,10 @@ building the same engine three times and comparing the builds, not by describing
   memory-manager wrapper puts the capturing thread's allocations. The arenas and the threads' registered threadvars
   are compared word by word. A word that is equal in all three is data. One that differs by the distance between the
   arenas is an arena pointer, and one that differs by the distance between the threadvar blocks is a threadvar
-  pointer; both are recorded. Any other difference refuses the image.
+  pointer; both are recorded. Any other difference refuses the image. An equal word that points outside the arenas
+  (static data, a cache the warm-up build filled) is kept as it is and every clone shares what it points at, so a build
+  copies each value it hands the engine from outside, as the templates' build does: the capture cannot tell a
+  borrowed string from a process-wide cache.
 - **Refusals.** Besides a word that is none of those three, the image is refused when the builds used their arenas
   differently (bytes, live blocks, the nursery's bounds), freed a block they had not allocated, or left a block alive
   after their teardown. It is refused when a threadvar outside the registry points into an arena, and on Linux when a
@@ -45,13 +48,14 @@ building the same engine three times and comparing the builds, not by describing
   set-up holds ([ADR 0273](0273-an-embedder-holds-a-deferred-global-without-building-it.md)), so a hold of one engine
   is never taken for another's.
 - **Clone.** `TEngineImage.Clone` takes a free arena, copies the image's nonzero runs into it, adds the distance to
-  every recorded pointer, writes the threadvars and attaches. On a thread that had an engine before, the thread's
-  cleanups run and the registered threadvars are cleared first. An arena goes back when its last block is freed.
+  every recorded pointer, writes the threadvars and attaches. On a thread that had an engine before, built or cloned,
+  the thread's cleanups run and the registered threadvars are cleared first. An arena goes back when its last block is freed.
 - **Templates.** `TGocciaEngineTemplate` (`Goccia.Embed`) is an image of an engine with its host installed, for the
   settings the install reads (`TGocciaHostSettings`: profile, config, timers, test mode, bare, deterministic, and
   whether a sandbox runs). `NewEngine` returns a clone; its `PrepareHost` applies what each engine has of its own: a
   fresh `Math.random` seed or the deterministic stream, the fetch policy, the inspection depth, the stack path root
-  and FFI. A fixed setting changed after `NewEngine` makes `PrepareHost` build the engine instead.
+  and FFI. A fixed setting changed after `NewEngine` makes `PrepareHost` build the engine instead, without a deterministic
+  template's clocks and time zone.
   `TGocciaSandboxHost.OnEngineTemplate` gives a sandbox run, and each nested run, an engine from a template.
 - **Platforms.** Images are made on 64-bit Unix (Linux and macOS). On Windows, 32-bit targets and WebAssembly an
   image is never available and `NewEngine` builds. The scan of the program's globals is Linux-only.

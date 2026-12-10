@@ -9,6 +9,7 @@ program EngineImageTest;
 uses
   {$IFDEF UNIX}cthreads,{$ENDIF}
   Classes,
+  StrUtils,
   SysUtils,
   Goccia.Clone,
   Goccia.Core,
@@ -22,6 +23,7 @@ uses
   Goccia.Sandbox.Modules,
   Goccia.VM,
   Goccia.ThreadCleanupRegistry,
+  Goccia.ThreadState,
   TimingUtils;
 
 const
@@ -81,6 +83,8 @@ type
   public
     Image: TEngineImage;
     Rounds: Integer;
+    { odd rounds build their engine, so each clone follows a built engine's teardown }
+    Alternate: Boolean;
     Results: array of UnicodeString;
     Err: UnicodeString;
     Cloned: Integer;
@@ -94,7 +98,7 @@ begin
     for R := 1 to Rounds do
     begin
       T0 := GetNanoseconds;
-      if (Image <> nil) and Image.Clone(E) then Inc(Cloned)
+      if (Image <> nil) and not (Alternate and Odd(R)) and Image.Clone(E) then Inc(Cloned)
       else
       begin
         if Image <> nil then Err := E;
@@ -115,13 +119,14 @@ begin
 end;
 
 function RunThread(Image: TEngineImage; Rounds: Integer; out Nanos: Int64; out Cloned: Integer;
-  out Err: UnicodeString): TArray<UnicodeString>;
+  out Err: UnicodeString; Alternate: Boolean = False): TArray<UnicodeString>;
 var T: TEngineThread;
 begin
   T := TEngineThread.Create(True, 64 * 1024 * 1024);
   try
     T.Image := Image;
     T.Rounds := Rounds;
+    T.Alternate := Alternate;
     T.Start;
     T.WaitFor;
     Result := Copy(T.Results);
@@ -130,6 +135,83 @@ begin
     Err := T.Err;
   finally
     T.Free;
+  end;
+end;
+
+type
+  { a clone, on a fresh thread or after a built engine on its thread: the registered threadvars right after it }
+  TStateThread = class(TThread)
+  protected
+    procedure Execute; override;
+  public
+    Image: TEngineImage;
+    AfterBuilt: Boolean;
+    State: array of Byte;
+    Err: UnicodeString;
+  end;
+
+procedure TStateThread.Execute;
+var I, K: Integer; V: TThreadStateVar; Tb: PByte;
+begin
+  try
+    if AfterBuilt then
+    begin
+      EngineInit;
+      for I := 0 to High(SCRIPTS) do RunOne(SCRIPTS[I]);
+      EngineDone;
+    end;
+    if not Image.Clone(Err) then Exit;
+    Tb := ThreadStateBase;
+    K := 0;
+    for I := 0 to ThreadStateCount - 1 do Inc(K, ThreadStateAt(I).Size);
+    SetLength(State, K);
+    K := 0;
+    for I := 0 to ThreadStateCount - 1 do
+    begin
+      V := ThreadStateAt(I);
+      Move((Tb + V.Offset)^, State[K], V.Size);
+      Inc(K, V.Size);
+    end;
+    EngineDone;
+  except
+    on X: Exception do Err := 'raised: ' + UnicodeString(X.Message);
+  end;
+  RunThreadvarCleanups;
+end;
+
+{ the threadvars a clone after a built engine holds where a clone on a fresh thread holds zeroes: what the built
+  engine left (pointers into each clone's own arena differ between the two, so only zero against nonzero counts) }
+function StaleAfterBuilt(Image: TEngineImage; out Err: UnicodeString): UnicodeString;
+var T: array[Boolean] of TStateThread; B: Boolean; I, J, K: Integer; V: TThreadStateVar;
+begin
+  Result := '';
+  for B := False to True do
+  begin
+    T[B] := TStateThread.Create(True, 64 * 1024 * 1024);
+    T[B].Image := Image;
+    T[B].AfterBuilt := B;
+    T[B].Start;
+    T[B].WaitFor;
+  end;
+  try
+    Err := T[False].Err + T[True].Err;
+    if (Err <> '') or (Length(T[False].State) <> Length(T[True].State)) then Exit;
+    K := 0;
+    for I := 0 to ThreadStateCount - 1 do
+    begin
+      V := ThreadStateAt(I);
+      for J := 0 to V.Size - 1 do
+        if (T[True].State[K + J] <> 0) and (T[False].State[K + J] = 0) then
+        begin
+          if Result <> '' then Result := Result + ', ';
+          Result := Result + UnicodeString(V.Name);
+          Break;
+        end;
+      Inc(K, V.Size);
+    end;
+  finally
+    T[False].Free;
+    T[True].Free;
   end;
 end;
 
@@ -212,6 +294,47 @@ begin
     end;
   finally
     Out_.Free;
+  end;
+  RunThreadvarCleanups;
+end;
+
+type
+  { an engine of a deterministic template made nondeterministic before its host, then a built engine on the same
+    thread: each reads the system's clock, not the template's frozen one }
+  TClockThread = class(TThread)
+  protected
+    procedure Execute; override;
+  public
+    Template: TGocciaEngineTemplate;
+    Results: array[0..1] of UnicodeString;
+    Err: UnicodeString;
+  end;
+
+procedure TClockThread.Execute;
+var I: Integer; E: TGocciaEngine; Res: TGocciaRunResult; PrepErr: UnicodeString;
+begin
+  try
+    for I := 0 to 1 do
+    begin
+      if I = 0 then
+      begin
+        E := Template.NewEngine;
+        E.Deterministic := False;
+      end
+      else E := TGocciaEngine.Create;
+      try
+        if not E.PrepareHost(PrepErr) then raise Exception.Create(string(PrepErr));
+        E.SourceKind := gskModule;
+        E.ResultForm := grfString;
+        Res := E.Run('/main.js', 'String(Date.now() > 1e12) + String(performance.timeOrigin > 1e12) + ' +
+          'Temporal.Now.timeZoneId()');
+        if Res.Ok then Results[I] := Res.ResultText else Results[I] := 'error: ' + UnicodeString(Res.ErrorMessage);
+      finally
+        E.Free;
+      end;
+    end;
+  except
+    on X: Exception do Err := 'raised: ' + UnicodeString(X.Message);
   end;
   RunThreadvarCleanups;
 end;
@@ -387,7 +510,8 @@ var
   Want, Got: TArray<UnicodeString>;
   Failures, I, K, Cloned: Integer;
   Nanos, BuildNs, CloneNs: Int64;
-  Err: UnicodeString;
+  Err, Stale: UnicodeString;
+  ClockThread: TClockThread;
   S: TEngineImageStats;
   Hot, HotClone: UnicodeString;
   HookThread: THookThread;
@@ -442,6 +566,17 @@ begin
       for I := 0 to High(Got) do
         if Got[I] <> Want[I mod Length(Want)] then
           Fail(Format('reused thread, result %d: %s, built: %s', [I, Got[I], Want[I mod Length(Want)]]));
+      { a clone after a built engine starts from what a clone on a fresh thread starts from }
+      Stale := StaleAfterBuilt(Image, Err);
+      if Err <> '' then Fail('clone after a built engine: ' + Err)
+      else if Stale <> '' then Fail('a clone after a built engine kept its threadvars: ' + Stale);
+      { one thread, built and cloned engines in turn: each clone over what a built engine left }
+      Got := RunThread(Image, 6, Nanos, Cloned, Err, True);
+      if Err <> '' then Fail('built then cloned: ' + Err);
+      if Cloned <> 3 then Fail(Format('a thread alternating built and cloned engines cloned %d of 3', [Cloned]));
+      for I := 0 to High(Got) do
+        if Got[I] <> Want[I mod Length(Want)] then
+          Fail(Format('built then cloned, result %d: %s, built: %s', [I, Got[I], Want[I mod Length(Want)]]));
       if EngineCloneArenasHeld <> 0 then
         Fail(Format('%d arena(s) still held after every clone ended', [EngineCloneArenasHeld]));
     end;
@@ -495,6 +630,26 @@ begin
       if Cloned <> 0 then Fail('an engine whose fixed setting changed stayed a clone');
       if (Length(Got) > 0) and (Got[0] <> Want[0].Replace('function', 'undefined')) then
         Fail('changed template engine: ' + Got[0] + ', want ' + Want[0].Replace('function', 'undefined'));
+      { the deterministic profile turned off after NewEngine: the system's clocks and time zone, for that engine and
+        the next built one }
+      if Det then
+      begin
+        ClockThread := TClockThread.Create(True, 64 * 1024 * 1024);
+        try
+          ClockThread.Template := Template;
+          ClockThread.Start;
+          ClockThread.WaitFor;
+          if ClockThread.Err <> '' then Fail('nondeterministic engine of a deterministic template: ' + ClockThread.Err);
+          for I := 0 to 1 do
+            if not ClockThread.Results[I].StartsWith('truetrue') then
+              Fail(Format('%s after a deterministic template engine turned nondeterministic: %s',
+                [IfThen(I = 0, 'that engine', 'the next built engine'), ClockThread.Results[I]]));
+          WriteLn('deterministic template engine made nondeterministic: ', ClockThread.Results[0], ', next built: ',
+            ClockThread.Results[1]);
+        finally
+          ClockThread.Free;
+        end;
+      end;
     finally
       Template.Free;
     end;

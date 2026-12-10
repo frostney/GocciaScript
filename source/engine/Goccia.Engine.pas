@@ -72,12 +72,15 @@ uses
   Goccia.ShadowRealm,
   Goccia.Shared,
   Goccia.Temporal,
+  Goccia.ThreadState,
   Goccia.Typed,
   Goccia.TypedArrays,
   Goccia.Weak;
 
 procedure EngineInit(ANurseryBytes: SizeInt);
 begin
+  { a clone that follows this engine on the thread clears what its teardown leaves (Goccia.Clone) }
+  MarkThreadHadEngine;
   { JS arithmetic produces NaN and Infinity instead of trapping; the masks are per thread, and a new thread
     starts with the exceptions enabled }
   SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
