@@ -250,6 +250,23 @@ Cite the originating requirement or identify the claim as inferred.
 - Treat generic best practice and remembered library behavior as leads only.
   Verify findings against the checked-out code, exact installed version, and
   current official documentation or source.
+- Flag any check or test loosening in the diff as at least `IMPORTANT` (or
+  `BLOCKING` when it hides a real defect or leaves required behavior unverified):
+  - skipped or focused tests (`.skip`, `.only`, `xit`, `xdescribe`, `test.todo`,
+    `@unittest.skip`, `pytest.mark.skip`, `t.Skip`, `#[ignore]`);
+  - deleted or weakened assertions;
+  - raised timeouts, retries, or error thresholds, or lowered coverage or
+    quality thresholds;
+  - disabled lint rules, typecheck suppressions, or check-skipping flags
+    (`eslint-disable`, `biome-ignore`, `@ts-ignore`, `@ts-expect-error`,
+    `# noqa`, `# type: ignore`, `// nolint`, `#[allow(...)]`, `--no-verify`);
+  - relaxed configuration or CI steps (strict flags turned off, lint rules
+    downgraded to `off` or `warn`, `continue-on-error: true`, or removed check
+    steps).
+  Accept a loosening only when the pull request states concrete evidence that
+  the check itself is wrong; a linked issue alone does not pass. Reject any
+  claim that a failure is pre-existing unless it cites the same test failing on
+  the default branch's latest CI run.
 
 ## Fresh-review report
 

@@ -266,8 +266,9 @@ deployment, park the work item: arm one wait for each awaited transition under
 [`delivery-wait`'s running rules](../delivery-wait/SKILL.md#running-a-wait),
 record resumable state, and end the turn. Resume from each returned result,
 and arm the next wait before ending another turn while the host supports it.
-A closing report that names a pending transition is a park: end the turn only
-when each has a live wake or is explicitly handed to the person.
+A closing report that names a pending transition or promises later work is a
+park governed by
+[`delivery-wait`'s lane and park rules](../delivery-wait/SKILL.md#long-commands-and-delegated-lanes).
 If it cannot notify or keep a wait armed, use the shared bounded-check fallback
 and report the exact time or event to resume at.
 
@@ -287,8 +288,9 @@ deletion: a deletion flag is a request, and deletion of an earlier branch says
 nothing about the repair branch. An acknowledgment likewise does not confirm
 cleanup or message delivery. Verify required outcomes; omit optional unconfirmed
 claims or label them unconfirmed, without implying failure. Apply this to the
-whole report, including tables and parenthetical remarks; see
-[agent-writing](../agent-writing/SKILL.md) for shared writing guidance.
+whole report, including tables and parenthetical remarks, following
+[agent-writing](../agent-writing/SKILL.md) and ending with its
+[Left open block](../agent-writing/SKILL.md#end-with-a-left-open-block).
 
 Call remote CI green, or a PR ready, only after `delivery-wait` reports it
 satisfied for the current head commit, and then say so in plain words. Call a

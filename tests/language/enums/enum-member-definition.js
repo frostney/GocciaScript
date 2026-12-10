@@ -45,7 +45,7 @@ test("a member named __proto__ with an object value is refused by the value chec
 
   expect(() => {
     enum E { __proto__ = o, B = 2 }
-  }).toThrow(new TypeError("Enum member '__proto__' must be a number, string, or symbol"));
+  }).toThrow(new TypeError("Enum member '__proto__' must be a number, string, symbol, or bigint"));
 });
 
 test("a later initializer reads a member named __proto__ by its name", () => {
