@@ -311,6 +311,16 @@ if "/actions/runs?" in endpoint:
             time.sleep(delay)
     states = scenario.get("census") or [{"runPages": [scenario.get("restWorkflowRuns", {"total_count": 0, "workflow_runs": []})]}]
     output(pages=states[min(index, len(states) - 1)]["runPages"])
+if scenario.get("notServedFirst") and "/actions/runs/" in endpoint and (
+        "/jobs" in endpoint or endpoint.split("/actions/runs/", 1)[1] in scenario.get("runsById", {})):
+    # A run GitHub has just created: named by its check suite, but 404 for the first reads.
+    unserved = pathlib.Path(os.environ["FAKE_GH_COUNTER"] + ".unserved")
+    refused = int(unserved.read_text()) if unserved.exists() else 0
+    if refused < scenario["notServedFirst"]:
+        unserved.write_text(str(refused + 1))
+        print("HTTP/2.0 404 Not Found\r\n\r\n" + json.dumps({"message": "Not Found"}))
+        print("gh: Not Found (HTTP 404)", file=sys.stderr)
+        sys.exit(1)
 if "/actions/runs/" in endpoint and "/jobs" in endpoint:
     census_path = pathlib.Path(os.environ["FAKE_GH_COUNTER"] + ".census")
     index = int(census_path.read_text()) - 1
@@ -1241,6 +1251,49 @@ class WaitCommandsTest(unittest.TestCase):
                 self.assertEqual(output["metrics"]["observations"], 1)
         self.write_scenario(pull=pull("c222222222222222222222222222222222222222", [], state="CLOSED"), compare={"c222222222222222222222222222222222222222...b111111111111111111111111111111111111111": {"status": "behind"}})
         self.assertEqual(self.merge_wait()["state"], "invalidated")
+
+    def landed_pull(self, merge_tree: str = "tree-tip", merge_parent: str = "tip-sha",
+                    merge_head: str = "b111111111111111111111111111111111111111", squash: bool = True) -> dict:
+        """An open pull request whose squash commit is on main (seen on 7 Dec 2026), with GitHub's test merge."""
+        head = "b111111111111111111111111111111111111111"
+        return {**pull(head, []), "baseRefName": "main",
+                "potentialMergeCommit": {"oid": "test-merge", "tree": {"oid": merge_tree},
+                                         "parents": {"nodes": [{"oid": merge_parent}, {"oid": merge_head}]}},
+                "baseRef": {"target": {"oid": "tip-sha", "tree": {"oid": "tree-tip"}, "history": {"nodes": [
+                    {"oid": "tip-sha", "messageHeadline": "docs: later change (#9)"},
+                    *([{"oid": "squash-sha", "messageHeadline": "fix: the change (#7)"}] if squash else []),
+                    {"oid": "older-sha", "messageHeadline": "fix: an older change (#70)"}]}}}}
+
+    def test_pr_merged_reports_a_change_that_landed_without_a_recorded_merge(self) -> None:
+        self.write_scenario(pull=self.landed_pull())
+        for command in ("wait", "inspect"):
+            with self.subTest(command=command):
+                shutil.rmtree(self.directory / ".agent", ignore_errors=True)
+                output = self.merge_wait(command)
+                self.assertEqual(output["state"], "landed", output["reason"])
+                self.assertIn("already on main in squash-sha (fix: the change (#7))", output["reason"])
+                self.assertIn("Do not merge it again", output["reason"])
+                self.assertEqual(output["observation"]["landed"]["commit"], "squash-sha")
+        # With no commit naming it, the change came in another way: nothing is to be closed blindly.
+        shutil.rmtree(self.directory / ".agent", ignore_errors=True)
+        self.write_scenario(pull=self.landed_pull(squash=False))
+        output = self.merge_wait("inspect")
+        self.assertEqual(output["state"], "landed", output["reason"])
+        self.assertIn("no recent commit there names it", output["reason"])
+        self.assertNotIn("Close the pull request", output["reason"])
+
+    def test_pr_merged_waits_while_the_change_is_not_on_the_base(self) -> None:
+        # A test merge that changes the tip, or one GitHub computed against an older tip, says nothing landed.
+        for label, scenario in (("changes the tip", self.landed_pull(merge_tree="tree-merged")),
+                                ("against an older tip", self.landed_pull(merge_parent="older-sha")),
+                                # The landed head was H1; H2 was pushed since, and its test merge is not computed yet.
+                                ("of an older head", self.landed_pull(merge_head="a000000000000000000000000000000000000000"))):
+            with self.subTest(label):
+                shutil.rmtree(self.directory / ".agent", ignore_errors=True)
+                self.write_scenario(pull=scenario)
+                output = self.merge_wait(seconds=-1)
+                self.assertEqual(output["state"], "timed-out", output["reason"])
+                self.assertNotIn("landed", output["observation"])
 
     def test_pr_merged_rest_fallback_tells_closed_from_merged(self) -> None:
         # REST gives an unmerged pull request its test merge commit.
@@ -4561,6 +4614,42 @@ class WaitCommandsTest(unittest.TestCase):
                 self.assertEqual(output["observation"]["listingLag"], {"suites": [501, 502], "readById": [101, 202], "unread": []})
                 self.assertIn("GitHub's run listing for the head left out 2 runs, read by id", output["reason"])
                 self.assertNotIn("noRuns", output["observation"])
+
+    def test_a_run_named_a_moment_before_github_serves_it_is_read_again(self) -> None:
+        # Seen on 7 Dec 2026: a run GitHub created two seconds earlier answered 404
+        # and ended a 45-minute merge-commit wait as an operational error.
+        runs = [workflow_run(101, matrix_jobs(2), head=self.MERGE, event="push", check_suite_id=501)]
+        self.write_scenario(**self.lagging([], runs, commit=self.merge_commit(), notServedFirst=2))
+        result, output = self.commit_wait("--all-workflows")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(output["state"], "satisfied", output["reason"])
+        self.assertGreaterEqual(output["metrics"]["retries"], 2)
+        # Its jobs too: the run is listed, its jobs are not served yet.
+        self.reset_census()
+        Path(f"{self.counter}.unserved").unlink()
+        self.write_scenario(census=[census(workflow_run(101, matrix_jobs(2)))], notServedFirst=1)
+        _, output = self.census_wait()
+        self.assertEqual(output["state"], "satisfied", output["reason"])
+        self.assertGreaterEqual(output["metrics"]["retries"], 1)
+
+    def test_a_run_github_never_serves_holds_the_wait_to_its_deadline_and_is_named(self) -> None:
+        self.write_scenario(census=[census(workflow_run(101, matrix_jobs(2)))], notServedFirst=10_000)
+        result, output = self.census_wait(deadline=self.short_deadline())
+        self.assertEqual(output["state"], "timed-out", output["reason"])
+        self.assertIn("GitHub does not serve the jobs of workflow run 101 yet", output["reason"])
+        self.assertIn("(GET repos/owner/repo/actions/runs/101/jobs?filter=latest", output["reason"])
+
+    def test_an_error_names_the_request_that_failed(self) -> None:
+        failed = subprocess.CompletedProcess(["gh"], 1, stdout="", stderr="gh: Not Found (HTTP 404)")
+        with self.assertRaises(kgr_github.WaitError) as caught:
+            kgr_github.Gh.fail(failed, status=404, request="GET repos/owner/repo/actions/runs/404404")
+        self.assertEqual(str(caught.exception), "gh: Not Found (HTTP 404) (GET repos/owner/repo/actions/runs/404404)")
+        self.assertTrue(kgr_github.not_found(caught.exception))
+        # A request that merely contains 404 is not taken for a 404.
+        failed = subprocess.CompletedProcess(["gh"], 1, stdout="", stderr="gh: Server Error (HTTP 500)")
+        with self.assertRaises(kgr_github.WaitError) as caught:
+            kgr_github.Gh.fail(failed, status=500, request="GET repos/owner/repo/compare/a404...b404")
+        self.assertFalse(kgr_github.not_found(caught.exception))
 
     def test_all_workflows_waits_for_a_run_the_listing_leaves_out_and_github_does_not_name(self) -> None:
         # Without the check suites, the one listed run that passed would make the census complete.
