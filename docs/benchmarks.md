@@ -619,7 +619,7 @@ node scripts/jetstream-ci-report.js \
 ```
 
 `perf/jetstream/manifest.json` pins JetStream 3.0 commit
-`5fb9b4915f47792e6368d54d79ba3ba85e5600cc`, driver version, process
+`0643805aac80e8165b00f068b6670f8da3d0c6fb`, driver version, process
 repetitions, and these six workloads: `hash-map`, `ai-astar`, `gaussian-blur`,
 `raytrace-public-class-fields`, `sync-fs`, and `lazy-collections`. The selection
 covers collections, control flow, numeric/array work, public class fields,
