@@ -272,6 +272,8 @@ threadvar
   { Goccia.Builtins: a Map's or Set's iterator record made directly (as its @@iterator and the iterator's next
     would), when they are the intrinsics; False otherwise, nothing done }
   MapSetIterHook: function(V: TValue; var It, NextM: TValue): Boolean;
+  { its iterators' root shapes (0 a Map's, 1 a Set's; nil none), cleared when a major collection retires one }
+  MapSetIterShapes: array[0..1] of PShape;
   { the function and iterator intrinsics of generators and async code (Goccia.Promise makes them) }
   GenFunctionProto, AsyncFunctionProto, AsyncGenFunctionProto, AsyncGeneratorProto, AsyncIteratorProto,
     AsyncFromSyncIterProto: TValue;
@@ -2925,6 +2927,40 @@ begin
     (GetSlot(B, AISlotB) = ArrayIterNextFn);
 end;
 
+threadvar
+  ADOk: Boolean;   { ArrDestrIntact last held, for AIShapeA/AIShapeB and IRArrDestr's chain as they are }
+
+{ ArrayIterationIntact and IterReturnAbsent(%ArrayIteratorPrototype%, IRArrDestr) together, the fast path first:
+  while Array.prototype's and %ArrayIteratorPrototype%'s shapes and versions and the rest of the return chain's
+  are those both recorded when they last held, only the two slots' accessor bits and values are read again (an
+  assignment keeps the shape) }
+function ArrDestrIntact: Boolean;
+var A, B: PObj; S: PShape; P: TValue; N: Integer;
+begin
+  A := ObjOf(ArrayProto); B := ObjOf(ArrayIteratorProto);
+  if ADOk and (A^.Shape = AIShapeA) and (A^.Shape^.Version = AIVerA) and (B^.Shape = AIShapeB) and
+     (B^.Shape^.Version = AIVerB) and (IRArrDestr.Len > 0) and (B^.Shape = IRArrDestr.Shapes[0]) and
+     (B^.Shape^.Version = IRArrDestr.Vers[0]) then
+  begin
+    S := B^.Shape;
+    N := 1;
+    while True do
+    begin
+      P := S^.Proto;
+      if not IsObject(P) then Break;
+      if N >= IRArrDestr.Len then begin N := -1; Break; end;
+      S := ObjOf(P)^.Shape;
+      if (S <> IRArrDestr.Shapes[N]) or (S^.Version <> IRArrDestr.Vers[N]) then begin N := -1; Break; end;
+      Inc(N);
+    end;
+    if (N = IRArrDestr.Len) and ((A^.Shape^.PFlags[AISlotA] and pfAccessor) = 0) and
+       ((B^.Shape^.PFlags[AISlotB] and pfAccessor) = 0) and (GetSlot(A, AISlotA) = ArrayValuesFnPublic) and
+       (GetSlot(B, AISlotB) = ArrayIterNextFn) then Exit(True);
+  end;
+  Result := ArrayIterationIntact and IterReturnAbsent(ObjOf(ArrayIteratorProto), IRArrDestr);
+  ADOk := Result;
+end;
+
 { array destructuring of N elements may read V's first N elements by index (opJNotArrIdx): V is an array whose
   prototype is %Array.prototype%, with no own @@iterator, so GetIterator makes an intrinsic array iterator
   (ArrayIterationIntact); its first N elements are present data elements, so each of the N steps reads one
@@ -2942,7 +2978,7 @@ begin
   for I := 0 to N - 1 do
     if E^.Data[I] = VHole then Exit;
   if ShapeLookup(O^.Shape, SymKey(SymIterator)) >= 0 then Exit;
-  Result := ArrayIterationIntact and IterReturnAbsent(ObjOf(ArrayIteratorProto), IRArrDestr);
+  Result := ArrDestrIntact;
 end;
 
 threadvar
@@ -6638,6 +6674,8 @@ var I, D: Integer; E: PMegaEntry; Stale: Boolean;
 begin
   ForgetRetiredShapes;
   JitForgetRetiredShapes;
+  for I := 0 to 1 do
+    if (MapSetIterShapes[I] <> nil) and ShapeRetired(MapSetIterShapes[I]) then MapSetIterShapes[I] := nil;
   if MegaICTab = nil then Exit;
   for I := 0 to (1 shl MEGA_BITS) - 1 do
   begin

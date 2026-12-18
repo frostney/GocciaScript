@@ -2375,9 +2375,18 @@ end;
 
 { GetIter (JH_Misc's case on its own: JH_Misc's string temporaries give each of its calls an exception frame) }
 function JH_GetIter(Fr: PFrame; I: QWord): Boolean;
-var It, NextM: TValue; A: Integer;
+var V, It, NextM: TValue; A: Integer;
 begin
-  if not GetIteratorRec(VStack[Fr^.Base + Integer((I shr 24) and $FFFF)], It, NextM) then Exit(False);
+  V := VStack[Fr^.Base + Integer((I shr 24) and $FFFF)];
+  { a generator or a Map or Set with the intrinsics in place first (GetIteratorRec's cases, without its others) }
+  if IsObject(V) and (ObjOf(V)^.OKind = okGenerator) and GenIterationIntact(ObjOf(V)) then
+  begin
+    It := V;
+    NextM := GenNextFn;
+  end
+  else if IsObject(V) and (ObjOf(V)^.OKind in [okMap, okSet]) and Assigned(MapSetIterHook) and
+     MapSetIterHook(V, It, NextM) then
+  else if not GetIteratorRec(V, It, NextM) then Exit(False);
   A := Fr^.Base + Integer((I shr 8) and $FFFF);
   VStack[A] := It;
   VStack[A + 1] := NextM;
@@ -3000,23 +3009,33 @@ begin
 end;
 
 { JitPairPattern's opIterNext (Fr^.PC its PC + 1, EmitJumpHelper's): a Map's entries iterator with the intrinsic
-  next, while destructuring a fresh pair would read its two elements (ArrDestrOk's intrinsics in place), steps
-  into the destructuring's registers without making the pair: 3, on at the opIterNext's PC + 6 (R[t] 1, as the
-  destructuring leaves it); done as JH_IterNext's; anything else JH_IterNext's }
+  next steps (done as JH_IterNext's, the destructuring's intrinsics not asked); while destructuring a fresh pair
+  would read its two elements (ArrDestrOk's intrinsics in place) the entry goes into the destructuring's registers
+  without making the pair: 3, on at the opIterNext's PC + 6 (R[t] 1, as the destructuring leaves it); else the
+  pair the intrinsic step makes, in R[A] for the destructuring (0, as JH_IterNext's); anything else JH_IterNext's }
 function JH_IterNextPair(Fr: PFrame; I: QWord): Integer;
-var B, J, PC: Integer; R: PValue; O: PObj; E: PValueArray;
+var B, J, PC: Integer; R: PValue; O, P: PObj; E: PValueArray;
 begin
   B := (I shr 24) and $FFFF;
   R := @VStack[Fr^.Base];
   if not IsObject(R[B]) then Exit(JH_IterNext(Fr, I));
   O := ObjOf(R[B]);
-  if (O^.OKind <> okIterator) or (KindFlags(O) <> 7) or (R[B + 1] <> MapIterNextFn) or not ArrayIterationIntact or
-     not IterReturnAbsent(ObjOf(ArrayIteratorProto), IRArrDestr) then
-    Exit(JH_IterNext(Fr, I));
+  if (O^.OKind <> okIterator) or (KindFlags(O) <> 7) or (R[B + 1] <> MapIterNextFn) then Exit(JH_IterNext(Fr, I));
   if (O^.Aux1 = VUndefined) or not MapIterAdvance(O, E, J) then
   begin
     R[B] := VUndefined;
     Exit(1);
+  end;
+  if not ArrDestrIntact then
+  begin
+    { (IteratorStepImpl's pair: the list read again after the allocation, which may move it) }
+    P := NewArray(2, 2);
+    O := ObjOf(VStack[Fr^.Base + B]);
+    E := PValueArray(PtrOf(O^.Aux2));
+    P^.Elements^.Data[0] := E^.Data[J];
+    P^.Elements^.Data[1] := E^.Data[J + 1];
+    VStack[Fr^.Base + Integer((I shr 8) and $FFFF)] := MkPtr(P);
+    Exit(0);
   end;
   PC := Fr^.PC;
   R[InsA(Fr^.Tpl^.Code[PC + 1])] := MkInt(1);

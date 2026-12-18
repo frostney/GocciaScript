@@ -3487,7 +3487,7 @@ end;
 { (Goccia.VM MapSetIterHook) the map or set V with no own properties, the intrinsic prototype, whose @@iterator
   and its iterators' next are the intrinsics (data properties): the iterator @@iterator makes, and that next }
 function MapSetIntrinsicIter(V: TValue; var It, NextM: TValue): Boolean;
-var M, P, IP: PObj; IsSet: Boolean; K, S: Integer; Fn, NextFn: TValue;
+var M, P, IP: PObj; IsSet: Boolean; K, S: Integer; Fn, NextFn, Sh: TValue;
 begin
   Result := False;
   M := ObjOf(V);
@@ -3508,9 +3508,12 @@ begin
   if (S < 0) or ((P^.Shape^.PFlags[S] and pfAccessor) <> 0) or (GetSlot(P, S) <> Fn) then Exit;
   S := MapSetSlotOf(K + 1, IP, AtomNext);
   if (S < 0) or ((IP^.Shape^.PFlags[S] and pfAccessor) <> 0) or (GetSlot(IP, S) <> NextFn) then Exit;
+  { the iterator prototype's root shape, kept while its prototype is the realm's (RootShapeFor's) }
+  if IsSet then Sh := SetIterProto else Sh := MapIterProto;
+  if (MapSetIterShapes[K shr 1] = nil) or (MapSetIterShapes[K shr 1]^.Proto <> Sh) then
+    MapSetIterShapes[K shr 1] := RootShapeFor(Sh);
   PushRoot(V);
-  if IsSet then P := NewObject(RootShapeFor(SetIterProto), 0, okIterator)
-  else P := NewObject(RootShapeFor(MapIterProto), 0, okIterator);
+  P := NewObject(MapSetIterShapes[K shr 1], 0, okIterator);
   V := RootAt(TempTop - 1);
   PopRoots(1);
   { a Map's @@iterator is entries (kind 2), a Set's values }
