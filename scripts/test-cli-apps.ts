@@ -20829,6 +20829,34 @@ await section("Runner: --timeout counts from the moment the file is handed to th
   }
 });
 
+await section("Runner: a file that compiles within --timeout and then loops ends at the limit counted from its start (#2965)...", async () => {
+  const tmp = makeTmp();
+  try {
+    // the same compile-heavy source twice: one ends at once, one ends in a loop
+    writeFileSync(join(tmp, "ends.js"), compileHeavySource("", ""));
+    writeFileSync(join(tmp, "loops.js"), compileHeavySource("", "while (true) {}"));
+    const report = (args: string[]) => {
+      const proc = Bun.spawnSync([resolve(RUNNER), ...args, "--output=json"], { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 120000 });
+      return { exitCode: proc.exitCode, json: JSON.parse(proc.stdout.toString()) };
+    };
+    // how long this machine takes to compile it, from the run's own report
+    const ends = report(["ends.js"]);
+    const compileMs = Number(ends.json.timing?.compile_ns) / 1e6;
+    if (ends.exitCode !== 0 || !(compileMs > 0))
+      throw new Error(`the compile-heavy file should run and report its compile time, got (exit ${ends.exitCode}) ${JSON.stringify(ends.json.timing)}`);
+    // a limit of twice that: the compile fits and the loop does not. Counted from the start, the run takes the limit;
+    // counted from the first statement, as it was before, the limit and the compile. Half the compile lies between,
+    // on any machine, so the check holds no fixed time.
+    const limitMs = Math.max(200, Math.ceil(compileMs * 2));
+    const loops = report(["loops.js", "--compat-while-loops", `--timeout=${limitMs}ms`]);
+    const totalMs = Number(loops.json.timing?.total_ns) / 1e6;
+    if (loops.exitCode !== 1 || loops.json.error?.type !== "TimeoutError" || !(totalMs < limitMs + compileMs / 2))
+      throw new Error(`a file that compiles in ${Math.round(compileMs)} ms and then loops should end near its ${limitMs} ms limit, got ${Math.round(totalMs)} ms (exit ${loops.exitCode}) ${JSON.stringify(loops.json.error)}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("Runner: a module compiled past --timeout ends the run, even when imported inside a try (#2965)...", async () => {
   const tmp = makeTmp();
   try {
