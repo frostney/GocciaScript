@@ -992,9 +992,17 @@ end;
   captured (an open upvalue, an arguments object) and no handler (a throw() or return() resumed into a catch or
   finally); every bit otherwise }
 function JitYieldLive(T: PFuncTemplate; PC: Integer): QWord;
-var SRegs, SW: Integer;
 begin
   if not T^.NoCaptures or not T^.NoHandlers or (T^.MaxRegs > 64) then Exit(not QWord(0));
+  Result := JitTplLive(T, PC + 1);
+end;
+
+{ the registers of T (at most 64) its code may read from PC on (bit R: register R; OTplLiveOf's, its handlers' and
+  captures' reads included), computed once per compile }
+function JitTplLive(T: PFuncTemplate; PC: Integer): QWord;
+var SRegs, SW: Integer;
+begin
+  if T^.MaxRegs > 64 then Exit(not QWord(0));
   if JitYieldLiveT <> T then
   begin
     { OTplLiveOf reads the optimizing tier's ORegs and OLiveW: set for T, then as they were }
@@ -1007,7 +1015,7 @@ begin
     OLiveW := SW;
     JitYieldLiveT := T;
   end;
-  Result := JitYieldLiveOf[PC + 1];
+  Result := JitYieldLiveOf[PC];
 end;
 
 { the template's own liveness (OTplLive) }

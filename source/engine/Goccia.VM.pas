@@ -5511,6 +5511,43 @@ begin
   end;
 end;
 
+{ a step of O, a Map or Set iterator not done (Goccia.Builtins MapIterKind: Aux1 the map, Aux2 the entry list it is
+  in, Native its data index there, 24.1.5.1 CreateMapIterator's index: the next entry to look at): True with E the
+  list and I the entry's data index (key at I, value at I + 1), O past it; False at the end, O done }
+function MapIterAdvance(O: PObj; var E: PValueArray; var I: Integer): Boolean;
+var Src: TValue;
+begin
+  Src := O^.Aux1;
+  I := Integer(PtrUInt(O^.Native));
+  E := PValueArray(PtrOf(O^.Aux2));
+  if O^.Pad <> ObjOf(Src)^.Pad then
+  begin
+    { a clear since the last step emptied the list: the entries added after it start at 0 (24.1.3.1) }
+    I := 0;
+    O^.Pad := ObjOf(Src)^.Pad;
+    E := PValueArray(PtrOf(ObjOf(Src)^.Aux1));
+  end
+  else if (E^.Hdr.Extra and MEL_FORWARD) <> 0 then
+    MapListFollow(E, I);
+  if E <> PValueArray(PtrOf(O^.Aux2)) then
+  begin
+    O^.Aux2 := MkPtr(E);
+    WriteBarrier(@O^.Hdr, MkPtr(E));
+    E^.Hdr.Extra := E^.Hdr.Extra or MEL_ITERATED;
+  end;
+  while (I < Integer(E^.Len)) and (E^.Data[I] = VHole) do Inc(I, 2);
+  if I >= Integer(E^.Len) then
+  begin
+    { done: it holds neither the map nor a list any longer }
+    O^.Aux1 := VUndefined;
+    O^.Aux2 := VUndefined;
+    O^.Native := nil;
+    Exit(False);
+  end;
+  O^.Native := Pointer(PtrUInt(I + 2));
+  Result := True;
+end;
+
 function IteratorStepImpl(It: TValue; var Value: TValue; var Done: Boolean; Raw: Boolean): Boolean;
 var O: PObj; I: Integer; Src: TValue; S: PStr; NextF, R: TValue; C: Integer; Len: Int64; E: PValueArray; K: Byte;
 begin
@@ -5537,37 +5574,8 @@ begin
     end;
     if K >= 5 then
     begin
-      { a Map or Set iterator (Goccia.Builtins MapIterKind): Aux1 the map (undefined once done), Aux2 the entry list
-        it is in, Native its data index there (24.1.5.1 CreateMapIterator's index: the next entry to look at) }
-      if Src = VUndefined then begin Done := True; Exit(True); end;
-      I := Integer(PtrUInt(O^.Native));
-      E := PValueArray(PtrOf(O^.Aux2));
-      if O^.Pad <> ObjOf(Src)^.Pad then
-      begin
-        { a clear since the last step emptied the list: the entries added after it start at 0 (24.1.3.1) }
-        I := 0;
-        O^.Pad := ObjOf(Src)^.Pad;
-        E := PValueArray(PtrOf(ObjOf(Src)^.Aux1));
-      end
-      else if (E^.Hdr.Extra and MEL_FORWARD) <> 0 then
-        MapListFollow(E, I);
-      if E <> PValueArray(PtrOf(O^.Aux2)) then
-      begin
-        O^.Aux2 := MkPtr(E);
-        WriteBarrier(@O^.Hdr, MkPtr(E));
-        E^.Hdr.Extra := E^.Hdr.Extra or MEL_ITERATED;
-      end;
-      while (I < Integer(E^.Len)) and (E^.Data[I] = VHole) do Inc(I, 2);
-      if I >= Integer(E^.Len) then
-      begin
-        { done: it holds neither the map nor a list any longer }
-        O^.Aux1 := VUndefined;
-        O^.Aux2 := VUndefined;
-        O^.Native := nil;
-        Done := True;
-        Exit(True);
-      end;
-      O^.Native := Pointer(PtrUInt(I + 2));
+      { a Map or Set iterator (Goccia.Builtins MapIterKind): Aux1 the map (undefined once done) }
+      if (Src = VUndefined) or not MapIterAdvance(O, E, I) then begin Done := True; Exit(True); end;
       Done := False;
       case K of
         5, ikSetValues: Value := E^.Data[I];

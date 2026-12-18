@@ -87,6 +87,7 @@ const
 
 var
   CC_Skip: Integer;
+  JitPairPC: Integer = -1;             { the baseline's opIterNext that JH_IterNextPair steps (JitPairPattern) }
   JitSlowJump: Integer = -1;           { >= 0: the instruction is a compare-and-jump to that PC (JH_JumpCmp) }
   JitSlow: Pointer = nil;              { the helper the instruction's failed guards call (nil: they exit) }
   JitSlowList: array of Integer;
@@ -939,6 +940,7 @@ procedure XJitRet(Fr: PFrame; V: TValue); forward;
 function OptPromising(T: PFuncTemplate): Boolean; forward;
 function OReadsThis(T: PFuncTemplate): Boolean; forward;
 function JitYieldLive(T: PFuncTemplate; PC: Integer): QWord; forward;
+function JitTplLive(T: PFuncTemplate; PC: Integer): QWord; forward;
 function OptCapturesOk(T: PFuncTemplate): Boolean; forward;
 
 { a derived class constructor's compiled return of V in frame Fr (10.2.2 [[Construct]] steps 10-12 for XJitNew's
@@ -2963,15 +2965,80 @@ begin
   Result := 0;
 end;
 
+{ opIterNext at PC followed by the destructuring of its value into two registers (opJNotArrIdx A 2; R[t] := 0;
+  R[k] := R[A][R[t]]; R[t] := 1; R[v] := R[A][R[t]]), the registers distinct, and neither R[A] nor R[t] read from
+  PC + 6 on (T's liveness, its handlers' and captures' reads included): JH_IterNextPair may step it, leaving R[A]
+  as it was }
+function JitPairPattern(T: PFuncTemplate; PC: Integer): Boolean;
+var J: QWord; A, B, TR, KR, VR, X, Y: Integer; Regs: array[0..5] of Integer;
+begin
+  Result := False;
+  if (PC + 6 >= T^.CodeLen) or (T^.MaxRegs > 64) then Exit;
+  A := InsA(T^.Code[PC]);
+  B := InsB(T^.Code[PC]);
+  J := T^.Code[PC + 1];
+  if (InsOp(J) <> opJNotArrIdx) or (InsA(J) <> A) or (InsB(J) <> 2) then Exit;
+  J := T^.Code[PC + 2];
+  if (InsOp(J) <> opLoadI) or (InsC(J) <> 0) then Exit;
+  TR := InsA(J);
+  J := T^.Code[PC + 3];
+  if (InsOp(J) <> opGetElem) or (InsB(J) <> A) or (InsC(J) <> TR) then Exit;
+  KR := InsA(J);
+  J := T^.Code[PC + 4];
+  if (InsOp(J) <> opLoadI) or (InsA(J) <> TR) or (InsC(J) <> 1) then Exit;
+  J := T^.Code[PC + 5];
+  if (InsOp(J) <> opGetElem) or (InsB(J) <> A) or (InsC(J) <> TR) then Exit;
+  VR := InsA(J);
+  Regs[0] := A; Regs[1] := B; Regs[2] := B + 1; Regs[3] := TR; Regs[4] := KR; Regs[5] := VR;
+  for X := 0 to 5 do
+  begin
+    if Regs[X] >= T^.MaxRegs then Exit;
+    for Y := X + 1 to 5 do
+      if Regs[X] = Regs[Y] then Exit;
+  end;
+  Result := (JitTplLive(T, PC + 6) and ((QWord(1) shl A) or (QWord(1) shl TR))) = 0;
+end;
+
+{ JitPairPattern's opIterNext (Fr^.PC its PC + 1, EmitJumpHelper's): a Map's entries iterator with the intrinsic
+  next, while destructuring a fresh pair would read its two elements (ArrDestrOk's intrinsics in place), steps
+  into the destructuring's registers without making the pair: 3, on at the opIterNext's PC + 6 (R[t] 1, as the
+  destructuring leaves it); done as JH_IterNext's; anything else JH_IterNext's }
+function JH_IterNextPair(Fr: PFrame; I: QWord): Integer;
+var B, J, PC: Integer; R: PValue; O: PObj; E: PValueArray;
+begin
+  B := (I shr 24) and $FFFF;
+  R := @VStack[Fr^.Base];
+  if not IsObject(R[B]) then Exit(JH_IterNext(Fr, I));
+  O := ObjOf(R[B]);
+  if (O^.OKind <> okIterator) or (KindFlags(O) <> 7) or (R[B + 1] <> MapIterNextFn) or not ArrayIterationIntact or
+     not IterReturnAbsent(ObjOf(ArrayIteratorProto), IRArrDestr) then
+    Exit(JH_IterNext(Fr, I));
+  if (O^.Aux1 = VUndefined) or not MapIterAdvance(O, E, J) then
+  begin
+    R[B] := VUndefined;
+    Exit(1);
+  end;
+  PC := Fr^.PC;
+  R[InsA(Fr^.Tpl^.Code[PC + 1])] := MkInt(1);
+  R[InsA(Fr^.Tpl^.Code[PC + 2])] := E^.Data[J];
+  R[InsA(Fr^.Tpl^.Code[PC + 4])] := E^.Data[J + 1];
+  Result := 3;
+end;
+
 { the call of the jump helper JitSlow (JH_JumpCmp, JH_IterNext) for instruction PC: jumps to Target, falls
-  through, or returns -1 }
-procedure EmitJumpHelper(PC: Integer; I: QWord; Target: Integer);
+  through, or returns -1; with Pair >= 0 (JH_IterNextPair's), 3 jumps to Pair }
+procedure EmitJumpHelper(PC: Integer; I: QWord; Target: Integer; Pair: Integer = -1);
 var L: Integer;
 begin
   JRex(False, 0, 0, jR12); JB($C7); JMem(0, jR12, PtrInt(@PFrame(nil)^.PC)); JD(Cardinal(PC + 1));
   MovRR(jDI, jR12);
   MovRI(jSI, I);
   CallAbs(JitSlow);
+  if Pair >= 0 then
+  begin
+    AluRI(7, jAX, 3, False);
+    JccPC(ccE, Pair);
+  end;
   AluRR($85, jAX, jAX, False);
   JccThrow(ccS);
   JccPC(ccNE, Target);
@@ -4671,7 +4738,7 @@ begin
     opSEq, opSNe, opEq, opNe, opLt, opLe, opGt, opGe: JitSlow := @JH_Compare;
     opIterNext:
       begin
-        JitSlow := @JH_IterNext;
+        if JitPairPC = PC then JitSlow := @JH_IterNextPair else JitSlow := @JH_IterNext;
         JitSlowJump := PC + 1 + Integer(SarInt64(Int64(I), 40));
       end;
     opJNLt, opJNLe, opJNGt, opJNGe, opJNSEq, opJSEq:
@@ -4694,7 +4761,9 @@ begin
     JitDefer[JitDeferCount].Jump := JitSlowJump;
     JitDefer[JitDeferCount].First := JitDeferJumpCount;
     JitDefer[JitDeferCount].Count := JitSlowCount;
-    JitDefer[JitDeferCount].Kind := 0;
+    { (24: JH_IterNextPair's, its 3 on at PC + 6) }
+    if (JitPairPC = PC) and (TOp(I and $FF) = opIterNext) then JitDefer[JitDeferCount].Kind := 24
+    else JitDefer[JitDeferCount].Kind := 0;
     Inc(JitDeferCount);
     if JitDeferJumpCount + JitSlowCount > Length(JitDeferJumps) then
       SetLength(JitDeferJumps, (JitDeferJumpCount + JitSlowCount) * 2 + 256);
@@ -6571,7 +6640,8 @@ begin
           JitSlowCount := 0;
         end;
     end;
-    if JitDefer[N].Jump >= 0 then EmitJumpHelper(PC, JitDefer[N].I, JitDefer[N].Jump)
+    if JitDefer[N].Kind = 24 then EmitJumpHelper(PC, JitDefer[N].I, JitDefer[N].Jump, PC + 6)
+    else if JitDefer[N].Jump >= 0 then EmitJumpHelper(PC, JitDefer[N].I, JitDefer[N].Jump)
     else EmitHelper(JitDefer[N].H, PC, JitDefer[N].I);
     if PC + 1 < Length(JitNative) then JmpPC(PC + 1) else JmpExit(PC);
   end;
@@ -7172,7 +7242,9 @@ begin
     JitTaken := True;
     if (PC = 0) and (Info <> nil) then JitCountDown(0);
     if JitBackJump(T^.Code[PC]) then JitPollExit(PC);
+    if (TOp(T^.Code[PC] and $FF) = opIterNext) and JitPairPattern(T, PC) then JitPairPC := PC;
     JitInstr(T, PC, T^.Code[PC]);
+    JitPairPC := -1;
     {$IFDEF GOCCIA_JITSTATS}Inc(JitOpBytes[T^.Code[PC] and $FF], JitLen - JitNative[PC]); Inc(JitOpCount[T^.Code[PC] and $FF]);{$ENDIF}
     JitTakenAt[PC] := JitTaken;
     { past what JitPublish takes: the template stays interpreted (a long run-once initializer, such as a large
