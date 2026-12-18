@@ -55,6 +55,7 @@ type
     FPos: Integer;          { next code unit to read }
     FLine, FLineStart: Integer;
     FAtLineStart: Boolean;  { for '-->' (B.1.1): only whitespace and comments since the line began }
+    FLimitCountdown: Integer;   { tokens left before the next look at the run's deadline (CheckCompileLimits) }
     procedure Fail(const Msg: string; APos: Integer);
     procedure Op(K: TTok; W: Integer); inline;
     procedure NextOther(Goal: TScanGoal);
@@ -115,7 +116,7 @@ function TokName(K: TTok): string;
 implementation
 
 uses
-  Goccia.Identifier, TextSemantics, NumericText;
+  Goccia.Identifier, Goccia.NativeLimits, TextSemantics, NumericText;
 
 const
   LS = #$2028;
@@ -1158,6 +1159,9 @@ end;
 procedure TScanner.Next(Goal: TScanGoal);
 var C: WideChar; K: TTok;
 begin
+  { every token the pre-parse reads, again after a Restore too, counts toward the next look at the run's deadline }
+  Dec(FLimitCountdown);
+  if FLimitCountdown <= 0 then CheckCompileLimits(FLimitCountdown);
   PrevEnd := TokEnd;
   NewlineBefore := False;
   Escaped := False;

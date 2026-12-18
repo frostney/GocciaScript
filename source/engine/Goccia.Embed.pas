@@ -1888,6 +1888,11 @@ begin
   T := nil;
   { the built-ins a heap snapshot names, as the engine has them before the entry's code }
   if FHeapSnapshots then SnapshotNameBuiltins;
+  { the limits count from the moment the entry is handed to the compiler: its parse and compile, or its bytecode
+    file's load, run under the deadline as its code does, and the parser and the compiler look at it as they go
+    (Goccia.NativeLimits CheckCompileLimits). A deadline that passes once the compile is done is taken at the first
+    frame the run pushes }
+  LimitsArm(FTimeoutMs, FMaxInstructions, FMeasureInstructions, FInstructionBudget);
   Start := GetNanoseconds;
   { an opcode or compile profile compiles the entry as it would be compiled to keep its value, whatever the report's
     form, so the code it counts does not depend on --output or --print }
@@ -1901,6 +1906,7 @@ begin
       { work a loaded host environment started does not outlive the failed run }
       DiscardEmbedderWork;
       ReportSharedCount(Result);
+      LimitsDisarm;
       SetHostResolver(nil);
       SetModuleContentCheck(nil);
       SetModuleCache(nil, nil);
@@ -1915,16 +1921,35 @@ begin
   Result.CompileNanoseconds := GetNanoseconds - Start;
   if not Compiled then
   begin
-    Result.ErrorMessage := Err;
-    Result.ErrorIsError := True;
-    Result.ErrorName := ParseErrorName;
-    Result.ErrorText := Err;
-    Result.ErrorFile := UnicodeString(FileName);
-    Result.ErrorLine := ParseErrorLine;
-    Result.ErrorColumn := ParseErrorColumn;
-    Result.ErrorSuggestion := ParseErrorSuggestion;
+    if AbortKind <> 0 then
+    begin
+      { the deadline passed during the compile: the run reports the timeout as one met while running does, and
+        nothing of the entry ran }
+      Result.ErrorMessage := AbortErrorName + ': ' + AbortErrorMessage;
+      Result.ErrorName := AbortErrorName;
+      Result.ErrorText := AbortErrorMessage;
+      case AbortKind of
+        1: Result.Aborted := gaTimeout;
+        2: Result.Aborted := gaInstructionLimit;
+        3: Result.Aborted := gaMemoryLimit;
+        4: Result.Aborted := gaHostAbort;
+      end;
+      Result.HasInstructionCount := ReadInstructionCount(Result.InstructionCount);
+    end
+    else
+    begin
+      Result.ErrorMessage := Err;
+      Result.ErrorIsError := True;
+      Result.ErrorName := ParseErrorName;
+      Result.ErrorText := Err;
+      Result.ErrorFile := UnicodeString(FileName);
+      Result.ErrorLine := ParseErrorLine;
+      Result.ErrorColumn := ParseErrorColumn;
+      Result.ErrorSuggestion := ParseErrorSuggestion;
+    end;
     DiscardEmbedderWork;
     ReportSharedCount(Result);
+    LimitsDisarm;
     Exit;
   end;
   Result.Compiled := True;
@@ -1944,7 +1969,6 @@ begin
       FOnWarning(EntryWarningMessages[I], EntryWarningSuggestions[I], EntryWarningLines[I], EntryWarningColumns[I]);
   SetMaxFrames(FMaxFrames);
   if FProfileOpcodes or FProfileFunctions then ProfileStart(FProfileOpcodes, FProfileFunctions);
-  LimitsArm(FTimeoutMs, FMaxInstructions, FMeasureInstructions, FInstructionBudget);
   Start := GetNanoseconds;
   { the completion value, rooted through the event loop }
   PushRoot(VUndefined);

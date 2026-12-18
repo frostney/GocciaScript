@@ -115,8 +115,8 @@ The host's own globals and modules are installed once, before the first run (`TG
 
 1. applies the run's settings: the heap limit (`MaxMemory`), the language profile, the console sink, the read policy, the resolver and the module content checks;
 2. loads the [host environment](host-environment.md) module, when one is named;
-3. compiles the entry (`HostCompileEntry`) under `SourceKind`, or loads it from a `.gbc` file (`RunArtifact`);
-4. arms the limits (`LimitsArm`: timeout, instruction budget, frame bound);
+3. arms the limits (`LimitsArm`: timeout, instruction budget, frame bound), so the deadline counts from here ([ADR 0277](adr/0277-a-runs-deadline-covers-its-compile.md));
+4. compiles the entry (`HostCompileEntry`) under `SourceKind`, or loads it from a `.gbc` file (`RunArtifact`); the parser and the compiler look at the deadline as they go (`CheckCompileLimits`), and a compile it stops fails the run as a timeout;
 5. runs it: a Script through `RunScriptRes`, after its import declarations' module when it has some; a module through `RunModuleFile`;
 6. runs the event loop (`RunEventLoop`, see [Synchronous Microtask Queue](#synchronous-microtask-queue));
 7. fails the run on an unhandled rejection when `FailOnUnhandledRejection` is set, and on an entry module whose top-level `await` nothing can settle any more (`TypeError: await: Promise did not settle`);

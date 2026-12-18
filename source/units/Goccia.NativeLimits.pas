@@ -63,6 +63,20 @@ type
     sets. False once the host has aborted the run, then without waiting. }
   TNativeWaitHook = function(const AEvent: PRTLEvent;
     const ATimeoutMilliseconds: Cardinal): Boolean;
+  { The engine's look at the run's deadline from the work that reads a
+    source before it runs: True once the deadline has passed, with the
+    timeout's abort recorded for the engine to report. }
+  TCompileLimitHook = function: Boolean;
+  { CheckCompileLimits's refusal: the run's deadline passed while a source
+    was transformed, parsed or compiled. The engine reports the timeout, not
+    this exception's message. }
+  ECompileStopped = class(Exception);
+
+const
+  { The steps between two looks at the run's deadline (CheckCompileLimits):
+    tokens the parser or the pre-parser takes, statements and expressions
+    the compiler compiles, constructs the JSX transform copies. }
+  COMPILE_LIMIT_STEPS = 1024;
 
 threadvar
   { thread-owned: the embedder's native memory charge, set on the thread before or after its engine exists }
@@ -73,6 +87,17 @@ threadvar
   { Set by the engine (Goccia.VM) for the life of the thread's VM: how
     WaitForNativeEvent waits. }
   NativeWaitHook: TNativeWaitHook;
+  { Set by the engine (Goccia.VM) for the life of the thread's VM: what
+    CheckCompileLimits asks. }
+  CompileLimitHook: TCompileLimitHook;
+
+{ The look at the run's deadline that the JSX transform, the parser, the
+  pre-parser and the compiler take every COMPILE_LIMIT_STEPS steps: each
+  step decrements ACountdown, and the step that takes it to 0 calls this,
+  which starts the next count. Raises ECompileStopped once the deadline has
+  passed (CompileLimitHook). A thread with no VM has no run, so there it
+  checks nothing. }
+procedure CheckCompileLimits(var ACountdown: Integer);
 
 { Waits up to ATimeoutMilliseconds for AEvent, set by a thread the caller
   waits for, through NativeWaitHook: a host's abort of the run wakes the
@@ -147,6 +172,17 @@ begin
   H := NativeWorkHook;
   if Assigned(H) and not H(1) then
     raise ENativeWorkStopped.Create('native work stopped by the run''s limits');
+end;
+
+procedure CheckCompileLimits(var ACountdown: Integer);
+var
+  H: TCompileLimitHook;
+begin
+  ACountdown := COMPILE_LIMIT_STEPS;
+  { one threadvar read, and the call through the local copy }
+  H := CompileLimitHook;
+  if Assigned(H) and H() then
+    raise ECompileStopped.Create('the run''s deadline passed during its compile');
 end;
 
 function CheckedNativeByteSize(const AElementCount,

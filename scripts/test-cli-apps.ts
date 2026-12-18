@@ -20774,6 +20774,137 @@ await section("Runner: a globals module and a host-environment provider run unde
   }
 });
 
+// A source whose parse and compile alone take far longer than a 50 ms limit on any machine (about 200,000 statements;
+// about 350 ms to compile on a fast one). Its statements sit in a block that never runs, so once compiled it runs in
+// next to no time: a run that reaches it was not stopped while it compiled.
+function compileHeavySource(prefix: string, suffix: string): string {
+  const body = Array.from({ length: 200_000 }, (_, i) => `  total = total + ${i % 7};`).join("\n");
+  return `${prefix}\nlet total = 0;\nif (globalThis.neverSet) {\n${body}\n}\n${suffix}\n`;
+}
+
+await section("Runner: --timeout counts from the moment the file is handed to the engine, its compile included (#2965)...", async () => {
+  const tmp = makeTmp();
+  try {
+    writeFileSync(join(tmp, "big.js"), compileHeavySource("", 'console.log("RAN " + total);'));
+    writeFileSync(join(tmp, "loop.js"), "while (true) {}\n");
+    writeFileSync(join(tmp, "small.js"), 'console.log("small ran");\n');
+    const run = (args: string[]) => Bun.spawnSync([resolve(RUNNER), ...args], { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 60000 });
+    const text = (proc: ReturnType<typeof run>) => normalizeLineEndings(proc.stdout.toString() + proc.stderr.toString());
+    // the compile alone is past the limit: the run ends as a timeout met while running does, and nothing of it runs
+    const big = run(["big.js", "--timeout=50ms"]);
+    if (big.exitCode !== 1 || !text(big).includes("Fatal error: file timed out after 50ms") || text(big).includes("RAN"))
+      throw new Error(`a file whose compile passes --timeout should time out, got (exit ${big.exitCode}):\n${text(big)}`);
+    // the JSON report is the one a timeout met while running gives: the same exit code and error, file name aside
+    const bigJson = run(["big.js", "--timeout=50ms", "--output=json"]);
+    const loopJson = run(["loop.js", "--compat-while-loops", "--timeout=50ms", "--output=json"]);
+    const errorOf = (proc: ReturnType<typeof run>) => {
+      const { fileName: _, ...rest } = JSON.parse(proc.stdout.toString()).error ?? {};
+      return JSON.stringify(rest);
+    };
+    if (bigJson.exitCode !== 1 || loopJson.exitCode !== 1 || errorOf(bigJson) !== errorOf(loopJson) || !errorOf(bigJson).includes('"TimeoutError"'))
+      throw new Error(`a compile past --timeout should report what a running timeout does, got (exit ${bigJson.exitCode}) ${errorOf(bigJson)}, against (exit ${loopJson.exitCode}) ${errorOf(loopJson)}`);
+    // guard: without a limit the same file runs to its end, and a small file runs under one. The look at the deadline
+    // is early, not only at the end of the compile: the timed-out run takes less than half the time the whole run does
+    // (about a fifth on a fast machine), measured against the same file on the same machine rather than a fixed time.
+    // A .js file is first rewritten by the JSX transform, which looks at the deadline; a .ts file is not, so there the
+    // parser's looks are the first.
+    writeFileSync(join(tmp, "big.ts"), readFileSync(join(tmp, "big.js"), "utf8"));
+    for (const file of ["big.js", "big.ts"]) {
+      let started = performance.now();
+      const unlimited = run([file]);
+      const unlimitedMs = performance.now() - started;
+      if (unlimited.exitCode !== 0 || !text(unlimited).includes("RAN 0"))
+        throw new Error(`${file} should run without --timeout, got (exit ${unlimited.exitCode}):\n${text(unlimited)}`);
+      started = performance.now();
+      const stopped = run([file, "--timeout=50ms"]);
+      const stoppedMs = performance.now() - started;
+      if (stopped.exitCode !== 1 || !text(stopped).includes("Fatal error: file timed out after 50ms") || stoppedMs > unlimitedMs / 2)
+        throw new Error(`${file}: a compile past --timeout should stop early: ${Math.round(stoppedMs)} ms against ${Math.round(unlimitedMs)} ms for the whole run (exit ${stopped.exitCode}):\n${text(stopped)}`);
+    }
+    const small = run(["small.js", "--timeout=5s"]);
+    if (small.exitCode !== 0 || !text(small).includes("small ran"))
+      throw new Error(`a small file should run under --timeout, got (exit ${small.exitCode}):\n${text(small)}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner: a module compiled past --timeout ends the run, even when imported inside a try (#2965)...", async () => {
+  const tmp = makeTmp();
+  try {
+    writeFileSync(join(tmp, "big.js"), compileHeavySource("", 'export const ran = "MODULE RAN";'));
+    writeFileSync(join(tmp, "static.js"), 'import { ran } from "./big.js";\nconsole.log(ran);\n');
+    writeFileSync(join(tmp, "dynamic.js"), [
+      'console.log("before");',
+      "try {",
+      '  const m = await import("./big.js");',
+      "  console.log(m.ran);",
+      "} catch (e) {",
+      '  console.log("CAUGHT " + e);',
+      "} finally {",
+      '  console.log("FINALLY");',
+      "}",
+      "",
+    ].join("\n"));
+    // guard: neither the catch nor the finally runs, as for a timeout met while running
+    for (const entry of ["static.js", "dynamic.js"]) {
+      const proc = Bun.spawnSync([resolve(RUNNER), entry, "--timeout=50ms"], { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 60000 });
+      const out = normalizeLineEndings(proc.stdout.toString() + proc.stderr.toString());
+      if (proc.exitCode !== 1 || !out.includes("Fatal error: file timed out after 50ms") || /MODULE RAN|CAUGHT|FINALLY/.test(out))
+        throw new Error(`${entry}: a module whose compile passes --timeout should end the run, got (exit ${proc.exitCode}):\n${out}`);
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("TestRunner: a test file compiled past --timeout fails, and the next file in the same process runs (#2965)...", async () => {
+  const tmp = makeTmp();
+  try {
+    writeFileSync(join(tmp, "a-big.test.js"), compileHeavySource("", 'test("big", () => { expect(total).toBe(0); });'));
+    writeFileSync(join(tmp, "b-small.test.js"), 'test("small", () => { expect(6 * 7).toBe(42); });\n');
+    const run = Bun.spawnSync(
+      [resolve(TESTRUNNER), "a-big.test.js", "b-small.test.js", "-P", "--jobs=1", "--timeout=50ms", "--no-progress", "--output=json"],
+      { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 60000 },
+    );
+    const report = JSON.parse(run.stdout.toString());
+    const byName = (name: string) => report.files?.find((file: { fileName?: string }) => String(file.fileName).endsWith(name));
+    const big = byName("a-big.test.js");
+    const small = byName("b-small.test.js");
+    if (run.exitCode === 0 || big?.ok !== false || big?.error?.type !== "TimeoutError" || small?.ok !== true)
+      throw new Error(`the compile-heavy test file should time out and the small one pass, got (exit ${run.exitCode}):\n${run.stdout}${run.stderr}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("REPL: a module compiled past --timeout stops the line, is compiled again on the next import, and the session goes on (#2965)...", async () => {
+  const tmp = makeTmp();
+  try {
+    writeFileSync(join(tmp, "big.js"), compileHeavySource("", 'export const ran = "MODULE RAN";'));
+    writeFileSync(join(tmp, "small.js"), "export const small = 42;\n");
+    const importLine = (file: string, name: string) =>
+      `import("./${file}").then(m => console.log("got " + m.${name}), e => console.log("REJ" + "ECTED " + e))`;
+    const proc = Bun.spawnSync([resolve(REPL), "--timeout=50ms"], {
+      cwd: tmp,
+      stdin: new TextEncoder().encode(`${importLine("big.js", "ran")}\n6 * 7\n${importLine("big.js", "ran")}\n${importLine("small.js", "small")}\n`),
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 60000,
+    });
+    const stdout = proc.stdout.toString();
+    const stderr = proc.stderr.toString();
+    const lines = replOutputLines(`${stdout}\n${stderr}`);
+    const timeouts = lines.filter((line) => line.includes("Fatal error: file timed out after 50ms")).length;
+    // the second import compiles the module again, under its own line's limit, rather than running a module compiled
+    // by the line that timed out
+    if (proc.exitCode !== 0 || timeouts !== 2 || !lines.includes("42") || !lines.includes("got 42") || lines.some((line) => /MODULE RAN|REJECTED/.test(line)))
+      throw new Error(`REPL should time out on both imports of the compile-heavy module and go on, got (exit ${proc.exitCode}):\n${stdout}\n${stderr}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("TestRunner: a test that meets the instruction limit inside a promise job reports the limit...", async () => {
   const tmp = makeTmp();
   try {

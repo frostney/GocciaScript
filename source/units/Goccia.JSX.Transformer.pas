@@ -113,6 +113,9 @@ type
     // The last character copied that is neither whitespace nor part of a
     // comment, 0 before the first: the end of the token before a `<`.
     FLastSignificant: Integer;
+    // Constructs left to copy before the next look at the run's deadline
+    // (Goccia.NativeLimits CheckCompileLimits).
+    FLimitCountdown: Integer;
 
     function Peek: Char; {$IFDEF FPC}inline;{$ENDIF}
     function PeekAt(const AOffset: Integer): Char; {$IFDEF FPC}inline;{$ENDIF}
@@ -215,6 +218,7 @@ uses
 
   Goccia.Error.Messages,
   Goccia.FileExtensions,
+  Goccia.NativeLimits,
   Goccia.NestingLimit;
 
 const
@@ -430,6 +434,11 @@ begin
   if FPos > AGuardPosition then
   begin
     AGuardPosition := FPos;
+    // Each construct a scan loop copies counts toward the next look at the
+    // run's deadline.
+    Dec(FLimitCountdown);
+    if FLimitCountdown <= 0 then
+      CheckCompileLimits(FLimitCountdown);
     Exit;
   end;
 

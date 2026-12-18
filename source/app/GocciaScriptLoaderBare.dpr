@@ -128,7 +128,7 @@ begin
   WriteLn(AOut, '  --unsafe-shadowrealm          Enable the ShadowRealm constructor');
   WriteLn(AOut, '  --deterministic               Use fixed script-visible time, UTC, and seeded randomness');
   WriteLn(AOut, '  --print                       Print the script''s last value (incl. undefined)');
-  WriteLn(AOut, '  --timeout=DURATION            Per-file cooperative timeout: 500ms, 5s, 2m, or plain milliseconds');
+  WriteLn(AOut, '  --timeout=DURATION            Per-file cooperative timeout, its compile included: 500ms, 5s, 2m, or plain milliseconds');
   WriteLn(AOut, '  --max-memory=BYTES            GC heap limit: 64MiB, 1GiB, or plain bytes (RangeError on exceed)');
   WriteLn(AOut, '  --max-instructions=N          Maximum bytecode steps before aborting');
   WriteLn(AOut, '  --max-stack=N                 Maximum call stack depth (default: the engine''s; 0 = no limit)');

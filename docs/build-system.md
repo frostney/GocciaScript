@@ -236,7 +236,7 @@ printf "name;" | ./build/GocciaRunner --globals=context.toml --output=json
 # and uses the first goccia.json (or .json5 / .toml) it finds.
 printf 'import { add } from "@/math"; add(1, 2);' | ./build/GocciaRunner
 
-# Abort long-running scripts (500ms, 5s, 2m, or plain milliseconds): "Fatal error: file timed out after 100ms"
+# Abort long-running scripts, their parse and compile included (500ms, 5s, 2m, or plain milliseconds): "Fatal error: file timed out after 100ms"
 printf "const f = () => Promise.resolve().then(f); f();" | ./build/GocciaRunner --timeout=100ms
 
 # Abort after a fixed number of bytecode instructions
@@ -300,7 +300,7 @@ All CLI options can also be set via a project configuration file. The CLI discov
 The first file found is loaded and applied as the **root config**. When running multiple files (e.g. via `GocciaTestRunner` or `GocciaBundler`), a **per-file config** is also discovered from each file's directory. The full precedence is:
 
 1. **CLI options** (highest priority — always win)
-2. **Per-file config** (`goccia.toml`, `goccia.json5`, or `goccia.json` nearest to the file being processed), limits included: its `timeout`, `max-memory`, `max-instructions`, `max-stack`, and `max-fetch-bytes` bound the files it governs in `GocciaRunner`, `GocciaTestRunner`, and `GocciaBenchmarkRunner`, so a directory can set an instruction budget for its own tests
+2. **Per-file config** (`goccia.toml`, `goccia.json5`, or `goccia.json` nearest to the file being processed), limits included: its `timeout`, `max-memory`, `max-instructions`, `max-stack`, and `max-fetch-bytes` bound the files it governs in `GocciaRunner`, `GocciaTestRunner`, and `GocciaBenchmarkRunner`, so a directory can set an instruction budget for its own tests; `timeout` counts from the moment each file is handed to the engine, its parse and compile included, as `--timeout` does
 3. **Root config** (discovered from the entry file's directory at startup, or supplied via `--config`)
 4. **File extension default** (`.mjs` and `.mts` infer module source; a `.cjs` entry is always script source, above every other level, and an import or export declaration in it is a `SyntaxError`, see [Entry source type](language.md#modules))
 5. **System default** (engine defaults; `GocciaTestRunner` gives a file 30 s when no `timeout` is set)

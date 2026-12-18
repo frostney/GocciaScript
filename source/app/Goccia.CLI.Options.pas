@@ -800,7 +800,7 @@ begin
     'already be in .goccia', 'Engine');
   FCapabilities := TGocciaCapabilityOptions.Create;
   FTimeout := TDurationOption.Create('timeout',
-    'Per-file timeout: 500ms, 5s, 2m, or plain milliseconds (0 = none)',
+    'Per-file timeout, its compile included: 500ms, 5s, 2m, or plain milliseconds (0 = none)',
     LIMITS_GROUP);
   FMaxMemory := TByteSizeOption.Create('max-memory',
     'GC heap limit: 64MiB, 1GiB, or plain bytes (RangeError on exceed)',

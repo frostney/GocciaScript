@@ -148,6 +148,35 @@ check big-parse --timeout=200 "$T" 'BigInt("7".repeat(3000000));'
 # characters runs for about a second with no limit, all of it in one call
 check own-entries-timeout --timeout=200 "$T" 'Object.entries("x".repeat(4000000)); console.log("returned");'
 check under-timeout --timeout=5000 '499999500000' 'let s = 0; for (let i = 0; i < 1e6; i++) s += i; console.log(s);'
+# the deadline counts from the moment the file is handed to the engine (#2965): a file of 1,200,000 statements, about
+# 600 ms to pre-parse, parse and compile on a fast machine, times out under 50 ms before any of it runs. Its statements
+# sit in a block that never runs, so with no limit it prints at once after its compile.
+{
+  echo 'let total = 0;'
+  echo 'if (globalThis.neverSet) {'
+  awk 'BEGIN { for (i = 0; i < 1200000; i++) printf "  total = total + %d;\n", i % 7 }'
+  echo '}'
+  echo 'console.log("ran " + total);'
+} > "$D/compile-heavy.js"
+got=$(timeout 60 "$ENGINE" --timeout=50 "$D/compile-heavy.js" 2>&1); rc=$?
+if [ "$got" != 'Fatal error: file timed out after 50ms' ] || [ $rc -ne 1 ]; then
+  echo "FAIL compile-heavy-timeout: exit $rc, output: $got (want exit 1: Fatal error: file timed out after 50ms)"
+  fails=$((fails + 1))
+fi
+# a module imported while the script runs is compiled under the same deadline (its pre-parse included), and a catch
+# does not take the timeout
+printf '%s\n' 'import("./compile-heavy.js").then(() => console.log("imported"), (e) => console.log("caught " + e));' \
+  > "$D/compile-heavy-import.js"
+got=$(timeout 60 "$ENGINE" --timeout=50 "$D/compile-heavy-import.js" 2>&1); rc=$?
+if [ "$got" != 'Fatal error: file timed out after 50ms' ] || [ $rc -ne 1 ]; then
+  echo "FAIL compile-heavy-import-timeout: exit $rc, output: $got (want exit 1: Fatal error: file timed out after 50ms)"
+  fails=$((fails + 1))
+fi
+got=$(timeout 60 "$ENGINE" "$D/compile-heavy.js" 2>&1); rc=$?
+if [ "$got" != 'ran 0' ] || [ $rc -ne 0 ]; then
+  echo "FAIL compile-heavy-unlimited: exit $rc, output: $got (want exit 0: ran 0)"
+  fails=$((fails + 1))
+fi
 
 I='Fatal error: Execution exceeded instruction limit of 1000'
 check instr-loop --max-instructions=1000 "$I" 'while (true) {}'

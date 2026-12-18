@@ -69,7 +69,7 @@ implementation
 
 uses
   Classes, TimingUtils, TextSemantics, OrderedStringMap, Goccia.Modules.Phases, Goccia.Lexer, Goccia.Parser, Goccia.AST.Node, Goccia.AST.Expressions, Goccia.AST.Statements, Goccia.Error, Goccia.SourceSpan, Goccia.SourceMap, Goccia.OriginMap, Goccia.Scan,
-  Goccia.PreParse, Goccia.Lazy, Goccia.Snapshot, Goccia.Artifact, Goccia.Profiler.Compile, Goccia.ThreadCleanupRegistry, Goccia.EngineFault{$IFDEF GOCCIA_FAULT_INJECTION}, Goccia.FaultInjection{$ENDIF},
+  Goccia.PreParse, Goccia.Lazy, Goccia.Snapshot, Goccia.Artifact, Goccia.Profiler.Compile, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, Goccia.NativeLimits{$IFDEF GOCCIA_FAULT_INJECTION}, Goccia.FaultInjection{$ENDIF},
   Goccia.ThreadState;
 
 function ParseFailureName(E: Exception): UnicodeString;
@@ -85,6 +85,13 @@ var OrigLine, OrigCol: Integer;
 begin
   Err := UnicodeString(E.Message);
   ErrName := ParseFailureName(E);
+  { the deadline passed during the compile (Goccia.VM CompileDeadlinePassed): the failure is the timeout's abort, and
+    the error a caller throws for it is the one the abort throws at a back edge }
+  if E is ECompileStopped then
+  begin
+    Err := AbortErrorMessage;
+    ErrName := AbortErrorName;
+  end;
   ParseErrorName := ErrName;
   ParseErrorLine := 0;
   ParseErrorColumn := 0;
@@ -526,6 +533,11 @@ begin
         RecordCompileFailure(E, Err, ErrName);
         Exit(True);
       end;
+      on E: ECompileStopped do
+      begin
+        RecordCompileFailure(E, Err, ErrName);
+        Exit(True);
+      end;
       on EScanError do Exit;
     end;
   finally
@@ -593,6 +605,11 @@ begin
       on E: EHeapExternalMemoryLimit do
       begin
         CompileFailKind := 1;
+        RecordCompileFailure(E, Err, ErrName);
+        Exit(True);
+      end;
+      on E: ECompileStopped do
+      begin
         RecordCompileFailure(E, Err, ErrName);
         Exit(True);
       end;
@@ -818,6 +835,12 @@ begin
         if IsEngineFault(Ex) then raise;
         Msg := UnicodeString(Ex.Message);
         if Ex is EHeapExternalMemoryLimit then ErrorName := 'RangeError';
+        { the deadline passed during the compile: the error is the timeout's (RecordCompileFailure) }
+        if Ex is ECompileStopped then
+        begin
+          Msg := AbortErrorMessage;
+          ErrorName := AbortErrorName;
+        end;
       end;
     end;
   finally

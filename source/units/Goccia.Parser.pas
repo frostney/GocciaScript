@@ -248,6 +248,9 @@ type
     // (Goccia.Profiler.Compile).
     FCompileProfile: TGocciaCompileProfiler;
     FCurrent: Integer;
+    // Tokens left before the next look at the run's deadline
+    // (Goccia.NativeLimits CheckCompileLimits).
+    FLimitCountdown: Integer;
     FFileName: string;
     // Call-site type arguments are TypeScript-only: `a < b > (c)` is a
     // comparison chain in JavaScript. Resolved once from the source file's
@@ -995,6 +998,7 @@ uses
   Goccia.FileExtensions,
   Goccia.Keywords.Contextual,
   Goccia.Keywords.Reserved,
+  Goccia.NativeLimits,
   Goccia.ThreadState;
 
 function IsInOptionalChain(AExpr: TGocciaExpression): Boolean; forward;
@@ -2169,6 +2173,13 @@ end;
 
 function TGocciaParser.Advance: TGocciaToken;
 begin
+  // Every token the parse takes here, a token read again after a rewind
+  // included, counts toward the next look at the run's deadline. A template's
+  // tail (AdvanceWithLexicalGoal) follows a substitution whose tokens come
+  // through here, so it needs no count of its own.
+  Dec(FLimitCountdown);
+  if FLimitCountdown <= 0 then
+    CheckCompileLimits(FLimitCountdown);
   if (FCurrent < FTokens.Count) and (FTokens.At(FCurrent).TokenType <> gttEOF) then
   begin
     Inc(FCurrent);

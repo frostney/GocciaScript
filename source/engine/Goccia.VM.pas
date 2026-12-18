@@ -383,6 +383,12 @@ function LimitRemainingMs: Int64;
 function LimitDeadline: QWord;
 { True once the armed deadline has passed, whether or not the timer thread has fired it yet; spends nothing }
 function LimitDeadlinePassed: Boolean;
+{ the look at the deadline from code that reads or compiles a source, where no instruction runs (Goccia.NativeLimits
+  CompileLimitHook): True once the deadline has passed, with the timeout's abort recorded as a back edge records it
+  (AbortKind 1 unless another limit came first, Aborting, the frame bound dropped) but no error thrown. The caller
+  unwinds; the error a failed compile throws then passes every handler, and the run reports the timeout. Reads the
+  clock only once the interrupt is set, or on a host without threads (InterruptPending) }
+function CompileDeadlinePassed: Boolean;
 { on a host without threads (HostPlatform.inc), the timer's work: Interrupt set and the frame bound dropped once the
   deadline has passed; nothing where a timer thread does it }
 procedure PollDeadline;
@@ -1620,6 +1626,26 @@ function LimitDeadlinePassed: Boolean;
 begin
   PollLimitTimer;
   Result := (LimitTimer <> nil) and (GetTickCount64 >= LimitTimer.Deadline);
+end;
+
+function CompileDeadlinePassed: Boolean;
+begin
+  { the timer sets Interrupt once the deadline passes (a host without threads looks at it here); a memory refusal or a
+    host's request sets it too, and leaves the compile to finish: the code that runs next takes them }
+  if not InterruptPending then Exit(False);
+  ReadBarrier;
+  if not LimitDeadlinePassed then Exit(False);
+  if AbortKind = 0 then AbortKind := 1;
+  Aborting := True;
+  Interrupt := 1;
+  FrameLimit := 0;
+  Result := True;
+end;
+
+{ Goccia.NativeLimits' CompileLimitHook while this thread has a VM }
+function CompileLimitSpent: Boolean;
+begin
+  Result := CompileDeadlinePassed;
 end;
 
 function LimitsSuspend: Int64;
@@ -13111,6 +13137,7 @@ begin
   ReleaseSharedBudget;
   NativeWorkHook := nil;
   NativeWaitHook := nil;
+  CompileLimitHook := nil;
   JitEngineDone;
   Atoms := TypeofAtoms;
   if Atoms <> nil then Dispose(Atoms);
@@ -13231,6 +13258,7 @@ begin
   GCLimitClearHook := @MemoryLimitClear;
   NativeWorkHook := @ChargeNativeWork;
   NativeWaitHook := @WaitNativeEvent;
+  CompileLimitHook := @CompileLimitSpent;
   AtomLength := AtomOf('length');
   AtomPrototype := AtomOf('prototype');
   AtomConstructor := AtomOf('constructor');

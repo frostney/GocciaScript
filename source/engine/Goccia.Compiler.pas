@@ -121,7 +121,7 @@ implementation
 
 uses
   TypInfo, Goccia.SourceSpan, Goccia.Coverage, Goccia.Types.LocalType, Goccia.Profiler.Compile, Goccia.VM, Goccia.Lazy, Goccia.PreParse, Goccia.ThreadCleanupRegistry,
-  Goccia.ThreadState;
+  Goccia.NativeLimits, Goccia.ThreadState;
 
 type
   { an expression that makes a closure (a function, arrow, method, accessor or class) }
@@ -601,6 +601,9 @@ type
     Prof: TGocciaCompileProfiler;
     ProfLine, ProfCol: Integer;
     ProfPositions: TDictionary<PFuncTemplate, Int64>;
+    { the statements and expressions left to compile before the next look at the run's deadline
+      (Goccia.NativeLimits CheckCompileLimits) }
+    LimitCountdown: Integer;
     function ProfAt(N: TGocciaASTNode): TCompiler;
     procedure ProfNameAll(T: PFuncTemplate);
     procedure ProfExpr(E: TGocciaExpression);
@@ -5248,6 +5251,8 @@ end;
 procedure TCompiler.Stmt(S: TGocciaASTNode);
 begin
   if S = nil then Exit;
+  Dec(LimitCountdown);
+  if LimitCountdown <= 0 then CheckCompileLimits(LimitCountdown);
   if Prof <> nil then Prof.CountNode(S.ClassType);
   NotePosition(S, True);
   if CompileCoverage then CovStatement(S);
@@ -8710,6 +8715,8 @@ var Save, R, J, J2, L: Integer; SE: TGocciaSequenceExpression;
   I: Integer; F: TFuncState; Msg: UnicodeString;
 begin
   if E = nil then begin Emit(Ins(opLoadUndef, Dest, 0, 0)); Exit; end;
+  Dec(LimitCountdown);
+  if LimitCountdown <= 0 then CheckCompileLimits(LimitCountdown);
   if Prof <> nil then ProfExpr(E);
   NotePosition(E, False);
   L := FS.CurLine;

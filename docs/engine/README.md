@@ -101,6 +101,16 @@ nothing extra (a host without threads polls the deadline from the instruction co
 count is exact and the same on every run. The JIT stays off while a timeout, an instruction budget or a frame bound
 is set: compiled calls check the fixed bound and do not count instructions.
 
+The timeout counts from the moment the host hands the file to the engine, before its pre-parse, parse and compile
+([ADR 0277](../adr/0277-a-runs-deadline-covers-its-compile.md)). No code runs then, so nothing takes a back edge or a
+call: the pre-parser's scanner, the parser, the JSX transform and the compiler each keep a countdown and every 1,024
+tokens, statements or expressions call `CheckCompileLimits` (`Goccia.NativeLimits`). It reaches the VM through
+`CompileLimitHook`, which `VMInit` installs and `VMDone` clears, and reads only the thread's `Interrupt` until the
+timer has set it (`CompileDeadlinePassed` in `Goccia.VM`). A passed deadline records the timeout's abort, as a back
+edge does, and raises `ECompileStopped`; the compile frees what it built and the host prints the same `Fatal error:
+file timed out after Nms`. A deadline that passes after the compile is taken at the run's first call. The
+instruction budget does not count the compile, and the host's abort handle is taken at that first call too.
+
 The memory limit is always in force: `--max-memory`, else half of the memory available to the process (a Linux
 cgroup's limit, else physical memory) up to 8 GB (700 MB on a 32-bit build). Under a limit the nursery is no larger than the room the old space leaves below it, so the collection that
 tests the limit runs before the heap can pass it. A full collection that leaves more live than the limit refuses at
