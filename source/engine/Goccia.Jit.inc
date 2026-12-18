@@ -998,12 +998,15 @@ end;
   start with what that frame's registers would hold (its this, as PushBytecodeFrame binds it, and its
   parameters; the rest undefined), into R[A]. False: not this case, nothing done }
 function XJitGenCreate(Fr: PFrame; A, Argc, ThisFlag: Integer; T: PFuncTemplate): Boolean;
-var V: TValue; E: PValueArray; G: PObj; Live, MR, N, J: Integer; R: PValue;
+var V: TValue; E: PValueArray; G, O: PObj; Live, MR, N, J: Integer; R: PValue;
 begin
   Result := False;
-  if T^.IsAsync or (T^.Lazy <> nil) or (T^.CodeLen = 0) or (T^.RestReg >= 0) or (T^.ArgsReg >= 0) or
-     InstrCounted or CoverageOn or ProfileOn or ProfilingAny or
-     (TOp(T^.Code[T^.EntryPC] and $FF) <> opGenStart) then Exit;
+  if (T^.Lazy <> nil) or (T^.CodeLen = 0) or InstrCounted or CoverageOn or ProfileOn or ProfilingAny then Exit;
+  if T^.IsAsync or (T^.RestReg >= 0) or (T^.ArgsReg >= 0) or (TOp(T^.Code[T^.EntryPC] and $FF) <> opGenStart) then
+  begin
+    T^.GenNoDirect := True;
+    Exit;
+  end;
   R := @VStack[Fr^.Base];
   if ThisFlag <> 0 then R[A + 1] := VUndefined;
   if not T^.IsStrict and not T^.IsArrow then
@@ -1017,16 +1020,37 @@ begin
   if (Live <= 0) or (Live > MR) then Live := MR;
   { the caller's registers through the arguments stay scanned while this allocates }
   if StackTop < Fr^.Base + A + 2 + Argc then StackTop := Fr^.Base + A + 2 + Argc;
-  V := FunctionPrototypeOf(R[A]);
+  { the prototype property through new's and instanceof's cache of its slot (CacheProtoSlot) }
+  O := ObjOf(R[A]);
+  if Pointer(O^.Shape) = T^.CtorFnShape then V := GetSlot(O, T^.CtorProtoSlot)
+  else
+  begin
+    V := FunctionPrototypeOf(R[A]);
+    CacheProtoSlot(ObjOf(R[A]));
+  end;
   if not IsObject(V) then V := GeneratorProto;
-  PushRoot(V);
-  E := NewValueArray(MR + 4 + T^.GenHandlerRoom);
-  PushRoot(MkPtr(E));
-  if (T^.GenRootShape = nil) or (PShape(T^.GenRootShape)^.Proto <> RootAt(TempTop - 2)) then
-    T^.GenRootShape := RootShapeFor(RootAt(TempTop - 2));
-  G := NewObject(PShape(T^.GenRootShape), 0, okGenerator);
-  E := PValueArray(PtrOf(RootAt(TempTop - 1)));
-  PopRoots(2);
+  if (T^.GenRootShape = nil) or (PShape(T^.GenRootShape)^.Proto <> V) then
+  begin
+    PushRoot(V);
+    T^.GenRootShape := RootShapeFor(V);
+    V := RootAt(TempTop - 1);
+    PopRoots(1);
+  end;
+  { both cells in one nursery bump (NewGeneratorPair: the registers undefined, the words past them written below or,
+    past Len, by a suspension), else one at a time }
+  E := NewGeneratorPair(PShape(T^.GenRootShape), MR + 4 + T^.GenHandlerRoom, MR);
+  if E <> nil then G := PObj(PByte(E) + E^.Hdr.Size)
+  else
+  begin
+    PushRoot(V);
+    E := NewValueArray(MR + 4 + T^.GenHandlerRoom);
+    PushRoot(MkPtr(E));
+    if (T^.GenRootShape = nil) or (PShape(T^.GenRootShape)^.Proto <> RootAt(TempTop - 2)) then
+      T^.GenRootShape := RootShapeFor(RootAt(TempTop - 2));
+    G := NewObject(PShape(T^.GenRootShape), 0, okGenerator);
+    E := PValueArray(PtrOf(RootAt(TempTop - 1)));
+    PopRoots(2);
+  end;
   G^.Aux1 := R[A];
   G^.Aux2 := MkPtr(E);
   { SaveSuspension's state at the start: this and the parameters, the rest undefined (NewValueArray's) }
@@ -1044,6 +1068,15 @@ begin
   R[A] := MkPtr(G);
   StackTop := Fr^.Base + Fr^.Tpl^.MaxRegs;
   Result := True;
+end;
+
+{ the call stub's call of generator function R[A] (an okFunction the stub checked, its template a generator), without
+  XJitCall: XJitGenCreate's case, 0 done (the generator in R[A]), 1 not taken (nothing changed: XJitCall's) }
+function XJitGenCall(Fr: PFrame; A, Argc, ThisFlag: Integer): Integer;
+begin
+  if MultiRealmAny or JitTooDeep then Exit(1);
+  if XJitGenCreate(Fr, A, Argc, ThisFlag, PFuncTemplate(ObjOf(VStack[Fr^.Base + A])^.Native)) then Result := 0
+  else Result := 1;
 end;
 
 { JH_GetIter's plain object: its @@iterator read through the megamorphic get cache; a bytecode generator method that
@@ -5054,7 +5087,7 @@ end;
 procedure JitBuildCallStub;
 var Slow: array[0..47] of Integer; NSlow, K, L1, L2, L3, LRet0, LRet1, LRet2, LRet3, LRet4, LNat, LNatDone: Integer;
   LGen, LNatOk, LNatThrow, LNatAt, LUnc: Integer;
-  LG1, LG2, LG3, LThisDone, LThisDone2: Integer; P: PByte;
+  LG1, LG2, LG3, LThisDone, LThisDone2, LGenFn: Integer; P: PByte;
   Gen: array[0..95] of Integer; NGen: Integer; Done: array[0..15] of Integer; NDone: Integer;
   procedure AddS(L: Integer); begin Slow[NSlow] := L; Inc(NSlow); end;
   procedure AddG(L: Integer); begin Gen[NGen] := L; Inc(NGen); end;     { to the general native call }
@@ -5333,7 +5366,7 @@ begin
   TestBMI(jAX, PtrInt(@PObj(nil)^.OFlags), 1); AddS(JccFwd(ccNE));
   MovRM(jSI, jAX, PtrInt(@PObj(nil)^.Native));
   { compiled and callable inline (JitCallKind: FastCall, not a generator, JitState 1) }
-  TestBMI(jSI, PtrInt(@PFuncTemplate(nil)^.JitCallKind), 1); AddS(JccFwd(ccE));
+  TestBMI(jSI, PtrInt(@PFuncTemplate(nil)^.JitCallKind), 1); LGenFn := JccFwd(ccE);
   { one realm: code called here runs in the caller's realm (its global object, its literals' prototypes, its
     errors' constructors), so with realms the call is XJitCall's, which leaves it to the interpreter's, which
     switches to the callee's realm (JitEnter's refusal comes here too) }
@@ -5430,6 +5463,19 @@ begin
   LRet2 := JmpFwd;
   { a native callee: String.prototype.charCodeAt of a flat or sliced string's code unit at an int index inside it
     here (rax the callee); anything else XJitCall's }
+  { a generator function (rsi its template): XJitGenCall makes the generator (0 done), else XJitCall's }
+  PatchHere(LGenFn);
+  CmpBMI(jSI, PtrInt(@PFuncTemplate(nil)^.IsGenerator), 0); AddS(JccFwd(ccE));
+  CmpBMI(jSI, PtrInt(@PFuncTemplate(nil)^.GenNoDirect), 0); AddS(JccFwd(ccNE));
+  MovRR(jDI, jR12);
+  MovRR(jSI, jR15);
+  MovRR(jDX, jR14);
+  AluRI(4, jDX, $FFFF, False);
+  MovRR(jCX, jR14);
+  JB($C1); JB($E9); JB(16);                                        { shr ecx, 16 }
+  CallAbs(@XJitGenCall);
+  AluRR($85, jAX, jAX, False); AddD(JccFwd(ccE));
+  AddS(JmpFwd);
   PatchHere(LNat);
   LNatAt := JitLen;
   { uncurryThis(f) for a native f (the preludes' captured prototype methods): the registers shifted by XJitUncurry,

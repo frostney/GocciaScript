@@ -510,6 +510,7 @@ function NewObject(Shape: PShape; InlineCap: Integer; OKind: Byte): PObj;
 function NewPlainObject(Proto: TValue; InlineCap: Integer): PObj;
 function NewValueArray(Cap: Integer): PValueArray;
 function NewClosurePair(Shape: PShape; NP: Integer; out Ups: PValueArray): PObj;
+function NewGeneratorPair(Shape: PShape; Cap, Fill: Integer): PValueArray;
 function NewArray(Len: Integer; Cap: Integer): PObj;
 { a module's cell table (okModCells) of N slots, each with no cell yet }
 function NewModCells(N: Integer): PObj;
@@ -3132,6 +3133,58 @@ begin
   Result^.Slots[0] := VUndefined;
   Result^.Slots[1] := VUndefined;
   PValue(PByte(@Result^.Slots[0]) + 2 * SizeOf(TValue))^ := VUndefined;
+end;
+
+{ a generator's two cells bumped from the nursery together (nil when they do not fit, would start old, or allocation
+  is counted or stressed): its state array of Cap values (Len 0), the first Fill undefined and the rest for the
+  caller to write before it raises Len past them, then right after it (at its Hdr.Size) its generator object (no
+  inline slots, of okGenerator), as NewObject makes one }
+function NewGeneratorPair(Shape: PShape; Cap, Fill: Integer): PValueArray;
+var SzE, Sz: SizeInt; P: PByte; V, W: PValue; U: TValue; G: PObj;
+begin
+  Result := nil;
+  if Cap < 1 then Cap := 1;
+  SzE := (SizeOf(TValueArray) - SizeOf(TValue) + Cap * SizeOf(TValue) + 7) and not 7;
+  Sz := (SizeOf(TObj) - SizeOf(TValue) + 7) and not 7;
+  if GCStress or CountObjects or (SzE > (NurseryLimit - NurseryStart) div 16) or
+     (NurseryTop + SzE + Sz > NurseryLimit) then Exit;
+  P := NurseryTop;
+  Inc(NurseryTop, SzE + Sz);
+  Result := PValueArray(P);
+  Result^.Hdr.Size := SzE;
+  Result^.Hdr.Kind := ckValueArray;
+  Result^.Hdr.Flags := 0;
+  Result^.Hdr.Extra := 0;
+  Result^.Cap := Cap;
+  Result^.Len := 0;
+  V := @Result^.Data[0];
+  W := V + Fill;
+  U := VUndefined;
+  while V + 8 <= W do
+  begin
+    V[0] := U; V[1] := U; V[2] := U; V[3] := U; V[4] := U; V[5] := U; V[6] := U; V[7] := U;
+    Inc(V, 8);
+  end;
+  while V < W do
+  begin
+    V^ := U;
+    Inc(V);
+  end;
+  G := PObj(P + SzE);
+  G^.Hdr.Size := Sz;
+  G^.Hdr.Kind := ckObject;
+  G^.Hdr.Flags := 0;
+  G^.Hdr.Extra := 0;
+  G^.Shape := Shape;
+  G^.Elements := nil;
+  G^.Overflow := nil;
+  G^.Native := nil;
+  G^.Aux1 := VUndefined;
+  G^.Aux2 := VUndefined;
+  G^.InlineCap := 0;
+  G^.OKind := okGenerator;
+  G^.OFlags := 0;
+  G^.Pad := 0;
 end;
 
 function NewArray(Len: Integer; Cap: Integer): PObj;
