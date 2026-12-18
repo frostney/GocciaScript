@@ -1501,12 +1501,17 @@ begin
           region allocated since its last embed is extensible }
         if OFactCap[X] > OPropSlot[PC] then Imm := Imm or PROP_YOUNG
         else if (Op = opDefField) or ((Op = opSetProp) and (OPropNew[PC] <> nil)) then Imm := Imm or PROP_EXT;
-        if OFactShape[X] = OPropShape[PC] then Imm := Imm or PROP_KNOWN else OFactKind[X] := 255;
+        { a class field's receiver must be known to be okPlain as well: objects of other kinds can have the shape,
+          and the transition is right only for that kind (OPropReceiver checks it otherwise) }
+        if (OFactShape[X] = OPropShape[PC]) and ((Op <> opDefField) or (OFactKind[X] = okPlain)) then
+          Imm := Imm or PROP_KNOWN
+        else OFactKind[X] := 255;
         N := OEmitNode(B, onPropSet, vkNone, -1, Y, Imm);
         if OFail then Exit;
         ON[N].Reg := X;
         OGuard(N, PC);
         if OPropNew[PC] <> nil then OFactShape[X] := OPropNew[PC] else OFactShape[X] := OPropShape[PC];
+        if Op = opDefField then OFactKind[X] := okPlain;
         Exit;
       end;
     opNewObj:
@@ -2608,8 +2613,8 @@ begin
 end;
 
 { property node N's receiver (VStack register Reg) in rax as an object: unless its shape is known to hold, checked
-  to be an object of the IC's shape (and for a get, its object kind) }
-procedure OPropReceiver(N: Integer; Get: Boolean);
+  to be an object of the IC's shape (and for a get or a class field's definition, Kind, its object kind) }
+procedure OPropReceiver(N: Integer; Kind: Boolean);
 begin
   MovRM(jAX, jBX, ON[N].Reg * 8);
   AluRR($31, jAX, jR13, True);
@@ -2622,7 +2627,7 @@ begin
   MovRI(jCX, JitPin(OPropShape[ON[N].PC]));
   CmpRM(jCX, jAX, PtrInt(@PObj(nil)^.Shape));
   OJccGuardFb(ccNE, N, ofbProp);
-  if Get then
+  if Kind then
   begin
     CmpBMI(jAX, PtrInt(@PObj(nil)^.OKind), OPropKind[ON[N].PC]);
     OJccGuardFb(ccNE, N, ofbProp);
@@ -3093,7 +3098,7 @@ begin
           OBox(ON[N].Y);
           MovMR(jSP, OScratch, jAX);
         end;
-        OPropReceiver(N, False);
+        OPropReceiver(N, OOpOf(OIns(ON[N].PC)) = opDefField);
         if (ON[N].Imm and PROP_EXT) <> 0 then
         begin
           TestBMI(jAX, PtrInt(@PObj(nil)^.OFlags), 8);
@@ -5650,13 +5655,15 @@ begin
         end;
       opDefField:
         begin
-          { a class field's cached add transition (as the baseline's) }
+          { a class field's cached add transition (as the baseline's), for an okPlain receiver only: the node checks
+            the kind as well as the shape (OPropReceiver) }
           IC := @OVTpl[K]^.ICs[OCU(OIns(K))];
           if (IC^.Shape <> nil) and not IC^.Shape^.IsDict and (IC^.NewShape <> nil) and not IC^.NewShape^.IsDict and
              (IC^.Slot >= 0) and (IC^.NewShape^.Count - 1 = IC^.Slot) then
           begin
             OPropSlot[K] := IC^.Slot;
             OPropShape[K] := IC^.Shape;
+            OPropKind[K] := okPlain;
             OPropNew[K] := IC^.NewShape;
             OPropIC[K] := IC;
           end;

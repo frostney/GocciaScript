@@ -2128,8 +2128,9 @@ begin
     IC := @Fr^.Tpl^.ICs[I shr 40];
     Key := IC^.Key;
     O := ObjOf(R[A]);
-    if (O^.Shape = IC^.Shape) and (IC^.NewShape <> nil) and (IC^.Slot < O^.InlineCap) and ((O^.OFlags and 8) = 0) and
-       ((O^.Hdr.Extra = 0) or (TOp(I and $FF) = opDefField)) then
+    { only an okPlain receiver takes the cached transition (Execute's case says why) }
+    if (O^.Shape = IC^.Shape) and (O^.OKind = okPlain) and (IC^.NewShape <> nil) and (IC^.Slot < O^.InlineCap) and
+       ((O^.OFlags and 8) = 0) and ((O^.Hdr.Extra = 0) or (TOp(I and $FF) = opDefField)) then
     begin
       V := R[(I shr 24) and $FFFF];
       O^.Shape := IC^.NewShape;
@@ -3191,11 +3192,14 @@ begin
       end;
     opDefField:
       begin
-        { a class field's cached add transition: an extensible object with the cached shape and an inline slot }
+        { a class field's cached add transition: an extensible okPlain object (Execute's case says why only that
+          kind) with the cached shape and an inline slot }
         IC := @T^.ICs[CU];
         MovRM(jAX, jBX, A * 8);
         UntagPtr(jAX, PC);
         CmpBMI(jAX, 4, ckObject);
+        JccExit(ccNE, PC);
+        CmpBMI(jAX, PtrInt(@PObj(nil)^.OKind), okPlain);
         JccExit(ccNE, PC);
         LeaRM(jSI, jR14, PtrInt(PtrUInt(IC) - PtrUInt(@T^.ICs[0])));
         MovRM(jDX, jSI, PtrInt(@PPropIC(nil)^.Shape));

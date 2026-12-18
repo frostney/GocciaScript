@@ -7049,11 +7049,15 @@ begin
   Result := False;
 end;
 
+const
+  { the kinds of object OwnVirtual can answer for }
+  VirtualPropKinds = [okArray, okArguments, okFunction, okNative, okStringObj];
+
 { own properties the object model computes instead of storing: value and the spec's attributes }
 function OwnVirtual(O: PObj; Key: PStr; var V: TValue; var Flags: Byte): Boolean;
 begin
   Result := False;
-  if not (O^.OKind in [okArray, okArguments, okFunction, okNative, okStringObj]) then Exit;
+  if not (O^.OKind in VirtualPropKinds) then Exit;
   if VirtualProp(O, Key, V) then
   begin
     if O^.OKind in [okFunction, okNative] then Flags := pfConfigurable
@@ -8311,10 +8315,25 @@ begin
   Result := True;
 end;
 
+{ CreateDataPropOrThrow's current property when the shape lacks Key: one the object model computes instead of storing
+  (OwnVirtual), its attributes in Flags. Computing it can allocate (a function's prototype made on first use), so Obj
+  and V are read again from roots after it. Kept out of its caller, whose frame every class field pays for }
+function VirtualOwnFlags(var Obj: TValue; Key: PStr; var V: TValue; var Flags: Byte): Boolean; noinline;
+var Cur: TValue;
+begin
+  PushRoot(Obj); PushRoot(V);
+  Result := OwnVirtual(ObjOf(Obj), Key, Cur, Flags);
+  Obj := RootAt(TempTop - 2); V := RootAt(TempTop - 1);
+  PopRoots(2);
+end;
+
 { 7.3.6 CreateDataPropertyOrThrow: a class field's (opDefField, opDefFieldC) and a prelude's (opDefFieldC, the
-  compiler's CreateDataPropertyOrThrow(O, P, V)); nothing on the prototype chain is consulted }
+  compiler's CreateDataPropertyOrThrow(O, P, V)); nothing on the prototype chain is consulted. The current property
+  is the one [[GetOwnProperty]] gives (10.1.6.3 ValidateAndApplyPropertyDescriptor): the shape's, else one the object
+  model computes instead of storing (OwnVirtual: a function's prototype not made yet, writable, not enumerable, not
+  configurable) }
 function CreateDataPropOrThrow(Obj: TValue; Key: PStr; V: TValue): Boolean;
-var O: PObj; CI: Integer; Idx: Int64;
+var O: PObj; CI: Integer; Idx: Int64; Flags: Byte; Found: Boolean;
 begin
   O := ObjOf(Obj);
   { an array's index or length, or an index of an object with elements: an element store when it is one, else the
@@ -8328,9 +8347,16 @@ begin
   if O^.OKind in [okProxy, okModuleNS, okTypedArray, okArguments, okArgumentsOrd, okStringObj] then
     Exit(CreateDataHook(Obj, Key, V));
   CI := ShapeLookup(O^.Shape, Key);
-  if CI >= 0 then
+  Found := CI >= 0;
+  if Found then Flags := O^.Shape^.PFlags[CI]
+  else if O^.OKind in VirtualPropKinds then
   begin
-    if (O^.Shape^.PFlags[CI] and pfConfigurable) = 0 then
+    Found := VirtualOwnFlags(Obj, Key, V, Flags);
+    O := ObjOf(Obj);
+  end;
+  if Found then
+  begin
+    if (Flags and pfConfigurable) = 0 then
       Exit(ThrowTypeError('Cannot redefine property: ' + StrToUnicode(Key)));
   end
   else if (O^.OFlags and 8) <> 0 then
@@ -9774,14 +9800,14 @@ LSetPropSlow:
         end;
       opDefField, opDefEnumMember:
         begin
-          { a class field's or an enum member's cached add transition (an extensible object with the cached shape);
-            a bytecode file's receiver may be no object (Execute's TypeError), and its enum member's define is
-            Execute's too, which leaves the cache alone }
+          { a class field's or an enum member's cached add transition (an extensible okPlain object with the cached
+            shape: Execute's case says why only that kind); a bytecode file's receiver may be no object (Execute's
+            TypeError), and its enum member's define is Execute's too, which leaves the cache alone }
           if Fr^.Tpl^.Loaded and (not IsObject(R[A]) or (TOp(PByte(IP)[-8]) = opDefEnumMember)) then goto LBail;
           O := ObjOf(R[A]);
           IC := @ICs[(PCardinal(PByte(IP) - 4)^ shr 8)];
-          if (O^.Shape <> IC^.Shape) or (IC^.NewShape = nil) or (IC^.Slot >= O^.InlineCap) or
-             ((O^.OFlags and 8) <> 0) then goto LBail;
+          if (O^.Shape <> IC^.Shape) or (O^.OKind <> okPlain) or (IC^.NewShape = nil) or
+             (IC^.Slot >= O^.InlineCap) or ((O^.OFlags and 8) <> 0) then goto LBail;
           { an enum that is already some object's prototype (Hdr.Extra) gains a read-only property: Execute's, whose
             define tells the caches that hold an add transition below it (Goccia.Core AddProperty's ProtoChanged) }
           if (O^.Hdr.Extra <> 0) and (TOp(PByte(IP)[-8]) = opDefEnumMember) then goto LBail;
@@ -11068,15 +11094,19 @@ LReload:
           else if TOp(I and $FF) <> opDefFieldC then
           begin
             { a field's CreateDataPropertyOrThrow and an enum member's define ignore the prototype chain: an
-              extensible object with the cached shape (so without the key) takes the cached add transition, which
-              adds the key with the attributes the first define gave it. Not an enum that is already some object's
-              prototype (Hdr.Extra): its member is read-only, so the define below adds it and tells the caches that
-              hold an add transition below the enum (Goccia.Core AddProperty's ProtoChanged) }
+              extensible ordinary object with the cached shape (so without the key) takes the cached add
+              transition, which adds the key with the attributes the first define gave it. Only an okPlain one,
+              the kind that fills the cache: objects of other kinds can have the same shape, and some have own
+              properties no shape holds (a function's prototype not made yet, an array's length, ...), which the
+              define below must see. Not an enum that is already some object's prototype (Hdr.Extra): its member
+              is read-only, so the define below adds it and tells the caches that hold an add transition below the
+              enum (Goccia.Core AddProperty's ProtoChanged) }
             IC := @Tpl^.ICs[I shr 40];
             Key := IC^.Key;
             O := ObjOf(R[A]);
-            if (O^.Shape = IC^.Shape) and (IC^.NewShape <> nil) and (IC^.Slot < O^.InlineCap) and
-               ((O^.OFlags and 8) = 0) and ((O^.Hdr.Extra = 0) or (TOp(I and $FF) = opDefField)) then
+            if (O^.Shape = IC^.Shape) and (O^.OKind = okPlain) and (IC^.NewShape <> nil) and
+               (IC^.Slot < O^.InlineCap) and ((O^.OFlags and 8) = 0) and
+               ((O^.Hdr.Extra = 0) or (TOp(I and $FF) = opDefField)) then
             begin
               V := R[(I shr 24) and $FFFF];
               O^.Shape := IC^.NewShape;
