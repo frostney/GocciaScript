@@ -170,18 +170,21 @@ describe("values that still clone through the property walk", () => {
 });
 
 // An interface's prototype object is an ordinary object: the property walk
-// reads its own enumerable properties, and its operations are enumerable
-// (Web IDL), so it reaches a function, which has no serialization.
-describe("an interface prototype object, whose operations are enumerable", () => {
+// reads its own enumerable properties in order, and its members are
+// enumerable (Web IDL). A prototype whose first member is an operation reaches
+// a function, which has no serialization (DataCloneError); one whose first
+// member is an attribute calls its getter on the prototype object, which is not
+// a platform object, and the getter's TypeError propagates.
+describe("an interface prototype object, whose members are enumerable", () => {
   test("EventTarget.prototype throws DataCloneError", () => {
     expectDataCloneError(EventTarget.prototype);
   });
 
-  test("Event.prototype throws DataCloneError", () => {
-    expectDataCloneError(Event.prototype);
+  test("Event.prototype throws the TypeError of its first attribute's getter", () => {
+    expect(() => structuredClone(Event.prototype)).toThrow(TypeError);
   });
 
-  test("AbortSignal.prototype throws DataCloneError", () => {
-    expectDataCloneError(AbortSignal.prototype);
+  test("AbortSignal.prototype throws the TypeError of its first attribute's getter", () => {
+    expect(() => structuredClone(AbortSignal.prototype)).toThrow(TypeError);
   });
 });

@@ -69,7 +69,8 @@ implementation
 
 uses
   Classes, TimingUtils, TextSemantics, OrderedStringMap, Goccia.Modules.Phases, Goccia.Lexer, Goccia.Parser, Goccia.AST.Node, Goccia.AST.Expressions, Goccia.AST.Statements, Goccia.Error, Goccia.SourceSpan, Goccia.SourceMap, Goccia.OriginMap, Goccia.Scan,
-  Goccia.PreParse, Goccia.Lazy, Goccia.Snapshot, Goccia.Artifact, Goccia.Profiler.Compile, Goccia.ThreadCleanupRegistry, Goccia.EngineFault{$IFDEF GOCCIA_FAULT_INJECTION}, Goccia.FaultInjection{$ENDIF};
+  Goccia.PreParse, Goccia.Lazy, Goccia.Snapshot, Goccia.Artifact, Goccia.Profiler.Compile, Goccia.ThreadCleanupRegistry, Goccia.EngineFault{$IFDEF GOCCIA_FAULT_INJECTION}, Goccia.FaultInjection{$ENDIF},
+  Goccia.ThreadState;
 
 function ParseFailureName(E: Exception): UnicodeString;
 begin
@@ -1149,5 +1150,6 @@ begin
 end;
 
 initialization
+  {$I Goccia.Eval.ThreadState.inc}
   RegisterThreadvarCleanup(@GocciaEvalThreadvarCleanup);
 end.

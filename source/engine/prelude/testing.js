@@ -648,7 +648,10 @@
       if (strict && aKeys.length !== bKeys.length) return false;
       if (seen(pairs, a, b)) return true;
       if (both) {
-        // name and message compare as values, never stringified; cause and errors only when the expected side has them
+        // errors of different kinds by Object.prototype.toString never compare equal (a DOMException and an Error, as
+        // in Vitest's isErrorEqual); name and message compare as values, never stringified; cause and errors only when
+        // the expected side has them
+        if (apply(objectToString, a, []) !== apply(objectToString, b, [])) return false;
         if (!deepEqual(a.name, b.name, strict, pairs) || !deepEqual(a.message, b.message, strict, pairs)) return false;
         if (ObjectPrototypeHasOwnProperty(b, 'cause') && b.cause !== undefined &&
             (!ObjectPrototypeHasOwnProperty(a, 'cause') || !deepEqual(a.cause, b.cause, strict, pairs))) return false;
@@ -668,8 +671,20 @@
       return true;
     }
 
-    // toMatchObject: the expected shape describes a subset of the actual value's own keys
-    // a snapshot's property shape: inherited keys count too (Goccia's IsSnapshotPartialDeepEqual)
+    // toMatchObject: the expected shape describes a subset of the actual value's keys, own or inherited from a
+    // prototype other than Object.prototype (Vitest's and Jest's hasPropertyInObject), so an accessor a class or an
+    // interface defines on its prototype, such as DOMException's name, counts. As there, the walk goes through objects
+    // only: a function in the prototype chain ends it. A received function counts its own keys, as it did before the
+    // walk, and nothing it inherits (Vitest's helper would not look at a function at all)
+    const ObjectPrototype = Object.prototype;
+    function hasPropertyInObject(o, k) {
+      if (ObjectPrototypeHasOwnProperty(o, k)) return true;
+      if (typeof o === 'function') return false;
+      for (let p = ObjectGetPrototypeOf(o); p !== null && typeof p === 'object' && p !== ObjectPrototype; p = ObjectGetPrototypeOf(p))
+        if (ObjectPrototypeHasOwnProperty(p, k)) return true;
+      return false;
+    }
+    // a snapshot's property shape: every inherited key counts (Goccia's IsSnapshotPartialDeepEqual)
     const snapshotPartialEqual = (a, b) => partialEqual(a, b, newPairs(), true);
     function partialEqual(a, b, pairs, inherited) {
       // what a shape cannot describe a subset of compares in full: matchers, errors, Sets, Maps and typed arrays
@@ -693,7 +708,7 @@
         if (seen(pairs, a, b)) return true;
         for (let i = 0; i < keys.length; i++) {
           const k = keys[i];
-          if (!(inherited ? k in a : ObjectPrototypeHasOwnProperty(a, k)) || !partialEqual(a[k], b[k], pairs, inherited)) return false;
+          if (!(inherited ? k in a : hasPropertyInObject(a, k)) || !partialEqual(a[k], b[k], pairs, inherited)) return false;
         }
         return true;
       }

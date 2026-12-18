@@ -147,7 +147,9 @@ uses
 
   NumberBits,
   NumericText,
-  StringBuffer;
+  StringBuffer,
+
+  Goccia.ThreadState;
 
 threadvar
   GDataDepth: Integer;
@@ -576,5 +578,8 @@ begin
     Ids.Free;
   end;
 end;
+
+initialization
+  {$I Goccia.DataTree.ThreadState.inc}
 
 end.

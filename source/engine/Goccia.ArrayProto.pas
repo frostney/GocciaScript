@@ -21,7 +21,8 @@ procedure InitArrayProto;
 implementation
 
 uses
-  SysUtils, Math, Goccia.Core, Goccia.VM, Goccia.ObjModel, Goccia.BigIntV;
+  SysUtils, Math, Goccia.Core, Goccia.VM, Goccia.ObjModel, Goccia.BigIntV,
+  Goccia.ThreadState;
 
 const
   MAX_SAFE = 9007199254740991.0;   { 2^53 - 1 }
@@ -1936,5 +1937,8 @@ begin
   DefineOwn(ArrayProto, Key, RootAt(TempTop - 1), pfConfigurable);
   PopRoots(1);
 end;
+
+initialization
+  {$I Goccia.ArrayProto.ThreadState.inc}
 
 end.

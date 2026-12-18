@@ -606,9 +606,9 @@ enum Flags {
   ReadWrite = Read | Flags.Write
 }
 
-// Allowed value types: Number, String, Symbol
+// Allowed value types: Number, String, Symbol, BigInt
 enum Color { Red = "red", Green = "green" }
-enum Tokens { Alpha = Symbol("alpha") }
+enum Tokens { Alpha = Symbol("alpha"), Wide = 2n ** 64n }
 ```
 
 **Semantics:**
@@ -617,7 +617,7 @@ enum Tokens { Alpha = Symbol("alpha") }
 - A later initializer can name an earlier member directly only where that name is an identifier reference: `B = A`, but not `B = class`, nor `B = yield` in strict code. A member named with a reserved word is reached through the enum (`B = E.class`). Where such a name is an identifier reference, it reads the member: `await` inside an arrow function in an `async` function or a class static block, for example.
 - A string name that spells no identifier name (`"a b"`, `""`, `"1a"`, `"%this"`) binds nothing in later initializers and shadows nothing there, so `this`, `super`, `new.target`, `arguments` and private names keep their meaning; the member is reached through the enum (`E["a b"]`). A string that spells an identifier name (`"x"`, `"\u0078"`) is a binding like `x`.
 - All members require explicit initializers (no auto-initialization).
-- Member values must be Number, String, or Symbol — other types throw `TypeError`. The check runs once every initializer has run, before the enum is finished, so a refused value does not stop the initializers after it.
+- Member values must be Number, String, Symbol, or BigInt — other types throw `TypeError`. The check runs once every initializer has run, before the enum is finished, so a refused value does not stop the initializers after it.
 - A finished enum is non-extensible and has a `null` prototype, unless an initializer set another. Inside an initializer the enum's name is the enum being declared, as in the proposal's desugaring (`let E = Object.create(null)`, then one `Object.defineProperty` per member): it has a `null` prototype from the start (`typeof E.toString` is `"undefined"`), a reference an initializer keeps is the finished enum, and each member is defined on it as its initializer finishes, enumerable, non-writable and non-configurable from then on, so a later initializer's assignment, `delete` or redefinition of it throws a `TypeError`. A property an initializer made under a later member's name is redefined as `Object.defineProperty` with the member's descriptor would redefine it: a configurable one is replaced, a non-configurable one becomes the member when it is an enumerable data property that is still writable or already is that member, and any other throws a `TypeError`. As in the desugaring, the enum stays extensible until the declaration ends: a property an initializer adds through the name (`E.extra = 5`) stays an own property of the finished enum but is no member, is not iterated, and, while it is writable or configurable, leaves the enum not frozen; freezing, sealing or preventing extensions in an initializer makes the define of the next member the enum has no property for throw; a prototype an initializer sets stays. [ADR 0271](adr/0271-an-enum-declaration-defines-its-members-on-the-enum-itself.md) records these choices and where they differ from the desugaring.
 - Members are own properties of the enum, non-writable and non-configurable, whatever their names (`__proto__` included); nothing on `Object.prototype` (a setter, a getter, a read-only property, or `Object.prototype` frozen) changes which members a declaration has.
 - `Symbol.iterator` yields `[key, value]` entry pairs in declaration order, whatever the names: `enum E { b = 1, "10" = 2, "2" = 3 }` iterates `b`, `10`, `2`. `Object.keys(E)` and the other own-key listings follow the ordinary property order of an object, which lists integer-like names first (`2`, `10`, `b`).
@@ -949,18 +949,18 @@ Source parsed, or a pattern compiled, where the native stack is already deep, su
 
 ## Strictness Guarantees
 
-GocciaScript operates in an implicit strict mode (see [Errors](errors.md) for the full error type reference):
+GocciaScript operates in an implicit strict mode (see [Errors](errors.md) for the full error type reference). Three kinds of code are non-strict, each unless it has a `"use strict"` directive (one of the string statements it starts with, not only the first): script source under `--compat-non-strict-mode`, where a class, its name included, a function with that directive and an import binding stay strict; and, in every profile, the body of a function that the `Function` constructor or one of its generator and async counterparts (`GeneratorFunction`, `AsyncFunction`, `AsyncGeneratorFunction`) made, and the source given to `ShadowRealm.prototype.evaluate`. Such a body or source is parsed as code of its own (ES2026 §20.2.1.1.1 CreateDynamicFunction; the ShadowRealm proposal's PerformShadowRealmEval), so it is non-strict also when strict code or a module made the call. Strict code guarantees the following, and "non-strict" below means any of the three:
 
-- All variables must be declared before use.
+- All variables must be declared before use; in non-strict code an assignment to an undeclared name creates a global property instead.
 - Duplicate parameter names are forbidden.
-- Binding or assigning to `eval` or `arguments`, and a legacy octal escape (`\1`, `\07`, `\0` before a digit), `\8` or `\9` in a string literal that is an expression, a property, class member or destructuring key, an enum member name, a module specifier, an import or export name, or an import attribute's key or value, is a `SyntaxError` unless the code is non-strict script code (`--compat-non-strict-mode`); a class, its name included, a `"use strict"` function and an import binding stay strict there. A string in a type annotation (`type T = "\1"`, a string-named member of an interface or of an object type) is erased with the annotation and is not checked. A type-only import specifier (`import { type eval }`) binds no variable and may have either name, as in TypeScript. The body of a function made by the `Function` constructor is non-strict code unless it says `"use strict"`.
+- Binding or assigning to `eval` or `arguments`, and a legacy octal escape (`\1`, `\07`, `\0` before a digit), `\8` or `\9` in a string literal that is an expression, a property, class member or destructuring key, an enum member name, a module specifier, an import or export name, or an import attribute's key or value, is a `SyntaxError` unless the code is non-strict. A string in a type annotation (`type T = "\1"`, a string-named member of an interface or of an object type) is erased with the annotation and is not checked. A type-only import specifier (`import { type eval }`) binds no variable and may have either name, as in TypeScript.
 - Temporal Dead Zone is enforced for `let`/`const`.
 - `const` reassignment throws `TypeError`.
 - Accessing undeclared variables throws `ReferenceError`.
-- Assigning to read-only properties, setter-less accessors, or non-extensible objects throws `TypeError` unless script source `--compat-non-strict-mode` is enabled.
-- Deleting an unqualified identifier or non-configurable property is an error unless script source `--compat-non-strict-mode` is enabled.
-- `this` is `undefined` in standalone function calls unless script source `--compat-non-strict-mode` is enabled.
-- Modules remain strict regardless of `--compat-non-strict-mode`.
+- Assigning to read-only properties, setter-less accessors, or non-extensible objects throws `TypeError` unless the code is non-strict.
+- Deleting an unqualified identifier or non-configurable property is an error unless the code is non-strict.
+- `this` is `undefined` in standalone function calls unless the called function is non-strict.
+- A module's own code remains strict regardless of `--compat-non-strict-mode`.
 - Symbol values cannot be implicitly converted to strings or numbers — throws `TypeError`.
 
 ### `this` Binding (Strict Mode Semantics)
@@ -975,8 +975,8 @@ GocciaScript follows ECMAScript strict mode `this` semantics:
 | Shorthand method (`method() {}`) | Call-site object (the receiver) |
 | Class method | Call-site object (the instance) |
 | Getter/setter | Call-site object |
-| Standalone function call | `undefined` by default; `globalThis` for ordinary functions with script source `--compat-non-strict-mode` |
-| `fn.call(thisArg)` / `fn.apply(thisArg)` | Explicit `thisArg`; nullish `thisArg` becomes `globalThis` for ordinary functions with script source `--compat-non-strict-mode` |
+| Standalone function call | `undefined` by default; `globalThis` for an ordinary function that is [non-strict](#strictness-guarantees) |
+| `fn.call(thisArg)` / `fn.apply(thisArg)` | Explicit `thisArg`; nullish `thisArg` becomes `globalThis` for an ordinary function that is non-strict |
 | `fn.bind(thisArg)` | Bound `thisArg` |
 
 Arrow functions **never** receive their own `this` — they always inherit from their defining scope:

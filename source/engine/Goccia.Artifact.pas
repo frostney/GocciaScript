@@ -82,7 +82,8 @@ function CurrentArtifactProfile(Module, ModuleSource: Boolean; out Unrestricted:
 implementation
 
 uses
-  TypInfo, BigInteger, Goccia.BigIntV, Goccia.VM, Goccia.SourceSpan, Goccia.EngineFault;
+  TypInfo, BigInteger, Goccia.BigIntV, Goccia.VM, Goccia.SourceSpan, Goccia.EngineFault,
+  Goccia.ThreadState;
 
 const
   MAGIC: array[0..3] of Byte = (Ord('G'), Ord('B'), Ord('C'), 0);
@@ -1040,5 +1041,8 @@ begin
   end;
   KeepLiveness := False;
 end;
+
+initialization
+  {$I Goccia.Artifact.ThreadState.inc}
 
 end.

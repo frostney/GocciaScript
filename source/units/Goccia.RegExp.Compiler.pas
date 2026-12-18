@@ -1149,14 +1149,11 @@ begin
   ARangeCount := WriteIdx + 1;
 end;
 
+{ every byte, the padding after the two flags included: a compiled program is kept in engine memory, which an engine
+  image (ADR 0274) compares between builds word by word, and padding left as it was on the stack differs between them }
 procedure ClearStartCheck(var ACheck: TRegExpStartCheck);
-var
-  I: Integer;
 begin
-  ACheck.Enabled := False;
-  ACheck.HasNonLatin1 := False;
-  for I := Low(ACheck.Latin1Bits) to High(ACheck.Latin1Bits) do
-    ACheck.Latin1Bits[I] := 0;
+  FillChar(ACheck, SizeOf(ACheck), 0);
 end;
 
 procedure IncludeStartCheckLatin1(var ACheck: TRegExpStartCheck;
@@ -4173,6 +4170,8 @@ begin
   ValidateNamedGroups;
   CompilePattern;
   SetLength(FCode, FCodeLen);
+  { from zeroed memory, padding included (see ClearStartCheck) }
+  Result := Default(TRegExpProgram);
   Result.Code := FCode;
   Result.CharClasses := FCharClasses;
   Result.CaptureCount := FCaptureCount;

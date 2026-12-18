@@ -77,7 +77,8 @@ procedure CollectLexicallyDeclaredNames(const ANode: TGocciaASTNode;
 implementation
 
 uses
-  Goccia.ClassMask;
+  Goccia.ClassMask,
+  Goccia.ThreadState;
 
 function VarBindingNameCollectionMode(
   const ANonStrictMode, ACompatibilityNonStrictMode: Boolean):
@@ -879,5 +880,8 @@ begin
     AddBindingName(ANames,
       TGocciaExportEnumDeclaration(ANode).Declaration.Name, False);
 end;
+
+initialization
+  {$I Goccia.AST.BindingPatterns.ThreadState.inc}
 
 end.

@@ -15,7 +15,8 @@ implementation
 
 uses
   SysUtils, Math, DateUtils, BigInteger, Goccia.Core, Goccia.Instructions, Goccia.VM, Goccia.Builtins, Goccia.Eval, Goccia.Snapshot, Goccia.Compiler,
-  Goccia.CMath;
+  Goccia.CMath,
+  Goccia.ThreadState;
 
 type
   TArgs = PValue;
@@ -1455,5 +1456,8 @@ begin
   if GetV(GlobalObj, AtomOf('Symbol'), R) and GetV(R, AtomOf('toPrimitive'), R) and IsPtr(R) then
     ToPrimitiveKey := PStr(PPointer(PByte(PtrOf(R)) + 16)^);
 end;
+
+initialization
+  {$I Goccia.Builtins4.ThreadState.inc}
 
 end.

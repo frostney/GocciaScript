@@ -1,0 +1,4 @@
+{
+  "experimental-js-module-source": true,
+  "unsafe-shadowrealm": true
+}

@@ -15,28 +15,41 @@ describe("DOMException.prototype.code", () => {
     expect(desc.get.length).toBe(0);
   });
 
-  test("returns the legacy code after own code is reassigned", () => {
+  test("is not an own property of an instance", () => {
     const e = new DOMException("original", "AbortError");
-    e.code = 999;
+    expect(Object.getOwnPropertyDescriptor(e, "code")).toBeUndefined();
+    expect(Object.hasOwn(e, "code")).toBe(false);
+    expect(e.code).toBe(20);
+  });
+
+  test("throws TypeError on assignment, as the getter has no setter", () => {
+    const e = new DOMException("original", "AbortError");
+    expect(() => { e.code = 999; }).toThrow(TypeError);
+    expect(Object.hasOwn(e, "code")).toBe(false);
+    expect(e.code).toBe(20);
+  });
+
+  test("returns the legacy code when an own code property shadows it", () => {
+    const e = new DOMException("original", "AbortError");
+    Object.defineProperty(e, "code", { value: 999, writable: true, enumerable: true, configurable: true });
+    expect(e.code).toBe(999);
     const codeGetter = Object.getOwnPropertyDescriptor(DOMException.prototype, "code").get;
     expect(codeGetter.call(e)).toBe(20);
   });
 
-  test("returns the legacy code after own code is deleted", () => {
+  test("returns the legacy code after delete e.code, which removes nothing", () => {
     const e = new DOMException("original", "AbortError");
     delete e.code;
     expect(e.code).toBe(20);
   });
 
-  test("returns legacy code 10 for InUseAttributeError after own code is deleted", () => {
+  test("returns legacy code 10 for InUseAttributeError", () => {
     const e = new DOMException("in use", "InUseAttributeError");
-    delete e.code;
     expect(e.code).toBe(10);
   });
 
-  test("returns 0 for Object.prototype property names after own code is deleted", () => {
+  test("returns 0 for Object.prototype property names", () => {
     const e = new DOMException("m", "toString");
-    delete e.code;
     expect(e.code).toBe(0);
   });
 

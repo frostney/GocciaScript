@@ -24,6 +24,12 @@ test("spread operator on enum yields entries", () => {
   expect(entries.length).toBe(2);
 });
 
+test("entries carry a bigint value", () => {
+  enum E { A = 1n }
+
+  expect([...E]).toEqual([["A", 1n]]);
+});
+
 test("entries are [key, value] pairs", () => {
   enum Color {
     Red = "red",

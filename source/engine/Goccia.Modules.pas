@@ -226,7 +226,8 @@ uses
   SysUtils, Classes, Generics.Collections, FileUtils, Goccia.Error.Messages, Goccia.Error.Suggestions, Goccia.VM,
   Goccia.Weak, Goccia.Lazy,
   Goccia.Compiler, Goccia.Eval, Goccia.FileExtensions, Goccia.ModuleResolver, Goccia.Promise,
-  Goccia.ThreadCleanupRegistry, TextEncoding, Goccia.EngineFault, Goccia.DiagnosticPaths, Goccia.Bytecode.Profile, SHA256;
+  Goccia.ThreadCleanupRegistry, TextEncoding, Goccia.EngineFault, Goccia.DiagnosticPaths, Goccia.Bytecode.Profile, SHA256,
+  Goccia.ThreadState;
 
 
 const
@@ -387,7 +388,9 @@ threadvar
   HostModuleKey, HostModuleWithoutSource: THostModuleKeyHook;
   HostFileFormats: Boolean;
   HostResolve: THostResolveHook;
+  { thread-owned: the thread's file source (SetFileReadHook: a sandbox, an embedder), set before its engine exists }
   FileRead: TFileReadHook;
+  { thread-owned: set with FileRead }
   FileTime: TFileTimeHook;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
@@ -3145,7 +3148,8 @@ begin
   NSDeferHook := @DeferEval;
   AddRoot(@AMSCtor); AddRoot(@HostModSource); AddRoot(@JSModSourceProto);
   RealmVals([@AMSCtor, @HostModSource, @JSModSourceProto]);
-  JSModSourceKey := NewKeyAtom('%moduleSource', kfInternal);
+  { one per agent: a source object made before a ShadowRealm keeps its mark after the realm is made }
+  if not RealmInit then JSModSourceKey := NewKeyAtom('%moduleSource', kfInternal);
   { the module map and the pending dynamic imports belong to the agent's first realm }
   if RealmInit then Exit;
   Mods := TList<TModRec>.Create;
@@ -3184,6 +3188,7 @@ begin
 end;
 
 initialization
+  {$I Goccia.Modules.ThreadState.inc}
   RegisterThreadvarCleanup(@GocciaModulesThreadvarCleanup);
   InitCriticalSection(StoredArtifactsLock);
   StoredArtifacts := TDictionary<RawByteString, Byte>.Create;

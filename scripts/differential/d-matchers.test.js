@@ -224,6 +224,76 @@ describe("error equality", () => {
     expect({ e: new Error("x") }).toMatchObject({ e: {} });
     expect({ e: new Error("x") }).toMatchObject({ e: new Error("x") });
   });
+
+  test("a DOMException is not equal to an Error with the same name and message", () => {
+    // DOMException's name, message and code are prototype getters, not own
+    // properties: the kind of error (Object.prototype.toString) tells them apart.
+    expect(new DOMException("m")).not.toEqual(new Error("m"));
+  });
+
+  test("an Error is not equal to a DOMException with the same name and message", () => {
+    expect(new Error("m")).not.toEqual(new DOMException("m"));
+  });
+
+  test("two DOMExceptions with different names are not equal", () => {
+    expect(new DOMException("m", "AbortError")).not.toEqual(new DOMException("m", "TimeoutError"));
+  });
+
+  test("two DOMExceptions with the same name and message are equal", () => {
+    expect(new DOMException("m", "AbortError")).toEqual(new DOMException("m", "AbortError"));
+  });
+
+  test("toMatchObject reads a getter a class defines on its prototype", () => {
+    class Box {
+      get size() {
+        return 3;
+      }
+    }
+    expect(new Box()).toMatchObject({ size: 3 });
+  });
+
+  test("toMatchObject reads a DOMException's name, message and code", () => {
+    expect(new DOMException("m", "AbortError")).toMatchObject({ name: "AbortError", message: "m", code: 20 });
+  });
+
+  test("toMatchObject rejects a DOMException's code that differs", () => {
+    expect(new DOMException("m", "AbortError")).not.toMatchObject({ code: 8 });
+  });
+
+  test("toMatchObject does not read Object.prototype", () => {
+    expect({}).not.toMatchObject({ toString: Object.prototype.toString });
+  });
+
+  test("toMatchObject does not read through a function in the prototype chain", () => {
+    const f = () => {};
+    f.x = 1;
+    expect(Object.create(f)).not.toMatchObject({ x: 1 });
+  });
+
+  test("toMatchObject does not read a key a received function inherits", () => {
+    const f = () => {};
+    Object.setPrototypeOf(f, { x: 1 });
+    expect(f).not.toMatchObject({ x: 1 });
+  });
+
+  test("toMatchObject reads a key inherited from a null-prototype object", () => {
+    const base = Object.assign(Object.create(null), { x: 1 });
+    expect(Object.create(base)).toMatchObject({ x: 1 });
+  });
+
+  test("toMatchObject reads an own key of a null-prototype object", () => {
+    expect(Object.assign(Object.create(null), { x: 1 })).toMatchObject({ x: 1 });
+  });
+
+  test("toMatchObject does not read through a function in the chain of a nested value", () => {
+    const f = () => {};
+    f.x = 1;
+    expect({ v: Object.create(f) }).not.toMatchObject({ v: { x: 1 } });
+  });
+
+  test("toMatchObject does not read a property of a string a shape describes", () => {
+    expect({ s: "abc" }).not.toMatchObject({ s: { length: 3 } });
+  });
 });
 
 describe("asymmetric matchers", () => {

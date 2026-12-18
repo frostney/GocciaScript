@@ -1975,18 +1975,17 @@ begin
       // The value starts on the line it is written on.
       AppendPendingNewlines;
 
+      // A JSX attribute string has no escapes (JSXDoubleStringCharacter and
+      // JSXSingleStringCharacter in the JSX specification): a backslash is an
+      // ordinary character, and the string ends at the first quote of its
+      // kind, so `title="C:\dir\"` is a whole value.
       QuoteStart := FPos;
       if not IsAtEnd and (CurrentChar = '"') then
       begin
         AdvanceInput;
         ValueStart := FPos;
         while not IsAtEnd and (CurrentChar <> '"') do
-        begin
-          if CurrentChar = '\' then
-            AdvanceInput;
-          if not IsAtEnd then
-            AdvanceInput;
-        end;
+          AdvanceInput;
         CurrentObjAttrs.Append(' ' + FormatPropertyKey(AttrName) + ': "' + EscapeJSString(Copy(FSource, ValueStart, FPos - ValueStart)) + '"');
         if not IsAtEnd then
           AdvanceInput;
@@ -1997,12 +1996,7 @@ begin
         AdvanceInput;
         ValueStart := FPos;
         while not IsAtEnd and (CurrentChar <> '''') do
-        begin
-          if CurrentChar = '\' then
-            AdvanceInput;
-          if not IsAtEnd then
-            AdvanceInput;
-        end;
+          AdvanceInput;
         CurrentObjAttrs.Append(' ' + FormatPropertyKey(AttrName) + ': "' + EscapeJSString(Copy(FSource, ValueStart, FPos - ValueStart)) + '"');
         if not IsAtEnd then
           AdvanceInput;

@@ -1,10 +1,10 @@
 // Event, EventTarget, AbortController and AbortSignal (DOM Standard), and the global object as an EventTarget with
 // HTML's ErrorEvent, "report an exception", reportError and onerror, for the CLI host, as GocciaScript has them:
-// operations are enumerable, as Web IDL defines them, accessors are not (ADR 0104), and an exception no error listener
-// cancels is the run's uncaught error (ADR 0260). Called once per realm with the global object, the host's natives (n)
-// and the preludes' shared internals (makeDOMException, webIDL, timers). EventTarget, the global's own members and the
-// reporting of errors are set up here; Event, CustomEvent, ErrorEvent, AbortController and AbortSignal by a deferred
-// build on the first use of one of them or of what needs them (ADR 0269).
+// attributes and operations are enumerable, as Web IDL defines them (ADR 0275, which replaces ADR 0104's deviation), and
+// an exception no error listener cancels is the run's uncaught error (ADR 0260). Called once per realm with the global
+// object, the host's natives (n) and the preludes' shared internals (makeDOMException, webIDL, timers). EventTarget,
+// the global's own members and the reporting of errors are set up here; Event, CustomEvent, ErrorEvent, AbortController
+// and AbortSignal by a deferred build on the first use of one of them or of what needs them (ADR 0269).
 (function (G, n, shared) {
   'use strict';
   const makeDOMException = shared.makeDOMException, webIDL = shared.webIDL;
@@ -59,9 +59,9 @@
       this.#s = { type, bubbles, cancelable, composed, target: null, currentTarget: null, phase: 0,
         canceled: false, stop: false, stopNow: false, dispatching: false, inPassive: false, trusted: false,
         timeStamp: n.hrNow() };
-      // [LegacyUnforgeable]: an own, non-configurable accessor on each event, with one getter for all of them;
-      // not enumerable, as this runtime's accessors are not (ADR 0104)
-      defineProperty(this, 'isTrusted', { __proto__: null, get: isTrustedGetter, enumerable: false, configurable: false });
+      // [LegacyUnforgeable]: an own, enumerable, non-configurable accessor on each event, as Web IDL defines an
+      // unforgeable attribute (ADR 0275), with one getter for all of them
+      defineProperty(this, 'isTrusted', { __proto__: null, get: isTrustedGetter, enumerable: true, configurable: false });
     }
     static { eventState = (e) => (isObject(e) && #s in e ? e.#s : undefined); }
   }
@@ -246,8 +246,9 @@
     }
     ObjectSetPrototypeOf(Event.prototype, ObjectProto);
     defineProperty(Event.prototype, SymToStringTag, { __proto__: null, value: 'Event', configurable: true });
-    // the operations only: the accessors stay not enumerable (ADR 0104)
-    webIDL(Event, ['composedPath', 'stopPropagation', 'stopImmediatePropagation', 'preventDefault', 'initEvent']);
+    webIDL(Event, ['type', 'target', 'srcElement', 'currentTarget', 'eventPhase', 'bubbles', 'cancelable', 'composed',
+      'defaultPrevented', 'returnValue', 'cancelBubble', 'timeStamp', 'composedPath', 'stopPropagation',
+      'stopImmediatePropagation', 'preventDefault', 'initEvent']);
     // the eventPhase constants, on the interface and its prototype (WebIDL constants)
     const PHASES = [['NONE', 0], ['CAPTURING_PHASE', 1], ['AT_TARGET', 2], ['BUBBLING_PHASE', 3]];
     for (let i = 0; i < PHASES.length; i++) {
@@ -295,7 +296,7 @@
     ObjectSetPrototypeOf(CustomEvent.prototype, Event.prototype);
     const initEvent = Event.prototype.initEvent;
     defineProperty(CustomEvent.prototype, SymToStringTag, { __proto__: null, value: 'CustomEvent', configurable: true });
-    webIDL(CustomEvent, ['initCustomEvent']);
+    webIDL(CustomEvent, ['detail', 'initCustomEvent']);
 
     // ---------------- AbortSignal and AbortController ----------------
     // what the AbortSignal class gives fetch.js, the timers and EventTarget, filled in by its static block
@@ -493,7 +494,7 @@
     ObjectSetPrototypeOf(AbortSignal, EventTarget);
     ObjectSetPrototypeOf(AbortSignal.prototype, EventTarget.prototype);
     defineProperty(AbortSignal.prototype, SymToStringTag, { __proto__: null, value: 'AbortSignal', configurable: true });
-    webIDL(AbortSignal, ['throwIfAborted'], ['abort', 'timeout', 'any']);
+    webIDL(AbortSignal, ['aborted', 'reason', 'onabort', 'throwIfAborted'], ['abort', 'timeout', 'any']);
 
     class AbortController {
       #signal;
@@ -505,7 +506,7 @@
       abort(reason = undefined) { AbortController.#check(this, 'abort'); signalAbort(this.#signal, reason); }
     }
     defineProperty(AbortController.prototype, SymToStringTag, { __proto__: null, value: 'AbortController', configurable: true });
-    webIDL(AbortController, ['abort']);
+    webIDL(AbortController, ['signal', 'abort']);
 
     // ---------------- ErrorEvent ----------------
     // HTML § 8.1.4.7 ErrorEvent: message, filename, lineno, colno and error
@@ -552,6 +553,7 @@
     ObjectSetPrototypeOf(ErrorEvent, Event);
     ObjectSetPrototypeOf(ErrorEvent.prototype, Event.prototype);
     defineProperty(ErrorEvent.prototype, SymToStringTag, { __proto__: null, value: 'ErrorEvent', configurable: true });
+    webIDL(ErrorEvent, ['message', 'filename', 'lineno', 'colno', 'error']);
     lazy.resolve(G, 'ErrorEvent', ErrorEvent);
     lazy.resolve(G, 'Event', Event);
     lazy.resolve(G, 'CustomEvent', CustomEvent);
@@ -605,25 +607,32 @@
     }
     return loc;
   }
-  // the string value of the nearest data property named key on o or its prototypes, '' for none; the walk stops after
-  // PROTO_DEPTH objects, as a Proxy's getPrototypeOf trap can give a chain that never ends
+  // the string value of the nearest data property named key on o or its prototypes, undefined for none (an accessor,
+  // another type, or no property); the walk stops after PROTO_DEPTH objects, as a Proxy's getPrototypeOf trap can give a
+  // chain that never ends
   const PROTO_DEPTH = 64;
   function inherited(o, key) {
     let p = o;
     for (let depth = 0; p !== null && depth < PROTO_DEPTH; depth++) {
       const d = getOwnPropertyDescriptor(p, key);
-      if (d !== undefined) { const value = dataValue(d); return typeof value === 'string' ? value : ''; }
+      if (d !== undefined) { const value = dataValue(d); return typeof value === 'string' ? value : undefined; }
       p = ObjectGetPrototypeOf(p);
     }
-    return '';
+    return undefined;
   }
   // a message describing the error, as a browser words it ("Uncaught TypeError: x is not a function"); reading the
-  // error runs no getter of its own
+  // error runs no getter of its own. Where name or message is no string data property (a DOMException's are prototype
+  // getters) it is the name or message the host recorded when it made the error, as the console and the uncaught-error
+  // report read them
   function messageOf(e) {
     if (!isObject(e)) return `Uncaught ${String(e)}`;
-    const label = inherited(e, 'name') || 'Error';
-    const text = inherited(e, 'message');
-    return text === '' ? `Uncaught ${label}` : `Uncaught ${label}: ${text}`;
+    let name = inherited(e, 'name'), text = inherited(e, 'message');
+    if (name === undefined || text === undefined) {
+      const header = n.errorHeader(e);
+      if (header !== undefined) { if (name === undefined) name = header[0]; if (text === undefined) text = header[1]; }
+    }
+    const label = name || 'Error';
+    return !text ? `Uncaught ${label}` : `Uncaught ${label}: ${text}`;
   }
 
   // HTML "report an exception" on the global: an ErrorEvent named error, cancelable, at the global object. True when

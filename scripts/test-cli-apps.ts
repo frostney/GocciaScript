@@ -10069,6 +10069,37 @@ await section("Runner and TestRunner: --output=json reports thrown non-error val
   }
 });
 
+await section("Runner and TestRunner: an uncaught DOMException reports its name, message and location...", async () => {
+  // a DOMException's name and message are getters on its prototype (Web IDL), not own data properties: the report,
+  // made after the run without running a getter, gives the ones it was constructed with
+  const tmp = makeNativeTmp();
+  try {
+    const relPath = "throw-domexception.test.js";
+    writeFileSync(join(tmp, relPath), 'throw new DOMException("boom", "AbortError");\n');
+    const plain = Bun.spawnSync([resolve(RUNNER), relPath], {
+      cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: JSON_ERROR_SPAWN_TIMEOUT_MS,
+    });
+    if (plain.exitCode === 0 || plain.exitCode === null)
+      throw new Error(`Runner (plain) should exit non-zero, got ${plain.exitCode}`);
+    const lines = normalizeLineEndings(plain.stdout.toString()).split("\n");
+    if (lines[0] !== "AbortError: boom" || lines[1] !== `  --> ${relPath}:1:7`)
+      throw new Error(`Runner (plain) expected "AbortError: boom" at ${relPath}:1:7, got ${JSON.stringify(lines.slice(0, 2))}`);
+    for (const outputFlag of JSON_ERROR_OUTPUT_FLAGS) {
+      const { runnerError } = assertRunnerTestRunnerErrorParity({
+        cwd: tmp,
+        fileArg: relPath,
+        outputFlag,
+        label: "thrown DOMException",
+      });
+      if (runnerError?.type !== "AbortError" || runnerError?.message !== "boom" ||
+          runnerError?.line !== 1 || runnerError?.column !== 7 || runnerError?.fileName !== relPath)
+        throw new Error(`Runner (thrown DOMException, ${outputFlag}) unexpected error shape: ${JSON.stringify(runnerError)}`);
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
 // -- Source maps (Loader) -------------------------------------------------------
 
 await section("Loader: source maps...", async () => {

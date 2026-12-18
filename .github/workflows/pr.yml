@@ -333,6 +333,13 @@ jobs:
           bun run scripts/check-runtime-suggestions.ts --self-test
           bun run scripts/check-runtime-suggestions.ts
 
+      - name: Check that every threadvar an engine image restores is registered
+        # scripts/generate-thread-state.ts writes each unit's <Unit>.ThreadState.inc (Goccia.ThreadState, ADR 0274);
+        # --check fails on a stale or missing one, so a new threadvar is registered or marked thread-owned
+        run: |
+          bun run scripts/generate-thread-state.ts --self-test
+          bun run scripts/generate-thread-state.ts --check
+
       - name: Check parallel CI compilation
         run: python3 .github/scripts/test-compile-programs.py
 

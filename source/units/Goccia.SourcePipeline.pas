@@ -201,7 +201,8 @@ uses
   Goccia.AST.Statements,
   Goccia.Error,
   Goccia.Error.Messages,
-  Goccia.FileExtensions;
+  Goccia.FileExtensions,
+  Goccia.ThreadState;
 
 threadvar
   // Non-owning "active scope" pointer, save/restored around each pipeline run
@@ -907,5 +908,8 @@ begin
     SourceLines.Free;
   end;
 end;
+
+initialization
+  {$I Goccia.SourcePipeline.ThreadState.inc}
 
 end.

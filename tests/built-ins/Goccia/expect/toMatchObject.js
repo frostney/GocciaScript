@@ -139,6 +139,62 @@ describe("toMatchObject", () => {
   test("supports negation", () => {
     expect({ a: 1, b: 2 }).not.toMatchObject({ a: 9 });
   });
+
+  test("reads an expected property through a getter on the prototype", () => {
+    class Box {
+      get size() {
+        return 3;
+      }
+    }
+    expect(new Box()).toMatchObject({ size: 3 });
+  });
+
+  test("rejects an expected value that differs from a getter on the prototype", () => {
+    class Box {
+      get size() {
+        return 3;
+      }
+    }
+    expect(new Box()).not.toMatchObject({ size: 4 });
+  });
+
+  test("reads a DOMException's name, message and code from its prototype", () => {
+    const e = new DOMException("m", "AbortError");
+    expect(Object.keys(e)).toEqual([]);
+    expect(e).toMatchObject({ name: "AbortError", message: "m", code: 20 });
+  });
+
+  test("rejects a DOMException code that differs", () => {
+    expect(new DOMException("m", "AbortError")).not.toMatchObject({ code: 8 });
+  });
+
+  test("does not read through a function in the prototype chain", () => {
+    const f = () => {};
+    f.x = 1;
+    expect(Object.create(f)).not.toMatchObject({ x: 1 });
+  });
+
+  test("does not read a key a received function inherits", () => {
+    const f = () => {};
+    Object.setPrototypeOf(f, { x: 1 });
+    expect(f).not.toMatchObject({ x: 1 });
+  });
+
+  test("reads a property inherited from a null-prototype object", () => {
+    const base = Object.assign(Object.create(null), { x: 1 });
+    expect(Object.create(base)).toMatchObject({ x: 1 });
+  });
+
+  test("reads an own property of a function", () => {
+    const f = () => {};
+    f.x = 1;
+    expect(f).toMatchObject({ x: 1 });
+  });
+
+  test("does not count a property inherited from Object.prototype", () => {
+    expect({}).not.toMatchObject({ toString: Object.prototype.toString });
+    expect({ a: 1 }).not.toMatchObject({ hasOwnProperty: Object.prototype.hasOwnProperty });
+  });
 });
 
 // Same exposure as toEqual: see that file for the rationale.

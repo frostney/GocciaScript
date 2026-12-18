@@ -1,3 +1,4 @@
+<!-- doc-length-limit: 860 -->
 # Embedding the Engine
 
 *For Pascal developers who want to embed the GocciaScript engine in their own applications.*
@@ -158,7 +159,7 @@ Each `TGocciaEngine` owns its thread's heap, atoms, shapes, stacks, intrinsics a
 - **Hosts of untrusted scripts** create an engine per script, so each starts from a clean realm.
 - **REPLs and sessions** keep one engine, so a change one input makes to the realm is seen by the next.
 
-A `ShadowRealm` (with `Profile.ShadowRealm`) is a realm of its own inside the engine. An engine sets up Temporal and Intl on their first use, not when it is made: a script that uses neither never pays for them ([ADR 0266](adr/0266-temporal-and-intl-are-set-up-on-their-first-use.md)). Their keys, order, attributes, identity, errors and instruction counts are what they were when the engine set them up. The host's `goccia:json5`, `goccia:jsonl`, `goccia:csv`, `goccia:tsv`, `goccia:yaml`, `goccia:toml`, `goccia:semver` and `node:async_hooks` modules and its data file formats wait for their first import likewise, and what they define is unchanged; their calls count a few instructions more or fewer than before, with deferred set-up and without ([ADR 0267](adr/0267-host-modules-are-set-up-on-their-first-import.md)). So do the web platform's URL, URLSearchParams, TextEncoder, TextDecoder, DOMException, Event, CustomEvent, ErrorEvent, AbortController, AbortSignal, Blob, File, Headers, Response and `fetch`, which wait for their first use ([ADR 0269](adr/0269-the-web-platform-is-set-up-on-its-first-use.md)). The build is charged as the engine's set-up is: no instructions, its time added to the deadline, and the memory limit and an abort request held until it ends. The memory figures change, for an embedder and for a script that reads `Goccia.gc` ([Memory Limit](#memory-limit)). `SetLazySetup(False)` (`Goccia.LazySetup`), before the engine is made, or `GOCCIA_LAZY_SETUP=0` in the process environment sets the engine up eagerly as before, its memory figures aside; a realm made later (`ShadowRealm`, `$262.createRealm`) always sets up Temporal and Intl eagerly (it has no host modules).
+A `ShadowRealm` (with `Profile.ShadowRealm`) is a realm of its own inside the engine. An engine sets up Temporal and Intl on their first use, not when it is made: a script that uses neither never pays for them ([ADR 0266](adr/0266-temporal-and-intl-are-set-up-on-their-first-use.md)). Their keys, order, attributes, identity, errors and instruction counts are what they were when the engine set them up. The host's `goccia:json5`, `goccia:jsonl`, `goccia:csv`, `goccia:tsv`, `goccia:yaml`, `goccia:toml`, `goccia:semver` and `node:async_hooks` modules and its data file formats wait for their first import likewise, and what they define is unchanged; their calls count a few instructions more or fewer than before, with deferred set-up and without ([ADR 0267](adr/0267-host-modules-are-set-up-on-their-first-import.md)). So do the web platform's URL, URLSearchParams, TextEncoder, TextDecoder, DOMException, Event, CustomEvent, ErrorEvent, AbortController, AbortSignal, Blob, File, Headers, Response and `fetch`, which wait for their first use ([ADR 0269](adr/0269-the-web-platform-is-set-up-on-its-first-use.md)). A host that takes one of them before any script runs holds it rather than reading it, so that taking it builds nothing ([Holding a built-in before a script runs](#holding-a-built-in-before-a-script-runs)). The build is charged as the engine's set-up is: no instructions, its time added to the deadline, and the memory limit and an abort request held until it ends. The memory figures change, for an embedder and for a script that reads `Goccia.gc` ([Memory Limit](#memory-limit)). `SetLazySetup(False)` (`Goccia.LazySetup`), before the engine is made, or `GOCCIA_LAZY_SETUP=0` in the process environment sets the engine up eagerly as before, its memory figures aside; a realm made later (`ShadowRealm`, `$262.createRealm`) always sets up Temporal and Intl eagerly (it has no host modules).
 
 ### Threading
 
@@ -166,6 +167,21 @@ One engine exists per thread at a time; values never cross threads. Engines on d
 
 - The JIT compiles on one thread at a time: the thread that loaded `Goccia.VM`, until another thread calls `JitTakeThread` (`Goccia.VM`). The CLI hosts hand it to the first file thread that claims it. Code on other threads runs in the interpreter and does not enter the JIT, from the thread's next engine or run on, so it runs as fast as with `GOCCIA_JIT=0`. `TGocciaSandboxHost` runs a sandbox run on a thread of its own that does not take the JIT, so `GocciaRunner --sandbox` runs are interpreted.
 - The VM checks the native stack (`Goccia.Core` `NativeStackLow`) and throws `RangeError: Maximum call stack size exceeded` before it runs out, whatever the thread's stack size. The CLI hosts give a file thread a 64 MiB stack (`FILE_THREAD_STACK`), so native recursion reaches as deep as on the main thread.
+
+### Engine Templates
+
+A host that makes many engines with the same settings can make them from a template ([ADR 0274](adr/0274-engine-clone-from-a-verified-image.md)): the template captures an image of an engine with its host installed once (about half a second), and `NewEngine` copies it into a new engine, which skips set-up. The engines are separate, as built ones are.
+
+```pascal
+Settings := DefaultHostSettings;
+Settings.Deterministic := True;
+Template := TGocciaEngineTemplate.Create(Settings);
+Engine := Template.NewEngine;   // a clone, or built when not Template.Available (Template.Reason says why)
+```
+
+- **Settings.** `TGocciaHostSettings` fixes the profile, `ConfigJson`, `ExposeTimers`, `TestMode`, `Bare`, `Deterministic` and `Sandbox`; change one on an engine from the template and its `PrepareHost` builds it instead. Limits, callbacks, capabilities and the resolver are set after `NewEngine`, as on a built engine, and each clone gets a fresh `Math.random` seed (or the deterministic stream).
+- **Sandbox hosts.** `TGocciaSandboxHost.OnEngineTemplate` gives the root run and each nested `runScript` run an engine from a template made with `ExposeTimers := False` and `Sandbox := True`.
+- **Threads and platforms.** Engines from a template can be made on any thread, one per thread at a time, while the template lives. Templates work on 64-bit Linux and macOS; elsewhere `Available` is `False` and `NewEngine` builds. `GOCCIA_CLONE=1` makes every `TGocciaEngine.Create` a clone of a bare engine's image, to test a host on clones.
 
 ## Preprocessors and Compatibility
 
@@ -397,6 +413,49 @@ end;
 
 `DefineHostFunction('add', @NativeAdd, 2)` then makes `add(40, 2)` return 42, and `add(1)` throws the `TypeError`. `ToStringV`, `StrFromUnicode` and `StrToUnicode` convert strings; `NewNativeFunctionData` attaches a 32-bit value a native reads back. The capability set governs only what the engine does itself; a native is host code the engine does not check, so it authorizes what it reaches itself.
 
+### Holding a built-in before a script runs
+
+A native that builds values of the realm's own classes, such as a `Blob` it returns or a `DOMException` it throws,
+takes each class before any script runs, so that a script that replaces the global cannot change what the native
+makes. Reading a global the engine sets up on its first use is that first use: it builds the global's group in every
+engine, whether its script reaches the native or not ([ADR 0269](adr/0269-the-web-platform-is-set-up-on-its-first-use.md)).
+Hold such a global instead (`Goccia.LazySetup`, [ADR 0273](adr/0273-an-embedder-holds-a-deferred-global-without-building-it.md)),
+after `PrepareHost`, on the engine's thread:
+
+```pascal
+uses
+  Goccia.Core, Goccia.LazySetup, Goccia.VM;
+
+threadvar
+  BlobHold: TLazyHold;
+
+// after PrepareHost, before any script: builds nothing
+if not LazyHold(GlobalObj, AtomOf('Blob'), BlobHold) then Exit(False);
+
+// in a native, at its first need: the realm's own Blob, built now if nothing has built it yet
+if not LazyHeld(BlobHold, BlobCtor) then Exit(False);  // the exception is pending
+```
+
+- `LazyHold(O, K, H)` keeps the place of `O`'s own property `K` when it is a deferred placeholder, without running
+  its build; for any other property, the global object's `Uint8Array` or a name it does not have, it reads the value
+  now (undefined for a missing one), as a script's read does, so an inherited deferred property is built, and returns
+  False with the exception pending when a getter throws. A deferred property held twice gives the same `H`; an `O`
+  that is not an object is refused with `EArgumentException`.
+- `LazyHeld(H, V)` gives the value the build defined, running the build first when it has not run, uncharged as every
+  build. A hold on an own deferred property runs no build: the first use of anything its group defines runs it,
+  whether it is the host's `LazyHeld` or the script's own use, such as reading, assigning or defining the global while
+  its placeholder is in place (a delete first builds nothing), using `File`, which shares `Blob`'s group, or `Headers`,
+  whose group's build builds it, or an `atob` that throws a `DOMException`. A script that assigned, deleted or redefined the property before its first use keeps its change, and `V` is
+  still the realm's own value. It returns False with the exception pending only when the build could not start
+  (the run's limit or the host has ended it), as a placeholder's own read does.
+- The engine roots the held values; `H` is a `TLazyHold`, two integers: the engine that gave it, by a number no other
+  engine in the process has, and its place in that engine's holds. Root `V` as any value before anything allocates.
+  Holds belong to their engine: the next engine on the thread starts with none, and `LazyHeld` raises
+  `EArgumentOutOfRangeException` for a hold its engine did not give, including `Default(TLazyHold)`. A deferred accessor property is refused with
+  `EArgumentException`.
+- With deferred set-up off (`SetLazySetup(False)`) every hold reads the property at the hold.
+  `scripts/engine/lazy-hold-test.pas` exercises the contract.
+
 ### Sharing native bytes with a script
 
 A native object that keeps its bytes in a Pascal `TBytes`, such as a pixel surface its native code draws into, can give a script those bytes without a copy. `ExternalArrayBuffer(Bytes, V)` (`Goccia.TypedArrays`, on the engine's thread after `PrepareHost`) sets `V` to an ordinary fixed-length `ArrayBuffer` of the running realm whose bytes are `Bytes`' own memory: a view's write changes `Bytes`, and a native write shows in every view. The bytes never move, unlike an engine-allocated buffer's, whose cell a collection can move.
@@ -583,7 +642,7 @@ Engine.AuditSink := Log.Record_;
 | `Aborted` | `gaNone`, or the limit or host abort that ended the run ([Execution Limits](#execution-limits)) |
 | `HasInstructionCount`, `InstructionCount` | Whether the entry's execution was counted and the number of units charged in that entry and its event loop; with a shared [instruction budget](#sharing-an-instruction-budget), the whole job's count so far |
 | `ErrorMessage` | The uncaught value as text (`TypeError: bad input`), or the limit's message |
-| `ErrorIsError` | The thrown value had a string `name` or `message`, or the source did not compile |
+| `ErrorIsError` | The thrown value had a string `name` or `message`, or was an error the runtime made with a recorded name and message (a `DOMException`: [Reports, workers and the audit log](engine/README.md#reports-workers-and-the-audit-log)), or the source did not compile |
 | `ErrorName`, `ErrorText` | Its name and message |
 | `ErrorFile`, `ErrorLine`, `ErrorColumn` | Where it was made: the first frame of its stack, or where the source was rejected (`ErrorLine` 0 when unknown) |
 | `ErrorSuggestion` | The parser's or the host's suggestion |

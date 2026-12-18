@@ -82,7 +82,7 @@ const
   SErrorPrivateSetterMissing = 'Private accessor #%s was defined without a setter';
   SErrorPrivateFieldInaccessible = 'Private field #%s is not accessible';
   SErrorPrivateMethodNotWritable = 'Private method #%s is not writable';
-  SErrorEnumInitializer = 'Enum member initializer must evaluate to a Number, String, or Symbol value';
+  SErrorEnumInitializer = 'Enum member initializer must evaluate to a Number, String, Symbol, or BigInt value';
 
   // Type errors — async, disposal, tagged templates
   SErrorAwaitPromiseUnsettled = 'await: Promise did not settle after microtask drain';
@@ -536,7 +536,7 @@ const
   SErrorCannotAssignReadOnly = 'Cannot assign to read only property ''%s''';
   SErrorTypeNotAssignable = 'Type ''%s'' is not assignable to type ''%s''';
   SErrorModuleNotAvailableInVM = 'Module loading is not available in TGocciaVM';
-  SErrorEnumMemberType = 'Enum member ''%s'' must be a number, string, or symbol';
+  SErrorEnumMemberType = 'Enum member ''%s'' must be a number, string, symbol, or bigint';
   SErrorClassDecoratorReturn = 'Class decorator must return a class or undefined';
   SErrorMethodDecoratorReturn = 'Method decorator must return a function or undefined';
   SErrorGetterDecoratorReturn = 'Getter decorator must return a function or undefined';

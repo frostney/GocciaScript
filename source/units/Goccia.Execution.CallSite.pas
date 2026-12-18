@@ -19,6 +19,9 @@ function CurrentGocciaCallSite(out ACallSite: TGocciaCallSite): Boolean;
 
 implementation
 
+uses
+  Goccia.ThreadState;
+
 type
   PGocciaCallSite = ^TGocciaCallSite;
 
@@ -64,5 +67,8 @@ begin
   ACallSite := ActiveCallSite;
   Result := ACallSite.Assigned;
 end;
+
+initialization
+  {$I Goccia.Execution.CallSite.ThreadState.inc}
 
 end.

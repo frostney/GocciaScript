@@ -36,7 +36,8 @@ function ExternalArrayBuffer(const Bytes: TBytes; out V: TValue): Boolean;
 implementation
 
 uses
-  Math, BigInteger, Goccia.VM, Goccia.BigIntV, Goccia.Typed, Goccia.ObjModel;
+  Math, BigInteger, Goccia.VM, Goccia.BigIntV, Goccia.Typed, Goccia.ObjModel,
+  Goccia.ThreadState;
 
 const
   MAX_SAFE = 9007199254740991.0;
@@ -650,5 +651,8 @@ procedure RecordTypedArrayGuard;
 begin
   RecordTypedArrayIntrinsics(TypedArrayProtoV, TAProtosV);
 end;
+
+initialization
+  {$I Goccia.TypedArrays.ThreadState.inc}
 
 end.

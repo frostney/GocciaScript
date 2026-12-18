@@ -204,7 +204,7 @@ const
   SSuggestCannotDeleteNonConfigurable = 'non-configurable properties cannot be deleted';
   SSuggestPrivateFieldAccess = 'private fields and accessors are only accessible within the class that defines them';
   SSuggestRequiresNew = 'class constructors must be called with ''new''';
-  SSuggestEnumValueType = 'enum member values must be number, string, or symbol literals';
+  SSuggestEnumValueType = 'enum member values must be numbers, strings, symbols, or bigints';
   SSuggestUsingInsideBlock = '''using'' declarations must be inside a block (e.g., { using x = ...; })';
   SSuggestAwaitMicrotaskDrain = 'the promise did not resolve during the microtask queue drain cycle';
   SSuggestAsyncIteratorProtocol = 'the async iterator must have a callable next() method';

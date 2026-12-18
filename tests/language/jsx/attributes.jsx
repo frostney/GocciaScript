@@ -16,6 +16,41 @@ describe("JSX attributes", () => {
     expect(el.props.className).toBe("bar");
   });
 
+  test("a double-quoted value that ends with a backslash, before another attribute", () => {
+    const el = <div title="a\" b="c" />;
+    expect(el.props.title).toBe("a\\");
+    expect(el.props.b).toBe("c");
+  });
+
+  test("a single-quoted value that ends with a backslash, before another attribute", () => {
+    const el = <div title='a\' b='c' />;
+    expect(el.props.title).toBe("a\\");
+    expect(el.props.b).toBe("c");
+  });
+
+  test("a double-quoted value that ends with a backslash, as the last attribute", () => {
+    const el = <div title="C:\dir\" />;
+    expect(el.props.title).toBe("C:\\dir\\");
+  });
+
+  test("a single-quoted value that ends with a backslash, as the last attribute", () => {
+    const el = <div title='a\' />;
+    expect(el.props.title).toBe("a\\");
+  });
+
+  test("a value that is one backslash", () => {
+    const el = <div title="\" b='\' />;
+    expect(el.props.title).toBe("\\");
+    expect(el.props.b).toBe("\\");
+  });
+
+  test("a backslash inside a value is an ordinary character", () => {
+    const el = <div title="a\n" other="a\\" b="c" />;
+    expect(el.props.title).toBe("a\\n");
+    expect(el.props.other).toBe("a\\\\");
+    expect(el.props.b).toBe("c");
+  });
+
   test("expression attribute", () => {
     const x = 42;
     const el = <div count={x}></div>;

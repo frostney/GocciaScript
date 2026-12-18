@@ -291,6 +291,10 @@ var ICHit0, ICHitOther, ICMissN, ICMissFill, ICMissDepthFail: Int64;
   PrevOp: Integer;
   ICWhy: array[0..7] of Int64;   { 0 dict receiver, 1 index key, 2 absent, 3 accessor, 4 virtual, 5 dict/deep proto, 6 proxy, 7 fn prototype }
 procedure VMInit;
+{ an engine cloned into this thread (Goccia.Clone, ADR 0274): what VMInit makes for the thread rather than for the
+  engine (the register and frame stacks, whether the JIT runs here) made again; VMAttachedVars lists those threadvars }
+procedure VMAttachClone;
+function VMAttachedVars: TArray<Pointer>;
 { the JIT compiles on one thread only (its emitter's buffers are shared): the thread that loaded Goccia.VM, until a
   host that runs its engine on another thread hands compiling to that one. Only while no other thread compiles.
   A run on any other thread runs in the interpreter: from that thread's first engine (VMInit) and from each time its
@@ -529,6 +533,11 @@ function StackFramesNow: UnicodeString;
 { a host's suggestion for an error it throws (a PermissionDenied's grant to ask for), kept in an internal slot the
   script cannot see or change; E rooted by the caller }
 procedure SetErrorHostSuggestion(E: TValue; const Text: UnicodeString);
+{ the name and message an error made by a host prelude (newError) was made with, kept in internal slots the script
+  cannot see or change, so a host describes it after the run without running a getter: a DOMException's name and
+  message are accessors on its prototype (Web IDL), not data properties; E rooted by the caller }
+procedure SetErrorHeader(E: TValue; const Name, Msg: UnicodeString);
+function ErrorHeader(E: TValue; out Name, Msg: UnicodeString): Boolean;
 { the memory limit's RangeError for an allocation refused before it is made (Msg, the limit's own message when
   empty), with the suggestion a refusal at a safe point carries (Goccia.gc() or a higher --max-memory); False }
 function ThrowMemoryLimit(const Msg: UnicodeString = ''): Boolean;
@@ -753,7 +762,8 @@ implementation
 uses
   {$IFDEF LINUX}Syscall, {$ENDIF}Classes, NumericText, NativeStackBounds, Goccia.Coverage, Goccia.Error.Messages,
   Goccia.Error.Suggestions, Goccia.NativeLimits, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, Goccia.DiagnosticPaths,
-  Goccia.LazySetup;
+  Goccia.LazySetup,
+  Goccia.ThreadState;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
   (`call U_$...`, for the AFL build, -Aas): called through a local copy, it is called through a register }
@@ -3514,6 +3524,48 @@ begin
   DefineOwn(RootAt(TempTop - 2), K, RootAt(TempTop - 1), pfHidden);
   PopRoots(1);
   PopRoots(1);
+end;
+
+threadvar
+  HeaderNameKey, HeaderMessageKey: PStr;
+  HeaderKeyGen: Integer;
+
+procedure ErrorHeaderKeysNow;
+begin
+  if FirstInEngine(HeaderKeyGen) then
+  begin
+    HeaderNameKey := NewKeyAtom('%errorName', kfInternal);
+    HeaderMessageKey := NewKeyAtom('%errorMessage', kfInternal);
+  end;
+end;
+
+procedure SetErrorHeader(E: TValue; const Name, Msg: UnicodeString);
+begin
+  if not IsObject(E) then Exit;
+  ErrorHeaderKeysNow;
+  PushRoot(E);
+  PushRoot(StrFromUnicode(Name));
+  DefineOwn(RootAt(TempTop - 2), HeaderNameKey, RootAt(TempTop - 1), pfHidden);
+  PopRoots(1);
+  PushRoot(StrFromUnicode(Msg));
+  DefineOwn(RootAt(TempTop - 2), HeaderMessageKey, RootAt(TempTop - 1), pfHidden);
+  PopRoots(2);
+end;
+
+function ErrorHeader(E: TValue; out Name, Msg: UnicodeString): Boolean;
+var N, M: Integer;
+begin
+  Result := False;
+  Name := '';
+  Msg := '';
+  if not IsObject(E) then Exit;
+  ErrorHeaderKeysNow;
+  N := GetOwnSlot(ObjOf(E), HeaderNameKey);
+  M := GetOwnSlot(ObjOf(E), HeaderMessageKey);
+  if (N < 0) or (M < 0) or not IsString(GetSlot(ObjOf(E), N)) or not IsString(GetSlot(ObjOf(E), M)) then Exit;
+  Name := StrToUnicode(StrOf(GetSlot(ObjOf(E), N)));
+  Msg := StrToUnicode(StrOf(GetSlot(ObjOf(E), M)));
+  Result := True;
 end;
 
 function ThrowMemoryLimit(const Msg: UnicodeString): Boolean;
@@ -7097,10 +7149,11 @@ begin
   end;
   Cacheable := not IndexFromString(IC^.Key, Idx);
   {$IFDEF GOCCIA_ICSTATS}if not Cacheable then Inc(ICWhy[1]);{$ENDIF}
+  { every field, the holders and versions past the walk's depth too: the entry is copied into the site and the
+    megamorphic cache whole, so it carries no stack bytes (an engine image built twice is the same) }
+  FillChar(E, SizeOf(E), 0);
   E.Shape := O^.Shape;
   E.Kind := O^.OKind;
-  E.VerMask := 0;
-  E.Acc := 0;
   P := O;
   D := 0;
   while True do
@@ -13122,6 +13175,32 @@ begin
   GLexTypes := nil; GTypeKeys := nil; GTypeCodes := nil; GTypeRealms := nil; GTypeCount := 0;
 end;
 
+procedure VMAttachClone;
+begin
+  {$IFDEF CPUWASM}
+  raise Exception.Create('an engine image cannot be cloned on WebAssembly');
+  {$ELSE}
+  VStack := OSAllocReserved(STACK_CAP * SizeOf(TValue));
+  if VStack = nil then raise EOutOfMemory.Create('cannot reserve the register stack');
+  Frames := OSAllocReserved(FRAME_CAP * SizeOf(TFrame));
+  if Frames = nil then raise EOutOfMemory.Create('cannot reserve the call frame stack');
+  JitBlocked := JitBlockedNow;
+  { the re-entry floor from this thread's stack guard (HeapAttachClone's StackGuardInit), as the image's set-up had it }
+  ReentryFloor := 0;
+  ReentryBackstop := 0;
+  if ReentryFloorSet then SetReentryFloor;
+  {$ENDIF}
+end;
+
+function VMAttachedVars: TArray<Pointer>;
+begin
+  {$IFDEF CPUWASM}
+  Result := [@VStack, @JitBlocked, @ReentryFloor, @ReentryBackstop];
+  {$ELSE}
+  Result := [@VStack, @Frames, @JitBlocked, @ReentryFloor, @ReentryBackstop];
+  {$ENDIF}
+end;
+
 procedure VMInit;
 var OldTypeof: PTypeofAtoms;
 begin
@@ -13350,6 +13429,7 @@ begin
 end;
 
 initialization
+  {$I Goccia.VM.ThreadState.inc}
   RegisterThreadvarCleanup(@GocciaVMThreadvarCleanup);
   BigIntegerAbortCheck := @BigAbortCheck;
   FreeJitStateHook := @FreeTemplateJitState;
