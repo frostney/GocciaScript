@@ -1046,12 +1046,42 @@ begin
   Result := True;
 end;
 
+{ compiled code's opGenStart (the instruction before PC) in a frame XJitCall pushed, its parameters evaluated: the
+  generator made as the interpreter's opGenStart makes it (the function's prototype property, else the intrinsic),
+  suspended at its start (SaveSuspension, which pops the frame), into the frame's RetIdx; XJitCall restores the
+  caller's StackTop. Not for an async generator }
+procedure XJitGenStart(Fr: PFrame; PC: Integer);
+var V: TValue; E: PValueArray; O: PObj; Tpl: PFuncTemplate;
+begin
+  Tpl := Fr^.Tpl;
+  Fr^.PC := PC;
+  V := FunctionPrototypeOf(Fr^.Closure);
+  if not IsObject(V) then V := GeneratorProto;
+  PushRoot(V);
+  E := NewValueArray(Tpl^.MaxRegs + 4 + Tpl^.GenHandlerRoom);
+  PushRoot(MkPtr(E));
+  if (Tpl^.GenRootShape = nil) or (PShape(Tpl^.GenRootShape)^.Proto <> RootAt(TempTop - 2)) then
+    Tpl^.GenRootShape := RootShapeFor(RootAt(TempTop - 2));
+  O := NewObject(PShape(Tpl^.GenRootShape), 0, okGenerator);
+  O^.Aux1 := Fr^.Closure;
+  O^.Aux2 := RootAt(TempTop - 1);
+  O^.OFlags := 0;
+  PopRoots(2);
+  Fr^.NewTarget := MkPtr(O);
+  SaveSuspension(Fr, Tpl, @VStack[Fr^.Base], -1, PC, Integer(Tpl^.Code[PC - 1] shr 40));
+  GenYielded := False;
+  V := Fr^.NewTarget;
+  SetKindFlags(ObjOf(V), 0);   { suspended at its start }
+  VStack[Fr^.RetIdx] := V;
+end;
+
 { compiled code's call (opCall A, Argc arguments, ThisFlag its this-is-undefined bit) of a compiled bytecode
   function: the frame as FastLoop's opCall pushes it, then the callee's code called here, returning into the
   caller's code. 0 done (the result in R[A]), 1 not taken (nothing changed: the interpreter makes the call),
   -1 a throw pending (the frames above the caller gone). A callee whose code stops early is finished by a nested
   Execute; one that throws out of a nested call is handed to it with the throw. Fr^.PC is past the call. }
 function XJitCall(Fr: PFrame; A, Argc, ThisFlag: Integer): Integer;
+label LRun;
 var VA, VB, V, This: TValue; O, O2: PObj; T: PFuncTemplate; Base, J, Res: Integer; NF: PFrame; R: PValue;
 begin
   if MultiRealmAny or JitTooDeep then Exit(1);
@@ -1135,6 +1165,9 @@ begin
     end;
     if T^.IsGenerator then
     begin
+      { a compiled prologue (defaults, destructuring) runs here, its opGenStart XJitGenStart }
+      NF := @Frames[FrameTop - 1];
+      if not T^.IsAsync and (T^.JitState = 1) and (PPtrUInt(T^.JitTable)[NF^.PC] <> 0) then goto LRun;
       if not Execute(FrameTop - 1, V) then
       begin
         StackTop := Fr^.Base + Fr^.Tpl^.MaxRegs;
@@ -1209,6 +1242,7 @@ begin
       Exit(0);
     end;
   end;
+LRun:
   Inc(JitDepth);
   Res := TJitFn(T^.Jit)(@VStack[NF^.Base], Pointer(PPtrUInt(T^.JitTable)[NF^.PC]), NF, 1);
   Dec(JitDepth);
@@ -2373,6 +2407,27 @@ begin
   Result := CachedProtoChainMiss(O, Target, E);
 end;
 
+{ opSetFnName (the interpreter's case: the function in R[A] named after the key in R[B], C's prefix: 1 get, 2 set),
+  on its own for SetFnNameFromKey's string temporaries }
+function JH_SetFnName(Fr: PFrame; I: QWord): Boolean;
+var A: Integer; Key: PStr;
+begin
+  A := Fr^.Base + Integer((I shr 8) and $FFFF);
+  if Fr^.Tpl^.Loaded and not OpdDefineTarget(VStack[A], AtomName) then
+  begin
+    XBadOperand;
+    Exit(False);
+  end;
+  if not ToPropKey(VStack[Fr^.Base + Integer((I shr 24) and $FFFF)], Key) then Exit(False);
+  case I shr 40 of
+    1: SetFnNameFromKey(VStack[A], Key, 'get');
+    2: SetFnNameFromKey(VStack[A], Key, 'set');
+  else
+    SetFnNameFromKey(VStack[A], Key, '');
+  end;
+  Result := True;
+end;
+
 { GetIter (JH_Misc's case on its own: JH_Misc's string temporaries give each of its calls an exception frame) }
 function JH_GetIter(Fr: PFrame; I: QWord): Boolean;
 var V, It, NextM: TValue; A: Integer;
@@ -2414,6 +2469,23 @@ begin
         if not IsObject(VB) then begin R[(I shr 8) and $FFFF] := VFalse; Exit(True); end;
         J := CachedProtoChainHas(ObjOf(VB), V);
         if J <> 2 then begin R[(I shr 8) and $FFFF] := MkBool(J = 1); Exit(True); end;
+      end;
+    end
+    else if O^.OKind = okNative then
+    begin
+      { a native constructor (Promise, Map): its prototype property through the cached slot, the same walk; the
+        fill checks Function.prototype's @@hasInstance again when its shape moved }
+      if (O^.Shape <> INShape) or (ObjOf(FunctionProto)^.Shape <> HIFPShape) or
+         (HIFPShape^.Version <> HIFPVer) then NativeInstOfFill(O);
+      if O^.Shape = INShape then
+      begin
+        V := GetSlot(O, INSlot);
+        if IsObject(V) then
+        begin
+          if not IsObject(VB) then begin R[(I shr 8) and $FFFF] := VFalse; Exit(True); end;
+          J := CachedProtoChainHas(ObjOf(VB), V);
+          if J <> 2 then begin R[(I shr 8) and $FFFF] := MkBool(J = 1); Exit(True); end;
+        end;
       end;
     end;
   end;
@@ -4154,6 +4226,7 @@ begin
     opPow:
       EmitHelper(@JH_Arith, PC, I);
     opInstanceof: EmitHelper(@JH_InstanceOf, PC, I);
+    opSetFnName: EmitHelper(@JH_SetFnName, PC, I);
     opGetIter: EmitHelper(@JH_GetIter, PC, I);
     opForIn, opIn, opArrPush, opArrHole, opClose, opToStr, opRegExp, opPrivIn:
       EmitHelper(@JH_Misc, PC, I);
@@ -4723,6 +4796,23 @@ begin
         end;
         MovRI(jAX, $FFFFFFFE);
         JmpEpilogue;
+      end;
+    opGenStart:
+      begin
+        { in a frame XJitCall pushed (ebp bit 0): XJitGenStart, then -2 to it (the generator in RetIdx, the frame
+          gone); otherwise the interpreter's. No entry here: the interpreter makes the generator itself }
+        if not T^.IsAsync then
+        begin
+          JB($F7); JB($C5); JD(1);              { test ebp, 1 }
+          JccExit(ccE, PC);
+          MovRR(jDI, jR12);
+          MovRI(jSI, Cardinal(PC + 1));
+          CallAbs(@XJitGenStart);
+          MovRI(jAX, $FFFFFFFE);
+          JmpEpilogue;
+        end
+        else JmpExit(PC);
+        JitTaken := False;
       end;
     opYield:
       begin

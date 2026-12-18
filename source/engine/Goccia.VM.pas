@@ -5128,6 +5128,10 @@ threadvar
     to be the intrinsic one, and the last function shape without an own @@hasInstance }
   HIFPShape, HIPlainShape: PShape;
   HIFPVer: Cardinal;
+  { instanceof a native constructor (JH_InstanceOf, NativeInstOfFill): the last one's shape, with Function.prototype
+    its prototype, no own @@hasInstance and a data prototype property at INSlot (cleared when the shape retires) }
+  INShape: PShape;
+  INSlot: Integer;
 
 { C, an ordinary function, gets Function.prototype's intrinsic @@hasInstance: OrdinaryHasInstance decides }
 function HasInstanceIntrinsic(O: PObj): Boolean;
@@ -5152,6 +5156,19 @@ begin
   end;
   if O^.OKind = okFunction then PFuncTemplate(O^.Native)^.NoHIShape := O^.Shape;
   Result := True;
+end;
+
+{ INShape and INSlot for O, a native function: its shape when instanceof may read its prototype property's slot and
+  walk the chain (HasInstanceIntrinsic, a data property), else nil }
+procedure NativeInstOfFill(O: PObj);
+var S: Integer;
+begin
+  INShape := nil;
+  if O^.Shape^.IsDict or not HasInstanceIntrinsic(O) then Exit;
+  S := ShapeLookup(O^.Shape, AtomPrototype);
+  if (S < 0) or ((O^.Shape^.PFlags[S] and pfAccessor) <> 0) then Exit;
+  INSlot := S;
+  INShape := O^.Shape;
 end;
 
 const
@@ -6676,6 +6693,7 @@ begin
   JitForgetRetiredShapes;
   for I := 0 to 1 do
     if (MapSetIterShapes[I] <> nil) and ShapeRetired(MapSetIterShapes[I]) then MapSetIterShapes[I] := nil;
+  if (INShape <> nil) and ShapeRetired(INShape) then INShape := nil;
   if MegaICTab = nil then Exit;
   for I := 0 to (1 shl MEGA_BITS) - 1 do
   begin
@@ -7625,6 +7643,20 @@ begin
     if Mode = 1 then begin Pending := Arg; Exit(False); end;
     Value := Arg;
     Exit(True);
+  end;
+  { 27.5.3.4 GeneratorResumeAbrupt: a return at a yield outside every try (no handler saved with the suspension)
+    and not in yield* leaves the body at once, nothing run: the generator completes with it, without the frame }
+  if (Mode = 2) and (G^.OKind = okGenerator) and not ProfilingAny then
+  begin
+    T := PFuncTemplate(ObjOf(G^.Aux1)^.Native);
+    State := PValueArray(PtrOf(G^.Aux2));
+    if (IntOf(State^.Data[T^.MaxRegs + 2]) = 0) and (IntOf(State^.Data[T^.MaxRegs]) >= -1) then
+    begin
+      GenDone(G);
+      Done := True;
+      Value := Arg;
+      Exit(True);
+    end;
   end;
   { a resumption from native code (next, return, throw) nests the interpreter: refused at the re-entry floor with
     the generator left as it was }
@@ -9044,6 +9076,8 @@ function XBadOperand: Boolean; noinline;
 begin
   Result := ThrowTypeError('Invalid bytecode: an instruction''s operand is not the kind it requires');
 end;
+
+function OpdDefineTarget(V: TValue; Key: PStr): Boolean; forward;
 
 {$I Goccia.Jit.inc}
 
