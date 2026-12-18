@@ -4835,11 +4835,19 @@ begin
   end;
 end;
 
+var
+  { the typed array access node that OCode emitted last left its index node OTACacheX in rcx and the elements'
+    address from cached view slot OTACacheS in rdx, at code position OTACacheAt, as node OTACacheIdx of its block
+    (-1 none) }
+  OTACacheX, OTACacheS, OTACacheAt, OTACacheIdx: Integer;
+
 { typed array element node N: rax the view (checked: its kind, the index in rcx below its length, an ordinary
   buffer), then rdx the bytes' address (the element at rdx + rcx << size + DataOff). OLoadG's 32-bit moves leave
-  rcx's upper half zero, so rcx indexes as it is }
-procedure OTAAddress(N: Integer; Store: Boolean);
-var S, C: Integer;
+  rcx's upper half zero, so rcx indexes as it is. Through a cached view, Adjacent says the block's previous node
+  was a typed array access whose code ends here: when it took the same index node and slots, rcx and rdx still
+  hold them. The cached view's slots, or -1 }
+function OTAAddress(N: Integer; Store, Adjacent: Boolean): Integer;
+var S, C: Integer; Hit: Boolean;
 begin
   { a loop's cached view: the instruction's receiver register, or the one it was moved from in the same block (the
     loop never writes that one, so the move's target still holds its value) }
@@ -4850,11 +4858,13 @@ begin
   else if (ON[N].Reg < Length(OTASlot)) and (OTASlot[ON[N].Reg] >= 0) and (OElemTA[ON[N].Reg] = Integer(ON[N].Imm)) then
     S := OTASlot[ON[N].Reg] * 8
   else S := -1;
+  Result := S;
   if S >= 0 then
   begin
     { the entry's or the loop's length (0 when the buffer's bytes are not to be used directly) and elements'
       address }
-    OLoadG(jCX, ON[N].X);
+    Hit := Adjacent and (OTACacheX = ON[N].X) and (OTACacheS = S);
+    if not Hit then OLoadG(jCX, ON[N].X);
     { (an access at x + k that an earlier access's check covers: x, below the length less k) }
     if OTADisp[N] = 0 then
     begin
@@ -4868,7 +4878,7 @@ begin
         OJccGuardFb(ccAE, N, ofbElem);
       end;
     end;
-    MovRM(jDX, jSP, S + 8);
+    if not Hit then MovRM(jDX, jSP, S + 8);
     Exit;
   end;
   { (OTAGroups covers only accesses through a cached view: a guard with no frame state, so OEmit drops the region) }
@@ -5595,6 +5605,7 @@ begin
         if ON[N].Dead then Exit;
         if OInReg(N) then L := ON[N].Loc else L := 0;
         if OInReg(ON[N].X) then Cvt32ToX(L, ON[ON[N].X].Loc)
+        else if not OIsConst(ON[N].X) then OSseM($F2, $2A, L, jSP, OSlot(ON[N].X))   { cvtsi2sd xmmL, dword [slot] }
         else begin OLoadG(jAX, ON[N].X); Cvt32ToX(L, jAX); end;
         OStoreX(N, L);
       end;
@@ -5676,8 +5687,11 @@ begin
       end;
     onTAGet:
       begin
-        OTAAddress(N, False);
+        S := OTAAddress(N, False, (OTACacheAt = JitLen) and (OTACacheIdx = OCurIdx - 1));
         D := PtrInt(@PBytes(nil)^.Data) + (OTADisp[N] shl OTAShift(ON[N].Imm));
+        { a float32 element of a double node in a register: converted straight into it }
+        L := 0;
+        if (ON[N].Imm = taFloat32) and (ON[N].Kind = vkDbl) and OInReg(N) then L := ON[N].Loc;
         case ON[N].Imm of
           taUint8, taUint8C: SibOp(0, False, [$0F, $B6], jAX, jDX, jCX, 0, D);
           taInt8: SibOp(0, False, [$0F, $BE], jAX, jDX, jCX, 0, D);
@@ -5686,6 +5700,8 @@ begin
           taInt32, taUint32: SibOp(0, False, [$8B], jAX, jDX, jCX, 2, D);
           taFloat64: SibOp($F2, False, [$0F, $10], 0, jDX, jCX, 3, D);
         else
+          if L <> 0 then SibOp($F3, False, [$0F, $5A], L, jDX, jCX, 2, D)   { cvtss2sd xmmL, [element] }
+          else
           begin
             SibOp($F3, False, [$0F, $10], 0, jDX, jCX, 2, D);
             JB($F3); JB($0F); JB($5A); JB($C0);           { cvtss2sd xmm0, xmm0 }
@@ -5696,11 +5712,12 @@ begin
           AluRR($85, jAX, jAX, False);
           OJccGuardFb(ccS, N, ofbOverflow);                { 2^31 and up: not an int }
         end;
-        if ON[N].Kind = vkDbl then OStoreX(N, 0) else OStoreG(N, jAX);
+        if ON[N].Kind = vkDbl then OStoreX(N, L) else OStoreG(N, jAX);
+        if S >= 0 then begin OTACacheX := ON[N].X; OTACacheS := S; OTACacheAt := JitLen; OTACacheIdx := OCurIdx; end;
       end;
     onTASet:
       begin
-        OTAAddress(N, True);
+        S := OTAAddress(N, True, (OTACacheAt = JitLen) and (OTACacheIdx = OCurIdx - 1));
         D := PtrInt(@PBytes(nil)^.Data) + (OTADisp[N] shl OTAShift(ON[N].Imm));
         case ON[N].Imm of
           taFloat64:
@@ -5710,8 +5727,14 @@ begin
             end;
           taFloat32:
             begin
-              OLoadX(0, ON[N].Y);
-              JB($F2); JB($0F); JB($5A); JB($C0);         { cvtsd2ss xmm0, xmm0 }
+              { cvtsd2ss xmm0 from the double where it is: a register, its spill slot, or (a constant) xmm0 }
+              if OIsConst(ON[N].Y) then
+              begin
+                OLoadX(0, ON[N].Y);
+                JB($F2); JB($0F); JB($5A); JB($C0);
+              end
+              else if OInReg(ON[N].Y) then OSse($F2, $5A, 0, ON[ON[N].Y].Loc)
+              else OSseM($F2, $5A, 0, jSP, OSlot(ON[N].Y));
               SibOp($F3, False, [$0F, $11], 0, jDX, jCX, 2, D);
             end;
         else
@@ -5724,6 +5747,7 @@ begin
             end;
           end;
         end;
+        if S >= 0 then begin OTACacheX := ON[N].X; OTACacheS := S; OTACacheAt := JitLen; OTACacheIdx := OCurIdx; end;
       end;
     onPropGet:
       begin
@@ -7271,6 +7295,7 @@ begin
         if not OCover then OElided[F] := True;
     end;
   ORaxReg := -1;
+  OTACacheAt := -1;
   OOnceFastL := -1;
   OEpoch := ProtoEpoch;
   { each outermost inlined site's room: the highest register (and frame) of the callees inlined under it }
@@ -7322,6 +7347,7 @@ begin
     OTagRaxOk := False;
     OEpochOk := False;
     OUntagReg := -1;
+    OTACacheAt := -1;
     OCurBlk := B;
     { rax keeps the register the previous block's last node left in it only when that block falls through into
       this one, its only way in, with no code between }
