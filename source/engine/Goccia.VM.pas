@@ -9791,14 +9791,14 @@ LSetPropSlow:
         end;
       opDefField, opDefEnumMember:
         begin
-          { a class field's or an enum member's cached add transition (an extensible object with the cached shape);
-            a bytecode file's receiver may be no object (Execute's TypeError), and its enum member's define is
-            Execute's too, which leaves the cache alone }
+          { a class field's or an enum member's cached add transition (an extensible okPlain object with the cached
+            shape: Execute's case says why only that kind); a bytecode file's receiver may be no object (Execute's
+            TypeError), and its enum member's define is Execute's too, which leaves the cache alone }
           if Fr^.Tpl^.Loaded and (not IsObject(R[A]) or (TOp(PByte(IP)[-8]) = opDefEnumMember)) then goto LBail;
           O := ObjOf(R[A]);
           IC := @ICs[(PCardinal(PByte(IP) - 4)^ shr 8)];
-          if (O^.Shape <> IC^.Shape) or (IC^.NewShape = nil) or (IC^.Slot >= O^.InlineCap) or
-             ((O^.OFlags and 8) <> 0) then goto LBail;
+          if (O^.Shape <> IC^.Shape) or (O^.OKind <> okPlain) or (IC^.NewShape = nil) or
+             (IC^.Slot >= O^.InlineCap) or ((O^.OFlags and 8) <> 0) then goto LBail;
           { an enum that is already some object's prototype (Hdr.Extra) gains a read-only property: Execute's, whose
             define tells the caches that hold an add transition below it (Goccia.Core AddProperty's ProtoChanged) }
           if (O^.Hdr.Extra <> 0) and (TOp(PByte(IP)[-8]) = opDefEnumMember) then goto LBail;
@@ -11085,15 +11085,19 @@ LReload:
           else if TOp(I and $FF) <> opDefFieldC then
           begin
             { a field's CreateDataPropertyOrThrow and an enum member's define ignore the prototype chain: an
-              extensible object with the cached shape (so without the key) takes the cached add transition, which
-              adds the key with the attributes the first define gave it. Not an enum that is already some object's
-              prototype (Hdr.Extra): its member is read-only, so the define below adds it and tells the caches that
-              hold an add transition below the enum (Goccia.Core AddProperty's ProtoChanged) }
+              extensible ordinary object with the cached shape (so without the key) takes the cached add
+              transition, which adds the key with the attributes the first define gave it. Only an okPlain one,
+              the kind that fills the cache: objects of other kinds can have the same shape, and some have own
+              properties no shape holds (a function's prototype not made yet, an array's length, ...), which the
+              define below must see. Not an enum that is already some object's prototype (Hdr.Extra): its member
+              is read-only, so the define below adds it and tells the caches that hold an add transition below the
+              enum (Goccia.Core AddProperty's ProtoChanged) }
             IC := @Tpl^.ICs[I shr 40];
             Key := IC^.Key;
             O := ObjOf(R[A]);
-            if (O^.Shape = IC^.Shape) and (IC^.NewShape <> nil) and (IC^.Slot < O^.InlineCap) and
-               ((O^.OFlags and 8) = 0) and ((O^.Hdr.Extra = 0) or (TOp(I and $FF) = opDefField)) then
+            if (O^.Shape = IC^.Shape) and (O^.OKind = okPlain) and (IC^.NewShape <> nil) and
+               (IC^.Slot < O^.InlineCap) and ((O^.OFlags and 8) = 0) and
+               ((O^.Hdr.Extra = 0) or (TOp(I and $FF) = opDefField)) then
             begin
               V := R[(I shr 24) and $FFFF];
               O^.Shape := IC^.NewShape;

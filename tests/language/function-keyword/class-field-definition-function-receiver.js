@@ -11,7 +11,9 @@ features: [compat-function, classes, class-fields-public, generators, async-iter
 // function declaration or expression an own prototype that is writable, not
 // enumerable and not configurable from the start; a generator function and an
 // async generator function get one with the same attributes (§15.5.4,
-// §15.6.4). Whether a script has read the property cannot change the result.
+// §15.6.4). Whether a script has read the property cannot change the result,
+// nor can an ordinary object that took the same field before, however many
+// times and however alike its own properties are.
 // A base constructor that returns its argument gives the derived class's
 // fields that argument.
 
@@ -31,6 +33,32 @@ class WithComputedPrototype extends Base {
   [key] = 5;
 }
 
+// A constructor of its own: the derived class's code is then a plain function
+// an engine can compile once it is hot.
+class WithPrototypeAndConstructor extends Base {
+  prototype = 5;
+  constructor(target) {
+    super(target);
+  }
+}
+
+// A value that takes number work: an engine that compiles hot code may then
+// compile the whole field initializer, the field's definition included.
+class WithNumberWorkPrototype extends Base {
+  prototype =
+    ((((1.5 * 3.25 + 7) * 1.5 - 2.5) * 0.5 - 1.5 * 1.25) * 2.75 + 3.25 * 7 - 2.5 * 0.5) * 1.25;
+}
+
+// An ordinary object with the function's prototype and its own length and
+// name, in that order and with the same attributes: an engine that caches a
+// field's definition by the receiver's own properties may see the two alike.
+const lookalike = (target) => {
+  const object = Object.create(Object.getPrototypeOf(target));
+  Object.defineProperty(object, "length", { value: target.length, configurable: true });
+  Object.defineProperty(object, "name", { value: target.name, configurable: true });
+  return object;
+};
+
 const receivers = {
   "a function expression": () => function () {},
   "a function declaration": () => {
@@ -49,6 +77,24 @@ const message = (call) => {
   }
   return "no error";
 };
+
+// The many-lookalikes case also runs once here, at the top level and outside
+// any test callback, where an engine may compile hot code; the tests below
+// check what each receiver got.
+const afterLookalikesAtTopLevel = {};
+for (const [label, make] of Object.entries(receivers)) {
+  const outcomes = {};
+  for (const [name, FieldClass] of [
+    ["own constructor", WithPrototypeAndConstructor],
+    ["number work", WithNumberWorkPrototype],
+  ]) {
+    for (const _ of Array.from({ length: 2000 })) {
+      new FieldClass(lookalike(make()));
+    }
+    outcomes[name] = message(() => new FieldClass(make()));
+  }
+  afterLookalikesAtTopLevel[label] = outcomes;
+}
 
 for (const [label, make] of Object.entries(receivers)) {
   describe(label, () => {
@@ -122,6 +168,56 @@ for (const [label, make] of Object.entries(receivers)) {
       const target = make();
       expect(Reflect.defineProperty(target, "prototype", { value: 7 })).toBe(true);
       expect(target.prototype).toBe(7);
+    });
+
+    test("a field named prototype throws right after an ordinary object with the function's own properties took it", () => {
+      const target = make();
+      new WithPrototype(lookalike(target));
+      expect(message(() => new WithPrototype(target))).toBe(
+        "TypeError: Cannot redefine property: prototype",
+      );
+      expect(Object.getOwnPropertyDescriptor(target, "prototype").enumerable).toBe(false);
+    });
+
+    test("a field named prototype throws again when an ordinary object took it after the first refusal", () => {
+      const first = make();
+      const second = make();
+      expect(() => new WithPrototype(first)).toThrow(TypeError);
+      new WithPrototype(lookalike(second));
+      expect(message(() => new WithPrototype(second))).toBe(
+        "TypeError: Cannot redefine property: prototype",
+      );
+    });
+
+    test("a field named prototype throws after many ordinary objects with the function's own properties took it", () => {
+      const target = make();
+      for (const _ of Array.from({ length: 2000 })) {
+        new WithPrototypeAndConstructor(lookalike(target));
+      }
+      expect(message(() => new WithPrototypeAndConstructor(target))).toBe(
+        "TypeError: Cannot redefine property: prototype",
+      );
+      expect(Object.getOwnPropertyDescriptor(target, "prototype").configurable).toBe(false);
+    });
+
+    test("a field named prototype threw at the top level after many ordinary objects with the function's own properties took it", () => {
+      expect(afterLookalikesAtTopLevel[label]["own constructor"]).toBe(
+        "TypeError: Cannot redefine property: prototype",
+      );
+    });
+
+    test("a field named prototype whose value takes number work threw at the top level after many ordinary objects took it", () => {
+      expect(afterLookalikesAtTopLevel[label]["number work"]).toBe(
+        "TypeError: Cannot redefine property: prototype",
+      );
+    });
+
+    test("a field named prototype whose value takes number work throws right after an ordinary object took it", () => {
+      const target = make();
+      new WithNumberWorkPrototype(lookalike(target));
+      expect(message(() => new WithNumberWorkPrototype(target))).toBe(
+        "TypeError: Cannot redefine property: prototype",
+      );
     });
   });
 }

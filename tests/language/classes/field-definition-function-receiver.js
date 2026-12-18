@@ -1,6 +1,6 @@
 /*---
 description: A public class field on a function is defined by the function's own properties, its prototype included whether or not it was read
-features: [classes, class-fields-public, generators, async-iteration, Proxy, Object.defineProperty, Reflect.defineProperty]
+features: [classes, class-fields-public, generators, async-iteration, Proxy, Object.defineProperty, Reflect.defineProperty, TypedArray, String]
 ---*/
 
 // ES2026 §7.3.32 DefineField step 6.b defines a public field with
@@ -14,8 +14,9 @@ features: [classes, class-fields-public, generators, async-iteration, Proxy, Obj
 // read it. An arrow function, an async function, a method, a bound function
 // and a built-in function without [[Construct]] have no prototype, so the
 // field is defined. A function's name and length are configurable: the field
-// replaces them. A base constructor that returns its argument gives the
-// derived class's fields that argument.
+// replaces them. None of this depends on which objects took the same field
+// before, however alike their own properties are. A base constructor that
+// returns its argument gives the derived class's fields that argument.
 
 class Base {
   constructor(target) {
@@ -47,6 +48,19 @@ const message = (call) => {
     return `${error.name}: ${error.message}`;
   }
   return "no error";
+};
+
+// An ordinary object with the receiver's prototype and copies of the named
+// own properties, in that order and with the same attributes: an engine that
+// caches a field's definition by the receiver's own properties may see the two
+// alike, and the field must still be defined as the receiver's own properties
+// say.
+const lookalike = (target, keys) => {
+  const object = Object.create(Object.getPrototypeOf(target));
+  for (const name of keys) {
+    Object.defineProperty(object, name, Object.getOwnPropertyDescriptor(target, name));
+  }
+  return object;
 };
 
 const withPrototype = {
@@ -83,6 +97,15 @@ for (const [label, make] of Object.entries(withPrototype)) {
         "TypeError: Cannot redefine property: prototype",
       );
     });
+
+    test("a field named prototype throws right after an ordinary object with its own length and name took it", () => {
+      const target = make();
+      new WithPrototype(lookalike(target, ["length", "name"]));
+      expect(message(() => new WithPrototype(target))).toBe(
+        "TypeError: Cannot redefine property: prototype",
+      );
+      expect(Object.getOwnPropertyDescriptor(target, "prototype").configurable).toBe(false);
+    });
   });
 }
 
@@ -96,6 +119,41 @@ test("a generator method's prototype keeps its attributes after the refused fiel
   expect(desc.writable).toBe(true);
   expect(desc.enumerable).toBe(false);
   expect(desc.configurable).toBe(false);
+});
+
+class WithLength extends Base {
+  length = 5;
+}
+
+class WithIndex extends Base {
+  0 = 5;
+}
+
+test("a field named length throws on an array right after an ordinary object with its prototype took it", () => {
+  const target = [];
+  new WithLength(lookalike(target, []));
+  expect(() => new WithLength(target)).toThrow(TypeError);
+  expect(Object.getOwnPropertyDescriptor(target, "length")).toEqual({
+    value: 0,
+    writable: true,
+    enumerable: false,
+    configurable: false,
+  });
+});
+
+test("a field named length throws on a String object right after an ordinary object with its prototype took it", () => {
+  const target = new String("ab");
+  new WithLength(lookalike(target, []));
+  expect(() => new WithLength(target)).toThrow(TypeError);
+  expect(target.length).toBe(2);
+});
+
+test("a field named 0 stores the element of a typed array right after an ordinary object with its prototype took it", () => {
+  const target = new Uint8Array(2);
+  new WithIndex(lookalike(target, []));
+  new WithIndex(target);
+  expect(target[0]).toBe(5);
+  expect(Reflect.ownKeys(target)).toEqual(["0", "1"]);
 });
 
 const withoutPrototype = {

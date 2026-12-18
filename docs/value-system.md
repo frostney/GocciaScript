@@ -238,7 +238,12 @@ An object flagged `cfEmulatesUndefined` is the `[[IsHTMLDDA]]` object of ES2026 
 | `okNative` | `NewNativeFunction`, `NewNativeFunctionData` | a Pascal `TNativeFn` |
 | `okBound` | `Function.prototype.bind` | the target with the bound `this` and arguments prepended |
 
-`length` and `name` are ordinary configurable shape properties (`FnShapeFor`). A function's `prototype` object is made on first use (`FunctionPrototypeOf`), but the property is the function's own from the start, writable, not enumerable and not configurable: before then `[[GetOwnProperty]]`, `[[DefineOwnProperty]]` and the CreateDataPropertyOrThrow of a class field and of a prelude get it from `OwnVirtual`, which makes the object. A native function given a `prototype` property while the intrinsics are built is a built-in constructor.
+`length` and `name` are ordinary configurable shape properties (`FnShapeFor`). Which callables have a `prototype` and when it is made differs by kind:
+
+- A function made by the `function` keyword, and a generator or async generator function or method, has its `prototype` object made on first use (`MakeFunctionPrototype`, through `FunctionPrototypeOf`), but the property is the function's own from the start, writable, not enumerable and not configurable: before then `[[GetOwnProperty]]`, `[[DefineOwnProperty]]` and the CreateDataPropertyOrThrow of a class field and of a prelude get it from `OwnVirtual`, which makes the object. A shape alone therefore does not tell such a function's own properties apart from an ordinary object's, so the cached add transition of a class field's definition (`opDefField`) is taken only for an `okPlain` receiver, in every tier.
+- A class constructor gets its `prototype` when the class is set up (`opClassSetup`), not writable, not enumerable and not configurable.
+- An arrow function, a method, an async function, a bound function and a native function that is not a constructor have none.
+- A native function given a `prototype` property while the intrinsics are built is a built-in constructor; that property is stored, not writable and not configurable.
 
 ### Native Functions
 
