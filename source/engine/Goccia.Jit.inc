@@ -1046,15 +1046,101 @@ begin
   Result := True;
 end;
 
+{ JH_GetIter's plain object: its @@iterator read through the megamorphic get cache; a bytecode generator method that
+  starts at its opGenStart (XJitGenCreate's case, called with the object as this and no arguments) made here,
+  suspended at its start, without the call's frame or a nested Execute; any other method called as
+  GetIteratorRec does. Handled False: the cache did not answer, nothing done (GetIteratorRec's). False: a throw }
+function JitGetIterPlain(V: TValue; var It, NextM: TValue; var Handled: Boolean): Boolean;
+var F, P: TValue; Done: Boolean; T: PFuncTemplate; G: PObj; E: PValueArray; MR, Live: Integer;
+begin
+  Handled := False;
+  PushRoot(V);
+  Result := KeyedMegaGet(ObjOf(V), V, SymKey(SymIterator), F, Done);
+  V := RootAt(TempTop - 1);
+  if not Done then
+  begin
+    PopRoots(1);
+    Exit(True);
+  end;
+  Handled := True;
+  if not Result then begin PopRoots(1); Exit; end;
+  if IsObject(F) and (ObjOf(F)^.OKind = okFunction) then
+  begin
+    T := PFuncTemplate(ObjOf(F)^.Native);
+    if T^.IsGenerator and not T^.IsAsync and (T^.Lazy = nil) and (T^.CodeLen > 0) and (T^.RestReg < 0) and
+       (T^.ArgsReg < 0) and not (InstrCounted or CoverageOn or ProfileOn or ProfilingAny) and
+       (TOp(T^.Code[T^.EntryPC] and $FF) = opGenStart) then
+    begin
+      MR := T^.MaxRegs;
+      Live := Integer(T^.Code[T^.EntryPC] shr 40);
+      if (Live <= 0) or (Live > MR) then Live := MR;
+      PushRoot(F);
+      P := FunctionPrototypeOf(F);
+      if not IsObject(P) then P := GeneratorProto;
+      PushRoot(P);
+      E := NewValueArray(MR + 4 + T^.GenHandlerRoom);
+      PushRoot(MkPtr(E));
+      if (T^.GenRootShape = nil) or (PShape(T^.GenRootShape)^.Proto <> RootAt(TempTop - 2)) then
+        T^.GenRootShape := RootShapeFor(RootAt(TempTop - 2));
+      G := NewObject(PShape(T^.GenRootShape), 0, okGenerator);
+      E := PValueArray(PtrOf(RootAt(TempTop - 1)));
+      F := RootAt(TempTop - 3);
+      V := RootAt(TempTop - 4);
+      PopRoots(4);
+      G^.Aux1 := F;
+      G^.Aux2 := MkPtr(E);
+      { SaveSuspension's state at the start: this (the object), the rest undefined (NewValueArray's) }
+      E^.Len := MR + 4;
+      E^.Data[0] := V;
+      E^.Data[MR] := MkInt(-1);
+      E^.Data[MR + 1] := MkInt(Live);
+      E^.Data[MR + 2] := MkInt(0);
+      E^.Data[MR + 3] := MkInt(0);
+      if (E^.Hdr.Flags and (cfOld or cfRemembered)) = cfOld then Remember(@E^.Hdr);
+      G^.Pad := T^.EntryPC + 1;
+      G^.OFlags := 0;   { suspended at its start }
+      It := MkPtr(G);
+      if GenIterationIntact(G) then
+      begin
+        NextM := GenNextFn;
+        Exit(True);
+      end;
+      PushRoot(It);
+      Result := GetV(It, AtomNext, NextM);
+      It := RootAt(TempTop - 1);
+      PopRoots(1);
+      Exit;
+    end;
+  end;
+  { GetIteratorRec's rest }
+  if not IsCallable(F) then
+  begin
+    PopRoots(1);
+    Exit(ThrowNotIterable(V, ''));
+  end;
+  if not CallValue(F, RootAt(TempTop - 1), nil, 0, It) then begin PopRoots(1); Exit(False); end;
+  PopRoots(1);
+  if not IsObject(It) then Exit(ThrowTypeError('iterator is not an object'));
+  PushRoot(It);
+  Result := GetV(It, AtomNext, NextM);
+  It := RootAt(TempTop - 1);
+  PopRoots(1);
+end;
+
 { compiled code's opGenStart (the instruction before PC) in a frame XJitCall pushed, its parameters evaluated: the
   generator made as the interpreter's opGenStart makes it (the function's prototype property, else the intrinsic),
   suspended at its start (SaveSuspension, which pops the frame), into the frame's RetIdx; XJitCall restores the
   caller's StackTop. Not for an async generator }
+procedure OptMaybe(Fr: PFrame; PC: Integer); noinline; forward;
+
 procedure XJitGenStart(Fr: PFrame; PC: Integer);
 var V: TValue; E: PValueArray; O: PObj; Tpl: PFuncTemplate;
 begin
   Tpl := Fr^.Tpl;
   Fr^.PC := PC;
+  { the template's count ran out at its entry (OptMaybe leaves a generator's for here): a region at the body's
+    first resumption, compiled from the frame before anything is allocated }
+  if (Tpl^.Opt <> nil) and (POptInfo(Tpl^.Opt)^.Count <= 0) then OptMaybe(Fr, PC);
   V := FunctionPrototypeOf(Fr^.Closure);
   if not IsObject(V) then V := GeneratorProto;
   PushRoot(V);
@@ -1782,6 +1868,16 @@ begin
       if Result then VStack[Fr^.Base + A] := V;
       Exit;
     end;
+  end
+  else if IsObject(VA) and IsPtr(VB) and (PCell(PtrOf(VB))^.Kind = ckSymbol) then
+  begin
+    { a symbol as the key (data[Symbol.asyncIterator]): its key (ToPropKey's) through the same cache }
+    Result := KeyedMegaGet(ObjOf(VA), VA, PStr(PPointer(PByte(PtrOf(VB)) + 16)^), V, Done);
+    if Done then
+    begin
+      if Result then VStack[Fr^.Base + A] := V;
+      Exit;
+    end;
   end;
   if not GetElemV(VA, VB, V) then Exit(False);
   VStack[Fr^.Base + A] := V;
@@ -2428,9 +2524,23 @@ begin
   Result := True;
 end;
 
+{ opDefPropC (the interpreter's case: a computed key's data property on the object literal in R[A], the key in
+  R[B] and the value in R[C]; an integer key on an array literal is its element) }
+function JH_DefPropComputed(Fr: PFrame; I: QWord): Boolean;
+var A: Integer; VB: TValue; Key: PStr;
+begin
+  A := Fr^.Base + Integer((I shr 8) and $FFFF);
+  VB := VStack[Fr^.Base + Integer((I shr 24) and $FFFF)];
+  if IsInt(VB) and (ObjOf(VStack[A])^.OKind = okArray) then
+    Exit(SetElemV(VStack[A], VB, VStack[Fr^.Base + Integer(I shr 40)]));
+  if not ToPropKey(VB, Key) then Exit(False);
+  DefineOwn(VStack[A], Key, VStack[Fr^.Base + Integer(I shr 40)], pfDefault);
+  Result := True;
+end;
+
 { GetIter (JH_Misc's case on its own: JH_Misc's string temporaries give each of its calls an exception frame) }
 function JH_GetIter(Fr: PFrame; I: QWord): Boolean;
-var V, It, NextM: TValue; A: Integer;
+var V, It, NextM: TValue; A: Integer; Handled: Boolean;
 begin
   V := VStack[Fr^.Base + Integer((I shr 24) and $FFFF)];
   { a generator or a Map or Set with the intrinsics in place first (GetIteratorRec's cases, without its others) }
@@ -2441,6 +2551,11 @@ begin
   end
   else if IsObject(V) and (ObjOf(V)^.OKind in [okMap, okSet]) and Assigned(MapSetIterHook) and
      MapSetIterHook(V, It, NextM) then
+  else if IsObject(V) and (ObjOf(V)^.OKind = okPlain) and not MultiRealmAny then
+  begin
+    if not JitGetIterPlain(V, It, NextM, Handled) then Exit(False);
+    if not Handled and not GetIteratorRec(V, It, NextM) then Exit(False);
+  end
   else if not GetIteratorRec(V, It, NextM) then Exit(False);
   A := Fr^.Base + Integer((I shr 8) and $FFFF);
   VStack[A] := It;
@@ -4227,6 +4342,7 @@ begin
       EmitHelper(@JH_Arith, PC, I);
     opInstanceof: EmitHelper(@JH_InstanceOf, PC, I);
     opSetFnName: EmitHelper(@JH_SetFnName, PC, I);
+    opDefPropC: EmitHelper(@JH_DefPropComputed, PC, I);
     opGetIter: EmitHelper(@JH_GetIter, PC, I);
     opForIn, opIn, opArrPush, opArrHole, opClose, opToStr, opRegExp, opPrivIn:
       EmitHelper(@JH_Misc, PC, I);

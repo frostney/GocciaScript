@@ -7658,6 +7658,28 @@ begin
       Exit(True);
     end;
   end;
+  { a next() at a suspension whose next instruction returns (the body's last yield), with no handler, no captured
+    register and nothing counted per instruction: the generator completes with that value, without the frame }
+  if (Mode = 0) and (G^.OKind = okGenerator) and not (ProfilingAny or CoverageOn or ProfileOn or InstrCounted) then
+  begin
+    T := PFuncTemplate(ObjOf(G^.Aux1)^.Native);
+    State := PValueArray(PtrOf(G^.Aux2));
+    if (IntOf(State^.Data[T^.MaxRegs + 2]) = 0) and (IntOf(State^.Data[T^.MaxRegs + 3]) = 0) and
+       (IntOf(State^.Data[T^.MaxRegs]) >= -1) and (TOp(T^.Code[G^.Pad] and $FF) in [opRet, opRetUndef]) then
+    begin
+      if TOp(T^.Code[G^.Pad] and $FF) = opRetUndef then Value := VUndefined
+      else
+      begin
+        J := Integer((T^.Code[G^.Pad] shr 8) and $FFFF);
+        if J = IntOf(State^.Data[T^.MaxRegs]) then Value := Arg
+        else if J < IntOf(State^.Data[T^.MaxRegs + 1]) then Value := State^.Data[J]
+        else Value := VUndefined;
+      end;
+      GenDone(G);
+      Done := True;
+      Exit(True);
+    end;
+  end;
   { a resumption from native code (next, return, throw) nests the interpreter: refused at the re-entry floor with
     the generator left as it was }
   if ReentryTooDeep then
@@ -8831,10 +8853,54 @@ end;
 
 { FastLoop's opClosure (as Execute's): the closure of the running frame's child template Idx in R[A] }
 procedure XFastClosure(Fr: PFrame; R: PValue; A: NativeInt; Idx: Integer); noinline;
-var T: PFuncTemplate; NP, J, NP2: Integer; Ups: PValueArray; V: TValue; O: PObj;
+var T: PFuncTemplate; NP, J, NP2: Integer; Ups: PValueArray; V: TValue; O: PObj; Shape: PShape;
 begin
   T := Fr^.Tpl^.Children[Idx];
   NP := Length(T^.Upvals);
+  { the captures first (an open upvalue may allocate), held as roots; then both cells in one bump (NewClosure's
+    shape and fields), else the cells one at a time }
+  if not GCVerify and (NP <= 16) then
+  begin
+    for J := 0 to NP - 1 do
+      if T^.Upvals[J].FromParentLocal then PushRoot(FindOrOpenUpval(Fr^.Base + T^.Upvals[J].Index))
+      else PushRoot(PValueArray(PtrOf(ObjOf(Fr^.Closure)^.Aux2))^.Data[T^.Upvals[J].Index]);
+    if not (T^.IsGenerator or T^.IsAsync) or (GenFunctionShape = nil) then Shape := FunctionShape
+    else if T^.IsGenerator and T^.IsAsync then Shape := AsyncGenFunctionShape
+    else if T^.IsGenerator then Shape := GenFunctionShape
+    else Shape := AsyncFunctionShape;
+    O := NewClosurePair(Shape, NP, Ups);
+    if O = nil then
+    begin
+      { (a collection while the cells are made: the captures are roots) }
+      if NP > 0 then
+      begin
+        Ups := NewValueArray(NP);
+        Ups^.Len := NP;
+        PushRoot(MkPtr(Ups));
+        O := NewObject(Shape, 3, okFunction);
+        Ups := PValueArray(PtrOf(RootAt(TempTop - 1)));
+        PopRoots(1);
+      end
+      else O := NewObject(Shape, 3, okFunction);
+    end;
+    if NP > 0 then
+    begin
+      { (the array is no older than the object: young values need no barrier in either) }
+      for J := 0 to NP - 1 do Ups^.Data[J] := RootAt(TempTop - NP + J);
+      PopRoots(NP);
+      if (Ups^.Hdr.Flags and cfOld) <> 0 then
+        for J := 0 to NP - 1 do WriteBarrier(@Ups^.Hdr, Ups^.Data[J]);
+      O^.Aux2 := MkPtr(Ups);
+      if (O^.Hdr.Flags and cfOld) <> 0 then WriteBarrier(@O^.Hdr, O^.Aux2);
+    end;
+    O^.Native := T;
+    O^.Pad := UInt32(CurRealm) shl REALM_SHIFT;
+    if T^.IsArrow then O^.OFlags := O^.OFlags or 4;
+    O^.Slots[0] := MkInt(T^.Length);
+    O^.Slots[1] := MkPtr(T^.Name);
+    R[A] := MkPtr(O);
+    Exit;
+  end;
   if NP > 0 then
   begin
     Ups := NewValueArray(NP);

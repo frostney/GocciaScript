@@ -9437,8 +9437,8 @@ begin
         end;
     end;
   end;
-  { PC 0 or a loop's header (a backward jump's target) }
-  if PC <> 0 then
+  { PC 0, a loop's header (a backward jump's target) or a generator's first resumption (after its opGenStart) }
+  if (PC <> 0) and (OOpOf(OT^.Code[PC - 1]) <> opGenStart) then
   begin
     R := -1;
     for K := PC to OT^.CodeLen - 1 do
@@ -9520,6 +9520,8 @@ function OIsEntry(T: PFuncTemplate; PC: Integer): Boolean;
 var K: Integer;
 begin
   if PC = 0 then Exit(True);
+  { a generator's first resumption (the instruction after its opGenStart): XJitGenStart asks there }
+  if OOpOf(T^.Code[PC - 1]) = opGenStart then Exit(True);
   for K := PC to T^.CodeLen - 1 do
     if (OOpOf(T^.Code[K]) = opJmp) and (K + 1 + OC(T^.Code[K]) = PC) then Exit(True);
   Result := False;
@@ -9615,6 +9617,9 @@ begin
     if Info^.Recompiles > 4 then begin T^.Opt := nil; Exit; end;
   end;
   if Info^.Count > 0 then Exit;
+  { a generator's entry: its region would end at its opGenStart; the count stays run out for XJitGenStart, which
+    asks at the body's first resumption with the frame as the body starts (a compiled opGenStart: not async) }
+  if (PC = 0) and T^.IsGenerator and not T^.IsAsync then Exit;
   { not a region's entry (the count ran out where the interpreter came back in, after a call): asked again at the
     next count-down point, no attempt counted }
   if not OIsEntry(T, PC) then

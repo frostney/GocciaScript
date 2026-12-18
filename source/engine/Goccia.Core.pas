@@ -509,6 +509,7 @@ threadvar
 function NewObject(Shape: PShape; InlineCap: Integer; OKind: Byte): PObj;
 function NewPlainObject(Proto: TValue; InlineCap: Integer): PObj;
 function NewValueArray(Cap: Integer): PValueArray;
+function NewClosurePair(Shape: PShape; NP: Integer; out Ups: PValueArray): PObj;
 function NewArray(Len: Integer; Cap: Integer): PObj;
 { a module's cell table (okModCells) of N slots, each with no cell yet }
 function NewModCells(N: Integer): PObj;
@@ -3087,6 +3088,50 @@ begin
   Result^.Cap := Cap;
   Result^.Len := 0;
   FillUndefined(@Result^.Data[0], Cap);
+end;
+
+{ a closure's two cells bumped from the nursery together (nil when they do not fit, or allocation is counted or
+  stressed): its upvalue array of NP values (Len NP, the values the caller's to store; none for NP 0) and its
+  function object of three inline slots (undefined), as NewValueArray and NewObject make them }
+function NewClosurePair(Shape: PShape; NP: Integer; out Ups: PValueArray): PObj;
+var SzU, Sz: SizeInt; P: PByte;
+begin
+  Ups := nil;
+  Result := nil;
+  if NP > 0 then SzU := (SizeOf(TValueArray) - SizeOf(TValue) + NP * SizeOf(TValue) + 7) and not 7 else SzU := 0;
+  Sz := (SizeOf(TObj) - SizeOf(TValue) + 3 * SizeOf(TValue) + 7) and not 7;
+  if GCStress or CountObjects or (NurseryTop + SzU + Sz > NurseryLimit) then Exit;
+  P := NurseryTop;
+  Inc(NurseryTop, SzU + Sz);
+  if NP > 0 then
+  begin
+    Ups := PValueArray(P);
+    Ups^.Hdr.Size := SzU;
+    Ups^.Hdr.Kind := ckValueArray;
+    Ups^.Hdr.Flags := 0;
+    Ups^.Hdr.Extra := 0;
+    Ups^.Cap := NP;
+    Ups^.Len := NP;
+    Inc(P, SzU);
+  end;
+  Result := PObj(P);
+  Result^.Hdr.Size := Sz;
+  Result^.Hdr.Kind := ckObject;
+  Result^.Hdr.Flags := 0;
+  Result^.Hdr.Extra := 0;
+  Result^.Shape := Shape;
+  Result^.Elements := nil;
+  Result^.Overflow := nil;
+  Result^.Native := nil;
+  Result^.Aux1 := VUndefined;
+  Result^.Aux2 := VUndefined;
+  Result^.InlineCap := 3;
+  Result^.OKind := okFunction;
+  Result^.OFlags := 0;
+  Result^.Pad := 0;
+  Result^.Slots[0] := VUndefined;
+  Result^.Slots[1] := VUndefined;
+  PValue(PByte(@Result^.Slots[0]) + 2 * SizeOf(TValue))^ := VUndefined;
 end;
 
 function NewArray(Len: Integer; Cap: Integer): PObj;
