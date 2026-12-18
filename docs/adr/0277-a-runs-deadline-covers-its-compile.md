@@ -53,7 +53,7 @@ and run with no frame to take an error.
 - The deadline is still not looked at inside some linear passes over the source: the newline normalization and line
   split before the parse, and the copy of the source lines after it. Each takes a fraction of the parse's time and the
   next phase looks at the deadline when it starts. A native data file's parse (a `.json` import) does not look at it
-  either.
+  either ([#2993](https://github.com/frostney/GocciaScript/issues/2993)).
 - The time before the clock starts, the engine's boot, the host's setup and the host environment module's own window,
   stays outside the entry's limit.
 - `CompileLimitHook` is the second hook from code below the engine to the VM's limits. ADR 0207's rule otherwise
