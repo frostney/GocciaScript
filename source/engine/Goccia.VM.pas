@@ -4613,8 +4613,17 @@ var C, N: TValue; Nm: UnicodeString; I: Integer;
 begin
   Nm := 'Object';
   if IsObject(Obj) and (ObjOf(Obj)^.OKind <> okProxy) and DataPropertyOf(ObjOf(Obj), AtomConstructor, C) and
-     IsObject(C) and DataPropertyOf(ObjOf(C), AtomName, N) and IsString(N) and (StrOf(N)^.Len > 0) then
-    Nm := StrToUnicode(StrOf(N));
+     IsObject(C) then
+  begin
+    // a prelude interface object (DOMException, Blob, File) is a Proxy whose name Host_NameProxy recorded; a
+    // script's own Proxy carries no record and keeps the fallback
+    if ObjOf(C)^.OKind = okProxy then
+    begin
+      if ObjOf(C)^.Native <> nil then Nm := StrToUnicode(PStr(ObjOf(C)^.Native));
+    end
+    else if DataPropertyOf(ObjOf(C), AtomName, N) and IsString(N) and (StrOf(N)^.Len > 0) then
+      Nm := StrToUnicode(StrOf(N));
+  end;
   SetFailNameLen := Length(Nm);
   if SetFailNameLen > 64 then SetFailNameLen := 64;
   for I := 0 to SetFailNameLen - 1 do SetFailName[I] := Nm[I + 1];
