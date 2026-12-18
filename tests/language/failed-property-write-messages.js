@@ -270,4 +270,151 @@ describe("failed property write messages", () => {
     }
     expect(messageOf(() => { "abc".plain = 1; })).toBe("Cannot set property on non-object");
   });
+
+  test("a DOMException instance names DOMException in a getter-only message", () => {
+    const e = new DOMException("m");
+    expect(messageOf(() => { e.name = "x"; })).toBe("Cannot set property name of #<DOMException> which has only a getter");
+    expect(messageOf(() => { e.code = 5; })).toBe("Cannot set property code of #<DOMException> which has only a getter");
+    expect(messageOf(() => { e.message = "x"; })).toBe("Cannot set property message of #<DOMException> which has only a getter");
+  });
+
+  test("an object inheriting a DOMException names DOMException in a getter-only message", () => {
+    const o = Object.create(new DOMException("m"));
+    expect(messageOf(() => { o.name = "x"; })).toBe("Cannot set property name of #<DOMException> which has only a getter");
+  });
+
+  test("DOMException.prototype names DOMException in a getter-only message", () => {
+    expect(messageOf(() => { DOMException.prototype.name = "x"; })).toBe(
+      "Cannot set property name of #<DOMException> which has only a getter"
+    );
+  });
+
+  test("a Blob instance names Blob in a getter-only message", () => {
+    const b = new Blob(["a"]);
+    expect(messageOf(() => { b.size = 3; })).toBe("Cannot set property size of #<Blob> which has only a getter");
+    expect(messageOf(() => { b.type = "x"; })).toBe("Cannot set property type of #<Blob> which has only a getter");
+  });
+
+  test("an object inheriting a Blob names Blob in a getter-only message", () => {
+    const o = Object.create(new Blob(["a"]));
+    expect(messageOf(() => { o.size = 3; })).toBe("Cannot set property size of #<Blob> which has only a getter");
+  });
+
+  test("Blob.prototype names Blob in a getter-only message", () => {
+    expect(messageOf(() => { Blob.prototype.size = 3; })).toBe("Cannot set property size of #<Blob> which has only a getter");
+  });
+
+  test("a File instance names File in a getter-only message", () => {
+    const f = new File(["a"], "f.txt");
+    expect(messageOf(() => { f.name = "g"; })).toBe("Cannot set property name of #<File> which has only a getter");
+    expect(messageOf(() => { f.lastModified = 1; })).toBe("Cannot set property lastModified of #<File> which has only a getter");
+  });
+
+  test("an object inheriting a File names File in a getter-only message", () => {
+    const o = Object.create(new File(["a"], "f.txt"));
+    expect(messageOf(() => { o.name = "g"; })).toBe("Cannot set property name of #<File> which has only a getter");
+  });
+
+  test("File.prototype names File in a getter-only message", () => {
+    expect(messageOf(() => { File.prototype.name = "g"; })).toBe("Cannot set property name of #<File> which has only a getter");
+  });
+
+  test("a non-extensible DOMException instance names DOMException in a prototype-change message", () => {
+    const e = Object.preventExtensions(new DOMException("m"));
+    expect(messageOf(() => { e.__proto__ = {}; })).toBe("#<DOMException> is not extensible");
+  });
+
+  test("a non-extensible Blob instance names Blob in a prototype-change message", () => {
+    const b = Object.preventExtensions(new Blob(["a"]));
+    expect(messageOf(() => { b.__proto__ = {}; })).toBe("#<Blob> is not extensible");
+  });
+
+  test("a non-extensible File instance names File in a prototype-change message", () => {
+    const f = Object.preventExtensions(new File(["a"], "f.txt"));
+    expect(messageOf(() => { f.__proto__ = {}; })).toBe("#<File> is not extensible");
+  });
+
+  test("a non-extensible object inheriting a DOMException names DOMException in a prototype-change message", () => {
+    const o = Object.preventExtensions(Object.create(new DOMException("m")));
+    expect(messageOf(() => { o.__proto__ = {}; })).toBe("#<DOMException> is not extensible");
+  });
+
+  test("a non-extensible object inheriting a Blob names Blob in a prototype-change message", () => {
+    const o = Object.preventExtensions(Object.create(new Blob(["a"])));
+    expect(messageOf(() => { o.__proto__ = {}; })).toBe("#<Blob> is not extensible");
+  });
+
+  test("a non-extensible object inheriting a File names File in a prototype-change message", () => {
+    const o = Object.preventExtensions(Object.create(new File(["a"], "f.txt")));
+    expect(messageOf(() => { o.__proto__ = {}; })).toBe("#<File> is not extensible");
+  });
+
+  test("an Event keeps its own name in a getter-only message", () => {
+    expect(messageOf(() => { new Event("x").type = "y"; })).toBe("Cannot set property type of #<Event> which has only a getter");
+  });
+
+  test("a URL keeps its own name in a getter-only message", () => {
+    expect(messageOf(() => { new URL("https://a.example/").origin = "x"; })).toBe(
+      "Cannot set property origin of #<URL> which has only a getter"
+    );
+  });
+
+  test("a Map keeps its own name in a getter-only message", () => {
+    expect(messageOf(() => { new Map().size = 2; })).toBe("Cannot set property size of #<Map> which has only a getter");
+  });
+
+  test("a non-extensible Map keeps its own name in a prototype-change message", () => {
+    const m = Object.preventExtensions(new Map());
+    expect(messageOf(() => { m.__proto__ = {}; })).toBe("#<Map> is not extensible");
+  });
+
+  test("a subclass of DOMException keeps its own name in a getter-only message", () => {
+    class T extends DOMException { get k() { return 1; } }
+    expect(messageOf(() => { new T("m").k = 2; })).toBe("Cannot set property k of #<T> which has only a getter");
+    expect(messageOf(() => { new T("m").name = "x"; })).toBe("Cannot set property name of #<T> which has only a getter");
+  });
+
+  // an object whose constructor is a script's own Proxy, and the traps that Proxy ran
+  const withOwnProxyConstructor = () => {
+    const calls = [];
+    const traps = {
+      get(t, k) { calls.push("get"); return t[k]; },
+      has(t, k) { calls.push("has"); return k in t; },
+      getOwnPropertyDescriptor(t, k) { calls.push("getOwnPropertyDescriptor"); return Object.getOwnPropertyDescriptor(t, k); },
+    };
+    const Named = () => {};
+    const o = { get g() { return 1; } };
+    Object.defineProperty(o, "constructor", { value: new Proxy(Named, traps), configurable: true });
+    return { o, calls };
+  };
+
+  test("a script's own Proxy as constructor keeps the fallback in a getter-only message and runs no trap", () => {
+    const { o, calls } = withOwnProxyConstructor();
+    expect(messageOf(() => { o.g = 2; })).toBe("Cannot set property g of #<Object> which has only a getter");
+    expect(calls).toEqual([]);
+  });
+
+  test("a script's own Proxy as constructor keeps the fallback in a prototype-change message and runs no trap", () => {
+    const { o, calls } = withOwnProxyConstructor();
+    Object.preventExtensions(o);
+    expect(messageOf(() => { o.__proto__ = {}; })).toBe("#<Object> is not extensible");
+    expect(calls).toEqual([]);
+  });
+
+  // The three tests below make an interface's prototype non-extensible, which lasts until this file's engine ends,
+  // so they stay last in the file.
+  test("a non-extensible DOMException.prototype names DOMException in a prototype-change message", () => {
+    Object.preventExtensions(DOMException.prototype);
+    expect(messageOf(() => { DOMException.prototype.__proto__ = {}; })).toBe("#<DOMException> is not extensible");
+  });
+
+  test("a non-extensible Blob.prototype names Blob in a prototype-change message", () => {
+    Object.preventExtensions(Blob.prototype);
+    expect(messageOf(() => { Blob.prototype.__proto__ = {}; })).toBe("#<Blob> is not extensible");
+  });
+
+  test("a non-extensible File.prototype names File in a prototype-change message", () => {
+    Object.preventExtensions(File.prototype);
+    expect(messageOf(() => { File.prototype.__proto__ = {}; })).toBe("#<File> is not extensible");
+  });
 });
