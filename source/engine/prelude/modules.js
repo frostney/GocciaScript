@@ -16,7 +16,8 @@
   const StringPrototypeStartsWith = uncurryThis(String.prototype.startsWith), StringPrototypeIncludes = uncurryThis(String.prototype.includes);
   const StringPrototypeSplit = uncurryThis(String.prototype.split), StringPrototypeCharCodeAt = uncurryThis(String.prototype.charCodeAt);
   const ArrayPrototypeJoin = uncurryThis(Array.prototype.join), ArrayPrototypePop = uncurryThis(Array.prototype.pop);
-  const RegExpPrototypeExec = uncurryThis(RegExp.prototype.exec);
+  // RegExp.prototype.exec that leaves RegExp.$1, lastMatch and the others as the script's last match set them (#2649)
+  const RegExpPrototypeExec = n.regexpExec;
   const taBuffer = uncurryThis(Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), 'buffer').get);
   const transferToImmutable = uncurryThis(ArrayBuffer.prototype.transferToImmutable);
   // a list append that defines the index (a setter on Array.prototype must not see it)

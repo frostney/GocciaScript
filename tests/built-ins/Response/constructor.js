@@ -79,6 +79,16 @@ describe("Response constructor", () => {
     expect(seen).toEqual(["keep", "keep", 1]);
   });
 
+  // #2649: a headers init runs Headers' name, value and ByteString checks
+  test("leaves the script's RegExp match state alone when it checks its headers", () => {
+    /(keep)/.exec("xkeepx");
+    new Response("body", { headers: { "X-Custom": "value" } });
+    let refused = 0;
+    try { new Response(null, { headers: { "X-Custom": "Ā" } }); } catch (e) { refused = refused + 1; }
+    const seen = [RegExp.$1, RegExp.lastMatch, RegExp.input, refused];
+    expect(seen).toEqual(["keep", "keep", "xkeepx", 1]);
+  });
+
   test("accepts statusText in init", () => {
     const r = new Response(null, { status: 404, statusText: "Not Found" });
     expect(r.statusText).toBe("Not Found");

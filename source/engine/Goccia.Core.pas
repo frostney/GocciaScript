@@ -291,10 +291,12 @@ var
   GCDescribeNative: function(P: Pointer): string = nil;   { names a function template in GC diagnostics }
   GCVerify: Boolean = False;
 threadvar
-  { execution limits (Goccia.VM LimitsArm): Interrupt is set, by the timeout thread or the instruction count, once a
-    limit is spent; from then on every back edge and call aborts, Aborting is set and no handler runs (catch or
+  { execution limits (Goccia.VM LimitsArm): Interrupt is set once a limit is spent or the host's abort handle asks:
+    by the timeout thread, by the engine thread where it reads the clock (FireLimitTimerIfDue: a compile's look at
+    its limits, and the poll a host without threads makes), by the instruction count, by a memory refusal or by
+    that handle; from then on every back edge and call aborts, Aborting is set and no handler runs (catch or
     finally) until the run is over. AbortKind: 0 none, 1 timeout, 2 instruction limit,
-    3 memory limit (GCLimitHook). }
+    3 memory limit (GCLimitHook), 4 the host's cancellation. }
   Interrupt: LongInt;
   Aborting: Boolean;
   AbortKind: Integer;

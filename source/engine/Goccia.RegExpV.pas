@@ -27,6 +27,10 @@ procedure RegExpLegacyMute;
 procedure RegExpLegacyUnmute;
 { the running realm's legacy state as before any match: a host's install leaves none of its own behind }
 procedure RegExpLegacyReset;
+{ internalExec(re, s): RegExpBuiltinExec, as RegExp.prototype.exec runs it, with no change to RegExp.$1, input,
+  lastMatch or the others. The preludes' own matches (Headers' validation, atob, the JSON5 and JSONL parsers, Intl's
+  number strings) run on it: a built-in's call leaves the script's last match as the script left it (#2649) }
+function RegExpInternalExec(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 
 implementation
 
@@ -765,6 +769,21 @@ begin
   if not IsRegExpV(Args[0]) then Exit(ThrowTypeError('RegExp.prototype.exec called on an incompatible receiver'));
   if not StrArg(Args, Argc, 1, S) then Exit(False);
   Result := BuiltinExec(Args[0], S, True, Res, M);
+end;
+
+{ the receiver is not read: the preludes call it as a plain function. A muted match records nothing (RecordLegacy) }
+function RegExpInternalExec(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var S: PStr; M: Boolean; L: PLegacy;
+begin
+  if not IsRegExpV(Arg(Args, Argc, 1)) then Exit(ThrowTypeError('regexpExec called without a RegExp'));
+  if not StrArg(Args, Argc, 2, S) then Exit(False);
+  L := Legacy;
+  Inc(L^.Mute);
+  try
+    Result := BuiltinExec(Args[1], S, True, Res, M);
+  finally
+    Dec(L^.Mute);
+  end;
 end;
 
 { 22.2.6.16 RegExp.prototype.test ( S ): the builtin exec for an unmodified RegExp, else the prelude's }

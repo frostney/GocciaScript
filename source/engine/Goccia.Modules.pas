@@ -25,7 +25,8 @@ function AbstractModuleSourceIntrinsic: TValue;
   0 when it is a parse or link (resolution) error, 1 an evaluation error }
 function RunModuleFile(const Path: UnicodeString; var Phase: Integer): Boolean;
 { a module a host evaluates before its entry (a globals module, a module manifest): loaded, linked and evaluated
-  (its top-level await settled through the microtasks), its namespace in NS; the jobs it leaves are the entry's }
+  (its top-level await settled through the microtasks and the host's ModuleHostTaskHook tasks), its namespace in NS;
+  the jobs it leaves are the entry's }
 function EvaluateModuleNamespace(const Path: UnicodeString; var NS: TValue): Boolean;
 { whether the entry RunModuleFile ran is still evaluating: its top-level await waits on what nothing settled }
 function EntryEvaluationPending: Boolean;
@@ -93,6 +94,9 @@ var JSONExportsHook: function(V: TValue; var Exp: TValue): Boolean = nil;
 { the specifier the module at Path was first imported by, which names it in a load error instead of a host path
   (ADR 0108); nil: Path itself }
 var ModuleSpecifierHook: function(const Path: UnicodeString): UnicodeString = nil;
+{ the host's tasks a module it evaluates before its entry may wait on, which need no event loop turn (a data: URL's
+  fetch task, ADR 0284): runs the next one, Ran telling whether one ran; False when script failed. nil: none }
+var ModuleHostTaskHook: function(out Ran: Boolean): Boolean = nil;
 { this thread's host resolution hook (nil: none) }
 procedure SetHostResolveHook(Hook: THostResolveHook);
 { Spec as an import in Referrer resolves it: a host module's key, or an absolute path }
@@ -2545,12 +2549,17 @@ begin
 end;
 
 function EvaluateModuleNamespace(const Path: UnicodeString; var NS: TValue): Boolean;
-var M: TModRec; P, R: TValue;
+var M: TModRec; P, R: TValue; Ran: Boolean;
 begin
   if not LoadAndLink(ResolvePath(Path, ''), M) then Exit(False);
   PushRoot(EvaluateModule(M));
-  if PromiseStatus(RootAt(TempTop - 1), R) = 0 then
+  while PromiseStatus(RootAt(TempTop - 1), R) = 0 do
+  begin
     if not RunMicrotasks then begin PopRoots(1); Exit(False); end;
+    if (PromiseStatus(RootAt(TempTop - 1), R) <> 0) or not Assigned(ModuleHostTaskHook) then Break;
+    if not ModuleHostTaskHook(Ran) then begin PopRoots(1); Exit(False); end;
+    if not Ran then Break;
+  end;
   P := RootAt(TempTop - 1);
   PopRoots(1);
   case PromiseStatus(P, R) of

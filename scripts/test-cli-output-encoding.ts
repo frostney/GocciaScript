@@ -287,12 +287,23 @@ export function verifySourceInputEncoding(): void {
  * failure's code frame from the file and from a module it imports) and the report files (the test, benchmark and
  * test262 reports, the benchmark report as text and console text, coverage as JSON and LCOV from GocciaRunner and as
  * JSON from GocciaTestRunner, the profile as JSON and as collapsed stacks, GocciaRunner's and GocciaBundler's source
- * maps). Console text on stdout stays in the locale's code page, which a last check shows. On Windows, where there is
- * no locale variable, the default run is the only one. */
+ * maps, --log, --audit-log, and --diff-file as JSON and as a unified diff). GocciaRunner's JSON error envelope for a
+ * failure outside any script keeps a file name given on the command line as the locale reads it (not under C, which has
+ * no non-ASCII character, and not on Windows). Console text on stdout stays in the locale's code page, which a last
+ * check shows. On Windows, where there is no locale variable, the default run is the only one. */
 export function verifyReportEncoding(): void {
   const locales = process.platform === "win32" ? [undefined]
     : [undefined, "C.UTF-8", ASCII_LOCALE.LC_ALL, LATIN1_LOCALE.LC_ALL];
   const utf8 = new TextDecoder("utf-8", { fatal: true });
+  // the environment with no locale variable but LC_ALL, when one is given
+  const localeEnv = (locale?: string) => {
+    const env = { ...process.env };
+    delete env.LANG;
+    delete env.LC_CTYPE;
+    delete env.LC_ALL;
+    if (locale !== undefined) env.LC_ALL = locale;
+    return env;
+  };
   const tmp = mkdtemp("goccia-report-encoding-");
   let failures = 0;
   try {
@@ -320,6 +331,8 @@ export function verifyReportEncoding(): void {
     // coverage names an arrow function nothing, so the fixture declares its function
     write("named.js", "function café() { return 1; }\ncafé();\n");
     write("view.jsx", 'const h = (tag, props, ...kids) => kids.join("");\nconsole.log(<p>ü 中 😀</p>);\n');
+    // the audit log's net.dispatch subject is the URL as the script wrote it; nothing listens on the port
+    write("net.js", 'try { await fetch("http://127.0.0.1:9/café/中"); } catch { console.log("refused"); }\n');
     const suite = join(tmp, "suite");
     mkdirSync(join(suite, "harness"), { recursive: true });
     mkdirSync(join(suite, "test", "language"), { recursive: true });
@@ -424,13 +437,22 @@ export function verifyReportEncoding(): void {
         [TEST262RUNNER, "--suite-dir", suite, "--categories", "language", "--jobs=1", "--output", join(tmp, "t262.json")],
         { file: "t262.json" }, (t) => [...new Set(JSON.parse(t).results.map((r: { message: string }) => r.message))],
         ["Error: pas trouvé: 中 😀"]],
+      ["GocciaRunner --log=<file>", [RUNNER, "--log=console.log", "out.js"], { file: "console.log" },
+        (t) => t.split(/\r?\n/).filter(Boolean), ["[log] café ü 中 😀", "[error] Error: é 中"]],
+      ["GocciaRunner --audit-log=<file>, net.dispatch",
+        [RUNNER, "--allow-net=127.0.0.1", "--audit-log=audit.jsonl", "net.js"], { file: "audit.jsonl" },
+        (t) => t.split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line))
+          .filter((event: { kind: string }) => event.kind === "net.dispatch")
+          .map((event: { subject: string }) => event.subject), ["http://127.0.0.1:9/café/中"]],
+      ["GocciaRunner --sandbox --diff-file=<file>.json", [RUNNER, "--sandbox", "--diff-file=changes.json", "two.js"],
+        { file: "changes.json" }, (t) => JSON.parse(t).changes.map((c: { path: string }) => c.path),
+        ["/tree", "/tree/é.txt", "/tree/ü.txt"]],
+      ["GocciaRunner --sandbox --diff-file=<file>.diff", [RUNNER, "--sandbox", "--diff-file=changes.diff", "two.js"],
+        { file: "changes.diff" }, (t) => t.split(/\r?\n/).filter((line) => line.startsWith("+++ ")),
+        ["+++ /tree/é.txt", "+++ /tree/ü.txt"]],
     ];
     for (const locale of locales) {
-      const env = { ...process.env };
-      delete env.LANG;
-      delete env.LC_CTYPE;
-      delete env.LC_ALL;
-      if (locale !== undefined) env.LC_ALL = locale;
+      const env = localeEnv(locale);
       const label = locale === undefined ? "with no locale variable" : `under LC_ALL=${locale}`;
       for (const [name, command, read, pick, expected] of cases) {
         if (read.file) rmSync(join(tmp, read.file), { force: true });
@@ -451,14 +473,36 @@ export function verifyReportEncoding(): void {
         }
       }
     }
+    // A file that is not there fails outside any script, and GocciaRunner reports it in the JSON envelope. Its name
+    // is given as a shell in that locale passes it: UTF-8 bytes, or under ISO-8859-1 é as the one byte E9 and no 中,
+    // which that code page lacks. C has no non-ASCII character, so it is not run there.
+    const envelopes: [string | undefined, string, string][] = [
+      [undefined, "missing-\\303\\251\\344\\270\\255.js", "missing-é中.js"],
+      ["C.UTF-8", "missing-\\303\\251\\344\\270\\255.js", "missing-é中.js"],
+      [LATIN1_LOCALE.LC_ALL, "missing-\\351.js", "missing-é.js"],
+    ];
+    for (const [locale, octal, name] of process.platform === "win32" ? [] : envelopes) {
+      const env = localeEnv(locale);
+      // printf writes the name's bytes, which a JavaScript string argument would give as UTF-8
+      const result = Bun.spawnSync(["/bin/sh", "-c", `exec "$0" --output=json "$(printf '${octal}')"`, resolve(RUNNER)],
+        { cwd: tmp, env, stdout: "pipe", stderr: "pipe", timeout: 60_000 });
+      let got: unknown;
+      try { got = JSON.parse(utf8.decode(result.stdout)).error?.message; } catch (error) {
+        got = `unreadable (${error instanceof Error ? error.message : String(error)})`;
+      }
+      if (result.exitCode !== 1 || got !== `Path not found: ${name}`) {
+        const label = locale === undefined ? "with no locale variable" : `under LC_ALL=${locale}`;
+        console.error(`GocciaRunner --output=json, a missing file's envelope ${label}: ` +
+          `expected ${JSON.stringify(`Path not found: ${name}`)}, got ${JSON.stringify(got)} ` +
+          `(exit ${result.exitCode}, stderr ${result.stderr.toString().slice(0, 300)})`);
+        failures++;
+      }
+    }
     // console text, unlike a report, is written in the locale's code page: é is C3 A9 under a UTF-8 locale, ? under
     // C and E9 under ISO-8859-1, so each locale above took effect
     const consoleBytes: [string, string][] = [["C.UTF-8", "c3a9"], [ASCII_LOCALE.LC_ALL, "3f"], [LATIN1_LOCALE.LC_ALL, "e9"]];
     for (const [locale, expected] of process.platform === "win32" ? [] : consoleBytes) {
-      const env = { ...process.env };
-      delete env.LANG;
-      delete env.LC_CTYPE;
-      env.LC_ALL = locale;
+      const env = localeEnv(locale);
       const result = Bun.spawnSync([resolve(RUNNER), "out.js"], { cwd: tmp, env, stdout: "pipe", stderr: "pipe" });
       const prefix = Buffer.from("caf");
       const got = result.stdout.subarray(0, prefix.length).equals(prefix)
