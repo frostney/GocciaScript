@@ -4528,6 +4528,14 @@ begin
       (a FinalizationRegistry cleanup, a fetch, embedder work) can start a timer ahead of it }
     if IsObject(TimerRearmed) and (ArrayLen(ObjOf(TimerRearmed)) > 0) and IsCallable(SettleTimersV) and
       not CallValue(SettleTimersV, VUndefined, nil, 0, R) then Exit(False);
+    { a fetch task (WHATWG Fetch, queue a fetch task): the response of a request answered without the network, a
+      data: URL's, one task at a time, before the loop waits on any host work, so it waits on no network request,
+      async wait or embedder work; like a fetch that finished, it comes before the timers }
+    if FetchTaskPending then
+    begin
+      if not RunFetchTask then Exit(False);
+      Continue;
+    end;
     HostPending := EmbedderWorkPending;
     if HostPending then
     begin
