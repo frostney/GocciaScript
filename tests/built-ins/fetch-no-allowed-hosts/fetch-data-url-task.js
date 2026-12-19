@@ -31,7 +31,7 @@ describe("the task a data: URL's response comes in", () => {
     await request;
     expect(events.length).toBe(22);
     expect(events[21]).toBe("fetch");
-    expect(events.indexOf("nested")).toBeLessThan(21);
+    expect(events.includes("nested")).toBe(true);
   });
 
   test("runs each response in a task of its own, the microtasks of one before the next", async () => {

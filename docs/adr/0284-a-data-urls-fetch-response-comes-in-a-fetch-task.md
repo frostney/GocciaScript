@@ -39,6 +39,11 @@ requests.
   outstanding, no timer moves the virtual clock, whether or not fetch tasks ran meanwhile.
 - A run that fails or is aborted drops the fetch tasks it left, as it drops its requests, and a test unit that fails
   drops them with its queued jobs and timers, so none of them runs in the next unit.
+- The test runner keeps a test's fetch tasks with that test, as it keeps its timers: after the body, the timer drain
+  (`drainTest`) first runs the fetch tasks waiting, through a task queued behind them, so it waits on no network
+  request; a test that times out drops the fetch tasks it queued, as it lets go of its requests.
+- A module the host evaluates before its entry (a `--globals` module) settles its top-level await through the
+  microtasks and the fetch tasks, so it can still await a `data:` fetch (`ModuleHostTaskHook`).
 
 ## Consequences
 

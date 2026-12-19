@@ -928,6 +928,12 @@
     // event loop runs one at a time, each followed by the microtasks it queued, before it waits on any host work
     // (Goccia.Fetch's FetchTaskPending), so they wait on no network request
     const fetchTasks = [];
+    // the test runner's drain (timers.js drainTest): whether a fetch task waits, and a promise a task queued behind
+    // the waiting ones resolves, so the tasks a test left run before it ends without waiting on the network
+    shared.fetchTasks = {
+      pending: () => fetchTasks.length > 0,
+      settled: () => new Promise((resolve) => { append(fetchTasks, resolve); }),
+    };
     const onFetchAbort = (id) => () => {
       const pending = apply(getPending, pendingFetches, [id]);
       if (pending === undefined) return;

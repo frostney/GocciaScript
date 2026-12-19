@@ -44,6 +44,10 @@ function FetchTaskPending: Boolean;
 function RunFetchTask: Boolean;
 { the waiting fetch tasks dropped: a failed run's, or a failed test unit's (what it left must not run in the next) }
 procedure DiscardFetchTasks;
+{ the count of fetch tasks this engine has queued: DiscardFetchTasksFrom(FetchTaskMark) later drops the ones queued
+  since and still waiting }
+function FetchTaskMark: Int64;
+procedure DiscardFetchTasksFrom(Mark: Int64);
 { the id the next request gets: FetchCancelFrom(FetchMark) later cancels every request started since }
 function FetchMark: Integer;
 { the requests started since Mark stop being waited for, as their signals' aborts stop them (fetchCancel): a test
@@ -237,6 +241,8 @@ threadvar
   SettleFn, PendingCompletions: TValue;
   { the prelude's fetch tasks, a JS array of functions (fetchRegister's third argument) }
   FetchTasks: TValue;
+  { the fetch tasks that left the queue, run or dropped: with the queue's length, the count ever queued }
+  FetchTasksGone: Int64;
   RootedGen: Integer;
   { the entries' storage, charged against the memory limit }
   Charge: THeapExternalCharge;
@@ -1246,7 +1252,26 @@ end;
 
 procedure DiscardFetchTasks;
 begin
-  if SameEngine(RootedGen) and IsObject(FetchTasks) then ArraySetLength(ObjOf(FetchTasks), 0);
+  DiscardFetchTasksFrom(FetchTasksGone);
+end;
+
+function FetchTaskMark: Int64;
+begin
+  Result := FetchTasksGone;
+  if IsObject(FetchTasks) then Inc(Result, ArrayLen(ObjOf(FetchTasks)));
+end;
+
+procedure DiscardFetchTasksFrom(Mark: Int64);
+var Keep, Len: Int64;
+begin
+  if not SameEngine(RootedGen) or not IsObject(FetchTasks) then Exit;
+  Len := ArrayLen(ObjOf(FetchTasks));
+  { the tasks queued before Mark that still wait are the queue's first ones }
+  Keep := Mark - FetchTasksGone;
+  if Keep < 0 then Keep := 0;
+  if Keep >= Len then Exit;
+  Inc(FetchTasksGone, Len - Keep);
+  ArraySetLength(ObjOf(FetchTasks), Keep);
 end;
 
 { fetchRegister(settle, pending, tasks): the prelude's settle function, called as settle(id, kind, ...): kind 0 a
@@ -1273,6 +1298,7 @@ begin
   SettleFn := VUndefined;
   PendingCompletions := VUndefined;
   FetchTasks := VUndefined;
+  FetchTasksGone := 0;
   if MaxResponseBytes <= 0 then MaxResponseBytes := DEFAULT_MAX_RESPONSE_BODY_BYTES;
   PushRoot(N);
   DefineNative(RootAt(TempTop - 1), 'fetchCheck', Fetch_Check, 1);
@@ -1311,6 +1337,7 @@ end;
 
 function RunFetchTask: Boolean;
 begin
+  if FetchTaskPending then Inc(FetchTasksGone);
   Result := Settle([MkInt(-1), MkInt(4)]);
 end;
 

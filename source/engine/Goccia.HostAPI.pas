@@ -4154,7 +4154,7 @@ function RunEventLoopIn(Intervals: Boolean): Boolean; forward;
   ['timeout'] once the deadline ended it. A file deadline sooner than ms stays the one in force, and ends the run. }
 function Test_CallWithin(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Ms, Outer, Elapsed: Int64; NoOuter, Binding, Ok: Boolean; Start: QWord; R, E: TValue; Status: UnicodeString;
-  Mark: Integer; HostMark: QWord; Work: TEmbedderWork;
+  Mark: Integer; TaskMark: Int64; HostMark: QWord; Work: TEmbedderWork;
 begin
   if (Argc < 1) or not IsCallable(Args[1]) then Exit(ThrowTypeError('callWithin needs a function'));
   Ms := 0;
@@ -4164,6 +4164,7 @@ begin
   Binding := (Ms > 0) and (NoOuter or (Ms < Outer));
   if Binding then LimitsSetDeadline(Ms);
   Mark := FetchMark;
+  TaskMark := FetchTaskMark;
   Work := EmbedderWork;
   HostMark := 0;
   if Work <> nil then HostMark := Work.Mark;
@@ -4187,6 +4188,8 @@ begin
       PopRoots(1);
       Exit(False);
     end;
+    { nor are the fetch tasks it queued run in the next test (ADR 0284); the ones queued before it stay }
+    DiscardFetchTasksFrom(TaskMark);
     if (Work <> nil) and (Work = EmbedderWork) then Work.DiscardFrom(HostMark);
     Status := 'timeout';
   end
@@ -4514,6 +4517,14 @@ begin
   if Due - Now_ < Result then Result := Due - Now_;
 end;
 
+{ Goccia.Modules' ModuleHostTaskHook: a globals module's top-level await can wait on a fetch task (a data: URL's
+  response), which needs no event loop turn }
+function RunModuleFetchTask(out Ran: Boolean): Boolean;
+begin
+  Ran := FetchTaskPending;
+  if Ran then Result := RunFetchTask else Result := True;
+end;
+
 { the async waits' loop returns to the event loop for embedder work or a fetch task (a reaction it ran queued one) }
 function HostWorkOrFetchTaskPending: Boolean;
 begin
@@ -4538,9 +4549,13 @@ begin
     { a fetch task (WHATWG Fetch, queue a fetch task): the response of a request answered without the network, a
       data: URL's, one task at a time, before the loop waits on any host work, so it waits on no network request,
       async wait or embedder work; like a fetch that finished, it comes before the timers. Each wait below returns
-      here once a fetch task is queued. A test file's job that threw took the fetch tasks with it, as it takes the
-      timers }
-    if JobErrorDropsTimers then DiscardFetchTasks;
+      here once a fetch task is queued. A test file's job that threw took the fetch tasks queued before it with it,
+      as it takes the timers }
+    if JobErrorDropsFetchTasks then
+    begin
+      JobErrorDropsFetchTasks := False;
+      DiscardFetchTasks;
+    end;
     if FetchTaskPending then
     begin
       if not RunFetchTask then Exit(False);
@@ -4666,6 +4681,7 @@ begin
     DiscardRejections;
     TakeJobErrors;
     JobErrorDropsTimers := False;
+    JobErrorDropsFetchTasks := False;
     if SameEngine(EventLoopRootedGen) then
     begin
       if IsObject(TimerQueue) then DiscardMapEntries(TimerQueue);
@@ -4922,6 +4938,7 @@ initialization
   RegisterThreadvarCleanup(@GocciaHostAPIThreadvarCleanup);
   { a module load failure records the path its missing module resolved to }
   TakeLoadFailureResolved := @TakeResolveCandidate;
+  ModuleHostTaskHook := @RunModuleFetchTask;
   { SysUtils fills TrueBoolStrs and FalseBoolStrs on the first BoolToStr(B, True), without a lock: fill them here, on
     the main thread before any engine thread starts, so every later call only reads them }
   BoolToStr(True, True);
