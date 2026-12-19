@@ -288,13 +288,22 @@ export function verifySourceInputEncoding(): void {
  * test262 reports, the benchmark report as text and console text, coverage as JSON and LCOV from GocciaRunner and as
  * JSON from GocciaTestRunner, the profile as JSON and as collapsed stacks, GocciaRunner's and GocciaBundler's source
  * maps, --log, --audit-log, and --diff-file as JSON and as a unified diff). GocciaRunner's JSON error envelope for a
- * failure outside any script keeps a file name given on the command line as the locale reads it. Console text on
- * stdout stays in the locale's code page, which a last check shows. On Windows, where there is no locale variable,
- * the default run is the only one. */
+ * failure outside any script keeps a file name given on the command line as the locale reads it (not under C, which has
+ * no non-ASCII character, and not on Windows). Console text on stdout stays in the locale's code page, which a last
+ * check shows. On Windows, where there is no locale variable, the default run is the only one. */
 export function verifyReportEncoding(): void {
   const locales = process.platform === "win32" ? [undefined]
     : [undefined, "C.UTF-8", ASCII_LOCALE.LC_ALL, LATIN1_LOCALE.LC_ALL];
   const utf8 = new TextDecoder("utf-8", { fatal: true });
+  // the environment with no locale variable but LC_ALL, when one is given
+  const localeEnv = (locale?: string) => {
+    const env = { ...process.env };
+    delete env.LANG;
+    delete env.LC_CTYPE;
+    delete env.LC_ALL;
+    if (locale !== undefined) env.LC_ALL = locale;
+    return env;
+  };
   const tmp = mkdtemp("goccia-report-encoding-");
   let failures = 0;
   try {
@@ -443,11 +452,7 @@ export function verifyReportEncoding(): void {
         ["+++ /tree/é.txt", "+++ /tree/ü.txt"]],
     ];
     for (const locale of locales) {
-      const env = { ...process.env };
-      delete env.LANG;
-      delete env.LC_CTYPE;
-      delete env.LC_ALL;
-      if (locale !== undefined) env.LC_ALL = locale;
+      const env = localeEnv(locale);
       const label = locale === undefined ? "with no locale variable" : `under LC_ALL=${locale}`;
       for (const [name, command, read, pick, expected] of cases) {
         if (read.file) rmSync(join(tmp, read.file), { force: true });
@@ -477,11 +482,7 @@ export function verifyReportEncoding(): void {
       [LATIN1_LOCALE.LC_ALL, "missing-\\351.js", "missing-é.js"],
     ];
     for (const [locale, octal, name] of process.platform === "win32" ? [] : envelopes) {
-      const env = { ...process.env };
-      delete env.LANG;
-      delete env.LC_CTYPE;
-      delete env.LC_ALL;
-      if (locale !== undefined) env.LC_ALL = locale;
+      const env = localeEnv(locale);
       // printf writes the name's bytes, which a JavaScript string argument would give as UTF-8
       const result = Bun.spawnSync(["/bin/sh", "-c", `exec "$0" --output=json "$(printf '${octal}')"`, resolve(RUNNER)],
         { cwd: tmp, env, stdout: "pipe", stderr: "pipe", timeout: 60_000 });
@@ -499,10 +500,7 @@ export function verifyReportEncoding(): void {
     // C and E9 under ISO-8859-1, so each locale above took effect
     const consoleBytes: [string, string][] = [["C.UTF-8", "c3a9"], [ASCII_LOCALE.LC_ALL, "3f"], [LATIN1_LOCALE.LC_ALL, "e9"]];
     for (const [locale, expected] of process.platform === "win32" ? [] : consoleBytes) {
-      const env = { ...process.env };
-      delete env.LANG;
-      delete env.LC_CTYPE;
-      env.LC_ALL = locale;
+      const env = localeEnv(locale);
       const result = Bun.spawnSync([resolve(RUNNER), "out.js"], { cwd: tmp, env, stdout: "pipe", stderr: "pipe" });
       const prefix = Buffer.from("caf");
       const got = result.stdout.subarray(0, prefix.length).equals(prefix)

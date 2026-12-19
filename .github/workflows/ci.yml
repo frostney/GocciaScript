@@ -870,7 +870,7 @@ jobs:
         run: |
           set -euo pipefail
           key='HKLM\SYSTEM\CurrentControlSet\Control\FileSystem'
-          before="$(MSYS_NO_PATHCONV=1 reg query "$key" /v LongPathsEnabled | tr -d '\r' | awk '/LongPathsEnabled/ { print $3 }')"
+          before="$(MSYS_NO_PATHCONV=1 reg query "$key" /v LongPathsEnabled | tr -d '\r' | awk '/LongPathsEnabled/ { print $3 }')" || before=''
           if [ -z "$before" ]; then echo "::error::LongPathsEnabled is not set on this runner"; exit 1; fi
           restore() { MSYS_NO_PATHCONV=1 reg add "$key" /v LongPathsEnabled /t REG_DWORD /d "$((before))" /f; }
           trap restore EXIT

@@ -94,6 +94,9 @@ type
     function CachePath(const AProject, AArtifactPath: string): string;
     function DeepProject(const ATemporaryLength: Integer): string;
     function TemporaryPath(const AProject: string): string;
+    {$IFDEF MSWINDOWS}
+    function WindowsCreates(const ALength: Integer): Boolean;
+    {$ENDIF}
     function NewStore(const ATransport: TFixtureTransport):
       TGocciaProviderPackageStore;
     function PackageAddress: TGocciaProviderAddress;
@@ -293,7 +296,11 @@ begin
   {$IFDEF MSWINDOWS}
   if GetEnvironmentVariable('GOCCIA_EXPECT_NO_LONG_PATHS') <> '' then
     Test('Without long paths the store takes and refuses the paths Windows does',
-      TestRefusesWhatWindowsRefusesWithoutLongPaths);
+      TestRefusesWhatWindowsRefusesWithoutLongPaths)
+  else
+    Skip('Without long paths the store takes and refuses the paths Windows does',
+      TestRefusesWhatWindowsRefusesWithoutLongPaths,
+      'set GOCCIA_EXPECT_NO_LONG_PATHS where the LongPathsEnabled policy is off');
   {$ENDIF}
   Test('The HTTP transport pins the host and refuses private ranges',
     TestTransportPinsHostAndRefusesPrivateRanges);
@@ -599,6 +606,25 @@ begin
 end;
 
 {$IFDEF MSWINDOWS}
+{ Whether Windows makes a file at the temporary path of a project whose
+  temporary is ALength characters long, its directories made first. }
+function TPackageStoreTests.WindowsCreates(const ALength: Integer): Boolean;
+var
+  Path: string;
+  Handle: THandle;
+begin
+  Path := TemporaryPath(DeepProject(ALength));
+  Expect<Integer>(Length(Path)).ToBe(ALength);
+  Expect<Boolean>(ForceDirectories(ExtractFileDir(Path))).ToBe(True);
+  Handle := FileCreate(Path);
+  Result := Handle <> feInvalidHandle;
+  if Result then
+  begin
+    FileClose(Handle);
+    DeleteFile(Path);
+  end;
+end;
+
 { With the policy off, the limit is the one Windows answers, not one the test
   sets: Windows creates a file at a path of 259 characters and refuses one of
   260, and the store with its own limit writes the first and refuses the
@@ -608,30 +634,19 @@ var
   Project, Message, Detail: string;
   Transport: TFixtureTransport;
   Store: TGocciaProviderPackageStore;
-  Handle: THandle;
 begin
-  Expect<Boolean>(HostLongPathsEnabled).ToBe(False);
+  if HostLongPathsEnabled then
+    raise Exception.Create('this program sees long paths enabled although ' +
+      'GOCCIA_EXPECT_NO_LONG_PATHS says the LongPathsEnabled policy is off');
   Expect<Integer>(HostPathLengthLimit).ToBe(260);
 
   { Windows itself: a file at 259 characters is made, at 260 it is not }
-  Project := DeepProject(259);
-  ForceDirectories(ExtractFileDir(TemporaryPath(Project)));
-  Handle := FileCreate(TemporaryPath(Project));
-  Expect<Boolean>(Handle <> feInvalidHandle).ToBe(True);
-  if Handle <> feInvalidHandle then
-  begin
-    FileClose(Handle);
-    DeleteFile(TemporaryPath(Project));
-  end;
-  Project := DeepProject(260);
-  ForceDirectories(ExtractFileDir(TemporaryPath(Project)));
-  Handle := FileCreate(TemporaryPath(Project));
-  Expect<Boolean>(Handle = feInvalidHandle).ToBe(True);
-  if Handle <> feInvalidHandle then
-    FileClose(Handle);
+  Expect<Boolean>(WindowsCreates(259)).ToBe(True);
+  Expect<Boolean>(WindowsCreates(260)).ToBe(False);
 
   { the store: 259 is written }
   Project := DeepProject(259);
+  Expect<Integer>(Length(TemporaryPath(Project))).ToBe(259);
   Transport := ServeAll;
   Store := NewStore(Transport);
   try
@@ -645,8 +660,10 @@ begin
     Transport.Free;
   end;
 
-  { 260 is refused before anything is made, naming the path and the policy }
+  { 260 is refused before its native directory is made, naming the path and
+    the policy }
   Project := DeepProject(260);
+  Expect<Integer>(Length(TemporaryPath(Project))).ToBe(260);
   Transport := ServeAll;
   Store := NewStore(Transport);
   try
