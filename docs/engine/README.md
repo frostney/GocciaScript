@@ -123,7 +123,12 @@ the deadline instead of running on. Listing own keys (`Object.keys`, `Reflect.ow
 does each built-in that then walks them (`Object.values`, `entries`, `assign`, `getOwnPropertyDescriptors`,
 `defineProperties`, `freeze`, `isFrozen`, spread, rest, `for-in`): a
 String object's millions of characters are millions of keys, whose index atoms count against the memory limit for
-as long as the engine lives. Strings that `join`, `JSON.stringify`, `padStart`, `padEnd` and `repeat` build stop at V8's
+as long as the engine lives. `JSON.parse`, and with it a JSON module import, charges one step per value it reads and
+one per 4,096 code units of a single string, as `JSON.stringify` charges one per element or member it writes; it polls
+every 1,024 values, behind a countdown, and charges the rest when the text is read, so a parse under way when the
+deadline passes, the budget is spent or the host aborts ends there with the limit's error and frees what it built. The
+YAML and TOML parsers behind `goccia:yaml`, `goccia:toml` and their file imports poll once per YAML event and once per
+TOML table header, key-value line and array or inline-table entry (`CheckDataWork`, through `CheckNativeWork`). Strings that `join`, `JSON.stringify`, `padStart`, `padEnd` and `repeat` build stop at V8's
 length bound, 536,870,888 code units, with `RangeError: Invalid string length`. The timer thread is joined by
 waiting for it to finish before `TThread.WaitFor`, which on the main thread polls in 100 ms steps: without that
 every bounded run took at least 100 ms.

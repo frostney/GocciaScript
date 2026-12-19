@@ -30,6 +30,12 @@ const
   {$ELSE}
   MAX_DEPTH = 10000;
   {$ENDIF}
+  { parse polls the run's limits as stringify does (one unit of an instruction limit per value), every
+    JSON_POLL_VALUES values behind a countdown, so a small parse pays one charge at its end and a long one stops at
+    a spent deadline, budget or host abort }
+  JSON_POLL_VALUES = 1024;
+  { the code units one string's scan reads between two polls, each one unit: a single long string stops too }
+  JSON_POLL_CHARS = 4096;
 
 type
   TArgs = PValue;
@@ -117,6 +123,7 @@ type
     Recs: Boolean;            { keep parse records (a reviver will run) }
     RecVals: Integer;         { TempRoots index of the record value array }
     Depth: Integer;
+    PollLeft: Integer;        { the values left before the next poll (JSON_POLL_VALUES at the start) }
   end;
 
 destructor TJRec.Destroy;
@@ -148,15 +155,37 @@ begin
   end;
 end;
 
-{ a JSON string at J.P (the opening quote) }
+{ the poll of a parse: the values read since the last one charged, the countdown reset }
+function JPoll(var J: TJParser): Boolean; noinline;
+begin
+  J.PollLeft := JSON_POLL_VALUES;
+  Result := PollInstructionUnits(JSON_POLL_VALUES);
+end;
+
+{ the values read since the last poll charged once the parse has read them all }
+function JSettle(var J: TJParser): Boolean;
+begin
+  if J.PollLeft = JSON_POLL_VALUES then Exit(True);
+  Result := PollInstructionUnits(QWord(JSON_POLL_VALUES - J.PollLeft));
+  J.PollLeft := JSON_POLL_VALUES;
+end;
+
+{ a JSON string at J.P (the opening quote); False with a SyntaxError or a spent limit's abort pending }
 function JString(var J: TJParser; var Res: UnicodeString): Boolean;
-var Start, I, H, K, Code: Integer; C: WideChar; Buf: UnicodeString; BL: Integer;
+var Start, I, H, K, Code, Stop, PollLeft: Integer; C: WideChar; Buf: UnicodeString; BL: Integer;
 begin
   Inc(J.P);
   Start := J.P;
-  { no escape: one copy }
+  { no escape: one copy. The scan polls every JSON_POLL_CHARS code units }
   I := J.P;
-  while (I <= J.N) and (J.S[I] <> '"') and (J.S[I] <> '\') and (Ord(J.S[I]) >= $20) do Inc(I);
+  while True do
+  begin
+    Stop := I + JSON_POLL_CHARS;
+    if Stop > J.N + 1 then Stop := J.N + 1;
+    while (I < Stop) and (J.S[I] <> '"') and (J.S[I] <> '\') and (Ord(J.S[I]) >= $20) do Inc(I);
+    if (I < Stop) or (I > J.N) then Break;
+    if not PollInstructionUnits(1) then Exit(False);
+  end;
   if (I <= J.N) and (J.S[I] = '"') then
   begin
     Res := Copy(J.S, Start, I - Start);
@@ -167,8 +196,15 @@ begin
   BL := I - Start;
   if BL > 0 then Move(J.S[Start], Buf[1], BL * SizeOf(WideChar));
   J.P := I;
+  PollLeft := JSON_POLL_CHARS;
   while True do
   begin
+    Dec(PollLeft);
+    if PollLeft = 0 then
+    begin
+      PollLeft := JSON_POLL_CHARS;
+      if not PollInstructionUnits(1) then Exit(False);
+    end;
     if J.P > J.N then Exit(JErr(J, 'Unterminated string'));
     C := J.S[J.P];
     if C = '"' then Break;
@@ -289,6 +325,9 @@ var Start: Integer; T: UnicodeString; V: TValue; K: PStr; Sub: TJRec; Elems, Ent
   end;
 begin
   Rec := nil;
+  { each value one unit, charged at every JSON_POLL_VALUESth (a countdown: see StringToBigIntV in Goccia.VM) }
+  Dec(J.PollLeft);
+  if (J.PollLeft = 0) and not JPoll(J) then Exit(False);
   JWs(J);
   if J.P > J.N then Exit(JErr(J, 'Unexpected end'));
   Start := J.P;
@@ -486,6 +525,7 @@ begin
   J.P := 1;
   J.N := Length(J.S);
   J.Depth := 0;
+  J.PollLeft := JSON_POLL_VALUES;
   J.Recs := IsCallable(Arg(Args, Argc, 2));
   PushRoot(Arg(Args, Argc, 2));
   { the record array starts with room for four values: tests/built-ins/JSON/gc/parse-record-growth.js and
@@ -497,6 +537,7 @@ begin
     if not JValue(J, V, Rec) then begin PopRoots(2); Exit(False); end;
     JWs(J);
     if J.P <= J.N then begin PopRoots(2); Exit(JErr(J, 'Unexpected non-whitespace character after JSON')); end;
+    if not JSettle(J) then begin PopRoots(2); Exit(False); end;
     if not J.Recs then begin Res := V; PopRoots(2); Exit(True); end;
     { 25.5.1 step 11: the root's holder }
     PushRoot(V);
@@ -1026,6 +1067,7 @@ begin
   J.P := 1;
   J.N := Length(S);
   J.Depth := 0;
+  J.PollLeft := JSON_POLL_VALUES;
   J.Recs := False;
   if not JValue(J, V, Rec) then begin PopRoots(1); Exit(False); end;
   if J.P <= J.N then begin PopRoots(1); Exit(JErr(J, 'Unexpected non-whitespace character after JSON')); end;

@@ -481,6 +481,7 @@ begin
     SkipBlankLinesAndComments;
     while not IsAtEnd do
     begin
+      CheckDataWork;
       if PeekChar = '[' then
         ParseTableHeader
       else
