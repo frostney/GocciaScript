@@ -9108,6 +9108,15 @@ await section("TestRunner: a timer or queued callback that throws after the repo
         late: '  setTimeout(() => { console.log("EMPTY " + "REJECTION"); Promise.reject(""); }, 1);',
         ran: "EMPTY REJECTION",
         error: "unhandled promise rejection",
+        keepsWork: true,
+      },
+      {
+        // queued after the root afterAll's errors were taken and before the report is done
+        name: "late-chained-job.test.js",
+        late: '  Promise.resolve().then(() => {}).then(() => queueMicrotask(() => { console.log("CHAINED " + "JOB"); throw new Error("chained job error"); }));',
+        ran: "CHAINED JOB",
+        error: "Error: chained job error",
+        keepsWork: true,
       },
     ];
     for (const c of cases) {
@@ -9132,10 +9141,11 @@ await section("TestRunner: a timer or queued callback that throws after the repo
         throw new Error(`TestRunner should run the callback afterAll leaves (${c.name}), got:\n${out}`);
       if (proc.exitCode !== 1 || !out.includes(`${c.name}: ${c.error}`))
         throw new Error(`TestRunner should fail the file for ${c.error}, got exit ${proc.exitCode}:\n${out}`);
-      if (!/Passed: 1 /.test(out))
-        throw new Error(`TestRunner should keep the passing test's result (${c.name}), got:\n${out}`);
-      if (c.error !== "unhandled promise rejection" && out.includes("LATER TIMER"))
-        throw new Error(`TestRunner should drop the work left behind the error (${c.name}), got:\n${out}`);
+      if (!/Passed: 1 /.test(out) || !/Failed: 1 /.test(out))
+        throw new Error(`TestRunner should keep the passing test's result and add one failure (${c.name}), got:\n${out}`);
+      // an uncaught error takes the work behind it; a rejection does not stop the work
+      if (c.keepsWork ? !containsLine(out, "LATER TIMER") : out.includes("LATER TIMER"))
+        throw new Error(`TestRunner should ${c.keepsWork ? "run" : "drop"} the work left behind (${c.name}), got:\n${out}`);
     }
     // A limit that stops the work after the report is still the file's abort.
     const looping = join(tmp, "late-loop.test.js");

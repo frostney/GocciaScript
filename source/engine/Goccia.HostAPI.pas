@@ -157,8 +157,9 @@ procedure HoistTestMocks(const FileName: string; const Source: UnicodeString);
 function RunHoistedMocks(const FileName: string): Boolean;
 { runs the suites the test file registered (after InstallTestingAPI) and the jobs they queue; Json their result
   (totalTests, passed, failed, skipped, assertions, failedTests), or False and Err the error that stopped
-  them; Late the uncaught error the work the tests left threw after the report (a timer's or a queued callback's),
-  which ends that work, '' for none }
+  them; Late the uncaught error the work the tests left ended with after the report (a timer's, a queued callback's,
+  a cleanup's or host work's), which ends that work, or a queued callback's no unit took before it; '' for none. Late
+  may be set when the report itself failed too (False, Err its error) }
 function RunTestSuites(var Json, Err, Late: UnicodeString): Boolean;
 { the snapshots of this thread's test file (GocciaScript's Goccia.Builtins.Testing.Snapshots): its host (the .snap
   file and the inline edits) and update mode, before InstallTestingAPI; nil leaves the matchers without snapshots.
@@ -4593,8 +4594,7 @@ begin
         if IsCallable(DiscardTimersV) and not CallValue(DiscardTimersV, VUndefined, nil, 0, R) then Exit(False);
       end;
       ClearKeptObjects;
-      { after the test report, the work the tests left still runs: its timers, not its intervals, which no test is
-        left to take an exception of (ADR 0259) }
+      { after the test report, the work the tests left still runs: its timers, not its intervals (ADR 0259) }
       A[0] := MkBool(Intervals and not ReportDone);
       A[3] := MkBool(ReportDone);
       { real outstanding host work comes before virtual time, as an in-flight fetch does (ADR 0113): while it waits,
@@ -4665,7 +4665,7 @@ begin
 end;
 
 function RunTestSuites(var Json, Err, Late: UnicodeString): Boolean;
-var A: array[0..0] of TValue; Report, R: TValue; SavedToHost: Boolean;
+var A: array[0..0] of TValue; Report, R, Errors: TValue; SavedToHost: Boolean;
 begin
   ReportJson := ''; ReportErr := ''; ReportDone := False;
   Late := '';
@@ -4695,6 +4695,18 @@ begin
     Late := TakePendingString;
     { a thrown value whose text is empty (throw "") still fails the file }
     if Late = '' then Late := 'uncaught exception';
+  end
+  else if ReportDone then
+  begin
+    { a queued callback that threw after the last unit took its errors and before the report was done was recorded
+      for a unit that never came: the first one is the late error }
+    Errors := TakeJobErrors;
+    if IsObject(Errors) and (ArrayLen(ObjOf(Errors)) > 0) then
+    begin
+      Pending := ObjOf(Errors)^.Elements^.Data[0];
+      Late := TakePendingString;
+      if Late = '' then Late := 'uncaught exception';
+    end;
   end;
   if not ReportDone then Exit(False);
   Json := ReportJson;

@@ -200,7 +200,7 @@ When nothing is left but a FinalizationRegistry cell still waits on its target, 
 
 **Unhandled rejections:** rejections are tracked as ES2026 §27.2.1.9 HostPromiseRejectionTracker allows (`TakeUnhandledRejection`); with `TGocciaEngine.FailOnUnhandledRejection` a rejection still without a handler when the loop ends fails the run with its reason, and the test runner attributes each to the test or hook that left it ([Errors](errors.md)).
 
-**`queueMicrotask`:** enqueues a callback job in the same queue as Promise reactions ([HTML](https://html.spec.whatwg.org/multipage/timers-and-user-prompts.html#microtask-queuing)). A callback that throws ends the run as an uncaught exception, except in a test file, where it fails the unit that queued it.
+**`queueMicrotask`:** enqueues a callback job in the same queue as Promise reactions ([HTML](https://html.spec.whatwg.org/multipage/timers-and-user-prompts.html#microtask-queuing)). A callback that throws ends the run as an uncaught exception, except in a test file, where it fails the unit that queued it, or the file once no unit is left to take it.
 
 **Spent limits:** `RunMicrotasks` stops as soon as a limit is spent (`Aborting`), even when the job that met it caught the error, so no further job runs.
 

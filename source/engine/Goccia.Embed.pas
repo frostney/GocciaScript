@@ -264,8 +264,9 @@ type
     { after RunTests: a rejection still without a handler once the work the tests left has run (its text), which
       fails the file; '' for none, and after a LateError, whose discarded work takes pending rejections with it }
     function LateRejection: UnicodeString;
-    { after RunTests: the uncaught error the work the tests left threw after their report (a timer's or a queued
-      callback's, its text), which fails the file and ends that work; '' for none }
+    { after RunTests: the uncaught error the work the tests left ended with after their report (a timer's, a queued
+      callback's, a cleanup's or host work's, its text), or a queued callback's exception no test took, which fails
+      the file and ends that work; '' for none }
     function LateError: UnicodeString;
     { test mode: the limits Run left armed disarmed, when RunTests does not follow }
     procedure EndTests;
@@ -1664,6 +1665,7 @@ end;
 
 function TGocciaEngine.RunTests(var Json, Err: UnicodeString; var Aborted: TGocciaAbort): Boolean;
 begin
+  FLateError := '';
   if FEntryDepth > 0 then
   begin
     Json := '';
@@ -2193,6 +2195,8 @@ begin
       { suites that did not finish, or work that threw after their report, take their pending work with them, as a
         failed run does }
       if (AbortKind <> 0) or not Result or (FLateError <> '') then
+        { a late error was taken with TakePendingString, which holds its value (HostErrorV): an unfinished module
+          records that value, not Err }
         DiscardFailedRunWork(FWeakCleanupMark, FModuleEvaluationMark, VUndefined, Err, False);
       { the module evaluations the abort cut short load again on a later run, as an entry's do }
       if AbortKind <> 0 then SupersedeAbortedModules(FRunModuleMark, FRunEvaluationStartMark);
