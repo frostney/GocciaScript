@@ -451,7 +451,7 @@ export function verifyModuleNameLookupBound(): void {
         const output = join(dir, "profile.json");
         const proc = Bun.spawnSync([resolve(RUNNER), join(dir, "main.mjs"), "--profile=compile", `--profile-output=${output}`],
           { stdout: "pipe", stderr: "pipe", timeout: 120_000 });
-        const first = proc.stdout.toString().split("\n")[0];
+        const first = proc.stdout.toString().split(/\r?\n/)[0];
         if (proc.exitCode !== 0 || first !== shape.expected(n))
           throw new Error(`${shape.what} (n = ${n}) must print ${shape.expected(n)}, got exit ${proc.exitCode} and ${JSON.stringify(first)}: ${proc.stderr.toString()}`);
         const counters: Record<string, number> = JSON.parse(readFileSync(output, "utf-8")).compile.counters;
@@ -490,7 +490,7 @@ export function verifyModuleNameLookupBound(): void {
     const placedOutput = join(placed, "profile.json");
     const placedProc = Bun.spawnSync([resolve(RUNNER), join(placed, "main.mjs"), "--profile=compile", `--profile-output=${placedOutput}`],
       { stdout: "pipe", stderr: "pipe", timeout: 120_000 });
-    if (placedProc.exitCode !== 0 || placedProc.stdout.toString().split("\n")[0] !== "4")
+    if (placedProc.exitCode !== 0 || placedProc.stdout.toString().split(/\r?\n/)[0] !== "4")
       throw new Error(`the placement program must print 4, got exit ${placedProc.exitCode}: ${placedProc.stdout.toString().slice(0, 200)}${placedProc.stderr.toString().slice(0, 200)}`);
     const profile = JSON.parse(readFileSync(placedOutput, "utf-8")).compile;
     type FunctionRecord = { name: string; sourceFile: string; counters: Record<string, number> };
