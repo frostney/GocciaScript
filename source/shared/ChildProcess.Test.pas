@@ -435,7 +435,8 @@ begin
       Child.Executable := '/bin/sh';
       Child.CurrentDirectory := Directory;
       Child.Parameters.Add('-c');
-      Child.Parameters.Add('basename "$(pwd -P)" | tr -d ''\n'' | od -An -tx1');
+      { macOS's od pads its columns with more spaces than GNU's }
+      Child.Parameters.Add('basename "$(pwd -P)" | tr -d ''\n'' | od -An -tx1 | tr -s '' \n'' ''  ''');
       Child.Parameters.Add('sh');
       Child.Parameters.Add(Name);
       Child.Environment.Add('PATH=/usr/bin:/bin');
