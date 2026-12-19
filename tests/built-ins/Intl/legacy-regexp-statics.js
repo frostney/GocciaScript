@@ -27,6 +27,13 @@ describe.runIf(isIntl)("Intl and RegExp's legacy statics", () => {
     expect([...statics(), zone]).toEqual(["keep", "keep", "xkeepx", "+01:00"]);
   });
 
+  test("an offset time zone out of range leaves the script's last match when it throws", () => {
+    /(keep)/.exec("xkeepx");
+    let name = "";
+    try { new Intl.DateTimeFormat("en", { timeZone: "+25:00" }); } catch (e) { name = e.name; }
+    expect([...statics(), name]).toEqual(["keep", "keep", "xkeepx", "RangeError"]);
+  });
+
   test("DurationFormat's zero test of fractional seconds leaves the script's last match", () => {
     /(keep)/.exec("xkeepx");
     const text = new Intl.DurationFormat("en", { milliseconds: "numeric" }).format({ hours: 1, seconds: 0 });

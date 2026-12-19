@@ -72,4 +72,11 @@ describe("JSONL.parseChunk", () => {
     const seen = [RegExp.$1, RegExp.lastMatch, RegExp.input, result.values[0].a, result.done];
     expect(seen).toEqual(["keep", "keep", "xkeepx", -25, false]);
   });
+
+  test("leaves the script's RegExp match state alone when the final record is malformed", () => {
+    /(keep)/.exec("xkeepx");
+    const result = JSONL.parseChunk('{"a":1}\n{"b":-1 x');
+    const seen = [RegExp.$1, RegExp.lastMatch, RegExp.input, result.values.length, result.error.name];
+    expect(seen).toEqual(["keep", "keep", "xkeepx", 1, "SyntaxError"]);
+  });
 });
