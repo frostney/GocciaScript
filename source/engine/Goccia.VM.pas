@@ -7933,7 +7933,7 @@ end;
 
 { the consumer below a Kind 4 frame that is gone: its iterator register (opIterNext's B) done; Jump: also take
   that instruction's done jump }
-procedure XGenConsumerDone(Jump: Boolean);
+procedure XGenConsumerDone(Jump: Boolean); inline;
 var CF: PFrame; Ins: QWord;
 begin
   CF := @Frames[FrameTop - 1];

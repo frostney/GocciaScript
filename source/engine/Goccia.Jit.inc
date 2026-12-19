@@ -2222,12 +2222,6 @@ begin
   Result := True;
 end;
 
-function JH_EndTry(Fr: PFrame; I: QWord): Boolean;
-begin
-  Dec(HandlerTop);
-  Result := True;
-end;
-
 { opIterClose as Execute's: an iterator record left open (a destructuring's, a loop's break) closed, its register
   cleared first; a done record (undefined) has nothing to close }
 function JH_IterClose(Fr: PFrame; I: QWord): Boolean;
@@ -2878,16 +2872,18 @@ begin
   Result := True;
 end;
 
-{ JitGenSuspendFast's case at a yield inside a try (a for-of's iterator record is one): the frame's handlers saved
-  as SaveSuspension saves them, then taken off the handler stack. Apart from JitGenSuspendFast, which keeps its
-  short path; False leaves the yield to SaveSuspension }
-function JitGenSuspendHandlers(GF: PFrame; T: PFuncTemplate; Ins: QWord; Res: Integer): Boolean; noinline;
-var O: PObj; E: PValueArray; Live, ResumeCode, N, J, NP, MR: Integer; R: PValue; V: TValue;
+{ SaveSuspension's case without open upvalues on frame GF (the newest) and a state array big enough (nothing
+  allocates): a yield inside a try (a for-of's iterator record is one), whose handlers are saved as SaveSuspension
+  saves them and taken off the handler stack, or a compiled yield*'s step (ResumeCode <= -2), with or without
+  handlers. V, the value handed out, goes into the consumer's register. Apart from JitGenSuspendFast, which keeps
+  its short path for a yield outside a try; False leaves the suspension to SaveSuspension (nothing changed) }
+function JitGenSuspendHandlers(GF: PFrame; T: PFuncTemplate; ResumeCode, ResumePC, Live: Integer; V: TValue): Boolean;
+  noinline;
+var O: PObj; E: PValueArray; N, J, NP, MR: Integer; R: PValue;
 begin
   Result := False;
   if (OpenCount > 0) and (PUpval(PtrOf(OpenUpvals[OpenCount - 1]))^.StackIndex >= GF^.Base) then Exit;
   MR := T^.MaxRegs;
-  Live := Integer(Ins shr 40);
   if (Live <= 0) or (Live > MR) then Live := MR;
   NP := 0;
   while (HandlerTop - 1 - NP >= 0) and (Handlers[HandlerTop - 1 - NP].Frame = FrameTop - 1) do
@@ -2895,16 +2891,14 @@ begin
     if Handlers[HandlerTop - 1 - NP].ExcIdx - GF^.Base >= Live then Live := Handlers[HandlerTop - 1 - NP].ExcIdx - GF^.Base + 1;
     Inc(NP);
   end;
-  if NP = 0 then Exit;
   O := ObjOf(GF^.NewTarget);
   E := PValueArray(PtrOf(O^.Aux2));
   N := MR + 4 + NP * 2;
   if Integer(E^.Cap) < N then Exit;
-  ResumeCode := Integer((Ins shr 8) and $FFFF);
-  if ResumeCode >= Live then Live := ResumeCode + 1;
+  if ResumeCode >= Live then Live := ResumeCode + 1
+  else if (ResumeCode <= -2) and (-ResumeCode > Live) then Live := -ResumeCode;
   if Live > MR then Live := MR;
   R := @VStack[GF^.Base];
-  V := R[(Ins shr 24) and $FFFF];
   E^.Len := N;
   CopyValues(@E^.Data[0], R, Live);
   E^.Data[MR] := MkInt(ResumeCode);
@@ -2918,7 +2912,7 @@ begin
   E^.Data[MR + 3 + NP * 2] := MkInt(0);
   if (E^.Hdr.Flags and (cfOld or cfRemembered)) = cfOld then Remember(@E^.Hdr);
   Dec(HandlerTop, NP);
-  O^.Pad := Res + 1;
+  O^.Pad := ResumePC;
   SetKindFlags(O, 1);
   Dec(FrameTop);
   VStack[GF^.RetIdx] := V;
@@ -2971,16 +2965,18 @@ begin
   Result := True;
 end;
 
-{ JitGenStep's step once the compiled body returned Res other than its own suspension's: a suspension at an
-  opYield it exited to, its completion, or the rest of the step in the interpreter }
-function JitGenStepAfter(Fr: PFrame; A, B: Integer; GF: PFrame; T: PFuncTemplate; Res, SavedTop: Integer): Integer;
+{ JitGenStepAfter's other cases: a suspension at an opYield the compiled body exited to, or the rest of the step
+  in the interpreter }
+function JitGenStepRest(Fr: PFrame; A, B: Integer; GF: PFrame; T: PFuncTemplate; Res, SavedTop: Integer): Integer;
   noinline;
 var G: PObj; J: Integer; Ins: QWord; V, Gv, Gen: TValue; Ok, Done: Boolean;
 begin
   if Res >= 0 then
   begin
     Ins := T^.Code[Res];
-    if (TOp(Ins and $FF) = opYield) and (JitGenSuspendFast(GF, T, Ins, Res) or JitGenSuspendHandlers(GF, T, Ins, Res)) then
+    if (TOp(Ins and $FF) = opYield) and (JitGenSuspendFast(GF, T, Ins, Res) or
+       JitGenSuspendHandlers(GF, T, Integer((Ins shr 8) and $FFFF), Res + 1, Integer(Ins shr 40),
+         VStack[GF^.Base + Integer((Ins shr 24) and $FFFF)])) then
     begin
       StackTop := SavedTop;
       Exit(0);
@@ -2996,16 +2992,6 @@ begin
       PopRoots(1);
       StackTop := SavedTop;
       Exit(0);
-    end;
-    if (TOp(Ins and $FF) = opRet) or (TOp(Ins and $FF) = opRetUndef) then
-    begin
-      { completed: done, the consumer's loop ends (XGenInlineReturn leaves its iterator done) }
-      if TOp(Ins and $FF) = opRet then GenStepRet := VStack[GF^.Base + Integer((Ins shr 8) and $FFFF)]
-      else GenStepRet := VUndefined;
-      GF^.PC := Res + 1;
-      XGenInlineReturn(GF);
-      StackTop := SavedTop;
-      Exit(1);
     end;
     GF^.PC := Res;
   end
@@ -3066,13 +3052,43 @@ begin
   Result := 0;
 end;
 
+{ JitGenStep's step once the compiled body returned Res other than its own suspension's: its completion (an opRet
+  or opRetUndef it exited to) here, in a frame small enough that a generator's end costs little; anything else
+  JitGenStepRest's }
+function JitGenStepAfter(Fr: PFrame; A, B: Integer; GF: PFrame; T: PFuncTemplate; Res, SavedTop: Integer): Integer;
+  noinline;
+var Ins: QWord;
+begin
+  if Res >= 0 then
+  begin
+    Ins := T^.Code[Res];
+    if (TOp(Ins and $FF) = opRet) or (TOp(Ins and $FF) = opRetUndef) then
+    begin
+      { completed: done, the consumer's loop ends (XGenInlineReturn leaves its iterator done) }
+      if TOp(Ins and $FF) = opRet then GenStepRet := VStack[GF^.Base + Integer((Ins shr 8) and $FFFF)]
+      else GenStepRet := VUndefined;
+      GF^.PC := Res + 1;
+      XGenInlineReturn(GF);
+      StackTop := SavedTop;
+      Exit(1);
+    end;
+  end;
+  Result := JitGenStepRest(Fr, A, B, GF, T, Res, SavedTop);
+end;
+
 { a compiled yield*'s suspension (JitYieldStar) of the frame Fr JitGenStep runs, its inner generator's value in
   R[B + 2]: as the interpreter's opYieldStar suspends a for-of's generator, resumed at this opYieldStar (PC) with
-  the received value into R[B + 2] and the mode into R[B + 3]; the value in the consumer's register }
+  the received value into R[B + 2] and the mode into R[B + 3]; the value in the consumer's register.
+  JitGenSuspendHandlers' short path first }
 procedure JitYieldStarSuspend(Fr: PFrame; PC, B: Integer); noinline;
 var T: PFuncTemplate; J: Integer; V: TValue;
 begin
   T := Fr^.Tpl;
+  if JitGenSuspendHandlers(Fr, T, -(B + 2) - 2, PC, Integer(T^.Code[PC] shr 40), VStack[Fr^.Base + B + 2]) then
+  begin
+    GenYielded := False;
+    Exit;
+  end;
   J := Fr^.RetIdx;
   V := VStack[Fr^.Base + B + 2];
   SuspendKeep(Fr, T, @VStack[Fr^.Base], -(B + 2) - 2, PC, Integer(T^.Code[PC] shr 40), V);
@@ -3365,20 +3381,38 @@ end;
 { the code of instruction PC (I), or its exit when the JIT does not take it }
 procedure JitInstr(T: PFuncTemplate; PC: Integer; I: QWord); forward;
 
+var
+  JitStarFail: array[0..3] of Integer;   { JitSuspendCode's failed checks for yield* (Star), patched by its caller }
+  JitStarFailCount: Integer;
+
 { opYield in a frame JitGenStep runs (ebp bit 1): JitGenSuspendFast's suspension in the code, its live
   registers copied unrolled (their count is the instruction's), the frame's handlers saved as
   JitGenSuspendHandlers saves them, then -5 to JitGenStep. Anything those leave to SaveSuspension (an open upvalue
   in the frame, a state array too small, one old and not remembered) exits to the instruction as before, and
-  nothing has changed by then }
-procedure JitYieldFast(T: PFuncTemplate; PC: Integer; I: QWord);
-var MR, Live, LiveH, ResumeCode, VR, K, L1, L2, L3: Integer; Mask: QWord;
+  nothing has changed by then. JitSuspendCode emits that suspension for the frame at PC, with Live, ResumeCode
+  and VR as SaveSuspension takes them, resumed at ResumePC (JitYieldFast is its opYield). Star: a yield*'s, emitted after its inner generator stepped, so a failed check cannot
+  go back to the instruction: it jumps to JitStarFail's jumps (the caller's JitYieldStarSuspend), every register
+  below Live is kept, and GenYielded is cleared as JitYieldStarSuspend clears it. False: nothing emitted (too many
+  registers to copy unrolled) }
+function JitSuspendCode(T: PFuncTemplate; PC, Live, ResumeCode, VR, ResumePC: Integer; Star: Boolean): Boolean;
+var MR, LiveH, K, L1, L2, L3: Integer; Mask: QWord;
+
+  procedure Fail(CC: Integer);
+  begin
+    if Star then
+    begin
+      JitStarFail[JitStarFailCount] := JccFwd(CC);
+      Inc(JitStarFailCount);
+    end
+    else JccExit(CC, PC);
+  end;
+
 begin
   MR := T^.MaxRegs;
-  Live := Integer(I shr 40);
-  ResumeCode := Integer((I shr 8) and $FFFF);
-  VR := Integer((I shr 24) and $FFFF);
+  JitStarFailCount := 0;
   if (Live <= 0) or (Live > MR) then Live := MR;
-  if ResumeCode >= Live then Live := ResumeCode + 1;
+  if ResumeCode >= Live then Live := ResumeCode + 1
+  else if (ResumeCode <= -2) and (-ResumeCode > Live) then Live := -ResumeCode;
   if Live > MR then Live := MR;
   { past the live registers, the registers the template's handlers name (their ExcIdx), as SaveSuspension keeps
     them: a resumption that copies only the live ones (JitGenResumeHandlers) leaves the rest undefined }
@@ -3388,13 +3422,12 @@ begin
       if (InsOp(T^.Code[K]) = opTry) and (Integer((T^.Code[K] shr 8) and $FFFF) >= LiveH) then
         LiveH := Integer((T^.Code[K] shr 8) and $FFFF) + 1;
   if LiveH > MR then LiveH := MR;
-  if (LiveH > 32) or (VR >= MR) then
+  if (LiveH > 32) or (VR >= MR) then Exit(False);
+  if not Star then
   begin
-    JmpExit(PC);
-    Exit;
+    JB($F7); JB($C5); JD(2);                                 { test ebp, 2 }
+    JccExit(ccE, PC);
   end;
-  JB($F7); JB($C5); JD(2);                                   { test ebp, 2 }
-  JccExit(ccE, PC);
   { the frame's own handlers (the newest ones whose Frame is FrameTop - 1), which the suspension saves: r11 their
     count NP, r8 the first one's index (HandlerTop - NP), r9 Handlers. None in a template without opTry }
   if not T^.NoHandlers then
@@ -3433,7 +3466,7 @@ begin
     MovRM(jDX, jDX, PtrInt(@PUpval(nil)^.StackIndex));
     MovsxdRM(jAX, jR12, PtrInt(@PFrame(nil)^.Base));
     AluRR($39, jDX, jAX, True);
-    JccExit(ccGE, PC);
+    Fail(ccGE);
     PatchHere(L1);
   end;
   { the generator (rax) and its state array (rcx): room for the registers and the four trailing words, and no
@@ -3451,16 +3484,16 @@ begin
     AluRI(0, jDX, MR + 4, False);
   end;
   Cmp32RM(jDX, jCX, PtrInt(@PValueArray(nil)^.Cap));
-  JccExit(ccA, PC);
+  Fail(ccA);
   MovzxBRM(jSI, jCX, PtrInt(@PValueArray(nil)^.Hdr.Flags));
   AluRI(4, jSI, cfOld or cfRemembered, False);
   AluRI(7, jSI, cfOld, False);
-  JccExit(ccE, PC);
+  Fail(ccE);
   { the suspension: nothing exits from here on }
   Mov32MR(jCX, PtrInt(@PValueArray(nil)^.Len), jDX);
   { of the first Live registers, those read after the resumption (JitYieldLive): a slot not written keeps a value
     of the array's, which no code reads; then the handlers' registers past them }
-  Mask := JitYieldLive(T, PC);
+  if Star then Mask := not QWord(0) else Mask := JitYieldLive(T, PC);
   for K := 0 to LiveH - 1 do
     if (K >= Live) or (((Mask shr K) and 1) <> 0) then
     begin
@@ -3516,7 +3549,7 @@ begin
     AluRR($29, jDX, jR11, False);
     Mov32FsR(JitFsHandlerTop, jDX);
   end;
-  Mov32MI(jAX, PtrInt(@PObj(nil)^.Pad), PC + 1);
+  Mov32MI(jAX, PtrInt(@PObj(nil)^.Pad), ResumePC);
   MovzxBRM(jDX, jAX, PtrInt(@PObj(nil)^.OFlags));
   AluRI(4, jDX, ofObjectBits, False);
   AluRI(1, jDX, 1, False);
@@ -3528,8 +3561,19 @@ begin
   MovsxdRM(jDX, jR12, PtrInt(@PFrame(nil)^.RetIdx));
   MovRFs(jAX, JitFsVStack);
   MovMRIdx(jAX, jDX, 0, jSI);
+  if Star then
+  begin
+    JB($64); JB($C6); JB($04); JB($25); JD(Cardinal(JitFsGenYielded)); JB(0);   { mov byte fs:[GenYielded], 0 }
+  end;
   MovRI(jAX, $FFFFFFFB);                                      { -5: suspended }
   JmpEpilogue;
+  Result := True;
+end;
+
+procedure JitYieldFast(T: PFuncTemplate; PC: Integer; I: QWord);
+begin
+  if not JitSuspendCode(T, PC, Integer(I shr 40), Integer((I shr 8) and $FFFF), Integer((I shr 24) and $FFFF), PC + 1,
+    False) then JmpExit(PC);
 end;
 
 { a step of yield* (opYieldStar) in a frame JitGenStep runs (ebp bit 1), its common case: next() with undefined on
@@ -3539,7 +3583,7 @@ end;
   (JitYieldStarSuspend), and -5 to JitGenStep. Not stepped (2): the instruction's exit, nothing changed; a throw:
   the throw exit }
 procedure JitYieldStar(T: PFuncTemplate; PC: Integer; I: QWord);
-var A, B, L1: Integer;
+var A, B, L1, K: Integer;
 begin
   A := (I shr 8) and $FFFF;
   B := (I shr 24) and $FFFF;
@@ -3589,6 +3633,10 @@ begin
   AluRR($85, jAX, jAX, False);
   JccThrow(ccS);
   L1 := JccFwd(ccNE);
+  { the suspension in the code (JitSuspendCode), its failed checks and a template it cannot take to
+    JitYieldStarSuspend }
+  if JitSuspendCode(T, PC, Integer(I shr 40), -(B + 2) - 2, B + 2, PC, True) then
+    for K := 0 to JitStarFailCount - 1 do PatchHere(JitStarFail[K]);
   MovRR(jDI, jR12);
   MovRI(jSI, Cardinal(PC));
   MovRI(jDX, Cardinal(B));
@@ -4124,8 +4172,38 @@ begin
         MovRM(jAX, jR12, PtrInt(@PFrame(nil)^.Closure));
         MovMR(jBX, A * 8, jAX);
       end;
-    opTry: EmitHelper(@JH_Try, PC, I);
-    opEndTry: EmitHelper(@JH_EndTry, PC, I);
+    opTry:
+      begin
+        { JH_Try's handler pushed here while Handlers has room for it (HandlerTop <= its high, at [Handlers - 8]):
+          its frame FrameTop - 1, its target PC + 1 plus the offset, R[A] for the exception, its kind; a nil or
+          full array to JH_Try, which grows it }
+        Mov32RFs(jAX, JitFsHandlerTop);
+        MovRFs(jCX, JitFsHandlers);
+        AluRR($85, jCX, jCX, True);
+        JccExit(ccE, PC);
+        CmpRM(jAX, jCX, -SizeOf(SizeInt));
+        JccExit(ccG, PC);
+        MovRR(jDX, jAX);
+        ShiftRI(4, jDX, 4, True);                                   { shl rdx, 4: SizeOf(THandler) }
+        AluRR($01, jDX, jCX, True);
+        Mov32RFs(jSI, JitFsFrameTop);
+        AluRI(5, jSI, 1, False);
+        Mov32MR(jDX, PtrInt(@THandler(nil^).Frame), jSI);
+        Mov32MI(jDX, PtrInt(@THandler(nil^).PC), Cardinal(PC + 1 + Integer(SarInt64(Int64(I), 40))));
+        Mov32RM(jSI, jR12, PtrInt(@PFrame(nil)^.Base));
+        AluRI(0, jSI, A, False);
+        Mov32MR(jDX, PtrInt(@THandler(nil^).ExcIdx), jSI);
+        Mov32MI(jDX, PtrInt(@THandler(nil^).Kind), Cardinal((I shr 24) and $FFFF));
+        AluRI(0, jAX, 1, False);
+        Mov32FsR(JitFsHandlerTop, jAX);
+      end;
+    opEndTry:
+      begin
+        { JH_EndTry's: the newest handler off the stack }
+        Mov32RFs(jAX, JitFsHandlerTop);
+        AluRI(5, jAX, 1, False);
+        Mov32FsR(JitFsHandlerTop, jAX);
+      end;
     opIterClose: EmitHelper(@JH_IterClose, PC, I);
     opCheckThis:
       begin
@@ -5193,6 +5271,7 @@ begin
     opSEq, opSNe, opEq, opNe, opLt, opLe, opGt, opGe: JitSlow := @JH_Compare;
     opInstanceof: JitSlow := @JH_InstanceOf;
     opGetIter: JitSlow := @JH_GetIter;
+    opTry: JitSlow := @JH_Try;
     opIterNext:
       begin
         if JitPairPC = PC then JitSlow := @JH_IterNextPair else JitSlow := @JH_IterNext;
