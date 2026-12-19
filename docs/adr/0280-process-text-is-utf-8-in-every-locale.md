@@ -2,10 +2,12 @@
 
 **Date:** 2026-12-19
 **Area:** `runtime`, `cli`
+**Refines:** [ADR 0268](0268-copy-in-reads-a-host-name-as-its-utf-8-bytes-in-every-locale.md), whose point that a
+config's `alias` target arrives with `?` for a character the locale lacks no longer holds; and ADR 0268 and
+[ADR 0265](0265-write-back-skips-a-name-the-locale-cannot-spell-instead-of-writing.md), whose question left to #2837,
+whether a host name is UTF-8 whatever the locale, this decision answers: it is not
 **Related:** [ADR 0099](0099-canonical-utf16-text-boundaries.md),
 [ADR 0262](0262-a-library-or-base-config-is-opened-only-by-the-utf-8-bytes-that-were-judged.md),
-[ADR 0265](0265-write-back-skips-a-name-the-locale-cannot-spell-instead-of-writing.md),
-[ADR 0268](0268-copy-in-reads-a-host-name-as-its-utf-8-bytes-in-every-locale.md),
 [Tooling — AnsiString RTL Calls and the Process Code Page](../contributing/tooling.md#ansistring-rtl-calls-and-the-process-code-page),
 [#3015](https://github.com/frostney/GocciaScript/issues/3015),
 [#2837](https://github.com/frostney/GocciaScript/issues/2837)
@@ -33,9 +35,9 @@ one, for #3015.
 On Linux and macOS the process holds text as UTF-8 in every locale, as on Windows and WASI. The locale's code page
 is kept only for what the system exchanges as bytes in the locale:
 
-- **Text.** `DefaultSystemCodePage` is UTF-8, and the string manager resolves `CP_ACP` to UTF-8. Every AnsiString
-  the runtime library keeps holds UTF-8, so text crosses `Format`, `Exception.Message`, `TStringList` and
-  `StringReplace` unchanged.
+- **Text.** `DefaultSystemCodePage` is UTF-8, and the string manager resolves `CP_ACP` to UTF-8. An AnsiString
+  made from text holds UTF-8, so text crosses `Format`, `Exception.Message`, `TStringList` and `StringReplace` with
+  every character; only a lone surrogate, which UTF-8 cannot hold, becomes U+FFFD.
 - **File names.** `DefaultFileSystemCodePage` and `DefaultRTLFileSystemCodePage` stay the locale's code page, so a
   name the runtime library sends to the host is converted as before. The rules of ADR 0099, 0262, 0265 and 0268 on
   host paths are unchanged: `HostPathSurvivesEncoding` and `HostPathSurvivesCodePage` still judge a path against
@@ -44,10 +46,16 @@ is kept only for what the system exchanges as bytes in the locale:
 - **Console text.** The standard text files keep the locale's code page, so console output under `C` still writes
   `?` for a character ASCII lacks. A report for another program to read is UTF-8, as before.
 - **The command line and the environment.** On Linux and macOS a program receives its arguments and environment
-  as bytes in the locale's code page. `CLI.Parser` reads each argument's bytes and decodes them from that code page
-  (`ProcessEncoding.TextFromLocaleBytes`), and an environment variable that carries a path or text is read with
-  `LocaleEnvironmentVariable`: `HOME` and the other trust store variables, `GOCCIA_TZDIR` and `LD_LIBRARY_PATH`.
-  The runtime library's own `ParamStr` and `GetEnvironmentVariable` would decode those bytes as UTF-8 now.
+  as bytes in the locale's code page, and starts a child process with them in that code page. The runtime library's
+  `ParamStr`, `GetEnvironmentVariable` and `GetTempDir` give those bytes labelled as UTF-8, so they are decoded
+  explicitly (`ProcessEncoding.TextFromLocaleBytes`):
+  - `CLI.Parser` decodes each argument, and `LocaleParamStr` an argument for the programs that read `ParamStr`
+    (the test262, fuzz and compliance runners).
+  - `LocaleEnvironmentVariable` reads a variable that carries a path or text: `HOME` and the other trust store
+    variables, `FPC_TOOLCHAIN_ROOT`, `GOCCIA_TZDIR`, `GOCCIA_SNAPSHOT_OUT`, `GOCCIA_DUMP` and `LD_LIBRARY_PATH`;
+    `HostTempDirectory` reads `TMPDIR` through `GetTempDir`.
+  - `TChildProcess` gives a child its executable, working directory, parameters and environment in the locale's
+    code page.
 
 ## Consequences
 
@@ -60,10 +68,12 @@ is kept only for what the system exchanges as bytes in the locale:
 - Text from a config reaches the code that uses it whole: a config `alias` to a sandbox file named `€.js` resolves
   under `C` and ISO-8859-1, where the option list used to turn `€` into `?`.
 - A command-line argument arrives as it did before in every locale: under ISO-8859-1 the byte E9 is `é`, and under
-  `C` a byte above 0x7F is U+FFFD. `scripts/test-cli-output-encoding.ts` checks both through the JSON envelope.
+  `C` a byte above 0x7F is U+FFFD. `scripts/test-cli-output-encoding.ts` checks both through the JSON envelope. A
+  child process gets the bytes it got before.
 - An AnsiString still turns a lone surrogate into U+FFFD, since UTF-8 cannot hold one, so code that must keep every
   code unit, such as a sandbox name or a report's text, still keeps it out of `TStringList` and `Format`.
 - A test that simulates a locale (`UseProcessCodePage` in `TestingPascalLibrary`) sets only the file-system code
   pages; the system code page stays UTF-8.
 - New code that takes bytes from the system outside a file name, such as another environment variable with a path
-  in it, decodes them with `TextFromLocaleBytes` or `LocaleEnvironmentVariable`.
+  in it, decodes them with `TextFromLocaleBytes`, `LocaleParamStr` or `LocaleEnvironmentVariable`, and starts a
+  child through `TChildProcess`.

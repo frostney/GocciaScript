@@ -289,8 +289,8 @@ export function verifySourceInputEncoding(): void {
  * JSON from GocciaTestRunner, the profile as JSON and as collapsed stacks, GocciaRunner's and GocciaBundler's source
  * maps, --log, --audit-log, and --diff-file as JSON and as a unified diff), and GocciaRunner's JSON envelope for a
  * config error, whose message passes through the runtime library's AnsiStrings (#3015). Its JSON error envelope for a
- * failure outside any script keeps a file name given on the command line as the locale reads it (not under C, which has
- * no non-ASCII character, and not on Windows). Console text on stdout stays in the locale's code page, which a last
+ * failure outside any script keeps a file name given on the command line as the locale reads it (under C, which has no
+ * non-ASCII character, each byte above 0x7F as U+FFFD; not on Windows). Console text on stdout stays in the locale's code page, which a last
  * check shows. On Windows, where there is no locale variable, the default run is the only one. */
 export function verifyReportEncoding(): void {
   const locales = process.platform === "win32" ? [undefined]

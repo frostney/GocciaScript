@@ -54,6 +54,11 @@ function TextFromLocaleBytes(const ABytes: RawByteString): string;
   where SysUtils.GetEnvironmentVariable would read them as UTF-8. }
 function LocaleEnvironmentVariable(const AName: string): string;
 
+{ ParamStr(AIndex) as text: on Linux and macOS the argument's bytes are in the
+  locale's code page (TextFromLocaleBytes), where ParamStr would read them as
+  UTF-8. }
+function LocaleParamStr(const AIndex: Integer): string;
+
 implementation
 
 {$IF DEFINED(MSWINDOWS)}
@@ -184,6 +189,11 @@ end;
 function LocaleEnvironmentVariable(const AName: string): string;
 begin
   Result := GetEnvironmentVariable(AName);
+end;
+
+function LocaleParamStr(const AIndex: Integer): string;
+begin
+  Result := ParamStr(AIndex);
 end;
 
 initialization
@@ -829,6 +839,17 @@ begin
 end;
 {$ENDIF}
 
+function LocaleParamStr(const AIndex: Integer): string;
+begin
+  {$IFDEF UNIX}
+  { ParamStr gives the argument's bytes as an AnsiString, which the cast
+    keeps as they are }
+  Result := TextFromLocaleBytes(RawByteString(ParamStr(AIndex)));
+  {$ELSE}
+  Result := ParamStr(AIndex);
+  {$ENDIF}
+end;
+
 procedure SetStdIOCodePage(var T: Text);
 begin
   case TextRec(T).Mode of
@@ -879,6 +900,11 @@ end;
 function LocaleEnvironmentVariable(const AName: string): string;
 begin
   Result := GetEnvironmentVariable(AName);
+end;
+
+function LocaleParamStr(const AIndex: Integer): string;
+begin
+  Result := ParamStr(AIndex);
 end;
 {$ENDIF}
 

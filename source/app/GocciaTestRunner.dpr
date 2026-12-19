@@ -1355,7 +1355,7 @@ end;
 procedure TGocciaTestRunnerApp.WriteResultsJSON(const AFileName: string; ACompact: Boolean;
   const ATiming: TCLIJSONTiming; const AMemory: TCLIJSONMemoryStats);
 var
-  { the report's text: a TStringList would hold each line in the process code page, and lose what it lacks }
+  { the report's text: a TStringList would hold each line as an AnsiString, which loses a lone surrogate }
   Lines: TStringBuffer;
   I, Passed, Failed, Skipped, SuiteErrors, RunTests, Assertions: Integer;
   Duration: Int64;

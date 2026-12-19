@@ -52,7 +52,7 @@ import {
   FUZZHARNESS,
 } from "./test-cli/binaries";
 import { containsLine, normalizeLineEndings, runLoaderJson } from "./test-cli/assertions";
-import { ASCII_LOCALE } from "./test-cli/host-paths";
+import { ASCII_LOCALE, LATIN1_LOCALE } from "./test-cli/host-paths";
 import { verifySandboxFileEncoding } from "./test-cli-output-encoding";
 import { makeTmpFactory, clean } from "./test-cli/tmpdir";
 import { parseSectionArgs, SectionRunner } from "./test-cli/sections";
@@ -5855,30 +5855,43 @@ await section("Text that never leaves the engine is the same under every locale 
       'console.log(rows.join("\\n"));',
       "",
     ].join("\n"));
-    const outputs = new Map<string, string>();
-    for (const locale of [undefined, ASCII_LOCALE.LC_ALL, "en_US.ISO-8859-1"]) {
-      const env: Record<string, string | undefined> = { ...process.env, LANG: undefined, LC_CTYPE: undefined, LC_ALL: locale };
-      const proc = Bun.spawnSync([resolve(RUNNER), "probe.js", "--allow-read=."], { cwd: tmp, env, stdout: "pipe", stderr: "pipe" });
+    // each row as it reads under a UTF-8 locale
+    const expected = [
+      "d\\u00e9j\\u00e0,name",
+      "d\\u00e9j\\u00e0,name",
+      "d\\u00e9j\\u00e0,name",
+      "default,d\\u00e9j\\u00e0,name",
+      "3",
+      'Cannot define table "caf\\u00e9" more than once.',
+      'Line 2, column 1: duplicate mapping key "caf\\u00e9"',
+      "Invalid Version: 1.\\u00e9",
+      'Module not found: "./missing-caf\\u00e9.js"',
+      "63 61 66 e9 20 20ac",
+    ].join("\n");
+    // Windows takes no locale variable, so only the default run is made there
+    const locales = process.platform === "win32" ? [undefined] : [undefined, ASCII_LOCALE.LC_ALL, LATIN1_LOCALE.LC_ALL];
+    for (const locale of locales) {
+      const env: Record<string, string | undefined> = { ...process.env };
+      delete env.LANG;
+      delete env.LC_CTYPE;
+      delete env.LC_ALL;
+      if (locale) env.LC_ALL = locale;
       const label = locale ? `under LC_ALL=${locale}` : "with no locale variable";
+      const proc = Bun.spawnSync([resolve(RUNNER), "probe.js", "--allow-read=."], { cwd: tmp, env, stdout: "pipe", stderr: "pipe" });
       if (proc.exitCode !== 0)
         throw new Error(`the probe ${label} should exit 0, got ${proc.exitCode}: ${proc.stdout.toString()}${proc.stderr.toString()}`);
       const nested = Bun.spawnSync([resolve(RUNNER), "--sandbox", "nested.js"], { cwd: tmp, env, stdout: "pipe", stderr: "pipe" });
       if (nested.exitCode !== 0)
         throw new Error(`the nested run ${label} should exit 0, got ${nested.exitCode}: ${nested.stdout.toString()}${nested.stderr.toString()}`);
-      outputs.set(label, [...proc.stdout.toString().split(/\r?\n/).slice(0, 9), nested.stdout.toString().split(/\r?\n/)[0]].join("\n"));
+      const got = [...proc.stdout.toString().split(/\r?\n/).slice(0, 9), nested.stdout.toString().split(/\r?\n/)[0]].join("\n");
+      if (got !== expected)
+        throw new Error(`the probe ${label} should read every non-ASCII name:\n${expected}\ngot:\n${got}`);
     }
-    const [[firstLabel, first], ...rest] = [...outputs];
-    if (!first.startsWith("d\\u00e9j\\u00e0,name\n") || !first.includes("Invalid Version: 1.\\u00e9") ||
-        !first.endsWith("\n63 61 66 e9 20 20ac"))
-      throw new Error(`the probe ${firstLabel} should read every non-ASCII name, got:\n${first}`);
-    for (const [label, output] of rest)
-      if (output !== first)
-        throw new Error(`the probe ${label} should give what it gives ${firstLabel}:\n${first}\ngot:\n${output}`);
     // the two suite files that read non-ASCII keys from a TOML and a YAML module (#2837)
     const suite = Bun.spawnSync([TESTRUNNER, "-P", "--no-progress",
       join("tests", "language", "modules", "toml-import.js"),
       join("tests", "language", "modules", "yaml-import.js")],
-      { env: { ...process.env, LANG: undefined, LC_CTYPE: undefined, LC_ALL: ASCII_LOCALE.LC_ALL }, stdout: "pipe", stderr: "pipe" });
+      { env: { ...process.env, LANG: "", LC_CTYPE: "", LC_ALL: ASCII_LOCALE.LC_ALL }, stdout: "pipe", stderr: "pipe" });
     if (suite.exitCode !== 0)
       throw new Error(`toml-import.js and yaml-import.js under LC_ALL=C should pass, got exit ${suite.exitCode}:\n${suite.stdout.toString()}`);
   } finally {
@@ -14627,8 +14640,8 @@ await section("Runner sandbox mode: an edit to a copied file reaches the host fi
         listed.exitCode === 0 && JSON.stringify(jsonLines(listed.stdout)) === '[["\\\\u00e9.txt"]]',
         `expected [\\u00e9.txt] and exit 0, got exit=${listed.exitCode} stdout=${listed.stdout} stderr=${listed.stderr}`);
 
-      // A file named on the command line. Under an ASCII locale the runtime library has already turned each byte of a
-      // non-ASCII argument into ?, so that row is not here.
+      // A file named on the command line. Under an ASCII locale each byte of a non-ASCII argument has already become
+      // U+FFFD, so that row is not here.
       if (!row.ascii) {
         for (const name of ["fé.txt", "f€.txt"]) {
           const dir = join(work, `file-${hex(name)}`);
@@ -14741,7 +14754,7 @@ await section("Runner sandbox mode: an edit to a copied file reaches the host fi
 
       // Run from a directory with a non-ASCII name: the working directory is the runtime library's text in the code
       // page, which the command line's paths and the config's directory are read through. Under an ASCII locale the
-      // runtime library has already turned each of its bytes into ?, so that row is not here.
+      // runtime library has already turned each of its bytes into U+FFFD, so that row is not here.
       if (!row.ascii) {
         const inside = join(work, "cé");
         mkdirSync(join(inside, "tree"), { recursive: true });
@@ -14758,11 +14771,11 @@ await section("Runner sandbox mode: an edit to a copied file reaches the host fi
           fromConfigDir.exitCode === 0 && hostFiles(join(inside, "tree")) === JSON.stringify([[hex("a.txt"), "host+edit"]]),
           `expected a.txt edited and exit 0, got exit=${fromConfigDir.exitCode} ${hostFiles(join(inside, "tree"))} stderr=${fromConfigDir.stderr}`);
       } else {
-        skipped(row, "a run from the directory cé/", "the runtime library has already turned each non-ASCII byte of the working directory into ?");
+        skipped(row, "a run from the directory cé/", "the runtime library has already turned each non-ASCII byte of the working directory into U+FFFD");
       }
 
       // An argument whose bytes are not UTF-8 (é as a Latin-1 terminal types it, the byte E9) is refused with the
-      // reason. Under an ASCII locale the runtime library turns the byte into ?, and under UTF-8 into U+FFFD, so only
+      // reason. Under an ASCII locale and under UTF-8 the byte has already become U+FFFD, so only
       // the Latin rows read the byte itself.
       if (row.encoding === "latin1" && !row.ascii && process.platform !== "win32") {
         const args = join(work, "args");

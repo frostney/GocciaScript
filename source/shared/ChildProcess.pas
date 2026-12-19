@@ -61,6 +61,10 @@ type
   public
     constructor Create(AOwner: TComponent); override;
     {$IFDEF UNIX}
+    { Starts the program with its executable, working directory, parameters
+      and environment in the locale's code page, as the system takes them;
+      their strings hold UTF-8, as all text the process keeps
+      (docs/adr/0280-process-text-is-utf-8-in-every-locale.md). }
     procedure Execute; override;
     {$ENDIF}
   end;
@@ -162,9 +166,36 @@ end;
   the parent has open as well. It is listed here, before the fork, since the
   child may not allocate. A descriptor another thread opens after the listing
   is below the limit in force when it was opened, which the child reads. }
-procedure TChildProcess.Execute;
-{$IFDEF DARWIN}
+{ AText, which holds UTF-8 as every AnsiString the process keeps, as the
+  locale's bytes (a character the locale lacks becomes '?'). The result is
+  labelled with the system code page again, so storing it in an AnsiString
+  keeps those bytes, and TProcess hands them to the system as they are. }
+function InLocaleBytes(const AText: AnsiString): AnsiString;
 var
+  Bytes: RawByteString;
+begin
+  Result := AText;
+  if DefaultFileSystemCodePage = DefaultSystemCodePage then
+    Exit;
+  Bytes := AText;
+  SetCodePage(Bytes, DefaultFileSystemCodePage, True);
+  SetCodePage(Bytes, DefaultSystemCodePage, False);
+  Result := Bytes;
+end;
+
+procedure ConvertToLocaleBytes(const AStrings: TStrings);
+var
+  I: Integer;
+begin
+  for I := 0 to AStrings.Count - 1 do
+    AStrings[I] := InLocaleBytes(AStrings[I]);
+end;
+
+procedure TChildProcess.Execute;
+var
+  SavedExecutable, SavedDirectory: AnsiString;
+  SavedParameters, SavedEnvironment: TStringList;
+{$IFDEF DARWIN}
   Needed: cint;
 {$ENDIF}
 begin
@@ -180,7 +211,29 @@ begin
   else
     SetLength(FOpenDescriptors, 0);
   {$ENDIF}
-  inherited Execute;
+  SavedExecutable := Executable;
+  SavedDirectory := CurrentDirectory;
+  SavedParameters := TStringList.Create;
+  SavedEnvironment := TStringList.Create;
+  try
+    SavedParameters.Assign(Parameters);
+    SavedEnvironment.Assign(Environment);
+    Executable := InLocaleBytes(Executable);
+    CurrentDirectory := InLocaleBytes(CurrentDirectory);
+    ConvertToLocaleBytes(Parameters);
+    ConvertToLocaleBytes(Environment);
+    try
+      inherited Execute;
+    finally
+      Executable := SavedExecutable;
+      CurrentDirectory := SavedDirectory;
+      Parameters.Assign(SavedParameters);
+      Environment.Assign(SavedEnvironment);
+    end;
+  finally
+    SavedEnvironment.Free;
+    SavedParameters.Free;
+  end;
 end;
 
 function TChildProcess.CloseDescriptorsFrom(const AFirst: LongInt): Boolean;

@@ -1763,7 +1763,7 @@ begin
     Expect<string>(HostEntries('rw')).ToBe('keep.txt,plain.txt');
     Expect<string>(ReadHostText('rw/plain.txt')).ToBe('ccc');
     Expect<Integer>(Report.Count).ToBe(5);
-    { the report is text for the console, in the code page's spelling }
+    { each report line gives the reason the name was skipped }
     Expect<Boolean>(Pos(CANNOT_SPELL, Report[0]) > 0).ToBe(True);
     Expect<Boolean>(Pos(CANNOT_SPELL, Report[1]) > 0).ToBe(True);
     Expect<Boolean>(Pos(CANNOT_SPELL, Report[2]) > 0).ToBe(True);
@@ -2056,7 +2056,7 @@ begin
   end;
 end;
 
-{ ReadHostText with the name's UTF-8 bytes, whatever the process's code page
+{ ReadHostText with the name's UTF-8 bytes, whatever the locale's code page
   is while the tests run. }
 function TSandboxHostInputsTests.ReadHostTextByUTF8Name(
   const ARelativePath: string): string;
@@ -2262,7 +2262,7 @@ begin
     Expect<Boolean>(Written).ToBe(False);
     { the write split the name through the code page and wrote f?.txt }
     Expect<string>(HostEntries('in')).ToBe('f\xE2\x82\xAC.txt');
-    { the report is text for the console, in the code page's spelling }
+    { each report line gives the reason the name was skipped }
     Expect<string>(Copy(Report[0], 1, Length('write-back: ' +
       HostPath('in/f')))).ToBe('write-back: ' + HostPath('in/f'));
     Expect<Boolean>(Pos('.txt' + CANNOT_SPELL_PATH, Report[0]) > 0).ToBe(True);

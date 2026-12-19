@@ -185,6 +185,7 @@ uses
   Generics.Defaults,
   TypInfo,
 
+  FileUtils,
   NumericText,
   OSErrors;
 
@@ -198,7 +199,7 @@ const
 function NextUniqueTempName(const APrefix: string): string;
 begin
   Inc(UniqueTempDirCount);
-  Result := IncludeTrailingPathDelimiter(GetTempDir(False)) + APrefix +
+  Result := IncludeTrailingPathDelimiter(HostTempDirectory) + APrefix +
     IntToStr(GetProcessID) + '-' + IntToStr(UniqueTempDirCount);
 end;
 
@@ -232,7 +233,7 @@ begin
       Exit;
   end;
   raise Exception.CreateFmt('Could not name a temp file %s... in %s: ' +
-    'every name tried was taken', [APrefix, GetTempDir(False)]);
+    'every name tried was taken', [APrefix, HostTempDirectory]);
 end;
 
 function CreateUniqueTempDir(const APrefix: string): string;
@@ -252,7 +253,7 @@ begin
         [Result, OSErrorMessage(Error)]);
   end;
   raise Exception.CreateFmt('Could not create a temp directory named %s... in %s: ' +
-    'every name tried was taken', [APrefix, GetTempDir(False)]);
+    'every name tried was taken', [APrefix, HostTempDirectory]);
 end;
 
 const

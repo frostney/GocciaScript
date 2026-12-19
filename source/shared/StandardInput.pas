@@ -2,8 +2,8 @@
 
   GocciaScript source is UTF-8 whatever the locale says (ADR 0099), so
   standard input is read as bytes and decoded as UTF-8, as a file named on
-  the command line is. The RTL's Text input would decode it with the code
-  page of the process instead, which is ASCII under LC_ALL=C or LC_ALL=POSIX
+  the command line is. The RTL's Text input would decode it with the
+  locale's code page instead, which is ASCII under LC_ALL=C or LC_ALL=POSIX
   (every non-ASCII byte then reads as U+FFFD), and on Windows with the
   console's input code page, even when the input is a pipe.
 

@@ -121,7 +121,7 @@ implementation
 
 uses
   TypInfo, Goccia.SourceSpan, Goccia.Coverage, Goccia.Types.LocalType, Goccia.Profiler.Compile, Goccia.VM, Goccia.Lazy, Goccia.PreParse, Goccia.ThreadCleanupRegistry,
-  Goccia.NativeLimits, Goccia.ThreadState;
+  Goccia.NativeLimits, Goccia.ThreadState, ProcessEncoding;
 
 type
   { an expression that makes a closure (a function, arrow, method, accessor or class) }
@@ -10485,7 +10485,7 @@ begin
     begin
       for I := 0 to Prog.Body.Count - 1 do Nodes.Add(Prog.Body[I]);
       Result := C.CompileFunction('<script>', Params, nil, False, False, False, False, False, False, nil, Nodes);
-      if GetEnvironmentVariable('GOCCIA_DUMP') <> '' then DumpTemplates(Result, UnicodeString(GetEnvironmentVariable('GOCCIA_DUMP')));
+      if GetEnvironmentVariable('GOCCIA_DUMP') <> '' then DumpTemplates(Result, LocaleEnvironmentVariable('GOCCIA_DUMP'));
     end;
     Done := True;
   finally

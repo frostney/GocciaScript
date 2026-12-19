@@ -25,6 +25,7 @@ type
     procedure TestAChildDoesNotHoldAnotherChildsInput;
     procedure TestARunCommandChildDoesNotSeeAParentDescriptor;
     procedure TestOneByOneCloseReachesAboveALoweredLimit;
+    procedure TestAChildGetsTheLocalesBytes;
     {$ENDIF}
     {$IFDEF DARWIN}
     procedure TestAMacOSChildClosesWhatItListsWithoutTheSweep;
@@ -172,6 +173,8 @@ begin
     TestARunCommandChildDoesNotSeeAParentDescriptor);
   Test('Without close_range, a child closes a descriptor above a lowered limit',
     TestOneByOneCloseReachesAboveALoweredLimit);
+  Test('A child gets its parameters and environment in the locale''s code page',
+    TestAChildGetsTheLocalesBytes);
   {$ENDIF}
   {$IFDEF DARWIN}
   Test('On macOS, a child closes the descriptors it lists, a high one included, without the one-by-one close',
@@ -321,6 +324,74 @@ begin
     StopHolder(Holder);
     FpClose(HIGH_DESCRIPTOR);
     FpClose(Ends[0]);
+  end;
+end;
+
+{ The bytes of a parameter and of an environment variable a child gets, in hex
+  as od writes them: the child prints "$1" and $GOCCIA_PROBE. }
+function ChildBytes(const AText: string): string;
+var
+  Child: TChildProcess;
+  Buffer: array[0..255] of Byte;
+  Count: LongInt;
+  Bytes: RawByteString;
+begin
+  Bytes := '';
+  Child := TChildProcess.Create(nil);
+  try
+    Child.Executable := '/bin/sh';
+    Child.Parameters.Add('-c');
+    Child.Parameters.Add('printf "%s %s" "$1" "$GOCCIA_PROBE" | od -An -tx1 | tr -s '' \n'' ''  ''');
+    Child.Parameters.Add('sh');
+    Child.Parameters.Add(AText);
+    Child.Environment.Add('PATH=/usr/bin:/bin');
+    Child.Environment.Add('GOCCIA_PROBE=' + AText);
+    Child.Options := [poUsePipes];
+    Child.Execute;
+    Child.CloseInput;
+    repeat
+      Count := Child.Output.Read(Buffer, SizeOf(Buffer));
+      if Count > 0 then
+      begin
+        SetLength(Bytes, Length(Bytes) + Count);
+        Move(Buffer[0], Bytes[Length(Bytes) - Count + 1], Count);
+      end;
+    until Count <= 0;
+    Child.WaitOnExit;
+  finally
+    Child.Free;
+  end;
+  Result := Trim(string(Bytes));
+end;
+
+{ The strings hold UTF-8 whatever the locale (ADR 0280); the child gets the
+  locale's bytes, as it gets them from a shell in that locale, and a character
+  the locale lacks as '?'. }
+procedure TChildProcessTests.TestAChildGetsTheLocalesBytes;
+const
+  CP_LATIN1 = 28591;
+var
+  Saved: TProcessCodePages;
+begin
+  Saved := UseProcessCodePage(CP_UTF8);
+  try
+    Expect<string>(ChildBytes('d' + Char($00E9) + Char($20AC))).ToBe(
+      '64 c3 a9 e2 82 ac 20 64 c3 a9 e2 82 ac');
+  finally
+    RestoreProcessCodePages(Saved);
+  end;
+  Saved := UseProcessCodePage(CP_LATIN1);
+  try
+    Expect<string>(ChildBytes('d' + Char($00E9) + Char($20AC))).ToBe(
+      '64 e9 3f 20 64 e9 3f');
+  finally
+    RestoreProcessCodePages(Saved);
+  end;
+  Saved := UseProcessCodePage(CP_ASCII);
+  try
+    Expect<string>(ChildBytes('d' + Char($00E9))).ToBe('64 3f 20 64 3f');
+  finally
+    RestoreProcessCodePages(Saved);
   end;
 end;
 {$ENDIF}

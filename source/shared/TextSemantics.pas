@@ -96,9 +96,8 @@ function StringListToEngineSourceText(const ALines: TStrings): UnicodeString;
 function StringListToLFText(const ALines: TStrings): string;
 { A copy of ALines with the same lines. When ALines keeps its text
   (CreateTextLines and the other Create*Lines) the copy keeps the same text,
-  so StringListToEngineSourceText gives it exactly whatever the process code
-  page; the lines themselves are AnsiString and lose what that code page
-  cannot hold. }
+  so StringListToEngineSourceText gives it exactly whatever the system code
+  page; the lines themselves are AnsiString and lose a lone surrogate. }
 function CopySourceLines(const ALines: TStrings): TStringList;
 { Line AIndex (from 0) of ALines as text. A list that keeps its text (CreateTextLines and the other Create*Lines) gives
   the line from that text, so the system code page, which the AnsiString items pass through, never changes it; any

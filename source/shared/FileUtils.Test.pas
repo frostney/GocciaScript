@@ -1559,8 +1559,10 @@ begin
   end;
   Saved := UseProcessCodePage(CP_ASCII);
   try
-    { ASCII has already made each byte above 7F a question mark }
-    Expect<Boolean>(HostPathFromCodePageText('/d??', Path)).ToBe(True);
+    { ASCII has already made each byte above 7F U+FFFD, which ASCII sends as
+      a question mark }
+    Expect<Boolean>(HostPathFromCodePageText('/d' + Char($FFFD) +
+      Char($FFFD), Path)).ToBe(True);
     Expect<string>(Path).ToBe('/d??');
   finally
     RestoreProcessCodePages(Saved);

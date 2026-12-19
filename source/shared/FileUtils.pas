@@ -321,8 +321,8 @@ function ListHostDirectory(const ADirectory: string;
   under a UTF-8 code page AText itself, under ISO-8859-1 or ISO-8859-15,
   where each byte is one character, the UTF-8 reading of the bytes the
   argument had. False, with APath '', when those bytes are not UTF-8. An
-  ASCII code page has already replaced each byte above 7F with `?`, which
-  stays. Windows and the WebAssembly builds make no such conversion, and
+  ASCII code page has already replaced each byte above 7F with U+FFFD, which
+  it sends as `?`. Windows and the WebAssembly builds make no such conversion, and
   there APath is AText. }
 function HostPathFromCodePageText(const AText: string;
   out APath: string): Boolean;
@@ -480,6 +480,12 @@ function RemoveHostTreeBeneath(const ARoot, ARelativePath: string;
 { The POSIX permission bits of the file APath. False where the host has no
   POSIX modes, or the file cannot be examined. }
 function TryHostFileMode(const APath: string; out AMode: Cardinal): Boolean;
+
+{ The system's temporary directory (SysUtils.GetTempDir(False)) as text: on
+  Linux and macOS TMPDIR's bytes are in the locale's code page
+  (ProcessEncoding.TextFromLocaleBytes), where GetTempDir's text would be read
+  as UTF-8. }
+function HostTempDirectory: string;
 
 implementation
 
@@ -2720,5 +2726,16 @@ begin
   Result := False;
 end;
 {$IFEND}
+
+function HostTempDirectory: string;
+begin
+  {$IFDEF UNIX}
+  { GetTempDir gives TMPDIR's bytes as an AnsiString, which the cast keeps as
+    they are }
+  Result := TextFromLocaleBytes(RawByteString(GetTempDir(False)));
+  {$ELSE}
+  Result := GetTempDir(False);
+  {$ENDIF}
+end;
 
 end.
