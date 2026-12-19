@@ -185,6 +185,8 @@ uses
   Generics.Defaults,
   TypInfo,
 
+  { FileUtils brings in ProcessEncoding, so every test program holds text as
+    the applications do (ADR 0280) }
   FileUtils,
   NumericText,
   OSErrors;

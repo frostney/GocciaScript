@@ -5,7 +5,7 @@
 **Refines:** [ADR 0268](0268-copy-in-reads-a-host-name-as-its-utf-8-bytes-in-every-locale.md), whose point that a
 config's `alias` target arrives with `?` for a character the locale lacks no longer holds; and ADR 0268 and
 [ADR 0265](0265-write-back-skips-a-name-the-locale-cannot-spell-instead-of-writing.md), whose question left to #2837,
-whether a host name is UTF-8 whatever the locale, this decision answers: it is not
+whether the runtime library sends file names as UTF-8 whatever the locale, this decision answers: it does not
 **Related:** [ADR 0099](0099-canonical-utf16-text-boundaries.md),
 [ADR 0262](0262-a-library-or-base-config-is-opened-only-by-the-utf-8-bytes-that-were-judged.md),
 [Tooling — AnsiString RTL Calls and the Process Code Page](../contributing/tooling.md#ansistring-rtl-calls-and-the-process-code-page),
@@ -41,8 +41,10 @@ is kept only for what the system exchanges as bytes in the locale:
 - **File names.** `DefaultFileSystemCodePage` and `DefaultRTLFileSystemCodePage` stay the locale's code page, so a
   name the runtime library sends to the host is converted as before. The rules of ADR 0099, 0262, 0265 and 0268 on
   host paths are unchanged: `HostPathSurvivesEncoding` and `HostPathSurvivesCodePage` still judge a path against
-  that code page. This answers the question ADR 0265 and ADR 0268 left to #2837: a host name is not UTF-8 whatever
-  the locale, so write-back keeps its code-page skips.
+  that code page. This answers the question ADR 0265 and ADR 0268 left to #2837: the runtime library still sends
+  a file name in the locale's code page, so write-back keeps its code-page skips and ADR 0265's exception to ADR
+  0099 stays, while copy-in still reads a host name as its UTF-8 bytes (ADR 0268). Where ADR 0262, 0265 and 0268
+  say "process code page", they mean this file-name code page, which is still the locale's.
 - **Console text.** The standard text files keep the locale's code page, so console output under `C` still writes
   `?` for a character ASCII lacks. A report for another program to read is UTF-8, as before.
 - **The command line and the environment.** On Linux and macOS a program receives its arguments and environment
@@ -50,12 +52,14 @@ is kept only for what the system exchanges as bytes in the locale:
   `ParamStr`, `GetEnvironmentVariable` and `GetTempDir` give those bytes labelled as UTF-8, so they are decoded
   explicitly (`ProcessEncoding.TextFromLocaleBytes`):
   - `CLI.Parser` decodes each argument, and `LocaleParamStr` an argument for the programs that read `ParamStr`
-    (the test262, fuzz and compliance runners).
+    (the `goccia` engine binary, `build.pas`, and the test262, fuzz and compliance runners).
   - `LocaleEnvironmentVariable` reads a variable that carries a path or text: `HOME` and the other trust store
-    variables, `FPC_TOOLCHAIN_ROOT`, `GOCCIA_TZDIR`, `GOCCIA_SNAPSHOT_OUT`, `GOCCIA_DUMP` and `LD_LIBRARY_PATH`;
-    `HostTempDirectory` reads `TMPDIR` through `GetTempDir`.
+    variables, `FPC_TOOLCHAIN_ROOT`, `GOCCIA_TZDIR`, `GOCCIA_SNAPSHOT_OUT`, `GOCCIA_DUMP`, `LD_LIBRARY_PATH` and
+    every variable `build.pas` reads; `HostTempDirectory` reads `TMPDIR` through `GetTempDir`.
   - `TChildProcess` gives a child its executable, working directory, parameters and environment in the locale's
-    code page.
+    code page. It makes those bytes before the fork, and the child changes directory and execs the program from
+    them, since `TProcess` would convert the directory's and the program's names in the child, where a conversion
+    can wait on a lock another thread held at the fork.
 
 ## Consequences
 

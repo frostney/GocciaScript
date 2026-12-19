@@ -778,8 +778,8 @@ never reachable from the guest.
   `the entry <path> is not UTF-8, which sandbox mode reads a host name as under every locale`
   (exit 1), and a sandbox path or an alias with
   `the sandbox path is not UTF-8, which sandbox mode reads a path as under every locale`
-  (exit 2). Under a UTF-8 locale the runtime library has already turned each
-  such byte into U+FFFD, and under `C` or `POSIX` each non-ASCII byte into `?`,
+  (exit 2). Under a UTF-8 locale reading the command line has already turned
+  each such byte into U+FFFD, and under `C` or `POSIX` each non-ASCII byte,
   before sandbox mode reads the path, so the path is not found; name it in a
   config or run under a UTF-8 locale.
 - A config path is read as written there. A relative entry of a config whose

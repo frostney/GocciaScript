@@ -11,7 +11,7 @@ unit ChildProcess;
 
   TChildProcess closes every descriptor above standard error in the child,
   after TProcess has set up the child's standard input, output and error and
-  before it execs the program: on Linux with one close_range(2) call, on
+  before the program is exec'd: on Linux with one close_range(2) call, on
   macOS each descriptor the child lists itself as holding, and elsewhere one
   by one up to the descriptor limit. Between the fork and that close the
   child still holds them, so a lock can refuse the parent for that moment,
@@ -41,12 +41,25 @@ type
   {$IFDEF UNIX}
   private
     FDescriptorsInUse: LongInt;
+    { What the child starts with, as the locale's bytes, made before the fork
+      since the child may not convert or allocate: the program's path, the
+      directory to start in ('' for the parent's), and argv and envp, each
+      ending with nil, pointing into FChildStrings. An envp of length 0 is the
+      parent's environment. }
+    FChildPath, FChildDirectory: RawByteString;
+    { False for a program TProcess starts from ApplicationName or CommandLine,
+      or in a new console, whose argv it makes itself; it then starts it }
+    FStartsItself: Boolean;
+    FChildStrings: array of RawByteString;
+    FChildArgv, FChildEnvp: array of PAnsiChar;
     {$IFDEF DARWIN}
     { room for the child's list of its open descriptors, made before the fork
       since the child may not allocate }
     FOpenDescriptors: array of TProcFdInfo;
     {$ENDIF}
-    procedure CloseInheritedDescriptors(ASender: TObject);
+    procedure CloseInheritedDescriptors;
+    procedure StartInChild(ASender: TObject);
+    procedure PrepareChild(const AProgram: string);
   protected
     { Closes every descriptor from AFirst up without trying each number below
       the descriptor limit and returns True, or returns False where the system
@@ -64,7 +77,13 @@ type
     { Starts the program with its executable, working directory, parameters
       and environment in the locale's code page, as the system takes them;
       their strings hold UTF-8, as all text the process keeps
-      (docs/adr/0280-process-text-is-utf-8-in-every-locale.md). }
+      (docs/adr/0280-process-text-is-utf-8-in-every-locale.md). TProcess
+      passes the parameters and environment as the bytes the strings hold,
+      and converts the directory's and the program's names in the forked
+      child, where a conversion can wait forever on a lock another thread of
+      the parent held at the fork (TProcess's own comment on its directory
+      says so). So the child changes directory and execs the program itself,
+      from bytes made before the fork. }
     procedure Execute; override;
     {$ENDIF}
   end;
@@ -81,7 +100,9 @@ uses
   {$IFDEF GOCCIA_CHILD_PROCESS_CLOSE_RANGE}
   Syscall,
   {$ENDIF}
-  SysUtils;
+  SysUtils,
+
+  ProcessEncoding;
 
 const
   FIRST_INHERITED_DESCRIPTOR = 3;
@@ -156,45 +177,89 @@ constructor TChildProcess.Create(AOwner: TComponent);
 begin
   inherited Create(AOwner);
   {$IFDEF UNIX}
-  OnForkEvent := CloseInheritedDescriptors;
+  OnForkEvent := StartInChild;
   {$ENDIF}
 end;
 
 {$IFDEF UNIX}
+{ AText, which holds UTF-8 as an AnsiString made from text does, as the
+  locale's bytes (a character the locale lacks becomes '?') }
+function LocaleBytes(const AText: AnsiString): RawByteString;
+begin
+  Result := AText;
+  SetCodePage(Result, DefaultFileSystemCodePage, True);
+end;
+
+{ The program to exec: Executable when it names a file, else the file of that
+  name on PATH, as TProcess finds it; '' when there is none }
+function ResolveExecutable(const AExecutable: string): string;
+begin
+  if FileExists(AExecutable) then
+    Result := AExecutable
+  else
+    Result := ExeSearch(AExecutable, LocaleEnvironmentVariable('PATH'));
+end;
+
+{ AProgram: the path the child execs }
+procedure TChildProcess.PrepareChild(const AProgram: string);
+var
+  I, Count: Integer;
+begin
+  FChildPath := LocaleBytes(AProgram);
+  FChildDirectory := LocaleBytes(CurrentDirectory);
+  Count := 1 + Parameters.Count + Environment.Count;
+  SetLength(FChildStrings, Count);
+  FChildStrings[0] := LocaleBytes(Executable);
+  for I := 0 to Parameters.Count - 1 do
+    FChildStrings[1 + I] := LocaleBytes(Parameters[I]);
+  for I := 0 to Environment.Count - 1 do
+    FChildStrings[1 + Parameters.Count + I] := LocaleBytes(Environment[I]);
+  SetLength(FChildArgv, Parameters.Count + 2);
+  for I := 0 to Parameters.Count do
+    FChildArgv[I] := PAnsiChar(FChildStrings[I]);
+  FChildArgv[Parameters.Count + 1] := nil;
+  if Environment.Count = 0 then
+    SetLength(FChildEnvp, 0)
+  else
+  begin
+    SetLength(FChildEnvp, Environment.Count + 1);
+    for I := 0 to Environment.Count - 1 do
+      FChildEnvp[I] := PAnsiChar(FChildStrings[1 + Parameters.Count + I]);
+    FChildEnvp[Environment.Count] := nil;
+  end;
+end;
+
+{ In the forked child, after TProcess has set up its standard input, output
+  and error: system calls only, on bytes made before the fork. A directory it
+  cannot change to, or a program it cannot exec, ends it with 127, as
+  TProcess does. }
+procedure TChildProcess.StartInChild(ASender: TObject);
+var
+  ChildEnvironment: PPAnsiChar;
+begin
+  if FStartsItself and (FChildDirectory <> '') and (FpChdir(PAnsiChar(FChildDirectory)) <> 0) then
+    FpExit(127);
+  CloseInheritedDescriptors;
+  if not FStartsItself then
+    Exit;
+  if poRunSuspended in Options then
+    FpKill(FpGetpid, SIGSTOP);
+  if Length(FChildEnvp) = 0 then
+    ChildEnvironment := envp
+  else
+    ChildEnvironment := @FChildEnvp[0];
+  FpExecve(PAnsiChar(FChildPath), @FChildArgv[0], ChildEnvironment);
+  FpExit(127);
+end;
+
 { A descriptor opened before the soft descriptor limit was lowered can lie
   above the limit, so the one-by-one close goes up to the highest descriptor
   the parent has open as well. It is listed here, before the fork, since the
   child may not allocate. A descriptor another thread opens after the listing
   is below the limit in force when it was opened, which the child reads. }
-{ AText, which holds UTF-8 as every AnsiString the process keeps, as the
-  locale's bytes (a character the locale lacks becomes '?'). The result is
-  labelled with the system code page again, so storing it in an AnsiString
-  keeps those bytes, and TProcess hands them to the system as they are. }
-function InLocaleBytes(const AText: AnsiString): AnsiString;
-var
-  Bytes: RawByteString;
-begin
-  Result := AText;
-  if DefaultFileSystemCodePage = DefaultSystemCodePage then
-    Exit;
-  Bytes := AText;
-  SetCodePage(Bytes, DefaultFileSystemCodePage, True);
-  SetCodePage(Bytes, DefaultSystemCodePage, False);
-  Result := Bytes;
-end;
-
-procedure ConvertToLocaleBytes(const AStrings: TStrings);
-var
-  I: Integer;
-begin
-  for I := 0 to AStrings.Count - 1 do
-    AStrings[I] := InLocaleBytes(AStrings[I]);
-end;
-
 procedure TChildProcess.Execute;
 var
-  SavedExecutable, SavedDirectory: AnsiString;
-  SavedParameters, SavedEnvironment: TStringList;
+  SavedExecutable, SavedDirectory, Resolved: AnsiString;
 {$IFDEF DARWIN}
   Needed: cint;
 {$ENDIF}
@@ -211,28 +276,34 @@ begin
   else
     SetLength(FOpenDescriptors, 0);
   {$ENDIF}
+  { TProcess finds the program again by its name as text, so it gets the
+    path found here; with none found it reports the program missing. With no
+    directory it neither changes to one nor converts its name after the
+    fork; the child does both from its bytes. }
+  {$PUSH}{$WARN SYMBOL_DEPRECATED OFF}
+  FStartsItself := (Executable <> '') and (ApplicationName = '') and
+    (CommandLine = '') and not (poNewConsole in Options);
+  {$POP}
+  if not FStartsItself then
+  begin
+    inherited Execute;
+    Exit;
+  end;
+  Resolved := ResolveExecutable(Executable);
+  if Resolved <> '' then
+    PrepareChild(Resolved)
+  else
+    PrepareChild(Executable);
   SavedExecutable := Executable;
   SavedDirectory := CurrentDirectory;
-  SavedParameters := TStringList.Create;
-  SavedEnvironment := TStringList.Create;
   try
-    SavedParameters.Assign(Parameters);
-    SavedEnvironment.Assign(Environment);
-    Executable := InLocaleBytes(Executable);
-    CurrentDirectory := InLocaleBytes(CurrentDirectory);
-    ConvertToLocaleBytes(Parameters);
-    ConvertToLocaleBytes(Environment);
-    try
-      inherited Execute;
-    finally
-      Executable := SavedExecutable;
-      CurrentDirectory := SavedDirectory;
-      Parameters.Assign(SavedParameters);
-      Environment.Assign(SavedEnvironment);
-    end;
+    if Resolved <> '' then
+      Executable := Resolved;
+    CurrentDirectory := '';
+    inherited Execute;
   finally
-    SavedEnvironment.Free;
-    SavedParameters.Free;
+    Executable := SavedExecutable;
+    CurrentDirectory := SavedDirectory;
   end;
 end;
 
@@ -269,7 +340,7 @@ end;
 
 { Runs in the forked child, so it makes system calls only: no allocation and
   no lock another thread of the parent may have held at the fork. }
-procedure TChildProcess.CloseInheritedDescriptors(ASender: TObject);
+procedure TChildProcess.CloseInheritedDescriptors;
 var
   Limit: TRLimit;
   Last, Descriptor: cint;

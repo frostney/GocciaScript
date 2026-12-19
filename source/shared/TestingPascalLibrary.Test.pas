@@ -171,8 +171,8 @@ begin
       Message := E.Message;
   end;
   { The RTL's Exception keeps its message as an AnsiString in the system
-    code page, so on Windows a character outside it comes back as '?'. That
-    loss happens after FormatValue; expect the message as Exception holds it.
+    code page, UTF-8, where only a lone surrogate would change. Expect the
+    message as Exception holds it.
     The text goes through a variable so that the conversion runs when the
     test runs, not when the compiler folds a constant. }
   Expected := 'Expected "caf'#$00E9'" to be "'#$00FC'ber '#$D83D#$DE00'"';

@@ -16,6 +16,7 @@ uses
   FPCSafeSEH in 'source/shared/FPCSafeSEH.pas',
   FPCToolchain in 'source/shared/FPCToolchain.pas',
   PreludeConstant in 'source/shared/PreludeConstant.pas',
+  ProcessEncoding in 'source/shared/ProcessEncoding.pas',
   ProcessorDetection in 'source/shared/ProcessorDetection.pas',
 
   base64;
@@ -338,7 +339,7 @@ end;
   fpc.cfg's -Xs), so a trap names its functions (docs/webassembly.md, Building) }
 function LinksWithWasmLd(const AHost: Boolean = False): Boolean;
 begin
-  Result := not AHost and (LowerCase(GetEnvironmentVariable('FPC_TARGET_OS')) = 'wasip1');
+  Result := not AHost and (LowerCase(LocaleEnvironmentVariable('FPC_TARGET_OS')) = 'wasip1');
 end;
 
 { Resolves Binaryen's wasm-opt executable for --prod wasm32-wasip1 builds.
@@ -352,13 +353,13 @@ var
   Setting: string;
 begin
   ARequired := False;
-  Setting := Trim(GetEnvironmentVariable('GOCCIA_WASM_OPT'));
+  Setting := Trim(LocaleEnvironmentVariable('GOCCIA_WASM_OPT'));
   if Setting = '0' then
     Exit('');
   if Setting = '1' then
   begin
     ARequired := True;
-    Result := ExeSearch(WASM_OPT_NAME, GetEnvironmentVariable('PATH'));
+    Result := ExeSearch(WASM_OPT_NAME, LocaleEnvironmentVariable('PATH'));
     Exit;
   end;
   if Setting <> '' then
@@ -367,12 +368,12 @@ begin
     if FileExists(Setting) then
       Result := Setting
     else if ExtractFilePath(Setting) = '' then
-      Result := ExeSearch(Setting, GetEnvironmentVariable('PATH'))
+      Result := ExeSearch(Setting, LocaleEnvironmentVariable('PATH'))
     else
       Result := '';
     Exit;
   end;
-  Result := ExeSearch(WASM_OPT_NAME, GetEnvironmentVariable('PATH'));
+  Result := ExeSearch(WASM_OPT_NAME, LocaleEnvironmentVariable('PATH'));
 end;
 
 { The build of ICU (scripts/build-wasm-icu.sh) that a wasm32-wasip1 engine program links, named by GOCCIA_WASM_ICU, or ''
@@ -381,8 +382,8 @@ end;
 function WasmICUDirectory: string;
 begin
   Result := '';
-  if LinksWithWasmLd and (GetEnvironmentVariable('GOCCIA_WASM_ICU') <> '') then
-    Result := ExcludeTrailingPathDelimiter(ExpandFileName(GetEnvironmentVariable('GOCCIA_WASM_ICU')));
+  if LinksWithWasmLd and (LocaleEnvironmentVariable('GOCCIA_WASM_ICU') <> '') then
+    Result := ExcludeTrailingPathDelimiter(ExpandFileName(LocaleEnvironmentVariable('GOCCIA_WASM_ICU')));
 end;
 
 function FPCArgs(const ASource: string;
@@ -394,11 +395,11 @@ var
 begin
   Args := TStringList.Create;
   try
-    Arch := GetEnvironmentVariable('FPC_TARGET_CPU');
+    Arch := LocaleEnvironmentVariable('FPC_TARGET_CPU');
     if Arch <> '' then
       Args.Add('-P' + Arch);
 
-    Arch := GetEnvironmentVariable('FPC_TARGET_OS');
+    Arch := LocaleEnvironmentVariable('FPC_TARGET_OS');
     if Arch <> '' then
       Args.Add('-T' + Arch);
     if LinksWithWasmLd then
@@ -932,8 +933,8 @@ function GocciaCrossBuild: Boolean;
 var
   Cpu, OS: string;
 begin
-  Cpu := LowerCase(GetEnvironmentVariable('FPC_TARGET_CPU'));
-  OS := LowerCase(GetEnvironmentVariable('FPC_TARGET_OS'));
+  Cpu := LowerCase(LocaleEnvironmentVariable('FPC_TARGET_CPU'));
+  OS := LowerCase(LocaleEnvironmentVariable('FPC_TARGET_OS'));
   Result := ((Cpu <> '') and (Cpu <> LowerCase({$I %FPCTARGETCPU%}))) or
     ((OS <> '') and (OS <> LowerCase({$I %FPCTARGETOS%})));
 end;
@@ -943,7 +944,7 @@ function GocciaExecutable(const AOutput: string; AHost: Boolean): string;
 var
   OS: string;
 begin
-  OS := LowerCase(GetEnvironmentVariable('FPC_TARGET_OS'));
+  OS := LowerCase(LocaleEnvironmentVariable('FPC_TARGET_OS'));
   if AHost or (OS = '') then
     OS := LowerCase({$I %FPCTARGETOS%});
   Result := AOutput;
@@ -963,10 +964,10 @@ begin
   try
     if not AHost then
     begin
-      if GetEnvironmentVariable('FPC_TARGET_CPU') <> '' then
-        Args.Add('-P' + GetEnvironmentVariable('FPC_TARGET_CPU'));
-      if GetEnvironmentVariable('FPC_TARGET_OS') <> '' then
-        Args.Add('-T' + GetEnvironmentVariable('FPC_TARGET_OS'));
+      if LocaleEnvironmentVariable('FPC_TARGET_CPU') <> '' then
+        Args.Add('-P' + LocaleEnvironmentVariable('FPC_TARGET_CPU'));
+      if LocaleEnvironmentVariable('FPC_TARGET_OS') <> '' then
+        Args.Add('-T' + LocaleEnvironmentVariable('FPC_TARGET_OS'));
       if LinksWithWasmLd then
       begin
         Args.Add('-Xe');
@@ -976,7 +977,7 @@ begin
     { i386 (win32): -O1. FPC 3.3.1's -O3 and -O4 address an inlined field read through a register they never
       loaded in Goccia.VM's iterator step (an access violation on every typed array iteration), and with -O2 a
       describe.each inside a describe throws a TypeError that -O1 does not (the miscompile not yet isolated) }
-    Cpu := LowerCase(GetEnvironmentVariable('FPC_TARGET_CPU'));
+    Cpu := LowerCase(LocaleEnvironmentVariable('FPC_TARGET_CPU'));
     if AHost or (Cpu = '') then
       Cpu := LowerCase({$I %FPCTARGETCPU%});
     if Cpu = 'i386' then
@@ -1029,7 +1030,7 @@ begin
       after the defaults, so that an -O- or -g of its own replaces theirs (FPC takes an option's last value) }
     if not AHost then
     begin
-      Extra := GetEnvironmentVariable('GOCCIA_FPC_FLAGS') + ' ';
+      Extra := LocaleEnvironmentVariable('GOCCIA_FPC_FLAGS') + ' ';
       Word := '';
       for J := 1 to Length(Extra) do
         if Extra[J] = ' ' then
@@ -1118,7 +1119,11 @@ var
 begin
   for K := 1 to GetEnvironmentVariableCount do
   begin
+    {$IFDEF UNIX}
+    Entry := TextFromLocaleBytes(RawByteString(GetEnvironmentString(K)));
+    {$ELSE}
     Entry := GetEnvironmentString(K);
+    {$ENDIF}
     Name := UpperCase(Copy(Entry, 1, Pos('=', Entry) - 1));
     LeftOut := False;
     for J := Low(ALeaveOut) to High(ALeaveOut) do
@@ -1150,7 +1155,7 @@ begin
     WriteIfChanged(Empty, 'import { bench } from "goccia:microbench";' + LineEnding +
       'bench("snapshot", () => 0);' + LineEnding);
   end;
-  Proc := TProcess.Create(nil);
+  Proc := TChildProcess.Create(nil);
   try
     Proc.Executable := AExecutable;
     { with the sandbox on, the snapshot records <goccia:sandbox> beside the other host preludes (#2860) }
@@ -1288,7 +1293,7 @@ begin
       WriteLn('GOCCIA_WASM_OPT requires wasm-opt, but it was not found');
       Halt(1);
     end;
-    if Trim(GetEnvironmentVariable('GOCCIA_WASM_OPT')) <> '0' then
+    if Trim(LocaleEnvironmentVariable('GOCCIA_WASM_OPT')) <> '0' then
       WriteLn('wasm-opt not found on PATH; skipping Binaryen post-link optimization');
     Exit;
   end;
@@ -1340,7 +1345,7 @@ var
   UnitDir, Output, HostOutput, TargetOutput, Variant, Program_, WasmOptPath: string;
   WasmOptRequired: Boolean;
 begin
-  Variant := GetEnvironmentVariable('GOCCIA_VARIANT');
+  Variant := LocaleEnvironmentVariable('GOCCIA_VARIANT');
   Program_ := AOutput + Variant;
   WriteLn('');
   WriteLn('Building ', Program_, '...');
@@ -1382,8 +1387,8 @@ begin
       PrintBuildFailureAndExit(Output, HostOutput + ' build failed');
     SnapshotEnginePreludes(HostOutput, ATarget);
     { the target's own unit cache: units compiled for another platform }
-    UnitDir := UnitDir + '-' + LowerCase(GetEnvironmentVariable('FPC_TARGET_CPU')) + '-' +
-      LowerCase(GetEnvironmentVariable('FPC_TARGET_OS'));
+    UnitDir := UnitDir + '-' + LowerCase(LocaleEnvironmentVariable('FPC_TARGET_CPU')) + '-' +
+      LowerCase(LocaleEnvironmentVariable('FPC_TARGET_OS'));
     TargetOutput := GocciaExecutable(Program_, False);
     if not CompileEngineProgram(ASource, UnitDir, TargetOutput, ATarget, Output) then
       PrintBuildFailureAndExit(Output, TargetOutput + ' build failed');
@@ -1550,9 +1555,9 @@ begin
   UnitDir := TargetUnitOutputDirectory('listingscan');
   if BuildMode <> bmProd then
     UnitDir := UnitDir + '-dev';
-  if GetEnvironmentVariable('FPC_TARGET_CPU') <> '' then
-    UnitDir := UnitDir + '-' + LowerCase(GetEnvironmentVariable('FPC_TARGET_CPU')) + '-' +
-      LowerCase(GetEnvironmentVariable('FPC_TARGET_OS'));
+  if LocaleEnvironmentVariable('FPC_TARGET_CPU') <> '' then
+    UnitDir := UnitDir + '-' + LowerCase(LocaleEnvironmentVariable('FPC_TARGET_CPU')) + '-' +
+      LowerCase(LocaleEnvironmentVariable('FPC_TARGET_OS'));
   { every unit compiled afresh, so each listing is this compiler's and these options' }
   RemoveCompiledArtifacts(UnitDir);
   Listings := TStringList.Create;
@@ -1717,7 +1722,7 @@ var
   WasSet: array[Low(TEST_TEMP_VARIABLES)..High(TEST_TEMP_VARIABLES)] of Boolean;
   {$ENDIF}
 begin
-  Proc := TProcess.Create(nil);
+  Proc := TChildProcess.Create(nil);
   try
     Proc.Executable := AExecutable;
     {$IFDEF MSWINDOWS}
@@ -1794,7 +1799,7 @@ var
 begin
   for Attempt := 1 to TEST_TEMP_ROOT_ATTEMPTS do
   begin
-    Result := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'goccia-ut-' +
+    Result := IncludeTrailingPathDelimiter(HostTempDirectory) + 'goccia-ut-' +
       IntToStr(GetProcessID) + '-' + IntToStr(Attempt);
     if CreateDir(Result) then
       Exit;
@@ -1886,7 +1891,7 @@ begin
   TempRoot := CreateTestTempRoot;
   if TempRoot = '' then
   begin
-    WriteLn('Could not create a temp folder for the test programs in ', GetTempDir(False));
+    WriteLn('Could not create a temp folder for the test programs in ', HostTempDirectory);
     Halt(1);
   end;
   Failed := False;
@@ -1940,7 +1945,7 @@ var
   J: Integer;
 begin
   Source := 'source/app/compliance/' + AProgram + '.dpr';
-  Variant := GetEnvironmentVariable('GOCCIA_VARIANT');
+  Variant := LocaleEnvironmentVariable('GOCCIA_VARIANT');
   WriteLn('Building ', AProgram, Variant, '...');
   if Variant = '' then
   begin
@@ -1954,7 +1959,7 @@ begin
       LowerCase(Variant)));
     SetLength(Args, Length(Args) + 1);
     Args[High(Args)] := '-o' + GocciaExecutable('build' + DirectorySeparator + AProgram + Variant, False);
-    Extra := GetEnvironmentVariable('GOCCIA_FPC_FLAGS') + ' ';
+    Extra := LocaleEnvironmentVariable('GOCCIA_FPC_FLAGS') + ' ';
     Word := '';
     for J := 1 to Length(Extra) do
       if Extra[J] = ' ' then
@@ -2078,35 +2083,35 @@ begin
 
   for I := 1 to ParamCount do
   begin
-    if ParamStr(I) = '--dev' then
+    if LocaleParamStr(I) = '--dev' then
       BuildMode := bmDev
-    else if ParamStr(I) = '--prod' then
+    else if LocaleParamStr(I) = '--prod' then
       BuildMode := bmProd
-    else if (ParamStr(I) = '--gc-stress') or (ParamStr(I) = '--layout-probe') then
+    else if (LocaleParamStr(I) = '--gc-stress') or (LocaleParamStr(I) = '--layout-probe') then
     begin
       { The engine has no stress build: its binaries take --gc-stress and --gc-verify, and the GOCCIA_NURSERY_KB
         environment variable shrinks the nursery (scripts/engine/gcstress.sh) }
-      WriteLn(ParamStr(I), ' built the old engine, which is gone; the engine''s binaries take --gc-stress and ',
+      WriteLn(LocaleParamStr(I), ' built the old engine, which is gone; the engine''s binaries take --gc-stress and ',
         '--gc-verify at run time (scripts/engine/gcstress.sh)');
       Halt(1);
     end
-    else if ParamStr(I) = '--clean' then
+    else if LocaleParamStr(I) = '--clean' then
       CleanRequested := True
-    else if Copy(ParamStr(I), 1, 7) = '--test=' then
+    else if Copy(LocaleParamStr(I), 1, 7) = '--test=' then
     begin
-      if Length(ParamStr(I)) = 7 then
+      if Length(LocaleParamStr(I)) = 7 then
       begin
         WriteLn('--test requires a non-empty substring');
         Halt(1);
       end;
-      TestFilters.Add(LowerCase(StringReplace(Copy(ParamStr(I), 8,
-        Length(ParamStr(I))), '\', '/', [rfReplaceAll])));
+      TestFilters.Add(LowerCase(StringReplace(Copy(LocaleParamStr(I), 8,
+        Length(LocaleParamStr(I))), '\', '/', [rfReplaceAll])));
     end
-    else if ParamStr(I) = '--run-tests' then
+    else if LocaleParamStr(I) = '--run-tests' then
       RunTestsRequested := True
-    else if Copy(ParamStr(I), 1, 7) = '--jobs=' then
+    else if Copy(LocaleParamStr(I), 1, 7) = '--jobs=' then
     begin
-      if not TryStrToInt(Copy(ParamStr(I), 8, Length(ParamStr(I))), TestJobs) or
+      if not TryStrToInt(Copy(LocaleParamStr(I), 8, Length(LocaleParamStr(I))), TestJobs) or
           (TestJobs < 1) then
       begin
         WriteLn('--jobs requires a positive integer');
@@ -2118,8 +2123,8 @@ begin
         TestJobs := 1;
     end
     else
-      if BuildTriggers.IndexOf(LowerCase(ParamStr(I))) < 0 then
-        BuildTriggers.Add(LowerCase(ParamStr(I)));
+      if BuildTriggers.IndexOf(LowerCase(LocaleParamStr(I))) < 0 then
+        BuildTriggers.Add(LowerCase(LocaleParamStr(I)));
   end;
 
   if BuildMode = bmProd then

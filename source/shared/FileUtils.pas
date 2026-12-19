@@ -315,9 +315,9 @@ type
 function ListHostDirectory(const ADirectory: string;
   out AEntries: THostDirectoryEntries): Boolean;
 
-{ AText, text the RTL decoded from host bytes through the locale's code page
-  (a command-line argument, the working directory, a path ExpandHostFileName
-  gave), as the UTF-8 reading of the bytes the RTL sends for it, in APath:
+{ AText, text decoded from host bytes through the locale's code page (a
+  command-line argument, which CLI.Parser decodes, the working directory, a
+  path ExpandHostFileName gave), as the UTF-8 reading of the bytes the RTL sends for it, in APath:
   under a UTF-8 code page AText itself, under ISO-8859-1 or ISO-8859-15,
   where each byte is one character, the UTF-8 reading of the bytes the
   argument had. False, with APath '', when those bytes are not UTF-8. An

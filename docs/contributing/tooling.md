@@ -392,11 +392,11 @@ code sets explicitly, and ASCII case mapping. On WASI every code page is UTF-8,
 whatever the locale variables say.
 
 A report written for another program to read is UTF-8 whatever the locale ([JSON
-Output](../json-output.md)) so it must not go through `WriteLn` to standard
+Output](../json-output.md)), so it must not go through `WriteLn` to standard
 output, which on Linux and macOS converts it to the locale's code page, nor
-through `TStringList` or `Format`, which drop a lone surrogate. Build such a
-report as a `string`, in a `TStringBuffer` or a `TList<string>`, write it to
-standard output with `WriteUTF8` or `WriteUTF8Line` from
+through `TStringList` or `Format`, which make a lone surrogate U+FFFD. Build
+such a report as a `string`, in a `TStringBuffer` or a `TList<string>`, write it
+to standard output with `WriteUTF8` or `WriteUTF8Line` from
 `source/shared/ConsoleStreams.pas`, and to a file with `WriteHostOutputText`
 from `source/shared/HostOutputFiles.pas`. `scripts/test-cli-output-encoding.ts`
 (`verifyReportEncoding`) reads the reports its comment lists under `LC_ALL=C`

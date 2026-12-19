@@ -26,6 +26,8 @@ type
     procedure TestARunCommandChildDoesNotSeeAParentDescriptor;
     procedure TestOneByOneCloseReachesAboveALoweredLimit;
     procedure TestAChildGetsTheLocalesBytes;
+    procedure TestAChildStartsInADirectoryTheLocaleNames;
+    procedure TestAProgramTheLocaleNamesStarts;
     {$ENDIF}
     {$IFDEF DARWIN}
     procedure TestAMacOSChildClosesWhatItListsWithoutTheSweep;
@@ -175,6 +177,10 @@ begin
     TestOneByOneCloseReachesAboveALoweredLimit);
   Test('A child gets its parameters and environment in the locale''s code page',
     TestAChildGetsTheLocalesBytes);
+  Test('A child starts in a directory named in the locale''s code page, and the process keeps its text',
+    TestAChildStartsInADirectoryTheLocaleNames);
+  Test('A program whose path is named in the locale''s code page starts, with and without an environment',
+    TestAProgramTheLocaleNamesStarts);
   {$ENDIF}
   {$IFDEF DARWIN}
   Test('On macOS, a child closes the descriptors it lists, a high one included, without the one-by-one close',
@@ -329,14 +335,33 @@ end;
 
 { The bytes of a parameter and of an environment variable a child gets, in hex
   as od writes them: the child prints "$1" and $GOCCIA_PROBE. }
-function ChildBytes(const AText: string): string;
+{ Starts AChild with its output piped and gives back that output, trimmed }
+function RunForOutput(const AChild: TChildProcess): string;
 var
-  Child: TChildProcess;
   Buffer: array[0..255] of Byte;
   Count: LongInt;
   Bytes: RawByteString;
 begin
   Bytes := '';
+  AChild.Options := [poUsePipes];
+  AChild.Execute;
+  AChild.CloseInput;
+  repeat
+    Count := AChild.Output.Read(Buffer, SizeOf(Buffer));
+    if Count > 0 then
+    begin
+      SetLength(Bytes, Length(Bytes) + Count);
+      Move(Buffer[0], Bytes[Length(Bytes) - Count + 1], Count);
+    end;
+  until Count <= 0;
+  AChild.WaitOnExit;
+  Result := Trim(string(Bytes));
+end;
+
+function ChildBytes(const AText: string): string;
+var
+  Child: TChildProcess;
+begin
   Child := TChildProcess.Create(nil);
   try
     Child.Executable := '/bin/sh';
@@ -346,22 +371,10 @@ begin
     Child.Parameters.Add(AText);
     Child.Environment.Add('PATH=/usr/bin:/bin');
     Child.Environment.Add('GOCCIA_PROBE=' + AText);
-    Child.Options := [poUsePipes];
-    Child.Execute;
-    Child.CloseInput;
-    repeat
-      Count := Child.Output.Read(Buffer, SizeOf(Buffer));
-      if Count > 0 then
-      begin
-        SetLength(Bytes, Length(Bytes) + Count);
-        Move(Buffer[0], Bytes[Length(Bytes) - Count + 1], Count);
-      end;
-    until Count <= 0;
-    Child.WaitOnExit;
+    Result := RunForOutput(Child);
   finally
     Child.Free;
   end;
-  Result := Trim(string(Bytes));
 end;
 
 { The strings hold UTF-8 whatever the locale (ADR 0280); the child gets the
@@ -391,6 +404,92 @@ begin
   try
     Expect<string>(ChildBytes('d' + Char($00E9))).ToBe('64 3f 20 64 3f');
   finally
+    RestoreProcessCodePages(Saved);
+  end;
+end;
+
+{ Under a Latin-1 locale the directory holds its name as Latin-1 bytes, so the
+  child can only start there when its working directory is converted too; and
+  the conversion is for the child alone, so the process still has its text }
+procedure TChildProcessTests.TestAChildStartsInADirectoryTheLocaleNames;
+const
+  CP_LATIN1 = 28591;
+var
+  Saved: TProcessCodePages;
+  Parent, Directory, Name: string;
+  Child: TChildProcess;
+begin
+  Name := 'd' + Char($00E9);
+  Parent := FPath + '-dir';
+  Directory := IncludeTrailingPathDelimiter(Parent) + Name;
+  Saved := UseProcessCodePage(CP_LATIN1);
+  try
+    Expect<Boolean>(ForceDirectories(Directory)).ToBe(True);
+    Child := TChildProcess.Create(nil);
+    try
+      Child.Executable := '/bin/sh';
+      Child.CurrentDirectory := Directory;
+      Child.Parameters.Add('-c');
+      Child.Parameters.Add('basename "$(pwd -P)" | tr -d ''\n'' | od -An -tx1');
+      Child.Parameters.Add('sh');
+      Child.Parameters.Add(Name);
+      Child.Environment.Add('PATH=/usr/bin:/bin');
+      Child.Environment.Add('GOCCIA_PROBE=' + Name);
+      Expect<string>(RunForOutput(Child)).ToBe('64 e9');
+      Expect<string>(Child.Executable).ToBe('/bin/sh');
+      Expect<string>(Child.CurrentDirectory).ToBe(Directory);
+      Expect<string>(Child.Parameters[3]).ToBe(Name);
+      Expect<string>(Child.Environment[1]).ToBe('GOCCIA_PROBE=' + Name);
+    finally
+      Child.Free;
+    end;
+  finally
+    RemoveTempTree(Parent);
+    RestoreProcessCodePages(Saved);
+  end;
+end;
+
+{ The program's own path is found as text and exec'd as the locale's bytes,
+  through execve with an environment and without one alike }
+procedure TChildProcessTests.TestAProgramTheLocaleNamesStarts;
+const
+  CP_LATIN1 = 28591;
+var
+  Saved: TProcessCodePages;
+  Parent, Program_: string;
+  Script: TStringList;
+  Child: TChildProcess;
+  WithEnvironment: Boolean;
+begin
+  Parent := FPath + '-dir';
+  Program_ := IncludeTrailingPathDelimiter(Parent) + 'run-' + Char($00E9);
+  Saved := UseProcessCodePage(CP_LATIN1);
+  try
+    Expect<Boolean>(ForceDirectories(Parent)).ToBe(True);
+    Script := TStringList.Create;
+    try
+      Script.Add('#!/bin/sh');
+      Script.Add('printf ran');
+      Script.SaveToFile(Program_);
+    finally
+      Script.Free;
+    end;
+    Expect<Integer>(FpChmod(Program_, &755)).ToBe(0);
+    for WithEnvironment := False to True do
+    begin
+      Child := TChildProcess.Create(nil);
+      try
+        Child.Executable := Program_;
+        if WithEnvironment then
+          Child.Environment.Add('PATH=/usr/bin:/bin');
+        Expect<string>(RunForOutput(Child)).ToBe('ran');
+        Expect<string>(Child.Executable).ToBe(Program_);
+      finally
+        Child.Free;
+      end;
+    end;
+  finally
+    RemoveTempTree(Parent);
     RestoreProcessCodePages(Saved);
   end;
 end;

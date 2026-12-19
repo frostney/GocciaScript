@@ -6,7 +6,7 @@ uses
   {$IFDEF UNIX}cthreads,{$ENDIF} Classes, SysUtils, Math,
   Goccia.Lexer, Goccia.Parser, Goccia.AST.Node, Goccia.Token,
   Goccia.Core, Goccia.Instructions, Goccia.Compiler, Goccia.VM, Goccia.Scan, Goccia.PreParse, Goccia.Lazy, Goccia.Builtins, Goccia.Builtins2, Goccia.RegExpV, Goccia.Eval, Goccia.Builtins3, Goccia.Promise, Goccia.Builtins4, Goccia.Atomics, Goccia.Agent, Goccia.Engine, Goccia.ObjModel, Goccia.ArrayProto, Goccia.IterHelpers, Goccia.TypedArrays, Goccia.Disposal, Goccia.Modules, Goccia.Builtins5, Goccia.Temporal, Goccia.JSON, Goccia.Date, Goccia.Intl, Goccia.HostAPI, Goccia.Weak, Goccia.Embed, Goccia.Test262, CLI.ConfigFile, CLI.Options, CLI.Units,
-  Goccia.Capabilities, Goccia.CLI.Permissions, Goccia.Coverage, Goccia.NativeLimits, TextSemantics;
+  Goccia.Capabilities, Goccia.CLI.Permissions, Goccia.Coverage, Goccia.NativeLimits, TextSemantics, ProcessEncoding;
 
 type
   TSampler = class(TThread)
@@ -531,7 +531,7 @@ begin
   I := 2;
   while I <= ParamCount do
   begin
-    Arg := ParamStr(I);
+    Arg := LocaleParamStr(I);
     if (not EndOfOptions) and (Arg = '--') then
       EndOfOptions := True
     else if (not EndOfOptions) and (Length(Arg) > 0) and (Arg[1] = '-') then
@@ -563,7 +563,7 @@ begin
           t262Harness:
           begin
             SetLength(Harness, Length(Harness) + 1);
-            Harness[High(Harness)] := ParamStr(I);
+            Harness[High(Harness)] := LocaleParamStr(I);
           end;
         else
           UsageError('internal: option ' + TEST262_OPTIONS[OptId].Name + ' is declared but not handled', TEST262_USAGE_LINE);
@@ -631,7 +631,7 @@ begin
   EntryProfile := Default(TLangProfile);
   for I := 1 to ParamCount do
   begin
-    Arg := ParamStr(I);
+    Arg := LocaleParamStr(I);
     if (not EndOfOptions) and (Arg = '--') then
       EndOfOptions := True
     else if (not EndOfOptions) and (Length(Arg) > 0) and (Arg[1] = '-') then
