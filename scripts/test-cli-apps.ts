@@ -6390,6 +6390,38 @@ await section("Loader: an unhandled promise rejection fails the run...", async (
         error: "Error: older",
         module: true,
       },
+      // HTML's "notify about rejected promises" fires a cancelable
+      // unhandledrejection at the global object first: canceling it handles
+      // the rejection, and one no listener cancels still fails the run
+      // (ADR 0282).
+      {
+        name: "canceled by an unhandledrejection listener",
+        source: 'addEventListener("unhandledrejection", (e) => { console.log("seen " + e.reason.message); e.preventDefault(); });\nPromise.reject(new Error("canceled"));\nconsole.log("end of script");\n',
+        exitCode: 0,
+        stdout: "end of script\nseen canceled",
+        error: null,
+      },
+      {
+        name: "seen by an unhandledrejection listener that does not cancel it",
+        source: 'addEventListener("unhandledrejection", (e) => console.log("seen " + e.reason.message));\nPromise.reject(new Error("not canceled"));\n',
+        exitCode: 1,
+        stdout: "seen not canceled",
+        error: "Error: not canceled",
+      },
+      {
+        name: "canceled by onunhandledrejection returning false",
+        source: 'onunhandledrejection = (e) => { console.log("handler " + e.reason.message); return false; };\nPromise.reject(new Error("by handler"));\n',
+        exitCode: 0,
+        stdout: "handler by handler",
+        error: null,
+      },
+      {
+        name: "handled after its unhandledrejection",
+        source: 'addEventListener("unhandledrejection", (e) => queueMicrotask(() => e.promise.catch(() => console.log("handled"))));\naddEventListener("rejectionhandled", (e) => console.log("rejectionhandled " + e.reason.message));\nPromise.reject(new Error("late"));\n',
+        exitCode: 0,
+        stdout: "handled\nrejectionhandled late",
+        error: null,
+      },
     ];
     for (const testCase of cases) {
       const file = join(tmp, testCase.module ? "script.mjs" : "script.js");
@@ -8968,6 +9000,31 @@ await section("TestRunner: an unhandled promise rejection fails whatever left it
     if (kindsFile.passed !== 4 || kindsFile.failed !== 2 || kindsFile.suiteErrors !== 2)
       throw new Error(`TestRunner should count 4 passed, 2 failed and 2 suite errors, got ${JSON.stringify({ passed: kindsFile.passed, failed: kindsFile.failed, suiteErrors: kindsFile.suiteErrors })}`);
 
+    // what a unit leaves rejected is notified about at its end, before the
+    // runner decides: an unhandledrejection listener that cancels the event
+    // handles it, and one that does not leaves the unit failed (ADR 0282)
+    const events = join(tmp, "events.test.js");
+    writeFileSync(
+      events,
+      [
+        "const seen = [];",
+        'const cancel = (e) => { seen.push("canceled " + e.reason.message); e.preventDefault(); };',
+        'const watch = (e) => { seen.push("seen " + e.reason.message); };',
+        'describe("events", () => {',
+        '  test("cancels it", () => { addEventListener("unhandledrejection", cancel); Promise.reject(new Error("canceled")); });',
+        '  test("stops canceling", () => { removeEventListener("unhandledrejection", cancel); addEventListener("unhandledrejection", watch); Promise.reject(new Error("seen")); });',
+        '  test("saw both", () => { removeEventListener("unhandledrejection", watch); expect(seen).toEqual(["canceled canceled", "seen seen"]); });',
+        "});",
+        "",
+      ].join("\n"),
+    );
+    const eventsFile = run(events).files[0];
+    const eventFailures = eventsFile.failedTests.join("\n");
+    if (eventsFile.failedTests.length !== 1 || !eventFailures.includes('Test "stops canceling" in suite "events": unhandled promise rejection: Error: seen'))
+      throw new Error(`TestRunner should fail only the test whose rejection no listener canceled, got:\n${eventFailures}`);
+    if (eventsFile.passed !== 2)
+      throw new Error(`TestRunner should pass the test whose rejection a listener canceled, got ${eventsFile.passed} passed:\n${eventFailures}`);
+
     // What the file's own top level leaves rejected fails the file before
     // anything is collected, like a top-level throw.
     const topLevelFile = run(topLevel).files[0];
@@ -11128,6 +11185,12 @@ await section("REPL: an unhandled promise rejection is reported and the session 
     throw new Error(`REPL should report the unhandled rejection, got: ${out}`);
   if (!normalizeLineEndings(out).split("\n").some((line) => line.endsWith("42")))
     throw new Error(`REPL should keep evaluating after an unhandled rejection, got: ${out}`);
+
+  // An unhandledrejection listener a line added stays on the global object:
+  // canceling the event handles a later line's rejection (ADR 0282).
+  const canceled = await $`printf 'addEventListener("unhandledrejection", (e) => { console.log("canceled " + e.reason.message); e.preventDefault(); }); 1;\nPromise.reject(new Error("repl canceled")); 2;\n6 * 7;\n' | ${REPL} 2>&1`.text();
+  if (!canceled.includes("canceled repl canceled") || canceled.includes("Error: repl canceled") || !normalizeLineEndings(canceled).split("\n").some((line) => line.endsWith("42")))
+    throw new Error(`REPL should let an unhandledrejection listener cancel the report, got: ${canceled}`);
 
   // A line that fails takes what it left rejected with it: the next line is
   // not blamed for it.

@@ -1679,6 +1679,8 @@
       let error = NONE;
       try { await run(); } catch (e) { error = e; }
       if (!work) return { error, rejection: NONE, jobError: NONE };
+      // what the unit left rejected is notified about first: an unhandledrejection listener can handle it (ADR 0282)
+      work.notify();
       const left = work.unhandled(work.take(mark));
       const jobErrors = work.jobErrors();
       return { error, rejection: left[0] ? left[1] : NONE, jobError: jobErrors.length > 0 ? jobErrors[0] : NONE };
@@ -1720,6 +1722,7 @@
           result.suiteErrors++;
           append(result.failedTests, { name: 'Uncaught exception outside a test: ' + describeThrown(outside[i]), error: '' });
         }
+        work.notify();
         const left = work.unhandled(describeRejections);
         if (left[0]) {
           result.suiteErrors++;
@@ -1823,6 +1826,7 @@
           }
           // what the test left: a rejection with no handler, or a queued job that threw, fails it
           if (work) {
+            work.notify();
             const left = work.unhandled(work.take(testMark));
             const jobErrors = work.jobErrors();
             const hadFailure = detail !== null;

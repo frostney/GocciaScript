@@ -34,13 +34,15 @@ const HARNESS_STATUS = ["OK", "ERROR", "TIMEOUT", "PRECONDITION_FAILED"];
 setup({ explicit_done: true });
 
 // An exception a callback throws is reported to the global object's error
-// event, which testharness.js listens to (above, as it loads): before the
-// file has completed it fails the harness status, unless the file allows
-// uncaught exceptions, and after that it is ignored. A browser then only
-// writes it to its console, so the adapter cancels the event once
-// testharness.js has seen it; otherwise GocciaScript would make it the
-// file's uncaught error (ADR 0260).
+// event, and a promise left rejected to its unhandledrejection event, both of
+// which testharness.js listens to (above, as it loads): before the file has
+// completed either fails the harness status, unless the file allows uncaught
+// exceptions, and after that it is ignored. A browser then only writes it to
+// its console, so the adapter cancels the event once testharness.js has seen
+// it; otherwise GocciaScript would make it the file's uncaught error
+// (ADR 0260), or fail the runner test that left the rejection (ADR 0282).
 globalThis.addEventListener("error", (event) => event.preventDefault());
+globalThis.addEventListener("unhandledrejection", (event) => event.preventDefault());
 
 const subtests = [];
 // The names of the subtests declared after the file finished loading.

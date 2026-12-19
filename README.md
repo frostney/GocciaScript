@@ -284,8 +284,8 @@ Core built-ins include `Math`, `JSON`, `Object`, `Function`, `Array`, `Boolean`,
 `GocciaTestRunner`, and `GocciaBenchmarkRunner`) add the global functions
 `queueMicrotask` and `structuredClone`, and
 `console`, `performance`, `fetch`, `Headers`, `Response` ([WHATWG Fetch](https://fetch.spec.whatwg.org/) — `GET`, `HEAD`, and `POST`),
-`AbortController`, `AbortSignal`, `EventTarget`, `Event`, `CustomEvent`, `ErrorEvent`, `reportError`, `URL`,
-`URLSearchParams`, `TextEncoder`, `TextDecoder`, `Blob` and `File` ([File API](https://w3c.github.io/FileAPI/)). The global object is an `EventTarget`: an exception in an event listener, a timer or a queued callback is reported to its `error` event ([The global object's error event](docs/built-ins-fetch.md#the-global-objects-error-event)). Error constructors include `Error`, `EvalError`, `TypeError`,
+`AbortController`, `AbortSignal`, `EventTarget`, `Event`, `CustomEvent`, `ErrorEvent`, `PromiseRejectionEvent`, `reportError`, `URL`,
+`URLSearchParams`, `TextEncoder`, `TextDecoder`, `Blob` and `File` ([File API](https://w3c.github.io/FileAPI/)). The global object is an `EventTarget`: an exception in an event listener, a timer or a queued callback is reported to its `error` event ([The global object's error event](docs/built-ins-fetch.md#the-global-objects-error-event)), and a promise left rejected to its `unhandledrejection` event ([its promise rejection events](docs/built-ins-fetch.md#the-global-objects-promise-rejection-events)). Error constructors include `Error`, `EvalError`, `TypeError`,
 `ReferenceError`, `RangeError`, `SyntaxError`, `URIError`, `AggregateError`,
 `SuppressedError`, and `DOMException`.
 

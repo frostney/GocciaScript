@@ -294,6 +294,7 @@ The non-zero exit code ensures CI pipelines fail when benchmarks crash or produc
 | `benchmarks/base64.js` | `btoa`, `atob`, and round-trips |
 | `benchmarks/file.js` | Blob and File construction, `slice`, and `structuredClone` |
 | `benchmarks/error-event.js` | `ErrorEvent` construction and member reads, and `reportError` to a cancelling global `error` listener |
+| `benchmarks/promise-rejection-event.js` | `PromiseRejectionEvent` construction and member reads, and dispatching one to a cancelling global `unhandledrejection` listener |
 | `benchmarks/property-access.js` | Cross-instance field reads and method dispatch (shape-sensitive patterns) |
 | `benchmarks/for-in/for-in.js` | for...in enumeration and prototype-chain key dedup; its directory's `goccia.json` enables `compat-for-in-loop` |
 | `benchmarks/ast/ast.js` | `goccia:ast` `parse` of a TypeScript module and a TSX component, with and without tokens; its directory's `goccia.json` enables `experimental-ast` |

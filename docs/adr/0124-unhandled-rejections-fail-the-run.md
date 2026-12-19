@@ -3,6 +3,10 @@
 **Date:** 2026-10-01
 **Area:** `runtime`, `cli`, `testing`
 
+**Refined by [ADR 0282](0282-global-object-fires-promise-rejection-events.md):** where the global object fires promise
+rejection events, such a promise fires `unhandledrejection` first, and one whose event a listener canceled no longer
+fails the run or the test runner's unit.
+
 ## Context
 
 A promise that was rejected and never got a handler was silently dropped.

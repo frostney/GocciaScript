@@ -282,6 +282,9 @@ threadvar
   TestingInstallV: TValue;
 
   FireNextV, DiscardTimersV, TimerQueue, TimerHostTasks, TimerRearmed, SettleTimersV: TValue;
+  { the events prelude's shared.rejectionTask, which runs one rejection task (Goccia.Promise TakeRejectionTask):
+    fires unhandledrejection for a list of promises, or rejectionhandled for one (ADR 0282) }
+  RejectionTaskV: TValue;
   EventLoopRootedGen: Integer;
   TestApiV: TValue;
   TestApiRootedGen: Integer;
@@ -3249,6 +3252,22 @@ begin
   PopRoots(2);
 end;
 
+{ promiseHandled(p): p.[[PromiseIsHandled]], for the events prelude's notification (HTML 8.1.4.7) }
+function Host_PromiseHandled(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  Res := MkBool((Argc >= 1) and PromiseIsHandled(Args[1]));
+  Result := True;
+end;
+
+{ rejectionNotified(p, canceled): the notification fired unhandledrejection for p (canceled when a listener canceled
+  it); p, if it still has no handler, joins the outstanding rejected promises (Goccia.Promise MarkRejectionNotified) }
+function Host_RejectionNotified(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  if Argc >= 1 then MarkRejectionNotified(Args[1], (Argc >= 2) and (Args[2] = VTrue));
+  Res := VUndefined;
+  Result := True;
+end;
+
 function ReplFormat(V: TValue; Color: Boolean; var Text: UnicodeString): Boolean;
 var F, R: TValue; A: array[0..1] of TValue;
 begin
@@ -3832,6 +3851,8 @@ begin
   DefineNative(RootAt(TempTop - 1), 'moduleLoaded', Host_ModuleLoaded, 1);
   DefineNative(RootAt(TempTop - 1), 'nativeModuleRegistered', Host_NativeModuleRegistered, 1);
   DefineNative(RootAt(TempTop - 1), 'promiseState', Host_PromiseState, 1);
+  DefineNative(RootAt(TempTop - 1), 'promiseHandled', Host_PromiseHandled, 1);
+  DefineNative(RootAt(TempTop - 1), 'rejectionNotified', Host_RejectionNotified, 2);
   DefineNative(RootAt(TempTop - 1), 'protoFrom', Host_ProtoFrom, 2);
   DefineNative(RootAt(TempTop - 1), 'newError', Host_NewError, 3);
   DefineNative(RootAt(TempTop - 1), 'errorHeader', Host_ErrorHeader, 1);
@@ -3899,8 +3920,11 @@ begin
     AddRoot(@DiscardTimersV);
     AddRoot(@TimerQueue); AddRoot(@TimerHostTasks);
     AddRoot(@TimerRearmed); AddRoot(@SettleTimersV);
+    AddRoot(@RejectionTaskV);
   end;
   FireNextV := VUndefined;
+  RejectionTaskV := VUndefined;
+  SetRejectionEvents(False);
   DiscardTimersV := VUndefined;
   TimerQueue := VUndefined;
   TimerHostTasks := VUndefined;
@@ -4003,6 +4027,12 @@ begin
     end;
     SharedV := RootAt(Base + 2);
     if Result then HostPermissionDenied;
+    { the global object's unhandledrejection and rejectionhandled events, from the events prelude }
+    if Result then
+    begin
+      Result := GetV(SharedV, AtomOf('rejectionTask'), RejectionTaskV);
+      SetRejectionEvents(Result and IsCallable(RejectionTaskV));
+    end;
     if Result then Result := GetV(SharedV, AtomOf('loadHostModule'), LoadHostModuleV) and
       GetV(SharedV, AtomOf('findHostModule'), FindHostModuleV);
     if Result then
@@ -4232,6 +4262,37 @@ begin
   Result := True;
 end;
 
+{ the rejection tasks queued (Goccia.Promise TakeRejectionTask): with All every one, after a checkpoint that queues
+  the about-to-be-notified list, else the oldest one; Ran whether one ran. False when the events prelude's task
+  function failed (an abort: it reports a listener's exception itself) }
+function RunRejectionTasks(All: Boolean; var Ran: Boolean): Boolean;
+var T, R: TValue; A: array[0..1] of TValue;
+begin
+  Ran := False;
+  Result := True;
+  if not IsCallable(RejectionTaskV) then Exit;
+  RejectionCheckpoint;
+  T := VUndefined;
+  while TakeRejectionTask(T) do
+  begin
+    Ran := True;
+    A[0] := T;
+    A[1] := MkBool(IsPromiseValue(T));
+    if not CallValue(RejectionTaskV, VUndefined, @A[0], 2, R) then Exit(False);
+    if not All then Exit;
+  end;
+end;
+
+{ work.notify(): the unit ends, so what it left rejected is notified about now (HTML 8.1.4.7), before the runner
+  takes it: an unhandledrejection listener that cancels the event, or attaches a handler, keeps it from failing the
+  unit (ADR 0282) }
+function Work_Notify(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var Ran: Boolean;
+begin
+  Res := VUndefined;
+  Result := RunRejectionTasks(True, Ran);
+end;
+
 { work.take(mark): the promises rejected without a handler since the mark, no longer tracked for the run }
 function Work_Take(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var From: Integer;
@@ -4360,6 +4421,7 @@ begin
   PushRoot(MkPtr(NewPlainObject(ObjectProto, 8)));
   DefineNative(RootAt(TempTop - 1), 'mark', Work_Mark, 0);
   DefineNative(RootAt(TempTop - 1), 'take', Work_Take, 1);
+  DefineNative(RootAt(TempTop - 1), 'notify', Work_Notify, 0);
   DefineNative(RootAt(TempTop - 1), 'unhandled', Work_Unhandled, 1);
   DefineNative(RootAt(TempTop - 1), 'jobErrors', Work_JobErrors, 0);
   DefineNative(RootAt(TempTop - 1), 'discard', Work_Discard, 0);
@@ -4514,7 +4576,7 @@ begin
 end;
 
 function RunEventLoopIn(Intervals: Boolean): Boolean;
-var R: TValue; A: array[0..3] of TValue; Due, Cap: QWord; HostPending, TimersIdle: Boolean; IdleCounter: Int64;
+var R: TValue; A: array[0..3] of TValue; Due, Cap: QWord; HostPending, TimersIdle, Ran: Boolean; IdleCounter: Int64;
 begin
   { set once the timers had nothing runnable while host work waits, with the instruction counter then: under an
     instruction limit, idle turns do not run the timers' bytecode again until some guest code (a job, a getter a pump
@@ -4524,6 +4586,10 @@ begin
   while True do
   begin
     if not RunMicrotasks then Exit(False);
+    { HTML 8.1.7.3: the checkpoint ends by notifying about rejected promises, and the task that queues, or a
+      rejectionhandled one, runs next, with a checkpoint after it (ADR 0282) }
+    if not RunRejectionTasks(False, Ran) then Exit(False);
+    if Ran then Continue;
     { an interval whose callback and microtasks have run counts as started again now, before another host job
       (a FinalizationRegistry cleanup, a fetch, embedder work) can start a timer ahead of it }
     if IsObject(TimerRearmed) and (ArrayLen(ObjOf(TimerRearmed)) > 0) and IsCallable(SettleTimersV) and
@@ -4726,6 +4792,7 @@ end;
 function Bench_Forget(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
   TakeRejections(0);
+  DiscardRejectionTasks;
   Res := VUndefined;
   Result := True;
 end;
