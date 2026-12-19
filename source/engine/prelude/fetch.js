@@ -31,7 +31,8 @@
   const DateNow = Date.now;
   const ArrayPrototypeSort = uncurryThis(Array.prototype.sort);
   const ObjectPrototypeHasOwnProperty = uncurryThis(Object.prototype.hasOwnProperty);
-  const RegExpPrototypeExec = uncurryThis(RegExp.prototype.exec);
+  // RegExp.prototype.exec that leaves RegExp.$1, lastMatch and the others as the script's last match set them (#2649)
+  const RegExpPrototypeExec = n.regexpExec;
   const MapPrototypeForEach = uncurryThis(Map.prototype.forEach);
   const promiseResolve = Promise.resolve, promiseReject = Promise.reject;
   const PromiseResolve = (v) => apply(promiseResolve, Promise, [v]), PromiseReject = (e) => apply(promiseReject, Promise, [e]);
@@ -364,8 +365,8 @@
       return a === 0 && b === v.length ? v : StringPrototypeSlice(v, a, b);
     };
     // Web IDL ByteString: ToString (a Symbol is a TypeError), then every code unit at most U+00FF. The scan is the
-    // native RegExp's, as a loop in the prelude makes a large header value slow: a valid value finds no match, which
-    // leaves the script's RegExp.$1 and lastMatch alone; only a value refused anyway records one (#2649)
+    // native RegExp's, as a loop in the prelude makes a large header value slow; its match leaves the script's
+    // RegExp.$1 and lastMatch alone (n.regexpExec, #2649)
     const NON_BYTE = /[^\x00-\xff]/;
     const byteString = (v, what) => {
       if (typeof v === 'symbol') throw new TypeError(`Failed to ${what}: a Symbol cannot be converted to a ByteString`);
@@ -751,8 +752,8 @@
     // ---------------- data: URLs ----------------
     // WHATWG Fetch, the data: URL processor, and the MIME type parser and serializer of WHATWG MIME Sniffing
     const isASCIISpace = (c) => c === '\t' || c === '\n' || c === '\f' || c === '\r' || c === ' ';
-    // The checks below loop over code units rather than run a RegExp, whose match would replace the script's
-    // RegExp.$1 and lastMatch.
+    // The checks below loop over code units; a RegExp here would run on n.regexpExec, which leaves the script's
+    // RegExp.$1 and lastMatch alone (#2649).
     const TOKEN_PUNCTUATION = "!#$%&'*+-.^_`|~";
     const isTokenChar = (c) => {
       if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) return true;

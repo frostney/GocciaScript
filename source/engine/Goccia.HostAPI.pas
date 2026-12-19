@@ -220,7 +220,7 @@ uses
   Goccia.AST.Report, Goccia.FileExtensions, TextSemantics, TextEncoding, Goccia.HostSemver, Goccia.DataTree,
   Goccia.YAML, Goccia.TOML, Goccia.URI, Goccia.NativeLimits, Goccia.Modules.Virtual, Goccia.Packages.Address, Goccia.Error.Suggestions,
   Goccia.Fetch, Goccia.Sandbox, SandboxVirtualFileSystem, TimingUtils, Goccia.ThreadCleanupRegistry, ConsoleStreams,
-  Goccia.EngineFault, Generated.EncodingData,
+  Goccia.EngineFault, Generated.EncodingData, Goccia.RegExpV,
   Goccia.ThreadState;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
@@ -3836,6 +3836,7 @@ begin
   DefineNative(RootAt(TempTop - 1), 'newError', Host_NewError, 3);
   DefineNative(RootAt(TempTop - 1), 'errorHeader', Host_ErrorHeader, 1);
   DefineNative(RootAt(TempTop - 1), 'nameProxy', Host_NameProxy, 2);
+  DefineNative(RootAt(TempTop - 1), 'regexpExec', RegExpInternalExec, 2);
   DefineFetchNatives(RootAt(TempTop - 1));
   if SandboxActive then DefineSandboxNatives(RootAt(TempTop - 1));
   { deferred set-up (Goccia.LazySetup): the host preludes' whenDefined, and the group of a prelude built on first use }

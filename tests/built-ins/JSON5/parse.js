@@ -159,4 +159,21 @@ No \\\\n's!",
     expect(sources.c).toBe("0xFF");
     expect(sources.d).toBe("+1");
   });
+
+  // #2649: the parser's scans (comments, spaces, identifiers, numbers) match no RegExp a script can see
+  test("leaves the script's RegExp match state alone, parsed or refused", () => {
+    /(keep)/.exec("xkeepx");
+    const value = JSON5.parse("{a: 0x1F, // c\n b: [1.5e3, +Infinity], 'c': \"d\"}");
+    let refused = 0;
+    try { JSON5.parse("{a: 01}"); } catch (e) { refused = refused + 1; }
+    const seen = [RegExp.$1, RegExp.lastMatch, RegExp.input, value.a, refused];
+    expect(seen).toEqual(["keep", "keep", "xkeepx", 31, 1]);
+  });
+
+  test("leaves the script's RegExp match state alone when a .json5 module is imported", async () => {
+    /(keep)/.exec("xkeepx");
+    const mod = await import("./helpers/legacy-statics.json5");
+    const seen = [RegExp.$1, RegExp.lastMatch, RegExp.input, mod.n];
+    expect(seen).toEqual(["keep", "keep", "xkeepx", 31]);
+  });
 });

@@ -64,4 +64,12 @@ describe("JSONL.parseChunk", () => {
   test("throws TypeError for unsupported typed array input", () => {
     expect(() => JSONL.parseChunk(new Int8Array([123]))).toThrow(TypeError);
   });
+
+  // #2649: the scan that finds where an incomplete final record ends matches no RegExp a script can see
+  test("leaves the script's RegExp match state alone", () => {
+    /(keep)/.exec("xkeepx");
+    const result = JSONL.parseChunk('{"a":-2.5e1}\n{"b":1');
+    const seen = [RegExp.$1, RegExp.lastMatch, RegExp.input, result.values[0].a, result.done];
+    expect(seen).toEqual(["keep", "keep", "xkeepx", -25, false]);
+  });
 });

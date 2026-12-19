@@ -6173,6 +6173,12 @@ await section("Loader: --globals JSON5 file...", async () => {
     if (exitCode !== 0) throw new Error(`--globals JSON5 exited ${exitCode}: ${stderr}`);
     if (json.files?.[0]?.result !== "goccia:3:true")
       throw new Error(`--globals JSON5 should inject parsed values, got ${json.files?.[0]?.result}`);
+    // #2649: the host parses the file with the JSON5 prelude, whose matches leave RegExp's legacy statics empty for
+    // the script's first statement
+    const statics = runLoaderJson("JSON.stringify([RegExp.input, RegExp.lastMatch, RegExp.$1, unquoted]);\n", [`--globals=${globalsPath}`]);
+    if (statics.exitCode !== 0) throw new Error(`--globals JSON5 statics run exited ${statics.exitCode}: ${statics.stderr}`);
+    if (statics.json.files?.[0]?.result !== '["","","","goccia"]')
+      throw new Error(`a JSON5 --globals file should leave RegExp's legacy statics empty, got ${statics.json.files?.[0]?.result}`);
   } finally {
     clean(tmp);
   }
