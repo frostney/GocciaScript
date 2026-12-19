@@ -2,7 +2,7 @@
 description: >
   A module namespace lists its export names in code unit order, so a name that starts above U+FFFF (a surrogate pair)
   comes before one that starts in U+E000 to U+FFFF, and every listed name can be read.
-features: [modules, namespace-imports, import-defer, json-modules, runtime-modules, dynamic-import, string-literal-module-export-names]
+features: [modules, namespace-imports, import-defer, json-modules, dynamic-import, string-literal-module-export-names]
 ---*/
 
 import * as source from "./helpers/namespace-order-source.js";
