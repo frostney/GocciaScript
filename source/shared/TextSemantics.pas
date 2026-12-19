@@ -106,22 +106,15 @@ type
   private
     FSourceText: string;
     FSourceTextValid: Boolean;
-    { the text was split at U+2028 and U+2029 too (CreateECMAScriptSourceLines) }
-    FSplitsAtLineSeparators: Boolean;
-    { where each line starts in FSourceText, and its length; found on first use }
+    { where each line starts in FSourceText, and its length, recorded as SplitSourceLines split it }
     FLineStarts, FLineLengths: array of Integer;
-    FLinesFound: Boolean;
-    procedure FindLines;
   protected
     procedure Changed; override;
   public
-    procedure SetSourceText(const ASourceText: string;
-      const ASplitsAtLineSeparators: Boolean = False);
     function HasSourceText: Boolean;
-    { line AIndex as the text has it; False when the lines found do not match the list's }
+    { line AIndex as the text has it; False once the list no longer holds the text's lines }
     function TryLineText(const AIndex: Integer; out ALine: string): Boolean;
     property SourceText: string read FSourceText;
-    property SplitsAtLineSeparators: Boolean read FSplitsAtLineSeparators;
   end;
 
 function IsLineOrParagraphSeparatorAt(const AText: string;
@@ -136,79 +129,14 @@ begin
   inherited Changed;
   FSourceText := '';
   FSourceTextValid := False;
-  FLinesFound := False;
   FLineStarts := nil;
   FLineLengths := nil;
-end;
-
-procedure TSourceTextStringList.SetSourceText(const ASourceText: string;
-  const ASplitsAtLineSeparators: Boolean);
-begin
-  FSourceText := ASourceText;
-  FSourceTextValid := True;
-  FSplitsAtLineSeparators := ASplitsAtLineSeparators;
-  FLinesFound := False;
-  FLineStarts := nil;
-  FLineLengths := nil;
-end;
-
-{ The lines as CreateTextLines and CreateECMAScriptSourceLines split them }
-procedure TSourceTextStringList.FindLines;
-var
-  LineStart, TextIndex, Found: Integer;
-
-  procedure AddLine(const AStart, ALength: Integer);
-  begin
-    if Found = Length(FLineStarts) then
-    begin
-      SetLength(FLineStarts, Found * 2 + 16);
-      SetLength(FLineLengths, Found * 2 + 16);
-    end;
-    FLineStarts[Found] := AStart;
-    FLineLengths[Found] := ALength;
-    Inc(Found);
-  end;
-
-begin
-  Found := 0;
-  LineStart := 1;
-  TextIndex := 1;
-  while TextIndex <= Length(FSourceText) do
-  begin
-    if FSourceText[TextIndex] = #13 then
-    begin
-      AddLine(LineStart, TextIndex - LineStart);
-      if (TextIndex < Length(FSourceText)) and (FSourceText[TextIndex + 1] = #10) then
-        Inc(TextIndex);
-      LineStart := TextIndex + 1;
-    end
-    else if (FSourceText[TextIndex] = #10) or
-      (FSplitsAtLineSeparators and IsLineOrParagraphSeparatorAt(FSourceText, TextIndex)) then
-    begin
-      AddLine(LineStart, TextIndex - LineStart);
-      LineStart := TextIndex + 1;
-    end;
-    Inc(TextIndex);
-  end;
-  if LineStart <= Length(FSourceText) then
-    AddLine(LineStart, Length(FSourceText) - LineStart + 1)
-  else if (Length(FSourceText) > 0) and ((FSourceText[Length(FSourceText)] = #10) or
-    (FSourceText[Length(FSourceText)] = #13) or
-    (FSplitsAtLineSeparators and IsLineOrParagraphSeparatorAt(FSourceText, Length(FSourceText)))) then
-    AddLine(Length(FSourceText) + 1, 0);
-  SetLength(FLineStarts, Found);
-  SetLength(FLineLengths, Found);
-  FLinesFound := True;
 end;
 
 function TSourceTextStringList.TryLineText(const AIndex: Integer; out ALine: string): Boolean;
 begin
   ALine := '';
-  if not FSourceTextValid then
-    Exit(False);
-  if not FLinesFound then
-    FindLines;
-  Result := (Length(FLineStarts) = Count) and (AIndex >= 0) and (AIndex < Count);
+  Result := FSourceTextValid and (AIndex >= 0) and (AIndex < Length(FLineStarts));
   if Result then
     ALine := Copy(FSourceText, FLineStarts[AIndex], FLineLengths[AIndex]);
 end;
@@ -868,78 +796,71 @@ begin
 end;
 {$ENDIF}
 
-function CreateTextLines(const AText: string): TStringList;
+{ The text's lines, split at CR, LF and CRLF, and at U+2028 and U+2029 too when ASplitsAtLineSeparators; a text that
+  ends with a line break ends with an empty line. The list keeps the text and where each line is in it. }
+function SplitSourceLines(const AText: string; const ASplitsAtLineSeparators: Boolean): TStringList;
 var
-  LineStart: Integer;
-  TextIndex: Integer;
+  Lines: TSourceTextStringList;
+  Starts, Lengths: array of Integer;
+  Found, LineStart, TextIndex: Integer;
+
+  function IsLineBreakAt(const AIndex: Integer): Boolean;
+  begin
+    Result := (AText[AIndex] = #10) or (AText[AIndex] = #13) or
+      (ASplitsAtLineSeparators and IsLineOrParagraphSeparatorAt(AText, AIndex));
+  end;
+
+  procedure AddLine(const AStart, ALength: Integer);
+  begin
+    Lines.Add(StringListLine(AText, AStart, ALength));
+    if Found = Length(Starts) then
+    begin
+      SetLength(Starts, Found * 2 + 16);
+      SetLength(Lengths, Found * 2 + 16);
+    end;
+    Starts[Found] := AStart;
+    Lengths[Found] := ALength;
+    Inc(Found);
+  end;
+
 begin
-  Result := TSourceTextStringList.Create;
+  Lines := TSourceTextStringList.Create;
+  Found := 0;
   LineStart := 1;
   TextIndex := 1;
-
   while TextIndex <= Length(AText) do
   begin
-    if AText[TextIndex] = #13 then
+    if IsLineBreakAt(TextIndex) then
     begin
-      Result.Add(StringListLine(AText, LineStart, TextIndex - LineStart));
-      if (TextIndex < Length(AText)) and (AText[TextIndex + 1] = #10) then
+      AddLine(LineStart, TextIndex - LineStart);
+      if (AText[TextIndex] = #13) and (TextIndex < Length(AText)) and (AText[TextIndex + 1] = #10) then
         Inc(TextIndex);
-      LineStart := TextIndex + 1;
-    end
-    else if AText[TextIndex] = #10 then
-    begin
-      Result.Add(StringListLine(AText, LineStart, TextIndex - LineStart));
       LineStart := TextIndex + 1;
     end;
     Inc(TextIndex);
   end;
-
   if LineStart <= Length(AText) then
-    Result.Add(StringListLine(AText, LineStart, Length(AText) - LineStart + 1))
-  else if (Length(AText) > 0) and ((AText[Length(AText)] = #10) or
-    (AText[Length(AText)] = #13)) then
-    Result.Add('');
-  TSourceTextStringList(Result).SetSourceText(AText);
+    AddLine(LineStart, Length(AText) - LineStart + 1)
+  else if (Length(AText) > 0) and IsLineBreakAt(Length(AText)) then
+    AddLine(Length(AText) + 1, 0);
+  SetLength(Starts, Found);
+  SetLength(Lengths, Found);
+  { after the last Add, whose Changed clears them }
+  Lines.FSourceText := AText;
+  Lines.FSourceTextValid := True;
+  Lines.FLineStarts := Starts;
+  Lines.FLineLengths := Lengths;
+  Result := Lines;
+end;
+
+function CreateTextLines(const AText: string): TStringList;
+begin
+  Result := SplitSourceLines(AText, False);
 end;
 
 function CreateECMAScriptSourceLines(const AText: string): TStringList;
-var
-  LineStart: Integer;
-  TextIndex: Integer;
 begin
-  Result := TSourceTextStringList.Create;
-  LineStart := 1;
-  TextIndex := 1;
-
-  while TextIndex <= Length(AText) do
-  begin
-    if AText[TextIndex] = #13 then
-    begin
-      Result.Add(StringListLine(AText, LineStart, TextIndex - LineStart));
-      if (TextIndex < Length(AText)) and (AText[TextIndex + 1] = #10) then
-        Inc(TextIndex);
-      LineStart := TextIndex + 1;
-    end
-    else if AText[TextIndex] = #10 then
-    begin
-      Result.Add(StringListLine(AText, LineStart, TextIndex - LineStart));
-      LineStart := TextIndex + 1;
-    end
-    else if IsLineOrParagraphSeparatorAt(AText, TextIndex) then
-    begin
-      Result.Add(StringListLine(AText, LineStart, TextIndex - LineStart));
-      LineStart := TextIndex + 1;
-    end;
-    Inc(TextIndex);
-  end;
-
-  if LineStart <= Length(AText) then
-    Result.Add(StringListLine(AText, LineStart, Length(AText) - LineStart + 1))
-  else if (Length(AText) > 0) and
-    ((AText[Length(AText)] = #10) or (AText[Length(AText)] = #13) or
-    IsLineOrParagraphSeparatorAt(AText, Length(AText))) then
-    Result.Add('');
-  TSourceTextStringList(Result).SetSourceText(AText, True);
+  Result := SplitSourceLines(AText, True);
 end;
 
 function CreateFileTextLines(const AText: string): TStringList;
@@ -1044,9 +965,11 @@ begin
   begin
     Result := TSourceTextStringList.Create;
     Result.Assign(ALines);
-    TSourceTextStringList(Result).SetSourceText(
-      TSourceTextStringList(ALines).SourceText,
-      TSourceTextStringList(ALines).SplitsAtLineSeparators);
+    { after Assign, whose Changed clears them }
+    TSourceTextStringList(Result).FSourceText := TSourceTextStringList(ALines).FSourceText;
+    TSourceTextStringList(Result).FSourceTextValid := True;
+    TSourceTextStringList(Result).FLineStarts := Copy(TSourceTextStringList(ALines).FLineStarts);
+    TSourceTextStringList(Result).FLineLengths := Copy(TSourceTextStringList(ALines).FLineLengths);
   end
   else
   begin

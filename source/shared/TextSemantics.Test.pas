@@ -460,43 +460,53 @@ begin
   end;
 end;
 
-{ #2893: a code frame's line is the text's, whatever the process code page made of the AnsiString item }
+{ #2893: a code frame's line is the text's, whatever the process code page made of the AnsiString item; under an ASCII
+  code page the item has lost every other character }
 procedure TTextSemanticsTests.TestSourceLineTextComesFromTheText;
 const
   CAFE = 'caf'#$00E9;
   MIDDLE = #$4E2D' '#$D83D#$DE00;
 var
   Lines, Copied: TStringList;
+  Saved: TSystemCodePage;
 begin
-  Lines := CreateECMAScriptSourceLines('a'#$2028 + CAFE + #13#10 + MIDDLE + #13'end'#10);
+  Saved := DefaultSystemCodePage;
+  DefaultSystemCodePage := CP_ASCII;
   try
-    Expect<Integer>(Lines.Count).ToBe(5);
-    Expect<string>(SourceLineText(Lines, 0)).ToBe('a');
-    Expect<string>(SourceLineText(Lines, 1)).ToBe(CAFE);
-    Expect<string>(SourceLineText(Lines, 2)).ToBe(MIDDLE);
-    Expect<string>(SourceLineText(Lines, 3)).ToBe('end');
-    Expect<string>(SourceLineText(Lines, 4)).ToBe('');
-    { a copy splits as the original did }
-    Copied := CopySourceLines(Lines);
+    Lines := CreateECMAScriptSourceLines('a'#$2028 + CAFE + #13#10 + MIDDLE + #13'end'#10);
     try
-      Expect<string>(SourceLineText(Copied, 1)).ToBe(CAFE);
+      Expect<Integer>(Lines.Count).ToBe(5);
+      Expect<Boolean>(string(Lines[1]) = CAFE).ToBe(False);
+      Expect<string>(SourceLineText(Lines, 0)).ToBe('a');
+      Expect<string>(SourceLineText(Lines, 1)).ToBe(CAFE);
+      Expect<string>(SourceLineText(Lines, 2)).ToBe(MIDDLE);
+      Expect<string>(SourceLineText(Lines, 3)).ToBe('end');
+      Expect<string>(SourceLineText(Lines, 4)).ToBe('');
+      { a copy keeps the text's lines }
+      Copied := CopySourceLines(Lines);
+      try
+        Expect<string>(SourceLineText(Copied, 1)).ToBe(CAFE);
+        Expect<string>(SourceLineText(Copied, 2)).ToBe(MIDDLE);
+      finally
+        Copied.Free;
+      end;
+      { a list changed since gives its items }
+      Lines[0] := 'b';
+      Expect<string>(SourceLineText(Lines, 0)).ToBe('b');
     finally
-      Copied.Free;
+      Lines.Free;
     end;
-    { a list changed since gives its items }
-    Lines[0] := 'b';
-    Expect<string>(SourceLineText(Lines, 0)).ToBe('b');
+    { CreateTextLines does not split at U+2028 }
+    Lines := CreateTextLines('a'#$2028 + CAFE + #10 + MIDDLE);
+    try
+      Expect<Integer>(Lines.Count).ToBe(2);
+      Expect<string>(SourceLineText(Lines, 0)).ToBe('a'#$2028 + CAFE);
+      Expect<string>(SourceLineText(Lines, 1)).ToBe(MIDDLE);
+    finally
+      Lines.Free;
+    end;
   finally
-    Lines.Free;
-  end;
-  { CreateTextLines does not split at U+2028 }
-  Lines := CreateTextLines('a'#$2028 + CAFE + #10 + MIDDLE);
-  try
-    Expect<Integer>(Lines.Count).ToBe(2);
-    Expect<string>(SourceLineText(Lines, 0)).ToBe('a'#$2028 + CAFE);
-    Expect<string>(SourceLineText(Lines, 1)).ToBe(MIDDLE);
-  finally
-    Lines.Free;
+    DefaultSystemCodePage := Saved;
   end;
 end;
 

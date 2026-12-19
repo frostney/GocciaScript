@@ -399,8 +399,9 @@ AnsiStrings). Build such a report as a `string`, in a `TStringBuffer` or a
 standard output with `WriteUTF8` or `WriteUTF8Line` from
 `source/shared/ConsoleStreams.pas`, and to a file with `WriteHostOutputText`
 from `source/shared/HostOutputFiles.pas`. `scripts/test-cli-output-encoding.ts`
-(`verifyReportEncoding`) reads every such report under `LC_ALL=C` and an
-ISO-8859-1 locale.
+(`verifyReportEncoding`) reads the reports its comment lists under `LC_ALL=C`
+and an ISO-8859-1 locale, and checks that console text stays in the locale's
+code page.
 
 ### Starting a Child Process on Unix
 

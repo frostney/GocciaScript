@@ -521,29 +521,27 @@ begin
           [FormatOpsPerSec(Entry.OpsPerSec), Entry.MeanMs, Entry.Iterations]));
 
       if (Entry.Error = '') and (Entry.MinOpsPerSec > 0) and (Entry.MaxOpsPerSec > 0) then
-        AddLine(SysUtils.Format('    %-30s  range: %s .. %s ops/sec',
-          ['', FormatOpsPerSec(Entry.MinOpsPerSec), FormatOpsPerSec(Entry.MaxOpsPerSec)]));
+        AddLine('    ' + PadName('') + SysUtils.Format('  range: %s .. %s ops/sec',
+          [FormatOpsPerSec(Entry.MinOpsPerSec), FormatOpsPerSec(Entry.MaxOpsPerSec)]));
 
       if (Entry.Error = '') and (Entry.SampleCount > 0) then
       begin
-        AddLine(SysUtils.Format(
-          '    %-30s  p75 %9s  p99 %9s  p999 %9s  (%d samples)',
-          ['', FormatSampleTime(Entry.P75Ms), FormatSampleTime(Entry.P99Ms),
+        AddLine('    ' + PadName('') + SysUtils.Format(
+          '  p75 %9s  p99 %9s  p999 %9s  (%d samples)',
+          [FormatSampleTime(Entry.P75Ms), FormatSampleTime(Entry.P99Ms),
            FormatSampleTime(Entry.P999Ms), Entry.SampleCount]));
-        AddLine(SysUtils.Format('    %-30s  %s',
-          ['', BuildInterquartileBar(Entry, Entry.MinSampleMs,
-            Entry.P99Ms)]));
+        AddLine('    ' + PadName('') + '  ' + BuildInterquartileBar(Entry, Entry.MinSampleMs, Entry.P99Ms));
       end;
 
       HasSetupTeardown := (Entry.SetupMs > 0) or (Entry.TeardownMs > 0);
       if HasSetupTeardown and (Entry.Error = '') then
       begin
         if (Entry.SetupMs > 0) and (Entry.TeardownMs > 0) then
-          AddLine(SysUtils.Format('    %-30s  setup: %.4fms  teardown: %.4fms', ['', Entry.SetupMs, Entry.TeardownMs]))
+          AddLine('    ' + PadName('') + SysUtils.Format('  setup: %.4fms  teardown: %.4fms', [Entry.SetupMs, Entry.TeardownMs]))
         else if Entry.SetupMs > 0 then
-          AddLine(SysUtils.Format('    %-30s  setup: %.4fms', ['', Entry.SetupMs]))
+          AddLine('    ' + PadName('') + SysUtils.Format('  setup: %.4fms', [Entry.SetupMs]))
         else
-          AddLine(SysUtils.Format('    %-30s  teardown: %.4fms', ['', Entry.TeardownMs]));
+          AddLine('    ' + PadName('') + SysUtils.Format('  teardown: %.4fms', [Entry.TeardownMs]));
       end;
     end;
 

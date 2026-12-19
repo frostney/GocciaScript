@@ -148,6 +148,7 @@ uses
   Math,
 
   ConsoleStreams,
+  FileUtils,
   TextEncoding,
   TextSemantics,
 
@@ -876,13 +877,11 @@ begin
       if (FramePath <> '') and ((AWithheld = '') or (PathKey(ErrorPath, AFrameSource) <> AWithheld)) then
       begin
         try
+          { the file's text as UTF-8, as the module was read, not through the process code page }
           if Assigned(AFrameSource) then
             Loaded := CreateFileTextLines(AFrameSource.SnapshotReadAllText(FramePath))
           else
-          begin
-            Loaded := TStringList.Create;
-            Loaded.LoadFromFile(FramePath);
-          end;
+            Loaded := CreateFileTextLines(ReadUTF8FileText(FramePath));
           Source := Loaded;
         except
           on E: Exception do
