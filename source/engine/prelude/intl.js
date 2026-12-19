@@ -1,4 +1,4 @@
-(function (G, intlOp, markIntrinsic, temporal, lazy) {
+(function (G, intlOp, markIntrinsic, temporal, lazy, regexpExec) {
   "use strict";
   // Intl (ECMA-402): the objects, their option processing and resolution follow the spec; locale data and the
   // formatting itself come from intlOp (Goccia.Intl: BCP47, IntlLocaleResolver, IntlICU and the embedded CLDR data).
@@ -24,8 +24,9 @@
   var NumberPrototypeToFixed = uncurryThis(Number.prototype.toFixed);
   var NumberPrototypeValueOf = uncurryThis(Number.prototype.valueOf), BigIntPrototypeValueOf = uncurryThis(BigInt.prototype.valueOf);
   var DatePrototypeValueOf = uncurryThis(Date.prototype.valueOf), DatePrototypeToString = uncurryThis(Date.prototype.toString);
-  // RegExpBuiltinExec: no exec, flags or Symbol.match lookup on the pattern, unlike test, match and replace
-  var RegExpPrototypeExec = uncurryThis(RegExp.prototype.exec);
+  // RegExpBuiltinExec: no exec, flags or Symbol.match lookup on the pattern, unlike test, match and replace, and
+  // RegExp.$1, lastMatch and the others left as the script's last match set them (Goccia.RegExpV's internal exec)
+  var RegExpPrototypeExec = regexpExec;
   function typeError(m) { return new TypeErrorCtor(m); }
   function rangeError(m) { return new RangeErrorCtor(m); }
   // the primordials the build below uses, taken now (it runs on Intl's first use, after a script may have changed them)

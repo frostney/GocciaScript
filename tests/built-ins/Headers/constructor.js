@@ -154,4 +154,16 @@ describe("Headers constructor", () => {
   test("rejects an invalid header name in a sequence init", () => {
     expect(() => new Headers([["bad name", "ok"]])).toThrow(TypeError);
   });
+
+  // #2649: the name, value and ByteString checks match no RegExp a script can see, whether they accept or refuse
+  test("leaves the script's RegExp match state alone, accepted or refused", () => {
+    /(keep)/.exec("xkeepx");
+    new Headers({ "X-Name": "a value", Accept: "*/*" });
+    let refused = 0;
+    for (const init of [{ "bad name": "v" }, { a: "a\nb" }, { a: "\u0100" }]) {
+      try { new Headers(init); } catch (e) { refused = refused + 1; }
+    }
+    const seen = [RegExp.$1, RegExp.lastMatch, RegExp.input, refused];
+    expect(seen).toEqual(["keep", "keep", "xkeepx", 3]);
+  });
 });

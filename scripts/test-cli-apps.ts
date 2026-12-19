@@ -6255,6 +6255,12 @@ await section("Loader: --globals JSON5 file...", async () => {
     if (exitCode !== 0) throw new Error(`--globals JSON5 exited ${exitCode}: ${stderr}`);
     if (json.files?.[0]?.result !== "goccia:3:true")
       throw new Error(`--globals JSON5 should inject parsed values, got ${json.files?.[0]?.result}`);
+    // #2649: the host parses the file with the JSON5 prelude, whose matches leave RegExp's legacy statics empty for
+    // the script's first statement
+    const statics = runLoaderJson("JSON.stringify([RegExp.input, RegExp.lastMatch, RegExp.$1, unquoted]);\n", [`--globals=${globalsPath}`]);
+    if (statics.exitCode !== 0) throw new Error(`--globals JSON5 statics run exited ${statics.exitCode}: ${statics.stderr}`);
+    if (statics.json.files?.[0]?.result !== '["","","","goccia"]')
+      throw new Error(`a JSON5 --globals file should leave RegExp's legacy statics empty, got ${statics.json.files?.[0]?.result}`);
   } finally {
     clean(tmp);
   }
@@ -6300,6 +6306,13 @@ await section("Loader: --globals from JS module...", async () => {
     writeFileSync(moduleJsPath, 'export const name = "module-value";\n');
     const { json } = runLoaderJson("name;\n", [`--globals=${moduleJsPath}`]);
     if (json.files?.[0]?.result !== "module-value") throw new Error(`--globals JS module should set name, got ${json.files?.[0]?.result}`);
+    // A data: URL's response comes in a fetch task (ADR 0284), which the
+    // module's top-level await still reaches before the entry starts.
+    const fetchingPath = join(tmp, "fetching.js");
+    writeFileSync(fetchingPath, 'export const fetched = await (await fetch("data:,from%20a%20task")).text();\n');
+    const fetching = runLoaderJson("fetched;\n", [`--globals=${fetchingPath}`]).json;
+    if (fetching.files?.[0]?.result !== "from a task")
+      throw new Error(`--globals JS module should await a data: fetch, got ${fetching.files?.[0]?.result} ${JSON.stringify(fetching.files?.[0]?.error)}`);
   } finally {
     clean(tmp);
   }
@@ -9130,8 +9143,8 @@ await section("TestRunner: work the tests leave pending runs, and a rejection it
 
 await section("TestRunner: an interval afterAll leaves does not run after the report, even beside a pending timer...", async () => {
   // The drain after the report runs the timers the tests left, not their
-  // intervals: no test is left to take an interval callback's exception, so
-  // one that threw there would be lost and the file would pass (ADR 0259).
+  // intervals: no test is left to take an interval callback's exception
+  // (ADR 0259).
   const tmp = makeTmp();
   try {
     const file = join(tmp, "late-interval.test.js");
@@ -9155,6 +9168,97 @@ await section("TestRunner: an interval afterAll leaves does not run after the re
       throw new Error(`TestRunner should run the timeout afterAll leaves, got:\n${out}`);
     if (out.includes("INTERVAL AFTER ALL") || proc.exitCode !== 0)
       throw new Error(`TestRunner should not run the interval afterAll leaves, got exit ${proc.exitCode}:\n${out}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("TestRunner: a timer or queued callback that throws after the report fails the file...", async () => {
+  // No test is left to take an exception the work the tests left throws after
+  // the report, so it is an uncaught error (ADR 0214): the file's results
+  // stand, the error fails the file, and the work still pending goes with it.
+  const tmp = makeTmp();
+  try {
+    const cases = [
+      {
+        name: "late-timer.test.js",
+        late: '  setTimeout(() => { console.log("TIMER " + "AFTER ALL"); throw new Error("timer error"); }, 1);',
+        ran: "TIMER AFTER ALL",
+        error: "Error: timer error",
+      },
+      {
+        name: "late-job.test.js",
+        late: '  setTimeout(() => queueMicrotask(() => { console.log("JOB " + "AFTER ALL"); throw new Error("job error"); }), 1);',
+        ran: "JOB AFTER ALL",
+        error: "Error: job error",
+      },
+      {
+        name: "late-empty-throw.test.js",
+        late: '  setTimeout(() => { console.log("EMPTY " + "THROW"); throw ""; }, 1);',
+        ran: "EMPTY THROW",
+        error: "uncaught exception",
+      },
+      {
+        name: "late-empty-rejection.test.js",
+        late: '  setTimeout(() => { console.log("EMPTY " + "REJECTION"); Promise.reject(""); }, 1);',
+        ran: "EMPTY REJECTION",
+        error: "unhandled promise rejection",
+        keepsWork: true,
+      },
+      {
+        // queued after the root afterAll's errors were taken and before the report is done
+        name: "late-chained-job.test.js",
+        late: '  Promise.resolve().then(() => {}).then(() => queueMicrotask(() => { console.log("CHAINED " + "JOB"); throw new Error("chained job error"); }));',
+        ran: "CHAINED JOB",
+        error: "Error: chained job error",
+        keepsWork: true,
+      },
+    ];
+    for (const c of cases) {
+      const file = join(tmp, c.name);
+      writeFileSync(
+        file,
+        [
+          'test("body", () => { expect(true).toBe(true); });',
+          "afterAll(() => {",
+          c.late,
+          '  setTimeout(() => console.log("LATER " + "TIMER"), 2);',
+          "});",
+          "",
+        ].join("\n"),
+      );
+      const proc = Bun.spawnSync(
+        [resolve(TESTRUNNER), "-P", file, "--no-progress"],
+        { stdout: "pipe", stderr: "pipe" },
+      );
+      const out = proc.stdout.toString() + proc.stderr.toString();
+      if (!containsLine(out, c.ran))
+        throw new Error(`TestRunner should run the callback afterAll leaves (${c.name}), got:\n${out}`);
+      if (proc.exitCode !== 1 || !out.includes(`${c.name}: ${c.error}`))
+        throw new Error(`TestRunner should fail the file for ${c.error}, got exit ${proc.exitCode}:\n${out}`);
+      if (!/Passed: 1 /.test(out) || !/Failed: 1 /.test(out))
+        throw new Error(`TestRunner should keep the passing test's result and add one failure (${c.name}), got:\n${out}`);
+      // an uncaught error takes the work behind it; a rejection does not stop the work
+      if (c.keepsWork ? !containsLine(out, "LATER TIMER") : out.includes("LATER TIMER"))
+        throw new Error(`TestRunner should ${c.keepsWork ? "run" : "drop"} the work left behind (${c.name}), got:\n${out}`);
+    }
+    // A limit that stops the work after the report is still the file's abort.
+    const looping = join(tmp, "late-loop.test.js");
+    writeFileSync(
+      looping,
+      [
+        'test("body", () => { expect(true).toBe(true); });',
+        "afterAll(() => { setTimeout(() => { while (true) {} }, 1); });",
+        "",
+      ].join("\n"),
+    );
+    const timed = Bun.spawnSync(
+      [resolve(TESTRUNNER), "-P", looping, "--no-progress", "--compat-while-loops", "--timeout=500"],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    const timedOut = timed.stdout.toString() + timed.stderr.toString();
+    if (timed.exitCode !== 1 || !/late-loop\.test\.js: .*(timed out|timeout)/i.test(timedOut))
+      throw new Error(`TestRunner should report the timeout of work after the report, got exit ${timed.exitCode}:\n${timedOut}`);
   } finally {
     clean(tmp);
   }
@@ -9253,7 +9357,8 @@ await section("TestRunner: a file that fails with work still queued does not rea
     }
 
     // The same holds inside one file: a sibling suite still runs after a
-    // failed beforeAll, and is not handed the timer or the job it left.
+    // failed beforeAll, and is not handed the timer, the job or the data:
+    // URL's fetch task it left (ADR 0284).
     const siblings = join(tmp, "siblings.test.js");
     writeFileSync(
       siblings,
@@ -9262,6 +9367,7 @@ await section("TestRunner: a file that fails with work still queued does not rea
         "  beforeAll(() => {",
         '    setTimeout(() => console.log("leaked " + "timer ran"), 0);',
         '    queueMicrotask(() => console.log("leaked " + "job ran"));',
+        '    fetch("data:,a").then(() => console.log("leaked " + "fetch ran"));',
         '    throw new Error("beforeAll throws");',
         "  });",
         '  test("is skipped", () => { expect(1).toBe(1); });',
@@ -9277,7 +9383,7 @@ await section("TestRunner: a file that fails with work still queued does not rea
       { stdout: "pipe", stderr: "pipe", timeout: 60_000 },
     );
     const output = proc.stdout.toString() + proc.stderr.toString();
-    if (proc.exitCode !== 1 || !output.includes("beforeAll throws") || !output.includes("sibling suite ran") || /leaked (timer|job) ran/.test(output))
+    if (proc.exitCode !== 1 || !output.includes("beforeAll throws") || !output.includes("sibling suite ran") || /leaked (timer|job|fetch) ran/.test(output))
       throw new Error(`TestRunner should drop what a failed hook left pending, got exit ${proc.exitCode}: ${output.slice(-600)}`);
 
     // A hook fails the same way when its promise rejects or it leaves a
@@ -9349,11 +9455,12 @@ await section("TestRunner: a file that fails with work still queued does not rea
       [
         'describe("collection", () => {',
         '  setTimeout(() => console.log("leaked " + "timer ran"), 0);',
+        '  fetch("data:,a").then(() => console.log("leaked " + "fetch ran"));',
         '  queueMicrotask(() => { throw new Error("job from a describe body"); });',
         '  queueMicrotask(() => console.log("leaked " + "job ran"));',
         '  test("runs", async () => {',
         "    await new Promise((resolve) => setTimeout(resolve, 30));",
-        "    expect(1).toBe(1);",
+        '    expect(await (await fetch("data:,b")).text()).toBe("b");',
         '    console.log("first " + "test ran");',
         "  });",
         "});",
@@ -9365,8 +9472,62 @@ await section("TestRunner: a file that fails with work still queued does not rea
       { stdout: "pipe", stderr: "pipe", timeout: 60_000 },
     );
     const collectionOutput = collectionProc.stdout.toString() + collectionProc.stderr.toString();
-    if (collectionProc.exitCode !== 1 || !collectionOutput.includes("Uncaught exception outside a test: Error: job from a describe body") || !collectionOutput.includes("first test ran") || /leaked (timer|job) ran/.test(collectionOutput))
+    if (collectionProc.exitCode !== 1 || !collectionOutput.includes("Uncaught exception outside a test: Error: job from a describe body") || !collectionOutput.includes("first test ran") || /leaked (timer|job|fetch) ran/.test(collectionOutput))
       throw new Error(`TestRunner should drop what a describe body left pending when its job throws, got exit ${collectionProc.exitCode}: ${collectionOutput.slice(-600)}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("TestRunner: a data: URL's response a test leaves runs inside that test (ADR 0284)...", async () => {
+  const tmp = makeTmp();
+  try {
+    // The response comes in a fetch task, not a microtask: the test that
+    // started the fetch drains it before it ends, with or without its own
+    // deadline, and the test after it is not blamed for it.
+    const file = join(tmp, "left.test.js");
+    writeFileSync(
+      file,
+      [
+        'test("leaves a data: fetch", () => {',
+        '  fetch("data:,a").then(() => { throw new Error("left by the first test"); });',
+        "  expect(1).toBe(1);",
+        "});",
+        'test("fetches too", async () => { expect(await (await fetch("data:,b")).text()).toBe("b"); });',
+        "",
+      ].join("\n"),
+    );
+    // Small arrays: a single huge one is refused on 32-bit targets.
+    const timedOut = join(tmp, "timed-out.test.js");
+    writeFileSync(
+      timedOut,
+      [
+        'test("leaves a data: fetch and times out", () => {',
+        '  fetch("data:,a").then(() => { throw new Error("left by the first test"); });',
+        "  const until = Date.now() + 2000;",
+        "  Array.from({ length: 10000 }).some(() => Array.from({ length: 1000 }).some(() => Date.now() > until));",
+        "});",
+        'test("is not blamed", () => { expect(1).toBe(1); });',
+        "",
+      ].join("\n"),
+    );
+    const runs: { name: string; file: string; args: string[]; first: string }[] = [
+      { name: "without a test deadline", file, args: [], first: 'Test "leaves a data: fetch"' },
+      { name: "with a test deadline", file, args: ["--test-timeout=5000"], first: 'Test "leaves a data: fetch"' },
+      { name: "a test that times out", file: timedOut, args: ["--test-timeout=200"], first: 'Test "leaves a data: fetch and times out"' },
+    ];
+    for (const run of runs) {
+      const proc = Bun.spawnSync(
+        [resolve(TESTRUNNER), "-P", run.file, "--no-progress", "--output=json", ...run.args],
+        { stdout: "pipe", stderr: "pipe", timeout: 60_000 },
+      );
+      const output = proc.stdout.toString();
+      let report: any;
+      try { report = JSON.parse(output); } catch { throw new Error(`TestRunner (${run.name}) printed no JSON report, exit ${proc.exitCode}: ${output.slice(-600)} ${proc.stderr.toString().slice(-600)}`); }
+      const failures: string[] = report.files?.[0]?.failedTests ?? [];
+      if (proc.exitCode !== 1 || report.passed !== 1 || report.failed !== 1 || failures.length !== 1 || !failures[0].startsWith(run.first))
+        throw new Error(`TestRunner (${run.name}) should fail only the test that left the data: fetch, got exit ${proc.exitCode}: ${JSON.stringify({ passed: report.passed, failed: report.failed, failures })}`);
+    }
   } finally {
     clean(tmp);
   }

@@ -503,4 +503,12 @@ describe("JSON5.stringify", () => {
     expect(JSON5.stringify(new Uint8Array([1, 2]))).toBe("{'0':1,'1':2}");
     expect(JSON5.stringify({ a: new Int8Array([3]) })).toBe("{a:{'0':3}}");
   });
+
+  // #2649: the identifier-key and digit checks match no RegExp a script can see
+  test("leaves the script's RegExp match state alone", () => {
+    /(keep)/.exec("xkeepx");
+    const text = JSON5.stringify({ key: "\u00001", "not ident": 1 });
+    const seen = [RegExp.$1, RegExp.lastMatch, RegExp.input, text];
+    expect(seen).toEqual(["keep", "keep", "xkeepx", "{key:'\\x001','not ident':1}"]);
+  });
 });

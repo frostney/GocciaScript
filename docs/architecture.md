@@ -178,10 +178,11 @@ GocciaScript implements ECMAScript Promises with a synchronous job queue that dr
 **The event loop:** `RunEventLoop` (`Goccia.HostAPI`) repeats, until nothing is left:
 
 1. the microtasks;
-2. the async waits of `Atomics.waitAsync` that other threads notified or whose timeouts passed (`RunHostLoop`, `PumpAsyncWaits` in `Goccia.Atomics`);
-3. one FinalizationRegistry cleanup job, then the microtasks it queued (ES2026 §9.9.4.1 HostEnqueueFinalizationRegistryCleanupJob);
-4. the `fetch` requests that finished, waiting for those still in flight before any timer fires (`Goccia.Fetch`);
-5. the next timer on the [virtual timer queue](adr/0113-deterministic-virtual-timer-queue.md) (`prelude/timers.js`, `shared.timers.fireNext`). Nothing there waits on wall time: the clock jumps to the next due timer when the engine has nothing else to do, or moves only when a test moves it under fake timers. Each timer is followed by the microtasks it queued, which is the macrotask-then-microtask order of an event loop without real elapsed time. A callback that throws ends the run as an uncaught exception, except while a test runner attributes it to the test that scheduled it ([ADR 0214](adr/0214-a-timer-callbacks-exception-outside-a-test-runner-fails-the-run.md)).
+2. one fetch task, the response of a request answered without the network (a `data:` URL's), then the microtasks it queued, before the loop waits on any host work ([ADR 0284](adr/0284-a-data-urls-fetch-response-comes-in-a-fetch-task.md));
+3. the async waits of `Atomics.waitAsync` that other threads notified or whose timeouts passed (`RunHostLoop`, `PumpAsyncWaits` in `Goccia.Atomics`);
+4. one FinalizationRegistry cleanup job, then the microtasks it queued (ES2026 §9.9.4.1 HostEnqueueFinalizationRegistryCleanupJob);
+5. the `fetch` requests that finished, waiting for those still in flight before any timer fires (`Goccia.Fetch`);
+6. the next timer on the [virtual timer queue](adr/0113-deterministic-virtual-timer-queue.md) (`prelude/timers.js`, `shared.timers.fireNext`). Nothing there waits on wall time: the clock jumps to the next due timer when the engine has nothing else to do, or moves only when a test moves it under fake timers. Each timer is followed by the microtasks it queued, which is the macrotask-then-microtask order of an event loop without real elapsed time. A callback that throws ends the run as an uncaught exception, except while a test runner attributes it to the test that scheduled it ([ADR 0214](adr/0214-a-timer-callbacks-exception-outside-a-test-runner-fails-the-run.md)).
 
 When [an embedder has outstanding work](embedding.md#asynchronous-host-work), the loop also
 pumps its ready results and drains the reactions they queue. It polls ready Atomics and fetch
@@ -200,7 +201,7 @@ When nothing is left but a FinalizationRegistry cell still waits on its target, 
 
 **Unhandled rejections:** rejections are tracked as ES2026 §27.2.1.9 HostPromiseRejectionTracker allows (`TakeUnhandledRejection`); with `TGocciaEngine.FailOnUnhandledRejection` a rejection still without a handler when the loop ends fails the run with its reason, and the test runner attributes each to the test or hook that left it ([Errors](errors.md)).
 
-**`queueMicrotask`:** enqueues a callback job in the same queue as Promise reactions ([HTML](https://html.spec.whatwg.org/multipage/timers-and-user-prompts.html#microtask-queuing)). A callback that throws ends the run as an uncaught exception, except in a test file, where it fails the unit that queued it.
+**`queueMicrotask`:** enqueues a callback job in the same queue as Promise reactions ([HTML](https://html.spec.whatwg.org/multipage/timers-and-user-prompts.html#microtask-queuing)). A callback that throws ends the run as an uncaught exception, except in a test file, where it fails the unit that queued it, or the file once no unit is left to take it.
 
 **Spent limits:** `RunMicrotasks` stops as soon as a limit is spent (`Aborting`), even when the job that met it caught the error, so no further job runs.
 

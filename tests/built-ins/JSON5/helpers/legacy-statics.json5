@@ -1,0 +1,2 @@
+// a .json5 module the legacy-statics test imports
+{n: 0x1F, s: "x",}

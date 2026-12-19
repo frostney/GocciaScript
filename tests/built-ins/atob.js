@@ -185,4 +185,14 @@ describe("atob", () => {
       expect(atob(btoa(ch))).toBe(ch);
     });
   });
+
+  // #2649: the whitespace and alphabet checks match no RegExp a script can see
+  test("leaves the script's RegExp match state alone, decoded or refused", () => {
+    /(keep)/.exec("xkeepx");
+    const decoded = atob(" YW Jj\n");
+    let refused = 0;
+    try { atob("Y*=="); } catch (e) { refused = refused + 1; }
+    const seen = [RegExp.$1, RegExp.lastMatch, RegExp.input, decoded, refused];
+    expect(seen).toEqual(["keep", "keep", "xkeepx", "abc", 1]);
+  });
 });

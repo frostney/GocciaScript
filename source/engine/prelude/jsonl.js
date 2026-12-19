@@ -12,7 +12,8 @@
   const uncurryThis = Function.prototype.bind.bind(Function.prototype.call);
   const StringPrototypeIncludes = uncurryThis(String.prototype.includes), StringPrototypeSlice = uncurryThis(String.prototype.slice);
   const StringPrototypeCharCodeAt = uncurryThis(String.prototype.charCodeAt), StringPrototypeTrim = uncurryThis(String.prototype.trim);
-  const RegExpPrototypeExec = uncurryThis(RegExp.prototype.exec);
+  // RegExp.prototype.exec that leaves RegExp.$1, lastMatch and the others as the script's last match set them (#2649)
+  const RegExpPrototypeExec = n.regexpExec;
   const TAP = Object.getPrototypeOf(Uint8Array.prototype);
   const taBuffer = uncurryThis(Object.getOwnPropertyDescriptor(TAP, 'buffer').get);
   const taByteOffset = uncurryThis(Object.getOwnPropertyDescriptor(TAP, 'byteOffset').get);

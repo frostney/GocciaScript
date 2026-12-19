@@ -884,8 +884,9 @@ begin
       end
       else
       begin
-        { a rejection the work after the last test left fails the file }
-        Late := ToWellFormedUTF16(Engine.LateRejection);
+        { an exception the work after the last test threw, else a rejection it left, fails the file }
+        Late := ToWellFormedUTF16(Engine.LateError);
+        if Late = '' then Late := ToWellFormedUTF16(Engine.LateRejection);
         if Late <> '' then
         begin
           Res.ErrorMessage := Late;
