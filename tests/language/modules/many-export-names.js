@@ -3,8 +3,9 @@ description: A module with more than a handful of export names answers each name
 features: [modules]
 ---*/
 
-// The engine looks a module's names up through a table once it has 16 or more of them (#3001); each helper here has
-// more, declared out of order, so every read below goes through that table.
+// The engine looks a module's names up through a table once a list has 16 or more of them (#3001). many-exports.js,
+// the re-export list and the JSON file have more, declared out of order, so their names are read through tables.
+// many-exports-star.js has two exports of its own, which are walked, in front of the 24 it takes through export *.
 import * as ns from "./helpers/many-exports.js";
 import { mango, apple, honeydew, $dollar, _under, quince } from "./helpers/many-exports.js";
 import * as star from "./helpers/many-exports-star.js";
@@ -24,14 +25,22 @@ describe("a module with 24 export names", () => {
     expect(Object.keys(ns)).toEqual(sortedNames);
   });
 
-  test("each name answers its own binding, whatever form exported it", () => {
-    // constants, an aliasing export list, and bindings that hold functions
+  test("a name exported as a constant answers its binding", () => {
     expect(mango).toBe("mango");
     expect($dollar).toBe("$dollar");
     expect(_under).toBe("_under");
+  });
+
+  test("a name an export list gives a local answers that local", () => {
     expect(apple).toBe("apple");
+  });
+
+  test("a name exported as a binding that holds a function answers it", () => {
     expect(quince()).toBe("quince");
     expect(honeydew()).toBe("honeydew");
+  });
+
+  test("every name on the namespace answers its own binding", () => {
     for (const name of sortedNames) {
       const value = ns[name];
       expect(typeof value === "function" ? value() : value).toBe(name);

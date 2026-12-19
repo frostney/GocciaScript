@@ -105,9 +105,9 @@ The timeout counts from the moment the host hands the file to the engine, before
 (and the test runner's `vi.mock` hoisting) ([ADR 0277](../adr/0277-a-runs-deadline-covers-its-compile.md)). No code
 runs then, so nothing takes a back edge or a call: the work that reads the source calls `CheckCompileLimits`
 (`Goccia.NativeLimits`) as it goes, at the places ADR 0277 lists: mostly every 1,024 steps (characters of a long
-token, tokens, JSX constructs, statements, expressions, tree nodes, instructions), and at each step where one step's
-work grows with the source (a search of a module's import or export names, a class element), with the numeral
-conversions, a regular expression literal's validation and the text passes on step counts of their own. Measured
+token, tokens, JSX constructs, statements, expressions, tree nodes, instructions), at each name a module imports or
+exports (one statement's list of names has no cap), and at each step where one step's work grows with the source (a
+class element), with the numeral conversions, a regular expression literal's validation and the text passes on step counts of their own. Measured
 on an idle machine with sources that each repeat one construct, a run ended within 160 ms of its deadline, most within
 100 ms; ADR 0277 names the spans behind the largest figures. It reaches the VM through `CompileLimitHook`, which `VMInit` installs and `VMDone` clears, and reads only the thread's `Interrupt` until
 something has set it (`CompileStopDue` in `Goccia.VM`). The compile stops once the deadline has passed or the host's
@@ -130,7 +130,9 @@ elements or a built string, is a `RangeError` at once. Those refusals are counte
 reaches eight, the fatal line names the request instead: `Fatal error: An allocation of N bytes does not fit under the
 memory limit of M bytes` ([ADR 0210](../adr/0210-a-refused-reservation-counts-toward-the-memory-limits-end.md)). Compiled loops poll for both at every back edge (one compare of the thread's `Interrupt`): the
 baseline code exits to the interpreter there, and an optimized region leaves at the jump with its frame state
-written back. `scripts/engine/limits-test.sh` checks all of this.
+written back. `scripts/engine/limits-test.sh` checks all of this but the look at each of a module's names: those
+names are found through a table ([ADR 0279](../adr/0279-module-names-are-found-through-tables.md)) and compile too
+fast for a limit to fall among them.
 
 A built-in whose loop runs as often as the script says (an array-like's `length` up to 2^53 - 1, a `split` or a
 spread, an object's own keys) polls the same `Interrupt` each step (`PollInterrupt`), since it takes no back edge or
@@ -311,7 +313,8 @@ allocations are its caller's. An opcode or compile profile compiles the entry as
 reported, so `--output` and `--print` do not change the code profiled.
 
 The compile profile's parse side is the shared parser's. `Goccia.Compiler` reports each function's compile at the
-position the parser recorded it at, and counts its own work under the old compiler's counter names:
+position the parser recorded it at, and counts its own work under the old compiler's counter names, with
+`moduleNameLookups` and `moduleNameProbes` added ([ADR 0279](../adr/0279-module-names-are-found-through-tables.md)):
 
 | Counter | What the engine counts |
 |---------|------------------------|
@@ -325,7 +328,7 @@ position the parser recorded it at, and counts its own work under the old compil
 | `localListScans` | the bindings each closed scope walks |
 | `parameterNameProbes` | each parameter name's duplicate test and its record |
 | `directEvalRecordProbes` | each entry of a direct eval's scope description |
-| `moduleNameLookups`, `moduleNameProbes` | each search among a module's import names, export names or exported locals, and the names it compared (1 once the list has 16 names and is searched through a table); the loader's searches (`ResolveExport`, `ExportedNames`) are in the totals only |
+| `moduleNameLookups`, `moduleNameProbes` | each search among a module's import names, export names or exported locals, and the names it compared (1 once the list has 16 names and is searched through a table). The searches made where code uses an imported name, or a name no scope declares, are in the record of the function that holds that code; the loader's searches (`ResolveExport`, `ExportedNames`) are in the totals only |
 | `parameterInitializerVisits` | each parameter the closure check visits |
 | `parameterInitializerSourceChecks` | each initializer or pattern checked for a closure |
 

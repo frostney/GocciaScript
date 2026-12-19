@@ -9841,7 +9841,6 @@ begin
     if Result < 0 then Probes := FList.Count else Probes := Result + 1;
     Exit;
   end;
-  if FList.Count < FIndexed then Reset;
   if FMap = nil then FMap := TDictionary<RawByteString, Integer>.Create;
   { the strings added since the last search; the first index of a string stays its answer }
   for I := FIndexed to FList.Count - 1 do
@@ -9862,7 +9861,10 @@ type
   TModEntryArray = array of TModEntry;
 
 { the first entry of Entries named Name through Index, the table of Entries' names, which is built here when Entries is
-  not the array it was last built from }
+  not the array it was last built from. It is no TNameIndex: that one follows a list of strings while the compile
+  appends to it, a search between every two appends, and this one reads an array of records the compile, the loader
+  of a bytecode file or of a data file has finished before anything searches it. A table per append would cost what
+  the walk did; the address and length kept here cost two compares and index again an array that was assigned anew }
 function FindModEntry(const Entries: TModEntryArray; const Name: UnicodeString;
   var Index: TDictionary<UnicodeString, Integer>; var Indexed: Pointer; var IndexLen: Integer;
   out Probes: Integer): Integer;
@@ -10362,7 +10364,7 @@ begin
       resolves to the imported module's namespace (two of them through export * are the same binding) }
     for I := 0 to ExpNames.Count - 1 do
     begin
-      CheckCompileLimitsNow;   { the IndexOf calls read lists as long as the source }
+      CheckCompileLimitsNow;   { one look for each name, as AddExport's: the list has no cap }
       if ExpLocals[I] = #0 then Continue;
       K := C.ModImportIndexOf(ExpLocals[I]);
       if K >= 0 then
