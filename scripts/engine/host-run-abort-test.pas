@@ -17,6 +17,7 @@ type
     FGate: PRTLEvent;
     FHandle: IGocciaAbortHandle;
     FRequestedAt: QWord;
+    FReadyAt: QWord;
     FReadyFile: string;
   protected
     procedure Execute; override;
@@ -25,6 +26,8 @@ type
     destructor Destroy; override;
     procedure Console(const AMethod, ALine: UnicodeString);
     property RequestedAt: QWord read FRequestedAt;
+    { when the run printed "ready"; 0 while it has not }
+    property ReadyAt: QWord read FReadyAt;
   end;
 
 constructor TAbortRequester.Create(const AHandle: IGocciaAbortHandle; const AReadyFile: string);
@@ -60,7 +63,11 @@ end;
 
 procedure TAbortRequester.Console(const AMethod, ALine: UnicodeString);
 begin
-  if ALine = 'ready' then RTLEventSetEvent(FGate)
+  if ALine = 'ready' then
+  begin
+    FReadyAt := GetTickCount64;
+    RTLEventSetEvent(FGate);
+  end
   else raise Exception.Create('Unexpected script output: ' + ALine);
 end;
 
@@ -516,39 +523,65 @@ begin
 end;
 
 { The handle ends a JSON.parse under way (#2993). One parse has no back edge and makes no call, so only the parser's
-  own polls see the request. The parse is timed without a request first, its text doubling until it takes 300 ms.
-  The request then comes 25 ms into the same parse, and the run must end in less than half the parse's time after
-  it. A busy machine can delay the requested run but cannot shorten the timed one, so the requested run gets three
-  attempts. }
+  own polls see the request. Two things show that a run was stopped inside its parse and not once the parse was done.
+  The first needs no clock. The runs count their instructions, and a parse charges one per value as it polls. The
+  script is counted without a request, once with the parse and once without it; a parse cut short has then charged
+  some of the difference and less than half of it. A parser that does not poll charges nothing before its end, or
+  all of it there. The second is the time. The parse is timed without a request, its text doubling until it takes
+  300 ms and then the fastest of three runs, since a busy machine can lengthen a run but not shorten it; the stopped
+  run must end in less than half that time after the request. A request or a run that a busy machine delayed proves
+  nothing, so such an attempt is made again, three in all. }
 procedure CheckAbortDuringParse(AEngine: TGocciaEngine);
 const
   FIRST_COUNT = 1000000;
   LAST_COUNT = 16 * FIRST_COUNT;
+  { more than the few instructions by which two forms of the script differ, and fewer than the 1,024 values the
+    parser reads between two polls }
+  LEAST_CHARGE = 256;
 var
   Clock: TReadyClock;
   Requester: TAbortRequester;
   RunResult: TGocciaRunResult;
-  Source: UnicodeString;
-  Count, Attempt: Integer;
-  ParseMs, FinishedAt, RanOnMs: QWord;
+  Build, Source: UnicodeString;
+  Count, Attempt, Sample: Integer;
+  ParseMs, SampleMs, FinishedAt, RanOnMs, RequestedAfterMs, WithParse, WithoutParse, Charged: QWord;
 begin
   Count := FIRST_COUNT;
+  AEngine.MeasureInstructions := True;
   Clock := TReadyClock.Create;
   try
     AEngine.OnConsole := Clock.Console;
+    Sample := 0;
     repeat
       { in a block: the engine keeps a script's top-level bindings from one run to the next }
-      Source := '{ const text = "[" + "12345.5,".repeat(' + IntToStr(Count) +
-        ') + "1]"; console.log("ready"); JSON.parse(text).length; }';
+      Build := '{ const text = "[" + "12345.5,".repeat(' + IntToStr(Count) + ') + "1]"; console.log("ready"); ';
+      Source := Build + 'JSON.parse(text).length; }';
       Clock.ReadyAt := 0;
       RunResult := AEngine.Run('parse.js', Source);
       FinishedAt := GetTickCount64;
-      Check(RunResult.Ok and (Clock.ReadyAt <> 0), 'the parse without a request failed: ' + RunResult.ErrorMessage);
-      ParseMs := FinishedAt - Clock.ReadyAt;
-      if (ParseMs >= 300) or (Count >= LAST_COUNT) then Break;
-      Count := Count * 2;
-    until False;
+      Check(RunResult.Ok and RunResult.HasInstructionCount and (Clock.ReadyAt <> 0),
+        'the parse without a request failed: ' + RunResult.ErrorMessage);
+      SampleMs := FinishedAt - Clock.ReadyAt;
+      if Sample = 0 then
+      begin
+        { still sizing: grow the text, or take this run as the first of the three samples }
+        if (SampleMs < 300) and (Count < LAST_COUNT) then
+        begin
+          Count := Count * 2;
+          Continue;
+        end;
+        ParseMs := SampleMs;
+      end
+      else if SampleMs < ParseMs then ParseMs := SampleMs;
+      WithParse := RunResult.InstructionCount;
+      Inc(Sample);
+    until Sample = 3;
     Check(ParseMs >= 150, 'the longest parse takes ' + IntToStr(ParseMs) + ' ms: too short to time a request against');
+    RunResult := AEngine.Run('no-parse.js', Build + 'text.length; }');
+    Check(RunResult.Ok and RunResult.HasInstructionCount, 'the script without its parse failed: ' + RunResult.ErrorMessage);
+    WithoutParse := RunResult.InstructionCount;
+    Check(WithParse >= WithoutParse + QWord(Count), 'a parse of ' + IntToStr(Count) + ' numbers was charged ' +
+      IntToStr(Int64(WithParse) - Int64(WithoutParse)) + ' instructions');
   finally
     AEngine.OnConsole := nil;
     Clock.Free;
@@ -560,17 +593,27 @@ begin
       AEngine.OnConsole := Requester.Console;
       RunResult := AEngine.Run('parse.js', Source);
       FinishedAt := GetTickCount64;
-      Check(RunResult.Aborted = gaHostAbort, 'a run in a JSON.parse was not cancelled: ' + RunResult.ErrorMessage);
+      Check(Requester.ReadyAt <> 0, 'the run never reached its JSON.parse: ' + RunResult.ErrorMessage);
       Requester.WaitFor;
-      RanOnMs := FinishedAt - Requester.RequestedAt;
+      RequestedAfterMs := Requester.RequestedAt - Requester.ReadyAt;
+      { a run that ended before the request was made did not run on after it }
+      if FinishedAt > Requester.RequestedAt then RanOnMs := FinishedAt - Requester.RequestedAt
+      else RanOnMs := 0;
     finally
       AEngine.OnConsole := nil;
       Requester.Free;
     end;
-    if RanOnMs < ParseMs div 2 then Break;
-    Check(Attempt < 3, 'a JSON.parse ran on for ' + IntToStr(RanOnMs) + ' ms after the request (the whole parse takes ' +
-      IntToStr(ParseMs) + ' ms)');
+    if RunResult.HasInstructionCount and (RunResult.InstructionCount > WithoutParse) then
+      Charged := RunResult.InstructionCount - WithoutParse
+    else Charged := 0;
+    if (RunResult.Aborted = gaHostAbort) and (Charged >= LEAST_CHARGE) and (Charged < (WithParse - WithoutParse) div 2) and
+      (RanOnMs < ParseMs div 2) then Break;
+    Check(Attempt < 3, 'a request ' + IntToStr(RequestedAfterMs) + ' ms into a JSON.parse that takes ' +
+      IntToStr(ParseMs) + ' ms and charges ' + IntToStr(WithParse - WithoutParse) + ' instructions did not end it there: ' +
+      'the run ended ' + IntToStr(RanOnMs) + ' ms after the request with ' + IntToStr(Charged) +
+      ' of them charged (' + RunResult.ErrorMessage + ')');
   end;
+  AEngine.MeasureInstructions := False;
   RunResult := AEngine.Run('reuse.js', '21 * 2;');
   Check(RunResult.Ok and (RunResult.ResultText = '42'), 'an engine cancelled in a JSON.parse could not be reused');
 end;
