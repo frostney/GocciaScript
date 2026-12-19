@@ -9055,8 +9055,8 @@ await section("TestRunner: work the tests leave pending runs, and a rejection it
 
 await section("TestRunner: an interval afterAll leaves does not run after the report, even beside a pending timer...", async () => {
   // The drain after the report runs the timers the tests left, not their
-  // intervals: no test is left to take an interval callback's exception, so
-  // one that threw there would be lost and the file would pass (ADR 0259).
+  // intervals: no test is left to take an interval callback's exception
+  // (ADR 0259).
   const tmp = makeTmp();
   try {
     const file = join(tmp, "late-interval.test.js");
@@ -9080,6 +9080,97 @@ await section("TestRunner: an interval afterAll leaves does not run after the re
       throw new Error(`TestRunner should run the timeout afterAll leaves, got:\n${out}`);
     if (out.includes("INTERVAL AFTER ALL") || proc.exitCode !== 0)
       throw new Error(`TestRunner should not run the interval afterAll leaves, got exit ${proc.exitCode}:\n${out}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("TestRunner: a timer or queued callback that throws after the report fails the file...", async () => {
+  // No test is left to take an exception the work the tests left throws after
+  // the report, so it is an uncaught error (ADR 0214): the file's results
+  // stand, the error fails the file, and the work still pending goes with it.
+  const tmp = makeTmp();
+  try {
+    const cases = [
+      {
+        name: "late-timer.test.js",
+        late: '  setTimeout(() => { console.log("TIMER " + "AFTER ALL"); throw new Error("timer error"); }, 1);',
+        ran: "TIMER AFTER ALL",
+        error: "Error: timer error",
+      },
+      {
+        name: "late-job.test.js",
+        late: '  setTimeout(() => queueMicrotask(() => { console.log("JOB " + "AFTER ALL"); throw new Error("job error"); }), 1);',
+        ran: "JOB AFTER ALL",
+        error: "Error: job error",
+      },
+      {
+        name: "late-empty-throw.test.js",
+        late: '  setTimeout(() => { console.log("EMPTY " + "THROW"); throw ""; }, 1);',
+        ran: "EMPTY THROW",
+        error: "uncaught exception",
+      },
+      {
+        name: "late-empty-rejection.test.js",
+        late: '  setTimeout(() => { console.log("EMPTY " + "REJECTION"); Promise.reject(""); }, 1);',
+        ran: "EMPTY REJECTION",
+        error: "unhandled promise rejection",
+        keepsWork: true,
+      },
+      {
+        // queued after the root afterAll's errors were taken and before the report is done
+        name: "late-chained-job.test.js",
+        late: '  Promise.resolve().then(() => {}).then(() => queueMicrotask(() => { console.log("CHAINED " + "JOB"); throw new Error("chained job error"); }));',
+        ran: "CHAINED JOB",
+        error: "Error: chained job error",
+        keepsWork: true,
+      },
+    ];
+    for (const c of cases) {
+      const file = join(tmp, c.name);
+      writeFileSync(
+        file,
+        [
+          'test("body", () => { expect(true).toBe(true); });',
+          "afterAll(() => {",
+          c.late,
+          '  setTimeout(() => console.log("LATER " + "TIMER"), 2);',
+          "});",
+          "",
+        ].join("\n"),
+      );
+      const proc = Bun.spawnSync(
+        [resolve(TESTRUNNER), "-P", file, "--no-progress"],
+        { stdout: "pipe", stderr: "pipe" },
+      );
+      const out = proc.stdout.toString() + proc.stderr.toString();
+      if (!containsLine(out, c.ran))
+        throw new Error(`TestRunner should run the callback afterAll leaves (${c.name}), got:\n${out}`);
+      if (proc.exitCode !== 1 || !out.includes(`${c.name}: ${c.error}`))
+        throw new Error(`TestRunner should fail the file for ${c.error}, got exit ${proc.exitCode}:\n${out}`);
+      if (!/Passed: 1 /.test(out) || !/Failed: 1 /.test(out))
+        throw new Error(`TestRunner should keep the passing test's result and add one failure (${c.name}), got:\n${out}`);
+      // an uncaught error takes the work behind it; a rejection does not stop the work
+      if (c.keepsWork ? !containsLine(out, "LATER TIMER") : out.includes("LATER TIMER"))
+        throw new Error(`TestRunner should ${c.keepsWork ? "run" : "drop"} the work left behind (${c.name}), got:\n${out}`);
+    }
+    // A limit that stops the work after the report is still the file's abort.
+    const looping = join(tmp, "late-loop.test.js");
+    writeFileSync(
+      looping,
+      [
+        'test("body", () => { expect(true).toBe(true); });',
+        "afterAll(() => { setTimeout(() => { while (true) {} }, 1); });",
+        "",
+      ].join("\n"),
+    );
+    const timed = Bun.spawnSync(
+      [resolve(TESTRUNNER), "-P", looping, "--no-progress", "--compat-while-loops", "--timeout=500"],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    const timedOut = timed.stdout.toString() + timed.stderr.toString();
+    if (timed.exitCode !== 1 || !/late-loop\.test\.js: .*(timed out|timeout)/i.test(timedOut))
+      throw new Error(`TestRunner should report the timeout of work after the report, got exit ${timed.exitCode}:\n${timedOut}`);
   } finally {
     clean(tmp);
   }

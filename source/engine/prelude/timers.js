@@ -167,8 +167,7 @@
   // park: a test runner attributes the work's errors to the unit that left it (Goccia.Promise's JobErrorsToHost), so
   // a callback's exception is kept for drainTest; otherwise it propagates out of the event loop and fails the run as
   // an uncaught error, as a throwing queued callback does and as Node treats an exception that reaches its event loop.
-  // final: the test report is done, so the intervals wait while other timers run: no test is left to take an
-  // exception of theirs
+  // final: the test report is done, so the intervals wait while other timers run (ADR 0259)
   let budget = LOOP_LIMIT;
   function fireNext(intervals, dueOnly, park, final = false) {
     if (hostTasks.length > 0) { ArrayPrototypeShift(hostTasks)(); return true; }

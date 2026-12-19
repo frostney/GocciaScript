@@ -157,8 +157,10 @@ procedure HoistTestMocks(const FileName: string; const Source: UnicodeString);
 function RunHoistedMocks(const FileName: string): Boolean;
 { runs the suites the test file registered (after InstallTestingAPI) and the jobs they queue; Json their result
   (totalTests, passed, failed, skipped, assertions, failedTests), or False and Err the error that stopped
-  them }
-function RunTestSuites(var Json, Err: UnicodeString): Boolean;
+  them; Late the uncaught error the work the tests left ended with after the report (a timer's, a queued callback's,
+  a cleanup's or host work's), which ends that work, or a queued callback's no unit took before it; '' for none. Late
+  may be set when the report itself failed too (False, Err its error) }
+function RunTestSuites(var Json, Err, Late: UnicodeString): Boolean;
 { the snapshots of this thread's test file (GocciaScript's Goccia.Builtins.Testing.Snapshots): its host (the .snap
   file and the inline edits) and update mode, before InstallTestingAPI; nil leaves the matchers without snapshots.
   TestSnapshotsDone frees the file's state (its host is reference counted). }
@@ -4405,6 +4407,9 @@ function Test_Done(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var S: TValue;
 begin
   ReportDone := True;
+  { no unit is left to take an exception of the work the tests left: a timer's or a queued callback's is uncaught
+    (RunTestSuites' Late) }
+  JobErrorsToHost := False;
   if (Argc >= 1) and IsString(Args[1]) then ReportJson := StrToUnicode(StrOf(Args[1]))
   else if (Argc >= 2) and ToStringV(Args[2], S) and IsString(S) then ReportErr := StrToUnicode(StrOf(S))
   else ReportErr := 'the test run failed';
@@ -4622,15 +4627,14 @@ begin
         if IsCallable(DiscardTimersV) and not CallValue(DiscardTimersV, VUndefined, nil, 0, R) then Exit(False);
       end;
       ClearKeptObjects;
-      { after the test report, the work the tests left still runs: its timers, not its intervals, which no test is
-        left to take an exception of (ADR 0259) }
+      { after the test report, the work the tests left still runs: its timers, not its intervals (ADR 0259) }
       A[0] := MkBool(Intervals and not ReportDone);
       A[3] := MkBool(ReportDone);
       { real outstanding host work comes before virtual time, as an in-flight fetch does (ADR 0113): while it waits,
         only a timer already due runs }
       A[1] := MkBool(HostPending);
       { a test runner keeps a callback's exception for the unit that scheduled it, as it does a queued callback's;
-        otherwise it ends the loop as an uncaught error and fails the run }
+        otherwise, after the report too (Test_Done), it ends the loop as an uncaught error and fails the run }
       A[2] := MkBool(JobErrorsToHost);
       if not CallValue(FireNextV, VUndefined, @A[0], 4, R) then Exit(False);
       if R = VTrue then Continue;
@@ -4694,22 +4698,49 @@ begin
   end;
 end;
 
-function RunTestSuites(var Json, Err: UnicodeString): Boolean;
-var A: array[0..0] of TValue; Report, R: TValue;
+function RunTestSuites(var Json, Err, Late: UnicodeString): Boolean;
+var A: array[0..0] of TValue; Report, R, Errors: TValue; SavedToHost: Boolean;
 begin
   ReportJson := ''; ReportErr := ''; ReportDone := False;
+  Late := '';
+  SavedToHost := JobErrorsToHost;
   if not GetV(TestApiV, AtomOf('report'), Report) then Exit(False);
   { report is read again from its root after the done function's allocation (a collection moves it) }
   PushRoot(Report);
   PushRoot(NewNativeFunction(Test_Done, 'done', 2));
   A[0] := RootAt(TempTop - 1);
   Report := RootAt(TempTop - 2);
-  Result := CallValue(Report, TestApiV, @A[0], 1, R) and RunEventLoopIn(True);
+  { restored however the loop ends, an embedder's exception included (Test_Done turns it off) }
+  try
+    Result := CallValue(Report, TestApiV, @A[0], 1, R) and RunEventLoopIn(True);
+  finally
+    JobErrorsToHost := SavedToHost;
+  end;
   PopRoots(2);
   if not Result then
   begin
-    Err := TakePendingString;
-    Exit;
+    { an uncaught error the work the tests left threw after the report: the report stands, and the error fails the
+      file as a late rejection does (ADR 0214). An abort's error is the run's. }
+    if not ReportDone or (AbortKind <> 0) then
+    begin
+      Err := TakePendingString;
+      Exit;
+    end;
+    Late := TakePendingString;
+    { a thrown value whose text is empty (throw "") still fails the file }
+    if Late = '' then Late := 'uncaught exception';
+  end
+  else if ReportDone then
+  begin
+    { a queued callback that threw after the last unit took its errors and before the report was done was recorded
+      for a unit that never came: the first one is the late error }
+    Errors := TakeJobErrors;
+    if IsObject(Errors) and (ArrayLen(ObjOf(Errors)) > 0) then
+    begin
+      Pending := ObjOf(Errors)^.Elements^.Data[0];
+      Late := TakePendingString;
+      if Late = '' then Late := 'uncaught exception';
+    end;
   end;
   if not ReportDone then Exit(False);
   Json := ReportJson;
