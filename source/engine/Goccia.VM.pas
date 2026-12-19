@@ -447,6 +447,9 @@ function PollInterrupt: Boolean; inline;
   limit's abort (or the memory refusal's catchable RangeError) pending: the caller returns False at once and does not
   start the chunk. Goccia.NativeLimits' CheckNativeWork charges through it (NativeWorkHook) }
 function PollInstructionUnits(Units: QWord): Boolean;
+{ whether the run counts instructions (InstrCounted), for another unit's inline code: a threadvar another unit reads
+  inline goes through a noinline routine of the unit that declares it (docs/core-patterns.md) }
+function InstrCountedNow: Boolean; noinline;
 { the poll's charge of a spent instruction limit: the abort pending, False }
 function AbortInstructions: Boolean;
 const
@@ -1412,6 +1415,11 @@ begin
     Exit(AbortInstructions);
   end;
   Result := (Interrupt = 0) or AbortInterrupted;
+end;
+
+function InstrCountedNow: Boolean;
+begin
+  Result := InstrCounted;
 end;
 
 function PollInterrupt: Boolean;

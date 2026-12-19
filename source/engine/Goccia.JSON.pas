@@ -176,7 +176,7 @@ end;
   the deadline and an abort are seen at the next back edge or call, so a small parse pays a compare }
 function JSettle(var J: TJParser; var V: TValue): Boolean; inline;
 begin
-  if (J.PollLeft = JSON_POLL_VALUES) or not InstrCounted then Exit(True);
+  if (J.PollLeft = JSON_POLL_VALUES) or not InstrCountedNow then Exit(True);
   Result := JSettleCharge(J, V);
 end;
 
@@ -186,8 +186,9 @@ var Start, I, H, K, Code, Stop, PollLeft: Integer; C: WideChar; Buf: UnicodeStri
 begin
   Inc(J.P);
   Start := J.P;
-  { no escape: one copy. The scan polls every JSON_POLL_CHARS code units, and the escaped path below every
-    JSON_POLL_CHARS code units of the value it writes }
+  { no escape: one copy. The scan polls once per JSON_POLL_CHARS code units it passed, and the escaped path below
+    goes on from the scan's count, so a string charges one unit per JSON_POLL_CHARS code units of its value
+    however it is written }
   I := J.P;
   while True do
   begin
@@ -207,15 +208,9 @@ begin
   BL := I - Start;
   if BL > 0 then Move(J.S[Start], Buf[1], BL * SizeOf(WideChar));
   J.P := I;
-  PollLeft := JSON_POLL_CHARS;
+  PollLeft := JSON_POLL_CHARS - BL mod JSON_POLL_CHARS;
   while True do
   begin
-    Dec(PollLeft);
-    if PollLeft = 0 then
-    begin
-      PollLeft := JSON_POLL_CHARS;
-      if not PollInstructionUnits(1) then Exit(False);
-    end;
     if J.P > J.N then Exit(JErr(J, 'Unterminated string'));
     C := J.S[J.P];
     if C = '"' then Break;
@@ -253,6 +248,12 @@ begin
     Inc(BL);
     Buf[BL] := C;
     Inc(J.P);
+    Dec(PollLeft);
+    if PollLeft = 0 then
+    begin
+      PollLeft := JSON_POLL_CHARS;
+      if not PollInstructionUnits(1) then Exit(False);
+    end;
   end;
   Inc(J.P);
   SetLength(Buf, BL);

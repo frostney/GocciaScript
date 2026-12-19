@@ -59,7 +59,7 @@ The JSON parser is a recursive descent implementation. Special handling:
 - Finite floating-point numbers are serialized with round-trip-safe decimal text when needed
 - `toJSON()` is called before serializing object values
 - Circular references throw `TypeError`
-- `JSON.parse` and a JSON module import check the run's limits while they read: one instruction step per value and one per 4,096 code units of a single string's value, as `JSON.stringify` charges one per element or member, so a parse ends at `--timeout`, `--max-instructions` or the host's abort like any other work, with no `catch` or `finally` running. `YAML.parse`, `TOML.parse` and their file imports check them once per YAML event and once per TOML table header, key-value line and array or inline-table entry
+- `JSON.parse` and a JSON module import check the run's limits while they read, as `YAML.parse`, `TOML.parse` and their file imports do: a parse under way when `--timeout` passes, `--max-instructions` is spent or the host aborts ends at its next poll, with no `catch` or `finally` running ([Engine § Execution limits](engine/README.md#execution-limits) has what each parser charges and what it reads between two polls)
 - On a native build whose thread has more than 1 MiB of stack, structures nested more than 10,000 levels deep throw `RangeError`, and a shallower one throws it too when the native stack runs low first (during parsing, the reviver walk and serialization). On WebAssembly the bound is 1,000 levels. On a thread with 1 MiB of stack or less the engine has no stack guard, and a deeply nested structure can end the process
 
 ## JSON5 (`goccia:json5`)

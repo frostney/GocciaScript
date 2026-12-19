@@ -11391,49 +11391,86 @@ await section("Runner: the run's deadline ends a run whose requests are waiting 
   }
 });
 
-/** One GocciaRunner run and its wall time, for the parse-deadline sections below (#2993). */
-function parseDeadlineRun(args: string[]): { exitCode: number | null; out: string; ms: number } {
-  const started = performance.now();
+/** One GocciaRunner run for the parse-limit sections below (#2993). */
+function parseLimitRun(args: string[]): { exitCode: number | null; out: string } {
   const proc = Bun.spawnSync([resolve(RUNNER), ...args], { stdout: "pipe", stderr: "pipe", timeout: 180_000 });
-  return { exitCode: proc.exitCode, out: proc.stdout.toString() + proc.stderr.toString(), ms: performance.now() - started };
+  return { exitCode: proc.exitCode, out: proc.stdout.toString() + proc.stderr.toString() };
+}
+
+/**
+ * The same run under --output=json, with the engine's own time for it
+ * (timing.total_ns): the clock a --timeout is measured on, without the
+ * process's start-up and exit around it.
+ */
+function parseTimedRun(args: string[]): { exitCode: number | null; ms: number; json: any } {
+  const proc = Bun.spawnSync([resolve(RUNNER), ...args, "--output=json"], { stdout: "pipe", stderr: "pipe", timeout: 180_000 });
+  let json: any;
+  try {
+    json = JSON.parse(proc.stdout.toString());
+  } catch {
+    throw new Error(`${args.join(" ")}: no JSON report (exit ${proc.exitCode}):\n${proc.stdout}${proc.stderr}`);
+  }
+  return { exitCode: proc.exitCode, ms: Number(json.timing?.total_ns) / 1e6, json };
 }
 
 /**
  * A parse whose work grows with its text must stop at a --timeout that passes
  * while it runs (#2993). `write(scale)` writes the case at a size and returns
  * the script, which prints "finished" after the parse, and a control script
- * that does the same work without the parse. The case grows until the parse
- * takes about 400 ms on this machine (the parse time is the two runs' wall
- * times apart), and the limit is set a quarter of the way into it: the run
- * must end with the timeout error before half of the parse could have run.
- * Timing on a busy runner is noisy, so a run gets three attempts.
+ * that does the same work without the parse. Every time is the engine's own
+ * (parseTimedRun), so the process's start-up is in none of them. The case
+ * grows until the parse takes about 400 ms on this machine. The parse time is
+ * the fastest of three runs of the script less the fastest of three of the
+ * control: a busy machine only adds time, so the fastest run is the nearest
+ * to the work itself. The limit is set a quarter of the way into the parse,
+ * and the limited run must end with the timeout error before half of the
+ * parse could have run. A parse too short to hold a limit, even at the
+ * largest size, fails the case instead of passing it. A limited run that a
+ * busy machine delayed gets two more attempts, each timed anew.
  */
 function expectParseEndsNearDeadline(
   label: string,
   write: (scale: number) => { script: string; control: string; args: string[] },
 ): void {
+  const unlimited = (file: string, args: string[], finishes: boolean): number => {
+    const whole = parseTimedRun([file, ...args]);
+    if (whole.exitCode !== 0 || !(whole.ms > 0) || (finishes && !String(whole.json.stdout ?? "").includes("finished")))
+      throw new Error(`${label}: ${file} should run to its end without a limit (exit ${whole.exitCode}): ` +
+        `${JSON.stringify(whole.json.error)} ${JSON.stringify(whole.json.stdout)}`);
+    return whole.ms;
+  };
+  const fastest = (file: string, args: string[], finishes: boolean): number =>
+    Math.min(unlimited(file, args, finishes), unlimited(file, args, finishes), unlimited(file, args, finishes));
+  let scale = 1;
+  let files = write(scale);
+  while (scale < 16 && unlimited(files.script, files.args, true) - unlimited(files.control, files.args, false) < 400) {
+    scale *= 2;
+    files = write(scale);
+  }
   const attempts: string[] = [];
   for (let attempt = 1; attempt <= 3; attempt++) {
-    let scale = 1;
-    let files = write(scale);
-    let full = parseDeadlineRun([files.script, ...files.args]);
-    let control = parseDeadlineRun([files.control, ...files.args]);
-    while (full.ms - control.ms < 400 && scale < 16) {
+    let fullMs = fastest(files.script, files.args, true);
+    let controlMs = fastest(files.control, files.args, false);
+    while (fullMs - controlMs < 200) {
+      if (scale >= 16)
+        throw new Error(`${label}: the parse takes ${Math.round(fullMs - controlMs)} ms at the largest size (scale ${scale}), ` +
+          "too short to set a limit inside it");
       scale *= 2;
       files = write(scale);
-      full = parseDeadlineRun([files.script, ...files.args]);
-      control = parseDeadlineRun([files.control, ...files.args]);
+      fullMs = fastest(files.script, files.args, true);
+      controlMs = fastest(files.control, files.args, false);
     }
-    if (full.exitCode !== 0 || !full.out.includes("finished") || control.exitCode !== 0)
-      throw new Error(`${label}: the runs without a limit should finish (exit ${full.exitCode} and ${control.exitCode}):\n${full.out}\n${control.out}`);
-    const parseMs = full.ms - control.ms;
-    const limit = Math.ceil(control.ms + parseMs / 4);
-    const limited = parseDeadlineRun([files.script, ...files.args, `--timeout=${limit}ms`]);
-    const timedOut = limited.exitCode === 1 && limited.out.includes(`timed out after ${limit}ms`) &&
-      !/finished|caught|finally ran/.test(limited.out);
-    if (timedOut && limited.ms < full.ms - parseMs / 2) return;
-    attempts.push(`attempt ${attempt} (scale ${scale}): parse ${Math.round(parseMs)} ms, limit ${limit} ms, ` +
-      `ended after ${Math.round(limited.ms)} ms (exit ${limited.exitCode}; ${Math.round(full.ms)} ms without a limit): ${limited.out.trim()}`);
+    const parseMs = fullMs - controlMs;
+    const limit = Math.ceil(controlMs + parseMs / 4);
+    const boundMs = controlMs + parseMs / 2;
+    const limited = parseTimedRun([files.script, ...files.args, `--timeout=${limit}ms`]);
+    const timedOut = limited.exitCode === 1 && limited.json.error?.type === "TimeoutError" &&
+      String(limited.json.error?.message ?? "").includes(`timed out after ${limit}ms`) &&
+      !/finished|caught|finally ran/.test(String(limited.json.stdout ?? ""));
+    if (timedOut && limited.ms < boundMs) return;
+    attempts.push(`attempt ${attempt} (scale ${scale}): parse ${Math.round(parseMs)} ms after ${Math.round(controlMs)} ms, ` +
+      `limit ${limit} ms, should end within ${Math.round(boundMs)} ms, ended after ${Math.round(limited.ms)} ms ` +
+      `(exit ${limited.exitCode}): ${JSON.stringify(limited.json.error)} ${JSON.stringify(limited.json.stdout)}`);
   }
   throw new Error(`${label} should end near its --timeout, not when the parse is done:\n${attempts.join("\n")}`);
 }
@@ -11540,13 +11577,13 @@ await section("Runner: JSON.parse charges --max-instructions one unit per value 
     for (const [name, lines] of cases) {
       const script = join(tmp, `${name.replace(/ /g, "-")}.js`);
       writeFileSync(script, [...lines, 'console.log("finished");', ""].join("\n"));
-      const free = parseDeadlineRun([script]);
+      const free = parseLimitRun([script]);
       if (free.exitCode !== 0 || !free.out.includes("finished"))
         throw new Error(`${name}: the run without a budget should finish (exit ${free.exitCode}):\n${free.out}`);
-      const budgeted = parseDeadlineRun([script, "--max-instructions=5000"]);
+      const budgeted = parseLimitRun([script, "--max-instructions=5000"]);
       if (budgeted.exitCode !== 1 || !budgeted.out.includes("Execution exceeded instruction limit of 5000") || budgeted.out.includes("finished"))
         throw new Error(`${name}: the parse should spend the budget (exit ${budgeted.exitCode}):\n${budgeted.out}`);
-      const roomy = parseDeadlineRun([script, "--max-instructions=1000000"]);
+      const roomy = parseLimitRun([script, "--max-instructions=1000000"]);
       if (roomy.exitCode !== 0 || !roomy.out.includes("finished"))
         throw new Error(`${name}: the parse should fit a budget of 1,000,000 (exit ${roomy.exitCode}):\n${roomy.out}`);
     }

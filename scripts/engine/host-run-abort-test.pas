@@ -503,6 +503,79 @@ begin
 end;
 
 type
+  { notes when a run printed "ready" }
+  TReadyClock = class
+  public
+    ReadyAt: QWord;
+    procedure Console(const AMethod, ALine: UnicodeString);
+  end;
+
+procedure TReadyClock.Console(const AMethod, ALine: UnicodeString);
+begin
+  if ALine = 'ready' then ReadyAt := GetTickCount64;
+end;
+
+{ The handle ends a JSON.parse under way (#2993). One parse has no back edge and makes no call, so only the parser's
+  own polls see the request. The parse is timed without a request first, its text doubling until it takes 300 ms.
+  The request then comes 25 ms into the same parse, and the run must end in less than half the parse's time after
+  it. A busy machine can delay the requested run but cannot shorten the timed one, so the requested run gets three
+  attempts. }
+procedure CheckAbortDuringParse(AEngine: TGocciaEngine);
+const
+  FIRST_COUNT = 1000000;
+  LAST_COUNT = 16 * FIRST_COUNT;
+var
+  Clock: TReadyClock;
+  Requester: TAbortRequester;
+  RunResult: TGocciaRunResult;
+  Source: UnicodeString;
+  Count, Attempt: Integer;
+  ParseMs, FinishedAt, RanOnMs: QWord;
+begin
+  Count := FIRST_COUNT;
+  Clock := TReadyClock.Create;
+  try
+    AEngine.OnConsole := Clock.Console;
+    repeat
+      { in a block: the engine keeps a script's top-level bindings from one run to the next }
+      Source := '{ const text = "[" + "12345.5,".repeat(' + IntToStr(Count) +
+        ') + "1]"; console.log("ready"); JSON.parse(text).length; }';
+      Clock.ReadyAt := 0;
+      RunResult := AEngine.Run('parse.js', Source);
+      FinishedAt := GetTickCount64;
+      Check(RunResult.Ok and (Clock.ReadyAt <> 0), 'the parse without a request failed: ' + RunResult.ErrorMessage);
+      ParseMs := FinishedAt - Clock.ReadyAt;
+      if (ParseMs >= 300) or (Count >= LAST_COUNT) then Break;
+      Count := Count * 2;
+    until False;
+    Check(ParseMs >= 150, 'the longest parse takes ' + IntToStr(ParseMs) + ' ms: too short to time a request against');
+  finally
+    AEngine.OnConsole := nil;
+    Clock.Free;
+  end;
+  for Attempt := 1 to 3 do
+  begin
+    Requester := TAbortRequester.Create(AEngine.CaptureAbortHandle);
+    try
+      AEngine.OnConsole := Requester.Console;
+      RunResult := AEngine.Run('parse.js', Source);
+      FinishedAt := GetTickCount64;
+      Check(RunResult.Aborted = gaHostAbort, 'a run in a JSON.parse was not cancelled: ' + RunResult.ErrorMessage);
+      Requester.WaitFor;
+      RanOnMs := FinishedAt - Requester.RequestedAt;
+    finally
+      AEngine.OnConsole := nil;
+      Requester.Free;
+    end;
+    if RanOnMs < ParseMs div 2 then Break;
+    Check(Attempt < 3, 'a JSON.parse ran on for ' + IntToStr(RanOnMs) + ' ms after the request (the whole parse takes ' +
+      IntToStr(ParseMs) + ' ms)');
+  end;
+  RunResult := AEngine.Run('reuse.js', '21 * 2;');
+  Check(RunResult.Ok and (RunResult.ResultText = '42'), 'an engine cancelled in a JSON.parse could not be reused');
+end;
+
+type
   { requests the old handle when the next run says it is ready, and tells that run once the request was made }
   TStaleRequester = class(TThread)
   private
@@ -610,6 +683,7 @@ begin
       RunResult := Engine.Run('fetch-reuse.mjs', '(await (await fetch("' + BaseUrl + '/text")).text());');
       Check(RunResult.Ok and (RunResult.ResultText = 'hello world'), 'cancelled engine could not fetch again');
     end;
+    CheckAbortDuringParse(Engine);
     CheckLateAbort(Engine);
     InstallAbortNatives(Engine);
     CheckActiveAbort(Engine, 'console.log("ready"); waitForRunEvent(); markEntered();');
