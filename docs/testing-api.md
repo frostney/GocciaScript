@@ -686,7 +686,7 @@ test("a timer settles the awaited promise", async () => {
 
 A delay is therefore an ordering key, not a duration. A timer-driven suite runs at full speed and reproducibly, and an uncleared `setInterval` cannot hang the run: the drains while a file loads and after a test body run intervals only while a timer that is not an interval is still pending, and every drain is bounded. A test that awaits an interval's ticks still gets them: while a test awaits, its intervals run on their own ([ADR 0259](adr/0259-idle-drains-run-intervals-while-another-timer-is-pending.md)).
 
-Seven more rules make real mode predictable:
+Eight more rules make real mode predictable:
 
 - **Timers a test file starts while it loads run while it loads**, intervals included, as a browser loading the same script would run them, until only intervals are left. An asynchronous web-platform-tests test that starts an interval and a timeout sees both fire.
 - **Timers a test body schedules run at the end of that test**, not at some later idle point. A `setTimeout` written inside a `test()` fires once the body has returned, before the next test starts, and the body's intervals run with its timeouts.
