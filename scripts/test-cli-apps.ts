@@ -18326,32 +18326,33 @@ await section("Bundler: a bytecode file over the 64 MiB limit is refused where i
   try {
     const literal = (elements: number) => `const a = [${"1,".repeat(elements - 1)}1];\nconsole.log(a.length);\n`;
     const refusal = /the bytecode file would be \d+ bytes, which exceeds the 67108864 byte limit/;
-    const bundle = (args: string[]) => {
-      const proc = Bun.spawnSync([BUNDLER, ...args], { stdout: "pipe", stderr: "pipe" });
-      return { exitCode: proc.exitCode, text: proc.stdout.toString() + proc.stderr.toString() };
-    };
+    const bundle = (args: string[]) => spawnOutput(BUNDLER, args, tmp);
 
-    // one file: the bundler fails and leaves nothing at the output path
+    // one file: the bundler fails and writes nothing at the output path
     const big = join(tmp, "big.js");
     const bigOut = join(tmp, "big.gbc");
     writeFileSync(big, literal(2_200_001));
     const one = bundle([big, `--output=${bigOut}`]);
-    if (one.exitCode !== 1 || !refusal.test(one.text) || one.text.includes("Compiled to"))
-      throw new Error(`A bytecode file over the limit should be refused with exit 1, got ${one.exitCode}: ${one.text}`);
+    if (one.exitCode !== 1 || !refusal.test(one.out) || one.out.includes("Compiled to"))
+      throw new Error(`A bytecode file over the limit should be refused with exit 1, got ${one.exitCode}: ${one.out}`);
     if (existsSync(bigOut)) throw new Error("A refused bytecode file should not be written");
 
-    // a directory: the refusal names its file, and the other file is still written
+    // a directory, two files at a time (one at a time, the bundler stops at the first file that fails, whatever the
+    // error): the refusal names its file, a bytecode file an earlier build left at that file's output path stays as
+    // it was, and the other file is still written
     const dir = join(tmp, "dir");
     const out = join(tmp, "out");
     mkdirSync(dir, { recursive: true });
     mkdirSync(out, { recursive: true });
     writeFileSync(join(dir, "big.js"), literal(2_200_001));
     writeFileSync(join(dir, "small.js"), 'console.log("small");\n');
-    const many = bundle([dir, `--output=${out}`]);
-    if (many.exitCode !== 1 || !/Error in [^\n]*big\.js: the bytecode file would be \d+ bytes/.test(many.text) || !refusal.test(many.text))
-      throw new Error(`A directory bundle should name the file over the limit and exit 1, got ${many.exitCode}: ${many.text}`);
-    if (existsSync(join(out, "big.gbc"))) throw new Error("The directory's refused bytecode file should not be written");
-    if (!existsSync(join(out, "small.gbc"))) throw new Error(`The directory's other file should still be compiled: ${many.text}`);
+    writeFileSync(join(out, "big.gbc"), "an earlier build");
+    const many = bundle([dir, `--output=${out}`, "--jobs=2"]);
+    if (many.exitCode !== 1 || !/Error in [^\n]*big\.js: the bytecode file would be \d+ bytes/.test(many.out) || !refusal.test(many.out))
+      throw new Error(`A directory bundle should name the file over the limit and exit 1, got ${many.exitCode}: ${many.out}`);
+    if (readFileSync(join(out, "big.gbc"), "utf-8") !== "an earlier build")
+      throw new Error("A file already at the refused bytecode file's output path should stay as it was");
+    if (!existsSync(join(out, "small.gbc"))) throw new Error(`The directory's other file should still be compiled: ${many.out}`);
 
     // under the limit: written as before, and the runner loads it
     const fits = join(tmp, "fits.js");
@@ -18359,7 +18360,7 @@ await section("Bundler: a bytecode file over the 64 MiB limit is refused where i
     writeFileSync(fits, literal(2_000_001));
     const under = bundle([fits, `--output=${fitsOut}`]);
     if (under.exitCode !== 0 || !existsSync(fitsOut))
-      throw new Error(`A bytecode file under the limit should be written, got ${under.exitCode}: ${under.text}`);
+      throw new Error(`A bytecode file under the limit should be written, got ${under.exitCode}: ${under.out}`);
     const size = statSync(fitsOut).size;
     if (size <= 60 * 1024 * 1024 || size > 64 * 1024 * 1024)
       throw new Error(`The file under the limit should be close to it, to show the limit is where the refusal starts: ${size} bytes`);
