@@ -858,6 +858,25 @@ jobs:
           GOCCIA_REQUIRE_LONG_PATHS: ${{ runner.os == 'Windows' && '1' || '' }}
         run: bash scripts/run-unit-tests.sh
 
+      # The package store's limit where long paths are off, checked against
+      # Windows itself: the machine's policy is turned off for this step, around
+      # one program, and back on however it ends; the test first checks that
+      # the program sees it off (#2904).
+      - name: Run the package store tests with long paths off
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.download-build.outcome == 'success' }}
+        env:
+          GOCCIA_EXPECT_NO_LONG_PATHS: '1'
+        # MSYS_NO_PATHCONV keeps Git Bash from reading reg's switches as paths
+        run: |
+          set -euo pipefail
+          key='HKLM\SYSTEM\CurrentControlSet\Control\FileSystem'
+          before="$(MSYS_NO_PATHCONV=1 reg query "$key" /v LongPathsEnabled | tr -d '\r' | awk '/LongPathsEnabled/ { print $3 }')" || before=''
+          if [ -z "$before" ]; then echo "::error::LongPathsEnabled is not set on this runner"; exit 1; fi
+          restore() { MSYS_NO_PATHCONV=1 reg add "$key" /v LongPathsEnabled /t REG_DWORD /d "$((before))" /f; }
+          trap restore EXIT
+          MSYS_NO_PATHCONV=1 reg add "$key" /v LongPathsEnabled /t REG_DWORD /d 0 /f
+          bash scripts/run-unit-tests.sh build/Goccia.Packages.Store.Test.exe
+
       # The TOML, YAML and JSON5 compliance suites take seconds, so they run
       # here instead of in jobs of their own, which would each wait for a
       # runner. They run after a failed step above too, so each reports on its
