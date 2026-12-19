@@ -227,6 +227,23 @@ function HostRealPathKindOfError(const AErrorNumber: LongInt): THostRealPathKind
   for '' calls ResolveHostRealPath instead. }
 function CanonicalHostPath(const APath: string): string;
 
+{ True when this process may use a path of MAX_PATH (260) characters or more.
+  Always outside Windows. On Windows, when the program is long-path aware (its
+  manifest, WindowsManifest.res, which this unit links, says so) and the
+  system enables long paths (the LongPathsEnabled policy, Windows 10 1607 and
+  later): RtlAreLongPathsEnabled. }
+function HostLongPathsEnabled: Boolean;
+
+{ The length from which the host's file calls refuse a path: MAX_PATH (260)
+  on Windows without long paths (HostLongPathsEnabled); 0, no limit,
+  everywhere else. }
+function HostPathLengthLimit: Integer;
+
+{ '' when APath is shorter than ALimit characters, or ALimit is 0; otherwise
+  why APath is too long, naming it and its length. ALimit is
+  HostPathLengthLimit but where a test sets another. }
+function PathLengthProblem(const APath: string; const ALimit: Integer): string;
+
 { True when APath has no embedded NUL or unpaired UTF-16 surrogate. Use this
   for a path as written before canonicalization or expansion, where a
   character the process code page lacks may disappear through a symbolic
@@ -471,6 +488,12 @@ uses
   OSErrors,
   ProcessEncoding,
   TextEncoding;
+
+{ the application manifest that declares every program long-path aware
+  (scripts/generate-windows-manifest.js) }
+{$IFDEF MSWINDOWS}
+{$R WindowsManifest.res}
+{$ENDIF}
 
 {$IFDEF MSWINDOWS}
 const
@@ -1073,6 +1096,54 @@ begin
   if Pos(#0, APath) > 0 then
     Exit(False);
   Result := TryEncodeUTF8(APath, AUTF8Bytes, ErrorOffset);
+end;
+
+{$IFDEF MSWINDOWS}
+type
+  TRtlAreLongPathsEnabled = function: ByteBool; stdcall;
+
+const
+  { MAX_PATH counts the terminating NUL }
+  WINDOWS_MAX_PATH = 260;
+{$ENDIF}
+
+function HostLongPathsEnabled: Boolean;
+{$IFDEF MSWINDOWS}
+var
+  Probe: TRtlAreLongPathsEnabled;
+begin
+  { absent before Windows 10 1607, which has no long paths for a program; it reads a flag the process set at start }
+  Probe := TRtlAreLongPathsEnabled(GetProcAddress(GetModuleHandle('ntdll.dll'), 'RtlAreLongPathsEnabled'));
+  Result := Assigned(Probe) and Probe();
+end;
+{$ELSE}
+begin
+  Result := True;
+end;
+{$ENDIF}
+
+function HostPathLengthLimit: Integer;
+begin
+  Result := 0;
+  {$IFDEF MSWINDOWS}
+  if not HostLongPathsEnabled then
+    Result := WINDOWS_MAX_PATH;
+  {$ENDIF}
+end;
+
+function PathLengthProblem(const APath: string; const ALimit: Integer): string;
+begin
+  Result := '';
+  { appended rather than formatted: Format passes a string argument through
+    the process code page }
+  if (ALimit > 0) and (Length(APath) >= ALimit) then
+  begin
+    Result := APath + ' is ' + IntToStr(Length(APath)) + ' characters long; ' +
+      'this system takes paths of at most ' + IntToStr(ALimit - 1) + ' characters';
+    {$IFDEF MSWINDOWS}
+    Result := Result + ' unless long paths are enabled (the LongPathsEnabled policy)';
+    {$ENDIF}
+  end;
 end;
 
 function HostPathIsWellFormed(const APath: string): Boolean;
@@ -2139,7 +2210,8 @@ begin
       begin
         if not DirectoryExists(Path) and not CreateDir(Path) then
         begin
-          AError := 'cannot create ' + Path;
+          { the reason the system gave, read before any other call }
+          AError := 'cannot create ' + Path + ' (' + LastOSErrorMessage + ')';
           Exit;
         end;
         if HostPathIsSymlink(Path) or not DirectoryExists(Path) then

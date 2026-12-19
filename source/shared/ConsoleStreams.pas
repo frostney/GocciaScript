@@ -33,6 +33,13 @@ function ConsoleMethodWritesToStderr(const AMethod: string): Boolean;
   the script goes on. }
 procedure WriteConsoleLine(const AToStderr: Boolean; const ALine: UnicodeString);
 
+{ Writes AText to F as UTF-8 bytes, whatever code page F converts text to; WriteUTF8Line adds F's line break. A
+  report written for another program to read (a JSON report on standard output) is UTF-8 under every locale, as JSON
+  exchanged between programs is (RFC 8259, section 8.1), while console text keeps the locale's code page. Each
+  unpaired surrogate becomes U+FFFD, as in the UTF-8 files the programs write. }
+procedure WriteUTF8(var F: Text; const AText: UnicodeString);
+procedure WriteUTF8Line(var F: Text; const AText: UnicodeString);
+
 { Makes every write of the calling thread's standard output and standard error
   (Output, StdOut, ErrOutput and StdErr) take that stream's lock, the one
   WriteConsoleLine holds for a whole line, so no two threads' writes to a
@@ -52,10 +59,13 @@ implementation
 uses
   {$IFDEF UNIX}BaseUnix,{$ENDIF}
   {$IFDEF MSWINDOWS}Windows,{$ENDIF}
+  SysUtils,
+
   { initialized first: on Windows it replaces the main thread's write functions for a console, which
     SerializeStandardStreams then wraps }
   ProcessEncoding,
-  SigPipeGuard;
+  SigPipeGuard,
+  TextEncoding;
 
 type
   TTextFunc = procedure(var ATextRec: TextRec);
@@ -245,6 +255,43 @@ begin
       ReleasePipeSignal(TextRec(ErrOutput).Handle, ErrHeld);
     {$ENDIF}
   end;
+end;
+
+{ The RTL writes a string to a text file as it is when the string's code page is the file's, and converts it to the
+  file's code page otherwise: for the write, the file's code page is UTF-8, the code page of the bytes written. The
+  text file is the calling thread's own (the standard files are thread variables), so no other write sees the
+  change. }
+procedure WriteUTF8Text(var F: Text; const AText: UnicodeString; const ALineBreak: Boolean);
+var
+  Bytes: TBytes;
+  Encoded: RawByteString;
+  FileCodePage: TSystemCodePage;
+begin
+  Bytes := EncodeUTF8WithReplacement(AText);
+  SetLength(Encoded, Length(Bytes));
+  if Length(Bytes) > 0 then
+    Move(Bytes[0], Encoded[1], Length(Bytes));
+  SetCodePage(Encoded, CP_UTF8, False);
+  FileCodePage := TextRec(F).CodePage;
+  TextRec(F).CodePage := CP_UTF8;
+  try
+    if ALineBreak then
+      WriteLn(F, Encoded)
+    else
+      Write(F, Encoded);
+  finally
+    TextRec(F).CodePage := FileCodePage;
+  end;
+end;
+
+procedure WriteUTF8(var F: Text; const AText: UnicodeString);
+begin
+  WriteUTF8Text(F, AText, False);
+end;
+
+procedure WriteUTF8Line(var F: Text; const AText: UnicodeString);
+begin
+  WriteUTF8Text(F, AText, True);
 end;
 
 initialization

@@ -148,6 +148,116 @@ check big-parse --timeout=200 "$T" 'BigInt("7".repeat(3000000));'
 # characters runs for about a second with no limit, all of it in one call
 check own-entries-timeout --timeout=200 "$T" 'Object.entries("x".repeat(4000000)); console.log("returned");'
 check under-timeout --timeout=5000 '499999500000' 'let s = 0; for (let i = 0; i < 1e6; i++) s += i; console.log(s);'
+# the deadline counts from the moment the file is handed to the engine (#2965): a file of 1,200,000 statements, about
+# 600 ms to pre-parse, parse and compile on a fast machine, times out under 50 ms before any of it runs. Its statements
+# sit in a block that never runs, so with no limit it prints at once after its compile.
+{
+  echo 'let total = 0;'
+  echo 'if (globalThis.neverSet) {'
+  awk 'BEGIN { for (i = 0; i < 1200000; i++) printf "  total = total + %d;\n", i % 7 }'
+  echo '}'
+  echo 'console.log("ran " + total);'
+} > "$D/compile-heavy.js"
+got=$(timeout 60 "$ENGINE" --timeout=50 "$D/compile-heavy.js" 2>&1); rc=$?
+if [ "$got" != 'Fatal error: file timed out after 50ms' ] || [ $rc -ne 1 ]; then
+  echo "FAIL compile-heavy-timeout: exit $rc, output: $got (want exit 1: Fatal error: file timed out after 50ms)"
+  fails=$((fails + 1))
+fi
+# a module imported while the script runs is compiled under the same deadline (its pre-parse included), and a catch
+# does not take the timeout
+printf '%s\n' 'import("./compile-heavy.js").then(() => console.log("imported"), (e) => console.log("caught " + e));' \
+  > "$D/compile-heavy-import.js"
+got=$(timeout 60 "$ENGINE" --timeout=50 "$D/compile-heavy-import.js" 2>&1); rc=$?
+if [ "$got" != 'Fatal error: file timed out after 50ms' ] || [ $rc -ne 1 ]; then
+  echo "FAIL compile-heavy-import-timeout: exit $rc, output: $got (want exit 1: Fatal error: file timed out after 50ms)"
+  fails=$((fails + 1))
+fi
+got=$(timeout 60 "$ENGINE" "$D/compile-heavy.js" 2>&1); rc=$?
+if [ "$got" != 'ran 0' ] || [ $rc -ne 0 ]; then
+  echo "FAIL compile-heavy-unlimited: exit $rc, output: $got (want exit 0: ran 0)"
+  fails=$((fails + 1))
+fi
+# The stop is early, not only at the end of the compile. Each file below runs to its end with no limit, printing
+# "ran ...". Its time is measured on this machine: the median of three runs, less the median of three runs of a file
+# that does nothing (the process's start-up and exit). The limit is a quarter of that time, at least 50 ms (a few ticks
+# of any system timer). A pass that did not look at the deadline would run to its end, so the stopped run must end
+# before halfway between the limit and the whole run. No fixed time is held.
+now_ms() { perl -MTime::HiRes=time -e 'printf "%d\n", time * 1000'; }
+median3() { printf '%s\n' "$@" | sort -n | sed -n 2p; }
+run_ms() {
+  local t0 t1
+  t0=$(now_ms); timeout 120 "$ENGINE" "$@" > /dev/null 2>&1; t1=$(now_ms)
+  echo $((t1 - t0))
+}
+printf '%s\n' 'console.log("ran");' > "$D/nothing.js"
+START_MS=$(median3 "$(run_ms "$D/nothing.js")" "$(run_ms "$D/nothing.js")" "$(run_ms "$D/nothing.js")")
+# early_stop NAME FILE [NUM DEN]: FILE prints "ran ..." with no limit, and under NUM/DEN of its time (a quarter
+# when not given: a fraction that puts the limit inside the pass the file is built to make the longest) stops early
+early_stop() {
+  local name=$1 file=$2 num=${3:-1} den=${4:-4} whole limit bound got rc t0 t1 stopped
+  got=$(timeout 120 "$ENGINE" "$file" 2>&1); rc=$?
+  case $got in ran*) ;; *) echo "FAIL $name-unlimited: exit $rc, output: $got (want ran ...)"; fails=$((fails + 1)); return ;; esac
+  whole=$(( $(median3 "$(run_ms "$file")" "$(run_ms "$file")" "$(run_ms "$file")") - START_MS ))
+  limit=$((whole * num / den)); [ "$limit" -lt 50 ] && limit=50
+  bound=$((limit + (whole - limit) / 2))
+  t0=$(now_ms); got=$(timeout 120 "$ENGINE" --timeout=$limit "$file" 2>&1); rc=$?; t1=$(now_ms)
+  stopped=$((t1 - t0 - START_MS))
+  if [ "$got" != "Fatal error: file timed out after ${limit}ms" ] || [ $rc -ne 1 ] || [ "$stopped" -ge "$bound" ]; then
+    echo "FAIL $name: --timeout=$limit should stop within $bound ms (the whole run takes $whole ms), took $stopped ms, exit $rc, output: $got"
+    fails=$((fails + 1))
+  fi
+}
+# a module imported inside a try while the script runs: neither its catch nor its finally runs
+printf '%s\n' '(async () => {' '  try { await import("./compile-heavy.js"); console.log("imported"); }' \
+  '  catch (e) { console.log("caught " + e); }' '  finally { console.log("finally"); }' '})();' > "$D/compile-heavy-try.js"
+early_stop compile-heavy-import-early "$D/compile-heavy-try.js"
+# the pre-parser's look at each token (Goccia.Scan): a function that is never called is read by the pre-parser alone,
+# which skips its body for the parser, so its 2,000,000 statements are the pass
+{
+  echo 'function f() {'
+  awk 'BEGIN { for (i = 0; i < 2000000; i++) print "  x = 1;" }'
+  echo '}'
+  echo 'console.log("ran");'
+} > "$D/scan-statements.js"
+early_stop scan-statements "$D/scan-statements.js"
+# one token, statement or declaration whose compile grows faster than its text, or a pass over it that looked at the
+# deadline nowhere: each file is that construct and little else (as scripts/test-cli-apps.ts's table)
+printf '%s\n' 'export const a = 1;' > "$D/dep.mjs"
+awk 'BEGIN { printf "const x = 1;\nexport { x as x0"; for (i = 1; i < 10000; i++) printf ", x as x%d", i; print " };" }' \
+  > "$D/export-names.mjs"
+awk 'BEGIN { printf "import { a as a0"; for (i = 1; i < 10000; i++) printf ", a as a%d", i; print " } from \"./dep.mjs\";" }' \
+  > "$D/import-names.mjs"
+# a module's own export and import names are searched once per name (Goccia.Compiler CollectModule)
+for n in export-names import-names; do
+  printf '%s\n' "import(\"./$n.mjs\").then(() => console.log(\"ran\"));" > "$D/$n-main.js"
+  early_stop "$n" "$D/$n-main.js"
+done
+# a numeral of many digits: a decimal fraction's exact conversion, a hexadecimal one's, a legacy octal one's digit
+# check and conversion
+long_line() { awk -v pre="$1" -v d="$2" -v n="$3" -v post="$4" 'BEGIN { s = d; while (length(s) < n) s = s s; printf "%s%s%s\nconsole.log(\"ran\");\n", pre, substr(s, 1, n), post }'; }
+long_line 'const n = 1.' 1 150000 ';' > "$D/fraction.js"; early_stop fraction "$D/fraction.js" 1 2
+long_line 'const n = 0x' f 32000000 ';' > "$D/hex.js"; early_stop hex "$D/hex.js" 7 10
+long_line 'const n = 0' 7 16000000 ';' > "$D/legacy-octal.js"; early_stop legacy-octal "$D/legacy-octal.js"
+# a regular expression literal, compiled once to check it, and an array literal of holes
+long_line 'const r = /' a 8000000 '/;' > "$D/regexp.js"; early_stop regexp "$D/regexp.js"
+long_line 'const a = [' , 4000000 '];' > "$D/holes.js"; early_stop holes "$D/holes.js"
+# one class of many methods, of many private methods, and of many static blocks
+awk 'BEGIN { printf "class C {"; for (i = 0; i < 262144; i++) printf " a%d() {}", i; print " }\nconsole.log(\"ran\");" }' \
+  > "$D/class-members.js"
+early_stop class-members "$D/class-members.js" 7 10
+awk 'BEGIN { printf "class C {"; for (i = 0; i < 4096; i++) printf " #a%d() {}", i; print " }\nnew C();\nconsole.log(\"ran\");" }' \
+  > "$D/private-methods.js"
+early_stop private-methods "$D/private-methods.js" 7 10
+awk 'BEGIN { printf "class C {"; for (i = 0; i < 524288; i++) printf " static {}"; print " }\nconsole.log(\"ran\");" }' \
+  > "$D/static-blocks.js"
+early_stop static-blocks "$D/static-blocks.js" 1 2
+# a long hashbang: the pre-parse's scanner skips it as it is created, and a stop there ends the run as a timeout
+long_line '#!' a 32000000 '' > "$D/hashbang.js"
+got=$(timeout 120 "$ENGINE" --timeout=5ms "$D/hashbang.js" 2>&1); rc=$?
+if [ "$got" != "Fatal error: file timed out after 5ms" ] || [ $rc -ne 1 ]; then
+  echo "FAIL hashbang: --timeout=5ms should time out, exit $rc, output: $(printf '%s' "$got" | head -2)"
+  fails=$((fails + 1))
+fi
 
 I='Fatal error: Execution exceeded instruction limit of 1000'
 check instr-loop --max-instructions=1000 "$I" 'while (true) {}'

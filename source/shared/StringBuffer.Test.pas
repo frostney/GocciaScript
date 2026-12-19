@@ -15,6 +15,7 @@ type
     procedure TestEmptyBufferToStringReturnsEmpty;
     procedure TestAppendString;
     procedure TestAppendChar;
+    procedure TestAppendLine;
     procedure TestMultipleAppendsConcatenate;
     procedure TestAppendEmptyStringIsNoop;
     procedure TestClearResetsLength;
@@ -38,6 +39,7 @@ begin
   Test('Empty buffer ToString returns empty string', TestEmptyBufferToStringReturnsEmpty);
   Test('Append string increases length', TestAppendString);
   Test('AppendChar adds single character', TestAppendChar);
+  Test('AppendLine adds the text and the platform line break', TestAppendLine);
   Test('Multiple appends concatenate correctly', TestMultipleAppendsConcatenate);
   Test('Appending empty string is a no-op', TestAppendEmptyStringIsNoop);
   Test('Clear resets length to zero', TestClearResetsLength);
@@ -77,6 +79,16 @@ begin
   Buf.Append('hello');
   Expect<Integer>(Buf.Length).ToBe(5);
   Expect<string>(Buf.ToString).ToBe('hello');
+end;
+
+procedure TStringBufferTests.TestAppendLine;
+var
+  Buffer: TStringBuffer;
+begin
+  Buffer := TStringBuffer.Create;
+  Buffer.AppendLine('caf'#$00E9);
+  Buffer.AppendLine('');
+  Expect<string>(Buffer.ToString).ToBe('caf'#$00E9 + sLineBreak + sLineBreak);
 end;
 
 procedure TStringBufferTests.TestAppendChar;

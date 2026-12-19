@@ -90,7 +90,10 @@ type
       const ASubject, AReason: string);
     function Bytes(const AText: string): TBytes;
     function CreateProject: string;
+    procedure WriteProject(const AProject: string);
     function CachePath(const AProject, AArtifactPath: string): string;
+    function DeepProject(const ATemporaryLength: Integer): string;
+    function TemporaryPath(const AProject: string): string;
     function NewStore(const ATransport: TFixtureTransport):
       TGocciaProviderPackageStore;
     function PackageAddress: TGocciaProviderAddress;
@@ -108,6 +111,8 @@ type
     procedure TestUnpinnedPackageAndMissingLockfile;
     procedure TestCachedOnlyRefusesTheNetwork;
     procedure TestVerifyOnLoad;
+    procedure TestMaterializesBelowADeepDirectory;
+    procedure TestRefusesACachePathAtTheLengthLimit;
     procedure TestTransportPinsHostAndRefusesPrivateRanges;
     procedure TestTransportRefusesOtherURLs;
     procedure TestTransportWaitsNoLongerThanTheRunDeadline;
@@ -261,6 +266,25 @@ begin
     TestUnpinnedPackageAndMissingLockfile);
   Test('Cached-only refuses the network', TestCachedOnlyRefusesTheNetwork);
   Test('Verify on load hashes the bytes about to be used', TestVerifyOnLoad);
+  { Windows takes paths of 260 characters and more only with long paths
+    enabled, and the programs declare themselves long-path aware (#2904).
+    GOCCIA_REQUIRE_LONG_PATHS, which CI's Windows runners set (their system
+    enables long paths), runs the test whatever this program says, so a
+    program that lost its manifest fails rather than skips it. }
+  {$IFDEF MSWINDOWS}
+  if HostLongPathsEnabled or (GetEnvironmentVariable('GOCCIA_REQUIRE_LONG_PATHS') <> '') then
+    Test('Materializes below a directory deep enough for paths over 260 characters',
+      TestMaterializesBelowADeepDirectory)
+  else
+    Skip('Materializes below a directory deep enough for paths over 260 characters',
+      TestMaterializesBelowADeepDirectory,
+      'this system does not take long paths (the LongPathsEnabled policy)');
+  {$ELSE}
+  Skip('Materializes below a directory deep enough for paths over 260 characters',
+    TestMaterializesBelowADeepDirectory, 'only Windows limits a path''s length');
+  {$ENDIF}
+  Test('A cache path at the path length limit is refused, naming it and its length',
+    TestRefusesACachePathAtTheLengthLimit);
   Test('The HTTP transport pins the host and refuses private ranges',
     TestTransportPinsHostAndRefusesPrivateRanges);
   Test('The HTTP transport refuses URLs on another host or scheme',
@@ -324,10 +348,16 @@ function TPackageStoreTests.CreateProject: string;
 begin
   Result := CreateUniqueTempDir('goccia-package-store-');
   FTempDirectories.Add(Result);
-  WriteText(IncludeTrailingPathDelimiter(Result) + 'goccia.json',
+  WriteProject(Result);
+end;
+
+{ The project's config and lockfile in AProject }
+procedure TPackageStoreTests.WriteProject(const AProject: string);
+begin
+  WriteText(IncludeTrailingPathDelimiter(AProject) + 'goccia.json',
     '{"imports": {"raylib": "github:frostney/GocciaScript-Raylib@v0.10.0/' +
     ENTRY_PATH + '"}}');
-  WriteLock(Result);
+  WriteLock(AProject);
 end;
 
 procedure TPackageStoreTests.WriteText(const APath, AText: string);
@@ -440,6 +470,118 @@ begin
       IncludeTrailingPathDelimiter(Project) + 'goccia.json') = Package)
       .ToBe(True);
     Expect<Integer>(Transport.Requests.Count).ToBe(4);
+  finally
+    Store.Free;
+    Transport.Free;
+  end;
+end;
+
+{ A project whose longest cache path, the temporary of a native library,
+  is ATemporaryLength characters long. }
+function TPackageStoreTests.DeepProject(const ATemporaryLength: Integer): string;
+var
+  Base: string;
+  Pad: Integer;
+begin
+  Base := CreateUniqueTempDir('goccia-package-store-');
+  FTempDirectories.Add(Base);
+  Pad := ATemporaryLength - Length(TemporaryPath(Base)) - 1;
+  if Pad < 1 then
+    raise Exception.Create('the temp directory is too deep for this test: ' + Base);
+  Result := IncludeTrailingPathDelimiter(Base) + StringOfChar('p', Pad);
+  WriteProject(Result);
+end;
+
+function TPackageStoreTests.TemporaryPath(const AProject: string): string;
+begin
+  Result := CachePath(AProject, LINUX_LIBRARY_PATH) + CacheFileTemporarySuffix;
+end;
+
+procedure TPackageStoreTests.TestMaterializesBelowADeepDirectory;
+const
+  LENGTHS: array[0..2] of Integer = (259, 260, 300);
+var
+  Project: string;
+  Transport: TFixtureTransport;
+  Store: TGocciaProviderPackageStore;
+  I: Integer;
+begin
+  for I := Low(LENGTHS) to High(LENGTHS) do
+  begin
+    Project := DeepProject(LENGTHS[I]);
+    Expect<Integer>(Length(TemporaryPath(Project))).ToBe(LENGTHS[I]);
+    Transport := ServeAll;
+    Store := NewStore(Transport);
+    try
+      Store.Materialize(PackageAddress,
+        IncludeTrailingPathDelimiter(Project) + 'goccia.json');
+      Expect<string>(ReadUTF8FileText(CachePath(Project, LINUX_LIBRARY_PATH)))
+        .ToBe(LINUX_LIBRARY_TEXT);
+      Expect<string>(ReadUTF8FileText(CachePath(Project, WINDOWS_LIBRARY_PATH)))
+        .ToBe(WINDOWS_LIBRARY_TEXT);
+    finally
+      Store.Free;
+      Transport.Free;
+    end;
+  end;
+end;
+
+{ The limit is Windows' MAX_PATH where long paths are not enabled; the store
+  takes any, so the refusal runs on every host. }
+procedure TPackageStoreTests.TestRefusesACachePathAtTheLengthLimit;
+var
+  Project, Message, Detail: string;
+  Transport: TFixtureTransport;
+  Store: TGocciaProviderPackageStore;
+  Limit: Integer;
+begin
+  { one character under the limit is taken }
+  Project := CreateProject;
+  Transport := ServeAll;
+  Store := NewStore(Transport);
+  try
+    Store.PathLengthLimit := Length(TemporaryPath(Project)) + 1;
+    Store.Materialize(PackageAddress,
+      IncludeTrailingPathDelimiter(Project) + 'goccia.json');
+    Expect<string>(ReadUTF8FileText(CachePath(Project, LINUX_LIBRARY_PATH)))
+      .ToBe(LINUX_LIBRARY_TEXT);
+  finally
+    Store.Free;
+    Transport.Free;
+  end;
+  { at the limit it is refused }
+  Project := CreateProject;
+  Limit := Length(TemporaryPath(Project));
+  Transport := ServeAll;
+  Store := NewStore(Transport);
+  try
+    Store.PathLengthLimit := Limit;
+    Message := '';
+    Detail := '';
+    try
+      Store.Materialize(PackageAddress,
+        IncludeTrailingPathDelimiter(Project) + 'goccia.json');
+    except
+      on E: EGocciaProviderPackageError do
+      begin
+        Message := E.Message;
+        Detail := E.Detail;
+      end;
+    end;
+    { the first of the two native libraries, whose temporaries are equally
+      long, to be written; the message, which a script sees, has no host path }
+    Expect<Boolean>(Pos(PACKAGE_KEY + ': native/', Message) = 1).ToBe(True);
+    Expect<Boolean>(Pos(' could not be written to the package cache: its path ' +
+      'is too long for this system', Message) > 0).ToBe(True);
+    Expect<Boolean>(Pos(Project, Message) = 0).ToBe(True);
+    Expect<Boolean>(Pos(CachePath(Project, 'native' + PathDelim), Detail) = 1).ToBe(True);
+    Expect<Boolean>(Pos(' is ' + IntToStr(Limit) + ' characters long; this system takes ' +
+      'paths of at most ' + IntToStr(Limit - 1) + ' characters', Detail) > 0).ToBe(True);
+    { neither library file, its directory nor its temporary was made }
+    Expect<Boolean>(FileExists(CachePath(Project, LINUX_LIBRARY_PATH))).ToBe(False);
+    Expect<Boolean>(FileExists(CachePath(Project, WINDOWS_LIBRARY_PATH))).ToBe(False);
+    Expect<Boolean>(DirectoryExists(CachePath(Project, 'native'))).ToBe(False);
+    Expect<Boolean>(FileExists(TemporaryPath(Project))).ToBe(False);
   finally
     Store.Free;
     Transport.Free;

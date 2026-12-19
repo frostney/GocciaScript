@@ -234,6 +234,13 @@ type
 
   { Receives a node's children from TGocciaASTNode.ForEachChild. }
   TGocciaASTChildVisitor = class
+  protected
+    { the nodes visited since the last look at the run's limits (CountStep); 0 in a new visitor, so a walk over a
+      few nodes looks at nothing }
+    FLimitSteps: Integer;
+    { one node of a walk over the tree: every COMPILE_LIMIT_STEPS nodes, a look at the run's limits
+      (Goccia.NativeLimits CheckCompileLimits, which raises ECompileStopped once the run is to stop) }
+    procedure CountStep; inline;
   public
     { ANode may be nil; a visitor ignores it. }
     procedure VisitChild(const ANode: TGocciaASTNode); virtual; abstract;
@@ -429,10 +436,21 @@ implementation
 uses
   SysUtils,
 
+  Goccia.NativeLimits,
   Goccia.ThreadState;
 
 threadvar
   GActiveASTArena: TGocciaASTArena;
+
+procedure TGocciaASTChildVisitor.CountStep;
+begin
+  Inc(FLimitSteps);
+  if FLimitSteps >= COMPILE_LIMIT_STEPS then
+  begin
+    FLimitSteps := 0;
+    CheckCompileLimitsNow;
+  end;
+end;
 
 procedure VisitPartRange(const AVisitor: TGocciaASTChildVisitor;
   const ARange: TGocciaASTPartRange);

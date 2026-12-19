@@ -159,7 +159,7 @@ implementation
 
 uses
   TypInfo, Goccia.SourceSpan, Goccia.Coverage, Goccia.Types.LocalType, Goccia.Profiler.Compile, Goccia.VM, Goccia.Lazy, Goccia.PreParse, Goccia.ThreadCleanupRegistry,
-  Goccia.ThreadState;
+  Goccia.NativeLimits, Goccia.ThreadState;
 
 type
   { an expression that makes a closure (a function, arrow, method, accessor or class) }
@@ -215,6 +215,7 @@ procedure TExtentScan.VisitChild(const ANode: TGocciaASTNode);
 var Sp: TGocciaSourceSpan; A, B: Integer;
 begin
   if ANode = nil then Exit;
+  CountStep;
   Sp := ANode.Span;
   if Sp.Coordinates = Coords then
   begin
@@ -271,6 +272,7 @@ end;
 procedure TSuspendScan.VisitChild(const ANode: TGocciaASTNode);
 begin
   if (ANode = nil) or Found then Exit;
+  CountStep;
   if (ANode is TGocciaYieldExpression) or (ANode is TGocciaAwaitExpression) then
   begin
     Found := True;
@@ -291,6 +293,7 @@ end;
 procedure TWriteScan.VisitChild(const ANode: TGocciaASTNode);
 begin
   if (ANode = nil) or Found then Exit;
+  CountStep;
   if (ANode is TGocciaFunctionExpression) or (ANode is TGocciaArrowFunctionExpression) or
      (ANode is TGocciaObjectMethodDefinition) or (ANode is TGocciaClassExpression) or
      (ANode is TGocciaGetterExpression) or (ANode is TGocciaSetterExpression) then Exit;
@@ -332,6 +335,7 @@ end;
 procedure TClosureScan.VisitChild(const ANode: TGocciaASTNode);
 begin
   if (ANode = nil) or Found then Exit;
+  CountStep;
   if (ANode is TGocciaFunctionExpression) or (ANode is TGocciaArrowFunctionExpression) or
      (ANode is TGocciaObjectMethodDefinition) or (ANode is TGocciaClassExpression) or
      (ANode is TGocciaGetterExpression) or (ANode is TGocciaSetterExpression) then
@@ -498,6 +502,12 @@ const
     binding of that environment, which the body then reads instead }
   efParamBinding = 256;
   RESERVED_HOME = 1;   { offsets after the parameters for non-arrow functions }
+  { the offsets a jump's C field holds (InsC reads it as a signed 24-bit number) }
+  JUMP_OFFSET_MIN = -(1 shl 23);
+  JUMP_OFFSET_MAX = (1 shl 23) - 1;
+  { a jump that spans more goes through islands (LayOutIslands): their groups stand before every ISLAND_SPACING-th
+    instruction, so a hop spans about that many of the function's instructions and the islands of two groups }
+  ISLAND_SPACING = 1 shl 22;
 
 type
   TBinding = record
@@ -572,6 +582,9 @@ type
     Prof: TGocciaCompileProfiler;   { the compile profile's (nil without one): the upvalue names each lookup scans }
     { Relative[PC]: the instruction's C is a jump offset (PatchTo wrote it), for CompactNops }
     Relative: array of Boolean;
+    { FarTarget[PC] - 1: the target of a jump whose offset does not fit C (PatchTo left C 0), 0 for any other
+      instruction; empty until the function's first such jump }
+    FarTarget: array of Integer;
     Scopes: array of TScope;
     ScopeCount: Integer;
     FreeReg: Integer;
@@ -639,6 +652,12 @@ type
     Prof: TGocciaCompileProfiler;
     ProfLine, ProfCol: Integer;
     ProfPositions: TDictionary<PFuncTemplate, Int64>;
+    { the statements and expressions left to compile before the next look at the run's deadline
+      (Goccia.NativeLimits CheckCompileLimits) }
+    LimitCountdown: Integer;
+    { one step of a pass over the tree that runs once per function (the declaration and Annex B walks): counts
+      LimitCountdown down and looks at the run's limits when it runs out }
+    procedure CountStep; inline;
     function ProfAt(N: TGocciaASTNode): TCompiler;
     procedure ProfNameAll(T: PFuncTemplate);
     procedure ProfExpr(E: TGocciaExpression);
@@ -1139,35 +1158,409 @@ begin
 end;
 
 procedure TCompiler.PatchTo(PC, Target: Integer);
-var I: QWord;
+var I: QWord; Off: Integer;
 begin
   I := FS.Tpl^.Code[PC];
-  FS.Tpl^.Code[PC] := (I and $000000FFFFFFFFFF) or (QWord((Target - (PC + 1)) and $FFFFFF) shl 40);
+  Off := Target - (PC + 1);
+  { an offset C cannot hold is kept aside (CompactNops lays the jump out through islands), never written wrapped }
+  if (Off < JUMP_OFFSET_MIN) or (Off > JUMP_OFFSET_MAX) then
+  begin
+    if PC >= Length(FS.FarTarget) then SetLength(FS.FarTarget, Max(PC + 1, Length(FS.FarTarget) * 2 + 64));
+    FS.FarTarget[PC] := Target + 1;
+    Off := 0;
+  end
+  else if PC < Length(FS.FarTarget) then FS.FarTarget[PC] := 0;
+  FS.Tpl^.Code[PC] := (I and $000000FFFFFFFFFF) or (QWord(Off and $FFFFFF) shl 40);
   if PC >= Length(FS.Relative) then SetLength(FS.Relative, Max(PC + 1, Length(FS.Relative) * 2 + 64));
   FS.Relative[PC] := True;
+end;
+
+{ one step of a pass over a list that runs again each time its block compiles (a block in a finally clause compiles
+  once per way out of the try): Steps, the pass's own countdown, starts at COMPILE_LIMIT_STEPS, so a short list looks
+  at nothing and the Stmt and ExprTo looks that follow stay the compile's only regular ones }
+procedure ListStep(var Steps: Integer); inline;
+begin
+  Dec(Steps);
+  if Steps <= 0 then CheckCompileLimits(Steps);
+end;
+
+{ CompactNops for a function with a jump whose offset C cannot hold (PatchTo's FarTarget). The no-ops go as
+  CompactNops drops them, and every jump that still spans more than C holds goes through islands: groups of opJmp
+  standing before every ISLAND_SPACING-th instruction (counted once the no-ops are gone). A group is an opJmp over
+  the group, which the code before it runs, then one island for each target that far jumps cross the group to: an
+  opJmp to that target's island in the next group on the way, or to the target itself. A far jump goes to the island
+  of the first group on its way, hops from island to island and arrives at its target with nothing else run; the far
+  jumps to one target in one direction share their islands, as they share the target. No hop spans more than
+  ISLAND_SPACING + 1 instructions (the one more where a group moved past an opEvalHint's call, below) and the
+  islands of the groups at its ends. Every other instruction keeps its order and its operands, and a jump to an
+  instruction still lands on it, never on the group before it. A jump that the groups it crosses make too long goes
+  through islands too, until none is left. A group never stands after an opEvalHint, whose call must follow it
+  directly. A hop that still does not fit (millions of targets crossing one group) refuses the function. Each loop
+  over the code, the far jumps or the islands looks at the run's limits every COMPILE_LIMIT_STEPS steps (ListStep):
+  a stop leaves T as it was. }
+procedure LayOutIslands(T: PFuncTemplate; const Relative: array of Boolean; const FarTarget: array of Integer);
+var
+  N, K, I, B, G, NG, J, NF, NC, C, E, Pos, Total, Dest, Steps: Integer;
+  Base: array of Integer;   { Base[I]: instruction I's index once the no-ops are gone (a no-op's: the next one's) }
+  Orig: array of Integer;   { Orig[B]: the instruction at index B once the no-ops are gone }
+  Tgt: array of Integer;    { Tgt[B]: the jump's target as such an index, -1 for any other instruction }
+  Far: array of Boolean;    { the jump goes through islands }
+  GPos: array of Integer;   { GPos[G]: the index (no-ops gone) of the instruction group G stands before }
+  Cnt, Pre, Fill: array of Integer;   { Cnt[G]: the islands of group G; Pre[G]: the words of the groups before G }
+  FL: array of Integer;     { the far jumps, by target and direction }
+  { a chain: the islands of one target and direction, in groups ChG0[C] .. ChG1[C]; ChOff[C]: their first in Isl }
+  ChG0, ChG1, ChOff, Isl: array of Integer;
+  NewCode: array of QWord;
+  NewLines, NewCols: array of Integer;
+  Changed: Boolean;
+
+  { the groups standing before an instruction at or below index X (no-ops gone) }
+  function GroupsUpTo(X: Integer): Integer;
+  var L, H, M: Integer;
+  begin
+    L := 0; H := NG;
+    while L < H do
+    begin
+      M := (L + H) shr 1;
+      if GPos[M] <= X then L := M + 1 else H := M;
+    end;
+    Result := L;
+  end;
+
+  function GroupWords(G: Integer): Integer;
+  begin
+    if Cnt[G] > 0 then Result := Cnt[G] + 1 else Result := 0;
+  end;
+
+  { the final index of the instruction at index X (no-ops gone) }
+  function NewIdx(X: Integer): Integer;
+  begin
+    Result := X + Pre[GroupsUpTo(X)];
+  end;
+
+  function Fits(Off: Int64): Boolean;
+  begin
+    Result := (Off >= JUMP_OFFSET_MIN) and (Off <= JUMP_OFFSET_MAX);
+  end;
+
+  function Forward(B: Integer): Boolean;
+  begin
+    Result := Tgt[B] > B;
+  end;
+
+  { far jump B's chain key: its target, then its direction }
+  function KeyOf(B: Integer): Int64;
+  begin
+    Result := Int64(Tgt[B]) * 2 + Ord(not Forward(B));
+  end;
+
+  procedure SortFar(L, R: Integer);
+  var I, J, X: Integer; P: Int64;
+  begin
+    while L < R do
+    begin
+      P := KeyOf(FL[(L + R) shr 1]);
+      I := L; J := R;
+      repeat
+        ListStep(Steps);
+        while KeyOf(FL[I]) < P do
+        begin
+          ListStep(Steps);
+          Inc(I);
+        end;
+        while KeyOf(FL[J]) > P do
+        begin
+          ListStep(Steps);
+          Dec(J);
+        end;
+        if I <= J then
+        begin
+          X := FL[I]; FL[I] := FL[J]; FL[J] := X;
+          Inc(I); Dec(J);
+        end;
+      until I > J;
+      { the smaller part recursively, the larger one in the loop }
+      if J - L < R - I then
+      begin
+        SortFar(L, J);
+        L := I;
+      end
+      else
+      begin
+        SortFar(I, R);
+        R := J;
+      end;
+    end;
+  end;
+
+  { the far jumps, sorted, and their chains: each run of one key spans the groups between its target and the
+    farthest of its jumps }
+  procedure BuildChains;
+  var B, I, J, Lo, Hi: Integer;
+  begin
+    NF := 0;
+    for B := 0 to K - 1 do
+    begin
+      ListStep(Steps);
+      if Far[B] then Inc(NF);
+    end;
+    SetLength(FL, NF);
+    NF := 0;
+    for B := 0 to K - 1 do
+    begin
+      ListStep(Steps);
+      if Far[B] then begin FL[NF] := B; Inc(NF); end;
+    end;
+    if NF > 1 then SortFar(0, NF - 1);
+    SetLength(ChG0, NF); SetLength(ChG1, NF);
+    NC := 0;
+    I := 0;
+    while I < NF do
+    begin
+      J := I;
+      ListStep(Steps);
+      while (J + 1 < NF) and (KeyOf(FL[J + 1]) = KeyOf(FL[I])) do
+      begin
+        ListStep(Steps);
+        Inc(J);
+      end;
+      { the run is sorted by key only: its jumps' order within it does not matter }
+      if Forward(FL[I]) then
+      begin
+        Lo := FL[I];
+        for B := I + 1 to J do
+        begin
+          ListStep(Steps);
+          Lo := Min(Lo, FL[B]);
+        end;
+        Hi := Tgt[FL[I]];
+      end
+      else
+      begin
+        Lo := Tgt[FL[I]];
+        Hi := FL[I];
+        for B := I + 1 to J do
+        begin
+          ListStep(Steps);
+          Hi := Max(Hi, FL[B]);
+        end;
+      end;
+      ChG0[NC] := GroupsUpTo(Lo);
+      ChG1[NC] := GroupsUpTo(Hi) - 1;
+      Inc(NC);
+      I := J + 1;
+    end;
+  end;
+
+  procedure SetOffset(At, Dest: Integer);
+  var Off: Int64;
+  begin
+    Off := Int64(Dest) - (Int64(At) + 1);
+    if not Fits(Off) then
+      raise ECompileError.Create('function is too large: a jump spans more instructions than the bytecode can encode');
+    NewCode[At] := (NewCode[At] and $000000FFFFFFFFFF) or (QWord(Integer(Off) and $FFFFFF) shl 40);
+  end;
+
+  { the line and column a group's words take: those of the instruction the group stands before }
+  procedure IslandAt(P, G: Integer);
+  var O: Integer;
+  begin
+    if GPos[G] < K then O := Orig[GPos[G]] else O := Orig[K - 1];
+    NewLines[P] := T^.Lines[O];
+    if O <= High(T^.Cols) then NewCols[P] := T^.Cols[O] else NewCols[P] := 0;
+  end;
+
+begin
+  Steps := COMPILE_LIMIT_STEPS;
+  N := T^.CodeLen;
+  SetLength(Base, N + 1);
+  K := 0;
+  for I := 0 to N - 1 do
+  begin
+    ListStep(Steps);
+    Base[I] := K;
+    if InsOp(T^.Code[I]) <> opNop then Inc(K);
+  end;
+  Base[N] := K;
+  SetLength(Orig, K);
+  for I := 0 to N - 1 do
+  begin
+    ListStep(Steps);
+    if InsOp(T^.Code[I]) <> opNop then Orig[Base[I]] := I;
+  end;
+  SetLength(Tgt, K);
+  SetLength(Far, K);
+  for B := 0 to K - 1 do
+  begin
+    ListStep(Steps);
+    I := Orig[B];
+    Tgt[B] := -1;
+    Far[B] := False;
+    if (I <= High(Relative)) and Relative[I] then
+    begin
+      if (I <= High(FarTarget)) and (FarTarget[I] > 0) then J := FarTarget[I] - 1
+      else J := I + 1 + InsC(T^.Code[I]);
+      if J < 0 then J := 0;
+      if J > N then J := N;
+      Tgt[B] := Base[J];
+      Far[B] := not Fits(Int64(Tgt[B]) - (B + 1));
+    end;
+  end;
+  NG := 0;
+  if K > 1 then NG := (K - 1) div ISLAND_SPACING;
+  SetLength(GPos, NG);
+  for G := 0 to NG - 1 do
+  begin
+    B := (G + 1) * ISLAND_SPACING;
+    while (B < K) and (InsOp(T^.Code[Orig[B - 1]]) = opEvalHint) do Inc(B);
+    GPos[G] := B;
+  end;
+  SetLength(Cnt, NG);
+  SetLength(Pre, NG + 1);
+  { which jumps go through islands: those too long once the no-ops are gone, then those the groups make too long }
+  repeat
+    BuildChains;
+    for G := 0 to NG - 1 do Cnt[G] := 0;
+    for C := 0 to NC - 1 do
+    begin
+      ListStep(Steps);
+      for G := ChG0[C] to ChG1[C] do Inc(Cnt[G]);
+    end;
+    Pre[0] := 0;
+    for G := 0 to NG - 1 do Pre[G + 1] := Pre[G] + GroupWords(G);
+    Changed := False;
+    for B := 0 to K - 1 do
+    begin
+      ListStep(Steps);
+      if (Tgt[B] >= 0) and not Far[B] and not Fits(Int64(NewIdx(Tgt[B])) - (NewIdx(B) + 1)) then
+      begin
+        Far[B] := True;
+        Changed := True;
+      end;
+    end;
+  until not Changed;
+  Total := K + Pre[NG];
+  SetLength(NewCode, Total);
+  SetLength(NewLines, Total);
+  SetLength(NewCols, Total);
+  for B := 0 to K - 1 do
+  begin
+    ListStep(Steps);
+    I := Orig[B];
+    Pos := NewIdx(B);
+    NewCode[Pos] := T^.Code[I];
+    NewLines[Pos] := T^.Lines[I];
+    if I <= High(T^.Cols) then NewCols[Pos] := T^.Cols[I] else NewCols[Pos] := 0;
+  end;
+  { each group: the jump over it, then its islands }
+  SetLength(Fill, NG);
+  for G := 0 to NG - 1 do
+    if Cnt[G] > 0 then
+    begin
+      Pos := GPos[G] + Pre[G];
+      NewCode[Pos] := Ins(opJmp, 0, 0, 0);
+      SetOffset(Pos, Pos + 1 + Cnt[G]);   { (a group of more islands than a jump can skip is refused here) }
+      IslandAt(Pos, G);
+      Fill[G] := Pos + 1;
+    end;
+  SetLength(ChOff, NC);
+  J := 0;
+  for C := 0 to NC - 1 do
+  begin
+    ListStep(Steps);
+    ChOff[C] := J;
+    Inc(J, Max(0, ChG1[C] - ChG0[C] + 1));
+  end;
+  SetLength(Isl, J);
+  for C := 0 to NC - 1 do
+    for G := ChG0[C] to ChG1[C] do
+    begin
+      ListStep(Steps);
+      Isl[ChOff[C] + G - ChG0[C]] := Fill[G];
+      NewCode[Fill[G]] := Ins(opJmp, 0, 0, 0);
+      IslandAt(Fill[G], G);
+      Inc(Fill[G]);
+    end;
+  { the chains' hops (the next group on the way, the target after the last), then each far jump's way in }
+  I := 0;
+  for C := 0 to NC - 1 do
+  begin
+    ListStep(Steps);
+    B := FL[I];
+    for G := ChG0[C] to ChG1[C] do
+    begin
+      if Forward(B) then
+      begin
+        if G < ChG1[C] then Dest := Isl[ChOff[C] + G + 1 - ChG0[C]] else Dest := NewIdx(Tgt[B]);
+      end
+      else if G > ChG0[C] then Dest := Isl[ChOff[C] + G - 1 - ChG0[C]]
+      else Dest := NewIdx(Tgt[B]);
+      SetOffset(Isl[ChOff[C] + G - ChG0[C]], Dest);
+    end;
+    while (I < NF) and (KeyOf(FL[I]) = KeyOf(B)) do
+    begin
+      ListStep(Steps);
+      { the first group on the jump's way: after it going forward, at or before it going backward }
+      E := GroupsUpTo(FL[I]);
+      if not Forward(B) then Dec(E);
+      if (E >= ChG0[C]) and (E <= ChG1[C]) then Dest := Isl[ChOff[C] + E - ChG0[C]]
+      else Dest := NewIdx(Tgt[B]);   { (none on its way: a far jump crosses a group, so SetOffset refuses it) }
+      SetOffset(NewIdx(FL[I]), Dest);
+      Inc(I);
+    end;
+  end;
+  for B := 0 to K - 1 do
+  begin
+    ListStep(Steps);
+    if (Tgt[B] >= 0) and not Far[B] then SetOffset(NewIdx(B), NewIdx(Tgt[B]));
+  end;
+  { (from here T changes, so nothing below looks at the limits) }
+  for I := 0 to High(T^.CallSites) do T^.CallSites[I].PC := NewIdx(Base[T^.CallSites[I].PC]);
+  T^.Code := NewCode;
+  T^.Lines := NewLines;
+  T^.Cols := NewCols;
+  T^.CodeLen := Total;
 end;
 
 { drops the no-ops a finished function's code still holds (block-entry TDZ placeholders and prologue placeholders
   nothing needed), which every pass through a loop body would otherwise dispatch: jump offsets (the instructions
   PatchTo wrote) are remapped, a jump to a dropped no-op going to the instruction after it, and the line table
-  follows the code. An offset no PatchTo wrote is 0 (the next instruction), which stays right. }
-procedure CompactNops(T: PFuncTemplate; const Relative: array of Boolean);
-var NewIdx: array of Integer; I, N, Target, C: Integer; Ins_: QWord;
+  follows the code. An offset no PatchTo wrote is 0 (the next instruction), which stays right. Dropping no-ops only
+  shortens jumps, so every offset still fits C; a function with a jump that did not fit (FarTarget) is laid out by
+  LayOutIslands instead. }
+procedure CompactNops(T: PFuncTemplate; const Relative: array of Boolean; const FarTarget: array of Integer);
+var NewIdx: array of Integer; I, N, Target, C, Steps: Integer; Ins_: QWord;
 begin
+  if Length(FarTarget) > 0 then
+  begin
+    LayOutIslands(T, Relative, FarTarget);
+    Exit;
+  end;
+  { each loop below over the code looks at the run's limits every COMPILE_LIMIT_STEPS instructions
+    (CheckCompileLimits) }
+  Steps := COMPILE_LIMIT_STEPS;
   N := 0;
   for I := 0 to T^.CodeLen - 1 do
+  begin
+    Dec(Steps);
+    if Steps <= 0 then CheckCompileLimits(Steps);
     if InsOp(T^.Code[I]) = opNop then Inc(N);
+  end;
   if N = 0 then Exit;
   SetLength(NewIdx, T^.CodeLen + 1);
   N := 0;
   for I := 0 to T^.CodeLen - 1 do
   begin
+    Dec(Steps);
+    if Steps <= 0 then CheckCompileLimits(Steps);
     NewIdx[I] := N;
     if InsOp(T^.Code[I]) <> opNop then Inc(N);
   end;
   NewIdx[T^.CodeLen] := N;
   for I := 0 to T^.CodeLen - 1 do
   begin
+    Dec(Steps);
+    if Steps <= 0 then CheckCompileLimits(Steps);
     Ins_ := T^.Code[I];
     if InsOp(Ins_) = opNop then Continue;
     if (I <= High(Relative)) and Relative[I] then
@@ -3062,10 +3455,14 @@ begin
             parameter gets its own binding in the separate variable environment (closures in the parameters keep
             the parameter) }
           for I := 0 to Nodes.Count - 1 do
-            if (Nodes[I] is TGocciaFunctionDeclaration) and
-               (ParamNames.IndexOf(TGocciaFunctionDeclaration(Nodes[I]).Name) >= 0) and
-               (Names.IndexOf(TGocciaFunctionDeclaration(Nodes[I]).Name) < 0) then
-              Names.AddObject(TGocciaFunctionDeclaration(Nodes[I]).Name, Nodes[I]);
+            if Nodes[I] is TGocciaFunctionDeclaration then
+            begin
+              { the IndexOf calls read lists as long as the source: a look at the limits at every declaration }
+              CheckCompileLimitsNow;
+              if (ParamNames.IndexOf(TGocciaFunctionDeclaration(Nodes[I]).Name) >= 0) and
+                 (Names.IndexOf(TGocciaFunctionDeclaration(Nodes[I]).Name) < 0) then
+                Names.AddObject(TGocciaFunctionDeclaration(Nodes[I]).Name, Nodes[I]);
+            end;
         end;
         if not T^.IsStrict and (Goal <> 3) then
         begin
@@ -3089,6 +3486,8 @@ begin
           Names.Clear;
         end;
         for I := 0 to Names.Count - 1 do
+        begin
+          CountStep;
           if (Names[I] = 'arguments') and (F.ArgsReg >= 0) and (FS.Scopes[0].Find('arguments') < 0) and
             ProfileArgumentsObject then
           begin
@@ -3127,15 +3526,19 @@ begin
               (parameter defaults, destructuring, fields) can have left something in this one }
             if T^.CodeLen > NTNop + 1 then Emit(Ins(opLoadUndef, R, 0, 0));
           end;
+        end;
         { Every store uses the binding's type, including stores compiled before its declaration.
           A var sharing a parameter keeps the parameter's type. }
         if VarTypes <> nil then
           for I := 0 to Names.Count - 1 do
+          begin
+            CountStep;
             if VarTypes.TryGetValue(Names[I], VarType) then
             begin
               K := FS.Scopes[0].Find(Names[I]);
               if (K >= 0) and (FS.Scopes[0].Bindings[K].LType = 0) then FS.Scopes[0].Bindings[K].LType := VarType;
             end;
+          end;
       finally
         VarTypes.Free;
         Names.Free;
@@ -3185,6 +3588,7 @@ begin
         { each top-level let, const and class register becomes a global lexical binding's cell }
         for I := 0 to High(T^.GdiLex) do
         begin
+          CountStep;
           ResolveLocal(FS, StrToUnicode(T^.GdiLex[I]), R);
           Emit(Ins(opMakeGLex, R, 0, I));
         end;
@@ -3247,7 +3651,7 @@ begin
     if T^.MaxRegs < NP + 4 then T^.MaxRegs := NP + 4;
     Inc(T^.MaxRegs, 2);   { scratch for natives }
     { the unused placeholders (the prologue's included) are dropped: calls start at the first instruction }
-    CompactNops(T, F.Relative);
+    CompactNops(T, F.Relative, F.FarTarget);
     SetLength(T^.Consts, F.NConsts);
     SetLength(T^.ICs, F.NICs);
     SetLength(T^.Code, T^.CodeLen);
@@ -3382,10 +3786,13 @@ const
     TGocciaDoWhileStatement, TGocciaWithStatement, TGocciaTryStatement, TGocciaSwitchStatement);
 
 procedure LexNamesOf(L: TList<TGocciaASTNode>; Out_: TStringList);
-var I, K: Integer; N: TGocciaASTNode; VD: TGocciaVariableDeclaration;
+var I, K, Steps: Integer; N: TGocciaASTNode; VD: TGocciaVariableDeclaration;
 begin
+  Steps := COMPILE_LIMIT_STEPS;
   for I := 0 to L.Count - 1 do
   begin
+    Dec(Steps);
+    if Steps <= 0 then CheckCompileLimits(Steps);
     N := L[I];
     if KindOf(LexNameKinds, LexNameClasses, N) = Length(LexNameClasses) then Continue;
     if (N is TGocciaVariableDeclaration) and not TGocciaVariableDeclaration(N).IsVar then
@@ -3417,7 +3824,7 @@ end;
 procedure TCompiler.CollectAnnexB(Nodes: TList<TGocciaASTNode>; TopLex, Names: TStringList);
 var I: Integer;
 begin
-  for I := 0 to Nodes.Count - 1 do AnnexBWalk(Nodes[I], TopLex, Names);
+  for I := 0 to Nodes.Count - 1 do AnnexBWalk(Nodes[I], TopLex, Names);   { AnnexBWalk counts the steps }
 end;
 
 { B.3.2.1 step 29 / B.3.2.2 / B.3.2.3: a FunctionDeclaration in a block qualifies when a var of its name there
@@ -3429,11 +3836,14 @@ begin
   { a list with no function declaration and no statement holding one has nothing to walk }
   Found := False;
   for I := 0 to L.Count - 1 do
+  begin
+    CountStep;
     if (L[I] <> nil) and (KindOf(AnnexBKinds, AnnexBClasses, L[I]) < Length(AnnexBClasses)) then
     begin
       Found := True;
       Break;
     end;
+  end;
   if not Found then Exit;
   Lex := NewNameList;
   E2 := NewNameList;
@@ -3441,9 +3851,11 @@ begin
     LexNamesOf(L, Lex);
     E2.AddStrings(Encl);
     E2.AddStrings(Lex);
+    { the IndexOf calls below read lists as long as the source: a look at the limits at every statement }
     for I := 0 to L.Count - 1 do
       if L[I] is TGocciaFunctionDeclaration then
       begin
+        CheckCompileLimitsNow;
         FD := TGocciaFunctionDeclaration(L[I]);
         E2.Add(FD.Name);
         if FD.FunctionExpression.IsGenerator or FD.FunctionExpression.IsAsync then Continue;
@@ -3481,6 +3893,7 @@ var L: TList<TGocciaASTNode>; E2: TStringList; I, K: Integer;
   end;
 begin
   if N = nil then Exit;
+  CountStep;
   if N is TGocciaBlockStatement then
     AnnexBWalkList(TList<TGocciaASTNode>(TGocciaBlockStatement(N).Nodes), Encl, Names)
   else if N is TGocciaIfStatement then
@@ -3858,13 +4271,22 @@ begin
   VarOnly := NewNameList;
   try
     for I := 0 to Nodes.Count - 1 do CollectVarNames(Nodes[I], VarOnly);
-    for I := 0 to Names.Count - 1 do All.AddObject(Names[I], Names.Objects[I]);
+    for I := 0 to Names.Count - 1 do
+    begin
+      CountStep;
+      All.AddObject(Names[I], Names.Objects[I]);
+    end;
     for I := 0 to Nodes.Count - 1 do
+    begin
+      CountStep;
       if Nodes[I] is TGocciaFunctionDeclaration then
         All.AddObject(TGocciaFunctionDeclaration(Nodes[I]).Name, Nodes[I]);
+    end;
     EvalSkipLocal := NewNameList;
     for I := 0 to All.Count - 1 do
     begin
+      { the IndexOf calls below read lists as long as the source: a look at the limits at every name }
+      CheckCompileLimitsNow;
       N := All[I];
       Fl := EvalOuterFlags(N);
       if Fl < 0 then
@@ -3919,6 +4341,7 @@ end;
 
 procedure TCompiler.CollectVarNames(N: TGocciaASTNode; Names: TStringList; Types: TVarTypes; Shadows: PVarShadow);
 begin
+  CountStep;
   if (N <> nil) and (KindOf(VarNameKinds, VarNameClasses, N) < Length(VarNameClasses)) then
     CollectVarNamesOf(N, Names, Types, Shadows);
 end;
@@ -3952,6 +4375,7 @@ var I, K: Integer; VD: TGocciaVariableDeclaration; CatchShadow: TVarShadow;
   var K: Integer;
   begin
     if (P = nil) or (Names = nil) then Exit;
+    CountStep;
     if P is TGocciaIdentifierDestructuringPattern then Names.AddObject(TGocciaIdentifierDestructuringPattern(P).Name, P)
     else if P is TGocciaAssignmentDestructuringPattern then AddPatternNames(TGocciaAssignmentDestructuringPattern(P).Left)
     else if P is TGocciaRestDestructuringPattern then AddPatternNames(TGocciaRestDestructuringPattern(P).Argument)
@@ -4045,6 +4469,7 @@ procedure TCompiler.DeclarePatternNames(P: TGocciaDestructuringPattern; IsConst:
 var K: Integer;
 begin
   if P = nil then Exit;
+  CountStep;
   if P is TGocciaIdentifierDestructuringPattern then DeclareLocal(TGocciaIdentifierDestructuringPattern(P).Name, IsConst, P)
   else if P is TGocciaAssignmentDestructuringPattern then DeclarePatternNames(TGocciaAssignmentDestructuringPattern(P).Left, IsConst)
   else if P is TGocciaRestDestructuringPattern then DeclarePatternNames(TGocciaRestDestructuringPattern(P).Argument, IsConst)
@@ -4074,10 +4499,12 @@ const
 
 procedure TCompiler.HoistBlock(L: TList<TGocciaASTNode>);
 var I: Integer; N: TGocciaASTNode; VD: TGocciaVariableDeclaration; K: Integer; FD: TGocciaFunctionDeclaration;
-  T: PFuncTemplate; R, Tmp: Integer; HoistMask: Cardinal;
+  T: PFuncTemplate; R, Tmp, Steps: Integer; HoistMask: Cardinal;
 begin
+  Steps := COMPILE_LIMIT_STEPS;
   for I := 0 to L.Count - 1 do
   begin
+    ListStep(Steps);
     N := L[I];
     HoistMask := ClassMaskOf(HoistMaskCache, HoistMaskClasses, N);
     DeclaringLexical := (HoistMask and Cardinal(7 or 16)) <> 0;
@@ -4125,6 +4552,7 @@ begin
   DeclaringLexical := False;
   for I := 0 to L.Count - 1 do
   begin
+    ListStep(Steps);
     N := L[I];
     HoistMask := ClassMaskOf(HoistMaskCache, HoistMaskClasses, N);
     if ((HoistMask and Cardinal(8)) <> 0) then
@@ -4198,6 +4626,7 @@ var I, K: Integer; N: TGocciaASTNode; Funcs, Typed: TStringList; VD: TGocciaVari
   var K: Integer;
   begin
     if P = nil then Exit;
+    CountStep;
     if P is TGocciaIdentifierDestructuringPattern then AddLex(TGocciaIdentifierDestructuringPattern(P).Name, IsConst)
     else if P is TGocciaAssignmentDestructuringPattern then AddPatternLex(TGocciaAssignmentDestructuringPattern(P).Left, IsConst)
     else if P is TGocciaRestDestructuringPattern then AddPatternLex(TGocciaRestDestructuringPattern(P).Argument, IsConst)
@@ -4221,6 +4650,7 @@ begin
     Funcs.CaseSensitive := True;
     for I := 0 to Nodes.Count - 1 do
     begin
+      CountStep;
       N := Nodes[I];
       if N is TGocciaFunctionDeclaration then
       begin
@@ -4259,6 +4689,8 @@ begin
       Typed.Duplicates := dupIgnore;
       Typed.CaseSensitive := True;
       for I := 0 to VarNames.Count - 1 do
+      begin
+        CountStep;
         if (Typed.IndexOf(VarNames[I]) < 0) and VarTypes.TryGetValue(VarNames[I], VarType) then
         begin
           Typed.Add(VarNames[I]);
@@ -4267,14 +4699,18 @@ begin
           SetLength(T^.GdiTypedVarCodes, Length(T^.GdiTypedVars));
           T^.GdiTypedVarCodes[High(T^.GdiTypedVarCodes)] := VarType;
         end;
+      end;
     end;
     for I := 0 to VarNames.Count - 1 do
+    begin
+      CountStep;
       if Funcs.IndexOf(VarNames[I]) < 0 then
       begin
         Funcs.Add(VarNames[I]);   { also dedupes the var names }
         SetLength(T^.GdiVars, Length(T^.GdiVars) + 1);
         T^.GdiVars[High(T^.GdiVars)] := AtomOf(VarNames[I]);
       end;
+    end;
   finally
     Funcs.Free;
     Typed.Free;
@@ -4289,10 +4725,14 @@ end;
 { ---------------- statements ---------------- }
 
 procedure TCompiler.StmtNodes(L: TList<TGocciaASTNode>);
-var I: Integer;
+var I, Steps: Integer;
 begin
+  Steps := COMPILE_LIMIT_STEPS;
   for I := 0 to L.Count - 1 do
+  begin
+    ListStep(Steps);
     if L[I] is TGocciaUsingDeclaration then begin CompileUsingList(L, nil, True); Exit; end;
+  end;
   for I := 0 to L.Count - 1 do
   begin
     Stmt(L[I]);
@@ -4302,18 +4742,26 @@ begin
 end;
 
 procedure TCompiler.StmtList(L: TObjectList<TGocciaASTNode>);
-var I: Integer;
+var I, Steps: Integer;
 begin
+  Steps := COMPILE_LIMIT_STEPS;
   for I := 0 to L.Count - 1 do
+  begin
+    ListStep(Steps);
     if L[I] is TGocciaUsingDeclaration then begin CompileUsingList(TList<TGocciaASTNode>(L), nil); Exit; end;
+  end;
   for I := 0 to L.Count - 1 do Stmt(L[I]);
 end;
 
 procedure TCompiler.StmtList(L: TObjectList<TGocciaStatement>);
-var I: Integer;
+var I, Steps: Integer;
 begin
+  Steps := COMPILE_LIMIT_STEPS;
   for I := 0 to L.Count - 1 do
+  begin
+    ListStep(Steps);
     if L[I] is TGocciaUsingDeclaration then begin CompileUsingList(nil, L); Exit; end;
+  end;
   for I := 0 to L.Count - 1 do Stmt(L[I]);
 end;
 
@@ -5288,9 +5736,17 @@ begin
   FreeTo(Sv);
 end;
 
+procedure TCompiler.CountStep;
+begin
+  Dec(LimitCountdown);
+  if LimitCountdown <= 0 then CheckCompileLimits(LimitCountdown);
+end;
+
 procedure TCompiler.Stmt(S: TGocciaASTNode);
 begin
   if S = nil then Exit;
+  Dec(LimitCountdown);
+  if LimitCountdown <= 0 then CheckCompileLimits(LimitCountdown);
   if Prof <> nil then Prof.CountNode(S.ClassType);
   NotePosition(S, True);
   if CompileCoverage then CovStatement(S);
@@ -6737,6 +7193,7 @@ begin
   end;
   for I := 0 to High(Def.FElements) do
   begin
+    CheckCompileLimitsNow;   { a class's elements are as many as its source has: a look at the run's limits for each }
     E := Def.FElements[I];
     if not (E.IsStatic or (E.Kind = cekStaticBlock)) then Continue;
     case E.Kind of
@@ -6816,6 +7273,7 @@ begin
   SecondCtorIdx := -1;
   for I := 0 to High(Def.FElements) do
   begin
+    CheckCompileLimitsNow;   { a class's elements are as many as its source has: a look at the run's limits for each }
     E := Def.FElements[I];
     if E.Kind = cekStaticBlock then Continue;
     if E.IsPrivate then
@@ -6946,11 +7404,15 @@ begin
     PrivNames.UseLocale := False;   { exact code-unit comparison: a locale collation equates distinct names }
     for I := 0 to High(Def.FElements) do
     begin
+      CheckCompileLimitsNow;   { a class's elements are as many as its source has: a look at the run's limits for each }
       if Def.FElements[I].IsPrivate then AddPriv(Def.FElements[I].Name);
       if Def.FElements[I].Kind = cekAccessor then AddPriv(Def.FElements[I].AccessorStorageName);
     end;
     for I := 0 to High(Def.FFieldOrder) do
+    begin
+      CheckCompileLimitsNow;
       if Def.FFieldOrder[I].IsPrivate then AddPriv(Def.FFieldOrder[I].Name);
+    end;
     for I := 0 to PrivNames.Count - 1 do
     begin
       R := DeclareLocalInternal(PrivKeyName(PrivNames[I]), True);
@@ -7000,6 +7462,7 @@ begin
   { the elements, in source order: methods and accessors are defined, computed keys evaluated }
   for I := 0 to High(Def.FElements) do
   begin
+    CheckCompileLimitsNow;   { a class's elements are as many as its source has: a look at the run's limits for each }
     E := Def.FElements[I];
     if E.IsStatic then Target := Ctor else Target := Proto;
     { an element's decorators are evaluated before its key }
@@ -8753,6 +9216,8 @@ var Save, R, J, J2, L: Integer; SE: TGocciaSequenceExpression;
   I: Integer; F: TFuncState; Msg: UnicodeString;
 begin
   if E = nil then begin Emit(Ins(opLoadUndef, Dest, 0, 0)); Exit; end;
+  Dec(LimitCountdown);
+  if LimitCountdown <= 0 then CheckCompileLimits(LimitCountdown);
   if Prof <> nil then ProfExpr(E);
   NotePosition(E, False);
   L := FS.CurLine;
@@ -9626,6 +10091,7 @@ procedure TTLAScan.VisitChild(const ANode: TGocciaASTNode);
 var Def: TGocciaClassDefinition; I, J: Integer;
 begin
   if (ANode = nil) or Found then Exit;
+  CountStep;
   { 15.7.14 ClassDefinitionEvaluation: a class's heritage, decorators and computed keys are evaluated in the
     enclosing context, so an await there is the module's own; its bodies, initializers and static blocks are
     functions of their own }
@@ -9672,6 +10138,7 @@ type
 procedure TModDeclScan.VisitChild(const ANode: TGocciaASTNode);
 begin
   if (ANode = nil) or Found then Exit;
+  CountStep;
   if (ANode is TGocciaImportDeclaration) or (ANode is TGocciaExportDeclaration) or
      (ANode is TGocciaExportDefaultDeclaration) or (ANode is TGocciaExportVariableDeclaration) or
      (ANode is TGocciaExportDestructuringDeclaration) or (ANode is TGocciaExportFunctionDeclaration) or
@@ -9694,20 +10161,29 @@ begin
 end;
 
 procedure PatternNames(P: TGocciaDestructuringPattern; L: TStringList);
-var I: Integer;
+var I, Steps: Integer;
 begin
+  Steps := COMPILE_LIMIT_STEPS;
   if P is TGocciaIdentifierDestructuringPattern then L.AddObject(TGocciaIdentifierDestructuringPattern(P).Name, P)
   else if P is TGocciaAssignmentDestructuringPattern then PatternNames(TGocciaAssignmentDestructuringPattern(P).Left, L)
   else if P is TGocciaRestDestructuringPattern then PatternNames(TGocciaRestDestructuringPattern(P).Argument, L)
   else if P is TGocciaArrayDestructuringPattern then
   begin
     for I := 0 to TGocciaArrayDestructuringPattern(P).Elements.Count - 1 do
+    begin
+      Dec(Steps);
+      if Steps <= 0 then CheckCompileLimits(Steps);
       if Assigned(TGocciaArrayDestructuringPattern(P).Elements[I]) then
         PatternNames(TGocciaArrayDestructuringPattern(P).Elements[I], L);
+    end;
   end
   else if P is TGocciaObjectDestructuringPattern then
     for I := 0 to TGocciaObjectDestructuringPattern(P).Properties.Count - 1 do
+    begin
+      Dec(Steps);
+      if Steps <= 0 then CheckCompileLimits(Steps);
       PatternNames(TGocciaObjectDestructuringPattern(P).Properties[I].Pattern, L);
+    end;
 end;
 
 { 16.2.1.7.1 ParseModule's entries, from the top level; Nodes gets the statements to compile (export wrappers
@@ -9722,8 +10198,12 @@ var I, J, K, DeclLine, DeclColumn: Integer;
   N: TGocciaASTNode; Names, ExpNames, ExpLocals: TStringList; Pair: TStringStringMap.TKeyValuePair;
   E: TModEntry; Scan: TTLAScan; MScan: TModDeclScan; ReqKey: UnicodeString;
   ExpIndex, PublishIndex: TNameIndex; Probes: Integer;
+  { AddImport, AddExport and AddIndirect run once for each name, one statement's names included: each looks at the
+    run's limits first (CheckCompileLimitsNow), so one statement of many names stops within one name of its
+    deadline }
   procedure AddImport(const Local, Req, Imported: UnicodeString; Decl: TGocciaImportDeclaration);
   begin
+    CheckCompileLimitsNow;
     if C.ModImportIndexOf(AnsiString(Local)) >= 0 then
       RaiseNameEarlyError('Identifier ''' + Local + ''' has already been declared', Local, Decl);
     { module code is strict: eval and arguments are no BindingIdentifiers }
@@ -9740,6 +10220,7 @@ var I, J, K, DeclLine, DeclColumn: Integer;
   procedure AddExport(const Exp, Local: UnicodeString; Node: TGocciaASTNode);
   var P: Integer;
   begin
+    CheckCompileLimitsNow;
     if ExpIndex.IndexOf(AnsiString(Exp), P) >= 0 then
       RaiseNameEarlyError('Duplicate export of ''' + Exp + '''', Exp, Node);
     C.CountModuleName(P);
@@ -9749,6 +10230,7 @@ var I, J, K, DeclLine, DeclColumn: Integer;
   procedure AddIndirect(const Exp, Req, Imported: UnicodeString; Decl: TGocciaReExportDeclaration);
   var P: Integer;
   begin
+    CheckCompileLimitsNow;
     if ExpIndex.IndexOf(AnsiString(Exp), P) >= 0 then
       RaiseNameEarlyError('Duplicate export of ''' + Exp + '''', Exp, Decl);
     C.CountModuleName(P);
@@ -9770,6 +10252,8 @@ begin
   try
     for I := 0 to Prog.Body.Count - 1 do
     begin
+      { MI.AddRequest reads a list as long as the source: a look at the limits at every statement }
+      CheckCompileLimitsNow;
       N := Prog.Body[I];
       if (N is TGocciaImportDeclaration) or (N is TGocciaReExportDeclaration) then
       begin
@@ -9878,6 +10362,7 @@ begin
       resolves to the imported module's namespace (two of them through export * are the same binding) }
     for I := 0 to ExpNames.Count - 1 do
     begin
+      CheckCompileLimitsNow;   { the IndexOf calls read lists as long as the source }
       if ExpLocals[I] = #0 then Continue;
       K := C.ModImportIndexOf(ExpLocals[I]);
       if K >= 0 then
@@ -9905,7 +10390,10 @@ begin
       MI.LocalExports[High(MI.LocalExports)] := E;
     end;
     for I := 0 to High(MI.LocalExports) do
+    begin
+      C.CountStep;
       if MI.LocalExports[I].Slot < 0 then MI.LocalExports[I].Slot := C.ModImportNames.Count - 1 - MI.LocalExports[I].Slot;
+    end;
     MI.SlotCount := C.ModImportNames.Count + C.ModPublish.Count;
     MScan := TModDeclScan.Create;
     try

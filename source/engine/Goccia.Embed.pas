@@ -251,7 +251,8 @@ type
     function RunArtifact(const FileName: string; const Bytes: RawByteString): TGocciaRunResult;
     { the Bundler's compile: Source compiled as Run would compile it (SourceKind, Profile, JSModuleSources), every
       function with its code, and written as a bytecode file (Goccia.Artifact) without running anything. False with
-      R's error fields set for source that does not compile or a template the format cannot hold }
+      R's error fields set for source that does not compile, a template the format cannot hold or a file that would
+      pass GOCCIA_GBC_MAX_FILE_BYTES }
     function CompileArtifact(const FileName: string; const Source: UnicodeString; out Bytes: TBytes;
       var R: TGocciaRunResult): Boolean;
     { test mode, after Run: the file's suites (Goccia.HostAPI RunTestSuites) under the limits Run armed, which stay in force
@@ -1415,11 +1416,19 @@ begin
       4: FSetupAborted := gaHostAbort;
     end;
     if FSetupAborted <> gaNone then Err := AbortErrorMessage;
-    { the work a globals module that failed left goes with it; a module that loads leaves its jobs to the entry }
-    if (FSetupAborted <> gaNone) or not Result then DiscardFailedRunWork(WeakMark, ModuleMark, VUndefined, Err, False);
-    { what the abort cut short loads again when the host sets up again, as a run's modules do (ADR 0242) }
-    if FSetupAborted <> gaNone then SupersedeAbortedModules(RecordMark, EvaluationMark);
-    LimitsDisarm;
+    { each step runs whatever the one before it did (the discard calls the embedder's own Discard, which may raise) }
+    try
+      { the work a globals module that failed left goes with it; a module that loads leaves its jobs to the entry }
+      if (FSetupAborted <> gaNone) or not Result then
+        DiscardFailedRunWork(WeakMark, ModuleMark, VUndefined, Err, False);
+    finally
+      try
+        { what the abort cut short loads again when the host sets up again, as a run's modules do (ADR 0242) }
+        if FSetupAborted <> gaNone then SupersedeAbortedModules(RecordMark, EvaluationMark);
+      finally
+        LimitsDisarm;
+      end;
+    end;
   end;
 end;
 
@@ -1772,7 +1781,8 @@ function TGocciaEngine.RunEntryHooked(const FileName: string; const Source: Unic
 var Kind, Phase, I, ScriptId: Integer; T: PFuncTemplate;
   Err, EntryKey: UnicodeString; LoadFailed: TModuleLoadFailure;
   S, Thrown, Completion, Imports: TValue; Start: Int64;
-  Compiled, HasErrorLocation, FailedToLoad: Boolean; EnvAbort, EnvMark: Integer; EnvEvaluationMark: Int64;
+  Compiled, HasErrorLocation, FailedToLoad, Finished, Rooted: Boolean; EnvAbort, EnvMark: Integer;
+  EnvEvaluationMark: Int64;
   EnvAbortName, EnvAbortMessage: UnicodeString;
 begin
   Result := Default(TGocciaRunResult);
@@ -1833,12 +1843,20 @@ begin
           EnvAbortName := AbortErrorName;
           EnvAbortMessage := AbortErrorMessage;
         end;
-        if (EnvAbort <> 0) or not Compiled then
-          DiscardFailedRunWork(FWeakCleanupMark, FModuleEvaluationMark, Pending);
-        { an abort is not the provider's own failure, and the provider is the host's setup, not the run's code: what
-          the abort cut short loads again on the next run }
-        if EnvAbort <> 0 then SupersedeAbortedModules(EnvMark, EnvEvaluationMark);
-        LimitsDisarm;
+        { each step runs whatever the one before it did (the discard calls the embedder's own Discard, which may
+          raise) }
+        try
+          if (EnvAbort <> 0) or not Compiled then
+            DiscardFailedRunWork(FWeakCleanupMark, FModuleEvaluationMark, Pending);
+        finally
+          try
+            { an abort is not the provider's own failure, and the provider is the host's setup, not the run's code:
+              what the abort cut short loads again on the next run }
+            if EnvAbort <> 0 then SupersedeAbortedModules(EnvMark, EnvEvaluationMark);
+          finally
+            LimitsDisarm;
+          end;
+        end;
       end;
     end
     else Compiled := True;
@@ -1888,67 +1906,84 @@ begin
   T := nil;
   { the built-ins a heap snapshot names, as the engine has them before the entry's code }
   if FHeapSnapshots then SnapshotNameBuiltins;
-  Start := GetNanoseconds;
-  { an opcode or compile profile compiles the entry as it would be compiled to keep its value, whatever the report's
-    form, so the code it counts does not depend on --output or --print }
-  if FArtifactEntry then
-  begin
-    ScriptImportSource := '';
-    Compiled := LoadEntryArtifact(FileName, T, EntryKey, Result);
+  { the limits count from the moment the entry is handed to the engine: the test runner's mock hoisting, the entry's
+    parse and compile, or its bytecode file's load, run under the deadline as its code does, and the parser and the
+    compiler look at it as they go (Goccia.NativeLimits CheckCompileLimits). A deadline that passes once the compile
+    is done is taken at the first frame the run pushes. One finalization, the finally below, ends the whole armed
+    interval however it ends: a compile the limits stopped, an entry that did not compile, a host callback that
+    raised, a run that failed or finished. The limits and the root are taken inside it, so whatever raises once
+    they are armed still ends there }
+  Finished := False;
+  Rooted := False;
+  try
+    LimitsArm(FTimeoutMs, FMaxInstructions, FMeasureInstructions, FInstructionBudget);
+    { the completion value, rooted through the event loop; the value a failed run threw, kept there for the
+      discard }
+    PushRoot(VUndefined);
+    Rooted := True;
+    Start := GetNanoseconds;
+    { an opcode or compile profile compiles the entry as it would be compiled to keep its value, whatever the
+      report's form, so the code it counts does not depend on --output or --print }
+    if FArtifactEntry then
+    begin
+      ScriptImportSource := '';
+      Compiled := LoadEntryArtifact(FileName, T, EntryKey, Result);
+    end
+    else
+      Compiled := RunHoistedMocks(FileName) and HostCompileEntry(Source, UnicodeString(FileName), Kind, T,
+        Result.IsModule, Err, (FResultForm <> grfNone) or FProfileOpcodes or (TGocciaCompileProfiler.Instance <> nil));
     Result.CompileNanoseconds := GetNanoseconds - Start;
     if not Compiled then
     begin
-      { work a loaded host environment started does not outlive the failed run }
-      DiscardEmbedderWork;
+      if AbortKind <> 0 then
+      begin
+        { the run's limits stopped the compile: the run reports the abort as one met while running does, and
+          nothing of the entry ran }
+        Result.ErrorMessage := AbortErrorName + ': ' + AbortErrorMessage;
+        Result.ErrorName := AbortErrorName;
+        Result.ErrorText := AbortErrorMessage;
+        case AbortKind of
+          1: Result.Aborted := gaTimeout;
+          2: Result.Aborted := gaInstructionLimit;
+          3: Result.Aborted := gaMemoryLimit;
+          4: Result.Aborted := gaHostAbort;
+        end;
+        Result.HasInstructionCount := ReadInstructionCount(Result.InstructionCount);
+        if (AbortKind = 4) and (HostAbortMessage = SHostRunCancelled) then ReportHostCancellation(Result);
+      end
+      else if not FArtifactEntry then
+      begin
+        Result.ErrorMessage := Err;
+        Result.ErrorIsError := True;
+        Result.ErrorName := ParseErrorName;
+        Result.ErrorText := Err;
+        Result.ErrorFile := UnicodeString(FileName);
+        Result.ErrorLine := ParseErrorLine;
+        Result.ErrorColumn := ParseErrorColumn;
+        Result.ErrorSuggestion := ParseErrorSuggestion;
+      end;
+      { a bytecode file that did not load reports what LoadEntryArtifact wrote }
       ReportSharedCount(Result);
-      SetHostResolver(nil);
-      SetModuleContentCheck(nil);
-      SetModuleCache(nil, nil);
-      SetArtifactCheck(nil);
-      SetProviderGraphCheck(nil);
       Exit;
     end;
-  end
-  else
-    Compiled := HostCompileEntry(Source, UnicodeString(FileName), Kind, T, Result.IsModule, Err,
-      (FResultForm <> grfNone) or FProfileOpcodes or (TGocciaCompileProfiler.Instance <> nil));
-  Result.CompileNanoseconds := GetNanoseconds - Start;
-  if not Compiled then
-  begin
-    Result.ErrorMessage := Err;
-    Result.ErrorIsError := True;
-    Result.ErrorName := ParseErrorName;
-    Result.ErrorText := Err;
-    Result.ErrorFile := UnicodeString(FileName);
-    Result.ErrorLine := ParseErrorLine;
-    Result.ErrorColumn := ParseErrorColumn;
-    Result.ErrorSuggestion := ParseErrorSuggestion;
-    DiscardEmbedderWork;
-    ReportSharedCount(Result);
-    Exit;
-  end;
-  Result.Compiled := True;
-  { a Script's code resolves its imports from its real file, a bytecode file's as a bytecode module would }
-  ScriptId := 0;
-  if not Result.IsModule then
-  begin
-    if FArtifactEntry then ScriptId := NewScriptReferrer(EntryKey, EntryKeyOf(FileName))
-    else ScriptId := NewScriptReferrer(EntryKey, '');
-    MarkScriptTemplates(T, ScriptId);
-  end;
-  if FHeapSnapshots then
-    if Result.IsModule then SnapshotSetEntry(UnicodeString(FileName), Source, Kind)
-    else SnapshotNoteEntry(T, UnicodeString(FileName), Source, Kind);
-  if Assigned(FOnWarning) then
-    for I := 0 to EntryWarningCount - 1 do
-      FOnWarning(EntryWarningMessages[I], EntryWarningSuggestions[I], EntryWarningLines[I], EntryWarningColumns[I]);
-  SetMaxFrames(FMaxFrames);
-  if FProfileOpcodes or FProfileFunctions then ProfileStart(FProfileOpcodes, FProfileFunctions);
-  LimitsArm(FTimeoutMs, FMaxInstructions, FMeasureInstructions, FInstructionBudget);
-  Start := GetNanoseconds;
-  { the completion value, rooted through the event loop }
-  PushRoot(VUndefined);
-  try
+    Result.Compiled := True;
+    { a Script's code resolves its imports from its real file, a bytecode file's as a bytecode module would }
+    ScriptId := 0;
+    if not Result.IsModule then
+    begin
+      if FArtifactEntry then ScriptId := NewScriptReferrer(EntryKey, EntryKeyOf(FileName))
+      else ScriptId := NewScriptReferrer(EntryKey, '');
+      MarkScriptTemplates(T, ScriptId);
+    end;
+    if FHeapSnapshots then
+      if Result.IsModule then SnapshotSetEntry(UnicodeString(FileName), Source, Kind)
+      else SnapshotNoteEntry(T, UnicodeString(FileName), Source, Kind);
+    if Assigned(FOnWarning) then
+      for I := 0 to EntryWarningCount - 1 do
+        FOnWarning(EntryWarningMessages[I], EntryWarningSuggestions[I], EntryWarningLines[I], EntryWarningColumns[I]);
+    SetMaxFrames(FMaxFrames);
+    if FProfileOpcodes or FProfileFunctions then ProfileStart(FProfileOpcodes, FProfileFunctions);
+    Start := GetNanoseconds;
     if Result.IsModule then
     begin
       Phase := 0;
@@ -2082,25 +2117,40 @@ begin
         own message (the abort records which came first) }
       if (AbortKind = 4) and (HostAbortMessage = SHostRunCancelled) then ReportHostCancellation(Result);
     end;
+    Finished := True;
   finally
-    { a run that failed or aborted takes the work it left pending with it: the engine's next run is not blamed for
-      it, and an aborted script never runs again }
-    if (AbortKind <> 0) or not Result.Ok then
-      DiscardFailedRunWork(FWeakCleanupMark, FModuleEvaluationMark, RootAt(TempTop - 1));
-    { the module evaluations an abort of any kind cut short load again on a later run (ADR 0242), finished ones stay;
-      a run that failed on its own throw leaves its error in them (DiscardFailedRunWork), as ECMA-262 does }
-    if AbortKind <> 0 then SupersedeAbortedModules(FRunModuleMark, FRunEvaluationStartMark);
-    ProfileStop;
-    SetProvidedSource('', '');
-    SetHostResolver(nil);
-    SetModuleContentCheck(nil);
-    SetModuleCache(nil, nil);
-    SetArtifactCheck(nil);
-    SetProviderGraphCheck(nil);
-    PopRoots(1);
-    { a test or benchmark file's limits cover its suites too (RunTests and RunBenchmarks disarm them) }
-    if (AbortKind <> 0) or (not FTestMode and not FBenchMode) then LimitsDisarm
-    else StopInstructionMeasurement;
+    { each step runs whatever the one before it did: the discard calls the embedder's own HasPending and Discard,
+      which may raise, and the steps after it (the abort's modules, the hooks, the root, the limits) still run; the
+      exception goes on to the embedder once they have }
+    try
+      { a run that failed or aborted takes the work it left pending with it, work the host queued before it and work
+        its host environment started included: the engine's next run is not blamed for it, and an aborted script
+        never runs again. So does an entry that did not compile, or that the limits stopped while it compiled }
+      if (AbortKind <> 0) or not Result.Ok then
+        if Rooted then DiscardFailedRunWork(FWeakCleanupMark, FModuleEvaluationMark, RootAt(TempTop - 1))
+        else DiscardFailedRunWork(FWeakCleanupMark, FModuleEvaluationMark, VUndefined);
+    finally
+      try
+        { the module evaluations an abort of any kind cut short load again on a later run (ADR 0242), finished ones
+          stay; a run that failed on its own throw leaves its error in them (DiscardFailedRunWork), as ECMA-262 does.
+          It reads the abort, which LimitsDisarm clears }
+        if AbortKind <> 0 then SupersedeAbortedModules(FRunModuleMark, FRunEvaluationStartMark);
+      finally
+        ProfileStop;
+        SetProvidedSource('', '');
+        SetHostResolver(nil);
+        SetModuleContentCheck(nil);
+        SetModuleCache(nil, nil);
+        SetArtifactCheck(nil);
+        SetProviderGraphCheck(nil);
+        if Rooted then PopRoots(1);
+        { a test or benchmark file whose entry ran to its end keeps its limits for its suites (RunTests and
+          RunBenchmarks disarm them); every other end disarms them here, an exception a host callback raised
+          included }
+        if not Finished or (AbortKind <> 0) or (not FTestMode and not FBenchMode) then LimitsDisarm
+        else StopInstructionMeasurement;
+      end;
+    end;
   end;
 end;
 

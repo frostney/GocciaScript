@@ -388,6 +388,21 @@ On WASI the unit installs the same string manager with UTF-8 as the process
 code page, whatever the locale variables say. On every platform the setting is
 process-wide, so it also applies to an application that embeds the engine.
 
+A report written for another program to read is UTF-8 whatever the process
+code page ([JSON Output](../json-output.md)), so its text must not pass
+through the RTL's conversion on the way. Three RTL routes convert silently:
+`WriteLn` to standard output, a `TStringList` (each item is an AnsiString in
+the process code page, so `Add` already loses what the code page lacks), and
+`Format` with a string argument (the format string and its arguments are
+AnsiStrings). Build such a report as a `string`, in a `TStringBuffer` or a
+`TList<string>`, append its texts rather than format them, write it to
+standard output with `WriteUTF8` or `WriteUTF8Line` from
+`source/shared/ConsoleStreams.pas`, and to a file with `WriteHostOutputText`
+from `source/shared/HostOutputFiles.pas`. `scripts/test-cli-output-encoding.ts`
+(`verifyReportEncoding`) reads the reports its comment lists under `LC_ALL=C`
+and an ISO-8859-1 locale, and checks that console text stays in the locale's
+code page.
+
 ### Starting a Child Process on Unix
 
 FPC's `TProcess` forks and execs without closing the descriptors the child
@@ -425,6 +440,22 @@ exclusively right after starting a process can still be refused for that
 moment, but no longer for the child's lifetime. Windows needs nothing:
 `TProcess` makes only the child's ends of its pipes inheritable there, and the
 RTL opens files non-inheritable.
+
+### Windows Paths of 260 Characters and More
+
+Windows holds a program's file calls to 260 characters (`MAX_PATH`, the
+terminating NUL included) unless the program declares itself long-path aware
+and the system enables long paths (the `LongPathsEnabled` policy) (#2904).
+`source/shared/WindowsManifest.res` is the application manifest that declares
+it; every program that links `source/shared/FileUtils.pas` embeds it on Windows
+(every shipped program does). `scripts/generate-windows-manifest.js` writes it,
+with no other tool; `node scripts/generate-windows-manifest.js --check` fails
+when the committed file differs from what it would write, and CI's
+`test-structure` job runs that check. A unit FPC reuses from its `.ppu` looks
+for its resource in its unit directory, so `build.pas` copies
+`source/shared/*.res` there for every program and test, and
+`source/generated/*.res` for the engine programs, again whenever the bytes
+differ.
 
 ## Fuzzing and Memory Safety
 

@@ -148,8 +148,13 @@ procedure DiscardFailedRunWork(WeakMark, ModuleMark: Int64; Thrown: TValue; cons
 { the test framework API (describe, test, expect, ...) as globals of this thread's realm }
 function InstallTestingAPI(var Err: UnicodeString): Boolean;
 { the test file's vi.mock directives (Goccia.Vitest.MockHoist): each mock's module, served at the address its
-  specifier resolves to ahead of the file there }
+  specifier resolves to ahead of the file there. Kept for the engine's next run of FileName, which hoists them
+  (RunHoistedMocks) once its limits are armed: the hoisting reads the whole file, and the file's --timeout covers it }
 procedure HoistTestMocks(const FileName: string; const Source: UnicodeString);
+{ the run's side of HoistTestMocks (Goccia.Embed, after the run's limits are armed and before the entry compiles):
+  the mocks HoistTestMocks kept for FileName registered, under the run's limits, and nothing when none were kept for
+  it. False when the limits stopped the hoisting (Goccia.NativeLimits ECompileStopped), their abort recorded }
+function RunHoistedMocks(const FileName: string): Boolean;
 { runs the suites the test file registered (after InstallTestingAPI) and the jobs they queue; Json their result
   (totalTests, passed, failed, skipped, assertions, failedTests), or False and Err the error that stopped
   them }
@@ -268,6 +273,9 @@ end;
 threadvar
   { the vi.mock modules: address, then source }
   MockModules: TStringList;
+  { the test file HoistTestMocks keeps for the next run's RunHoistedMocks, and its source }
+  HoistFile: string;
+  HoistSource: UnicodeString;
   SharedV, LoadHostModuleV, FindHostModuleV: TValue;
   { the testing prelude's install function, its captures taken when the host's globals were installed (before any
     script ran); InstallTestingAPI calls it }
@@ -3397,6 +3405,9 @@ begin
       ArgStr(Args, Argc, 6));
   except
     on E: EGocciaASTSyntaxError do Exit(ThrowError('SyntaxError', UTF8DecodeKeepingNoncharacters(E.Message)));
+    { the run's limits stopped the parse (Goccia.NativeLimits CheckCompileLimits): the stop recorded the abort, and
+      its error, thrown here, is the run's uncatchable one }
+    on ECompileStopped do Exit(ThrowError(AbortErrorName, AbortErrorMessage));
   end;
   Res := StrFromUnicode(Json);
   Result := True;
@@ -4398,17 +4409,67 @@ begin
 end;
 
 procedure HoistTestMocks(const FileName: string; const Source: UnicodeString);
-var Lines: TStringList; R: TMockResolver; Mocks: TGocciaMockModules; I: Integer;
 begin
-  if (Pos('vi.mock', Source) = 0) and (Pos('vi.unmock', Source) = 0) and (Pos('vitest.mock', Source) = 0) and
-     (Pos('vitest.unmock', Source) = 0) then Exit;
-  Lines := CreateFileTextLines(NormalizeNewlinesToLF(Source));
-  R := TMockResolver.Create;
+  HoistFile := FileName;
+  HoistSource := Source;
+end;
+
+{ whether Source names vi.mock, vi.unmock, vitest.mock or vitest.unmock anywhere, a comment included: one pass, which
+  looks at the run's limits as it goes }
+function MentionsModuleMocks(const Source: UnicodeString): Boolean;
+var I, N, Steps: Integer;
+
+  function TextAt(At: Integer; const Text: UnicodeString): Boolean;
+  var K: Integer;
+  begin
+    if (At < 1) or (At + Length(Text) - 1 > N) then Exit(False);
+    for K := 1 to Length(Text) do
+      if Source[At + K - 1] <> Text[K] then Exit(False);
+    Result := True;
+  end;
+
+begin
+  N := Length(Source);
+  Steps := COMPILE_LIMIT_STEPS;
+  for I := 1 to N do
+  begin
+    Dec(Steps);
+    if Steps <= 0 then CheckCompileLimits(Steps);
+    if (Source[I] = '.') and (TextAt(I - 2, 'vi') or TextAt(I - 6, 'vitest')) and
+       (TextAt(I + 1, 'mock') or TextAt(I + 1, 'unmock')) then
+      Exit(True);
+  end;
+  Result := False;
+end;
+
+function RunHoistedMocks(const FileName: string): Boolean;
+var Lines: TStringList; R: TMockResolver; Mocks: TGocciaMockModules; I: Integer; Source: UnicodeString;
+  SavedResolver: TModuleResolver;
+begin
+  Result := True;
+  if (HoistFile = '') or (HoistFile <> FileName) then Exit;
+  Source := HoistSource;
+  HoistFile := '';
+  HoistSource := '';
+  { the file's specifiers resolve as they did when the hoisting ran before the run, with no host resolver }
+  SavedResolver := ProvidedResolver;
+  ProvidedResolver := nil;
   try
-    Mocks := CollectModuleMocks(Lines, ExpandFileName(FileName), [ppJSX], R.Resolve);
+    try
+      if not MentionsModuleMocks(Source) then Exit;
+      Lines := CreateFileTextLines(NormalizeNewlinesToLF(Source, @CheckCompileLimitsNow), @CheckCompileLimitsNow);
+      R := TMockResolver.Create;
+      try
+        Mocks := CollectModuleMocks(Lines, ExpandFileName(FileName), [ppJSX], R.Resolve);
+      finally
+        R.Free;
+        Lines.Free;
+      end;
+    except
+      on ECompileStopped do Exit(False);
+    end;
   finally
-    R.Free;
-    Lines.Free;
+    ProvidedResolver := SavedResolver;
   end;
   if Length(Mocks) = 0 then Exit;
   if not Assigned(MockModules) then
@@ -4578,20 +4639,25 @@ begin
       else Thrown := MakeError(ErrorProto, FailText);
     FailModuleEvaluationsSince(ModuleMark, Thrown);
   end;
-  DiscardEmbedderWork;
-  DiscardJobs;
-  DiscardRejections;
-  TakeJobErrors;
-  JobErrorDropsTimers := False;
-  if SameEngine(EventLoopRootedGen) then
-  begin
-    if IsObject(TimerQueue) then DiscardMapEntries(TimerQueue);
-    if IsObject(TimerHostTasks) then ArraySetLength(ObjOf(TimerHostTasks), 0);
-    if IsObject(TimerRearmed) then ArraySetLength(ObjOf(TimerRearmed), 0);
+  { the embedder's HasPending and Discard may raise: the engine's own work is discarded whatever they did, and the
+    exception goes on to the caller }
+  try
+    DiscardEmbedderWork;
+  finally
+    DiscardJobs;
+    DiscardRejections;
+    TakeJobErrors;
+    JobErrorDropsTimers := False;
+    if SameEngine(EventLoopRootedGen) then
+    begin
+      if IsObject(TimerQueue) then DiscardMapEntries(TimerQueue);
+      if IsObject(TimerHostTasks) then ArraySetLength(ObjOf(TimerHostTasks), 0);
+      if IsObject(TimerRearmed) then ArraySetLength(ObjOf(TimerRearmed), 0);
+    end;
+    DiscardFetches;
+    DiscardAsyncWaits;
+    DiscardWeakCleanup(WeakMark);
   end;
-  DiscardFetches;
-  DiscardAsyncWaits;
-  DiscardWeakCleanup(WeakMark);
 end;
 
 function RunTestSuites(var Json, Err: UnicodeString): Boolean;
@@ -4818,6 +4884,8 @@ begin
   ReadPolicy := nil;
   MockModules.Free;
   MockModules := nil;
+  HoistFile := '';
+  HoistSource := '';
   ReportJson := '';
   ReportErr := '';
   ResolveCandidate := '';

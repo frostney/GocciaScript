@@ -6,7 +6,7 @@ uses
   {$IFDEF UNIX}cthreads,{$ENDIF} Classes, SysUtils, Math,
   Goccia.Lexer, Goccia.Parser, Goccia.AST.Node, Goccia.Token,
   Goccia.Core, Goccia.Instructions, Goccia.Compiler, Goccia.VM, Goccia.Scan, Goccia.PreParse, Goccia.Lazy, Goccia.Builtins, Goccia.Builtins2, Goccia.RegExpV, Goccia.Eval, Goccia.Builtins3, Goccia.Promise, Goccia.Builtins4, Goccia.Atomics, Goccia.Agent, Goccia.Engine, Goccia.ObjModel, Goccia.ArrayProto, Goccia.IterHelpers, Goccia.TypedArrays, Goccia.Disposal, Goccia.Modules, Goccia.Builtins5, Goccia.Temporal, Goccia.JSON, Goccia.Date, Goccia.Intl, Goccia.HostAPI, Goccia.Weak, Goccia.Embed, Goccia.Test262, CLI.ConfigFile, CLI.Options, CLI.Units,
-  Goccia.Capabilities, Goccia.CLI.Permissions, Goccia.Coverage, TextSemantics;
+  Goccia.Capabilities, Goccia.CLI.Permissions, Goccia.Coverage, Goccia.NativeLimits, TextSemantics;
 
 type
   TSampler = class(TThread)
@@ -436,7 +436,7 @@ const
     (Name: '--gc-verify';        ShortName: '';   ValueMetavar: '';           Description: 'Verify the GC heap before and after every collection'),
     (Name: '--trace-throw';      ShortName: '';   ValueMetavar: '';           Description: 'Trace thrown exceptions'),
     (Name: '--max-memory';       ShortName: '';   ValueMetavar: '<size>';     Description: 'Heap memory ceiling (bytes, KiB, MiB, or GiB)'),
-    (Name: '--timeout';          ShortName: '';   ValueMetavar: '<duration>'; Description: 'Execution time limit (e.g. 500ms, 5s, 2m, or plain milliseconds)'),
+    (Name: '--timeout';          ShortName: '';   ValueMetavar: '<duration>'; Description: 'Execution time limit, its compile included (e.g. 500ms, 5s, 2m, or plain milliseconds)'),
     (Name: '--max-instructions'; ShortName: '';   ValueMetavar: '<n>';        Description: 'Maximum bytecode and native instruction units (0 disables)'),
     (Name: '--max-stack';        ShortName: '';   ValueMetavar: '<n>';        Description: 'Maximum call frame depth below entry (0 uses VM bound)')
   );
@@ -595,6 +595,26 @@ begin
   Flush(Output);
 end;
 
+{ a spent limit, as GocciaRunner reports it: the fatal line and exit 1; nothing when no limit is spent }
+procedure ExitOnSpentLimit(TimeoutMs, MaxInstr: Int64);
+begin
+  if AbortKind = 1 then
+  begin
+    WriteLn('Fatal error: file timed out after ', TimeoutMs, 'ms');
+    Halt(1);
+  end;
+  if AbortKind = 2 then
+  begin
+    WriteLn('Fatal error: Execution exceeded instruction limit of ', MaxInstr);
+    Halt(1);
+  end;
+  if AbortKind = 3 then
+  begin
+    WriteLn('Fatal error: ', UTF8Encode(MemoryLimitMessage));
+    Halt(1);
+  end;
+end;
+
 var
   FS: TFileStream; Raw: RawByteString; SrcText: UnicodeString; PP: TPreParser; LazySrc: TLazySource; L: TGocciaLexer; P: TGocciaParser; Prog: TGocciaProgram; T: PFuncTemplate;
   Opts: TGocciaParserOptions; Ok, TestMode, EndOfOptions, HasFile, HasEq: Boolean; EntryProfile: TLangProfile; MaxMem, TimeoutMs, MaxInstr, MaxStack: Int64; SizeErr, FileName, Arg, OptName, OptVal: string; OptId: TMainOptionId; S: TValue; I, OptIdx, NTokens: Integer; T0, T1, T2, T3, T4, H0, H1: QWord;
@@ -721,21 +741,42 @@ begin
   if (Length(Raw) >= 3) and (Raw[1] = #$EF) and (Raw[2] = #$BB) and (Raw[3] = #$BF) then Delete(Raw, 1, 3);
   SrcText := DecodeSource(Raw);
   Raw := '';
-  T1 := GetTickCount64;
   if TestMode then RunTestFile(FileName, SrcText);
+  { GOCCIA_NURSERY_KB / GOCCIA_NURSERY_MB (Goccia.Engine reads them), else 8 MB }
+  HeapInit(EngineNurseryBytes);
+  VMInit;
+  RootCheck := GetEnvironmentVariable('GOCCIA_ROOTCHECK') <> '';
+  if GetEnvironmentVariable('GOCCIA_SAMPLE') <> '' then
+    with TSampler.Create(False) do FreeOnTerminate := True;
+  if GetEnvironmentVariable('GOCCIA_WATCHDOG') <> '' then
+    with TWatchdog.Create(True) do begin Secs := StrToInt(GetEnvironmentVariable('GOCCIA_WATCHDOG')); FreeOnTerminate := True; Start; end;
+  InitIntrinsics;
+  { GOCCIA_HOST: the hidden GocciaHost object (GocciaHost.gc() collects now) for scripts/engine/regress, as test262 runs have it }
+  if GetEnvironmentVariable('GOCCIA_HOST') <> '' then InstallHostHooks;
+  { test262 hosts: $262agent (Goccia.Agent), and a main agent that may not block (flag CanBlockIsFalse) }
+  if GetEnvironmentVariable('GOCCIA_AGENT') <> '' then InitAgentHost;
+  AgentCannotSuspend := GetEnvironmentVariable('GOCCIA_CANNOT_BLOCK') <> '';
+  { the limits count from the moment the file is handed to the pre-parse: the pre-parse, the parse and the compile
+    look at the deadline as they go (Goccia.NativeLimits CheckCompileLimits), as GocciaRunner's run does. The engine
+    is set up first, so its preludes run outside the limits, as before }
+  LimitsArm(TimeoutMs, MaxInstr);
+  T1 := GetTickCount64;
   { the functions the pre-parse finds eligible are compiled on their first call (Goccia.Lazy); GOCCIA_LAZY=0 compiles
     everything now }
   LazySrc := nil;
   if GetEnvironmentVariable('GOCCIA_LAZY') <> '0' then
   begin
-    PP := TPreParser.Create(PWideChar(SrcText), Length(SrcText), pgScript, False);
-    PP.Scanner.HTMLComments := ProfileHTMLComments;
+    PP := nil;
     try
       try
+        { the scanner skips a hashbang as it is created, looking at the limits as it goes }
+        PP := TPreParser.Create(PWideChar(SrcText), Length(SrcText), pgScript, False);
+        PP.Scanner.HTMLComments := ProfileHTMLComments;
         PP.ParseProgram;
         LazySrc := BuildLazySource(SrcText, FileName, PP);
       except
         on EScanError do LazySrc := nil;
+        on ECompileStopped do ExitOnSpentLimit(TimeoutMs, MaxInstr);
       end;
     finally
       PP.Free;
@@ -773,7 +814,14 @@ begin
   try
     Prog := P.Parse;
   except
-    on E: Exception do begin WriteLn('parse error: ', E.Message); Halt(2); end;
+    on E: Exception do
+    begin
+      { the run's limits stopped the parse, or its deadline passed before the parse failed on its own: the limit's
+        exit, as RecordCompileFailure reports such a failure (the look reads the clock) }
+      if (E is ECompileStopped) or CompileStopDue(True) then ExitOnSpentLimit(TimeoutMs, MaxInstr);
+      WriteLn('parse error: ', E.Message);
+      Halt(2);
+    end;
   end;
   { the AST holds no token (but spans point at the lexer's coordinates): free the tokens before compiling, whose
     allocations then reuse their memory. typescript: peak 181 -> 156 MB parse-only, 208 -> 171 MB end to end, +1.5% instructions.
@@ -783,20 +831,6 @@ begin
   { only the tokens: the lexer owns the source coordinates every AST span points at }
   if GetEnvironmentVariable('GOCCIA_KEEPTOKENS') = '' then L.Tokens.Clear;
   H1 := GetFPCHeapStatus.CurrHeapUsed;
-  { GOCCIA_NURSERY_KB / GOCCIA_NURSERY_MB (Goccia.Engine reads them), else 8 MB }
-  HeapInit(EngineNurseryBytes);
-  VMInit;
-  RootCheck := GetEnvironmentVariable('GOCCIA_ROOTCHECK') <> '';
-  if GetEnvironmentVariable('GOCCIA_SAMPLE') <> '' then
-    with TSampler.Create(False) do FreeOnTerminate := True;
-  if GetEnvironmentVariable('GOCCIA_WATCHDOG') <> '' then
-    with TWatchdog.Create(True) do begin Secs := StrToInt(GetEnvironmentVariable('GOCCIA_WATCHDOG')); FreeOnTerminate := True; Start; end;
-  InitIntrinsics;
-  { GOCCIA_HOST: the hidden GocciaHost object (GocciaHost.gc() collects now) for scripts/engine/regress, as test262 runs have it }
-  if GetEnvironmentVariable('GOCCIA_HOST') <> '' then InstallHostHooks;
-  { test262 hosts: $262agent (Goccia.Agent), and a main agent that may not block (flag CanBlockIsFalse) }
-  if GetEnvironmentVariable('GOCCIA_AGENT') <> '' then InitAgentHost;
-  AgentCannotSuspend := GetEnvironmentVariable('GOCCIA_CANNOT_BLOCK') <> '';
   T3 := GetTickCount64;
   if GetEnvironmentVariable('GOCCIA_PHASES') <> '' then
     WriteLn(ErrOutput, 'after parse: tokens ', NTokens, ' (', SizeOf(TGocciaTokenRec), ' bytes each, ', (H0 - H1) div 1024,
@@ -817,7 +851,12 @@ begin
     T := CompileProgram(Prog, FileName, False, 1);
     CurLazySource := nil;
   except
-    on E: Exception do begin WriteLn('compile error: ', E.Message); Halt(3); end;
+    on E: Exception do
+    begin
+      if (E is ECompileStopped) or CompileStopDue(True) then ExitOnSpentLimit(TimeoutMs, MaxInstr);
+      WriteLn('compile error: ', E.Message);
+      Halt(3);
+    end;
   end;
   T4 := GetTickCount64;
   { The templates hold nothing of the AST. Its nodes' chunks go back to the heap without the destructors, which
@@ -839,7 +878,6 @@ begin
       ' KB; lines ', StatLines * 4 div 1024, ' KB; ICs ', StatICs, ' x ', SizeOf(TPropIC), ' B = ', StatICs * SizeOf(TPropIC) div 1024, ' KB');
   end;
   SetMaxFrames(MaxStack);
-  LimitsArm(TimeoutMs, MaxInstr);
   Ok := RunScript(T);
   if Ok then Ok := RunMicrotasks;
   if Ok then Ok := RunHostLoop;   { Atomics.waitAsync }
@@ -865,22 +903,7 @@ begin
       LazySetupNs div 1000000, ' parse ', LazyParseNs div 1000000, ', ', LazyTokens, ' tokens, ', LazyChars,
       ' chars)');
   if GetEnvironmentVariable('GOCCIA_SAMPLE') <> '' then ReportSamples;
-  { a spent limit, as GocciaRunner reports it }
-  if AbortKind = 1 then
-  begin
-    WriteLn('Fatal error: file timed out after ', TimeoutMs, 'ms');
-    Halt(1);
-  end;
-  if AbortKind = 2 then
-  begin
-    WriteLn('Fatal error: Execution exceeded instruction limit of ', MaxInstr);
-    Halt(1);
-  end;
-  if AbortKind = 3 then
-  begin
-    WriteLn('Fatal error: ', UTF8Encode(MemoryLimitMessage));
-    Halt(1);
-  end;
+  ExitOnSpentLimit(TimeoutMs, MaxInstr);
   LimitsDisarm;
   if not Ok then
   begin

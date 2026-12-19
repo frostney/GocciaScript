@@ -13,6 +13,7 @@ import { $ } from "bun";
 import {
   verifyErrorReportEncoding,
   verifyOutputEncoding,
+  verifyReportEncoding,
   verifyReporterEncoding,
   verifySourceInputEncoding,
 } from "./test-cli-output-encoding";
@@ -44,6 +45,7 @@ verifyOutputEncoding();
 verifyErrorReportEncoding();
 verifyReporterEncoding();
 verifySourceInputEncoding();
+verifyReportEncoding();
 verifyModuleIdentity();
 
 // -- Stdin smoke (Loader) ------------------------------------------------------
