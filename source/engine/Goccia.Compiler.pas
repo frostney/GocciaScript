@@ -1354,7 +1354,8 @@ begin
     if Cnt[G] > 0 then
     begin
       Pos := GPos[G] + Pre[G];
-      NewCode[Pos] := Ins(opJmp, 0, 0, Cnt[G]);
+      NewCode[Pos] := Ins(opJmp, 0, 0, 0);
+      SetOffset(Pos, Pos + 1 + Cnt[G]);   { (a group of more islands than a jump can skip is refused here) }
       IslandAt(Pos, G);
       Fill[G] := Pos + 1;
     end;

@@ -61,8 +61,10 @@ file format do not change.
   have. Running into a group costs one more instruction, and so does each hop of a far jump.
 - A function with no far jump compiles to the same instructions as before: of the 2,497 sources under `tests/`,
   2,495 compile to byte-identical bytecode files before and after, and the other two do not compile either way.
-- The spacing leaves half the range for islands, about four million between two neighbouring groups. Past that the
-  function is refused, where before it ran with a wrong jump.
+- The spacing leaves half the range as headroom for islands: a hop from one group to the next crosses the 4,194,304
+  instructions between them and the islands that stand between its two ends, of which about four million fit. Two
+  neighbouring groups can hold more islands than that together. A function is refused only when an offset the layout
+  would write does not fit, where before it ran with a wrong jump.
 - **Bytecode files keep their own limit.** A file holds 16 bytes for each instruction with its line and column, and
   a file over 64 MiB is refused before it is read ([Bytecode loading](../bytecode-loading.md#validation)). A function
   of more than about 4,190,000 instructions therefore does not fit in a file the reader accepts, and a function long

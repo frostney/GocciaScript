@@ -21081,21 +21081,24 @@ await section("Runner and Test262 Runner: a jump over 8,388,608 instructions or 
       },
       {
         // the inner jump spans 8,388,606 instructions, which fits; the islands the outer jump needs stand inside its
-        // span and make it too long, so it goes through islands too
+        // span and make it too long, so it goes through islands too. It must land on the statement after the inner
+        // block, not where the outer jump lands: the count shows that statement ran
         name: "near-limit.js",
         binary: RUNNER,
         source: [
+          "let after = 0;",
           "const f = (k, j) => {",
           "  if (k) {",
           `    if (j) { ${big(4_194_302)}; }`,
           `    ${big(1000)};`,
+          "    after++;",
           "  }",
-          '  return "done";',
+          '  return "done" + after;',
           "};",
           "console.log(f(0, 0), f(1, 0), f(1, 1));",
           "",
         ].join("\n"),
-        expected: "done done done",
+        expected: "done0 done1 done2",
       },
       {
         // a direct eval call whose opEvalHint is the 4,194,304th instruction (the leading hole is one instruction,
