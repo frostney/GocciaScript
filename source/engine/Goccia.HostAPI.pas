@@ -4276,7 +4276,9 @@ var T, R: TValue; A: array[0..1] of TValue;
 begin
   Ran := False;
   Result := True;
-  if not IsCallable(RejectionTaskV) then Exit;
+  { RejectionTaskV is this engine's only while its events are on (Goccia.Promise RejectionsPending checks the
+    engine): another engine on this thread, such as the test262 runner's, may have freed the heap it points into }
+  if not RejectionsPending or not IsCallable(RejectionTaskV) then Exit;
   RejectionCheckpoint;
   T := VUndefined;
   while TakeRejectionTask(T) do
