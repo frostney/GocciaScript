@@ -379,9 +379,12 @@ export function verifyReportEncoding(): void {
       ["GocciaBenchmarkRunner --format console --output=<file>",
         [BENCHRUNNER, "--no-progress", "--format", "console", "--output=bench-console.txt", "bench.js"],
         { file: "bench-console.txt" },
-        (t) => [t.split(/\r?\n/).some((line) => line.trim() === "café"),
-          t.split(/\r?\n/).filter((line) => line.trim().startsWith("ü and 中"))
-            .every((line) => !line.includes("?") && (line.includes("\u00b1") || !line.includes("%")))],
+        (t) => {
+          const lines = t.split(/\r?\n/);
+          const entries = lines.filter((line) => line.trim().startsWith("ü and 中"));
+          return [lines.some((line) => line.trim() === "café"), entries.length > 0 &&
+            entries.every((line) => !line.includes("?") && (line.includes("\u00b1") || !line.includes("%")))];
+        },
         [true, true]],
       ["GocciaBenchmarkRunner --format csv", [BENCHRUNNER, "--no-progress", "--format", "csv", "bench.js"],
         { stdout: true }, (t) => t.split(/\r?\n/)[1]?.split(",").slice(1, 3), ["café", "ü and 中"]],
