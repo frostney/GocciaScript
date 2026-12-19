@@ -77,6 +77,7 @@ type
     procedure TestCheckRefsFindsMovedTagsAndImposters;
     procedure TestRemovePrunesTheLockAndCache;
     procedure TestFailedCrawlLeavesTheImportMapAlone;
+    procedure TestFailedCacheWriteGivesItsReason;
     procedure TestPrefixEntriesPinWhatTheProjectImports;
     procedure TestExplicitImportMapIsNotEdited;
     procedure TestInstallRefusesBytesThatDifferFromThePin;
@@ -174,6 +175,8 @@ begin
     TestRemovePrunesTheLockAndCache);
   Test('A failed crawl leaves the import map and lockfile alone',
     TestFailedCrawlLeavesTheImportMapAlone);
+  Test('A file that cannot be written to the cache fails with the reason',
+    TestFailedCacheWriteGivesItsReason);
   Test('A prefix entry pins what the project imports through it',
     TestPrefixEntriesPinWhatTheProjectImports);
   Test('An explicit import map is not edited',
@@ -565,6 +568,30 @@ begin
   Expect<Boolean>(Pos('a package may import only its own files', Outcome) > 0)
     .ToBe(True);
   Expect<string>(ReadFile('goccia.json')).ToBe('{"imports": {}}');
+  Expect<string>(ReadFile('goccia.lock.json')).ToBe('<missing>');
+end;
+
+{ A regular file where a cache directory belongs: the message names the
+  file, then the reason the write gave (#2904). }
+procedure TInstallTests.TestFailedCacheWriteGivesItsReason;
+const
+  WRITE_FAILED = ' could not be written to the package cache: ';
+var
+  Outcome, Detail: string;
+  At: Integer;
+begin
+  WriteFile(CacheFile(TAG_COMMIT, 'bindings'), 'not a directory');
+  Outcome := Run(AddRequest('raylib', KEY_V1 + '/bindings/raylib.ts'),
+    TGocciaCapabilities.None);
+  Expect<Boolean>(Pos('1: ' + KEY_V1 + ': bindings/', Outcome) = 1).ToBe(True);
+  At := Pos(WRITE_FAILED, Outcome);
+  Expect<Boolean>(At > 0).ToBe(True);
+  Detail := Copy(Outcome, At + Length(WRITE_FAILED), MaxInt);
+  { the detail names the file in the cache, then the reason the write gave }
+  Expect<Boolean>(Pos(Path(CacheFile(TAG_COMMIT, 'bindings/')), Detail) = 1)
+    .ToBe(True);
+  Expect<Boolean>(Pos(': ', Detail) > Length(Path(CacheFile(TAG_COMMIT,
+    'bindings/')))).ToBe(True);
   Expect<string>(ReadFile('goccia.lock.json')).ToBe('<missing>');
 end;
 

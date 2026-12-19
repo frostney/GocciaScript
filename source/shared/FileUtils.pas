@@ -227,6 +227,18 @@ function HostRealPathKindOfError(const AErrorNumber: LongInt): THostRealPathKind
   for '' calls ResolveHostRealPath instead. }
 function CanonicalHostPath(const APath: string): string;
 
+{ True when this process may use a path of MAX_PATH (260) characters or more.
+  Always outside Windows. On Windows, when the program is long-path aware (its
+  manifest, WindowsManifest.res, which this unit links, says so) and the
+  system enables long paths (the LongPathsEnabled policy, Windows 10 1607 and
+  later): RtlAreLongPathsEnabled. }
+function HostLongPathsEnabled: Boolean;
+
+{ '' when the host's file calls take APath; otherwise why they do not, naming
+  APath and its length: on Windows without long paths
+  (HostLongPathsEnabled), a path of MAX_PATH (260) characters or more. }
+function HostPathLengthProblem(const APath: string): string;
+
 { True when APath has no embedded NUL or unpaired UTF-16 surrogate. Use this
   for a path as written before canonicalization or expansion, where a
   character the process code page lacks may disappear through a symbolic
@@ -471,6 +483,12 @@ uses
   OSErrors,
   ProcessEncoding,
   TextEncoding;
+
+{ the application manifest that declares every program long-path aware
+  (scripts/generate-windows-manifest.js) }
+{$IFDEF MSWINDOWS}
+{$R WindowsManifest.res}
+{$ENDIF}
 
 {$IFDEF MSWINDOWS}
 const
@@ -1073,6 +1091,53 @@ begin
   if Pos(#0, APath) > 0 then
     Exit(False);
   Result := TryEncodeUTF8(APath, AUTF8Bytes, ErrorOffset);
+end;
+
+{$IFDEF MSWINDOWS}
+type
+  TRtlAreLongPathsEnabled = function: ByteBool; stdcall;
+
+const
+  { MAX_PATH counts the terminating NUL }
+  WINDOWS_MAX_PATH = 260;
+
+var
+  LongPathsChecked: Boolean = False;
+  LongPathsEnabled: Boolean = False;
+{$ENDIF}
+
+function HostLongPathsEnabled: Boolean;
+{$IFDEF MSWINDOWS}
+var
+  Probe: TRtlAreLongPathsEnabled;
+begin
+  if not LongPathsChecked then
+  begin
+    { absent before Windows 10 1607, which has no long paths for a program }
+    Probe := TRtlAreLongPathsEnabled(GetProcAddress(GetModuleHandle('ntdll.dll'),
+      'RtlAreLongPathsEnabled'));
+    LongPathsEnabled := Assigned(Probe) and Probe();
+    LongPathsChecked := True;
+  end;
+  Result := LongPathsEnabled;
+end;
+{$ELSE}
+begin
+  Result := True;
+end;
+{$ENDIF}
+
+function HostPathLengthProblem(const APath: string): string;
+begin
+  Result := '';
+  {$IFDEF MSWINDOWS}
+  { appended rather than formatted: Format passes a string argument through
+    the process code page }
+  if (Length(APath) >= WINDOWS_MAX_PATH) and not HostLongPathsEnabled then
+    Result := APath + ' is ' + IntToStr(Length(APath)) + ' characters long; ' +
+      'Windows takes paths of at most ' + IntToStr(WINDOWS_MAX_PATH - 1) +
+      ' unless long paths are enabled (the LongPathsEnabled policy)';
+  {$ENDIF}
 end;
 
 function HostPathIsWellFormed(const APath: string): Boolean;

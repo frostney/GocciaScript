@@ -214,6 +214,7 @@ function TryParseAddArgument(const AArgument: string; out AKey, ASpec,
 implementation
 
 uses
+  DetailedError,
   FileUtils,
   HostFileLock,
   SHA256,
@@ -1054,7 +1055,7 @@ var
       on E: EGocciaCrawlError do
         Fail(E.Message);
       on E: EGocciaProviderPackageError do
-        Fail(E.Message);
+        Fail(MessageWithDetail(E));
     end;
   end;
 
@@ -1220,7 +1221,7 @@ begin
             Work.Crawl.Files[I].Path, Work.Crawl.Files[I].Bytes);
         except
           on E: EGocciaProviderPackageError do
-            Fail(E.Message);
+            Fail(MessageWithDetail(E));
         end;
   end;
 end;

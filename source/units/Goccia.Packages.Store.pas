@@ -241,8 +241,20 @@ procedure WriteCacheFile(const ACacheDirectory, AHostRelative, AKey,
   ADisplayPath: string; const ABytes: TBytes);
 var
   CacheIdentity: THostDirectoryIdentity;
-  ErrorMessage: string;
+  ErrorMessage, TemporarySuffix, LengthProblem: string;
 begin
+  { The temporary is named for this process and thread, so engines
+    resolving one package in parallel never share one. }
+  TemporarySuffix := TEMPORARY_ARTIFACT_INFIX + IntToStr(GetProcessID) + '-' +
+    IntToStr(PtrUInt(GetCurrentThreadId));
+  { the temporary's is the longest path the write takes: refused before any
+    directory is made when the host's file calls would not take it (#2904) }
+  LengthProblem := HostPathLengthProblem(IncludeTrailingPathDelimiter(
+    ACacheDirectory) + AHostRelative + TemporarySuffix);
+  if LengthProblem <> '' then
+    raise EGocciaProviderPackageError.CreateDetailed(AKey + ': ' +
+      ADisplayPath + ' could not be written to the package cache: its path ' +
+      'is too long for this system', LengthProblem);
   RefuseCacheLinks(ACacheDirectory, AHostRelative, AKey);
   { A concurrent install or engine may create it first. }
   if not HostDirectoryExists(ACacheDirectory) and
@@ -256,15 +268,15 @@ begin
     raise EGocciaProviderPackageError.CreateDetailed(Format(
       '%s: the package cache directory is unavailable', [AKey]),
       ACacheDirectory);
-  { The temporary is named for this process and thread, so engines
-    resolving one package in parallel never share one. The walk from the
-    cache directory opens each directory without following a link. }
+  { The walk from the cache directory opens each directory without following
+    a link. }
   if not ReplaceHostFileBeneath(ACacheDirectory, CacheIdentity, AHostRelative,
-     TEMPORARY_ARTIFACT_INFIX + IntToStr(GetProcessID) + '-' +
-     IntToStr(PtrUInt(GetCurrentThreadId)), ABytes, ErrorMessage) then
+     TemporarySuffix, ABytes, ErrorMessage) then
+    { the detail names the file, then the reason the write gave }
     raise EGocciaProviderPackageError.CreateDetailed(Format(
       '%s: %s could not be written to the package cache',
-      [AKey, ADisplayPath]), ErrorMessage);
+      [AKey, ADisplayPath]), IncludeTrailingPathDelimiter(ACacheDirectory) +
+      AHostRelative + ': ' + ErrorMessage);
 end;
 
 { TGocciaMaterializedPackage }

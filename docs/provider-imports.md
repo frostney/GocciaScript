@@ -191,6 +191,20 @@ following a symbolic link, and a link anywhere below `.goccia` — a directory
 or the file itself, even one pointing at the pinned bytes — fails the import.
 Commit `goccia.lock.json`; add `.goccia/` to `.gitignore`.
 
+On Windows a cached file's temporary path is its path plus about 26
+characters, which reaches Windows' 260-character limit (`MAX_PATH`) below a
+deep enough project directory. Every GocciaScript program declares itself
+long-path aware, so where the system enables long paths (the
+`LongPathsEnabled` policy, Windows 10 1607 and later) the cache works at any
+depth. Where it does not, a file whose temporary path would be 260 characters
+or more is refused before anything is written:
+`<package>: <path> could not be written to the package cache: its path is too long for this system`,
+with the full path and its length in the error's detail. A write that fails
+for any other reason names the file and the reason the system gave there.
+`goccia install` prints the detail after the message, and a run's report on
+the command line prints it after `Resolved to:`; a script's `import()` sees
+the message only.
+
 `--cached-only` (or `"cached-only": true` in config) refuses the network: a
 missing file fails with `<package> is not cached (<path>)`, and a file that
 does not match its pin with `the cached <path> does not match its pin`,

@@ -91,6 +91,8 @@ type
     function Bytes(const AText: string): TBytes;
     function CreateProject: string;
     function CachePath(const AProject, AArtifactPath: string): string;
+    function DeepProject(const ATemporaryLength: Integer): string;
+    function TemporaryPath(const AProject: string): string;
     function NewStore(const ATransport: TFixtureTransport):
       TGocciaProviderPackageStore;
     function PackageAddress: TGocciaProviderAddress;
@@ -109,6 +111,7 @@ type
     procedure TestCachedOnlyRefusesTheNetwork;
     procedure TestVerifyOnLoad;
     procedure TestMaterializesBelowADeepDirectory;
+    procedure TestRefusesACachePathTooLongForTheSystem;
     procedure TestTransportPinsHostAndRefusesPrivateRanges;
     procedure TestTransportRefusesOtherURLs;
     procedure TestTransportWaitsNoLongerThanTheRunDeadline;
@@ -262,8 +265,23 @@ begin
     TestUnpinnedPackageAndMissingLockfile);
   Test('Cached-only refuses the network', TestCachedOnlyRefusesTheNetwork);
   Test('Verify on load hashes the bytes about to be used', TestVerifyOnLoad);
-  Test('Materializes below a directory deep enough for 260-character paths',
-    TestMaterializesBelowADeepDirectory);
+  { Windows takes paths of 260 characters and more only with long paths
+    enabled (#2904) }
+  if HostLongPathsEnabled then
+  begin
+    Test('Materializes below a directory deep enough for paths over 260 characters',
+      TestMaterializesBelowADeepDirectory);
+    Skip('A cache path too long for the system is refused, naming it and its length',
+      TestRefusesACachePathTooLongForTheSystem, 'this system takes long paths');
+  end
+  else
+  begin
+    Skip('Materializes below a directory deep enough for paths over 260 characters',
+      TestMaterializesBelowADeepDirectory,
+      'this system does not take long paths (the LongPathsEnabled policy)');
+    Test('A cache path too long for the system is refused, naming it and its length',
+      TestRefusesACachePathTooLongForTheSystem);
+  end;
   Test('The HTTP transport pins the host and refuses private ranges',
     TestTransportPinsHostAndRefusesPrivateRanges);
   Test('The HTTP transport refuses URLs on another host or scheme',
@@ -449,65 +467,109 @@ begin
   end;
 end;
 
-{ Diagnostic for #2904: a project at each depth, so that the path of the
-  longest cache file's temporary reaches each length in turn; each outcome is
-  printed with its detail. }
-procedure TPackageStoreTests.TestMaterializesBelowADeepDirectory;
-const
-  TARGETS: array[0..8] of Integer = (240, 247, 250, 255, 259, 260, 261, 270, 300);
+{ A project whose longest cache path, the temporary of a native library,
+  is ATemporaryLength characters long. }
+function TPackageStoreTests.DeepProject(const ATemporaryLength: Integer): string;
 var
-  Base, Project, Outcome, Suffix: string;
-  Transport: TFixtureTransport;
-  Store: TGocciaProviderPackageStore;
-  I, Pad, Failures: Integer;
+  Base: string;
+  Pad: Integer;
 begin
   Base := CreateUniqueTempDir('goccia-package-store-');
   FTempDirectories.Add(Base);
-  Suffix := '.goccia-download-' + IntToStr(GetProcessID) + '-' +
-    IntToStr(PtrUInt(GetCurrentThreadId));
-  Failures := 0;
-  for I := Low(TARGETS) to High(TARGETS) do
+  Pad := ATemporaryLength - Length(TemporaryPath(Base)) - 1;
+  if Pad < 1 then
+    raise Exception.Create('the temp directory is too deep for this test: ' + Base);
+  Result := IncludeTrailingPathDelimiter(Base) + StringOfChar('p', Pad);
+  WriteText(IncludeTrailingPathDelimiter(Result) + 'goccia.json',
+    '{"imports": {"raylib": "github:frostney/GocciaScript-Raylib@v0.10.0/' +
+    ENTRY_PATH + '"}}');
+  WriteLock(Result);
+end;
+
+function TPackageStoreTests.TemporaryPath(const AProject: string): string;
+begin
+  Result := CachePath(AProject, LINUX_LIBRARY_PATH) + '.goccia-download-' +
+    IntToStr(GetProcessID) + '-' + IntToStr(PtrUInt(GetCurrentThreadId));
+end;
+
+procedure TPackageStoreTests.TestMaterializesBelowADeepDirectory;
+const
+  LENGTHS: array[0..2] of Integer = (259, 260, 300);
+var
+  Project: string;
+  Transport: TFixtureTransport;
+  Store: TGocciaProviderPackageStore;
+  I: Integer;
+begin
+  for I := Low(LENGTHS) to High(LENGTHS) do
   begin
-    Pad := TARGETS[I] - Length(CachePath(Base, LINUX_LIBRARY_PATH) + Suffix) - 1;
-    if Pad < 1 then
-    begin
-      WriteLn(Format('  deep-path probe: %d skipped, base %d chars', [TARGETS[I], Length(Base)]));
-      Continue;
-    end;
-    Project := IncludeTrailingPathDelimiter(Base) + StringOfChar('p', Pad - 2) + IntToStr(I) + 'x';
-    ForceDirectories(Project);
-    WriteText(IncludeTrailingPathDelimiter(Project) + 'goccia.json',
-      '{"imports": {"raylib": "github:frostney/GocciaScript-Raylib@v0.10.0/' +
-      ENTRY_PATH + '"}}');
-    WriteLock(Project);
+    Project := DeepProject(LENGTHS[I]);
+    Expect<Integer>(Length(TemporaryPath(Project))).ToBe(LENGTHS[I]);
     Transport := ServeAll;
     Store := NewStore(Transport);
     try
-      try
-        Store.Materialize(PackageAddress,
-          IncludeTrailingPathDelimiter(Project) + 'goccia.json');
-        if ReadUTF8FileText(CachePath(Project, LINUX_LIBRARY_PATH)) = LINUX_LIBRARY_TEXT then
-          Outcome := 'ok'
-        else
-          Outcome := 'materialized, but the file reads back differently';
-      except
-        on E: EGocciaProviderPackageError do
-          Outcome := E.Message + ' | detail: ' + E.Detail;
-        on E: Exception do
-          Outcome := E.ClassName + ': ' + E.Message;
-      end;
+      Store.Materialize(PackageAddress,
+        IncludeTrailingPathDelimiter(Project) + 'goccia.json');
+      Expect<string>(ReadUTF8FileText(CachePath(Project, LINUX_LIBRARY_PATH)))
+        .ToBe(LINUX_LIBRARY_TEXT);
+      Expect<string>(ReadUTF8FileText(CachePath(Project, WINDOWS_LIBRARY_PATH)))
+        .ToBe(WINDOWS_LIBRARY_TEXT);
     finally
       Store.Free;
       Transport.Free;
     end;
-    if Outcome <> 'ok' then
-      Inc(Failures);
-    WriteLn(Format('  deep-path probe: temporary %d chars, file %d, directory %d, project %d: %s',
-      [Length(CachePath(Project, LINUX_LIBRARY_PATH) + Suffix),
-       Length(CachePath(Project, LINUX_LIBRARY_PATH)),
-       Length(CachePath(Project, 'native/linux-x86_64')), Length(Project), Outcome]));
   end;
-  Expect<Integer>(Failures).ToBe(0);
+end;
+
+procedure TPackageStoreTests.TestRefusesACachePathTooLongForTheSystem;
+var
+  Project, Message, Detail: string;
+  Transport: TFixtureTransport;
+  Store: TGocciaProviderPackageStore;
+begin
+  { 259 characters is the longest path the system takes }
+  Project := DeepProject(259);
+  Transport := ServeAll;
+  Store := NewStore(Transport);
+  try
+    Store.Materialize(PackageAddress,
+      IncludeTrailingPathDelimiter(Project) + 'goccia.json');
+    Expect<string>(ReadUTF8FileText(CachePath(Project, LINUX_LIBRARY_PATH)))
+      .ToBe(LINUX_LIBRARY_TEXT);
+  finally
+    Store.Free;
+    Transport.Free;
+  end;
+  Project := DeepProject(260);
+  Transport := ServeAll;
+  Store := NewStore(Transport);
+  try
+    Message := '';
+    Detail := '';
+    try
+      Store.Materialize(PackageAddress,
+        IncludeTrailingPathDelimiter(Project) + 'goccia.json');
+    except
+      on E: EGocciaProviderPackageError do
+      begin
+        Message := E.Message;
+        Detail := E.Detail;
+      end;
+    end;
+    { the first of the two native libraries, whose temporaries are equally
+      long, to be written }
+    Expect<Boolean>(Pos(PACKAGE_KEY + ': native/', Message) = 1).ToBe(True);
+    Expect<Boolean>(Pos(' could not be written to the package cache: its path ' +
+      'is too long for this system', Message) > 0).ToBe(True);
+    Expect<Boolean>(Pos(CachePath(Project, 'native/'), Detail) = 1).ToBe(True);
+    Expect<Boolean>(Pos(' is 260 characters long', Detail) > 0).ToBe(True);
+    { refused before anything of either was made }
+    Expect<Boolean>(FileExists(CachePath(Project, LINUX_LIBRARY_PATH))).ToBe(False);
+    Expect<Boolean>(FileExists(CachePath(Project, WINDOWS_LIBRARY_PATH))).ToBe(False);
+  finally
+    Store.Free;
+    Transport.Free;
+  end;
 end;
 
 procedure TPackageStoreTests.TestReusesVerifiedCacheWithoutNetwork;

@@ -21,12 +21,23 @@ type
     property Detail: string read FDetail;
   end;
 
+{ AError's message followed by its detail, for a reporter that shows the host
+  both: "<message>: <detail>", or the message alone when it has none. }
+function MessageWithDetail(const AError: EDetailedError): string;
+
 implementation
 
 constructor EDetailedError.CreateDetailed(const AMessage, ADetail: string);
 begin
   inherited Create(AMessage);
   FDetail := ADetail;
+end;
+
+function MessageWithDetail(const AError: EDetailedError): string;
+begin
+  Result := AError.Message;
+  if AError.Detail <> '' then
+    Result := Result + ': ' + AError.Detail;
 end;
 
 end.
