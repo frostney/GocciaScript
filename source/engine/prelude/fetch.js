@@ -36,7 +36,6 @@
   const MapPrototypeForEach = uncurryThis(Map.prototype.forEach);
   const promiseResolve = Promise.resolve, promiseReject = Promise.reject;
   const PromiseResolve = (v) => apply(promiseResolve, Promise, [v]), PromiseReject = (e) => apply(promiseReject, Promise, [e]);
-  const queueMicrotaskFn = G.queueMicrotask;
   const ObjectGetPrototypeOf = Object.getPrototypeOf, ObjectSetPrototypeOf = Object.setPrototypeOf;
   const TAP = ObjectGetPrototypeOf(Uint8Array.prototype), DVP = DataView.prototype;
   const TypedArrayPrototypeSet = uncurryThis(TAP.set);
@@ -925,6 +924,16 @@
     // a signal rejecting with its reason inside abort(), before the abort event. A data: URL is answered here; the
     // other requests run on host workers, and the event loop settles them through settle below.
     const pendingFetches = new MapCtor();   // id -> { resolve, reject, signal }
+    // WHATWG Fetch, queue a fetch task: the tasks of the requests answered here (a data: URL's response), which the
+    // event loop runs one at a time, each followed by the microtasks it queued, before it waits on any host work
+    // (Goccia.Fetch's FetchTaskPending), so they wait on no network request
+    const fetchTasks = [];
+    // the test runner's drain (timers.js drainTest): whether a fetch task waits, and a promise a task queued behind
+    // the waiting ones resolves, so the tasks a test left run before it ends without waiting on the network
+    shared.fetchTasks = {
+      pending: () => fetchTasks.length > 0,
+      settled: () => new Promise((resolve) => { append(fetchTasks, resolve); }),
+    };
     const onFetchAbort = (id) => () => {
       const pending = apply(getPending, pendingFetches, [id]);
       if (pending === undefined) return;
@@ -1000,15 +1009,16 @@
           const take = () => { const p = { resolve: pending.resolve, reject: pending.reject }; pending.resolve = null; pending.reject = null; return p; };
           // an abort algorithm, as for a network request: an abort before the response comes rejects inside abort()
           if (signal !== null) shared.onAbort(signal, () => { if (pending.reject !== null) take().reject(shared.abortReason(signal)); });
-          // the response comes in a microtask after the call, so the caller's code after fetch() can still abort it;
-          // a network response's wait is not added, as nothing is read from the network
-          apply(queueMicrotaskFn, G, [() => {
+          // the response comes in a fetch task (WHATWG Fetch, fetch response handover), after the microtasks, so the
+          // caller's code after fetch() and its awaits can still abort it; a network response's wait is not added,
+          // as nothing is read from the network
+          append(fetchTasks, () => {
             if (pending.resolve === null) return;
             const p = take();
             let response;
             try { response = dataResponse(dataURL, method); } catch (error) { p.reject(error); return; }
             p.resolve(response);
-          }]);
+          });
         });
       }
       return new Promise((resolve, reject) => {
@@ -1022,7 +1032,8 @@
       });
     } }.fetch;
     // kind 0: a response; 1: a rejection; 2: a signal deadline passed (every timeout signal past it aborts);
-    // 3: nothing (the run's interrupt ends the run at this call)
+    // 3: nothing (the run's interrupt ends the run at this call). fetchTasks: Goccia.Fetch's RunFetchTask takes each
+    // task from the front and calls it
     n.fetchRegister((id, kind, a, b, c, d, e, f) => {
       if (kind === 3) return;
       if (kind === 2) {
@@ -1041,7 +1052,7 @@
       try { response = makeResponse(a, b, c, d === null ? null : new Uint8Array(d), e, f); }
       catch (error) { p.reject(error); return; }
       p.resolve(response);
-    }, pendingFetches);
+    }, pendingFetches, fetchTasks);
     lazy.resolve(G, 'Headers', Headers);
     lazy.resolve(G, 'Response', Response);
     lazy.resolve(G, 'fetch', fetch);

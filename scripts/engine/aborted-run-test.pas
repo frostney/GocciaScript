@@ -744,6 +744,43 @@ begin
   end;
 end;
 
+{ an aborted run drops the fetch tasks it left (a data: URL's response, ADR 0284): the engine's next run does not
+  deliver the response, and the old promise stays pending }
+procedure CheckFetchTaskAbort;
+var
+  Engine: TGocciaEngine;
+  RunResult: TGocciaRunResult;
+  StartFetch, Request, Ignored: TValue;
+  ErrorText: UnicodeString;
+begin
+  Engine := TGocciaEngine.Create;
+  try
+    Engine.Capabilities := TGocciaCapabilities.None;
+    if not Engine.PrepareHost(ErrorText) then Check(False, 'fetch host setup: ' + ErrorText);
+    DefineNative(GlobalObj, 'stopRun', @StopRun, 0);
+    RunResult := Engine.Run('setup.js', 'globalThis.startFetch = () => fetch("data:,a");');
+    Check(RunResult.Ok, 'fetch task fixture setup: ' + RunResult.ErrorMessage);
+    Check(GetV(GlobalObj, AtomOf('startFetch'), StartFetch), 'could not read the fetch task fixture');
+    PushRoot(StartFetch);
+    Check(CallValue(RootAt(TempTop - 1), VUndefined, nil, 0, Request), 'could not start a data: fetch');
+    PopRoots(1);
+    PushRoot(Request);
+    try
+      Check(FetchTaskPending, 'setup should have a fetch task waiting');
+      RunResult := Engine.Run('stop.js', 'stopRun();');
+      Check(RunResult.Aborted = gaHostAbort, 'fetch task fixture should abort');
+      Check(not FetchTaskPending, 'abort should drop the waiting fetch task');
+      RunResult := Engine.Run('next.js', 'undefined;');
+      Check(RunResult.Ok and (PromiseStatus(RootAt(TempTop - 1), Ignored) = 0),
+        'the old data: fetch promise should stay pending');
+    finally
+      PopRoots(1);
+    end;
+  finally
+    Engine.Free;
+  end;
+end;
+
 { an aborted run drops the requests still waiting for a worker as well as the running ones, and the engine's next
   run gets its slots: its own request is answered }
 procedure CheckFetchQueueAbort(const AURL: UnicodeString);
@@ -909,6 +946,7 @@ begin
     CheckSyncWaitTimeout;
     CheckAsyncWaitTimeout;
     CheckFinalizationAbort;
+    CheckFetchTaskAbort;
     CheckFailedRun('a script that throws', 'thrown.js',
       'Promise.resolve().then(() => log.push("job")); setTimeout(() => log.push("timer"), 0);' +
       'throw new Error("boom");', 'Error: boom');

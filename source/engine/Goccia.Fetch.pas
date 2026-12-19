@@ -37,6 +37,17 @@ procedure SetFetchPolicy(const Caps: TGocciaCapabilities; MaxResponseBytes: Inte
 procedure DefineFetchNatives(N: TValue);
 { whether a request of this engine is in flight }
 function FetchPending: Boolean;
+{ whether a fetch task waits (WHATWG Fetch, queue a fetch task): the response of a request answered without the
+  network, a data: URL's, which the event loop delivers before it waits on any host work }
+function FetchTaskPending: Boolean;
+{ runs the next fetch task; the caller runs the microtasks it queued. False when script failed or the run ended }
+function RunFetchTask: Boolean;
+{ the waiting fetch tasks dropped: a failed run's, or a failed test unit's (what it left must not run in the next) }
+procedure DiscardFetchTasks;
+{ the count of fetch tasks this engine has queued: DiscardFetchTasksFrom(FetchTaskMark) later drops the ones queued
+  since and still waiting }
+function FetchTaskMark: Int64;
+procedure DiscardFetchTasksFrom(Mark: Int64);
 { the id the next request gets: FetchCancelFrom(FetchMark) later cancels every request started since }
 function FetchMark: Integer;
 { the requests started since Mark stop being waited for, as their signals' aborts stop them (fetchCancel): a test
@@ -228,6 +239,10 @@ threadvar
   Pendings: array of TPendingFetch;
   NextId: Integer;
   SettleFn, PendingCompletions: TValue;
+  { the prelude's fetch tasks, a JS array of functions (fetchRegister's third argument) }
+  FetchTasks: TValue;
+  { the fetch tasks that left the queue, run or dropped: with the queue's length, the count ever queued }
+  FetchTasksGone: Int64;
   RootedGen: Integer;
   { the entries' storage, charged against the memory limit }
   Charge: THeapExternalCharge;
@@ -1232,15 +1247,43 @@ procedure DiscardFetches;
 begin
   FetchCancelFrom(0);
   if SameEngine(RootedGen) and IsObject(PendingCompletions) then DiscardMapEntries(PendingCompletions);
+  DiscardFetchTasks;
 end;
 
-{ fetchRegister(settle): the prelude's settle function, called as settle(id, kind, ...): kind 0 a response
-  (status, statusText, [[name, value]...], body ArrayBuffer or null, url, redirected); 1 a rejection (the
-  error); 2 a signal deadline passed (the signals are observed); 3 nothing (a call the run's interrupt ends) }
+procedure DiscardFetchTasks;
+begin
+  DiscardFetchTasksFrom(FetchTasksGone);
+end;
+
+function FetchTaskMark: Int64;
+begin
+  Result := FetchTasksGone;
+  if IsObject(FetchTasks) then Inc(Result, ArrayLen(ObjOf(FetchTasks)));
+end;
+
+procedure DiscardFetchTasksFrom(Mark: Int64);
+var Keep: Int64; Len: Integer;
+begin
+  if not SameEngine(RootedGen) or not IsObject(FetchTasks) then Exit;
+  Len := ArrayLen(ObjOf(FetchTasks));
+  { the tasks queued before Mark that still wait are the queue's first ones }
+  Keep := Mark - FetchTasksGone;
+  if Keep < 0 then Keep := 0;
+  if Keep >= Len then Exit;
+  Inc(FetchTasksGone, Len - Keep);
+  { Keep is below Len, an Integer }
+  ArraySetLength(ObjOf(FetchTasks), Integer(Keep));
+end;
+
+{ fetchRegister(settle, pending, tasks): the prelude's settle function, called as settle(id, kind, ...): kind 0 a
+  response (status, statusText, [[name, value]...], body ArrayBuffer or null, url, redirected); 1 a rejection (the
+  error); 2 a signal deadline passed (the signals are observed); 3 nothing (a call the run's interrupt ends). tasks:
+  the fetch tasks waiting, an array of functions RunFetchTask takes from the front }
 function Fetch_Register(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
   SettleFn := ArgOf(Args, Argc, 1);
   PendingCompletions := ArgOf(Args, Argc, 2);
+  FetchTasks := ArgOf(Args, Argc, 3);
   Res := VUndefined;
   Result := True;
 end;
@@ -1251,15 +1294,18 @@ begin
   begin
     AddRoot(@SettleFn);
     AddRoot(@PendingCompletions);
+    AddRoot(@FetchTasks);
   end;
   SettleFn := VUndefined;
   PendingCompletions := VUndefined;
+  FetchTasks := VUndefined;
+  FetchTasksGone := 0;
   if MaxResponseBytes <= 0 then MaxResponseBytes := DEFAULT_MAX_RESPONSE_BODY_BYTES;
   PushRoot(N);
   DefineNative(RootAt(TempTop - 1), 'fetchCheck', Fetch_Check, 1);
   DefineNative(RootAt(TempTop - 1), 'fetchStart', Fetch_Start, 5);
   DefineNative(RootAt(TempTop - 1), 'fetchCancel', Fetch_Cancel, 1);
-  DefineNative(RootAt(TempTop - 1), 'fetchRegister', Fetch_Register, 2);
+  DefineNative(RootAt(TempTop - 1), 'fetchRegister', Fetch_Register, 3);
   PopRoots(1);
 end;
 
@@ -1273,6 +1319,11 @@ begin
   Result := False;
 end;
 
+function FetchTaskPending: Boolean;
+begin
+  Result := IsObject(FetchTasks) and (ArrayLen(ObjOf(FetchTasks)) > 0);
+end;
+
 { calls the settle function with A, passed from root slots, which a collection inside the call updates (A's values
   are rooted by the caller until then) }
 function Settle(const A: array of TValue): Boolean;
@@ -1283,6 +1334,24 @@ begin
   for I := 0 to High(A) do PushRoot(A[I]);
   Result := CallValue(SettleFn, VUndefined, @TempRoots[Base], Length(A), R);
   PopRoots(TempTop - Base);
+end;
+
+function RunFetchTask: Boolean;
+var E: PValueArray; T, R: TValue;
+begin
+  Result := True;
+  if not FetchTaskPending then Exit;
+  { taken off the queue before any script runs, so the count of the tasks gone holds whatever ends the call (a
+    test's deadline: DiscardFetchTasksFrom) }
+  E := ObjOf(FetchTasks)^.Elements;
+  T := E^.Data[0];
+  Move(E^.Data[1], E^.Data[0], (E^.Len - 1) * SizeOf(TValue));
+  ArraySetLength(ObjOf(FetchTasks), E^.Len - 1);
+  Inc(FetchTasksGone);
+  if not IsCallable(T) then Exit;
+  PushRoot(T);
+  Result := CallValue(RootAt(TempTop - 1), VUndefined, nil, 0, R);
+  PopRoots(1);
 end;
 
 { the host of a denied scope (HTTPDestinationScope): without its port, an IPv6 literal without its brackets }
@@ -1591,6 +1660,7 @@ var I: Integer; W: TFetchWorker; Listed: TList;
 begin
   SettleFn := VUndefined;
   PendingCompletions := VUndefined;
+  FetchTasks := VUndefined;
   { the transport goes with its engine: a pooled thread's next engine installs its own }
   Transport := nil;
   { so does a URL fetchCheck kept for a fetch() that never started }

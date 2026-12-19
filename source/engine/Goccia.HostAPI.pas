@@ -4157,7 +4157,7 @@ function RunEventLoopIn(Intervals: Boolean): Boolean; forward;
   ['timeout'] once the deadline ended it. A file deadline sooner than ms stays the one in force, and ends the run. }
 function Test_CallWithin(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Ms, Outer, Elapsed: Int64; NoOuter, Binding, Ok: Boolean; Start: QWord; R, E: TValue; Status: UnicodeString;
-  Mark: Integer; HostMark: QWord; Work: TEmbedderWork;
+  Mark: Integer; TaskMark: Int64; HostMark: QWord; Work: TEmbedderWork;
 begin
   if (Argc < 1) or not IsCallable(Args[1]) then Exit(ThrowTypeError('callWithin needs a function'));
   Ms := 0;
@@ -4167,6 +4167,7 @@ begin
   Binding := (Ms > 0) and (NoOuter or (Ms < Outer));
   if Binding then LimitsSetDeadline(Ms);
   Mark := FetchMark;
+  TaskMark := FetchTaskMark;
   Work := EmbedderWork;
   HostMark := 0;
   if Work <> nil then HostMark := Work.Mark;
@@ -4190,6 +4191,8 @@ begin
       PopRoots(1);
       Exit(False);
     end;
+    { nor are the fetch tasks it queued run in the next test (ADR 0284); the ones queued before it stay }
+    DiscardFetchTasksFrom(TaskMark);
     if (Work <> nil) and (Work = EmbedderWork) then Work.DiscardFrom(HostMark);
     Status := 'timeout';
   end
@@ -4276,10 +4279,11 @@ begin
   Result := True;
 end;
 
-{ work.discard(): the queued jobs dropped (what a failed unit left must not run in the next one) }
+{ work.discard(): the queued jobs and fetch tasks dropped (what a failed unit left must not run in the next one) }
 function Work_Discard(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
   DiscardJobs;
+  DiscardFetchTasks;
   Res := VUndefined;
   Result := True;
 end;
@@ -4519,6 +4523,20 @@ begin
   if Due - Now_ < Result then Result := Due - Now_;
 end;
 
+{ Goccia.Modules' ModuleHostTaskHook: a globals module's top-level await can wait on a fetch task (a data: URL's
+  response), which needs no event loop turn }
+function RunModuleFetchTask(out Ran: Boolean): Boolean;
+begin
+  Ran := FetchTaskPending;
+  if Ran then Result := RunFetchTask else Result := True;
+end;
+
+{ the async waits' loop returns to the event loop for embedder work or a fetch task (a reaction it ran queued one) }
+function HostWorkOrFetchTaskPending: Boolean;
+begin
+  Result := EmbedderWorkPending or FetchTaskPending;
+end;
+
 function RunEventLoopIn(Intervals: Boolean): Boolean;
 var R: TValue; A: array[0..3] of TValue; Due, Cap: QWord; HostPending, TimersIdle: Boolean; IdleCounter: Int64;
 begin
@@ -4531,19 +4549,34 @@ begin
   begin
     if not RunMicrotasks then Exit(False);
     { an interval whose callback and microtasks have run counts as started again now, before another host job
-      (a FinalizationRegistry cleanup, a fetch, embedder work) can start a timer ahead of it }
+      (a fetch task, a FinalizationRegistry cleanup, a fetch, embedder work) can start a timer ahead of it }
     if IsObject(TimerRearmed) and (ArrayLen(ObjOf(TimerRearmed)) > 0) and IsCallable(SettleTimersV) and
       not CallValue(SettleTimersV, VUndefined, nil, 0, R) then Exit(False);
+    { a fetch task (WHATWG Fetch, queue a fetch task): the response of a request answered without the network, a
+      data: URL's, one task at a time, before the loop waits on any host work, so it waits on no network request,
+      async wait or embedder work; like a fetch that finished, it comes before the timers. Each wait below returns
+      here once a fetch task is queued. A test file's job that threw took the fetch tasks queued before it with it,
+      as it takes the timers }
+    if JobErrorDropsFetchTasks then
+    begin
+      JobErrorDropsFetchTasks := False;
+      DiscardFetchTasks;
+    end;
+    if FetchTaskPending then
+    begin
+      if not RunFetchTask then Exit(False);
+      Continue;
+    end;
     HostPending := EmbedderWorkPending;
     if HostPending then
     begin
       if not PumpEmbedderWork(0) or not RunMicrotasks then Exit(False);
-      if not EmbedderWorkPending then Continue;
+      if FetchTaskPending or not EmbedderWorkPending then Continue;
       { while an embedder can make progress, take only ready built-in work before returning to it }
       PumpAsyncWaits;
       if not RunMicrotasks then Exit(False);
       if FetchPending and (not FetchPump(True, GetTickCount64) or not RunMicrotasks) then Exit(False);
-      if not EmbedderWorkPending then Continue;
+      if FetchTaskPending or not EmbedderWorkPending then Continue;
     end
     { async waits and fetches both pending: the waits that fell due settle, then the fetches are waited for until
       the next wait's timeout, so neither holds the other up }
@@ -4551,7 +4584,7 @@ begin
     begin
       PumpAsyncWaits;
       if not RunMicrotasks then Exit(False);
-      if EmbedderWorkPending then Continue;
+      if FetchTaskPending or EmbedderWorkPending then Continue;
       if not FetchPending then Continue;
       Due := NextAsyncDeadline;
       Cap := GetTickCount64 + 50;
@@ -4561,8 +4594,8 @@ begin
     end
     else
     begin
-      if not RunHostLoop(@EmbedderWorkPending) then Exit(False);
-      if EmbedderWorkPending then Continue;
+      if not RunHostLoop(@HostWorkOrFetchTaskPending) then Exit(False);
+      if EmbedderWorkPending or FetchTaskPending then Continue;
     end;
     { a FinalizationRegistry's cleanup: one job (one dead cell) at a time, the microtasks it queues before the
       next (9.13 HostEnqueueFinalizationRegistryCleanupJob) }
@@ -4653,6 +4686,7 @@ begin
     DiscardRejections;
     TakeJobErrors;
     JobErrorDropsTimers := False;
+    JobErrorDropsFetchTasks := False;
     if SameEngine(EventLoopRootedGen) then
     begin
       if IsObject(TimerQueue) then DiscardMapEntries(TimerQueue);
@@ -4936,6 +4970,7 @@ initialization
   RegisterThreadvarCleanup(@GocciaHostAPIThreadvarCleanup);
   { a module load failure records the path its missing module resolved to }
   TakeLoadFailureResolved := @TakeResolveCandidate;
+  ModuleHostTaskHook := @RunModuleFetchTask;
   { SysUtils fills TrueBoolStrs and FalseBoolStrs on the first BoolToStr(B, True), without a lock: fill them here, on
     the main thread before any engine thread starts, so every later call only reads them }
   BoolToStr(True, True);

@@ -179,12 +179,15 @@
     try { run(t); } catch (e) { if (parked === null) parked = { error: e }; }
     return true;
   }
-  // the test runner, after a test body: its timers in due order, its intervals with them while another timer is
-  // pending, leftovers dropped. Under fake timers, installed before the drain or by one of its callbacks, it runs only
-  // the host timers, which the fake members do not reach: the faked ones are the fake timers' API's to run
+  // the test runner, after a test body: its fetch tasks (a data: URL's response, ADR 0284) and timers, the fetch tasks
+  // first as the event loop runs them, its intervals with the timers while another timer is pending, leftovers
+  // dropped. Under fake timers, installed before the drain or by one of its callbacks, it runs only the host timers,
+  // which the fake members do not reach: the faked ones are the fake timers' API's to run
   async function drainTest() {
     budget = LOOP_LIMIT;
     for (let i = 0; i < LOOP_LIMIT; i++) {
+      const tasks = shared.fetchTasks;
+      if (tasks !== undefined && tasks.pending()) { await tasks.settled(); continue; }
       const t = earliest(Infinity, fake || oneShotPending(), fake);
       if (t === undefined) break;
       try { run(t); } catch (e) { if (parked === null) parked = { error: e }; }
