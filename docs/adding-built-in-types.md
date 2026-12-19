@@ -235,6 +235,11 @@ so it reads no prototype and a build registers nothing for it
 - **Globals.** Bind each global a function body uses at the top: `const { TypeError, String } = G;`, or a
   renamed local (`var TypeErr = TypeError`). Capture static functions too (`var ObjectKeys = Object.keys`,
   `MathFloor = Math.floor`): `Math.floor(x)` reads `floor` from the live `Math`.
+- **Regular expressions.** Match with the host's `n.regexpExec(re, s)` (`intl.js`: its `regexpExec` argument), which
+  is `RegExp.prototype.exec` without recording the match in `RegExp.$1`, `lastMatch` and the other legacy statics,
+  or loop over code units. A built-in's own match must not replace the script's last match
+  ([ADR 0283](adr/0283-built-in-regexp-matches-leave-the-legacy-statics-alone.md)); `regexp.js`, which matches for
+  the script, is the exception.
 - **Prototype methods.** Capture each one uncurried and call it with the receiver first:
   `var uncurryThis = Function.prototype.bind.bind(Function.prototype.call);`
   `var StringPrototypeSlice = uncurryThis(String.prototype.slice);` then `StringPrototypeSlice(s, 1, 2)`. Getters

@@ -379,11 +379,11 @@ covers its suites (`TGocciaEngine.RunTests`); `--test-timeout` runs each test bo
 a native (`callWithin`) under a deadline of its own, so a test that runs out fails with `TIMEOUT after Nms` and the
 next one runs. Host work is attributed as the old library does: a rejection or a throwing job a describe body, hook
 or test left fails that unit (`Goccia.Promise` rejection marks, recorded job errors), a failed hook gives up the timers
-and jobs it left, and work left after the last test still runs. `--describe-timeout` bounds each describe callback
-through the same native. The console report's per-test lines (`❌`, `⏸️`, `📝`) and each failure's wording follow
-the old library; a test function's frames count from its own frame for `--max-stack` (`Goccia.VM` `CallRebased`), and a
-test's `import()` resolves through its file's resolver. Globals and virtual modules apply as in GocciaRunner
-(`Goccia.CLI.FileEngine`). Not yet supported: `.gbc` test files.
+and jobs it left, and work left after the last test still runs: an exception it throws or a rejection it leaves fails
+the file. `--describe-timeout` bounds each describe callback through the same native. The console report's per-test
+lines (`❌`, `⏸️`, `📝`) and each failure's wording follow the old library; a test function's frames count from its own
+frame for `--max-stack` (`Goccia.VM` `CallRebased`), and a test's `import()` resolves through its file's resolver.
+Globals and virtual modules apply as in GocciaRunner (`Goccia.CLI.FileEngine`). Not yet supported: `.gbc` test files.
 
 ### Heap snapshots
 

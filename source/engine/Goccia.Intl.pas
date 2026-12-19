@@ -52,7 +52,7 @@ implementation
 
 uses
   SysUtils, Math, Goccia.Core, Goccia.Instructions, Goccia.VM, Goccia.Snapshot, IntlTypes, BCP47, IntlLocaleResolver,
-  IntlICU, Goccia.Intl.CLDRData, Goccia.Temporal.TimeZone, Goccia.Temporal, Goccia.Builtins, TextSemantics, Goccia.LazySetup;
+  IntlICU, Goccia.Intl.CLDRData, Goccia.Temporal.TimeZone, Goccia.Temporal, Goccia.Builtins, TextSemantics, Goccia.LazySetup, Goccia.RegExpV;
 
 {$I Goccia.Intl.inc}
 
@@ -598,7 +598,7 @@ begin
 end;
 
 procedure InitIntl;
-var T: PFuncTemplate; Err: UnicodeString; Clo, Fn, R: TValue; CA: array[0..4] of TValue; Ok: Boolean; Mark: Integer;
+var T: PFuncTemplate; Err: UnicodeString; Clo, Fn, R: TValue; CA: array[0..5] of TValue; Ok: Boolean; Mark: Integer;
 begin
   Mark := LazyMark;
   CaseMapHook := @IntlCaseMap;
@@ -609,13 +609,15 @@ begin
   PushRoot(NewNativeFunction(Intl_Op, 'intlOp', 8));
   PushRoot(NewNativeFunction(MarkIntrinsicClass, 'markIntrinsic', 1));
   PushRoot(LazyNatives);
+  PushRoot(NewNativeFunction(RegExpInternalExec, 'regexpExec', 2));
   CA[0] := GlobalObj;
-  CA[1] := RootAt(TempTop - 3);
-  CA[2] := RootAt(TempTop - 2);
+  CA[1] := RootAt(TempTop - 4);
+  CA[2] := RootAt(TempTop - 3);
   CA[3] := TemporalInternals;
-  CA[4] := RootAt(TempTop - 1);
-  Ok := CallValue(RootAt(TempTop - 4), VUndefined, @CA[0], 5, R);
-  PopRoots(3);
+  CA[4] := RootAt(TempTop - 2);
+  CA[5] := RootAt(TempTop - 1);
+  Ok := CallValue(RootAt(TempTop - 5), VUndefined, @CA[0], 6, R);
+  PopRoots(4);
   { the build now in eager mode (Goccia.LazySetup) }
   if Ok then Ok := LazyFinishInstall(Mark);
   if not Ok then
