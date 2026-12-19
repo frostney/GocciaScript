@@ -1,0 +1,9 @@
+{
+  "ｆ": "fullwidth",
+  "𝒳": "script x",
+  "a": "ascii",
+  "z": "last ascii",
+  "\ue000": "private use",
+  "😀": "emoji",
+  "\ufffd!": "replacement"
+}

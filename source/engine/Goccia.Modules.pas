@@ -1730,11 +1730,6 @@ begin
   end;
 end;
 
-function CodeUnitOrder(L: TStringList; A, B: Integer): Integer;
-begin
-  if L[A] < L[B] then Result := -1 else if L[A] > L[B] then Result := 1 else Result := 0;
-end;
-
 function ClosedCell(V: TValue): TValue;
 var U: PUpval;
 begin
@@ -1747,6 +1742,50 @@ begin
 end;
 
 function CellOf(const R: TResolution): TValue; forward;
+
+{ 10.4.6.12 ModuleNamespaceCreate step 6: E's [key, cell] pairs in the code unit order of their keys, which is the
+  order NSLookup's search needs (StrCompare) and not the order of the names' UTF-8 bytes: a name that starts above
+  U+FFFF has a surrogate first and sorts before one that starts in U+E000 to U+FFFF. A heap sort in place: it
+  allocates nothing, so no collection runs while it holds E, and it only moves values E already holds, so it needs
+  no write barrier. }
+procedure SortNamespacePairs(E: PValueArray);
+var Count, First, Last: Integer;
+
+  function KeyBefore(A, B: Integer): Boolean;
+  begin
+    Result := StrCompare(PStr(PtrOf(E^.Data[A * 2])), PStr(PtrOf(E^.Data[B * 2]))) < 0;
+  end;
+
+  procedure SwapPairs(A, B: Integer);
+  var V: TValue;
+  begin
+    V := E^.Data[A * 2]; E^.Data[A * 2] := E^.Data[B * 2]; E^.Data[B * 2] := V;
+    V := E^.Data[A * 2 + 1]; E^.Data[A * 2 + 1] := E^.Data[B * 2 + 1]; E^.Data[B * 2 + 1] := V;
+  end;
+
+  { the pair at Root sinks until neither child comes after it, within the pairs up to Last }
+  procedure SiftDown(Root, Last: Integer);
+  var Child: Integer;
+  begin
+    while Root * 2 + 1 <= Last do
+    begin
+      Child := Root * 2 + 1;
+      if (Child < Last) and KeyBefore(Child, Child + 1) then Inc(Child);
+      if not KeyBefore(Root, Child) then Exit;
+      SwapPairs(Root, Child);
+      Root := Child;
+    end;
+  end;
+
+begin
+  Count := E^.Len div 2;
+  for First := Count div 2 - 1 downto 0 do SiftDown(First, Count - 1);
+  for Last := Count - 1 downto 1 do
+  begin
+    SwapPairs(0, Last);
+    SiftDown(0, Last - 1);
+  end;
+end;
 
 { 16.2.1.10 GetModuleNamespace / 10.4.6.12 ModuleNamespaceCreate }
 function GetNamespace(M: TModRec): TValue;
@@ -1772,8 +1811,7 @@ begin
     ObjOf(RootAt(Base))^.OFlags := ObjOf(RootAt(Base))^.OFlags or 8;   { not extensible }
     ObjOf(RootAt(Base))^.Shape := ShapeFork(ObjOf(RootAt(Base))^.Shape);   { its own shape: no inline cache shares it }
     SetRoot(M, rNS, RootAt(Base));
-    { the unambiguous names, in code unit order (TStringList.Sort compares with the locale: sorted by hand) }
-    Names.CustomSort(CodeUnitOrder);
+    { the unambiguous names with their cells, then in code unit order }
     for I := 0 to Names.Count - 1 do
     begin
       R := Resolve(M, Names[I]);
@@ -1781,6 +1819,7 @@ begin
       ArrayPush(ObjOf(RootAt(Base + 1)), MkPtr(AtomOf(Names[I])));
       ArrayPush(ObjOf(RootAt(Base + 1)), CellOf(R));
     end;
+    SortNamespacePairs(ObjOf(RootAt(Base + 1))^.Elements);
     Result := RootAt(Base);
   finally
     PopRoots(TempTop - Base);
