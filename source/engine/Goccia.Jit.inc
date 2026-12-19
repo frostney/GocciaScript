@@ -343,6 +343,8 @@ var
   JitFsCurNewTarget, JitFsNativeData, JitFsNativeSelf, JitFsMegaICTab, JitFsInterrupt, JitFsGCEpoch: PtrInt;
   JitFsArrayProto, JitFsObjectProto, JitFsHandlers, JitFsHandlerTop, JitFsOpenUpvals, JitFsOpenCount: PtrInt;
   JitFsInstrCounted, JitFsCoverageOn, JitFsProfileOn, JitFsFunctionProto, JitFsHIFPShape: PtrInt;
+  JitFsGeneratorProto, JitFsIteratorProto, JitFsIterSelf, JitFsGIShapeGP, JitFsGIShapeIP, JitFsGISlotGP, JitFsGISlotIP,
+    JitFsGIOkGP, JitFsGIOkIP, JitFsMapIterNext: PtrInt;
 
 function JitFsBase: PtrUInt; assembler; nostackframe;
 asm
@@ -3603,6 +3605,7 @@ var Saved: Pointer; A, B, C: Integer; CU: Cardinal; Op: TOp; L1, L2, L3, L4, L5,
   JmpFixFalse, JmpFixFalse2, JmpFixTrue, JmpFixTrue2: Integer;
   JNum1, JNum2, JUnd1, JUnd2, JObj1, JObj2, JBool1, JBool2, JStr, JFn: Integer;
   LF: array[0..5] of Integer; LT: array[0..3] of Integer; K: Integer;
+  LMap, LDn0, LDn1, LFound, LLoop, KR, VR, TR: Integer;
 begin
   Op := TOp(I and $FF);
   A := (I shr 8) and $FFFF;
@@ -4442,7 +4445,68 @@ begin
       end;
     opSetFnName: EmitHelper(@JH_SetFnName, PC, I);
     opDefPropC: EmitHelper(@JH_DefPropComputed, PC, I);
-    opGetIter: EmitHelper(@JH_GetIter, PC, I);
+    opGetIter:
+      begin
+        { JH_GetIter's generator case in line (GenIterationIntact's checks): the generator's shape with no own
+          properties, not a dictionary, its prototype an object with no own properties whose prototype is
+          %GeneratorPrototype%; that prototype's next and %IteratorPrototype%'s @@iterator the intrinsics, through
+          GenIterationIntact's cached slots (another shape, a slot past the inline ones, one realm or anything
+          else the helper, which also caches them) }
+        MovRM(jAX, jBX, B * 8);
+        AluRR($31, jAX, jR13, True);
+        MovRR(jDX, jAX);
+        ShiftRI(5, jDX, 48, True);
+        JccExit(ccNE, PC);
+        CmpBMI(jAX, 4, ckObject); JccExit(ccNE, PC);
+        CmpBMI(jAX, PtrInt(@PObj(nil)^.OKind), okGenerator); JccExit(ccNE, PC);
+        MovRI(jDX, QWord(PtrUInt(@MultiRealmAny)));
+        CmpBMI(jDX, 0, 0); JccExit(ccNE, PC);
+        { the generator's shape, then its prototype's }
+        for K := 0 to 1 do
+        begin
+          MovRM(jDX, jAX, PtrInt(@PObj(nil)^.Shape));
+          Mov32RM(jCX, jDX, PtrInt(@PShape(nil)^.Count));
+          AluRR($85, jCX, jCX, False); JccExit(ccNE, PC);
+          CmpBMI(jDX, PtrInt(@PShape(nil)^.IsDict), 0); JccExit(ccNE, PC);
+          MovRM(jAX, jDX, PtrInt(@PShape(nil)^.Proto));
+          if K = 0 then
+          begin
+            AluRR($31, jAX, jR13, True);
+            MovRR(jCX, jAX);
+            ShiftRI(5, jCX, 48, True);
+            JccExit(ccNE, PC);
+            CmpBMI(jAX, 4, ckObject); JccExit(ccNE, PC);
+          end
+          else
+          begin
+            MovRFs(jCX, JitFsGeneratorProto);
+            AluRR($39, jAX, jCX, True); JccExit(ccNE, PC);
+          end;
+        end;
+        { %GeneratorPrototype%.next, then %IteratorPrototype%[@@iterator] }
+        for K := 0 to 1 do
+        begin
+          if K = 0 then MovRFs(jAX, JitFsGeneratorProto) else MovRFs(jAX, JitFsIteratorProto);
+          AluRR($31, jAX, jR13, True);
+          MovRM(jDX, jAX, PtrInt(@PObj(nil)^.Shape));
+          CmpBMI(jDX, PtrInt(@PShape(nil)^.IsDict), 0); JccExit(ccNE, PC);
+          MovRFs(jCX, IfThen(K = 0, JitFsGIShapeGP, JitFsGIShapeIP));
+          AluRR($39, jDX, jCX, True); JccExit(ccNE, PC);
+          Mov32RFs(jCX, IfThen(K = 0, JitFsGIOkGP, JitFsGIOkIP));
+          AluRI(4, jCX, $FF, False); JccExit(ccE, PC);
+          Mov32RFs(jDX, IfThen(K = 0, JitFsGISlotGP, JitFsGISlotIP));
+          MovzxWRM(jCX, jAX, PtrInt(@PObj(nil)^.InlineCap));
+          AluRR($39, jDX, jCX, False); JccExit(ccAE, PC);
+          MovRMIdx(jCX, jAX, jDX, PtrInt(@PObj(nil)^.Slots));
+          MovRFs(jDX, IfThen(K = 0, JitFsGenNext, JitFsIterSelf));
+          AluRR($39, jCX, jDX, True); JccExit(ccNE, PC);
+        end;
+        { the generator itself, its next the intrinsic }
+        MovRM(jAX, jBX, B * 8);
+        MovRFs(jDX, JitFsGenNext);
+        MovMR(jBX, A * 8, jAX);
+        MovMR(jBX, (A + 1) * 8, jDX);
+      end;
     opForIn, opIn, opArrPush, opArrHole, opClose, opToStr, opRegExp, opPrivIn:
       EmitHelper(@JH_Misc, PC, I);
     opGetPriv, opSetPriv:
@@ -4882,6 +4946,73 @@ begin
         MovzxBRM(jDX, jAX, PtrInt(@PObj(nil)^.OKind));
         AluRI(7, jDX, okIterator, False);
         L5 := JccFwd(ccNE);
+        if JitPairPC = PC then
+        begin
+          { JH_IterNextPair's step in line: a Map's entries iterator (kind 7) with the intrinsic next, no clear since
+            its last step and its list not moved; past the end the iterator let go and the jump taken, else
+            ArrDestrIntact (the destructuring's intrinsics) asked and the entry put into the destructuring's
+            registers, on at PC + 6. Anything else, or ArrDestrIntact false, the helper's, before any write but
+            the iterator's own index moved to the entry found, where its next step finds it again }
+          MovzxBRM(jDX, jAX, PtrInt(@PObj(nil)^.OFlags));
+          AluRI(7, jDX, 7, False);
+          LMap := JccFwd(ccNE);
+          MovRM(jCX, jBX, (B + 1) * 8);
+          MovRFs(jDX, JitFsMapIterNext);
+          AluRR($39, jCX, jDX, True);
+          JccExit(ccNE, PC);
+          MovRM(jCX, jAX, PtrInt(@PObj(nil)^.Aux1));
+          MovRI(jDX, VUndefined);
+          AluRR($39, jCX, jDX, True);
+          LDn0 := JccFwd(ccE);
+          AluRR($31, jCX, jR13, True);                                  { the Map }
+          Mov32RM(jDX, jAX, PtrInt(@PObj(nil)^.Pad));
+          Cmp32RM(jDX, jCX, PtrInt(@PObj(nil)^.Pad));
+          JccExit(ccNE, PC);
+          MovRM(jSI, jAX, PtrInt(@PObj(nil)^.Aux2));
+          AluRR($31, jSI, jR13, True);                                  { its entries }
+          TestBMI(jSI, PtrInt(@PValueArray(nil)^.Hdr.Extra), MEL_FORWARD);
+          JccExit(ccNE, PC);
+          Mov32RM(jDX, jAX, PtrInt(@PObj(nil)^.Native));                { the index }
+          MovRI(jR8, VHole);
+          LLoop := JitLen;
+          Cmp32RM(jDX, jSI, PtrInt(@PValueArray(nil)^.Len));
+          LDn1 := JccFwd(ccGE);
+          MovRMIdx(jDI, jSI, jDX, PtrInt(@PValueArray(nil)^.Data));
+          AluRR($39, jDI, jR8, True);
+          LFound := JccFwd(ccNE);
+          AluRI(0, jDX, 2, False);
+          JB($E9); JD(Cardinal(LLoop - (JitLen + 4)));                  { jmp the loop }
+          PatchHere(LFound);
+          MovMR(jAX, PtrInt(@PObj(nil)^.Native), jDX);
+          CallAbs(@ArrDestrIntact);
+          JB($84); JB($C0);                                             { test al, al }
+          JccExit(ccE, PC);
+          MovRM(jAX, jBX, B * 8);
+          AluRR($31, jAX, jR13, True);
+          Mov32RM(jDX, jAX, PtrInt(@PObj(nil)^.Native));
+          MovRM(jSI, jAX, PtrInt(@PObj(nil)^.Aux2));
+          AluRR($31, jSI, jR13, True);
+          MovRR(jCX, jDX);
+          AluRI(0, jCX, 2, True);
+          MovMR(jAX, PtrInt(@PObj(nil)^.Native), jCX);
+          TR := InsA(T^.Code[PC + 2]); KR := InsA(T^.Code[PC + 3]); VR := InsA(T^.Code[PC + 5]);
+          MovRMIdx(jDI, jSI, jDX, PtrInt(@PValueArray(nil)^.Data));
+          MovMR(jBX, KR * 8, jDI);
+          MovRMIdx(jDI, jSI, jDX, PtrInt(@PValueArray(nil)^.Data) + 8);
+          MovMR(jBX, VR * 8, jDI);
+          MovRI(jDI, TAG_INT or 1);
+          MovMR(jBX, TR * 8, jDI);
+          JmpPC(PC + 6);
+          { done: the iterator holds neither the Map nor its list, R[B] undefined, the loop's exit }
+          PatchHere(LDn0); PatchHere(LDn1);
+          MovRI(jDX, VUndefined);
+          MovMR(jAX, PtrInt(@PObj(nil)^.Aux1), jDX);
+          MovMR(jAX, PtrInt(@PObj(nil)^.Aux2), jDX);
+          Mov64MI(jAX, PtrInt(@PObj(nil)^.Native), 0);
+          MovMR(jBX, B * 8, jDX);
+          JmpPC(PC + 1 + C);
+          PatchHere(LMap);
+        end;
         MovzxBRM(jDX, jAX, PtrInt(@PObj(nil)^.OFlags));
         AluRR($85, jDX, jDX, False);
         JccExit(ccNE, PC);
@@ -5061,6 +5192,7 @@ begin
       JitSlow := @JH_Arith;
     opSEq, opSNe, opEq, opNe, opLt, opLe, opGt, opGe: JitSlow := @JH_Compare;
     opInstanceof: JitSlow := @JH_InstanceOf;
+    opGetIter: JitSlow := @JH_GetIter;
     opIterNext:
       begin
         if JitPairPC = PC then JitSlow := @JH_IterNextPair else JitSlow := @JH_IterNext;
@@ -7900,6 +8032,16 @@ begin
   JitFsInstrCounted := PtrInt(PtrUInt(@InstrCounted) - JitFsBase);
   JitFsFunctionProto := PtrInt(PtrUInt(@FunctionProto) - JitFsBase);
   JitFsHIFPShape := PtrInt(PtrUInt(@HIFPShape) - JitFsBase);
+  JitFsGeneratorProto := PtrInt(PtrUInt(@GeneratorProto) - JitFsBase);
+  JitFsIteratorProto := PtrInt(PtrUInt(@IteratorProto) - JitFsBase);
+  JitFsIterSelf := PtrInt(PtrUInt(@IterSelfFn) - JitFsBase);
+  JitFsGIShapeGP := PtrInt(PtrUInt(@GIShapeGP) - JitFsBase);
+  JitFsGIShapeIP := PtrInt(PtrUInt(@GIShapeIP) - JitFsBase);
+  JitFsGISlotGP := PtrInt(PtrUInt(@GISlotGP) - JitFsBase);
+  JitFsGISlotIP := PtrInt(PtrUInt(@GISlotIP) - JitFsBase);
+  JitFsGIOkGP := PtrInt(PtrUInt(@GIOkGP) - JitFsBase);
+  JitFsGIOkIP := PtrInt(PtrUInt(@GIOkIP) - JitFsBase);
+  JitFsMapIterNext := PtrInt(PtrUInt(@MapIterNextFn) - JitFsBase);
   JitFsCoverageOn := PtrInt(PtrUInt(@CoverageOn) - JitFsBase);
   JitFsProfileOn := PtrInt(PtrUInt(@ProfileOn) - JitFsBase);
   { the code's fs-relative loads take a signed 32-bit displacement }
@@ -7913,7 +8055,11 @@ begin
      (Abs(JitFsObjectProto) > $7FFFFFF0) or (Abs(JitFsHandlers) > $7FFFFFF0) or (Abs(JitFsHandlerTop) > $7FFFFFF0) or
      (Abs(JitFsOpenUpvals) > $7FFFFFF0) or (Abs(JitFsOpenCount) > $7FFFFFF0) or
      (Abs(JitFsInstrCounted) > $7FFFFFF0) or (Abs(JitFsCoverageOn) > $7FFFFFF0) or (Abs(JitFsProfileOn) > $7FFFFFF0) or
-     (Abs(JitFsFunctionProto) > $7FFFFFF0) or (Abs(JitFsHIFPShape) > $7FFFFFF0) then
+     (Abs(JitFsFunctionProto) > $7FFFFFF0) or (Abs(JitFsHIFPShape) > $7FFFFFF0) or
+     (Abs(JitFsGeneratorProto) > $7FFFFFF0) or (Abs(JitFsIteratorProto) > $7FFFFFF0) or (Abs(JitFsIterSelf) > $7FFFFFF0) or
+     (Abs(JitFsGIShapeGP) > $7FFFFFF0) or (Abs(JitFsGIShapeIP) > $7FFFFFF0) or (Abs(JitFsGISlotGP) > $7FFFFFF0) or
+     (Abs(JitFsGISlotIP) > $7FFFFFF0) or (Abs(JitFsGIOkGP) > $7FFFFFF0) or (Abs(JitFsGIOkIP) > $7FFFFFF0) or
+     (Abs(JitFsMapIterNext) > $7FFFFFF0) then
     JitEnabled := 0;
   if JitEnabled < 0 then
     if GetEnvironmentVariable('GOCCIA_JIT') = '0' then JitEnabled := 0 else JitEnabled := 1;   { on unless GOCCIA_JIT=0 }
