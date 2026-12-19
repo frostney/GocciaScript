@@ -479,6 +479,44 @@ export function verifyModuleNameLookupBound(): void {
     const refused: Record<string, number> = JSON.parse(readFileSync(output, "utf-8")).compile.counters;
     if (!(refused.moduleNameProbes > 0) || refused.moduleNameProbes > over * 4)
       throw new Error(`a module of ${over} exported constants must be refused after comparing names in proportion to their count, got ${refused.moduleNameProbes} probes`);
+    // Where the lookups are recorded, in one fixed program: the searches of a
+    // module's collection are in its `<module>` record, the two searches at
+    // each use of an imported name in the record of the function that holds
+    // the use, and the loader's searches in the totals only.
+    const placed = join(tmp, "placement");
+    mkdirSync(placed);
+    writeFileSync(join(placed, "dep.mjs"), "export const a = 1;\nexport const b = 2;\n");
+    writeFileSync(join(placed, "main.mjs"), 'import { a, b } from "./dep.mjs";\nconst f = () => a + a;\nconst g = () => b;\nconsole.log(f() + g());\n');
+    const placedOutput = join(placed, "profile.json");
+    const placedProc = Bun.spawnSync([resolve(RUNNER), join(placed, "main.mjs"), "--profile=compile", `--profile-output=${placedOutput}`],
+      { stdout: "pipe", stderr: "pipe", timeout: 120_000 });
+    if (placedProc.exitCode !== 0 || placedProc.stdout.toString().split("\n")[0] !== "4")
+      throw new Error(`the placement program must print 4, got exit ${placedProc.exitCode}: ${placedProc.stdout.toString().slice(0, 200)}${placedProc.stderr.toString().slice(0, 200)}`);
+    const profile = JSON.parse(readFileSync(placedOutput, "utf-8")).compile;
+    type FunctionRecord = { name: string; sourceFile: string; counters: Record<string, number> };
+    const records: FunctionRecord[] = profile.functions;
+    const lookupsOf = (name: string, file: string): number => {
+      const found = records.filter((record) => record.name === name && record.sourceFile.endsWith(file) && record.counters.moduleNameLookups > 0);
+      if (found.length !== 1)
+        throw new Error(`the placement profile must hold one record of ${name} in ${file} with module-name lookups, got ${found.length}`);
+      return found[0].counters.moduleNameLookups;
+    };
+    const got = {
+      f: lookupsOf("f", "main.mjs"),
+      g: lookupsOf("g", "main.mjs"),
+      main: lookupsOf("<module>", "main.mjs"),
+      dep: lookupsOf("<module>", "dep.mjs"),
+    };
+    // f uses a twice and g uses b once, two searches each; main.mjs adds two
+    // imports and names console, which no scope declares; dep.mjs adds two
+    // exports, three searches each
+    const want = { f: 4, g: 2, main: 3, dep: 6 };
+    if (JSON.stringify(got) !== JSON.stringify(want))
+      throw new Error(`module-name lookups must be recorded where the code that made them is: expected ${JSON.stringify(want)}, got ${JSON.stringify(got)}`);
+    const recorded = records.reduce((sum, record) => sum + (record.counters.moduleNameLookups ?? 0), 0);
+    const total: number = profile.counters.moduleNameLookups;
+    if (recorded !== want.f + want.g + want.main + want.dep || !(total > recorded))
+      throw new Error(`the loader's module-name lookups must be in the totals only: the records hold ${recorded}, the totals ${total}`);
   } finally {
     clean(tmp);
   }

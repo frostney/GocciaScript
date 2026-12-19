@@ -86,8 +86,10 @@ type
     function FindLocalExport(const Name: UnicodeString; out Probes: Integer): Integer;
     function FindIndirectExport(const Name: UnicodeString; out Probes: Integer): Integer;
   private
-    FLocalIndex, FIndirectIndex: TDictionary<UnicodeString, Integer>;
-    { the array each table was built from: one assigned or grown since is indexed again }
+    FLocalIndex, FIndirectIndex: TOrderedStringMap<Integer>;
+    { the array each table was built from, by its address and length: a cheap check against an array assigned anew
+      or grown since, not against a name written in place. Every writer of the arrays finishes them before the
+      first search }
     FLocalIndexed, FIndirectIndexed: Pointer;
     FLocalIndexLen, FIndirectIndexLen: Integer;
   public
@@ -99,8 +101,12 @@ type
 
   { The index of each string in a TStringList that only grows at its end, kept as the list grows: IndexOf answers what
     the list's own IndexOf answers (the first index, the strings compared as the list holds them) with one probe where
-    the list compares the string with every one before it. Below NAME_INDEX_MIN_COUNT strings it asks the list. A
-    module's import names, export names and exported locals are such lists, searched once for each name added. }
+    the list compares the string with every one before it. Below NAME_INDEX_MIN_COUNT strings it asks the list, so
+    the list must compare its strings as bytes, as the table does (CaseSensitive, UseLocale off). A module's import
+    names, export names and exported locals are such lists, searched once for each name added, and the import
+    names again at each use of a name that no scope declares. The table is a TDictionary keyed by the list's own
+    byte strings: TOrderedStringMap hashes and compares UTF-16 strings, and a byte string converted to one need
+    not compare as its bytes do; THashMap hashes a string key's address. }
   TNameIndex = class
   private
     FList: TStringList;
@@ -9864,9 +9870,10 @@ type
   not the array it was last built from. It is no TNameIndex: that one follows a list of strings while the compile
   appends to it, a search between every two appends, and this one reads an array of records the compile, the loader
   of a bytecode file or of a data file has finished before anything searches it. A table per append would cost what
-  the walk did; the address and length kept here cost two compares and index again an array that was assigned anew }
+  the walk did. The arrays are final before the first search; the address and length kept here cost two compares
+  and are a cheap check against an array that was assigned anew, not against a name written in place }
 function FindModEntry(const Entries: TModEntryArray; const Name: UnicodeString;
-  var Index: TDictionary<UnicodeString, Integer>; var Indexed: Pointer; var IndexLen: Integer;
+  var Index: TOrderedStringMap<Integer>; var Indexed: Pointer; var IndexLen: Integer;
   out Probes: Integer): Integer;
 var I: Integer;
 begin
@@ -9883,7 +9890,7 @@ begin
   end;
   if (Index = nil) or (Indexed <> Pointer(Entries)) or (IndexLen <> Length(Entries)) then
   begin
-    if Index = nil then Index := TDictionary<UnicodeString, Integer>.Create else Index.Clear;
+    if Index = nil then Index := TOrderedStringMap<Integer>.Create else Index.Clear;
     for I := 0 to High(Entries) do
       if not Index.ContainsKey(Entries[I].ExportName) then Index.Add(Entries[I].ExportName, I);
     Indexed := Pointer(Entries);
@@ -10220,22 +10227,22 @@ var I, J, K, DeclLine, DeclColumn: Integer;
     end;
   end;
   procedure AddExport(const Exp, Local: UnicodeString; Node: TGocciaASTNode);
-  var P: Integer;
+  var P: Integer; Found: Boolean;
   begin
     CheckCompileLimitsNow;
-    if ExpIndex.IndexOf(AnsiString(Exp), P) >= 0 then
-      RaiseNameEarlyError('Duplicate export of ''' + Exp + '''', Exp, Node);
+    Found := ExpIndex.IndexOf(AnsiString(Exp), P) >= 0;
     C.CountModuleName(P);
+    if Found then RaiseNameEarlyError('Duplicate export of ''' + Exp + '''', Exp, Node);
     ExpNames.Add(Exp);
     ExpLocals.Add(Local);
   end;
   procedure AddIndirect(const Exp, Req, Imported: UnicodeString; Decl: TGocciaReExportDeclaration);
-  var P: Integer;
+  var P: Integer; Found: Boolean;
   begin
     CheckCompileLimitsNow;
-    if ExpIndex.IndexOf(AnsiString(Exp), P) >= 0 then
-      RaiseNameEarlyError('Duplicate export of ''' + Exp + '''', Exp, Decl);
+    Found := ExpIndex.IndexOf(AnsiString(Exp), P) >= 0;
     C.CountModuleName(P);
+    if Found then RaiseNameEarlyError('Duplicate export of ''' + Exp + '''', Exp, Decl);
     ExpNames.Add(Exp);
     ExpLocals.Add(#0);   { not a local }
     SetLength(MI.IndirectExports, Length(MI.IndirectExports) + 1);

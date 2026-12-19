@@ -37,8 +37,9 @@ the compiler's in the record of the function open at the time, the loader's in t
   every add. `ExportedNames` uses one over the list of names it gathers.
 - A module's record (`TModuleInfo`) builds one table of its local exports and one of its indirect exports at the
   first search (`FindLocalExport`, `FindIndirectExport`). The compile, the reader of a bytecode file or the loader of
-  a data file has finished those arrays before anything searches them. The table keeps the address and length of the
-  array it was built from and is built again for another one.
+  a data file has finished those arrays before anything searches them, and the tables rely on that. The table keeps
+  the address and length of the array it was built from and is built again for another one: a cheap check against
+  an array assigned anew or grown, not against a name written in place.
 
 Each answers what the walk answered, the first index of the name, so the first duplicate export is the one reported
 and a namespace lists the same names in the same order. Below 16 names the list is walked, the threshold
@@ -75,8 +76,10 @@ and 1 through a table, as ADR 0164 says of a counted operation that is replaced.
   exports peaks at 93.8 MB of resident memory against 90.5 MB before.
 - `scripts/test-cli-profiling.ts` holds the cost without a clock: the probes of a module of n exports stay within a
   bound in proportion to n.
-- The `--timeout` tables of [ADR 0277](0277-a-runs-deadline-covers-its-compile.md) lose their cases of one statement
-  with many module names: 10,000 names now compile in about 25 ms, below the smallest limit those checks set. The
+- The `--timeout` checks that came with [ADR 0277](0277-a-runs-deadline-covers-its-compile.md)
+  ([#2965](https://github.com/frostney/GocciaScript/issues/2965): the tables in `scripts/test-cli-apps.ts` and
+  `scripts/engine/limits-test.sh`) lose their cases of one statement with many module names: a file of 10,000 names
+  now runs in about 25 ms, compile included, below the smallest limit those checks set. The
   compile still looks at the run's limits at each name, because one statement's list of names has no cap, and no test
   times that look.
 - Not covered: the modules of a program and the requests of one module are still found by walks, so a load grows with
