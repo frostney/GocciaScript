@@ -12,6 +12,7 @@ uses
   SysUtils,
 
   ChildProcess,
+  ProcessEncoding,
   TestingPascalLibrary,
 
   Goccia.Base64,
@@ -216,7 +217,8 @@ begin
     Process.CurrentDirectory := ADirectory;
     for K := 1 to GetEnvironmentVariableCount do
     begin
-      Entry := GetEnvironmentString(K);
+      { as Goccia.Test262.Corrections reads them: in the locale's code page }
+      Entry := TextFromLocaleBytes(RawByteString(GetEnvironmentString(K)));
       if (Entry <> '') and (Copy(Entry, 1, 4) <> 'GIT_') then
         Process.Environment.Add(Entry);
     end;

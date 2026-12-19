@@ -57,7 +57,8 @@ is kept only for what the system exchanges as bytes in the locale:
     variables, `FPC_TOOLCHAIN_ROOT`, `GOCCIA_TZDIR`, `GOCCIA_SNAPSHOT_OUT`, `GOCCIA_DUMP`, `LD_LIBRARY_PATH` and
     every variable `build.pas` reads; `HostTempDirectory` reads `TMPDIR` through `GetTempDir`.
   - `TChildProcess` gives a child its executable, working directory, parameters and environment in the locale's
-    code page. It makes those bytes before the fork, and the child changes directory and execs the program from
+    code page when it starts the program from `Executable`, as every caller here does; a start from
+    `ApplicationName`, `CommandLine` or a new console is left to `TProcess`. It makes those bytes before the fork, and the child changes directory and execs the program from
     them, since `TProcess` would convert the directory's and the program's names in the child, where a conversion
     can wait on a lock another thread held at the fork.
 
