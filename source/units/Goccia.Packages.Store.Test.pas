@@ -108,6 +108,7 @@ type
     procedure TestUnpinnedPackageAndMissingLockfile;
     procedure TestCachedOnlyRefusesTheNetwork;
     procedure TestVerifyOnLoad;
+    procedure TestMaterializesBelowADeepDirectory;
     procedure TestTransportPinsHostAndRefusesPrivateRanges;
     procedure TestTransportRefusesOtherURLs;
     procedure TestTransportWaitsNoLongerThanTheRunDeadline;
@@ -261,6 +262,8 @@ begin
     TestUnpinnedPackageAndMissingLockfile);
   Test('Cached-only refuses the network', TestCachedOnlyRefusesTheNetwork);
   Test('Verify on load hashes the bytes about to be used', TestVerifyOnLoad);
+  Test('Materializes below a directory deep enough for 260-character paths',
+    TestMaterializesBelowADeepDirectory);
   Test('The HTTP transport pins the host and refuses private ranges',
     TestTransportPinsHostAndRefusesPrivateRanges);
   Test('The HTTP transport refuses URLs on another host or scheme',
@@ -444,6 +447,67 @@ begin
     Store.Free;
     Transport.Free;
   end;
+end;
+
+{ Diagnostic for #2904: a project at each depth, so that the path of the
+  longest cache file's temporary reaches each length in turn; each outcome is
+  printed with its detail. }
+procedure TPackageStoreTests.TestMaterializesBelowADeepDirectory;
+const
+  TARGETS: array[0..8] of Integer = (240, 247, 250, 255, 259, 260, 261, 270, 300);
+var
+  Base, Project, Outcome, Suffix: string;
+  Transport: TFixtureTransport;
+  Store: TGocciaProviderPackageStore;
+  I, Pad, Failures: Integer;
+begin
+  Base := CreateUniqueTempDir('goccia-package-store-');
+  FTempDirectories.Add(Base);
+  Suffix := '.goccia-download-' + IntToStr(GetProcessID) + '-' +
+    IntToStr(PtrUInt(GetCurrentThreadId));
+  Failures := 0;
+  for I := Low(TARGETS) to High(TARGETS) do
+  begin
+    Pad := TARGETS[I] - Length(CachePath(Base, LINUX_LIBRARY_PATH) + Suffix) - 1;
+    if Pad < 1 then
+    begin
+      WriteLn(Format('  deep-path probe: %d skipped, base %d chars', [TARGETS[I], Length(Base)]));
+      Continue;
+    end;
+    Project := IncludeTrailingPathDelimiter(Base) + StringOfChar('p', Pad - 2) + IntToStr(I) + 'x';
+    ForceDirectories(Project);
+    WriteText(IncludeTrailingPathDelimiter(Project) + 'goccia.json',
+      '{"imports": {"raylib": "github:frostney/GocciaScript-Raylib@v0.10.0/' +
+      ENTRY_PATH + '"}}');
+    WriteLock(Project);
+    Transport := ServeAll;
+    Store := NewStore(Transport);
+    try
+      try
+        Store.Materialize(PackageAddress,
+          IncludeTrailingPathDelimiter(Project) + 'goccia.json');
+        if ReadUTF8FileText(CachePath(Project, LINUX_LIBRARY_PATH)) = LINUX_LIBRARY_TEXT then
+          Outcome := 'ok'
+        else
+          Outcome := 'materialized, but the file reads back differently';
+      except
+        on E: EGocciaProviderPackageError do
+          Outcome := E.Message + ' | detail: ' + E.Detail;
+        on E: Exception do
+          Outcome := E.ClassName + ': ' + E.Message;
+      end;
+    finally
+      Store.Free;
+      Transport.Free;
+    end;
+    if Outcome <> 'ok' then
+      Inc(Failures);
+    WriteLn(Format('  deep-path probe: temporary %d chars, file %d, directory %d, project %d: %s',
+      [Length(CachePath(Project, LINUX_LIBRARY_PATH) + Suffix),
+       Length(CachePath(Project, LINUX_LIBRARY_PATH)),
+       Length(CachePath(Project, 'native/linux-x86_64')), Length(Project), Outcome]));
+  end;
+  Expect<Integer>(Failures).ToBe(0);
 end;
 
 procedure TPackageStoreTests.TestReusesVerifiedCacheWithoutNetwork;

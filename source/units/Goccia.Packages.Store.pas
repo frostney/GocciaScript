@@ -26,6 +26,8 @@ uses
   Generics.Collections,
   SysUtils,
 
+  DetailedError,
+
   Goccia.Packages.Address,
   Goccia.Packages.Lockfile,
   Goccia.Packages.Transport;
@@ -34,13 +36,7 @@ type
   { A package could not be materialized. Message names the package and the
     package-relative file only, so it is safe to show a script; Detail adds
     host-side context such as the lockfile path. }
-  EGocciaProviderPackageError = class(Exception)
-  private
-    FDetail: string;
-  public
-    constructor CreateDetailed(const AMessage, ADetail: string);
-    property Detail: string read FDetail;
-  end;
+  EGocciaProviderPackageError = class(EDetailedError);
 
   { The bytes about to be used from a materialized package do not match the
     lockfile, or the file is not pinned at all. }
@@ -269,15 +265,6 @@ begin
     raise EGocciaProviderPackageError.CreateDetailed(Format(
       '%s: %s could not be written to the package cache',
       [AKey, ADisplayPath]), ErrorMessage);
-end;
-
-{ EGocciaProviderPackageError }
-
-constructor EGocciaProviderPackageError.CreateDetailed(const AMessage,
-  ADetail: string);
-begin
-  inherited Create(AMessage);
-  FDetail := ADetail;
 end;
 
 { TGocciaMaterializedPackage }
