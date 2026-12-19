@@ -18,7 +18,9 @@ timer thread woke, not when the deadline passed.
 
 macOS delays a thread's timed wait on purpose. The kernel gives the wait a leeway that depends on the waiting
 thread's latency tier (`timer_call_slop` in XNU's `osfmk/kern/timer_call.c`, read at `xnu-12377.1.9`): the interval
-shifted by the tier's scale and capped at 1 ms, 5 ms, 20 ms or 75 ms, and at 100 ms for a background process.
+shifted by the tier's scale and capped at 1 ms, 5 ms, 20 ms or 75 ms, and at 100 ms for a background process. The
+kernel then scales the leeway by the user idle level (`machdep.user_idle_level`, 0 to 128, set from user space): it
+adds that many 128ths of the leeway, so at 128 the leeway is doubled, and with it each cap.
 
 The check that a long token stops at `--timeout` failed on `main` for that reason: on GitHub's hosted Intel macOS
 runner a string token of 16 million characters ended 169 to 175 ms past limits of 184 to 211 ms in three attempts,
@@ -37,8 +39,25 @@ In the median run on either runner the engine thread raised the stop 0.0 ms afte
 for that thread was the lateness. The other thing that could delay a stop, a stretch of the compile that takes no
 look, added at most 32 ms for the failing file at its limit. The 5 ms cap matches the desktop figures and the 100 ms
 cap the background ones. On the Apple silicon runner the figures bunch just below the 75 ms cap, but 5 of its 150
-runs woke more than 100 ms late, and 42 of the Intel runner's 149 did, up to twice the 75 ms window. Why a wake-up on
-the hosted runners exceeds the kernel's caps is not established. Linux and Windows were not measured.
+runs woke more than 100 ms late, and 42 of the Intel runner's 149 did, up to twice the 75 ms cap.
+
+The user idle level produces such wake-ups. A probe on the hosted runners timed plain waits of 60 and 200 ms (a
+condition variable with a deadline, `nanosleep`, `mach_wait_until` and a kqueue timer) at the level the job found
+and at the level the probe then set:
+
+| Where | User idle level | Waits | Woke past the deadline: median | 90th percentile | Largest | Later than 100 ms |
+|---|---|---|---|---|---|---|
+| Apple silicon runner | 0, as the job found it | 360 | 59 ms | 74 ms | 98 ms | 0 |
+| Apple silicon runner | 128, set by the probe | 360 | 102 ms | 147 ms | 160 ms | 185 |
+| Intel runner | 128, as the job found it | 360 | 43 ms | 130 ms | 147 ms | 78 |
+| Intel runner | 0, set by the probe | 360 | 32 ms | 65 ms | 77 ms | 0 |
+
+The level is the system's to move: on the Apple silicon runner it read 128 again 81 seconds after the probe had set
+it back to 0, and the waits just before that reading returned up to 155 ms late. Which level the runs of the first
+table met was not recorded. A wait the kernel exempts from the leeway was on time at either level: a kqueue timer
+marked critical (`NOTE_CRITICAL`) woke at most 13 ms late in 240 waits on the two runners, and a median 0.5 ms or
+less in each set of 40.
+Linux and Windows were not measured.
 
 ## Decision
 
@@ -54,20 +73,30 @@ the hosted runners exceeds the kernel's caps is not established. Linux and Windo
 - **A run without a deadline reads no clock.** With no timer armed the look returns before the clock read, as before.
 - **Running code is unchanged.** A back edge and a call still read only `Interrupt` and the frame bound, so running
   code under a deadline still stops when the timer thread wakes.
-  [#3018](https://github.com/frostney/GocciaScript/issues/3018) keeps that part open.
-- **A switch for tests.** `GOCCIA_LIMIT_TIMER_LAG_MS=<ms>` (tests only) holds every timer thread back that long past
-  its deadline, a day at most, as a system that delays the wait does. A test can then tell a stop the engine thread
-  makes by the clock from one that waits for the timer thread, on every platform and however busy the machine is. A
-  host without threads has no timer thread and does not read it.
+  [#3018](https://github.com/frostney/GocciaScript/issues/3018) keeps that part open. A compile that running code
+  starts (the `Function` constructor, a dynamic `import()`) takes the compile's looks and stops by the clock.
+- **A setting for tests that nothing outside a host's code reaches.** `LimitTimerHoldBackMs` (`Goccia.VM`) holds
+  every timer thread back that many milliseconds past its deadline, as a system that delays the wait does. A test
+  can then tell a stop the engine thread makes by the clock from one that waits for the timer thread, on every
+  platform and however busy the machine is. A host sets it in its own code before any engine starts. No program
+  takes it from its command line or the process environment: a value set ambiently would hold running code past the
+  deadline that `--timeout` and `TimeoutMs` give, which is why the trust store has no environment variable either
+  ([Permissions](../permissions.md#trusting-listing-and-removing)). A host without threads has no timer thread and
+  ignores it.
 
 ## Consequences
 
 - A compile past its deadline stops at its next look, whenever the timer thread wakes. On the desktop Mac the
   16-million-character string under `--timeout=80ms` ended 6 to 19 ms past the limit before the change and 2 to 4 ms
   after; under `taskpolicy -b`, 72 to 107 ms before and 6 to 8 ms after (five runs each).
-- With the timer thread held back ten minutes, a string token, JSX text and statements compiled many times each
-  stopped 2 to 3 ms past limits of a third of their compile time. A build without the clock read ran each file to its
-  end and exited 0. `scripts/test-cli-apps.ts` holds the three cases that way.
+- `scripts/engine/compile-deadline-clock-test.pas` holds the timer thread back ten minutes and runs a string token
+  of 16 million characters, statements compiled many times and a `Function` constructor call, each under a deadline
+  a quarter into its own time. Each must end as a timeout before half of the remaining time has passed (three
+  attempts), the engine's next run under a new deadline must end normally, and the source must then stop again.
+  Under a deadline for each test (the test runner's `--test-timeout`), a test whose compile passes it must fail and
+  the next test pass, with a deadline on the file and without one. An engine built without the clock read runs every
+  source to its end and fails each of the five cases. Measured apart from that test, on the desktop Mac the runner
+  stopped the string token, JSX text and statements 2 to 3 ms past limits of a third of their compile time.
 - The cost is one clock read per look of a compile that has a deadline. Timed in 15 alternating pairs of runs under
   `--timeout=600s`, it was not visible beside the spread from run to run: 200,000 statements took 401.9 ms before and
   401.0 ms after in the median run, a block comment of 48 MB 277.1 and 284.4 ms (the fastest runs 268.7 and 265.2 ms),
@@ -77,7 +106,28 @@ the hosted runners exceeds the kernel's caps is not established. Linux and Windo
   passes inside one is seen at the first look after it. On the Intel runner the 16-million-character string showed one
   late in its compile, 75 and 87 ms in two runs without a limit (about 20 ms on the Apple silicon runner), and the
   engine thread raised a stop up to 96 ms after the timer thread woke.
-- Running code under a deadline is still as late as the timer thread: on the Intel runner a loop under
-  `--timeout=100ms` ran for 125 to 249 ms in nine runs.
-- The measurement on the hosted runners predates the change. Whether the compile's stops there now come within a few
-  milliseconds of the limit is for the pull request's own run on those runners to show.
+- Running code under a deadline is still as late as the timer thread, except at a compile it starts: on the Intel
+  runner a loop under `--timeout=100ms` ran for 125 to 249 ms in nine runs.
+- On the hosted runners the change was measured against itself: one build with a switch that turns the clock read
+  off ran six files of one long token or JSX text turn about, 162 runs each way on each runner type, under limits of
+  25%, 50% and 75% of each file's compile time. The whole run's time past its limit includes the process's start and
+  end (a median 17 ms on the Intel runner and 6 ms on the Apple silicon one):
+
+  | Where | Clock read | Ended as a timeout | Past the limit: median | 90th percentile | Largest |
+  |---|---|---|---|---|---|
+  | Intel runner | off | 144 of 162 | 92 ms | 162 ms | 205 ms |
+  | Intel runner | on | 161 of 162 | 17 ms | 29 ms | 135 ms |
+  | Apple silicon runner | off | 137 of 162 | 100 ms | 151 ms | 166 ms |
+  | Apple silicon runner | on | 159 of 162 | 5 ms | 11 ms | 30 ms |
+
+  With the clock read, 299 of the 320 stops were raised within 5 ms of the deadline. The other 21 came 6 to 57 ms
+  after it, each at the first look after a span of 10 to 83 ms that takes none. The 4 runs that did not end as a
+  timeout finished on their own between 5 ms before and 13 ms after the deadline; without the clock read 43 runs
+  finished on their own, up to 141 ms after it. Outside the stop itself, 4 of the Intel runner's 161 stopped runs then
+  took 27 to 50 ms to return where the median is 3 ms, and 5 of its 351 processes took 37 to 99 ms to arm the deadline
+  where the median is 13 ms; what delayed those was not looked for.
+- The CLI checks that failed on `main` ([#3018](https://github.com/frostney/GocciaScript/issues/3018)) ran in the
+  same job with the clock read and without, turn about. On the Apple silicon runner 15 of 15 runs passed with it and
+  5 of 15 without. On the Intel runner the job reached its time limit after 9 runs with it, all of which passed, and
+  8 without, of which 4 passed. With the clock read every one of the 504 timed stops on the two runners came inside
+  its bound at the first attempt, at most 38% into the time the bound allows; without it 90 of 505 fell outside.
