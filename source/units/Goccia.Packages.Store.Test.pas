@@ -113,6 +113,9 @@ type
     procedure TestVerifyOnLoad;
     procedure TestMaterializesBelowADeepDirectory;
     procedure TestRefusesACachePathAtTheLengthLimit;
+    {$IFDEF MSWINDOWS}
+    procedure TestRefusesWhatWindowsRefusesWithoutLongPaths;
+    {$ENDIF}
     procedure TestTransportPinsHostAndRefusesPrivateRanges;
     procedure TestTransportRefusesOtherURLs;
     procedure TestTransportWaitsNoLongerThanTheRunDeadline;
@@ -285,6 +288,13 @@ begin
   {$ENDIF}
   Test('A cache path at the path length limit is refused, naming it and its length',
     TestRefusesACachePathAtTheLengthLimit);
+  { GOCCIA_EXPECT_NO_LONG_PATHS says this system has long paths off: CI's
+    Windows runners set it in a step that turns the policy off (#2904) }
+  {$IFDEF MSWINDOWS}
+  if GetEnvironmentVariable('GOCCIA_EXPECT_NO_LONG_PATHS') <> '' then
+    Test('Without long paths the store takes and refuses the paths Windows does',
+      TestRefusesWhatWindowsRefusesWithoutLongPaths);
+  {$ENDIF}
   Test('The HTTP transport pins the host and refuses private ranges',
     TestTransportPinsHostAndRefusesPrivateRanges);
   Test('The HTTP transport refuses URLs on another host or scheme',
@@ -587,6 +597,83 @@ begin
     Transport.Free;
   end;
 end;
+
+{$IFDEF MSWINDOWS}
+{ With the policy off, the limit is the one Windows answers, not one the test
+  sets: Windows creates a file at a path of 259 characters and refuses one of
+  260, and the store with its own limit writes the first and refuses the
+  second. }
+procedure TPackageStoreTests.TestRefusesWhatWindowsRefusesWithoutLongPaths;
+var
+  Project, Message, Detail: string;
+  Transport: TFixtureTransport;
+  Store: TGocciaProviderPackageStore;
+  Handle: THandle;
+begin
+  Expect<Boolean>(HostLongPathsEnabled).ToBe(False);
+  Expect<Integer>(HostPathLengthLimit).ToBe(260);
+
+  { Windows itself: a file at 259 characters is made, at 260 it is not }
+  Project := DeepProject(259);
+  ForceDirectories(ExtractFileDir(TemporaryPath(Project)));
+  Handle := FileCreate(TemporaryPath(Project));
+  Expect<Boolean>(Handle <> feInvalidHandle).ToBe(True);
+  if Handle <> feInvalidHandle then
+  begin
+    FileClose(Handle);
+    DeleteFile(TemporaryPath(Project));
+  end;
+  Project := DeepProject(260);
+  ForceDirectories(ExtractFileDir(TemporaryPath(Project)));
+  Handle := FileCreate(TemporaryPath(Project));
+  Expect<Boolean>(Handle = feInvalidHandle).ToBe(True);
+  if Handle <> feInvalidHandle then
+    FileClose(Handle);
+
+  { the store: 259 is written }
+  Project := DeepProject(259);
+  Transport := ServeAll;
+  Store := NewStore(Transport);
+  try
+    Expect<Integer>(Store.PathLengthLimit).ToBe(260);
+    Store.Materialize(PackageAddress,
+      IncludeTrailingPathDelimiter(Project) + 'goccia.json');
+    Expect<string>(ReadUTF8FileText(CachePath(Project, LINUX_LIBRARY_PATH)))
+      .ToBe(LINUX_LIBRARY_TEXT);
+  finally
+    Store.Free;
+    Transport.Free;
+  end;
+
+  { 260 is refused before anything is made, naming the path and the policy }
+  Project := DeepProject(260);
+  Transport := ServeAll;
+  Store := NewStore(Transport);
+  try
+    Message := '';
+    Detail := '';
+    try
+      Store.Materialize(PackageAddress,
+        IncludeTrailingPathDelimiter(Project) + 'goccia.json');
+    except
+      on E: EGocciaProviderPackageError do
+      begin
+        Message := E.Message;
+        Detail := E.Detail;
+      end;
+    end;
+    Expect<Boolean>(Pos(' could not be written to the package cache: its path ' +
+      'is too long for this system', Message) > 0).ToBe(True);
+    Expect<Boolean>(Pos(' is 260 characters long; this system takes paths of ' +
+      'at most 259 characters unless long paths are enabled (the ' +
+      'LongPathsEnabled policy)', Detail) > 0).ToBe(True);
+    Expect<Boolean>(DirectoryExists(CachePath(Project, 'native'))).ToBe(False);
+  finally
+    Store.Free;
+    Transport.Free;
+  end;
+end;
+{$ENDIF}
 
 procedure TPackageStoreTests.TestReusesVerifiedCacheWithoutNetwork;
 var
