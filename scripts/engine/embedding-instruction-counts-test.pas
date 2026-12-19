@@ -154,6 +154,51 @@ begin
     'benchmark profile lost opcodes: ordinary ' + IntToStr(Ordinary) + ', measured ' + IntToStr(Measured));
 end;
 
+{ what a script that parses AText once is charged. The text reaches the script as a string literal and the parsed
+  value is dropped (the run's result text would walk an array), so two texts' counts differ by the parse alone }
+function ParseCount(const AText: UnicodeString): Int64;
+var RunResult: TGocciaRunResult;
+begin
+  RunResult := MeasureEntry('void JSON.parse(''' + StringReplace(AText, '\', '\\', [rfReplaceAll]) + ''');', 0, True);
+  Check(RunResult.Ok and RunResult.HasInstructionCount, 'a measured JSON.parse failed: ' + RunResult.ErrorMessage);
+  Result := RunResult.InstructionCount;
+end;
+
+function Repeated(const APart: UnicodeString; ACount: Integer): UnicodeString;
+var I: Integer;
+begin
+  Result := '';
+  for I := 1 to ACount do Result := Result + APart;
+end;
+
+{ the units a parse of AText is charged beyond the one value of an empty string }
+procedure CheckParseUnits(const AName, AText: UnicodeString; AExpected: Int64);
+var Got: Int64;
+begin
+  Got := ParseCount(AText) - ParseCount('""');
+  Check(Got = AExpected, 'JSON.parse of ' + AName + ' is charged ' + IntToStr(Got) + ' units beyond one value, not ' +
+    IntToStr(AExpected));
+end;
+
+{ JSON.parse charges one unit per value and one per 4,096 code units of a string's value, the same however the
+  string is written: plain, escaped, or a plain start and an escaped rest (#2993) }
+procedure CheckJsonParseCharges;
+begin
+  CheckParseUnits('4,095 plain characters', '"' + Repeated('a', 4095) + '"', 0);
+  CheckParseUnits('4,096 plain characters', '"' + Repeated('a', 4096) + '"', 1);
+  CheckParseUnits('4,095 escapes', '"' + Repeated('\n', 4095) + '"', 0);
+  CheckParseUnits('4,096 escapes', '"' + Repeated('\n', 4096) + '"', 1);
+  CheckParseUnits('4,094 plain characters and an escape', '"' + Repeated('a', 4094) + '\n"', 0);
+  CheckParseUnits('4,095 plain characters and an escape', '"' + Repeated('a', 4095) + '\n"', 1);
+  CheckParseUnits('an escape and 4,095 plain characters', '"\n' + Repeated('a', 4095) + '"', 1);
+  CheckParseUnits('8,191 characters around an escape', '"' + Repeated('a', 4096) + '\n' + Repeated('a', 4094) + '"', 1);
+  CheckParseUnits('8,192 characters around an escape', '"' + Repeated('a', 4096) + '\n' + Repeated('a', 4095) + '"', 2);
+  { an array's elements, below a poll (1,024 values), at one and past one: the array is a value too }
+  CheckParseUnits('an array of 9 numbers', '[' + Repeated('1,', 8) + '1]', 9);
+  CheckParseUnits('an array of 1,023 numbers', '[' + Repeated('1,', 1022) + '1]', 1023);
+  CheckParseUnits('an array of 2,500 numbers', '[' + Repeated('1,', 2499) + '1]', 2500);
+end;
+
 var
   Unmeasured, Uncapped, Capped, Refused: TGocciaRunResult;
 begin
@@ -176,5 +221,6 @@ begin
   CheckFailureAndReuse;
   CheckSuiteLimitScope;
   CheckBenchmarkProfiling;
+  CheckJsonParseCharges;
   WriteLn('Embedding instruction counts: passed');
 end.

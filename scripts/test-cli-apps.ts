@@ -11427,6 +11427,236 @@ await section("Runner: the run's deadline ends a run whose requests are waiting 
   }
 });
 
+/** One GocciaRunner run for the parse-limit sections below (#2993). */
+function parseLimitRun(args: string[]): { exitCode: number | null; out: string } {
+  const proc = Bun.spawnSync([resolve(RUNNER), ...args], { stdout: "pipe", stderr: "pipe", timeout: 180_000 });
+  return { exitCode: proc.exitCode, out: proc.stdout.toString() + proc.stderr.toString() };
+}
+
+/**
+ * The same run under --output=json, with the engine's own two times for it.
+ * `totalMs` (timing.total_ns) is end to end: from before the engine is
+ * created to the end of the run. `runMs` (compile_ns + exec_ns) is the
+ * engine's work on the file without that boot, the stretch a --timeout
+ * counts. A run that ends in an error reports its whole time as exec_ns, so
+ * only a run that ends normally has a `runMs` apart from its `totalMs`.
+ */
+function parseTimedRun(args: string[]): { exitCode: number | null; totalMs: number; runMs: number; json: any } {
+  const proc = Bun.spawnSync([resolve(RUNNER), ...args, "--output=json"], { stdout: "pipe", stderr: "pipe", timeout: 180_000 });
+  let json: any;
+  try {
+    json = JSON.parse(proc.stdout.toString());
+  } catch {
+    throw new Error(`${args.join(" ")}: no JSON report (exit ${proc.exitCode}):\n${proc.stdout}${proc.stderr}`);
+  }
+  const timing = json.timing ?? {};
+  return {
+    exitCode: proc.exitCode,
+    totalMs: Number(timing.total_ns) / 1e6,
+    runMs: (Number(timing.compile_ns) + Number(timing.exec_ns)) / 1e6,
+    json,
+  };
+}
+
+/**
+ * Writes a parse-limit case whose parse is a module's static import: an entry
+ * that prints "parsing" and then loads `body` as a module of its own, so the
+ * line is printed before the import under test starts. Returns the entry.
+ */
+function writeImportCase(tmp: string, name: string, body: string): string {
+  writeFileSync(join(tmp, `${name}-module.js`), body);
+  const entry = join(tmp, `${name}.js`);
+  writeFileSync(entry, `console.log("parsing");\nawait import("./${name}-module.js");\n`);
+  return entry;
+}
+
+/**
+ * A parse whose work grows with its text must stop at a --timeout that passes
+ * while it runs (#2993). `write(scale)` writes the case at a size and returns
+ * the script, which prints "parsing" right before the parse starts and
+ * "finished" after it, and a control script that prints "parsing" and does
+ * the same work without the parse. Every time is the engine's own
+ * (parseTimedRun). The case grows until the parse takes about 400 ms on this
+ * machine. The parse time is the fastest of three runs of the script less the
+ * fastest of three of the control: a busy machine only adds time, so the
+ * fastest run is the nearest to the work itself. A --timeout counts the run
+ * without the engine's boot, so the limit is set from the runs' own times, a
+ * quarter of the way into the parse. The limited run ends in an error, which
+ * reports only its end-to-end time, so that time is held against the script's
+ * fastest end-to-end time: the limited run must end with the timeout error at
+ * least half a parse earlier than the script ever ended. It must also have
+ * printed "parsing", since a stop before the parse says nothing about it, and
+ * not "finished". A parse too short to hold a limit, even at the largest
+ * size, fails the case instead of passing it. A limited run that a busy
+ * machine delayed gets two more attempts, each timed anew.
+ */
+function expectParseEndsNearDeadline(
+  label: string,
+  write: (scale: number) => { script: string; control: string; args: string[] },
+): void {
+  const unlimited = (file: string, args: string[], finishes: boolean): { runMs: number; totalMs: number } => {
+    const whole = parseTimedRun([file, ...args]);
+    const out = String(whole.json.stdout ?? "");
+    if (whole.exitCode !== 0 || !(whole.runMs > 0) || !out.includes("parsing") || (finishes && !out.includes("finished")))
+      throw new Error(`${label}: ${file} should print "parsing" and run to its end without a limit (exit ${whole.exitCode}): ` +
+        `${JSON.stringify(whole.json.error)} ${JSON.stringify(whole.json.stdout)}`);
+    return { runMs: whole.runMs, totalMs: whole.totalMs };
+  };
+  const fastest = (file: string, args: string[], finishes: boolean): { runMs: number; totalMs: number } => {
+    const runs = [unlimited(file, args, finishes), unlimited(file, args, finishes), unlimited(file, args, finishes)];
+    return { runMs: Math.min(...runs.map((run) => run.runMs)), totalMs: Math.min(...runs.map((run) => run.totalMs)) };
+  };
+  let scale = 1;
+  let files = write(scale);
+  while (scale < 16 && unlimited(files.script, files.args, true).runMs - unlimited(files.control, files.args, false).runMs < 400) {
+    scale *= 2;
+    files = write(scale);
+  }
+  const attempts: string[] = [];
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    let full = fastest(files.script, files.args, true);
+    let control = fastest(files.control, files.args, false);
+    while (full.runMs - control.runMs < 200) {
+      if (scale >= 16)
+        throw new Error(`${label}: the parse takes ${Math.round(full.runMs - control.runMs)} ms at the largest size (scale ${scale}), ` +
+          "too short to set a limit inside it");
+      scale *= 2;
+      files = write(scale);
+      full = fastest(files.script, files.args, true);
+      control = fastest(files.control, files.args, false);
+    }
+    const parseMs = full.runMs - control.runMs;
+    const limit = Math.ceil(control.runMs + parseMs / 4);
+    const boundMs = full.totalMs - parseMs / 2;
+    const limited = parseTimedRun([files.script, ...files.args, `--timeout=${limit}ms`]);
+    const out = String(limited.json.stdout ?? "");
+    const stoppedInParse = limited.exitCode === 1 && limited.json.error?.type === "TimeoutError" &&
+      String(limited.json.error?.message ?? "").includes(`timed out after ${limit}ms`) &&
+      out.includes("parsing") && !/finished|caught|finally ran/.test(out);
+    if (stoppedInParse && limited.totalMs < boundMs) return;
+    attempts.push(`attempt ${attempt} (scale ${scale}): parse ${Math.round(parseMs)} ms after ${Math.round(control.runMs)} ms, ` +
+      `limit ${limit} ms, the script ends after ${Math.round(full.totalMs)} ms end to end, the limited run should end within ` +
+      `${Math.round(boundMs)} ms and ended after ${Math.round(limited.totalMs)} ms ` +
+      `(exit ${limited.exitCode}): ${JSON.stringify(limited.json.error)} ${JSON.stringify(limited.json.stdout)}`);
+  }
+  throw new Error(`${label} should end near its --timeout, inside the parse, not when the parse is done:\n${attempts.join("\n")}`);
+}
+
+await section("Runner: a JSON.parse under way when --timeout passes ends at the limit, as JSON.stringify does (#2993)...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    const element = '{"a":[1,"x",true,null]}';
+    expectParseEndsNearDeadline("JSON.parse", (scale) => {
+      const build = `const text = "[" + ${JSON.stringify(element + ",")}.repeat(${250_000 * scale - 1}) + ${JSON.stringify(element + "]")};`;
+      const script = join(tmp, "parse.js");
+      const control = join(tmp, "parse-control.js");
+      // the stop is the limit's abort: neither the catch nor the finally runs
+      writeFileSync(script, [
+        build,
+        'console.log("parsing");',
+        'try { const value = JSON.parse(text); console.log("finished " + value.length); }',
+        'catch (e) { console.log("caught " + e); } finally { console.log("finally ran"); }',
+        "",
+      ].join("\n"));
+      writeFileSync(control, [build, 'console.log("parsing");', 'console.log("built " + text.length);', ""].join("\n"));
+      return { script, control, args: [] };
+    });
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner: a JSON module import under way when --timeout passes ends at the limit (#2993)...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    writeFileSync(join(tmp, "small.json"), "[1]");
+    expectParseEndsNearDeadline("A JSON module import", (scale) => {
+      const rows = Array.from({ length: 200_000 * scale }, (_, i) => ({ a: i, b: `x${i}`, c: [true, null] }));
+      writeFileSync(join(tmp, "big.json"), JSON.stringify(rows));
+      const script = writeImportCase(tmp, "import",
+        'import data from "./big.json" with { type: "json" };\nconsole.log("finished " + data.length);\n');
+      const control = writeImportCase(tmp, "import-control",
+        'import data from "./small.json" with { type: "json" };\nconsole.log("small " + data.length);\n');
+      return { script, control, args: [] };
+    });
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner: a YAML module import under way when --timeout passes ends at the limit (#2993)...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    writeFileSync(join(tmp, "small.yaml"), "items:\n  - a: 1\n");
+    expectParseEndsNearDeadline("A YAML module import", (scale) => {
+      // long scalars: most of the import is the native parse, not the values built from it
+      const lines = ["items:"];
+      for (let i = 0; i < 2_500 * scale; i++) lines.push(`  - a: ${i}`, `    b: ${"x".repeat(1000)}`);
+      writeFileSync(join(tmp, "big.yaml"), lines.join("\n") + "\n");
+      const script = writeImportCase(tmp, "yaml", 'import { items } from "./big.yaml";\nconsole.log("finished " + items.length);\n');
+      const control = writeImportCase(tmp, "yaml-control",
+        'import { items } from "./small.yaml";\nconsole.log("small " + items.length);\n');
+      return { script, control, args: [] };
+    });
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner: a TOML module import under way when --timeout passes ends at the limit (#2993)...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    writeFileSync(join(tmp, "small.toml"), "[[items]]\na = 1\n");
+    // Tables of scalars only (no array or inline table, whose parse polls on its own) and long strings: most
+    // of the import is the native parse, not the values built from it
+    expectParseEndsNearDeadline("A TOML module import", (scale) => {
+      const lines: string[] = [];
+      for (let i = 0; i < 2_500 * scale; i++) lines.push("[[items]]", `a = ${i}`, `b = "${"x".repeat(1000)}"`);
+      writeFileSync(join(tmp, "big.toml"), lines.join("\n") + "\n");
+      const script = writeImportCase(tmp, "toml", 'import { items } from "./big.toml";\nconsole.log("finished " + items.length);\n');
+      const control = writeImportCase(tmp, "toml-control",
+        'import { items } from "./small.toml";\nconsole.log("small " + items.length);\n');
+      return { script, control, args: [] };
+    });
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner: JSON.parse charges --max-instructions one unit per value and one per 4,096 code units of a string (#2993)...", async () => {
+  // Each script parses about 10,000 units' worth of text; under a budget of
+  // 5,000 the run must end with the instruction limit (a parse used to cost
+  // nothing but its call). The rest of each script costs about 200 units.
+  const tmp = makeNativeTmp();
+  try {
+    const cases: [string, string[]][] = [
+      // one parse of 10,000 values: the countdown's polls
+      ["values", ['const text = "[" + "1,".repeat(9999) + "1]";', "JSON.parse(text);"]],
+      // 10 parses of 1,000 values each, below one poll: the charge at the end
+      ["settled", ['const text = "[" + "1,".repeat(999) + "1]";', "for (const _ of Array(10)) JSON.parse(text);"]],
+      // 10 parses of a string of 4,096,000 plain code units
+      ["plain string", ['const text = JSON.stringify("a".repeat(4096 * 1000));', "for (const _ of Array(10)) JSON.parse(text);"]],
+      // 10 parses of a string of 4,096,000 escapes
+      ["escaped string", ['const text = JSON.stringify("\\n".repeat(4096 * 1000));', "for (const _ of Array(10)) JSON.parse(text);"]],
+    ];
+    for (const [name, lines] of cases) {
+      const script = join(tmp, `${name.replace(/ /g, "-")}.js`);
+      writeFileSync(script, [...lines, 'console.log("finished");', ""].join("\n"));
+      const free = parseLimitRun([script]);
+      if (free.exitCode !== 0 || !free.out.includes("finished"))
+        throw new Error(`${name}: the run without a budget should finish (exit ${free.exitCode}):\n${free.out}`);
+      const budgeted = parseLimitRun([script, "--max-instructions=5000"]);
+      if (budgeted.exitCode !== 1 || !budgeted.out.includes("Execution exceeded instruction limit of 5000") || budgeted.out.includes("finished"))
+        throw new Error(`${name}: the parse should spend the budget (exit ${budgeted.exitCode}):\n${budgeted.out}`);
+      const roomy = parseLimitRun([script, "--max-instructions=1000000"]);
+      if (roomy.exitCode !== 0 || !roomy.out.includes("finished"))
+        throw new Error(`${name}: the parse should fit a budget of 1,000,000 (exit ${roomy.exitCode}):\n${roomy.out}`);
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("Runner: a waiting request's storage counts against --max-memory...", async () => {
   // 2000 requests with a 64 KiB header each wait behind 16 that never get an
   // answer. Their host-side copies (~256 MiB) are charged against the limit, so
@@ -20970,6 +21200,199 @@ await section("Runner and TestRunner: throws after super() in a lone process do 
     clean(tmp);
   }
   if (failures.length > 0) throw new Error(failures.join("\n\n"));
+});
+
+// #2995: a jump's offset is a signed 24-bit field, so a jump over 2^23 = 8,388,608 instructions or more read back
+// as one the other way, and a program that skipped a block that large never finished. The compiler now writes such
+// a jump as hops between islands of jumps it places every 2^22 instructions (LayOutIslands in Goccia.Compiler).
+// Each program below skips, runs or loops over one array literal of 4,195,000 elements (two instructions each, so
+// the jumps across it span just over 2^23) and prints what Node prints; a jump that reads back wrong loops, so each
+// run has a time limit. The 4,194,000-element program is the guard just below the boundary. The programs compile
+// about 8.4 million instructions each, at about 1.6 GB, so two run at a time.
+await section("Runner and Test262 Runner: a jump over 8,388,608 instructions or more reaches its target (#2995)...", async () => {
+  const tmp = makeTmp();
+  try {
+    const big = (n: number) => `[${Array(n).fill("1").join(",")}]`;
+    const N = 4_195_000;
+    type FarJumpCase = { name: string; binary: string; args?: string[]; stdin?: boolean; source: string; expected: string };
+    const cases: FarJumpCase[] = [
+      {
+        name: "jump-4194000.js",
+        binary: RUNNER,
+        source: `if (globalThis.neverSet) {\n  ${big(4_194_000)};\n}\nconsole.log("after the block");\n`,
+        expected: "after the block",
+      },
+      {
+        name: "jump-4195000.js",
+        binary: RUNNER,
+        source: `if (globalThis.neverSet) {\n  ${big(N)};\n}\nconsole.log("after the block");\n`,
+        expected: "after the block",
+      },
+      {
+        // the issue's function form, the block skipped and then run (past the islands it holds)
+        name: "function-4195000.js",
+        binary: RUNNER,
+        source: `const f = (k) => { if (k) { return ${big(N)}.length; } return -1; };\nconsole.log(f(0), f(1));\n`,
+        expected: "-1 4195000",
+      },
+      {
+        // a loop's back edge over the block, a break and a continue across it
+        name: "loop.js",
+        binary: RUNNER,
+        source: [
+          "const log = [];",
+          "for (const r of [1, 2, 3, 4]) {",
+          "  if (r === 1) continue;",
+          "  if (r === 4) break;",
+          `  ${big(N)};`,
+          "  log.push(r);",
+          "  if (r === 2) continue;",
+          '  log.push("after " + r);',
+          "}",
+          'console.log(log.join(","));',
+          "",
+        ].join("\n"),
+        expected: "2,3,after 3",
+      },
+      {
+        // a conditional jump backward over the block
+        name: "do-while.js",
+        binary: RUNNER,
+        args: ["--compat-while-loops"],
+        source: ["let i = 0;", "const log = [];", "do {", `  ${big(N)};`, "  i++;", "  log.push(i);", "} while (i < 2);",
+          'console.log(log.join(","));', ""].join("\n"),
+        expected: "1,2",
+      },
+      {
+        // a switch's case tests to a case past the block, and a try whose catch is past it, finally on every path
+        name: "try-switch.js",
+        binary: RUNNER,
+        source: [
+          "const log = [];",
+          "const f = (k) => {",
+          "  try {",
+          "    switch (k) {",
+          '      case 1: return "returned";',
+          '      case 2: throw new Error("thrown before");',
+          `      case 3: ${big(N)}; throw new Error("thrown after");`,
+          '      case 4: return "far case";',
+          "    }",
+          '    return "fell through";',
+          "  } catch (e) {",
+          '    return "caught " + e.message;',
+          "  } finally {",
+          '    log.push("finally " + k);',
+          "  }",
+          "};",
+          'console.log([1, 2, 3, 4, 5].map(f).join(","));',
+          'console.log(log.join(","));',
+          "",
+        ].join("\n"),
+        expected: "returned,caught thrown before,caught thrown after,far case,fell through\n" +
+          "finally 1,finally 2,finally 3,finally 4,finally 5",
+      },
+      {
+        // a generator suspended and resumed on both sides of the block
+        name: "generator.js",
+        binary: RUNNER,
+        source: [
+          "const o = {",
+          "  *g(k) {",
+          '    yield "start";',
+          "    for (const r of [1, 2]) {",
+          `      if (k) { ${big(N)}; }`,
+          '      yield "r" + r;',
+          "    }",
+          '    yield "end";',
+          "  },",
+          "};",
+          'console.log([...o.g(0)].join(","), [...o.g(1)].join(","));',
+          "",
+        ].join("\n"),
+        expected: "start,r1,r2,end start,r1,r2,end",
+      },
+      {
+        // the inner jump spans 8,388,606 instructions, which fits; the islands the outer jump needs stand inside its
+        // span and make it too long, so it goes through islands too. It must land on the statement after the inner
+        // block, not where the outer jump lands: the count shows that statement ran
+        name: "near-limit.js",
+        binary: RUNNER,
+        source: [
+          "let after = 0;",
+          "const f = (k, j) => {",
+          "  if (k) {",
+          `    if (j) { ${big(4_194_302)}; }`,
+          `    ${big(1000)};`,
+          "    after++;",
+          "  }",
+          '  return "done" + after;',
+          "};",
+          "console.log(f(0, 0), f(1, 0), f(1, 1));",
+          "",
+        ].join("\n"),
+        expected: "done0 done1 done2",
+      },
+      {
+        // a direct eval call whose opEvalHint is the 4,194,304th instruction (the leading hole is one instruction,
+        // each element two, after a 17-instruction start): the islands stand after the call, which must follow the
+        // hint, so the eval stays direct and reads k
+        name: "direct-eval.js",
+        binary: TEST262RUNNER,
+        args: ["--eval-host"],
+        stdin: true,
+        source: [
+          "const f = (k) => {",
+          "  if (k) {",
+          `    [, ${big(2_097_143).slice(1)};`,
+          '    const r = eval("k");',
+          `    ${big(2_100_000)};`,
+          "    return r;",
+          "  }",
+          "  return 0;",
+          "};",
+          'print(f(0) + " " + f(5));',
+          "",
+        ].join("\n"),
+        expected: "0 5",
+      },
+    ];
+    const failures: string[] = [];
+    const runCase = async (c: FarJumpCase) => {
+      const path = join(tmp, c.name);
+      writeFileSync(path, c.source);
+      const started = performance.now();
+      const proc = Bun.spawn([resolve(c.binary), ...(c.args ?? []), ...(c.stdin ? [] : [path])], {
+        stdin: c.stdin ? Bun.file(path) : "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      let timedOut = false;
+      const timer = setTimeout(() => { timedOut = true; proc.kill(); }, 60_000);
+      try {
+        const [exitCode, stdout, stderr] = await Promise.all([
+          proc.exited,
+          new Response(proc.stdout).text(),
+          new Response(proc.stderr).text(),
+        ]);
+        const lines = normalizeLineEndings(stdout).split("\n")
+          .filter((l) => !l.startsWith("Running script") && !l.trimStart().startsWith("Lex:") && l !== "");
+        const seconds = ((performance.now() - started) / 1000).toFixed(1);
+        if (timedOut)
+          failures.push(`${c.name} did not finish within 60 s (a jump that reads back wrong loops), printed:\n${lines.join("\n")}`);
+        else if (exitCode !== 0 || lines.join("\n") !== c.expected)
+          failures.push(`${c.name} should print ${JSON.stringify(c.expected)}, got (exit ${exitCode}, ${seconds} s):\n` +
+            `${lines.join("\n")}\n${stderr.slice(0, 2000)}`);
+      } finally {
+        clearTimeout(timer);
+        rmSync(path, { force: true });
+      }
+    };
+    // two at a time, in order
+    for (let i = 0; i < cases.length; i += 2) await Promise.all(cases.slice(i, i + 2).map(runCase));
+    if (failures.length > 0) throw new Error(failures.join("\n\n"));
+  } finally {
+    clean(tmp);
+  }
 });
 
 process.exit(sections.finish("test-cli-apps.ts"));
