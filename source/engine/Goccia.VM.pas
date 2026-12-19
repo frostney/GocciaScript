@@ -332,6 +332,13 @@ const
 procedure LimitsArm(TimeoutMs, MaxInstructions: Int64; MeasureInstructions: Boolean = False;
   const SharedBudget: IGocciaInstructionBudget = nil);
 procedure LimitsDisarm;
+var
+  { tests only: the milliseconds past its deadline every timer thread fires at, as a system that delays a timed wait
+    does, so that a test can tell a stop the engine's thread makes by the clock from one that waits for the timer
+    thread (scripts/engine/compile-deadline-clock-test.pas). A setting a host fixes before any engine starts: no
+    program takes it from its command line or the process environment, so nothing outside a host's own code holds
+    a run past its deadline. A host without threads has no timer thread and ignores it }
+  LimitTimerHoldBackMs: LongWord = 0;
 { The entry counter before disarming, including the step that refused an exhausted cap. }
 function ReadInstructionCount(out Count: QWord): Boolean;
 procedure StopInstructionMeasurement;
@@ -388,10 +395,11 @@ function LimitDeadlinePassed: Boolean;
   host's cancellation when its abort handle asked, else the timeout, unless an abort was recorded before; Aborting,
   the frame bound dropped) but no error thrown. The run is to stop once its deadline has passed, its host's abort
   handle has asked, or an abort is recorded; a memory refusal alone does not stop a compile. The caller unwinds; the
-  error a failed compile throws then passes every handler, and the run reports the abort. Without ReadClock it reads
-  the clock only once the interrupt is set, or on a host without threads (InterruptPending): the poll a compile takes
-  every 1,024 steps. With ReadClock it reads the clock whatever the interrupt says: the look where a compile has
-  failed, so a deadline that passed before the timer thread set the interrupt still replaces the compile's error }
+  error a failed compile throws then passes every handler, and the run reports the abort. Under a deadline it reads
+  the clock and fires one that has passed, as the timer thread would, so the stop does not wait for that thread.
+  Without ReadClock it then goes on only when the interrupt is set: the poll a compile takes every 1,024 steps. With
+  ReadClock it goes on whatever the interrupt says: the look where a compile has failed, where a passed deadline or
+  the host's request replaces the compile's error }
 function CompileStopDue(ReadClock: Boolean): Boolean;
 { on a host without threads (HostPlatform.inc), the timer's work: Interrupt set and the frame bound dropped once the
   deadline has passed; nothing where a timer thread does it }
@@ -845,11 +853,17 @@ type
     PFrameLimit: PInteger;
   end;
   {$ELSE}
-  { waits until the deadline, then interrupts the engine thread through its Interrupt and FrameLimit }
+  { waits until the deadline, then interrupts the engine thread through its Interrupt and FrameLimit. A system may
+    delay this thread's timed wait (on hosted macOS CI runners it woke up to 150 ms past the deadline, and a plain
+    timed wait up to 160 ms: ADR 0281 has the measurements and the kernel's rule), so the engine thread fires a
+    passed deadline itself where it looks at the clock (FireLimitTimerIfDue) }
   TLimitTimer = class(TThread)
     Deadline: QWord;
-    { the deadline it last fired at: it then waits for a new one (LimitsSetDeadline) rather than exit }
+    { the deadline last fired, by this thread or by the engine's: this thread then waits for a new one
+      (LimitsSetDeadline) rather than exit }
     Fired: QWord;
+    { tests only (LimitTimerHoldBackMs): the milliseconds past its deadline this thread fires at }
+    Lag: QWord;
     PInterrupt: PLongInt;
     PFrameLimit: PInteger;
     Wake: PRTLEvent;
@@ -1097,7 +1111,7 @@ end;
 
 {$IFNDEF GOCCIA_NO_THREADS}
 procedure TLimitTimer.Execute;
-var Now, D: QWord;
+var Now, D, Due: QWord;
 begin
   while not Terminated do
   begin
@@ -1109,7 +1123,8 @@ begin
       RTLEventWaitFor(Wake);
       Continue;
     end;
-    if Now >= D then
+    Due := D + Lag;
+    if Now >= Due then
     begin
       { Interrupt first (a full barrier): a call that sees the frame bound at 0 must see Interrupt set, or it
         throws an ordinary RangeError that the script can catch }
@@ -1118,15 +1133,15 @@ begin
       Fired := D;
       Continue;
     end;
-    RTLEventWaitFor(Wake, D - Now);
+    RTLEventWaitFor(Wake, Due - Now);
   end;
 end;
 {$ENDIF}
 
-{ the timer's firing, where the run checks its own deadline (GOCCIA_NO_THREADS): Interrupt first, then the frame
-  bound, in the timer thread's order }
-procedure PollLimitTimer; inline;
-{$IFDEF GOCCIA_NO_THREADS}
+{ the timer's firing by the engine's own thread once the deadline has passed by the clock: Interrupt first, then the
+  frame bound, in the timer thread's order. A timer thread that wakes later finds the deadline fired and waits for
+  the next one }
+procedure FireLimitTimerIfDue;
 var T: TLimitTimer; D: QWord;
 begin
   T := LimitTimer;
@@ -1137,10 +1152,14 @@ begin
   T.PFrameLimit^ := 0;
   T.Fired := D;
 end;
-{$ELSE}
+
+{ where the run checks its own deadline because no timer thread does (GOCCIA_NO_THREADS) }
+procedure PollLimitTimer; inline;
 begin
+  {$IFDEF GOCCIA_NO_THREADS}
+  FireLimitTimerIfDue;
+  {$ENDIF}
 end;
-{$ENDIF}
 
 procedure PollDeadline;
 begin
@@ -1162,6 +1181,7 @@ begin
   {$IFDEF GOCCIA_NO_THREADS}
   CountForDeadline;
   {$ELSE}
+  LimitTimer.Lag := LimitTimerHoldBackMs;
   LimitTimer.Wake := RTLEventCreate;
   LimitTimer.Start;
   {$ENDIF}
@@ -1648,10 +1668,11 @@ end;
 
 function CompileStopDue(ReadClock: Boolean): Boolean;
 begin
-  { the timer sets Interrupt once the deadline passes (a host without threads looks at it here), and so do the host's
-    abort handle and a memory refusal; a refusal alone leaves the compile to finish, for the code that runs next to
-    throw as the catchable RangeError it is }
-  if not ReadClock and not InterruptPending then Exit(False);
+  { the deadline by the clock, fired here on every host: a compile stops at its own look, whenever the timer thread
+    wakes (ADR 0281). The host's abort handle and a memory refusal set Interrupt too; a refusal alone leaves the
+    compile to finish, for the code that runs next to throw as the catchable RangeError it is }
+  FireLimitTimerIfDue;
+  if not ReadClock and (Interrupt = 0) then Exit(False);
   ReadBarrier;
   if not Aborting and not RunAbortRequested and not LimitDeadlinePassed then Exit(False);
   { recorded as a back edge records it (XAbort): the host's request first }
