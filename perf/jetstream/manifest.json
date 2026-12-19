@@ -3,7 +3,7 @@
   "jetStream": {
     "repository": "https://github.com/WebKit/JetStream",
     "ref": "main",
-    "commit": "5fb9b4915f47792e6368d54d79ba3ba85e5600cc",
+    "commit": "0643805aac80e8165b00f068b6670f8da3d0c6fb",
     "release": "3.0",
     "benchmarks": {
       "hash-map": {
