@@ -791,11 +791,7 @@ console.log("Tokens that span lines...");
     ["a template as an enum member name", H + `enum E { ${T} = 1 }\n`, "Expected enum member name", 2, 10, []],
     ["a template after continue", H + `for (const x of [1]) { continue ${T} }\n`, 'Expected ";"', 2, 33,
       ["--compat-asi"]],
-    ["an untagged template with an invalid escape on its second line", H + "let x = `A\n\\u{110000}`;\n",
-      "Invalid escape sequence in template literal", 2, 9, []],
-    // The part of a template after a substitution is a token of its own, which starts after the `}`.
-    ["an invalid escape on the second line of a template's part after a substitution",
-      H + "let t = `a${1}\n\\u{110000}`;\n", "Invalid escape sequence in template literal", 2, 15, []],
+    // An invalid escape in a template is reported at the escape (test-cli-lexer.ts).
     // Positions that were right before: the literal's own node, and an error
     // inside a substitution on a template's later line.
     ["a string as an assignment target", H + `${S} = 1;\n`, "Invalid assignment target", 2, 1, []],

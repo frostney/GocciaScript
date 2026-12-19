@@ -7,6 +7,11 @@ interface
 uses
   Goccia.SourceSpan;
 
+const
+  // TGocciaTemplateTokenValue.InvalidEscapeOffset of a span whose every escape
+  // has a cooked value.
+  NO_INVALID_ESCAPE = -1;
+
 type
   TGocciaTokenType = (
     // Literals
@@ -43,7 +48,12 @@ type
   TGocciaTemplateTokenValue = record
     Cooked: string;
     Raw: string;
-    CookedValid: Boolean;
+    // The source offset of the backslash of the span's first escape that has
+    // no cooked value (a NotEscapeSequence, which only a tagged template may
+    // hold), or NO_INVALID_ESCAPE when every escape has one. An untagged
+    // template's SyntaxError names this place.
+    InvalidEscapeOffset: Integer;
+    function CookedValid: Boolean; {$IFDEF FPC}inline;{$ENDIF}
   end;
   PGocciaTemplateTokenValue = ^TGocciaTemplateTokenValue;
 
@@ -122,7 +132,7 @@ type
       const AStartOffset, AEndOffset: Integer;
       const AContainsEscape: Boolean = False): TGocciaToken;
     function AddTemplate(const AType: TGocciaTokenType;
-      const ACooked, ARaw: string; const ACookedValid: Boolean;
+      const ACooked, ARaw: string; const AInvalidEscapeOffset: Integer;
       const AStartOffset, AEndOffset: Integer): TGocciaToken;
     // Only the last token can be deleted.
     procedure Delete(const AIndex: Integer);
@@ -152,6 +162,11 @@ implementation
 uses
   Classes,
   SysUtils;
+
+function TGocciaTemplateTokenValue.CookedValid: Boolean;
+begin
+  Result := InvalidEscapeOffset = NO_INVALID_ESCAPE;
+end;
 
 // Lists by FOwner slot. A slot is taken when a list is created and given back
 // when it is destroyed; tokens only read their own list's entry, which does
@@ -240,7 +255,7 @@ begin
 end;
 
 function TGocciaTokenList.AddTemplate(const AType: TGocciaTokenType;
-  const ACooked, ARaw: string; const ACookedValid: Boolean;
+  const ACooked, ARaw: string; const AInvalidEscapeOffset: Integer;
   const AStartOffset, AEndOffset: Integer): TGocciaToken;
 var
   V: PGocciaTemplateTokenValue;
@@ -253,7 +268,7 @@ begin
   New(V);
   V^.Cooked := ACooked;
   V^.Raw := ARaw;
-  V^.CookedValid := ACookedValid;
+  V^.InvalidEscapeOffset := AInvalidEscapeOffset;
   N := Length(FTemplateTokens);
   SetLength(FTemplateTokens, N + 1);
   SetLength(FTemplateValues, N + 1);
@@ -382,9 +397,10 @@ begin
     Result := V^
   else
   begin
+    // A token with no template value has no cooked value either.
     Result.Cooked := '';
     Result.Raw := '';
-    Result.CookedValid := False;
+    Result.InvalidEscapeOffset := FStartOffset;
   end;
 end;
 

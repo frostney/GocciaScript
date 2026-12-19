@@ -364,6 +364,45 @@ describe("ast.parse", () => {
     expect(jsxSyntaxError("const a = <>hi</div>;\n")).toBe("JSX: Expected closing tag </> but found </div> (1:21)");
   });
 
+  /** The message of the SyntaxError parsing `source` throws. */
+  const syntaxError = (source) => {
+    try {
+      parse(source);
+    } catch (error) {
+      expect(error instanceof SyntaxError).toBe(true);
+      return error.message;
+    }
+    return `parsed: ${JSON.stringify(source)}`;
+  };
+
+  test("an invalid escape in a string after a line continuation is a SyntaxError at its backslash", () => {
+    expect(syntaxError('let y = 0;\nlet x = "A\\\n\\u{110000}";\n')).toBe("Invalid unicode code point (3:1)");
+  });
+
+  test("an invalid escape on a template's later line is a SyntaxError at its backslash", () => {
+    expect(syntaxError("let y = 0;\nlet x = `A\n\\u{110000}`;\n")).toBe(
+      "Invalid escape sequence in template literal (3:1)",
+    );
+  });
+
+  test("an invalid escape in a template's part after a substitution is a SyntaxError at its backslash", () => {
+    expect(syntaxError("let t = `a${1}b\\xZZ${2}c`;\n")).toBe("Invalid escape sequence in template literal (1:16)");
+  });
+
+  test("an invalid escape in an identifier is a SyntaxError at its backslash", () => {
+    expect(syntaxError("let a\\u{110000} = 1;\n")).toBe("Invalid unicode code point (1:6)");
+  });
+
+  test("with jsx on, an invalid escape in a string inside an element is a SyntaxError at its backslash", () => {
+    expect(jsxSyntaxError('const a = <div>\n  {"ab\\xZZ"}\n</div>;\n')).toBe("Invalid hex escape (2:7)");
+  });
+
+  test("with jsx on, an invalid escape in a template inside an element is a SyntaxError at its backslash", () => {
+    expect(jsxSyntaxError("const a = <div>\n  {`a\n\\xZZ`}\n</div>;\n")).toBe(
+      "Invalid escape sequence in template literal (3:1)",
+    );
+  });
+
   test("with jsx on, the open element is reported in every JSX extension", () => {
     for (const fileName of ["view.tsx", "view.jsx", "view.js", "view.mjs"]) {
       expect(jsxSyntaxError("const a = <div>hello;\n", fileName)).toBe(
