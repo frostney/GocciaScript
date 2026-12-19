@@ -34,7 +34,7 @@ uses
 const
   GOCCIA_GBC_VERSION = 205;
   GOCCIA_GBC_RUNTIME_TAG = 'goccia-engine';
-  { the old engine's reader's bounds (Goccia.Bytecode.Binary) }
+  { the bounds every reader applies; SaveArtifact keeps a file to the first, so that it writes none a reader refuses }
   GOCCIA_GBC_MAX_FILE_BYTES = 64 * 1024 * 1024;
   GOCCIA_GBC_MAX_DEPTH = 256;
 
@@ -380,7 +380,7 @@ begin
 end;
 
 function SaveArtifact(const A: TGocciaArtifact): TBytes;
-var W: TWriter; I, Lo, Hi: Integer; Body: TWriter;
+var W: TWriter; I, Lo, Hi: Integer; Body: TWriter; Total: Int64;
 begin
   W := TWriter.Create;
   Body := TWriter.Create;
@@ -417,9 +417,10 @@ begin
       W.Text(A.ScriptImports);
     end;
     { the readers' bound, before the bytes are joined: a file none of them takes is not handed out }
-    if Int64(W.S.Size) + Int64(Body.S.Size) > GOCCIA_GBC_MAX_FILE_BYTES then
+    Total := W.S.Size + Body.S.Size;
+    if Total > GOCCIA_GBC_MAX_FILE_BYTES then
       raise EGocciaArtifact.CreateFmt('the bytecode file would be %d bytes, which exceeds the %d byte limit',
-        [Int64(W.S.Size) + Int64(Body.S.Size), GOCCIA_GBC_MAX_FILE_BYTES]);
+        [Total, GOCCIA_GBC_MAX_FILE_BYTES]);
     W.S.CopyFrom(Body.S, 0);
     SetLength(Result, W.S.Size);
     if W.S.Size > 0 then Move(W.S.Memory^, Result[0], W.S.Size);
