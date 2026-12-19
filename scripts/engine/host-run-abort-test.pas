@@ -527,10 +527,10 @@ end;
   The first needs no clock. The runs count their instructions, and a parse charges one per value as it polls. The
   script is counted without a request, once with the parse and once without it; a parse cut short has then charged
   some of the difference and less than half of it. A parser that does not poll charges nothing before its end, or
-  all of it there. The second is the time. The parse is timed without a request, its text doubling until it takes
-  300 ms and then the fastest of three runs, since a busy machine can lengthen a run but not shorten it; the stopped
-  run must end in less than half that time after the request. A request or a run that a busy machine delayed proves
-  nothing, so such an attempt is made again, three in all. }
+  all of it there. The second is the time. The parse is timed without a request as the fastest of three runs, since
+  a busy machine can lengthen a run but not shorten it, and its text doubles until that fastest run takes 300 ms, so
+  one slow run does not settle the size; the stopped run must end in less than half that time after the request. A
+  request or a run that a busy machine delayed proves nothing, so such an attempt is made again, three in all. }
 procedure CheckAbortDuringParse(AEngine: TGocciaEngine);
 const
   FIRST_COUNT = 1000000;
@@ -551,31 +551,27 @@ begin
   Clock := TReadyClock.Create;
   try
     AEngine.OnConsole := Clock.Console;
-    Sample := 0;
     repeat
       { in a block: the engine keeps a script's top-level bindings from one run to the next }
       Build := '{ const text = "[" + "12345.5,".repeat(' + IntToStr(Count) + ') + "1]"; console.log("ready"); ';
       Source := Build + 'JSON.parse(text).length; }';
-      Clock.ReadyAt := 0;
-      RunResult := AEngine.Run('parse.js', Source);
-      FinishedAt := GetTickCount64;
-      Check(RunResult.Ok and RunResult.HasInstructionCount and (Clock.ReadyAt <> 0),
-        'the parse without a request failed: ' + RunResult.ErrorMessage);
-      SampleMs := FinishedAt - Clock.ReadyAt;
-      if Sample = 0 then
+      ParseMs := High(QWord);
+      for Sample := 1 to 3 do
       begin
-        { still sizing: grow the text, or take this run as the first of the three samples }
-        if (SampleMs < 300) and (Count < LAST_COUNT) then
-        begin
-          Count := Count * 2;
-          Continue;
-        end;
-        ParseMs := SampleMs;
-      end
-      else if SampleMs < ParseMs then ParseMs := SampleMs;
-      WithParse := RunResult.InstructionCount;
-      Inc(Sample);
-    until Sample = 3;
+        Clock.ReadyAt := 0;
+        RunResult := AEngine.Run('parse.js', Source);
+        FinishedAt := GetTickCount64;
+        Check(RunResult.Ok and RunResult.HasInstructionCount and (Clock.ReadyAt <> 0),
+          'the parse without a request failed: ' + RunResult.ErrorMessage);
+        SampleMs := FinishedAt - Clock.ReadyAt;
+        if SampleMs < ParseMs then ParseMs := SampleMs;
+        WithParse := RunResult.InstructionCount;
+        { one run this short settles it: the fastest of the three is no longer, so the text grows }
+        if (ParseMs < 300) and (Count < LAST_COUNT) then Break;
+      end;
+      if (ParseMs >= 300) or (Count >= LAST_COUNT) then Break;
+      Count := Count * 2;
+    until False;
     Check(ParseMs >= 150, 'the longest parse takes ' + IntToStr(ParseMs) + ' ms: too short to time a request against');
     RunResult := AEngine.Run('no-parse.js', Build + 'text.length; }');
     Check(RunResult.Ok and RunResult.HasInstructionCount, 'the script without its parse failed: ' + RunResult.ErrorMessage);
