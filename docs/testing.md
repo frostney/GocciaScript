@@ -405,7 +405,7 @@ A file whose host setup fails, such as a module that cannot be read, is
 recorded as one failed test with the error's message, and the run goes on with
 the other files. Each file runs under its own `--timeout` (30 seconds by
 default; `--timeout=0` disables it), counted from the moment the file is handed
-to the engine. The parser and the compiler look at it as they go, the VM checks
+to the engine. The `vi.mock` hoisting, the parser and the compiler look at it as they go, the VM checks
 it at every backward jump and call, and built-in loops poll it, so a file too
 large to compile in time or stuck in a loop ends at its deadline as a failed
 file (`file timed out after Nms`) instead of holding up the run, and the next

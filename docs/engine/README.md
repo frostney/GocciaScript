@@ -102,14 +102,19 @@ count is exact and the same on every run. The JIT stays off while a timeout, an 
 is set: compiled calls check the fixed bound and do not count instructions.
 
 The timeout counts from the moment the host hands the file to the engine, before its pre-parse, parse and compile
-([ADR 0277](../adr/0277-a-runs-deadline-covers-its-compile.md)). No code runs then, so nothing takes a back edge or a
-call: the pre-parser's scanner, the parser, the JSX transform and the compiler each keep a countdown and every 1,024
-tokens, statements or expressions call `CheckCompileLimits` (`Goccia.NativeLimits`). It reaches the VM through
-`CompileLimitHook`, which `VMInit` installs and `VMDone` clears, and reads only the thread's `Interrupt` until the
-timer has set it (`CompileDeadlinePassed` in `Goccia.VM`). A passed deadline records the timeout's abort, as a back
-edge does, and raises `ECompileStopped`; the compile frees what it built and the host prints the same `Fatal error:
-file timed out after Nms`. A deadline that passes after the compile is taken at the run's first call. The
-instruction budget does not count the compile, and the host's abort handle is taken at that first call too.
+(and the test runner's `vi.mock` hoisting) ([ADR 0277](../adr/0277-a-runs-deadline-covers-its-compile.md)). No code
+runs then, so nothing takes a back edge or a call: every pass whose work grows with the source calls
+`CheckCompileLimits` (`Goccia.NativeLimits`) every 1,024 steps: the lexer and the pre-parser's scanner at each
+character of a long token, the scanner and the parser at each token, the JSX transform at each construct and
+character, the compiler at each statement and expression, the walks over the tree at each node, `CompactNops` at each
+instruction; the newline normalization, the line split and its copy of each line look every 16,384 code units. It
+reaches the VM through `CompileLimitHook`, which `VMInit` installs and `VMDone` clears, and reads only the thread's `Interrupt` until
+something has set it (`CompileStopDue` in `Goccia.VM`). The compile stops once the deadline has passed or the host's
+abort handle has asked: it records the abort as a back edge does (`RecordAbort`, the host's request first) and raises
+`ECompileStopped`; the compile frees the tree it built (the function templates it registered stay until the engine is
+destroyed) and the host prints the same `Fatal error: file timed out after Nms`, or reports the host's cancellation. A
+deadline that passes after the compile is taken at the run's first call. The instruction budget does not count the
+compile.
 
 The memory limit is always in force: `--max-memory`, else half of the memory available to the process (a Linux
 cgroup's limit, else physical memory) up to 8 GB (700 MB on a 32-bit build). Under a limit the nursery is no larger than the room the old space leaves below it, so the collection that
