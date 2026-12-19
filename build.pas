@@ -675,8 +675,27 @@ begin
   end;
 end;
 
-{ Copies the compiled resources units link into AUnitDirectory: a unit FPC reuses from its .ppu finds its resource
-  there, not beside its source. source/shared/*.res (the Windows manifest FileUtils links) always, and
+{ AFirst and ASecond both exist and hold the same bytes }
+function SameFileContent(const AFirst, ASecond: string): Boolean;
+var
+  First, Second: TMemoryStream;
+begin
+  if not FileExists(AFirst) or not FileExists(ASecond) then
+    Exit(False);
+  First := TMemoryStream.Create;
+  Second := TMemoryStream.Create;
+  try
+    First.LoadFromFile(AFirst);
+    Second.LoadFromFile(ASecond);
+    Result := (First.Size = Second.Size) and CompareMem(First.Memory, Second.Memory, First.Size);
+  finally
+    First.Free;
+    Second.Free;
+  end;
+end;
+
+{ Copies the compiled resources units link into AUnitDirectory, each one missing there or with other bytes: a unit FPC
+  reuses from its .ppu finds its resource there, not beside its source. source/shared/*.res (the Windows manifest FileUtils links) always, and
   source/generated/*.res (the engine's data) when AWithEngineData. }
 procedure CopyLinkedResources(const AUnitDirectory: string; const AWithEngineData: Boolean);
 var
@@ -691,7 +710,7 @@ begin
       AddFoundFiles(Res, 'source' + DirectorySeparator + 'generated', '.res');
     AddFoundFiles(Res, 'source' + DirectorySeparator + 'shared', '.res');
     for K := 0 to Res.Count - 1 do
-      if not FileExists(AUnitDirectory + DirectorySeparator + ExtractFileName(Res[K])) then
+      if not SameFileContent(Res[K], AUnitDirectory + DirectorySeparator + ExtractFileName(Res[K])) then
       begin
         Source := TFileStream.Create(Res[K], fmOpenRead or fmShareDenyWrite);
         try

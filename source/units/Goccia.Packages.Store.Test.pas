@@ -577,9 +577,11 @@ begin
     Expect<Boolean>(Pos(CachePath(Project, 'native' + PathDelim), Detail) = 1).ToBe(True);
     Expect<Boolean>(Pos(' is ' + IntToStr(Limit) + ' characters long; this system takes ' +
       'paths of at most ' + IntToStr(Limit - 1) + ' characters', Detail) > 0).ToBe(True);
-    { neither library file was made }
+    { neither library file, its directory nor its temporary was made }
     Expect<Boolean>(FileExists(CachePath(Project, LINUX_LIBRARY_PATH))).ToBe(False);
     Expect<Boolean>(FileExists(CachePath(Project, WINDOWS_LIBRARY_PATH))).ToBe(False);
+    Expect<Boolean>(DirectoryExists(CachePath(Project, 'native'))).ToBe(False);
+    Expect<Boolean>(FileExists(TemporaryPath(Project))).ToBe(False);
   finally
     Store.Free;
     Transport.Free;
