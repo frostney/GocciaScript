@@ -80,7 +80,16 @@ type
     // Parameters visited by the accumulating default-initializer proof.
     ccParameterInitializerVisits,
     // Closure source checks for a simple parameter default destination.
-    ccParameterInitializerSourceChecks);
+    ccParameterInitializerSourceChecks,
+    // Lookups among one module's names while it is compiled and linked: its
+    // import names, its export names and the locals it exports (the
+    // compiler's collection of its declarations, and each name the module's
+    // code reads), and an export found by name (a named import's resolution,
+    // each name of a namespace, the names an export star adds). The second
+    // counts the names each compared: 1 once the list is hashed (16 names or
+    // more), the names scanned below that.
+    ccModuleNameLookups,
+    ccModuleNameProbes);
 
   TGocciaCompileCounters = array[TGocciaCompileCounter] of Int64;
 
@@ -124,6 +133,9 @@ type
     FNodeKindCount: Integer;
     // The work counted since the last switch, and whom it is charged to.
     FActive: TGocciaCompileCounters;
+    // Work no function's parse or compile did (CountUnattributedLookup): in
+    // the totals only.
+    FUnattributed: TGocciaCompileCounters;
     FTarget: Integer;
     FPhase: TGocciaCompilePhase;
     FLastNanoseconds: Int64;
@@ -160,6 +172,12 @@ type
     procedure Count(const ACounter: TGocciaCompileCounter); overload; {$IFDEF FPC}inline;{$ENDIF}
     procedure Count(const ACounter: TGocciaCompileCounter;
       const AAmount: Int64); overload; {$IFDEF FPC}inline;{$ENDIF}
+    // A lookup made outside every parse and compile, such as the module
+    // loader's search of a module's exports while it links: it belongs to no
+    // function, and the report adds it to the totals alone.
+    procedure CountUnattributedLookup(const ALookups,
+      AProbes: TGocciaCompileCounter; const AProbeCount: Int64);
+    function UnattributedCount(const ACounter: TGocciaCompileCounter): Int64;
     procedure CountLookup(const ALookups, AProbes: TGocciaCompileCounter;
       const AProbeCount: Int64); {$IFDEF FPC}inline;{$ENDIF}
     procedure CountNode(const AKind: TClass);
@@ -227,7 +245,9 @@ const
     'typeArgumentProbeTokens',
     'arrowProbeTokens',
     'parameterInitializerVisits',
-    'parameterInitializerSourceChecks');
+    'parameterInitializerSourceChecks',
+    'moduleNameLookups',
+    'moduleNameProbes');
 
   COMPILE_COUNTER_LABELS: array[TGocciaCompileCounter] of string = (
     'Nodes compiled',
@@ -247,7 +267,9 @@ const
     'Type-argument probe tokens',
     'Arrow probe tokens',
     'Parameter-initializer visits',
-    'Parameter-initializer source checks');
+    'Parameter-initializer source checks',
+    'Module-name lookups',
+    'Module-name probes');
 
 procedure PrintCompileProfile(const AProfiler: TGocciaCompileProfiler);
 { The "compile" section of the profile JSON, without a trailing comma: empty
@@ -312,6 +334,7 @@ begin
   FSavedCount := 0;
   FSource := nil;
   FillChar(FActive, SizeOf(FActive), 0);
+  FillChar(FUnattributed, SizeOf(FUnattributed), 0);
 end;
 
 destructor TGocciaCompileProfiler.Destroy;
@@ -339,6 +362,19 @@ procedure TGocciaCompileProfiler.CountLookup(const ALookups,
 begin
   Inc(FActive[ALookups]);
   Inc(FActive[AProbes], AProbeCount);
+end;
+
+procedure TGocciaCompileProfiler.CountUnattributedLookup(const ALookups,
+  AProbes: TGocciaCompileCounter; const AProbeCount: Int64);
+begin
+  Inc(FUnattributed[ALookups]);
+  Inc(FUnattributed[AProbes], AProbeCount);
+end;
+
+function TGocciaCompileProfiler.UnattributedCount(
+  const ACounter: TGocciaCompileCounter): Int64;
+begin
+  Result := FUnattributed[ACounter];
 end;
 
 procedure TGocciaCompileProfiler.CountNode(const AKind: TClass);
@@ -767,6 +803,8 @@ begin
   finally
     FileIndex.Free;
   end;
+  for Counter := Low(TGocciaCompileCounter) to High(TGocciaCompileCounter) do
+    Inc(Result.Totals[Counter], AProfiler.UnattributedCount(Counter));
 
   SetLength(Order, FunctionCount);
   SetLength(Keys, FunctionCount);

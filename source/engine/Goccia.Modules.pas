@@ -1649,41 +1649,43 @@ type
   TResolveSet = array of record M: TModRec; N: UnicodeString; end;
 
 function ResolveExport(M: TModRec; const Name: UnicodeString; var RS_: TResolveSet): TResolution;
-var I: Integer; R: TResolution; Star: TResolution; D: TModRec;
+var I, Probes: Integer; R: TResolution; Star: TResolution; D: TModRec;
 begin
   Result.Kind := rkNull; Result.Module := nil; Result.Slot := -1;
   for I := 0 to High(RS_) do
     if (RS_[I].M = M) and (RS_[I].N = Name) then Exit;   { a circular import request }
   SetLength(RS_, Length(RS_) + 1);
   RS_[High(RS_)].M := M; RS_[High(RS_)].N := Name;
-  for I := 0 to High(M.Info.LocalExports) do
-    if M.Info.LocalExports[I].ExportName = Name then
+  I := M.Info.FindLocalExport(Name, Probes);
+  CountModuleNameLookup(Probes);
+  if I >= 0 then
+  begin
+    Result.Kind := rkBinding; Result.Module := M; Result.Slot := M.Info.LocalExports[I].Slot;
+    Exit;
+  end;
+  I := M.Info.FindIndirectExport(Name, Probes);
+  CountModuleNameLookup(Probes);
+  if I >= 0 then
+  begin
+    D := DepOf(M, M.Info.IndirectExports[I].Request);
+    if M.Info.IndirectExports[I].ImportName = ModNamespace then
     begin
-      Result.Kind := rkBinding; Result.Module := M; Result.Slot := M.Info.LocalExports[I].Slot;
+      Result.Kind := rkNamespace; Result.Module := D;
       Exit;
     end;
-  for I := 0 to High(M.Info.IndirectExports) do
-    if M.Info.IndirectExports[I].ExportName = Name then
+    if M.Info.IndirectExports[I].ImportName = ModDeferNamespace then
     begin
-      D := DepOf(M, M.Info.IndirectExports[I].Request);
-      if M.Info.IndirectExports[I].ImportName = ModNamespace then
-      begin
-        Result.Kind := rkNamespace; Result.Module := D;
-        Exit;
-      end;
-      if M.Info.IndirectExports[I].ImportName = ModDeferNamespace then
-      begin
-        Result.Kind := rkDeferNS; Result.Module := D;
-        Exit;
-      end;
-      { a re-exported source-phase import: the imported module's source object (Source Phase Imports) }
-      if M.Info.IndirectExports[I].ImportName = ModSource then
-      begin
-        Result.Kind := rkSource; Result.Module := D;
-        Exit;
-      end;
-      Exit(ResolveExport(D, M.Info.IndirectExports[I].ImportName, RS_));
+      Result.Kind := rkDeferNS; Result.Module := D;
+      Exit;
     end;
+    { a re-exported source-phase import: the imported module's source object (Source Phase Imports) }
+    if M.Info.IndirectExports[I].ImportName = ModSource then
+    begin
+      Result.Kind := rkSource; Result.Module := D;
+      Exit;
+    end;
+    Exit(ResolveExport(D, M.Info.IndirectExports[I].ImportName, RS_));
+  end;
   if Name = 'default' then Exit;
   Star.Kind := rkNull;
   for I := 0 to High(M.Info.StarExports) do
@@ -1709,23 +1711,34 @@ begin
 end;
 
 procedure ExportedNames(M: TModRec; Seen: TList<TModRec>; Names: TStringList);
-var I, J: Integer; S: TStringList;
+var I, J, Probes: Integer; S: TStringList; Index: TNameIndex;
 begin
   if Seen.IndexOf(M) >= 0 then Exit;
   Seen.Add(M);
   for I := 0 to High(M.Info.LocalExports) do Names.Add(M.Info.LocalExports[I].ExportName);
   for I := 0 to High(M.Info.IndirectExports) do Names.Add(M.Info.IndirectExports[I].ExportName);
-  for I := 0 to High(M.Info.StarExports) do
-  begin
-    S := TStringList.Create;
-    S.UseLocale := False; S.CaseSensitive := True;
-    try
-      ExportedNames(DepOf(M, M.Info.StarExports[I]), Seen, S);
-      for J := 0 to S.Count - 1 do
-        if (S[J] <> 'default') and (Names.IndexOf(S[J]) < 0) then Names.Add(S[J]);
-    finally
-      S.Free;
+  if Length(M.Info.StarExports) = 0 then Exit;
+  { Names only grows at its end from here on: the names it holds, by name }
+  Index := TNameIndex.Create(Names);
+  try
+    for I := 0 to High(M.Info.StarExports) do
+    begin
+      S := TStringList.Create;
+      S.UseLocale := False; S.CaseSensitive := True;
+      try
+        ExportedNames(DepOf(M, M.Info.StarExports[I]), Seen, S);
+        for J := 0 to S.Count - 1 do
+        begin
+          if S[J] = 'default' then Continue;
+          if Index.IndexOf(S[J], Probes) < 0 then Names.Add(S[J]);
+          CountModuleNameLookup(Probes);
+        end;
+      finally
+        S.Free;
+      end;
     end;
+  finally
+    Index.Free;
   end;
 end;
 

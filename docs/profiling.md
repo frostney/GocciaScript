@@ -195,10 +195,11 @@ One record per source function, keyed by its file and the line and column of its
 | Parameter-initializer visits | `parameterInitializerVisits` | Each parameter the check that a default initializer creates no closure visits |
 | Parameter-initializer source checks | `parameterInitializerSourceChecks` | Each initializer or pattern checked for a closure |
 | Direct-eval record probes | `directEvalRecordProbes` | Each entry of a direct eval's scope description |
+| Module-name lookups, probes | `moduleNameLookups`, `moduleNameProbes` | Each search among a module's import names, export names or exported locals, and the names it compared: 1 once the list is searched through a table (16 names or more), the names walked below that. The searches the compiler makes while it collects a module's declarations are in the module's `<module>` record; the ones the loader makes when it links a name or gathers a namespace are in the totals only, as they belong to no function's compile |
 | Type-argument probe tokens | `typeArgumentProbeTokens` | Tokens the parser visits to decide whether a `<` after a callee or a constructor opens type arguments: reading the list as type syntax, scanning it, and indexing a failed probe for the `<` tokens it passed |
 | Arrow probe tokens | `arrowProbeTokens` | Tokens the parser steps through to decide whether a `(` opens an arrow function's parameters, including the parameter defaults and patterns it skips and, after a return type in a conditional, the rest of the conditional's branches; a nested group the probe has recorded costs its closing bracket only ([ADR 0264](adr/0264-the-arrow-probe-steps-over-a-nested-group-it-has-already-read.md)). Tokens inside a template literal's substitutions and inside a type annotation are not counted |
 
-The binding-name, type-argument and arrow probe counters are the parser's (`Goccia.Parser`); the rest are `Goccia.Compiler`'s.
+The binding-name, type-argument and arrow probe counters are the parser's (`Goccia.Parser`); the rest are `Goccia.Compiler`'s, and the module-name counters also count the loader's searches (`Goccia.Modules`), so for them the totals can exceed the sum of the records.
 
 Match-pattern nodes are not compiled expression/statement nodes. Compare parser binding work against pattern bindings or tokens; the compiled-node denominator can be very small for a large pattern.
 

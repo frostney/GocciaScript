@@ -6807,6 +6807,43 @@ console.log("Compiler early SyntaxErrors carry source positions...");
       line: 2,
       column: 10,
     },
+    // Past 16 names a module's export names are found through a table (#3001): the first duplicate is still the
+    // one reported, at its own position, whichever of the earlier names it repeats.
+    {
+      desc: "duplicate local export name among 40 exports",
+      source: `${Array.from({ length: 40 }, (_, i) => `export const k${i} = ${i};`).join("\n")}\nexport { k7 };\nexport { k9 };\n`,
+      messageIncludes: "Duplicate export of 'k7'",
+      line: 41,
+      column: 10,
+    },
+    {
+      desc: "the first duplicate in an export list of 40 names",
+      source: `${Array.from({ length: 40 }, (_, i) => `const k${i} = ${i};`).join("\n")}\nexport {\n${Array.from({ length: 40 }, (_, i) => `  k${i},`).join("\n")}\n  k39,\n  k0,\n};\n`,
+      messageIncludes: "Duplicate export of 'k39'",
+      line: 82,
+      column: 3,
+    },
+    {
+      desc: "duplicate alias among 40 exports",
+      source: `const v = 1;\n${Array.from({ length: 40 }, (_, i) => `export { v as a${i} };`).join("\n")}\nexport { v as a20 };\n`,
+      messageIncludes: "Duplicate export of 'a20'",
+      line: 42,
+      column: 10,
+    },
+    {
+      desc: "duplicate indirect re-export name among 40 re-exports",
+      source: `export { ${Array.from({ length: 40 }, (_, i) => `k${i}`).join(", ")} } from './a.js';\nexport { k31 } from './b.js';\n`,
+      messageIncludes: "Duplicate export of 'k31'",
+      line: 2,
+      column: 10,
+    },
+    {
+      desc: "a local export that repeats one of 40 re-exported names",
+      source: `export { ${Array.from({ length: 40 }, (_, i) => `k${i}`).join(", ")} } from './a.js';\nexport const k12 = 1;\n`,
+      messageIncludes: "Duplicate export of 'k12'",
+      line: 2,
+      column: 14,
+    },
     {
       desc: "duplicate default export",
       source: "export default 1;\nexport default 2;\n",
