@@ -87,8 +87,13 @@ describe("an arguments object's own key order", () => {
     expect(names(args)).toEqual(["0", "1", "length", "callee"]);
   });
 
-  test("a non-extensible arguments object made ordinary takes no property a similar object's assignment adds", () => {
-    const addX = (object) => Reflect.set(object, "x", 1);
+  test("a non-extensible arguments object made ordinary takes no property an assignment adds to similar objects", () => {
+    // the same assignment site for every object: in non-strict code it fails silently, in strict code it throws
+    const addX = (object) => {
+      try {
+        object.x = 1;
+      } catch {}
+    };
     for (const _round of Array.from({ length: 50 })) {
       const similar = unmapped(1, 2);
       similar.length = 2;
@@ -97,7 +102,8 @@ describe("an arguments object's own key order", () => {
     const args = unmapped(1, 2);
     Object.preventExtensions(args);
     args.length = 2;
-    expect([addX(args), Object.hasOwn(args, "x")]).toEqual([false, false]);
+    addX(args);
+    expect(Object.hasOwn(args, "x")).toBe(false);
   });
 
   test("a key the script added before length was written stays after length and callee", () => {
@@ -190,7 +196,10 @@ describe("an arguments object's own key order", () => {
     args.foo = { kept: true };
     args.length = 1;
     Goccia.gc();
-    expect(args.foo).toEqual({ kept: true });
+    // new objects take the room the collection freed, so a value the collection lost no longer reads as it was
+    const filler = Array.from({ length: 20000 }, (_, k) => ({ filler: k }));
+    Goccia.gc();
+    expect([args.foo, filler.length]).toEqual([{ kept: true }, 20000]);
   });
 
   test("a large arguments object keeps its values and attributes when length is written", () => {

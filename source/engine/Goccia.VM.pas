@@ -4459,10 +4459,9 @@ begin
     if (NO^.Hdr.Flags and cfOld) <> 0 then Remember(@NO^.Hdr);
   end;
   if (Over > 0) and (Integer(O^.Overflow^.Len) < Over) then O^.Overflow^.Len := Over;
-  { a non-extensible object keeps a shape of its own (as Object.preventExtensions gives it): a store cache's add
-    transition from a shared shape must not extend it }
-  if ((O^.OFlags and 8) <> 0) and not NS^.IsDict then NS := ShapeFork(NS);
-  { the shape's values move up past the indices and length, from the last, so none is overwritten before it moves }
+  { the shape's values move up past the indices and length, from the last, so none is overwritten before it moves.
+    A non-extensible object may share NS with extensible ones: every tier's cached add transition checks
+    extensibility first (as for a frozen object, whose shape ChangeFlags builds again from the root) }
   for I := M - 1 downto 0 do SetSlot(O, K + 1 + I, GetSlot(O, I));
   SetSlot(O, K, MkInt(N));
   E := O^.Elements;
