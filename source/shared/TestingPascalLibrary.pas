@@ -6,7 +6,9 @@ interface
 
 uses
   Generics.Collections,
-  SysUtils;
+  SysUtils,
+
+  DetailedError;
 
 type
   // Forward declarations
@@ -24,6 +26,8 @@ type
     SuiteName: string;
     Status: TTestStatus;
     ErrorMessage: string;
+    // the failure's host-side context (EDetailedError.Detail), '' for none
+    ErrorDetail: string;
     Duration: Int64; // milliseconds
   end;
 
@@ -741,6 +745,12 @@ begin
       Result.Status := tsFail;
       Result.ErrorMessage := E.Message;
     end;
+    on E: EDetailedError do
+    begin
+      Result.Status := tsFail;
+      Result.ErrorMessage := E.Message;
+      Result.ErrorDetail := E.Detail;
+    end;
     on E: Exception do
     begin
       Result.Status := tsFail;
@@ -827,7 +837,11 @@ begin
     WriteLn;
 
     if Result.Status = tsFail then
+    begin
       WriteLn('    Error: ', Result.ErrorMessage);
+      if Result.ErrorDetail <> '' then
+        WriteLn('    Detail: ', Result.ErrorDetail);
+    end;
 
     if (Result.Status = tsSkip) and (Result.ErrorMessage <> '') then
       WriteLn('    Skipped: ', Result.ErrorMessage);

@@ -26,6 +26,8 @@ uses
   Generics.Collections,
   SysUtils,
 
+  DetailedError,
+
   Goccia.Packages.Address,
   Goccia.Packages.Lockfile,
   Goccia.Packages.Transport;
@@ -34,13 +36,7 @@ type
   { A package could not be materialized. Message names the package and the
     package-relative file only, so it is safe to show a script; Detail adds
     host-side context such as the lockfile path. }
-  EGocciaProviderPackageError = class(Exception)
-  private
-    FDetail: string;
-  public
-    constructor CreateDetailed(const AMessage, ADetail: string);
-    property Detail: string read FDetail;
-  end;
+  EGocciaProviderPackageError = class(EDetailedError);
 
   { The bytes about to be used from a materialized package do not match the
     lockfile, or the file is not pinned at all. }
@@ -88,6 +84,7 @@ type
     FOwnsTransport: Boolean;
     FPackages: TGocciaMaterializedPackageList;
     FTransport: TGocciaProviderTransport;
+    FPathLengthLimit: Integer;
     procedure Audit(const AAllowed: Boolean; const ASubject, AReason: string);
     function Lockfile(const ALockPath: string): TGocciaLockfile;
     procedure MaterializeArtifact(const ALocked: TGocciaLockedPackage;
@@ -130,6 +127,9 @@ type
     property OnAudit: TGocciaProviderAuditHandler read FOnAudit write FOnAudit;
     { The transport's Deadline: the tick no fetch may wait past, 0 for none. }
     property Deadline: QWord read GetDeadline write SetDeadline;
+    { The path length from which a cache file is refused
+      (FileUtils.HostPathLengthLimit, which Create sets; 0 for none). }
+    property PathLengthLimit: Integer read FPathLengthLimit write FPathLengthLimit;
   end;
 
 { Runs of `/` in APath as the host's separator. }
@@ -147,9 +147,16 @@ function ReadCacheFile(const ACacheDirectory, AHostRelative, AKey: string;
 
 { Commits ABytes as AHostRelative below ACacheDirectory: every directory on
   the way is opened without following a link, and the file is written to an
-  exclusive temporary beside it and renamed into place. }
+  exclusive temporary beside it and renamed into place. A temporary path of
+  APathLengthLimit characters or more (FileUtils.HostPathLengthLimit; 0 for
+  none) is refused before any of its directories or the temporary is made. }
 procedure WriteCacheFile(const ACacheDirectory, AHostRelative, AKey,
-  ADisplayPath: string; const ABytes: TBytes);
+  ADisplayPath: string; const ABytes: TBytes; const APathLengthLimit: Integer);
+
+{ What WriteCacheFile appends to a file's path for its temporary on this
+  thread: named for this process and thread, so engines resolving one package
+  in parallel never share one. }
+function CacheFileTemporarySuffix: string;
 
 { Raises EGocciaProviderPackageError when ACacheDirectory, or any existing
   component of AHostRelative below it, is a symbolic link. }
@@ -241,12 +248,27 @@ begin
   ABytes := ReadFileBytes(Candidate);
 end;
 
+function CacheFileTemporarySuffix: string;
+begin
+  Result := TEMPORARY_ARTIFACT_INFIX + IntToStr(GetProcessID) + '-' +
+    IntToStr(PtrUInt(GetCurrentThreadId));
+end;
+
 procedure WriteCacheFile(const ACacheDirectory, AHostRelative, AKey,
-  ADisplayPath: string; const ABytes: TBytes);
+  ADisplayPath: string; const ABytes: TBytes; const APathLengthLimit: Integer);
 var
   CacheIdentity: THostDirectoryIdentity;
-  ErrorMessage: string;
+  ErrorMessage, TemporarySuffix, LengthProblem: string;
 begin
+  TemporarySuffix := CacheFileTemporarySuffix;
+  { the temporary's is the longest path the write takes: refused before any
+    directory is made when the host's file calls would not take it (#2904) }
+  LengthProblem := PathLengthProblem(IncludeTrailingPathDelimiter(
+    ACacheDirectory) + AHostRelative + TemporarySuffix, APathLengthLimit);
+  if LengthProblem <> '' then
+    raise EGocciaProviderPackageError.CreateDetailed(AKey + ': ' +
+      ADisplayPath + ' could not be written to the package cache: its path ' +
+      'is too long for this system', LengthProblem);
   RefuseCacheLinks(ACacheDirectory, AHostRelative, AKey);
   { A concurrent install or engine may create it first. }
   if not HostDirectoryExists(ACacheDirectory) and
@@ -260,24 +282,15 @@ begin
     raise EGocciaProviderPackageError.CreateDetailed(Format(
       '%s: the package cache directory is unavailable', [AKey]),
       ACacheDirectory);
-  { The temporary is named for this process and thread, so engines
-    resolving one package in parallel never share one. The walk from the
-    cache directory opens each directory without following a link. }
+  { The walk from the cache directory opens each directory without following
+    a link. }
   if not ReplaceHostFileBeneath(ACacheDirectory, CacheIdentity, AHostRelative,
-     TEMPORARY_ARTIFACT_INFIX + IntToStr(GetProcessID) + '-' +
-     IntToStr(PtrUInt(GetCurrentThreadId)), ABytes, ErrorMessage) then
+     TemporarySuffix, ABytes, ErrorMessage) then
+    { the detail names the file, then the reason the write gave }
     raise EGocciaProviderPackageError.CreateDetailed(Format(
       '%s: %s could not be written to the package cache',
-      [AKey, ADisplayPath]), ErrorMessage);
-end;
-
-{ EGocciaProviderPackageError }
-
-constructor EGocciaProviderPackageError.CreateDetailed(const AMessage,
-  ADetail: string);
-begin
-  inherited Create(AMessage);
-  FDetail := ADetail;
+      [AKey, ADisplayPath]), IncludeTrailingPathDelimiter(ACacheDirectory) +
+      AHostRelative + ': ' + ErrorMessage);
 end;
 
 { TGocciaMaterializedPackage }
@@ -322,6 +335,7 @@ constructor TGocciaProviderPackageStore.Create(
   const ATransport: TGocciaProviderTransport; const AOwnsTransport: Boolean);
 begin
   inherited Create;
+  FPathLengthLimit := HostPathLengthLimit;
   if Assigned(ATransport) then
   begin
     FTransport := ATransport;
@@ -453,7 +467,7 @@ begin
       IncludeTrailingPathDelimiter(ACacheDirectory) + HostRelative);
 
   WriteCacheFile(ACacheDirectory, HostRelative, ALocked.Key, AArtifact.Path,
-    FetchArtifact(ALocked, AArtifact));
+    FetchArtifact(ALocked, AArtifact), FPathLengthLimit);
 end;
 
 function TGocciaProviderPackageStore.Materialize(
