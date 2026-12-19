@@ -4312,6 +4312,14 @@ begin
   Res := MkBool(Ran);
 end;
 
+{ work.rejectionsPending(): whether a rejection is yet to be notified about, or a rejection task to run
+  (Goccia.Promise RejectionsPending) }
+function Work_RejectionsPending(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  Res := MkBool(RejectionsPending);
+  Result := True;
+end;
+
 { work.pendingJobs(): the jobs queued and not yet run (Goccia.Promise PendingJobCount) }
 function Work_PendingJobs(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
@@ -4449,6 +4457,7 @@ begin
   DefineNative(RootAt(TempTop - 1), 'take', Work_Take, 1);
   DefineNative(RootAt(TempTop - 1), 'notify', Work_Notify, 0);
   DefineNative(RootAt(TempTop - 1), 'pendingJobs', Work_PendingJobs, 0);
+  DefineNative(RootAt(TempTop - 1), 'rejectionsPending', Work_RejectionsPending, 0);
   DefineNative(RootAt(TempTop - 1), 'unhandled', Work_Unhandled, 1);
   DefineNative(RootAt(TempTop - 1), 'jobErrors', Work_JobErrors, 0);
   DefineNative(RootAt(TempTop - 1), 'discard', Work_Discard, 0);

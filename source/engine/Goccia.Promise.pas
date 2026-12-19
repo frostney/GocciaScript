@@ -48,9 +48,11 @@ procedure DiscardRejections;
   TakeRejectionTask takes the oldest task, an array of promises to notify about or the promise now handled.
   MarkRejectionNotified records what the notification found: a promise still unhandled is outstanding, and one whose
   unhandledrejection event was canceled no longer fails the run (TakeUnhandledRejection, FirstUnhandledOf skip it).
+  RejectionsPending is whether the list or the tasks hold anything yet to notify about.
   DiscardRejectionTasks drops the list and the tasks. }
 procedure SetRejectionEvents(On: Boolean);
 procedure RejectionCheckpoint;
+function RejectionsPending: Boolean;
 function TakeRejectionTask(var Task: TValue): Boolean;
 function PromiseIsHandled(P: TValue): Boolean;
 procedure MarkRejectionNotified(P: TValue; Canceled: Boolean);
@@ -313,6 +315,13 @@ begin
   { the list itself becomes the task; the next rejection starts a new one }
   AppendTo(RejectionTasks, AboutToNotify);
   AboutToNotify := VUndefined;
+end;
+
+function RejectionsPending: Boolean;
+begin
+  Result := RejectionEventsOn and
+    ((IsObject(AboutToNotify) and (ArrayLen(ObjOf(AboutToNotify)) > 0)) or
+     (IsObject(RejectionTasks) and (ArrayLen(ObjOf(RejectionTasks)) > 0)));
 end;
 
 function TakeRejectionTask(var Task: TValue): Boolean;
