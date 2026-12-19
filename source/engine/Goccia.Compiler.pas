@@ -1130,11 +1130,11 @@ end;
   opJmp to that target's island in the next group on the way, or to the target itself. A far jump goes to the island
   of the first group on its way, hops from island to island and arrives at its target with nothing else run; the far
   jumps to one target in one direction share their islands, as they share the target. No hop spans more than
-  ISLAND_SPACING instructions and the islands of the groups at its ends. Every other instruction keeps its order and
-  its operands, and a jump to an instruction still lands on it, never on the group before it. A jump that the groups
-  it crosses make too long goes through islands too, until none is left. A group never stands after an opEvalHint,
-  whose call must follow it directly. A hop that still does not fit (millions of targets crossing one group)
-  refuses the function. }
+  ISLAND_SPACING + 1 instructions (the one more where a group moved past an opEvalHint's call, below) and the
+  islands of the groups at its ends. Every other instruction keeps its order and its operands, and a jump to an
+  instruction still lands on it, never on the group before it. A jump that the groups it crosses make too long goes
+  through islands too, until none is left. A group never stands after an opEvalHint, whose call must follow it
+  directly. A hop that still does not fit (millions of targets crossing one group) refuses the function. }
 procedure LayOutIslands(T: PFuncTemplate; const Relative: array of Boolean; const FarTarget: array of Integer);
 var
   N, K, I, B, G, NG, J, NF, NC, C, E, Pos, Total, Dest: Integer;

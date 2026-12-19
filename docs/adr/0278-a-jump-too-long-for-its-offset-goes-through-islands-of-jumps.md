@@ -42,7 +42,8 @@ file format do not change.
 - **Chains.** The far jumps to one target from one direction form a chain and share its islands. The chain has an
   island in every group between the farthest of its jumps and the target. Each island jumps to the chain's island in
   the next group on the way, and the last one to the target. A far jump goes to its chain's island in the first group
-  on its way, so no hop spans more than the spacing and the islands of the groups at its two ends.
+  on its way, so no hop spans more than the spacing, one instruction more where a group moved behind the call of an
+  `opEvalHint` (below), and the islands of the groups at its two ends.
 - **Jumps the groups make too long.** A jump that fits while the groups are not counted can pass the range once they
   are. Such a jump becomes a far jump too, and the layout is worked out again until no jump changes. A jump only ever
   becomes far, so this ends.
