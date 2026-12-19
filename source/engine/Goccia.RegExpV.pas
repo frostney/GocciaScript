@@ -32,7 +32,7 @@ implementation
 
 uses
   Goccia.RegExp.&Program, Goccia.RegExp.Compiler, Goccia.RegExp.Engine, Goccia.Regex, Goccia.Instructions,
-  Goccia.Snapshot, Goccia.ThreadCleanupRegistry, Goccia.Error.Messages, Goccia.EngineFault,
+  Goccia.Snapshot, Goccia.ThreadCleanupRegistry, Goccia.Error.Messages, Goccia.EngineFault, Goccia.NativeLimits,
   Goccia.ThreadState;
 
 {$I Goccia.RegExpPrelude.inc}
@@ -93,7 +93,8 @@ begin
 end;
 
 { the compiled pattern (cached), or False with the SyntaxError's message in Msg }
-function TryCompile(const Pattern, Flags: UnicodeString; var C: PCompiled; var Msg: UnicodeString): Boolean;
+function TryCompile(const Pattern, Flags: UnicodeString; var C: PCompiled; var Msg: UnicodeString;
+  Step: TRegExpCompileStep = nil): Boolean;
 var Key: UnicodeString; Entry: PCompiled; Prog: TRegExpProgram; TextBytes: Int64;
 begin
   TextBytes := (Int64(Length(Flags)) + Length(Pattern)) * SizeOf(WideChar);
@@ -111,9 +112,11 @@ begin
       raise EHeapExternalMemoryLimit.Create(SErrorMemoryLimitExceeded);
     try
       ValidateRegExpFlags(Flags);
-      Prog := CompileRegExp(Pattern, Flags, @CheckRegExpWorkspace);
+      Prog := CompileRegExp(Pattern, Flags, @CheckRegExpWorkspace, Step);
     except
       on E: EHeapExternalMemoryLimit do raise;
+      { the step's stop is not the pattern's error }
+      on E: ECompileStopped do raise;
       on E: Exception do
       begin
         if IsEngineFault(E) then raise;
@@ -179,7 +182,8 @@ function ValidateLiteral(const Pattern, Flags: UnicodeString): UnicodeString;
 var C: PCompiled;
 begin
   Result := '';
-  if not TryCompile(Pattern, Flags, C, Result) then
+  { a literal is compiled as its script is: the run's limits looked at as it goes (Goccia.NativeLimits) }
+  if not TryCompile(Pattern, Flags, C, Result, @CheckCompileLimitsNow) then
   begin
     { an implementation limit (a repetition count Goccia's RegExp compiler cannot copy) is not a syntax error of
       the literal: it throws when the literal is evaluated }

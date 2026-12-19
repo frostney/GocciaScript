@@ -1817,6 +1817,29 @@ var
         Break;
     end;
   end;
+
+  // The lexeme without its separators: a pass as long as the numeral, which
+  // looks at the run's limits as the digit scan does.
+  function WithoutSeparators(const AText: string): string;
+  var
+    I, Count, Steps: Integer;
+  begin
+    SetLength(Result, Length(AText));
+    Count := 0;
+    Steps := COMPILE_LIMIT_STEPS;
+    for I := 1 to Length(AText) do
+    begin
+      Dec(Steps);
+      if Steps <= 0 then
+        CheckCompileLimits(Steps);
+      if AText[I] <> '_' then
+      begin
+        Inc(Count);
+        Result[Count] := AText[I];
+      end;
+    end;
+    SetLength(Result, Count);
+  end;
 begin
   HasSeparator := False;
   HasDecimalOrExponent := False;
@@ -1925,14 +1948,14 @@ begin
     Advance;
     Lexeme := Copy(FSource, FStart, FCurrent - FStart - 1); // Exclude 'n'
     if HasSeparator then
-      Lexeme := StringReplace(Lexeme, '_', '', [rfReplaceAll]);
+      Lexeme := WithoutSeparators(Lexeme);
     AddToken(gttBigInt, Lexeme);
   end
   else
   begin
     Lexeme := Copy(FSource, FStart, FCurrent - FStart);
     if HasSeparator then
-      Lexeme := StringReplace(Lexeme, '_', '', [rfReplaceAll]);
+      Lexeme := WithoutSeparators(Lexeme);
     AddToken(gttNumber, Lexeme);
   end;
   // ES2026 §12.9.3: the source character immediately following a NumericLiteral must not be an IdentifierStart

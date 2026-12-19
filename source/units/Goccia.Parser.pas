@@ -446,6 +446,7 @@ type
     function CheckNextIdentifierBindingWithLexicalGoal(
       const ALexicalGoal: TGocciaLexicalGoal): Boolean; {$IFDEF FPC}inline;{$ENDIF}
     function IsAwaitOperandStart: Boolean;
+    procedure CountTakenToken; {$IFDEF FPC}inline;{$ENDIF}
     function Match(const ATokenTypes: array of TGocciaTokenType): Boolean; overload;
     function Match(const ATokenType: TGocciaTokenType): Boolean; overload; {$IFDEF FPC}inline;{$ENDIF}
     function MatchWithLexicalGoal(const ATokenType: TGocciaTokenType;
@@ -1131,6 +1132,9 @@ var
   Entry: string;
   I: Integer;
 begin
+  // The search reads every name the class declared so far, as many as its
+  // source has: a look at the run's limits at each call (Goccia.NativeLimits).
+  CheckCompileLimitsNow;
   for I := 0 to FDeclaredNames.Count - 1 do
     if DeclarationNameOf(FDeclaredNames[I]) = AName then
     begin
@@ -1161,6 +1165,8 @@ function TGocciaPrivateClassContext.HasDeclaration(const AName: string): Boolean
 var
   I: Integer;
 begin
+  // as DeclareName: a search of every declared name, a look at the limits
+  CheckCompileLimitsNow;
   for I := 0 to FDeclaredNames.Count - 1 do
     if DeclarationNameOf(FDeclaredNames[I]) = AName then
       Exit(True);
@@ -1712,6 +1718,10 @@ DeclMask := ClassMaskOf(DeclMaskCache, DeclMaskClasses, Node);
         CollectLexicallyDeclaredNames(Node, StatementNames);
       for J := 0 to StatementNames.Count - 1 do
       begin
+        // one statement may declare as many names as its source has
+        Dec(Steps);
+        if Steps <= 0 then
+          CheckCompileLimits(Steps);
         if (BindingNameSeen(LexicalNames, StatementNames[J], Profile) and
             not (AllowRepeatedFunction and
                  BindingNameSeen(FunctionNames, StatementNames[J], Profile))) or
@@ -1731,6 +1741,9 @@ DeclMask := ClassMaskOf(DeclMaskCache, DeclMaskClasses, Node);
       CollectVarBindingNamesFromNode(Node, StatementNames);
       for J := 0 to StatementNames.Count - 1 do
       begin
+        Dec(Steps);
+        if Steps <= 0 then
+          CheckCompileLimits(Steps);
         if BindingNameSeen(LexicalNames, StatementNames[J], Profile) then
           RaiseAlreadyDeclared(StatementNames[J]);
         VarNames.Add(StatementNames[J]);
@@ -2126,6 +2139,11 @@ begin
       TokenGoal := ALexicalGoal;
       if FTokens.Count = 0 then
         TokenGoal := glgInputElementHashbangOrRegExp;
+      // Each token scanned counts toward the next look at the run's limits:
+      // a skip that moves FCurrent past tokens reads them only here.
+      Dec(FLimitCountdown);
+      if FLimitCountdown <= 0 then
+        CheckCompileLimits(FLimitCountdown);
       Token := FLexer.ScanNextToken(TokenGoal);
       if Token.TokenType = gttEOF then
         Break;
@@ -2298,6 +2316,15 @@ begin
   ];
 end;
 
+// A token taken other than through Advance counts as Advance's do: a list of
+// holes (`[,,,]`) moves only through Match.
+procedure TGocciaParser.CountTakenToken;
+begin
+  Dec(FLimitCountdown);
+  if FLimitCountdown <= 0 then
+    CheckCompileLimits(FLimitCountdown);
+end;
+
 function TGocciaParser.Match(const ATokenTypes: array of TGocciaTokenType): Boolean;
 var
   TokenType: TGocciaTokenType;
@@ -2312,6 +2339,7 @@ begin
   begin
     if CurrentType = TokenType then
     begin
+      CountTakenToken;
       Inc(FCurrent);
       Exit(True);
     end;
@@ -2327,6 +2355,7 @@ begin
   CurrentType := FTokens[FCurrent].TokenType;
   if (CurrentType <> gttEOF) and (CurrentType = ATokenType) then
   begin
+    CountTakenToken;
     Inc(FCurrent);
     Exit(True);
   end;
@@ -2343,6 +2372,7 @@ begin
   CurrentType := FTokens[FCurrent].TokenType;
   if (CurrentType <> gttEOF) and (CurrentType = ATokenType) then
   begin
+    CountTakenToken;
     Inc(FCurrent);
     Exit(True);
   end;
@@ -15374,6 +15404,7 @@ var
   // The last '>', '>>' or '>>>' closed a type argument list.
   ClosedTypeArguments: Boolean;
   InTypeParameters, PreviousEndsType, OpenAnglesAsArguments: Boolean;
+  Steps: Integer;
 
   // Two names side by side in an object type are two members when a line
   // break separates them, as in TypeScript, and an accessor when the first is
@@ -15422,8 +15453,14 @@ begin
   ClosedTypeArguments := False;
 
   I := AStartIndex;
+  // a pass over tokens the parse already took: it looks at the run's limits
+  // as the parse does
+  Steps := COMPILE_LIMIT_STEPS;
   while I < AEndIndex do
   begin
+    Dec(Steps);
+    if Steps <= 0 then
+      CheckCompileLimits(Steps);
     Token := FTokens[I];
 
     // Computed property keys and parameter/destructuring defaults hold
@@ -18896,7 +18933,7 @@ function TGocciaParser.ConvertNumberLiteral(const ALexeme: string): Double;
 var
   Value: Double;
   NormalizedLexeme: string;
-  I: Integer;
+  I, Steps: Integer;
   IsLegacyOctal: Boolean;
 begin
   NormalizedLexeme := ALexeme;
@@ -18908,7 +18945,9 @@ begin
   begin
     if (NormalizedLexeme[1] = '0') and
        (NormalizedLexeme[2] in ['b', 'B', 'o', 'O', 'x', 'X']) then
-      Exit(StringToNumber(NormalizedLexeme));
+      // a long numeral's conversion looks at the run's limits as it goes
+      Exit(NonDecimalIntegerTextToNumber(NormalizedLexeme,
+        @CheckCompileLimitsNow));
   end;
 
   // ES2026 §12.9.3 LegacyOctalIntegerLiteral
@@ -18917,12 +18956,19 @@ begin
      (NormalizedLexeme[2] in ['0'..'7']) then
   begin
     IsLegacyOctal := True;
+    // a pass as long as the numeral: it looks at the run's limits as it goes
+    Steps := COMPILE_LIMIT_STEPS;
     for I := 2 to Length(NormalizedLexeme) do
+    begin
+      Dec(Steps);
+      if Steps <= 0 then
+        CheckCompileLimits(Steps);
       if not (NormalizedLexeme[I] in ['0'..'7']) then
       begin
         IsLegacyOctal := False;
         Break;
       end;
+    end;
 
     if IsLegacyOctal then
     begin
@@ -18932,7 +18978,8 @@ begin
           Peek.StartLine, Peek.Column, FFileName, FSourceLines,
           SSuggestNumberFormatValid);
 
-      Exit(TBigInteger.FromOctalString(NormalizedLexeme).ToDouble);
+      Exit(TBigInteger.FromOctalString(NormalizedLexeme,
+        @CheckCompileLimitsNow).ToDouble);
     end;
   end;
 
@@ -18945,8 +18992,10 @@ begin
       SSuggestNumberFormatValid);
 
   // NumericLiteral grammar is owned by the lexer/parser; NumericText owns the
-  // exact decimal MV -> binary64 rounding shared with runtime coercion.
-  Value := DecimalTextToNumber(NormalizedLexeme);
+  // exact decimal MV -> binary64 rounding shared with runtime coercion. The
+  // exact conversion's time grows with the square of the digit count: it
+  // looks at the run's limits as it goes.
+  Value := DecimalTextToNumber(NormalizedLexeme, @CheckCompileLimitsNow);
   if not IsNan(Value) then
     Exit(Value);
 
@@ -18965,17 +19014,17 @@ begin
     if (ALexeme[1] = '0') and ((ALexeme[2] = 'x') or (ALexeme[2] = 'X')) then
     begin
       DigitStr := Copy(ALexeme, 3, Length(ALexeme) - 2);
-      Exit(TBigInteger.FromHexString(DigitStr).ToString);
+      Exit(TBigInteger.FromHexString(DigitStr, @CheckCompileLimitsNow).ToString);
     end
     else if (ALexeme[1] = '0') and ((ALexeme[2] = 'b') or (ALexeme[2] = 'B')) then
     begin
       DigitStr := Copy(ALexeme, 3, Length(ALexeme) - 2);
-      Exit(TBigInteger.FromBinaryString(DigitStr).ToString);
+      Exit(TBigInteger.FromBinaryString(DigitStr, @CheckCompileLimitsNow).ToString);
     end
     else if (ALexeme[1] = '0') and ((ALexeme[2] = 'o') or (ALexeme[2] = 'O')) then
     begin
       DigitStr := Copy(ALexeme, 3, Length(ALexeme) - 2);
-      Exit(TBigInteger.FromOctalString(DigitStr).ToString);
+      Exit(TBigInteger.FromOctalString(DigitStr, @CheckCompileLimitsNow).ToString);
     end;
   end;
 
@@ -18992,17 +19041,17 @@ begin
     if (ALexeme[1] = '0') and ((ALexeme[2] = 'x') or (ALexeme[2] = 'X')) then
     begin
       DigitStr := Copy(ALexeme, 3, Length(ALexeme) - 2);
-      Exit(TBigInteger.FromHexString(DigitStr));
+      Exit(TBigInteger.FromHexString(DigitStr, @CheckCompileLimitsNow));
     end
     else if (ALexeme[1] = '0') and ((ALexeme[2] = 'b') or (ALexeme[2] = 'B')) then
     begin
       DigitStr := Copy(ALexeme, 3, Length(ALexeme) - 2);
-      Exit(TBigInteger.FromBinaryString(DigitStr));
+      Exit(TBigInteger.FromBinaryString(DigitStr, @CheckCompileLimitsNow));
     end
     else if (ALexeme[1] = '0') and ((ALexeme[2] = 'o') or (ALexeme[2] = 'O')) then
     begin
       DigitStr := Copy(ALexeme, 3, Length(ALexeme) - 2);
-      Exit(TBigInteger.FromOctalString(DigitStr));
+      Exit(TBigInteger.FromOctalString(DigitStr, @CheckCompileLimitsNow));
     end;
   end;
 
@@ -19354,7 +19403,11 @@ var
   TargetSpan: TGocciaSourceSpan;
   Target: TGocciaExpression;
   TargetPattern: TGocciaIdentifierDestructuringPattern;
+  Steps: Integer;
 begin
+  // a list of elements or properties is as long as its source: its conversion
+  // looks at the run's limits as it goes
+  Steps := COMPILE_LIMIT_STEPS;
   if Assigned(AExpr) and AExpr.Parenthesized and
      ((AExpr is TGocciaArrayExpression) or
       (AExpr is TGocciaObjectExpression) or
@@ -19410,6 +19463,9 @@ begin
     try
       for I := 0 to ArrayExpr.Elements.Count - 1 do
       begin
+        Dec(Steps);
+        if Steps <= 0 then
+          CheckCompileLimits(Steps);
         if (ArrayExpr.Elements[I] = nil) or
           (ArrayExpr.Elements[I] is TGocciaHoleExpression) then
           Elements.Add(nil)  // Hole
@@ -19450,6 +19506,9 @@ begin
       begin
         for I := 0 to High(ObjectExpr.PropertySourceOrder) do
         begin
+          Dec(Steps);
+          if Steps <= 0 then
+            CheckCompileLimits(Steps);
           SourceEntry := ObjectExpr.PropertySourceOrder[I];
           case SourceEntry.PropertyType of
             pstStatic:
@@ -19506,6 +19565,9 @@ begin
       begin
         for PropPair in ObjectExpr.Properties do
         begin
+          Dec(Steps);
+          if Steps <= 0 then
+            CheckCompileLimits(Steps);
           Prop := TGocciaDestructuringProperty.Create(
             PropPair.Key, ConvertToPattern(PropPair.Value));
           Properties.Add(Prop);

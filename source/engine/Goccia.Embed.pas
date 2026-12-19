@@ -1415,11 +1415,19 @@ begin
       4: FSetupAborted := gaHostAbort;
     end;
     if FSetupAborted <> gaNone then Err := AbortErrorMessage;
-    { the work a globals module that failed left goes with it; a module that loads leaves its jobs to the entry }
-    if (FSetupAborted <> gaNone) or not Result then DiscardFailedRunWork(WeakMark, ModuleMark, VUndefined, Err, False);
-    { what the abort cut short loads again when the host sets up again, as a run's modules do (ADR 0242) }
-    if FSetupAborted <> gaNone then SupersedeAbortedModules(RecordMark, EvaluationMark);
-    LimitsDisarm;
+    { each step runs whatever the one before it did (the discard calls the embedder's own Discard, which may raise) }
+    try
+      { the work a globals module that failed left goes with it; a module that loads leaves its jobs to the entry }
+      if (FSetupAborted <> gaNone) or not Result then
+        DiscardFailedRunWork(WeakMark, ModuleMark, VUndefined, Err, False);
+    finally
+      try
+        { what the abort cut short loads again when the host sets up again, as a run's modules do (ADR 0242) }
+        if FSetupAborted <> gaNone then SupersedeAbortedModules(RecordMark, EvaluationMark);
+      finally
+        LimitsDisarm;
+      end;
+    end;
   end;
 end;
 
@@ -1772,7 +1780,8 @@ function TGocciaEngine.RunEntryHooked(const FileName: string; const Source: Unic
 var Kind, Phase, I, ScriptId: Integer; T: PFuncTemplate;
   Err, EntryKey: UnicodeString; LoadFailed: TModuleLoadFailure;
   S, Thrown, Completion, Imports: TValue; Start: Int64;
-  Compiled, HasErrorLocation, FailedToLoad, Finished: Boolean; EnvAbort, EnvMark: Integer; EnvEvaluationMark: Int64;
+  Compiled, HasErrorLocation, FailedToLoad, Finished, Rooted: Boolean; EnvAbort, EnvMark: Integer;
+  EnvEvaluationMark: Int64;
   EnvAbortName, EnvAbortMessage: UnicodeString;
 begin
   Result := Default(TGocciaRunResult);
@@ -1833,12 +1842,20 @@ begin
           EnvAbortName := AbortErrorName;
           EnvAbortMessage := AbortErrorMessage;
         end;
-        if (EnvAbort <> 0) or not Compiled then
-          DiscardFailedRunWork(FWeakCleanupMark, FModuleEvaluationMark, Pending);
-        { an abort is not the provider's own failure, and the provider is the host's setup, not the run's code: what
-          the abort cut short loads again on the next run }
-        if EnvAbort <> 0 then SupersedeAbortedModules(EnvMark, EnvEvaluationMark);
-        LimitsDisarm;
+        { each step runs whatever the one before it did (the discard calls the embedder's own Discard, which may
+          raise) }
+        try
+          if (EnvAbort <> 0) or not Compiled then
+            DiscardFailedRunWork(FWeakCleanupMark, FModuleEvaluationMark, Pending);
+        finally
+          try
+            { an abort is not the provider's own failure, and the provider is the host's setup, not the run's code:
+              what the abort cut short loads again on the next run }
+            if EnvAbort <> 0 then SupersedeAbortedModules(EnvMark, EnvEvaluationMark);
+          finally
+            LimitsDisarm;
+          end;
+        end;
       end;
     end
     else Compiled := True;
@@ -1893,12 +1910,16 @@ begin
     compiler look at it as they go (Goccia.NativeLimits CheckCompileLimits). A deadline that passes once the compile
     is done is taken at the first frame the run pushes. One finalization, the finally below, ends the whole armed
     interval however it ends: a compile the limits stopped, an entry that did not compile, a host callback that
-    raised, a run that failed or finished }
-  LimitsArm(FTimeoutMs, FMaxInstructions, FMeasureInstructions, FInstructionBudget);
+    raised, a run that failed or finished. The limits and the root are taken inside it, so whatever raises once
+    they are armed still ends there }
   Finished := False;
-  { the completion value, rooted through the event loop; the value a failed run threw, kept there for the discard }
-  PushRoot(VUndefined);
+  Rooted := False;
   try
+    LimitsArm(FTimeoutMs, FMaxInstructions, FMeasureInstructions, FInstructionBudget);
+    { the completion value, rooted through the event loop; the value a failed run threw, kept there for the
+      discard }
+    PushRoot(VUndefined);
+    Rooted := True;
     Start := GetNanoseconds;
     { an opcode or compile profile compiles the entry as it would be compiled to keep its value, whatever the
       report's form, so the code it counts does not depend on --output or --print }
@@ -2097,26 +2118,38 @@ begin
     end;
     Finished := True;
   finally
-    { a run that failed or aborted takes the work it left pending with it, work the host queued before it and work its
-      host environment started included: the engine's next run is not blamed for it, and an aborted script never runs
-      again. So does an entry that did not compile, or that the limits stopped while it compiled }
-    if (AbortKind <> 0) or not Result.Ok then
-      DiscardFailedRunWork(FWeakCleanupMark, FModuleEvaluationMark, RootAt(TempTop - 1));
-    { the module evaluations an abort of any kind cut short load again on a later run (ADR 0242), finished ones stay;
-      a run that failed on its own throw leaves its error in them (DiscardFailedRunWork), as ECMA-262 does }
-    if AbortKind <> 0 then SupersedeAbortedModules(FRunModuleMark, FRunEvaluationStartMark);
-    ProfileStop;
-    SetProvidedSource('', '');
-    SetHostResolver(nil);
-    SetModuleContentCheck(nil);
-    SetModuleCache(nil, nil);
-    SetArtifactCheck(nil);
-    SetProviderGraphCheck(nil);
-    PopRoots(1);
-    { a test or benchmark file whose entry ran to its end keeps its limits for its suites (RunTests and RunBenchmarks
-      disarm them); every other end disarms them here, an exception a host callback raised included }
-    if not Finished or (AbortKind <> 0) or (not FTestMode and not FBenchMode) then LimitsDisarm
-    else StopInstructionMeasurement;
+    { each step runs whatever the one before it did: the discard calls the embedder's own HasPending and Discard,
+      which may raise, and the steps after it (the abort's modules, the hooks, the root, the limits) still run; the
+      exception goes on to the embedder once they have }
+    try
+      { a run that failed or aborted takes the work it left pending with it, work the host queued before it and work
+        its host environment started included: the engine's next run is not blamed for it, and an aborted script
+        never runs again. So does an entry that did not compile, or that the limits stopped while it compiled }
+      if (AbortKind <> 0) or not Result.Ok then
+        if Rooted then DiscardFailedRunWork(FWeakCleanupMark, FModuleEvaluationMark, RootAt(TempTop - 1))
+        else DiscardFailedRunWork(FWeakCleanupMark, FModuleEvaluationMark, VUndefined);
+    finally
+      try
+        { the module evaluations an abort of any kind cut short load again on a later run (ADR 0242), finished ones
+          stay; a run that failed on its own throw leaves its error in them (DiscardFailedRunWork), as ECMA-262 does.
+          It reads the abort, which LimitsDisarm clears }
+        if AbortKind <> 0 then SupersedeAbortedModules(FRunModuleMark, FRunEvaluationStartMark);
+      finally
+        ProfileStop;
+        SetProvidedSource('', '');
+        SetHostResolver(nil);
+        SetModuleContentCheck(nil);
+        SetModuleCache(nil, nil);
+        SetArtifactCheck(nil);
+        SetProviderGraphCheck(nil);
+        if Rooted then PopRoots(1);
+        { a test or benchmark file whose entry ran to its end keeps its limits for its suites (RunTests and
+          RunBenchmarks disarm them); every other end disarms them here, an exception a host callback raised
+          included }
+        if not Finished or (AbortKind <> 0) or (not FTestMode and not FBenchMode) then LimitsDisarm
+        else StopInstructionMeasurement;
+      end;
+    end;
   end;
 end;
 

@@ -102,9 +102,11 @@ threadvar
   run is to stop (CompileLimitHook). A thread with no VM has no run, so
   there it checks nothing. }
 procedure CheckCompileLimits(var ACountdown: Integer);
-{ CheckCompileLimits's look taken now, with no countdown: the step a pass over
-  a whole text takes (TextSemantics TTextPassStep) when it belongs to a
-  compile. }
+{ CheckCompileLimits's look taken now, with no countdown: at a step that
+  is costly enough to look at each time (a search of a list as long as the
+  source, a class element), and as the step a pass over a whole text or a
+  conversion takes when it belongs to a compile (TextSemantics TTextPassStep,
+  BigInteger TBigIntegerStep, Goccia.RegExp.Compiler TRegExpCompileStep). }
 procedure CheckCompileLimitsNow;
 
 { Waits up to ATimeoutMilliseconds for AEvent, set by a thread the caller

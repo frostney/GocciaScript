@@ -203,6 +203,7 @@ uses
   Goccia.Error.Messages,
   Goccia.FileExtensions,
   Goccia.NativeLimits,
+  Goccia.SourceSpan,
   Goccia.ThreadState;
 
 threadvar
@@ -681,7 +682,10 @@ begin
     end;
 
     try
-      Lexer := TGocciaLexer.Create(SourceText, AFileName);
+      // the line table is as long as the source: it looks at the run's limits
+      // as it is built
+      Lexer := TGocciaLexer.Create(SourceText, AFileName,
+        TGocciaSourceCoordinates.Create(SourceText, @CheckCompileLimitsNow));
       Lexer.MeasureScanTime := True;
       Lexer.CollectComments := AOptions.CollectComments;
       // ES2026 B.1.1: Script code only, and only under compat-annex-b. A

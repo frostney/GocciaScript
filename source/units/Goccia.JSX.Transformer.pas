@@ -2404,7 +2404,7 @@ end;
 
 procedure TGocciaJSXTransformer.ScanPragmas;
 var
-  SavedPos, SavedLine, SavedColumn: Integer;
+  SavedPos, SavedLine, SavedColumn, SavedNextCharLook: Integer;
   CommentStart, PragmaPos: Integer;
   CommentText, PragmaValue: string;
 
@@ -2458,6 +2458,7 @@ begin
   SavedPos := FPos;
   SavedLine := FLine;
   SavedColumn := FColumn;
+  SavedNextCharLook := FNextCharLook;
 
   while not IsAtEnd do
   begin
@@ -2500,9 +2501,12 @@ begin
     Break;
   end;
 
+  // The transform reads these comments again from SavedPos: its next look at
+  // the run's limits is where it was, not past the comments this scan read.
   FPos := SavedPos;
   FLine := SavedLine;
   FColumn := SavedColumn;
+  FNextCharLook := SavedNextCharLook;
 end;
 
 (* Copies the source, transforming its elements. With AContainer it reads the

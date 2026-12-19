@@ -766,10 +766,12 @@ begin
   LazySrc := nil;
   if GetEnvironmentVariable('GOCCIA_LAZY') <> '0' then
   begin
-    PP := TPreParser.Create(PWideChar(SrcText), Length(SrcText), pgScript, False);
-    PP.Scanner.HTMLComments := ProfileHTMLComments;
+    PP := nil;
     try
       try
+        { the scanner skips a hashbang as it is created, looking at the limits as it goes }
+        PP := TPreParser.Create(PWideChar(SrcText), Length(SrcText), pgScript, False);
+        PP.Scanner.HTMLComments := ProfileHTMLComments;
         PP.ParseProgram;
         LazySrc := BuildLazySource(SrcText, FileName, PP);
       except

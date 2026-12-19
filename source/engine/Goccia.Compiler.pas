@@ -1131,7 +1131,8 @@ end;
 procedure CompactNops(T: PFuncTemplate; const Relative: array of Boolean);
 var NewIdx: array of Integer; I, N, Target, C, Steps: Integer; Ins_: QWord;
 begin
-  { each pass looks at the run's limits every COMPILE_LIMIT_STEPS instructions (CheckCompileLimits) }
+  { each loop below over the code looks at the run's limits every COMPILE_LIMIT_STEPS instructions
+    (CheckCompileLimits) }
   Steps := COMPILE_LIMIT_STEPS;
   N := 0;
   for I := 0 to T^.CodeLen - 1 do
@@ -6786,6 +6787,7 @@ begin
   end;
   for I := 0 to High(Def.FElements) do
   begin
+    CheckCompileLimitsNow;   { a class's elements are as many as its source has: a look at the run's limits for each }
     E := Def.FElements[I];
     if not (E.IsStatic or (E.Kind = cekStaticBlock)) then Continue;
     case E.Kind of
@@ -6865,6 +6867,7 @@ begin
   SecondCtorIdx := -1;
   for I := 0 to High(Def.FElements) do
   begin
+    CheckCompileLimitsNow;   { a class's elements are as many as its source has: a look at the run's limits for each }
     E := Def.FElements[I];
     if E.Kind = cekStaticBlock then Continue;
     if E.IsPrivate then
@@ -6995,11 +6998,15 @@ begin
     PrivNames.UseLocale := False;   { exact code-unit comparison: a locale collation equates distinct names }
     for I := 0 to High(Def.FElements) do
     begin
+      CheckCompileLimitsNow;   { a class's elements are as many as its source has: a look at the run's limits for each }
       if Def.FElements[I].IsPrivate then AddPriv(Def.FElements[I].Name);
       if Def.FElements[I].Kind = cekAccessor then AddPriv(Def.FElements[I].AccessorStorageName);
     end;
     for I := 0 to High(Def.FFieldOrder) do
+    begin
+      CheckCompileLimitsNow;
       if Def.FFieldOrder[I].IsPrivate then AddPriv(Def.FFieldOrder[I].Name);
+    end;
     for I := 0 to PrivNames.Count - 1 do
     begin
       R := DeclareLocalInternal(PrivKeyName(PrivNames[I]), True);
@@ -7049,6 +7056,7 @@ begin
   { the elements, in source order: methods and accessors are defined, computed keys evaluated }
   for I := 0 to High(Def.FElements) do
   begin
+    CheckCompileLimitsNow;   { a class's elements are as many as its source has: a look at the run's limits for each }
     E := Def.FElements[I];
     if E.IsStatic then Target := Ctor else Target := Proto;
     { an element's decorators are evaluated before its key }
@@ -9670,8 +9678,12 @@ procedure CollectModule(Prog: TGocciaProgram; MI: TModuleInfo; Nodes: TList<TGoc
 var I, J, K, DeclLine, DeclColumn: Integer;
   N: TGocciaASTNode; Names, ExpNames, ExpLocals: TStringList; Pair: TStringStringMap.TKeyValuePair;
   E: TModEntry; Scan: TTLAScan; MScan: TModDeclScan; ReqKey: UnicodeString;
+  { AddImport, AddExport and AddIndirect each search a list that grows with the module, one statement's names
+    included: each looks at the run's limits first (CheckCompileLimitsNow), so one statement of many names stops
+    within one search of its deadline }
   procedure AddImport(const Local, Req, Imported: UnicodeString; Decl: TGocciaImportDeclaration);
   begin
+    CheckCompileLimitsNow;
     if C.ModImportNames.IndexOf(Local) >= 0 then
       RaiseNameEarlyError('Identifier ''' + Local + ''' has already been declared', Local, Decl);
     { module code is strict: eval and arguments are no BindingIdentifiers }
@@ -9687,6 +9699,7 @@ var I, J, K, DeclLine, DeclColumn: Integer;
   end;
   procedure AddExport(const Exp, Local: UnicodeString; Node: TGocciaASTNode);
   begin
+    CheckCompileLimitsNow;
     if ExpNames.IndexOf(Exp) >= 0 then
       RaiseNameEarlyError('Duplicate export of ''' + Exp + '''', Exp, Node);
     ExpNames.Add(Exp);
@@ -9694,6 +9707,7 @@ var I, J, K, DeclLine, DeclColumn: Integer;
   end;
   procedure AddIndirect(const Exp, Req, Imported: UnicodeString; Decl: TGocciaReExportDeclaration);
   begin
+    CheckCompileLimitsNow;
     if ExpNames.IndexOf(Exp) >= 0 then
       RaiseNameEarlyError('Duplicate export of ''' + Exp + '''', Exp, Decl);
     ExpNames.Add(Exp);
@@ -9712,7 +9726,7 @@ begin
   try
     for I := 0 to Prog.Body.Count - 1 do
     begin
-      { AddImport and AddExport read lists as long as the source: a look at the limits at every statement }
+      { MI.AddRequest reads a list as long as the source: a look at the limits at every statement }
       CheckCompileLimitsNow;
       N := Prog.Body[I];
       if (N is TGocciaImportDeclaration) or (N is TGocciaReExportDeclaration) then

@@ -191,13 +191,14 @@ run_ms() {
 }
 printf '%s\n' 'console.log("ran");' > "$D/nothing.js"
 START_MS=$(median3 "$(run_ms "$D/nothing.js")" "$(run_ms "$D/nothing.js")" "$(run_ms "$D/nothing.js")")
-# early_stop NAME FILE: FILE prints "ran ..." with no limit, and under a quarter of its time stops early
+# early_stop NAME FILE [NUM DEN]: FILE prints "ran ..." with no limit, and under NUM/DEN of its time (a quarter
+# when not given: a fraction that puts the limit inside the pass the file is built to make the longest) stops early
 early_stop() {
-  local name=$1 file=$2 whole limit bound got rc t0 t1 stopped
+  local name=$1 file=$2 num=${3:-1} den=${4:-4} whole limit bound got rc t0 t1 stopped
   got=$(timeout 120 "$ENGINE" "$file" 2>&1); rc=$?
   case $got in ran*) ;; *) echo "FAIL $name-unlimited: exit $rc, output: $got (want ran ...)"; fails=$((fails + 1)); return ;; esac
   whole=$(( $(median3 "$(run_ms "$file")" "$(run_ms "$file")" "$(run_ms "$file")") - START_MS ))
-  limit=$((whole / 4)); [ "$limit" -lt 50 ] && limit=50
+  limit=$((whole * num / den)); [ "$limit" -lt 50 ] && limit=50
   bound=$((limit + (whole - limit) / 2))
   t0=$(now_ms); got=$(timeout 120 "$ENGINE" --timeout=$limit "$file" 2>&1); rc=$?; t1=$(now_ms)
   stopped=$((t1 - t0 - START_MS))
@@ -219,6 +220,44 @@ early_stop compile-heavy-import-early "$D/compile-heavy-try.js"
   echo 'console.log("ran");'
 } > "$D/scan-statements.js"
 early_stop scan-statements "$D/scan-statements.js"
+# one token, statement or declaration whose compile grows faster than its text, or a pass over it that looked at the
+# deadline nowhere: each file is that construct and little else (as scripts/test-cli-apps.ts's table)
+printf '%s\n' 'export const a = 1;' > "$D/dep.mjs"
+awk 'BEGIN { printf "const x = 1;\nexport { x as x0"; for (i = 1; i < 10000; i++) printf ", x as x%d", i; print " };" }' \
+  > "$D/export-names.mjs"
+awk 'BEGIN { printf "import { a as a0"; for (i = 1; i < 10000; i++) printf ", a as a%d", i; print " } from \"./dep.mjs\";" }' \
+  > "$D/import-names.mjs"
+# a module's own export and import names are searched once per name (Goccia.Compiler CollectModule)
+for n in export-names import-names; do
+  printf '%s\n' "import(\"./$n.mjs\").then(() => console.log(\"ran\"));" > "$D/$n-main.js"
+  early_stop "$n" "$D/$n-main.js"
+done
+# a numeral of many digits: a decimal fraction's exact conversion, a hexadecimal one's, a legacy octal one's digit
+# check and conversion
+long_line() { awk -v pre="$1" -v d="$2" -v n="$3" -v post="$4" 'BEGIN { s = d; while (length(s) < n) s = s s; printf "%s%s%s\nconsole.log(\"ran\");\n", pre, substr(s, 1, n), post }'; }
+long_line 'const n = 1.' 1 150000 ';' > "$D/fraction.js"; early_stop fraction "$D/fraction.js" 1 2
+long_line 'const n = 0x' f 32000000 ';' > "$D/hex.js"; early_stop hex "$D/hex.js" 7 10
+long_line 'const n = 0' 7 16000000 ';' > "$D/legacy-octal.js"; early_stop legacy-octal "$D/legacy-octal.js"
+# a regular expression literal, compiled once to check it, and an array literal of holes
+long_line 'const r = /' a 8000000 '/;' > "$D/regexp.js"; early_stop regexp "$D/regexp.js"
+long_line 'const a = [' , 4000000 '];' > "$D/holes.js"; early_stop holes "$D/holes.js"
+# one class of many methods, of many private methods, and of many static blocks
+awk 'BEGIN { printf "class C {"; for (i = 0; i < 262144; i++) printf " a%d() {}", i; print " }\nconsole.log(\"ran\");" }' \
+  > "$D/class-members.js"
+early_stop class-members "$D/class-members.js" 7 10
+awk 'BEGIN { printf "class C {"; for (i = 0; i < 4096; i++) printf " #a%d() {}", i; print " }\nnew C();\nconsole.log(\"ran\");" }' \
+  > "$D/private-methods.js"
+early_stop private-methods "$D/private-methods.js" 7 10
+awk 'BEGIN { printf "class C {"; for (i = 0; i < 524288; i++) printf " static {}"; print " }\nconsole.log(\"ran\");" }' \
+  > "$D/static-blocks.js"
+early_stop static-blocks "$D/static-blocks.js" 1 2
+# a long hashbang: the pre-parse's scanner skips it as it is created, and a stop there ends the run as a timeout
+long_line '#!' a 32000000 '' > "$D/hashbang.js"
+got=$(timeout 120 "$ENGINE" --timeout=5ms "$D/hashbang.js" 2>&1); rc=$?
+if [ "$got" != "Fatal error: file timed out after 5ms" ] || [ $rc -ne 1 ]; then
+  echo "FAIL hashbang: --timeout=5ms should time out, exit $rc, output: $(printf '%s' "$got" | head -2)"
+  fails=$((fails + 1))
+fi
 
 I='Fatal error: Execution exceeded instruction limit of 1000'
 check instr-loop --max-instructions=1000 "$I" 'while (true) {}'

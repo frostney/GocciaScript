@@ -33,21 +33,38 @@ and run with no frame to take an error.
   (`RunHoistedMocks`) once its limits are armed and before its entry compiles, without restarting the deadline. The
   host environment module and `InjectModuleGlobals` keep a window of their own, of the same length, armed when they
   start, as before.
-- **How the compile looks.** Every pass over the source, the tree or the bytecode whose work grows with the source
-  calls `CheckCompileLimits` (`Goccia.NativeLimits`) every 1,024 steps, through a countdown or, in the loops a long
-  comment or identifier spends its time in, through the bound of a piece of 1,024 characters: the pre-parser's scanner and the
-  lexer at each character of a token, comment or run of white space, and the scanner and the parser at each token; the
-  JSX transform at each construct and each character it copies or trims; the compiler at each statement and each
-  expression; each walk over the tree at each node (the compiler's scans, the declaration and Annex B walks, the
-  module checks, the `vi.mock` hoister, `goccia:ast`'s flattening); a pass over a statement list at each statement,
-  with a countdown of its own, so that a short list, which a block in a `finally` clause runs again for each way out of
-  its `try`, looks at nothing; `CompactNops` at each instruction; the copy of the source lines at each line. The
-  newline normalization, the line split and its copy of each line (`TextSemantics`) call it every 16,384 code units. A decimal BigInt
-  literal's conversion, whose time grows with the square of its digits, calls it every 1,048,576 limb updates. It
-  reaches the VM's limit record through a second hook, `CompileLimitHook`, installed by `VMInit` and cleared by `VMDone`
-  as `NativeWorkHook` is. The VM's side (`CompileStopDue`) reads the thread's `Interrupt` and reads the clock only once
-  something has set it, so a compile that no limit reaches pays a decrement per step and a thread variable read per
-  1,024. There is no second deadline: the hook reads the deadline `LimitsArm` set.
+- **How the compile looks.** The work that reads a source before it runs calls `CheckCompileLimits`
+  (`Goccia.NativeLimits`) at the places this list names, through a countdown of 1,024 steps unless it says otherwise:
+  - the pre-parser's scanner and the lexer at each character of a token, comment or run of white space (through the
+    bound of a piece of 1,024 characters in the loops a long comment or identifier spends its time in), and the lexer
+    at each character of a numeral it strips of its separators;
+  - the scanner and the parser at each token, the tokens the parser takes through `Match` and the ones it scans past
+    in a skip included; the parser's passes over the names one statement declares, over the binding names of a
+    declaration or a pattern, over an array or object literal's elements as it turns them into an assignment
+    pattern, over a parameter list's names in its duplicate check, over a type's tokens, and over a
+    legacy octal literal's digits;
+  - the JSX transform at each construct and each character it copies or trims;
+  - the compiler at each statement and each expression; each walk over the tree at each node (the compiler's scans,
+    the declaration and Annex B walks, the module checks, the `vi.mock` hoister, `goccia:ast`'s flattening); a pass
+    over a statement list at each statement, with a countdown of its own, so that a short list, which a block in a
+    `finally` clause compiles again for each way out of its `try`, looks at nothing; `CompactNops` at each
+    instruction; the copy of the source lines at each line;
+  - at every step, with no countdown: each search of a module's import or export names (`AddImport`, `AddExport`,
+    `AddIndirect`), whose lists grow with the module, each search of a class's private names in the parser
+    (`DeclareName`, `HasDeclaration`), and each class element in the class compile's early-error check, its list of
+    private names, its definitions and its static initialization;
+  - a numeral's conversion: a `0x`, `0o`, `0b` or legacy octal literal's every 1,048,576 digits, a decimal literal's
+    or a decimal BigInt literal's exact conversion, whose time grows with the square of its digits, every 1,048,576
+    limb updates; a regular expression literal's validation every 4,096 steps of the pattern compiler;
+    `goccia:ast`'s report every 1,024 characters of a string it escapes;
+  - the newline normalization, the line split and its copy of each line (`TextSemantics`) every 16,384 code units,
+    and the table of line starts the parse's coordinates read every 65,536.
+
+  It reaches the VM's limit record through a second hook, `CompileLimitHook`, installed by `VMInit` and cleared by
+  `VMDone` as `NativeWorkHook` is. The VM's side (`CompileStopDue`) reads the thread's `Interrupt` and reads the clock
+  only once something has set it, so a compile that no limit reaches pays a decrement per step and a thread variable
+  read per 1,024. There is no second deadline: the hook reads the deadline `LimitsArm` set. What the list leaves out
+  looks at nothing, and the consequences below give its measured time.
 - **How it stops.** The run is to stop once its deadline has passed, its host's abort handle has asked, or an abort is
   recorded; a memory refusal alone leaves the compile to finish. The stop records the abort as a back edge does,
   through the code both share (`RecordAbort`: the host's cancellation when its abort handle asked, else the timeout,
@@ -72,20 +89,39 @@ and run with no frame to take an error.
 
 ## Consequences
 
-- A file too large to compile within its limit ends as a timeout before any of it runs, in each front end, and the
-  next run on the same engine (the REPL's next line, the test runner's next file on the same worker) runs as before.
-- The bound, measured on a fast machine on the 11.4 MB file of
-  [#2965](https://github.com/frostney/GocciaScript/issues/2965) (1.25 s to compile): at every limit from 50 ms to
-  1,150 ms the compile took the deadline within 16 ms of it (the timer thread's latency is about 10 ms), and the run
-  ended at most 90 ms after that. What runs after the stop is the teardown, which looks at nothing: freeing the tree
-  and the tokens the parse built so far, 3 ms at 200 ms and 75 ms to 90 ms once the parse is done. Inside the passes,
-  what looks at nothing is single library calls on one string (a search, a trim or a copy of a JSX text or of the
-  transform's output, a few milliseconds for 16 million characters), the pass over a short statement list before its
-  statements compile, and `FinishTemplate`'s two scans of a finished function's code, 0.4 ms on that file, which a
-  bytecode file's load shares outside any compile. Code the compile shares with running code looks at nothing either,
-  since a run's code must not meet `ECompileStopped`: the interning, hashing and copies of one name. An identifier of
-  16 million characters spends about 50 ms there, and its compile was measured stopping up to 50 ms past the
-  deadline.
+- A file too large to compile within its limit ends as a timeout before any of it runs, in each front end. The next
+  run goes on as before: the REPL's next line on the same engine, the test runner's next file on the same worker in an
+  engine of its own, and an embedder's next run on the same engine, even when its `Discard` raised during the
+  finalization (`scripts/engine/embedder-host-work-test.pas`).
+- The bound, measured on a fast machine with sources that each repeat one construct (146 kinds: long tokens, comments,
+  numerals, many names in one statement, deep nesting, classes, JSX, TypeScript, `goccia:ast`, `vi.mock`), each made
+  larger by doubling until its compile took half a second or it reached 64 MB, and run under limits of 10%, 30%, 50%,
+  70% and 90% of its own compile time (the engine binary at 10%, 50% and 90%), the faster of two runs at each: every
+  run ended within 110 ms of its deadline, except the spans named below; the largest, 106 ms, a destructuring of a
+  million names in a 9 MB source at 70%. Every run under 10% ended as a timeout (the engine binary, which takes no
+  module, ran the 108 sources that are scripts); a source whose own early error the parse or the compile reaches before
+  a higher limit ends with that error instead. The timer thread's latency is about 10 ms. Most of what runs after the
+  stop is the teardown, which looks at nothing: freeing the tree and the tokens the parse built so far, up to about
+  100 ms on that destructuring.
+- Spans that look at nothing and keep a run past that bound, each read to its end because it cannot stop part way:
+  - the parser's token list doubling its storage, one copy of every token so far: about 80 ms at four million
+    tokens; with the teardown, a TypeScript type parameter list of two million names ended 122 ms past its
+    deadline;
+  - freeing the line lists of a source of 32 million empty lines (the lexer's, the pipeline's copy and the host's),
+    about 120 ms; such a source ended 113 ms past its deadline;
+  - code the compile shares with running code, which must not raise `ECompileStopped` when a run's code calls it: the
+    interning, hashing and copies of one name. The engine binary, which compiles a 32 MB identifier in about 60 ms there,
+    ended up to 130 ms past its deadline;
+  - `goccia:ast`'s `parse` stops as a compile does, but the script then reads the report through `JSON.parse`, which
+    looks at no limit ([#2993](https://github.com/frostney/GocciaScript/issues/2993)): a report of 131,072 tokens,
+    comments or lines ended up to 239 ms past the deadline.
+- Inside the bound, what looks at nothing is single library calls on one string (a search, a trim or a copy of a JSX
+  text or of the transform's output, a few milliseconds for 16 million characters), the list growth of the line split
+  (about 30 ms at 32 million lines), the pass over a short statement list before its statements compile, the end of a
+  decimal literal's exact conversion after its digits (a division of two large numbers, about 75 ms for 262,144
+  digits, whose time is [#2996](https://github.com/frostney/GocciaScript/issues/2996)), the freeing of the lexer's
+  tokens once the parse is done (about 40 ms for that destructuring), and `FinishTemplate`'s two
+  scans of a finished function's code, which a bytecode file's load shares outside any compile.
 - A bytecode file's load (`RunArtifact`) is inside the limit but looks at nothing while it runs; the run's first frame
   takes the deadline.
 - A native data file's parse (a `.json` import) does not look at the deadline either

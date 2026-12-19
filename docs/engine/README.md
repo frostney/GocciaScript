@@ -103,12 +103,13 @@ is set: compiled calls check the fixed bound and do not count instructions.
 
 The timeout counts from the moment the host hands the file to the engine, before its pre-parse, parse and compile
 (and the test runner's `vi.mock` hoisting) ([ADR 0277](../adr/0277-a-runs-deadline-covers-its-compile.md)). No code
-runs then, so nothing takes a back edge or a call: every pass whose work grows with the source calls
-`CheckCompileLimits` (`Goccia.NativeLimits`) every 1,024 steps: the lexer and the pre-parser's scanner at each
-character of a long token, the scanner and the parser at each token, the JSX transform at each construct and
-character, the compiler at each statement and expression, the walks over the tree at each node, `CompactNops` at each
-instruction; the newline normalization, the line split and its copy of each line look every 16,384 code units. It
-reaches the VM through `CompileLimitHook`, which `VMInit` installs and `VMDone` clears, and reads only the thread's `Interrupt` until
+runs then, so nothing takes a back edge or a call: the work that reads the source calls `CheckCompileLimits`
+(`Goccia.NativeLimits`) as it goes, at the places ADR 0277 lists: mostly every 1,024 steps (characters of a long
+token, tokens, JSX constructs, statements, expressions, tree nodes, instructions), and at each step where one step's
+work grows with the source (a search of a module's import or export names, a class element), with the numeral
+conversions, a regular expression literal's validation and the text passes on step counts of their own. Measured
+with sources that each repeat one construct, a run ended within 110 ms of its deadline, except the spans ADR 0277
+names. It reaches the VM through `CompileLimitHook`, which `VMInit` installs and `VMDone` clears, and reads only the thread's `Interrupt` until
 something has set it (`CompileStopDue` in `Goccia.VM`). The compile stops once the deadline has passed or the host's
 abort handle has asked: it records the abort as a back edge does (`RecordAbort`, the host's request first) and raises
 `ECompileStopped`; the compile frees the tree it built (the function templates it registered stay until the engine is

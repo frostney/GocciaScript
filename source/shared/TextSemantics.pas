@@ -985,9 +985,11 @@ begin
   if not Assigned(AStep) then
     Exit(RewriteNewlines(AText));
   // With a step to take, the text is rewritten a piece at a time, AStep
-  // before each. A piece never ends on a CR, which an LF may follow, or on a
-  // high surrogate, which the code page round trip of StringReplace must see
-  // with its low one, so the pieces give what the whole text gives.
+  // before each. A piece never ends between a CR and the LF after it, or
+  // between a high surrogate and the code unit after it, which the code page
+  // round trip of StringReplace must see with it, so the pieces give what the
+  // whole text gives. Each takes at most two code units past its bound: a run
+  // of CRs or of high surrogates is cut as any other text is.
   Buffer := TStringBuffer.Create(Length(AText));
   Start := 1;
   while Start <= Length(AText) do
@@ -996,8 +998,11 @@ begin
     Stop := Start + TEXT_PASS_STEP * 4 - 1;
     if Stop > Length(AText) then
       Stop := Length(AText);
-    while (Stop < Length(AText)) and ((AText[Stop] = #13) or
-      ((Ord(AText[Stop]) >= $D800) and (Ord(AText[Stop]) <= $DBFF))) do
+    if (Stop < Length(AText)) and (Ord(AText[Stop]) >= $D800) and
+      (Ord(AText[Stop]) <= $DBFF) then
+      Inc(Stop);
+    if (Stop < Length(AText)) and (AText[Stop] = #13) and
+      (AText[Stop + 1] = #10) then
       Inc(Stop);
     Buffer.Append(RewriteNewlines(Copy(AText, Start, Stop - Start + 1)));
     Start := Stop + 1;

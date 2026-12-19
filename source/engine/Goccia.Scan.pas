@@ -628,26 +628,35 @@ end;
 
 { the conversions of a collected literal (ASCII in P[0..L-1]): out of ScanNumber, whose frame then holds no managed
   temporary }
+{ a numeral's characters, as long as its source: the copy looks at the run's limits every 2^20 of them }
 function CharsToAnsi(P: PWideChar; L: Integer): AnsiString;
 var I: Integer;
 begin
   SetLength(Result, L);
-  for I := 0 to L - 1 do Result[I + 1] := AnsiChar(Ord(P[I]));
-end;
-
-function RadixText(P: PWideChar; L, Radix: Integer): Double;
-begin
-  case Radix of
-    16: Result := StringToNumber('0x' + string(CharsToAnsi(P, L)));
-    8: Result := StringToNumber('0o' + string(CharsToAnsi(P, L)));
-  else Result := StringToNumber('0b' + string(CharsToAnsi(P, L)));
+  for I := 0 to L - 1 do
+  begin
+    if (I and ((1 shl 20) - 1)) = (1 shl 20) - 1 then CheckCompileLimitsNow;
+    Result[I + 1] := AnsiChar(Ord(P[I]));
   end;
 end;
 
-function DecimalText(P: PWideChar; L: Integer): Double;
+{ a long numeral's conversion looks at the run's limits as it goes }
+function RadixText(P: PWideChar; L, Radix: Integer): Double;
 begin
-  if (L > 0) and (P[0] = '.') then Result := DecimalTextToNumber('0' + string(CharsToAnsi(P, L)))
-  else Result := DecimalTextToNumber(string(CharsToAnsi(P, L)));
+  case Radix of
+    16: Result := NonDecimalIntegerTextToNumber('0x' + string(CharsToAnsi(P, L)), @CheckCompileLimitsNow);
+    8: Result := NonDecimalIntegerTextToNumber('0o' + string(CharsToAnsi(P, L)), @CheckCompileLimitsNow);
+  else Result := NonDecimalIntegerTextToNumber('0b' + string(CharsToAnsi(P, L)), @CheckCompileLimitsNow);
+  end;
+end;
+
+{ the exact conversion's time grows with the square of the digit count: it looks at the run's limits as it goes }
+function DecimalText(P: PWideChar; L: Integer): Double;
+var T: string;
+begin
+  T := string(CharsToAnsi(P, L));
+  if (L > 0) and (P[0] = '.') then T := '0' + T;
+  Result := DecimalTextToNumber(T, @CheckCompileLimitsNow);
 end;
 
 procedure TScanner.ScanNumber;
@@ -758,7 +767,13 @@ begin
     begin
       { 07.x is a member access on 7; an identifier character right after (07e1, 07n) fails below }
       Num := 0;
-      for I := 0 to BufLen - 1 do Num := Num * 8 + (Ord(Buf[I]) - Ord('0'));
+      Steps := COMPILE_LIMIT_STEPS;
+      for I := 0 to BufLen - 1 do
+      begin
+        Dec(Steps);
+        if Steps <= 0 then CheckCompileLimits(Steps);
+        Num := Num * 8 + (Ord(Buf[I]) - Ord('0'));
+      end;
     end
     else
     begin

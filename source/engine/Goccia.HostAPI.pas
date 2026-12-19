@@ -4637,20 +4637,25 @@ begin
       else Thrown := MakeError(ErrorProto, FailText);
     FailModuleEvaluationsSince(ModuleMark, Thrown);
   end;
-  DiscardEmbedderWork;
-  DiscardJobs;
-  DiscardRejections;
-  TakeJobErrors;
-  JobErrorDropsTimers := False;
-  if SameEngine(EventLoopRootedGen) then
-  begin
-    if IsObject(TimerQueue) then DiscardMapEntries(TimerQueue);
-    if IsObject(TimerHostTasks) then ArraySetLength(ObjOf(TimerHostTasks), 0);
-    if IsObject(TimerRearmed) then ArraySetLength(ObjOf(TimerRearmed), 0);
+  { the embedder's HasPending and Discard may raise: the engine's own work is discarded whatever they did, and the
+    exception goes on to the caller }
+  try
+    DiscardEmbedderWork;
+  finally
+    DiscardJobs;
+    DiscardRejections;
+    TakeJobErrors;
+    JobErrorDropsTimers := False;
+    if SameEngine(EventLoopRootedGen) then
+    begin
+      if IsObject(TimerQueue) then DiscardMapEntries(TimerQueue);
+      if IsObject(TimerHostTasks) then ArraySetLength(ObjOf(TimerHostTasks), 0);
+      if IsObject(TimerRearmed) then ArraySetLength(ObjOf(TimerRearmed), 0);
+    end;
+    DiscardFetches;
+    DiscardAsyncWaits;
+    DiscardWeakCleanup(WeakMark);
   end;
-  DiscardFetches;
-  DiscardAsyncWaits;
-  DiscardWeakCleanup(WeakMark);
 end;
 
 function RunTestSuites(var Json, Err: UnicodeString): Boolean;

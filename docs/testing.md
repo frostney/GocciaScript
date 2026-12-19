@@ -409,7 +409,7 @@ to the engine. The `vi.mock` hoisting, the parser and the compiler look at it as
 it at every backward jump and call, and built-in loops poll it, so a file too
 large to compile in time or stuck in a loop ends at its deadline as a failed
 file (`file timed out after Nms`) instead of holding up the run, and the next
-file runs on the same worker as before. Compiled code does not poll the
+file runs as before on the same worker, in an engine of its own. Compiled code does not poll the
 deadline, so while a timeout is armed the JIT stays off, and only the worker
 thread that holds the JIT runs compiled code: to test the baseline JIT and the
 optimizing tier (Linux x86-64), run with `--jobs=1 --timeout=0`, as the Engine

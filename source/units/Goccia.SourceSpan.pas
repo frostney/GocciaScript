@@ -6,6 +6,9 @@ interface
 
 type
   TGocciaSourceLineOffsets = array of Integer;
+  { A look a caller with limits of its own (a compile) takes as the line
+    table is built: it stops the build by raising. }
+  TGocciaSourceCoordinatesStep = procedure;
 
   IGocciaSourceCoordinates = interface
     ['{48D72D03-44D3-4B22-A4D9-D75660E5C8C9}']
@@ -25,7 +28,10 @@ type
     FLastLine: Integer;
     function GetSource: string;
   public
-    constructor Create(const ASource: string);
+    { AStep, when given, is called every SOURCE_COORDINATES_STEP code units of
+      the pass that finds the line starts }
+    constructor Create(const ASource: string;
+      const AStep: TGocciaSourceCoordinatesStep = nil);
     procedure PositionAtOffset(const AOffset: Integer; out ALine,
       AColumn: Integer);
     function OffsetAtPosition(const ALine, AColumn: Integer): Integer;
@@ -236,9 +242,12 @@ end;
 // Wrapping arithmetic (hash, SWAR): no overflow or range checks, which a
 // development build turns on.
 {$PUSH}{$OVERFLOWCHECKS OFF}{$RANGECHECKS OFF}
-constructor TGocciaSourceCoordinates.Create(const ASource: string);
+constructor TGocciaSourceCoordinates.Create(const ASource: string;
+  const AStep: TGocciaSourceCoordinatesStep);
+const
+  SOURCE_COORDINATES_STEP = 65536;
 var
-  Index, Len, LineCount: Integer;
+  Index, Len, LineCount, NextStep: Integer;
   P: PChar;
   C: Char;
 begin
@@ -252,8 +261,17 @@ begin
   P := PChar(FSource);
   Len := Length(FSource);
   Index := 0;
+  NextStep := SOURCE_COORDINATES_STEP;
   while Index < Len do
   begin
+    // A source of many lines, or of characters the four-at-a-time test
+    // passes over one by one, comes here once per character.
+    if Index >= NextStep then
+    begin
+      if Assigned(AStep) then
+        AStep();
+      NextStep := Index + SOURCE_COORDINATES_STEP;
+    end;
     // Four characters at a time while all are ASCII above #13: subtracting
     // 14 from each sets a word's top bit only if it was below 14, so a zero
     // result rules out every terminator (a borrow can only add false alarms).

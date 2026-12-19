@@ -527,9 +527,11 @@ begin
   Result := False;
   Ok := False;
   LS := nil;
-  PP := TPreParser.Create(PWideChar(Source), Length(Source), pgModule, True);
+  PP := nil;
   try
     try
+      { the scanner skips a hashbang as it is created, looking at the limits as it goes }
+      PP := TPreParser.Create(PWideChar(Source), Length(Source), pgModule, True);
       PP.ParseProgram;
       LS := BuildLazySource(Source, FileName, PP);
     except
@@ -599,11 +601,13 @@ begin
   Result := False;
   Ok := False;
   LS := nil;
-  PP := TPreParser.Create(PWideChar(Source), Length(Source), pgScript, False);
-  { the pre-parse finds the bodies the parse skips: it lexes as the parse does }
-  PP.Scanner.HTMLComments := ProfileHTMLComments;
+  PP := nil;
   try
     try
+      { the scanner skips a hashbang as it is created, looking at the limits as it goes }
+      PP := TPreParser.Create(PWideChar(Source), Length(Source), pgScript, False);
+      { the pre-parse finds the bodies the parse skips: it lexes as the parse does }
+      PP.Scanner.HTMLComments := ProfileHTMLComments;
       PP.ParseProgram;
       LS := BuildLazySource(Source, FileName, PP);
     except

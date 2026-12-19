@@ -28,6 +28,7 @@ type
     procedure TestTextLineHelpersPreserveUnicode;
     procedure TestSourceLinesKeepNonASCIILinesBesideASCIIOnes;
     procedure TestNewlineNormalization;
+    procedure TestSteppedNewlineNormalization;
     procedure TestSourceTextFallsBackAfterMutation;
     procedure TestUTF8ConversionsRoundTripASCIIAndNonASCII;
   public
@@ -64,6 +65,8 @@ begin
     TestSourceLinesKeepNonASCIILinesBesideASCIIOnes);
   Test('Newline normalization rewrites CR and CRLF and nothing else',
     TestNewlineNormalization);
+  Test('Newline normalization with a step gives what it gives without one',
+    TestSteppedNewlineNormalization);
   Test('Preserved source text falls back after line-list mutation',
     TestSourceTextFallsBackAfterMutation);
   Test('UTF-8 conversions round-trip ASCII and non-ASCII text',
@@ -434,6 +437,46 @@ begin
   ExpectNormalizedAsWithCR('a' + #$DE00 + 'b');
   ExpectNormalizedAsWithCR('a' + #$DE00#$D83D + 'b');
   ExpectNormalizedAsWithCR('a' + #$D83D);
+end;
+
+var
+  NormalizationSteps: Integer;
+
+procedure CountNormalizationStep;
+begin
+  Inc(NormalizationSteps);
+end;
+
+procedure TTextSemanticsTests.TestSteppedNewlineNormalization;
+const
+  // the pieces the stepped rewrite takes (TextSemantics' NormalizeNewlinesToLF)
+  PIECE = TEXT_PASS_STEP * 4;
+
+  procedure ExpectSameAtPieceEnd(const ATail: string);
+  var
+    Text: string;
+  begin
+    Text := StringOfChar('a', PIECE - 1) + ATail + 'b';
+    Expect<string>(NormalizeNewlinesToLF(Text, @CountNormalizationStep)).ToBe(
+      NormalizeNewlinesToLF(Text));
+  end;
+
+var
+  Run: string;
+begin
+  // a CR, a CRLF, a run of CRs and a surrogate pair across the first piece's end
+  ExpectSameAtPieceEnd(#13#10);
+  ExpectSameAtPieceEnd(#13#13#10);
+  ExpectSameAtPieceEnd(#13#13#13);
+  ExpectSameAtPieceEnd(#$D83D#$DE00);
+  ExpectSameAtPieceEnd(#$D83D#13#10);
+  ExpectSameAtPieceEnd(#$D83D#$D83D#$DE00);
+  // a run of CRs is cut into pieces as other text is: a step before each
+  Run := StringOfChar(#13, PIECE * 3) + 'b';
+  NormalizationSteps := 0;
+  Expect<string>(NormalizeNewlinesToLF(Run, @CountNormalizationStep)).ToBe(
+    StringOfChar(#10, PIECE * 3) + 'b');
+  Expect<Boolean>(NormalizationSteps >= 3).ToBe(True);
 end;
 
 procedure TTextSemanticsTests.TestSourceTextFallsBackAfterMutation;

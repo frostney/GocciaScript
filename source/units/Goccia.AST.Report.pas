@@ -1433,6 +1433,10 @@ begin
     Buffer.Append('"');
     for I := 1 to Length(AText) do
     begin
+      // the source's own text is one of these strings: a look at the run's
+      // limits every COMPILE_LIMIT_STEPS characters
+      if (I and (COMPILE_LIMIT_STEPS - 1)) = 0 then
+        CheckCompileLimitsNow;
       C := AText[I];
       case C of
         '"': Buffer.Append('\"');

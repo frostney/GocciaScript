@@ -20782,9 +20782,10 @@ function compileHeavySource(prefix: string, suffix: string): string {
   return `${prefix}\nlet total = 0;\nif (globalThis.neverSet) {\n${body}\n}\n${suffix}\n`;
 }
 
-// One run's report from --output=json, with the engine's own time for it (timing.total_ns): the interval --timeout
-// covers, from the moment the file is handed to the engine to the end of its run, without the process's start-up and
-// exit around it.
+// One run's report from --output=json, with the engine's own time for it (timing.total_ns). That time starts before
+// the runner resolves the file's configuration and creates its engine, and ends with the run: it leaves out the
+// process's launch and exit, but holds the configuration, the engine's creation and its boot (about 3 ms on a fast
+// machine), which come before the moment --timeout counts from.
 type TimedRun = { exitCode: number | null; ms: number; json: any };
 function timedRun(bin: string, args: string[], cwd: string): TimedRun {
   const proc = Bun.spawnSync([resolve(bin), ...args, "--output=json"], { cwd, stdout: "pipe", stderr: "pipe", timeout: 120000 });
@@ -20815,9 +20816,11 @@ function unlimitedMs(bin: string, args: string[], cwd: string): number {
 // A file whose front end (one pass of it, which the file is built to make the longest) takes far longer than its
 // limit stops in that pass. The limit is a fraction of the file's own unlimited time, at least 50 ms (a few ticks of
 // any system timer); a pass that did not look at the deadline would run to its end, so the stopped run must end
-// before halfway between the limit and the whole run. The times are the engine's own, on this machine, so the case
-// holds no fixed time and no start-up cost. The fraction puts the limit inside the pass: past the newline
-// normalization and split, which take about a third of a file of one long token.
+// before halfway between the limit and the whole run. The times are timedRun's, on this machine, so the case holds no
+// fixed time and no process launch. The set-up both times hold (the configuration, the engine's creation and boot) is
+// a few milliseconds: the stopped run's time is that set-up and the limit, and the bound leaves half the rest of the
+// whole run's time above the limit, hundreds of milliseconds. The fraction puts the limit inside the pass: past the
+// newline normalization and split, which take about a third of a file of one long token.
 function expectEarlyStop(label: string, bin: string, args: string[], cwd: string, fraction: number): void {
   const wholeMs = unlimitedMs(bin, args, cwd);
   const limitMs = Math.max(50, Math.ceil(wholeMs * fraction));
@@ -20900,6 +20903,50 @@ await section("Runner: each front-end pass looks at --timeout as it goes: the JS
     expectEarlyStop("statements", RUNNER, ["statements.ts"], tmp, 1 / 4);
     writeFileSync(join(tmp, "expressions.ts"), finallyNest(6, `[${"x, ".repeat(40_000)}];\n`));
     expectEarlyStop("expressions", RUNNER, ["expressions.ts"], tmp, 1 / 4);
+  } finally {
+    clean(tmp);
+  }
+});
+
+// One token, one statement or one declaration whose compile does work that grows faster than its text, or a pass
+// over it that looked at --timeout nowhere: the source is that construct and little else, so a look placed per token
+// or per statement elsewhere would see none of it. Each takes about half a second on a fast machine. The fraction puts
+// the limit inside that work (expectEarlyStop), and args are the runner's options the source needs.
+const ONE_CONSTRUCT_SOURCES: { label: string; file: string; source: () => string; fraction?: number; args?: string[] }[] = [
+  // the names of one export list are checked against the earlier ones, a search per name
+  { label: "one export list of many names", file: "export-names.mjs", source: () => `const x = 1;\nexport { ${Array.from({ length: 10_000 }, (_, i) => `x as x${i}`).join(", ")} };\nconsole.log("RAN");\n` },
+  // the same for the names of one import, and of one re-export
+  { label: "one import of many names", file: "import-names.mjs", source: () => `import { ${Array.from({ length: 10_000 }, (_, i) => `a as a${i}`).join(", ")} } from "./dep.mjs";\nconsole.log("RAN");\n` },
+  { label: "one re-export of many names", file: "reexport-names.mjs", source: () => `export { ${Array.from({ length: 10_000 }, (_, i) => `a as a${i}`).join(", ")} } from "./dep.mjs";\nconsole.log("RAN");\n` },
+  // a decimal fraction's exact conversion, whose time grows with the square of its digits
+  { label: "one long decimal fraction", file: "fraction.js", source: () => `const n = 1.${"1".repeat(150_000)};\nconsole.log("RAN");\n` },
+  // a decimal BigInt literal's conversion, which grows the same way
+  { label: "one long decimal BigInt literal", file: "bigint.js", source: () => `const n = ${"7".repeat(150_000)}n;\nconsole.log("RAN");\n` },
+  // a long hexadecimal numeral: its conversion, after the lexer's loop over it, is most of the run
+  { label: "one long hexadecimal numeral", file: "hex.js", source: () => `const n = 0x${"f".repeat(32_000_000)};\nconsole.log("RAN");\n`, fraction: 0.7 },
+  // a legacy octal numeral: the parser's check of its digits, then its conversion
+  { label: "one long legacy octal numeral", file: "legacy-octal.js", source: () => `const n = 0${"7".repeat(16_000_000)};\nconsole.log("RAN");\n`, fraction: 1 / 2, args: ["--compat-non-strict-mode"] },
+  // a regular expression literal, compiled once to check it as its script compiles
+  { label: "one long regular expression literal", file: "regexp.js", source: () => `const r = /${"a".repeat(8_000_000)}/;\nconsole.log("RAN");\n`, fraction: 1 / 2 },
+  // an array literal of holes: the parser takes each comma with no other token between
+  { label: "one array literal of holes", file: "holes.js", source: () => `const a = [${",".repeat(4_000_000)}];\nconsole.log("RAN");\n` },
+  // one class of many methods, of many private methods (each compared with the private names before it), and of many
+  // static blocks: the compile of a class's elements
+  { label: "one class of many methods", file: "class-members.js", source: () => `class C { ${Array.from({ length: 262_144 }, (_, i) => `a${i}() {}`).join(" ")} }\nconsole.log("RAN");\n`, fraction: 0.7 },
+  { label: "one class of many private methods", file: "private-methods.js", source: () => `class C { ${Array.from({ length: 4096 }, (_, i) => `#a${i}() {}`).join(" ")} }\nnew C();\nconsole.log("RAN");\n`, fraction: 0.7 },
+  { label: "one class of many static blocks", file: "static-blocks.js", source: () => `class C { ${"static {} ".repeat(524_288)}}\nconsole.log("RAN");\n`, fraction: 1 / 2 },
+  // goccia:ast's parse of a source of one long string: the report's copy of the source text
+  { label: "goccia:ast parse of one long string", file: "ast-string.js", source: () => `import { parse } from "goccia:ast";\nparse('"' + "a".repeat(16_777_216) + '";');\nconsole.log("RAN");\n`, fraction: 0.3, args: ["--experimental-ast"] },
+];
+
+await section("Runner: one token, statement or declaration whose compile grows faster than its text stops at --timeout (#2965)...", async () => {
+  const tmp = makeTmp();
+  try {
+    writeFileSync(join(tmp, "dep.mjs"), "export const a = 1;\n");
+    for (const { label, file, source, fraction, args } of ONE_CONSTRUCT_SOURCES) {
+      writeFileSync(join(tmp, file), source());
+      expectEarlyStop(label, RUNNER, [file, ...(args ?? [])], tmp, fraction ?? 1 / 4);
+    }
   } finally {
     clean(tmp);
   }
