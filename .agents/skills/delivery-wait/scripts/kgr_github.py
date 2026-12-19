@@ -23,7 +23,26 @@ from urllib.parse import quote
 
 
 class WaitError(RuntimeError):
-    """An actionable invocation or GitHub transport failure."""
+    """An actionable invocation or GitHub transport failure.
+
+    DETAIL is what went wrong, STATUS the HTTP status GitHub answered with, if
+    any, and REQUEST the request that failed, such as `GET repos/o/r/actions/runs/1`,
+    which the message names after DETAIL.
+    """
+
+    def __init__(self, message: Any = "", *, status: int | None = None, request: str | None = None) -> None:
+        self.detail = str(message)
+        self.status = status
+        self.request = request
+        super().__init__(f"{message} ({request})" if request else message)
+
+
+def not_found(error: WaitError) -> bool:
+    """Whether GitHub answered ERROR's request that what it names does not exist."""
+    if getattr(error, "status", None) is not None:
+        return error.status == 404
+    detail = str(getattr(error, "detail", error)).lower()
+    return "404" in detail or "not found" in detail
 
 
 class RateLimited(WaitError):
@@ -446,6 +465,7 @@ class Gh:
         completed: subprocess.CompletedProcess[str],
         body: str | None = None,
         status: int | None = None,
+        request: str | None = None,
     ) -> None:
         message = (completed.stderr or (completed.stdout if body is None else body)).strip()
         lowered = message.lower()
@@ -454,11 +474,14 @@ class Gh:
             if match:
                 status = int(match.group(1))
         if status == 429 or Gh._is_rate_limited_text(lowered):
-            raise RateLimited(message or "GitHub API rate limit exceeded")
+            raise RateLimited(message or "GitHub API rate limit exceeded", status=status, request=request)
         client_error = status is not None and 400 <= status < 500 and status != 408
         if status in (408, 502, 503, 504) or (not client_error and Gh._is_transient_text(lowered)):
-            raise TransientError(message or (f"temporary GitHub HTTP {status} failure" if status else "temporary GitHub transport failure"))
-        raise WaitError(message or f"gh exited {completed.returncode}")
+            raise TransientError(
+                message or (f"temporary GitHub HTTP {status} failure" if status else "temporary GitHub transport failure"),
+                status=status, request=request,
+            )
+        raise WaitError(message or f"gh exited {completed.returncode}", status=status, request=request)
 
     @staticmethod
     def decode(text: str) -> Any:
@@ -470,7 +493,7 @@ class Gh:
             Gh._classify_graphql_errors(payload["errors"])
         return payload
 
-    def run(self, args: list[str], stdin: str | None = None) -> Any:
+    def run(self, args: list[str], stdin: str | None = None, request: str | None = None) -> Any:
         completed = self.call(args, stdin)
         if completed.returncode != 0:
             match = self.HTTP_STATUS_RE.search(completed.stderr or "")
@@ -486,7 +509,7 @@ class Gh:
                         payload = None
                     if isinstance(payload, dict) and payload.get("errors"):
                         self._classify_graphql_errors(payload["errors"])
-            self.fail(completed, status=status)
+            self.fail(completed, status=status, request=request)
         return self.decode(completed.stdout)
 
     def note_rate(self, headers: dict[str, str], spent: bool = True) -> None:
@@ -574,7 +597,7 @@ class Gh:
                 if status == 429 or self._is_rate_limited_text((completed.stderr + body).lower()):
                     self.retry_at = max(self.retry_at or 0.0, time.time() + SECONDARY_BACKOFF)
         if completed.returncode != 0 or status is None or not 200 <= status < 300:
-            self.fail(completed, body, status=status)
+            self.fail(completed, body, status=status, request=f"GET {endpoint}")
         payload = self.decode(body)
         link = NEXT_LINK.search(headers.get("link", ""))
         following = link.group(1) if link else None
@@ -584,7 +607,7 @@ class Gh:
 
     def graphql(self, query: str, variables: dict[str, str | int]) -> dict[str, Any]:
         args = ["api", "graphql", "--input", "-"]
-        payload = self.run(args, json.dumps({"query": query, "variables": variables}))
+        payload = self.run(args, json.dumps({"query": query, "variables": variables}), request="POST graphql")
         if not isinstance(payload, dict) or not isinstance(payload.get("data"), dict):
             raise WaitError("GitHub GraphQL response is missing data")
         return payload["data"]
@@ -595,7 +618,7 @@ class Gh:
         args = ["api", "--method", method, endpoint]
         for key, value in (fields or {}).items():
             args.extend(["--raw-field", f"{key}={value}"])
-        return self.run(args)
+        return self.run(args, request=f"{method} {endpoint}")
 
     def rest_pages(self, endpoint: str) -> list[Any]:
         """Every page of a REST list, following GitHub's next links."""
@@ -1008,7 +1031,7 @@ class ExpectedHead:
         except (RateLimited, TransientError):
             raise
         except WaitError as error:
-            if "404" in str(error) or "not found" in str(error).lower():
+            if not_found(error):
                 return "missing"
             raise
         status = compared.get("status") if isinstance(compared, dict) else None
