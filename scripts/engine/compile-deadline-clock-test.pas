@@ -8,8 +8,8 @@ program CompileDeadlineClockTest;
   (the Function constructor), and that what an engine runs next is untouched by a deadline its own thread fired: a
   short run under a new deadline ends normally, and the long compile stops again at a deadline of its own. A test's
   own deadline (the test runner's --test-timeout) is held the same way: a compile the test starts stops by the clock,
-  that test fails, and the next test passes, with a deadline on the file and without one. Prints "Compile deadline by
-  the clock: passed". }
+  that test fails as a timeout, and the next test passes, with a deadline on the file and without one. Prints
+  "Compile deadline by the clock: passed". }
 
 {$mode delphiunicode}{$H+}
 
@@ -182,9 +182,11 @@ begin
     Err := '';
     Aborted := gaNone;
     Engine.RunTests(Json, Err, Aborted);
-    Check((Aborted = gaNone) and (Pos('"passed":1', Json) > 0) and (Pos('"failed":1', Json) > 0),
+    { the failed test's name carries the reason: a test that failed another way would say so here }
+    Check((Aborted = gaNone) and (Pos('"passed":1', Json) > 0) and (Pos('"failed":1', Json) > 0) and
+      (Pos('TIMEOUT after ' + IntToStr(TestTimeoutMs) + 'ms', Json) > 0),
       AWhat + ': with the timer thread held back, a test deadline of ' + IntToStr(TestTimeoutMs) +
-      ' ms should fail the first test (its compile takes ' + IntToStr(WholeMs) +
+      ' ms should fail the first test as a timeout (its compile takes ' + IntToStr(WholeMs) +
       ' ms) and pass the second, got ' + string(Json) + string(Err));
   finally
     TestTimeoutMs := 0;

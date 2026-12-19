@@ -18,9 +18,10 @@ timer thread woke, not when the deadline passed.
 
 macOS delays a thread's timed wait on purpose. The kernel gives the wait a leeway that depends on the waiting
 thread's latency tier (`timer_call_slop` in XNU's `osfmk/kern/timer_call.c`, read at `xnu-12377.1.9`): the interval
-shifted by the tier's scale and capped at 1 ms, 5 ms, 20 ms or 75 ms, and at 100 ms for a background process. The
-kernel then scales the leeway by the user idle level (`machdep.user_idle_level`, 0 to 128, set from user space): it
-adds that many 128ths of the leeway, so at 128 the leeway is doubled, and with it each cap.
+shifted by the tier's scale and capped at 1 ms, 5 ms, 20 ms or 75 ms in the first four tiers (the last two are
+capped at 1 ms on Apple silicon and at 10 s on Intel), and at 100 ms for a background process. The kernel then
+scales the leeway by the user idle level (`machdep.user_idle_level`, 0 to 128, set from user space): it adds that
+many 128ths of the leeway, so at 128 the leeway is doubled, and with it each cap.
 
 The check that a long token stops at `--timeout` failed on `main` for that reason: on GitHub's hosted Intel macOS
 runner a string token of 16 million characters ended 169 to 175 ms past limits of 184 to 211 ms in three attempts,
@@ -41,9 +42,10 @@ look, added at most 32 ms for the failing file at its limit. The 5 ms cap matche
 cap the background ones. On the Apple silicon runner the figures bunch just below the 75 ms cap, but 5 of its 150
 runs woke more than 100 ms late, and 42 of the Intel runner's 149 did, up to twice the 75 ms cap.
 
-The user idle level produces such wake-ups. A probe on the hosted runners timed plain waits of 60 and 200 ms (a
-condition variable with a deadline, `nanosleep`, `mach_wait_until` and a kqueue timer) at the level the job found
-and at the level the probe then set:
+A probe on the hosted runners then timed plain waits of 60 and 200 ms (a condition variable with a deadline,
+`nanosleep`, `mach_wait_until` and a kqueue timer) at the user idle level the job found and at the level the probe
+then set. Where the level read 128, waits woke more than 100 ms late on both runner types; where it read 0 at the
+start and the end of the set, none did:
 
 | Where | User idle level | Waits | Woke past the deadline: median | 90th percentile | Largest | Later than 100 ms |
 |---|---|---|---|---|---|---|
@@ -52,12 +54,15 @@ and at the level the probe then set:
 | Intel runner | 128, as the job found it | 360 | 43 ms | 130 ms | 147 ms | 78 |
 | Intel runner | 0, set by the probe | 360 | 32 ms | 65 ms | 77 ms | 0 |
 
-The level is the system's to move: on the Apple silicon runner it read 128 again 81 seconds after the probe had set
-it back to 0, and the waits just before that reading returned up to 155 ms late. Which level the runs of the first
-table met was not recorded. A wait the kernel exempts from the leeway was on time at either level: a kqueue timer
-marked critical (`NOTE_CRITICAL`) woke at most 13 ms late in 240 waits on the two runners, and a median 0.5 ms or
-less in each set of 40.
-Linux and Windows were not measured.
+The leeway as read above does not account for every late wake-up: at level 0 the latest wait on the Apple silicon
+runner woke 98 ms late, past the 75 ms cap, and at level 128 the latest woke 160 ms late, past twice that cap. The
+probe read the level only at the start and the end of each set of waits, and the level is the system's to move: on
+the Apple silicon runner it read 128 again 81 seconds after the probe had set it back to 0, and the waits just
+before that reading returned up to 155 ms late. Which level the runs of the first table met was not recorded.
+
+A wait the kernel exempts from the leeway was on time at either level: a kqueue timer marked critical
+(`NOTE_CRITICAL`) woke at most 13 ms late in 240 waits on the two runners, and a median 0.5 ms or less in each set
+of 40. Linux and Windows were not measured.
 
 ## Decision
 
@@ -93,19 +98,21 @@ Linux and Windows were not measured.
   of 16 million characters, statements compiled many times and a `Function` constructor call, each under a deadline
   a quarter into its own time. Each must end as a timeout before half of the remaining time has passed (three
   attempts), the engine's next run under a new deadline must end normally, and the source must then stop again.
-  Under a deadline for each test (the test runner's `--test-timeout`), a test whose compile passes it must fail and
-  the next test pass, with a deadline on the file and without one. An engine built without the clock read runs every
-  source to its end and fails each of the five cases. Measured apart from that test, on the desktop Mac the runner
-  stopped the string token, JSX text and statements 2 to 3 ms past limits of a third of their compile time.
+  Under a deadline for each test (the test runner's `--test-timeout`), a test whose compile passes it must fail as a
+  timeout and the next test pass, with a deadline on the file and without one. An engine built without the clock read
+  runs every source to its end and fails each of the five cases. Measured apart from that test, on the desktop Mac
+  the runner stopped the string token, JSX text and statements 2 to 3 ms past limits of a third of their compile
+  time.
 - The cost is one clock read per look of a compile that has a deadline. Timed in 15 alternating pairs of runs under
   `--timeout=600s`, it was not visible beside the spread from run to run: 200,000 statements took 401.9 ms before and
   401.0 ms after in the median run, a block comment of 48 MB 277.1 and 284.4 ms (the fastest runs 268.7 and 265.2 ms),
   and a string of 16 MB 163.5 and 165.7 ms (the fastest 158.7 and 157.4 ms).
 - The spans of a compile that look at nothing, which
   [ADR 0277](0277-a-runs-deadline-covers-its-compile.md#consequences) lists, are as long as before: a deadline that
-  passes inside one is seen at the first look after it. On the Intel runner the 16-million-character string showed one
-  late in its compile, 75 and 87 ms in two runs without a limit (about 20 ms on the Apple silicon runner), and the
-  engine thread raised a stop up to 96 ms after the timer thread woke.
+  passes inside one is seen at the first look after it. On the Intel runner the 16-million-character string showed a
+  span with no look late in its compile: 75 and 87 ms in two runs without a limit, and 528 ms in a third that took
+  twice as long overall (about 20 ms on the Apple silicon runner). There the engine thread raised a stop up to 96 ms
+  after the timer thread woke.
 - Running code under a deadline is still as late as the timer thread, except at a compile it starts: on the Intel
   runner a loop under `--timeout=100ms` ran for 125 to 249 ms in nine runs.
 - On the hosted runners the change was measured against itself: one build with a switch that turns the clock read

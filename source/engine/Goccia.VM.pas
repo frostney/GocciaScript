@@ -854,8 +854,8 @@ type
   end;
   {$ELSE}
   { waits until the deadline, then interrupts the engine thread through its Interrupt and FrameLimit. A system may
-    delay this thread's timed wait (the macOS kernel allows 75 ms, 100 ms for a background process, and twice that
-    at its highest user idle level, where 150 ms was measured on hosted CI: ADR 0281), so the engine thread fires a
+    delay this thread's timed wait (on hosted macOS CI runners it woke up to 150 ms past the deadline, and a plain
+    timed wait up to 160 ms: ADR 0281 has the measurements and the kernel's rule), so the engine thread fires a
     passed deadline itself where it looks at the clock (FireLimitTimerIfDue) }
   TLimitTimer = class(TThread)
     Deadline: QWord;
@@ -1136,7 +1136,6 @@ begin
     RTLEventWaitFor(Wake, Due - Now);
   end;
 end;
-
 {$ENDIF}
 
 { the timer's firing by the engine's own thread once the deadline has passed by the clock: Interrupt first, then the
