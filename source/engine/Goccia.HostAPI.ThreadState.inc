@@ -18,6 +18,7 @@ ThreadStateAdd(TimerQueue, SizeOf(TimerQueue), 'Goccia.HostAPI.TimerQueue');
 ThreadStateAdd(TimerHostTasks, SizeOf(TimerHostTasks), 'Goccia.HostAPI.TimerHostTasks');
 ThreadStateAdd(TimerRearmed, SizeOf(TimerRearmed), 'Goccia.HostAPI.TimerRearmed');
 ThreadStateAdd(SettleTimersV, SizeOf(SettleTimersV), 'Goccia.HostAPI.SettleTimersV');
+ThreadStateAdd(RejectionTaskV, SizeOf(RejectionTaskV), 'Goccia.HostAPI.RejectionTaskV');
 ThreadStateAdd(EventLoopRootedGen, SizeOf(EventLoopRootedGen), 'Goccia.HostAPI.EventLoopRootedGen');
 ThreadStateAdd(TestApiV, SizeOf(TestApiV), 'Goccia.HostAPI.TestApiV');
 ThreadStateAdd(TestApiRootedGen, SizeOf(TestApiRootedGen), 'Goccia.HostAPI.TestApiRootedGen');

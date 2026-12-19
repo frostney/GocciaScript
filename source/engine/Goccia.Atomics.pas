@@ -27,6 +27,11 @@ procedure InitAtomics;
 type
   THostLoopYield = function: Boolean;
 function RunHostLoop(ShouldYield: THostLoopYield = nil): Boolean;
+var
+  { the microtask checkpoint after each turn of RunHostLoop: RunMicrotasks, or the host's own, which also runs the
+    tasks the checkpoint queues for the global object's promise rejection events (Goccia.HostAPI Checkpoint,
+    ADR 0282); set once, before any engine thread starts }
+  HostCheckpoint: function: Boolean = nil;
 { one turn of that loop without blocking (a host timer tick): settles the async waits other threads notified
   and those whose timeouts passed; their reactions run as jobs }
 procedure PumpAsyncWaits;
@@ -617,7 +622,11 @@ begin
     Now_ := GetTickCount64;
     for I := 0 to AsyncCount - 1 do
       if AsyncLive[I] and (AsyncDeadlines[I] <= Now_) and SharedAsyncCancel(I) then SettleAsync(I, 'timed-out');
-    if not RunMicrotasks then Exit(False);
+    if Assigned(HostCheckpoint) then
+    begin
+      if not HostCheckpoint() then Exit(False);
+    end
+    else if not RunMicrotasks then Exit(False);
     if Assigned(ShouldYield) and ShouldYield() then Exit(True);
   end;
 end;

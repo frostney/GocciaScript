@@ -284,6 +284,9 @@ threadvar
   TestingInstallV: TValue;
 
   FireNextV, DiscardTimersV, TimerQueue, TimerHostTasks, TimerRearmed, SettleTimersV: TValue;
+  { the events prelude's shared.rejectionTask, which runs one rejection task (Goccia.Promise TakeRejectionTask):
+    fires unhandledrejection for a list of promises, or rejectionhandled for one (ADR 0282) }
+  RejectionTaskV: TValue;
   EventLoopRootedGen: Integer;
   TestApiV: TValue;
   TestApiRootedGen: Integer;
@@ -3251,6 +3254,22 @@ begin
   PopRoots(2);
 end;
 
+{ promiseHandled(p): p.[[PromiseIsHandled]], for the events prelude's notification (HTML 8.1.4.7) }
+function Host_PromiseHandled(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  Res := MkBool((Argc >= 1) and PromiseIsHandled(Args[1]));
+  Result := True;
+end;
+
+{ rejectionNotified(p, canceled): the notification fired unhandledrejection for p (canceled when a listener canceled
+  it); p, if it still has no handler, joins the outstanding rejected promises (Goccia.Promise MarkRejectionNotified) }
+function Host_RejectionNotified(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  if Argc >= 1 then MarkRejectionNotified(Args[1], (Argc >= 2) and (Args[2] = VTrue));
+  Res := VUndefined;
+  Result := True;
+end;
+
 function ReplFormat(V: TValue; Color: Boolean; var Text: UnicodeString): Boolean;
 var F, R: TValue; A: array[0..1] of TValue;
 begin
@@ -3834,6 +3853,8 @@ begin
   DefineNative(RootAt(TempTop - 1), 'moduleLoaded', Host_ModuleLoaded, 1);
   DefineNative(RootAt(TempTop - 1), 'nativeModuleRegistered', Host_NativeModuleRegistered, 1);
   DefineNative(RootAt(TempTop - 1), 'promiseState', Host_PromiseState, 1);
+  DefineNative(RootAt(TempTop - 1), 'promiseHandled', Host_PromiseHandled, 1);
+  DefineNative(RootAt(TempTop - 1), 'rejectionNotified', Host_RejectionNotified, 2);
   DefineNative(RootAt(TempTop - 1), 'protoFrom', Host_ProtoFrom, 2);
   DefineNative(RootAt(TempTop - 1), 'newError', Host_NewError, 3);
   DefineNative(RootAt(TempTop - 1), 'errorHeader', Host_ErrorHeader, 1);
@@ -3902,8 +3923,11 @@ begin
     AddRoot(@DiscardTimersV);
     AddRoot(@TimerQueue); AddRoot(@TimerHostTasks);
     AddRoot(@TimerRearmed); AddRoot(@SettleTimersV);
+    AddRoot(@RejectionTaskV);
   end;
   FireNextV := VUndefined;
+  RejectionTaskV := VUndefined;
+  SetRejectionEvents(False);
   DiscardTimersV := VUndefined;
   TimerQueue := VUndefined;
   TimerHostTasks := VUndefined;
@@ -4006,6 +4030,12 @@ begin
     end;
     SharedV := RootAt(Base + 2);
     if Result then HostPermissionDenied;
+    { the global object's unhandledrejection and rejectionhandled events, from the events prelude }
+    if Result then
+    begin
+      Result := GetV(SharedV, AtomOf('rejectionTask'), RejectionTaskV);
+      SetRejectionEvents(Result and IsCallable(RejectionTaskV));
+    end;
     if Result then Result := GetV(SharedV, AtomOf('loadHostModule'), LoadHostModuleV) and
       GetV(SharedV, AtomOf('findHostModule'), FindHostModuleV);
     if Result then
@@ -4238,6 +4268,70 @@ begin
   Result := True;
 end;
 
+{ the oldest rejection task (Goccia.Promise TakeRejectionTask), after the end of a microtask checkpoint has queued the
+  about-to-be-notified list; Ran whether one ran. False when the events prelude's task function failed (an abort: it
+  reports a listener's exception itself) }
+function RunRejectionTask(var Ran: Boolean): Boolean;
+var T, R: TValue; A: array[0..1] of TValue;
+begin
+  Ran := False;
+  Result := True;
+  { RejectionTaskV is this engine's only while its events are on (Goccia.Promise RejectionsPending checks the
+    engine): another engine on this thread, such as the test262 runner's, may have freed the heap it points into }
+  if not RejectionsPending or not IsCallable(RejectionTaskV) then Exit;
+  RejectionCheckpoint;
+  T := VUndefined;
+  while TakeRejectionTask(T) do
+  begin
+    Ran := True;
+    A[0] := T;
+    A[1] := MkBool(IsPromiseValue(T));
+    if not CallValue(RejectionTaskV, VUndefined, @A[0], 2, R) then Exit(False);
+    Exit;
+  end;
+end;
+
+{ HTML 8.1.7.3 "perform a microtask checkpoint", which ends by notifying about rejected promises, and then the tasks
+  that queues, or the rejectionhandled ones queued meanwhile, each with a checkpoint after it (ADR 0282). The event
+  loop's checkpoint after each task, and RunHostLoop's (Goccia.Atomics HostCheckpoint) }
+function Checkpoint: Boolean;
+var Ran: Boolean;
+begin
+  repeat
+    if not RunMicrotasks then Exit(False);
+    if not RunRejectionTask(Ran) then Exit(False);
+  until not Ran;
+  Result := True;
+end;
+
+{ work.notify(): the unit ends, so what it left rejected is notified about now (HTML 8.1.4.7), before the runner
+  takes it: the end of a microtask checkpoint, then the oldest rejection task; true when one ran. The testing prelude
+  calls it only once the job queue is empty, as a checkpoint ends only then, and lets the jobs that task queued run
+  before it calls again, as the event loop's checkpoint after a task does, so an
+  unhandledrejection listener that cancels the event, or attaches a handler from a job, keeps the rejection from
+  failing the unit, and a listener's exception is the unit's (ADR 0282) }
+function Work_Notify(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var Ran: Boolean;
+begin
+  Result := RunRejectionTask(Ran);
+  Res := MkBool(Ran);
+end;
+
+{ work.rejectionsPending(): whether a rejection is yet to be notified about, or a rejection task to run
+  (Goccia.Promise RejectionsPending) }
+function Work_RejectionsPending(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  Res := MkBool(RejectionsPending);
+  Result := True;
+end;
+
+{ work.pendingJobs(): the jobs queued and not yet run (Goccia.Promise PendingJobCount) }
+function Work_PendingJobs(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  Res := MkNumber(PendingJobCount);
+  Result := True;
+end;
+
 { work.take(mark): the promises rejected without a handler since the mark, no longer tracked for the run }
 function Work_Take(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var From: Integer;
@@ -4367,6 +4461,9 @@ begin
   PushRoot(MkPtr(NewPlainObject(ObjectProto, 8)));
   DefineNative(RootAt(TempTop - 1), 'mark', Work_Mark, 0);
   DefineNative(RootAt(TempTop - 1), 'take', Work_Take, 1);
+  DefineNative(RootAt(TempTop - 1), 'notify', Work_Notify, 0);
+  DefineNative(RootAt(TempTop - 1), 'pendingJobs', Work_PendingJobs, 0);
+  DefineNative(RootAt(TempTop - 1), 'rejectionsPending', Work_RejectionsPending, 0);
   DefineNative(RootAt(TempTop - 1), 'unhandled', Work_Unhandled, 1);
   DefineNative(RootAt(TempTop - 1), 'jobErrors', Work_JobErrors, 0);
   DefineNative(RootAt(TempTop - 1), 'discard', Work_Discard, 0);
@@ -4552,6 +4649,8 @@ begin
       (a fetch task, a FinalizationRegistry cleanup, a fetch, embedder work) can start a timer ahead of it }
     if IsObject(TimerRearmed) and (ArrayLen(ObjOf(TimerRearmed)) > 0) and IsCallable(SettleTimersV) and
       not CallValue(SettleTimersV, VUndefined, nil, 0, R) then Exit(False);
+    { the rejection tasks the checkpoint queued, after the interval counts as started again (ADR 0282) }
+    if not Checkpoint then Exit(False);
     { a fetch task (WHATWG Fetch, queue a fetch task): the response of a request answered without the network, a
       data: URL's, one task at a time, before the loop waits on any host work, so it waits on no network request,
       async wait or embedder work; like a fetch that finished, it comes before the timers. Each wait below returns
@@ -4570,12 +4669,12 @@ begin
     HostPending := EmbedderWorkPending;
     if HostPending then
     begin
-      if not PumpEmbedderWork(0) or not RunMicrotasks then Exit(False);
+      if not PumpEmbedderWork(0) or not Checkpoint then Exit(False);
       if FetchTaskPending or not EmbedderWorkPending then Continue;
       { while an embedder can make progress, take only ready built-in work before returning to it }
       PumpAsyncWaits;
-      if not RunMicrotasks then Exit(False);
-      if FetchPending and (not FetchPump(True, GetTickCount64) or not RunMicrotasks) then Exit(False);
+      if not Checkpoint then Exit(False);
+      if FetchPending and (not FetchPump(True, GetTickCount64) or not Checkpoint) then Exit(False);
       if FetchTaskPending or not EmbedderWorkPending then Continue;
     end
     { async waits and fetches both pending: the waits that fell due settle, then the fetches are waited for until
@@ -4583,7 +4682,7 @@ begin
     else if FetchPending and AsyncWaitsPending then
     begin
       PumpAsyncWaits;
-      if not RunMicrotasks then Exit(False);
+      if not Checkpoint then Exit(False);
       if FetchTaskPending or EmbedderWorkPending then Continue;
       if not FetchPending then Continue;
       Due := NextAsyncDeadline;
@@ -4792,6 +4891,7 @@ end;
 function Bench_Forget(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
   TakeRejections(0);
+  DiscardRejectionTasks;
   Res := VUndefined;
   Result := True;
 end;
@@ -4977,6 +5077,8 @@ initialization
   { the YAML and TOML parsers' CheckDataWork polls the run's limits (dataParse): a long parse stops at a spent
     deadline, instruction budget or host abort, one unit per poll }
   DataTreeGuards.CheckWork := @CheckNativeWork;
+  { RunHostLoop's checkpoint runs the promise rejection events' tasks too (ADR 0282) }
+  HostCheckpoint := @Checkpoint;
 finalization
   HostModulesDone;
   DoneCriticalSection(InfoJsonLock);

@@ -3,7 +3,8 @@ unit Goccia.Promise;
   (27.7).
 
   A promise is an okPromise object: Aux1 the result, Aux2 its reactions (undefined, one reaction, or an array of
-  them), Pad the state, OFlags bit 1 [[PromiseIsHandled]].
+  them), Pad the state, OFlags bit 1 [[PromiseIsHandled]], bit 2 in the global's outstanding rejected promises
+  (HTML 8.1.4.7) and bit 4 its unhandledrejection event canceled (ADR 0282).
   A reaction is a value array [kind, onFulfilled, onRejected, capability]. The capability is undefined (none),
   a promise object (a capability of %Promise% itself, settled directly: no resolving functions are made), or a
   value array [promise, resolve, reject] from NewPromiseCapability of another constructor. An await reaction
@@ -37,8 +38,25 @@ function TakeJobErrors: TValue;
 procedure DiscardJobs;
 { drops, without running them, the jobs queued after the oldest Keep }
 procedure DiscardJobsAfter(Keep: Integer);
-{ clears unhandled rejections without allocating the report that TakeRejections returns }
+{ clears unhandled rejections without allocating the report that TakeRejections returns, and the rejection events
+  not yet fired }
 procedure DiscardRejections;
+{ HTML 8.1.6.4 HostPromiseRejectionTracker and 8.1.4.7 "notify about rejected promises", for a host whose global object
+  fires unhandledrejection and rejectionhandled (ADR 0282). With SetRejectionEvents on, a promise rejected with no
+  handler joins the about-to-be-notified list, and one in the outstanding set that gets a handler queues a
+  rejectionhandled task. RejectionCheckpoint, at the end of a microtask checkpoint, moves the list into a task;
+  TakeRejectionTask takes the oldest task, an array of promises to notify about or the promise now handled.
+  MarkRejectionNotified records what the notification found: a promise still unhandled is outstanding, and one whose
+  unhandledrejection event was canceled no longer fails the run (TakeUnhandledRejection, FirstUnhandledOf skip it).
+  RejectionsPending is whether the list or the tasks hold anything yet to notify about.
+  DiscardRejectionTasks drops the list and the tasks. }
+procedure SetRejectionEvents(On: Boolean);
+procedure RejectionCheckpoint;
+function RejectionsPending: Boolean;
+function TakeRejectionTask(var Task: TValue): Boolean;
+function PromiseIsHandled(P: TValue): Boolean;
+procedure MarkRejectionNotified(P: TValue; Canceled: Boolean);
+procedure DiscardRejectionTasks;
 { the jobs queued and not yet run }
 function PendingJobCount: Integer;
 threadvar
@@ -73,6 +91,8 @@ uses
 const
   okPromise = 20;
   psPending = 0; psFulfilled = 1; psRejected = 2;
+  { a promise's OFlags: [[PromiseIsHandled]], in the outstanding rejected promises set, its report canceled }
+  pfHandled = 1; pfOutstanding = 2; pfReportCanceled = 4;
   rkThen = 0; rkAwait = 1;
   jkReaction = 1; jkThenable = 2; jkCallback = 3;
 
@@ -208,6 +228,41 @@ threadvar
   { the promises rejected while they had no handler, in order (an array; undefined until the first) }
   Rejected: TValue;
   RejectedRootedGen: Integer;
+  { HTML's about-to-be-notified rejected promises list (an array; undefined while empty) and the rejection tasks
+    queued (an array of such lists and of promises now handled), while the host fires the rejection events
+    (RejectionEventsGen the engine that turned them on) }
+  AboutToNotify, RejectionTasks: TValue;
+  RejectionRootsGen, RejectionEventsGen: Integer;
+  RejectionEventsSet: Boolean;
+
+function RejectionEventsOn: Boolean; inline;
+begin
+  Result := RejectionEventsSet and SameEngine(RejectionEventsGen);
+end;
+
+procedure SetRejectionEvents(On: Boolean);
+begin
+  RejectionEventsSet := False;
+  if not On then Exit;
+  if FirstInEngine(RejectionRootsGen) then
+  begin
+    AddRoot(@AboutToNotify);
+    AddRoot(@RejectionTasks);
+  end;
+  AboutToNotify := VUndefined;
+  RejectionTasks := VUndefined;
+  RejectionEventsGen := RejectionRootsGen;
+  RejectionEventsSet := True;
+end;
+
+{ appends V to the array the rooted variable Slot holds, making the array first when it holds none }
+procedure AppendTo(var Slot: TValue; V: TValue);
+begin
+  PushRoot(V);
+  if not IsObject(Slot) then Slot := MkPtr(NewArray(0, 4));
+  ArrayPush(ObjOf(Slot), RootAt(TempTop - 1));
+  PopRoots(1);
+end;
 
 procedure TrackRejection(P: TValue); noinline;
 var A: PObj;
@@ -224,7 +279,87 @@ begin
     Rejected := MkPtr(A);
   end;
   ArrayPush(ObjOf(Rejected), RootAt(TempTop - 1));
+  { HTML 8.1.6.4 "reject": appended to the about-to-be-notified list }
+  if RejectionEventsOn then AppendTo(AboutToNotify, RootAt(TempTop - 1));
   PopRoots(1);
+end;
+
+{ HTML 8.1.6.4 HostPromiseRejectionTracker(P, "handle"): a promise in the about-to-be-notified list leaves it, so the
+  list no longer keeps it and its reason alive; one in the outstanding rejected promises set leaves the set, and a
+  task fires rejectionhandled }
+procedure RejectionHandled(P: TValue); noinline;
+var E: PValueArray; I, J, N: Integer;
+begin
+  if (ObjOf(P)^.OFlags and pfOutstanding) <> 0 then
+  begin
+    ObjOf(P)^.OFlags := ObjOf(P)^.OFlags and not pfOutstanding;
+    if RejectionEventsOn then AppendTo(RejectionTasks, P);
+    Exit;
+  end;
+  if not RejectionEventsOn or not IsObject(AboutToNotify) then Exit;
+  N := ArrayLen(ObjOf(AboutToNotify));
+  E := ObjOf(AboutToNotify)^.Elements;
+  for I := N - 1 downto 0 do
+    if E^.Data[I] = P then
+    begin
+      for J := I + 1 to N - 1 do E^.Data[J - 1] := E^.Data[J];
+      if N = 1 then AboutToNotify := VUndefined
+      else ArraySetLength(ObjOf(AboutToNotify), N - 1);
+      Exit;
+    end;
+end;
+
+procedure RejectionCheckpoint;
+begin
+  if not RejectionEventsOn or not IsObject(AboutToNotify) then Exit;
+  { the list itself becomes the task; the next rejection starts a new one }
+  AppendTo(RejectionTasks, AboutToNotify);
+  AboutToNotify := VUndefined;
+end;
+
+function RejectionsPending: Boolean;
+begin
+  Result := RejectionEventsOn and
+    ((IsObject(AboutToNotify) and (ArrayLen(ObjOf(AboutToNotify)) > 0)) or
+     (IsObject(RejectionTasks) and (ArrayLen(ObjOf(RejectionTasks)) > 0)));
+end;
+
+function TakeRejectionTask(var Task: TValue): Boolean;
+var E: PValueArray; I, N: Integer;
+begin
+  Result := False;
+  if not RejectionEventsOn or not IsObject(RejectionTasks) then Exit;
+  N := ArrayLen(ObjOf(RejectionTasks));
+  if N > 0 then
+  begin
+    E := ObjOf(RejectionTasks)^.Elements;
+    Task := E^.Data[0];
+    for I := 1 to N - 1 do E^.Data[I - 1] := E^.Data[I];
+    ArraySetLength(ObjOf(RejectionTasks), N - 1);
+    Result := True;
+  end;
+end;
+
+function PromiseIsHandled(P: TValue): Boolean;
+begin
+  Result := IsPromise(P) and ((ObjOf(P)^.OFlags and pfHandled) <> 0);
+end;
+
+procedure MarkRejectionNotified(P: TValue; Canceled: Boolean);
+var O: PObj;
+begin
+  if not IsPromise(P) then Exit;
+  O := ObjOf(P);
+  if (O^.Pad <> psRejected) or ((O^.OFlags and pfHandled) <> 0) then Exit;
+  O^.OFlags := O^.OFlags or pfOutstanding;
+  if Canceled then O^.OFlags := O^.OFlags or pfReportCanceled;
+end;
+
+procedure DiscardRejectionTasks;
+begin
+  if not RejectionEventsOn then Exit;
+  AboutToNotify := VUndefined;
+  RejectionTasks := VUndefined;
 end;
 
 { 27.2.1.9 HostPromiseRejectionTracker(P, "handle"): a tracked promise that has a handler now is forgotten, so the
@@ -252,7 +387,7 @@ begin
   for I := 0 to N - 1 do
   begin
     P := ObjOf(Rejected)^.Elements^.Data[I];
-    if IsObject(P) and ((ObjOf(P)^.OFlags and 1) = 0) then
+    if IsObject(P) and ((ObjOf(P)^.OFlags and (pfHandled or pfReportCanceled)) = 0) then
     begin
       Reason := ObjOf(P)^.Aux1;
       Exit(True);
@@ -290,6 +425,7 @@ end;
 procedure DiscardRejections;
 begin
   if SameEngine(RejectedRootedGen) and IsObject(Rejected) then ArraySetLength(ObjOf(Rejected), 0);
+  DiscardRejectionTasks;
 end;
 
 function FirstUnhandledOf(List: TValue; var Reason: TValue): Boolean;
@@ -300,7 +436,7 @@ begin
   for I := 0 to ArrayLen(ObjOf(List)) - 1 do
   begin
     P := ObjOf(List)^.Elements^.Data[I];
-    if IsObject(P) and ((ObjOf(P)^.OFlags and 1) = 0) then
+    if IsObject(P) and ((ObjOf(P)^.OFlags and (pfHandled or pfReportCanceled)) = 0) then
     begin
       Reason := ObjOf(P)^.Aux1;
       Exit(True);
@@ -575,7 +711,11 @@ begin
   else
     EnqueueJob(jkReaction, RootAt(TempTop - 1), O^.Aux1, MkInt(O^.Pad));
   O := ObjOf(RootAt(TempTop - 2));
-  if (O^.Pad = psRejected) and ((O^.OFlags and 1) = 0) then UntrackRejection(RootAt(TempTop - 2));
+  if (O^.Pad = psRejected) and ((O^.OFlags and 1) = 0) then
+  begin
+    UntrackRejection(RootAt(TempTop - 2));
+    RejectionHandled(RootAt(TempTop - 2));
+  end;
   ObjOf(RootAt(TempTop - 2))^.OFlags := ObjOf(RootAt(TempTop - 2))^.OFlags or 1;
   PopRoots(2);
 end;

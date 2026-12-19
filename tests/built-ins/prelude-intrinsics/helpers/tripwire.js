@@ -41,9 +41,9 @@ export const DEFERRED_SETUP = [
   "Date.prototype.toLocaleString", "Date.prototype.toLocaleDateString", "Date.prototype.toLocaleTimeString",
   "String.prototype.localeCompare", "String.prototype.toLocaleLowerCase", "String.prototype.toLocaleUpperCase",
   "globalThis.URL", "globalThis.URLSearchParams", "globalThis.TextEncoder", "globalThis.TextDecoder",
-  "globalThis.DOMException", "globalThis.ErrorEvent", "globalThis.Event", "globalThis.CustomEvent",
-  "globalThis.AbortController", "globalThis.AbortSignal", "globalThis.Blob", "globalThis.File", "globalThis.Headers",
-  "globalThis.Response", "globalThis.fetch",
+  "globalThis.DOMException", "globalThis.ErrorEvent", "globalThis.PromiseRejectionEvent", "globalThis.Event",
+  "globalThis.CustomEvent", "globalThis.AbortController", "globalThis.AbortSignal", "globalThis.Blob", "globalThis.File",
+  "globalThis.Headers", "globalThis.Response", "globalThis.fetch",
 ];
 
 // the realm's globals that are not intrinsics: the test framework's
