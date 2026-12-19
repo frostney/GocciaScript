@@ -341,7 +341,7 @@ jobs:
           bun run scripts/generate-thread-state.ts --check
 
       - name: Check that the Windows manifest resource matches its generator
-        # every program links source/shared/WindowsManifest.res, the longPathAware manifest (#2904)
+        # every program that links FileUtils embeds source/shared/WindowsManifest.res, the longPathAware manifest (#2904)
         run: node scripts/generate-windows-manifest.js --check
 
       - name: Check parallel CI compilation
