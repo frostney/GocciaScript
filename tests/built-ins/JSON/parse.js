@@ -59,6 +59,53 @@ test("JSON.parse nested objects", () => {
   expect(obj.a.b).toBe(1);
 });
 
+// The parser polls the run's limits every 1,024 values and every 4,096 code
+// units of a string; a parse that spans many polls reads the same values.
+const manyPollsRows = () => Array.from({ length: 5000 }, (_, i) => ({ id: i, tags: ["t" + i, i % 2 === 0], none: null }));
+
+test("JSON.parse reads every value of a text longer than many polls", () => {
+  const text = JSON.stringify(manyPollsRows());
+  const parsed = JSON.parse(text);
+  expect(parsed.length).toBe(5000);
+  expect(parsed[0]).toEqual({ id: 0, tags: ["t0", true], none: null });
+  expect(parsed[4999]).toEqual({ id: 4999, tags: ["t4999", false], none: null });
+  expect(JSON.stringify(parsed)).toBe(text);
+});
+
+test("JSON.parse hands a reviver every value and its source text in a text longer than many polls", () => {
+  const text = JSON.stringify(manyPollsRows());
+  const revived = JSON.parse(text, (key, value, context) => (key === "id" ? Number(context.source) * 2 : value));
+  expect(revived.length).toBe(5000);
+  expect(revived[4999].id).toBe(9998);
+  expect(revived[4999].tags).toEqual(["t4999", false]);
+});
+
+test("JSON.parse reads a string without escapes longer than many polls", () => {
+  const plain = "a".repeat(4096 * 3 + 7);
+  expect(JSON.parse(JSON.stringify(plain))).toBe(plain);
+});
+
+test("JSON.parse reads a string whose escapes start on either side of a poll", () => {
+  for (const before of [4094, 4095, 4096, 4097, 8191]) {
+    const value = "b".repeat(before) + "\n\"\\" + "é".repeat(5000) + "\t";
+    expect(JSON.parse(JSON.stringify(value))).toBe(value);
+  }
+});
+
+test("JSON.parse reads a Unicode escape on either side of a poll", () => {
+  for (const before of [4094, 4095, 4096, 4097, 8191]) {
+    expect(JSON.parse('"' + "c".repeat(before) + '\\u0041"')).toBe("c".repeat(before) + "A");
+  }
+});
+
+test("JSON.parse throws on an unterminated string without escapes longer than many polls", () => {
+  expect(() => JSON.parse('"' + "d".repeat(10000))).toThrow(SyntaxError);
+});
+
+test("JSON.parse throws on an unterminated string with an escape longer than many polls", () => {
+  expect(() => JSON.parse('"' + "d".repeat(10000) + "\\n" + "e".repeat(10000))).toThrow(SyntaxError);
+});
+
 // The grammar has no nesting limit. The engine parses containers thousands
 // deep, and past its nesting bound (10,000) or the thread's native stack guard
 // it throws a RangeError instead of exhausting the native stack.
