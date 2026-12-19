@@ -162,10 +162,11 @@ begin
   Result := PollInstructionUnits(JSON_POLL_VALUES);
 end;
 
-{ the values read since the last poll charged once the parse has read them all }
-function JSettle(var J: TJParser): Boolean;
+{ the values read since the last poll charged once the parse has read them all. Only a count is owed: without one
+  the deadline and an abort are seen at the next back edge or call, so a small parse pays a compare }
+function JSettle(var J: TJParser): Boolean; inline;
 begin
-  if J.PollLeft = JSON_POLL_VALUES then Exit(True);
+  if (J.PollLeft = JSON_POLL_VALUES) or not InstrCounted then Exit(True);
   Result := PollInstructionUnits(QWord(JSON_POLL_VALUES - J.PollLeft));
   J.PollLeft := JSON_POLL_VALUES;
 end;
