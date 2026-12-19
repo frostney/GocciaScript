@@ -150,7 +150,7 @@ An array (`okArray`) keeps its indexed values in `Elements`, up to `ArrayDenseMa
 
 ### Property Order
 
-`OwnPropertyKeysV` (`Goccia.ObjModel`) returns array-index keys in ascending order, then string keys in creation order, then symbols in creation order (ES2026 §10.1.11.1 OrdinaryOwnPropertyKeys). Shapes keep creation order; elements supply the indices.
+`OwnPropertyKeysV` (`Goccia.ObjModel`) returns array-index keys in ascending order, then string keys in creation order, then symbols in creation order (ES2026 §10.1.11.1 OrdinaryOwnPropertyKeys). Shapes keep creation order; elements supply the indices. An arguments object's virtual `length` comes after its indices and before its shape's keys (`@@iterator`, `callee`, then what the script added), the order ES2026 §10.4.4.6 CreateUnmappedArgumentsObject and §10.4.4.7 CreateMappedArgumentsObject create them in. `DemoteArguments` keeps that order when a write makes the object ordinary: it rebuilds the shape from its prototype's root shape with the indices and `length` first and then the keys the shape held.
 
 ### Prototype Chain and Property Lookup
 

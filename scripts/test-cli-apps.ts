@@ -21562,4 +21562,197 @@ await section("Runner and TestRunner: throws after super() in a lone process do 
   if (failures.length > 0) throw new Error(failures.join("\n\n"));
 });
 
+// #2995: a jump's offset is a signed 24-bit field, so a jump over 2^23 = 8,388,608 instructions or more read back
+// as one the other way, and a program that skipped a block that large never finished. The compiler now writes such
+// a jump as hops between islands of jumps it places every 2^22 instructions (LayOutIslands in Goccia.Compiler).
+// Each program below skips, runs or loops over one array literal of 4,195,000 elements (two instructions each, so
+// the jumps across it span just over 2^23) and prints what Node prints; a jump that reads back wrong loops, so each
+// run has a time limit. The 4,194,000-element program is the guard just below the boundary. The programs compile
+// about 8.4 million instructions each, at about 1.6 GB, so two run at a time.
+await section("Runner and Test262 Runner: a jump over 8,388,608 instructions or more reaches its target (#2995)...", async () => {
+  const tmp = makeTmp();
+  try {
+    const big = (n: number) => `[${Array(n).fill("1").join(",")}]`;
+    const N = 4_195_000;
+    type FarJumpCase = { name: string; binary: string; args?: string[]; stdin?: boolean; source: string; expected: string };
+    const cases: FarJumpCase[] = [
+      {
+        name: "jump-4194000.js",
+        binary: RUNNER,
+        source: `if (globalThis.neverSet) {\n  ${big(4_194_000)};\n}\nconsole.log("after the block");\n`,
+        expected: "after the block",
+      },
+      {
+        name: "jump-4195000.js",
+        binary: RUNNER,
+        source: `if (globalThis.neverSet) {\n  ${big(N)};\n}\nconsole.log("after the block");\n`,
+        expected: "after the block",
+      },
+      {
+        // the issue's function form, the block skipped and then run (past the islands it holds)
+        name: "function-4195000.js",
+        binary: RUNNER,
+        source: `const f = (k) => { if (k) { return ${big(N)}.length; } return -1; };\nconsole.log(f(0), f(1));\n`,
+        expected: "-1 4195000",
+      },
+      {
+        // a loop's back edge over the block, a break and a continue across it
+        name: "loop.js",
+        binary: RUNNER,
+        source: [
+          "const log = [];",
+          "for (const r of [1, 2, 3, 4]) {",
+          "  if (r === 1) continue;",
+          "  if (r === 4) break;",
+          `  ${big(N)};`,
+          "  log.push(r);",
+          "  if (r === 2) continue;",
+          '  log.push("after " + r);',
+          "}",
+          'console.log(log.join(","));',
+          "",
+        ].join("\n"),
+        expected: "2,3,after 3",
+      },
+      {
+        // a conditional jump backward over the block
+        name: "do-while.js",
+        binary: RUNNER,
+        args: ["--compat-while-loops"],
+        source: ["let i = 0;", "const log = [];", "do {", `  ${big(N)};`, "  i++;", "  log.push(i);", "} while (i < 2);",
+          'console.log(log.join(","));', ""].join("\n"),
+        expected: "1,2",
+      },
+      {
+        // a switch's case tests to a case past the block, and a try whose catch is past it, finally on every path
+        name: "try-switch.js",
+        binary: RUNNER,
+        source: [
+          "const log = [];",
+          "const f = (k) => {",
+          "  try {",
+          "    switch (k) {",
+          '      case 1: return "returned";',
+          '      case 2: throw new Error("thrown before");',
+          `      case 3: ${big(N)}; throw new Error("thrown after");`,
+          '      case 4: return "far case";',
+          "    }",
+          '    return "fell through";',
+          "  } catch (e) {",
+          '    return "caught " + e.message;',
+          "  } finally {",
+          '    log.push("finally " + k);',
+          "  }",
+          "};",
+          'console.log([1, 2, 3, 4, 5].map(f).join(","));',
+          'console.log(log.join(","));',
+          "",
+        ].join("\n"),
+        expected: "returned,caught thrown before,caught thrown after,far case,fell through\n" +
+          "finally 1,finally 2,finally 3,finally 4,finally 5",
+      },
+      {
+        // a generator suspended and resumed on both sides of the block
+        name: "generator.js",
+        binary: RUNNER,
+        source: [
+          "const o = {",
+          "  *g(k) {",
+          '    yield "start";',
+          "    for (const r of [1, 2]) {",
+          `      if (k) { ${big(N)}; }`,
+          '      yield "r" + r;',
+          "    }",
+          '    yield "end";',
+          "  },",
+          "};",
+          'console.log([...o.g(0)].join(","), [...o.g(1)].join(","));',
+          "",
+        ].join("\n"),
+        expected: "start,r1,r2,end start,r1,r2,end",
+      },
+      {
+        // the inner jump spans 8,388,606 instructions, which fits; the islands the outer jump needs stand inside its
+        // span and make it too long, so it goes through islands too. It must land on the statement after the inner
+        // block, not where the outer jump lands: the count shows that statement ran
+        name: "near-limit.js",
+        binary: RUNNER,
+        source: [
+          "let after = 0;",
+          "const f = (k, j) => {",
+          "  if (k) {",
+          `    if (j) { ${big(4_194_302)}; }`,
+          `    ${big(1000)};`,
+          "    after++;",
+          "  }",
+          '  return "done" + after;',
+          "};",
+          "console.log(f(0, 0), f(1, 0), f(1, 1));",
+          "",
+        ].join("\n"),
+        expected: "done0 done1 done2",
+      },
+      {
+        // a direct eval call whose opEvalHint is the 4,194,304th instruction (the leading hole is one instruction,
+        // each element two, after a 17-instruction start): the islands stand after the call, which must follow the
+        // hint, so the eval stays direct and reads k
+        name: "direct-eval.js",
+        binary: TEST262RUNNER,
+        args: ["--eval-host"],
+        stdin: true,
+        source: [
+          "const f = (k) => {",
+          "  if (k) {",
+          `    [, ${big(2_097_143).slice(1)};`,
+          '    const r = eval("k");',
+          `    ${big(2_100_000)};`,
+          "    return r;",
+          "  }",
+          "  return 0;",
+          "};",
+          'print(f(0) + " " + f(5));',
+          "",
+        ].join("\n"),
+        expected: "0 5",
+      },
+    ];
+    const failures: string[] = [];
+    const runCase = async (c: FarJumpCase) => {
+      const path = join(tmp, c.name);
+      writeFileSync(path, c.source);
+      const started = performance.now();
+      const proc = Bun.spawn([resolve(c.binary), ...(c.args ?? []), ...(c.stdin ? [] : [path])], {
+        stdin: c.stdin ? Bun.file(path) : "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      let timedOut = false;
+      const timer = setTimeout(() => { timedOut = true; proc.kill(); }, 60_000);
+      try {
+        const [exitCode, stdout, stderr] = await Promise.all([
+          proc.exited,
+          new Response(proc.stdout).text(),
+          new Response(proc.stderr).text(),
+        ]);
+        const lines = normalizeLineEndings(stdout).split("\n")
+          .filter((l) => !l.startsWith("Running script") && !l.trimStart().startsWith("Lex:") && l !== "");
+        const seconds = ((performance.now() - started) / 1000).toFixed(1);
+        if (timedOut)
+          failures.push(`${c.name} did not finish within 60 s (a jump that reads back wrong loops), printed:\n${lines.join("\n")}`);
+        else if (exitCode !== 0 || lines.join("\n") !== c.expected)
+          failures.push(`${c.name} should print ${JSON.stringify(c.expected)}, got (exit ${exitCode}, ${seconds} s):\n` +
+            `${lines.join("\n")}\n${stderr.slice(0, 2000)}`);
+      } finally {
+        clearTimeout(timer);
+        rmSync(path, { force: true });
+      }
+    };
+    // two at a time, in order
+    for (let i = 0; i < cases.length; i += 2) await Promise.all(cases.slice(i, i + 2).map(runCase));
+    if (failures.length > 0) throw new Error(failures.join("\n\n"));
+  } finally {
+    clean(tmp);
+  }
+});
+
 process.exit(sections.finish("test-cli-apps.ts"));

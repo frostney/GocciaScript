@@ -48,7 +48,9 @@ and run with no frame to take an error.
     the declaration and Annex B walks, the module checks, the `vi.mock` hoister, `goccia:ast`'s flattening); a pass
     over a statement list at each statement, with a countdown of its own, so that a short list, which a block in a
     `finally` clause compiles again for each way out of its `try`, looks at nothing; `CompactNops` at each
-    instruction; the copy of the source lines at each line;
+    instruction, and `LayOutIslands`, which takes its place for a function with a jump too long for its offset
+    ([ADR 0278](0278-a-jump-too-long-for-its-offset-goes-through-islands-of-jumps.md)), at each step of its passes
+    over the code, the far jumps and the islands; the copy of the source lines at each line;
   - at every step, with no countdown: each search of a module's import or export names (`AddImport`, `AddExport`,
     `AddIndirect`), whose lists grow with the module, each search of a class's private names in the parser
     (`DeclareName`, `HasDeclaration`), and each class element in the class compile's early-error check, its list of
@@ -105,7 +107,9 @@ and run with no frame to take an error.
   ran the 107 sources that are scripts); a source whose own early error the parse or the compile reaches before a
   higher limit ends with that error instead. The timer thread's latency is about 10 ms. Most of what runs after the
   stop is the teardown, which looks at nothing: freeing the tree and the tokens the parse built so far, up to about
-  100 ms on that destructuring.
+  100 ms on that destructuring. It grows with what the compile built, so a larger source ends later: an array literal
+  of 4,195,000 elements in a loop, three times the sweep's size (1.7 s to compile, its jumps laid out by
+  `LayOutIslands`), ended 4 to 162 ms past limits of 10% to 98% of its time.
 - The sources that ended furthest past their deadline pass a span that looks at nothing and is read to its end because
   it cannot stop part way:
   - the parser's token list doubling its storage, one copy of every token so far: about 80 ms at four million

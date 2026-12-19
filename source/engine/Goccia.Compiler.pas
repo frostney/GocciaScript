@@ -464,6 +464,12 @@ const
     binding of that environment, which the body then reads instead }
   efParamBinding = 256;
   RESERVED_HOME = 1;   { offsets after the parameters for non-arrow functions }
+  { the offsets a jump's C field holds (InsC reads it as a signed 24-bit number) }
+  JUMP_OFFSET_MIN = -(1 shl 23);
+  JUMP_OFFSET_MAX = (1 shl 23) - 1;
+  { a jump that spans more goes through islands (LayOutIslands): their groups stand before every ISLAND_SPACING-th
+    instruction, so a hop spans about that many of the function's instructions and the islands of two groups }
+  ISLAND_SPACING = 1 shl 22;
 
 type
   TBinding = record
@@ -538,6 +544,9 @@ type
     Prof: TGocciaCompileProfiler;   { the compile profile's (nil without one): the upvalue names each lookup scans }
     { Relative[PC]: the instruction's C is a jump offset (PatchTo wrote it), for CompactNops }
     Relative: array of Boolean;
+    { FarTarget[PC] - 1: the target of a jump whose offset does not fit C (PatchTo left C 0), 0 for any other
+      instruction; empty until the function's first such jump }
+    FarTarget: array of Integer;
     Scopes: array of TScope;
     ScopeCount: Integer;
     FreeReg: Integer;
@@ -1107,18 +1116,23 @@ begin
 end;
 
 procedure TCompiler.PatchTo(PC, Target: Integer);
-var I: QWord;
+var I: QWord; Off: Integer;
 begin
   I := FS.Tpl^.Code[PC];
-  FS.Tpl^.Code[PC] := (I and $000000FFFFFFFFFF) or (QWord((Target - (PC + 1)) and $FFFFFF) shl 40);
+  Off := Target - (PC + 1);
+  { an offset C cannot hold is kept aside (CompactNops lays the jump out through islands), never written wrapped }
+  if (Off < JUMP_OFFSET_MIN) or (Off > JUMP_OFFSET_MAX) then
+  begin
+    if PC >= Length(FS.FarTarget) then SetLength(FS.FarTarget, Max(PC + 1, Length(FS.FarTarget) * 2 + 64));
+    FS.FarTarget[PC] := Target + 1;
+    Off := 0;
+  end
+  else if PC < Length(FS.FarTarget) then FS.FarTarget[PC] := 0;
+  FS.Tpl^.Code[PC] := (I and $000000FFFFFFFFFF) or (QWord(Off and $FFFFFF) shl 40);
   if PC >= Length(FS.Relative) then SetLength(FS.Relative, Max(PC + 1, Length(FS.Relative) * 2 + 64));
   FS.Relative[PC] := True;
 end;
 
-{ drops the no-ops a finished function's code still holds (block-entry TDZ placeholders and prologue placeholders
-  nothing needed), which every pass through a loop body would otherwise dispatch: jump offsets (the instructions
-  PatchTo wrote) are remapped, a jump to a dropped no-op going to the instruction after it, and the line table
-  follows the code. An offset no PatchTo wrote is 0 (the next instruction), which stays right. }
 { one step of a pass over a list that runs again each time its block compiles (a block in a finally clause compiles
   once per way out of the try): Steps, the pass's own countdown, starts at COMPILE_LIMIT_STEPS, so a short list looks
   at nothing and the Stmt and ExprTo looks that follow stay the compile's only regular ones }
@@ -1128,9 +1142,358 @@ begin
   if Steps <= 0 then CheckCompileLimits(Steps);
 end;
 
-procedure CompactNops(T: PFuncTemplate; const Relative: array of Boolean);
+{ CompactNops for a function with a jump whose offset C cannot hold (PatchTo's FarTarget). The no-ops go as
+  CompactNops drops them, and every jump that still spans more than C holds goes through islands: groups of opJmp
+  standing before every ISLAND_SPACING-th instruction (counted once the no-ops are gone). A group is an opJmp over
+  the group, which the code before it runs, then one island for each target that far jumps cross the group to: an
+  opJmp to that target's island in the next group on the way, or to the target itself. A far jump goes to the island
+  of the first group on its way, hops from island to island and arrives at its target with nothing else run; the far
+  jumps to one target in one direction share their islands, as they share the target. No hop spans more than
+  ISLAND_SPACING + 1 instructions (the one more where a group moved past an opEvalHint's call, below) and the
+  islands of the groups at its ends. Every other instruction keeps its order and its operands, and a jump to an
+  instruction still lands on it, never on the group before it. A jump that the groups it crosses make too long goes
+  through islands too, until none is left. A group never stands after an opEvalHint, whose call must follow it
+  directly. A hop that still does not fit (millions of targets crossing one group) refuses the function. Each loop
+  over the code, the far jumps or the islands looks at the run's limits every COMPILE_LIMIT_STEPS steps (ListStep):
+  a stop leaves T as it was. }
+procedure LayOutIslands(T: PFuncTemplate; const Relative: array of Boolean; const FarTarget: array of Integer);
+var
+  N, K, I, B, G, NG, J, NF, NC, C, E, Pos, Total, Dest, Steps: Integer;
+  Base: array of Integer;   { Base[I]: instruction I's index once the no-ops are gone (a no-op's: the next one's) }
+  Orig: array of Integer;   { Orig[B]: the instruction at index B once the no-ops are gone }
+  Tgt: array of Integer;    { Tgt[B]: the jump's target as such an index, -1 for any other instruction }
+  Far: array of Boolean;    { the jump goes through islands }
+  GPos: array of Integer;   { GPos[G]: the index (no-ops gone) of the instruction group G stands before }
+  Cnt, Pre, Fill: array of Integer;   { Cnt[G]: the islands of group G; Pre[G]: the words of the groups before G }
+  FL: array of Integer;     { the far jumps, by target and direction }
+  { a chain: the islands of one target and direction, in groups ChG0[C] .. ChG1[C]; ChOff[C]: their first in Isl }
+  ChG0, ChG1, ChOff, Isl: array of Integer;
+  NewCode: array of QWord;
+  NewLines, NewCols: array of Integer;
+  Changed: Boolean;
+
+  { the groups standing before an instruction at or below index X (no-ops gone) }
+  function GroupsUpTo(X: Integer): Integer;
+  var L, H, M: Integer;
+  begin
+    L := 0; H := NG;
+    while L < H do
+    begin
+      M := (L + H) shr 1;
+      if GPos[M] <= X then L := M + 1 else H := M;
+    end;
+    Result := L;
+  end;
+
+  function GroupWords(G: Integer): Integer;
+  begin
+    if Cnt[G] > 0 then Result := Cnt[G] + 1 else Result := 0;
+  end;
+
+  { the final index of the instruction at index X (no-ops gone) }
+  function NewIdx(X: Integer): Integer;
+  begin
+    Result := X + Pre[GroupsUpTo(X)];
+  end;
+
+  function Fits(Off: Int64): Boolean;
+  begin
+    Result := (Off >= JUMP_OFFSET_MIN) and (Off <= JUMP_OFFSET_MAX);
+  end;
+
+  function Forward(B: Integer): Boolean;
+  begin
+    Result := Tgt[B] > B;
+  end;
+
+  { far jump B's chain key: its target, then its direction }
+  function KeyOf(B: Integer): Int64;
+  begin
+    Result := Int64(Tgt[B]) * 2 + Ord(not Forward(B));
+  end;
+
+  procedure SortFar(L, R: Integer);
+  var I, J, X: Integer; P: Int64;
+  begin
+    while L < R do
+    begin
+      P := KeyOf(FL[(L + R) shr 1]);
+      I := L; J := R;
+      repeat
+        ListStep(Steps);
+        while KeyOf(FL[I]) < P do
+        begin
+          ListStep(Steps);
+          Inc(I);
+        end;
+        while KeyOf(FL[J]) > P do
+        begin
+          ListStep(Steps);
+          Dec(J);
+        end;
+        if I <= J then
+        begin
+          X := FL[I]; FL[I] := FL[J]; FL[J] := X;
+          Inc(I); Dec(J);
+        end;
+      until I > J;
+      { the smaller part recursively, the larger one in the loop }
+      if J - L < R - I then
+      begin
+        SortFar(L, J);
+        L := I;
+      end
+      else
+      begin
+        SortFar(I, R);
+        R := J;
+      end;
+    end;
+  end;
+
+  { the far jumps, sorted, and their chains: each run of one key spans the groups between its target and the
+    farthest of its jumps }
+  procedure BuildChains;
+  var B, I, J, Lo, Hi: Integer;
+  begin
+    NF := 0;
+    for B := 0 to K - 1 do
+    begin
+      ListStep(Steps);
+      if Far[B] then Inc(NF);
+    end;
+    SetLength(FL, NF);
+    NF := 0;
+    for B := 0 to K - 1 do
+    begin
+      ListStep(Steps);
+      if Far[B] then begin FL[NF] := B; Inc(NF); end;
+    end;
+    if NF > 1 then SortFar(0, NF - 1);
+    SetLength(ChG0, NF); SetLength(ChG1, NF);
+    NC := 0;
+    I := 0;
+    while I < NF do
+    begin
+      J := I;
+      ListStep(Steps);
+      while (J + 1 < NF) and (KeyOf(FL[J + 1]) = KeyOf(FL[I])) do
+      begin
+        ListStep(Steps);
+        Inc(J);
+      end;
+      { the run is sorted by key only: its jumps' order within it does not matter }
+      if Forward(FL[I]) then
+      begin
+        Lo := FL[I];
+        for B := I + 1 to J do
+        begin
+          ListStep(Steps);
+          Lo := Min(Lo, FL[B]);
+        end;
+        Hi := Tgt[FL[I]];
+      end
+      else
+      begin
+        Lo := Tgt[FL[I]];
+        Hi := FL[I];
+        for B := I + 1 to J do
+        begin
+          ListStep(Steps);
+          Hi := Max(Hi, FL[B]);
+        end;
+      end;
+      ChG0[NC] := GroupsUpTo(Lo);
+      ChG1[NC] := GroupsUpTo(Hi) - 1;
+      Inc(NC);
+      I := J + 1;
+    end;
+  end;
+
+  procedure SetOffset(At, Dest: Integer);
+  var Off: Int64;
+  begin
+    Off := Int64(Dest) - (Int64(At) + 1);
+    if not Fits(Off) then
+      raise ECompileError.Create('function is too large: a jump spans more instructions than the bytecode can encode');
+    NewCode[At] := (NewCode[At] and $000000FFFFFFFFFF) or (QWord(Integer(Off) and $FFFFFF) shl 40);
+  end;
+
+  { the line and column a group's words take: those of the instruction the group stands before }
+  procedure IslandAt(P, G: Integer);
+  var O: Integer;
+  begin
+    if GPos[G] < K then O := Orig[GPos[G]] else O := Orig[K - 1];
+    NewLines[P] := T^.Lines[O];
+    if O <= High(T^.Cols) then NewCols[P] := T^.Cols[O] else NewCols[P] := 0;
+  end;
+
+begin
+  Steps := COMPILE_LIMIT_STEPS;
+  N := T^.CodeLen;
+  SetLength(Base, N + 1);
+  K := 0;
+  for I := 0 to N - 1 do
+  begin
+    ListStep(Steps);
+    Base[I] := K;
+    if InsOp(T^.Code[I]) <> opNop then Inc(K);
+  end;
+  Base[N] := K;
+  SetLength(Orig, K);
+  for I := 0 to N - 1 do
+  begin
+    ListStep(Steps);
+    if InsOp(T^.Code[I]) <> opNop then Orig[Base[I]] := I;
+  end;
+  SetLength(Tgt, K);
+  SetLength(Far, K);
+  for B := 0 to K - 1 do
+  begin
+    ListStep(Steps);
+    I := Orig[B];
+    Tgt[B] := -1;
+    Far[B] := False;
+    if (I <= High(Relative)) and Relative[I] then
+    begin
+      if (I <= High(FarTarget)) and (FarTarget[I] > 0) then J := FarTarget[I] - 1
+      else J := I + 1 + InsC(T^.Code[I]);
+      if J < 0 then J := 0;
+      if J > N then J := N;
+      Tgt[B] := Base[J];
+      Far[B] := not Fits(Int64(Tgt[B]) - (B + 1));
+    end;
+  end;
+  NG := 0;
+  if K > 1 then NG := (K - 1) div ISLAND_SPACING;
+  SetLength(GPos, NG);
+  for G := 0 to NG - 1 do
+  begin
+    B := (G + 1) * ISLAND_SPACING;
+    while (B < K) and (InsOp(T^.Code[Orig[B - 1]]) = opEvalHint) do Inc(B);
+    GPos[G] := B;
+  end;
+  SetLength(Cnt, NG);
+  SetLength(Pre, NG + 1);
+  { which jumps go through islands: those too long once the no-ops are gone, then those the groups make too long }
+  repeat
+    BuildChains;
+    for G := 0 to NG - 1 do Cnt[G] := 0;
+    for C := 0 to NC - 1 do
+    begin
+      ListStep(Steps);
+      for G := ChG0[C] to ChG1[C] do Inc(Cnt[G]);
+    end;
+    Pre[0] := 0;
+    for G := 0 to NG - 1 do Pre[G + 1] := Pre[G] + GroupWords(G);
+    Changed := False;
+    for B := 0 to K - 1 do
+    begin
+      ListStep(Steps);
+      if (Tgt[B] >= 0) and not Far[B] and not Fits(Int64(NewIdx(Tgt[B])) - (NewIdx(B) + 1)) then
+      begin
+        Far[B] := True;
+        Changed := True;
+      end;
+    end;
+  until not Changed;
+  Total := K + Pre[NG];
+  SetLength(NewCode, Total);
+  SetLength(NewLines, Total);
+  SetLength(NewCols, Total);
+  for B := 0 to K - 1 do
+  begin
+    ListStep(Steps);
+    I := Orig[B];
+    Pos := NewIdx(B);
+    NewCode[Pos] := T^.Code[I];
+    NewLines[Pos] := T^.Lines[I];
+    if I <= High(T^.Cols) then NewCols[Pos] := T^.Cols[I] else NewCols[Pos] := 0;
+  end;
+  { each group: the jump over it, then its islands }
+  SetLength(Fill, NG);
+  for G := 0 to NG - 1 do
+    if Cnt[G] > 0 then
+    begin
+      Pos := GPos[G] + Pre[G];
+      NewCode[Pos] := Ins(opJmp, 0, 0, 0);
+      SetOffset(Pos, Pos + 1 + Cnt[G]);   { (a group of more islands than a jump can skip is refused here) }
+      IslandAt(Pos, G);
+      Fill[G] := Pos + 1;
+    end;
+  SetLength(ChOff, NC);
+  J := 0;
+  for C := 0 to NC - 1 do
+  begin
+    ListStep(Steps);
+    ChOff[C] := J;
+    Inc(J, Max(0, ChG1[C] - ChG0[C] + 1));
+  end;
+  SetLength(Isl, J);
+  for C := 0 to NC - 1 do
+    for G := ChG0[C] to ChG1[C] do
+    begin
+      ListStep(Steps);
+      Isl[ChOff[C] + G - ChG0[C]] := Fill[G];
+      NewCode[Fill[G]] := Ins(opJmp, 0, 0, 0);
+      IslandAt(Fill[G], G);
+      Inc(Fill[G]);
+    end;
+  { the chains' hops (the next group on the way, the target after the last), then each far jump's way in }
+  I := 0;
+  for C := 0 to NC - 1 do
+  begin
+    ListStep(Steps);
+    B := FL[I];
+    for G := ChG0[C] to ChG1[C] do
+    begin
+      if Forward(B) then
+      begin
+        if G < ChG1[C] then Dest := Isl[ChOff[C] + G + 1 - ChG0[C]] else Dest := NewIdx(Tgt[B]);
+      end
+      else if G > ChG0[C] then Dest := Isl[ChOff[C] + G - 1 - ChG0[C]]
+      else Dest := NewIdx(Tgt[B]);
+      SetOffset(Isl[ChOff[C] + G - ChG0[C]], Dest);
+    end;
+    while (I < NF) and (KeyOf(FL[I]) = KeyOf(B)) do
+    begin
+      ListStep(Steps);
+      { the first group on the jump's way: after it going forward, at or before it going backward }
+      E := GroupsUpTo(FL[I]);
+      if not Forward(B) then Dec(E);
+      if (E >= ChG0[C]) and (E <= ChG1[C]) then Dest := Isl[ChOff[C] + E - ChG0[C]]
+      else Dest := NewIdx(Tgt[B]);   { (none on its way: a far jump crosses a group, so SetOffset refuses it) }
+      SetOffset(NewIdx(FL[I]), Dest);
+      Inc(I);
+    end;
+  end;
+  for B := 0 to K - 1 do
+  begin
+    ListStep(Steps);
+    if (Tgt[B] >= 0) and not Far[B] then SetOffset(NewIdx(B), NewIdx(Tgt[B]));
+  end;
+  { (from here T changes, so nothing below looks at the limits) }
+  for I := 0 to High(T^.CallSites) do T^.CallSites[I].PC := NewIdx(Base[T^.CallSites[I].PC]);
+  T^.Code := NewCode;
+  T^.Lines := NewLines;
+  T^.Cols := NewCols;
+  T^.CodeLen := Total;
+end;
+
+{ drops the no-ops a finished function's code still holds (block-entry TDZ placeholders and prologue placeholders
+  nothing needed), which every pass through a loop body would otherwise dispatch: jump offsets (the instructions
+  PatchTo wrote) are remapped, a jump to a dropped no-op going to the instruction after it, and the line table
+  follows the code. An offset no PatchTo wrote is 0 (the next instruction), which stays right. Dropping no-ops only
+  shortens jumps, so every offset still fits C; a function with a jump that did not fit (FarTarget) is laid out by
+  LayOutIslands instead. }
+procedure CompactNops(T: PFuncTemplate; const Relative: array of Boolean; const FarTarget: array of Integer);
 var NewIdx: array of Integer; I, N, Target, C, Steps: Integer; Ins_: QWord;
 begin
+  if Length(FarTarget) > 0 then
+  begin
+    LayOutIslands(T, Relative, FarTarget);
+    Exit;
+  end;
   { each loop below over the code looks at the run's limits every COMPILE_LIMIT_STEPS instructions
     (CheckCompileLimits) }
   Steps := COMPILE_LIMIT_STEPS;
@@ -3245,7 +3608,7 @@ begin
     if T^.MaxRegs < NP + 4 then T^.MaxRegs := NP + 4;
     Inc(T^.MaxRegs, 2);   { scratch for natives }
     { the unused placeholders (the prologue's included) are dropped: calls start at the first instruction }
-    CompactNops(T, F.Relative);
+    CompactNops(T, F.Relative, F.FarTarget);
     SetLength(T^.Consts, F.NConsts);
     SetLength(T^.ICs, F.NICs);
     SetLength(T^.Code, T^.CodeLen);
