@@ -501,8 +501,8 @@ begin
   T.Held := nil;
 end;
 
-{ a data: URL's response comes in a fetch task the event loop runs before it waits on a request in flight (#2652);
-  a timer due meanwhile still waits for that request (ADR 0113) }
+{ a data: URL's response comes in a fetch task the event loop runs before it waits on a request in flight (#2652):
+  a held request does not hold it up }
 procedure CheckDataURLWhileHeld;
 var T: TTestTransport; Ref: IGocciaFetchTransport;
 begin
@@ -511,10 +511,9 @@ begin
   Expect(RunWith(Ref,
     'const c = new AbortController();' +
     'const held = fetch("http://example.test/x", { signal: c.signal }).then(() => "settled", (e) => e.name);' +
-    'const timer = AbortSignal.timeout(0);' +
     'const text = await (await fetch("data:,a")).text();' +
-    'const timerFired = timer.aborted; c.abort(); return [text, timerFired, await held];'),
-    '["a",false,"AbortError"]', 'a data: URL answered while a request is held');
+    'const heldThen = transportCalls(); c.abort(); return [text, heldThen, await held];'),
+    '["a",1,"AbortError"]', 'a data: URL answered while a request is held');
   Check((Length(T.Held) = 1) and T.Held[0].IsCancelled, 'the held request was cancelled by its abort');
   T.Held := nil;
 end;

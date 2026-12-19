@@ -1,6 +1,6 @@
 /*---
 description: fetch delivers a data: URL's response in a fetch task (WHATWG Fetch, queue a fetch task), after the microtasks and before the timers
-features: [fetch, AbortController, Promise]
+features: [fetch, AbortController, Promise, Atomics, SharedArrayBuffer]
 ---*/
 
 describe("the task a data: URL's response comes in", () => {
@@ -67,5 +67,20 @@ describe("the task a data: URL's response comes in", () => {
       }, 0);
     });
     expect(events).toEqual(["first timer", "fetch", "second timer"]);
+  });
+
+  test("a fetch made while an Atomics.waitAsync wait is pending is answered without waiting for it", async () => {
+    const cell = new Int32Array(new SharedArrayBuffer(4));
+    const events = [];
+    // the first wait times out at once; its reaction fetches, and the response wakes the second wait, which would
+    // otherwise time out after two seconds
+    const first = Atomics.waitAsync(cell, 0, 0, 1).value.then(() =>
+      fetch("data:,a").then(() => {
+        events.push("fetch");
+        Atomics.notify(cell, 0);
+      }));
+    const second = Atomics.waitAsync(cell, 0, 0, 2000).value.then((outcome) => { events.push(outcome); });
+    await Promise.all([first, second]);
+    expect(events).toEqual(["fetch", "ok"]);
   });
 });

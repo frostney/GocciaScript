@@ -42,6 +42,8 @@ function FetchPending: Boolean;
 function FetchTaskPending: Boolean;
 { runs the next fetch task; the caller runs the microtasks it queued. False when script failed or the run ended }
 function RunFetchTask: Boolean;
+{ the waiting fetch tasks dropped: a failed run's, or a failed test unit's (what it left must not run in the next) }
+procedure DiscardFetchTasks;
 { the id the next request gets: FetchCancelFrom(FetchMark) later cancels every request started since }
 function FetchMark: Integer;
 { the requests started since Mark stop being waited for, as their signals' aborts stop them (fetchCancel): a test
@@ -1239,6 +1241,11 @@ procedure DiscardFetches;
 begin
   FetchCancelFrom(0);
   if SameEngine(RootedGen) and IsObject(PendingCompletions) then DiscardMapEntries(PendingCompletions);
+  DiscardFetchTasks;
+end;
+
+procedure DiscardFetchTasks;
+begin
   if SameEngine(RootedGen) and IsObject(FetchTasks) then ArraySetLength(ObjOf(FetchTasks), 0);
 end;
 
@@ -1271,7 +1278,7 @@ begin
   DefineNative(RootAt(TempTop - 1), 'fetchCheck', Fetch_Check, 1);
   DefineNative(RootAt(TempTop - 1), 'fetchStart', Fetch_Start, 5);
   DefineNative(RootAt(TempTop - 1), 'fetchCancel', Fetch_Cancel, 1);
-  DefineNative(RootAt(TempTop - 1), 'fetchRegister', Fetch_Register, 2);
+  DefineNative(RootAt(TempTop - 1), 'fetchRegister', Fetch_Register, 3);
   PopRoots(1);
 end;
 

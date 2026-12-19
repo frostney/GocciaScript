@@ -9171,7 +9171,8 @@ await section("TestRunner: a file that fails with work still queued does not rea
     }
 
     // The same holds inside one file: a sibling suite still runs after a
-    // failed beforeAll, and is not handed the timer or the job it left.
+    // failed beforeAll, and is not handed the timer, the job or the data:
+    // URL's fetch task it left (ADR 0284).
     const siblings = join(tmp, "siblings.test.js");
     writeFileSync(
       siblings,
@@ -9180,6 +9181,7 @@ await section("TestRunner: a file that fails with work still queued does not rea
         "  beforeAll(() => {",
         '    setTimeout(() => console.log("leaked " + "timer ran"), 0);',
         '    queueMicrotask(() => console.log("leaked " + "job ran"));',
+        '    fetch("data:,a").then(() => console.log("leaked " + "fetch ran"));',
         '    throw new Error("beforeAll throws");',
         "  });",
         '  test("is skipped", () => { expect(1).toBe(1); });',
@@ -9195,7 +9197,7 @@ await section("TestRunner: a file that fails with work still queued does not rea
       { stdout: "pipe", stderr: "pipe", timeout: 60_000 },
     );
     const output = proc.stdout.toString() + proc.stderr.toString();
-    if (proc.exitCode !== 1 || !output.includes("beforeAll throws") || !output.includes("sibling suite ran") || /leaked (timer|job) ran/.test(output))
+    if (proc.exitCode !== 1 || !output.includes("beforeAll throws") || !output.includes("sibling suite ran") || /leaked (timer|job|fetch) ran/.test(output))
       throw new Error(`TestRunner should drop what a failed hook left pending, got exit ${proc.exitCode}: ${output.slice(-600)}`);
 
     // A hook fails the same way when its promise rejects or it leaves a

@@ -4273,10 +4273,11 @@ begin
   Result := True;
 end;
 
-{ work.discard(): the queued jobs dropped (what a failed unit left must not run in the next one) }
+{ work.discard(): the queued jobs and fetch tasks dropped (what a failed unit left must not run in the next one) }
 function Work_Discard(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
   DiscardJobs;
+  DiscardFetchTasks;
   Res := VUndefined;
   Result := True;
 end;
@@ -4513,6 +4514,12 @@ begin
   if Due - Now_ < Result then Result := Due - Now_;
 end;
 
+{ the async waits' loop returns to the event loop for embedder work or a fetch task (a reaction it ran queued one) }
+function HostWorkOrFetchTaskPending: Boolean;
+begin
+  Result := EmbedderWorkPending or FetchTaskPending;
+end;
+
 function RunEventLoopIn(Intervals: Boolean): Boolean;
 var R: TValue; A: array[0..3] of TValue; Due, Cap: QWord; HostPending, TimersIdle: Boolean; IdleCounter: Int64;
 begin
@@ -4525,12 +4532,15 @@ begin
   begin
     if not RunMicrotasks then Exit(False);
     { an interval whose callback and microtasks have run counts as started again now, before another host job
-      (a FinalizationRegistry cleanup, a fetch, embedder work) can start a timer ahead of it }
+      (a fetch task, a FinalizationRegistry cleanup, a fetch, embedder work) can start a timer ahead of it }
     if IsObject(TimerRearmed) and (ArrayLen(ObjOf(TimerRearmed)) > 0) and IsCallable(SettleTimersV) and
       not CallValue(SettleTimersV, VUndefined, nil, 0, R) then Exit(False);
     { a fetch task (WHATWG Fetch, queue a fetch task): the response of a request answered without the network, a
       data: URL's, one task at a time, before the loop waits on any host work, so it waits on no network request,
-      async wait or embedder work; like a fetch that finished, it comes before the timers }
+      async wait or embedder work; like a fetch that finished, it comes before the timers. Each wait below returns
+      here once a fetch task is queued. A test file's job that threw took the fetch tasks with it, as it takes the
+      timers }
+    if JobErrorDropsTimers then DiscardFetchTasks;
     if FetchTaskPending then
     begin
       if not RunFetchTask then Exit(False);
@@ -4540,12 +4550,12 @@ begin
     if HostPending then
     begin
       if not PumpEmbedderWork(0) or not RunMicrotasks then Exit(False);
-      if not EmbedderWorkPending then Continue;
+      if FetchTaskPending or not EmbedderWorkPending then Continue;
       { while an embedder can make progress, take only ready built-in work before returning to it }
       PumpAsyncWaits;
       if not RunMicrotasks then Exit(False);
       if FetchPending and (not FetchPump(True, GetTickCount64) or not RunMicrotasks) then Exit(False);
-      if not EmbedderWorkPending then Continue;
+      if FetchTaskPending or not EmbedderWorkPending then Continue;
     end
     { async waits and fetches both pending: the waits that fell due settle, then the fetches are waited for until
       the next wait's timeout, so neither holds the other up }
@@ -4553,7 +4563,7 @@ begin
     begin
       PumpAsyncWaits;
       if not RunMicrotasks then Exit(False);
-      if EmbedderWorkPending then Continue;
+      if FetchTaskPending or EmbedderWorkPending then Continue;
       if not FetchPending then Continue;
       Due := NextAsyncDeadline;
       Cap := GetTickCount64 + 50;
@@ -4563,8 +4573,8 @@ begin
     end
     else
     begin
-      if not RunHostLoop(@EmbedderWorkPending) then Exit(False);
-      if EmbedderWorkPending then Continue;
+      if not RunHostLoop(@HostWorkOrFetchTaskPending) then Exit(False);
+      if EmbedderWorkPending or FetchTaskPending then Continue;
     end;
     { a FinalizationRegistry's cleanup: one job (one dead cell) at a time, the microtasks it queues before the
       next (9.13 HostEnqueueFinalizationRegistryCleanupJob) }

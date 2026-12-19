@@ -1006,13 +1006,13 @@
           // the response comes in a fetch task (WHATWG Fetch, fetch response handover), after the microtasks, so the
           // caller's code after fetch() and its awaits can still abort it; a network response's wait is not added,
           // as nothing is read from the network
-          defineProperty(fetchTasks, fetchTasks.length, { __proto__: null, value: () => {
+          append(fetchTasks, () => {
             if (pending.resolve === null) return;
             const p = take();
             let response;
             try { response = dataResponse(dataURL, method); } catch (error) { p.reject(error); return; }
             p.resolve(response);
-          }, writable: true, enumerable: true, configurable: true });
+          });
         });
       }
       return new Promise((resolve, reject) => {
