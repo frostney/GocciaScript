@@ -372,6 +372,12 @@ jobs:
             -obuild/native-work-hook-test scripts/engine/native-work-hook-test.pas
           timeout 30 build/native-work-hook-test
 
+      - name: A compile stops at its deadline by the clock, with the timer thread held back
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+            -obuild/compile-deadline-clock-test scripts/engine/compile-deadline-clock-test.pas
+          timeout 120 build/compile-deadline-clock-test
+
       - name: Host threads can abort a run without affecting the next run
         run: |
           fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \

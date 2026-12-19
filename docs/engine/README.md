@@ -109,8 +109,16 @@ token, tokens, JSX constructs, statements, expressions, tree nodes, instructions
 work grows with the source (a search of a module's import or export names, a class element), with the numeral
 conversions, a regular expression literal's validation and the text passes on step counts of their own. Measured
 on an idle machine with sources that each repeat one construct, a run ended within 160 ms of its deadline, most within
-100 ms; ADR 0277 names the spans behind the largest figures. It reaches the VM through `CompileLimitHook`, which `VMInit` installs and `VMDone` clears, and reads only the thread's `Interrupt` until
-something has set it (`CompileStopDue` in `Goccia.VM`). The compile stops once the deadline has passed or the host's
+100 ms; ADR 0277 names the spans behind the largest figures. It reaches the VM through `CompileLimitHook`, which
+`VMInit` installs and `VMDone` clears. Under a deadline each look reads the clock and fires a deadline that has
+passed on the engine's own thread (`CompileStopDue` in `Goccia.VM`), so a compile does not wait for the timer
+thread, whose timed wait a system may delay: on macOS a wake-up 150 ms late was measured on a hosted CI runner,
+and [ADR 0281](../adr/0281-the-engine-thread-fires-a-passed-deadline-where-it-reads-the-clock.md) has the
+kernel's rule. Running code still stops when that thread wakes, except at a compile it starts (the `Function`
+constructor, a dynamic `import()`), which stops by the clock too.
+`scripts/engine/compile-deadline-clock-test.pas` checks this with every timer thread held back ten minutes
+(`LimitTimerHoldBackMs` in `Goccia.VM`, a setting for tests that only a host's own code sets: no command line
+option or environment variable reaches it). The compile stops once the deadline has passed or the host's
 abort handle has asked: it records the abort as a back edge does (`RecordAbort`, the host's request first) and raises
 `ECompileStopped`; the compile frees the tree it built (the function templates it registered stay until the engine is
 destroyed) and the host prints the same `Fatal error: file timed out after Nms`, or reports the host's cancellation. A
