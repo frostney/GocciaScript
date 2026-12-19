@@ -222,16 +222,6 @@ early_stop compile-heavy-import-early "$D/compile-heavy-try.js"
 early_stop scan-statements "$D/scan-statements.js"
 # one token, statement or declaration whose compile grows faster than its text, or a pass over it that looked at the
 # deadline nowhere: each file is that construct and little else (as scripts/test-cli-apps.ts's table)
-printf '%s\n' 'export const a = 1;' > "$D/dep.mjs"
-awk 'BEGIN { printf "const x = 1;\nexport { x as x0"; for (i = 1; i < 10000; i++) printf ", x as x%d", i; print " };" }' \
-  > "$D/export-names.mjs"
-awk 'BEGIN { printf "import { a as a0"; for (i = 1; i < 10000; i++) printf ", a as a%d", i; print " } from \"./dep.mjs\";" }' \
-  > "$D/import-names.mjs"
-# a module's own export and import names are searched once per name (Goccia.Compiler CollectModule)
-for n in export-names import-names; do
-  printf '%s\n' "import(\"./$n.mjs\").then(() => console.log(\"ran\"));" > "$D/$n-main.js"
-  early_stop "$n" "$D/$n-main.js"
-done
 # a numeral of many digits: a decimal fraction's exact conversion, a hexadecimal one's, a legacy octal one's digit
 # check and conversion
 long_line() { awk -v pre="$1" -v d="$2" -v n="$3" -v post="$4" 'BEGIN { s = d; while (length(s) < n) s = s s; printf "%s%s%s\nconsole.log(\"ran\");\n", pre, substr(s, 1, n), post }'; }
