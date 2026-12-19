@@ -153,6 +153,8 @@ type
     FRandoms: array of IGocciaHostRandom;
     FRandomForks: UInt64;
     FFailOnUnhandledRejection: Boolean;
+    { RunTests' late error (LateError) }
+    FLateError: UnicodeString;
     { --host-environment: the provider module ('' none), its four exports once loaded (epochNanoseconds,
       monotonicNanoseconds, timeZoneIdentifier, random; rooted), each realm's random stream id (set: first drawn),
       and whether a clock or random export is running (a provider that reads its own source is refused) }
@@ -262,6 +264,9 @@ type
     { after RunTests: a rejection still without a handler once the work the tests left has run (its text), which
       fails the file; '' for none }
     function LateRejection: UnicodeString;
+    { after RunTests: the uncaught error the work the tests left threw after their report (a timer's or a queued
+      callback's, its text), which fails the file and ends that work; '' for none }
+    function LateError: UnicodeString;
     { test mode: the limits Run left armed disarmed, when RunTests does not follow }
     procedure EndTests;
     { benchmark mode, after Run: the file's benchmarks (Goccia.HostAPI RunBenchmarkSuites, once each when
@@ -2160,6 +2165,7 @@ begin
   Aborted := gaNone;
   Json := '';
   Err := '';
+  FLateError := '';
   { the tests import as the file did: its resolver (import map, node_modules, providers) and their checks }
   SetHostResolver(FResolver);
   SetModuleContentCheck(FModuleContentCheck);
@@ -2168,7 +2174,7 @@ begin
   SetProviderGraphCheck(FProviderGraph);
   Result := False;
   try
-    Result := RunTestSuites(Json, Err);
+    Result := RunTestSuites(Json, Err, FLateError);
     case AbortKind of
       1: Aborted := gaTimeout;
       2: Aborted := gaInstructionLimit;
@@ -2184,8 +2190,9 @@ begin
     else if not Result and (Err = '') then Err := 'the test suites did not finish';
   finally
     try
-      { suites that did not finish take their pending work with them, as a failed run does }
-      if (AbortKind <> 0) or not Result then
+      { suites that did not finish, or work that threw after their report, take their pending work with them, as a
+        failed run does }
+      if (AbortKind <> 0) or not Result or (FLateError <> '') then
         DiscardFailedRunWork(FWeakCleanupMark, FModuleEvaluationMark, VUndefined, Err, False);
       { the module evaluations the abort cut short load again on a later run, as an entry's do }
       if AbortKind <> 0 then SupersedeAbortedModules(FRunModuleMark, FRunEvaluationStartMark);
@@ -2356,6 +2363,11 @@ begin
     SetArtifactCheck(nil);
     SetProviderGraphCheck(nil);
   end;
+end;
+
+function TGocciaEngine.LateError: UnicodeString;
+begin
+  Result := FLateError;
 end;
 
 function TGocciaEngine.LateRejection: UnicodeString;

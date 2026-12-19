@@ -157,8 +157,9 @@ procedure HoistTestMocks(const FileName: string; const Source: UnicodeString);
 function RunHoistedMocks(const FileName: string): Boolean;
 { runs the suites the test file registered (after InstallTestingAPI) and the jobs they queue; Json their result
   (totalTests, passed, failed, skipped, assertions, failedTests), or False and Err the error that stopped
-  them }
-function RunTestSuites(var Json, Err: UnicodeString): Boolean;
+  them; Late the uncaught error the work the tests left threw after the report (a timer's or a queued callback's),
+  which ends that work, '' for none }
+function RunTestSuites(var Json, Err, Late: UnicodeString): Boolean;
 { the snapshots of this thread's test file (GocciaScript's Goccia.Builtins.Testing.Snapshots): its host (the .snap
   file and the inline edits) and update mode, before InstallTestingAPI; nil leaves the matchers without snapshots.
   TestSnapshotsDone frees the file's state (its host is reference counted). }
@@ -4401,6 +4402,9 @@ function Test_Done(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var S: TValue;
 begin
   ReportDone := True;
+  { no unit is left to take an exception of the work the tests left: a timer's or a queued callback's is uncaught
+    (RunTestSuites' Late) }
+  JobErrorsToHost := False;
   if (Argc >= 1) and IsString(Args[1]) then ReportJson := StrToUnicode(StrOf(Args[1]))
   else if (Argc >= 2) and ToStringV(Args[2], S) and IsString(S) then ReportErr := StrToUnicode(StrOf(S))
   else ReportErr := 'the test run failed';
@@ -4597,7 +4601,7 @@ begin
         only a timer already due runs }
       A[1] := MkBool(HostPending);
       { a test runner keeps a callback's exception for the unit that scheduled it, as it does a queued callback's;
-        otherwise it ends the loop as an uncaught error and fails the run }
+        otherwise, after the report too (Test_Done), it ends the loop as an uncaught error and fails the run }
       A[2] := MkBool(JobErrorsToHost);
       if not CallValue(FireNextV, VUndefined, @A[0], 4, R) then Exit(False);
       if R = VTrue then Continue;
@@ -4660,10 +4664,12 @@ begin
   end;
 end;
 
-function RunTestSuites(var Json, Err: UnicodeString): Boolean;
-var A: array[0..0] of TValue; Report, R: TValue;
+function RunTestSuites(var Json, Err, Late: UnicodeString): Boolean;
+var A: array[0..0] of TValue; Report, R: TValue; SavedToHost: Boolean;
 begin
   ReportJson := ''; ReportErr := ''; ReportDone := False;
+  Late := '';
+  SavedToHost := JobErrorsToHost;
   if not GetV(TestApiV, AtomOf('report'), Report) then Exit(False);
   { report is read again from its root after the done function's allocation (a collection moves it) }
   PushRoot(Report);
@@ -4671,11 +4677,18 @@ begin
   A[0] := RootAt(TempTop - 1);
   Report := RootAt(TempTop - 2);
   Result := CallValue(Report, TestApiV, @A[0], 1, R) and RunEventLoopIn(True);
+  JobErrorsToHost := SavedToHost;
   PopRoots(2);
   if not Result then
   begin
-    Err := TakePendingString;
-    Exit;
+    { an uncaught error the work the tests left threw after the report: the report stands, and the error fails the
+      file as a late rejection does (ADR 0214). An abort's error is the run's. }
+    if not ReportDone or (AbortKind <> 0) then
+    begin
+      Err := TakePendingString;
+      Exit;
+    end;
+    Late := TakePendingString;
   end;
   if not ReportDone then Exit(False);
   Json := ReportJson;
