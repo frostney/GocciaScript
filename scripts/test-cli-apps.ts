@@ -21115,8 +21115,8 @@ function compileHeavySource(prefix: string, suffix: string): string {
 // process's launch and exit, but holds the configuration, the engine's creation and its boot (about 3 ms on a fast
 // machine), which come before the moment --timeout counts from.
 type TimedRun = { exitCode: number | null; ms: number; json: any };
-function timedRun(bin: string, args: string[], cwd: string): TimedRun {
-  const proc = Bun.spawnSync([resolve(bin), ...args, "--output=json"], { cwd, stdout: "pipe", stderr: "pipe", timeout: 120000 });
+function timedRun(bin: string, args: string[], cwd: string, env: Record<string, string> = {}): TimedRun {
+  const proc = Bun.spawnSync([resolve(bin), ...args, "--output=json"], { cwd, env: { ...process.env, ...env }, stdout: "pipe", stderr: "pipe", timeout: 120000 });
   let json: any;
   try {
     json = JSON.parse(proc.stdout.toString());
@@ -21150,15 +21150,16 @@ function unlimitedMs(bin: string, args: string[], cwd: string): number {
 // whole run's time above the limit, hundreds of milliseconds. The fraction puts the limit inside the pass: past the
 // newline normalization and split, which take about a third of a file of one long token. `share` is how far the bound
 // lies from the limit toward the whole run's time, a half unless given: a case that a build without the look stops
-// well before the whole run ends takes a smaller one, so that build still fails it. A stopped run that a busy machine
-// delayed gets two more attempts, each timed anew, as expectParseEndsNearDeadline gives.
-function expectEarlyStop(label: string, bin: string, args: string[], cwd: string, fraction: number, share = 1 / 2): void {
+// well before the whole run ends takes a smaller one, so that build still fails it. `env` is set for the run under
+// the limit only. A stopped run that a busy machine delayed gets two more attempts, each timed anew, as
+// expectParseEndsNearDeadline gives.
+function expectEarlyStop(label: string, bin: string, args: string[], cwd: string, fraction: number, share = 1 / 2, env: Record<string, string> = {}): void {
   const attempts: string[] = [];
   for (let attempt = 1; attempt <= 3; attempt++) {
     const wholeMs = unlimitedMs(bin, args, cwd);
     const limitMs = Math.max(50, Math.ceil(wholeMs * fraction));
     const boundMs = limitMs + (wholeMs - limitMs) * share;
-    const stopped = timedRun(bin, [...args, `--timeout=${limitMs}ms`], cwd);
+    const stopped = timedRun(bin, [...args, `--timeout=${limitMs}ms`], cwd, env);
     if (stopped.exitCode === 1 && stopped.json.error?.type === "TimeoutError" && !String(stopped.json.stdout ?? "").includes("RAN") &&
         stopped.ms < boundMs)
       return;
@@ -21220,9 +21221,9 @@ await section("Runner: each front-end pass looks at --timeout as it goes: the JS
     expectEarlyStop("JSX comment", RUNNER, ["jsx-comment.jsx"], tmp, 1 / 4);
     // one token of 16 million characters, in a .ts file, which the JSX transform does not read: the newline rewrite,
     // the line split and the lexer's loop over it are the passes. A comment is read fastest, so it gets three times as
-    // many, and the time the timer thread's lateness takes stays small beside the bound. A long identifier is left
-    // out: after the lexer's loop, its name is interned and copied by code the compile shares with running code,
-    // which looks at nothing (ADR 0277)
+    // many, and the time a stopped run takes whatever its limit (the set-up before the limit counts, the return after
+    // the stop) stays small beside the bound. A long identifier is left out: after the lexer's loop, its name is
+    // interned and copied by code the compile shares with running code, which looks at nothing (ADR 0277)
     const tokens: Record<string, string> = {
       "block-comment": `/*${"a".repeat(3 * n)}*/`,
       string: `const s = "${"a".repeat(n)}";`,
@@ -21239,6 +21240,28 @@ await section("Runner: each front-end pass looks at --timeout as it goes: the JS
     expectEarlyStop("statements", RUNNER, ["statements.ts"], tmp, 1 / 4);
     writeFileSync(join(tmp, "expressions.ts"), finallyNest(6, `[${"x, ".repeat(40_000)}];\n`));
     expectEarlyStop("expressions", RUNNER, ["expressions.ts"], tmp, 1 / 4);
+  } finally {
+    clean(tmp);
+  }
+});
+
+// A front-end pass stops by its own look at the clock: the look fires a deadline that has passed, as the timer thread
+// would, so the stop does not wait for that thread, whose timed wait a system may delay (macOS by up to 75 ms, and
+// by 100 ms in a background process: ADR 0281). GOCCIA_LIMIT_TIMER_LAG_MS (tests only) holds every timer thread back
+// that long past its deadline, here ten minutes: with it, a compile that waited for the timer thread would run each of
+// these files to its end and print RAN. One file for each kind of pass: a long token (the lexer), JSX text (the JSX
+// transform) and statements compiled many times (the compiler).
+await section("Runner: a front-end pass stops at --timeout by the clock, with the timer thread held back (#3018)...", async () => {
+  const tmp = makeTmp();
+  try {
+    const held = { GOCCIA_LIMIT_TIMER_LAG_MS: "600000" };
+    const n = 16_000_000;
+    writeFileSync(join(tmp, "string.ts"), `const s = "${"a".repeat(n)}";\nconsole.log("RAN");\n`);
+    expectEarlyStop("a string token, the timer held back", RUNNER, ["string.ts"], tmp, 1 / 2, 1 / 2, held);
+    writeFileSync(join(tmp, "jsx-text.jsx"), `const createElement = () => null;\nconst e = <div>\n${" ".repeat(n)}\n</div>;\nconsole.log("RAN");\n`);
+    expectEarlyStop("JSX text, the timer held back", RUNNER, ["jsx-text.jsx"], tmp, 1 / 2, 1 / 2, held);
+    writeFileSync(join(tmp, "statements.ts"), finallyNest(12, `${"{".repeat(900)}${"}".repeat(900)}\n`));
+    expectEarlyStop("statements, the timer held back", RUNNER, ["statements.ts"], tmp, 1 / 4, 1 / 2, held);
   } finally {
     clean(tmp);
   }
