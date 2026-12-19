@@ -31,10 +31,10 @@ const
   MAX_DEPTH = 10000;
   {$ENDIF}
   { parse polls the run's limits as stringify does (one unit of an instruction limit per value), every
-    JSON_POLL_VALUES values behind a countdown, so a small parse pays one charge at its end and a long one stops at
-    a spent deadline, budget or host abort }
+    JSON_POLL_VALUES values behind a countdown, so a small parse pays a compare (and one charge at its end when the
+    run counts instructions) and a long one stops at a spent deadline, budget or host abort }
   JSON_POLL_VALUES = 1024;
-  { the code units one string's scan reads between two polls, each one unit: a single long string stops too }
+  { the code units of one string's value read between two polls, each poll one unit: a single long string stops too }
   JSON_POLL_CHARS = 4096;
 
 type
@@ -162,13 +162,22 @@ begin
   Result := PollInstructionUnits(JSON_POLL_VALUES);
 end;
 
+{ JSettle's charge, V (the parsed value) rooted across it }
+function JSettleCharge(var J: TJParser; var V: TValue): Boolean; noinline;
+begin
+  PushRoot(V);
+  Result := PollInstructionUnits(QWord(JSON_POLL_VALUES - J.PollLeft));
+  V := RootAt(TempTop - 1);
+  PopRoots(1);
+  J.PollLeft := JSON_POLL_VALUES;
+end;
+
 { the values read since the last poll charged once the parse has read them all. Only a count is owed: without one
   the deadline and an abort are seen at the next back edge or call, so a small parse pays a compare }
-function JSettle(var J: TJParser): Boolean; inline;
+function JSettle(var J: TJParser; var V: TValue): Boolean; inline;
 begin
   if (J.PollLeft = JSON_POLL_VALUES) or not InstrCounted then Exit(True);
-  Result := PollInstructionUnits(QWord(JSON_POLL_VALUES - J.PollLeft));
-  J.PollLeft := JSON_POLL_VALUES;
+  Result := JSettleCharge(J, V);
 end;
 
 { a JSON string at J.P (the opening quote); False with a SyntaxError or a spent limit's abort pending }
@@ -177,7 +186,8 @@ var Start, I, H, K, Code, Stop, PollLeft: Integer; C: WideChar; Buf: UnicodeStri
 begin
   Inc(J.P);
   Start := J.P;
-  { no escape: one copy. The scan polls every JSON_POLL_CHARS code units }
+  { no escape: one copy. The scan polls every JSON_POLL_CHARS code units, and the escaped path below every
+    JSON_POLL_CHARS code units of the value it writes }
   I := J.P;
   while True do
   begin
@@ -538,7 +548,7 @@ begin
     if not JValue(J, V, Rec) then begin PopRoots(2); Exit(False); end;
     JWs(J);
     if J.P <= J.N then begin PopRoots(2); Exit(JErr(J, 'Unexpected non-whitespace character after JSON')); end;
-    if not JSettle(J) then begin PopRoots(2); Exit(False); end;
+    if not JSettle(J, V) then begin PopRoots(2); Exit(False); end;
     if not J.Recs then begin Res := V; PopRoots(2); Exit(True); end;
     { 25.5.1 step 11: the root's holder }
     PushRoot(V);
