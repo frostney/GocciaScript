@@ -25,8 +25,8 @@ Under `LC_ALL=C`, a `goccia.json` with `{"jobs": "é中"}` reported `Invalid int
 not in reading the config or in writing the JSON. Windows had no such loss: `ProcessEncoding` makes UTF-8 its code
 page for those conversions.
 
-#2837 found the same loss in text a script reads: under `C` a module that exports `déjà` could not be imported, and a
-TOML, YAML or JSON module lost its non-ASCII keys. It named the choice: `ProcessEncoding` documented `C` and `POSIX`
+Issue #2837 found the same loss in text a script reads: under `C` a module that exports `déjà` could not be imported,
+and a TOML, YAML or JSON module lost its non-ASCII keys. It named the choice: `ProcessEncoding` documented `C` and `POSIX`
 as ASCII for the process, and changing that was a decision of its own. On 19 December 2026 the maintainer chose this
 one, for #3015.
 
