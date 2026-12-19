@@ -114,7 +114,7 @@ An object is a `TObj`:
 | `okIterator` | `Goccia.Core` | array, string, Map and Set iterators |
 | `okGenerator` | `Goccia.Core` | a generator object |
 | `okProxy` | `Goccia.Core` | `Aux1` the target, `Aux2` the handler |
-| `okModuleNS` | `Goccia.Core` | module namespace: `Aux1` the sorted export cells |
+| `okModuleNS` | `Goccia.Core` | module namespace: `Aux1` the [key, cell] pairs, sorted by key in code unit order (`NSLookup` searches them) |
 | `okModCells` | `Goccia.Core` | a module's cell table (`%modcells`): `Aux1` its slots, each a cell or none yet, which only `opModGet`, `opMakeModCell` and `Goccia.Modules` reach. To JavaScript it is an empty object with a null prototype that cannot be extended |
 | `okTypedArray`, `okArrayBuffer`, `okDataView` | `Goccia.Typed` | see [Binary Data](#binary-data) |
 | `okRegExp` | `Goccia.RegExpV` | a RegExp |

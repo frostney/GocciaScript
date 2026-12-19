@@ -1838,7 +1838,7 @@ begin
     ObjOf(RootAt(Base))^.OFlags := ObjOf(RootAt(Base))^.OFlags or 8;   { not extensible }
     ObjOf(RootAt(Base))^.Shape := ShapeFork(ObjOf(RootAt(Base))^.Shape);   { its own shape: no inline cache shares it }
     SetRoot(M, rNS, RootAt(Base));
-    { the unambiguous names with their cells, then in code unit order }
+    { the unambiguous names with their cells; SortNamespacePairs below puts them in code unit order }
     for I := 0 to Names.Count - 1 do
     begin
       R := Resolve(M, Names[I]);
@@ -1847,8 +1847,8 @@ begin
       ArrayPush(ObjOf(RootAt(Base + 1)), CellOf(R));
     end;
     SortNamespacePairs(ObjOf(RootAt(Base + 1))^.Elements);
-    { a deferred namespace of M made while the cells above were resolved (M exports its own deferred namespace)
-      copied the pairs there were then, before the sort: it takes the finished list }
+    { a deferred namespace of M made while the cells above were resolved (M, or a module in its cycle, exports
+      M's deferred namespace) copied the pairs there were then, before the sort: it takes the finished list }
     if IsObject(GetRoot(M, rDNS)) then SetDeferredExports(RootAt(Base), GetRoot(M, rDNS));
     Result := RootAt(Base);
   finally

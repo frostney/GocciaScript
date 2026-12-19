@@ -42,6 +42,7 @@ const expectReadable = (ns, names) => {
 // A data module's top-level keys are its exports; a JSON module has "default" beside them.
 const expectDataModule = (ns, order) => {
   expect(Object.keys(ns)).toEqual(order);
+  expect(Reflect.ownKeys(ns)).toEqual([...order, Symbol.toStringTag]);
   expectReadable(ns, order);
   for (const name of ORDER) {
     expect(ns[name]).toBe(VALUES[name]);
@@ -90,13 +91,16 @@ describe("module namespace export order", () => {
 
   test("a deferred namespace has the same order and reads the same values", () => {
     expect(Object.keys(deferred)).toEqual(ORDER);
+    expect(Reflect.ownKeys(deferred)).toEqual([...ORDER, Symbol.toStringTag]);
+    expectReadable(deferred, ORDER);
     for (const name of ORDER) {
       expect(deferred[name]).toBe(VALUES[name]);
     }
   });
 
   test("a module's own deferred namespace, asked for while its namespace is built, lists every name in order", () => {
-    // The re-export "own" resolves after "a" and "m" and before "p", "z", "𝒳" and "ｆ" in the order.
+    // "own" is an indirect export, so it resolves after every local one: its deferred namespace is made while the
+    // list holds the six local pairs, not yet sorted and without "own".
     const order = ["a", "m", "own", "p", "z", "𝒳", "ｆ"];
     const own = selfDeferred.own;
     expect(Object.keys(selfDeferred)).toEqual(order);
