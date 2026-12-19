@@ -2799,7 +2799,7 @@ var
   OTagRax: Int64;
 
 procedure OCode(N: Integer);
-var L, CC, LH, KH: Integer; D: Int64; IC: PPropIC;
+var L, CC, LH, KH: Integer; D: Int64; IC: PPropIC; Plain: Boolean;
 begin
   if ON[N].Op <> onStoreTag then OTagRaxOk := False;
   case ON[N].Op of
@@ -3109,10 +3109,13 @@ begin
           OBox(ON[N].Y);
           MovMR(jSP, OScratch, jAX);
         end;
-        OPropReceiver(N, OPropAddsOkPlain(OOpOf(OIns(ON[N].PC)), ON[N].PC));
+        { an add an okPlain receiver alone may take (OPropAddsOkPlain) that must also check extensibility checks both
+          in one test (TestPlainExtensible) }
+        Plain := OPropAddsOkPlain(OOpOf(OIns(ON[N].PC)), ON[N].PC);
+        OPropReceiver(N, Plain and ((ON[N].Imm and PROP_EXT) = 0));
         if (ON[N].Imm and PROP_EXT) <> 0 then
         begin
-          TestBMI(jAX, PtrInt(@PObj(nil)^.OFlags), 8);
+          if Plain then TestPlainExtensible(jAX) else TestBMI(jAX, PtrInt(@PObj(nil)^.OFlags), 8);
           OJccGuardFb(ccNE, N, ofbProp);
         end;
         if (ON[N].Imm and PROP_ICCHK) <> 0 then
