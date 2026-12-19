@@ -8,8 +8,10 @@ uses
 
   FileUtils,
   TestingPascalLibrary,
+  TextEncoding,
   TextSemantics,
 
+  Goccia.Base64,
   Goccia.SourceMap,
   Goccia.SourceMap.Consumer,
   Goccia.TestSetup;
@@ -417,16 +419,24 @@ begin
 end;
 
 procedure TSourceMapTests.TestToInlineComment;
+const
+  PREFIX = '//# sourceMappingURL=data:application/json;charset=utf-8;base64,';
 var
   Map: TGocciaSourceMap;
-  Comment: string;
+  Comment, Decoded: string;
+  Payload: TBytes;
+  ErrorOffset: Integer;
 begin
   Map := TGocciaSourceMap.Create('output.js');
   try
-    Map.AddSource('input.js');
+    { a name the payload must carry as UTF-8 (#2893) }
+    Map.AddSource('caf'#$00E9'-'#$4E2D'.js');
     Map.AddMapping(1, 0, 0, 0, 0);
     Comment := Map.ToInlineComment;
-    Expect<Boolean>(Pos('//# sourceMappingURL=data:application/json;charset=utf-8;base64,', Comment) = 1).ToBe(True);
+    Expect<Boolean>(Pos(PREFIX, Comment) = 1).ToBe(True);
+    Expect<Boolean>(TryDecodeBase64Standard(Copy(Comment, Length(PREFIX) + 1, MaxInt), Payload)).ToBe(True);
+    Expect<Boolean>(TryDecodeUTF8(Payload, Decoded, ErrorOffset)).ToBe(True);
+    Expect<Boolean>(Pos('"caf'#$00E9'-'#$4E2D'.js"', Decoded) > 0).ToBe(True);
   finally
     Map.Free;
   end;

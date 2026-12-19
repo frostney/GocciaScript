@@ -966,10 +966,12 @@ begin
   begin
     if I > 0 then
       ABuffer.AppendChar(',');
-    ABuffer.Append(Format(#10'      {"sourceFile": "%s", "lexTimeNs": %d, ' +
+    { the texts are appended, not formatted: Format converts a string argument to the process code page }
+    ABuffer.Append(#10'      {"sourceFile": "');
+    ABuffer.Append(EscapeJSONString(Report.Files[I].SourceFile));
+    ABuffer.Append(Format('", "lexTimeNs": %d, ' +
       '"parseTimeNs": %d, "compileTimeNs": %d, "functions": %d, ' +
       '"tokens": %d, "instructions": %d, "counters": ', [
-      EscapeJSONString(Report.Files[I].SourceFile),
       Report.Files[I].LexNanoseconds,
       Report.Files[I].ParseNanoseconds,
       Report.Files[I].CompileNanoseconds,
@@ -988,11 +990,13 @@ begin
   begin
     if I > 0 then
       ABuffer.AppendChar(',');
-    ABuffer.Append(Format(#10'      {"name": "%s", "sourceFile": "%s", ' +
+    ABuffer.Append(#10'      {"name": "');
+    ABuffer.Append(EscapeJSONString(FunctionDisplayName(Report.Functions[I])));
+    ABuffer.Append('", "sourceFile": "');
+    ABuffer.Append(EscapeJSONString(Report.Functions[I].SourceFile));
+    ABuffer.Append(Format('", ' +
       '"line": %d, "column": %d, "lexTimeNs": %d, "parseTimeNs": %d, ' +
       '"compileTimeNs": %d, "tokens": %d, "instructions": %d, "counters": ', [
-      EscapeJSONString(FunctionDisplayName(Report.Functions[I])),
-      EscapeJSONString(Report.Functions[I].SourceFile),
       Report.Functions[I].Line,
       Report.Functions[I].Column,
       Report.Functions[I].LexNanoseconds,

@@ -1478,8 +1478,9 @@ begin
   end;
   if not Result or not Assigned(H) then Exit;
   if ActiveProfile.Restricted and (LastParseWarningCount > 0) then Exit;
-  { what follows only feeds the cache: an ordinary failure in it (a template the format cannot hold, no memory for
-    the bytes or their digest, a store that raises) leaves the module compiled and stores nothing }
+  { what follows only feeds the cache: an ordinary failure in it (a template the format cannot hold, a file that
+    would pass GOCCIA_GBC_MAX_FILE_BYTES, no memory for the bytes or their digest, a store that raises) leaves the
+    module compiled and stores nothing }
   try
     A := Default(TGocciaArtifact);
     A.SourcePath := M.DiagPath;

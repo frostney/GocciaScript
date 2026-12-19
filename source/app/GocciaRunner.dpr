@@ -689,7 +689,7 @@ begin
   if FSandboxActive or FSandboxRequestedByArguments or ConfigRequestsSandbox then
     WriteLn(ErrOutput, 'Error: ', AException.Message)
   else if IsJsonOutput then
-    WriteLn(BuildCLIScriptErrorJSON('', '', '', '', ExceptionToCLIJSONErrorInfo(AException),
+    WriteUTF8Line(Output, BuildCLIScriptErrorJSON('', '', '', '', ExceptionToCLIJSONErrorInfo(AException),
       Default(TCLIJSONTiming), DefaultCLIJSONMemoryStats, 1, 1, IsCompactJsonOutput))
   else
     inherited HandleError(AException);
@@ -760,11 +760,11 @@ begin
     { the file's memory at the top level only }
     with FReports[0] do
       if Ok then
-        WriteLn(BuildCLIReportJSON(True, OutputText, StdoutText, StderrText, 'null', Timing, Memory,
+        WriteUTF8Line(Output, BuildCLIReportJSON(True, OutputText, StdoutText, StderrText, 'null', Timing, Memory,
           FWorkers, FWorkers, BuildCLIScriptFileSuccessJSON(FileName, ResultJSON, OutputText, StdoutText,
           StderrText, Timing, DefaultCLIJSONMemoryStats, IsCompactJsonOutput), '', IsCompactJsonOutput))
       else
-        WriteLn(BuildCLIReportJSON(False, OutputText, StdoutText, StderrText,
+        WriteUTF8Line(Output, BuildCLIReportJSON(False, OutputText, StdoutText, StderrText,
           BuildCLIErrorObjectJSON(ErrorInfo), Timing, Memory, FWorkers, FWorkers,
           BuildCLIScriptFileErrorJSON(FileName, OutputText, StdoutText, StderrText, ErrorInfo, Timing,
           DefaultCLIJSONMemoryStats, IsCompactJsonOutput), '', IsCompactJsonOutput));
@@ -806,7 +806,7 @@ begin
       FilesJSON := FilesJSON + ',';
     FilesJSON := FilesJSON + FileJSON;
   end;
-  WriteLn(BuildCLIReportJSON(Ok, OutputText, StdoutText, StderrText,
+  WriteUTF8Line(Output, BuildCLIReportJSON(Ok, OutputText, StdoutText, StderrText,
     ErrorJSON, Timing, AggregateMemoryStats(FReports, FWorkers > 1, FHeapStart, GetHeapStatus, FWorkers),
     FWorkers, FWorkers, FilesJSON, '',
     IsCompactJsonOutput));
@@ -1730,7 +1730,11 @@ begin
   DiffText := AHost.DiffText(ARequest.DiffFormat = sdfUnified);
   if ARequest.DiffFile = '' then
   begin
-    Write(DiffText);
+    { the JSON diff is for a program to read, so UTF-8 under every locale; the unified diff is console text }
+    if ARequest.DiffFormat = sdfJson then
+      WriteUTF8(Output, DiffText)
+    else
+      Write(DiffText);
     Exit;
   end;
   if not TryEncodeUTF8(DiffText, Bytes, ErrorOffset) then

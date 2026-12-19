@@ -36,6 +36,7 @@ import {
   symlinkSync,
   readdirSync,
   renameSync,
+  statSync,
   unlinkSync,
 } from "fs";
 import { dirname, join, resolve, sep } from "path";
@@ -14188,16 +14189,18 @@ await section("Runner sandbox mode: a file's name is the script's string under e
         JSON.stringify(creates) === JSON.stringify(expectedCreates),
         `expected ${JSON.stringify(expectedCreates)}, got ${JSON.stringify(creates)}`,
       );
-      // the printed diff has the same entries, each once, whatever a locale does to the name's spelling
+      // the printed diff is UTF-8 whatever the locale too (#2893), so it has the same entries under the same names
       mkdirSync(join(work, "empty"));
       const printedProc = Bun.spawnSync([resolve(RUNNER), "rw.js", "--sandbox", "--copy", "empty=/tree", "--diff=json"], {
         cwd: work, env, stdout: "pipe", stderr: "pipe",
       });
-      const printed = diffChanges(printedProc.stdout.toString()).filter((c: any) => c.kind === "create");
+      const printed = diffChanges(printedProc.stdout.toString())
+        .filter((c: any) => c.kind === "create")
+        .map((c: any) => [c.path, c.newBytes]);
       check(
         `rw.js --diff=json on stdout with ${label}, create entries`,
-        printedProc.exitCode === 0 && JSON.stringify(printed.map((c: any) => c.newBytes)) === "[3,1,2]",
-        `expected sizes 3, 1, 2, got ${printedProc.stdout.toString()}`,
+        printedProc.exitCode === 0 && JSON.stringify(printed) === JSON.stringify(expectedCreates),
+        `expected ${JSON.stringify(expectedCreates)}, got ${printedProc.stdout.toString()}`,
       );
       if (label === "LC_ALL=C") {
         const skipped =
@@ -18311,6 +18314,65 @@ await section("Bundler: --multifile rejects --output=<file>...", async () => {
     const message = proc.stdout.toString() + proc.stderr.toString();
     if (!message.includes("--multifile") || !message.includes("--output"))
       throw new Error(`Bundler --multifile --output=<file> message should mention both options, got: ${message}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+// #3002: every reader refuses a bytecode file over 64 MiB, but the writer never compared a file's size with that
+// limit, so the bundler wrote a file nothing could load and reported success. An array literal takes two
+// instructions for each element and a file 16 bytes for each instruction, so 2,200,001 elements pass the limit
+// by 3.3 MB, 2,100,000 pass it by about 92 KB and 2,094,000 stay about 100 KB under it: the last two show where the
+// refusal starts, whatever the length of the path the file records.
+await section("Bundler: a bytecode file over the 64 MiB limit is refused where it is written (#3002)...", async () => {
+  const tmp = makeTmp();
+  try {
+    const literal = (elements: number) => `const a = [${"1,".repeat(elements - 1)}1];\nconsole.log(a.length);\n`;
+    const refusal = /the bytecode file would be \d+ bytes, which exceeds the 67108864 byte limit/;
+    const bundle = (args: string[]) => spawnOutput(BUNDLER, args, tmp);
+
+    // one file: the bundler fails and writes nothing at the output path
+    const big = join(tmp, "big.js");
+    const bigOut = join(tmp, "big.gbc");
+    writeFileSync(big, literal(2_200_001));
+    const one = bundle([big, `--output=${bigOut}`]);
+    if (one.exitCode !== 1 || !refusal.test(one.out) || one.out.includes("Compiled to"))
+      throw new Error(`A bytecode file over the limit should be refused with exit 1, got ${one.exitCode}: ${one.out}`);
+    if (existsSync(bigOut)) throw new Error("A refused bytecode file should not be written");
+
+    // a directory, two files at a time (one at a time, the bundler stops at the first file that fails, whatever the
+    // error): the refusal names its file, a bytecode file an earlier build left at that file's output path stays as
+    // it was, and the other file is still written
+    const dir = join(tmp, "dir");
+    const out = join(tmp, "out");
+    mkdirSync(dir, { recursive: true });
+    mkdirSync(out, { recursive: true });
+    writeFileSync(join(dir, "big.js"), literal(2_100_000));
+    writeFileSync(join(dir, "small.js"), 'console.log("small");\n');
+    writeFileSync(join(out, "big.gbc"), "an earlier build");
+    const many = bundle([dir, `--output=${out}`, "--jobs=2"]);
+    if (many.exitCode !== 1 || !/Error in [^\n]*big\.js: the bytecode file would be \d+ bytes/.test(many.out) || !refusal.test(many.out))
+      throw new Error(`A directory bundle should name the file over the limit and exit 1, got ${many.exitCode}: ${many.out}`);
+    const refused = Number(/the bytecode file would be (\d+) bytes/.exec(many.out)?.[1]);
+    if (!(refused > 67_108_864 && refused < 67_300_000))
+      throw new Error(`The refused file should be just over the limit, to show where the refusal starts: ${refused} bytes`);
+    if (readFileSync(join(out, "big.gbc"), "utf-8") !== "an earlier build")
+      throw new Error("A file already at the refused bytecode file's output path should stay as it was");
+    if (!existsSync(join(out, "small.gbc"))) throw new Error(`The directory's other file should still be compiled: ${many.out}`);
+
+    // just under the limit: written as before, and the runner loads it
+    const fits = join(tmp, "fits.js");
+    const fitsOut = join(tmp, "fits.gbc");
+    writeFileSync(fits, literal(2_094_000));
+    const under = bundle([fits, `--output=${fitsOut}`]);
+    if (under.exitCode !== 0 || !existsSync(fitsOut))
+      throw new Error(`A bytecode file under the limit should be written, got ${under.exitCode}: ${under.out}`);
+    const size = statSync(fitsOut).size;
+    if (!(size > 67_000_000 && size <= 67_108_864))
+      throw new Error(`The file under the limit should be just under it, to show where the refusal starts: ${size} bytes`);
+    const run = Bun.spawnSync([RUNNER, fitsOut], { stdout: "pipe", stderr: "pipe" });
+    if (run.exitCode !== 0 || !run.stdout.toString().includes("2094000"))
+      throw new Error(`The file under the limit should run, got ${run.exitCode}: ${run.stdout.toString()}${run.stderr.toString()}`);
   } finally {
     clean(tmp);
   }

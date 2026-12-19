@@ -66,6 +66,8 @@ The GocciaBenchmarkRunner supports five output formats via the `--format` option
 
 Use `--output=<file>` to write results to a file instead of stdout.
 
+When `csv`, `json` or `compact-json` goes to stdout, the report is all stdout holds: the progress lines are left out and the benchmark files' `console` output is written to stderr. These reports are UTF-8 whatever the locale ([JSON Output](json-output.md)).
+
 ## Profiling Benchmark Runs
 
 `GocciaBenchmarkRunner` accepts the same VM profiling options as `GocciaRunner`:

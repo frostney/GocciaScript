@@ -15,7 +15,7 @@
 ./build/GocciaRunner library.gbc
 ```
 
-GocciaBundler writes `library.gbc` beside the source. Each input file is compiled on a thread of its own by a fresh engine (`TGocciaEngine.CompileArtifact`) under that file's settings; `--jobs` bounds how many run at once. Every function is compiled with its code, not lazily, and nothing runs. A `.gbc` input is refused (`Cannot compile bytecode file`). The bundler grants no capabilities: a config's `permissions` block is validated and any grant it requests reported as ignored. `--source-map` writes the JSX transform's map beside the bytecode file.
+GocciaBundler writes `library.gbc` beside the source. Each input file is compiled on a thread of its own by a fresh engine (`TGocciaEngine.CompileArtifact`) under that file's settings; `--jobs` bounds how many run at once. Every function is compiled with its code, not lazily, and nothing runs. A `.gbc` input is refused (`Cannot compile bytecode file`). The bundler grants no capabilities: a config's `permissions` block is validated and any grant it requests reported as ignored. `--source-map` writes the JSX transform's map beside the bytecode file. A file whose bytecode would pass the 64 MiB limit below is not written: the bundler reports `the bytecode file would be <size> bytes, which exceeds the 67108864 byte limit` for it, exits 1 and does not write its output path (a file already there stays as it was). As after any other error in one file, the other files of a directory are still compiled when more than one job runs (`--jobs` above 1, or no `--jobs` on a machine with more than one processor); with one job the run stops at that file.
 
 GocciaRunner runs a `.gbc` entry through `TGocciaEngine.RunArtifact`. The entry takes the goal recorded in the file; an explicit `--source-type` that names the other goal is rejected. A Module entry links its imports as a source module would. A Script entry keeps GocciaScript's acceptance of import declarations: the file holds their text, which runs as a module of its own before the Script ([Engine README § Script entries with imports](engine/README.md#script-entries-with-imports)).
 
@@ -35,7 +35,7 @@ A present companion that fails to load (a damaged file, another engine's or buil
 
 ## Validation
 
-A bytecode file is untrusted input. Before reading, a file over 64 MiB (`GOCCIA_GBC_MAX_FILE_BYTES`) is refused. `LoadArtifact` then:
+A bytecode file is untrusted input. Before reading, a file over 64 MiB (`GOCCIA_GBC_MAX_FILE_BYTES`) is refused. The writer keeps to the same bound, so that it never hands out a file no reader takes: `SaveArtifact` refuses one with its size and the limit. A file takes 16 bytes for each instruction with its line and column, so the limit is reached at about 4,190,000 instructions, for example an array literal of 2,100,000 elements; such a source still runs when it is compiled from source. `LoadArtifact` then:
 
 - checks the `GBC\0` magic, the format version ([Bytecode VM, Binary Format](bytecode-vm.md#binary-format)), the runtime tag `goccia-engine` and the instruction-set fingerprint, so a file from the old engine or from a build with other opcodes is refused with a message telling you to recompile
 - bounds every length and count against the bytes left, nesting to 256 functions, and rejects unknown flags, constant kinds, opcodes and trailing bytes
@@ -52,14 +52,14 @@ Files are versioned with the engine: rebuild them after upgrading GocciaScript.
 
 | API | Behaviour |
 |-----|-----------|
-| `CompileArtifact(FileName, Source, Bytes, R)` | Compiles `Source` as `Run` would (the engine's `SourceKind`, `Profile` and module-source setting) and returns the file's bytes; `False` with `R`'s error fields set for source that does not compile |
+| `CompileArtifact(FileName, Source, Bytes, R)` | Compiles `Source` as `Run` would (the engine's `SourceKind`, `Profile` and module-source setting) and returns the file's bytes; `False` with `R`'s error fields set for source that does not compile, or whose file would pass the 64 MiB limit |
 | `RunArtifact(FileName, Bytes)` | Runs the bytes as the entry, with the profile and goal checks above, and returns a `TGocciaRunResult` like `Run` |
 | `DefineModuleProvider(Specifier, Provider, Err)` | Registers a virtual address whose module the provider supplies when it is first imported, as source text or as a Module file's bytes, loaded with the checks above ([Provided modules](embedding.md#provided-modules)) |
 | `ModuleCacheLookup`, `ModuleCacheStore` | A host's cache of compiled modules, handed over and loaded back as Module files ([Module compile cache](embedding.md#module-compile-cache)) |
 
 Imports of `.gbc` files go through the module loader (`Goccia.Modules`): an explicit `.gbc` specifier, or the companion a resolver with `PreferBytecodeCompanions` selects. The loader reads files through the thread's file reader, which a host can replace with `SetFileReadHook`, as sandbox mode does for its virtual filesystem. A bytecode buffer the host holds in memory is imported under a virtual address through a module provider.
 
-Lower down, `Goccia.Artifact` provides `SaveArtifact` (a compiled Script or Module to bytes; it raises `EGocciaArtifact` for a template the format cannot hold, such as a lazy function not compiled yet) and `LoadArtifact` (read and verify; the templates join the calling thread's engine and live as long as it). One engine runs per thread, so load and run bytecode on the engine's own thread.
+Lower down, `Goccia.Artifact` provides `SaveArtifact` (a compiled Script or Module to bytes; it raises `EGocciaArtifact` for a template the format cannot hold, such as a lazy function not compiled yet, and for a file over the 64 MiB limit, [Validation](#validation)) and `LoadArtifact` (read and verify; the templates join the calling thread's engine and live as long as it). One engine runs per thread, so load and run bytecode on the engine's own thread.
 
 Not supported yet: `.gbc` test files in GocciaTestRunner and `.gbc` benchmark files in GocciaBenchmarkRunner.
 

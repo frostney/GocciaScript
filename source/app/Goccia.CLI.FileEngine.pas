@@ -16,6 +16,7 @@ uses
   CLI.ConfigFile,
   CLI.Options,
   SandboxVirtualFileSystem,
+  StringBuffer,
 
   Goccia.Capabilities,
   Goccia.CapabilityAudit,
@@ -31,9 +32,10 @@ type
     method's line, without the prefix the console gave it, on its own stream }
   TGocciaConsoleCapture = class
   private
-    FOutputLines: TStringList;
-    FStdoutLines: TStringList;
-    FStderrLines: TStringList;
+    { each line ended by sLineBreak (AppendLine); a TStringList would hold them in the process code page, and lose what it lacks }
+    FOutputLines: TStringBuffer;
+    FStdoutLines: TStringBuffer;
+    FStderrLines: TStringBuffer;
   public
     FileName: string;
     { the directory warnings show files relative to (--hide-paths), '' to show them as they are }
@@ -41,10 +43,11 @@ type
     { the console's lines go to the capture (a JSON report), are dropped (--silent), or go to stdout; and to the
       --log file through LogLine when it is open }
     Capturing, Silent: Boolean;
+    { every printed line on stderr, whatever its method: a structured report owns stdout }
+    ToStderr: Boolean;
     LogLine: procedure(const AMethod, ALine: string) of object;
     procedure Emit(const AMethod, ALine: UnicodeString);
     constructor Create;
-    destructor Destroy; override;
     procedure CaptureOutput(const AMethod, ALine: UnicodeString);
     procedure Discard(const AMethod, ALine: UnicodeString);
     { a parse warning as GocciaRunner prints it (PrintPipelineWarnings); FileName set by the runner }
@@ -145,6 +148,7 @@ uses
   Math,
 
   ConsoleStreams,
+  FileUtils,
   TextEncoding,
   TextSemantics,
 
@@ -225,17 +229,9 @@ end;
 constructor TGocciaConsoleCapture.Create;
 begin
   inherited Create;
-  FOutputLines := TStringList.Create;
-  FStdoutLines := TStringList.Create;
-  FStderrLines := TStringList.Create;
-end;
-
-destructor TGocciaConsoleCapture.Destroy;
-begin
-  FStderrLines.Free;
-  FStdoutLines.Free;
-  FOutputLines.Free;
-  inherited Destroy;
+  FOutputLines := TStringBuffer.Create;
+  FStdoutLines := TStringBuffer.Create;
+  FStderrLines := TStringBuffer.Create;
 end;
 
 function UnformatLine(const AMethod, ALine: string): string;
@@ -270,15 +266,15 @@ procedure TGocciaConsoleCapture.CaptureOutput(const AMethod, ALine: UnicodeStrin
 var
   Method, Line: string;
 begin
-  { as they are: an explicit UTF8Encode drops an unpaired surrogate, which the output's encoder
-    (ProcessEncoding) writes as U+FFFD }
+  { the text the console writes: each unpaired surrogate as U+FFFD, which the report's JSON would otherwise
+    escape as \uD800 }
   Method := AMethod;
-  Line := ALine;
-  FOutputLines.Add(Line);
+  Line := ToWellFormedUTF16(ALine);
+  FOutputLines.AppendLine(Line);
   if ConsoleMethodWritesToStderr(Method) then
-    FStderrLines.Add(UnformatLine(Method, Line))
+    FStderrLines.AppendLine(UnformatLine(Method, Line))
   else
-    FStdoutLines.Add(UnformatLine(Method, Line));
+    FStdoutLines.AppendLine(UnformatLine(Method, Line));
 end;
 
 { --silent }
@@ -295,7 +291,7 @@ begin
   if Capturing then
     CaptureOutput(AMethod, ALine)
   else if not Silent then
-    WriteConsoleLine(ConsoleMethodWritesToStderr(string(AMethod)), ALine);
+    WriteConsoleLine(ToStderr or ConsoleMethodWritesToStderr(string(AMethod)), ALine);
 end;
 
 procedure TGocciaConsoleCapture.PrintWarning(const AMessage, ASuggestion: UnicodeString;
@@ -318,17 +314,17 @@ end;
 
 function TGocciaConsoleCapture.OutputText: string;
 begin
-  Result := FOutputLines.Text;
+  Result := FOutputLines.ToString;
 end;
 
 function TGocciaConsoleCapture.StdoutText: string;
 begin
-  Result := FStdoutLines.Text;
+  Result := FStdoutLines.ToString;
 end;
 
 function TGocciaConsoleCapture.StderrText: string;
 begin
-  Result := FStderrLines.Text;
+  Result := FStderrLines.ToString;
 end;
 
 constructor TGocciaImportGrant.Create(const ACapabilities: TGocciaCapabilities);
@@ -881,13 +877,11 @@ begin
       if (FramePath <> '') and ((AWithheld = '') or (PathKey(ErrorPath, AFrameSource) <> AWithheld)) then
       begin
         try
+          { the file's text as UTF-8, as the module was read, not through the process code page }
           if Assigned(AFrameSource) then
             Loaded := CreateFileTextLines(AFrameSource.SnapshotReadAllText(FramePath))
           else
-          begin
-            Loaded := TStringList.Create;
-            Loaded.LoadFromFile(FramePath);
-          end;
+            Loaded := CreateFileTextLines(ReadUTF8FileText(FramePath));
           Source := Loaded;
         except
           on E: Exception do
