@@ -447,6 +447,9 @@ function PollInterrupt: Boolean; inline;
   limit's abort (or the memory refusal's catchable RangeError) pending: the caller returns False at once and does not
   start the chunk. Goccia.NativeLimits' CheckNativeWork charges through it (NativeWorkHook) }
 function PollInstructionUnits(Units: QWord): Boolean;
+{ whether the run counts instructions (InstrCounted), for another unit's inline code: a threadvar another unit reads
+  inline goes through a noinline routine of the unit that declares it (docs/core-patterns.md) }
+function InstrCountedNow: Boolean; noinline;
 { the poll's charge of a spent instruction limit: the abort pending, False }
 function AbortInstructions: Boolean;
 const
@@ -1412,6 +1415,11 @@ begin
     Exit(AbortInstructions);
   end;
   Result := (Interrupt = 0) or AbortInterrupted;
+end;
+
+function InstrCountedNow: Boolean;
+begin
+  Result := InstrCounted;
 end;
 
 function PollInterrupt: Boolean;
@@ -4421,21 +4429,60 @@ end;
 
 { An arguments object keeps its length equal to its element count, which the array fast paths rely on. An
   operation that would break that (a new index, a write, define or delete of length) first turns it into an
-  ordinary object with the indices and length as shape properties. Returns the object (it may have moved). }
+  ordinary object with the indices and length as shape properties. Returns the object (it may have moved).
+  ECMA-262 (es2026, snapshot 0248456c) 10.4.4.6 CreateUnmappedArgumentsObject and 10.4.4.7
+  CreateMappedArgumentsObject create length before @@iterator and callee, and 10.1.11.1 OrdinaryOwnPropertyKeys lists
+  string and symbol keys in creation order. The virtual length is listed ahead of the shape's keys, so the indices
+  and length go ahead of them here too: the shape is built again from the prototype's root, with the indices and
+  length first and then the keys it held, in their order (@@iterator, callee, and what the script added). }
 function DemoteArguments(Obj: TValue): TValue;
-var I, N: Integer; K: PStr; V: TValue;
+var I, J, N, M, K, Total, Over: Integer; O: PObj; Old, NS: PShape; E, NO: PValueArray;
 begin
   PushRoot(Obj);
-  N := ObjOf(Obj)^.Elements^.Len;
+  O := ObjOf(Obj);
+  Old := O^.Shape;
+  M := Old^.Count;
+  N := O^.Elements^.Len;
+  { the new shape (atoms and shapes live outside the collected heap: nothing here can collect) }
+  NS := RootShapeFor(Old^.Proto);
+  K := 0;
   for I := 0 to N - 1 do
+    if O^.Elements^.Data[I] <> VHole then
+    begin
+      NS := ShapeAdd(NS, IntAtom(I), pfDefault);
+      Inc(K);
+    end;
+  NS := ShapeAdd(NS, AtomLength, pfHidden);
+  for I := 0 to M - 1 do NS := ShapeAdd(NS, Old^.Keys[I], Old^.PFlags[I]);
+  Total := K + 1 + M;
+  { room for Total slots: the overflow grows to hold them, keeping the slots the object has }
+  Over := Total - O^.InlineCap;
+  if (Over > 0) and ((O^.Overflow = nil) or (Over > Integer(O^.Overflow^.Cap))) then
   begin
-    K := IntAtom(I);
-    V := ObjOf(RootAt(TempTop - 1))^.Elements^.Data[I];
-    if V <> VHole then AddProperty(ObjOf(RootAt(TempTop - 1)), K, V, pfDefault);
+    NO := NewValueArray(Over);
+    O := ObjOf(RootAt(TempTop - 1));
+    if O^.Overflow <> nil then Move(O^.Overflow^.Data[0], NO^.Data[0], O^.Overflow^.Len * SizeOf(TValue));
+    O^.Overflow := NO;
+    WriteBarrier(@O^.Hdr, MkPtr(NO));
+    if (NO^.Hdr.Flags and cfOld) <> 0 then Remember(@NO^.Hdr);
   end;
-  AddProperty(ObjOf(RootAt(TempTop - 1)), AtomLength, MkInt(N), pfHidden);
-  ObjOf(RootAt(TempTop - 1))^.Elements := nil;
-  ObjOf(RootAt(TempTop - 1))^.OKind := okArgumentsOrd;
+  if (Over > 0) and (Integer(O^.Overflow^.Len) < Over) then O^.Overflow^.Len := Over;
+  { the shape's values move up past the indices and length, from the last, so none is overwritten before it moves.
+    A non-extensible object may share NS with extensible ones: every tier's cached add transition checks
+    extensibility first (as for a frozen object, whose shape ChangeFlags builds again from the root) }
+  for I := M - 1 downto 0 do SetSlot(O, K + 1 + I, GetSlot(O, I));
+  SetSlot(O, K, MkInt(N));
+  E := O^.Elements;
+  J := 0;
+  for I := 0 to N - 1 do
+    if E^.Data[I] <> VHole then
+    begin
+      SetSlot(O, J, E^.Data[I]);
+      Inc(J);
+    end;
+  O^.Shape := NS;
+  O^.Elements := nil;
+  O^.OKind := okArgumentsOrd;
   Result := RootAt(TempTop - 1);
   PopRoots(1);
 end;
