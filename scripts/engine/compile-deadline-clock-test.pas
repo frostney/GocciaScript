@@ -143,55 +143,69 @@ end;
 
 { Two tests under a deadline for each test, a quarter into the time the first one's compile takes: the first must
   fail at its deadline and the second pass, and the file's own deadline (AFileTimeoutMs, 0 for none) must not end
-  the run. A compile that is not stopped by the clock runs to its end, and both tests pass. }
+  the run. A compile that is not stopped by the clock runs to its end, and both tests pass. A burst of load while
+  the compile's time is measured can leave the deadline too long for the next compile to pass it, so this gets
+  three attempts as well; a compile that is not stopped by the clock fails all of them. }
 procedure CheckTestDeadline(const AWhat: string; AFileTimeoutMs: Int64);
 var
   Engine: TGocciaEngine;
   RunResult: TGocciaRunResult;
+  Attempt: Integer;
   WholeMs: Int64;
   ErrorText, Json, Err: UnicodeString;
   Aborted: TGocciaAbort;
+  Held: Boolean;
+  Report: string;
 begin
-  Engine := TGocciaEngine.Create;
-  try
-    Engine.ResultForm := grfString;
-    Engine.Profile := FunctionConstructorProfile;
-    RunResult := RunOn(Engine, LONG_FUNCTION + #10 + ENDS_RAN, 0, WholeMs);
-    Check(RunResult.Ok and (RunResult.ResultText = RAN),
-      AWhat + ': without a deadline the source should run to its end, got ' + Outcome(RunResult));
-  finally
-    Engine.Free;
-  end;
-
-  Engine := nil;
-  TestTimeoutMs := WholeMs div 4;
-  if TestTimeoutMs < 20 then
-    TestTimeoutMs := 20;
-  try
+  Report := '';
+  Held := False;
+  for Attempt := 1 to 3 do
+  begin
     Engine := TGocciaEngine.Create;
-    Engine.TestMode := True;
-    Engine.Profile := FunctionConstructorProfile;
-    Engine.TimeoutMs := AFileTimeoutMs;
-    Check(Engine.PrepareHost(ErrorText), string(ErrorText));
-    Check(InstallTestingAPI(ErrorText), string(ErrorText));
-    RunResult := Engine.Run('compile-deadline.test.js',
-      'test("compiles past its deadline", () => { ' + LONG_FUNCTION + ' });' +
-      'test("the next test", () => { expect(1 + 1).toBe(2); });');
-    Check(RunResult.Ok, AWhat + ': the test file did not load: ' + string(RunResult.ErrorMessage));
-    Json := '';
-    Err := '';
-    Aborted := gaNone;
-    Engine.RunTests(Json, Err, Aborted);
-    { the failed test's name carries the reason: a test that failed another way would say so here }
-    Check((Aborted = gaNone) and (Pos('"passed":1', Json) > 0) and (Pos('"failed":1', Json) > 0) and
-      (Pos('TIMEOUT after ' + IntToStr(TestTimeoutMs) + 'ms', Json) > 0),
-      AWhat + ': with the timer thread held back, a test deadline of ' + IntToStr(TestTimeoutMs) +
-      ' ms should fail the first test as a timeout (its compile takes ' + IntToStr(WholeMs) +
-      ' ms) and pass the second, got ' + string(Json) + string(Err));
-  finally
-    TestTimeoutMs := 0;
-    Engine.Free;
+    try
+      Engine.ResultForm := grfString;
+      Engine.Profile := FunctionConstructorProfile;
+      RunResult := RunOn(Engine, LONG_FUNCTION + #10 + ENDS_RAN, 0, WholeMs);
+      Check(RunResult.Ok and (RunResult.ResultText = RAN),
+        AWhat + ': without a deadline the source should run to its end, got ' + Outcome(RunResult));
+    finally
+      Engine.Free;
+    end;
+
+    Engine := nil;
+    TestTimeoutMs := WholeMs div 4;
+    if TestTimeoutMs < 20 then
+      TestTimeoutMs := 20;
+    try
+      Engine := TGocciaEngine.Create;
+      Engine.TestMode := True;
+      Engine.Profile := FunctionConstructorProfile;
+      Engine.TimeoutMs := AFileTimeoutMs;
+      Check(Engine.PrepareHost(ErrorText), string(ErrorText));
+      Check(InstallTestingAPI(ErrorText), string(ErrorText));
+      RunResult := Engine.Run('compile-deadline.test.js',
+        'test("compiles past its deadline", () => { ' + LONG_FUNCTION + ' });' +
+        'test("the next test", () => { expect(1 + 1).toBe(2); });');
+      Check(RunResult.Ok, AWhat + ': the test file did not load: ' + string(RunResult.ErrorMessage));
+      Json := '';
+      Err := '';
+      Aborted := gaNone;
+      Engine.RunTests(Json, Err, Aborted);
+      { the failed test's name carries the reason: a test that failed another way would say so here }
+      Held := (Aborted = gaNone) and (Pos('"passed":1', Json) > 0) and (Pos('"failed":1', Json) > 0) and
+        (Pos('TIMEOUT after ' + IntToStr(TestTimeoutMs) + 'ms', Json) > 0);
+      if not Held then
+        Report := Report + Format(' attempt %d: a test deadline of %d ms should fail the first test as a timeout ' +
+          '(its compile takes %d ms) and pass the second, got %s%s;',
+          [Attempt, TestTimeoutMs, WholeMs, string(Json), string(Err)]);
+    finally
+      TestTimeoutMs := 0;
+      Engine.Free;
+    end;
+    if Held then
+      Break;
   end;
+  Check(Held, AWhat + ': with the timer thread held back, the test''s compile should stop by the clock:' + Report);
 end;
 
 begin

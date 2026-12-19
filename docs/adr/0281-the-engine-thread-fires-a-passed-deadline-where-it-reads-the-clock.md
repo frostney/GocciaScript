@@ -99,8 +99,8 @@ of 40. Linux and Windows were not measured.
   a quarter into its own time. Each must end as a timeout before half of the remaining time has passed (three
   attempts), the engine's next run under a new deadline must end normally, and the source must then stop again.
   Under a deadline for each test (the test runner's `--test-timeout`), a test whose compile passes it must fail as a
-  timeout and the next test pass, with a deadline on the file and without one. An engine built without the clock read
-  runs every source to its end and fails each of the five cases. Measured apart from that test, on the desktop Mac
+  timeout and the next test pass, with a deadline on the file and without one (three attempts as well). An engine
+  built without the clock read runs every source to its end and fails each of the five cases. Measured apart from that test, on the desktop Mac
   the runner stopped the string token, JSX text and statements 2 to 3 ms past limits of a third of their compile
   time.
 - The cost is one clock read per look of a compile that has a deadline. Timed in 15 alternating pairs of runs under
