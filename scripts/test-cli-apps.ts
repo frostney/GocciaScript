@@ -11270,11 +11270,35 @@ await section("Runner: an aborted fetch frees its slot at once, so requests queu
   // deadline, so the hung sockets have no timeout; the last has a run
   // deadline, which sends each connection attempt through a thread of its own.
   // Then the same through the test runner's per-test timeout.
+  //
+  // The aborts wait until the server has seen the sixteen connections that fit
+  // the slots, however long the runner takes to open them: the server writes
+  // signal/ready.json at the sixteenth, and the script polls for it with a
+  // computed import, which needs a read grant for that directory only.
   let connections = 0;
-  const silent = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { open() { connections++; }, data() {} } });
-  const answering = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("ok") });
   const tmp = makeNativeTmp();
+  // Set up inside the try, so a listener that fails to start still leaves no
+  // temporary directory and no other listener behind.
+  let silent: ReturnType<typeof Bun.listen> | undefined;
+  let answering: ReturnType<typeof Bun.serve> | undefined;
   try {
+    const signalDir = join(tmp, "signal");
+    mkdirSync(signalDir);
+    const ready = join(signalDir, "ready.json");
+    silent = Bun.listen({
+      hostname: "127.0.0.1",
+      port: 0,
+      socket: {
+        open() {
+          if (++connections !== 16) return;
+          // Renamed into place, so the script never reads a half-written file.
+          writeFileSync(`${ready}.part`, "{}");
+          renameSync(`${ready}.part`, ready);
+        },
+        data() {},
+      },
+    });
+    answering = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("ok") });
     const cases: [string, string[]][] = [
       ["http", []],
       ["https", []],
@@ -11282,14 +11306,24 @@ await section("Runner: an aborted fetch frees its slot at once, so requests queu
     ];
     for (const [scheme, extra] of cases) {
       connections = 0;
+      rmSync(ready, { force: true });
       const hung = `${scheme}://127.0.0.1:${silent.port}/`;
       writeFileSync(
         join(tmp, "slots.js"),
         [
           "const controllers = Array.from({ length: 20 }, () => new AbortController());",
           `const aborted = controllers.map((c) => fetch(${JSON.stringify(hung)}, { signal: c.signal }).then(() => "ok", (e) => e.name));`,
-          // Let the sixteen running requests connect and block before the aborts.
-          "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);",
+          // Wait, in 50 ms steps for at most 15 s (inside the last case's
+          // 20 s deadline), until the sixteen running requests have connected.
+          'const ready = "./signal/ready.json";',
+          "const waitStart = Date.now();",
+          "let connected = false;",
+          "for (const _ of Array.from({ length: 1000 })) {",
+          '  connected = await import(ready, { with: { type: "json" } }).then(() => true, () => false);',
+          "  if (connected || Date.now() - waitStart >= 15000) break;",
+          "  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);",
+          "}",
+          'if (!connected) console.log("not connected");',
           "for (const c of controllers) c.abort();",
           "console.log((await Promise.all(aborted)).every((r) => r === 'AbortError'));",
           "const started = Date.now();",
@@ -11298,7 +11332,7 @@ await section("Runner: an aborted fetch frees its slot at once, so requests queu
           "",
         ].join("\n"),
       );
-      const run = Bun.spawn([RUNNER, `--allow-net=127.0.0.1`, ...extra, join(tmp, "slots.js")], {
+      const run = Bun.spawn([RUNNER, `--allow-net=127.0.0.1`, `--allow-read=${signalDir}`, ...extra, join(tmp, "slots.js")], {
         stdout: "pipe",
         stderr: "pipe",
         timeout: 30_000,
@@ -11308,6 +11342,8 @@ await section("Runner: an aborted fetch frees its slot at once, so requests queu
       await run.exited;
       const lines = normalizeLineEndings(out).split("\n").slice(0, 2);
       const label = `${scheme} ${extra.join(" ")}`.trim();
+      if (lines[0] === "not connected")
+        throw new Error(`${label}: the sixteen running requests should have connected within 15 s before the aborts: ${connections} connections ${err}`);
       if (JSON.stringify(lines) !== JSON.stringify(["true", "200 true"]))
         throw new Error(`${label}: the request after the aborted ones should be answered at once: got ${JSON.stringify(lines)} ${err}`);
       if (connections !== 16)
@@ -11337,8 +11373,8 @@ await section("Runner: an aborted fetch frees its slot at once, so requests queu
     if (report.failed !== 16 || report.passed !== 1)
       throw new Error(`16 tests timed out on a silent server should leave the last test a slot, got ${report.passed}/${report.failed}: ${failures.join(", ")}`);
   } finally {
-    silent.stop(true);
-    answering.stop(true);
+    silent?.stop(true);
+    answering?.stop(true);
     clean(tmp);
   }
 });
