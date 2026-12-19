@@ -94,9 +94,8 @@ type
     function CachePath(const AProject, AArtifactPath: string): string;
     function DeepProject(const ATemporaryLength: Integer): string;
     function TemporaryPath(const AProject: string): string;
-    {$IFDEF MSWINDOWS}
-    function WindowsCreates(const ALength: Integer): Boolean;
-    {$ENDIF}
+    procedure ExpectWindowsCreates(const ALength: Integer;
+      const AExpected: Boolean);
     function NewStore(const ATransport: TFixtureTransport):
       TGocciaProviderPackageStore;
     function PackageAddress: TGocciaProviderAddress;
@@ -116,9 +115,7 @@ type
     procedure TestVerifyOnLoad;
     procedure TestMaterializesBelowADeepDirectory;
     procedure TestRefusesACachePathAtTheLengthLimit;
-    {$IFDEF MSWINDOWS}
     procedure TestRefusesWhatWindowsRefusesWithoutLongPaths;
-    {$ENDIF}
     procedure TestTransportPinsHostAndRefusesPrivateRanges;
     procedure TestTransportRefusesOtherURLs;
     procedure TestTransportWaitsNoLongerThanTheRunDeadline;
@@ -301,6 +298,9 @@ begin
     Skip('Without long paths the store takes and refuses the paths Windows does',
       TestRefusesWhatWindowsRefusesWithoutLongPaths,
       'set GOCCIA_EXPECT_NO_LONG_PATHS where the LongPathsEnabled policy is off');
+  {$ELSE}
+  Skip('Without long paths the store takes and refuses the paths Windows does',
+    TestRefusesWhatWindowsRefusesWithoutLongPaths, 'only Windows limits a path''s length');
   {$ENDIF}
   Test('The HTTP transport pins the host and refuses private ranges',
     TestTransportPinsHostAndRefusesPrivateRanges);
@@ -605,24 +605,31 @@ begin
   end;
 end;
 
-{$IFDEF MSWINDOWS}
-{ Whether Windows makes a file at the temporary path of a project whose
-  temporary is ALength characters long, its directories made first. }
-function TPackageStoreTests.WindowsCreates(const ALength: Integer): Boolean;
+{ Raises, naming the path and its length, unless the host makes a file at
+  the temporary path of a project whose temporary is ALength characters long
+  exactly when AExpected; its directories are made first. }
+procedure TPackageStoreTests.ExpectWindowsCreates(const ALength: Integer;
+  const AExpected: Boolean);
 var
   Path: string;
   Handle: THandle;
+  Created: Boolean;
 begin
   Path := TemporaryPath(DeepProject(ALength));
   Expect<Integer>(Length(Path)).ToBe(ALength);
-  Expect<Boolean>(ForceDirectories(ExtractFileDir(Path))).ToBe(True);
+  if not ForceDirectories(ExtractFileDir(Path)) then
+    raise Exception.Create('the directories of ' + Path + ' (' +
+      IntToStr(Length(Path)) + ' characters) could not be made');
   Handle := FileCreate(Path);
-  Result := Handle <> feInvalidHandle;
-  if Result then
+  Created := Handle <> feInvalidHandle;
+  if Created then
   begin
     FileClose(Handle);
     DeleteFile(Path);
   end;
+  if Created <> AExpected then
+    raise Exception.Create('the system ' + BoolToStr(Created, 'made', 'did not make') +
+      ' a file at ' + Path + ' (' + IntToStr(Length(Path)) + ' characters)');
 end;
 
 { With the policy off, the limit is the one Windows answers, not one the test
@@ -641,8 +648,8 @@ begin
   Expect<Integer>(HostPathLengthLimit).ToBe(260);
 
   { Windows itself: a file at 259 characters is made, at 260 it is not }
-  Expect<Boolean>(WindowsCreates(259)).ToBe(True);
-  Expect<Boolean>(WindowsCreates(260)).ToBe(False);
+  ExpectWindowsCreates(259, True);
+  ExpectWindowsCreates(260, False);
 
   { the store: 259 is written }
   Project := DeepProject(259);
@@ -679,8 +686,10 @@ begin
         Detail := E.Detail;
       end;
     end;
+    Expect<Boolean>(Pos(PACKAGE_KEY + ': native/', Message) = 1).ToBe(True);
     Expect<Boolean>(Pos(' could not be written to the package cache: its path ' +
       'is too long for this system', Message) > 0).ToBe(True);
+    Expect<Boolean>(Pos(CachePath(Project, 'native' + PathDelim), Detail) = 1).ToBe(True);
     Expect<Boolean>(Pos(' is 260 characters long; this system takes paths of ' +
       'at most 259 characters unless long paths are enabled (the ' +
       'LongPathsEnabled policy)', Detail) > 0).ToBe(True);
@@ -690,7 +699,6 @@ begin
     Transport.Free;
   end;
 end;
-{$ENDIF}
 
 procedure TPackageStoreTests.TestReusesVerifiedCacheWithoutNetwork;
 var

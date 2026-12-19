@@ -491,8 +491,10 @@ export function verifyReportEncoding(): void {
         got = `unreadable (${error instanceof Error ? error.message : String(error)})`;
       }
       if (result.exitCode !== 1 || got !== `Path not found: ${name}`) {
-        console.error(`GocciaRunner --output=json, a missing file's envelope ${locale ?? "with no locale variable"}: ` +
-          `expected ${JSON.stringify(`Path not found: ${name}`)}, got ${JSON.stringify(got)} (exit ${result.exitCode})`);
+        const label = locale === undefined ? "with no locale variable" : `under LC_ALL=${locale}`;
+        console.error(`GocciaRunner --output=json, a missing file's envelope ${label}: ` +
+          `expected ${JSON.stringify(`Path not found: ${name}`)}, got ${JSON.stringify(got)} ` +
+          `(exit ${result.exitCode}, stderr ${result.stderr.toString().slice(0, 300)})`);
         failures++;
       }
     }
