@@ -236,23 +236,16 @@ var
   Func: TGocciaCoverageFunction;
   Branch: TGocciaCoverageBranch;
   Decl, BranchLoc: TGocciaCoverageLoc;
-
-  procedure AddLine(const ALine: string);
-  begin
-    Output.Append(ALine);
-    Output.Append(sLineBreak);
-  end;
-
 begin
-  Output := TStringBuffer.Create(4096);
-  AddLine('TN:');
+  Output := TStringBuffer.Create;
+  Output.AppendLine('TN:');
 
   for Pair in ATracker.Files do
   begin
     FileCov := Pair.Value;
     { SF: carries the canonical key — repo-relative with '/' separators,
       which is what Codecov matches against and what genhtml resolves. }
-    AddLine('SF:' + FileCov.FileName);
+    Output.AppendLine('SF:' + FileCov.FileName);
     SrcMap := ATracker.GetSourceMap(FileCov.FileName);
 
     { functions: the declaration's line and the name, in Istanbul's order }
@@ -262,14 +255,14 @@ begin
       Func := FileCov.Functions[FunctionOrder[I]];
       Decl := TranslateLoc(SrcMap, Func.Decl);
       { the name is concatenated, not formatted: Format converts a string argument to the process code page }
-      AddLine('FN:' + IntToStr(Decl.StartLine) + ',' + FunctionName(Func, I));
+      Output.AppendLine('FN:' + IntToStr(Decl.StartLine) + ',' + FunctionName(Func, I));
     end;
-    AddLine(Format('FNF:%d', [FileCov.FunctionsFound]));
-    AddLine(Format('FNH:%d', [FileCov.FunctionsHit]));
+    Output.AppendLine(Format('FNF:%d', [FileCov.FunctionsFound]));
+    Output.AppendLine(Format('FNH:%d', [FileCov.FunctionsHit]));
     for I := 0 to High(FunctionOrder) do
     begin
       Func := FileCov.Functions[FunctionOrder[I]];
-      AddLine('FNDA:' + IntToStr(Func.HitCount) + ',' + FunctionName(Func, I));
+      Output.AppendLine('FNDA:' + IntToStr(Func.HitCount) + ',' + FunctionName(Func, I));
     end;
 
     { lines: each line a statement starts on, with the most hits among those statements }
@@ -277,12 +270,12 @@ begin
     LinesHitCount := 0;
     for I := 0 to High(Lines) do
     begin
-      AddLine(Format('DA:%d,%d', [Lines[I].Line, Lines[I].HitCount]));
+      Output.AppendLine(Format('DA:%d,%d', [Lines[I].Line, Lines[I].HitCount]));
       if Lines[I].HitCount > 0 then
         Inc(LinesHitCount);
     end;
-    AddLine(Format('LF:%d', [Length(Lines)]));
-    AddLine(Format('LH:%d', [LinesHitCount]));
+    Output.AppendLine(Format('LF:%d', [Length(Lines)]));
+    Output.AppendLine(Format('LH:%d', [LinesHitCount]));
 
     { branches: BRDA:<line of the branch>,<branch's key in the map>,<path>,<hits> }
     BranchOrder := FileCov.BranchOrder;
@@ -291,12 +284,12 @@ begin
       Branch := FileCov.Branches[BranchOrder[I]];
       BranchLoc := TranslateLoc(SrcMap, Branch.Loc);
       for J := 0 to High(Branch.HitCounts) do
-        AddLine(Format('BRDA:%d,%d,%d,%d',
+        Output.AppendLine(Format('BRDA:%d,%d,%d,%d',
           [BranchLoc.StartLine, I, J, Branch.HitCounts[J]]));
     end;
-    AddLine(Format('BRF:%d', [FileCov.BranchesFound]));
-    AddLine(Format('BRH:%d', [FileCov.BranchesHit]));
-    AddLine('end_of_record');
+    Output.AppendLine(Format('BRF:%d', [FileCov.BranchesFound]));
+    Output.AppendLine(Format('BRH:%d', [FileCov.BranchesHit]));
+    Output.AppendLine('end_of_record');
   end;
 
   WriteHostOutputText(AOutputPath, Output.ToString);
@@ -462,7 +455,8 @@ begin
 
   Buf.Append(#10'}' + #10);
 
-  WriteHostOutputText(AOutputPath, Buf.ToString);
+  { each line ended by the platform's line break, as the LCOV report's are }
+  WriteHostOutputText(AOutputPath, LFToNativeLineBreaks(Buf.ToString));
 end;
 
 end.

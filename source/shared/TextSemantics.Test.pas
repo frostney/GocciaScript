@@ -30,6 +30,8 @@ type
     procedure TestNewlineNormalization;
     procedure TestSourceTextFallsBackAfterMutation;
     procedure TestUTF8ConversionsRoundTripASCIIAndNonASCII;
+    procedure TestSourceLineTextComesFromTheText;
+    procedure TestLFToNativeLineBreaks;
   public
     procedure SetupTests; override;
   end;
@@ -68,6 +70,10 @@ begin
     TestSourceTextFallsBackAfterMutation);
   Test('UTF-8 conversions round-trip ASCII and non-ASCII text',
     TestUTF8ConversionsRoundTripASCIIAndNonASCII);
+  Test('A source line comes from the kept text, split as the list was',
+    TestSourceLineTextComesFromTheText);
+  Test('LFToNativeLineBreaks gives each LF the platform line break',
+    TestLFToNativeLineBreaks);
 end;
 
 procedure TTextSemanticsTests.TestTrimECMAScriptWhitespace;
@@ -452,6 +458,54 @@ begin
   finally
     Lines.Free;
   end;
+end;
+
+{ #2893: a code frame's line is the text's, whatever the process code page made of the AnsiString item }
+procedure TTextSemanticsTests.TestSourceLineTextComesFromTheText;
+const
+  CAFE = 'caf'#$00E9;
+  MIDDLE = #$4E2D' '#$D83D#$DE00;
+var
+  Lines, Copied: TStringList;
+begin
+  Lines := CreateECMAScriptSourceLines('a'#$2028 + CAFE + #13#10 + MIDDLE + #13'end'#10);
+  try
+    Expect<Integer>(Lines.Count).ToBe(5);
+    Expect<string>(SourceLineText(Lines, 0)).ToBe('a');
+    Expect<string>(SourceLineText(Lines, 1)).ToBe(CAFE);
+    Expect<string>(SourceLineText(Lines, 2)).ToBe(MIDDLE);
+    Expect<string>(SourceLineText(Lines, 3)).ToBe('end');
+    Expect<string>(SourceLineText(Lines, 4)).ToBe('');
+    { a copy splits as the original did }
+    Copied := CopySourceLines(Lines);
+    try
+      Expect<string>(SourceLineText(Copied, 1)).ToBe(CAFE);
+    finally
+      Copied.Free;
+    end;
+    { a list changed since gives its items }
+    Lines[0] := 'b';
+    Expect<string>(SourceLineText(Lines, 0)).ToBe('b');
+  finally
+    Lines.Free;
+  end;
+  { CreateTextLines does not split at U+2028 }
+  Lines := CreateTextLines('a'#$2028 + CAFE + #10 + MIDDLE);
+  try
+    Expect<Integer>(Lines.Count).ToBe(2);
+    Expect<string>(SourceLineText(Lines, 0)).ToBe('a'#$2028 + CAFE);
+    Expect<string>(SourceLineText(Lines, 1)).ToBe(MIDDLE);
+  finally
+    Lines.Free;
+  end;
+end;
+
+procedure TTextSemanticsTests.TestLFToNativeLineBreaks;
+begin
+  Expect<string>(LFToNativeLineBreaks('')).ToBe('');
+  Expect<string>(LFToNativeLineBreaks('caf'#$00E9)).ToBe('caf'#$00E9);
+  Expect<string>(LFToNativeLineBreaks('{'#10'  "'#$4E2D'"'#10'}'#10)).ToBe(
+    '{' + sLineBreak + '  "'#$4E2D'"' + sLineBreak + '}' + sLineBreak);
 end;
 
 procedure TTextSemanticsTests.TestUTF8ConversionsRoundTripASCIIAndNonASCII;

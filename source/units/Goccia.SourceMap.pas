@@ -77,6 +77,7 @@ implementation
 uses
   HostOutputFiles,
   StringBuffer,
+  TextEncoding,
 
   Goccia.Base64,
   Goccia.JSON.Utils,
@@ -437,17 +438,10 @@ end;
 
 // Inline source map as a data URI comment
 function TGocciaSourceMap.ToInlineComment: string;
-var
-  JSON: string;
-  JSONBytes: TBytes;
-  I: Integer;
 begin
-  JSON := ToJSON;
-  SetLength(JSONBytes, Length(JSON));
-  for I := 1 to Length(JSON) do
-    JSONBytes[I - 1] := Ord(JSON[I]);
+  { the JSON's UTF-8 bytes, as the URI's charset says }
   Result := '//# sourceMappingURL=data:application/json;charset=utf-8;base64,' +
-    EncodeBase64Standard(JSONBytes);
+    EncodeBase64Standard(EncodeUTF8WithReplacement(ToJSON));
 end;
 
 end.

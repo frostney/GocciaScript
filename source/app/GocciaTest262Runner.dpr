@@ -2188,12 +2188,9 @@ begin
       Lines.Add('  }');
     end;
     Lines.Add('}');
-    ReportText := TStringBuffer.Create(65536);
+    ReportText := TStringBuffer.Create;
     for I := 0 to Lines.Count - 1 do
-    begin
-      ReportText.Append(Lines[I]);
-      ReportText.Append(sLineBreak);
-    end;
+      ReportText.AppendLine(Lines[I]);
     WriteHostOutputText(FOptions.OutputPath, ReportText.ToString);
   finally
     ReportedCategories.Free;

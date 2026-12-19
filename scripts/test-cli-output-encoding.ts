@@ -286,6 +286,8 @@ export function verifySourceInputEncoding(): void {
 export function verifyReportEncoding(): void {
   const locales = process.platform === "win32" ? [undefined] : [undefined, "C.UTF-8", "C", "en_US.ISO-8859-1"];
   const utf8 = new TextDecoder("utf-8", { fatal: true });
+  // a captured line ends as the console's lines do
+  const EOL = process.platform === "win32" ? "\r\n" : "\n";
   const tmp = mkdtemp("goccia-report-encoding-");
   let failures = 0;
   try {
@@ -303,6 +305,10 @@ export function verifyReportEncoding(): void {
     write("calls.js", 'const café = (n) => [n, n + 1, n + 2].map((x) => x * 2).join();\n' +
       'const named = { 中ü(x) { return café(x); } };\n' +
       'for (const i of Array.from({ length: 20000 }, (_, k) => k)) named.中ü(i);\n');
+    // its console line goes to stderr, out of the report on stdout, and its error's code frame keeps the source line
+    write("bench-fail.js", 'console.log("café");\nthrow new Error("échec 中");\n');
+    // coverage names an arrow function nothing, so the fixture declares its function
+    write("named.js", "function café() { return 1; }\ncafé();\n");
     write("view.jsx", 'const h = (tag, props, ...kids) => kids.join("");\nconsole.log(<p>ü 中 😀</p>);\n');
     const suite = join(tmp, "suite");
     mkdirSync(join(suite, "harness"), { recursive: true });
@@ -316,7 +322,7 @@ export function verifyReportEncoding(): void {
     const named = (name: string) => !name.startsWith("<");
     const cases: [string, string[], Read, (text: string) => unknown, unknown][] = [
       ["GocciaRunner --output=json, stdout", [RUNNER, "--output=json", "out.js"], { stdout: true },
-        (t) => [JSON.parse(t).stdout, JSON.parse(t).stderr], ["café ü 中 😀\n", "é 中\n"]],
+        (t) => [JSON.parse(t).stdout, JSON.parse(t).stderr], ["café ü 中 😀" + EOL, "é 中" + EOL]],
       ["GocciaRunner --output=json, error.message", [RUNNER, "--output=json", "err.js"], { stdout: true },
         (t) => JSON.parse(t).error.message, "pas trouvé: 中"],
       ["GocciaRunner --output=compact-json, output", [RUNNER, "--output=compact-json", "err.js"], { stdout: true },
@@ -324,6 +330,9 @@ export function verifyReportEncoding(): void {
       ["GocciaTestRunner --output=json, failedTests", [TESTRUNNER, "-P", "--output=json", "names.test.js"],
         { stdout: true }, (t) => JSON.parse(t).results[0].failedTests,
         ['Test "中 fails" in suite "café": Expected é to be ü']],
+      ["GocciaTestRunner --output=compact-json, failedTests",
+        [TESTRUNNER, "-P", "--output=compact-json", "names.test.js"], { stdout: true },
+        (t) => JSON.parse(t).results[0].failedTests, ['Test "中 fails" in suite "café": Expected é to be ü']],
       ["GocciaTestRunner --output=<file>", [TESTRUNNER, "-P", "--no-progress", "--output=tests.json", "names.test.js"],
         { file: "tests.json" }, (t) => JSON.parse(t).results[0].failedTests,
         ['Test "中 fails" in suite "café": Expected é to be ü']],
@@ -336,8 +345,28 @@ export function verifyReportEncoding(): void {
         [BENCHRUNNER, "--no-progress", "--format", "json", "--output=bench.json", "bench.js"], { file: "bench.json" },
         (t) => [JSON.parse(t).files[0].benchmarks[0].suite, JSON.parse(t).files[0].benchmarks[0].name],
         ["café", "ü and 中"]],
+      ["GocciaBenchmarkRunner --format compact-json", [BENCHRUNNER, "--no-progress", "--format", "compact-json", "bench.js"],
+        { stdout: true }, (t) => [JSON.parse(t).files[0].benchmarks[0].suite, JSON.parse(t).files[0].benchmarks[0].name],
+        ["café", "ü and 中"]],
+      ["GocciaBenchmarkRunner --format json, a failure's code frame",
+        [BENCHRUNNER, "--no-progress", "--format", "json", "bench-fail.js"], { stdout: true },
+        (t) => {
+          const file = JSON.parse(t).files[0];
+          const error: string = file.benchmarks?.[0]?.error ?? file.error?.message ?? "";
+          return error.split(/\r?\n/).filter((line) => line.includes("échec")).map((line) => line.replace(/^.*\| /, ""));
+        },
+        ["Error: échec 中", 'throw new Error("échec 中");']],
       ["GocciaBenchmarkRunner --format csv", [BENCHRUNNER, "--no-progress", "--format", "csv", "bench.js"],
         { stdout: true }, (t) => t.split(/\r?\n/)[1]?.split(",").slice(1, 3), ["café", "ü and 中"]],
+      ["GocciaRunner --coverage-format=json",
+        [RUNNER, "--compat-function", "--coverage", "--coverage-format=json", "--coverage-output=cov.json", "named.js"],
+        { file: "cov.json" },
+        (t) => Object.values(JSON.parse(t) as Record<string, { fnMap: Record<string, { name: string }> }>)
+          .flatMap((f) => Object.values(f.fnMap).map((m) => m.name)), ["café"]],
+      ["GocciaRunner --coverage-format=lcov",
+        [RUNNER, "--compat-function", "--coverage", "--coverage-format=lcov", "--coverage-output=cov.lcov", "named.js"],
+        { file: "cov.lcov" }, (t) => t.split(/\r?\n/).filter((line) => /^FN(DA)?:/.test(line)),
+        ["FN:1,café", "FNDA:1,café"]],
       ["GocciaRunner --profile=all --profile-output=<file>",
         [RUNNER, "--profile=all", "--profile-output=profile.json", "calls.js"], { file: "profile.json" },
         (t) => JSON.parse(t).functions.map((f: { name: string }) => f.name).filter(named).sort(),

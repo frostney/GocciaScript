@@ -32,7 +32,7 @@ type
     method's line, without the prefix the console gave it, on its own stream }
   TGocciaConsoleCapture = class
   private
-    { each line ended by sLineBreak; a TStringList would hold them in the process code page, and lose what it lacks }
+    { each line ended by sLineBreak (AppendLine); a TStringList would hold them in the process code page, and lose what it lacks }
     FOutputLines: TStringBuffer;
     FStdoutLines: TStringBuffer;
     FStderrLines: TStringBuffer;
@@ -43,6 +43,8 @@ type
     { the console's lines go to the capture (a JSON report), are dropped (--silent), or go to stdout; and to the
       --log file through LogLine when it is open }
     Capturing, Silent: Boolean;
+    { every printed line on stderr, whatever its method: a structured report owns stdout }
+    ToStderr: Boolean;
     LogLine: procedure(const AMethod, ALine: string) of object;
     procedure Emit(const AMethod, ALine: UnicodeString);
     constructor Create;
@@ -231,12 +233,6 @@ begin
   FStderrLines := TStringBuffer.Create;
 end;
 
-procedure AddLine(var ALines: TStringBuffer; const ALine: string);
-begin
-  ALines.Append(ALine);
-  ALines.Append(sLineBreak);
-end;
-
 function UnformatLine(const AMethod, ALine: string): string;
 var
   Prefix: string;
@@ -273,11 +269,11 @@ begin
     escape as \uD800 }
   Method := AMethod;
   Line := ToWellFormedUTF16(ALine);
-  AddLine(FOutputLines, Line);
+  FOutputLines.AppendLine(Line);
   if ConsoleMethodWritesToStderr(Method) then
-    AddLine(FStderrLines, UnformatLine(Method, Line))
+    FStderrLines.AppendLine(UnformatLine(Method, Line))
   else
-    AddLine(FStdoutLines, UnformatLine(Method, Line));
+    FStdoutLines.AppendLine(UnformatLine(Method, Line));
 end;
 
 { --silent }
@@ -294,7 +290,7 @@ begin
   if Capturing then
     CaptureOutput(AMethod, ALine)
   else if not Silent then
-    WriteConsoleLine(ConsoleMethodWritesToStderr(string(AMethod)), ALine);
+    WriteConsoleLine(ToStderr or ConsoleMethodWritesToStderr(string(AMethod)), ALine);
 end;
 
 procedure TGocciaConsoleCapture.PrintWarning(const AMessage, ASuggestion: UnicodeString;

@@ -119,6 +119,19 @@ const
     'max_sample_ms', 'summary_scope', 'boxplot_scope', 'relative_median',
     'relative_low', 'relative_high', 'relative_inconclusive', 'error');
 
+  { the width of a benchmark's name column in the console and text formats }
+  NAME_COLUMN_WIDTH = 30;
+  PLUS_MINUS = #$00B1;
+
+{ AName padded with spaces to the name column. The report's texts are appended rather than formatted: Format converts
+  a string argument, and the format string itself, to the process code page. }
+function PadName(const AName: string): string;
+begin
+  Result := AName;
+  if Length(Result) < NAME_COLUMN_WIDTH then
+    Result := Result + StringOfChar(' ', NAME_COLUMN_WIDTH - Length(Result));
+end;
+
 function JoinCSVFields(const AFields: TBenchmarkCSVFields): string;
 var
   Field: TBenchmarkCSVField;
@@ -297,7 +310,7 @@ end;
 constructor TBenchmarkReporter.Create;
 begin
   inherited Create;
-  FOutput := TStringBuffer.Create(4096);
+  FOutput := TStringBuffer.Create;
   FFormat := brfConsole;
   FFileCount := 0;
   FWallClockDurationNanoseconds := 0;
@@ -309,8 +322,7 @@ end;
 
 procedure TBenchmarkReporter.AddLine(const ALine: string);
 begin
-  FOutput.Append(ALine);
-  FOutput.Append(sLineBreak);
+  FOutput.AppendLine(ALine);
 end;
 
 function TBenchmarkReporter.GetFileResult(AIndex: Integer): TBenchmarkFileResult;
@@ -388,10 +400,8 @@ begin
       if (AFile.Entries[I].BoxplotScope = Scope) and
         (AFile.Entries[I].Error = '') and
         (AFile.Entries[I].SampleCount > 0) then
-        AddLine(SysUtils.Format('%s  %-30s %s',
-          [AIndent, BenchmarkDisplayName(AFile.Entries[I]),
-           BuildInterquartileBar(AFile.Entries[I], MinimumSample,
-             MaximumSample)]));
+        AddLine(AIndent + '  ' + PadName(BenchmarkDisplayName(AFile.Entries[I])) + ' ' +
+          BuildInterquartileBar(AFile.Entries[I], MinimumSample, MaximumSample));
     AddLine(SysUtils.Format('%s  %s .. %s (p99)',
       [AIndent, FormatSampleTime(MinimumSample),
        FormatSampleTime(MaximumSample)]));
@@ -437,15 +447,11 @@ begin
         AFile.Entries[FastestIndex], False, Ratio, LowRatio, HighRatio,
         Inconclusive);
       if Inconclusive then
-        AddLine(SysUtils.Format(
-          '%s  %6.2fx median (%.2fx..%.2fx IQR; inconclusive)  %s',
-          [AIndent, Ratio, LowRatio, HighRatio,
-           BenchmarkDisplayName(AFile.Entries[CandidateIndex])]))
+        AddLine(AIndent + SysUtils.Format('  %6.2fx median (%.2fx..%.2fx IQR; inconclusive)  ',
+          [Ratio, LowRatio, HighRatio]) + BenchmarkDisplayName(AFile.Entries[CandidateIndex]))
       else
-        AddLine(SysUtils.Format(
-          '%s  %6.2fx faster (%.2fx..%.2fx IQR)        %s',
-          [AIndent, Ratio, LowRatio, HighRatio,
-           BenchmarkDisplayName(AFile.Entries[CandidateIndex])]));
+        AddLine(AIndent + SysUtils.Format('  %6.2fx faster (%.2fx..%.2fx IQR)        ',
+          [Ratio, LowRatio, HighRatio]) + BenchmarkDisplayName(AFile.Entries[CandidateIndex]));
     end;
   end;
 end;
@@ -505,13 +511,14 @@ begin
       end;
 
       if Entry.Error <> '' then
-        AddLine(SysUtils.Format('    %-30s  ERROR: %s', [Entry.Name, Entry.Error]))
+        AddLine('    ' + PadName(Entry.Name) + '  ERROR: ' + Entry.Error)
       else if Entry.VariancePercentage > 0 then
-        AddLine(SysUtils.Format('    %-30s  %12s ops/sec  ±%5.2f%%  %10.4f ms/op  (%d iterations)',
-          [Entry.Name, FormatOpsPerSec(Entry.OpsPerSec), Entry.VariancePercentage, Entry.MeanMs, Entry.Iterations]))
+        AddLine('    ' + PadName(Entry.Name) + SysUtils.Format('  %12s ops/sec  ', [FormatOpsPerSec(Entry.OpsPerSec)]) +
+          PLUS_MINUS + SysUtils.Format('%5.2f%%  %10.4f ms/op  (%d iterations)',
+          [Entry.VariancePercentage, Entry.MeanMs, Entry.Iterations]))
       else
-        AddLine(SysUtils.Format('    %-30s  %12s ops/sec  %10.4f ms/op  (%d iterations)',
-          [Entry.Name, FormatOpsPerSec(Entry.OpsPerSec), Entry.MeanMs, Entry.Iterations]));
+        AddLine('    ' + PadName(Entry.Name) + SysUtils.Format('  %12s ops/sec  %10.4f ms/op  (%d iterations)',
+          [FormatOpsPerSec(Entry.OpsPerSec), Entry.MeanMs, Entry.Iterations]));
 
       if (Entry.Error = '') and (Entry.MinOpsPerSec > 0) and (Entry.MaxOpsPerSec > 0) then
         AddLine(SysUtils.Format('    %-30s  range: %s .. %s ops/sec',
@@ -578,18 +585,17 @@ begin
       Entry := FFiles[F].Entries[E];
 
       if Entry.Error <> '' then
-        AddLine(SysUtils.Format('%s > %s: ERROR: %s', [Entry.Suite, Entry.Name, Entry.Error]))
+        AddLine(Entry.Suite + ' > ' + Entry.Name + ': ERROR: ' + Entry.Error)
       else
       begin
         if Entry.VariancePercentage > 0 then
-          Line := SysUtils.Format('%s > %s: %s ops/sec ±%.2f%% (%.4f ms/op, %d iterations, range %s..%s)',
-            [Entry.Suite, Entry.Name, FormatOpsPerSec(Entry.OpsPerSec),
-             Entry.VariancePercentage, Entry.MeanMs, Entry.Iterations,
+          Line := Entry.Suite + ' > ' + Entry.Name + ': ' + FormatOpsPerSec(Entry.OpsPerSec) + ' ops/sec ' +
+            PLUS_MINUS + SysUtils.Format('%.2f%% (%.4f ms/op, %d iterations, range %s..%s)',
+            [Entry.VariancePercentage, Entry.MeanMs, Entry.Iterations,
              FormatOpsPerSec(Entry.MinOpsPerSec), FormatOpsPerSec(Entry.MaxOpsPerSec)])
         else
-          Line := SysUtils.Format('%s > %s: %s ops/sec (%.4f ms/op, %d iterations)',
-            [Entry.Suite, Entry.Name, FormatOpsPerSec(Entry.OpsPerSec),
-             Entry.MeanMs, Entry.Iterations]);
+          Line := Entry.Suite + ' > ' + Entry.Name + ': ' + FormatOpsPerSec(Entry.OpsPerSec) +
+            SysUtils.Format(' ops/sec (%.4f ms/op, %d iterations)', [Entry.MeanMs, Entry.Iterations]);
 
         if Entry.SetupMs > 0 then
           Line := Line + SysUtils.Format(' setup=%.4fms', [Entry.SetupMs]);

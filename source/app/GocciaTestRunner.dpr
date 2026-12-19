@@ -1361,12 +1361,6 @@ var
   Duration: Int64;
   ErrorInfo: TCLIJSONErrorInfo;
 
-  procedure AddLine(const ALine: string);
-  begin
-    Lines.Append(ALine);
-    Lines.Append(sLineBreak);
-  end;
-
   procedure WriteFiles(const AName: string; ATrailingComma: Boolean);
   var
     J, K: Integer;
@@ -1374,7 +1368,7 @@ var
     Timing: TCLIJSONTiming;
     ErrorInfo: TCLIJSONErrorInfo;
   begin
-    AddLine(Format('  "%s": [', [AName]));
+    Lines.AppendLine(Format('  "%s": [', [AName]));
     for K := 0 to High(FResults) do
     begin
       FailedList := '';
@@ -1409,12 +1403,12 @@ var
         ']}';
       if K < High(FResults) then
         Entry := Entry + ',';
-      AddLine(Entry);
+      Lines.AppendLine(Entry);
     end;
     if ATrailingComma then
-      AddLine('  ],')
+      Lines.AppendLine('  ],')
     else
-      AddLine('  ]');
+      Lines.AppendLine('  ]');
   end;
 
 begin
@@ -1440,46 +1434,46 @@ begin
     Inc(Failed);
     Inc(RunTests);
   end;
-  Lines := TStringBuffer.Create(4096);
-  AddLine('{');
+  Lines := TStringBuffer.Create;
+  Lines.AppendLine('{');
   if not ACompact then
-    AddLine('  ' + BuildCLIBuildJSON + ',');
-  AddLine(Format('  "ok": %s,', [IfThen((Failed = 0) and (SuiteErrors = 0), 'true', 'false')]));
+    Lines.AppendLine('  ' + BuildCLIBuildJSON + ',');
+  Lines.AppendLine(Format('  "ok": %s,', [IfThen((Failed = 0) and (SuiteErrors = 0), 'true', 'false')]));
   if not ACompact then
   begin
-    AddLine('  "stdout": "",');
-    AddLine('  "stderr": "",');
+    Lines.AppendLine('  "stdout": "",');
+    Lines.AppendLine('  "stderr": "",');
   end;
-  AddLine('  ' + BuildCLIOutputJSON('') + ',');
+  Lines.AppendLine('  ' + BuildCLIOutputJSON('') + ',');
   if FFinalizationError = '' then
-    AddLine('  "error": null,')
+    Lines.AppendLine('  "error": null,')
   else
   begin
     ErrorInfo := DefaultCLIJSONErrorInfo;
     ErrorInfo.Message := FFinalizationError;
-    AddLine('  "error": ' + BuildCLIErrorObjectJSON(ErrorInfo) + ',');
+    Lines.AppendLine('  "error": ' + BuildCLIErrorObjectJSON(ErrorInfo) + ',');
   end;
-  AddLine(Format('  "jobCount": %d,', [FJobCount]));
-  AddLine(Format('  "totalFiles": %d,', [Length(FResults)]));
-  AddLine(Format('  "totalTests": %d,', [RunTests]));
-  AddLine(Format('  "passed": %d,', [Passed]));
-  AddLine(Format('  "failed": %d,', [Failed]));
-  AddLine(Format('  "skipped": %d,', [Skipped]));
-  AddLine(Format('  "suiteErrors": %d,', [SuiteErrors]));
-  AddLine(Format('  "assertions": %d,', [Assertions]));
-  AddLine(Format('  "durationNanoseconds": %d,', [Duration]));
-  AddLine('  "lexTimeNanoseconds": 0,');
-  AddLine('  "parseTimeNanoseconds": 0,');
-  AddLine(Format('  "compileTimeNanoseconds": %d,', [ATiming.CompileTimeNanoseconds]));
-  AddLine(Format('  "executeTimeNanoseconds": %d,', [ATiming.ExecuteTimeNanoseconds]));
-  AddLine(Format('  "totalEngineNanoseconds": %d,', [ATiming.TotalTimeNanoseconds]));
-  AddLine('  ' + BuildCLITimingJSON(ATiming) + ',');
+  Lines.AppendLine(Format('  "jobCount": %d,', [FJobCount]));
+  Lines.AppendLine(Format('  "totalFiles": %d,', [Length(FResults)]));
+  Lines.AppendLine(Format('  "totalTests": %d,', [RunTests]));
+  Lines.AppendLine(Format('  "passed": %d,', [Passed]));
+  Lines.AppendLine(Format('  "failed": %d,', [Failed]));
+  Lines.AppendLine(Format('  "skipped": %d,', [Skipped]));
+  Lines.AppendLine(Format('  "suiteErrors": %d,', [SuiteErrors]));
+  Lines.AppendLine(Format('  "assertions": %d,', [Assertions]));
+  Lines.AppendLine(Format('  "durationNanoseconds": %d,', [Duration]));
+  Lines.AppendLine('  "lexTimeNanoseconds": 0,');
+  Lines.AppendLine('  "parseTimeNanoseconds": 0,');
+  Lines.AppendLine(Format('  "compileTimeNanoseconds": %d,', [ATiming.CompileTimeNanoseconds]));
+  Lines.AppendLine(Format('  "executeTimeNanoseconds": %d,', [ATiming.ExecuteTimeNanoseconds]));
+  Lines.AppendLine(Format('  "totalEngineNanoseconds": %d,', [ATiming.TotalTimeNanoseconds]));
+  Lines.AppendLine('  ' + BuildCLITimingJSON(ATiming) + ',');
   if not ACompact then
-    AddLine('  ' + BuildCLIMemoryJSON(AMemory) + ',');
-  AddLine('  ' + BuildCLIWorkersJSON(FJobCount, FJobCount) + ',');
+    Lines.AppendLine('  ' + BuildCLIMemoryJSON(AMemory) + ',');
+  Lines.AppendLine('  ' + BuildCLIWorkersJSON(FJobCount, FJobCount) + ',');
   WriteFiles('files', True);
   WriteFiles('results', False);
-  AddLine('}');
+  Lines.AppendLine('}');
   { UTF-8 under every locale, on standard output as in a file }
   if AFileName = '' then
     WriteUTF8(Output, Lines.ToString)

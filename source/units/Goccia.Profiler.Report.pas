@@ -28,6 +28,7 @@ uses
   HostOutputFiles,
   NumericText,
   StringBuffer,
+  TextSemantics,
   TimingUtils,
 
   Goccia.Bytecode.OpCodeNames,
@@ -446,7 +447,8 @@ begin
 
   Buf.Append(#10'}' + #10);
 
-  WriteHostOutputText(AOutputPath, Buf.ToString);
+  { each line ended by the platform's line break, as the collapsed stacks' are }
+  WriteHostOutputText(AOutputPath, LFToNativeLineBreaks(Buf.ToString));
 end;
 
 { Collapsed Stack Export (Flame Graph) }
@@ -459,15 +461,14 @@ var
   Pair: TBaseMap<string, Int64>.TKeyValuePair;
   Microseconds: Int64;
 begin
-  Output := TStringBuffer.Create(4096);
+  Output := TStringBuffer.Create;
   if not AProfiler.Deterministic then
     for Pair in AProfiler.CollapsedStacks do
     begin
       Microseconds := Pair.Value div 1000;
       if Microseconds > 0 then
       begin
-        Output.Append(Pair.Key + ' ' + IntToStr(Microseconds));
-        Output.Append(sLineBreak);
+        Output.AppendLine(Pair.Key + ' ' + IntToStr(Microseconds));
       end;
     end;
   WriteHostOutputText(AOutputPath, Output.ToString);

@@ -165,23 +165,27 @@ var
   LineBreakHex: string;
 begin
   Path := UniqueTempFileName('goccia-console-streams-');
-  AssignFile(F, Path);
-  Rewrite(F);
+  { the file goes whatever fails on the way }
   try
-    SetTextCodePage(F, CP_ASCII);
-    WriteUTF8(F, UnicodeString('caf'#$00E9' '));
-    WriteUTF8Line(F, UnicodeString(#$4E2D' '#$D83D#$DE00' '#$D800));
-    CodePageAfter := TextRec(F).CodePage;
+    AssignFile(F, Path);
+    Rewrite(F);
+    try
+      SetTextCodePage(F, CP_ASCII);
+      WriteUTF8(F, UnicodeString('caf'#$00E9' '));
+      WriteUTF8Line(F, UnicodeString(#$4E2D' '#$D83D#$DE00' '#$D800));
+      CodePageAfter := TextRec(F).CodePage;
+    finally
+      CloseFile(F);
+    end;
+    Stream := TFileStream.Create(Path, fmOpenRead);
+    try
+      SetLength(Bytes, Stream.Size);
+      if Length(Bytes) > 0 then
+        Stream.ReadBuffer(Bytes[0], Length(Bytes));
+    finally
+      Stream.Free;
+    end;
   finally
-    CloseFile(F);
-  end;
-  Stream := TFileStream.Create(Path, fmOpenRead);
-  try
-    SetLength(Bytes, Stream.Size);
-    if Length(Bytes) > 0 then
-      Stream.ReadBuffer(Bytes[0], Length(Bytes));
-  finally
-    Stream.Free;
     DeleteFile(Path);
   end;
   {$IFDEF MSWINDOWS}
