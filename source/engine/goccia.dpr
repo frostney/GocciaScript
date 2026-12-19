@@ -816,7 +816,9 @@ begin
   except
     on E: Exception do
     begin
-      if E is ECompileStopped then ExitOnSpentLimit(TimeoutMs, MaxInstr);
+      { the run's limits stopped the parse, or its deadline passed before the parse failed on its own: the limit's
+        exit, as RecordCompileFailure reports such a failure (the look reads the clock) }
+      if (E is ECompileStopped) or CompileStopDue(True) then ExitOnSpentLimit(TimeoutMs, MaxInstr);
       WriteLn('parse error: ', E.Message);
       Halt(2);
     end;
@@ -851,7 +853,7 @@ begin
   except
     on E: Exception do
     begin
-      if E is ECompileStopped then ExitOnSpentLimit(TimeoutMs, MaxInstr);
+      if (E is ECompileStopped) or CompileStopDue(True) then ExitOnSpentLimit(TimeoutMs, MaxInstr);
       WriteLn('compile error: ', E.Message);
       Halt(3);
     end;

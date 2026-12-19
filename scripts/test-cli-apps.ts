@@ -21086,15 +21086,23 @@ function unlimitedMs(bin: string, args: string[], cwd: string): number {
 // fixed time and no process launch. The set-up both times hold (the configuration, the engine's creation and boot) is
 // a few milliseconds: the stopped run's time is that set-up and the limit, and the bound leaves half the rest of the
 // whole run's time above the limit, hundreds of milliseconds. The fraction puts the limit inside the pass: past the
-// newline normalization and split, which take about a third of a file of one long token.
-function expectEarlyStop(label: string, bin: string, args: string[], cwd: string, fraction: number): void {
-  const wholeMs = unlimitedMs(bin, args, cwd);
-  const limitMs = Math.max(50, Math.ceil(wholeMs * fraction));
-  const boundMs = limitMs + (wholeMs - limitMs) / 2;
-  const stopped = timedRun(bin, [...args, `--timeout=${limitMs}ms`], cwd);
-  if (stopped.exitCode !== 1 || stopped.json.error?.type !== "TimeoutError" || String(stopped.json.stdout ?? "").includes("RAN") ||
-      !(stopped.ms < boundMs))
-    throw new Error(`${label}: a front end past --timeout=${limitMs}ms should stop within ${Math.round(boundMs)} ms (the whole run takes ${Math.round(wholeMs)} ms), got ${Math.round(stopped.ms)} ms (exit ${stopped.exitCode}) ${JSON.stringify(stopped.json.error)}`);
+// newline normalization and split, which take about a third of a file of one long token. `share` is how far the bound
+// lies from the limit toward the whole run's time, a half unless given: a case that a build without the look stops
+// well before the whole run ends takes a smaller one, so that build still fails it. A stopped run that a busy machine
+// delayed gets two more attempts, each timed anew, as expectParseEndsNearDeadline gives.
+function expectEarlyStop(label: string, bin: string, args: string[], cwd: string, fraction: number, share = 1 / 2): void {
+  const attempts: string[] = [];
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const wholeMs = unlimitedMs(bin, args, cwd);
+    const limitMs = Math.max(50, Math.ceil(wholeMs * fraction));
+    const boundMs = limitMs + (wholeMs - limitMs) * share;
+    const stopped = timedRun(bin, [...args, `--timeout=${limitMs}ms`], cwd);
+    if (stopped.exitCode === 1 && stopped.json.error?.type === "TimeoutError" && !String(stopped.json.stdout ?? "").includes("RAN") &&
+        stopped.ms < boundMs)
+      return;
+    attempts.push(`attempt ${attempt}: --timeout=${limitMs}ms should stop the run within ${Math.round(boundMs)} ms (the whole run takes ${Math.round(wholeMs)} ms), got ${Math.round(stopped.ms)} ms (exit ${stopped.exitCode}) ${JSON.stringify(stopped.json.error)}`);
+  }
+  throw new Error(`${label}: a front end past its --timeout should stop near the limit:\n${attempts.join("\n")}`);
 }
 
 // A block run once per way out of each enclosing try (a finally clause compiles once for each), nested D deep: its
@@ -21291,8 +21299,11 @@ await section("Runner: a module compiled past --timeout ends the run early, even
 await section("Runner: goccia:ast's parse stops at --timeout, past the script's catch (#2965)...", async () => {
   const tmp = makeTmp();
   try {
-    // the parse of a long source is most of the run: under a quarter of its time, the parse throws the run's timeout,
-    // which the catch does not take, so nothing after it prints
+    // The parse of a long source is most of the run. An engine whose parse did not look at the deadline still ended
+    // this run early, at about 0.47 of the whole run's time under a limit of a quarter and of an eighth of it, so a
+    // bound halfway to the whole run's time lets it pass. Under an eighth of that time the parse throws the run's
+    // timeout, which the catch does not take, so nothing after it prints, and the run must end within 0.3 of the
+    // whole run's time: 0.14 measured here, against that 0.47.
     writeFileSync(join(tmp, "ast.js"), [
       'import { parse } from "goccia:ast";',
       'const src = "x;\\n".repeat(200000);',
@@ -21305,7 +21316,7 @@ await section("Runner: goccia:ast's parse stops at --timeout, past the script's 
       'console.log("RAN " + caught);',
       "",
     ].join("\n"));
-    expectEarlyStop("goccia:ast parse", RUNNER, ["ast.js", "--experimental-ast"], tmp, 1 / 4);
+    expectEarlyStop("goccia:ast parse", RUNNER, ["ast.js", "--experimental-ast"], tmp, 1 / 8, 1 / 5);
   } finally {
     clean(tmp);
   }
@@ -21345,7 +21356,6 @@ await section("TestRunner: a test file's vi.mock hoisting runs under --timeout, 
     // the hoisting parses the whole file when it names vi.mock, before the file's own compile
     const source = compileHeavySource("// vi.mock is named here, so the file's mocks are collected", 'test("big", () => { expect(total).toBe(0); });');
     writeFileSync(join(tmp, "mocks.test.js"), source);
-    writeFileSync(join(tmp, "plain.test.js"), compileHeavySource("", 'test("big", () => { expect(total).toBe(0); });'));
     const report = (file: string, extra: string[]) => {
       const proc = Bun.spawnSync([resolve(TESTRUNNER), file, "-P", "--jobs=1", "--no-progress", "--output=json", ...extra],
         { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 120000 });

@@ -20,7 +20,7 @@ uses
 type
   TProvider = class
   public
-    Calls, NeverCalls, FailCalls, CycleCalls, DamagedCalls: Integer;
+    Calls, NeverCalls, FailCalls, CycleCalls, DamagedCalls, SlowCalls: Integer;
     Source: UnicodeString;
     Bytecode: TBytes;
     { Nested: the engine and a manifest module it defines from inside its provider, during a run }
@@ -35,6 +35,7 @@ type
     function Nested(const ASpecifier: UnicodeString; var AAnswer: TGocciaModuleProviderAnswer): Boolean;
     function Transitive(const ASpecifier: UnicodeString; var AAnswer: TGocciaModuleProviderAnswer): Boolean;
     function InjectsGlobals(const ASpecifier: UnicodeString; var AAnswer: TGocciaModuleProviderAnswer): Boolean;
+    function Slow(const ASpecifier: UnicodeString; var AAnswer: TGocciaModuleProviderAnswer): Boolean;
   end;
 
 procedure Check(ACondition: Boolean; const AMessage: UnicodeString);
@@ -55,6 +56,27 @@ begin
   begin
     AAnswer.Kind := mpaSource;
     AAnswer.Source := Source;
+  end;
+  Result := True;
+end;
+
+{ a source whose compile alone takes far longer than a few milliseconds on any machine: 200,000 statements in a
+  block that never runs }
+function TProvider.Slow(const ASpecifier: UnicodeString; var AAnswer: TGocciaModuleProviderAnswer): Boolean;
+var
+  Text: TStringBuilder;
+  I: Integer;
+begin
+  Inc(SlowCalls);
+  Text := TStringBuilder.Create;
+  try
+    Text.Append('let total = 0;'#10'if (globalThis.neverSet) {'#10);
+    for I := 1 to 200000 do Text.Append('  total = total + 1;'#10);
+    Text.Append('}'#10'export const ran = "yes";'#10);
+    AAnswer.Kind := mpaSource;
+    AAnswer.Source := Text.ToString;
+  finally
+    Text.Free;
   end;
   Result := True;
 end;
@@ -256,6 +278,20 @@ begin
       'import * as first from "host:cycle"; const second = await import("host:cycle"); (first === second) + ":" + first.answer;');
     Check(RunResult.Ok and (RunResult.ResultText = 'true:42') and (Provider.CycleCalls = 2),
       'a retried provider did not publish one module: ' + RunResult.ResultText + RunResult.ErrorMessage);
+
+    // an answer whose compile the run's deadline stops is no refusal: the run ends as a timeout, and the next
+    // import asks the provider again and loads the module
+    Check(Engine.DefineModuleProvider('host:slow', Provider.Slow, ErrorText), ErrorText);
+    Engine.TimeoutMs := 20;
+    RunResult := Engine.Run('/slow.mjs', 'import { ran } from "host:slow"; ran;');
+    Check(not RunResult.Ok and (RunResult.Aborted = gaTimeout) and (Provider.SlowCalls = 1),
+      Format('a provided module compiled past the deadline did not end the run as a timeout (%d calls): ',
+        [Provider.SlowCalls]) + RunResult.ErrorName + ': ' + RunResult.ErrorMessage);
+    Engine.TimeoutMs := 0;
+    RunResult := Engine.Run('/slow-again.mjs', 'import { ran } from "host:slow"; ran;');
+    Check(RunResult.Ok and (RunResult.ResultText = 'yes') and (Provider.SlowCalls = 2),
+      Format('a provided module the deadline stopped did not load again (%d calls): ', [Provider.SlowCalls]) +
+      RunResult.ResultText + RunResult.ErrorMessage);
 
     // with module sources on, a provided module still has no source phase, even when the same entry evaluates it
     Engine.JSModuleSources := True;

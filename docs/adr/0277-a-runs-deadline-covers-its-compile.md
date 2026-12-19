@@ -59,8 +59,8 @@ and run with no frame to take an error.
     or a decimal BigInt literal's exact conversion, whose time grows with the square of its digits, every 1,048,576
     limb updates; a regular expression literal's validation every 4,096 steps of the pattern compiler;
     `goccia:ast`'s report every 1,024 characters of a string it escapes;
-  - the newline normalization, the line split and its copy of each line (`TextSemantics`) every 16,384 code units,
-    and the table of line starts the parse's coordinates read every 65,536.
+  - the line split and its copy of each line every 16,384 code units and the newline normalization every 65,536
+    (`TextSemantics`), and the table of line starts the parse's coordinates read every 65,536.
 
   It reaches the VM's limit record through a second hook, `CompileLimitHook`, installed by `VMInit` and cleared by
   `VMDone` as `NativeWorkHook` is. The VM's side (`CompileStopDue`) reads the thread's `Interrupt` and reads the clock
@@ -72,7 +72,8 @@ and run with no frame to take an error.
   through the code both share (`RecordAbort`: the host's cancellation when its abort handle asked, else the timeout,
   unless an abort was recorded first), and raises `ECompileStopped`, which the parser does not catch and the handlers
   that catch every exception (the `vi.mock` hoister's) let through. A compile that fails once the run is to stop, its
-  own error or this one, fails with the abort's (`RecordCompileFailure`, which reads the clock). The compile frees the
+  own error or this one, fails with the abort's (`RecordCompileFailure`, which reads the clock, and the two handlers
+  of the engine binary, `goccia`, that print a parse and a compile error). The compile frees the
   tree and tokens it built; the function templates it already registered stay registered, unreachable, until the engine
   is destroyed. The entry fails with the abort's message and `Aborted` (`gaTimeout`, or `gaHostAbort` for the host's
   cancellation), so every host prints and reports it as one met while running: the same message, exit code and
