@@ -5512,7 +5512,7 @@ await section("Loader: --globals file...", async () => {
   }
 });
 
-await section("Loader: raw U+FFFE, U+FFFF and accented text survive any process code page...", async () => {
+await section("Loader: raw U+FFFE, U+FFFF and accented text survive any locale...", async () => {
   const tmp = makeTmp();
   try {
     // raw UTF-8 bytes, not escapes: e-acute and u-umlaut, then U+FFFF (EF BF BF) and U+FFFE (EF BF BE)
@@ -5798,7 +5798,7 @@ await section("Loader: --global, --module, --hide-paths, snapshots and LC_ALL=C 
   }
 });
 
-await section("URL and URLSearchParams: accented text, U+FFFE and U+FFFF survive any process code page...", async () => {
+await section("URL and URLSearchParams: accented text, U+FFFE and U+FFFF survive any locale...", async () => {
   // escapes only, so the source is ASCII: what is checked is the text the URL host functions hand back
   const source =
     'const p = new URLSearchParams("a=caf\\u00e9\\uffff&\\u00fc\\ufffe=1");\n' +
@@ -5814,6 +5814,75 @@ await section("URL and URLSearchParams: accented text, U+FFFE and U+FFFF survive
     const { json } = runLoaderJson(source, [], { env });
     if (json.files?.[0]?.result !== expected)
       throw new Error(`a parsed query ${label} should give ${expected}, got ${json.files?.[0]?.result}`);
+  }
+});
+
+await section("Text that never leaves the engine is the same under every locale (#2837, ADR 0280)...", async () => {
+  const tmp = makeTmp();
+  try {
+    writeFileSync(join(tmp, "u.js"), 'export const name = "José"; export const déjà = "vu";\n');
+    writeFileSync(join(tmp, "u.toml"), 'name = "José"\n"déjà" = "vu"\n');
+    writeFileSync(join(tmp, "u.yaml"), "name: José\ndéjà: vu\n");
+    writeFileSync(join(tmp, "u.json"), '{"name": "José", "déjà": "vu"}');
+    writeFileSync(join(tmp, "dep.mjs"), "export const ä = 1; export const ö = 2;\n");
+    writeFileSync(join(tmp, "sum.mjs"), 'import { ä, ö } from "./dep.mjs"; export const sum = ä + ö;\n');
+    // a nested run's console lines, which its parent reads back as text
+    writeFileSync(join(tmp, "nested.js"), [
+      'import { writeFileSync } from "fs";',
+      'import { runScript } from "goccia";',
+      'writeFileSync("/child.js", \'console.log("caf\\\\u00e9 \\\\u20ac");\');',
+      'console.log(Array.from(runScript("/child.js").stdout.trim(), (c) => c.codePointAt(0).toString(16)).join(" "));',
+      "",
+    ].join("\n"));
+    // each value escaped to ASCII, so what is compared is the engine's text, not the console's code page
+    writeFileSync(join(tmp, "probe.js"), [
+      'import * as TOML from "goccia:toml";',
+      'import * as YAML from "goccia:yaml";',
+      'import * as semver from "goccia:semver";',
+      'const esc = (s) => String(s).replace(/[^\\x20-\\x7e]/g, (c) => "\\\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));',
+      "const read = async (f) => { try { return esc(await f()); } catch (e) { return esc(e.message); } };",
+      "const rows = [",
+      '  await read(async () => Object.keys(await import("./u.js")).join()),',
+      '  await read(async () => Object.keys(await import("./u.toml")).join()),',
+      '  await read(async () => Object.keys(await import("./u.yaml")).join()),',
+      '  await read(async () => Object.keys(await import("./u.json")).join()),',
+      '  await read(async () => (await import("./sum.mjs")).sum),',
+      "  await read(() => TOML.parse('[\"café\"]\\n[\"café\"]')),",
+      '  await read(() => YAML.parse("café: 1\\ncafé: 2\\n")),',
+      '  await read(() => new semver.SemVer("1.é")),',
+      '  await read(async () => await import("./missing-café.js")),',
+      "];",
+      'console.log(rows.join("\\n"));',
+      "",
+    ].join("\n"));
+    const outputs = new Map<string, string>();
+    for (const locale of [undefined, ASCII_LOCALE.LC_ALL, "en_US.ISO-8859-1"]) {
+      const env: Record<string, string | undefined> = { ...process.env, LANG: undefined, LC_CTYPE: undefined, LC_ALL: locale };
+      const proc = Bun.spawnSync([resolve(RUNNER), "probe.js", "--allow-read=."], { cwd: tmp, env, stdout: "pipe", stderr: "pipe" });
+      const label = locale ? `under LC_ALL=${locale}` : "with no locale variable";
+      if (proc.exitCode !== 0)
+        throw new Error(`the probe ${label} should exit 0, got ${proc.exitCode}: ${proc.stdout.toString()}${proc.stderr.toString()}`);
+      const nested = Bun.spawnSync([resolve(RUNNER), "--sandbox", "nested.js"], { cwd: tmp, env, stdout: "pipe", stderr: "pipe" });
+      if (nested.exitCode !== 0)
+        throw new Error(`the nested run ${label} should exit 0, got ${nested.exitCode}: ${nested.stdout.toString()}${nested.stderr.toString()}`);
+      outputs.set(label, [...proc.stdout.toString().split(/\r?\n/).slice(0, 9), nested.stdout.toString().split(/\r?\n/)[0]].join("\n"));
+    }
+    const [[firstLabel, first], ...rest] = [...outputs];
+    if (!first.startsWith("d\\u00e9j\\u00e0,name\n") || !first.includes("Invalid Version: 1.\\u00e9") ||
+        !first.endsWith("\n63 61 66 e9 20 20ac"))
+      throw new Error(`the probe ${firstLabel} should read every non-ASCII name, got:\n${first}`);
+    for (const [label, output] of rest)
+      if (output !== first)
+        throw new Error(`the probe ${label} should give what it gives ${firstLabel}:\n${first}\ngot:\n${output}`);
+    // the two suite files that read non-ASCII keys from a TOML and a YAML module (#2837)
+    const suite = Bun.spawnSync([TESTRUNNER, "-P", "--no-progress",
+      join("tests", "language", "modules", "toml-import.js"),
+      join("tests", "language", "modules", "yaml-import.js")],
+      { env: { ...process.env, LANG: undefined, LC_CTYPE: undefined, LC_ALL: ASCII_LOCALE.LC_ALL }, stdout: "pipe", stderr: "pipe" });
+    if (suite.exitCode !== 0)
+      throw new Error(`toml-import.js and yaml-import.js under LC_ALL=C should pass, got exit ${suite.exitCode}:\n${suite.stdout.toString()}`);
+  } finally {
+    clean(tmp);
   }
 });
 
@@ -14090,7 +14159,7 @@ await section("Runner sandbox mode: --copy-rw writes back only read-write inputs
 
 /**
  * The environment of a run with no locale variable but those in `assignments`
- * (LANG, LC_ALL or LC_CTYPE), so the process code page follows only them.
+ * (LANG, LC_ALL or LC_CTYPE), so the locale's code page follows only them.
  */
 const localeEnv = (assignments: Record<string, string>): Record<string, string | undefined> => {
   const env: Record<string, string | undefined> = { ...process.env };
@@ -14120,7 +14189,7 @@ await section("Runner sandbox mode: a file's name is the script's string under e
     }
   };
   const diffFileChanges = (path: string): any[] => (existsSync(path) ? diffChanges(readFileSync(path, "utf-8")) : []);
-  // Windows makes UTF-8 the process code page whatever a locale variable says, so only the default locale runs there.
+  // Windows makes UTF-8 the code page of text and file names whatever a locale variable says, so only the default locale runs there.
   const localeDecidesCodePage = process.platform !== "win32";
   const asciiLocales: [string, Record<string, string>][] = [["no locale variable", {}]];
   if (localeDecidesCodePage) asciiLocales.push(["LC_ALL=C", ASCII_LOCALE]);
@@ -14465,7 +14534,7 @@ await section("Runner sandbox mode: an edit to a copied file reaches the host fi
     " has a character in its name that this locale's encoding cannot spell, skipped (run under a UTF-8 locale to write it back)";
   const cannotSpellPath =
     " has a character in its path that this locale's encoding cannot spell, skipped (run under a UTF-8 locale to write it back)";
-  // Windows makes UTF-8 the process code page whatever a locale variable says, so only the default locale runs there.
+  // Windows makes UTF-8 the code page of text and file names whatever a locale variable says, so only the default locale runs there.
   // The engine takes its code page from the locale's name alone, so these rows need no installed locale. Each row
   // decodes standard error as the locale encodes it: the report is console text.
   type Row = { label: string; env: Record<string, string>; encoding: "utf-8" | "latin1"; ascii: boolean; latin1: boolean };
@@ -14478,7 +14547,7 @@ await section("Runner sandbox mode: an edit to a copied file reaches the host fi
     );
   } else {
     console.log("  skipped the rows for LC_ALL=C, ISO-8859-1 and ISO-8859-15 and every argument that is not UTF-8: " +
-      "Windows makes UTF-8 the process code page whatever a locale variable says, and passes arguments as UTF-16");
+      "Windows makes UTF-8 the code page of text and file names whatever a locale variable says, and passes arguments as UTF-16");
   }
   const run = (row: Row, cwd: string, args: string[]) => {
     const proc = Bun.spawnSync([resolve(RUNNER), ...args], { cwd, env: localeEnv(row.env), stdout: "pipe", stderr: "pipe" });
@@ -14502,7 +14571,7 @@ await section("Runner sandbox mode: an edit to a copied file reaches the host fi
   };
   // A group of rows a locale cannot run says so, once per row of the table.
   const skipped = (row: Row, what: string, why: string): void => console.log(`  skipped with ${row.label}: ${what} (${why})`);
-  const asciiArguments = "the runtime library has already turned each non-ASCII byte of an argument into ?";
+  const asciiArguments = "the runtime library has already turned each non-ASCII byte of an argument into U+FFFD";
   const notUTF8HostPath = "copy path is not UTF-8, which sandbox mode reads a host name as under every locale";
   const notUTF8SandboxPath = "the sandbox path is not UTF-8, which sandbox mode reads a path as under every locale";
   const editScript = [
@@ -14642,39 +14711,32 @@ await section("Runner sandbox mode: an edit to a copied file reaches the host fi
       }
 
       // --alias names a sandbox path, so its target is read as the copied names are: é, which ISO-8859-1 has, and €,
-      // which it has not. A config's alias is text already and is not read a second time, but the option list
-      // carries it in the process code page, so its target reaches the resolver only with characters the code page
-      // has: € does under UTF-8 and ISO-8859-15, and not under ISO-8859-1 (#2910). Under an ASCII locale the runtime
-      // library has already turned each byte of a non-ASCII argument into ?, so that row is not here.
+      // which it has not. Under an ASCII locale the runtime library has already turned each byte of a non-ASCII
+      // argument into U+FFFD, so that row is not here.
+      const aliased = join(work, "aliased");
+      mkdirSync(join(aliased, "lib"), { recursive: true });
+      writeFileSync(join(aliased, "main.js"), 'import { v } from "x";\nconsole.log(JSON.stringify(v));\n');
+      for (const name of ["é.js", "€.js"]) {
+        writeFileSync(join(aliased, "lib", name), `export const v = ${JSON.stringify(hex(name))};\n`);
+      }
       if (!row.ascii) {
-        const aliased = join(work, "aliased");
-        mkdirSync(join(aliased, "lib"), { recursive: true });
-        writeFileSync(join(aliased, "main.js"), 'import { v } from "x";\nconsole.log(JSON.stringify(v));\n');
         for (const name of ["é.js", "€.js"]) {
-          writeFileSync(join(aliased, "lib", name), `export const v = ${JSON.stringify(hex(name))};\n`);
           const proc = run(row, aliased, ["main.js", "--copy", "lib", "--alias", `x=/lib/${name}`]);
           check(`--copy lib --alias x=/lib/${name} with ${row.label}`,
             proc.exitCode === 0 && JSON.stringify(jsonLines(proc.stdout)) === JSON.stringify([hex(name)]),
             `expected the copied module and exit 0, got exit=${proc.exitCode} stdout=${proc.stdout} stderr=${proc.stderr}`);
         }
-        writeFileSync(join(aliased, "goccia.json"), JSON.stringify({ alias: ["x=/lib/é.js"], sandbox: { copy: ["lib"] } }));
-        const fromConfigAlias = run(row, aliased, ["main.js", "-P"]);
-        check(`config "alias": ["x=/lib/é.js"] with ${row.label}`,
-          fromConfigAlias.exitCode === 0 && JSON.stringify(jsonLines(fromConfigAlias.stdout)) === JSON.stringify([hex("é.js")]),
-          `expected the copied module and exit 0, got exit=${fromConfigAlias.exitCode} stdout=${fromConfigAlias.stdout} stderr=${fromConfigAlias.stderr}`);
-        if (!row.latin1) {
-          writeFileSync(join(aliased, "goccia.json"), JSON.stringify({ alias: ["x=/lib/€.js"], sandbox: { copy: ["lib"] } }));
-          const fromConfigEuro = run(row, aliased, ["main.js", "-P"]);
-          check(`config "alias": ["x=/lib/€.js"] with ${row.label}`,
-            fromConfigEuro.exitCode === 0 && JSON.stringify(jsonLines(fromConfigEuro.stdout)) === JSON.stringify([hex("€.js")]),
-            `expected the copied module and exit 0, got exit=${fromConfigEuro.exitCode} stdout=${fromConfigEuro.stdout} stderr=${fromConfigEuro.stderr}`);
-        } else {
-          skipped(row, 'config "alias": ["x=/lib/€.js"]', "the option list carries the value in the code page, which has no €: #2910");
-        }
       } else {
         skipped(row, "--alias with a non-ASCII target", asciiArguments);
-        skipped(row, "a config's alias with a non-ASCII target",
-          "the option list carries the value in the code page, which has no non-ASCII character: #2910");
+      }
+      // A config's alias is UTF-8 text, and the process holds text as UTF-8 in every locale (ADR 0280), so its target
+      // reaches the resolver whole, also with a character the locale's code page lacks.
+      for (const name of ["é.js", "€.js"]) {
+        writeFileSync(join(aliased, "goccia.json"), JSON.stringify({ alias: [`x=/lib/${name}`], sandbox: { copy: ["lib"] } }));
+        const fromConfigAlias = run(row, aliased, ["main.js", "-P"]);
+        check(`config "alias": ["x=/lib/${name}"] with ${row.label}`,
+          fromConfigAlias.exitCode === 0 && JSON.stringify(jsonLines(fromConfigAlias.stdout)) === JSON.stringify([hex(name)]),
+          `expected the copied module and exit 0, got exit=${fromConfigAlias.exitCode} stdout=${fromConfigAlias.stdout} stderr=${fromConfigAlias.stderr}`);
       }
 
       // Run from a directory with a non-ASCII name: the working directory is the runtime library's text in the code

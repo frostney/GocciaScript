@@ -974,8 +974,8 @@ end;
 function TSandboxHostInputs.PlanWriteBack(
   const ABaseline: TSandboxVirtualFileSystem): TSandboxWriteBackPlan;
 var
-  { Not a TStringList, whose items are the process code page's strings: a
-    name that code page cannot spell would become another one. }
+  { Not a TStringList, whose items are AnsiStrings: a name with a lone
+    surrogate would become another one. }
   Paths: TStringArray;
   PathCount: Integer;
   Origin: TSandboxHostOrigin;

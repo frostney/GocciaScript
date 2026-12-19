@@ -349,53 +349,53 @@ one-character string per character.
 
 ### AnsiString RTL Calls and the Process Code Page
 
-GocciaScript strings are UTF-16, but FPC 3.2's RTL is not Unicode: `TFileStream`
-and `FindFirst` take and return AnsiString file names, `TStringList` holds
-AnsiStrings, and `WriteLn` converts text to the output's code page. Each of
-these converts through the system code page. That is UTF-8 on Linux and macOS
-unless the locale names ASCII, ISO-8859-1 or ISO-8859-15 (the rule is below),
-and the ANSI code page (1252 on most systems) on Windows, where a character
-outside it comes back as `?`. On Windows the `ProcessEncoding` unit makes
-UTF-8 the code page of those conversions and of the names the RTL returns,
-and, in a console application, of `Output`, `StdOut`, `ErrOutput` and
-`StdErr`, so output redirected to a file or a pipe is UTF-8 bytes; a GUI
-application's standard files keep the RTL's settings. When one of those
-handles is a console, the `ConsoleOutput` unit replaces the text file's write
-function: each flush converts the UTF-8 in the buffer to UTF-16 and writes it
-with `WriteConsoleW`, so every `Write` and `WriteLn` to the console shows
-characters outside the console's code page, and the code page itself is never
-changed. The RTL opens the standard text files again for each new thread, so
-this covers the main thread, which writes the output the thread pool's workers
-capture. A unit that converts strings through the RTL before `FileUtils` or
-`ConsoleOutput` is initialized lists it in its uses.
+GocciaScript strings are UTF-16, but FPC 3.2's RTL is not Unicode: `Format`,
+`Exception.Message` and `TStringList` items are AnsiStrings, `TFileStream`
+and `FindFirst` take and return AnsiString file names, and `WriteLn` converts
+text to the output's code page. The `ProcessEncoding` unit sets their code
+pages for the whole process, an embedding application's included ([ADR 0280](../adr/0280-process-text-is-utf-8-in-every-locale.md)).
 
-On Linux and macOS the unit installs a string manager of its own and takes the
-process code page from the first of `LC_ALL`, `LC_CTYPE` and `LANG` that is
-set and not empty: ASCII for `C`, `POSIX` or an ASCII codeset, ISO-8859-1 or
-ISO-8859-15 for a codeset that names one, and UTF-8 for everything else, which
-covers no variable set, a codeset the unit does not know and a locale name
-without a codeset (`en_US`). Under UTF-8, malformed bytes and a lone surrogate
-become U+FFFD. A single-byte code page loses text in both directions. Written
-out, a character it lacks becomes `?` (a surrogate pair one `?`) and a lone
-surrogate is dropped. Read in under ASCII, a byte above 0x7F becomes U+FFFD,
-so under `LC_ALL=C` a file name or an argument with a non-ASCII character does
-not arrive as written; ISO-8859-1 and ISO-8859-15 read every byte. The comment
-over the string manager in `source/shared/ProcessEncoding.pas` has the
-mechanism: no `cwstring` and no `setlocale`, iconv only for a code page that
-code sets explicitly, and ASCII case mapping.
+Text is UTF-8 on every platform: the system code page, which `Format`,
+exception messages and `TStringList` convert through, is UTF-8 whatever the
+locale, so a message keeps every character of the text it quotes. On Windows
+the unit also makes UTF-8 the code page of file names and, in a console
+application, of `Output`, `StdOut`, `ErrOutput` and `StdErr`, so output
+redirected to a file or a pipe is UTF-8 bytes; a GUI application's standard
+files keep the RTL's settings. When one of those handles is a console, the
+`ConsoleOutput` unit replaces the text file's write function: each flush
+converts the UTF-8 in the buffer to UTF-16 and writes it with `WriteConsoleW`,
+so every `Write` and `WriteLn` to the console shows characters outside the
+console's code page, and the code page itself is never changed. The RTL opens
+the standard text files again for each new thread, so this covers the main
+thread, which writes the output the thread pool's workers capture. A unit that
+converts strings through the RTL before `FileUtils` or `ConsoleOutput` is
+initialized lists it in its uses.
 
-On WASI the unit installs the same string manager with UTF-8 as the process
-code page, whatever the locale variables say. On every platform the setting is
-process-wide, so it also applies to an application that embeds the engine.
+On Linux and macOS the unit installs a string manager of its own. File names
+and the standard text files use the locale's code page, taken from the first
+of `LC_ALL`, `LC_CTYPE` and `LANG` that is set and not empty: ASCII for `C`,
+`POSIX` or an ASCII codeset, ISO-8859-1 or ISO-8859-15 for a codeset that
+names one, and UTF-8 for everything else, which covers no variable set, a
+codeset the unit does not know and a locale name without a codeset (`en_US`).
+The command line and environment variables are bytes in that code page too:
+`CLI.Parser` decodes the arguments, and `LocaleEnvironmentVariable` a
+variable, with `TextFromLocaleBytes`, because the RTL's `ParamStr` and
+`GetEnvironmentVariable` would read them as UTF-8. Under UTF-8, malformed
+bytes and a lone surrogate become U+FFFD. A single-byte code page loses text
+in both directions. Written out, a character it lacks becomes `?` (a surrogate
+pair one `?`) and a lone surrogate is dropped. Read in under ASCII, a byte
+above 0x7F becomes U+FFFD, so under `LC_ALL=C` a file name or an argument with
+a non-ASCII character does not arrive as written; ISO-8859-1 and ISO-8859-15
+read every byte. The comment over the string manager in
+`source/shared/ProcessEncoding.pas` has the mechanism: no `cwstring` and no
+`setlocale`, iconv only for a code page that code sets explicitly, and ASCII
+case mapping. On WASI every code page is UTF-8, whatever the locale variables
+say.
 
-A report written for another program to read is UTF-8 whatever the process
-code page ([JSON Output](../json-output.md)), so its text must not pass
-through the RTL's conversion on the way. Three RTL routes convert silently:
-`WriteLn` to standard output, a `TStringList` (each item is an AnsiString in
-the process code page, so `Add` already loses what the code page lacks), and
-`Format` with a string argument (the format string and its arguments are
-AnsiStrings). Build such a report as a `string`, in a `TStringBuffer` or a
-`TList<string>`, append its texts rather than format them, write it to
+A report written for another program to read is UTF-8 whatever the locale
+([JSON Output](../json-output.md)), so it must not go through `WriteLn` to
+standard output, which converts it to the locale's code page. Build such a
+report as a `string`, in a `TStringBuffer` or a `TList<string>`, write it to
 standard output with `WriteUTF8` or `WriteUTF8Line` from
 `source/shared/ConsoleStreams.pas`, and to a file with `WriteHostOutputText`
 from `source/shared/HostOutputFiles.pas`. `scripts/test-cli-output-encoding.ts`

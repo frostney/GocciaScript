@@ -46,7 +46,9 @@ function HighestICUDllMajorVersionInDirList(const ADirList: string;
 implementation
 
 uses
-  SysUtils;
+  SysUtils,
+
+  ProcessEncoding;
 
 {$IFDEF GOCCIA_STATIC_ICU}
 { ICU linked into the module (scripts/build-wasm-icu.sh): its libraries, the C++ runtime it needs, and libgocciaicu's
@@ -324,7 +326,7 @@ begin
   // reachable only through an env override is still discovered — LoadLibrary then
   // resolves the chosen major by SONAME through the linker.
   Major := HighestICUMajorVersionInDirList(
-    GetEnvironmentVariable('LD_LIBRARY_PATH'), ':', ICU_I18N_BASE);
+    LocaleEnvironmentVariable('LD_LIBRARY_PATH'), ':', ICU_I18N_BASE);
   if Major > Result then
     Result := Major;
 end;

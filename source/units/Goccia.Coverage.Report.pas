@@ -225,7 +225,7 @@ end;
 procedure WriteCoverageLcov(const ATracker: TGocciaCoverageTracker;
   const AOutputPath: string);
 var
-  { a TStringList would hold each line in the process code page, and lose what it lacks }
+  { a TStringList would hold each line as an AnsiString, which loses a lone surrogate }
   Output: TStringBuffer;
   Pair: TFileCovPair;
   FileCov: TGocciaFileCoverage;
@@ -254,7 +254,7 @@ begin
     begin
       Func := FileCov.Functions[FunctionOrder[I]];
       Decl := TranslateLoc(SrcMap, Func.Decl);
-      { the name is concatenated, not formatted: Format converts a string argument to the process code page }
+      { the name is concatenated, not formatted: Format converts a string argument to the system code page }
       Output.AppendLine('FN:' + IntToStr(Decl.StartLine) + ',' + FunctionName(Func, I));
     end;
     Output.AppendLine(Format('FNF:%d', [FileCov.FunctionsFound]));
@@ -368,7 +368,7 @@ begin
       Func := FileCov.Functions[FunctionOrder[I]];
       Loc := TranslateLoc(SrcMap, Func.Decl);
       FuncLoc := TranslateLoc(SrcMap, Func.Loc);
-      { the name is appended, not formatted: Format converts a string argument to the process code page }
+      { the name is appended, not formatted: Format converts a string argument to the system code page }
       Buf.Append(Format(#10'      "%d": {"name":"', [I]));
       Buf.Append(EscapeJSONString(FunctionName(Func, I)));
       Buf.Append(Format('","decl":%s,"loc":%s,"line":%d}',

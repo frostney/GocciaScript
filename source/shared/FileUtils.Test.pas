@@ -214,14 +214,14 @@ begin
   {$ELSE}
   Skip('ListHostDirectory reads each name as its UTF-8 bytes under every ' +
     'code page', TestListHostDirectoryReadsUTF8Names,
-    'only POSIX hosts take the process code page from the locale');
+    'only POSIX hosts take the file-name code page from the locale');
   Skip('HostPathFromCodePageText reads the bytes the RTL sends for a text ' +
     'as UTF-8', TestHostPathFromCodePageText,
-    'only POSIX hosts take the process code page from the locale');
+    'only POSIX hosts take the file-name code page from the locale');
   Skip('ReadRegularHostFileBytes and the UTF-8 existence checks look a path ' +
     'up by its UTF-8 bytes under every code page',
     TestHostCallsLookUpAPathByItsUTF8Bytes,
-    'only POSIX hosts take the process code page from the locale');
+    'only POSIX hosts take the file-name code page from the locale');
   {$IFEND}
   {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON) AND NOT DEFINED(DARWIN)}
   Test('ListHostDirectory marks a name whose bytes are not UTF-8',
@@ -1141,7 +1141,7 @@ begin
 end;
 {$ELSE}
 begin
-  { No conversion through a process code page on this host: a well-formed
+  { No conversion through the locale's code page on this host: a well-formed
     path is all that is asked. }
   Expect<Boolean>(HostPathSurvivesEncoding(PLAIN)).ToBe(True);
   Expect<Boolean>(HostPathSurvivesEncoding('./dir-' + LATIN_SMALL_E_ACUTE +
@@ -1197,7 +1197,7 @@ begin
 end;
 {$ELSE}
 begin
-  { No conversion through a process code page on this host: a well-formed
+  { No conversion through the locale's code page on this host: a well-formed
     path is all that is asked. }
   Expect<Boolean>(HostPathSurvivesCodePage(LATIN_SMALL_E_ACUTE + EURO_SIGN +
     LATIN_SMALL_L_STROKE + GRINNING_FACE)).ToBe(True);

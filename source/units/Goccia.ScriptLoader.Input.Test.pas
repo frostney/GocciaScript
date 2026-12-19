@@ -229,7 +229,7 @@ begin
 end;
 
 { Non-ASCII text and CR LF line breaks reach each section's engine text
-  unchanged, whatever the process code page (a section's lines do not pass
+  unchanged, whatever the system code page (a section's lines do not pass
   through TStringList's AnsiString items). }
 procedure TScriptLoaderInputTests.TestSplitMultifileSourceKeepsExactText;
 var

@@ -85,13 +85,13 @@ function CreateFileTextLines(const AText: string;
 function NormalizeNewlinesToLF(const AText: string;
   const AStep: TTextPassStep = nil): string;
 { AText with each LF as the platform's line break (sLineBreak): itself where that is LF. Unlike FPC's StringReplace,
-  it never passes the text through the process code page. }
+  it never passes the text through the system code page. }
 function LFToNativeLineBreaks(const AText: string): string;
 function StringListToSourceText(const ALines: TStrings): string;
 { ALines as source text for the engine: the text a source list keeps
   (CreateTextLines and the other Create*Lines), or else its lines' UTF-8 bytes
   (TStringList holds AnsiString) decoded by UTF8DecodeKeepingNoncharacters, so
-  neither the process code page nor U+FFFE and U+FFFF change the text }
+  neither the system code page nor U+FFFE and U+FFFF change the text }
 function StringListToEngineSourceText(const ALines: TStrings): UnicodeString;
 function StringListToLFText(const ALines: TStrings): string;
 { A copy of ALines with the same lines. When ALines keeps its text
@@ -101,7 +101,7 @@ function StringListToLFText(const ALines: TStrings): string;
   cannot hold. }
 function CopySourceLines(const ALines: TStrings): TStringList;
 { Line AIndex (from 0) of ALines as text. A list that keeps its text (CreateTextLines and the other Create*Lines) gives
-  the line from that text, so the process code page, which the AnsiString items pass through, never changes it; any
+  the line from that text, so the system code page, which the AnsiString items pass through, never changes it; any
   other list gives the item. }
 function SourceLineText(const ALines: TStrings; const AIndex: Integer): string;
 

@@ -246,19 +246,19 @@ function PathLengthProblem(const APath: string; const ALimit: Integer): string;
 
 { True when APath has no embedded NUL or unpaired UTF-16 surrogate. Use this
   for a path as written before canonicalization or expansion, where a
-  character the process code page lacks may disappear through a symbolic
+  character the locale's code page lacks may disappear through a symbolic
   link or `..` before anything reaches the host. }
 function HostPathIsWellFormed(const APath: string): Boolean;
 
 { True when APath is well-formed (HostPathIsWellFormed) and, on POSIX hosts,
-  the RTL's conversion to the process code page yields exactly APath's UTF-8
+  the RTL's conversion to the locale's code page yields exactly APath's UTF-8
   bytes. A path is judged by its UTF-8 bytes whatever the locale
   (CanonicalHostPath), while the RTL's file and library calls send the
   converted bytes, so only then is the file a call opens the one that was
   judged. A single-byte code page writes '?' for a character it lacks and
   one byte for a character it has, and UTF-8 may read those bytes as another
   name: under Latin-1 U+00C3 U+00A9 becomes C3 A9, the UTF-8 of U+00E9. So
-  while the process code page is not UTF-8 (ProcessEncoding: an ASCII,
+  while the locale's code page is not UTF-8 (ProcessEncoding: an ASCII,
   ISO-8859-1 or ISO-8859-15 locale) a path with any non-ASCII character is
   refused. Windows and the Lakon lane make no such conversion, and there
   this is HostPathIsWellFormed. }
@@ -315,7 +315,7 @@ type
 function ListHostDirectory(const ADirectory: string;
   out AEntries: THostDirectoryEntries): Boolean;
 
-{ AText, text the RTL decoded from host bytes through the process code page
+{ AText, text the RTL decoded from host bytes through the locale's code page
   (a command-line argument, the working directory, a path ExpandHostFileName
   gave), as the UTF-8 reading of the bytes the RTL sends for it, in APath:
   under a UTF-8 code page AText itself, under ISO-8859-1 or ISO-8859-15,
@@ -1135,7 +1135,7 @@ function PathLengthProblem(const APath: string; const ALimit: Integer): string;
 begin
   Result := '';
   { appended rather than formatted: Format passes a string argument through
-    the process code page }
+    the system code page }
   if (ALimit > 0) and (Length(APath) >= ALimit) then
   begin
     Result := APath + ' is ' + IntToStr(Length(APath)) + ' characters long; ' +

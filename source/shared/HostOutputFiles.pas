@@ -61,7 +61,7 @@ function CreateHostOutputStream(const APath: string): TStream;
   complete output plan has been validated. Does not create the output file. }
 procedure EnsureHostOutputParent(const APath: string);
 { AText as UTF-8 (lone surrogates replaced), through CreateHostOutputStream, so a report file is UTF-8 whatever the
-  locale. Build the text as a string, not in a TStrings, whose items are in the process code page. }
+  locale. Build the text as a string, not in a TStrings, whose AnsiString items lose a lone surrogate. }
 procedure WriteHostOutputText(const APath, AText: string);
 
 implementation

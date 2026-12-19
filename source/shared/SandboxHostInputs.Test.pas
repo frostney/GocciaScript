@@ -236,7 +236,7 @@ begin
   Test('A config pin at a filesystem root itself identifies the root',
     TestPinAtARootItselfIdentifiesTheRoot);
   { The guard of HostPathSurvivesCodePage: only there does a write go
-    through the process code page. }
+    through the locale's code page. }
   {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
   Test('Write-back skips a name the code page cannot spell and writes no ' +
     'other name in its place', TestWriteBackSkipsNamesTheCodePageCannotSpell);
@@ -250,17 +250,17 @@ begin
   {$ELSE}
   Skip('Write-back skips a name the code page cannot spell and writes no ' +
     'other name in its place', TestWriteBackSkipsNamesTheCodePageCannotSpell,
-    'this host writes a name without converting it to the process code page');
+    'this host writes a name without converting it to the locale''s code page');
   Skip('Write-back writes a name the code page spells under its UTF-8 name',
     TestWriteBackWritesNamesTheCodePageSpells,
-    'this host writes a name without converting it to the process code page');
+    'this host writes a name without converting it to the locale''s code page');
   Skip('Write-back judges only the names below the input, whatever the ' +
     'input''s own sandbox path', TestWriteBackJudgesOnlyTheNamesBelowTheInput,
-    'this host writes a name without converting it to the process code page');
+    'this host writes a name without converting it to the locale''s code page');
   Skip('A replaced input whose only change is a name the code page cannot ' +
     'spell stops every input''s write-back',
     TestReplacedInputWithOnlyAnUnspellableNameStopsWriteBack,
-    'this host writes a name without converting it to the process code page');
+    'this host writes a name without converting it to the locale''s code page');
   {$IFEND}
   Test('Write-back skips a name with an unpaired surrogate',
     TestWriteBackSkipsNamesWithAnUnpairedSurrogate);
@@ -270,7 +270,7 @@ begin
   Test('Write-back plans paths in code point order with ASCII case folded',
     TestWriteBackPlanFoldsASCIICase);
   { Copy-in reads a host name as its UTF-8 bytes on POSIX hosts, the only
-    ones whose process code page follows the locale. }
+    ones whose file-name code page follows the locale. }
   {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
   Test('Copy-in reads a host name as its UTF-8 bytes under every code page',
     TestCopyInReadsANameAsItsUTF8Bytes);
@@ -285,18 +285,18 @@ begin
   {$ELSE}
   Skip('Copy-in reads a host name as its UTF-8 bytes under every code page',
     TestCopyInReadsANameAsItsUTF8Bytes,
-    'this host reads a name without converting it to the process code page');
+    'this host reads a name without converting it to the locale''s code page');
   Skip('Write-back writes a copied file''s edit to the host file it came ' +
     'from, or skips it, and never to a second file',
     TestWriteBackReachesTheFileACopiedNameCameFrom,
-    'this host reads a name without converting it to the process code page');
+    'this host reads a name without converting it to the locale''s code page');
   Skip('Write-back skips a file input whose own name the code page cannot ' +
     'spell', TestWriteBackSkipsAFileInputWhoseNameTheCodePageCannotSpell,
-    'this host writes a name without converting it to the process code page');
+    'this host writes a name without converting it to the locale''s code page');
   Skip('A config input whose route the code page cannot spell gets nothing ' +
     'written, with the reason',
     TestConfigInputWithAnUnspellableRouteGetsNothingWritten,
-    'this host writes a name without converting it to the process code page');
+    'this host writes a name without converting it to the locale''s code page');
   {$IFEND}
   {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON) AND NOT DEFINED(DARWIN)}
   Test('Copy-in refuses a host name whose bytes are not UTF-8',

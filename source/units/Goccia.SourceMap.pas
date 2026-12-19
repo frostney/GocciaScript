@@ -31,7 +31,7 @@ type
     FVersion: Integer;
     FFile: string;
     FSourceRoot: string;
-    { lists of UTF-16 strings: a TStringList would hold them in the process code page, and lose what it lacks }
+    { lists of UTF-16 strings: a TStringList would hold them as AnsiStrings, which lose a lone surrogate }
     FSources: TList<string>;
     FSourcesContent: TList<string>;
     FNames: TList<string>;

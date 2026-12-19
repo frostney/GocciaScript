@@ -157,8 +157,8 @@ const
 var
   I, LeadingSlashCount, PartCount, ProtectedSegmentCount, SegmentStart: Integer;
   IsLastSegment: Boolean;
-  { the segments as the string's own UTF-16 text: a TStringList keeps the process code page's strings, which turn
-    every character above U+007F into '?' under an ASCII locale, so two addresses that differ there would become one }
+  { the segments as the string's own UTF-16 text: a TStringList keeps AnsiStrings, which turn a lone surrogate into
+    U+FFFD, so two addresses that differ there would become one }
   ResultParts: array of string;
   PathPart, Prefix, Remainder, Segment, Suffix: string;
   SchemeEnd, SuffixStart: NativeInt;

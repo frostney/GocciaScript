@@ -180,7 +180,7 @@ begin
 
   // Location: --> file:line:column
   Buffer.Append('  ');
-  { appended rather than formatted: Format's string arguments pass through the process code page }
+  { appended rather than formatted: Format's string arguments pass through the system code page }
   Buffer.Append(Colorize('--> ' + AFileName + ':' + IntToStr(ALine) + ':' + IntToStr(AColumn), ANSI_CYAN,
     AUseColor));
   Buffer.Append(sLineBreak);
@@ -218,7 +218,7 @@ begin
     end;
 
     // Error line (bold)
-    { each line from the text the list keeps, so the process code page never changes it }
+    { each line from the text the list keeps, so the system code page never changes it }
     LineStr := SourceLineText(ASourceLines, ALine - AFirstLineNumber);
     Gutter := Format('%' + IntToStr(GutterWidth) + 'd | ', [ALine]);
     Buffer.Append(Colorize(Gutter, ANSI_DIM, AUseColor));
