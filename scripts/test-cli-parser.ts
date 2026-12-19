@@ -6807,7 +6807,7 @@ console.log("Compiler early SyntaxErrors carry source positions...");
       line: 2,
       column: 10,
     },
-    // Past 16 names a module's export names are found through a table (#3001): the first duplicate is still the
+    // From 16 names on a module's export names are found through a table (#3001): the first duplicate is still the
     // one reported, at its own position, whichever of the earlier names it repeats.
     {
       desc: "duplicate local export name among 40 exports",

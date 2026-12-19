@@ -2,6 +2,9 @@
 
 **Date:** 2026-12-19
 **Area:** `engine`, `compiler`, `modules`, `profiler`
+**Refines:** [ADR 0277](0277-a-runs-deadline-covers-its-compile.md)'s "each search of a module's import or export
+names (`AddImport`, `AddExport`, `AddIndirect`), whose lists grow with the module": a search no longer walks the
+list, and the look at each name stays for the reason given under Consequences.
 **Related:** [#3001](https://github.com/frostney/GocciaScript/issues/3001), [#3016](https://github.com/frostney/GocciaScript/issues/3016), [ADR 0164](0164-compile-phase-profile.md), [ADR 0277](0277-a-runs-deadline-covers-its-compile.md), [Profiling: compile profile](../profiling.md#compile-profile---profilecompile)
 
 ## Context
@@ -79,7 +82,8 @@ and 1 through a table, as ADR 0164 says of a counted operation that is replaced.
 - The `--timeout` checks that came with [ADR 0277](0277-a-runs-deadline-covers-its-compile.md)
   ([#2965](https://github.com/frostney/GocciaScript/issues/2965): the tables in `scripts/test-cli-apps.ts` and
   `scripts/engine/limits-test.sh`) lose their cases of one statement with many module names: a file of 10,000 names
-  now runs in about 25 ms, compile included, below the smallest limit those checks set. The
+  now runs in 32 to 37 ms on a desktop Mac, the process's start included (an empty file takes 10 to 13 ms), below
+  the 50 ms that is the smallest limit those checks set. The
   compile still looks at the run's limits at each name, because one statement's list of names has no cap, and no test
   times that look.
 - Not covered: the modules of a program and the requests of one module are still found by walks, so a load grows with

@@ -131,8 +131,8 @@ reaches eight, the fatal line names the request instead: `Fatal error: An alloca
 memory limit of M bytes` ([ADR 0210](../adr/0210-a-refused-reservation-counts-toward-the-memory-limits-end.md)). Compiled loops poll for both at every back edge (one compare of the thread's `Interrupt`): the
 baseline code exits to the interpreter there, and an optimized region leaves at the jump with its frame state
 written back. `scripts/engine/limits-test.sh` checks all of this but the look at each of a module's names: those
-names are found through a table ([ADR 0279](../adr/0279-module-names-are-found-through-tables.md)) and compile too
-fast for a limit to fall among them.
+names are found through a table ([ADR 0279](../adr/0279-module-names-are-found-through-tables.md)), and the 10,000
+names its cases held now compile in about 20 ms, less than the smallest limit a case sets (50 ms).
 
 A built-in whose loop runs as often as the script says (an array-like's `length` up to 2^53 - 1, a `split` or a
 spread, an object's own keys) polls the same `Interrupt` each step (`PollInterrupt`), since it takes no back edge or

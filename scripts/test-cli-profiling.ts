@@ -481,8 +481,8 @@ export function verifyModuleNameLookupBound(): void {
       throw new Error(`a module of ${over} exported constants must be refused after comparing names in proportion to their count, got ${refused.moduleNameProbes} probes`);
     // Where the lookups are recorded, in one fixed program: the searches of a
     // module's collection are in its `<module>` record, the two searches at
-    // each use of an imported name in the record of the function that holds
-    // the use, and the loader's searches in the totals only.
+    // each read of an imported name in the record of the function that holds
+    // the read, and the loader's searches in the totals only.
     const placed = join(tmp, "placement");
     mkdirSync(placed);
     writeFileSync(join(placed, "dep.mjs"), "export const a = 1;\nexport const b = 2;\n");
@@ -507,7 +507,7 @@ export function verifyModuleNameLookupBound(): void {
       main: lookupsOf("<module>", "main.mjs"),
       dep: lookupsOf("<module>", "dep.mjs"),
     };
-    // f uses a twice and g uses b once, two searches each; main.mjs adds two
+    // f reads a twice and g reads b once, two searches each; main.mjs adds two
     // imports and names console, which no scope declares; dep.mjs adds two
     // exports, three searches each
     const want = { f: 4, g: 2, main: 3, dep: 6 };
