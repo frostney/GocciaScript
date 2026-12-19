@@ -14584,7 +14584,7 @@ await section("Runner sandbox mode: an edit to a copied file reaches the host fi
   };
   // A group of rows a locale cannot run says so, once per row of the table.
   const skipped = (row: Row, what: string, why: string): void => console.log(`  skipped with ${row.label}: ${what} (${why})`);
-  const asciiArguments = "the runtime library has already turned each non-ASCII byte of an argument into U+FFFD";
+  const asciiArguments = "reading the command line has already turned each non-ASCII byte of an argument into U+FFFD";
   const notUTF8HostPath = "copy path is not UTF-8, which sandbox mode reads a host name as under every locale";
   const notUTF8SandboxPath = "the sandbox path is not UTF-8, which sandbox mode reads a path as under every locale";
   const editScript = [
@@ -14724,7 +14724,7 @@ await section("Runner sandbox mode: an edit to a copied file reaches the host fi
       }
 
       // --alias names a sandbox path, so its target is read as the copied names are: é, which ISO-8859-1 has, and €,
-      // which it has not. Under an ASCII locale the runtime library has already turned each byte of a non-ASCII
+      // which it has not. Under an ASCII locale reading the command line has already turned each byte of a non-ASCII
       // argument into U+FFFD, so that row is not here.
       const aliased = join(work, "aliased");
       mkdirSync(join(aliased, "lib"), { recursive: true });
@@ -14793,7 +14793,7 @@ await section("Runner sandbox mode: an edit to a copied file reaches the host fi
         }
       } else if (process.platform !== "win32") {
         skipped(row, "an argument whose bytes are not UTF-8",
-          row.ascii ? asciiArguments : "the runtime library has already turned each such byte into U+FFFD");
+          row.ascii ? asciiArguments : "reading the command line has already turned each such byte into U+FFFD");
       }
     });
 

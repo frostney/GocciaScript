@@ -28,6 +28,7 @@ type
     procedure TestAChildGetsTheLocalesBytes;
     procedure TestAChildStartsInADirectoryTheLocaleNames;
     procedure TestAProgramTheLocaleNamesStarts;
+    procedure TestAChildStartsByNameOrEndsWith127;
     {$ENDIF}
     {$IFDEF DARWIN}
     procedure TestAMacOSChildClosesWhatItListsWithoutTheSweep;
@@ -181,6 +182,8 @@ begin
     TestAChildStartsInADirectoryTheLocaleNames);
   Test('A program whose path is named in the locale''s code page starts, with and without an environment',
     TestAProgramTheLocaleNamesStarts);
+  Test('A child finds its program on PATH, ends with 127 without its directory, and a missing program raises',
+    TestAChildStartsByNameOrEndsWith127);
   {$ENDIF}
   {$IFDEF DARWIN}
   Test('On macOS, a child closes the descriptors it lists, a high one included, without the one-by-one close',
@@ -410,7 +413,9 @@ end;
 
 { Under a Latin-1 locale the directory holds its name as Latin-1 bytes, so the
   child can only start there when its working directory is converted too; and
-  the conversion is for the child alone, so the process still has its text }
+  the conversion is for the child alone, so the process still has its text.
+  The name ends in U+00C3 U+00A9, whose Latin-1 bytes C3 A9 are also UTF-8, since macOS
+  refuses a name that is not; sent as UTF-8 it would be C3 83 C2 A9. }
 procedure TChildProcessTests.TestAChildStartsInADirectoryTheLocaleNames;
 const
   CP_LATIN1 = 28591;
@@ -419,7 +424,7 @@ var
   Parent, Directory, Name: string;
   Child: TChildProcess;
 begin
-  Name := 'd' + Char($00E9);
+  Name := 'd' + Char($00C3) + Char($00A9);
   Parent := FPath + '-dir';
   Directory := IncludeTrailingPathDelimiter(Parent) + Name;
   Saved := UseProcessCodePage(CP_LATIN1);
@@ -435,7 +440,7 @@ begin
       Child.Parameters.Add(Name);
       Child.Environment.Add('PATH=/usr/bin:/bin');
       Child.Environment.Add('GOCCIA_PROBE=' + Name);
-      Expect<string>(RunForOutput(Child)).ToBe('64 e9');
+      Expect<string>(RunForOutput(Child)).ToBe('64 c3 a9');
       Expect<string>(Child.Executable).ToBe('/bin/sh');
       Expect<string>(Child.CurrentDirectory).ToBe(Directory);
       Expect<string>(Child.Parameters[3]).ToBe(Name);
@@ -450,7 +455,8 @@ begin
 end;
 
 { The program's own path is found as text and exec'd as the locale's bytes,
-  through execve with an environment and without one alike }
+  through execve with an environment and without one alike. Its name ends in
+  U+00C3 U+00A9, as in the test above. }
 procedure TChildProcessTests.TestAProgramTheLocaleNamesStarts;
 const
   CP_LATIN1 = 28591;
@@ -462,7 +468,8 @@ var
   WithEnvironment: Boolean;
 begin
   Parent := FPath + '-dir';
-  Program_ := IncludeTrailingPathDelimiter(Parent) + 'run-' + Char($00E9);
+  Program_ := IncludeTrailingPathDelimiter(Parent) + 'run-' + Char($00C3) +
+    Char($00A9);
   Saved := UseProcessCodePage(CP_LATIN1);
   try
     Expect<Boolean>(ForceDirectories(Parent)).ToBe(True);
@@ -491,6 +498,52 @@ begin
   finally
     RemoveTempTree(Parent);
     RestoreProcessCodePages(Saved);
+  end;
+end;
+
+{ TChildProcess starts the program itself in the child: a bare name is found
+  on PATH as TProcess finds it, a directory it cannot change to ends the child
+  with 127 as TProcess's would, and a program that is nowhere raises before
+  the fork }
+procedure TChildProcessTests.TestAChildStartsByNameOrEndsWith127;
+var
+  Child: TChildProcess;
+  Raised: Boolean;
+begin
+  Child := TChildProcess.Create(nil);
+  try
+    Child.Executable := 'sh';
+    Child.Parameters.Add('-c');
+    Child.Parameters.Add('printf found');
+    Expect<string>(RunForOutput(Child)).ToBe('found');
+    Expect<Integer>(Child.ExitStatus).ToBe(0);
+  finally
+    Child.Free;
+  end;
+  Child := TChildProcess.Create(nil);
+  try
+    Child.Executable := '/bin/sh';
+    Child.CurrentDirectory := FPath + '-missing';
+    Child.Parameters.Add('-c');
+    Child.Parameters.Add('printf started');
+    Expect<string>(RunForOutput(Child)).ToBe('');
+    Expect<Integer>(Child.ExitStatus).ToBe(127);
+  finally
+    Child.Free;
+  end;
+  Child := TChildProcess.Create(nil);
+  try
+    Child.Executable := FPath + '-no-such-program';
+    Raised := False;
+    try
+      Child.Execute;
+    except
+      on EProcess do
+        Raised := True;
+    end;
+    Expect<Boolean>(Raised).ToBe(True);
+  finally
+    Child.Free;
   end;
 end;
 {$ENDIF}

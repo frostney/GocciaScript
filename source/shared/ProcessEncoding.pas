@@ -443,8 +443,11 @@ begin
 end;
 {$ENDIF}
 
-{ The process holds text as UTF-8 (CP_ACP); the console's code page (CP_OEMCP)
-  is the locale's. }
+{ The process holds text as UTF-8 (CP_ACP and CP_NONE). A conversion that
+  still names CP_OEMCP gets the locale's code page; the runtime library
+  resolves most CP_OEMCP requests to the system code page before they reach
+  here, and the standard text files get the locale's code page from
+  GetStandardCodePage and SetStdIOCodePage. }
 function ResolveCodePage(const ACodePage: TSystemCodePage): TSystemCodePage; inline;
 begin
   if (ACodePage = CP_ACP) or (ACodePage = CP_NONE) then

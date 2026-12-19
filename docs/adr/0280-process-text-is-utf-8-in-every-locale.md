@@ -2,10 +2,10 @@
 
 **Date:** 2026-12-19
 **Area:** `runtime`, `cli`
-**Refines:** [ADR 0268](0268-copy-in-reads-a-host-name-as-its-utf-8-bytes-in-every-locale.md), whose point that a
-config's `alias` target arrives with `?` for a character the locale lacks no longer holds; and ADR 0268 and
-[ADR 0265](0265-write-back-skips-a-name-the-locale-cannot-spell-instead-of-writing.md), whose question left to #2837,
-whether the runtime library sends file names as UTF-8 whatever the locale, this decision answers: it does not
+**Refines:** [ADR 0268](0268-copy-in-reads-a-host-name-as-its-utf-8-bytes-in-every-locale.md): a config's `alias`
+target no longer arrives with `?` for a character the locale lacks. ADR 0268 and
+[ADR 0265](0265-write-back-skips-a-name-the-locale-cannot-spell-instead-of-writing.md) left #2837 to decide whether
+the runtime library sends file names as UTF-8 whatever the locale; it does not.
 **Related:** [ADR 0099](0099-canonical-utf16-text-boundaries.md),
 [ADR 0262](0262-a-library-or-base-config-is-opened-only-by-the-utf-8-bytes-that-were-judged.md),
 [Tooling — AnsiString RTL Calls and the Process Code Page](../contributing/tooling.md#ansistring-rtl-calls-and-the-process-code-page),
@@ -72,8 +72,12 @@ is kept only for what the system exchanges as bytes in the locale:
 - Text from a config reaches the code that uses it whole: a config `alias` to a sandbox file named `€.js` resolves
   under `C` and ISO-8859-1, where the option list used to turn `€` into `?`.
 - A command-line argument arrives as it did before in every locale: under ISO-8859-1 the byte E9 is `é`, and under
-  `C` a byte above 0x7F is U+FFFD. `scripts/test-cli-output-encoding.ts` checks both through the JSON envelope. A
-  child process gets the bytes it got before.
+  `C` a byte above 0x7F is U+FFFD in the text, which is the `?` ADR 0268 describes once it is sent back out as a
+  file name in ASCII. `scripts/test-cli-output-encoding.ts` checks both through the JSON envelope. A child process
+  gets the bytes it got before.
+- The command line and the environment are decoded from the locale's code page, as the runtime library did before,
+  not as the strict UTF-8 that ADR 0099 sets for the engine's own byte boundaries; ADR 0268's copy-in still reads a
+  host name as its UTF-8 bytes.
 - An AnsiString still turns a lone surrogate into U+FFFD, since UTF-8 cannot hold one, so code that must keep every
   code unit, such as a sandbox name or a report's text, still keeps it out of `TStringList` and `Format`.
 - A test that simulates a locale (`UseProcessCodePage` in `TestingPascalLibrary`) sets only the file-system code

@@ -49,7 +49,8 @@ begin
   Expect<string>(ResolveRelativeVirtualAddress('./b.js', 'mem:/lib/a.js#x')).ToBe('mem:/lib/b.js');
 end;
 
-{ an ASCII system code page: a list of the code page's strings would turn both segments into '?' }
+{ an ASCII system code page (no shipped program has one any more, ADR 0280):
+  a list of the code page's strings would turn both segments into '?' }
 procedure TVirtualModuleAddressTests.TestNonASCIISegmentsStayApartUnderAnASCIICodePage;
 const
   CP_ASCII = 20127;
