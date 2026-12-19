@@ -1218,7 +1218,8 @@ begin
         try
           WriteCacheFile(FCacheDirectory, ToHostRelativePath(
             RelativeDirectory + '/' + Work.Crawl.Files[I].Path), Work.Key,
-            Work.Crawl.Files[I].Path, Work.Crawl.Files[I].Bytes);
+            Work.Crawl.Files[I].Path, Work.Crawl.Files[I].Bytes,
+            HostPathLengthLimit);
         except
           on E: EGocciaProviderPackageError do
             Fail(MessageWithDetail(E));

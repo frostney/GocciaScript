@@ -234,10 +234,15 @@ function CanonicalHostPath(const APath: string): string;
   later): RtlAreLongPathsEnabled. }
 function HostLongPathsEnabled: Boolean;
 
-{ '' when the host's file calls take APath; otherwise why they do not, naming
-  APath and its length: on Windows without long paths
-  (HostLongPathsEnabled), a path of MAX_PATH (260) characters or more. }
-function HostPathLengthProblem(const APath: string): string;
+{ The length from which the host's file calls refuse a path: MAX_PATH (260)
+  on Windows without long paths (HostLongPathsEnabled); 0, no limit,
+  everywhere else. }
+function HostPathLengthLimit: Integer;
+
+{ '' when APath is shorter than ALimit characters, or ALimit is 0; otherwise
+  why APath is too long, naming it and its length. ALimit is
+  HostPathLengthLimit but where a test sets another. }
+function PathLengthProblem(const APath: string; const ALimit: Integer): string;
 
 { True when APath has no embedded NUL or unpaired UTF-16 surrogate. Use this
   for a path as written before canonicalization or expansion, where a
@@ -1127,17 +1132,28 @@ begin
 end;
 {$ENDIF}
 
-function HostPathLengthProblem(const APath: string): string;
+function HostPathLengthLimit: Integer;
+begin
+  Result := 0;
+  {$IFDEF MSWINDOWS}
+  if not HostLongPathsEnabled then
+    Result := WINDOWS_MAX_PATH;
+  {$ENDIF}
+end;
+
+function PathLengthProblem(const APath: string; const ALimit: Integer): string;
 begin
   Result := '';
-  {$IFDEF MSWINDOWS}
   { appended rather than formatted: Format passes a string argument through
     the process code page }
-  if (Length(APath) >= WINDOWS_MAX_PATH) and not HostLongPathsEnabled then
+  if (ALimit > 0) and (Length(APath) >= ALimit) then
+  begin
     Result := APath + ' is ' + IntToStr(Length(APath)) + ' characters long; ' +
-      'Windows takes paths of at most ' + IntToStr(WINDOWS_MAX_PATH - 1) +
-      ' unless long paths are enabled (the LongPathsEnabled policy)';
-  {$ENDIF}
+      'this system takes paths of at most ' + IntToStr(ALimit - 1) + ' characters';
+    {$IFDEF MSWINDOWS}
+    Result := Result + ' unless long paths are enabled (the LongPathsEnabled policy)';
+    {$ENDIF}
+  end;
 end;
 
 function HostPathIsWellFormed(const APath: string): Boolean;
@@ -2204,7 +2220,8 @@ begin
       begin
         if not DirectoryExists(Path) and not CreateDir(Path) then
         begin
-          AError := 'cannot create ' + Path;
+          { the reason the system gave, read before any other call }
+          AError := 'cannot create ' + Path + ' (' + SysErrorMessage(GetLastError) + ')';
           Exit;
         end;
         if HostPathIsSymlink(Path) or not DirectoryExists(Path) then

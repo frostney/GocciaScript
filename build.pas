@@ -681,9 +681,44 @@ end;
   (an ordinary compile error) is returned as is, and the retry is never
   repeated: AOutput holds the output of the last run. ALabel names the thing
   being built in the message. }
+{ Copies the compiled resources the units link (source/generated/*.res, and source/shared/*.res: the Windows
+  manifest FileUtils links) into AUnitDirectory: a unit FPC reuses from its .ppu finds its resource there, not
+  beside its source }
+procedure CopyLinkedResources(const AUnitDirectory: string);
+var
+  Res: TStringList;
+  Source, Target: TFileStream;
+  K: Integer;
+begin
+  EnsureUnitOutputDirectory(AUnitDirectory);
+  Res := TStringList.Create;
+  try
+    AddFoundFiles(Res, 'source' + DirectorySeparator + 'generated', '.res');
+    AddFoundFiles(Res, 'source' + DirectorySeparator + 'shared', '.res');
+    for K := 0 to Res.Count - 1 do
+      if not FileExists(AUnitDirectory + DirectorySeparator + ExtractFileName(Res[K])) then
+      begin
+        Source := TFileStream.Create(Res[K], fmOpenRead or fmShareDenyWrite);
+        try
+          Target := TFileStream.Create(AUnitDirectory + DirectorySeparator + ExtractFileName(Res[K]), fmCreate);
+          try
+            Target.CopyFrom(Source, 0);
+          finally
+            Target.Free;
+          end;
+        finally
+          Source.Free;
+        end;
+      end;
+  finally
+    Res.Free;
+  end;
+end;
+
 function CompileWithStaleRetry(const ASource, AUnitOutputDirectory,
   ALabel: string; out AOutput: string): Boolean;
 begin
+  CopyLinkedResources(AUnitOutputDirectory);
   Result := CompileProgram(FPCArgs(ASource,
     EnsureUnitOutputDirectory(AUnitOutputDirectory)), AOutput);
   if Result or not HasStaleArtifactSignature(AOutput) then
@@ -694,6 +729,7 @@ begin
   { what the first attempt said: a retry that fails as well shows only its own output }
   WriteLn(AOutput);
   RemoveCompiledArtifacts(AUnitOutputDirectory);
+  CopyLinkedResources(AUnitOutputDirectory);
   Result := CompileProgram(FPCArgs(ASource,
     EnsureUnitOutputDirectory(AUnitOutputDirectory)), AOutput);
 end;
@@ -994,42 +1030,11 @@ begin
   end;
 end;
 
-{ Copies the compiled resources the units link (source/generated/*.res) into AUnitDirectory }
-procedure CopyEngineResources(const AUnitDirectory: string);
-var
-  Res: TStringList;
-  Source, Target: TFileStream;
-  K: Integer;
-begin
-  EnsureUnitOutputDirectory(AUnitDirectory);
-  Res := TStringList.Create;
-  try
-    AddFoundFiles(Res, 'source' + DirectorySeparator + 'generated', '.res');
-    for K := 0 to Res.Count - 1 do
-      if not FileExists(AUnitDirectory + DirectorySeparator + ExtractFileName(Res[K])) then
-      begin
-        Source := TFileStream.Create(Res[K], fmOpenRead or fmShareDenyWrite);
-        try
-          Target := TFileStream.Create(AUnitDirectory + DirectorySeparator + ExtractFileName(Res[K]), fmCreate);
-          try
-            Target.CopyFrom(Source, 0);
-          finally
-            Target.Free;
-          end;
-        finally
-          Source.Free;
-        end;
-      end;
-  finally
-    Res.Free;
-  end;
-end;
-
 { As CompileWithStaleRetry, with an engine program's arguments }
 function CompileEngineProgram(const ASource, AUnitDirectory, AOutput, ALabel: string;
   out AOutputText: string; AHost: Boolean = False): Boolean;
 begin
-  CopyEngineResources(AUnitDirectory);
+  CopyLinkedResources(AUnitDirectory);
   Result := CompileProgram(GocciaArgs(ASource, AUnitDirectory, AOutput, ALabel, AHost), AOutputText);
   if Result or not HasStaleArtifactSignature(AOutputText) then
     Exit;
@@ -1037,7 +1042,7 @@ begin
   { what the first attempt said: a retry that fails as well shows only its own output }
   WriteLn(AOutputText);
   RemoveCompiledArtifacts(AUnitDirectory);
-  CopyEngineResources(AUnitDirectory);
+  CopyLinkedResources(AUnitDirectory);
   Result := CompileProgram(GocciaArgs(ASource, AUnitDirectory, AOutput, ALabel, AHost), AOutputText);
 end;
 
@@ -1538,7 +1543,7 @@ begin
   finally
     Listings.Free;
   end;
-  CopyEngineResources(UnitDir);
+  CopyLinkedResources(UnitDir);
   for K := 0 to High(PROGRAMS) do
   begin
     WriteLn('Listing ', PROGRAMS[K, 0], '...');

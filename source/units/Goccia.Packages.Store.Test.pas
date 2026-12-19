@@ -111,7 +111,7 @@ type
     procedure TestCachedOnlyRefusesTheNetwork;
     procedure TestVerifyOnLoad;
     procedure TestMaterializesBelowADeepDirectory;
-    procedure TestRefusesACachePathTooLongForTheSystem;
+    procedure TestRefusesACachePathAtTheLengthLimit;
     procedure TestTransportPinsHostAndRefusesPrivateRanges;
     procedure TestTransportRefusesOtherURLs;
     procedure TestTransportWaitsNoLongerThanTheRunDeadline;
@@ -266,22 +266,21 @@ begin
   Test('Cached-only refuses the network', TestCachedOnlyRefusesTheNetwork);
   Test('Verify on load hashes the bytes about to be used', TestVerifyOnLoad);
   { Windows takes paths of 260 characters and more only with long paths
-    enabled (#2904) }
+    enabled, and the programs declare themselves long-path aware (#2904) }
+  {$IFDEF MSWINDOWS}
   if HostLongPathsEnabled then
-  begin
     Test('Materializes below a directory deep enough for paths over 260 characters',
-      TestMaterializesBelowADeepDirectory);
-    Skip('A cache path too long for the system is refused, naming it and its length',
-      TestRefusesACachePathTooLongForTheSystem, 'this system takes long paths');
-  end
+      TestMaterializesBelowADeepDirectory)
   else
-  begin
     Skip('Materializes below a directory deep enough for paths over 260 characters',
       TestMaterializesBelowADeepDirectory,
       'this system does not take long paths (the LongPathsEnabled policy)');
-    Test('A cache path too long for the system is refused, naming it and its length',
-      TestRefusesACachePathTooLongForTheSystem);
-  end;
+  {$ELSE}
+  Skip('Materializes below a directory deep enough for paths over 260 characters',
+    TestMaterializesBelowADeepDirectory, 'only Windows limits a path''s length');
+  {$ENDIF}
+  Test('A cache path at the path length limit is refused, naming it and its length',
+    TestRefusesACachePathAtTheLengthLimit);
   Test('The HTTP transport pins the host and refuses private ranges',
     TestTransportPinsHostAndRefusesPrivateRanges);
   Test('The HTTP transport refuses URLs on another host or scheme',
@@ -521,17 +520,21 @@ begin
   end;
 end;
 
-procedure TPackageStoreTests.TestRefusesACachePathTooLongForTheSystem;
+{ The limit is Windows' MAX_PATH where long paths are not enabled; the store
+  takes any, so the refusal runs on every host. }
+procedure TPackageStoreTests.TestRefusesACachePathAtTheLengthLimit;
 var
   Project, Message, Detail: string;
   Transport: TFixtureTransport;
   Store: TGocciaProviderPackageStore;
+  Limit: Integer;
 begin
-  { 259 characters is the longest path the system takes }
-  Project := DeepProject(259);
+  { one character under the limit is taken }
+  Project := CreateProject;
   Transport := ServeAll;
   Store := NewStore(Transport);
   try
+    Store.PathLengthLimit := Length(TemporaryPath(Project)) + 1;
     Store.Materialize(PackageAddress,
       IncludeTrailingPathDelimiter(Project) + 'goccia.json');
     Expect<string>(ReadUTF8FileText(CachePath(Project, LINUX_LIBRARY_PATH)))
@@ -540,10 +543,13 @@ begin
     Store.Free;
     Transport.Free;
   end;
-  Project := DeepProject(260);
+  { at the limit it is refused }
+  Project := CreateProject;
+  Limit := Length(TemporaryPath(Project));
   Transport := ServeAll;
   Store := NewStore(Transport);
   try
+    Store.PathLengthLimit := Limit;
     Message := '';
     Detail := '';
     try
@@ -557,12 +563,14 @@ begin
       end;
     end;
     { the first of the two native libraries, whose temporaries are equally
-      long, to be written }
+      long, to be written; the message, which a script sees, has no host path }
     Expect<Boolean>(Pos(PACKAGE_KEY + ': native/', Message) = 1).ToBe(True);
     Expect<Boolean>(Pos(' could not be written to the package cache: its path ' +
       'is too long for this system', Message) > 0).ToBe(True);
-    Expect<Boolean>(Pos(CachePath(Project, 'native/'), Detail) = 1).ToBe(True);
-    Expect<Boolean>(Pos(' is 260 characters long', Detail) > 0).ToBe(True);
+    Expect<Boolean>(Pos(Project, Message) = 0).ToBe(True);
+    Expect<Boolean>(Pos(CachePath(Project, 'native' + PathDelim), Detail) = 1).ToBe(True);
+    Expect<Boolean>(Pos(' is ' + IntToStr(Limit) + ' characters long; this system takes ' +
+      'paths of at most ' + IntToStr(Limit - 1) + ' characters', Detail) > 0).ToBe(True);
     { refused before anything of either was made }
     Expect<Boolean>(FileExists(CachePath(Project, LINUX_LIBRARY_PATH))).ToBe(False);
     Expect<Boolean>(FileExists(CachePath(Project, WINDOWS_LIBRARY_PATH))).ToBe(False);
