@@ -388,6 +388,21 @@ On WASI the unit installs the same string manager with UTF-8 as the process
 code page, whatever the locale variables say. On every platform the setting is
 process-wide, so it also applies to an application that embeds the engine.
 
+A report written for another program to read is UTF-8 whatever the process
+code page ([JSON Output](../json-output.md)), so its text must not pass
+through the RTL's conversion on the way. Three RTL routes convert silently:
+`WriteLn` to standard output, a `TStringList` (each item is an AnsiString in
+the process code page, so `Add` already loses what the code page lacks), and
+`Format` with a string argument (the format string and its arguments are
+AnsiStrings). Build such a report as a `string`, in a `TStringBuffer` or a
+`TList<string>`, append its texts rather than format them, write it to
+standard output with `WriteUTF8` or `WriteUTF8Line` from
+`source/shared/ConsoleStreams.pas`, and to a file with `WriteHostOutputText`
+from `source/shared/HostOutputFiles.pas`. `scripts/test-cli-output-encoding.ts`
+(`verifyReportEncoding`) reads the reports its comment lists under `LC_ALL=C`
+and an ISO-8859-1 locale, and checks that console text stays in the locale's
+code page.
+
 ### Starting a Child Process on Unix
 
 FPC's `TProcess` forks and execs without closing the descriptors the child

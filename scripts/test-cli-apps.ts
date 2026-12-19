@@ -14189,16 +14189,18 @@ await section("Runner sandbox mode: a file's name is the script's string under e
         JSON.stringify(creates) === JSON.stringify(expectedCreates),
         `expected ${JSON.stringify(expectedCreates)}, got ${JSON.stringify(creates)}`,
       );
-      // the printed diff has the same entries, each once, whatever a locale does to the name's spelling
+      // the printed diff is UTF-8 whatever the locale too (#2893), so it has the same entries under the same names
       mkdirSync(join(work, "empty"));
       const printedProc = Bun.spawnSync([resolve(RUNNER), "rw.js", "--sandbox", "--copy", "empty=/tree", "--diff=json"], {
         cwd: work, env, stdout: "pipe", stderr: "pipe",
       });
-      const printed = diffChanges(printedProc.stdout.toString()).filter((c: any) => c.kind === "create");
+      const printed = diffChanges(printedProc.stdout.toString())
+        .filter((c: any) => c.kind === "create")
+        .map((c: any) => [c.path, c.newBytes]);
       check(
         `rw.js --diff=json on stdout with ${label}, create entries`,
-        printedProc.exitCode === 0 && JSON.stringify(printed.map((c: any) => c.newBytes)) === "[3,1,2]",
-        `expected sizes 3, 1, 2, got ${printedProc.stdout.toString()}`,
+        printedProc.exitCode === 0 && JSON.stringify(printed) === JSON.stringify(expectedCreates),
+        `expected ${JSON.stringify(expectedCreates)}, got ${printedProc.stdout.toString()}`,
       );
       if (label === "LC_ALL=C") {
         const skipped =
