@@ -98,15 +98,18 @@ end;
 { --test: the file's suites registered (Err: the uncaught error while registering them, '' for none), run them;
   their result as one JSON line on stdout, a throw while registering or running a suite error }
 procedure ReportTests(const Err: UnicodeString);
-var Json, E: UnicodeString;
+var Json, E, Late: UnicodeString;
 begin
   if Err <> '' then E := Err
-  else if RunTestSuites(Json, E) then
+  else if RunTestSuites(Json, E, Late) and (Late = '') then
   begin
     // a report's text is well-formed before it is encoded: an unpaired surrogate is U+FFFD, not dropped
     WriteLn('__GOCCIATEST__ ', UTF8Encode(ToWellFormedUTF16(Json)));
     Halt(0);
   end;
+  { an exception the work the suites left threw after their report: this dev entry reports it as the suite error,
+    without the report, where GocciaTestRunner keeps the report and adds the error as one more failure }
+  if E = '' then E := Late;
   WriteLn('__GOCCIATEST__ ', UTF8Encode('{"suiteError":' + JsonQuote(ToWellFormedUTF16(E)) + '}'));
   Halt(0);
 end;
