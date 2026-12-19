@@ -218,7 +218,7 @@ In `GocciaTestRunner`, `files[].error` (and its alias `results[].error`) carries
 
 ### TimeoutError in JSON
 
-When execution exceeds the `--timeout` limit, the JSON envelope reports a `TimeoutError`:
+When a run exceeds the `--timeout` limit, while it compiles or while it runs, the JSON envelope reports a `TimeoutError`:
 
 ```json
 {

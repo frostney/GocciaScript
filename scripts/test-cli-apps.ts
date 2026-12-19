@@ -21102,6 +21102,378 @@ await section("Runner: a globals module and a host-environment provider run unde
   }
 });
 
+// A source whose parse and compile alone take far longer than a 50 ms limit on any machine (about 200,000 statements;
+// about 350 ms to compile on a fast one). Its statements sit in a block that never runs, so once compiled it runs in
+// next to no time: a run that reaches it was not stopped while it compiled.
+function compileHeavySource(prefix: string, suffix: string): string {
+  const body = Array.from({ length: 200_000 }, (_, i) => `  total = total + ${i % 7};`).join("\n");
+  return `${prefix}\nlet total = 0;\nif (globalThis.neverSet) {\n${body}\n}\n${suffix}\n`;
+}
+
+// One run's report from --output=json, with the engine's own time for it (timing.total_ns). That time starts before
+// the runner resolves the file's configuration and creates its engine, and ends with the run: it leaves out the
+// process's launch and exit, but holds the configuration, the engine's creation and its boot (about 3 ms on a fast
+// machine), which come before the moment --timeout counts from.
+type TimedRun = { exitCode: number | null; ms: number; json: any };
+function timedRun(bin: string, args: string[], cwd: string): TimedRun {
+  const proc = Bun.spawnSync([resolve(bin), ...args, "--output=json"], { cwd, stdout: "pipe", stderr: "pipe", timeout: 120000 });
+  let json: any;
+  try {
+    json = JSON.parse(proc.stdout.toString());
+  } catch {
+    throw new Error(`${args.join(" ")}: no JSON report (exit ${proc.exitCode}):\n${proc.stdout}${proc.stderr}`);
+  }
+  return { exitCode: proc.exitCode, ms: Number(json.timing?.total_ns) / 1e6, json };
+}
+
+const medianOf = (values: number[]): number => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
+
+// How long this machine takes to run the file to its end with no limit: the median of three runs, each of which must
+// print RAN.
+function unlimitedMs(bin: string, args: string[], cwd: string): number {
+  const times: number[] = [];
+  for (let i = 0; i < 3; i++) {
+    const run = timedRun(bin, args, cwd);
+    if (run.exitCode !== 0 || !String(run.json.stdout ?? "").includes("RAN") || !(run.ms > 0))
+      throw new Error(`${args.join(" ")} should run to its end without --timeout, got (exit ${run.exitCode}) ${JSON.stringify(run.json.error)} ${JSON.stringify(run.json.timing)}`);
+    times.push(run.ms);
+  }
+  return medianOf(times);
+}
+
+// A file whose front end (one pass of it, which the file is built to make the longest) takes far longer than its
+// limit stops in that pass. The limit is a fraction of the file's own unlimited time, at least 50 ms (a few ticks of
+// any system timer); a pass that did not look at the deadline would run to its end, so the stopped run must end
+// before halfway between the limit and the whole run. The times are timedRun's, on this machine, so the case holds no
+// fixed time and no process launch. The set-up both times hold (the configuration, the engine's creation and boot) is
+// a few milliseconds: the stopped run's time is that set-up and the limit, and the bound leaves half the rest of the
+// whole run's time above the limit, hundreds of milliseconds. The fraction puts the limit inside the pass: past the
+// newline normalization and split, which take about a third of a file of one long token. `share` is how far the bound
+// lies from the limit toward the whole run's time, a half unless given: a case that a build without the look stops
+// well before the whole run ends takes a smaller one, so that build still fails it. A stopped run that a busy machine
+// delayed gets two more attempts, each timed anew, as expectParseEndsNearDeadline gives.
+function expectEarlyStop(label: string, bin: string, args: string[], cwd: string, fraction: number, share = 1 / 2): void {
+  const attempts: string[] = [];
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const wholeMs = unlimitedMs(bin, args, cwd);
+    const limitMs = Math.max(50, Math.ceil(wholeMs * fraction));
+    const boundMs = limitMs + (wholeMs - limitMs) * share;
+    const stopped = timedRun(bin, [...args, `--timeout=${limitMs}ms`], cwd);
+    if (stopped.exitCode === 1 && stopped.json.error?.type === "TimeoutError" && !String(stopped.json.stdout ?? "").includes("RAN") &&
+        stopped.ms < boundMs)
+      return;
+    attempts.push(`attempt ${attempt}: --timeout=${limitMs}ms should stop the run within ${Math.round(boundMs)} ms (the whole run takes ${Math.round(wholeMs)} ms), got ${Math.round(stopped.ms)} ms (exit ${stopped.exitCode}) ${JSON.stringify(stopped.json.error)}`);
+  }
+  throw new Error(`${label}: a front end past its --timeout should stop near the limit:\n${attempts.join("\n")}`);
+}
+
+// A block run once per way out of each enclosing try (a finally clause compiles once for each), nested D deep: its
+// statements compile 2^D times, against one parse.
+function finallyNest(depth: number, body: string): string {
+  let text = body;
+  for (let i = 0; i < depth; i++) text = `try {\n} finally {\n${text}\n}\n`;
+  return `if (globalThis.neverSet) {\n${text}}\nconsole.log("RAN");\n`;
+}
+
+await section("Runner: --timeout counts from the moment the file is handed to the engine, its compile included (#2965)...", async () => {
+  const tmp = makeTmp();
+  try {
+    writeFileSync(join(tmp, "big.js"), compileHeavySource("", 'console.log("RAN " + total);'));
+    writeFileSync(join(tmp, "loop.js"), "while (true) {}\n");
+    writeFileSync(join(tmp, "small.js"), 'console.log("small ran");\n');
+    const run = (args: string[]) => Bun.spawnSync([resolve(RUNNER), ...args], { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 60000 });
+    const text = (proc: ReturnType<typeof run>) => normalizeLineEndings(proc.stdout.toString() + proc.stderr.toString());
+    // the compile alone is past the limit: the run ends as a timeout met while running does, and nothing of it runs
+    const big = run(["big.js", "--timeout=50ms"]);
+    if (big.exitCode !== 1 || !text(big).includes("Fatal error: file timed out after 50ms") || text(big).includes("RAN"))
+      throw new Error(`a file whose compile passes --timeout should time out, got (exit ${big.exitCode}):\n${text(big)}`);
+    // the JSON report is the one a timeout met while running gives: the same exit code and error, file name aside
+    const bigJson = run(["big.js", "--timeout=50ms", "--output=json"]);
+    const loopJson = run(["loop.js", "--compat-while-loops", "--timeout=50ms", "--output=json"]);
+    const errorOf = (proc: ReturnType<typeof run>) => {
+      const { fileName: _, ...rest } = JSON.parse(proc.stdout.toString()).error ?? {};
+      return JSON.stringify(rest);
+    };
+    if (bigJson.exitCode !== 1 || loopJson.exitCode !== 1 || errorOf(bigJson) !== errorOf(loopJson) || !errorOf(bigJson).includes('"TimeoutError"'))
+      throw new Error(`a compile past --timeout should report what a running timeout does, got (exit ${bigJson.exitCode}) ${errorOf(bigJson)}, against (exit ${loopJson.exitCode}) ${errorOf(loopJson)}`);
+    // the look at the deadline is early, not only at the end of the compile. A .js file is first rewritten by the JSX
+    // transform, which looks at the deadline; a .ts file is not, so there the parser's looks are the first.
+    writeFileSync(join(tmp, "big.ts"), readFileSync(join(tmp, "big.js"), "utf8"));
+    for (const file of ["big.js", "big.ts"]) expectEarlyStop(file, RUNNER, [file], tmp, 1 / 4);
+    const small = run(["small.js", "--timeout=5s"]);
+    if (small.exitCode !== 0 || !text(small).includes("small ran"))
+      throw new Error(`a small file should run under --timeout, got (exit ${small.exitCode}):\n${text(small)}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner: each front-end pass looks at --timeout as it goes: the JSX transform, the lexer's long tokens, statement and expression compiles (#2965)...", async () => {
+  const tmp = makeTmp();
+  try {
+    const n = 16_000_000;
+    // the JSX transform drops JSX text of white space across lines, so it alone reads those characters
+    writeFileSync(join(tmp, "jsx-text.jsx"), `const createElement = () => null;\nconst e = <div>\n${" ".repeat(n)}\n</div>;\nconsole.log("RAN");\n`);
+    expectEarlyStop("JSX text", RUNNER, ["jsx-text.jsx"], tmp, 1 / 2);
+    // the JSX transform copies a long comment a character at a time, and that copy is most of the run
+    writeFileSync(join(tmp, "jsx-comment.jsx"), `const createElement = () => null;\n/*${"a".repeat(n)}*/\nconst e = <div>x</div>;\nconsole.log("RAN");\n`);
+    expectEarlyStop("JSX comment", RUNNER, ["jsx-comment.jsx"], tmp, 1 / 4);
+    // one token of 16 million characters, in a .ts file, which the JSX transform does not read: the newline rewrite,
+    // the line split and the lexer's loop over it are the passes. A comment is read fastest, so it gets three times as
+    // many, and the time the timer thread's lateness takes stays small beside the bound. A long identifier is left
+    // out: after the lexer's loop, its name is interned and copied by code the compile shares with running code,
+    // which looks at nothing (ADR 0277)
+    const tokens: Record<string, string> = {
+      "block-comment": `/*${"a".repeat(3 * n)}*/`,
+      string: `const s = "${"a".repeat(n)}";`,
+      template: `const t = \`${"a".repeat(n)}\`;`,
+      number: `const x = ${"1".repeat(n)};`,
+    };
+    for (const [kind, line] of Object.entries(tokens)) {
+      writeFileSync(join(tmp, `${kind}.ts`), `${line}\nconsole.log("RAN");\n`);
+      expectEarlyStop(`a ${kind} token`, RUNNER, [`${kind}.ts`], tmp, 1 / 2);
+    }
+    // statements with no expression, and one statement of many expressions, each compiled 2^D times against one
+    // parse: the compiler's look at each statement, and at each expression, is the pass
+    writeFileSync(join(tmp, "statements.ts"), finallyNest(12, `${"{".repeat(900)}${"}".repeat(900)}\n`));
+    expectEarlyStop("statements", RUNNER, ["statements.ts"], tmp, 1 / 4);
+    writeFileSync(join(tmp, "expressions.ts"), finallyNest(6, `[${"x, ".repeat(40_000)}];\n`));
+    expectEarlyStop("expressions", RUNNER, ["expressions.ts"], tmp, 1 / 4);
+  } finally {
+    clean(tmp);
+  }
+});
+
+// One token, one statement or one declaration whose compile does work that grows faster than its text, or a pass
+// over it that looked at --timeout nowhere: the source is that construct and little else, so a look placed per token
+// or per statement elsewhere would see none of it. Each takes about half a second on a fast machine. The fraction puts
+// the limit inside that work (expectEarlyStop), and args are the runner's options the source needs.
+const ONE_CONSTRUCT_SOURCES: { label: string; file: string; source: () => string; fraction?: number; args?: string[] }[] = [
+  // the names of one export list are checked against the earlier ones, a search per name
+  { label: "one export list of many names", file: "export-names.mjs", source: () => `const x = 1;\nexport { ${Array.from({ length: 10_000 }, (_, i) => `x as x${i}`).join(", ")} };\nconsole.log("RAN");\n` },
+  // the same for the names of one import, and of one re-export
+  { label: "one import of many names", file: "import-names.mjs", source: () => `import { ${Array.from({ length: 10_000 }, (_, i) => `a as a${i}`).join(", ")} } from "./dep.mjs";\nconsole.log("RAN");\n` },
+  { label: "one re-export of many names", file: "reexport-names.mjs", source: () => `export { ${Array.from({ length: 10_000 }, (_, i) => `a as a${i}`).join(", ")} } from "./dep.mjs";\nconsole.log("RAN");\n` },
+  // a decimal fraction's exact conversion, whose time grows with the square of its digits
+  { label: "one long decimal fraction", file: "fraction.js", source: () => `const n = 1.${"1".repeat(150_000)};\nconsole.log("RAN");\n` },
+  // a decimal BigInt literal's conversion, which grows the same way
+  { label: "one long decimal BigInt literal", file: "bigint.js", source: () => `const n = ${"7".repeat(150_000)}n;\nconsole.log("RAN");\n` },
+  // a long hexadecimal numeral: its conversion, after the lexer's loop over it, is most of the run
+  { label: "one long hexadecimal numeral", file: "hex.js", source: () => `const n = 0x${"f".repeat(32_000_000)};\nconsole.log("RAN");\n`, fraction: 0.7 },
+  // a legacy octal numeral: the parser's check of its digits, then its conversion
+  { label: "one long legacy octal numeral", file: "legacy-octal.js", source: () => `const n = 0${"7".repeat(16_000_000)};\nconsole.log("RAN");\n`, fraction: 1 / 2, args: ["--compat-non-strict-mode"] },
+  // a regular expression literal, compiled once to check it as its script compiles
+  { label: "one long regular expression literal", file: "regexp.js", source: () => `const r = /${"a".repeat(8_000_000)}/;\nconsole.log("RAN");\n`, fraction: 1 / 2 },
+  // an array literal of holes: the parser takes each comma with no other token between
+  { label: "one array literal of holes", file: "holes.js", source: () => `const a = [${",".repeat(4_000_000)}];\nconsole.log("RAN");\n` },
+  // one class of many methods, of many private methods (each compared with the private names before it), and of many
+  // static blocks: the compile of a class's elements
+  { label: "one class of many methods", file: "class-members.js", source: () => `class C { ${Array.from({ length: 262_144 }, (_, i) => `a${i}() {}`).join(" ")} }\nconsole.log("RAN");\n`, fraction: 0.7 },
+  { label: "one class of many private methods", file: "private-methods.js", source: () => `class C { ${Array.from({ length: 4096 }, (_, i) => `#a${i}() {}`).join(" ")} }\nnew C();\nconsole.log("RAN");\n`, fraction: 0.7 },
+  { label: "one class of many static blocks", file: "static-blocks.js", source: () => `class C { ${"static {} ".repeat(524_288)}}\nconsole.log("RAN");\n`, fraction: 1 / 2 },
+  // goccia:ast's parse of a source of one long string: the report's copy of the source text
+  { label: "goccia:ast parse of one long string", file: "ast-string.js", source: () => `import { parse } from "goccia:ast";\nparse('"' + "a".repeat(16_777_216) + '";');\nconsole.log("RAN");\n`, fraction: 0.3, args: ["--experimental-ast"] },
+];
+
+await section("Runner: one token, statement or declaration whose compile grows faster than its text stops at --timeout (#2965)...", async () => {
+  const tmp = makeTmp();
+  try {
+    writeFileSync(join(tmp, "dep.mjs"), "export const a = 1;\n");
+    for (const { label, file, source, fraction, args } of ONE_CONSTRUCT_SOURCES) {
+      writeFileSync(join(tmp, file), source());
+      expectEarlyStop(label, RUNNER, [file, ...(args ?? [])], tmp, fraction ?? 1 / 4);
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner: a config file's timeout covers the compile as --timeout does (#2965)...", async () => {
+  const tmp = makeTmp();
+  try {
+    writeFileSync(join(tmp, "big.js"), compileHeavySource("", 'console.log("RAN " + total);'));
+    const wholeMs = unlimitedMs(RUNNER, ["big.js"], tmp);
+    const limitMs = Math.max(50, Math.ceil(wholeMs / 4));
+    writeFileSync(join(tmp, "goccia.json"), JSON.stringify({ timeout: `${limitMs}ms` }));
+    const stopped = timedRun(RUNNER, ["big.js"], tmp);
+    if (stopped.exitCode !== 1 || stopped.json.error?.type !== "TimeoutError" || !(stopped.ms < limitMs + (wholeMs - limitMs) / 2))
+      throw new Error(`a config file's timeout of ${limitMs} ms should stop a compile of ${Math.round(wholeMs)} ms early, got ${Math.round(stopped.ms)} ms (exit ${stopped.exitCode}) ${JSON.stringify(stopped.json.error)}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner: a file that compiles within --timeout and then loops ends at the limit counted from its start (#2965)...", async () => {
+  const tmp = makeTmp();
+  try {
+    // the same compile-heavy source twice: one ends at once, one prints LOOPING and then loops
+    writeFileSync(join(tmp, "ends.js"), compileHeavySource("", 'console.log("RAN");'));
+    writeFileSync(join(tmp, "loops.js"), compileHeavySource("", 'console.log("LOOPING");\nwhile (true) {}'));
+    // how long this machine takes to run it, from the run's own report
+    const wholeMs = unlimitedMs(RUNNER, ["ends.js"], tmp);
+    // a limit of twice that: the compile fits and the loop does not, which LOOPING shows was reached. Counted from the
+    // start, the run takes the limit; counted from the first statement, as it was before, the limit and the compile.
+    // Half the compile lies between, on any machine, so the check holds no fixed time.
+    const limitMs = Math.max(200, Math.ceil(wholeMs * 2));
+    const loops = timedRun(RUNNER, ["loops.js", "--compat-while-loops", `--timeout=${limitMs}ms`], tmp);
+    if (loops.exitCode !== 1 || loops.json.error?.type !== "TimeoutError" || !String(loops.json.stdout ?? "").includes("LOOPING") ||
+        !(loops.ms < limitMs + wholeMs / 2))
+      throw new Error(`a file that compiles in ${Math.round(wholeMs)} ms and then loops should reach its loop and end near its ${limitMs} ms limit, got ${Math.round(loops.ms)} ms (exit ${loops.exitCode}) ${JSON.stringify(loops.json.error)} stdout ${JSON.stringify(loops.json.stdout)}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner: a module compiled past --timeout ends the run early, even when imported inside a try (#2965)...", async () => {
+  const tmp = makeTmp();
+  try {
+    writeFileSync(join(tmp, "big.js"), compileHeavySource("", 'export const ran = "MODULE RAN";'));
+    writeFileSync(join(tmp, "static.js"), 'import { ran } from "./big.js";\nconsole.log(ran);\nconsole.log("RAN");\n');
+    writeFileSync(join(tmp, "dynamic.js"), [
+      'console.log("before");',
+      "try {",
+      '  const m = await import("./big.js");',
+      "  console.log(m.ran);",
+      "} catch (e) {",
+      '  console.log("CAUGHT " + e);',
+      "} finally {",
+      '  console.log("FINALLY");',
+      "}",
+      'console.log("RAN");',
+      "",
+    ].join("\n"));
+    // neither the catch nor the finally runs, as for a timeout met while running, and the run stops while the module
+    // compiles, well before the time the whole run takes
+    for (const entry of ["static.js", "dynamic.js"]) {
+      const wholeMs = unlimitedMs(RUNNER, [entry], tmp);
+      const limitMs = Math.max(50, Math.ceil(wholeMs / 4));
+      const stopped = timedRun(RUNNER, [entry, `--timeout=${limitMs}ms`], tmp);
+      const out = String(stopped.json.stdout ?? "");
+      if (stopped.exitCode !== 1 || stopped.json.error?.type !== "TimeoutError" || /MODULE RAN|CAUGHT|FINALLY|RAN/.test(out) ||
+          !(stopped.ms < limitMs + (wholeMs - limitMs) / 2))
+        throw new Error(`${entry}: a module whose compile passes --timeout=${limitMs}ms should end the run early (the whole run takes ${Math.round(wholeMs)} ms), got ${Math.round(stopped.ms)} ms (exit ${stopped.exitCode}) ${JSON.stringify(stopped.json.error)} stdout ${JSON.stringify(out)}`);
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner: goccia:ast's parse stops at --timeout, past the script's catch (#2965)...", async () => {
+  const tmp = makeTmp();
+  try {
+    // The parse of a long source is most of the run. An engine whose parse did not look at the deadline still ended
+    // this run early, at about 0.47 of the whole run's time under a limit of a quarter and of an eighth of it, so a
+    // bound halfway to the whole run's time lets it pass. Under an eighth of that time the parse throws the run's
+    // timeout, which the catch does not take, so nothing after it prints, and the run must end within 0.3 of the
+    // whole run's time: 0.14 measured here, against that 0.47.
+    writeFileSync(join(tmp, "ast.js"), [
+      'import { parse } from "goccia:ast";',
+      'const src = "x;\\n".repeat(200000);',
+      'let caught = "none";',
+      "try {",
+      "  parse(src);",
+      "} catch (e) {",
+      '  caught = "CAUGHT " + e.name;',
+      "}",
+      'console.log("RAN " + caught);',
+      "",
+    ].join("\n"));
+    expectEarlyStop("goccia:ast parse", RUNNER, ["ast.js", "--experimental-ast"], tmp, 1 / 8, 1 / 5);
+  } finally {
+    clean(tmp);
+  }
+});
+
+// A limit the small files of a recovery case finish under on this machine: a quarter of the time the compile-heavy
+// source takes to run with no limit (at least 50 ms), so the heavy file still compiles four times as long as it.
+function recoveryLimitMs(tmp: string): number {
+  writeFileSync(join(tmp, "calibrate.js"), compileHeavySource("", 'console.log("RAN");'));
+  return Math.max(50, Math.ceil(unlimitedMs(RUNNER, ["calibrate.js"], tmp) / 4));
+}
+
+await section("TestRunner: a test file compiled past --timeout fails, and the next file in the same process runs (#2965)...", async () => {
+  const tmp = makeTmp();
+  try {
+    const limitMs = recoveryLimitMs(tmp);
+    writeFileSync(join(tmp, "a-big.test.js"), compileHeavySource("", 'test("big", () => { expect(total).toBe(0); });'));
+    writeFileSync(join(tmp, "b-small.test.js"), 'test("small", () => { expect(6 * 7).toBe(42); });\n');
+    const run = Bun.spawnSync(
+      [resolve(TESTRUNNER), "a-big.test.js", "b-small.test.js", "-P", "--jobs=1", `--timeout=${limitMs}ms`, "--no-progress", "--output=json"],
+      { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 60000 },
+    );
+    const report = JSON.parse(run.stdout.toString());
+    const byName = (name: string) => report.files?.find((file: { fileName?: string }) => String(file.fileName).endsWith(name));
+    const big = byName("a-big.test.js");
+    const small = byName("b-small.test.js");
+    if (run.exitCode === 0 || big?.ok !== false || big?.error?.type !== "TimeoutError" || small?.ok !== true)
+      throw new Error(`the compile-heavy test file should time out and the small one pass under ${limitMs} ms, got (exit ${run.exitCode}):\n${run.stdout}${run.stderr}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("TestRunner: a test file's vi.mock hoisting runs under --timeout, which stops it (#2965)...", async () => {
+  const tmp = makeTmp();
+  try {
+    // the hoisting parses the whole file when it names vi.mock, before the file's own compile
+    const source = compileHeavySource("// vi.mock is named here, so the file's mocks are collected", 'test("big", () => { expect(total).toBe(0); });');
+    writeFileSync(join(tmp, "mocks.test.js"), source);
+    const report = (file: string, extra: string[]) => {
+      const proc = Bun.spawnSync([resolve(TESTRUNNER), file, "-P", "--jobs=1", "--no-progress", "--output=json", ...extra],
+        { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 120000 });
+      const json = JSON.parse(proc.stdout.toString());
+      const entry = json.files?.[0];
+      return { exitCode: proc.exitCode, entry, ms: Number(entry?.timing?.total_ns ?? json.timing?.total_ns) / 1e6 };
+    };
+    // the file with mocks takes its hoisting and its compile with no limit; under a quarter of that it stops early
+    const times: number[] = [];
+    for (let i = 0; i < 3; i++) {
+      const whole = report("mocks.test.js", []);
+      if (whole.entry?.ok !== true || !(whole.ms > 0))
+        throw new Error(`mocks.test.js should pass without --timeout, got (exit ${whole.exitCode}) ${JSON.stringify(whole.entry)}`);
+      times.push(whole.ms);
+    }
+    const wholeMs = medianOf(times);
+    const limitMs = Math.max(50, Math.ceil(wholeMs / 4));
+    const stopped = report("mocks.test.js", [`--timeout=${limitMs}ms`]);
+    if (stopped.entry?.ok !== false || stopped.entry?.error?.type !== "TimeoutError" || !(stopped.ms < limitMs + (wholeMs - limitMs) / 2))
+      throw new Error(`a test file whose mock hoisting passes --timeout=${limitMs}ms should stop early (the whole run takes ${Math.round(wholeMs)} ms), got ${Math.round(stopped.ms)} ms ${JSON.stringify(stopped.entry?.error)}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("REPL: a line or a module compiled past --timeout stops the line, a module is compiled again on the next import, and the session goes on (#2965)...", async () => {
+  const tmp = makeTmp();
+  try {
+    const limitMs = recoveryLimitMs(tmp);
+    writeFileSync(join(tmp, "big.js"), compileHeavySource("", 'export const ran = "MODULE RAN";'));
+    writeFileSync(join(tmp, "small.js"), "export const small = 42;\n");
+    const importLine = (file: string, name: string) =>
+      `import("./${file}").then(m => console.log("got " + m.${name}), e => console.log("REJ" + "ECTED " + e))`;
+    // a line whose own compile passes the limit: the same statements on one line
+    const bigLine = `if (globalThis.neverSet) { ${Array.from({ length: 200_000 }, (_, i) => `globalThis.t = ${i % 7};`).join(" ")} } console.log("LINE " + "RAN")`;
+    const proc = Bun.spawnSync([resolve(REPL), `--timeout=${limitMs}ms`], {
+      cwd: tmp,
+      stdin: new TextEncoder().encode(`${importLine("big.js", "ran")}\n6 * 7\n${importLine("big.js", "ran")}\n${bigLine}\n${importLine("small.js", "small")}\n`),
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 60000,
+    });
+    const stdout = proc.stdout.toString();
+    const stderr = proc.stderr.toString();
+    const lines = replOutputLines(`${stdout}\n${stderr}`);
+    const timeouts = lines.filter((line) => line.includes(`Fatal error: file timed out after ${limitMs}ms`)).length;
+    // the second import compiles the module again, under its own line's limit, rather than running a module compiled
+    // by the line that timed out; the long line stops in its compile, and the engine runs the next line
+    if (proc.exitCode !== 0 || timeouts !== 3 || !lines.includes("42") || !lines.includes("got 42") ||
+        lines.some((line) => /MODULE RAN|REJECTED|LINE RAN/.test(line)))
+      throw new Error(`REPL should time out on both imports of the compile-heavy module and on the long line, and go on, got (exit ${proc.exitCode}):\n${stdout}\n${stderr}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("TestRunner: a test that meets the instruction limit inside a promise job reports the limit...", async () => {
   const tmp = makeTmp();
   try {

@@ -6,6 +6,8 @@ ThreadStateAdd(TestReporterOn, SizeOf(TestReporterOn), 'Goccia.HostAPI.TestRepor
 ThreadStateAdd(BenchProgress, SizeOf(BenchProgress), 'Goccia.HostAPI.BenchProgress');
 ThreadStateAdd(BenchDescribeThrown, SizeOf(BenchDescribeThrown), 'Goccia.HostAPI.BenchDescribeThrown');
 ThreadStateAdd(MockModules, SizeOf(MockModules), 'Goccia.HostAPI.MockModules');
+ThreadStateAdd(HoistFile, SizeOf(HoistFile), 'Goccia.HostAPI.HoistFile');
+ThreadStateAdd(HoistSource, SizeOf(HoistSource), 'Goccia.HostAPI.HoistSource');
 ThreadStateAdd(SharedV, SizeOf(SharedV), 'Goccia.HostAPI.SharedV');
 ThreadStateAdd(LoadHostModuleV, SizeOf(LoadHostModuleV), 'Goccia.HostAPI.LoadHostModuleV');
 ThreadStateAdd(FindHostModuleV, SizeOf(FindHostModuleV), 'Goccia.HostAPI.FindHostModuleV');

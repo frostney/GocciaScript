@@ -63,6 +63,24 @@ type
     sets. False once the host has aborted the run, then without waiting. }
   TNativeWaitHook = function(const AEvent: PRTLEvent;
     const ATimeoutMilliseconds: Cardinal): Boolean;
+  { The engine's look at the run's limits from the work that reads a source
+    before it runs: True once the run is to stop (its deadline has passed,
+    its host has asked through its abort handle, or an abort is recorded),
+    with that abort recorded for the engine to report. }
+  TCompileLimitHook = function: Boolean;
+  { CheckCompileLimits's refusal: the run's limits stopped it while a source
+    was transformed, parsed or compiled. The engine reports the run's abort
+    (the timeout, or the host's cancellation), not this exception's message;
+    a handler that catches every exception lets this one through. }
+  ECompileStopped = class(Exception);
+
+const
+  { The steps between two looks at the run's limits (CheckCompileLimits):
+    tokens the parser or the pre-parser takes, characters a long token or
+    comment holds, statements and expressions the compiler compiles or a
+    pass over the tree visits, instructions a pass over the code reads,
+    constructs and characters the JSX transform copies. }
+  COMPILE_LIMIT_STEPS = 1024;
 
 threadvar
   { thread-owned: the embedder's native memory charge, set on the thread before or after its engine exists }
@@ -73,6 +91,23 @@ threadvar
   { Set by the engine (Goccia.VM) for the life of the thread's VM: how
     WaitForNativeEvent waits. }
   NativeWaitHook: TNativeWaitHook;
+  { Set by the engine (Goccia.VM) for the life of the thread's VM: what
+    CheckCompileLimits asks. }
+  CompileLimitHook: TCompileLimitHook;
+
+{ The look at the run's limits that the JSX transform, the lexer, the
+  parser, the pre-parser and the compiler take every COMPILE_LIMIT_STEPS
+  steps: each step decrements ACountdown, and the step that takes it to 0
+  calls this, which starts the next count. Raises ECompileStopped once the
+  run is to stop (CompileLimitHook). A thread with no VM has no run, so
+  there it checks nothing. }
+procedure CheckCompileLimits(var ACountdown: Integer);
+{ CheckCompileLimits's look taken now, with no countdown: at a step that
+  is costly enough to look at each time (a search of a list as long as the
+  source, a class element), and as the step a pass over a whole text or a
+  conversion takes when it belongs to a compile (TextSemantics TTextPassStep,
+  BigInteger TBigIntegerStep, Goccia.RegExp.Compiler TRegExpCompileStep). }
+procedure CheckCompileLimitsNow;
 
 { Waits up to ATimeoutMilliseconds for AEvent, set by a thread the caller
   waits for, through NativeWaitHook: a host's abort of the run wakes the
@@ -147,6 +182,25 @@ begin
   H := NativeWorkHook;
   if Assigned(H) and not H(1) then
     raise ENativeWorkStopped.Create('native work stopped by the run''s limits');
+end;
+
+procedure CheckCompileLimits(var ACountdown: Integer);
+var
+  H: TCompileLimitHook;
+begin
+  ACountdown := COMPILE_LIMIT_STEPS;
+  { one threadvar read, and the call through the local copy }
+  H := CompileLimitHook;
+  if Assigned(H) and H() then
+    raise ECompileStopped.Create('the run''s limits stopped its compile');
+end;
+
+procedure CheckCompileLimitsNow;
+var
+  Countdown: Integer;
+begin
+  Countdown := 0;
+  CheckCompileLimits(Countdown);
 end;
 
 function CheckedNativeByteSize(const AElementCount,

@@ -66,10 +66,24 @@ function ExpandReplacementPattern(const AReplacement, AMatched,
   AInput: string; const AMatchStart: Integer;
   const ACaptures: array of TReplacementCapture;
   const ANamedCaptures: array of TReplacementNamedCapture): string;
-function CreateTextLines(const AText: string): TStringList;
-function CreateECMAScriptSourceLines(const AText: string): TStringList;
-function CreateFileTextLines(const AText: string): TStringList;
-function NormalizeNewlinesToLF(const AText: string): string;
+type
+  { The look a pass over a whole text (a line split, a newline rewrite)
+    takes every TEXT_PASS_STEP code units, for a caller whose work may be
+    stopped part way: it stops the pass by raising, and the pass frees what
+    it made. }
+  TTextPassStep = procedure;
+
+const
+  TEXT_PASS_STEP = 16384;
+
+function CreateTextLines(const AText: string;
+  const AStep: TTextPassStep = nil): TStringList;
+function CreateECMAScriptSourceLines(const AText: string;
+  const AStep: TTextPassStep = nil): TStringList;
+function CreateFileTextLines(const AText: string;
+  const AStep: TTextPassStep = nil): TStringList;
+function NormalizeNewlinesToLF(const AText: string;
+  const AStep: TTextPassStep = nil): string;
 { AText with each LF as the platform's line break (sLineBreak): itself where that is LF. Unlike FPC's StringReplace,
   it never passes the text through the process code page. }
 function LFToNativeLineBreaks(const AText: string): string;
@@ -770,39 +784,68 @@ end;
 { FPC's TStringList holds AnsiStrings, and the implicit conversion to one goes
   through the platform's converter for every line. An ASCII line has the same
   bytes in the system code page, so it is narrowed here; any other line takes
-  the implicit conversion. }
+  the implicit conversion. Both loops take AStep before each piece of
+  TEXT_PASS_STEP code units after the first, as the line split does. }
 function StringListLine(const AText: string;
-  const AStart, ALength: Integer): AnsiString;
+  const AStart, ALength: Integer; const AStep: TTextPassStep): AnsiString;
 var
   Target: PAnsiChar;
-  I: Integer;
+  I, Stop: Integer;
 begin
-  for I := AStart to AStart + ALength - 1 do
-    if Ord(AText[I]) > $7F then
-      Exit(AnsiString(Copy(AText, AStart, ALength)));
+  I := AStart;
+  while I < AStart + ALength do
+  begin
+    if (I > AStart) and Assigned(AStep) then
+      AStep;
+    Stop := I + TEXT_PASS_STEP;
+    if Stop > AStart + ALength then
+      Stop := AStart + ALength;
+    while I < Stop do
+    begin
+      if Ord(AText[I]) > $7F then
+        Exit(AnsiString(Copy(AText, AStart, ALength)));
+      Inc(I);
+    end;
+  end;
   SetLength(Result, ALength);
   if ALength = 0 then
     Exit;
   Target := PAnsiChar(Result);
-  for I := 0 to ALength - 1 do
-    Target[I] := AnsiChar(Ord(AText[AStart + I]));
+  I := 0;
+  while I < ALength do
+  begin
+    if (I > 0) and Assigned(AStep) then
+      AStep;
+    Stop := I + TEXT_PASS_STEP;
+    if Stop > ALength then
+      Stop := ALength;
+    while I < Stop do
+    begin
+      Target[I] := AnsiChar(Ord(AText[AStart + I]));
+      Inc(I);
+    end;
+  end;
 end;
 {$ELSE}
 // Delphi's TStringList holds UnicodeStrings, so a line needs no conversion.
 function StringListLine(const AText: string;
-  const AStart, ALength: Integer): string;
+  const AStart, ALength: Integer; const AStep: TTextPassStep): string;
 begin
+  if Assigned(AStep) then
+    AStep;
   Result := Copy(AText, AStart, ALength);
 end;
 {$ENDIF}
 
-{ The text's lines, split at CR, LF and CRLF, and at U+2028 and U+2029 too when ASplitsAtLineSeparators; a text that
-  ends with a line break ends with an empty line. The list keeps the text and where each line is in it. }
-function SplitSourceLines(const AText: string; const ASplitsAtLineSeparators: Boolean): TStringList;
+{ The line split itself, kept apart from the frame that frees the list when
+  AStep raises, so that its loop keeps its variables in registers. It records
+  where each line is in the text and gives the list the text and those places. }
+procedure FillSourceLines(const ALines: TSourceTextStringList;
+  const AText: string; const ASplitsAtLineSeparators: Boolean;
+  const AStep: TTextPassStep);
 var
-  Lines: TSourceTextStringList;
   Starts, Lengths: array of Integer;
-  Found, LineStart, TextIndex: Integer;
+  Found, LineStart, TextIndex, Stop: Integer;
 
   function IsLineBreakAt(const AIndex: Integer): Boolean;
   begin
@@ -812,7 +855,7 @@ var
 
   procedure AddLine(const AStart, ALength: Integer);
   begin
-    Lines.Add(StringListLine(AText, AStart, ALength));
+    ALines.Add(StringListLine(AText, AStart, ALength, AStep));
     if Found = Length(Starts) then
     begin
       SetLength(Starts, Found * 2 + 16);
@@ -824,20 +867,30 @@ var
   end;
 
 begin
-  Lines := TSourceTextStringList.Create;
   Found := 0;
   LineStart := 1;
   TextIndex := 1;
+  // A piece of TEXT_PASS_STEP code units at a time, AStep before each piece
+  // after the first: the piece's bound takes the place of the end test.
+  Stop := 0;
   while TextIndex <= Length(AText) do
   begin
-    if IsLineBreakAt(TextIndex) then
+    if (Stop <> 0) and Assigned(AStep) then
+      AStep;
+    Stop := TextIndex + TEXT_PASS_STEP;
+    if Stop > Length(AText) then
+      Stop := Length(AText);
+    while TextIndex <= Stop do
     begin
-      AddLine(LineStart, TextIndex - LineStart);
-      if (AText[TextIndex] = #13) and (TextIndex < Length(AText)) and (AText[TextIndex + 1] = #10) then
-        Inc(TextIndex);
-      LineStart := TextIndex + 1;
+      if IsLineBreakAt(TextIndex) then
+      begin
+        AddLine(LineStart, TextIndex - LineStart);
+        if (AText[TextIndex] = #13) and (TextIndex < Length(AText)) and (AText[TextIndex + 1] = #10) then
+          Inc(TextIndex);
+        LineStart := TextIndex + 1;
+      end;
+      Inc(TextIndex);
     end;
-    Inc(TextIndex);
   end;
   if LineStart <= Length(AText) then
     AddLine(LineStart, Length(AText) - LineStart + 1)
@@ -846,26 +899,46 @@ begin
   SetLength(Starts, Found);
   SetLength(Lengths, Found);
   { after the last Add, whose Changed clears them }
-  Lines.FSourceText := AText;
-  Lines.FSourceTextValid := True;
-  Lines.FLineStarts := Starts;
-  Lines.FLineLengths := Lengths;
+  ALines.FSourceText := AText;
+  ALines.FSourceTextValid := True;
+  ALines.FLineStarts := Starts;
+  ALines.FLineLengths := Lengths;
+end;
+
+{ The text's lines, split at CR, LF and CRLF, and at U+2028 and U+2029 too when ASplitsAtLineSeparators; a text that
+  ends with a line break ends with an empty line. The list keeps the text and where each line is in it. A split that
+  AStep stops by raising frees its list. }
+function SplitSourceLines(const AText: string; const ASplitsAtLineSeparators: Boolean;
+  const AStep: TTextPassStep): TStringList;
+var
+  Lines: TSourceTextStringList;
+begin
+  Lines := TSourceTextStringList.Create;
+  try
+    FillSourceLines(Lines, AText, ASplitsAtLineSeparators, AStep);
+  except
+    Lines.Free;
+    raise;
+  end;
   Result := Lines;
 end;
 
-function CreateTextLines(const AText: string): TStringList;
+function CreateTextLines(const AText: string;
+  const AStep: TTextPassStep): TStringList;
 begin
-  Result := SplitSourceLines(AText, False);
+  Result := SplitSourceLines(AText, False, AStep);
 end;
 
-function CreateECMAScriptSourceLines(const AText: string): TStringList;
+function CreateECMAScriptSourceLines(const AText: string;
+  const AStep: TTextPassStep): TStringList;
 begin
-  Result := SplitSourceLines(AText, True);
+  Result := SplitSourceLines(AText, True, AStep);
 end;
 
-function CreateFileTextLines(const AText: string): TStringList;
+function CreateFileTextLines(const AText: string;
+  const AStep: TTextPassStep): TStringList;
 begin
-  Result := CreateTextLines(AText);
+  Result := CreateTextLines(AText, AStep);
 end;
 
 {$IFDEF FPC}
@@ -875,41 +948,55 @@ end;
   into '?'.
   Text with no CR that the round trip would leave alone is returned as it was
   given, so skipping the rewrite never changes the result. }
-function NeedsNewlineRewrite(const AText: string): Boolean;
+function NeedsNewlineRewrite(const AText: string;
+  const AStep: TTextPassStep): Boolean;
 var
   Index: Integer;
   CodeUnit, NextCodeUnit: Cardinal;
   IsUTF8: Boolean;
+  Stop: Integer;
 begin
   IsUTF8 := DefaultSystemCodePage = CP_UTF8;
   Index := 1;
+  Stop := 0;
   while Index <= Length(AText) do
   begin
-    CodeUnit := Ord(AText[Index]);
-    if CodeUnit = 13 then
-      Exit(True);
-    if CodeUnit >= $80 then
+    if (Stop <> 0) and Assigned(AStep) then
+      AStep;
+    Stop := Index + TEXT_PASS_STEP;
+    if Stop > Length(AText) then
+      Stop := Length(AText);
+    while Index <= Stop do
     begin
-      if not IsUTF8 then
+      CodeUnit := Ord(AText[Index]);
+      if CodeUnit = 13 then
         Exit(True);
-      if (CodeUnit >= $D800) and (CodeUnit <= $DFFF) then
+      if CodeUnit >= $80 then
       begin
-        if (CodeUnit > $DBFF) or (Index = Length(AText)) then
+        if not IsUTF8 then
           Exit(True);
-        NextCodeUnit := Ord(AText[Index + 1]);
-        if (NextCodeUnit < $DC00) or (NextCodeUnit > $DFFF) then
-          Exit(True);
-        Inc(Index);
+        if (CodeUnit >= $D800) and (CodeUnit <= $DFFF) then
+        begin
+          if (CodeUnit > $DBFF) or (Index = Length(AText)) then
+            Exit(True);
+          NextCodeUnit := Ord(AText[Index + 1]);
+          if (NextCodeUnit < $DC00) or (NextCodeUnit > $DFFF) then
+            Exit(True);
+          Inc(Index);
+        end;
       end;
+      Inc(Index);
     end;
-    Inc(Index);
   end;
   Result := False;
 end;
 {$ELSE}
 // Delphi's StringReplace works on UTF-16 directly, so only a CR needs it.
-function NeedsNewlineRewrite(const AText: string): Boolean;
+function NeedsNewlineRewrite(const AText: string;
+  const AStep: TTextPassStep): Boolean;
 begin
+  if Assigned(AStep) then
+    AStep;
   Result := Pos(#13, AText) > 0;
 end;
 {$ENDIF}
@@ -930,12 +1017,47 @@ begin
   Result := Buffer.ToString;
 end;
 
-function NormalizeNewlinesToLF(const AText: string): string;
+// The rewrite of one piece of a text: CRLF and then CR to LF.
+function RewriteNewlines(const AText: string): string;
 begin
-  if not NeedsNewlineRewrite(AText) then
-    Exit(AText);
   Result := StringReplace(AText, #13#10, #10, [rfReplaceAll]);
   Result := StringReplace(Result, #13, #10, [rfReplaceAll]);
+end;
+
+function NormalizeNewlinesToLF(const AText: string;
+  const AStep: TTextPassStep): string;
+var
+  Buffer: TStringBuffer;
+  Start, Stop: Integer;
+begin
+  if not NeedsNewlineRewrite(AText, AStep) then
+    Exit(AText);
+  if not Assigned(AStep) then
+    Exit(RewriteNewlines(AText));
+  // With a step to take, the text is rewritten a piece at a time, AStep
+  // before each. A piece never ends between a CR and the LF after it, or
+  // between a high surrogate and the code unit after it, which the code page
+  // round trip of StringReplace must see with it, so the pieces give what the
+  // whole text gives. Each takes at most two code units past its bound: a run
+  // of CRs or of high surrogates is cut as any other text is.
+  Buffer := TStringBuffer.Create(Length(AText));
+  Start := 1;
+  while Start <= Length(AText) do
+  begin
+    AStep;
+    Stop := Start + TEXT_PASS_STEP * 4 - 1;
+    if Stop > Length(AText) then
+      Stop := Length(AText);
+    if (Stop < Length(AText)) and (Ord(AText[Stop]) >= $D800) and
+      (Ord(AText[Stop]) <= $DBFF) then
+      Inc(Stop);
+    if (Stop < Length(AText)) and (AText[Stop] = #13) and
+      (AText[Stop + 1] = #10) then
+      Inc(Stop);
+    Buffer.Append(RewriteNewlines(Copy(AText, Start, Stop - Start + 1)));
+    Start := Stop + 1;
+  end;
+  Result := Buffer.ToString;
 end;
 
 function StringListToSourceText(const ALines: TStrings): string;

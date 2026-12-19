@@ -3,4 +3,5 @@
 { thread-owned: Goccia.NativeLimits.NativeBytesHook }
 ThreadStateAdd(NativeWorkHook, SizeOf(NativeWorkHook), 'Goccia.NativeLimits.NativeWorkHook');
 ThreadStateAdd(NativeWaitHook, SizeOf(NativeWaitHook), 'Goccia.NativeLimits.NativeWaitHook');
+ThreadStateAdd(CompileLimitHook, SizeOf(CompileLimitHook), 'Goccia.NativeLimits.CompileLimitHook');
 ThreadStateAdd(GNativeDataDepth, SizeOf(GNativeDataDepth), 'Goccia.NativeLimits.GNativeDataDepth');

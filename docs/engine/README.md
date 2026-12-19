@@ -101,6 +101,22 @@ nothing extra (a host without threads polls the deadline from the instruction co
 count is exact and the same on every run. The JIT stays off while a timeout, an instruction budget or a frame bound
 is set: compiled calls check the fixed bound and do not count instructions.
 
+The timeout counts from the moment the host hands the file to the engine, before its pre-parse, parse and compile
+(and the test runner's `vi.mock` hoisting) ([ADR 0277](../adr/0277-a-runs-deadline-covers-its-compile.md)). No code
+runs then, so nothing takes a back edge or a call: the work that reads the source calls `CheckCompileLimits`
+(`Goccia.NativeLimits`) as it goes, at the places ADR 0277 lists: mostly every 1,024 steps (characters of a long
+token, tokens, JSX constructs, statements, expressions, tree nodes, instructions), and at each step where one step's
+work grows with the source (a search of a module's import or export names, a class element), with the numeral
+conversions, a regular expression literal's validation and the text passes on step counts of their own. Measured
+on an idle machine with sources that each repeat one construct, a run ended within 160 ms of its deadline, most within
+100 ms; ADR 0277 names the spans behind the largest figures. It reaches the VM through `CompileLimitHook`, which `VMInit` installs and `VMDone` clears, and reads only the thread's `Interrupt` until
+something has set it (`CompileStopDue` in `Goccia.VM`). The compile stops once the deadline has passed or the host's
+abort handle has asked: it records the abort as a back edge does (`RecordAbort`, the host's request first) and raises
+`ECompileStopped`; the compile frees the tree it built (the function templates it registered stay until the engine is
+destroyed) and the host prints the same `Fatal error: file timed out after Nms`, or reports the host's cancellation. A
+deadline that passes after the compile is taken at the run's first call. The instruction budget does not count the
+compile.
+
 The memory limit is always in force: `--max-memory`, else half of the memory available to the process (a Linux
 cgroup's limit, else physical memory) up to 8 GB (700 MB on a 32-bit build). Under a limit the nursery is no larger than the room the old space leaves below it, so the collection that
 tests the limit runs before the heap can pass it. A full collection that leaves more live than the limit refuses at

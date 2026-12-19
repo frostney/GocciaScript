@@ -202,6 +202,8 @@ uses
   Goccia.Error,
   Goccia.Error.Messages,
   Goccia.FileExtensions,
+  Goccia.NativeLimits,
+  Goccia.SourceSpan,
   Goccia.ThreadState;
 
 threadvar
@@ -215,11 +217,30 @@ begin
   Result := CreateFileTextLines(NormalizeNewlinesToLF(ASource));
 end;
 
+{ A copy of ASource's lines, made a line at a time so the copy looks at the
+  run's limits as it goes (Goccia.NativeLimits CheckCompileLimits): its
+  settings are a new list's, as those of the lists copied are. }
 function CloneStringList(const ASource: TStrings): TStringList;
+var
+  I, Steps: Integer;
 begin
   Result := TStringList.Create;
-  if Assigned(ASource) then
-    Result.Assign(ASource);
+  if not Assigned(ASource) then
+    Exit;
+  try
+    Result.Capacity := ASource.Count;
+    Steps := COMPILE_LIMIT_STEPS;
+    for I := 0 to ASource.Count - 1 do
+    begin
+      Dec(Steps);
+      if Steps <= 0 then
+        CheckCompileLimits(Steps);
+      Result.AddObject(ASource[I], ASource.Objects[I]);
+    end;
+  except
+    Result.Free;
+    raise;
+  end;
 end;
 
 function ApplyPreprocessors(const ASource, AFileName: string;
@@ -387,6 +408,7 @@ var
   Stmt: TGocciaStatement;
   VarPair: TModuleDeclaredNames.TKeyValuePair;
   VarNames: TModuleDeclaredNames;
+  Steps: Integer;
 
   procedure AddImportedName(const AName: string);
   var
@@ -410,8 +432,12 @@ begin
   LexicalNames := TModuleDeclaredNames.Create;
   ImportedNames := TModuleImportBindingSites.Create;
   try
+    Steps := COMPILE_LIMIT_STEPS;
     for I := 0 to AProgram.Body.Count - 1 do
     begin
+      Dec(Steps);
+      if Steps <= 0 then
+        CheckCompileLimits(Steps);
       Stmt := AProgram.Body[I];
       if Stmt is TGocciaImportDeclaration then
       begin
@@ -428,8 +454,13 @@ begin
     end;
 
     for VarPair in VarNames do
+    begin
+      Dec(Steps);
+      if Steps <= 0 then
+        CheckCompileLimits(Steps);
       if LexicalNames.ContainsKey(VarPair.Key) then
         RaiseModuleRedeclaration(VarPair.Key, AFileName, ASourceLines);
+    end;
     for ImportedPair in ImportedNames do
       if LexicalNames.ContainsKey(ImportedPair.Key) or
          VarNames.ContainsKey(ImportedPair.Key) then
@@ -607,9 +638,10 @@ var
   PreprocessorJSXTokens: TGocciaJSXTokenArray;
   PreprocessorJSXComments: TGocciaCommentSpanArray;
   StartTime, ParseStart, ParseEnd, ParsePhaseTime: Int64;
-  OrigLine, OrigCol, I: Integer;
+  OrigLine, OrigCol, I, Steps: Integer;
 begin
   AParseAsModule := False;
+  Steps := COMPILE_LIMIT_STEPS;
   AAmbiguousAwait := False;
   AHTMLCommentRead := False;
   Result := TGocciaSourcePipelineResult.Create;
@@ -650,7 +682,10 @@ begin
     end;
 
     try
-      Lexer := TGocciaLexer.Create(SourceText, AFileName);
+      // the line table is as long as the source: it looks at the run's limits
+      // as it is built
+      Lexer := TGocciaLexer.Create(SourceText, AFileName,
+        TGocciaSourceCoordinates.Create(SourceText, @CheckCompileLimitsNow));
       Lexer.MeasureScanTime := True;
       Lexer.CollectComments := AOptions.CollectComments;
       // ES2026 B.1.1: Script code only, and only under compat-annex-b. A
@@ -691,12 +726,17 @@ begin
             // Wait for source-goal detection: a later export makes this a module.
             if Result.FSourceType = stScript then
               for I := 0 to Result.FProgramNode.Body.Count - 1 do
+              begin
+                Dec(Steps);
+                if Steps <= 0 then
+                  CheckCompileLimits(Steps);
                 if Result.FProgramNode.Body[I] is TGocciaUsingDeclaration then
                   raise TGocciaSyntaxError.Create(
                     'Using declarations are not allowed at the top level of a script',
                     Result.FProgramNode.Body[I].Line,
                     Result.FProgramNode.Body[I].Column, AFileName,
                     Lexer.SourceLines);
+              end;
             if (Result.FSourceType = stModule) and not AParseAsModule then
               ValidateModuleEarlyErrors(Result.FProgramNode, AFileName,
                 Lexer.SourceLines);

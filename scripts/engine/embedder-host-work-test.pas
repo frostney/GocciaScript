@@ -22,7 +22,7 @@ type
     FSequence: QWord;
     FRequest: array[0..1] of QWord;
   public
-    Stall, Ready, FailOnWait, Late, SettleThenFail, ForcePending: Boolean;
+    Stall, Ready, FailOnWait, Late, SettleThenFail, ForcePending, RaiseOnDiscard: Boolean;
     { waits after which the first request settles with FirstValue }
     FirstAfterTurns: Integer;
     Discards, IdleTurns, ScopedDiscards: Integer;
@@ -162,6 +162,11 @@ begin
   ForcePending := False;
   FSlots^[0] := VUndefined;
   FSlots^[1] := VUndefined;
+  if RaiseOnDiscard then
+  begin
+    RaiseOnDiscard := False;
+    raise Exception.Create('the embedder refused its discard');
+  end;
 end;
 
 procedure Check(ACondition: Boolean; const AMessage: UnicodeString);
@@ -531,8 +536,62 @@ begin
   end;
 end;
 
+{ An embedder's Discard that raises while a failed run is cleaned up: the exception reaches the embedder, and the rest
+  of the clean-up still runs, so the run's limits are disarmed, its root is popped, and nothing it left pending (a
+  job, a timer) runs in the next run on the same engine, which runs as a first run does }
+procedure CheckRaisingDiscard;
+var
+  Engine: TGocciaEngine;
+  ErrorText: UnicodeString;
+  RunResult: TGocciaRunResult;
+  PromiseSlots: TPromiseSlots;
+  Raised: Boolean;
+  Top: Integer;
+begin
+  PromiseSlots[0] := VUndefined;
+  PromiseSlots[1] := VUndefined;
+  Work := TTestWork.Create(@PromiseSlots);
+  Engine := TGocciaEngine.Create;
+  try
+    Engine.ResultForm := grfString;
+    Engine.SetHostWork(Work);
+    Check(Engine.PrepareHost(ErrorText), ErrorText);
+    AddRootRange(@PromiseSlots[0], Length(PromiseSlots));
+    InstallHostNatives;
+    Top := TempTop;
+    Engine.TimeoutMs := 60000;
+    Work.RaiseOnDiscard := True;
+    Raised := False;
+    try
+      Engine.Run('external-discard-raises.mjs',
+        'globalThis.leaked = "no"; Promise.resolve().then(() => { globalThis.leaked = "job"; });' +
+        'setTimeout(() => { globalThis.leaked = "timer"; }, 0); hostPromise(); throw Error("stop");');
+    except
+      on E: Exception do Raised := E.Message = 'the embedder refused its discard';
+    end;
+    Check(Raised, 'the exception the embedder''s Discard raised did not reach the embedder');
+    Check((Work.Discards = 1) and not Work.HasPending, 'the failed run kept its host work');
+    Check(LimitRemainingMs = 0, 'a raising Discard left the run''s limits armed: ' + IntToStr(LimitRemainingMs) +
+      ' ms remain');
+    Check(TempTop = Top, 'a raising Discard left the run''s root pushed: ' + IntToStr(TempTop - Top) + ' more');
+    Engine.TimeoutMs := 0;
+    RunResult := Engine.Run('external-after-discard-raises.mjs',
+      'await null; await new Promise(resolve => setTimeout(resolve, 0)); globalThis.leaked;');
+    Check(RunResult.Ok and (RunResult.ResultText = 'no') and (RunResult.Aborted = gaNone),
+      'the run after a raising Discard ran what the failed run left: ok=' + BoolToStr(RunResult.Ok, True) +
+      ' result=' + RunResult.ResultText + ' error=' + RunResult.ErrorMessage);
+    RunResult := Engine.Run('external-reuse-after-discard-raises.mjs', 'await hostPromise();');
+    Check(RunResult.Ok and (RunResult.ResultText = '42') and (Work.Discards = 1),
+      'the engine could not deliver host work after a raising Discard: ' + RunResult.ErrorMessage);
+  finally
+    Engine.Free;
+    FreeAndNil(Work);
+  end;
+end;
+
 begin
   FirstValue := VUndefined;
+  CheckRaisingDiscard;
   CheckRuns(False);
   CheckRuns(True);
   CheckFailedPrepare;
