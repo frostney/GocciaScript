@@ -35,7 +35,6 @@
   const MapPrototypeForEach = uncurryThis(Map.prototype.forEach);
   const promiseResolve = Promise.resolve, promiseReject = Promise.reject;
   const PromiseResolve = (v) => apply(promiseResolve, Promise, [v]), PromiseReject = (e) => apply(promiseReject, Promise, [e]);
-  const ArrayPrototypeShift = uncurryThis(Array.prototype.shift);
   const ObjectGetPrototypeOf = Object.getPrototypeOf, ObjectSetPrototypeOf = Object.setPrototypeOf;
   const TAP = ObjectGetPrototypeOf(Uint8Array.prototype), DVP = DataView.prototype;
   const TypedArrayPrototypeSet = uncurryThis(TAP.set);
@@ -1032,10 +1031,10 @@
       });
     } }.fetch;
     // kind 0: a response; 1: a rejection; 2: a signal deadline passed (every timeout signal past it aborts);
-    // 3: nothing (the run's interrupt ends the run at this call); 4: the next fetch task runs
+    // 3: nothing (the run's interrupt ends the run at this call). fetchTasks: Goccia.Fetch's RunFetchTask takes each
+    // task from the front and calls it
     n.fetchRegister((id, kind, a, b, c, d, e, f) => {
       if (kind === 3) return;
-      if (kind === 4) { if (fetchTasks.length > 0) ArrayPrototypeShift(fetchTasks)(); return; }
       if (kind === 2) {
         const signals = [];
         MapPrototypeForEach(pendingFetches, (p) => { if (p.signal !== null) append(signals, p.signal); });

@@ -32,9 +32,10 @@ requests.
   event loop runs them one at a time, each followed by the microtasks it queued.
 - The event loop runs a waiting fetch task at the start of each turn, after the microtasks (and the re-arming of the
   intervals that ran) and before any other task source: embedder work, `Atomics.waitAsync` waits, FinalizationRegistry
-  cleanups, network fetches and timers. Every wait in the loop returns to the start of the turn as soon as a fetch
-  task is queued, the waits of `Atomics.waitAsync` and the embedder's bounded turns included. So it waits on no host
-  work, and like a network fetch that has finished it comes before the timers.
+  cleanups, network fetches and timers. Every wait in the loop returns to the start of the turn once a fetch task is
+  queued, the waits of `Atomics.waitAsync` included; an embedder pump that runs script itself returns after its
+  bounded wait (ADR 0195). So it waits on no network request or other host work, and like a network fetch that has
+  finished it comes before the timers.
 - The order of timers against host work stays as ADR 0113 has it: while a network request or another host wait is
   outstanding, no timer moves the virtual clock, whether or not fetch tasks ran meanwhile.
 - A run that fails or is aborted drops the fetch tasks it left, as it drops its requests, and a test unit that fails

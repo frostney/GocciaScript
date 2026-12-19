@@ -1262,7 +1262,7 @@ begin
 end;
 
 procedure DiscardFetchTasksFrom(Mark: Int64);
-var Keep, Len: Int64;
+var Keep: Int64; Len: Integer;
 begin
   if not SameEngine(RootedGen) or not IsObject(FetchTasks) then Exit;
   Len := ArrayLen(ObjOf(FetchTasks));
@@ -1271,13 +1271,14 @@ begin
   if Keep < 0 then Keep := 0;
   if Keep >= Len then Exit;
   Inc(FetchTasksGone, Len - Keep);
-  ArraySetLength(ObjOf(FetchTasks), Keep);
+  { Keep is below Len, an Integer }
+  ArraySetLength(ObjOf(FetchTasks), Integer(Keep));
 end;
 
 { fetchRegister(settle, pending, tasks): the prelude's settle function, called as settle(id, kind, ...): kind 0 a
   response (status, statusText, [[name, value]...], body ArrayBuffer or null, url, redirected); 1 a rejection (the
-  error); 2 a signal deadline passed (the signals are observed); 3 nothing (a call the run's interrupt ends); 4 the
-  next fetch task runs. tasks: the fetch tasks waiting, an array }
+  error); 2 a signal deadline passed (the signals are observed); 3 nothing (a call the run's interrupt ends). tasks:
+  the fetch tasks waiting, an array of functions RunFetchTask takes from the front }
 function Fetch_Register(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
   SettleFn := ArgOf(Args, Argc, 1);
@@ -1336,9 +1337,21 @@ begin
 end;
 
 function RunFetchTask: Boolean;
+var E: PValueArray; T, R: TValue;
 begin
-  if FetchTaskPending then Inc(FetchTasksGone);
-  Result := Settle([MkInt(-1), MkInt(4)]);
+  Result := True;
+  if not FetchTaskPending then Exit;
+  { taken off the queue before any script runs, so the count of the tasks gone holds whatever ends the call (a
+    test's deadline: DiscardFetchTasksFrom) }
+  E := ObjOf(FetchTasks)^.Elements;
+  T := E^.Data[0];
+  Move(E^.Data[1], E^.Data[0], (E^.Len - 1) * SizeOf(TValue));
+  ArraySetLength(ObjOf(FetchTasks), E^.Len - 1);
+  Inc(FetchTasksGone);
+  if not IsCallable(T) then Exit;
+  PushRoot(T);
+  Result := CallValue(RootAt(TempTop - 1), VUndefined, nil, 0, R);
+  PopRoots(1);
 end;
 
 { the host of a denied scope (HTTPDestinationScope): without its port, an IPv6 literal without its brackets }
