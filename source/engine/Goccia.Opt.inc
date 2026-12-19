@@ -152,7 +152,7 @@ var
   OCapList: array of Integer;
   OPropSlot: array of Integer;       { per GetProp / SetProp: the IC's slot (-1 none); per GetLength a LEN_ kind }
   OPropShape: array of PShape;       { per GetProp / SetProp: the IC's receiver shape }
-  OPropKind: array of Byte;          { per GetProp: the IC's receiver object kind }
+  OPropKind: array of Byte;          { per GetProp: the IC's receiver object kind (okPlain for an add transition) }
   OPropVK: array of Byte;            { per GetProp: the value's kind speculated (vkTag: kept tagged in VStack) }
   OPropNew: array of PShape;         { per add store (SetProp's transition, DefProp's): the shape after it }
   { per NewObj: its inline capacity (-1 not allocated inline); per DefProp of an object literal: the slot it
@@ -1355,6 +1355,15 @@ begin
   end;
 end;
 
+{ whether property store PC (its opcode Op) takes a cached add transition that only an okPlain receiver may take: a
+  class field's definition, and an assignment that adds (an object of another kind can have the shape while its own
+  [[Set]] or [[DefineOwnProperty]] is not an ordinary add, XSetPropSlow's). An object literal's define (opDefProp)
+  only ever sees the literal }
+function OPropAddsOkPlain(Op: TOp; PC: Integer): Boolean; inline;
+begin
+  Result := (Op = opDefField) or ((Op = opSetProp) and (OPropNew[PC] <> nil));
+end;
+
 { instruction PC (I) of block B into nodes }
 procedure OInstr(B, PC: Integer; I: QWord);
 var Op: TOp; A, X, Y, N: Integer; V: TValue; Ovf: Boolean; D: Double; Imm: Int64;
@@ -1501,9 +1510,10 @@ begin
           region allocated since its last embed is extensible }
         if OFactCap[X] > OPropSlot[PC] then Imm := Imm or PROP_YOUNG
         else if (Op = opDefField) or ((Op = opSetProp) and (OPropNew[PC] <> nil)) then Imm := Imm or PROP_EXT;
-        { a class field's receiver must be known to be okPlain as well: objects of other kinds can have the shape,
-          and the transition is right only for that kind (OPropReceiver checks it otherwise) }
-        if (OFactShape[X] = OPropShape[PC]) and ((Op <> opDefField) or (OFactKind[X] = okPlain)) then
+        { a class field's or an assignment's add transition needs its receiver known to be okPlain as well: objects
+          of other kinds can have the shape, and the transition is right only for that kind (OPropReceiver checks it
+          otherwise) }
+        if (OFactShape[X] = OPropShape[PC]) and (not OPropAddsOkPlain(Op, PC) or (OFactKind[X] = okPlain)) then
           Imm := Imm or PROP_KNOWN
         else OFactKind[X] := 255;
         N := OEmitNode(B, onPropSet, vkNone, -1, Y, Imm);
@@ -1511,7 +1521,7 @@ begin
         ON[N].Reg := X;
         OGuard(N, PC);
         if OPropNew[PC] <> nil then OFactShape[X] := OPropNew[PC] else OFactShape[X] := OPropShape[PC];
-        if Op = opDefField then OFactKind[X] := okPlain;
+        if OPropAddsOkPlain(Op, PC) then OFactKind[X] := okPlain;
         Exit;
       end;
     opNewObj:
@@ -2613,7 +2623,8 @@ begin
 end;
 
 { property node N's receiver (VStack register Reg) in rax as an object: unless its shape is known to hold, checked
-  to be an object of the IC's shape (and for a get or a class field's definition, Kind, its object kind) }
+  to be an object of the IC's shape (and for a get or a store taking an add transition, OPropAddsOkPlain, Kind, its
+  object kind) }
 procedure OPropReceiver(N: Integer; Kind: Boolean);
 begin
   MovRM(jAX, jBX, ON[N].Reg * 8);
@@ -3098,7 +3109,7 @@ begin
           OBox(ON[N].Y);
           MovMR(jSP, OScratch, jAX);
         end;
-        OPropReceiver(N, OOpOf(OIns(ON[N].PC)) = opDefField);
+        OPropReceiver(N, OPropAddsOkPlain(OOpOf(OIns(ON[N].PC)), ON[N].PC));
         if (ON[N].Imm and PROP_EXT) <> 0 then
         begin
           TestBMI(jAX, PtrInt(@PObj(nil)^.OFlags), 8);
@@ -5670,13 +5681,15 @@ begin
         end;
       opSetProp:
         begin
-          { an own store, or an add transition (checked still cached: a prototype change forgets it) }
+          { an own store, or an add transition (checked still cached: a prototype change forgets it; for an okPlain
+            receiver only, as the baseline's: the node checks the kind as well as the shape, OPropReceiver) }
           IC := @OVTpl[K]^.ICs[OCU(OIns(K))];
           if (IC^.Shape <> nil) and not IC^.Shape^.IsDict and (IC^.Slot >= 0) and
              ((IC^.NewShape = nil) or (not IC^.NewShape^.IsDict and (IC^.NewShape^.Count - 1 = IC^.Slot))) then
           begin
             OPropSlot[K] := IC^.Slot;
             OPropShape[K] := IC^.Shape;
+            if IC^.NewShape <> nil then OPropKind[K] := okPlain;
             OPropNew[K] := IC^.NewShape;
             OPropIC[K] := IC;
           end;

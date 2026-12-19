@@ -3179,8 +3179,11 @@ begin
         MovRM(jCX, jSI, PtrInt(@PPropIC(nil)^.NewShape));
         AluRR($85, jCX, jCX, True);
         L1 := JccFwd(ccE);
-        { an add transition: an object that is not extensible may have the cached shape (XSetPropSlow's) }
+        { an add transition: an object that is not extensible, or of a kind other than okPlain, may have the cached
+          shape (XSetPropSlow's) }
         TestBMI(jAX, PtrInt(@PObj(nil)^.OFlags), 8);
+        JccExit(ccNE, PC);
+        CmpBMI(jAX, PtrInt(@PObj(nil)^.OKind), okPlain);
         JccExit(ccNE, PC);
         MovMR(jAX, PtrInt(@PObj(nil)^.Shape), jCX);
         PatchHere(L1);
@@ -4945,7 +4948,7 @@ end;
 
 { the slow blocks JitInstr deferred (JitDefer), each back to the instruction after its own }
 procedure JitEmitDeferred(T: PFuncTemplate);
-var N, K, PC, L1, L2, L3, L4: Integer; Saved: Pointer; I: QWord;
+var N, K, PC, L1, L2, L3, L4, L5: Integer; Saved: Pointer; I: QWord;
 begin
   Saved := JitSlow;
   for N := 0 to JitDeferCount - 1 do
@@ -5119,9 +5122,11 @@ begin
           PatchHere(L1);
           { an add transition (r8 the new shape) into an overflow array with room for the slot (AddPropertyTo's case
             without an allocation): its length raised to take it, the shape, the store; anything else the helper's,
-            an object that is not extensible included (XSetPropSlow's) }
+            an object that is not extensible or of a kind other than okPlain included (XSetPropSlow's) }
           TestBMI(jAX, PtrInt(@PObj(nil)^.OFlags), 8);
           L1 := JccFwd(ccNE);
+          CmpBMI(jAX, PtrInt(@PObj(nil)^.OKind), okPlain);
+          L5 := JccFwd(ccNE);
           AluRR($29, jDX, jCX, False);                              { sub edx, ecx: the overflow index }
           MovRM(jR9, jAX, PtrInt(@PObj(nil)^.Overflow));
           AluRR($85, jR9, jR9, True);
@@ -5139,7 +5144,7 @@ begin
           MovMRIdx(jAX, jDX, PtrInt(@PValueArray(nil)^.Data), jCX);
           Barrier(jAX, jCX);
           if PC + 1 < Length(JitNative) then JmpPC(PC + 1) else JmpExit(PC);
-          PatchHere(L1); PatchHere(L2); PatchHere(L3);
+          PatchHere(L1); PatchHere(L2); PatchHere(L3); PatchHere(L5);
         end;
       2, 3:
         begin

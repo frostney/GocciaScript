@@ -9235,11 +9235,14 @@ begin
   VA := Reg^;
   if not IsObject(VA) then Exit(SetVS(VA, IC^.Key, V, Strict));
   O := ObjOf(VA);
-  if (O^.Shape = IC^.Shape) and (IC^.NewShape <> nil) and ((O^.OFlags and 8) = 0) then
+  if (O^.Shape = IC^.Shape) and (O^.OKind = okPlain) and (IC^.NewShape <> nil) and ((O^.OFlags and 8) = 0) then
   begin
     { the cached add transition, its overflow slots full: grown here (the callers took every other case). Not for
       an object that is not extensible, which can have the cached shape (Object.freeze and Object.seal leave it on
-      the shapes extensible objects share): the store below refuses the add (10.1.6.3 step 2.a) }
+      the shapes extensible objects share): the store below refuses the add (10.1.6.3 step 2.a). Only for an
+      okPlain object, the kind that fills the cache: an object of another kind can have the same shape while its
+      own [[Set]] is not an ordinary add (an array's length, a function's prototype not made yet, a String object's
+      length, a typed array's NaN or Infinity, an arguments object's length), which the store below performs }
     AddPropertyTo(O, IC^.NewShape, V);
     Exit(True);
   end;
@@ -9770,8 +9773,8 @@ LGetProp:
             E := O^.Overflow;
             if IC^.NewShape <> nil then
             begin
-              if (E = nil) or (IC^.Slot - O^.InlineCap >= Integer(E^.Cap)) or ((O^.OFlags and 8) <> 0) then
-                goto LSetPropSlow;
+              if (E = nil) or (IC^.Slot - O^.InlineCap >= Integer(E^.Cap)) or ((O^.OFlags and 8) <> 0) or
+                 (O^.OKind <> okPlain) then goto LSetPropSlow;
               if Integer(E^.Len) <= IC^.Slot - O^.InlineCap then E^.Len := IC^.Slot - O^.InlineCap + 1;
               O^.Shape := IC^.NewShape;
             end;
@@ -9782,8 +9785,9 @@ LGetProp:
           end;
           if IC^.NewShape <> nil then
           begin
-            { an add transition: an object that is not extensible may have the cached shape (XSetPropSlow's) }
-            if (O^.OFlags and 8) <> 0 then goto LSetPropSlow;
+            { an add transition: an object that is not extensible, or of a kind other than okPlain, may have the
+              cached shape (XSetPropSlow's) }
+            if ((O^.OFlags and 8) <> 0) or (O^.OKind <> okPlain) then goto LSetPropSlow;
             O^.Shape := IC^.NewShape;
           end;
           if ((O^.Hdr.Flags and (cfOld or cfRemembered)) = cfOld) and ((V shr 48) = TAG_PTR_HI) and
@@ -11229,8 +11233,9 @@ LReload:
                 SetSlot(O, IC^.Slot, V);
                 Continue;
               end;
-              { an add transition: an object that is not extensible may have the cached shape (XSetPropSlow's) }
-              if (IC^.Slot < O^.InlineCap) and ((O^.OFlags and 8) = 0) then
+              { an add transition: an object that is not extensible, or of a kind other than okPlain, may have the
+                cached shape (XSetPropSlow's) }
+              if (IC^.Slot < O^.InlineCap) and ((O^.OFlags and 8) = 0) and (O^.OKind = okPlain) then
               begin
                 O^.Shape := IC^.NewShape;
                 O^.Slots[IC^.Slot] := V;
@@ -11239,7 +11244,8 @@ LReload:
               end;
               { an add into the overflow slots' spare capacity }
               if (IC^.Slot >= O^.InlineCap) and (O^.Overflow <> nil) and
-                 (IC^.Slot - O^.InlineCap < Integer(O^.Overflow^.Cap)) and ((O^.OFlags and 8) = 0) then
+                 (IC^.Slot - O^.InlineCap < Integer(O^.Overflow^.Cap)) and ((O^.OFlags and 8) = 0) and
+                 (O^.OKind = okPlain) then
               begin
                 if Integer(O^.Overflow^.Len) <= IC^.Slot - O^.InlineCap then O^.Overflow^.Len := IC^.Slot - O^.InlineCap + 1;
                 O^.Shape := IC^.NewShape;
