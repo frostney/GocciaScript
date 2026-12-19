@@ -4298,7 +4298,8 @@ end;
 
 { work.notify(): the unit ends, so what it left rejected is notified about now (HTML 8.1.4.7), before the runner
   takes it: the end of a microtask checkpoint, then the oldest rejection task; true when one ran. The testing prelude
-  lets the jobs that task queued run before it calls again, as the event loop's checkpoint after a task does, so an
+  calls it only once the job queue is empty, as a checkpoint ends only then, and lets the jobs that task queued run
+  before it calls again, as the event loop's checkpoint after a task does, so an
   unhandledrejection listener that cancels the event, or attaches a handler from a job, keeps the rejection from
   failing the unit, and a listener's exception is the unit's (ADR 0282) }
 function Work_Notify(Args: PValue; Argc: Integer; var Res: TValue): Boolean;

@@ -9005,7 +9005,9 @@ await section("TestRunner: an unhandled promise rejection fails whatever left it
     // an unhandledrejection listener that cancels the event, or attaches a
     // handler from a job, handles the rejection, one that does neither
     // leaves the unit failed, a listener's exception fails the unit it ran
-    // for, and a rejection a listener makes is notified about too (ADR 0282)
+    // for, and a rejection a listener makes is notified about too; a rejection
+    // the unit's own later jobs handle fires nothing, as the notification
+    // comes only once the jobs are drained (ADR 0282)
     const events = join(tmp, "events.test.js");
     writeFileSync(
       events,
@@ -9022,6 +9024,10 @@ await section("TestRunner: an unhandled promise rejection fails whatever left it
         '  on(cancel);',
         '  Promise.reject(new Error("in a describe body"));',
         '  test("is collected", () => { off(cancel); expect(seen).toEqual(["canceled in a describe body"]); });',
+        "});",
+        'describe("a handler attached a few jobs later", () => {',
+        '  test("leaves a rejection its own jobs handle", () => { on(watch); const p = Promise.reject(new Error("late")); Array.from({ length: 20 }).reduce((c) => c.then(() => {}), Promise.resolve()).then(() => p.catch(() => {})); });',
+        '  test("fired no event for it", () => { off(watch); expect(seen).toEqual(["canceled in a describe body"]); });',
         "});",
         'describe("events", () => {',
         '  test("cancels it", () => { on(cancel); Promise.reject(new Error("canceled")); });',
@@ -9051,7 +9057,7 @@ await section("TestRunner: an unhandled promise rejection fails whatever left it
     for (const line of expectedEventFailures)
       if (!eventFailures.includes(line))
         throw new Error(`TestRunner should report ${JSON.stringify(line)}, got:\n${eventFailures}`);
-    if (eventsFile.failedTests.length !== expectedEventFailures.length || eventsFile.passed !== 7 || eventsFile.suiteErrors !== 0)
+    if (eventsFile.failedTests.length !== expectedEventFailures.length || eventsFile.passed !== 9 || eventsFile.suiteErrors !== 0)
       throw new Error(`TestRunner should fail only the units an unhandledrejection listener did not handle or threw for, got ${eventsFile.passed} passed:\n${eventFailures}`);
     // What the file's own top level leaves rejected fails the file before
     // anything is collected, like a top-level throw.

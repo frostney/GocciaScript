@@ -1673,13 +1673,14 @@
       if (work) work.discard();
       if (shared && shared.timers && shared.timers.discard) shared.timers.discard();
     }
-    // HTML's notification about what a unit left rejected, before the runner decides (ADR 0282): each rejection task,
-    // and then the jobs it queued, as the event loop's checkpoint after a task runs them, so a listener's exception,
-    // a rejection it makes and a handler it attaches from a job all count for the unit
+    // HTML's notification about what a unit left rejected, before the runner decides (ADR 0282): only once the jobs
+    // the unit queued are drained, as a microtask checkpoint notifies only when its queue is empty, so a handler they
+    // attach fires nothing; then each rejection task and the jobs it queued, so a listener's exception, a rejection
+    // it makes and a handler it attaches from a job all count for the unit
     async function notifyRejections() {
-      while (work.notify()) {
-        do await undefined; while (work.pendingJobs() > 0);
-      }
+      do {
+        while (work.pendingJobs() > 0) await undefined;
+      } while (work.notify());
     }
     // a unit (a hook list, a test): its error, else a rejection it left unhandled, else a queued job of it that threw
     async function runUnit(run) {

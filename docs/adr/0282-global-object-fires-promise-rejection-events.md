@@ -53,7 +53,8 @@ the global and ends the process when no listener called `preventDefault()`.
   handles the rejection, fires `rejectionhandled`, and the run passes, as a browser's console withdraws such a report.
 - The test runner notifies about what a unit left before it decides, at the end of each test and hook list, and,
   for the file's top level and describe bodies, before the first test runs: a unit that ends without a task in
-  between would otherwise be decided before its `unhandledrejection` fired. It runs the notification task by task and
+  between would otherwise be decided before its `unhandledrejection` fired. It notifies only once the unit's jobs are
+  drained, as a checkpoint does, so a handler they attach fires nothing, and runs the notification task by task and
   lets the jobs each queues run before the next, as the event loop's checkpoint does, so a listener's exception, a
   rejection it makes and a handler it attaches from a job count for that unit. A canceled one does not fail the
   unit.
