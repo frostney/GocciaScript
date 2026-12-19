@@ -251,7 +251,8 @@ type
     function RunArtifact(const FileName: string; const Bytes: RawByteString): TGocciaRunResult;
     { the Bundler's compile: Source compiled as Run would compile it (SourceKind, Profile, JSModuleSources), every
       function with its code, and written as a bytecode file (Goccia.Artifact) without running anything. False with
-      R's error fields set for source that does not compile or a template the format cannot hold }
+      R's error fields set for source that does not compile, a template the format cannot hold or a file that would
+      pass GOCCIA_GBC_MAX_FILE_BYTES }
     function CompileArtifact(const FileName: string; const Source: UnicodeString; out Bytes: TBytes;
       var R: TGocciaRunResult): Boolean;
     { test mode, after Run: the file's suites (Goccia.HostAPI RunTestSuites) under the limits Run armed, which stay in force
