@@ -11277,24 +11277,28 @@ await section("Runner: an aborted fetch frees its slot at once, so requests queu
   // computed import, which needs a read grant for that directory only.
   let connections = 0;
   const tmp = makeNativeTmp();
-  const signalDir = join(tmp, "signal");
-  mkdirSync(signalDir);
-  const ready = join(signalDir, "ready.json");
-  const silent = Bun.listen({
-    hostname: "127.0.0.1",
-    port: 0,
-    socket: {
-      open() {
-        if (++connections !== 16) return;
-        // Renamed into place, so the script never reads a half-written file.
-        writeFileSync(`${ready}.part`, "{}");
-        renameSync(`${ready}.part`, ready);
-      },
-      data() {},
-    },
-  });
-  const answering = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("ok") });
+  // Set up inside the try, so a listener that fails to start still leaves no
+  // temporary directory and no other listener behind.
+  let silent: ReturnType<typeof Bun.listen> | undefined;
+  let answering: ReturnType<typeof Bun.serve> | undefined;
   try {
+    const signalDir = join(tmp, "signal");
+    mkdirSync(signalDir);
+    const ready = join(signalDir, "ready.json");
+    silent = Bun.listen({
+      hostname: "127.0.0.1",
+      port: 0,
+      socket: {
+        open() {
+          if (++connections !== 16) return;
+          // Renamed into place, so the script never reads a half-written file.
+          writeFileSync(`${ready}.part`, "{}");
+          renameSync(`${ready}.part`, ready);
+        },
+        data() {},
+      },
+    });
+    answering = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("ok") });
     const cases: [string, string[]][] = [
       ["http", []],
       ["https", []],
@@ -11369,8 +11373,8 @@ await section("Runner: an aborted fetch frees its slot at once, so requests queu
     if (report.failed !== 16 || report.passed !== 1)
       throw new Error(`16 tests timed out on a silent server should leave the last test a slot, got ${report.passed}/${report.failed}: ${failures.join(", ")}`);
   } finally {
-    silent.stop(true);
-    answering.stop(true);
+    silent?.stop(true);
+    answering?.stop(true);
     clean(tmp);
   }
 });
