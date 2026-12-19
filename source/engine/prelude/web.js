@@ -37,7 +37,8 @@
   const lazy = n.lazy, force = lazy.force;
   const uncurryThis = Function.prototype.bind.bind(Function.prototype.call);
   const StringPrototypeCharCodeAt = uncurryThis(String.prototype.charCodeAt), StringPrototypeSlice = uncurryThis(String.prototype.slice);
-  const RegExpPrototypeExec = uncurryThis(RegExp.prototype.exec);
+  // RegExp.prototype.exec that leaves RegExp.$1, lastMatch and the others as the script's last match set them (#2649)
+  const RegExpPrototypeExec = n.regexpExec;
   const ObjectPrototypeHasOwnProperty = uncurryThis(Object.prototype.hasOwnProperty);
   const MapPrototypeHas = uncurryThis(Map.prototype.has), MapPrototypeGet = uncurryThis(Map.prototype.get);
   const MapPrototypeSet = uncurryThis(Map.prototype.set);
