@@ -63,19 +63,23 @@ type
     sets. False once the host has aborted the run, then without waiting. }
   TNativeWaitHook = function(const AEvent: PRTLEvent;
     const ATimeoutMilliseconds: Cardinal): Boolean;
-  { The engine's look at the run's deadline from the work that reads a
-    source before it runs: True once the deadline has passed, with the
-    timeout's abort recorded for the engine to report. }
+  { The engine's look at the run's limits from the work that reads a source
+    before it runs: True once the run is to stop (its deadline has passed,
+    its host has asked through its abort handle, or an abort is recorded),
+    with that abort recorded for the engine to report. }
   TCompileLimitHook = function: Boolean;
-  { CheckCompileLimits's refusal: the run's deadline passed while a source
-    was transformed, parsed or compiled. The engine reports the timeout, not
-    this exception's message. }
+  { CheckCompileLimits's refusal: the run's limits stopped it while a source
+    was transformed, parsed or compiled. The engine reports the run's abort
+    (the timeout, or the host's cancellation), not this exception's message;
+    a handler that catches every exception lets this one through. }
   ECompileStopped = class(Exception);
 
 const
-  { The steps between two looks at the run's deadline (CheckCompileLimits):
-    tokens the parser or the pre-parser takes, statements and expressions
-    the compiler compiles, constructs the JSX transform copies. }
+  { The steps between two looks at the run's limits (CheckCompileLimits):
+    tokens the parser or the pre-parser takes, characters a long token or
+    comment holds, statements and expressions the compiler compiles or a
+    pass over the tree visits, instructions a pass over the code reads,
+    constructs and characters the JSX transform copies. }
   COMPILE_LIMIT_STEPS = 1024;
 
 threadvar
@@ -91,13 +95,17 @@ threadvar
     CheckCompileLimits asks. }
   CompileLimitHook: TCompileLimitHook;
 
-{ The look at the run's deadline that the JSX transform, the parser, the
-  pre-parser and the compiler take every COMPILE_LIMIT_STEPS steps: each
-  step decrements ACountdown, and the step that takes it to 0 calls this,
-  which starts the next count. Raises ECompileStopped once the deadline has
-  passed (CompileLimitHook). A thread with no VM has no run, so there it
-  checks nothing. }
+{ The look at the run's limits that the JSX transform, the lexer, the
+  parser, the pre-parser and the compiler take every COMPILE_LIMIT_STEPS
+  steps: each step decrements ACountdown, and the step that takes it to 0
+  calls this, which starts the next count. Raises ECompileStopped once the
+  run is to stop (CompileLimitHook). A thread with no VM has no run, so
+  there it checks nothing. }
 procedure CheckCompileLimits(var ACountdown: Integer);
+{ CheckCompileLimits's look taken now, with no countdown: the step a pass over
+  a whole text takes (TextSemantics TTextPassStep) when it belongs to a
+  compile. }
+procedure CheckCompileLimitsNow;
 
 { Waits up to ATimeoutMilliseconds for AEvent, set by a thread the caller
   waits for, through NativeWaitHook: a host's abort of the run wakes the
@@ -182,7 +190,15 @@ begin
   { one threadvar read, and the call through the local copy }
   H := CompileLimitHook;
   if Assigned(H) and H() then
-    raise ECompileStopped.Create('the run''s deadline passed during its compile');
+    raise ECompileStopped.Create('the run''s limits stopped its compile');
+end;
+
+procedure CheckCompileLimitsNow;
+var
+  Countdown: Integer;
+begin
+  Countdown := 0;
+  CheckCompileLimits(Countdown);
 end;
 
 function CheckedNativeByteSize(const AElementCount,

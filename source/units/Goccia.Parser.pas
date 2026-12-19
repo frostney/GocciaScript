@@ -1664,7 +1664,7 @@ var
   Node: TGocciaASTNode;
   Declaration: TGocciaFunctionDeclaration;
   IsLexicalFunction, AllowRepeatedFunction: Boolean;
-  I, J: Integer;
+  I, J, Steps: Integer;
   DeclMask: Cardinal;
 
   procedure RaiseAlreadyDeclared(const AName: string);
@@ -1683,8 +1683,14 @@ begin
   FunctionNames := TUnicodeStringList.Create;
   StatementNames := TUnicodeStringList.Create;
   try
+    // A long statement list, a program's top level among them, looks at the
+    // run's limits as it goes (Goccia.NativeLimits CheckCompileLimits).
+    Steps := COMPILE_LIMIT_STEPS;
     for I := 0 to High(ANodes) do
     begin
+      Dec(Steps);
+      if Steps <= 0 then
+        CheckCompileLimits(Steps);
       Node := ANodes[I];
 DeclMask := ClassMaskOf(DeclMaskCache, DeclMaskClasses, Node);
       Declaration := nil;
@@ -12327,7 +12333,7 @@ function TGocciaParser.ParseProgram: TGocciaProgram;
 var
   Statements: TObjectList<TGocciaStatement>;
   DeclarationNodes: array of TGocciaASTNode;
-  DeclarationCount, I: Integer;
+  DeclarationCount, I, Steps: Integer;
   IsModuleGoal: Boolean;
   Stmt: TGocciaStatement;
   SavedStrictModeActive: Boolean;
@@ -12425,12 +12431,18 @@ begin
       IsModuleGoal := FModuleSource or FModuleSyntaxDetected;
       DeclarationCount := 0;
       SetLength(DeclarationNodes, Statements.Count);
+      Steps := COMPILE_LIMIT_STEPS;
       for I := 0 to Statements.Count - 1 do
+      begin
+        Dec(Steps);
+        if Steps <= 0 then
+          CheckCompileLimits(Steps);
         if IsModuleGoal or not (Statements[I] is TGocciaImportDeclaration) then
         begin
           DeclarationNodes[DeclarationCount] := Statements[I];
           Inc(DeclarationCount);
         end;
+      end;
       SetLength(DeclarationNodes, DeclarationCount);
       if not FEarlyErrorsChecked then
         ValidateStatementListDeclarations(DeclarationNodes, not IsModuleGoal,
@@ -18967,7 +18979,8 @@ begin
     end;
   end;
 
-  Result := TBigInteger.FromDecimalString(ALexeme).ToString;
+  { the conversion's time grows with the square of the digit count: it looks at the run's limits as it goes }
+  Result := TBigInteger.FromDecimalString(ALexeme, @CheckCompileLimitsNow).ToString;
 end;
 
 function TGocciaParser.ConvertBigIntLiteral(const ALexeme: string): TBigInteger;
@@ -18993,7 +19006,8 @@ begin
     end;
   end;
 
-  Result := TBigInteger.FromDecimalString(ALexeme);
+  { the conversion's time grows with the square of the digit count: it looks at the run's limits as it goes }
+  Result := TBigInteger.FromDecimalString(ALexeme, @CheckCompileLimitsNow);
 end;
 
 function TGocciaParser.IsAssignmentPattern(const AExpr: TGocciaExpression): Boolean;

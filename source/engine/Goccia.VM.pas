@@ -383,12 +383,16 @@ function LimitRemainingMs: Int64;
 function LimitDeadline: QWord;
 { True once the armed deadline has passed, whether or not the timer thread has fired it yet; spends nothing }
 function LimitDeadlinePassed: Boolean;
-{ the look at the deadline from code that reads or compiles a source, where no instruction runs (Goccia.NativeLimits
-  CompileLimitHook): True once the deadline has passed, with the timeout's abort recorded as a back edge records it
-  (AbortKind 1 unless another limit came first, Aborting, the frame bound dropped) but no error thrown. The caller
-  unwinds; the error a failed compile throws then passes every handler, and the run reports the timeout. Reads the
-  clock only once the interrupt is set, or on a host without threads (InterruptPending) }
-function CompileDeadlinePassed: Boolean;
+{ the look at the run's limits from code that reads or compiles a source, where no instruction runs (Goccia.NativeLimits
+  CompileLimitHook): True once the run is to stop, with its abort recorded as a back edge records it (RecordAbort: the
+  host's cancellation when its abort handle asked, else the timeout, unless an abort was recorded before; Aborting,
+  the frame bound dropped) but no error thrown. The run is to stop once its deadline has passed, its host's abort
+  handle has asked, or an abort is recorded; a memory refusal alone does not stop a compile. The caller unwinds; the
+  error a failed compile throws then passes every handler, and the run reports the abort. Without ReadClock it reads
+  the clock only once the interrupt is set, or on a host without threads (InterruptPending): the poll a compile takes
+  every 1,024 steps. With ReadClock it reads the clock whatever the interrupt says: the look where a compile has
+  failed, so a deadline that passed before the timer thread set the interrupt still replaces the compile's error }
+function CompileStopDue(ReadClock: Boolean): Boolean;
 { on a host without threads (HostPlatform.inc), the timer's work: Interrupt set and the frame bound dropped once the
   deadline has passed; nothing where a timer thread does it }
 procedure PollDeadline;
@@ -1234,24 +1238,30 @@ begin
   {$ENDIF}
 end;
 
-{ a spent limit: the abort, sticky until LimitsDisarm (every later back edge and call aborts again, so that a
-  native that catches it, such as a promise job, cannot run on) }
-procedure XAbort(Kind: Integer); noinline;
+{ a spent limit's abort recorded, sticky until LimitsDisarm, and nothing thrown: what XAbort and the compile's look at
+  the limits (CompileStopDue) share. An interrupt (Kind 1) the host's abort handle asked for is the host's
+  cancellation, whatever else has passed by then; the first abort recorded stays the run's }
+procedure RecordAbort(Kind: Integer);
 begin
-  { a memory refusal is not an abort: the script can catch it }
-  if (Kind = 1) and (AbortKind = 0) then
+  if (Kind = 1) and (AbortKind = 0) and RunAbortRequested then
   begin
-    if not RunAbortRequested and MemRefusePending and DeliverMemoryRefusal(False) then Exit;
-    if RunAbortRequested then
-    begin
-      Kind := 4;
-      HostAbortText := SHostRunCancelled;
-    end;
+    Kind := 4;
+    HostAbortText := SHostRunCancelled;
   end;
   if AbortKind = 0 then AbortKind := Kind;
   Aborting := True;
   Interrupt := 1;
   FrameLimit := 0;
+end;
+
+{ a spent limit: the abort, sticky until LimitsDisarm (every later back edge and call aborts again, so that a
+  native that catches it, such as a promise job, cannot run on) }
+procedure XAbort(Kind: Integer); noinline;
+begin
+  { a memory refusal is not an abort: the script can catch it }
+  if (Kind = 1) and (AbortKind = 0) and not RunAbortRequested and MemRefusePending and DeliverMemoryRefusal(False) then
+    Exit;
+  RecordAbort(Kind);
   ThrowError(AbortErrorName, AbortErrorMessage);
 end;
 
@@ -1628,24 +1638,23 @@ begin
   Result := (LimitTimer <> nil) and (GetTickCount64 >= LimitTimer.Deadline);
 end;
 
-function CompileDeadlinePassed: Boolean;
+function CompileStopDue(ReadClock: Boolean): Boolean;
 begin
-  { the timer sets Interrupt once the deadline passes (a host without threads looks at it here); a memory refusal or a
-    host's request sets it too, and leaves the compile to finish: the code that runs next takes them }
-  if not InterruptPending then Exit(False);
+  { the timer sets Interrupt once the deadline passes (a host without threads looks at it here), and so do the host's
+    abort handle and a memory refusal; a refusal alone leaves the compile to finish, for the code that runs next to
+    throw as the catchable RangeError it is }
+  if not ReadClock and not InterruptPending then Exit(False);
   ReadBarrier;
-  if not LimitDeadlinePassed then Exit(False);
-  if AbortKind = 0 then AbortKind := 1;
-  Aborting := True;
-  Interrupt := 1;
-  FrameLimit := 0;
+  if not Aborting and not RunAbortRequested and not LimitDeadlinePassed then Exit(False);
+  { recorded as a back edge records it (XAbort): the host's request first }
+  RecordAbort(1);
   Result := True;
 end;
 
 { Goccia.NativeLimits' CompileLimitHook while this thread has a VM }
 function CompileLimitSpent: Boolean;
 begin
-  Result := CompileDeadlinePassed;
+  Result := CompileStopDue(False);
 end;
 
 function LimitsSuspend: Int64;

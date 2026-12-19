@@ -210,6 +210,7 @@ uses
   Goccia.JSX.Transformer,
   Goccia.Keywords.Contextual,
   Goccia.Keywords.Reserved,
+  Goccia.NativeLimits,
   Goccia.NestingLimit,
   Goccia.SourceSpan,
   Goccia.Token;
@@ -970,6 +971,7 @@ procedure TASTFlattener.VisitChild(const ANode: TGocciaASTNode);
 begin
   if not Assigned(ANode) then
     Exit;
+  CountStep;
   if FDepth >= MAX_WALK_DEPTH then
     Exit;
   if not MarkSeen(ANode) then
@@ -1477,6 +1479,7 @@ var
   First: Boolean;
   Flag: TASTNodeFlag;
 begin
+  AFlattener.CountStep;
   Node := AFlattener.NodeAt(AIndex);
   ABuffer.Append('{"children":[');
   First := True;
@@ -1527,8 +1530,10 @@ var
   First: Boolean;
 begin
   { As Goccia.Builtins.AST's parse: the text normalized up front, so the text
-    handed back is the text the offsets index }
-  SourceText := NormalizeNewlinesToLF(ASource);
+    handed back is the text the offsets index. The passes over the text
+    and the tree look at the run's limits as a compile does (CheckCompileLimits:
+    ECompileStopped once a run is to stop; outside a run nothing stops). }
+  SourceText := NormalizeNewlinesToLF(ASource, @CheckCompileLimitsNow);
   Options := AOptions;
   Options.CollectComments := True;
   Options.WarningUnsupportedFeatures := False;
@@ -1544,7 +1549,7 @@ begin
   Options.CollectTokens := ATokens;
   Options.RecordTypeRanges := AExpressions;
 
-  SourceLines := CreateTextLines(SourceText);
+  SourceLines := CreateTextLines(SourceText, @CheckCompileLimitsNow);
   try
     try
       PipelineResult := TGocciaSourcePipeline.Parse(SourceLines, AFileName,
@@ -1567,6 +1572,8 @@ begin
     First := True;
     for I := 0 to High(CommentSpans) do
     begin
+      if (I and (COMPILE_LIMIT_STEPS - 1)) = 0 then
+        CheckCompileLimitsNow;
       if CommentSpans[I].Kind = gckHashbang then
         Continue;
       if not First then
@@ -1602,6 +1609,8 @@ begin
       Buffer.Append(',"tokens":[');
       for I := 0 to High(FlatTokens) do
       begin
+        if (I and (COMPILE_LIMIT_STEPS - 1)) = 0 then
+          CheckCompileLimitsNow;
         if I > 0 then
           Buffer.Append(',');
         Buffer.Append('{"type":"').Append(TOKEN_TYPE_NAMES[FlatTokens[I].TokenType]);

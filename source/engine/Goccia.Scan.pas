@@ -322,7 +322,7 @@ begin
 end;
 
 function TScanner.TemplateRaw: UnicodeString;
-var P, E, N: Integer; C: WideChar;
+var P, E, N, Steps: Integer; C: WideChar;
 begin
   { between the opening delimiter (a backtick or the right brace) and the closing one (a backtick or
     the dollar-and-brace) }
@@ -330,8 +330,11 @@ begin
   if (Kind = tkTemplateHead) or (Kind = tkTemplateMiddle) then E := TokEnd - 2 else E := TokEnd - 1;
   SetLength(Result, E - P);
   N := 0;
+  Steps := COMPILE_LIMIT_STEPS;
   while P < E do
   begin
+    Dec(Steps);
+    if Steps <= 0 then CheckCompileLimits(Steps);
     C := FSrc[P];
     if C = #13 then
     begin
@@ -348,10 +351,15 @@ end;
 { ---- whitespace and comments (§12.2, §12.3, §12.4, B.1.1) ---- }
 
 procedure TScanner.SkipLineRest;
-var C: WideChar;
+var C: WideChar; Steps: Integer;
 begin
+  { like every loop below that reads a long token or comment a code unit at a time, a look at the run's limits every
+    COMPILE_LIMIT_STEPS code units (Goccia.NativeLimits CheckCompileLimits) }
+  Steps := COMPILE_LIMIT_STEPS;
   while FPos < FLen do
   begin
+    Dec(Steps);
+    if Steps <= 0 then CheckCompileLimits(Steps);
     C := FSrc[FPos];
     if (C = #10) or (C = #13) or (C = LS) or (C = PS) then Break;
     Inc(FPos);
@@ -359,12 +367,15 @@ begin
 end;
 
 procedure TScanner.SkipBlockComment;
-var Start: Integer; C: WideChar;
+var Start, Steps: Integer; C: WideChar;
 begin
   Start := FPos;
   Inc(FPos, 2);
+  Steps := COMPILE_LIMIT_STEPS;
   while True do
   begin
+    Dec(Steps);
+    if Steps <= 0 then CheckCompileLimits(Steps);
     if FPos >= FLen then Fail('Unterminated block comment', Start);
     C := FSrc[FPos];
     if (C = '*') and (FPos + 1 < FLen) and (FSrc[FPos + 1] = '/') then
@@ -387,10 +398,13 @@ begin
 end;
 
 procedure TScanner.SkipTrivia;
-var C: Integer;
+var C, Steps: Integer;
 begin
+  Steps := COMPILE_LIMIT_STEPS;
   while FPos < FLen do
   begin
+    Dec(Steps);
+    if Steps <= 0 then CheckCompileLimits(Steps);
     C := Ord(FSrc[FPos]);
     if C < 128 then
       case TrivClass[C] of
@@ -461,12 +475,16 @@ end;
 
 { after the braced form's opening: hex digits and the closing brace, at most 10FFFF }
 function TScanner.ReadBracedCodePoint(out V: Cardinal): Boolean;
-var C: WideChar; D, N: Integer;
+var C: WideChar; D, N, Steps: Integer;
 begin
   V := 0;
   N := 0;
+  { leading zeros do not end it }
+  Steps := COMPILE_LIMIT_STEPS;
   while True do
   begin
+    Dec(Steps);
+    if Steps <= 0 then CheckCompileLimits(Steps);
     if FPos >= FLen then Exit(False);
     C := FSrc[FPos];
     case C of
@@ -505,13 +523,16 @@ begin
 end;
 
 procedure TScanner.ScanIdentSlow(Start: Integer; IsPrivate: Boolean);
-var C: WideChar; CP: Cardinal; First: Boolean;
+var C: WideChar; CP: Cardinal; First: Boolean; Steps: Integer;
 begin
   { the cooked name in Buf; FPos is back at the name's first code unit }
   BufLen := 0;
   First := True;
+  Steps := COMPILE_LIMIT_STEPS;
   while FPos < FLen do
   begin
+    Dec(Steps);
+    if Steps <= 0 then CheckCompileLimits(Steps);
     C := FSrc[FPos];
     if C = '\' then
     begin
@@ -563,13 +584,16 @@ end;
 
 {$PUSH}{$OVERFLOWCHECKS OFF}{$RANGECHECKS OFF}
 procedure TScanner.ScanIdentOrKeyword;
-var Start, L: Integer; C: WideChar; H: UInt32;
+var Start, L, Steps: Integer; C: WideChar; H: UInt32;
 begin
   Start := FPos;
   { Goccia.Core's HashChars, as the characters go by }
   H := 2166136261;
+  Steps := COMPILE_LIMIT_STEPS;
   while FPos < FLen do
   begin
+    Dec(Steps);
+    if Steps <= 0 then CheckCompileLimits(Steps);
     C := FSrc[FPos];
     if (CCls(C) and ccPart) <> 0 then
     begin
@@ -627,7 +651,7 @@ begin
 end;
 
 procedure TScanner.ScanNumber;
-var Start, I, P0: Integer; C, First: WideChar; Radix: Integer; IntV: Int64;
+var Start, I, P0, Steps: Integer; C, First: WideChar; Radix: Integer; IntV: Int64;
   Simple, SawDigit, PrevSep: Boolean;
 
   { the literal's characters without separators collect in Buf (a field: no managed local in this frame) }
@@ -637,11 +661,15 @@ var Start, I, P0: Integer; C, First: WideChar; Radix: Integer; IntV: Int64;
   end;
 
   procedure Digits(AllowSep: Boolean; Lo, Hi: Char; HexLetters: Boolean);
+  var Steps: Integer;
   begin
     SawDigit := False;
     PrevSep := False;
+    Steps := COMPILE_LIMIT_STEPS;
     while FPos < FLen do
     begin
+      Dec(Steps);
+      if Steps <= 0 then CheckCompileLimits(Steps);
       C := FSrc[FPos];
       if C = '_' then
       begin
@@ -716,8 +744,11 @@ begin
     LegacyOctal := True;
     Inc(FPos);
     Simple := True;   { all octal digits so far }
+    Steps := COMPILE_LIMIT_STEPS;
     while (FPos < FLen) and IsDigitW(FSrc[FPos]) do
     begin
+      Dec(Steps);
+      if Steps <= 0 then CheckCompileLimits(Steps);
       if (FSrc[FPos] = '8') or (FSrc[FPos] = '9') then Simple := False;
       Put(AnsiChar(Ord(FSrc[FPos])));
       Inc(FPos);
@@ -794,14 +825,17 @@ end;
 { ---- strings (§12.9.4) ---- }
 
 procedure TScanner.ScanString(Quote: WideChar);
-var Start: Integer; C: WideChar; V: Cardinal; D: Integer;
+var Start, Steps: Integer; C: WideChar; V: Cardinal; D: Integer;
 begin
   Start := FPos;
   Inc(FPos);
   BufLen := 0;
   LegacyOctal := False;
+  Steps := COMPILE_LIMIT_STEPS;
   while True do
   begin
+    Dec(Steps);
+    if Steps <= 0 then CheckCompileLimits(Steps);
     if FPos >= FLen then Fail('Unterminated string literal', Start);
     C := FSrc[FPos];
     if C = Quote then
@@ -893,15 +927,18 @@ end;
 { ---- templates (§12.9.6) ---- }
 
 procedure TScanner.ScanTemplate(Continuation: Boolean);
-var Start: Integer; C: WideChar; V: Cardinal; Bad: Boolean;
+var Start, Steps: Integer; C: WideChar; V: Cardinal; Bad: Boolean;
 begin
   { at a backtick or at the right brace ending a substitution }
   Start := FPos;
   Inc(FPos);
   BufLen := 0;
   CookedValid := True;
+  Steps := COMPILE_LIMIT_STEPS;
   while True do
   begin
+    Dec(Steps);
+    if Steps <= 0 then CheckCompileLimits(Steps);
     if FPos >= FLen then Fail('Unterminated template literal', Start);
     C := FSrc[FPos];
     if C = '`' then
@@ -982,13 +1019,16 @@ end;
 { ---- regular expressions (§12.9.5); the pattern itself is checked when it is compiled ---- }
 
 procedure TScanner.ScanRegExp;
-var Start, I, Seen, Bit: Integer; C: WideChar; InClass: Boolean;
+var Start, I, Seen, Bit, Steps: Integer; C: WideChar; InClass: Boolean;
 begin
   Start := FPos;
   Inc(FPos);
   InClass := False;
+  Steps := COMPILE_LIMIT_STEPS;
   while True do
   begin
+    Dec(Steps);
+    if Steps <= 0 then CheckCompileLimits(Steps);
     if FPos >= FLen then Fail('Unterminated regular expression', Start);
     C := FSrc[FPos];
     if (C = #10) or (C = #13) or (C = LS) or (C = PS) then Fail('Unterminated regular expression', Start);
@@ -1012,6 +1052,8 @@ begin
   RegexFlagsStart := FPos;
   while FPos < FLen do
   begin
+    Dec(Steps);
+    if Steps <= 0 then CheckCompileLimits(Steps);
     C := FSrc[FPos];
     if ((CCls(C) and ccPart) <> 0) or
        ((Ord(C) >= $80) and IsIdentifierPartCodePoint(Ord(C))) then Inc(FPos)

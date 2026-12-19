@@ -83,19 +83,23 @@ procedure RecordCompileFailure(E: Exception; var Err, ErrName: UnicodeString;
   SourceMap: TGocciaSourceMap = nil);
 var OrigLine, OrigCol: Integer;
 begin
-  Err := UnicodeString(E.Message);
-  ErrName := ParseFailureName(E);
-  { the deadline passed during the compile (Goccia.VM CompileDeadlinePassed): the failure is the timeout's abort, and
-    the error a caller throws for it is the one the abort throws at a back edge }
-  if E is ECompileStopped then
-  begin
-    Err := AbortErrorMessage;
-    ErrName := AbortErrorName;
-  end;
-  ParseErrorName := ErrName;
   ParseErrorLine := 0;
   ParseErrorColumn := 0;
   ParseErrorSuggestion := '';
+  { the run's limits stopped the compile (Goccia.VM CompileStopDue), or its deadline passed or its host asked to stop
+    before the compile failed on its own: the failure is the run's abort, and the error a caller throws for it is the
+    one the abort throws at a back edge. The look reads the clock, so a deadline the timer thread has not marked yet
+    counts too }
+  if (E is ECompileStopped) or CompileStopDue(True) then
+  begin
+    Err := AbortErrorMessage;
+    ErrName := AbortErrorName;
+    ParseErrorName := ErrName;
+    Exit;
+  end;
+  Err := UnicodeString(E.Message);
+  ErrName := ParseFailureName(E);
+  ParseErrorName := ErrName;
   if E is TGocciaError then
   begin
     ParseErrorLine := TGocciaError(E).Line;
@@ -331,7 +335,8 @@ var Lines: TStringList; R: TGocciaSourcePipelineResult; I, Offset: Integer; Star
   Coordinates: IGocciaSourceCoordinates;
 begin
   EntryWarningCount := 0;
-  Lines := CreateFileTextLines(NormalizeNewlinesToLF(Source));
+  { the newline rewrite and the line split look at the run's limits as they go, as the parse does }
+  Lines := CreateFileTextLines(NormalizeNewlinesToLF(Source, @CheckCompileLimitsNow), @CheckCompileLimitsNow);
   try
     R := TGocciaSourcePipeline.Parse(Lines, FileName, HostPipelineOptions(SourceType));
     try
@@ -677,6 +682,7 @@ procedure TBodyFinder.VisitChild(const ANode: TGocciaASTNode);
 var B: TGocciaASTNode;
 begin
   if (ANode = nil) or Found then Exit;
+  CountStep;
   B := nil;
   if ANode is TGocciaFunctionExpression then B := TGocciaFunctionExpression(ANode).Body
   else if ANode is TGocciaArrowFunctionExpression then B := TGocciaArrowFunctionExpression(ANode).Body
@@ -835,8 +841,9 @@ begin
         if IsEngineFault(Ex) then raise;
         Msg := UnicodeString(Ex.Message);
         if Ex is EHeapExternalMemoryLimit then ErrorName := 'RangeError';
-        { the deadline passed during the compile: the error is the timeout's (RecordCompileFailure) }
-        if Ex is ECompileStopped then
+        { the run's limits stopped the compile, or it failed after they were spent: the error is the abort's
+          (RecordCompileFailure) }
+        if (Ex is ECompileStopped) or CompileStopDue(True) then
         begin
           Msg := AbortErrorMessage;
           ErrorName := AbortErrorName;
