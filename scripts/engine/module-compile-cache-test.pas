@@ -647,6 +647,60 @@ begin
   WriteLn('ok   a warning handler that raises leaves no hook behind');
 end;
 
+{ a module whose bytecode file would pass the 64 MiB limit every reader has (#3002): CompileArtifact refuses it with
+  its size and the limit, and a run compiles and runs it but hands the store nothing for it, since no lookup's
+  answer of that size is taken. An array literal takes two instructions an element, and a file 16 bytes an
+  instruction. }
+procedure TestOversizedModuleIsNotStored;
+const
+  ELEMENTS = 2200001;
+var
+  Cache: TTestCache; R: TGocciaRunResult; Engine: TGocciaEngine; Bytes: TBytes; Items, Source, Printed: UnicodeString;
+  I: Integer; Compiled: Boolean;
+begin
+  SetLength(Items, (ELEMENTS - 1) * 2);
+  for I := 0 to ELEMENTS - 2 do
+  begin
+    Items[I * 2 + 1] := '1';
+    Items[I * 2 + 2] := ',';
+  end;
+  Source := 'export const big = [' + Items + '1];';
+  WriteFile('big.mjs', string(Source));
+  WriteFile('main.mjs', 'import { big } from "./big.mjs";' + LineEnding + 'console.log(big.length);');
+  Cache := TTestCache.Create;
+  try
+    Engine := TGocciaEngine.Create;
+    try
+      Engine.SourceKind := gskModule;
+      { its own statement: the message below reads Bytes, and the compiler may evaluate a call's arguments in any
+        order }
+      Compiled := Engine.CompileArtifact(Dir + 'big.mjs', Source, Bytes, R);
+      Check(not Compiled, Format('CompileArtifact returned a bytecode file of %d bytes, over the limit', [Length(Bytes)]));
+      Check((Pos('exceeds the 67108864 byte limit', R.ErrorMessage) > 0) and (Pos('the bytecode file would be ', R.ErrorMessage) = 1),
+        'CompileArtifact refused with: ' + R.ErrorMessage);
+      Check(Length(Bytes) = 0, 'a refused CompileArtifact left bytes behind');
+    finally
+      Engine.Free;
+    end;
+
+    Printed := RunMain(Cache, R);
+    Check(R.Ok and (Printed = '2200001'), 'filling run printed ' + Printed);
+    Check((Cache.Lookups = 2) and (Cache.Hits = 0) and (Cache.Stores = 1) and (Cache.EntryFor('big.mjs') = ''),
+      Format('filling run: %d lookups, %d hits, %d stores (only main.mjs fits a bytecode file)',
+        [Cache.Lookups, Cache.Hits, Cache.Stores]));
+    Cache.ResetCounts;
+    Printed := RunMain(Cache, R);
+    Check(R.Ok and (Printed = '2200001'), 'second run printed ' + Printed);
+    Check((Cache.Lookups = 2) and (Cache.Hits = 1) and (Cache.Stores = 0),
+      Format('second run: %d lookups, %d hits, %d stores (big.mjs compiles from source again)',
+        [Cache.Lookups, Cache.Hits, Cache.Stores]));
+  finally
+    Cache.Free;
+    DeleteFile(Dir + 'big.mjs');
+  end;
+  WriteLn('ok   a module whose bytecode file would pass the 64 MiB limit is refused by CompileArtifact and never stored');
+end;
+
 begin
   Dir := IncludeTrailingPathDelimiter(CreateUniqueTempDir('goccia-module-cache-'));
   try
@@ -661,6 +715,7 @@ begin
     TestFailedRunLeavesNoHook;
     TestThrowingWarningHandlerLeavesNoHook;
     TestClassErrorsMatch;
+    TestOversizedModuleIsNotStored;
   except
     on E: ECheckFailed do
     begin

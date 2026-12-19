@@ -36,6 +36,7 @@ import {
   symlinkSync,
   readdirSync,
   renameSync,
+  statSync,
   unlinkSync,
 } from "fs";
 import { dirname, join, resolve, sep } from "path";
@@ -18311,6 +18312,60 @@ await section("Bundler: --multifile rejects --output=<file>...", async () => {
     const message = proc.stdout.toString() + proc.stderr.toString();
     if (!message.includes("--multifile") || !message.includes("--output"))
       throw new Error(`Bundler --multifile --output=<file> message should mention both options, got: ${message}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+// #3002: every reader refuses a bytecode file over 64 MiB, but the writer never compared a file's size with that
+// limit, so the bundler wrote a file nothing could load and reported success. An array literal takes two
+// instructions for each element and a file 16 bytes for each instruction, so 2,200,001 elements pass the limit
+// (70.4 MB) and 2,000,001 stay under it (64.0 MB).
+await section("Bundler: a bytecode file over the 64 MiB limit is refused where it is written (#3002)...", async () => {
+  const tmp = makeTmp();
+  try {
+    const literal = (elements: number) => `const a = [${"1,".repeat(elements - 1)}1];\nconsole.log(a.length);\n`;
+    const refusal = /the bytecode file would be \d+ bytes, which exceeds the 67108864 byte limit/;
+    const bundle = (args: string[]) => {
+      const proc = Bun.spawnSync([BUNDLER, ...args], { stdout: "pipe", stderr: "pipe" });
+      return { exitCode: proc.exitCode, text: proc.stdout.toString() + proc.stderr.toString() };
+    };
+
+    // one file: the bundler fails and leaves nothing at the output path
+    const big = join(tmp, "big.js");
+    const bigOut = join(tmp, "big.gbc");
+    writeFileSync(big, literal(2_200_001));
+    const one = bundle([big, `--output=${bigOut}`]);
+    if (one.exitCode !== 1 || !refusal.test(one.text) || one.text.includes("Compiled to"))
+      throw new Error(`A bytecode file over the limit should be refused with exit 1, got ${one.exitCode}: ${one.text}`);
+    if (existsSync(bigOut)) throw new Error("A refused bytecode file should not be written");
+
+    // a directory: the refusal names its file, and the other file is still written
+    const dir = join(tmp, "dir");
+    const out = join(tmp, "out");
+    mkdirSync(dir, { recursive: true });
+    mkdirSync(out, { recursive: true });
+    writeFileSync(join(dir, "big.js"), literal(2_200_001));
+    writeFileSync(join(dir, "small.js"), 'console.log("small");\n');
+    const many = bundle([dir, `--output=${out}`]);
+    if (many.exitCode !== 1 || !/Error in [^\n]*big\.js: the bytecode file would be \d+ bytes/.test(many.text) || !refusal.test(many.text))
+      throw new Error(`A directory bundle should name the file over the limit and exit 1, got ${many.exitCode}: ${many.text}`);
+    if (existsSync(join(out, "big.gbc"))) throw new Error("The directory's refused bytecode file should not be written");
+    if (!existsSync(join(out, "small.gbc"))) throw new Error(`The directory's other file should still be compiled: ${many.text}`);
+
+    // under the limit: written as before, and the runner loads it
+    const fits = join(tmp, "fits.js");
+    const fitsOut = join(tmp, "fits.gbc");
+    writeFileSync(fits, literal(2_000_001));
+    const under = bundle([fits, `--output=${fitsOut}`]);
+    if (under.exitCode !== 0 || !existsSync(fitsOut))
+      throw new Error(`A bytecode file under the limit should be written, got ${under.exitCode}: ${under.text}`);
+    const size = statSync(fitsOut).size;
+    if (size <= 60 * 1024 * 1024 || size > 64 * 1024 * 1024)
+      throw new Error(`The file under the limit should be close to it, to show the limit is where the refusal starts: ${size} bytes`);
+    const run = Bun.spawnSync([RUNNER, fitsOut], { stdout: "pipe", stderr: "pipe" });
+    if (run.exitCode !== 0 || !run.stdout.toString().includes("2000001"))
+      throw new Error(`The file under the limit should run, got ${run.exitCode}: ${run.stdout.toString()}${run.stderr.toString()}`);
   } finally {
     clean(tmp);
   }

@@ -54,7 +54,8 @@ type
   end;
 
 { the bytes of a compiled Script (A.Info nil) or Module; raises EGocciaArtifact for a template the format cannot
-  hold (a lazy function not compiled yet, a constant of another kind, a filled inline cache) }
+  hold (a lazy function not compiled yet, a constant of another kind, a filled inline cache) and for a file larger
+  than GOCCIA_GBC_MAX_FILE_BYTES, which every reader refuses }
 function SaveArtifact(const A: TGocciaArtifact): TBytes;
 { reads and verifies Size bytes at Data (borrowed for the call only): False with Err set when they are not a
   valid bytecode file for this engine. The templates are registered with this thread's engine (they live as
@@ -415,6 +416,10 @@ begin
       W.U8(0);
       W.Text(A.ScriptImports);
     end;
+    { the readers' bound, before the bytes are joined: a file none of them takes is not handed out }
+    if Int64(W.S.Size) + Int64(Body.S.Size) > GOCCIA_GBC_MAX_FILE_BYTES then
+      raise EGocciaArtifact.CreateFmt('the bytecode file would be %d bytes, which exceeds the %d byte limit',
+        [Int64(W.S.Size) + Int64(Body.S.Size), GOCCIA_GBC_MAX_FILE_BYTES]);
     W.S.CopyFrom(Body.S, 0);
     SetLength(Result, W.S.Size);
     if W.S.Size > 0 then Move(W.S.Memory^, Result[0], W.S.Size);
