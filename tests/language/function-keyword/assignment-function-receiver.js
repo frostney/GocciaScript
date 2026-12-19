@@ -12,8 +12,11 @@ features: [compat-function, generators, async-iteration, Object.defineProperty, 
 // shape as an ordinary object with Function.prototype and the function's own
 // length and name, so each store site below first adds prototype to such
 // ordinary objects and then gets the function. "Warm" sites do so 2,000 times,
-// enough for the engine's compiled tiers. Each test has a store site of its
-// own: closures of one function share its caches.
+// enough for the engine's compiled tiers. The three tests of a describe block
+// have a store site each. The three kinds of function below run the same
+// block, so they share those three sites (closures of one function share its
+// caches), and each case first gives the site ordinary objects of its own
+// function's shape again.
 
 const warm = (call) => {
   for (const [i] of Array.from({ length: 2000 }).entries()) call(i);

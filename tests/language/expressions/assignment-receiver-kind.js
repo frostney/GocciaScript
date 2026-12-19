@@ -1,6 +1,6 @@
 /*---
 description: Assignment that adds a property follows the receiver's own [[Set]] for an array, a String object and a typed array, also at a store site that has added the property to ordinary objects of the same shape
-features: [Object.defineProperty, TypedArray, String, classes]
+features: [Object.defineProperty, TypedArray, String, classes, Proxy]
 ---*/
 
 // ES2026 §10.1.9.2 OrdinarySetWithOwnDescriptor calls the receiver's
@@ -77,7 +77,9 @@ describe("assignment to an array's length after ordinary objects of its shape", 
     expect(arrayLength(target)).toEqual(truncated([1]));
   });
 
-  test("an array with named properties past its inline slots is truncated", () => {
+  // Nine named properties are more than an engine may keep inside the object:
+  // the store then goes through its out-of-line storage.
+  test("an array with nine named properties is truncated", () => {
     const store = (o, x) => { o.length = x; return x * 2; };
     const shaped = withNames([1, 2, 3, 4], 9);
     warm((i) => store(lookalike(shaped, names(9)), i));
@@ -196,7 +198,8 @@ describe("assignment that adds a property at a store site that saw ordinary obje
     });
   });
 
-  test("an ordinary object with properties past its inline slots takes the add", () => {
+  // Nine named properties: the add goes to the object's out-of-line storage.
+  test("an ordinary object with nine named properties takes the add", () => {
     const store = (o, x) => { o.added = x; return x * 2; };
     warm((i) => store(withNames({}, 9), i));
     const target = withNames({}, 9);
@@ -226,5 +229,36 @@ describe("assignment that adds a property at a store site that saw ordinary obje
       configurable: true,
     });
     expect(target.length).toBe(2);
+  });
+
+  test("a Proxy's set trap runs after 2,000 ordinary objects took the add", () => {
+    const store = (o, x) => { o.added = x; return x * 2; };
+    warm((i) => store({}, i));
+    const seen = [];
+    const target = new Proxy({}, {
+      set(object, key, value) {
+        seen.push([key, value]);
+        return true;
+      },
+    });
+    store(target, 7);
+    expect(seen).toEqual([["added", 7]]);
+  });
+
+  test("a typed array defines nothing for the key 1.5 after 2,000 ordinary objects took it", () => {
+    const store = (o, x) => { o["1.5"] = x; return x * 2; };
+    warm((i) => store(lookalike(new Uint8Array(2), []), i));
+    const target = new Uint8Array(2);
+    store(target, 7);
+    expect(Reflect.ownKeys(target)).toEqual(["0", "1"]);
+    expect(target["1.5"]).toBeUndefined();
+  });
+
+  test("an array is truncated after 2,000 ordinary objects with another prototype took a length", () => {
+    const store = (o, x) => { o.length = x; return x * 2; };
+    warm((i) => store({}, i));
+    const target = [1, 2, 3, 4];
+    store(target, 1);
+    expect(arrayLength(target)).toEqual(truncated([1]));
   });
 });
