@@ -262,7 +262,7 @@ type
       them. The limits are disarmed after. }
     function RunTests(var Json, Err: UnicodeString; var Aborted: TGocciaAbort): Boolean;
     { after RunTests: a rejection still without a handler once the work the tests left has run (its text), which
-      fails the file; '' for none }
+      fails the file; '' for none, and after a LateError, whose discarded work takes pending rejections with it }
     function LateRejection: UnicodeString;
     { after RunTests: the uncaught error the work the tests left threw after their report (a timer's or a queued
       callback's, its text), which fails the file and ends that work; '' for none }

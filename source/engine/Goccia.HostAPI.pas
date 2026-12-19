@@ -4676,8 +4676,12 @@ begin
   PushRoot(NewNativeFunction(Test_Done, 'done', 2));
   A[0] := RootAt(TempTop - 1);
   Report := RootAt(TempTop - 2);
-  Result := CallValue(Report, TestApiV, @A[0], 1, R) and RunEventLoopIn(True);
-  JobErrorsToHost := SavedToHost;
+  { restored however the loop ends, an embedder's exception included (Test_Done turns it off) }
+  try
+    Result := CallValue(Report, TestApiV, @A[0], 1, R) and RunEventLoopIn(True);
+  finally
+    JobErrorsToHost := SavedToHost;
+  end;
   PopRoots(2);
   if not Result then
   begin
