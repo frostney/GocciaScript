@@ -188,7 +188,7 @@ end;
 
 function LocaleEnvironmentVariable(const AName: string): string;
 begin
-  Result := GetEnvironmentVariable(AName);
+  Result := SysUtils.GetEnvironmentVariable(AName);
 end;
 
 function LocaleParamStr(const AIndex: Integer): string;
