@@ -9097,6 +9097,18 @@ await section("TestRunner: a timer or queued callback that throws after the repo
         ran: "JOB AFTER ALL",
         error: "Error: job error",
       },
+      {
+        name: "late-empty-throw.test.js",
+        late: '  setTimeout(() => { console.log("EMPTY " + "THROW"); throw ""; }, 1);',
+        ran: "EMPTY THROW",
+        error: "uncaught exception",
+      },
+      {
+        name: "late-empty-rejection.test.js",
+        late: '  setTimeout(() => { console.log("EMPTY " + "REJECTION"); Promise.reject(""); }, 1);',
+        ran: "EMPTY REJECTION",
+        error: "unhandled promise rejection",
+      },
     ];
     for (const c of cases) {
       const file = join(tmp, c.name);
@@ -9122,9 +9134,26 @@ await section("TestRunner: a timer or queued callback that throws after the repo
         throw new Error(`TestRunner should fail the file for ${c.error}, got exit ${proc.exitCode}:\n${out}`);
       if (!/Passed: 1 /.test(out))
         throw new Error(`TestRunner should keep the passing test's result (${c.name}), got:\n${out}`);
-      if (out.includes("LATER TIMER"))
+      if (c.error !== "unhandled promise rejection" && out.includes("LATER TIMER"))
         throw new Error(`TestRunner should drop the work left behind the error (${c.name}), got:\n${out}`);
     }
+    // A limit that stops the work after the report is still the file's abort.
+    const looping = join(tmp, "late-loop.test.js");
+    writeFileSync(
+      looping,
+      [
+        'test("body", () => { expect(true).toBe(true); });',
+        "afterAll(() => { setTimeout(() => { while (true) {} }, 1); });",
+        "",
+      ].join("\n"),
+    );
+    const timed = Bun.spawnSync(
+      [resolve(TESTRUNNER), "-P", looping, "--no-progress", "--compat-while-loops", "--timeout=500"],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    const timedOut = timed.stdout.toString() + timed.stderr.toString();
+    if (timed.exitCode !== 1 || !/late-loop\.test\.js: .*(timed out|timeout)/i.test(timedOut))
+      throw new Error(`TestRunner should report the timeout of work after the report, got exit ${timed.exitCode}:\n${timedOut}`);
   } finally {
     clean(tmp);
   }

@@ -107,7 +107,8 @@ begin
     WriteLn('__GOCCIATEST__ ', UTF8Encode(ToWellFormedUTF16(Json)));
     Halt(0);
   end;
-  { an exception the work the suites left threw after their report }
+  { an exception the work the suites left threw after their report: this dev entry reports it as the suite error,
+    without the report, where GocciaTestRunner keeps the report and adds the error as one more failure }
   if E = '' then E := Late;
   WriteLn('__GOCCIATEST__ ', UTF8Encode('{"suiteError":' + JsonQuote(ToWellFormedUTF16(E)) + '}'));
   Halt(0);

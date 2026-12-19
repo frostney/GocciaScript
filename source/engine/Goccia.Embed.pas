@@ -2379,6 +2379,8 @@ begin
   PushRoot(Reason);
   Result := ThrownText(RootAt(TempTop - 1));
   PopRoots(1);
+  { a reason whose text is empty (Promise.reject("")) still fails the file }
+  if Result = '' then Result := 'unhandled promise rejection';
 end;
 
 

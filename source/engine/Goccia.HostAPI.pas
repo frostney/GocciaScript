@@ -4689,6 +4689,8 @@ begin
       Exit;
     end;
     Late := TakePendingString;
+    { a thrown value whose text is empty (throw "") still fails the file }
+    if Late = '' then Late := 'uncaught exception';
   end;
   if not ReportDone then Exit(False);
   Json := ReportJson;
