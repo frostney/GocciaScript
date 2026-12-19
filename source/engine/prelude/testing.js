@@ -1673,14 +1673,21 @@
       if (work) work.discard();
       if (shared && shared.timers && shared.timers.discard) shared.timers.discard();
     }
+    // HTML's notification about what a unit left rejected, before the runner decides (ADR 0282): each rejection task,
+    // and then the jobs it queued, as the event loop's checkpoint after a task runs them, so a listener's exception,
+    // a rejection it makes and a handler it attaches from a job all count for the unit
+    async function notifyRejections() {
+      while (work.notify()) {
+        do await undefined; while (work.pendingJobs() > 0);
+      }
+    }
     // a unit (a hook list, a test): its error, else a rejection it left unhandled, else a queued job of it that threw
     async function runUnit(run) {
       const mark = work ? work.mark() : 0;
       let error = NONE;
       try { await run(); } catch (e) { error = e; }
       if (!work) return { error, rejection: NONE, jobError: NONE };
-      // what the unit left rejected is notified about first: an unhandledrejection listener can handle it (ADR 0282)
-      work.notify();
+      await notifyRejections();
       const left = work.unhandled(work.take(mark));
       const jobErrors = work.jobErrors();
       return { error, rejection: left[0] ? left[1] : NONE, jobError: jobErrors.length > 0 ? jobErrors[0] : NONE };
@@ -1717,12 +1724,13 @@
       // what the describe bodies and the file's top level left: suite errors, and the tests still run
       if (work) {
         work.collected();
+        // what the describe bodies and the top level left rejected is notified about before any of it is decided
+        await notifyRejections();
         const outside = work.jobErrors();
         for (let i = 0; i < outside.length; i++) {
           result.suiteErrors++;
           append(result.failedTests, { name: 'Uncaught exception outside a test: ' + describeThrown(outside[i]), error: '' });
         }
-        work.notify();
         const left = work.unhandled(describeRejections);
         if (left[0]) {
           result.suiteErrors++;
@@ -1826,7 +1834,7 @@
           }
           // what the test left: a rejection with no handler, or a queued job that threw, fails it
           if (work) {
-            work.notify();
+            await notifyRejections();
             const left = work.unhandled(work.take(testMark));
             const jobErrors = work.jobErrors();
             const hadFailure = detail !== null;

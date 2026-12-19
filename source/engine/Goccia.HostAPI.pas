@@ -4262,8 +4262,8 @@ begin
   Result := True;
 end;
 
-{ the rejection tasks queued (Goccia.Promise TakeRejectionTask): with All every one, after a checkpoint that queues
-  the about-to-be-notified list, else the oldest one; Ran whether one ran. False when the events prelude's task
+{ the oldest rejection task (Goccia.Promise TakeRejectionTask), after the end of a microtask checkpoint has queued the
+  about-to-be-notified list (every task queued with All); Ran whether one ran. False when the events prelude's task
   function failed (an abort: it reports a listener's exception itself) }
 function RunRejectionTasks(All: Boolean; var Ran: Boolean): Boolean;
 var T, R: TValue; A: array[0..1] of TValue;
@@ -4284,13 +4284,22 @@ begin
 end;
 
 { work.notify(): the unit ends, so what it left rejected is notified about now (HTML 8.1.4.7), before the runner
-  takes it: an unhandledrejection listener that cancels the event, or attaches a handler, keeps it from failing the
-  unit (ADR 0282) }
+  takes it: the end of a microtask checkpoint, then the oldest rejection task; true when one ran. The testing prelude
+  lets the jobs that task queued run before it calls again, as the event loop's checkpoint after a task does, so an
+  unhandledrejection listener that cancels the event, or attaches a handler from a job, keeps the rejection from
+  failing the unit, and a listener's exception is the unit's (ADR 0282) }
 function Work_Notify(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Ran: Boolean;
 begin
-  Res := VUndefined;
-  Result := RunRejectionTasks(True, Ran);
+  Result := RunRejectionTasks(False, Ran);
+  Res := MkBool(Ran);
+end;
+
+{ work.pendingJobs(): the jobs queued and not yet run (Goccia.Promise PendingJobCount) }
+function Work_PendingJobs(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  Res := MkNumber(PendingJobCount);
+  Result := True;
 end;
 
 { work.take(mark): the promises rejected without a handler since the mark, no longer tracked for the run }
@@ -4422,6 +4431,7 @@ begin
   DefineNative(RootAt(TempTop - 1), 'mark', Work_Mark, 0);
   DefineNative(RootAt(TempTop - 1), 'take', Work_Take, 1);
   DefineNative(RootAt(TempTop - 1), 'notify', Work_Notify, 0);
+  DefineNative(RootAt(TempTop - 1), 'pendingJobs', Work_PendingJobs, 0);
   DefineNative(RootAt(TempTop - 1), 'unhandled', Work_Unhandled, 1);
   DefineNative(RootAt(TempTop - 1), 'jobErrors', Work_JobErrors, 0);
   DefineNative(RootAt(TempTop - 1), 'discard', Work_Discard, 0);

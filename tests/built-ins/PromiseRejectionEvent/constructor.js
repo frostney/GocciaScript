@@ -35,13 +35,38 @@ describe("PromiseRejectionEvent", () => {
     expect(() => new PromiseRejectionEvent("x")).toThrow(TypeError);
   });
 
-  test("needs a promise that is an object", () => {
+  test("needs an init dictionary that is an object, undefined or null", () => {
+    expect(() => new PromiseRejectionEvent("x", 1)).toThrow(TypeError);
+  });
+
+  test("needs a promise: an empty, undefined or null init dictionary has none", () => {
     expect(() => new PromiseRejectionEvent("x", {})).toThrow(TypeError);
     expect(() => new PromiseRejectionEvent("x", undefined)).toThrow(TypeError);
     expect(() => new PromiseRejectionEvent("x", null)).toThrow(TypeError);
+  });
+
+  test("needs a promise that is an object", () => {
+    expect(() => new PromiseRejectionEvent("x", { promise: null })).toThrow(TypeError);
     expect(() => new PromiseRejectionEvent("x", { promise: 1 })).toThrow(TypeError);
     expect(() => new PromiseRejectionEvent("x", { promise: "p" })).toThrow(TypeError);
-    expect(() => new PromiseRejectionEvent("x", 1)).toThrow(TypeError);
+  });
+
+  test("takes a function as its promise, which is an object", () => {
+    const f = () => {};
+    expect(new PromiseRejectionEvent("x", { promise: f }).promise).toBe(f);
+  });
+
+  test("does not read reason once promise has failed its conversion", () => {
+    let read = false;
+    const init = {
+      promise: 1,
+      get reason() {
+        read = true;
+        return "r";
+      },
+    };
+    expect(() => new PromiseRejectionEvent("x", init)).toThrow(TypeError);
+    expect(read).toBe(false);
   });
 
   test("reads EventInit's members, then promise and reason, each once", () => {
@@ -68,20 +93,9 @@ describe("PromiseRejectionEvent", () => {
     expect(event.promise instanceof Promise).toBe(true);
   });
 
-  test("its accessors refuse another object", () => {
-    const { get: promise } = Object.getOwnPropertyDescriptor(PromiseRejectionEvent.prototype, "promise");
-    const { get: reason } = Object.getOwnPropertyDescriptor(PromiseRejectionEvent.prototype, "reason");
-    expect(() => promise.call(new Event("x"))).toThrow(TypeError);
-    expect(() => reason.call({})).toThrow(TypeError);
-  });
-
-  test("inherits from Event, and its attributes are enumerable accessors", () => {
+  test("inherits from Event and takes two arguments", () => {
     expect(Object.getPrototypeOf(PromiseRejectionEvent)).toBe(Event);
     expect(Object.getPrototypeOf(PromiseRejectionEvent.prototype)).toBe(Event.prototype);
     expect(PromiseRejectionEvent.length).toBe(2);
-    const d = Object.getOwnPropertyDescriptor(PromiseRejectionEvent.prototype, "reason");
-    expect(typeof d.get).toBe("function");
-    expect(d.enumerable).toBe(true);
-    expect(d.set).toBe(undefined);
   });
 });

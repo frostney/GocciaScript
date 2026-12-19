@@ -41,7 +41,7 @@ test("the first use of URL sets it and URLSearchParams up with no lookup a scrip
 
 test("the first use of Event sets the events up with no lookup a script could change", () => {
   expect(firstUse("Event", () => G.Event).name).toBe("Event");
-  for (const k of ["ErrorEvent", "CustomEvent", "AbortController", "AbortSignal"]) expect(wire.watch(() => G[k]).hits).toEqual([]);
+  for (const k of ["ErrorEvent", "PromiseRejectionEvent", "CustomEvent", "AbortController", "AbortSignal"]) expect(wire.watch(() => G[k]).hits).toEqual([]);
 });
 
 test("the first use of Blob sets it and File up with no lookup a script could change", () => {

@@ -84,22 +84,6 @@ describe("unhandledrejection", () => {
     expect(l.events[0][1].reason instanceof TypeError).toBe(true);
   });
 
-  test("keeps a rejection a listener cancels from failing the test", () => {
-    const l = listen();
-    Promise.reject(new Error("canceled at the test's end"));
-    // the test ends with the rejection left: the runner notifies about it, and
-    // the canceled event handles it
-    globalThis.__rejectionListener = l;
-  });
-
-  test("was fired at the end of the test before", () => {
-    const l = globalThis.__rejectionListener;
-    delete globalThis.__rejectionListener;
-    l.stop();
-    expect(l.types()).toEqual(["unhandledrejection"]);
-    expect(l.events[0][1].reason.message).toBe("canceled at the test's end");
-  });
-
   test("a listener that attaches a handler handles the rejection, and no rejectionhandled follows", async () => {
     const events = [];
     const unhandled = (event) => {
@@ -186,13 +170,15 @@ describe("rejectionhandled", () => {
 });
 
 describe("onunhandledrejection and onrejectionhandled", () => {
-  test("are null event handler attributes of the global object", () => {
+  test("are null event handler attributes of the global object, not enumerable, as onerror is", () => {
     for (const name of ["onunhandledrejection", "onrejectionhandled"]) {
       const d = Object.getOwnPropertyDescriptor(globalThis, name);
       expect(typeof d.get).toBe("function");
       expect(typeof d.set).toBe("function");
       expect(d.configurable).toBe(true);
+      expect(d.enumerable).toBe(false);
       expect(globalThis[name]).toBe(null);
+      expect(Object.keys(globalThis).includes(name)).toBe(false);
     }
   });
 

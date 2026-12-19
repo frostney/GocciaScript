@@ -9001,30 +9001,53 @@ await section("TestRunner: an unhandled promise rejection fails whatever left it
       throw new Error(`TestRunner should count 4 passed, 2 failed and 2 suite errors, got ${JSON.stringify({ passed: kindsFile.passed, failed: kindsFile.failed, suiteErrors: kindsFile.suiteErrors })}`);
 
     // what a unit leaves rejected is notified about at its end, before the
-    // runner decides: an unhandledrejection listener that cancels the event
-    // handles it, and one that does not leaves the unit failed (ADR 0282)
+    // runner decides, with the jobs each notification queues run after it:
+    // an unhandledrejection listener that cancels the event, or attaches a
+    // handler from a job, handles the rejection, one that does neither
+    // leaves the unit failed, a listener's exception fails the unit it ran
+    // for, and a rejection a listener makes is notified about too (ADR 0282)
     const events = join(tmp, "events.test.js");
     writeFileSync(
       events,
       [
         "const seen = [];",
+        "const on = (l) => addEventListener(\"unhandledrejection\", l);",
+        "const off = (l) => removeEventListener(\"unhandledrejection\", l);",
         'const cancel = (e) => { seen.push("canceled " + e.reason.message); e.preventDefault(); };',
         'const watch = (e) => { seen.push("seen " + e.reason.message); };',
+        'const throwing = (e) => { seen.push("threw " + e.reason.message); e.preventDefault(); throw new Error("listener throws"); };',
+        'const rejecting = (e) => { seen.push("rejecting " + e.reason.message); e.preventDefault(); if (e.reason.message === "first") Promise.reject(new Error("from the listener")); };',
+        'const deferring = (e) => { seen.push("deferring " + e.reason.message); queueMicrotask(() => e.promise.catch(() => {})); };',
         'describe("events", () => {',
-        '  test("cancels it", () => { addEventListener("unhandledrejection", cancel); Promise.reject(new Error("canceled")); });',
-        '  test("stops canceling", () => { removeEventListener("unhandledrejection", cancel); addEventListener("unhandledrejection", watch); Promise.reject(new Error("seen")); });',
-        '  test("saw both", () => { removeEventListener("unhandledrejection", watch); expect(seen).toEqual(["canceled canceled", "seen seen"]); });',
+        '  test("cancels it", () => { on(cancel); Promise.reject(new Error("canceled")); });',
+        '  test("stops canceling", () => { off(cancel); on(watch); Promise.reject(new Error("seen")); });',
+        '  test("a listener throws", () => { off(watch); on(throwing); Promise.reject(new Error("thrown at")); });',
+        '  test("is not blamed for the listener", () => { off(throwing); expect(1).toBe(1); });',
+        '  test("a listener rejects another promise", () => { on(rejecting); Promise.reject(new Error("first")); });',
+        '  test("a listener handles it from a job", () => { off(rejecting); on(deferring); Promise.reject(new Error("deferred")); });',
+        "});",
+        'describe("hooks", () => {',
+        '  beforeAll(() => { off(deferring); on(cancel); Promise.reject(new Error("in a hook")); });',
+        "  afterAll(() => { off(cancel); });",
+        '  test("runs after it", () => { expect(seen.at(-1)).toBe("canceled in a hook"); });',
+        "});",
+        'describe("end", () => {',
+        '  test("saw every event", () => { expect(seen).toEqual(["canceled canceled", "seen seen", "threw thrown at", "rejecting first", "rejecting from the listener", "deferring deferred", "canceled in a hook"]); });',
         "});",
         "",
       ].join("\n"),
     );
     const eventsFile = run(events).files[0];
     const eventFailures = eventsFile.failedTests.join("\n");
-    if (eventsFile.failedTests.length !== 1 || !eventFailures.includes('Test "stops canceling" in suite "events": unhandled promise rejection: Error: seen'))
-      throw new Error(`TestRunner should fail only the test whose rejection no listener canceled, got:\n${eventFailures}`);
-    if (eventsFile.passed !== 2)
-      throw new Error(`TestRunner should pass the test whose rejection a listener canceled, got ${eventsFile.passed} passed:\n${eventFailures}`);
-
+    const expectedEventFailures = [
+      'Test "stops canceling" in suite "events": unhandled promise rejection: Error: seen',
+      'Test "a listener throws" in suite "events": Uncaught exception in a queued job: Error: listener throws',
+    ];
+    for (const line of expectedEventFailures)
+      if (!eventFailures.includes(line))
+        throw new Error(`TestRunner should report ${JSON.stringify(line)}, got:\n${eventFailures}`);
+    if (eventsFile.failedTests.length !== expectedEventFailures.length || eventsFile.passed !== 6)
+      throw new Error(`TestRunner should fail only the units an unhandledrejection listener did not handle or threw for, got ${eventsFile.passed} passed:\n${eventFailures}`);
     // What the file's own top level leaves rejected fails the file before
     // anything is collected, like a top-level throw.
     const topLevelFile = run(topLevel).files[0];
