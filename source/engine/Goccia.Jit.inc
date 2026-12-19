@@ -356,6 +356,21 @@ begin JRex(False, 0, 0, Base); JB($80); JMem(7, Base, Disp); JB(Imm); end;
 procedure TestBMI(Base, Disp: Integer; Imm: Byte);     { test byte [Base + Disp], Imm }
 begin JRex(False, 0, 0, Base); JB($F6); JMem(0, Base, Disp); JB(Imm); end;
 
+procedure TestDMI(Base, Disp: Integer; Imm: Cardinal); { test dword [Base + Disp], Imm }
+begin JRex(False, 0, 0, Base); JB($F7); JMem(0, Base, Disp); JD(Imm); end;
+
+const
+  { the dword at an object's OKind holds OKind in its low byte and OFlags in the next (TObj is packed): under this mask
+    it is zero only for an okPlain object (okPlain is 0) that is extensible (OFlags 8 clear), so one test checks both }
+  PLAIN_EXTENSIBLE_MASK = $FF or (8 shl 8);
+{$if okPlain <> 0}
+  {$error PLAIN_EXTENSIBLE_MASK needs okPlain to be 0}
+{$endif}
+
+{ test whether the object in Base is an extensible okPlain object: ZF set when it is }
+procedure TestPlainExtensible(Base: Integer);
+begin TestDMI(Base, PtrInt(@PObj(nil)^.OKind), PLAIN_EXTENSIBLE_MASK); end;
+
 procedure MovsxdRM(Dst, Base, Disp: Integer);          { movsxd Dst, dword [Base + Disp] }
 begin JRex(True, Dst, 0, Base); JB($63); JMem(Dst, Base, Disp); end;
 
@@ -2128,8 +2143,9 @@ begin
     IC := @Fr^.Tpl^.ICs[I shr 40];
     Key := IC^.Key;
     O := ObjOf(R[A]);
-    if (O^.Shape = IC^.Shape) and (IC^.NewShape <> nil) and (IC^.Slot < O^.InlineCap) and ((O^.OFlags and 8) = 0) and
-       ((O^.Hdr.Extra = 0) or (TOp(I and $FF) = opDefField)) then
+    { only an okPlain receiver takes the cached transition (Execute's case says why) }
+    if (O^.Shape = IC^.Shape) and (O^.OKind = okPlain) and (IC^.NewShape <> nil) and (IC^.Slot < O^.InlineCap) and
+       ((O^.OFlags and 8) = 0) and ((O^.Hdr.Extra = 0) or (TOp(I and $FF) = opDefField)) then
     begin
       V := R[(I shr 24) and $FFFF];
       O^.Shape := IC^.NewShape;
@@ -3178,8 +3194,9 @@ begin
         MovRM(jCX, jSI, PtrInt(@PPropIC(nil)^.NewShape));
         AluRR($85, jCX, jCX, True);
         L1 := JccFwd(ccE);
-        { an add transition: an object that is not extensible may have the cached shape (XSetPropSlow's) }
-        TestBMI(jAX, PtrInt(@PObj(nil)^.OFlags), 8);
+        { an add transition: an object that is not extensible, or of a kind other than okPlain, may have the cached
+          shape (XSetPropSlow's) }
+        TestPlainExtensible(jAX);
         JccExit(ccNE, PC);
         MovMR(jAX, PtrInt(@PObj(nil)^.Shape), jCX);
         PatchHere(L1);
@@ -3191,11 +3208,14 @@ begin
       end;
     opDefField:
       begin
-        { a class field's cached add transition: an extensible object with the cached shape and an inline slot }
+        { a class field's cached add transition: an extensible okPlain object (Execute's case says why only that
+          kind) with the cached shape and an inline slot }
         IC := @T^.ICs[CU];
         MovRM(jAX, jBX, A * 8);
         UntagPtr(jAX, PC);
         CmpBMI(jAX, 4, ckObject);
+        JccExit(ccNE, PC);
+        CmpBMI(jAX, PtrInt(@PObj(nil)^.OKind), okPlain);
         JccExit(ccNE, PC);
         LeaRM(jSI, jR14, PtrInt(PtrUInt(IC) - PtrUInt(@T^.ICs[0])));
         MovRM(jDX, jSI, PtrInt(@PPropIC(nil)^.Shape));
@@ -5115,8 +5135,8 @@ begin
           PatchHere(L1);
           { an add transition (r8 the new shape) into an overflow array with room for the slot (AddPropertyTo's case
             without an allocation): its length raised to take it, the shape, the store; anything else the helper's,
-            an object that is not extensible included (XSetPropSlow's) }
-          TestBMI(jAX, PtrInt(@PObj(nil)^.OFlags), 8);
+            an object that is not extensible or of a kind other than okPlain included (XSetPropSlow's) }
+          TestPlainExtensible(jAX);
           L1 := JccFwd(ccNE);
           AluRR($29, jDX, jCX, False);                              { sub edx, ecx: the overflow index }
           MovRM(jR9, jAX, PtrInt(@PObj(nil)^.Overflow));

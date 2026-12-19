@@ -3451,6 +3451,8 @@ begin
     on E: EGocciaDataDepthError do Exit(ThrowError('RangeError', UTF8DecodeKeepingNoncharacters(E.Message)));
     on E: ENativeDepthLimit do Exit(ThrowError('RangeError', UTF8DecodeKeepingNoncharacters(E.Message)));
     on E: EGocciaDataTypeError do Exit(ThrowError('TypeError', UTF8DecodeKeepingNoncharacters(E.Message)));
+    { a spent limit, polled through CheckDataWork: its abort is pending }
+    on ENativeWorkStopped do Exit(False);
     { any other parser failure is still the text's: never let a Pascal exception into the VM }
     on E: Exception do
     begin
@@ -4905,6 +4907,9 @@ initialization
   { SysUtils fills TrueBoolStrs and FalseBoolStrs on the first BoolToStr(B, True), without a lock: fill them here, on
     the main thread before any engine thread starts, so every later call only reads them }
   BoolToStr(True, True);
+  { the YAML and TOML parsers' CheckDataWork polls the run's limits (dataParse): a long parse stops at a spent
+    deadline, instruction budget or host abort, one unit per poll }
+  DataTreeGuards.CheckWork := @CheckNativeWork;
 finalization
   HostModulesDone;
   DoneCriticalSection(InfoJsonLock);
