@@ -342,6 +342,7 @@ var
   JitFsFrameLimit, JitFsGenYielded, JitFsGenStepRet: PtrInt;
   JitFsCurNewTarget, JitFsNativeData, JitFsNativeSelf, JitFsMegaICTab, JitFsInterrupt, JitFsGCEpoch: PtrInt;
   JitFsArrayProto, JitFsObjectProto, JitFsHandlers, JitFsHandlerTop, JitFsOpenUpvals, JitFsOpenCount: PtrInt;
+  JitFsInstrCounted, JitFsCoverageOn, JitFsProfileOn, JitFsFunctionProto, JitFsHIFPShape: PtrInt;
 
 function JitFsBase: PtrUInt; assembler; nostackframe;
 asm
@@ -1067,6 +1068,8 @@ begin
   G^.OFlags := 0;   { suspended at its start }
   R[A] := MkPtr(G);
   StackTop := Fr^.Base + Fr^.Tpl^.MaxRegs;
+  T^.GenLive := Live;
+  T^.GenFast := T^.IsStrict;
   Result := True;
 end;
 
@@ -3599,6 +3602,7 @@ procedure JitInstr0(T: PFuncTemplate; PC: Integer; I: QWord);
 var Saved: Pointer; A, B, C: Integer; CU: Cardinal; Op: TOp; L1, L2, L3, L4, L5, L6, LS, LA: Integer; IC: PPropIC; CC: Integer;
   JmpFixFalse, JmpFixFalse2, JmpFixTrue, JmpFixTrue2: Integer;
   JNum1, JNum2, JUnd1, JUnd2, JObj1, JObj2, JBool1, JBool2, JStr, JFn: Integer;
+  LF: array[0..5] of Integer; LT: array[0..3] of Integer; K: Integer;
 begin
   Op := TOp(I and $FF);
   A := (I shr 8) and $FFFF;
@@ -4373,7 +4377,69 @@ begin
       end;
     opPow:
       EmitHelper(@JH_Arith, PC, I);
-    opInstanceof: EmitHelper(@JH_InstanceOf, PC, I);
+    opInstanceof:
+      begin
+        { JH_InstanceOf's first case in line: a bytecode function (C) whose shape has no own @@hasInstance and caches
+          its prototype slot, Function.prototype's @@hasInstance the intrinsic one, one realm; the prototype an
+          object, then B's prototype chain walked four steps (a proxy, a longer chain and every failed guard the
+          helper, which also caches the walk) }
+        MovRM(jAX, jBX, C * 8);
+        AluRR($31, jAX, jR13, True);
+        MovRR(jDX, jAX);
+        ShiftRI(5, jDX, 48, True);
+        JccExit(ccNE, PC);
+        CmpBMI(jAX, 4, ckObject); JccExit(ccNE, PC);
+        CmpBMI(jAX, PtrInt(@PObj(nil)^.OKind), okFunction); JccExit(ccNE, PC);
+        MovRM(jSI, jAX, PtrInt(@PObj(nil)^.Native));
+        MovRM(jDX, jAX, PtrInt(@PObj(nil)^.Shape));
+        CmpRM(jDX, jSI, PtrInt(@PFuncTemplate(nil)^.NoHIShape)); JccExit(ccNE, PC);
+        CmpRM(jDX, jSI, PtrInt(@PFuncTemplate(nil)^.CtorFnShape)); JccExit(ccNE, PC);
+        MovRFs(jCX, JitFsFunctionProto);
+        AluRR($31, jCX, jR13, True);
+        MovRM(jCX, jCX, PtrInt(@PObj(nil)^.Shape));
+        MovRFs(jDX, JitFsHIFPShape);
+        AluRR($39, jCX, jDX, True); JccExit(ccNE, PC);
+        MovRI(jDX, QWord(PtrUInt(@MultiRealmAny)));
+        CmpBMI(jDX, 0, 0); JccExit(ccNE, PC);
+        Mov32RM(jDX, jSI, PtrInt(@PFuncTemplate(nil)^.CtorProtoSlot));
+        MovzxWRM(jCX, jAX, PtrInt(@PObj(nil)^.InlineCap));
+        AluRR($39, jDX, jCX, False); JccExit(ccAE, PC);
+        MovRMIdx(jSI, jAX, jDX, PtrInt(@PObj(nil)^.Slots));       { the prototype (tagged) }
+        MovRR(jAX, jSI);
+        AluRR($31, jAX, jR13, True);
+        MovRR(jDX, jAX);
+        ShiftRI(5, jDX, 48, True);
+        JccExit(ccNE, PC);
+        CmpBMI(jAX, 4, ckObject); JccExit(ccNE, PC);
+        { B: not an object, false }
+        MovRM(jAX, jBX, B * 8);
+        AluRR($31, jAX, jR13, True);
+        MovRR(jDX, jAX);
+        ShiftRI(5, jDX, 48, True);
+        LF[0] := JccFwd(ccNE);
+        CmpBMI(jAX, 4, ckObject); LF[1] := JccFwd(ccNE);
+        for K := 0 to 3 do
+        begin
+          CmpBMI(jAX, PtrInt(@PObj(nil)^.OKind), okProxy); JccExit(ccE, PC);
+          MovRM(jDX, jAX, PtrInt(@PObj(nil)^.Shape));
+          MovRM(jDX, jDX, PtrInt(@PShape(nil)^.Proto));
+          AluRR($39, jDX, jSI, True); LT[K] := JccFwd(ccE);
+          AluRR($31, jDX, jR13, True);
+          MovRR(jAX, jDX);
+          ShiftRI(5, jAX, 48, True);
+          LF[K + 2] := JccFwd(ccNE);
+          MovRR(jAX, jDX);
+        end;
+        if JitSlow <> nil then AddSlow(JmpFwd) else JmpExit(PC);
+        for K := 0 to 5 do PatchHere(LF[K]);
+        MovRI(jAX, VFalse);
+        MovMR(jBX, A * 8, jAX);
+        L1 := JmpFwd;
+        for K := 0 to 3 do PatchHere(LT[K]);
+        MovRI(jAX, VTrue);
+        MovMR(jBX, A * 8, jAX);
+        PatchHere(L1);
+      end;
     opSetFnName: EmitHelper(@JH_SetFnName, PC, I);
     opDefPropC: EmitHelper(@JH_DefPropComputed, PC, I);
     opGetIter: EmitHelper(@JH_GetIter, PC, I);
@@ -4994,6 +5060,7 @@ begin
     opBitXor, opShl, opDiv, opMod, opToNum, opToNumeric, opNeg, opBitNot, opShr, opUShr, opUShrI:
       JitSlow := @JH_Arith;
     opSEq, opSNe, opEq, opNe, opLt, opLe, opGt, opGe: JitSlow := @JH_Compare;
+    opInstanceof: JitSlow := @JH_InstanceOf;
     opIterNext:
       begin
         if JitPairPC = PC then JitSlow := @JH_IterNextPair else JitSlow := @JH_IterNext;
@@ -5087,7 +5154,8 @@ end;
 procedure JitBuildCallStub;
 var Slow: array[0..47] of Integer; NSlow, K, L1, L2, L3, LRet0, LRet1, LRet2, LRet3, LRet4, LNat, LNatDone: Integer;
   LGen, LNatOk, LNatThrow, LNatAt, LUnc: Integer;
-  LG1, LG2, LG3, LThisDone, LThisDone2, LGenFn: Integer; P: PByte;
+  LG1, LG2, LG3, LThisDone, LThisDone2, LGenFn, LGenCall: Integer; P: PByte;
+  GS: array[0..23] of Integer; NGS: Integer;
   Gen: array[0..95] of Integer; NGen: Integer; Done: array[0..15] of Integer; NDone: Integer;
   procedure AddS(L: Integer); begin Slow[NSlow] := L; Inc(NSlow); end;
   procedure AddG(L: Integer); begin Gen[NGen] := L; Inc(NGen); end;     { to the general native call }
@@ -5467,6 +5535,157 @@ begin
   PatchHere(LGenFn);
   CmpBMI(jSI, PtrInt(@PFuncTemplate(nil)^.IsGenerator), 0); AddS(JccFwd(ccE));
   CmpBMI(jSI, PtrInt(@PFuncTemplate(nil)^.GenNoDirect), 0); AddS(JccFwd(ccNE));
+  { a strict one XJitGenCreate made a generator of (GenFast): the generator made here as XJitGenCreate makes it, while
+    nothing counts or profiles instructions or allocations, one realm, the prototype property in the function's
+    cached inline slot (CtorFnShape, CtorProtoSlot), the generators' root shape of that prototype (GenRootShape) and
+    both cells fitting the nursery; anything else XJitGenCall's }
+  NGS := 0;
+  CmpBMI(jSI, PtrInt(@PFuncTemplate(nil)^.GenFast), 0); GS[NGS] := JccFwd(ccE); Inc(NGS);
+  for K := 0 to 3 do
+  begin
+    case K of
+      0: MovRI(jDX, QWord(PtrUInt(@MultiRealmAny)));
+      1: MovRI(jDX, QWord(PtrUInt(@ProfilingAny)));
+      2: MovRI(jDX, QWord(PtrUInt(@GCStress)));
+      3: MovRI(jDX, QWord(PtrUInt(@CountObjects)));
+    end;
+    CmpBMI(jDX, 0, 0); GS[NGS] := JccFwd(ccNE); Inc(NGS);
+  end;
+  for K := 0 to 2 do
+  begin
+    { cmp byte fs:[the threadvar], 0 }
+    JB($64); JB($80); JB($3C); JB($25);
+    case K of
+      0: JD(Cardinal(JitFsInstrCounted));
+      1: JD(Cardinal(JitFsCoverageOn));
+      2: JD(Cardinal(JitFsProfileOn));
+    end;
+    JB(0);
+    GS[NGS] := JccFwd(ccNE); Inc(NGS);
+  end;
+  { this: undefined for the flag (a strict callee takes it as it is) }
+  JB($41); JB($F7); JB($C6); JD($10000);                           { test r14d, $10000 }
+  L1 := JccFwd(ccE);
+  MovRI(jCX, VUndefined); MovMR(jR13, 8, jCX);
+  PatchHere(L1);
+  { the prototype (rdx) from the function's cached inline slot, the root shape (r8) of it }
+  MovRM(jDX, jSI, PtrInt(@PFuncTemplate(nil)^.CtorFnShape));
+  CmpRM(jDX, jAX, PtrInt(@PObj(nil)^.Shape)); GS[NGS] := JccFwd(ccNE); Inc(NGS);
+  MovsxdRM(jCX, jSI, PtrInt(@PFuncTemplate(nil)^.CtorProtoSlot));
+  MovzxWRM(jDX, jAX, PtrInt(@PObj(nil)^.InlineCap));
+  AluRR($39, jCX, jDX, False); GS[NGS] := JccFwd(ccAE); Inc(NGS);
+  MovRMIdx(jDX, jAX, jCX, PtrInt(@PObj(nil)^.Slots));
+  MovRM(jR8, jSI, PtrInt(@PFuncTemplate(nil)^.GenRootShape));
+  AluRR($85, jR8, jR8, True); GS[NGS] := JccFwd(ccE); Inc(NGS);
+  CmpRM(jDX, jR8, PtrInt(@PShape(nil)^.Proto)); GS[NGS] := JccFwd(ccNE); Inc(NGS);
+  { r10: MaxRegs; r11: the state array's size (16 + (MaxRegs + 4 + GenHandlerRoom) * 8), not past a 16th of the
+    nursery (AllocCell's young cells) }
+  Mov32RM(jR10, jSI, PtrInt(@PFuncTemplate(nil)^.MaxRegs));
+  Mov32RM(jR11, jSI, PtrInt(@PFuncTemplate(nil)^.GenHandlerRoom));
+  AluRR($01, jR11, jR10, True);
+  AluRI(0, jR11, 4, True);
+  ShiftRI(4, jR11, 3, True);
+  AluRI(0, jR11, 16, True);
+  MovRFs(jCX, JitFsNurseryLimit);
+  MovRFs(jDX, JitFsNurseryStart);
+  AluRR($29, jCX, jDX, True);
+  ShiftRI(5, jCX, 4, True);
+  AluRR($39, jR11, jCX, True); GS[NGS] := JccFwd(ccA); Inc(NGS);
+  { both cells bumped: the state array at rcx, the generator (64 bytes) at rcx + r11 }
+  MovRFs(jCX, JitFsNurseryTop);
+  MovRR(jR9, jCX);
+  AluRR($01, jR9, jR11, True);
+  AluRI(0, jR9, 64, True);
+  MovRFs(jDX, JitFsNurseryLimit);
+  AluRR($39, jR9, jDX, True); GS[NGS] := JccFwd(ccA); Inc(NGS);
+  MovFsR(JitFsNurseryTop, jR9);
+  { the state array: its header, Cap and Len (MaxRegs + 4), the registers undefined }
+  MovRI(jDX, QWord(ckValueArray) shl 32);
+  AluRR($09, jDX, jR11, True);
+  MovMR(jCX, 0, jDX);
+  MovRR(jDI, jR11);
+  AluRI(5, jDI, 16, True);
+  ShiftRI(5, jDI, 3, True);                                         { rdi: Cap }
+  LeaRM(jDX, jR10, 4);
+  ShiftRI(4, jDX, 32, True);
+  AluRR($09, jDX, jDI, True);
+  MovMR(jCX, PtrInt(@PValueArray(nil)^.Cap), jDX);
+  { (four at a time: up to three past the registers, into the words written next, which Cap's four more hold) }
+  MovRI(jDX, VUndefined);
+  AluRR($31, jDI, jDI, False);
+  L2 := JitLen;
+  MovMRIdx(jCX, jDI, PtrInt(@PValueArray(nil)^.Data), jDX);
+  MovMRIdx(jCX, jDI, PtrInt(@PValueArray(nil)^.Data) + 8, jDX);
+  MovMRIdx(jCX, jDI, PtrInt(@PValueArray(nil)^.Data) + 16, jDX);
+  MovMRIdx(jCX, jDI, PtrInt(@PValueArray(nil)^.Data) + 24, jDX);
+  AluRI(0, jDI, 4, True);
+  AluRR($39, jDI, jR10, True);
+  JB($0F); JB($8C); JD(Cardinal(L2 - (JitLen + 4)));              { jl the loop }
+  { past the registers: the resume code -1, the live count, no handlers, no open upvalues }
+  MovRR(jDI, jR10);
+  ShiftRI(4, jDI, 3, True);
+  AluRR($01, jDI, jCX, True);
+  MovRI(jDX, QWord(TAG_INT) or $FFFFFFFF);
+  MovMR(jDI, PtrInt(@PValueArray(nil)^.Data), jDX);
+  Mov32RM(jDX, jSI, PtrInt(@PFuncTemplate(nil)^.GenLive));
+  MovRI(jR9, TAG_INT);
+  AluRR($09, jDX, jR9, True);
+  MovMR(jDI, PtrInt(@PValueArray(nil)^.Data) + 8, jDX);
+  MovMR(jDI, PtrInt(@PValueArray(nil)^.Data) + 16, jR9);
+  MovMR(jDI, PtrInt(@PValueArray(nil)^.Data) + 24, jR9);
+  { this and the parameters: Min(Argc, NumParams) + 1 of them, at most the live count }
+  JB($41); JB($0F); JB($B7); JB($D6);                              { movzx edx, r14w: Argc }
+  Mov32RM(jR9, jSI, PtrInt(@PFuncTemplate(nil)^.NumParams));
+  AluRR($39, jDX, jR9, True);
+  L1 := JccFwd(ccLE);
+  MovRR(jDX, jR9);
+  PatchHere(L1);
+  AluRI(0, jDX, 1, True);
+  Mov32RM(jR9, jSI, PtrInt(@PFuncTemplate(nil)^.GenLive));
+  AluRR($39, jDX, jR9, True);
+  L1 := JccFwd(ccLE);
+  MovRR(jDX, jR9);
+  PatchHere(L1);
+  AluRR($31, jDI, jDI, False);
+  L2 := JitLen;
+  MovRMIdx(jR9, jR13, jDI, 8);
+  MovMRIdx(jCX, jDI, PtrInt(@PValueArray(nil)^.Data), jR9);
+  AluRI(0, jDI, 1, True);
+  AluRR($39, jDI, jDX, True);
+  JB($0F); JB($8C); JD(Cardinal(L2 - (JitLen + 4)));              { jl the loop }
+  { the generator: its header, the root shape, no elements or overflow, the function, the state array, suspended at
+    its start (Pad EntryPC + 1) }
+  MovRR(jDI, jCX);
+  AluRR($01, jDI, jR11, True);
+  MovRI(jDX, QWord(Cardinal(64)) or (QWord(ckObject) shl 32));
+  MovMR(jDI, 0, jDX);
+  MovMR(jDI, PtrInt(@PObj(nil)^.Shape), jR8);
+  AluRR($31, jDX, jDX, False);
+  MovMR(jDI, PtrInt(@PObj(nil)^.Elements), jDX);
+  MovMR(jDI, PtrInt(@PObj(nil)^.Overflow), jDX);
+  MovMR(jDI, PtrInt(@PObj(nil)^.Native), jDX);
+  MovRM(jDX, jR13, 0);
+  MovMR(jDI, PtrInt(@PObj(nil)^.Aux1), jDX);
+  MovRI(jDX, QWord(TAG_PTR_HI) shl 48);
+  AluRR($09, jDX, jCX, True);
+  MovMR(jDI, PtrInt(@PObj(nil)^.Aux2), jDX);
+  Mov32RM(jDX, jSI, PtrInt(@PFuncTemplate(nil)^.EntryPC));
+  AluRI(0, jDX, 1, True);
+  ShiftRI(4, jDX, 32, True);
+  MovRI(jR9, QWord(okGenerator) shl 16);
+  AluRR($09, jDX, jR9, True);
+  MovMR(jDI, PtrInt(@PObj(nil)^.InlineCap), jDX);
+  { R[A]: the generator; StackTop this frame's (Base + its template's MaxRegs) }
+  MovRI(jDX, QWord(TAG_PTR_HI) shl 48);
+  AluRR($09, jDX, jDI, True);
+  MovMR(jR13, 0, jDX);
+  MovRM(jR10, jR12, PtrInt(@PFrame(nil)^.Tpl));
+  Mov32RM(jCX, jR10, PtrInt(@PFuncTemplate(nil)^.MaxRegs));
+  JRex(False, jCX, 0, jR12); JB($03); JMem(jCX, jR12, PtrInt(@PFrame(nil)^.Base));   { add ecx, Base }
+  Mov32FsR(JitFsStackTop, jCX);
+  AluRR($31, jAX, jAX, False);
+  AddD(JmpFwd);
+  for K := 0 to NGS - 1 do PatchHere(GS[K]);
   MovRR(jDI, jR12);
   MovRR(jSI, jR15);
   MovRR(jDX, jR14);
@@ -7678,6 +7897,11 @@ begin
   JitFsHandlerTop := PtrInt(PtrUInt(@HandlerTop) - JitFsBase);
   JitFsOpenUpvals := PtrInt(PtrUInt(@OpenUpvals) - JitFsBase);
   JitFsOpenCount := PtrInt(PtrUInt(@OpenCount) - JitFsBase);
+  JitFsInstrCounted := PtrInt(PtrUInt(@InstrCounted) - JitFsBase);
+  JitFsFunctionProto := PtrInt(PtrUInt(@FunctionProto) - JitFsBase);
+  JitFsHIFPShape := PtrInt(PtrUInt(@HIFPShape) - JitFsBase);
+  JitFsCoverageOn := PtrInt(PtrUInt(@CoverageOn) - JitFsBase);
+  JitFsProfileOn := PtrInt(PtrUInt(@ProfileOn) - JitFsBase);
   { the code's fs-relative loads take a signed 32-bit displacement }
   if (Abs(JitFsVStack) > $7FFFFFF0) or (Abs(JitFsNurseryStart) > $7FFFFFF0) or (Abs(JitFsNurseryLimit) > $7FFFFFF0) or
      (Abs(JitFsNurseryTop) > $7FFFFFF0) or (Abs(JitFsArrayIterNext) > $7FFFFFF0) or (Abs(JitFsGenNext) > $7FFFFFF0) or (Abs(JitFsFrames) > $7FFFFFF0) or (Abs(JitFsFrameTop) > $7FFFFFF0) or
@@ -7687,7 +7911,9 @@ begin
      (Abs(JitFsNativeData) > $7FFFFFF0) or (Abs(JitFsNativeSelf) > $7FFFFFF0) or (Abs(JitFsMegaICTab) > $7FFFFFF0) or
      (Abs(JitFsInterrupt) > $7FFFFFF0) or (Abs(JitFsGCEpoch) > $7FFFFFF0) or (Abs(JitFsArrayProto) > $7FFFFFF0) or
      (Abs(JitFsObjectProto) > $7FFFFFF0) or (Abs(JitFsHandlers) > $7FFFFFF0) or (Abs(JitFsHandlerTop) > $7FFFFFF0) or
-     (Abs(JitFsOpenUpvals) > $7FFFFFF0) or (Abs(JitFsOpenCount) > $7FFFFFF0) then
+     (Abs(JitFsOpenUpvals) > $7FFFFFF0) or (Abs(JitFsOpenCount) > $7FFFFFF0) or
+     (Abs(JitFsInstrCounted) > $7FFFFFF0) or (Abs(JitFsCoverageOn) > $7FFFFFF0) or (Abs(JitFsProfileOn) > $7FFFFFF0) or
+     (Abs(JitFsFunctionProto) > $7FFFFFF0) or (Abs(JitFsHIFPShape) > $7FFFFFF0) then
     JitEnabled := 0;
   if JitEnabled < 0 then
     if GetEnvironmentVariable('GOCCIA_JIT') = '0' then JitEnabled := 0 else JitEnabled := 1;   { on unless GOCCIA_JIT=0 }

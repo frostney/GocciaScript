@@ -205,6 +205,10 @@ type
     { a compiled generator function XJitGenCreate never makes the generator of (async, a rest or arguments object, or
       code before its opGenStart): the call stub leaves its calls to XJitCall without trying XJitGenCall }
     GenNoDirect: Boolean;
+    { a strict generator function XJitGenCreate made a generator of, and the live register count its opGenStart saves:
+      the call stub then makes its generators itself while its caches and the nursery allow }
+    GenFast: Boolean;
+    GenLive: Integer;
     Consts: array of TValue;
     Children: array of PFuncTemplate;
     Upvals: array of TUpvalDesc;
