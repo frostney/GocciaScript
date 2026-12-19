@@ -2,12 +2,15 @@
 description: >
   A module namespace lists its export names in code unit order, so a name that starts above U+FFFF (a surrogate pair)
   comes before one that starts in U+E000 to U+FFFF, and every listed name can be read.
-features: [modules, namespace-imports]
+features: [modules, namespace-imports, import-defer, json-modules, runtime-modules, dynamic-import, string-literal-module-export-names]
 ---*/
 
 import * as source from "./helpers/namespace-order-source.js";
 import * as reExported from "./helpers/namespace-order-re-exporter.js";
-import * as data from "./helpers/namespace-order.json";
+import * as json from "./helpers/namespace-order.json";
+import * as toml from "./helpers/namespace-order.toml";
+import * as yaml from "./helpers/namespace-order.yaml";
+import * as selfDeferred from "./helpers/namespace-order-self-deferred.js";
 import defer * as deferred from "./helpers/namespace-order-source.js";
 
 // ES2026 §10.4.6.12 ModuleNamespaceCreate step 6: the exports are "sorted according to lexicographic code unit
@@ -27,8 +30,21 @@ const expectReadable = (ns, names) => {
   for (const name of names) {
     expect(name in ns).toBe(true);
     expect(Object.hasOwn(ns, name)).toBe(true);
-    expect(Object.getOwnPropertyDescriptor(ns, name).enumerable).toBe(true);
-    expect(Reflect.has(ns, name)).toBe(true);
+    expect(Object.getOwnPropertyDescriptor(ns, name)).toEqual({
+      value: ns[name],
+      writable: true,
+      enumerable: true,
+      configurable: false,
+    });
+  }
+};
+
+// A data module's top-level keys are its exports; a JSON module has "default" beside them.
+const expectDataModule = (ns, order) => {
+  expect(Object.keys(ns)).toEqual(order);
+  expectReadable(ns, order);
+  for (const name of ORDER) {
+    expect(ns[name]).toBe(VALUES[name]);
   }
 };
 
@@ -44,6 +60,7 @@ describe("module namespace export order", () => {
     for (const name of ORDER) {
       expect(source[name]).toBe(VALUES[name]);
     }
+    // by a written name too: a constant key, where the loop above reads computed ones
     expect(source.𝒳).toBe("script x");
     expect(source.ｆ).toBe("fullwidth");
     expect(Object.entries(source)).toEqual(ORDER.map((name) => [name, VALUES[name]]));
@@ -60,12 +77,15 @@ describe("module namespace export order", () => {
   });
 
   test("a JSON module's keys are in code unit order and can be read", () => {
-    const order = ["a", "default", "z", "𝒳", "😀", "\uE000", "ｆ", "\uFFFD!"];
-    expect(Object.keys(data)).toEqual(order);
-    expectReadable(data, order);
-    for (const name of ORDER) {
-      expect(data[name]).toBe(VALUES[name]);
-    }
+    expectDataModule(json, ["a", "default", "z", "𝒳", "😀", "\uE000", "ｆ", "\uFFFD!"]);
+  });
+
+  test("a TOML module's keys are in code unit order and can be read", () => {
+    expectDataModule(toml, ORDER);
+  });
+
+  test("a YAML module's keys are in code unit order and can be read", () => {
+    expectDataModule(yaml, ORDER);
   });
 
   test("a deferred namespace has the same order and reads the same values", () => {
@@ -73,6 +93,21 @@ describe("module namespace export order", () => {
     for (const name of ORDER) {
       expect(deferred[name]).toBe(VALUES[name]);
     }
+  });
+
+  test("a module's own deferred namespace, asked for while its namespace is built, lists every name in order", () => {
+    // The re-export "own" resolves after "a" and "m" and before "p", "z", "𝒳" and "ｆ" in the order.
+    const order = ["a", "m", "own", "p", "z", "𝒳", "ｆ"];
+    const own = selfDeferred.own;
+    expect(Object.keys(selfDeferred)).toEqual(order);
+    expect(Object.keys(own)).toEqual(order);
+    expect(Reflect.ownKeys(own)).toEqual([...order, Symbol.toStringTag]);
+    expectReadable(own, order);
+    expect(own.a).toBe("a");
+    expect(own.z).toBe("z");
+    expect(own.𝒳).toBe("script x");
+    expect(own.ｆ).toBe("fullwidth");
+    expect(own.own).toBe(own);
   });
 
   test("import() gives the namespace the static import has", async () => {

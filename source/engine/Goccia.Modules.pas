@@ -1787,6 +1787,33 @@ begin
   end;
 end;
 
+{ a deferred namespace's exports: its module's namespace's [key, cell] pairs without "then", in the same order }
+procedure SetDeferredExports(NS, DNS: TValue);
+var Base, I: Integer; O: PObj; E: PValueArray;
+begin
+  Base := TempTop;
+  PushRoot(NS);
+  PushRoot(DNS);
+  PushRoot(MkPtr(NewArray(0, 8)));
+  E := ObjOf(ObjOf(RootAt(Base))^.Aux1)^.Elements;
+  I := 0;
+  while I < Integer(E^.Len) div 2 do
+  begin
+    if StrToUnicode(PStr(PtrOf(E^.Data[I * 2]))) <> 'then' then
+    begin
+      ArrayPush(ObjOf(RootAt(Base + 2)), E^.Data[I * 2]);
+      E := ObjOf(ObjOf(RootAt(Base))^.Aux1)^.Elements;
+      ArrayPush(ObjOf(RootAt(Base + 2)), E^.Data[I * 2 + 1]);
+      E := ObjOf(ObjOf(RootAt(Base))^.Aux1)^.Elements;
+    end;
+    Inc(I);
+  end;
+  O := ObjOf(RootAt(Base + 1));
+  O^.Aux1 := RootAt(Base + 2);
+  WriteBarrier(@O^.Hdr, O^.Aux1);
+  PopRoots(3);
+end;
+
 { 16.2.1.10 GetModuleNamespace / 10.4.6.12 ModuleNamespaceCreate }
 function GetNamespace(M: TModRec): TValue;
 var Names: TStringList; Seen: TList<TModRec>; I: Integer; R: TResolution; O: PObj; Arr: PObj; Base: Integer;
@@ -1820,6 +1847,9 @@ begin
       ArrayPush(ObjOf(RootAt(Base + 1)), CellOf(R));
     end;
     SortNamespacePairs(ObjOf(RootAt(Base + 1))^.Elements);
+    { a deferred namespace of M made while the cells above were resolved (M exports its own deferred namespace)
+      copied the pairs there were then, before the sort: it takes the finished list }
+    if IsObject(GetRoot(M, rDNS)) then SetDeferredExports(RootAt(Base), GetRoot(M, rDNS));
     Result := RootAt(Base);
   finally
     PopRoots(TempTop - Base);
@@ -1831,7 +1861,7 @@ end;
 { GetModuleNamespace(module, defer): the deferred namespace, a namespace object (OFlags 16, its module's Id in
   Aux2) whose exports leave out "then", with @@toStringTag "Deferred Module" }
 function GetDeferredNamespace(M: TModRec): TValue;
-var Base, I: Integer; O: PObj; E: PValueArray;
+var Base: Integer; O: PObj;
 begin
   Result := GetRoot(M, rDNS);
   if IsObject(Result) then Exit;
@@ -1842,29 +1872,14 @@ begin
   PushRoot(StrFromUnicode('Deferred Module'));
   DefineOwn(RootAt(Base + 1), SymKey(SymToStringTagW), RootAt(Base + 2), 0);
   PopRoots(1);
-  PushRoot(MkPtr(NewArray(0, 8)));
-  E := ObjOf(ObjOf(RootAt(Base))^.Aux1)^.Elements;
-  I := 0;
-  while I < Integer(E^.Len) div 2 do
-  begin
-    if StrToUnicode(PStr(PtrOf(E^.Data[I * 2]))) <> 'then' then
-    begin
-      ArrayPush(ObjOf(RootAt(Base + 2)), E^.Data[I * 2]);
-      E := ObjOf(ObjOf(RootAt(Base))^.Aux1)^.Elements;
-      ArrayPush(ObjOf(RootAt(Base + 2)), E^.Data[I * 2 + 1]);
-      E := ObjOf(ObjOf(RootAt(Base))^.Aux1)^.Elements;
-    end;
-    Inc(I);
-  end;
+  SetDeferredExports(RootAt(Base), RootAt(Base + 1));
   O := ObjOf(RootAt(Base + 1));
-  O^.Aux1 := RootAt(Base + 2);
-  WriteBarrier(@O^.Hdr, O^.Aux1);
   O^.Aux2 := MkInt(M.Id);
   O^.OFlags := O^.OFlags or 8 or 16;
   O^.Shape := ShapeFork(O^.Shape);
   SetRoot(M, rDNS, RootAt(Base + 1));
   Result := RootAt(Base + 1);
-  PopRoots(3);
+  PopRoots(2);
 end;
 
 function CellOf(const R: TResolution): TValue;
