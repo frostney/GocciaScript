@@ -501,6 +501,23 @@ begin
   T.Held := nil;
 end;
 
+{ a data: URL's response comes in a fetch task the event loop runs before it waits on a request in flight (#2652):
+  a held request does not hold it up }
+procedure CheckDataURLWhileHeld;
+var T: TTestTransport; Ref: IGocciaFetchTransport;
+begin
+  T := TTestTransport.Create(mHold);
+  Ref := T;
+  Expect(RunWith(Ref,
+    'const c = new AbortController();' +
+    'const held = fetch("http://example.test/x", { signal: c.signal }).then(() => "settled", (e) => e.name);' +
+    'const text = await (await fetch("data:,a")).text();' +
+    'const heldThen = transportCalls(); c.abort(); return [text, heldThen, await held];'),
+    '["a",1,"AbortError"]', 'a data: URL answered while a request is held');
+  Check((Length(T.Held) = 1) and T.Held[0].IsCancelled, 'the held request was cancelled by its abort');
+  T.Held := nil;
+end;
+
 { what fetch() or the built-in client refuses never reaches the transport }
 procedure CheckRefusedFirst;
 var T: TTestTransport; Ref: IGocciaFetchTransport; Out_: string;
@@ -665,6 +682,7 @@ begin
     CheckRules;
     CheckFirstAnswerWins;
     CheckCancel;
+    CheckDataURLWhileHeld;
     CheckRefusedFirst;
     CheckCap;
     CheckQueuedCancel;

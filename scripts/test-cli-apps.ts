@@ -6224,6 +6224,13 @@ await section("Loader: --globals from JS module...", async () => {
     writeFileSync(moduleJsPath, 'export const name = "module-value";\n');
     const { json } = runLoaderJson("name;\n", [`--globals=${moduleJsPath}`]);
     if (json.files?.[0]?.result !== "module-value") throw new Error(`--globals JS module should set name, got ${json.files?.[0]?.result}`);
+    // A data: URL's response comes in a fetch task (ADR 0284), which the
+    // module's top-level await still reaches before the entry starts.
+    const fetchingPath = join(tmp, "fetching.js");
+    writeFileSync(fetchingPath, 'export const fetched = await (await fetch("data:,from%20a%20task")).text();\n');
+    const fetching = runLoaderJson("fetched;\n", [`--globals=${fetchingPath}`]).json;
+    if (fetching.files?.[0]?.result !== "from a task")
+      throw new Error(`--globals JS module should await a data: fetch, got ${fetching.files?.[0]?.result} ${JSON.stringify(fetching.files?.[0]?.error)}`);
   } finally {
     clean(tmp);
   }
@@ -9359,7 +9366,8 @@ await section("TestRunner: a file that fails with work still queued does not rea
     }
 
     // The same holds inside one file: a sibling suite still runs after a
-    // failed beforeAll, and is not handed the timer or the job it left.
+    // failed beforeAll, and is not handed the timer, the job or the data:
+    // URL's fetch task it left (ADR 0284).
     const siblings = join(tmp, "siblings.test.js");
     writeFileSync(
       siblings,
@@ -9368,6 +9376,7 @@ await section("TestRunner: a file that fails with work still queued does not rea
         "  beforeAll(() => {",
         '    setTimeout(() => console.log("leaked " + "timer ran"), 0);',
         '    queueMicrotask(() => console.log("leaked " + "job ran"));',
+        '    fetch("data:,a").then(() => console.log("leaked " + "fetch ran"));',
         '    throw new Error("beforeAll throws");',
         "  });",
         '  test("is skipped", () => { expect(1).toBe(1); });',
@@ -9383,7 +9392,7 @@ await section("TestRunner: a file that fails with work still queued does not rea
       { stdout: "pipe", stderr: "pipe", timeout: 60_000 },
     );
     const output = proc.stdout.toString() + proc.stderr.toString();
-    if (proc.exitCode !== 1 || !output.includes("beforeAll throws") || !output.includes("sibling suite ran") || /leaked (timer|job) ran/.test(output))
+    if (proc.exitCode !== 1 || !output.includes("beforeAll throws") || !output.includes("sibling suite ran") || /leaked (timer|job|fetch) ran/.test(output))
       throw new Error(`TestRunner should drop what a failed hook left pending, got exit ${proc.exitCode}: ${output.slice(-600)}`);
 
     // A hook fails the same way when its promise rejects or it leaves a
@@ -9455,11 +9464,12 @@ await section("TestRunner: a file that fails with work still queued does not rea
       [
         'describe("collection", () => {',
         '  setTimeout(() => console.log("leaked " + "timer ran"), 0);',
+        '  fetch("data:,a").then(() => console.log("leaked " + "fetch ran"));',
         '  queueMicrotask(() => { throw new Error("job from a describe body"); });',
         '  queueMicrotask(() => console.log("leaked " + "job ran"));',
         '  test("runs", async () => {',
         "    await new Promise((resolve) => setTimeout(resolve, 30));",
-        "    expect(1).toBe(1);",
+        '    expect(await (await fetch("data:,b")).text()).toBe("b");',
         '    console.log("first " + "test ran");',
         "  });",
         "});",
@@ -9471,8 +9481,62 @@ await section("TestRunner: a file that fails with work still queued does not rea
       { stdout: "pipe", stderr: "pipe", timeout: 60_000 },
     );
     const collectionOutput = collectionProc.stdout.toString() + collectionProc.stderr.toString();
-    if (collectionProc.exitCode !== 1 || !collectionOutput.includes("Uncaught exception outside a test: Error: job from a describe body") || !collectionOutput.includes("first test ran") || /leaked (timer|job) ran/.test(collectionOutput))
+    if (collectionProc.exitCode !== 1 || !collectionOutput.includes("Uncaught exception outside a test: Error: job from a describe body") || !collectionOutput.includes("first test ran") || /leaked (timer|job|fetch) ran/.test(collectionOutput))
       throw new Error(`TestRunner should drop what a describe body left pending when its job throws, got exit ${collectionProc.exitCode}: ${collectionOutput.slice(-600)}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("TestRunner: a data: URL's response a test leaves runs inside that test (ADR 0284)...", async () => {
+  const tmp = makeTmp();
+  try {
+    // The response comes in a fetch task, not a microtask: the test that
+    // started the fetch drains it before it ends, with or without its own
+    // deadline, and the test after it is not blamed for it.
+    const file = join(tmp, "left.test.js");
+    writeFileSync(
+      file,
+      [
+        'test("leaves a data: fetch", () => {',
+        '  fetch("data:,a").then(() => { throw new Error("left by the first test"); });',
+        "  expect(1).toBe(1);",
+        "});",
+        'test("fetches too", async () => { expect(await (await fetch("data:,b")).text()).toBe("b"); });',
+        "",
+      ].join("\n"),
+    );
+    // Small arrays: a single huge one is refused on 32-bit targets.
+    const timedOut = join(tmp, "timed-out.test.js");
+    writeFileSync(
+      timedOut,
+      [
+        'test("leaves a data: fetch and times out", () => {',
+        '  fetch("data:,a").then(() => { throw new Error("left by the first test"); });',
+        "  const until = Date.now() + 2000;",
+        "  Array.from({ length: 10000 }).some(() => Array.from({ length: 1000 }).some(() => Date.now() > until));",
+        "});",
+        'test("is not blamed", () => { expect(1).toBe(1); });',
+        "",
+      ].join("\n"),
+    );
+    const runs: { name: string; file: string; args: string[]; first: string }[] = [
+      { name: "without a test deadline", file, args: [], first: 'Test "leaves a data: fetch"' },
+      { name: "with a test deadline", file, args: ["--test-timeout=5000"], first: 'Test "leaves a data: fetch"' },
+      { name: "a test that times out", file: timedOut, args: ["--test-timeout=200"], first: 'Test "leaves a data: fetch and times out"' },
+    ];
+    for (const run of runs) {
+      const proc = Bun.spawnSync(
+        [resolve(TESTRUNNER), "-P", run.file, "--no-progress", "--output=json", ...run.args],
+        { stdout: "pipe", stderr: "pipe", timeout: 60_000 },
+      );
+      const output = proc.stdout.toString();
+      let report: any;
+      try { report = JSON.parse(output); } catch { throw new Error(`TestRunner (${run.name}) printed no JSON report, exit ${proc.exitCode}: ${output.slice(-600)} ${proc.stderr.toString().slice(-600)}`); }
+      const failures: string[] = report.files?.[0]?.failedTests ?? [];
+      if (proc.exitCode !== 1 || report.passed !== 1 || report.failed !== 1 || failures.length !== 1 || !failures[0].startsWith(run.first))
+        throw new Error(`TestRunner (${run.name}) should fail only the test that left the data: fetch, got exit ${proc.exitCode}: ${JSON.stringify({ passed: report.passed, failed: report.failed, failures })}`);
+    }
   } finally {
     clean(tmp);
   }

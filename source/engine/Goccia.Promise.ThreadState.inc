@@ -3,6 +3,7 @@
 ThreadStateAdd(JobErrorsToHost, SizeOf(JobErrorsToHost), 'Goccia.Promise.JobErrorsToHost');
 ThreadStateAdd(JobErrorsDropWork, SizeOf(JobErrorsDropWork), 'Goccia.Promise.JobErrorsDropWork');
 ThreadStateAdd(JobErrorDropsTimers, SizeOf(JobErrorDropsTimers), 'Goccia.Promise.JobErrorDropsTimers');
+ThreadStateAdd(JobErrorDropsFetchTasks, SizeOf(JobErrorDropsFetchTasks), 'Goccia.Promise.JobErrorDropsFetchTasks');
 ThreadStateAdd(PromiseProto, SizeOf(PromiseProto), 'Goccia.Promise.PromiseProto');
 ThreadStateAdd(PromiseCtor, SizeOf(PromiseCtor), 'Goccia.Promise.PromiseCtor');
 ThreadStateAdd(ThenFn, SizeOf(ThenFn), 'Goccia.Promise.ThenFn');
