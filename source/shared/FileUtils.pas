@@ -1105,10 +1105,6 @@ type
 const
   { MAX_PATH counts the terminating NUL }
   WINDOWS_MAX_PATH = 260;
-
-var
-  LongPathsChecked: Boolean = False;
-  LongPathsEnabled: Boolean = False;
 {$ENDIF}
 
 function HostLongPathsEnabled: Boolean;
@@ -1116,15 +1112,9 @@ function HostLongPathsEnabled: Boolean;
 var
   Probe: TRtlAreLongPathsEnabled;
 begin
-  if not LongPathsChecked then
-  begin
-    { absent before Windows 10 1607, which has no long paths for a program }
-    Probe := TRtlAreLongPathsEnabled(GetProcAddress(GetModuleHandle('ntdll.dll'),
-      'RtlAreLongPathsEnabled'));
-    LongPathsEnabled := Assigned(Probe) and Probe();
-    LongPathsChecked := True;
-  end;
-  Result := LongPathsEnabled;
+  { absent before Windows 10 1607, which has no long paths for a program; it reads a flag the process set at start }
+  Probe := TRtlAreLongPathsEnabled(GetProcAddress(GetModuleHandle('ntdll.dll'), 'RtlAreLongPathsEnabled'));
+  Result := Assigned(Probe) and Probe();
 end;
 {$ELSE}
 begin
@@ -2221,7 +2211,7 @@ begin
         if not DirectoryExists(Path) and not CreateDir(Path) then
         begin
           { the reason the system gave, read before any other call }
-          AError := 'cannot create ' + Path + ' (' + SysErrorMessage(GetLastError) + ')';
+          AError := 'cannot create ' + Path + ' (' + LastOSErrorMessage + ')';
           Exit;
         end;
         if HostPathIsSymlink(Path) or not DirectoryExists(Path) then

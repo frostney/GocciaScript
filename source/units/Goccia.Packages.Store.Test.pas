@@ -90,6 +90,7 @@ type
       const ASubject, AReason: string);
     function Bytes(const AText: string): TBytes;
     function CreateProject: string;
+    procedure WriteProject(const AProject: string);
     function CachePath(const AProject, AArtifactPath: string): string;
     function DeepProject(const ATemporaryLength: Integer): string;
     function TemporaryPath(const AProject: string): string;
@@ -266,9 +267,12 @@ begin
   Test('Cached-only refuses the network', TestCachedOnlyRefusesTheNetwork);
   Test('Verify on load hashes the bytes about to be used', TestVerifyOnLoad);
   { Windows takes paths of 260 characters and more only with long paths
-    enabled, and the programs declare themselves long-path aware (#2904) }
+    enabled, and the programs declare themselves long-path aware (#2904).
+    GOCCIA_REQUIRE_LONG_PATHS, which CI's Windows runners set (their system
+    enables long paths), runs the test whatever this program says, so a
+    program that lost its manifest fails rather than skips it. }
   {$IFDEF MSWINDOWS}
-  if HostLongPathsEnabled then
+  if HostLongPathsEnabled or (GetEnvironmentVariable('GOCCIA_REQUIRE_LONG_PATHS') <> '') then
     Test('Materializes below a directory deep enough for paths over 260 characters',
       TestMaterializesBelowADeepDirectory)
   else
@@ -344,10 +348,16 @@ function TPackageStoreTests.CreateProject: string;
 begin
   Result := CreateUniqueTempDir('goccia-package-store-');
   FTempDirectories.Add(Result);
-  WriteText(IncludeTrailingPathDelimiter(Result) + 'goccia.json',
+  WriteProject(Result);
+end;
+
+{ The project's config and lockfile in AProject }
+procedure TPackageStoreTests.WriteProject(const AProject: string);
+begin
+  WriteText(IncludeTrailingPathDelimiter(AProject) + 'goccia.json',
     '{"imports": {"raylib": "github:frostney/GocciaScript-Raylib@v0.10.0/' +
     ENTRY_PATH + '"}}');
-  WriteLock(Result);
+  WriteLock(AProject);
 end;
 
 procedure TPackageStoreTests.WriteText(const APath, AText: string);
@@ -479,16 +489,12 @@ begin
   if Pad < 1 then
     raise Exception.Create('the temp directory is too deep for this test: ' + Base);
   Result := IncludeTrailingPathDelimiter(Base) + StringOfChar('p', Pad);
-  WriteText(IncludeTrailingPathDelimiter(Result) + 'goccia.json',
-    '{"imports": {"raylib": "github:frostney/GocciaScript-Raylib@v0.10.0/' +
-    ENTRY_PATH + '"}}');
-  WriteLock(Result);
+  WriteProject(Result);
 end;
 
 function TPackageStoreTests.TemporaryPath(const AProject: string): string;
 begin
-  Result := CachePath(AProject, LINUX_LIBRARY_PATH) + '.goccia-download-' +
-    IntToStr(GetProcessID) + '-' + IntToStr(PtrUInt(GetCurrentThreadId));
+  Result := CachePath(AProject, LINUX_LIBRARY_PATH) + CacheFileTemporarySuffix;
 end;
 
 procedure TPackageStoreTests.TestMaterializesBelowADeepDirectory;
@@ -571,7 +577,7 @@ begin
     Expect<Boolean>(Pos(CachePath(Project, 'native' + PathDelim), Detail) = 1).ToBe(True);
     Expect<Boolean>(Pos(' is ' + IntToStr(Limit) + ' characters long; this system takes ' +
       'paths of at most ' + IntToStr(Limit - 1) + ' characters', Detail) > 0).ToBe(True);
-    { refused before anything of either was made }
+    { neither library file was made }
     Expect<Boolean>(FileExists(CachePath(Project, LINUX_LIBRARY_PATH))).ToBe(False);
     Expect<Boolean>(FileExists(CachePath(Project, WINDOWS_LIBRARY_PATH))).ToBe(False);
   finally

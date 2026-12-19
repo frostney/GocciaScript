@@ -149,9 +149,14 @@ function ReadCacheFile(const ACacheDirectory, AHostRelative, AKey: string;
   the way is opened without following a link, and the file is written to an
   exclusive temporary beside it and renamed into place. A temporary path of
   APathLengthLimit characters or more (FileUtils.HostPathLengthLimit; 0 for
-  none) is refused before anything is written. }
+  none) is refused before any of its directories or the temporary is made. }
 procedure WriteCacheFile(const ACacheDirectory, AHostRelative, AKey,
   ADisplayPath: string; const ABytes: TBytes; const APathLengthLimit: Integer);
+
+{ What WriteCacheFile appends to a file's path for its temporary on this
+  thread: named for this process and thread, so engines resolving one package
+  in parallel never share one. }
+function CacheFileTemporarySuffix: string;
 
 { Raises EGocciaProviderPackageError when ACacheDirectory, or any existing
   component of AHostRelative below it, is a symbolic link. }
@@ -243,16 +248,19 @@ begin
   ABytes := ReadFileBytes(Candidate);
 end;
 
+function CacheFileTemporarySuffix: string;
+begin
+  Result := TEMPORARY_ARTIFACT_INFIX + IntToStr(GetProcessID) + '-' +
+    IntToStr(PtrUInt(GetCurrentThreadId));
+end;
+
 procedure WriteCacheFile(const ACacheDirectory, AHostRelative, AKey,
   ADisplayPath: string; const ABytes: TBytes; const APathLengthLimit: Integer);
 var
   CacheIdentity: THostDirectoryIdentity;
   ErrorMessage, TemporarySuffix, LengthProblem: string;
 begin
-  { The temporary is named for this process and thread, so engines
-    resolving one package in parallel never share one. }
-  TemporarySuffix := TEMPORARY_ARTIFACT_INFIX + IntToStr(GetProcessID) + '-' +
-    IntToStr(PtrUInt(GetCurrentThreadId));
+  TemporarySuffix := CacheFileTemporarySuffix;
   { the temporary's is the longest path the write takes: refused before any
     directory is made when the host's file calls would not take it (#2904) }
   LengthProblem := PathLengthProblem(IncludeTrailingPathDelimiter(

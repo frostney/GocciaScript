@@ -675,16 +675,10 @@ begin
   end;
 end;
 
-{ Runs fpc for ASource into AUnitOutputDirectory. When it fails with a
-  stale-compiled-state symptom, wipes that one unit directory and runs the
-  compile once more, as --clean would for it. A failure without such a symptom
-  (an ordinary compile error) is returned as is, and the retry is never
-  repeated: AOutput holds the output of the last run. ALabel names the thing
-  being built in the message. }
-{ Copies the compiled resources the units link (source/generated/*.res, and source/shared/*.res: the Windows
-  manifest FileUtils links) into AUnitDirectory: a unit FPC reuses from its .ppu finds its resource there, not
-  beside its source }
-procedure CopyLinkedResources(const AUnitDirectory: string);
+{ Copies the compiled resources units link into AUnitDirectory: a unit FPC reuses from its .ppu finds its resource
+  there, not beside its source. source/shared/*.res (the Windows manifest FileUtils links) always, and
+  source/generated/*.res (the engine's data) when AWithEngineData. }
+procedure CopyLinkedResources(const AUnitDirectory: string; const AWithEngineData: Boolean);
 var
   Res: TStringList;
   Source, Target: TFileStream;
@@ -693,7 +687,8 @@ begin
   EnsureUnitOutputDirectory(AUnitDirectory);
   Res := TStringList.Create;
   try
-    AddFoundFiles(Res, 'source' + DirectorySeparator + 'generated', '.res');
+    if AWithEngineData then
+      AddFoundFiles(Res, 'source' + DirectorySeparator + 'generated', '.res');
     AddFoundFiles(Res, 'source' + DirectorySeparator + 'shared', '.res');
     for K := 0 to Res.Count - 1 do
       if not FileExists(AUnitDirectory + DirectorySeparator + ExtractFileName(Res[K])) then
@@ -715,10 +710,16 @@ begin
   end;
 end;
 
+{ Runs fpc for ASource into AUnitOutputDirectory. When it fails with a
+  stale-compiled-state symptom, wipes that one unit directory and runs the
+  compile once more, as --clean would for it. A failure without such a symptom
+  (an ordinary compile error) is returned as is, and the retry is never
+  repeated: AOutput holds the output of the last run. ALabel names the thing
+  being built in the message. }
 function CompileWithStaleRetry(const ASource, AUnitOutputDirectory,
   ALabel: string; out AOutput: string): Boolean;
 begin
-  CopyLinkedResources(AUnitOutputDirectory);
+  CopyLinkedResources(AUnitOutputDirectory, False);
   Result := CompileProgram(FPCArgs(ASource,
     EnsureUnitOutputDirectory(AUnitOutputDirectory)), AOutput);
   if Result or not HasStaleArtifactSignature(AOutput) then
@@ -729,7 +730,7 @@ begin
   { what the first attempt said: a retry that fails as well shows only its own output }
   WriteLn(AOutput);
   RemoveCompiledArtifacts(AUnitOutputDirectory);
-  CopyLinkedResources(AUnitOutputDirectory);
+  CopyLinkedResources(AUnitOutputDirectory, False);
   Result := CompileProgram(FPCArgs(ASource,
     EnsureUnitOutputDirectory(AUnitOutputDirectory)), AOutput);
 end;
@@ -1034,7 +1035,7 @@ end;
 function CompileEngineProgram(const ASource, AUnitDirectory, AOutput, ALabel: string;
   out AOutputText: string; AHost: Boolean = False): Boolean;
 begin
-  CopyLinkedResources(AUnitDirectory);
+  CopyLinkedResources(AUnitDirectory, True);
   Result := CompileProgram(GocciaArgs(ASource, AUnitDirectory, AOutput, ALabel, AHost), AOutputText);
   if Result or not HasStaleArtifactSignature(AOutputText) then
     Exit;
@@ -1042,7 +1043,7 @@ begin
   { what the first attempt said: a retry that fails as well shows only its own output }
   WriteLn(AOutputText);
   RemoveCompiledArtifacts(AUnitDirectory);
-  CopyLinkedResources(AUnitDirectory);
+  CopyLinkedResources(AUnitDirectory, True);
   Result := CompileProgram(GocciaArgs(ASource, AUnitDirectory, AOutput, ALabel, AHost), AOutputText);
 end;
 
@@ -1543,7 +1544,7 @@ begin
   finally
     Listings.Free;
   end;
-  CopyLinkedResources(UnitDir);
+  CopyLinkedResources(UnitDir, True);
   for K := 0 to High(PROGRAMS) do
   begin
     WriteLn('Listing ', PROGRAMS[K, 0], '...');
@@ -1929,6 +1930,7 @@ begin
   end
   else
   begin
+    CopyLinkedResources(TargetUnitOutputDirectory(ATarget) + '-' + LowerCase(Variant), False);
     Args := FPCArgs(Source, EnsureUnitOutputDirectory(TargetUnitOutputDirectory(ATarget) + '-' +
       LowerCase(Variant)));
     SetLength(Args, Length(Args) + 1);

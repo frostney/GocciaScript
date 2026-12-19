@@ -592,6 +592,8 @@ begin
     .ToBe(True);
   Expect<Boolean>(Pos(': ', Detail) > Length(Path(CacheFile(TAG_COMMIT,
     'bindings/')))).ToBe(True);
+  Expect<Boolean>(Trim(Copy(Detail, Pos(': ', Detail) + 2, MaxInt)) <> '')
+    .ToBe(True);
   Expect<string>(ReadFile('goccia.lock.json')).ToBe('<missing>');
 end;
 
