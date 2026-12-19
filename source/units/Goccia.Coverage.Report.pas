@@ -225,7 +225,8 @@ end;
 procedure WriteCoverageLcov(const ATracker: TGocciaCoverageTracker;
   const AOutputPath: string);
 var
-  Output: TStringList;
+  { a TStringList would hold each line in the process code page, and lose what it lacks }
+  Output: TStringBuffer;
   Pair: TFileCovPair;
   FileCov: TGocciaFileCoverage;
   SrcMap: TGocciaSourceMap;
@@ -235,66 +236,70 @@ var
   Func: TGocciaCoverageFunction;
   Branch: TGocciaCoverageBranch;
   Decl, BranchLoc: TGocciaCoverageLoc;
+
+  procedure AddLine(const ALine: string);
+  begin
+    Output.Append(ALine);
+    Output.Append(sLineBreak);
+  end;
+
 begin
-  Output := TStringList.Create;
-  try
-    Output.Add('TN:');
+  Output := TStringBuffer.Create(4096);
+  AddLine('TN:');
 
-    for Pair in ATracker.Files do
+  for Pair in ATracker.Files do
+  begin
+    FileCov := Pair.Value;
+    { SF: carries the canonical key — repo-relative with '/' separators,
+      which is what Codecov matches against and what genhtml resolves. }
+    AddLine('SF:' + FileCov.FileName);
+    SrcMap := ATracker.GetSourceMap(FileCov.FileName);
+
+    { functions: the declaration's line and the name, in Istanbul's order }
+    FunctionOrder := FileCov.FunctionOrder;
+    for I := 0 to High(FunctionOrder) do
     begin
-      FileCov := Pair.Value;
-      { SF: carries the canonical key — repo-relative with '/' separators,
-        which is what Codecov matches against and what genhtml resolves. }
-      Output.Add('SF:' + FileCov.FileName);
-      SrcMap := ATracker.GetSourceMap(FileCov.FileName);
-
-      { functions: the declaration's line and the name, in Istanbul's order }
-      FunctionOrder := FileCov.FunctionOrder;
-      for I := 0 to High(FunctionOrder) do
-      begin
-        Func := FileCov.Functions[FunctionOrder[I]];
-        Decl := TranslateLoc(SrcMap, Func.Decl);
-        Output.Add(Format('FN:%d,%s', [Decl.StartLine, FunctionName(Func, I)]));
-      end;
-      Output.Add(Format('FNF:%d', [FileCov.FunctionsFound]));
-      Output.Add(Format('FNH:%d', [FileCov.FunctionsHit]));
-      for I := 0 to High(FunctionOrder) do
-      begin
-        Func := FileCov.Functions[FunctionOrder[I]];
-        Output.Add(Format('FNDA:%d,%s', [Func.HitCount, FunctionName(Func, I)]));
-      end;
-
-      { lines: each line a statement starts on, with the most hits among those statements }
-      Lines := FileCov.LineCoverage(SrcMap);
-      LinesHitCount := 0;
-      for I := 0 to High(Lines) do
-      begin
-        Output.Add(Format('DA:%d,%d', [Lines[I].Line, Lines[I].HitCount]));
-        if Lines[I].HitCount > 0 then
-          Inc(LinesHitCount);
-      end;
-      Output.Add(Format('LF:%d', [Length(Lines)]));
-      Output.Add(Format('LH:%d', [LinesHitCount]));
-
-      { branches: BRDA:<line of the branch>,<branch's key in the map>,<path>,<hits> }
-      BranchOrder := FileCov.BranchOrder;
-      for I := 0 to High(BranchOrder) do
-      begin
-        Branch := FileCov.Branches[BranchOrder[I]];
-        BranchLoc := TranslateLoc(SrcMap, Branch.Loc);
-        for J := 0 to High(Branch.HitCounts) do
-          Output.Add(Format('BRDA:%d,%d,%d,%d',
-            [BranchLoc.StartLine, I, J, Branch.HitCounts[J]]));
-      end;
-      Output.Add(Format('BRF:%d', [FileCov.BranchesFound]));
-      Output.Add(Format('BRH:%d', [FileCov.BranchesHit]));
-      Output.Add('end_of_record');
+      Func := FileCov.Functions[FunctionOrder[I]];
+      Decl := TranslateLoc(SrcMap, Func.Decl);
+      { the name is concatenated, not formatted: Format converts a string argument to the process code page }
+      AddLine('FN:' + IntToStr(Decl.StartLine) + ',' + FunctionName(Func, I));
+    end;
+    AddLine(Format('FNF:%d', [FileCov.FunctionsFound]));
+    AddLine(Format('FNH:%d', [FileCov.FunctionsHit]));
+    for I := 0 to High(FunctionOrder) do
+    begin
+      Func := FileCov.Functions[FunctionOrder[I]];
+      AddLine('FNDA:' + IntToStr(Func.HitCount) + ',' + FunctionName(Func, I));
     end;
 
-    SaveStringsToHostFile(Output, AOutputPath);
-  finally
-    Output.Free;
+    { lines: each line a statement starts on, with the most hits among those statements }
+    Lines := FileCov.LineCoverage(SrcMap);
+    LinesHitCount := 0;
+    for I := 0 to High(Lines) do
+    begin
+      AddLine(Format('DA:%d,%d', [Lines[I].Line, Lines[I].HitCount]));
+      if Lines[I].HitCount > 0 then
+        Inc(LinesHitCount);
+    end;
+    AddLine(Format('LF:%d', [Length(Lines)]));
+    AddLine(Format('LH:%d', [LinesHitCount]));
+
+    { branches: BRDA:<line of the branch>,<branch's key in the map>,<path>,<hits> }
+    BranchOrder := FileCov.BranchOrder;
+    for I := 0 to High(BranchOrder) do
+    begin
+      Branch := FileCov.Branches[BranchOrder[I]];
+      BranchLoc := TranslateLoc(SrcMap, Branch.Loc);
+      for J := 0 to High(Branch.HitCounts) do
+        AddLine(Format('BRDA:%d,%d,%d,%d',
+          [BranchLoc.StartLine, I, J, Branch.HitCounts[J]]));
+    end;
+    AddLine(Format('BRF:%d', [FileCov.BranchesFound]));
+    AddLine(Format('BRH:%d', [FileCov.BranchesHit]));
+    AddLine('end_of_record');
   end;
+
+  WriteHostOutputText(AOutputPath, Output.ToString);
 end;
 
 { JSON Format: Istanbul's coverage map (istanbul-lib-coverage's FileCoverage data per file) }
@@ -318,7 +323,6 @@ var
   StatementOrder, FunctionOrder, BranchOrder: TGocciaCoverageIndexArray;
   I, J: Integer;
   FirstFile, Wrote: Boolean;
-  Output: TStringList;
   Stmt: TGocciaCoverageStatement;
   Func: TGocciaCoverageFunction;
   Branch: TGocciaCoverageBranch;
@@ -371,9 +375,11 @@ begin
       Func := FileCov.Functions[FunctionOrder[I]];
       Loc := TranslateLoc(SrcMap, Func.Decl);
       FuncLoc := TranslateLoc(SrcMap, Func.Loc);
-      Buf.Append(Format(#10'      "%d": {"name":"%s","decl":%s,"loc":%s,"line":%d}',
-        [I, EscapeJSONString(FunctionName(Func, I)), JsonLocation(Loc),
-         JsonLocation(FuncLoc), FuncLoc.StartLine]));
+      { the name is appended, not formatted: Format converts a string argument to the process code page }
+      Buf.Append(Format(#10'      "%d": {"name":"', [I]));
+      Buf.Append(EscapeJSONString(FunctionName(Func, I)));
+      Buf.Append(Format('","decl":%s,"loc":%s,"line":%d}',
+        [JsonLocation(Loc), JsonLocation(FuncLoc), FuncLoc.StartLine]));
     end;
     if Length(FunctionOrder) > 0 then
       Buf.Append(#10'    ');
@@ -456,13 +462,7 @@ begin
 
   Buf.Append(#10'}' + #10);
 
-  Output := TStringList.Create;
-  try
-    Output.Text := Buf.ToString;
-    SaveStringsToHostFile(Output, AOutputPath);
-  finally
-    Output.Free;
-  end;
+  WriteHostOutputText(AOutputPath, Buf.ToString);
 end;
 
 end.

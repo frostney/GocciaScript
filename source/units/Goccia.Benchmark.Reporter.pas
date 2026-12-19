@@ -5,7 +5,7 @@ unit Goccia.Benchmark.Reporter;
 interface
 
 uses
-  Classes,
+  StringBuffer,
 
   Goccia.CLI.JSON.Reporter;
 
@@ -53,12 +53,15 @@ type
   private
     FFiles: array of TBenchmarkFileResult;
     FFileCount: Integer;
-    FOutput: TStringList;
+    { the rendered report: a TStringList would hold each line in the process code page, and lose what it lacks }
+    FOutput: TStringBuffer;
+    FFormat: TBenchmarkReportFormat;
     FWallClockDurationNanoseconds: Int64;
     FJobCount: Integer;
     FMemoryStats: TCLIJSONMemoryStats;
     FRenderCompact: Boolean;
 
+    procedure AddLine(const ALine: string);
     procedure RenderConsole;
     procedure RenderText;
     procedure RenderCSV;
@@ -70,15 +73,12 @@ type
     function FormatOpsPerSec(const AOps: Double): string;
   public
     constructor Create;
-    destructor Destroy; override;
 
     procedure AddFileResult(const AResult: TBenchmarkFileResult);
     procedure Render(const AFormat: TBenchmarkReportFormat);
-    procedure WriteToStream(const AStream: TStream);
     procedure WriteToFile(const AFileName: string);
     procedure WriteToStdOut;
     function HasFailures: Boolean;
-    property Output: TStringList read FOutput;
     property FileCount: Integer read FFileCount;
     property Files[AIndex: Integer]: TBenchmarkFileResult read GetFileResult;
     property WallClockDurationNanoseconds: Int64 read FWallClockDurationNanoseconds write FWallClockDurationNanoseconds;
@@ -94,10 +94,10 @@ uses
   Math,
   SysUtils,
 
+  ConsoleStreams,
   CSVFields,
   HostOutputFiles,
   NumericText,
-  TextEncoding,
   TimingUtils,
 
   Goccia.JSON.Utils;
@@ -297,7 +297,8 @@ end;
 constructor TBenchmarkReporter.Create;
 begin
   inherited Create;
-  FOutput := TStringList.Create;
+  FOutput := TStringBuffer.Create(4096);
+  FFormat := brfConsole;
   FFileCount := 0;
   FWallClockDurationNanoseconds := 0;
   FJobCount := 1;
@@ -306,10 +307,10 @@ begin
   SetLength(FFiles, 0);
 end;
 
-destructor TBenchmarkReporter.Destroy;
+procedure TBenchmarkReporter.AddLine(const ALine: string);
 begin
-  FOutput.Free;
-  inherited Destroy;
+  FOutput.Append(ALine);
+  FOutput.Append(sLineBreak);
 end;
 
 function TBenchmarkReporter.GetFileResult(AIndex: Integer): TBenchmarkFileResult;
@@ -381,17 +382,17 @@ begin
     if Count = 0 then
       Continue;
 
-    FOutput.Add('');
-    FOutput.Add(AIndent + 'boxplot');
+    AddLine('');
+    AddLine(AIndent + 'boxplot');
     for I := 0 to Length(AFile.Entries) - 1 do
       if (AFile.Entries[I].BoxplotScope = Scope) and
         (AFile.Entries[I].Error = '') and
         (AFile.Entries[I].SampleCount > 0) then
-        FOutput.Add(SysUtils.Format('%s  %-30s %s',
+        AddLine(SysUtils.Format('%s  %-30s %s',
           [AIndent, BenchmarkDisplayName(AFile.Entries[I]),
            BuildInterquartileBar(AFile.Entries[I], MinimumSample,
              MaximumSample)]));
-    FOutput.Add(SysUtils.Format('%s  %s .. %s (p99)',
+    AddLine(SysUtils.Format('%s  %s .. %s (p99)',
       [AIndent, FormatSampleTime(MinimumSample),
        FormatSampleTime(MaximumSample)]));
   end;
@@ -411,9 +412,9 @@ begin
     if FastestIndex < 0 then
       Continue;
     SetLength(Printed, Length(AFile.Entries));
-    FOutput.Add('');
-    FOutput.Add(AIndent + 'summary');
-    FOutput.Add(AIndent + '  fastest: ' +
+    AddLine('');
+    AddLine(AIndent + 'summary');
+    AddLine(AIndent + '  fastest: ' +
       BenchmarkDisplayName(AFile.Entries[FastestIndex]));
     for Rank := 0 to Count - 1 do
     begin
@@ -436,12 +437,12 @@ begin
         AFile.Entries[FastestIndex], False, Ratio, LowRatio, HighRatio,
         Inconclusive);
       if Inconclusive then
-        FOutput.Add(SysUtils.Format(
+        AddLine(SysUtils.Format(
           '%s  %6.2fx median (%.2fx..%.2fx IQR; inconclusive)  %s',
           [AIndent, Ratio, LowRatio, HighRatio,
            BenchmarkDisplayName(AFile.Entries[CandidateIndex])]))
       else
-        FOutput.Add(SysUtils.Format(
+        AddLine(SysUtils.Format(
           '%s  %6.2fx faster (%.2fx..%.2fx IQR)        %s',
           [AIndent, Ratio, LowRatio, HighRatio,
            BenchmarkDisplayName(AFile.Entries[CandidateIndex])]));
@@ -452,6 +453,7 @@ end;
 procedure TBenchmarkReporter.Render(const AFormat: TBenchmarkReportFormat);
 begin
   FOutput.Clear;
+  FFormat := AFormat;
   FRenderCompact := AFormat = brfCompactJSON;
   case AFormat of
     brfConsole:     RenderConsole;
@@ -477,18 +479,18 @@ begin
   for F := 0 to FFileCount - 1 do
   begin
     if FFileCount > 1 then
-      FOutput.Add('Running benchmark: ' + FFiles[F].FileName);
+      AddLine('Running benchmark: ' + FFiles[F].FileName);
 
     if FFiles[F].CompileTimeNanoseconds > 0 then
-      FOutput.Add(SysUtils.Format('  Lex: %s | Parse: %s | Compile: %s | Execute: %s | Total: %s',
+      AddLine(SysUtils.Format('  Lex: %s | Parse: %s | Compile: %s | Execute: %s | Total: %s',
         [FormatDuration(FFiles[F].LexTimeNanoseconds), FormatDuration(FFiles[F].ParseTimeNanoseconds),
          FormatDuration(FFiles[F].CompileTimeNanoseconds), FormatDuration(FFiles[F].ExecuteTimeNanoseconds),
          FormatDuration(FFiles[F].LexTimeNanoseconds + FFiles[F].ParseTimeNanoseconds + FFiles[F].CompileTimeNanoseconds + FFiles[F].ExecuteTimeNanoseconds)]))
     else
-      FOutput.Add(SysUtils.Format('  Lex: %s | Parse: %s | Execute: %s | Total: %s',
+      AddLine(SysUtils.Format('  Lex: %s | Parse: %s | Execute: %s | Total: %s',
         [FormatDuration(FFiles[F].LexTimeNanoseconds), FormatDuration(FFiles[F].ParseTimeNanoseconds), FormatDuration(FFiles[F].ExecuteTimeNanoseconds),
          FormatDuration(FFiles[F].LexTimeNanoseconds + FFiles[F].ParseTimeNanoseconds + FFiles[F].ExecuteTimeNanoseconds)]));
-    FOutput.Add('');
+    AddLine('');
 
     CurrentSuite := '';
     for E := 0 to Length(FFiles[F].Entries) - 1 do
@@ -499,29 +501,29 @@ begin
       begin
         CurrentSuite := Entry.Suite;
         if CurrentSuite <> '' then
-          FOutput.Add('  ' + CurrentSuite);
+          AddLine('  ' + CurrentSuite);
       end;
 
       if Entry.Error <> '' then
-        FOutput.Add(SysUtils.Format('    %-30s  ERROR: %s', [Entry.Name, Entry.Error]))
+        AddLine(SysUtils.Format('    %-30s  ERROR: %s', [Entry.Name, Entry.Error]))
       else if Entry.VariancePercentage > 0 then
-        FOutput.Add(SysUtils.Format('    %-30s  %12s ops/sec  ±%5.2f%%  %10.4f ms/op  (%d iterations)',
+        AddLine(SysUtils.Format('    %-30s  %12s ops/sec  ±%5.2f%%  %10.4f ms/op  (%d iterations)',
           [Entry.Name, FormatOpsPerSec(Entry.OpsPerSec), Entry.VariancePercentage, Entry.MeanMs, Entry.Iterations]))
       else
-        FOutput.Add(SysUtils.Format('    %-30s  %12s ops/sec  %10.4f ms/op  (%d iterations)',
+        AddLine(SysUtils.Format('    %-30s  %12s ops/sec  %10.4f ms/op  (%d iterations)',
           [Entry.Name, FormatOpsPerSec(Entry.OpsPerSec), Entry.MeanMs, Entry.Iterations]));
 
       if (Entry.Error = '') and (Entry.MinOpsPerSec > 0) and (Entry.MaxOpsPerSec > 0) then
-        FOutput.Add(SysUtils.Format('    %-30s  range: %s .. %s ops/sec',
+        AddLine(SysUtils.Format('    %-30s  range: %s .. %s ops/sec',
           ['', FormatOpsPerSec(Entry.MinOpsPerSec), FormatOpsPerSec(Entry.MaxOpsPerSec)]));
 
       if (Entry.Error = '') and (Entry.SampleCount > 0) then
       begin
-        FOutput.Add(SysUtils.Format(
+        AddLine(SysUtils.Format(
           '    %-30s  p75 %9s  p99 %9s  p999 %9s  (%d samples)',
           ['', FormatSampleTime(Entry.P75Ms), FormatSampleTime(Entry.P99Ms),
            FormatSampleTime(Entry.P999Ms), Entry.SampleCount]));
-        FOutput.Add(SysUtils.Format('    %-30s  %s',
+        AddLine(SysUtils.Format('    %-30s  %s',
           ['', BuildInterquartileBar(Entry, Entry.MinSampleMs,
             Entry.P99Ms)]));
       end;
@@ -530,11 +532,11 @@ begin
       if HasSetupTeardown and (Entry.Error = '') then
       begin
         if (Entry.SetupMs > 0) and (Entry.TeardownMs > 0) then
-          FOutput.Add(SysUtils.Format('    %-30s  setup: %.4fms  teardown: %.4fms', ['', Entry.SetupMs, Entry.TeardownMs]))
+          AddLine(SysUtils.Format('    %-30s  setup: %.4fms  teardown: %.4fms', ['', Entry.SetupMs, Entry.TeardownMs]))
         else if Entry.SetupMs > 0 then
-          FOutput.Add(SysUtils.Format('    %-30s  setup: %.4fms', ['', Entry.SetupMs]))
+          AddLine(SysUtils.Format('    %-30s  setup: %.4fms', ['', Entry.SetupMs]))
         else
-          FOutput.Add(SysUtils.Format('    %-30s  teardown: %.4fms', ['', Entry.TeardownMs]));
+          AddLine(SysUtils.Format('    %-30s  teardown: %.4fms', ['', Entry.TeardownMs]));
       end;
     end;
 
@@ -544,16 +546,16 @@ begin
     TotalDurationNanoseconds := TotalDurationNanoseconds + FFiles[F].DurationNanoseconds;
 
     if F < FFileCount - 1 then
-      FOutput.Add('');
+      AddLine('');
   end;
 
   if FWallClockDurationNanoseconds > 0 then
     TotalDurationNanoseconds := FWallClockDurationNanoseconds;
 
-  FOutput.Add('');
-  FOutput.Add('Benchmark Summary');
-  FOutput.Add(SysUtils.Format('  Total benchmarks: %d', [TotalBenchmarks]));
-  FOutput.Add(SysUtils.Format('  Total duration: %s', [FormatDuration(TotalDurationNanoseconds)]));
+  AddLine('');
+  AddLine('Benchmark Summary');
+  AddLine(SysUtils.Format('  Total benchmarks: %d', [TotalBenchmarks]));
+  AddLine(SysUtils.Format('  Total duration: %s', [FormatDuration(TotalDurationNanoseconds)]));
 end;
 
 procedure TBenchmarkReporter.RenderText;
@@ -569,14 +571,14 @@ begin
 
   for F := 0 to FFileCount - 1 do
   begin
-    FOutput.Add(FFiles[F].FileName);
+    AddLine(FFiles[F].FileName);
 
     for E := 0 to Length(FFiles[F].Entries) - 1 do
     begin
       Entry := FFiles[F].Entries[E];
 
       if Entry.Error <> '' then
-        FOutput.Add(SysUtils.Format('%s > %s: ERROR: %s', [Entry.Suite, Entry.Name, Entry.Error]))
+        AddLine(SysUtils.Format('%s > %s: ERROR: %s', [Entry.Suite, Entry.Name, Entry.Error]))
       else
       begin
         if Entry.VariancePercentage > 0 then
@@ -600,7 +602,7 @@ begin
              FormatSampleTime(Entry.P999Ms), Entry.SampleCount,
              BuildInterquartileBar(Entry, Entry.MinSampleMs, Entry.P99Ms)]);
 
-        FOutput.Add(Line);
+        AddLine(Line);
       end;
     end;
 
@@ -613,8 +615,8 @@ begin
   if FWallClockDurationNanoseconds > 0 then
     TotalDurationNanoseconds := FWallClockDurationNanoseconds;
 
-  FOutput.Add('');
-  FOutput.Add(SysUtils.Format('Total: %d benchmarks in %s',
+  AddLine('');
+  AddLine(SysUtils.Format('Total: %d benchmarks in %s',
     [TotalBenchmarks, FormatDuration(TotalDurationNanoseconds)]));
 end;
 
@@ -629,7 +631,7 @@ var
   CSVFormatSettings: TFormatSettings;
 begin
   CSVFormatSettings := CreateInvariantFormatSettings;
-  FOutput.Add(JoinCSVFields(BENCHMARK_CSV_HEADER));
+  AddLine(JoinCSVFields(BENCHMARK_CSV_HEADER));
 
   for F := 0 to FFileCount - 1 do
   begin
@@ -701,7 +703,7 @@ begin
           end;
         end;
       end;
-      FOutput.Add(JoinCSVFields(Fields));
+      AddLine(JoinCSVFields(Fields));
     end;
   end;
 end;
@@ -785,31 +787,25 @@ begin
         if Entry.Error <> '' then
           FileErrorMessage := Entry.Error
         else
-          FileErrorMessage := SysUtils.Format(
-            'Benchmark "%s" produced no measurements',
-            [Entry.Name]);
+          FileErrorMessage := 'Benchmark "' + Entry.Name + '" produced no measurements';
       end;
 
+      { the texts are concatenated, not formatted: Format converts a string argument to the process code page }
+      BenchmarkJSON := '{"suite":"' + EscapeJSONString(Entry.Suite) + '","name":"' +
+        EscapeJSONString(Entry.Name) + '",';
       if Entry.Error <> '' then
-      begin
-        BenchmarkJSON := SysUtils.Format(
-          '{"suite":"%s","name":"%s","summaryScope":%s,' +
-          '"boxplotScope":%s,"error":"%s"}',
-          [EscapeJSONString(Entry.Suite), EscapeJSONString(Entry.Name),
-           SummaryScopeJSON, BoxplotScopeJSON,
-           EscapeJSONString(Entry.Error)])
-      end
+        BenchmarkJSON := BenchmarkJSON + SysUtils.Format('"summaryScope":%s,"boxplotScope":%s,',
+          [SummaryScopeJSON, BoxplotScopeJSON]) + '"error":"' + EscapeJSONString(Entry.Error) + '"}'
       else
-        BenchmarkJSON := SysUtils.Format(
-          '{"suite":"%s","name":"%s","opsPerSec":%s,' +
+        BenchmarkJSON := BenchmarkJSON + SysUtils.Format(
+          '"opsPerSec":%s,' +
           '"variancePercentage":%s,"meanMs":%s,"iterations":%d,' +
           '"setupMs":%s,"teardownMs":%s,"minOpsPerSec":%s,' +
           '"maxOpsPerSec":%s,"sampleCount":%d,"minSampleMs":%s,' +
           '"p25Ms":%s,"medianMs":%s,"p75Ms":%s,"p99Ms":%s,' +
           '"p999Ms":%s,"maxSampleMs":%s,"summaryScope":%s,' +
           '"boxplotScope":%s,"relative":%s}',
-          [EscapeJSONString(Entry.Suite), EscapeJSONString(Entry.Name),
-           FormatJSONNumber(Entry.OpsPerSec, JSONFormatSettings),
+          [FormatJSONNumber(Entry.OpsPerSec, JSONFormatSettings),
            FormatJSONPercentage(Entry.VariancePercentage, JSONFormatSettings),
            FormatJSONNumber(Entry.MeanMs, JSONFormatSettings), Entry.Iterations,
            FormatJSONNumber(Entry.SetupMs, JSONFormatSettings),
@@ -892,31 +888,24 @@ begin
     SysUtils.Format('"jobCount":%d,', [FJobCount]) +
     SysUtils.Format('"totalBenchmarks":%d,', [TotalBenchmarks]) +
     SysUtils.Format('"totalDurationNanoseconds":%d', [TotalDurationNanoseconds]);
-  FOutput.Text := BuildCLIReportJSON(not HasFailures, '', '', '', 'null',
+  AddLine(BuildCLIReportJSON(not HasFailures, '', '', '', 'null',
     Timing, FMemoryStats, FJobCount, FJobCount, FilesJSON, ExtraJSON,
-    FRenderCompact);
-end;
-
-procedure TBenchmarkReporter.WriteToStream(const AStream: TStream);
-var
-  Bytes: TBytes;
-begin
-  Bytes := EncodeUTF8WithReplacement(FOutput.Text);
-  if Length(Bytes) > 0 then
-    AStream.WriteBuffer(Bytes[0], Length(Bytes));
+    FRenderCompact));
 end;
 
 procedure TBenchmarkReporter.WriteToFile(const AFileName: string);
 begin
-  SaveStringsToHostFile(FOutput, AFileName);
+  WriteHostOutputText(AFileName, FOutput.ToString);
 end;
 
+{ A JSON or CSV report is for a program to read, so UTF-8 under every locale; the console and text reports are console
+  text, in the locale's code page. }
 procedure TBenchmarkReporter.WriteToStdOut;
-var
-  I: Integer;
 begin
-  for I := 0 to FOutput.Count - 1 do
-    WriteLn(FOutput[I]);
+  if FFormat in [brfCSV, brfJSON, brfCompactJSON] then
+    WriteUTF8(Output, FOutput.ToString)
+  else
+    Write(FOutput.ToString);
 end;
 
 function TBenchmarkReporter.HasFailures: Boolean;

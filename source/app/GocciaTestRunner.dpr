@@ -22,6 +22,7 @@ uses
   ConsoleStreams,
   FileUtils,
   HostOutputFiles,
+  StringBuffer,
   TextSemantics,
   ThreadLaunch,
   TimingUtils,
@@ -1354,10 +1355,17 @@ end;
 procedure TGocciaTestRunnerApp.WriteResultsJSON(const AFileName: string; ACompact: Boolean;
   const ATiming: TCLIJSONTiming; const AMemory: TCLIJSONMemoryStats);
 var
-  Lines: TStringList;
+  { the report's text: a TStringList would hold each line in the process code page, and lose what it lacks }
+  Lines: TStringBuffer;
   I, Passed, Failed, Skipped, SuiteErrors, RunTests, Assertions: Integer;
   Duration: Int64;
   ErrorInfo: TCLIJSONErrorInfo;
+
+  procedure AddLine(const ALine: string);
+  begin
+    Lines.Append(ALine);
+    Lines.Append(sLineBreak);
+  end;
 
   procedure WriteFiles(const AName: string; ATrailingComma: Boolean);
   var
@@ -1366,7 +1374,7 @@ var
     Timing: TCLIJSONTiming;
     ErrorInfo: TCLIJSONErrorInfo;
   begin
-    Lines.Add(Format('  "%s": [', [AName]));
+    AddLine(Format('  "%s": [', [AName]));
     for K := 0 to High(FResults) do
     begin
       FailedList := '';
@@ -1401,12 +1409,12 @@ var
         ']}';
       if K < High(FResults) then
         Entry := Entry + ',';
-      Lines.Add(Entry);
+      AddLine(Entry);
     end;
     if ATrailingComma then
-      Lines.Add('  ],')
+      AddLine('  ],')
     else
-      Lines.Add('  ]');
+      AddLine('  ]');
   end;
 
 begin
@@ -1432,57 +1440,51 @@ begin
     Inc(Failed);
     Inc(RunTests);
   end;
-  Lines := TStringList.Create;
-  try
-    Lines.Add('{');
-    if not ACompact then
-      Lines.Add('  ' + BuildCLIBuildJSON + ',');
-    Lines.Add(Format('  "ok": %s,', [IfThen((Failed = 0) and (SuiteErrors = 0), 'true', 'false')]));
-    if not ACompact then
-    begin
-      Lines.Add('  "stdout": "",');
-      Lines.Add('  "stderr": "",');
-    end;
-    Lines.Add('  ' + BuildCLIOutputJSON('') + ',');
-    if FFinalizationError = '' then
-      Lines.Add('  "error": null,')
-    else
-    begin
-      ErrorInfo := DefaultCLIJSONErrorInfo;
-      ErrorInfo.Message := FFinalizationError;
-      Lines.Add('  "error": ' + BuildCLIErrorObjectJSON(ErrorInfo) + ',');
-    end;
-    Lines.Add(Format('  "jobCount": %d,', [FJobCount]));
-    Lines.Add(Format('  "totalFiles": %d,', [Length(FResults)]));
-    Lines.Add(Format('  "totalTests": %d,', [RunTests]));
-    Lines.Add(Format('  "passed": %d,', [Passed]));
-    Lines.Add(Format('  "failed": %d,', [Failed]));
-    Lines.Add(Format('  "skipped": %d,', [Skipped]));
-    Lines.Add(Format('  "suiteErrors": %d,', [SuiteErrors]));
-    Lines.Add(Format('  "assertions": %d,', [Assertions]));
-    Lines.Add(Format('  "durationNanoseconds": %d,', [Duration]));
-    Lines.Add('  "lexTimeNanoseconds": 0,');
-    Lines.Add('  "parseTimeNanoseconds": 0,');
-    Lines.Add(Format('  "compileTimeNanoseconds": %d,', [ATiming.CompileTimeNanoseconds]));
-    Lines.Add(Format('  "executeTimeNanoseconds": %d,', [ATiming.ExecuteTimeNanoseconds]));
-    Lines.Add(Format('  "totalEngineNanoseconds": %d,', [ATiming.TotalTimeNanoseconds]));
-    Lines.Add('  ' + BuildCLITimingJSON(ATiming) + ',');
-    if not ACompact then
-      Lines.Add('  ' + BuildCLIMemoryJSON(AMemory) + ',');
-    Lines.Add('  ' + BuildCLIWorkersJSON(FJobCount, FJobCount) + ',');
-    WriteFiles('files', True);
-    WriteFiles('results', False);
-    Lines.Add('}');
-    if AFileName = '' then
-    begin
-      for I := 0 to Lines.Count - 1 do
-        WriteLn(Lines[I]);
-    end
-    else
-      SaveStringsToHostFile(Lines, AFileName);
-  finally
-    Lines.Free;
+  Lines := TStringBuffer.Create(4096);
+  AddLine('{');
+  if not ACompact then
+    AddLine('  ' + BuildCLIBuildJSON + ',');
+  AddLine(Format('  "ok": %s,', [IfThen((Failed = 0) and (SuiteErrors = 0), 'true', 'false')]));
+  if not ACompact then
+  begin
+    AddLine('  "stdout": "",');
+    AddLine('  "stderr": "",');
   end;
+  AddLine('  ' + BuildCLIOutputJSON('') + ',');
+  if FFinalizationError = '' then
+    AddLine('  "error": null,')
+  else
+  begin
+    ErrorInfo := DefaultCLIJSONErrorInfo;
+    ErrorInfo.Message := FFinalizationError;
+    AddLine('  "error": ' + BuildCLIErrorObjectJSON(ErrorInfo) + ',');
+  end;
+  AddLine(Format('  "jobCount": %d,', [FJobCount]));
+  AddLine(Format('  "totalFiles": %d,', [Length(FResults)]));
+  AddLine(Format('  "totalTests": %d,', [RunTests]));
+  AddLine(Format('  "passed": %d,', [Passed]));
+  AddLine(Format('  "failed": %d,', [Failed]));
+  AddLine(Format('  "skipped": %d,', [Skipped]));
+  AddLine(Format('  "suiteErrors": %d,', [SuiteErrors]));
+  AddLine(Format('  "assertions": %d,', [Assertions]));
+  AddLine(Format('  "durationNanoseconds": %d,', [Duration]));
+  AddLine('  "lexTimeNanoseconds": 0,');
+  AddLine('  "parseTimeNanoseconds": 0,');
+  AddLine(Format('  "compileTimeNanoseconds": %d,', [ATiming.CompileTimeNanoseconds]));
+  AddLine(Format('  "executeTimeNanoseconds": %d,', [ATiming.ExecuteTimeNanoseconds]));
+  AddLine(Format('  "totalEngineNanoseconds": %d,', [ATiming.TotalTimeNanoseconds]));
+  AddLine('  ' + BuildCLITimingJSON(ATiming) + ',');
+  if not ACompact then
+    AddLine('  ' + BuildCLIMemoryJSON(AMemory) + ',');
+  AddLine('  ' + BuildCLIWorkersJSON(FJobCount, FJobCount) + ',');
+  WriteFiles('files', True);
+  WriteFiles('results', False);
+  AddLine('}');
+  { UTF-8 under every locale, on standard output as in a file }
+  if AFileName = '' then
+    WriteUTF8(Output, Lines.ToString)
+  else
+    WriteHostOutputText(AFileName, Lines.ToString);
 end;
 
 var

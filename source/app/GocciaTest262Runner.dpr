@@ -25,7 +25,9 @@ uses
   ConsoleStreams,
   FileUtils,
   GlobBraces,
+  HostOutputFiles,
   StandardInput,
+  StringBuffer,
   TextSemantics,
   TimingUtils,
 
@@ -2049,7 +2051,9 @@ var
   DurationSeconds: Double;
   I: Integer;
   Index: Integer;
-  Lines: TStringList;
+  { the report's lines: a TStringList would hold them in the process code page, and lose what it lacks }
+  Lines: TList<string>;
+  ReportText: TStringBuffer;
   ModeCounts: TTest262ModeCounts;
   ReportedCategories: TStringList;
   Test262SHA: string;
@@ -2059,7 +2063,7 @@ begin
     Exit;
   ForceDirectories(ExtractFileDir(FOptions.OutputPath));
   Categories := TStringList.Create;
-  Lines := TStringList.Create;
+  Lines := TList<string>.Create;
   ReportedCategories := TStringList.Create;
   try
     Categories.StrictDelimiter := True;
@@ -2184,7 +2188,13 @@ begin
       Lines.Add('  }');
     end;
     Lines.Add('}');
-    Lines.SaveToFile(FOptions.OutputPath);
+    ReportText := TStringBuffer.Create(65536);
+    for I := 0 to Lines.Count - 1 do
+    begin
+      ReportText.Append(Lines[I]);
+      ReportText.Append(sLineBreak);
+    end;
+    WriteHostOutputText(FOptions.OutputPath, ReportText.ToString);
   finally
     ReportedCategories.Free;
     Lines.Free;

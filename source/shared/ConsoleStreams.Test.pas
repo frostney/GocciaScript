@@ -24,6 +24,7 @@ type
     procedure TestSerializeIsIdempotent;
     procedure TestHandlesShareAFile;
     procedure TestUnopenedStreamsDropTheLine;
+    procedure TestUTF8WritesIgnoreTheFileCodePage;
     {$IFDEF LINUX}
     procedure TestThreadsLoseNoLineOnAMemfd;
     {$ENDIF}
@@ -142,6 +143,56 @@ begin
   end;
 end;
 
+function HexOf(const ABytes: TBytes): string;
+var
+  I: Integer;
+begin
+  Result := '';
+  for I := 0 to High(ABytes) do
+    Result := Result + LowerCase(IntToHex(ABytes[I], 2));
+end;
+
+{ A report written with WriteUTF8 is UTF-8 bytes whatever code page the text file converts text to, ASCII's as under
+  LC_ALL=C included, where WriteLn writes '?' for each character ASCII lacks (#2893); an unpaired surrogate is
+  U+FFFD. The file keeps its code page for the writes after. }
+procedure TConsoleStreamsTests.TestUTF8WritesIgnoreTheFileCodePage;
+var
+  Path: string;
+  F: Text;
+  Stream: TFileStream;
+  Bytes: TBytes;
+  CodePageAfter: TSystemCodePage;
+  LineBreakHex: string;
+begin
+  Path := UniqueTempFileName('goccia-console-streams-');
+  AssignFile(F, Path);
+  Rewrite(F);
+  try
+    SetTextCodePage(F, CP_ASCII);
+    WriteUTF8(F, UnicodeString('caf'#$00E9' '));
+    WriteUTF8Line(F, UnicodeString(#$4E2D' '#$D83D#$DE00' '#$D800));
+    CodePageAfter := TextRec(F).CodePage;
+  finally
+    CloseFile(F);
+  end;
+  Stream := TFileStream.Create(Path, fmOpenRead);
+  try
+    SetLength(Bytes, Stream.Size);
+    if Length(Bytes) > 0 then
+      Stream.ReadBuffer(Bytes[0], Length(Bytes));
+  finally
+    Stream.Free;
+    DeleteFile(Path);
+  end;
+  {$IFDEF MSWINDOWS}
+  LineBreakHex := '0d0a';
+  {$ELSE}
+  LineBreakHex := '0a';
+  {$ENDIF}
+  Expect<string>(HexOf(Bytes)).ToBe('636166c3a920' + 'e4b8ad20' + 'f09f988020' + 'efbfbd' + LineBreakHex);
+  Expect<Integer>(Integer(CodePageAfter)).ToBe(Integer(CP_ASCII));
+end;
+
 procedure TConsoleStreamsTests.TestSerializeIsIdempotent;
 var
   WriteFunc, FlushFunc: CodePointer;
@@ -230,6 +281,7 @@ begin
   Test('Serializing the standard streams again changes nothing', TestSerializeIsIdempotent);
   Test('A handle, its duplicate and another file are told apart', TestHandlesShareAFile);
   Test('A console line to a stream that is not open is dropped', TestUnopenedStreamsDropTheLine);
+  Test('A UTF-8 write is UTF-8 bytes whatever the file''s code page', TestUTF8WritesIgnoreTheFileCodePage);
   {$IFDEF LINUX}
   Test('Threads writing one memfd through every standard output record lose no line', TestThreadsLoseNoLineOnAMemfd);
   {$ENDIF}

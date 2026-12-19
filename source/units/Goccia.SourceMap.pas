@@ -8,7 +8,7 @@ unit Goccia.SourceMap;
 interface
 
 uses
-  Classes,
+  Generics.Collections,
   SysUtils;
 
 type
@@ -31,9 +31,10 @@ type
     FVersion: Integer;
     FFile: string;
     FSourceRoot: string;
-    FSources: TStringList;
-    FSourcesContent: TStringList;
-    FNames: TStringList;
+    { lists of UTF-16 strings: a TStringList would hold them in the process code page, and lose what it lacks }
+    FSources: TList<string>;
+    FSourcesContent: TList<string>;
+    FNames: TList<string>;
     FSegments: array of TGocciaSourceMapSegment;
     FSegmentCount: Integer;
     FSegmentCapacity: Integer;
@@ -89,9 +90,9 @@ begin
   FVersion := SOURCE_MAP_VERSION;
   FFile := AFile;
   FSourceRoot := '';
-  FSources := TStringList.Create;
-  FSourcesContent := TStringList.Create;
-  FNames := TStringList.Create;
+  FSources := TList<string>.Create;
+  FSourcesContent := TList<string>.Create;
+  FNames := TList<string>.Create;
   FSegmentCount := 0;
   FSegmentCapacity := INITIAL_SEGMENT_CAPACITY;
   SetLength(FSegments, FSegmentCapacity);
@@ -430,16 +431,8 @@ begin
 end;
 
 procedure TGocciaSourceMap.SaveToFile(const APath: string);
-var
-  Output: TStringList;
 begin
-  Output := TStringList.Create;
-  try
-    Output.Text := ToJSON;
-    SaveStringsToHostFile(Output, APath);
-  finally
-    Output.Free;
-  end;
+  WriteHostOutputText(APath, ToJSON + sLineBreak);
 end;
 
 // Inline source map as a data URI comment

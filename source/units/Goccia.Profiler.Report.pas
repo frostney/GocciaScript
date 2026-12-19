@@ -347,7 +347,6 @@ var
   Profile: TGocciaFunctionProfile;
   Hits, Misses, ScalarTotal: Int64;
   FirstEntry: Boolean;
-  Output: TStringList;
   InvariantFormat: TFormatSettings;
 begin
   InvariantFormat := CreateInvariantFormatSettings;
@@ -426,10 +425,13 @@ begin
       if not FirstEntry then
         Buf.AppendChar(',');
       FirstEntry := False;
-      Buf.Append(Format(#10'    {"name": "%s", "sourceFile": "%s", "line": %d, ' +
+      { the texts are appended, not formatted: Format converts a string argument to the process code page }
+      Buf.Append(#10'    {"name": "');
+      Buf.Append(EscapeJSONString(Profile.TemplateName));
+      Buf.Append('", "sourceFile": "');
+      Buf.Append(EscapeJSONString(Profile.SourceFile));
+      Buf.Append(Format('", "line": %d, ' +
         '"calls": %d, "selfTimeNs": %d, "totalTimeNs": %d, "allocations": %d}', [
-        EscapeJSONString(Profile.TemplateName),
-        EscapeJSONString(Profile.SourceFile),
         Profile.Line,
         Profile.CallCount,
         Profile.SelfTimeNanoseconds,
@@ -444,13 +446,7 @@ begin
 
   Buf.Append(#10'}' + #10);
 
-  Output := TStringList.Create;
-  try
-    Output.Text := Buf.ToString;
-    SaveStringsToHostFile(Output, AOutputPath);
-  finally
-    Output.Free;
-  end;
+  WriteHostOutputText(AOutputPath, Buf.ToString);
 end;
 
 { Collapsed Stack Export (Flame Graph) }
@@ -458,23 +454,23 @@ end;
 procedure WriteCollapsedStacks(const AProfiler: TGocciaProfiler;
   const AOutputPath: string);
 var
-  Output: TStringList;
+  { a TStringList would hold each line in the process code page, and lose what it lacks }
+  Output: TStringBuffer;
   Pair: TBaseMap<string, Int64>.TKeyValuePair;
   Microseconds: Int64;
 begin
-  Output := TStringList.Create;
-  try
-    if not AProfiler.Deterministic then
-      for Pair in AProfiler.CollapsedStacks do
+  Output := TStringBuffer.Create(4096);
+  if not AProfiler.Deterministic then
+    for Pair in AProfiler.CollapsedStacks do
+    begin
+      Microseconds := Pair.Value div 1000;
+      if Microseconds > 0 then
       begin
-        Microseconds := Pair.Value div 1000;
-        if Microseconds > 0 then
-          Output.Add(Pair.Key + ' ' + IntToStr(Microseconds));
+        Output.Append(Pair.Key + ' ' + IntToStr(Microseconds));
+        Output.Append(sLineBreak);
       end;
-    SaveStringsToHostFile(Output, AOutputPath);
-  finally
-    Output.Free;
-  end;
+    end;
+  WriteHostOutputText(AOutputPath, Output.ToString);
 end;
 
 end.

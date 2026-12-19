@@ -7,10 +7,13 @@
 - **Envelope**: every run is wrapped in one JSON object with its result, timing, memory, output and, on failure, the `error`.
 - **Errors**: `error` carries the type, message, file, line and column of the thrown value; see [Errors](errors.md) for how they are displayed.
 - **Compact form**: `--output=compact-json` prints the same envelope without the `build`, `memory`, `stdout` and `stderr` fields.
+- **Encoding**: the envelope is UTF-8 whatever the locale, so a JSON reader gets every character under `LC_ALL=C` or an ISO-8859-1 locale too.
 
 ## Overview
 
 When running with `--output=json`, GocciaScript wraps every execution result in a structured JSON envelope. This is useful for programmatic consumers and embedding scenarios.
+
+The envelope is written as UTF-8 under every locale, as JSON exchanged between programs is ([RFC 8259, section 8.1](https://www.rfc-editor.org/rfc/rfc8259#section-8.1)); an unpaired surrogate in a value is written as U+FFFD. The same holds for the other reports the programs write for a program to read: `--sandbox --diff=json` on standard output, `GocciaBenchmarkRunner`'s `json`, `compact-json` and `csv` formats on standard output, and every report file (`--output=<file>`, `--coverage-output`, `--profile-output`, `--source-map`, `--diff-file`, `--log`, `--audit-log`). Console text, such as a script's `console.log` lines without `--output=json`, the unified diff and the programs' own report lines, is written in the locale's code page ([AnsiString RTL Calls and the Process Code Page](contributing/tooling.md#ansistring-rtl-calls-and-the-process-code-page)).
 
 Parse warnings (such as the JSX-in-`.js` notice) are not printed in these modes, for the entry file or for any module it imports, so they never come ahead of the envelope. An embedder decides the same for itself: `TGocciaEngine` prints no warning, and hands the entry's parse warnings to its `OnWarning` handler and an imported module's to its `OnModuleWarning` handler, so a host that prints to the same stream as its report leaves them unset or holds the warnings back.
 

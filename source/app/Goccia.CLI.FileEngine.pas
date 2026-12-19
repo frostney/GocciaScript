@@ -16,6 +16,7 @@ uses
   CLI.ConfigFile,
   CLI.Options,
   SandboxVirtualFileSystem,
+  StringBuffer,
 
   Goccia.Capabilities,
   Goccia.CapabilityAudit,
@@ -31,9 +32,10 @@ type
     method's line, without the prefix the console gave it, on its own stream }
   TGocciaConsoleCapture = class
   private
-    FOutputLines: TStringList;
-    FStdoutLines: TStringList;
-    FStderrLines: TStringList;
+    { each line ended by sLineBreak; a TStringList would hold them in the process code page, and lose what it lacks }
+    FOutputLines: TStringBuffer;
+    FStdoutLines: TStringBuffer;
+    FStderrLines: TStringBuffer;
   public
     FileName: string;
     { the directory warnings show files relative to (--hide-paths), '' to show them as they are }
@@ -44,7 +46,6 @@ type
     LogLine: procedure(const AMethod, ALine: string) of object;
     procedure Emit(const AMethod, ALine: UnicodeString);
     constructor Create;
-    destructor Destroy; override;
     procedure CaptureOutput(const AMethod, ALine: UnicodeString);
     procedure Discard(const AMethod, ALine: UnicodeString);
     { a parse warning as GocciaRunner prints it (PrintPipelineWarnings); FileName set by the runner }
@@ -225,17 +226,15 @@ end;
 constructor TGocciaConsoleCapture.Create;
 begin
   inherited Create;
-  FOutputLines := TStringList.Create;
-  FStdoutLines := TStringList.Create;
-  FStderrLines := TStringList.Create;
+  FOutputLines := TStringBuffer.Create;
+  FStdoutLines := TStringBuffer.Create;
+  FStderrLines := TStringBuffer.Create;
 end;
 
-destructor TGocciaConsoleCapture.Destroy;
+procedure AddLine(var ALines: TStringBuffer; const ALine: string);
 begin
-  FStderrLines.Free;
-  FStdoutLines.Free;
-  FOutputLines.Free;
-  inherited Destroy;
+  ALines.Append(ALine);
+  ALines.Append(sLineBreak);
 end;
 
 function UnformatLine(const AMethod, ALine: string): string;
@@ -270,15 +269,15 @@ procedure TGocciaConsoleCapture.CaptureOutput(const AMethod, ALine: UnicodeStrin
 var
   Method, Line: string;
 begin
-  { as they are: an explicit UTF8Encode drops an unpaired surrogate, which the output's encoder
-    (ProcessEncoding) writes as U+FFFD }
+  { the text the console writes: each unpaired surrogate as U+FFFD, which the report's JSON would otherwise
+    escape as \uD800 }
   Method := AMethod;
-  Line := ALine;
-  FOutputLines.Add(Line);
+  Line := ToWellFormedUTF16(ALine);
+  AddLine(FOutputLines, Line);
   if ConsoleMethodWritesToStderr(Method) then
-    FStderrLines.Add(UnformatLine(Method, Line))
+    AddLine(FStderrLines, UnformatLine(Method, Line))
   else
-    FStdoutLines.Add(UnformatLine(Method, Line));
+    AddLine(FStdoutLines, UnformatLine(Method, Line));
 end;
 
 { --silent }
@@ -318,17 +317,17 @@ end;
 
 function TGocciaConsoleCapture.OutputText: string;
 begin
-  Result := FOutputLines.Text;
+  Result := FOutputLines.ToString;
 end;
 
 function TGocciaConsoleCapture.StdoutText: string;
 begin
-  Result := FStdoutLines.Text;
+  Result := FStdoutLines.ToString;
 end;
 
 function TGocciaConsoleCapture.StderrText: string;
 begin
-  Result := FStderrLines.Text;
+  Result := FStderrLines.ToString;
 end;
 
 constructor TGocciaImportGrant.Create(const ACapabilities: TGocciaCapabilities);
