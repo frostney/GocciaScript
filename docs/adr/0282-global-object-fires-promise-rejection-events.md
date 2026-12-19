@@ -42,17 +42,21 @@ the global and ends the process when no listener called `preventDefault()`.
 - `PromiseRejectionEvent` is a runtime global, an `Event` with `promise` and `reason`. Its constructor takes a type
   and a required `PromiseRejectionEventInit` whose required `promise` is an object, as HTML's IDL has it.
 - The engine keeps HTML's two collections for the host: the about-to-be-notified list, and the outstanding set as a
-  flag on each promise. When the event loop's microtask checkpoint has drained, it notifies about what the list holds,
-  and runs that notification, and each `rejectionhandled`, as a task of its own with a checkpoint after it. The
+  flag on each promise. Each microtask checkpoint the event loop makes after a task (a timer, a fetch, embedder work,
+  an `Atomics.waitAsync` settlement) ends by notifying about what the list holds, and runs that notification, and
+  each `rejectionhandled`, as a task of its own with a checkpoint after it. The
   notification fires a trusted, cancelable `PromiseRejectionEvent` named `unhandledrejection` at the global object for
   each promise that still has no handler; a promise handled later fires a trusted `rejectionhandled`.
 - The developer console's report is the run's failure. A promise still rejected with no handler when the run has
   nothing left to do fails the run as ADR 0124 decided, unless the `unhandledrejection` fired for it was canceled. The
   failure stays at the end of the run rather than at the notification, so a handler attached in a later task still
   handles the rejection, fires `rejectionhandled`, and the run passes, as a browser's console withdraws such a report.
-- The test runner notifies about what a unit left before it decides, at the end of each test, hook list and the
-  file's describe bodies: a unit that ends without a task in between would otherwise be decided before its
-  `unhandledrejection` fired. A canceled one does not fail the unit.
+- The test runner notifies about what a unit left before it decides, at the end of each test and hook list, and,
+  for the file's top level and describe bodies, before the first test runs: a unit that ends without a task in
+  between would otherwise be decided before its `unhandledrejection` fired. It runs the notification task by task and
+  lets the jobs each queues run before the next, as the event loop's checkpoint does, so a listener's exception, a
+  rejection it makes and a handler it attaches from a job count for that unit. A canceled one does not fail the
+  unit.
 - `onunhandledrejection` and `onrejectionhandled` are event handler attributes of the global object (HTML § 8.1.8.1),
   own accessors as `onerror` is: the handler is called with the event, and a return value of `false` cancels it.
 - Nothing is made when the global object has no listener for the event's type, so a rejection costs a run without
@@ -76,6 +80,7 @@ the global and ends the process when no listener called `preventDefault()`.
   rejections from failing it, as it does in a worker or in Deno.
 - The web-platform-tests adapter cancels each `unhandledrejection` once testharness.js has seen it, as it cancels each
   `error` (ADR 0260): before completion such a rejection makes the file's harness status ERROR, as in a browser, rather
-  than failing the runner test that left it. None of the committed web-platform-tests suites tests the events
+  than failing the runner test that left it, and after completion it changes nothing, as a browser only writes it to
+  its console. None of the committed web-platform-tests suites tests the events
   themselves: WPT's promise rejection tests are HTML pages and a dedicated-worker page that needs `MessageChannel`.
 - `Object.keys(globalThis)` is unchanged; `PromiseRejectionEvent` joins `Goccia.runtimeGlobals`.

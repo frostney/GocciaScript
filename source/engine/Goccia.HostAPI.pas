@@ -4263,9 +4263,9 @@ begin
 end;
 
 { the oldest rejection task (Goccia.Promise TakeRejectionTask), after the end of a microtask checkpoint has queued the
-  about-to-be-notified list (every task queued with All); Ran whether one ran. False when the events prelude's task
-  function failed (an abort: it reports a listener's exception itself) }
-function RunRejectionTasks(All: Boolean; var Ran: Boolean): Boolean;
+  about-to-be-notified list; Ran whether one ran. False when the events prelude's task function failed (an abort: it
+  reports a listener's exception itself) }
+function RunRejectionTask(var Ran: Boolean): Boolean;
 var T, R: TValue; A: array[0..1] of TValue;
 begin
   Ran := False;
@@ -4279,8 +4279,21 @@ begin
     A[0] := T;
     A[1] := MkBool(IsPromiseValue(T));
     if not CallValue(RejectionTaskV, VUndefined, @A[0], 2, R) then Exit(False);
-    if not All then Exit;
+    Exit;
   end;
+end;
+
+{ HTML 8.1.7.3 "perform a microtask checkpoint", which ends by notifying about rejected promises, and then the tasks
+  that queues, or the rejectionhandled ones queued meanwhile, each with a checkpoint after it (ADR 0282). The event
+  loop's checkpoint after each task, and RunHostLoop's (Goccia.Atomics HostCheckpoint) }
+function Checkpoint: Boolean;
+var Ran: Boolean;
+begin
+  repeat
+    if not RunMicrotasks then Exit(False);
+    if not RunRejectionTask(Ran) then Exit(False);
+  until not Ran;
+  Result := True;
 end;
 
 { work.notify(): the unit ends, so what it left rejected is notified about now (HTML 8.1.4.7), before the runner
@@ -4291,7 +4304,7 @@ end;
 function Work_Notify(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Ran: Boolean;
 begin
-  Result := RunRejectionTasks(False, Ran);
+  Result := RunRejectionTask(Ran);
   Res := MkBool(Ran);
 end;
 
@@ -4586,7 +4599,7 @@ begin
 end;
 
 function RunEventLoopIn(Intervals: Boolean): Boolean;
-var R: TValue; A: array[0..3] of TValue; Due, Cap: QWord; HostPending, TimersIdle, Ran: Boolean; IdleCounter: Int64;
+var R: TValue; A: array[0..3] of TValue; Due, Cap: QWord; HostPending, TimersIdle: Boolean; IdleCounter: Int64;
 begin
   { set once the timers had nothing runnable while host work waits, with the instruction counter then: under an
     instruction limit, idle turns do not run the timers' bytecode again until some guest code (a job, a getter a pump
@@ -4596,23 +4609,21 @@ begin
   while True do
   begin
     if not RunMicrotasks then Exit(False);
-    { HTML 8.1.7.3: the checkpoint ends by notifying about rejected promises, and the task that queues, or a
-      rejectionhandled one, runs next, with a checkpoint after it (ADR 0282) }
-    if not RunRejectionTasks(False, Ran) then Exit(False);
-    if Ran then Continue;
     { an interval whose callback and microtasks have run counts as started again now, before another host job
       (a FinalizationRegistry cleanup, a fetch, embedder work) can start a timer ahead of it }
     if IsObject(TimerRearmed) and (ArrayLen(ObjOf(TimerRearmed)) > 0) and IsCallable(SettleTimersV) and
       not CallValue(SettleTimersV, VUndefined, nil, 0, R) then Exit(False);
+    { the rejection tasks the checkpoint queued, after the interval counts as started again (ADR 0282) }
+    if not Checkpoint then Exit(False);
     HostPending := EmbedderWorkPending;
     if HostPending then
     begin
-      if not PumpEmbedderWork(0) or not RunMicrotasks then Exit(False);
+      if not PumpEmbedderWork(0) or not Checkpoint then Exit(False);
       if not EmbedderWorkPending then Continue;
       { while an embedder can make progress, take only ready built-in work before returning to it }
       PumpAsyncWaits;
-      if not RunMicrotasks then Exit(False);
-      if FetchPending and (not FetchPump(True, GetTickCount64) or not RunMicrotasks) then Exit(False);
+      if not Checkpoint then Exit(False);
+      if FetchPending and (not FetchPump(True, GetTickCount64) or not Checkpoint) then Exit(False);
       if not EmbedderWorkPending then Continue;
     end
     { async waits and fetches both pending: the waits that fell due settle, then the fetches are waited for until
@@ -4620,7 +4631,7 @@ begin
     else if FetchPending and AsyncWaitsPending then
     begin
       PumpAsyncWaits;
-      if not RunMicrotasks then Exit(False);
+      if not Checkpoint then Exit(False);
       if EmbedderWorkPending then Continue;
       if not FetchPending then Continue;
       Due := NextAsyncDeadline;
@@ -4987,6 +4998,8 @@ initialization
   { the YAML and TOML parsers' CheckDataWork polls the run's limits (dataParse): a long parse stops at a spent
     deadline, instruction budget or host abort, one unit per poll }
   DataTreeGuards.CheckWork := @CheckNativeWork;
+  { RunHostLoop's checkpoint runs the promise rejection events' tasks too (ADR 0282) }
+  HostCheckpoint := @Checkpoint;
 finalization
   HostModulesDone;
   DoneCriticalSection(InfoJsonLock);

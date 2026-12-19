@@ -275,7 +275,7 @@ A promise left rejected with no handler is reported as HTML's "notify about reje
 | API | Behavior |
 |-----|----------|
 | `new PromiseRejectionEvent(type, init)` | An `Event` with `promise` and `reason`; `init.promise` is required and must be an object |
-| `onunhandledrejection`, `onrejectionhandled` | Event handler attributes on the global object: called with the event; returning `false` cancels it |
+| `onunhandledrejection`, `onrejectionhandled` | Event handler attributes on the global object, called with the event; `onunhandledrejection` returning `false` cancels it (`rejectionhandled` is not cancelable) |
 
 See [ADR 0282](adr/0282-global-object-fires-promise-rejection-events.md).
 

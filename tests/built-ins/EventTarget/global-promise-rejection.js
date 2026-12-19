@@ -3,25 +3,38 @@ description: the global object fires unhandledrejection and rejectionhandled as 
 features: [EventTarget, PromiseRejectionEvent, ErrorEvent, Timers]
 ---*/
 
+// the listeners a test added to the global object, removed after it whether
+// it passed or not, with the handler attributes reset, so a failure stays in
+// its own test
+const added = [];
+const on = (type, listener) => {
+  addEventListener(type, listener);
+  added.push([type, listener]);
+};
+afterEach(() => {
+  for (const [type, listener] of added.splice(0)) removeEventListener(type, listener);
+  onunhandledrejection = null;
+  onrejectionhandled = null;
+});
+
 // records the global's promise rejection events while it listens; cancels
 // each unhandledrejection unless told not to, so the rejection is handled
 const listen = ({ cancel = true } = {}) => {
   const events = [];
-  const unhandled = (event) => {
+  let listening = true;
+  on("unhandledrejection", (event) => {
+    if (!listening) return;
     events.push(["unhandledrejection", event]);
     if (cancel) event.preventDefault();
-  };
-  const handled = (event) => {
-    events.push(["rejectionhandled", event]);
-  };
-  addEventListener("unhandledrejection", unhandled);
-  addEventListener("rejectionhandled", handled);
+  });
+  on("rejectionhandled", (event) => {
+    if (listening) events.push(["rejectionhandled", event]);
+  });
   return {
     events,
     types: () => events.map(([type]) => type),
     stop: () => {
-      removeEventListener("unhandledrejection", unhandled);
-      removeEventListener("rejectionhandled", handled);
+      listening = false;
     },
   };
 };
@@ -86,19 +99,28 @@ describe("unhandledrejection", () => {
 
   test("a listener that attaches a handler handles the rejection, and no rejectionhandled follows", async () => {
     const events = [];
-    const unhandled = (event) => {
+    on("unhandledrejection", (event) => {
       events.push("unhandledrejection");
       event.promise.catch(() => {});
-    };
-    const handled = () => events.push("rejectionhandled");
-    addEventListener("unhandledrejection", unhandled);
-    addEventListener("rejectionhandled", handled);
+    });
+    on("rejectionhandled", () => events.push("rejectionhandled"));
     Promise.reject(new Error("handled in its listener"));
     await nextTask();
     await nextTask();
-    removeEventListener("unhandledrejection", unhandled);
-    removeEventListener("rejectionhandled", handled);
     expect(events).toEqual(["unhandledrejection"]);
+  });
+
+  test("passes over a promise of the same notification that an earlier listener call handled", async () => {
+    const seen = [];
+    const a = Promise.reject("a");
+    const b = Promise.reject("b");
+    on("unhandledrejection", (event) => {
+      seen.push(event.promise);
+      event.preventDefault();
+      if (event.promise === a) b.catch(() => {});
+    });
+    await nextTask();
+    expect(seen).toEqual([a]);
   });
 
   test("a listener's exception is reported to the error event", async () => {
@@ -112,12 +134,10 @@ describe("unhandledrejection", () => {
       event.preventDefault();
       throw thrown;
     };
-    addEventListener("error", onError);
-    addEventListener("unhandledrejection", unhandled);
+    on("error", onError);
+    on("unhandledrejection", unhandled);
     Promise.reject(new Error("rejected"));
     await nextTask();
-    removeEventListener("unhandledrejection", unhandled);
-    removeEventListener("error", onError);
     expect(errors).toEqual([thrown]);
   });
 });
@@ -182,11 +202,11 @@ describe("onunhandledrejection and onrejectionhandled", () => {
     }
   });
 
-  test("call the handler with the event, and a return value of false cancels it", async () => {
+  test("call the handler with the event", async () => {
     const seen = [];
     onunhandledrejection = (event) => {
       seen.push(["unhandled", event.reason]);
-      return false;
+      event.preventDefault();
     };
     onrejectionhandled = (event) => {
       seen.push(["handled", event.reason]);
@@ -196,9 +216,34 @@ describe("onunhandledrejection and onrejectionhandled", () => {
     await nextTask();
     p.catch(() => {});
     await nextTask();
-    onunhandledrejection = null;
-    onrejectionhandled = null;
     expect(seen).toEqual([["unhandled", "by handler"], ["handled", "by handler"]]);
+  });
+
+  test("a return value of false from onunhandledrejection cancels the event", async () => {
+    // a listener added after the handler sees whether the handler canceled the event
+    onunhandledrejection = () => false;
+    const canceled = [];
+    on("unhandledrejection", (event) => canceled.push(event.defaultPrevented));
+    Promise.reject("canceled by its handler");
+    await nextTask();
+    expect(canceled).toEqual([true]);
+  });
+
+  test("any other return value leaves the event as it is", async () => {
+    onunhandledrejection = () => true;
+    const canceled = [];
+    on("unhandledrejection", (event) => {
+      canceled.push(event.defaultPrevented);
+      event.preventDefault();
+    });
+    Promise.reject("not canceled by its handler");
+    await nextTask();
+    expect(canceled).toEqual([false]);
+  });
+
+  test("setting null removes the handler", () => {
+    onunhandledrejection = () => {};
+    onunhandledrejection = null;
     expect(onunhandledrejection).toBe(null);
   });
 
@@ -211,7 +256,6 @@ describe("onunhandledrejection and onrejectionhandled", () => {
     onunhandledrejection = null;
     Promise.reject("not to the handler");
     await nextTask();
-    l.stop();
     expect(calls).toBe(0);
     expect(l.events.length).toBe(1);
   });

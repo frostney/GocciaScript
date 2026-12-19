@@ -9018,6 +9018,11 @@ await section("TestRunner: an unhandled promise rejection fails whatever left it
         'const throwing = (e) => { seen.push("threw " + e.reason.message); e.preventDefault(); throw new Error("listener throws"); };',
         'const rejecting = (e) => { seen.push("rejecting " + e.reason.message); e.preventDefault(); if (e.reason.message === "first") Promise.reject(new Error("from the listener")); };',
         'const deferring = (e) => { seen.push("deferring " + e.reason.message); queueMicrotask(() => e.promise.catch(() => {})); };',
+        'describe("a describe body", () => {',
+        '  on(cancel);',
+        '  Promise.reject(new Error("in a describe body"));',
+        '  test("is collected", () => { off(cancel); expect(seen).toEqual(["canceled in a describe body"]); });',
+        "});",
         'describe("events", () => {',
         '  test("cancels it", () => { on(cancel); Promise.reject(new Error("canceled")); });',
         '  test("stops canceling", () => { off(cancel); on(watch); Promise.reject(new Error("seen")); });',
@@ -9032,7 +9037,7 @@ await section("TestRunner: an unhandled promise rejection fails whatever left it
         '  test("runs after it", () => { expect(seen.at(-1)).toBe("canceled in a hook"); });',
         "});",
         'describe("end", () => {',
-        '  test("saw every event", () => { expect(seen).toEqual(["canceled canceled", "seen seen", "threw thrown at", "rejecting first", "rejecting from the listener", "deferring deferred", "canceled in a hook"]); });',
+        '  test("saw every event", () => { expect(seen).toEqual(["canceled in a describe body", "canceled canceled", "seen seen", "threw thrown at", "rejecting first", "rejecting from the listener", "deferring deferred", "canceled in a hook"]); });',
         "});",
         "",
       ].join("\n"),
@@ -9046,7 +9051,7 @@ await section("TestRunner: an unhandled promise rejection fails whatever left it
     for (const line of expectedEventFailures)
       if (!eventFailures.includes(line))
         throw new Error(`TestRunner should report ${JSON.stringify(line)}, got:\n${eventFailures}`);
-    if (eventsFile.failedTests.length !== expectedEventFailures.length || eventsFile.passed !== 6)
+    if (eventsFile.failedTests.length !== expectedEventFailures.length || eventsFile.passed !== 7 || eventsFile.suiteErrors !== 0)
       throw new Error(`TestRunner should fail only the units an unhandledrejection listener did not handle or threw for, got ${eventsFile.passed} passed:\n${eventFailures}`);
     // What the file's own top level leaves rejected fails the file before
     // anything is collected, like a top-level throw.
@@ -12427,7 +12432,7 @@ await section("Runner sandbox mode: a nested child's first use of the web platfo
   try {
     const child = [
       "const keys = (o) => Reflect.ownKeys(o).map(String).join(',');",
-      "const W = ['URL', 'URLSearchParams', 'TextEncoder', 'TextDecoder', 'DOMException', 'ErrorEvent', 'Event', 'CustomEvent', 'AbortController', 'AbortSignal', 'Blob', 'File', 'Headers', 'Response', 'fetch'];",
+      "const W = ['URL', 'URLSearchParams', 'TextEncoder', 'TextDecoder', 'DOMException', 'ErrorEvent', 'PromiseRejectionEvent', 'Event', 'CustomEvent', 'AbortController', 'AbortSignal', 'Blob', 'File', 'Headers', 'Response', 'fetch'];",
       "const before = keys(globalThis);",
       "console.log('in:', W.every((k) => k in globalThis), Object.keys(globalThis).filter((k) => W.includes(k)).length);",
       "const d = Object.getOwnPropertyDescriptor(globalThis, 'URL');",

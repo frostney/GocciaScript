@@ -263,7 +263,7 @@ const
     (Name: 'host modules first imported with Object.prototype answering every name their preludes use';
      Source: '#host-names'; CompatOnly: False),
     (Name: 'the web platform: keys and attribute tests, then each first use';
-     Source: 'const W = ["URL", "URLSearchParams", "TextEncoder", "TextDecoder", "DOMException", "ErrorEvent", "Event", "CustomEvent", "AbortController", "AbortSignal", "Blob", "File", "Headers", "Response", "fetch"];' + LineEnding +
+     Source: 'const W = ["URL", "URLSearchParams", "TextEncoder", "TextDecoder", "DOMException", "ErrorEvent", "PromiseRejectionEvent", "Event", "CustomEvent", "AbortController", "AbortSignal", "Blob", "File", "Headers", "Response", "fetch"];' + LineEnding +
        'const before = listing();' + LineEnding +
        'log(W.map((k) => `${k in globalThis}${Object.hasOwn(globalThis, k)}${globalThis.propertyIsEnumerable(k)}`).join());' + LineEnding +
        'for (const k of W) { const v = globalThis[k]; log(k, typeof v, typeof v === "function" ? `${v.name}/${v.length} ${keys(v)}` : "", v && v.prototype ? keys(v.prototype) : ""); }' + LineEnding +
