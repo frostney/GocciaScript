@@ -775,7 +775,7 @@ end;
 function RegExpInternalExec(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var S: PStr; M: Boolean; L: PLegacy;
 begin
-  if not IsRegExpV(Arg(Args, Argc, 1)) then Exit(ThrowTypeError('RegExp exec called on an incompatible receiver'));
+  if not IsRegExpV(Arg(Args, Argc, 1)) then Exit(ThrowTypeError('regexpExec called without a RegExp'));
   if not StrArg(Args, Argc, 2, S) then Exit(False);
   L := Legacy;
   Inc(L^.Mute);

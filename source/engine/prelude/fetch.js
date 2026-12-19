@@ -752,7 +752,7 @@
     // ---------------- data: URLs ----------------
     // WHATWG Fetch, the data: URL processor, and the MIME type parser and serializer of WHATWG MIME Sniffing
     const isASCIISpace = (c) => c === '\t' || c === '\n' || c === '\f' || c === '\r' || c === ' ';
-    // The checks below loop over code units; a RegExp here would run on n.regexpExec, which leaves the script's
+    // The checks below loop over code units. A RegExp added here must run on n.regexpExec, which leaves the script's
     // RegExp.$1 and lastMatch alone (#2649).
     const TOKEN_PUNCTUATION = "!#$%&'*+-.^_`|~";
     const isTokenChar = (c) => {
