@@ -93,29 +93,30 @@ and run with no frame to take an error.
   run goes on as before: the REPL's next line on the same engine, the test runner's next file on the same worker in an
   engine of its own, and an embedder's next run on the same engine, even when its `Discard` raised during the
   finalization (`scripts/engine/embedder-host-work-test.pas`).
-- The bound, measured on a fast machine with sources that each repeat one construct (146 kinds: long tokens, comments,
-  numerals, many names in one statement, deep nesting, classes, JSX, TypeScript, `goccia:ast`, `vi.mock`), each made
-  larger by doubling until its compile took half a second or it reached 64 MB, and run under limits of 10%, 30%, 50%,
-  70% and 90% of its own compile time (the engine binary at 10%, 50% and 90%), the faster of two runs at each: every
-  run ended within 110 ms of its deadline, except the spans named below; the largest, 106 ms, a destructuring of a
-  million names in a 9 MB source at 70%. Every run under 10% ended as a timeout (the engine binary, which takes no
-  module, ran the 108 sources that are scripts); a source whose own early error the parse or the compile reaches before
-  a higher limit ends with that error instead. The timer thread's latency is about 10 ms. Most of what runs after the
+- The bound, measured on a fast, otherwise idle machine with sources that each repeat one construct (146 kinds: long
+  tokens, comments, numerals, many names in one statement, deep nesting, classes, JSX, TypeScript, `goccia:ast`,
+  `vi.mock`), each made larger by doubling until its compile took half a second or it reached 64 MB, and run under
+  limits of 10%, 30%, 50%, 70% and 90% of its own compile time (the engine binary at 10%, 50% and 90%), the faster of
+  two runs at each: every run ended within 160 ms of its deadline, most within 100 ms. A source's figure moves by tens
+  of milliseconds from one sweep to the next, so the figures here are ranges over the sweeps made, more than ten for
+  the slowest sources: a destructuring of a million names in a 9 MB source ended 91 to 114 ms past its deadline at
+  70%. While other work holds the processors a run ends later still (266 ms was seen once): what runs after the stop
+  waits for one like any other work. Every run under 10% ended as a timeout (the engine binary, which takes no module,
+  ran the 107 sources that are scripts); a source whose own early error the parse or the compile reaches before a
+  higher limit ends with that error instead. The timer thread's latency is about 10 ms. Most of what runs after the
   stop is the teardown, which looks at nothing: freeing the tree and the tokens the parse built so far, up to about
   100 ms on that destructuring.
-- Spans that look at nothing and keep a run past that bound, each read to its end because it cannot stop part way:
+- The sources that ended furthest past their deadline pass a span that looks at nothing and is read to its end because
+  it cannot stop part way:
   - the parser's token list doubling its storage, one copy of every token so far: about 80 ms at four million
-    tokens; with the teardown, a TypeScript type parameter list of two million names ended 122 ms past its
+    tokens; with the teardown, a TypeScript type parameter list of two million names ended 104 to 155 ms past its
     deadline;
   - freeing the line lists of a source of 32 million empty lines (the lexer's, the pipeline's copy and the host's),
-    about 120 ms; such a source ended 113 ms past its deadline;
+    about 120 ms; such a source ended 101 to 125 ms past its deadline;
   - code the compile shares with running code, which must not raise `ECompileStopped` when a run's code calls it: the
     interning, hashing and copies of one name. The engine binary, which compiles a 32 MB identifier in about 60 ms there,
-    ended up to 130 ms past its deadline;
-  - `goccia:ast`'s `parse` stops as a compile does, but the script then reads the report through `JSON.parse`, which
-    looks at no limit ([#2993](https://github.com/frostney/GocciaScript/issues/2993)): a report of 131,072 tokens,
-    comments or lines ended up to 239 ms past the deadline.
-- Inside the bound, what looks at nothing is single library calls on one string (a search, a trim or a copy of a JSX
+    ended 126 to 143 ms past its deadline.
+- Shorter spans that look at nothing: single library calls on one string (a search, a trim or a copy of a JSX
   text or of the transform's output, a few milliseconds for 16 million characters), the list growth of the line split
   (about 30 ms at 32 million lines), the pass over a short statement list before its statements compile, the end of a
   decimal literal's exact conversion after its digits (a division of two large numbers, about 75 ms for 262,144
@@ -124,8 +125,11 @@ and run with no frame to take an error.
   scans of a finished function's code, which a bytecode file's load shares outside any compile.
 - A bytecode file's load (`RunArtifact`) is inside the limit but looks at nothing while it runs; the run's first frame
   takes the deadline.
-- A native data file's parse (a `.json` import) does not look at the deadline either
-  ([#2993](https://github.com/frostney/GocciaScript/issues/2993)).
+- A native data file's parse (a JSON, YAML or TOML import) is inside the limit and looks at it through polls of its
+  own, the ones `JSON.parse`, `goccia:yaml` and `goccia:toml` take while a script runs, not through
+  `CheckCompileLimits`. The spans those parsers read to their end are
+  [#2999](https://github.com/frostney/GocciaScript/issues/2999). A script that reads a `goccia:ast` report through
+  `JSON.parse` stops in that parse the same way.
 - The time before the clock starts, the engine's boot, the host's setup and the host environment module's own window,
   stays outside the entry's limit, and so does work a front end does before it hands the file over: GocciaRunner's
   `--source-map` runs the JSX transform once for the map before the run.

@@ -108,8 +108,8 @@ runs then, so nothing takes a back edge or a call: the work that reads the sourc
 token, tokens, JSX constructs, statements, expressions, tree nodes, instructions), and at each step where one step's
 work grows with the source (a search of a module's import or export names, a class element), with the numeral
 conversions, a regular expression literal's validation and the text passes on step counts of their own. Measured
-with sources that each repeat one construct, a run ended within 110 ms of its deadline, except the spans ADR 0277
-names. It reaches the VM through `CompileLimitHook`, which `VMInit` installs and `VMDone` clears, and reads only the thread's `Interrupt` until
+on an idle machine with sources that each repeat one construct, a run ended within 160 ms of its deadline, most within
+100 ms; ADR 0277 names the spans behind the largest figures. It reaches the VM through `CompileLimitHook`, which `VMInit` installs and `VMDone` clears, and reads only the thread's `Interrupt` until
 something has set it (`CompileStopDue` in `Goccia.VM`). The compile stops once the deadline has passed or the host's
 abort handle has asked: it records the abort as a back edge does (`RecordAbort`, the host's request first) and raises
 `ECompileStopped`; the compile frees the tree it built (the function templates it registered stay until the engine is
