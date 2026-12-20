@@ -3433,9 +3433,6 @@ begin
   Result := True;
 end;
 
-threadvar
-  MapIterProto, SetIterProto: TValue;
-
 { 24.1.5.1 CreateMapIterator / 24.2.6.1 CreateSetIterator: a live position in the entry list, which deletions
   leave holes in and additions append to (okIterator, kind 5 keys, 6 values, 7 entries; a Set's ikSetValues and
   ikSetEntries). Aux1 is the map, Aux2 the entry list the iterator is in and Native its data index there: a list the
@@ -3466,14 +3463,6 @@ begin
   Res := MkPtr(O);
   Result := True;
 end;
-
-threadvar
-  MapIterFnPublic, SetIterFnPublic: TValue;   { %Map.prototype%[@@iterator] (entries), %Set.prototype%[@@iterator] (values) }
-  { MapSetIntrinsicIter's cached lookups (0 Map.prototype's @@iterator, 1 %MapIteratorPrototype%'s next, 2 and 3
-    the Set's), by shape and its version as ArrayIterationIntact's }
-  MSIShape: array[0..3] of PShape;
-  MSIVer: array[0..3] of Cardinal;
-  MSISlot: array[0..3] of Integer;
 
 function MapSetSlotOf(K: Integer; O: PObj; Key: PStr): Integer;
 begin

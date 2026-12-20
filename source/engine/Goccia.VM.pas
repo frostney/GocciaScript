@@ -274,6 +274,15 @@ threadvar
   MapSetIterHook: function(V: TValue; var It, NextM: TValue): Boolean;
   { its iterators' root shapes (0 a Map's, 1 a Set's; nil none), cleared when a major collection retires one }
   MapSetIterShapes: array[0..1] of PShape;
+  { (Goccia.Builtins') %MapIteratorPrototype% and %SetIteratorPrototype%, and %Map.prototype%[@@iterator] (entries)
+    and %Set.prototype%[@@iterator] (values) }
+  MapIterProto, SetIterProto, MapIterFnPublic, SetIterFnPublic: TValue;
+  { MapSetIntrinsicIter's cached lookups (0 Map.prototype's @@iterator, 1 %MapIteratorPrototype%'s next, 2 and 3
+    the Set's), by shape and its version as ArrayIterationIntact's; compiled code reads the Map's (JitInstr0
+    opGetIter) }
+  MSIShape: array[0..3] of PShape;
+  MSIVer: array[0..3] of Cardinal;
+  MSISlot: array[0..3] of Integer;
   { the function and iterator intrinsics of generators and async code (Goccia.Promise makes them) }
   GenFunctionProto, AsyncFunctionProto, AsyncGenFunctionProto, AsyncGeneratorProto, AsyncIteratorProto,
     AsyncFromSyncIterProto: TValue;
