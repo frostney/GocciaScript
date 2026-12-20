@@ -657,8 +657,8 @@ JavaScript suite under two tools that answer different questions:
 
 `GOCCIA_VARIANT` gives the build a unit-output directory of its own
 (`build/compiled/targets/testrunner-dev-heaptrc`, or `testrunner-heaptrc` with `--prod`), since FPC does not
-recompile a unit for new options, and `GOCCIA_FPC_FLAGS` comes after
-`build.pas`'s own options, so its flags win. It applies to the engine programs (every application under
+recompile a unit for new options (an engine program's variant has its own prelude snapshot too, so it can build beside
+the plain build), and `GOCCIA_FPC_FLAGS` comes after `build.pas`'s own options, so its flags win. It applies to the engine programs (every application under
 `source/app`) and to `tomlcompliancerunner` and `yamlcompliancerunner`; CI's fault build uses it with `-dGOCCIA_FAULT_INJECTION`
 ([Testing](../testing.md#cli-behavior-tests-ci-integration)). `HEAPTRC=log=FILE` matters: FPC
 3.3.1's heaptrc leaves its report unflushed when stderr is a regular file, so
