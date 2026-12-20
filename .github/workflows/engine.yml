@@ -378,6 +378,12 @@ jobs:
             -obuild/compile-deadline-clock-test scripts/engine/compile-deadline-clock-test.pas
           timeout 120 build/compile-deadline-clock-test
 
+      - name: The end of a test's own deadline leaves no timer fire behind and keeps a waiting memory refusal
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+            -obuild/test-deadline-end-test scripts/engine/test-deadline-end-test.pas
+          timeout 120 build/test-deadline-end-test
+
       - name: Host threads can abort a run without affecting the next run
         run: |
           fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \

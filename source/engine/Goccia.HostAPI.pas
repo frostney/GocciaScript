@@ -4235,20 +4235,31 @@ begin
       if Binding and NoOuter then LimitsDropTimer;
       Exit(False);
     end;
+    { a deadline that fired as the body threw is not a timeout, and its fire must not end what runs next: stopped
+      and cleared as below }
+    if Binding then
+    begin
+      LimitsDropTimer;
+      ClearTimeoutAbort;
+    end;
     E := Pending;
     Pending := VUndefined;
     Status := 'threw';
   end
   else
   begin
-    { a deadline that fired as the body finished is not a timeout }
-    if Binding then ClearTimeoutAbort;
+    { a deadline that fired as the body finished is not a timeout. The timer stops before the abort is cleared, as
+      above: its thread can fire until it is stopped, and a fire after the clear would end what runs next. Moving
+      the timer to the file's deadline does not stop a thread that already saw this one pass }
+    if Binding then
+    begin
+      LimitsDropTimer;
+      ClearTimeoutAbort;
+    end;
     Status := 'ok';
   end;
-  if Binding then
-    if NoOuter then LimitsDropTimer
-    else if Outer - Elapsed > 0 then LimitsSetDeadline(Outer - Elapsed)
-    else LimitsSetDeadline(1);
+  { the test's timer is stopped on every way here: the file's deadline gets a timer of its own for what is left }
+  if Binding and not NoOuter then LimitsSetDeadline(Outer - Elapsed);
   PushRoot(E);
   PushRoot(MkPtr(NewArray(0, 2)));
   PushRoot(StrFromUnicode(Status));

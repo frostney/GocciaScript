@@ -339,6 +339,13 @@ var
     program takes it from its command line or the process environment, so nothing outside a host's own code holds
     a run past its deadline. A host without threads has no timer thread and ignores it }
   LimitTimerHoldBackMs: LongWord = 0;
+  { tests only: a timer thread whose deadline has come holds its fire until it is stopped or its deadline moves, and
+    fires then. That is the latest a fire can land, as when the system suspends the thread between its look at the
+    clock and its stores, so a test can put a fire after the code that ends a deadline
+    (scripts/engine/test-deadline-end-test.pas). LimitTimerHolding is 1 while a thread waits there. Set as
+    LimitTimerHoldBackMs is, by a host's own code before any engine starts; a host without threads ignores it }
+  LimitTimerHoldsFire: Boolean = False;
+  LimitTimerHolding: LongInt = 0;
 { The entry counter before disarming, including the step that refused an exhausted cap. }
 function ReadInstructionCount(out Count: QWord): Boolean;
 procedure StopInstructionMeasurement;
@@ -411,7 +418,8 @@ function LimitsSuspend: Int64;
 procedure LimitsResume(Ms: Int64);
 { a test's deadline (GocciaTestRunner's --test-timeout): the run's timer set to fire Ms from now, made when the run
   has none (LimitsDropTimer removes it again), the instruction budget left as it is; ClearTimeoutAbort ends a
-  timeout's abort, or a timer that fired before it was seen, so the run goes on }
+  timeout's abort, or a timer that fired before it was seen, so the run goes on. A memory refusal still waiting for
+  its back edge or call keeps the interrupt it is delivered through }
 procedure LimitsSetDeadline(Ms: Int64);
 procedure LimitsDropTimer;
 procedure ClearTimeoutAbort;
@@ -1126,6 +1134,13 @@ begin
     Due := D + Lag;
     if Now >= Due then
     begin
+      { tests only (LimitTimerHoldsFire): the fire waits for the stop or for the deadline to move }
+      if LimitTimerHoldsFire then
+      begin
+        InterLockedExchange(LimitTimerHolding, 1);
+        while not Terminated and (Deadline = D) do RTLEventWaitFor(Wake);
+        InterLockedExchange(LimitTimerHolding, 0);
+      end;
       { Interrupt first (a full barrier): a call that sees the frame bound at 0 must see Interrupt set, or it
         throws an ordinary RangeError that the script can catch }
       InterLockedExchange(PInterrupt^, 1);
@@ -1870,9 +1885,13 @@ end;
 procedure ClearTimeoutAbort;
 begin
   if (AbortKind <> 0) and (AbortKind <> 1) then Exit;
-  Interrupt := 0;
   Aborting := False;
   AbortKind := 0;
+  { a memory refusal that has not reached a back edge or call yet is delivered through the interrupt and the frame
+    bound: they stay set for it, and its delivery clears them, a fired timer's stores with them
+    (DeliverMemoryRefusal). Cleared here, the refusal would never reach the script, and no later one would be made }
+  if MemRefusePending then Exit;
+  Interrupt := 0;
   FrameLimit := FrameLimitBase;
   RestoreRunAbort;
 end;
