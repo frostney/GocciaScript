@@ -5863,9 +5863,13 @@ begin
   Info := POptInfo(T^.Opt);
   if Info^.Deopts > OPT_MAX_DEOPTS then
   begin
-    { the speculation failed too often: back to the baseline, and each region may be tried again (with the
-      recorded feedback) }
-    T^.JitTable := Info^.BaseTable;
+    { the speculation failed too often: back to the baseline's own table (its blocks' leaders, as JitCompile left
+      it), and each region may be tried again (with the recorded feedback). The optimized table goes: compiled code
+      reads it through Info^.Table at each use and XJitRun reads JitTable again after this call, so nothing holds
+      it. Dropped and not freed, every template that deopted past the bound kept one until the process ended. The
+      regions' code and BaseTable stay, as their code addresses BaseTable directly. }
+    if (Info^.Table <> nil) and (Info^.Table <> Info^.BaseTable) then FreeMem(Info^.Table);
+    T^.JitTable := Info^.LeadTable;
     Info^.Table := nil;
     Info^.Deopts := 0;
     { new feedback (bounded: bits are only ever set) is not a failed recompile, but a template keeps a cap }
