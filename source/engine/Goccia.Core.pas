@@ -507,6 +507,9 @@ threadvar
   EmptyShapeForArray: PShape;
 
 function NewObject(Shape: PShape; InlineCap: Integer; OKind: Byte): PObj;
+{ NewObject's object made with no collection, for code whose registers a collection cannot yet see (an optimized
+  region's exit making the objects it never allocated): in the nursery while it has room, else in old space }
+function NewObjectNoGC(Shape: PShape; InlineCap: Integer; OKind: Byte): PObj;
 function NewPlainObject(Proto: TValue; InlineCap: Integer): PObj;
 function NewValueArray(Cap: Integer): PValueArray;
 function NewClosurePair(Shape: PShape; NP: Integer; out Ups: PValueArray): PObj;
@@ -3059,22 +3062,53 @@ begin
   end;
 end;
 
-function NewObject(Shape: PShape; InlineCap: Integer; OKind: Byte): PObj;
+procedure InitObject(O: PObj; Shape: PShape; InlineCap: Integer; OKind: Byte); inline;
 begin
   if CountObjects then Inc(ObjectsMade);
+  O^.Shape := Shape;
+  O^.Elements := nil;
+  O^.Overflow := nil;
+  O^.Native := nil;
+  O^.Aux1 := VUndefined;
+  O^.Aux2 := VUndefined;
+  O^.InlineCap := InlineCap;
+  O^.OKind := OKind;
+  O^.OFlags := 0;
+  O^.Pad := 0;
+  FillUndefined(@O^.Slots[0], InlineCap);
+end;
+
+function NewObject(Shape: PShape; InlineCap: Integer; OKind: Byte): PObj;
+begin
   if (OKind = okPlain) and (InlineCap < PLAIN_MIN_CAP) then InlineCap := PLAIN_MIN_CAP;
   Result := PObj(AllocCell(SizeOf(TObj) - SizeOf(TValue) + InlineCap * SizeOf(TValue), ckObject));
-  Result^.Shape := Shape;
-  Result^.Elements := nil;
-  Result^.Overflow := nil;
-  Result^.Native := nil;
-  Result^.Aux1 := VUndefined;
-  Result^.Aux2 := VUndefined;
-  Result^.InlineCap := InlineCap;
-  Result^.OKind := OKind;
-  Result^.OFlags := 0;
-  Result^.Pad := 0;
-  FillUndefined(@Result^.Slots[0], InlineCap);
+  InitObject(Result, Shape, InlineCap, OKind);
+end;
+
+function NewObjectNoGC(Shape: PShape; InlineCap: Integer; OKind: Byte): PObj;
+var Size: SizeInt; C: PCell;
+begin
+  if (OKind = okPlain) and (InlineCap < PLAIN_MIN_CAP) then InlineCap := PLAIN_MIN_CAP;
+  Size := (SizeOf(TObj) - SizeOf(TValue) + InlineCap * SizeOf(TValue) + 7) and not 7;
+  if NurseryTop + Size <= NurseryLimit then
+  begin
+    C := PCell(NurseryTop);
+    Inc(NurseryTop, Size);
+    C^.Size := Size;
+    C^.Kind := ckObject;
+    C^.Flags := 0;
+    C^.Extra := 0;
+  end
+  else
+  begin
+    { (remembered as AllocCell's old-born cells are: what fills it may be young) }
+    C := AllocOld(Size, ckObject);
+    Remember(C);
+    Inc(GCAllocatedBytes, C^.Size);
+    if HeapUsedBytes > GCPeakBytes then GCPeakBytes := HeapUsedBytes;
+  end;
+  Result := PObj(C);
+  InitObject(Result, Shape, InlineCap, OKind);
 end;
 
 function NewPlainObject(Proto: TValue; InlineCap: Integer): PObj;

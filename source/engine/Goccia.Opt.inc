@@ -46,6 +46,8 @@ const
   onMath = 81;        { Math function Imm (OptMathFns) of X (a double; max and min of X and Y), the callee in VStack
                         register Reg checked }
   onUpvGet = 83;      { upvalue Imm of the frame's closure (open: its register's value) into VStack register Y }
+  onVAddChk = 95;     { a virtual object's add store (OVirtualize) whose transition the IC must still hold: PROP_ICCHK's
+                        check alone, at instruction PC with the store's frame state }
   onUpvSet = 94;      { Y (a node, boxed; or -1 - a VStack register) into upvalue Imm of the frame's own closure (open: the
                         register it is open on; closed: its value, with the write barrier for a register's value) }
   onDVF64 = 87;       { DataView getFloat64 (Imm 1: a double) or setFloat64 (Imm 2: the double Y stored, undefined into VStack
@@ -332,6 +334,7 @@ var
   OInlBanned: Boolean;                { OInferKinds banned a site: the stream is built again }
   OptInline: Integer = -1;            { GOCCIA_OPTINLINE=0 turns inlining off (-1 not read yet) }
   OptAlloc: Integer = -1;             { GOCCIA_OPTALLOC=0 turns inline allocation and inlined constructors off }
+  OptVirt: Integer = -1;              { GOCCIA_OPTVIRT=0 turns allocation sinking (OVirtualize) off }
   OFS: array of TOFSPair;
   OFSCount: Integer;
   OMaskSlot: Integer;                { the spill slot holding TAG_MASK (OTestTagMask) }
@@ -348,6 +351,14 @@ var
   OElided: array of Boolean;         { OEmit: per register past the frame's, a dropped store of it (Dead): an exit
                                        from an inlined callee stores undefined into it there when it is dead (what
                                        XOptInlDeopt's StackTop covers must hold values) }
+  { OVirtualize: the objects the region keeps virtual, one record per frame state that holds one. Such a frame
+    state's entry OVReg(D, -1) (node -1) starts object D, and an entry OVReg(D, slot) after it holds a field's value;
+    OLeave makes the objects (XOptMat) and stores each into the registers of Regs }
+  OVDesc: array of record Shape: PShape; Cap: Integer; Regs: array of Integer; end;
+  OVDescCount: Integer;
+  OMatMax: Integer;                  { the most fields one frame state's virtual objects have }
+  OMatSlot: Integer;                 { the first of OMatMax spill slots their values are boxed into }
+  OVDropReg: array of Boolean;       { per register, a store of it OVirtualize dropped (OElided past the frame's) }
   OLive: array of QWord;             { live registers before each instruction: OLiveW words per PC }
   OLiveW: Integer;
   OTplLive: array of QWord;          { the same in the template's own code (the baseline's), per its PC }
@@ -414,8 +425,17 @@ end;
 { whether node op Op's X is a node (the constants, entries, phis and tagged stores have none) }
 function OHasNodeX(Op: Integer): Boolean; inline;
 begin
-  Result := not (Op in [onConst, onEntry, onPhi, onStoreTag, onLoadKTag, onCopyTag, onUnbox, onEmbed, onUpvGet]);
+  Result := not (Op in [onConst, onEntry, onPhi, onStoreTag, onLoadKTag, onCopyTag, onUnbox, onEmbed, onUpvGet,
+    onVAddChk]);
 end;
+
+{ a frame state entry of virtual object D (OVDesc): its start (Slot -1) or the value of its field Slot }
+function OVReg(D, Slot: Integer): Integer; inline;
+begin Result := -2 - ((D shl 12) or (Slot + 1)); end;
+function OVRegDesc(Reg: Integer): Integer; inline;
+begin Result := (-2 - Reg) shr 12; end;
+function OVRegSlot(Reg: Integer): Integer; inline;
+begin Result := ((-2 - Reg) and $FFF) - 1; end;
 
 { whether node N's Y is a node too (a store's Y may instead be a VStack register, -1 - its index; a DataView
   setFloat64's is the value stored) }
@@ -2691,8 +2711,9 @@ begin
 end;
 
 { a phi whose operands are one value (or itself) is that value: replaced everywhere, until none is left }
+procedure ORewriteUses; forward;
 procedure ORemoveTrivialPhis;
-var Changed: Boolean; B, K, J, N, P, Same, A: Integer; Keep: array of Integer; NK: Integer;
+var Changed: Boolean; B, K, N, P, Same, A: Integer;
 begin
   SetLength(ORepl, ONCount);
   for N := 0 to ONCount - 1 do ORepl[N] := N;
@@ -2714,7 +2735,13 @@ begin
         if Same >= 0 then begin ORepl[N] := Same; Changed := True; end;
       end;
   until not Changed;
-  { the uses rewritten, the removed phis dropped }
+  ORewriteUses;
+end;
+
+{ each node's uses of a node ORepl replaces rewritten (its representative), the replaced phis dropped }
+procedure ORewriteUses;
+var B, K, J, N, NK: Integer; Keep: array of Integer;
+begin
   for N := 0 to ONCount - 1 do
   begin
     { (the tagged stores' X and Y are registers, not nodes) }
@@ -4590,6 +4617,7 @@ begin
     for K := 0 to High(OTASlot) do
       if OElemTA[K] >= 0 then begin OTASlot[K] := OSpills; Inc(OSpills, 2); end;
   for K := 0 to OLoopOnceCount - 1 do begin OLoopOnce[K].Slot := OSpills; Inc(OSpills); end;
+  OMatSlot := OSpills; Inc(OSpills, OMatMax);
   OMaskSlot := OSpills; Inc(OSpills);
   { a loop's view the entry's slots already hold for the whole region: its onTACache emits nothing }
   for K := 0 to OLTCCount - 1 do
@@ -5488,7 +5516,7 @@ begin
   if (OOnceFastL >= 0) and (ON[N].Op <> onConst) and not OOnceFastFor(N) then OOnceFlush;
   if ON[N].Op <> onStoreTag then OTagRaxOk := False;
   if not ((ON[N].Op <= onCopyTag) or (ON[N].Op in [onUnbox, onFlush, onPropGet, onPropSet, onLength, onNewObj,
-    onCheckHole, onInlGuard, onUpvGet, onGlobalGet])) then OEpochOk := False;
+    onCheckHole, onInlGuard, onUpvGet, onGlobalGet, onVAddChk])) then OEpochOk := False;
   case ON[N].Op of
     onConst: ;   { materialized where it is used }
     onEntry:
@@ -6187,6 +6215,16 @@ begin
         AluRR($31, jDX, jDX, False);
         PatchHere(L7);
         MovMR(jSP, S, jDX);
+      end;
+    onVAddChk:
+      if OAddByEpoch(ON[N].PC) then OEpochCheck(N)
+      else
+      begin
+        MovRI(jCX, QWord(PtrUInt(@OPropIC[ON[N].PC]^.NewShape)));
+        MovRM(jCX, jCX, 0);
+        MovRI(jDX, JitPin(OPropNew[ON[N].PC]));
+        AluRR($39, jCX, jDX, True);
+        OJccGuardFb(ccNE, N, ofbProp);
       end;
     onCheckHole:
       begin
@@ -6960,6 +6998,79 @@ begin
   Info^.Seen[E].T := T;
 end;
 
+{ OLeave's virtual objects (OVirtualize) made: Rec holds their count, then per object its shape, inline capacity,
+  register count, registers, field count and fields' slots; Vals the fields' values in that order }
+procedure XOptMat(Regs: PValue; Rec: PInt64; Vals: PValue);
+var ND, D, NR, NF, K: Integer; O: PObj; V: TValue;
+begin
+  ND := Rec[0];
+  Inc(Rec);
+  for D := 1 to ND do
+  begin
+    O := NewObjectNoGC(PShape(PtrUInt(Rec[0])), Integer(Rec[1]), okPlain);
+    V := MkPtr(O);
+    NR := Integer(Rec[2]);
+    for K := 0 to NR - 1 do Regs[Rec[3 + K]] := V;
+    Inc(Rec, 3 + NR);
+    NF := Integer(Rec[0]);
+    for K := 1 to NF do
+    begin
+      PValue(@O^.Slots[0])[Rec[K]] := Vals^;
+      Inc(Vals);
+    end;
+    Inc(Rec, 1 + NF);
+  end;
+end;
+
+{ the virtual objects of frame state FS: their fields' values boxed into the OMatSlot spill slots, then the objects
+  made (no collection: the inlined callees' registers are not yet frames') into the registers holding them }
+procedure OVMaterialize(FS, FSN: Integer);
+var K, L, NV, ND, D, P, NFAt: Integer; Rec: PInt64;
+begin
+  ND := 0; L := 1;
+  for K := FS to FS + FSN - 1 do
+    if OFS[K].Reg < 0 then
+      if OVRegSlot(OFS[K].Reg) < 0 then
+      begin
+        Inc(ND);
+        Inc(L, 4 + Length(OVDesc[OVRegDesc(OFS[K].Reg)].Regs));
+      end
+      else Inc(L);
+  if ND = 0 then Exit;
+  Rec := AllocMem(L * SizeOf(Int64));
+  Rec[0] := ND;
+  P := 1; NV := 0; NFAt := -1;
+  for K := FS to FS + FSN - 1 do
+  begin
+    if OFS[K].Reg >= 0 then Continue;
+    D := OVRegDesc(OFS[K].Reg);
+    if OVRegSlot(OFS[K].Reg) < 0 then
+    begin
+      Rec[P] := Int64(PtrUInt(OVDesc[D].Shape));
+      Rec[P + 1] := OVDesc[D].Cap;
+      Rec[P + 2] := Length(OVDesc[D].Regs);
+      Inc(P, 3);
+      for L := 0 to High(OVDesc[D].Regs) do begin Rec[P] := OVDesc[D].Regs[L]; Inc(P); end;
+      NFAt := P;
+      Rec[P] := 0;
+      Inc(P);
+    end
+    else
+    begin
+      Rec[P] := OVRegSlot(OFS[K].Reg);
+      Inc(P);
+      Inc(Rec[NFAt]);
+      OBox(OFS[K].Node);
+      MovMR(jSP, (OMatSlot + NV) * 8, jAX);
+      Inc(NV);
+    end;
+  end;
+  MovRR(jDI, jBX);
+  MovRI(jSI, QWord(PtrUInt(Rec)));
+  LeaRM(jDX, jSP, OMatSlot * 8);
+  CallAbs(@XOptMat);
+end;
+
 procedure OLeave(FS, FSN, PC, Feedback, EpiAt: Integer);
 var K, L1, L2, L3, S, RPC, FP: Integer; Base: PtrUInt;
 begin
@@ -6980,10 +7091,12 @@ begin
       end;
   end;
   for K := FS to FS + FSN - 1 do
-  begin
-    OBox(OFS[K].Node);
-    MovMR(jBX, OFS[K].Reg * 8, jAX);
-  end;
+    if OFS[K].Reg >= 0 then
+    begin
+      OBox(OFS[K].Node);
+      MovMR(jBX, OFS[K].Reg * 8, jAX);
+    end;
+  OVMaterialize(FS, FSN);
   { (the instruction whose feedback it is: an entry check's, the property instruction it checked for) }
   if OLeaveFbPC >= 0 then FP := OLeaveFbPC else FP := PC;
   if OptLog and (Feedback <> 0) and (FP >= 0) and (FP < OVLen) then
@@ -7348,6 +7461,9 @@ begin
       if F >= OT^.MaxRegs then
         if not OCover then OElided[F] := True;
     end;
+  if not OCover then
+    for J := OT^.MaxRegs to Min(Length(OVDropReg), ORegs) - 1 do
+      if OVDropReg[J] then OElided[J] := True;
   ORaxReg := -1;
   OTACacheAt := -1;
   OOnceFastL := -1;
@@ -8056,7 +8172,7 @@ end;
 
 { the instruction before K that last wrote register R on every path to K (-1 none found): straight-line code, or
   past branches when the code from the writer to K is entered only through the writer }
-function OWriterOf(K, R: Integer): Integer;
+function OWriterOfEx(K, R: Integer; out NewSite: Integer): Integer;
 var P, N: Integer; I: QWord; Op: TOp; Rd: array[0..63] of Integer; NR, WF, WT: Integer; Crossed: Boolean;
   function Found(W: Integer): Integer;
   begin
@@ -8066,6 +8182,7 @@ var P, N: Integer; I: QWord; Op: TOp; Rd: array[0..63] of Integer; NR, WF, WT: I
   end;
 begin
   Result := -1;
+  NewSite := -1;
   P := K - 1;
   N := 0;
   Crossed := False;
@@ -8083,8 +8200,14 @@ begin
     end;
     if OVRole[P] = 3 then
     begin
-      { an inlined call: the callee writes its result register and its frame's }
-      if R >= OSites[OVSite[P]].A then Exit;
+      { an inlined call: the callee writes its result register and its frame's (an inlined new's result: its
+        site, NewSite) }
+      if R >= OSites[OVSite[P]].A then
+      begin
+        if (R = OSites[OVSite[P]].A) and (OVSite[P] >= 0) and OSites[OVSite[P]].IsNew and (Found(P) >= 0) then
+          NewSite := OVSite[P];
+        Exit;
+      end;
       Dec(P);
       Inc(N);
       Continue;
@@ -8101,6 +8224,40 @@ begin
     if OEmbedSets(I, Rd, NR, WF, WT) and (WF >= 0) and (R >= WF) and (R <= WT) then Exit;
     Dec(P);
     Inc(N);
+  end;
+end;
+
+function OWriterOf(K, R: Integer): Integer;
+var S: Integer;
+begin
+  Result := OWriterOfEx(K, R, S);
+end;
+
+{ the method a get IC names for receivers whose prototype is Proto (an inlined new's object: its class's
+  prototype), along those receivers' prototypes, when every such entry agrees (VUndefined when none does, or one
+  is the receiver's own property) }
+function OICMethodForProto(IC: PPropIC; Proto: TValue): TValue;
+var E, D: Integer; En: PICEntry; O: PObj; V: TValue;
+begin
+  Result := VUndefined;
+  if (IC^.PolyCount < 1) or (IC^.PolyCount > 4) or ((IC^.PolyCount > 1) and (IC^.More = nil)) then Exit;
+  for E := 0 to IC^.PolyCount - 1 do
+  begin
+    En := OICEntry(IC, E);
+    if not OEntryOk(En) or (En^.Shape^.Proto <> Proto) then Continue;
+    if En^.Depth < 1 then Exit(VUndefined);
+    V := Proto;
+    O := nil;
+    for D := 0 to En^.Depth - 1 do
+    begin
+      if not IsObject(V) then Exit(VUndefined);
+      O := ObjOf(V);
+      if O^.Shape <> En^.Holder[D] then Exit(VUndefined);
+      V := O^.Shape^.Proto;
+    end;
+    V := GetSlot(O, En^.Slot);
+    if (Result <> VUndefined) and (V <> Result) then Exit(VUndefined);
+    Result := V;
   end;
 end;
 
@@ -8144,6 +8301,45 @@ end;
 { what register R holds at instruction K, as far as the frame now and the inline caches tell: the value of a
   move's source, of a cached own data property of such a value, of a cached global, else the register's value
   now (Depth bounds the walk). A speculation only: the code checks what it relies on }
+{ the inline site of the new whose result register R holds at virtual PC K (through moves), else -1 }
+function ONewSiteOf(K, R: Integer): Integer;
+var S, J, W, F: Integer;
+begin
+  Result := -1;
+  { (through the moves that carry it to the call's this, and from an inlined callee's this or argument that its
+    code does not write to what its call site passes, as OSpecValue follows them) }
+  for J := 0 to 7 do
+  begin
+    W := OWriterOfEx(K, R, S);
+    if W >= 0 then
+    begin
+      if OOpOf(OIns(W)) <> opMov then Exit;
+      K := W;
+      R := OB_(OIns(W));
+      Continue;
+    end;
+    if S >= 0 then Exit(S);
+    F := OVFrame[K];
+    if (F < 0) or (OSites[F].VCall < 0) or (R <= OSites[F].A) or (R > OSites[F].A + 1 + OSites[F].Tc^.NumParams) or
+       OSiteWrites(F, R) then Exit;
+    K := OSites[F].VCall;
+  end;
+end;
+
+{ the method get IC IC names at virtual PC K for a receiver in register R that an inlined new just made (new
+  Color(...).limit(): its class's prototype's method, of any length, which the inlined call's guard checks), else
+  VUndefined }
+function ONewProtoMethod(K, R: Integer; IC: PPropIC): TValue;
+var S: Integer; T: PFuncTemplate;
+begin
+  Result := VUndefined;
+  S := ONewSiteOf(K, R);
+  if S < 0 then Exit;
+  T := OSites[S].Tc;
+  if (T = nil) or (T^.CtorRootShape = nil) then Exit;
+  Result := OICMethodForProto(IC, PShape(T^.CtorRootShape)^.Proto);
+end;
+
 function OSpecValue(Fr: PFrame; K, R, Depth: Integer): TValue;
 var P, D, S: Integer; I: QWord; IC: PPropIC; O: PObj; V: TValue;
 begin
@@ -8192,7 +8388,13 @@ begin
           costs more than the calls save (DeltaBlue) }
         V := OICProtoMethod(IC);
         if IsObject(V) and ((ObjOf(V)^.OKind = okNative) or ((ObjOf(V)^.OKind = okFunction) and
-           (PFuncTemplate(ObjOf(V)^.Native)^.CodeLen <= OPT_PROTO_TPL_MAX))) then Result := V;
+           (PFuncTemplate(ObjOf(V)^.Native)^.CodeLen <= OPT_PROTO_TPL_MAX))) then Result := V
+        else if IsObject(V) and (ObjOf(V)^.OKind = okFunction) then
+        begin
+          { a longer one when an inlined new made the receiver: its class's }
+          V := ONewProtoMethod(P, OB_(I), IC);
+          if V <> VUndefined then Result := V;
+        end;
       end;
     opGetGlobal:
       begin
@@ -8230,6 +8432,7 @@ begin
           { the receiver not known (a call's result: dst.dot(w) after dst := Vector.subtract(...)): the method every
             entry names on the prototypes, when they agree (the inlined call's guard checks the callee) }
           V := OICProtoMethod(IC);
+          if V = VUndefined then V := ONewProtoMethod(P, OB_(I), IC);
           if V <> VUndefined then Result := V;
         end;
       end;
@@ -9173,6 +9376,618 @@ begin
   end;
 end;
 
+{ GOCCIA_OPTLOG: which of the region's allocations (onNewObj) could stay virtual: every register holding the
+  object (it and its copies) read only by known-shape property gets and sets of number values, overwritten, or live
+  at an exit, in blocks reached from the allocation by single-predecessor edges (a probe; nothing changes) }
+{ allocation sinking: the objects the region allocates (onNewObj) that only the region's own accesses of their
+  fields reach until they die are not allocated. They are tracked through the registers that hold them (copies
+  between registers), and through joins and loops where every way in holds such an object of one shape in the
+  same registers: a field whose values differ there becomes a phi. A store into a field gives the field that
+  value, a read of it is that value, and each exit where a register holding one is live makes it there
+  (OVMaterialize) with the fields it has. One pass over the blocks in reverse postorder reads the nodes as
+  OBuildSSA left them (Saved); whatever lets an object escape (a store of it, a call that reads it, a comparison,
+  a join or a loop's back edge that does not hold it as the other ways in do) excludes the allocations it came
+  from, and the pass runs again, until one finds nothing; then a last pass rewrites the nodes. A register written
+  otherwise than by the nodes it tracks (a number in OMap) shows in a frame state that holds it, and drops out }
+function OVirtualize: Boolean;
+const
+  PH_BASE = 1 shl 28;   { a check pass's stand-in for a phi it would make (PhKind its kind) }
+type
+  TOVObj = record Sh: PShape; Cap: Integer; F: array of Integer; Sites: QWord; end;
+  TOVState = record R: array of Integer; V: array of TOVObj; end;
+  { a loop header's objects: the registers of each, and its fields' phis (-1 unset) }
+  TOVHead = record B: Integer; R: array of Integer; Phi: array of array of Integer; Obj: array of TOVObj; end;
+var
+  Saved: array of TONode; Dropped: array of Boolean; CandOf: array of Integer; CWhy: array of string;
+  NC, N, J, K, B, Virt, Iter: Integer; Excl, Bads, AllC: QWord; Apply, Abort: Boolean;
+  Outs: array of TOVState; Done: array of Boolean; St: TOVState;
+  PhKind: array of Byte; NPh: Integer; Heads: array of TOVHead; NHeads: Integer;
+  List: string; ERd: array[0..63] of Integer;
+
+  function In_(R: Integer): Boolean;
+  begin Result := (R >= 0) and (R < ORegs) and (St.R[R] >= 0); end;
+  procedure W(R: Integer);
+  begin if (R >= 0) and (R < ORegs) then St.R[R] := -1; end;
+  procedure Bad(Sites: QWord; const Why: string);
+  var C: Integer;
+  begin
+    for C := 0 to NC - 1 do
+      if ((Sites shr C) and 1 <> 0) and ((Bads shr C) and 1 = 0) then CWhy[C] := Why;
+    Bads := Bads or Sites;
+    Abort := True;
+  end;
+  procedure BadR(R: Integer; const Why: string);
+  begin
+    Bad(St.V[St.R[R]].Sites, Why);
+  end;
+  function KindOf(V: Integer): Integer;
+  begin
+    if V >= PH_BASE then Result := PhKind[V - PH_BASE]
+    else if V < Length(Saved) then Result := Saved[V].Kind
+    else Result := ON[V].Kind;
+  end;
+  procedure Drop(M: Integer);
+  begin
+    ON[M].Op := onConst; ON[M].Kind := vkInt; ON[M].X := -1; ON[M].Y := -1; ON[M].Imm := 0;
+    ON[M].FS := -1; ON[M].FSN := 0; ON[M].Dead := False;
+    Dropped[M] := True;
+  end;
+  procedure Mutate(M, Op, Kind, X: Integer; Imm: Int64);
+  begin
+    Drop(M);
+    Dropped[M] := False;
+    ON[M].Op := Op; ON[M].Kind := Kind; ON[M].X := X; ON[M].Imm := Imm;
+  end;
+  function CopyState(const S: TOVState): TOVState;
+  var I: Integer;
+  begin
+    Result.R := Copy(S.R);
+    SetLength(Result.V, Length(S.V));
+    for I := 0 to High(S.V) do
+    begin
+      Result.V[I] := S.V[I];
+      Result.V[I].F := Copy(S.V[I].F);
+    end;
+  end;
+  procedure Empty;
+  var R: Integer;
+  begin
+    SetLength(St.R, ORegs);
+    for R := 0 to ORegs - 1 do St.R[R] := -1;
+    St.V := nil;
+  end;
+  function AddObj(const O: TOVObj): Integer;
+  begin
+    Result := Length(St.V);
+    SetLength(St.V, Result + 1);
+    St.V[Result] := O;
+  end;
+  { a phi of kind Kind in block B (a check pass's stand-in), its operands from the predecessors before B (Vals, by
+    predecessor index; the back edges' filled in by FixBack) }
+  function NewPhi(B, Kind: Integer; const Vals: array of Integer): Integer;
+  var P, V: Integer;
+  begin
+    if not Apply then
+    begin
+      if NPh >= Length(PhKind) then SetLength(PhKind, NPh * 2 + 16);
+      PhKind[NPh] := Kind;
+      Result := PH_BASE + NPh;
+      Inc(NPh);
+      Exit;
+    end;
+    Result := ONew(onPhi, Kind, -1, -1, 0);
+    ON[Result].Blk := B;
+    ON[Result].Reg := -1;
+    P := Length(OB[B].Phis);
+    SetLength(OB[B].Phis, P + 1);
+    OB[B].Phis[P] := Result;
+    if OPhiArgCount + Length(OB[B].Preds) > Length(OPhiArg) then
+      SetLength(OPhiArg, (OPhiArgCount + Length(OB[B].Preds)) * 2 + 256);
+    ON[Result].PhiArgs := OPhiArgCount;
+    Inc(OPhiArgCount, Length(OB[B].Preds));
+    for P := 0 to High(OB[B].Preds) do
+    begin
+      V := Vals[P];
+      if (V >= 0) and (KindOf(V) = vkInt) and (Kind = vkDbl) then V := OEmitNode(OB[B].Preds[P], onI2D, vkDbl, V, -1, 0);
+      OPhiArg[ON[Result].PhiArgs + P] := V;
+    end;
+  end;
+  { frame state FS (FSN entries) at PC: the registers it holds as numbers no longer objects; in Apply, a copy with
+    each object a register holding it is live there }
+  procedure Extend(var FS, FSN: Integer; PC: Integer);
+  var Q, R, D, S, I, NR, NF, At: Integer; Has: array of Boolean;
+  begin
+    for Q := FS to FS + FSN - 1 do if OFS[Q].Reg >= 0 then W(OFS[Q].Reg);
+    if not Apply or (Length(St.V) = 0) then Exit;
+    SetLength(Has, Length(St.V));
+    for I := 0 to High(Has) do Has[I] := False;
+    NR := 0;
+    for R := 0 to ORegs - 1 do
+      if (St.R[R] >= 0) and OLiveAt(PC, R) then begin Has[St.R[R]] := True; Inc(NR); end;
+    if NR = 0 then Exit;
+    At := OFSCount;
+    for Q := FS to FS + FSN - 1 do
+    begin
+      if OFSCount >= Length(OFS) then SetLength(OFS, OFSCount * 2 + 256);
+      OFS[OFSCount] := OFS[Q];
+      Inc(OFSCount);
+    end;
+    for I := 0 to High(St.V) do
+      if Has[I] then
+      begin
+        if OVDescCount >= Length(OVDesc) then SetLength(OVDesc, OVDescCount * 2 + 16);
+        D := OVDescCount;
+        Inc(OVDescCount);
+        OVDesc[D].Shape := St.V[I].Sh;
+        OVDesc[D].Cap := St.V[I].Cap;
+        OVDesc[D].Regs := nil;
+        for R := 0 to ORegs - 1 do
+          if (St.R[R] = I) and OLiveAt(PC, R) then
+          begin
+            SetLength(OVDesc[D].Regs, Length(OVDesc[D].Regs) + 1);
+            OVDesc[D].Regs[High(OVDesc[D].Regs)] := R;
+          end;
+        if OFSCount + 1 + St.V[I].Cap > Length(OFS) then SetLength(OFS, (OFSCount + 1 + St.V[I].Cap) * 2 + 256);
+        OFS[OFSCount].Reg := OVReg(D, -1); OFS[OFSCount].Node := -1; Inc(OFSCount);
+        for S := 0 to St.V[I].Cap - 1 do
+          if St.V[I].F[S] >= 0 then
+          begin
+            OFS[OFSCount].Reg := OVReg(D, S); OFS[OFSCount].Node := St.V[I].F[S]; Inc(OFSCount);
+          end;
+      end;
+    FS := At;
+    FSN := OFSCount - At;
+    NF := 0;
+    for Q := FS to FS + FSN - 1 do if (OFS[Q].Reg < 0) and (OVRegSlot(OFS[Q].Reg) >= 0) then Inc(NF);
+    if NF > OMatMax then OMatMax := NF;
+  end;
+  { block B's state from its predecessors before it: each live register's object, one per tuple of the objects
+    the predecessors hold in it (the same tuple in every register that holds one of them) }
+  procedure Merge(B: Integer);
+  var FP: array of Integer; Tup: array of array of Integer; GRegs: array of array of Integer;
+    T, Vals: array of Integer; P, R, G, I, S, NG, NF, V, Kd: Integer; Back, Same: Boolean; O: TOVObj; Sites: QWord;
+    procedure Head;
+    var I: Integer;
+    begin
+      if NHeads >= Length(Heads) then SetLength(Heads, NHeads * 2 + 8);
+      Heads[NHeads].B := B;
+      Heads[NHeads].R := Copy(St.R);
+      SetLength(Heads[NHeads].Obj, Length(St.V));
+      for I := 0 to High(St.V) do
+      begin
+        Heads[NHeads].Obj[I] := St.V[I];
+        Heads[NHeads].Obj[I].F := Copy(St.V[I].F);
+      end;
+      Inc(NHeads);
+    end;
+  begin
+    Empty;
+    FP := nil;
+    Back := False;
+    for P := 0 to High(OB[B].Preds) do
+      if (OB[OB[B].Preds[P]].RPO < OB[B].RPO) and Done[OB[B].Preds[P]] then
+      begin
+        SetLength(FP, Length(FP) + 1);
+        FP[High(FP)] := P;
+      end
+      else Back := True;
+    NF := Length(FP);
+    if NF = 0 then
+    begin
+      if Back then Head;
+      Exit;
+    end;
+    NG := 0; Tup := nil; GRegs := nil;
+    SetLength(T, NF);
+    for R := 0 to ORegs - 1 do
+    begin
+      if not OLiveAt(OB[B].StartPC, R) then Continue;
+      V := 0; Sites := 0;
+      for P := 0 to NF - 1 do
+      begin
+        T[P] := Outs[OB[B].Preds[FP[P]]].R[R];
+        if T[P] >= 0 then begin Inc(V); Sites := Sites or Outs[OB[B].Preds[FP[P]]].V[T[P]].Sites; end;
+      end;
+      if V = 0 then Continue;
+      if V < NF then begin Bad(Sites, 'merge'); Exit; end;
+      G := -1;
+      for I := 0 to NG - 1 do
+      begin
+        Same := True;
+        for P := 0 to NF - 1 do if Tup[I][P] <> T[P] then Same := False;
+        if Same then begin G := I; Break; end;
+        for P := 0 to NF - 1 do
+          if Tup[I][P] = T[P] then
+          begin
+            Bad(Sites or Outs[OB[B].Preds[FP[P]]].V[T[P]].Sites, 'malias');
+            Exit;
+          end;
+      end;
+      if G < 0 then
+      begin
+        G := NG; Inc(NG);
+        SetLength(Tup, NG); SetLength(GRegs, NG);
+        Tup[G] := Copy(T);
+        GRegs[G] := nil;
+      end;
+      SetLength(GRegs[G], Length(GRegs[G]) + 1);
+      GRegs[G][High(GRegs[G])] := R;
+    end;
+    SetLength(Vals, Length(OB[B].Preds));
+    for G := 0 to NG - 1 do
+    begin
+      O := Outs[OB[B].Preds[FP[0]]].V[Tup[G][0]];
+      Sites := 0;
+      for P := 0 to NF - 1 do Sites := Sites or Outs[OB[B].Preds[FP[P]]].V[Tup[G][P]].Sites;
+      for P := 1 to NF - 1 do
+        if (Outs[OB[B].Preds[FP[P]]].V[Tup[G][P]].Sh <> O.Sh) or (Outs[OB[B].Preds[FP[P]]].V[Tup[G][P]].Cap <> O.Cap) then
+        begin
+          Bad(Sites, 'mshape');
+          Exit;
+        end;
+      O.Sites := Sites;
+      O.F := Copy(O.F);
+      for S := 0 to O.Cap - 1 do
+      begin
+        for P := 0 to High(Vals) do Vals[P] := -1;
+        V := 0; Same := True; Kd := vkNone;
+        for P := 0 to NF - 1 do
+        begin
+          Vals[FP[P]] := Outs[OB[B].Preds[FP[P]]].V[Tup[G][P]].F[S];
+          if Vals[FP[P]] >= 0 then
+          begin
+            Inc(V);
+            Kd := OKindJoin(Kd, KindOf(Vals[FP[P]]));
+          end;
+          if Vals[FP[P]] <> Vals[FP[0]] then Same := False;
+        end;
+        if V = 0 then begin O.F[S] := -1; Continue; end;
+        if V < NF then begin Bad(Sites, 'munset'); Exit; end;
+        if Same and not Back then begin O.F[S] := Vals[FP[0]]; Continue; end;
+        if not (Kd in [vkInt, vkDbl, vkBool]) then begin Bad(Sites, 'mkind'); Exit; end;
+        O.F[S] := NewPhi(B, Kd, Vals);
+      end;
+      I := AddObj(O);
+      for R := 0 to High(GRegs[G]) do St.R[GRegs[G][R]] := I;
+    end;
+    if Back then Head;
+  end;
+  { each loop header's back edges: every live register an object there holds that object (one of the same shape,
+    in the same registers, with the same fields set) at the end of the edge, and none holds one that was not; its
+    fields' values the phis' operands }
+  procedure FixBack;
+  var H, P, Q, R, I, J2, S, V: Integer; Map: array of Integer; HO: TOVObj; PS: Integer;
+  begin
+    for H := 0 to NHeads - 1 do
+      for P := 0 to High(OB[Heads[H].B].Preds) do
+      begin
+        Q := OB[Heads[H].B].Preds[P];
+        if (OB[Q].RPO < OB[Heads[H].B].RPO) and Done[Q] then Continue;
+        if not Done[Q] then
+        begin
+          for I := 0 to High(Heads[H].Obj) do Bad(Heads[H].Obj[I].Sites, 'loop');
+          Continue;
+        end;
+        SetLength(Map, Length(Heads[H].Obj));
+        for I := 0 to High(Map) do Map[I] := -2;
+        for R := 0 to ORegs - 1 do
+        begin
+          if not OLiveAt(OB[Heads[H].B].StartPC, R) then Continue;
+          I := Heads[H].R[R];
+          J2 := Outs[Q].R[R];
+          if I < 0 then
+          begin
+            if J2 >= 0 then Bad(Outs[Q].V[J2].Sites, 'loopin');
+            Continue;
+          end;
+          if (J2 < 0) or ((Map[I] <> -2) and (Map[I] <> J2)) then
+          begin
+            Bad(Heads[H].Obj[I].Sites, 'loopout');
+            if J2 >= 0 then Bad(Outs[Q].V[J2].Sites, 'loopout');
+            Continue;
+          end;
+          for PS := 0 to High(Map) do
+            if (PS <> I) and (Map[PS] = J2) then Bad(Heads[H].Obj[I].Sites or Outs[Q].V[J2].Sites, 'loopalias');
+          Map[I] := J2;
+        end;
+        for I := 0 to High(Map) do
+        begin
+          if Map[I] < 0 then Continue;
+          HO := Heads[H].Obj[I];
+          if (Outs[Q].V[Map[I]].Sh <> HO.Sh) or (Outs[Q].V[Map[I]].Cap <> HO.Cap) then
+          begin
+            Bad(HO.Sites or Outs[Q].V[Map[I]].Sites, 'loopshape');
+            Continue;
+          end;
+          for S := 0 to HO.Cap - 1 do
+          begin
+            V := Outs[Q].V[Map[I]].F[S];
+            if (HO.F[S] < 0) <> (V < 0) then begin Bad(HO.Sites or Outs[Q].V[Map[I]].Sites, 'loopunset'); Break; end;
+            if V < 0 then Continue;
+            if not ((KindOf(V) = KindOf(HO.F[S])) or ((KindOf(V) = vkInt) and (KindOf(HO.F[S]) = vkDbl))) then
+            begin
+              Bad(HO.Sites or Outs[Q].V[Map[I]].Sites, 'loopkind');
+              Break;
+            end;
+            if Apply then
+            begin
+              if KindOf(V) <> KindOf(HO.F[S]) then V := OEmitNode(Q, onI2D, vkDbl, V, -1, 0);
+              OPhiArg[ON[HO.F[S]].PhiArgs + P] := V;
+            end;
+          end;
+        end;
+      end;
+  end;
+  procedure WalkBlock(B: Integer);
+  var J, M, K, S, R, NR, WF, WT, V, FS, FSN, I: Integer; Nd: TONode; E: PICEntry; NS: PShape; O: TOVObj;
+  begin
+    for J := 0 to High(OB[B].Nodes) do
+    begin
+      M := OB[B].Nodes[J];
+      if M >= Length(Saved) then Continue;
+      Nd := Saved[M];
+      if ON[M].FS >= 0 then
+      begin
+        FS := ON[M].FS; FSN := ON[M].FSN;
+        Extend(FS, FSN, Nd.PC);
+        ON[M].FS := FS; ON[M].FSN := FSN;
+      end;
+      case Nd.Op of
+        onNewObj:
+          if (CandOf[M] >= 0) and ((Excl shr CandOf[M]) and 1 = 0) then
+          begin
+            O.Sh := OPropShape[Nd.PC];
+            O.Cap := Integer(Nd.Imm);
+            SetLength(O.F, O.Cap);
+            for S := 0 to O.Cap - 1 do O.F[S] := -1;
+            O.Sites := QWord(1) shl CandOf[M];
+            W(Nd.Reg);
+            St.R[Nd.Reg] := AddObj(O);
+            O.F := nil;
+            if Apply then begin Drop(M); OVDropReg[Nd.Reg] := True; end;
+          end
+          else W(Nd.Reg);
+        onCopyTag:
+          if In_(Nd.X) then
+          begin
+            if OCaptured[Nd.Y] then begin BadR(Nd.X, 'captured'); Exit; end;
+            St.R[Nd.Y] := St.R[Nd.X];
+            if Apply then begin Drop(M); OVDropReg[Nd.Y] := True; end;
+          end
+          else W(Nd.Y);
+        onStoreTag, onLoadKTag: W(Nd.X);
+        onFlush: W(Integer(Nd.Imm));
+        onPropGet:
+          begin
+            if In_(Nd.Reg) then
+            begin
+              I := St.R[Nd.Reg];
+              if ((Nd.Imm and PROP_POLY) <> 0) or (OPropAcc[Nd.PC] <> nil) or (OPropNat[Nd.PC] <> 0) then
+              begin BadR(Nd.Reg, 'get'); Exit; end;
+              E := OICEntry(OPropIC[Nd.PC], (Nd.Imm shr 44) and 7);
+              if (E^.Shape <> St.V[I].Sh) or (OPropShape[Nd.PC] <> St.V[I].Sh) or
+                 ((E^.Depth = 0) and (OPropKind[Nd.PC] <> okPlain)) then
+              begin BadR(Nd.Reg, 'gshape'); Exit; end;
+              if E^.Depth > 0 then
+              begin
+                { a prototype's property: the receiver's shape known (its register is not read) }
+                if Apply then ON[M].Imm := ON[M].Imm or PROP_KNOWN;
+              end
+              else
+              begin
+                S := Integer(Nd.Imm and $FFFFFFFF);
+                if S >= St.V[I].Cap then begin BadR(Nd.Reg, 'gcap'); Exit; end;
+                V := St.V[I].F[S];
+                if Nd.Kind = vkNone then
+                begin
+                  if Apply then
+                    if V >= 0 then Mutate(M, onFlush, vkNone, V, Nd.Y)
+                    else Mutate(M, onStoreTag, vkNone, Nd.Y, Int64(VUndefined));
+                end
+                else if (V >= 0) and (KindOf(V) = Nd.Kind) then
+                begin
+                  if Apply then begin ORepl[M] := V; Drop(M); end;
+                end
+                else if (V >= 0) and (Nd.Kind = vkDbl) and (KindOf(V) = vkInt) then
+                begin
+                  if Apply then Mutate(M, onI2D, vkDbl, V, 0);
+                end
+                else begin BadR(Nd.Reg, 'gkind'); Exit; end;
+              end;
+            end;
+            if Nd.Kind = vkNone then W(Nd.Y);
+          end;
+        onPropSet:
+          begin
+            if (Nd.Y < 0) and In_(-1 - Nd.Y) then begin BadR(-1 - Nd.Y, 'stored'); Exit; end;
+            if In_(Nd.Reg) then
+            begin
+              I := St.R[Nd.Reg];
+              if Nd.Y < 0 then begin BadR(Nd.Reg, 'settag'); Exit; end;
+              if ((Nd.Imm and PROP_POLY) <> 0) or (OPropShape[Nd.PC] <> St.V[I].Sh) then
+              begin BadR(Nd.Reg, 'sshape'); Exit; end;
+              S := Integer(Nd.Imm and $FFFFFFFF);
+              if S >= St.V[I].Cap then begin BadR(Nd.Reg, 'scap'); Exit; end;
+              if (Nd.Imm and PROP_ADD) <> 0 then
+              begin
+                NS := OPropNew[Nd.PC];
+                if (NS = nil) or NS^.IsDict then begin BadR(Nd.Reg, 'dict'); Exit; end;
+                St.V[I].Sh := NS;
+              end;
+              St.V[I].F[S] := Nd.Y;
+              if Apply then
+                if (Nd.Imm and (PROP_ADD or PROP_ICCHK)) = (PROP_ADD or PROP_ICCHK) then
+                begin
+                  ON[M].Op := onVAddChk; ON[M].Kind := vkNone; ON[M].X := -1; ON[M].Y := -1;
+                end
+                else Drop(M);
+            end;
+          end;
+        onArrSet, onUpvSet:
+          begin
+            if (Nd.Y < 0) and In_(-1 - Nd.Y) then begin BadR(-1 - Nd.Y, 'stored'); Exit; end;
+            if (Nd.Op = onArrSet) and In_(Nd.Reg) then begin BadR(Nd.Reg, 'arr'); Exit; end;
+          end;
+        onArrGet:
+          begin
+            if In_(Nd.Reg) then begin BadR(Nd.Reg, 'arr'); Exit; end;
+            W(Nd.Y);
+          end;
+        onUpvGet, onGlobalGet: W(Nd.Y);
+        onEmbed:
+          begin
+            { (its reads held as numbers flushed into the frame first) }
+            for K := Nd.X to Nd.X + Nd.Y - 1 do W(OFS[K].Reg);
+            OEmbedSets(OIns(Integer(Nd.Imm)), ERd, NR, WF, WT);
+            for K := 0 to NR - 1 do
+              if In_(ERd[K]) then begin BadR(ERd[K], 'embed' + IntToStr(Ord(OOpOf(OIns(Integer(Nd.Imm)))))); Exit; end;
+            if WF >= 0 then for R := WF to Min(WT, ORegs - 1) do W(R);
+          end;
+        onUnbox, onEntry, onElemRecv:
+          if In_(Integer(Nd.Imm)) then begin BadR(Integer(Nd.Imm), 'unbox'); Exit; end;
+        onEntryShape:
+          if In_(Integer(Nd.Imm and $FFFFFFFF)) then begin BadR(Integer(Nd.Imm and $FFFFFFFF), 'entry'); Exit; end;
+        onTACache:
+          if In_(OLTC[Integer(Nd.Imm)].R) then begin BadR(OLTC[Integer(Nd.Imm)].R, 'ta'); Exit; end;
+        onCheckHole:
+          if In_(Integer(Nd.Imm)) and Apply then Drop(M);
+        onFactCheck:
+          begin
+            K := Integer(Nd.Imm and $FFFFFFFF);
+            if In_(OFChk[K].R) then
+            begin
+              I := St.R[OFChk[K].R];
+              if (OFChk[K].Shape <> St.V[I].Sh) or not (OFChk[K].Kind in [255, okPlain]) or (OFChk[K].Cap > St.V[I].Cap) then
+              begin BadR(OFChk[K].R, 'fact'); Exit; end;
+              if Apply then Drop(M);
+            end;
+          end;
+        onDVF64:
+          begin
+            if In_(Nd.Reg) then begin BadR(Nd.Reg, 'dv'); Exit; end;
+            if In_(Nd.Reg + 1) then begin BadR(Nd.Reg + 1, 'dv'); Exit; end;
+            if In_(Integer(Nd.Imm shr 8)) then begin BadR(Integer(Nd.Imm shr 8), 'dv'); Exit; end;
+            if (Nd.Imm and 3) = 2 then W(Nd.Reg);
+          end;
+        onTAGet, onTASet, onLength, onMath, onInlGuard:
+          if In_(Nd.Reg) then begin BadR(Nd.Reg, 'op' + IntToStr(Nd.Op)); Exit; end;
+      end;
+    end;
+    { a register the block leaves a number in (OMap, no node writes it: a temporary such as i & 3 that held a copy of
+      one before) holds none }
+    if OB[B].EndMap <> nil then
+      for R := 0 to ORegs - 1 do
+        if OB[B].EndMap[R] >= 0 then W(R);
+    if OB[B].Term = otBr then
+      case OB[B].TermTest of
+        otbTruthyTag, otbTpl:
+          if In_(OB[B].TermX) then begin BadR(OB[B].TermX, 'test'); Exit; end;
+        otbTagCmp:
+          begin
+            if (OB[B].TermX < 0) and In_(-1 - OB[B].TermX) then begin BadR(-1 - OB[B].TermX, 'cmp'); Exit; end;
+            if (OB[B].TermY < 0) and In_(-1 - OB[B].TermY) then begin BadR(-1 - OB[B].TermY, 'cmp'); Exit; end;
+          end;
+      end;
+    if OTermHasFS(B) then
+    begin
+      FS := OB[B].TermFS; FSN := OB[B].TermFSN;
+      Extend(FS, FSN, OB[B].TermPC);
+      OB[B].TermFS := FS; OB[B].TermFSN := FSN;
+      if (OB[B].Term = otBr) and (OB[B].TermTest in [otbTagCmp, otbTruthyTag]) then
+      begin
+        ON[OB[B].TermGuard].FS := FS;
+        ON[OB[B].TermGuard].FSN := FSN;
+      end;
+    end;
+  end;
+  function RunPass: Boolean;
+  var K, B: Integer;
+  begin
+    Abort := False; Bads := 0; NPh := 0; NHeads := 0;
+    SetLength(Outs, OBCount);
+    SetLength(Done, OBCount);
+    for B := 0 to OBCount - 1 do Done[B] := False;
+    for K := 0 to OOrderCount - 1 do
+    begin
+      B := OOrder[K];
+      if Length(OB[B].Preds) = 0 then Empty
+      else if (Length(OB[B].Preds) = 1) and Done[OB[B].Preds[0]] and (OB[OB[B].Preds[0]].RPO < OB[B].RPO) then
+        St := CopyState(Outs[OB[B].Preds[0]])
+      else Merge(B);
+      if Abort then Exit(False);
+      WalkBlock(B);
+      if Abort then Exit(False);
+      Outs[B] := St;
+      St.R := nil; St.V := nil;
+      Done[B] := True;
+    end;
+    FixBack;
+    Result := not Abort;
+  end;
+begin
+  Result := True;
+  SetLength(Saved, ONCount);
+  for N := 0 to ONCount - 1 do Saved[N] := ON[N];
+  SetLength(Dropped, ONCount);
+  SetLength(CandOf, ONCount);
+  for N := 0 to ONCount - 1 do begin Dropped[N] := False; CandOf[N] := -1; end;
+  NC := 0;
+  SetLength(CWhy, 64);
+  for N := 0 to ONCount - 1 do
+    if (Saved[N].Op = onNewObj) and (ON[N].Blk >= 0) and not OCaptured[Saved[N].Reg] and (NC < 64) and
+       (Saved[N].Imm <= 4000) and (OPropShape[Saved[N].PC] <> nil) and not OPropShape[Saved[N].PC]^.IsDict then
+    begin
+      CandOf[N] := NC;
+      CWhy[NC] := '';
+      Inc(NC);
+    end;
+  if NC = 0 then Exit;
+  if NC = 64 then AllC := not QWord(0) else AllC := (QWord(1) shl NC) - 1;
+  Excl := 0;
+  Apply := False;
+  Iter := 0;
+  while (Excl <> AllC) and not RunPass do
+  begin
+    Inc(Iter);
+    if ((Bads and not Excl) = 0) or (Iter > NC) then Excl := AllC
+    else Excl := Excl or Bads;
+  end;
+  Virt := 0;
+  List := '';
+  for N := 0 to ONCount - 1 do
+    if CandOf[N] >= 0 then
+      if (Excl shr CandOf[N]) and 1 = 0 then
+      begin
+        Inc(Virt);
+        if OptLog then List := List + ' v' + IntToStr(Saved[N].PC);
+      end
+      else if OptLog then List := List + ' ' + IntToStr(Saved[N].PC) + ':' + CWhy[CandOf[N]];
+  if OptLog then WriteLn(ErrOutput, 'virt ', OptName(OT), ' allocs ', NC, ' virtual ', Virt, ' passes ', Iter + 1, List);
+  if Virt = 0 then Exit;
+  Apply := True;
+  if not RunPass then Exit(False);
+  { the reads' values in their uses, the dropped nodes out of their blocks }
+  K := Length(ORepl);
+  if K < ONCount then
+  begin
+    SetLength(ORepl, ONCount);
+    for N := K to ONCount - 1 do ORepl[N] := N;
+  end;
+  ORewriteUses;
+  for B := 0 to OBCount - 1 do
+  begin
+    K := 0;
+    for J := 0 to High(OB[B].Nodes) do
+      if (OB[B].Nodes[J] >= Length(Dropped)) or not Dropped[OB[B].Nodes[J]] then
+      begin
+        OB[B].Nodes[K] := OB[B].Nodes[J];
+        Inc(K);
+      end;
+    SetLength(OB[B].Nodes, K);
+  end;
+  for N := 0 to High(Dropped) do if Dropped[N] then ON[N].Blk := -1;
+end;
+
 function OptCompile(Fr: PFrame; PC: Integer): Boolean;
 var Kinds: array of Byte; R, R1, R2, Iter, Attempt: Integer; Grew: Boolean; V: TValue; Code: Pointer; Tbl: PPtrUInt; K: Integer; IC: PPropIC;
   Again: Boolean;
@@ -9465,6 +10280,15 @@ begin
                 end
                 else if (V < DOUBLE_LIMIT) and (OSpec(K) <> vkNone) then OPropVK[K] := vkDbl;
               end;
+            end
+            else if (IC^.PolyCount = 1) and (IC^.Poly0.Depth = 0) and (OSpec(K) <> vkNone) and
+              (OOpOf(OIns(K)) = opGetProp) then
+            begin
+              { the receiver not known now (a loop's object, or one an inlined new made here: new Color(...).limit()'s
+                this): a double when the slot has held one; of an inlined new's object, a number as its guards'
+                feedback says (a failed unbox makes either tagged) }
+              if ODblEntryHas(@IC^.Poly0) then OPropVK[K] := vkDbl
+              else if ONewSiteOf(K, OB_(OIns(K))) >= 0 then OPropVK[K] := OSpec(K);
             end;
           end
           else if OOpOf(OIns(K)) = opGetProp then
@@ -9592,6 +10416,13 @@ begin
   for R := 0 to ORegs - 1 do
     if OB[0].InKinds[R] = vkNone then OB[0].InKinds[R] := vkTag;
   if not OBuildSSA then Exit;
+  OVDescCount := 0;
+  OMatMax := 0;
+  SetLength(OVDropReg, ORegs);
+  for R := 0 to ORegs - 1 do OVDropReg[R] := False;
+  if OptVirt < 0 then
+    if GetEnvironmentVariable('GOCCIA_OPTVIRT') = '0' then OptVirt := 0 else OptVirt := 1;
+  if (OptVirt = 1) and OT^.NoHandlers and not OVirtualize then Exit;
   if not OProfitable then Exit;
   OTruncAdds;
   OTAGroups;
