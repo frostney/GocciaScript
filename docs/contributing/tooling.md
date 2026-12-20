@@ -1,6 +1,6 @@
 # Tooling
 
-<!-- doc-length-limit: 850 -->
+<!-- doc-length-limit: 860 -->
 
 *Auto-formatting, editor configuration, and platform-specific pitfalls for FreePascal development.*
 
@@ -334,6 +334,15 @@ one exit (`if Ready then begin ... end`). `./build.pas listingscan` also runs
 its listing and fails when a return can be reached with the result in more
 than one place (x86 and aarch64).
 
+### FPC Can Compile the Same Source Differently on a CI Runner
+
+In `ci.yml` run 50542432412 one compile left the realm load out of
+`GetFunctionRealm` in the x86_64-win64 `GocciaTest262Runner.exe`, while the
+job's seven other compiles of `Goccia.VM` and every compile of that commit
+elsewhere kept it ([#3027](https://github.com/frostney/GocciaScript/issues/3027)).
+No input or source change explains it, so the `build` job compiles the applications twice and fails when an object
+file differs ([Build System](../build-system.md#ciyml--push-to-main--tags)); rerunning the failed jobs compiles them again.
+
 ### `WideChar in [set]` Allocates
 
 Under `{$mode delphiunicode}` a set test on a `WideChar` (`Ch in ['0'..'9']`)
@@ -657,8 +666,8 @@ JavaScript suite under two tools that answer different questions:
 
 `GOCCIA_VARIANT` gives the build a unit-output directory of its own
 (`build/compiled/targets/testrunner-dev-heaptrc`, or `testrunner-heaptrc` with `--prod`), since FPC does not
-recompile a unit for new options, and `GOCCIA_FPC_FLAGS` comes after
-`build.pas`'s own options, so its flags win. It applies to the engine programs (every application under
+recompile a unit for new options (an engine program's variant has its own prelude snapshot too, so it can build beside
+the plain build), and `GOCCIA_FPC_FLAGS` comes after `build.pas`'s own options, so its flags win. It applies to the engine programs (every application under
 `source/app`) and to `tomlcompliancerunner` and `yamlcompliancerunner`; CI's fault build uses it with `-dGOCCIA_FAULT_INJECTION`
 ([Testing](../testing.md#cli-behavior-tests-ci-integration)). `HEAPTRC=log=FILE` matters: FPC
 3.3.1's heaptrc leaves its report unflushed when stderr is a regular file, so
