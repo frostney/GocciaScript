@@ -77,6 +77,14 @@ test("without ASI a declared type alias's name may be on the line after the keyw
   expect(typeof Id).toBe("undefined");
 });
 
+test("without ASI a declared type alias named from may have its name on the line after the keyword", () => {
+  const from = 1;
+  declare type
+  from = string;
+
+  expect(from).toBe(1);
+});
+
 test("without ASI a declared namespace's name may be on the line after the keyword", () => {
   declare namespace
   Tools {

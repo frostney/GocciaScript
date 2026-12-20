@@ -5,6 +5,9 @@
  * CRLF and LF captures identically.
  */
 
+import { writeFileSync } from "fs";
+import { join } from "path";
+
 import { RUNNER } from "./binaries";
 
 /**
@@ -145,6 +148,26 @@ export function assertSyntaxError(
     throw new Error(
       `${desc} should report fileName ${JSON.stringify(opts.fileName)}, got ${JSON.stringify(json.error.fileName)}`,
     );
+}
+
+/**
+ * The three ways a harness hands one `source` to the loader: on standard
+ * input, and as the files `case.js` and `case.ts`, which this writes into
+ * `dir`. Each entry holds the `stdin` text and the `args` that name the file,
+ * for {@link runLoaderJson} or {@link assertSyntaxError}, and `where` names
+ * the input in a failure message. A later call with the same `dir` replaces
+ * the two files, so one directory serves a whole list of sources.
+ */
+export function sourceInputs(
+  dir: string,
+  source: string,
+): { where: string; stdin: string; args: string[] }[] {
+  const viaFile = ["case.js", "case.ts"].map((name) => {
+    const path = join(dir, name);
+    writeFileSync(path, source);
+    return { where: name, stdin: "", args: [path] };
+  });
+  return [{ where: "stdin", stdin: source, args: [] }, ...viaFile];
 }
 
 /**

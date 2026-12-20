@@ -16,7 +16,10 @@
  * Run: bun run scripts/test-cli-assertions.ts
  */
 
-import { containsLine, normalizeLineEndings } from "./test-cli/assertions";
+import { readFileSync } from "fs";
+import { join } from "path";
+import { containsLine, normalizeLineEndings, sourceInputs } from "./test-cli/assertions";
+import { clean, mkdtemp } from "./test-cli/tmpdir";
 
 let passed = 0;
 
@@ -143,6 +146,37 @@ console.log("normalizeLineEndings() folds captures to LF...");
     containsLine(normalizeLineEndings(["first", "middle", "last"]), "last"),
     "normalized array capture matches its last line",
   );
+}
+
+// -- sourceInputs() ---------------------------------------------------------------
+
+console.log("sourceInputs() hands one source over on stdin, as .js and as .ts...");
+{
+  const dir = mkdtemp("goccia-source-inputs-");
+  try {
+    const source = "let x = 1;\n";
+    const inputs = sourceInputs(dir, source);
+
+    assertEqual(
+      inputs.map((input) => input.where).join(","),
+      "stdin,case.js,case.ts",
+      "three inputs, standard input first",
+    );
+    assertEqual(inputs[0].stdin, source, "standard input carries the source");
+    assertEqual(inputs[0].args.length, 0, "standard input names no file");
+    for (const { where, stdin, args } of inputs.slice(1)) {
+      assertEqual(stdin, "", `${where} leaves standard input empty`);
+      assertEqual(args.join(","), join(dir, where), `${where} is named by its path in the directory`);
+      assertEqual(readFileSync(args[0], "utf8"), source, `${where} holds the source`);
+    }
+
+    // One directory serves a list of sources: each call replaces both files.
+    const replaced = "let y = 2;\n";
+    for (const { where, args } of sourceInputs(dir, replaced).slice(1))
+      assertEqual(readFileSync(args[0], "utf8"), replaced, `a second source replaces ${where}`);
+  } finally {
+    clean(dir);
+  }
 }
 
 console.log(`\ntest-cli assertions: ${passed} assertions passed.`);

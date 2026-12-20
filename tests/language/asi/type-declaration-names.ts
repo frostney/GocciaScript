@@ -1,0 +1,73 @@
+/*---
+description: Under ASI a type alias or an interface may be named as or from, on the keyword's line only
+features: [compat-asi, types-as-comments]
+---*/
+
+// `export` is only valid at module scope, so the exported forms are declared
+// here rather than inside their tests.
+export interface from { a: number }
+
+const afterExportedInterfaceNamedFrom = 1
+
+export interface as { a: number }
+
+const afterExportedInterfaceNamedAs = 2
+
+describe("declarations named as or from under ASI", () => {
+  test("a type alias may be named from", () => {
+    const from = 1
+    type from = string
+    expect(from).toBe(1)
+  })
+
+  test("a type alias may be named as", () => {
+    const as = 2
+    type as = string
+    expect(as).toBe(2)
+  })
+
+  test("an interface may be named from", () => {
+    const from = 3
+    interface from { a: number }
+    expect(from).toBe(3)
+  })
+
+  test("an interface may be named as", () => {
+    const as = 4
+    interface as { a: number }
+    expect(as).toBe(4)
+  })
+
+  test("an exported interface may be named from", () => {
+    expect(afterExportedInterfaceNamedFrom).toBe(1)
+  })
+
+  test("an exported interface may be named as", () => {
+    expect(afterExportedInterfaceNamedAs).toBe(2)
+  })
+})
+
+describe("type before a line break under ASI, then a word that can name a declaration", () => {
+  test("from on the next line is assigned, not taken as an alias's name", () => {
+    const type = 1
+    let from = 3
+    type
+    from = 4
+    expect(from).toBe(4)
+  })
+
+  test("as on the next line is assigned, not taken as an alias's name", () => {
+    const type = 1
+    let as = 3
+    type
+    as = 4
+    expect(as).toBe(4)
+  })
+
+  test("let on the next line starts a declaration of its own", () => {
+    const type = 1
+    type
+    let after = 2
+    expect(after).toBe(2)
+  })
+})

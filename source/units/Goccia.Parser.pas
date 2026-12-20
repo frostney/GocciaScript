@@ -808,8 +808,8 @@ type
     function IsTypeOnlySpecifierModifier: Boolean;
     procedure SkipInterfaceDeclaration;
     procedure SkipBracedBody;
-    function IsTypeDeclaration(
-      const ANextTokens: TTypeTokenSet = [gttIdentifier]): Boolean;
+    function IsTypeDeclaration(const ANextTokens,
+      ALaterLineTokens: TTypeTokenSet): Boolean;
     function IsAmbientDeclarationStart: Boolean;
     procedure SkipAmbientClassExtendsExpression;
     procedure SkipAmbientClass(const AAllowAnonymous: Boolean);
@@ -1059,10 +1059,11 @@ const
     gttBitwiseAndAssign, gttBitwiseOrAssign, gttBitwiseXorAssign,
     gttLeftShiftAssign, gttRightShiftAssign, gttUnsignedRightShiftAssign];
 
-  // The tokens that can name a declaration after `declare` or `export type`:
-  // every word TypeScript takes as an identifier there. `as`, `from`, `static`
-  // and `let` are such words with token types of their own.
-  DECLARED_NAME_TOKENS = [gttIdentifier, gttAs, gttFrom, gttStatic, gttLet];
+  // The tokens that can name a type alias, an interface, a namespace or a
+  // module: every word TypeScript takes as an identifier there. `as`, `from`,
+  // `static` and `let` are such words with token types of their own.
+  DECLARED_NAME_TOKENS: TGocciaTokenTypeSet = [gttIdentifier, gttAs, gttFrom,
+    gttStatic, gttLet];
 
   EXPRESSION_ONLY_TYPE_ARGUMENT_TOKENS: TGocciaTokenTypeSet = [
     gttAnd, gttOr, gttNullishCoalescing, gttNot,
@@ -7713,7 +7714,8 @@ begin
   { a block first: no other statement starts with "{", and the checks below cost a token lookup each }
   if Match(gttLeftBrace) then
     Exit(BlockStatement);
-  if CheckUnescapedIdentifierKeyword(KEYWORD_TYPE) and IsTypeDeclaration then
+  if CheckUnescapedIdentifierKeyword(KEYWORD_TYPE) and
+     IsTypeDeclaration(DECLARED_NAME_TOKENS, [gttIdentifier]) then
   begin
     Line := Peek.StartLine;
     Column := Peek.Column;
@@ -7725,7 +7727,8 @@ begin
     TGocciaEmptyStatement(Result).SetTypeRanges(
       TypeRangesBetween(tsTypeAlias, TypeStart, FCurrent));
   end
-  else if CheckUnescapedIdentifierKeyword(KEYWORD_INTERFACE) and IsTypeDeclaration then
+  else if CheckUnescapedIdentifierKeyword(KEYWORD_INTERFACE) and
+     IsTypeDeclaration(DECLARED_NAME_TOKENS, [gttIdentifier]) then
   begin
     Line := Peek.StartLine;
     Column := Peek.Column;
@@ -8275,14 +8278,20 @@ begin
      not Check(gttEOF) and not HasLineTerminatorBeforePeek then
   begin
     // ES2026 §13.1.1 Static Semantics: Early Errors
-    // A word that strict code reserves is an error wherever the statement
-    // before it ends, unless it starts a declaration. So `declare interface;`
-    // is reported as `interface;` alone is, and not as a missing ';' that
-    // would leave the same error behind it.
+    // `implements`, `interface`, `package`, `private`, `protected` and
+    // `public` are identifier tokens that strict code reserves, so each is an
+    // error wherever the statement before it ends, unless it is `interface`
+    // starting a declaration. So `declare interface;` is reported as
+    // `interface;` alone is, and not as a missing ';' that would leave the
+    // same error behind it. The clause's other three words are not reported
+    // here and get the missing ';': `let` and `static` have token types of
+    // their own, and `yield` is not in the list IsStrictModeReservedKeyword
+    // asks. `static` written with an escape is an identifier token and is
+    // reported.
     if Check(gttIdentifier) and not EffectiveNonStrictModeEnabled and
        IsStrictModeReservedKeyword(Peek.Lexeme) and
        not (CheckUnescapedIdentifierKeyword(KEYWORD_INTERFACE) and
-         IsTypeDeclaration) then
+         IsTypeDeclaration(DECLARED_NAME_TOKENS, [gttIdentifier])) then
       ValidateReservedIdentifierName(Peek, True);
     raise TGocciaSyntaxError.Create('Expected ";" between expressions',
       Peek.StartLine, Peek.Column, FFileName, FSourceLines,
@@ -10805,15 +10814,18 @@ var
   end;
 
   { At the `type` of `export type`: whether a specifier list, a wildcard or
-    an alias follows. A list or a wildcard is told by its first token, on any
-    line; an alias is one where IsTypeDeclaration finds its name. `export
-    type;` has none of the three, and under ASI neither has `export type`
-    with a name on the next line. }
+    an alias follows. A list or a wildcard is told by its first token, and an
+    alias is one where IsTypeDeclaration finds its name. `export type;` has
+    none of the three, and under ASI neither has `export type` with a name
+    on the next line. A list or a wildcard that starts the next line is
+    taken here under ASI too, but the skip that follows ends at the line
+    break: the list is then parsed as a block statement that reads its names
+    as variables, and the wildcard is a SyntaxError. }
   function StartsExportedErasedType: Boolean;
   begin
     Result := CheckNextWithLexicalGoal(gttLeftBrace, glgInputElementDiv) or
       CheckNextWithLexicalGoal(gttStar, glgInputElementDiv) or
-      IsTypeDeclaration(DECLARED_NAME_TOKENS);
+      IsTypeDeclaration(DECLARED_NAME_TOKENS, DECLARED_NAME_TOKENS);
   end;
 
   { Reads only tokens the skip has already consumed, so it lexes nothing
@@ -10953,7 +10965,8 @@ begin
     Exit;
   end;
 
-  if CheckUnescapedIdentifierKeyword(KEYWORD_INTERFACE) and IsTypeDeclaration then
+  if CheckUnescapedIdentifierKeyword(KEYWORD_INTERFACE) and
+     IsTypeDeclaration(DECLARED_NAME_TOKENS, DECLARED_NAME_TOKENS) then
   begin
     ErasedListStart := FCurrent;
     Advance;
@@ -18628,7 +18641,7 @@ end;
 // `abstract`. `declare interface;` names nothing, and under ASI neither does
 // `declare type` before a line break: each is `declare` and a second word on
 // one line, a SyntaxError that erases nothing. `global` has no name to ask
-// for.
+// for: it is a declaration keyword wherever it follows `declare` on its line.
 function TGocciaParser.IsAmbientDeclarationStart: Boolean;
 var
   Next: TGocciaToken;
@@ -18647,7 +18660,7 @@ var
     DeclareIndex := FCurrent;
     try
       Advance;
-      Result := IsTypeDeclaration(ANextTokens);
+      Result := IsTypeDeclaration(ANextTokens, ANextTokens);
     finally
       RewindTo(DeclareIndex);
     end;
@@ -18991,23 +19004,31 @@ end;
 // line, as TypeScript requires: before a line break the word is an identifier
 // and the statement ends there (ES2026 §12.10.1), so `interface` and then
 // `I = 7` on the next line are two statements. A comment that holds a line
-// break counts as one. Without ASI no statement ends at a line break, and the
-// name may be on a later line.
+// break counts as one. Without ASI the name may be on a later line.
 // The other words that are a keyword only before what they declare ask here
 // too: `type` after `export`, and after `declare` also `module` and
-// `namespace` before their name and `abstract` before `class`. ANextTokens
-// holds the tokens that can follow the word on the caller's path.
-function TGocciaParser.IsTypeDeclaration(
-  const ANextTokens: TTypeTokenSet): Boolean;
+// `namespace` before their name and `abstract` before `class`.
+// ANextTokens holds the tokens that can follow the word on its line, and
+// ALaterLineTokens those that can follow it from a later line without ASI.
+// After `declare` or `export` the two are the same. Where the word starts a
+// statement, only an identifier names the declaration from a later line:
+// `as`, `from`, `let` and `static` start a statement of their own there, so
+// `type` and then `let v = 2` stay a read of `type` and a declaration.
+function TGocciaParser.IsTypeDeclaration(const ANextTokens,
+  ALaterLineTokens: TTypeTokenSet): Boolean;
 var
   SavedCurrent: Integer;
+  NextTokenType: TGocciaTokenType;
 begin
   SavedCurrent := FCurrent;
   try
     Advance;
-    Result := (PeekWithLexicalGoal(glgInputElementDiv).TokenType in
-      ANextTokens) and
-      not (FAutomaticSemicolonInsertion and HasLineTerminatorBeforePeek);
+    NextTokenType := PeekWithLexicalGoal(glgInputElementDiv).TokenType;
+    if not HasLineTerminatorBeforePeek then
+      Result := NextTokenType in ANextTokens
+    else
+      Result := not FAutomaticSemicolonInsertion and
+        (NextTokenType in ALaterLineTokens);
   finally
     RewindTo(SavedCurrent);
   end;

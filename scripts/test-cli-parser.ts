@@ -9,7 +9,7 @@ import { $ } from "bun";
 import { realpathSync, writeFileSync } from "fs";
 import { join, resolve } from "path";
 import { RUNNER, TESTRUNNER } from "./test-cli/binaries";
-import { assertSyntaxError, containsLine, normalizeLineEndings, runLoaderJson } from "./test-cli/assertions";
+import { assertSyntaxError, containsLine, normalizeLineEndings, runLoaderJson, sourceInputs } from "./test-cli/assertions";
 import { clean, mkdtemp } from "./test-cli/tmpdir";
 
 // -- Error display (SyntaxError with caret and suggestion) ----------------------
@@ -3037,30 +3037,19 @@ console.log("interface or type before a line break under ASI...");
 
   const tmp = mkdtemp("goccia-interface-line-break-");
   try {
-    // Each source is read from standard input, from a `.js` file and from a
-    // `.ts` file.
-    const inputs = (source: string) => {
-      const viaFile = ["case.js", "case.ts"].map((name) => {
-        const path = join(tmp, name);
-        writeFileSync(path, source);
-        return { where: name, stdin: "", args: [path] };
-      });
-      return [{ where: "stdin", stdin: source, args: [] as string[] }, ...viaFile];
-    };
-
     for (const { desc, source, line, column } of rejected)
-      for (const { where, stdin, args } of inputs(source))
+      for (const { where, stdin, args } of sourceInputs(tmp, source))
         assertSyntaxError(stdin, `${desc} (${where})`, ["--compat-asi", ...args],
           { messageIncludes: reservedWord, line, column });
 
     for (const flags of [["--compat-asi"], ["--compat-asi", "--compat-non-strict-mode"]])
-      for (const { where, stdin, args } of inputs(exportedSource))
+      for (const { where, stdin, args } of sourceInputs(tmp, exportedSource))
         assertSyntaxError(stdin,
           `export interface with its name on the next line (${where}, ${flags.join(" ")})`,
           [...flags, ...args], { messageIncludes: exportMessage, line: 1, column: 8 });
 
     for (const { desc, source, flags, output } of accepted)
-      for (const { where, stdin, args } of inputs(source)) {
+      for (const { where, stdin, args } of sourceInputs(tmp, source)) {
         const label = `${desc} (${where})`;
         const res = runLoaderJson(stdin, [...flags, ...args]);
         if (res.exitCode !== 0 || res.json.ok !== true)
@@ -3081,15 +3070,21 @@ console.log("declare and export type before what they declare...");
   // `abstract` are declaration keywords only before what they declare: a name,
   // or `class` after `abstract`. After `export`, `type` is one before a name,
   // a `{` or a `*`. Under ASI the name or the `class` has to be on the keyword's
-  // line, as in TypeScript. Anywhere else `declare` is an identifier with a
-  // second word on its line, and `export` has nothing to export: a SyntaxError
-  // in strict and non-strict code alike, so nothing after it is erased. In
-  // strict code `interface` is a reserved word (ES2026 §13.1.1), and the second
-  // word is reported as `interface;` alone is.
+  // line, as in TypeScript. Where one of these words starts no declaration,
+  // `declare` is an identifier with a second word on its line, and `export`
+  // has nothing to export: a SyntaxError in strict and non-strict code alike,
+  // so nothing after it is erased. In strict code `interface` is a reserved
+  // word (ES2026 §13.1.1), and the second word is reported as `interface;`
+  // alone is.
+  // A name is an identifier or one of `as`, `from`, `let` and `static`, at
+  // the start of a statement, after `declare` and after `export` alike; `enum`
+  // and `class` name nothing.
   // The declarations that run are in tests/language/asi/
-  // ambient-declaration-names.ts and exported-type-alias-names.ts, and, without
-  // ASI, in tests/language/types-as-comments/ambient-declarations.js and
-  // import-export-type.js.
+  // ambient-declaration-names.ts, exported-type-alias-names.ts and
+  // type-declaration-names.ts, and, without ASI, in tests/language/
+  // types-as-comments/ambient-declarations.js, import-export-type.js and
+  // type-declaration-names.ts. The ones named `let` or `static` are in the
+  // two type-declaration-names.ts files under tests/language/non-strict-mode.
   const reservedWord = (word: string) =>
     `Strict mode code must not use reserved word '${word}' as an identifier`;
   const twoWords = 'Expected ";" between expressions';
@@ -3147,6 +3142,60 @@ console.log("declare and export type before what they declare...");
       message: twoWords,
       line: 2,
       column: 9,
+    },
+    // `enum` and `class` name no declaration, so `type` and `interface` before
+    // one are identifiers with a second word on their line, and `export` has
+    // nothing to export.
+    {
+      desc: "a type alias named enum",
+      source: 'type enum = string;\nconsole.log("after");\n',
+      message: twoWords,
+      line: 1,
+      column: 6,
+    },
+    {
+      desc: "a type alias named class",
+      source: 'type class = string;\nconsole.log("after");\n',
+      message: twoWords,
+      line: 1,
+      column: 6,
+    },
+    {
+      desc: "an interface named enum",
+      source: 'interface enum {}\nconsole.log("after");\n',
+      message: reservedWord("interface"),
+      line: 1,
+      column: 1,
+    },
+    {
+      desc: "an interface named class",
+      source: 'interface class {}\nconsole.log("after");\n',
+      message: reservedWord("interface"),
+      line: 1,
+      column: 1,
+    },
+    {
+      desc: "an exported interface named enum",
+      source: 'export interface enum {}\nconsole.log("after");\n',
+      message: nothingToExport,
+      line: 1,
+      column: 8,
+    },
+    {
+      desc: "an exported interface named class",
+      source: 'export interface class {}\nconsole.log("after");\n',
+      message: nothingToExport,
+      line: 1,
+      column: 8,
+    },
+    // `static` names a declaration only on the keyword's line. On the next
+    // line it starts a statement of its own, where strict code reserves it.
+    {
+      desc: "static on the line after type",
+      source: 'const type = 1;\ntype\nstatic = 4;\nconsole.log("after");\n',
+      message: reservedWord("static"),
+      line: 3,
+      column: 1,
     },
     {
       desc: "export type before a semicolon",
@@ -3409,9 +3458,13 @@ console.log("declare and export type before what they declare...");
     },
   ] as const;
 
-  // A word that strict code reserves, on the line of the expression before it,
-  // is reported as the reserved word unless it starts a declaration, where the
-  // missing semicolon is the error.
+  // On the line of the expression before it, `implements`, `interface`,
+  // `package`, `private`, `protected` or `public` is reported in strict code
+  // as the reserved word, unless it is `interface` starting a declaration,
+  // where the missing semicolon is the error. The other three words ES2026
+  // §13.1.1 reserves there, `let`, `static` and `yield`, are reported as the
+  // missing semicolon; `static` written with an escape is an identifier token
+  // and is reported as the reserved word.
   const afterAnExpression = [
     {
       desc: "interface after an expression on its line",
@@ -3424,6 +3477,60 @@ console.log("declare and export type before what they declare...");
       source: 'let x = 1;\nx package;\nconsole.log("after");\n',
       flags: [],
       message: reservedWord("package"),
+    },
+    {
+      desc: "implements after an expression on its line",
+      source: 'let x = 1;\nx implements;\nconsole.log("after");\n',
+      flags: [],
+      message: reservedWord("implements"),
+    },
+    {
+      desc: "private after an expression on its line",
+      source: 'let x = 1;\nx private;\nconsole.log("after");\n',
+      flags: [],
+      message: reservedWord("private"),
+    },
+    {
+      desc: "protected after an expression on its line",
+      source: 'let x = 1;\nx protected;\nconsole.log("after");\n',
+      flags: [],
+      message: reservedWord("protected"),
+    },
+    {
+      desc: "public after an expression on its line",
+      source: 'let x = 1;\nx public;\nconsole.log("after");\n',
+      flags: [],
+      message: reservedWord("public"),
+    },
+    {
+      desc: "let after an expression on its line",
+      source: 'let x = 1;\nx let;\nconsole.log("after");\n',
+      flags: [],
+      message: twoWords,
+    },
+    {
+      desc: "static after an expression on its line",
+      source: 'let x = 1;\nx static;\nconsole.log("after");\n',
+      flags: [],
+      message: twoWords,
+    },
+    {
+      desc: "yield after an expression on its line",
+      source: 'let x = 1;\nx yield;\nconsole.log("after");\n',
+      flags: [],
+      message: twoWords,
+    },
+    {
+      desc: "static written with an escape after an expression on its line",
+      source: 'let x = 1;\nx st\\u0061tic;\nconsole.log("after");\n',
+      flags: [],
+      message: reservedWord("static"),
+    },
+    {
+      desc: "an interface declaration named as after an expression on its line",
+      source: 'let x = 1;\nx interface as { a: number }\nconsole.log("after");\n',
+      flags: [],
+      message: twoWords,
     },
     {
       desc: "an interface declaration after an expression on its line",
@@ -3453,35 +3560,24 @@ console.log("declare and export type before what they declare...");
 
   const tmp = mkdtemp("goccia-declare-name-");
   try {
-    // Each source is read from standard input, from a `.js` file and from a
-    // `.ts` file.
-    const inputs = (source: string) => {
-      const viaFile = ["case.js", "case.ts"].map((name) => {
-        const path = join(tmp, name);
-        writeFileSync(path, source);
-        return { where: name, stdin: "", args: [path] };
-      });
-      return [{ where: "stdin", stdin: source, args: [] as string[] }, ...viaFile];
-    };
-
     for (const flags of [[], ["--compat-asi"]])
       for (const { desc, source, message, line, column } of nothingDeclared)
-        for (const { where, stdin, args } of inputs(source))
+        for (const { where, stdin, args } of sourceInputs(tmp, source))
           assertSyntaxError(stdin, `${desc} (${where}, ${flags.join(" ") || "no flags"})`,
             [...flags, ...args], { messageIncludes: message, line, column });
 
     for (const { desc, source, message, line, column } of onTheNextLine)
-      for (const { where, stdin, args } of inputs(source))
+      for (const { where, stdin, args } of sourceInputs(tmp, source))
         assertSyntaxError(stdin, `${desc} (${where})`, ["--compat-asi", ...args],
           { messageIncludes: message, line, column });
 
     for (const { desc, source, flags, line } of nonStrict)
-      for (const { where, stdin, args } of inputs(source))
+      for (const { where, stdin, args } of sourceInputs(tmp, source))
         assertSyntaxError(stdin, `${desc} (${where})`, [...flags, ...args],
           { messageIncludes: twoWords, line, column: 9 });
 
     for (const { desc, source, flags, message } of afterAnExpression)
-      for (const { where, stdin, args } of inputs(source))
+      for (const { where, stdin, args } of sourceInputs(tmp, source))
         assertSyntaxError(stdin, `${desc} (${where})`, [...flags, ...args],
           { messageIncludes: message, line: 2, column: 3 });
   } finally {
