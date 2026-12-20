@@ -4,7 +4,14 @@
 The applications (source/app/*.dpr) run on the engine, which embeds its compiled
 preludes: only build.pas builds them, all in one serial run (they share the
 generated prelude sources), alongside the compiler pool that builds the Pascal
-tests and compliance runners."""
+tests and compliance runners.
+
+A second build.pas run compiles the applications again at the same time, as the
+variant Repro in unit directories of its own, and every object file the two
+compile for an application must be the same: one compile of FPC on a CI runner
+once dropped an instruction that seven other compiles of the same unit in that
+job kept, and no compile of the same source elsewhere reproduced it (#3027).
+A build whose two compiles differ fails here, before anything is uploaded."""
 
 import os
 
@@ -16,6 +23,11 @@ import subprocess
 import sys
 import tempfile
 import time
+
+# The second compile of the applications: build.pas's GOCCIA_VARIANT, which
+# gives it its own unit directories ("<target>-repro..."), prelude snapshot and
+# executables (GocciaRunnerRepro); nothing stages those executables.
+REPRO_VARIANT = "Repro"
 
 
 def build_target(source):
@@ -59,6 +71,35 @@ def write_version_include(root):
     temp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
     temp.write_text(text, encoding="utf-8")
     os.replace(temp, path)
+
+
+def compare_compiles(targets, variant, count):
+    """Pairs each target unit directory the variant's build compiled with the
+    plain build's ("runner-repro-x86_64-win64" with "runner-x86_64-win64") and
+    returns a line for each object file the two do not have alike. The host
+    builds of a cross build ("-host") only make its prelude snapshot, which
+    reaches the target's objects, so only the target directories count."""
+    token = "-" + variant.lower()
+    problems, compared = [], 0
+    pairs = [(d.with_name(d.name.replace(token, "", 1)), d)
+             for d in sorted(targets.iterdir() if targets.is_dir() else [])
+             if token in d.name and not d.name.endswith("-host")]
+    if len(pairs) != count:
+        problems.append(f"expected {count} application unit directories from the {variant} build "
+                        f"in {targets}, found {len(pairs)}")
+    for plain, repro in pairs:
+        first = {f.name: f for f in plain.glob("*.o")} if plain.is_dir() else {}
+        second = {f.name: f for f in repro.glob("*.o")}
+        if not second:
+            problems.append(f"{repro} holds no object files")
+        for name in sorted(first.keys() | second.keys()):
+            if name not in first or name not in second:
+                problems.append(f"{name} is in only one of {plain} and {repro}")
+            elif first[name].read_bytes() != second[name].read_bytes():
+                problems.append(f"{plain / name} differs from {repro / name}")
+            else:
+                compared += 1
+    return problems, compared
 
 
 def main():
@@ -157,11 +198,13 @@ def main():
         print(message, flush=True)
         return result.returncode
 
-    def build_applications():
+    def build_applications(variant=None):
         started = time.monotonic()
-        log = logs / "applications.log"
+        log = logs / (f"applications-{variant.lower()}.log" if variant else "applications.log")
         env = dict(os.environ, FPC_TARGET_CPU=args.cpu, FPC_TARGET_OS=args.os,
                    GOCCIA_FPC_FLAGS=" ".join(flags))
+        if variant:
+            env["GOCCIA_VARIANT"] = variant
         if args.os == "darwin":
             # instantfpc compiles build.pas itself for the host first; on a
             # macOS runner whose linker finds no libc outside the SDK (macOS
@@ -170,23 +213,45 @@ def main():
                 part for part in (os.environ.get("INSTANTFPCOPTIONS", ""), *flags) if part)
         command = [str(root / "build.pas"), "--prod",
                    *[build_target(source) for source in entrypoints]]
+        if variant:
+            # build.pas's shebang compiles it into the one "build/instantfpc
+            # cache" (with -B, every run): the second run has a cache of its own
+            command = ["instantfpc", "-B", f"--set-cache={build / f'instantfpc cache {variant.lower()}'}",
+                       f"-Fu{root / 'source/shared'}", *command]
         with log.open("w") as output:
             result = subprocess.run(command, cwd=root, env=env, stdout=output,
                                     stderr=subprocess.STDOUT)
-        message = (f"{len(entrypoints)} applications through build.pas: "
+        message = (f"{len(entrypoints)} applications through build.pas"
+                   f"{f' ({variant})' if variant else ''}: "
                    f"{time.monotonic() - started:.1f}s, exit {result.returncode}")
         if result.returncode:
             message += "\n" + log.read_text(errors="replace")
         print(message, flush=True)
         return result.returncode
 
-    print(f"Building {len(entrypoints)} applications, {len(tests)} Pascal tests and "
-          f"{len(compliance)} compliance runners with {args.jobs} compiler processes", flush=True)
+    print(f"Building {len(entrypoints)} applications twice, {len(tests)} Pascal tests and "
+          f"{len(compliance)} compliance runners with {args.jobs} compiler processes and one "
+          f"for the second build of the applications", flush=True)
     started = time.monotonic()
-    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+    # the second build runs beside the pool, so the tests keep the workers
+    # they had; it overlaps the first build, which the tests leave alone once
+    # they are done
+    with ThreadPoolExecutor(max_workers=1) as second, ThreadPoolExecutor(max_workers=args.jobs) as pool:
         applications = pool.submit(build_applications)
+        again = second.submit(build_applications, REPRO_VARIANT)
         results = list(pool.map(compile_program, sources))
         results.append(applications.result())
+        results.append(again.result())
+    if results[-2:] == [0, 0]:
+        problems, compared = compare_compiles(build / "compiled/targets", REPRO_VARIANT, len(entrypoints))
+        if problems:
+            print("The two compiles of the applications differ, so FPC compiled the same source with the same "
+                  "options to different code in one of them (#3027); rerun the build:\n  "
+                  + "\n  ".join(problems), flush=True)
+            results.append(1)
+        else:
+            print(f"Both compiles of the {len(entrypoints)} applications made the same {compared} "
+                  f"object files", flush=True)
     failures = sum(result != 0 for result in results)
     print(f"Built {len(entrypoints) + len(sources)} programs in {time.monotonic() - started:.1f}s; "
           f"{failures} failed", flush=True)

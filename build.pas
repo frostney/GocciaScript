@@ -107,6 +107,29 @@ begin
   Result := FormatDateTime('yyyy-mm-dd', Now);
 end;
 
+{ APath's temporary file, this process's own: a build.pas running beside it writes another }
+function TemporaryPathFor(const APath: string): string;
+begin
+  Result := APath + '.' + IntToStr(GetProcessID) + '.tmp';
+end;
+
+{ Renames ATemp to APath, replacing it: a compiler reading APath meanwhile sees the old file or the new one, never half
+  of one }
+procedure MoveIntoPlace(const ATemp, APath: string);
+begin
+  { RenameFile does not replace an existing file on Windows }
+  if not RenameFile(ATemp, APath) then
+  begin
+    DeleteFile(APath);
+    if not RenameFile(ATemp, APath) then
+    begin
+      DeleteFile(ATemp);
+      WriteLn('Could not write ', APath);
+      Halt(1);
+    end;
+  end;
+end;
+
 { written only when its text changes, through a file of this process's own renamed into place: parallel builds
   (scripts, CI's compile-programs.py) compile while another build.pas writes it, and an unchanged include then
   neither rebuilds units nor leaves a compiler reading a half-written file }
@@ -132,7 +155,7 @@ begin
       Old.Free;
     end;
   end;
-  Temp := Path + '.' + IntToStr(GetProcessID) + '.tmp';
+  Temp := TemporaryPathFor(Path);
   AssignFile(F, Temp);
   Rewrite(F);
   try
@@ -140,17 +163,7 @@ begin
   finally
     CloseFile(F);
   end;
-  { RenameFile does not replace an existing file on Windows }
-  if not RenameFile(Temp, Path) then
-  begin
-    DeleteFile(Path);
-    if not RenameFile(Temp, Path) then
-    begin
-      DeleteFile(Temp);
-      WriteLn('Could not write ', Path);
-      Halt(1);
-    end;
-  end;
+  MoveIntoPlace(Temp, Path);
 end;
 
 procedure PrintVersion(const AVersion, ACommit, ABuildDate: string);
@@ -777,11 +790,14 @@ begin
   Result := 'build' + DirectorySeparator + 'engine' + DirectorySeparator + 'gen';
 end;
 
-{ Writes AText to AFile unless it already holds it; True when it changed }
+{ Writes AText to AFile unless it already holds it; True when it changed. It goes through MoveIntoPlace: two build.pas
+  runs at once (CI's compile-programs.py builds the applications twice) write the same generated files while the
+  other's compiler reads them }
 function WriteIfChanged(const AFile, AText: string): Boolean;
 var
   Old: TStringList;
   Lines: TStringList;
+  Temp: string;
 begin
   Result := True;
   if FileExists(AFile) then
@@ -796,13 +812,15 @@ begin
   end;
   if not Result then
     Exit;
+  Temp := TemporaryPathFor(AFile);
   Lines := TStringList.Create;
   try
     Lines.Text := AText;
-    Lines.SaveToFile(AFile);
+    Lines.SaveToFile(Temp);
   finally
     Lines.Free;
   end;
+  MoveIntoPlace(Temp, AFile);
 end;
 
 { The test262 corrections (scripts/test262-patches/*.patch, in name order) as TEST262_CORRECTIONS, the
@@ -906,11 +924,21 @@ begin
   end;
 end;
 
+{ '-' and the variant's name for a GOCCIA_VARIANT build (BuildEngineProgram), '' otherwise. A variant has its own unit
+  directories, prelude snapshot and snapshot file, so it can build while the plain build of the same program runs, as
+  CI's compile-programs.py does (#3027). }
+function GocciaVariantSuffix: string;
+begin
+  Result := LowerCase(LocaleEnvironmentVariable('GOCCIA_VARIANT'));
+  if Result <> '' then
+    Result := '-' + Result;
+end;
+
 { Each engine program's own prelude snapshot: a program that installs the host's preludes (the apps) compiles more of
   them than the bare engine (goccia), so they cannot share one }
 function GocciaSnapshotDirectory(const ATarget: string): string;
 begin
-  Result := 'build' + DirectorySeparator + 'engine' + DirectorySeparator + 'snapshot-' + ATarget;
+  Result := 'build' + DirectorySeparator + 'engine' + DirectorySeparator + 'snapshot-' + ATarget + GocciaVariantSuffix;
 end;
 
 { an empty snapshot until the program has made one }
@@ -1145,7 +1173,7 @@ var
   Text: TStringBuilder;
   K: Integer;
 begin
-  Snap := 'build' + DirectorySeparator + 'engine' + DirectorySeparator + 'snap.bin';
+  Snap := 'build' + DirectorySeparator + 'engine' + DirectorySeparator + 'snap' + GocciaVariantSuffix + '.bin';
   Empty := 'build' + DirectorySeparator + 'engine' + DirectorySeparator + 'snap-empty.js';
   WriteIfChanged(Empty, 'const x = 0;' + LineEnding);
   { the benchmark runner fails a file without benchmarks: its run measures one, as briefly as the settings allow }
@@ -1364,8 +1392,7 @@ begin
   UnitDir := TargetUnitOutputDirectory(ATarget);
   if BuildMode <> bmProd then
     UnitDir := UnitDir + '-dev';
-  if Variant <> '' then
-    UnitDir := UnitDir + '-' + LowerCase(Variant);
+  UnitDir := UnitDir + GocciaVariantSuffix;
   { ICU linked in or not changes what ICU.pas compiles to, and FPC does not recompile a unit for a new define }
   if WasmICUDirectory <> '' then
   begin
