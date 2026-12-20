@@ -40,11 +40,12 @@ enumerable keys it has and their values, `cause` where the expected error has on
   Vitest leave it out as well.
 - **A failed `toEqual` or `toStrictEqual` whose two sides print alike lists it.** Because the equality compares
   which own enumerable keys an error has, `e.name = "Error"` makes an error unequal to one that inherits the same
-  name. The library prints both sides, and when the two texts are the same and a side holds an error with such a
-  property, it prints them again with those properties listed (`displayFull`):
-  `Expected Error: boom { name: 'Error' } to equal Error: boom`. The second printing reads the values again, so
-  when it raises, as a getter that throws on its second read makes it, the first texts stand. A negated matcher
-  fails on two equal values, which print alike by nature, so it prints once.
+  name. The library prints both sides, and when the two texts are the same and one of them holds an error with such
+  a property, it prints them again with those properties listed (`displayFull`):
+  `Expected Error: boom { name: 'Error' } to equal Error: boom`. An error inside a part that was left out because
+  it cannot be printed is not in the text and does not count. The second printing reads the values again, so when
+  it raises, as a getter that throws on its second read makes it, the first texts stand. A negated matcher fails
+  on two equal values, which print alike by nature, so it prints once.
 - **Each printing has its own policy.** A getter read while a message is built can run an assertion that prints a
   message of its own. Whether own names are listed belongs to one printing (`SHOWING` in `prelude/console.js`) and
   is put back when a printing inside it ends, in either direction.

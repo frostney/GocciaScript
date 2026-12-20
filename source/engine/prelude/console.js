@@ -158,10 +158,13 @@
     const head = m === '' ? n : n + ': ' + m;
     if (depth >= DEPTH) return { text: head, multi: false };
     const entries = [];
+    // a part that cannot be printed is left out together with what it counted (SHOWING.hidden): only a heading the
+    // message prints may ask for the second printing
     const add = (label, v) => {
       if (v === UNREADABLE) return;
+      const counted = SHOWING.hidden;
       let text;
-      try { text = render(v, true, depth + 1, false).text; } catch { return; }
+      try { text = render(v, true, depth + 1, false).text; } catch { SHOWING.hidden = counted; return; }
       append(entries, label + ': ' + text);
     };
     const keys = ObjectKeys(e);

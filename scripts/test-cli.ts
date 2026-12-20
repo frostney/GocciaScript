@@ -4765,6 +4765,16 @@ console.log("Assertion failure text...");
           "Expected { e: Error: boom, x: 1 } to strictly equal { e: Error: boom, x: 1 }",
         ],
         [
+          "print alike, an own name inside a property that cannot be printed: printed once",
+          "class A {} class B {} let reads = 0; const a = Object.defineProperty(new A(), 'x', { enumerable: true, get() { return ++reads; } }); a.e = Object.assign(boom(), { omitted: { nested: ownName(), get bad() { throw new Error('bad'); } } }); expect(a).toStrictEqual(Object.assign(new B(), { x: 1, e: boom() }));",
+          "Expected { x: 1, e: Error: boom } to strictly equal { x: 1, e: Error: boom }",
+        ],
+        [
+          "print alike, an own name inside a cause that cannot be printed: printed once",
+          "class A {} class B {} let reads = 0; const a = Object.defineProperty(new A(), 'x', { enumerable: true, get() { return ++reads; } }); a.e = new Error('boom', { cause: { nested: ownName(), get bad() { throw new Error('bad'); } } }); expect(a).toStrictEqual(Object.assign(new B(), { x: 1, e: boom() }));",
+          "Expected { x: 1, e: Error: boom } to strictly equal { x: 1, e: Error: boom }",
+        ],
+        [
           "differ in an own name, a getter prints a pair of its own",
           "const a = { get trigger() { try { expect(ownName()).toEqual(boom()); } catch {} return 1; }, e: ownName() }; expect(a).toEqual({ trigger: 1, e: boom() });",
           "Expected { trigger: 1, e: Error: boom { name: 'Error' } } to equal { trigger: 1, e: Error: boom }",
