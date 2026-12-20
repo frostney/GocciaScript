@@ -470,11 +470,23 @@ with tempfile.TemporaryDirectory(prefix="goccia-build-check-") as directory:
         for run_index in range(RACE_RUNS):
             (race_root / f"source/shared/Race{run_index}.Test.pas").write_text(
                 f"program Race{run_index}; begin end.\n")
-        launches = [subprocess.Popen([str(tool), "tests", f"--test=Race{run_index}"], cwd=race_root, env=env,
-                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-                    for run_index in range(RACE_RUNS)]
-        for run_index, launch in enumerate(launches):
-            output = launch.communicate(timeout=120)[0]
+        launches = []
+        try:
+            for run_index in range(RACE_RUNS):
+                # its own process group, so cleanup also reaches the compiler it started
+                launches.append(subprocess.Popen(
+                    [str(tool), "tests", f"--test=Race{run_index}"], cwd=race_root, env=env,
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True))
+            outputs = [launch.communicate(timeout=120)[0] for launch in launches]
+        finally:
+            # a launch, wait or timeout that failed leaves no run writing into the fixture while it is removed
+            for launch in launches:
+                try:
+                    os.killpg(launch.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                launch.wait()
+        for run_index, (launch, output) in enumerate(zip(launches, outputs)):
             assert launch.returncode == 0, (race_round, run_index, output)
             assert (race_root / f"build/compiled/tests/source/shared/Race{run_index}.Test/compiler-identity.txt"
                     ).exists(), (race_round, run_index, output)
