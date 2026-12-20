@@ -296,6 +296,85 @@ describe("error equality", () => {
   });
 });
 
+// A function is not a shape and a shape names no key of one: vitest's
+// subsetEquality takes an object for a shape and its hasPropertyInObject looks
+// at objects only. Pinned per kind of function because the engine once matched
+// a function like a plain object with the same keys.
+describe("toMatchObject with a function", () => {
+  const withKey = () => {
+    const f = () => {};
+    f.x = 1;
+    return f;
+  };
+
+  test("a received function does not match by its own key", () => {
+    expect(withKey()).not.toMatchObject({ x: 1 });
+    expect(() => expect(withKey()).toMatchObject({ x: 1 })).toThrow(Error);
+  });
+
+  test("a received function does not match by its name", () => {
+    const named = () => {};
+    expect(named).not.toMatchObject({ name: "named" });
+  });
+
+  test("a class does not match by a static field, own or inherited", () => {
+    class Base {
+      static x = 1;
+    }
+    class Derived extends Base {}
+    expect(Base).not.toMatchObject({ x: 1 });
+    expect(Derived).not.toMatchObject({ x: 1 });
+  });
+
+  test("a bound, an async and a generator function do not match by their own key", () => {
+    const bound = (() => {}).bind(null);
+    bound.x = 1;
+    const asyncFn = async () => {};
+    asyncFn.x = 1;
+    const generator = { *g() {} }.g;
+    generator.x = 1;
+    expect(bound).not.toMatchObject({ x: 1 });
+    expect(asyncFn).not.toMatchObject({ x: 1 });
+    expect(generator).not.toMatchObject({ x: 1 });
+  });
+
+  test("a Proxy of a function does not match by its own key", () => {
+    expect(new Proxy(withKey(), {})).not.toMatchObject({ x: 1 });
+  });
+
+  test("a received function matches a shape without keys", () => {
+    expect(withKey()).toMatchObject({});
+    expect({ f: withKey() }).toMatchObject({ f: {} });
+  });
+
+  test("a received function matches through an asymmetric matcher", () => {
+    expect(withKey()).toMatchObject(expect.objectContaining({ x: 1 }));
+    expect({ m() {} }).toMatchObject({ m: expect.any(Function) });
+  });
+
+  test("an expected function matches only itself", () => {
+    const f = withKey();
+    expect(f).toMatchObject(f);
+    expect(f).not.toMatchObject(withKey());
+    expect({ x: 1 }).not.toMatchObject(f);
+    expect({ x: 1 }).not.toMatchObject(() => {});
+  });
+
+  test("a nested function matches by identity", () => {
+    const f = withKey();
+    expect({ f, other: 1 }).toMatchObject({ f });
+    expect([f]).toMatchObject([f]);
+  });
+
+  test("a nested function does not match a shape or another function", () => {
+    expect({ f: withKey() }).not.toMatchObject({ f: { x: 1 } });
+    expect({ f: withKey() }).not.toMatchObject({ f: withKey() });
+    expect({ f: { x: 1 } }).not.toMatchObject({ f: withKey() });
+    expect([withKey()]).not.toMatchObject([{ x: 1 }]);
+    expect([withKey()]).not.toMatchObject([withKey()]);
+  });
+});
+
 describe("asymmetric matchers", () => {
   test("expect.any / expect.anything", () => {
     expect({ id: "x", n: 3 }).toEqual({ id: expect.any(String), n: expect.any(Number) });
