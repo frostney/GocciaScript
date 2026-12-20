@@ -18860,6 +18860,13 @@ begin
     Result := AStatement;
 end;
 
+// At `type` or `interface`: whether the word starts a declaration, which it
+// does when a name follows. Under ASI the name has to be on the keyword's
+// line, as TypeScript requires: before a line break the word is an identifier
+// and the statement ends there (ES2026 §12.10.1), so `interface` and then
+// `I = 7` on the next line are two statements. A comment that holds a line
+// break counts as one. Without ASI no statement ends at a line break, and the
+// name may be on a later line.
 function TGocciaParser.IsTypeDeclaration: Boolean;
 var
   SavedCurrent: Integer;
@@ -18867,7 +18874,8 @@ begin
   SavedCurrent := FCurrent;
   try
     Advance;
-    Result := CheckWithLexicalGoal(gttIdentifier, glgInputElementDiv);
+    Result := CheckWithLexicalGoal(gttIdentifier, glgInputElementDiv) and
+      not (FAutomaticSemicolonInsertion and HasLineTerminatorBeforePeek);
   finally
     RewindTo(SavedCurrent);
   end;
