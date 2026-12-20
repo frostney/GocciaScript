@@ -465,12 +465,16 @@
         return out;
       }
       if (isError(v)) {
-        let name = v.name;
-        name = name === undefined ? 'Error' : String(name);
-        const Ctor = ObjectPrototypeHasOwnProperty(ERROR_TYPES, name) ? ERROR_TYPES[name] : Error;
-        const hasMessage = getOwnPropertyDescriptor(v, 'message') !== undefined;
-        const message = hasMessage ? String(v.message) : undefined;
-        out = hasMessage ? new Ctor(message) : new Ctor();
+        // HTML StructuredSerializeInternal, the [[ErrorData]] steps. The name is what Get returns, compared as it
+        // is: one of the seven names as a string selects that constructor, and every other value, a non-string
+        // included, selects Error (no conversion runs on it). The message comes from the error's own property
+        // descriptor, after the name: ToString of a data property's value (a template literal: a Symbol is a
+        // TypeError), and none for an accessor, whose getter is not called, or where there is no own property
+        const name = v.name;
+        const Ctor = typeof name === 'string' && ObjectPrototypeHasOwnProperty(ERROR_TYPES, name) ? ERROR_TYPES[name] : Error;
+        const messageDesc = getOwnPropertyDescriptor(v, 'message');
+        const hasMessage = messageDesc !== undefined && ObjectPrototypeHasOwnProperty(messageDesc, 'value');
+        out = hasMessage ? new Ctor(`${messageDesc.value}`) : new Ctor();
         const stack = v.stack;
         if (typeof stack === 'string') defineProperty(out, 'stack', { __proto__: null, value: stack, writable: true, enumerable: false, configurable: true });
         MapPrototypeSet(memory, v, out);
