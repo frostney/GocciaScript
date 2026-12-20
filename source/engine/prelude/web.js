@@ -10,7 +10,7 @@
   const getOwnPropertyDescriptor = Object.getOwnPropertyDescriptor;
   const getPrototypeOf = Object.getPrototypeOf;
   const setPrototypeOf = Object.setPrototypeOf;
-  const ownKeys = Reflect.ownKeys;
+  const ObjectKeys = Object.keys;
   const apply = Reflect.apply;
   const reflectConstruct = Reflect.construct;
   const protoFrom = n.protoFrom;
@@ -499,13 +499,15 @@
         out = {};
         MapPrototypeSet(memory, v, out);
       }
-      const keys = ownKeys(v);
+      // HTML StructuredSerializeInternal, the last step: the keys are EnumerableOwnProperties(value, key), the string
+      // keys that are own and enumerable before the first value is read (Object.keys, which runs no script for an
+      // ordinary object or an array; an array's length is never enumerable, so it is not among them). A getter that
+      // runs during the copy does not change the list: a key is skipped only when it is no longer an own property,
+      // and its value is read with Get, whatever the property has become
+      const keys = ObjectKeys(v);
       for (let i = 0; i < keys.length; i++) {
         const key = keys[i];
-        if (typeof key !== 'string') continue;
-        const d = getOwnPropertyDescriptor(v, key);
-        if (d === undefined || !d.enumerable) continue;
-        if (isArray(v) && key === 'length') continue;
+        if (!ObjectPrototypeHasOwnProperty(v, key)) continue;
         // defined (CreateDataProperty): a setter a script put on Array.prototype or Object.prototype must not see it
         CreateDataPropertyOrThrow(out, key, clone(v[key]));
       }
