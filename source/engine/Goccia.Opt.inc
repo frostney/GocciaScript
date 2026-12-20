@@ -25,6 +25,7 @@ const
   onShlI = 18; onShrI = 19; onUShrI = 20; onNotI = 21;
   onAddD = 30; onSubD = 31; onMulD = 32; onDivD = 33; onNegD = 34;
   onModID = 35;    { int X % int Y as a double: NaN for a zero Y, -0 for a zero remainder of a negative X }
+  onModTruthy = 36; { int X % int Y's truthiness (OModTruthy: an onModID only an onTruthyD read): a nonzero remainder }
   onI2D = 40; onD2I = 41;
   onCmpI = 50; onCmpD = 51; onNotB = 52; onTruthyI = 53; onTruthyD = 54;
   onStoreTag = 60; onLoadKTag = 61; onCopyTag = 62;
@@ -447,7 +448,7 @@ begin if R >= 5 then Result := 2 else Result := 1; end;
 function OHasNodeY(N: Integer): Boolean;
 begin
   Result := (ON[N].Op in [onAddI, onSubI, onMulI, onModI, onAndI, onOrI, onXorI, onShlI, onShrI, onUShrI, onAddD,
-    onSubD, onMulD, onDivD, onModID, onCmpI, onCmpD, onTASet, onArrSet, onPropSet, onUpvSet]) or
+    onSubD, onMulD, onDivD, onModID, onModTruthy, onCmpI, onCmpD, onTASet, onArrSet, onPropSet, onUpvSet]) or
     ((ON[N].Op = onDVF64) and ((ON[N].Imm and 3) = 2)) or ((ON[N].Op = onMath) and (OMathArgc(ON[N].Imm) = 2));
 end;
 
@@ -4102,6 +4103,63 @@ begin
   else Result := -1;
 end;
 
+{ a remainder of ints as a double (onModID) that only a truthiness test (onTruthyD) reads, as in !(n % x): the
+  test of the int remainder itself (onModTruthy: a zero Y's NaN and a zero remainder's 0 or -0 falsy), the double
+  never made. A remainder an exit, a phi or anything else reads is left as it is }
+procedure OModTruthy;
+var B, T, N, M, Q, P: Integer; Cnt, User: array of Integer;
+  procedure Use(M, By: Integer);
+  begin
+    if (M < 0) or (M >= ONCount) then Exit;
+    Inc(Cnt[M]);
+    User[M] := By;
+  end;
+begin
+  { (most regions have no such remainder: nothing counted) }
+  M := 0;
+  for N := 0 to ONCount - 1 do if ON[N].Op = onModID then begin M := 1; Break; end;
+  if M = 0 then Exit;
+  SetLength(Cnt, ONCount); SetLength(User, ONCount);
+  for N := 0 to ONCount - 1 do begin Cnt[N] := 0; User[N] := -1; end;
+  { each node's uses (as OTruncAdds counts them), its user when that is one node's X or Y }
+  for B := 0 to OBCount - 1 do
+  begin
+    for T := 0 to High(OB[B].Phis) do
+    begin
+      N := OB[B].Phis[T];
+      for P := 0 to High(OB[B].Preds) do Use(OPhiArg[ON[N].PhiArgs + P], -1);
+    end;
+    for T := 0 to High(OB[B].Nodes) do
+    begin
+      N := OB[B].Nodes[T];
+      if OHasNodeX(ON[N].Op) then
+      begin
+        Use(ON[N].X, N);
+        if OHasNodeY(N) then Use(ON[N].Y, N);
+      end;
+      if ON[N].FS >= 0 then
+        for Q := ON[N].FS to ON[N].FS + ON[N].FSN - 1 do Use(OFS[Q].Node, -1);
+      if ON[N].Op = onEmbed then
+        for Q := ON[N].X to ON[N].X + ON[N].Y - 1 do Use(OFS[Q].Node, -1);
+    end;
+    if OTermHasFS(B) then
+      for Q := OB[B].TermFS to OB[B].TermFS + OB[B].TermFSN - 1 do Use(OFS[Q].Node, -1);
+    OTermNodes(B, Q, P);
+    Use(Q, -1); Use(P, -1);
+  end;
+  for N := 0 to ONCount - 1 do
+  begin
+    if (ON[N].Op <> onTruthyD) or ON[N].Dead then Continue;
+    M := ON[N].X;
+    if (M < 0) or (M >= ONCount) or (ON[M].Op <> onModID) or ON[M].Dead or (ON[M].FS >= 0) or (Cnt[M] <> 1) or
+       (User[M] <> N) then Continue;
+    ON[N].Op := onModTruthy;
+    ON[N].X := ON[M].X;
+    ON[N].Y := ON[M].Y;
+    ON[M].Dead := True;
+  end;
+end;
+
 { double adds and subtracts whose result only a ToInt32 reads (x & m, x | 0, x ^ y ...), directly or through
   others of them, with int operands or integral constants: the exact integer sum (each one below 2^53, so the double
   arithmetic is exact) has the low 32 bits of the 32-bit wrapping sum, so they become int adds with no overflow
@@ -5541,6 +5599,7 @@ end;
 
 procedure OCode(N: Integer);
 var L, CC, LH, KH, LE, LU, R, S, L2, L3, L4, L5, L6, L7, C: Integer; LS: array[0..8] of Integer; D: Int64; IC: PPropIC;
+  V: TValue;
   Quiet, VK: Boolean; OnceM: Byte;
 begin
   if (OOnceFastL >= 0) and (ON[N].Op <> onConst) and not OOnceFastFor(N) then OOnceFlush;
@@ -5708,6 +5767,7 @@ begin
       begin
         { a non-negative X: idiv's remainder (any Y but 0); a negative one: -0 for Y -1 (idiv would trap at
           -2^31) or a zero remainder; Y 0: NaN }
+        if ON[N].Dead then Exit;
         OLoadG(jAX, ON[N].X);
         OLoadG(jCX, ON[N].Y);
         AluRR($85, jCX, jCX, False);
@@ -5734,6 +5794,24 @@ begin
         MovqXR(0, jAX);
         PatchHere(L5); PatchHere(L2); PatchHere(L4);
         OStoreX(N, 0);
+      end;
+    onModTruthy:
+      begin
+        { Y 0 (NaN) and Y -1 (0 or -0; idiv would trap at -2^31) falsy, else the remainder nonzero }
+        OLoadG(jAX, ON[N].X);
+        OLoadG(jCX, ON[N].Y);
+        AluRR($85, jCX, jCX, False);
+        L := JccFwd(ccE);
+        AluRI(7, jCX, -1, False);
+        L2 := JccFwd(ccE);
+        JB($99); JB($F7); JB($F9);              { cdq; idiv ecx }
+        AluRR($85, jDX, jDX, False);
+        OSetCC(ccNE);
+        L3 := JmpFwd;
+        PatchHere(L); PatchHere(L2);
+        AluRR($31, jAX, jAX, False);
+        PatchHere(L3);
+        OStoreG(N, jAX);
       end;
     onNegD:
       begin
@@ -6833,7 +6911,21 @@ begin
           MovRI(jAX, QWord(PtrUInt(OInlDesc(OVFrame[ON[N].PC]))));
           MovMR(jR12, PtrInt(@PFrame(nil)^.Inl), jAX);
         end;
+        { a for-of step of the region's own code over a generator: the template the frame's iterator has now and
+          its yield, for an inline copy of that generator's step (JitInlineGenStep) }
+        JitIterGen := nil;
+        if (OOpOf(OIns(ON[N].PC)) = opIterNext) and (OVRole[ON[N].PC] = 0) and (OSpecFr <> nil) then
+        begin
+          V := VStack[OSpecFr^.Base + OB_(OIns(ON[N].PC))];
+          if IsObject(V) and (ObjOf(V)^.OKind = okGenerator) and IsObject(ObjOf(V)^.Aux1) and
+             (ObjOf(ObjOf(V)^.Aux1)^.OKind = okFunction) then
+          begin
+            JitIterGen := PFuncTemplate(ObjOf(ObjOf(V)^.Aux1)^.Native);
+            JitIterY := Integer(ObjOf(V)^.Pad) - 1;
+          end;
+        end;
         JitInstr(OT, ON[N].PC, OIns(ON[N].PC));
+        JitIterGen := nil;
         { the continuation: where its slow blocks come back to (JmpPC to the next instruction), the descriptor
           cleared }
         JitNative[ON[N].PC + 1] := JitLen;
@@ -8151,8 +8243,8 @@ begin
       N := OB[B].Nodes[K];
       case ON[N].Op of
         onAddI, onSubI, onMulI, onModI, onNegI, onAndI, onOrI, onXorI, onShlI, onShrI, onUShrI, onNotI,
-        onAddD, onSubD, onMulD, onDivD, onNegD, onModID, onCmpI, onCmpD, onNotB, onTAGet, onTASet, onArrGet, onArrSet,
-        onLength: Inc(Gain);
+        onAddD, onSubD, onMulD, onDivD, onNegD, onModID, onModTruthy, onCmpI, onCmpD, onNotB, onTAGet, onTASet,
+        onArrGet, onArrSet, onLength: Inc(Gain);
         onUnbox, onFlush: Inc(Cost);
         { an inlined call: its call and return gone; an allocation or add without the baseline's helper; a Math
           native computed inline (its native call gone) }
@@ -8918,7 +9010,7 @@ var K, Total: Integer; Sig: PtrUInt;
   function InlineAt(VC, Par: Integer): Boolean; forward;
   { the call at virtual PC VC (made by site Par's callee) inlined as a call of T: its site S, or False with nothing
     added }
-  function InlineOne(VC, Par: Integer; T: PFuncTemplate; out S: Integer): Boolean;
+  function InlineOne(VC, Par: Integer; T: PFuncTemplate; out S: Integer; Thread: Boolean): Boolean;
   var R, S2, Off, Argc, Flag, Len0, Sites0, Total0, FbBase, FiFb, AFi, Ret, NFix, J: Integer; I: QWord; V: TValue;
     FI: PFuncTemplate; Sig0: PtrUInt; Fix: array of Integer;
     { site S's callee T's code at Off (two virtual instructions each): a return a move into register Off - 1 (a
@@ -9062,7 +9154,26 @@ var K, Total: Integer; Sig: PtrUInt;
       { its returns: to the constructor's code }
       for J := 0 to NFix - 1 do OVCode[Fix[J]] := OMk(opJmp, 0, 0, OVLen - (Fix[J] + 1));
     end;
-    if not Body(S, T, Off, Ret, FbBase) then begin Undo; Exit; end;
+    { a polymorphic call's target (Thread) whose result the region's own next instruction tests (a jump-if on the
+      call's register): its returns to a copy of that test, then on after it, so the test reads the callee's
+      value (a boolean, a compare) and not the join's tagged register that the baseline's call also writes. Its
+      jump forward only (a copy at the stream's end has no poll: role 5, as the baseline call's jump back) }
+    J := -1;
+    if Thread and (Par < 0) and not OSites[S].IsNew and (VC + 1 < OT^.CodeLen) and (OVRole[VC + 1] = 0) and
+       (OOpOf(OVCode[VC + 1]) in [opJT, opJF]) and (OA(OVCode[VC + 1]) = OA(I)) and
+       (OC(OVCode[VC + 1]) > 0) and (VC + 2 + OC(OVCode[VC + 1]) <= OT^.CodeLen) then
+      J := VC + 2 + OC(OVCode[VC + 1]);
+    if J >= 0 then
+    begin
+      NFix := 0;
+      if not Body(S, T, Off, -1, FbBase) then begin Undo; Exit; end;
+      for R := 0 to NFix - 1 do OVCode[Fix[R]] := OMk(opJmp, 0, 0, OVLen - (Fix[R] + 1));
+      Add(OMk(OOpOf(OVCode[VC + 1]), OA(OVCode[VC + 1]), 0, J - (OVLen + 1)), OVTpl[VC + 1], OVPC[VC + 1],
+        OVFb[VC + 1], 5, -1, OVFrame[VC + 1]);
+      Add(OMk(opJmp, 0, 0, (VC + 2) - (OVLen + 1)), OVTpl[VC + 1], OVPC[VC + 1], OVFb[VC + 1], 5, -1,
+        OVFrame[VC + 1]);
+    end
+    else if not Body(S, T, Off, Ret, FbBase) then begin Undo; Exit; end;
     Result := True;
   end;
   { the call at virtual PC VC (made by site Par's callee) inlined: True, or False with nothing added. A polymorphic
@@ -9079,7 +9190,7 @@ var K, Total: Integer; Sig: PtrUInt;
     if N = 0 then
     begin
       T := OInlTarget(Fr, VC, Par);
-      if (T = nil) or not InlineOne(VC, Par, T, S) then Exit;
+      if (T = nil) or not InlineOne(VC, Par, T, S, False) then Exit;
     end
     else
     begin
@@ -9091,7 +9202,7 @@ var K, Total: Integer; Sig: PtrUInt;
       begin
         D := OVLen;
         Add(OMk(opJNotUndef, OA(OIns(VC)), 0, 0), Ts[J], OVPC[VC], OVFb[VC], 4, -1, OVFrame[VC]);
-        if not InlineOne(VC, Par, Ts[J], S) then
+        if not InlineOne(VC, Par, Ts[J], S, True) then
         begin
           OVLen := Len0; OSiteCount := Sites0; Total := Total0; Sig := Sig0;
           Exit;
@@ -10496,6 +10607,7 @@ begin
   if (OptVirt = 1) and OT^.NoHandlers and not OVirtualize then Exit;
   if not OProfitable then Exit;
   OTruncAdds;
+  OModTruthy;
   OTAGroups;
   OAllocate;
   Code := OEmit;
