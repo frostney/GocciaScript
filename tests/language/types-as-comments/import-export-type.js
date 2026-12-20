@@ -19,6 +19,13 @@ export type * as MissingStar from "./helpers/nonexistent-star.js";
 import type { Foo } from "./nonexistent.js";
 export type { Bar };
 
+// Without ASI no statement ends at a line break, so what follows `export type`
+// may be on the next line: an alias's name, or a specifier list.
+export type
+NextLineAlias = string;
+export type
+{ NextLineName };
+
 // A type-only import or export belongs at the top level, as a value one does:
 // inside a block or a function body it is a SyntaxError at its keyword, as tsc
 // reports it (scripts/test-cli-parser.ts checks the nested forms).
@@ -70,4 +77,12 @@ test("type declarations in a block or a switch case bind nothing", () => {
       expect(typeof InCase).toBe("undefined");
       break;
   }
+});
+
+test("without ASI an exported type alias's name may be on the line after the keyword", () => {
+  expect(typeof NextLineAlias).toBe("undefined");
+});
+
+test("without ASI a type-only specifier list may be on the line after export type", () => {
+  expect(typeof NextLineName).toBe("undefined");
 });

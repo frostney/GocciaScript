@@ -808,7 +808,8 @@ type
     function IsTypeOnlySpecifierModifier: Boolean;
     procedure SkipInterfaceDeclaration;
     procedure SkipBracedBody;
-    function IsTypeDeclaration: Boolean;
+    function IsTypeDeclaration(
+      const ANextTokens: TTypeTokenSet = [gttIdentifier]): Boolean;
     function IsAmbientDeclarationStart: Boolean;
     procedure SkipAmbientClassExtendsExpression;
     procedure SkipAmbientClass(const AAllowAnonymous: Boolean);
@@ -1057,6 +1058,11 @@ const
     gttLogicalAndAssign, gttLogicalOrAssign,
     gttBitwiseAndAssign, gttBitwiseOrAssign, gttBitwiseXorAssign,
     gttLeftShiftAssign, gttRightShiftAssign, gttUnsignedRightShiftAssign];
+
+  // The tokens that can name a declaration after `declare` or `export type`:
+  // every word TypeScript takes as an identifier there. `as`, `from`, `static`
+  // and `let` are such words with token types of their own.
+  DECLARED_NAME_TOKENS = [gttIdentifier, gttAs, gttFrom, gttStatic, gttLet];
 
   EXPRESSION_ONLY_TYPE_ARGUMENT_TOKENS: TGocciaTokenTypeSet = [
     gttAnd, gttOr, gttNullishCoalescing, gttNot,
@@ -8267,9 +8273,21 @@ begin
       'Insert an operator or separate the statements with a semicolon');
   if not Check(gttSemicolon) and not Check(gttRightBrace) and
      not Check(gttEOF) and not HasLineTerminatorBeforePeek then
+  begin
+    // ES2026 §13.1.1 Static Semantics: Early Errors
+    // A word that strict code reserves is an error wherever the statement
+    // before it ends, unless it starts a declaration. So `declare interface;`
+    // is reported as `interface;` alone is, and not as a missing ';' that
+    // would leave the same error behind it.
+    if Check(gttIdentifier) and not EffectiveNonStrictModeEnabled and
+       IsStrictModeReservedKeyword(Peek.Lexeme) and
+       not (CheckUnescapedIdentifierKeyword(KEYWORD_INTERFACE) and
+         IsTypeDeclaration) then
+      ValidateReservedIdentifierName(Peek, True);
     raise TGocciaSyntaxError.Create('Expected ";" between expressions',
       Peek.StartLine, Peek.Column, FFileName, FSourceLines,
       'Insert a semicolon or place the next statement on a new line');
+  end;
 
   // Only require semicolon if we're not in a class method
   if not Check(gttSemicolon) then
@@ -10786,6 +10804,18 @@ var
       Result := etkExportTypeAlias;
   end;
 
+  { At the `type` of `export type`: whether a specifier list, a wildcard or
+    an alias follows. A list or a wildcard is told by its first token, on any
+    line; an alias is one where IsTypeDeclaration finds its name. `export
+    type;` has none of the three, and under ASI neither has `export type`
+    with a name on the next line. }
+  function StartsExportedErasedType: Boolean;
+  begin
+    Result := CheckNextWithLexicalGoal(gttLeftBrace, glgInputElementDiv) or
+      CheckNextWithLexicalGoal(gttStar, glgInputElementDiv) or
+      IsTypeDeclaration(DECLARED_NAME_TOKENS);
+  end;
+
   { Reads only tokens the skip has already consumed, so it lexes nothing
     ahead and cannot change how the erased statement was tokenized. }
   function HasFromClauseAfterErasedList: Boolean;
@@ -10904,7 +10934,8 @@ begin
     Exit;
   end;
 
-  if CheckUnescapedIdentifierKeyword(KEYWORD_TYPE) then
+  if CheckUnescapedIdentifierKeyword(KEYWORD_TYPE) and
+     StartsExportedErasedType then
   begin
     Advance;
     ErasedListStart := FCurrent;
@@ -18541,10 +18572,6 @@ begin
     RaiseUnclosedTypeBracket(OpenBraceToken);
 end;
 
-// `declare` begins an ambient declaration only when a declaration keyword
-// follows it on the same line. Anywhere else it is an identifier: `declare(x)`,
-// `declare = 1`, and `declare` with `const x = 1` on the next line under ASI,
-// which is two statements.
 { The name of `declare module "m"`, from its consumed tokens, as the module
   path an import reports. A module named by an identifier, and every other
   ambient declaration, records nothing. }
@@ -18591,6 +18618,17 @@ begin
   Result := True;
 end;
 
+// `declare` begins an ambient declaration only when a declaration keyword
+// follows it on the same line. Anywhere else it is an identifier: `declare(x)`,
+// `declare = 1`, and `declare` with `const x = 1` on the next line under ASI,
+// which is two statements.
+// `type`, `interface`, `module`, `namespace` and `abstract` are words a
+// program can use as names, so each is a declaration keyword only where
+// IsTypeDeclaration finds what it declares after it: a name, or `class` after
+// `abstract`. `declare interface;` names nothing, and under ASI neither does
+// `declare type` before a line break: each is `declare` and a second word on
+// one line, a SyntaxError that erases nothing. `global` has no name to ask
+// for.
 function TGocciaParser.IsAmbientDeclarationStart: Boolean;
 var
   Next: TGocciaToken;
@@ -18599,6 +18637,20 @@ var
   begin
     Result := (Next.TokenType = gttIdentifier) and (Next.Lexeme = AKeyword) and
       not Next.ContainsEscape;
+  end;
+
+  // Asks IsTypeDeclaration at the word after `declare`.
+  function KeywordStartsDeclaration(const ANextTokens: TTypeTokenSet): Boolean;
+  var
+    DeclareIndex: Integer;
+  begin
+    DeclareIndex := FCurrent;
+    try
+      Advance;
+      Result := IsTypeDeclaration(ANextTokens);
+    finally
+      RewindTo(DeclareIndex);
+    end;
   end;
 
 begin
@@ -18613,11 +18665,15 @@ begin
   Next := FTokens[FCurrent + 1];
   if (Next.TokenType = gttEOF) or HasLineTerminatorBetween(Peek, Next) then
     Exit(False);
+  if IsKeyword(KEYWORD_TYPE) or IsKeyword(KEYWORD_INTERFACE) then
+    Exit(KeywordStartsDeclaration(DECLARED_NAME_TOKENS));
+  // A module is named by a string as well: `declare module "m"`.
+  if IsKeyword(KEYWORD_MODULE) or IsKeyword(KEYWORD_NAMESPACE) then
+    Exit(KeywordStartsDeclaration(DECLARED_NAME_TOKENS + [gttString]));
+  if IsKeyword(KEYWORD_ABSTRACT) then
+    Exit(KeywordStartsDeclaration([gttClass]));
   Result := (Next.TokenType in [gttConst, gttLet, gttVar, gttFunction,
-    gttClass, gttEnum]) or IsKeyword(KEYWORD_MODULE) or
-    IsKeyword(KEYWORD_GLOBAL) or IsKeyword(KEYWORD_NAMESPACE) or
-    IsKeyword(KEYWORD_ABSTRACT) or IsKeyword(KEYWORD_TYPE) or
-    IsKeyword(KEYWORD_INTERFACE);
+    gttClass, gttEnum]) or IsKeyword(KEYWORD_GLOBAL);
 end;
 
 // Steps over the LeftHandSideExpression (plus optional heritage or call-site
@@ -18937,14 +18993,20 @@ end;
 // `I = 7` on the next line are two statements. A comment that holds a line
 // break counts as one. Without ASI no statement ends at a line break, and the
 // name may be on a later line.
-function TGocciaParser.IsTypeDeclaration: Boolean;
+// The other words that are a keyword only before what they declare ask here
+// too: `type` after `export`, and after `declare` also `module` and
+// `namespace` before their name and `abstract` before `class`. ANextTokens
+// holds the tokens that can follow the word on the caller's path.
+function TGocciaParser.IsTypeDeclaration(
+  const ANextTokens: TTypeTokenSet): Boolean;
 var
   SavedCurrent: Integer;
 begin
   SavedCurrent := FCurrent;
   try
     Advance;
-    Result := CheckWithLexicalGoal(gttIdentifier, glgInputElementDiv) and
+    Result := (PeekWithLexicalGoal(glgInputElementDiv).TokenType in
+      ANextTokens) and
       not (FAutomaticSemicolonInsertion and HasLineTerminatorBeforePeek);
   finally
     RewindTo(SavedCurrent);
