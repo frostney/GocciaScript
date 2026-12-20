@@ -4186,14 +4186,16 @@ function RunEventLoopIn(Intervals: Boolean): Boolean; forward;
   here too, so a wait (a fetch) counts against it; ['ok', the promise or value fn returned], ['threw', the error], or
   ['timeout'] once the deadline ended it. A file deadline sooner than ms stays the one in force, and ends the run. }
 function Test_CallWithin(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var Ms, Outer, Elapsed: Int64; NoOuter, Binding, Ok: Boolean; Start: QWord; R, E: TValue; Status: UnicodeString;
-  Mark: Integer; TaskMark: Int64; HostMark: QWord; Work: TEmbedderWork;
+var Ms, Outer, OuterLimit, Elapsed: Int64; NoOuter, Binding, Ok: Boolean; Start: QWord; R, E: TValue;
+  Status: UnicodeString; Mark: Integer; TaskMark: Int64; HostMark: QWord; Work: TEmbedderWork;
 
   { the body's own deadline ends, however the body did. With no file deadline its timer is stopped first and a
     timeout's abort cleared after: the timer's thread can fire until the stop, and a fire after the clear would end
     what runs next. With a file deadline the timer goes back to what is left of it and the abort is cleared in one
     step with that move, so neither a fire of the test's deadline outlives the clear nor a fire of the file's is
-    lost to it (ADR 0285) }
+    lost to it (ADR 0285). A timeout of the deadline that is back in force reports that deadline's length again
+    (OuterLimit: the file's limit, or the limit of a test this body's describe callback was called in), not what
+    is left of it }
   procedure EndOwnDeadline;
   begin
     if not Binding then Exit;
@@ -4203,7 +4205,7 @@ var Ms, Outer, Elapsed: Int64; NoOuter, Binding, Ok: Boolean; Start: QWord; R, E
       ClearTimeoutAbort;
     end
     else
-      LimitsRestoreDeadline(Outer - Elapsed);
+      LimitsRestoreDeadline(Outer - Elapsed, OuterLimit);
   end;
 
 begin
@@ -4213,7 +4215,8 @@ begin
   Outer := LimitRemainingMs;
   NoOuter := Outer = 0;
   Binding := (Ms > 0) and (NoOuter or (Ms < Outer));
-  if Binding then LimitsSetDeadline(Ms);
+  OuterLimit := 0;
+  if Binding then OuterLimit := LimitsSetDeadline(Ms);
   Mark := FetchMark;
   TaskMark := FetchTaskMark;
   Work := EmbedderWork;

@@ -395,7 +395,11 @@ a native (`callWithin`) under a deadline of its own, so a test that runs out fai
 next one runs. However the body ends, the native ends that deadline with its timer, so that a fire of the test's
 deadline never reaches the next test, a fire of the file's deadline is not lost, and a memory refusal that still
 waits is kept: [ADR 0285](../adr/0285-a-test-s-deadline-ends-by-stopping-its-timer-before-its-abort-is-cleared.md)
-has the protocol, and `scripts/engine/test-deadline-end-test.pas` checks it.
+has the protocol, and `scripts/engine/test-deadline-end-test.pas` checks it. A timeout's message names the length of
+the deadline in force (`Execution timed out after Nms`), so when a test's deadline ends, the file's limit is named
+again, not what is left of it: a run the file's deadline ends reports the file's limit (`TimeoutMs`, the runner's
+`--timeout`) whatever deadlines its tests and describe callbacks ran under, and
+`scripts/engine/timeout-message-test.pas` checks it.
 Host work is attributed as the old library does: a rejection or a throwing job a describe body, hook
 or test left fails that unit (`Goccia.Promise` rejection marks, recorded job errors), a failed hook gives up the timers
 and jobs it left, and work left after the last test still runs: an exception it throws or a rejection it leaves fails

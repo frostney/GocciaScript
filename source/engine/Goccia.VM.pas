@@ -467,9 +467,13 @@ procedure LimitsResume(Ms: Int64);
   its back edge or call keeps the interrupt it is delivered through. LimitsRestoreDeadline ends a deadline that
   LimitsSetDeadline moved the run's timer to: the timer back at Ms from now, what is left of the run's own
   deadline, and ClearTimeoutAbort, as one step the timer thread cannot fire into. A fire of the deadline that
-  ended is cleared or never made, and a fire of the restored one comes after the clear }
-procedure LimitsSetDeadline(Ms: Int64);
-procedure LimitsRestoreDeadline(Ms: Int64);
+  ended is cleared or never made, and a fire of the restored one comes after the clear.
+  A timeout's message names the length of the deadline in force ('Execution timed out after Nms'): the run's own
+  timeout, or Ms while a deadline that LimitsSetDeadline set is in force. LimitsSetDeadline returns the length
+  named until then (the run's own, or that of a deadline around this one), and LimitsRestoreDeadline names it
+  again, given as TimeoutMs: its Ms is what is left of that deadline, not its length }
+function LimitsSetDeadline(Ms: Int64): Int64;
+procedure LimitsRestoreDeadline(Ms, TimeoutMs: Int64);
 procedure LimitsDropTimer;
 procedure ClearTimeoutAbort;
 { F called as an entry is: the frame bound (SetMaxFrames) counted from the frame F gets, not from the stack's
@@ -1989,8 +1993,8 @@ begin
 end;
 {$ENDIF}
 
-{ the timer at Ms from now; with EndsAbort a timeout's abort ended too, in one step with the move of a running
-  timer (MoveLimitTimer) }
+{ the timer at Ms from now, and Ms the length a timeout's message names (AbortErrorMessage); with EndsAbort a
+  timeout's abort ended too, in one step with the move of a running timer (MoveLimitTimer) }
 procedure SetDeadline(Ms: Int64; EndsAbort: Boolean);
 begin
   if Ms <= 0 then Ms := 1;
@@ -2005,14 +2009,18 @@ begin
   StartLimitTimer(Ms);
 end;
 
-procedure LimitsSetDeadline(Ms: Int64);
+function LimitsSetDeadline(Ms: Int64): Int64;
 begin
+  Result := LimitTimeoutMs;
   SetDeadline(Ms, False);
 end;
 
-procedure LimitsRestoreDeadline(Ms: Int64);
+procedure LimitsRestoreDeadline(Ms, TimeoutMs: Int64);
 begin
   SetDeadline(Ms, True);
+  { Ms is what is left of the deadline that is back in force, not its length: a timeout of that deadline reports
+    the length it had before LimitsSetDeadline replaced it }
+  LimitTimeoutMs := TimeoutMs;
 end;
 
 procedure StopInstructionMeasurement;
