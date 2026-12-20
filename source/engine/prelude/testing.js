@@ -674,12 +674,10 @@
     // toMatchObject: the expected shape describes a subset of the actual value's keys, own or inherited from a
     // prototype other than Object.prototype (Vitest's and Jest's hasPropertyInObject), so an accessor a class or an
     // interface defines on its prototype, such as DOMException's name, counts. As there, the walk goes through objects
-    // only: a function in the prototype chain ends it. A received function counts its own keys, as it did before the
-    // walk, and nothing it inherits (Vitest's helper would not look at a function at all)
+    // only: a function in the prototype chain ends it, and a received function never gets here (partialEqual)
     const ObjectPrototype = Object.prototype;
     function hasPropertyInObject(o, k) {
       if (ObjectPrototypeHasOwnProperty(o, k)) return true;
-      if (typeof o === 'function') return false;
       for (let p = ObjectGetPrototypeOf(o); p !== null && typeof p === 'object' && p !== ObjectPrototype; p = ObjectGetPrototypeOf(p))
         if (ObjectPrototypeHasOwnProperty(p, k)) return true;
       return false;
@@ -703,12 +701,19 @@
       }
       // an object shape may describe an array, an array shape only an array
       if (isArray(b)) return false;
-      if (isObject(a) && isObject(b)) {
-        const keys = keysOf(b);
-        if (seen(pairs, a, b)) return true;
+      // a function is not a shape, and a shape names no key of one, as in Vitest (its subsetEquality takes an object
+      // for a shape, and its hasPropertyInObject finds nothing on a function): an expected function is left to the
+      // full comparison below, which matches it only with itself, and a received one matches only a shape without keys
+      if (isObject(a) && isObject(b) && typeof b !== 'function') {
+        const keys = keysOf(b), callable = typeof a === 'function';
+        if (!callable && seen(pairs, a, b)) return true;
         for (let i = 0; i < keys.length; i++) {
           const k = keys[i];
-          if (!(inherited ? k in a : hasPropertyInObject(a, k)) || !partialEqual(a[k], b[k], pairs, inherited)) return false;
+          // the expected value is read before its key is looked for, as subsetEquality reads it: a getter on the shape
+          // runs, and what it throws propagates, whatever the received value has. No later key is read after a miss
+          const expected = b[k];
+          if (callable || !(inherited ? k in a : hasPropertyInObject(a, k)) || !partialEqual(a[k], expected, pairs, inherited))
+            return false;
         }
         return true;
       }
