@@ -13761,7 +13761,7 @@ end;
   the template) }
 procedure FreeTemplateJitState(T: PFuncTemplate);
 {$IFDEF GOCCIA_JIT}
-var Info: POptInfo; Base, Opt: PPtrUInt;
+var Info: POptInfo; Base, Opt: PPtrUInt; D: Integer;
 begin
   Info := POptInfo(T^.Opt);
   if Info = nil then
@@ -13775,6 +13775,7 @@ begin
     if (Opt <> nil) and (Opt <> Base) then FreeMem(Opt);
     if Base <> nil then FreeMem(Base);
     if Info^.LeadTable <> nil then FreeMem(Info^.LeadTable);
+    for D := 0 to High(Info^.Descs) do FreeMem(Info^.Descs[D]);
     Dispose(Info);
   end;
   T^.JitTable := nil;

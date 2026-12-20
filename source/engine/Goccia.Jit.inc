@@ -909,6 +909,10 @@ type
     Table: PPtrUInt;               { BaseTable with the optimized regions' entries, nil when none }
     Tried: array of Byte;          { per region entry: 1 optimized, 2 not }
     Feedback: PByte;               { per instruction: the guards that failed there (the template's OptFb) }
+    Descs: array of Pointer;       { the inlined calls' deopt descriptors its compilations made (OInlDesc): code that
+                                     may still run holds them, so they go with the template (FreeTemplateJitState) }
+    Capped: Boolean;               { dropped past the recompile cap: no region is tried again. The record stays, as
+                                     the baseline code addresses its Count, Table and Deopts }
   end;
 
 var
