@@ -416,6 +416,42 @@ describe("toMatchObject with a function", () => {
   test("a function in an array does not match another function", () => {
     expect([withKey()]).not.toMatchObject([withKey()]);
   });
+
+  test("the shape's getter is read before a function that has the key is refused", () => {
+    const shape = { get x() { throw new RangeError("getter reached"); } };
+    expect(() => expect(withKey()).not.toMatchObject(shape)).toThrow(RangeError);
+  });
+
+  test("the shape's getter is read before a function without the key is refused", () => {
+    const shape = { get x() { throw new RangeError("getter reached"); } };
+    expect(() => expect(() => {}).not.toMatchObject(shape)).toThrow(RangeError);
+  });
+
+  test("no later key of the shape is read once a function has missed the first", () => {
+    let reads = 0;
+    const shape = { a: 1, get x() { reads++; return 1; } };
+    expect(withKey()).not.toMatchObject(shape);
+    expect(reads).toBe(0);
+  });
+});
+
+describe("toMatchObject with a getter on the shape", () => {
+  test("the getter is read before the key is looked for on an object without it", () => {
+    const shape = { get x() { throw new RangeError("getter reached"); } };
+    expect(() => expect({}).not.toMatchObject(shape)).toThrow(RangeError);
+  });
+
+  test("the getter is read for a key the object has", () => {
+    const shape = { get x() { throw new RangeError("getter reached"); } };
+    expect(() => expect({ x: 1 }).not.toMatchObject(shape)).toThrow(RangeError);
+  });
+
+  test("no later key is read once the object has missed the first", () => {
+    let reads = 0;
+    const shape = { a: 1, get x() { reads++; return 1; } };
+    expect({}).not.toMatchObject(shape);
+    expect(reads).toBe(0);
+  });
 });
 
 describe("asymmetric matchers", () => {

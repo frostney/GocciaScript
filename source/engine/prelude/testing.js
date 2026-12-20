@@ -705,12 +705,15 @@
       // for a shape, and its hasPropertyInObject finds nothing on a function): an expected function is left to the
       // full comparison below, which matches it only with itself, and a received one matches only a shape without keys
       if (isObject(a) && isObject(b) && typeof b !== 'function') {
-        const keys = keysOf(b);
-        if (typeof a === 'function') return keys.length === 0;
-        if (seen(pairs, a, b)) return true;
+        const keys = keysOf(b), callable = typeof a === 'function';
+        if (!callable && seen(pairs, a, b)) return true;
         for (let i = 0; i < keys.length; i++) {
           const k = keys[i];
-          if (!(inherited ? k in a : hasPropertyInObject(a, k)) || !partialEqual(a[k], b[k], pairs, inherited)) return false;
+          // the expected value is read before its key is looked for, as subsetEquality reads it: a getter on the shape
+          // runs, and what it throws propagates, whatever the received value has. No later key is read after a miss
+          const expected = b[k];
+          if (callable || !(inherited ? k in a : hasPropertyInObject(a, k)) || !partialEqual(a[k], expected, pairs, inherited))
+            return false;
         }
         return true;
       }

@@ -340,6 +340,43 @@ describe("toMatchObject with a function", () => {
     f.o = o;
     expect(o).not.toMatchObject({ f: { o: {} } });
   });
+
+  test("reads the shape's getter before it refuses a received function that has the key", () => {
+    const shape = { get x() { throw new RangeError("getter reached"); } };
+    expect(() => expect(withKey()).not.toMatchObject(shape)).toThrow(RangeError);
+  });
+
+  test("reads the shape's getter before it refuses a received function without the key", () => {
+    const shape = { get x() { throw new RangeError("getter reached"); } };
+    expect(() => expect(() => {}).not.toMatchObject(shape)).toThrow(RangeError);
+  });
+
+  test("reads no later key of the shape once a received function has missed the first", () => {
+    let reads = 0;
+    const shape = { a: 1, get x() { reads++; return 1; } };
+    expect(withKey()).not.toMatchObject(shape);
+    expect(reads).toBe(0);
+  });
+});
+
+// Vitest's subsetEquality reads an expected value before it looks for the key on the received value.
+describe("toMatchObject with a getter on the shape", () => {
+  test("reads the getter before it looks for the key on a received object without it", () => {
+    const shape = { get x() { throw new RangeError("getter reached"); } };
+    expect(() => expect({}).not.toMatchObject(shape)).toThrow(RangeError);
+  });
+
+  test("reads the getter for a key the received object has", () => {
+    const shape = { get x() { throw new RangeError("getter reached"); } };
+    expect(() => expect({ x: 1 }).not.toMatchObject(shape)).toThrow(RangeError);
+  });
+
+  test("reads no later key once the received object has missed the first", () => {
+    let reads = 0;
+    const shape = { a: 1, get x() { reads++; return 1; } };
+    expect({}).not.toMatchObject(shape);
+    expect(reads).toBe(0);
+  });
 });
 
 // Same exposure as toEqual: see that file for the rationale.
