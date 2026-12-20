@@ -4649,9 +4649,13 @@ console.log("Assertion failure text...");
     // built from the keys said "Expected {} to strictly equal {}" for two
     // different errors. Every message prints an error as its name and message,
     // at any depth and without its stack, then in braces what else the equality
-    // compares of it; a getter that throws while the message is built leaves
-    // its part out, so the failure stays the assertion's. Each case is one
-    // failing test and the whole message it reports.
+    // compares of it. A string name or message that is an own enumerable
+    // property stays in the heading alone, so the commonest custom error is not
+    // named twice; only a failed toEqual or toStrictEqual whose two sides would
+    // print alike lists it. A property that cannot be read or printed while the
+    // message is built (a getter that throws, a revoked proxy) is left out, so
+    // the failure stays the assertion's. Each case is one failing test and the
+    // whole message it reports.
     const errorPrelude = [
       "class MyError extends Error {}",
       "class Named extends Error { name = 'ValidationFailure'; }",
@@ -4661,7 +4665,9 @@ console.log("Assertion failure text...");
       "class Thing { get name() { throw new RangeError('name getter'); } }",
       "const boom = () => new Error('boom');",
       "const withCode = (code, e = boom()) => Object.assign(e, { code });",
-      "const throwing = (key) => Object.defineProperty(boom(), key, { get() { throw new RangeError(key + ' getter'); } });",
+      "const throwing = (key, enumerable = false) =>",
+      "  Object.defineProperty(boom(), key, { enumerable, get() { throw new RangeError(key + ' getter'); } });",
+      "const revoked = () => { const r = Proxy.revocable({}, {}); r.revoke(); return r.proxy; };",
     ];
     const errorSuites: Array<[string, Array<[string, string, string]>]> = [
       ["matchers", [
@@ -4719,6 +4725,31 @@ console.log("Assertion failure text...");
         ["subclass", "expect(new MyError('boom')).toBe(1);", "Expected Error: boom to be 1"],
         ["own name", "expect(new Named('boom')).toBe(1);", "Expected ValidationFailure: boom to be 1"],
         ["own message", "expect(new Field()).toBe(1);", "Expected Error: from a field to be 1"],
+        [
+          "own name, differ in a property",
+          "expect(withCode(1, new Named('boom'))).toEqual(withCode(2, new Named('boom')));",
+          "Expected ValidationFailure: boom { code: 1 } to equal ValidationFailure: boom { code: 2 }",
+        ],
+        [
+          "own name, equal",
+          "expect(new Named('boom')).not.toEqual(new Named('boom'));",
+          "Expected ValidationFailure: boom not to equal ValidationFailure: boom",
+        ],
+        [
+          "differ in an own name",
+          "const e = boom(); e.name = 'Error'; expect(e).toEqual(boom());",
+          "Expected Error: boom { name: 'Error' } to equal Error: boom",
+        ],
+        [
+          "differ in an enumerable message",
+          "expect(Object.defineProperty(boom(), 'message', { enumerable: true })).toStrictEqual(boom());",
+          "Expected Error: boom { message: 'boom' } to strictly equal Error: boom",
+        ],
+        [
+          "differ in an own name, nested",
+          "const e = withCode(1); e.name = 'Error'; expect({ list: [e] }).toEqual({ list: [withCode(1)] });",
+          "Expected { list: [ Error: boom { code: 1, name: 'Error' } ] } to equal { list: [ Error: boom { code: 1 } ] }",
+        ],
         ["no message", "expect(new Error()).toBe(1);", "Expected Error to be 1"],
         ["empty name", "const e = boom(); e.name = ''; expect(e).toBe(1);", "Expected : boom to be 1"],
         ["in an array", "expect([new TypeError('bad'), 2]).toBe(1);", "Expected [ TypeError: bad, 2 ] to be 1"],
@@ -4759,6 +4790,18 @@ console.log("Assertion failure text...");
         ],
         ["cause getter throws", "expect(throwing('cause')).toBe(1);", "Expected Error: boom to be 1"],
         ["errors getter throws", "expect(throwing('errors')).toBe(1);", "Expected Error: boom to be 1"],
+        [
+          "enumerable getter throws",
+          "expect(Object.defineProperty(withCode(1), 'broken', { enumerable: true, get() { throw new RangeError('broken getter'); } })).toBe(1);",
+          "Expected Error: boom { code: 1 } to be 1",
+        ],
+        ["enumerable name getter throws", "expect(throwing('name', true)).toBe(1);", "Expected Error: boom to be 1"],
+        ["cause that cannot be printed", "expect(new Error('boom', { cause: revoked() })).toBe(1);", "Expected Error: boom to be 1"],
+        [
+          "property that cannot be printed",
+          "expect(Object.assign(withCode(1), { held: revoked(), inner: { get a() { throw new RangeError('a getter'); } } })).toBe(1);",
+          "Expected Error: boom { code: 1 } to be 1",
+        ],
         ["enumerable stack", "expect(Object.defineProperty(boom(), 'stack', { value: 'S', enumerable: true })).toBe(1);", "Expected Error: boom to be 1"],
         ["message of two lines", "expect({ e: new Error('a\\nb') }).toBe(1);", "Expected { e: Error: a\nb } to be 1"],
         ["not an error", "expect(Object.create(Error.prototype)).toBe(1);", "Expected {} to be 1"],
@@ -4779,6 +4822,21 @@ console.log("Assertion failure text...");
           "not.toThrow, message getter throws",
           "expect(() => { throw throwing('message'); }).not.toThrow();",
           "Expected the function not to throw an exception but it threw: Error",
+        ],
+        [
+          "not.toThrow, own name",
+          "expect(() => { throw new Named('boom'); }).not.toThrow();",
+          "Expected the function not to throw an exception but it threw: ValidationFailure: boom",
+        ],
+        [
+          "not.toThrow, enumerable getter throws",
+          "expect(() => { throw throwing('code', true); }).not.toThrow();",
+          "Expected the function not to throw an exception but it threw: Error: boom",
+        ],
+        [
+          "not.toThrow, enumerable cause getter throws",
+          "expect(() => { throw throwing('cause', true); }).not.toThrow();",
+          "Expected the function not to throw an exception but it threw: Error: boom",
         ],
         [
           "toThrow, object holding an error",
@@ -4810,7 +4868,14 @@ console.log("Assertion failure text...");
         ["returned rejection", "return Promise.reject(withCode(1));", "Promise rejected: Error: boom { code: 1 }"],
         ["returned rejection, subclass", "return Promise.reject(withCode(1, new MyError('boom')));", "Promise rejected: MyError: boom { code: 1 }"],
         ["returned rejection, subclass with no message", "return Promise.reject(new MyError());", "Promise rejected: MyError"],
+        ["returned rejection, own name", "return Promise.reject(new Named('boom'));", "Promise rejected: ValidationFailure: boom"],
         ["returned rejection, name getter throws", "return Promise.reject(throwing('name'));", "Promise rejected: Error: boom"],
+        ["returned rejection, enumerable getter throws", "return Promise.reject(throwing('code', true));", "Promise rejected: Error: boom"],
+        [
+          "returned rejection, subclass with a message that is not a string",
+          "const e = new MyError('boom'); e.message = 7; return Promise.reject(e);",
+          "Promise rejected: Error { message: 7 }",
+        ],
         ["thrown object holding an error", "throw { e: boom() };", "{ e: Error: boom }"],
       ]],
     ];
@@ -4872,6 +4937,34 @@ console.log("Assertion failure text...");
     expectFailures(failedTestsOf(errorDepthSrc, "--inspect-depth=1"), [
       'Test "depth": Expected { e: Error: boom } to be 1',
     ]);
+    // A test.each title is part of the key an external snapshot is stored
+    // under, so a title that printed an error as "{}" stored its snapshot under
+    // that text. The title now names the error: under CI, which writes no
+    // snapshot, the stored entry is obsolete and the new key is missing, and
+    // --update-snapshots moves the file to the new key.
+    const titleSnapSrc = join(tmp, "error-title-snapshot.test.js");
+    const titleSnap = join(tmp, "__snapshots__", "error-title-snapshot.test.js.snap");
+    const snapHeader = "// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html\n\n";
+    writeFileSync(titleSnapSrc, "test.each([[new Error('boom')]])('row %s', (e) => { expect(e.message).toMatchSnapshot(); });\n");
+    mkdirSync(join(tmp, "__snapshots__"), { recursive: true });
+    writeFileSync(titleSnap, `${snapHeader}exports[\`row {} 1\`] = \`"boom"\`;\n`);
+    const titleSnapRun = (...flags: string[]) =>
+      Bun.spawnSync([resolve(TESTRUNNER), "-P", titleSnapSrc, "--no-progress", "--output=compact-json", ...flags], {
+        stdout: "pipe",
+        stderr: "pipe",
+        env: { ...process.env, CI: "1" },
+      });
+    const titleSnapCi = titleSnapRun();
+    if (titleSnapCi.exitCode !== 1)
+      throw new Error(`a snapshot stored under the old title should fail under CI, got exit ${titleSnapCi.exitCode}: ${titleSnapCi.stdout}${titleSnapCi.stderr}`);
+    expectFailures(JSON.parse(titleSnapCi.stdout.toString()).files[0].failedTests, [
+      'Test "row Error: boom": Snapshot `row Error: boom 1` is missing',
+      "Obsolete snapshot: row {} 1",
+    ]);
+    const titleSnapUpdate = titleSnapRun("--update-snapshots");
+    const titleSnapUpdated = normalizeLineEndings(readFileSync(titleSnap, "utf-8"));
+    if (titleSnapUpdate.exitCode !== 0 || titleSnapUpdated !== `${snapHeader}exports[\`row Error: boom 1\`] = \`"boom"\`;\n`)
+      throw new Error(`--update-snapshots should move the snapshot to the new title, got exit ${titleSnapUpdate.exitCode} and: ${titleSnapUpdated}`);
 
     // The reason a returned Promise rejected with is the whole failure report,
     // and an Error keeps "name" on its prototype and "message" non-enumerable,

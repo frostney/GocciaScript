@@ -29,6 +29,9 @@
   const mapList = (list, f) => { const r = []; for (let i = 0; i < list.length; i++) append(r, f(list[i])); return r; };
   // the inspection depth, read from the host when a value's rendering starts
   let DEPTH = 5;
+  // set while displayFull prints: an error then also lists a string name or message that is an own enumerable
+  // property, which the display form otherwise leaves to the error's heading
+  let OWN_FIELDS = false;
   const brand = (fn) => (v) => { try { apply(fn, v, []); return true; } catch { return false; } };
   const isMap = brand(getOwnPropertyDescriptor(Map.prototype, 'size').get);
   const isSet = brand(getOwnPropertyDescriptor(Set.prototype, 'size').get);
@@ -134,27 +137,41 @@
     }
     return { text: p.entries.length > 0 ? join(stack, '{', '}', p.entries, multi) : stack, multi };
   }
-  // a property's value, or UNREADABLE when its getter throws
+  // a property's value, or UNREADABLE when reading it throws
   const UNREADABLE = {};
   const tryGet = (o, k) => { try { return o[k]; } catch { return UNREADABLE; } };
   // An error in the display form, which is how the test library prints one in a failure message: its name, then
   // ": " and its message when it has one (as Vitest joins them), with no stack, then in braces what else the
-  // library's equality compares: a name or message that is not a string (the name then reads Error), the own
-  // enumerable properties, and an own cause or errors that is not enumerable, labelled as console.log labels them.
-  // Those four are read through tryGet: a getter that throws leaves its part out, so none of them turns a failed
-  // assertion into a raised error. On one line, as the display form prints every value (only an error's stack
-  // spreads the console form over several)
+  // library's equality compares of it: the own enumerable properties (never the stack, which it does not compare),
+  // a name or message that is not a string (the name then reads Error), and an own cause or errors that is not
+  // enumerable, labelled as console.log labels them. A string name or message that is an own enumerable property
+  // is not repeated in the braces, as Node and Vitest leave it out, since the heading shows it and the commonest
+  // error class sets its name that way; OWN_FIELDS lists it, for the one message where nothing else would show
+  // that the equality compared it (displayFull). No part may turn a failed assertion into a raised error: a
+  // property whose getter throws, or whose value cannot be printed (a revoked proxy), is left out. On one line, as
+  // the display form prints every value (only an error's stack spreads the console form over several)
   function displayError(e, depth) {
     const name = tryGet(e, 'name'), message = tryGet(e, 'message');
     const n = typeof name === 'string' ? name : 'Error', m = typeof message === 'string' ? message : '';
     const head = m === '' ? n : n + ': ' + m;
     if (depth >= DEPTH) return { text: head, multi: false };
     const entries = [];
-    const add = (label, v) => { if (v !== UNREADABLE) append(entries, label + ': ' + render(v, true, depth + 1, false).text); };
-    if (typeof name !== 'string') add('name', name);
-    if (typeof message !== 'string') add('message', message);
-    const own = properties(e, depth, false, ['name', 'message', 'stack']).entries;
-    for (let i = 0; i < own.length; i++) append(entries, own[i]);
+    const add = (label, v) => {
+      if (v === UNREADABLE) return;
+      let text;
+      try { text = render(v, true, depth + 1, false).text; } catch { return; }
+      append(entries, label + ': ' + text);
+    };
+    const keys = ObjectKeys(e);
+    if (typeof name !== 'string' && !ArrayPrototypeIncludes(keys, 'name')) add('name', name);
+    if (typeof message !== 'string' && !ArrayPrototypeIncludes(keys, 'message')) add('message', message);
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      if (k === 'stack') continue;
+      const v = k === 'name' ? name : k === 'message' ? message : tryGet(e, k);
+      if (!OWN_FIELDS && (k === 'name' || k === 'message') && typeof v === 'string') continue;
+      add(k, v);
+    }
     const ownHidden = (k) => ObjectPrototypeHasOwnProperty(e, k) && !ObjectPrototypePropertyIsEnumerable(e, k);
     if (ownHidden('cause')) add('[cause]', tryGet(e, 'cause'));
     if (ownHidden('errors')) add('[errors]', tryGet(e, 'errors'));
@@ -285,6 +302,7 @@
   const inspect = (v) => { DEPTH = n.inspectDepth(); return render(v, false, 0, true).text; };
   shared.inspect = inspect;
   shared.display = (v) => { DEPTH = n.inspectDepth(); return render(v, false, 0, false).text; };
+  shared.displayFull = (v) => { OWN_FIELDS = true; try { return shared.display(v); } finally { OWN_FIELDS = false; } };
 
   // ---------------- console ----------------
   let groupDepth = 0;

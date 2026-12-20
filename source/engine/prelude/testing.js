@@ -340,6 +340,17 @@
       if (shared && shared.display) return shared.display(v);
       try { return String(v); } catch { return typeof v; }
     }
+    // a failed toEqual or toStrictEqual. Its two sides can print alike although the equality told them apart: it
+    // compares which own enumerable keys an error has, and show leaves a string name or message among them to the
+    // heading. Then each side is printed with those listed too (console.js, displayFull)
+    function unequal(a, e, n, relation) {
+      let x = show(a), y = show(e);
+      if (n === '' && x === y && shared && shared.displayFull) {
+        if (!AsymmetricMatcher.is(a)) x = shared.displayFull(a);
+        if (!AsymmetricMatcher.is(e)) y = shared.displayFull(e);
+      }
+      return `Expected ${x}${n} ${relation} ${y}`;
+    }
     // a thrown value in a report: an error as show prints it, any other object that carries a string name and
     // message as "Name: message" (when reading them throws, as show prints the object)
     function describeThrown(v) {
@@ -1121,12 +1132,12 @@
       toEqual(...args) {
         requireExactly(args, 1, 'toEqual');
         const a = this.#actual, e = arg(args, 0);
-        this.#check(looseEquals(a, e), (n) => `Expected ${show(a)}${n} to equal ${show(e)}`);
+        this.#check(looseEquals(a, e), (n) => unequal(a, e, n, 'to equal'));
       }
       toStrictEqual(...args) {
         requireExactly(args, 1, 'toStrictEqual');
         const a = this.#actual, e = arg(args, 0);
-        this.#check(strictEquals(a, e), (n) => `Expected ${show(a)}${n} to strictly equal ${show(e)}`);
+        this.#check(strictEquals(a, e), (n) => unequal(a, e, n, 'to strictly equal'));
       }
       toMatchSnapshot(...args) {
         if (this.#not) throw new Error('toMatchSnapshot cannot be used with "not"');
