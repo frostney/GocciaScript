@@ -423,6 +423,16 @@ jobs:
             GOCCIA_JIT=1 GOCCIA_JIT_HOT=1 timeout 120 build/test-deadline-end-test
           fi
 
+      - name: A stop published while the engine's thread raises its frame bound is noticed by the next call
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+            -obuild/frame-bound-stop-test scripts/engine/frame-bound-stop-test.pas
+          timeout 120 build/frame-bound-stop-test
+          # compiled calls check the same frame bound: every function compiled on its first entry (ADR 0276)
+          if [ "$RUNNER_OS" = Linux ] && [ "$(uname -m)" = x86_64 ]; then
+            GOCCIA_JIT=1 GOCCIA_JIT_HOT=1 timeout 120 build/frame-bound-stop-test
+          fi
+
       - name: Host threads can abort a run without affecting the next run
         run: |
           fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \

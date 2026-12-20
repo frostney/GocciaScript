@@ -104,6 +104,18 @@ interrupt at its back edges and checks the thread's frame bound at its calls ([A
 The optimizing tier keeps no count or frame bound: a counted or frame-bounded run never enters it, and on an engine
 that installed one of its regions such a run is interpreted.
 
+The frame bound stays 0 while the interrupt is set, also where the engine's own thread raises it. It does so in
+four places, each after a look at the interrupt: where a run sets its bound (`SetMaxFrames`), before and after the
+call of a test function whose frames count from its own frame (`CallRebased`), and where a memory refusal is
+delivered (`DeliverMemoryRefusal`). A stop another thread publishes between that look and the write has its frame
+bound of 0 overwritten, and calls would then pass it by until the next back edge. So each of the four writes ends by
+putting such a stop in force again (`RestoreStops` in `Goccia.VM`): the host's abort request is published again under
+its signal's lock, and the interrupt is read again with the timer's lock held, which the timer thread holds for its
+stores ([ADR 0285](../adr/0285-a-test-s-deadline-ends-by-stopping-its-timer-before-its-abort-is-cleared.md)), and the
+frame bound dropped when it is set. `scripts/engine/frame-bound-stop-test.pas` publishes a request and a timer's fire
+inside each of the four windows (`FrameBoundWindowHook` in `Goccia.VM`, a hook for tests that only a host's own code
+sets) and checks that the next call ends the run.
+
 The timeout counts from the moment the host hands the file to the engine, before its pre-parse, parse and compile
 (and the test runner's `vi.mock` hoisting) ([ADR 0277](../adr/0277-a-runs-deadline-covers-its-compile.md)). No code
 runs then, so nothing takes a back edge or a call: the work that reads the source calls `CheckCompileLimits`
