@@ -29,7 +29,7 @@ Every applicable change is exercised as a user would—through the compiled CLI 
 
 ### Before Handoff
 
-- **CLI and application changes** — Build the affected target(s) and run `bun run scripts/test-cli-apps.ts` (or `bun run scripts/run-cli-checks.ts` for broader CLI coverage) exercising the shipped binaries on real inputs, alongside `./build.pas testrunner && ./build/GocciaTestRunner -P tests`.
+- **CLI and application changes** — Build the affected target(s) and run the matching `scripts/test-cli-apps.ts` sections (`bun run scripts/test-cli-apps.ts --section=<text>`) or named CLI check (`bun run scripts/run-cli-checks.ts <name>`) exercising the shipped binaries on real inputs; for an unfiltered full CLI run, build all required targets and prerequisites per [CLI Behavior Tests](docs/testing.md#cli-behavior-tests-ci-integration), alongside `./build.pas testrunner && ./build/GocciaTestRunner -P tests`.
 - **Website, playground, and published docs changes** (files matched by `website/scripts/vercel-ignore.sh`) — Open the changed page(s) on the Vercel preview deployment in a real browser; for playground or browser-runtime changes, execute a real script on `/playground` and verify output and console cleanliness.
 
 ### After Merge (`merged` Delivery)
