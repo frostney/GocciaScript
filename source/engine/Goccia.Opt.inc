@@ -236,6 +236,7 @@ var
   OInlMax: array of Integer;         { per GetProp: the highest own slot it and the gets after it of its receiver
                                        in its block read, checked inline by it once (-1: its own check) }
   OSse41: Integer = -1;              { whether the CPU has roundsd (-1 not asked yet) }
+  OAvx: Integer = -1;                { whether double ops take AVX's three-operand forms (-1 not asked yet) }
   { shapes known to hold while the SSA is built: per register, the shape its object was checked to have (nil
     none) and that object's kind (255 not checked); per block, the facts at its end }
   OElemChecked: array of Boolean;    { per register: an onElemRecv at the entry checked it (OElemReceiver skips it) }
@@ -4608,6 +4609,29 @@ begin JB(Prefix); JRex(False, Dst, 0, Src); JB($0F); JB(Op); JModRR(Dst, Src); e
 procedure OSseM(Prefix, Op: Byte; X, Base, Disp: Integer);   { an SSE op with memory [Base + Disp] }
 begin JB(Prefix); JRex(False, X, 0, Base); JB($0F); JB(Op); JMem(X, Base, Disp); end;
 
+{ a VEX prefix for a scalar double op (F2, map 0F, 128 bits) with register Reg, second source V and ModRM
+  register or base RM: the two-byte form unless RM is past r7 }
+procedure OVexF2(Reg, V, RM: Integer);
+var R: Byte;
+begin
+  if Reg >= 8 then R := 0 else R := $80;
+  if RM < 8 then
+  begin
+    JB($C5); JB(R or ((15 - V) shl 3) or 3);
+  end
+  else
+  begin
+    JB($C4); JB(R or $41); JB(((15 - V) shl 3) or 3);
+  end;
+end;
+
+{ Dst := V op Src, AVX's three-operand form of the F2 0F Op scalar double op; with memory [Base + Disp] }
+procedure OVexRR(Op: Byte; Dst, V, Src: Integer);
+begin OVexF2(Dst, V, Src); JB(Op); JModRR(Dst, Src); end;
+
+procedure OVexRM(Op: Byte; Dst, V, Base, Disp: Integer);
+begin OVexF2(Dst, V, Base); JB(Op); JMem(Dst, Base, Disp); end;
+
 function OSlot(V: Integer): Integer; inline; begin Result := (ON[V].Loc - 100) * 8; end;
 function OInReg(V: Integer): Boolean; inline; begin Result := (ON[V].Loc >= 0) and (ON[V].Loc < 100); end;
 function OIsConst(V: Integer): Boolean; inline; begin Result := ON[V].Op = onConst; end;
@@ -4769,6 +4793,14 @@ var X, Y, R, T: Integer;
 begin
   X := ON[N].X; Y := ON[N].Y;
   if OInReg(N) then R := ON[N].Loc else R := 0;
+  if (OAvx = 1) and OInReg(X) and (ON[X].Loc <> R) then
+  begin
+    { AVX: X read where it is, with no copy into R first (registers 0 and 1 are never allocated) }
+    if OIsConst(Y) then begin OConstX(1, Y); OVexRR(Op, R, ON[X].Loc, 1); end
+    else if OInReg(Y) then OVexRR(Op, R, ON[X].Loc, ON[Y].Loc)
+    else OVexRM(Op, R, ON[X].Loc, jSP, OSlot(Y));
+    Exit(R);
+  end;
   if OInReg(Y) and (ON[Y].Loc = R) and (X <> Y) then
   begin
     if Commutes then begin T := X; X := Y; Y := T; end else R := 0;
@@ -4837,15 +4869,34 @@ end;
 
 var
   { the typed array access node that OCode emitted last left its index node OTACacheX in rcx and the elements'
-    address from cached view slot OTACacheS in rdx, at code position OTACacheAt, as node OTACacheIdx of its block
-    (-1 none) }
-  OTACacheX, OTACacheS, OTACacheAt, OTACacheIdx: Integer;
+    address from cached view slot OTACacheS in rdx, at code position OTACacheAt (-1 none; reset at each block's
+    start). A later access in the block finds them there while no code was emitted since: the nodes between, such
+    as the adds OTAGroups folded into displacements, emitted nothing }
+  OTACacheX, OTACacheS, OTACacheAt: Integer;
+
+{ node N's code leaves rcx and rdx as they were, so a typed array access emitted before it still finds its index
+  and address there. The allocator never hands out rcx or rdx, and these nodes' code touches only rax, xmm0, xmm1
+  and N's own register (OBinI, OBinX, OLoadG, OStoreG, the guards' jumps away); onD2I's cold fragment keeps them
+  too. Not onMulI (its -0 check), onModI by anything but a power of two, a shift by a variable count, comparisons
+  (OCmpG through ecx) }
+function OKeepsTACache(N: Integer): Boolean;
+begin
+  case ON[N].Op of
+    onAddI, onSubI, onAndI, onOrI, onXorI, onNegI, onNotI, onAddD, onSubD, onMulD, onDivD, onNegD, onI2D, onD2I:
+      Result := True;
+    onShlI, onShrI, onUShrI: Result := OIsConst(ON[N].Y);
+    onModI:
+      Result := OIsConst(ON[N].Y) and (Int32(ON[ON[N].Y].Imm) > 0)
+        and (Int32(ON[ON[N].Y].Imm) and (Int32(ON[ON[N].Y].Imm) - 1) = 0);
+  else Result := False;
+  end;
+end;
 
 { typed array element node N: rax the view (checked: its kind, the index in rcx below its length, an ordinary
   buffer), then rdx the bytes' address (the element at rdx + rcx << size + DataOff). OLoadG's 32-bit moves leave
-  rcx's upper half zero, so rcx indexes as it is. Through a cached view, Adjacent says the block's previous node
-  was a typed array access whose code ends here: when it took the same index node and slots, rcx and rdx still
-  hold them. The cached view's slots, or -1 }
+  rcx's upper half zero, so rcx indexes as it is. Through a cached view, Adjacent says the block's last typed
+  array access ends here, with no code since: when it took the same index node and slots, rcx and rdx still hold
+  them. The cached view's slots, or -1 }
 function OTAAddress(N: Integer; Store, Adjacent: Boolean): Integer;
 var S, C: Integer; Hit: Boolean;
 begin
@@ -5140,8 +5191,10 @@ begin
       4:
         begin
           { ToInt32 of node Slot's double past 2^63, NaN or an infinity into eax (7.1.6): its integer bits from the
-            exponent's shift of the significand (none left past a shift of 31: 0), negated for a negative one }
+            exponent's shift of the significand (none left past a shift of 31: 0), negated for a negative one. rcx
+            and rdx come back as they were (OKeepsTACache) }
           OLoadX(0, ON[OCold[K].Slot].X);
+          JB($51); JB($52);                                          { push rcx; push rdx }
           MovqRX(jAX, 0);
           MovRR(jCX, jAX);
           ShiftRI(5, jCX, 52, True);
@@ -5163,6 +5216,7 @@ begin
           PatchHere(L);
           AluRR($31, jAX, jAX, False);
           PatchHere(L2);
+          JB($5A); JB($59);                                          { pop rdx; pop rcx }
         end;
     end;
     JB($E9); JD(Cardinal(OCold[K].Back - (JitLen + 4)));
@@ -5687,7 +5741,7 @@ begin
       end;
     onTAGet:
       begin
-        S := OTAAddress(N, False, (OTACacheAt = JitLen) and (OTACacheIdx = OCurIdx - 1));
+        S := OTAAddress(N, False, OTACacheAt = JitLen);
         D := PtrInt(@PBytes(nil)^.Data) + (OTADisp[N] shl OTAShift(ON[N].Imm));
         { a float32 element of a double node in a register: converted straight into it }
         L := 0;
@@ -5713,11 +5767,11 @@ begin
           OJccGuardFb(ccS, N, ofbOverflow);                { 2^31 and up: not an int }
         end;
         if ON[N].Kind = vkDbl then OStoreX(N, L) else OStoreG(N, jAX);
-        if S >= 0 then begin OTACacheX := ON[N].X; OTACacheS := S; OTACacheAt := JitLen; OTACacheIdx := OCurIdx; end;
+        if S >= 0 then begin OTACacheX := ON[N].X; OTACacheS := S; OTACacheAt := JitLen; end;
       end;
     onTASet:
       begin
-        S := OTAAddress(N, True, (OTACacheAt = JitLen) and (OTACacheIdx = OCurIdx - 1));
+        S := OTAAddress(N, True, OTACacheAt = JitLen);
         D := PtrInt(@PBytes(nil)^.Data) + (OTADisp[N] shl OTAShift(ON[N].Imm));
         case ON[N].Imm of
           taFloat64:
@@ -5747,7 +5801,7 @@ begin
             end;
           end;
         end;
-        if S >= 0 then begin OTACacheX := ON[N].X; OTACacheS := S; OTACacheAt := JitLen; OTACacheIdx := OCurIdx; end;
+        if S >= 0 then begin OTACacheX := ON[N].X; OTACacheS := S; OTACacheAt := JitLen; end;
       end;
     onPropGet:
       begin
@@ -7248,7 +7302,7 @@ end;
 { the region's code; nil when it cannot be made }
 function OEmit: Pointer;
 var K, J, B, Epi, RestEpi, ThrowL, G, F: Integer; Labels: array of Integer; GuardAt, ExitAt, FbAt, DoneAt: array of Integer;
-  Code: PByte; L1, L2, L3, L4: Integer;
+  Code: PByte; L1, L2, L3, L4, NodeAt: Integer;
   D: Cardinal; Neg: Boolean; CC, T: Integer;
   { a jump from the block at OOrder[K] to block S, unless S is laid out next }
   procedure JmpUnlessNext(S: Integer);
@@ -7356,7 +7410,9 @@ begin
     for J := 0 to High(OB[B].Nodes) do
     begin
       OCurIdx := J;
+      NodeAt := JitLen;
       OCode(OB[B].Nodes[J]);
+      if (OTACacheAt = NodeAt) and OKeepsTACache(OB[B].Nodes[J]) then OTACacheAt := JitLen;
     end;
     { (a pending callee path carried into the next block when this one falls into it, its only way in, with no code:
       the call's jump to its guard) }
@@ -8266,7 +8322,7 @@ begin
   end;
 end;
 
-{ cpuid leaf 1's ecx (bit 19: SSE4.1, roundsd) }
+{ cpuid leaf 1's ecx (bit 19: SSE4.1, roundsd; 27: OSXSAVE; 28: AVX) }
 function OCpuidEcx1: Cardinal; assembler; nostackframe;
 asm
   pushq %rbx
@@ -8274,6 +8330,13 @@ asm
   cpuid
   movl %ecx, %eax
   popq %rbx
+end;
+
+{ XCR0's low half (bits 1 and 2: the OS saves XMM and YMM state); only with OSXSAVE }
+function OXcr0: Cardinal; assembler; nostackframe;
+asm
+  xorl %ecx, %ecx
+  xgetbv
 end;
 
 { the OptMathFns entry the call at virtual PC K calls, as its inline caches name it (-1 none) }
@@ -9122,6 +9185,10 @@ begin
   ONCount := 0; OFSCount := 0; OPhiArgCount := 0;
   if OSse41 < 0 then
     if (OCpuidEcx1 and (1 shl 19)) <> 0 then OSse41 := 1 else OSse41 := 0;
+  if OAvx < 0 then
+    if (GetEnvironmentVariable('GOCCIA_OPTAVX') <> '0') and ((OCpuidEcx1 and $18000000) = $18000000)
+      and ((OXcr0 and 6) = 6) then OAvx := 1
+    else OAvx := 0;
   OBuildStream(Fr);
   SetLength(OSpecMemo, (OVLen + 1) * 2);
   for K := 0 to High(OSpecMemo) do OSpecMemo[K].R := -1;
