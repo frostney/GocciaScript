@@ -5162,7 +5162,7 @@ end;
 
 { site S's deopt descriptor (made once per compilation, kept with the code) }
 function OInlDesc(S: Integer): POInlDesc;
-var Ch: array[0..OPT_INLINE_DEPTH - 1] of Integer; N, P, J: Integer;
+var Ch: array[0..OPT_INLINE_DEPTH - 1] of Integer; N, P, J, L: Integer;
 begin
   if OSites[S].D <> nil then Exit(POInlDesc(OSites[S].D));
   N := 0;
@@ -5174,6 +5174,10 @@ begin
     P := OSites[P].Parent;
   end;
   Result := AllocMem(SizeOf(TOInlDesc));
+  { owned by the template being compiled, whether or not the region is installed }
+  L := Length(OInfo^.Descs);
+  SetLength(OInfo^.Descs, L + 1);
+  OInfo^.Descs[L] := Result;
   Result^.N := N;
   Result^.NextPC := OSites[S].K + 1;
   for J := 0 to N - 1 do
@@ -5861,11 +5865,23 @@ begin
   Again := False;
   T := Fr^.Tpl;
   Info := POptInfo(T^.Opt);
+  if Info^.Capped then
+  begin
+    { past the cap: the counter asks again only after 2^31 count-downs, and a region's code that still runs in a
+      frame may count deopts, which no longer drop anything }
+    Info^.Count := High(Integer);
+    Info^.Deopts := 0;
+    Exit;
+  end;
   if Info^.Deopts > OPT_MAX_DEOPTS then
   begin
-    { the speculation failed too often: back to the baseline, and each region may be tried again (with the
-      recorded feedback) }
-    T^.JitTable := Info^.BaseTable;
+    { the speculation failed too often: back to the baseline's own table (its blocks' leaders, as JitCompile left
+      it), and each region may be tried again (with the recorded feedback). The optimized table goes: compiled code
+      reads it through Info^.Table at each use and XJitRun reads JitTable again after this call, so nothing holds
+      it. Dropped and not freed, every template that deopted past the bound kept one until the process ended. The
+      regions' code and BaseTable stay, as their code addresses BaseTable directly. }
+    if (Info^.Table <> nil) and (Info^.Table <> Info^.BaseTable) then FreeMem(Info^.Table);
+    T^.JitTable := Info^.LeadTable;
     Info^.Table := nil;
     Info^.Deopts := 0;
     { new feedback (bounded: bits are only ever set) is not a failed recompile, but a template keeps a cap }
@@ -5874,7 +5890,13 @@ begin
     FillChar(Info^.Tried[0], Length(Info^.Tried), 0);
     if OptLog then WriteLn(ErrOutput, 'opt ', PtrUInt(T) and $FFFFFF, ' dropped after deopts, recompiles ', Info^.Recompiles,
       ' feedback drops ', Info^.FbDrops);
-    if Info^.Recompiles > 4 then begin T^.Opt := nil; Exit; end;
+    { (marked, not dropped: T^.Opt nil left the record, BaseTable and Tried unowned until the process ended) }
+    if Info^.Recompiles > 4 then
+    begin
+      Info^.Capped := True;
+      Info^.Count := High(Integer);
+      Exit;
+    end;
   end;
   if Info^.Count > 0 then Exit;
   { not a region's entry (the count ran out where the interpreter came back in, after a call): asked again at the
