@@ -4188,6 +4188,24 @@ function RunEventLoopIn(Intervals: Boolean): Boolean; forward;
 function Test_CallWithin(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Ms, Outer, Elapsed: Int64; NoOuter, Binding, Ok: Boolean; Start: QWord; R, E: TValue; Status: UnicodeString;
   Mark: Integer; TaskMark: Int64; HostMark: QWord; Work: TEmbedderWork;
+
+  { the body's own deadline ends, however the body did. With no file deadline its timer is stopped first and a
+    timeout's abort cleared after: the timer's thread can fire until the stop, and a fire after the clear would end
+    what runs next. With a file deadline the timer goes back to what is left of it and the abort is cleared in one
+    step with that move, so neither a fire of the test's deadline outlives the clear nor a fire of the file's is
+    lost to it (ADR 0285) }
+  procedure EndOwnDeadline;
+  begin
+    if not Binding then Exit;
+    if NoOuter then
+    begin
+      LimitsDropTimer;
+      ClearTimeoutAbort;
+    end
+    else
+      LimitsRestoreDeadline(Outer - Elapsed);
+  end;
+
 begin
   if (Argc < 1) or not IsCallable(Args[1]) then Exit(ThrowTypeError('callWithin needs a function'));
   Ms := 0;
@@ -4210,9 +4228,7 @@ begin
   E := VUndefined;
   if not Ok and Binding and (AbortKind = 1) then
   begin
-    { the timer stops first: a deadline seen before its thread fired it must not fire into what runs next }
-    LimitsDropTimer;
-    ClearTimeoutAbort;
+    EndOwnDeadline;
     Pending := VUndefined;
     { the requests the body started are not waited for after it: their promises stay pending. An abandoned event the
       sink could not record ends the run, as any failed audit does }
@@ -4235,6 +4251,8 @@ begin
       if Binding and NoOuter then LimitsDropTimer;
       Exit(False);
     end;
+    { a deadline that fired as the body threw is not a timeout }
+    EndOwnDeadline;
     E := Pending;
     Pending := VUndefined;
     Status := 'threw';
@@ -4242,13 +4260,9 @@ begin
   else
   begin
     { a deadline that fired as the body finished is not a timeout }
-    if Binding then ClearTimeoutAbort;
+    EndOwnDeadline;
     Status := 'ok';
   end;
-  if Binding then
-    if NoOuter then LimitsDropTimer
-    else if Outer - Elapsed > 0 then LimitsSetDeadline(Outer - Elapsed)
-    else LimitsSetDeadline(1);
   PushRoot(E);
   PushRoot(MkPtr(NewArray(0, 2)));
   PushRoot(StrFromUnicode(Status));

@@ -360,6 +360,33 @@ var
     program takes it from its command line or the process environment, so nothing outside a host's own code holds
     a run past its deadline. A host without threads has no timer thread and ignores it }
   LimitTimerHoldBackMs: LongWord = 0;
+  { tests only: a timer thread whose deadline has come holds its fire until it is stopped or its deadline moves, and
+    goes on to it then. That is the latest a thread can get there, as when the system suspends it between its look
+    at the clock and its stores, so a test can put the fire after the code that ends a deadline
+    (scripts/engine/test-deadline-end-test.pas). LimitTimerHolding is 1 from when a thread waits there until it
+    is past its stores, made or not. Set as LimitTimerHoldBackMs is, by a host's own code before any engine starts;
+    a host without threads ignores it }
+  LimitTimerHoldsFire: Boolean = False;
+  LimitTimerHolding: LongInt = 0;
+  { tests only: a timer thread that has the timer's lock and has found its deadline unchanged keeps the lock, before
+    its stores, until a move of the deadline waits for it, and at most this many milliseconds: the other place the
+    system can suspend it, where a move has to wait for the stores. LimitTimerHolding is 2 from then until the
+    stores are made, and LimitTimerMoveWaits counts the moves that found the lock held. Set as LimitTimerHoldsFire
+    is }
+  LimitTimerKeepsLockMs: LongWord = 0;
+  LimitTimerMoveWaits: LongInt = 0;
+  { tests only: the engine's thread stays in a move of the deadline, the lock released, until the timer thread has
+    fired the deadline it moved to, and at most this many milliseconds: as when the system suspends the engine's
+    thread right after a move, so a test can put the new deadline's fire before the code that follows the move.
+    LimitTimerMoveSawFire counts the moves that stayed until that fire and LimitTimerMoveGaveUp those whose time
+    ran out first. A host's own code sets and clears it around the move it means }
+  LimitTimerMoveAwaitsFireMs: LongWord = 0;
+  LimitTimerMoveSawFire: LongInt = 0;
+  LimitTimerMoveGaveUp: LongInt = 0;
+  { tests only: a timer cannot be made, as when the system has no room for one, so a test can see that a deadline
+    which cannot start fails its run and leaves no timer behind: 1 its event comes back nil, 2 its lock cannot be
+    made. Set as LimitTimerMoveAwaitsFireMs is }
+  LimitTimerFailsStart: LongInt = 0;
 { The entry counter before disarming, including the step that refused an exhausted cap. }
 function ReadInstructionCount(out Count: QWord): Boolean;
 procedure StopInstructionMeasurement;
@@ -432,8 +459,13 @@ function LimitsSuspend: Int64;
 procedure LimitsResume(Ms: Int64);
 { a test's deadline (GocciaTestRunner's --test-timeout): the run's timer set to fire Ms from now, made when the run
   has none (LimitsDropTimer removes it again), the instruction budget left as it is; ClearTimeoutAbort ends a
-  timeout's abort, or a timer that fired before it was seen, so the run goes on }
+  timeout's abort, or a timer that fired before it was seen, so the run goes on. A memory refusal still waiting for
+  its back edge or call keeps the interrupt it is delivered through. LimitsRestoreDeadline ends a deadline that
+  LimitsSetDeadline moved the run's timer to: the timer back at Ms from now, what is left of the run's own
+  deadline, and ClearTimeoutAbort, as one step the timer thread cannot fire into. A fire of the deadline that
+  ended is cleared or never made, and a fire of the restored one comes after the clear }
 procedure LimitsSetDeadline(Ms: Int64);
+procedure LimitsRestoreDeadline(Ms: Int64);
 procedure LimitsDropTimer;
 procedure ClearTimeoutAbort;
 { F called as an entry is: the frame bound (SetMaxFrames) counted from the frame F gets, not from the stack's
@@ -885,6 +917,10 @@ type
     Fired: QWord;
     { tests only (LimitTimerHoldBackMs): the milliseconds past its deadline this thread fires at }
     Lag: QWord;
+    { held by this thread while it makes its stores and by the engine's while it moves the deadline: one of them at
+      a time, and this thread makes its stores only for a deadline it finds unchanged with the lock held. So a
+      deadline that has been moved is never fired, however late this thread runs (MoveLimitTimer, ADR 0285) }
+    Lock: TRTLCriticalSection;
     PInterrupt: PLongInt;
     PFrameLimit: PInteger;
     Wake: PRTLEvent;
@@ -1139,7 +1175,7 @@ end;
 
 {$IFNDEF GOCCIA_NO_THREADS}
 procedure TLimitTimer.Execute;
-var Now, D, Due: QWord;
+var Now, D, Due, Since: QWord; Waits: LongInt;
 begin
   while not Terminated do
   begin
@@ -1154,11 +1190,38 @@ begin
     Due := D + Lag;
     if Now >= Due then
     begin
-      { Interrupt first (a full barrier): a call that sees the frame bound at 0 must see Interrupt set, or it
-        throws an ordinary RangeError that the script can catch }
-      InterLockedExchange(PInterrupt^, 1);
-      PFrameLimit^ := 0;
-      Fired := D;
+      { tests only (LimitTimerHoldsFire): the fire waits for the stop or for the deadline to move }
+      if LimitTimerHoldsFire then
+      begin
+        InterLockedExchange(LimitTimerHolding, 1);
+        while not Terminated and (Deadline = D) do RTLEventWaitFor(Wake);
+      end;
+      { one of the two threads at a time: the engine's holds the lock while it moves the deadline }
+      Waits := LimitTimerMoveWaits;
+      EnterCriticalSection(Lock);
+      { the deadline is still the one that came due: read with the lock held, where the engine's thread does not
+        write it }
+      if Deadline = D then
+      begin
+        { tests only (LimitTimerKeepsLockMs): the stores wait, the lock held, until a move waits for it }
+        if LimitTimerKeepsLockMs <> 0 then
+        begin
+          InterLockedExchange(LimitTimerHolding, 2);
+          Since := GetTickCount64;
+          while not Terminated and (LimitTimerMoveWaits = Waits) and
+            (GetTickCount64 - Since < LimitTimerKeepsLockMs) do Sleep(1);
+        end;
+        { Interrupt first, and a barrier before the frame bound: a call that sees the frame bound at 0 must see
+          Interrupt set, or it throws an ordinary RangeError that the script can catch. The exchange alone orders
+          nothing after it on every processor (arm64's is a plain swap) }
+        InterLockedExchange(PInterrupt^, 1);
+        System.WriteBarrier;
+        PFrameLimit^ := 0;
+        Fired := D;
+      end;
+      LeaveCriticalSection(Lock);
+      { tests only: this thread is past its stores for that deadline, made or not }
+      if LimitTimerHoldsFire or (LimitTimerKeepsLockMs <> 0) then InterLockedExchange(LimitTimerHolding, 0);
       Continue;
     end;
     RTLEventWaitFor(Wake, Due - Now);
@@ -1199,27 +1262,83 @@ procedure CountForDeadline; forward;
 {$ENDIF}
 
 { the timer started for a deadline Ms from now, or on a host without threads its deadline set for the run to poll
-  (CountForDeadline) }
+  (CountForDeadline). The engine's thread holds the timer only once its event and its lock are made: making either
+  can fail, and a timer whose thread was never started does not finish, which the stop waits for (StopLimitTimer).
+  An event that comes back nil was not made: Windows reports it so and raises nothing, and a thread that waits on
+  nil does not sleep }
 procedure StartLimitTimer(Ms: Int64);
+var
+  T: TLimitTimer;
+  {$IFNDEF GOCCIA_NO_THREADS}
+  Made: Boolean;
+  {$ENDIF}
 begin
-  LimitTimer := TLimitTimer.Create{$IFNDEF GOCCIA_NO_THREADS}(True){$ENDIF};
-  LimitTimer.Deadline := GetTickCount64 + QWord(Ms);
-  LimitTimer.PInterrupt := @Interrupt;
-  LimitTimer.PFrameLimit := @FrameLimit;
+  T := TLimitTimer.Create{$IFNDEF GOCCIA_NO_THREADS}(True){$ENDIF};
+  T.Deadline := GetTickCount64 + QWord(Ms);
+  T.PInterrupt := @Interrupt;
+  T.PFrameLimit := @FrameLimit;
   {$IFDEF GOCCIA_NO_THREADS}
+  LimitTimer := T;
   CountForDeadline;
   {$ELSE}
-  LimitTimer.Lag := LimitTimerHoldBackMs;
-  LimitTimer.Wake := RTLEventCreate;
-  LimitTimer.Start;
+  T.Lag := LimitTimerHoldBackMs;
+  Made := False;
+  try
+    T.Wake := RTLEventCreate;
+    { tests only (LimitTimerFailsStart): 1 no event was made, 2 the lock cannot be made }
+    if LimitTimerFailsStart = 1 then
+    begin
+      RTLEventDestroy(T.Wake);
+      T.Wake := nil;
+    end;
+    if (T.Wake = nil) or (LimitTimerFailsStart = 2) then
+      raise EThread.Create('The deadline''s timer could not be started');
+    InitCriticalSection(T.Lock);
+    Made := True;
+  finally
+    if not Made then
+    begin
+      { freed without having started: its thread ends without running Execute }
+      if T.Wake <> nil then RTLEventDestroy(T.Wake);
+      T.Free;
+    end;
+  end;
+  LimitTimer := T;
+  T.Start;
   {$ENDIF}
 end;
 
-{ the timer told that its deadline moved }
-procedure WakeLimitTimer; inline;
+{ the timer's deadline moved, and with EndsAbort a timeout's abort ended in the same step (ClearTimeoutAbort). The
+  timer thread makes its stores only with the lock held and only for a deadline it then finds unchanged. So with
+  the lock held here, a fire for the old deadline has either landed, and EndsAbort clears it, or will never be made;
+  and a fire for the new deadline, which waits for the lock, comes after the clear and is not lost to it (ADR 0285).
+  The timer thread holds the lock for three stores }
+procedure MoveLimitTimer(NewDeadline: QWord; EndsAbort: Boolean);
+{$IFNDEF GOCCIA_NO_THREADS}
+var Since: QWord;
+{$ENDIF}
 begin
   {$IFNDEF GOCCIA_NO_THREADS}
+  if TryEnterCriticalSection(LimitTimer.Lock) = 0 then
+  begin
+    { the timer thread is at its stores: counted for the tests (LimitTimerKeepsLockMs) }
+    InterLockedIncrement(LimitTimerMoveWaits);
+    EnterCriticalSection(LimitTimer.Lock);
+  end;
+  {$ENDIF}
+  LimitTimer.Deadline := NewDeadline;
+  if EndsAbort then ClearTimeoutAbort;
+  {$IFNDEF GOCCIA_NO_THREADS}
+  LeaveCriticalSection(LimitTimer.Lock);
   RTLEventSetEvent(LimitTimer.Wake);
+  { tests only (LimitTimerMoveAwaitsFireMs): this thread stays here until the timer thread has fired the new
+    deadline }
+  if LimitTimerMoveAwaitsFireMs <> 0 then
+  begin
+    Since := GetTickCount64;
+    while (LimitTimer.Fired <> NewDeadline) and (GetTickCount64 - Since < LimitTimerMoveAwaitsFireMs) do Sleep(1);
+    if LimitTimer.Fired = NewDeadline then Inc(LimitTimerMoveSawFire) else Inc(LimitTimerMoveGaveUp);
+  end;
   {$ENDIF}
 end;
 
@@ -1720,15 +1839,13 @@ begin
   if LimitTimer = nil then Exit;
   Result := LimitRemainingMs;
   { a day out: the timer wakes then and waits again }
-  LimitTimer.Deadline := GetTickCount64 + 86400000;
-  WakeLimitTimer;
+  MoveLimitTimer(GetTickCount64 + 86400000, False);
 end;
 
 procedure LimitsResume(Ms: Int64);
 begin
   if (LimitTimer = nil) or (Ms <= 0) then Exit;
-  LimitTimer.Deadline := GetTickCount64 + QWord(Ms);
-  WakeLimitTimer;
+  MoveLimitTimer(GetTickCount64 + QWord(Ms), False);
 end;
 
 { a call that found the frames full: the abort of a spent limit, else PushBytecodeFrame's RangeError }
@@ -1763,6 +1880,7 @@ begin
   while not LimitTimer.Finished do ThreadSwitch;
   LimitTimer.WaitFor;
   RTLEventDestroy(LimitTimer.Wake);
+  DoneCriticalSection(LimitTimer.Lock);
   {$ENDIF}
   LimitTimer.Free;
   LimitTimer := nil;
@@ -1852,17 +1970,30 @@ begin
 end;
 {$ENDIF}
 
-procedure LimitsSetDeadline(Ms: Int64);
+{ the timer at Ms from now; with EndsAbort a timeout's abort ended too, in one step with the move of a running
+  timer (MoveLimitTimer) }
+procedure SetDeadline(Ms: Int64; EndsAbort: Boolean);
 begin
   if Ms <= 0 then Ms := 1;
   LimitTimeoutMs := Ms;
   if LimitTimer <> nil then
   begin
-    LimitTimer.Deadline := GetTickCount64 + QWord(Ms);
-    WakeLimitTimer;
+    MoveLimitTimer(GetTickCount64 + QWord(Ms), EndsAbort);
     Exit;
   end;
+  { no timer yet: none that could fire into the clear }
+  if EndsAbort then ClearTimeoutAbort;
   StartLimitTimer(Ms);
+end;
+
+procedure LimitsSetDeadline(Ms: Int64);
+begin
+  SetDeadline(Ms, False);
+end;
+
+procedure LimitsRestoreDeadline(Ms: Int64);
+begin
+  SetDeadline(Ms, True);
 end;
 
 procedure StopInstructionMeasurement;
@@ -1897,9 +2028,13 @@ end;
 procedure ClearTimeoutAbort;
 begin
   if (AbortKind <> 0) and (AbortKind <> 1) then Exit;
-  Interrupt := 0;
   Aborting := False;
   AbortKind := 0;
+  { a memory refusal that has not reached a back edge or call yet is delivered through the interrupt and the frame
+    bound: they stay set for it, and its delivery clears them, a fired timer's stores with them
+    (DeliverMemoryRefusal). Cleared here, the refusal would never reach the script, and no later one would be made }
+  if MemRefusePending then Exit;
+  Interrupt := 0;
   FrameLimit := FrameLimitBase;
   RestoreRunAbort;
 end;

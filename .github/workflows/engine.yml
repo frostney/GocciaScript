@@ -406,6 +406,17 @@ jobs:
             -obuild/compile-deadline-clock-test scripts/engine/compile-deadline-clock-test.pas
           timeout 120 build/compile-deadline-clock-test
 
+      - name: The end of a test's own deadline leaves no timer fire behind, loses none of the file's, and keeps a waiting memory refusal
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+            -obuild/test-deadline-end-test scripts/engine/test-deadline-end-test.pas
+          timeout 120 build/test-deadline-end-test
+          # the same ends of a deadline with the compiler on, which keeps the deadline too: it compiles a function
+          # on its first entry (ADR 0276)
+          if [ "$RUNNER_OS" = Linux ] && [ "$(uname -m)" = x86_64 ]; then
+            GOCCIA_JIT=1 GOCCIA_JIT_HOT=1 timeout 120 build/test-deadline-end-test
+          fi
+
       - name: Host threads can abort a run without affecting the next run
         run: |
           fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \

@@ -392,7 +392,11 @@ engine-independent `Goccia.Builtins.Testing.Snapshots` state and the runner's `G
 (the `.snap` file, inline edits written back once every file has run, `-u`, CI detection). The file's `--timeout`
 covers its suites (`TGocciaEngine.RunTests`); `--test-timeout` runs each test body, and the work it waits for, inside
 a native (`callWithin`) under a deadline of its own, so a test that runs out fails with `TIMEOUT after Nms` and the
-next one runs. Host work is attributed as the old library does: a rejection or a throwing job a describe body, hook
+next one runs. However the body ends, the native ends that deadline with its timer, so that a fire of the test's
+deadline never reaches the next test, a fire of the file's deadline is not lost, and a memory refusal that still
+waits is kept: [ADR 0285](../adr/0285-a-test-s-deadline-ends-by-stopping-its-timer-before-its-abort-is-cleared.md)
+has the protocol, and `scripts/engine/test-deadline-end-test.pas` checks it.
+Host work is attributed as the old library does: a rejection or a throwing job a describe body, hook
 or test left fails that unit (`Goccia.Promise` rejection marks, recorded job errors), a failed hook gives up the timers
 and jobs it left, and work left after the last test still runs: an exception it throws or a rejection it leaves fails
 the file. `--describe-timeout` bounds each describe callback through the same native. The console report's per-test
