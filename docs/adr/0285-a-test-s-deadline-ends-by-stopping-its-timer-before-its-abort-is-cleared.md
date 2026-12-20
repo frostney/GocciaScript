@@ -94,11 +94,12 @@ later collection over the limit asks for nothing.
   the move. With the barriers that needs, the flag takes 5 ns. The lock orders the deadline, the stores and the clear
   on every target, with no argument to make for each processor.
 - **The engine's thread holds a timer only once it is complete.** A timer needs an event and now a lock, and making
-  either can fail: the system's thread library can refuse a mutex. A timer whose thread was never started does not
-  finish, and the stop waits for that, so a timer held before it was complete made the run wait for ever as it gave
-  its limits up. `StartLimitTimer` builds the timer aside. When a step fails it frees the timer, which ends its
-  thread without running it, and the failure reaches the host as an exception, as a thread that cannot be created
-  does.
+  either can fail: the system's thread library can refuse a mutex, and Windows gives nil for an event it could not
+  make, with no error raised. A timer whose thread was never started does not finish, and the stop waits for that,
+  so a timer held before it was complete made the run wait for ever as it gave its limits up. A thread that waits
+  on nil does not sleep. `StartLimitTimer` builds the timer aside and takes an event that came back nil as a failed
+  step. When a step fails it frees the timer, which ends its thread without running it, and the failure reaches the
+  host as an exception, as a thread that cannot be created does.
 - **`Interrupt` before the frame bound, with a barrier.** The timer thread sets `Interrupt` and then drops the frame
   bound, so that a call which finds the frame bound at 0 also finds `Interrupt` set and ends the run, where it would
   otherwise throw a `RangeError` the script can catch. The exchange that sets `Interrupt` orders nothing after it on
@@ -118,7 +119,8 @@ later collection over the limit asks for nothing.
   `LimitTimerMoveAwaitsFireMs` makes the engine's thread wait after a move, the lock given back, until the timer
   thread has fired the deadline it moved to, and at most that many milliseconds; `LimitTimerMoveSawFire` counts the
   moves that waited until that fire, and `LimitTimerMoveGaveUp` those whose time ran out first.
-  `LimitTimerFailsStart` makes the lock of every timer fail to be made. They are set as `LimitTimerHoldBackMs` is
+  `LimitTimerFailsStart` makes every timer fail to be made: at 1 its event comes back nil, at 2 its lock cannot be
+  made. They are set as `LimitTimerHoldBackMs` is
   ([ADR 0281](0281-the-engine-thread-fires-a-passed-deadline-where-it-reads-the-clock.md#decision)): by a host's own
   code, and by nothing on a command line or in the process environment. A host without threads has no timer thread
   and ignores them.
@@ -143,16 +145,17 @@ later collection over the limit asks for nothing.
   | a move waits for the lock | the two with the lock kept |
   | the timer thread takes the lock | the two with the lock kept |
   | the clear is part of the move back to the file's deadline | the two where the file's deadline fires right after the test's ends |
-  | the engine's thread holds a timer only once it is complete | the run whose timer cannot start: it never comes back |
+  | the engine's thread holds a timer only once it is complete | the runs whose timer cannot start: with no event an access violation as the run gives its limits up, with no lock it never comes back |
+  | an event that came back nil is a failed start | the run whose timer's event comes back nil: on macOS an access violation |
 
   No test shows the write barrier between the timer thread's two stores. The order it gives is the processor's to
   keep, and was read from the compiled code: `swp`, a call of the barrier (`dmb ishst`), then the store.
 - The same test keeps more than a memory limit of 8 MiB in a describe callback that takes no back edge and makes no
   call, then throws a number, under a describe deadline. The file must fail to load with the memory limit's error.
   With `ClearTimeoutAbort` as it was, the file loads.
-- A run whose timer cannot start fails and comes back. The same test makes the lock fail for a run under a deadline:
-  the run raises the failure, after the 100 ms in which the thread library's join looks for a thread that has ended,
-  and a run on a new engine afterwards is ended by its deadline.
+- A run whose timer cannot start fails and comes back. The same test makes the event come back nil, and then the
+  lock fail, for a run under a deadline: each run raises the failure, after the 100 ms in which the thread
+  library's join looks for a thread that has ended, and a run on a new engine afterwards is ended by its deadline.
 - No path stops or starts a thread that did not before. A move takes the timer's lock, 8 ns when it is free, and a
   test makes two moves. The file of 20,000 tests takes as long as with the old code: in 20 pairs of runs turn about,
   222 to 265 ms (median 244) with this change and 222 to 265 ms (median 245) with the old code, this change the

@@ -411,8 +411,8 @@ jobs:
           fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
             -obuild/test-deadline-end-test scripts/engine/test-deadline-end-test.pas
           timeout 120 build/test-deadline-end-test
-          # the same ends of a deadline under compiled code, which keeps the deadline too: every function compiled on
-          # its first entry (ADR 0276)
+          # the same ends of a deadline with the compiler on, which keeps the deadline too: it compiles a function
+          # on its first entry (ADR 0276)
           if [ "$RUNNER_OS" = Linux ] && [ "$(uname -m)" = x86_64 ]; then
             GOCCIA_JIT=1 GOCCIA_JIT_HOT=1 timeout 120 build/test-deadline-end-test
           fi

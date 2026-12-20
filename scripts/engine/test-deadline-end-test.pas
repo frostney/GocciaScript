@@ -43,9 +43,11 @@ program TestDeadlineEndTest;
   the runner's next call gets it, and the file fails to load with the memory limit's error. An engine that clears
   the interrupt with the deadline loses the refusal and makes no later one: the file loads.
 
-  A timer that cannot start. Making a timer's event or lock can fail. A run under a deadline whose timer's lock
-  cannot be made (LimitTimerFailsStart) must fail, and must come back: an engine that holds the timer before it is
-  complete waits for ever, as it gives the run's limits up, for a thread that never started. A run on a new engine
+  A timer that cannot start. Making a timer's event or lock can fail, and Windows reports an event it could not
+  make by giving nil, with no error raised. A run under a deadline whose timer's event comes back nil, and one
+  whose timer's lock cannot be made (LimitTimerFailsStart 1 and 2), must fail and must come back: an engine that
+  takes nil for an event runs with a timer that never sleeps, and one that holds the timer before it is complete
+  waits for ever, as it gives the run's limits up, for a thread that never started. A run on a new engine
   afterwards must still be ended by its deadline.
 
   Prints "Test deadline end: passed". }
@@ -315,9 +317,10 @@ begin
 end;
 
 { Two engines, one after the other, each with a script under a deadline. The first one's timer cannot be started
-  (LimitTimerFailsStart): its run must fail and come back. The second starts as usual, and its deadline must end a
-  loop of a billion steps. What went wrong, or '' }
-function FailedStart: string;
+  (LimitTimerFailsStart set to AHow: 1 its event comes back nil, 2 its lock cannot be made): its run must fail and
+  come back. The second starts as usual, and its deadline must end a loop of a billion steps. What went wrong,
+  or '' }
+function FailedStart(AHow: LongInt): string;
 var
   Engine: TGocciaEngine;
   RunResult: TGocciaRunResult;
@@ -329,7 +332,7 @@ begin
     Engine := TGocciaEngine.Create;
     Engine.TimeoutMs := 60000;
     if not Engine.PrepareHost(ErrorText) then Exit('host setup: ' + string(ErrorText));
-    LimitTimerFailsStart := True;
+    LimitTimerFailsStart := AHow;
     try
       RunResult := Engine.Run('failed-start.js', '1 + 1;');
       if RunResult.Ok then Exit('a run whose deadline could not start should fail: it ran with no deadline');
@@ -338,7 +341,7 @@ begin
       on E: Exception do ;
     end;
   finally
-    LimitTimerFailsStart := False;
+    LimitTimerFailsStart := 0;
     Engine.Free;
   end;
   Engine := nil;
@@ -374,7 +377,8 @@ begin
     Check('the file''s deadline fires right after a test that returned', RestoredFire(beReturns));
     Check('the file''s deadline fires right after a test its own deadline ended', RestoredFire(beTimesOut));
     Check('a memory refusal waiting when a describe callback''s deadline ends', WaitingRefusal);
-    Check('a deadline whose timer cannot start', FailedStart);
+    Check('a deadline whose timer''s event cannot be made', FailedStart(1));
+    Check('a deadline whose timer''s lock cannot be made', FailedStart(2));
     if Failures <> '' then
       raise Exception.Create(Failures);
 

@@ -383,9 +383,10 @@ var
   LimitTimerMoveAwaitsFireMs: LongWord = 0;
   LimitTimerMoveSawFire: LongInt = 0;
   LimitTimerMoveGaveUp: LongInt = 0;
-  { tests only: a timer's lock cannot be made, as when the system has no room for one, so a test can see that a
-    deadline which cannot start fails its run and leaves no timer behind. Set as LimitTimerMoveAwaitsFireMs is }
-  LimitTimerFailsStart: Boolean = False;
+  { tests only: a timer cannot be made, as when the system has no room for one, so a test can see that a deadline
+    which cannot start fails its run and leaves no timer behind: 1 its event comes back nil, 2 its lock cannot be
+    made. Set as LimitTimerMoveAwaitsFireMs is }
+  LimitTimerFailsStart: LongInt = 0;
 { The entry counter before disarming, including the step that refused an exhausted cap. }
 function ReadInstructionCount(out Count: QWord): Boolean;
 procedure StopInstructionMeasurement;
@@ -1258,7 +1259,9 @@ procedure CountForDeadline; forward;
 
 { the timer started for a deadline Ms from now, or on a host without threads its deadline set for the run to poll
   (CountForDeadline). The engine's thread holds the timer only once its event and its lock are made: making either
-  can fail, and a timer whose thread was never started does not finish, which the stop waits for (StopLimitTimer) }
+  can fail, and a timer whose thread was never started does not finish, which the stop waits for (StopLimitTimer).
+  An event that comes back nil was not made: Windows reports it so and raises nothing, and a thread that waits on
+  nil does not sleep }
 procedure StartLimitTimer(Ms: Int64);
 var
   T: TLimitTimer;
@@ -1278,8 +1281,14 @@ begin
   Made := False;
   try
     T.Wake := RTLEventCreate;
-    { tests only (LimitTimerFailsStart): the lock cannot be made }
-    if LimitTimerFailsStart then raise EThread.Create('The deadline''s timer could not be started');
+    { tests only (LimitTimerFailsStart): 1 no event was made, 2 the lock cannot be made }
+    if LimitTimerFailsStart = 1 then
+    begin
+      RTLEventDestroy(T.Wake);
+      T.Wake := nil;
+    end;
+    if (T.Wake = nil) or (LimitTimerFailsStart = 2) then
+      raise EThread.Create('The deadline''s timer could not be started');
     InitCriticalSection(T.Lock);
     Made := True;
   finally
