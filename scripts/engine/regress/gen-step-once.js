@@ -1,8 +1,9 @@
 // an optimized for-of over a generator checks what cannot change about its iterator (a generator, its next the
 // intrinsic one, its template) on the loop's first step only: checked against references computed with next()
 // calls for loops entered again with another generator template or an array iterator in the same frame slot,
-// a generator closed by the loop's own body (return() or an inner loop over the same generator), and a loop over
-// a list of generators of two templates (each loop below does a compare beside its add, so it compiles)
+// a generator closed by the loop's own body (return() or an inner loop over the same generator), a loop over
+// a list of generators of two templates, and a loop left by break then entered with another template (each loop
+// below does a compare beside its add, so it compiles)
 let bad = 0;
 function check(what, got, want) { if (!Object.is(got, want)) { bad++; if (bad < 20) console.log('FAIL', what, got, want); } }
 
@@ -56,6 +57,29 @@ for (let r = 0; r < 2000; r++) {
   let want = 0;
   for (const g of mk()) want += refSum(g);
   check('list ' + r, sumAll(mk()), want);
+}
+
+// a loop left by break keeps its bit set: the next entry into it, with another template, must clear it
+function firstOver(it, lim) {
+  let s = 0, c = 0;
+  for (const x of it) { s += x; if (x > lim) break; if (x > 3) c++; }
+  return c >= 0 ? s : -1;
+}
+function refFirstOver(it, lim) {
+  let s = 0;
+  for (let r = it.next(); !r.done; r = it.next()) { s += r.value; if (r.value > lim) break; }
+  return s;
+}
+const makers = [() => range(0, 30), () => rangeDown(30, 0), () => halves(0, 30)];
+const lims = [8, 40, 8];
+for (let r = 0; r < 4000; r++) {
+  const k1 = r % 3, k2 = (r + 1 + (r >> 2) % 2) % 3;
+  const g1 = makers[k1](), g2 = makers[k2]();
+  const w1 = refFirstOver(makers[k1](), lims[k1]), w2 = refFirstOver(makers[k2](), lims[k2]);
+  const a = firstOver(g1, lims[k1]);
+  const b = firstOver(g2, lims[k2]);
+  check('break first ' + r, a, w1);
+  check('break then ' + r, b, w2);
 }
 
 console.log(bad === 0 ? 'ok' : 'bad ' + bad);

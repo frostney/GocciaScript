@@ -58,6 +58,10 @@ type
     Y, Disp: Integer;
   end;
 
+const
+  JIT_DIRECT_LIMIT = 4096;         { a direct step's bail counter past which its yield resumes the usual way }
+  JIT_DIRECT_BAIL = 64;            { what a bail adds to it (a step done takes 1 off) }
+
 var
   JitDirect: Boolean = False;      { emitting a generator's direct step: AddFix's fixes go to JitDFix }
   JitDFix: array of TJitDFix;
@@ -77,6 +81,11 @@ var
     them (a generator, its next the intrinsic one, its template JitIterGen's), and the step checks the rest only }
   JitIterOnceD: Integer = -1;
   JitIterOnceM: Byte = 0;
+  { its loop's whole once slot (offset from rsp, -1 none), cleared before the stub's step runs a generator's code;
+    with JitIterQuiet (a loop that stores nothing else, OLoopOnceSet's Quiet) the bit also stands for the checks of
+    what only code can change: the generator's state, the realm flag and the bail counter }
+  JitIterClearD: Integer = -1;
+  JitIterQuiet: Boolean = False;
   JitIGFix, JitIGAft: array of Integer;
   JitIGFixN, JitIGAftN: Integer;
 
@@ -967,7 +976,8 @@ procedure XJitRet(Fr: PFrame; V: TValue); forward;
 function OptPromising(T: PFuncTemplate): Boolean; forward;
 function OReadsThis(T: PFuncTemplate): Boolean; forward;
 function JitYieldLive(T: PFuncTemplate; PC: Integer): QWord; forward;
-function JitInlineGenStep(G: PFuncTemplate; Y, A: Integer; Tpl: Boolean): Boolean; forward;
+function JitInlineGenStep(G: PFuncTemplate; Y, A: Integer; Tpl, CtrChk: Boolean): Boolean; forward;
+function JitIterCtr(G: PFuncTemplate; Y: Integer): PInteger; forward;
 function JitTplLive(T: PFuncTemplate; PC: Integer): QWord; forward;
 function OptCapturesOk(T: PFuncTemplate): Boolean; forward;
 
@@ -3678,7 +3688,8 @@ var Saved: Pointer; A, B, C: Integer; CU: Cardinal; Op: TOp; L1, L2, L3, L4, L5,
   JmpFixFalse, JmpFixFalse2, JmpFixTrue, JmpFixTrue2: Integer;
   JNum1, JNum2, JUnd1, JUnd2, JObj1, JObj2, JBool1, JBool2, JStr, JFn: Integer;
   LF: array[0..5] of Integer; LT: array[0..3] of Integer; K: Integer;
-  LMap, LDn0, LDn1, LFound, LLoop, KR, VR, TR, NAft, LFast, LFull, LNoTpl, LJ: Integer; Once, InlOk: Boolean;
+  LMap, LDn0, LDn1, LFound, LLoop, KR, VR, TR, NAft, LFast, LFull, LNoTpl, LJ, LCtr: Integer; Once, InlOk, Quiet: Boolean;
+  Ctr: PInteger;
 begin
   Op := TOp(I and $FF);
   A := (I shr 8) and $FFFF;
@@ -5128,8 +5139,12 @@ begin
           intrinsic next is JitGenStep's, as JH_IterNext's; the end of the array or a hole are the interpreter's }
         { with its once bit set (JitIterOnceD), a generator's: past what cannot change about it }
         Once := (JitIterOnceD >= 0) and (JitPairPC <> PC);
+        Quiet := Once and JitIterQuiet and (JitIterClearD >= 0);
         LFast := -1;
         LNoTpl := -1;
+        LCtr := -1;
+        Ctr := nil;
+        if Quiet and (JitIterGen <> nil) then Ctr := JitIterCtr(JitIterGen, JitIterY);
         if Once then
         begin
           TestBMI(jSP, JitIterOnceD, JitIterOnceM);
@@ -5273,26 +5288,46 @@ begin
             AluRR($39, jCX, jDX, True);
             LNoTpl := JccFwd(ccNE);
           end;
+          { (a quiet loop's: the generator's state, the realm flag and the bail counter too; LCtr past the limit,
+            the stub's step) }
+          if Quiet then
+          begin
+            MovzxBRM(jDX, jAX, PtrInt(@PObj(nil)^.OFlags));
+            AluRI(7, jDX, 1, False);
+            JccExit(ccA, PC);
+            MovRI(jDX, QWord(PtrUInt(@MultiRealmAny)));
+            CmpBMI(jDX, 0, 0);
+            JccExit(ccNE, PC);
+            if Ctr <> nil then
+            begin
+              MovRI(jCX, QWord(PtrUInt(Ctr)));
+              JB($81); JMem(7, jCX, 0); JD(JIT_DIRECT_LIMIT);                 { cmp dword [rcx], LIMIT }
+              LCtr := JccFwd(ccAE);
+            end;
+          end;
           JRex(False, 0, 0, jSP); JB($80); JMem(1, jSP, JitIterOnceD); JB(JitIterOnceM);   { or byte [rsp + D], M }
           PatchHere(LFast);
         end;
-        MovzxBRM(jDX, jAX, PtrInt(@PObj(nil)^.OFlags));
-        AluRI(7, jDX, 1, False);
-        JccExit(ccA, PC);
-        if not Once then
+        if not Quiet then
         begin
-          MovRM(jCX, jBX, (B + 1) * 8);
-          MovRFs(jDX, JitFsGenNext);
-          AluRR($39, jCX, jDX, True);
+          MovzxBRM(jDX, jAX, PtrInt(@PObj(nil)^.OFlags));
+          AluRI(7, jDX, 1, False);
+          JccExit(ccA, PC);
+          if not Once then
+          begin
+            MovRM(jCX, jBX, (B + 1) * 8);
+            MovRFs(jDX, JitFsGenNext);
+            AluRR($39, jCX, jDX, True);
+            JccExit(ccNE, PC);
+          end;
+          MovRI(jDX, QWord(PtrUInt(@MultiRealmAny)));
+          CmpBMI(jDX, 0, 0);
           JccExit(ccNE, PC);
         end;
-        MovRI(jDX, QWord(PtrUInt(@MultiRealmAny)));
-        CmpBMI(jDX, 0, 0);
-        JccExit(ccNE, PC);
         { a generator of the template the optimizing tier saw here: its step inline (JitInlineGenStep), the stub's
           step for anything else }
         NAft := 0;
-        InlOk := (JitIterGen <> nil) and JitInlineGenStep(JitIterGen, JitIterY, A, not Once);
+        InlOk := (JitIterGen <> nil) and JitInlineGenStep(JitIterGen, JitIterY, A, not Once, not Quiet);
         { another template (no bit set): the checks it skipped, then the stub's step }
         if LNoTpl >= 0 then
         begin
@@ -5311,6 +5346,9 @@ begin
           for K := 0 to JitIGFixN - 1 do PatchHere(JitIGFix[K]);
           NAft := JitIGAftN;
         end;
+        if LCtr >= 0 then PatchHere(LCtr);
+        { (the stub's step can run any code: its loop's once bits checked again after it) }
+        if JitIterClearD >= 0 then Mov64MI(jSP, JitIterClearD, 0);
         JRex(False, 0, 0, jR12); JB($C7); JMem(0, jR12, PtrInt(@PFrame(nil)^.PC)); JD(Cardinal(PC + 1));
         MovRR(jDI, jR12);
         MovRI(jSI, Cardinal(A));
@@ -7756,10 +7794,6 @@ begin
   PatchHere(L4);
 end;
 
-const
-  JIT_DIRECT_LIMIT = 4096;         { a direct step's bail counter past which its yield resumes the usual way }
-  JIT_DIRECT_BAIL = 64;            { what a bail adds to it (a step done takes 1 off) }
-
 { whether the step of generator T from its yield at Y (its code from Y + 1 up to the yields it reaches) runs on its
   registers alone: moves, constants, int and double arithmetic and compares, jumps, yields whose registers are
   within MaxRegs, and returns (where the step bails). InSet: its instructions }
@@ -8197,7 +8231,21 @@ end;
   after the instruction (JitIGAft); a bail leaves the generator suspended at its PC, as the direct step's bails
   do, and anything else changes nothing; both go on to the stub's step (JitIGFix). False with nothing emitted: no
   such step (a cyclic one, one that is not typed throughout) }
-function JitInlineGenStep(G: PFuncTemplate; Y, A: Integer; Tpl: Boolean): Boolean;
+{ generator G's bail counter of its direct step from yield Y (its place among G's direct yields, JitDirectYields'
+  order, in G's entry table), nil when G has none }
+function JitIterCtr(G: PFuncTemplate; Y: Integer): PInteger;
+var P, K: Integer; InSet: array of Boolean;
+begin
+  Result := nil;
+  if (G^.JitTable = nil) or (Y < 0) or (Y >= G^.CodeLen) or (InsOp(G^.Code[Y]) <> opYield) then Exit;
+  SetLength(InSet, G^.CodeLen);
+  K := 0;
+  for P := 0 to Y - 1 do
+    if (InsOp(G^.Code[P]) = opYield) and JitDirectStep(G, P, InSet) then Inc(K);
+  Result := PInteger(@PPtrUInt(G^.JitTable)[G^.CodeLen + K]);
+end;
+
+function JitInlineGenStep(G: PFuncTemplate; Y, A: Integer; Tpl, CtrChk: Boolean): Boolean;
 var MR, P, K, Start, Entry, BodyJmp, NoChange, RC, VR: Integer; InSet: array of Boolean;
   DNative: array of Integer; I: QWord; Ctr: PInteger;
   procedure ToStub(L: Integer);
@@ -8223,12 +8271,8 @@ begin
      (MR <= 0) or (MR > 64) or (G^.Jit = nil) or (G^.JitResume = nil) or (G^.JitTable = nil) or (Y < 0) or
      (Y >= G^.CodeLen) or (InsOp(G^.Code[Y]) <> opYield) then Exit;
   SetLength(InSet, G^.CodeLen);
-  { K: Y's place among G's direct yields (JitDirectYields' order), its bail counter's in G's entry table }
-  K := 0;
-  for P := 0 to Y - 1 do
-    if (InsOp(G^.Code[P]) = opYield) and JitDirectStep(G, P, InSet) then Inc(K);
+  Ctr := JitIterCtr(G, Y);
   if not JitDirectStep(G, Y, InSet) or JitStepCyclic(G, InSet) then Exit;
-  Ctr := PInteger(@PPtrUInt(G^.JitTable)[G^.CodeLen + K]);
   Start := JitLen;
   { the checks, nothing changed yet (the template's already done when not Tpl) }
   MovRI(jR11, PTR_MASK);
@@ -8242,9 +8286,12 @@ begin
   end;
   JB($81); JMem(7, jAX, PtrInt(@PObj(nil)^.Pad)); JD(Cardinal(Y + 1));       { cmp dword [rax + Pad], Y + 1 }
   ToStub(JccFwd(ccNE));
-  MovRI(jCX, QWord(PtrUInt(Ctr)));
-  JB($81); JMem(7, jCX, 0); JD(JIT_DIRECT_LIMIT);                             { cmp dword [rcx], LIMIT }
-  ToStub(JccFwd(ccAE));
+  if CtrChk then
+  begin
+    MovRI(jCX, QWord(PtrUInt(Ctr)));
+    JB($81); JMem(7, jCX, 0); JD(JIT_DIRECT_LIMIT);                           { cmp dword [rcx], LIMIT }
+    ToStub(JccFwd(ccAE));
+  end;
   MovRM(jDX, jAX, PtrInt(@PObj(nil)^.Aux2));
   AluRR($21, jDX, jR11, True);
   MovzxBRM(jCX, jDX, PtrInt(@PValueArray(nil)^.Hdr.Flags));

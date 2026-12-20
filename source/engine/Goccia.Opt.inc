@@ -292,9 +292,12 @@ var
     prototype holders' shapes, a folded getter's still being its function) passes on every iteration once it passed
     on one, so each such get of the loop has a bit of the loop's spill slot that its first pass sets and that each
     edge into the loop clears (onLoopOnce); later iterations skip the check }
-  OLoopOnce: array of record H, Slot: Integer; end;
+  OLoopOnce: array of record H, Slot: Integer; Quiet: Boolean; end;
   OLoopOnceCount: Integer;
   OOnceOf: array of Integer;   { per property get (and for-of step): its loop's index shl 6 + its bit, else -1 }
+  { per embed that can run code in such a loop (its own for-of step's stub step, a polymorphic call's generic
+    call): the loop whose once slot it clears first, so each check is made again after it, else -1 }
+  OOnceClr: array of Integer;
   { in a loop that also stores nothing (no property, element, upvalue or global, nor a captured register), the get,
     upvalue read or global read of an inlined call's callee just before the call: per that instruction its site
     (else -1), and per the site's guard that instruction (else -1). The read's first pass sets its once bit when it
@@ -2729,6 +2732,7 @@ end;
 
 { a phi whose operands are one value (or itself) is that value: replaced everywhere, until none is left }
 procedure ORewriteUses; forward;
+function ODispatched(G: Integer): Boolean; forward;
 procedure ORemoveTrivialPhis;
 var Changed: Boolean; B, K, N, P, Same, A: Integer;
 begin
@@ -3115,15 +3119,27 @@ begin
   end;
 end;
 
+{ whether embed PC clears loop K's once slot (OOnceClr): K's own for-of step, or a polymorphic call's generic call
+  no earlier loop clears }
+function OOnceClears(PC, K: Integer): Boolean;
+begin
+  if OOpOf(OIns(PC)) = opIterNext then Result := (OOnceOf[PC] >= 0) and (OOnceOf[PC] shr 6 = K)
+  else Result := (OVRole[PC] = 5) and (OOpOf(OIns(PC)) = opCall) and ((OOnceClr[PC] < 0) or (OOnceClr[PC] = K));
+end;
+
 procedure OLoopOnceSet;
-var Body: array of Boolean; H, Q, K, P, PC, W, A, S, Bits, Q2, PC2: Integer; Ok, Quiet, Entry, Inv: Boolean; Op: TOp;
+var Body: array of Boolean; H, Q, K, P, PC, W, A, S, Bits, Q2, PC2, D: Integer; Ok, Quiet, Entry, Inv: Boolean; Op: TOp;
   I: QWord;
 begin
   OLoopOnceCount := 0;
   SetLength(OOnceOf, OVLen + 1);
   SetLength(OOnceCallee, OVLen + 1);
   SetLength(OOnceGuardW, OVLen + 1);
-  for PC := 0 to OVLen do begin OOnceOf[PC] := -1; OOnceCallee[PC] := -1; OOnceGuardW[PC] := -1; end;
+  SetLength(OOnceClr, OVLen + 1);
+  for PC := 0 to OVLen do
+  begin
+    OOnceOf[PC] := -1; OOnceCallee[PC] := -1; OOnceGuardW[PC] := -1; OOnceClr[PC] := -1;
+  end;
   SetLength(Body, OBCount);
   for H := 1 to OBCount - 1 do
   begin
@@ -3141,28 +3157,18 @@ begin
       end;
       if not Entry then Break;
       if not Ok then Continue;
-      if not OBlockKeepsShapes(Q) then Ok := False;
+      { (OBlockKeepsShapes but for its embeds, which the loop below takes) }
+      for PC := OB[Q].StartPC to OB[Q].EndPC do
+        if (OOpOf(OIns(PC)) in [opSetProp, opDefProp, opDefField]) and ((OPropNew[PC] <> nil) or (ODefNew[PC] <> nil)) then
+          Ok := False;
       for PC := OB[Q].StartPC to OB[Q].EndPC do
       begin
         if OExit[PC] then Break;
-        if (OEmbed[PC] and not OEmbedKeeps(PC)) or (OOpOf(OIns(PC)) in [opNewObj, opDefProp, opDefField]) then Ok := False;
+        if OOpOf(OIns(PC)) in [opNewObj, opDefProp, opDefField] then Ok := False;
       end;
     end;
     if not Entry then Continue;
     Bits := 0;
-    if Ok then
-      for Q := 1 to OBCount - 1 do
-        if Body[Q] then
-          for PC := OB[Q].StartPC to OB[Q].EndPC do
-          begin
-            if OExit[PC] then Break;
-            Op := OOpOf(OIns(PC));
-            if (Op in [opGetProp, opGetMethod]) and (OOnceOf[PC] < 0) and (Bits < 64) then
-            begin
-              OOnceOf[PC] := OLoopOnceCount shl 6 + Bits;
-              Inc(Bits);
-            end;
-          end;
     { the template's own for-of steps whose iterator and its next no instruction of the loop writes: a pass checks
       what cannot change about them (JitIterOnceD), later ones skip it }
     for Q := 1 to OBCount - 1 do
@@ -3188,14 +3194,44 @@ begin
           OOnceOf[PC] := OLoopOnceCount shl 6 + Bits;
           Inc(Bits);
         end;
-    { a loop that stores nothing: its inlined calls' callees read once per entry into it }
+    { the embeds: one that runs no code, or one that clears the loop's bits before it runs any (OOnceClears) }
+    for Q := 1 to OBCount - 1 do
+      if Ok and Body[Q] then
+        for PC := OB[Q].StartPC to OB[Q].EndPC do
+        begin
+          if OExit[PC] then Break;
+          if OEmbed[PC] and not OEmbedKeeps(PC) and not OOnceClears(PC, OLoopOnceCount) then
+          begin
+            Ok := False;
+            Break;
+          end;
+        end;
+    if Ok then
+      for Q := 1 to OBCount - 1 do
+        if Body[Q] then
+          for PC := OB[Q].StartPC to OB[Q].EndPC do
+          begin
+            if OExit[PC] then Break;
+            Op := OOpOf(OIns(PC));
+            if (Op in [opGetProp, opGetMethod]) and (OOnceOf[PC] < 0) and (Bits < 64) then
+            begin
+              OOnceOf[PC] := OLoopOnceCount shl 6 + Bits;
+              Inc(Bits);
+            end;
+          end;
+    { a loop that stores nothing (but in its embeds that clear its bits first): its inlined calls' callees read
+      once per entry into it }
     Quiet := Ok;
     for Q := 1 to OBCount - 1 do
       if Quiet and Body[Q] then
         for PC := OB[Q].StartPC to OB[Q].EndPC do
         begin
           if OExit[PC] then Break;
-          if not OStoresNothing(PC) and (OVRole[PC] <> 1) then begin Quiet := False; Break; end;
+          if not OStoresNothing(PC) and (OVRole[PC] <> 1) and not (OEmbed[PC] and OOnceClears(PC, OLoopOnceCount)) then
+          begin
+            Quiet := False;
+            Break;
+          end;
         end;
     if Quiet then
       for Q := 1 to OBCount - 1 do
@@ -3206,9 +3242,7 @@ begin
             { an inlined call (a jump to its site's guard, which compares with a closure) }
             if (OVRole[PC] <> 3) or (OVSite[PC] < 0) then Continue;
             S := OVSite[PC];
-            if (OSites[S].Cell = nil) or OSites[S].IsNew or OSites[S].IsFI or (OOpOf(OIns(PC)) <> opJmp) or
-               (PC + 1 + OC(OIns(PC)) <> OSites[S].Guard) or (OBlockOf[OSites[S].Guard] < 0) or
-               not Body[OBlockOf[OSites[S].Guard]] then Continue;
+            if OSites[S].IsNew or OSites[S].IsFI or (OOpOf(OIns(PC)) <> opJmp) then Continue;
             { the instruction of this block that last wrote the callee's register: a read of a callee }
             A := OSites[S].A;
             W := PC - 1;
@@ -3220,6 +3254,35 @@ begin
               Dec(W);
             end;
             if (W < OB[Q].StartPC) or (OVRole[W] = 1) or (OWrites(OIns(W)) <> A) then Continue;
+            if OSites[S].Cell = nil then
+            begin
+              { a callee of no one closure read from the region's own closure (the same value on each pass): its
+                guard's template checks, or its dispatch's tests, once their pass found the template }
+              if (OVRole[W] <> 0) or (OOpOf(OIns(W)) <> opGetUpv) then Continue;
+              D := PC + 1 + OC(OIns(PC));
+              if (D = OSites[S].Guard) and not ODispatched(D) then
+              begin
+                if (OBlockOf[D] >= 0) and Body[OBlockOf[D]] and (OOnceOf[D] < 0) and (Bits < 64) then
+                begin
+                  OOnceOf[D] := OLoopOnceCount shl 6 + Bits;
+                  Inc(Bits);
+                end;
+              end
+              else
+                while (D > 0) and (D < OVLen) and (OVRole[D] = 4) and (OA(OIns(D)) = A) and (OBlockOf[D] >= 0) and
+                      Body[OBlockOf[D]] do
+                begin
+                  if (OOnceOf[D] < 0) and (Bits < 64) then
+                  begin
+                    OOnceOf[D] := OLoopOnceCount shl 6 + Bits;
+                    Inc(Bits);
+                  end;
+                  D := D + 1 + OC(OIns(D));
+                end;
+              Continue;
+            end;
+            if (PC + 1 + OC(OIns(PC)) <> OSites[S].Guard) or (OBlockOf[OSites[S].Guard] < 0) or
+               not Body[OBlockOf[OSites[S].Guard]] then Continue;
             Op := OOpOf(OIns(W));
             if Op in [opGetProp, opGetMethod] then
             begin
@@ -3236,9 +3299,18 @@ begin
             OOnceGuardW[OSites[S].Guard] := W;
           end;
     if Bits = 0 then Continue;
+    { its embeds that clear its bits }
+    for Q := 1 to OBCount - 1 do
+      if Body[Q] then
+        for PC := OB[Q].StartPC to OB[Q].EndPC do
+        begin
+          if OExit[PC] then Break;
+          if OEmbed[PC] and OOnceClears(PC, OLoopOnceCount) then OOnceClr[PC] := OLoopOnceCount;
+        end;
     if OLoopOnceCount >= Length(OLoopOnce) then SetLength(OLoopOnce, OLoopOnceCount * 2 + 4);
     OLoopOnce[OLoopOnceCount].H := H;
     OLoopOnce[OLoopOnceCount].Slot := -1;
+    OLoopOnce[OLoopOnceCount].Quiet := Quiet;
     Inc(OLoopOnceCount);
   end;
 end;
@@ -6530,9 +6602,17 @@ begin
         end
         else if not ODispatched(ON[N].PC) then
         begin
-          { the callee: a function of the inlined template (as JitCallStub checks one) }
+          { the callee: a function of the inlined template (as JitCallStub checks one); in a quiet loop that reads it
+            from its own closure, once per entry into the loop (OLoopOnceSet: the guard's once bit) }
           OLdTag(ON[N].Reg);
           AluRR($31, jAX, jR13, True);
+          LU := -1;
+          Quiet := not OSites[ON[N].Imm].IsNew and OOnceBitAt(ON[N].PC, LE, OnceM);
+          if Quiet then
+          begin
+            TestBMI(jSP, LE, OnceM);
+            LU := JccFwd(ccNE);
+          end;
           OTestTagMask;
           OJccGuardFb(ccNE, N, ofbProp);
           CmpBMI(jAX, 4, ckObject);
@@ -6548,6 +6628,11 @@ begin
           MovRI(jCX, QWord(PtrUInt(OSites[ON[N].Imm].Tc)));
           CmpRM(jCX, jAX, PtrInt(@PObj(nil)^.Native));
           OJccGuardFb(ccNE, N, ofbProp);
+          if Quiet then
+          begin
+            OOrBMI(jSP, LE, OnceM);
+            PatchHere(LU);
+          end;
         end;
         if OSites[ON[N].Imm].IsNew and (OSites[ON[N].Imm].Cell <> nil) then
         begin
@@ -6976,16 +7061,28 @@ begin
             JitIterY := Integer(ObjOf(V)^.Pad) - 1;
           end;
         end;
-        { (its once bit, OLoopOnceSet's) }
+        { (its once bit, OLoopOnceSet's, and its loop's slot, which its stub's step clears) }
         JitIterOnceD := -1;
+        JitIterClearD := -1;
+        JitIterQuiet := False;
         if (OOpOf(OIns(ON[N].PC)) = opIterNext) and OOnceBitAt(ON[N].PC, LE, OnceM) then
         begin
           JitIterOnceD := LE;
           JitIterOnceM := OnceM;
-        end;
+          if (OOnceClr[ON[N].PC] >= 0) and (OLoopOnce[OOnceClr[ON[N].PC]].Slot >= 0) then
+          begin
+            JitIterClearD := OLoopOnce[OOnceClr[ON[N].PC]].Slot * 8;
+            JitIterQuiet := OLoopOnce[OOnceClr[ON[N].PC]].Quiet;
+          end;
+        end
+        { another embed that can run code in a loop with once bits: those bits cleared first }
+        else if (OOnceClr[ON[N].PC] >= 0) and (OLoopOnce[OOnceClr[ON[N].PC]].Slot >= 0) then
+          Mov64MI(jSP, OLoopOnce[OOnceClr[ON[N].PC]].Slot * 8, 0);
         JitInstr(OT, ON[N].PC, OIns(ON[N].PC));
         JitIterGen := nil;
         JitIterOnceD := -1;
+        JitIterClearD := -1;
+        JitIterQuiet := False;
         { the continuation: where its slow blocks come back to (JmpPC to the next instruction), the descriptor
           cleared }
         JitNative[ON[N].PC + 1] := JitLen;
@@ -7628,7 +7725,7 @@ end;
 { the region's code; nil when it cannot be made }
 function OEmit: Pointer;
 var K, J, B, Epi, RestEpi, ThrowL, G, F: Integer; Labels: array of Integer; GuardAt, ExitAt, FbAt, DoneAt: array of Integer;
-  Code: PByte; L1, L2, L3, L4, L5, NodeAt: Integer;
+  Code: PByte; L1, L2, L3, L4, L5, L6, LE, NodeAt: Integer; OnceM: Byte; Quiet: Boolean;
   D: Cardinal; Neg: Boolean; CC, T: Integer;
   { a jump from the block at OOrder[K] to block S, unless S is laid out next }
   procedure JmpUnlessNext(S: Integer);
@@ -7814,9 +7911,17 @@ begin
               end;
             otbTpl:
               begin
-                { ecx 1 unless the register holds a function of the template }
+                { ecx 1 unless the register holds a function of the template; in a quiet loop that reads it from its
+                  own closure, 0 once a pass found it does (OLoopOnceSet: the dispatch's once bit) }
                 OLdTag(OB[B].TermX);
                 AluRR($31, jAX, jR13, True);
+                L6 := -1;
+                Quiet := OOnceBitAt(OB[B].EndPC, LE, OnceM);
+                if Quiet then
+                begin
+                  TestBMI(jSP, LE, OnceM);
+                  L6 := JccFwd(ccNE);
+                end;
                 MovRI(jCX, 1);
                 OTestTagMask;
                 L1 := JccFwd(ccNE);
@@ -7835,6 +7940,8 @@ begin
                   TestBMI(jAX, PtrInt(@PObj(nil)^.OFlags), 1);
                   L5 := JccFwd(ccNE);
                 end;
+                if Quiet then OOrBMI(jSP, LE, OnceM);
+                if L6 >= 0 then PatchHere(L6);
                 AluRR($31, jCX, jCX, False);
                 PatchHere(L1); PatchHere(L2); PatchHere(L3); PatchHere(L4);
                 if L5 >= 0 then PatchHere(L5);
