@@ -9534,6 +9534,7 @@ begin
 end;
 
 threadvar
+  { thread-owned: a host sets it for the thread (JitInterpretThread), before or between its engines }
   JitInterpretOnly: Boolean;   { JitInterpretThread }
 
 procedure JitInterpretThread(AOn: Boolean);
