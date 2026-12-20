@@ -821,6 +821,15 @@ jobs:
           build/engine/goccia.exe --gc-verify scripts/engine/regress/error-ctor-proto-moves.js
           build/engine/goccia.exe --gc-stress --gc-verify scripts/engine/regress/typed-array-reduce-gc.js
 
+      - name: Realm setup under a 4 KB nursery (i386-win32)
+        # A 16 KB nursery never collected while InitPromise's DefineOwn call read its young target before an allocating
+        # argument; a 4 KB one does, and the stale target faulted (#2662). --gc-stress cannot stand in for it: it promotes
+        # every object at once, so the target is never young at that call.
+        if: matrix.target == 'i386-win32'
+        env:
+          GOCCIA_NURSERY_KB: "4"
+        run: build/engine/goccia.exe scripts/engine/regress/realm-setup-moves.js
+
       - name: A ShadowRealm file, then an ordinary file, in one process
         # A ShadowRealm sets the process-wide MultiRealmAny, so each later file's thread calls natives through
         # Execute's multi-realm path from its start. There TakeRejections returned a stale register (#2232): every
