@@ -236,8 +236,7 @@ jobs:
         run: bash scripts/engine/limits-test.sh build/engine/goccia
 
       - name: Compiled code keeps a run's instruction count, deadline, abort handle and frame limit, on built and cloned engines
-        # it links against the runner's units, as an embedder's sandbox does (an engine image of the engine target's
-        # units is refused, so its clone mode would build every engine)
+        # it links against the runner's units, as an embedder's sandbox does
         run: |
           fixture=$(mktemp -d build/jit-limits.XXXXXX)
           fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/runner -FU"$fixture" \
