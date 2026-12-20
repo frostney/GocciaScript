@@ -398,10 +398,13 @@ takes no frame (`underDeadline` in `prelude/testing.js`). With no frame of the l
 `beforeEach` hooks and the work they wait for can make as many nested calls as without the option, and a test's body
 starts one job later, after the jobs queued before it; `scripts/test-cli-apps.ts` compares the counts. The native
 hands its result to the library's callback before it returns, so a timeout is the test's first failure, ahead of the
-jobs the ended body left. However the body ends, the native ends that deadline with its timer, so that a fire of the
-test's deadline never reaches the next test, a fire of the file's deadline is not lost, and a memory refusal that
-still waits is kept: [ADR 0285](../adr/0285-a-test-s-deadline-ends-by-stopping-its-timer-before-its-abort-is-cleared.md)
-has the protocol, and `scripts/engine/test-deadline-end-test.pas` checks it.
+jobs the ended body left. Those jobs run before the library goes on, so a handler of a rejection the deadline left has
+run when the test's `afterEach` hooks do, as after a body that threw
+([ADR 0286](../adr/0286-a-test-under-a-deadline-is-entered-as-a-job-of-the-file-s-event-loop.md)). However the body
+ends, the native ends that deadline with its timer, so that a fire of the test's deadline never reaches the next test,
+a fire of the file's deadline is not lost, and a memory refusal that still waits is kept:
+[ADR 0285](../adr/0285-a-test-s-deadline-ends-by-stopping-its-timer-before-its-abort-is-cleared.md) has the protocol,
+and `scripts/engine/test-deadline-end-test.pas` checks it.
 Host work is attributed as the old library does: a rejection or a throwing job a describe body, hook
 or test left fails that unit (`Goccia.Promise` rejection marks, recorded job errors), a failed hook gives up the timers
 and jobs it left, and work left after the last test still runs: an exception it throws or a rejection it leaves fails

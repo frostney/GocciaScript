@@ -21886,12 +21886,17 @@ await section("TestRunner: a test and the work it waits for make as many nested 
       ...places,
       "",
     ].join("\n"));
-    const reportPath = join(tmp, "depth.json");
+    let runs = 0;
     const counts = (args: string[]): string => {
+      // A report of its own for each run, read only after the exit of a run whose tests failed: a run that ended any
+      // other way (killed after a hang, a crash) wrote none, and must not pass on the counts an earlier run left.
+      const reportPath = join(tmp, `depth-${runs++}.json`);
       const proc = Bun.spawnSync(
         [resolve(TESTRUNNER), file, "-P", "--no-progress", `--output=${reportPath}`, ...args],
         { stdout: "pipe", stderr: "pipe", timeout: 120000 },
       );
+      if (proc.exitCode !== 1)
+        throw new Error(`expected exit 1 with [${args.join(" ")}], every test failing with its count, got exit ${proc.exitCode} (signal ${proc.signalCode}):\n${proc.stdout}${proc.stderr}`);
       const json = JSON.parse(readFileSync(reportPath, "utf-8"));
       const failures: string[] = json.files?.[0]?.failedTests ?? [];
       const rows = failures.map((f) => /^Test "(.+)": Expected (\d+) to be 0$/.exec(f)).map((m) => (m ? `${m[1]}: ${m[2]}` : ""));
@@ -21943,13 +21948,41 @@ await section("TestRunner: a test that runs past --test-timeout after an await f
     );
     const json = JSON.parse(readFileSync(reportPath, "utf-8"));
     const failures: string[] = json.files?.[0]?.failedTests ?? [];
-    if (json.passed !== 1 || json.failed !== 1 || failures[0] !== 'Test "spins after an await": TIMEOUT after 300ms')
-      throw new Error(`expected the test to fail as a TIMEOUT and the next to pass, got ${json.passed}/${json.failed}: ${failures.join(", ")}\n${proc.stdout}`);
+    if (proc.exitCode !== 1 || json.passed !== 1 || json.failed !== 1 || failures[0] !== 'Test "spins after an await": TIMEOUT after 300ms')
+      throw new Error(`expected the test to fail as a TIMEOUT and the next to pass, got ${json.passed}/${json.failed} (exit ${proc.exitCode}): ${failures.join(", ")}\n${proc.stdout}`);
     const out = normalizeLineEndings(proc.stdout.toString());
     const timeoutAt = out.indexOf("spins after an await: Test exceeded per-test timeout of 300ms");
     const rejectedAt = out.indexOf("spins after an await: Returned Promise rejected");
     if (timeoutAt < 0 || (rejectedAt >= 0 && rejectedAt < timeoutAt))
       throw new Error(`the timeout should be reported before the rejection of the promise the test returned:\n${out}`);
+
+    // The jobs the ended body left run before the library goes on to the test's afterEach hooks. So a handler of a
+    // rejection the deadline left has run when they do, as after a body that threw: with the native called from the
+    // library's own frame the hooks ran first. The second test fails with what the first test's hook saw.
+    const handlerFile = join(tmp, "late-handler.test.js");
+    writeFileSync(handlerFile, [
+      "const spin = () => { const it = { [Symbol.iterator]() { return { next: () => ({ done: false }) }; } }; for (const _ of it) {} };",
+      "let handled = false;",
+      "const seen = [];",
+      "afterEach(() => { seen.push(handled); });",
+      'test("spins after an await, with a handler on the promise that spins", async () => {',
+      "  const body = (async () => { await null; spin(); })();",
+      "  body.catch(() => { handled = true; });",
+      "  await body;",
+      "});",
+      'test("the afterEach hook ran after that handler", () => { expect(seen).toEqual([true]); });',
+      "",
+    ].join("\n"));
+    const handlerReport = join(tmp, "late-handler.json");
+    const handlerProc = Bun.spawnSync(
+      [resolve(TESTRUNNER), handlerFile, "-P", "--test-timeout=300", "--no-progress", `--output=${handlerReport}`],
+      { stdout: "pipe", stderr: "pipe", timeout: 30000 },
+    );
+    const handlerJson = JSON.parse(readFileSync(handlerReport, "utf-8"));
+    const handlerFailures: string[] = handlerJson.files?.[0]?.failedTests ?? [];
+    if (handlerProc.exitCode !== 1 || handlerJson.passed !== 1 || handlerJson.failed !== 1 ||
+        handlerFailures[0] !== 'Test "spins after an await, with a handler on the promise that spins": TIMEOUT after 300ms')
+      throw new Error(`expected the handler of the rejection to run before afterEach and the test to fail as a TIMEOUT, got ${handlerJson.passed}/${handlerJson.failed} (exit ${handlerProc.exitCode}): ${handlerFailures.join(", ")}\n${handlerProc.stdout}`);
   } finally {
     clean(tmp);
   }
