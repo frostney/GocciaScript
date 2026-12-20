@@ -5304,8 +5304,11 @@ begin
 end;
 
 { the region entered at PC of frame Fr's template, compiled and installed in its JitTable; False when it cannot be }
-var
-  ODblShapes: array of PShape;   { open addressing on the shape pointer (retired shapes leave: JitForgetRetiredShapes) }
+threadvar
+  { open addressing on the shape pointer (retired shapes leave: JitForgetRetiredShapes). Per thread, as the code
+    mappings are: its shapes belong to the engine of the thread that compiled, which empties it when that engine
+    ends (JitEngineDone), whichever thread holds the JIT then }
+  ODblShapes: array of PShape;
   ODblShapeCount: Integer;
 
 function ODblShapeSlot(Sh: PShape; Mask: Integer): Integer; inline;
@@ -5364,11 +5367,11 @@ end;
 
 { Goccia.Core's retired shapes leave what compiled code caches outside the templates: the define and private-member
   caches start over, the double shapes drop them (their records are freed, and a new shape can take an address).
-  Only the thread that compiles has these. }
+  The define and private-member caches are the thread's own (a thread that compiled keeps them while another holds
+  the JIT); the double shapes are the compiling thread's. }
 procedure JitForgetRetiredShapes;
 var I, J, K: Integer; D: PDefCache; Old: array of PShape;
 begin
-  if GetCurrentThreadId <> JitMainThread then Exit;
   for I := 0 to JitDefListCount - 1 do
   begin
     D := JitDefList[I];
@@ -5772,6 +5775,8 @@ begin
   end;
   OInfo^.Table[PC] := PtrUInt(Code);
   OT^.JitTable := OInfo^.Table;
+  { this engine's counted or frame-bounded runs stay in the interpreter (JitBlockedNow) }
+  OptInstalled := True;
   Result := True;
 end;
 

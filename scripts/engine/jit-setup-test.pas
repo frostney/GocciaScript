@@ -38,7 +38,8 @@ begin
     BeginRunAbort(Signal);
     try
       Check(Engine.PrepareHost(Err), Err);
-      Check(JitBlocked, 'host install lost the abort handle');
+      Check(RunAbortArmed, 'host install lost the abort handle');
+      Check(not JitBlocked, 'an armed abort kept the baseline JIT blocked');
       Signal.Request;
     finally
       Check(EndRunAbort, 'abort request lost');
@@ -59,25 +60,65 @@ begin
     try
       Check(Engine.PrepareHost(Err), Err);
       Check(JitBlocked, 'nested host install enabled the JIT');
-      SetMaxFrames(0);
-      Check(JitBlocked, 'refreshing the frame bound enabled the JIT inside setup');
       SetMaxFrames(1000);
+      Check(JitBlocked, 'refreshing the frame bound enabled the JIT inside setup');
+      JitInterpretThread(True);
     finally
       EndJitSetup(WasBlocked);
     end;
-    Check(JitBlocked, 'setup lost the new frame bound');
+    Check(JitBlocked, 'setup lost the interpreter request');
+    JitInterpretThread(False);
+    Check(not JitBlocked, 'a frame bound kept the baseline JIT blocked');
     SetMaxFrames(0);
-    Check(not JitBlocked, 'removing the frame bound left the JIT blocked');
     Check(CreateRealm(Realm), 'second realm failed');
     Check(not JitBlocked, 'second realm left the JIT blocked');
   finally
+    JitInterpretThread(False);
     Engine.Free;
   end;
+end;
+
+procedure CheckInterpreterOnly;
+var Engine: TGocciaEngine; Err: UnicodeString;
+begin
+  JitInterpretThread(True);
+  try
+    Engine := TGocciaEngine.Create;
+    try
+      Check(Engine.PrepareHost(Err), Err);
+      Check(JitBlocked, 'setup enabled the JIT on an interpreter-only thread');
+    finally
+      Engine.Free;
+    end;
+  finally
+    JitInterpretThread(False);
+  end;
+end;
+
+{ A clone on a reused thread clears the previous engine's state. The outer setup belongs to the caller. }
+procedure CheckNestedCreation;
+var Engine: TGocciaEngine; WasBlocked: Boolean;
+begin
+  WasBlocked := BeginJitSetup;
+  try
+    Engine := TGocciaEngine.Create;
+    try
+      if GetEnvironmentVariable('GOCCIA_CLONE') = '1' then Check(Engine.Cloned, 'expected a clone');
+      Check(JitBlocked, 'creating an engine lost the outer setup');
+    finally
+      Engine.Free;
+    end;
+  finally
+    EndJitSetup(WasBlocked);
+  end;
+  Check(not JitBlocked, 'nested creation left the JIT blocked');
 end;
 
 begin
   CheckFailedInstall;
   CheckRestrictedInstall;
+  CheckInterpreterOnly;
   CheckNestedSetup;
+  CheckNestedCreation;
   WriteLn('JIT setup: passed');
 end.

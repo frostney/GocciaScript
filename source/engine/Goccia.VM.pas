@@ -158,8 +158,14 @@ threadvar
   InstrLeft: Int64;
   InstrMax: Int64;
   SharedInstructionBudget: IGocciaInstructionBudget;
-  { cached for the JIT entry paths (JitBlockedNow) }
+  { no compiled code runs on this thread (JitBlockedNow): it is installing intrinsics or the host, does not hold the
+    JIT, requested the interpreter, has coverage or profiling on, or would enter optimized code under a limit it
+    does not keep. The baseline's code keeps every limit: while
+    InstrCounted it charges each instruction to InstrLeft as the interpreter does, it polls Interrupt at back edges
+    and checks FrameLimit at calls }
   JitBlocked: Boolean;
+  { the running engine installed an optimizing tier's region (OptCompile; JitEngineDone clears it) }
+  OptInstalled: Boolean;
   VStack: PValue;
   StackTop: Integer;          { first value-stack slot not used by any frame }
   { the register bound every call checks: STACK_MAX, and STACK_CAP while deferred set-up code runs (RunSetup) }
@@ -303,6 +309,22 @@ procedure JitTakeThread;
   Pass the previous block returned by BeginJitSetup to EndJitSetup in a finally block. }
 function BeginJitSetup: Boolean;
 procedure EndJitSetup(WasBlocked: Boolean);
+{ the JIT for the calling thread while it holds the claim (one holder at a time in the process): True when this
+  thread took it, False when another thread holds it or the build has no JIT (then this thread's runs are
+  interpreted). Call it before the thread makes its engine; JitReleaseThread, after that engine is freed, hands
+  compiling back to the thread that held it before. A host that claims must not run script code on the previous
+  holder meanwhile. }
+function JitClaimThread: Boolean;
+procedure JitReleaseThread;
+{ True: this thread's code runs in the interpreter from its next engine or limits on, whichever thread holds the JIT
+  (a host that wants the interpreter for a run, as a differential against the JIT); False: as the JIT's holder
+  decides }
+procedure JitInterpretThread(AOn: Boolean);
+{ the entries (calls and loop back edges) a function needs before the baseline JIT compiles it, process-wide: 20 by
+  default, at least 1. Intrinsic and host installation do not count. Set it before any engine runs code.
+  GOCCIA_JIT_HOT, when set in the environment, wins over it (tests compile at once with 1). A build without the JIT
+  ignores it. }
+procedure JitSetCompileThreshold(AEntries: Integer);
 type
   IGocciaAbortHandle = interface
     { Requests the stop from any thread. A request after this run ends cannot affect a later run. }
@@ -1034,12 +1056,10 @@ begin
 end;
 
 threadvar
-  { independent of RunSetup's stack and budget loans: installing a realm still observes the caller's limits }
+  { thread-owned: attaching a clone must preserve an enclosing setup on the calling thread }
   JitSetupDepth: Integer;
 
-{ Outside set-up, only the thread that holds the JIT (JitTakeThread) can run compiled code, and only with no
-  limit, frame bound, coverage, profile or abort handle. Left unblocked on another thread, every hot call and
-  loop back edge would go to the JIT's entry only to be handed back. }
+{ Recheck eligibility whenever the thread, setup state or run restrictions change. }
 function JitBlockedNow: Boolean; forward;
 
 function BeginJitSetup: Boolean;
@@ -1061,7 +1081,7 @@ begin
   if ActiveRunAbort <> nil then raise Exception.Create('A run abort handle is already active on this thread');
   ActiveRunAbort := ASignal;
   ActiveRunAbort.Bind(@Interrupt, @FrameLimit);
-  JitBlocked := True;
+  JitBlocked := JitBlockedNow;
 end;
 
 function EndRunAbort: Boolean;
@@ -1088,6 +1108,9 @@ begin
 end;
 
 const
+  { InstrLeft while nothing counts instructions: compiled code skips its charges then, but the units its exits give
+    back still land here, so it sits far from both ends }
+  INSTR_UNCOUNTED = High(Int64) div 2;
   MEM_STRIKES_MAX = 8;
   { a refusal met at a call this deep is the call stack's: reported as a stack overflow at the call }
   MEM_STACK_DEPTH = 1024;
@@ -1787,7 +1810,7 @@ begin
   FrameLimit := FrameLimitBase;
   InstrCounted := False;
   ReleaseSharedBudget;
-  InstrLeft := 0;
+  InstrLeft := INSTR_UNCOUNTED;
   { a refusal the run did not reach a back edge or call for goes with it }
   MemRefusePending := False;
   MemStrikes := 0;
@@ -1854,7 +1877,6 @@ begin
     WakeLimitTimer;
     Exit;
   end;
-  JitBlocked := True;
   StartLimitTimer(Ms);
 end;
 
@@ -1872,7 +1894,7 @@ begin
   end;
   {$ENDIF}
   InstrCounted := False;
-  InstrLeft := 0;
+  InstrLeft := INSTR_UNCOUNTED;
   JitBlocked := JitBlockedNow;
 end;
 
@@ -1932,7 +1954,7 @@ begin
     if MaxInstructions > 0 then InstrLeft := MaxInstructions
     else if MeasureInstructions then InstrLeft := High(Int64);
   end;
-  if (TimeoutMs > 0) or InstrCounted or CoverageOn or ProfileOn then JitBlocked := True;
+  JitBlocked := JitBlockedNow;
   if TimeoutMs > 0 then
   begin
     StartLimitTimer(TimeoutMs);
@@ -9504,21 +9526,80 @@ end;
 
 procedure JitTakeThread;
 begin
-  {$IFDEF GOCCIA_JIT}JitMainThread := GetCurrentThreadId;{$ENDIF}
+  {$IFDEF GOCCIA_JIT}
+  { instanceof's cache holds the shapes of the previous holder's engine, which can end while this thread holds the
+    JIT and leave its addresses to this thread's objects: the new holder starts it empty }
+  if GetCurrentThreadId <> JitMainThread then FillChar(InstOfCache, SizeOf(InstOfCache), 0);
+  JitMainThread := GetCurrentThreadId;
+  {$ENDIF}
+  { an engine this thread already made runs its next code compiled }
+  JitBlocked := JitBlockedNow;
+end;
+
+var
+  JitClaim: LongInt = 0;             { JitClaimThread's holder: 1 while a thread holds the claim }
+  {$IFDEF GOCCIA_JIT}JitClaimPrev: TThreadID;{$ENDIF}   { the thread that compiled before the claim }
+
+function JitClaimThread: Boolean;
+begin
+  {$IFDEF GOCCIA_JIT}
+  Result := InterlockedCompareExchange(JitClaim, 1, 0) = 0;
+  if not Result then Exit;
+  JitClaimPrev := JitMainThread;
+  JitTakeThread;
+  {$ELSE}
+  Result := False;
+  {$ENDIF}
+end;
+
+threadvar
+  { thread-owned: a host sets it for the thread (JitInterpretThread), before or between its engines }
+  JitInterpretOnly: Boolean;   { JitInterpretThread }
+
+procedure JitInterpretThread(AOn: Boolean);
+begin
+  JitInterpretOnly := AOn;
+  JitBlocked := JitBlockedNow;
+end;
+
+procedure JitSetCompileThreshold(AEntries: Integer);
+begin
+  {$IFDEF GOCCIA_JIT}
+  if GetEnvironmentVariable('GOCCIA_JIT_HOT') <> '' then Exit;
+  if AEntries < 1 then AEntries := 1;
+  JitHot := AEntries;
+  {$ENDIF}
+end;
+
+procedure JitReleaseThread;
+begin
+  {$IFDEF GOCCIA_JIT}
+  if (JitClaim <> 1) or (GetCurrentThreadId <> JitMainThread) then Exit;
+  { (instanceof's cache: this thread's shapes, which the thread the JIT goes back to never had) }
+  FillChar(InstOfCache, SizeOf(InstOfCache), 0);
+  JitMainThread := JitClaimPrev;
+  JitBlocked := JitBlockedNow;
+  InterLockedExchange(JitClaim, 0);
+  {$ENDIF}
 end;
 
 function JitBlockedNow: Boolean;
 begin
   if JitSetupDepth <> 0 then Exit(True);
-  if FrameLimitBase <> FRAME_MAX then Exit(True);
   if CoverageOn then Exit(True);
   if ProfileOn then Exit(True);
-  if InstrCounted then Exit(True);
-  if LimitTimer <> nil then Exit(True);
+  if JitInterpretOnly then Exit(True);
   {$IFDEF GOCCIA_JIT}
   if GetCurrentThreadId <> JitMainThread then Exit(True);
+  { the optimizing tier charges no instructions and checks no frame bound: an engine that installed one of its
+    regions runs a counted or frame-bounded run in the interpreter }
+  if OptInstalled then
+  begin
+    if InstrCounted then Exit(True);
+    if FrameLimitBase <> FRAME_MAX then Exit(True);
+  end;
   {$ENDIF}
-  Result := RunAbortArmed;
+  Result := False;
 end;
 
 { ---- a bytecode file's code (Goccia.Artifact; TFuncTemplate.Loaded): the instructions that trust a register's kind
@@ -10982,6 +11063,19 @@ LReload:
     InjectThrow := False;
     goto LThrow;
   end;
+  {$IFDEF GOCCIA_JIT}
+  { a counted run's way into compiled code, which charges its own instructions (FastLoop's way in, which a counted run
+    does not take): on entering a frame, and returning or throwing into one }
+  if Counted and (JitEnabled = 1) and not JitBlocked and JitWorthRun(Tpl) then
+  begin
+    PC := XJitRun(Fr, PC);
+    if PC < 0 then
+    begin
+      InjectThrow := True;
+      goto LReload;
+    end;
+  end;
+  {$ENDIF}
   while True do
   begin
     if Counted then
@@ -13193,6 +13287,18 @@ LBackEdge:
       XAbort(1);
       goto LThrow;
     end;
+    {$IFDEF GOCCIA_JIT}
+    { a counted run's loop: into its compiled code }
+    if Counted and (JitEnabled = 1) and not JitBlocked and JitWorthRun(Tpl) then
+    begin
+      PC := XJitRun(Fr, PC);
+      if PC < 0 then
+      begin
+        InjectThrow := True;
+        goto LReload;
+      end;
+    end;
+    {$ENDIF}
     Continue;
 LThrow:
     if ThrowTrace then XTraceThrow;
@@ -13264,14 +13370,16 @@ procedure JitEngineDone;
 {$IFDEF GOCCIA_JIT}
 var I: Integer;
 begin
+  OptInstalled := False;
   JitReleaseCodeMappings;
-  if GetCurrentThreadId <> JitMainThread then Exit;
-  FillChar(InstOfCache, SizeOf(InstOfCache), 0);
-  { the define and private-member caches of the engine's templates }
+  { the define and private-member caches of the engine's templates: this thread's, as its code mappings are }
   for I := 0 to JitDefListCount - 1 do FreeMem(JitDefList[I]);
   for I := 0 to JitPrivListCount - 1 do FreeMem(JitPrivList[I]);
   JitDefList := nil; JitPrivList := nil; JitDefListCount := 0; JitPrivListCount := 0;
   ODblShapes := nil; ODblShapeCount := 0;
+  { the caches only the JIT's thread's code reads and writes }
+  if GetCurrentThreadId <> JitMainThread then Exit;
+  FillChar(InstOfCache, SizeOf(InstOfCache), 0);
 end;
 {$ELSE}
 begin
@@ -13379,6 +13487,8 @@ begin
   FrameTop := 0;
   FrameLimitBase := FRAME_MAX;
   FrameLimit := FRAME_MAX;
+  { compiled code charges every instruction: with nothing counted, from a counter it never runs out of }
+  if not InstrCounted then InstrLeft := INSTR_UNCOUNTED;
   { a new thread's first engine runs its preludes before any limit is armed: blocked from here on a thread that does
     not hold the JIT }
   JitBlocked := JitBlockedNow;
@@ -13525,6 +13635,7 @@ begin
     Opt := Info^.Table;
     if (Opt <> nil) and (Opt <> Base) then FreeMem(Opt);
     if Base <> nil then FreeMem(Base);
+    if Info^.LeadTable <> nil then FreeMem(Info^.LeadTable);
     Dispose(Info);
   end;
   T^.JitTable := nil;

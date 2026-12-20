@@ -38,5 +38,7 @@ GOCCIA_JIT=0 "$runner" --compat-traditional-for-loop "$work/hot.js" > "$work/out
 grep -qx '12512500' "$work/out"
 no_blocks 'GOCCIA_JIT=0'
 
-GOCCIA_JIT_HOT=1 "$fixture" 2> "$work/map" || { cat "$work/map" >&2; exit 1; }
-no_blocks 'embedded setup'
+for clone in 0 1; do
+  GOCCIA_CLONE=$clone GOCCIA_JIT_HOT=1 "$fixture" 2> "$work/map" || { cat "$work/map" >&2; exit 1; }
+  no_blocks 'embedded setup'
+done

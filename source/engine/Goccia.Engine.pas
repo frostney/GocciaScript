@@ -107,31 +107,6 @@ begin
   Result := Concat(HeapAttachedVars, VMAttachedVars, LazyAttachedVars);
 end;
 
-procedure InstallIntrinsics;
-begin
-  InitBuiltins;
-  InitBuiltins2;
-  InitRegExp;
-  InitEval;
-  InitPromise;
-  InitBuiltins3;
-  InitBuiltins4;
-  InitAtomics;
-  InitObjModel;
-  InitArrayProto;
-  InitIterHelpers;
-  InitTypedArrays;
-  InitDisposal;
-  InitModules;
-  InitBuiltins5;
-  InitTemporal;
-  InitJSON;
-  InitDate;
-  InitIntl;
-  InitShadowRealm;
-  RecordTypedArrayGuard;
-end;
-
 procedure InitIntrinsics;
 var WasBlocked, WasInitializing: Boolean;
 begin
@@ -139,7 +114,27 @@ begin
   WasInitializing := IntrinsicsInit;
   IntrinsicsInit := True;
   try
-    InstallIntrinsics;
+    InitBuiltins;
+    InitBuiltins2;
+    InitRegExp;
+    InitEval;
+    InitPromise;
+    InitBuiltins3;
+    InitBuiltins4;
+    InitAtomics;
+    InitObjModel;
+    InitArrayProto;
+    InitIterHelpers;
+    InitTypedArrays;
+    InitDisposal;
+    InitModules;
+    InitBuiltins5;
+    InitTemporal;
+    InitJSON;
+    InitDate;
+    InitIntl;
+    InitShadowRealm;
+    RecordTypedArrayGuard;
   finally
     IntrinsicsInit := WasInitializing;
     EndJitSetup(WasBlocked);
