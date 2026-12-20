@@ -19,8 +19,10 @@ program TimeoutMessageTest;
   this fixes is here too: two tests, the second started with less of the file's deadline left than a test gets.
 
   Every file also shows that its unit did run under its own deadline: the time left before the unit is more than
-  the unit's deadline, and the time left inside it is not. A machine too slow for a case fails it, where it would
-  otherwise pass unchecked.
+  the unit's deadline, and the deadline in force inside it falls before the one in force before it. The time left
+  inside the unit would not show that: after a stall before the unit it is no more than the unit's deadline under
+  the file's deadline alone, and a unit's deadline that would fall after the one in force is never set. A machine
+  too slow for a case fails it, where it would otherwise pass unchecked.
 
   While a unit's own deadline is in force the message names that deadline, as before. A script sees it as the reason
   of a promise the deadline rejected. Checked for a test's deadline, and for a test's deadline that is back in force
@@ -76,8 +78,9 @@ type
   end;
 
 var
-  { the time left of the deadline in force at each noteLeft() }
+  { at each noteLeft(): the time left of the deadline in force, and the tick that deadline falls at }
   Noted: array[0..MAX_NOTED - 1] of Int64;
+  NotedAt: array[0..MAX_NOTED - 1] of QWord;
   NotedCount: Integer;
   { the text given to noteReason() }
   Reason: UnicodeString;
@@ -92,11 +95,14 @@ begin
   Result := True;
 end;
 
-{ noteLeft(): records the milliseconds left of the deadline in force }
+{ noteLeft(): records the milliseconds left of the deadline in force and the tick it falls at }
 function NoteLeft(AArgs: PValue; AArgc: Integer; var AValue: TValue): Boolean;
 begin
   if NotedCount < MAX_NOTED then
+  begin
     Noted[NotedCount] := LimitRemainingMs;
+    NotedAt[NotedCount] := LimitDeadline;
+  end;
   Inc(NotedCount);
   AValue := VUndefined;
   Result := True;
@@ -157,7 +163,24 @@ begin
     else
       Result := Result + '?';
   end;
-  Result := 'time left noted [' + Result + '] ms';
+  Result := 'time left noted [' + Result + '] ms, each deadline [';
+  for I := 0 to NotedCount - 1 do
+  begin
+    if I > 0 then
+      Result := Result + ', ';
+    if I < MAX_NOTED then
+      Result := Result + IntToStr(Int64(NotedAt[I]) - Int64(NotedAt[0]))
+    else
+      Result := Result + '?';
+  end;
+  Result := Result + '] ms after the first';
+end;
+
+{ the deadline in force at noteLeft() call AInner falls before the one in force at call AOuter: a deadline of its
+  own was set between the two calls }
+function SoonerDeadline(AInner, AOuter: Integer): Boolean;
+begin
+  Result := (NotedAt[AInner] <> 0) and (NotedAt[AInner] < NotedAt[AOuter]);
 end;
 
 { One file on its own engine, under AFileMs for the file, ATestMs for each test and ADescribeMs for each describe
@@ -219,8 +242,8 @@ begin
 end;
 
 { The unit ran under its own deadline of AOwnMs: noteLeft() was called ACount times, the first time before the unit,
-  under the file's deadline with more than AOwnMs of it left, and the second time inside the unit, with no more than
-  AOwnMs left. What went wrong, or '' }
+  under the file's deadline with more than AOwnMs of it left, and the second time inside the unit, under a deadline
+  that falls before the file's and with no more than AOwnMs left. What went wrong, or '' }
 function RanUnderOwnDeadline(AOwnMs: Int64; ACount: Integer): string;
 begin
   Result := '';
@@ -229,8 +252,9 @@ begin
   else if Noted[0] <= AOwnMs then
     Result := Format('the unit should start with more than its own %d ms of the file''s deadline left (a machine ' +
       'too slow for this case, or a build without the file''s deadline)', [AOwnMs])
-  else if (Noted[1] <= 0) or (Noted[1] > AOwnMs) then
-    Result := Format('the unit should run under its own deadline of %d ms', [AOwnMs]);
+  else if not SoonerDeadline(1, 0) or (Noted[1] <= 0) or (Noted[1] > AOwnMs) then
+    Result := Format('the unit should run under its own deadline of %d ms, one that falls before the file''s (a ' +
+      'machine too slow for this case, or a build without the unit''s deadline)', [AOwnMs]);
 end;
 
 { A file that loads and whose suites the file's deadline then ends, after a unit that ran under AOwnMs of its own
@@ -302,9 +326,10 @@ begin
     UNREACHED_FILE_MS, REJECTING_TEST_MS, DescribeMs);
   if Ran.Setup <> '' then Exit(Ran.Setup);
   Result := RanUnderOwnDeadline(REJECTING_TEST_MS, Count);
-  if (Result = '') and ANested and ((Noted[2] <= 0) or (Noted[2] > NESTED_DESCRIBE_MS)) then
-    Result := Format('the nested describe callback should run under its own deadline of %d ms',
-      [NESTED_DESCRIBE_MS]);
+  if (Result = '') and ANested and (not SoonerDeadline(2, 1) or (Noted[2] <= 0) or
+    (Noted[2] > NESTED_DESCRIBE_MS)) then
+    Result := Format('the nested describe callback should run under its own deadline of %d ms, one that falls ' +
+      'before the test''s (a machine too slow for this case)', [NESTED_DESCRIBE_MS]);
   if Result = '' then
     if not Ran.Loaded or (Ran.SuitesAborted <> gaNone) then
       Result := 'the file should load and its suites finish'
