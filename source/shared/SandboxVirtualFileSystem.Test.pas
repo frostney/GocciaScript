@@ -99,9 +99,9 @@ type
 const
   CP_LATIN1 = 28591;
   CP_LATIN9 = 28605;
-  { Each code page the process may have (ProcessEncoding): the names must
-    not depend on it. The RTL converts a string to the process code page
-    through DefaultSystemCodePage, which a test sets for its own duration. }
+  { Each code page a string could be converted through: the names must not
+    depend on it. The RTL converts a string to an AnsiString through
+    DefaultSystemCodePage, which a test sets for its own duration. }
   PROCESS_CODE_PAGES: array[0..3] of TSystemCodePage =
     (CP_UTF8, CP_ASCII, CP_LATIN1, CP_LATIN9);
 
@@ -175,16 +175,16 @@ begin
   Test('A whole-file write the quota refuses allocates nothing',
     TestWholeFileWriteRefusedByQuotaAllocatesNothing);
   Test('Names that differ only in a non-ASCII character are two entries ' +
-    'whatever the process code page',
+    'whatever the system code page',
     TestNamesDifferingInNonASCIICharactersAreTwoEntries);
   Test('Names that differ only in an unpaired surrogate are two entries ' +
-    'whatever the process code page',
+    'whatever the system code page',
     TestNamesDifferingInUnpairedSurrogatesAreTwoEntries);
   Test('Names that differ only by letter case are two entries',
     TestNamesDifferingInCaseAreTwoEntries);
   Test('A directory lists its names in code point order whatever the ' +
-    'process code page', TestListingIsInCodePointOrderInEveryCodePage);
-  Test('Normalize keeps every name as written whatever the process code ' +
+    'system code page', TestListingIsInCodePointOrderInEveryCodePage);
+  Test('Normalize keeps every name as written whatever the system code ' +
     'page', TestNormalizeKeepsNamesAsWritten);
   Test('CompareSandboxNames orders by code point and folds only ASCII case',
     TestCompareSandboxNamesOrdersByCodePoint);

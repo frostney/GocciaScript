@@ -1,23 +1,26 @@
 { The process-wide string encoding.
 
   GocciaScript strings are UTF-16, and FPC 3.2's RTL is not Unicode: every
-  AnsiString it takes or returns (TFileStream and FindFirst file names,
-  TStringList items, text written with WriteLn) goes through the system code
-  page. Under the usual UTF-8 locale on Linux and macOS that code page is
-  UTF-8, so the round trip loses nothing. On Windows it is the ANSI code page
-  (1252 on most systems), so a file name or an output line with a character
-  outside it comes back with '?'.
+  AnsiString it takes or returns (Format results, exception messages,
+  TStringList items, TFileStream and FindFirst file names, text written with
+  WriteLn) goes through a code page. This unit sets those code pages for the
+  whole process (docs/adr/0280-process-text-is-utf-8-in-every-locale.md).
 
-  On Windows this unit makes UTF-8 the code page of those conversions and of
-  the names the RTL returns from the file system, and the code page of
-  standard output and standard error, so Windows reads, lists and writes the
-  same strings and the same bytes as the other platforms when output is
-  redirected to a file or a pipe; a GUI application's standard files keep the
-  RTL's settings. When a standard handle is a console, ConsoleOutput writes
-  its text to the console as UTF-16 with WriteConsoleW, so the console shows
-  every character its font has, without a change to the console's code
-  page. A unit that converts strings through the RTL lists this
-  unit in its uses, so that it is initialized first.
+  Text is UTF-8 on every platform: the system code page (CP_ACP), which
+  Format, exception messages and TStringList convert through, is UTF-8
+  whatever the locale, so a message keeps every character of the text it
+  quotes.
+
+  On Windows this unit also makes UTF-8 the code page of the names the RTL
+  takes from and returns to the file system, and the code page of standard
+  output and standard error, so Windows reads, lists and writes the same
+  strings and the same bytes as the other platforms when output is redirected
+  to a file or a pipe; a GUI application's standard files keep the RTL's
+  settings. When a standard handle is a console, ConsoleOutput writes its text
+  to the console as UTF-16 with WriteConsoleW, so the console shows every
+  character its font has, without a change to the console's code page. A unit
+  that converts strings through the RTL lists this unit in its uses, so that
+  it is initialized first.
 
   Standard output and standard error are thread variables in FPC, which the
   RTL opens again for each new thread with its defaults, so this applies to the
@@ -26,15 +29,35 @@
 
   On Linux and macOS this unit installs a string manager of its own that
   converts between UTF-16 and UTF-8 (or the locale's ASCII or Latin code page)
-  directly, without cwstring's setlocale and iconv. On WASI, whose runtime
-  library has no string manager at all, it installs the same one, with UTF-8
-  as the process code page and no iconv. }
+  directly, without cwstring's setlocale and iconv. File names and the
+  standard text files use the locale's code page, and the command line and
+  environment variables arrive in it, so they are decoded with
+  TextFromLocaleBytes. On WASI, whose runtime library has no string manager
+  at all, it installs the same one, with UTF-8 as every code page and no
+  iconv. }
 
 unit ProcessEncoding;
 
 {$I Shared.inc}
 
 interface
+
+{ The text of ABytes, which the system gave in the locale's code page (a
+  command-line argument or an environment variable on Linux and macOS): the
+  locale's code page is DefaultFileSystemCodePage, which file names use too. A
+  byte that code page does not define becomes U+FFFD. On Windows and WASI the
+  bytes are UTF-8. }
+function TextFromLocaleBytes(const ABytes: RawByteString): string;
+
+{ The environment variable AName's value as text ('' when it is not set): on
+  Linux and macOS its bytes are in the locale's code page (TextFromLocaleBytes),
+  where SysUtils.GetEnvironmentVariable would read them as UTF-8. }
+function LocaleEnvironmentVariable(const AName: string): string;
+
+{ ParamStr(AIndex) as text: on Linux and macOS the argument's bytes are in the
+  locale's code page (TextFromLocaleBytes), where ParamStr would read them as
+  UTF-8. }
+function LocaleParamStr(const AIndex: Integer): string;
 
 implementation
 
@@ -154,6 +177,25 @@ begin
   GPlatformUnicode2AnsiMove(ASource, ADest, ACodePage, ALength);
 end;
 
+function TextFromLocaleBytes(const ABytes: RawByteString): string;
+var
+  Bytes: RawByteString;
+begin
+  Bytes := ABytes;
+  SetCodePage(Bytes, CP_UTF8, False);
+  Result := string(Bytes);
+end;
+
+function LocaleEnvironmentVariable(const AName: string): string;
+begin
+  Result := SysUtils.GetEnvironmentVariable(AName);
+end;
+
+function LocaleParamStr(const AIndex: Integer): string;
+begin
+  Result := ParamStr(AIndex);
+end;
+
 initialization
   GPlatformUnicode2AnsiMove := WideStringManager.Unicode2AnsiMoveProc;
   WideStringManager.Unicode2AnsiMoveProc := OutputUnicode2AnsiMove;
@@ -175,6 +217,9 @@ uses
 
   unixcp,
   UnixType;
+{$ELSE}
+uses
+  SysUtils;
 {$ENDIF}
 
 { A UTF-16 string manager of the engine's own, in place of cwstring. cwstring
@@ -185,7 +230,8 @@ uses
   SetCodePage to one) goes through iconv, opened only for that conversion,
   as cwstring did for a code page other than the process's.
 
-  The process code page follows the locale environment as cwstring's does,
+  The locale's code page, which file names, the console and the command line
+  use, follows the locale environment as cwstring's process code page does,
   without setlocale: the first of LC_ALL, LC_CTYPE and LANG that is set and
   not empty names it. None set, a codeset of UTF-8, or one this unit does not
   know: UTF-8. "C", "POSIX" or an ASCII codeset: ASCII. ISO-8859-1 and
@@ -207,7 +253,7 @@ const
   REPLACEMENT_CHARACTER = $FFFD;
 
 var
-  GProcessCodePage: TSystemCodePage;
+  GLocaleCodePage: TSystemCodePage;
 
 {$IFDEF UNIX}
 type
@@ -397,10 +443,17 @@ begin
 end;
 {$ENDIF}
 
+{ The process holds text as UTF-8 (CP_ACP and CP_NONE). A conversion that
+  still names CP_OEMCP gets the locale's code page; the runtime library
+  resolves most CP_OEMCP requests to the system code page before they reach
+  here, and the standard text files get the locale's code page from
+  GetStandardCodePage and SetStdIOCodePage. }
 function ResolveCodePage(const ACodePage: TSystemCodePage): TSystemCodePage; inline;
 begin
-  if (ACodePage = CP_ACP) or (ACodePage = CP_OEMCP) or (ACodePage = CP_NONE) then
-    Result := GProcessCodePage
+  if (ACodePage = CP_ACP) or (ACodePage = CP_NONE) then
+    Result := CP_UTF8
+  else if ACodePage = CP_OEMCP then
+    Result := GLocaleCodePage
   else
     Result := ACodePage;
 end;
@@ -756,14 +809,55 @@ end;
 
 function GetStandardCodePage(const AStandardCodePage: TStandardCodePageEnum): TSystemCodePage;
 begin
-  Result := GProcessCodePage;
+  if AStandardCodePage = scpAnsi then
+    Result := CP_UTF8
+  else
+    Result := GLocaleCodePage;
+end;
+
+function TextFromLocaleBytes(const ABytes: RawByteString): string;
+var
+  Bytes: RawByteString;
+begin
+  Bytes := ABytes;
+  {$IFDEF UNIX}
+  SetCodePage(Bytes, DefaultFileSystemCodePage, False);
+  {$ELSE}
+  SetCodePage(Bytes, CP_UTF8, False);
+  {$ENDIF}
+  Result := string(Bytes);
+end;
+
+function LocaleEnvironmentVariable(const AName: string): string;
+{$IFDEF UNIX}
+var
+  Name: RawByteString;
+begin
+  Name := UTF8Encode(AName);
+  Result := TextFromLocaleBytes(RawByteString(fpGetEnv(PAnsiChar(Name))));
+end;
+{$ELSE}
+begin
+  Result := GetEnvironmentVariable(AName);
+end;
+{$ENDIF}
+
+function LocaleParamStr(const AIndex: Integer): string;
+begin
+  {$IFDEF UNIX}
+  { ParamStr gives the argument's bytes as an AnsiString, which the cast
+    keeps as they are }
+  Result := TextFromLocaleBytes(RawByteString(ParamStr(AIndex)));
+  {$ELSE}
+  Result := ParamStr(AIndex);
+  {$ENDIF}
 end;
 
 procedure SetStdIOCodePage(var T: Text);
 begin
   case TextRec(T).Mode of
     fmInput, fmOutput:
-      TextRec(T).CodePage := GProcessCodePage;
+      TextRec(T).CodePage := GLocaleCodePage;
   end;
 end;
 
@@ -771,7 +865,7 @@ procedure InstallStringManager;
 var
   Manager: TUnicodeStringManager;
 begin
-  GProcessCodePage := DetectProcessCodePage;
+  GLocaleCodePage := DetectProcessCodePage;
   GetUnicodeStringManager(Manager);
   Manager.Wide2AnsiMoveProc := @Wide2AnsiMove;
   Manager.Ansi2WideMoveProc := @Ansi2WideMove;
@@ -785,9 +879,9 @@ begin
   Manager.CompareUnicodeStringProc := @CompareUnicodeString;
   Manager.GetStandardCodePageProc := @GetStandardCodePage;
   SetUnicodeStringManager(Manager);
-  DefaultSystemCodePage := GProcessCodePage;
-  DefaultFileSystemCodePage := GProcessCodePage;
-  DefaultRTLFileSystemCodePage := GProcessCodePage;
+  DefaultSystemCodePage := CP_UTF8;
+  DefaultFileSystemCodePage := GLocaleCodePage;
+  DefaultRTLFileSystemCodePage := GLocaleCodePage;
   SetStdIOCodePage(Input);
   SetStdIOCodePage(Output);
   SetStdIOCodePage(ErrOutput);
@@ -797,6 +891,24 @@ end;
 
 initialization
   InstallStringManager;
+{$ELSE}
+uses
+  SysUtils;
+
+function TextFromLocaleBytes(const ABytes: RawByteString): string;
+begin
+  Result := string(ABytes);
+end;
+
+function LocaleEnvironmentVariable(const AName: string): string;
+begin
+  Result := GetEnvironmentVariable(AName);
+end;
+
+function LocaleParamStr(const AIndex: Integer): string;
+begin
+  Result := ParamStr(AIndex);
+end;
 {$ENDIF}
 
 end.

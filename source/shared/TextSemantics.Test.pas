@@ -503,7 +503,7 @@ begin
   end;
 end;
 
-{ #2893: a code frame's line is the text's, whatever the process code page made of the AnsiString item; under an ASCII
+{ #2893: a code frame's line is the text's, whatever the system code page made of the AnsiString item; under an ASCII
   code page the item has lost every other character }
 procedure TTextSemanticsTests.TestSourceLineTextComesFromTheText;
 const

@@ -316,6 +316,7 @@ uses
   CLI.Units,
   FileUtils,
   HostOutputFiles,
+  ProcessEncoding,
   ProcessorDetection,
   TextEncoding,
   TextSemantics,
@@ -665,7 +666,7 @@ end;
 
 function GetEnvironmentValue(const AName: string): string;
 begin
-  Result := GetEnvironmentVariable(AName);
+  Result := LocaleEnvironmentVariable(AName);
 end;
 
 function TGocciaCLIApplication.ExclusiveModeName: string;

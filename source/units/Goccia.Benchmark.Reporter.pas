@@ -53,7 +53,7 @@ type
   private
     FFiles: array of TBenchmarkFileResult;
     FFileCount: Integer;
-    { the rendered report: a TStringList would hold each line in the process code page, and lose what it lacks }
+    { the rendered report: a TStringList would hold each line as an AnsiString, which loses a lone surrogate }
     FOutput: TStringBuffer;
     FFormat: TBenchmarkReportFormat;
     FWallClockDurationNanoseconds: Int64;
@@ -124,7 +124,7 @@ const
   PLUS_MINUS = #$00B1;
 
 { AName padded with spaces to the name column. The report's texts are appended rather than formatted: Format converts
-  a string argument, and the format string itself, to the process code page. }
+  a string argument, and the format string itself, to the system code page. }
 function PadName(const AName: string): string;
 begin
   Result := AName;
@@ -794,7 +794,7 @@ begin
           FileErrorMessage := 'Benchmark "' + Entry.Name + '" produced no measurements';
       end;
 
-      { the texts are concatenated, not formatted: Format converts a string argument to the process code page }
+      { the texts are concatenated, not formatted: Format converts a string argument to the system code page }
       BenchmarkJSON := '{"suite":"' + EscapeJSONString(Entry.Suite) + '","name":"' +
         EscapeJSONString(Entry.Name) + '",';
       if Entry.Error <> '' then

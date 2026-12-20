@@ -24,17 +24,18 @@ uses
   {$IFDEF UNIX}BaseUnix, {$ENDIF}SysUtils, Classes, BigInteger, Goccia.Instructions, Goccia.VM, Goccia.BigIntV,
   Goccia.Snapshot, Goccia.Temporal.Utils, Goccia.Temporal.Calendar, Goccia.Temporal.TimeZone,
   Goccia.Temporal.TimeZoneData, Goccia.EngineFault, Goccia.LazySetup,
-  Goccia.ThreadState;
+  Goccia.ThreadState, ProcessEncoding;
 
 {$I Goccia.Temporal.inc}
 
 const
   SYSTEM_ZONE_DIR = '/usr/share/zoneinfo/';
 
-{ GOCCIA_TZDIR ('' when unset), read before the system's zone directory for each file, as GocciaScript reads it }
+{ GOCCIA_TZDIR ('' when unset), read before the system's zone directory for each file, as GocciaScript reads it: a
+  path in the locale's code page (LocaleEnvironmentVariable) }
 function EnvZoneDir: string;
 begin
-  Result := GetEnvironmentVariable('GOCCIA_TZDIR');
+  Result := LocaleEnvironmentVariable('GOCCIA_TZDIR');
   if Result <> '' then Result := IncludeTrailingPathDelimiter(Result);
 end;
 

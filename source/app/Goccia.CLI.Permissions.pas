@@ -280,7 +280,7 @@ end;
   `diff-file`), relative to the config at ALocation, as text whose UTF-8
   bytes are its names, the names copy-in, write-back and the pins send under
   every locale. The value is UTF-8 text from the config; the config's
-  directory is RTL text in the process code page, so it is made absolute in
+  directory is RTL text in the locale's code page, so it is made absolute in
   that reading and then read as the UTF-8 of its bytes before the two are
   joined. When those bytes are not UTF-8, AProblem is the message that
   refuses the path, naming AKey and AWhat, and the result is the code-page

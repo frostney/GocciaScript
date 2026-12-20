@@ -426,7 +426,7 @@ begin
       if not FirstEntry then
         Buf.AppendChar(',');
       FirstEntry := False;
-      { the texts are appended, not formatted: Format converts a string argument to the process code page }
+      { the texts are appended, not formatted: Format converts a string argument to the system code page }
       Buf.Append(#10'    {"name": "');
       Buf.Append(EscapeJSONString(Profile.TemplateName));
       Buf.Append('", "sourceFile": "');
@@ -456,7 +456,7 @@ end;
 procedure WriteCollapsedStacks(const AProfiler: TGocciaProfiler;
   const AOutputPath: string);
 var
-  { a TStringList would hold each line in the process code page, and lose what it lacks }
+  { a TStringList would hold each line as an AnsiString, which loses a lone surrogate }
   Output: TStringBuffer;
   Pair: TBaseMap<string, Int64>.TKeyValuePair;
   Microseconds: Int64;

@@ -546,9 +546,8 @@ begin
   FModifiedAt := ATime;
   FChangedAt := ATime;
   FBirthTime := ATime;
-  { Not a TStringList, whose items are the process code page's strings:
-    under an ASCII locale every name that differs only in non-ASCII
-    characters would be one key. }
+  { Not a TStringList, whose items are AnsiStrings: names that differ only
+    in a lone surrogate would be one key. }
   if AKind = nkDirectory then
     FChildren := TSandboxFsNodeList.Create(False);
 end;

@@ -287,9 +287,10 @@ export function verifySourceInputEncoding(): void {
  * failure's code frame from the file and from a module it imports) and the report files (the test, benchmark and
  * test262 reports, the benchmark report as text and console text, coverage as JSON and LCOV from GocciaRunner and as
  * JSON from GocciaTestRunner, the profile as JSON and as collapsed stacks, GocciaRunner's and GocciaBundler's source
- * maps, --log, --audit-log, and --diff-file as JSON and as a unified diff). GocciaRunner's JSON error envelope for a
- * failure outside any script keeps a file name given on the command line as the locale reads it (not under C, which has
- * no non-ASCII character, and not on Windows). Console text on stdout stays in the locale's code page, which a last
+ * maps, --log, --audit-log, and --diff-file as JSON and as a unified diff), and GocciaRunner's JSON envelope for a
+ * config error, whose message passes through the runtime library's AnsiStrings (#3015). Its JSON error envelope for a
+ * failure outside any script keeps a file name given on the command line as the locale reads it (under C, which has no
+ * non-ASCII character, each byte above 0x7F as U+FFFD; not on Windows). Console text on stdout stays in the locale's code page, which a last
  * check shows. On Windows, where there is no locale variable, the default run is the only one. */
 export function verifyReportEncoding(): void {
   const locales = process.platform === "win32" ? [undefined]
@@ -331,6 +332,13 @@ export function verifyReportEncoding(): void {
     // coverage names an arrow function nothing, so the fixture declares its function
     write("named.js", "function café() { return 1; }\ncafé();\n");
     write("view.jsx", 'const h = (tag, props, ...kids) => kids.join("");\nconsole.log(<p>ü 中 😀</p>);\n');
+    // a config error is raised as an exception, whose message the runtime library keeps as an AnsiString (#3015)
+    mkdirSync(join(tmp, "bad-jobs"));
+    write("bad-jobs/goccia.json", '{"jobs": "é中"}');
+    write("bad-jobs/a.js", "console.log(1);\n");
+    mkdirSync(join(tmp, "bad-map"));
+    write("bad-map/goccia.json", '{"import-map": "./missing-é中.json"}');
+    write("bad-map/a.js", "console.log(1);\n");
     // the audit log's net.dispatch subject is the URL as the script wrote it; nothing listens on the port
     write("net.js", 'try { await fetch("http://127.0.0.1:9/café/中"); } catch { console.log("refused"); }\n');
     const suite = join(tmp, "suite");
@@ -444,6 +452,12 @@ export function verifyReportEncoding(): void {
         (t) => t.split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line))
           .filter((event: { kind: string }) => event.kind === "net.dispatch")
           .map((event: { subject: string }) => event.subject), ["http://127.0.0.1:9/café/中"]],
+      ["GocciaRunner --output=json, a config value's error", [RUNNER, "--output=json", "bad-jobs/a.js"],
+        { stdout: true }, (t) => JSON.parse(t).error.message.split(": ").slice(-2).join(": "),
+        "Invalid integer value for --jobs: é中"],
+      ["GocciaRunner --output=json, a config path's error", [RUNNER, "--output=json", "bad-map/a.js"],
+        { stdout: true }, (t) => JSON.parse(t).error.message.replace(/^(Import map not found: ).*[\\/]/, "$1"),
+        "Import map not found: missing-é中.json"],
       ["GocciaRunner --sandbox --diff-file=<file>.json", [RUNNER, "--sandbox", "--diff-file=changes.json", "two.js"],
         { file: "changes.json" }, (t) => JSON.parse(t).changes.map((c: { path: string }) => c.path),
         ["/tree", "/tree/é.txt", "/tree/ü.txt"]],
@@ -475,11 +489,12 @@ export function verifyReportEncoding(): void {
     }
     // A file that is not there fails outside any script, and GocciaRunner reports it in the JSON envelope. Its name
     // is given as a shell in that locale passes it: UTF-8 bytes, or under ISO-8859-1 é as the one byte E9 and no 中,
-    // which that code page lacks. C has no non-ASCII character, so it is not run there.
+    // which that code page lacks. C has no non-ASCII character, so é's two UTF-8 bytes arrive as two U+FFFD there.
     const envelopes: [string | undefined, string, string][] = [
       [undefined, "missing-\\303\\251\\344\\270\\255.js", "missing-é中.js"],
       ["C.UTF-8", "missing-\\303\\251\\344\\270\\255.js", "missing-é中.js"],
       [LATIN1_LOCALE.LC_ALL, "missing-\\351.js", "missing-é.js"],
+      [ASCII_LOCALE.LC_ALL, "missing-\\303\\251.js", "missing-\uFFFD\uFFFD.js"],
     ];
     for (const [locale, octal, name] of process.platform === "win32" ? [] : envelopes) {
       const env = localeEnv(locale);

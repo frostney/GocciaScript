@@ -32,7 +32,7 @@ type
     method's line, without the prefix the console gave it, on its own stream }
   TGocciaConsoleCapture = class
   private
-    { each line ended by sLineBreak (AppendLine); a TStringList would hold them in the process code page, and lose what it lacks }
+    { each line ended by sLineBreak (AppendLine); a TStringList would hold them as AnsiStrings, which lose a lone surrogate }
     FOutputLines: TStringBuffer;
     FStdoutLines: TStringBuffer;
     FStderrLines: TStringBuffer;
@@ -877,7 +877,7 @@ begin
       if (FramePath <> '') and ((AWithheld = '') or (PathKey(ErrorPath, AFrameSource) <> AWithheld)) then
       begin
         try
-          { the file's text as UTF-8, as the module was read, not through the process code page }
+          { the file's text as UTF-8, as the module was read, not through the system code page }
           if Assigned(AFrameSource) then
             Loaded := CreateFileTextLines(AFrameSource.SnapshotReadAllText(FramePath))
           else

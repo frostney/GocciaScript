@@ -83,7 +83,7 @@ begin
 end;
 
 { The clone keeps the source's exact text (CopySourceLines), so it reaches
-  the engine unchanged whatever the process code page. }
+  the engine unchanged whatever the system code page. }
 function TGocciaSourceRegistry.CloneSource(
   const ASource: TStringList): TStringList;
 begin

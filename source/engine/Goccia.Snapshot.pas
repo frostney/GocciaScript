@@ -39,7 +39,7 @@ function MaterializeSnapshotTemplate(T: PFuncTemplate): Boolean;
 implementation
 
 uses
-  BigInteger, Goccia.BigIntV, Goccia.Eval, Goccia.Lazy, Goccia.Compiler;
+  BigInteger, Goccia.BigIntV, Goccia.Eval, Goccia.Lazy, Goccia.Compiler, ProcessEncoding;
 
 {$I Goccia.PreludeSnapshot.inc}
 
@@ -152,11 +152,12 @@ end;
 
 var SnapshotStarted: Boolean = False;
 
-{ GOCCIA_SNAPSHOT_OUT names the file the entries are appended to (build.pas turns it into the include) }
+{ GOCCIA_SNAPSHOT_OUT names the file the entries are appended to (build.pas turns it into the include), a path in the
+  locale's code page (LocaleEnvironmentVariable) }
 procedure AppendEntry(const Name, Source: UnicodeString; T: PFuncTemplate);
 var Path: string; F: TFileStream; M: TMemoryStream;
 begin
-  Path := GetEnvironmentVariable('GOCCIA_SNAPSHOT_OUT');
+  Path := LocaleEnvironmentVariable('GOCCIA_SNAPSHOT_OUT');
   if Path = '' then Exit;
   M := TMemoryStream.Create;
   try

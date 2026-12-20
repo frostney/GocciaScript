@@ -21,6 +21,7 @@ uses
   Goccia.TOML,
 
   FileUtils,
+  ProcessEncoding,
   StringBuffer;
 
 const
@@ -493,7 +494,7 @@ begin
     raise Exception.CreateFmt('No TOML cases discovered in %s',
       [SuiteDirectory]);
   end;
-  Executor := TTOMLComplianceExecutor.Create(ExpandFileName(ParamStr(0)),
+  Executor := TTOMLComplianceExecutor.Create(ExpandFileName(LocaleParamStr(0)),
     SuiteDirectory, TimeoutMilliseconds);
   Coordinator := TComplianceCoordinator.Create(Executor);
   StartedAt := GetTickCount64;

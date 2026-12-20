@@ -138,7 +138,7 @@ function UniqueTempFileName(const APrefix: string): string;
 // at APath, also when nothing was there. A link is removed as a link and never
 // followed, so whatever it points at keeps its content. On Linux and macOS the
 // names below APath are read and removed as the bytes the system has them by,
-// so a name the process code page cannot spell, or one that is no text at all,
+// so a name the locale's code page cannot spell, or one that is no text at all,
 // goes too. Elsewhere the listing asks for faSymLink, so a link is listed as
 // the link it is. A directory a test took its owner's read, write
 // or search permission from gets them back before it is listed, and on Windows
@@ -157,15 +157,16 @@ type
     System, FileSystem, RTLFileSystem: TSystemCodePage;
   end;
 
-// Sets the three code pages to ACodePage, as a process started under that
-// locale has them, and gives back what they were. A test sets them for its own
+// Sets the file-system code pages to ACodePage, as a process started under
+// that locale has them, and gives back the three code pages as they were; the
+// system code page stays UTF-8 (ADR 0280). A test sets them for its own
 // duration and puts them back with RestoreProcessCodePages in a finally.
 function UseProcessCodePage(const ACodePage: TSystemCodePage): TProcessCodePages;
 procedure RestoreProcessCodePages(const ASaved: TProcessCodePages);
 
 {$IFDEF UNIX}
 // Creates the file ADirectory/<ANameBytes>, named by exactly those bytes
-// whatever the process code page is, holding AContent. For a test that needs a
+// whatever the locale's code page is, holding AContent. For a test that needs a
 // name the code page cannot spell, or one that is not UTF-8: joining a path as
 // strings takes the name through the code page, which turns a byte that is not
 // UTF-8 into U+FFFD under a UTF-8 locale and every byte above 7F into `?`
@@ -184,6 +185,9 @@ uses
   Generics.Defaults,
   TypInfo,
 
+  { FileUtils brings in ProcessEncoding, so every test program holds text as
+    the applications do (ADR 0280) }
+  FileUtils,
   NumericText,
   OSErrors;
 
@@ -197,7 +201,7 @@ const
 function NextUniqueTempName(const APrefix: string): string;
 begin
   Inc(UniqueTempDirCount);
-  Result := IncludeTrailingPathDelimiter(GetTempDir(False)) + APrefix +
+  Result := IncludeTrailingPathDelimiter(HostTempDirectory) + APrefix +
     IntToStr(GetProcessID) + '-' + IntToStr(UniqueTempDirCount);
 end;
 
@@ -206,7 +210,9 @@ begin
   Result.System := DefaultSystemCodePage;
   Result.FileSystem := DefaultFileSystemCodePage;
   Result.RTLFileSystem := DefaultRTLFileSystemCodePage;
-  DefaultSystemCodePage := ACodePage;
+  { the process holds text as UTF-8 under every locale (ADR 0280); only file
+    names, and the command line and environment read through
+    ProcessEncoding.TextFromLocaleBytes, take the locale's code page }
   DefaultFileSystemCodePage := ACodePage;
   DefaultRTLFileSystemCodePage := ACodePage;
 end;
@@ -229,7 +235,7 @@ begin
       Exit;
   end;
   raise Exception.CreateFmt('Could not name a temp file %s... in %s: ' +
-    'every name tried was taken', [APrefix, GetTempDir(False)]);
+    'every name tried was taken', [APrefix, HostTempDirectory]);
 end;
 
 function CreateUniqueTempDir(const APrefix: string): string;
@@ -249,7 +255,7 @@ begin
         [Result, OSErrorMessage(Error)]);
   end;
   raise Exception.CreateFmt('Could not create a temp directory named %s... in %s: ' +
-    'every name tried was taken', [APrefix, GetTempDir(False)]);
+    'every name tried was taken', [APrefix, HostTempDirectory]);
 end;
 
 const
@@ -311,7 +317,7 @@ const
   DIRECTORY_NAMES_INITIAL_CAPACITY = 16;
 
 // ADirectory, a separator and AName as one path of bytes. They are not joined
-// as strings: that takes them through the process code page, which gives a
+// as strings: that takes them through the locale's code page, which gives a
 // name it cannot spell other bytes
 function ChildPathBytes(const ADirectory: RawByteString;
   const AName: PAnsiChar): RawByteString;

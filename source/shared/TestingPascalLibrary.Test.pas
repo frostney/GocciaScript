@@ -94,7 +94,7 @@ begin
     TestRemoveTempTreeReportsWhatItCannotRemove);
   Test('RemoveTempTree answers False for an entry it cannot read',
     TestRemoveTempTreeReportsWhatItCannotRead);
-  Test('RemoveTempTree removes names the process code page cannot spell',
+  Test('RemoveTempTree removes names the locale''s code page cannot spell',
     TestRemoveTempTreeRemovesNamesTheCodePageCannotSpell);
   {$ELSE}
   Skip('RemoveTempTree removes a dangling link and a link to itself',
@@ -118,9 +118,9 @@ begin
   Skip('RemoveTempTree answers False for an entry it cannot read',
     TestRemoveTempTreeReportsWhatItCannotRead,
     'permission bits are a Linux and macOS notion');
-  Skip('RemoveTempTree removes names the process code page cannot spell',
+  Skip('RemoveTempTree removes names the locale''s code page cannot spell',
     TestRemoveTempTreeRemovesNamesTheCodePageCannotSpell,
-    'only Linux and macOS take the process code page from the locale');
+    'only Linux and macOS take the file-name code page from the locale');
   {$ENDIF}
   {$IF DEFINED(UNIX) AND NOT DEFINED(DARWIN)}
   Test('RemoveTempTree removes a name that is not UTF-8',
@@ -171,8 +171,8 @@ begin
       Message := E.Message;
   end;
   { The RTL's Exception keeps its message as an AnsiString in the system
-    code page, so on Windows a character outside it comes back as '?'. That
-    loss happens after FormatValue; expect the message as Exception holds it.
+    code page, UTF-8, where only a lone surrogate would change. Expect the
+    message as Exception holds it.
     The text goes through a variable so that the conversion runs when the
     test runs, not when the compiler folds a constant. }
   Expected := 'Expected "caf'#$00E9'" to be "'#$00FC'ber '#$D83D#$DE00'"';

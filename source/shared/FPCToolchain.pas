@@ -39,6 +39,7 @@ implementation
 uses
   Classes,
 
+  ProcessEncoding,
   StringIndex;
 
 var
@@ -83,9 +84,10 @@ end;
 function ToolchainRoot: string;
 begin
   {$IFDEF UNIX}
-  Result := GetEnvironmentVariable('FPC_TOOLCHAIN_ROOT');
-  if (Result = '') and (GetEnvironmentVariable('HOME') <> '') then
-    Result := IncludeTrailingPathDelimiter(GetEnvironmentVariable('HOME')) + '.local/share/fpc-toolchains';
+  { paths in the locale's code page (LocaleEnvironmentVariable) }
+  Result := LocaleEnvironmentVariable('FPC_TOOLCHAIN_ROOT');
+  if (Result = '') and (LocaleEnvironmentVariable('HOME') <> '') then
+    Result := IncludeTrailingPathDelimiter(LocaleEnvironmentVariable('HOME')) + '.local/share/fpc-toolchains';
   {$ELSE}
   Result := '';
   {$ENDIF}

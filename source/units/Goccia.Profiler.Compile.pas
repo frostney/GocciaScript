@@ -966,7 +966,7 @@ begin
   begin
     if I > 0 then
       ABuffer.AppendChar(',');
-    { the texts are appended, not formatted: Format converts a string argument to the process code page }
+    { the texts are appended, not formatted: Format converts a string argument to the system code page }
     ABuffer.Append(#10'      {"sourceFile": "');
     ABuffer.Append(EscapeJSONString(Report.Files[I].SourceFile));
     ABuffer.Append(Format('", "lexTimeNs": %d, ' +

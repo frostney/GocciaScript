@@ -3507,8 +3507,8 @@ const
   (TSandboxVirtualFileSystem.Normalize, without its root-clamp audit, since resolving a name reads nothing): '/'-rooted,
   either slash a separator, '.' dropped and '..' stopping at the root; a trailing slash stays. A host path would get a
   Windows drive from ExpandFileName. Each name stays the UTF-16 text it was given, as the file system keeps it: a
-  TStringList would take it through the process code page, which under an ASCII locale turns each character it lacks
-  into '?', so a module's address would name a file the sandbox does not hold. }
+  TStringList would take it through the system code page, which turns a lone surrogate into U+FFFD, so a module's
+  address would name a file the sandbox does not hold. }
 function SandboxPathOf(const Path, Base: string): string;
 var Combined, Segment: string; Parts: array of string; Count, I, Start: Integer;
 begin

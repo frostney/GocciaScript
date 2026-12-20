@@ -78,6 +78,7 @@ uses
 
   ChildProcess,
   FileUtils,
+  ProcessEncoding,
 
   Goccia.Base64;
 
@@ -222,7 +223,9 @@ begin
     Git.CurrentDirectory := ASuiteDir;
     for K := 1 to GetEnvironmentVariableCount do
     begin
-      Entry := GetEnvironmentString(K);
+      { the entry's bytes are in the locale's code page; TChildProcess gives
+        the child that code page's bytes again }
+      Entry := TextFromLocaleBytes(RawByteString(GetEnvironmentString(K)));
       if (Entry <> '') and not IsRedirectVariable(Entry) then
         Git.Environment.Add(Entry);
     end;
@@ -311,7 +314,7 @@ begin
   if RunGit(ASuiteDir, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'],
      '', [], Output) <> 0 then
     Exit(False);
-  IndexPath := IncludeTrailingPathDelimiter(GetTempDir(False)) +
+  IndexPath := IncludeTrailingPathDelimiter(HostTempDirectory) +
     Format('goccia-test262-index-%d', [GetProcessID]);
   IndexVariable := GIT_INDEX_VARIABLE + '=' + IndexPath;
   try
@@ -357,7 +360,7 @@ begin
   for K := 1 to Length(PathBytes) do
     Hash := UInt32((QWord(Hash xor Ord(PathBytes[K])) * $01000193) and
       $FFFFFFFF);
-  Result.Path := IncludeTrailingPathDelimiter(GetTempDir(False)) +
+  Result.Path := IncludeTrailingPathDelimiter(HostTempDirectory) +
     Format('goccia-test262-corrections-%s.lock', [IntToHex(Hash, 8)]);
   {$IFDEF UNIX}
   repeat
