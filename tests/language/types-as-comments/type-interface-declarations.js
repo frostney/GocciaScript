@@ -90,3 +90,21 @@ test("a template literal type in an interface does not end it early", () => {
   const tagged = { key: "tag-a", describe: (id) => `${id}!` };
   expect(tagged.describe("item-1")).toBe("item-1!");
 });
+
+test("without ASI an interface's name may be on the line after the keyword", () => {
+  interface
+  Animal {
+    name: string;
+  }
+
+  const animal = { name: "cat" };
+  expect(animal.name).toBe("cat");
+});
+
+test("without ASI a type alias's name may be on the line after the keyword", () => {
+  type
+  Id = string | number;
+
+  const id = 7;
+  expect(id).toBe(7);
+});

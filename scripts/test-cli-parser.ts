@@ -2913,6 +2913,166 @@ console.log("Type alias skipping under ASI...");
   }
 }
 
+// -- interface or type before a line break under ASI (#2971) --------------------
+
+console.log("interface or type before a line break under ASI...");
+{
+  // Under ASI `interface` starts a declaration only when its name is on the
+  // keyword's line, as in TypeScript. Before a line break it is an identifier
+  // and the statement ends there (ES2026 §12.10.1); in strict code that
+  // identifier is a reserved word (ES2026 §13.1.1), so the line is the
+  // SyntaxError that `interface;` is and the code after it is no longer erased.
+  // The forms that run are in tests/language/non-strict-mode/asi/
+  // interface-before-line-break.{js,ts} and tests/language/asi/
+  // type-before-line-break.{js,ts}.
+  const reservedWord =
+    "Strict mode code must not use reserved word 'interface' as an identifier";
+  const rejected = [
+    {
+      desc: "an assignment on the line after interface",
+      source: "let I = 0;\ninterface\nI = 7\nconsole.log(I);\n",
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "a call on the line after interface",
+      source: 'let I = () => console.log("called");\ninterface\nI()\nconsole.log("end");\n',
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "an object literal assigned on the line after interface",
+      source: "let I = 0;\ninterface\nI = { a: 1 }\nconsole.log(typeof I, I);\n",
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "a member call on the line after interface",
+      source: 'let I = 0;\ninterface\nconsole.log("after")\n',
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "a line comment between interface and the line break",
+      source: "let I = 0;\ninterface // not a declaration\nI = 7\n",
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "a block comment between interface and the line break",
+      source: "let I = 0;\ninterface /* not a declaration */\nI = 7\n",
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "a comment that holds the line break after interface",
+      source: "let I = 0;\ninterface /* a\n  b */ I = 7\n",
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "several line breaks after interface",
+      source: "let I = 0;\ninterface\n\n\nI = 7\n",
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "interface before a line break in a block",
+      source: "let I = 0;\n{\n  interface\n  I = 7\n}\n",
+      line: 3,
+      column: 3,
+    },
+    {
+      desc: "interface before a line break in a function body",
+      source: "const f = () => {\n  let I = 0\n  interface\n  I = 7\n  return I\n}\n",
+      line: 3,
+      column: 3,
+    },
+    // No name follows in these two, so they are refused with or without the
+    // line-break rule.
+    {
+      desc: "interface before a semicolon",
+      source: 'let I = 0;\ninterface;\nconsole.log("after");\n',
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "interface as the last token of the file",
+      source: 'console.log("before");\ninterface',
+      line: 2,
+      column: 1,
+    },
+  ] as const;
+
+  // After `export` the word cannot be an identifier, so an interface whose
+  // name is on the next line is refused in strict and non-strict code alike.
+  const exportedSource = 'export interface\nI { a: number }\nconsole.log("after");\n';
+  const exportMessage = 'Expected "{", "const", "let", or "var" after "export"';
+
+  // Where the word is a variable it is read, the last token of the file
+  // included: `interface` in non-strict code, `type` in any code. Without ASI
+  // no statement ends at a line break, and the name may be on the next line.
+  const accepted = [
+    {
+      desc: "interface as the last token of a non-strict file",
+      source:
+        'Object.defineProperty(globalThis, "interface", { get() { console.log("read"); return 1; } });\ninterface',
+      flags: ["--compat-asi", "--compat-non-strict-mode"],
+      output: "read\n",
+    },
+    {
+      desc: "type as the last token of a file",
+      source:
+        'Object.defineProperty(globalThis, "type", { get() { console.log("read"); return 1; } });\ntype',
+      flags: ["--compat-asi"],
+      output: "read\n",
+    },
+    {
+      desc: "export interface with its name on the next line without ASI",
+      source: exportedSource,
+      flags: [],
+      output: "after\n",
+    },
+  ] as const;
+
+  const tmp = mkdtemp("goccia-interface-line-break-");
+  try {
+    // Each source is read from standard input, from a `.js` file and from a
+    // `.ts` file.
+    const inputs = (source: string) => {
+      const viaFile = ["case.js", "case.ts"].map((name) => {
+        const path = join(tmp, name);
+        writeFileSync(path, source);
+        return { where: name, stdin: "", args: [path] };
+      });
+      return [{ where: "stdin", stdin: source, args: [] as string[] }, ...viaFile];
+    };
+
+    for (const { desc, source, line, column } of rejected)
+      for (const { where, stdin, args } of inputs(source))
+        assertSyntaxError(stdin, `${desc} (${where})`, ["--compat-asi", ...args],
+          { messageIncludes: reservedWord, line, column });
+
+    for (const flags of [["--compat-asi"], ["--compat-asi", "--compat-non-strict-mode"]])
+      for (const { where, stdin, args } of inputs(exportedSource))
+        assertSyntaxError(stdin,
+          `export interface with its name on the next line (${where}, ${flags.join(" ")})`,
+          [...flags, ...args], { messageIncludes: exportMessage, line: 1, column: 8 });
+
+    for (const { desc, source, flags, output } of accepted)
+      for (const { where, stdin, args } of inputs(source)) {
+        const label = `${desc} (${where})`;
+        const res = runLoaderJson(stdin, [...flags, ...args]);
+        if (res.exitCode !== 0 || res.json.ok !== true)
+          throw new Error(`${label}: should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error)}`);
+        if (normalizeLineEndings(res.json.output) !== output)
+          throw new Error(`${label}: expected ${JSON.stringify(output)}, got ${JSON.stringify(res.json.output)}`);
+      }
+  } finally {
+    clean(tmp);
+  }
+}
+
 // -- Parenthesized ternary consequent in minified bundles -----------------------
 
 console.log("Parenthesized ternary consequent...");
@@ -3913,6 +4073,273 @@ console.log("Assertions on a for-in or for-of target...");
       assertSyntaxError(source, `${desc}${flags.length ? " (ASI)" : ""}`,
         ["--compat-traditional-for-loop", ...flags],
         { messageIncludes: "Expected ';' after for-init expression", line });
+}
+
+// -- A for head that starts with let in non-strict mode (#2970) ------------------
+
+console.log("A for head that starts with let in non-strict mode...");
+{
+  // The heads that run are in tests/language/non-strict-mode/for-head-let/ and,
+  // with --compat-asi, in its asi/ directory. A line break ends neither the
+  // declaration nor the target, so each case is run with and without the flag.
+  const nonStrict = ["--compat-non-strict-mode", "--compat-var", "--compat-for-in-loop"];
+  const traditional = [...nonStrict, "--compat-traditional-for-loop"];
+  const startsWithLet = "The left-hand side of a for-of loop may not start with 'let'";
+  const isLet = "The left-hand side of a for-of loop may not be 'let' or 'async'";
+
+  const rejected = [
+    // ES2026 §14.7.5: for ( [lookahead ∉ { let, async of }] LeftHandSideExpression of
+    // and for await ( [lookahead ≠ let] LeftHandSideExpression of. The target
+    // may not start with `let`, and the error points at that `let`.
+    {
+      desc: "a member of let as a for-of target",
+      source: "var let = {};\nfor (let.x of [5]) {}\n",
+      messageIncludes: startsWithLet,
+      line: 2,
+      column: 6,
+    },
+    {
+      desc: "a member of a call of let as a for-of target",
+      source: "var let = () => ({});\nfor (let().x of [5]) {}\n",
+      messageIncludes: startsWithLet,
+      line: 2,
+      column: 6,
+    },
+    {
+      desc: "a member of a template tagged with let as a for-of target",
+      source: "var let = () => ({});\nfor (let``.x of [5]) {}\n",
+      messageIncludes: startsWithLet,
+      line: 2,
+      column: 6,
+    },
+    {
+      desc: "a member on the line after let as a for-of target",
+      source: "var let = {};\nfor (let\n  .x of [5]) {}\n",
+      messageIncludes: startsWithLet,
+      line: 2,
+      column: 6,
+    },
+    {
+      desc: "a member after let and a comment as a for-of target",
+      source: "var let = {};\nfor (let /* c */ .x of [5]) {}\n",
+      messageIncludes: startsWithLet,
+      line: 2,
+      column: 6,
+    },
+    {
+      desc: "an optional member of let as a for-of target",
+      source: "var let = {};\nfor (let?.x of [5]) {}\n",
+      messageIncludes: startsWithLet,
+      line: 2,
+      column: 6,
+    },
+    {
+      desc: "a member of let with an assertion as a for-of target",
+      source: "var let = {};\nfor (let.x as any of [5]) {}\n",
+      messageIncludes: startsWithLet,
+      line: 2,
+      column: 6,
+    },
+    {
+      desc: "a non-null member of let as a for-of target",
+      source: "var let = {};\nfor (let!.x of [5]) {}\n",
+      messageIncludes: startsWithLet,
+      line: 2,
+      column: 6,
+    },
+    {
+      desc: "a member of let as a for await target",
+      source: "var let = {};\nconst run = async () => {\n  for await (let.x of [5]) {}\n};\n",
+      messageIncludes: startsWithLet,
+      line: 3,
+      column: 14,
+    },
+    // `let of` declares `of` only where a declaration goes on after the name.
+    // Anywhere else the head is the for-of loop whose target is `let`, and the
+    // error points at its `of`.
+    {
+      desc: "let as the target of a for-of loop over a name",
+      source: "var let;\nconst xs = [1];\nfor (let of xs) {}\n",
+      messageIncludes: isLet,
+      line: 3,
+      column: 10,
+    },
+    {
+      desc: "let as the target of a for-of loop over an array literal",
+      source: "var let;\nfor (let of [1]) {}\n",
+      messageIncludes: isLet,
+      line: 2,
+      column: 10,
+    },
+    {
+      desc: "let as the target of a for-of loop with nothing to iterate",
+      source: "var let;\nfor (let of) {}\n",
+      messageIncludes: isLet,
+      line: 2,
+      column: 10,
+    },
+    {
+      desc: "let as the target of a for-of loop whose of is on the next line",
+      source: "var let;\nfor (let\n  of [1]) {}\n",
+      messageIncludes: isLet,
+      line: 3,
+      column: 3,
+    },
+    {
+      desc: "let as the target of a for await loop",
+      source: "var let;\nconst run = async () => {\n  for await (let of [5]) {}\n};\n",
+      messageIncludes: isLet,
+      line: 3,
+      column: 18,
+    },
+    {
+      desc: "let of before an of written with an escape, which is a name",
+      source: "var let;\nfor (let of \\u006ff [9]) {}\n",
+      messageIncludes: isLet,
+      line: 2,
+      column: 10,
+    },
+    // A declared `of` still needs something to iterate.
+    {
+      desc: "a let binding named of with nothing to iterate",
+      source: "for (let of of) {}\n",
+      messageIncludes: "Expected expression",
+      line: 1,
+      column: 15,
+    },
+    // `let [` always starts a declaration (the lookahead `let [` of §14.7.4
+    // and §14.7.5), so an element of a variable named let is never the target.
+    {
+      desc: "an element of let as a for-in target",
+      source: "var let = [];\nfor (let[0] in { a: 1 }) {}\n",
+      messageIncludes: "Expected destructuring pattern",
+      line: 2,
+      column: 10,
+    },
+    {
+      desc: "an element of let as a for-of target",
+      source: "var let = [];\nfor (let[0] of [1]) {}\n",
+      messageIncludes: "Expected destructuring pattern",
+      line: 2,
+      column: 10,
+    },
+  ] as const;
+
+  for (const { desc, source, messageIncludes, line, column } of rejected)
+    for (const flags of [nonStrict, traditional])
+      for (const asi of [[], ["--compat-asi"]])
+        assertSyntaxError(
+          source,
+          `${desc}${flags === traditional ? " (traditional loops)" : ""}${asi.length ? " (ASI)" : ""}`,
+          [...flags, ...asi],
+          { messageIncludes, line, column },
+        );
+
+  // Heads that are only read once traditional loops are enabled.
+  const rejectedTraditional = [
+    // `let let` is a declaration whose name is the error (§14.7.5.1), as in
+    // strict mode code.
+    {
+      desc: "a for-of binding named let",
+      source: "const xs = [1];\nfor (let let of xs) {}\n",
+      messageIncludes: "Expected variable name in for-init",
+      line: 2,
+      column: 10,
+    },
+    {
+      desc: "a for-in binding named let",
+      source: "const o = {};\nfor (let let in o) {}\n",
+      messageIncludes: "Expected variable name in for-init",
+      line: 2,
+      column: 10,
+    },
+    {
+      desc: "a counter named let",
+      source: "for (let let = 0; ; ) {}\n",
+      messageIncludes: "Expected variable name in for-init",
+      line: 1,
+      column: 10,
+    },
+    {
+      desc: "a binding named let on the line after let",
+      source: "const xs = [1];\nfor (let\n  let of xs) {}\n",
+      messageIncludes: "Expected variable name in for-init",
+      line: 3,
+      column: 3,
+    },
+    {
+      desc: "an element of let assigned in the init expression",
+      source: "var let = [];\nfor (let[0] = 0; ; ) {}\n",
+      messageIncludes: "Expected destructuring pattern",
+      line: 2,
+      column: 10,
+    },
+    // An escaped `let` is an identifier, so no binding follows it.
+    {
+      desc: "a binding after let written with an escape",
+      source: "const xs = [1];\nfor (l\\u0065t x of xs) {}\n",
+      messageIncludes: "Expected ';' after for-init expression",
+      line: 2,
+      column: 15,
+    },
+    // `let of` before a division is no declaration, and the `/` is not read
+    // as the start of a regular expression to find that out.
+    {
+      desc: "let of before a division in the init expression",
+      source: "var let = 8, of = 2;\nfor (let of / 2; ; ) {}\n",
+      messageIncludes: isLet,
+      line: 2,
+      column: 10,
+    },
+    {
+      desc: "let of before a division assignment in the init expression",
+      source: "var let = 8, of = 2;\nfor (let of /= 2; ; ) {}\n",
+      messageIncludes: isLet,
+      line: 2,
+      column: 10,
+    },
+  ] as const;
+
+  for (const { desc, source, messageIncludes, line, column } of rejectedTraditional)
+    for (const asi of [[], ["--compat-asi"]])
+      assertSyntaxError(source, `${desc}${asi.length ? " (ASI)" : ""}`,
+        [...traditional, ...asi], { messageIncludes, line, column });
+
+  // The token after `let of` may not scan at all. Looking at it never reports
+  // that: the head is rejected as the for-of loop it would be, and with
+  // traditional loops enabled the token's own error comes from where it starts.
+  const unscannable = [
+    {
+      desc: "an unterminated string after let of",
+      source: "var let;\nfor (let of \"abc\n",
+      messageIncludes: "String literals cannot contain unescaped line terminators",
+      line: 2,
+      column: 17,
+    },
+    {
+      desc: "an unterminated template after let of",
+      source: "var let;\nfor (let of `abc\n",
+      messageIncludes: "Unterminated template literal",
+      line: 3,
+      column: 1,
+    },
+    {
+      desc: "a character that starts no token after let of",
+      source: "var let;\nfor (let of #) {}\n",
+      messageIncludes: "Unexpected character: #",
+      line: 2,
+      column: 13,
+    },
+  ] as const;
+
+  for (const { desc, source, messageIncludes, line, column } of unscannable)
+    for (const asi of [[], ["--compat-asi"]]) {
+      const suffix = asi.length ? " (ASI)" : "";
+      assertSyntaxError(source, `${desc}${suffix}`, [...nonStrict, ...asi],
+        { messageIncludes: isLet, line: 2, column: 10 });
+      assertSyntaxError(source, `${desc} (traditional loops)${suffix}`,
+        [...traditional, ...asi], { messageIncludes, line, column });
+    }
 }
 
 // -- Invalid private member destructuring targets (#2697) ------------------------

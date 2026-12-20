@@ -391,6 +391,17 @@ var
     which cannot start fails its run and leaves no timer behind: 1 its event comes back nil, 2 its lock cannot be
     made. Set as LimitTimerMoveAwaitsFireMs is }
   LimitTimerFailsStart: LongInt = 0;
+type
+  { the writes that raise the frame bound after a look at the interrupt: SetMaxFrames', the two of CallRebased
+    (before the call and after it) and the one that delivers a memory refusal }
+  TFrameBoundWrite = (fbwMaxFrames, fbwCallEntry, fbwCallReturn, fbwMemoryRefusal);
+var
+  { tests only: called on the engine's thread between its look at the interrupt and the write of the frame bound
+    that follows it, with the write it is. The system can suspend the thread there, and a stop another thread
+    publishes meanwhile (a host's abort request, the timer's fire) then has its frame bound overwritten. A test
+    publishes such a stop from here, so that it lands inside the window every time
+    (scripts/engine/frame-bound-stop-test.pas). Set as LimitTimerHoldBackMs is, by a host's own code }
+  FrameBoundWindowHook: procedure(Where: TFrameBoundWrite) = nil;
 { The entry counter before disarming, including the step that refused an exhausted cap. }
 function ReadInstructionCount(out Count: QWord): Boolean;
 procedure StopInstructionMeasurement;
@@ -927,7 +938,8 @@ type
     Lag: QWord;
     { held by this thread while it makes its stores and by the engine's while it moves the deadline: one of them at
       a time, and this thread makes its stores only for a deadline it finds unchanged with the lock held. So a
-      deadline that has been moved is never fired, however late this thread runs (MoveLimitTimer, ADR 0285) }
+      deadline that has been moved is never fired, however late this thread runs (MoveLimitTimer, ADR 0285). The
+      engine's thread also holds it where it reads the interrupt again after raising its frame bound (RestoreStops) }
     Lock: TRTLCriticalSection;
     PInterrupt: PLongInt;
     PFrameLimit: PInteger;
@@ -1151,6 +1163,43 @@ begin
   if ActiveRunAbort <> nil then ActiveRunAbort.Restore;
 end;
 
+{ what another thread stopped the run with, in force again after a write that raised the frame bound. Such a write
+  follows a look at the interrupt, and a stop published between the two has its frame bound of 0 overwritten: the
+  interrupt is then set over a positive frame bound, which no call notices, and the run goes on to its next back
+  edge. A host's abort request is published again by its signal, under the signal's lock. The timer's fire is not a
+  request that can be published again, so the interrupt is read again with the timer's lock held, where the timer
+  thread makes its stores (ADR 0285): a fire made before the lock was taken is seen here and its frame bound
+  dropped again, and one made after it stores after the write. A host without threads has no thread that could
+  publish either }
+procedure RestoreStops;
+{$IFNDEF GOCCIA_NO_THREADS}
+var T: TLimitTimer;
+{$ENDIF}
+begin
+  RestoreRunAbort;
+  {$IFNDEF GOCCIA_NO_THREADS}
+  T := LimitTimer;
+  if T = nil then Exit;
+  EnterCriticalSection(T.Lock);
+  if Interrupt <> 0 then FrameLimit := 0;
+  LeaveCriticalSection(T.Lock);
+  {$ENDIF}
+end;
+
+{ the frame bound at its base again, unless a stop holds it at 0; a stop another thread publishes between the look
+  at the interrupt and the write is in force again afterwards (RestoreStops), so the frame bound is 0 while the
+  interrupt is set }
+procedure RaiseFrameBound(Where: TFrameBoundWrite);
+begin
+  if Interrupt = 0 then
+  begin
+    { tests only: a stop published from here is inside the window }
+    if Assigned(FrameBoundWindowHook) then FrameBoundWindowHook(Where);
+    FrameLimit := FrameLimitBase;
+  end;
+  RestoreStops;
+end;
+
 const
   { InstrLeft while nothing counts instructions: compiled code skips its charges then, but the units its exits give
     back still land here, so it sits far from both ends }
@@ -1166,8 +1215,7 @@ var E: TValue;
 begin
   MemRefusePending := False;
   InterLockedExchange(Interrupt, 0);
-  FrameLimit := FrameLimitBase;
-  RestoreRunAbort;
+  RaiseFrameBound(fbwMemoryRefusal);
   if Interrupt <> 0 then Exit(False);
   { the timer's stores: Interrupt is set after the deadline passes, so a deadline past now set it, or is about to }
   if (LimitTimer <> nil) and (GetTickCount64 >= LimitTimer.Deadline) then
@@ -2072,12 +2120,12 @@ begin
   if FrameLimitBase = FRAME_MAX then Exit(CallValue(F, This, nil, 0, R));
   SavedBase := FrameLimitBase;
   FrameLimitBase := Min(FrameTop + SavedBase, FRAME_MAX);
-  if Interrupt = 0 then FrameLimit := FrameLimitBase;
+  RaiseFrameBound(fbwCallEntry);
   try
     Result := CallValue(F, This, nil, 0, R);
   finally
     FrameLimitBase := SavedBase;
-    if Interrupt = 0 then FrameLimit := FrameLimitBase;
+    RaiseFrameBound(fbwCallReturn);
   end;
 end;
 
@@ -2113,10 +2161,9 @@ begin
   { N nested calls below the entry's frame: the frame check refuses a push once FrameTop >= FrameLimit - 2, and
     the Nth call is pushed at FrameTop N (the entry's frame and N - 1 calls) }
   if (N <= 0) or (N > FRAME_MAX - 3) then FrameLimitBase := FRAME_MAX else FrameLimitBase := N + 3;
-  if Interrupt = 0 then FrameLimit := FrameLimitBase;
-  { a request another thread published between the test and the write: the signal publishes it again under its
-    lock, so the frame bound stays 0 while the interrupt is set }
-  RestoreRunAbort;
+  { a run under a deadline sets its bound with the timer running, and a deadline that passed while the entry compiled
+    is taken at the run's first call: through the frame bound, which therefore stays 0 while the interrupt is set }
+  RaiseFrameBound(fbwMaxFrames);
   JitBlocked := JitBlockedNow;
 end;
 

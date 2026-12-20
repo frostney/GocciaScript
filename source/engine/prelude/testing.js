@@ -39,6 +39,7 @@
   const ArrayPrototypeReverse = uncurryThis(Array.prototype.reverse);
   const RegExpPrototypeExec = uncurryThis(RegExp.prototype.exec);
   const FunctionPrototypeToString = uncurryThis(Function.prototype.toString);
+  const FunctionPrototypeBind = uncurryThis(Function.prototype.bind);
   const ObjectPrototypeHasOwnProperty = uncurryThis(Object.prototype.hasOwnProperty);
   const mapSize = uncurryThis(Object.getOwnPropertyDescriptor(Map.prototype, 'size').get);
   const setSize = uncurryThis(Object.getOwnPropertyDescriptor(Set.prototype, 'size').get);
@@ -674,12 +675,10 @@
     // toMatchObject: the expected shape describes a subset of the actual value's keys, own or inherited from a
     // prototype other than Object.prototype (Vitest's and Jest's hasPropertyInObject), so an accessor a class or an
     // interface defines on its prototype, such as DOMException's name, counts. As there, the walk goes through objects
-    // only: a function in the prototype chain ends it. A received function counts its own keys, as it did before the
-    // walk, and nothing it inherits (Vitest's helper would not look at a function at all)
+    // only: a function in the prototype chain ends it, and a received function never gets here (partialEqual)
     const ObjectPrototype = Object.prototype;
     function hasPropertyInObject(o, k) {
       if (ObjectPrototypeHasOwnProperty(o, k)) return true;
-      if (typeof o === 'function') return false;
       for (let p = ObjectGetPrototypeOf(o); p !== null && typeof p === 'object' && p !== ObjectPrototype; p = ObjectGetPrototypeOf(p))
         if (ObjectPrototypeHasOwnProperty(p, k)) return true;
       return false;
@@ -703,12 +702,19 @@
       }
       // an object shape may describe an array, an array shape only an array
       if (isArray(b)) return false;
-      if (isObject(a) && isObject(b)) {
-        const keys = keysOf(b);
-        if (seen(pairs, a, b)) return true;
+      // a function is not a shape, and a shape names no key of one, as in Vitest (its subsetEquality takes an object
+      // for a shape, and its hasPropertyInObject finds nothing on a function): an expected function is left to the
+      // full comparison below, which matches it only with itself, and a received one matches only a shape without keys
+      if (isObject(a) && isObject(b) && typeof b !== 'function') {
+        const keys = keysOf(b), callable = typeof a === 'function';
+        if (!callable && seen(pairs, a, b)) return true;
         for (let i = 0; i < keys.length; i++) {
           const k = keys[i];
-          if (!(inherited ? k in a : hasPropertyInObject(a, k)) || !partialEqual(a[k], b[k], pairs, inherited)) return false;
+          // the expected value is read before its key is looked for, as subsetEquality reads it: a getter on the shape
+          // runs, and what it throws propagates, whatever the received value has. No later key is read after a miss
+          const expected = b[k];
+          if (callable || !(inherited ? k in a : hasPropertyInObject(a, k)) || !partialEqual(a[k], expected, pairs, inherited))
+            return false;
         }
         return true;
       }
@@ -1673,6 +1679,25 @@
       if (work) work.discard();
       if (shared && shared.timers && shared.timers.discard) shared.timers.discard();
     }
+    // --test-timeout: run() and the work it waits for under a deadline of ms (the native deadline.callWithin), done
+    // called with the native's result; a promise settled once done returned. The native runs that work in an event
+    // loop of its own, so it is entered as a job of the file's event loop, with no frame of this library live: one
+    // live below it would leave the test and every job it waits for one nested call fewer than they have without
+    // the option. The job is the native bound to its arguments, and neither a bound function nor a native takes a
+    // frame. The native calls run() from one frame (start), as runSuite does without the option, so what run() does
+    // before it first waits counts the same too. It calls done before it returns, because a body the deadline ended
+    // leaves jobs behind and the runner has to act on the result before they run; the job's promise is resolved
+    // with what done returns, so done returns nothing (a then would be looked up on an object). The captured then
+    // queues the job on a fulfilled promise whose own constructor is undefined: then looks there for the species of
+    // the promise it makes (ES2026 §7.3.22 SpeciesConstructor(O, defaultConstructor) step 2), so it reads nothing a
+    // script made of Promise.prototype.constructor or Promise[Symbol.species]
+    const fulfilled = testTimeoutMs > 0
+      ? ObjectDefineProperty(PromiseResolve(), 'constructor', { __proto__: null, value: undefined }) : undefined;
+    function underDeadline(run, ms, done) {
+      const start = () => run();
+      const job = FunctionPrototypeBind(shared.deadline.callWithin, undefined, start, ms, done);
+      return apply(promiseThen, fulfilled, [job]);
+    }
     // HTML's notification about what a unit left rejected, before the runner decides (ADR 0282): while a rejection
     // waits to be notified about, only once the jobs the unit queued are drained, as a microtask checkpoint notifies
     // only when its queue is empty, so a handler they attach fires nothing; then each rejection task and the jobs it
@@ -1823,13 +1848,18 @@
           try {
             // --test-timeout: the body and the work it waits for run under the test's own deadline
             if (testTimeoutMs > 0) {
-              const r = shared.deadline.callWithin(body, testTimeoutMs);
-              if (r[0] === 'timeout') timedOut = true;
-              else if (r[0] === 'threw') thrownFailure(r[1]);
-              else await r[1];
+              let r;
+              await underDeadline(body, testTimeoutMs, (result) => {
+                r = result;
+                // the timeout is the test's first failure: the body the deadline ended reports its own later
+                if (r[0] === 'timeout') {
+                  timedOut = true;
+                  fail(`Test exceeded per-test timeout of ${testTimeoutMs}ms`, `TIMEOUT after ${testTimeoutMs}ms`);
+                } else if (r[0] === 'threw') thrownFailure(r[1]);
+              });
+              if (r[0] === 'ok') await r[1];
             } else await body();
           } catch (e) { thrownFailure(e); }
-          if (timedOut) fail(`Test exceeded per-test timeout of ${testTimeoutMs}ms`, `TIMEOUT after ${testTimeoutMs}ms`);
           const afterError = await runEachHooks(chainHooks(suite, 'afterEach'));
           if (afterError !== NONE) fail('Callback threw an exception: ' + describeThrown(afterError));
           const fins = finishedHooks; finishedHooks = null;

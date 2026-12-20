@@ -104,6 +104,18 @@ interrupt at its back edges and checks the thread's frame bound at its calls ([A
 The optimizing tier keeps no count or frame bound: a counted or frame-bounded run never enters it, and on an engine
 that installed one of its regions such a run is interpreted.
 
+The frame bound stays 0 while the interrupt is set, also where the engine's own thread raises it. It does so in
+four places, each after a look at the interrupt: where a run sets its bound (`SetMaxFrames`), before and after the
+call of a test function whose frames count from its own frame (`CallRebased`), and where a memory refusal is
+delivered (`DeliverMemoryRefusal`). A stop another thread publishes between that look and the write has its frame
+bound of 0 overwritten, and calls would then pass it by until the next back edge. So each of the four writes ends by
+putting such a stop in force again (`RestoreStops` in `Goccia.VM`): the host's abort request is published again under
+its signal's lock, and the interrupt is read again with the timer's lock held, which the timer thread holds for its
+stores ([ADR 0285](../adr/0285-a-test-s-deadline-ends-by-stopping-its-timer-before-its-abort-is-cleared.md)), and the
+frame bound dropped when it is set. `scripts/engine/frame-bound-stop-test.pas` publishes a request and a timer's fire
+inside each of the four windows (`FrameBoundWindowHook` in `Goccia.VM`, a hook for tests that only a host's own code
+sets) and checks that the next call ends the run.
+
 The timeout counts from the moment the host hands the file to the engine, before its pre-parse, parse and compile
 (and the test runner's `vi.mock` hoisting) ([ADR 0277](../adr/0277-a-runs-deadline-covers-its-compile.md)). No code
 runs then, so nothing takes a back edge or a call: the work that reads the source calls `CheckCompileLimits`
@@ -392,18 +404,28 @@ engine-independent `Goccia.Builtins.Testing.Snapshots` state and the runner's `G
 (the `.snap` file, inline edits written back once every file has run, `-u`, CI detection). The file's `--timeout`
 covers its suites (`TGocciaEngine.RunTests`); `--test-timeout` runs each test body, and the work it waits for, inside
 a native (`callWithin`) under a deadline of its own, so a test that runs out fails with `TIMEOUT after Nms` and the
-next one runs. However the body ends, the native ends that deadline with its timer, so that a fire of the test's
-deadline never reaches the next test, a fire of the file's deadline is not lost, and a memory refusal that still
-waits is kept: [ADR 0285](../adr/0285-a-test-s-deadline-ends-by-stopping-its-timer-before-its-abort-is-cleared.md)
-has the protocol, and `scripts/engine/test-deadline-end-test.pas` checks it. A timeout's message names the length of
-the deadline in force (`Execution timed out after Nms`), so when a test's deadline ends, the file's limit is named
-again, not what is left of it: a run the file's deadline ends reports the file's limit (`TimeoutMs`, the runner's
-`--timeout`) whatever deadlines its tests and describe callbacks ran under, and
-`scripts/engine/timeout-message-test.pas` checks it.
+next one runs. The native runs that work in an event loop of its own, above whatever frames are live when it is
+entered, so the testing library enters it as a job of the file's event loop: the native bound to its arguments, which
+takes no frame (`underDeadline` in `prelude/testing.js`). With no frame of the library below it, a test, its
+`beforeEach` hooks and the work they wait for can make as many nested calls as without the option, and a test's body
+starts one job later, after the jobs queued before it; `scripts/test-cli-apps.ts` compares the counts. The native
+hands its result to the library's callback before it returns, so a timeout is the test's first failure, ahead of the
+jobs the ended body left. The jobs queued when the native returns then run before the library goes on to the test's
+`afterEach` hooks, a handler on the promise of the async function the deadline ended among them; a job those jobs queue
+is behind the library, and the first hook starts before it
+([ADR 0286](../adr/0286-a-test-under-a-deadline-is-entered-as-a-job-of-the-file-s-event-loop.md)). However the body
+ends, the native ends that deadline with its timer, so that a fire of the test's deadline never reaches the next test,
+a fire of the file's deadline is not lost, and a memory refusal that still waits is kept:
+[ADR 0285](../adr/0285-a-test-s-deadline-ends-by-stopping-its-timer-before-its-abort-is-cleared.md) has the protocol,
+and `scripts/engine/test-deadline-end-test.pas` checks it. A timeout's message names the length of the deadline in force
+(`Execution timed out after Nms`), so when a test's deadline ends, the file's limit is named again, not what is left of
+it: a run the file's deadline ends reports the file's limit (`TimeoutMs`, the runner's `--timeout`) whatever deadlines
+its tests and describe callbacks ran under, and `scripts/engine/timeout-message-test.pas` checks it.
 Host work is attributed as the old library does: a rejection or a throwing job a describe body, hook
 or test left fails that unit (`Goccia.Promise` rejection marks, recorded job errors), a failed hook gives up the timers
 and jobs it left, and work left after the last test still runs: an exception it throws or a rejection it leaves fails
-the file. `--describe-timeout` bounds each describe callback through the same native. The console report's per-test
+the file. `--describe-timeout` bounds each describe callback through the same native, called where `describe` is,
+since a describe callback registers its tests before `describe` returns. The console report's per-test
 lines (`❌`, `⏸️`, `📝`) and each failure's wording follow the old library; a test function's frames count from its own
 frame for `--max-stack` (`Goccia.VM` `CallRebased`), and a test's `import()` resolves through its file's resolver.
 Globals and virtual modules apply as in GocciaRunner (`Goccia.CLI.FileEngine`). Not yet supported: `.gbc` test files.
