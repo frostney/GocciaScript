@@ -1,6 +1,6 @@
 # Tooling
 
-<!-- doc-length-limit: 860 -->
+<!-- doc-length-limit: 850 -->
 
 *Auto-formatting, editor configuration, and platform-specific pitfalls for FreePascal development.*
 
@@ -333,15 +333,6 @@ one exit (`if Ready then begin ... end`). `./build.pas listingscan` also runs
 `scripts/engine/resultscan.py`, which follows each function's control flow in
 its listing and fails when a return can be reached with the result in more
 than one place (x86 and aarch64).
-
-### FPC Can Compile the Same Source Differently on a CI Runner
-
-In `ci.yml` run 50542432412 one compile left the realm load out of
-`GetFunctionRealm` in the x86_64-win64 `GocciaTest262Runner.exe`, while the
-job's seven other compiles of `Goccia.VM` and every compile of that commit
-elsewhere kept it ([#3027](https://github.com/frostney/GocciaScript/issues/3027)).
-No input or source change explains it, so the `build` job compiles the applications twice and fails when an object
-file differs ([Build System](../build-system.md#ciyml--push-to-main--tags)); rerunning the failed jobs compiles them again.
 
 ### `WideChar in [set]` Allocates
 
