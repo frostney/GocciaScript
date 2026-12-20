@@ -2913,6 +2913,166 @@ console.log("Type alias skipping under ASI...");
   }
 }
 
+// -- interface or type before a line break under ASI (#2971) --------------------
+
+console.log("interface or type before a line break under ASI...");
+{
+  // Under ASI `interface` starts a declaration only when its name is on the
+  // keyword's line, as in TypeScript. Before a line break it is an identifier
+  // and the statement ends there (ES2026 §12.10.1); in strict code that
+  // identifier is a reserved word (ES2026 §13.1.1), so the line is the
+  // SyntaxError that `interface;` is and the code after it is no longer erased.
+  // The forms that run are in tests/language/non-strict-mode/asi/
+  // interface-before-line-break.{js,ts} and tests/language/asi/
+  // type-before-line-break.{js,ts}.
+  const reservedWord =
+    "Strict mode code must not use reserved word 'interface' as an identifier";
+  const rejected = [
+    {
+      desc: "an assignment on the line after interface",
+      source: "let I = 0;\ninterface\nI = 7\nconsole.log(I);\n",
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "a call on the line after interface",
+      source: 'let I = () => console.log("called");\ninterface\nI()\nconsole.log("end");\n',
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "an object literal assigned on the line after interface",
+      source: "let I = 0;\ninterface\nI = { a: 1 }\nconsole.log(typeof I, I);\n",
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "a member call on the line after interface",
+      source: 'let I = 0;\ninterface\nconsole.log("after")\n',
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "a line comment between interface and the line break",
+      source: "let I = 0;\ninterface // not a declaration\nI = 7\n",
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "a block comment between interface and the line break",
+      source: "let I = 0;\ninterface /* not a declaration */\nI = 7\n",
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "a comment that holds the line break after interface",
+      source: "let I = 0;\ninterface /* a\n  b */ I = 7\n",
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "several line breaks after interface",
+      source: "let I = 0;\ninterface\n\n\nI = 7\n",
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "interface before a line break in a block",
+      source: "let I = 0;\n{\n  interface\n  I = 7\n}\n",
+      line: 3,
+      column: 3,
+    },
+    {
+      desc: "interface before a line break in a function body",
+      source: "const f = () => {\n  let I = 0\n  interface\n  I = 7\n  return I\n}\n",
+      line: 3,
+      column: 3,
+    },
+    // No name follows in these two, so they are refused with or without the
+    // line-break rule.
+    {
+      desc: "interface before a semicolon",
+      source: 'let I = 0;\ninterface;\nconsole.log("after");\n',
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "interface as the last token of the file",
+      source: 'console.log("before");\ninterface',
+      line: 2,
+      column: 1,
+    },
+  ] as const;
+
+  // After `export` the word cannot be an identifier, so an interface whose
+  // name is on the next line is refused in strict and non-strict code alike.
+  const exportedSource = 'export interface\nI { a: number }\nconsole.log("after");\n';
+  const exportMessage = 'Expected "{", "const", "let", or "var" after "export"';
+
+  // Where the word is a variable it is read, the last token of the file
+  // included: `interface` in non-strict code, `type` in any code. Without ASI
+  // no statement ends at a line break, and the name may be on the next line.
+  const accepted = [
+    {
+      desc: "interface as the last token of a non-strict file",
+      source:
+        'Object.defineProperty(globalThis, "interface", { get() { console.log("read"); return 1; } });\ninterface',
+      flags: ["--compat-asi", "--compat-non-strict-mode"],
+      output: "read\n",
+    },
+    {
+      desc: "type as the last token of a file",
+      source:
+        'Object.defineProperty(globalThis, "type", { get() { console.log("read"); return 1; } });\ntype',
+      flags: ["--compat-asi"],
+      output: "read\n",
+    },
+    {
+      desc: "export interface with its name on the next line without ASI",
+      source: exportedSource,
+      flags: [],
+      output: "after\n",
+    },
+  ] as const;
+
+  const tmp = mkdtemp("goccia-interface-line-break-");
+  try {
+    // Each source is read from standard input, from a `.js` file and from a
+    // `.ts` file.
+    const inputs = (source: string) => {
+      const viaFile = ["case.js", "case.ts"].map((name) => {
+        const path = join(tmp, name);
+        writeFileSync(path, source);
+        return { where: name, stdin: "", args: [path] };
+      });
+      return [{ where: "stdin", stdin: source, args: [] as string[] }, ...viaFile];
+    };
+
+    for (const { desc, source, line, column } of rejected)
+      for (const { where, stdin, args } of inputs(source))
+        assertSyntaxError(stdin, `${desc} (${where})`, ["--compat-asi", ...args],
+          { messageIncludes: reservedWord, line, column });
+
+    for (const flags of [["--compat-asi"], ["--compat-asi", "--compat-non-strict-mode"]])
+      for (const { where, stdin, args } of inputs(exportedSource))
+        assertSyntaxError(stdin,
+          `export interface with its name on the next line (${where}, ${flags.join(" ")})`,
+          [...flags, ...args], { messageIncludes: exportMessage, line: 1, column: 8 });
+
+    for (const { desc, source, flags, output } of accepted)
+      for (const { where, stdin, args } of inputs(source)) {
+        const label = `${desc} (${where})`;
+        const res = runLoaderJson(stdin, [...flags, ...args]);
+        if (res.exitCode !== 0 || res.json.ok !== true)
+          throw new Error(`${label}: should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error)}`);
+        if (normalizeLineEndings(res.json.output) !== output)
+          throw new Error(`${label}: expected ${JSON.stringify(output)}, got ${JSON.stringify(res.json.output)}`);
+      }
+  } finally {
+    clean(tmp);
+  }
+}
+
 // -- Parenthesized ternary consequent in minified bundles -----------------------
 
 console.log("Parenthesized ternary consequent...");
