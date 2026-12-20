@@ -602,6 +602,19 @@ begin
   end;
 end;
 
+{ Creates ADirectory and its missing parents, or stops the build naming it. Another build.pas run can be making the
+  same parents at that moment, as CI's two compiles of the applications in compile-programs.py do: SysUtils's
+  ForceDirectories gives up at a parent the other run created first, so ADirectory was never made and the first file
+  written into it failed to open (#3035). ForceHostDirectories takes a parent that now exists as made. }
+procedure EnsureDirectory(const ADirectory: string);
+begin
+  if not ForceHostDirectories(ADirectory) then
+  begin
+    WriteLn(ErrOutput, 'Cannot create the directory ', ADirectory);
+    Halt(1);
+  end;
+end;
+
 { Creates ADirectory when missing. A directory whose units another compiler
   build made, or that has no stamp, is emptied first: a switch between two
   builds of one FPC release (3.3.1+6 to 3.3.1+7) otherwise links the old
@@ -610,13 +623,12 @@ function EnsureUnitOutputDirectory(const ADirectory: string): string;
 var
   StampPath, Previous, Command, Option: string;
 begin
-  if not DirectoryExists(ADirectory) then
-    ForceDirectories(ADirectory);
+  EnsureDirectory(ADirectory);
   StampPath := IncludeTrailingPathDelimiter(ADirectory) + COMPILER_STAMP;
   Previous := '';
   if FileExists(StampPath) then
     Previous := ReadStamp(StampPath);
-    if Previous <> CompilerIdentity then
+  if Previous <> CompilerIdentity then
   begin
     if RemoveCompiledArtifacts(ADirectory) > 0 then
       if Previous = '' then
@@ -824,7 +836,7 @@ var
   Raw: RawByteString;
   Encoded, Entry: string;
 begin
-  ForceDirectories(GocciaGeneratedDirectory);
+  EnsureDirectory(GocciaGeneratedDirectory);
   Names := TStringList.Create;
   Text := TStringList.Create;
   try
@@ -883,7 +895,7 @@ var
   Problem: TPreludeTextProblem;
   Text: TStringList;
 begin
-  ForceDirectories(GocciaGeneratedDirectory);
+  EnsureDirectory(GocciaGeneratedDirectory);
   { scripts/engine/build.sh wrote the version include here, ahead of the one build.pas writes into source/units }
   DeleteFile(GocciaGeneratedDirectory + DirectorySeparator + 'Goccia.Version.Generated.inc');
   for K := 0 to High(GOCCIA_PRELUDES) do
@@ -927,7 +939,7 @@ end;
 { an empty snapshot until the program has made one }
 procedure EnsureEngineSnapshot(const ATarget: string);
 begin
-  ForceDirectories(GocciaSnapshotDirectory(ATarget));
+  EnsureDirectory(GocciaSnapshotDirectory(ATarget));
   if not FileExists(GocciaSnapshotDirectory(ATarget) + DirectorySeparator + 'Goccia.PreludeSnapshot.inc') then
     WriteIfChanged(GocciaSnapshotDirectory(ATarget) + DirectorySeparator + 'Goccia.PreludeSnapshot.inc',
       'const' + LineEnding + '  GocciaPreludeSnapshotSize = 0;' + LineEnding +
@@ -1394,7 +1406,7 @@ begin
   end;
   if GocciaCrossBuild then
   begin
-    ForceDirectories('build' + DirectorySeparator + 'engine' + DirectorySeparator + 'host');
+    EnsureDirectory('build' + DirectorySeparator + 'engine' + DirectorySeparator + 'host');
     HostOutput := GocciaExecutable('build' + DirectorySeparator + 'engine' + DirectorySeparator + 'host' +
       DirectorySeparator + ExtractFileName(Program_), True);
     if not CompileEngineProgram(ASource, UnitDir + '-host', HostOutput, ATarget, Output, True) then
@@ -1485,7 +1497,7 @@ end;
 procedure BuildEngine;
 begin
   CheckEngineCompiler;
-  ForceDirectories('build' + DirectorySeparator + 'engine');
+  EnsureDirectory('build' + DirectorySeparator + 'engine');
   BuildEngineProgram('source/engine/goccia.dpr', 'engine', 'build' + DirectorySeparator + 'engine' + DirectorySeparator + 'goccia');
 end;
 
@@ -2081,10 +2093,7 @@ begin
 end;
 
 begin
-  if not DirectoryExists('build') then
-    CreateDir('build');
-  if not DirectoryExists('build/compiled') then
-    CreateDir('build/compiled');
+  EnsureDirectory(CompiledRootDirectory);
 
   BuildTriggers := TStringList.Create;
   TestFilters := TStringList.Create;

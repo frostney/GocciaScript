@@ -457,6 +457,42 @@ with tempfile.TemporaryDirectory(prefix="goccia-build-check-") as directory:
     assert not (root / "build/GocciaRunner").exists()
     assert not (root / "build/GocciaRunner.wasm-opt.tmp").exists()
 
+    # Several build.pas runs start at once in a checkout with no build/compiled yet, each into a unit directory of its
+    # own under parents none of them has made, as CI's two compiles of the applications do (#3035). SysUtils's
+    # ForceDirectories gave up at a parent another run made first, so the run's unit directory was never made and
+    # writing its compiler stamp stopped it with EFOpenError: 41 of 320 runs (40 rounds of 8) before the fix.
+    RACE_ROUNDS, RACE_RUNS = 10, 8
+    for race_round in range(RACE_ROUNDS):
+        race_root = root / f"race-{race_round}"
+        for folder in ("source/shared", "source/units", "source/app"):
+            (race_root / folder).mkdir(parents=True)
+        (race_root / "config.cfg").write_text("-FEbuild\n-FUbuild/compiled\n")
+        for run_index in range(RACE_RUNS):
+            (race_root / f"source/shared/Race{run_index}.Test.pas").write_text(
+                f"program Race{run_index}; begin end.\n")
+        launches = []
+        try:
+            for run_index in range(RACE_RUNS):
+                # its own process group, so cleanup also reaches the compiler it started
+                launches.append(subprocess.Popen(
+                    [str(tool), "tests", f"--test=Race{run_index}"], cwd=race_root, env=env,
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True))
+            outputs = [launch.communicate(timeout=120)[0] for launch in launches]
+        finally:
+            # a launch, wait or timeout that failed leaves no run writing into the fixture while it is removed
+            for launch in launches:
+                try:
+                    os.killpg(launch.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                launch.wait()
+        for run_index, (launch, output) in enumerate(zip(launches, outputs)):
+            assert launch.returncode == 0, (race_round, run_index, output)
+            assert (race_root / f"build/compiled/tests/source/shared/Race{run_index}.Test/compiler-identity.txt"
+                    ).exists(), (race_round, run_index, output)
+        shutil.rmtree(race_root)
+    clear_trace()
+
 # Two checkouts launch the real ./build.pas, shebang and all, at the same
 # moment. instantfpc caches a compiled script under its file name, so a cache
 # the checkouts shared made one run fail before build.pas started, or compile
