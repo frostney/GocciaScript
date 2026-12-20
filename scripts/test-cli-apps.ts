@@ -21956,9 +21956,11 @@ await section("TestRunner: a test that runs past --test-timeout after an await f
     if (timeoutAt < 0 || (rejectedAt >= 0 && rejectedAt < timeoutAt))
       throw new Error(`the timeout should be reported before the rejection of the promise the test returned:\n${out}`);
 
-    // The jobs the ended body left run before the library goes on to the test's afterEach hooks. So a handler of a
-    // rejection the deadline left has run when they do, as after a body that threw: with the native called from the
-    // library's own frame the hooks ran first. The second test fails with what the first test's hook saw.
+    // The jobs queued when the native returns run before the library goes on to the test's afterEach hooks: with the
+    // native called from the library's own frame the hooks ran first. A handler attached to the promise of the async
+    // function the deadline ended is such a job. (A job those jobs queue is not, so a handler on a promise one async
+    // function further out still runs after the first hook has started.) The second test fails with what the first
+    // test's hook saw.
     const handlerFile = join(tmp, "late-handler.test.js");
     writeFileSync(handlerFile, [
       "const spin = () => { const it = { [Symbol.iterator]() { return { next: () => ({ done: false }) }; } }; for (const _ of it) {} };",
@@ -22035,7 +22037,8 @@ await section("TestRunner: under --test-timeout the runner calls no then a test 
       const file = join(tmp, name);
       writeFileSync(file, lines.join("\n"));
       for (const args of [[], ["--test-timeout=30000"]]) {
-        const reportPath = join(tmp, `${name}.json`);
+        // a report of its own for each run: one that exits 0 and writes none must not pass on the run before it
+        const reportPath = join(tmp, `${name}${args.length > 0 ? ".timed" : ""}.json`);
         const proc = Bun.spawnSync(
           [resolve(TESTRUNNER), file, "-P", "--no-progress", `--allow-read=${helpers}`, `--output=${reportPath}`, ...args],
           { stdout: "pipe", stderr: "pipe", timeout: 60000 },

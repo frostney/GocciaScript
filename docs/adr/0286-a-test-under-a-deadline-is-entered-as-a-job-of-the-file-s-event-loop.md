@@ -35,8 +35,8 @@ How deep code could call depended on an option that is about time. The suite's o
 
 - **The library enters the native as a job.** `underDeadline` in `prelude/testing.js` queues the native, bound to its
   arguments, as a promise job of the file's event loop, and the library awaits that job's promise. Neither a bound
-  function nor a native takes a frame, so no frame of the library is live below the test's body or below the work the
-  native's loop runs for it.
+  function nor a native takes a frame, so no frame of the library is live below the native, and none below the work
+  its loop runs for the test.
 - **The body is called from one frame.** The native calls a function of the library that calls the body (`start`), as
   `runSuite` calls the body without the option. The code before a test's first `await`, a first `beforeEach` hook
   included, then counts the same as well.
@@ -67,10 +67,12 @@ How deep code could call depended on an option that is about time. The suite's o
   `beforeEach` hook before and after its first `await`, and the second hook), at the default bound and under
   `--max-stack=1000`, and runs `imported-module-stack-depth.js` under the option.
 - Under the option a test's body starts one job later, after the jobs queued before it.
-- After a timeout, the jobs the ended body left run before the library goes on to the test's `afterEach` hooks. A
-  handler of a rejection the deadline left has run when those hooks do, as it has after a body that threw. With the
-  native called from `runSuite` the hooks ran first. `scripts/test-cli-apps.ts` has a test whose `afterEach` records
-  whether the handler has run.
+- After a timeout, the jobs queued when the native returns run before the library goes on to the test's `afterEach`
+  hooks; with the native called from `runSuite` the hooks ran first. A handler attached to the promise of the async
+  function the deadline ended is such a job, and `scripts/test-cli-apps.ts` has a test whose `afterEach` records
+  whether it has run. A job those jobs queue is behind the library in the queue: a handler on a promise one `async`
+  function further out, which is rejected only by such a job, still runs after the first `afterEach` hook has
+  started, as it did before.
 - The library awaits one more promise for each test, and reads that promise's `constructor` as each of its awaits
   does. A test file that watches every property a script can replace sees that read and no other from the runner
   (`scripts/test-cli-apps.ts`, with `tests/built-ins/prelude-intrinsics/helpers/tripwire.js`), and files that leave a

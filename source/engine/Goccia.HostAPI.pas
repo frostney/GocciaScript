@@ -4188,8 +4188,8 @@ function RunEventLoopIn(Intervals: Boolean): Boolean; forward;
   That work runs above whatever frames are live when the native is entered, so the testing library enters it for a
   test as a job, with none live (underDeadline in prelude/testing.js); a describe callback (--describe-timeout) is
   called where describe is. With a third argument, a function, the result is handed to it before the native returns
-  and what it returns is the native's result: a job's caller runs only after the jobs an ended body left, and the
-  library acts on a timeout before them. }
+  and what it returns is the native's result: the code that awaits a job goes on only after the jobs queued when the
+  job returns, those an ended body left among them, and the library acts on a timeout before them. }
 function Test_CallWithin(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Ms, Outer, Elapsed: Int64; NoOuter, Binding, Ok: Boolean; Start: QWord; R, E: TValue; Status: UnicodeString;
   Mark: Integer; TaskMark: Int64; HostMark: QWord; Work: TEmbedderWork;

@@ -398,8 +398,9 @@ takes no frame (`underDeadline` in `prelude/testing.js`). With no frame of the l
 `beforeEach` hooks and the work they wait for can make as many nested calls as without the option, and a test's body
 starts one job later, after the jobs queued before it; `scripts/test-cli-apps.ts` compares the counts. The native
 hands its result to the library's callback before it returns, so a timeout is the test's first failure, ahead of the
-jobs the ended body left. Those jobs run before the library goes on, so a handler of a rejection the deadline left has
-run when the test's `afterEach` hooks do, as after a body that threw
+jobs the ended body left. The jobs queued when the native returns then run before the library goes on to the test's
+`afterEach` hooks, a handler on the promise of the async function the deadline ended among them; a job those jobs queue
+is behind the library, and the first hook starts before it
 ([ADR 0286](../adr/0286-a-test-under-a-deadline-is-entered-as-a-job-of-the-file-s-event-loop.md)). However the body
 ends, the native ends that deadline with its timer, so that a fire of the test's deadline never reaches the next test,
 a fire of the file's deadline is not lost, and a memory refusal that still waits is kept:
