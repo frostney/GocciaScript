@@ -7805,6 +7805,311 @@ begin
   JB($41); JB($5D); JB($41); JB($5C); JB($5B);
 end;
 
+{ where the jump-if I at P goes when its register's boolean is Truthy }
+function JitTypedIfNext(P: Integer; I: QWord; Truthy: Boolean): Integer;
+begin
+  if (InsOp(I) = opJT) = Truthy then Result := P + 1 + Integer(SarInt64(Int64(I), 40)) else Result := P + 1;
+end;
+
+{ a typed copy of generator T's direct step from yield Y (JitEmitDirect's: InSet its instructions, DNative the
+  generic copy's code of each, Y + 1 its first): the registers its adds, subtractions and int compares read before
+  the step writes them checked once to hold ints, then those instructions on ints with no tag checks (a compare a
+  jump-if tests fused into it, as the generic copy fuses it; an add of an immediate too), laid out in the step's
+  order. Anything else, an
+  operand not known to be an int, a jump out of the step and an add's overflow jump to the generic copy at that
+  instruction, which goes on from the same registers. Its entry, or -1 when it would type nothing }
+function JitTypedDirect(T: PFuncTemplate; Y: Integer; const InSet: array of Boolean;
+  const DNative: array of Integer): Integer;
+const tUnk = 0; tInt = 1; tEntry = 3; tTrue = 4; tFalse = 5;
+var MR, N, P, Q, R, K, Pass, NW, NPend, NFx, Handled, T1, T2, Nx: Integer; I: QWord; Op: TOp;
+  St: array of array of Byte; Seen: array of Boolean; Work: array of Integer;
+  EntryInt: array of Boolean; Cur: array of Byte; TNat, FuseF, FuseT: array of Integer;
+  Pend, FxAt, FxPC: array of Integer; Typed: array of Boolean;
+  function RA(I: QWord): Integer; begin Result := Integer((I shr 8) and $FFFF); end;
+  function RB(I: QWord): Integer; begin Result := Integer((I shr 24) and $FFFF); end;
+  function CI(I: QWord): Integer; begin Result := Integer(SarInt64(Int64(I), 40)); end;
+  function Live(P, R: Integer): Boolean; begin Result := ((JitYieldLive(T, P) shr R) and 1) <> 0; end;
+  { the compare at P fused with the jump-if after it (as JitEmitDirect fuses it): its false and true targets }
+  procedure Fuse(P: Integer; I: QWord);
+  var Q: Integer;
+  begin
+    FuseF[P] := -1; FuseT[P] := -1;
+    Q := P + 1;
+    while (Q < T^.CodeLen) and InSet[Q] and ((InsOp(T^.Code[Q]) = opNop) or
+      ((InsOp(T^.Code[Q]) = opJmp) and (CI(T^.Code[Q]) >= 0))) do
+      if InsOp(T^.Code[Q]) = opNop then Inc(Q) else Q := Q + 1 + CI(T^.Code[Q]);
+    if not ((Q < T^.CodeLen) and InSet[Q] and (InsOp(T^.Code[Q]) in [opJT, opJF]) and (RA(T^.Code[Q]) = RA(I))) then
+      Exit;
+    if InsOp(T^.Code[Q]) = opJF then begin T1 := Q + 1 + CI(T^.Code[Q]); T2 := Q + 1; end
+    else begin T1 := Q + 1; T2 := Q + 1 + CI(T^.Code[Q]); end;
+    if (T1 <= P) or (T2 <= P) or Live(T1 - 1, RA(I)) or Live(T2 - 1, RA(I)) then Exit;
+    FuseF[P] := T1; FuseT[P] := T2;
+  end;
+  { whether register R holds an int at P (pass 1: an entry value the entry will check) }
+  function IsInt(R: Integer): Boolean;
+  begin
+    if (R < 0) or (R >= MR) then Exit(False);
+    if (Pass = 1) and (Cur[R] = tEntry) then begin EntryInt[R] := True; Exit(True); end;
+    Result := Cur[R] = tInt;
+  end;
+  procedure Flow(Q: Integer);
+  var R: Integer; Changed: Boolean;
+  begin
+    if (Q < 0) or (Q >= T^.CodeLen) or not InSet[Q] then Exit;
+    if not Seen[Q] then
+    begin
+      Seen[Q] := True;
+      for R := 0 to MR - 1 do St[Q][R] := Cur[R];
+      Changed := True;
+    end
+    else
+    begin
+      Changed := False;
+      for R := 0 to MR - 1 do
+        if St[Q][R] <> Cur[R] then
+          if St[Q][R] <> tUnk then begin St[Q][R] := tUnk; Changed := True; end;
+    end;
+    if Changed then begin Work[NW] := Q; Inc(NW); end;
+  end;
+  { the typed successors of P (False: P is not typed, the generic copy's code runs it) }
+  function Step(P: Integer): Boolean;
+  var I: QWord; A: Integer;
+  begin
+    Result := False;
+    I := T^.Code[P];
+    A := RA(I);
+    case InsOp(I) of
+      opNop: begin Flow(P + 1); Result := InSet[P + 1]; end;
+      opAdd, opSub:
+        if IsInt(RB(I)) and IsInt(CI(I)) and (A < MR) and InSet[P + 1] then
+        begin Cur[A] := tInt; Flow(P + 1); Result := True; end;
+      { R[B] + C (opSubI's C the negated constant) }
+      opAddI, opSubI, opIncI:
+        if IsInt(RB(I)) and (A < MR) and InSet[P + 1] then
+        begin Cur[A] := tInt; Flow(P + 1); Result := True; end;
+      opLt, opLe, opGt, opGe:
+        if IsInt(RB(I)) and IsInt(CI(I)) and (A < MR) then
+        begin
+          Fuse(P, I);
+          if FuseF[P] >= 0 then
+          begin
+            if not (InSet[FuseF[P]] and InSet[FuseT[P]]) then Exit;
+            Cur[A] := tUnk; Flow(FuseF[P]); Flow(FuseT[P]);
+          end
+          else
+          begin
+            if not InSet[P + 1] then Exit;
+            Cur[A] := tUnk; Flow(P + 1);
+          end;
+          Result := True;
+        end;
+      opJNLt, opJNLe, opJNGt, opJNGe:
+        if IsInt(A) and IsInt(RB(I)) and InSet[P + 1] and InSet[P + 1 + CI(I)] then
+        begin Flow(P + 1); Flow(P + 1 + CI(I)); Result := True; end;
+      opJmp:
+        if InSet[P + 1 + CI(I)] then begin Flow(P + 1 + CI(I)); Result := True; end;
+      opMov:
+        if (A < MR) and (RB(I) < MR) and InSet[P + 1] then
+        begin
+          if Cur[RB(I)] = tInt then Cur[A] := tInt else Cur[A] := tUnk;
+          Flow(P + 1); Result := True;
+        end;
+      opLoadI:
+        if (A < MR) and InSet[P + 1] then begin Cur[A] := tInt; Flow(P + 1); Result := True; end;
+      opLoadUndef, opLoadNull, opLoadHole:
+        if (A < MR) and InSet[P + 1] then begin Cur[A] := tUnk; Flow(P + 1); Result := True; end;
+      opLoadTrue, opLoadFalse:
+        if (A < MR) and InSet[P + 1] then
+        begin
+          if InsOp(I) = opLoadTrue then Cur[A] := tTrue else Cur[A] := tFalse;
+          Flow(P + 1); Result := True;
+        end;
+      { a jump-if on a constant (while (true)): the way it goes }
+      opJT, opJF:
+        if (A < MR) and (Cur[A] in [tTrue, tFalse]) then
+        begin
+          FuseT[P] := JitTypedIfNext(P, I, Cur[A] = tTrue);
+          if not InSet[FuseT[P]] then Exit;
+          Flow(FuseT[P]); Result := True;
+        end;
+    end;
+  end;
+  procedure JmpTo(At: Integer); begin JB($E9); JD(Cardinal(At - (JitLen + 4))); end;
+  procedure JccTo(CC, At: Integer); begin JB($0F); JB($80 or CC); JD(Cardinal(At - (JitLen + 4))); end;
+  { a jump (CC < 0: jmp) to the typed copy of Q, patched once it is placed; Q queued }
+  procedure JumpTyped(CC, Q: Integer);
+  begin
+    if CC < 0 then JB($E9) else begin JB($0F); JB($80 or CC); end;
+    if NFx >= Length(FxAt) then begin SetLength(FxAt, NFx * 2 + 16); SetLength(FxPC, NFx * 2 + 16); end;
+    FxAt[NFx] := JitLen; FxPC[NFx] := Q; Inc(NFx);
+    JD(0);
+    if TNat[Q] < 0 then
+    begin
+      if NPend >= Length(Pend) then SetLength(Pend, NPend * 2 + 16);
+      Pend[NPend] := Q; Inc(NPend);
+    end;
+  end;
+  procedure Store(A: Integer); begin MovMR(jBX, A * 8, jAX); end;
+begin
+  Result := -1;
+  MR := T^.MaxRegs;
+  N := T^.CodeLen;
+  if (Y + 1 >= N) or not InSet[Y + 1] then Exit;
+  SetLength(St, N, MR);
+  SetLength(Seen, N);
+  SetLength(Work, N * (MR + 2) + 8);
+  SetLength(EntryInt, MR);
+  SetLength(Cur, MR);
+  SetLength(FuseF, N);
+  SetLength(FuseT, N);
+  SetLength(Typed, N);
+  for R := 0 to MR - 1 do EntryInt[R] := False;
+  { pass 1: the entry values read as ints; pass 2: the types with those checked at the entry }
+  for Pass := 1 to 2 do
+  begin
+    for P := 0 to N - 1 do begin Seen[P] := False; Typed[P] := False; FuseF[P] := -1; FuseT[P] := -1; end;
+    for R := 0 to MR - 1 do if (Pass = 2) and EntryInt[R] then Cur[R] := tInt else Cur[R] := tEntry;
+    NW := 0;
+    Flow(Y + 1);
+    while NW > 0 do
+    begin
+      Dec(NW);
+      P := Work[NW];
+      for R := 0 to MR - 1 do Cur[R] := St[P][R];
+      Typed[P] := Step(P);
+    end;
+  end;
+  Handled := 0;
+  for P := 0 to N - 1 do
+    if Typed[P] and (InsOp(T^.Code[P]) in [opAdd, opSub, opAddI, opSubI, opIncI, opLt, opLe, opGt, opGe, opJNLt, opJNLe, opJNGt, opJNGe]) then
+      Inc(Handled);
+  K := 0;
+  for R := 0 to MR - 1 do if EntryInt[R] then Inc(K);
+  if (Handled = 0) or not Typed[Y + 1] then Exit;
+  { the entry: each such register an int (its tag's top 16 bits), else the generic copy }
+  Result := JitLen;
+  for R := 0 to MR - 1 do
+    if EntryInt[R] then
+    begin
+      JB($66); JB($81); JMem(7, jBX, R * 8 + 6); JB($F9); JB($FF);    { cmp word [rbx + 8R + 6], $FFF9 }
+      JccTo(ccNE, DNative[Y + 1]);
+    end;
+  SetLength(TNat, N);
+  for P := 0 to N - 1 do TNat[P] := -1;
+  NPend := 0; NFx := 0;
+  if Length(Pend) = 0 then SetLength(Pend, 16);
+  Pend[0] := Y + 1; NPend := 1;
+  while NPend > 0 do
+  begin
+    Dec(NPend);
+    P := Pend[NPend];
+    { a run of instructions in step order from P, each falling into the next while that is not placed yet }
+    while (P >= 0) and (TNat[P] < 0) do
+    begin
+      TNat[P] := JitLen;
+      I := T^.Code[P];
+      Op := InsOp(I);
+      Nx := -1;
+      if not Typed[P] then JmpTo(DNative[P])
+      else
+        case Op of
+          opNop: Nx := P + 1;
+          opAdd, opSub:
+            begin
+              Mov32RM(jAX, jBX, RB(I) * 8);
+              if Op = opAdd then JB($03) else JB($2B);
+              JMem(jAX, jBX, CI(I) * 8);                                  { add / sub eax, [rbx + 8C] }
+              JccTo(ccO, DNative[P]);
+              MovRI(jCX, TAG_INT);
+              AluRR($09, jAX, jCX, True);
+              Store(RA(I));
+              Nx := P + 1;
+            end;
+          opAddI, opSubI, opIncI:
+            begin
+              Mov32RM(jAX, jBX, RB(I) * 8);
+              AluRI(0, jAX, CI(I), False);                                { add eax, C }
+              JccTo(ccO, DNative[P]);
+              MovRI(jCX, TAG_INT);
+              AluRR($09, jAX, jCX, True);
+              Store(RA(I));
+              Nx := P + 1;
+            end;
+          opLt, opLe, opGt, opGe:
+            begin
+              Mov32RM(jAX, jBX, RB(I) * 8);
+              JB($3B); JMem(jAX, jBX, CI(I) * 8);                         { cmp eax, [rbx + 8C] }
+              if FuseF[P] >= 0 then
+              begin
+                case Op of
+                  opLt: Q := ccGE; opLe: Q := ccG; opGt: Q := ccLE;
+                else Q := ccL;
+                end;
+                JumpTyped(Q, FuseF[P]);
+                Nx := FuseT[P];
+              end
+              else
+              begin
+                case Op of
+                  opLt: Q := ccL; opLe: Q := ccLE; opGt: Q := ccG;
+                else Q := ccGE;
+                end;
+                JB($0F); JB($90 or Q); JB($C0);                           { setcc al }
+                JB($0F); JB($B6); JB($C0);                                { movzx eax, al }
+                MovRI(jCX, VFalse);
+                AluRR($01, jAX, jCX, True);
+                Store(RA(I));
+                Nx := P + 1;
+              end;
+            end;
+          opJNLt, opJNLe, opJNGt, opJNGe:
+            begin
+              Mov32RM(jAX, jBX, RA(I) * 8);
+              JB($3B); JMem(jAX, jBX, RB(I) * 8);                         { cmp eax, [rbx + 8B] }
+              case Op of
+                opJNLt: Q := ccGE; opJNLe: Q := ccG; opJNGt: Q := ccLE;
+              else Q := ccL;
+              end;
+              JumpTyped(Q, P + 1 + CI(I));
+              Nx := P + 1;
+            end;
+          opJmp: Nx := P + 1 + CI(I);
+          opJT, opJF: Nx := FuseT[P];
+          opMov:
+            begin
+              if Live(P, RA(I)) then begin MovRM(jAX, jBX, RB(I) * 8); Store(RA(I)); end;
+              Nx := P + 1;
+            end;
+          opLoadI:
+            begin
+              if Live(P, RA(I)) then begin MovRI(jAX, TAG_INT or QWord(Cardinal(CI(I)))); Store(RA(I)); end;
+              Nx := P + 1;
+            end;
+          opLoadUndef, opLoadNull, opLoadHole, opLoadTrue, opLoadFalse:
+            begin
+              if Live(P, RA(I)) then
+              begin
+                case Op of
+                  opLoadUndef: MovRI(jAX, VUndefined);
+                  opLoadNull: MovRI(jAX, VNull);
+                  opLoadHole: MovRI(jAX, VHole);
+                  opLoadTrue: MovRI(jAX, VTrue);
+                else MovRI(jAX, VFalse);
+                end;
+                Store(RA(I));
+              end;
+              Nx := P + 1;
+            end;
+        end;
+      if Nx < 0 then Break;
+      if TNat[Nx] >= 0 then begin JmpTo(TNat[Nx]); Break; end;
+      P := Nx;
+    end;
+  end;
+  for K := 0 to NFx - 1 do
+    PCardinal(@JitBuf[FxAt[K]])^ := Cardinal(TNat[FxPC[K]] - (FxAt[K] + 4));
+end;
+
 { generator T's direct steps (JitDirectYields), past its code. The resume entry (JitEmitResume) jumps to one for a
   suspension at its yield: there the step runs on the generator's state array itself (rbx its Data, r12 the
   generator's object): no frame, no registers copied in or out. Its code is the template's own instructions
@@ -7816,6 +8121,7 @@ end;
 procedure JitEmitDirect(T: PFuncTemplate; Table: PPtrUInt);
 var K, P, J, MR, RC, VR, Tg, Target, L, Q, T1, T2: Integer; InSet: array of Boolean; DNative, BailAt: array of Integer;
   I: QWord; SavedInfo: POptInfo; SavedSlow: Pointer; D: Cardinal; Ctr: PInteger; Cyclic: Boolean; JOp: TOp;
+  EntryJmp: Integer;
 begin
   MR := T^.MaxRegs;
   SetLength(InSet, T^.CodeLen);
@@ -7864,6 +8170,7 @@ begin
     JitSlow := nil;
     JitDCurPC := JitDYield[K].Y;
     JmpPC(JitDYield[K].Y + 1);
+    EntryJmp := JitDFix[JitDFixCount - 1].At;
     for P := 0 to T^.CodeLen - 1 do
     begin
       if not InSet[P] then Continue;
@@ -7994,6 +8301,12 @@ begin
       JitBuf[JitDFix[J].At + 2] := (D shr 16) and $FF; JitBuf[JitDFix[J].At + 3] := D shr 24;
     end;
     JitDFixCount := 0;
+    { the entry into the typed copy, when the step has one (not one that loops without a yield: its back edge polls) }
+    if not Cyclic then
+    begin
+      Target := JitTypedDirect(T, JitDYield[K].Y, InSet, DNative);
+      if Target >= 0 then PCardinal(@JitBuf[EntryJmp])^ := Cardinal(Target - (EntryJmp + 4));
+    end;
   end;
 end;
 

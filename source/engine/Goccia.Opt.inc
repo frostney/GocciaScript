@@ -24,6 +24,7 @@ const
   onAddI = 10; onSubI = 11; onMulI = 12; onModI = 13; onNegI = 14; onAndI = 15; onOrI = 16; onXorI = 17;
   onShlI = 18; onShrI = 19; onUShrI = 20; onNotI = 21;
   onAddD = 30; onSubD = 31; onMulD = 32; onDivD = 33; onNegD = 34;
+  onModID = 35;    { int X % int Y as a double: NaN for a zero Y, -0 for a zero remainder of a negative X }
   onI2D = 40; onD2I = 41;
   onCmpI = 50; onCmpD = 51; onNotB = 52; onTruthyI = 53; onTruthyD = 54;
   onStoreTag = 60; onLoadKTag = 61; onCopyTag = 62;
@@ -446,7 +447,7 @@ begin if R >= 5 then Result := 2 else Result := 1; end;
 function OHasNodeY(N: Integer): Boolean;
 begin
   Result := (ON[N].Op in [onAddI, onSubI, onMulI, onModI, onAndI, onOrI, onXorI, onShlI, onShrI, onUShrI, onAddD,
-    onSubD, onMulD, onDivD, onCmpI, onCmpD, onTASet, onArrSet, onPropSet, onUpvSet]) or
+    onSubD, onMulD, onDivD, onModID, onCmpI, onCmpD, onTASet, onArrSet, onPropSet, onUpvSet]) or
     ((ON[N].Op = onDVF64) and ((ON[N].Imm and 3) = 2)) or ((ON[N].Op = onMath) and (OMathArgc(ON[N].Imm) = 2));
 end;
 
@@ -1309,7 +1310,11 @@ begin
       else if OIsNum(KB) and OIsNum(KC) then Result := vkDbl
       else Result := vkNone;
     opDiv: if OIsNum(KB) and OIsNum(KC) then Result := vkDbl else Result := vkNone;
-    opMod: if (KB = vkInt) and (KC = vkInt) and not Ovf then Result := vkInt else Result := vkNone;
+    { (a remainder that was once NaN or -0: a double, onModID) }
+    opMod:
+      if (KB = vkInt) and (KC = vkInt) then
+        if Ovf then Result := vkDbl else Result := vkInt
+      else Result := vkNone;
     opAddI, opSubI, opIncI:
       if (KB = vkInt) and not Ovf then Result := vkInt
       else if OIsNum(KB) then Result := vkDbl
@@ -1821,7 +1826,7 @@ function OEmitNode(B, Op, Kind, X, Y: Integer; Imm: Int64): Integer;
 begin
   Result := ONew(Op, Kind, X, Y, Imm);
   if not OFail then OAppend(B, Result);
-  if (B <> OUpvB) or not (Op in [onConst, onAddI..onNotI, onAddD..onNegD, onI2D, onD2I, onCmpI, onCmpD, onNotB,
+  if (B <> OUpvB) or not (Op in [onConst, onAddI..onNotI, onAddD..onNegD, onModID, onI2D, onD2I, onCmpI, onCmpD, onNotB,
      onTruthyI, onTruthyD, onStoreTag, onLoadKTag, onCopyTag, onUnbox, onUpvGet, onCheckHole]) then
   begin
     Inc(OUpvEpoch);
@@ -2490,7 +2495,18 @@ begin
     opSub: N := Arith(onSubI, onSubD);
     opMul: N := Arith(onMulI, onMulD);
     opDiv: N := Arith(-1, onDivD);
-    opMod: N := Arith(onModI, -1);
+    opMod:
+      if Ovf then
+      begin
+        { the int remainder's guard failed before (NaN or -0): int operands give a double, no guard }
+        if OMap[OB_(I)] < 0 then OGetAs(B, OB_(I), OSpecR(PC, OB_(I)));
+        if OMap[OCU(I)] < 0 then OGetAs(B, OCU(I), OSpecR(PC, OCU(I)));
+        if (OMap[OB_(I)] >= 0) and (OMap[OCU(I)] >= 0) and (ON[OMap[OB_(I)]].Kind = vkInt) and
+          (ON[OMap[OCU(I)]].Kind = vkInt) then
+          N := OEmitNode(B, onModID, vkDbl, OMap[OB_(I)], OMap[OCU(I)], 0)
+        else begin OFail := True; Exit; end;
+      end
+      else N := Arith(onModI, -1);
     opAddI, opSubI, opIncI: N := ImmArith;
     opBitAnd: N := IntOp(onAndI, False);
     opBitOr: N := IntOp(onOrI, False);
@@ -5363,6 +5379,20 @@ begin
     (ON[N].Reg = ON[OOnceFastN].Y) and (OOnceCallee[ON[OOnceFastN].PC] = ON[N].Imm);
 end;
 
+{ the guard at virtual PC G is a call's (not a new's) whose callee a polymorphic call's dispatch (role 4, OBuildStream's
+  InlineAt, the instruction before it) has just checked: a function of the site's template in the same register,
+  and no class constructor (otbTpl's test checks that bit for it), so the guard checks nothing of the callee again.
+  Not a guard that compares with one closure (OSites' Cell): that is more than the dispatch knows }
+function ODispatched(G: Integer): Boolean;
+var S: Integer;
+begin
+  Result := False;
+  if (G <= 0) or (G >= OVLen) or (OVRole[G] <> 1) or (OVRole[G - 1] <> 4) then Exit;
+  S := OVSite[G];
+  if (S < 0) or (S >= OSiteCount) or OSites[S].IsNew or OSites[S].IsFI or (OSites[S].Cell <> nil) then Exit;
+  Result := (OSites[S].Guard = G) and (OVTpl[G - 1] = OSites[S].Tc) and (OA(OIns(G - 1)) = OA(OIns(G)));
+end;
+
 procedure OPropHolder(N: Integer; E: PICEntry; Fb: Integer = ofbProp);
 var D: Integer;
 begin
@@ -5673,6 +5703,37 @@ begin
         end;
         L := OBinX(N, CC, ON[N].Op in [onAddD, onMulD]);
         if L = 0 then OStoreX(N, 0);
+      end;
+    onModID:
+      begin
+        { a non-negative X: idiv's remainder (any Y but 0); a negative one: -0 for Y -1 (idiv would trap at
+          -2^31) or a zero remainder; Y 0: NaN }
+        OLoadG(jAX, ON[N].X);
+        OLoadG(jCX, ON[N].Y);
+        AluRR($85, jCX, jCX, False);
+        L := JccFwd(ccE);
+        AluRR($85, jAX, jAX, False);
+        CC := JccFwd(ccS);
+        JB($99); JB($F7); JB($F9);              { cdq; idiv ecx }
+        Cvt32ToX(0, jDX);
+        L5 := JmpFwd;
+        PatchHere(CC);
+        AluRI(7, jCX, -1, False);
+        L2 := JccFwd(ccE);
+        JB($99); JB($F7); JB($F9);              { cdq; idiv ecx }
+        AluRR($85, jDX, jDX, False);
+        L3 := JccFwd(ccE);
+        Cvt32ToX(0, jDX);
+        L4 := JmpFwd;
+        PatchHere(L2); PatchHere(L3);
+        MovRI(jAX, QWord($8000000000000000));
+        MovqXR(0, jAX);
+        L2 := JmpFwd;
+        PatchHere(L);
+        MovRI(jAX, CANON_NAN);
+        MovqXR(0, jAX);
+        PatchHere(L5); PatchHere(L2); PatchHere(L4);
+        OStoreX(N, 0);
       end;
     onNegD:
       begin
@@ -6337,7 +6398,7 @@ begin
           end
           else if LU >= 0 then PatchHere(LU);
         end
-        else
+        else if not ODispatched(ON[N].PC) then
         begin
           { the callee: a function of the inlined template (as JitCallStub checks one) }
           OLdTag(ON[N].Reg);
@@ -7415,7 +7476,7 @@ end;
 { the region's code; nil when it cannot be made }
 function OEmit: Pointer;
 var K, J, B, Epi, RestEpi, ThrowL, G, F: Integer; Labels: array of Integer; GuardAt, ExitAt, FbAt, DoneAt: array of Integer;
-  Code: PByte; L1, L2, L3, L4, NodeAt: Integer;
+  Code: PByte; L1, L2, L3, L4, L5, NodeAt: Integer;
   D: Cardinal; Neg: Boolean; CC, T: Integer;
   { a jump from the block at OOrder[K] to block S, unless S is laid out next }
   procedure JmpUnlessNext(S: Integer);
@@ -7614,8 +7675,17 @@ begin
                 MovRI(jDX, QWord(PtrUInt(OVTpl[OB[B].EndPC])));
                 CmpRM(jDX, jAX, PtrInt(@PObj(nil)^.Native));
                 L4 := JccFwd(ccNE);
+                { a call's (not a new's) target: no class constructor either, so its guard, next, has nothing
+                  left to check of the callee (ODispatched) }
+                L5 := -1;
+                if ODispatched(OB[B].EndPC + 1) then
+                begin
+                  TestBMI(jAX, PtrInt(@PObj(nil)^.OFlags), 1);
+                  L5 := JccFwd(ccNE);
+                end;
                 AluRR($31, jCX, jCX, False);
                 PatchHere(L1); PatchHere(L2); PatchHere(L3); PatchHere(L4);
+                if L5 >= 0 then PatchHere(L5);
                 AluRR($85, jCX, jCX, False);
                 CC := ccNE;
               end;
@@ -8081,7 +8151,8 @@ begin
       N := OB[B].Nodes[K];
       case ON[N].Op of
         onAddI, onSubI, onMulI, onModI, onNegI, onAndI, onOrI, onXorI, onShlI, onShrI, onUShrI, onNotI,
-        onAddD, onSubD, onMulD, onDivD, onNegD, onCmpI, onCmpD, onNotB, onTAGet, onTASet, onArrGet, onArrSet, onLength: Inc(Gain);
+        onAddD, onSubD, onMulD, onDivD, onNegD, onModID, onCmpI, onCmpD, onNotB, onTAGet, onTASet, onArrGet, onArrSet,
+        onLength: Inc(Gain);
         onUnbox, onFlush: Inc(Cost);
         { an inlined call: its call and return gone; an allocation or add without the baseline's helper; a Math
           native computed inline (its native call gone) }
