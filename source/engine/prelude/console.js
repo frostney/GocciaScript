@@ -29,9 +29,10 @@
   const mapList = (list, f) => { const r = []; for (let i = 0; i < list.length; i++) append(r, f(list[i])); return r; };
   // the inspection depth, read from the host when a value's rendering starts
   let DEPTH = 5;
-  // set while displayFull prints: an error then also lists a string name or message that is an own enumerable
-  // property, which the display form otherwise leaves to the error's heading
-  let OWN_FIELDS = false;
+  // the display-form printing in progress: whether an error in it also lists a string name or message that is an
+  // own enumerable property (displayFull), and how many of those it left to the heading. Each printing has its own,
+  // put back when it ends, because a getter it reads can run an assertion that prints a message of its own
+  let SHOWING = { own: false, hidden: 0 };
   const brand = (fn) => (v) => { try { apply(fn, v, []); return true; } catch { return false; } };
   const isMap = brand(getOwnPropertyDescriptor(Map.prototype, 'size').get);
   const isSet = brand(getOwnPropertyDescriptor(Set.prototype, 'size').get);
@@ -146,10 +147,11 @@
   // a name or message that is not a string (the name then reads Error), and an own cause or errors that is not
   // enumerable, labelled as console.log labels them. A string name or message that is an own enumerable property
   // is not repeated in the braces, as Node and Vitest leave it out, since the heading shows it and the commonest
-  // error class sets its name that way; OWN_FIELDS lists it, for the one message where nothing else would show
-  // that the equality compared it (displayFull). No part may turn a failed assertion into a raised error: a
-  // property whose getter throws, or whose value cannot be printed (a revoked proxy), is left out. On one line, as
-  // the display form prints every value (only an error's stack spreads the console form over several)
+  // error class sets its name that way; it is counted (SHOWING.hidden), and displayFull lists it, for the one
+  // message where nothing else would show that the equality compared it. No part may turn a failed assertion into
+  // a raised error: a property whose getter throws, or whose value cannot be printed (a revoked proxy), is left
+  // out. Each part is read once, also when a getter changes the property it answers for. On one line, as the
+  // display form prints every value (only an error's stack spreads the console form over several)
   function displayError(e, depth) {
     const name = tryGet(e, 'name'), message = tryGet(e, 'message');
     const n = typeof name === 'string' ? name : 'Error', m = typeof message === 'string' ? message : '';
@@ -169,10 +171,12 @@
       const k = keys[i];
       if (k === 'stack') continue;
       const v = k === 'name' ? name : k === 'message' ? message : tryGet(e, k);
-      if (!OWN_FIELDS && (k === 'name' || k === 'message') && typeof v === 'string') continue;
+      if (!SHOWING.own && (k === 'name' || k === 'message') && typeof v === 'string') { SHOWING.hidden++; continue; }
       add(k, v);
     }
-    const ownHidden = (k) => ObjectPrototypeHasOwnProperty(e, k) && !ObjectPrototypePropertyIsEnumerable(e, k);
+    // not a key the loop above printed: its getter may have made it non-enumerable since the keys were taken
+    const ownHidden = (k) => !ArrayPrototypeIncludes(keys, k) && ObjectPrototypeHasOwnProperty(e, k) &&
+      !ObjectPrototypePropertyIsEnumerable(e, k);
     if (ownHidden('cause')) add('[cause]', tryGet(e, 'cause'));
     if (ownHidden('errors')) add('[errors]', tryGet(e, 'errors'));
     return { text: entries.length > 0 ? join(head, '{', '}', entries, false) : head, multi: false };
@@ -301,8 +305,15 @@
   }
   const inspect = (v) => { DEPTH = n.inspectDepth(); return render(v, false, 0, true).text; };
   shared.inspect = inspect;
-  shared.display = (v) => { DEPTH = n.inspectDepth(); return render(v, false, 0, false).text; };
-  shared.displayFull = (v) => { OWN_FIELDS = true; try { return shared.display(v); } finally { OWN_FIELDS = false; } };
+  // one display-form printing; seen, when given, is told how many own names and messages were left to a heading
+  const displayAs = (v, own, seen) => {
+    const outer = SHOWING, mine = { own, hidden: 0 };
+    SHOWING = mine;
+    try { DEPTH = n.inspectDepth(); return render(v, false, 0, false).text; }
+    finally { SHOWING = outer; if (seen !== undefined) seen.hidden += mine.hidden; }
+  };
+  shared.display = (v, seen) => displayAs(v, false, seen);
+  shared.displayFull = (v) => displayAs(v, true, undefined);
 
   // ---------------- console ----------------
   let groupDepth = 0;

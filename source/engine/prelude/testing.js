@@ -342,12 +342,19 @@
     }
     // a failed toEqual or toStrictEqual. Its two sides can print alike although the equality told them apart: it
     // compares which own enumerable keys an error has, and show leaves a string name or message among them to the
-    // heading. Then each side is printed with those listed too (console.js, displayFull)
+    // heading. Only then, when a side holds such an error, each side is printed again with those listed (console.js,
+    // displayFull). That reads the values a second time, so when it raises (a getter that throws on its second
+    // read) the first texts stand
     function unequal(a, e, n, relation) {
-      let x = show(a), y = show(e);
-      if (n === '' && x === y && shared && shared.displayFull) {
-        if (!AsymmetricMatcher.is(a)) x = shared.displayFull(a);
-        if (!AsymmetricMatcher.is(e)) y = shared.displayFull(e);
+      const seen = { hidden: 0 };
+      const side = (v) => (AsymmetricMatcher.is(v) || !shared || !shared.display ? show(v) : shared.display(v, seen));
+      let x = side(a), y = side(e);
+      if (n === '' && x === y && seen.hidden > 0) {
+        try {
+          const fx = AsymmetricMatcher.is(a) ? x : shared.displayFull(a);
+          const fy = AsymmetricMatcher.is(e) ? y : shared.displayFull(e);
+          x = fx; y = fy;
+        } catch { /* the first texts stand */ }
       }
       return `Expected ${x}${n} ${relation} ${y}`;
     }

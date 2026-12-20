@@ -40,9 +40,14 @@ enumerable keys it has and their values, `cause` where the expected error has on
   Vitest leave it out as well.
 - **A failed `toEqual` or `toStrictEqual` whose two sides print alike lists it.** Because the equality compares
   which own enumerable keys an error has, `e.name = "Error"` makes an error unequal to one that inherits the same
-  name. The library prints both sides, and when the two texts are the same it prints them again with those
-  properties listed (`displayFull`): `Expected Error: boom { name: 'Error' } to equal Error: boom`. A negated
-  matcher fails on two equal values, which print alike by nature, so it does not.
+  name. The library prints both sides, and when the two texts are the same and a side holds an error with such a
+  property, it prints them again with those properties listed (`displayFull`):
+  `Expected Error: boom { name: 'Error' } to equal Error: boom`. The second printing reads the values again, so
+  when it raises, as a getter that throws on its second read makes it, the first texts stand. A negated matcher
+  fails on two equal values, which print alike by nature, so it prints once.
+- **Each printing has its own policy.** A getter read while a message is built can run an assertion that prints a
+  message of its own. Whether own names are listed belongs to one printing (`SHOWING` in `prelude/console.js`) and
+  is put back when a printing inside it ends, in either direction.
 - **Printing an error raises nothing.** A property whose getter throws, or whose value cannot be printed (a revoked
   proxy), is left out, and the test fails with the assertion's message. A Vitest run fails such a test with the
   error raised while the value was read or printed, and the report no longer names the assertion that failed.
@@ -72,7 +77,8 @@ Not chosen:
   snapshot is stored under its test's title ([ADR 0096](0096-host-injected-snapshot-testing.md)), so a stored
   `row {} 1` no longer belongs to a test: a local run writes `row Error: boom 1` beside it, a run in CI fails with
   the snapshot missing and the old entry obsolete, and `--update-snapshots` writes the new entry and removes the
-  old one. `scripts/test-cli.ts` runs that sequence from a snapshot file written under the old title.
+  old one. `scripts/test-cli.ts` runs the last two, the run in CI and the update, from a snapshot file written
+  under the old title.
 - Two errors that differ only in kind, or under `toStrictEqual` only in constructor, still print alike: a message
   names no value's class.
 - Only an error's own parts are guarded. A plain object is still printed by reading its properties, so a getter that

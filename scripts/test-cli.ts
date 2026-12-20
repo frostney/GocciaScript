@@ -4665,6 +4665,10 @@ console.log("Assertion failure text...");
       "class Thing { get name() { throw new RangeError('name getter'); } }",
       "const boom = () => new Error('boom');",
       "const withCode = (code, e = boom()) => Object.assign(e, { code });",
+      // an error with a string name as an own enumerable property, equal to the name it would inherit
+      "const ownName = () => Object.assign(boom(), { name: 'Error' });",
+      // an error whose enumerable getter for key counts its reads and makes the property non-enumerable
+      "const hiding = (key) => { let reads = 0; const e = boom(); return Object.defineProperty(e, key, { enumerable: true, configurable: true, get() { Object.defineProperty(e, key, { enumerable: false }); return ++reads; } }); };",
       "const throwing = (key, enumerable = false) =>",
       "  Object.defineProperty(boom(), key, { enumerable, get() { throw new RangeError(key + ' getter'); } });",
       "const revoked = () => { const r = Proxy.revocable({}, {}); r.revoke(); return r.proxy; };",
@@ -4750,6 +4754,31 @@ console.log("Assertion failure text...");
           "const e = withCode(1); e.name = 'Error'; expect({ list: [e] }).toEqual({ list: [withCode(1)] });",
           "Expected { list: [ Error: boom { code: 1, name: 'Error' } ] } to equal { list: [ Error: boom { code: 1 } ] }",
         ],
+        [
+          "print alike with no error in them: printed once",
+          "class A {} class B {} let reads = 0; const a = Object.defineProperty(new A(), 'x', { enumerable: true, get() { if (++reads === 2) throw new Error('second read'); return 1; } }); expect(a).toStrictEqual(Object.assign(new B(), { x: 1 }));",
+          "Expected { x: 1 } to strictly equal { x: 1 }",
+        ],
+        [
+          "print alike, the second printing raises",
+          "class A {} class B {} let reads = 0; const a = Object.defineProperty(Object.assign(new A(), { e: ownName() }), 'x', { enumerable: true, get() { if (++reads === 2) throw new Error('second read'); return 1; } }); expect(a).toStrictEqual(Object.assign(new B(), { e: ownName(), x: 1 }));",
+          "Expected { e: Error: boom, x: 1 } to strictly equal { e: Error: boom, x: 1 }",
+        ],
+        [
+          "differ in an own name, a getter prints a pair of its own",
+          "const a = { get trigger() { try { expect(ownName()).toEqual(boom()); } catch {} return 1; }, e: ownName() }; expect(a).toEqual({ trigger: 1, e: boom() });",
+          "Expected { trigger: 1, e: Error: boom { name: 'Error' } } to equal { trigger: 1, e: Error: boom }",
+        ],
+        [
+          "differ in an own name, a getter fails an assertion whose sides print alike",
+          "const a = { get trigger() { try { expect(Symbol('s')).toEqual(Symbol('s')); } catch {} return 1; }, e: ownName() }; expect(a).toEqual({ trigger: 1, e: boom() });",
+          "Expected { trigger: 1, e: Error: boom { name: 'Error' } } to equal { trigger: 1, e: Error: boom }",
+        ],
+        [
+          "differ in an own name, a getter prints a message of its own",
+          "const said = () => { try { expect(ownName()).toBe(1); } catch (err) { return err.message; } return 'passed'; }; expect({ get said() { return said(); }, e: ownName() }).toEqual({ said: said(), e: boom() });",
+          "Expected { said: 'Expected Error: boom to be 1', e: Error: boom { name: 'Error' } } to equal { said: 'Expected Error: boom to be 1', e: Error: boom }",
+        ],
         ["no message", "expect(new Error()).toBe(1);", "Expected Error to be 1"],
         ["empty name", "const e = boom(); e.name = ''; expect(e).toBe(1);", "Expected : boom to be 1"],
         ["in an array", "expect([new TypeError('bad'), 2]).toBe(1);", "Expected [ TypeError: bad, 2 ] to be 1"],
@@ -4767,6 +4796,8 @@ console.log("Assertion failure text...");
           "Expected Error: boom { [cause]: TypeError: inner } to be 1",
         ],
         ["enumerable cause", "const e = boom(); e.cause = 'c'; expect(e).toBe(1);", "Expected Error: boom { cause: 'c' } to be 1"],
+        ["cause getter hides itself", "expect(hiding('cause')).toBe(1);", "Expected Error: boom { cause: 1 } to be 1"],
+        ["errors getter hides itself", "expect(hiding('errors')).toBe(1);", "Expected Error: boom { errors: 1 } to be 1"],
         ["inherited cause", "expect(new Inherits('boom')).toBe(1);", "Expected Error: boom to be 1"],
         [
           "AggregateError",
@@ -4775,6 +4806,7 @@ console.log("Assertion failure text...");
         ],
         ["DOMException", "expect(new DOMException('m', 'AbortError')).toBe(1);", "Expected AbortError: m to be 1"],
         ["name not a string", "const e = boom(); e.name = 42; expect(e).toBe(1);", "Expected Error: boom { name: 42 } to be 1"],
+        ["message not a string, named error", "const e = new TypeError('boom'); e.message = 7; expect(e).toBe(1);", "Expected TypeError { message: 7 } to be 1"],
         ["message not a string", "const e = boom(); e.message = 7; expect(e).toBe(1);", "Expected Error { message: 7 } to be 1"],
         [
           "no name and no message",
