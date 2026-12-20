@@ -8,7 +8,7 @@ unit Goccia.SourceMap;
 interface
 
 uses
-  Classes,
+  Generics.Collections,
   SysUtils;
 
 type
@@ -31,9 +31,10 @@ type
     FVersion: Integer;
     FFile: string;
     FSourceRoot: string;
-    FSources: TStringList;
-    FSourcesContent: TStringList;
-    FNames: TStringList;
+    { lists of UTF-16 strings: a TStringList would hold them as AnsiStrings, which lose a lone surrogate }
+    FSources: TList<string>;
+    FSourcesContent: TList<string>;
+    FNames: TList<string>;
     FSegments: array of TGocciaSourceMapSegment;
     FSegmentCount: Integer;
     FSegmentCapacity: Integer;
@@ -76,6 +77,7 @@ implementation
 uses
   HostOutputFiles,
   StringBuffer,
+  TextEncoding,
 
   Goccia.Base64,
   Goccia.JSON.Utils,
@@ -89,9 +91,9 @@ begin
   FVersion := SOURCE_MAP_VERSION;
   FFile := AFile;
   FSourceRoot := '';
-  FSources := TStringList.Create;
-  FSourcesContent := TStringList.Create;
-  FNames := TStringList.Create;
+  FSources := TList<string>.Create;
+  FSourcesContent := TList<string>.Create;
+  FNames := TList<string>.Create;
   FSegmentCount := 0;
   FSegmentCapacity := INITIAL_SEGMENT_CAPACITY;
   SetLength(FSegments, FSegmentCapacity);
@@ -430,31 +432,16 @@ begin
 end;
 
 procedure TGocciaSourceMap.SaveToFile(const APath: string);
-var
-  Output: TStringList;
 begin
-  Output := TStringList.Create;
-  try
-    Output.Text := ToJSON;
-    SaveStringsToHostFile(Output, APath);
-  finally
-    Output.Free;
-  end;
+  WriteHostOutputText(APath, ToJSON + sLineBreak);
 end;
 
 // Inline source map as a data URI comment
 function TGocciaSourceMap.ToInlineComment: string;
-var
-  JSON: string;
-  JSONBytes: TBytes;
-  I: Integer;
 begin
-  JSON := ToJSON;
-  SetLength(JSONBytes, Length(JSON));
-  for I := 1 to Length(JSON) do
-    JSONBytes[I - 1] := Ord(JSON[I]);
+  { the JSON's UTF-8 bytes, as the URI's charset says }
   Result := '//# sourceMappingURL=data:application/json;charset=utf-8;base64,' +
-    EncodeBase64Standard(JSONBytes);
+    EncodeBase64Standard(EncodeUTF8WithReplacement(ToJSON));
 end;
 
 end.

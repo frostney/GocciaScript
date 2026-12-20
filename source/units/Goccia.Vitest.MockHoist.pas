@@ -51,7 +51,8 @@ uses
   Goccia.AST.Statements,
   Goccia.DiagnosticPaths,
   Goccia.EngineFault,
-  Goccia.Keywords.Reserved;
+  Goccia.Keywords.Reserved,
+  Goccia.NativeLimits;
 
 const
   { Local binding the generated mock module evaluates the factory into. Prefixed
@@ -85,6 +86,8 @@ type
     FDirectiveCount: Integer;
     FSourcePath: string;
     FResolve: TGocciaMockResolveFunc;
+    { the nodes left to visit before the next look at the run's limits (CheckCompileLimits) }
+    FLimitSteps: Integer;
 
     procedure AddDirective(const AKind: TGocciaVitestMockDirectiveKind;
       const AAddress, ASpecifier, AModuleSource: string);
@@ -684,6 +687,9 @@ var
 begin
   if not Assigned(ANode) then
     Exit;
+  Dec(FLimitSteps);
+  if FLimitSteps <= 0 then
+    CheckCompileLimits(FLimitSteps);
 
   if ANode is TGocciaExpressionStatement then
     { An expression statement is transparent for the purpose of "is this at the
@@ -1015,7 +1021,10 @@ begin
     hoister merely failed to analyse. A failure must therefore mean "no
     hoisting", never "crash". Nothing is lost by being quiet: the engine parses
     the same source immediately afterwards, and that parse — not this one — is
-    the authoritative one that reports syntax errors to the user. }
+    the authoritative one that reports syntax errors to the user. The one
+    exception that passes is the run's limits stopping the parse
+    (ECompileStopped): the hoisting runs under the test file's --timeout,
+    and a stopped parse ends the run. }
   PipelineResult := nil;
   try
     PipelineOptions.SourceType := stModule;
@@ -1025,7 +1034,7 @@ begin
     except
       on E: Exception do
       begin
-        if IsEngineFault(E) then
+        if IsEngineFault(E) or (E is ECompileStopped) then
           raise;
         PipelineResult := nil;
       end;
@@ -1040,7 +1049,7 @@ begin
       except
         on E: Exception do
         begin
-          if IsEngineFault(E) then
+          if IsEngineFault(E) or (E is ECompileStopped) then
             raise;
           Exit;
         end;

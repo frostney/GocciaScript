@@ -27,12 +27,16 @@ procedure RegExpLegacyMute;
 procedure RegExpLegacyUnmute;
 { the running realm's legacy state as before any match: a host's install leaves none of its own behind }
 procedure RegExpLegacyReset;
+{ internalExec(re, s): RegExpBuiltinExec, as RegExp.prototype.exec runs it, with no change to RegExp.$1, input,
+  lastMatch or the others. The preludes' own matches (Headers' validation, atob, the JSON5 and JSONL parsers, Intl's
+  number strings) run on it: a built-in's call leaves the script's last match as the script left it (#2649) }
+function RegExpInternalExec(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 
 implementation
 
 uses
   Goccia.RegExp.&Program, Goccia.RegExp.Compiler, Goccia.RegExp.Engine, Goccia.Regex, Goccia.Instructions,
-  Goccia.Snapshot, Goccia.ThreadCleanupRegistry, Goccia.Error.Messages, Goccia.EngineFault,
+  Goccia.Snapshot, Goccia.ThreadCleanupRegistry, Goccia.Error.Messages, Goccia.EngineFault, Goccia.NativeLimits,
   Goccia.ThreadState;
 
 {$I Goccia.RegExpPrelude.inc}
@@ -93,7 +97,8 @@ begin
 end;
 
 { the compiled pattern (cached), or False with the SyntaxError's message in Msg }
-function TryCompile(const Pattern, Flags: UnicodeString; var C: PCompiled; var Msg: UnicodeString): Boolean;
+function TryCompile(const Pattern, Flags: UnicodeString; var C: PCompiled; var Msg: UnicodeString;
+  Step: TRegExpCompileStep = nil): Boolean;
 var Key: UnicodeString; Entry: PCompiled; Prog: TRegExpProgram; TextBytes: Int64;
 begin
   TextBytes := (Int64(Length(Flags)) + Length(Pattern)) * SizeOf(WideChar);
@@ -111,9 +116,11 @@ begin
       raise EHeapExternalMemoryLimit.Create(SErrorMemoryLimitExceeded);
     try
       ValidateRegExpFlags(Flags);
-      Prog := CompileRegExp(Pattern, Flags, @CheckRegExpWorkspace);
+      Prog := CompileRegExp(Pattern, Flags, @CheckRegExpWorkspace, Step);
     except
       on E: EHeapExternalMemoryLimit do raise;
+      { the step's stop is not the pattern's error }
+      on E: ECompileStopped do raise;
       on E: Exception do
       begin
         if IsEngineFault(E) then raise;
@@ -179,7 +186,8 @@ function ValidateLiteral(const Pattern, Flags: UnicodeString): UnicodeString;
 var C: PCompiled;
 begin
   Result := '';
-  if not TryCompile(Pattern, Flags, C, Result) then
+  { a literal is compiled as its script is: the run's limits looked at as it goes (Goccia.NativeLimits) }
+  if not TryCompile(Pattern, Flags, C, Result, @CheckCompileLimitsNow) then
   begin
     { an implementation limit (a repetition count Goccia's RegExp compiler cannot copy) is not a syntax error of
       the literal: it throws when the literal is evaluated }
@@ -761,6 +769,21 @@ begin
   if not IsRegExpV(Args[0]) then Exit(ThrowTypeError('RegExp.prototype.exec called on an incompatible receiver'));
   if not StrArg(Args, Argc, 1, S) then Exit(False);
   Result := BuiltinExec(Args[0], S, True, Res, M);
+end;
+
+{ the receiver is not read: the preludes call it as a plain function. A muted match records nothing (RecordLegacy) }
+function RegExpInternalExec(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var S: PStr; M: Boolean; L: PLegacy;
+begin
+  if not IsRegExpV(Arg(Args, Argc, 1)) then Exit(ThrowTypeError('regexpExec called without a RegExp'));
+  if not StrArg(Args, Argc, 2, S) then Exit(False);
+  L := Legacy;
+  Inc(L^.Mute);
+  try
+    Result := BuiltinExec(Args[1], S, True, Res, M);
+  finally
+    Dec(L^.Mute);
+  end;
 end;
 
 { 22.2.6.16 RegExp.prototype.test ( S ): the builtin exec for an unmodified RegExp, else the prelude's }

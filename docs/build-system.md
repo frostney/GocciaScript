@@ -236,7 +236,7 @@ printf "name;" | ./build/GocciaRunner --globals=context.toml --output=json
 # and uses the first goccia.json (or .json5 / .toml) it finds.
 printf 'import { add } from "@/math"; add(1, 2);' | ./build/GocciaRunner
 
-# Abort long-running scripts (500ms, 5s, 2m, or plain milliseconds): "Fatal error: file timed out after 100ms"
+# Abort long-running scripts, their parse and compile included (500ms, 5s, 2m, or plain milliseconds): "Fatal error: file timed out after 100ms"
 printf "const f = () => Promise.resolve().then(f); f();" | ./build/GocciaRunner --timeout=100ms
 
 # Abort after a fixed number of bytecode instructions
@@ -300,7 +300,7 @@ All CLI options can also be set via a project configuration file. The CLI discov
 The first file found is loaded and applied as the **root config**. When running multiple files (e.g. via `GocciaTestRunner` or `GocciaBundler`), a **per-file config** is also discovered from each file's directory. The full precedence is:
 
 1. **CLI options** (highest priority — always win)
-2. **Per-file config** (`goccia.toml`, `goccia.json5`, or `goccia.json` nearest to the file being processed), limits included: its `timeout`, `max-memory`, `max-instructions`, `max-stack`, and `max-fetch-bytes` bound the files it governs in `GocciaRunner`, `GocciaTestRunner`, and `GocciaBenchmarkRunner`, so a directory can set an instruction budget for its own tests
+2. **Per-file config** (`goccia.toml`, `goccia.json5`, or `goccia.json` nearest to the file being processed), limits included: its `timeout`, `max-memory`, `max-instructions`, `max-stack`, and `max-fetch-bytes` bound the files it governs in `GocciaRunner`, `GocciaTestRunner`, and `GocciaBenchmarkRunner`, so a directory can set an instruction budget for its own tests; `timeout` counts from the moment each file is handed to the engine, its parse and compile included, as `--timeout` does
 3. **Root config** (discovered from the entry file's directory at startup, or supplied via `--config`)
 4. **File extension default** (`.mjs` and `.mts` infer module source; a `.cjs` entry is always script source, above every other level, and an import or export declaration in it is a `SyntaxError`, see [Entry source type](language.md#modules))
 5. **System default** (engine defaults; `GocciaTestRunner` gives a file 30 s when no `timeout` is set)
@@ -759,7 +759,7 @@ Runs on the full platform matrix:
 | macOS Latest | x64, ARM64 |
 | Windows Latest | x64 (x86_64-win64), x86 (i386-win32) |
 
-**`build`** — Installs FPC 3.3.1 with its matrix target (see [How build.pas works](#how-buildpas-works)). `.github/scripts/compile-programs.py` builds every application, Pascal test and compliance runner with up to four compiler processes, limited to the runner's logical CPU count. Each gets its own temporary unit-output and working directory and keeps `-B` and all production flags; compiled units are never reused across programs or runs. It prints per-program times and compiler totals, saves diagnostics under `build/ci-logs/`, and prints them on failure. Any compiler failure fails the job after the other compilers finish. The staged Linux binaries must pass `check-glibc-floor.sh` ([How build.pas works](#how-buildpas-works)), and the staged binaries are uploaded as intermediate artifacts. A failed upload is retried once after ten seconds, replacing any artifact left by the first attempt; a second failure fails the job.
+**`build`** — Installs FPC 3.3.1 with its matrix target (see [How build.pas works](#how-buildpas-works)). `.github/scripts/compile-programs.py` builds every application, Pascal test and compliance runner with up to four compiler processes, limited to the runner's logical CPU count. Each gets its own temporary unit-output and working directory and keeps `-B` and all production flags; compiled units are never reused across programs or runs. It builds the applications a second time at the same time, as `build.pas`'s variant `Repro` (an extra compiler process beyond the four), and fails the job when an object file of an application differs between the two compiles, since one compile in a CI run left an instruction out of `Goccia.VM` that the job's other compiles of it, and every compile of that commit elsewhere, kept ([#3027](https://github.com/frostney/GocciaScript/issues/3027)); rerunning the failed job compiles again. It prints per-program times and compiler totals, saves diagnostics under `build/ci-logs/`, and prints them on failure. Any compiler failure fails the job after the other compilers finish. The staged Linux binaries must pass `check-glibc-floor.sh` ([How build.pas works](#how-buildpas-works)), and the staged binaries are uploaded as intermediate artifacts. A failed upload is retried once after ten seconds, replacing any artifact left by the first attempt; a second failure fails the job.
 
 **`test`** (needs build) — Runs all JavaScript tests and Pascal unit tests on all platforms, then the three data-format compliance suites, which take seconds each and so share the job instead of waiting for runners of their own. They run after a failed step before them too, so each reports on its own.
 

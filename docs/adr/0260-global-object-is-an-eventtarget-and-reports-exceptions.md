@@ -7,6 +7,8 @@ exception thrown by a listener propagates out of `dispatchEvent`"); ADR 0104's o
 **Refines:** [ADR 0214](0214-a-timer-callbacks-exception-outside-a-test-runner-fails-the-run.md): a timer's or a queued
 callback's exception goes to the global `error` event first, and is the run's uncaught error only when no listener
 cancels it.
+**Completed by:** [ADR 0282](0282-global-object-fires-promise-rejection-events.md), which adds the promise rejection
+events this ADR left out.
 **Related:** [Fetch — EventTarget](../built-ins-fetch.md#eventtarget-event-and-customevent),
 [Errors](../errors.md#timer-callbacks), [#2596](https://github.com/frostney/GocciaScript/issues/2596)
 

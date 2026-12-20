@@ -26,7 +26,7 @@ The `options` object supports:
 
 ### data: URLs
 
-A `data:` URL is answered without the network, through WHATWG Fetch's [data: URL processor](https://fetch.spec.whatwg.org/#data-url-processor): the response has status 200, `statusText` `"OK"`, type `"basic"`, the URL without its fragment, a `Content-Type` of the URL's MIME type parsed and serialized as [MIME Sniffing](https://mimesniff.spec.whatwg.org/#parsing-a-mime-type) has it (`text/plain;charset=US-ASCII` when it is missing or invalid), and the body percent-decoded, then decoded by forgiving-base64 when the type ends in `;base64`. A `HEAD` request's response has no body. The response comes in a microtask after the call, so a signal aborted in the code that follows `fetch()` rejects the promise with its reason; once the response has come, the signal no longer holds it. A URL without a comma or with invalid base64 rejects with a `TypeError`. The `net` capability and `--max-fetch-bytes` do not apply, as nothing is read from the network; the body counts against the memory limit, and decoding one past it rejects with the limit's `RangeError`, not a `TypeError`. `fetch`'s other arguments are checked as for any request ([#2645](https://github.com/frostney/GocciaScript/issues/2645)).
+A `data:` URL is answered without the network, through WHATWG Fetch's [data: URL processor](https://fetch.spec.whatwg.org/#data-url-processor): the response has status 200, `statusText` `"OK"`, type `"basic"`, the URL without its fragment, a `Content-Type` of the URL's MIME type parsed and serialized as [MIME Sniffing](https://mimesniff.spec.whatwg.org/#parsing-a-mime-type) has it (`text/plain;charset=US-ASCII` when it is missing or invalid), and the body percent-decoded, then decoded by forgiving-base64 when the type ends in `;base64`. A `HEAD` request's response has no body. The response comes in a task, as WHATWG Fetch's [fetch response handover](https://fetch.spec.whatwg.org/#fetch-finale) queues it: after the caller's microtasks, every one they queue included, so a signal aborted in the code that follows `fetch()`, after its `await`s too, rejects the promise with its reason; once the response has come, the signal no longer holds it. The event loop runs that task before it waits on any request in flight or other host work, and before the timers, so a zero-delay timer started before the call runs after the response ([ADR 0284](adr/0284-a-data-urls-fetch-response-comes-in-a-fetch-task.md)). A URL without a comma or with invalid base64 rejects with a `TypeError`. The `net` capability and `--max-fetch-bytes` do not apply, as nothing is read from the network; the body counts against the memory limit, and decoding one past it rejects with the limit's `RangeError`, not a `TypeError`. `fetch`'s other arguments are checked as for any request ([#2645](https://github.com/frostney/GocciaScript/issues/2645)).
 
 ### Redirects
 
@@ -215,7 +215,7 @@ An `AbortSignal.timeout()` signal's `abort` event fires from the timer task that
 
 ## EventTarget, Event and CustomEvent
 
-`EventTarget` implements the [WHATWG DOM `EventTarget` interface](https://dom.spec.whatwg.org/#interface-eventtarget) for single-target dispatch. The global object is an `EventTarget` too (see [The global object's error event](#the-global-objects-error-event)).
+`EventTarget` implements the [WHATWG DOM `EventTarget` interface](https://dom.spec.whatwg.org/#interface-eventtarget) for single-target dispatch. The global object is an `EventTarget` too (see [The global object's error event](#the-global-objects-error-event) and [its promise rejection events](#the-global-objects-promise-rejection-events)).
 
 | API | Behavior |
 |-----|----------|
@@ -242,13 +242,13 @@ target.dispatchEvent(new Event("ready")); // listener already removed
 
 An exception thrown by a listener is reported to the global object's `error` event, as the DOM Standard's "inner invoke" reports it, and the listeners after it still run: `dispatchEvent` and `controller.abort()` never throw on a listener's behalf.
 
-GocciaScript has no node tree, so `bubbles`, `composed` and `capture` are recorded and reported but cause no propagation: a dispatch runs the target's listeners only, with `eventPhase` at `AT_TARGET`, and `composedPath()` returns just the target during a dispatch and an empty list otherwise. A `passive` listener's `preventDefault()` has no effect, and a listener added with a `signal` is removed when that signal aborts. The attributes of `Event`, `CustomEvent`, `ErrorEvent`, `AbortSignal` and `AbortController` are enumerable accessors on their prototypes, as Web IDL defines them, so `Object.keys(Event.prototype)` and a `for...in` over an event list them with the operations and the phase constants ([ADR 0275](adr/0275-the-event-classes-attributes-are-enumerable-as-web-idl-defines-them.md)). `isTrusted` is an own, enumerable, non-configurable accessor on each event, as DOM's `[LegacyUnforgeable]` makes it, so it is an event's one own key: `Object.keys(new Event("x"))` is `["isTrusted"]`.
+GocciaScript has no node tree, so `bubbles`, `composed` and `capture` are recorded and reported but cause no propagation: a dispatch runs the target's listeners only, with `eventPhase` at `AT_TARGET`, and `composedPath()` returns just the target during a dispatch and an empty list otherwise. A `passive` listener's `preventDefault()` has no effect, and a listener added with a `signal` is removed when that signal aborts. The attributes of `Event`, `CustomEvent`, `ErrorEvent`, `PromiseRejectionEvent`, `AbortSignal` and `AbortController` are enumerable accessors on their prototypes, as Web IDL defines them, so `Object.keys(Event.prototype)` and a `for...in` over an event list them with the operations and the phase constants ([ADR 0275](adr/0275-the-event-classes-attributes-are-enumerable-as-web-idl-defines-them.md)). `isTrusted` is an own, enumerable, non-configurable accessor on each event, as DOM's `[LegacyUnforgeable]` makes it, so it is an event's one own key: `Object.keys(new Event("x"))` is `["isTrusted"]`.
 
 ### The global object's error event
 
 The global object is an `EventTarget`, as WinterTC's Minimum Common Web API asks of a runtime's global scope: `EventTarget.prototype` is its prototype, and `addEventListener`, `removeEventListener` and `dispatchEvent` work on it, bare or through `globalThis`, with one listener list for the realm.
 
-An exception that a listener, a timer callback or a `queueMicrotask` callback throws, or that `reportError(e)` is given, is reported as HTML's "report an exception" has it: a trusted, cancelable `ErrorEvent` named `error` fires at the global object. A listener that calls `preventDefault()` handles it. One that no listener cancels is the run's uncaught error, as Deno has it: it fails the run, or under the test runner the test that scheduled the callback ([Errors](errors.md#timer-callbacks)). An `error` listener's own exception fires no second event and is uncaught. A fake timer's callback is not reported: its exception is rethrown at the advance that ran it.
+An exception that a listener, a timer callback or a `queueMicrotask` callback throws, or that `reportError(e)` is given, is reported as HTML's "report an exception" has it: a trusted, cancelable `ErrorEvent` named `error` fires at the global object. A listener that calls `preventDefault()` handles it. One that no listener cancels is the run's uncaught error, as Deno has it: it fails the run, or under the test runner the test that scheduled the callback, or the file once its report is done ([Errors](errors.md#timer-callbacks)). An `error` listener's own exception fires no second event and is uncaught. A fake timer's callback is not reported: its exception is rethrown at the advance that ran it.
 
 | API | Behavior |
 |-----|----------|
@@ -256,7 +256,7 @@ An exception that a listener, a timer callback or a `queueMicrotask` callback th
 | `reportError(e)` | Reports `e` as above |
 | `onerror` | HTML's `OnErrorEventHandler` on the global object: called with `(message, source, lineno, colno, error)`; returning `true` cancels the event |
 
-The event's `error` is the exception; `filename`, `lineno` and `colno` come from the first located frame of an error's stack, and `message` reads as a browser's (`Uncaught TypeError: x is not a function`). The global object fires no `unhandledrejection` or `rejectionhandled` events ([#2633](https://github.com/frostney/GocciaScript/issues/2633)). See [ADR 0260](adr/0260-global-object-is-an-eventtarget-and-reports-exceptions.md).
+The event's `error` is the exception; `filename`, `lineno` and `colno` come from the first located frame of an error's stack, and `message` reads as a browser's (`Uncaught TypeError: x is not a function`). See [ADR 0260](adr/0260-global-object-is-an-eventtarget-and-reports-exceptions.md).
 
 ```js
 addEventListener("error", (event) => {
@@ -266,6 +266,25 @@ addEventListener("error", (event) => {
 queueMicrotask(() => {
   throw new Error("boom");
 });
+```
+
+### The global object's promise rejection events
+
+A promise left rejected with no handler is reported as HTML's "notify about rejected promises" has it. Once the microtask checkpoint that rejected it has run, a task fires a trusted, cancelable `PromiseRejectionEvent` named `unhandledrejection` at the global object, for each such promise that still has no handler, in the order they were rejected. A promise that gets a handler first, from a later job of the same checkpoint, fires nothing. A listener that calls `preventDefault()` handles the rejection. One that no listener cancels and that still has no handler when the run has nothing left to do fails the run, or under the test runner the test, hook or file that left it ([Errors](errors.md#unhandled-promise-rejections)). The test runner fires the events for what a unit left at the unit's end, before it decides. When a promise that fired `unhandledrejection` gets a handler later, a task fires a trusted `rejectionhandled` (not cancelable) at the global object, and the rejection no longer fails the run.
+
+| API | Behavior |
+|-----|----------|
+| `new PromiseRejectionEvent(type, init)` | An `Event` with `promise` and `reason`; `init.promise` is required and must be an object |
+| `onunhandledrejection`, `onrejectionhandled` | Event handler attributes on the global object, called with the event; `onunhandledrejection` returning `false` cancels it (`rejectionhandled` is not cancelable) |
+
+See [ADR 0282](adr/0282-global-object-fires-promise-rejection-events.md).
+
+```js
+addEventListener("unhandledrejection", (event) => {
+  console.log(event.reason.message); // "left"
+  event.preventDefault(); // handled: the run passes
+});
+Promise.reject(new Error("left"));
 ```
 
 ## Headers

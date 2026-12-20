@@ -1,6 +1,6 @@
 /*---
-description: The events prelude's Event, CustomEvent, ErrorEvent, EventTarget, AbortController and AbortSignal, reportError and the global onerror look up nothing a script can replace
-features: [EventTarget, AbortController, ErrorEvent, reportError]
+description: The events prelude's Event, CustomEvent, ErrorEvent, PromiseRejectionEvent, EventTarget, AbortController and AbortSignal, reportError, the global onerror, onunhandledrejection and onrejectionhandled, and the promise rejection events look up nothing a script can replace
+features: [EventTarget, AbortController, ErrorEvent, reportError, PromiseRejectionEvent, Timers]
 ---*/
 
 import { ARRAY_ITERATION, expectClean, installTripwire } from "./helpers/tripwire.js";
@@ -62,6 +62,37 @@ test("ErrorEvent, reportError and onerror", () => {
   // the tripwire makes TypeError.prototype.name an accessor, which the report never calls: the name read is Error
   expect(seen).toEqual(["Uncaught Error: boom", "Uncaught Error: boom"]);
   expect(wire.uncovered("ErrorEvent.prototype")).toEqual([]);
+});
+
+test("PromiseRejectionEvent, the promise rejection events and their handler attributes", async () => {
+  const promise = Promise.resolve();
+  const e = expectClean(wire.construct("globalThis.PromiseRejectionEvent", "unhandledrejection", { promise, reason: "r", cancelable: true }));
+  wire.covers("PromiseRejectionEvent.prototype", e, [["promise", [], promise], ["reason", [], "r"]]);
+  expect(wire.uncovered("PromiseRejectionEvent.prototype")).toEqual([]);
+  const seen = [];
+  const global = globalThis;
+  const setUnhandled = wire.original("globalThis.onunhandledrejection setter");
+  const setHandled = wire.original("globalThis.onrejectionhandled setter");
+  // the handlers read the reason through the getter the realm had; the unhandledrejection one cancels the event, so
+  // the rejection is handled
+  const reasonOf = wire.original("PromiseRejectionEvent.prototype.reason");
+  expectClean(wire.watch(() => wire.call(setUnhandled, global, (event) => { seen[seen.length] = `unhandled ${wire.call(reasonOf, event)}`; return false; })));
+  expectClean(wire.watch(() => wire.call(setHandled, global, (event) => { seen[seen.length] = `handled ${wire.call(reasonOf, event)}`; })));
+  // a task later, through a thenable, as awaiting a promise looks up its constructor
+  const P = Promise, timeout = setTimeout, then = Promise.prototype.then;
+  const nextTask = { then(resolve) { timeout(resolve, 0); } };
+  let rejected;
+  // the notification, the event and the handler, armed throughout
+  expectClean(await wire.watchAsync(async () => {
+    rejected = new P((resolve, reject) => reject("x"));
+    await nextTask;
+  }));
+  // the handler is attached disarmed (then looks up the promise's constructor); the rejectionhandled task is armed
+  wire.call(then, rejected, undefined, () => {});
+  expectClean(await wire.watchAsync(async () => { await nextTask; }));
+  expectClean(wire.watch(() => wire.call(setUnhandled, global, null)));
+  expectClean(wire.watch(() => wire.call(setHandled, global, null)));
+  expect(seen).toEqual(["unhandled x", "handled x"]);
 });
 
 test("AbortController and AbortSignal", () => {

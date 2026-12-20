@@ -587,8 +587,8 @@ end;
   point order (CompareSandboxNames), case-sensitive, so paths that differ
   only by case are kept apart and the order of the changes is never a
   locale's collation or a case fold. The paths stay UTF-16: a TStringList
-  would hold each in the process code page, where under an ASCII locale
-  two names that differ only in non-ASCII characters are one path. }
+  would hold each as an AnsiString, where two names that differ only in a
+  lone surrogate are one path. }
 function TGocciaSandboxContext.SortedPaths(
   const AFs: TSandboxVirtualFileSystem): TStringArray;
 var

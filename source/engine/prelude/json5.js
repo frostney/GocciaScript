@@ -20,7 +20,8 @@
   const NumberPrototypeToString = uncurryThis(Number.prototype.toString);
   const ArrayPrototypeJoin = uncurryThis(Array.prototype.join), ArrayPrototypePop = uncurryThis(Array.prototype.pop);
   const ArrayPrototypeIncludes = uncurryThis(Array.prototype.includes);
-  const RegExpPrototypeExec = uncurryThis(RegExp.prototype.exec);
+  // RegExp.prototype.exec that leaves RegExp.$1, lastMatch and the others as the script's last match set them (#2649)
+  const RegExpPrototypeExec = n.regexpExec;
   const RegExpTest = (re, s) => RegExpPrototypeExec(re, s) !== null;
   const NumberValueOf = uncurryThis(Number.prototype.valueOf), StringValueOf = uncurryThis(String.prototype.valueOf);
   const BooleanValueOf = uncurryThis(Boolean.prototype.valueOf), BigIntValueOf = uncurryThis(BigInt.prototype.valueOf);

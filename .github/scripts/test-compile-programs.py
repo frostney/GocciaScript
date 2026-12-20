@@ -12,6 +12,11 @@ import unittest
 SCRIPT = Path(__file__).with_name("compile-programs.py")
 COMPILER = r'''#!/usr/bin/env python3
 import json, os, pathlib, sys, time
+# as instantfpc, given a script: record the options and run it
+script = [k for k, a in enumerate(sys.argv) if k and pathlib.Path(a).name == "build.pas"]
+if script:
+    pathlib.Path(os.environ["RECORDS"], "instantfpc.options").write_text(json.dumps(sys.argv[1:script[0]]))
+    os.execv(sys.executable, [sys.executable, *sys.argv[script[0]:]])
 source = pathlib.Path(sys.argv[-1])
 start = time.monotonic()
 include = pathlib.Path(os.environ["RECORDS"]).parent / "source/units/Goccia.Version.Generated.inc"
@@ -39,11 +44,29 @@ if source.stem == os.environ.get("FAIL_PROGRAM"):
 BUILD_SCRIPT = r'''#!/usr/bin/env python3
 import json, os, pathlib, sys
 include = pathlib.Path("source/units/Goccia.Version.Generated.inc")
-pathlib.Path(os.environ["RECORDS"], "build.pas.args").write_text(json.dumps({
+variant = os.environ.get("GOCCIA_VARIANT", "").lower()
+suffix = "-" + variant if variant else ""
+pathlib.Path(os.environ["RECORDS"], f"build.pas{suffix}.args").write_text(json.dumps({
     "args": sys.argv[1:], "cwd": os.getcwd(),
     "include": include.read_text(encoding="utf-8") if include.is_file() else None,
     "env": {k: os.environ.get(k) for k in ("FPC_TARGET_CPU", "FPC_TARGET_OS", "GOCCIA_FPC_FLAGS",
-                                           "INSTANTFPCOPTIONS")}}))
+                                           "INSTANTFPCOPTIONS", "GOCCIA_VARIANT")}}))
+# the unit directories build.pas compiles into: a cross build's target ones end
+# in the target, a Darwin build here is native
+cpu, target_os = os.environ["FPC_TARGET_CPU"], os.environ["FPC_TARGET_OS"]
+tail = "" if target_os == "darwin" else f"-{cpu}-{target_os}"
+for target in sys.argv[2:]:
+    if variant and os.environ.get("SKIP_SECOND") == target:
+        continue
+    units = pathlib.Path("build/compiled/targets", target + suffix + tail)
+    units.mkdir(parents=True, exist_ok=True)
+    (units / "Goccia.VM.o").write_bytes(
+        b"vm" + (b"!" if variant and os.environ.get("DIFFER_OBJECT") == target else b""))
+    (units / "Shared.o").write_bytes(b"shared")
+    if tail:
+        host = pathlib.Path("build/compiled/targets", target + suffix + "-host")
+        host.mkdir(parents=True, exist_ok=True)
+        (host / "Goccia.VM.o").write_bytes(b"host" + suffix.encode())
 print("build.pas fixture")
 sys.exit(5 if os.environ.get("FAIL_BUILD_PAS") else 0)
 '''
@@ -107,7 +130,18 @@ class CompileProgramsTest(unittest.TestCase):
         self.assertEqual(build["args"], ["--prod", "first", "loaderbare"])
         self.assertEqual(Path(build["cwd"]).resolve(), self.root.resolve())
         self.assertEqual(build["env"], {"FPC_TARGET_CPU": "x86_64", "FPC_TARGET_OS": "linux",
-                                        "GOCCIA_FPC_FLAGS": "-Xd", "INSTANTFPCOPTIONS": None})
+                                        "GOCCIA_FPC_FLAGS": "-Xd", "INSTANTFPCOPTIONS": None,
+                                        "GOCCIA_VARIANT": None})
+        # the second build of the applications: the same targets as the variant
+        # Repro, through instantfpc with a cache of its own
+        second = json.loads((self.records / "build.pas-repro.args").read_text())
+        self.assertEqual(second["args"], build["args"])
+        self.assertEqual(Path(second["cwd"]).resolve(), self.root.resolve())
+        self.assertEqual(second["env"], dict(build["env"], GOCCIA_VARIANT="Repro"))
+        self.assertEqual(json.loads((self.records / "instantfpc.options").read_text()),
+                         ["-B", f"--set-cache={self.root / 'build/instantfpc cache repro'}",
+                          f"-Fu{self.root / 'source/shared'}"])
+        self.assertIn("Both compiles of the 2 applications made the same 4 object files", result.stdout)
         self.assertIn("6 programs", result.stdout)
         self.assertIn("0 failed", result.stdout)
         self.assertEqual(list((self.root / "build/ci-compiled").iterdir()), [])
@@ -138,6 +172,32 @@ class CompileProgramsTest(unittest.TestCase):
         self.assertEqual(build["env"]["INSTANTFPCOPTIONS"], "-Xd")
         self.assertEqual(build["env"]["GOCCIA_FPC_FLAGS"], "-Xd")
 
+    def test_applications_compiled_differently_fail_the_build(self):
+        self.env["DIFFER_OBJECT"] = "loaderbare"
+        result = self.run_build()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("The two compiles of the applications differ", result.stdout)
+        targets = self.root / "build/compiled/targets"
+        self.assertIn(f"{targets / 'loaderbare-x86_64-linux' / 'Goccia.VM.o'} differs from "
+                      f"{targets / 'loaderbare-repro-x86_64-linux' / 'Goccia.VM.o'}", result.stdout)
+        self.assertNotIn("first-x86_64-linux", result.stdout)
+        self.assertIn("1 failed", result.stdout)
+
+    def test_a_missing_second_compile_fails_the_build(self):
+        self.env["SKIP_SECOND"] = "first"
+        result = self.run_build()
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("expected 2 application unit directories from the Repro build", result.stdout)
+
+    def test_a_native_build_compares_its_unit_directories_too(self):
+        result = self.run_build(cpu="aarch64", os_name="darwin")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Both compiles of the 2 applications made the same 4 object files", result.stdout)
+        self.env["DIFFER_OBJECT"] = "first"
+        result = self.run_build(cpu="aarch64", os_name="darwin")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(f"{self.root / 'build/compiled/targets/first/Goccia.VM.o'} differs", result.stdout)
+
     def test_compiler_failure_is_fatal_and_preserves_diagnostics(self):
         self.env["FAIL_PROGRAM"] = "Compliance"
         result = self.run_build()
@@ -153,7 +213,9 @@ class CompileProgramsTest(unittest.TestCase):
         result = self.run_build()
         self.assertEqual(result.returncode, 1)
         self.assertIn("build.pas fixture", result.stdout)
-        self.assertIn("1 failed", result.stdout)
+        # both builds of the applications failed, and nothing was compared
+        self.assertIn("2 failed", result.stdout)
+        self.assertNotIn("compiles of the", result.stdout)
 
     def test_win32_finalizes_every_output_and_deletes_rejected_images(self):
         result = self.run_build(cpu="i386", os_name="win32")

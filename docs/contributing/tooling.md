@@ -349,44 +349,59 @@ one-character string per character.
 
 ### AnsiString RTL Calls and the Process Code Page
 
-GocciaScript strings are UTF-16, but FPC 3.2's RTL is not Unicode: `TFileStream`
-and `FindFirst` take and return AnsiString file names, `TStringList` holds
-AnsiStrings, and `WriteLn` converts text to the output's code page. Each of
-these converts through the system code page. That is UTF-8 on Linux and macOS
-unless the locale names ASCII, ISO-8859-1 or ISO-8859-15 (the rule is below),
-and the ANSI code page (1252 on most systems) on Windows, where a character
-outside it comes back as `?`. On Windows the `ProcessEncoding` unit makes
-UTF-8 the code page of those conversions and of the names the RTL returns,
-and, in a console application, of `Output`, `StdOut`, `ErrOutput` and
-`StdErr`, so output redirected to a file or a pipe is UTF-8 bytes; a GUI
-application's standard files keep the RTL's settings. When one of those
-handles is a console, the `ConsoleOutput` unit replaces the text file's write
-function: each flush converts the UTF-8 in the buffer to UTF-16 and writes it
-with `WriteConsoleW`, so every `Write` and `WriteLn` to the console shows
-characters outside the console's code page, and the code page itself is never
-changed. The RTL opens the standard text files again for each new thread, so
-this covers the main thread, which writes the output the thread pool's workers
-capture. A unit that converts strings through the RTL before `FileUtils` or
-`ConsoleOutput` is initialized lists it in its uses.
+GocciaScript strings are UTF-16, but FPC 3.2's RTL is not Unicode: `Format`,
+`Exception.Message` and `TStringList` items are AnsiStrings, `TFileStream` and
+`FindFirst` take and return AnsiString file names, and `WriteLn` converts text
+to the output's code page. The `ProcessEncoding` unit sets their code pages for
+the whole process, an embedding application's included ([ADR
+0280](../adr/0280-process-text-is-utf-8-in-every-locale.md)).
 
-On Linux and macOS the unit installs a string manager of its own and takes the
-process code page from the first of `LC_ALL`, `LC_CTYPE` and `LANG` that is
-set and not empty: ASCII for `C`, `POSIX` or an ASCII codeset, ISO-8859-1 or
-ISO-8859-15 for a codeset that names one, and UTF-8 for everything else, which
-covers no variable set, a codeset the unit does not know and a locale name
-without a codeset (`en_US`). Under UTF-8, malformed bytes and a lone surrogate
+Text is UTF-8 on every platform: the system code page, which `Format`, exception
+messages and `TStringList` convert through, is UTF-8 whatever the locale, so a
+message keeps every character of the text it quotes; only a lone surrogate,
+which UTF-8 cannot hold, becomes U+FFFD. On Windows the unit also makes UTF-8
+the code page of file names and, in a console application, of `Output`,
+`StdOut`, `ErrOutput` and `StdErr`, so output redirected to a file or a pipe is
+UTF-8 bytes. When one of those handles is a console, the `ConsoleOutput` unit
+replaces the text file's write function: each flush converts the UTF-8 in the
+buffer to UTF-16 and writes it with `WriteConsoleW`, so every `Write` and
+`WriteLn` to the console shows characters outside the console's code page
+without changing it. The RTL opens the standard text files again for each new
+thread, so this covers the main thread, which writes what the workers capture. A
+unit that converts strings through the RTL before `FileUtils` or `ConsoleOutput`
+is initialized lists it in its uses.
+
+On Linux and macOS the unit installs a string manager of its own. File names and
+the standard text files use the locale's code page, taken from the first of
+`LC_ALL`, `LC_CTYPE` and `LANG` that is set and not empty: ASCII for `C`,
+`POSIX` or an ASCII codeset, ISO-8859-1 or ISO-8859-15 for a codeset that names
+one, and UTF-8 for everything else, which covers no variable set, a codeset the
+unit does not know and a locale name without a codeset (`en_US`). The command
+line, the environment and `TMPDIR` are bytes in that code page too, which the
+RTL's `ParamStr`, `GetEnvironmentVariable` and `GetTempDir` would read as UTF-8:
+read them with `CLI.Parser`, `LocaleParamStr`, `LocaleEnvironmentVariable` and
+`HostTempDirectory`, and start a child process through `TChildProcess`, which
+gives it the locale's bytes. Under UTF-8, malformed bytes and a lone surrogate
 become U+FFFD. A single-byte code page loses text in both directions. Written
-out, a character it lacks becomes `?` (a surrogate pair one `?`) and a lone
-surrogate is dropped. Read in under ASCII, a byte above 0x7F becomes U+FFFD,
-so under `LC_ALL=C` a file name or an argument with a non-ASCII character does
-not arrive as written; ISO-8859-1 and ISO-8859-15 read every byte. The comment
-over the string manager in `source/shared/ProcessEncoding.pas` has the
+out, a character it lacks becomes `?` and a lone surrogate is dropped. Read in
+under ASCII, a byte above 0x7F becomes U+FFFD, so under `LC_ALL=C` a file name
+or an argument with a non-ASCII character does not arrive as written; ISO-8859-1
+and ISO-8859-15 read every byte. `source/shared/ProcessEncoding.pas` has the
 mechanism: no `cwstring` and no `setlocale`, iconv only for a code page that
-code sets explicitly, and ASCII case mapping.
+code sets explicitly, and ASCII case mapping. On WASI every code page is UTF-8,
+whatever the locale variables say.
 
-On WASI the unit installs the same string manager with UTF-8 as the process
-code page, whatever the locale variables say. On every platform the setting is
-process-wide, so it also applies to an application that embeds the engine.
+A report written for another program to read is UTF-8 whatever the locale ([JSON
+Output](../json-output.md)), so it must not go through `WriteLn` to standard
+output, which on Linux and macOS converts it to the locale's code page, nor
+through `TStringList` or `Format`, which make a lone surrogate U+FFFD. Build
+such a report as a `string`, in a `TStringBuffer` or a `TList<string>`, write it
+to standard output with `WriteUTF8` or `WriteUTF8Line` from
+`source/shared/ConsoleStreams.pas`, and to a file with `WriteHostOutputText`
+from `source/shared/HostOutputFiles.pas`. `scripts/test-cli-output-encoding.ts`
+(`verifyReportEncoding`) reads the reports its comment lists under `LC_ALL=C`
+and an ISO-8859-1 locale, and checks that console text stays in the locale's
+code page.
 
 ### Starting a Child Process on Unix
 
@@ -425,6 +440,22 @@ exclusively right after starting a process can still be refused for that
 moment, but no longer for the child's lifetime. Windows needs nothing:
 `TProcess` makes only the child's ends of its pipes inheritable there, and the
 RTL opens files non-inheritable.
+
+### Windows Paths of 260 Characters and More
+
+Windows holds a program's file calls to 260 characters (`MAX_PATH`, the
+terminating NUL included) unless the program declares itself long-path aware
+and the system enables long paths (the `LongPathsEnabled` policy) (#2904).
+`source/shared/WindowsManifest.res` is the application manifest that declares
+it; every program that links `source/shared/FileUtils.pas` embeds it on Windows
+(every shipped program does). `scripts/generate-windows-manifest.js` writes it,
+with no other tool; `node scripts/generate-windows-manifest.js --check` fails
+when the committed file differs from what it would write, and CI's
+`test-structure` job runs that check. A unit FPC reuses from its `.ppu` looks
+for its resource in its unit directory, so `build.pas` copies
+`source/shared/*.res` there for every program and test, and
+`source/generated/*.res` for the engine programs, again whenever the bytes
+differ.
 
 ## Fuzzing and Memory Safety
 
@@ -626,8 +657,8 @@ JavaScript suite under two tools that answer different questions:
 
 `GOCCIA_VARIANT` gives the build a unit-output directory of its own
 (`build/compiled/targets/testrunner-dev-heaptrc`, or `testrunner-heaptrc` with `--prod`), since FPC does not
-recompile a unit for new options, and `GOCCIA_FPC_FLAGS` comes after
-`build.pas`'s own options, so its flags win. It applies to the engine programs (every application under
+recompile a unit for new options (an engine program's variant has its own prelude snapshot too, so it can build beside
+the plain build), and `GOCCIA_FPC_FLAGS` comes after `build.pas`'s own options, so its flags win. It applies to the engine programs (every application under
 `source/app`) and to `tomlcompliancerunner` and `yamlcompliancerunner`; CI's fault build uses it with `-dGOCCIA_FAULT_INJECTION`
 ([Testing](../testing.md#cli-behavior-tests-ci-integration)). `HEAPTRC=log=FILE` matters: FPC
 3.3.1's heaptrc leaves its report unflushed when stderr is a regular file, so

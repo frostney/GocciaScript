@@ -113,7 +113,7 @@ var
   SectionStart, LineStart, LineEnd, NextLineStart, PreviousLineEnd: Integer;
 
   { Each section keeps its exact text, so no line passes through the
-    process code page (TStringList holds AnsiString). The line break before
+    system code page (TStringList holds AnsiString). The line break before
     a separator ends the separator's line, not the section. }
   procedure AddSection(const AEnd: Integer);
   var

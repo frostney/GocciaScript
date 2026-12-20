@@ -15,14 +15,29 @@ describe("DOMException.prototype.message", () => {
     expect(desc.get.length).toBe(0);
   });
 
-  test("returns the constructed message after own message is reassigned", () => {
+  test("is not an own property of an instance", () => {
     const e = new DOMException("original", "AbortError");
-    e.message = "changed message";
+    expect(Object.getOwnPropertyDescriptor(e, "message")).toBeUndefined();
+    expect(Object.hasOwn(e, "message")).toBe(false);
+    expect(e.message).toBe("original");
+  });
+
+  test("throws TypeError on assignment, as the getter has no setter", () => {
+    const e = new DOMException("original", "AbortError");
+    expect(() => { e.message = "changed message"; }).toThrow(TypeError);
+    expect(Object.hasOwn(e, "message")).toBe(false);
+    expect(e.message).toBe("original");
+  });
+
+  test("returns the constructed message when an own message property shadows it", () => {
+    const e = new DOMException("original", "AbortError");
+    Object.defineProperty(e, "message", { value: "changed message", writable: true, enumerable: true, configurable: true });
+    expect(e.message).toBe("changed message");
     const messageGetter = Object.getOwnPropertyDescriptor(DOMException.prototype, "message").get;
     expect(messageGetter.call(e)).toBe("original");
   });
 
-  test("returns the constructed message after own message is deleted", () => {
+  test("returns the constructed message after delete e.message, which removes nothing", () => {
     const e = new DOMException("original", "AbortError");
     delete e.message;
     expect(e.message).toBe("original");

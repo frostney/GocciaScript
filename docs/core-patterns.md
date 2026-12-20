@@ -170,6 +170,10 @@ that in a generated `<Unit>.ThreadState.inc`, which the unit includes in its `in
   names the threadvar, and engines are built.
 - A process-wide `var` that set-up changes to point at an engine's memory refuses the image on Linux. Cache such
   values per thread, as [Realm Ownership](#realm-ownership--slot-registration) already requires.
+- A record kept in engine memory starts from zeroed memory, padding included: the capture compares every byte, and
+  padding filled field by field keeps what was on the building thread's stack. Clear an unmanaged record with
+  `FillChar`, and start a record with managed fields from `Default(T)` before filling it in (a compiled regular
+  expression's `TRegExpProgram`, #2981; `scripts/engine/engine-image-engine-units-test.pas`).
 
 ## Terminology
 

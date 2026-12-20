@@ -145,11 +145,11 @@ procedure RejectHostModeOptions(const AOptions: array of string;
   const AReason: string);
 
 { The --alias values for a sandbox run, added to ATarget. A config's are
-  text already. The command line's arrived through the process code page and
+  text already. The command line's arrived in the locale's code page and
   name sandbox paths, so each is read as the UTF-8 of its argument's bytes,
   the spelling copy-in gives the names an alias points at under every locale.
-  ATarget keeps them as text: a TStrings would put each back into the code
-  page. Raises TCLIUsageError for a command-line value whose bytes are not
+  ATarget keeps them as text: a TStrings would turn a lone surrogate into
+  U+FFFD. Raises TCLIUsageError for a command-line value whose bytes are not
   UTF-8. }
 procedure AddSandboxAliases(const AAliases: TRepeatableOption;
   const ATarget: TUnicodeStringList);

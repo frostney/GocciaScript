@@ -176,14 +176,11 @@ describe("DOMException constructor", () => {
     expect(e.message).toBe("bad");
   });
 
-  test("keeps name, message, and code as own enumerable properties", () => {
+  test("gives an instance no own name, message or code", () => {
     const e = new DOMException("msg", "TimeoutError");
-    expect(Object.keys(e)).toEqual(["name", "message", "code"]);
+    expect(Object.keys(e)).toEqual([]);
     for (const key of ["name", "message", "code"]) {
-      const desc = Object.getOwnPropertyDescriptor(e, key);
-      expect(desc.enumerable).toBe(true);
-      expect(desc.writable).toBe(true);
-      expect(desc.configurable).toBe(true);
+      expect(Object.getOwnPropertyDescriptor(e, key)).toBeUndefined();
     }
     expect(e.name).toBe("TimeoutError");
     expect(e.message).toBe("msg");
@@ -310,9 +307,13 @@ describe("DOMException constructor", () => {
     class Target {}
     const instance = Reflect.construct(DOMException, ["x", "AbortError"], Target);
     expect(Object.getPrototypeOf(instance)).toBe(Target.prototype);
-    expect(instance.name).toBe("AbortError");
-    expect(instance.message).toBe("x");
-    expect(instance.code).toBe(20);
+    // Target.prototype has none of DOMException's getters: read them from DOMException.prototype
+    const read = (key) => Object.getOwnPropertyDescriptor(DOMException.prototype, key).get.call(instance);
+    expect(read("name")).toBe("AbortError");
+    expect(read("message")).toBe("x");
+    expect(read("code")).toBe(20);
+    expect(instance.name).toBeUndefined();
+    expect(Error.isError(instance)).toBe(true);
   });
 
   test("throws message conversion error before reading new.target.prototype", () => {

@@ -229,7 +229,7 @@ begin
 end;
 
 { Non-ASCII text and CR LF line breaks reach each section's engine text
-  unchanged, whatever the process code page (a section's lines do not pass
+  unchanged, whatever the system code page (a section's lines do not pass
   through TStringList's AnsiString items). }
 procedure TScriptLoaderInputTests.TestSplitMultifileSourceKeepsExactText;
 var
@@ -237,7 +237,8 @@ var
   Sections: TObjectList<TStringList>;
   SavedCodePage: TSystemCodePage;
 begin
-  { the code page of LC_ALL=C, which turns every non-ASCII line into '?' }
+  { an ASCII system code page, which would turn every non-ASCII line into '?'
+    (no shipped program has one any more, ADR 0280) }
   SavedCodePage := DefaultSystemCodePage;
   DefaultSystemCodePage := CP_ASCII;
   Source := CreateFileTextLines('a = "'#$00E9'";'#13#10'b;'#13#10'---'#13#10 +

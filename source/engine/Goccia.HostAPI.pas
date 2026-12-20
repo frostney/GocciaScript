@@ -148,12 +148,19 @@ procedure DiscardFailedRunWork(WeakMark, ModuleMark: Int64; Thrown: TValue; cons
 { the test framework API (describe, test, expect, ...) as globals of this thread's realm }
 function InstallTestingAPI(var Err: UnicodeString): Boolean;
 { the test file's vi.mock directives (Goccia.Vitest.MockHoist): each mock's module, served at the address its
-  specifier resolves to ahead of the file there }
+  specifier resolves to ahead of the file there. Kept for the engine's next run of FileName, which hoists them
+  (RunHoistedMocks) once its limits are armed: the hoisting reads the whole file, and the file's --timeout covers it }
 procedure HoistTestMocks(const FileName: string; const Source: UnicodeString);
+{ the run's side of HoistTestMocks (Goccia.Embed, after the run's limits are armed and before the entry compiles):
+  the mocks HoistTestMocks kept for FileName registered, under the run's limits, and nothing when none were kept for
+  it. False when the limits stopped the hoisting (Goccia.NativeLimits ECompileStopped), their abort recorded }
+function RunHoistedMocks(const FileName: string): Boolean;
 { runs the suites the test file registered (after InstallTestingAPI) and the jobs they queue; Json their result
   (totalTests, passed, failed, skipped, assertions, failedTests), or False and Err the error that stopped
-  them }
-function RunTestSuites(var Json, Err: UnicodeString): Boolean;
+  them; Late the uncaught error the work the tests left ended with after the report (a timer's, a queued callback's,
+  a cleanup's or host work's), which ends that work, or a queued callback's no unit took before it; '' for none. Late
+  may be set when the report itself failed too (False, Err its error) }
+function RunTestSuites(var Json, Err, Late: UnicodeString): Boolean;
 { the snapshots of this thread's test file (GocciaScript's Goccia.Builtins.Testing.Snapshots): its host (the .snap
   file and the inline edits) and update mode, before InstallTestingAPI; nil leaves the matchers without snapshots.
   TestSnapshotsDone frees the file's state (its host is reference counted). }
@@ -215,7 +222,7 @@ uses
   Goccia.AST.Report, Goccia.FileExtensions, TextSemantics, TextEncoding, Goccia.HostSemver, Goccia.DataTree,
   Goccia.YAML, Goccia.TOML, Goccia.URI, Goccia.NativeLimits, Goccia.Modules.Virtual, Goccia.Packages.Address, Goccia.Error.Suggestions,
   Goccia.Fetch, Goccia.Sandbox, SandboxVirtualFileSystem, TimingUtils, Goccia.ThreadCleanupRegistry, ConsoleStreams,
-  Goccia.EngineFault, Generated.EncodingData,
+  Goccia.EngineFault, Generated.EncodingData, Goccia.RegExpV,
   Goccia.ThreadState;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
@@ -268,12 +275,18 @@ end;
 threadvar
   { the vi.mock modules: address, then source }
   MockModules: TStringList;
+  { the test file HoistTestMocks keeps for the next run's RunHoistedMocks, and its source }
+  HoistFile: string;
+  HoistSource: UnicodeString;
   SharedV, LoadHostModuleV, FindHostModuleV: TValue;
   { the testing prelude's install function, its captures taken when the host's globals were installed (before any
     script ran); InstallTestingAPI calls it }
   TestingInstallV: TValue;
 
   FireNextV, DiscardTimersV, TimerQueue, TimerHostTasks, TimerRearmed, SettleTimersV: TValue;
+  { the events prelude's shared.rejectionTask, which runs one rejection task (Goccia.Promise TakeRejectionTask):
+    fires unhandledrejection for a list of promises, or rejectionhandled for one (ADR 0282) }
+  RejectionTaskV: TValue;
   EventLoopRootedGen: Integer;
   TestApiV: TValue;
   TestApiRootedGen: Integer;
@@ -3168,8 +3181,9 @@ end;
 
 { newError(proto, name, message): allocates an okError object with [[Prototype]] = proto and attaches a stack whose
   first line comes directly from name and message (no prototype lookup, no text parsing), so a script's prototype
-  mutations cannot alter the header or inject frames. InlineCap 6 holds stack, two private fields and own name,
-  message and code without an overflow array. }
+  mutations cannot alter the header or inject frames, and records name and message for the host's report of it
+  (SetErrorHeader), as a DOMException has no own name or message. InlineCap 6 holds stack, the two header slots and
+  the private fields DOMException stamps on it without an overflow array. }
 function Host_NewError(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var O: PObj; Nm, Msg: UnicodeString;
 begin
@@ -3181,9 +3195,30 @@ begin
   Res := MkPtr(O);
   PushRoot(Res);
   AttachStackWithHeader(Res, Nm, Msg);
+  SetErrorHeader(RootAt(TempTop - 1), Nm, Msg);
   Res := RootAt(TempTop - 1);
   PopRoots(1);
   Result := True;
+end;
+
+{ errorHeader(e): [name, message], the ones an error made by newError was made with, or undefined for any other value;
+  the prelude's report of an uncaught error falls back to it where name and message are not string data properties,
+  as the host's own printers do (Goccia.Embed ThrownText), and no getter or trap runs }
+function Host_ErrorHeader(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var Nm, Msg: UnicodeString;
+begin
+  Res := VUndefined;
+  Result := True;
+  if (Argc < 1) or not ErrorHeader(Args[1], Nm, Msg) then Exit;
+  PushRoot(MkPtr(NewArray(0, 2)));
+  PushRoot(StrFromUnicode(Nm));
+  ArrayPush(ObjOf(RootAt(TempTop - 2)), RootAt(TempTop - 1));
+  PopRoots(1);
+  PushRoot(StrFromUnicode(Msg));
+  ArrayPush(ObjOf(RootAt(TempTop - 2)), RootAt(TempTop - 1));
+  PopRoots(1);
+  Res := RootAt(TempTop - 1);
+  PopRoots(1);
 end;
 
 // nameProxy(proxy, name): records the built-in function name of a prelude interface-object Proxy (DOMException, Blob,
@@ -3217,6 +3252,22 @@ begin
   ArrayPush(ObjOf(RootAt(TempTop - 1)), RootAt(TempTop - 2));
   Res := RootAt(TempTop - 1);
   PopRoots(2);
+end;
+
+{ promiseHandled(p): p.[[PromiseIsHandled]], for the events prelude's notification (HTML 8.1.4.7) }
+function Host_PromiseHandled(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  Res := MkBool((Argc >= 1) and PromiseIsHandled(Args[1]));
+  Result := True;
+end;
+
+{ rejectionNotified(p, canceled): the notification fired unhandledrejection for p (canceled when a listener canceled
+  it); p, if it still has no handler, joins the outstanding rejected promises (Goccia.Promise MarkRejectionNotified) }
+function Host_RejectionNotified(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  if Argc >= 1 then MarkRejectionNotified(Args[1], (Argc >= 2) and (Args[2] = VTrue));
+  Res := VUndefined;
+  Result := True;
 end;
 
 function ReplFormat(V: TValue; Color: Boolean; var Text: UnicodeString): Boolean;
@@ -3375,6 +3426,9 @@ begin
       ArgStr(Args, Argc, 6));
   except
     on E: EGocciaASTSyntaxError do Exit(ThrowError('SyntaxError', UTF8DecodeKeepingNoncharacters(E.Message)));
+    { the run's limits stopped the parse (Goccia.NativeLimits CheckCompileLimits): the stop recorded the abort, and
+      its error, thrown here, is the run's uncatchable one }
+    on ECompileStopped do Exit(ThrowError(AbortErrorName, AbortErrorMessage));
   end;
   Res := StrFromUnicode(Json);
   Result := True;
@@ -3418,6 +3472,8 @@ begin
     on E: EGocciaDataDepthError do Exit(ThrowError('RangeError', UTF8DecodeKeepingNoncharacters(E.Message)));
     on E: ENativeDepthLimit do Exit(ThrowError('RangeError', UTF8DecodeKeepingNoncharacters(E.Message)));
     on E: EGocciaDataTypeError do Exit(ThrowError('TypeError', UTF8DecodeKeepingNoncharacters(E.Message)));
+    { a spent limit, polled through CheckDataWork: its abort is pending }
+    on ENativeWorkStopped do Exit(False);
     { any other parser failure is still the text's: never let a Pascal exception into the VM }
     on E: Exception do
     begin
@@ -3451,8 +3507,8 @@ const
   (TSandboxVirtualFileSystem.Normalize, without its root-clamp audit, since resolving a name reads nothing): '/'-rooted,
   either slash a separator, '.' dropped and '..' stopping at the root; a trailing slash stays. A host path would get a
   Windows drive from ExpandFileName. Each name stays the UTF-16 text it was given, as the file system keeps it: a
-  TStringList would take it through the process code page, which under an ASCII locale turns each character it lacks
-  into '?', so a module's address would name a file the sandbox does not hold. }
+  TStringList would take it through the system code page, which turns a lone surrogate into U+FFFD, so a module's
+  address would name a file the sandbox does not hold. }
 function SandboxPathOf(const Path, Base: string): string;
 var Combined, Segment: string; Parts: array of string; Count, I, Start: Integer;
 begin
@@ -3797,9 +3853,13 @@ begin
   DefineNative(RootAt(TempTop - 1), 'moduleLoaded', Host_ModuleLoaded, 1);
   DefineNative(RootAt(TempTop - 1), 'nativeModuleRegistered', Host_NativeModuleRegistered, 1);
   DefineNative(RootAt(TempTop - 1), 'promiseState', Host_PromiseState, 1);
+  DefineNative(RootAt(TempTop - 1), 'promiseHandled', Host_PromiseHandled, 1);
+  DefineNative(RootAt(TempTop - 1), 'rejectionNotified', Host_RejectionNotified, 2);
   DefineNative(RootAt(TempTop - 1), 'protoFrom', Host_ProtoFrom, 2);
   DefineNative(RootAt(TempTop - 1), 'newError', Host_NewError, 3);
+  DefineNative(RootAt(TempTop - 1), 'errorHeader', Host_ErrorHeader, 1);
   DefineNative(RootAt(TempTop - 1), 'nameProxy', Host_NameProxy, 2);
+  DefineNative(RootAt(TempTop - 1), 'regexpExec', RegExpInternalExec, 2);
   DefineFetchNatives(RootAt(TempTop - 1));
   if SandboxActive then DefineSandboxNatives(RootAt(TempTop - 1));
   { deferred set-up (Goccia.LazySetup): the host preludes' whenDefined, and the group of a prelude built on first use }
@@ -3863,8 +3923,11 @@ begin
     AddRoot(@DiscardTimersV);
     AddRoot(@TimerQueue); AddRoot(@TimerHostTasks);
     AddRoot(@TimerRearmed); AddRoot(@SettleTimersV);
+    AddRoot(@RejectionTaskV);
   end;
   FireNextV := VUndefined;
+  RejectionTaskV := VUndefined;
+  SetRejectionEvents(False);
   DiscardTimersV := VUndefined;
   TimerQueue := VUndefined;
   TimerHostTasks := VUndefined;
@@ -3967,6 +4030,12 @@ begin
     end;
     SharedV := RootAt(Base + 2);
     if Result then HostPermissionDenied;
+    { the global object's unhandledrejection and rejectionhandled events, from the events prelude }
+    if Result then
+    begin
+      Result := GetV(SharedV, AtomOf('rejectionTask'), RejectionTaskV);
+      SetRejectionEvents(Result and IsCallable(RejectionTaskV));
+    end;
     if Result then Result := GetV(SharedV, AtomOf('loadHostModule'), LoadHostModuleV) and
       GetV(SharedV, AtomOf('findHostModule'), FindHostModuleV);
     if Result then
@@ -4118,7 +4187,7 @@ function RunEventLoopIn(Intervals: Boolean): Boolean; forward;
   ['timeout'] once the deadline ended it. A file deadline sooner than ms stays the one in force, and ends the run. }
 function Test_CallWithin(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Ms, Outer, Elapsed: Int64; NoOuter, Binding, Ok: Boolean; Start: QWord; R, E: TValue; Status: UnicodeString;
-  Mark: Integer; HostMark: QWord; Work: TEmbedderWork;
+  Mark: Integer; TaskMark: Int64; HostMark: QWord; Work: TEmbedderWork;
 begin
   if (Argc < 1) or not IsCallable(Args[1]) then Exit(ThrowTypeError('callWithin needs a function'));
   Ms := 0;
@@ -4128,6 +4197,7 @@ begin
   Binding := (Ms > 0) and (NoOuter or (Ms < Outer));
   if Binding then LimitsSetDeadline(Ms);
   Mark := FetchMark;
+  TaskMark := FetchTaskMark;
   Work := EmbedderWork;
   HostMark := 0;
   if Work <> nil then HostMark := Work.Mark;
@@ -4151,6 +4221,8 @@ begin
       PopRoots(1);
       Exit(False);
     end;
+    { nor are the fetch tasks it queued run in the next test (ADR 0284); the ones queued before it stay }
+    DiscardFetchTasksFrom(TaskMark);
     if (Work <> nil) and (Work = EmbedderWork) then Work.DiscardFrom(HostMark);
     Status := 'timeout';
   end
@@ -4196,6 +4268,70 @@ begin
   Result := True;
 end;
 
+{ the oldest rejection task (Goccia.Promise TakeRejectionTask), after the end of a microtask checkpoint has queued the
+  about-to-be-notified list; Ran whether one ran. False when the events prelude's task function failed (an abort: it
+  reports a listener's exception itself) }
+function RunRejectionTask(var Ran: Boolean): Boolean;
+var T, R: TValue; A: array[0..1] of TValue;
+begin
+  Ran := False;
+  Result := True;
+  { RejectionTaskV is this engine's only while its events are on (Goccia.Promise RejectionsPending checks the
+    engine): another engine on this thread, such as the test262 runner's, may have freed the heap it points into }
+  if not RejectionsPending or not IsCallable(RejectionTaskV) then Exit;
+  RejectionCheckpoint;
+  T := VUndefined;
+  while TakeRejectionTask(T) do
+  begin
+    Ran := True;
+    A[0] := T;
+    A[1] := MkBool(IsPromiseValue(T));
+    if not CallValue(RejectionTaskV, VUndefined, @A[0], 2, R) then Exit(False);
+    Exit;
+  end;
+end;
+
+{ HTML 8.1.7.3 "perform a microtask checkpoint", which ends by notifying about rejected promises, and then the tasks
+  that queues, or the rejectionhandled ones queued meanwhile, each with a checkpoint after it (ADR 0282). The event
+  loop's checkpoint after each task, and RunHostLoop's (Goccia.Atomics HostCheckpoint) }
+function Checkpoint: Boolean;
+var Ran: Boolean;
+begin
+  repeat
+    if not RunMicrotasks then Exit(False);
+    if not RunRejectionTask(Ran) then Exit(False);
+  until not Ran;
+  Result := True;
+end;
+
+{ work.notify(): the unit ends, so what it left rejected is notified about now (HTML 8.1.4.7), before the runner
+  takes it: the end of a microtask checkpoint, then the oldest rejection task; true when one ran. The testing prelude
+  calls it only once the job queue is empty, as a checkpoint ends only then, and lets the jobs that task queued run
+  before it calls again, as the event loop's checkpoint after a task does, so an
+  unhandledrejection listener that cancels the event, or attaches a handler from a job, keeps the rejection from
+  failing the unit, and a listener's exception is the unit's (ADR 0282) }
+function Work_Notify(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var Ran: Boolean;
+begin
+  Result := RunRejectionTask(Ran);
+  Res := MkBool(Ran);
+end;
+
+{ work.rejectionsPending(): whether a rejection is yet to be notified about, or a rejection task to run
+  (Goccia.Promise RejectionsPending) }
+function Work_RejectionsPending(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  Res := MkBool(RejectionsPending);
+  Result := True;
+end;
+
+{ work.pendingJobs(): the jobs queued and not yet run (Goccia.Promise PendingJobCount) }
+function Work_PendingJobs(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  Res := MkNumber(PendingJobCount);
+  Result := True;
+end;
+
 { work.take(mark): the promises rejected without a handler since the mark, no longer tracked for the run }
 function Work_Take(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var From: Integer;
@@ -4237,10 +4373,11 @@ begin
   Result := True;
 end;
 
-{ work.discard(): the queued jobs dropped (what a failed unit left must not run in the next one) }
+{ work.discard(): the queued jobs and fetch tasks dropped (what a failed unit left must not run in the next one) }
 function Work_Discard(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
   DiscardJobs;
+  DiscardFetchTasks;
   Res := VUndefined;
   Result := True;
 end;
@@ -4324,6 +4461,9 @@ begin
   PushRoot(MkPtr(NewPlainObject(ObjectProto, 8)));
   DefineNative(RootAt(TempTop - 1), 'mark', Work_Mark, 0);
   DefineNative(RootAt(TempTop - 1), 'take', Work_Take, 1);
+  DefineNative(RootAt(TempTop - 1), 'notify', Work_Notify, 0);
+  DefineNative(RootAt(TempTop - 1), 'pendingJobs', Work_PendingJobs, 0);
+  DefineNative(RootAt(TempTop - 1), 'rejectionsPending', Work_RejectionsPending, 0);
   DefineNative(RootAt(TempTop - 1), 'unhandled', Work_Unhandled, 1);
   DefineNative(RootAt(TempTop - 1), 'jobErrors', Work_JobErrors, 0);
   DefineNative(RootAt(TempTop - 1), 'discard', Work_Discard, 0);
@@ -4365,6 +4505,9 @@ function Test_Done(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var S: TValue;
 begin
   ReportDone := True;
+  { no unit is left to take an exception of the work the tests left: a timer's or a queued callback's is uncaught
+    (RunTestSuites' Late) }
+  JobErrorsToHost := False;
   if (Argc >= 1) and IsString(Args[1]) then ReportJson := StrToUnicode(StrOf(Args[1]))
   else if (Argc >= 2) and ToStringV(Args[2], S) and IsString(S) then ReportErr := StrToUnicode(StrOf(S))
   else ReportErr := 'the test run failed';
@@ -4373,17 +4516,67 @@ begin
 end;
 
 procedure HoistTestMocks(const FileName: string; const Source: UnicodeString);
-var Lines: TStringList; R: TMockResolver; Mocks: TGocciaMockModules; I: Integer;
 begin
-  if (Pos('vi.mock', Source) = 0) and (Pos('vi.unmock', Source) = 0) and (Pos('vitest.mock', Source) = 0) and
-     (Pos('vitest.unmock', Source) = 0) then Exit;
-  Lines := CreateFileTextLines(NormalizeNewlinesToLF(Source));
-  R := TMockResolver.Create;
+  HoistFile := FileName;
+  HoistSource := Source;
+end;
+
+{ whether Source names vi.mock, vi.unmock, vitest.mock or vitest.unmock anywhere, a comment included: one pass, which
+  looks at the run's limits as it goes }
+function MentionsModuleMocks(const Source: UnicodeString): Boolean;
+var I, N, Steps: Integer;
+
+  function TextAt(At: Integer; const Text: UnicodeString): Boolean;
+  var K: Integer;
+  begin
+    if (At < 1) or (At + Length(Text) - 1 > N) then Exit(False);
+    for K := 1 to Length(Text) do
+      if Source[At + K - 1] <> Text[K] then Exit(False);
+    Result := True;
+  end;
+
+begin
+  N := Length(Source);
+  Steps := COMPILE_LIMIT_STEPS;
+  for I := 1 to N do
+  begin
+    Dec(Steps);
+    if Steps <= 0 then CheckCompileLimits(Steps);
+    if (Source[I] = '.') and (TextAt(I - 2, 'vi') or TextAt(I - 6, 'vitest')) and
+       (TextAt(I + 1, 'mock') or TextAt(I + 1, 'unmock')) then
+      Exit(True);
+  end;
+  Result := False;
+end;
+
+function RunHoistedMocks(const FileName: string): Boolean;
+var Lines: TStringList; R: TMockResolver; Mocks: TGocciaMockModules; I: Integer; Source: UnicodeString;
+  SavedResolver: TModuleResolver;
+begin
+  Result := True;
+  if (HoistFile = '') or (HoistFile <> FileName) then Exit;
+  Source := HoistSource;
+  HoistFile := '';
+  HoistSource := '';
+  { the file's specifiers resolve as they did when the hoisting ran before the run, with no host resolver }
+  SavedResolver := ProvidedResolver;
+  ProvidedResolver := nil;
   try
-    Mocks := CollectModuleMocks(Lines, ExpandFileName(FileName), [ppJSX], R.Resolve);
+    try
+      if not MentionsModuleMocks(Source) then Exit;
+      Lines := CreateFileTextLines(NormalizeNewlinesToLF(Source, @CheckCompileLimitsNow), @CheckCompileLimitsNow);
+      R := TMockResolver.Create;
+      try
+        Mocks := CollectModuleMocks(Lines, ExpandFileName(FileName), [ppJSX], R.Resolve);
+      finally
+        R.Free;
+        Lines.Free;
+      end;
+    except
+      on ECompileStopped do Exit(False);
+    end;
   finally
-    R.Free;
-    Lines.Free;
+    ProvidedResolver := SavedResolver;
   end;
   if Length(Mocks) = 0 then Exit;
   if not Assigned(MockModules) then
@@ -4427,6 +4620,20 @@ begin
   if Due - Now_ < Result then Result := Due - Now_;
 end;
 
+{ Goccia.Modules' ModuleHostTaskHook: a globals module's top-level await can wait on a fetch task (a data: URL's
+  response), which needs no event loop turn }
+function RunModuleFetchTask(out Ran: Boolean): Boolean;
+begin
+  Ran := FetchTaskPending;
+  if Ran then Result := RunFetchTask else Result := True;
+end;
+
+{ the async waits' loop returns to the event loop for embedder work or a fetch task (a reaction it ran queued one) }
+function HostWorkOrFetchTaskPending: Boolean;
+begin
+  Result := EmbedderWorkPending or FetchTaskPending;
+end;
+
 function RunEventLoopIn(Intervals: Boolean): Boolean;
 var R: TValue; A: array[0..3] of TValue; Due, Cap: QWord; HostPending, TimersIdle: Boolean; IdleCounter: Int64;
 begin
@@ -4439,27 +4646,44 @@ begin
   begin
     if not RunMicrotasks then Exit(False);
     { an interval whose callback and microtasks have run counts as started again now, before another host job
-      (a FinalizationRegistry cleanup, a fetch, embedder work) can start a timer ahead of it }
+      (a fetch task, a FinalizationRegistry cleanup, a fetch, embedder work) can start a timer ahead of it }
     if IsObject(TimerRearmed) and (ArrayLen(ObjOf(TimerRearmed)) > 0) and IsCallable(SettleTimersV) and
       not CallValue(SettleTimersV, VUndefined, nil, 0, R) then Exit(False);
+    { the rejection tasks the checkpoint queued, after the interval counts as started again (ADR 0282) }
+    if not Checkpoint then Exit(False);
+    { a fetch task (WHATWG Fetch, queue a fetch task): the response of a request answered without the network, a
+      data: URL's, one task at a time, before the loop waits on any host work, so it waits on no network request,
+      async wait or embedder work; like a fetch that finished, it comes before the timers. Each wait below returns
+      here once a fetch task is queued. A test file's job that threw took the fetch tasks queued before it with it,
+      as it takes the timers }
+    if JobErrorDropsFetchTasks then
+    begin
+      JobErrorDropsFetchTasks := False;
+      DiscardFetchTasks;
+    end;
+    if FetchTaskPending then
+    begin
+      if not RunFetchTask then Exit(False);
+      Continue;
+    end;
     HostPending := EmbedderWorkPending;
     if HostPending then
     begin
-      if not PumpEmbedderWork(0) or not RunMicrotasks then Exit(False);
-      if not EmbedderWorkPending then Continue;
+      if not PumpEmbedderWork(0) or not Checkpoint then Exit(False);
+      if FetchTaskPending or not EmbedderWorkPending then Continue;
       { while an embedder can make progress, take only ready built-in work before returning to it }
       PumpAsyncWaits;
-      if not RunMicrotasks then Exit(False);
-      if FetchPending and (not FetchPump(True, GetTickCount64) or not RunMicrotasks) then Exit(False);
-      if not EmbedderWorkPending then Continue;
+      if not Checkpoint then Exit(False);
+      if FetchPending and (not FetchPump(True, GetTickCount64) or not Checkpoint) then Exit(False);
+      if FetchTaskPending or not EmbedderWorkPending then Continue;
     end
     { async waits and fetches both pending: the waits that fell due settle, then the fetches are waited for until
       the next wait's timeout, so neither holds the other up }
     else if FetchPending and AsyncWaitsPending then
     begin
       PumpAsyncWaits;
-      if not RunMicrotasks then Exit(False);
-      if EmbedderWorkPending then Continue;
+      if not Checkpoint then Exit(False);
+      if FetchTaskPending or EmbedderWorkPending then Continue;
       if not FetchPending then Continue;
       Due := NextAsyncDeadline;
       Cap := GetTickCount64 + 50;
@@ -4469,8 +4693,8 @@ begin
     end
     else
     begin
-      if not RunHostLoop(@EmbedderWorkPending) then Exit(False);
-      if EmbedderWorkPending then Continue;
+      if not RunHostLoop(@HostWorkOrFetchTaskPending) then Exit(False);
+      if EmbedderWorkPending or FetchTaskPending then Continue;
     end;
     { a FinalizationRegistry's cleanup: one job (one dead cell) at a time, the microtasks it queues before the
       next (9.13 HostEnqueueFinalizationRegistryCleanupJob) }
@@ -4503,15 +4727,14 @@ begin
         if IsCallable(DiscardTimersV) and not CallValue(DiscardTimersV, VUndefined, nil, 0, R) then Exit(False);
       end;
       ClearKeptObjects;
-      { after the test report, the work the tests left still runs: its timers, not its intervals, which no test is
-        left to take an exception of (ADR 0259) }
+      { after the test report, the work the tests left still runs: its timers, not its intervals (ADR 0259) }
       A[0] := MkBool(Intervals and not ReportDone);
       A[3] := MkBool(ReportDone);
       { real outstanding host work comes before virtual time, as an in-flight fetch does (ADR 0113): while it waits,
         only a timer already due runs }
       A[1] := MkBool(HostPending);
       { a test runner keeps a callback's exception for the unit that scheduled it, as it does a queued callback's;
-        otherwise it ends the loop as an uncaught error and fails the run }
+        otherwise, after the report too (Test_Done), it ends the loop as an uncaught error and fails the run }
       A[2] := MkBool(JobErrorsToHost);
       if not CallValue(FireNextV, VUndefined, @A[0], 4, R) then Exit(False);
       if R = VTrue then Continue;
@@ -4553,38 +4776,71 @@ begin
       else Thrown := MakeError(ErrorProto, FailText);
     FailModuleEvaluationsSince(ModuleMark, Thrown);
   end;
-  DiscardEmbedderWork;
-  DiscardJobs;
-  DiscardRejections;
-  TakeJobErrors;
-  JobErrorDropsTimers := False;
-  if SameEngine(EventLoopRootedGen) then
-  begin
-    if IsObject(TimerQueue) then DiscardMapEntries(TimerQueue);
-    if IsObject(TimerHostTasks) then ArraySetLength(ObjOf(TimerHostTasks), 0);
-    if IsObject(TimerRearmed) then ArraySetLength(ObjOf(TimerRearmed), 0);
+  { the embedder's HasPending and Discard may raise: the engine's own work is discarded whatever they did, and the
+    exception goes on to the caller }
+  try
+    DiscardEmbedderWork;
+  finally
+    DiscardJobs;
+    DiscardRejections;
+    TakeJobErrors;
+    JobErrorDropsTimers := False;
+    JobErrorDropsFetchTasks := False;
+    if SameEngine(EventLoopRootedGen) then
+    begin
+      if IsObject(TimerQueue) then DiscardMapEntries(TimerQueue);
+      if IsObject(TimerHostTasks) then ArraySetLength(ObjOf(TimerHostTasks), 0);
+      if IsObject(TimerRearmed) then ArraySetLength(ObjOf(TimerRearmed), 0);
+    end;
+    DiscardFetches;
+    DiscardAsyncWaits;
+    DiscardWeakCleanup(WeakMark);
   end;
-  DiscardFetches;
-  DiscardAsyncWaits;
-  DiscardWeakCleanup(WeakMark);
 end;
 
-function RunTestSuites(var Json, Err: UnicodeString): Boolean;
-var A: array[0..0] of TValue; Report, R: TValue;
+function RunTestSuites(var Json, Err, Late: UnicodeString): Boolean;
+var A: array[0..0] of TValue; Report, R, Errors: TValue; SavedToHost: Boolean;
 begin
   ReportJson := ''; ReportErr := ''; ReportDone := False;
+  Late := '';
+  SavedToHost := JobErrorsToHost;
   if not GetV(TestApiV, AtomOf('report'), Report) then Exit(False);
   { report is read again from its root after the done function's allocation (a collection moves it) }
   PushRoot(Report);
   PushRoot(NewNativeFunction(Test_Done, 'done', 2));
   A[0] := RootAt(TempTop - 1);
   Report := RootAt(TempTop - 2);
-  Result := CallValue(Report, TestApiV, @A[0], 1, R) and RunEventLoopIn(True);
+  { restored however the loop ends, an embedder's exception included (Test_Done turns it off) }
+  try
+    Result := CallValue(Report, TestApiV, @A[0], 1, R) and RunEventLoopIn(True);
+  finally
+    JobErrorsToHost := SavedToHost;
+  end;
   PopRoots(2);
   if not Result then
   begin
-    Err := TakePendingString;
-    Exit;
+    { an uncaught error the work the tests left threw after the report: the report stands, and the error fails the
+      file as a late rejection does (ADR 0214). An abort's error is the run's. }
+    if not ReportDone or (AbortKind <> 0) then
+    begin
+      Err := TakePendingString;
+      Exit;
+    end;
+    Late := TakePendingString;
+    { a thrown value whose text is empty (throw "") still fails the file }
+    if Late = '' then Late := 'uncaught exception';
+  end
+  else if ReportDone then
+  begin
+    { a queued callback that threw after the last unit took its errors and before the report was done was recorded
+      for a unit that never came: the first one is the late error }
+    Errors := TakeJobErrors;
+    if IsObject(Errors) and (ArrayLen(ObjOf(Errors)) > 0) then
+    begin
+      Pending := ObjOf(Errors)^.Elements^.Data[0];
+      Late := TakePendingString;
+      if Late = '' then Late := 'uncaught exception';
+    end;
   end;
   if not ReportDone then Exit(False);
   Json := ReportJson;
@@ -4635,6 +4891,7 @@ end;
 function Bench_Forget(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
   TakeRejections(0);
+  DiscardRejectionTasks;
   Res := VUndefined;
   Result := True;
 end;
@@ -4793,6 +5050,8 @@ begin
   ReadPolicy := nil;
   MockModules.Free;
   MockModules := nil;
+  HoistFile := '';
+  HoistSource := '';
   ReportJson := '';
   ReportErr := '';
   ResolveCandidate := '';
@@ -4811,9 +5070,15 @@ initialization
   RegisterThreadvarCleanup(@GocciaHostAPIThreadvarCleanup);
   { a module load failure records the path its missing module resolved to }
   TakeLoadFailureResolved := @TakeResolveCandidate;
+  ModuleHostTaskHook := @RunModuleFetchTask;
   { SysUtils fills TrueBoolStrs and FalseBoolStrs on the first BoolToStr(B, True), without a lock: fill them here, on
     the main thread before any engine thread starts, so every later call only reads them }
   BoolToStr(True, True);
+  { the YAML and TOML parsers' CheckDataWork polls the run's limits (dataParse): a long parse stops at a spent
+    deadline, instruction budget or host abort, one unit per poll }
+  DataTreeGuards.CheckWork := @CheckNativeWork;
+  { RunHostLoop's checkpoint runs the promise rejection events' tasks too (ADR 0282) }
+  HostCheckpoint := @Checkpoint;
 finalization
   HostModulesDone;
   DoneCriticalSection(InfoJsonLock);

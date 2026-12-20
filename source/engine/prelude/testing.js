@@ -648,7 +648,10 @@
       if (strict && aKeys.length !== bKeys.length) return false;
       if (seen(pairs, a, b)) return true;
       if (both) {
-        // name and message compare as values, never stringified; cause and errors only when the expected side has them
+        // errors of different kinds by Object.prototype.toString never compare equal (a DOMException and an Error, as
+        // in Vitest's isErrorEqual); name and message compare as values, never stringified; cause and errors only when
+        // the expected side has them
+        if (apply(objectToString, a, []) !== apply(objectToString, b, [])) return false;
         if (!deepEqual(a.name, b.name, strict, pairs) || !deepEqual(a.message, b.message, strict, pairs)) return false;
         if (ObjectPrototypeHasOwnProperty(b, 'cause') && b.cause !== undefined &&
             (!ObjectPrototypeHasOwnProperty(a, 'cause') || !deepEqual(a.cause, b.cause, strict, pairs))) return false;
@@ -668,8 +671,20 @@
       return true;
     }
 
-    // toMatchObject: the expected shape describes a subset of the actual value's own keys
-    // a snapshot's property shape: inherited keys count too (Goccia's IsSnapshotPartialDeepEqual)
+    // toMatchObject: the expected shape describes a subset of the actual value's keys, own or inherited from a
+    // prototype other than Object.prototype (Vitest's and Jest's hasPropertyInObject), so an accessor a class or an
+    // interface defines on its prototype, such as DOMException's name, counts. As there, the walk goes through objects
+    // only: a function in the prototype chain ends it. A received function counts its own keys, as it did before the
+    // walk, and nothing it inherits (Vitest's helper would not look at a function at all)
+    const ObjectPrototype = Object.prototype;
+    function hasPropertyInObject(o, k) {
+      if (ObjectPrototypeHasOwnProperty(o, k)) return true;
+      if (typeof o === 'function') return false;
+      for (let p = ObjectGetPrototypeOf(o); p !== null && typeof p === 'object' && p !== ObjectPrototype; p = ObjectGetPrototypeOf(p))
+        if (ObjectPrototypeHasOwnProperty(p, k)) return true;
+      return false;
+    }
+    // a snapshot's property shape: every inherited key counts (Goccia's IsSnapshotPartialDeepEqual)
     const snapshotPartialEqual = (a, b) => partialEqual(a, b, newPairs(), true);
     function partialEqual(a, b, pairs, inherited) {
       // what a shape cannot describe a subset of compares in full: matchers, errors, Sets, Maps and typed arrays
@@ -693,7 +708,7 @@
         if (seen(pairs, a, b)) return true;
         for (let i = 0; i < keys.length; i++) {
           const k = keys[i];
-          if (!(inherited ? k in a : ObjectPrototypeHasOwnProperty(a, k)) || !partialEqual(a[k], b[k], pairs, inherited)) return false;
+          if (!(inherited ? k in a : hasPropertyInObject(a, k)) || !partialEqual(a[k], b[k], pairs, inherited)) return false;
         }
         return true;
       }
@@ -1658,12 +1673,26 @@
       if (work) work.discard();
       if (shared && shared.timers && shared.timers.discard) shared.timers.discard();
     }
+    // HTML's notification about what a unit left rejected, before the runner decides (ADR 0282): while a rejection
+    // waits to be notified about, only once the jobs the unit queued are drained, as a microtask checkpoint notifies
+    // only when its queue is empty, so a handler they attach fires nothing; then each rejection task and the jobs it
+    // queued, so a listener's exception, a rejection it makes and a handler it attaches from a job all count for the
+    // unit. Called only while one waits: awaiting it otherwise would add microtask turns at every unit's end and
+    // move the jobs those turns run into a unit that did not leave them, so a unit with none is decided as before
+    async function notifyRejections() {
+      let ran = false;
+      while (ran || work.rejectionsPending()) {
+        while (work.pendingJobs() > 0) await undefined;
+        ran = work.notify();
+      }
+    }
     // a unit (a hook list, a test): its error, else a rejection it left unhandled, else a queued job of it that threw
     async function runUnit(run) {
       const mark = work ? work.mark() : 0;
       let error = NONE;
       try { await run(); } catch (e) { error = e; }
       if (!work) return { error, rejection: NONE, jobError: NONE };
+      if (work.rejectionsPending()) await notifyRejections();
       const left = work.unhandled(work.take(mark));
       const jobErrors = work.jobErrors();
       return { error, rejection: left[0] ? left[1] : NONE, jobError: jobErrors.length > 0 ? jobErrors[0] : NONE };
@@ -1700,6 +1729,8 @@
       // what the describe bodies and the file's top level left: suite errors, and the tests still run
       if (work) {
         work.collected();
+        // what the describe bodies and the top level left rejected is notified about before any of it is decided
+        if (work.rejectionsPending()) await notifyRejections();
         const outside = work.jobErrors();
         for (let i = 0; i < outside.length; i++) {
           result.suiteErrors++;
@@ -1808,6 +1839,7 @@
           }
           // what the test left: a rejection with no handler, or a queued job that threw, fails it
           if (work) {
+            if (work.rejectionsPending()) await notifyRejections();
             const left = work.unhandled(work.take(testMark));
             const jobErrors = work.jobErrors();
             const hadFailure = detail !== null;

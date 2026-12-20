@@ -45,9 +45,9 @@ fi
 # compare a path with its normalized form
 temp_root="${TMPDIR:-/tmp}"
 # Both names are short, and a program's folder is its number in the run, not
-# its file name: a Windows program without long-path support cannot use a path
-# of 260 characters or more, and the package store's tests come within 40 of
-# that from the temp folder alone.
+# its file name: on a Windows system without long paths enabled a program
+# cannot use a path of 260 characters or more (#2904), and the package store's
+# tests come within 40 of that from the temp folder alone.
 base="$(mktemp -d "${temp_root%/}/goccia-ut.XXXXXX")" || exit 1
 trap 'chmod -R u+rwx "$base" 2>/dev/null; rm -rf "$base"' EXIT
 

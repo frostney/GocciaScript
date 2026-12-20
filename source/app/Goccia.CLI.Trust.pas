@@ -321,6 +321,7 @@ uses
   HostFileLock,
   JSONParser,
   NumericText,
+  ProcessEncoding,
   StringBuffer,
   TextEncoding,
 
@@ -1018,7 +1019,7 @@ end;
 
 function EnvironmentValue(const AName: string): string;
 begin
-  Result := SysUtils.GetEnvironmentVariable(AName);
+  Result := LocaleEnvironmentVariable(AName);
 end;
 
 class function TGocciaTrustStore.DefaultPath(

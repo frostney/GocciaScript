@@ -227,21 +227,38 @@ function HostRealPathKindOfError(const AErrorNumber: LongInt): THostRealPathKind
   for '' calls ResolveHostRealPath instead. }
 function CanonicalHostPath(const APath: string): string;
 
+{ True when this process may use a path of MAX_PATH (260) characters or more.
+  Always outside Windows. On Windows, when the program is long-path aware (its
+  manifest, WindowsManifest.res, which this unit links, says so) and the
+  system enables long paths (the LongPathsEnabled policy, Windows 10 1607 and
+  later): RtlAreLongPathsEnabled. }
+function HostLongPathsEnabled: Boolean;
+
+{ The length from which the host's file calls refuse a path: MAX_PATH (260)
+  on Windows without long paths (HostLongPathsEnabled); 0, no limit,
+  everywhere else. }
+function HostPathLengthLimit: Integer;
+
+{ '' when APath is shorter than ALimit characters, or ALimit is 0; otherwise
+  why APath is too long, naming it and its length. ALimit is
+  HostPathLengthLimit but where a test sets another. }
+function PathLengthProblem(const APath: string; const ALimit: Integer): string;
+
 { True when APath has no embedded NUL or unpaired UTF-16 surrogate. Use this
   for a path as written before canonicalization or expansion, where a
-  character the process code page lacks may disappear through a symbolic
+  character the locale's code page lacks may disappear through a symbolic
   link or `..` before anything reaches the host. }
 function HostPathIsWellFormed(const APath: string): Boolean;
 
 { True when APath is well-formed (HostPathIsWellFormed) and, on POSIX hosts,
-  the RTL's conversion to the process code page yields exactly APath's UTF-8
+  the RTL's conversion to the locale's code page yields exactly APath's UTF-8
   bytes. A path is judged by its UTF-8 bytes whatever the locale
   (CanonicalHostPath), while the RTL's file and library calls send the
   converted bytes, so only then is the file a call opens the one that was
   judged. A single-byte code page writes '?' for a character it lacks and
   one byte for a character it has, and UTF-8 may read those bytes as another
   name: under Latin-1 U+00C3 U+00A9 becomes C3 A9, the UTF-8 of U+00E9. So
-  while the process code page is not UTF-8 (ProcessEncoding: an ASCII,
+  while the locale's code page is not UTF-8 (ProcessEncoding: an ASCII,
   ISO-8859-1 or ISO-8859-15 locale) a path with any non-ASCII character is
   refused. Windows and the Lakon lane make no such conversion, and there
   this is HostPathIsWellFormed. }
@@ -298,14 +315,14 @@ type
 function ListHostDirectory(const ADirectory: string;
   out AEntries: THostDirectoryEntries): Boolean;
 
-{ AText, text the RTL decoded from host bytes through the process code page
-  (a command-line argument, the working directory, a path ExpandHostFileName
-  gave), as the UTF-8 reading of the bytes the RTL sends for it, in APath:
+{ AText, text decoded from host bytes through the locale's code page (a
+  command-line argument, which CLI.Parser decodes, the working directory, a
+  path ExpandHostFileName gave), as the UTF-8 reading of the bytes the RTL sends for it, in APath:
   under a UTF-8 code page AText itself, under ISO-8859-1 or ISO-8859-15,
   where each byte is one character, the UTF-8 reading of the bytes the
   argument had. False, with APath '', when those bytes are not UTF-8. An
-  ASCII code page has already replaced each byte above 7F with `?`, which
-  stays. Windows and the WebAssembly builds make no such conversion, and
+  ASCII code page has already replaced each byte above 7F with U+FFFD, which
+  it sends as `?`. Windows and the WebAssembly builds make no such conversion, and
   there APath is AText. }
 function HostPathFromCodePageText(const AText: string;
   out APath: string): Boolean;
@@ -464,6 +481,12 @@ function RemoveHostTreeBeneath(const ARoot, ARelativePath: string;
   POSIX modes, or the file cannot be examined. }
 function TryHostFileMode(const APath: string; out AMode: Cardinal): Boolean;
 
+{ The system's temporary directory (SysUtils.GetTempDir(False)) as text: on
+  Linux and macOS TMPDIR's bytes are in the locale's code page
+  (ProcessEncoding.TextFromLocaleBytes), where GetTempDir's text would be read
+  as UTF-8. }
+function HostTempDirectory: string;
+
 implementation
 
 uses
@@ -471,6 +494,12 @@ uses
   OSErrors,
   ProcessEncoding,
   TextEncoding;
+
+{ the application manifest that declares every program long-path aware
+  (scripts/generate-windows-manifest.js) }
+{$IFDEF MSWINDOWS}
+{$R WindowsManifest.res}
+{$ENDIF}
 
 {$IFDEF MSWINDOWS}
 const
@@ -1073,6 +1102,54 @@ begin
   if Pos(#0, APath) > 0 then
     Exit(False);
   Result := TryEncodeUTF8(APath, AUTF8Bytes, ErrorOffset);
+end;
+
+{$IFDEF MSWINDOWS}
+type
+  TRtlAreLongPathsEnabled = function: ByteBool; stdcall;
+
+const
+  { MAX_PATH counts the terminating NUL }
+  WINDOWS_MAX_PATH = 260;
+{$ENDIF}
+
+function HostLongPathsEnabled: Boolean;
+{$IFDEF MSWINDOWS}
+var
+  Probe: TRtlAreLongPathsEnabled;
+begin
+  { absent before Windows 10 1607, which has no long paths for a program; it reads a flag the process set at start }
+  Probe := TRtlAreLongPathsEnabled(GetProcAddress(GetModuleHandle('ntdll.dll'), 'RtlAreLongPathsEnabled'));
+  Result := Assigned(Probe) and Probe();
+end;
+{$ELSE}
+begin
+  Result := True;
+end;
+{$ENDIF}
+
+function HostPathLengthLimit: Integer;
+begin
+  Result := 0;
+  {$IFDEF MSWINDOWS}
+  if not HostLongPathsEnabled then
+    Result := WINDOWS_MAX_PATH;
+  {$ENDIF}
+end;
+
+function PathLengthProblem(const APath: string; const ALimit: Integer): string;
+begin
+  Result := '';
+  { appended rather than formatted: Format passes a string argument through
+    the system code page }
+  if (ALimit > 0) and (Length(APath) >= ALimit) then
+  begin
+    Result := APath + ' is ' + IntToStr(Length(APath)) + ' characters long; ' +
+      'this system takes paths of at most ' + IntToStr(ALimit - 1) + ' characters';
+    {$IFDEF MSWINDOWS}
+    Result := Result + ' unless long paths are enabled (the LongPathsEnabled policy)';
+    {$ENDIF}
+  end;
 end;
 
 function HostPathIsWellFormed(const APath: string): Boolean;
@@ -2139,7 +2216,8 @@ begin
       begin
         if not DirectoryExists(Path) and not CreateDir(Path) then
         begin
-          AError := 'cannot create ' + Path;
+          { the reason the system gave, read before any other call }
+          AError := 'cannot create ' + Path + ' (' + LastOSErrorMessage + ')';
           Exit;
         end;
         if HostPathIsSymlink(Path) or not DirectoryExists(Path) then
@@ -2648,5 +2726,16 @@ begin
   Result := False;
 end;
 {$IFEND}
+
+function HostTempDirectory: string;
+begin
+  {$IFDEF UNIX}
+  { GetTempDir gives TMPDIR's bytes as an AnsiString, which the cast keeps as
+    they are }
+  Result := TextFromLocaleBytes(RawByteString(GetTempDir(False)));
+  {$ELSE}
+  Result := GetTempDir(False);
+  {$ENDIF}
+end;
 
 end.

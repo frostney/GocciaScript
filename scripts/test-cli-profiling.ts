@@ -99,6 +99,7 @@ const COMPILE_COUNTERS = [
   "localListScans", "parameterNameProbes", "bindingNameLookups",
   "bindingNameProbes", "directEvalRecordProbes", "typeArgumentProbeTokens",
   "arrowProbeTokens", "parameterInitializerVisits", "parameterInitializerSourceChecks",
+  "moduleNameLookups", "moduleNameProbes",
 ];
 
 /** --profile=compile: one record per source function and file, parse and
@@ -251,18 +252,37 @@ export function verifyCompileCounterGrowth(): void {
         "console.log(chain(1), params(1), pattern(), outer(1)(), sw(1));",
       ].join("\n");
     };
+    // A module's names are searched as it is collected and linked, which a
+    // Script never does: a module of n exports that imports n names from one
+    // of n exports counts the module-name lookups.
+    const moduleShapes = (n: number): Record<string, string> => {
+      const range = Array.from({ length: n }, (_, i) => i);
+      return {
+        [`module-dep-${n}.mjs`]: range.map((i) => `export const d${i} = ${i};`).join("\n"),
+        [`module-shapes-${n}.mjs`]: [
+          `import { ${range.map((i) => `d${i}`).join(", ")} } from "./module-dep-${n}.mjs";`,
+          ...range.map((i) => `export const m${i} = d${i};`),
+          "console.log(m0);",
+        ].join("\n"),
+      };
+    };
     const totals: Record<string, number>[] = [];
     // Every size keeps more than 64 locals in a scope, past the point where
     // lookups switch from a scan to a hashed index.
     for (const n of [80, 160, 320]) {
-      const source = join(tmp, `shapes-${n}.js`);
-      const output = join(tmp, `shapes-${n}.json`);
-      writeFileSync(source, shapes(n));
-      const proc = Bun.spawnSync([resolve(RUNNER), source, "--profile=compile", `--profile-output=${output}`],
-        { stdout: "pipe", stderr: "pipe", timeout: 120_000 });
-      if (proc.exitCode !== 0)
-        throw new Error(`counter shapes exited ${proc.exitCode}: ${proc.stderr.toString()}`);
-      totals.push(JSON.parse(readFileSync(output, "utf-8")).compile.counters);
+      writeFileSync(join(tmp, `shapes-${n}.js`), shapes(n));
+      for (const [name, text] of Object.entries(moduleShapes(n))) writeFileSync(join(tmp, name), text);
+      const total: Record<string, number> = {};
+      for (const base of [`shapes-${n}.js`, `module-shapes-${n}.mjs`]) {
+        const output = join(tmp, `${base}.json`);
+        const proc = Bun.spawnSync([resolve(RUNNER), join(tmp, base), "--profile=compile", `--profile-output=${output}`],
+          { stdout: "pipe", stderr: "pipe", timeout: 120_000 });
+        if (proc.exitCode !== 0)
+          throw new Error(`counter shapes (${base}) exited ${proc.exitCode}: ${proc.stderr.toString()}`);
+        const counters: Record<string, number> = JSON.parse(readFileSync(output, "utf-8")).compile.counters;
+        for (const counter of COMPILE_COUNTERS) total[counter] = (total[counter] ?? 0) + counters[counter];
+      }
+      totals.push(total);
     }
     for (const counter of COMPILE_COUNTERS) {
       const [small, medium, large] = totals.map((total) => total[counter]);
@@ -354,6 +374,149 @@ export function verifyTypeArgumentProbeBound(): void {
       if (!(short > 0) || long > short * 2.5)
         throw new Error(`a chain of "${link}" ending in "${tail}${closing}" (.${extension}) must cost probe tokens in proportion to its length: ${short} at 1000 links, ${long} at 2000`);
     }
+  } finally {
+    clean(tmp);
+  }
+}
+
+/** A module's names cost lookups in proportion to their count (#3001). Each
+ * import, each export, each name of an export list, each exported local and
+ * each name a namespace gathers was once found by walking the names before
+ * it, so a module of n names compared n * n / 2 of them and its load grew
+ * with the square of n. From 16 names on they are found through a table.
+ * `moduleNameLookups` counts the searches and `moduleNameProbes` the names
+ * each compared. Each shape is loaded at two sizes, the second twice the
+ * first: linear work doubles the probes and a walk quadruples them. Each
+ * also prints what it read, so the table answers the binding the walk did. */
+export function verifyModuleNameLookupBound(): void {
+  const tmp = mkdtemp("goccia-module-names-");
+  try {
+    type Shape = { what: string; files: (n: number) => Record<string, string>; expected: (n: number) => string };
+    const range = (n: number): number[] => Array.from({ length: n }, (_, i) => i);
+    const exportsOf = (n: number): string => range(n).map((i) => `export const k${i} = ${i};`).join("\n");
+    const shapes: Shape[] = [
+      {
+        what: "a module of n exported constants",
+        files: (n) => ({ "main.mjs": `${exportsOf(n)}\nconsole.log(k${n - 1});\n` }),
+        expected: (n) => `${n - 1}`,
+      },
+      {
+        what: "an export list of n names, one of them imported",
+        files: (n) => ({
+          "list.mjs": `${range(n).map((i) => `const k${i} = ${i};`).join("\n")}\nexport { ${range(n).map((i) => `k${i}`).join(", ")} };\n`,
+          "main.mjs": `import { k${n - 1} } from "./list.mjs";\nconsole.log(k${n - 1});\n`,
+        }),
+        expected: (n) => `${n - 1}`,
+      },
+      {
+        what: "an import list of n names",
+        files: (n) => ({
+          "dep.mjs": `${exportsOf(n)}\n`,
+          "main.mjs": `import { ${range(n).map((i) => `k${i}`).join(", ")} } from "./dep.mjs";\nconsole.log(k0 + k${n - 1});\n`,
+        }),
+        expected: (n) => `${n - 1}`,
+      },
+      {
+        what: "n names re-exported by name",
+        files: (n) => ({
+          "dep.mjs": `${exportsOf(n)}\n`,
+          "middle.mjs": `export { ${range(n).map((i) => `k${i}`).join(", ")} } from "./dep.mjs";\n`,
+          "main.mjs": `import { k${n - 1} } from "./middle.mjs";\nimport * as all from "./middle.mjs";\nconsole.log(k${n - 1}, Object.keys(all).length);\n`,
+        }),
+        expected: (n) => `${n - 1} ${n}`,
+      },
+      {
+        what: "export * of a module of n exports, read as a namespace",
+        files: (n) => ({
+          "dep.mjs": `${exportsOf(n)}\n`,
+          "star.mjs": 'export * from "./dep.mjs";\nexport const own = "own";\n',
+          "main.mjs": `import * as all from "./star.mjs";\nconsole.log(all.k${n - 1}, all.own, Object.keys(all).length);\n`,
+        }),
+        expected: (n) => `${n - 1} own ${n + 1}`,
+      },
+      {
+        what: "a namespace of a JSON module of n keys",
+        files: (n) => ({
+          "keys.json": `{${range(n).map((i) => `"k${i}": ${i}`).join(", ")}}\n`,
+          "main.mjs": `import * as data from "./keys.json";\nimport { k${n - 1} } from "./keys.json";\nconsole.log(data.k${n - 1}, k${n - 1}, Object.keys(data).length);\n`,
+        }),
+        expected: (n) => `${n - 1} ${n - 1} ${n + 1}`,
+      },
+    ];
+    for (const [index, shape] of shapes.entries()) {
+      const [short, long] = [1000, 2000].map((n) => {
+        const dir = join(tmp, `shape-${index}-${n}`);
+        mkdirSync(dir);
+        for (const [name, text] of Object.entries(shape.files(n))) writeFileSync(join(dir, name), text);
+        const output = join(dir, "profile.json");
+        const proc = Bun.spawnSync([resolve(RUNNER), join(dir, "main.mjs"), "--profile=compile", `--profile-output=${output}`],
+          { stdout: "pipe", stderr: "pipe", timeout: 120_000 });
+        const first = proc.stdout.toString().split(/\r?\n/)[0];
+        if (proc.exitCode !== 0 || first !== shape.expected(n))
+          throw new Error(`${shape.what} (n = ${n}) must print ${shape.expected(n)}, got exit ${proc.exitCode} and ${JSON.stringify(first)}: ${proc.stderr.toString()}`);
+        const counters: Record<string, number> = JSON.parse(readFileSync(output, "utf-8")).compile.counters;
+        return { lookups: counters.moduleNameLookups, probes: counters.moduleNameProbes };
+      });
+      if (!(short.lookups >= 1000) || long.lookups < short.lookups * 1.8)
+        throw new Error(`${shape.what} must count a lookup for each of its names: ${short.lookups} at 1000 names, ${long.lookups} at 2000`);
+      if (!(short.probes > 0) || long.probes > short.probes * 2.5)
+        throw new Error(`${shape.what} must compare names in proportion to their count: ${short.probes} probes at 1000 names, ${long.probes} at 2000`);
+    }
+    // A module with more bindings than a function can hold is refused as it
+    // was, and after comparing names in proportion to their count: a walk
+    // compares 4,355,934,000 names of this module (n * (n - 1)) before the
+    // refusal.
+    const over = 66_000;
+    const dir = join(tmp, "over-the-limit");
+    mkdirSync(dir);
+    writeFileSync(join(dir, "main.mjs"), `${exportsOf(over)}\nconsole.log(k0);\n`);
+    const output = join(dir, "profile.json");
+    const proc = Bun.spawnSync([resolve(RUNNER), join(dir, "main.mjs"), "--profile=compile", `--profile-output=${output}`],
+      { stdout: "pipe", stderr: "pipe", timeout: 120_000 });
+    const text = proc.stdout.toString() + proc.stderr.toString();
+    if (proc.exitCode !== 1 || !text.includes("SyntaxError: Too many local bindings in one function: more than 65535"))
+      throw new Error(`a module of ${over} exported constants must be refused for its binding count, got exit ${proc.exitCode}: ${text.slice(0, 300)}`);
+    const refused: Record<string, number> = JSON.parse(readFileSync(output, "utf-8")).compile.counters;
+    if (!(refused.moduleNameProbes > 0) || refused.moduleNameProbes > over * 4)
+      throw new Error(`a module of ${over} exported constants must be refused after comparing names in proportion to their count, got ${refused.moduleNameProbes} probes`);
+    // Where the lookups are recorded, in one fixed program: the searches of a
+    // module's collection are in its `<module>` record, the two searches at
+    // each read of an imported name in the record of the function that holds
+    // the read, and the loader's searches in the totals only.
+    const placed = join(tmp, "placement");
+    mkdirSync(placed);
+    writeFileSync(join(placed, "dep.mjs"), "export const a = 1;\nexport const b = 2;\n");
+    writeFileSync(join(placed, "main.mjs"), 'import { a, b } from "./dep.mjs";\nconst f = () => a + a;\nconst g = () => b;\nconsole.log(f() + g());\n');
+    const placedOutput = join(placed, "profile.json");
+    const placedProc = Bun.spawnSync([resolve(RUNNER), join(placed, "main.mjs"), "--profile=compile", `--profile-output=${placedOutput}`],
+      { stdout: "pipe", stderr: "pipe", timeout: 120_000 });
+    if (placedProc.exitCode !== 0 || placedProc.stdout.toString().split(/\r?\n/)[0] !== "4")
+      throw new Error(`the placement program must print 4, got exit ${placedProc.exitCode}: ${placedProc.stdout.toString().slice(0, 200)}${placedProc.stderr.toString().slice(0, 200)}`);
+    const profile = JSON.parse(readFileSync(placedOutput, "utf-8")).compile;
+    type FunctionRecord = { name: string; sourceFile: string; counters: Record<string, number> };
+    const records: FunctionRecord[] = profile.functions;
+    const lookupsOf = (name: string, file: string): number => {
+      const found = records.filter((record) => record.name === name && record.sourceFile.endsWith(file) && record.counters.moduleNameLookups > 0);
+      if (found.length !== 1)
+        throw new Error(`the placement profile must hold one record of ${name} in ${file} with module-name lookups, got ${found.length}`);
+      return found[0].counters.moduleNameLookups;
+    };
+    const got = {
+      f: lookupsOf("f", "main.mjs"),
+      g: lookupsOf("g", "main.mjs"),
+      main: lookupsOf("<module>", "main.mjs"),
+      dep: lookupsOf("<module>", "dep.mjs"),
+    };
+    // f reads a twice and g reads b once, two searches each; main.mjs adds two
+    // imports and names console, which no scope declares; dep.mjs adds two
+    // exports, three searches each
+    const want = { f: 4, g: 2, main: 3, dep: 6 };
+    if (JSON.stringify(got) !== JSON.stringify(want))
+      throw new Error(`module-name lookups must be recorded where the code that made them is: expected ${JSON.stringify(want)}, got ${JSON.stringify(got)}`);
+    const recorded = records.reduce((sum, record) => sum + (record.counters.moduleNameLookups ?? 0), 0);
+    const total: number = profile.counters.moduleNameLookups;
+    if (recorded !== want.f + want.g + want.main + want.dep || !(total > recorded))
+      throw new Error(`the loader's module-name lookups must be in the totals only: the records hold ${recorded}, the totals ${total}`);
   } finally {
     clean(tmp);
   }
@@ -676,6 +839,8 @@ if (import.meta.main) {
   console.log("Type argument probe checks passed (a chain of '<' costs probe tokens in proportion to its length).");
   verifyArrowProbeBound();
   console.log("Arrow probe checks passed (nested arrow parameter groups cost probe tokens in proportion to their size).");
+  verifyModuleNameLookupBound();
+  console.log("Module name lookup checks passed (a module's names cost lookups in proportion to their count).");
   verifyDirectoryProfiles();
   console.log("Directory profiling checks passed (all modes, aggregation, determinism, failures, flame export).");
   verifyRecursiveTotals();

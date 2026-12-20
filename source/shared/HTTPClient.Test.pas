@@ -2712,8 +2712,8 @@ var
   Redirect: RawByteString;
   Marker: Integer;
 begin
-  { the two bytes are put in place, not concatenated: a concatenation converts
-    them through the process's code page, which under the C locale is ASCII }
+  { the two bytes are put in place, not concatenated: a concatenation can
+    convert them through the system code page, whose UTF-8 they are not }
   Redirect := 'HTTP/1.1 307 Temporary Redirect'#13#10 +
     'Location: http://b__cher.example/x'#13#10 +
     'Content-Length: 0'#13#10'Connection: close'#13#10#13#10;

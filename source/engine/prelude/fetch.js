@@ -31,11 +31,11 @@
   const DateNow = Date.now;
   const ArrayPrototypeSort = uncurryThis(Array.prototype.sort);
   const ObjectPrototypeHasOwnProperty = uncurryThis(Object.prototype.hasOwnProperty);
-  const RegExpPrototypeExec = uncurryThis(RegExp.prototype.exec);
+  // RegExp.prototype.exec that leaves RegExp.$1, lastMatch and the others as the script's last match set them (#2649)
+  const RegExpPrototypeExec = n.regexpExec;
   const MapPrototypeForEach = uncurryThis(Map.prototype.forEach);
   const promiseResolve = Promise.resolve, promiseReject = Promise.reject;
   const PromiseResolve = (v) => apply(promiseResolve, Promise, [v]), PromiseReject = (e) => apply(promiseReject, Promise, [e]);
-  const queueMicrotaskFn = G.queueMicrotask;
   const ObjectGetPrototypeOf = Object.getPrototypeOf, ObjectSetPrototypeOf = Object.setPrototypeOf;
   const TAP = ObjectGetPrototypeOf(Uint8Array.prototype), DVP = DataView.prototype;
   const TypedArrayPrototypeSet = uncurryThis(TAP.set);
@@ -364,8 +364,8 @@
       return a === 0 && b === v.length ? v : StringPrototypeSlice(v, a, b);
     };
     // Web IDL ByteString: ToString (a Symbol is a TypeError), then every code unit at most U+00FF. The scan is the
-    // native RegExp's, as a loop in the prelude makes a large header value slow: a valid value finds no match, which
-    // leaves the script's RegExp.$1 and lastMatch alone; only a value refused anyway records one (#2649)
+    // native RegExp's, as a loop in the prelude makes a large header value slow; its match leaves the script's
+    // RegExp.$1 and lastMatch alone (n.regexpExec, #2649)
     const NON_BYTE = /[^\x00-\xff]/;
     const byteString = (v, what) => {
       if (typeof v === 'symbol') throw new TypeError(`Failed to ${what}: a Symbol cannot be converted to a ByteString`);
@@ -751,8 +751,8 @@
     // ---------------- data: URLs ----------------
     // WHATWG Fetch, the data: URL processor, and the MIME type parser and serializer of WHATWG MIME Sniffing
     const isASCIISpace = (c) => c === '\t' || c === '\n' || c === '\f' || c === '\r' || c === ' ';
-    // The checks below loop over code units rather than run a RegExp, whose match would replace the script's
-    // RegExp.$1 and lastMatch.
+    // The checks below loop over code units. A RegExp added here must run on n.regexpExec, which leaves the script's
+    // RegExp.$1 and lastMatch alone (#2649).
     const TOKEN_PUNCTUATION = "!#$%&'*+-.^_`|~";
     const isTokenChar = (c) => {
       if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) return true;
@@ -924,6 +924,16 @@
     // a signal rejecting with its reason inside abort(), before the abort event. A data: URL is answered here; the
     // other requests run on host workers, and the event loop settles them through settle below.
     const pendingFetches = new MapCtor();   // id -> { resolve, reject, signal }
+    // WHATWG Fetch, queue a fetch task: the tasks of the requests answered here (a data: URL's response), which the
+    // event loop runs one at a time, each followed by the microtasks it queued, before it waits on any host work
+    // (Goccia.Fetch's FetchTaskPending), so they wait on no network request
+    const fetchTasks = [];
+    // the test runner's drain (timers.js drainTest): whether a fetch task waits, and a promise a task queued behind
+    // the waiting ones resolves, so the tasks a test left run before it ends without waiting on the network
+    shared.fetchTasks = {
+      pending: () => fetchTasks.length > 0,
+      settled: () => new Promise((resolve) => { append(fetchTasks, resolve); }),
+    };
     const onFetchAbort = (id) => () => {
       const pending = apply(getPending, pendingFetches, [id]);
       if (pending === undefined) return;
@@ -999,15 +1009,16 @@
           const take = () => { const p = { resolve: pending.resolve, reject: pending.reject }; pending.resolve = null; pending.reject = null; return p; };
           // an abort algorithm, as for a network request: an abort before the response comes rejects inside abort()
           if (signal !== null) shared.onAbort(signal, () => { if (pending.reject !== null) take().reject(shared.abortReason(signal)); });
-          // the response comes in a microtask after the call, so the caller's code after fetch() can still abort it;
-          // a network response's wait is not added, as nothing is read from the network
-          apply(queueMicrotaskFn, G, [() => {
+          // the response comes in a fetch task (WHATWG Fetch, fetch response handover), after the microtasks, so the
+          // caller's code after fetch() and its awaits can still abort it; a network response's wait is not added,
+          // as nothing is read from the network
+          append(fetchTasks, () => {
             if (pending.resolve === null) return;
             const p = take();
             let response;
             try { response = dataResponse(dataURL, method); } catch (error) { p.reject(error); return; }
             p.resolve(response);
-          }]);
+          });
         });
       }
       return new Promise((resolve, reject) => {
@@ -1021,7 +1032,8 @@
       });
     } }.fetch;
     // kind 0: a response; 1: a rejection; 2: a signal deadline passed (every timeout signal past it aborts);
-    // 3: nothing (the run's interrupt ends the run at this call)
+    // 3: nothing (the run's interrupt ends the run at this call). fetchTasks: Goccia.Fetch's RunFetchTask takes each
+    // task from the front and calls it
     n.fetchRegister((id, kind, a, b, c, d, e, f) => {
       if (kind === 3) return;
       if (kind === 2) {
@@ -1040,7 +1052,7 @@
       try { response = makeResponse(a, b, c, d === null ? null : new Uint8Array(d), e, f); }
       catch (error) { p.reject(error); return; }
       p.resolve(response);
-    }, pendingFetches);
+    }, pendingFetches, fetchTasks);
     lazy.resolve(G, 'Headers', Headers);
     lazy.resolve(G, 'Response', Response);
     lazy.resolve(G, 'fetch', fetch);

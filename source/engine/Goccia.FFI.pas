@@ -1716,7 +1716,7 @@ begin
   if not Allowed then Exit(Deny(Detail, NOT_COVERED_REASON));
   if not AuditOpen(True, LibPath, 'the ffi capability covers this library') then Exit(False);
   { Refuse a path as written that is not well-formed (embedded NUL or unpaired surrogate) or a resolved path whose
-    conversion to the process code page is not byte for byte the UTF-8 that was judged above
+    conversion to the locale's code page is not byte for byte the UTF-8 that was judged above
     (HostPathSurvivesEncoding), so the loader never opens a different file than the one judged. The error says
     which (HostPathRefusal): the name it shows may be that of a file that exists. }
   PathRefusal := HostPathRefusal(RawLoadPath, LoadPath);

@@ -68,6 +68,7 @@ uses
   Classes,
   SysUtils,
 
+  ProcessEncoding,
   TextEncoding,
   TextSemantics,
 
@@ -1099,7 +1100,7 @@ begin
   I := 1;
   while I <= ParamCount do
   begin
-    Arg := ParamStr(I);
+    Arg := LocaleParamStr(I);
     if (Arg = '--verbose') or (Arg = '-v') then
       GVerbose := True
     else if Arg = '--self-test-fault' then
@@ -1119,7 +1120,7 @@ begin
       if I < ParamCount then
       begin
         Inc(I);
-        SeedDirectory := ParamStr(I);
+        SeedDirectory := LocaleParamStr(I);
       end;
     end
     else if (Arg = '--help') or (Arg = '-h') then

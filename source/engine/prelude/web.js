@@ -37,7 +37,8 @@
   const lazy = n.lazy, force = lazy.force;
   const uncurryThis = Function.prototype.bind.bind(Function.prototype.call);
   const StringPrototypeCharCodeAt = uncurryThis(String.prototype.charCodeAt), StringPrototypeSlice = uncurryThis(String.prototype.slice);
-  const RegExpPrototypeExec = uncurryThis(RegExp.prototype.exec);
+  // RegExp.prototype.exec that leaves RegExp.$1, lastMatch and the others as the script's last match set them (#2649)
+  const RegExpPrototypeExec = n.regexpExec;
   const ObjectPrototypeHasOwnProperty = uncurryThis(Object.prototype.hasOwnProperty);
   const MapPrototypeHas = uncurryThis(Map.prototype.has), MapPrototypeGet = uncurryThis(Map.prototype.get);
   const MapPrototypeSet = uncurryThis(Map.prototype.set);
@@ -158,12 +159,13 @@
       return String(v);
     };
     // returns the object it is given, so super(o) in a class that extends it makes o the instance: DOMException's
-    // private fields and own properties land on the error object newError made, the one with [[ErrorData]]
+    // private fields land on the error object newError made, the one with [[ErrorData]]
     class Stamp { constructor(o) { return o; } }
     let domExceptionName, domExceptionMessage;
     // Web IDL §3.14.1 / §4.4: an Error by both its prototype chain (%Error.prototype%, §3.7.3) and [[ErrorData]]
-    // (so Error.isError holds), with prototype getters for name, message and code, own enumerable copies, and a stack
-    // whose first line is built from name and message, followed by the engine's captured frames. Public construction
+    // (so Error.isError holds), with name, message and code only as the prototype's getters (readonly attributes: an
+    // instance has no own property for them), and a stack whose first line is built from name and message, followed by
+    // the engine's captured frames. Public construction
     // goes through DOMExceptionCtor so arguments convert before NewTarget.prototype is read (Web IDL §3.7.1 / §3.6);
     // internal construction goes through makeDOMException with already-converted strings.
     class DOMException extends Stamp {
@@ -177,11 +179,6 @@
         super(new DOMBrand(makeError(DOMExceptionProto, name, message)));
         this.#name = name;
         this.#message = message;
-        // GocciaScript keeps name, message and code as own enumerable properties alongside the prototype getters
-        const code = CODES[name];
-        CreateDataPropertyOrThrow(this, 'name', name);
-        CreateDataPropertyOrThrow(this, 'message', message);
-        CreateDataPropertyOrThrow(this, 'code', code === undefined ? 0 : code);
       }
       get name() {
         if (this === null || typeof this !== 'object' || !(#name in this)) throw new TypeError('DOMException.prototype.name: not a DOMException');

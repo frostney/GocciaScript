@@ -15,14 +15,29 @@ describe("DOMException.prototype.name", () => {
     expect(desc.get.length).toBe(0);
   });
 
-  test("returns the constructed name after own name is reassigned", () => {
+  test("is not an own property of an instance", () => {
     const e = new DOMException("original", "AbortError");
-    e.name = "ChangedName";
+    expect(Object.getOwnPropertyDescriptor(e, "name")).toBeUndefined();
+    expect(Object.hasOwn(e, "name")).toBe(false);
+    expect(e.name).toBe("AbortError");
+  });
+
+  test("throws TypeError on assignment, as the getter has no setter", () => {
+    const e = new DOMException("original", "AbortError");
+    expect(() => { e.name = "ChangedName"; }).toThrow(TypeError);
+    expect(Object.hasOwn(e, "name")).toBe(false);
+    expect(e.name).toBe("AbortError");
+  });
+
+  test("returns the constructed name when an own name property shadows it", () => {
+    const e = new DOMException("original", "AbortError");
+    Object.defineProperty(e, "name", { value: "ChangedName", writable: true, enumerable: true, configurable: true });
+    expect(e.name).toBe("ChangedName");
     const nameGetter = Object.getOwnPropertyDescriptor(DOMException.prototype, "name").get;
     expect(nameGetter.call(e)).toBe("AbortError");
   });
 
-  test("returns the constructed name after own name is deleted", () => {
+  test("returns the constructed name after delete e.name, which removes nothing", () => {
     const e = new DOMException("original", "AbortError");
     delete e.name;
     expect(e.name).toBe("AbortError");

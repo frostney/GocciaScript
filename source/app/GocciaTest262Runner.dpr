@@ -25,7 +25,10 @@ uses
   ConsoleStreams,
   FileUtils,
   GlobBraces,
+  HostOutputFiles,
+  ProcessEncoding,
   StandardInput,
+  StringBuffer,
   TextSemantics,
   TimingUtils,
 
@@ -544,7 +547,7 @@ var
       Inc(I);
       if I > ParamCount then
         raise TCLIUsageError.Create(AName + ' requires a value');
-      Result := ParamStr(I);
+      Result := LocaleParamStr(I);
     end;
     if Result = '' then
       raise TCLIUsageError.Create(AName + ' requires a value');
@@ -597,7 +600,7 @@ begin
   I := 1;
   while I <= ParamCount do
   begin
-    Argument := ParamStr(I);
+    Argument := LocaleParamStr(I);
     RejectUnsupportedSettingArgument(Argument, TEST262_PROGRAM_NAME,
       [grsTimeout, grsMaxMemory]);
     for FlagIndex := Low(TEST262_BOOLEAN_FLAGS) to High(TEST262_BOOLEAN_FLAGS) do
@@ -1453,7 +1456,7 @@ end;
 { The result file of the worker in ASlot }
 function TTest262App.WorkerResultPath(const ASlot: Integer): string;
 begin
-  Result := IncludeTrailingPathDelimiter(GetTempDir(False)) +
+  Result := IncludeTrailingPathDelimiter(HostTempDirectory) +
     Format('goccia-test262-%d-%d.result', [GetProcessID, ASlot]);
 end;
 
@@ -1678,7 +1681,7 @@ var
   WaitMilliseconds, LeftMilliseconds: Int64;
   {$ENDIF}
 begin
-  Executable := ExpandFileName(ParamStr(0));
+  Executable := ExpandFileName(LocaleParamStr(0));
   { one null device for every worker's output, opened here: TProcess's iotNull opens it per worker with a lock
     (FileOpen on POSIX takes an exclusive flock for reading) that each worker would hold for its whole life, so only
     one could start at a time }
@@ -2049,7 +2052,9 @@ var
   DurationSeconds: Double;
   I: Integer;
   Index: Integer;
-  Lines: TStringList;
+  { the report's lines: a TStringList would hold them as AnsiStrings, which lose a lone surrogate }
+  Lines: TList<string>;
+  ReportText: TStringBuffer;
   ModeCounts: TTest262ModeCounts;
   ReportedCategories: TStringList;
   Test262SHA: string;
@@ -2059,7 +2064,7 @@ begin
     Exit;
   ForceDirectories(ExtractFileDir(FOptions.OutputPath));
   Categories := TStringList.Create;
-  Lines := TStringList.Create;
+  Lines := TList<string>.Create;
   ReportedCategories := TStringList.Create;
   try
     Categories.StrictDelimiter := True;
@@ -2184,7 +2189,10 @@ begin
       Lines.Add('  }');
     end;
     Lines.Add('}');
-    Lines.SaveToFile(FOptions.OutputPath);
+    ReportText := TStringBuffer.Create;
+    for I := 0 to Lines.Count - 1 do
+      ReportText.AppendLine(Lines[I]);
+    WriteHostOutputText(FOptions.OutputPath, ReportText.ToString);
   finally
     ReportedCategories.Free;
     Lines.Free;
@@ -2255,7 +2263,7 @@ begin
     ProbePath := IncludeTrailingPathDelimiter(GetCurrentDir) +
       Format('.goccia-test262-host-eval-%d.mjs', [GetProcessID])
   else
-    ProbePath := IncludeTrailingPathDelimiter(GetTempDir(False)) +
+    ProbePath := IncludeTrailingPathDelimiter(HostTempDirectory) +
       Format('goccia-test262-host-eval-%d.js', [GetProcessID]);
   WriteUTF8FileText(ProbePath, Source);
   try

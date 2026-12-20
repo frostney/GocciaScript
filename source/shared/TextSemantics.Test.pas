@@ -28,8 +28,11 @@ type
     procedure TestTextLineHelpersPreserveUnicode;
     procedure TestSourceLinesKeepNonASCIILinesBesideASCIIOnes;
     procedure TestNewlineNormalization;
+    procedure TestSteppedNewlineNormalization;
     procedure TestSourceTextFallsBackAfterMutation;
     procedure TestUTF8ConversionsRoundTripASCIIAndNonASCII;
+    procedure TestSourceLineTextComesFromTheText;
+    procedure TestLFToNativeLineBreaks;
   public
     procedure SetupTests; override;
   end;
@@ -64,10 +67,16 @@ begin
     TestSourceLinesKeepNonASCIILinesBesideASCIIOnes);
   Test('Newline normalization rewrites CR and CRLF and nothing else',
     TestNewlineNormalization);
+  Test('Newline normalization with a step gives what it gives without one',
+    TestSteppedNewlineNormalization);
   Test('Preserved source text falls back after line-list mutation',
     TestSourceTextFallsBackAfterMutation);
   Test('UTF-8 conversions round-trip ASCII and non-ASCII text',
     TestUTF8ConversionsRoundTripASCIIAndNonASCII);
+  Test('A source line comes from the kept text, split as the list was',
+    TestSourceLineTextComesFromTheText);
+  Test('LFToNativeLineBreaks gives each LF the platform line break',
+    TestLFToNativeLineBreaks);
 end;
 
 procedure TTextSemanticsTests.TestTrimECMAScriptWhitespace;
@@ -436,6 +445,46 @@ begin
   ExpectNormalizedAsWithCR('a' + #$D83D);
 end;
 
+var
+  NormalizationSteps: Integer;
+
+procedure CountNormalizationStep;
+begin
+  Inc(NormalizationSteps);
+end;
+
+procedure TTextSemanticsTests.TestSteppedNewlineNormalization;
+const
+  // the pieces the stepped rewrite takes (TextSemantics' NormalizeNewlinesToLF)
+  PIECE = TEXT_PASS_STEP * 4;
+
+  procedure ExpectSameAtPieceEnd(const ATail: string);
+  var
+    Text: string;
+  begin
+    Text := StringOfChar('a', PIECE - 1) + ATail + 'b';
+    Expect<string>(NormalizeNewlinesToLF(Text, @CountNormalizationStep)).ToBe(
+      NormalizeNewlinesToLF(Text));
+  end;
+
+var
+  Run: string;
+begin
+  // a CR, a CRLF, a run of CRs and a surrogate pair across the first piece's end
+  ExpectSameAtPieceEnd(#13#10);
+  ExpectSameAtPieceEnd(#13#13#10);
+  ExpectSameAtPieceEnd(#13#13#13);
+  ExpectSameAtPieceEnd(#$D83D#$DE00);
+  ExpectSameAtPieceEnd(#$D83D#13#10);
+  ExpectSameAtPieceEnd(#$D83D#$D83D#$DE00);
+  // a run of CRs is cut into pieces as other text is: a step before each
+  Run := StringOfChar(#13, PIECE * 3) + 'b';
+  NormalizationSteps := 0;
+  Expect<string>(NormalizeNewlinesToLF(Run, @CountNormalizationStep)).ToBe(
+    StringOfChar(#10, PIECE * 3) + 'b');
+  Expect<Boolean>(NormalizationSteps >= 3).ToBe(True);
+end;
+
 procedure TTextSemanticsTests.TestSourceTextFallsBackAfterMutation;
 var
   Lines: TStringList;
@@ -452,6 +501,78 @@ begin
   finally
     Lines.Free;
   end;
+end;
+
+{ #2893: a code frame's line is the text's, whatever the system code page made of the AnsiString item; under an ASCII
+  code page the item has lost every other character }
+procedure TTextSemanticsTests.TestSourceLineTextComesFromTheText;
+const
+  CAFE = 'caf'#$00E9;
+  MIDDLE = #$4E2D' '#$D83D#$DE00;
+var
+  Lines, Copied: TStringList;
+  Saved: TSystemCodePage;
+begin
+  Saved := DefaultSystemCodePage;
+  DefaultSystemCodePage := CP_ASCII;
+  try
+    Lines := CreateECMAScriptSourceLines('a'#$2028 + CAFE + #13#10 + MIDDLE + #13'end'#10);
+    try
+      Expect<Integer>(Lines.Count).ToBe(5);
+      Expect<Boolean>(string(Lines[1]) = CAFE).ToBe(False);
+      Expect<string>(SourceLineText(Lines, 0)).ToBe('a');
+      Expect<string>(SourceLineText(Lines, 1)).ToBe(CAFE);
+      Expect<string>(SourceLineText(Lines, 2)).ToBe(MIDDLE);
+      Expect<string>(SourceLineText(Lines, 3)).ToBe('end');
+      Expect<string>(SourceLineText(Lines, 4)).ToBe('');
+      { a copy keeps the text's lines }
+      Copied := CopySourceLines(Lines);
+      try
+        Expect<string>(SourceLineText(Copied, 1)).ToBe(CAFE);
+        Expect<string>(SourceLineText(Copied, 2)).ToBe(MIDDLE);
+      finally
+        Copied.Free;
+      end;
+      { a list changed since gives its items }
+      Lines[0] := 'b';
+      Expect<string>(SourceLineText(Lines, 0)).ToBe('b');
+    finally
+      Lines.Free;
+    end;
+    { CreateTextLines does not split at U+2028 }
+    Lines := CreateTextLines('a'#$2028 + CAFE + #10 + MIDDLE);
+    try
+      Expect<Integer>(Lines.Count).ToBe(2);
+      Expect<string>(SourceLineText(Lines, 0)).ToBe('a'#$2028 + CAFE);
+      Expect<string>(SourceLineText(Lines, 1)).ToBe(MIDDLE);
+    finally
+      Lines.Free;
+    end;
+    { a split that takes steps (#2965) keeps the text's lines too, the ones past a piece's end included }
+    NormalizationSteps := 0;
+    Lines := CreateECMAScriptSourceLines(StringOfChar('a', TEXT_PASS_STEP) + #10 + CAFE + #13#10 +
+      StringOfChar('b', TEXT_PASS_STEP * 2) + #$2028 + MIDDLE, @CountNormalizationStep);
+    try
+      Expect<Boolean>(NormalizationSteps >= 2).ToBe(True);
+      Expect<Integer>(Lines.Count).ToBe(4);
+      Expect<string>(SourceLineText(Lines, 0)).ToBe(StringOfChar('a', TEXT_PASS_STEP));
+      Expect<string>(SourceLineText(Lines, 1)).ToBe(CAFE);
+      Expect<string>(SourceLineText(Lines, 2)).ToBe(StringOfChar('b', TEXT_PASS_STEP * 2));
+      Expect<string>(SourceLineText(Lines, 3)).ToBe(MIDDLE);
+    finally
+      Lines.Free;
+    end;
+  finally
+    DefaultSystemCodePage := Saved;
+  end;
+end;
+
+procedure TTextSemanticsTests.TestLFToNativeLineBreaks;
+begin
+  Expect<string>(LFToNativeLineBreaks('')).ToBe('');
+  Expect<string>(LFToNativeLineBreaks('caf'#$00E9)).ToBe('caf'#$00E9);
+  Expect<string>(LFToNativeLineBreaks('{'#10'  "'#$4E2D'"'#10'}'#10)).ToBe(
+    '{' + sLineBreak + '  "'#$4E2D'"' + sLineBreak + '}' + sLineBreak);
 end;
 
 procedure TTextSemanticsTests.TestUTF8ConversionsRoundTripASCIIAndNonASCII;

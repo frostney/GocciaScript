@@ -7,10 +7,13 @@
 - **Envelope**: every run is wrapped in one JSON object with its result, timing, memory, output and, on failure, the `error`.
 - **Errors**: `error` carries the type, message, file, line and column of the thrown value; see [Errors](errors.md) for how they are displayed.
 - **Compact form**: `--output=compact-json` prints the same envelope without the `build`, `memory`, `stdout` and `stderr` fields.
+- **Encoding**: the envelope is UTF-8 whatever the locale, so a JSON reader gets every character under `LC_ALL=C` or an ISO-8859-1 locale too.
 
 ## Overview
 
 When running with `--output=json`, GocciaScript wraps every execution result in a structured JSON envelope. This is useful for programmatic consumers and embedding scenarios.
+
+The envelope is written as UTF-8 under every locale, as JSON exchanged between programs is ([RFC 8259, section 8.1](https://www.rfc-editor.org/rfc/rfc8259#section-8.1)). Captured console lines (`output`, `stdout`, `stderr`) and the error's fields hold the text the console prints, so each unpaired surrogate in them is U+FFFD; a script's `result` and a `--diff=json` path keep every code unit, an unpaired surrogate as a `\uD800`-style escape. The other reports the programs write for a program to read are UTF-8 under every locale too: `--sandbox --diff=json` on standard output, `GocciaBenchmarkRunner`'s `json`, `compact-json` and `csv` formats on standard output, and every report file (`--output=<file>`, `--coverage-output`, `--profile-output`, `--source-map`, `--diff-file`, `--log`, `--audit-log`). Console text, such as a script's `console.log` lines without `--output=json`, the unified diff and the programs' own report lines, is written in the locale's code page ([AnsiString RTL Calls and the Process Code Page](contributing/tooling.md#ansistring-rtl-calls-and-the-process-code-page)).
 
 Parse warnings (such as the JSX-in-`.js` notice) are not printed in these modes, for the entry file or for any module it imports, so they never come ahead of the envelope. An embedder decides the same for itself: `TGocciaEngine` prints no warning, and hands the entry's parse warnings to its `OnWarning` handler and an imported module's to its `OnModuleWarning` handler, so a host that prints to the same stream as its report leaves them unset or holds the warnings back.
 
@@ -157,8 +160,8 @@ Each file runs on an engine of its own, freed when the file is done. For a run o
 | `stderr` | `string` | Unformatted stderr-oriented console output; present even when empty |
 | `output` | `string[]` | Formatted console output split into lines: one element per line, empty lines included |
 | `error` | `object \| null` | First failed file's error details, or `null` when the run succeeds. `GocciaTestRunner` reserves top-level `error` for snapshot finalization failures |
-| `error.type` | `string` | Error type name (`"TypeError"`, `"SyntaxError"`, `"TimeoutError"`, `"MemoryLimitError"`, etc.). For a thrown value without a string `name` data property (including values that are not errors), `"Error"` |
-| `error.message` | `string` | Error message text. For a thrown value that is not an error (no string `name` or `message` data property), the text the plain output prints for that value (such as `"plain"`, `"42"`, or `"[object Object]"`). A thrown value with a string `name` and no string `message` (a class, `{ name: "X" }`) has that name as `error.type`, or `"Error"` when the name is empty (an arrow function), and an empty `error.message` |
+| `error.type` | `string` | Error type name (`"TypeError"`, `"SyntaxError"`, `"TimeoutError"`, `"MemoryLimitError"`, etc.). For a thrown value without a string `name` data property (including values that are not errors), `"Error"`. An error the runtime made with a recorded name and message, as it makes every `DOMException` (whose `name` and `message` are getters on its prototype), has that name instead (`"AbortError"`), unless the script gave it a string `name` data property of its own ([Reports, workers and the audit log](engine/README.md#reports-workers-and-the-audit-log)) |
+| `error.message` | `string` | Error message text. For a thrown value that is not an error (no string `name` or `message` data property), the text the plain output prints for that value (such as `"plain"`, `"42"`, or `"[object Object]"`). A thrown value with a string `name` and no string `message` (a class, `{ name: "X" }`) has that name as `error.type`, or `"Error"` when the name is empty (an arrow function), and an empty `error.message`. A `DOMException` has the message it was made with, as it has its name |
 | `error.line` | `number \| null` | Source line number (1-based), or `null` if unavailable. For a parse or early compile error, where the error is (some errors report the start of the declaration or function they are in rather than the offending name, such as the `export` keyword of a duplicate `export default`). For a thrown error, where the engine recorded the error was created, the location the human-readable `-->` line shows. A thrown value that is not an engine-created error has no location |
 | `error.column` | `number \| null` | Source column number (1-based), or `null` if unavailable, as for `error.line` |
 | `error.fileName` | `string \| null` | Source file path, or `null` if unavailable. For a thrown error with a recorded location, the file that location is in, which can be a module the input imported. Under `--hide-paths`, relative to the root or `<external>/<name>` ([Errors — Hidden paths](errors.md#hidden-paths)) |
@@ -215,7 +218,7 @@ In `GocciaTestRunner`, `files[].error` (and its alias `results[].error`) carries
 
 ### TimeoutError in JSON
 
-When execution exceeds the `--timeout` limit, the JSON envelope reports a `TimeoutError`:
+When a run exceeds the `--timeout` limit, while it compiles or while it runs, the JSON envelope reports a `TimeoutError`:
 
 ```json
 {

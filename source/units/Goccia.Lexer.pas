@@ -245,7 +245,8 @@ uses
   Goccia.Error.Suggestions,
   Goccia.Identifier,
   Goccia.Keywords.Contextual,
-  Goccia.Keywords.Reserved;
+  Goccia.Keywords.Reserved,
+  Goccia.NativeLimits;
 
 // SysUtils.CharInSet for WideChar is not inline, which makes every character
 // test in the scanning loops a call. Same test, inlined.
@@ -602,7 +603,7 @@ end;
 function TGocciaLexer.GetSourceLines: TStringList;
 begin
   if not Assigned(FSourceLines) then
-    FSourceLines := CreateECMAScriptSourceLines(FSource);
+    FSourceLines := CreateECMAScriptSourceLines(FSource, @CheckCompileLimitsNow);
   Result := FSourceLines;
 end;
 
@@ -965,12 +966,20 @@ var
   C: Char;
   LineStart: Boolean;
   StartLine: Integer;
+  Steps: Integer;
 begin
   // B.1.1: an HTMLCloseComment needs a line terminator before it on this
   // run (a MultiLineComment's own counts), or the start of the input
   LineStart := FCurrent <= 1;
+  // A run of whitespace, like every loop below that reads a long token or
+  // comment a character at a time, looks at the run's limits every
+  // COMPILE_LIMIT_STEPS characters (Goccia.NativeLimits CheckCompileLimits).
+  Steps := COMPILE_LIMIT_STEPS;
   while not IsAtEnd do
   begin
+    Dec(Steps);
+    if Steps <= 0 then
+      CheckCompileLimits(Steps);
     // Spaces and tabs inline, and a printable ASCII character other than
     // '/' ends the run at once: it is neither a line terminator nor
     // whitespace (ES2026 §12.2, §12.3), so the general steps below would
@@ -1036,15 +1045,29 @@ end;
 procedure TGocciaLexer.SkipUntilLineTerminator;
 var
   C: Char;
+  Stop: Integer;
 begin
+  // A piece of COMPILE_LIMIT_STEPS characters at a time, with a look at the
+  // run's limits before each piece after the first: the inner loop's bound
+  // takes the place of the end-of-input test, so a character costs nothing
+  // more (also SkipBlockComment, ScanIdentifier).
+  Stop := 0;
   while not IsAtEnd do
   begin
-    C := FSource[FCurrent];
-    if (C = #10) or (C = #13) or (C = LINE_SEPARATOR) or
-       (C = PARAGRAPH_SEPARATOR) then
-      Break;
-    Inc(FCurrent);
-    Inc(FColumn);
+    if Stop <> 0 then
+      CheckCompileLimitsNow;
+    Stop := FCurrent + COMPILE_LIMIT_STEPS;
+    if Stop > FLimit then
+      Stop := FLimit;
+    while FCurrent <= Stop do
+    begin
+      C := FSource[FCurrent];
+      if (C = #10) or (C = #13) or (C = LINE_SEPARATOR) or
+         (C = PARAGRAPH_SEPARATOR) then
+        Exit;
+      Inc(FCurrent);
+      Inc(FColumn);
+    end;
   end;
 end;
 
@@ -1128,35 +1151,45 @@ procedure TGocciaLexer.SkipBlockComment;
 var
   C: Char;
   StartOffset: Integer;
+  Stop: Integer;
 begin
   StartOffset := FCurrent - 1;
   // Skip '/*'
   Advance;
   Advance;
 
+  Stop := 0;
   while not IsAtEnd do
   begin
-    C := FSource[FCurrent];
-    if C = '*' then
+    if Stop <> 0 then
+      CheckCompileLimitsNow;
+    Stop := FCurrent + COMPILE_LIMIT_STEPS;
+    if Stop > FLimit then
+      Stop := FLimit;
+    while FCurrent <= Stop do
     begin
-      Inc(FCurrent);
-      Inc(FColumn);
-      if (not IsAtEnd) and (FSource[FCurrent] = '/') then
+      C := FSource[FCurrent];
+      if C = '*' then
       begin
         Inc(FCurrent);
         Inc(FColumn);
-        if FCollectComments then
-          RecordComment(gckBlock, StartOffset, FCurrent - 1);
-        Exit;
+        if (not IsAtEnd) and (FSource[FCurrent] = '/') then
+        begin
+          Inc(FCurrent);
+          Inc(FColumn);
+          if FCollectComments then
+            RecordComment(gckBlock, StartOffset, FCurrent - 1);
+          Exit;
+        end;
+      end
+      else if (C = #13) or (C = #10) or (C = LINE_SEPARATOR) or
+              (C = PARAGRAPH_SEPARATOR) then
+        ConsumeLineTerminator
+      else
+      begin
+        Inc(FCurrent);
+        Inc(FColumn);
       end;
-    end
-    else if (C = #13) or (C = #10) or (C = LINE_SEPARATOR) or
-            (C = PARAGRAPH_SEPARATOR) then
-      ConsumeLineTerminator
-    else
-    begin
-      Inc(FCurrent);
-      Inc(FColumn);
     end;
   end;
 
@@ -1169,15 +1202,21 @@ function TGocciaLexer.ScanUnicodeEscape: string;
 var
   CodePoint, LowSurrogate: Cardinal;
   HexStr: string;
-  I, HexStart, SavedCurrent, SavedColumn: Integer;
+  I, HexStart, SavedCurrent, SavedColumn, Steps: Integer;
 begin
   // Called after consuming '\u', Peek is the next character
   if Peek = '{' then
   begin
     Advance; // consume '{'
     HexStart := FCurrent;
+    Steps := COMPILE_LIMIT_STEPS;
     while (Peek <> '}') and not IsAtEnd do
+    begin
+      Dec(Steps);
+      if Steps <= 0 then
+        CheckCompileLimits(Steps);
       Advance;
+    end;
     if IsAtEnd then
       raise TGocciaLexerError.Create('Unterminated unicode escape', FLine, FColumn, FFileName, GetSourceLines,
         SSuggestUnicodeEscapeFormat);
@@ -1346,7 +1385,7 @@ function TGocciaLexer.ScanUnicodeEscapeForTemplate(var ASB: TStringBuffer): Bool
 var
   CodePoint, LowSurrogate: Cardinal;
   HexStr: string;
-  I, HexStart, SavedCurrent, SavedColumn: Integer;
+  I, HexStart, SavedCurrent, SavedColumn, Steps: Integer;
 begin
   // Called after consuming '\u', Peek is the next character
   if Peek = '{' then
@@ -1355,8 +1394,12 @@ begin
     HexStart := FCurrent;
     // Scan hex digits, stopping at '}', backtick, or EOF.
     // Non-hex characters also stop the scan (invalid escape).
+    Steps := COMPILE_LIMIT_STEPS;
     while (Peek <> '}') and (Peek <> '`') and not IsAtEnd do
     begin
+      Dec(Steps);
+      if Steps <= 0 then
+        CheckCompileLimits(Steps);
       if not CharInSet(Peek, ['0'..'9', 'a'..'f', 'A'..'F']) then
         Break;
       Advance;
@@ -1505,11 +1548,16 @@ procedure TGocciaLexer.ScanString;
 var
   SB: TStringBuffer;
   Quote: Char;
+  Steps: Integer;
 begin
   Quote := FSource[FStart];
   SB := TStringBuffer.Create;
+  Steps := COMPILE_LIMIT_STEPS;
   while (Peek <> Quote) and not IsAtEnd do
   begin
+    Dec(Steps);
+    if Steps <= 0 then
+      CheckCompileLimits(Steps);
     if (Peek = #10) or (Peek = #13) then
       raise TGocciaLexerError.Create('String literals cannot contain unescaped line terminators',
         FLine, FColumn, FFileName, GetSourceLines, SSuggestStringLineTerminator);
@@ -1561,14 +1609,18 @@ var
   SB: TStringBuffer;
   RawSB: TStringBuffer;
   C: Char;
-  RawStart, J: Integer;
+  RawStart, J, Steps: Integer;
   SegmentValid: Boolean;
 begin
   SB := TStringBuffer.Create;
   RawSB := TStringBuffer.Create;
   SegmentValid := True;
+  Steps := COMPILE_LIMIT_STEPS;
   while (Peek <> '`') and not IsAtEnd do
   begin
+    Dec(Steps);
+    if Steps <= 0 then
+      CheckCompileLimits(Steps);
     C := Peek;
     // ES2026 §12.9.6: CR/CRLF normalize to LF; LS/PS preserve their bytes.
     if ((C = #13) or (C = #10) or (C = LINE_SEPARATOR) or
@@ -1650,15 +1702,19 @@ var
   InCharacterClass: Boolean;
   SawClosingDelimiter: Boolean;
   C: Char;
-  I: Integer;
+  I, Steps: Integer;
 begin
   PatternStart := FCurrent;
   InCharacterClass := False;
   SawClosingDelimiter := False;
 
   // ES2026 §12.9.5: RegularExpressionNonTerminator :: SourceCharacter but not LineTerminator
+  Steps := COMPILE_LIMIT_STEPS;
   while not IsAtEnd do
   begin
+    Dec(Steps);
+    if Steps <= 0 then
+      CheckCompileLimits(Steps);
     if IsLineTerminator then
       raise TGocciaLexerError.Create('Unterminated regular expression literal',
         FLine, FColumn, FFileName, GetSourceLines,
@@ -1696,7 +1752,12 @@ begin
 
   FlagsStart := FCurrent;
   while CharInSet(Peek, ['a'..'z', 'A'..'Z']) do
+  begin
+    Dec(Steps);
+    if Steps <= 0 then
+      CheckCompileLimits(Steps);
     Advance;
+  end;
   Flags := Copy(FSource, FlagsStart, FCurrent - FlagsStart);
 
   for I := 1 to Length(Flags) do
@@ -1728,13 +1789,19 @@ var
   IsDecimal: Boolean;
   LeadingZero: Boolean;
   Lexeme: string;
+  Steps: Integer;
 
   procedure ConsumeDigitsWithSeparators(const AValidDigits: TSysCharSet);
   var
     Digit: Char;
+    Steps: Integer;
   begin
+    Steps := COMPILE_LIMIT_STEPS;
     while True do
     begin
+      Dec(Steps);
+      if Steps <= 0 then
+        CheckCompileLimits(Steps);
       Digit := Peek;
       if CharInSet(Digit, AValidDigits) then
         Advance
@@ -1749,6 +1816,29 @@ var
       else
         Break;
     end;
+  end;
+
+  // The lexeme without its separators: a pass as long as the numeral, which
+  // looks at the run's limits as the digit scan does.
+  function WithoutSeparators(const AText: string): string;
+  var
+    I, Count, Steps: Integer;
+  begin
+    SetLength(Result, Length(AText));
+    Count := 0;
+    Steps := COMPILE_LIMIT_STEPS;
+    for I := 1 to Length(AText) do
+    begin
+      Dec(Steps);
+      if Steps <= 0 then
+        CheckCompileLimits(Steps);
+      if AText[I] <> '_' then
+      begin
+        Inc(Count);
+        Result[Count] := AText[I];
+      end;
+    end;
+    SetLength(Result, Count);
   end;
 begin
   HasSeparator := False;
@@ -1798,8 +1888,14 @@ begin
           FLine, FColumn, FFileName, GetSourceLines, SSuggestNumericSeparator);
       // LegacyOctalIntegerLiteral or NonOctalDecimalIntegerLiteral
       LeadingZero := CharInSet(Peek, ['0'..'9']);
+      Steps := COMPILE_LIMIT_STEPS;
       while CharInSet(Peek, ['0'..'9']) do
+      begin
+        Dec(Steps);
+        if Steps <= 0 then
+          CheckCompileLimits(Steps);
         Advance;
+      end;
     end;
   end
   else
@@ -1852,14 +1948,14 @@ begin
     Advance;
     Lexeme := Copy(FSource, FStart, FCurrent - FStart - 1); // Exclude 'n'
     if HasSeparator then
-      Lexeme := StringReplace(Lexeme, '_', '', [rfReplaceAll]);
+      Lexeme := WithoutSeparators(Lexeme);
     AddToken(gttBigInt, Lexeme);
   end
   else
   begin
     Lexeme := Copy(FSource, FStart, FCurrent - FStart);
     if HasSeparator then
-      Lexeme := StringReplace(Lexeme, '_', '', [rfReplaceAll]);
+      Lexeme := WithoutSeparators(Lexeme);
     AddToken(gttNumber, Lexeme);
   end;
   // ES2026 §12.9.3: the source character immediately following a NumericLiteral must not be an IdentifierStart
@@ -1961,16 +2057,28 @@ end;
 
 procedure TGocciaLexer.ScanIdentifier;
 var
-  Start, Stop: Integer;
+  Start, Stop, Piece: Integer;
 begin
   // Most identifiers are ASCII letters, digits, _ and $: intern them from the
   // source in one piece. A backslash or a non-ASCII character takes the
   // general path from the identifier's start.
   Start := FCurrent;
   Stop := Start;
-  while (Stop <= FLimit) and CharInSet(FSource[Stop],
-    ['A'..'Z', 'a'..'z', '0'..'9', '_', '$']) do
-    Inc(Stop);
+  Piece := Start + COMPILE_LIMIT_STEPS;
+  if Piece > FLimit then
+    Piece := FLimit;
+  while True do
+  begin
+    while (Stop <= Piece) and CharInSet(FSource[Stop],
+      ['A'..'Z', 'a'..'z', '0'..'9', '_', '$']) do
+      Inc(Stop);
+    if (Stop <= Piece) or (Stop > FLimit) then
+      Break;
+    CheckCompileLimitsNow;
+    Piece := Stop + COMPILE_LIMIT_STEPS;
+    if Piece > FLimit then
+      Piece := FLimit;
+  end;
   if (Stop > FLimit) or (Ord(FSource[Stop]) < $80) and (FSource[Stop] <> '\') then
   begin
     Inc(FColumn, Stop - Start);
@@ -1990,12 +2098,17 @@ var
   Text: string;
   HadEscape: Boolean;
   TokenType: TGocciaTokenType;
+  Steps: Integer;
 begin
   // An identifier with an escape or a non-ASCII character, from its start.
   SB := TStringBuffer.Create(32);
   HadEscape := False;
+  Steps := COMPILE_LIMIT_STEPS;
   while not IsAtEnd and not IsLineTerminator do
   begin
+    Dec(Steps);
+    if Steps <= 0 then
+      CheckCompileLimits(Steps);
     if (Peek = '\') and (PeekNext = 'u') then
     begin
       Advance;

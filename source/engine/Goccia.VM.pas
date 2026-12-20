@@ -353,6 +353,13 @@ const
 procedure LimitsArm(TimeoutMs, MaxInstructions: Int64; MeasureInstructions: Boolean = False;
   const SharedBudget: IGocciaInstructionBudget = nil);
 procedure LimitsDisarm;
+var
+  { tests only: the milliseconds past its deadline every timer thread fires at, as a system that delays a timed wait
+    does, so that a test can tell a stop the engine's thread makes by the clock from one that waits for the timer
+    thread (scripts/engine/compile-deadline-clock-test.pas). A setting a host fixes before any engine starts: no
+    program takes it from its command line or the process environment, so nothing outside a host's own code holds
+    a run past its deadline. A host without threads has no timer thread and ignores it }
+  LimitTimerHoldBackMs: LongWord = 0;
 { The entry counter before disarming, including the step that refused an exhausted cap. }
 function ReadInstructionCount(out Count: QWord): Boolean;
 procedure StopInstructionMeasurement;
@@ -404,6 +411,17 @@ function LimitRemainingMs: Int64;
 function LimitDeadline: QWord;
 { True once the armed deadline has passed, whether or not the timer thread has fired it yet; spends nothing }
 function LimitDeadlinePassed: Boolean;
+{ the look at the run's limits from code that reads or compiles a source, where no instruction runs (Goccia.NativeLimits
+  CompileLimitHook): True once the run is to stop, with its abort recorded as a back edge records it (RecordAbort: the
+  host's cancellation when its abort handle asked, else the timeout, unless an abort was recorded before; Aborting,
+  the frame bound dropped) but no error thrown. The run is to stop once its deadline has passed, its host's abort
+  handle has asked, or an abort is recorded; a memory refusal alone does not stop a compile. The caller unwinds; the
+  error a failed compile throws then passes every handler, and the run reports the abort. Under a deadline it reads
+  the clock and fires one that has passed, as the timer thread would, so the stop does not wait for that thread.
+  Without ReadClock it then goes on only when the interrupt is set: the poll a compile takes every 1,024 steps. With
+  ReadClock it goes on whatever the interrupt says: the look where a compile has failed, where a passed deadline or
+  the host's request replaces the compile's error }
+function CompileStopDue(ReadClock: Boolean): Boolean;
 { on a host without threads (HostPlatform.inc), the timer's work: Interrupt set and the frame bound dropped once the
   deadline has passed; nothing where a timer thread does it }
 procedure PollDeadline;
@@ -468,6 +486,9 @@ function PollInterrupt: Boolean; inline;
   limit's abort (or the memory refusal's catchable RangeError) pending: the caller returns False at once and does not
   start the chunk. Goccia.NativeLimits' CheckNativeWork charges through it (NativeWorkHook) }
 function PollInstructionUnits(Units: QWord): Boolean;
+{ whether the run counts instructions (InstrCounted), for another unit's inline code: a threadvar another unit reads
+  inline goes through a noinline routine of the unit that declares it (docs/core-patterns.md) }
+function InstrCountedNow: Boolean; noinline;
 { the poll's charge of a spent instruction limit: the abort pending, False }
 function AbortInstructions: Boolean;
 const
@@ -554,6 +575,11 @@ function StackFramesNow: UnicodeString;
 { a host's suggestion for an error it throws (a PermissionDenied's grant to ask for), kept in an internal slot the
   script cannot see or change; E rooted by the caller }
 procedure SetErrorHostSuggestion(E: TValue; const Text: UnicodeString);
+{ the name and message an error made by a host prelude (newError) was made with, kept in internal slots the script
+  cannot see or change, so a host describes it after the run without running a getter: a DOMException's name and
+  message are accessors on its prototype (Web IDL), not data properties; E rooted by the caller }
+procedure SetErrorHeader(E: TValue; const Name, Msg: UnicodeString);
+function ErrorHeader(E: TValue; out Name, Msg: UnicodeString): Boolean;
 { the memory limit's RangeError for an allocation refused before it is made (Msg, the limit's own message when
   empty), with the suggestion a refusal at a safe point carries (Goccia.gc() or a higher --max-memory); False }
 function ThrowMemoryLimit(const Msg: UnicodeString = ''): Boolean;
@@ -848,11 +874,17 @@ type
     PFrameLimit: PInteger;
   end;
   {$ELSE}
-  { waits until the deadline, then interrupts the engine thread through its Interrupt and FrameLimit }
+  { waits until the deadline, then interrupts the engine thread through its Interrupt and FrameLimit. A system may
+    delay this thread's timed wait (on hosted macOS CI runners it woke up to 150 ms past the deadline, and a plain
+    timed wait up to 160 ms: ADR 0281 has the measurements and the kernel's rule), so the engine thread fires a
+    passed deadline itself where it looks at the clock (FireLimitTimerIfDue) }
   TLimitTimer = class(TThread)
     Deadline: QWord;
-    { the deadline it last fired at: it then waits for a new one (LimitsSetDeadline) rather than exit }
+    { the deadline last fired, by this thread or by the engine's: this thread then waits for a new one
+      (LimitsSetDeadline) rather than exit }
     Fired: QWord;
+    { tests only (LimitTimerHoldBackMs): the milliseconds past its deadline this thread fires at }
+    Lag: QWord;
     PInterrupt: PLongInt;
     PFrameLimit: PInteger;
     Wake: PRTLEvent;
@@ -1103,7 +1135,7 @@ end;
 
 {$IFNDEF GOCCIA_NO_THREADS}
 procedure TLimitTimer.Execute;
-var Now, D: QWord;
+var Now, D, Due: QWord;
 begin
   while not Terminated do
   begin
@@ -1115,7 +1147,8 @@ begin
       RTLEventWaitFor(Wake);
       Continue;
     end;
-    if Now >= D then
+    Due := D + Lag;
+    if Now >= Due then
     begin
       { Interrupt first (a full barrier): a call that sees the frame bound at 0 must see Interrupt set, or it
         throws an ordinary RangeError that the script can catch }
@@ -1124,15 +1157,15 @@ begin
       Fired := D;
       Continue;
     end;
-    RTLEventWaitFor(Wake, D - Now);
+    RTLEventWaitFor(Wake, Due - Now);
   end;
 end;
 {$ENDIF}
 
-{ the timer's firing, where the run checks its own deadline (GOCCIA_NO_THREADS): Interrupt first, then the frame
-  bound, in the timer thread's order }
-procedure PollLimitTimer; inline;
-{$IFDEF GOCCIA_NO_THREADS}
+{ the timer's firing by the engine's own thread once the deadline has passed by the clock: Interrupt first, then the
+  frame bound, in the timer thread's order. A timer thread that wakes later finds the deadline fired and waits for
+  the next one }
+procedure FireLimitTimerIfDue;
 var T: TLimitTimer; D: QWord;
 begin
   T := LimitTimer;
@@ -1143,10 +1176,14 @@ begin
   T.PFrameLimit^ := 0;
   T.Fired := D;
 end;
-{$ELSE}
+
+{ where the run checks its own deadline because no timer thread does (GOCCIA_NO_THREADS) }
+procedure PollLimitTimer; inline;
 begin
+  {$IFDEF GOCCIA_NO_THREADS}
+  FireLimitTimerIfDue;
+  {$ENDIF}
 end;
-{$ENDIF}
 
 procedure PollDeadline;
 begin
@@ -1168,6 +1205,7 @@ begin
   {$IFDEF GOCCIA_NO_THREADS}
   CountForDeadline;
   {$ELSE}
+  LimitTimer.Lag := LimitTimerHoldBackMs;
   LimitTimer.Wake := RTLEventCreate;
   LimitTimer.Start;
   {$ENDIF}
@@ -1247,24 +1285,30 @@ begin
   {$ENDIF}
 end;
 
-{ a spent limit: the abort, sticky until LimitsDisarm (every later back edge and call aborts again, so that a
-  native that catches it, such as a promise job, cannot run on) }
-procedure XAbort(Kind: Integer); noinline;
+{ a spent limit's abort recorded, sticky until LimitsDisarm, and nothing thrown: what XAbort and the compile's look at
+  the limits (CompileStopDue) share. An interrupt (Kind 1) the host's abort handle asked for is the host's
+  cancellation, whatever else has passed by then; the first abort recorded stays the run's }
+procedure RecordAbort(Kind: Integer);
 begin
-  { a memory refusal is not an abort: the script can catch it }
-  if (Kind = 1) and (AbortKind = 0) then
+  if (Kind = 1) and (AbortKind = 0) and RunAbortRequested then
   begin
-    if not RunAbortRequested and MemRefusePending and DeliverMemoryRefusal(False) then Exit;
-    if RunAbortRequested then
-    begin
-      Kind := 4;
-      HostAbortText := SHostRunCancelled;
-    end;
+    Kind := 4;
+    HostAbortText := SHostRunCancelled;
   end;
   if AbortKind = 0 then AbortKind := Kind;
   Aborting := True;
   Interrupt := 1;
   FrameLimit := 0;
+end;
+
+{ a spent limit: the abort, sticky until LimitsDisarm (every later back edge and call aborts again, so that a
+  native that catches it, such as a promise job, cannot run on) }
+procedure XAbort(Kind: Integer); noinline;
+begin
+  { a memory refusal is not an abort: the script can catch it }
+  if (Kind = 1) and (AbortKind = 0) and not RunAbortRequested and MemRefusePending and DeliverMemoryRefusal(False) then
+    Exit;
+  RecordAbort(Kind);
   ThrowError(AbortErrorName, AbortErrorMessage);
 end;
 
@@ -1431,6 +1475,11 @@ begin
     Exit(AbortInstructions);
   end;
   Result := (Interrupt = 0) or AbortInterrupted;
+end;
+
+function InstrCountedNow: Boolean;
+begin
+  Result := InstrCounted;
 end;
 
 function PollInterrupt: Boolean;
@@ -1639,6 +1688,26 @@ function LimitDeadlinePassed: Boolean;
 begin
   PollLimitTimer;
   Result := (LimitTimer <> nil) and (GetTickCount64 >= LimitTimer.Deadline);
+end;
+
+function CompileStopDue(ReadClock: Boolean): Boolean;
+begin
+  { the deadline by the clock, fired here on every host: a compile stops at its own look, whenever the timer thread
+    wakes (ADR 0281). The host's abort handle and a memory refusal set Interrupt too; a refusal alone leaves the
+    compile to finish, for the code that runs next to throw as the catchable RangeError it is }
+  FireLimitTimerIfDue;
+  if not ReadClock and (Interrupt = 0) then Exit(False);
+  ReadBarrier;
+  if not Aborting and not RunAbortRequested and not LimitDeadlinePassed then Exit(False);
+  { recorded as a back edge records it (XAbort): the host's request first }
+  RecordAbort(1);
+  Result := True;
+end;
+
+{ Goccia.NativeLimits' CompileLimitHook while this thread has a VM }
+function CompileLimitSpent: Boolean;
+begin
+  Result := CompileStopDue(False);
 end;
 
 function LimitsSuspend: Int64;
@@ -3544,6 +3613,48 @@ begin
   PopRoots(1);
 end;
 
+threadvar
+  HeaderNameKey, HeaderMessageKey: PStr;
+  HeaderKeyGen: Integer;
+
+procedure ErrorHeaderKeysNow;
+begin
+  if FirstInEngine(HeaderKeyGen) then
+  begin
+    HeaderNameKey := NewKeyAtom('%errorName', kfInternal);
+    HeaderMessageKey := NewKeyAtom('%errorMessage', kfInternal);
+  end;
+end;
+
+procedure SetErrorHeader(E: TValue; const Name, Msg: UnicodeString);
+begin
+  if not IsObject(E) then Exit;
+  ErrorHeaderKeysNow;
+  PushRoot(E);
+  PushRoot(StrFromUnicode(Name));
+  DefineOwn(RootAt(TempTop - 2), HeaderNameKey, RootAt(TempTop - 1), pfHidden);
+  PopRoots(1);
+  PushRoot(StrFromUnicode(Msg));
+  DefineOwn(RootAt(TempTop - 2), HeaderMessageKey, RootAt(TempTop - 1), pfHidden);
+  PopRoots(2);
+end;
+
+function ErrorHeader(E: TValue; out Name, Msg: UnicodeString): Boolean;
+var N, M: Integer;
+begin
+  Result := False;
+  Name := '';
+  Msg := '';
+  if not IsObject(E) then Exit;
+  ErrorHeaderKeysNow;
+  N := GetOwnSlot(ObjOf(E), HeaderNameKey);
+  M := GetOwnSlot(ObjOf(E), HeaderMessageKey);
+  if (N < 0) or (M < 0) or not IsString(GetSlot(ObjOf(E), N)) or not IsString(GetSlot(ObjOf(E), M)) then Exit;
+  Name := StrToUnicode(StrOf(GetSlot(ObjOf(E), N)));
+  Msg := StrToUnicode(StrOf(GetSlot(ObjOf(E), M)));
+  Result := True;
+end;
+
 function ThrowMemoryLimit(const Msg: UnicodeString): Boolean;
 begin
   { the collection that refused this request found the heap over the limit too, and marked that refusal pending:
@@ -4397,21 +4508,60 @@ end;
 
 { An arguments object keeps its length equal to its element count, which the array fast paths rely on. An
   operation that would break that (a new index, a write, define or delete of length) first turns it into an
-  ordinary object with the indices and length as shape properties. Returns the object (it may have moved). }
+  ordinary object with the indices and length as shape properties. Returns the object (it may have moved).
+  ECMA-262 (es2026, snapshot 0248456c) 10.4.4.6 CreateUnmappedArgumentsObject and 10.4.4.7
+  CreateMappedArgumentsObject create length before @@iterator and callee, and 10.1.11.1 OrdinaryOwnPropertyKeys lists
+  string and symbol keys in creation order. The virtual length is listed ahead of the shape's keys, so the indices
+  and length go ahead of them here too: the shape is built again from the prototype's root, with the indices and
+  length first and then the keys it held, in their order (@@iterator, callee, and what the script added). }
 function DemoteArguments(Obj: TValue): TValue;
-var I, N: Integer; K: PStr; V: TValue;
+var I, J, N, M, K, Total, Over: Integer; O: PObj; Old, NS: PShape; E, NO: PValueArray;
 begin
   PushRoot(Obj);
-  N := ObjOf(Obj)^.Elements^.Len;
+  O := ObjOf(Obj);
+  Old := O^.Shape;
+  M := Old^.Count;
+  N := O^.Elements^.Len;
+  { the new shape (atoms and shapes live outside the collected heap: nothing here can collect) }
+  NS := RootShapeFor(Old^.Proto);
+  K := 0;
   for I := 0 to N - 1 do
+    if O^.Elements^.Data[I] <> VHole then
+    begin
+      NS := ShapeAdd(NS, IntAtom(I), pfDefault);
+      Inc(K);
+    end;
+  NS := ShapeAdd(NS, AtomLength, pfHidden);
+  for I := 0 to M - 1 do NS := ShapeAdd(NS, Old^.Keys[I], Old^.PFlags[I]);
+  Total := K + 1 + M;
+  { room for Total slots: the overflow grows to hold them, keeping the slots the object has }
+  Over := Total - O^.InlineCap;
+  if (Over > 0) and ((O^.Overflow = nil) or (Over > Integer(O^.Overflow^.Cap))) then
   begin
-    K := IntAtom(I);
-    V := ObjOf(RootAt(TempTop - 1))^.Elements^.Data[I];
-    if V <> VHole then AddProperty(ObjOf(RootAt(TempTop - 1)), K, V, pfDefault);
+    NO := NewValueArray(Over);
+    O := ObjOf(RootAt(TempTop - 1));
+    if O^.Overflow <> nil then Move(O^.Overflow^.Data[0], NO^.Data[0], O^.Overflow^.Len * SizeOf(TValue));
+    O^.Overflow := NO;
+    WriteBarrier(@O^.Hdr, MkPtr(NO));
+    if (NO^.Hdr.Flags and cfOld) <> 0 then Remember(@NO^.Hdr);
   end;
-  AddProperty(ObjOf(RootAt(TempTop - 1)), AtomLength, MkInt(N), pfHidden);
-  ObjOf(RootAt(TempTop - 1))^.Elements := nil;
-  ObjOf(RootAt(TempTop - 1))^.OKind := okArgumentsOrd;
+  if (Over > 0) and (Integer(O^.Overflow^.Len) < Over) then O^.Overflow^.Len := Over;
+  { the shape's values move up past the indices and length, from the last, so none is overwritten before it moves.
+    A non-extensible object may share NS with extensible ones: every tier's cached add transition checks
+    extensibility first (as for a frozen object, whose shape ChangeFlags builds again from the root) }
+  for I := M - 1 downto 0 do SetSlot(O, K + 1 + I, GetSlot(O, I));
+  SetSlot(O, K, MkInt(N));
+  E := O^.Elements;
+  J := 0;
+  for I := 0 to N - 1 do
+    if E^.Data[I] <> VHole then
+    begin
+      SetSlot(O, J, E^.Data[I]);
+      Inc(J);
+    end;
+  O^.Shape := NS;
+  O^.Elements := nil;
+  O^.OKind := okArgumentsOrd;
   Result := RootAt(TempTop - 1);
   PopRoots(1);
 end;
@@ -4589,8 +4739,17 @@ var C, N: TValue; Nm: UnicodeString; I: Integer;
 begin
   Nm := 'Object';
   if IsObject(Obj) and (ObjOf(Obj)^.OKind <> okProxy) and DataPropertyOf(ObjOf(Obj), AtomConstructor, C) and
-     IsObject(C) and DataPropertyOf(ObjOf(C), AtomName, N) and IsString(N) and (StrOf(N)^.Len > 0) then
-    Nm := StrToUnicode(StrOf(N));
+     IsObject(C) then
+  begin
+    // a prelude interface object (DOMException, Blob, File) is a Proxy whose name Host_NameProxy recorded; a
+    // script's own Proxy carries no record and keeps the fallback
+    if ObjOf(C)^.OKind = okProxy then
+    begin
+      if ObjOf(C)^.Native <> nil then Nm := StrToUnicode(PStr(ObjOf(C)^.Native));
+    end
+    else if DataPropertyOf(ObjOf(C), AtomName, N) and IsString(N) and (StrOf(N)^.Len > 0) then
+      Nm := StrToUnicode(StrOf(N));
+  end;
   SetFailNameLen := Length(Nm);
   if SetFailNameLen > 64 then SetFailNameLen := 64;
   for I := 0 to SetFailNameLen - 1 do SetFailName[I] := Nm[I + 1];
@@ -7016,11 +7175,15 @@ begin
   Result := False;
 end;
 
+const
+  { the kinds of object OwnVirtual can answer for }
+  VirtualPropKinds = [okArray, okArguments, okFunction, okNative, okStringObj];
+
 { own properties the object model computes instead of storing: value and the spec's attributes }
 function OwnVirtual(O: PObj; Key: PStr; var V: TValue; var Flags: Byte): Boolean;
 begin
   Result := False;
-  if not (O^.OKind in [okArray, okArguments, okFunction, okNative, okStringObj]) then Exit;
+  if not (O^.OKind in VirtualPropKinds) then Exit;
   if VirtualProp(O, Key, V) then
   begin
     if O^.OKind in [okFunction, okNative] then Flags := pfConfigurable
@@ -8278,10 +8441,25 @@ begin
   Result := True;
 end;
 
+{ CreateDataPropOrThrow's current property when the shape lacks Key: one the object model computes instead of storing
+  (OwnVirtual), its attributes in Flags. Computing it can allocate (a function's prototype made on first use), so Obj
+  and V are read again from roots after it. Kept out of its caller, whose frame every class field pays for }
+function VirtualOwnFlags(var Obj: TValue; Key: PStr; var V: TValue; var Flags: Byte): Boolean; noinline;
+var Cur: TValue;
+begin
+  PushRoot(Obj); PushRoot(V);
+  Result := OwnVirtual(ObjOf(Obj), Key, Cur, Flags);
+  Obj := RootAt(TempTop - 2); V := RootAt(TempTop - 1);
+  PopRoots(2);
+end;
+
 { 7.3.6 CreateDataPropertyOrThrow: a class field's (opDefField, opDefFieldC) and a prelude's (opDefFieldC, the
-  compiler's CreateDataPropertyOrThrow(O, P, V)); nothing on the prototype chain is consulted }
+  compiler's CreateDataPropertyOrThrow(O, P, V)); nothing on the prototype chain is consulted. The current property
+  is the one [[GetOwnProperty]] gives (10.1.6.3 ValidateAndApplyPropertyDescriptor): the shape's, else one the object
+  model computes instead of storing (OwnVirtual: a function's prototype not made yet, writable, not enumerable, not
+  configurable) }
 function CreateDataPropOrThrow(Obj: TValue; Key: PStr; V: TValue): Boolean;
-var O: PObj; CI: Integer; Idx: Int64;
+var O: PObj; CI: Integer; Idx: Int64; Flags: Byte; Found: Boolean;
 begin
   O := ObjOf(Obj);
   { an array's index or length, or an index of an object with elements: an element store when it is one, else the
@@ -8295,9 +8473,16 @@ begin
   if O^.OKind in [okProxy, okModuleNS, okTypedArray, okArguments, okArgumentsOrd, okStringObj] then
     Exit(CreateDataHook(Obj, Key, V));
   CI := ShapeLookup(O^.Shape, Key);
-  if CI >= 0 then
+  Found := CI >= 0;
+  if Found then Flags := O^.Shape^.PFlags[CI]
+  else if O^.OKind in VirtualPropKinds then
   begin
-    if (O^.Shape^.PFlags[CI] and pfConfigurable) = 0 then
+    Found := VirtualOwnFlags(Obj, Key, V, Flags);
+    O := ObjOf(Obj);
+  end;
+  if Found then
+  begin
+    if (Flags and pfConfigurable) = 0 then
       Exit(ThrowTypeError('Cannot redefine property: ' + StrToUnicode(Key)));
   end
   else if (O^.OFlags and 8) <> 0 then
@@ -9176,11 +9361,14 @@ begin
   VA := Reg^;
   if not IsObject(VA) then Exit(SetVS(VA, IC^.Key, V, Strict));
   O := ObjOf(VA);
-  if (O^.Shape = IC^.Shape) and (IC^.NewShape <> nil) and ((O^.OFlags and 8) = 0) then
+  if (O^.Shape = IC^.Shape) and (O^.OKind = okPlain) and (IC^.NewShape <> nil) and ((O^.OFlags and 8) = 0) then
   begin
     { the cached add transition, its overflow slots full: grown here (the callers took every other case). Not for
       an object that is not extensible, which can have the cached shape (Object.freeze and Object.seal leave it on
-      the shapes extensible objects share): the store below refuses the add (10.1.6.3 step 2.a) }
+      the shapes extensible objects share): the store below refuses the add (10.1.6.3 step 2.a). Only for an
+      okPlain object, the kind that fills the cache: an object of another kind can have the same shape while its
+      own [[Set]] is not an ordinary add (an array's length, a function's prototype not made yet, a String object's
+      length, a typed array's NaN or Infinity, an arguments object's length), which the store below performs }
     AddPropertyTo(O, IC^.NewShape, V);
     Exit(True);
   end;
@@ -9766,8 +9954,8 @@ LGetProp:
             E := O^.Overflow;
             if IC^.NewShape <> nil then
             begin
-              if (E = nil) or (IC^.Slot - O^.InlineCap >= Integer(E^.Cap)) or ((O^.OFlags and 8) <> 0) then
-                goto LSetPropSlow;
+              if (E = nil) or (IC^.Slot - O^.InlineCap >= Integer(E^.Cap)) or ((O^.OFlags and 8) <> 0) or
+                 (O^.OKind <> okPlain) then goto LSetPropSlow;
               if Integer(E^.Len) <= IC^.Slot - O^.InlineCap then E^.Len := IC^.Slot - O^.InlineCap + 1;
               O^.Shape := IC^.NewShape;
             end;
@@ -9778,8 +9966,9 @@ LGetProp:
           end;
           if IC^.NewShape <> nil then
           begin
-            { an add transition: an object that is not extensible may have the cached shape (XSetPropSlow's) }
-            if (O^.OFlags and 8) <> 0 then goto LSetPropSlow;
+            { an add transition: an object that is not extensible, or of a kind other than okPlain, may have the
+              cached shape (XSetPropSlow's) }
+            if ((O^.OFlags and 8) <> 0) or (O^.OKind <> okPlain) then goto LSetPropSlow;
             O^.Shape := IC^.NewShape;
           end;
           if ((O^.Hdr.Flags and (cfOld or cfRemembered)) = cfOld) and ((V shr 48) = TAG_PTR_HI) and
@@ -9796,14 +9985,14 @@ LSetPropSlow:
         end;
       opDefField, opDefEnumMember:
         begin
-          { a class field's or an enum member's cached add transition (an extensible object with the cached shape);
-            a bytecode file's receiver may be no object (Execute's TypeError), and its enum member's define is
-            Execute's too, which leaves the cache alone }
+          { a class field's or an enum member's cached add transition (an extensible okPlain object with the cached
+            shape: Execute's case says why only that kind); a bytecode file's receiver may be no object (Execute's
+            TypeError), and its enum member's define is Execute's too, which leaves the cache alone }
           if Fr^.Tpl^.Loaded and (not IsObject(R[A]) or (TOp(PByte(IP)[-8]) = opDefEnumMember)) then goto LBail;
           O := ObjOf(R[A]);
           IC := @ICs[(PCardinal(PByte(IP) - 4)^ shr 8)];
-          if (O^.Shape <> IC^.Shape) or (IC^.NewShape = nil) or (IC^.Slot >= O^.InlineCap) or
-             ((O^.OFlags and 8) <> 0) then goto LBail;
+          if (O^.Shape <> IC^.Shape) or (O^.OKind <> okPlain) or (IC^.NewShape = nil) or
+             (IC^.Slot >= O^.InlineCap) or ((O^.OFlags and 8) <> 0) then goto LBail;
           { an enum that is already some object's prototype (Hdr.Extra) gains a read-only property: Execute's, whose
             define tells the caches that hold an add transition below it (Goccia.Core AddProperty's ProtoChanged) }
           if (O^.Hdr.Extra <> 0) and (TOp(PByte(IP)[-8]) = opDefEnumMember) then goto LBail;
@@ -11103,15 +11292,19 @@ LReload:
           else if TOp(I and $FF) <> opDefFieldC then
           begin
             { a field's CreateDataPropertyOrThrow and an enum member's define ignore the prototype chain: an
-              extensible object with the cached shape (so without the key) takes the cached add transition, which
-              adds the key with the attributes the first define gave it. Not an enum that is already some object's
-              prototype (Hdr.Extra): its member is read-only, so the define below adds it and tells the caches that
-              hold an add transition below the enum (Goccia.Core AddProperty's ProtoChanged) }
+              extensible ordinary object with the cached shape (so without the key) takes the cached add
+              transition, which adds the key with the attributes the first define gave it. Only an okPlain one,
+              the kind that fills the cache: objects of other kinds can have the same shape, and some have own
+              properties no shape holds (a function's prototype not made yet, an array's length, ...), which the
+              define below must see. Not an enum that is already some object's prototype (Hdr.Extra): its member
+              is read-only, so the define below adds it and tells the caches that hold an add transition below the
+              enum (Goccia.Core AddProperty's ProtoChanged) }
             IC := @Tpl^.ICs[I shr 40];
             Key := IC^.Key;
             O := ObjOf(R[A]);
-            if (O^.Shape = IC^.Shape) and (IC^.NewShape <> nil) and (IC^.Slot < O^.InlineCap) and
-               ((O^.OFlags and 8) = 0) and ((O^.Hdr.Extra = 0) or (TOp(I and $FF) = opDefField)) then
+            if (O^.Shape = IC^.Shape) and (O^.OKind = okPlain) and (IC^.NewShape <> nil) and
+               (IC^.Slot < O^.InlineCap) and ((O^.OFlags and 8) = 0) and
+               ((O^.Hdr.Extra = 0) or (TOp(I and $FF) = opDefField)) then
             begin
               V := R[(I shr 24) and $FFFF];
               O^.Shape := IC^.NewShape;
@@ -11234,8 +11427,9 @@ LReload:
                 SetSlot(O, IC^.Slot, V);
                 Continue;
               end;
-              { an add transition: an object that is not extensible may have the cached shape (XSetPropSlow's) }
-              if (IC^.Slot < O^.InlineCap) and ((O^.OFlags and 8) = 0) then
+              { an add transition: an object that is not extensible, or of a kind other than okPlain, may have the
+                cached shape (XSetPropSlow's) }
+              if (IC^.Slot < O^.InlineCap) and ((O^.OFlags and 8) = 0) and (O^.OKind = okPlain) then
               begin
                 O^.Shape := IC^.NewShape;
                 O^.Slots[IC^.Slot] := V;
@@ -11244,7 +11438,8 @@ LReload:
               end;
               { an add into the overflow slots' spare capacity }
               if (IC^.Slot >= O^.InlineCap) and (O^.Overflow <> nil) and
-                 (IC^.Slot - O^.InlineCap < Integer(O^.Overflow^.Cap)) and ((O^.OFlags and 8) = 0) then
+                 (IC^.Slot - O^.InlineCap < Integer(O^.Overflow^.Cap)) and ((O^.OFlags and 8) = 0) and
+                 (O^.OKind = okPlain) then
               begin
                 if Integer(O^.Overflow^.Len) <= IC^.Slot - O^.InlineCap then O^.Overflow^.Len := IC^.Slot - O^.InlineCap + 1;
                 O^.Shape := IC^.NewShape;
@@ -13169,6 +13364,7 @@ begin
   ReleaseSharedBudget;
   NativeWorkHook := nil;
   NativeWaitHook := nil;
+  CompileLimitHook := nil;
   JitEngineDone;
   Atoms := TypeofAtoms;
   if Atoms <> nil then Dispose(Atoms);
@@ -13291,6 +13487,7 @@ begin
   GCLimitClearHook := @MemoryLimitClear;
   NativeWorkHook := @ChargeNativeWork;
   NativeWaitHook := @WaitNativeEvent;
+  CompileLimitHook := @CompileLimitSpent;
   AtomLength := AtomOf('length');
   AtomPrototype := AtomOf('prototype');
   AtomConstructor := AtomOf('constructor');

@@ -118,6 +118,13 @@ const CROSS_SURFACE_CONTRACT_ALLOWLIST = new Map<string, AllowlistEntry>([
     },
   ],
   [
+    "tests/built-ins/DOMException/no-own-name-message-code.js",
+    {
+      reason:
+        "one Web IDL contract that a DOMException's readonly attributes name, message and code are prototype getters, so an instance has no own property for them, across Object.getOwnPropertyNames, Object.keys, Object.entries, JSON.stringify, object spread and a subclass instance",
+    },
+  ],
+  [
     "tests/built-ins/Goccia/gc/native-memory/dictionary-shapes.js",
     {
       reason:
@@ -241,6 +248,13 @@ const CROSS_SURFACE_CONTRACT_ALLOWLIST = new Map<string, AllowlistEntry>([
     {
       reason:
         "one contract that the global object is an EventTarget whose error event every callback's exception reaches (ADR 0260): its listener list, a listener's and a timer's exception, and onerror as the global's event handler",
+    },
+  ],
+  [
+    "tests/built-ins/EventTarget/global-promise-rejection.js",
+    {
+      reason:
+        "one contract that the global object fires HTML's promise rejection events (ADR 0282): unhandledrejection after the microtask checkpoint, rejectionhandled for a promise handled later, and onunhandledrejection and onrejectionhandled as the global's event handlers for them",
     },
   ],
   [

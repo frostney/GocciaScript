@@ -104,6 +104,30 @@ interrupt at its back edges and checks the thread's frame bound at its calls ([A
 The optimizing tier keeps no count or frame bound: a counted or frame-bounded run never enters it, and on an engine
 that installed one of its regions such a run is interpreted.
 
+The timeout counts from the moment the host hands the file to the engine, before its pre-parse, parse and compile
+(and the test runner's `vi.mock` hoisting) ([ADR 0277](../adr/0277-a-runs-deadline-covers-its-compile.md)). No code
+runs then, so nothing takes a back edge or a call: the work that reads the source calls `CheckCompileLimits`
+(`Goccia.NativeLimits`) as it goes, at the places ADR 0277 lists: mostly every 1,024 steps (characters of a long
+token, tokens, JSX constructs, statements, expressions, tree nodes, instructions), at each name a module imports or
+exports (one statement's list of names has no cap), and at each step where one step's work grows with the source (a
+class element), with the numeral conversions, a regular expression literal's validation and the text passes on step counts of their own. Measured
+on an idle machine with sources that each repeat one construct, a run ended within 160 ms of its deadline, most within
+100 ms; ADR 0277 names the spans behind the largest figures. It reaches the VM through `CompileLimitHook`, which
+`VMInit` installs and `VMDone` clears. Under a deadline each look reads the clock and fires a deadline that has
+passed on the engine's own thread (`CompileStopDue` in `Goccia.VM`), so a compile does not wait for the timer
+thread, whose timed wait a system may delay: on macOS a wake-up 150 ms late was measured on a hosted CI runner,
+and [ADR 0281](../adr/0281-the-engine-thread-fires-a-passed-deadline-where-it-reads-the-clock.md) has the
+kernel's rule. Running code still stops when that thread wakes, except at a compile it starts (the `Function`
+constructor, a dynamic `import()`), which stops by the clock too.
+`scripts/engine/compile-deadline-clock-test.pas` checks this with every timer thread held back ten minutes
+(`LimitTimerHoldBackMs` in `Goccia.VM`, a setting for tests that only a host's own code sets: no command line
+option or environment variable reaches it). The compile stops once the deadline has passed or the host's
+abort handle has asked: it records the abort as a back edge does (`RecordAbort`, the host's request first) and raises
+`ECompileStopped`; the compile frees the tree it built (the function templates it registered stay until the engine is
+destroyed) and the host prints the same `Fatal error: file timed out after Nms`, or reports the host's cancellation. A
+deadline that passes after the compile is taken at the run's first call. The instruction budget does not count the
+compile.
+
 The memory limit is always in force: `--max-memory`, else half of the memory available to the process (a Linux
 cgroup's limit, else physical memory) up to 8 GB (700 MB on a 32-bit build). Under a limit the nursery is no larger than the room the old space leaves below it, so the collection that
 tests the limit runs before the heap can pass it. A full collection that leaves more live than the limit refuses at
@@ -117,7 +141,9 @@ elements or a built string, is a `RangeError` at once. Those refusals are counte
 reaches eight, the fatal line names the request instead: `Fatal error: An allocation of N bytes does not fit under the
 memory limit of M bytes` ([ADR 0210](../adr/0210-a-refused-reservation-counts-toward-the-memory-limits-end.md)). Compiled loops poll for both at every back edge (one compare of the thread's `Interrupt`): the
 baseline code exits to the interpreter there, and an optimized region leaves at the jump with its frame state
-written back. `scripts/engine/limits-test.sh` checks all of this.
+written back. `scripts/engine/limits-test.sh` checks all of this but the look at each of a module's names: those
+names are found through a table ([ADR 0279](../adr/0279-module-names-are-found-through-tables.md)), and the 10,000
+names its cases held now compile in about 20 ms, less than the smallest limit a case sets (50 ms).
 
 A built-in whose loop runs as often as the script says (an array-like's `length` up to 2^53 - 1, a `split` or a
 spread, an object's own keys) polls the same `Interrupt` each step (`PollInterrupt`), since it takes no back edge or
@@ -125,11 +151,19 @@ call and may allocate nothing the memory limit counts: `Array.prototype.join.cal
 the deadline instead of running on. Listing own keys (`Object.keys`, `Reflect.ownKeys`) polls once per key, and so
 does each built-in that then walks them (`Object.values`, `entries`, `assign`, `getOwnPropertyDescriptors`,
 `defineProperties`, `freeze`, `isFrozen`, spread, rest, `for-in`): a
-String object's millions of characters are millions of keys, whose index atoms count against the memory limit for
-as long as the engine lives. Strings that `join`, `JSON.stringify`, `padStart`, `padEnd` and `repeat` build stop at V8's
-length bound, 536,870,888 code units, with `RangeError: Invalid string length`. The timer thread is joined by
-waiting for it to finish before `TThread.WaitFor`, which on the main thread polls in 100 ms steps: without that
-every bounded run took at least 100 ms.
+String object's millions of characters are millions of keys, whose index atoms count against the memory limit for as
+long as the engine lives. `JSON.parse`, and with it a JSON module import, charges one step per value it reads and one
+per 4,096 code units of a single string's value, however the string is written, as `JSON.stringify` charges one per
+element or member it writes; it polls every 1,024 values, behind a countdown, and charges the rest when the text is
+read, so a parse under way when the deadline passes, the budget is spent or the host aborts ends at its next poll with
+the limit's error and frees what it built. The YAML and TOML parsers behind `goccia:yaml`, `goccia:toml` and their
+file imports poll once per YAML event, and once per TOML table header, key-value line, array, inline table and entry
+of either (`CheckDataWork`, through `CheckNativeWork`). Between two polls a parser reads without a look at the limits:
+the white space between two JSON tokens, the digits of one JSON number, one YAML scalar, one TOML string and a run of
+TOML comment lines are each read to their end first, however long. Strings that `join`, `JSON.stringify`, `padStart`,
+`padEnd` and `repeat` build stop at V8's length bound, 536,870,888 code units, with `RangeError: Invalid string
+length`. The timer thread is joined by waiting for it to finish before `TThread.WaitFor`, which on the main thread
+polls in 100 ms steps: without that every bounded run took at least 100 ms.
 
 Code below the engine, in `source/units`, cannot call `PollInterrupt`: a sandbox's glob, grep and fuzzy search walk
 files and run the regex matcher of `Goccia.RegExp.VM`. It polls `CheckNativeWork` (`Goccia.NativeLimits`) instead,
@@ -194,6 +228,8 @@ the module is located there, without its source.
 
 An uncaught value is reported from its string data properties only (`name`, `message`, `Symbol.toStringTag`): a
 getter or Proxy trap does not run, and an object without them reads as `[object Tag]`, as GocciaRunner reports it.
+An error a host prelude makes with `newError` (a `DOMException`, whose `name` and `message` are prototype getters)
+falls back to the name and message it was made with, which `newError` keeps in internal slots the script cannot see. The `message` of the global `error` event reads them the same way (`n.errorHeader` in the events prelude), so `reportError(new DOMException("boom", "AbortError"))` gives `Uncaught AbortError: boom`.
 
 A JSON report's `memory.gc` comes from the engine's heap: `liveBytes` is the old space and the nursery's used part,
 garbage included until a collection frees it; `peakLiveBytes` is the most the heap held at a collection or a
@@ -288,7 +324,8 @@ allocations are its caller's. An opcode or compile profile compiles the entry as
 reported, so `--output` and `--print` do not change the code profiled.
 
 The compile profile's parse side is the shared parser's. `Goccia.Compiler` reports each function's compile at the
-position the parser recorded it at, and counts its own work under the old compiler's counter names:
+position the parser recorded it at, and counts its own work under the old compiler's counter names, with
+`moduleNameLookups` and `moduleNameProbes` added ([ADR 0279](../adr/0279-module-names-are-found-through-tables.md)):
 
 | Counter | What the engine counts |
 |---------|------------------------|
@@ -302,6 +339,7 @@ position the parser recorded it at, and counts its own work under the old compil
 | `localListScans` | the bindings each closed scope walks |
 | `parameterNameProbes` | each parameter name's duplicate test and its record |
 | `directEvalRecordProbes` | each entry of a direct eval's scope description |
+| `moduleNameLookups`, `moduleNameProbes` | each search among a module's import names, export names or exported locals, and the names it compared (1 once the list is searched through a table, at 16 names or more). The searches made where code uses an imported name, or a name no scope declares, are in the record of the function that holds that code; the loader's searches (`ResolveExport`, `ExportedNames`) are in the totals only |
 | `parameterInitializerVisits` | each parameter the closure check visits |
 | `parameterInitializerSourceChecks` | each initializer or pattern checked for a closure |
 
@@ -356,11 +394,11 @@ covers its suites (`TGocciaEngine.RunTests`); `--test-timeout` runs each test bo
 a native (`callWithin`) under a deadline of its own, so a test that runs out fails with `TIMEOUT after Nms` and the
 next one runs. Host work is attributed as the old library does: a rejection or a throwing job a describe body, hook
 or test left fails that unit (`Goccia.Promise` rejection marks, recorded job errors), a failed hook gives up the timers
-and jobs it left, and work left after the last test still runs. `--describe-timeout` bounds each describe callback
-through the same native. The console report's per-test lines (`❌`, `⏸️`, `📝`) and each failure's wording follow
-the old library; a test function's frames count from its own frame for `--max-stack` (`Goccia.VM` `CallRebased`), and a
-test's `import()` resolves through its file's resolver. Globals and virtual modules apply as in GocciaRunner
-(`Goccia.CLI.FileEngine`). Not yet supported: `.gbc` test files.
+and jobs it left, and work left after the last test still runs: an exception it throws or a rejection it leaves fails
+the file. `--describe-timeout` bounds each describe callback through the same native. The console report's per-test
+lines (`❌`, `⏸️`, `📝`) and each failure's wording follow the old library; a test function's frames count from its own
+frame for `--max-stack` (`Goccia.VM` `CallRebased`), and a test's `import()` resolves through its file's resolver.
+Globals and virtual modules apply as in GocciaRunner (`Goccia.CLI.FileEngine`). Not yet supported: `.gbc` test files.
 
 ### Heap snapshots
 

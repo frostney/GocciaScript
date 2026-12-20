@@ -354,3 +354,7 @@ test("Error.prototype.toString throws TypeError on primitive receiver before rea
     delete Number.prototype.message;
   }
 });
+
+test("Error.prototype.toString reads a DOMException's name and message through its prototype getters", () => {
+  expect(Error.prototype.toString.call(new DOMException("m", "AbortError"))).toBe("AbortError: m");
+});

@@ -114,7 +114,7 @@ An object is a `TObj`:
 | `okIterator` | `Goccia.Core` | array, string, Map and Set iterators |
 | `okGenerator` | `Goccia.Core` | a generator object |
 | `okProxy` | `Goccia.Core` | `Aux1` the target, `Aux2` the handler |
-| `okModuleNS` | `Goccia.Core` | module namespace: `Aux1` the sorted export cells |
+| `okModuleNS` | `Goccia.Core` | module namespace: `Aux1` the [key, cell] pairs, sorted by key in code unit order (`NSLookup` searches them) |
 | `okModCells` | `Goccia.Core` | a module's cell table (`%modcells`): `Aux1` its slots, each a cell or none yet, which only `opModGet`, `opMakeModCell` and `Goccia.Modules` reach. To JavaScript it is an empty object with a null prototype that cannot be extended |
 | `okTypedArray`, `okArrayBuffer`, `okDataView` | `Goccia.Typed` | see [Binary Data](#binary-data) |
 | `okRegExp` | `Goccia.RegExpV` | a RegExp |
@@ -150,7 +150,7 @@ An array (`okArray`) keeps its indexed values in `Elements`, up to `ArrayDenseMa
 
 ### Property Order
 
-`OwnPropertyKeysV` (`Goccia.ObjModel`) returns array-index keys in ascending order, then string keys in creation order, then symbols in creation order (ES2026 §10.1.11.1 OrdinaryOwnPropertyKeys). Shapes keep creation order; elements supply the indices.
+`OwnPropertyKeysV` (`Goccia.ObjModel`) returns array-index keys in ascending order, then string keys in creation order, then symbols in creation order (ES2026 §10.1.11.1 OrdinaryOwnPropertyKeys). Shapes keep creation order; elements supply the indices. An arguments object's virtual `length` comes after its indices and before its shape's keys (`@@iterator`, `callee`, then what the script added), the order ES2026 §10.4.4.6 CreateUnmappedArgumentsObject and §10.4.4.7 CreateMappedArgumentsObject create them in. `DemoteArguments` keeps that order when a write makes the object ordinary: it rebuilds the shape from its prototype's root shape with the indices and `length` first and then the keys the shape held.
 
 ### Prototype Chain and Property Lookup
 
@@ -185,7 +185,7 @@ A descriptor is a `TPropDesc` record with a `Has*` flag per field, so "absent" a
 
 ### Failed Writes and Deletes
 
-`DeleteIfConfigurable` returns `False` for a non-configurable property. In strict code a `delete` that returns `false` throws `TypeError` (ES2026 §13.5.1.2), and a failed `[[Set]]` (a read-only property, a setter-less accessor, a non-extensible object) throws `TypeError` that names the reason: "Cannot add property 'b', object is not extensible", "Cannot assign to read only property 'a' of object", or "Cannot set property x of #<Object> which has only a getter" (the object named by its constructor, as V8 writes it, so GocciaRunner's suggestions match). A failed prototype write names its own reason too ("Cyclic `__proto__` value", "#<Object> is not extensible"). Non-strict code keeps the `false` result and the silent write: script source under `--compat-non-strict-mode` and, in every profile, the body of a function that the `Function` constructor or one of its generator and async counterparts made and the source given to `ShadowRealm.prototype.evaluate`, each unless it has a `"use strict"` directive ([Strictness Guarantees](language.md#strictness-guarantees)). All other code is strict, a module's own code always.
+`DeleteIfConfigurable` returns `False` for a non-configurable property. In strict code a `delete` that returns `false` throws `TypeError` (ES2026 §13.5.1.2), and a failed `[[Set]]` (a read-only property, a setter-less accessor, a non-extensible object) throws `TypeError` that names the reason: "Cannot add property 'b', object is not extensible", "Cannot assign to read only property 'a' of object", or "Cannot set property x of #<Object> which has only a getter" (the object named by its constructor, as V8 writes it, so GocciaRunner's suggestions match; the name is the `name` data property of the constructor, or, for the prelude's `DOMException`, `Blob` and `File`, whose interface objects are `Proxy` values, the name `nameProxy` recorded on that `Proxy`, so building it reads no accessor and runs no trap, and a script's own `Proxy` as `constructor` gives `Object`). A failed prototype write names its own reason too ("Cyclic `__proto__` value", "#<Object> is not extensible"). Non-strict code keeps the `false` result and the silent write: script source under `--compat-non-strict-mode` and, in every profile, the body of a function that the `Function` constructor or one of its generator and async counterparts made and the source given to `ShadowRealm.prototype.evaluate`, each unless it has a `"use strict"` directive ([Strictness Guarantees](language.md#strictness-guarantees)). All other code is strict, a module's own code always.
 
 ## Type Conversion
 
@@ -238,7 +238,12 @@ An object flagged `cfEmulatesUndefined` is the `[[IsHTMLDDA]]` object of ES2026 
 | `okNative` | `NewNativeFunction`, `NewNativeFunctionData` | a Pascal `TNativeFn` |
 | `okBound` | `Function.prototype.bind` | the target with the bound `this` and arguments prepended |
 
-`length` and `name` are ordinary configurable shape properties (`FnShapeFor`). A function's `prototype` object is made on first use (`FunctionPrototypeOf`). A native function given a `prototype` property while the intrinsics are built is a built-in constructor.
+`length` and `name` are ordinary configurable shape properties (`FnShapeFor`). Which callables have a `prototype` and when it is made differs by kind:
+
+- A function made by the `function` keyword, and a generator or async generator function or method, has its `prototype` object made on first use (`MakeFunctionPrototype`, through `FunctionPrototypeOf`), but the property is the function's own from the start, writable, not enumerable and not configurable: before then `[[GetOwnProperty]]`, `[[DefineOwnProperty]]` and the CreateDataPropertyOrThrow of a class field and of a prelude get it from `OwnVirtual`, which makes the object. A shape alone therefore does not tell such a function's own properties apart from an ordinary object's, so the cached add transition of an assignment (`opSetProp`) or a class field's definition (`opDefField`) is taken only for an `okPlain` receiver, in every tier.
+- A class constructor gets its `prototype` when the class is set up (`opClassSetup`), not writable, not enumerable and not configurable.
+- An arrow function, a method, an async function, a bound function and a native function that is not a constructor have none.
+- A native function given a `prototype` property while the intrinsics are built is a built-in constructor; that property is stored, not writable and not configurable.
 
 ### Native Functions
 
@@ -260,7 +265,7 @@ Strict functions receive `undefined` for a call without a receiver. A non-strict
 
 ### Classes and Private Names
 
-A class constructor is an `okFunction` whose template has `IsClassCtor` (and `IsDerived` for `extends`). Methods are closures whose `Aux1` holds their home object (`opSetHome`), which `super` property lookups start from. The constructor's field initializer adds the private methods, then the fields in source order (public and private together); a base class runs it at construction, a derived class after `super()` returns. A public field is defined, not assigned (ES2026 §7.3.32 DefineField), so it never calls a setter of the same name.
+A class constructor is an `okFunction` whose template has `IsClassCtor` (and `IsDerived` for `extends`). Methods are closures whose `Aux1` holds their home object (`opSetHome`), which `super` property lookups start from. The constructor's field initializer adds the private methods, then the fields in source order (public and private together); a base class runs it at construction, a derived class after `super()` returns. A public field is defined, not assigned (ES2026 §7.3.32 DefineField), so it never calls a setter of the same name, and it throws a `TypeError` where the receiver has a non-configurable own property of that name, a function's `prototype` among them.
 
 A private name is a key atom with `kfPrivate`, made fresh each time a script's class is evaluated. A prelude's class gets names of its own at each evaluation within a realm too, but its Nth evaluation in any realm takes the names the Nth evaluation in the first realm made, so every realm's copy of a built-in checks the same internal slots (`XPrivateKeyAt` in `Goccia.VM`). A prelude that defines built-ins (`pkBuiltins`, `TPreludeKind` in `Goccia.Instructions`) also marks its names with `kfBuiltinSlot`, so `structuredClone` refuses an object holding one (`HasBuiltinSlot` in `Goccia.Core`); a prelude that is a module library's source (`pkLibrary`, such as `node:async_hooks` or `goccia:test`) does not, and its classes' instances clone as a script class's do. Private fields, methods and accessors are stored in the instance's shape under that key, so two classes' `#x` never collide and no string key reaches them. `PrivateGet` and `PrivateSet` (ES2026 §7.3.30, §7.3.31) look the key up and throw `TypeError` when the object lacks it; `#x in o` is a shape lookup.
 

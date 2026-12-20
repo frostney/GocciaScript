@@ -107,6 +107,7 @@ uses
   ConsoleStreams,
   FileUtils,
   Pipes,
+  ProcessEncoding,
   ProcessorDetection,
   StringBuffer,
   TextEncoding,
@@ -358,14 +359,14 @@ begin
   Prefix := '--' + AName + '=';
   for I := 1 to ParamCount do
   begin
-    if StartsText(Prefix, ParamStr(I)) then
+    if StartsText(Prefix, LocaleParamStr(I)) then
     begin
-      AValue := Copy(ParamStr(I), Length(Prefix) + 1, MaxInt);
+      AValue := Copy(LocaleParamStr(I), Length(Prefix) + 1, MaxInt);
       Exit(True);
     end;
-    if SameText(ParamStr(I), '--' + AName) and (I < ParamCount) then
+    if SameText(LocaleParamStr(I), '--' + AName) and (I < ParamCount) then
     begin
-      AValue := ParamStr(I + 1);
+      AValue := LocaleParamStr(I + 1);
       Exit(True);
     end;
   end;
@@ -378,7 +379,7 @@ var
   I: Integer;
 begin
   for I := 1 to ParamCount do
-    if SameText(ParamStr(I), '--' + AName) then
+    if SameText(LocaleParamStr(I), '--' + AName) then
       Exit(True);
   Result := False;
 end;

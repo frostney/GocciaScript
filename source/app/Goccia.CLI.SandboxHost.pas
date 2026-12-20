@@ -90,8 +90,8 @@ type
     FMaxInstructions: Int64;
     FInspectDepth: Integer;
     FImportMapPath: string;
-    { The --alias specs. Not a TStringList, which keeps each string in the
-      process code page and loses what that cannot spell. }
+    { The --alias specs. Not a TStringList, which keeps each string as an
+      AnsiString and loses a lone surrogate. }
     FAliases: TUnicodeStringList;
     FRootCapabilities: TGocciaCapabilities;
     FOnConfigureEngine: TGocciaSandboxEngineConfigurator;

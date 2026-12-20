@@ -230,4 +230,15 @@ describe("fetch", () => {
     p.catch(() => {});
     expect(typeof p.then).toBe("function");
   });
+
+  // #2649: the call checks its headers before it returns, and the checks match no RegExp a script can see
+  test("leaves the script's RegExp match state alone when it checks the headers", async () => {
+    /(keep)/.exec("xkeepx");
+    const accepted = fetch("http://0.0.0.0:1/", { headers: { "X-One": "a value" } });
+    const refused = fetch("http://0.0.0.0:1/", { headers: { "X-One": "Ā" } });
+    const seen = [RegExp.$1, RegExp.lastMatch, RegExp.input];
+    accepted.catch(() => {});
+    await rejectsWith(refused, TypeError, /greater than 255/);
+    expect(seen).toEqual(["keep", "keep", "xkeepx"]);
+  });
 });

@@ -31,6 +31,7 @@ uses
   Goccia.YAML.Events,
 
   NumericText,
+  ProcessEncoding,
   StringBuffer;
 
 const
@@ -768,7 +769,7 @@ begin
     if Cases.Count = 0 then
       raise Exception.CreateFmt('No YAML cases discovered in %s',
         [SuiteDirectory]);
-    Executor := TYAMLComplianceExecutor.Create(ExpandFileName(ParamStr(0)),
+    Executor := TYAMLComplianceExecutor.Create(ExpandFileName(LocaleParamStr(0)),
       SuiteDirectory, TimeoutMilliseconds);
     Coordinator := TComplianceCoordinator.Create(Executor);
     StartedAt := GetTickCount64;

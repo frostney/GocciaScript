@@ -75,6 +75,8 @@ type
     FCanPrintProfile: Boolean;
     { the progress lines: before each file when they run one at a time, and before each benchmark }
     FShowProgress: Boolean;
+    { a structured report owns stdout, so the scripts' console lines go to stderr }
+    FConsoleToStderr: Boolean;
     FJobCount: Integer;
     { more than one file runs at once: their diagnostics are not printed as they happen }
     FParallel: Boolean;
@@ -349,11 +351,11 @@ begin
       Engine.ExposeTimers := False;
       Engine.BenchMode := True;
       Engine.FailOnUnhandledRejection := True;
+      Capture.ToStderr := FConsoleToStderr;
       if LogFileOpen then
-      begin
         Capture.LogLine := HandleConsoleLog;
+      if LogFileOpen or FConsoleToStderr then
         Engine.OnConsole := Capture.Emit;
-      end;
       Engine.Deterministic := ResolveFlagOption(EngineOptions.Deterministic, FileConfig);
       if AuditLogOpen then
       begin
@@ -672,9 +674,10 @@ begin
     ExitCode := 1;
     Exit;
   end;
-  { the progress lines stay out of a structured report on stdout }
+  { the progress lines stay out of a structured report on stdout, and the scripts' console lines go to stderr }
   if HasStructuredStdout then
     FShowProgress := False;
+  FConsoleToStderr := HasStructuredStdout;
 
   FProfiler := TGocciaProfiler.Instance;
   FCompileProfiler := TGocciaCompileProfiler.Instance;

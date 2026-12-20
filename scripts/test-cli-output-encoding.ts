@@ -1,9 +1,13 @@
 #!/usr/bin/env bun
 /** Raw UTF-8 output checks: decoding stdout first would hide malformed bytes. */
-import { readFileSync, writeFileSync } from "fs";
-import { join } from "path";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { join, resolve } from "path";
 import { clean, mkdtemp } from "./test-cli/tmpdir";
 import { BARE, BENCHRUNNER, BUNDLER, REPL, RUNNER, TEST262RUNNER, TESTRUNNER } from "./test-cli/binaries";
+import { ASCII_LOCALE, LATIN1_LOCALE } from "./test-cli/host-paths";
+
+/** The end of a console line and of a report's line */
+const EOL = process.platform === "win32" ? "\r\n" : "\n";
 
 export function verifyOutputEncoding(runner = RUNNER): void {
   const cases = [
@@ -24,7 +28,7 @@ export function verifyOutputEncoding(runner = RUNNER): void {
         stdin: Buffer.from(`console.${method}(${expression});`),
         stdout: "pipe", stderr: "pipe",
       });
-      const bytes = Buffer.from(prefix + expected + (process.platform === "win32" ? "\r\n" : "\n"));
+      const bytes = Buffer.from(prefix + expected + EOL);
       const firstStdoutLine = result.stdout.subarray(0, result.stdout.indexOf(10) + 1);
       const ok = toStderr
         ? result.stderr.equals(bytes) && !firstStdoutLine.equals(bytes)
@@ -35,8 +39,7 @@ export function verifyOutputEncoding(runner = RUNNER): void {
       }
     }
     // Only the first line is script output; the runner adds its timing banner.
-    // JSON capture crosses the RTL's string list before JSON escaping. A host
-    // callback itself still receives UTF-16; these captured lines are UTF-8 text.
+    // The JSON report's captured lines are UTF-8 text.
     const json = Bun.spawnSync([runner, "--output=json", "-"], {
       stdin: Buffer.from(`console.log(${expression});`), stdout: "pipe", stderr: "pipe",
     });
@@ -52,7 +55,7 @@ export function verifyOutputEncoding(runner = RUNNER): void {
       const logged = Bun.spawnSync([runner, `--log=${path}`, "-"], {
         stdin: Buffer.from(`console.log(${expression});`), stdout: "pipe", stderr: "pipe",
       });
-      const expectedLog = Buffer.from(`[log] ${expected}` + (process.platform === "win32" ? "\r\n" : "\n"));
+      const expectedLog = Buffer.from(`[log] ${expected}` + EOL);
       if (logged.exitCode !== 0 || !readFileSync(path).equals(expectedLog)) {
         console.error(`log file ${label} differs`);
         failures++;
@@ -75,7 +78,6 @@ export function verifyErrorReportEncoding(runner = RUNNER, testRunner: string | 
     ["reversed", '"\\uDC00\\uD800"', "��"],
     ["mixed", '"a\\uD800\\uDC00\\uDC00\\uD800b"', "a𐀀��b"],
   ] as const;
-  const eol = process.platform === "win32" ? "\r\n" : "\n";
   const utf8 = new TextDecoder("utf-8", { fatal: true });
   let failures = 0;
   for (const [label, expression, expected] of cases) {
@@ -118,18 +120,18 @@ export function verifyErrorReportEncoding(runner = RUNNER, testRunner: string | 
         let listed: unknown;
         try { listed = JSON.parse(utf8.decode(queuedJson.stdout)).files?.[0]?.failedTests; } catch { listed = undefined; }
         const suiteError = `Uncaught exception outside a test: Error: ${expected}`;
-        testOk = tested.exitCode === 1 && tested.stderr.includes(Buffer.from(`Error: ${expected}${eol}`)) &&
+        testOk = tested.exitCode === 1 && tested.stderr.includes(Buffer.from(`Error: ${expected}${EOL}`)) &&
           testJson.exitCode === 1 && testEntry?.error?.type === "Error" && testEntry?.error?.message === expected &&
           testEntry?.errorMessage === `Error: ${expected}` &&
-          queued.exitCode === 1 && queued.stdout.includes(Buffer.from(`${suiteError}${eol}`)) &&
+          queued.exitCode === 1 && queued.stdout.includes(Buffer.from(`${suiteError}${EOL}`)) &&
           queuedJson.exitCode === 1 && Array.isArray(listed) && listed.length === 1 && listed[0] === suiteError;
         testDetail = ` test stderr ${tested.stderr.toString("hex")} entry ${JSON.stringify(testEntry?.error)} ` +
           `errorMessage ${JSON.stringify(testEntry?.errorMessage)} ` +
           `queued ${queued.stdout.toString("hex")} listed ${JSON.stringify(listed)}`;
       }
-      const childLine = `Error: ${expected}${eol}`;
+      const childLine = `Error: ${expected}${EOL}`;
       const ok =
-        text.exitCode === 1 && output.includes(Buffer.from(`E${expected}: ${expected}${eol}`)) &&
+        text.exitCode === 1 && output.includes(Buffer.from(`E${expected}: ${expected}${EOL}`)) &&
         json.exitCode === 1 && error.type === `E${expected}` && error.message === expected &&
         nested.exitCode === 0 && Array.isArray(reports) && reports.length === 2 &&
         reports.every((r) => typeof r === "string" && r.startsWith(childLine)) &&
@@ -278,6 +280,259 @@ export function verifySourceInputEncoding(): void {
   console.log("Source input encoding checks passed.");
 }
 
+/** Every report the programs write for another program to read is UTF-8 whatever the locale (#2893), and keeps every
+ * character. The cases below are each read as strict UTF-8 under a UTF-8 locale, under C, whose code page is ASCII,
+ * and under an ISO-8859-1 locale: the JSON reports on stdout (GocciaRunner's and GocciaTestRunner's --output=json and
+ * compact-json, --sandbox --diff=json, GocciaBenchmarkRunner's json, compact-json and csv formats, a benchmark
+ * failure's code frame from the file and from a module it imports) and the report files (the test, benchmark and
+ * test262 reports, the benchmark report as text and console text, coverage as JSON and LCOV from GocciaRunner and as
+ * JSON from GocciaTestRunner, the profile as JSON and as collapsed stacks, GocciaRunner's and GocciaBundler's source
+ * maps, --log, --audit-log, and --diff-file as JSON and as a unified diff), and GocciaRunner's JSON envelope for a
+ * config error, whose message passes through the runtime library's AnsiStrings (#3015). Its JSON error envelope for a
+ * failure outside any script keeps a file name given on the command line as the locale reads it (under C, which has no
+ * non-ASCII character, each byte above 0x7F as U+FFFD; not on Windows). Console text on stdout stays in the locale's code page, which a last
+ * check shows. On Windows, where there is no locale variable, the default run is the only one. */
+export function verifyReportEncoding(): void {
+  const locales = process.platform === "win32" ? [undefined]
+    : [undefined, "C.UTF-8", ASCII_LOCALE.LC_ALL, LATIN1_LOCALE.LC_ALL];
+  const utf8 = new TextDecoder("utf-8", { fatal: true });
+  // the environment with no locale variable but LC_ALL, when one is given
+  const localeEnv = (locale?: string) => {
+    const env = { ...process.env };
+    delete env.LANG;
+    delete env.LC_CTYPE;
+    delete env.LC_ALL;
+    if (locale !== undefined) env.LC_ALL = locale;
+    return env;
+  };
+  const tmp = mkdtemp("goccia-report-encoding-");
+  let failures = 0;
+  try {
+    const write = (name: string, text: string) => writeFileSync(join(tmp, name), text);
+    write("out.js", 'console.log("café ü 中 😀");\nconsole.error("é 中");\n');
+    write("err.js", 'console.log("café");\nthrow new Error("pas trouvé: 中");\n');
+    write("names.test.js",
+      'describe("café", () => { test("ü passes", () => { expect(1).toBe(1); });\n' +
+      '  test("中 fails", () => { expect("é").toBe("ü"); }); });\n');
+    write("two.js", 'import fs from "fs";\nfs.mkdirSync("/tree");\n' +
+      'fs.writeFileSync("/tree/é.txt", "a");\nfs.writeFileSync("/tree/ü.txt", "b");\n');
+    write("bench.js", 'import { bench, group } from "goccia:microbench";\n' +
+      'group("café", () => { bench("ü and 中", () => 1 + 1); });\n');
+    // enough calls for the collapsed stacks, which leave out a stack that took less than a microsecond in all
+    write("calls.js", 'const café = (n) => [n, n + 1, n + 2].map((x) => x * 2).join();\n' +
+      'const named = { 中ü(x) { return café(x); } };\n' +
+      'for (const i of Array.from({ length: 20000 }, (_, k) => k)) named.中ü(i);\n');
+    // its console line goes to stderr, out of the report on stdout, and its error's code frame keeps the source line
+    write("bench-fail.js", 'console.log("café");\nthrow new Error("échec 中");\n');
+    // an error in a module the benchmark imports: its code frame is that module's line
+    write("failing-module.js", 'throw new Error("échec du module 中");\n');
+    write("bench-import-fail.js", 'import "./failing-module.js";\nimport { bench } from "goccia:microbench";\n' +
+      'bench("b", () => 1);\n');
+    write("covered.test.js", 'function café() { return 1; }\ntest("ü", () => { expect(café()).toBe(1); });\n');
+    // coverage names an arrow function nothing, so the fixture declares its function
+    write("named.js", "function café() { return 1; }\ncafé();\n");
+    write("view.jsx", 'const h = (tag, props, ...kids) => kids.join("");\nconsole.log(<p>ü 中 😀</p>);\n');
+    // a config error is raised as an exception, whose message the runtime library keeps as an AnsiString (#3015)
+    mkdirSync(join(tmp, "bad-jobs"));
+    write("bad-jobs/goccia.json", '{"jobs": "é中"}');
+    write("bad-jobs/a.js", "console.log(1);\n");
+    mkdirSync(join(tmp, "bad-map"));
+    write("bad-map/goccia.json", '{"import-map": "./missing-é中.json"}');
+    write("bad-map/a.js", "console.log(1);\n");
+    // the audit log's net.dispatch subject is the URL as the script wrote it; nothing listens on the port
+    write("net.js", 'try { await fetch("http://127.0.0.1:9/café/中"); } catch { console.log("refused"); }\n');
+    const suite = join(tmp, "suite");
+    mkdirSync(join(suite, "harness"), { recursive: true });
+    mkdirSync(join(suite, "test", "language"), { recursive: true });
+    writeFileSync(join(suite, "harness", "sta.js"), "");
+    writeFileSync(join(suite, "harness", "assert.js"), "");
+    writeFileSync(join(suite, "test", "language", "fails.js"), '/*---\n---*/\nthrow new Error("pas trouvé: 中 😀");\n');
+
+    type Read = { stdout?: boolean; file?: string };
+    // the functions the fixture names, not the module or its unnamed callbacks
+    const named = (name: string) => !name.startsWith("<") && !name.startsWith("(");
+    // a benchmark failure's lines with the message, code frame gutter removed
+    const failureLines = (t: string, message: string) => {
+      const file = JSON.parse(t).files[0];
+      const error: string = file.benchmarks?.[0]?.error ?? file.error?.message ?? "";
+      return error.split(/\r?\n/).filter((line) => line.includes(message)).map((line) => line.replace(/^.*\| /, ""));
+    };
+    const cases: [string, string[], Read, (text: string) => unknown, unknown][] = [
+      ["GocciaRunner --output=json, stdout", [RUNNER, "--output=json", "out.js"], { stdout: true },
+        (t) => [JSON.parse(t).stdout, JSON.parse(t).stderr], ["café ü 中 😀" + EOL, "é 中" + EOL]],
+      ["GocciaRunner --output=json, error.message", [RUNNER, "--output=json", "err.js"], { stdout: true },
+        (t) => JSON.parse(t).error.message, "pas trouvé: 中"],
+      ["GocciaRunner --output=compact-json, output", [RUNNER, "--output=compact-json", "err.js"], { stdout: true },
+        (t) => JSON.parse(t).output, ["café"]],
+      ["GocciaTestRunner --output=json, failedTests", [TESTRUNNER, "-P", "--output=json", "names.test.js"],
+        { stdout: true }, (t) => JSON.parse(t).results[0].failedTests,
+        ['Test "中 fails" in suite "café": Expected é to be ü']],
+      ["GocciaTestRunner --output=compact-json, failedTests",
+        [TESTRUNNER, "-P", "--output=compact-json", "names.test.js"], { stdout: true },
+        (t) => JSON.parse(t).results[0].failedTests, ['Test "中 fails" in suite "café": Expected é to be ü']],
+      ["GocciaTestRunner --output=<file>", [TESTRUNNER, "-P", "--no-progress", "--output=tests.json", "names.test.js"],
+        { file: "tests.json" }, (t) => JSON.parse(t).results[0].failedTests,
+        ['Test "中 fails" in suite "café": Expected é to be ü']],
+      ["GocciaRunner --sandbox --diff=json", [RUNNER, "--sandbox", "--diff=json", "two.js"], { stdout: true },
+        (t) => JSON.parse(t).changes.map((c: { path: string }) => c.path), ["/tree", "/tree/é.txt", "/tree/ü.txt"]],
+      ["GocciaBenchmarkRunner --format json", [BENCHRUNNER, "--no-progress", "--format", "json", "bench.js"],
+        { stdout: true }, (t) => [JSON.parse(t).files[0].benchmarks[0].suite, JSON.parse(t).files[0].benchmarks[0].name],
+        ["café", "ü and 中"]],
+      ["GocciaBenchmarkRunner --format json --output=<file>",
+        [BENCHRUNNER, "--no-progress", "--format", "json", "--output=bench.json", "bench.js"], { file: "bench.json" },
+        (t) => [JSON.parse(t).files[0].benchmarks[0].suite, JSON.parse(t).files[0].benchmarks[0].name],
+        ["café", "ü and 中"]],
+      ["GocciaBenchmarkRunner --format compact-json", [BENCHRUNNER, "--no-progress", "--format", "compact-json", "bench.js"],
+        { stdout: true }, (t) => [JSON.parse(t).files[0].benchmarks[0].suite, JSON.parse(t).files[0].benchmarks[0].name],
+        ["café", "ü and 中"]],
+      ["GocciaBenchmarkRunner --format json, a failure's code frame",
+        [BENCHRUNNER, "--no-progress", "--format", "json", "bench-fail.js"], { stdout: true },
+        (t) => failureLines(t, "échec"), ["Error: échec 中", 'throw new Error("échec 中");']],
+      ["GocciaBenchmarkRunner --format json, an imported module's code frame",
+        [BENCHRUNNER, "--no-progress", "--format", "json", "bench-import-fail.js"], { stdout: true },
+        (t) => failureLines(t, "échec"), ["Error: échec du module 中", 'throw new Error("échec du module 中");']],
+      ["GocciaBenchmarkRunner --format text --output=<file>",
+        [BENCHRUNNER, "--no-progress", "--format", "text", "--output=bench.txt", "bench.js"], { file: "bench.txt" },
+        // its ± is not a ?
+        (t) => t.split(/\r?\n/).filter((line) => line.includes(" > ")).map((line) => [line.split(":")[0], line.includes("?")]),
+        [["café > ü and 中", false]]],
+      // a console report keeps its ± too
+      ["GocciaBenchmarkRunner --format console --output=<file>",
+        [BENCHRUNNER, "--no-progress", "--format", "console", "--output=bench-console.txt", "bench.js"],
+        { file: "bench-console.txt" },
+        (t) => {
+          const lines = t.split(/\r?\n/);
+          const entries = lines.filter((line) => line.trim().startsWith("ü and 中"));
+          return [lines.some((line) => line.trim() === "café"), entries.length > 0 &&
+            entries.every((line) => !line.includes("?") && (line.includes("\u00b1") || !line.includes("%")))];
+        },
+        [true, true]],
+      ["GocciaBenchmarkRunner --format csv", [BENCHRUNNER, "--no-progress", "--format", "csv", "bench.js"],
+        { stdout: true }, (t) => t.split(/\r?\n/)[1]?.split(",").slice(1, 3), ["café", "ü and 中"]],
+      ["GocciaRunner --coverage-format=json",
+        [RUNNER, "--compat-function", "--coverage", "--coverage-format=json", "--coverage-output=cov.json", "named.js"],
+        { file: "cov.json" },
+        (t) => Object.values(JSON.parse(t) as Record<string, { fnMap: Record<string, { name: string }> }>)
+          .flatMap((f) => Object.values(f.fnMap).map((m) => m.name)), ["café"]],
+      ["GocciaRunner --coverage-format=lcov",
+        [RUNNER, "--compat-function", "--coverage", "--coverage-format=lcov", "--coverage-output=cov.lcov", "named.js"],
+        { file: "cov.lcov" }, (t) => t.split(/\r?\n/).filter((line) => /^FN(DA)?:/.test(line)),
+        ["FN:1,café", "FNDA:1,café"]],
+      ["GocciaTestRunner --coverage-format=json",
+        [TESTRUNNER, "-P", "--no-progress", "--compat-function", "--coverage", "--coverage-format=json",
+          "--coverage-output=tcov.json", "covered.test.js"], { file: "tcov.json" },
+        (t) => Object.values(JSON.parse(t) as Record<string, { fnMap: Record<string, { name: string }> }>)
+          .flatMap((f) => Object.values(f.fnMap).map((m) => m.name)).filter(named), ["café"]],
+      ["GocciaRunner --profile=all --profile-output=<file>",
+        [RUNNER, "--profile=all", "--profile-output=profile.json", "calls.js"], { file: "profile.json" },
+        (t) => JSON.parse(t).functions.map((f: { name: string }) => f.name).filter(named).sort(),
+        ["café", "中ü"]],
+      ["GocciaRunner --profile=compile --profile-output=<file>",
+        [RUNNER, "--profile=compile", "--profile-output=compile.json", "calls.js"], { file: "compile.json" },
+        (t) => JSON.parse(t).compile.functions.map((f: { name: string }) => f.name).filter(named).sort(),
+        ["café", "中ü"]],
+      ["GocciaRunner --profile-format=flamegraph",
+        [RUNNER, "--profile=functions", "--profile-format=flamegraph", "--profile-output=stacks.txt", "calls.js"],
+        { file: "stacks.txt" },
+        (t) => t.split(/\r?\n/).map((line) => line.replace(/ \d+$/, "")).filter((stack) => stack.endsWith(";café")),
+        ["<module>;中ü;café"]],
+      ["GocciaRunner --source-map=<file>, sourcesContent", [RUNNER, "--source-map=view.map", "view.jsx"],
+        { file: "view.map" }, (t) => JSON.parse(t).sourcesContent[0].split("\n")[1], "console.log(<p>ü 中 😀</p>);"],
+      ["GocciaBundler --source-map=<file>, sourcesContent",
+        [BUNDLER, "--output=view.gbc", "--source-map=bundled.map", "view.jsx"], { file: "bundled.map" },
+        (t) => JSON.parse(t).sourcesContent[0].split("\n")[1], "console.log(<p>ü 中 😀</p>);"],
+      ["GocciaTest262Runner --output=<file>",
+        [TEST262RUNNER, "--suite-dir", suite, "--categories", "language", "--jobs=1", "--output", join(tmp, "t262.json")],
+        { file: "t262.json" }, (t) => [...new Set(JSON.parse(t).results.map((r: { message: string }) => r.message))],
+        ["Error: pas trouvé: 中 😀"]],
+      ["GocciaRunner --log=<file>", [RUNNER, "--log=console.log", "out.js"], { file: "console.log" },
+        (t) => t.split(/\r?\n/).filter(Boolean), ["[log] café ü 中 😀", "[error] Error: é 中"]],
+      ["GocciaRunner --audit-log=<file>, net.dispatch",
+        [RUNNER, "--allow-net=127.0.0.1", "--audit-log=audit.jsonl", "net.js"], { file: "audit.jsonl" },
+        (t) => t.split(/\r?\n/).filter(Boolean).map((line) => JSON.parse(line))
+          .filter((event: { kind: string }) => event.kind === "net.dispatch")
+          .map((event: { subject: string }) => event.subject), ["http://127.0.0.1:9/café/中"]],
+      ["GocciaRunner --output=json, a config value's error", [RUNNER, "--output=json", "bad-jobs/a.js"],
+        { stdout: true }, (t) => JSON.parse(t).error.message.split(": ").slice(-2).join(": "),
+        "Invalid integer value for --jobs: é中"],
+      ["GocciaRunner --output=json, a config path's error", [RUNNER, "--output=json", "bad-map/a.js"],
+        { stdout: true }, (t) => JSON.parse(t).error.message.replace(/^(Import map not found: ).*[\\/]/, "$1"),
+        "Import map not found: missing-é中.json"],
+      ["GocciaRunner --sandbox --diff-file=<file>.json", [RUNNER, "--sandbox", "--diff-file=changes.json", "two.js"],
+        { file: "changes.json" }, (t) => JSON.parse(t).changes.map((c: { path: string }) => c.path),
+        ["/tree", "/tree/é.txt", "/tree/ü.txt"]],
+      ["GocciaRunner --sandbox --diff-file=<file>.diff", [RUNNER, "--sandbox", "--diff-file=changes.diff", "two.js"],
+        { file: "changes.diff" }, (t) => t.split(/\r?\n/).filter((line) => line.startsWith("+++ ")),
+        ["+++ /tree/é.txt", "+++ /tree/ü.txt"]],
+    ];
+    for (const locale of locales) {
+      const env = localeEnv(locale);
+      const label = locale === undefined ? "with no locale variable" : `under LC_ALL=${locale}`;
+      for (const [name, command, read, pick, expected] of cases) {
+        if (read.file) rmSync(join(tmp, read.file), { force: true });
+        // the fixtures are named relative to tmp, so the binary is named absolutely
+        const result = Bun.spawnSync([resolve(command[0]!), ...command.slice(1)],
+          { cwd: tmp, env, stdout: "pipe", stderr: "pipe", timeout: 60_000 });
+        let got: unknown;
+        try {
+          const bytes = read.file ? readFileSync(join(tmp, read.file)) : result.stdout;
+          got = pick(utf8.decode(bytes));
+        } catch (error) {
+          got = `unreadable (${error instanceof Error ? error.message : String(error)})`;
+        }
+        if (JSON.stringify(got) !== JSON.stringify(expected)) {
+          console.error(`${name} ${label}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(got)} ` +
+            `(exit ${result.exitCode}, stderr ${result.stderr.toString().slice(0, 300)})`);
+          failures++;
+        }
+      }
+    }
+    // A file that is not there fails outside any script, and GocciaRunner reports it in the JSON envelope. Its name
+    // is given as a shell in that locale passes it: UTF-8 bytes, or under ISO-8859-1 é as the one byte E9 and no 中,
+    // which that code page lacks. C has no non-ASCII character, so é's two UTF-8 bytes arrive as two U+FFFD there.
+    const envelopes: [string | undefined, string, string][] = [
+      [undefined, "missing-\\303\\251\\344\\270\\255.js", "missing-é中.js"],
+      ["C.UTF-8", "missing-\\303\\251\\344\\270\\255.js", "missing-é中.js"],
+      [LATIN1_LOCALE.LC_ALL, "missing-\\351.js", "missing-é.js"],
+      [ASCII_LOCALE.LC_ALL, "missing-\\303\\251.js", "missing-\uFFFD\uFFFD.js"],
+    ];
+    for (const [locale, octal, name] of process.platform === "win32" ? [] : envelopes) {
+      const env = localeEnv(locale);
+      // printf writes the name's bytes, which a JavaScript string argument would give as UTF-8
+      const result = Bun.spawnSync(["/bin/sh", "-c", `exec "$0" --output=json "$(printf '${octal}')"`, resolve(RUNNER)],
+        { cwd: tmp, env, stdout: "pipe", stderr: "pipe", timeout: 60_000 });
+      let got: unknown;
+      try { got = JSON.parse(utf8.decode(result.stdout)).error?.message; } catch (error) {
+        got = `unreadable (${error instanceof Error ? error.message : String(error)})`;
+      }
+      if (result.exitCode !== 1 || got !== `Path not found: ${name}`) {
+        const label = locale === undefined ? "with no locale variable" : `under LC_ALL=${locale}`;
+        console.error(`GocciaRunner --output=json, a missing file's envelope ${label}: ` +
+          `expected ${JSON.stringify(`Path not found: ${name}`)}, got ${JSON.stringify(got)} ` +
+          `(exit ${result.exitCode}, stderr ${result.stderr.toString().slice(0, 300)})`);
+        failures++;
+      }
+    }
+    // console text, unlike a report, is written in the locale's code page: é is C3 A9 under a UTF-8 locale, ? under
+    // C and E9 under ISO-8859-1, so each locale above took effect
+    const consoleBytes: [string, string][] = [["C.UTF-8", "c3a9"], [ASCII_LOCALE.LC_ALL, "3f"], [LATIN1_LOCALE.LC_ALL, "e9"]];
+    for (const [locale, expected] of process.platform === "win32" ? [] : consoleBytes) {
+      const env = localeEnv(locale);
+      const result = Bun.spawnSync([resolve(RUNNER), "out.js"], { cwd: tmp, env, stdout: "pipe", stderr: "pipe" });
+      const prefix = Buffer.from("caf");
+      const got = result.stdout.subarray(0, prefix.length).equals(prefix)
+        ? result.stdout.subarray(prefix.length, prefix.length + expected.length / 2).toString("hex") : "";
+      if (got !== expected) {
+        console.error(`GocciaRunner console text under LC_ALL=${locale}: expected é as ${expected}, got ` +
+          `${result.stdout.subarray(0, 16).toString("hex")} (exit ${result.exitCode})`);
+        failures++;
+      }
+    }
+  } finally { clean(tmp); }
+  if (failures) throw new Error(`${failures} report encoding failures`);
+  console.log("Report encoding checks passed.");
+}
+
 if (import.meta.main) {
   verifyOutputEncoding(process.argv[2] ?? RUNNER);
   // a runner given on the command line is checked alone: the test runner may be of another build
@@ -286,5 +541,6 @@ if (import.meta.main) {
   if (!process.argv[2]) {
     verifyReporterEncoding();
     verifySourceInputEncoding();
+    verifyReportEncoding();
   }
 }

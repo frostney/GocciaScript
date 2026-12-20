@@ -1,10 +1,13 @@
 // Event, EventTarget, AbortController and AbortSignal (DOM Standard), and the global object as an EventTarget with
-// HTML's ErrorEvent, "report an exception", reportError and onerror, for the CLI host, as GocciaScript has them:
-// attributes and operations are enumerable, as Web IDL defines them (ADR 0275, which replaces ADR 0104's deviation), and
-// an exception no error listener cancels is the run's uncaught error (ADR 0260). Called once per realm with the global
-// object, the host's natives (n) and the preludes' shared internals (makeDOMException, webIDL, timers). EventTarget,
-// the global's own members and the reporting of errors are set up here; Event, CustomEvent, ErrorEvent, AbortController
-// and AbortSignal by a deferred build on the first use of one of them or of what needs them (ADR 0269).
+// HTML's ErrorEvent, "report an exception", reportError and onerror, and its PromiseRejectionEvent, unhandledrejection
+// and rejectionhandled events with onunhandledrejection and onrejectionhandled, for the CLI host, as GocciaScript has
+// them: attributes and operations are enumerable, as Web IDL defines them (ADR 0275, which replaces ADR 0104's
+// deviation), an exception no error listener cancels is the run's uncaught error (ADR 0260), and a rejection no
+// unhandledrejection listener cancels still fails the run (ADR 0282). Called once per realm with the global object, the
+// host's natives (n) and the preludes' shared internals (makeDOMException, webIDL, timers). EventTarget, the global's
+// own members and the reporting of errors and rejections are set up here; Event, CustomEvent, ErrorEvent,
+// PromiseRejectionEvent, AbortController and AbortSignal by a deferred build on the first use of one of them or of what
+// needs them (ADR 0269).
 (function (G, n, shared) {
   'use strict';
   const makeDOMException = shared.makeDOMException, webIDL = shared.webIDL;
@@ -28,6 +31,8 @@
   const isObject = (v) => v !== null && (typeof v === 'object' || typeof v === 'function');
   const ObjectProto = Object.prototype, SymToStringTag = Symbol.toStringTag;
   const lazy = n.lazy, force = lazy.force;
+  // a promise's [[PromiseIsHandled]] and state, and the record of a notification about it (ADR 0282)
+  const promiseHandled = n.promiseHandled, promiseState = n.promiseState, rejectionNotified = n.rejectionNotified;
   // Web IDL unsigned long: ToNumber, which throws for a BigInt or a Symbol, then truncated modulo 2^32
   const toUint32 = (v) => { const x = +v; return NumberIsFinite(x) ? MathTrunc(x) >>> 0 : 0; };
 
@@ -554,6 +559,45 @@
     ObjectSetPrototypeOf(ErrorEvent.prototype, Event.prototype);
     defineProperty(ErrorEvent.prototype, SymToStringTag, { __proto__: null, value: 'ErrorEvent', configurable: true });
     webIDL(ErrorEvent, ['message', 'filename', 'lineno', 'colno', 'error']);
+
+    // ---------------- PromiseRejectionEvent ----------------
+    // HTML § 8.1.4.7 PromiseRejectionEvent: promise and reason
+    let rejectionState;   // the PromiseRejectionEvent's own record ({ promise, reason }), or undefined
+    class PromiseRejectionEventSlots extends Stamp {
+      #p;
+      constructor(o, r) { super(o); this.#p = r; }
+      static { rejectionState = (e) => (isObject(e) && #p in e ? e.#p : undefined); }
+    }
+    class PromiseRejectionEvent extends null {
+      constructor(type, eventInitDict) {
+        if (arguments.length < 2)
+          throw new TypeError(`Failed to construct 'PromiseRejectionEvent': 2 arguments required, but only ${arguments.length} present.`);
+        type = toDOMString(type);
+        // PromiseRejectionEventInit: EventInit's members, then promise (required, an object) and reason, each read once
+        const init = eventInit(eventInitDict, 'PromiseRejectionEvent');
+        const bubbles = !!init.bubbles, cancelable = !!init.cancelable, composed = !!init.composed;
+        const promise = init.promise;
+        if (promise === undefined)
+          throw new TypeError("Failed to construct 'PromiseRejectionEvent': Failed to read the 'promise' property from 'PromiseRejectionEventInit': Required member is undefined.");
+        if (!isObject(promise))
+          throw new TypeError("Failed to construct 'PromiseRejectionEvent': Failed to read the 'promise' property from 'PromiseRejectionEventInit': The provided value is not of type 'object'.");
+        const reason = init.reason;
+        const o = new EventSlots(createFrom(new.target, PromiseRejectionEvent.prototype), type, bubbles, cancelable, composed);
+        return new PromiseRejectionEventSlots(o, { promise, reason });
+      }
+      static #of(e, what) {
+        const r = rejectionState(e);
+        if (r === undefined) throw new TypeError(`PromiseRejectionEvent.prototype.${what}: Illegal invocation`);
+        return r;
+      }
+      get promise() { return PromiseRejectionEvent.#of(this, 'promise').promise; }
+      get reason() { return PromiseRejectionEvent.#of(this, 'reason').reason; }
+    }
+    ObjectSetPrototypeOf(PromiseRejectionEvent, Event);
+    ObjectSetPrototypeOf(PromiseRejectionEvent.prototype, Event.prototype);
+    defineProperty(PromiseRejectionEvent.prototype, SymToStringTag, { __proto__: null, value: 'PromiseRejectionEvent', configurable: true });
+    webIDL(PromiseRejectionEvent, ['promise', 'reason']);
+    lazy.resolve(G, 'PromiseRejectionEvent', PromiseRejectionEvent);
     lazy.resolve(G, 'ErrorEvent', ErrorEvent);
     lazy.resolve(G, 'Event', Event);
     lazy.resolve(G, 'CustomEvent', CustomEvent);
@@ -565,6 +609,9 @@
       errorState,
       // the trusted error event "report an exception" fires at the global
       errorEvent: (r) => new ErrorEventSlots(new EventSlots(ObjectCreate(ErrorEvent.prototype), 'error', false, true, false), r),
+      // a promise rejection event the host fires at the global: unhandledrejection (cancelable) or rejectionhandled
+      rejectionEvent: (type, cancelable, promise, reason) => new PromiseRejectionEventSlots(
+        new EventSlots(ObjectCreate(PromiseRejectionEvent.prototype), type, false, cancelable, false), { promise, reason }),
     };
   });
 
@@ -607,25 +654,32 @@
     }
     return loc;
   }
-  // the string value of the nearest data property named key on o or its prototypes, '' for none; the walk stops after
-  // PROTO_DEPTH objects, as a Proxy's getPrototypeOf trap can give a chain that never ends
+  // the string value of the nearest data property named key on o or its prototypes, undefined for none (an accessor,
+  // another type, or no property); the walk stops after PROTO_DEPTH objects, as a Proxy's getPrototypeOf trap can give a
+  // chain that never ends
   const PROTO_DEPTH = 64;
   function inherited(o, key) {
     let p = o;
     for (let depth = 0; p !== null && depth < PROTO_DEPTH; depth++) {
       const d = getOwnPropertyDescriptor(p, key);
-      if (d !== undefined) { const value = dataValue(d); return typeof value === 'string' ? value : ''; }
+      if (d !== undefined) { const value = dataValue(d); return typeof value === 'string' ? value : undefined; }
       p = ObjectGetPrototypeOf(p);
     }
-    return '';
+    return undefined;
   }
   // a message describing the error, as a browser words it ("Uncaught TypeError: x is not a function"); reading the
-  // error runs no getter of its own
+  // error runs no getter of its own. Where name or message is no string data property (a DOMException's are prototype
+  // getters) it is the name or message the host recorded when it made the error, as the console and the uncaught-error
+  // report read them
   function messageOf(e) {
     if (!isObject(e)) return `Uncaught ${String(e)}`;
-    const label = inherited(e, 'name') || 'Error';
-    const text = inherited(e, 'message');
-    return text === '' ? `Uncaught ${label}` : `Uncaught ${label}: ${text}`;
+    let name = inherited(e, 'name'), text = inherited(e, 'message');
+    if (name === undefined || text === undefined) {
+      const header = n.errorHeader(e);
+      if (header !== undefined) { if (name === undefined) name = header[0]; if (text === undefined) text = header[1]; }
+    }
+    const label = name || 'Error';
+    return !text ? `Uncaught ${label}` : `Uncaught ${label}: ${text}`;
   }
 
   // HTML "report an exception" on the global: an ErrorEvent named error, cancelable, at the global object. True when
@@ -678,43 +732,87 @@
     }
   };
 
-  // onerror, an OnErrorEventHandler (HTML § 8.1.8.1): setting a handler activates it, a listener added once, which
-  // calls the handler with (message, source, lineno, colno, error) for an ErrorEvent and cancels the event when it
-  // returns true; setting null deactivates it, removing that listener, so a handler set again is a new listener at
-  // the end of the list. As a [Global] interface's attribute it is an own accessor of the global object
-  let onerror = null, onerrorListener = null;
   // the event handler processing algorithm's "cancel the event", through the event's own state rather than its
   // (replaceable) preventDefault method
   const cancel = (event) => { const st = eventState(event); if (st.cancelable && !st.inPassive) st.canceled = true; };
-  const onerrorGet = getOwnPropertyDescriptor({ get onerror() { checkGlobal(this, 'onerror'); return onerror; } }, 'onerror').get;
-  const onerrorSet = getOwnPropertyDescriptor({ set onerror(v) {
-    checkGlobal(this, 'onerror');
-    const fn = isObject(v) ? v : null;
-    onerror = fn;
-    if (fn === null) {
-      if (onerrorListener !== null) {
-        ReflectApply(removeListener, G, ['error', onerrorListener]);
-        onerrorListener = null;
-      }
-      return;
+  // An event handler IDL attribute of the global object (HTML § 8.1.8.1), for events of the given type: setting a
+  // handler activates it, a listener added once, which calls the handler through invoke; setting null deactivates it,
+  // removing that listener, so a handler set again is a new listener at the end of the list. As a [Global]
+  // interface's attribute it is an own accessor of the global object
+  function handlerAttribute(name, type, invoke) {
+    let handler = null, listener = null;
+    const d = getOwnPropertyDescriptor({
+      get [name]() { checkGlobal(this, name); return handler; },
+      set [name](v) {
+        checkGlobal(this, name);
+        const fn = isObject(v) ? v : null;
+        handler = fn;
+        if (fn === null) {
+          if (listener !== null) {
+            ReflectApply(removeListener, G, [type, listener]);
+            listener = null;
+          }
+          return;
+        }
+        if (listener === null) {
+          listener = (event) => {
+            const h = handler;
+            if (h !== null && typeof h === 'function') invoke(h, event);
+          };
+          ReflectApply(addListener, G, [type, listener]);
+        }
+      },
+    }, name);
+    defineProperty(G, name, { __proto__: null, get: d.get, set: d.set, enumerable: false, configurable: true });
+  }
+  // an EventHandler's call: with the event, and a return value of false cancels it
+  const invokeHandler = (h, event) => { if (ReflectApply(h, G, [event]) === false) cancel(event); };
+  // onerror, an OnErrorEventHandler: for an ErrorEvent named error it is called with (message, source, lineno, colno,
+  // error), and a return value of true cancels the event
+  handlerAttribute('onerror', 'error', (h, event) => {
+    const r = force(group).errorState(event);
+    if (r !== undefined && eventState(event).type === 'error') {
+      if (ReflectApply(h, G, [r.message, r.filename, r.lineno, r.colno, r.error]) === true) cancel(event);
+    } else invokeHandler(h, event);
+  });
+  handlerAttribute('onunhandledrejection', 'unhandledrejection', invokeHandler);
+  handlerAttribute('onrejectionhandled', 'rejectionhandled', invokeHandler);
+
+  // ---------------- the global object's promise rejection events ----------------
+  // whether the global object has a listener for events of type: without one, firing an event there is not observable,
+  // so the host's events are not made
+  const listening = (type) => {
+    for (let i = 0; i < globalListeners.length; i++) if (globalListeners[i].type === type && !globalListeners[i].removed) return true;
+    return false;
+  };
+  // fires a trusted PromiseRejectionEvent at the global object; false when a listener canceled it
+  function fireRejection(type, cancelable, promise) {
+    if (!listening(type)) return true;
+    const event = force(group).rejectionEvent(type, cancelable, promise, promiseState(promise)[1]);
+    const st = eventState(event);
+    st.trusted = true;
+    return dispatch(G, globalListeners, event, st);
+  }
+  // One rejection task, which the host runs in order (Goccia.Promise TakeRejectionTask, ADR 0282): the task HTML's
+  // "notify about rejected promises" (§ 8.1.4.7) queues for a list of promises, or the one § 8.1.6.4's
+  // HostPromiseRejectionTracker queues when a promise in the outstanding rejected promises set gets a handler. For each
+  // promise of a list that still has no handler it fires a cancelable unhandledrejection; one still without a handler
+  // then joins the outstanding set, and one whose event was not canceled stays the run's (or the test runner's unit's)
+  // failure, the report a browser would write to its console (ADR 0124)
+  shared.rejectionTask = (task, handled) => {
+    if (handled) { fireRejection('rejectionhandled', false, task); return; }
+    for (let i = 0; i < task.length; i++) {
+      const p = task[i];
+      if (promiseHandled(p)) continue;
+      const notCanceled = fireRejection('unhandledrejection', true, p);
+      rejectionNotified(p, !notCanceled);
     }
-    if (onerrorListener === null) {
-      onerrorListener = (event) => {
-        const h = onerror;
-        if (h === null || typeof h !== 'function') return;
-        const r = force(group).errorState(event);
-        if (r !== undefined && eventState(event).type === 'error') {
-          if (ReflectApply(h, G, [r.message, r.filename, r.lineno, r.colno, r.error]) === true) cancel(event);
-        } else if (ReflectApply(h, G, [event]) === false) cancel(event);
-      };
-      ReflectApply(addListener, G, ['error', onerrorListener]);
-    }
-  } }, 'onerror').set;
-  defineProperty(G, 'onerror', { __proto__: null, get: onerrorGet, set: onerrorSet, enumerable: false, configurable: true });
+  };
 
   hidden(G, 'reportError', reportError);
   hidden(G, 'queueMicrotask', queueMicrotask);
   lazy.property(group, G, 'ErrorEvent', 5);
+  lazy.property(group, G, 'PromiseRejectionEvent', 5);
   lazy.property(group, G, 'Event', 5);
   lazy.property(group, G, 'CustomEvent', 5);
   hidden(G, 'EventTarget', EventTarget);
@@ -728,5 +826,5 @@
   shared.abortReason = (s) => force(group).abortReason(s);
   shared.signalRemaining = (s) => force(group).signalRemaining(s);
   shared.EventTarget = EventTarget;
-  shared.runtimeGlobals.push('EventTarget', 'Event', 'CustomEvent', 'ErrorEvent', 'AbortController', 'AbortSignal', 'reportError');
+  shared.runtimeGlobals.push('EventTarget', 'Event', 'CustomEvent', 'ErrorEvent', 'PromiseRejectionEvent', 'AbortController', 'AbortSignal', 'reportError');
 })
