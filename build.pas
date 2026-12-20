@@ -107,8 +107,9 @@ begin
   Result := FormatDateTime('yyyy-mm-dd', Now);
 end;
 
-{ Replaces APath with AText's bytes through a temporary file of this process's own (ReplaceHostFile): a build.pas running
-  beside it writes another, and a compiler reading APath meanwhile sees the old file or the new one, never half of one }
+{ Replaces APath with AText's bytes through a temporary file of this process's own (ReplaceHostFile): a build.pas
+  running beside it writes another, and a compiler reading APath meanwhile sees the old file or the new one, never half
+  of one }
 procedure ReplaceGeneratedFile(const APath, AText: string);
 var
   Bytes: TBytes;
@@ -775,9 +776,9 @@ begin
   Result := 'build' + DirectorySeparator + 'engine' + DirectorySeparator + 'gen';
 end;
 
-{ Writes AText to AFile unless it already holds it; True when it changed. It goes through ReplaceGeneratedFile: two build.pas
-  runs at once (CI's compile-programs.py builds the applications twice) write the same generated files while the
-  other's compiler reads them }
+{ Writes AText to AFile unless it already holds it; True when it changed. It goes through ReplaceGeneratedFile: two
+  build.pas runs at once (CI's compile-programs.py builds the applications twice) write the same generated files while
+  the other's compiler reads them }
 function WriteIfChanged(const AFile, AText: string): Boolean;
 var
   Old: TStringList;

@@ -11,7 +11,11 @@ variant Repro in unit directories of its own, and every object file the two
 compile for an application must be the same: one compile of FPC on a CI runner
 once dropped an instruction that seven other compiles of the same unit in that
 job kept, and no compile of the same source elsewhere reproduced it (#3027).
-A build whose two compiles differ fails here, before anything is uploaded."""
+A build whose two compiles differ fails here, before anything is uploaded.
+The two match only when both start from the same state, as in CI's fresh
+checkout: a prelude snapshot an earlier local build left makes one of them skip
+the second compile the other does, and the case of unit names in its RTTI
+then differs."""
 
 import os
 
@@ -25,8 +29,9 @@ import tempfile
 import time
 
 # The second compile of the applications: build.pas's GOCCIA_VARIANT, which
-# gives it its own unit directories ("<target>-repro..."), prelude snapshot and
-# executables (GocciaRunnerRepro); nothing stages those executables.
+# gives it its own unit directories ("runner-x86_64-win64-repro"), prelude
+# snapshot and executables (GocciaRunnerRepro); nothing stages those
+# executables.
 REPRO_VARIANT = "Repro"
 
 
@@ -75,7 +80,7 @@ def write_version_include(root):
 
 def compare_compiles(targets, variant, count):
     """Pairs each target unit directory the variant's build compiled with the
-    plain build's ("runner-repro-x86_64-win64" with "runner-x86_64-win64") and
+    plain build's ("runner-x86_64-win64-repro" with "runner-x86_64-win64") and
     returns a line for each object file the two do not have alike. The host
     builds of a cross build ("-host") only make its prelude snapshot, which
     reaches the target's objects, so only the target directories count."""
