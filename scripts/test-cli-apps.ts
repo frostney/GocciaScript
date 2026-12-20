@@ -21912,15 +21912,30 @@ await section("TestRunner: a test and the work it waits for make as many nested 
       if (timed !== plain)
         failures.push(`with [${bound.join(" ")}] every place should allow as many nested calls under --test-timeout as without it; without:\n${plain}\nwith --test-timeout=30000:\n${timed}`);
     }
-    // the suite's own file that counts what a module's top level can call, one module of it loaded with import()
+    // The suite's own file that counts what a module's top level can call, one module of it loaded with import().
+    // Each run is judged by a report of its own: a run that exits 0 and ran no test (it wrote none) must not pass.
     const suiteFile = "tests/language/modules/imported-module-stack-depth.js";
-    const proc = Bun.spawnSync([resolve(TESTRUNNER), "-P", "--no-progress", "--test-timeout=30000", suiteFile], {
-      stdout: "pipe",
-      stderr: "pipe",
-      timeout: 120000,
-    });
-    if (proc.exitCode !== 0)
-      failures.push(`${suiteFile} should pass under --test-timeout as it does without it, got (exit ${proc.exitCode}):\n${proc.stdout}${proc.stderr}`);
+    const passedIn = (args: string[]): number => {
+      const reportPath = join(tmp, `imported-${runs++}.json`);
+      const proc = Bun.spawnSync(
+        [resolve(TESTRUNNER), suiteFile, "-P", "--no-progress", `--output=${reportPath}`, ...args],
+        { stdout: "pipe", stderr: "pipe", timeout: 120000 },
+      );
+      if (proc.exitCode !== 0)
+        throw new Error(`${suiteFile} should pass with [${args.join(" ")}], got exit ${proc.exitCode} (signal ${proc.signalCode}):\n${proc.stdout}${proc.stderr}`);
+      const json = JSON.parse(readFileSync(reportPath, "utf-8"));
+      if (!(json.passed > 0) || json.failed !== 0 || json.skipped !== 0 || json.passed !== json.totalTests)
+        throw new Error(`${suiteFile} should pass every test with [${args.join(" ")}], got ${json.passed} of ${json.totalTests} passed, ${json.failed} failed, ${json.skipped} skipped:\n${proc.stdout}${proc.stderr}`);
+      return json.passed;
+    };
+    try {
+      const suitePlain = passedIn([]);
+      const suiteTimed = passedIn(["--test-timeout=30000"]);
+      if (suiteTimed !== suitePlain)
+        failures.push(`${suiteFile} should pass as many tests under --test-timeout as without it, got ${suiteTimed} and ${suitePlain}`);
+    } catch (error) {
+      failures.push(error instanceof Error ? error.message : String(error));
+    }
     if (failures.length > 0) throw new Error(failures.join("\n"));
   } finally {
     clean(tmp);
