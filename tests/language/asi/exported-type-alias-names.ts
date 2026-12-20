@@ -33,6 +33,14 @@ export declare interface Shape
 
 const afterDeclaredInterface = 6
 
+export type * from "./helpers/nonexistent-star.js"
+
+const afterWildcard = 7
+
+export type * as Everything from "./helpers/nonexistent-star.js"
+
+const afterNamedWildcard = 8
+
 describe("exported type aliases under ASI", () => {
   test("the name on the keyword's line starts an alias", () => {
     expect(afterAlias).toBe(1)
@@ -56,5 +64,13 @@ describe("exported type aliases under ASI", () => {
 
   test("an exported ambient interface's body may start on the line after its name", () => {
     expect(afterDeclaredInterface).toBe(6)
+  })
+
+  test("a wildcard after export type is erased", () => {
+    expect(afterWildcard).toBe(7)
+  })
+
+  test("a named wildcard after export type is erased", () => {
+    expect(afterNamedWildcard).toBe(8)
   })
 })
