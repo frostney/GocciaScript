@@ -18149,6 +18149,54 @@ var
       TokenContinuesBinaryExpression(Peek.TokenType);
   end;
 
+  // Whether the '=' at Peek, the first token of its line, is the one the head
+  // of a type alias is waiting for:
+  //
+  //   type Handler<T>
+  //     = (value: T) => void
+  //
+  // The head is `type`, the alias's name and an optional type parameter list,
+  // and the '=' continues it only directly after the name or the list.
+  // ES2026 §12.10.1 Rules of Automatic Semicolon Insertion: a semicolon is
+  // inserted only before a token that no production allows, and the alias
+  // allows this '='. An '=' that starts a line anywhere else follows a
+  // complete type: the skip ends before it, and the statement it would start
+  // is a SyntaxError.
+  function AssignContinuesAliasHead: Boolean;
+  var
+    HeadIndex, NameIndex, AngleDepth: Integer;
+    BeforeSkip: TGocciaToken;
+  begin
+    Result := False;
+    if (Peek.TokenType <> gttAssign) or (StartIndex < 1) then
+      Exit;
+    NameIndex := FCurrent - 1;
+    // Step back over the type parameter list. Inside one, '<' and '>' pair
+    // up, and `>>` and `>>>` close two and three lists.
+    if FTokens[NameIndex].TokenType in [gttGreater, gttRightShift,
+         gttUnsignedRightShift] then
+    begin
+      AngleDepth := 0;
+      repeat
+        if FTokens[NameIndex].TokenType = gttLess then
+          Dec(AngleDepth)
+        else
+          Inc(AngleDepth, TypeAngleCloseCount(FTokens[NameIndex].TokenType));
+        Dec(NameIndex);
+      until (AngleDepth = 0) or (NameIndex < StartIndex);
+    end;
+    // The head's `type` is the token before the skip. After `declare` it is
+    // the skip's first token instead.
+    BeforeSkip := FTokens[StartIndex - 1];
+    if (BeforeSkip.TokenType = gttIdentifier) and
+       (BeforeSkip.Lexeme = KEYWORD_TYPE) and not BeforeSkip.ContainsEscape then
+      HeadIndex := StartIndex - 1
+    else
+      HeadIndex := StartIndex;
+    Result := (NameIndex = HeadIndex + 1) and
+      IsIdentifierNameToken(FTokens[NameIndex].TokenType);
+  end;
+
   // A line break ends the skipped statement under ASI — except where a
   // semicolon could not legally be inserted anyway. Since '<' and '>' are not
   // depth-counted below, that carve-out is what keeps a type argument list
@@ -18181,6 +18229,9 @@ var
   // ended again at each '|', and the erased declaration's members were parsed
   // as statements starting with '|'.
   //
+  // An alias's '=' may start a line as well as end one: `type GroupId` /
+  // newline / `= 'names'` is one alias (AssignContinuesAliasHead).
+  //
   // The '.' of a qualified name is the same on both sides: `typeof shapes.` /
   // newline / `unit` and `typeof shapes` / newline / `.unit` are one type,
   // since no statement starts with a '.', and a word after one is the member
@@ -18201,9 +18252,10 @@ var
          gttUnsignedRightShift]) then
       Exit(False);
     if AMode = ssmTypeDeclaration then
-      Exit((FCurrent = StartIndex) or
-        not TypeContinuesAcrossLineBreak(FCurrent - 1, TypeStartIndex,
-          OpenerFollowsImport, DefaultLexicalGoal));
+      Exit(not AssignContinuesAliasHead and
+        ((FCurrent = StartIndex) or
+         not TypeContinuesAcrossLineBreak(FCurrent - 1, TypeStartIndex,
+           OpenerFollowsImport, DefaultLexicalGoal)));
     if AMode = ssmAmbientDeclaration then
     begin
       if TypeKind <> stkNone then
