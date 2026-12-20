@@ -57,7 +57,7 @@ import { verifySandboxFileEncoding } from "./test-cli-output-encoding";
 import { makeTmpFactory, clean } from "./test-cli/tmpdir";
 import { parseSectionArgs, SectionRunner } from "./test-cli/sections";
 import { runWithPeakRss, assertPeakRssBelow } from "./test-cli/rss";
-import { verifyAllocationProfiles, verifyArrowProbeBound, verifyCompileCounterGrowth, verifyCompileProfiles, verifyDirectoryProfiles, verifyModuleProfiles, verifyRecursiveTotals, verifyTypeArgumentProbeBound } from "./test-cli-profiling";
+import { verifyAllocationProfiles, verifyArrowProbeBound, verifyCompileCounterGrowth, verifyCompileProfiles, verifyDirectoryProfiles, verifyModuleNameLookupBound, verifyModuleProfiles, verifyRecursiveTotals, verifyTypeArgumentProbeBound } from "./test-cli-profiling";
 import { verifyAotModules } from "./test-cli-aot";
 import { verifyBundlerLayout } from "./test-cli-bundler-layout";
 import { verifyBundlerReproducibility, verifyBundlerPrivateIsolation } from "./test-cli-bundler-reproducibility";
@@ -10714,6 +10714,7 @@ await section("Compile profiling: per-function parse and compile records...", ve
 await section("Compile profiling: every counter grows with its shape...", verifyCompileCounterGrowth);
 await section("Compile profiling: a chain of '<' costs probe tokens in proportion to its length...", verifyTypeArgumentProbeBound);
 await section("Compile profiling: nested arrow parameter groups cost probe tokens in proportion to their size...", verifyArrowProbeBound);
+await section("Compile profiling: a module's names cost lookups in proportion to their count (#3001)...", verifyModuleNameLookupBound);
 
 await section("Directory profiling: all files, modes and deterministic captures...", verifyDirectoryProfiles);
 await section("Function profiling: module evaluation across awaits and source-goal retries...", verifyModuleProfiles);
@@ -21582,11 +21583,6 @@ await section("Runner: each front-end pass looks at --timeout as it goes: the JS
 // or per statement elsewhere would see none of it. Each takes about half a second on a fast machine. The fraction puts
 // the limit inside that work (expectEarlyStop), and args are the runner's options the source needs.
 const ONE_CONSTRUCT_SOURCES: { label: string; file: string; source: () => string; fraction?: number; args?: string[] }[] = [
-  // the names of one export list are checked against the earlier ones, a search per name
-  { label: "one export list of many names", file: "export-names.mjs", source: () => `const x = 1;\nexport { ${Array.from({ length: 10_000 }, (_, i) => `x as x${i}`).join(", ")} };\nconsole.log("RAN");\n` },
-  // the same for the names of one import, and of one re-export
-  { label: "one import of many names", file: "import-names.mjs", source: () => `import { ${Array.from({ length: 10_000 }, (_, i) => `a as a${i}`).join(", ")} } from "./dep.mjs";\nconsole.log("RAN");\n` },
-  { label: "one re-export of many names", file: "reexport-names.mjs", source: () => `export { ${Array.from({ length: 10_000 }, (_, i) => `a as a${i}`).join(", ")} } from "./dep.mjs";\nconsole.log("RAN");\n` },
   // a decimal fraction's exact conversion, whose time grows with the square of its digits
   { label: "one long decimal fraction", file: "fraction.js", source: () => `const n = 1.${"1".repeat(150_000)};\nconsole.log("RAN");\n` },
   // a decimal BigInt literal's conversion, which grows the same way
@@ -21611,7 +21607,6 @@ const ONE_CONSTRUCT_SOURCES: { label: string; file: string; source: () => string
 await section("Runner: one token, statement or declaration whose compile grows faster than its text stops at --timeout (#2965)...", async () => {
   const tmp = makeTmp();
   try {
-    writeFileSync(join(tmp, "dep.mjs"), "export const a = 1;\n");
     for (const { label, file, source, fraction, args } of ONE_CONSTRUCT_SOURCES) {
       writeFileSync(join(tmp, file), source());
       expectEarlyStop(label, RUNNER, [file, ...(args ?? [])], tmp, fraction ?? 1 / 4);

@@ -79,11 +79,55 @@ type
     EvalOrder: array of record Req: UnicodeString; Eager: Boolean; end;
     HasTLA: Boolean;
     SlotCount: Integer;
+    destructor Destroy; override;
+    { the first entry of LocalExports (of IndirectExports) whose ExportName is Name, -1 without one. From
+      NAME_INDEX_MIN_COUNT entries on the first search builds a table of the names, so a search costs one probe where
+      a walk compares Name with every entry before it. Probes: the entries compared }
+    function FindLocalExport(const Name: UnicodeString; out Probes: Integer): Integer;
+    function FindIndirectExport(const Name: UnicodeString; out Probes: Integer): Integer;
+  private
+    FLocalIndex, FIndirectIndex: TOrderedStringMap<Integer>;
+    { the array each table was built from, by its address and length: a cheap check against an array assigned anew
+      or grown since, not against a name written in place. Every writer of the arrays finishes them before the
+      first search }
+    FLocalIndexed, FIndirectIndexed: Pointer;
+    FLocalIndexLen, FIndirectIndexLen: Integer;
+  public
     procedure AddRequest(const R: UnicodeString; Line: Integer = 0; Column: Integer = 0);
     procedure AddEager(const R: UnicodeString);
     procedure AddDeferred(const R: UnicodeString);
     function IsEager(const R: UnicodeString): Boolean;
   end;
+
+  { The index of each string in a TStringList that only grows at its end, kept as the list grows: IndexOf answers what
+    the list's own IndexOf answers (the first index, the strings compared as the list holds them) with one probe where
+    the list compares the string with every one before it. Below NAME_INDEX_MIN_COUNT strings it asks the list, so
+    the list must compare its strings as bytes, as the table does (CaseSensitive, UseLocale off). A module's import
+    names, export names and exported locals are such lists, searched once for each name added, and the import
+    names again at each use of a name that no scope declares. The table is a TDictionary keyed by the list's own
+    byte strings: TOrderedStringMap hashes and compares UTF-16 strings, and a byte string converted to one need
+    not compare as its bytes do; THashMap hashes a string key's address. }
+  TNameIndex = class
+  private
+    FList: TStringList;
+    FMap: TDictionary<RawByteString, Integer>;
+    FIndexed: Integer;
+  public
+    constructor Create(AList: TStringList);
+    destructor Destroy; override;
+    { Probes: the strings compared, 1 through the table }
+    function IndexOf(const S: AnsiString; out Probes: Integer): Integer;
+    { after a change other than an Add at the list's end }
+    procedure Reset;
+    property List: TStringList read FList;
+  end;
+
+const
+  NAME_INDEX_MIN_COUNT = 16;
+
+{ a lookup among a module's names made outside a compile (the loader's), counted in the compile profile when one is
+  being taken }
+procedure CountModuleNameLookup(Probes: Integer);
 
 { N tagged template site numbers for code read from a bytecode file (Goccia.Artifact): the first of them, or -1 when
   the numbers would not fit an instruction's C operand }
@@ -640,6 +684,7 @@ type
     IsEvalCode: Boolean;
     EvalContext: Boolean;   { eval code or a ShadowRealm's evaluate: its early errors say so }
     ModImportNames: TStringList;    { goal 3: local names of imports (slot = index) }
+    ModImportIndex: TNameIndex;     { ModImportNames by name, made by the first search (ModImportIndexOf) }
     { goal 4: a direct eval at a module's top level (or a function in its code), which reads the module's imports
       through its cell table as the module does (ModImportNames from the caller's '%modimport' entries) }
     EvalModImports: Boolean;
@@ -754,6 +799,9 @@ type
     { a module's imports are names here: the module's code, or a direct eval's at its top level }
     function ModImportsVisible: Boolean;
     function ModImportSlot(const N: UnicodeString): Integer;
+    { ModImportNames.IndexOf(N) through ModImportIndex; -1 without the list }
+    function ModImportIndexOf(const N: AnsiString): Integer;
+    procedure CountModuleName(Probes: Integer); inline;
     procedure EmitModGet(Slot: Integer; Dest: Integer);
     procedure EmitModuleCaches;
     procedure EmitModulePrologue;
@@ -1926,6 +1974,7 @@ end;
 { the next CompileFunction's function is N (the parser's position of it); Self, for the call }
 destructor TCompiler.Destroy;
 begin
+  FreeAndNil(ModImportIndex);
   FreeAndNil(EvalEnvNames);
   FreeAndNil(EvalSkipLocal);
   FreeAndNil(AnnexBFuncs);
@@ -9771,6 +9820,104 @@ end;
 
 { ---------------- modules (goal 3) ---------------- }
 
+constructor TNameIndex.Create(AList: TStringList);
+begin
+  inherited Create;
+  FList := AList;
+end;
+
+destructor TNameIndex.Destroy;
+begin
+  FMap.Free;
+  inherited Destroy;
+end;
+
+procedure TNameIndex.Reset;
+begin
+  if FMap <> nil then FMap.Clear;
+  FIndexed := 0;
+end;
+
+function TNameIndex.IndexOf(const S: AnsiString; out Probes: Integer): Integer;
+var I: Integer;
+begin
+  if FList.Count < NAME_INDEX_MIN_COUNT then
+  begin
+    Result := FList.IndexOf(S);
+    if Result < 0 then Probes := FList.Count else Probes := Result + 1;
+    Exit;
+  end;
+  if FMap = nil then FMap := TDictionary<RawByteString, Integer>.Create;
+  { the strings added since the last search; the first index of a string stays its answer }
+  for I := FIndexed to FList.Count - 1 do
+    if not FMap.ContainsKey(FList[I]) then FMap.Add(FList[I], I);
+  FIndexed := FList.Count;
+  Probes := 1;
+  if not FMap.TryGetValue(S, Result) then Result := -1;
+end;
+
+procedure CountModuleNameLookup(Probes: Integer);
+var P: TGocciaCompileProfiler;
+begin
+  P := TGocciaCompileProfiler.Instance;
+  if P <> nil then P.CountUnattributedLookup(ccModuleNameLookups, ccModuleNameProbes, Probes);
+end;
+
+type
+  TModEntryArray = array of TModEntry;
+
+{ the first entry of Entries named Name through Index, the table of Entries' names, which is built here when Entries is
+  not the array it was last built from. It is no TNameIndex: that one follows a list of strings while the compile
+  appends to it, a search between every two appends, and this one reads an array of records the compile, the loader
+  of a bytecode file or of a data file has finished before anything searches it. A table per append would cost what
+  the walk did. The arrays are final before the first search; the address and length kept here cost two compares
+  and are a cheap check against an array that was assigned anew, not against a name written in place }
+function FindModEntry(const Entries: TModEntryArray; const Name: UnicodeString;
+  var Index: TOrderedStringMap<Integer>; var Indexed: Pointer; var IndexLen: Integer;
+  out Probes: Integer): Integer;
+var I: Integer;
+begin
+  if Length(Entries) < NAME_INDEX_MIN_COUNT then
+  begin
+    for I := 0 to High(Entries) do
+      if Entries[I].ExportName = Name then
+      begin
+        Probes := I + 1;
+        Exit(I);
+      end;
+    Probes := Length(Entries);
+    Exit(-1);
+  end;
+  if (Index = nil) or (Indexed <> Pointer(Entries)) or (IndexLen <> Length(Entries)) then
+  begin
+    if Index = nil then Index := TOrderedStringMap<Integer>.Create else Index.Clear;
+    for I := 0 to High(Entries) do
+      if not Index.ContainsKey(Entries[I].ExportName) then Index.Add(Entries[I].ExportName, I);
+    Indexed := Pointer(Entries);
+    IndexLen := Length(Entries);
+  end;
+  Probes := 1;
+  if not Index.TryGetValue(Name, Result) then Result := -1;
+end;
+
+destructor TModuleInfo.Destroy;
+begin
+  FLocalIndex.Free;
+  FIndirectIndex.Free;
+  inherited Destroy;
+end;
+
+function TModuleInfo.FindLocalExport(const Name: UnicodeString; out Probes: Integer): Integer;
+begin
+  Result := FindModEntry(TModEntryArray(LocalExports), Name, FLocalIndex, FLocalIndexed, FLocalIndexLen, Probes);
+end;
+
+function TModuleInfo.FindIndirectExport(const Name: UnicodeString; out Probes: Integer): Integer;
+begin
+  Result := FindModEntry(TModEntryArray(IndirectExports), Name, FIndirectIndex, FIndirectIndexed, FIndirectIndexLen,
+    Probes);
+end;
+
 procedure TModuleInfo.AddEager(const R: UnicodeString);
 begin
   if IsEager(R) then Exit;
@@ -9818,7 +9965,25 @@ end;
 function TCompiler.ModImportSlot(const N: UnicodeString): Integer;
 begin
   if ModImportNames = nil then Exit(-1);
-  Result := ModImportNames.IndexOf(N);
+  Result := ModImportIndexOf(AnsiString(N));
+end;
+
+function TCompiler.ModImportIndexOf(const N: AnsiString): Integer;
+var Probes: Integer;
+begin
+  if ModImportNames = nil then Exit(-1);
+  if (ModImportIndex = nil) or (ModImportIndex.List <> ModImportNames) then
+  begin
+    FreeAndNil(ModImportIndex);
+    ModImportIndex := TNameIndex.Create(ModImportNames);
+  end;
+  Result := ModImportIndex.IndexOf(N, Probes);
+  CountModuleName(Probes);
+end;
+
+procedure TCompiler.CountModuleName(Probes: Integer);
+begin
+  if Prof <> nil then Prof.CountLookup(ccModuleNameLookups, ccModuleNameProbes, Probes);
 end;
 
 { an import binding: the exporter's cell, read through this module's cell table (the %modcells parameter of the
@@ -10041,13 +10206,14 @@ procedure CollectModule(Prog: TGocciaProgram; MI: TModuleInfo; Nodes: TList<TGoc
 var I, J, K, DeclLine, DeclColumn: Integer;
   N: TGocciaASTNode; Names, ExpNames, ExpLocals: TStringList; Pair: TStringStringMap.TKeyValuePair;
   E: TModEntry; Scan: TTLAScan; MScan: TModDeclScan; ReqKey: UnicodeString;
-  { AddImport, AddExport and AddIndirect each search a list that grows with the module, one statement's names
-    included: each looks at the run's limits first (CheckCompileLimitsNow), so one statement of many names stops
-    within one search of its deadline }
+  ExpIndex, PublishIndex: TNameIndex; Probes: Integer;
+  { AddImport, AddExport and AddIndirect run once for each name, one statement's names included: each looks at the
+    run's limits first (CheckCompileLimitsNow), so one statement of many names stops within one name of its
+    deadline }
   procedure AddImport(const Local, Req, Imported: UnicodeString; Decl: TGocciaImportDeclaration);
   begin
     CheckCompileLimitsNow;
-    if C.ModImportNames.IndexOf(Local) >= 0 then
+    if C.ModImportIndexOf(AnsiString(Local)) >= 0 then
       RaiseNameEarlyError('Identifier ''' + Local + ''' has already been declared', Local, Decl);
     { module code is strict: eval and arguments are no BindingIdentifiers }
     if (Local = 'eval') or (Local = 'arguments') then
@@ -10061,18 +10227,22 @@ var I, J, K, DeclLine, DeclColumn: Integer;
     end;
   end;
   procedure AddExport(const Exp, Local: UnicodeString; Node: TGocciaASTNode);
+  var P: Integer; Found: Boolean;
   begin
     CheckCompileLimitsNow;
-    if ExpNames.IndexOf(Exp) >= 0 then
-      RaiseNameEarlyError('Duplicate export of ''' + Exp + '''', Exp, Node);
+    Found := ExpIndex.IndexOf(AnsiString(Exp), P) >= 0;
+    C.CountModuleName(P);
+    if Found then RaiseNameEarlyError('Duplicate export of ''' + Exp + '''', Exp, Node);
     ExpNames.Add(Exp);
     ExpLocals.Add(Local);
   end;
   procedure AddIndirect(const Exp, Req, Imported: UnicodeString; Decl: TGocciaReExportDeclaration);
+  var P: Integer; Found: Boolean;
   begin
     CheckCompileLimitsNow;
-    if ExpNames.IndexOf(Exp) >= 0 then
-      RaiseNameEarlyError('Duplicate export of ''' + Exp + '''', Exp, Decl);
+    Found := ExpIndex.IndexOf(AnsiString(Exp), P) >= 0;
+    C.CountModuleName(P);
+    if Found then RaiseNameEarlyError('Duplicate export of ''' + Exp + '''', Exp, Decl);
     ExpNames.Add(Exp);
     ExpLocals.Add(#0);   { not a local }
     SetLength(MI.IndirectExports, Length(MI.IndirectExports) + 1);
@@ -10086,6 +10256,8 @@ begin
   Names := TStringList.Create; ExpNames := TStringList.Create; ExpLocals := TStringList.Create;
   Names.UseLocale := False; ExpNames.UseLocale := False; ExpLocals.UseLocale := False;
   Names.CaseSensitive := True; ExpNames.CaseSensitive := True; ExpLocals.CaseSensitive := True;
+  ExpIndex := TNameIndex.Create(ExpNames);
+  PublishIndex := TNameIndex.Create(C.ModPublish);
   try
     for I := 0 to Prog.Body.Count - 1 do
     begin
@@ -10199,9 +10371,9 @@ begin
       resolves to the imported module's namespace (two of them through export * are the same binding) }
     for I := 0 to ExpNames.Count - 1 do
     begin
-      CheckCompileLimitsNow;   { the IndexOf calls read lists as long as the source }
+      CheckCompileLimitsNow;   { one look for each name, as AddExport's: the list has no cap }
       if ExpLocals[I] = #0 then Continue;
-      K := C.ModImportNames.IndexOf(ExpLocals[I]);
+      K := C.ModImportIndexOf(ExpLocals[I]);
       if K >= 0 then
       begin
         SetLength(MI.IndirectExports, Length(MI.IndirectExports) + 1);
@@ -10218,7 +10390,8 @@ begin
       if K >= 0 then E.Slot := K
       else
       begin
-        J := C.ModPublish.IndexOf(ExpLocals[I]);
+        J := PublishIndex.IndexOf(ExpLocals[I], Probes);
+        C.CountModuleName(Probes);
         if J < 0 then J := C.ModPublish.Add(ExpLocals[I]);
         E.Slot := -1 - J;   { fixed below, once the import count is known }
       end;
@@ -10247,6 +10420,7 @@ begin
       Scan.Free;
     end;
   finally
+    ExpIndex.Free; PublishIndex.Free;
     Names.Free; ExpNames.Free; ExpLocals.Free;
   end;
 end;
@@ -10383,6 +10557,9 @@ begin
       C.ModImportNames := TStringList.Create; C.ModImportNames.UseLocale := False; C.ModImportNames.CaseSensitive := True;
       C.ModPublish := TStringList.Create; C.ModPublish.UseLocale := False; C.ModPublish.CaseSensitive := True;
       MI := TModuleInfo.Create;
+      { collecting the declarations is the module's own compile work: the profile charges its time and its name
+        lookups to the module's record, the one CompileFunction enters for the module's code }
+      if C.Prof <> nil then C.Prof.EnterTemplate('', -1, '<module>', C.SourceName, 0, 0);
       CollectModule(Prog, MI, Nodes, C);
       SetLength(Params, 1);
       FillChar(Params[0], SizeOf(Params[0]), 0);
@@ -10428,6 +10605,7 @@ begin
             end;
             while C.ModImportNames.Count <= P1 do C.ModImportNames.Add('');
             C.ModImportNames[P1] := Copy(Fields[0], 12 + Ser, MaxInt);
+            if C.ModImportIndex <> nil then C.ModImportIndex.Reset;   { a name set in place }
             C.EvalModImports := True;
           end;
         end;
