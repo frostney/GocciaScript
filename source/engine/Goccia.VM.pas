@@ -340,8 +340,8 @@ var
     a run past its deadline. A host without threads has no timer thread and ignores it }
   LimitTimerHoldBackMs: LongWord = 0;
   { tests only: a timer thread whose deadline has come holds its fire until it is stopped or its deadline moves, and
-    fires then. That is the latest a fire can land, as when the system suspends the thread between its look at the
-    clock and its stores, so a test can put a fire after the code that ends a deadline
+    goes on to it then. That is the latest a thread can get there, as when the system suspends it between its look
+    at the clock and its stores, so a test can put the fire after the code that ends a deadline
     (scripts/engine/test-deadline-end-test.pas). LimitTimerHolding is 1 while a thread waits there. Set as
     LimitTimerHoldBackMs is, by a host's own code before any engine starts; a host without threads ignores it }
   LimitTimerHoldsFire: Boolean = False;
@@ -872,6 +872,10 @@ type
     Fired: QWord;
     { tests only (LimitTimerHoldBackMs): the milliseconds past its deadline this thread fires at }
     Lag: QWord;
+    { 1 while this thread makes its stores, 2 while the engine's thread moves the deadline: one of them at a time,
+      and this thread makes its stores only for a deadline it finds unchanged with the claim taken. So a deadline
+      that has been moved is never fired, however late this thread runs (MoveLimitTimer, ADR 0285) }
+    Claim: LongInt;
     PInterrupt: PLongInt;
     PFrameLimit: PInteger;
     Wake: PRTLEvent;
@@ -1141,11 +1145,22 @@ begin
         while not Terminated and (Deadline = D) do RTLEventWaitFor(Wake);
         InterLockedExchange(LimitTimerHolding, 0);
       end;
-      { Interrupt first (a full barrier): a call that sees the frame bound at 0 must see Interrupt set, or it
-        throws an ordinary RangeError that the script can catch }
-      InterLockedExchange(PInterrupt^, 1);
-      PFrameLimit^ := 0;
-      Fired := D;
+      { the engine's thread is moving the deadline: looked at again once it has }
+      if InterlockedCompareExchange(Claim, 1, 0) <> 0 then
+      begin
+        ThreadSwitch;
+        Continue;
+      end;
+      { the deadline is still the one that came due: read with the claim taken, where the engine's thread does not
+        write it. Interrupt first (a full barrier): a call that sees the frame bound at 0 must see Interrupt set,
+        or it throws an ordinary RangeError that the script can catch }
+      if Deadline = D then
+      begin
+        InterLockedExchange(PInterrupt^, 1);
+        PFrameLimit^ := 0;
+        Fired := D;
+      end;
+      InterLockedExchange(Claim, 0);
       Continue;
     end;
     RTLEventWaitFor(Wake, Due - Now);
@@ -1202,10 +1217,18 @@ begin
   {$ENDIF}
 end;
 
-{ the timer told that its deadline moved }
-procedure WakeLimitTimer; inline;
+{ the timer's deadline moved. The timer thread makes its stores only with the claim taken and only for a deadline it
+  then finds unchanged, so once the move has the claim, a fire for the old deadline has either landed or will not
+  be made: what the caller clears after the move stays cleared (ADR 0285). The claim is the thread's for three
+  stores }
+procedure MoveLimitTimer(NewDeadline: QWord);
 begin
   {$IFNDEF GOCCIA_NO_THREADS}
+  while InterlockedCompareExchange(LimitTimer.Claim, 2, 0) <> 0 do ThreadSwitch;
+  {$ENDIF}
+  LimitTimer.Deadline := NewDeadline;
+  {$IFNDEF GOCCIA_NO_THREADS}
+  InterLockedExchange(LimitTimer.Claim, 0);
   RTLEventSetEvent(LimitTimer.Wake);
   {$ENDIF}
 end;
@@ -1707,15 +1730,13 @@ begin
   if LimitTimer = nil then Exit;
   Result := LimitRemainingMs;
   { a day out: the timer wakes then and waits again }
-  LimitTimer.Deadline := GetTickCount64 + 86400000;
-  WakeLimitTimer;
+  MoveLimitTimer(GetTickCount64 + 86400000);
 end;
 
 procedure LimitsResume(Ms: Int64);
 begin
   if (LimitTimer = nil) or (Ms <= 0) then Exit;
-  LimitTimer.Deadline := GetTickCount64 + QWord(Ms);
-  WakeLimitTimer;
+  MoveLimitTimer(GetTickCount64 + QWord(Ms));
 end;
 
 { a call that found the frames full: the abort of a spent limit, else PushBytecodeFrame's RangeError }
@@ -1845,8 +1866,7 @@ begin
   LimitTimeoutMs := Ms;
   if LimitTimer <> nil then
   begin
-    LimitTimer.Deadline := GetTickCount64 + QWord(Ms);
-    WakeLimitTimer;
+    MoveLimitTimer(GetTickCount64 + QWord(Ms));
     Exit;
   end;
   JitBlocked := True;

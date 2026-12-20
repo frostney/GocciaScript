@@ -3,17 +3,19 @@ program TestDeadlineEndTest;
 { What the end of a deadline of a test's own leaves behind (the test runner's --test-timeout and --describe-timeout,
   deadline.callWithin in Goccia.HostAPI).
 
-  A late fire. A test's deadline that fires after the test's body has ended does not end what runs next. The timer
-  thread may fire at any time until it is stopped: after its look at the clock the system can suspend it, and its
-  stores then land whenever it runs again, at the latest when the engine's thread stops it or moves its deadline.
-  Every timer thread of this process fires that late (Goccia.VM's LimitTimerHoldsFire), so the fire lands in the
-  code that ends the test's deadline every time, however fast or busy the machine is. Each file has two tests under
-  a deadline for each test. The first waits inside its body until the timer thread is due and holding its fire, then
-  ends: it returns, or it throws. Neither is a timeout, because the deadline had not fired when the body ended, and
-  the second test must run and pass. An engine that clears a timeout's abort before it stops the timer, or leaves
-  the abort uncleared after a body that threw, lets the late fire end the file as a run timeout with no results.
-  Checked for a body that returns and one that throws, each with no deadline on the file, where the test's timer is
-  stopped, and with one, where the file's deadline takes the timer over.
+  A late fire. A test's deadline that fires after the test's body has ended does not end what runs next. After its
+  look at the clock the system can suspend the timer thread, and it then goes on to its stores whenever it runs
+  again, at the latest when the engine's thread stops it or moves its deadline. Every timer thread of this process
+  is that late (Goccia.VM's LimitTimerHoldsFire), so it gets to its stores inside the code that ends the test's
+  deadline every time, however fast or busy the machine is. Each file has two tests under a deadline for each test.
+  The first waits inside its body until the timer thread is due and holding its fire, then ends: it returns, or it
+  throws. Neither is a timeout, because the deadline had not fired when the body ended, and the second test must run
+  and pass. Checked for a body that returns and one that throws, each with no deadline on the file, where the test's
+  timer is stopped, and with one, where the timer is moved to what is left of the file's deadline. With no file
+  deadline the thread fires as it is stopped: an engine that clears a timeout's abort before it stops the timer, or
+  clears nothing after a body that threw, ends the file as a run timeout with no results. With a file deadline the
+  thread must not fire at all, because its deadline has moved: an engine whose timer thread does not look at the
+  deadline again fires into the next test.
 
   A memory refusal that is waiting. A collection that leaves the heap over the memory limit makes the next back edge
   or call throw a RangeError, and it asks for that through the interrupt a timer's fire sets. A describe callback

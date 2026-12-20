@@ -4188,6 +4188,17 @@ function RunEventLoopIn(Intervals: Boolean): Boolean; forward;
 function Test_CallWithin(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Ms, Outer, Elapsed: Int64; NoOuter, Binding, Ok: Boolean; Start: QWord; R, E: TValue; Status: UnicodeString;
   Mark: Integer; TaskMark: Int64; HostMark: QWord; Work: TEmbedderWork;
+
+  { the body's own deadline ends, however the body did: its timer first, stopped, or moved to what is left of the
+    file's deadline, and only then a timeout's abort. The timer's thread can fire until the stop or the move, and a
+    fire after the clear would end what runs next (ADR 0285) }
+  procedure EndOwnDeadline;
+  begin
+    if not Binding then Exit;
+    if NoOuter then LimitsDropTimer else LimitsSetDeadline(Outer - Elapsed);
+    ClearTimeoutAbort;
+  end;
+
 begin
   if (Argc < 1) or not IsCallable(Args[1]) then Exit(ThrowTypeError('callWithin needs a function'));
   Ms := 0;
@@ -4210,9 +4221,7 @@ begin
   E := VUndefined;
   if not Ok and Binding and (AbortKind = 1) then
   begin
-    { the timer stops first: a deadline seen before its thread fired it must not fire into what runs next }
-    LimitsDropTimer;
-    ClearTimeoutAbort;
+    EndOwnDeadline;
     Pending := VUndefined;
     { the requests the body started are not waited for after it: their promises stay pending. An abandoned event the
       sink could not record ends the run, as any failed audit does }
@@ -4235,31 +4244,18 @@ begin
       if Binding and NoOuter then LimitsDropTimer;
       Exit(False);
     end;
-    { a deadline that fired as the body threw is not a timeout, and its fire must not end what runs next: stopped
-      and cleared as below }
-    if Binding then
-    begin
-      LimitsDropTimer;
-      ClearTimeoutAbort;
-    end;
+    { a deadline that fired as the body threw is not a timeout }
+    EndOwnDeadline;
     E := Pending;
     Pending := VUndefined;
     Status := 'threw';
   end
   else
   begin
-    { a deadline that fired as the body finished is not a timeout. The timer stops before the abort is cleared, as
-      above: its thread can fire until it is stopped, and a fire after the clear would end what runs next. Moving
-      the timer to the file's deadline does not stop a thread that already saw this one pass }
-    if Binding then
-    begin
-      LimitsDropTimer;
-      ClearTimeoutAbort;
-    end;
+    { a deadline that fired as the body finished is not a timeout }
+    EndOwnDeadline;
     Status := 'ok';
   end;
-  { the test's timer is stopped on every way here: the file's deadline gets a timer of its own for what is left }
-  if Binding and not NoOuter then LimitsSetDeadline(Outer - Elapsed);
   PushRoot(E);
   PushRoot(MkPtr(NewArray(0, 2)));
   PushRoot(StrFromUnicode(Status));
