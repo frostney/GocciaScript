@@ -88,6 +88,9 @@ var
   JitIterQuiet: Boolean = False;
   JitIGFix, JitIGAft: array of Integer;
   JitIGFixN, JitIGAftN: Integer;
+  { JitTypedDirect's last typed step: whether a run of it that ends at a yield leaves the step's entry checks true
+    for the next run (every yield it reaches is Y's, where each register the entry checks holds an int) }
+  JitTDOnceOk: Boolean;
 
 type
   TJitCodeMapping = record
@@ -976,7 +979,8 @@ procedure XJitRet(Fr: PFrame; V: TValue); forward;
 function OptPromising(T: PFuncTemplate): Boolean; forward;
 function OReadsThis(T: PFuncTemplate): Boolean; forward;
 function JitYieldLive(T: PFuncTemplate; PC: Integer): QWord; forward;
-function JitInlineGenStep(G: PFuncTemplate; Y, A: Integer; Tpl, CtrChk: Boolean): Boolean; forward;
+function JitInlineGenStep(G: PFuncTemplate; Y, A: Integer; Tpl, CtrChk: Boolean; OnceAt: PInteger): Boolean;
+  forward;
 function JitIterCtr(G: PFuncTemplate; Y: Integer): PInteger; forward;
 function JitTplLive(T: PFuncTemplate; PC: Integer): QWord; forward;
 function OptCapturesOk(T: PFuncTemplate): Boolean; forward;
@@ -3688,7 +3692,7 @@ var Saved: Pointer; A, B, C: Integer; CU: Cardinal; Op: TOp; L1, L2, L3, L4, L5,
   JmpFixFalse, JmpFixFalse2, JmpFixTrue, JmpFixTrue2: Integer;
   JNum1, JNum2, JUnd1, JUnd2, JObj1, JObj2, JBool1, JBool2, JStr, JFn: Integer;
   LF: array[0..5] of Integer; LT: array[0..3] of Integer; K: Integer;
-  LMap, LDn0, LDn1, LFound, LLoop, KR, VR, TR, NAft, LFast, LFull, LNoTpl, LJ, LCtr: Integer; Once, InlOk, Quiet: Boolean;
+  LMap, LDn0, LDn1, LFound, LLoop, KR, VR, TR, NAft, LFast, LFull, LNoTpl, LJ, LCtr, StepAt, OnceAt: Integer; Once, InlOk, Quiet: Boolean;
   Ctr: PInteger;
 begin
   Op := TOp(I and $FF);
@@ -5306,7 +5310,8 @@ begin
             end;
           end;
           JRex(False, 0, 0, jSP); JB($80); JMem(1, jSP, JitIterOnceD); JB(JitIterOnceM);   { or byte [rsp + D], M }
-          PatchHere(LFast);
+          { (a quiet loop's goes to the step's copy with no checks when it has one, below) }
+          if not Quiet then PatchHere(LFast);
         end;
         if not Quiet then
         begin
@@ -5327,7 +5332,15 @@ begin
         { a generator of the template the optimizing tier saw here: its step inline (JitInlineGenStep), the stub's
           step for anything else }
         NAft := 0;
-        InlOk := (JitIterGen <> nil) and JitInlineGenStep(JitIterGen, JitIterY, A, not Once, not Quiet);
+        StepAt := JitLen;
+        OnceAt := -1;
+        if Quiet then
+          InlOk := (JitIterGen <> nil) and JitInlineGenStep(JitIterGen, JitIterY, A, False, False, @OnceAt)
+        else
+          InlOk := (JitIterGen <> nil) and JitInlineGenStep(JitIterGen, JitIterY, A, not Once, True, nil);
+        if Quiet then
+          if InlOk and (OnceAt >= 0) then PCardinal(@JitBuf[LFast])^ := Cardinal(OnceAt - (LFast + 4))
+          else PCardinal(@JitBuf[LFast])^ := Cardinal(StepAt - (LFast + 4));
         { another template (no bit set): the checks it skipped, then the stub's step }
         if LNoTpl >= 0 then
         begin
@@ -7925,9 +7938,10 @@ end;
   operand not known to be an int, a jump out of the step and an add's overflow jump to the generic copy at that
   instruction, which goes on from the same registers; a failed entry check to EntryFail (-1: the generic copy at
   Y + 1). Its entry, or -1 when it would type nothing (Strict: unless it types every instruction it reaches but
-  the yields and returns) }
+  the yields and returns). NoEntry: no entry checks (a copy run only while a run of it with them, JitTDOnceOk,
+  holds them true) }
 function JitTypedDirect(T: PFuncTemplate; Y: Integer; const InSet: array of Boolean;
-  const DNative: array of Integer; EntryFail: Integer; Strict: Boolean): Integer;
+  const DNative: array of Integer; EntryFail: Integer; Strict, NoEntry: Boolean): Integer;
 const tUnk = 0; tInt = 1; tEntry = 3; tTrue = 4; tFalse = 5;
 var MR, N, P, Q, R, K, Pass, NW, NPend, NFx, Handled, T1, T2, Nx: Integer; I: QWord; Op: TOp;
   St: array of array of Byte; Seen: array of Boolean; Work: array of Integer;
@@ -8098,10 +8112,17 @@ begin
     for P := 0 to N - 1 do
       if Seen[P] and not Typed[P] and not (InsOp(T^.Code[P]) in [opYield, opRet, opRetUndef]) then Exit;
   if EntryFail < 0 then EntryFail := DNative[Y + 1];
+  JitTDOnceOk := True;
+  for P := 0 to N - 1 do
+    if Seen[P] and (InsOp(T^.Code[P]) = opYield) then
+      if P <> Y then JitTDOnceOk := False
+      else
+        for R := 0 to MR - 1 do
+          if EntryInt[R] and (St[P][R] <> tInt) then JitTDOnceOk := False;
   { the entry: each such register an int (its tag's top 16 bits), else the generic copy }
   Result := JitLen;
   for R := 0 to MR - 1 do
-    if EntryInt[R] then
+    if EntryInt[R] and not NoEntry then
     begin
       JB($66); JB($81); JMem(7, jBX, R * 8 + 6); JB($F9); JB($FF);    { cmp word [rbx + 8R + 6], $FFF9 }
       JccTo(ccNE, EntryFail);
@@ -8225,12 +8246,16 @@ end;
 { an inline copy of generator template G's typed direct step from its yield at Y (JitTypedDirect's, Strict) for a
   for-of's opIterNext whose value goes in R[A], rax the stepped object (untagged; checked to be a suspended
   generator whose next is the intrinsic one, in one realm). A generator of G suspended at Y, its bail counter under
-  JIT_DIRECT_LIMIT and its state array young or remembered (the step's stores owe no write barrier): the step runs
-  on the state array (rbx its Data, the frame's R pushed; r8 the generator) with no stub, frame or call. Its yield
+  JIT_DIRECT_LIMIT: the step runs on the state array (rbx its Data, the frame's R pushed; r8 the generator) with no
+  stub, frame or call. (Its stores owe no write barrier: each is an int, a constant or a copy of one of the state
+  array's own registers, so a state array that is old and not remembered still holds no young pointer.) Its yield
   puts the value in R[A] and the suspension's words and PC, as the direct step's yield does, and goes to the code
   after the instruction (JitIGAft); a bail leaves the generator suspended at its PC, as the direct step's bails
   do, and anything else changes nothing; both go on to the stub's step (JitIGFix). False with nothing emitted: no
-  such step (a cyclic one, one that is not typed throughout) }
+  such step (a cyclic one, one that is not typed throughout). OnceAt (not nil, with a step whose runs that yield
+  keep its checks true, JitTDOnceOk): also a copy with no checks, its yield only the value in R[A], for a quiet
+  loop's step whose once bit says the last step on this generator was this copy's or the other's, ending at the
+  yield (anything else clears the bit); its entry there, else -1 }
 { generator G's bail counter of its direct step from yield Y (its place among G's direct yields, JitDirectYields'
   order, in G's entry table), nil when G has none }
 function JitIterCtr(G: PFuncTemplate; Y: Integer): PInteger;
@@ -8245,8 +8270,8 @@ begin
   Result := PInteger(@PPtrUInt(G^.JitTable)[G^.CodeLen + K]);
 end;
 
-function JitInlineGenStep(G: PFuncTemplate; Y, A: Integer; Tpl, CtrChk: Boolean): Boolean;
-var MR, P, K, Start, Entry, BodyJmp, NoChange, RC, VR: Integer; InSet: array of Boolean;
+function JitInlineGenStep(G: PFuncTemplate; Y, A: Integer; Tpl, CtrChk: Boolean; OnceAt: PInteger): Boolean;
+var MR, P, K, Start, Entry, BodyJmp, NoChange, RC, VR, OnceEntry: Integer; InSet: array of Boolean;
   DNative: array of Integer; I: QWord; Ctr: PInteger;
   procedure ToStub(L: Integer);
   begin
@@ -8260,10 +8285,26 @@ var MR, P, K, Start, Entry, BodyJmp, NoChange, RC, VR: Integer; InSet: array of 
     JitIGAft[JitIGAftN] := L;
     Inc(JitIGAftN);
   end;
+  { onto the state array (rdx its object, rax the generator's): the frame's R pushed, rbx its Data, r8 the
+    generator, the resumed yield's register undefined (a for-of's step sends nothing) where the step reads it }
+  procedure Enter;
+  var RC: Integer;
+  begin
+    JB($53);                                                                 { push rbx }
+    LeaRM(jBX, jDX, PtrInt(@PValueArray(nil)^.Data));
+    MovRR(jR8, jAX);
+    RC := Integer((G^.Code[Y] shr 8) and $FFFF);
+    if ((JitYieldLive(G, Y) shr RC) and 1) <> 0 then
+    begin
+      MovRI(jAX, VUndefined);
+      MovMR(jBX, RC * 8, jAX);
+    end;
+  end;
 begin
   Result := False;
   JitIGFixN := 0;
   JitIGAftN := 0;
+  if OnceAt <> nil then OnceAt^ := -1;
   if JitDirectEnv < 0 then
     if GetEnvironmentVariable('GOCCIA_JITDIRECT') = '0' then JitDirectEnv := 0 else JitDirectEnv := 1;
   MR := G^.MaxRegs;
@@ -8294,20 +8335,7 @@ begin
   end;
   MovRM(jDX, jAX, PtrInt(@PObj(nil)^.Aux2));
   AluRR($21, jDX, jR11, True);
-  MovzxBRM(jCX, jDX, PtrInt(@PValueArray(nil)^.Hdr.Flags));
-  AluRI(4, jCX, cfOld or cfRemembered, False);
-  AluRI(7, jCX, cfOld, False);
-  ToStub(JccFwd(ccE));
-  JB($53);                                                                   { push rbx }
-  LeaRM(jBX, jDX, PtrInt(@PValueArray(nil)^.Data));
-  MovRR(jR8, jAX);
-  { the resumed yield's register undefined (a for-of's step sends nothing), where the step reads it }
-  RC := Integer((G^.Code[Y] shr 8) and $FFFF);
-  if ((JitYieldLive(G, Y) shr RC) and 1) <> 0 then
-  begin
-    MovRI(jAX, VUndefined);
-    MovMR(jBX, RC * 8, jAX);
-  end;
+  Enter;
   BodyJmp := JmpFwd;
   { a failed entry check: nothing changed }
   NoChange := JitLen;
@@ -8357,7 +8385,7 @@ begin
       ToStub(JmpFwd);
     end;
   end;
-  Entry := JitTypedDirect(G, Y, InSet, DNative, NoChange, True);
+  Entry := JitTypedDirect(G, Y, InSet, DNative, NoChange, True, False);
   if Entry < 0 then
   begin
     JitLen := Start;
@@ -8367,6 +8395,24 @@ begin
   end;
   PCardinal(@JitBuf[BodyJmp])^ := Cardinal(Entry - (BodyJmp + 4));
   Result := True;
+  if (OnceAt = nil) or not JitTDOnceOk then Exit;
+  { the copy with no checks: its yield (at Y, the only one it reaches) the value only, the suspension's words, its
+    PC and the bail counter as the last run left them; the bails the other copy's }
+  VR := Integer((G^.Code[Y] shr 24) and $FFFF);
+  DNative[Y] := JitLen;
+  MovRM(jSI, jBX, VR * 8);
+  MovRM(jCX, jSP, 0);
+  MovMR(jCX, A * 8, jSI);
+  JB($5B);                                                                   { pop rbx }
+  ToAfter(JmpFwd);
+  OnceEntry := JitLen;
+  MovRI(jR11, PTR_MASK);
+  MovRM(jDX, jAX, PtrInt(@PObj(nil)^.Aux2));
+  AluRR($21, jDX, jR11, True);
+  Enter;
+  { (its body right here: the same analysis as the other copy's, so it types the same) }
+  K := JitLen;
+  if JitTypedDirect(G, Y, InSet, DNative, NoChange, True, True) = K then OnceAt^ := OnceEntry;
 end;
 
 { generator T's direct steps (JitDirectYields), past its code. The resume entry (JitEmitResume) jumps to one for a
@@ -8563,7 +8609,7 @@ begin
     { the entry into the typed copy, when the step has one (not one that loops without a yield: its back edge polls) }
     if not Cyclic then
     begin
-      Target := JitTypedDirect(T, JitDYield[K].Y, InSet, DNative, -1, False);
+      Target := JitTypedDirect(T, JitDYield[K].Y, InSet, DNative, -1, False, False);
       if Target >= 0 then PCardinal(@JitBuf[EntryJmp])^ := Cardinal(Target - (EntryJmp + 4));
     end;
   end;
