@@ -510,6 +510,7 @@ type
     procedure SettleDetectedModuleGoal;
     function IsLexicalDeclarationStart: Boolean;
     function IsForHeadLexicalDeclarationStart: Boolean;
+    function ForHeadLetOfIsDeclaration: Boolean;
     function StatementIsDirective(const AStatement: TGocciaStatement;
       out AIsUseStrict, AHasStrictForbiddenEscape: Boolean): Boolean;
     function IsAwaitOperatorContext: Boolean;
@@ -3042,6 +3043,20 @@ begin
   Result := NextToken.TokenType = gttLeftBrace;
 end;
 
+// ES2026 §14.7.4 ForStatement, §14.7.5 ForInOfStatement: after `for (`,
+// whether `const` or `let` starts a LexicalDeclaration or ForDeclaration.
+// Outside strict mode code `let` is also an Identifier, and the grammar's
+// lookahead decides between the two:
+//   for ( [lookahead ≠ let [] Expression ; ... ; ... )
+//   for ( [lookahead ≠ let [] LeftHandSideExpression in ... )
+//   for ( [lookahead ∉ { let, async of }] LeftHandSideExpression of ... )
+//   for await ( [lookahead ≠ let] LeftHandSideExpression of ... )
+// So `let` starts the declaration when a binding follows it (`[`, an opening
+// brace or a BindingIdentifier) and is the identifier otherwise, as in
+// `for (let in o)`, `for (let; ; )` and `for (let.x = 0; ; )`. A line break
+// between `let` and the binding changes nothing: §12.10.1 inserts a semicolon
+// only before a token that no production allows, and never as one of the two
+// semicolons of a for header.
 function TGocciaParser.IsForHeadLexicalDeclarationStart: Boolean;
 var
   NextToken: TGocciaToken;
@@ -3059,16 +3074,61 @@ begin
   if FCurrent + 1 >= FTokens.Count then
     Exit(False);
 
+  // `let [` is never the expression, `let` before an opening brace has no
+  // expression reading, and `let let` is a declaration whose name is the
+  // early error (§14.3.1.1 and §14.7.5.1: BoundNames contains "let").
   NextToken := FTokens[FCurrent + 1];
-  if NextToken.TokenType in [gttLeftBracket, gttLeftBrace] then
+  if NextToken.TokenType in [gttLeftBracket, gttLeftBrace, gttLet] then
     Exit(True);
 
-  if FAutomaticSemicolonInsertion and HasLineTerminatorBetween(Peek, NextToken) then
+  if not IsIdentifierBindingToken(NextToken.TokenType) then
     Exit(False);
 
-  Result := IsIdentifierBindingToken(NextToken.TokenType) and
-    not ((NextToken.TokenType = gttIdentifier) and
-    (NextToken.Lexeme = KEYWORD_OF) and not NextToken.ContainsEscape);
+  if (NextToken.TokenType = gttIdentifier) and
+     (NextToken.Lexeme = KEYWORD_OF) and not NextToken.ContainsEscape then
+    Exit(ForHeadLetOfIsDeclaration);
+
+  Result := True;
+end;
+
+// After `for (` in non-strict code, at `let of`: whether that declares `of`.
+// `for (let of xs)` reads as a for-of loop that assigns to `let`, which the
+// lookahead of ES2026 §14.7.5 forbids, so `let of` can only be the
+// declaration. It is one where a ForDeclaration or LexicalDeclaration goes on
+// after the name: `of`, `in`, an initializer, `,` or `;`, and this language's
+// pattern filter (`is`) and type annotation. Before any other token no
+// production fits; the answer is then no, and the expression parse reports
+// the forbidden target. Looks one token past `of` and never raises.
+function TGocciaParser.ForHeadLetOfIsDeclaration: Boolean;
+var
+  AfterName: TGocciaToken;
+  SavedLexer: TGocciaLexerCheckpoint;
+begin
+  Result := False;
+  if Assigned(FLexer) then
+    SavedLexer := FLexer.CreateCheckpoint;
+  try
+    // The division goal: none of the tokens asked for depends on the goal,
+    // and under it a `/` cannot raise an unterminated-regex error.
+    EnsureToken(FCurrent + 2, glgInputElementDiv);
+  except
+    on TGocciaLexerError do
+    begin
+      // A token that does not scan continues no declaration. Give it back,
+      // so that the parse that reaches it scans it from its start.
+      if Assigned(FLexer) then
+        FLexer.RestoreCheckpoint(SavedLexer);
+      Exit;
+    end;
+  end;
+  if FCurrent + 2 >= FTokens.Count then
+    Exit;
+
+  AfterName := FTokens[FCurrent + 2];
+  Result := (AfterName.TokenType in
+      [gttIn, gttAssign, gttComma, gttSemicolon, gttColon]) or
+    ((AfterName.TokenType = gttIdentifier) and not AfterName.ContainsEscape and
+     ((AfterName.Lexeme = KEYWORD_OF) or (AfterName.Lexeme = KEYWORD_IS)));
 end;
 
 function TGocciaParser.StatementIsDirective(const AStatement: TGocciaStatement;
@@ -9054,14 +9114,24 @@ begin
       if CheckContextualKeyword(KEYWORD_OF) then
       begin
         // ES2026 §14.7.5: for ( [lookahead ∉ { let, async of }] LeftHandSideExpression of ...
-        // The lookahead is the target's own token. After an assertion the
-        // `of` no longer follows `async`: `for (async as T of xs)`.
-        if (TargetExpr is TGocciaIdentifierExpression) and (TargetEnd > 0) and
-           not FTokens[TargetEnd - 1].ContainsEscape and
-           (FTokens[TargetEnd - 1].Lexeme = TGocciaIdentifierExpression(TargetExpr).Name) and
-           ((TGocciaIdentifierExpression(TargetExpr).Name = 'let') or
-            ((TGocciaIdentifierExpression(TargetExpr).Name = 'async') and
-             not IsAwait and (TargetEnd = FCurrent))) then
+        // and for await ( [lookahead ≠ let] LeftHandSideExpression of ...
+        // The lookahead is the head's first token, so a target that only
+        // starts with `let` (`let.x`, `let()`) is refused as `let` itself is.
+        // The token is never an escaped `let`, which is an identifier.
+        if (FTokens[AfterLeftParen].TokenType = gttLet) and
+           (TargetEnd > AfterLeftParen + 1) then
+          raise TGocciaSyntaxError.Create(
+            'The left-hand side of a for-of loop may not start with ''let''',
+            FTokens[AfterLeftParen].StartLine, FTokens[AfterLeftParen].Column,
+            FFileName, FSourceLines);
+        // `async of` is the target's own token and the `of`. After an
+        // assertion the `of` no longer follows `async`: `for (async as T of xs)`.
+        if (FTokens[AfterLeftParen].TokenType = gttLet) or
+           ((TargetExpr is TGocciaIdentifierExpression) and (TargetEnd > 0) and
+            not FTokens[TargetEnd - 1].ContainsEscape and
+            (FTokens[TargetEnd - 1].Lexeme = TGocciaIdentifierExpression(TargetExpr).Name) and
+            (TGocciaIdentifierExpression(TargetExpr).Name = KEYWORD_ASYNC) and
+            not IsAwait and (TargetEnd = FCurrent)) then
           raise TGocciaSyntaxError.Create('The left-hand side of a for-of loop may not be ''let'' or ''async''',
             Peek.StartLine, Peek.Column, FFileName, FSourceLines);
         AssignmentTarget := ForHeadTargetPattern(TargetExpr);
