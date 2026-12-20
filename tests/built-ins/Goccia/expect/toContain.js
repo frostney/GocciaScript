@@ -14,6 +14,11 @@ describe("toContain", () => {
     expect("GocciaScript").not.toContain("Vitest");
   });
 
+  test("finds an Error in a string by its name and message", () => {
+    expect("failed with Error: boom").toContain(new Error("boom"));
+    expect("{}").not.toContain(new Error("boom"));
+  });
+
   test("distinguishes -0 from 0", () => {
     // Protected parity: goccia and vitest agree, bun does not.
     expect([0]).toContain(-0);

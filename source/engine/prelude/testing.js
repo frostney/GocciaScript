@@ -334,16 +334,37 @@
     }
 
     // ---------------- display ----------------
-    // Goccia.Values.Formatting's display form: strings bare at the top level, quoted when nested
+    // Goccia.Values.Formatting's display form: strings bare at the top level, quoted when nested, an error at any
+    // depth by its name and message and what else the equality compares of it (console.js, displayError)
     function show(v) {
       if (AsymmetricMatcher.is(v)) return AsymmetricMatcher.spec(v).display();
       if (shared && shared.display) return shared.display(v);
       try { return String(v); } catch { return typeof v; }
     }
-    // errors keep name and message off the enumerable keys, so they read as "Name: message"
+    // a failed toEqual or toStrictEqual. Its two sides can print alike although the equality told them apart: it
+    // compares which own enumerable keys an error has, and show leaves a string name or message among them to the
+    // heading. Only then, when a side holds such an error, each side is printed again with those listed (console.js,
+    // displayFull). That reads the values a second time, so when it raises (a getter that throws on its second
+    // read) the first texts stand
+    function unequal(a, e, n, relation) {
+      const seen = { hidden: 0 };
+      const side = (v) => (AsymmetricMatcher.is(v) || !shared || !shared.display ? show(v) : shared.display(v, seen));
+      let x = side(a), y = side(e);
+      if (n === '' && x === y && seen.hidden > 0) {
+        try {
+          const fx = AsymmetricMatcher.is(a) ? x : shared.displayFull(a);
+          const fy = AsymmetricMatcher.is(e) ? y : shared.displayFull(e);
+          x = fx; y = fy;
+        } catch { /* the first texts stand */ }
+      }
+      return `Expected ${x}${n} ${relation} ${y}`;
+    }
+    // a thrown value in a report: an error as show prints it, any other object that carries a string name and
+    // message as "Name: message" (when reading them throws, as show prints the object)
     function describeThrown(v) {
-      if (isObject(v)) {
-        const name = v.name, message = v.message;
+      if (isObject(v) && !isError(v)) {
+        let name, message;
+        try { name = v.name; message = v.message; } catch { return show(v); }
         if (typeof name === 'string' && typeof message === 'string') return name + ': ' + message;
       }
       return show(v);
@@ -352,10 +373,10 @@
       const name = isObject(c) && typeof c.name === 'string' ? c.name : '';
       return name !== '' ? name : show(c);
     }
-    // an instance-of subject: an error as "Name: message", another object prefixed by its constructor's name
+    // an instance-of subject: an error as show prints it, another object prefixed by its constructor's name
     function describeInstance(v) {
       const rendered = describeThrown(v);
-      if (!isObject(v) || rendered !== show(v)) return rendered;
+      if (!isObject(v) || isError(v) || rendered !== show(v)) return rendered;
       const ctor = v.constructor;
       const ctorName = ctor === undefined ? '' : describeConstructor(ctor);
       if (ctorName === '' || ctorName === 'Object' || ctorName === rendered ||
@@ -1124,12 +1145,12 @@
       toEqual(...args) {
         requireExactly(args, 1, 'toEqual');
         const a = this.#actual, e = arg(args, 0);
-        this.#check(looseEquals(a, e), (n) => `Expected ${show(a)}${n} to equal ${show(e)}`);
+        this.#check(looseEquals(a, e), (n) => unequal(a, e, n, 'to equal'));
       }
       toStrictEqual(...args) {
         requireExactly(args, 1, 'toStrictEqual');
         const a = this.#actual, e = arg(args, 0);
-        this.#check(strictEquals(a, e), (n) => `Expected ${show(a)}${n} to strictly equal ${show(e)}`);
+        this.#check(strictEquals(a, e), (n) => unequal(a, e, n, 'to strictly equal'));
       }
       toMatchSnapshot(...args) {
         if (this.#not) throw new Error('toMatchSnapshot cannot be used with "not"');
@@ -1647,7 +1668,7 @@
       return show(v);
     }
     // a rejection's reason (Goccia's DescribeRejectionReason): a subclass of Error that inherits Error's name is
-    // named by its class
+    // named by its class, which takes the place of the "Error" its text starts with
     function describeRejection(v) {
       const text = describeThrown(v);
       if (!isObject(v)) return text;
@@ -1658,7 +1679,7 @@
       while (owner !== null && !ObjectPrototypeHasOwnProperty(owner, 'name')) owner = ObjectGetPrototypeOf(owner);
       if (owner !== Error.prototype) return text;
       if (typeof ctor === 'function' && typeof ctor.name === 'string' && ctor.name !== '' &&
-          StringPrototypeStartsWith(FunctionPrototypeToString(ctor), 'class')) return ctor.name + ': ' + message;
+          StringPrototypeStartsWith(FunctionPrototypeToString(ctor), 'class')) return ctor.name + StringPrototypeSlice(text, 5);
       return text;
     }
     // a test's beforeEach or afterEach hooks: every one runs, a failing one gives up what was pending (its timers and
