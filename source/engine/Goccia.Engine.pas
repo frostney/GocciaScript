@@ -108,30 +108,37 @@ begin
 end;
 
 procedure InitIntrinsics;
+var WasBlocked, WasInitializing: Boolean;
 begin
+  WasBlocked := BeginJitSetup;
+  WasInitializing := IntrinsicsInit;
   IntrinsicsInit := True;
-  InitBuiltins;
-  InitBuiltins2;
-  InitRegExp;
-  InitEval;
-  InitPromise;
-  InitBuiltins3;
-  InitBuiltins4;
-  InitAtomics;
-  InitObjModel;
-  InitArrayProto;
-  InitIterHelpers;
-  InitTypedArrays;
-  InitDisposal;
-  InitModules;
-  InitBuiltins5;
-  InitTemporal;
-  InitJSON;
-  InitDate;
-  InitIntl;
-  InitShadowRealm;
-  RecordTypedArrayGuard;
-  IntrinsicsInit := False;
+  try
+    InitBuiltins;
+    InitBuiltins2;
+    InitRegExp;
+    InitEval;
+    InitPromise;
+    InitBuiltins3;
+    InitBuiltins4;
+    InitAtomics;
+    InitObjModel;
+    InitArrayProto;
+    InitIterHelpers;
+    InitTypedArrays;
+    InitDisposal;
+    InitModules;
+    InitBuiltins5;
+    InitTemporal;
+    InitJSON;
+    InitDate;
+    InitIntl;
+    InitShadowRealm;
+    RecordTypedArrayGuard;
+  finally
+    IntrinsicsInit := WasInitializing;
+    EndJitSetup(WasBlocked);
+  end;
   RealmInitProc := @InitIntrinsics;
   { tenure the realm's intrinsics: one minor collection moves every survivor of set-up to the old space, so the
     threadvars that hold intrinsics (MapIterNextFn and the rest AddRoot registers) never point into the nursery

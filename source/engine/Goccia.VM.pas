@@ -158,8 +158,9 @@ threadvar
   InstrLeft: Int64;
   InstrMax: Int64;
   SharedInstructionBudget: IGocciaInstructionBudget;
-  { no compiled code runs on this thread (JitBlockedNow): it does not hold the JIT, coverage or the profiler is on, or
-    the optimizing tier's code would meet a limit it does not keep. The baseline's code keeps every limit: while
+  { no compiled code runs on this thread (JitBlockedNow): it is installing intrinsics or the host, does not hold the
+    JIT, requested the interpreter, has coverage or profiling on, or would enter optimized code under a limit it
+    does not keep. The baseline's code keeps every limit: while
     InstrCounted it charges each instruction to InstrLeft as the interpreter does, it polls Interrupt at back edges
     and checks FrameLimit at calls }
   JitBlocked: Boolean;
@@ -304,6 +305,10 @@ function VMAttachedVars: TArray<Pointer>;
   A run on any other thread runs in the interpreter: from that thread's first engine (VMInit) and from each time its
   limits are armed or disarmed. }
 procedure JitTakeThread;
+{ Intrinsic and host installation run in the interpreter without counting entries toward compilation.
+  Pass the previous block returned by BeginJitSetup to EndJitSetup in a finally block. }
+function BeginJitSetup: Boolean;
+procedure EndJitSetup(WasBlocked: Boolean);
 { the JIT for the calling thread while it holds the claim (one holder at a time in the process): True when this
   thread took it, False when another thread holds it or the build has no JIT (then this thread's runs are
   interpreted). Call it before the thread makes its engine; JitReleaseThread, after that engine is freed, hands
@@ -316,8 +321,7 @@ procedure JitReleaseThread;
   decides }
 procedure JitInterpretThread(AOn: Boolean);
 { the entries (calls and loop back edges) a function needs before the baseline JIT compiles it, process-wide: 20 by
-  default, at least 1. A host whose engines each live for one short run raises it, so a fresh engine compiles what
-  runs hot in that run rather than every set-up function that reaches 20. Set it before any engine runs code.
+  default, at least 1. Intrinsic and host installation do not count. Set it before any engine runs code.
   GOCCIA_JIT_HOT, when set in the environment, wins over it (tests compile at once with 1). A build without the JIT
   ignores it. }
 procedure JitSetCompileThreshold(AEntries: Integer);
@@ -1091,11 +1095,26 @@ begin
   Result := TRunAbortSignal.Create;
 end;
 
-{ JitBlocked's value once nothing stops the run: compiled code runs only while no limit, frame bound, coverage, profile
-  or armed abort handle is set, and only on the thread that compiles (JitTakeThread). Code on another thread runs in
-  the interpreter; left unblocked there, every hot call and loop back edge would go to the JIT's entry only to be
-  handed back. }
+threadvar
+  { thread-owned: attaching a clone must preserve an enclosing setup on the calling thread }
+  JitSetupDepth: Integer;
+
+{ Recheck eligibility whenever the thread, setup state or run restrictions change. }
 function JitBlockedNow: Boolean; forward;
+
+function BeginJitSetup: Boolean;
+begin
+  Result := JitBlocked;
+  Inc(JitSetupDepth);
+  JitBlocked := True;
+end;
+
+procedure EndJitSetup(WasBlocked: Boolean);
+begin
+  Dec(JitSetupDepth);
+  { A limit may have been armed or an interrupt raised inside the install. }
+  JitBlocked := WasBlocked or (Interrupt <> 0) or JitBlockedNow;
+end;
 
 procedure BeginRunAbort(const ASignal: IRunAbortSignal);
 begin
@@ -9705,13 +9724,21 @@ end;
 
 function JitBlockedNow: Boolean;
 begin
-  Result := CoverageOn or ProfileOn or JitInterpretOnly;
+  if JitSetupDepth <> 0 then Exit(True);
+  if CoverageOn then Exit(True);
+  if ProfileOn then Exit(True);
+  if JitInterpretOnly then Exit(True);
   {$IFDEF GOCCIA_JIT}
-  if GetCurrentThreadId <> JitMainThread then Result := True;
+  if GetCurrentThreadId <> JitMainThread then Exit(True);
   { the optimizing tier charges no instructions and checks no frame bound: an engine that installed one of its
     regions runs a counted or frame-bounded run in the interpreter }
-  if OptInstalled and (InstrCounted or (FrameLimitBase <> FRAME_MAX)) then Result := True;
+  if OptInstalled then
+  begin
+    if InstrCounted then Exit(True);
+    if FrameLimitBase <> FRAME_MAX then Exit(True);
+  end;
   {$ENDIF}
+  Result := False;
 end;
 
 { ---- a bytecode file's code (Goccia.Artifact; TFuncTemplate.Loaded): the instructions that trust a register's kind

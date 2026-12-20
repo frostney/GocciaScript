@@ -1315,10 +1315,16 @@ begin
 end;
 
 function TGocciaEngine.PrepareHost(var Err: UnicodeString): Boolean;
+var WasBlocked: Boolean;
 begin
-  if FClonePending then Exit(FinishClonedHost(Err));
-  if FHostReady then Exit(True);
-  Result := InstallHost(Err);
+  if FHostReady and not FClonePending then Exit(True);
+  WasBlocked := BeginJitSetup;
+  try
+    if FClonePending then Exit(FinishClonedHost(Err));
+    Result := InstallHost(Err);
+  finally
+    EndJitSetup(WasBlocked);
+  end;
 end;
 
 procedure TGocciaEngine.SetHostWork(Work: TGocciaEmbedderWork);
