@@ -107,9 +107,8 @@ begin
   Result := Concat(HeapAttachedVars, VMAttachedVars, LazyAttachedVars);
 end;
 
-procedure InitIntrinsics;
+procedure InstallIntrinsics;
 begin
-  IntrinsicsInit := True;
   InitBuiltins;
   InitBuiltins2;
   InitRegExp;
@@ -131,7 +130,20 @@ begin
   InitIntl;
   InitShadowRealm;
   RecordTypedArrayGuard;
-  IntrinsicsInit := False;
+end;
+
+procedure InitIntrinsics;
+var WasBlocked, WasInitializing: Boolean;
+begin
+  WasBlocked := BeginJitSetup;
+  WasInitializing := IntrinsicsInit;
+  IntrinsicsInit := True;
+  try
+    InstallIntrinsics;
+  finally
+    IntrinsicsInit := WasInitializing;
+    EndJitSetup(WasBlocked);
+  end;
   RealmInitProc := @InitIntrinsics;
   { tenure the realm's intrinsics: one minor collection moves every survivor of set-up to the old space, so the
     threadvars that hold intrinsics (MapIterNextFn and the rest AddRoot registers) never point into the nursery

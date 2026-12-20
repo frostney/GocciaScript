@@ -156,6 +156,7 @@ ThreadStateAdd(MemDelivering, SizeOf(MemDelivering), 'Goccia.VM.MemDelivering');
 ThreadStateAdd(MemStrikeBytes, SizeOf(MemStrikeBytes), 'Goccia.VM.MemStrikeBytes');
 ThreadStateAdd(MemStrikes, SizeOf(MemStrikes), 'Goccia.VM.MemStrikes');
 ThreadStateAdd(ActiveRunAbort, SizeOf(ActiveRunAbort), 'Goccia.VM.ActiveRunAbort');
+ThreadStateAdd(JitSetupDepth, SizeOf(JitSetupDepth), 'Goccia.VM.JitSetupDepth');
 ThreadStateAdd(AuditSiteSet, SizeOf(AuditSiteSet), 'Goccia.VM.AuditSiteSet');
 ThreadStateAdd(AuditSiteSource, SizeOf(AuditSiteSource), 'Goccia.VM.AuditSiteSource');
 ThreadStateAdd(AuditSiteLine, SizeOf(AuditSiteLine), 'Goccia.VM.AuditSiteLine');

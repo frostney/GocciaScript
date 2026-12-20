@@ -158,8 +158,7 @@ threadvar
   InstrLeft: Int64;
   InstrMax: Int64;
   SharedInstructionBudget: IGocciaInstructionBudget;
-  { no compiled code runs while a limit or a frame bound is set: it has no back-edge poll, and compiled calls
-    check FRAME_MAX }
+  { cached for the JIT entry paths (JitBlockedNow) }
   JitBlocked: Boolean;
   VStack: PValue;
   StackTop: Integer;          { first value-stack slot not used by any frame }
@@ -300,6 +299,10 @@ function VMAttachedVars: TArray<Pointer>;
   A run on any other thread runs in the interpreter: from that thread's first engine (VMInit) and from each time its
   limits are armed or disarmed. }
 procedure JitTakeThread;
+{ Intrinsic and host installation run in the interpreter without counting entries toward compilation.
+  Pass the previous block returned by BeginJitSetup to EndJitSetup in a finally block. }
+function BeginJitSetup: Boolean;
+procedure EndJitSetup(WasBlocked: Boolean);
 type
   IGocciaAbortHandle = interface
     { Requests the stop from any thread. A request after this run ends cannot affect a later run. }
@@ -1030,11 +1033,28 @@ begin
   Result := TRunAbortSignal.Create;
 end;
 
-{ JitBlocked's value once nothing stops the run: compiled code runs only while no limit, frame bound, coverage, profile
-  or armed abort handle is set, and only on the thread that compiles (JitTakeThread). Code on another thread runs in
-  the interpreter; left unblocked there, every hot call and loop back edge would go to the JIT's entry only to be
-  handed back. }
+threadvar
+  { independent of RunSetup's stack and budget loans: installing a realm still observes the caller's limits }
+  JitSetupDepth: Integer;
+
+{ Outside set-up, only the thread that holds the JIT (JitTakeThread) can run compiled code, and only with no
+  limit, frame bound, coverage, profile or abort handle. Left unblocked on another thread, every hot call and
+  loop back edge would go to the JIT's entry only to be handed back. }
 function JitBlockedNow: Boolean; forward;
+
+function BeginJitSetup: Boolean;
+begin
+  Result := JitBlocked;
+  Inc(JitSetupDepth);
+  JitBlocked := True;
+end;
+
+procedure EndJitSetup(WasBlocked: Boolean);
+begin
+  Dec(JitSetupDepth);
+  { A limit may have been armed or an interrupt raised inside the install. }
+  JitBlocked := WasBlocked or (Interrupt <> 0) or JitBlockedNow;
+end;
 
 procedure BeginRunAbort(const ASignal: IRunAbortSignal);
 begin
@@ -9489,11 +9509,16 @@ end;
 
 function JitBlockedNow: Boolean;
 begin
-  Result := (FrameLimitBase <> FRAME_MAX) or CoverageOn or ProfileOn or InstrCounted or (LimitTimer <> nil) or
-    RunAbortArmed;
+  if JitSetupDepth <> 0 then Exit(True);
+  if FrameLimitBase <> FRAME_MAX then Exit(True);
+  if CoverageOn then Exit(True);
+  if ProfileOn then Exit(True);
+  if InstrCounted then Exit(True);
+  if LimitTimer <> nil then Exit(True);
   {$IFDEF GOCCIA_JIT}
-  if GetCurrentThreadId <> JitMainThread then Result := True;
+  if GetCurrentThreadId <> JitMainThread then Exit(True);
   {$ENDIF}
+  Result := RunAbortArmed;
 end;
 
 { ---- a bytecode file's code (Goccia.Artifact; TFuncTemplate.Loaded): the instructions that trust a register's kind

@@ -346,6 +346,12 @@ jobs:
           python3 scripts/engine/check-jit-publication.py build/jit-permissions-opt/trace.* \
             --jitmap build/jit-permissions-opt/jitmap
 
+      - name: The JIT skips setup and compiles hot application code
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/runner \
+            -obuild/jit-setup-test scripts/engine/jit-setup-test.pas
+          timeout 30 bash scripts/engine/jit-setup-test.sh
+
       - name: A thread that does not hold the JIT never enters it
         env:
           GOCCIA_JIT: "1"
