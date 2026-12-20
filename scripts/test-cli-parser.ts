@@ -9,7 +9,7 @@ import { $ } from "bun";
 import { realpathSync, writeFileSync } from "fs";
 import { join, resolve } from "path";
 import { RUNNER, TESTRUNNER } from "./test-cli/binaries";
-import { assertSyntaxError, containsLine, normalizeLineEndings, runLoaderJson } from "./test-cli/assertions";
+import { assertSyntaxError, containsLine, normalizeLineEndings, runLoaderJson, sourceInputs } from "./test-cli/assertions";
 import { clean, mkdtemp } from "./test-cli/tmpdir";
 
 // -- Error display (SyntaxError with caret and suggestion) ----------------------
@@ -2918,11 +2918,12 @@ console.log("Type alias skipping under ASI...");
 console.log("A type alias whose '=' starts the next line under ASI...");
 {
   // Under ASI a type alias continues at an '=' that starts the line after its
-  // name or its type parameters: the alias allows the '=' there, so no
-  // semicolon is inserted before it (ES2026 §12.10.1). Only that '=' continues
-  // a declaration. One that starts a line after a complete type, or after a
-  // head that is not `type` and one name, is the SyntaxError it was. More
-  // forms that run are in tests/language/asi/type-alias-leading-equals.ts.
+  // head: its name, or its name and a type parameter list whose angle
+  // brackets pair up. TypeScript's alias takes the '=' there, so it is not a
+  // token the grammar refuses and no semicolon is inserted before it (ES2026
+  // §12.10.1). An '=' that starts a line after a complete type, or after a
+  // head that is anything else, is the SyntaxError it was. More forms that
+  // run are in tests/language/asi/type-alias-leading-equals.ts.
   const accepted = [
     {
       desc: "an alias whose = starts the next line",
@@ -2979,6 +2980,26 @@ console.log("A type alias whose '=' starts the next line under ASI...");
       source: "type T<U>>\n= number\n",
       line: 2,
     },
+    {
+      desc: "an = on the line after type parameters that open more than they close",
+      source: "type T<<U>\n= number\n",
+      line: 2,
+    },
+    {
+      desc: "an = on the line after type parameters that close before they open",
+      source: "type T><<U>\n= number\n",
+      line: 2,
+    },
+    {
+      desc: "an = on the line after type parameters closed three times too often",
+      source: "type T<U>>>>\n= number\n",
+      line: 2,
+    },
+    {
+      desc: "an = that starts a line inside unfinished type parameters",
+      source: "type T<U\n= string> = U\n",
+      line: 2,
+    },
   ];
   // Before a line break `declare type` and `export type` have named no alias,
   // so an '=' on the next line continues nothing. Which token the error names
@@ -2990,19 +3011,8 @@ console.log("A type alias whose '=' starts the next line under ASI...");
 
   const tmp = mkdtemp("goccia-alias-leading-equals-");
   try {
-    // Each source is read from standard input, from a `.js` file and from a
-    // `.ts` file.
-    const inputs = (source: string) => {
-      const viaFile = ["case.js", "case.ts"].map((name) => {
-        const path = join(tmp, name);
-        writeFileSync(path, source);
-        return { where: name, stdin: "", args: [path] };
-      });
-      return [{ where: "stdin", stdin: source, args: [] as string[] }, ...viaFile];
-    };
-
     for (const { desc, source } of accepted)
-      for (const { where, stdin, args } of inputs(source)) {
+      for (const { where, stdin, args } of sourceInputs(tmp, source)) {
         const label = `${desc} (${where})`;
         const res = runLoaderJson(stdin, ["--compat-asi", ...args]);
         if (res.exitCode !== 0 || res.json.ok !== true)
@@ -3012,12 +3022,12 @@ console.log("A type alias whose '=' starts the next line under ASI...");
       }
 
     for (const { desc, source, line } of rejected)
-      for (const { where, stdin, args } of inputs(source))
+      for (const { where, stdin, args } of sourceInputs(tmp, source))
         assertSyntaxError(stdin, `${desc} (${where})`, ["--compat-asi", ...args],
           { messageIncludes: "Expected expression", line, column: 1 });
 
     for (const { desc, source } of unnamed)
-      for (const { where, stdin, args } of inputs(source))
+      for (const { where, stdin, args } of sourceInputs(tmp, source))
         assertSyntaxError(stdin, `${desc} (${where})`, ["--compat-asi", ...args]);
   } finally {
     clean(tmp);
@@ -3148,30 +3158,19 @@ console.log("interface or type before a line break under ASI...");
 
   const tmp = mkdtemp("goccia-interface-line-break-");
   try {
-    // Each source is read from standard input, from a `.js` file and from a
-    // `.ts` file.
-    const inputs = (source: string) => {
-      const viaFile = ["case.js", "case.ts"].map((name) => {
-        const path = join(tmp, name);
-        writeFileSync(path, source);
-        return { where: name, stdin: "", args: [path] };
-      });
-      return [{ where: "stdin", stdin: source, args: [] as string[] }, ...viaFile];
-    };
-
     for (const { desc, source, line, column } of rejected)
-      for (const { where, stdin, args } of inputs(source))
+      for (const { where, stdin, args } of sourceInputs(tmp, source))
         assertSyntaxError(stdin, `${desc} (${where})`, ["--compat-asi", ...args],
           { messageIncludes: reservedWord, line, column });
 
     for (const flags of [["--compat-asi"], ["--compat-asi", "--compat-non-strict-mode"]])
-      for (const { where, stdin, args } of inputs(exportedSource))
+      for (const { where, stdin, args } of sourceInputs(tmp, exportedSource))
         assertSyntaxError(stdin,
           `export interface with its name on the next line (${where}, ${flags.join(" ")})`,
           [...flags, ...args], { messageIncludes: exportMessage, line: 1, column: 8 });
 
     for (const { desc, source, flags, output } of accepted)
-      for (const { where, stdin, args } of inputs(source)) {
+      for (const { where, stdin, args } of sourceInputs(tmp, source)) {
         const label = `${desc} (${where})`;
         const res = runLoaderJson(stdin, [...flags, ...args]);
         if (res.exitCode !== 0 || res.json.ok !== true)

@@ -18155,13 +18155,17 @@ var
   //   type Handler<T>
   //     = (value: T) => void
   //
-  // The head is `type`, the alias's name and an optional type parameter list,
-  // and the '=' continues it only directly after the name or the list.
-  // ES2026 §12.10.1 Rules of Automatic Semicolon Insertion: a semicolon is
-  // inserted only before a token that no production allows, and the alias
-  // allows this '='. An '=' that starts a line anywhere else follows a
-  // complete type: the skip ends before it, and the statement it would start
-  // is a SyntaxError.
+  // The head is `type`, the alias's name and an optional type parameter list
+  // whose angle brackets pair up, and the '=' continues it only directly
+  // after the name or the list. TypeScript's alias takes its '=' there on any
+  // line, so the '=' is not a token the grammar refuses, and ES2026 §12.10.1
+  // Rules of Automatic Semicolon Insertion inserts a semicolon only before
+  // one that is.
+  // Where the answer is False and the type before the '=' is complete, the
+  // skip ends before the '=' and the statement it would start is a
+  // SyntaxError: `type T = number` and then `= 5`. A type parameter's default
+  // on a line of its own ends the same way, though TypeScript accepts it:
+  // `type T<A` and then `= Z> = A` is refused at the '='.
   function AssignContinuesAliasHead: Boolean;
   var
     HeadIndex, NameIndex, AngleDepth: Integer;
@@ -18171,19 +18175,23 @@ var
     if (Peek.TokenType <> gttAssign) or (StartIndex < 1) then
       Exit;
     NameIndex := FCurrent - 1;
-    // Step back over the type parameter list. Inside one, '<' and '>' pair
-    // up, and `>>` and `>>>` close two and three lists.
+    // Step back over the type parameter list. Inside one, angle brackets
+    // pair up, counted as the forward scanners count them: `>>` and `>>>`
+    // close two and three lists, and `<<` opens two, as it does where a type
+    // argument list starts with a generic function type (`X<<U>() => U>`).
     if FTokens[NameIndex].TokenType in [gttGreater, gttRightShift,
          gttUnsignedRightShift] then
     begin
       AngleDepth := 0;
       repeat
-        if FTokens[NameIndex].TokenType = gttLess then
-          Dec(AngleDepth)
-        else
-          Inc(AngleDepth, TypeAngleCloseCount(FTokens[NameIndex].TokenType));
+        Inc(AngleDepth, TypeAngleCloseCount(FTokens[NameIndex].TokenType) -
+          TypeAngleOpenCount(FTokens[NameIndex].TokenType));
         Dec(NameIndex);
-      until (AngleDepth = 0) or (NameIndex < StartIndex);
+      until (AngleDepth <= 0) or (NameIndex < StartIndex);
+      // Brackets that do not pair up are no type parameter list: the scan
+      // ran out of the skip's tokens, or a `<<` opened more than was closed.
+      if AngleDepth <> 0 then
+        Exit;
     end;
     // The head's `type` is the token before the skip. After `declare` it is
     // the skip's first token instead.

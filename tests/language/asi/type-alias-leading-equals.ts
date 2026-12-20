@@ -3,8 +3,9 @@ description: Under ASI a type alias continues at an = that starts the line after
 features: [compat-asi, types-as-comments]
 ---*/
 
-// `export`, `declare` and an import alias are only valid at module scope, so
-// those forms are declared here rather than inside their tests.
+// `export`, `declare` and a type-only import of a module are only valid at
+// module scope, so those forms are declared here rather than inside their
+// tests.
 export type ExportedId
   = string | number
 
@@ -30,12 +31,14 @@ export declare type ExportedDeclaredId
 
 const afterExportedDeclaredAlias = 5
 
+// The module does not exist: the statement is erased whole, so nothing tries
+// to load it.
+import type Shapes
+  = require("./helpers/nonexistent-shapes.js")
+
+const afterTypeOnlyImport = 6
+
 const shapes = { unit: 1 }
-
-import type AliasedUnit
-  = shapes.unit
-
-const afterImportAlias = 6
 
 describe("a type alias whose = starts the next line under ASI", () => {
   test("the alias continues at the =", () => {
@@ -69,6 +72,42 @@ describe("a type alias whose = starts the next line under ASI", () => {
     let ran = 0
     type Pair<A, B extends Map<string, A>>
       = [A, B]
+    ran = 1
+
+    expect(ran).toBe(1)
+  })
+
+  test("type parameters may end with the closing of three lists", () => {
+    let ran = 0
+    type Deep<A extends Map<string, Set<number>>>
+      = A
+    ran = 1
+
+    expect(ran).toBe(1)
+  })
+
+  test("a type argument list in a default may start with a generic function type", () => {
+    let ran = 0
+    type Maker<A = Array<<U>() => U>>
+      = A
+    ran = 1
+
+    expect(ran).toBe(1)
+  })
+
+  test("a generic function type may be the first of two type arguments", () => {
+    let ran = 0
+    type Keyed<A = Map<<U>() => U, string>>
+      = A
+    ran = 1
+
+    expect(ran).toBe(1)
+  })
+
+  test("a type argument list in a constraint may start with a generic function type", () => {
+    let ran = 0
+    type Makers<A extends Array<<U>() => U>>
+      = A
     ran = 1
 
     expect(ran).toBe(1)
@@ -180,7 +219,7 @@ describe("a type alias whose = starts the next line under ASI", () => {
     expect(afterExportedDeclaredAlias).toBe(5)
   })
 
-  test("an import alias continues at the =", () => {
-    expect(afterImportAlias).toBe(6)
+  test("a type-only import of a module continues at the =", () => {
+    expect(afterTypeOnlyImport).toBe(6)
   })
 })
