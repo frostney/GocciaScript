@@ -154,14 +154,13 @@ later collection over the limit asks for nothing.
   the run raises the failure, after the 100 ms in which the thread library's join looks for a thread that has ended,
   and a run on a new engine afterwards is ended by its deadline.
 - No path stops or starts a thread that did not before. A move takes the timer's lock, 8 ns when it is free, and a
-  test makes two moves. The file of 20,000 tests takes as long as with the old code: in 27 pairs of runs turn about,
-  on the same machine while other work ran on it, 292 to 875 ms (median 598) with this change and 301 to 968 ms
-  (median 607) with the old code, this change the slower of the pair in 13. The first version took 2,445 to 5,618 ms
-  in seven runs beside them.
+  test makes two moves. The file of 20,000 tests takes as long as with the old code: in 20 pairs of runs turn about,
+  222 to 265 ms (median 244) with this change and 222 to 265 ms (median 245) with the old code, this change the
+  slower of the pair in 11.
 - A file with no deadline still gets a timer thread for each test, as before: the same 20,000 tests under
-  `--timeout=0 --test-timeout=30000` took 2,460 to 6,811 ms (median 4,350) in 12 runs, and 3,723 to 4,672 ms (median
-  4,293) with the old code, turn about on the same busy machine. The test runner gives a file 30 s unless `--timeout`
-  says otherwise, so only `--timeout=0` and an embedder's engine with no `TimeoutMs` run that way.
+  `--timeout=0 --test-timeout=30000` took 1,032 to 1,258 ms (median 1,047) in 10 pairs of runs, and 1,017 to 1,126 ms
+  (median 1,053) with the old code. The test runner gives a file 30 s unless `--timeout` says otherwise, so only
+  `--timeout=0` and an embedder's engine with no `TimeoutMs` run that way.
 - The timer thread no longer acts on its first read of the deadline alone. That read is two loads on a 32-bit
   target, where it can mix the halves of two deadlines
   ([#3024](https://github.com/frostney/GocciaScript/issues/3024), from reading the code; not reproduced): the thread
