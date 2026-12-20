@@ -87,20 +87,31 @@ later collection over the limit asks for nothing.
 - **A waiting memory refusal keeps the interrupt.** `ClearTimeoutAbort` ends the abort and leaves `Interrupt` and the
   frame bound set while a memory refusal waits. The refusal's delivery at the next back edge or call resets both
   (`DeliverMemoryRefusal`), and with them a fire that landed before the timer was stopped or moved.
-- **A second setting for tests.** `LimitTimerHoldsFire` (`Goccia.VM`) makes every timer thread whose deadline has come
-  wait until it is stopped or its deadline moves before it goes on to its stores: the latest a thread can get there.
-  `LimitTimerHolding` is 1 while a thread waits there, so a test's body can end at that moment. It is set as
-  `LimitTimerHoldBackMs` is
+- **Two more settings for tests.** They put the timer thread at the two places where the system can suspend it
+  between its look at the clock and its stores. `LimitTimerHoldsFire` (`Goccia.VM`) makes every timer thread whose
+  deadline has come wait until it is stopped or its deadline moves before it goes on: the latest a thread can get to
+  its look at the deadline. `LimitTimerKeepsClaimMs` makes a thread that has taken the claim and found its deadline
+  unchanged keep the claim that long before its stores. `LimitTimerHolding` is 1 or 2 while a thread is at either
+  place and 0 once it is past its stores, made or not, so a test's body can end at that moment and the next test can
+  wait for the thread. They are set as `LimitTimerHoldBackMs` is
   ([ADR 0281](0281-the-engine-thread-fires-a-passed-deadline-where-it-reads-the-clock.md#decision)): by a host's own
   code before any engine starts, and by nothing on a command line or in the process environment. A host without
-  threads has no timer thread and ignores it.
+  threads has no timer thread and ignores them.
 
 ## Consequences
 
 - A deadline's fire does not outlive its test. `scripts/engine/test-deadline-end-test.pas` runs the four cases above
-  with the timer thread held to the last moment, and the next test must run and pass. An engine whose native clears
-  before it ends the timer fails the two cases without a file deadline, and one whose timer thread does not look at
-  the deadline again fails the two with one.
+  with the timer thread held until it is stopped or moved, and the two with a file deadline again with the thread
+  keeping the claim before its stores. In each, the next test waits until the thread is past its stores, and must
+  then run and pass. An engine with one part of the decision taken out fails these cases:
+
+  | Taken out | Cases that fail |
+  |---|---|
+  | the native ends the timer before it clears | the two without a file deadline, and the two with the claim kept |
+  | the timer thread looks at the deadline again | the two with a file deadline and the thread held |
+  | a move waits for the claim | the two with the claim kept |
+  | the timer thread takes the claim | the two with the claim kept |
+
 - The same test keeps more than a memory limit of 8 MiB in a describe callback that takes no back edge and makes no
   call, then throws a number, under a describe deadline. The file must fail to load with the memory limit's error.
   With `ClearTimeoutAbort` as it was, the file loads.

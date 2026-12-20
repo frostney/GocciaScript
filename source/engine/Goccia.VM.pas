@@ -342,10 +342,15 @@ var
   { tests only: a timer thread whose deadline has come holds its fire until it is stopped or its deadline moves, and
     goes on to it then. That is the latest a thread can get there, as when the system suspends it between its look
     at the clock and its stores, so a test can put the fire after the code that ends a deadline
-    (scripts/engine/test-deadline-end-test.pas). LimitTimerHolding is 1 while a thread waits there. Set as
-    LimitTimerHoldBackMs is, by a host's own code before any engine starts; a host without threads ignores it }
+    (scripts/engine/test-deadline-end-test.pas). LimitTimerHolding is 1 from when a thread waits there until it
+    is past its stores, made or not. Set as LimitTimerHoldBackMs is, by a host's own code before any engine starts;
+    a host without threads ignores it }
   LimitTimerHoldsFire: Boolean = False;
   LimitTimerHolding: LongInt = 0;
+  { tests only: the milliseconds a timer thread keeps the timer's claim before its stores, once it has found its
+    deadline unchanged: the other place the system can suspend it, where a move of the deadline has to wait for
+    the stores. LimitTimerHolding is 2 from then until the stores are made. Set as LimitTimerHoldsFire is }
+  LimitTimerKeepsClaimMs: LongWord = 0;
 { The entry counter before disarming, including the step that refused an exhausted cap. }
 function ReadInstructionCount(out Count: QWord): Boolean;
 procedure StopInstructionMeasurement;
@@ -1143,24 +1148,27 @@ begin
       begin
         InterLockedExchange(LimitTimerHolding, 1);
         while not Terminated and (Deadline = D) do RTLEventWaitFor(Wake);
-        InterLockedExchange(LimitTimerHolding, 0);
       end;
-      { the engine's thread is moving the deadline: looked at again once it has }
-      if InterlockedCompareExchange(Claim, 1, 0) <> 0 then
-      begin
-        ThreadSwitch;
-        Continue;
-      end;
+      { one of the two threads at a time: the engine's keeps the claim for the one store of a move }
+      while InterlockedCompareExchange(Claim, 1, 0) <> 0 do ThreadSwitch;
       { the deadline is still the one that came due: read with the claim taken, where the engine's thread does not
         write it. Interrupt first (a full barrier): a call that sees the frame bound at 0 must see Interrupt set,
         or it throws an ordinary RangeError that the script can catch }
       if Deadline = D then
       begin
+        { tests only (LimitTimerKeepsClaimMs): the stores wait, with the claim taken }
+        if LimitTimerKeepsClaimMs <> 0 then
+        begin
+          InterLockedExchange(LimitTimerHolding, 2);
+          Sleep(LimitTimerKeepsClaimMs);
+        end;
         InterLockedExchange(PInterrupt^, 1);
         PFrameLimit^ := 0;
         Fired := D;
       end;
       InterLockedExchange(Claim, 0);
+      { tests only: this thread is past its stores for that deadline, made or not }
+      if LimitTimerHoldsFire or (LimitTimerKeepsClaimMs <> 0) then InterLockedExchange(LimitTimerHolding, 0);
       Continue;
     end;
     RTLEventWaitFor(Wake, Due - Now);

@@ -397,8 +397,8 @@ same claim (`MoveLimitTimer` in `Goccia.VM`,
 [ADR 0285](../adr/0285-a-test-s-deadline-ends-by-stopping-its-timer-before-its-abort-is-cleared.md)). The clear
 leaves the interrupt set while a memory refusal still waits for its back edge or call.
 `scripts/engine/test-deadline-end-test.pas` checks all three, the first two with every timer thread waiting until it
-is stopped or moved before it goes on to its stores (`LimitTimerHoldsFire` in `Goccia.VM`, a setting for tests like
-`LimitTimerHoldBackMs`).
+is stopped or moved before it goes on to its stores, or keeping the claim before them (`LimitTimerHoldsFire` and
+`LimitTimerKeepsClaimMs` in `Goccia.VM`, settings for tests like `LimitTimerHoldBackMs`).
 Host work is attributed as the old library does: a rejection or a throwing job a describe body, hook
 or test left fails that unit (`Goccia.Promise` rejection marks, recorded job errors), a failed hook gives up the timers
 and jobs it left, and work left after the last test still runs: an exception it throws or a rejection it leaves fails

@@ -17,6 +17,14 @@ program TestDeadlineEndTest;
   thread must not fire at all, because its deadline has moved: an engine whose timer thread does not look at the
   deadline again fires into the next test.
 
+  A fire that is under way. The other place the system can suspend the timer thread is after it has found its
+  deadline unchanged and before its stores. There it has the timer's claim, and a move of the deadline waits for
+  the claim, so the stores are made before the move returns and the clear after the move takes them. Every timer
+  thread keeps the claim that long before its stores (LimitTimerKeepsClaimMs), and the first test ends meanwhile, in
+  a file with a deadline. An engine whose move does not wait for the claim, or whose timer thread does not take it,
+  clears first and gets the fire in the next test. In every case the next test waits until the timer thread is past
+  its stores before it does anything, so a fire that is still to come lands in it.
+
   A memory refusal that is waiting. A collection that leaves the heap over the memory limit makes the next back edge
   or call throw a RangeError, and it asks for that through the interrupt a timer's fire sets. A describe callback
   under a deadline of its own allocates past the limit in code that takes no back edge and makes no call, then throws
@@ -41,6 +49,9 @@ const
   TEST_TIMEOUT_MS = 500;
   { how long a body waits for the timer thread to hold its fire: its deadline, and a wide margin for a busy machine }
   HOLD_WAIT_MS = 20000;
+  { how long a timer thread keeps the claim before its stores: time for the first test to end and, in an engine that
+    does not wait for the claim, for the clear to come before the stores }
+  KEEP_CLAIM_MS = 200;
   THROWN = 'thrown by the test';
   { the describe callback's deadline, which it does not reach }
   DESCRIBE_TIMEOUT_MS = 60000;
@@ -71,9 +82,26 @@ begin
   Result := True;
 end;
 
+{ untilTimerLetsGo(): returns once no timer thread is at its fire: the one of the first test's deadline is past its
+  stores, made or not, or was stopped }
+function UntilTimerLetsGo(AArgs: PValue; AArgc: Integer; var AValue: TValue): Boolean;
+var
+  Started: QWord;
+begin
+  Started := GetTickCount64;
+  while (LimitTimerHolding <> 0) and (GetTickCount64 - Started < HOLD_WAIT_MS) do
+    Sleep(1);
+  if LimitTimerHolding <> 0 then
+    Inc(GaveUpCount);
+  AValue := VUndefined;
+  Result := True;
+end;
+
 { One file on its own engine: a test whose body ends after its deadline came and before its timer fired, by
-  returning or (AThrows) by throwing, then a test that does nothing. What went wrong, or '' }
-function LateFire(AThrows: Boolean; AFileTimeoutMs: Int64): string;
+  returning or (AThrows) by throwing, then a test that waits for the timer thread to be past its stores. The timer
+  thread holds its fire until it is stopped or moved, or (AKeepsClaim) keeps the claim before its stores. What went
+  wrong, or '' }
+function LateFire(AThrows: Boolean; AFileTimeoutMs: Int64; AKeepsClaim: Boolean): string;
 var
   Engine: TGocciaEngine;
   RunResult: TGocciaRunResult;
@@ -86,6 +114,12 @@ begin
   GaveUpCount := 0;
   Engine := nil;
   TestTimeoutMs := TEST_TIMEOUT_MS;
+  { before the engine starts: what every timer thread of this process does at its fire }
+  LimitTimerHoldsFire := not AKeepsClaim;
+  if AKeepsClaim then
+    LimitTimerKeepsClaimMs := KEEP_CLAIM_MS
+  else
+    LimitTimerKeepsClaimMs := 0;
   try
     Engine := TGocciaEngine.Create;
     Engine.TestMode := True;
@@ -93,6 +127,7 @@ begin
     if not Engine.PrepareHost(ErrorText) then Exit('host setup: ' + string(ErrorText));
     if not InstallTestingAPI(ErrorText) then Exit('testing API: ' + string(ErrorText));
     DefineNative(GlobalObj, 'untilTimerHolds', @UntilTimerHolds, 0);
+    DefineNative(GlobalObj, 'untilTimerLetsGo', @UntilTimerLetsGo, 0);
     { after its deadline came the body compiles nothing and calls nothing: the engine's own thread fires a passed
       deadline where it compiles, and that would be a timeout }
     if AThrows then
@@ -101,7 +136,8 @@ begin
       LateTest := 'test("returns after its deadline came", () => { untilTimerHolds(); });';
     RunResult := Engine.Run('late-fire.test.js',
       'const thrown = new Error("' + THROWN + '");' + LateTest +
-      'test("the next test", () => { let n = 0; for (const i of [1, 2, 3, 4]) n += i; expect(n).toBe(10); });');
+      'test("the next test", () => { untilTimerLetsGo(); let n = 0; for (const i of [1, 2, 3, 4]) n += i; ' +
+      'expect(n).toBe(10); });');
     if not RunResult.Ok then Exit('the test file did not load: ' + string(RunResult.ErrorMessage));
     Json := '';
     Err := '';
@@ -124,6 +160,8 @@ begin
   finally
     TestTimeoutMs := 0;
     Engine.Free;
+    LimitTimerHoldsFire := False;
+    LimitTimerKeepsClaimMs := 0;
   end;
 end;
 
@@ -173,14 +211,13 @@ end;
 
 begin
   try
-    { before any engine starts: every timer thread of this process holds its fire until it is stopped or moved }
-    LimitTimerHoldsFire := True;
-
     Failures := '';
-    Check('a body that returns, no file deadline', LateFire(False, 0));
-    Check('a body that throws, no file deadline', LateFire(True, 0));
-    Check('a body that returns, a file deadline of a minute', LateFire(False, 60000));
-    Check('a body that throws, a file deadline of a minute', LateFire(True, 60000));
+    Check('a body that returns, no file deadline', LateFire(False, 0, False));
+    Check('a body that throws, no file deadline', LateFire(True, 0, False));
+    Check('a body that returns, a file deadline of a minute', LateFire(False, 60000, False));
+    Check('a body that throws, a file deadline of a minute', LateFire(True, 60000, False));
+    Check('a body that returns as its timer fires, a file deadline of a minute', LateFire(False, 60000, True));
+    Check('a body that throws as its timer fires, a file deadline of a minute', LateFire(True, 60000, True));
     Check('a memory refusal waiting when a describe callback''s deadline ends', WaitingRefusal);
     if Failures <> '' then
       raise Exception.Create(Failures);
