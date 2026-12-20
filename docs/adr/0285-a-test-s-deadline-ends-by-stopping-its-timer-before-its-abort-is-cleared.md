@@ -93,6 +93,12 @@ later collection over the limit asks for nothing.
   there, so the timer thread could take the flag after a move gave it back and still read the deadline from before
   the move. With the barriers that needs, the flag takes 5 ns. The lock orders the deadline, the stores and the clear
   on every target, with no argument to make for each processor.
+- **The engine's thread holds a timer only once it is complete.** A timer needs an event and now a lock, and making
+  either can fail: the system's thread library can refuse a mutex. A timer whose thread was never started does not
+  finish, and the stop waits for that, so a timer held before it was complete made the run wait for ever as it gave
+  its limits up. `StartLimitTimer` builds the timer aside. When a step fails it frees the timer, which ends its
+  thread without running it, and the failure reaches the host as an exception, as a thread that cannot be created
+  does.
 - **`Interrupt` before the frame bound, with a barrier.** The timer thread sets `Interrupt` and then drops the frame
   bound, so that a call which finds the frame bound at 0 also finds `Interrupt` set and ends the run, where it would
   otherwise throw a `RangeError` the script can catch. The exchange that sets `Interrupt` orders nothing after it on
@@ -101,7 +107,8 @@ later collection over the limit asks for nothing.
 - **A waiting memory refusal keeps the interrupt.** `ClearTimeoutAbort` ends the abort and leaves `Interrupt` and the
   frame bound set while a memory refusal waits. The refusal's delivery at the next back edge or call resets both
   (`DeliverMemoryRefusal`), and with them a fire that landed before the timer was stopped or moved.
-- **Settings for tests.** Three settings in `Goccia.VM` put a thread where the system can suspend it.
+- **Settings for tests.** Three settings in `Goccia.VM` put a thread where the system can suspend it, and a fourth
+  makes a timer's start fail.
   `LimitTimerHoldsFire` makes every timer thread whose deadline has come wait until it is stopped or its deadline
   moves before it goes on: the latest a thread can get to its look at the deadline. `LimitTimerKeepsLockMs` makes a
   timer thread that holds the lock and has found its deadline unchanged keep the lock, before its stores, until a
@@ -109,8 +116,9 @@ later collection over the limit asks for nothing.
   held. `LimitTimerHolding` is 1 or 2 while a timer thread is at either place and 0 once it is past its stores, made
   or not, so a test's body can end at that moment and the next test can wait for the thread.
   `LimitTimerMoveAwaitsFireMs` makes the engine's thread wait after a move, the lock given back, until the timer
-  thread has fired the deadline it moved to, and at most that many milliseconds. They are set as
-  `LimitTimerHoldBackMs` is
+  thread has fired the deadline it moved to, and at most that many milliseconds; `LimitTimerMoveSawFire` counts the
+  moves that waited until that fire, and `LimitTimerMoveGaveUp` those whose time ran out first.
+  `LimitTimerFailsStart` makes the lock of every timer fail to be made. They are set as `LimitTimerHoldBackMs` is
   ([ADR 0281](0281-the-engine-thread-fires-a-passed-deadline-where-it-reads-the-clock.md#decision)): by a host's own
   code, and by nothing on a command line or in the process environment. A host without threads has no timer thread
   and ignores them.
@@ -124,7 +132,8 @@ later collection over the limit asks for nothing.
 - A file's deadline that fires as a test's deadline ends still ends the file. The same test makes the engine's
   thread wait, right after the move back to the file's deadline, until the timer thread has fired that deadline:
   after a body that returns, and after one its own deadline ended. The file must end as a run timeout, and the next
-  test must not run.
+  test must not run. The wait must have ended with that fire, once, and not by running out of time, so a file that
+  timed out some other way does not pass.
 - An engine with one part of the decision taken out fails these cases:
 
   | Taken out | Cases that fail |
@@ -134,12 +143,16 @@ later collection over the limit asks for nothing.
   | a move waits for the lock | the two with the lock kept |
   | the timer thread takes the lock | the two with the lock kept |
   | the clear is part of the move back to the file's deadline | the two where the file's deadline fires right after the test's ends |
+  | the engine's thread holds a timer only once it is complete | the run whose timer cannot start: it never comes back |
 
   No test shows the write barrier between the timer thread's two stores. The order it gives is the processor's to
   keep, and was read from the compiled code: `swp`, a call of the barrier (`dmb ishst`), then the store.
 - The same test keeps more than a memory limit of 8 MiB in a describe callback that takes no back edge and makes no
   call, then throws a number, under a describe deadline. The file must fail to load with the memory limit's error.
   With `ClearTimeoutAbort` as it was, the file loads.
+- A run whose timer cannot start fails and comes back. The same test makes the lock fail for a run under a deadline:
+  the run raises the failure, after the 100 ms in which the thread library's join looks for a thread that has ended,
+  and a run on a new engine afterwards is ended by its deadline.
 - No path stops or starts a thread that did not before. A move takes the timer's lock, 8 ns when it is free, and a
   test makes two moves. The file of 20,000 tests takes as long as with the old code: in 27 pairs of runs turn about,
   on the same machine while other work ran on it, 292 to 875 ms (median 598) with this change and 301 to 968 ms

@@ -377,9 +377,15 @@ var
   LimitTimerMoveWaits: LongInt = 0;
   { tests only: the engine's thread stays in a move of the deadline, the lock released, until the timer thread has
     fired the deadline it moved to, and at most this many milliseconds: as when the system suspends the engine's
-    thread right after a move, so a test can put the new deadline's fire before the code that follows the move. A
-    host's own code sets and clears it around the move it means }
+    thread right after a move, so a test can put the new deadline's fire before the code that follows the move.
+    LimitTimerMoveSawFire counts the moves that stayed until that fire and LimitTimerMoveGaveUp those whose time
+    ran out first. A host's own code sets and clears it around the move it means }
   LimitTimerMoveAwaitsFireMs: LongWord = 0;
+  LimitTimerMoveSawFire: LongInt = 0;
+  LimitTimerMoveGaveUp: LongInt = 0;
+  { tests only: a timer's lock cannot be made, as when the system has no room for one, so a test can see that a
+    deadline which cannot start fails its run and leaves no timer behind. Set as LimitTimerMoveAwaitsFireMs is }
+  LimitTimerFailsStart: Boolean = False;
 { The entry counter before disarming, including the step that refused an exhausted cap. }
 function ReadInstructionCount(out Count: QWord): Boolean;
 procedure StopInstructionMeasurement;
@@ -1251,20 +1257,41 @@ procedure CountForDeadline; forward;
 {$ENDIF}
 
 { the timer started for a deadline Ms from now, or on a host without threads its deadline set for the run to poll
-  (CountForDeadline) }
+  (CountForDeadline). The engine's thread holds the timer only once its event and its lock are made: making either
+  can fail, and a timer whose thread was never started does not finish, which the stop waits for (StopLimitTimer) }
 procedure StartLimitTimer(Ms: Int64);
+var
+  T: TLimitTimer;
+  {$IFNDEF GOCCIA_NO_THREADS}
+  Made: Boolean;
+  {$ENDIF}
 begin
-  LimitTimer := TLimitTimer.Create{$IFNDEF GOCCIA_NO_THREADS}(True){$ENDIF};
-  LimitTimer.Deadline := GetTickCount64 + QWord(Ms);
-  LimitTimer.PInterrupt := @Interrupt;
-  LimitTimer.PFrameLimit := @FrameLimit;
+  T := TLimitTimer.Create{$IFNDEF GOCCIA_NO_THREADS}(True){$ENDIF};
+  T.Deadline := GetTickCount64 + QWord(Ms);
+  T.PInterrupt := @Interrupt;
+  T.PFrameLimit := @FrameLimit;
   {$IFDEF GOCCIA_NO_THREADS}
+  LimitTimer := T;
   CountForDeadline;
   {$ELSE}
-  LimitTimer.Lag := LimitTimerHoldBackMs;
-  LimitTimer.Wake := RTLEventCreate;
-  InitCriticalSection(LimitTimer.Lock);
-  LimitTimer.Start;
+  T.Lag := LimitTimerHoldBackMs;
+  Made := False;
+  try
+    T.Wake := RTLEventCreate;
+    { tests only (LimitTimerFailsStart): the lock cannot be made }
+    if LimitTimerFailsStart then raise EThread.Create('The deadline''s timer could not be started');
+    InitCriticalSection(T.Lock);
+    Made := True;
+  finally
+    if not Made then
+    begin
+      { freed without having started: its thread ends without running Execute }
+      if T.Wake <> nil then RTLEventDestroy(T.Wake);
+      T.Free;
+    end;
+  end;
+  LimitTimer := T;
+  T.Start;
   {$ENDIF}
 end;
 
@@ -1297,6 +1324,7 @@ begin
   begin
     Since := GetTickCount64;
     while (LimitTimer.Fired <> NewDeadline) and (GetTickCount64 - Since < LimitTimerMoveAwaitsFireMs) do Sleep(1);
+    if LimitTimer.Fired = NewDeadline then Inc(LimitTimerMoveSawFire) else Inc(LimitTimerMoveGaveUp);
   end;
   {$ENDIF}
 end;

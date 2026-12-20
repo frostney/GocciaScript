@@ -32,8 +32,9 @@ program TestDeadlineEndTest;
   runs again. The first test's body makes the engine's thread wait exactly there, after the move, until the timer
   thread has fired the deadline it moved to (LimitTimerMoveAwaitsFireMs). The file must then end as a run timeout
   and the next test must not run: an engine that clears after the move, as a step of its own, clears the file's
-  fire, which is never made again, and runs the next test. Checked for a body that returns and for one its own
-  deadline ends.
+  fire, which is never made again, and runs the next test. The wait must have ended with that fire, once, and not by
+  running out of time (LimitTimerMoveSawFire, LimitTimerMoveGaveUp): a file that timed out some other way does not
+  pass. Checked for a body that returns and for one its own deadline ends.
 
   A memory refusal that is waiting. A collection that leaves the heap over the memory limit makes the next back edge
   or call throw a RangeError, and it asks for that through the interrupt a timer's fire sets. A describe callback
@@ -41,6 +42,11 @@ program TestDeadlineEndTest;
   a number, so the refusal is still waiting when the callback's deadline ends. It must still be waiting afterwards:
   the runner's next call gets it, and the file fails to load with the memory limit's error. An engine that clears
   the interrupt with the deadline loses the refusal and makes no later one: the file loads.
+
+  A timer that cannot start. Making a timer's event or lock can fail. A run under a deadline whose timer's lock
+  cannot be made (LimitTimerFailsStart) must fail, and must come back: an engine that holds the timer before it is
+  complete waits for ever, as it gives the run's limits up, for a thread that never started. A run on a new engine
+  afterwards must still be ended by its deadline.
 
   Prints "Test deadline end: passed". }
 
@@ -67,6 +73,8 @@ const
     on a busy machine }
   RESTORED_FILE_MS = 1500;
   RESTORED_TEST_MS = 750;
+  { the deadline of the run after the one whose timer could not start: it ends a loop of a billion steps }
+  AFTER_FAILED_START_MS = 200;
   THROWN = 'thrown by the test';
   { the describe callback's deadline, which it does not reach }
   DESCRIBE_TIMEOUT_MS = 60000;
@@ -219,10 +227,13 @@ var
   ErrorText, Json, Err, FirstTest: UnicodeString;
   Aborted: TGocciaAbort;
   Got: string;
+  SawFire, GaveUp: LongInt;
 begin
   Result := '';
   AwaitCount := 0;
   SecondRanCount := 0;
+  SawFire := LimitTimerMoveSawFire;
+  GaveUp := LimitTimerMoveGaveUp;
   Engine := nil;
   TestTimeoutMs := RESTORED_TEST_MS;
   try
@@ -247,13 +258,17 @@ begin
     Err := '';
     Aborted := gaNone;
     Engine.RunTests(Json, Err, Aborted);
-    Got := Format('aborted=%d, %d bodies asked for the wait, the next test ran %d times, results %s %s',
-      [Ord(Aborted), AwaitCount, SecondRanCount, string(Json), string(Err)]);
+    Got := Format('aborted=%d, %d bodies asked for the wait, %d moves waited until the fire and %d gave up, the ' +
+      'next test ran %d times, results %s %s', [Ord(Aborted), AwaitCount, LimitTimerMoveSawFire - SawFire,
+      LimitTimerMoveGaveUp - GaveUp, SecondRanCount, string(Json), string(Err)]);
     if AwaitCount <> 1 then
       Result := 'the first test''s body should run once, before the file''s deadline: ' + Got
     else if (Aborted <> gaTimeout) or (SecondRanCount <> 0) then
       Result := 'the file''s deadline, fired right after the test''s deadline ended, should end the run as a ' +
-        'timeout before the next test: ' + Got;
+        'timeout before the next test: ' + Got
+    else if (LimitTimerMoveSawFire - SawFire <> 1) or (LimitTimerMoveGaveUp - GaveUp <> 0) then
+      Result := 'the engine''s thread should wait once, after the move that ends the test''s deadline, and see ' +
+        'the file''s deadline fire there (a build without threads has no timer thread): ' + Got;
   finally
     TestTimeoutMs := 0;
     Engine.Free;
@@ -299,6 +314,48 @@ begin
   end;
 end;
 
+{ Two engines, one after the other, each with a script under a deadline. The first one's timer cannot be started
+  (LimitTimerFailsStart): its run must fail and come back. The second starts as usual, and its deadline must end a
+  loop of a billion steps. What went wrong, or '' }
+function FailedStart: string;
+var
+  Engine: TGocciaEngine;
+  RunResult: TGocciaRunResult;
+  ErrorText: UnicodeString;
+begin
+  Result := '';
+  Engine := nil;
+  try
+    Engine := TGocciaEngine.Create;
+    Engine.TimeoutMs := 60000;
+    if not Engine.PrepareHost(ErrorText) then Exit('host setup: ' + string(ErrorText));
+    LimitTimerFailsStart := True;
+    try
+      RunResult := Engine.Run('failed-start.js', '1 + 1;');
+      if RunResult.Ok then Exit('a run whose deadline could not start should fail: it ran with no deadline');
+    except
+      { the failure the run raised: what a host that cannot start a thread for the timer gets too }
+      on E: Exception do ;
+    end;
+  finally
+    LimitTimerFailsStart := False;
+    Engine.Free;
+  end;
+  Engine := nil;
+  try
+    Engine := TGocciaEngine.Create;
+    Engine.TimeoutMs := AFTER_FAILED_START_MS;
+    if not Engine.PrepareHost(ErrorText) then Exit('host setup after the failed start: ' + string(ErrorText));
+    RunResult := Engine.Run('after-failed-start.js', 'const a = new Array(1000).fill(0); let n = 0; ' +
+      'for (const i of a) for (const j of a) for (const k of a) n += 1;');
+    if RunResult.Ok or (RunResult.Aborted <> gaTimeout) then
+      Result := Format('the run after it should be ended by its deadline: ok=%s, aborted=%d, %s',
+        [BoolToStr(RunResult.Ok, True), Ord(RunResult.Aborted), string(RunResult.ErrorMessage)]);
+  finally
+    Engine.Free;
+  end;
+end;
+
 procedure Check(const AWhat, AWrong: string);
 begin
   if AWrong <> '' then
@@ -317,6 +374,7 @@ begin
     Check('the file''s deadline fires right after a test that returned', RestoredFire(beReturns));
     Check('the file''s deadline fires right after a test its own deadline ended', RestoredFire(beTimesOut));
     Check('a memory refusal waiting when a describe callback''s deadline ends', WaitingRefusal);
+    Check('a deadline whose timer cannot start', FailedStart);
     if Failures <> '' then
       raise Exception.Create(Failures);
 
