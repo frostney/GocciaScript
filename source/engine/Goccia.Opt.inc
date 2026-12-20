@@ -294,7 +294,7 @@ var
     edge into the loop clears (onLoopOnce); later iterations skip the check }
   OLoopOnce: array of record H, Slot: Integer; end;
   OLoopOnceCount: Integer;
-  OOnceOf: array of Integer;   { per property get: its loop's index shl 6 + its bit, else -1 }
+  OOnceOf: array of Integer;   { per property get (and for-of step): its loop's index shl 6 + its bit, else -1 }
   { in a loop that also stores nothing (no property, element, upvalue or global, nor a captured register), the get,
     upvalue read or global read of an inlined call's callee just before the call: per that instruction its site
     (else -1), and per the site's guard that instruction (else -1). The read's first pass sets its once bit when it
@@ -3093,8 +3093,31 @@ begin
   Result := True;
 end;
 
+{ whether instruction PC can write register R: False only for one that writes no register, or only its A (a
+  GetMethod also A + 1) }
+function OMayWriteReg(PC, R: Integer): Boolean;
+var I: QWord;
+begin
+  I := OIns(PC);
+  case OOpOf(I) of
+    opNop, opSetUpv, opSetGlobal, opSetGLex, opSetProp, opSetElem, opArrPush, opCheckHole, opRet, opRetUndef,
+    opThrow, opJmp, opJT, opJF, opJNullish, opJNotNullish, opJUndef, opJNotUndef, opJNLt, opJNLe, opJNGt, opJNGe,
+    opJNSEq, opJSEq, opJNotArrIdx: Result := False;
+    opGetMethod: Result := (OA(I) = R) or (OA(I) + 1 = R);
+    opMov, opLoadK, opLoadI, opLoadUndef, opLoadNull, opLoadTrue, opLoadFalse, opLoadHole, opGetUpv, opGetGlobal,
+    opTypeofGlobal, opGetGLex, opGetProp, opGetElem, opGetLength, opIn, opInstanceof,
+    opAdd, opSub, opMul, opDiv, opMod, opPow, opBitAnd, opBitOr, opBitXor, opShl, opShr, opUShr,
+    opAddI, opSubI, opIncI, opBitAndI, opBitOrI, opBitXorI, opShlI, opShrI, opUShrI,
+    opNeg, opBitNot, opNot, opTypeof, opToNum, opToNumeric, opToStr, opToPropKey,
+    opEq, opNe, opSEq, opSNe, opLt, opLe, opGt, opGe, opCall, opNew, opNewObj, opNewArr, opClosure, opIterNext:
+      Result := OA(I) = R;
+  else Result := True;
+  end;
+end;
+
 procedure OLoopOnceSet;
-var Body: array of Boolean; H, Q, K, P, PC, W, A, S, Bits: Integer; Ok, Quiet: Boolean; Op: TOp; I: QWord;
+var Body: array of Boolean; H, Q, K, P, PC, W, A, S, Bits, Q2, PC2: Integer; Ok, Quiet, Entry, Inv: Boolean; Op: TOp;
+  I: QWord;
 begin
   OLoopOnceCount := 0;
   SetLength(OOnceOf, OVLen + 1);
@@ -3105,41 +3128,70 @@ begin
   for H := 1 to OBCount - 1 do
   begin
     if not OLoopTABody(H, Body) then Continue;
+    { Entry: each edge into the loop an onLoopOnce can clear its bits on; Ok: the gets' checks hold too }
     Ok := True;
+    Entry := True;
     for Q := 1 to OBCount - 1 do
     begin
       if not Body[Q] then Continue;
       for K := 0 to High(OB[Q].Preds) do
       begin
         P := OB[Q].Preds[K];
-        if not Body[P] and ((Q <> H) or (OB[P].NSucc <> 1) or (OB[P].Term = otExit)) then Ok := False;
+        if not Body[P] and ((Q <> H) or (OB[P].NSucc <> 1) or (OB[P].Term = otExit)) then Entry := False;
       end;
+      if not Entry then Break;
+      if not Ok then Continue;
       if not OBlockKeepsShapes(Q) then Ok := False;
       for PC := OB[Q].StartPC to OB[Q].EndPC do
       begin
         if OExit[PC] then Break;
         if (OEmbed[PC] and not OEmbedKeeps(PC)) or (OOpOf(OIns(PC)) in [opNewObj, opDefProp, opDefField]) then Ok := False;
       end;
-      if not Ok then Break;
     end;
-    if not Ok then Continue;
+    if not Entry then Continue;
     Bits := 0;
+    if Ok then
+      for Q := 1 to OBCount - 1 do
+        if Body[Q] then
+          for PC := OB[Q].StartPC to OB[Q].EndPC do
+          begin
+            if OExit[PC] then Break;
+            Op := OOpOf(OIns(PC));
+            if (Op in [opGetProp, opGetMethod]) and (OOnceOf[PC] < 0) and (Bits < 64) then
+            begin
+              OOnceOf[PC] := OLoopOnceCount shl 6 + Bits;
+              Inc(Bits);
+            end;
+          end;
+    { the template's own for-of steps whose iterator and its next no instruction of the loop writes: a pass checks
+      what cannot change about them (JitIterOnceD), later ones skip it }
     for Q := 1 to OBCount - 1 do
       if Body[Q] then
         for PC := OB[Q].StartPC to OB[Q].EndPC do
         begin
           if OExit[PC] then Break;
-          Op := OOpOf(OIns(PC));
-          if (Op in [opGetProp, opGetMethod]) and (OOnceOf[PC] < 0) and (Bits < 64) then
+          if (OOpOf(OIns(PC)) <> opIterNext) or not OEmbed[PC] or (OVRole[PC] <> 0) or (OOnceOf[PC] >= 0) or
+             (Bits >= 64) then Continue;
+          A := OB_(OIns(PC));
+          Inv := True;
+          for Q2 := 1 to OBCount - 1 do
           begin
-            OOnceOf[PC] := OLoopOnceCount shl 6 + Bits;
-            Inc(Bits);
+            if not Body[Q2] then Continue;
+            for PC2 := OB[Q2].StartPC to OB[Q2].EndPC do
+            begin
+              if OExit[PC2] then Break;
+              if OMayWriteReg(PC2, A) or OMayWriteReg(PC2, A + 1) then begin Inv := False; Break; end;
+            end;
+            if not Inv then Break;
           end;
+          if not Inv then Continue;
+          OOnceOf[PC] := OLoopOnceCount shl 6 + Bits;
+          Inc(Bits);
         end;
     { a loop that stores nothing: its inlined calls' callees read once per entry into it }
-    Quiet := True;
+    Quiet := Ok;
     for Q := 1 to OBCount - 1 do
-      if Body[Q] then
+      if Quiet and Body[Q] then
         for PC := OB[Q].StartPC to OB[Q].EndPC do
         begin
           if OExit[PC] then Break;
@@ -6924,8 +6976,16 @@ begin
             JitIterY := Integer(ObjOf(V)^.Pad) - 1;
           end;
         end;
+        { (its once bit, OLoopOnceSet's) }
+        JitIterOnceD := -1;
+        if (OOpOf(OIns(ON[N].PC)) = opIterNext) and OOnceBitAt(ON[N].PC, LE, OnceM) then
+        begin
+          JitIterOnceD := LE;
+          JitIterOnceM := OnceM;
+        end;
         JitInstr(OT, ON[N].PC, OIns(ON[N].PC));
         JitIterGen := nil;
+        JitIterOnceD := -1;
         { the continuation: where its slow blocks come back to (JmpPC to the next instruction), the descriptor
           cleared }
         JitNative[ON[N].PC + 1] := JitLen;

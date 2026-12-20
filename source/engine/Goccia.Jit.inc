@@ -72,6 +72,11 @@ var
     after the instruction }
   JitIterGen: PFuncTemplate = nil;
   JitIterY: Integer = -1;
+  { that step's once bit (the optimizing tier's OLoopOnce, its byte's offset from rsp, -1 none, and its mask): set,
+    its loop wrote neither the iterator's register nor its next's since a pass checked what cannot change about
+    them (a generator, its next the intrinsic one, its template JitIterGen's), and the step checks the rest only }
+  JitIterOnceD: Integer = -1;
+  JitIterOnceM: Byte = 0;
   JitIGFix, JitIGAft: array of Integer;
   JitIGFixN, JitIGAftN: Integer;
 
@@ -962,7 +967,7 @@ procedure XJitRet(Fr: PFrame; V: TValue); forward;
 function OptPromising(T: PFuncTemplate): Boolean; forward;
 function OReadsThis(T: PFuncTemplate): Boolean; forward;
 function JitYieldLive(T: PFuncTemplate; PC: Integer): QWord; forward;
-function JitInlineGenStep(G: PFuncTemplate; Y, A: Integer): Boolean; forward;
+function JitInlineGenStep(G: PFuncTemplate; Y, A: Integer; Tpl: Boolean): Boolean; forward;
 function JitTplLive(T: PFuncTemplate; PC: Integer): QWord; forward;
 function OptCapturesOk(T: PFuncTemplate): Boolean; forward;
 
@@ -3673,7 +3678,7 @@ var Saved: Pointer; A, B, C: Integer; CU: Cardinal; Op: TOp; L1, L2, L3, L4, L5,
   JmpFixFalse, JmpFixFalse2, JmpFixTrue, JmpFixTrue2: Integer;
   JNum1, JNum2, JUnd1, JUnd2, JObj1, JObj2, JBool1, JBool2, JStr, JFn: Integer;
   LF: array[0..5] of Integer; LT: array[0..3] of Integer; K: Integer;
-  LMap, LDn0, LDn1, LFound, LLoop, KR, VR, TR, NAft: Integer;
+  LMap, LDn0, LDn1, LFound, LLoop, KR, VR, TR, NAft, LFast, LFull, LNoTpl, LJ: Integer; Once, InlOk: Boolean;
 begin
   Op := TOp(I and $FF);
   A := (I shr 8) and $FFFF;
@@ -5121,6 +5126,19 @@ begin
       begin
         { an array iterator's step (as FastLoop's): the element in R[A], the index on; a generator with the
           intrinsic next is JitGenStep's, as JH_IterNext's; the end of the array or a hole are the interpreter's }
+        { with its once bit set (JitIterOnceD), a generator's: past what cannot change about it }
+        Once := (JitIterOnceD >= 0) and (JitPairPC <> PC);
+        LFast := -1;
+        LNoTpl := -1;
+        if Once then
+        begin
+          TestBMI(jSP, JitIterOnceD, JitIterOnceM);
+          LFull := JccFwd(ccE);
+          MovRM(jAX, jBX, B * 8);
+          AluRR($31, jAX, jR13, True);
+          LFast := JmpFwd;
+          PatchHere(LFull);
+        end;
         MovRM(jAX, jBX, B * 8);
         UntagPtr(jAX, PC);
         MovzxBRM(jDX, jAX, 4);
@@ -5238,20 +5256,57 @@ begin
         PatchHere(L5);
         AluRI(7, jDX, okGenerator, False);
         JccExit(ccNE, PC);
+        if Once then
+        begin
+          { what cannot change: its next, its template (JitIterGen's, else LNoTpl), then the bit set }
+          MovRM(jCX, jBX, (B + 1) * 8);
+          MovRFs(jDX, JitFsGenNext);
+          AluRR($39, jCX, jDX, True);
+          JccExit(ccNE, PC);
+          if JitIterGen <> nil then
+          begin
+            MovRI(jR11, PTR_MASK);
+            MovRM(jCX, jAX, PtrInt(@PObj(nil)^.Aux1));
+            AluRR($21, jCX, jR11, True);
+            MovRM(jCX, jCX, PtrInt(@PObj(nil)^.Native));
+            MovRI(jDX, QWord(PtrUInt(JitIterGen)));
+            AluRR($39, jCX, jDX, True);
+            LNoTpl := JccFwd(ccNE);
+          end;
+          JRex(False, 0, 0, jSP); JB($80); JMem(1, jSP, JitIterOnceD); JB(JitIterOnceM);   { or byte [rsp + D], M }
+          PatchHere(LFast);
+        end;
         MovzxBRM(jDX, jAX, PtrInt(@PObj(nil)^.OFlags));
         AluRI(7, jDX, 1, False);
         JccExit(ccA, PC);
-        MovRM(jCX, jBX, (B + 1) * 8);
-        MovRFs(jDX, JitFsGenNext);
-        AluRR($39, jCX, jDX, True);
-        JccExit(ccNE, PC);
+        if not Once then
+        begin
+          MovRM(jCX, jBX, (B + 1) * 8);
+          MovRFs(jDX, JitFsGenNext);
+          AluRR($39, jCX, jDX, True);
+          JccExit(ccNE, PC);
+        end;
         MovRI(jDX, QWord(PtrUInt(@MultiRealmAny)));
         CmpBMI(jDX, 0, 0);
         JccExit(ccNE, PC);
         { a generator of the template the optimizing tier saw here: its step inline (JitInlineGenStep), the stub's
           step for anything else }
         NAft := 0;
-        if (JitIterGen <> nil) and JitInlineGenStep(JitIterGen, JitIterY, A) then
+        InlOk := (JitIterGen <> nil) and JitInlineGenStep(JitIterGen, JitIterY, A, not Once);
+        { another template (no bit set): the checks it skipped, then the stub's step }
+        if LNoTpl >= 0 then
+        begin
+          LJ := JmpFwd;
+          PatchHere(LNoTpl);
+          MovzxBRM(jDX, jAX, PtrInt(@PObj(nil)^.OFlags));
+          AluRI(7, jDX, 1, False);
+          JccExit(ccA, PC);
+          MovRI(jDX, QWord(PtrUInt(@MultiRealmAny)));
+          CmpBMI(jDX, 0, 0);
+          JccExit(ccNE, PC);
+          PatchHere(LJ);
+        end;
+        if InlOk then
         begin
           for K := 0 to JitIGFixN - 1 do PatchHere(JitIGFix[K]);
           NAft := JitIGAftN;
@@ -8142,7 +8197,7 @@ end;
   after the instruction (JitIGAft); a bail leaves the generator suspended at its PC, as the direct step's bails
   do, and anything else changes nothing; both go on to the stub's step (JitIGFix). False with nothing emitted: no
   such step (a cyclic one, one that is not typed throughout) }
-function JitInlineGenStep(G: PFuncTemplate; Y, A: Integer): Boolean;
+function JitInlineGenStep(G: PFuncTemplate; Y, A: Integer; Tpl: Boolean): Boolean;
 var MR, P, K, Start, Entry, BodyJmp, NoChange, RC, VR: Integer; InSet: array of Boolean;
   DNative: array of Integer; I: QWord; Ctr: PInteger;
   procedure ToStub(L: Integer);
@@ -8175,13 +8230,16 @@ begin
   if not JitDirectStep(G, Y, InSet) or JitStepCyclic(G, InSet) then Exit;
   Ctr := PInteger(@PPtrUInt(G^.JitTable)[G^.CodeLen + K]);
   Start := JitLen;
-  { the checks, nothing changed yet }
+  { the checks, nothing changed yet (the template's already done when not Tpl) }
   MovRI(jR11, PTR_MASK);
-  MovRM(jCX, jAX, PtrInt(@PObj(nil)^.Aux1));
-  AluRR($21, jCX, jR11, True);
-  MovRM(jCX, jCX, PtrInt(@PObj(nil)^.Native));
-  MovRI(jDX, QWord(PtrUInt(G)));
-  AluRR($39, jCX, jDX, True); ToStub(JccFwd(ccNE));
+  if Tpl then
+  begin
+    MovRM(jCX, jAX, PtrInt(@PObj(nil)^.Aux1));
+    AluRR($21, jCX, jR11, True);
+    MovRM(jCX, jCX, PtrInt(@PObj(nil)^.Native));
+    MovRI(jDX, QWord(PtrUInt(G)));
+    AluRR($39, jCX, jDX, True); ToStub(JccFwd(ccNE));
+  end;
   JB($81); JMem(7, jAX, PtrInt(@PObj(nil)^.Pad)); JD(Cardinal(Y + 1));       { cmp dword [rax + Pad], Y + 1 }
   ToStub(JccFwd(ccNE));
   MovRI(jCX, QWord(PtrUInt(Ctr)));
