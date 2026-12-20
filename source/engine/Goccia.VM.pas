@@ -957,8 +957,12 @@ end;
 procedure TRunAbortSignal.Publish;
 begin
   if (FInterrupt = nil) or (FRequested = 0) then Exit;
-  { The frame bound is observed before the interrupt, as with the deadline timer. }
+  { Interrupt first, and a barrier before the frame bound: a call that finds the frame bound at 0 reads Interrupt
+    next (XFrameOverflow, a read barrier between its two reads) and must find it set, or it throws an ordinary
+    RangeError that the script can catch. The exchange alone orders nothing after it on every processor: arm64's is
+    a plain swap, or a load and store pair, with no barrier }
   InterlockedExchange(FInterrupt^, 1);
+  System.WriteBarrier;
   InterlockedExchange(FFrameLimit^, 0);
   if FWaitEvent <> nil then RTLEventSetEvent(FWaitEvent);
 end;
