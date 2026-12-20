@@ -878,6 +878,8 @@ type
     Deopts, Recompiles: Integer;
     FbDrop: Integer;               { 1: a deopt recorded new feedback, so the regions go now (not a recompile) }
     FbDrops: Integer;
+    PropRetry: Integer;            { 1: a compile took again a property store whose guard had failed (OPropRetry);
+                                     2: the regions went since, so no store is taken again }
     Misses, Respecs: Integer;      { calls a dispatch's targets missed (its generic call), and the regions dropped
                                      for them (each recompile inlines the callee the frame holds then) }
     Fails: Integer;                { regions not optimized: each one makes the counter's next run longer }
@@ -5719,6 +5721,71 @@ var Slow: array[0..47] of Integer; NSlow, K, L1, L2, L3, LRet0, LRet1, LRet2, LR
     AddD(JmpFwd);
     PatchHere(LNext);
   end;
+  { Array.prototype.pop (Fn, rax the callee) as AP_Pop's fast case (FastArr): this an array of this realm's
+    Array.prototype, its elements and length writable (no element guard, length not read-only), Array.prototype
+    (no element of its own) and Object.prototype with no index key and no element guard. Empty: undefined. Else the
+    last element (a hole undefined) the result, its slot undefined and the length one less, as ArraySetLength
+    below the capacity (undefined needs no write barrier); anything else the general native call, before anything
+    is written }
+  procedure EmitArrPop(Fn: Pointer);
+  var LNext, L1, L2: Integer;
+  begin
+    LNext := IfNotNative(Fn);
+    JB($41); JB($F7); JB($C6); JD($10000);                           { test r14d, $10000: this given }
+    AddG(JccFwd(ccNE));
+    MovRI(jDX, QWord(PtrUInt(@MultiRealmAny)));
+    CmpBMI(jDX, 0, 0); AddG(JccFwd(ccNE));
+    { this: an array (rcx) }
+    MovRM(jCX, jR13, 8);
+    GenIfNotCell(jCX, ckObject);
+    CmpBMI(jCX, PtrInt(@PObj(nil)^.OKind), okArray); AddG(JccFwd(ccNE));
+    { ofElemGuard (64), ofLenReadOnly (128) }
+    TestBMI(jCX, PtrInt(@PObj(nil)^.OFlags), 64 or 128); AddG(JccFwd(ccNE));
+    MovRI(jR8, PTR_MASK);
+    { its prototype this realm's Array.prototype (rdx) }
+    MovRM(jDX, jCX, PtrInt(@PObj(nil)^.Shape));
+    MovRM(jDX, jDX, PtrInt(@PShape(nil)^.Proto));
+    MovRFs(jR9, JitFsArrayProto);
+    AluRR($39, jDX, jR9, True); AddG(JccFwd(ccNE));
+    AluRR($21, jDX, jR8, True);
+    TestBMI(jDX, PtrInt(@PObj(nil)^.OFlags), 64); AddG(JccFwd(ccNE));
+    MovRM(jR9, jDX, PtrInt(@PObj(nil)^.Elements));
+    AluRR($85, jR9, jR9, True); L1 := JccFwd(ccE);
+    Mov32RM(jR10, jR9, PtrInt(@PValueArray(nil)^.Len));
+    AluRR($85, jR10, jR10, False); AddG(JccFwd(ccNE));
+    PatchHere(L1);
+    MovRM(jR9, jDX, PtrInt(@PObj(nil)^.Shape));
+    CmpBMI(jR9, PtrInt(@PShape(nil)^.HasIndexKeys), 0); AddG(JccFwd(ccNE));
+    { its prototype Object.prototype (r9) }
+    MovRM(jR9, jR9, PtrInt(@PShape(nil)^.Proto));
+    MovRFs(jR10, JitFsObjectProto);
+    AluRR($39, jR9, jR10, True); AddG(JccFwd(ccNE));
+    AluRR($21, jR9, jR8, True);
+    TestBMI(jR9, PtrInt(@PObj(nil)^.OFlags), 64); AddG(JccFwd(ccNE));
+    MovRM(jR9, jR9, PtrInt(@PObj(nil)^.Shape));
+    CmpBMI(jR9, PtrInt(@PShape(nil)^.HasIndexKeys), 0); AddG(JccFwd(ccNE));
+    { the elements (rdx), the length (r8d) }
+    MovRM(jDX, jCX, PtrInt(@PObj(nil)^.Elements));
+    AluRR($85, jDX, jDX, True); AddG(JccFwd(ccE));
+    MovRI(jR9, VUndefined);
+    Mov32RM(jR8, jDX, PtrInt(@PValueArray(nil)^.Len));
+    AluRR($85, jR8, jR8, False); L1 := JccFwd(ccE);
+    { the last element (rax; a hole undefined), its slot undefined, the length one less }
+    AluRI(5, jR8, 1, False);
+    MovRMIdx(jAX, jDX, jR8, PtrInt(@PValueArray(nil)^.Data));
+    MovRI(jR10, VHole);
+    AluRR($39, jAX, jR10, True); L2 := JccFwd(ccNE);
+    MovRR(jAX, jR9);
+    PatchHere(L2);
+    MovMRIdx(jDX, jR8, PtrInt(@PValueArray(nil)^.Data), jR9);
+    Mov32MR(jDX, PtrInt(@PValueArray(nil)^.Len), jR8);
+    MovRR(jR9, jAX);
+    PatchHere(L1);
+    MovMR(jR13, 0, jR9);
+    AluRR($31, jAX, jAX, False);
+    AddD(JmpFwd);
+    PatchHere(LNext);
+  end;
 begin
   JitLen := 0;
   NSlow := 0;
@@ -6062,6 +6129,7 @@ begin
     arguments' end while it runs (restored after), NativeData and NativeSelf set; the result in R[A] }
   if LGen >= 0 then PatchHere(LGen);
   if JitArrPushFn <> nil then EmitArrPush(JitArrPushFn);
+  if JitArrPopFn <> nil then EmitArrPop(JitArrPopFn);
   { Math.floor of an int (itself) or of a double whose floor is an int32 (an int; -0 itself); anything else the
     general native call }
   if JitFloorFn <> nil then

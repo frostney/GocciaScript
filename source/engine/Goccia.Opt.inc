@@ -9147,6 +9147,32 @@ end;
 var
   OQuickFailed: Boolean;   { OptCompile's False came from the first estimate (OQuickProfitable) }
 
+{ instruction K's property guard failed before (ofbProp): whether it is taken again. A get whose cache has seen
+  more shapes since, two or three (tried in turn); a full cache (four shapes) is a site with more shapes than it
+  holds, whose guards would fail again on each recompile. A store whose cache is now an own store's: its failure
+  may have been the add it was then (past the object's inline capacity, say), and the site may store into the
+  property since (cleanNode in ai-astar adds f, g, h on a graph's first pass and then only stores them). Taken once
+  per template's regions: when they go after that, the template takes no failed store again (PropRetry) }
+function OPropRetry(K: Integer): Boolean;
+var IC: PPropIC;
+begin
+  case OOpOf(OIns(K)) of
+    opGetProp, opGetMethod:
+      begin
+        IC := @OVTpl[K]^.ICs[OCU(OIns(K))];
+        Result := (IC^.PolyCount >= 2) and (IC^.PolyCount < 4);
+      end;
+    opSetProp:
+      begin
+        IC := @OVTpl[K]^.ICs[OCU(OIns(K))];
+        Result := (OInfo^.PropRetry < 2) and (IC^.Shape <> nil) and not IC^.Shape^.IsDict and (IC^.Slot >= 0) and
+          (IC^.NewShape = nil);
+        if Result then OInfo^.PropRetry := 1;
+      end;
+  else Result := False;
+  end;
+end;
+
 function OptCompile(Fr: PFrame; PC: Integer): Boolean;
 var Kinds: array of Byte; R, R1, R2, Iter, Attempt: Integer; Grew: Boolean; V: TValue; Code: Pointer; Tbl: PPtrUInt; K: Integer; IC: PPropIC;
   Again: Boolean;
@@ -9409,9 +9435,7 @@ begin
     if K = OVLen then Continue;
     { a guard that failed: not again, unless the cache has seen more shapes since (tried in turn). A full cache
       (four shapes) is a site with more shapes than it holds: its guards would fail again on each recompile }
-    if ((OFb(K) and ofbProp) <> 0) and
-       (not (OOpOf(OIns(K)) in [opGetProp, opGetMethod]) or (OVTpl[K]^.ICs[OCU(OIns(K))].PolyCount < 2) or
-        (OVTpl[K]^.ICs[OCU(OIns(K))].PolyCount >= 4)) then Continue;
+    if ((OFb(K) and ofbProp) <> 0) and not OPropRetry(K) then Continue;
     case OOpOf(OIns(K)) of
       opGetProp, opGetMethod:
         begin
@@ -9704,6 +9728,7 @@ begin
     { new feedback (bounded: bits are only ever set) is not a failed recompile, but a template keeps a cap }
     if (Info^.FbDrop <> 0) and (Info^.FbDrops < 64) then Inc(Info^.FbDrops) else Inc(Info^.Recompiles);
     Info^.FbDrop := 0;
+    if Info^.PropRetry = 1 then Info^.PropRetry := 2;
     FillChar(Info^.Tried[0], Length(Info^.Tried), 0);
     if OptLog then WriteLn(ErrOutput, 'opt ', PtrUInt(T) and $FFFFFF, ' dropped after deopts, recompiles ', Info^.Recompiles,
       ' feedback drops ', Info^.FbDrops);

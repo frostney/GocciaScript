@@ -2005,6 +2005,7 @@ begin
   Def(ArrayProto, 'lastIndexOf', AP_LastIndexOf, 1);
   Def(ArrayProto, 'map', AP_Map, 1);
   Def(ArrayProto, 'pop', AP_Pop, 0);
+  JitArrPopFn := @AP_Pop;
   Def(ArrayProto, 'push', AP_Push, 1);
   JitArrPushFn := @AP_Push;
   Def(ArrayProto, 'reduce', AP_Reduce, 1);
