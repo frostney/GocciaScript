@@ -1684,8 +1684,8 @@
     // leaves jobs behind and the runner has to act on the result before they run; the job's promise is resolved
     // with what done returns, so done returns nothing (a then would be looked up on an object). The captured then
     // queues the job on a fulfilled promise whose own constructor is undefined: then looks there for the species of
-    // the promise it makes (ES2026 §7.3.22 SpeciesConstructor), so it reads nothing a script made of
-    // Promise.prototype.constructor or Promise[Symbol.species]
+    // the promise it makes (ES2026 §7.3.22 SpeciesConstructor(O, defaultConstructor) step 2), so it reads nothing a
+    // script made of Promise.prototype.constructor or Promise[Symbol.species]
     const fulfilled = testTimeoutMs > 0
       ? ObjectDefineProperty(PromiseResolve(), 'constructor', { __proto__: null, value: undefined }) : undefined;
     function underDeadline(run, ms, done) {
