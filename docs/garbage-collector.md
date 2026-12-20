@@ -26,10 +26,12 @@ immediates, and only a value tagged as a pointer refers to a cell ([Engine desig
 | Permanent | Atoms (interned property keys), key atoms (symbol keys, private names, engine slots), symbols and a few engine-owned cells (`cfPermanent`) | Never collected; freed with the heap. Charged against the [memory ceiling](#memory-ceiling) |
 | Outside the heap | Shapes, function templates and bytecode, the atom table, WeakMap and WeakSet tables, SharedArrayBuffer blocks, compiled RegExp patterns | Owned by their units; shapes and the patterns no RegExp uses are freed by a major collection ([below](#prototypes-and-shapes), [Memory Ceiling](#memory-ceiling)), and both are charged against the ceiling while they live |
 
-The default nursery is 8 MiB (`EngineNurseryBytes`, used by `EngineInit` and so by `TGocciaEngine`). A cell larger than
-1/16 of the nursery is allocated directly in old space (`AllocOld`): a large temporary such as a long concatenation
-result would otherwise fill the nursery. A value array or object born old starts remembered, because the stores that
-fill it are made without a write barrier, as into a young cell.
+The default nursery is 32 MiB (`EngineNurseryBytes`, used by `EngineInit` and so by `TGocciaEngine`). A minor
+collection promotes every cell that survives it, so a small nursery promotes cells that would have died soon after: on
+JetStream's hash-map, 32 MiB instead of 8 MiB cut the run's time by about 15%, for at most 24 MiB more memory in an engine
+that fills the nursery. A cell larger than 1/16 of the nursery is allocated directly in old space (`AllocOld`): a large
+temporary such as a long concatenation result would otherwise fill the nursery. A value array or object born old starts
+remembered, because the stores that fill it are made without a write barrier, as into a young cell.
 
 Old cells never move. Atoms and other permanent cells never move or die while the engine lives. Only young cells move,
 and only during a minor collection.
@@ -308,7 +310,7 @@ The ceiling changes only from the host: `--max-memory`, `goccia.json` or `TGocci
 
 ## GC Stress and Verification
 
-A rooting bug shows only when a collection lands between the allocation and the stale read, which an 8 MiB nursery
+A rooting bug shows only when a collection lands between the allocation and the stale read, which a 32 MiB nursery
 makes rare. The engine's binaries make it certain at run time instead of in a separate build. The flags belong to the `goccia`
 command-line host (`source/engine/goccia.dpr`, built by `./build.pas engine` into `build/engine/goccia`); GocciaRunner and the other
 applications do not take them.
