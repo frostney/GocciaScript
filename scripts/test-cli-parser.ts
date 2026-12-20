@@ -4075,6 +4075,273 @@ console.log("Assertions on a for-in or for-of target...");
         { messageIncludes: "Expected ';' after for-init expression", line });
 }
 
+// -- A for head that starts with let in non-strict mode (#2970) ------------------
+
+console.log("A for head that starts with let in non-strict mode...");
+{
+  // The heads that run are in tests/language/non-strict-mode/for-head-let/ and,
+  // with --compat-asi, in its asi/ directory. A line break ends neither the
+  // declaration nor the target, so each case is run with and without the flag.
+  const nonStrict = ["--compat-non-strict-mode", "--compat-var", "--compat-for-in-loop"];
+  const traditional = [...nonStrict, "--compat-traditional-for-loop"];
+  const startsWithLet = "The left-hand side of a for-of loop may not start with 'let'";
+  const isLet = "The left-hand side of a for-of loop may not be 'let' or 'async'";
+
+  const rejected = [
+    // ES2026 §14.7.5: for ( [lookahead ∉ { let, async of }] LeftHandSideExpression of
+    // and for await ( [lookahead ≠ let] LeftHandSideExpression of. The target
+    // may not start with `let`, and the error points at that `let`.
+    {
+      desc: "a member of let as a for-of target",
+      source: "var let = {};\nfor (let.x of [5]) {}\n",
+      messageIncludes: startsWithLet,
+      line: 2,
+      column: 6,
+    },
+    {
+      desc: "a member of a call of let as a for-of target",
+      source: "var let = () => ({});\nfor (let().x of [5]) {}\n",
+      messageIncludes: startsWithLet,
+      line: 2,
+      column: 6,
+    },
+    {
+      desc: "a member of a template tagged with let as a for-of target",
+      source: "var let = () => ({});\nfor (let``.x of [5]) {}\n",
+      messageIncludes: startsWithLet,
+      line: 2,
+      column: 6,
+    },
+    {
+      desc: "a member on the line after let as a for-of target",
+      source: "var let = {};\nfor (let\n  .x of [5]) {}\n",
+      messageIncludes: startsWithLet,
+      line: 2,
+      column: 6,
+    },
+    {
+      desc: "a member after let and a comment as a for-of target",
+      source: "var let = {};\nfor (let /* c */ .x of [5]) {}\n",
+      messageIncludes: startsWithLet,
+      line: 2,
+      column: 6,
+    },
+    {
+      desc: "an optional member of let as a for-of target",
+      source: "var let = {};\nfor (let?.x of [5]) {}\n",
+      messageIncludes: startsWithLet,
+      line: 2,
+      column: 6,
+    },
+    {
+      desc: "a member of let with an assertion as a for-of target",
+      source: "var let = {};\nfor (let.x as any of [5]) {}\n",
+      messageIncludes: startsWithLet,
+      line: 2,
+      column: 6,
+    },
+    {
+      desc: "a non-null member of let as a for-of target",
+      source: "var let = {};\nfor (let!.x of [5]) {}\n",
+      messageIncludes: startsWithLet,
+      line: 2,
+      column: 6,
+    },
+    {
+      desc: "a member of let as a for await target",
+      source: "var let = {};\nconst run = async () => {\n  for await (let.x of [5]) {}\n};\n",
+      messageIncludes: startsWithLet,
+      line: 3,
+      column: 14,
+    },
+    // `let of` declares `of` only where a declaration goes on after the name.
+    // Anywhere else the head is the for-of loop whose target is `let`, and the
+    // error points at its `of`.
+    {
+      desc: "let as the target of a for-of loop over a name",
+      source: "var let;\nconst xs = [1];\nfor (let of xs) {}\n",
+      messageIncludes: isLet,
+      line: 3,
+      column: 10,
+    },
+    {
+      desc: "let as the target of a for-of loop over an array literal",
+      source: "var let;\nfor (let of [1]) {}\n",
+      messageIncludes: isLet,
+      line: 2,
+      column: 10,
+    },
+    {
+      desc: "let as the target of a for-of loop with nothing to iterate",
+      source: "var let;\nfor (let of) {}\n",
+      messageIncludes: isLet,
+      line: 2,
+      column: 10,
+    },
+    {
+      desc: "let as the target of a for-of loop whose of is on the next line",
+      source: "var let;\nfor (let\n  of [1]) {}\n",
+      messageIncludes: isLet,
+      line: 3,
+      column: 3,
+    },
+    {
+      desc: "let as the target of a for await loop",
+      source: "var let;\nconst run = async () => {\n  for await (let of [5]) {}\n};\n",
+      messageIncludes: isLet,
+      line: 3,
+      column: 18,
+    },
+    {
+      desc: "let of before an of written with an escape, which is a name",
+      source: "var let;\nfor (let of \\u006ff [9]) {}\n",
+      messageIncludes: isLet,
+      line: 2,
+      column: 10,
+    },
+    // A declared `of` still needs something to iterate.
+    {
+      desc: "a let binding named of with nothing to iterate",
+      source: "for (let of of) {}\n",
+      messageIncludes: "Expected expression",
+      line: 1,
+      column: 15,
+    },
+    // `let [` always starts a declaration (the lookahead `let [` of §14.7.4
+    // and §14.7.5), so an element of a variable named let is never the target.
+    {
+      desc: "an element of let as a for-in target",
+      source: "var let = [];\nfor (let[0] in { a: 1 }) {}\n",
+      messageIncludes: "Expected destructuring pattern",
+      line: 2,
+      column: 10,
+    },
+    {
+      desc: "an element of let as a for-of target",
+      source: "var let = [];\nfor (let[0] of [1]) {}\n",
+      messageIncludes: "Expected destructuring pattern",
+      line: 2,
+      column: 10,
+    },
+  ] as const;
+
+  for (const { desc, source, messageIncludes, line, column } of rejected)
+    for (const flags of [nonStrict, traditional])
+      for (const asi of [[], ["--compat-asi"]])
+        assertSyntaxError(
+          source,
+          `${desc}${flags === traditional ? " (traditional loops)" : ""}${asi.length ? " (ASI)" : ""}`,
+          [...flags, ...asi],
+          { messageIncludes, line, column },
+        );
+
+  // Heads that are only read once traditional loops are enabled.
+  const rejectedTraditional = [
+    // `let let` is a declaration whose name is the error (§14.7.5.1), as in
+    // strict mode code.
+    {
+      desc: "a for-of binding named let",
+      source: "const xs = [1];\nfor (let let of xs) {}\n",
+      messageIncludes: "Expected variable name in for-init",
+      line: 2,
+      column: 10,
+    },
+    {
+      desc: "a for-in binding named let",
+      source: "const o = {};\nfor (let let in o) {}\n",
+      messageIncludes: "Expected variable name in for-init",
+      line: 2,
+      column: 10,
+    },
+    {
+      desc: "a counter named let",
+      source: "for (let let = 0; ; ) {}\n",
+      messageIncludes: "Expected variable name in for-init",
+      line: 1,
+      column: 10,
+    },
+    {
+      desc: "a binding named let on the line after let",
+      source: "const xs = [1];\nfor (let\n  let of xs) {}\n",
+      messageIncludes: "Expected variable name in for-init",
+      line: 3,
+      column: 3,
+    },
+    {
+      desc: "an element of let assigned in the init expression",
+      source: "var let = [];\nfor (let[0] = 0; ; ) {}\n",
+      messageIncludes: "Expected destructuring pattern",
+      line: 2,
+      column: 10,
+    },
+    // An escaped `let` is an identifier, so no binding follows it.
+    {
+      desc: "a binding after let written with an escape",
+      source: "const xs = [1];\nfor (l\\u0065t x of xs) {}\n",
+      messageIncludes: "Expected ';' after for-init expression",
+      line: 2,
+      column: 15,
+    },
+    // `let of` before a division is no declaration, and the `/` is not read
+    // as the start of a regular expression to find that out.
+    {
+      desc: "let of before a division in the init expression",
+      source: "var let = 8, of = 2;\nfor (let of / 2; ; ) {}\n",
+      messageIncludes: isLet,
+      line: 2,
+      column: 10,
+    },
+    {
+      desc: "let of before a division assignment in the init expression",
+      source: "var let = 8, of = 2;\nfor (let of /= 2; ; ) {}\n",
+      messageIncludes: isLet,
+      line: 2,
+      column: 10,
+    },
+  ] as const;
+
+  for (const { desc, source, messageIncludes, line, column } of rejectedTraditional)
+    for (const asi of [[], ["--compat-asi"]])
+      assertSyntaxError(source, `${desc}${asi.length ? " (ASI)" : ""}`,
+        [...traditional, ...asi], { messageIncludes, line, column });
+
+  // The token after `let of` may not scan at all. Looking at it never reports
+  // that: the head is rejected as the for-of loop it would be, and with
+  // traditional loops enabled the token's own error comes from where it starts.
+  const unscannable = [
+    {
+      desc: "an unterminated string after let of",
+      source: "var let;\nfor (let of \"abc\n",
+      messageIncludes: "String literals cannot contain unescaped line terminators",
+      line: 2,
+      column: 17,
+    },
+    {
+      desc: "an unterminated template after let of",
+      source: "var let;\nfor (let of `abc\n",
+      messageIncludes: "Unterminated template literal",
+      line: 3,
+      column: 1,
+    },
+    {
+      desc: "a character that starts no token after let of",
+      source: "var let;\nfor (let of #) {}\n",
+      messageIncludes: "Unexpected character: #",
+      line: 2,
+      column: 13,
+    },
+  ] as const;
+
+  for (const { desc, source, messageIncludes, line, column } of unscannable)
+    for (const asi of [[], ["--compat-asi"]]) {
+      const suffix = asi.length ? " (ASI)" : "";
+      assertSyntaxError(source, `${desc}${suffix}`, [...nonStrict, ...asi],
+        { messageIncludes: isLet, line: 2, column: 10 });
+      assertSyntaxError(source, `${desc} (traditional loops)${suffix}`,
+        [...traditional, ...asi], { messageIncludes, line, column });
+    }
+}
+
 // -- Invalid private member destructuring targets (#2697) ------------------------
 
 console.log("Invalid private member destructuring targets...");
