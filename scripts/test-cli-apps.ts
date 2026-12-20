@@ -21851,6 +21851,172 @@ await section("TestRunner: --test-timeout stops every test that runs past it, no
   }
 });
 
+await section("TestRunner: a test and the work it waits for make as many nested calls under --test-timeout as without it (#3031)...", async () => {
+  // --test-timeout runs a test's body in a native that has an event loop of its own. A frame of the testing library
+  // live below that native takes one nested call from the test and from every job, timer and hook the body waits
+  // for, and a file that counts its calls then passes without the option and fails with it. Each test of
+  // depth.test.js fails with the number of nested calls its place can make, so a run's report has one count a place.
+  const tmp = makeTmp();
+  try {
+    const file = join(tmp, "depth.test.js");
+    const places = [
+      'test("a test function that is not async", () => { expect(callsFromHere()).toBe(0); });',
+      'test("before the first await", async () => { expect(callsFromHere()).toBe(0); });',
+      'test("after the first await", async () => { await null; expect(callsFromHere()).toBe(0); });',
+      'test("in a promise job the test waits for", async () => { expect(await Promise.resolve().then(() => callsFromHere())).toBe(0); });',
+      'test("in a timer callback the test waits for", async () => { expect(await new Promise((resolve) => setTimeout(() => resolve(callsFromHere()), 0))).toBe(0); });',
+      'test("the first beforeEach hook before its first await", () => { expect(seen.firstHook).toBe(0); });',
+      'test("the first beforeEach hook after its first await", () => { expect(seen.firstHookAfterAwait).toBe(0); });',
+      'test("the second beforeEach hook", () => { expect(seen.secondHook).toBe(0); });',
+    ];
+    writeFileSync(file, [
+      "const callsFromHere = () => {",
+      "  let calls = 0;",
+      "  const recurse = () => { calls++; recurse(); };",
+      "  try { recurse(); } catch {}",
+      "  return calls + 1;",
+      "};",
+      "const seen = {};",
+      "beforeEach(async () => {",
+      "  seen.firstHook = callsFromHere();",
+      "  await null;",
+      "  seen.firstHookAfterAwait = callsFromHere();",
+      "});",
+      "beforeEach(() => { seen.secondHook = callsFromHere(); });",
+      ...places,
+      "",
+    ].join("\n"));
+    const reportPath = join(tmp, "depth.json");
+    const counts = (args: string[]): string => {
+      const proc = Bun.spawnSync(
+        [resolve(TESTRUNNER), file, "-P", "--no-progress", `--output=${reportPath}`, ...args],
+        { stdout: "pipe", stderr: "pipe", timeout: 120000 },
+      );
+      const json = JSON.parse(readFileSync(reportPath, "utf-8"));
+      const failures: string[] = json.files?.[0]?.failedTests ?? [];
+      const rows = failures.map((f) => /^Test "(.+)": Expected (\d+) to be 0$/.exec(f)).map((m) => (m ? `${m[1]}: ${m[2]}` : ""));
+      if (rows.length !== places.length || rows.includes(""))
+        throw new Error(`expected a count for each of the ${places.length} places with [${args.join(" ")}], got (exit ${proc.exitCode}):\n${failures.join("\n")}\n${proc.stdout}${proc.stderr}`);
+      return rows.join("\n");
+    };
+    // every check runs before the section fails, so one run names them all
+    const failures: string[] = [];
+    for (const bound of [[], ["--max-stack=1000"]]) {
+      const plain = counts(bound);
+      const timed = counts([...bound, "--test-timeout=30000"]);
+      if (timed !== plain)
+        failures.push(`with [${bound.join(" ")}] every place should allow as many nested calls under --test-timeout as without it; without:\n${plain}\nwith --test-timeout=30000:\n${timed}`);
+    }
+    // the suite's own file that counts what a module's top level can call, one module of it loaded with import()
+    const suiteFile = "tests/language/modules/imported-module-stack-depth.js";
+    const proc = Bun.spawnSync([resolve(TESTRUNNER), "-P", "--no-progress", "--test-timeout=30000", suiteFile], {
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 120000,
+    });
+    if (proc.exitCode !== 0)
+      failures.push(`${suiteFile} should pass under --test-timeout as it does without it, got (exit ${proc.exitCode}):\n${proc.stdout}${proc.stderr}`);
+    if (failures.length > 0) throw new Error(failures.join("\n"));
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("TestRunner: a test that runs past --test-timeout after an await fails as a TIMEOUT before its own rejection (#3031)...", async () => {
+  // The deadline that ends a test's function after an await rejects the promise it returned, which leaves the
+  // library a job that reports the rejection. The deadline's native is entered as a job, whose caller runs after
+  // that one, so the native hands its result to the runner before it returns: the timeout stays the test's first
+  // failure, the one the report keeps.
+  const tmp = makeTmp();
+  try {
+    const file = join(tmp, "late-spin.test.js");
+    writeFileSync(file, [
+      "const spin = () => { const it = { [Symbol.iterator]() { return { next: () => ({ done: false }) }; } }; for (const _ of it) {} };",
+      'test("spins after an await", async () => { await null; spin(); });',
+      'test("the next test passes", () => { expect(1).toBe(1); });',
+      "",
+    ].join("\n"));
+    const reportPath = join(tmp, "late-spin.json");
+    const proc = Bun.spawnSync(
+      [resolve(TESTRUNNER), file, "-P", "--test-timeout=300", "--no-progress", `--output=${reportPath}`],
+      { stdout: "pipe", stderr: "pipe", timeout: 30000 },
+    );
+    const json = JSON.parse(readFileSync(reportPath, "utf-8"));
+    const failures: string[] = json.files?.[0]?.failedTests ?? [];
+    if (json.passed !== 1 || json.failed !== 1 || failures[0] !== 'Test "spins after an await": TIMEOUT after 300ms')
+      throw new Error(`expected the test to fail as a TIMEOUT and the next to pass, got ${json.passed}/${json.failed}: ${failures.join(", ")}\n${proc.stdout}`);
+    const out = normalizeLineEndings(proc.stdout.toString());
+    const timeoutAt = out.indexOf("spins after an await: Test exceeded per-test timeout of 300ms");
+    const rejectedAt = out.indexOf("spins after an await: Returned Promise rejected");
+    if (timeoutAt < 0 || (rejectedAt >= 0 && rejectedAt < timeoutAt))
+      throw new Error(`the timeout should be reported before the rejection of the promise the test returned:\n${out}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("TestRunner: under --test-timeout the runner calls no then a test left on a prototype and looks up no intrinsic a script can replace (#3031)...", async () => {
+  // Under --test-timeout the testing library enters the deadline's native as a promise job and awaits that job's
+  // promise. Neither step may run what a test file put in the way of promises: the job's promise is resolved with
+  // what the runner's own callback returns, not with the native's result, an array whose then a promise would look
+  // up, and the job is queued with the then, the bind and the promise the library captured, taking no species from
+  // Promise. The last file watches every property a script can replace from the first hook to the last test
+  // (tests/built-ins/prelude-intrinsics/helpers/tripwire.js): the tests look up none, and the runner only the
+  // constructor of each promise it awaits, as an await does. Each file passes without the option and has to pass
+  // the same way with it.
+  const tmp = makeTmp();
+  try {
+    const helpers = resolve(dirname(fileURLToPath(import.meta.url)), "..", "tests", "built-ins", "prelude-intrinsics", "helpers");
+    const leavesThen = (prototype: string): string[] => [
+      "let calls = 0;",
+      `afterEach(() => { delete ${prototype}.then; });`,
+      `test("leaves a then on ${prototype} until afterEach", () => { ${prototype}.then = (resolve) => { calls++; resolve(); }; });`,
+      'test("which nothing called", () => { expect(calls).toBe(0); });',
+      "",
+    ];
+    const files: [string, number, string[]][] = [
+      ["then-array.test.js", 2, leavesThen("Array.prototype")],
+      ["then-object.test.js", 2, leavesThen("Object.prototype")],
+      ["lookups.test.js", 3, [
+        `import { installTripwire } from ${JSON.stringify(join(helpers, "tripwire.js"))};`,
+        "const wire = installTripwire();",
+        "const PromiseCtor = Promise;",
+        "let release;",
+        "let watched;",
+        "beforeAll(() => { watched = wire.watchAsync(() => new PromiseCtor((resolve) => { release = resolve; })); });",
+        "beforeEach(() => {});",
+        "afterEach(async () => { await null; });",
+        'test("a synchronous test", () => {});',
+        'test("a test that awaits", async () => { await null; });',
+        'test("the runner looked up nothing but the constructor of a promise it awaited", async () => {',
+        "  release();",
+        "  const r = await watched;",
+        "  wire.uninstall();",
+        "  if (r.threw) throw r.error;",
+        '  expect(r.hits.filter((hit) => hit !== "Promise.prototype.constructor")).toEqual([]);',
+        "});",
+        "",
+      ]],
+    ];
+    for (const [name, tests, lines] of files) {
+      const file = join(tmp, name);
+      writeFileSync(file, lines.join("\n"));
+      for (const args of [[], ["--test-timeout=30000"]]) {
+        const reportPath = join(tmp, `${name}.json`);
+        const proc = Bun.spawnSync(
+          [resolve(TESTRUNNER), file, "-P", "--no-progress", `--allow-read=${helpers}`, `--output=${reportPath}`, ...args],
+          { stdout: "pipe", stderr: "pipe", timeout: 60000 },
+        );
+        const json = JSON.parse(readFileSync(reportPath, "utf-8"));
+        if (proc.exitCode !== 0 || json.passed !== tests || json.failed !== 0)
+          throw new Error(`${name} with [${args.join(" ")}] should pass its ${tests} tests, got ${json.passed}/${json.failed} (exit ${proc.exitCode}):\n${proc.stdout}${proc.stderr}`);
+      }
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("Runner and TestRunner: a cancelled fetch frees its worker slot once its worker finishes...", async () => {
   // A request whose signal aborted, or that a timed-out test left, used to keep one of the 16 worker slots for the
   // rest of the run, so later requests could never start.

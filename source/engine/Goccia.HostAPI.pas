@@ -4184,7 +4184,12 @@ function RunEventLoopIn(Intervals: Boolean): Boolean; forward;
 
 { deadline.callWithin(fn, ms): a test's body under its own deadline (--test-timeout), the work it leaves pending run
   here too, so a wait (a fetch) counts against it; ['ok', the promise or value fn returned], ['threw', the error], or
-  ['timeout'] once the deadline ended it. A file deadline sooner than ms stays the one in force, and ends the run. }
+  ['timeout'] once the deadline ended it. A file deadline sooner than ms stays the one in force, and ends the run.
+  That work runs above whatever frames are live when the native is entered, so the testing library enters it for a
+  test as a job, with none live (underDeadline in prelude/testing.js); a describe callback (--describe-timeout) is
+  called where describe is. With a third argument, a function, the result is handed to it before the native returns
+  and what it returns is the native's result: a job's caller runs only after the jobs an ended body left, and the
+  library acts on a timeout before them. }
 function Test_CallWithin(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Ms, Outer, Elapsed: Int64; NoOuter, Binding, Ok: Boolean; Start: QWord; R, E: TValue; Status: UnicodeString;
   Mark: Integer; TaskMark: Int64; HostMark: QWord; Work: TEmbedderWork;
@@ -4270,6 +4275,13 @@ begin
   PopRoots(1);
   if Status = 'ok' then ArrayPush(ObjOf(RootAt(TempTop - 1)), RootAt(TempTop - 3))
   else if Status = 'threw' then ArrayPush(ObjOf(RootAt(TempTop - 1)), RootAt(TempTop - 2));
+  if (Argc >= 3) and IsCallable(Args[3]) then
+  begin
+    R := RootAt(TempTop - 1);
+    Result := CallValue(Args[3], VUndefined, @R, 1, Res);
+    PopRoots(3);
+    Exit;
+  end;
   Res := RootAt(TempTop - 1);
   PopRoots(3);
   Result := True;
