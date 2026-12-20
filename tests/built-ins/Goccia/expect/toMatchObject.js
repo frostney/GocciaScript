@@ -186,9 +186,10 @@ describe("toMatchObject", () => {
 });
 
 // Vitest is the oracle: its subsetEquality takes an object for a shape, and its
-// hasPropertyInObject finds no key on a function. So at any depth a function is
-// matched by itself, by a shape without keys or by an asymmetric matcher, and
-// an expected function matches nothing but itself.
+// hasPropertyInObject finds no key on a function. So a function, at the top or
+// inside objects and arrays, is matched by itself, by a shape without keys or
+// by an asymmetric matcher, and an expected function matches nothing but itself
+// or an asymmetric matcher given as the received value.
 describe("toMatchObject with a function", () => {
   const withKey = () => {
     const f = () => {};

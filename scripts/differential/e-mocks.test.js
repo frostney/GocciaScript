@@ -35,6 +35,10 @@ describe("mock semantics (vitest-documented behavior)", () => {
     const m = vi.fn();
     m.x = 1;
     expect(m).not.toMatchObject({ x: 1 });
+  });
+  test("toMatchObject matches a mock function with a shape without keys", () => {
+    const m = vi.fn();
+    m.x = 1;
     expect(m).toMatchObject({});
   });
   test("toMatchObject does not match a spy by its own key", () => {
@@ -43,10 +47,16 @@ describe("mock semantics (vitest-documented behavior)", () => {
     s.x = 1;
     expect(s).not.toMatchObject({ x: 1 });
   });
-  test("toMatchObject matches an expected mock function only with itself", () => {
+  test("toMatchObject matches an expected mock function with itself", () => {
     const m = vi.fn();
     expect(m).toMatchObject(m);
+  });
+  test("toMatchObject matches a mock function in an object by identity", () => {
+    const m = vi.fn();
     expect({ m, other: 1 }).toMatchObject({ m });
+  });
+  test("toMatchObject does not match a mock function in an object with another mock", () => {
+    const m = vi.fn();
     expect({ m }).not.toMatchObject({ m: vi.fn() });
   });
 });

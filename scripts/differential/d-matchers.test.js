@@ -317,24 +317,36 @@ describe("toMatchObject with a function", () => {
     expect(named).not.toMatchObject({ name: "named" });
   });
 
-  test("a class does not match by a static field, own or inherited", () => {
+  test("a class does not match by its own static field", () => {
+    class Base {
+      static x = 1;
+    }
+    expect(Base).not.toMatchObject({ x: 1 });
+  });
+
+  test("a class does not match by a static field it inherits", () => {
     class Base {
       static x = 1;
     }
     class Derived extends Base {}
-    expect(Base).not.toMatchObject({ x: 1 });
     expect(Derived).not.toMatchObject({ x: 1 });
   });
 
-  test("a bound, an async and a generator function do not match by their own key", () => {
+  test("a bound function does not match by its own key", () => {
     const bound = (() => {}).bind(null);
     bound.x = 1;
+    expect(bound).not.toMatchObject({ x: 1 });
+  });
+
+  test("an async function does not match by its own key", () => {
     const asyncFn = async () => {};
     asyncFn.x = 1;
+    expect(asyncFn).not.toMatchObject({ x: 1 });
+  });
+
+  test("a generator function does not match by its own key", () => {
     const generator = { *g() {} }.g;
     generator.x = 1;
-    expect(bound).not.toMatchObject({ x: 1 });
-    expect(asyncFn).not.toMatchObject({ x: 1 });
     expect(generator).not.toMatchObject({ x: 1 });
   });
 
@@ -344,33 +356,64 @@ describe("toMatchObject with a function", () => {
 
   test("a received function matches a shape without keys", () => {
     expect(withKey()).toMatchObject({});
+  });
+
+  test("a nested function matches a shape without keys", () => {
     expect({ f: withKey() }).toMatchObject({ f: {} });
   });
 
-  test("a received function matches through an asymmetric matcher", () => {
+  test("a received function matches expect.objectContaining", () => {
     expect(withKey()).toMatchObject(expect.objectContaining({ x: 1 }));
+  });
+
+  test("a method matches expect.any(Function)", () => {
     expect({ m() {} }).toMatchObject({ m: expect.any(Function) });
   });
 
-  test("an expected function matches only itself", () => {
+  test("an expected function matches itself", () => {
     const f = withKey();
     expect(f).toMatchObject(f);
-    expect(f).not.toMatchObject(withKey());
-    expect({ x: 1 }).not.toMatchObject(f);
+  });
+
+  test("an expected function does not match another function with its keys", () => {
+    expect(withKey()).not.toMatchObject(withKey());
+  });
+
+  test("an expected function does not match an object with its keys", () => {
+    expect({ x: 1 }).not.toMatchObject(withKey());
+  });
+
+  test("an expected function without keys does not match an object", () => {
     expect({ x: 1 }).not.toMatchObject(() => {});
   });
 
-  test("a nested function matches by identity", () => {
+  test("a function in an object matches by identity", () => {
     const f = withKey();
     expect({ f, other: 1 }).toMatchObject({ f });
+  });
+
+  test("a function in an array matches by identity", () => {
+    const f = withKey();
     expect([f]).toMatchObject([f]);
   });
 
-  test("a nested function does not match a shape or another function", () => {
+  test("a function in an object does not match a shape that names its key", () => {
     expect({ f: withKey() }).not.toMatchObject({ f: { x: 1 } });
+  });
+
+  test("a function in an object does not match another function", () => {
     expect({ f: withKey() }).not.toMatchObject({ f: withKey() });
+  });
+
+  test("an object in an object does not match an expected function", () => {
     expect({ f: { x: 1 } }).not.toMatchObject({ f: withKey() });
+  });
+
+  test("a function in an array does not match a shape that names its key", () => {
     expect([withKey()]).not.toMatchObject([{ x: 1 }]);
+  });
+
+  test("a function in an array does not match another function", () => {
     expect([withKey()]).not.toMatchObject([withKey()]);
   });
 });
