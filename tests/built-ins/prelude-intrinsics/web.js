@@ -47,9 +47,9 @@ test("structuredClone", () => {
     blob: new Blob(["b"], { type: "t/b" }), file: new File(["f"], "f", { lastModified: 1 }),
   };
   source.self = source;
-  // an error's name and message are read through Get (HTML StructuredSerializeInternal, error case)
-  const r = expectClean(wire.invoke("globalThis.structuredClone", undefined, source),
-    ["RangeError.prototype.name", "RangeError.prototype.message"]);
+  // an error's name is read through Get, and its message from its own property descriptor (HTML
+  // StructuredSerializeInternal, error case)
+  const r = expectClean(wire.invoke("globalThis.structuredClone", undefined, source), ["RangeError.prototype.name"]);
   expect(r.self).toBe(r);
   expect(r.m.get(1)).toEqual({ x: 1 });
   expect(r.re.flags).toBe("gi");
@@ -64,8 +64,11 @@ test("structuredClone", () => {
   expect(clonedMutatedDom.message).toBe("d");
   // an error's cause is its own data property, read without a lookup
   const caused = expectClean(wire.invoke("globalThis.structuredClone", undefined, new Error("c", { cause: { inner: [1] } })),
-    ["Error.prototype.name", "Error.prototype.message"]);
+    ["Error.prototype.name"]);
   expect(caused.cause).toEqual({ inner: [1] });
+  // an error with no own message is not asked for the one it inherits
+  const bare = expectClean(wire.invoke("globalThis.structuredClone", undefined, new Error()), ["Error.prototype.name"]);
+  expect(Object.hasOwn(bare, "message")).toBe(false);
   // the transfer list converts as a sequence<object>, through its own iterator
   const buffer = new Uint8Array([7]).buffer;
   const moved = expectClean(wire.invoke("globalThis.structuredClone", undefined, { buffer, view: new Uint8Array(buffer) },
