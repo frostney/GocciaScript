@@ -333,16 +333,19 @@
     }
 
     // ---------------- display ----------------
-    // Goccia.Values.Formatting's display form: strings bare at the top level, quoted when nested
+    // Goccia.Values.Formatting's display form: strings bare at the top level, quoted when nested, an error at any
+    // depth by its name and message and what else the equality compares of it (console.js, displayError)
     function show(v) {
       if (AsymmetricMatcher.is(v)) return AsymmetricMatcher.spec(v).display();
       if (shared && shared.display) return shared.display(v);
       try { return String(v); } catch { return typeof v; }
     }
-    // errors keep name and message off the enumerable keys, so they read as "Name: message"
+    // a thrown value in a report: an error as show prints it, any other object that carries a string name and
+    // message as "Name: message" (when reading them throws, as show prints the object)
     function describeThrown(v) {
-      if (isObject(v)) {
-        const name = v.name, message = v.message;
+      if (isObject(v) && !isError(v)) {
+        let name, message;
+        try { name = v.name; message = v.message; } catch { return show(v); }
         if (typeof name === 'string' && typeof message === 'string') return name + ': ' + message;
       }
       return show(v);
@@ -351,10 +354,10 @@
       const name = isObject(c) && typeof c.name === 'string' ? c.name : '';
       return name !== '' ? name : show(c);
     }
-    // an instance-of subject: an error as "Name: message", another object prefixed by its constructor's name
+    // an instance-of subject: an error as show prints it, another object prefixed by its constructor's name
     function describeInstance(v) {
       const rendered = describeThrown(v);
-      if (!isObject(v) || rendered !== show(v)) return rendered;
+      if (!isObject(v) || isError(v) || rendered !== show(v)) return rendered;
       const ctor = v.constructor;
       const ctorName = ctor === undefined ? '' : describeConstructor(ctor);
       if (ctorName === '' || ctorName === 'Object' || ctorName === rendered ||
@@ -1641,7 +1644,7 @@
       return show(v);
     }
     // a rejection's reason (Goccia's DescribeRejectionReason): a subclass of Error that inherits Error's name is
-    // named by its class
+    // named by its class, which takes the place of the "Error" its text starts with
     function describeRejection(v) {
       const text = describeThrown(v);
       if (!isObject(v)) return text;
@@ -1652,7 +1655,7 @@
       while (owner !== null && !ObjectPrototypeHasOwnProperty(owner, 'name')) owner = ObjectGetPrototypeOf(owner);
       if (owner !== Error.prototype) return text;
       if (typeof ctor === 'function' && typeof ctor.name === 'string' && ctor.name !== '' &&
-          StringPrototypeStartsWith(FunctionPrototypeToString(ctor), 'class')) return ctor.name + ': ' + message;
+          StringPrototypeStartsWith(FunctionPrototypeToString(ctor), 'class')) return ctor.name + StringPrototypeSlice(text, 5);
       return text;
     }
     // a test's beforeEach or afterEach hooks: every one runs, a failing one gives up what was pending (its timers and

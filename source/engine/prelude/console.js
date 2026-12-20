@@ -134,6 +134,32 @@
     }
     return { text: p.entries.length > 0 ? join(stack, '{', '}', p.entries, multi) : stack, multi };
   }
+  // a property's value, or UNREADABLE when its getter throws
+  const UNREADABLE = {};
+  const tryGet = (o, k) => { try { return o[k]; } catch { return UNREADABLE; } };
+  // An error in the display form, which is how the test library prints one in a failure message: its name, then
+  // ": " and its message when it has one (as Vitest joins them), with no stack, then in braces what else the
+  // library's equality compares: a name or message that is not a string (the name then reads Error), the own
+  // enumerable properties, and an own cause or errors that is not enumerable, labelled as console.log labels them.
+  // Those four are read through tryGet: a getter that throws leaves its part out, so printing a failed assertion
+  // never raises. On one line, as the display form prints every value (only an error's stack spreads the console
+  // form over several)
+  function displayError(e, depth) {
+    const name = tryGet(e, 'name'), message = tryGet(e, 'message');
+    const n = typeof name === 'string' ? name : 'Error', m = typeof message === 'string' ? message : '';
+    const head = m === '' ? n : n + ': ' + m;
+    if (depth >= DEPTH) return { text: head, multi: false };
+    const entries = [];
+    const add = (label, v) => { if (v !== UNREADABLE) append(entries, label + ': ' + render(v, true, depth + 1, false).text); };
+    if (typeof name !== 'string') add('name', name);
+    if (typeof message !== 'string') add('message', message);
+    const own = properties(e, depth, false, ['name', 'message', 'stack']).entries;
+    for (let i = 0; i < own.length; i++) append(entries, own[i]);
+    const ownHidden = (k) => ObjectPrototypeHasOwnProperty(e, k) && !ObjectPrototypePropertyIsEnumerable(e, k);
+    if (ownHidden('cause')) add('[cause]', tryGet(e, 'cause'));
+    if (ownHidden('errors')) add('[errors]', tryGet(e, 'errors'));
+    return { text: entries.length > 0 ? join(head, '{', '}', entries, false) : head, multi: false };
+  }
   function formatBufferBytes(buf, len) {
     if (len === 0) return '<>';
     const limit = len > MAX_BINARY_ITEMS ? MAX_BINARY_ITEMS : len;
@@ -251,7 +277,7 @@
       const p = properties(v, depth, consoleForm, []);
       return { text: p.entries.length > 0 ? join(base, '{', '}', p.entries, p.multi) : base, multi: p.multi };
     }
-    if (consoleForm && ErrorIsError(v)) return renderError(v, depth, consoleForm);
+    if (ErrorIsError(v)) return consoleForm ? renderError(v, depth, consoleForm) : displayError(v, depth);
     if (depth >= DEPTH) return { text: '[Object]', multi: false };
     const p = properties(v, depth, consoleForm, []);
     return { text: p.entries.length === 0 ? '{}' : join('', '{', '}', p.entries, p.multi), multi: p.multi };
