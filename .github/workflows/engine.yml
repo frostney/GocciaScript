@@ -52,6 +52,9 @@ jobs:
         run: ./fixtures/ffi/build.sh
 
       - name: Run all JavaScript tests, round-tripping what they observe through heap snapshots
+        # The interpreter: the steps below run the suite compiled.
+        env:
+          GOCCIA_JIT: "0"
         run: |
           status=0
           build/GocciaTestRunner -P tests --heap-snapshots --silent --no-progress \
@@ -65,12 +68,21 @@ jobs:
           exit "$status"
 
       - name: Run all JavaScript tests with the JIT and its optimizing tier
-        # A per-file timeout keeps the JIT off (compiled code does not poll a deadline, JitBlockedNow), so the step
-        # above tests the interpreter. No per-file timeout, and one worker (only the worker thread that holds the JIT
-        # runs compiled code), let every file's hot code reach the baseline JIT and the optimizing tier (#2465); this
-        # step's own timeout ends a run that hangs, and the progress lines name the file it was in.
+        # One worker (only the worker thread that holds the JIT runs compiled code) lets every file's hot code reach
+        # the baseline JIT and the optimizing tier (#2465); this step's own timeout ends a run that hangs, and the
+        # progress lines name the file it was in.
         timeout-minutes: 30
         run: build/GocciaTestRunner -P tests --jobs=1 --timeout=0 --silent --output=engine-jit-test-results.json
+
+      - name: Run all JavaScript tests compiled under an instruction count
+        # Every template compiled on its first entry, its instructions charged block by block (ADR 0276); an
+        # instruction budget keeps the optimizing tier out.
+        timeout-minutes: 30
+        env:
+          GOCCIA_JIT_HOT: "1"
+        run: |
+          build/GocciaTestRunner -P tests --jobs=1 --timeout=0 --max-instructions=10000000000000 --silent \
+            --output=engine-jit-counted-test-results.json
 
       - name: Run all JavaScript tests on engines cloned from an engine image, on every worker and with the JIT
         # GOCCIA_CLONE=1 makes every engine a clone of one image of a bare engine (Goccia.Clone, ADR 0274), captured
@@ -105,6 +117,7 @@ jobs:
             engine-test-results.json
             engine-heap-snapshots.log
             engine-jit-test-results.json
+            engine-jit-counted-test-results.json
             engine-clone-test-results.json
             engine-clone-jit-test-results.json
             engine-clone.log
@@ -221,6 +234,21 @@ jobs:
 
       - name: Execution limits
         run: bash scripts/engine/limits-test.sh build/engine/goccia
+
+      - name: Compiled code keeps a run's instruction count, deadline, abort handle and frame limit, on built and cloned engines
+        # it links against the runner's units, as an embedder's sandbox does
+        run: |
+          fixture=$(mktemp -d build/jit-limits.XXXXXX)
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/runner -FU"$fixture" \
+            -o"$fixture/jit-limits-test" scripts/engine/jit-limits-test.pas
+          timeout 900 python3 scripts/engine/jit-limits-test.py "$fixture/jit-limits-test" scripts/engine/jit-limits
+
+      - name: The sandbox host's root run compiles on its own thread and its nested runs do not
+        run: |
+          fixture=$(mktemp -d build/sandbox-host-jit.XXXXXX)
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/runner -FU"$fixture" \
+            -o"$fixture/sandbox-host-jit-test" scripts/engine/sandbox-host-jit-test.pas
+          timeout 60 "$fixture/sandbox-host-jit-test"
 
       - name: HTML-like comments only under compat-annex-b
         run: bash scripts/engine/html-like-comments-test.sh build/engine/goccia
@@ -383,6 +411,10 @@ jobs:
           fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
             -obuild/host-run-abort-test scripts/engine/host-run-abort-test.pas
           python3 scripts/engine/host-run-abort-test.py build/host-run-abort-test
+          # compiled code stops at the same checkpoints: every function compiled on its first entry (ADR 0276)
+          if [ "$RUNNER_OS" = Linux ] && [ "$(uname -m)" = x86_64 ]; then
+            GOCCIA_JIT=1 GOCCIA_JIT_HOT=1 python3 scripts/engine/host-run-abort-test.py build/host-run-abort-test
+          fi
 
       - name: Aborted runs discard queued work on a reused engine
         run: bash scripts/engine/aborted-run-test.sh

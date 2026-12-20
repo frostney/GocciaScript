@@ -767,6 +767,16 @@ begin
         GCStress := False;
       end;
     end;
+    { JitInterpretThread is the thread's, not an engine's (ADR 0276): an image never restores it, so a clone on a
+      thread that asked for the interpreter stays interpreted }
+    JitInterpretThread(True);
+    try
+      HotClone := RunHot(Template, Settings, 'interpretonly', WasCloned);
+      if (Pos(' interpreted', HotClone) = 0) or (Template.Available and not WasCloned) then
+        Fail('main thread, JitInterpretThread(True): clone ' + HotClone);
+    finally
+      JitInterpretThread(False);
+    end;
   finally
     Template.Free;
   end;

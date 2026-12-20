@@ -98,8 +98,11 @@ runs and no further job runs, and the host prints `Fatal error: file timed out a
 Execution exceeded instruction limit of N` and exits 1. A timer thread interrupts the engine thread by setting
 its `Interrupt` and dropping its frame bound to 0, which the existing frame check of each call sees, so calls pay
 nothing extra (a host without threads polls the deadline from the instruction counter instead: [WebAssembly](../webassembly.md)). Under an instruction budget `Execute` counts every instruction itself and skips `FastLoop`; the
-count is exact and the same on every run. The JIT stays off while a timeout, an instruction budget or a frame bound
-is set: compiled calls check the fixed bound and do not count instructions.
+count is exact and the same on every run. Compiled code keeps every one of these limits: it charges its
+instructions per block as the interpreter would, so the count is the same with the JIT on and off, polls the
+interrupt at its back edges and checks the thread's frame bound at its calls ([ADR 0276](../adr/0276-compiled-code-keeps-a-runs-limits.md)).
+The optimizing tier keeps no count or frame bound: a counted or frame-bounded run never enters it, and on an engine
+that installed one of its regions such a run is interpreted.
 
 The timeout counts from the moment the host hands the file to the engine, before its pre-parse, parse and compile
 (and the test runner's `vi.mock` hoisting) ([ADR 0277](../adr/0277-a-runs-deadline-covers-its-compile.md)). No code
@@ -523,7 +526,7 @@ the old loader's command line (compatibility flags, `--source-type`, `--source-n
 `performance`, timers, web APIs or `goccia:` modules. It has no module content provider: an import resolves as
 GocciaScript's default resolver resolves it and, once it finds its file, fails with `Error: Cannot load module: no
 module content provider is configured` (`code` `ERR_MODULE_LOADING_UNSUPPORTED`). Without `--max-stack` the frame
-bound is the engine's own, not the old loader's 10,000, since a bound keeps the JIT off. Against it, the Bare Loader sections
+bound is the engine's own, not the old loader's 10,000, since a bound keeps the optimizing tier off. Against it, the Bare Loader sections
 of `scripts/test-cli-apps.ts`, `test-cli.ts`, `test-cli-permissions.ts` and `test-cli-intl-taint.ts` pass.
 
 ### GocciaFuzzHarness
@@ -532,9 +535,9 @@ of `scripts/test-cli-apps.ts`, `test-cli.ts`, `test-cli-permissions.ts` and `tes
 harness's contract: exit 0 for every outcome the engine models (completed, script-throw, parse-error,
 timeout, instruction-limit, memory-limit, module-denied, input-rejected, snapshot-refused) and exit 1 with a
 backtrace for anything else. Each input runs twice, on a fresh engine with the fuzz profile (the compatibility
-flags on). `[bytecode]` runs under a 1 s timeout, 5,000,000 instructions, 256 frames and a 256 MB heap, which keeps
-the JIT off. `[jit]` runs with only the heap limit, so the JIT compiles hot code (`GOCCIA_JIT_HOT` lowers its
-threshold), and a watchdog thread ends the process with exit 0 after 1 s, since compiled code does not poll a
+flags on). `[bytecode]` runs in the interpreter (`JitInterpretThread`) under a 1 s timeout, 5,000,000 instructions, 256
+frames and a 256 MB heap. `[jit]` runs with only the heap limit, so the JIT compiles hot code (`GOCCIA_JIT_HOT`
+lowers its threshold), and a watchdog thread ends the process with exit 0 after 1 s, since that run arms no
 deadline. Module loading is denied by a resolver that refuses every specifier and a file-read hook that refuses
 every read, so neither a static nor a dynamic import reaches the host filesystem. Inputs over 1 MB are rejected
 before they are read, from a file or from stdin (`-`).

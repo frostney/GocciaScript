@@ -15,6 +15,7 @@ ThreadStateAdd(InstrLeft, SizeOf(InstrLeft), 'Goccia.VM.InstrLeft');
 ThreadStateAdd(InstrMax, SizeOf(InstrMax), 'Goccia.VM.InstrMax');
 ThreadStateAdd(SharedInstructionBudget, SizeOf(SharedInstructionBudget), 'Goccia.VM.SharedInstructionBudget');
 ThreadStateAdd(JitBlocked, SizeOf(JitBlocked), 'Goccia.VM.JitBlocked');
+ThreadStateAdd(OptInstalled, SizeOf(OptInstalled), 'Goccia.VM.OptInstalled');
 ThreadStateAdd(VStack, SizeOf(VStack), 'Goccia.VM.VStack');
 ThreadStateAdd(StackTop, SizeOf(StackTop), 'Goccia.VM.StackTop');
 ThreadStateAdd(StackLimit, SizeOf(StackLimit), 'Goccia.VM.StackLimit');
@@ -217,6 +218,13 @@ ThreadStateAdd(GenNextNative, SizeOf(GenNextNative), 'Goccia.VM.GenNextNative');
 {$IFDEF GOCCIA_JIT}ThreadStateAdd(JitDepth, SizeOf(JitDepth), 'Goccia.VM.JitDepth');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAdd(JitDepthMax, SizeOf(JitDepthMax), 'Goccia.VM.JitDepthMax');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAdd(JitStackFloor, SizeOf(JitStackFloor), 'Goccia.VM.JitStackFloor');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAdd(JitDefList, SizeOf(JitDefList), 'Goccia.VM.JitDefList');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAdd(JitPrivList, SizeOf(JitPrivList), 'Goccia.VM.JitPrivList');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAdd(JitDefListCount, SizeOf(JitDefListCount), 'Goccia.VM.JitDefListCount');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAdd(JitPrivListCount, SizeOf(JitPrivListCount), 'Goccia.VM.JitPrivListCount');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAdd(ODblShapes, SizeOf(ODblShapes), 'Goccia.VM.ODblShapes');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAdd(ODblShapeCount, SizeOf(ODblShapeCount), 'Goccia.VM.ODblShapeCount');{$ENDIF}
+{ thread-owned: Goccia.VM.JitInterpretOnly }
 ThreadStateAdd(CovSerial, SizeOf(CovSerial), 'Goccia.VM.CovSerial');
 ThreadStateAdd(CovSource, SizeOf(CovSource), 'Goccia.VM.CovSource');
 ThreadStateAdd(CovFile, SizeOf(CovFile), 'Goccia.VM.CovFile');

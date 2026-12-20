@@ -460,11 +460,11 @@ differ.
 ## Fuzzing and Memory Safety
 
 `GocciaFuzzHarness` runs a single input twice, each time on an engine of its
-own: once under tight instruction, timeout, memory and frame bounds, which
-keep the JIT off and so exercise the parser, the compiler and the interpreter,
+own: once in the interpreter under tight instruction, timeout, memory and
+frame bounds, which exercises the parser, the compiler and the interpreter,
 and once without the engine's limits, so the baseline JIT and the optimizing
 tier compile what gets hot (Linux x86-64 only; a watchdog thread ends that run
-with exit `0` at the deadline, since compiled code does not poll it). It exists
+with exit `0` at the deadline, since it arms no engine timeout). It exists
 because the engine is a from-scratch, manually memory-managed implementation
 whose hosts, sandbox mode among them, run untrusted input — see
 [VISION.md](../../VISION.md).

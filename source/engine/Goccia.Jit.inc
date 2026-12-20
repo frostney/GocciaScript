@@ -19,6 +19,8 @@ type
   TJitFix = record
     At: Integer;        { the rel32 field }
     Target: Integer;    { >= 0 a bytecode PC's code; < 0 the exit of PC -1 - Target }
+    Refund: Integer;    { the instruction count units the jump gives back first (FixRefund): the instructions of
+                          its block charged ahead that will not run from its target }
   end;
 
 const
@@ -46,6 +48,22 @@ var
   JitMainThread: TThreadID;        { the thread the VM unit started on: the only one that compiles }
   JitSyncCore: Boolean = False;    { membarrier's SYNC_CORE registered for the process (JitOn; Linux) }
   JitTaken: Boolean;               { JitInstr compiled the instruction (False: its code is only its exit) }
+  { the instruction count (JitCompile): the baseline code charges a block of instructions at its first (its leader)
+    as the interpreter charges them one by one, and gives back what was charged ahead where the code leaves the
+    block early (an exit, a throw, a helper that runs script code) }
+  JitCharging: Boolean;            { JitCompile's emission (not the optimizing tier's, which reuses JitInstr) }
+  JitCurPC: Integer = -1;          { the instruction whose code is being emitted, or -1 }
+  JitLeader: array of Boolean;     { each PC (and CodeLen): a block's first instruction, which charges the block }
+  JitBlockEnd: array of Integer;   { each PC: its block's last instruction }
+  JitUncharged: Integer;           { the units of the block past JitCurPC given back for now (a helper's call) }
+  JitExitR: array of Integer;      { each PC's exit stub that gives back JitExitRN[PC] units (-1 none yet) }
+  JitExitRN: array of Integer;
+  JitFixDest: array of Integer;    { each fix's destination (JitCompile) }
+  { the charges' cold blocks (JitCompile): the jl's rel32, where the code goes on, the units, the instruction the
+    interpreter runs when the charge is refused }
+  JitChargeFails: array of record At, Resume, N, PC: Integer; OutOfLine: Boolean; end;
+  JitChargeInline: Boolean;        { the charges sit inline (compiled during a counted run) or out of line }
+  JitChargeFailCount: Integer;
 
 type
   TJitCodeMapping = record
@@ -220,11 +238,23 @@ begin JRex(W, 0, 0, Dst); JB($C1); JModRR(N, Dst); JB(Count); end;
 procedure Imul32(Dst, Src: Integer);                { imul Dst32, Src32 }
 begin JRex(False, Dst, 0, Src); JB($0F); JB($AF); JModRR(Dst, Src); end;
 
+{ the units a jump from JitCurPC's code to Target gives back: its block's instructions past it, charged at the
+  block's leader, less those a helper's call has given back for now (JitUncharged), and the instruction itself
+  when the jump is its own exit (the interpreter runs it, and charges it, again) }
+function FixRefund(Target: Integer): Integer;
+begin
+  Result := 0;
+  if not JitCharging or (JitCurPC < 0) then Exit;
+  Result := JitBlockEnd[JitCurPC] - JitCurPC - JitUncharged;
+  if (Target < 0) and (-1 - Target = JitCurPC) then Inc(Result);
+end;
+
 procedure AddFix(Target: Integer);
 begin
   if JitFixCount >= Length(JitFixes) then SetLength(JitFixes, JitFixCount * 2 + 256);
   JitFixes[JitFixCount].At := JitLen;
   JitFixes[JitFixCount].Target := Target;
+  JitFixes[JitFixCount].Refund := FixRefund(Target);
   Inc(JitFixCount);
   JD(0);
 end;
@@ -305,6 +335,7 @@ var
   JitFsVStack, JitFsNurseryStart, JitFsNurseryLimit, JitFsNurseryTop, JitFsArrayIterNext, JitFsGlobalObj, JitFsGLexCells: PtrInt;   { threadvar offsets from fs }
   JitFsFrames, JitFsFrameTop, JitFsStackTop, JitFsJitDepth, JitFsJitDepthMax, JitFsStackFloor: PtrInt;
   JitFsCurNewTarget, JitFsNativeData, JitFsNativeSelf, JitFsMegaICTab, JitFsInterrupt, JitFsGCEpoch: PtrInt;
+  JitFsInstrLeft, JitFsFrameLimit, JitFsInstrCounted, JitFsFrameLimitBase: PtrInt;
 
 function JitFsBase: PtrUInt; assembler; nostackframe;
 asm
@@ -341,6 +372,102 @@ procedure JitPollExit(PC: Integer);
 begin
   JB($64); JB($83); JB($3C); JB($25); JD(Cardinal(JitFsInterrupt)); JB(0);   { cmp dword fs:[Interrupt], 0 }
   JB($0F); JB($85); AddFix(-1 - PC);                                         { jne: the exit at PC }
+end;
+
+{ cmp dword fs:[FrameLimitBase], FRAME_MAX: ZF clear under a frame bound (MaxFrames) }
+procedure JitCmpFrameBound;
+begin
+  JB($64); JB($81); JB($3C); JB($25); JD(Cardinal(JitFsFrameLimitBase)); JD(Cardinal(FRAME_MAX));
+end;
+
+{ sub qword fs:[InstrLeft], N (N 1 .. 127) }
+procedure JitSubInstrLeft(N: Integer);
+begin
+  JB($64); JB($48); JB($83); JB($2C); JB($25); JD(Cardinal(JitFsInstrLeft)); JB(Byte(N));
+end;
+
+{ add qword fs:[InstrLeft], N (N 1 .. 127) }
+procedure JitAddInstrLeft(N: Integer);
+begin
+  JB($64); JB($48); JB($83); JB($04); JB($25); JD(Cardinal(JitFsInstrLeft)); JB(Byte(N));
+end;
+
+{ the charge of N instructions from PC on (1 .. 127), as the interpreter's before it runs each (ChargeInstruction):
+  N units off InstrLeft, and with too few left the cold block (JitCompile), where JitChargeSlow charges them as the
+  interpreter would, or the exit to PC when the cap refuses one }
+procedure JitCharge(PC, N: Integer);
+begin
+  { nothing counted (InstrCounted False): no charge, and no read-modify-write of InstrLeft on the way. The charge
+    sits on the path the code was compiled for: inline when compiled during a counted run, else out of line with
+    the uncounted path falling through }
+  JB($64); JB($80); JB($3C); JB($25); JD(Cardinal(JitFsInstrCounted)); JB(0);   { cmp byte fs:[InstrCounted], 0 }
+  if JitChargeFailCount >= Length(JitChargeFails) then SetLength(JitChargeFails, JitChargeFailCount * 2 + 64);
+  JitChargeFails[JitChargeFailCount].OutOfLine := not JitChargeInline;
+  if JitChargeInline then
+  begin
+    JB($74); JB(10 + 6);                                             { je: past the charge }
+    JitSubInstrLeft(N);
+    JB($0F); JB($8C);                                                { jl: the cold block }
+  end
+  else
+  begin
+    JB($0F); JB($85);                                                { jne: the charge, out of line }
+  end;
+  JitChargeFails[JitChargeFailCount].At := JitLen;
+  JD(0);
+  JitChargeFails[JitChargeFailCount].Resume := JitLen;
+  JitChargeFails[JitChargeFailCount].N := N;
+  JitChargeFails[JitChargeFailCount].PC := PC;
+  Inc(JitChargeFailCount);
+end;
+
+{ whether an instruction may sit inside a block, its leader charging it ahead: its code runs no script code and
+  charges no native work (its helpers, JH_Arith and JH_Compare, which may call valueOf or toString, run with the
+  rest of the block given back), and it leaves only to the next instruction, its own exit or a throw }
+function JitBatchOp(Op: TOp): Boolean;
+begin
+  Result := Op in [opNop, opMov, opLoadI, opLoadUndef, opLoadNull, opLoadTrue, opLoadFalse, opLoadHole, opLoadK,
+    opCheckHole, opGetUpv, opSetUpv, opAddI, opSubI, opIncI, opAdd, opSub, opMul, opBitAndI, opBitOrI, opBitXorI,
+    opShlI, opShrI, opShr, opUShr, opUShrI, opBitAnd, opBitOr, opBitXor, opShl, opDiv, opMod, opNeg, opBitNot,
+    opToNum, opToNumeric, opSEq, opSNe, opEq, opNe, opLt, opLe, opGt, opGe, opNot];
+end;
+
+const
+  JIT_BLOCK_MAX = 127;             { a block's instructions at most (JitCharge's imm8) }
+
+{ T's blocks from JitLeader (PC 0, the entry, jump and handler targets, and the instruction past one that is not a
+  JitBatchOp already marked): a leader every JIT_BLOCK_MAX instructions at least, and each PC's block end }
+procedure JitBlocks(T: PFuncTemplate);
+var PC, Run: Integer;
+begin
+  Run := 0;
+  for PC := 0 to T^.CodeLen - 1 do
+  begin
+    if JitLeader[PC] or (Run = JIT_BLOCK_MAX) then
+    begin
+      JitLeader[PC] := True;
+      Run := 0;
+    end;
+    Inc(Run);
+  end;
+  JitLeader[T^.CodeLen] := True;
+  for PC := T^.CodeLen - 1 downto 0 do
+    if JitLeader[PC + 1] then JitBlockEnd[PC] := PC else JitBlockEnd[PC] := JitBlockEnd[PC + 1];
+end;
+
+{ cmp Reg32, fs:[Disp] }
+procedure Cmp32RFs(Reg, Disp: Integer);
+begin
+  JB($64); JRex(False, Reg, 0, 0); JB($3B); JB($04 or ((Reg and 7) shl 3)); JB($25); JD(Cardinal(Disp));
+end;
+
+{ whether a frame pushed at FrameTop Reg32 (the stubs' r9) passes the frame bound FramesFull checks (FrameTop <
+  FrameLimit - 2; FrameLimit 0 once a limit is spent or the run is aborted): Scratch32 = Reg + 2, then the signed
+  compare; the caller's jge is its refusal }
+procedure JitCmpFrameLimit(Reg, Scratch: Integer);
+begin
+  JRex(False, Scratch, 0, Reg); JB($8D); JMem(Scratch, Reg, 2);      { lea Scratch32, [Reg + 2] }
+  Cmp32RFs(Scratch, JitFsFrameLimit);
 end;
 
 { whether instruction I jumps backward (a loop's back edge, which the interpreter polls) }
@@ -777,6 +904,8 @@ type
     FbDrops: Integer;
     Fails: Integer;                { regions not optimized: each one makes the counter's next run longer }
     BaseTable: PPtrUInt;           { the baseline code's entry per instruction }
+    LeadTable: PPtrUInt;           { the baseline's entries at its blocks' leaders only (JitCompile): the template's
+                                     JitTable while no region is installed }
     Table: PPtrUInt;               { BaseTable with the optimized regions' entries, nil when none }
     Tried: array of Byte;          { per region entry: 1 optimized, 2 not }
     Feedback: PByte;               { per instruction: the guards that failed there (the template's OptFb) }
@@ -836,6 +965,49 @@ function JitTooDeep: Boolean; inline;
 var Marker: Byte;
 begin
   Result := (JitDepth >= JitDepthMax) or (PtrUInt(@Marker) < JitStackFloor);
+end;
+
+{ compiled code's charge of Units instructions that InstrLeft does not hold (its cold block gave them back): as the
+  interpreter charges them one by one (ChargeInstruction). True: charged, the code goes on. False: the cap refused one
+  of them, or a shared budget's next reserve is due; InstrLeft then holds the units the instructions before it were
+  charged, so the interpreter, which runs them from where the code exits, charges each again, reserves at the
+  instruction that needs it and aborts the run at the refused one, as it would have. Nothing counted (the uncounted InstrLeft run down, as a thread's first engine
+  before its limits): the counter starts again }
+function JitChargeSlow(Units: PtrInt): Boolean;
+var Done: PtrInt; Left: Int64;
+begin
+  if not InstrCounted then
+  begin
+    InstrLeft := INSTR_UNCOUNTED;
+    Exit(True);
+  end;
+  Done := 0;
+  while Done < Units do
+  begin
+    Left := InstrLeft;
+    if Left > 0 then
+    begin
+      if Left > Units - Done then Left := Units - Done;
+      InstrLeft := InstrLeft - Left;
+      Inc(Done, Left);
+      Continue;
+    end;
+    if SharedInstructionBudget <> nil then
+    begin
+      { a shared budget's next reserve: a refusal is for good (the budget stays spent for every engine sharing it),
+        and the block's later instructions may never run (an earlier one throws), so the interpreter makes it, at
+        the instruction that needs it }
+      if Left = 0 then InstrLeft := Done;
+      Exit(False);
+    end;
+    if not ChargeInstructionsSlow(1) then
+    begin
+      if Done > 0 then InstrLeft := Done;
+      Exit(False);
+    end;
+    Inc(Done);
+  end;
+  Result := True;
 end;
 
 procedure JitCompile(T: PFuncTemplate); forward;
@@ -899,6 +1071,18 @@ end;
   caller's code. 0 done (the result in R[A]), 1 not taken (nothing changed: the interpreter makes the call),
   -1 a throw pending (the frames above the caller gone). A callee whose code stops early is finished by a nested
   Execute; one that throws out of a nested call is handed to it with the throw. Fr^.PC is past the call. }
+{ the interpreter's checkpoint after a native call (Execute's and FastLoop's opCall): a cancellation the native
+  requested or that arrived while it ran ends the run before the next call. 0 goes on, -1 the abort's throw }
+function XJitAfterNative: Integer;
+begin
+  Result := 0;
+  if (Interrupt <> 0) and RunAbortRequested then
+  begin
+    XAbort(1);
+    Result := -1;
+  end;
+end;
+
 function XJitCall(Fr: PFrame; A, Argc, ThisFlag: Integer): Integer;
 var VA, VB, V, This: TValue; O, O2: PObj; T: PFuncTemplate; Base, J, Res: Integer; NF: PFrame; R: PValue;
 begin
@@ -960,9 +1144,10 @@ begin
   end;
   if (O^.OKind = okNative) and (O^.Native <> FuncCallNative) then
   begin
-    { a native function, as FastLoop's opCall calls it }
+    { a native function, as FastLoop's opCall calls it, with its checkpoint after: a cancellation the native
+      requested or that arrived while it ran ends the run before the next call }
     if not XFastNative(O, R, A, (QWord(Argc) shl 24) or (QWord(ThisFlag) shl 40), Fr) then Exit(-1);
-    Exit(0);
+    Exit(XJitAfterNative);
   end;
   if (O^.OKind <> okFunction) or ((O^.OFlags and 1) <> 0) then Exit(1);
   T := PFuncTemplate(O^.Native);
@@ -1238,7 +1423,7 @@ begin
   if (FT^.JitState <> 1) or not FT^.FastCall or FT^.IsGenerator or (PPtrUInt(FT^.JitTable)[0] = 0) then Exit;
   { (past the constructor's registers and arguments, as XPushFieldInit places it) }
   Base := Max(Fr^.Base + A + 1 + T^.MaxRegs, StackTop) + 1;
-  if (Base + FT^.MaxRegs >= STACK_MAX) or (FrameTop >= FRAME_MAX - 3) or JitTooDeep then Exit;
+  if (Base + FT^.MaxRegs >= STACK_MAX) or (FrameTop >= FrameLimit - 3) or JitTooDeep then Exit;
   VStack[Base] := VStack[Fr^.Base + A + 1];
   if FT^.MaxRegs > 1 then FillUndef(@VStack[Base + 1], FT^.MaxRegs - 1);
   NF := @Frames[FrameTop];
@@ -1299,7 +1484,9 @@ begin
      (TOp(T^.Code[1] and $FF) = opSuperCallV) and (TOp(T^.Code[2] and $FF) = opRetUndef) then
   begin
     { a derived class's implicit constructor, super(...args) (10.2.1.4 step 4: the parent constructed with these
-      arguments, not iterated, and this new.target), then the fields }
+      arguments, not iterated, and this new.target), then the fields. It runs none of the constructor's
+      instructions and pushes no frame for it, so a counted or frame-bounded run leaves it to the interpreter }
+    if InstrCounted or (FrameLimitBase <> FRAME_MAX) then Exit(1);
     V := O^.Shape^.Proto;
     if not IsConstructorV(V) then Exit(1);
     if not Construct(V, @R[A + 2], Argc, VA, V) then
@@ -1342,6 +1529,9 @@ begin
     if (Pointer(O^.Shape) <> T^.CtorFnShape) or (T^.CtorRootShape = nil) or
        (PShape(T^.CtorRootShape)^.Proto <> GetSlot(O, T^.CtorProtoSlot)) then Exit(1);
     if (Base + T^.MaxRegs >= STACK_MAX) or FramesFull then Exit(1);
+    { the fields run below before the constructor's frame is pushed, so under a frame bound they would see one frame
+      fewer than the interpreter's: such a run leaves the construction to it }
+    if Assigned(T^.FieldInit) and (FrameLimitBase <> FRAME_MAX) then Exit(1);
     R[A + 1] := MkPtr(NewObject(PShape(T^.CtorRootShape), Max(4, T^.ExpectedProps), okPlain));
     if Assigned(T^.FieldInit) then
     begin
@@ -1801,8 +1991,11 @@ type
 var
   JitDefCaches: array of PDefCache;   { the compiling template's (DeferCold's V an index here) }
   JitDefCacheCount: Integer;
-  { every define and private-member cache compiled code has, for JitForgetRetiredShapes (Goccia.Core retires shapes
-    and frees their records) and JitEngineDone (the code goes, so do they) }
+threadvar
+  { every define and private-member cache the thread's compiled code has, for JitForgetRetiredShapes (Goccia.Core
+    retires shapes and frees their records) and JitEngineDone (the code goes, so do they). Per thread, as the code
+    mappings are: a thread that compiled keeps its caches while another thread holds the JIT (JitClaimThread) and
+    ends its own engine }
   JitDefList: array of PDefCache;
   JitPrivList: array of PPrivCache;
   JitDefListCount, JitPrivListCount: Integer;
@@ -2514,25 +2707,29 @@ begin
   if Res >= 0 then
   begin
     Ins := T^.Code[Res];
-    if (TOp(Ins and $FF) = opYield) and JitGenSuspendFast(GF, T, Ins, Res) then
+    { a yield or return the code exits at is run here, not by the interpreter: charged here as the interpreter
+      charges it; with no local unit left, the interpreter runs it (its charge takes a shared budget's next
+      reserve, or aborts the run where it would have) }
+    if (TOp(Ins and $FF) in [opYield, opRet, opRetUndef]) and (InstrLeft > 0) then
     begin
-      StackTop := SavedTop;
-      Exit(0);
-    end;
-    if TOp(Ins and $FF) = opYield then
-    begin
-      { suspended, its value in the consumer's register }
-      PushRoot(VStack[GF^.Base + Integer((Ins shr 24) and $FFFF)]);
-      J := GF^.RetIdx;
-      SaveSuspension(GF, T, @VStack[GF^.Base], Integer((Ins shr 8) and $FFFF), Res + 1, Integer(Ins shr 40));
-      GenYielded := False;
-      VStack[J] := RootAt(TempTop - 1);
-      PopRoots(1);
-      StackTop := SavedTop;
-      Exit(0);
-    end;
-    if (TOp(Ins and $FF) = opRet) or (TOp(Ins and $FF) = opRetUndef) then
-    begin
+      Dec(InstrLeft);
+      if (TOp(Ins and $FF) = opYield) and JitGenSuspendFast(GF, T, Ins, Res) then
+      begin
+        StackTop := SavedTop;
+        Exit(0);
+      end;
+      if TOp(Ins and $FF) = opYield then
+      begin
+        { suspended, its value in the consumer's register }
+        PushRoot(VStack[GF^.Base + Integer((Ins shr 24) and $FFFF)]);
+        J := GF^.RetIdx;
+        SaveSuspension(GF, T, @VStack[GF^.Base], Integer((Ins shr 8) and $FFFF), Res + 1, Integer(Ins shr 40));
+        GenYielded := False;
+        VStack[J] := RootAt(TempTop - 1);
+        PopRoots(1);
+        StackTop := SavedTop;
+        Exit(0);
+      end;
       { completed: done, the consumer's loop ends (XGenInlineReturn leaves its iterator done) }
       GF^.PC := Res + 1;
       XGenInlineReturn(GF);
@@ -2729,6 +2926,7 @@ begin
   if JitFixCount >= Length(JitFixes) then SetLength(JitFixes, JitFixCount * 2 + 256);
   JitFixes[JitFixCount].At := At;
   JitFixes[JitFixCount].Target := PC;
+  JitFixes[JitFixCount].Refund := FixRefund(PC);
   Inc(JitFixCount);
 end;
 
@@ -3238,7 +3436,14 @@ begin
     { an enum member's define is the helper's too: its cached add transition needs the helper's check that the enum
       is no object's prototype yet }
     opDefFieldC, opDefEnumMember: EmitHelper(@JH_DefField, PC, I);
-    opSuperCall, opSuperCallV: EmitHelper(@JH_SuperCall, PC, I);
+    opSuperCall, opSuperCallV:
+      begin
+        { under a frame bound, the interpreter's (XSuperPush pushes the parent's frame, then its fields' frame above
+          it; Construct here runs the fields first, a frame shallower) }
+        JitCmpFrameBound;
+        JccExit(ccNE, PC);
+        EmitHelper(@JH_SuperCall, PC, I);
+      end;
     opLoadCallee:
       begin
         MovRM(jAX, jR12, PtrInt(@PFrame(nil)^.Closure));
@@ -3258,12 +3463,21 @@ begin
       end;
     opCall:
       begin
-        { a call in tail position (bit 41) once the frames are TAIL_FLOOR deep: the interpreter's, which reuses the
-          frame (compiled code runs only without a --max-stack bound, whose floor is TAIL_FLOOR) }
+        { a call in tail position (bit 41) once the frames are past the tail-call floor: the interpreter's, which
+          reuses the frame. The floor is TailFloorNow's: TAIL_FLOOR, or half the frame bound under a smaller one }
         if (I shr 41) and 1 <> 0 then
         begin
           Mov32RFs(jDX, JitFsFrameTop);
-          AluRI(7, jDX, TAIL_FLOOR, False);
+          Mov32RFs(jCX, JitFsFrameLimitBase);
+          AluRI(5, jCX, 3, False);                                     { sub ecx, 3 }
+          AluRI(7, jCX, 2 * TAIL_FLOOR, False);
+          L1 := JccFwd(ccL);
+          MovRI(jCX, TAIL_FLOOR);
+          L2 := JmpFwd;
+          PatchHere(L1);
+          ShiftRI(7, jCX, 1, False);                                   { sar ecx, 1 }
+          PatchHere(L2);
+          AluRR($39, jDX, jCX, False);                                 { cmp edx, ecx }
           JccExit(ccG, PC);
         end;
         { a compiled function's JitEnter, called here: the callee an object, a function, not a class constructor,
@@ -4209,7 +4423,7 @@ begin
   JRex(True, jR8, jDX, jCX); JB($8D); JB($04 or ((jR8 and 7) shl 3)); JB(((jDX and 7) shl 3) or (jCX and 7));  { lea r8, [rcx + rdx] }
   AluRI(7, jR8, STACK_MAX - 4, True); AddS(JccFwd(ccAE));      { (the callee's fill may write 3 slots past it) }
   Mov32RFs(jR9, JitFsFrameTop);
-  AluRI(7, jR9, FRAME_MAX - 2, False); AddS(JccFwd(ccAE));
+  JitCmpFrameLimit(jR9, jR10); AddS(JccFwd(ccGE));
   MovRFs(jR11, JitFsStackFloor);
   AluRR($39, jSP, jR11, True); AddS(JccFwd(ccB));                 { cmp rsp, the floor }
   { the frame record Frames[FrameTop] }
@@ -4391,6 +4605,13 @@ begin
   LNatThrow := JccFwd(ccE);
   MovMR(jR13, 0, jCX);
   AluRR($31, jAX, jAX, False);
+  { the interpreter's checkpoint after a native call: with Interrupt set, XJitAfterNative (0 goes on, -1 the
+    cancellation's throw) }
+  JB($64); JB($83); JB($3C); JB($25); JD(Cardinal(JitFsInterrupt)); JB(0);   { cmp dword fs:[Interrupt], 0 }
+  L1 := JccFwd(ccE);
+  CallAbs(@XJitAfterNative);
+  JB($89); JB($C0);                                                { mov eax, eax }
+  PatchHere(L1);
   LNatOk := JmpFwd;
   PatchHere(LNatThrow);
   MovRI(jAX, $FFFFFFFF);
@@ -4856,6 +5077,9 @@ begin
   MovRM(jDX, jSI, PtrInt(@PFuncTemplate(nil)^.FieldInit));
   AluRR($85, jDX, jDX, True);
   L1 := JccFwd(ccE);
+  { (under a frame bound XJitNew's, which leaves it to the interpreter: the fields would run below the constructor's
+    frame, a frame shallower than its) }
+  JitCmpFrameBound; AddS(JccFwd(ccNE));
   MovRR(jDI, jR12);
   MovRR(jSI, jR15);
   MovRM(jDX, jR13, 0);
@@ -4885,7 +5109,7 @@ begin
   JRex(True, jR8, jDX, jCX); JB($8D); JB($04 or ((jR8 and 7) shl 3)); JB(((jDX and 7) shl 3) or (jCX and 7));  { lea r8, [rcx + rdx] }
   AluRI(7, jR8, STACK_MAX - 4, True); AddS(JccFwd(ccAE));      { (the callee's fill may write 3 slots past it) }
   Mov32RFs(jR9, JitFsFrameTop);
-  AluRI(7, jR9, FRAME_MAX - 2, False); AddS(JccFwd(ccAE));
+  JitCmpFrameLimit(jR9, jR10); AddS(JccFwd(ccGE));
   MovRFs(jR11, JitFsStackFloor);
   AluRR($39, jSP, jR11, True); AddS(JccFwd(ccB));                 { cmp rsp, the floor }
   { the frame record Frames[FrameTop]: Kind 1, new.target the constructor }
@@ -4961,7 +5185,7 @@ end;
 
 { the slow blocks JitInstr deferred (JitDefer), each back to the instruction after its own }
 procedure JitEmitDeferred(T: PFuncTemplate);
-var N, K, PC, L1, L2, L3, L4: Integer; Saved: Pointer; I: QWord;
+var N, K, PC, L1, L2, L3, L4, R: Integer; Saved: Pointer; I: QWord;
 begin
   Saved := JitSlow;
   for N := 0 to JitDeferCount - 1 do
@@ -4969,6 +5193,8 @@ begin
     for K := JitDefer[N].First to JitDefer[N].First + JitDefer[N].Count - 1 do PatchHere(JitDeferJumps[K]);
     JitSlow := JitDefer[N].H;
     PC := JitDefer[N].PC;
+    { the instruction's own exits: past its charge }
+    JitCurPC := PC;
     if JitDefer[N].Kind in [20, 21, 22] then
     begin
       { opCall's cold block (ecx A and esi Argc and the this flag set before the site's checks), its ways in: 22 an
@@ -5168,8 +5394,22 @@ begin
           JitSlowCount := 0;
         end;
     end;
+    { inside a block, the helper (which may run script code: valueOf, toString) runs with the block's rest given
+      back, as the interpreter has not charged it yet; then charged again, refused the exit to the next instruction }
+    R := 0;
+    if JitCharging and (JitDefer[N].Jump < 0) then R := JitBlockEnd[PC] - PC;
+    if R > 0 then
+    begin
+      JitAddInstrLeft(R);
+      JitUncharged := R;
+    end;
     if JitDefer[N].Jump >= 0 then EmitJumpHelper(PC, JitDefer[N].I, JitDefer[N].Jump)
     else EmitHelper(JitDefer[N].H, PC, JitDefer[N].I);
+    if R > 0 then
+    begin
+      JitUncharged := 0;
+      JitCharge(PC + 1, R);
+    end;
     if PC + 1 < Length(JitNative) then JmpPC(PC + 1) else JmpExit(PC);
   end;
   JitSlow := Saved;
@@ -5277,7 +5517,7 @@ begin
   LeaRM(jR8, jAX, T^.MaxRegs);
   AluRI(7, jR8, STACK_MAX - 4, True); AddS(JccFwd(ccAE));      { (the fill may write 3 slots past it) }
   Mov32RFs(jR9, JitFsFrameTop);
-  AluRI(7, jR9, FRAME_MAX - 2, False); AddS(JccFwd(ccAE));
+  JitCmpFrameLimit(jR9, jR10); AddS(JccFwd(ccGE));
   MovRFs(jR11, JitFsStackFloor);
   AluRR($39, jSP, jR11, True); AddS(JccFwd(ccB));                 { cmp rsp, the floor }
   MovRI(jR10, QWord(PtrUInt(T)));
@@ -5348,8 +5588,9 @@ begin
 end;
 
 procedure JitCompile(T: PFuncTemplate);
-var PC, I, Exit0, Throw0, Target, L1, L2, L3, ProlOff, F, K, LEnter, EnterOff: Integer; Code: PByte;
-  Table: PPtrUInt; D: Cardinal;
+label LCompile;
+var PC, I, Exit0, Throw0, Target, L1, L2, L3, ProlOff, F, K, LEnter, EnterOff, R, Base: Integer; Code: PByte;
+  Table, Base0: PPtrUInt; D: Cardinal; Again: Boolean;
   Info: POptInfo;
 begin
   if ((JitDebugFlags and 2) <> 0) and not IntrinsicsInit then JitDumpTemplate(T);
@@ -5367,16 +5608,11 @@ begin
   if (JitGetterStub = nil) and (JitCallStub <> nil) then JitBuildGetterStub;
   { Compiled call, new and getter sites require these shared stubs. }
   if (JitCallStub = nil) or (JitNewStub = nil) or (JitGetterStub = nil) then Exit;
-  JitLen := 0;
-  JitFixCount := 0;
-  JitDeferCount := 0;
-  JitDeferJumpCount := 0;
-  SetLength(JitNative, T^.CodeLen);
-  SetLength(JitExitOf, T^.CodeLen);
-  for PC := 0 to T^.CodeLen - 1 do JitExitOf[PC] := -1;
   Table := GetMem(T^.CodeLen * SizeOf(PtrUInt));
   Info := nil;
-  if (OptEnabled = 1) and T^.NoHandlers and not T^.Trusting and OptCapturesOk(T) and not T^.IsAsync and
+  { (the optimizing tier keeps no instruction count or frame bound: none for a template compiled under them) }
+  if (OptEnabled = 1) and not InstrCounted and (FrameLimitBase = FRAME_MAX) and T^.NoHandlers and not T^.Trusting and
+     OptCapturesOk(T) and not T^.IsAsync and
      (T^.ArgsReg < 0) and (T^.RestReg < 0) and not T^.TopLevel and OptPromising(T) then
   begin
     New(Info);
@@ -5386,6 +5622,43 @@ begin
     Info^.Feedback := OTplFb(T);
   end;
   JitInfo := Info;
+  { the blocks' leaders: PC 0, the entry, the jumps' and handlers' targets, and the instruction past each that is
+    not a JitBatchOp }
+  SetLength(JitLeader, T^.CodeLen + 1);
+  SetLength(JitBlockEnd, T^.CodeLen);
+  for PC := 0 to T^.CodeLen do JitLeader[PC] := False;
+  JitLeader[0] := True;
+  if (T^.EntryPC > 0) and (T^.EntryPC < T^.CodeLen) then JitLeader[T^.EntryPC] := True;
+  for PC := 0 to T^.CodeLen - 1 do
+  begin
+    if not JitBatchOp(InsOp(T^.Code[PC])) then JitLeader[PC + 1] := True;
+    if InsOp(T^.Code[PC]) in [opJmp, opJT, opJF, opJNullish, opJNotNullish, opJUndef, opJNotUndef, opJNLt, opJNLe,
+       opJNGt, opJNGe, opJSEq, opJNSEq, opIterNext, opTry] then
+    begin
+      Target := PC + 1 + Integer(SarInt64(Int64(T^.Code[PC]), 40));
+      if (Target >= 0) and (Target < T^.CodeLen) then JitLeader[Target] := True;
+    end;
+  end;
+LCompile:
+  JitBlocks(T);
+  JitLen := 0;
+  JitFixCount := 0;
+  JitDeferCount := 0;
+  JitDeferJumpCount := 0;
+  JitChargeFailCount := 0;
+  JitUncharged := 0;
+  SetLength(JitNative, T^.CodeLen);
+  SetLength(JitExitOf, T^.CodeLen);
+  SetLength(JitExitR, T^.CodeLen);
+  SetLength(JitExitRN, T^.CodeLen);
+  for PC := 0 to T^.CodeLen - 1 do
+  begin
+    JitExitOf[PC] := -1;
+    JitExitR[PC] := -1;
+    JitExitRN[PC] := 0;
+  end;
+  JitCharging := True;
+  JitChargeInline := InstrCounted;
   { the call and new stubs' entry (JitCall), for a template they call inline: the registers past the arguments
     (rdi R', r14w Argc) undefined, then the prologue. With Argc >= NumParams they are NumParams + 1 to MaxRegs - 1,
     stored two at a time; with fewer arguments, from Argc + 1 four at a time (up to 3 slots past MaxRegs: the stubs'
@@ -5439,15 +5712,41 @@ begin
     end;
     JitNative[PC] := JitLen;
     JitTaken := True;
+    { a block's leader charges the block (every way into compiled code enters at a leader: JitTable holds no other
+      instruction); its instructions' exits give back what they do not run }
+    JitCurPC := PC;
+    if JitLeader[PC] then JitCharge(PC, JitBlockEnd[PC] - PC + 1);
     if (PC = 0) and (Info <> nil) then JitCountDown(0);
     if JitBackJump(T^.Code[PC]) then JitPollExit(PC);
     JitInstr(T, PC, T^.Code[PC]);
     {$IFDEF GOCCIA_JITSTATS}Inc(JitOpBytes[T^.Code[PC] and $FF], JitLen - JitNative[PC]); Inc(JitOpCount[T^.Code[PC] and $FF]);{$ENDIF}
     JitTakenAt[PC] := JitTaken;
   end;
+  JitCurPC := -1;
   { past the end (never reached: the last instruction is a return) }
   JmpExit(T^.CodeLen - 1);
   JitEmitDeferred(T);
+  JitCurPC := -1;
+  { the charges' cold blocks: the units back, then JitChargeSlow's charge; charged, on into the block, else (the cap
+    refused, or a shared budget's next reserve is due) the exit at its first instruction, where the interpreter's
+    charges reserve, or abort the run, where it would have }
+  for I := 0 to JitChargeFailCount - 1 do
+  begin
+    PatchHere(JitChargeFails[I].At);
+    if JitChargeFails[I].OutOfLine then
+    begin
+      { the charge itself, then back; too few units left, on below }
+      JitSubInstrLeft(JitChargeFails[I].N);
+      JB($0F); JB($8C); JD(5);                                       { jl: past the jmp }
+      JB($E9); JD(Cardinal(JitChargeFails[I].Resume - (JitLen + 4)));
+    end;
+    JitAddInstrLeft(JitChargeFails[I].N);
+    MovRI(jDI, QWord(JitChargeFails[I].N));
+    CallAbs(@JitChargeSlow);
+    JB($84); JB($C0);                                                { test al, al }
+    JB($0F); JB($85); JD(Cardinal(JitChargeFails[I].Resume - (JitLen + 4)));   { jnz: on }
+    JmpExit(JitChargeFails[I].PC);
+  end;
   { the exits: eax the PC the interpreter runs; the epilogue }
   Exit0 := JitLen;
   JB($41); JB($5E); JB($41); JB($5D); JB($5D); JB($41); JB($5C); JB($5B); JB($C3);  { pop r14; pop r13; pop rbp; pop r12; pop rbx; ret }
@@ -5455,24 +5754,82 @@ begin
   Throw0 := JitLen;
   MovRI(jAX, $FFFFFFFF);
   JB($E9); JD(Cardinal(Exit0 - (JitLen + 4)));
-  for I := 0 to JitFixCount - 1 do
-    if JitFixes[I].Target < 0 then
-    begin
-      PC := -1 - JitFixes[I].Target;
-      if JitExitOf[PC] < 0 then
-      begin
-        JitExitOf[PC] := JitLen;
-        MovRI(jAX, QWord(PC));
-        JB($E9); JD(Cardinal(Exit0 - (JitLen + 4)));
-      end;
-    end;
+  JitCharging := False;
+  { a jump into a block past its leader comes from the block's code before it, which charged the instructions there:
+    anything else would need a charge on the way, so the instruction becomes a leader and the template is compiled
+    again }
+  Again := False;
   for I := 0 to JitFixCount - 1 do
   begin
-    if JitFixes[I].Target = JIT_EPILOGUE then Target := Exit0
-    else if JitFixes[I].Target = JIT_THROW then Target := Throw0
-    else if JitFixes[I].Target < 0 then Target := JitExitOf[-1 - JitFixes[I].Target]
-    else Target := JitNative[JitFixes[I].Target];
-    D := Cardinal(Target - (JitFixes[I].At + 4));
+    Target := JitFixes[I].Target;
+    if (Target >= 0) and (Target < T^.CodeLen) and not JitLeader[Target] and
+       (JitFixes[I].Refund < JitBlockEnd[Target] - Target + 1) then
+    begin
+      JitLeader[Target] := True;
+      Again := True;
+    end;
+  end;
+  if Again then goto LCompile;
+  { each jump's destination: an exit stub (eax the PC the interpreter runs), the epilogue, the throw exit or an
+    instruction's code, through a stub that first gives back the units charged ahead that will not run there }
+  if Length(JitFixDest) < JitFixCount then SetLength(JitFixDest, JitFixCount + 256);
+  for I := 0 to JitFixCount - 1 do
+  begin
+    Target := JitFixes[I].Target;
+    R := JitFixes[I].Refund;
+    if (Target >= 0) and (Target < T^.CodeLen) and not JitLeader[Target] then
+      Dec(R, JitBlockEnd[Target] - Target + 1);
+    if (R < 0) or (R > JIT_BLOCK_MAX) then
+    begin
+      { (never: the blocks bound it) }
+      FreeMem(Table);
+      if Info <> nil then Dispose(Info);
+      JitInfo := nil;
+      Exit;
+    end;
+    if Target < 0 then
+    begin
+      PC := -1 - Target;
+      if R = 0 then
+      begin
+        if JitExitOf[PC] < 0 then
+        begin
+          JitExitOf[PC] := JitLen;
+          MovRI(jAX, QWord(PC));
+          JB($E9); JD(Cardinal(Exit0 - (JitLen + 4)));
+        end;
+        JitFixDest[I] := JitExitOf[PC];
+      end
+      else
+      begin
+        if (JitExitR[PC] < 0) or (JitExitRN[PC] <> R) then
+        begin
+          JitExitR[PC] := JitLen;
+          JitExitRN[PC] := R;
+          JitAddInstrLeft(R);
+          MovRI(jAX, QWord(PC));
+          JB($E9); JD(Cardinal(Exit0 - (JitLen + 4)));
+        end;
+        JitFixDest[I] := JitExitR[PC];
+      end;
+    end
+    else
+    begin
+      if Target = JIT_EPILOGUE then Base := Exit0
+      else if Target = JIT_THROW then Base := Throw0
+      else Base := JitNative[Target];
+      if R = 0 then JitFixDest[I] := Base
+      else
+      begin
+        JitFixDest[I] := JitLen;
+        JitAddInstrLeft(R);
+        JB($E9); JD(Cardinal(Base - (JitLen + 4)));
+      end;
+    end;
+  end;
+  for I := 0 to JitFixCount - 1 do
+  begin
+    D := Cardinal(JitFixDest[I] - (JitFixes[I].At + 4));
     JitBuf[JitFixes[I].At] := D and $FF; JitBuf[JitFixes[I].At + 1] := (D shr 8) and $FF;
     JitBuf[JitFixes[I].At + 2] := (D shr 16) and $FF; JitBuf[JitFixes[I].At + 3] := D shr 24;
   end;
@@ -5492,14 +5849,25 @@ begin
     for PC := 0 to T^.CodeLen - 1 do
       WriteLn(ErrOutput, 'jitpc ', HexStr(PtrUInt(Code) + PtrUInt(JitNative[PC]), 16), ' ', PC);
   { an instruction the code only exits at has no entry: FastLoop does not go in to come straight back out }
+  { the template's table enters only at its blocks' leaders, where the code charges each block; the optimizing tier
+    (which runs uncounted only: JitBlockedNow) embeds and deopts into the baseline at any instruction, through its
+    own table of every entry }
   T^.JitComplete := True;
+  if Info <> nil then Base0 := GetMem(T^.CodeLen * SizeOf(PtrUInt)) else Base0 := nil;
   for PC := 0 to T^.CodeLen - 1 do
-    if JitTakenAt[PC] then Table[PC] := PtrUInt(Code) + PtrUInt(JitNative[PC])
+  begin
+    if JitTakenAt[PC] then
+    begin
+      if Base0 <> nil then Base0[PC] := PtrUInt(Code) + PtrUInt(JitNative[PC]);
+      if JitLeader[PC] then Table[PC] := PtrUInt(Code) + PtrUInt(JitNative[PC]) else Table[PC] := 0;
+    end
     else
     begin
+      if Base0 <> nil then Base0[PC] := 0;
       Table[PC] := 0;
       T^.JitComplete := False;
     end;
+  end;
   T^.JitTable := Table;
   T^.Jit := Code + ProlOff;
   if T^.FastCall and not T^.IsGenerator then
@@ -5511,12 +5879,26 @@ begin
   T^.JitState := 1;
   if Info <> nil then
   begin
-    Info^.BaseTable := Table;
+    Info^.BaseTable := Base0;
+    Info^.LeadTable := Table;
     T^.Opt := Info;
   end;
 end;
 
 {$I Goccia.Opt.inc}
+
+{ whether a counted run's entry or back edge at T calls XJitRun: T compiled, or its entries reach JitHot with this
+  one. A template not hot yet counts the entry here, as XJitRun would, without the call }
+function JitWorthRun(T: PFuncTemplate): Boolean; inline;
+begin
+  if T^.JitState <> 0 then Exit(T^.JitState <> 2);
+  if T^.JitCount + 1 < JitHot then
+  begin
+    Inc(T^.JitCount);
+    Exit(False);
+  end;
+  Result := True;
+end;
 
 { FastLoop's entry into frame Fr's code at PC: the PC the interpreter goes on with (compiles the template first
   when it has not been tried) }
@@ -5531,7 +5913,9 @@ begin
     if T^.JitCount < JitHot then Exit(PC);
     if GetCurrentThreadId = JitMainThread then JitCompile(T) else Exit(PC);
   end;
-  if (T^.Opt <> nil) and ((POptInfo(T^.Opt)^.Count <= 0) or (POptInfo(T^.Opt)^.Deopts > OPT_MAX_DEOPTS)) then
+  { (no region under an instruction count or a frame bound, which its code does not keep) }
+  if (T^.Opt <> nil) and ((POptInfo(T^.Opt)^.Count <= 0) or (POptInfo(T^.Opt)^.Deopts > OPT_MAX_DEOPTS)) and
+     not InstrCounted and (FrameLimitBase = FRAME_MAX) then
     OptMaybe(Fr, PC);
   if (T^.Jit = nil) or (PPtrUInt(T^.JitTable)[PC] = 0) then
   begin
@@ -5583,6 +5967,10 @@ begin
   JitFsMegaICTab := PtrInt(PtrUInt(@MegaICTab) - JitFsBase);
   JitFsInterrupt := PtrInt(PtrUInt(@Interrupt) - JitFsBase);
   JitFsGCEpoch := PtrInt(PtrUInt(@GCEpoch) - JitFsBase);
+  JitFsInstrLeft := PtrInt(PtrUInt(@InstrLeft) - JitFsBase);
+  JitFsFrameLimit := PtrInt(PtrUInt(@FrameLimit) - JitFsBase);
+  JitFsFrameLimitBase := PtrInt(PtrUInt(@FrameLimitBase) - JitFsBase);
+  JitFsInstrCounted := PtrInt(PtrUInt(@InstrCounted) - JitFsBase);
   { the code's fs-relative loads take a signed 32-bit displacement }
   if (Abs(JitFsVStack) > $7FFFFFF0) or (Abs(JitFsNurseryStart) > $7FFFFFF0) or (Abs(JitFsNurseryLimit) > $7FFFFFF0) or
      (Abs(JitFsNurseryTop) > $7FFFFFF0) or (Abs(JitFsArrayIterNext) > $7FFFFFF0) or (Abs(JitFsFrames) > $7FFFFFF0) or (Abs(JitFsFrameTop) > $7FFFFFF0) or
@@ -5590,7 +5978,8 @@ begin
      (Abs(JitFsJitDepthMax) > $7FFFFFF0) or (Abs(JitFsStackFloor) > $7FFFFFF0) or (Abs(JitFsGlobalObj) > $7FFFFFF0) or
      (Abs(JitFsGLexCells) > $7FFFFFF0) or (Abs(JitFsCurNewTarget) > $7FFFFFF0) or
      (Abs(JitFsNativeData) > $7FFFFFF0) or (Abs(JitFsNativeSelf) > $7FFFFFF0) or (Abs(JitFsMegaICTab) > $7FFFFFF0) or
-     (Abs(JitFsInterrupt) > $7FFFFFF0) or (Abs(JitFsGCEpoch) > $7FFFFFF0) then
+     (Abs(JitFsInterrupt) > $7FFFFFF0) or (Abs(JitFsGCEpoch) > $7FFFFFF0) or (Abs(JitFsInstrLeft) > $7FFFFFF0) or (Abs(JitFsInstrCounted) > $7FFFFFF0) or
+     (Abs(JitFsFrameLimit) > $7FFFFFF0) or (Abs(JitFsFrameLimitBase) > $7FFFFFF0) then
     JitEnabled := 0;
   if JitEnabled < 0 then
     if GetEnvironmentVariable('GOCCIA_JIT') = '0' then JitEnabled := 0 else JitEnabled := 1;   { on unless GOCCIA_JIT=0 }

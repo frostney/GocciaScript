@@ -4158,16 +4158,21 @@ console.log("Nesting limit...");
   // differs by build and platform; with a few re-entries of room the checked
   // passes can accept a chain that an unchecked one then runs off the end of
   // the stack. Whatever the room, the chain either evaluates or is the
-  // native-stack SyntaxError, never a crash.
+  // native-stack SyntaxError, never a crash. One function measures the depth
+  // and then descends: compiled code's native frame differs from one function
+  // to another (ADR 0276 keeps the JIT on under --max-stack), so a depth
+  // measured with another function can be out by more than the levels of
+  // room. It measures twice, the second time as the descent runs it (compiled
+  // once it is hot).
   const aboveBottom = (levels: number, expression: string): string =>
-    "let maxDepth = 0;\n" +
-    "const measure = (d) => { maxDepth = d; try { return [d + 1].map(measure)[0]; } catch (e) { return 0; } };\n" +
-    "measure(1);\n" +
-    `const target = maxDepth - ${levels};\n` +
-    "let result = \"none\";\n" +
-    "const down = (d) => { if (d >= target) { " +
+    "let maxDepth = 0;\nlet target = 0;\nlet result = \"none\";\n" +
+    "const walk = (d) => { if (target === 0) { maxDepth = d; try { return [d + 1].map(walk)[0]; } catch (e) { return 0; } } " +
+    "if (d >= target) { " +
     `try { result = String(${expression}); } catch (inner) { result = inner.constructor.name + ": " + inner.message; } ` +
-    "return 0; } return [d + 1].map(down)[0]; };\ndown(1);\nconsole.log(result);\n";
+    "return 0; } return [d + 1].map(walk)[0]; };\n" +
+    "walk(1);\nwalk(1);\n" +
+    `target = maxDepth - ${levels};\n` +
+    "walk(1);\nconsole.log(result);\n";
   for (const [desc, expression, args] of lowStackCases.slice(2)) {
     for (const levels of [2, 4, 16]) {
       const res = runLoaderJson(aboveBottom(levels, expression), [...LOW_STACK_ARGS, ...args], { timeout: 60000 });
