@@ -18,12 +18,22 @@ program TestDeadlineEndTest;
   deadline again fires into the next test.
 
   A fire that is under way. The other place the system can suspend the timer thread is after it has found its
-  deadline unchanged and before its stores. There it has the timer's claim, and a move of the deadline waits for
-  the claim, so the stores are made before the move returns and the clear after the move takes them. Every timer
-  thread keeps the claim that long before its stores (LimitTimerKeepsClaimMs), and the first test ends meanwhile, in
-  a file with a deadline. An engine whose move does not wait for the claim, or whose timer thread does not take it,
-  clears first and gets the fire in the next test. In every case the next test waits until the timer thread is past
-  its stores before it does anything, so a fire that is still to come lands in it.
+  deadline unchanged and before its stores. There it holds the timer's lock, and a move of the deadline waits for
+  the lock, so the stores are made before the move and the clear that goes with the move takes them. Every timer
+  thread keeps the lock, before its stores, until a move waits for it (LimitTimerKeepsLockMs), and the first test
+  ends meanwhile, in a file with a deadline: the move that ends the test's deadline must be counted as one that
+  waited (LimitTimerMoveWaits). An engine whose move does not wait for the lock, or whose timer thread does not take
+  it, clears first and gets the fire in the next test. In every case the next test waits until the timer thread is
+  past its stores before it does anything, so a fire that is still to come lands in it.
+
+  A fire of the file's deadline. When a test's deadline ends, the file's deadline is back in force, and its fire must
+  not be lost to the clear that ends the test's. The system can suspend the engine's thread right after it has moved
+  the timer back to the file's deadline, and the timer thread then fires that deadline before the engine's thread
+  runs again. The first test's body makes the engine's thread wait exactly there, after the move, until the timer
+  thread has fired the deadline it moved to (LimitTimerMoveAwaitsFireMs). The file must then end as a run timeout
+  and the next test must not run: an engine that clears after the move, as a step of its own, clears the file's
+  fire, which is never made again, and runs the next test. Checked for a body that returns and for one its own
+  deadline ends.
 
   A memory refusal that is waiting. A collection that leaves the heap over the memory limit makes the next back edge
   or call throw a RangeError, and it asks for that through the interrupt a timer's fire sets. A describe callback
@@ -49,9 +59,14 @@ const
   TEST_TIMEOUT_MS = 500;
   { how long a body waits for the timer thread to hold its fire: its deadline, and a wide margin for a busy machine }
   HOLD_WAIT_MS = 20000;
-  { how long a timer thread keeps the claim before its stores: time for the first test to end and, in an engine that
-    does not wait for the claim, for the clear to come before the stores }
-  KEEP_CLAIM_MS = 200;
+  { the longest a timer thread keeps the lock when no move comes to wait for it: half of that, so that with an engine
+    whose move never waits the stores are made while the next test still waits for them }
+  KEEP_LOCK_MAX_MS = HOLD_WAIT_MS div 2;
+  { a file deadline that comes while the engine's thread waits after the move that ends the first test's deadline,
+    and the test's own deadline, which is sooner: both long enough for the file to load and the first body to start
+    on a busy machine }
+  RESTORED_FILE_MS = 1500;
+  RESTORED_TEST_MS = 750;
   THROWN = 'thrown by the test';
   { the describe callback's deadline, which it does not reach }
   DESCRIBE_TIMEOUT_MS = 60000;
@@ -61,9 +76,14 @@ const
   REFUSAL_ARRAYS = 60;
   REFUSAL_OBJECTS = 2000;
 
+type
+  TBodyEnd = (beReturns, beTimesOut);
+
 var
   { the bodies that returned from untilTimerHolds with the timer thread holding its fire, and those that gave up }
   HeldCount, GaveUpCount: Integer;
+  { the bodies that asked for the wait after the next move, and the second tests that ran }
+  AwaitCount, SecondRanCount: Integer;
   Failures: string;
 
 { untilTimerHolds(): returns once the timer thread of the test's deadline is due and holding its fire }
@@ -97,17 +117,36 @@ begin
   Result := True;
 end;
 
+{ awaitFireAfterMove(): the engine's thread waits after its next move of the timer's deadline until the timer thread
+  has fired the deadline it moved to }
+function AwaitFireAfterMove(AArgs: PValue; AArgc: Integer; var AValue: TValue): Boolean;
+begin
+  LimitTimerMoveAwaitsFireMs := HOLD_WAIT_MS;
+  Inc(AwaitCount);
+  AValue := VUndefined;
+  Result := True;
+end;
+
+{ secondTestRan(): the test after the first one ran }
+function SecondTestRan(AArgs: PValue; AArgc: Integer; var AValue: TValue): Boolean;
+begin
+  Inc(SecondRanCount);
+  AValue := VUndefined;
+  Result := True;
+end;
+
 { One file on its own engine: a test whose body ends after its deadline came and before its timer fired, by
   returning or (AThrows) by throwing, then a test that waits for the timer thread to be past its stores. The timer
-  thread holds its fire until it is stopped or moved, or (AKeepsClaim) keeps the claim before its stores. What went
-  wrong, or '' }
-function LateFire(AThrows: Boolean; AFileTimeoutMs: Int64; AKeepsClaim: Boolean): string;
+  thread holds its fire until it is stopped or moved, or (AKeepsLock) keeps the lock before its stores until a move
+  waits for it. What went wrong, or '' }
+function LateFire(AThrows: Boolean; AFileTimeoutMs: Int64; AKeepsLock: Boolean): string;
 var
   Engine: TGocciaEngine;
   RunResult: TGocciaRunResult;
   ErrorText, Json, Err, LateTest: UnicodeString;
   Aborted: TGocciaAbort;
   Got: string;
+  MoveWaits: LongInt;
 begin
   Result := '';
   HeldCount := 0;
@@ -115,11 +154,12 @@ begin
   Engine := nil;
   TestTimeoutMs := TEST_TIMEOUT_MS;
   { before the engine starts: what every timer thread of this process does at its fire }
-  LimitTimerHoldsFire := not AKeepsClaim;
-  if AKeepsClaim then
-    LimitTimerKeepsClaimMs := KEEP_CLAIM_MS
+  LimitTimerHoldsFire := not AKeepsLock;
+  if AKeepsLock then
+    LimitTimerKeepsLockMs := KEEP_LOCK_MAX_MS
   else
-    LimitTimerKeepsClaimMs := 0;
+    LimitTimerKeepsLockMs := 0;
+  MoveWaits := LimitTimerMoveWaits;
   try
     Engine := TGocciaEngine.Create;
     Engine.TestMode := True;
@@ -143,13 +183,16 @@ begin
     Err := '';
     Aborted := gaNone;
     Engine.RunTests(Json, Err, Aborted);
-    Got := Format('aborted=%d, %d bodies saw the timer hold and %d gave up, results %s %s',
-      [Ord(Aborted), HeldCount, GaveUpCount, string(Json), string(Err)]);
+    Got := Format('aborted=%d, %d bodies saw the timer hold and %d gave up, %d moves waited for the lock, ' +
+      'results %s %s', [Ord(Aborted), HeldCount, GaveUpCount, LimitTimerMoveWaits - MoveWaits, string(Json),
+      string(Err)]);
     if Aborted <> gaNone then
       Result := 'a fire after the test''s body ended should not end the run: ' + Got
     else if (HeldCount <> 1) or (GaveUpCount <> 0) then
       Result := 'the timer thread should hold its fire in the first test (a build without threads has no timer ' +
         'thread): ' + Got
+    else if AKeepsLock and (LimitTimerMoveWaits - MoveWaits <> 1) then
+      Result := 'the move that ends the first test''s deadline, and no other, should wait for the lock: ' + Got
     else if Pos('TIMEOUT after', Json) > 0 then
       Result := 'no test should fail as a timeout: ' + Got
     else if AThrows and ((Pos('"passed":1', Json) = 0) or (Pos('"failed":1', Json) = 0) or
@@ -161,7 +204,60 @@ begin
     TestTimeoutMs := 0;
     Engine.Free;
     LimitTimerHoldsFire := False;
-    LimitTimerKeepsClaimMs := 0;
+    LimitTimerKeepsLockMs := 0;
+  end;
+end;
+
+{ One file on its own engine, under a deadline for the file and a sooner one for each test: a test whose body makes
+  the engine's thread wait, after the move that ends the test's deadline, until the timer thread has fired the
+  file's deadline; then a test that must not run. The first body returns, or (beTimesOut) loops until its own
+  deadline ends it. What went wrong, or '' }
+function RestoredFire(AEnd: TBodyEnd): string;
+var
+  Engine: TGocciaEngine;
+  RunResult: TGocciaRunResult;
+  ErrorText, Json, Err, FirstTest: UnicodeString;
+  Aborted: TGocciaAbort;
+  Got: string;
+begin
+  Result := '';
+  AwaitCount := 0;
+  SecondRanCount := 0;
+  Engine := nil;
+  TestTimeoutMs := RESTORED_TEST_MS;
+  try
+    Engine := TGocciaEngine.Create;
+    Engine.TestMode := True;
+    Engine.TimeoutMs := RESTORED_FILE_MS;
+    if not Engine.PrepareHost(ErrorText) then Exit('host setup: ' + string(ErrorText));
+    if not InstallTestingAPI(ErrorText) then Exit('testing API: ' + string(ErrorText));
+    DefineNative(GlobalObj, 'awaitFireAfterMove', @AwaitFireAfterMove, 0);
+    DefineNative(GlobalObj, 'secondTestRan', @SecondTestRan, 0);
+    if AEnd = beTimesOut then
+      { a billion steps, which the test's deadline ends long before }
+      FirstTest := 'test("is ended by its own deadline", () => { awaitFireAfterMove(); ' +
+        'const a = new Array(1000).fill(0); let n = 0; for (const i of a) for (const j of a) for (const k of a) ' +
+        'n += 1; });'
+    else
+      FirstTest := 'test("returns before its deadline", () => { awaitFireAfterMove(); });';
+    RunResult := Engine.Run('restored-fire.test.js',
+      FirstTest + 'test("the next test", () => { secondTestRan(); });');
+    if not RunResult.Ok then Exit('the test file did not load: ' + string(RunResult.ErrorMessage));
+    Json := '';
+    Err := '';
+    Aborted := gaNone;
+    Engine.RunTests(Json, Err, Aborted);
+    Got := Format('aborted=%d, %d bodies asked for the wait, the next test ran %d times, results %s %s',
+      [Ord(Aborted), AwaitCount, SecondRanCount, string(Json), string(Err)]);
+    if AwaitCount <> 1 then
+      Result := 'the first test''s body should run once, before the file''s deadline: ' + Got
+    else if (Aborted <> gaTimeout) or (SecondRanCount <> 0) then
+      Result := 'the file''s deadline, fired right after the test''s deadline ended, should end the run as a ' +
+        'timeout before the next test: ' + Got;
+  finally
+    TestTimeoutMs := 0;
+    Engine.Free;
+    LimitTimerMoveAwaitsFireMs := 0;
   end;
 end;
 
@@ -218,6 +314,8 @@ begin
     Check('a body that throws, a file deadline of a minute', LateFire(True, 60000, False));
     Check('a body that returns as its timer fires, a file deadline of a minute', LateFire(False, 60000, True));
     Check('a body that throws as its timer fires, a file deadline of a minute', LateFire(True, 60000, True));
+    Check('the file''s deadline fires right after a test that returned', RestoredFire(beReturns));
+    Check('the file''s deadline fires right after a test its own deadline ended', RestoredFire(beTimesOut));
     Check('a memory refusal waiting when a describe callback''s deadline ends', WaitingRefusal);
     if Failures <> '' then
       raise Exception.Create(Failures);

@@ -1,4 +1,4 @@
-# A test's deadline ends at its timer first, and a moved deadline is never fired
+# A test's deadline ends in one step with its timer, and a moved deadline is never fired
 
 **Date:** 2026-12-20
 **Area:** `engine`, `testing`
@@ -57,7 +57,6 @@ five times with each engine turn about (the runner's test duration):
 |---|---|
 | the old code | 225 to 246 ms |
 | the first version | 1,007 to 1,088 ms, 40 µs more for each test |
-| this change | 231 to 240 ms |
 
 The whole suite under the same two deadlines took 2% to 36% longer with the first version than with the old code in
 six alternating pairs of runs (the runner's summed test duration, 40.6 to 55.3 s with the old code).
@@ -73,57 +72,85 @@ later collection over the limit asks for nothing.
 
 ## Decision
 
-- **The timer first, then the clear, on every path.** Whenever the body ran under a deadline of its own, the native
-  ends that deadline at the timer and only then clears a timeout's abort (`ClearTimeoutAbort`), in one routine that
-  the three paths share. A file with no deadline has the timer thread stopped and joined (`LimitsDropTimer`), as
-  before. A file with a deadline has the timer moved to what is left of it (`LimitsSetDeadline`), as before, and the
-  move now ends the old deadline for good.
-- **A moved deadline is never fired.** The timer thread makes its stores only with the timer's claim taken, and only
-  for a deadline it then finds unchanged. The engine's thread writes a new deadline with the same claim taken
-  (`MoveLimitTimer`). So once a move returns, a fire for the old deadline has either landed, and the clear that
-  follows takes it, or will not be made, however late the timer thread runs. The claim is held for three stores by
-  the timer thread and for one by the engine's. Every move goes through it: a test's deadline starting and ending,
-  and a suspended deadline (`LimitsSuspend`, `LimitsResume`).
+- **The deadline ends with its timer, on every path.** Whenever the body ran under a deadline of its own, the native
+  ends that deadline in one routine that the three paths share. A file with no deadline has the timer thread stopped
+  and joined (`LimitsDropTimer`), as before, and a timeout's abort is cleared only after that (`ClearTimeoutAbort`).
+  A file with a deadline has the timer moved back to what is left of it and the abort cleared in one step
+  (`LimitsRestoreDeadline`), which the timer thread cannot fire into.
+- **A moved deadline is never fired, and the fire of the deadline it moved to is never lost.** The timer has a lock,
+  a critical section. The timer thread makes its stores only with the lock held, and only for a deadline it then
+  finds unchanged. The engine's thread writes a new deadline with the lock held (`MoveLimitTimer`), and where the
+  move ends a test's deadline it clears the timeout's abort before it lets the lock go. So a fire for the test's
+  deadline has either landed before the move, and is cleared with the abort, or will never be made, however late
+  the timer thread runs. And a fire for the file's deadline waits for the lock, so it comes after the clear.
+  Clearing after the move, as a step of its own, would lose that fire: the timer thread can fire the file's deadline
+  between the two, the clear takes the fire, and the thread fires a deadline once. Every move goes through the lock:
+  a test's deadline starting and ending, and a suspended deadline (`LimitsSuspend`, `LimitsResume`). The timer
+  thread holds it for three stores.
+- **A lock, not a flag.** A flag that each thread takes and gives back with interlocked operations is cheaper, 2 ns
+  for a move that finds it free against 8 ns for the lock (20 million moves of each, on the machine above). But it
+  orders nothing on arm64: the compiler's interlocked exchange and compare-and-exchange are a plain `swp` and `cas`
+  there, so the timer thread could take the flag after a move gave it back and still read the deadline from before
+  the move. With the barriers that needs, the flag takes 5 ns. The lock orders the deadline, the stores and the clear
+  on every target, with no argument to make for each processor.
+- **`Interrupt` before the frame bound, with a barrier.** The timer thread sets `Interrupt` and then drops the frame
+  bound, so that a call which finds the frame bound at 0 also finds `Interrupt` set and ends the run, where it would
+  otherwise throw a `RangeError` the script can catch. The exchange that sets `Interrupt` orders nothing after it on
+  arm64, so the thread now makes a write barrier between its two stores: the counterpart of the read barrier a call
+  makes between its two reads (`XFrameOverflow`).
 - **A waiting memory refusal keeps the interrupt.** `ClearTimeoutAbort` ends the abort and leaves `Interrupt` and the
   frame bound set while a memory refusal waits. The refusal's delivery at the next back edge or call resets both
   (`DeliverMemoryRefusal`), and with them a fire that landed before the timer was stopped or moved.
-- **Two more settings for tests.** They put the timer thread at the two places where the system can suspend it
-  between its look at the clock and its stores. `LimitTimerHoldsFire` (`Goccia.VM`) makes every timer thread whose
-  deadline has come wait until it is stopped or its deadline moves before it goes on: the latest a thread can get to
-  its look at the deadline. `LimitTimerKeepsClaimMs` makes a thread that has taken the claim and found its deadline
-  unchanged keep the claim that long before its stores. `LimitTimerHolding` is 1 or 2 while a thread is at either
-  place and 0 once it is past its stores, made or not, so a test's body can end at that moment and the next test can
-  wait for the thread. They are set as `LimitTimerHoldBackMs` is
+- **Settings for tests.** Three settings in `Goccia.VM` put a thread where the system can suspend it.
+  `LimitTimerHoldsFire` makes every timer thread whose deadline has come wait until it is stopped or its deadline
+  moves before it goes on: the latest a thread can get to its look at the deadline. `LimitTimerKeepsLockMs` makes a
+  timer thread that holds the lock and has found its deadline unchanged keep the lock, before its stores, until a
+  move waits for it, and at most that many milliseconds; `LimitTimerMoveWaits` counts the moves that found the lock
+  held. `LimitTimerHolding` is 1 or 2 while a timer thread is at either place and 0 once it is past its stores, made
+  or not, so a test's body can end at that moment and the next test can wait for the thread.
+  `LimitTimerMoveAwaitsFireMs` makes the engine's thread wait after a move, the lock given back, until the timer
+  thread has fired the deadline it moved to, and at most that many milliseconds. They are set as
+  `LimitTimerHoldBackMs` is
   ([ADR 0281](0281-the-engine-thread-fires-a-passed-deadline-where-it-reads-the-clock.md#decision)): by a host's own
-  code before any engine starts, and by nothing on a command line or in the process environment. A host without
-  threads has no timer thread and ignores them.
+  code, and by nothing on a command line or in the process environment. A host without threads has no timer thread
+  and ignores them.
 
 ## Consequences
 
 - A deadline's fire does not outlive its test. `scripts/engine/test-deadline-end-test.pas` runs the four cases above
   with the timer thread held until it is stopped or moved, and the two with a file deadline again with the thread
-  keeping the claim before its stores. In each, the next test waits until the thread is past its stores, and must
-  then run and pass. An engine with one part of the decision taken out fails these cases:
+  keeping the lock before its stores until the move that ends the test's deadline waits for it. In each, the next
+  test waits until the thread is past its stores, and must then run and pass.
+- A file's deadline that fires as a test's deadline ends still ends the file. The same test makes the engine's
+  thread wait, right after the move back to the file's deadline, until the timer thread has fired that deadline:
+  after a body that returns, and after one its own deadline ended. The file must end as a run timeout, and the next
+  test must not run.
+- An engine with one part of the decision taken out fails these cases:
 
   | Taken out | Cases that fail |
   |---|---|
-  | the native ends the timer before it clears | the two without a file deadline, and the two with the claim kept |
+  | the native ends the timer before it clears | the two without a file deadline, and the two with the lock kept |
   | the timer thread looks at the deadline again | the two with a file deadline and the thread held |
-  | a move waits for the claim | the two with the claim kept |
-  | the timer thread takes the claim | the two with the claim kept |
+  | a move waits for the lock | the two with the lock kept |
+  | the timer thread takes the lock | the two with the lock kept |
+  | the clear is part of the move back to the file's deadline | the two where the file's deadline fires right after the test's ends |
 
+  No test shows the write barrier between the timer thread's two stores. The order it gives is the processor's to
+  keep, and was read from the compiled code: `swp`, a call of the barrier (`dmb ishst`), then the store.
 - The same test keeps more than a memory limit of 8 MiB in a describe callback that takes no back edge and makes no
   call, then throws a number, under a describe deadline. The file must fail to load with the memory limit's error.
   With `ClearTimeoutAbort` as it was, the file loads.
-- No path stops or starts a thread that did not before. A move takes two interlocked operations more than it did,
-  which the table above does not show. The whole suite took 45.1 to 53.0 s with this change and 43.8 to 55.3 s with
-  the old code in three alternating rounds, where runs of one engine differ by more than the two engines do.
+- No path stops or starts a thread that did not before. A move takes the timer's lock, 8 ns when it is free, and a
+  test makes two moves. The file of 20,000 tests takes as long as with the old code: in 27 pairs of runs turn about,
+  on the same machine while other work ran on it, 292 to 875 ms (median 598) with this change and 301 to 968 ms
+  (median 607) with the old code, this change the slower of the pair in 13. The first version took 2,445 to 5,618 ms
+  in seven runs beside them.
 - A file with no deadline still gets a timer thread for each test, as before: the same 20,000 tests under
-  `--timeout=0 --test-timeout=30000` took 1,214 to 1,296 ms with the old code and with this change. The test
-  runner gives a file 30 s unless `--timeout` says otherwise, so only `--timeout=0` and an embedder's engine with
-  no `TimeoutMs` run that way.
+  `--timeout=0 --test-timeout=30000` took 2,460 to 6,811 ms (median 4,350) in 12 runs, and 3,723 to 4,672 ms (median
+  4,293) with the old code, turn about on the same busy machine. The test runner gives a file 30 s unless `--timeout`
+  says otherwise, so only `--timeout=0` and an embedder's engine with no `TimeoutMs` run that way.
 - The timer thread no longer acts on its first read of the deadline alone. That read is two loads on a 32-bit
   target, where it can mix the halves of two deadlines
   ([#3024](https://github.com/frostney/GocciaScript/issues/3024), from reading the code; not reproduced): the thread
-  now reads the deadline again with the claim taken, where the engine's thread does not write it, and is woken after
+  now reads the deadline again with the lock held, where the engine's thread does not write it, and is woken after
   every move.

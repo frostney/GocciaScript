@@ -4189,14 +4189,21 @@ function Test_CallWithin(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Ms, Outer, Elapsed: Int64; NoOuter, Binding, Ok: Boolean; Start: QWord; R, E: TValue; Status: UnicodeString;
   Mark: Integer; TaskMark: Int64; HostMark: QWord; Work: TEmbedderWork;
 
-  { the body's own deadline ends, however the body did: its timer first, stopped, or moved to what is left of the
-    file's deadline, and only then a timeout's abort. The timer's thread can fire until the stop or the move, and a
-    fire after the clear would end what runs next (ADR 0285) }
+  { the body's own deadline ends, however the body did. With no file deadline its timer is stopped first and a
+    timeout's abort cleared after: the timer's thread can fire until the stop, and a fire after the clear would end
+    what runs next. With a file deadline the timer goes back to what is left of it and the abort is cleared in one
+    step with that move, so neither a fire of the test's deadline outlives the clear nor a fire of the file's is
+    lost to it (ADR 0285) }
   procedure EndOwnDeadline;
   begin
     if not Binding then Exit;
-    if NoOuter then LimitsDropTimer else LimitsSetDeadline(Outer - Elapsed);
-    ClearTimeoutAbort;
+    if NoOuter then
+    begin
+      LimitsDropTimer;
+      ClearTimeoutAbort;
+    end
+    else
+      LimitsRestoreDeadline(Outer - Elapsed);
   end;
 
 begin

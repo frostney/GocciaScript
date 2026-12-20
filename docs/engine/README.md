@@ -389,16 +389,20 @@ engine-independent `Goccia.Builtins.Testing.Snapshots` state and the runner's `G
 (the `.snap` file, inline edits written back once every file has run, `-u`, CI detection). The file's `--timeout`
 covers its suites (`TGocciaEngine.RunTests`); `--test-timeout` runs each test body, and the work it waits for, inside
 a native (`callWithin`) under a deadline of its own, so a test that runs out fails with `TIMEOUT after Nms` and the
-next one runs. However the body ends, the native ends that deadline at its timer before it clears a timeout's abort:
-the timer thread is stopped, or in a file with a deadline moved to what is left of it. The thread can otherwise fire
-late, and a fire after the clear would end the next test and the file with it. A moved deadline is never fired: the
-thread makes its stores only for a deadline it finds unchanged with the timer's claim taken, and a move takes the
-same claim (`MoveLimitTimer` in `Goccia.VM`,
-[ADR 0285](../adr/0285-a-test-s-deadline-ends-by-stopping-its-timer-before-its-abort-is-cleared.md)). The clear
-leaves the interrupt set while a memory refusal still waits for its back edge or call.
-`scripts/engine/test-deadline-end-test.pas` checks all three, the first two with every timer thread waiting until it
-is stopped or moved before it goes on to its stores, or keeping the claim before them (`LimitTimerHoldsFire` and
-`LimitTimerKeepsClaimMs` in `Goccia.VM`, settings for tests like `LimitTimerHoldBackMs`).
+next one runs. However the body ends, the native ends that deadline with its timer. In a file with no deadline the
+timer thread is stopped before a timeout's abort is cleared: the thread can otherwise fire late, and a fire after
+the clear would end the next test and the file with it. In a file with a deadline the timer is moved back to what
+is left of it and the abort is cleared in the same step (`LimitsRestoreDeadline` in `Goccia.VM`). A moved deadline
+is never fired: the thread makes its stores only for a deadline it finds unchanged with the timer's lock held, and
+a move holds the same lock (`MoveLimitTimer`,
+[ADR 0285](../adr/0285-a-test-s-deadline-ends-by-stopping-its-timer-before-its-abort-is-cleared.md)). The clear is
+made under that lock too, so a fire of the file's deadline comes after it and is not lost to it. The clear leaves
+the interrupt set while a memory refusal still waits for its back edge or call.
+`scripts/engine/test-deadline-end-test.pas` checks each of these with a thread put where the system can suspend it:
+every timer thread waiting until it is stopped or moved before it goes on to its stores, or keeping the lock before
+them until a move waits for it, and the engine's thread waiting after a move until the timer thread has fired
+(`LimitTimerHoldsFire`, `LimitTimerKeepsLockMs` and `LimitTimerMoveAwaitsFireMs`, settings for tests like
+`LimitTimerHoldBackMs`).
 Host work is attributed as the old library does: a rejection or a throwing job a describe body, hook
 or test left fails that unit (`Goccia.Promise` rejection marks, recorded job errors), a failed hook gives up the timers
 and jobs it left, and work left after the last test still runs: an exception it throws or a rejection it leaves fails
