@@ -141,9 +141,9 @@
   // ": " and its message when it has one (as Vitest joins them), with no stack, then in braces what else the
   // library's equality compares: a name or message that is not a string (the name then reads Error), the own
   // enumerable properties, and an own cause or errors that is not enumerable, labelled as console.log labels them.
-  // Those four are read through tryGet: a getter that throws leaves its part out, so printing a failed assertion
-  // never raises. On one line, as the display form prints every value (only an error's stack spreads the console
-  // form over several)
+  // Those four are read through tryGet: a getter that throws leaves its part out, so none of them turns a failed
+  // assertion into a raised error. On one line, as the display form prints every value (only an error's stack
+  // spreads the console form over several)
   function displayError(e, depth) {
     const name = tryGet(e, 'name'), message = tryGet(e, 'message');
     const n = typeof name === 'string' ? name : 'Error', m = typeof message === 'string' ? message : '';
