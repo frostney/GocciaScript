@@ -15714,6 +15714,14 @@ end;
 // continue, and a '/', which reads as a regular expression or a division by
 // the goal the substitution is scanned under (SkipTemplateLiteral scans it
 // operand-aware; this look has no operand state to do that by).
+//
+// Only a scanner outside a look for a head asks (StepTypeScannerToken): such a
+// look skips a template in the head whole and leaves its substitutions to the
+// scanner that asked for the head, so that each template is read here once. A
+// head in a substitution is still looked for from here, and that look skips
+// the templates inside the head, so a nest of templates, each in the head of
+// the one around it, costs work that grows with the square of its depth, which
+// the limit on nesting bounds.
 function TGocciaParser.ReadsTemplateTypeSubstitutions: Boolean;
 var
   TemplateIndex: Integer;
@@ -15814,8 +15822,13 @@ begin
 
   if TokenType in [gttTemplate, gttTemplateHead] then
   begin
+    // A head look skips a template whole: it only needs the head's own end,
+    // and the scanner that asked steps the template itself afterwards. Were
+    // the look to read it too, each failed head in a nest of templates would
+    // read the templates inside it twice, doubling the work at every level.
     if not ((ALeftShift = tlsrGenericFunctionType) and
             (TokenType = gttTemplateHead) and
+            (FGenericFunctionTypeHeadDepth = 0) and
             ReadsTemplateTypeSubstitutions) then
       SkipTemplateLiteral;
     AStack.LastClosedTypeArguments := False;

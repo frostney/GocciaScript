@@ -49,8 +49,11 @@ drops the record with them. A head read once is not read again.
 - **Where it holds.** In annotations, in type parameter lists, in the type arguments nested in those of an `extends` or
   `implements` clause, in a function signature skipped under `--warning-unsupported-features`, and in the substitutions
   of a template literal type (read in place by `ReadsTemplateTypeSubstitutions`; one that holds a `/` is skipped whole
-  as before). A declaration the parser erases without reading a type, such as a type alias or an interface, records
-  nothing; the type range reader decides there from the tokens, by the same head.
+  as before). Only a scanner outside a look for a head reads a template that way. The look itself skips a template in
+  the head whole and leaves its substitutions to the scanner that asked: a look that read them too would read the
+  templates inside a head without `=>` twice, once in the look and once after it, and a nest of such templates would
+  double the work at each level. A declaration the parser erases without reading a type, such as a type alias or an
+  interface, records nothing; the type range reader decides there from the tokens, by the same head.
 - **Where it does not.** The name of a class or an interface and the names in its `extends` and `implements` lists take
   their type arguments from a `<` alone. The type arguments of a call or of `new` do not read the form: there the
   `<<` is still the shift operator.
@@ -71,6 +74,9 @@ Not chosen:
 - [ADR 0079](0079-keep-speculatively-scanned-tokens.md) called memoising the result of a probe out of scope. This
   stores one: a yes is kept on the tokens, so no pass reads the same head twice. A no is not kept, which is why the
   nesting is bounded.
+- Templates nested in heads are not bounded by that limit of 32, only by the parser's limit on nesting. The look for
+  each head skips the templates inside it, so a nest of templates, each in the head of the one around it, costs work
+  that grows with the square of its depth.
 - A `<<` where no head follows keeps the message `"<<" is not valid type syntax`, except where the look stopped at the
   limit of 32 nested heads. A type that is erased whole (a type alias, an interface, a `declare` declaration) is not
   checked, as before, so `type F = Array<<T>>;` runs.
