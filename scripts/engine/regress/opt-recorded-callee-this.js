@@ -1,4 +1,3 @@
-// goccia-flags: --compat-non-strict-mode
 // a template's own call whose inline guard failed on its callee's template: the region's dispatch inlines the
 // callees its guards recorded, each behind a test of its template. A sloppy-mode function that reads its this,
 // called with none, has the global object for it: a recorded callee like that is never inlined (the inlined code

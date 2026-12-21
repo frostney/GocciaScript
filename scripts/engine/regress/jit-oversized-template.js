@@ -1,4 +1,3 @@
-// goccia-flags: --unsafe-function-constructor
 // a template whose baseline code would pass the JIT's code size limit (a long run-once initializer: a large array
 // literal, here with a numeric loop so the optimizing tier's state is set up too) stays interpreted once its
 // compilation stops at the limit: its calls give the same results, and templates compiled after it run compiled
