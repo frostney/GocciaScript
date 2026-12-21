@@ -4606,8 +4606,12 @@ console.log("A generic function type as the first type argument...");
   // generic-function-type-first-type-argument.ts has the forms that run). It is
   // read that way only on the line of a type name that takes type arguments,
   // and only where the head of a generic function type follows: the type
-  // parameters, their '>', a parenthesized parameter list and '=>'. Every other
-  // '<<' in a type is reported at the '<<', as before.
+  // parameters, their '>', a parenthesized parameter list and '=>'. Where a type
+  // is checked (an annotation of a variable, a parameter, a return type or a
+  // field, and the type parameters of a generic arrow function), every other
+  // '<<' is reported at the '<<', as before. A type that is erased whole is not
+  // checked: `type F = Array<<T>>;` and `declare let d: A << B;` run. The same
+  // holds for the type parameters of a class, an interface and a type alias.
   const notTypeSyntax = '"<<" is not valid type syntax';
   const fn = "<T>(x: T) => T>";
   const nested = (depth: number): string => {
