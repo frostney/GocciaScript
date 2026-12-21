@@ -82,6 +82,25 @@ describe("ast.parse type-level declarations under ASI", () => {
     expect(declaration.kind).toBe("VariableDeclaration");
   });
 
+  test("a default-exported interface keeps its kind wherever its name is", () => {
+    const declarations = [
+      "export default interface I {}",
+      "export default interface\nJ {}",
+      "export default\ninterface\nK\n{}",
+      "export default interface /* a comment that\nholds a line break */ L {}",
+    ];
+
+    for (const declaration of declarations) {
+      const source = declaration + "\nconst value = 1\n";
+      const nodes = parse(source).root.children;
+
+      expect(nodes.map((node) => [node.kind, node.typeOnly, source.slice(node.start, node.end)])).toEqual([
+        ["ExportInterfaceDeclaration", true, declaration],
+        ["VariableDeclaration", undefined, "const value = 1"],
+      ]);
+    }
+  });
+
   test("the semicolon-less type-only module forms report their specifiers and module path", () => {
     const lines = [
       'import type { A, B } from "./a.ts"',

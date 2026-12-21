@@ -3178,6 +3178,211 @@ console.log("interface or type before a line break under ASI...");
   }
 }
 
+// -- export default interface (#3072) -------------------------------------------
+
+console.log("export default interface...");
+{
+  // After `export default`, `interface` begins a declaration when a name
+  // follows it, on its line or a later one, with and without ASI, and the
+  // declaration goes on after the name: with type parameters, `extends` or
+  // its body, as in TypeScript. It is erased as `export interface` is and
+  // gives the module no default export. Anything else after
+  // `export default interface` is refused at `interface`, a reserved word in
+  // a module (ES2026 §12.7.2), so nothing after it is erased: not the
+  // statements up to the next brace, and not the block they end at.
+  // More declarations that run, and what an importing module sees, are in
+  // export-default-interface.ts under tests/language/types-as-comments and
+  // under tests/language/asi.
+  const reservedWord =
+    "Strict mode code must not use reserved word 'interface' as an identifier";
+  const defaultExportEnd = 'Expected ";" after default export';
+  const nested = "An export declaration may only appear at the top level of a module";
+  const after = 'console.log("after");\n';
+  const block = `{ console.log("in block"); }\n${after}`;
+
+  // Each is refused at its `interface`, in column 16 of the line given.
+  const noDeclaration = [
+    // No name where one belongs.
+    { desc: "no name before a body", source: `export default interface {}\n${after}`, line: 1 },
+    { desc: "no name before a semicolon", source: `export default interface;\n${after}`, line: 1 },
+    { desc: "no name before an operator", source: `export default interface + 1;\n${after}`, line: 1 },
+    { desc: "no name before type parameters", source: `export default interface <T> {}\n${after}`, line: 1 },
+    {
+      desc: "no name before extends",
+      source: `interface A {}\nexport default interface extends A {}\n${after}`,
+      line: 2,
+    },
+    { desc: "no name before a block on the next line", source: `export default interface\n${block}`, line: 1 },
+    { desc: "no name as the last tokens of the file", source: "export default interface", line: 1 },
+    // A reserved word and a string name nothing.
+    { desc: "a reserved word where the name belongs", source: `export default interface class {}\n${after}`, line: 1 },
+    { desc: "enum where the name belongs", source: `export default interface enum {}\n${after}`, line: 1 },
+    { desc: "a string where the name belongs", source: `export default interface "D" {}\n${after}`, line: 1 },
+    // A name the declaration does not go on after. Read as a name alone, it
+    // would take the statements after it up to the next block for its head.
+    { desc: "a name before a semicolon", source: `export default interface D;\n${block}`, line: 1 },
+    { desc: "a name before a statement on the next line", source: `export default interface D\n${after}{ }\n`, line: 1 },
+    {
+      desc: "a statement on the next line where the name belongs",
+      source: `export default interface\n${after}{ }\n`,
+      line: 1,
+    },
+    { desc: "a name as the last token of the file", source: "export default interface D", line: 1 },
+    { desc: "a name before an equals sign", source: `export default interface D = {};\n${after}`, line: 1 },
+    { desc: "a name before a parameter list", source: `export default interface D() {}\n${after}`, line: 1 },
+    {
+      desc: "a name before implements",
+      source: `interface A {}\nexport default interface D implements A {}\n${after}`,
+      line: 2,
+    },
+    { desc: "the name as before a type", source: `export default interface as number;\n${after}`, line: 1 },
+    // Type parameters the declaration does not go on after, and a `<` that
+    // opens none.
+    { desc: "type parameters before a semicolon", source: `export default interface D<T>;\n${block}`, line: 1 },
+    {
+      desc: "type parameters before a parameter list",
+      source: `export default interface D<T>(a: T) {}\n${after}`,
+      line: 1,
+    },
+    { desc: "a less-than sign that opens no list", source: `export default interface D < 1;\n${block}`, line: 1 },
+    { desc: "a list that starts with a number", source: `export default interface D<1> {}\n${after}`, line: 1 },
+    { desc: "type parameters that do not close", source: `export default interface D<T {}\n${after}`, line: 1 },
+    // Written with an escape, `interface` is not the keyword.
+    { desc: "interface written with an escape", source: `export default \\u0069nterface D {}\n${after}`, line: 1 },
+  ] as const;
+
+  // What is refused elsewhere: a modifier or a decorator before `interface`,
+  // which only a class takes after `export default`; the declaration inside a
+  // statement, refused at its `export` as `export interface` is; a body that
+  // does not close; and the other declarations TypeScript has no default
+  // export of, with `export default declare`.
+  const refusedElsewhere = [
+    {
+      desc: "abstract before interface",
+      source: `export default abstract interface D {}\n${after}`,
+      message: defaultExportEnd,
+      line: 1,
+      column: 25,
+    },
+    {
+      desc: "declare before interface",
+      source: `export default declare interface D {}\n${after}`,
+      message: defaultExportEnd,
+      line: 1,
+      column: 24,
+    },
+    {
+      desc: "async before interface",
+      source: `export default async interface D {}\n${after}`,
+      message: defaultExportEnd,
+      line: 1,
+      column: 22,
+    },
+    {
+      desc: "a decorator before export default interface",
+      source: `const dec = (value) => value;\n@dec export default interface D {}\n${after}`,
+      message: 'Decorators before "export default" can only be applied to a class declaration',
+      line: 2,
+      column: 21,
+    },
+    {
+      desc: "a decorator after export default",
+      source: `const dec = (value) => value;\nexport default @dec interface D {}\n${after}`,
+      message: "Decorators can only be applied to class expressions",
+      line: 2,
+      column: 21,
+    },
+    {
+      desc: "export default interface in a block",
+      source: `{\n  export default interface D {}\n}\n${after}`,
+      message: nested,
+      line: 2,
+      column: 3,
+    },
+    {
+      desc: "export default interface in a function body",
+      source: `const f = () => {\n  export default interface D {}\n};\n${after}`,
+      message: nested,
+      line: 2,
+      column: 3,
+    },
+    {
+      desc: "export default interface with a body that does not close",
+      source: `export default interface D {\n${after}`,
+      message: 'Unclosed "{" in type syntax',
+      line: 1,
+      column: 28,
+    },
+    {
+      desc: "export default enum",
+      source: `export default enum E { A = 1 }\n${after}`,
+      message: "Expected expression",
+      line: 1,
+      column: 16,
+    },
+    {
+      desc: "export default type alias",
+      source: `export default type T = 1;\n${after}`,
+      message: defaultExportEnd,
+      line: 1,
+      column: 21,
+    },
+    {
+      desc: "export default declare class",
+      source: `export default declare class C {}\n${after}`,
+      message: defaultExportEnd,
+      line: 1,
+      column: 24,
+    },
+  ] as const;
+
+  // The two forms of the report, the name on the line after `interface`, and
+  // the declaration as the last tokens of the source.
+  const erased = [
+    { desc: "an interface with an empty body", source: 'export default interface D {}\nconsole.log("ran");\n' },
+    { desc: "an interface with a member", source: 'export default interface D { a: number }\nconsole.log("ran");\n' },
+    { desc: "the name on the line after interface", source: 'export default interface\nD {}\nconsole.log("ran");\n' },
+    { desc: "an interface that ends the source", source: 'console.log("ran");\nexport default interface D {}' },
+  ] as const;
+
+  const tmp = mkdtemp("goccia-export-default-interface-");
+  try {
+    for (const flags of [[], ["--compat-asi"]]) {
+      const mode = flags.join(" ") || "no flags";
+
+      for (const { desc, source, line } of noDeclaration)
+        for (const { where, stdin, args } of sourceInputs(tmp, source))
+          assertSyntaxError(stdin, `export default interface: ${desc} (${where}, ${mode})`,
+            [...flags, ...args], { messageIncludes: reservedWord, line, column: 16 });
+
+      for (const { desc, source, message, line, column } of refusedElsewhere)
+        for (const { where, stdin, args } of sourceInputs(tmp, source))
+          assertSyntaxError(stdin, `${desc} (${where}, ${mode})`,
+            [...flags, ...args], { messageIncludes: message, line, column });
+
+      for (const { desc, source } of erased)
+        for (const { where, stdin, args } of sourceInputs(tmp, source)) {
+          const label = `export default interface: ${desc} (${where}, ${mode})`;
+          const res = runLoaderJson(stdin, [...flags, ...args]);
+          if (res.exitCode !== 0 || res.json.ok !== true)
+            throw new Error(`${label}: should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error)}`);
+          if (normalizeLineEndings(res.json.output) !== "ran\n")
+            throw new Error(`${label}: expected "ran\\n", got ${JSON.stringify(res.json.output)}`);
+        }
+
+      // `--compat-non-strict-mode` changes nothing here: a module is strict
+      // code with it too, so `interface` is not read as a variable.
+      for (const source of [`export default interface;\n${after}`, `export default interface + 1;\n${after}`])
+        for (const { where, stdin, args } of sourceInputs(tmp, source))
+          assertSyntaxError(stdin,
+            `export default interface with no name in non-strict mode (${where}, ${mode})`,
+            [...flags, "--compat-non-strict-mode", ...args], { messageIncludes: reservedWord, line: 1, column: 16 });
+    }
+  } finally {
+    clean(tmp);
+  }
+}
+
 // -- declare global with no body (#3065) ----------------------------------------
 
 console.log("declare global with no body...");

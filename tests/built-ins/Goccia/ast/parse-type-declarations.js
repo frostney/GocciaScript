@@ -213,6 +213,44 @@ describe("ast.parse type-level declarations", () => {
     ]);
   });
 
+  test("a default-exported interface is an exported interface over its whole text", () => {
+    const lines = [
+      "export default interface I { x: number }",
+      "export default class C {}",
+      "export /* a */ default /* b */ interface /* c */ J /* d */ {}",
+      "export default interface K<> {}",
+    ];
+
+    expect(topLevel(lines.join("\n") + "\n")).toEqual([
+      { kind: "ExportInterfaceDeclaration", typeOnly: true, text: lines[0] },
+      { kind: "ExportDefaultDeclaration", typeOnly: undefined, text: lines[1] },
+      { kind: "ExportInterfaceDeclaration", typeOnly: true, text: lines[2] },
+      { kind: "ExportInterfaceDeclaration", typeOnly: true, text: lines[3] },
+    ]);
+  });
+
+  test("a default-exported interface spanning lines keeps the whole declaration", () => {
+    const source = [
+      "export default interface",
+      "Shape",
+      "<T>",
+      "{",
+      "  area(): T;",
+      "}",
+      "const after = 1;",
+      "",
+    ].join("\n");
+
+    expect(topLevel(source)).toEqual([
+      {
+        kind: "ExportInterfaceDeclaration",
+        typeOnly: true,
+        text: "export default interface\nShape\n<T>\n{\n  area(): T;\n}",
+      },
+      { kind: "VariableDeclaration", typeOnly: undefined, text: "const after = 1;" },
+    ]);
+  });
+
   test("type declarations inside a block, a function body and a switch case keep their kinds", () => {
     const source = [
       "{ type V = 1; interface K {} }",
@@ -262,6 +300,7 @@ describe("ast.parse type-level declarations", () => {
       "export type { A };",
       "export type T = A;",
       "export interface I {}",
+      "export default interface D {}",
       "type U = A;",
       "interface J {}",
       "",

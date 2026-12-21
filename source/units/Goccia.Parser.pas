@@ -811,7 +811,8 @@ type
     procedure SkipInterfaceDeclaration;
     procedure SkipBracedBody;
     function IsTypeDeclaration(const ANextTokens, ALaterLineTokens,
-      AAfterWordNameTokens: TTypeTokenSet): Boolean;
+      AAfterWordNameTokens: TTypeTokenSet;
+      const AAfterExportDefault: Boolean = False): Boolean;
     function StartsTypeAliasStatement: Boolean;
     function StartsInterfaceStatement: Boolean;
     function IsAmbientDeclarationStart: Boolean;
@@ -10902,6 +10903,23 @@ var
     RecordErasedModuleParts(TGocciaEmptyStatement(Result), ErasedListStart);
   end;
 
+  // What an exported interface leaves, at its `interface` with its name after
+  // it: `export interface I {}`, and `export default interface I {}`, which
+  // exports no value either, so the module gets no default export from it.
+  function ErasedInterfaceExport: TGocciaStatement;
+  var
+    InterfaceStart: Integer;
+  begin
+    InterfaceStart := FCurrent;
+    Advance;
+    Advance;
+    SkipInterfaceDeclaration;
+    Result := TGocciaEmptyStatement.Create(SourceSpanAtPosition(Line, Column),
+      etkExportInterface);
+    TGocciaEmptyStatement(Result).SetTypeRanges(TypeRangesBetween(tsInterface,
+      InterfaceStart, FCurrent));
+  end;
+
   function HasFromClauseAfterNamedExports: Boolean;
   var
     ScanIndex: Integer;
@@ -11053,17 +11071,7 @@ begin
   if CheckUnescapedIdentifierKeyword(KEYWORD_INTERFACE) and
      IsTypeDeclaration(DECLARED_NAME_TOKENS, DECLARED_NAME_TOKENS,
        AFTER_INTERFACE_NAME_TOKENS) then
-  begin
-    ErasedListStart := FCurrent;
-    Advance;
-    Advance;
-    SkipInterfaceDeclaration;
-    Result := TGocciaEmptyStatement.Create(SourceSpanAtPosition(Line, Column),
-      etkExportInterface);
-    TGocciaEmptyStatement(Result).SetTypeRanges(TypeRangesBetween(tsInterface,
-      ErasedListStart, FCurrent));
-    Exit;
-  end;
+    Exit(ErasedInterfaceExport);
 
   if IsAmbientDeclarationStart then
   begin
@@ -11078,6 +11086,12 @@ begin
   if Check(gttDefault) then
   begin
     Advance;
+    // TypeScript's `export default interface I {}` declares a type, as
+    // `export interface I {}` does, and is read and erased as that is
+    if CheckUnescapedIdentifierKeyword(KEYWORD_INTERFACE) and
+       IsTypeDeclaration(DECLARED_NAME_TOKENS, DECLARED_NAME_TOKENS,
+         AFTER_INTERFACE_NAME_TOKENS, True) then
+      Exit(ErasedInterfaceExport);
     MatchAbstractClassModifier;
     // `@` is in the lookahead exclusion of `export default
     // AssignmentExpression` (proposal-decorators): a decorated class after
@@ -19307,8 +19321,16 @@ end;
 // `interface as number;` declares nothing. The skips that follow a yes do not
 // ask what they skip, so without this those lines would be erased, and after
 // `interface` the next block with them.
+// AAfterExportDefault marks an `interface` after `export default`, where the
+// word is never an expression to export: a module is strict mode code (ES2026
+// §11.2.2), in which it is a reserved word (§12.7.2), and no other code has a
+// default export. So a name on a later line makes it a declaration under ASI
+// too, as it does for TypeScript. And one of AAfterWordNameTokens has to
+// follow every name there, an identifier too, so an `interface` that starts
+// no declaration is still refused.
 function TGocciaParser.IsTypeDeclaration(const ANextTokens, ALaterLineTokens,
-  AAfterWordNameTokens: TTypeTokenSet): Boolean;
+  AAfterWordNameTokens: TTypeTokenSet;
+  const AAfterExportDefault: Boolean): Boolean;
 var
   SavedCurrent: Integer;
   NextTokenType: TGocciaTokenType;
@@ -19320,6 +19342,9 @@ var
   // after `type as` is the type a variable is asserted to have. The list is
   // read as TryParseGenericArrowFunction reads one, and on a no the lexer is
   // put back as it does, so the line is then read as it is without this look.
+  // An identifier is asked only after `export default`, and its list may be
+  // empty: TypeScript takes `interface I<> {}`, and so does the skip where an
+  // identifier is not asked.
   function TypeParametersThenDeclaration: Boolean;
   var
     ListStart: Integer;
@@ -19333,7 +19358,9 @@ var
       try
         if (CollectGenericParameters(False) <> '') and
            ((FTokens[ListStart + 1].TokenType in [gttConst, gttIn]) or
-            IsIdentifierBindingToken(FTokens[ListStart + 1].TokenType)) and
+            IsIdentifierBindingToken(FTokens[ListStart + 1].TokenType) or
+            ((NextTokenType = gttIdentifier) and
+             (FTokens[ListStart + 1].TokenType = gttGreater))) and
            (PeekWithLexicalGoal(glgInputElementDiv).TokenType in
              AAfterWordNameTokens) then
         begin
@@ -19365,9 +19392,9 @@ begin
     if not HasLineTerminatorBeforePeek then
       Result := NextTokenType in ANextTokens
     else
-      Result := not FAutomaticSemicolonInsertion and
+      Result := (AAfterExportDefault or not FAutomaticSemicolonInsertion) and
         (NextTokenType in ALaterLineTokens);
-    if Result and (NextTokenType <> gttIdentifier) and
+    if Result and (AAfterExportDefault or (NextTokenType <> gttIdentifier)) and
        (NextTokenType in DECLARED_NAME_TOKENS) and
        (AAfterWordNameTokens <> []) then
     begin
