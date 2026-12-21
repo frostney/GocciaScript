@@ -18783,11 +18783,13 @@ end;
 // ANameIndex, a word TypeScript takes as an identifier there. The keyword is
 // a reserved word (ES2026 §12.7.2), which ends no statement, so the name may
 // be on its line or on a later one, with or without ASI. Any other token
-// there is a SyntaxError at that token, worded as for the declaration without
-// `declare`: the skip that follows does not ask what it skips, so with no
-// name it would run on to the next '{' or ';' and erase what it passed, a
-// block statement included. As no declared name is, the name is not held to
-// the words strict code reserves.
+// there is a SyntaxError at that token, with the message that a plain `enum`
+// or `class` declaration with no name gives (a plain `function` declaration
+// gives it only under --compat-function): the skip that follows does not ask
+// what it skips, so with no name it would run on to the next '{' or ';' and
+// erase what it passed, a block statement included. An ambient name binds
+// nothing at run time, so the words strict code reserves are allowed as it,
+// as in TypeScript; `debugger` and an escaped reserved word are not.
 // ANameIndex follows a token that is not the end of the source, so there is a
 // token at it.
 procedure TGocciaParser.RequireAmbientDeclarationName(
