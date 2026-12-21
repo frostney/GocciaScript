@@ -3183,6 +3183,487 @@ console.log("interface or type before a line break under ASI...");
   }
 }
 
+// -- declare global with no body (#3065) ----------------------------------------
+
+console.log("declare global with no body...");
+{
+  // `declare global` has no name and no head: its body is the `{` after it, on
+  // its line or a later one. With no body the declaration ends where a
+  // statement ends: at a `;`, at the `}` that closes the enclosing block, at
+  // the end of the source, or under ASI at a line break, so the lines after it
+  // are statements of their own. Any other token after `global` is a
+  // SyntaxError at that token, on its line with and without ASI and on a later
+  // line without ASI, so nothing after the keyword is erased: not the
+  // statements up to the next semicolon, and not the block that follows them.
+  // TypeScript reads `declare global` as a declaration only before a `{`, a
+  // name or `export`, and as two expressions before anything else, so the
+  // forms the two read differently are here. The ones they read alike are in
+  // ambient-global-declaration.ts under tests/language/types-as-comments and
+  // under tests/language/asi.
+  const noBody = 'Expected "{" or ";" after "declare global"';
+  const after = 'console.log("after");\n';
+
+  // A token on the keyword's line that is neither its body nor a statement
+  // end: refused with and without ASI.
+  const oneLine = [
+    {
+      desc: "a name after declare global on its line",
+      source: 'let x = 0; declare global x = 1; console.log("x is", x);\n',
+      line: 1,
+      column: 27,
+    },
+    { desc: "a call after declare global on its line", source: `declare global f();\n${after}`, line: 1, column: 16 },
+    {
+      desc: "const after declare global on its line",
+      source: `declare global const y = 1;\n${after}`,
+      line: 1,
+      column: 16,
+    },
+    {
+      desc: "if after declare global on its line",
+      source: `declare global if (true) {}\n${after}`,
+      line: 1,
+      column: 16,
+    },
+    {
+      desc: "class after declare global on its line",
+      source: `declare global class K {}\n${after}`,
+      line: 1,
+      column: 16,
+    },
+    {
+      desc: "interface after declare global on its line",
+      source: `declare global interface X {}\n${after}`,
+      line: 1,
+      column: 16,
+    },
+    { desc: "a string after declare global on its line", source: `declare global "s";\n${after}`, line: 1, column: 16 },
+    { desc: "a number after declare global on its line", source: `declare global 1;\n${after}`, line: 1, column: 16 },
+    {
+      desc: "a parenthesis after declare global on its line",
+      source: `declare global (1);\n${after}`,
+      line: 1,
+      column: 16,
+    },
+    {
+      desc: "a bracket after declare global on its line",
+      source: `declare global [1];\n${after}`,
+      line: 1,
+      column: 16,
+    },
+    {
+      desc: "a template after declare global on its line",
+      source: "declare global `t`;\nconsole.log(\"after\");\n",
+      line: 1,
+      column: 16,
+    },
+    {
+      desc: "a regular expression after declare global on its line",
+      source: `declare global /x/;\n${after}`,
+      line: 1,
+      column: 16,
+    },
+    {
+      desc: "an equals sign after declare global on its line",
+      source: `declare global = 1;\n${after}`,
+      line: 1,
+      column: 16,
+    },
+    { desc: "a dot after declare global", source: `declare global.x;\n${after}`, line: 1, column: 15 },
+    { desc: "a comma after declare global on its line", source: `declare global, x;\n${after}`, line: 1, column: 15 },
+    {
+      desc: "a colon after declare global on its line",
+      source: `declare global: number;\n${after}`,
+      line: 1,
+      column: 15,
+    },
+    { desc: "type parameters after declare global", source: `declare global<T> {}\n${after}`, line: 1, column: 15 },
+    {
+      desc: "an arrow after declare global on its line",
+      source: `declare global => 1;\n${after}`,
+      line: 1,
+      column: 16,
+    },
+    {
+      desc: "a second global after declare global on its line",
+      source: `declare global global {}\n${after}`,
+      line: 1,
+      column: 16,
+    },
+    {
+      desc: "a closing parenthesis after declare global on its line",
+      source: `declare global );\n${after}`,
+      line: 1,
+      column: 16,
+    },
+    {
+      desc: "a name after a comment after declare global on its line",
+      source: 'let x = 0; declare global /* no body */ x = 1; console.log("x is", x);\n',
+      line: 1,
+      column: 41,
+    },
+    {
+      desc: "a name after export declare global on its line",
+      source: 'let x = 0; export declare global x = 1; console.log("x is", x);\n',
+      line: 1,
+      column: 34,
+    },
+    {
+      desc: "a name after declare global on its line in a block",
+      source: 'let x = 0;\n{ declare global x = 1; }\nconsole.log("x is", x);\n',
+      line: 2,
+      column: 18,
+    },
+  ];
+
+  // The same on the next line: refused without ASI, and under ASI the line
+  // break ends the declaration and the lines after it run.
+  const laterLine = [
+    {
+      desc: "an assignment on the line after declare global",
+      source: 'let x = 0;\ndeclare global\nx = 1;\nconsole.log("x is", x);\n',
+      line: 3,
+      column: 1,
+      output: "x is 1\n",
+    },
+    {
+      desc: "a call and a block on the lines after declare global",
+      source: `declare global\nconsole.log("a");\n{ console.log("blk"); }\n${after}`,
+      line: 2,
+      column: 1,
+      output: "a\nblk\nafter\n",
+    },
+    {
+      desc: "const on the line after declare global",
+      source: 'declare global\nconst y = 1;\nconsole.log("y is", y);\n',
+      line: 2,
+      column: 1,
+      output: "y is 1\n",
+    },
+    {
+      desc: "class on the line after declare global",
+      source: "declare global\nclass K {}\nconsole.log(typeof K);\n",
+      line: 2,
+      column: 1,
+      output: "function\n",
+    },
+    {
+      desc: "if on the line after declare global",
+      source: `declare global\nif (true) console.log("if");\n${after}`,
+      line: 2,
+      column: 1,
+      output: "if\nafter\n",
+    },
+    {
+      desc: "a string on the line after declare global",
+      source: `declare global\n"s";\n${after}`,
+      line: 2,
+      column: 1,
+      output: "after\n",
+    },
+    {
+      desc: "a number on the line after declare global",
+      source: `declare global\n1;\n${after}`,
+      line: 2,
+      column: 1,
+      output: "after\n",
+    },
+    {
+      desc: "a parenthesis on the line after declare global",
+      source: 'let x = 0;\ndeclare global\n(x = 1);\nconsole.log("x is", x);\n',
+      line: 3,
+      column: 1,
+      output: "x is 1\n",
+    },
+    {
+      desc: "a bracket on the line after declare global",
+      source: 'declare global\n[1].forEach((v) => console.log("v is", v));\n',
+      line: 2,
+      column: 1,
+      output: "v is 1\n",
+    },
+    {
+      desc: "a template on the line after declare global",
+      source: "declare global\n`t`;\nconsole.log(\"after\");\n",
+      line: 2,
+      column: 1,
+      output: "after\n",
+    },
+    {
+      desc: "a regular expression on the line after declare global",
+      source: `declare global\n/x/.test("x") && console.log("matched");\n${after}`,
+      line: 2,
+      column: 1,
+      output: "matched\nafter\n",
+    },
+    {
+      desc: "an assignment after a blank line after declare global",
+      source: 'let x = 0;\ndeclare global\n\nx = 1;\nconsole.log("x is", x);\n',
+      line: 4,
+      column: 1,
+      output: "x is 1\n",
+    },
+    {
+      desc: "an assignment after a comment that holds a line break",
+      source: 'let x = 0;\ndeclare global /* no\nbody */ x = 1;\nconsole.log("x is", x);\n',
+      line: 3,
+      column: 9,
+      output: "x is 1\n",
+    },
+    {
+      desc: "an assignment on the line after declare global and a line comment",
+      source: 'let x = 0;\ndeclare global // no body\nx = 1;\nconsole.log("x is", x);\n',
+      line: 3,
+      column: 1,
+      output: "x is 1\n",
+    },
+    {
+      desc: "an assignment on the line after export declare global",
+      source: 'let x = 0;\nexport declare global\nx = 1;\nconsole.log("x is", x);\n',
+      line: 3,
+      column: 1,
+      output: "x is 1\n",
+    },
+    {
+      desc: "an assignment on the line after declare global in a function body",
+      source: 'const f = () => {\n  let x = 0;\n  declare global\n  x = 1;\n  return x;\n};\nconsole.log("f is", f());\n',
+      line: 4,
+      column: 3,
+      output: "f is 1\n",
+    },
+  ];
+
+  // A line that starts no statement is refused in both modes: without ASI as
+  // above, and under ASI as that line alone is.
+  const laterLineRefused = [
+    {
+      desc: "an equals sign on the line after declare global",
+      source: `declare global\n= 1;\n${after}`,
+      line: 2,
+      column: 1,
+    },
+    { desc: "a dot on the line after declare global", source: `declare global\n.x;\n${after}`, line: 2, column: 1 },
+    { desc: "a comma on the line after declare global", source: `declare global\n, x;\n${after}`, line: 2, column: 1 },
+    {
+      desc: "a closing parenthesis on the line after declare global",
+      source: `declare global\n);\n${after}`,
+      line: 2,
+      column: 1,
+    },
+  ];
+
+  // Lines with no semicolons run under ASI only.
+  const asiOnly = [
+    {
+      desc: "an assignment on the line after declare global, with no semicolons",
+      source: 'let x = 0\ndeclare global\nx = 1\nconsole.log("x is", x)\n',
+      output: "x is 1\n",
+    },
+    {
+      desc: "a call and a block on the lines after declare global, with no semicolons",
+      source: 'declare global\nconsole.log("a")\n{ console.log("blk") }\nconsole.log("after")\n',
+      output: "a\nblk\nafter\n",
+    },
+    {
+      desc: "declare global before a closing brace on the next line, with no semicolons",
+      source: 'let x = 0\n{\n  declare global\n}\nx = 1\nconsole.log("x is", x)\n',
+      output: "x is 1\n",
+    },
+  ];
+
+  // Still skipped with its body, and ended by a `;`, a closing `}` or the end
+  // of the source in both modes. `global` away from `declare` is a name.
+  const skipped = [
+    {
+      desc: "declare global with its body on its line",
+      source: `declare global { interface X { a: number } }\n${after}`,
+      output: "after\n",
+    },
+    {
+      desc: "declare global with its body on the next line",
+      source: `declare global\n{ interface X {} }\n${after}`,
+      output: "after\n",
+    },
+    {
+      desc: "statements in the body of declare global on its line",
+      source: `declare global { console.log("in body"); }\n${after}`,
+      output: "after\n",
+    },
+    {
+      desc: "statements in the body of declare global on the next line",
+      source: `declare global\n{ console.log("in body"); }\n${after}`,
+      output: "after\n",
+    },
+    {
+      desc: "declare global with its body after a blank line",
+      source: `declare global\n\n{ interface X {} }\n${after}`,
+      output: "after\n",
+    },
+    {
+      desc: "declare global with a comment before its body",
+      source: `declare global /* the body */ { interface X {} }\n${after}`,
+      output: "after\n",
+    },
+    {
+      desc: "declare global with a comment that holds a line break before its body",
+      source: `declare global /* the\nbody */ { interface X {} }\n${after}`,
+      output: "after\n",
+    },
+    {
+      desc: "declare global with a line comment before its body",
+      source: `declare global // the body\n{ interface X {} }\n${after}`,
+      output: "after\n",
+    },
+    {
+      desc: "a statement after the body of declare global on its line",
+      source: 'let x = 0;\ndeclare global { interface X {} } x = 1;\nconsole.log("x is", x);\n',
+      output: "x is 1\n",
+    },
+    {
+      desc: "a block after the body of declare global",
+      source: `declare global { interface X {} }\n{ console.log("blk"); }\n${after}`,
+      output: "blk\nafter\n",
+    },
+    { desc: "declare global before a semicolon", source: `declare global;\n${after}`, output: "after\n" },
+    {
+      desc: "declare global before a semicolon on the next line",
+      source: `declare global\n;\n${after}`,
+      output: "after\n",
+    },
+    {
+      desc: "a statement after declare global and a semicolon on its line",
+      source: 'let x = 0;\ndeclare global; x = 1;\nconsole.log("x is", x);\n',
+      output: "x is 1\n",
+    },
+    {
+      desc: "a block on the line after declare global and a semicolon",
+      source: `declare global;\n{ console.log("blk"); }\n${after}`,
+      output: "blk\nafter\n",
+    },
+    {
+      desc: "a block after declare global and a semicolon on its line",
+      source: `declare global; { console.log("blk"); }\n${after}`,
+      output: "blk\nafter\n",
+    },
+    {
+      desc: "declare global before the closing brace of a block",
+      source: `{ declare global }\n${after}`,
+      output: "after\n",
+    },
+    {
+      desc: "declare global before a closing brace on the next line",
+      source: `{\n  declare global\n}\n${after}`,
+      output: "after\n",
+    },
+    {
+      desc: "declare global before the closing brace of a function body",
+      source: 'const f = () => { declare global };\nconsole.log("f is", f());\n',
+      output: "f is undefined\n",
+    },
+    {
+      desc: "declare global before the closing brace of a static block",
+      source: `class K { static { declare global } }\n${after}`,
+      output: "after\n",
+    },
+    {
+      desc: "declare global before the closing brace of a switch",
+      source: `switch (1) { case 1: declare global }\n${after}`,
+      output: "after\n",
+    },
+    {
+      desc: "declare global as the last tokens of the file",
+      source: 'console.log("before");\ndeclare global',
+      output: "before\n",
+    },
+    {
+      desc: "declare global before the final line break",
+      source: 'console.log("before");\ndeclare global\n',
+      output: "before\n",
+    },
+    {
+      desc: "export declare global with its body",
+      source: `export declare global { interface X {} }\n${after}`,
+      output: "after\n",
+    },
+    {
+      desc: "export declare global with its body on the next line",
+      source: `export declare global\n{ interface X {} }\n${after}`,
+      output: "after\n",
+    },
+    {
+      desc: "declare global with its body inside a declared module",
+      source: `declare module "x" {\n  declare global { interface X {} }\n}\n${after}`,
+      output: "after\n",
+    },
+    {
+      desc: "global with its body inside a declared module",
+      source: `declare module "x" {\n  global { interface X {} }\n}\n${after}`,
+      output: "after\n",
+    },
+    {
+      desc: "declare global with no body inside a declared module",
+      source: `declare module "x" {\n  declare global\n  interface X {}\n}\n${after}`,
+      output: "after\n",
+    },
+    {
+      desc: "a variable named global",
+      source: 'const global = 1;\nconsole.log("global is", global);\n',
+      output: "global is 1\n",
+    },
+    {
+      desc: "declare and global as statements of their own",
+      source: 'const declare = 1, global = 2;\ndeclare;\nglobal;\nconsole.log("sum is", declare + global);\n',
+      output: "sum is 3\n",
+    },
+  ];
+
+  const tmp = mkdtemp("goccia-declare-global-");
+  try {
+    const mode = (flags: string[]) => flags.join(" ") || "no flags";
+    const refused = (
+      desc: string,
+      source: string,
+      flags: string[],
+      expected: { messageIncludes?: string; line: number; column?: number },
+    ) => {
+      for (const { where, stdin, args } of sourceInputs(tmp, source))
+        assertSyntaxError(stdin, `${desc} (${where}, ${mode(flags)})`, [...flags, ...args], expected);
+    };
+    const runs = (desc: string, source: string, flags: string[], output: string) => {
+      for (const { where, stdin, args } of sourceInputs(tmp, source)) {
+        const label = `${desc} (${where}, ${mode(flags)})`;
+        const res = runLoaderJson(stdin, [...flags, ...args]);
+        if (res.exitCode !== 0 || res.json.ok !== true)
+          throw new Error(`${label}: should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error)}`);
+        if (normalizeLineEndings(res.json.output) !== output)
+          throw new Error(`${label}: expected ${JSON.stringify(output)}, got ${JSON.stringify(res.json.output)}`);
+      }
+    };
+
+    for (const flags of [[], ["--compat-asi"]]) {
+      for (const { desc, source, line, column } of oneLine)
+        refused(desc, source, flags, { messageIncludes: noBody, line, column });
+      for (const { desc, source, output } of skipped) runs(desc, source, flags, output);
+
+      // A `/` after `global` is scanned as before: it begins a regular
+      // expression, which the lexer refuses where it has no end.
+      refused("a slash after declare global on its line", `declare global / 2;\n${after}`, flags, { line: 1 });
+      refused("a slash on the line after declare global", `declare global\n/ 2;\n${after}`, flags, { line: 2 });
+    }
+    for (const { desc, source, line, column, output } of laterLine) {
+      refused(desc, source, [], { messageIncludes: noBody, line, column });
+      runs(desc, source, ["--compat-asi"], output);
+    }
+    for (const { desc, source, line, column } of laterLineRefused) {
+      refused(desc, source, [], { messageIncludes: noBody, line, column });
+      refused(desc, source, ["--compat-asi"], { line, column });
+    }
+    for (const { desc, source, output } of asiOnly) runs(desc, source, ["--compat-asi"], output);
+  } finally {
+    clean(tmp);
+  }
+}
+
 // -- declare and export type before what they declare (#3050) -------------------
 
 console.log("declare and export type before what they declare...");

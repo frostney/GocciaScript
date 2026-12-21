@@ -19054,7 +19054,8 @@ end;
 // Skips an ambient declaration from its `declare`. It has no run-time
 // effect, so it is erased whole like `type` and `interface`. A declaration
 // with a body (`class`, `enum`, `const enum`, `module`, `global`,
-// `namespace`) ends at the body's closing '}'; `declare module "m";` has no
+// `namespace`) ends at the body's closing '}'. `declare global` with no body
+// ends where a statement ends, and `declare module "m";` has no
 // body and ends at its ';' or, under ASI, its line break. Every other form
 // ends where a `type` alias would.
 procedure TGocciaParser.SkipAmbientDeclaration;
@@ -19087,9 +19088,25 @@ begin
       Exit;
     end;
   end;
+  // `global` has no head: its body is the '{' after it, on its line or a later
+  // one. With no body the declaration ends where a statement ends: at a ';',
+  // at a '}' or the end of the source, or under ASI at a line break (ES2026
+  // §12.10.1), so the lines after it are statements of their own. Any other
+  // token there is a SyntaxError at that token and nothing is skipped: the
+  // head scan below, which runs to the next '{' or ';', would erase the
+  // statements it passed.
+  if CheckUnescapedIdentifierKeyword(KEYWORD_GLOBAL) then
+  begin
+    Advance;
+    if Check(gttLeftBrace) then
+      SkipBracedBody
+    else
+      ConsumeSemicolonOrASI('Expected "{" or ";" after "declare global"',
+        SSuggestAddSemicolon);
+    Exit;
+  end;
   HasBody := Check(gttClass) or Check(gttEnum) or
     CheckUnescapedIdentifierKeyword(KEYWORD_MODULE) or
-    CheckUnescapedIdentifierKeyword(KEYWORD_GLOBAL) or
     CheckUnescapedIdentifierKeyword(KEYWORD_NAMESPACE) or
     CheckUnescapedIdentifierKeyword(KEYWORD_ABSTRACT);
   if Check(gttConst) then

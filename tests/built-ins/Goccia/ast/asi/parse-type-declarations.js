@@ -46,6 +46,31 @@ describe("ast.parse type-level declarations under ASI", () => {
     }
   });
 
+  test("declare global with no body ends at its line break, and a brace on the next line is its body", () => {
+    const lines = [
+      "let value = 0",
+      "declare global",
+      "value = 1",
+      "export declare global",
+      "value = 2",
+      "declare global",
+      "{ interface Window { app: unknown } }",
+      "{ value = 3 }",
+    ];
+    const source = lines.join("\n") + "\n";
+    const nodes = parse(source).root.children;
+
+    expect(nodes.map((node) => [node.kind, node.typeOnly, source.slice(node.start, node.end)])).toEqual([
+      ["VariableDeclaration", undefined, lines[0]],
+      ["AmbientDeclaration", true, lines[1]],
+      ["ExpressionStatement", undefined, lines[2]],
+      ["ExportAmbientDeclaration", true, lines[3]],
+      ["ExpressionStatement", undefined, lines[4]],
+      ["AmbientDeclaration", true, lines.slice(5, 7).join("\n")],
+      ["BlockStatement", undefined, lines[7]],
+    ]);
+  });
+
   test("a multi-line union without semicolons stays one declaration", () => {
     const source = "export type GroupId =\n  | 'names'\n  | 'functions'\nconst value = 1\n";
     const [alias, declaration] = parse(source).root.children;
