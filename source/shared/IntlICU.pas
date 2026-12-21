@@ -1849,10 +1849,15 @@ begin
   Result := ACanonical <> '';
 end;
 
+// ICU's available locales as BCP 47 tags: uloc_getAvailable gives ICU locale
+// IDs (ar_EG, zh_Hant_TW), which are not language tags, so each goes through
+// uloc_toLanguageTag (ar-EG, zh-Hant-TW); an ID it cannot convert is ''.
 function TryICUGetAvailableLocales(out ALocales: IntlTypes.TStringArray): Boolean;
 var
-  Count, I: LongInt;
+  Count, I, ResultLen: LongInt;
   LocalePtr: PAnsiChar;
+  Status: TICUErrorCode;
+  TagBuf: array[0..LOCALE_ID_CAPACITY - 1] of AnsiChar;
 begin
   Result := False;
   SetLength(ALocales, 0);
@@ -1867,11 +1872,16 @@ begin
   SetLength(ALocales, Count);
   for I := 0 to Count - 1 do
   begin
+    ALocales[I] := '';
     LocalePtr := IntlFunctions.UlocGetAvailable(I);
-    if Assigned(LocalePtr) then
-      ALocales[I] := DecodeASCIIZ(LocalePtr)
-    else
-      ALocales[I] := '';
+    if not Assigned(LocalePtr) then
+      Continue;
+    FillChar(TagBuf, SizeOf(TagBuf), 0);
+    Status := ICU_SUCCESS;
+    ResultLen := IntlFunctions.UlocToLanguageTag(LocalePtr, @TagBuf[0],
+      LOCALE_ID_CAPACITY, True, Status);
+    if ICUSucceeded(Status) and (ResultLen > 0) then
+      ALocales[I] := DecodeASCIIZ(@TagBuf[0]);
   end;
 
   Result := True;
