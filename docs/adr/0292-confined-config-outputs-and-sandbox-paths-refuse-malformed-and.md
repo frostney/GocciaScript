@@ -50,14 +50,14 @@ with sandbox write-back without refusing Latin-1 or Latin-9 names (such as
 
 ## Decision
 
-1. **Refuse embedded NULs and unpaired surrogates before expansion or
-   splitting.** `ConfineConfigOutputPaths`, `Goccia.CLI.SandboxMode`
-   (`sandbox.copy`, `sandbox.copy-rw`, `sandbox.diff-file`),
+1. **Refuse embedded NULs and unpaired surrogates on the value as written and
+   on the resolved path.** `ConfineConfigOutputPaths`,
+   `Goccia.CLI.SandboxMode` (`sandbox.copy`, `sandbox.copy-rw`, `sandbox.diff-file`),
    `RegisterConfinedHostOutput`, and the shared `TrySplitRelativeHostPath`
    helper used by `ReplaceHostFileBeneath`, `TryHostDirectoryIdentityBeneath`,
-   and `RemoveHostTreeBeneath` all require `HostPathIsWellFormed` before any
-   `AnsiString` or `TStringList` step can drop or replace a lone surrogate.
-   Config path refusals raise `TParseError` (exit status 1).
+   and `RemoveHostTreeBeneath` all require `HostPathIsWellFormed` before
+   confinement, registration, or splitting can drop or replace a lone
+   surrogate. Config path refusals raise `TParseError` (exit status 1).
 2. **Use the code-page round-trip check for confined output paths and
    `sandbox.diff-file`.** `HostPathCodePageRefusal` in `FileUtils` checks
    `HostPathIsWellFormed` on the raw and resolved paths and
