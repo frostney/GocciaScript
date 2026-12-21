@@ -55,6 +55,9 @@ OP_MODGETC = opcode('opModGetC')
 OP_MODGETUC = opcode('opModGetUC')
 OP_MOV = opcode('opMov')
 OP_GETUPV = opcode('opGetUpv')
+OP_REGEXP = opcode('opRegExp')
+OP_DEFGETTERC = opcode('opDefGetterC')
+OP_ADDPRIV = opcode('opAddPriv')
 
 # (case, switch point, program): the field x's value comes from g() or G, an object until the switch point
 CASES = []
@@ -388,6 +391,68 @@ def run_typed_global_case(tmp):
     return None
 
 
+def run_flag_bits_case(tmp):
+    """invalid flag bits on opRegExp (out of 0..255 or both u and v), opDefGetterC and opAddPriv must be refused
+    by the bytecode verifier"""
+    js = os.path.join(tmp, 'flags.js')
+    gbc = os.path.join(tmp, 'flags.gbc')
+    open(js, 'w').write(
+        'const k = "x";\n'
+        'const o = { get [k]() { return 1; } };\n'
+        'class C { static #m() { return 2; } static run() { return C.#m(); } }\n'
+        'const r = /needle/g;\n'
+        'console.log(o.x, C.run(), r.source);\n'
+    )
+    p = subprocess.run([BUNDLER, js, '--output=' + gbc], capture_output=True, timeout=120)
+    if p.returncode != 0:
+        return 'compile failed: ' + p.stdout.decode('utf-8', 'replace')[-200:]
+    data = open(gbc, 'rb').read()
+
+    def find_single(op, pred):
+        hits = []
+        for off in range(len(data) - 8):
+            if data[off] != op:
+                continue
+            (ins,) = struct.unpack_from('<Q', data, off)
+            a, b, c = (ins >> 8) & 0xFFFF, (ins >> 24) & 0xFFFF, ins >> 40
+            if pred(a, b, c):
+                hits.append((off, a, b, c))
+        return hits
+
+    re_hits = find_single(OP_REGEXP, lambda a, b, c: a < 32 and b == 2 and c < 16)
+    if len(re_hits) != 1:
+        return 'found %d opRegExp instructions, expected 1' % len(re_hits)
+    get_hits = find_single(OP_DEFGETTERC, lambda a, b, c: a < 32 and b < 32 and (c & 0x10000) != 0 and (c & 0xFFFF) < 32)
+    if len(get_hits) != 1:
+        return 'found %d opDefGetterC instructions, expected 1' % len(get_hits)
+    priv_hits = find_single(OP_ADDPRIV, lambda a, b, c: a < 32 and b < 32 and c < 32)
+    if len(priv_hits) != 1:
+        return 'found %d opAddPriv instructions, expected 1' % len(priv_hits)
+
+    re_off, re_a, _, re_c = re_hits[0]
+    get_off, get_a, get_b, get_c = get_hits[0]
+    priv_off, priv_a, priv_b, priv_c = priv_hits[0]
+    tampers = [
+        ('opRegExp out-of-range flags', re_off, OP_REGEXP | (re_a << 8) | (0x100 << 24) | (re_c << 40),
+         'RegExp flags 256 outside 0..255'),
+        ('opRegExp both u and v', re_off, OP_REGEXP | (re_a << 8) | (0x60 << 24) | (re_c << 40),
+         'RegExp flags cannot have both u and v'),
+        ('opDefGetterC unknown flag', get_off, OP_DEFGETTERC | (get_a << 8) | (get_b << 24) | ((get_c | 0x20000) << 40),
+         'unknown accessor flag'),
+        ('opAddPriv unknown flag', priv_off, OP_ADDPRIV | (priv_a << 8) | (priv_b << 24) | ((priv_c | 0x20000) << 40),
+         'unknown private element flag'),
+    ]
+    for what, off, ins, want in tampers:
+        tampered = bytearray(data)
+        struct.pack_into('<Q', tampered, off, ins)
+        open(gbc, 'wb').write(tampered)
+        p = subprocess.run([RUNNER, gbc], capture_output=True, timeout=120)
+        out = p.stdout.decode('utf-8', 'replace') + p.stderr.decode('utf-8', 'replace')
+        if p.returncode == 0 or want not in out:
+            return '%s: rc %d, expected the verifier to refuse it (%r), got %r' % (what, p.returncode, want, out[-300:])
+    return None
+
+
 bad = 0
 with tempfile.TemporaryDirectory() as tmp:
     for name, n, program in CASES:
@@ -448,4 +513,10 @@ with tempfile.TemporaryDirectory() as tmp:
         print('BAD typed global without a name: %s' % why)
     else:
         print('OK typed global without a name')
+    why = run_flag_bits_case(tmp)
+    if why:
+        bad += 1
+        print('BAD invalid flag bits on opRegExp, opDefGetterC and opAddPriv: %s' % why)
+    else:
+        print('OK invalid flag bits on opRegExp, opDefGetterC and opAddPriv')
 sys.exit(1 if bad else 0)

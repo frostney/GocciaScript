@@ -29,6 +29,24 @@ const
   { opModGetC's and opModGetUC's packed C: a slot and a register or upvalue index below 4096 each }
   MODCACHE_LIMIT = 4096;
 
+  { opRegExp's B operand: canonical RegExp flags bitmask (dgimsuvy); C holds the pattern's 24-bit constant index }
+  REGEXP_FLAG_D = 1 shl 0;
+  REGEXP_FLAG_G = 1 shl 1;
+  REGEXP_FLAG_I = 1 shl 2;
+  REGEXP_FLAG_M = 1 shl 3;
+  REGEXP_FLAG_S = 1 shl 4;
+  REGEXP_FLAG_U = 1 shl 5;
+  REGEXP_FLAG_V = 1 shl 6;
+  REGEXP_FLAG_Y = 1 shl 7;
+  REGEXP_FLAGS_MASK = $FF;
+
+  { opDefGetter / opDefSetter's C flag: enumerable (an object literal's accessor; a class's is not); B holds the full 16-bit closure register }
+  DEF_ACCESSOR_ENUM = $800000;
+  { opDefGetterC / opDefSetterC's C flag: enumerable (bits 0..15 hold the key register; B holds the full 16-bit closure register) }
+  DEF_ACCESSORC_ENUM = $10000;
+  { opAddPriv's C flag: private getter/setter pair in R[B], R[B + 1] instead of a method in R[B] (bits 0..15 hold the private name register) }
+  ADDPRIV_ACCESSOR = $10000;
+
 type
   TOp = (
     opNop, opMov, opLoadK, opLoadI, opLoadUndef, opLoadNull, opLoadTrue, opLoadFalse, opLoadHole,
@@ -66,7 +84,7 @@ type
     opGetPriv,               { R[A] := R[B].#R[C] (PrivateGet) }
     opSetPriv,               { R[A].#R[C] := R[B] (PrivateSet) }
     opDefPrivField,          { PrivateFieldAdd(R[A], R[C], R[B]) }
-    opAddPriv,               { PrivateMethodOrAccessorAdd(R[A], R[C], method R[B]; B or $8000: get R[B], set R[B + 1]) }
+    opAddPriv,               { PrivateMethodOrAccessorAdd(R[A], R[C and $FFFF], method R[B]; C or ADDPRIV_ACCESSOR: get R[B], set R[B + 1]) }
     opPrivIn,                { R[A] := #R[C] in R[B] }
     opDefField, opDefFieldC, { CreateDataPropertyOrThrow(R[A], ICs[C].Key / R[C], R[B]); opDefField caches the add transition }
     opSetHome,               { closure R[A]'s home object := R[B] }

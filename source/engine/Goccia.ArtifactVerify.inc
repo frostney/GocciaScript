@@ -227,15 +227,27 @@ begin
       opNewArr: begin Reg(A); Regs(C, B); end;
       opArrPush, opArrSpread: begin Reg(A); Reg(B); end;
       opArrHole: Reg(A);
-      opDefProp, opDefMethod, opDefGetter, opDefSetter:
+      opDefProp, opDefMethod:
         begin
           Reg(A);
-          if Op in [opDefGetter, opDefSetter] then Reg(B and $7FFF) else Reg(B);
+          Reg(B);
           KonstStr(C);
+        end;
+      opDefGetter, opDefSetter:
+        begin
+          Reg(A);
+          Reg(B);
+          KonstStr(C and $7FFFFF);
         end;
       opDefPropC: begin Reg(A); Reg(B); Reg(C); end;
       opDefMethodC: begin Reg(A); Reg(B); Reg(C); end;
-      opDefGetterC, opDefSetterC: begin Reg(A); Reg(B and $7FFF); Reg(C); end;
+      opDefGetterC, opDefSetterC:
+        begin
+          Reg(A);
+          Reg(B);
+          if (C and not ($FFFF or DEF_ACCESSORC_ENUM)) <> 0 then Bad('unknown accessor flag');
+          Reg(C and $FFFF);
+        end;
       opObjSpread, opCopyDataProps: begin Reg(A); Reg(B); if C <> 0 then Reg(C - 1); end;
       opClosure:
         begin
@@ -257,7 +269,14 @@ begin
         if B <> 1 then KonstStr(C);
       opTemplateObj: begin Reg(A); OneOf(B, 0, 1, 'template object mode'); end;
       opYield, opAwait: begin Reg(A); Reg(B); end;
-      opRegExp: begin Reg(A); KonstStr(B); KonstStr(C); end;
+      opRegExp:
+        begin
+          Reg(A);
+          OneOf(B, 0, REGEXP_FLAGS_MASK, 'RegExp flags');
+          if (B and (REGEXP_FLAG_U or REGEXP_FLAG_V)) = (REGEXP_FLAG_U or REGEXP_FLAG_V) then
+            Bad('RegExp flags cannot have both u and v');
+          KonstStr(C);
+        end;
       opDeclGlobals:
         begin
           if T^.GdiKind = 0 then Bad('global declarations outside a Script''s top level');
@@ -286,8 +305,9 @@ begin
       opAddPriv:
         begin
           Reg(A);
-          if B and $8000 <> 0 then Regs(B and $7FFF, 2) else Reg(B);
-          Reg(C);
+          if (C and not ($FFFF or ADDPRIV_ACCESSOR)) <> 0 then Bad('unknown private element flag');
+          if (C and ADDPRIV_ACCESSOR) <> 0 then Regs(B, 2) else Reg(B);
+          Reg(C and $FFFF);
         end;
       opPrivIn: begin Reg(A); Reg(B); Reg(C); end;
       opDefField, opDefEnumMember: begin Reg(A); Reg(B); IC(C); end;

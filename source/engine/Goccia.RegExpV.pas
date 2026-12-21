@@ -15,7 +15,7 @@ uses
 procedure InitRegExp;
 { the spec layer in prelude/regexp.js: after every other built-in }
 procedure InitRegExpPrelude;
-function CreateRegExp(Pattern, Flags: PStr; var Res: TValue): Boolean;
+function CreateRegExp(Pattern: PStr; FlagsMask: Integer; var Res: TValue): Boolean;
 { the thread's compiled patterns and legacy match state, freed when its engine ends (EngineDone): a host that runs
   each file on a thread of its own would otherwise leave them behind with every thread }
 procedure RegExpDone;
@@ -208,10 +208,26 @@ begin
   Result := True;
 end;
 
-function CreateRegExp(Pattern, Flags: PStr; var Res: TValue): Boolean;
+function DecodeRegExpFlags(FlagsMask: Integer): UnicodeString;
+var Buf: array[0..7] of WideChar; Len: Integer;
+begin
+  if FlagsMask = 0 then Exit('');
+  Len := 0;
+  if (FlagsMask and REGEXP_FLAG_D) <> 0 then begin Buf[Len] := 'd'; Inc(Len); end;
+  if (FlagsMask and REGEXP_FLAG_G) <> 0 then begin Buf[Len] := 'g'; Inc(Len); end;
+  if (FlagsMask and REGEXP_FLAG_I) <> 0 then begin Buf[Len] := 'i'; Inc(Len); end;
+  if (FlagsMask and REGEXP_FLAG_M) <> 0 then begin Buf[Len] := 'm'; Inc(Len); end;
+  if (FlagsMask and REGEXP_FLAG_S) <> 0 then begin Buf[Len] := 's'; Inc(Len); end;
+  if (FlagsMask and REGEXP_FLAG_U) <> 0 then begin Buf[Len] := 'u'; Inc(Len); end;
+  if (FlagsMask and REGEXP_FLAG_V) <> 0 then begin Buf[Len] := 'v'; Inc(Len); end;
+  if (FlagsMask and REGEXP_FLAG_Y) <> 0 then begin Buf[Len] := 'y'; Inc(Len); end;
+  SetString(Result, PWideChar(@Buf[0]), Len);
+end;
+
+function CreateRegExp(Pattern: PStr; FlagsMask: Integer; var Res: TValue): Boolean;
 var C: PCompiled;
 begin
-  if not GetCompiled(StrToUnicode(Pattern), StrToUnicode(Flags), C) then Exit(False);
+  if not GetCompiled(StrToUnicode(Pattern), DecodeRegExpFlags(FlagsMask), C) then Exit(False);
   Result := NewRegExpObject(C, Res);
 end;
 

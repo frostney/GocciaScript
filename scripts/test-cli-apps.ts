@@ -22419,4 +22419,199 @@ await section("Runner and Test262 Runner: a jump over 8,388,608 instructions or 
   }
 });
 
+// #3000: opRegExp carried the pattern's constant index in 16-bit B without a range check, so a regular expression
+// literal after 65,536 constants wrapped modulo 65,536 and built from an earlier constant. It now carries the
+// canonical flags bitmask in B and the pattern's 24-bit constant index in C. The same audit found two other
+// unchecked B-operand wraps: opGetUpv/opSetUpv (16-bit upvalue index, now refused past 65,536) and
+// opDefGetter/opDefSetter/opDefGetterC/opDefSetterC/opAddPriv (bit 15 flag colliding with registers >= 32,768,
+// now moved to C).
+await section("Runner and Bundler: RegExp literals past 65,536 constants, high-register accessors and upvalue limits (#3000)...", async () => {
+  const tmp = makeTmp();
+  try {
+    const runScript = async (
+      name: string,
+      source: string,
+      extraEnv: Record<string, string> = {},
+      args: string[] = [],
+    ) => {
+      const path = join(tmp, name);
+      writeFileSync(path, source);
+      const command = [resolve(RUNNER), ...args, path];
+      const proc = Bun.spawn(command, {
+        stdin: "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+        env: { ...process.env, ...extraEnv },
+      });
+      const timer = setTimeout(() => { proc.kill(); }, 60_000);
+      try {
+        const [exitCode, stdout, stderr] = await Promise.all([
+          proc.exited,
+          new Response(proc.stdout).text(),
+          new Response(proc.stderr).text(),
+        ]);
+        recordSpawned(command, proc, stdout, stderr);
+        const lines = normalizeLineEndings(stdout).split("\n")
+          .filter((l) => !l.startsWith("Running script") && !l.trimStart().startsWith("Lex:") && l !== "");
+        return { exitCode, output: lines.join("\n"), stderr: normalizeLineEndings(stderr) };
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+
+    // 1. Issue examples across the 16-bit constant boundary (65,530, 65,535, 65,536, 65,540, 70,000 keys)
+    for (const n of [65530, 65535, 65536, 65540, 70000]) {
+      const keys = Array.from({ length: n }, (_, i) => `p${i}: ${i}`).join(",");
+      const src = `const o = {${keys}};\nconst re = /needle/g;\nconsole.log(Object.keys(o).length, re.source, re.flags, re.test("a needle"));\n`;
+      const res = await runScript(`re-${n}.js`, src);
+      const want = `${n} needle g true`;
+      if (res.exitCode !== 0 || res.output !== want) {
+        throw new Error(`re-${n}.js: expected ${JSON.stringify(want)}, got exit ${res.exitCode}: ${res.output}\n${res.stderr}`);
+      }
+    }
+
+    // 2. Exact constant-table boundary (65,535 and 65,536 constants ahead of the literal) in every tier:
+    // interpreter (GOCCIA_JIT=0), baseline JIT (GOCCIA_JIT=1, GOCCIA_JIT_HOT=1), and optimizing tier hot loop.
+    for (const n of [65535, 65536]) {
+      const consts = Array.from({ length: n }, (_, i) => `"s${i}";`).join("\n");
+      const src = [
+        "const f = (seed) => {",
+        `  if (seed) { ${consts} }`,
+        "  const r0 = /needle/;",
+        "  const r1 = /needle/dgimsuy;",
+        "  const r2 = /needle/ymigsd;",
+        "  const r3 = /needle/iv;",
+        '  return `${r0.source}|${r0.flags}|${r1.flags}|${r2.flags}|${r3.flags}|${r3.test("NEEDLE")}`;',
+        "};",
+        'let out = "";',
+        "for (let i = 0; i < 1500; i++) out = f(false);",
+        "console.log(out);",
+        "",
+      ].join("\n");
+      const want = "needle||dgimsuy|dgimsy|iv|true";
+      for (const [label, env] of [
+        ["interpreter", { GOCCIA_JIT: "0" }],
+        ["baseline-jit", { GOCCIA_JIT: "1", GOCCIA_JIT_HOT: "1" }],
+        ["opt-jit", { GOCCIA_JIT: "1", GOCCIA_OPT: "1" }],
+      ] as const) {
+        const res = await runScript(`re-tier-${label}-${n}.js`, src, env, ["--compat-traditional-for-loop"]);
+        if (res.exitCode !== 0 || res.output !== want) {
+          throw new Error(`re-tier-${label}-${n}: expected ${JSON.stringify(want)}, got exit ${res.exitCode}: ${res.output}\n${res.stderr}`);
+        }
+      }
+    }
+
+    // 3. Bytecode artifact round-trip (.gbc) with a RegExp literal past 65,536 constants
+    {
+      const keys = Array.from({ length: 65540 }, (_, i) => `p${i}: ${i}`).join(",");
+      const jsPath = join(tmp, "re-65540-aot.js");
+      const gbcPath = join(tmp, "re-65540-aot.gbc");
+      writeFileSync(
+        jsPath,
+        `const o = {${keys}};\nconst re = /needle/gi;\nconsole.log(Object.keys(o).length, re.source, re.flags, re.test("A NEEDLE"));\n`,
+      );
+      const bundle = spawnSync([BUNDLER, jsPath, `--output=${gbcPath}`], { stdout: "pipe", stderr: "pipe" });
+      if (bundle.exitCode !== 0) {
+        throw new Error(`GocciaBundler failed on re-65540-aot.js: ${bundle.stderr.toString()}`);
+      }
+      const runGbc = spawnSync([RUNNER, gbcPath], { stdout: "pipe", stderr: "pipe" });
+      const lines = normalizeLineEndings(runGbc.stdout.toString()).split("\n")
+        .filter((l) => !l.startsWith("Running script") && !l.trimStart().startsWith("Lex:") && l !== "");
+      if (runGbc.exitCode !== 0 || lines.join("\n") !== "65540 needle gi true") {
+        throw new Error(`re-65540-aot.gbc: expected "65540 needle gi true", got exit ${runGbc.exitCode}: ${lines.join("\n")}\n${runGbc.stderr.toString()}`);
+      }
+    }
+
+    // 4. Upvalue boundary: 65,536 upvalues runs cleanly in interpreter and JIT; 65,537 is refused with the limit
+    {
+      const makeUpvalSrc = (total: number) => {
+        const n1 = 33000;
+        const n2 = total - n1;
+        const outerDecls = Array.from({ length: n1 }, (_, i) => `const a${i} = ${i};`).join("\n");
+        const midDecls = Array.from({ length: n2 }, (_, i) => `const b${i} = ${100000 + i};`).join("\n");
+        const innerRefs = Array.from({ length: n1 }, (_, i) => `a${i}`)
+          .concat(Array.from({ length: n2 }, (_, i) => `b${i}`))
+          .join(";\n");
+        return `const outer = () => {\n${outerDecls}\nconst mid = () => {\n${midDecls}\nconst inner = () => {\n${innerRefs};\nreturn b${n2 - 1};\n};\nreturn inner();\n};\nreturn mid();\n};\nconsole.log(outer());\n`;
+      };
+      const passSrc = makeUpvalSrc(65536);
+      for (const [label, env] of [
+        ["interpreter", { GOCCIA_JIT: "0" }],
+        ["jit", { GOCCIA_JIT: "1", GOCCIA_JIT_HOT: "1" }],
+      ] as const) {
+        const res = await runScript(`upval-65536-${label}.js`, passSrc, env);
+        if (res.exitCode !== 0 || res.output !== "132535") {
+          throw new Error(`upval-65536-${label}: expected 132535, got exit ${res.exitCode}: ${res.output}\n${res.stderr}`);
+        }
+      }
+      const refuseRes = await runScript("upval-65537.js", makeUpvalSrc(65537));
+      const combined = `${refuseRes.output}\n${refuseRes.stderr}`;
+      if (refuseRes.exitCode === 0 || !combined.includes("Too many upvalues in one function: more than 65536")) {
+        throw new Error(`upval-65537.js: expected refusal naming 65536 upvalues, got exit ${refuseRes.exitCode}: ${combined}`);
+      }
+    }
+
+    // 5. High-register (>= 32,768) object/class static & computed getters/setters, auto-accessors and private elements
+    {
+      const decls = Array.from({ length: 32800 }, (_, i) => `const v${i} = ${i};`).join("\n");
+      const src = [
+        "const f = () => {",
+        decls,
+        "  let ov = 1, ocv = 2, cv = 3, ccv = 4;",
+        '  const k1 = "ck", k2 = "cck";',
+        "  const o = {",
+        "    get x() { return ov; },",
+        "    set x(v) { ov = v; },",
+        "    get [k1]() { return ocv; },",
+        "    set [k1](v) { ocv = v; },",
+        "  };",
+        "  o.x = 10; o[k1] = 20;",
+        "  class C {",
+        "    static #pm() { return 50; }",
+        "    static #pv = 60;",
+        "    static get #pa() { return C.#pv; }",
+        "    static set #pa(v) { C.#pv = v; }",
+        "    get y() { return cv; }",
+        "    set y(v) { cv = v; }",
+        "    get [k2]() { return ccv; }",
+        "    set [k2](v) { ccv = v; }",
+        "    accessor z = 70;",
+        "    static runPriv() { C.#pa = 65; return C.#pm() + C.#pa; }",
+        "  }",
+        "  const c = new C();",
+        "  c.y = 30; c[k2] = 40; c.z = 75;",
+        '  const dO = Object.getOwnPropertyDescriptor(o, "x").enumerable;',
+        "  const dOC = Object.getOwnPropertyDescriptor(o, k1).enumerable;",
+        '  const dC = Object.getOwnPropertyDescriptor(C.prototype, "y").enumerable;',
+        "  const dCC = Object.getOwnPropertyDescriptor(C.prototype, k2).enumerable;",
+        '  const dZ = Object.getOwnPropertyDescriptor(C.prototype, "z").enumerable;',
+        '  return [o.x, o[k1], c.y, c[k2], c.z, C.runPriv(), dO, dOC, dC, dCC, dZ].join(",");',
+        "};",
+        "console.log(f());",
+        "",
+      ].join("\n");
+      const want = "10,20,30,40,75,115,true,true,false,false,true";
+      const srcRes = await runScript("high-reg-accessors.js", src);
+      if (srcRes.exitCode !== 0 || srcRes.output !== want) {
+        throw new Error(`high-reg-accessors.js: expected ${want}, got exit ${srcRes.exitCode}: ${srcRes.output}\n${srcRes.stderr}`);
+      }
+
+      const jsPath = join(tmp, "high-reg-accessors.js");
+      const gbcPath = join(tmp, "high-reg-accessors.gbc");
+      const bundle = spawnSync([BUNDLER, jsPath, `--output=${gbcPath}`], { stdout: "pipe", stderr: "pipe" });
+      if (bundle.exitCode !== 0) {
+        throw new Error(`GocciaBundler failed on high-reg-accessors.js: ${bundle.stderr.toString()}`);
+      }
+      const runGbc = spawnSync([RUNNER, gbcPath], { stdout: "pipe", stderr: "pipe" });
+      const lines = normalizeLineEndings(runGbc.stdout.toString()).split("\n")
+        .filter((l) => !l.startsWith("Running script") && !l.trimStart().startsWith("Lex:") && l !== "");
+      if (runGbc.exitCode !== 0 || lines.join("\n") !== want) {
+        throw new Error(`high-reg-accessors.gbc: expected ${want}, got exit ${runGbc.exitCode}: ${lines.join("\n")}\n${runGbc.stderr.toString()}`);
+      }
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
 process.exit(sections.finish("test-cli-apps.ts"));
