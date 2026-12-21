@@ -1094,6 +1094,35 @@ describe("ast.parse with expressions: type-only module statements", () => {
     ]);
   });
 
+  test("a type-only re-export reports no import attribute and covers its clause", () => {
+    const lines = [
+      'export type { A } from "./a.json" with { type: "json" };',
+      'export type * from "./b.ts" with { "resolution-mode": "import" };',
+      'export type * as NS from "./c.ts" assert { "resolution-mode": "require" };',
+    ];
+    const source = lines.join("\n") + "\n";
+    const result = parseExpressions(source, { fileName: "t.ts" });
+    const [named, star, namespaced] = result.root.children;
+
+    expect(shapeOf(result, named)).toEqual([
+      "ExportSpecifier(A)",
+      'StringLiteral("./a.json")',
+    ]);
+    expect(shapeOf(result, star)).toEqual(['StringLiteral("./b.ts")']);
+    expect(shapeOf(result, namespaced)).toEqual(['StringLiteral("./c.ts")']);
+    expect(
+      result.root.children.map((node) => [
+        node.kind,
+        node.typeOnly,
+        source.slice(node.start, node.end),
+      ]),
+    ).toEqual([
+      ["ReExportDeclaration", true, lines[0]],
+      ["ReExportDeclaration", true, lines[1]],
+      ["ReExportDeclaration", true, lines[2]],
+    ]);
+  });
+
   test("a type-only statement's children nest inside it and do not overlap", () => {
     const source = 'import type { A, B } from "./a.ts";\nexport type { C } from "./c.ts";\n';
     const result = parseExpressions(source, { fileName: "t.ts" });
