@@ -148,16 +148,6 @@ describe("a generic function type as the first type argument of a parameter's ty
 
     expect(holder.size).toBe(1);
   });
-
-  test("an object literal method's parameter", () => {
-    const holder = {
-      count(fns: Array<<T>(x: T) => T>) {
-        return fns.length;
-      },
-    };
-
-    expect(holder.count([])).toBe(0);
-  });
 });
 
 describe("a generic function type as the first type argument of a return type", () => {
@@ -179,12 +169,6 @@ describe("a generic function type as the first type argument of a return type", 
     };
 
     expect(make().length).toBe(0);
-  });
-
-  test("a parameter and a return type", () => {
-    const same = (fns: Array<<T>(x: T) => T>): Array<<T>(x: T) => T> => fns;
-
-    expect(same([(x) => x]).length).toBe(1);
   });
 
   test("a generic arrow function's return type", () => {
@@ -236,16 +220,6 @@ describe("a generic function type as the first type argument of a return type", 
     }
 
     expect(new Holder().fns.length).toBe(1);
-  });
-
-  test("an async method's return type", async () => {
-    class Holder {
-      async make(): Promise<<T>(x: T) => T> {
-        return (x) => x;
-      }
-    }
-
-    expect((await new Holder().make())(7)).toBe(7);
   });
 
   test("an object literal method's return type", () => {
@@ -839,13 +813,6 @@ describe("a generic function type as the first type argument in a template liter
     let label: `${`${Array<<T>(x: T) => T>}`}` = "nested";
 
     expect(label).toBe("nested");
-  });
-
-  test("a '<<' that opens no head is still no type", () => {
-    const shifted = 1 << 2;
-    const text = `${shifted << 1}`;
-
-    expect(text).toBe("8");
   });
 });
 

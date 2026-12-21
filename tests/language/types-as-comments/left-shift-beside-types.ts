@@ -30,6 +30,13 @@ describe("a left shift next to a type", () => {
     expect(g(true, 1)!(2)).toBe(4);
   });
 
+  test("a shift in a value template literal", () => {
+    const shifted = 1 << 2;
+    const text = `${shifted << 1}`;
+
+    expect(text).toBe("8");
+  });
+
   test("a shift in a parameter default inside the head of a generic function type", () => {
     let a: Array<<T>(x = 1 << 2) => T> = [];
 

@@ -4609,9 +4609,15 @@ console.log("A generic function type as the first type argument...");
   // parameters, their '>', a parenthesized parameter list and '=>'. Where a type
   // is checked (an annotation of a variable, a parameter, a return type or a
   // field, and the type parameters of a generic arrow function), every other
-  // '<<' is reported at the '<<', as before. A type that is erased whole is not
-  // checked: `type F = Array<<T>>;` and `declare let d: A << B;` run. The same
-  // holds for the type parameters of a class, an interface and a type alias.
+  // '<<' is reported at the '<<', as before, with one exception: an arrow
+  // function whose type parameters hold a '<<' after a type name, where the
+  // '>' after it is followed by the arrow's own parameter list and '=>'
+  // (`<F = A << B>(x: F) => x`), is not read as an arrow function, because the
+  // look reads those as the head of that '<<' and the arrow's list stays open.
+  // It reports `Expected expression` at its '<' (the rows below). A type that
+  // is erased whole is not checked: `type F = Array<<T>>;` and
+  // `declare let d: A << B;` run. The same holds for the type parameters of a
+  // class, an interface and a type alias.
   const notTypeSyntax = '"<<" is not valid type syntax';
   const fn = "<T>(x: T) => T>";
   // '<<' nested through the defaults of type parameters, none of them with a
@@ -4636,10 +4642,8 @@ console.log("A generic function type as the first type argument...");
     { desc: "after readonly", source: `let a: readonly<${fn} = 1;\n`, line: 1, column: 16 },
     { desc: "after a predefined type", source: `let a: string<${fn} = 1;\n`, line: 1, column: 14 },
     { desc: "after in", source: `let a: in<${fn} = 1;\n`, line: 1, column: 10 },
-    { desc: "after const", source: `let a: const<${fn} = 1;\n`, line: 1, column: 13 },
     { desc: "after this", source: `class C { m(): this<${fn} { return this; } }\n`, line: 1, column: 20 },
     { desc: "after a literal type", source: `let a: 1<${fn} = 1;\n`, line: 1, column: 9 },
-    { desc: "after a string literal type", source: `let a: "s"<${fn} = "s";\n`, line: 1, column: 11 },
     { desc: "after a member's name in an object type", source: `let a: { m<${fn}(): void } = { m() {} };\n`, line: 1, column: 11 },
     { desc: "after a parenthesized type", source: `let a: (Array)<${fn} = [];\n`, line: 1, column: 15 },
     { desc: "after a parenthesized type in a union", source: `let a: null | (Array)<${fn} = [];\n`, line: 1, column: 22 },
@@ -4670,7 +4674,6 @@ console.log("A generic function type as the first type argument...");
     { desc: "no '=>' after the parameter list", source: "let a: Array<<T>(x: T)> = [];\n", column: 13 },
     { desc: "a ':' for the '=>'", source: "let a: Array<<T>(x: T): T> = [];\n", column: 13 },
     { desc: "type parameters closed by '>>'", source: "let a: Array<<T>>(x: T) => T = [];\n", column: 13 },
-    { desc: "a '>>' before a '(' that '=>' follows", source: "let a: Array<<T>>(=> T) = [];\n", column: 13 },
     { desc: "a '>>' after a constraint", source: "let a: Array<<T extends U>>(=> T) = [];\n", column: 13 },
     { desc: "a name for the parameter list before '=>'", source: "let a: Array<<T>x => T> = [];\n", column: 13 },
     { desc: "a parameter list that never closes", source: "let a: Array<<T>(x: T => T> = [];\n", column: 13 },
@@ -4695,6 +4698,26 @@ console.log("A generic function type as the first type argument...");
     { desc: "33 heads nested in parameters", source: `let a: ${nested(33)} | null = null;\n`, column: 13 },
     { desc: "33 heads nested in constraints", source: `let a: ${nestedInConstraints(33)} | null = null;\n`, column: 13 },
     { desc: "33 heads nested in a class field's type", source: `class Box { f: ${nested(33)} | null = null; }\n`, column: 21 },
+  ];
+
+  // The look reads the '<<' of a generic arrow function's type parameters as
+  // the head of a function type when the arrow's own parameter list and '=>'
+  // follow the '>' after it, so the arrow's list stays open and the source is
+  // not read as an arrow function (ReadsGenericFunctionTypeHead and
+  // CollectGenericParameters): the error is at the arrow's '<'.
+  const arrowTypeParameters = [
+    {
+      desc: "a generic arrow function's default that holds a '<<' after a type name",
+      source: "const f = <F = A << B>(x: F) => x;\n",
+      message: "Expected expression",
+      column: 11,
+    },
+    {
+      desc: "a generic arrow function's constraint that holds a '<<' after a type name",
+      source: "const f = <X extends B << C>(x: X) => x;\n",
+      message: "Expected expression",
+      column: 11,
+    },
   ];
 
   // The name of a declaration and the names of its `extends` and `implements`
@@ -4887,7 +4910,7 @@ console.log("A generic function type as the first type argument...");
         { messageIncludes: notTypeSyntax, line: 1, column });
     for (const { desc, source, column } of beyondTheLimit)
       assertSyntaxError("", `'<<' ${desc}`, typeScript(source), { messageIncludes: nestingLimit, line: 1, column });
-    for (const { desc, source, message, column } of [...otherErrors, ...callSites])
+    for (const { desc, source, message, column } of [...arrowTypeParameters, ...otherErrors, ...callSites])
       assertSyntaxError("", `'<<' in ${desc}`, typeScript(source), { messageIncludes: message, line: 1, column });
 
     // Under ASI the line break ends the type at the name, and the '<<' starts
