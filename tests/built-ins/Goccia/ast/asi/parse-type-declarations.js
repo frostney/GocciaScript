@@ -147,4 +147,21 @@ describe("ast.parse type-level declarations under ASI", () => {
       'StringLiteral("./a.ts")',
     ]);
   });
+
+  test("an interface goes on across line breaks from its name to the end of its body", () => {
+    const declaration = "interface Shape\n  extends Base\n{\n  area(): number\n}";
+    const source = declaration + "\nconst value = 1\n";
+    const nodes = parse(source).root.children;
+
+    expect(nodes.map((node) => [node.kind, node.typeOnly, source.slice(node.start, node.end)])).toEqual([
+      ["InterfaceDeclaration", true, declaration],
+      ["VariableDeclaration", undefined, "const value = 1"],
+    ]);
+  });
+
+  test("an interface with no body is a SyntaxError, not a declaration over the lines after it", () => {
+    for (const head of ["interface Shape", "interface Shape extends Base", "export interface Shape<T>"]) {
+      expect(() => parse(head + "\nconst value = 1\n{ run() }\n")).toThrow(SyntaxError);
+    }
+  });
 });

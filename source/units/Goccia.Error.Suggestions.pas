@@ -54,6 +54,7 @@ const
   SSuggestOpenBraceFinallyBlock = 'Add ''{'' to start the finally block';
   SSuggestOpenBraceClassBody = 'Add ''{'' to start the class body';
   SSuggestOpenBraceEnumBody = 'Add ''{'' to start the enum body (e.g., enum Color { Red = 0, Green = 1 })';
+  SSuggestOpenBraceInterfaceBody = 'Add ''{'' to start the interface body (e.g., interface Point { x: number })';
   SSuggestOpenBraceImportList = 'Add ''{'' to start the import list';
   SSuggestOpenBraceExportOrDeclaration = 'Add ''{'' or a declaration after export';
   SSuggestOpenBraceSwitchBody = 'Add ''{'' to start the switch body';
@@ -67,6 +68,8 @@ const
   SSuggestProvideFunctionName = 'Provide a name for the function declaration';
   SSuggestProvideSuperclassName = 'Provide the name of the class to extend (e.g., class Foo extends Bar { ... })';
   SSuggestProvideImplementsName = 'Provide the name of an interface to implement (e.g., class Foo implements Bar { ... })';
+  SSuggestProvideExtendsName = 'Provide the name of an interface to extend (e.g., interface Foo extends Bar { ... })';
+  SSuggestInterfaceExtendsList = 'Separate the interfaces to extend with '','' and start the body with ''{'' (e.g., interface Foo extends Bar, Baz { ... })';
   SSuggestProvideGetterPropertyName = 'Provide the getter property name';
   SSuggestProvideSetterPropertyName = 'Provide the setter property name';
   SSuggestProvideImportName = 'Provide the name of the binding to import';

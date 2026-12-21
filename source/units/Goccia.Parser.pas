@@ -19138,30 +19138,102 @@ begin
 end;
 
 // Skips an interface from the token after its name: its type parameters, its
-// `extends` list and its body. The body is the first '{' outside every bracket
-// and type argument list, so an object type in a type parameter's default or
-// constraint, `interface Box<T = {}>`, or in a type argument,
-// `interface Box extends Base<{ id: string }>`, is not taken for it. Template
-// literal types are skipped whole: the '}' that closes a substitution would
-// otherwise count as a brace (see SkipTemplateLiteral).
+// `extends` list and its body, each asked for where it belongs. After the name
+// and its type parameters comes `extends` or the '{' of the body. An entry of
+// the `extends` list is a name or a qualified name, whose parts after a '.'
+// may be reserved words (`extends A.class`), with or without type arguments,
+// and after an entry comes a ',' or the '{'. Any other token is a SyntaxError
+// at that token. A walk to the next '{' instead would erase the statements it
+// passed and take the next block for the body: `interface D`, a line break
+// and `run();` ran nothing. A line break changes none of this, with or
+// without ASI: the body or `extends` may start on a later line.
+//
+// TypeScript's parser reads an entry as an expression, and its checker
+// refuses every entry that is no such name (TS2499), an empty list (TS1097),
+// a ',' before the body (TS1009), a second `extends` (TS1172) and an
+// `implements` clause (TS1176), so no source it accepts is refused here.
+//
+// A type parameter list or a type argument list is stepped as the type
+// scanners step one, from its '<' to the '>' that closes it, and what it holds
+// is not checked. An object type in a type parameter's default or constraint,
+// `interface Box<T = {}>`, or in a type argument,
+// `interface Box extends Base<{ id: string }>`, is therefore not taken for the
+// body. Template literal types are skipped whole: the '}' that closes a
+// substitution would otherwise count as a brace (see SkipTemplateLiteral).
+// Every token of the head is read once, so the skip takes time in proportion
+// to the declaration's length.
 procedure TGocciaParser.SkipInterfaceDeclaration;
 var
   BracketStack: TTypeBracketStack;
-  StartIndex, SkippedStart: Integer;
+  StartIndex: Integer;
+  AfterComma: Boolean;
+
+  // Steps over the list whose '<' is at the cursor, to the token after the '>'
+  // that closes it.
+  procedure SkipAngleBracketList;
+  var
+    SkippedStart: Integer;
+  begin
+    repeat
+      SplitGreaterInTypeSyntax(BracketStack.OpenAngleRun);
+      if IsAtEnd then
+        Break;
+      if StepTypeScannerToken(BracketStack, StartIndex, True,
+           DeclarationHeadLeftShiftReading(BracketStack),
+           SkippedStart) = tssrToken then
+        Advance;
+    until BracketStack.Count = 0;
+    CheckUnclosedTypeBracket(BracketStack);
+  end;
+
+  // The token at the cursor is none the head can go on with.
+  procedure RaiseAtCursor(const AMessage, ASuggestion: string);
+  var
+    Token: TGocciaToken;
+  begin
+    Token := Peek;
+    raise TGocciaSyntaxError.Create(AMessage, Token.StartLine, Token.Column,
+      FFileName, FSourceLines, ASuggestion);
+  end;
+
 begin
   BracketStack.Initialize;
   StartIndex := FCurrent;
-  while not IsAtEnd do
+
+  if Check(gttLess) then
+    SkipAngleBracketList;
+
+  if Match(gttExtends) then
   begin
-    SplitGreaterInTypeSyntax(BracketStack.OpenAngleRun);
-    if (BracketStack.Count = 0) and Check(gttLeftBrace) then
-      Break;
-    if StepTypeScannerToken(BracketStack, StartIndex, True,
-         DeclarationHeadLeftShiftReading(BracketStack),
-         SkippedStart) = tssrToken then
+    AfterComma := False;
+    repeat
+      if not (Peek.TokenType in DECLARED_NAME_TOKENS) then
+      begin
+        if AfterComma then
+          RaiseAtCursor('Expected interface name after ","',
+            SSuggestProvideExtendsName);
+        RaiseAtCursor('Expected interface name after "extends"',
+          SSuggestProvideExtendsName);
+      end;
       Advance;
-  end;
-  CheckUnclosedTypeBracket(BracketStack);
+      while Match(gttDot) do
+      begin
+        if not IsIdentifierNameToken(Peek.TokenType) then
+          RaiseAtCursor('Expected interface name after "."',
+            SSuggestQualifiedTypeNameIdentifier);
+        Advance;
+      end;
+      if Check(gttLess) then
+        SkipAngleBracketList;
+      AfterComma := Match(gttComma);
+    until not AfterComma;
+    if not Check(gttLeftBrace) then
+      RaiseAtCursor('Expected "," or "{" after extended interface',
+        SSuggestInterfaceExtendsList);
+  end
+  else if not Check(gttLeftBrace) then
+    RaiseAtCursor('Expected "{" before interface body',
+      SSuggestOpenBraceInterfaceBody);
 
   SkipBracedBody;
 end;
