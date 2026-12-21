@@ -7,6 +7,8 @@ interface
 const
   // Module system
   KEYWORD_AS           = 'as';
+  // The import-assertion word that `with` replaced; reserved nowhere
+  KEYWORD_ASSERT       = 'assert';
   KEYWORD_DEFER        = 'defer';
   KEYWORD_FROM         = 'from';
   KEYWORD_META         = 'meta';
