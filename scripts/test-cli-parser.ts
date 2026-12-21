@@ -7609,6 +7609,11 @@ console.log("A lexical binding named let, written with an escape...");
   for (const { desc, template } of detectedModules)
     assertNamedLet(`${desc}, in a detected module`, template, oneSpelling, nonStrictAlone, reservedWord);
 
+  // With --source-type=script there is no goal to wait for, so nothing is
+  // held: the name is reported where it is met.
+  assertNamedLet("a let declaration in an explicit Script", "let @ = 1;\n", oneSpelling,
+    [...nonStrictAlone, "--source-type=script"], lexicalName);
+
   // Held is not skipped. A Script that stops on a later error reports the
   // name, which it met first, and of two held errors the one that comes first.
   for (const { desc, template } of [
@@ -7624,6 +7629,10 @@ console.log("A lexical binding named let, written with an escape...");
   for (const { desc, source } of [
     { desc: "an export, the name, then a syntax error", source: `export {};\nlet ${oneSpelling} = 1;\nif (\n` },
     { desc: "the name, a top-level await, then a syntax error", source: `let ${oneSpelling} = 1;\nawait 0;\nif (\n` },
+    {
+      desc: "the name, a top-level for await, then a syntax error",
+      source: `let ${oneSpelling} = 1;\nfor await (const x of []) {}\nif (\n`,
+    },
   ])
     assertSyntaxError(source, desc, nonStrictAlone, { message: "Expected expression", line: 4, column: 1 });
 
