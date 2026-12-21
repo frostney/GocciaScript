@@ -55,6 +55,7 @@ const
   SSuggestOpenBraceClassBody = 'Add ''{'' to start the class body';
   SSuggestOpenBraceEnumBody = 'Add ''{'' to start the enum body (e.g., enum Color { Red = 0, Green = 1 })';
   SSuggestOpenBraceInterfaceBody = 'Add ''{'' to start the interface body (e.g., interface Point { x: number })';
+  SSuggestOpenBraceNamespaceBody = 'Add ''{'' to start the body (e.g., declare namespace Shapes { ... })';
   SSuggestOpenBraceImportList = 'Add ''{'' to start the import list';
   SSuggestOpenBraceExportOrDeclaration = 'Add ''{'' or a declaration after export';
   SSuggestOpenBraceSwitchBody = 'Add ''{'' to start the switch body';
@@ -120,6 +121,7 @@ const
   SSuggestDefiniteAssignmentNeedsAnnotation = 'Add a type annotation after ''!'' (e.g., let x!: number)';
   SSuggestTypeExpected = 'Write the type here, or drop the '':'' to leave the binding unannotated';
   SSuggestQualifiedTypeNameIdentifier = 'Qualified type names must follow ''.'' with an identifier (e.g., ns.Interface)';
+  SSuggestQualifiedNamespaceName = 'Follow ''.'' with the name of the inner namespace (e.g., declare namespace Outer.Inner { ... })';
   SSuggestImplementsTypeArgument = 'Write a type argument inside ''<...>'' (e.g., class Foo implements Bar<string> { ... })';
   SSuggestExtendsBeforeImplements = 'Put the ''extends'' clause before ''implements'' (e.g., class Foo extends Bar implements Baz { ... })';
   SSuggestTypeSemicolon = 'Semicolons in type syntax are only valid inside object types ({ ... }); close any open brackets first';

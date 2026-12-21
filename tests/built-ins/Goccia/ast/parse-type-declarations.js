@@ -273,6 +273,80 @@ describe("ast.parse type-level declarations", () => {
     expect(withoutBody("interface Shape extends Base")).toThrow('Expected "," or "{" after extended interface (2:1)');
   });
 
+  test("an ambient class, enum, namespace or module whose body starts on a later line covers its text up to the end of its body", () => {
+    const lines = [
+      "declare class Box<T>",
+      "  extends Base<T[]>",
+      "  implements Named, shapes.Sized<T>",
+      "{ value: T; }",
+      "declare const enum Size",
+      "{ Small }",
+      "declare namespace Shapes.Solids",
+      "{ const sides: number; }",
+      'declare module "virtual:assets"',
+      "{ const url: string; }",
+      "const value = 1;",
+    ];
+    const source = lines.join("\n") + "\n";
+    const expected = [
+      { kind: "AmbientDeclaration", typeOnly: true, text: lines.slice(0, 4).join("\n") },
+      { kind: "AmbientDeclaration", typeOnly: true, text: lines.slice(4, 6).join("\n") },
+      { kind: "AmbientDeclaration", typeOnly: true, text: lines.slice(6, 8).join("\n") },
+      { kind: "AmbientDeclaration", typeOnly: true, text: lines.slice(8, 10).join("\n") },
+      { kind: "VariableDeclaration", typeOnly: undefined, text: lines[10] },
+    ];
+
+    expect(topLevel(source)).toEqual(expected);
+    expect(
+      parse(source, { fileName: "types.ts", expressions: true }).root.children.map((node) => describeNode(source, node)),
+    ).toEqual(expected);
+  });
+
+  // An ambient class, enum, namespace or module that never reaches its body
+  // used to be a declaration over the statements after it, up to the next
+  // block, which was taken for the body. Each is a SyntaxError for both views.
+  const ambientWithoutBody = (head, options) => () =>
+    parse(head + "\nconst value = 1;\n{ run(); }\n", { fileName: "types.ts", ...options });
+
+  test("an ambient class with no body is a SyntaxError", () => {
+    for (const options of [{}, { expressions: true }]) {
+      expect(ambientWithoutBody("declare class Shape", options)).toThrow(SyntaxError);
+      expect(ambientWithoutBody("declare class Shape", options)).toThrow('Expected "{" before class body (2:1)');
+    }
+  });
+
+  test("an ambient class with no body after its implements list is a SyntaxError", () => {
+    for (const options of [{}, { expressions: true }]) {
+      expect(ambientWithoutBody("declare class Shape implements Named", options)).toThrow(SyntaxError);
+      expect(ambientWithoutBody("declare class Shape implements Named", options)).toThrow(
+        'Expected "," or "{" after implemented interface (2:1)',
+      );
+    }
+  });
+
+  test("an ambient enum with no body is a SyntaxError", () => {
+    for (const options of [{}, { expressions: true }]) {
+      expect(ambientWithoutBody("declare const enum Size", options)).toThrow(SyntaxError);
+      expect(ambientWithoutBody("declare const enum Size", options)).toThrow('Expected "{" after enum name (2:1)');
+    }
+  });
+
+  test("an ambient namespace or module named by an identifier with no body is a SyntaxError", () => {
+    for (const options of [{}, { expressions: true }]) {
+      expect(ambientWithoutBody("declare namespace Shapes.Solids", options)).toThrow(SyntaxError);
+      expect(ambientWithoutBody("declare namespace Shapes.Solids", options)).toThrow('Expected "{" after namespace name (2:1)');
+      expect(ambientWithoutBody("declare module Shapes", options)).toThrow(SyntaxError);
+      expect(ambientWithoutBody("declare module Shapes", options)).toThrow('Expected "{" after module name (2:1)');
+    }
+  });
+
+  test("an ambient module named by a string needs its body or a semicolon before the next line", () => {
+    for (const options of [{}, { expressions: true }]) {
+      expect(ambientWithoutBody('declare module "shapes"', options)).toThrow(SyntaxError);
+      expect(ambientWithoutBody('declare module "shapes"', options)).toThrow('Expected "{" or ";" after module name (2:1)');
+    }
+  });
+
   test("a type-level node has no children and withholds its names", () => {
     const [alias] = parse("type Point = { x: number, y: number };\n").root.children;
 
