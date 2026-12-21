@@ -266,15 +266,13 @@ function HostPathSurvivesEncoding(const APath: string): Boolean;
 
 { True when APath is well-formed (HostPathIsWellFormed) and, on POSIX hosts,
   converting it to the process's file system code page and back gives
-  APath again: every character in it is one that code page has. Code that
-  splits or reports a path through that code page (TrySplitRelativeHostPath,
-  for the sandbox's write-back) keeps only such a path's names; any other
-  character becomes '?'. Under a UTF-8 code page every well-formed path
-  passes; under an ASCII locale only an ASCII one; under ISO-8859-1 or
-  ISO-8859-15 one whose characters that code page has. Unlike
-  HostPathSurvivesEncoding this does not ask for the converted bytes to be
-  the UTF-8 ones. Windows and the Lakon lane make no such conversion, and
-  there this is HostPathIsWellFormed. }
+  APath again: every character in it is one that code page has. RTL path
+  helpers and console output convert through that code page, turning any other
+  character into '?'. Under a UTF-8 code page every well-formed path passes;
+  under an ASCII locale only an ASCII one; under ISO-8859-1 or ISO-8859-15 one
+  whose characters that code page has. Unlike HostPathSurvivesEncoding this
+  does not ask for the converted bytes to be the UTF-8 ones. Windows and the
+  Lakon lane make no such conversion, and there this is HostPathIsWellFormed. }
 function HostPathSurvivesCodePage(const APath: string): Boolean;
 
 const
@@ -292,10 +290,9 @@ function HostPathRefusal(const APath, AResolvedPath: string): string;
 { Why APath, a path as written, and AResolvedPath, the path it resolved to,
   cannot be written safely under this locale's file-system code page:
   HostPathIsWellFormed of both and HostPathSurvivesCodePage of the second.
-  Although HostOutputFiles and ReplaceHostFileBeneath open by UTF-8 bytes on
-  POSIX, path expansion, splitting, or RTL fallbacks pass through code-page
-  boundaries where unspellable characters would become '?' (ADR 0265,
-  ADR 0292). }
+  Keeps confined config outputs and sandbox.diff-file aligned with ADR 0265's
+  write-back rule and guards any RTL path helper or fallback that converts
+  through DefaultFileSystemCodePage (ADR 0265, ADR 0292). }
 function HostPathCodePageRefusal(const APath, AResolvedPath: string): string;
 
 { ABytes, a path as the host handed it back, as text when it is well-formed

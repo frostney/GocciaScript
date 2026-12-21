@@ -39,10 +39,10 @@ UTF-8 in every locale, three gaps remained:
 Unlike `FFI.open` and `extends` ([ADR 0262](0262-a-library-or-base-config-is-opened-only-by-the-utf-8-bytes-that-were-judged.md)),
 whose RTL calls send single-byte locale bytes directly to the host,
 `HostOutputFiles` and `ReplaceHostFileBeneath` open files by their UTF-8 bytes
-via `openat(2)` on POSIX. However, path expansion, splitting, and code-page
-fallbacks (such as console/error output or RTL path helpers) still pass through
-the locale's file-system code page where unspellable characters become `?`.
-Using the code-page round-trip check (`HostPathSurvivesCodePage`,
+via `openat(2)` on POSIX. Even so, RTL path helpers and fallbacks (such as
+`DirectoryExists` or `TFileStream.Create`) and console diagnostics still
+convert through `DefaultFileSystemCodePage`, where unspellable characters
+become `?`. Using the code-page round-trip check (`HostPathSurvivesCodePage`,
 [ADR 0265](0265-write-back-skips-a-name-the-locale-cannot-spell-instead-of-writing.md))
 prevents `?` aliasing under `LC_ALL=C` and keeps confined outputs consistent
 with sandbox write-back without refusing Latin-1 or Latin-9 names (such as

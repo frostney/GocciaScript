@@ -1279,6 +1279,8 @@ begin
     HOST_PATH_MALFORMED_REASON);
   Expect<string>(HostPathCodePageRefusal('./pwn-' + HIGH_SURROGATE + '.log',
     RESOLVED)).ToBe(HOST_PATH_MALFORMED_REASON);
+  Expect<string>(HostPathCodePageRefusal(PLAIN, '/tmp/pwn-' + HIGH_SURROGATE +
+    '.log')).ToBe(HOST_PATH_MALFORMED_REASON);
   Accented := '/tmp/caf' + LATIN_SMALL_E_ACUTE + '.log';
   Euro := '/tmp/' + EURO_SIGN + '.log';
   {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}

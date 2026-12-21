@@ -677,7 +677,8 @@ begin
     'inside its own directory (pass --diff-file on the command line to ' +
     'write elsewhere)');
 
-  { Lone surrogates in config sandbox paths are refused before expansion. }
+  { Lone surrogates in config sandbox paths are refused by their value as
+    written. }
   Config := ConfigSection('confined/project/goccia.json',
     '{"sandbox": {"copy": ["./.\uD800./outside/x.txt=/s.txt"]}}');
   Expect<Boolean>(Pos('TParseError: ', ResolveError(['main.js'], Config,
