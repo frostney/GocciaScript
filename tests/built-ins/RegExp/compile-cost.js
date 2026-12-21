@@ -20,38 +20,61 @@ const duplicateNames = (n) => "(?<a>x)|".repeat(n) + "(?<a>y)";
 const deepDuplicateNames = (n) =>
   "(?:".repeat(500) + duplicateNames(n) + ")".repeat(500);
 
-// The fastest of several rounds, so a collection or a busy machine during one
-// round does not decide the result. A round compiles the pattern enough times
-// to run for about MIN_ROUND_MS, so a fast pattern is not timed at the clock's
-// resolution, and counts the time per compile. Every compile gets a source of
-// its own (one more alternative, made before the clock starts), so an engine
-// that caches compiled patterns by their source still compiles each one: a
-// cache hit for the small pattern against a compile of the large one would
-// time the cache, not the compiler.
+// Pair the large and small patterns inside each round, alternating which runs
+// first, and take the median of the per-round ratios (#2979). Timing all rounds
+// of one size before the other lets load that shifts between the two stretches
+// skew the ratio past 30 even on linear code. Both sizes run matched work per
+// round: largeCompiles targets MIN_ROUND_MS from a single probe of the large
+// pattern, and smallCompiles scales it by large / small so that on linear code
+// both halves spend about the same CPU time and face symmetric scheduling even
+// when load clamps largeCompiles to 1. Every compile gets a source of its own
+// (one more alternative, made before the clock starts), so an engine that
+// caches compiled patterns by their source still compiles each one: a cache hit
+// for the small pattern against a compile of the large one would time the
+// cache, not the compiler.
 const MIN_ROUND_MS = 20;
+const MAX_LARGE_COMPILES = 100;
+const ROUNDS = 11;
 let serial = 0;
 const fresh = (source, count) =>
   Array.from({ length: count }, () => `${source}|z${serial++}`);
-const compileTime = (source) => {
-  const [probeSource] = fresh(source, 1);
-  const probeStart = performance.now();
-  new RegExp(probeSource);
-  const probe = Math.max(performance.now() - probeStart, 0.01);
-  const compiles = Math.min(1000, Math.max(1, Math.ceil(MIN_ROUND_MS / probe)));
-  let best = Infinity;
-  for (const _ of Array.from({ length: 7 })) {
-    const sources = fresh(source, compiles);
-    const start = performance.now();
-    for (const each of sources) new RegExp(each);
-    best = Math.min(best, (performance.now() - start) / compiles);
-  }
-  return best;
+const compileBatch = (sources) => {
+  const start = performance.now();
+  for (const each of sources) new RegExp(each);
+  return (performance.now() - start) / sources.length;
 };
 
 const growth = (make, small, large) => {
   const smallSource = make(small);
   const largeSource = make(large);
-  return compileTime(largeSource) / compileTime(smallSource);
+  const scale = Math.max(1, Math.round(large / small));
+  new RegExp(fresh(smallSource, 1)[0]);
+  const [probeSource] = fresh(largeSource, 1);
+  const probeStart = performance.now();
+  new RegExp(probeSource);
+  const probe = Math.max(performance.now() - probeStart, 0.01);
+  const largeCompiles = Math.min(
+    MAX_LARGE_COMPILES,
+    Math.max(1, Math.ceil(MIN_ROUND_MS / probe)),
+  );
+  const smallCompiles = largeCompiles * scale;
+  const ratios = [];
+  for (const round of Array.from({ length: ROUNDS }, (_, index) => index)) {
+    const smallSources = fresh(smallSource, smallCompiles);
+    const largeSources = fresh(largeSource, largeCompiles);
+    let smallTime;
+    let largeTime;
+    if (round % 2 === 0) {
+      largeTime = compileBatch(largeSources);
+      smallTime = compileBatch(smallSources);
+    } else {
+      smallTime = compileBatch(smallSources);
+      largeTime = compileBatch(largeSources);
+    }
+    ratios.push(largeTime / smallTime);
+  }
+  ratios.sort((a, b) => a - b);
+  return ratios[Math.floor(ratios.length / 2)];
 };
 
 describe.runIf(typeof Goccia !== "undefined")("compile cost", () => {
