@@ -20,8 +20,6 @@
   var StringPrototypeCharCodeAt = uncurryThis(String.prototype.charCodeAt);
   var StringPrototypeIndexOf = uncurryThis(String.prototype.indexOf);
   var StringPrototypeLastIndexOf = uncurryThis(String.prototype.lastIndexOf);
-  var NumberPrototypeToPrecision = uncurryThis(Number.prototype.toPrecision);
-  var NumberPrototypeToFixed = uncurryThis(Number.prototype.toFixed);
   var NumberPrototypeValueOf = uncurryThis(Number.prototype.valueOf), BigIntPrototypeValueOf = uncurryThis(BigInt.prototype.valueOf);
   var DatePrototypeValueOf = uncurryThis(Date.prototype.valueOf), DatePrototypeToString = uncurryThis(Date.prototype.toString);
   // RegExpBuiltinExec: no exec, flags or Symbol.match lookup on the pattern, unlike test, match and replace, and
@@ -129,10 +127,12 @@
 
     // ---------------- 9.2 locale and parameter negotiation ----------------
     var available = null;
+    var availableCount = 0;
     function availableLocales() {
       if (available === null) {
         var a = intlOp(2), set = ObjectCreate(null);
         for (var i = 0; i < a.length; i++) set[a[i]] = true;
+        availableCount = a.length;
         available = set;
       }
       return available;
@@ -552,43 +552,26 @@
       return o;
     }
     makeService(PluralRules, "PluralRules", 0, PluralRulesProto);
-    // the number the plural rules see: rounded as the digit options say
-    function pluralValue(s, n) {
-      if (!GlobalIsFinite(n)) return n;
-      var r = n;
-      if (s.roundingType === "significant-digits" || s.roundingType === "more-precision" && s.maximumSignificantDigits !== undefined && s.minimumFractionDigits === undefined) {
-        if (n !== 0) r = +NumberPrototypeToPrecision(n, s.maximumSignificantDigits);
-      } else if (s.maximumFractionDigits !== undefined) {
-        r = +NumberPrototypeToFixed(n, s.maximumFractionDigits);
-      }
-      return r;
+    // 17.5.2 ResolvePlural's category for an Intl mathematical value (a Number, or { d: decimal string }): ICU selects
+    // on the number as the digit options and notation round and format it, so a rounding mode, the visible fraction
+    // digits and a compact exponent are plural operands
+    function resolvePlural(s, x) {
+      if (typeof x === "number" && !GlobalIsFinite(x)) return "other";
+      var cat = intlOp(28, s.locale, nfOpts(s), decimalString(x), s.type === "ordinal");
+      return cat !== undefined ? cat : intlOp(10, s.locale, typeof x === "number" ? x : +x.d, s.type === "ordinal");
     }
-    function selectCategory(s, n) {
-      // compact notation: the plural rules see the compact form's exponent (CLDR operand e), so ICU selects on the
-      // formatted number
-      if (s.notation === "compact" && s.type === "cardinal" && GlobalIsFinite(n)) {
-        var cc = intlOp(10, s.locale, n, false, s.compactDisplay === "long" ? "compact-long" : "compact-short");
-        if (cc !== undefined) return cc;
-      }
-      var x = pluralValue(s, n);
-      var cat = intlOp(10, s.locale, x, s.type === "ordinal");
-      // a visible fraction digit (minimumFractionDigits) makes 1 plural in most locales
-      if (s.type === "cardinal" && s.minimumFractionDigits > 0 && cat === "one" && x === MathFloor(x)) {
-        var c2 = intlOp(10, s.locale, x + 0.5, false);
-        if (c2 !== "one") cat = c2;
-      }
-      return cat;
-    }
+    // 17.3.3 Intl.PluralRules.prototype.select
     method(PluralRulesProto, "select", { select(value) {
       var s = slotsOf(this, "PluralRules", "Intl.PluralRules.prototype.select");
-      return selectCategory(s, ToNumber(value));
+      return resolvePlural(s, ToIntlMathematicalValue(value));
     } }.select);
+    // 17.3.4 Intl.PluralRules.prototype.selectRange, with 17.5.4 ResolvePluralRange's category taken from the end
     method(PluralRulesProto, "selectRange", { selectRange(start, end) {
       var s = slotsOf(this, "PluralRules", "Intl.PluralRules.prototype.selectRange");
       if (start === undefined || end === undefined) throw typeError("start and end are required");
-      var x = ToNumber(start), y = ToNumber(end);
-      if (NumberIsNaN(x) || NumberIsNaN(y)) throw rangeError("start and end must be numbers");
-      return selectCategory(s, y);
+      var x = ToIntlMathematicalValue(start), y = ToIntlMathematicalValue(end);
+      if (isNaNValue(x) || isNaNValue(y)) throw rangeError("start and end must be numbers");
+      return resolvePlural(s, y);
     } }.selectRange);
     method(PluralRulesProto, "resolvedOptions", { resolvedOptions() {
       var s = slotsOf(this, "PluralRules", "Intl.PluralRules.prototype.resolvedOptions");
@@ -720,16 +703,17 @@
       if (typeof p === "string") {
         var s = trimWS(p);
         if (s === "") return 0;
+        // step 9: a value whose RoundMVResult is an infinity or a zero is that value; +s and Num(b) are that
+        // result, signed as the value is
         if (RegExpPrototypeExec(/^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/, s) !== null) {
           var n = +s, exp = StringPrototypeIndexOf(s, "e") >= 0 || StringPrototypeIndexOf(s, "E") >= 0;
-          if (!GlobalIsFinite(n) || +("" + n) !== n || exp || significantLength(s) > 15) {
-            if (GlobalIsFinite(n) || exp) return { d: s[0] === "+" ? StringPrototypeSlice(s, 1) : s, n: n };
-          }
+          if (!GlobalIsFinite(n) || n === 0) return n;
+          if (exp || significantLength(s) > 15) return { d: s[0] === "+" ? StringPrototypeSlice(s, 1) : s };
           return n;
         }
         if (RegExpPrototypeExec(/^0[xX][0-9a-fA-F]+$|^0[oO][0-7]+$|^0[bB][01]+$/, s) !== null) {
-          var b = BigIntCtor(s);
-          return Num(b) === Num(b) && b <= 9007199254740991n ? Num(b) : { d: "" + b };
+          var b = BigIntCtor(s), x = Num(b);
+          return !GlobalIsFinite(x) || b <= 9007199254740991n ? x : { d: "" + b };
         }
         return +s;
       }
@@ -911,9 +895,11 @@
       if (isNaNValue(x) || isNaNValue(y)) throw rangeError("start and end must not be NaN");
       return [x, y];
     }
+    // an Intl mathematical value as a decimal string; ToString drops the sign of negative-zero
+    function decimalString(x) { return typeof x !== "number" ? x.d : x === 0 && 1 / x < 0 ? "-0" : "" + x; }
     function rangeCall(s, x, y, parts) {
       var dec = typeof x !== "number" || typeof y !== "number";
-      var a = dec ? (typeof x === "number" ? "" + x : x.d) : x, b = dec ? (typeof y === "number" ? "" + y : y.d) : y;
+      var a = dec ? decimalString(x) : x, b = dec ? decimalString(y) : y;
       return intlOp(21, icuLocale(s), nfOpts(s), a, b, dec, parts);
     }
     method(NumberFormatProto, "formatRange", { formatRange(start, end) {
@@ -925,6 +911,11 @@
       var s = slotsOf(this, "NumberFormat", "Intl.NumberFormat.prototype.formatRangeToParts");
       var xy = rangeArgs(start, end), p = rangeCall(s, xy[0], xy[1], true);
       if (p === undefined) p = [["integer", FormatNumeric(s, xy[0]), "startRange"], ["literal", "\u2013", "shared"], ["integer", FormatNumeric(s, xy[1]), "endRange"]];
+      // ICU's range parts give an infinite end the type "integer"; equal ends collapse into shared parts
+      for (var i = 0; i < p.length; i++) {
+        var v = p[i][2] === "startRange" ? xy[0] : p[i][2] === "endRange" ? xy[1] : xy[0] === xy[1] ? xy[0] : 0;
+        if (p[i][0] === "integer" && typeof v === "number" && !GlobalIsFinite(v)) p[i][0] = "infinity";
+      }
       return partsToArray(p, true);
     } }.formatRangeToParts);
     method(NumberFormatProto, "resolvedOptions", { resolvedOptions() {
@@ -1166,8 +1157,21 @@
     method(LocaleProto, "getNumberingSystems", { getNumberingSystems() {
       var s = loc(this, "getNumberingSystems");
       if (s.numberingSystem !== undefined) return [s.numberingSystem];
-      var a = intlOp(6, s.locale);
-      return a.length > 0 ? [a[0]] : ["latn"];
+      // ecma402#1074 NumberingSystemsOfLocale: the numbering systems in common use in the Intl.NumberFormat locale
+      // the tag matches by prefix, most used first, that Intl.NumberFormat supports there; CLDR lists them as the
+      // default, native, traditional and finance systems. Without ICU no locale is available, and the embedded CLDR
+      // answers for the tag itself.
+      var found = s.locale, set = availableLocales();
+      if (availableCount > 0) {
+        var m = LookupMatchingLocale(set, [s.locale]);
+        if (m === undefined) return ["latn"];
+        found = m.locale;
+      }
+      var a = intlOp(6, found);
+      if (a.length === 0) return ["latn"];
+      var supported = nuData(found), r = [];
+      for (var i = 0; i < a.length; i++) if (listIndexOf(supported, a[i]) >= 0) append(r, a[i]);
+      return r;
     } }.getNumberingSystems);
     method(LocaleProto, "getTimeZones", { getTimeZones() {
       var s = loc(this, "getTimeZones"), b = parseBaseName(s.locale);

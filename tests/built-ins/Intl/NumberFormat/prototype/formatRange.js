@@ -81,4 +81,10 @@ describe.runIf(isIntl)("Intl.NumberFormat.prototype.formatRange", () => {
     expect(() => nf.formatRange(NaN, 1)).toThrow(RangeError);
     expect(() => nf.formatRange(1, NaN)).toThrow(RangeError);
   });
+
+  test("formatRange keeps the sign of a negative zero next to a BigInt", () => {
+    const nf = new Intl.NumberFormat("en-US");
+    expect(nf.formatRange(-0, 10n)).toBe(nf.formatRange(-0, 10));
+    expect(nf.formatRange("-1e-400", 10n)).toBe(nf.formatRange(-0, 10));
+  });
 });

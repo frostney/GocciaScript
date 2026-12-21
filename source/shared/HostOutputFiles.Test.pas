@@ -35,6 +35,7 @@ type
     procedure TestSymlinkLeafIsRefused;
     procedure TestReplacedRootIsRefused;
     procedure TestHardLinkedLeafIsRefused;
+    procedure TestMalformedPathRegistrationIsRefused;
   public
     procedure SetupTests; override;
     procedure BeforeEach; override;
@@ -55,6 +56,8 @@ begin
     TestNestedParentsRequireOptIn);
   Test('An output under a missing directory says the directory is missing',
     TestMissingDirectoryIsNamed);
+  Test('Registering a confined path with a lone surrogate is refused',
+    TestMalformedPathRegistrationIsRefused);
   { Symbolic and hard links need an API this build only has on UNIX. }
   {$IFDEF UNIX}
   Test('A nested directory swapped for a link is refused',
@@ -356,6 +359,26 @@ end;
 begin
 end;
 {$ENDIF}
+
+procedure THostOutputFilesTests.TestMalformedPathRegistrationIsRefused;
+const
+  HIGH_SURROGATE = Char($D800);
+var
+  Path, Message: string;
+begin
+  Path := FProject + PathDelim + 'pwn-' + HIGH_SURROGATE + '.log';
+  Message := '';
+  try
+    RegisterConfinedHostOutput(Path, CanonicalHostPath(FProject) + PathDelim +
+      'pwn-' + HIGH_SURROGATE + '.log', CanonicalHostPath(FProject));
+  except
+    on E: EHostOutputRefused do
+      Message := E.Message;
+  end;
+  Expect<Boolean>(Pos('embedded NUL or an unpaired surrogate', Message) > 0)
+    .ToBe(True);
+  Expect<Boolean>(IsConfinedHostOutput(Path)).ToBe(False);
+end;
 
 begin
   TestRunnerProgram.AddSuite(THostOutputFilesTests.Create('HostOutputFiles'));

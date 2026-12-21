@@ -110,6 +110,15 @@ ThreadStateAdd(GenReturnFn, SizeOf(GenReturnFn), 'Goccia.VM.GenReturnFn');
 ThreadStateAdd(Intrinsics, SizeOf(Intrinsics), 'Goccia.VM.Intrinsics');
 ThreadStateAdd(MapIterNextFn, SizeOf(MapIterNextFn), 'Goccia.VM.MapIterNextFn');
 ThreadStateAdd(SetIterNextFn, SizeOf(SetIterNextFn), 'Goccia.VM.SetIterNextFn');
+ThreadStateAdd(MapSetIterHook, SizeOf(MapSetIterHook), 'Goccia.VM.MapSetIterHook');
+ThreadStateAdd(MapSetIterShapes, SizeOf(MapSetIterShapes), 'Goccia.VM.MapSetIterShapes');
+ThreadStateAdd(MapIterProto, SizeOf(MapIterProto), 'Goccia.VM.MapIterProto');
+ThreadStateAdd(SetIterProto, SizeOf(SetIterProto), 'Goccia.VM.SetIterProto');
+ThreadStateAdd(MapIterFnPublic, SizeOf(MapIterFnPublic), 'Goccia.VM.MapIterFnPublic');
+ThreadStateAdd(SetIterFnPublic, SizeOf(SetIterFnPublic), 'Goccia.VM.SetIterFnPublic');
+ThreadStateAdd(MSIShape, SizeOf(MSIShape), 'Goccia.VM.MSIShape');
+ThreadStateAdd(MSIVer, SizeOf(MSIVer), 'Goccia.VM.MSIVer');
+ThreadStateAdd(MSISlot, SizeOf(MSISlot), 'Goccia.VM.MSISlot');
 ThreadStateAdd(GenFunctionProto, SizeOf(GenFunctionProto), 'Goccia.VM.GenFunctionProto');
 ThreadStateAdd(AsyncFunctionProto, SizeOf(AsyncFunctionProto), 'Goccia.VM.AsyncFunctionProto');
 ThreadStateAdd(AsyncGenFunctionProto, SizeOf(AsyncGenFunctionProto), 'Goccia.VM.AsyncGenFunctionProto');
@@ -174,6 +183,8 @@ ThreadStateAdd(PreludePrivCount, SizeOf(PreludePrivCount), 'Goccia.VM.PreludePri
 ThreadStateAdd(SetupDepth, SizeOf(SetupDepth), 'Goccia.VM.SetupDepth');
 ThreadStateAdd(GCShapeGP, SizeOf(GCShapeGP), 'Goccia.VM.GCShapeGP');
 ThreadStateAdd(GCSlotGP, SizeOf(GCSlotGP), 'Goccia.VM.GCSlotGP');
+ThreadStateAdd(IRClose, SizeOf(IRClose), 'Goccia.VM.IRClose');
+ThreadStateAdd(IRArrDestr, SizeOf(IRArrDestr), 'Goccia.VM.IRArrDestr');
 ThreadStateAdd(AIShapeA, SizeOf(AIShapeA), 'Goccia.VM.AIShapeA');
 ThreadStateAdd(AIShapeB, SizeOf(AIShapeB), 'Goccia.VM.AIShapeB');
 ThreadStateAdd(AIVerA, SizeOf(AIVerA), 'Goccia.VM.AIVerA');
@@ -186,6 +197,7 @@ ThreadStateAdd(SIVerA, SizeOf(SIVerA), 'Goccia.VM.SIVerA');
 ThreadStateAdd(SIVerB, SizeOf(SIVerB), 'Goccia.VM.SIVerB');
 ThreadStateAdd(SISlotA, SizeOf(SISlotA), 'Goccia.VM.SISlotA');
 ThreadStateAdd(SISlotB, SizeOf(SISlotB), 'Goccia.VM.SISlotB');
+ThreadStateAdd(ADOk, SizeOf(ADOk), 'Goccia.VM.ADOk');
 ThreadStateAdd(GIShapeGP, SizeOf(GIShapeGP), 'Goccia.VM.GIShapeGP');
 ThreadStateAdd(GIShapeIP, SizeOf(GIShapeIP), 'Goccia.VM.GIShapeIP');
 ThreadStateAdd(GISlotGP, SizeOf(GISlotGP), 'Goccia.VM.GISlotGP');
@@ -202,6 +214,8 @@ ThreadStateAdd(HeaderKeyGen, SizeOf(HeaderKeyGen), 'Goccia.VM.HeaderKeyGen');
 ThreadStateAdd(HIFPShape, SizeOf(HIFPShape), 'Goccia.VM.HIFPShape');
 ThreadStateAdd(HIPlainShape, SizeOf(HIPlainShape), 'Goccia.VM.HIPlainShape');
 ThreadStateAdd(HIFPVer, SizeOf(HIFPVer), 'Goccia.VM.HIFPVer');
+ThreadStateAdd(INShape, SizeOf(INShape), 'Goccia.VM.INShape');
+ThreadStateAdd(INSlot, SizeOf(INSlot), 'Goccia.VM.INSlot');
 ThreadStateAdd(DelegationDepth, SizeOf(DelegationDepth), 'Goccia.VM.DelegationDepth');
 ThreadStateAdd(SymbolKeys, SizeOf(SymbolKeys), 'Goccia.VM.SymbolKeys');
 ThreadStateAdd(SymbolKeyCount, SizeOf(SymbolKeyCount), 'Goccia.VM.SymbolKeyCount');
@@ -219,10 +233,13 @@ ThreadStateAdd(GenNextNative, SizeOf(GenNextNative), 'Goccia.VM.GenNextNative');
 {$IFDEF GOCCIA_JIT}ThreadStateAdd(JitDepth, SizeOf(JitDepth), 'Goccia.VM.JitDepth');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAdd(JitDepthMax, SizeOf(JitDepthMax), 'Goccia.VM.JitDepthMax');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAdd(JitStackFloor, SizeOf(JitStackFloor), 'Goccia.VM.JitStackFloor');{$ENDIF}
+{$IFDEF GOCCIA_JIT}ThreadStateAdd(GenStepRet, SizeOf(GenStepRet), 'Goccia.VM.GenStepRet');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAdd(JitDefList, SizeOf(JitDefList), 'Goccia.VM.JitDefList');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAdd(JitPrivList, SizeOf(JitPrivList), 'Goccia.VM.JitPrivList');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAdd(JitDefListCount, SizeOf(JitDefListCount), 'Goccia.VM.JitDefListCount');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAdd(JitPrivListCount, SizeOf(JitPrivListCount), 'Goccia.VM.JitPrivListCount');{$ENDIF}
+{ thread-owned: Goccia.VM.OptCellChunks }
+{$IFDEF GOCCIA_JIT}ThreadStateAdd(OptCellCount, SizeOf(OptCellCount), 'Goccia.VM.OptCellCount');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAdd(ODblShapes, SizeOf(ODblShapes), 'Goccia.VM.ODblShapes');{$ENDIF}
 {$IFDEF GOCCIA_JIT}ThreadStateAdd(ODblShapeCount, SizeOf(ODblShapeCount), 'Goccia.VM.ODblShapeCount');{$ENDIF}
 { thread-owned: Goccia.VM.JitInterpretOnly }

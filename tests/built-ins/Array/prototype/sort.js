@@ -78,6 +78,48 @@ describe("Array.prototype.sort", () => {
     expect(arr).toEqual([1]);
   });
 
+  test("sort neither reads nor writes the element of a length-1 array-like", () => {
+    let lengthReads = 0;
+    let accesses = 0;
+    const obj = {
+      get length() { lengthReads += 1; return 1; },
+      get 0() { accesses += 1; return 0; },
+      set 0(value) { accesses += 1; },
+    };
+    expect(Array.prototype.sort.call(obj)).toBe(obj);
+    expect(lengthReads).toBe(1);
+    expect(accesses).toBe(0);
+  });
+
+  test("sort performs no property operation but the length read on a length-0 or length-1 array-like", () => {
+    for (const target of [{ length: 1, 0: "a" }, { length: 0 }]) {
+      const log = [];
+      const proxy = new Proxy(target, {
+        get(t, key, receiver) { log.push("get " + String(key)); return Reflect.get(t, key, receiver); },
+        set(t, key, value, receiver) { log.push("set " + String(key)); return Reflect.set(t, key, value, receiver); },
+        has(t, key) { log.push("has " + String(key)); return Reflect.has(t, key); },
+        deleteProperty(t, key) { log.push("delete " + String(key)); return Reflect.deleteProperty(t, key); },
+      });
+      expect(Array.prototype.sort.call(proxy)).toBe(proxy);
+      expect(log).toEqual(["get length"]);
+    }
+  });
+
+  test("sort returns a frozen length-1 array and a length-1 string's wrapper unchanged", () => {
+    const frozen = Object.freeze([1]);
+    expect(frozen.sort()).toBe(frozen);
+    const wrapper = Array.prototype.sort.call("a");
+    expect(typeof wrapper).toBe("object");
+    expect(String(wrapper)).toBe("a");
+  });
+
+  test("sort rejects a non-callable comparator before reading the length", () => {
+    let lengthReads = 0;
+    const obj = { get length() { lengthReads += 1; return 1; } };
+    expect(() => Array.prototype.sort.call(obj, 1)).toThrow(TypeError);
+    expect(lengthReads).toBe(0);
+  });
+
   test("sort with equal elements", () => {
     const arr = [1, 1, 1];
     arr.sort((a, b) => a - b);

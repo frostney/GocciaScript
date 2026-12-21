@@ -877,6 +877,49 @@ jobs:
           MSYS_NO_PATHCONV=1 reg add "$key" /v LongPathsEnabled /t REG_DWORD /d 0 /f
           bash scripts/run-unit-tests.sh build/Goccia.Packages.Store.Test.exe
 
+      # The release and the nightly ship this library in the target's archive,
+      # beside the tests that open it (#2874), so it must load wherever the
+      # archive's binaries start, as the build job checks for those. These
+      # steps come after the suites and run after a failed step, so a failure
+      # here never hides the target's test results.
+      - name: Check the glibc the FFI fixture library needs
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: bash ./.github/scripts/check-glibc-floor.sh "${{ matrix.target }}" fixtures/ffi/libfixture.so
+
+      # It is the library this job's own run of the suite opened above.
+      - name: Upload FFI fixture library
+        id: upload-ffi-fixture
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: gocciascript-ffi-fixture-${{ matrix.target }}
+          retention-days: 1
+          if-no-files-found: error
+          path: |
+            fixtures/ffi/libfixture.so
+            fixtures/ffi/libfixture.dylib
+            fixtures/ffi/libfixture.dll
+
+      - name: Wait before retrying the FFI fixture library upload
+        if: ${{ !cancelled() && steps.upload-ffi-fixture.outcome == 'failure' }}
+        run: sleep 10
+
+      - name: Retry the FFI fixture library upload
+        if: ${{ !cancelled() && steps.upload-ffi-fixture.outcome == 'failure' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: gocciascript-ffi-fixture-${{ matrix.target }}
+          retention-days: 1
+          if-no-files-found: error
+          path: |
+            fixtures/ffi/libfixture.so
+            fixtures/ffi/libfixture.dylib
+            fixtures/ffi/libfixture.dll
+          # This job is the only producer of this target's library. Replace
+          # an incomplete upload if the first attempt failed after creation.
+          overwrite: true
+
       # The TOML, YAML and JSON5 compliance suites take seconds, so they run
       # here instead of in jobs of their own, which would each wait for a
       # runner. They run after a failed step above too, so each reports on its
@@ -1866,7 +1909,9 @@ jobs:
           # names (.tar.gz for Linux and wasm32-wasip1, .zip for macOS and
           # Windows), shared with nightly.yml. It restores the executable bit on the binaries
           # (artifacts do not keep file modes) and fails if an archive lacks
-          # a binary or records one as not executable.
+          # a binary, the fixtures or the FFI fixture library, or records a
+          # binary as not executable. A native target's FFI fixture library
+          # comes from the test job that ran the suite on it (#2874).
           targets_list="$(bash ./.github/scripts/package-release-archive.sh --targets)"
           mapfile -t targets <<< "$targets_list"
 
@@ -1877,7 +1922,8 @@ jobs:
               continue
             fi
 
-            bash ./.github/scripts/package-release-archive.sh "$target" "$artifact_dir" "${GITHUB_REF_NAME}"
+            bash ./.github/scripts/package-release-archive.sh "$target" "$artifact_dir" "${GITHUB_REF_NAME}" \
+              "artifacts/gocciascript-ffi-fixture-${target}"
           done
 
       - name: Generate release notes

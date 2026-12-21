@@ -676,6 +676,29 @@ begin
     'outside ' + ExtractFileDir(ConfigPath) + '; a config may only write ' +
     'inside its own directory (pass --diff-file on the command line to ' +
     'write elsewhere)');
+
+  { Lone surrogates in config sandbox paths are refused by their value as
+    written. }
+  Config := ConfigSection('confined/project/goccia.json',
+    '{"sandbox": {"copy": ["./.\uD800./outside/x.txt=/s.txt"]}}');
+  Expect<Boolean>(Pos('TParseError: ', ResolveError(['main.js'], Config,
+    CommandLine)) = 1).ToBe(True);
+  Expect<Boolean>(Pos(HOST_PATH_MALFORMED_REASON,
+    ResolveError(['main.js'], Config, CommandLine)) > 0).ToBe(True);
+
+  Config := ConfigSection('confined/project/goccia.json',
+    '{"sandbox": {"copy-rw": ["./.\uD800./outside/x.txt=/s.txt"]}}');
+  Expect<Boolean>(Pos('TParseError: ', ResolveError(['main.js'], Config,
+    CommandLine)) = 1).ToBe(True);
+  Expect<Boolean>(Pos(HOST_PATH_MALFORMED_REASON,
+    ResolveError(['main.js'], Config, CommandLine)) > 0).ToBe(True);
+
+  Config := ConfigSection('confined/project/goccia.json',
+    '{"sandbox": {"diff-file": "./.\uD800./outside/changes.json"}}');
+  Expect<Boolean>(Pos('TParseError: ', ResolveError(['main.js'], Config,
+    CommandLine)) = 1).ToBe(True);
+  Expect<Boolean>(Pos(HOST_PATH_MALFORMED_REASON,
+    ResolveError(['main.js'], Config, CommandLine)) > 0).ToBe(True);
 end;
 
 procedure TSandboxModeTests.TestDiffResolution;

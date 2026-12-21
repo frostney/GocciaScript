@@ -410,12 +410,17 @@ begin
   else Result := ClassContains(C, CP);
 end;
 
-function MatchSeq(P: PWideChar; Len, Pos: Integer; Uni: Boolean; const ASeq: TRegExpStringSequence; out AEnd: Integer): Boolean;
+{ ICase: the sequence is stored simple-case-folded (a v-flag class under i), so each input code point is folded
+  before the comparison, as 22.2.2.7.3 Canonicalize does. }
+function MatchSeq(P: PWideChar; Len, Pos: Integer; Uni, ICase: Boolean; const ASeq: TRegExpStringSequence;
+  out AEnd: Integer): Boolean;
 var I, W: Integer; CP: Cardinal;
 begin
   for I := 0 to High(ASeq.CodePoints) do
   begin
-    if not ReadCP(P, Len, Pos, Uni, CP, W) or (CP <> ASeq.CodePoints[I]) then Exit(False);
+    if not ReadCP(P, Len, Pos, Uni, CP, W) then Exit(False);
+    if ICase then CP := RegExpCanonicalizeCodePoint(CP, True, True);
+    if CP <> ASeq.CodePoints[I] then Exit(False);
     Inc(Pos, W);
   end;
   AEnd := Pos;
@@ -1468,7 +1473,7 @@ LAttempt:
           FirstIndex := -1;
           FirstEnd := -1;
           for K := 0 to High(FProg.StringSets[Bx].Strings) do
-            if MatchSeq(Inp, Len, InputPos, Uni, FProg.StringSets[Bx].Strings[K], SeqEnd) then
+            if MatchSeq(Inp, Len, InputPos, Uni, FProg.StringSets[Bx].IgnoreCase, FProg.StringSets[Bx].Strings[K], SeqEnd) then
             begin
               FirstIndex := K;
               FirstEnd := SeqEnd;
@@ -1498,7 +1503,7 @@ LAttempt:
               if not RangeMatches then Continue;
               SeqEnd := RangeEnd;
             end
-            else if not MatchSeq(Inp, Len, InputPos, Uni, FProg.StringSets[Bx].Strings[K], SeqEnd) then Continue;
+            else if not MatchSeq(Inp, Len, InputPos, Uni, FProg.StringSets[Bx].IgnoreCase, FProg.StringSets[Bx].Strings[K], SeqEnd) then Continue;
             if SeenAt(C, UseBits, Stride, PC + 1, SeqEnd) then Continue;
             if Entries >= BACKTRACK_CAP then begin FErr := 2; Exit(False); end;
             H := Top + SlotCount + RepeatDepth + 4;

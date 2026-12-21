@@ -83,6 +83,42 @@ describe.runIf(isIntl)("Intl.NumberFormat.prototype.format", () => {
     );
   });
 
+  test("format rounds strings beyond the Number range to the infinities", () => {
+    const nf = new Intl.NumberFormat("en-US");
+    const infinity = nf.format(Infinity);
+    const negativeInfinity = nf.format(-Infinity);
+    // the midpoint between Number.MAX_VALUE and 2 ** 1024, and one unit below it
+    const barelyTooBig = "0x" + "fffffffffffffc" + "0".repeat(242);
+    const almostTooBig = "0x" + "fffffffffffffb" + "f".repeat(242);
+
+    expect(nf.format(barelyTooBig)).toBe(infinity);
+    expect(nf.format(almostTooBig)).not.toBe(infinity);
+    expect(nf.format("0o" + "1777777777777777776" + "0".repeat(323))).toBe(infinity);
+    expect(nf.format("0b" + "1".repeat(54) + "0".repeat(970))).toBe(infinity);
+    expect(nf.format("1e400")).toBe(infinity);
+    expect(nf.format("-1e400")).toBe(negativeInfinity);
+    // Number.MAX_VALUE is 1.7976931348623157e308; the midpoint to 2 ** 1024 lies between these two
+    expect(nf.format("1.7976931348623158e308")).not.toBe(infinity);
+    expect(nf.format("1.7976931348623159e308")).toBe(infinity);
+    expect(nf.format(BigInt(barelyTooBig))).not.toBe(infinity);
+  });
+
+  test("format keeps the exact digits of a non-decimal string above 2 ** 53", () => {
+    const nf = new Intl.NumberFormat("en-US");
+    expect(nf.format("0x20000000000001")).toBe("9,007,199,254,740,993");
+    expect(nf.format("0b1" + "0".repeat(52) + "1")).toBe("9,007,199,254,740,993");
+    expect(nf.format("0o400000000000000001")).toBe("9,007,199,254,740,993");
+  });
+
+  test("format rounds strings below the smallest Number to zero", () => {
+    const nf = new Intl.NumberFormat("en-US");
+    expect(nf.format("1e-400")).toBe("0");
+    expect(nf.format("-1e-400")).toBe(nf.format(-0));
+    const scientific = new Intl.NumberFormat("en-US", { notation: "scientific" });
+    expect(scientific.format("1e-400")).toBe("0E0");
+    expect(scientific.format("-1e-400")).toBe("-0E0");
+  });
+
   test("percent format produces a string containing the percent sign", () => {
     const nf = new Intl.NumberFormat("en-US", { style: "percent" });
     const result = nf.format(0.75);

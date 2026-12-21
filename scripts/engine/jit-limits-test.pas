@@ -15,6 +15,9 @@ program JitLimitsTest;
   jit-limits-test threshold N: sets the compile threshold to N (JitSetCompileThreshold) and runs a counted program
   whose function and loop are entered 60 times.
 
+  jit-limits-test reuse: one engine runs a generator function uncounted, then counts a second run that starts it
+  past the optimizing tier's threshold, and prints that run's line, which must be the interpreter's.
+
   jit-limits-test handoff: an engine on the main thread compiles code with define and private-member caches, another
   thread claims the JIT, compiles, runs and frees an engine of its own and releases the claim, the freed memory is
   reused, and the first engine's compiled code then runs again with its own caches intact. }
@@ -305,6 +308,13 @@ const
   THRESHOLD_SOURCE = 'function hot(i) { return (i * 3 + 1) | 0; }' + LineEnding +
     'let s = 0; for (let i = 0; i < 60; i++) s = (s + hot(i)) | 0; console.log(String(s));';
   HANDOFF_SUM = '59900';
+  { a generator function compiled in an uncounted run, then started 3000 times in a counted one: its entry count
+    runs out at a generator start (XJitGenStart), which must not build a region under the count }
+  REUSE_SETUP = 'globalThis.g = function* (n = 3) { for (let i = 0; i < n; i++) { const v = i * i; yield v + 1; } };' +
+    LineEnding +
+    'let s = 0; for (let i = 0; i < 10; i++) for (const v of g()) s += v; console.log(String(s));';
+  REUSE_COUNTED = 'let t = 0; for (let i = 0; i < 3000; i++) for (const v of g()) t = (t + v) | 0;' + LineEnding +
+    'console.log(String(t));';
 
 type
   THandoffThread = class(TThread)
@@ -395,6 +405,31 @@ begin
   end;
 end;
 
+{ an uncounted run, then a counted one on the same engine: the counted run's line }
+function RunReuse: string;
+var Engine: TGocciaEngine; Sink: TSink; R: TGocciaRunResult;
+begin
+  Sink := TSink.Create;
+  Sink.Lines := TStringList.Create;
+  try
+    Engine := NewEngine(Sink);
+    try
+      R := Engine.Run('setup.js', REUSE_SETUP);
+      Check(R.Ok, 'the uncounted run failed');
+      Engine.MeasureInstructions := True;
+      R := Engine.Run('counted.js', REUSE_COUNTED);
+      Result := Format('ok=%s aborted=%d count=%d lines=%d out=%s',
+        [BoolToStr(R.Ok, True), Ord(R.Aborted), R.InstructionCount, Sink.Lines.Count,
+         IntToHex(OutputHash(Sink.Lines), 16)]);
+    finally
+      Engine.Free;
+    end;
+  finally
+    Sink.Lines.Free;
+    Sink.Free;
+  end;
+end;
+
 var
   ClaimSeen: Integer = 0;
 
@@ -463,6 +498,7 @@ begin
       RunHandoff;
       WriteLn('handoff ok');
     end
+    else if ParamStr(1) = 'reuse' then WriteLn('reuse ', RunReuse)
     else if ParamStr(1) = 'threshold' then
     begin
       { a host's compile threshold (JitSetCompileThreshold): with GOCCIA_JITMAP, jit-limits-test.py sees what it
@@ -472,7 +508,7 @@ begin
     end
     else
     begin
-      WriteLn('usage: jit-limits-test counts DIR [clone] | stops | handoff | threshold N');
+      WriteLn('usage: jit-limits-test counts DIR [clone] | stops | handoff | reuse | threshold N');
       Halt(2);
     end;
   except

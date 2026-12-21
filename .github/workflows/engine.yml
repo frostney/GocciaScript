@@ -282,6 +282,53 @@ jobs:
           done
           GOCCIA_NURSERY_KB=16 build/engine/goccia --gc-verify scripts/engine/regress/jit-field-init-gap.js
 
+      - name: Compiled code's inline natives, iterator closes and inlined calls leave every other case to the general path
+        # The call stub appends one value to an array with room for it; frozen, sealed and non-extensible arrays, a
+        # read-only length, subclasses and index setters on the prototypes go to the native, and the new element in
+        # an old array is remembered, which heap verification checks after each collection of a small nursery. It
+        # reads a fixed DataView's byteLength (resizable, shrunk and detached buffers go to the native), and an
+        # iterator close skips the "return" lookup only while no object on the iterator's chain has one. A call
+        # through an inlined callee's this or argument inside its loop is inlined as its call site passes it, and
+        # its guard sends another callee (a replaced or reassigned one) to the general call. Optimized loops read a
+        # getter that only returns a property of its this as that property, and compute DataView getFloat64,
+        # setFloat64 and byteLength inline, each while its guards hold (a replaced getter or method, another
+        # receiver, a detached or resizable buffer, an index past the end go to the general path); their ToInt32 of
+        # a double at or past 2^63, NaN or an infinity stays in the loop.
+        run: |
+          for f in jit-array-push jit-dataview-bytelength iter-close-return-absent opt-inline-loop-receiver \
+            opt-getter-fold opt-dataview-f64 opt-toint32-large; do
+            for kb in 16 64; do
+              GOCCIA_NURSERY_KB=$kb build/engine/goccia --gc-verify scripts/engine/regress/$f.js
+              GOCCIA_JIT_HOT=1 GOCCIA_NURSERY_KB=$kb build/engine/goccia --gc-verify scripts/engine/regress/$f.js
+            done
+          done
+
+      - name: Compiled generator steps, array destructuring by index and allocation removal give the interpreter's results
+        # Generators made, resumed and stepped by compiled code (direct step copies, a quiet loop's step with no checks,
+        # yields that suspend in the generator's code, yield* and try handlers), a Map's entries stepped into [k, v],
+        # array destructuring that reads a plain array's elements by index (opJNotArrIdx), objects the optimizing tier
+        # keeps in registers, and typeof's atom in an inlined callee; with heap verification after each collection of a
+        # small nursery, at the default threshold and with every function compiled at once. The two slower scripts run
+        # without verification.
+        run: |
+          for f in array-destructuring-index-path gen-complete-at-return gen-direct-typed gen-getiter-inline \
+            gen-inline-step gen-opt-first-resume gen-prologue-compiled gen-return-fast gen-step-once-copy gen-step-once \
+            gen-yield-compiled-suspend gen-yield-live-registers gen-yield-star-direct iter-protocol-cached \
+            map-pair-inline opt-typeof-inlined-atom opt-folded-branch-join yield-star-try-suspend; do
+            for hot in "" 1; do
+              out=$(GOCCIA_JIT_HOT=$hot GOCCIA_NURSERY_KB=64 build/engine/goccia --gc-verify scripts/engine/regress/$f.js 2>&1) || true
+              printf '%s: %s\n' "$f" "$(printf '%s\n' "$out" | tail -1)"
+              test "$(printf '%s\n' "$out" | tail -1)" = ok
+            done
+          done
+          for f in gen-create-direct opt-virtual-object; do
+            for hot in "" 1; do
+              out=$(GOCCIA_JIT_HOT=$hot build/engine/goccia scripts/engine/regress/$f.js 2>&1) || true
+              printf '%s: %s\n' "$f" "$(printf '%s\n' "$out" | tail -1)"
+              test "$(printf '%s\n' "$out" | tail -1)" = ok
+            done
+          done
+
       - name: NativeError constructors inherit Error and Error.prototype.toString roots name under small nurseries
         # ErrorType compared its unrooted Parent parameter to ErrorProto after allocating, skipping SetProto when
         # ErrorProto moved mid-call (RangeError at 16 KB, AggregateError at 17 KB, a ShadowRealm's AggregateError at 32 KB;
@@ -301,14 +348,35 @@ jobs:
           printf '%s\n' "$out"
           test "$(printf '%s\n' "$out" | tail -1)" = ok
 
+      - name: A region past its deopt bound is not entered again at a loop's header
+        # Baseline code that reached an inner loop's header from before the loop went into the optimized region
+        # there without checking its deopts, and the region's own back edges run no count-down: a region whose guard
+        # failed on every outer iteration (an inlined callback made anew on every call) deopted once per iteration
+        # and was never dropped. The script's log has a deopt or two, not one per outer iteration (499).
+        run: |
+          for hot in "" 1; do
+            out=$(GOCCIA_JIT_HOT=$hot GOCCIA_OPTLOG=1 build/engine/goccia scripts/engine/regress/opt-loop-entry-deopt.js \
+              2> "$RUNNER_TEMP/optlog.txt") || true
+            printf '%s\n' "$out"
+            last=$(printf '%s\n' "$out" | tail -1)
+            n=$(grep -c '^deopt ' "$RUNNER_TEMP/optlog.txt") || true
+            printf 'GOCCIA_JIT_HOT=%s: %s, %s deopts\n' "$hot" "$last" "$n"
+            test "$last" = ok || tail -20 "$RUNNER_TEMP/optlog.txt"
+            test "$last" = ok
+            test "$n" -le 3
+          done
+
       - name: Optimized code's speculations and folds hold for the values that defeat them
         # An inlined callee's element and length receivers are speculated as arrays, a phi operand a predecessor kept
         # tagged is unboxed at that predecessor's end, compiled new Array(...) calls the native directly, and typeof and
-        # string comparisons fold only when every way into their block agrees (#2578); each script warms its code up,
-        # then gives it the values that fail those checks, at the default threshold and with every function compiled
-        # at once.
+        # string comparisons fold only when every way into their block agrees (#2578), an exit into the baseline
+        # gives its code back the inline caches it keeps in r14, and ** runs as the baseline's code inside a region
+        # (objects, BigInts, a TypeError), and a loop's region ends at the loops outside its nest (rebuilt after a
+        # deopt); each script warms its code up, then gives it the values that fail those checks (or fills the
+        # nursery), at the default threshold and with every function compiled at once.
         run: |
-          for f in opt-inline-recv opt-phi-unbox opt-new-array opt-string-fold; do
+          for f in opt-inline-recv opt-phi-unbox opt-new-array opt-string-fold opt-exit-baseline-ics opt-pow-embed \
+            opt-region-loop-nest; do
             for hot in "" 1; do
               out=$(GOCCIA_JIT_HOT=$hot build/engine/goccia scripts/engine/regress/$f.js 2>&1) || true
               printf '%s (GOCCIA_JIT_HOT=%s): %s\n' "$f" "$hot" "$(printf '%s\n' "$out" | tail -1)"

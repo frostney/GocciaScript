@@ -52,6 +52,9 @@ const
 
   { object kinds (TObj.OKind) }
   okPlain = 0;
+  { the least inline capacity of a plain object (NewObject raises a smaller one): optimized code reads slots below it
+    of an object it checked to be plain with no capacity check }
+  PLAIN_MIN_CAP = 4;
   okArray = 1;      { OFlags ofBigLen: Aux2 holds the length (a Number), past the elements }
   okFunction = 2;   { bytecode closure: Native = PFuncTemplate, Aux2 = upvalue array }
   okNative = 3;     { native function: Native = TNativeFn, Aux1 = data }
@@ -563,8 +566,13 @@ threadvar
   EmptyShapeForArray: PShape;
 
 function NewObject(Shape: PShape; InlineCap: Integer; OKind: Byte): PObj;
+{ NewObject's object made with no collection, for code whose registers a collection cannot yet see (an optimized
+  region's exit making the objects it never allocated): in the nursery while it has room, else in old space }
+function NewObjectNoGC(Shape: PShape; InlineCap: Integer; OKind: Byte): PObj;
 function NewPlainObject(Proto: TValue; InlineCap: Integer): PObj;
 function NewValueArray(Cap: Integer): PValueArray;
+function NewClosurePair(Shape: PShape; NP: Integer; out Ups: PValueArray): PObj;
+function NewGeneratorPair(Shape: PShape; Cap, Fill: Integer): PValueArray;
 function NewArray(Len: Integer; Cap: Integer): PObj;
 { a module's cell table (okModCells) of N slots, each with no cell yet }
 function NewModCells(N: Integer): PObj;
@@ -3354,22 +3362,70 @@ end;
 
 { ---------------- objects ---------------- }
 
-function NewObject(Shape: PShape; InlineCap: Integer; OKind: Byte): PObj;
-var I: Integer;
+{ N values from P undefined: four stores a step, then the rest (an indexed loop costs six instructions a value) }
+procedure FillUndefined(P: PValue; N: Integer); inline;
+var E: PValue;
+begin
+  E := P + N;
+  while P + 4 <= E do
+  begin
+    P[0] := VUndefined; P[1] := VUndefined; P[2] := VUndefined; P[3] := VUndefined;
+    Inc(P, 4);
+  end;
+  while P < E do
+  begin
+    P^ := VUndefined;
+    Inc(P);
+  end;
+end;
+
+procedure InitObject(O: PObj; Shape: PShape; InlineCap: Integer; OKind: Byte); inline;
 begin
   if CountObjects then Inc(ObjectsMade);
+  O^.Shape := Shape;
+  O^.Elements := nil;
+  O^.Overflow := nil;
+  O^.Native := nil;
+  O^.Aux1 := VUndefined;
+  O^.Aux2 := VUndefined;
+  O^.InlineCap := InlineCap;
+  O^.OKind := OKind;
+  O^.OFlags := 0;
+  O^.Pad := 0;
+  FillUndefined(@O^.Slots[0], InlineCap);
+end;
+
+function NewObject(Shape: PShape; InlineCap: Integer; OKind: Byte): PObj;
+begin
+  if (OKind = okPlain) and (InlineCap < PLAIN_MIN_CAP) then InlineCap := PLAIN_MIN_CAP;
   Result := PObj(AllocCell(SizeOf(TObj) - SizeOf(TValue) + InlineCap * SizeOf(TValue), ckObject));
-  Result^.Shape := Shape;
-  Result^.Elements := nil;
-  Result^.Overflow := nil;
-  Result^.Native := nil;
-  Result^.Aux1 := VUndefined;
-  Result^.Aux2 := VUndefined;
-  Result^.InlineCap := InlineCap;
-  Result^.OKind := OKind;
-  Result^.OFlags := 0;
-  Result^.Pad := 0;
-  for I := 0 to InlineCap - 1 do Result^.Slots[I] := VUndefined;
+  InitObject(Result, Shape, InlineCap, OKind);
+end;
+
+function NewObjectNoGC(Shape: PShape; InlineCap: Integer; OKind: Byte): PObj;
+var Size: SizeInt; C: PCell;
+begin
+  if (OKind = okPlain) and (InlineCap < PLAIN_MIN_CAP) then InlineCap := PLAIN_MIN_CAP;
+  Size := (SizeOf(TObj) - SizeOf(TValue) + InlineCap * SizeOf(TValue) + 7) and not 7;
+  if NurseryTop + Size <= NurseryLimit then
+  begin
+    C := PCell(NurseryTop);
+    Inc(NurseryTop, Size);
+    C^.Size := Size;
+    C^.Kind := ckObject;
+    C^.Flags := 0;
+    C^.Extra := 0;
+  end
+  else
+  begin
+    { (remembered as AllocCell's old-born cells are: what fills it may be young) }
+    C := AllocOld(Size, ckObject);
+    Remember(C);
+    Inc(GCAllocatedBytes, C^.Size);
+    if HeapUsedBytes > GCPeakBytes then GCPeakBytes := HeapUsedBytes;
+  end;
+  Result := PObj(C);
+  InitObject(Result, Shape, InlineCap, OKind);
 end;
 
 function NewPlainObject(Proto: TValue; InlineCap: Integer): PObj;
@@ -3378,13 +3434,108 @@ begin
 end;
 
 function NewValueArray(Cap: Integer): PValueArray;
-var I: Integer;
 begin
   if Cap < 1 then Cap := 1;
   Result := PValueArray(AllocCell(SizeOf(TValueArray) - SizeOf(TValue) + Cap * SizeOf(TValue), ckValueArray));
   Result^.Cap := Cap;
   Result^.Len := 0;
-  for I := 0 to Cap - 1 do Result^.Data[I] := VUndefined;
+  FillUndefined(@Result^.Data[0], Cap);
+end;
+
+{ a closure's two cells bumped from the nursery together (nil when they do not fit, or allocation is counted or
+  stressed): its upvalue array of NP values (Len NP, the values the caller's to store; none for NP 0) and its
+  function object of three inline slots (undefined), as NewValueArray and NewObject make them }
+function NewClosurePair(Shape: PShape; NP: Integer; out Ups: PValueArray): PObj;
+var SzU, Sz: SizeInt; P: PByte;
+begin
+  Ups := nil;
+  Result := nil;
+  if NP > 0 then SzU := (SizeOf(TValueArray) - SizeOf(TValue) + NP * SizeOf(TValue) + 7) and not 7 else SzU := 0;
+  Sz := (SizeOf(TObj) - SizeOf(TValue) + 3 * SizeOf(TValue) + 7) and not 7;
+  if GCStress or CountObjects or (NurseryTop + SzU + Sz > NurseryLimit) then Exit;
+  P := NurseryTop;
+  Inc(NurseryTop, SzU + Sz);
+  if NP > 0 then
+  begin
+    Ups := PValueArray(P);
+    Ups^.Hdr.Size := SzU;
+    Ups^.Hdr.Kind := ckValueArray;
+    Ups^.Hdr.Flags := 0;
+    Ups^.Hdr.Extra := 0;
+    Ups^.Cap := NP;
+    Ups^.Len := NP;
+    Inc(P, SzU);
+  end;
+  Result := PObj(P);
+  Result^.Hdr.Size := Sz;
+  Result^.Hdr.Kind := ckObject;
+  Result^.Hdr.Flags := 0;
+  Result^.Hdr.Extra := 0;
+  Result^.Shape := Shape;
+  Result^.Elements := nil;
+  Result^.Overflow := nil;
+  Result^.Native := nil;
+  Result^.Aux1 := VUndefined;
+  Result^.Aux2 := VUndefined;
+  Result^.InlineCap := 3;
+  Result^.OKind := okFunction;
+  Result^.OFlags := 0;
+  Result^.Pad := 0;
+  Result^.Slots[0] := VUndefined;
+  Result^.Slots[1] := VUndefined;
+  PValue(PByte(@Result^.Slots[0]) + 2 * SizeOf(TValue))^ := VUndefined;
+end;
+
+{ a generator's two cells bumped from the nursery together (nil when they do not fit, would start old, or allocation
+  is counted or stressed): its state array of Cap values (Len 0), the first Fill undefined and the rest for the
+  caller to write before it raises Len past them, then right after it (at its Hdr.Size) its generator object (no
+  inline slots, of okGenerator), as NewObject makes one }
+function NewGeneratorPair(Shape: PShape; Cap, Fill: Integer): PValueArray;
+var SzE, Sz: SizeInt; P: PByte; V, W: PValue; U: TValue; G: PObj;
+begin
+  Result := nil;
+  if Cap < 1 then Cap := 1;
+  SzE := (SizeOf(TValueArray) - SizeOf(TValue) + Cap * SizeOf(TValue) + 7) and not 7;
+  Sz := (SizeOf(TObj) - SizeOf(TValue) + 7) and not 7;
+  if GCStress or CountObjects or (SzE > (NurseryLimit - NurseryStart) div 16) or
+     (NurseryTop + SzE + Sz > NurseryLimit) then Exit;
+  P := NurseryTop;
+  Inc(NurseryTop, SzE + Sz);
+  Result := PValueArray(P);
+  Result^.Hdr.Size := SzE;
+  Result^.Hdr.Kind := ckValueArray;
+  Result^.Hdr.Flags := 0;
+  Result^.Hdr.Extra := 0;
+  Result^.Cap := Cap;
+  Result^.Len := 0;
+  V := @Result^.Data[0];
+  W := V + Fill;
+  U := VUndefined;
+  while V + 8 <= W do
+  begin
+    V[0] := U; V[1] := U; V[2] := U; V[3] := U; V[4] := U; V[5] := U; V[6] := U; V[7] := U;
+    Inc(V, 8);
+  end;
+  while V < W do
+  begin
+    V^ := U;
+    Inc(V);
+  end;
+  G := PObj(P + SzE);
+  G^.Hdr.Size := Sz;
+  G^.Hdr.Kind := ckObject;
+  G^.Hdr.Flags := 0;
+  G^.Hdr.Extra := 0;
+  G^.Shape := Shape;
+  G^.Elements := nil;
+  G^.Overflow := nil;
+  G^.Native := nil;
+  G^.Aux1 := VUndefined;
+  G^.Aux2 := VUndefined;
+  G^.InlineCap := 0;
+  G^.OKind := okGenerator;
+  G^.OFlags := 0;
+  G^.Pad := 0;
 end;
 
 function NewArray(Len: Integer; Cap: Integer): PObj;
