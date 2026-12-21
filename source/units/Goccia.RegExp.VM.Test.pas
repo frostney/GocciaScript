@@ -24,6 +24,7 @@ type
     procedure TestOptionalCopiesSkipToTheEnd;
     procedure TestGreedyLoopKeepsOneBacktrackEntry;
     procedure TestGreedyLoopScanCountsTowardStepLimit;
+    procedure TestIgnoreCaseStringSetFoldsInput;
   public
     procedure SetupTests; override;
   end;
@@ -49,6 +50,8 @@ begin
     TestGreedyLoopKeepsOneBacktrackEntry);
   Test('a greedy loop rescanned by backtracking costs the steps its iterations did',
     TestGreedyLoopScanCountsTowardStepLimit);
+  Test('a v-flag string set under i matches the input in either case',
+    TestIgnoreCaseStringSetFoldsInput);
 end;
 
 procedure TRegExpVMTests.TestShortSubjectGetsFloor;
@@ -214,6 +217,36 @@ begin
   Expect<string>(GreedyRescanOutcome(2500)).ToBe('no match');
   Expect<string>(GreedyRescanOutcome(3000)).ToBe(
     'Maximum regular expression step count exceeded');
+end;
+
+function StringSetMatches(const AFlags, ASubject: string): Boolean;
+var
+  Strings: string;
+  I: Integer;
+  Matcher: TRegExpMatcher;
+begin
+  // More than 128 strings compile to one RX_STRING_SET instruction.
+  Strings := 'A0';
+  for I := 1 to 128 do
+    Strings := Strings + '|A' + IntToStr(I);
+  Matcher := TRegExpMatcher.Create(
+    CompileRegExp('^[\q{' + Strings + '}]$', AFlags), ASubject);
+  try
+    Result := Matcher.Exec(0, False);
+  finally
+    Matcher.Free;
+  end;
+end;
+
+procedure TRegExpVMTests.TestIgnoreCaseStringSetFoldsInput;
+begin
+  // ES2026 §22.2.2.9.5 MaybeSimpleCaseFolding: with v and i the strings are
+  // stored folded, so the input is folded before the comparison.
+  Expect<Boolean>(StringSetMatches('iv', 'A5')).ToBe(True);
+  Expect<Boolean>(StringSetMatches('iv', 'a5')).ToBe(True);
+  Expect<Boolean>(StringSetMatches('iv', 'b5')).ToBe(False);
+  Expect<Boolean>(StringSetMatches('v', 'A5')).ToBe(True);
+  Expect<Boolean>(StringSetMatches('v', 'a5')).ToBe(False);
 end;
 
 begin

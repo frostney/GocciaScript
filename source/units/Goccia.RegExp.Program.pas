@@ -37,6 +37,10 @@ type
   TRegExpStringSet = record
     CharClassIndex: Integer;
     Strings: TRegExpStringSequenceArray;
+    // The set was compiled with the i flag (v and i together): its strings
+    // are stored simple-case-folded, and each input code point is folded
+    // before it is compared with them.
+    IgnoreCase: Boolean;
   end;
 
   TRegExpStringSetArray = array of TRegExpStringSet;
