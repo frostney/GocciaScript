@@ -63,6 +63,19 @@ declare interface from { d: 4 }
 declare interface AmbientWords extends let, static, as, from {}
 afterAmbientWords += 1;
 
+// An interface in the block of a `declare namespace` or a `declare module` is
+// skipped with that block and not read part by part, so one with no body
+// there erases nothing after the block.
+let afterAmbientBlocks = 0;
+declare namespace unread {
+  interface Unfinished extends Base
+}
+afterAmbientBlocks += 1;
+declare module "unread" {
+  interface Unfinished
+}
+afterAmbientBlocks += 1;
+
 describe("the body of an interface", () => {
   test("follows the name on its line", () => {
     let ran = 0;
@@ -243,6 +256,14 @@ describe("the extends list of an interface", () => {
   test("may hold a template literal type with a brace in a type argument", () => {
     let ran = 0;
     interface Templated extends Pair<`{${string}}`, `}${"{"}`> {}
+    ran += 1;
+    { ran += 1; }
+    expect(ran).toBe(2);
+  });
+
+  test("may hold an empty type argument list, which is not checked (#2828)", () => {
+    let ran = 0;
+    interface Empty extends Pair<> {}
     ran += 1;
     { ran += 1; }
     expect(ran).toBe(2);
@@ -440,5 +461,9 @@ describe("where an interface declaration stands", () => {
 
   test("after declare, named by and extending let, static, as and from", () => {
     expect(afterAmbientWords).toBe(1);
+  });
+
+  test("in the block of a declare namespace or a declare module, skipped with the block", () => {
+    expect(afterAmbientBlocks).toBe(2);
   });
 });

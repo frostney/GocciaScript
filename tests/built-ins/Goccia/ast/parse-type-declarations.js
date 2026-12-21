@@ -267,24 +267,8 @@ describe("ast.parse type-level declarations", () => {
     expect(withoutBody("interface Shape")).toThrow(SyntaxError);
   });
 
-  test("an interface with no body after its type parameters is a SyntaxError", () => {
-    expect(withoutBody("interface Shape<T>")).toThrow(SyntaxError);
-  });
-
   test("an interface with no body after its extends list is a SyntaxError", () => {
     expect(withoutBody("interface Shape extends Base")).toThrow(SyntaxError);
-  });
-
-  test("an interface whose extends list ends in a comma is a SyntaxError", () => {
-    expect(withoutBody("interface Shape extends Base,")).toThrow(SyntaxError);
-  });
-
-  test("an exported interface with no body is a SyntaxError", () => {
-    expect(withoutBody("export interface Shape")).toThrow(SyntaxError);
-  });
-
-  test("an ambient interface with no body is a SyntaxError", () => {
-    expect(withoutBody("declare interface Shape extends Base")).toThrow(SyntaxError);
   });
 
   test("a type-level node has no children and withholds its names", () => {

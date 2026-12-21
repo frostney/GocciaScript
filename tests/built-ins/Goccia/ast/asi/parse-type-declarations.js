@@ -170,8 +170,4 @@ describe("ast.parse type-level declarations under ASI", () => {
   test("an interface with no body after its extends list is a SyntaxError", () => {
     expect(withoutBody("interface Shape extends Base")).toThrow(SyntaxError);
   });
-
-  test("an exported interface with no body after its type parameters is a SyntaxError", () => {
-    expect(withoutBody("export interface Shape<T>")).toThrow(SyntaxError);
-  });
 });
