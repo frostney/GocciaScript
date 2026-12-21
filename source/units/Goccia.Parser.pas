@@ -18972,10 +18972,12 @@ begin
         SSuggestProvideClassName);
       // `implements` is the name only where no word follows it: before an
       // identifier or a keyword it begins the `implements` clause of a class
-      // with no name, as TypeScript reads it.
+      // with no name, as TypeScript reads it. The token after it is scanned
+      // as the skip below scans it, so a `/` there still begins a regular
+      // expression, which the lexer refuses where it has no end.
       if CheckUnescapedIdentifierKeyword(KEYWORD_IMPLEMENTS) then
       begin
-        EnsureToken(FCurrent + 1, glgInputElementDiv);
+        EnsureToken(FCurrent + 1, glgInputElementRegExp);
         if (FCurrent + 1 < FTokens.Count) and
            IsIdentifierNameToken(FTokens[FCurrent + 1].TokenType) then
           RaiseAmbientDeclarationNameExpected(Peek, 'Expected class name',

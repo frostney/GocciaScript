@@ -4438,6 +4438,13 @@ console.log("declare enum, class and function before their name...");
           if (normalizeLineEndings(res.json.output) !== "after\n")
             throw new Error(`${label}: expected "after", got ${JSON.stringify(res.json.output)}`);
         }
+
+      // A `/` is no word, so `implements` before it is the class's name, and what
+      // follows the name is read as before: the lexer refuses a regular expression
+      // with no end, and the statement after it is not erased.
+      for (const { where, stdin, args } of sourceInputs(tmp, `declare class implements / 2;\n${after}`))
+        assertSyntaxError(stdin, `a declared class named implements before a slash (${where}, ${flags.join(" ") || "no flags"})`,
+          [...flags, ...args], { line: 1 });
     }
   } finally {
     clean(tmp);
