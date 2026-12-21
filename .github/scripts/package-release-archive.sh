@@ -2,10 +2,16 @@
 
 # Packages one target's downloaded build artifact into a release archive, the
 # way the tagged release (ci.yml) and the nightly prerelease (nightly.yml)
-# publish it: the shipped binaries plus tests/, benchmarks/ and examples/
-# under a single gocciascript-<label>-<platform>/ directory. The archive is
-# then checked with check-release-archive.sh, so a binary that is missing or
-# not executable fails the packaging instead of reaching a release.
+# publish it: the shipped binaries plus tests/, the fixtures/ those tests
+# read, benchmarks/ and examples/ under a single
+# gocciascript-<label>-<platform>/ directory. A native archive also carries
+# the FFI tests' fixture library built for its target (ci.yml's test job builds
+# it on that target's runner and uploads it as gocciascript-ffi-fixture-<target>),
+# so the suite an archive ships passes when its own GocciaTestRunner runs it
+# from the unpacked archive (#2874). The archive is then checked with
+# check-release-archive.sh, so a binary, the fixtures or the fixture library
+# that is missing, or a binary that is not executable, fails the packaging
+# instead of reaching a release.
 #
 # This script owns the published asset names, so the release and the nightly
 # cannot drift apart: .tar.gz for Linux and wasm32-wasip1, .zip for macOS and
@@ -21,8 +27,10 @@
 #       Prints the archive name a target's package gets.
 #   package-release-archive.sh --wasm-modules
 #       Prints the applications the wasm32-wasip1 archive holds, one per line.
-#   package-release-archive.sh <target> <artifact-dir> <label>
+#   package-release-archive.sh <target> <artifact-dir> <label> [<ffi-fixture-dir>]
 #       Writes gocciascript-<label>-<platform>.<ext> to the current directory.
+#       <ffi-fixture-dir> holds the target's libfixture.so, .dylib or .dll and
+#       is required for every target but wasm32-wasip1, which has no FFI.
 #
 # Run from the repository root.
 
@@ -36,7 +44,7 @@ usage() {
   echo "Usage: $0 --targets" >&2
   echo "       $0 --archive-name <target> <label>" >&2
   echo "       $0 --wasm-modules" >&2
-  echo "       $0 <target> <artifact-dir> <label>" >&2
+  echo "       $0 <target> <artifact-dir> <label> [<ffi-fixture-dir>]" >&2
   exit 1
 }
 
@@ -51,27 +59,29 @@ if [ "$#" -eq 1 ] && [ "$1" = "--wasm-modules" ]; then
 fi
 
 name_only=""
+ffi_fixture_dir=""
 if [ "$#" -eq 3 ] && [ "$1" = "--archive-name" ]; then
   name_only=1
   target="$2"
   label="$3"
-elif [ "$#" -eq 3 ]; then
+elif [ "$#" -eq 3 ] || [ "$#" -eq 4 ]; then
   target="$1"
   artifact_dir="$2"
   label="$3"
+  ffi_fixture_dir="${4:-}"
 else
   usage
 fi
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 case "$target" in
-  aarch64-darwin) platform="macos-arm64"; format="zip" ;;
-  x86_64-darwin)  platform="macos-x64"; format="zip" ;;
-  x86_64-linux)   platform="linux-x64"; format="tar.gz" ;;
-  aarch64-linux)  platform="linux-arm64"; format="tar.gz" ;;
-  x86_64-win64)   platform="windows-x64"; format="zip" ;;
-  i386-win32)     platform="windows-x86"; format="zip" ;;
-  wasm32-wasip1)  platform="wasm32-wasip1"; format="tar.gz" ;;
+  aarch64-darwin) platform="macos-arm64"; format="zip"; ffi_suffix="dylib" ;;
+  x86_64-darwin)  platform="macos-x64"; format="zip"; ffi_suffix="dylib" ;;
+  x86_64-linux)   platform="linux-x64"; format="tar.gz"; ffi_suffix="so" ;;
+  aarch64-linux)  platform="linux-arm64"; format="tar.gz"; ffi_suffix="so" ;;
+  x86_64-win64)   platform="windows-x64"; format="zip"; ffi_suffix="dll" ;;
+  i386-win32)     platform="windows-x86"; format="zip"; ffi_suffix="dll" ;;
+  wasm32-wasip1)  platform="wasm32-wasip1"; format="tar.gz"; ffi_suffix="" ;;
   *)
     echo "::error::Unknown release target: $target"
     exit 1
@@ -89,6 +99,23 @@ archive="${archive_name}.${format}"
 if [ -n "$name_only" ]; then
   echo "$archive"
   exit 0
+fi
+
+# the fixture library the FFI tests open as ./fixtures/ffi/libfixture<FFI.suffix>
+ffi_library=""
+if [ -n "$ffi_suffix" ]; then
+  if [ -z "$ffi_fixture_dir" ]; then
+    echo "::error::$target needs the directory with its FFI fixture library (libfixture.$ffi_suffix)"
+    exit 1
+  fi
+  ffi_library="$ffi_fixture_dir/libfixture.$ffi_suffix"
+  if [ ! -f "$ffi_library" ]; then
+    echo "::error::Missing FFI fixture library $ffi_library"
+    exit 1
+  fi
+elif [ -n "$ffi_fixture_dir" ]; then
+  echo "::error::$target has no FFI, so it takes no FFI fixture directory"
+  exit 1
 fi
 
 if [ -e "$pkg_dir" ]; then
@@ -122,9 +149,17 @@ else
   bash "$script_dir/stage-build-artifacts.sh" "$artifact_dir" "$pkg_dir"
 fi
 
-cp -r tests/ "$pkg_dir/tests/"
-cp -r benchmarks/ "$pkg_dir/benchmarks/"
-cp -r examples/ "$pkg_dir/examples/"
+cp -R tests/ "$pkg_dir/tests/"
+# The tests import, read and load files from fixtures/ (#2874). A library a
+# local fixtures/ffi/build.sh run left there is the packaging machine's, so
+# only the target's own goes in.
+cp -R fixtures/ "$pkg_dir/fixtures/"
+rm -f "$pkg_dir"/fixtures/ffi/libfixture.*
+if [ -n "$ffi_library" ]; then
+  cp "$ffi_library" "$pkg_dir/fixtures/ffi/"
+fi
+cp -R benchmarks/ "$pkg_dir/benchmarks/"
+cp -R examples/ "$pkg_dir/examples/"
 
 rm -f "$archive"
 if [ "$format" = "zip" ]; then

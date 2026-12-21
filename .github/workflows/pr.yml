@@ -1286,6 +1286,12 @@ jobs:
           name: build-pr
           path: artifacts/build-pr/
 
+      - name: Build FFI fixture library
+        run: |
+          ./fixtures/ffi/build.sh
+          mkdir -p artifacts/ffi-fixture
+          mv fixtures/ffi/libfixture.so artifacts/ffi-fixture/
+
       # The PR build has Linux x64 binaries only. Packaging them a second time
       # as the x86_64-darwin target exercises the macOS .zip path, and as
       # wasm32-wasip1 the WebAssembly archive's path (its GocciaRunner and
@@ -1297,8 +1303,11 @@ jobs:
           mkdir -p artifacts/build-pr/wasm-icu
           : > artifacts/build-pr/wasm-icu/icudt79l.dat
           : > artifacts/build-pr/wasm-icu/ICU-LICENSE.txt
-          bash ./.github/scripts/package-release-archive.sh x86_64-linux artifacts/build-pr pr
-          bash ./.github/scripts/package-release-archive.sh x86_64-darwin artifacts/build-pr pr
+          # the Linux library under the macOS name, as the macOS archive holds the Linux binaries
+          mkdir -p artifacts/ffi-fixture-darwin
+          cp artifacts/ffi-fixture/libfixture.so artifacts/ffi-fixture-darwin/libfixture.dylib
+          bash ./.github/scripts/package-release-archive.sh x86_64-linux artifacts/build-pr pr artifacts/ffi-fixture
+          bash ./.github/scripts/package-release-archive.sh x86_64-darwin artifacts/build-pr pr artifacts/ffi-fixture-darwin
           bash ./.github/scripts/package-release-archive.sh wasm32-wasip1 artifacts/build-pr pr
 
       - name: Run the runner from each extracted archive
@@ -1311,6 +1320,13 @@ jobs:
             echo "$output"
             grep -q '^packaged 2$' <<< "$output"
           done
+
+      # The suite an archive ships has to pass when the archive's own runner
+      # runs it from the unpacked archive, with the fixtures and the FFI
+      # library packed beside it, not from a checkout (#2874).
+      - name: Run the bundled test suite from the extracted Linux archive
+        working-directory: extracted/gocciascript-pr-linux-x64
+        run: ./GocciaTestRunner -P tests --silent --no-progress --timeout=120s
 
   test262:
     needs: build

@@ -8,7 +8,8 @@
 # WebAssembly archive (gocciascript-<label>-wasm32-wasip1.tar.gz) holds the
 # modules package-release-archive.sh --wasm-modules lists instead, as
 # <name>.wasm, checked for presence, with ICU's data under icu/ and its
-# license.
+# license. Every archive must carry the fixtures/ its tests read, and a
+# native one the FFI fixture library for its platform (#2874).
 #
 # Run from the repository root, like stage-build-artifacts.sh, so the
 # entrypoint list matches the binaries that script stages.
@@ -41,6 +42,19 @@ while IFS= read -r module; do
 done <<< "$wasm_modules_list"
 
 status=0
+
+# Reports the first entry of the listing whose path matches an extended
+# regular expression, or fails the archive when there is none.
+require_entry() {
+  local regex="$1" entry
+  entry="$(awk -v regex="$regex" '$2 ~ regex { print $2; exit }' <<< "$listing")"
+  if [ -z "$entry" ]; then
+    echo "::error::$archive has no entry matching $regex"
+    status=1
+  else
+    echo "  $entry"
+  fi
+}
 
 for archive in "$@"; do
   if [ ! -f "$archive" ]; then
@@ -88,18 +102,20 @@ for archive in "$@"; do
         fi
       done
       # ICU's data, which the modules read from the directory a host offers them at /.goccia/icu, and its license
-      for regex in "^$root/icu/icudt[0-9]+l[.]dat\$" "^$root/ICU-LICENSE[.]txt\$"; do
-        entry="$(awk -v regex="$regex" '$2 ~ regex { print $2; exit }' <<< "$listing")"
-        if [ -z "$entry" ]; then
-          echo "::error::$archive has no entry matching $regex"
-          status=1
-        else
-          echo "  $entry"
-        fi
-      done
+      require_entry "^$root/icu/icudt[0-9]+l[.]dat\$"
+      require_entry "^$root/ICU-LICENSE[.]txt\$"
+      require_entry "^$root/fixtures/modules/[^/]+[.]js\$"
       continue
       ;;
   esac
+  # the fixtures the tests read, and the library the FFI tests open
+  require_entry "^$root/fixtures/modules/[^/]+[.]js\$"
+  case "$root" in
+    *-macos-*)   require_entry "^$root/fixtures/ffi/libfixture[.]dylib\$" ;;
+    *-linux-*)   require_entry "^$root/fixtures/ffi/libfixture[.]so\$" ;;
+    *-windows-*) require_entry "^$root/fixtures/ffi/libfixture[.]dll\$" ;;
+  esac
+
   for src in "${entrypoints[@]}"; do
     name="$(basename "${src%.dpr}")"
     mode=""

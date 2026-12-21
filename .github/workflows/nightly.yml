@@ -209,6 +209,10 @@ jobs:
             if [ ! -d "artifacts/gocciascript-${target}" ]; then
               missing+=("$target")
             fi
+            # a native target's FFI fixture library, from the test job (#2874)
+            if [ "$target" != "wasm32-wasip1" ] && [ ! -d "artifacts/gocciascript-ffi-fixture-${target}" ]; then
+              missing+=("$target (FFI fixture library)")
+            fi
           done
           if [ "${#missing[@]}" -gt 0 ]; then
             echo "::error::Missing build artifacts for: ${missing[*]}. The existing nightly release was not changed."
@@ -216,7 +220,11 @@ jobs:
           fi
 
           for target in "${targets[@]}"; do
-            bash ./.github/scripts/package-release-archive.sh "$target" "artifacts/gocciascript-${target}" nightly
+            ffi_fixture=()
+            if [ "$target" != "wasm32-wasip1" ]; then
+              ffi_fixture=("artifacts/gocciascript-ffi-fixture-${target}")
+            fi
+            bash ./.github/scripts/package-release-archive.sh "$target" "artifacts/gocciascript-${target}" nightly "${ffi_fixture[@]}"
           done
 
       - name: Update nightly release

@@ -188,7 +188,7 @@ website or the nightly carries is delivered once CI passes.
   directory, and the root `README.md` is `/docs`: this page is
   `/docs/contributing-workflow`, and `docs/adr/README.md` is `/docs/adr`.
 - **The nightly prerelease**, for a change to what its archives carry: the
-  programs built from `source/`, and `tests/`, `benchmarks/` and `examples/`.
+  programs built from `source/`, and `tests/`, `fixtures/`, `benchmarks/` and `examples/`.
   `nightly.yml` republishes the `nightly` release from a `main` commit whose
   `ci.yml` run passed;
   [Build System](../build-system.md#ciyml--push-to-main--tags) says which
