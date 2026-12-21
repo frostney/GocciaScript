@@ -92,7 +92,7 @@ postprocessors = [
 #### Faster engine set-up for embedders
 
 - Temporal and Intl (#2894), host modules (#2899) and most web-platform globals (#2919) are set up on their first use instead of in every engine, and an embedder can hold a deferred global such as `Blob` without building it (#2969).
-- A host that makes an engine per script can copy it from a verified image of a set-up engine with `TGocciaEngineTemplate` (#2977). The sandbox loads `<goccia:sandbox>` from the runner's prelude snapshot (#2866), and the call frame stack is reserved as zeroed pages instead of being zero-filled (#2863).
+- A host that makes an engine per script can copy it from a verified image of a set-up engine with `TGocciaEngineTemplate`, on 64-bit Linux and macOS; elsewhere it builds the engine (#2977). The sandbox loads `<goccia:sandbox>` from the runner's prelude snapshot (#2866), and the call frame stack is reserved as zeroed pages instead of being zero-filled (#2863).
 - The baseline JIT keeps a run's instruction count, deadline, abort handle and frame limit, so a bounded root run can run compiled code when the host gives its thread the JIT; nested runs stay interpreted (#3030).
 
 #### Web platform
@@ -110,12 +110,16 @@ postprocessors = [
 
 Code, tests or output that worked in 0.20.0 can behave differently:
 
-- **TypeScript syntax:** source the parser used to accept by erasing code after a type, a `declare` or a type-only export is now a `SyntaxError` (#2689, #3053, #3062, #3077, #3078, #3079).
+- **Bytecode:** the format is version 205, where 0.20.0 wrote 203. A `.gbc` file compiled by 0.20.0 is refused and must be compiled again (#2926, #2939).
+- **TypeScript syntax:** code the parser used to erase after or inside a type, in an `implements` clause, after a `declare` or after a type-only export is now a `SyntaxError`, or under `--compat-asi` may now run (#2689, #2831, #2845, #3062, #3077, #3078, #3079). Under `--compat-asi`, `interface` or `type` alone before a line break is an identifier (#3053).
+- **JavaScript syntax:** forms that ran are now a `SyntaxError`: a strict-code binding named `eval` or `arguments` (#2740); in strict code, a legacy octal escape, `\\8` or `\\9` in a string that names something (#2946); a comma after a rest element (#2735); `async` or `*` before a spread, a getter, a setter or a field (#2731, #2759); a `let`, `const` or `using` binding named `let` through an escape in non-strict code (#3082); an enum with two members of the same name (#2929).
 - **Built-ins that are not constructors:** 73 of them, such as `atob` and `fetch`, throw a `TypeError` when called with `new` and have no own `prototype` (#2947).
+- **Events and `DOMException`:** `dispatchEvent` and `controller.abort()` no longer throw a listener's exception; it goes to the global `error` event (#2665). A `DOMException` has no own `name`, `message` or `code`, and `URLMISMATCH_ERR` is now `URL_MISMATCH_ERR` (#2846, #2980).
+- **Fetch:** the headers of a fetched response, of `Response.error()` and of `Response.redirect()` are immutable, so `append`, `set` and `delete` throw a `TypeError`, and an invalid `statusText` throws (#2647, #2650).
 - **Intl:** with CLDR 49, `new Intl.NumberFormat("ar").format(123)` gives `"123"` where it gave `"١٢٣"`, and regional locales such as `ar-EG` resolve to themselves (#3081).
-- **Test runner:** `GocciaTestRunner --output=json` reports a failed file's `error.type`, `error.message`, `line` and `fileName` as `GocciaRunner` does (#2838). A timer or queued callback that throws after the test report fails the file with exit 1, and `TGocciaEngine.RunTests` exposes it as `LateError` (#3019).
+- **Test runner:** `GocciaTestRunner --output=json` reports a failed file's `error.type`, `error.message`, `line`, `column` and `fileName` as `GocciaRunner` does, and both report a thrown value that is not an error by its text (#2838); an imported module's early error is a `SyntaxError` (#2765). A timer or queued callback that throws after the test report fails the file with exit 1, and `TGocciaEngine.RunTests` exposes it as `LateError` (#3019). A failed assertion prints an `Error` as its name and message, which changes a `test.each` title that prints one and its external snapshot's key (#3060), and `toMatchObject` matches a function only with itself or a shape without keys (#3049).
 - **Command line:** the `goccia` engine binary exits with status 2 on an unknown option, a value on a flag or a second file, and a file whose name starts with `-` needs `--` before it (#2854). `--timeout` counts from the moment the file is handed to the engine, its compile included (#3011).
-- **Paths and output:** a permission scope whose real path cannot be resolved or is not UTF-8 ends the run at start-up (#2881); `FFI.open` refuses a library path the locale's encoding would turn into another file (#2865); with a structured benchmark format, the script's console lines go to stderr (#3008).
+- **Paths and output:** a permission scope on an existing path whose real path is not UTF-8 or cannot be resolved ends the run at start-up (#2881); `FFI.open` refuses a library path the locale's encoding would turn into another file (#2865); with a structured `GocciaBenchmarkRunner` format (`json`, `compact-json` or `csv`) on stdout, the script's console lines go to stderr (#3008).
 - **Release archives:** they ship `fixtures/`, and the native ones their FFI fixture library, so the bundled test suite runs from an unpacked native archive (#3090).""" },
 ]
 
