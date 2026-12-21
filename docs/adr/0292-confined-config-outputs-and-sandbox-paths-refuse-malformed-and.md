@@ -15,9 +15,11 @@
 ## Context
 
 [ADR 0262](0262-a-library-or-base-config-is-opened-only-by-the-utf-8-bytes-that-were-judged.md)
-left confined config output paths (`log`, `audit-log`, `coverage-output`,
-`profile-output`, `source-map`, `output`) and config `sandbox` paths
-(`copy`, `copy-rw`, `diff-file`) as follow-up work (#2851). After
+left config `log` and `sandbox.copy-rw` paths as follow-up work (#2851), and
+the scope notes on #2851 expanded that check to every key
+`ConfineConfigOutputPaths` confines (`log`, `audit-log`, `coverage-output`,
+`profile-output`, `source-map`, `output`) and every config `sandbox` path
+(`copy`, `copy-rw`, `diff-file`). After
 [ADR 0280](0280-process-text-is-utf-8-in-every-locale.md) made process text
 UTF-8 in every locale, three gaps remained:
 
@@ -35,12 +37,16 @@ UTF-8 in every locale, three gaps remained:
    resolved path survived the locale's file-system code page before opening.
 
 Unlike `FFI.open` and `extends` ([ADR 0262](0262-a-library-or-base-config-is-opened-only-by-the-utf-8-bytes-that-were-judged.md)),
-whose RTL calls send single-byte locale bytes to the host, `HostOutputFiles`
-and `ReplaceHostFileBeneath` send UTF-8 bytes directly via `openat(2)` on
-POSIX. Comparing converted bytes against UTF-8 (`HostPathSurvivesEncoding`)
-would refuse valid Latin-1 and Latin-9 paths such as `café.log` under
-`ISO-8859-1` even though the writer opens UTF-8 `café.log` and cannot alias
-another name.
+whose RTL calls send single-byte locale bytes directly to the host,
+`HostOutputFiles` and `ReplaceHostFileBeneath` open files by their UTF-8 bytes
+via `openat(2)` on POSIX. However, path expansion, splitting, and code-page
+fallbacks (such as console/error output or RTL path helpers) still pass through
+the locale's file-system code page where unspellable characters become `?`.
+Using the code-page round-trip check (`HostPathSurvivesCodePage`,
+[ADR 0265](0265-write-back-skips-a-name-the-locale-cannot-spell-instead-of-writing.md))
+prevents `?` aliasing under `LC_ALL=C` and keeps confined outputs consistent
+with sandbox write-back without refusing Latin-1 or Latin-9 names (such as
+`café.log`) that those locales can spell.
 
 ## Decision
 
@@ -60,7 +66,10 @@ another name.
    Under `LC_ALL=C`, non-ASCII output paths are refused before running; under
    `ISO-8859-1` and `ISO-8859-15`, characters the locale spells keep working
    while characters outside the code page are refused; under UTF-8 and Windows,
-   every well-formed path works.
+   every well-formed path works. As in
+   [ADR 0262](0262-a-library-or-base-config-is-opened-only-by-the-utf-8-bytes-that-were-judged.md),
+   the check covers the full resolved path, directories above the config
+   included.
 3. **Keep `sandbox.copy-rw`'s existing UTF-8 copy-in and write-back split.**
    `sandbox.copy` and `sandbox.copy-rw` check `HostPathIsWellFormed` at config
    resolution and keep [ADR 0268](0268-copy-in-reads-a-host-name-as-its-utf-8-bytes-in-every-locale.md)'s

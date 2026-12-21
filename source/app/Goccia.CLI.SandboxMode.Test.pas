@@ -679,6 +679,13 @@ begin
 
   { Lone surrogates in config sandbox paths are refused before expansion. }
   Config := ConfigSection('confined/project/goccia.json',
+    '{"sandbox": {"copy": ["./.\uD800./outside/x.txt=/s.txt"]}}');
+  Expect<Boolean>(Pos('TParseError: ', ResolveError(['main.js'], Config,
+    CommandLine)) = 1).ToBe(True);
+  Expect<Boolean>(Pos(HOST_PATH_MALFORMED_REASON,
+    ResolveError(['main.js'], Config, CommandLine)) > 0).ToBe(True);
+
+  Config := ConfigSection('confined/project/goccia.json',
     '{"sandbox": {"copy-rw": ["./.\uD800./outside/x.txt=/s.txt"]}}');
   Expect<Boolean>(Pos('TParseError: ', ResolveError(['main.js'], Config,
     CommandLine)) = 1).ToBe(True);

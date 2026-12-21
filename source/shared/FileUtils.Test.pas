@@ -1264,6 +1264,10 @@ const
   EURO_SIGN = Char($20AC);
   NOT_IN_CODE_PAGE = 'the path has a character that this locale''s ' +
     'encoding cannot spell';
+{$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+  CP_LATIN1 = 28591;
+  CP_LATIN9 = 28605;
+{$IFEND}
 var
   Accented, Euro: string;
 {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
@@ -1286,10 +1290,10 @@ begin
     DefaultFileSystemCodePage := CP_ASCII;
     Expect<string>(HostPathCodePageRefusal(PLAIN, Accented)).ToBe(
       NOT_IN_CODE_PAGE);
-    DefaultFileSystemCodePage := 28591;
+    DefaultFileSystemCodePage := CP_LATIN1;
     Expect<string>(HostPathCodePageRefusal(PLAIN, Accented)).ToBe('');
     Expect<string>(HostPathCodePageRefusal(PLAIN, Euro)).ToBe(NOT_IN_CODE_PAGE);
-    DefaultFileSystemCodePage := 28605;
+    DefaultFileSystemCodePage := CP_LATIN9;
     Expect<string>(HostPathCodePageRefusal(PLAIN, Euro)).ToBe('');
   finally
     DefaultFileSystemCodePage := Saved;
@@ -1313,12 +1317,12 @@ begin
   Bytes := TEncoding.UTF8.GetBytes('data');
   Expect<Boolean>(ReplaceHostFileBeneath(FTempDir, Identity, BadPath, '.tmp',
     Bytes, Error)).ToBe(False);
-  Expect<string>(Error).ToBe('path cannot be encoded for the host');
+  Expect<string>(Error).ToBe(HOST_PATH_MALFORMED_REASON);
   Expect<Boolean>(TryHostDirectoryIdentityBeneath(FTempDir, Identity, BadPath,
     ResolvedIdentity, Error)).ToBe(False);
-  Expect<string>(Error).ToBe('path cannot be encoded for the host');
+  Expect<string>(Error).ToBe(HOST_PATH_MALFORMED_REASON);
   Expect<Boolean>(RemoveHostTreeBeneath(FTempDir, BadPath, Error)).ToBe(False);
-  Expect<string>(Error).ToBe('path cannot be encoded for the host');
+  Expect<string>(Error).ToBe(HOST_PATH_MALFORMED_REASON);
 end;
 
 procedure TFileUtilsTests.TestHostPathFromUTF8Bytes;

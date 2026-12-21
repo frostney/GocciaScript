@@ -267,7 +267,7 @@ function HostPathSurvivesEncoding(const APath: string): Boolean;
 { True when APath is well-formed (HostPathIsWellFormed) and, on POSIX hosts,
   converting it to the process's file system code page and back gives
   APath again: every character in it is one that code page has. Code that
-  splits a path into its names through that code page (SplitRelativeHostPath,
+  splits or reports a path through that code page (TrySplitRelativeHostPath,
   for the sandbox's write-back) keeps only such a path's names; any other
   character becomes '?'. Under a UTF-8 code page every well-formed path
   passes; under an ASCII locale only an ASCII one; under ISO-8859-1 or
@@ -290,9 +290,12 @@ const
 function HostPathRefusal(const APath, AResolvedPath: string): string;
 
 { Why APath, a path as written, and AResolvedPath, the path it resolved to,
-  cannot be opened by a writer that sends UTF-8 bytes directly (HostOutputFiles,
-  ReplaceHostFileBeneath) under this locale: HostPathIsWellFormed of both and
-  HostPathSurvivesCodePage of the second (ADR 0265, ADR 0292). }
+  cannot be written safely under this locale's file-system code page:
+  HostPathIsWellFormed of both and HostPathSurvivesCodePage of the second.
+  Although HostOutputFiles and ReplaceHostFileBeneath open by UTF-8 bytes on
+  POSIX, path expansion, splitting, or RTL fallbacks pass through code-page
+  boundaries where unspellable characters would become '?' (ADR 0265,
+  ADR 0292). }
 function HostPathCodePageRefusal(const APath, AResolvedPath: string): string;
 
 { ABytes, a path as the host handed it back, as text when it is well-formed
@@ -2010,7 +2013,7 @@ begin
   AParts := nil;
   if not HostPathIsWellFormed(APath) then
   begin
-    AError := 'path cannot be encoded for the host';
+    AError := HOST_PATH_MALFORMED_REASON;
     Exit(False);
   end;
   AParts := TStringList.Create;

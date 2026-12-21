@@ -305,6 +305,12 @@ procedure EnsureConfigParsersRegistered;
   existing directories) outside the config's directory. }
 function ConfigOutputPathProblem(const APath, AConfigPath: string): string;
 
+{ Raises TParseError (exit 1) for a config output path refused before writing
+  (embedded NUL, unpaired surrogate, or character outside the locale's code
+  page). }
+procedure RaiseConfigPathRefused(const APath, AConfigPath, AKey,
+  AReason: string);
+
 
 implementation
 
@@ -1177,6 +1183,13 @@ begin
     Result := 'is outside ' + Directory;
 end;
 
+procedure RaiseConfigPathRefused(const APath, AConfigPath, AKey,
+  AReason: string);
+begin
+  raise TParseError.CreateFmt('%s: "%s" writes to %s (%s)',
+    [AConfigPath, AKey, APath, AReason]);
+end;
+
 procedure TGocciaCLIApplication.ConfineConfigOutputPaths(
   const AEntries: TConfigEntryArray);
 const
@@ -1217,8 +1230,7 @@ begin
       registration can drop or replace them. }
     PathRefusal := HostPathCodePageRefusal(Value, Path);
     if PathRefusal <> '' then
-      raise TParseError.CreateFmt('%s: "%s" writes to %s (%s)',
-        [Entry.SourcePath, Key, Path, PathRefusal]);
+      RaiseConfigPathRefused(Path, Entry.SourcePath, Key, PathRefusal);
     Problem := ConfigOutputPathProblem(Path, Entry.SourcePath);
     if Problem <> '' then
       raise TParseError.CreateFmt('%s: "%s" writes to %s, which %s; a ' +

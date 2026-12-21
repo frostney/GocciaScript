@@ -717,6 +717,12 @@ console.log("Confined config outputs and sandbox paths reject lone surrogates an
         args: ["app.js"],
       },
       {
+        label: "config sandbox.copy file with lone surrogate parent escape",
+        config: '{"sandbox": {"copy": ["./.\\uD800./outside/s-e.txt=/s.txt"]}}\n',
+        bin: RUNNER,
+        args: ["-P", "sb-read.js"],
+      },
+      {
         label: "config sandbox.copy-rw file with lone surrogate parent escape",
         config: '{"sandbox": {"copy-rw": ["./.\\uD800./outside/s-e.txt=/s.txt"]}}\n',
         bin: RUNNER,

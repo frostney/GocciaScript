@@ -407,13 +407,6 @@ begin
     [AConfigPath, AKey, APath, AProblem, AFlag]);
 end;
 
-procedure RaiseConfigPathRefused(const APath, AConfigPath, AKey,
-  AReason: string);
-begin
-  raise TParseError.CreateFmt('%s: "%s" writes to %s (%s)',
-    [AConfigPath, AKey, APath, AReason]);
-end;
-
 { Pins APinTarget under the config's directory first, then checks APath:
   the pin is taken as the path is judged, so an ancestor swapped for a link
   afterwards leads nowhere — every later write walks the pinned route

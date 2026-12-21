@@ -87,7 +87,7 @@ type
     { The sandbox path below the input holds a character the process's file
       system code page lacks (an ASCII, ISO-8859-1 or ISO-8859-15 locale,
       HostPathSurvivesCodePage). The write splits the path into its names
-      through that code page (SplitRelativeHostPath in FileUtils), so it
+      through that code page (TrySplitRelativeHostPath in FileUtils), so it
       would land under another name, with '?' for each missing character.
       Skipped, and the run fails. }
     swaSkipNameNotInCodePage,
