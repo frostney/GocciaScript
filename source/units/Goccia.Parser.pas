@@ -808,8 +808,10 @@ type
     function IsTypeOnlySpecifierModifier: Boolean;
     procedure SkipInterfaceDeclaration;
     procedure SkipBracedBody;
-    function IsTypeDeclaration(const ANextTokens,
-      ALaterLineTokens: TTypeTokenSet): Boolean;
+    function IsTypeDeclaration(const ANextTokens, ALaterLineTokens,
+      AAfterWordNameTokens: TTypeTokenSet): Boolean;
+    function StartsTypeAliasStatement: Boolean;
+    function StartsInterfaceStatement: Boolean;
     function IsAmbientDeclarationStart: Boolean;
     procedure SkipAmbientClassExtendsExpression;
     procedure SkipAmbientClass(const AAllowAnonymous: Boolean);
@@ -1064,6 +1066,14 @@ const
   // `static` and `let` are such words with token types of their own.
   DECLARED_NAME_TOKENS: TGocciaTokenTypeSet = [gttIdentifier, gttAs, gttFrom,
     gttStatic, gttLet];
+
+  // What goes on a declaration after its name: `=`, or the `<` of its type
+  // parameters, after a type alias's, and the body, that `<` or `extends`
+  // after an interface's. IsTypeDeclaration asks for one of them after a name
+  // that is `as`, `from`, `let` or `static`.
+  AFTER_ALIAS_NAME_TOKENS: TGocciaTokenTypeSet = [gttAssign, gttLess];
+  AFTER_INTERFACE_NAME_TOKENS: TGocciaTokenTypeSet = [gttLeftBrace, gttLess,
+    gttExtends];
 
   EXPRESSION_ONLY_TYPE_ARGUMENT_TOKENS: TGocciaTokenTypeSet = [
     gttAnd, gttOr, gttNullishCoalescing, gttNot,
@@ -7714,8 +7724,7 @@ begin
   { a block first: no other statement starts with "{", and the checks below cost a token lookup each }
   if Match(gttLeftBrace) then
     Exit(BlockStatement);
-  if CheckUnescapedIdentifierKeyword(KEYWORD_TYPE) and
-     IsTypeDeclaration(DECLARED_NAME_TOKENS, [gttIdentifier]) then
+  if StartsTypeAliasStatement then
   begin
     Line := Peek.StartLine;
     Column := Peek.Column;
@@ -7727,8 +7736,7 @@ begin
     TGocciaEmptyStatement(Result).SetTypeRanges(
       TypeRangesBetween(tsTypeAlias, TypeStart, FCurrent));
   end
-  else if CheckUnescapedIdentifierKeyword(KEYWORD_INTERFACE) and
-     IsTypeDeclaration(DECLARED_NAME_TOKENS, [gttIdentifier]) then
+  else if StartsInterfaceStatement then
   begin
     Line := Peek.StartLine;
     Column := Peek.Column;
@@ -8290,8 +8298,7 @@ begin
     // reported.
     if Check(gttIdentifier) and not EffectiveNonStrictModeEnabled and
        IsStrictModeReservedKeyword(Peek.Lexeme) and
-       not (CheckUnescapedIdentifierKeyword(KEYWORD_INTERFACE) and
-         IsTypeDeclaration(DECLARED_NAME_TOKENS, [gttIdentifier])) then
+       not StartsInterfaceStatement then
       ValidateReservedIdentifierName(Peek, True);
     raise TGocciaSyntaxError.Create('Expected ";" between expressions',
       Peek.StartLine, Peek.Column, FFileName, FSourceLines,
@@ -10825,7 +10832,7 @@ var
   begin
     Result := CheckNextWithLexicalGoal(gttLeftBrace, glgInputElementDiv) or
       CheckNextWithLexicalGoal(gttStar, glgInputElementDiv) or
-      IsTypeDeclaration(DECLARED_NAME_TOKENS, DECLARED_NAME_TOKENS);
+      IsTypeDeclaration(DECLARED_NAME_TOKENS, DECLARED_NAME_TOKENS, []);
   end;
 
   { Reads only tokens the skip has already consumed, so it lexes nothing
@@ -10966,7 +10973,8 @@ begin
   end;
 
   if CheckUnescapedIdentifierKeyword(KEYWORD_INTERFACE) and
-     IsTypeDeclaration(DECLARED_NAME_TOKENS, DECLARED_NAME_TOKENS) then
+     IsTypeDeclaration(DECLARED_NAME_TOKENS, DECLARED_NAME_TOKENS,
+       AFTER_INTERFACE_NAME_TOKENS) then
   begin
     ErasedListStart := FCurrent;
     Advance;
@@ -18660,7 +18668,7 @@ var
     DeclareIndex := FCurrent;
     try
       Advance;
-      Result := IsTypeDeclaration(ANextTokens, ANextTokens);
+      Result := IsTypeDeclaration(ANextTokens, ANextTokens, []);
     finally
       RewindTo(DeclareIndex);
     end;
@@ -19014,8 +19022,15 @@ end;
 // statement, only an identifier names the declaration from a later line:
 // `as`, `from`, `let` and `static` start a statement of their own there, so
 // `type` and then `let v = 2` stay a read of `type` and a declaration.
-function TGocciaParser.IsTypeDeclaration(const ANextTokens,
-  ALaterLineTokens: TTypeTokenSet): Boolean;
+// AAfterWordNameTokens, where it is not empty, holds the tokens one of which
+// has to follow a name that is `as`, `from`, `let` or `static`. Such a word
+// after `type` or `interface` is more often the rest of an expression or an
+// error than a name: `type as string;` asserts the type of a variable named
+// `type`, and `interface as number;` declares nothing. The skips that follow
+// a yes do not ask what they skip, so without this those lines would be
+// erased, and after `interface` the next block with them.
+function TGocciaParser.IsTypeDeclaration(const ANextTokens, ALaterLineTokens,
+  AAfterWordNameTokens: TTypeTokenSet): Boolean;
 var
   SavedCurrent: Integer;
   NextTokenType: TGocciaTokenType;
@@ -19029,9 +19044,34 @@ begin
     else
       Result := not FAutomaticSemicolonInsertion and
         (NextTokenType in ALaterLineTokens);
+    if Result and (NextTokenType <> gttIdentifier) and
+       (NextTokenType in DECLARED_NAME_TOKENS) and
+       (AAfterWordNameTokens <> []) then
+    begin
+      Advance;
+      Result := PeekWithLexicalGoal(glgInputElementDiv).TokenType in
+        AAfterWordNameTokens;
+    end;
   finally
     RewindTo(SavedCurrent);
   end;
+end;
+
+// At the start of a statement: whether a type alias starts here.
+function TGocciaParser.StartsTypeAliasStatement: Boolean;
+begin
+  Result := CheckUnescapedIdentifierKeyword(KEYWORD_TYPE) and
+    IsTypeDeclaration(DECLARED_NAME_TOKENS, [gttIdentifier],
+      AFTER_ALIAS_NAME_TOKENS);
+end;
+
+// At the start of a statement, or where one should have ended: whether an
+// interface declaration starts here.
+function TGocciaParser.StartsInterfaceStatement: Boolean;
+begin
+  Result := CheckUnescapedIdentifierKeyword(KEYWORD_INTERFACE) and
+    IsTypeDeclaration(DECLARED_NAME_TOKENS, [gttIdentifier],
+      AFTER_INTERFACE_NAME_TOKENS);
 end;
 
 function TGocciaParser.BitwiseOr: TGocciaExpression;

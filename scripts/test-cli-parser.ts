@@ -3078,7 +3078,9 @@ console.log("declare and export type before what they declare...");
   // alone is.
   // A name is an identifier or one of `as`, `from`, `let` and `static`, at
   // the start of a statement, after `declare` and after `export` alike; `enum`
-  // and `class` name nothing.
+  // and `class` name nothing. Where `type` or `interface` starts a statement,
+  // and after `export interface`, one of those four words is the name only
+  // before what goes on the declaration.
   // The declarations that run are in tests/language/asi/
   // ambient-declaration-names.ts, exported-type-alias-names.ts and
   // type-declaration-names.ts, and, without ASI, in tests/language/
@@ -3558,8 +3560,140 @@ console.log("declare and export type before what they declare...");
     },
   ] as const;
 
+  // Where `type` or `interface` starts a statement, and after `export
+  // interface`, `as`, `from`, `let` or `static` is the declaration's name only
+  // before what goes on the declaration: `=` or `<` after an alias's name, and
+  // `{`, `<` or `extends` after an interface's. Before anything else the line
+  // is read as it is without a declaration, so no skip erases it or the block
+  // after it.
+  const wordNamesNothing = [
+    {
+      desc: "interface as before a type",
+      source: `interface as number;\n${block}`,
+      message: reservedWord("interface"),
+      line: 1,
+      column: 1,
+    },
+    {
+      desc: "interface from before a semicolon",
+      source: `interface from;\n${block}`,
+      message: reservedWord("interface"),
+      line: 1,
+      column: 1,
+    },
+    {
+      desc: "interface static before a semicolon",
+      source: `interface static;\n${block}`,
+      message: reservedWord("interface"),
+      line: 1,
+      column: 1,
+    },
+    {
+      desc: "interface let before a semicolon",
+      source: `interface let;\n${block}`,
+      message: reservedWord("interface"),
+      line: 1,
+      column: 1,
+    },
+    {
+      desc: "export interface as before a semicolon",
+      source: `export interface as;\n${block}`,
+      message: nothingToExport,
+      line: 1,
+      column: 8,
+    },
+    {
+      desc: "export interface from before a type",
+      source: `export interface from number;\n${block}`,
+      message: nothingToExport,
+      line: 1,
+      column: 8,
+    },
+    {
+      desc: "type let before a line break",
+      source: 'type let\nx = 1\nconsole.log("after");\n',
+      message: twoWords,
+      line: 1,
+      column: 6,
+    },
+    {
+      desc: "type static before a semicolon",
+      source: `type static;\n${block}`,
+      message: twoWords,
+      line: 1,
+      column: 6,
+    },
+    {
+      desc: "a variable named type before from",
+      source: `let type = 0;\ntype from;\n${block}`,
+      message: twoWords,
+      line: 2,
+      column: 6,
+    },
+  ] as const;
+
+  // The same four words as names where the declaration goes on, in strict
+  // code: a declared name is not checked against the words strict code
+  // reserves. And `type as`, then a type, is an expression statement that is
+  // evaluated.
+  const kept = 'console.log("kept");\n';
+  const wordNamesOrIsRead = [
+    { desc: "a type alias named let", source: `type let = string;\n${kept}`, flags: [], output: "kept\n" },
+    { desc: "a type alias named static", source: `type static = string;\n${kept}`, flags: [], output: "kept\n" },
+    { desc: "an interface named let", source: `interface let { a: number }\n${kept}`, flags: [], output: "kept\n" },
+    { desc: "an interface named static", source: `interface static {}\n${kept}`, flags: [], output: "kept\n" },
+    { desc: "a generic type alias named from", source: `type from<T> = T[];\n${kept}`, flags: [], output: "kept\n" },
+    { desc: "a generic interface named from", source: `interface from<T> { a: T }\n${kept}`, flags: [], output: "kept\n" },
+    { desc: "an interface named as that extends", source: `interface as extends Object {}\n${kept}`, flags: [], output: "kept\n" },
+    { desc: "an interface named as, its body on the next line", source: `interface as\n{ a: number }\n${kept}`, flags: [], output: "kept\n" },
+    { desc: "an exported interface named from that extends", source: `export interface from extends Object {}\n${kept}`, flags: [], output: "kept\n" },
+    { desc: "an exported generic interface named as", source: `export interface as<T> { a: T }\n${kept}`, flags: [], output: "kept\n" },
+    {
+      desc: "a variable named type asserted as a type, in a longer expression",
+      source: 'let type = 0;\ntype as number + console.log("side");\n',
+      flags: [],
+      output: "side\n",
+    },
+    {
+      desc: "a variable named interface asserted as a type in non-strict code",
+      source: `var interface = 1;\ninterface as number;\n${block}`,
+      flags: ["--compat-non-strict-mode", "--compat-var"],
+      output: "in block\nafter\n",
+    },
+  ] as const;
+
   const tmp = mkdtemp("goccia-declare-name-");
   try {
+    for (const flags of [[], ["--compat-asi"]])
+      for (const { desc, source, message, line, column } of wordNamesNothing)
+        for (const { where, stdin, args } of sourceInputs(tmp, source))
+          assertSyntaxError(stdin, `${desc} (${where}, ${flags.join(" ") || "no flags"})`,
+            [...flags, ...args], { messageIncludes: message, line, column });
+
+    for (const asi of [[], ["--compat-asi"]])
+      for (const { desc, source, flags, output } of wordNamesOrIsRead)
+        for (const { where, stdin, args } of sourceInputs(tmp, source)) {
+          const label = `${desc} (${where}, ${[...asi, ...flags].join(" ") || "no flags"})`;
+          const res = runLoaderJson(stdin, [...asi, ...flags, ...args]);
+          if (res.exitCode !== 0 || res.json.ok !== true)
+            throw new Error(`${label}: should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error)}`);
+          if (normalizeLineEndings(res.json.output) !== output)
+            throw new Error(`${label}: expected ${JSON.stringify(output)}, got ${JSON.stringify(res.json.output)}`);
+        }
+
+    // With no variable named `type`, `type as string;` is the ReferenceError
+    // of reading one, not an alias named `as` that would be skipped.
+    for (const flags of [[], ["--compat-asi"]])
+      for (const { where, stdin, args } of sourceInputs(tmp, `type as string;\n${kept}`)) {
+        const label = `type as a type with no variable named type (${where}, ${flags.join(" ") || "no flags"})`;
+        const res = runLoaderJson(stdin, [...flags, ...args]);
+        if (res.exitCode !== 1 || res.json.ok !== false || res.json.error?.type !== "ReferenceError")
+          throw new Error(
+            `${label}: should be a ReferenceError, got exit ${res.exitCode} ok=${res.json.ok} type=${res.json.error?.type}`);
+        if (res.json.error.line !== 1 || res.json.error.column !== 1)
+          throw new Error(`${label}: should be reported at 1:1, got ${res.json.error.line}:${res.json.error.column}`);
+      }
+
     for (const flags of [[], ["--compat-asi"]])
       for (const { desc, source, message, line, column } of nothingDeclared)
         for (const { where, stdin, args } of sourceInputs(tmp, source))
