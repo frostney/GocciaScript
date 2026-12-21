@@ -3615,6 +3615,11 @@ console.log("declare global with no body...");
       source: 'const declare = 1, global = 2;\ndeclare;\nglobal;\nconsole.log("sum is", declare + global);\n',
       output: "sum is 3\n",
     },
+    {
+      desc: "declare on one line and global on the next",
+      source: 'const declare = 1, global = 2;\ndeclare\nglobal\nconsole.log("sum is", declare + global);\n',
+      output: "sum is 3\n",
+    },
   ];
 
   const tmp = mkdtemp("goccia-declare-global-");
