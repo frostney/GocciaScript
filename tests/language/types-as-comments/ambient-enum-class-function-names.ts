@@ -253,28 +253,28 @@ describe("contextual words that name a declared enum, class or function", () => 
 
 describe("a name written with an escape", () => {
   test("a declared enum named let with an escape is skipped as before", () => {
-    declare enum let { A }
+    declare enum l\u0065t { A }
     const after = 14;
 
     expect(after).toBe(14);
   });
 
   test("a declared class named static with an escape is skipped as before", () => {
-    declare class static {}
+    declare class st\u0061tic {}
     const after = 15;
 
     expect(after).toBe(15);
   });
 
   test("a declared function named as with an escape is skipped as before", () => {
-    declare function as(): void;
+    declare function \u0061s(): void;
     const after = 16;
 
     expect(after).toBe(16);
   });
 
   test("a declared enum with an escape in its name is skipped as before", () => {
-    declare enum E { A }
+    declare enum \u0045 { A }
     const after = 17;
 
     expect(after).toBe(17);
