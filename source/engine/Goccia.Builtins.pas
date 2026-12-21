@@ -2489,6 +2489,24 @@ function M_Cbrt(Args: TArgs; Argc: Integer; var Res: TValue): Boolean; begin Res
 function M_MinMax(Args: TArgs; Argc: Integer; var Res: TValue; IsMax: Boolean): Boolean;
 var I: Integer; D, R: Double; AllInt: Boolean; IR: Int32;
 begin
+  if (Argc = 2) and IsNumber(Args[1]) and IsNumber(Args[2]) then
+  begin
+    if IsInt(Args[1]) and IsInt(Args[2]) then
+    begin
+      if (IntOf(Args[2]) > IntOf(Args[1])) = IsMax then Res := Args[2] else Res := Args[1];
+      Exit(True);
+    end;
+    R := NumOf(Args[1]);
+    D := NumOf(Args[2]);
+    if IsNaN(R) or IsNaN(D) then R := NaN
+    else if IsMax then
+    begin
+      if (D > R) or ((D = 0) and (R = 0) and (PQWord(@R)^ <> 0)) then R := D;
+    end
+    else if (D < R) or ((D = 0) and (R = 0) and (PQWord(@D)^ <> 0)) then R := D;
+    Res := MkNumber(R);
+    Exit(True);
+  end;
   AllInt := Argc > 0;
   for I := 1 to Argc do if not IsInt(Args[I]) then begin AllInt := False; Break; end;
   if AllInt then
@@ -3471,30 +3489,84 @@ begin
   Result := True;
 end;
 
-threadvar
-  MapIterProto, SetIterProto: TValue;
-
 { 24.1.5.1 CreateMapIterator / 24.2.6.1 CreateSetIterator: a live position in the entry list, which deletions
   leave holes in and additions append to (okIterator, kind 5 keys, 6 values, 7 entries; a Set's ikSetValues and
   ikSetEntries). Aux1 is the map, Aux2 the entry list the iterator is in and Native its data index there: a list the
   map replaces takes it on to the next (Goccia.VM MapListFollow) }
+{ the new iterator object O over the map or set M (Kind as MapIterKind's) }
+procedure MapIterInit(O: PObj; M: TValue; IsSet: Boolean; Kind: Integer);
+var E: PValueArray;
+begin
+  O^.Aux1 := M;
+  E := MapEntries(M);
+  O^.Aux2 := MkPtr(E);
+  E^.Hdr.Extra := E^.Hdr.Extra or MEL_ITERATED;
+  O^.Native := nil;
+  { the map's clear count as the iterator last saw it }
+  O^.Pad := ObjOf(M)^.Pad;
+  if IsSet then begin if Kind = 2 then SetKindFlags(O, ikSetEntries) else SetKindFlags(O, ikSetValues); end
+  else SetKindFlags(O, 5 + Kind);
+end;
+
 function MapIterKind(Args: TArgs; Kind: Integer; var Res: TValue): Boolean;
-var O: PObj; IsSet: Boolean; E: PValueArray;
+var O: PObj; IsSet: Boolean;
 begin
   if not MapLikeThis(Args) then Exit(False);
   IsSet := ObjOf(Args[0])^.OKind = okSet;
   if IsSet then O := NewObject(RootShapeFor(SetIterProto), 0, okIterator)
   else O := NewObject(RootShapeFor(MapIterProto), 0, okIterator);
-  O^.Aux1 := Args[0];
-  E := MapEntries(Args[0]);
-  O^.Aux2 := MkPtr(E);
-  E^.Hdr.Extra := E^.Hdr.Extra or MEL_ITERATED;
-  O^.Native := nil;
-  { the map's clear count as the iterator last saw it }
-  O^.Pad := ObjOf(Args[0])^.Pad;
-  if IsSet then begin if Kind = 2 then SetKindFlags(O, ikSetEntries) else SetKindFlags(O, ikSetValues); end
-  else SetKindFlags(O, 5 + Kind);
+  MapIterInit(O, Args[0], IsSet, Kind);
   Res := MkPtr(O);
+  Result := True;
+end;
+
+function MapSetSlotOf(K: Integer; O: PObj; Key: PStr): Integer;
+begin
+  if (O^.Shape <> MSIShape[K]) or (O^.Shape^.Version <> MSIVer[K]) then
+  begin
+    MSIShape[K] := O^.Shape; MSIVer[K] := O^.Shape^.Version; MSISlot[K] := ShapeLookup(O^.Shape, Key);
+  end;
+  Result := MSISlot[K];
+end;
+
+{ (Goccia.VM MapSetIterHook) the map or set V with no own properties, the intrinsic prototype, whose @@iterator
+  and its iterators' next are the intrinsics (data properties): the iterator @@iterator makes, and that next }
+function MapSetIntrinsicIter(V: TValue; var It, NextM: TValue): Boolean;
+var M, P, IP: PObj; IsSet: Boolean; K, S: Integer; Fn, NextFn, Sh: TValue;
+begin
+  Result := False;
+  M := ObjOf(V);
+  if (M^.Shape^.Count <> 0) or M^.Shape^.IsDict then Exit;
+  IsSet := M^.OKind = okSet;
+  if IsSet then
+  begin
+    if M^.Shape^.Proto <> SetProtoObj then Exit;
+    Fn := SetIterFnPublic; IP := ObjOf(SetIterProto); NextFn := SetIterNextFn; K := 2;
+  end
+  else
+  begin
+    if M^.Shape^.Proto <> MapProto then Exit;
+    Fn := MapIterFnPublic; IP := ObjOf(MapIterProto); NextFn := MapIterNextFn; K := 0;
+  end;
+  P := ObjOf(M^.Shape^.Proto);
+  S := MapSetSlotOf(K, P, SymKey(SymIterator));
+  if (S < 0) or ((P^.Shape^.PFlags[S] and pfAccessor) <> 0) or (GetSlot(P, S) <> Fn) then Exit;
+  S := MapSetSlotOf(K + 1, IP, AtomNext);
+  if (S < 0) or ((IP^.Shape^.PFlags[S] and pfAccessor) <> 0) or (GetSlot(IP, S) <> NextFn) then Exit;
+  { the iterator prototype's root shape, kept while its prototype is the realm's (RootShapeFor's) }
+  if IsSet then Sh := SetIterProto else Sh := MapIterProto;
+  if (MapSetIterShapes[K shr 1] = nil) or (MapSetIterShapes[K shr 1]^.Proto <> Sh) then
+    MapSetIterShapes[K shr 1] := RootShapeFor(Sh);
+  PushRoot(V);
+  P := NewObject(MapSetIterShapes[K shr 1], 0, okIterator);
+  V := RootAt(TempTop - 1);
+  PopRoots(1);
+  { a Map's @@iterator is entries (kind 2), a Set's values }
+  if IsSet then MapIterInit(P, V, True, 0) else MapIterInit(P, V, False, 2);
+  It := MkPtr(P);
+  { read again after the allocation, from the rooted threadvar: set-up tenures the intrinsics (garbage-collector.md,
+    "Set-up ends with its intrinsics old"), and this keeps the record right should one ever be young here }
+  if IsSet then NextM := SetIterNextFn else NextM := MapIterNextFn;
   Result := True;
 end;
 
@@ -3600,10 +3672,11 @@ begin
   AddRoot(@SymbolProto); AddRoot(@TypeErrorProto); AddRoot(@RangeErrorProto); AddRoot(@SyntaxErrorProto);
   AddRoot(@EvalErrorProto); AddRoot(@URIErrorProto); AddRoot(@AggregateErrorProto); AddRoot(@ErrorCtorV);
   AddRoot(@MapIterProto); AddRoot(@SetIterProto); AddRoot(@MapIterNextFn); AddRoot(@SetIterNextFn);
+  AddRoot(@MapIterFnPublic); AddRoot(@SetIterFnPublic);
   AddRoot(@ReferenceErrorProto); AddRoot(@MathObj); AddRoot(@JSONObj); AddRoot(@ConsoleObj); AddRoot(@PerfObj);
   AddRoot(@DateObj); AddRoot(@CtorTmp); AddRoot(@ErrorProtoType); AddRoot(@SymIterator); AddRoot(@SortCmp);
-  RealmVals([@AggregateErrorProto, @ErrorCtorV, @MapIterProto, @SetIterProto, @MathObj, @JSONObj, @ConsoleObj,
-    @PerfObj, @DateObj, @CtorTmp, @ArrayValuesFnRoot]);
+  RealmVals([@AggregateErrorProto, @ErrorCtorV, @MapIterProto, @SetIterProto, @MapIterFnPublic, @SetIterFnPublic,
+    @MathObj, @JSONObj, @ConsoleObj, @PerfObj, @DateObj, @CtorTmp, @ArrayValuesFnRoot]);
 
   ObjectProto := MkPtr(NewPlainObject(VNull, 16));
   { 20.2.3: %Function.prototype% is itself a built-in function: it accepts any arguments and returns undefined;
@@ -3821,7 +3894,8 @@ begin
   DefineGetter(MapProto, 'size', MapProto_Size);
   { 24.1.3.12: Map.prototype[@@iterator] is the entries function }
   GetV(MapProto, AtomOf('entries'), G);
-  DefineOwn(MapProto, PStr(PPointer(PByte(PtrOf(SymIterator)) + 16)^), G, pfHidden);
+  MapIterFnPublic := G;
+  DefineOwn(MapProto, PStr(PPointer(PByte(PtrOf(SymIterator)) + 16)^), MapIterFnPublic, pfHidden);
   MapIterProto := NewProtoObject(IteratorProto);
   N(MapIterProto, 'next', MapIter_Next, 0);
   GetV(MapIterProto, AtomNext, MapIterNextFn);
@@ -3843,7 +3917,9 @@ begin
   NS(SetProtoObj, 'entries', MapProto_Entries, 0);
   DefineGetterData(SetProtoObj, 'size', MapProto_Size, 1);
   GetV(SetProtoObj, AtomOf('values'), G);
-  DefineOwn(SetProtoObj, PStr(PPointer(PByte(PtrOf(SymIterator)) + 16)^), G, pfHidden);
+  SetIterFnPublic := G;
+  DefineOwn(SetProtoObj, PStr(PPointer(PByte(PtrOf(SymIterator)) + 16)^), SetIterFnPublic, pfHidden);
+  MapSetIterHook := @MapSetIntrinsicIter;
 
   { Errors }
   DefineHidden(ErrorProto, 'name', MkPtr(AtomOf('Error')));
@@ -3874,8 +3950,9 @@ begin
   N(MathObj, 'exp', M_Exp, 1); N(MathObj, 'log', M_Log, 1); N(MathObj, 'log2', M_Log2, 1);
   N(MathObj, 'log10', M_Log10, 1); N(MathObj, 'cbrt', M_Cbrt, 1);
   OptMathFns[0] := @M_Sqrt; OptMathFns[1] := @M_Floor; OptMathFns[2] := @M_Ceil; OptMathFns[3] := @M_Abs;
-  OptMathFns[4] := @M_Trunc;
+  OptMathFns[4] := @M_Trunc; OptMathFns[5] := @M_Max; OptMathFns[6] := @M_Min;
   JitCharCodeAtFn := @StrProto_CharCodeAt;
+  JitFloorFn := @M_Floor;
   N(MathObj, 'trunc', M_Trunc, 1); N(MathObj, 'sign', M_Sign, 1); N(MathObj, 'max', M_Max, 2);
   N(MathObj, 'min', M_Min, 2); N(MathObj, 'pow', M_Pow, 2); N(MathObj, 'atan2', M_Atan2, 2);
   N(MathObj, 'hypot', M_Hypot, 2); N(MathObj, 'random', M_Random, 0);

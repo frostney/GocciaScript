@@ -26,10 +26,12 @@ immediates, and only a value tagged as a pointer refers to a cell ([Engine desig
 | Permanent | Atoms (interned property keys), key atoms (symbol keys, private names, engine slots), symbols and a few engine-owned cells (`cfPermanent`) | Never collected; freed with the heap. Charged against the [memory ceiling](#memory-ceiling) |
 | Outside the heap | Shapes, function templates and bytecode, the atom table, WeakMap and WeakSet tables, SharedArrayBuffer blocks, compiled RegExp patterns | Owned by their units; shapes and the patterns no RegExp uses are freed by a major collection ([below](#prototypes-and-shapes), [Memory Ceiling](#memory-ceiling)), and both are charged against the ceiling while they live |
 
-The default nursery is 8 MiB (`EngineNurseryBytes`, used by `EngineInit` and so by `TGocciaEngine`). A cell larger than
-1/16 of the nursery is allocated directly in old space (`AllocOld`): a large temporary such as a long concatenation
-result would otherwise fill the nursery. A value array or object born old starts remembered, because the stores that
-fill it are made without a write barrier, as into a young cell.
+The default nursery is 8 MiB (`EngineNurseryBytes`, used by `EngineInit` and so by `TGocciaEngine`). A larger one
+promotes fewer cells that die soon after and runs fewer instructions, but costs time on code that allocates a lot: 32 MiB
+ran JetStream's hash-map about 9% faster and AWFY's Storage and CD 10 to 30% slower, and 16 MiB was slower than 8 MiB on
+both. A cell larger than 1/16 of the nursery is allocated directly in old space (`AllocOld`): a large temporary such as
+a long concatenation result would otherwise fill the nursery. A value array or object born old starts remembered,
+because the stores that fill it are made without a write barrier, as into a young cell.
 
 Old cells never move. Atoms and other permanent cells never move or die while the engine lives. Only young cells move,
 and only during a minor collection.

@@ -1957,6 +1957,7 @@ begin
   { %ThrowTypeError%: frozen, its length and name non-configurable; one accessor cell serves every unmapped
     arguments object's callee (non-configurable, so never redefined in place) }
   AddRoot(@ThrowerAcc);
+  ThrowerNative := @ThrowTypeError_Native;
   O := NewNativeFunction(@ThrowTypeError_Native, '', 0);
   PushRoot(O);
   SetIntegrityLevel(RootAt(TempTop - 1), True, Ok_);

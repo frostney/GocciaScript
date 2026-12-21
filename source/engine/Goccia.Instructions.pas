@@ -131,6 +131,8 @@ type
     ,opDefEnumMember         { an enum member: DefinePropertyOrThrow(R[A], ICs[C].Key, the data descriptor of value R[B],
                                not writable, enumerable, not configurable); caches the add transition as opDefField
                                does, for an enum that is no object's prototype yet }
+    ,opJNotArrIdx            { jump C unless array destructuring of B elements may read R[A]'s first B elements by
+                               index instead of through an iterator (Goccia.VM ArrDestrOk) }
   );
 
   PFuncTemplate = ^TFuncTemplate;
@@ -178,6 +180,14 @@ type
     More: PICEntryMore;     { up to three more shapes, allocated when a second one is seen: most sites
                               stay monomorphic, and four inline entries made an IC 336 bytes }
     PolyCount, PolyNext: Byte;
+    { a store cache's: a double stored through its shape and slot noted (Goccia.Opt.inc JitNoteDblStore, from the
+      interpreter's stores and cache fills; the baseline's cached stores do not check), so later doubles skip the
+      note; cleared when it caches another shape (in the padding after the counts) }
+    DblNoted: Byte;
+    { a get cache's: an entry made for an own property read from the overflow store (the slot at or past that
+      receiver's inline capacity; ICGetMiss), so the optimizing tier does not check once, at an earlier get, that
+      later receivers hold the slot inline (Goccia.Opt.inc OInlHoist). Sticky }
+    OvfSeen: Byte;
   end;
 
   TCallSite = record
@@ -200,6 +210,16 @@ type
     NoCaptures: Boolean;
     { no opTry: a return from its frame has no exception handlers of the frame's to pop }
     NoHandlers: Boolean;
+    { a generator's state array's room for the handlers a suspension saves (two words each) past its MaxRegs + 4:
+      two for each opTry, at most 8, so a yield inside a try or a for-of does not grow it }
+    GenHandlerRoom: Integer;
+    { a compiled generator function XJitGenCreate never makes the generator of (async, a rest or arguments object, or
+      code before its opGenStart): the call stub leaves its calls to XJitCall without trying XJitGenCall }
+    GenNoDirect: Boolean;
+    { a strict generator function XJitGenCreate made a generator of, and the live register count its opGenStart saves:
+      the call stub then makes its generators itself while its caches and the nursery allow }
+    GenFast: Boolean;
+    GenLive: Integer;
     Consts: array of TValue;
     Children: array of PFuncTemplate;
     Upvals: array of TUpvalDesc;
@@ -229,6 +249,7 @@ type
     CtorFnShape: Pointer;
     CtorProtoSlot: Integer;
     CtorRootShape: Pointer;
+    GenRootShape: Pointer;   { a generator function's: the root shape of its last generators' prototype }
     FIShape: Pointer;
     FISlot: Integer;
     NoHIShape: Pointer;   { instanceof: F's shape, known to have no own @@hasInstance under Function.prototype }
@@ -269,11 +290,17 @@ type
                            when the region raises StackTop over its inlined callees' registers; 0 none): a collection
                            clears the dead pointers past StackTop up to there (Goccia.VM's ClearDeadPastStackTop) }
     JitComplete: Boolean;   { the code takes every instruction but returns (XJitCall's callees) }
+    { a function whose code is only `return this.<name>` (an opGetProp from this, register 0, then opRet of its
+      result; not an arrow, generator, async function or class constructor): that get's cache, which the baseline
+      JIT's getter calls read for the receiver instead of calling it (FinishTemplate; nil otherwise) }
+    TrivGetIC: PPropIC;
     JitCall: Pointer;    { set with JitState 1 and JitCallKind bit 0: the call and new stubs' entry into the code
                            (it sets the registers past the arguments undefined first) }
     JitEnter: Pointer;   { set with JitCall: compiled code's call sites' entry (rdi &R[A] of the caller, ecx A, esi
                            Argc | the this flag shl 16, r12 the caller's frame): the frame pushed with the template's
                            constants, then JitCall's work; eax -3 when it cannot (nothing changed: the call stub's) }
+    JitResume: Pointer;  { set with JitState 1 for a generator's code: JitGenStepStub's resume of a suspension of it
+                           (JitEmitResume), nil when the stub's generic path does it }
     OptFb: PByte;        { the optimizing tier's feedback, a byte per instruction (CodeLen + 1, nil until needed):
                            the guards that failed there, in the template's own regions or wherever it is inlined }
     ProfIdx: Integer;    { the profiler's (Goccia.Profile): 0 not seen yet, -1 not profiled (the host's code), else its
@@ -342,17 +369,18 @@ function InsCU(I: QWord): Integer; inline; begin Result := I shr 40; end;
 
 
 procedure FinishTemplate(T: PFuncTemplate);
-var I: Integer;
+var I: Integer; I0, I1: QWord;
 begin
   if Length(T^.Consts) > 0 then T^.KBase := @T^.Consts[0] else T^.KBase := nil;
   if Length(T^.ICs) > 0 then T^.ICBase := @T^.ICs[0] else T^.ICBase := nil;
   T^.FastCall := not T^.IsAsync and (T^.RestReg < 0) and (T^.ArgsReg < 0);
   T^.NoHandlers := True;
+  T^.GenHandlerRoom := 0;
   for I := 0 to T^.CodeLen - 1 do
-    if InsOp(T^.Code[I]) = opTry then
+    if (InsOp(T^.Code[I]) = opTry) and (T^.GenHandlerRoom < 8) then
     begin
       T^.NoHandlers := False;
-      Break;
+      Inc(T^.GenHandlerRoom, 2);
     end;
   T^.NoCaptures := (Length(T^.Children) = 0) and (T^.FieldInit = nil) and (T^.ArgsReg < 0) and not T^.TopLevel;
   if T^.NoCaptures then
@@ -362,6 +390,16 @@ begin
         T^.NoCaptures := False;
         Break;
       end;
+  T^.TrivGetIC := nil;
+  if (T^.Lazy = nil) and not (T^.IsArrow or T^.IsGenerator or T^.IsAsync or T^.IsClassCtor) and
+     (T^.EntryPC + 2 <= T^.CodeLen) then
+  begin
+    I0 := T^.Code[T^.EntryPC];
+    I1 := T^.Code[T^.EntryPC + 1];
+    if (InsOp(I0) = opGetProp) and (InsB(I0) = 0) and (InsCU(I0) < Length(T^.ICs)) and (InsOp(I1) = opRet) and
+       (InsA(I1) = InsA(I0)) then
+      T^.TrivGetIC := @T^.ICs[InsCU(I0)];
+  end;
 end;
 
 threadvar
@@ -412,6 +450,7 @@ begin
     T := AllTemplates[I];
     if Gone(T^.CtorFnShape) then T^.CtorFnShape := nil;
     if Gone(T^.CtorRootShape) then T^.CtorRootShape := nil;
+    if Gone(T^.GenRootShape) then T^.GenRootShape := nil;
     if Gone(T^.FIShape) then begin T^.FIShape := nil; T^.FISlot := -1; end;
     if Gone(T^.NoHIShape) then T^.NoHIShape := nil;
     for J := 0 to High(T^.ICs) do
@@ -421,7 +460,7 @@ begin
       for D := 0 to Min(IC^.Depth, Length(IC^.Holder)) - 1 do Stale := Stale or Gone(IC^.Holder[D]);
       if Stale then
       begin
-        IC^.Shape := nil; IC^.NewShape := nil;
+        IC^.Shape := nil; IC^.NewShape := nil; IC^.DblNoted := 0;
         FillChar(IC^.Holder, SizeOf(IC^.Holder), 0);
         IC^.Depth := 0; IC^.Slot := -1;
       end;
