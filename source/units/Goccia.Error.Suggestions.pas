@@ -64,6 +64,7 @@ const
   SSuggestProvideParameterName = 'Provide a name for the parameter';
   SSuggestProvideRestParameterName = 'Provide a name for the rest parameter (e.g., ...args)';
   SSuggestProvideClassName = 'Provide a name for the class';
+  SSuggestProvideFunctionName = 'Provide a name for the function declaration';
   SSuggestProvideSuperclassName = 'Provide the name of the class to extend (e.g., class Foo extends Bar { ... })';
   SSuggestProvideImplementsName = 'Provide the name of an interface to implement (e.g., class Foo implements Bar { ... })';
   SSuggestProvideGetterPropertyName = 'Provide the getter property name';
