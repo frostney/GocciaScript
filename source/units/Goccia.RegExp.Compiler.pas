@@ -232,6 +232,10 @@ type
       out AMayContainStrings: Boolean);
     function ParseClassSetOperand(var AContents: TRegExpClassContents;
       out AMayContainStrings: Boolean): Boolean;
+    function ParseClassSetOperandMembers(var AContents: TRegExpClassContents;
+      out AMayContainStrings: Boolean): Boolean;
+    function FoldsClassSetOperands: Boolean;
+    procedure SimpleCaseFoldClassContents(var AContents: TRegExpClassContents);
     function ParseClassSetCharacter: Cardinal;
     procedure ParseStringDisjunction(var AContents: TRegExpClassContents;
       out AMayContainStrings: Boolean);
@@ -1133,7 +1137,13 @@ var
 begin
   RangeCount := 0;
   GetUnicodePropertyRanges(APropertyName, Ranges, RangeCount);
-  if ANegated and FModifier.IgnoreCase and FUnicode then
+  // With the u flag, \P{} is the complement of the unfolded property, and a
+  // code point matches when any member of it shares its canonical form: the
+  // complement of the property's largest scf-closed subset. With v,
+  // CharacterComplement takes the folded property within AllCharacters
+  // (§22.2.2.9.4-6), which EmitCharClassRanges gives by negating the
+  // property's scf closure.
+  if ANegated and FModifier.IgnoreCase and FUnicode and not FUnicodeSets then
   begin
     FoldRanges := CharRangesToUnicodeRanges(Ranges, RangeCount);
     ReduceUnicodeSimpleCaseFoldClosed(FoldRanges);
@@ -2059,10 +2069,97 @@ begin
   end;
 end;
 
+// ES2026 §22.2.2.9.5 MaybeSimpleCaseFolding and §22.2.2.9.4 AllCharacters:
+// with both the v and i flags, CompileToCharSet folds each class set operand
+// to its simple case folding before the operand takes part in a union,
+// intersection, subtraction or complement, and complements are taken within
+// the code points that scf leaves unchanged.
+function TRegExpCompiler.FoldsClassSetOperands: Boolean;
+begin
+  Result := FUnicodeSets and FModifier.IgnoreCase;
+end;
+
+// MaybeSimpleCaseFolding in the form the matcher uses. The character
+// ranges are not replaced by their scf images but closed under scf: they
+// hold every code point c whose scf(c) is in the folded set. The closed
+// form of a union, intersection or difference is the union, intersection or
+// difference of the closed forms, and the closed form of CharacterComplement
+// within AllCharacters is the complement within all code points, so the set
+// operations need no change. Emitting the ranges closes them again, which
+// changes nothing, and the matcher then tests the raw input code point as
+// CharacterSetMatcher tests Canonicalize of it. Strings are stored folded,
+// code point by code point, so equal folded strings compare equal.
+// ecma262 issue #4006: the lone General_Category form (\p{Lu}) is folded
+// too, like \p{gc=Lu}.
+procedure TRegExpCompiler.SimpleCaseFoldClassContents(
+  var AContents: TRegExpClassContents);
+var
+  FoldRanges: TUnicodePropertyRangeArray;
+  Closed: TRegExpCharRangeArray;
+  ClosedCount, I, J: Integer;
+  Folded: Cardinal;
+  Copied: Boolean;
+begin
+  if not FoldsClassSetOperands then
+    Exit;
+  if AContents.RangeCount > 0 then
+  begin
+    FoldRanges := CharRangesToUnicodeRanges(AContents.Ranges,
+      AContents.RangeCount);
+    ExpandUnicodeSimpleCaseFolding(FoldRanges);
+    Closed := UnicodeRangesToCharRanges(FoldRanges);
+    ClosedCount := Length(Closed);
+    NormalizeRanges(Closed, ClosedCount);
+    if ClosedCount > Length(AContents.Ranges) then
+      raise EConvertError.Create(
+        'Case-folded class range count exceeds buffer capacity');
+    for I := 0 to ClosedCount - 1 do
+      AContents.Ranges[I] := Closed[I];
+    AContents.RangeCount := ClosedCount;
+  end;
+  for I := 0 to AContents.StringCount - 1 do
+  begin
+    // Write to a copy of the same length: a merged string's code points can
+    // still be referenced by the contents it came from.
+    Copied := False;
+    for J := 0 to High(AContents.Strings[I].CodePoints) do
+      if TryGetUnicodeSimpleCaseFold(AContents.Strings[I].CodePoints[J],
+         Folded) and (Folded <> AContents.Strings[I].CodePoints[J]) then
+      begin
+        if not Copied then
+        begin
+          AContents.Strings[I].CodePoints :=
+            Copy(AContents.Strings[I].CodePoints);
+          Copied := True;
+        end;
+        AContents.Strings[I].CodePoints[J] := Folded;
+      end;
+  end;
+end;
+
+// ES2026 §22.2.1 ClassSetOperand, or in a ClassUnion a ClassSetRange, with
+// MaybeSimpleCaseFolding applied to what it read (§22.2.2.9).
+function TRegExpCompiler.ParseClassSetOperand(
+  var AContents: TRegExpClassContents; out AMayContainStrings: Boolean): Boolean;
+var
+  Operand: TRegExpClassContents;
+begin
+  if not FoldsClassSetOperands then
+    Exit(ParseClassSetOperandMembers(AContents, AMayContainStrings));
+  try
+    InitClassContents(Operand);
+    Result := ParseClassSetOperandMembers(Operand, AMayContainStrings);
+    SimpleCaseFoldClassContents(Operand);
+    MergeClassContents(AContents, Operand);
+  finally
+    ClearClassContents(Operand);
+  end;
+end;
+
 // ES2026 §22.2.1 ClassSetOperand, or in a ClassUnion a ClassSetRange.
 // Returns True when it read a ClassSetRange. AMayContainStrings is
 // MayContainStrings (§22.2.1.8) of what it read.
-function TRegExpCompiler.ParseClassSetOperand(
+function TRegExpCompiler.ParseClassSetOperandMembers(
   var AContents: TRegExpClassContents; out AMayContainStrings: Boolean): Boolean;
 var
   Nested: TRegExpClassContents;
@@ -2141,6 +2238,9 @@ begin
               InitClassContents(Nested);
               GetUnicodePropertyRanges(PropertyName, Nested.Ranges,
                 Nested.RangeCount);
+              // §22.2.2.9: the property's CharSet is folded before
+              // CharacterComplement takes it.
+              SimpleCaseFoldClassContents(Nested);
               NormalizeRanges(Nested.Ranges, Nested.RangeCount);
               ComplementContents(Nested);
               MergeClassContents(AContents, Nested);
