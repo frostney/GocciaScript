@@ -2759,7 +2759,17 @@ console.log("Malformed type annotations...");
       }
       // Deeply nested method return-type predicates (including abstract
       // constructor types and `as`-named predicate types) must validate in
-      // linear time.
+      // linear time. The bound is on the report's own `compile_ns`, which
+      // covers lexing and parsing, and not on wall-clock time, which also
+      // counts process start-up and the report write: a busy CI runner once
+      // took more than 3 s over a run whose parse had already finished
+      // (#3106). On x86_64 Linux each shape parses in under 0.1 s; with
+      // `IsReturnTypeStart` scanning back to the matching '(' again, the
+      // quadratic parse fixed in #2774, each takes 23 s or more. The
+      // wall-clock timeout only guards against a hang, and is long enough for
+      // such a quadratic parse to finish and report its compile time.
+      const NESTED_PREDICATE_COMPILE_LIMIT_MS = 2_000;
+      const NESTED_PREDICATE_HANG_TIMEOUT_MS = 60_000;
       const nestedDepth = 16_000;
       const nestedPredicateShapes = [
         {
@@ -2782,11 +2792,16 @@ console.log("Malformed type annotations...");
       for (const { name, source } of nestedPredicateShapes) {
         const nestedPredicatesPath = join(tmp, "nested-predicates.ts");
         writeFileSync(nestedPredicatesPath, source);
-        const nestedRes = runLoaderJson("", [nestedPredicatesPath], { timeout: 3_000 });
+        const nestedRes = runLoaderJson("", [nestedPredicatesPath], { timeout: NESTED_PREDICATE_HANG_TIMEOUT_MS });
         if (nestedRes.exitCode !== 0 || nestedRes.json.ok !== true)
-          throw new Error(`deeply nested return-type predicates (${name}) must parse quickly, got ${JSON.stringify(nestedRes.json.error)}`);
+          throw new Error(`deeply nested return-type predicates (${name}) must parse, got ${JSON.stringify(nestedRes.json.error)}`);
         if (normalizeLineEndings(nestedRes.json.output) !== "null\n")
           throw new Error(`deeply nested return-type predicates (${name}) output mismatch: ${JSON.stringify(nestedRes.json.output)}`);
+        const compileMs = Number(nestedRes.json.timing?.compile_ns) / 1e6;
+        if (!Number.isFinite(compileMs))
+          throw new Error(`deeply nested return-type predicates (${name}): the report has no timing.compile_ns, got ${JSON.stringify(nestedRes.json.timing)}`);
+        if (compileMs > NESTED_PREDICATE_COMPILE_LIMIT_MS)
+          throw new Error(`deeply nested return-type predicates (${name}) must parse in linear time: compile took ${compileMs.toFixed(0)} ms, over the ${NESTED_PREDICATE_COMPILE_LIMIT_MS} ms bound`);
       }
     } finally {
       clean(tmp);
