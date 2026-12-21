@@ -3109,7 +3109,7 @@ end;
 
 { SaveSuspension's case without handlers or open upvalues on frame GF (the newest) and a state array big enough
   (nothing allocates): the live registers into it, the yielded value into the consumer's register, the frame
-  popped. False: SaveSuspension's (nothing changed). Inline in JitGenStep, its one caller: the step's own call
+  popped. False: SaveSuspension's (nothing changed). Inline in JitGenStepRest, its one caller: the step's own call
   and register saves cost as much as its body }
 function JitGenSuspendFast(GF: PFrame; T: PFuncTemplate; Ins: QWord; Res: Integer): Boolean; inline;
 var O: PObj; E: PValueArray; Live, ResumeCode, MR: Integer; R: PValue; V: TValue;
@@ -7287,11 +7287,18 @@ begin
   Result := JitLen;
   { a suspension at a yield whose step has a direct copy (JitEmitDirect): that first (its jump patched there), unless
     the run is counted (a copy charges no instructions; the code's own blocks do) }
-  L1 := -1;
+  L1 := -1; L2 := -1;
   if JitDYCount > 0 then
   begin
     JitCmpInstrCounted;
     L1 := JccFwd(ccNE);
+    { nor where the generic step's frame would be refused (FramesFull: at the frame bound, or an abort that dropped
+      it to 0): the normal path's checks then leave the step to JitGenStep, which throws as the interpreter does }
+    Mov32RFs(jR11, JitFsFrameLimit);
+    AluRI(5, jR11, 2, False);
+    Mov32RFs(jR8, JitFsFrameTop);
+    AluRR($39, jR8, jR11, False);
+    L2 := JccFwd(ccGE);
   end;
   for K := 0 to JitDYCount - 1 do
   begin
@@ -7299,6 +7306,7 @@ begin
     JitDYield[K].Disp := JccFwd(ccE);
   end;
   if L1 >= 0 then PatchHere(L1);
+  if L2 >= 0 then PatchHere(L2);
   JitDNormalAt := JitLen;
   NFail := 0;
   { the checks (nothing changed yet): an entry at its suspension (r10), room on the value stack (r9 Base, the old

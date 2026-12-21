@@ -303,6 +303,32 @@ jobs:
             done
           done
 
+      - name: Compiled generator steps, array destructuring by index and allocation removal give the interpreter's results
+        # Generators made, resumed and stepped by compiled code (direct step copies, a quiet loop's step with no checks,
+        # yields that suspend in the generator's code, yield* and try handlers), a Map's entries stepped into [k, v],
+        # array destructuring that reads a plain array's elements by index (opJNotArrIdx), objects the optimizing tier
+        # keeps in registers, and typeof's atom in an inlined callee; with heap verification after each collection of a
+        # small nursery, at the default threshold and with every function compiled at once. The two slower scripts run
+        # without verification.
+        run: |
+          for f in array-destructuring-index-path gen-complete-at-return gen-direct-typed gen-getiter-inline \
+            gen-inline-step gen-opt-first-resume gen-prologue-compiled gen-return-fast gen-step-once-copy gen-step-once \
+            gen-yield-compiled-suspend gen-yield-live-registers gen-yield-star-direct iter-protocol-cached \
+            map-pair-inline opt-typeof-inlined-atom opt-folded-branch-join yield-star-try-suspend; do
+            for hot in "" 1; do
+              out=$(GOCCIA_JIT_HOT=$hot GOCCIA_NURSERY_KB=64 build/engine/goccia --gc-verify scripts/engine/regress/$f.js 2>&1) || true
+              printf '%s: %s\n' "$f" "$(printf '%s\n' "$out" | tail -1)"
+              test "$(printf '%s\n' "$out" | tail -1)" = ok
+            done
+          done
+          for f in gen-create-direct opt-virtual-object; do
+            for hot in "" 1; do
+              out=$(GOCCIA_JIT_HOT=$hot build/engine/goccia scripts/engine/regress/$f.js 2>&1) || true
+              printf '%s: %s\n' "$f" "$(printf '%s\n' "$out" | tail -1)"
+              test "$(printf '%s\n' "$out" | tail -1)" = ok
+            done
+          done
+
       - name: NativeError constructors inherit Error and Error.prototype.toString roots name under small nurseries
         # ErrorType compared its unrooted Parent parameter to ErrorProto after allocating, skipping SetProto when
         # ErrorProto moved mid-call (RangeError at 16 KB, AggregateError at 17 KB, a ShadowRealm's AggregateError at 32 KB;

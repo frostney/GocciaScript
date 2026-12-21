@@ -1537,10 +1537,11 @@ begin
                 OEmbed[PC] := False;
                 I := OIns(PC); Op := opLoadK;
               end
-              else
+              else if not OCaptured[OA(I)] then
               begin
                 { no such string in the template (an inlined callee's typeof of its caller's number): the atom
-                  itself, which never moves }
+                  itself, which never moves. Not into a captured register, which only the baseline's code writes
+                  (the instruction stays embedded; folded, each pass would embed it again) }
                 OTypeofAtom[PC] := TV;
                 OEmbed[PC] := False;
               end;
@@ -3552,8 +3553,15 @@ begin
   end;
 end;
 
+{ whether block P still goes to B, and only to B: a jump to it (a branch OTerminator folded to its other way leaves
+  P among B's predecessors, an edge never taken, and code at P's end runs on that other way) }
+function OOnlyTo(P, B: Integer): Boolean;
+begin
+  Result := (OB[P].NSucc = 1) and (OB[P].Term <> otExit) and (OB[P].Succ[0] = B);
+end;
+
 { join B (its predecessors all built): when some predecessors know register R's shape and kind, the rest know
-  nothing of it, each of those has B as its only successor, and a property instruction soon after B takes R, those
+  nothing of it, each of those has B as its only successor (OOnlyTo), and a property instruction soon after B takes R, those
   check it at their end (onFactCheck, a failure resuming at B), so B knows it too }
 procedure OJoinRepair(B, R: Integer);
 var K, P, F, Fb: Integer; Cap: Word; Saved: array of Integer;
@@ -3565,7 +3573,7 @@ begin
     P := OB[B].Preds[K];
     if OEndShape[P][R] = nil then
     begin
-      if (OB[P].NSucc <> 1) or (OB[P].Term = otExit) or (OB[P].EndMap = nil) then Exit;
+      if not OOnlyTo(P, B) or (OB[P].EndMap = nil) then Exit;
     end
     else if F < 0 then F := P
     else if (OEndShape[P][R] <> OEndShape[F][R]) or (OEndKind[P][R] <> OEndKind[F][R]) then Exit;
@@ -4162,7 +4170,7 @@ begin
     begin
       S := OB[B].Preds[P];
       V := OB[S].EndMap[R];
-      if (V < 0) and (OB[S].EndMap <> nil) and (OB[S].Term <> otExit) and (OB[S].NSucc = 1) and
+      if (V < 0) and (OB[S].EndMap <> nil) and OOnlyTo(S, B) and
          (ON[N].Kind in [vkInt, vkDbl]) and (OB[S].InKinds[R] in [vkInt, vkDbl]) and
          (OSpecR(OB[B].StartPC, R) in [vkInt, ON[N].Kind]) then
       begin
@@ -4178,6 +4186,9 @@ begin
         if OFail then Exit;
         OB[S].EndMap[R] := V;
       end;
+      { an edge a folded branch never takes: any value of the phi's kind }
+      if (V < 0) and (OB[S].NSucc = 1) and (OB[S].Succ[0] <> B) and (ON[N].Kind in [vkInt, vkDbl]) then
+        if ON[N].Kind = vkInt then V := OConstI(S, 0) else V := OConstD(S, 0);
       if V < 0 then Exit;
       if ON[V].Kind <> ON[N].Kind then
       begin
@@ -4486,6 +4497,8 @@ begin
         end;
         Continue;
       end;
+      { (a Uint32 get keeps its frame state: its value past 2^31 - 1 fails a guard) }
+      if (ON[N].Op = onTAGet) and (ON[N].Imm = taUint32) then Continue;
       for J := 0 to NL - 1 do
         if (LV[J] = V) and (LB[J] = Base) and (Integer(ON[LN[J]].Imm) = Integer(ON[N].Imm)) then
         begin

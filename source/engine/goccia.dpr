@@ -745,7 +745,7 @@ begin
   SrcText := DecodeSource(Raw);
   Raw := '';
   if TestMode then RunTestFile(FileName, SrcText);
-  { GOCCIA_NURSERY_KB / GOCCIA_NURSERY_MB (Goccia.Engine reads them), else 8 MB }
+  { GOCCIA_NURSERY_KB / GOCCIA_NURSERY_MB (Goccia.Engine reads them), else 32 MiB (1 MiB on WebAssembly) }
   HeapInit(EngineNurseryBytes);
   VMInit;
   RootCheck := GetEnvironmentVariable('GOCCIA_ROOTCHECK') <> '';

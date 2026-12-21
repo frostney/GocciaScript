@@ -3521,9 +3521,9 @@ begin
       if (S <> IRArrDestr.Shapes[N]) or (S^.Version <> IRArrDestr.Vers[N]) then begin N := -1; Break; end;
       Inc(N);
     end;
-    if (N = IRArrDestr.Len) and ((A^.Shape^.PFlags[AISlotA] and pfAccessor) = 0) and
-       ((B^.Shape^.PFlags[AISlotB] and pfAccessor) = 0) and (GetSlot(A, AISlotA) = ArrayValuesFnPublic) and
-       (GetSlot(B, AISlotB) = ArrayIterNextFn) then Exit(True);
+    if (N = IRArrDestr.Len) and (AISlotA >= 0) and (AISlotB >= 0) and
+       ((A^.Shape^.PFlags[AISlotA] and pfAccessor) = 0) and ((B^.Shape^.PFlags[AISlotB] and pfAccessor) = 0) and
+       (GetSlot(A, AISlotA) = ArrayValuesFnPublic) and (GetSlot(B, AISlotB) = ArrayIterNextFn) then Exit(True);
   end;
   Result := ArrayIterationIntact and IterReturnAbsent(ObjOf(ArrayIteratorProto), IRArrDestr);
   ADOk := Result;
@@ -14046,6 +14046,9 @@ begin
   IRArrDestr.Len := 0;
   ADOk := False;
   INShape := nil;
+  AIShapeA := nil; AIShapeB := nil; SIShapeA := nil; SIShapeB := nil;
+  GIShapeGP := nil; GIShapeIP := nil; GIOkGP := False; GIOkIP := False;
+  HIFPShape := nil; HIPlainShape := nil;
   { typeof's result atoms: a previous engine's on this thread went with its heap }
   OldTypeof := TypeofAtoms;
   if OldTypeof <> nil then Dispose(OldTypeof);
