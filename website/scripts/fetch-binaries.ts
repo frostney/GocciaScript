@@ -97,6 +97,7 @@ import {
   planReleases,
   USER_AGENT,
 } from "./lib/release-lookup";
+import { downloadAssetBytes } from "./lib/retry-fetch";
 import {
   checkAssetDigest,
   pruneStagedEngines,
@@ -343,15 +344,11 @@ async function downloadArchive(
   );
   const work = await mkdtemp(path.join(tmpdir(), prefix));
   try {
-    const res = await fetch(ghAsset.browser_download_url, {
-      headers: { "user-agent": USER_AGENT },
+    const bytes = await downloadAssetBytes(ghAsset, {
+      fetch: lookupContext.fetch,
+      userAgent: USER_AGENT,
+      warn: lookupContext.warn,
     });
-    if (!res.ok) {
-      throw new Error(
-        `download ${ghAsset.name} HTTP ${res.status} ${res.statusText}`,
-      );
-    }
-    const bytes = new Uint8Array(await res.arrayBuffer());
     const sha256 = checkAssetDigest(bytes, ghAsset.digest);
     const archive = path.join(work, ghAsset.name);
     await writeFile(archive, bytes);

@@ -16,14 +16,29 @@
  *  not checked against GitHub's digests, their entries carry no publication
  *  date, and such a build cannot learn of a release newer than the site
  *  serves (the ignore step builds again when GitHub's newest stable release
- *  is missing from the site). Any other failure (a 404, a 5xx, the network)
- *  is not a refusal and fails as it always did.
+ *  is missing from the site). Server errors (`500`, `502`, `503`, `504`),
+ *  `429` (except with a refused token, which falls back to unauthenticated at
+ *  once), timeouts, and network errors go through `scripts/lib/retry-fetch.ts`
+ *  before failing; they are not refusals unless the final unauthenticated
+ *  attempt still ends in `429`, so a 404, 5xx, timeout or network failure
+ *  still fails without asking the live site.
  *
  *  Everything reaches the network through the `fetch` the caller passes, so
  *  the tests run these lookups against stand-ins. */
 
 import { pickPrecedenceVersions } from "../../src/lib/github";
 import { type GithubToken, githubToken } from "./github-token";
+import {
+  formatAttemptSuffix,
+  formatDuration,
+  formatHttpFailure,
+  formatHttpStatus,
+  RETRYABLE_STATUSES,
+  RetryFetchError,
+  type RetryFetchResult,
+  type RetryOptions,
+  retryFetch,
+} from "./retry-fetch";
 
 /** The one origin a GitHub token is sent to. */
 export const GITHUB_API_ORIGIN = "https://api.github.com";
@@ -66,6 +81,8 @@ export type LookupContext = {
   log: (line: string) => void;
   /** One warning line of the build log. */
   warn: (line: string) => void;
+  /** Retry and timeout overrides (defaults to `retry-fetch.ts`'s policy). */
+  retry?: RetryOptions;
 };
 
 /** GitHub refused a lookup with every credential it was sent with. */
@@ -97,46 +114,86 @@ export function githubApiRoot(env: LookupContext["env"]): string {
 }
 
 /** GET a GitHub API resource and parse its JSON. Logs each attempt's status
- *  and the variable its token came from (never the token). A token GitHub
- *  refuses is a warning line, and the lookup gets one more attempt without
- *  it. Throws `GithubRefusalError` when the last attempt was refused, and a
- *  plain `Error` with today's `<label> HTTP <status>` text for any other
- *  failure. */
+ *  and the variable its token came from (never the token). Transient server
+ *  errors, timeouts and network errors are retried through `retryFetch` (and
+ *  unauthenticated `429` as well); a token GitHub refuses (`401`, `403` or
+ *  `429`) is not sent again and gets a fresh lookup without it. Throws
+ *  `GithubRefusalError` when the last attempt was refused, and a plain `Error`
+ *  with `<label> HTTP <status>` (plus attempt count when retried) for any
+ *  other failure. */
 export async function githubApiGet<T>(
   url: string,
   label: string,
   ctx: LookupContext,
 ): Promise<T> {
   const attempts: string[] = [];
-  const send = async (token: GithubToken | null): Promise<Response> => {
+  const send = async (
+    token: GithubToken | null,
+  ): Promise<RetryFetchResult<string>> => {
     const headers: Record<string, string> = {
       Accept: "application/vnd.github+json",
       "X-GitHub-Api-Version": "2022-11-28",
       "User-Agent": USER_AGENT,
     };
     if (token) headers.Authorization = `Bearer ${token.value}`;
-    const res = await ctx.fetch(url, { headers });
-    const status = `HTTP ${res.status}${res.statusText ? ` ${res.statusText}` : ""}`;
-    const attempt = `${status} ${token ? `with ${token.variable}` : "without a token"}`;
+    const credential = token ? `with ${token.variable}` : "without a token";
+    const retryOptions: RetryOptions = {
+      ...ctx.retry,
+      // A refused token (401, 403 or 429) must not be sent again; fall back
+      // to an unauthenticated lookup immediately instead of retrying with it.
+      isRetryableStatus: token
+        ? (status) =>
+            (ctx.retry?.isRetryableStatus?.(status) ??
+              RETRYABLE_STATUSES.has(status)) &&
+            !REFUSED_STATUSES.has(status)
+        : ctx.retry?.isRetryableStatus,
+      onRetry: (info) => {
+        ctx.warn(
+          `${label}: ${info.reason} ${credential} (attempt ${info.attempt} of ${info.maxAttempts}); retrying in ${formatDuration(info.delayMs)}`,
+        );
+        ctx.retry?.onRetry?.(info);
+      },
+    };
+    let result: RetryFetchResult<string>;
+    try {
+      result = await retryFetch(
+        ctx.fetch,
+        url,
+        { headers },
+        (res) => res.text(),
+        retryOptions,
+      );
+    } catch (err) {
+      if (err instanceof RetryFetchError) {
+        throw new Error(`${label}: ${err.message}`, { cause: err });
+      }
+      throw err;
+    }
+    const status = formatHttpStatus(result.response);
+    const detail =
+      !result.ok && (result.exhaustedRetries || result.attempts > 1)
+        ? ` (${formatAttemptSuffix(result.attempts, result.stoppedByDeadline, result.totalTimeoutMs)})`
+        : "";
+    const attempt = `${status} ${credential}${detail}`;
     attempts.push(attempt);
-    if (token && REFUSED_STATUSES.has(res.status)) {
+    if (token && REFUSED_STATUSES.has(result.response.status)) {
       ctx.warn(`${label}: ${attempt}; asking again without a token`);
     } else {
       ctx.log(`${label}: ${attempt}`);
     }
-    return res;
+    return result;
   };
 
   const token = isGithubApiUrl(url) ? githubToken(ctx.env) : null;
-  let res = await send(token);
-  if (token && REFUSED_STATUSES.has(res.status)) {
-    res = await send(null);
+  let result = await send(token);
+  if (token && !result.ok && REFUSED_STATUSES.has(result.response.status)) {
+    result = await send(null);
   }
-  if (res.ok) return (await res.json()) as T;
-  if (REFUSED_STATUSES.has(res.status)) {
+  if (result.ok) return JSON.parse(result.body) as T;
+  if (REFUSED_STATUSES.has(result.response.status)) {
     throw new GithubRefusalError(label, attempts);
   }
-  throw new Error(`${label} HTTP ${res.status} ${res.statusText}`);
+  throw new Error(`${label} ${formatHttpFailure(result)}`);
 }
 
 /** A release record built from GitHub's release download addresses
@@ -168,11 +225,23 @@ async function fetchSiteVendoredTags(
   url: string,
   ctx: LookupContext,
 ): Promise<string[]> {
-  const res = await ctx.fetch(url, {
-    headers: { Accept: "application/json", "User-Agent": USER_AGENT },
-  });
-  if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText}`);
-  const body = (await res.json()) as { vendored?: unknown };
+  const result = await retryFetch(
+    ctx.fetch,
+    url,
+    { headers: { Accept: "application/json", "User-Agent": USER_AGENT } },
+    (res) => res.text(),
+    {
+      ...ctx.retry,
+      onRetry: (info) => {
+        ctx.warn(
+          `live site version list (${url}): ${info.reason} (attempt ${info.attempt} of ${info.maxAttempts}); retrying in ${formatDuration(info.delayMs)}`,
+        );
+        ctx.retry?.onRetry?.(info);
+      },
+    },
+  );
+  if (!result.ok) throw new Error(formatHttpFailure(result));
+  const body = JSON.parse(result.body) as { vendored?: unknown };
   const vendored = body?.vendored;
   if (
     !Array.isArray(vendored) ||

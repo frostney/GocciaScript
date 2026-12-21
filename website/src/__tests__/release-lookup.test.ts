@@ -9,6 +9,10 @@ import {
   type LookupContext,
   planReleases,
 } from "../../scripts/lib/release-lookup";
+import {
+  DEFAULT_MAX_ATTEMPTS,
+  type RetryOptions,
+} from "../../scripts/lib/retry-fetch";
 
 /** The release lookups of `scripts/fetch-binaries.ts` (#2877), against
  *  stand-ins for GitHub's API and for the live site: a `fetch` that answers
@@ -86,6 +90,7 @@ type Call = { url: string; authorization: string | null };
 function standIn(
   answer: (url: string, authorization: string | null) => Response,
   env: Record<string, string | undefined> = {},
+  retry: RetryOptions = { sleep: async () => {} },
 ): { ctx: LookupContext; calls: Call[]; logs: string[]; warnings: string[] } {
   const calls: Call[] = [];
   const logs: string[] = [];
@@ -100,6 +105,7 @@ function standIn(
     env,
     log: (line) => logs.push(line),
     warn: (line) => warnings.push(line),
+    retry,
   };
   return { ctx, calls, logs, warnings };
 }
@@ -334,7 +340,7 @@ describe("a refused list when the live site's list cannot be read", () => {
   test("fails naming both refusals", async () => {
     await expect(attempt({ GITHUB_TOKEN: FAKE_TOKEN })).rejects.toThrow(
       new Error(
-        `GitHub refused the releases list: HTTP 403 rate limit exceeded with GITHUB_TOKEN, then HTTP 403 rate limit exceeded without a token; and the live site's version list at ${DEFAULT_SITE_VERSIONS_URL} could not be read either: HTTP 503 Service Unavailable`,
+        `GitHub refused the releases list: HTTP 403 rate limit exceeded with GITHUB_TOKEN, then HTTP 403 rate limit exceeded without a token; and the live site's version list at ${DEFAULT_SITE_VERSIONS_URL} could not be read either: HTTP 503 Service Unavailable (after ${DEFAULT_MAX_ATTEMPTS} attempts)`,
       ),
     );
   });
@@ -435,7 +441,7 @@ describe("failures that are not a refusal keep today's result", () => {
     expect(calls).toHaveLength(1);
   });
 
-  test("a releases list answered 500 fails without asking the site", async () => {
+  test("a releases list answered 500 retries and still fails without asking the site", async () => {
     const { ctx, calls } = standIn(
       () =>
         new Response("{}", {
@@ -445,9 +451,12 @@ describe("failures that are not a refusal keep today's result", () => {
       { GITHUB_TOKEN: FAKE_TOKEN },
     );
     await expect(planReleases(OPTIONS, ctx)).rejects.toThrow(
-      new Error("releases list HTTP 500 Internal Server Error"),
+      new Error(
+        `releases list HTTP 500 Internal Server Error (after ${DEFAULT_MAX_ATTEMPTS} attempts)`,
+      ),
     );
-    expect(calls).toHaveLength(1);
+    expect(calls).toHaveLength(DEFAULT_MAX_ATTEMPTS);
+    expect(calls.every((c) => c.url === LIST_URL)).toBe(true);
   });
 
   test("a 404 with a token is not asked again without it", async () => {
@@ -459,11 +468,181 @@ describe("failures that are not a refusal keep today's result", () => {
     expect(calls).toHaveLength(1);
   });
 
-  test("a network failure fails without asking the site", async () => {
+  test("a network failure retries and still fails without asking the site", async () => {
     const { ctx, calls } = standIn(() => {
       throw new TypeError("fetch failed");
     });
-    await expect(planReleases(OPTIONS, ctx)).rejects.toThrow(TypeError);
+    await expect(planReleases(OPTIONS, ctx)).rejects.toThrow(
+      new Error(
+        `releases list: fetch failed (after ${DEFAULT_MAX_ATTEMPTS} attempts)`,
+      ),
+    );
+    expect(calls).toHaveLength(DEFAULT_MAX_ATTEMPTS);
+    expect(calls.every((c) => c.url === LIST_URL)).toBe(true);
+  });
+});
+
+describe("transient server errors and 429 on release lookups (#2972)", () => {
+  test("a 401 with a token followed by 502 then 200 without a token succeeds", async () => {
+    let unauthenticated = 0;
+    const { ctx, calls, warnings } = standIn(
+      (_url, authorization) => {
+        if (authorization) return badCredentials();
+        unauthenticated++;
+        if (unauthenticated === 1) {
+          return new Response("Bad Gateway", {
+            status: 502,
+            statusText: "Bad Gateway",
+          });
+        }
+        return json(LIST);
+      },
+      { GITHUB_ARTIFACT_TOKEN: FAKE_TOKEN },
+    );
+    const plan = await planReleases(OPTIONS, ctx);
+    expect(plan.source).toBe("github");
+    expect(plan.stableTags).toEqual(["0.20.0", "0.19.0", "0.18.0"]);
+    expect(calls.map((c) => c.authorization)).toEqual([
+      `Bearer ${FAKE_TOKEN}`,
+      null,
+      null,
+    ]);
+    expect(warnings).toEqual([
+      "releases list: HTTP 401 Unauthorized with GITHUB_ARTIFACT_TOKEN; asking again without a token",
+      `releases list: HTTP 502 Bad Gateway without a token (attempt 1 of ${DEFAULT_MAX_ATTEMPTS}); retrying in 1s`,
+    ]);
+  });
+
+  test("a 502 with a token retries with the token and succeeds on 200", async () => {
+    let seen = 0;
+    const { ctx, calls } = standIn(
+      () => {
+        seen++;
+        return seen === 1
+          ? new Response("Bad Gateway", {
+              status: 502,
+              statusText: "Bad Gateway",
+            })
+          : json(LIST);
+      },
+      { GITHUB_TOKEN: FAKE_TOKEN },
+    );
+    const plan = await planReleases(OPTIONS, ctx);
+    expect(plan.source).toBe("github");
+    expect(calls.map((c) => c.authorization)).toEqual([
+      `Bearer ${FAKE_TOKEN}`,
+      `Bearer ${FAKE_TOKEN}`,
+    ]);
+  });
+
+  test("a 502 then 401 with a token falls back to unauthenticated", async () => {
+    let authed = 0;
+    const { ctx, calls } = standIn(
+      (_url, authorization) => {
+        if (authorization) {
+          authed++;
+          return authed === 1
+            ? new Response("Bad Gateway", {
+                status: 502,
+                statusText: "Bad Gateway",
+              })
+            : badCredentials();
+        }
+        return json(LIST);
+      },
+      { GITHUB_TOKEN: FAKE_TOKEN },
+    );
+    const plan = await planReleases(OPTIONS, ctx);
+    expect(plan.source).toBe("github");
+    expect(calls.map((c) => c.authorization)).toEqual([
+      `Bearer ${FAKE_TOKEN}`,
+      `Bearer ${FAKE_TOKEN}`,
+      null,
+    ]);
+  });
+
+  test("an unauthenticated 429 retries and succeeds on 200 without asking the site", async () => {
+    let seen = 0;
+    const { ctx, calls } = standIn(() => {
+      seen++;
+      return seen === 1
+        ? new Response("Too Many Requests", {
+            status: 429,
+            statusText: "Too Many Requests",
+          })
+        : json(LIST);
+    });
+    const plan = await planReleases(OPTIONS, ctx);
+    expect(plan.source).toBe("github");
+    expect(calls.map((c) => c.url)).toEqual([LIST_URL, LIST_URL]);
+  });
+
+  test("an unauthenticated 429 on every attempt still falls back to the live site naming the attempts", async () => {
+    const { ctx, calls, warnings } = standIn((url) =>
+      url === DEFAULT_SITE_VERSIONS_URL
+        ? json(SITE_VERSIONS)
+        : new Response("Too Many Requests", {
+            status: 429,
+            statusText: "Too Many Requests",
+          }),
+    );
+    const plan = await planReleases(OPTIONS, ctx);
+    expect(plan.source).toBe("site");
+    expect(calls.filter((c) => c.url === LIST_URL)).toHaveLength(
+      DEFAULT_MAX_ATTEMPTS,
+    );
+    expect(
+      warnings.some((w) =>
+        w.includes(
+          `GitHub refused the releases list: HTTP 429 Too Many Requests without a token (after ${DEFAULT_MAX_ATTEMPTS} attempts);`,
+        ),
+      ),
+    ).toBe(true);
+  });
+
+  test("a 503 then 200 from the live site fallback succeeds", async () => {
+    let siteCalls = 0;
+    const { ctx } = standIn((url) => {
+      if (url === DEFAULT_SITE_VERSIONS_URL) {
+        siteCalls++;
+        return siteCalls === 1
+          ? new Response("Service Unavailable", {
+              status: 503,
+              statusText: "Service Unavailable",
+            })
+          : json(SITE_VERSIONS);
+      }
+      return rateLimited();
+    });
+    const plan = await planReleases(OPTIONS, ctx);
+    expect(plan.source).toBe("site");
+    expect(siteCalls).toBe(2);
+  });
+
+  test("a 504 then 200 on a single-release lookup succeeds", async () => {
+    let singleCalls = 0;
+    const withoutNightly = LIST.filter((r) => r.tag_name !== "nightly");
+    const { ctx } = standIn((url) => {
+      if (url === LIST_URL) return json(withoutNightly);
+      singleCalls++;
+      return singleCalls === 1
+        ? new Response("Gateway Timeout", {
+            status: 504,
+            statusText: "Gateway Timeout",
+          })
+        : json(release("nightly", true));
+    });
+    const plan = await planReleases(OPTIONS, ctx);
+    const record = await plan.release("nightly");
+    expect(record.tag_name).toBe("nightly");
+    expect(singleCalls).toBe(2);
+  });
+
+  test("invalid JSON on a 200 answer is not retried as a network error", async () => {
+    const { ctx, calls } = standIn(
+      () => new Response("<html>not json</html>", { status: 200 }),
+    );
+    await expect(planReleases(OPTIONS, ctx)).rejects.toThrow(SyntaxError);
     expect(calls).toHaveLength(1);
   });
 });
@@ -536,7 +715,7 @@ describe("scripts/fetch-binaries.ts with every lookup refused", () => {
     server = null;
   });
 
-  test("exits 1 naming both refusals", async () => {
+  test("exits 1 naming both refusals after retrying the 503 site lookup", async () => {
     const seen: string[] = [];
     server = Bun.serve({
       hostname: "127.0.0.1",
@@ -579,8 +758,14 @@ describe("scripts/fetch-binaries.ts with every lookup refused", () => {
     // A local server sends the standard reason phrase, not GitHub's
     // "rate limit exceeded".
     expect(output).toContain(
-      `[fetch-binaries] failed: GitHub refused the releases list: HTTP 403 Forbidden without a token; and the live site's version list at ${origin}/api/versions could not be read either: HTTP 503 Service Unavailable`,
+      `[fetch-binaries] failed: GitHub refused the releases list: HTTP 403 Forbidden without a token; and the live site's version list at ${origin}/api/versions could not be read either: HTTP 503 Service Unavailable (after ${DEFAULT_MAX_ATTEMPTS} attempts)`,
     );
-    expect(seen).toEqual([`GET /repos/${REPO}/releases`, "GET /api/versions"]);
-  });
+    expect(seen).toEqual([
+      `GET /repos/${REPO}/releases`,
+      ...Array.from(
+        { length: DEFAULT_MAX_ATTEMPTS },
+        () => "GET /api/versions",
+      ),
+    ]);
+  }, 15_000);
 });

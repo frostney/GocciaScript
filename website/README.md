@@ -74,6 +74,14 @@ binaries — a playground offering only `nightly` is a broken playground, not a
 degraded one. Individual tag failures stay warnings. Override with `ALLOW_NIGHTLY_ONLY_PLAYGROUND=1` only
 when shipping without a stable engine is intended.
 
+Every request `scripts/fetch-binaries.ts` makes (the release lookups, the live
+site's version list on fallback, and every archive download) is bounded to 60
+seconds total and 30 seconds per attempt, and retries server errors (`500`,
+`502`, `503`, `504`), `429`, timeouts, and network errors up to 4 attempts with
+growing pauses (`1s`, `2s`, `4s`) before giving up (#2972). Client errors such
+as `401`, `403`, and `404` are not retried by this rule (token refusal still
+falls back without a token, and missing assets keep their existing behavior).
+
 The flags come from running each version's two binaries with `--help` and with
 no arguments, on every build, cached or not. A binary that does neither cleanly
 and advertises no flag did not start, as one that needs a newer glibc than the
