@@ -8,9 +8,9 @@ import { ASCII_LOCALE, LATIN1_LOCALE } from "./test-cli/host-paths";
 import { describeUnreportedRunsSince, runsReported, spawnSync } from "./test-cli/spawn";
 
 /**
- * Prints a failure with what the runs since the last printed failure
- * returned: exit code, signal, the byte counts of both streams and stderr
- * (test-cli/spawn.ts).
+ * Prints a failure with what the last runs returned, of those since the last
+ * printed failure or, for the first, since the start: exit code, signal, the
+ * byte counts of both streams and stderr (test-cli/spawn.ts).
  */
 function fail(message: string): void {
   console.error(`${message}${describeUnreportedRunsSince()}`);

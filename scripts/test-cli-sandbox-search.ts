@@ -31,9 +31,10 @@ const vectors: Vectors = JSON.parse(readFileSync("fixtures/sandbox-search/vector
 const failures: string[] = [];
 
 /**
- * Notes a failure with what the runs since the last noted failure returned:
- * exit code, signal, the byte counts of both streams and stderr
- * (test-cli/spawn.ts), so an empty stdout shows as that.
+ * Notes a failure with what the last runs returned, of those since the last
+ * noted failure or, for the first, since the start: exit code, signal, the
+ * byte counts of both streams and stderr (test-cli/spawn.ts), so an empty
+ * stdout shows as that.
  */
 function fail(message: string): void {
   failures.push(`${message}${describeUnreportedRunsSince()}`);

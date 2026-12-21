@@ -11,11 +11,12 @@
  * `is_sync` branch of the exit handler in its
  * src/runtime/api/bun/subprocess.zig), so what is still in a pipe then is
  * dropped and the run returns the child's own exit code with an empty stream.
- * Counting runs on GitHub's macOS runners lost output that way through pipes
- * with 6 and with 12 processes spawning at once, never with 1 or 3 and never
- * through files (the counts are in issue #2945). It is reported upstream as
- * oven-sh/bun#46142, whose answer says oven-sh/bun#33832 removed that close in
- * Bun 1.4.0. A file has no reader that can be closed early.
+ * Counting runs on GitHub's macOS runners returned a child's exit code with an
+ * empty stream through pipes with 6 and with 12 processes spawning at once,
+ * never with 1 or 3 and never through files (the counts are in issue #2945).
+ * They show the loss, not that this close is its cause. It is reported
+ * upstream as oven-sh/bun#46142, whose answer says oven-sh/bun#33832 removed
+ * that close in Bun 1.4.0. A file has no reader that can be closed early.
  *
  * Every run is also noted in a short journal: its command line, exit code,
  * signal, the byte counts of both streams and stderr's text. A check that
