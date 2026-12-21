@@ -65,10 +65,10 @@ function TryICUFormatDateTimeRangeToParts(const ALocale: string; AStartMillis, A
 
 function TryICUSelectPlural(const ALocale: string; AValue: Double;
   APluralType: TIntlPluralType; out ACategory: string): Boolean;
-// The plural category of AValue as the number skeleton ASkeleton formats it
-// (compact notation: its exponent is the CLDR plural operand e).
-function TryICUSelectPluralFormatted(const ALocale: string; AValue: Double;
-  APluralType: TIntlPluralType; const ASkeleton: string;
+// The plural category of the decimal string AValue as AOptions round and format
+// it (ECMA-402 ResolvePlural: PluralRuleSelect on FormatNumericToString's result).
+function TryICUSelectPluralDecimal(const ALocale, AValue: string;
+  const AOptions: TIntlNumberFormatOptions; APluralType: TIntlPluralType;
   out ACategory: string): Boolean;
 
 function TryICUGetDisplayName(const ALocale, ACode: string;
@@ -304,8 +304,8 @@ begin
   Result := False;
 end;
 
-function TryICUSelectPluralFormatted(const ALocale: string; AValue: Double;
-  APluralType: TIntlPluralType; const ASkeleton: string;
+function TryICUSelectPluralDecimal(const ALocale, AValue: string;
+  const AOptions: TIntlNumberFormatOptions; APluralType: TIntlPluralType;
   out ACategory: string): Boolean;
 begin
   ACategory := '';
@@ -428,6 +428,7 @@ const
   ICU_BUFFER_OVERFLOW = 15;
   LOCALE_ID_CAPACITY = 256;
   FORMAT_BUFFER_CAPACITY = 512;
+  PLURAL_KEYWORD_CAPACITY = 64;
   DISPLAY_BUFFER_CAPACITY = 256;
   UNUM_DECIMAL_NUMBER_STYLE = 1;
   UNUM_CURRENCY_STYLE = 2;
@@ -4630,7 +4631,7 @@ function TryICUSelectPlural(const ALocale: string; AValue: Double;
 var
   Status: TICUErrorCode;
   Rules: Pointer;
-  Buffer: array[0..63] of WideChar;
+  Buffer: array[0..PLURAL_KEYWORD_CAPACITY - 1] of WideChar;
   ResultLen: LongInt;
   LocaleBytes: TBytes;
   ICUType: LongInt;
@@ -4665,7 +4666,7 @@ begin
     FillChar(Buffer, SizeOf(Buffer), 0);
     Status := ICU_SUCCESS;
     ResultLen := IntlFunctions.UplrulesSelect(Rules, AValue,
-      @Buffer[0], 64, Status);
+      @Buffer[0], PLURAL_KEYWORD_CAPACITY, Status);
     if not ICUSucceeded(Status) or (ResultLen <= 0) then
       Exit;
 
@@ -4676,16 +4677,17 @@ begin
   end;
 end;
 
-function TryICUSelectPluralFormatted(const ALocale: string; AValue: Double;
-  APluralType: TIntlPluralType; const ASkeleton: string;
+function TryICUSelectPluralDecimal(const ALocale, AValue: string;
+  const AOptions: TIntlNumberFormatOptions; APluralType: TIntlPluralType;
   out ACategory: string): Boolean;
 var
   Status: TICUErrorCode;
   Rules, Formatter, Formatted: Pointer;
-  Buffer: array[0..63] of WideChar;
+  Buffer: array[0..PLURAL_KEYWORD_CAPACITY - 1] of WideChar;
   ResultLen: LongInt;
-  LocaleBytes: TBytes;
+  LocaleBytes, ValueBytes: TBytes;
   ICUType: LongInt;
+  Skeleton: string;
 begin
   Result := False;
   ACategory := 'other';
@@ -4696,20 +4698,24 @@ begin
      not Assigned(IntlFunctions.UplrulesSelectFormatted) or
      not Assigned(IntlFunctions.UnumfOpenForSkeletonAndLocale) or
      not Assigned(IntlFunctions.UnumfOpenResult) or
-     not Assigned(IntlFunctions.UnumfFormatDouble) or
+     not Assigned(IntlFunctions.UnumfFormatDecimal) or
      not Assigned(IntlFunctions.UnumfClose) or
      not Assigned(IntlFunctions.UnumfCloseResult) then
     Exit;
-  if not TryEncodeASCIIBytes(ALocale, LocaleBytes) then
+  if not TryEncodeASCIIBytes(ALocale, LocaleBytes) or
+     not TryEncodeASCIIBytes(AValue, ValueBytes) then
     Exit;
   if APluralType = iptOrdinal then
     ICUType := UPLURAL_TYPE_ORDINAL
   else
     ICUType := UPLURAL_TYPE_CARDINAL;
 
+  { the plural operands (visible fraction digits, a compact exponent) come
+    from the number as the digit options round it, not from the value }
+  Skeleton := string(BuildNumberSkeleton(AOptions));
   Status := ICU_SUCCESS;
-  Formatter := IntlFunctions.UnumfOpenForSkeletonAndLocale(PWideChar(ASkeleton),
-    Length(ASkeleton), BytePointer(LocaleBytes), Status);
+  Formatter := IntlFunctions.UnumfOpenForSkeletonAndLocale(PWideChar(Skeleton),
+    Length(Skeleton), BytePointer(LocaleBytes), Status);
   if not ICUSucceeded(Status) or not Assigned(Formatter) then
     Exit;
   Formatted := nil;
@@ -4718,7 +4724,8 @@ begin
     Formatted := IntlFunctions.UnumfOpenResult(Status);
     if not ICUSucceeded(Status) or not Assigned(Formatted) then
       Exit;
-    IntlFunctions.UnumfFormatDouble(Formatter, AValue, Formatted, Status);
+    IntlFunctions.UnumfFormatDecimal(Formatter, BytePointer(ValueBytes),
+      Length(ValueBytes) - 1, Formatted, Status);
     if not ICUSucceeded(Status) then
       Exit;
     Rules := IntlFunctions.UplrulesOpenForType(BytePointer(LocaleBytes),
@@ -4727,7 +4734,7 @@ begin
       Exit;
     FillChar(Buffer, SizeOf(Buffer), 0);
     ResultLen := IntlFunctions.UplrulesSelectFormatted(Rules, Formatted,
-      @Buffer[0], 64, Status);
+      @Buffer[0], PLURAL_KEYWORD_CAPACITY, Status);
     if not ICUSucceeded(Status) or (ResultLen <= 0) then
       Exit;
     ACategory := UnicodeToString(Buffer, ResultLen);
