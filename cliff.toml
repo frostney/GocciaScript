@@ -82,34 +82,41 @@ postprocessors = [
   # 0.21.0: this subject names `<goccia:sandbox>`. Unquoted, GitHub drops it as
   # HTML in the release notes.
   { pattern = '(?m)^(- perf\(sandbox\): load )<goccia:sandbox>( from the runner.s prelude snapshot instead of compiling it in every sandboxed engine \(#2860\) \(#2866\))$', replace = "$1`<goccia:sandbox>`$2" },
-  # 0.21.0: highlight engine set-up, web platform, conformance and behaviour
-  # changes in both CHANGELOG.md and the tag-rendered GitHub release notes.
+  # 0.21.0: highlight engine set-up, the web platform, conformance, and what
+  # an upgrade from 0.20.0 changes, in both CHANGELOG.md and the tag-rendered
+  # GitHub release notes.
   { pattern = '(?m)^(## \[0\.21\.0\] - [0-9-]+)$', replace = """$1
 
 ### Highlights
 
 #### Faster engine set-up for embedders
 
-- Temporal and Intl (#2894), host modules (#2899) and the web platform (#2919) are set up on their first use instead of in every engine, and an embedder can hold a deferred global such as `Blob` without building it (#2969).
+- Temporal and Intl (#2894), host modules (#2899) and most web-platform globals (#2919) are set up on their first use instead of in every engine, and an embedder can hold a deferred global such as `Blob` without building it (#2969).
 - A host that makes an engine per script can copy it from a verified image of a set-up engine with `TGocciaEngineTemplate` (#2977). The sandbox loads `<goccia:sandbox>` from the runner's prelude snapshot (#2866), and the call frame stack is reserved as zeroed pages instead of being zero-filled (#2863).
-- Compiled code keeps a run's instruction count, deadline, abort handle and frame limit, so a bounded run no longer falls back to the interpreter (#3030).
+- The baseline JIT keeps a run's instruction count, deadline, abort handle and frame limit, so a bounded root run can run compiled code when the host gives its thread the JIT; nested runs stay interpreted (#3030).
 
 #### Web platform
 
 - The global object is an `EventTarget` that reports callback exceptions to its `error` event (#2665), and it fires `unhandledrejection` and `rejectionhandled` with `PromiseRejectionEvent` (#3022). A listener that cancels `unhandledrejection` keeps that rejection from failing the run.
-- `File`, and Blob and File cloning in `structuredClone` (#2640); `data:` URLs in `fetch` (#2651); `Headers` and `Response` as Fetch defines them (#2647, #2650); `TextDecoder` for GBK, gb18030, Big5, EUC-JP, ISO-2022-JP, Shift_JIS and EUC-KR (#2637).
+- `File`, and Blob and File cloning in `structuredClone` (#2640); `data:` URLs in `fetch` (#2651); `Headers` keeps Fetch's header list and guard, and a script-made `Response` has type `default` and a checked `statusText` (#2647, #2650); `TextDecoder` for GBK, gb18030, Big5, EUC-JP, ISO-2022-JP, Shift_JIS and EUC-KR (#2637).
 
 #### Conformance and correctness
 
 - Intl data comes from CLDR 49, and `Intl.Locale.prototype.getNumberingSystems` lists the numbering systems a locale has in common use (#3081). RegExp with the `i` and `v` flags folds class operands before set operations (#3088).
-- TypeScript-syntax and ASI fixes stop the parser from erasing code after a type, a `declare` or a type-only export (#3062, #3077, #3078, #3079 and others), and built-ins keep their values alive across a garbage collection (#2796, #2812, #2815, #2840 and others).
+- Built-ins and operators keep their values alive across a garbage collection (#2761, #2796, #2812, #2815, #2840 and others).
 - On Linux and macOS the process holds text as UTF-8 in every locale (#3026), and reports written for a program to read are UTF-8 whatever the locale (#3008).
 
-#### Behaviour changes
+#### Upgrade notes
 
-- The `goccia` engine binary refuses an unknown option, a value on a flag and a second file instead of running without them (#2854).
-- `--timeout` counts from the moment the file is handed to the engine, its compile included (#3011).
-- Release archives ship `fixtures/` and their target's FFI fixture library, so the bundled test suite runs from an unpacked archive (#3090).""" },
+Code, tests or output that worked in 0.20.0 can behave differently:
+
+- **TypeScript syntax:** source the parser used to accept by erasing code after a type, a `declare` or a type-only export is now a `SyntaxError` (#2689, #3053, #3062, #3077, #3078, #3079).
+- **Built-ins that are not constructors:** 73 of them, such as `atob` and `fetch`, throw a `TypeError` when called with `new` and have no own `prototype` (#2947).
+- **Intl:** with CLDR 49, `new Intl.NumberFormat("ar").format(123)` gives `"123"` where it gave `"١٢٣"`, and regional locales such as `ar-EG` resolve to themselves (#3081).
+- **Test runner:** `GocciaTestRunner --output=json` reports a failed file's `error.type`, `error.message`, `line` and `fileName` as `GocciaRunner` does (#2838). A timer or queued callback that throws after the test report fails the file with exit 1, and `TGocciaEngine.RunTests` exposes it as `LateError` (#3019).
+- **Command line:** the `goccia` engine binary exits with status 2 on an unknown option, a value on a flag or a second file, and a file whose name starts with `-` needs `--` before it (#2854). `--timeout` counts from the moment the file is handed to the engine, its compile included (#3011).
+- **Paths and output:** a permission scope whose real path cannot be resolved or is not UTF-8 ends the run at start-up (#2881); `FFI.open` refuses a library path the locale's encoding would turn into another file (#2865); with a structured benchmark format, the script's console lines go to stderr (#3008).
+- **Release archives:** they ship `fixtures/`, and the native ones their FFI fixture library, so the bundled test suite runs from an unpacked native archive (#3090).""" },
 ]
 
 [git]
