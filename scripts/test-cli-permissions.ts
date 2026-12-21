@@ -47,6 +47,7 @@ import {
   PATH_NOT_IN_ENCODING,
 } from "./test-cli/host-paths";
 import { makeTmpFactory, clean } from "./test-cli/tmpdir";
+import { recordSpawned, spawnSync } from "./test-cli/spawn";
 
 // Resolved, so expected paths match what the binaries report: macOS's
 // /var is /private/var, and Windows expands 8.3 short names.
@@ -74,7 +75,7 @@ function run(
   args: string[],
   options: { cwd?: string; stdin?: string; env?: Record<string, string> } = {},
 ): RunResult {
-  const proc = Bun.spawnSync([resolve(binary), ...args], {
+  const proc = spawnSync([resolve(binary), ...args], {
     cwd: options.cwd,
     env: options.env ? { ...isolatedEnv, ...options.env } : isolatedEnv,
     stdin: options.stdin === undefined ? "ignore" : Buffer.from(options.stdin),
@@ -89,7 +90,8 @@ function run(
 }
 
 async function runAsync(binary: string, args: string[], cwd?: string): Promise<RunResult> {
-  const proc = Bun.spawn([resolve(binary), ...args], {
+  const command = [resolve(binary), ...args];
+  const proc = Bun.spawn(command, {
     cwd,
     env: isolatedEnv,
     stdin: "ignore",
@@ -101,6 +103,7 @@ async function runAsync(binary: string, args: string[], cwd?: string): Promise<R
     new Response(proc.stderr).text(),
     proc.exited,
   ]);
+  recordSpawned(command, proc, stdout, stderr);
   return { exitCode, stdout, stderr, combined: stdout + stderr };
 }
 
@@ -1015,7 +1018,7 @@ console.log("A file with its own config inherits no unsafe-* keys or grants from
       "",
     ].join("\n"));
     writeFileSync(join(tmp, "a", "bench.js"), 'import("goccia:microbench").then(({ bench, group }) => { group("a", () => { bench("a", () => 1); }); });\n');
-    const bench = Bun.spawnSync([resolve(BENCHRUNNER), "-P", join("a", "bench.js"), join("c", "bench.js"), "--no-progress"], {
+    const bench = spawnSync([resolve(BENCHRUNNER), "-P", join("a", "bench.js"), join("c", "bench.js"), "--no-progress"], {
       cwd: tmp,
       stdout: "pipe",
       stderr: "pipe",
@@ -1189,12 +1192,14 @@ console.log("Limit bounds and unsupported limits in config...");
 // -- Config trust ---------------------------------------------------------------------
 
 function expectEmptyDirectory(path: string, label: string): void {
-  const entries = Bun.spawnSync(["ls", "-A", path]).stdout.toString().trim();
+  const entries = spawnSync(["ls", "-A", path]).stdout.toString().trim();
   if (!isWindows && entries !== "") throw new Error(`${label}: expected ${path} to stay empty, got: ${entries}`);
 }
 
 // Holds an exclusive flock on APath in a helper process, the way a writer
-// holds the store's lock, until the returned process is killed.
+// holds the store's lock, until the returned process is killed. It is a
+// fixture, not a run the check reads a result from, so the run journal
+// (test-cli/spawn.ts) does not note it.
 async function holdStoreLock(path: string) {
   const holder = Bun.spawn(["python3", "-c",
     "import fcntl, sys, time\nf = open(sys.argv[1], 'a')\nfcntl.flock(f, fcntl.LOCK_EX)\nprint('held', flush=True)\ntime.sleep(60)\n", path],
@@ -1942,7 +1947,7 @@ console.log("Unreadable trust stores are errors, not trust...");
     const noHomeEnv = { ...isolatedEnv };
     delete noHomeEnv.HOME;
     delete noHomeEnv.USERPROFILE;
-    const noHome = Bun.spawnSync([resolve(RUNNER), "--list-trusted"], { cwd: tmp, env: noHomeEnv, stdout: "pipe", stderr: "pipe" });
+    const noHome = spawnSync([resolve(RUNNER), "--list-trusted"], { cwd: tmp, env: noHomeEnv, stdout: "pipe", stderr: "pipe" });
     if (!isWindows && !(noHome.stdout.toString() + noHome.stderr.toString()).includes("cannot locate the per-user trust store (HOME is not set); pass --trust-store=<path>"))
       throw new Error(`no HOME: ${noHome.stdout}${noHome.stderr}`);
   } finally {
@@ -2560,7 +2565,7 @@ console.log("FFI.open loads the path it judged, whatever the locale's encoding..
         // under that locale.
         const latin1Dir = join(tmp, "latin1");
         mkdirSync(latin1Dir, { recursive: true });
-        const made = Bun.spawnSync(
+        const made = spawnSync(
           ["sh", "-c", 'cp "$1" "$(printf \'%s/lib-\\351%s\' "$2" "$3")"', "sh", fixturePath, latin1Dir, ext],
           { stdout: "pipe", stderr: "pipe" },
         );
@@ -2582,7 +2587,7 @@ console.log("FFI.open loads the path it judged, whatever the locale's encoding..
         const twin = join(tmp, "twin");
         mkdirSync(join(twin, "sub"), { recursive: true });
         mkdirSync(join(twin, "ok-é"), { recursive: true });
-        const madeTwin = Bun.spawnSync(
+        const madeTwin = spawnSync(
           [
             "sh",
             "-c",
@@ -2778,7 +2783,7 @@ console.log("A path whose real path is unknown is refused, never judged by its s
     const inner = "s".repeat(10);
     let deep = "";
     try {
-      const limit = Number(Bun.spawnSync(["getconf", "PATH_MAX", "/"]).stdout.toString().trim());
+      const limit = Number(spawnSync(["getconf", "PATH_MAX", "/"]).stdout.toString().trim());
       if (!Number.isInteger(limit) || limit < 512) throw new Error(`getconf PATH_MAX / gave ${limit}`);
       // The padding keeps the link's text plus the rest of a request inside the limit wherever the temp folder is.
       const base = join(tmp, "p".repeat(24));

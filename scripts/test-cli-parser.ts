@@ -5,12 +5,12 @@
  * Parser-level CLI tests: error display (caret, suggestions, JSON fields).
  */
 
-import { $ } from "bun";
 import { realpathSync, writeFileSync } from "fs";
 import { join, resolve } from "path";
 import { RUNNER, TESTRUNNER } from "./test-cli/binaries";
 import { assertSyntaxError, containsLine, normalizeLineEndings, runLoaderJson, sourceInputs } from "./test-cli/assertions";
 import { clean, mkdtemp } from "./test-cli/tmpdir";
+import { $, spawnSync } from "./test-cli/spawn";
 
 // -- Error display (SyntaxError with caret and suggestion) ----------------------
 
@@ -1424,7 +1424,7 @@ console.log("await using outside [+Await] code...");
     if (exitCode !== 1 || json.error?.type !== "SyntaxError" || json.error?.message !== message ||
         json.error?.line !== line || json.error?.column !== column)
       throw new Error(`${desc} should be "${message}" at ${line}:${column}, got ${JSON.stringify(json.error)}`);
-    const text = Bun.spawnSync([RUNNER, ...args, "-"], {
+    const text = spawnSync([RUNNER, ...args, "-"], {
       stdin: new TextEncoder().encode(source),
       stdout: "pipe",
       stderr: "pipe",
@@ -1535,7 +1535,7 @@ console.log("Statement-leading await/async before `/`...");
       throw new Error(
         `${desc} (--warning-unsupported-features) should skip loop and print "after", got exit=${exitCode} json=${JSON.stringify({ ok: json.ok, output: json.output, error: json.error })}`,
       );
-    const plain = Bun.spawnSync([RUNNER, ...warningArgs], {
+    const plain = spawnSync([RUNNER, ...warningArgs], {
       stdin: new TextEncoder().encode(source),
       stdout: "pipe",
       stderr: "pipe",
@@ -1722,7 +1722,7 @@ console.log("Unsupported syntax in imported modules follows the entry policy..."
     writeFileSync(entry, 'import "./dep.js";\nconsole.log("entry");\n');
 
     const label = "module dependency";
-    const defaultProc = Bun.spawnSync([RUNNER, "--source-type=module", entry], {
+    const defaultProc = spawnSync([RUNNER, "--source-type=module", entry], {
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -1732,7 +1732,7 @@ console.log("Unsupported syntax in imported modules follows the entry policy..."
     if (!defaultOut.includes("SyntaxError") || !defaultOut.includes("'var' declarations are not supported"))
       throw new Error(`${label}: expected imported SyntaxError, got: ${defaultOut}`);
 
-    const warningProc = Bun.spawnSync(
+    const warningProc = spawnSync(
       [RUNNER, "--source-type=module", "--warning-unsupported-features", entry],
       { stdout: "pipe", stderr: "pipe" },
     );
@@ -1837,7 +1837,7 @@ console.log("Disabled-feature diagnostics with interpolated template literals...
     if (normalizeLineEndings(warningRes.json.output) !== expected)
       throw new Error(`${desc}: expected output ${JSON.stringify(expected)}, got ${JSON.stringify(warningRes.json.output)}`);
 
-    const diag = Bun.spawnSync([RUNNER], {
+    const diag = spawnSync([RUNNER], {
       stdin: new TextEncoder().encode(source),
       stdout: "pipe",
       stderr: "pipe",
@@ -4547,7 +4547,7 @@ console.log("Expressions inside type syntax (computed keys and defaults)...");
     // than the assertion-specific parenthesization suggestion.
     const bracketSuggPath = join(tmp, "bracket-suggestion.ts");
     writeFileSync(bracketSuggPath, "let v: [) = 1;\n");
-    const bracketSuggRes = Bun.spawnSync([RUNNER, bracketSuggPath], {
+    const bracketSuggRes = spawnSync([RUNNER, bracketSuggPath], {
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -7689,7 +7689,7 @@ console.log("Class implements clause validation...");
         column: c.column,
       });
       if (c.suggestionIncludes !== undefined) {
-        const res = Bun.spawnSync([RUNNER, ...(c.args ?? []), filePath], {
+        const res = spawnSync([RUNNER, ...(c.args ?? []), filePath], {
           stdout: "pipe",
           stderr: "pipe",
         });
@@ -7880,7 +7880,7 @@ console.log("Enum member names...");
   ] as const) {
     assertSyntaxError(source, desc, [], { messageIncludes: message, line, column });
     if (hint === "") continue;
-    const text = Bun.spawnSync([RUNNER, "-"], { stdin: new TextEncoder().encode(source), stdout: "pipe", stderr: "pipe" });
+    const text = spawnSync([RUNNER, "-"], { stdin: new TextEncoder().encode(source), stdout: "pipe", stderr: "pipe" });
     const out = normalizeLineEndings(text.stdout.toString() + text.stderr.toString());
     if (!out.includes(`Suggestion: ${hint}`))
       throw new Error(`${desc} should suggest "${hint}", got: ${out}`);
@@ -7932,7 +7932,7 @@ console.log("Enum member names repeated...");
       throw new Error(`${desc} should run no code, got output: ${JSON.stringify(json.output)}`);
   }
   const [desc, source] = cases[0];
-  const text = Bun.spawnSync([RUNNER, "-"], { stdin: new TextEncoder().encode(source), stdout: "pipe", stderr: "pipe" });
+  const text = spawnSync([RUNNER, "-"], { stdin: new TextEncoder().encode(source), stdout: "pipe", stderr: "pipe" });
   const out = normalizeLineEndings(text.stdout.toString() + text.stderr.toString());
   if (!out.includes(`Suggestion: ${DUPLICATE_HINT}`))
     throw new Error(`${desc} should suggest "${DUPLICATE_HINT}", got: ${out}`);
@@ -8908,7 +8908,7 @@ console.log("Compiler early SyntaxErrors carry source positions...");
       fileName: jsxUndefExportPath,
     });
 
-    const jsxHuman = Bun.spawnSync([RUNNER, jsxReExportPath], { stdout: "pipe", stderr: "pipe" });
+    const jsxHuman = spawnSync([RUNNER, jsxReExportPath], { stdout: "pipe", stderr: "pipe" });
     const jsxHumanOut = normalizeLineEndings(jsxHuman.stdout.toString() + jsxHuman.stderr.toString());
     if (
       jsxHuman.exitCode !== 1 ||
@@ -8920,7 +8920,7 @@ console.log("Compiler early SyntaxErrors carry source positions...");
     // Relative entry path keeps the relative name on module early errors, matching parser errors.
     const relEarlyPath = join(dir, "rel-early.mjs");
     writeFileSync(relEarlyPath, "export const a = 1;\nnew.target;\n");
-    const relProc = Bun.spawnSync([resolve(RUNNER), "rel-early.mjs", "--output=json"], {
+    const relProc = spawnSync([resolve(RUNNER), "rel-early.mjs", "--output=json"], {
       cwd: dir,
       stdout: "pipe",
       stderr: "pipe",
@@ -8941,7 +8941,7 @@ console.log("Compiler early SyntaxErrors carry source positions...");
     if (normalizeLineEndings(caughtRes.json.output) !== "SyntaxError|A class may only have one constructor|message,stack\n")
       throw new Error(`caught dynamic import error changed: ${JSON.stringify(caughtRes.json.output)}`);
 
-    const humanRunner = Bun.spawnSync([RUNNER, depPath], { stdout: "pipe", stderr: "pipe" });
+    const humanRunner = spawnSync([RUNNER, depPath], { stdout: "pipe", stderr: "pipe" });
     const humanOut = normalizeLineEndings(humanRunner.stdout.toString() + humanRunner.stderr.toString());
     if (
       humanRunner.exitCode !== 1 ||
@@ -8950,7 +8950,7 @@ console.log("Compiler early SyntaxErrors carry source positions...");
     )
       throw new Error(`GocciaRunner should format compiler early error with location and caret, got:\n${humanOut}`);
 
-    const testRunner = Bun.spawnSync([TESTRUNNER, depPath], { stdout: "pipe", stderr: "pipe" });
+    const testRunner = spawnSync([TESTRUNNER, depPath], { stdout: "pipe", stderr: "pipe" });
     const testOut = normalizeLineEndings(testRunner.stdout.toString() + testRunner.stderr.toString());
     if (
       testRunner.exitCode !== 1 ||

@@ -7,6 +7,7 @@ import { join, resolve } from "path";
 import { BUNDLER, RUNNER } from "./test-cli/binaries";
 import { normalizeLineEndings } from "./test-cli/assertions";
 import { clean, mkdtemp } from "./test-cli/tmpdir";
+import { spawnSync } from "./test-cli/spawn";
 
 const smolFlags = [
   "--compat-var",
@@ -21,7 +22,7 @@ const smolFlags = [
 ];
 
 function invoke(binary: string, args: string[], succeeds = true): string {
-  const result = Bun.spawnSync([binary, ...args], {
+  const result = spawnSync([binary, ...args], {
     stdout: "pipe",
     stderr: "pipe",
     timeout: 60_000,

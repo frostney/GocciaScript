@@ -5,6 +5,7 @@
  */
 
 import { parseArgs } from "util";
+import { describeUnreportedRunsSince, runMark, runsReported } from "./spawn";
 
 export type SectionOptions = { filters: string[]; list: boolean };
 
@@ -41,7 +42,9 @@ export function parseSectionArgs(args: string[]): SectionOptions | { error: stri
  * Output on a green run is unchanged: the header prints, the body runs, and
  * nothing is recorded. A failing section prints its error where it happened
  * and the run continues; every failure is repeated at the end and the run
- * exits non-zero.
+ * exits non-zero. The error is followed by what the section's last runs
+ * returned (spawn.ts): exit code, signal, the byte counts of both streams
+ * and stderr.
  *
  * With --section texts, only the sections whose name contains one of them,
  * ignoring case, print and run; with --list, every name prints and no body
@@ -50,7 +53,7 @@ export function parseSectionArgs(args: string[]): SectionOptions | { error: stri
 export class SectionRunner {
   private readonly filters: string[];
   private readonly matched = new Set<string>();
-  private readonly failures: { name: string; error: unknown }[] = [];
+  private readonly failures: { name: string; message: string }[] = [];
   private run = 0;
   private skipped = 0;
 
@@ -77,11 +80,14 @@ export class SectionRunner {
     }
     this.run++;
     this.log(name);
+    const mark = runMark();
     try {
       await body();
     } catch (error) {
-      this.failures.push({ name, error });
-      this.log(`  FAILED: ${messageOf(error)}`);
+      // A section whose helper printed its own failures has reported those runs already.
+      const message = `${messageOf(error)}${describeUnreportedRunsSince(mark)}`;
+      this.failures.push({ name, message });
+      this.log(`  FAILED: ${message}`);
     }
   }
 
@@ -98,10 +104,14 @@ export class SectionRunner {
       this.logError(`\n${this.failures.length} section(s) failed:`);
       for (const failure of this.failures) {
         this.logError(`  - ${failure.name}`);
-        this.logError(`      ${messageOf(failure.error)}`);
+        this.logError(`      ${failure.message.replace(/\n(?=[^\n])/g, "\n      ")}`);
       }
     }
-    if (unmatched.length > 0 || this.failures.length > 0) return 1;
+    if (unmatched.length > 0 || this.failures.length > 0) {
+      // Each failed section's message has its runs, and an unmatched filter failed no run.
+      runsReported();
+      return 1;
+    }
     this.log(
       this.skipped === 0
         ? `\nAll ${script} tests passed.`
