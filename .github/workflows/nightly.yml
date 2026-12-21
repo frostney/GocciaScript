@@ -193,11 +193,12 @@ jobs:
       - name: Package nightly builds
         if: steps.check.outputs.skip != 'true'
         run: |
-          # package-release-archive.sh owns the target list and the asset
-          # names, shared with the tagged release in ci.yml. It restores the
-          # executable bit on the binaries (artifacts do not keep file modes)
-          # and fails if an archive lacks a binary or records one as not
-          # executable.
+          # package-release-archive.sh owns the target list, the asset names
+          # and which targets carry an FFI fixture library, shared with the
+          # tagged release in ci.yml. It restores the executable bit on the
+          # binaries (artifacts do not keep file modes) and fails if an archive
+          # lacks a binary, the fixtures or its FFI fixture library, or records
+          # a binary as not executable.
           targets_list="$(bash ./.github/scripts/package-release-archive.sh --targets)"
           mapfile -t targets <<< "$targets_list"
 
@@ -209,6 +210,11 @@ jobs:
             if [ ! -d "artifacts/gocciascript-${target}" ]; then
               missing+=("$target")
             fi
+            # a native target's FFI fixture library, from the test job (#2874)
+            if [ -n "$(bash ./.github/scripts/package-release-archive.sh --ffi-library "$target")" ] &&
+              [ ! -d "artifacts/gocciascript-ffi-fixture-${target}" ]; then
+              missing+=("$target (FFI fixture library)")
+            fi
           done
           if [ "${#missing[@]}" -gt 0 ]; then
             echo "::error::Missing build artifacts for: ${missing[*]}. The existing nightly release was not changed."
@@ -216,7 +222,8 @@ jobs:
           fi
 
           for target in "${targets[@]}"; do
-            bash ./.github/scripts/package-release-archive.sh "$target" "artifacts/gocciascript-${target}" nightly
+            bash ./.github/scripts/package-release-archive.sh "$target" "artifacts/gocciascript-${target}" nightly \
+              "artifacts/gocciascript-ffi-fixture-${target}"
           done
 
       - name: Update nightly release

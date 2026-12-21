@@ -8,7 +8,9 @@
 # WebAssembly archive (gocciascript-<label>-wasm32-wasip1.tar.gz) holds the
 # modules package-release-archive.sh --wasm-modules lists instead, as
 # <name>.wasm, checked for presence, with ICU's data under icu/ and its
-# license.
+# license. Every archive must carry each file of the checkout's fixtures/
+# (git ls-files), which its tests read, and a native one the FFI fixture
+# library for its platform (#2874).
 #
 # Run from the repository root, like stage-build-artifacts.sh, so the
 # entrypoint list matches the binaries that script stages.
@@ -40,7 +42,46 @@ while IFS= read -r module; do
   wasm_modules+=("$module")
 done <<< "$wasm_modules_list"
 
+# the files of fixtures/ every archive carries, as the checkout tracks them
+fixture_files="$(git ls-files fixtures)"
+if [ -z "$fixture_files" ]; then
+  echo "::error::No tracked files under fixtures/: run from the repository's checkout"
+  exit 1
+fi
+
 status=0
+
+# Reports the first entry below the archive's root directory whose path under
+# the root matches an extended regular expression, or fails the archive when
+# there is none. The root is compared as text, so a label such as 1.0.0+b1 is
+# never read as part of the regular expression.
+require_entry() {
+  local regex="$1" entry
+  entry="$(awk -v prefix="$root/" -v regex="$regex" \
+    'index($2, prefix) == 1 && substr($2, length(prefix) + 1) ~ regex { print $2; exit }' <<< "$listing")"
+  if [ -z "$entry" ]; then
+    echo "::error::$archive has no entry under $root/ matching $regex"
+    status=1
+  else
+    echo "  $entry"
+  fi
+}
+
+# Fails the archive for each tracked file of fixtures/ it does not carry.
+require_fixtures() {
+  local missing count
+  missing="$(comm -23 <(sort <<< "$fixture_files") \
+    <(awk -v prefix="$root/" 'index($2, prefix) == 1 { print substr($2, length(prefix) + 1) }' <<< "$listing" | sort))"
+  if [ -n "$missing" ]; then
+    while IFS= read -r file; do
+      echo "::error::$archive does not contain $root/$file"
+    done <<< "$missing"
+    status=1
+  else
+    count="$(wc -l <<< "$fixture_files" | tr -d ' ')"
+    echo "  $root/fixtures/ ($count files)"
+  fi
+}
 
 for archive in "$@"; do
   if [ ! -f "$archive" ]; then
@@ -88,18 +129,24 @@ for archive in "$@"; do
         fi
       done
       # ICU's data, which the modules read from the directory a host offers them at /.goccia/icu, and its license
-      for regex in "^$root/icu/icudt[0-9]+l[.]dat\$" "^$root/ICU-LICENSE[.]txt\$"; do
-        entry="$(awk -v regex="$regex" '$2 ~ regex { print $2; exit }' <<< "$listing")"
-        if [ -z "$entry" ]; then
-          echo "::error::$archive has no entry matching $regex"
-          status=1
-        else
-          echo "  $entry"
-        fi
-      done
+      require_entry '^icu/icudt[0-9]+l[.]dat$'
+      require_entry '^ICU-LICENSE[.]txt$'
+      require_fixtures
       continue
       ;;
   esac
+  # the fixtures the tests read, and the library the FFI tests open
+  require_fixtures
+  case "$root" in
+    *-macos-*)   require_entry '^fixtures/ffi/libfixture[.]dylib$' ;;
+    *-linux-*)   require_entry '^fixtures/ffi/libfixture[.]so$' ;;
+    *-windows-*) require_entry '^fixtures/ffi/libfixture[.]dll$' ;;
+    *)
+      echo "::error::$archive names no platform whose FFI fixture library this check knows"
+      status=1
+      ;;
+  esac
+
   for src in "${entrypoints[@]}"; do
     name="$(basename "${src%.dpr}")"
     mode=""

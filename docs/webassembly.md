@@ -225,7 +225,7 @@ Full per-workload figures and methodology live in
 The `wasm` job of `ci.yml` uploads the two `--prod` modules, ICU's data file and ICU's license as the
 `gocciascript-wasm32-wasip1` artifact, and the tagged release and the nightly publish them as
 `gocciascript-<label>-wasm32-wasip1.tar.gz`, with `GocciaRunner.wasm`, `GocciaTestRunner.wasm`, `icu/icudt79l.dat`
-and `ICU-LICENSE.txt` beside the `tests/`, `benchmarks/` and `examples/` every archive carries
+and `ICU-LICENSE.txt` beside the `tests/`, `fixtures/`, `benchmarks/` and `examples/` every archive carries
 (`.github/scripts/package-release-archive.sh`).
 
 ## The playground

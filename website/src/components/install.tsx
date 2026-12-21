@@ -40,8 +40,9 @@ const SHOW_JAVASCRIPT_PACKAGE_MANAGER_SECTIONS = false;
  *
  *  Each archive unpacks into one directory named after the archive
  *  (`gocciascript-{version}-{os}-{arch}/`) holding every binary at its
- *  root plus `tests/`, `benchmarks/` and `examples/` — there is no
- *  `build/` level inside. See the Package releases step in ci.yml.
+ *  root plus `tests/`, `fixtures/`, `benchmarks/` and `examples/` — there is no
+ *  `build/` level inside. See .github/scripts/package-release-archive.sh,
+ *  which the release and the nightly both package with.
  *
  *  The macOS / Linux variants render BOTH arch blocks, with the
  *  detected arch active and the other commented out so the user can
@@ -391,11 +392,11 @@ export function Install({
               <code>GocciaTestRunner</code>, <code>GocciaTest262Runner</code>,{" "}
               <code>GocciaBundler</code>, <code>GocciaBenchmarkRunner</code>,{" "}
               <code>GocciaREPL</code>, and <code>GocciaFuzzHarness</code> — plus
-              the <code>tests/</code>, <code>benchmarks/</code>, and{" "}
-              <code>examples/</code> directories, all inside one versioned
-              folder named after the archive. The commands below put the three
-              most common binaries on your <code>$PATH</code>; the rest are
-              yours to copy from that folder.
+              the <code>tests/</code>, <code>fixtures/</code>,{" "}
+              <code>benchmarks/</code>, and <code>examples/</code> directories,
+              all inside one versioned folder named after the archive. The
+              commands below put the three most common binaries on your{" "}
+              <code>$PATH</code>; the rest are yours to copy from that folder.
             </p>
             <CommandTabs
               tabs={OS_TABS}
