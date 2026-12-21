@@ -25,6 +25,7 @@ import { join } from "path";
 
 import { TESTRUNNER } from "./test-cli/binaries";
 import { clean, mkdtemp } from "./test-cli/tmpdir";
+import { spawnSync } from "./test-cli/spawn";
 
 const SLOT_LIMIT = 64;
 const EXPECTED_TESTS = 2;
@@ -138,7 +139,7 @@ try {
 
   console.log("FFI callback slot exhaustion and reuse...");
   const outPath = join(scratch, "report.json");
-  const proc = Bun.spawnSync(
+  const proc = spawnSync(
     [
       TESTRUNNER,
       testFile,

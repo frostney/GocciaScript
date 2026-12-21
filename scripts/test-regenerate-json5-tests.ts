@@ -17,6 +17,7 @@
 import { cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { recordSpawned } from "./test-cli/spawn";
 
 const SCRIPT = resolve(import.meta.dir, "regenerate-json5-tests.js");
 
@@ -47,6 +48,7 @@ async function runProcess(
     new Response(proc.stderr).text(),
     proc.exited,
   ]);
+  recordSpawned(cmd, proc, stdout, stderr);
   return { exitCode, stdout, stderr };
 }
 

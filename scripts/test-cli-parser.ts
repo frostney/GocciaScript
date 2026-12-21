@@ -5,12 +5,12 @@
  * Parser-level CLI tests: error display (caret, suggestions, JSON fields).
  */
 
-import { $ } from "bun";
 import { realpathSync, writeFileSync } from "fs";
 import { join, resolve } from "path";
 import { RUNNER, TESTRUNNER } from "./test-cli/binaries";
-import { assertSyntaxError, containsLine, normalizeLineEndings, runLoaderJson, sourceInputs } from "./test-cli/assertions";
+import { assertSyntaxError, containsLine, normalizeLineEndings, runLoaderJson, runLoaderText, sourceInputs } from "./test-cli/assertions";
 import { clean, mkdtemp } from "./test-cli/tmpdir";
+import { $, spawnSync } from "./test-cli/spawn";
 
 // -- Error display (SyntaxError with caret and suggestion) ----------------------
 
@@ -1424,7 +1424,7 @@ console.log("await using outside [+Await] code...");
     if (exitCode !== 1 || json.error?.type !== "SyntaxError" || json.error?.message !== message ||
         json.error?.line !== line || json.error?.column !== column)
       throw new Error(`${desc} should be "${message}" at ${line}:${column}, got ${JSON.stringify(json.error)}`);
-    const text = Bun.spawnSync([RUNNER, ...args, "-"], {
+    const text = spawnSync([RUNNER, ...args, "-"], {
       stdin: new TextEncoder().encode(source),
       stdout: "pipe",
       stderr: "pipe",
@@ -1535,7 +1535,7 @@ console.log("Statement-leading await/async before `/`...");
       throw new Error(
         `${desc} (--warning-unsupported-features) should skip loop and print "after", got exit=${exitCode} json=${JSON.stringify({ ok: json.ok, output: json.output, error: json.error })}`,
       );
-    const plain = Bun.spawnSync([RUNNER, ...warningArgs], {
+    const plain = spawnSync([RUNNER, ...warningArgs], {
       stdin: new TextEncoder().encode(source),
       stdout: "pipe",
       stderr: "pipe",
@@ -1722,7 +1722,7 @@ console.log("Unsupported syntax in imported modules follows the entry policy..."
     writeFileSync(entry, 'import "./dep.js";\nconsole.log("entry");\n');
 
     const label = "module dependency";
-    const defaultProc = Bun.spawnSync([RUNNER, "--source-type=module", entry], {
+    const defaultProc = spawnSync([RUNNER, "--source-type=module", entry], {
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -1732,7 +1732,7 @@ console.log("Unsupported syntax in imported modules follows the entry policy..."
     if (!defaultOut.includes("SyntaxError") || !defaultOut.includes("'var' declarations are not supported"))
       throw new Error(`${label}: expected imported SyntaxError, got: ${defaultOut}`);
 
-    const warningProc = Bun.spawnSync(
+    const warningProc = spawnSync(
       [RUNNER, "--source-type=module", "--warning-unsupported-features", entry],
       { stdout: "pipe", stderr: "pipe" },
     );
@@ -1837,7 +1837,7 @@ console.log("Disabled-feature diagnostics with interpolated template literals...
     if (normalizeLineEndings(warningRes.json.output) !== expected)
       throw new Error(`${desc}: expected output ${JSON.stringify(expected)}, got ${JSON.stringify(warningRes.json.output)}`);
 
-    const diag = Bun.spawnSync([RUNNER], {
+    const diag = spawnSync([RUNNER], {
       stdin: new TextEncoder().encode(source),
       stdout: "pipe",
       stderr: "pipe",
@@ -2956,11 +2956,6 @@ console.log("A type alias whose '=' starts the next line under ASI...");
       line: 3,
     },
     {
-      desc: "an = on the line after an exported wildcard",
-      source: "export type *\n= 5\n",
-      line: 2,
-    },
-    {
       desc: "an = on the line after a second word",
       source: "type A B\n= 5\n",
       line: 2,
@@ -3178,6 +3173,194 @@ console.log("interface or type before a line break under ASI...");
         if (normalizeLineEndings(res.json.output) !== output)
           throw new Error(`${label}: expected ${JSON.stringify(output)}, got ${JSON.stringify(res.json.output)}`);
       }
+  } finally {
+    clean(tmp);
+  }
+}
+
+// -- declare global with no body (#3065) ----------------------------------------
+
+console.log("declare global with no body...");
+{
+  // `declare global` has no name and no head: its body is the `{` after it, on
+  // its line or a later one. With no body the declaration ends where a
+  // statement ends: at a `;`, at the `}` that closes the enclosing block, at
+  // the end of the source, or under ASI at a line break, so the lines after it
+  // are statements of their own. Any other token after `global` is a
+  // SyntaxError at that token, on its line with and without ASI and on a later
+  // line without ASI, so nothing after the keyword is erased: not the
+  // statements up to the next semicolon, and not the block that follows them.
+  // TypeScript reads `declare global` as a declaration only before a `{`, a
+  // name or `export`, and as two expressions before anything else, so the
+  // forms the two read differently are here. The code that runs, with a body,
+  // a `;`, a closing `}` or a line break after `global`, is in
+  // ambient-global-declaration.ts under tests/language/types-as-comments and
+  // under tests/language/asi; only the end of the source, which a test file
+  // cannot end on, runs here.
+  const noBody = 'Expected "{" or ";" after "declare global"';
+  const after = 'console.log("after");\n';
+
+  // A token on the keyword's line that is neither its body nor a statement
+  // end: refused with and without ASI, at that token. The entries are a name
+  // with a statement after it on the line, three tokens TypeScript reads as an
+  // expression (`=`, `(`, `<`), a closing `)` that another error used to catch
+  // first, and a name inside a block.
+  const oneLine = [
+    {
+      desc: "a name after declare global on its line",
+      source: 'let x = 0; declare global x = 1; console.log("x is", x);\n',
+      line: 1,
+      column: 27,
+    },
+    {
+      desc: "an equals sign after declare global on its line",
+      source: `declare global = 1;\n${after}`,
+      line: 1,
+      column: 16,
+    },
+    { desc: "a parenthesis after declare global", source: `declare global(y)\n${after}`, line: 1, column: 15 },
+    { desc: "type parameters after declare global", source: `declare global<T> {}\n${after}`, line: 1, column: 15 },
+    {
+      desc: "a closing parenthesis after declare global on its line",
+      source: `declare global );\n${after}`,
+      line: 1,
+      column: 16,
+    },
+    {
+      desc: "a name after declare global on its line in a block",
+      source: 'let x = 0;\n{ declare global x = 1; }\nconsole.log("x is", x);\n',
+      line: 2,
+      column: 18,
+    },
+  ];
+
+  // The same on the next line: refused without ASI. Under ASI the line break
+  // ends the declaration and the lines after it run, which the asi tests cover.
+  // One entry for each place the declaration can start from: a statement
+  // after a line break, a blank line, a comment that holds the line break,
+  // `export`, and a function body.
+  const laterLine = [
+    {
+      desc: "an assignment on the line after declare global",
+      source: 'let x = 0;\ndeclare global\nx = 1;\nconsole.log("x is", x);\n',
+      line: 3,
+      column: 1,
+    },
+    {
+      desc: "an assignment after a blank line after declare global",
+      source: 'let x = 0;\ndeclare global\n\nx = 1;\nconsole.log("x is", x);\n',
+      line: 4,
+      column: 1,
+    },
+    {
+      desc: "an assignment after a comment that holds a line break",
+      source: 'let x = 0;\ndeclare global /* no\nbody */ x = 1;\nconsole.log("x is", x);\n',
+      line: 3,
+      column: 9,
+    },
+    {
+      desc: "an assignment on the line after export declare global",
+      source: 'let x = 0;\nexport declare global\nx = 1;\nconsole.log("x is", x);\n',
+      line: 3,
+      column: 1,
+    },
+    {
+      desc: "an assignment on the line after declare global in a function body",
+      source: 'const f = () => {\n  let x = 0;\n  declare global\n  x = 1;\n  return x;\n};\nconsole.log("f is", f());\n',
+      line: 4,
+      column: 3,
+    },
+  ];
+
+  // A line that starts no statement is refused in both modes: without ASI as
+  // above, and under ASI as that line alone is. The `)` was refused before
+  // too, as another error at the same position, so the message pins it.
+  const laterLineRefused = [
+    {
+      desc: "an equals sign on the line after declare global",
+      source: `declare global\n= 1;\n${after}`,
+      line: 2,
+      column: 1,
+    },
+    { desc: "a dot on the line after declare global", source: `declare global\n.x;\n${after}`, line: 2, column: 1 },
+    {
+      desc: "a closing parenthesis on the line after declare global",
+      source: `declare global\n);\n${after}`,
+      line: 2,
+      column: 1,
+    },
+  ];
+
+  // `declare global` as the last tokens of the source, with and without the
+  // final line break: a test file cannot end on it, so it runs here.
+  const endOfSource = [
+    {
+      desc: "declare global as the last tokens of the file",
+      source: 'console.log("before");\ndeclare global',
+      output: "before\n",
+    },
+    {
+      desc: "declare global before the final line break",
+      source: 'console.log("before");\ndeclare global\n',
+      output: "before\n",
+    },
+  ];
+
+  const tmp = mkdtemp("goccia-declare-global-");
+  try {
+    const mode = (flags: string[]) => flags.join(" ") || "no flags";
+    const refused = (
+      desc: string,
+      source: string,
+      flags: string[],
+      expected: { message: string; line: number; column: number },
+    ) => {
+      for (const { where, stdin, args } of sourceInputs(tmp, source))
+        assertSyntaxError(stdin, `${desc} (${where}, ${mode(flags)})`, [...flags, ...args], expected);
+    };
+    const runs = (desc: string, source: string, flags: string[], output: string) => {
+      for (const { where, stdin, args } of sourceInputs(tmp, source)) {
+        const label = `${desc} (${where}, ${mode(flags)})`;
+        const res = runLoaderJson(stdin, [...flags, ...args]);
+        if (res.exitCode !== 0 || res.json.ok !== true)
+          throw new Error(`${label}: should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error)}`);
+        if (normalizeLineEndings(res.json.output) !== output)
+          throw new Error(`${label}: expected ${JSON.stringify(output)}, got ${JSON.stringify(res.json.output)}`);
+      }
+    };
+
+    for (const flags of [[], ["--compat-asi"]]) {
+      for (const { desc, source, line, column } of oneLine)
+        refused(desc, source, flags, { message: noBody, line, column });
+      for (const { desc, source, output } of endOfSource) runs(desc, source, flags, output);
+
+      // A `/` after `global` is scanned as before: it begins a regular
+      // expression, which the lexer refuses where it has no end. The message
+      // and the column pin that, so the new error cannot stand in for it.
+      refused("a slash after declare global on its line", `declare global / 2;\n${after}`, flags, {
+        message: "Unterminated regular expression literal",
+        line: 1,
+        column: 20,
+      });
+      refused("a slash on the line after declare global", `declare global\n/ 2;\n${after}`, flags, {
+        message: "Unterminated regular expression literal",
+        line: 2,
+        column: 5,
+      });
+    }
+    for (const { desc, source, line, column } of laterLine)
+      refused(desc, source, [], { message: noBody, line, column });
+    for (const { desc, source, line, column } of laterLineRefused) {
+      refused(desc, source, [], { message: noBody, line, column });
+      refused(desc, source, ["--compat-asi"], { message: "Expected expression", line, column });
+    }
+
+    // The error offers a way out, in the text a person reads: the suggestion
+    // is not part of the JSON error that the checks above read.
+    const hint = "Add a body in braces, or a ';' to end the declaration";
+    const shown = runLoaderText("declare global x;\n");
+    if (shown.exitCode !== 1 || !shown.text.includes(`Suggestion: ${hint}`))
+      throw new Error(`declare global x; should exit 1 and suggest "${hint}", got ${shown.exitCode}: ${shown.text}`);
   } finally {
     clean(tmp);
   }
@@ -3919,6 +4102,565 @@ console.log("declare and export type before what they declare...");
   }
 }
 
+// -- A type-only export is read as an export form (#3066) -----------------------
+
+console.log("A type-only export is read as an export form...");
+{
+  // `export type { A }`, `export type { A } from "m"`, `export type * from "m"`
+  // and `export type * as ns from "m"` are read as the value exports they look
+  // like and then erased, so they bind and load nothing. A fault in the form
+  // of one is refused as in the value export, with the same message at the
+  // same token. Before, the statement was skipped to its `;`, and whatever
+  // stood before that was erased with it. Each refused case is run a second
+  // time as the value export it is without ` type`, unless `valueForm` says
+  // it has none.
+  // The forms that run are in tests/language/asi/
+  // type-only-export-line-breaks.ts, type-only-export-ends.ts and
+  // type-only-export-names.js and, without ASI, in tests/language/
+  // types-as-comments/type-only-exports.ts and import-export-type.js. Every
+  // refused case is run here with and without ASI: one refused for its
+  // missing `;` shows what the same source does under ASI, where it runs or
+  // is refused elsewhere.
+  const afterExport = 'Expected ";" after export declaration';
+  const afterReExport = 'Expected ";" after re-export declaration';
+  const exportName = "Expected export name";
+  const closingBrace = 'Expected "}" after exports';
+  const fromAfterWildcard = 'Expected "from" after wildcard export';
+  const modulePath = 'Expected module path after "from"';
+  const counter = "let n = 0; const f = () => { n++; };\n";
+  const count = 'console.log("n =", n);\n';
+  const after = 'console.log("after");\n';
+
+  type Refused = {
+    desc: string;
+    source: string;
+    message: string;
+    line: number;
+    column: number;
+    valueForm?: false;
+  };
+
+  // Refused with and without ASI: the fault is on the statement's own line,
+  // or it is a token no line break excuses.
+  const refused: Refused[] = [
+    // Code after the statement, where a `;` is missing.
+    {
+      desc: "a call after a specifier list",
+      source: `${counter}type A = 1;\nexport type { A } f();\n${count}`,
+      message: afterExport,
+      line: 3,
+      column: 19,
+    },
+    {
+      desc: "a call after a wildcard's module path",
+      source: `${counter}export type * from "./x.js" f();\n${count}`,
+      message: afterReExport,
+      line: 2,
+      column: 29,
+    },
+    {
+      desc: "a call after a specifier list's module path",
+      source: `${counter}export type { A } from "./x.js" f();\n${count}`,
+      message: afterReExport,
+      line: 2,
+      column: 33,
+    },
+    {
+      desc: "a call after a named wildcard's module path",
+      source: `${counter}export type * as ns from "./x.js" f();\n${count}`,
+      message: afterReExport,
+      line: 2,
+      column: 35,
+    },
+    {
+      desc: "a call after import attributes",
+      source: `${counter}export type * from "./x.json" with { type: "json" } f();\n${count}`,
+      message: afterReExport,
+      line: 2,
+      column: 53,
+    },
+    {
+      desc: "a call after an assert clause",
+      source: `${counter}export type * from "./x.js" assert { "resolution-mode": "import" } f();\n${count}`,
+      message: afterReExport,
+      line: 2,
+      column: 68,
+      valueForm: false,
+    },
+    {
+      desc: "a second type-only export on the line of the first",
+      source: `type A = 1;\nexport type { A } export type { A as B };\n${after}`,
+      message: afterExport,
+      line: 2,
+      column: 19,
+    },
+    {
+      desc: "a call after a specifier list that starts on the line after export type",
+      source: `${counter}type A = 1;\nexport type\n{ A } f();\n${count}`,
+      message: afterExport,
+      line: 4,
+      column: 7,
+    },
+    {
+      desc: "a call after a wildcard that starts on the line after export type",
+      source: `${counter}export type\n* from "./x.js" f();\n${count}`,
+      message: afterReExport,
+      line: 3,
+      column: 17,
+    },
+    {
+      desc: "a module path after a specifier list without from",
+      source: `type A = 1;\nexport type { A } "./x.js";\n${after}`,
+      message: afterExport,
+      line: 2,
+      column: 19,
+    },
+    {
+      desc: "import attributes after a specifier list without a module path",
+      source: `type A = 1;\nexport type { A } with { type: "json" };\n${after}`,
+      message: afterExport,
+      line: 2,
+      column: 19,
+    },
+    {
+      desc: "an assert clause after a specifier list without a module path",
+      source: `type A = 1;\nexport type { A } assert { type: "json" };\n${after}`,
+      message: afterExport,
+      line: 2,
+      column: 19,
+    },
+    {
+      desc: "a second with clause",
+      source: `export type * from "./x.json" with { type: "json" } with { type: "json" };\n${after}`,
+      message: afterReExport,
+      line: 1,
+      column: 53,
+    },
+    // `assert` begins an assert clause only before its braces, written out, on
+    // the line of the module path. Anywhere else it is an identifier there,
+    // as it is after a value export.
+    {
+      desc: "assert without braces after a module path",
+      source: `export type * from "./x.js" assert;\n${after}`,
+      message: afterReExport,
+      line: 1,
+      column: 29,
+    },
+    {
+      desc: "assert before a division after a module path",
+      source: `const assert = 4;\nexport type * from "./x.js" assert / 2;\n${after}`,
+      message: afterReExport,
+      line: 2,
+      column: 29,
+    },
+    {
+      desc: "assert written with an escape before its braces",
+      source: `export type * from "./x.js" \\u0061ssert { "resolution-mode": "import" };\n${after}`,
+      message: afterReExport,
+      line: 1,
+      column: 29,
+    },
+    {
+      desc: "an assert clause after a value export's module path",
+      source: `export * from "./x.json" assert { type: "json" };\n${after}`,
+      message: afterReExport,
+      line: 1,
+      column: 26,
+      valueForm: false,
+    },
+    // A specifier list that is not one.
+    {
+      desc: "a specifier list that holds only a comma",
+      source: `export type { , };\n${after}`,
+      message: exportName,
+      line: 1,
+      column: 15,
+    },
+    {
+      desc: "a number in a specifier list",
+      source: `export type { 1 };\n${after}`,
+      message: exportName,
+      line: 1,
+      column: 15,
+    },
+    {
+      desc: "a spread in a specifier list",
+      source: `export type { ...A };\n${after}`,
+      message: exportName,
+      line: 1,
+      column: 15,
+    },
+    {
+      desc: "two names without a comma in a specifier list",
+      source: `export type { A B };\n${after}`,
+      message: closingBrace,
+      line: 1,
+      column: 17,
+    },
+    {
+      desc: "a colon in a specifier list",
+      source: `export type { A: 1 };\n${after}`,
+      message: closingBrace,
+      line: 1,
+      column: 16,
+    },
+    {
+      desc: "two type modifiers before a name",
+      source: `export type { type type A };\n${after}`,
+      message: closingBrace,
+      line: 1,
+      column: 25,
+    },
+    {
+      desc: "as without a name in a specifier list",
+      source: `export type { A as };\n${after}`,
+      message: 'Expected exported name after "as"',
+      line: 1,
+      column: 20,
+    },
+    {
+      desc: "a specifier list the file ends in",
+      source: "export type { A\n",
+      message: closingBrace,
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "an opening brace as the last token of the file",
+      source: "export type {",
+      message: closingBrace,
+      line: 1,
+      column: 14,
+    },
+    // A from clause that is not one.
+    {
+      desc: "from without a module path after a specifier list",
+      source: `export type { A } from;\n${after}`,
+      message: modulePath,
+      line: 1,
+      column: 23,
+    },
+    {
+      desc: "from before a name after a specifier list",
+      source: `export type { A } from x;\n${after}`,
+      message: modulePath,
+      line: 1,
+      column: 24,
+    },
+    {
+      desc: "from on the line after a specifier list and before a statement",
+      source: `type A = 1;\nexport type { A }\nfrom\n${after}`,
+      message: modulePath,
+      line: 4,
+      column: 1,
+    },
+    // A wildcard that is not one.
+    {
+      desc: "a wildcard alone",
+      source: `export type *;\n${after}`,
+      message: fromAfterWildcard,
+      line: 1,
+      column: 14,
+    },
+    {
+      desc: "a wildcard and from without a module path",
+      source: `export type * from;\n${after}`,
+      message: modulePath,
+      line: 1,
+      column: 19,
+    },
+    {
+      desc: "a wildcard and a module path without from",
+      source: `export type * "./x.js";\n${after}`,
+      message: fromAfterWildcard,
+      line: 1,
+      column: 15,
+    },
+    {
+      desc: "a wildcard before a number",
+      source: `export type * 2;\n${after}`,
+      message: fromAfterWildcard,
+      line: 1,
+      column: 15,
+    },
+    {
+      desc: "a wildcard and as without a name",
+      source: `export type * as;\n${after}`,
+      message: 'Expected namespace export name after "as"',
+      line: 1,
+      column: 17,
+    },
+    {
+      desc: "a wildcard named from without its from clause",
+      source: `export type * as from "./x.js";\n${after}`,
+      message: fromAfterWildcard,
+      line: 1,
+      column: 23,
+    },
+    {
+      desc: "an = on the line after a wildcard",
+      source: "export type *\n= 5\n",
+      message: fromAfterWildcard,
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "a wildcard as the last token of the file",
+      source: "export type *",
+      message: fromAfterWildcard,
+      line: 1,
+      column: 14,
+    },
+    {
+      desc: "a wildcard and from as the last tokens of the file",
+      source: "export type * from",
+      message: modulePath,
+      line: 1,
+      column: 19,
+    },
+    {
+      desc: "a wildcard and as as the last tokens of the file",
+      source: "export type * as",
+      message: 'Expected namespace export name after "as"',
+      line: 1,
+      column: 17,
+    },
+    // Import attributes that are not ones. A type-only export loads nothing,
+    // so its attributes are read for their shape alone: a key the loader does
+    // not read is not refused, and neither is a key written twice
+    // (tests/language/types-as-comments/type-only-exports.ts), but a key that
+    // is no IdentifierName or string is, as a value export's is. The last two
+    // cases are where that ends: a value export's key is held to what the
+    // loader reads and is written once.
+    {
+      desc: "with before a semicolon",
+      source: `export type * from "./x.js" with;\n${after}`,
+      message: 'Expected "{" after import attributes "with"',
+      line: 1,
+      column: 33,
+    },
+    {
+      desc: "with as the last token of the file",
+      source: 'export type * from "./x.js" with',
+      message: 'Expected "{" after import attributes "with"',
+      line: 1,
+      column: 33,
+    },
+    {
+      desc: "an import attribute whose value is a number",
+      source: `export type * from "./x.js" with { type: 1 };\n${after}`,
+      message: "Expected string import attribute value",
+      line: 1,
+      column: 42,
+    },
+    {
+      desc: "an assert clause whose value is a number",
+      source: `export type * from "./x.js" assert { type: 1 };\n${after}`,
+      message: "Expected string import attribute value",
+      line: 1,
+      column: 44,
+      valueForm: false,
+    },
+    {
+      desc: "import attributes that are not closed",
+      source: `export type * from "./x.js" with { type: "json";\n${after}`,
+      message: 'Expected "}" after import attributes',
+      line: 1,
+      column: 48,
+    },
+    {
+      desc: "an import attribute without its colon",
+      source: `export type * from "./x.js" with { type "json" };\n${after}`,
+      message: 'Expected ":" after import attribute key',
+      line: 1,
+      column: 41,
+    },
+    {
+      desc: "a computed import attribute key",
+      source: `export type * from "./x.js" with { ["a"]: "a" };\n${after}`,
+      message: "Expected import attribute key",
+      line: 1,
+      column: 36,
+    },
+    {
+      desc: "a number as an import attribute key",
+      source: `export type * from "./x.js" with { 1: "a" };\n${after}`,
+      message: 'Unsupported import attribute "1"',
+      line: 1,
+      column: 36,
+    },
+    {
+      desc: "a key the loader does not read after a value export's module path",
+      source: `export * from "./x.js" with { "resolution-mode": "import" };\n${after}`,
+      message: 'Unsupported import attribute "resolution-mode"',
+      line: 1,
+      column: 31,
+      valueForm: false,
+    },
+    {
+      desc: "an import attribute written twice after a value export's module path",
+      source: `export { A } from "./x.json" with { type: "json", type: "json" };\n${after}`,
+      message: 'Duplicate import attribute "type"',
+      line: 1,
+      column: 51,
+      valueForm: false,
+    },
+    // `type` written with an escape is not the keyword, before a list or a
+    // wildcard as before an alias's name: `export` then has nothing to export.
+    {
+      desc: "type written with an escape before a specifier list",
+      source: `type A = 1;\nexport t\\u0079pe { A };\n${after}`,
+      message: 'Expected "{", "const", "let", or "var" after "export"',
+      line: 2,
+      column: 8,
+      valueForm: false,
+    },
+    {
+      desc: "type written with an escape before a wildcard",
+      source: `export t\\u0079pe * from "./x.js";\n${after}`,
+      message: 'Expected "{", "const", "let", or "var" after "export"',
+      line: 1,
+      column: 8,
+      valueForm: false,
+    },
+  ];
+
+  // Refused without ASI only: the statement has no `;` and the next token is
+  // on a later line. Under ASI the export ends at that line break and what
+  // follows it is a statement of its own, so each case says in `underAsi`
+  // what it does there. All but the last run and print `output`. The last is
+  // refused for another reason: its `assert` is then an identifier with `{`
+  // on its line and no `;` between the two.
+  type NeedsSemicolon = Refused & {
+    underAsi: { output: string } | { message: string; line: number; column: number };
+  };
+
+  const needsSemicolon: NeedsSemicolon[] = [
+    {
+      desc: "a statement on the line after a specifier list",
+      source: `type A = 1;\nexport type { A }\n${after}`,
+      message: afterExport,
+      line: 3,
+      column: 1,
+      underAsi: { output: "after\n" },
+    },
+    {
+      desc: "a statement on the line after a specifier list's module path",
+      source: `export type { A } from "./x.js"\n${after}`,
+      message: afterReExport,
+      line: 2,
+      column: 1,
+      underAsi: { output: "after\n" },
+    },
+    {
+      desc: "a statement on the line after a wildcard's module path",
+      source: `export type * from "./x.js"\n${after}`,
+      message: afterReExport,
+      line: 2,
+      column: 1,
+      underAsi: { output: "after\n" },
+    },
+    {
+      desc: "a statement on the line after a named wildcard's module path",
+      source: `export type * as ns from "./x.js"\n${after}`,
+      message: afterReExport,
+      line: 2,
+      column: 1,
+      underAsi: { output: "after\n" },
+    },
+    {
+      desc: "a statement after a specifier list that starts on the line after export type",
+      source: `type A = 1;\nexport type\n{ A }\n${after}`,
+      message: afterExport,
+      line: 4,
+      column: 1,
+      underAsi: { output: "after\n" },
+    },
+    {
+      desc: "a statement after a wildcard that starts on the line after export type",
+      source: `export type\n* from "./x.js"\n${after}`,
+      message: afterReExport,
+      line: 3,
+      column: 1,
+      underAsi: { output: "after\n" },
+    },
+    {
+      desc: "a statement after a named wildcard that starts on the line after export type",
+      source: `export type\n* as ns from "./x.js"\n${after}`,
+      message: afterReExport,
+      line: 3,
+      column: 1,
+      underAsi: { output: "after\n" },
+    },
+    {
+      desc: "a call after a comment that holds a line break",
+      source: `${counter}type A = 1;\nexport type { A } /* a\nb */ f();\n${count}`,
+      message: afterExport,
+      line: 4,
+      column: 6,
+      underAsi: { output: "n = 1\n" },
+    },
+    {
+      desc: "assert and its braces on the line after a module path",
+      source: `export type * from "./x.js"\nassert { "resolution-mode": "import" };\n${after}`,
+      message: afterReExport,
+      line: 2,
+      column: 1,
+      underAsi: { message: 'Expected ";" between expressions', line: 2, column: 8 },
+    },
+  ];
+
+  // The value export a type-only case is without its ` type`, and the column
+  // its fault is at there: five to the left on the line of `export type`.
+  const asValueExport = ({ source, line, column }: Refused) => {
+    const exportLine = source.slice(0, source.indexOf("export type")).split("\n").length;
+    return {
+      source: source.replace("export type", "export"),
+      column: line === exportLine ? column - " type".length : column,
+    };
+  };
+
+  const tmp = mkdtemp("goccia-type-only-export-");
+  try {
+    const assertRefused = (label: string, flags: string[], source: string, message: string, line: number, column: number) => {
+      for (const { where, stdin, args } of sourceInputs(tmp, source))
+        assertSyntaxError(stdin, `${label} (${where}, ${flags.join(" ") || "no flags"})`,
+          [...flags, ...args], { messageIncludes: message, line, column });
+    };
+    // A refused case, and the value export it is without ` type`, which is
+    // refused with the same message at the same token.
+    const assertRefusedAsBoth = (flags: string[], refusedCase: Refused) => {
+      const { desc, source, message, line, column, valueForm } = refusedCase;
+      assertRefused(desc, flags, source, message, line, column);
+      if (valueForm !== false) {
+        const value = asValueExport(refusedCase);
+        assertRefused(`${desc}, as a value export`, flags, value.source, message, line, value.column);
+      }
+    };
+    const assertRuns = (label: string, flags: string[], source: string, output: string) => {
+      for (const { where, stdin, args } of sourceInputs(tmp, source)) {
+        const res = runLoaderJson(stdin, [...flags, ...args]);
+        const full = `${label} (${where}, ${flags.join(" ") || "no flags"})`;
+        if (res.exitCode !== 0 || res.json.ok !== true)
+          throw new Error(`${full}: should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error)}`);
+        if (normalizeLineEndings(res.json.output) !== output)
+          throw new Error(`${full}: expected ${JSON.stringify(output)}, got ${JSON.stringify(res.json.output)}`);
+      }
+    };
+
+    for (const flags of [[], ["--compat-asi"]])
+      for (const refusedCase of refused) assertRefusedAsBoth(flags, refusedCase);
+
+    for (const { underAsi, ...refusedCase } of needsSemicolon) {
+      assertRefusedAsBoth([], refusedCase);
+      if ("output" in underAsi) assertRuns(refusedCase.desc, ["--compat-asi"], refusedCase.source, underAsi.output);
+      else assertRefusedAsBoth(["--compat-asi"], { ...refusedCase, ...underAsi });
+    }
+  } finally {
+    clean(tmp);
+  }
+}
+
 // -- Parenthesized ternary consequent in minified bundles -----------------------
 
 console.log("Parenthesized ternary consequent...");
@@ -4547,7 +5289,7 @@ console.log("Expressions inside type syntax (computed keys and defaults)...");
     // than the assertion-specific parenthesization suggestion.
     const bracketSuggPath = join(tmp, "bracket-suggestion.ts");
     writeFileSync(bracketSuggPath, "let v: [) = 1;\n");
-    const bracketSuggRes = Bun.spawnSync([RUNNER, bracketSuggPath], {
+    const bracketSuggRes = spawnSync([RUNNER, bracketSuggPath], {
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -7923,7 +8665,7 @@ console.log("Class implements clause validation...");
         column: c.column,
       });
       if (c.suggestionIncludes !== undefined) {
-        const res = Bun.spawnSync([RUNNER, ...(c.args ?? []), filePath], {
+        const res = spawnSync([RUNNER, ...(c.args ?? []), filePath], {
           stdout: "pipe",
           stderr: "pipe",
         });
@@ -8114,7 +8856,7 @@ console.log("Enum member names...");
   ] as const) {
     assertSyntaxError(source, desc, [], { messageIncludes: message, line, column });
     if (hint === "") continue;
-    const text = Bun.spawnSync([RUNNER, "-"], { stdin: new TextEncoder().encode(source), stdout: "pipe", stderr: "pipe" });
+    const text = spawnSync([RUNNER, "-"], { stdin: new TextEncoder().encode(source), stdout: "pipe", stderr: "pipe" });
     const out = normalizeLineEndings(text.stdout.toString() + text.stderr.toString());
     if (!out.includes(`Suggestion: ${hint}`))
       throw new Error(`${desc} should suggest "${hint}", got: ${out}`);
@@ -8166,7 +8908,7 @@ console.log("Enum member names repeated...");
       throw new Error(`${desc} should run no code, got output: ${JSON.stringify(json.output)}`);
   }
   const [desc, source] = cases[0];
-  const text = Bun.spawnSync([RUNNER, "-"], { stdin: new TextEncoder().encode(source), stdout: "pipe", stderr: "pipe" });
+  const text = spawnSync([RUNNER, "-"], { stdin: new TextEncoder().encode(source), stdout: "pipe", stderr: "pipe" });
   const out = normalizeLineEndings(text.stdout.toString() + text.stderr.toString());
   if (!out.includes(`Suggestion: ${DUPLICATE_HINT}`))
     throw new Error(`${desc} should suggest "${DUPLICATE_HINT}", got: ${out}`);
@@ -9142,7 +9884,7 @@ console.log("Compiler early SyntaxErrors carry source positions...");
       fileName: jsxUndefExportPath,
     });
 
-    const jsxHuman = Bun.spawnSync([RUNNER, jsxReExportPath], { stdout: "pipe", stderr: "pipe" });
+    const jsxHuman = spawnSync([RUNNER, jsxReExportPath], { stdout: "pipe", stderr: "pipe" });
     const jsxHumanOut = normalizeLineEndings(jsxHuman.stdout.toString() + jsxHuman.stderr.toString());
     if (
       jsxHuman.exitCode !== 1 ||
@@ -9154,7 +9896,7 @@ console.log("Compiler early SyntaxErrors carry source positions...");
     // Relative entry path keeps the relative name on module early errors, matching parser errors.
     const relEarlyPath = join(dir, "rel-early.mjs");
     writeFileSync(relEarlyPath, "export const a = 1;\nnew.target;\n");
-    const relProc = Bun.spawnSync([resolve(RUNNER), "rel-early.mjs", "--output=json"], {
+    const relProc = spawnSync([resolve(RUNNER), "rel-early.mjs", "--output=json"], {
       cwd: dir,
       stdout: "pipe",
       stderr: "pipe",
@@ -9175,7 +9917,7 @@ console.log("Compiler early SyntaxErrors carry source positions...");
     if (normalizeLineEndings(caughtRes.json.output) !== "SyntaxError|A class may only have one constructor|message,stack\n")
       throw new Error(`caught dynamic import error changed: ${JSON.stringify(caughtRes.json.output)}`);
 
-    const humanRunner = Bun.spawnSync([RUNNER, depPath], { stdout: "pipe", stderr: "pipe" });
+    const humanRunner = spawnSync([RUNNER, depPath], { stdout: "pipe", stderr: "pipe" });
     const humanOut = normalizeLineEndings(humanRunner.stdout.toString() + humanRunner.stderr.toString());
     if (
       humanRunner.exitCode !== 1 ||
@@ -9184,7 +9926,7 @@ console.log("Compiler early SyntaxErrors carry source positions...");
     )
       throw new Error(`GocciaRunner should format compiler early error with location and caret, got:\n${humanOut}`);
 
-    const testRunner = Bun.spawnSync([TESTRUNNER, depPath], { stdout: "pipe", stderr: "pipe" });
+    const testRunner = spawnSync([TESTRUNNER, depPath], { stdout: "pipe", stderr: "pipe" });
     const testOut = normalizeLineEndings(testRunner.stdout.toString() + testRunner.stderr.toString());
     if (
       testRunner.exitCode !== 1 ||

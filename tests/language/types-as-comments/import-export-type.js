@@ -10,6 +10,7 @@ import { value } from "./helpers/mixed-type-export.js";
 import { kind as exportedKind } from "./helpers/type-renamed-export.js";
 import { answer } from "./helpers/exported-interface.js";
 import type * as MissingNamespace from "./helpers/nonexistent-namespace.js";
+import * as typeOnlyExports from "./helpers/type-only-exports.ts";
 
 // None of these modules exists. Each statement is erased whole, so this file
 // loads without trying to resolve any of them.
@@ -66,6 +67,22 @@ test("export interface is skipped while value exports remain available", () => {
 test("type-only namespace imports and type-only re-exports load nothing", () => {
   expect(typeof MissingNamespace).toBe("undefined");
   expect(typeof MissingStar).toBe("undefined");
+});
+
+test("a module's type-only exports are not among the names it exports", () => {
+  expect(Object.keys(typeOnlyExports)).toEqual(["kept"]);
+});
+
+test("a type-only specifier list with no semicolon may be the last statement of a module", async () => {
+  const namespace = await import("./helpers/type-only-export-list-ends-file.ts");
+
+  expect(Object.keys(namespace)).toEqual(["kept"]);
+});
+
+test("a type-only wildcard with no semicolon may be the last statement of a module", async () => {
+  const namespace = await import("./helpers/type-only-export-wildcard-ends-file.ts");
+
+  expect(Object.keys(namespace)).toEqual(["kept"]);
 });
 
 test("type declarations in a block or a switch case bind nothing", () => {

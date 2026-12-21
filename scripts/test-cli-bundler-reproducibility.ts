@@ -5,9 +5,10 @@ import { join } from "path";
 import { BUNDLER, RUNNER } from "./test-cli/binaries";
 import { normalizeLineEndings } from "./test-cli/assertions";
 import { clean, mkdtemp } from "./test-cli/tmpdir";
+import { spawnSync } from "./test-cli/spawn";
 
 function invoke(binary: string, args: string[]): string {
-  const result = Bun.spawnSync([binary, ...args], {
+  const result = spawnSync([binary, ...args], {
     stdout: "pipe", stderr: "pipe", timeout: 60_000,
   });
   const output = normalizeLineEndings(result.stdout.toString() + result.stderr.toString());

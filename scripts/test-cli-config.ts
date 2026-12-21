@@ -7,7 +7,6 @@
  * TestRunner integration, per-file engine flags, multi-directory, CLI override.
  */
 
-import { $ } from "bun";
 import {
   writeFileSync,
   readFileSync,
@@ -27,6 +26,7 @@ import {
 import { containsLine } from "./test-cli/assertions";
 import { ASCII_LOCALE, LATIN1_LOCALE, MALFORMED_PATH, PATH_NOT_IN_ENCODING } from "./test-cli/host-paths";
 import { makeTmpFactory, clean } from "./test-cli/tmpdir";
+import { $, spawnSync } from "./test-cli/spawn";
 
 const makeTmp = makeTmpFactory("goccia-cfg-");
 
@@ -39,7 +39,7 @@ function runCwd(
 ): { stdout: string; stderr: string; exitCode: number; combined: string } {
   const { stdin, expectFail = false, env: extraEnv } = opts ?? {};
   const absoluteBin = resolve(bin);
-  const proc = Bun.spawnSync([absoluteBin, ...args], {
+  const proc = spawnSync([absoluteBin, ...args], {
     stdin: stdin != null ? new TextEncoder().encode(stdin) : undefined,
     stdout: "pipe",
     stderr: "pipe",
@@ -102,7 +102,7 @@ async function runCompatAcrossAppsCase(testCase: CompatAcrossAppsCase): Promise<
     if (!existsSync(join(tmp, "test.gbc")))
       throw new Error(`Bundler ${testCase.name} should compile`);
 
-    const bench = Bun.spawnSync(
+    const bench = spawnSync(
       [resolve(BENCHRUNNER), join(tmp, "bench.js"), "--no-progress"],
       {
         stdout: "pipe",
@@ -561,7 +561,7 @@ if (process.platform !== "win32") {
     // the bytes, so a base config named with the single byte E9, which is U+00E9 in ISO-8859-1, is not loaded
     // there.
     if (process.platform === "linux") {
-      const made = Bun.spawnSync(
+      const made = spawnSync(
         ["sh", "-c", 'cp "$1" "$(printf \'%s/ext-\\351.json\' "$2")"', "sh", join(proj, "ext-e.json"), proj],
         { stdout: "pipe", stderr: "pipe" },
       );
@@ -706,7 +706,7 @@ console.log("Per-file ASI config across all apps...");
     if (!existsSync(join(strictDir, "bad.gbc"))) throw new Error("Bundler --compat-asi override should compile");
 
     // BenchmarkRunner
-    const bench = Bun.spawnSync(
+    const bench = spawnSync(
       [resolve(BENCHRUNNER), join(asiDir, "bench.js"), "--no-progress"],
       {
         stdout: "pipe",
@@ -792,7 +792,7 @@ console.log("Per-file allow-ffi config across runtime apps...");
         throw new Error(`TestRunner ${jobsArgs.join(" ")} should run both files, got: ${trShortJobs.combined}`);
     }
 
-    const bench = Bun.spawnSync(
+    const bench = spawnSync(
       [resolve(BENCHRUNNER), "-P", join(tmp, "bench.js"), "--no-progress"],
       {
         stdout: "pipe",
@@ -822,7 +822,7 @@ console.log("Per-file allow-ffi config across runtime apps...");
         ]),
       );
     }
-    const benchParallel = Bun.spawnSync(
+    const benchParallel = spawnSync(
       [resolve(BENCHRUNNER), "-P", parallelBenchDir, "--jobs=2", "--no-progress"],
       {
         stdout: "pipe",
@@ -1631,7 +1631,7 @@ console.log("--config works on BenchmarkRunner...");
       ]),
     );
 
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [resolve(BENCHRUNNER), join(tmp, "bench.js"), "--no-progress", `--config=${cfgDir}`],
       {
         stdout: "pipe",

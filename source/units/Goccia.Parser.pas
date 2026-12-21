@@ -2668,12 +2668,13 @@ begin
   FSpecifiers := nil;
 end;
 
-{ What the skip of an erased `import type` or `export type` statement
-  consumed, read back from the tokens it passed over: the specifiers and the
-  module path. It reads only consumed tokens, so it lexes nothing ahead, and
-  it never raises, because it runs on text the parser does not otherwise look
-  at. A shape that is not an import or export clause (`import type A =
-  require("m")`) records nothing. }
+{ The specifiers and the module path of an erased `import type` or
+  `export type` statement, read back from the tokens it consumed. It reads
+  only consumed tokens, so it lexes nothing ahead, and it never raises: an
+  `import type` is skipped, so this runs on text the parser has not otherwise
+  looked at, and an `export type` list or wildcard was already read as a
+  value export is. A shape that is not an import or export clause
+  (`import type A = require("m")`) records nothing. }
 procedure TGocciaParser.RecordErasedModuleParts(
   const AStatement: TGocciaEmptyStatement; const AFirstToken: Integer);
 var
@@ -10923,52 +10924,23 @@ var
   NameToken: TGocciaToken;
   IsReExport: Boolean;
   IsTypeOnlyBinding: Boolean;
-  ErasedTypeKind: TGocciaErasedTypeKind;
+  IsTypeOnlyExport: Boolean;
   ErasedListStart: Integer;
   SpecifierStart: Integer;
   NamespaceNameOffset: Integer;
   AsyncLine, AsyncColumn: Integer;
   I: Integer;
 
-  { `export type` is followed by a specifier list, a wildcard re-export, or
-    the name of an alias. Called with the token after `type` current. }
-  function ExportedErasedTypeKind: TGocciaErasedTypeKind;
+  // What a type-only export leaves, `export type { A }` or `export type *
+  // from "m"`: a statement that binds and loads nothing. Its ranges are read
+  // back from its tokens, as an erased `import type`'s are; what reading it
+  // as a value export recorded for a declaration goes unused.
+  function ErasedTypeOnlyExport(
+    const AKind: TGocciaErasedTypeKind): TGocciaStatement;
   begin
-    if Check(gttLeftBrace) then
-      Result := etkExport
-    else if Check(gttStar) then
-      Result := etkReExport
-    else
-      Result := etkExportTypeAlias;
-  end;
-
-  { At the `type` of `export type`: whether a specifier list, a wildcard or
-    an alias follows. A list or a wildcard is told by its first token, and an
-    alias is one where IsTypeDeclaration finds its name. `export type;` has
-    none of the three, and under ASI neither has `export type` with a name
-    on the next line. A list or a wildcard that starts the next line is
-    taken here under ASI too, but the skip that follows ends at the line
-    break: the list is then parsed as a block statement that reads its names
-    as variables, and the wildcard is a SyntaxError. }
-  function StartsExportedErasedType: Boolean;
-  begin
-    Result := CheckNextWithLexicalGoal(gttLeftBrace, glgInputElementDiv) or
-      CheckNextWithLexicalGoal(gttStar, glgInputElementDiv) or
-      IsTypeDeclaration(DECLARED_NAME_TOKENS, DECLARED_NAME_TOKENS, []);
-  end;
-
-  { Reads only tokens the skip has already consumed, so it lexes nothing
-    ahead and cannot change how the erased statement was tokenized. }
-  function HasFromClauseAfterErasedList: Boolean;
-  var
-    ScanIndex: Integer;
-  begin
-    ScanIndex := ErasedListStart;
-    while (ScanIndex < FCurrent) and
-      (FTokens[ScanIndex].TokenType <> gttRightBrace) do
-      Inc(ScanIndex);
-    Result := (ScanIndex + 1 < FCurrent) and
-      (FTokens[ScanIndex + 1].TokenType = gttFrom);
+    Result := TGocciaEmptyStatement.Create(SourceSpanAtPosition(Line, Column),
+      AKind);
+    RecordErasedModuleParts(TGocciaEmptyStatement(Result), ErasedListStart);
   end;
 
   function HasFromClauseAfterNamedExports: Boolean;
@@ -10988,7 +10960,17 @@ var
       (FTokens[ScanIndex + 1].TokenType = gttFrom);
   end;
 
-  function ParseReExportAttributeTypeIfPresent: string;
+  // The attributes after a re-export's module path. ATypeOnly marks those of
+  // a type-only export, which loads nothing: they are read for their shape
+  // alone, so a key the loader does not read is not refused, and neither is
+  // a key written twice. TypeScript writes
+  // `with { "resolution-mode": "import" }` there, and on the module path's
+  // line it still reads `assert`, the word `with` replaced, before the same
+  // braces. After `assert` a `/` divides, so the token after it is scanned
+  // under the division goal, where it cannot raise an unterminated-regex
+  // error.
+  function ParseReExportAttributeTypeIfPresent(
+    const ATypeOnly: Boolean): string;
   var
     AttributeKey: string;
     AttributeKeyColumn: Integer;
@@ -10999,7 +10981,11 @@ var
   begin
     Result := '';
     SeenTypeAttribute := False;
-    if not Match(gttWith) then
+    if ATypeOnly and CheckUnescapedIdentifierKeyword(KEYWORD_ASSERT) and
+       not HasLineTerminatorBeforePeek and
+       CheckNextWithLexicalGoal(gttLeftBrace, glgInputElementDiv) then
+      Advance
+    else if not Match(gttWith) then
       Exit;
 
     Consume(gttLeftBrace, 'Expected "{" after import attributes "with"',
@@ -11017,18 +11003,31 @@ var
         'Expected string import attribute value',
         'Import attribute values must be string literals');
       RecordImportAttribute(AttributeKeyToken, AttributeValueToken);
-      // ES2026 16.2.1.1: WithClauseToAttributes may not list a key twice
-      if (AttributeKey = KEYWORD_TYPE) and SeenTypeAttribute then
-        raise TGocciaSyntaxError.Create(
-          Format('Duplicate import attribute "%s"', [AttributeKey]),
-          AttributeKeyLine, AttributeKeyColumn, FFileName, FSourceLines);
-      SeenTypeAttribute := SeenTypeAttribute or (AttributeKey = KEYWORD_TYPE);
-      if AttributeKey <> KEYWORD_TYPE then
-        raise TGocciaSyntaxError.Create(
-          Format('Unsupported import attribute "%s"', [AttributeKey]),
-          AttributeKeyLine, AttributeKeyColumn, FFileName, FSourceLines,
-          'GocciaScript currently supports only the "type" import attribute.');
-      Result := AttributeValueToken.Lexeme;
+      // ES2026 §16.2.2 AttributeKey: an IdentifierName or a string. A
+      // type-only export's key of that shape is held neither to what the
+      // loader reads nor to being written once (ES2026 §16.2.2.1): both
+      // rules are about the attributes of a module request, and a type-only
+      // export requests no module. So `with { type: "json", type: "json" }`
+      // is accepted there, as TypeScript's parser accepts it; its checker
+      // reports every type-only export whose attributes are not one
+      // `resolution-mode` key. Any other key is refused as a value export's
+      // is.
+      if not (ATypeOnly and ((AttributeKeyToken.TokenType = gttString) or
+         IsIdentifierNameToken(AttributeKeyToken.TokenType))) then
+      begin
+        // ES2026 §16.2.2.1: WithClauseToAttributes may not list a key twice
+        if (AttributeKey = KEYWORD_TYPE) and SeenTypeAttribute then
+          raise TGocciaSyntaxError.Create(
+            Format('Duplicate import attribute "%s"', [AttributeKey]),
+            AttributeKeyLine, AttributeKeyColumn, FFileName, FSourceLines);
+        SeenTypeAttribute := SeenTypeAttribute or (AttributeKey = KEYWORD_TYPE);
+        if AttributeKey <> KEYWORD_TYPE then
+          raise TGocciaSyntaxError.Create(
+            Format('Unsupported import attribute "%s"', [AttributeKey]),
+            AttributeKeyLine, AttributeKeyColumn, FFileName, FSourceLines,
+            'GocciaScript currently supports only the "type" import attribute.');
+        Result := AttributeValueToken.Lexeme;
+      end;
       if not Match(gttComma) then
         Break;
     end;
@@ -11075,22 +11074,20 @@ begin
     Exit;
   end;
 
+  // `export type T = ...` is an alias where IsTypeDeclaration finds its name.
+  // `export type;` has none, and under ASI neither has `export type` with a
+  // name on the next line. A specifier list or a wildcard after `export type`
+  // is read further down, with the value forms.
   if CheckUnescapedIdentifierKeyword(KEYWORD_TYPE) and
-     StartsExportedErasedType then
+     IsTypeDeclaration(DECLARED_NAME_TOKENS, DECLARED_NAME_TOKENS, []) then
   begin
     Advance;
     ErasedListStart := FCurrent;
-    ErasedTypeKind := ExportedErasedTypeKind;
     SkipUntilSemicolon;
-    if (ErasedTypeKind = etkExport) and HasFromClauseAfterErasedList then
-      ErasedTypeKind := etkReExport;
     Result := TGocciaEmptyStatement.Create(SourceSpanAtPosition(Line, Column),
-      ErasedTypeKind);
-    if ErasedTypeKind in [etkExport, etkReExport] then
-      RecordErasedModuleParts(TGocciaEmptyStatement(Result), ErasedListStart)
-    else
-      TGocciaEmptyStatement(Result).SetTypeRanges(TypeRangesBetween(
-        tsTypeAlias, ErasedListStart - 1, FCurrent));
+      etkExportTypeAlias);
+    TGocciaEmptyStatement(Result).SetTypeRanges(TypeRangesBetween(
+      tsTypeAlias, ErasedListStart - 1, FCurrent));
     Exit;
   end;
 
@@ -11307,6 +11304,22 @@ begin
     Exit;
   end;
 
+  // `export type` before a specifier list or a wildcard is a type-only
+  // export, `export type { A }` or `export type * from "m"`. Its list, its
+  // wildcard, its `from` clause and its end are read below as a value
+  // export's are, so the list or the wildcard may start on the line after
+  // `type` under ASI too, as in TypeScript, and code after the statement is
+  // reported as it is after a value export. Only what comes of it differs: a
+  // statement that binds and loads nothing (ErasedTypeOnlyExport).
+  IsTypeOnlyExport := CheckUnescapedIdentifierKeyword(KEYWORD_TYPE) and
+    (CheckNextWithLexicalGoal(gttLeftBrace, glgInputElementDiv) or
+     CheckNextWithLexicalGoal(gttStar, glgInputElementDiv));
+  if IsTypeOnlyExport then
+  begin
+    Advance;
+    ErasedListStart := FCurrent;
+  end;
+
   if Check(gttStar) then
   begin
     Advance;
@@ -11322,9 +11335,11 @@ begin
     Consume(gttFrom, 'Expected "from" after wildcard export',
       SSuggestAddFromAfterImportList);
     ModulePath := ConsumeModuleSpecifier('Expected module path after "from"');
-    AttributeType := ParseReExportAttributeTypeIfPresent;
+    AttributeType := ParseReExportAttributeTypeIfPresent(IsTypeOnlyExport);
     ConsumeSemicolonOrASI('Expected ";" after re-export declaration',
       SSuggestAddSemicolon);
+    if IsTypeOnlyExport then
+      Exit(ErasedTypeOnlyExport(etkReExport));
     ExportsTable := TStringStringMap.Create;
     Result := TGocciaReExportDeclaration.Create(ExportsTable, ModulePath,
       SourceSpanAtPosition(Line, Column), True, NamespaceName, AttributeType);
@@ -11346,6 +11361,9 @@ begin
     IsTypeOnlyBinding := IsTypeOnlySpecifierModifier;
     if IsTypeOnlyBinding then
       Advance;
+    // Every name of a type-only export is a type, with or without a `type`
+    // of its own, so none of them is a binding the module exports.
+    IsTypeOnlyBinding := IsTypeOnlyBinding or IsTypeOnlyExport;
 
     NameToken := ConsumeModuleExportName('Expected export name',
       SSuggestProvideExportName);
@@ -11406,24 +11424,38 @@ begin
     if Match(gttFrom) then
     begin
       ModulePath := ConsumeModuleSpecifier('Expected module path after "from"');
-      AttributeType := ParseReExportAttributeTypeIfPresent;
+      AttributeType := ParseReExportAttributeTypeIfPresent(IsTypeOnlyExport);
       ConsumeSemicolonOrASI('Expected ";" after re-export declaration',
         SSuggestAddSemicolon);
-      Result := TGocciaReExportDeclaration.Create(ExportsTable, ModulePath,
-        SourceSpanAtPosition(Line, Column), False, '', AttributeType);
-      RecordModuleSpecifier(Result);
+      if IsTypeOnlyExport then
+        Result := ErasedTypeOnlyExport(etkReExport)
+      else
+      begin
+        Result := TGocciaReExportDeclaration.Create(ExportsTable, ModulePath,
+          SourceSpanAtPosition(Line, Column), False, '', AttributeType);
+        RecordModuleSpecifier(Result);
+      end;
     end
     else
     begin
       ConsumeSemicolonOrASI('Expected ";" after export declaration',
         SSuggestAddSemicolon);
-      Result := TGocciaExportDeclaration.Create(ExportsTable, SourceSpanAtPosition(Line, Column));
-      RecordSpecifierRanges(Result);
+      if IsTypeOnlyExport then
+        Result := ErasedTypeOnlyExport(etkExport)
+      else
+      begin
+        Result := TGocciaExportDeclaration.Create(ExportsTable, SourceSpanAtPosition(Line, Column));
+        RecordSpecifierRanges(Result);
+      end;
     end;
   except
     ExportsTable.Free;
     raise;
   end;
+  // The erased statement of a type-only export takes no table: it has no
+  // names to export.
+  if IsTypeOnlyExport then
+    ExportsTable.Free;
 end;
 
 { Gives the members added since the marks the range from AStart to the last
@@ -19098,7 +19130,8 @@ end;
 // Skips an ambient declaration from its `declare`. It has no run-time
 // effect, so it is erased whole like `type` and `interface`. A declaration
 // with a body (`class`, `enum`, `const enum`, `module`, `global`,
-// `namespace`) ends at the body's closing '}'; `declare module "m";` has no
+// `namespace`) ends at the body's closing '}'. `declare global` with no body
+// ends where a statement ends, and `declare module "m";` has no
 // body and ends at its ';' or, under ASI, its line break. Every other form
 // ends where a `type` alias would.
 procedure TGocciaParser.SkipAmbientDeclaration;
@@ -19131,9 +19164,25 @@ begin
       Exit;
     end;
   end;
+  // `global` has no head: its body is the '{' after it, on its line or a later
+  // one. With no body the declaration ends where a statement ends: at a ';',
+  // at a '}' or the end of the source, or under ASI at a line break (ES2026
+  // §12.10.1), so the lines after it are statements of their own. Any other
+  // token there is a SyntaxError at that token and nothing is skipped: the
+  // head scan below, which runs to the next '{' or ';', would erase the
+  // statements it passed.
+  if CheckUnescapedIdentifierKeyword(KEYWORD_GLOBAL) then
+  begin
+    Advance;
+    if Check(gttLeftBrace) then
+      SkipBracedBody
+    else
+      ConsumeSemicolonOrASI('Expected "{" or ";" after "declare global"',
+        SSuggestAddBodyOrSemicolon);
+    Exit;
+  end;
   HasBody := Check(gttClass) or Check(gttEnum) or
     CheckUnescapedIdentifierKeyword(KEYWORD_MODULE) or
-    CheckUnescapedIdentifierKeyword(KEYWORD_GLOBAL) or
     CheckUnescapedIdentifierKeyword(KEYWORD_NAMESPACE) or
     CheckUnescapedIdentifierKeyword(KEYWORD_ABSTRACT);
   if Check(gttConst) then

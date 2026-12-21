@@ -6,6 +6,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "fs";
 import { join, resolve } from "path";
 import { BENCHRUNNER, RUNNER } from "./test-cli/binaries";
 import { clean, mkdtemp } from "./test-cli/tmpdir";
+import { spawnSync } from "./test-cli/spawn";
 
 type FunctionProfile = { name: string; calls: number; allocations: number };
 
@@ -46,7 +47,7 @@ export function verifyAllocationProfiles(): void {
             "}.run);",
           ] : ["workload();"]),
         ].join("\n"));
-        const proc = Bun.spawnSync([
+        const proc = spawnSync([
           resolve(host === "benchmark" ? BENCHRUNNER : RUNNER), source,
           "--profile=all", `--profile-output=${output}`,
           ...(host === "benchmark"
@@ -123,7 +124,7 @@ export function verifyCompileProfiles(): void {
         "console.log(big(1));",
       ].join("\n"));
       const output = join(dir, "profile.json");
-      const proc = Bun.spawnSync([resolve(RUNNER), join(dir, "main.mjs"),
+      const proc = spawnSync([resolve(RUNNER), join(dir, "main.mjs"),
         "--profile=compile", `--profile-output=${output}`],
         { stdout: "pipe", stderr: "pipe", timeout: 120_000 });
       if (proc.exitCode !== 0)
@@ -173,7 +174,7 @@ export function verifyCompileProfiles(): void {
       'const g = new Function("x//\\0//", "return 1;");',
       "console.log(a() + b() + c(), d(1), e, f, g);",
     ].join("\n"));
-    const dyn = Bun.spawnSync([resolve(RUNNER), dynamic, "--unsafe-function-constructor",
+    const dyn = spawnSync([resolve(RUNNER), dynamic, "--unsafe-function-constructor",
       "--profile=compile", `--profile-output=${dynamicOutput}`],
       { stdout: "pipe", stderr: "pipe", timeout: 120_000 });
     if (dyn.exitCode !== 0) throw new Error(`dynamic profiling exited ${dyn.exitCode}: ${dyn.stderr.toString()}`);
@@ -188,7 +189,7 @@ export function verifyCompileProfiles(): void {
     const nested = join(tmp, "nested.js");
     const nestedOutput = join(tmp, "nested.json");
     writeFileSync(nested, 'const h = new Function("x\\n", "return () => x;");\nconsole.log(h(4)());\n');
-    const nest = Bun.spawnSync([resolve(RUNNER), nested, "--unsafe-function-constructor",
+    const nest = spawnSync([resolve(RUNNER), nested, "--unsafe-function-constructor",
       "--profile=compile", `--profile-output=${nestedOutput}`],
       { stdout: "pipe", stderr: "pipe", timeout: 120_000 });
     if (nest.exitCode !== 0) throw new Error(`nested dynamic profiling exited ${nest.exitCode}: ${nest.stderr.toString()}`);
@@ -205,7 +206,7 @@ export function verifyCompileProfiles(): void {
     // `all` stays opcodes and functions: the compile section is present and empty.
     const source = join(tmp, "n50", "main.mjs");
     const output = join(tmp, "all.json");
-    const all = Bun.spawnSync([resolve(RUNNER), source, "--profile=all", `--profile-output=${output}`],
+    const all = spawnSync([resolve(RUNNER), source, "--profile=all", `--profile-output=${output}`],
       { stdout: "pipe", stderr: "pipe", timeout: 120_000 });
     if (all.exitCode !== 0) throw new Error(`--profile=all exited ${all.exitCode}: ${all.stderr.toString()}`);
     if (all.stdout.toString().includes("Compile Profile"))
@@ -275,7 +276,7 @@ export function verifyCompileCounterGrowth(): void {
       const total: Record<string, number> = {};
       for (const base of [`shapes-${n}.js`, `module-shapes-${n}.mjs`]) {
         const output = join(tmp, `${base}.json`);
-        const proc = Bun.spawnSync([resolve(RUNNER), join(tmp, base), "--profile=compile", `--profile-output=${output}`],
+        const proc = spawnSync([resolve(RUNNER), join(tmp, base), "--profile=compile", `--profile-output=${output}`],
           { stdout: "pipe", stderr: "pipe", timeout: 120_000 });
         if (proc.exitCode !== 0)
           throw new Error(`counter shapes (${base}) exited ${proc.exitCode}: ${proc.stderr.toString()}`);
@@ -299,7 +300,7 @@ export function verifyCompileCounterGrowth(): void {
       "const work = (n) => n * 2;",
       'bench("work", () => work(2));',
     ].join("\n"));
-    const proc = Bun.spawnSync([resolve(BENCHRUNNER), bench, "--profile=compile",
+    const proc = spawnSync([resolve(BENCHRUNNER), bench, "--profile=compile",
       `--profile-output=${output}`, "--no-progress", "--format=compact-json"],
       { stdout: "pipe", stderr: "pipe", timeout: 120_000 });
     if (proc.exitCode !== 0)
@@ -321,7 +322,7 @@ function compileCounters(tmp: string, base: string, extension: string, text: str
   const source = join(tmp, `${base}.${extension}`);
   const output = join(tmp, `${base}.json`);
   writeFileSync(source, text);
-  const proc = Bun.spawnSync([resolve(RUNNER), source, "--profile=compile", `--profile-output=${output}`],
+  const proc = spawnSync([resolve(RUNNER), source, "--profile=compile", `--profile-output=${output}`],
     { stdout: "pipe", stderr: "pipe", timeout: 120_000 });
   if (proc.exitCode !== 0)
     throw new Error(`${what} exited ${proc.exitCode}: ${proc.stderr.toString()}`);
@@ -449,7 +450,7 @@ export function verifyModuleNameLookupBound(): void {
         mkdirSync(dir);
         for (const [name, text] of Object.entries(shape.files(n))) writeFileSync(join(dir, name), text);
         const output = join(dir, "profile.json");
-        const proc = Bun.spawnSync([resolve(RUNNER), join(dir, "main.mjs"), "--profile=compile", `--profile-output=${output}`],
+        const proc = spawnSync([resolve(RUNNER), join(dir, "main.mjs"), "--profile=compile", `--profile-output=${output}`],
           { stdout: "pipe", stderr: "pipe", timeout: 120_000 });
         const first = proc.stdout.toString().split(/\r?\n/)[0];
         if (proc.exitCode !== 0 || first !== shape.expected(n))
@@ -471,7 +472,7 @@ export function verifyModuleNameLookupBound(): void {
     mkdirSync(dir);
     writeFileSync(join(dir, "main.mjs"), `${exportsOf(over)}\nconsole.log(k0);\n`);
     const output = join(dir, "profile.json");
-    const proc = Bun.spawnSync([resolve(RUNNER), join(dir, "main.mjs"), "--profile=compile", `--profile-output=${output}`],
+    const proc = spawnSync([resolve(RUNNER), join(dir, "main.mjs"), "--profile=compile", `--profile-output=${output}`],
       { stdout: "pipe", stderr: "pipe", timeout: 120_000 });
     const text = proc.stdout.toString() + proc.stderr.toString();
     if (proc.exitCode !== 1 || !text.includes("SyntaxError: Too many local bindings in one function: more than 65535"))
@@ -488,7 +489,7 @@ export function verifyModuleNameLookupBound(): void {
     writeFileSync(join(placed, "dep.mjs"), "export const a = 1;\nexport const b = 2;\n");
     writeFileSync(join(placed, "main.mjs"), 'import { a, b } from "./dep.mjs";\nconst f = () => a + a;\nconst g = () => b;\nconsole.log(f() + g());\n');
     const placedOutput = join(placed, "profile.json");
-    const placedProc = Bun.spawnSync([resolve(RUNNER), join(placed, "main.mjs"), "--profile=compile", `--profile-output=${placedOutput}`],
+    const placedProc = spawnSync([resolve(RUNNER), join(placed, "main.mjs"), "--profile=compile", `--profile-output=${placedOutput}`],
       { stdout: "pipe", stderr: "pipe", timeout: 120_000 });
     if (placedProc.exitCode !== 0 || placedProc.stdout.toString().split(/\r?\n/)[0] !== "4")
       throw new Error(`the placement program must print 4, got exit ${placedProc.exitCode}: ${placedProc.stdout.toString().slice(0, 200)}${placedProc.stderr.toString().slice(0, 200)}`);
@@ -628,7 +629,7 @@ export function verifyRecursiveTotals(): void {
       const script = join(tmp, `${label}.js`);
       const output = join(tmp, `${label}.json`);
       writeFileSync(script, source.join("\n") + "\n");
-      const proc = Bun.spawnSync([
+      const proc = spawnSync([
         resolve(RUNNER), script, "--profile=functions", `--profile-output=${output}`, "--output=json",
       ], { stdout: "pipe", stderr: "pipe", timeout: 120_000 });
       if (proc.exitCode !== 0)
@@ -673,7 +674,7 @@ export function verifyModuleProfiles(): void {
       const script = join(tmp, `${name}.js`);
       const output = join(tmp, `${name}.json`);
       writeFileSync(script, source + "\n");
-      const proc = Bun.spawnSync([resolve(RUNNER), script, "--profile=all",
+      const proc = spawnSync([resolve(RUNNER), script, "--profile=all",
         "--profile-deterministic", `--profile-output=${output}`, ...flags],
         { stdout: "pipe", stderr: "pipe", timeout: 30_000 });
       if (proc.exitCode !== 0)
@@ -736,7 +737,7 @@ export function verifyDirectoryProfiles(): void {
         `const ${name} = (x) => ({ value: x + 1 });\n${name}(Math.random() < 0.5 ? 1 : 2);\n`);
     }
     const run = (input: string, mode: string, output: string, extra: string[] = []) => {
-      const proc = Bun.spawnSync([resolve(RUNNER), input, `--profile=${mode}`,
+      const proc = spawnSync([resolve(RUNNER), input, `--profile=${mode}`,
         `--profile-output=${output}`, ...extra],
         { stdout: "pipe", stderr: "pipe", timeout: 120_000 });
       if (proc.exitCode !== 0)
@@ -799,18 +800,18 @@ export function verifyDirectoryProfiles(): void {
         throw new Error("Normal directory compile captures need real times");
     }
     const flame = join(tmp, "flame.txt");
-    const flameRun = Bun.spawnSync([resolve(RUNNER), dir, "--jobs=4", "--profile=functions",
+    const flameRun = spawnSync([resolve(RUNNER), dir, "--jobs=4", "--profile=functions",
       "--profile-format=flamegraph", `--profile-output=${flame}`],
       { stdout: "pipe", stderr: "pipe", timeout: 120_000 });
     if (flameRun.exitCode !== 0 || !readFileSync(flame, "utf8").includes("<module>"))
       throw new Error("Directory flame export must include executed stacks");
-    const deterministicFlame = Bun.spawnSync([resolve(RUNNER), dir,
+    const deterministicFlame = spawnSync([resolve(RUNNER), dir,
       "--profile-deterministic", "--profile-format=flamegraph", `--profile-output=${flame}`],
       { stdout: "pipe", stderr: "pipe", timeout: 120_000 });
     if (deterministicFlame.exitCode !== 0 || readFileSync(flame, "utf8").trim() !== "")
       throw new Error("Zero-time deterministic captures must emit no flame weights");
     const implied = join(tmp, "implied.json");
-    const defaultMode = Bun.spawnSync([resolve(RUNNER), dir,
+    const defaultMode = spawnSync([resolve(RUNNER), dir,
       "--profile-deterministic", `--profile-output=${implied}`],
       { stdout: "pipe", stderr: "pipe", timeout: 120_000 });
     if (defaultMode.exitCode !== 0) throw new Error("Deterministic capture must imply all");
@@ -819,7 +820,7 @@ export function verifyDirectoryProfiles(): void {
       throw new Error("Implicit all must populate opcodes and functions only");
     writeFileSync(join(dir, "z-failure.js"), 'throw new Error("expected failure");\n');
     const failedOutput = join(tmp, "failed.json");
-    const failed = Bun.spawnSync([resolve(RUNNER), dir, "--jobs=4", "--profile=all",
+    const failed = spawnSync([resolve(RUNNER), dir, "--jobs=4", "--profile=all",
       `--profile-output=${failedOutput}`], { stdout: "pipe", stderr: "pipe", timeout: 120_000 });
     if (failed.exitCode !== 1 || !JSON.parse(readFileSync(failedOutput, "utf8")).functions.some((fn: FunctionProfile) => fn.name === "alpha"))
       throw new Error("A failed directory entry must retain earlier profiles and exit 1");

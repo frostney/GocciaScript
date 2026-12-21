@@ -97,9 +97,11 @@ re-export's module path is a `StringLiteral` child of its declaration, after
 its specifiers (below), and each attribute of its `with` clause an
 `ImportAttribute` after the path, covering `type: "json"` with the key
 (`Identifier` or `StringLiteral`) and the value's `StringLiteral` as its
-children. A type-only import or re-export reports no `ImportAttribute`: it is
-erased without its `with` clause being read, and TypeScript rejects
-attributes there. An
+children. A type-only import or re-export reports no `ImportAttribute`: it
+loads no module for an attribute to apply to. An `import type` is erased
+without its `with` clause being read, a type-only re-export's clause is read
+for its shape alone ([Type Annotations](type-annotations.md#supported-syntax)),
+and TypeScript rejects every attribute there but one `resolution-mode` key. An
 assertion wraps the expression or assignment target it asserts and covers its
 type, so in `f(a as T)` the argument ends after `T`; the type is its second
 child. A loop or destructuring target keeps its assertions and its
