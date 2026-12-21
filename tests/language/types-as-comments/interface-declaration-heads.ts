@@ -24,31 +24,35 @@ declare namespace words {
   }
 }
 
-// `export` is only valid at module scope, so the exported forms are declared
-// here rather than inside their tests.
-let topLevel = 0;
+// `export` is only valid at module scope, so the exported and the ambient
+// forms are declared here rather than inside their tests. Each form counts the
+// statements that ran after its declarations.
+let afterExported = 0;
+let afterAmbient = 0;
+let afterExportedAmbient = 0;
+let afterAmbientWords = 0;
 
 export interface ExportedShape extends Base { area(): number }
-topLevel += 1;
+afterExported += 1;
 
 export interface ExportedPair<T> extends Pair<T, { id: string }>, Base
 {
   third: T;
 }
-topLevel += 1;
+afterExported += 1;
 
 declare interface AmbientShape extends Base { area(): number }
-topLevel += 1;
+afterAmbient += 1;
 
 declare interface AmbientPair<T>
   extends Pair<T, Pair<T, Pair<T>>>
 {
   third: T;
 }
-topLevel += 1;
+afterAmbient += 1;
 
 export declare interface ExportedAmbientShape<T = {}> extends Base, words.class { area(): T }
-topLevel += 1;
+afterExportedAmbient += 1;
 
 // In an ambient declaration TypeScript takes `let` and `static` as names, so
 // each can be declared and extended.
@@ -57,7 +61,7 @@ declare interface static { b: 2 }
 declare interface as { c: 3 }
 declare interface from { d: 4 }
 declare interface AmbientWords extends let, static, as, from {}
-topLevel += 1;
+afterAmbientWords += 1;
 
 describe("the body of an interface", () => {
   test("follows the name on its line", () => {
@@ -209,7 +213,8 @@ describe("the extends list of an interface", () => {
 
   test("gives a name type arguments", () => {
     let ran = 0;
-    interface Shape<T> extends Pair<T>, Pair<number, string>, Base { a: T }
+    interface Shape<T> extends Pair<T>, Base { a: T }
+    interface Numbered extends Base, Pair<number, string> { b: 2 }
     ran += 1;
     { ran += 1; }
     expect(ran).toBe(2);
@@ -235,21 +240,49 @@ describe("the extends list of an interface", () => {
     expect(ran).toBe(2);
   });
 
-  test("may hold a template literal type or a slash in a type argument", () => {
+  test("may hold a template literal type with a brace in a type argument", () => {
     let ran = 0;
     interface Templated extends Pair<`{${string}}`, `}${"{"}`> {}
+    ran += 1;
+    { ran += 1; }
+    expect(ran).toBe(2);
+  });
+
+  test("may hold a slash in a type argument", () => {
+    let ran = 0;
     interface Slashed extends Pair<"a/b", "/"> {}
     ran += 1;
     { ran += 1; }
     expect(ran).toBe(2);
   });
 
-  test("may hold function, conditional, indexed and tuple types in type arguments", () => {
+  test("may hold function types in type arguments", () => {
     let ran = 0;
     interface Functions extends Pair<() => void, (id: number) => { id: number }> {}
+    ran += 1;
+    { ran += 1; }
+    expect(ran).toBe(2);
+  });
+
+  test("may hold a conditional type, whose extends does not start a second list", () => {
+    let ran = 0;
     interface Conditional<T> extends Pair<T extends string ? { a: 1 } : { b: 2 }> {}
+    ran += 1;
+    { ran += 1; }
+    expect(ran).toBe(2);
+  });
+
+  test("may hold indexed access types and tuple types in type arguments", () => {
+    let ran = 0;
     interface Indexed extends Pair<keyof Base, Base["id"]> {}
     interface Tuples extends Pair<[1, 2], readonly string[]> {}
+    ran += 1;
+    { ran += 1; }
+    expect(ran).toBe(2);
+  });
+
+  test("may hold a constructor type and a type query in type arguments", () => {
+    let ran = 0;
     interface Constructed extends Pair<new () => Base, typeof globalThis> {}
     ran += 1;
     { ran += 1; }
@@ -362,27 +395,50 @@ describe("the names in an interface declaration", () => {
 });
 
 describe("where an interface declaration stands", () => {
-  test("in a block, an arrow function body and both branches of an if", () => {
+  test("in a block", () => {
     let ran = 0;
     {
       interface Shape extends Base { a: 1 }
       ran += 1;
     }
+    { ran += 1; }
+    expect(ran).toBe(2);
+  });
+
+  test("in the body of an arrow function", () => {
     const inFunction = (): number => {
       interface Shape<T> extends Pair<T> { a: T }
       return 1;
     };
-    ran += inFunction();
-    if (ran === 2) {
+    expect(inFunction()).toBe(1);
+  });
+
+  test("in both branches of an if", () => {
+    let ran = 0;
+    if (ran === 0) {
       interface Shape extends Base {}
       ran += 1;
     } else {
       interface Shape {}
+      ran += 2;
     }
-    expect(ran).toBe(3);
+    { ran += 1; }
+    expect(ran).toBe(2);
   });
 
-  test("after export, declare and export declare at the top level", () => {
-    expect(topLevel).toBe(6);
+  test("after export at the top level", () => {
+    expect(afterExported).toBe(2);
+  });
+
+  test("after declare at the top level", () => {
+    expect(afterAmbient).toBe(2);
+  });
+
+  test("after export declare at the top level", () => {
+    expect(afterExportedAmbient).toBe(1);
+  });
+
+  test("after declare, named by and extending let, static, as and from", () => {
+    expect(afterAmbientWords).toBe(1);
   });
 });

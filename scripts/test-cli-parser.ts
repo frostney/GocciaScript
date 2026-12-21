@@ -6093,7 +6093,7 @@ console.log("A generic function type as the first type argument...");
       message: 'Expected "," or "{" after extended interface',
       column: 48,
     },
-    // TypeScript 5.9.3 accepts both of these: it reads the '<<' by its rule
+    // TypeScript 5.9.3 accepts these four: it reads the '<<' by its rule
     // for the type arguments of a call when a ',' or a line break follows the
     // list. GocciaScript reads it as it does before the '{' of the body, which
     // TypeScript rejects (docs/type-annotations.md).
@@ -6108,6 +6108,18 @@ console.log("A generic function type as the first type argument...");
       source: `interface I<F> { f?: F; } class A implements I<${fn}\n{ }\n`,
       message: 'Expected "," or "{" after implemented interface',
       column: 47,
+    },
+    {
+      desc: "an extended interface's type arguments, a ',' after the list",
+      source: `interface J<F> { f?: F; } interface K { } interface I extends J<${fn}, K { }\n`,
+      message: 'Expected "," or "{" after extended interface',
+      column: 64,
+    },
+    {
+      desc: "an extended interface's type arguments, a line break after the list",
+      source: `interface J<F> { f?: F; } interface I extends J<${fn}\n{ }\n`,
+      message: 'Expected "," or "{" after extended interface',
+      column: 48,
     },
     {
       desc: "an interface's type parameters",

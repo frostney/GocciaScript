@@ -19151,7 +19151,9 @@ end;
 // TypeScript's parser reads an entry as an expression, and its checker
 // refuses every entry that is no such name (TS2499), an empty list (TS1097),
 // a ',' before the body (TS1009), a second `extends` (TS1172) and an
-// `implements` clause (TS1176), so no source it accepts is refused here.
+// `implements` clause (TS1176), so these rules refuse no source it accepts.
+// A '<<' after a name is refused as it was before them, since it opens no
+// list there (see DeclarationHeadLeftShiftReading).
 //
 // A type parameter list or a type argument list is stepped as the type
 // scanners step one, from its '<' to the '>' that closes it, and what it holds

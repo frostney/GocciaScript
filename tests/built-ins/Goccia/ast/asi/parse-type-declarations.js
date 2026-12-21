@@ -159,9 +159,19 @@ describe("ast.parse type-level declarations under ASI", () => {
     ]);
   });
 
-  test("an interface with no body is a SyntaxError, not a declaration over the lines after it", () => {
-    for (const head of ["interface Shape", "interface Shape extends Base", "export interface Shape<T>"]) {
-      expect(() => parse(head + "\nconst value = 1\n{ run() }\n")).toThrow(SyntaxError);
-    }
+  // An interface that never reaches its body used to be a declaration over the
+  // lines after it, up to the next block, which was taken for the body.
+  const withoutBody = (head) => () => parse(head + "\nconst value = 1\n{ run() }\n");
+
+  test("an interface with no body after its name is a SyntaxError", () => {
+    expect(withoutBody("interface Shape")).toThrow(SyntaxError);
+  });
+
+  test("an interface with no body after its extends list is a SyntaxError", () => {
+    expect(withoutBody("interface Shape extends Base")).toThrow(SyntaxError);
+  });
+
+  test("an exported interface with no body after its type parameters is a SyntaxError", () => {
+    expect(withoutBody("export interface Shape<T>")).toThrow(SyntaxError);
   });
 });

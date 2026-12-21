@@ -26,16 +26,19 @@ declare namespace words {
   }
 }
 
-// `export` is only valid at module scope, so the exported forms are declared
-// here rather than inside their tests.
-let topLevel = 0
+// `export` is only valid at module scope, so the exported and the ambient
+// forms are declared here rather than inside their tests. Each form counts the
+// statements that ran after its declarations.
+let afterExported = 0
+let afterAmbient = 0
+let afterExportedAmbient = 0
 
 export interface ExportedShape
   extends Base
 {
   area(): number
 }
-topLevel += 1
+afterExported += 1
 
 export interface ExportedPair<T>
   extends Pair<T, { id: string }>,
@@ -43,26 +46,26 @@ export interface ExportedPair<T>
 {
   third: T
 }
-topLevel += 1
+afterExported += 1
 
 declare interface AmbientShape
 {
   area(): number
 }
-topLevel += 1
+afterAmbient += 1
 
 declare interface AmbientPair<T> extends Pair<T, Pair<T, Pair<T>>>
 {
   third: T
 }
-topLevel += 1
+afterAmbient += 1
 
 export declare interface ExportedAmbientShape<T = {}>
   extends Base, words.class
 {
   area(): T
 }
-topLevel += 1
+afterExportedAmbient += 1
 
 describe("the body of an interface under ASI", () => {
   test("may start on the line after the name", () => {
@@ -254,13 +257,23 @@ describe("the extends list of an interface under ASI", () => {
     expect(ran).toBe(2)
   })
 
-  test("may hold an object type, a template literal type or a slash in a type argument", () => {
+  test("may hold an object type and a template literal type in a type argument before the line break", () => {
     let ran = 0
     interface Shape extends Pair<{ id: string }, `{${string}}`>
     {
       a: 1
     }
-    interface Slashed extends Pair<"a/b", "/"> {}
+    ran += 1
+    { ran += 1 }
+    expect(ran).toBe(2)
+  })
+
+  test("may hold a slash in a type argument before the line break", () => {
+    let ran = 0
+    interface Slashed extends Pair<"a/b", "/">
+    {
+      a: 1
+    }
     ran += 1
     { ran += 1 }
     expect(ran).toBe(2)
@@ -280,7 +293,7 @@ describe("the extends list of an interface under ASI", () => {
 })
 
 describe("where an interface declaration stands under ASI", () => {
-  test("in a block and an arrow function body", () => {
+  test("in a block", () => {
     let ran = 0
     {
       interface Shape
@@ -290,6 +303,11 @@ describe("where an interface declaration stands under ASI", () => {
       }
       ran += 1
     }
+    { ran += 1 }
+    expect(ran).toBe(2)
+  })
+
+  test("in the body of an arrow function", () => {
     const inFunction = (): number => {
       interface Shape<T> extends Pair<T>
       {
@@ -297,11 +315,18 @@ describe("where an interface declaration stands under ASI", () => {
       }
       return 1
     }
-    ran += inFunction()
-    expect(ran).toBe(2)
+    expect(inFunction()).toBe(1)
   })
 
-  test("after export, declare and export declare at the top level", () => {
-    expect(topLevel).toBe(5)
+  test("after export at the top level", () => {
+    expect(afterExported).toBe(2)
+  })
+
+  test("after declare at the top level", () => {
+    expect(afterAmbient).toBe(2)
+  })
+
+  test("after export declare at the top level", () => {
+    expect(afterExportedAmbient).toBe(1)
   })
 })

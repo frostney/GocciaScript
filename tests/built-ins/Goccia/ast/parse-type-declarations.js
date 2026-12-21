@@ -259,17 +259,32 @@ describe("ast.parse type-level declarations", () => {
     ]);
   });
 
-  test("an interface with no body is a SyntaxError, not a declaration over the statements after it", () => {
-    for (const head of [
-      "interface Shape",
-      "interface Shape<T>",
-      "interface Shape extends Base",
-      "interface Shape extends Base,",
-      "export interface Shape",
-      "declare interface Shape extends Base",
-    ]) {
-      expect(() => parse(head + "\nconst value = 1;\n{ run(); }\n", { fileName: "types.ts" })).toThrow(SyntaxError);
-    }
+  // An interface that never reaches its body used to be a declaration over the
+  // statements after it, up to the next block, which was taken for the body.
+  const withoutBody = (head) => () => parse(head + "\nconst value = 1;\n{ run(); }\n", { fileName: "types.ts" });
+
+  test("an interface with no body after its name is a SyntaxError", () => {
+    expect(withoutBody("interface Shape")).toThrow(SyntaxError);
+  });
+
+  test("an interface with no body after its type parameters is a SyntaxError", () => {
+    expect(withoutBody("interface Shape<T>")).toThrow(SyntaxError);
+  });
+
+  test("an interface with no body after its extends list is a SyntaxError", () => {
+    expect(withoutBody("interface Shape extends Base")).toThrow(SyntaxError);
+  });
+
+  test("an interface whose extends list ends in a comma is a SyntaxError", () => {
+    expect(withoutBody("interface Shape extends Base,")).toThrow(SyntaxError);
+  });
+
+  test("an exported interface with no body is a SyntaxError", () => {
+    expect(withoutBody("export interface Shape")).toThrow(SyntaxError);
+  });
+
+  test("an ambient interface with no body is a SyntaxError", () => {
+    expect(withoutBody("declare interface Shape extends Base")).toThrow(SyntaxError);
   });
 
   test("a type-level node has no children and withholds its names", () => {
