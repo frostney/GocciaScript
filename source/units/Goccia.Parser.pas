@@ -19102,7 +19102,7 @@ begin
       SkipBracedBody
     else
       ConsumeSemicolonOrASI('Expected "{" or ";" after "declare global"',
-        SSuggestAddSemicolon);
+        SSuggestAddBodyOrSemicolon);
     Exit;
   end;
   HasBody := Check(gttClass) or Check(gttEnum) or
