@@ -18332,8 +18332,8 @@ var
   // SyntaxError: `type T = number` and then `= 5`. A type parameter's default
   // on a line of its own ends the skip the same way, though TypeScript
   // accepts it: `type T<A` and then `= Z> = A` ends before the '=', where
-  // SkipTypeAliasDeclaration refuses the alias for its open '<'. After
-  // `declare` the '=' is refused instead, as the first token of a statement.
+  // SkipTypeAliasDeclaration refuses the alias for its open '<', after
+  // `export` and `declare` as well.
   function AssignContinuesAliasHead: Boolean;
   var
     HeadIndex, NameIndex, AngleDepth: Integer;
@@ -19237,7 +19237,12 @@ begin
     if Check(gttLet) or Check(gttVar) or Check(gttFunction) then
       SkipUntilSemicolon(ssmAmbientDeclaration)
     else
-      SkipUntilSemicolon(ssmTypeDeclaration);
+    begin
+      // `declare type`: the alias is asked for its '=' and its type as a
+      // plain one is, from its name.
+      Advance;
+      SkipTypeAliasDeclaration;
+    end;
     Exit;
   end;
 

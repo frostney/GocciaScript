@@ -95,8 +95,8 @@ class Counter {
 // Type and interface declarations (skipped entirely). An alias needs an `=`
 // after its name or its type parameters, and a type after the `=`: `type Point;`,
 // `type Point = ;` and `type Point { x: number };` are each a SyntaxError at
-// the token where the `=` or the type belongs, after `export` as well. The
-// type itself is not checked, and neither is an alias after `declare`.
+// the token where the `=` or the type belongs, after `export` or `declare` as
+// well. The type itself is not checked.
 type Point = { x: number, y: number };
 interface Animal { name: string; speak(): string; }
 

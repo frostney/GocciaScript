@@ -3143,6 +3143,25 @@ console.log("A type alias with no '=' or no type...");
       line: 2,
       column: 16,
     },
+    // After `declare`, alone and after `export`.
+    { desc: "a declared name, then ;", source: "declare type T;\n", message: noAssign, line: 1, column: 15 },
+    { desc: "an exported declared name, then ;", source: "export declare type T;\n", message: noAssign, line: 1, column: 22 },
+    {
+      desc: "a declared name, then a statement on the next line",
+      source: 'declare type T\nconsole.log("ran");\n',
+      message: noAssign,
+      line: 2,
+      column: 1,
+    },
+    { desc: "a declared =, then ;", source: "declare type T = ;\n", message: noType, line: 1, column: 18 },
+    { desc: "an object type after a declared name", source: "declare type T { a: 1 };\n", message: noAssign, line: 1, column: 16 },
+    {
+      desc: "declared type parameters that never close before a default",
+      source: "declare type T<U = number;\n",
+      message: unclosedList,
+      line: 1,
+      column: 15,
+    },
     // The doubled keyword: an alias named `type`.
     { desc: "type type and a block", source: "type type { A };\n", message: noAssign, line: 1, column: 11 },
     { desc: "export type type and a block", source: "export type type { A };\n", message: noAssign, line: 1, column: 18 },
@@ -3186,6 +3205,12 @@ console.log("A type alias with no '=' or no type...");
     { desc: "an alias with its = and its type", source: 'type T = number;\nconsole.log("after alias");\n' },
     { desc: "an exported alias with type parameters", source: 'export type T<U> = U[];\nconsole.log("after alias");\n' },
     { desc: "an alias named type", source: 'type type = 1;\nconsole.log("after alias");\n' },
+    { desc: "a declared alias", source: 'declare type T = number;\nconsole.log("after alias");\n' },
+    {
+      desc: "an exported declared alias whose >= closes the type parameters",
+      source: 'export declare type T<U>= U[];\nconsole.log("after alias");\n',
+    },
+    { desc: "a declared alias with its = on the next line", source: 'declare type T\n  = number;\nconsole.log("after alias");\n' },
     { desc: "an exported alias named type", source: 'export type type = 1;\nconsole.log("after alias");\n' },
     { desc: "a >= that closes the type parameters and holds the =", source: 'type T<U>= U[];\nconsole.log("after alias");\n' },
     {
