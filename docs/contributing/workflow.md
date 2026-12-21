@@ -202,16 +202,13 @@ website or the nightly carries is delivered once CI passes.
   (`build/engine/goccia`), so for a change to it delivery ends with
   `engine.yml`'s run on `main`.
 
-  To try a nightly by hand, run its test runner from a checkout of the commit
-  its notes name. From inside the unpacked archive, the bundled tests that
-  read `fixtures/` fail
-  ([#2874](https://github.com/frostney/GocciaScript/issues/2874)). With the
-  macOS or Linux archive for your machine unpacked into `<dir>`:
+  To try a nightly by hand, run its test runner on the suite it ships, from
+  inside the unpacked macOS or Linux archive for your machine: the archive
+  carries the `fixtures/` the tests read and the FFI fixture library built for
+  its platform
+  ([#2874](https://github.com/frostney/GocciaScript/issues/2874)).
 
   ```bash
-  git fetch origin
-  git worktree add --detach ../goccia-nightly <commit>
-  cd ../goccia-nightly
-  ./fixtures/ffi/build.sh
-  <dir>/gocciascript-nightly-<platform>/GocciaTestRunner -P tests
+  cd gocciascript-nightly-<platform>
+  ./GocciaTestRunner -P tests
   ```

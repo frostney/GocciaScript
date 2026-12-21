@@ -1325,6 +1325,9 @@ jobs:
       # runs it from the unpacked archive, with the fixtures and the FFI
       # library packed beside it, not from a checkout (#2874).
       - name: Run the bundled test suite from the extracted Linux archive
+        # as ci.yml's test job: a healthy run takes minutes, a hang would hold
+        # the runner for the 360-minute default
+        timeout-minutes: 30
         working-directory: extracted/gocciascript-pr-linux-x64
         run: ./GocciaTestRunner -P tests --silent --no-progress --timeout=120s
 

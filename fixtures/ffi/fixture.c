@@ -16,6 +16,22 @@
 #include <pthread.h>
 #endif
 
+// The release and nightly archives ship this library beside the tests that
+// open it (#2874), so it has to load wherever the archive's binaries start:
+// glibc 2.17 on aarch64 and the x86_64 limit in check-glibc-floor.sh. Since
+// glibc 2.34 the default pthread_create and pthread_join are GLIBC_2.34, so
+// bind them to the versions every supported glibc has. ci.yml's test job runs
+// check-glibc-floor.sh on the library before it is uploaded.
+#if defined(__linux__) && defined(__GLIBC__)
+#  if defined(__x86_64__)
+__asm__(".symver pthread_create,pthread_create@GLIBC_2.2.5");
+__asm__(".symver pthread_join,pthread_join@GLIBC_2.2.5");
+#  elif defined(__aarch64__)
+__asm__(".symver pthread_create,pthread_create@GLIBC_2.17");
+__asm__(".symver pthread_join,pthread_join@GLIBC_2.17");
+#  endif
+#endif
+
 // -- Integer arithmetic -----------------------------------------------------
 
 int add_i32(int a, int b) {

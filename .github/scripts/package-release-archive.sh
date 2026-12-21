@@ -7,8 +7,9 @@
 # gocciascript-<label>-<platform>/ directory. A native archive also carries
 # the FFI tests' fixture library built for its target (ci.yml's test job builds
 # it on that target's runner and uploads it as gocciascript-ffi-fixture-<target>),
-# so the suite an archive ships passes when its own GocciaTestRunner runs it
-# from the unpacked archive (#2874). The archive is then checked with
+# so the suite a native archive ships can pass when its own GocciaTestRunner
+# runs it from the unpacked archive (#2874; pr.yml's release-packaging job runs
+# it from the Linux x64 archive). The archive is then checked with
 # check-release-archive.sh, so a binary, the fixtures or the fixture library
 # that is missing, or a binary that is not executable, fails the packaging
 # instead of reaching a release.
@@ -27,10 +28,13 @@
 #       Prints the archive name a target's package gets.
 #   package-release-archive.sh --wasm-modules
 #       Prints the applications the wasm32-wasip1 archive holds, one per line.
+#   package-release-archive.sh --ffi-library <target>
+#       Prints the FFI fixture library a target's archive carries
+#       (libfixture.so, .dylib or .dll), or nothing for a target without FFI.
 #   package-release-archive.sh <target> <artifact-dir> <label> [<ffi-fixture-dir>]
 #       Writes gocciascript-<label>-<platform>.<ext> to the current directory.
-#       <ffi-fixture-dir> holds the target's libfixture.so, .dylib or .dll and
-#       is required for every target but wasm32-wasip1, which has no FFI.
+#       <ffi-fixture-dir> holds the library --ffi-library names; it is
+#       required for a target that has one and ignored for one that has none.
 #
 # Run from the repository root.
 
@@ -44,6 +48,7 @@ usage() {
   echo "Usage: $0 --targets" >&2
   echo "       $0 --archive-name <target> <label>" >&2
   echo "       $0 --wasm-modules" >&2
+  echo "       $0 --ffi-library <target>" >&2
   echo "       $0 <target> <artifact-dir> <label> [<ffi-fixture-dir>]" >&2
   exit 1
 }
@@ -59,8 +64,13 @@ if [ "$#" -eq 1 ] && [ "$1" = "--wasm-modules" ]; then
 fi
 
 name_only=""
+library_only=""
 ffi_fixture_dir=""
-if [ "$#" -eq 3 ] && [ "$1" = "--archive-name" ]; then
+if [ "$#" -eq 2 ] && [ "$1" = "--ffi-library" ]; then
+  library_only=1
+  target="$2"
+  label="-"
+elif [ "$#" -eq 3 ] && [ "$1" = "--archive-name" ]; then
   name_only=1
   target="$2"
   label="$3"
@@ -88,6 +98,13 @@ case "$target" in
     ;;
 esac
 
+if [ -n "$library_only" ]; then
+  if [ -n "$ffi_suffix" ]; then
+    echo "libfixture.$ffi_suffix"
+  fi
+  exit 0
+fi
+
 if [ -z "$label" ]; then
   usage
 fi
@@ -113,9 +130,6 @@ if [ -n "$ffi_suffix" ]; then
     echo "::error::Missing FFI fixture library $ffi_library"
     exit 1
   fi
-elif [ -n "$ffi_fixture_dir" ]; then
-  echo "::error::$target has no FFI, so it takes no FFI fixture directory"
-  exit 1
 fi
 
 if [ -e "$pkg_dir" ]; then
