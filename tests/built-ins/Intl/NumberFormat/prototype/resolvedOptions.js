@@ -3,6 +3,8 @@ description: Intl.NumberFormat.prototype.resolvedOptions
 features: [Intl]
 ---*/
 
+const hasFullICU = typeof Intl !== "undefined" && new Intl.NumberFormat("en-US").format(NaN) === "NaN";
+
 describe("Intl.NumberFormat.prototype.resolvedOptions", () => {
   test("decimal style includes all spec-required fields", () => {
     const opts = new Intl.NumberFormat("en-US").resolvedOptions();
@@ -112,5 +114,22 @@ describe("Intl.NumberFormat.prototype.resolvedOptions", () => {
     expect(() => new Intl.NumberFormat("en-US", {
       roundingPriority: "bad",
     })).toThrow(RangeError);
+  });
+
+  test.runIf(hasFullICU)("keeps a regional locale ICU has data for", () => {
+    // ICU lists its locales as IDs such as ar_EG; each must reach the available locales as a language tag
+    for (const tag of ["ar-EG", "ar-SA", "de-AT", "en-AU", "fr-CA", "pt-BR", "zh-Hant-TW"]) {
+      expect(new Intl.NumberFormat(tag).resolvedOptions().locale).toBe(tag);
+    }
+  });
+
+  test.runIf(hasFullICU)("takes the default numbering system from the regional locale", () => {
+    // CLDR 46+: ar defaults to latn, ar-EG and ar-SA to arab, ar-MA to latn
+    expect(new Intl.NumberFormat("ar").resolvedOptions().numberingSystem).toBe("latn");
+    expect(new Intl.NumberFormat("ar-EG").resolvedOptions().numberingSystem).toBe("arab");
+    expect(new Intl.NumberFormat("ar-SA").resolvedOptions().numberingSystem).toBe("arab");
+    expect(new Intl.NumberFormat("ar-MA").resolvedOptions().numberingSystem).toBe("latn");
+    expect(new Intl.NumberFormat("ar-EG").format(123)).toBe("\u0661\u0662\u0663");
+    expect(new Intl.NumberFormat("ar").format(123)).toBe("123");
   });
 });

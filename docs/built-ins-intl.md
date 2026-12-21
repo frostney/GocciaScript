@@ -24,7 +24,12 @@ display-name formatting, collation, or likely subtags: without ICU, `new Intl.Nu
 
 An embedded CLDR resource answers, with or without ICU, locale aliases (`iw` becomes `he`), the plural categories
 `Intl.PluralRules` reports, the patterns `Intl.RelativeTimeFormat` fills, a currency's default number of digits, and
-parts of `Intl.Locale`'s information, such as its hour cycles (`source/engine/Goccia.Intl.pas`).
+parts of `Intl.Locale`'s information, such as its hour cycles and the numbering systems a locale uses
+(`source/engine/Goccia.Intl.pas`). A locale's default numbering system, which `Intl.NumberFormat`,
+`Intl.DateTimeFormat` and `Intl.RelativeTimeFormat` resolve as their `numberingSystem`, comes from this resource too.
+
+The available locales are ICU's, regional ones included (`ar-EG`, `de-AT`), so a regional tag resolves to itself and
+takes its own defaults: `new Intl.NumberFormat("ar-EG").format(123)` gives `١٢٣`, while `ar` gives `123`.
 
 ### Platform ICU details
 
@@ -39,7 +44,7 @@ On Windows, GocciaScript loads the newest `icuin<major>.dll` and `icuuc<major>.d
 
 `Intl.supportedValuesOf("currency")` lists the currencies `Intl.DisplayNames` names in the loaded data (ECMA-402 §6.4 AvailableCanonicalCurrencies), so it follows the ICU in use: ICU 79 no longer names CNX, for example.
 
-The embedded CLDR data is generated from upstream CLDR JSON distributions and linked as a FreePascal `.res` resource. Define `GOCCIA_INTL_NO_EMBEDDED_CLDR` at compile time to omit it.
+The embedded CLDR data is generated from the CLDR 49.0.0 JSON distribution and linked as a FreePascal `.res` resource ([Build System — Generated Intl Data](build-system.md#generated-intl-data)). Define `GOCCIA_INTL_NO_EMBEDDED_CLDR` at compile time to omit it.
 
 ## Namespace Structure
 
@@ -93,7 +98,7 @@ Represents a Unicode locale identifier with parsed subtags and extension keys.
 | `getCalendars()` | Return an array of preferred calendars |
 | `getCollations()` | Return an array of preferred collations |
 | `getHourCycles()` | Return an array of preferred hour cycles |
-| `getNumberingSystems()` | Return an array of preferred numbering systems |
+| `getNumberingSystems()` | Return the numbering systems in common use in the locale that `Intl.NumberFormat` supports, the default first: `["latn", "arab"]` for `ar`, `["arab"]` for `ar-SA` ([ecma402#1074](https://github.com/tc39/ecma402/pull/1074)) |
 | `getTimeZones()` | Return an array of preferred time zones |
 | `getTextInfo()` | Return an object with `direction` (`"ltr"` or `"rtl"`) |
 | `getWeekInfo()` | Return an object with `firstDay` and `weekend` |

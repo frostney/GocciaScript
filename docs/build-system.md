@@ -721,7 +721,7 @@ Temporal embeds this generated timezone resource by default through `source/unit
 
 ### Generated Intl Data
 
-`source/generated/Generated.IntlData.pas` and `source/generated/Generated.IntlData.res` are produced by `scripts/generate-intl-data.js`. By default, the generator downloads CLDR JSON data, packs it into a single resource payload, and emits a small Pascal unit that links the resource.
+`source/generated/Generated.IntlData.pas` and `source/generated/Generated.IntlData.res` are produced by `scripts/generate-intl-data.js`. By default, the generator downloads the CLDR 49.0.0 JSON data (`node scripts/generate-intl-data.js [cldr-version] [output-file]` takes another release), packs it into a single resource payload, and emits a small Pascal unit that links the resource. CLDR stopped publishing its `-modern` JSON packages after 45.0.0, so the generator reads the `-full` packages and keeps, for the sections that list every locale (numbering systems, text directions), the locales `cldr-core`'s `coverageLevels.json` rates at modern coverage: the set the `-modern` packages held (run on 45.0.0, it reproduces their resource byte for byte).
 
 The generator requires `fpcres`. `fpcres` writes the FreePascal resource consumed by `{$R Generated.IntlData.res}`.
 

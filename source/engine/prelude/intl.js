@@ -1166,8 +1166,13 @@
     method(LocaleProto, "getNumberingSystems", { getNumberingSystems() {
       var s = loc(this, "getNumberingSystems");
       if (s.numberingSystem !== undefined) return [s.numberingSystem];
+      // ecma402#1074: the numbering systems in common use in the locale, most used first, that Intl.NumberFormat
+      // supports there; CLDR lists them as the default, native, traditional and finance systems
       var a = intlOp(6, s.locale);
-      return a.length > 0 ? [a[0]] : ["latn"];
+      if (a.length === 0) return ["latn"];
+      var supported = nuData(s.locale), r = [];
+      for (var i = 0; i < a.length; i++) if (listIndexOf(supported, a[i]) >= 0) append(r, a[i]);
+      return r;
     } }.getNumberingSystems);
     method(LocaleProto, "getTimeZones", { getTimeZones() {
       var s = loc(this, "getTimeZones"), b = parseBaseName(s.locale);
