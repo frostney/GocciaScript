@@ -813,6 +813,8 @@ type
     function StartsTypeAliasStatement: Boolean;
     function StartsInterfaceStatement: Boolean;
     function IsAmbientDeclarationStart: Boolean;
+    procedure RequireAmbientDeclarationName(const ANameIndex: Integer;
+      const AMessage, ASuggestion: string);
     procedure SkipAmbientClassExtendsExpression;
     procedure SkipAmbientClass(const AAllowAnonymous: Boolean);
     procedure SkipAmbientDeclaration;
@@ -1061,9 +1063,10 @@ const
     gttBitwiseAndAssign, gttBitwiseOrAssign, gttBitwiseXorAssign,
     gttLeftShiftAssign, gttRightShiftAssign, gttUnsignedRightShiftAssign];
 
-  // The tokens that can name a type alias, an interface, a namespace or a
-  // module: every word TypeScript takes as an identifier there. `as`, `from`,
-  // `static` and `let` are such words with token types of their own.
+  // The tokens that can name a type alias, an interface, a namespace, a
+  // module or an ambient enum, class or function: every word TypeScript takes
+  // as an identifier there. `as`, `from`, `static` and `let` are such words
+  // with token types of their own.
   DECLARED_NAME_TOKENS: TGocciaTokenTypeSet = [gttIdentifier, gttAs, gttFrom,
     gttStatic, gttLet];
 
@@ -9896,7 +9899,7 @@ begin
     Consume(gttStar, 'Expected "*" after "function" in generator declaration');
 
   NameToken := ConsumeVarBindingName('Expected function name',
-    'Provide a name for the function declaration');
+    SSuggestProvideFunctionName);
 
   CollectGenericParameters(TypeParameters);
 
@@ -18721,6 +18724,9 @@ end;
 // `declare type` before a line break: each is `declare` and a second word on
 // one line, a SyntaxError that erases nothing. `global` has no name to ask
 // for: it is a declaration keyword wherever it follows `declare` on its line.
+// `enum`, `class` and `function` are reserved words, so each is a declaration
+// keyword wherever it follows `declare` on its line too, and the skip that
+// follows asks for the name it declares (RequireAmbientDeclarationName).
 function TGocciaParser.IsAmbientDeclarationStart: Boolean;
 var
   Next: TGocciaToken;
@@ -18766,6 +18772,36 @@ begin
     Exit(KeywordStartsDeclaration([gttClass]));
   Result := (Next.TokenType in [gttConst, gttLet, gttVar, gttFunction,
     gttClass, gttEnum]) or IsKeyword(KEYWORD_GLOBAL);
+end;
+
+// An ambient `enum`, `class` or `function` declares a name: the token at
+// ANameIndex, a word TypeScript takes as an identifier there. The keyword is
+// a reserved word, which ends no statement, so the name may be on its line or
+// on a later one, with or without ASI. Any other token there is a SyntaxError
+// at that token, worded as for the declaration without `declare`: the skip
+// that follows does not ask what it skips, so with no name it would run on to
+// the next '{' or ';' and erase what it passed, a block statement included.
+// As no declared name is, the name is not held to the words strict code
+// reserves.
+// ANameIndex follows a token that is not the end of the source, so there is a
+// token at it.
+procedure TGocciaParser.RequireAmbientDeclarationName(
+  const ANameIndex: Integer; const AMessage, ASuggestion: string);
+var
+  NameToken: TGocciaToken;
+  Error: TGocciaSyntaxError;
+begin
+  // No expression starts where the name belongs, so a `/` there is a
+  // punctuator and not the start of a regular expression, which may have no
+  // end. A word scans the same under either goal.
+  EnsureToken(ANameIndex, glgInputElementDiv);
+  NameToken := FTokens[ANameIndex];
+  if NameToken.TokenType in DECLARED_NAME_TOKENS then
+    Exit;
+  Error := TGocciaSyntaxError.Create(AMessage, NameToken.StartLine,
+    NameToken.Column, FFileName, FSourceLines);
+  Error.Suggestion := ASuggestion;
+  raise Error;
 end;
 
 // Steps over the LeftHandSideExpression (plus optional heritage or call-site
@@ -18905,7 +18941,8 @@ begin
 end;
 
 // Skips an ambient `class` (or nested `class` expression inside an ambient
-// `extends` clause) from its `class` keyword through its closing `}`.
+// `extends` clause) from its `class` keyword through its closing `}`. Only
+// the class expression may go without a name.
 procedure TGocciaParser.SkipAmbientClass(const AAllowAnonymous: Boolean);
 var
   BracketStack: TTypeBracketStack;
@@ -18916,6 +18953,9 @@ begin
   EnterNesting;
   try
     Advance; // consume `class`
+    if not AAllowAnonymous then
+      RequireAmbientDeclarationName(FCurrent, 'Expected class name',
+        SSuggestProvideClassName);
     if not IsAtEnd and not (Peek.TokenType in [gttLess, gttExtends,
          gttLeftBrace, gttSemicolon, gttRightParen, gttRightBracket,
          gttRightBrace]) then
@@ -18978,11 +19018,15 @@ end;
 // with a body (`class`, `enum`, `const enum`, `module`, `global`,
 // `namespace`) ends at the body's closing '}'; `declare module "m";` has no
 // body and ends at its ';' or, under ASI, its line break. Every other form
-// ends where a `type` alias would.
+// ends where a `type` alias would. An `enum`, a `class` and a `function` are
+// skipped only where their name follows the keyword
+// (RequireAmbientDeclarationName); `declare const;`, `declare let;` and
+// `declare var;` name nothing and are skipped as TypeScript's parser takes
+// them.
 procedure TGocciaParser.SkipAmbientDeclaration;
 var
   BracketStack: TTypeBracketStack;
-  StartIndex, SkippedStart: Integer;
+  StartIndex, SkippedStart, NameIndex: Integer;
   HasBody: Boolean;
 begin
   Advance;
@@ -19024,8 +19068,20 @@ begin
       Exit;
     end;
   end;
+  if Check(gttEnum) then
+    RequireAmbientDeclarationName(FCurrent + 1, 'Expected enum name',
+      SSuggestEnumName);
   if not HasBody then
   begin
+    if Check(gttFunction) then
+    begin
+      // A generator's `*` stands between `function` and the name.
+      NameIndex := FCurrent + 1;
+      if CheckNextWithLexicalGoal(gttStar, glgInputElementDiv) then
+        Inc(NameIndex);
+      RequireAmbientDeclarationName(NameIndex, 'Expected function name',
+        SSuggestProvideFunctionName);
+    end;
     if Check(gttLet) or Check(gttVar) or Check(gttFunction) then
       SkipUntilSemicolon(ssmAmbientDeclaration)
     else
