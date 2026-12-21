@@ -439,6 +439,7 @@ var Age: LongInt;
 begin
   Modified := 0;
   if Assigned(FileTime) then Exit(CallFileTime(Path, Modified));
+  if Pos(#0, Path) > 0 then Exit(False);
   Age := FileAge(string(Path));
   Result := Age <> -1;
   if Result then Modified := FileDateToDateTime(Age);
@@ -566,7 +567,7 @@ begin
   B := '';
   if Assigned(FileRead) then Exit(CallFileRead(Path, B));
   Result := False;
-  if (Path = '') or not FileExists(string(Path)) then Exit;
+  if (Path = '') or not HostFileExists(string(Path)) then Exit;
   try
     F := TFileStream.Create(string(Path), fmOpenRead or fmShareDenyNone);
     try
@@ -671,6 +672,11 @@ begin
       { the error the host made (ResolveError), not a message }
       -2: begin Result.Path := #0#1; Exit; end;
     end;
+  if Pos(#0, Spec) > 0 then
+  begin
+    Result.Path := #0 + 'Module not found: "' + Spec + '"';
+    Exit;
+  end;
   if Assigned(HostModules) and IsSchemeSpecifier(Spec) then
   begin
     Result.Path := Spec;
@@ -1304,7 +1310,7 @@ function HostFileSize(const Path: UnicodeString): Int64;
 var F: TFileStream;
 begin
   Result := -1;
-  if Assigned(FileRead) or (Path = '') or not FileExists(string(Path)) then Exit;
+  if Assigned(FileRead) or (Path = '') or not HostFileExists(string(Path)) then Exit;
   try
     F := TFileStream.Create(string(Path), fmOpenRead or fmShareDenyNone);
     try

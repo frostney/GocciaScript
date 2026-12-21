@@ -2967,7 +2967,7 @@ end;
 
 procedure WarnVirtualShadow(const Key, Path: UnicodeString);
 begin
-  if not IsAbsoluteFilePath(Path) or not FileExists(UTF8Encode(Path)) then Exit;
+  if not IsAbsoluteFilePath(Path) or not HostFileExists(UTF8Encode(Path)) then Exit;
   if ShadowWarned = nil then ShadowWarned := TStringList.Create;
   if ShadowWarned.IndexOf(UTF8Encode(Key)) >= 0 then Exit;
   ShadowWarned.Add(UTF8Encode(Key));

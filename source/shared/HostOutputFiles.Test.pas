@@ -35,6 +35,7 @@ type
     procedure TestSymlinkLeafIsRefused;
     procedure TestReplacedRootIsRefused;
     procedure TestHardLinkedLeafIsRefused;
+    procedure TestEmbeddedNulOutputIsRefused;
   public
     procedure SetupTests; override;
     procedure BeforeEach; override;
@@ -55,6 +56,8 @@ begin
     TestNestedParentsRequireOptIn);
   Test('An output under a missing directory says the directory is missing',
     TestMissingDirectoryIsNamed);
+  Test('An output path with an embedded NUL is refused without creating the prefix',
+    TestEmbeddedNulOutputIsRefused);
   { Symbolic and hard links need an API this build only has on UNIX. }
   {$IFDEF UNIX}
   Test('A nested directory swapped for a link is refused',
@@ -356,6 +359,28 @@ end;
 begin
 end;
 {$ENDIF}
+
+procedure THostOutputFilesTests.TestEmbeddedNulOutputIsRefused;
+var
+  ConfinedPath, UnconfinedPath: string;
+  Raised: Boolean;
+begin
+  ConfinedPath := FProject + PathDelim + 'out' + PathDelim + 'report.json';
+  Register(ConfinedPath + #0 + 'zzz');
+  Expect<Boolean>(Refused(ConfinedPath + #0 + 'zzz')).ToBe(True);
+  Expect<Boolean>(HostFileExists(ConfinedPath)).ToBe(False);
+
+  UnconfinedPath := FTempDir + PathDelim + 'unconfined.log';
+  Raised := False;
+  try
+    WriteText(UnconfinedPath + #0 + 'zzz', 'ignored');
+  except
+    on EFCreateError do
+      Raised := True;
+  end;
+  Expect<Boolean>(Raised).ToBe(True);
+  Expect<Boolean>(HostFileExists(UnconfinedPath)).ToBe(False);
+end;
 
 begin
   TestRunnerProgram.AddSuite(THostOutputFilesTests.Create('HostOutputFiles'));

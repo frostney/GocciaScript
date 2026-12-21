@@ -646,13 +646,22 @@ begin
     Result := ExcludeTrailingPathDelimiter(APath);
 end;
 
+function HasEmbeddedNul(const APath: string): Boolean; {$IFDEF FPC}inline;{$ENDIF}
+begin
+  Result := Pos(#0, APath) > 0;
+end;
+
 function HostDirectoryExists(const APath: string): Boolean;
 begin
+  if HasEmbeddedNul(APath) then
+    Exit(False);
   Result := DirectoryExists(APath);
 end;
 
 function HostFileExists(const APath: string): Boolean;
 begin
+  if HasEmbeddedNul(APath) then
+    Exit(False);
   Result := FileExists(APath);
 end;
 
@@ -660,6 +669,8 @@ function ForceHostDirectories(const ADirectory: string): Boolean;
 var
   Attempt, I, Levels: Integer;
 begin
+  if HasEmbeddedNul(ADirectory) then
+    Exit(False);
   { An attempt that loses a race stops at a level a concurrent creator has
     just made, so the next attempt gets at least one level further. One
     attempt per level is therefore enough, and a real failure such as a
@@ -690,6 +701,8 @@ end;
 var
   Attr: LongInt;
 begin
+  if HasEmbeddedNul(APath) then
+    Exit(False);
   Attr := FileGetAttr(APath);
   Result := (Attr <> -1) and ((Attr and faSymLink) <> 0);
 end;
@@ -710,6 +723,8 @@ end;
 var
   Attributes: LongInt;
 begin
+  if HasEmbeddedNul(APath) then
+    Exit(False);
   Attributes := FileGetAttr(APath);
   Result := (Attributes <> -1) and
     ((Attributes and (faDirectory or faSymLink)) = 0);
@@ -721,10 +736,14 @@ function HostPathNamesRegularFile(const APath: string): Boolean;
 var
   Info: Stat;
 begin
+  if HasEmbeddedNul(APath) then
+    Exit(False);
   Result := (fpStat(APath, Info) = 0) and fpS_ISREG(Info.st_mode);
 end;
 {$ELSE}
 begin
+  if HasEmbeddedNul(APath) then
+    Exit(False);
   Result := FileExists(APath) and not DirectoryExists(APath);
 end;
 {$ENDIF}
@@ -827,6 +846,11 @@ var
   WidePath: UnicodeString;
 begin
   AFinalPath := '';
+  if HasEmbeddedNul(APath) then
+  begin
+    AHandle := INVALID_HANDLE_VALUE;
+    Exit(False);
+  end;
   WidePath := UnicodeString(APath);
   { FILE_SHARE_READ only: the platform loader may read the file while it is
     pinned, but nobody may write, rename, or delete it, which also keeps
@@ -868,6 +892,11 @@ begin
   ABytes := nil;
   AError := '';
   Result := rhfFailed;
+  if HasEmbeddedNul(APath) then
+  begin
+    AError := 'the path contains a NUL character';
+    Exit;
+  end;
   { By its UTF-8 bytes, so the name opened is the one ListHostDirectory
     listed and the one write-back writes, whatever the locale. }
   if not TryEncodeUTF8NullTerminated(APath, PathBytes, ErrorOffset) then
@@ -935,6 +964,11 @@ begin
   ABytes := nil;
   AError := '';
   Result := rhfFailed;
+  if HasEmbeddedNul(APath) then
+  begin
+    AError := 'the path contains a NUL character';
+    Exit;
+  end;
   {$IFDEF MSWINDOWS}
   Attributes := FileGetAttr(APath);
   if Attributes = -1 then
@@ -1018,10 +1052,9 @@ var
   ErrorOffset, Length_: Integer;
 begin
   ARealPath := '';
-  { No host file has an empty name, or one with an unpaired surrogate in
-    it, which has no UTF-8 bytes. A NUL is not refused here: `realpath`
-    reads the name up to it. }
-  if APath = '' then
+  { No host file has an empty name, an embedded NUL, or an unpaired surrogate,
+    which has no UTF-8 bytes. }
+  if (APath = '') or HasEmbeddedNul(APath) then
     Exit(hrpMissing);
   if not TryEncodeUTF8NullTerminated(APath, PathBytes, ErrorOffset) then
     Exit(hrpMissing);
@@ -1046,7 +1079,7 @@ var
   Handle: THandle;
 begin
   ARealPath := '';
-  if APath = '' then
+  if (APath = '') or HasEmbeddedNul(APath) then
     Exit(hrpMissing);
   { FILE_FLAG_BACKUP_SEMANTICS is what lets a *directory* be opened at all, and
     zero desired access asks only for the metadata this needs — no read rights,
@@ -1305,6 +1338,8 @@ var
   Count: Integer;
 begin
   AEntries := nil;
+  if HasEmbeddedNul(ADirectory) then
+    Exit(False);
   if FindFirst(IncludeTrailingPathDelimiter(ADirectory) + '*', faAnyFile,
      SearchRec) <> 0 then
     Exit(False);
@@ -1542,6 +1577,11 @@ var
 begin
   Result := False;
   AError := '';
+  if HasEmbeddedNul(ATemporaryPath) or HasEmbeddedNul(APath) then
+  begin
+    AError := 'path cannot be encoded for the host';
+    Exit;
+  end;
   if HostPathIsSymlink(ATemporaryPath) then
   begin
     AError := ATemporaryPath + ' is a symlink';
@@ -1635,6 +1675,11 @@ var
 begin
   Result := False;
   AError := '';
+  if HasEmbeddedNul(ATemporaryPath) or HasEmbeddedNul(APath) then
+  begin
+    AError := 'path cannot be encoded for the host';
+    Exit;
+  end;
   try
     Stream := TFileStream.Create(ATemporaryPath, fmCreate);
     try
@@ -1682,6 +1727,9 @@ function ReadFileBytes(const APath: string): TBytes;
 var
   Stream: TFileStream;
 begin
+  if HasEmbeddedNul(APath) then
+    raise EFOpenError.CreateFmt(
+      'Unable to open file "%s": path contains a NUL character', [APath]);
   Stream := TFileStream.Create(APath, fmOpenRead);
   try
     SetLength(Result, Stream.Size);
@@ -1720,6 +1768,9 @@ function ReadFileBytes(const APath: string): TBytes;
 var
   Stream: TFileStream;
 begin
+  if HasEmbeddedNul(APath) then
+    raise EFOpenError.CreateFmt(
+      'Unable to open file "%s": path contains a NUL character', [APath]);
   Stream := TFileStream.Create(APath, fmOpenRead or fmShareDenyWrite);
   try
     SetLength(Result, Stream.Size);
@@ -1738,6 +1789,9 @@ var
   ErrorOffset: Integer;
   Stream: TFileStream;
 begin
+  if HasEmbeddedNul(APath) then
+    raise EFCreateError.CreateFmt(
+      'Unable to create file "%s": path contains a NUL character', [APath]);
   if not TryEncodeUTF8(AText, Bytes, ErrorOffset) then
     raise EConvertError.CreateFmt(
       'Cannot encode lone UTF-16 surrogate at code-unit %d in file "%s"',
@@ -1818,7 +1872,7 @@ var
 begin
   AIdentity := Default(THostDirectoryIdentity);
   Result := False;
-  if not DirectoryExists(APath) then
+  if HasEmbeddedNul(APath) or not DirectoryExists(APath) then
     Exit;
   { Opened for no access at all, only to ask which file it is; backup
     semantics lets a directory be opened. }
@@ -1852,7 +1906,7 @@ end;
 {$ELSE}
 begin
   AIdentity := Default(THostDirectoryIdentity);
-  Result := DirectoryExists(APath);
+  Result := (not HasEmbeddedNul(APath)) and DirectoryExists(APath);
 end;
 {$ENDIF}
 
@@ -1896,7 +1950,7 @@ var
 begin
   AIdentity := Default(THostDirectoryIdentity);
   Result := False;
-  if not FileExists(APath) or DirectoryExists(APath) then
+  if HasEmbeddedNul(APath) or not FileExists(APath) or DirectoryExists(APath) then
     Exit;
   { Opened for no access at all, only to ask which file it is. }
   Handle := CreateFileW(PWideChar(UnicodeString(APath)), 0,
@@ -2170,6 +2224,12 @@ var
 begin
   Result := False;
   AError := '';
+  if HasEmbeddedNul(ARoot) or HasEmbeddedNul(ARelativePath) or
+     HasEmbeddedNul(ATemporarySuffix) then
+  begin
+    AError := 'path cannot be encoded for the host';
+    Exit;
+  end;
   Parts := SplitRelativeHostPath(ARelativePath);
   try
     if Parts.Count = 0 then
@@ -2249,6 +2309,11 @@ begin
   Result := False;
   AError := '';
   AIdentity := Default(THostDirectoryIdentity);
+  if HasEmbeddedNul(ARoot) or HasEmbeddedNul(ARoute) then
+  begin
+    AError := 'path cannot be encoded for the host';
+    Exit;
+  end;
   Parts := SplitRelativeHostPath(ARoute);
   Directory := -1;
   try
@@ -2312,6 +2377,11 @@ begin
   Result := False;
   AError := '';
   AIdentity := Default(THostDirectoryIdentity);
+  if HasEmbeddedNul(ARoot) or HasEmbeddedNul(ARoute) then
+  begin
+    AError := 'path cannot be encoded for the host';
+    Exit;
+  end;
   Parts := SplitRelativeHostPath(ARoute);
   try
     AError := HostDirectoryIdentityProblem(ARoot, ARootIdentity);
@@ -2357,6 +2427,9 @@ var
   Attempt: Integer;
   ReadError: string;
 begin
+  if HasEmbeddedNul(APath) then
+    raise EFOpenError.CreateFmt(
+      'Unable to open file "%s": path contains a NUL character', [APath]);
   Attempt := 0;
   repeat
     Handle := CreateFileW(PWideChar(UnicodeString(APath)), GENERIC_READ,
@@ -2490,6 +2563,11 @@ var
 begin
   Result := False;
   AError := '';
+  if HasEmbeddedNul(ARoot) or HasEmbeddedNul(ARelativePath) then
+  begin
+    AError := 'path cannot be encoded for the host';
+    Exit;
+  end;
   Parts := SplitRelativeHostPath(ARelativePath);
   Directory := -1;
   try
@@ -2672,6 +2750,11 @@ begin
   Result := False;
   AError := '';
   Held := nil;
+  if HasEmbeddedNul(ARoot) or HasEmbeddedNul(ARelativePath) then
+  begin
+    AError := 'path cannot be encoded for the host';
+    Exit;
+  end;
   Parts := SplitRelativeHostPath(ARelativePath);
   try
     if Parts.Count = 0 then

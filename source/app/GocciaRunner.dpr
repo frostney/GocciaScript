@@ -942,7 +942,7 @@ begin
     raise TParseError.Create('--host-environment cannot be combined with --profile-deterministic.');
   if ADeterministic then
     raise TParseError.Create('--host-environment cannot be combined with --deterministic.');
-  if not FileExists(Result) then
+  if not HostFileExists(Result) then
   begin
     { an absolute path as the file's diagnostics show it (--hide-paths); a relative one as written }
     if IsAbsoluteHostPath(Written) then

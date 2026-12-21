@@ -524,8 +524,15 @@ end;
 function TryEncodeUTF8NullTerminated(const AText: string;
   out ABytes: TBytes; out AErrorOffset: Integer): Boolean;
 var
-  ByteLength: Integer;
+  ByteLength, NulIndex: Integer;
 begin
+  NulIndex := Pos(#0, AText);
+  if NulIndex > 0 then
+  begin
+    SetLength(ABytes, 0);
+    AErrorOffset := NulIndex - 1;
+    Exit(False);
+  end;
   Result := TryEncodeUTF8(AText, ABytes, AErrorOffset);
   if not Result then
     Exit;

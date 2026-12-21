@@ -20,7 +20,9 @@ type
 
   TModuleResolverTests = class(TTestSuite)
   private
+    FProbeCalled: Boolean;
     function CreateResolver: TTestModuleResolver;
+    procedure RecordProbe(const ACandidatePath: string);
 
     procedure TestHasAliasMatchesExactAlias;
     procedure TestHasAliasRejectsChildPathForExactAlias;
@@ -30,6 +32,7 @@ type
     procedure TestApplyAliasesMatchesNormalizedRelativeSpecifier;
     procedure TestResolveFailureForRelativeSpecifierHidesHostPath;
     procedure TestResolveFailureForAliasHidesHostPath;
+    procedure TestResolveRefusesSpecifierWithEmbeddedNulBeforeProbe;
   public
     procedure SetupTests; override;
   end;
@@ -56,6 +59,13 @@ begin
   Test('ApplyAliases matches normalized relative specifier', TestApplyAliasesMatchesNormalizedRelativeSpecifier);
   Test('Resolve failure for relative specifier hides the host path', TestResolveFailureForRelativeSpecifierHidesHostPath);
   Test('Resolve failure for alias hides the host path', TestResolveFailureForAliasHidesHostPath);
+  Test('Resolve refuses a specifier or alias target with an embedded NUL before probing',
+    TestResolveRefusesSpecifierWithEmbeddedNulBeforeProbe);
+end;
+
+procedure TModuleResolverTests.RecordProbe(const ACandidatePath: string);
+begin
+  FProbeCalled := True;
 end;
 
 function TModuleResolverTests.CreateResolver: TTestModuleResolver;
@@ -234,6 +244,85 @@ begin
       MISSING_ALIAS_REPLACEMENT + 'definitely-missing-probe.js'));
   finally
     Resolver.Free;
+  end;
+end;
+
+procedure TModuleResolverTests.TestResolveRefusesSpecifierWithEmbeddedNulBeforeProbe;
+var
+  EntryPath, FailureMessage, ResolvedCandidate, TempDir: string;
+  MiddleSpecifier, EndSpecifier: string;
+  Raised: Boolean;
+  Resolver: TTestModuleResolver;
+begin
+  TempDir := CreateUniqueTempDir('goccia_resolver_nul_');
+  try
+    WriteUTF8FileText(TempDir + PathDelim + 'present.js', 'export const x = 1;');
+    EntryPath := TempDir + PathDelim + 'entry.js';
+    Resolver := TTestModuleResolver.Create(TempDir);
+    try
+      Resolver.ProbeGuard := RecordProbe;
+      Resolver.AddAlias('bad-alias', './present.js' + #0 + 'zzz');
+
+      MiddleSpecifier := './present.js' + #0 + 'zzz';
+      FProbeCalled := False;
+      Raised := False;
+      FailureMessage := '';
+      ResolvedCandidate := 'unset';
+      try
+        Resolver.Resolve(MiddleSpecifier, EntryPath);
+      except
+        on E: EModuleNotFound do
+        begin
+          Raised := True;
+          FailureMessage := E.Message;
+          ResolvedCandidate := E.ResolvedCandidatePath;
+        end;
+      end;
+      Expect<Boolean>(Raised).ToBe(True);
+      Expect<Boolean>(FProbeCalled).ToBe(False);
+      Expect<string>(FailureMessage).ToBe(
+        Format(MODULE_NOT_FOUND_MESSAGE_FORMAT, [MiddleSpecifier]));
+      Expect<string>(ResolvedCandidate).ToBe('');
+
+      EndSpecifier := './present.js' + #0;
+      FProbeCalled := False;
+      Raised := False;
+      FailureMessage := '';
+      try
+        Resolver.Resolve(EndSpecifier, EntryPath);
+      except
+        on E: EModuleNotFound do
+        begin
+          Raised := True;
+          FailureMessage := E.Message;
+        end;
+      end;
+      Expect<Boolean>(Raised).ToBe(True);
+      Expect<Boolean>(FProbeCalled).ToBe(False);
+      Expect<string>(FailureMessage).ToBe(
+        Format(MODULE_NOT_FOUND_MESSAGE_FORMAT, [EndSpecifier]));
+
+      FProbeCalled := False;
+      Raised := False;
+      FailureMessage := '';
+      try
+        Resolver.Resolve('bad-alias', EntryPath);
+      except
+        on E: EModuleNotFound do
+        begin
+          Raised := True;
+          FailureMessage := E.Message;
+        end;
+      end;
+      Expect<Boolean>(Raised).ToBe(True);
+      Expect<Boolean>(FProbeCalled).ToBe(False);
+      Expect<string>(FailureMessage).ToBe(
+        Format(MODULE_NOT_FOUND_MESSAGE_FORMAT, ['bad-alias']));
+    finally
+      Resolver.Free;
+    end;
+  finally
+    RemoveTempTree(TempDir);
   end;
 end;
 

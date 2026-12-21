@@ -253,4 +253,58 @@ describe("dynamic import()", () => {
     const dep = await loadDep();
     expect(dep.SECRET).toBe(42);
   });
+
+  test("rejects specifiers with an embedded NUL instead of loading the prefix", async () => {
+    const cases = [
+      ["./helpers/math-utils.js\0zzz", undefined],
+      ["./helpers/math-utils.js\0", undefined],
+      ["./helpers/note.txt\0zzz", { with: { type: "text" } }],
+      ["./helpers/note.txt\0", { with: { type: "text" } }],
+      ["./helpers/config.json\0zzz", { with: { type: "json" } }],
+      ["./helpers/asset.bin\0zzz", { with: { type: "bytes" } }],
+    ];
+    for (const [specifier, options] of cases) {
+      let caught = null;
+      try {
+        if (options) {
+          await import(specifier, options);
+        } else {
+          await import(specifier);
+        }
+      } catch (e) {
+        caught = e;
+      }
+      expect(caught instanceof Error).toBe(true);
+      expect(caught.message).toBe(`Module not found: "${specifier}"`);
+    }
+
+    let deferError = null;
+    try {
+      await import.defer("./helpers/math-utils.js\0zzz");
+    } catch (e) {
+      deferError = e;
+    }
+    expect(deferError instanceof Error).toBe(true);
+    expect(deferError.message).toBe('Module not found: "./helpers/math-utils.js\0zzz"');
+  });
+
+  test("rejects static imports with an embedded NUL in the middle or at the end", async () => {
+    let middleError = null;
+    try {
+      await import("./helpers/nul-static-middle.js");
+    } catch (e) {
+      middleError = e;
+    }
+    expect(middleError instanceof Error).toBe(true);
+    expect(middleError.message).toBe('Module not found: "./note.txt\0.js"');
+
+    let endError = null;
+    try {
+      await import("./helpers/nul-static-end.js");
+    } catch (e) {
+      endError = e;
+    }
+    expect(endError instanceof Error).toBe(true);
+    expect(endError.message).toBe('Module not found: "./math-utils.js\0"');
+  });
 });
