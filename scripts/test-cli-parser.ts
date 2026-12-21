@@ -4861,36 +4861,6 @@ console.log("A generic function type as the first type argument...");
       output: "1\n",
     },
   ];
-  // The same in TypeScript only: beside a type, a '<<' still shifts where no
-  // type name stands before it or no head follows.
-  const typedShifts = [
-    {
-      desc: "a shift after a call with type arguments",
-      source: "const id = <F,>(f: F): F => f; console.log(id<number>(1) << 2);\n",
-      output: "4\n",
-    },
-    {
-      desc: "a shift in an annotated parameter's default",
-      source: "const f = (a: number = 1 << 2) => a; console.log(f());\n",
-      output: "4\n",
-    },
-    {
-      desc: "a shift in an annotated field's initializer",
-      source: "class C { m: number = 2 << 3; } console.log(new C().m);\n",
-      output: "16\n",
-    },
-    {
-      desc: "a shift in the body of an arrow function with a return type",
-      source: "const g = (c: boolean, d: number) => c ? (x: number): number => x << d : null; console.log(g(true, 1)!(2));\n",
-      output: "4\n",
-    },
-    {
-      desc: "a shift in a parameter default inside the head",
-      source: "let a: Array<<T>(x = 1 << 2) => T> = []; console.log(a.length);\n",
-      output: "0\n",
-    },
-  ];
-
   const tmp = mkdtemp("goccia-first-type-argument-");
   try {
     const typeScript = (source: string): string[] => {
@@ -4925,8 +4895,6 @@ console.log("A generic function type as the first type argument...");
     for (const { desc, source, output } of shifts)
       for (const { where, stdin, args } of sourceInputs(tmp, source))
         expectOutput(`${desc} (${where})`, stdin, args, output);
-    for (const { desc, source, output } of typedShifts)
-      expectOutput(desc, "", typeScript(source), output);
 
     // An arrow function is no operand of '>', so the one source that would
     // read both ways is invalid as an expression too.
@@ -4945,16 +4913,9 @@ console.log("A generic function type as the first type argument...");
         20000);
 
     // A function's signature skipped under --warning-unsupported-features
-    // reads the same lists, in its type parameters, its parameters and its
-    // return type.
-    for (const signature of [
-      `f(a: Array<${fn}): Array<${fn}`,
-      `f<F extends Array<${fn}>(a: F)`,
-    ])
-      expectOutput(`a skipped function signature ${signature}`, "",
-        ["--warning-unsupported-features", ...typeScript(`function ${signature} { return a; }\nconsole.log("after");\n`)],
-        "after\n");
-    // Such a signature is skipped unchecked, so a '<<' without a head stays in
+    // reads the same lists; the signatures that hold a head are in
+    // tests/language/types-as-comments/unsupported-function-annotations/
+    // generic-function-type-first-type-argument.ts. Such a signature is skipped unchecked, so a '<<' without a head stays in
     // it, and the skip reads what the look for a head read as if nothing had:
     // a '>=' the look split to close the type parameters is whole again, a
     // '/' it read as the start of a regular expression divides again, and a

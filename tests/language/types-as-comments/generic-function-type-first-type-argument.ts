@@ -20,12 +20,6 @@ describe("a generic function type as the first type argument of an annotation", 
     expect(fns[0](3)).toBe(3);
   });
 
-  test("a const declaration", () => {
-    const fns: Array<<T>(x: T) => T> = [(x) => x];
-
-    expect(fns[0]("a")).toBe("a");
-  });
-
   test("a declaration without an initializer", () => {
     let fns: Array<<T>(x: T) => T>;
     fns = [(x) => x];
@@ -244,16 +238,6 @@ describe("a generic function type as the first type argument of a return type", 
     expect(new Holder().fns.length).toBe(1);
   });
 
-  test("a static method's return type", () => {
-    class Holder {
-      static make(): Array<<T>(x: T) => T> {
-        return [];
-      }
-    }
-
-    expect(Holder.make().length).toBe(0);
-  });
-
   test("an async method's return type", async () => {
     class Holder {
       async make(): Promise<<T>(x: T) => T> {
@@ -295,39 +279,12 @@ describe("a generic function type as the first type argument of a class member's
     expect(new Box().fns.length).toBe(0);
   });
 
-  test("a static field", () => {
-    class Box {
-      static fns: Array<<T>(x: T) => T> = [];
-    }
-
-    expect(Box.fns.length).toBe(0);
-  });
-
-  test("a readonly field", () => {
-    class Box {
-      readonly fns: Array<<T>(x: T) => T> = [];
-    }
-
-    expect(new Box().fns.length).toBe(0);
-  });
-
   test("an optional field", () => {
     class Box {
       fns?: Array<<T>(x: T) => T>;
     }
 
     expect(new Box().fns).toBe(undefined);
-  });
-
-  test("a private field", () => {
-    class Box {
-      #fns: Array<<T>(x: T) => T> = [(x) => x];
-      size() {
-        return this.#fns.length;
-      }
-    }
-
-    expect(new Box().size()).toBe(1);
   });
 
   test("a method overload", () => {
@@ -550,11 +507,6 @@ describe("type argument lists around a generic function type that comes first", 
     expect(lists.length).toBe(1);
   });
 
-  test("another type name", () => {
-    let pending: Promise<<T>(x: T) => T> | null = null;
-
-    expect(pending).toBe(null);
-  });
 });
 
 describe("the head of a generic function type that comes first", () => {

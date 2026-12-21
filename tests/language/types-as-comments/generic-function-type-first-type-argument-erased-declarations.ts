@@ -1,5 +1,5 @@
 /*---
-description: A generic function type as the first type argument in declarations that are erased whole, which is a type alias, an interface body and a declare declaration
+description: Guards that a generic function type as the first type argument in a declaration that is erased whole, a type alias, an interface body or a declare declaration, is still skipped; these forms already parsed before generic function types could be the first type argument, so this file is no coverage of that change
 features: [types-as-comments]
 ---*/
 

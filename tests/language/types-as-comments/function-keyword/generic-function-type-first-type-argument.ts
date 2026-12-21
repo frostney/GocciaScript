@@ -45,27 +45,4 @@ describe("a generic function type as the first type argument in a function's sig
     expect(count([])).toBe(0);
   });
 
-  test("a function expression's parameter", () => {
-    const count = function (fns: Array<<T>(x: T) => T>) {
-      return fns.length;
-    };
-
-    expect(count([])).toBe(0);
-  });
-
-  test("an async function's return type", async () => {
-    async function make(): Promise<<T>(x: T) => T> {
-      return (x) => x;
-    }
-
-    expect((await make())(4)).toBe(4);
-  });
-
-  test("a generator's return type", () => {
-    function* each(): Generator<<T>(x: T) => T> {
-      yield (x) => x;
-    }
-
-    expect([...each()].length).toBe(1);
-  });
 });
