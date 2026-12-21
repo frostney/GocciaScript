@@ -6093,12 +6093,13 @@ console.log("A generic function type as the first type argument...");
       ["--compat-asi", ...typeScript(`let a: Array\n<${fn} = [];\n`)],
       { messageIncludes: "Expected expression", line: 2, column: 1 });
 
-    const expectOutput = (label: string, stdin: string, args: string[], output: string, timeout?: number): void => {
+    const expectOutput = (label: string, stdin: string, args: string[], output: string, timeout?: number): ReturnType<typeof runLoaderJson> => {
       const res = runLoaderJson(stdin, args, { timeout });
       if (res.exitCode !== 0 || res.json.ok !== true)
         throw new Error(`${label}: should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error)}`);
       if (normalizeLineEndings(res.json.output) !== output)
         throw new Error(`${label}: expected ${JSON.stringify(output)}, got ${JSON.stringify(res.json.output)}`);
+      return res;
     };
     for (const { desc, source, output } of shifts)
       for (const { where, stdin, args } of sourceInputs(tmp, source))
@@ -6148,23 +6149,21 @@ console.log("A generic function type as the first type argument...");
     // for each of them grows with the square of the size. The parse runs in
     // the script, so the bound is on the report's own `exec_ns`, not on the
     // process's wall-clock time, which also counts start-up and the report
-    // write (#3106). On x86_64 Linux the run takes under 0.1 s; with
-    // ParametersEnd in Goccia.Parser.TypeRanges.pas scanning every group
-    // again, it takes about 3 s. The timeout only guards against a hang.
+    // write (#3106). At this depth, on x86_64 Linux, the run takes under
+    // 0.1 s; with ParametersEnd in Goccia.Parser.TypeRanges.pas scanning every
+    // group again, it takes about 12 s, so the bound sits about 11 times from
+    // each. The timeout only guards against a hang.
+    const AST_PARSE_LIMIT_MS = 1_000;
+    const AST_PARSE_HANG_TIMEOUT_MS = 60_000;
     const astPath = join(tmp, "nested-parameter-lists.js");
-    const parameterNest = `type F = ${"A<<T>(x: ".repeat(16000)}T${") => T>".repeat(16000)};\n`;
+    const parameterNest = `type F = ${"A<<T>(x: ".repeat(32000)}T${") => T>".repeat(32000)};\n`;
     writeFileSync(astPath,
       `import { parse } from "goccia:ast";\n` +
       `const tree = parse(${JSON.stringify(parameterNest)}, { fileName: "t.ts", expressions: true });\n` +
       `console.log("parsed", tree.root.children.length);\n`);
     {
-      const label = "16,000 heads nested through their parameter lists, read by goccia:ast";
-      const AST_PARSE_LIMIT_MS = 1_000;
-      const res = runLoaderJson("", ["--experimental-ast", astPath], { timeout: 60_000 });
-      if (res.exitCode !== 0 || res.json.ok !== true)
-        throw new Error(`${label}: should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error)}`);
-      if (normalizeLineEndings(res.json.output) !== "parsed 1\n")
-        throw new Error(`${label}: expected "parsed 1", got ${JSON.stringify(res.json.output)}`);
+      const label = "32,000 heads nested through their parameter lists, read by goccia:ast";
+      const res = expectOutput(label, "", ["--experimental-ast", astPath], "parsed 1\n", AST_PARSE_HANG_TIMEOUT_MS);
       const execMs = Number(res.json.timing?.exec_ns) / 1e6;
       if (!Number.isFinite(execMs))
         throw new Error(`${label}: the report has no timing.exec_ns, got ${JSON.stringify(res.json.timing)}`);
