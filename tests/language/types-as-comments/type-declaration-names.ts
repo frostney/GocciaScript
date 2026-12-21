@@ -64,6 +64,14 @@ describe("type before a line break, then a word that can name a declaration", ()
     expect(as).toBe(4);
   });
 
+  test("with a ; after it, type is read and the next line is a statement of its own", () => {
+    const type = 1;
+    let seen = 0;
+    type;
+    seen = type;
+    expect(seen).toBe(1);
+  });
+
   test("let on the next line starts a declaration of its own", () => {
     const type = 1;
     type
