@@ -3937,6 +3937,8 @@ console.log("declare enum, class and function before their name...");
   const enumName = "Expected enum name";
   const className = "Expected class name";
   const functionName = "Expected function name";
+  const reservedDebugger = 'Unexpected reserved word "debugger"';
+  const escapedKeyword = "Keyword must not contain escaped characters";
   const after = 'console.log("after");\n';
   const block = `{ console.log("in block"); }\n${after}`;
 
@@ -4171,6 +4173,64 @@ console.log("declare enum, class and function before their name...");
       line: 1,
       column: 18,
     },
+    // `debugger`, and a reserved word written with an escape, reach the parser
+    // as identifiers and name nothing either (ES2026 §12.7.2).
+    {
+      desc: "a declared enum named debugger",
+      source: `declare enum debugger { A }\n${after}`,
+      message: reservedDebugger,
+      line: 1,
+      column: 14,
+    },
+    {
+      desc: "a declared class named debugger",
+      source: `declare class debugger {}\n${after}`,
+      message: reservedDebugger,
+      line: 1,
+      column: 15,
+    },
+    {
+      desc: "a declared function named debugger",
+      source: `declare function debugger(): void;\n${after}`,
+      message: reservedDebugger,
+      line: 1,
+      column: 18,
+    },
+    {
+      desc: "a declared generator named debugger",
+      source: `declare function* debugger(): void;\n${after}`,
+      message: reservedDebugger,
+      line: 1,
+      column: 19,
+    },
+    {
+      desc: "a declared enum named debugger with an escape",
+      source: `declare enum \\u0064ebugger { A }\n${after}`,
+      message: reservedDebugger,
+      line: 1,
+      column: 14,
+    },
+    {
+      desc: "a declared enum named class with an escape",
+      source: `declare enum \\u0063lass { A }\n${after}`,
+      message: escapedKeyword,
+      line: 1,
+      column: 14,
+    },
+    {
+      desc: "a declared class named enum with an escape",
+      source: `declare class \\u0065num {}\n${after}`,
+      message: escapedKeyword,
+      line: 1,
+      column: 15,
+    },
+    {
+      desc: "a declared function named void with an escape",
+      source: `declare function v\\u006fid(): void;\n${after}`,
+      message: escapedKeyword,
+      line: 1,
+      column: 18,
+    },
     // The end of the source where the name belongs.
     {
       desc: "declare enum as the last tokens of the file",
@@ -4277,6 +4337,11 @@ console.log("declare enum, class and function before their name...");
       { desc: `a declared class named ${name}`, source: `declare class ${name} {}\n${after}` },
       { desc: `a declared function named ${name}`, source: `declare function ${name}(): void;\n${after}` },
     ]),
+    // A word that names a declaration names one written with an escape too.
+    { desc: "a declared enum named let with an escape", source: `declare enum l\\u0065t { A }\n${after}` },
+    { desc: "a declared class named static with an escape", source: `declare class st\\u0061tic {}\n${after}` },
+    { desc: "a declared function named as with an escape", source: `declare function \\u0061s(): void;\n${after}` },
+    { desc: "a declared enum with an escape in its name", source: `declare enum \\u0045 { A }\n${after}` },
     { desc: "declare const with nothing declared", source: `declare const;\n${after}` },
     { desc: "declare let with nothing declared", source: `declare let;\n${after}` },
     { desc: "declare var with nothing declared", source: `declare var;\n${after}` },
