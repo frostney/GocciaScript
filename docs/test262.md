@@ -610,8 +610,6 @@ committed. The runner applies it to every
 suite it runs ([What a run pins](#what-a-run-pins)), in CI and locally alike.
 A run stops once the pin includes the pull request, because the checkout's
 commit then has the correction or a changed test it no longer applies to:
-delete the patch in the bump PR. The current patch is tc39/test262#5112, which brings
-`annexB/language/function-code/block-decl-func-skip-arguments.js` in line with
-ES2026 §10.2.11 FunctionDeclarationInstantiation: its Annex B step checks
-`parameterNames`, not `argumentsObjectNeeded`, so a block function named
-`arguments` is still hoisted.
+delete the patch in the bump PR. The pin currently needs no correction: the
+last one, tc39/test262#5112, is in the suite since the pin moved to
+`3bdf15a6`.
