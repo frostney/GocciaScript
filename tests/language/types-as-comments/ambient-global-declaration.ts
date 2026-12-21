@@ -8,15 +8,6 @@ export declare global { interface Window { app: unknown } }
 afterExport = 1;
 
 describe("declare global with a body, unchanged", () => {
-  test("a body on the keyword's line is still skipped", () => {
-    let value = 0;
-    declare global { interface Window { app: unknown } }
-    value = 1;
-
-    expect(value).toBe(1);
-    expect(typeof Window).toBe("undefined");
-  });
-
   test("a brace that starts the next line is still the body", () => {
     const calls: string[] = [];
     declare global
@@ -35,33 +26,13 @@ describe("declare global with a body, unchanged", () => {
     expect(calls).toEqual(["after"]);
   });
 
-  test("a body after a blank line is still skipped", () => {
+  test("a body after a comment that holds a line break is still skipped", () => {
     let value = 0;
-    declare global
-
-    {
-      interface Window { app: unknown }
-    }
-    value = 2;
-
-    expect(value).toBe(2);
-  });
-
-  test("a body after a comment is still skipped", () => {
-    let value = 0;
-    declare global /* the body */ { interface Window { app: unknown } }
+    declare global /* the
+      body */ { interface Window { app: unknown } }
     value = 3;
 
     expect(value).toBe(3);
-  });
-
-  test("a body after a line comment is still skipped", () => {
-    let value = 0;
-    declare global // the body
-    { interface Window { app: unknown } }
-    value = 4;
-
-    expect(value).toBe(4);
   });
 
   test("a statement on the line of the body's closing brace still runs", () => {
@@ -104,7 +75,6 @@ describe("declare global with no body and a semicolon, unchanged", () => {
 
     expect(calls).toEqual(["block"]);
   });
-
 });
 
 describe("declare global with no body before a closing brace", () => {

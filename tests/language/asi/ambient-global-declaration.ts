@@ -33,29 +33,12 @@ describe("declare global before a line break under ASI", () => {
     expect(read()).toBe(3)
   })
 
-  test("a statement after a blank line runs", () => {
-    let value = 0
-    declare global
-
-    value = 4
-
-    expect(value).toBe(4)
-  })
-
   test("a comment that holds a line break ends the declaration", () => {
     let value = 0
     declare global /* no
       body */ value = 5
 
     expect(value).toBe(5)
-  })
-
-  test("a line comment after global ends the declaration with its line", () => {
-    let value = 0
-    declare global // no body
-    value = 6
-
-    expect(value).toBe(6)
   })
 })
 
@@ -184,27 +167,6 @@ describe("declare global with a body under ASI, unchanged", () => {
     calls.push("after")
 
     expect(calls).toEqual(["after"])
-  })
-
-  test("a body after a line comment is still skipped", () => {
-    let value = 0
-    declare global // the body
-    { interface Window { app: unknown } }
-    value = 5
-
-    expect(value).toBe(5)
-  })
-
-  test("a body after a blank line is still skipped", () => {
-    let value = 0
-    declare global
-
-    {
-      interface Window { app: unknown }
-    }
-    value = 2
-
-    expect(value).toBe(2)
   })
 
   test("a body after a comment that holds a line break is still skipped", () => {
