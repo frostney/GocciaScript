@@ -9343,6 +9343,10 @@ begin
       // head without a `;` goes on with an initializer: ES2026 B.3.5
       // `for (var x = init in obj)` in non-strict code, a for-in statement
       // that ParseTraditionalForBody reads, and refuses when it is not one.
+      // While for-in loops are off, a head whose initializer the token scan
+      // ends at an `in` is that for-in statement, and is refused or skipped
+      // here, its initializer unread, as any other loop of a kind that is
+      // off is; the parse reads only a head the scan finds no `in` in.
       // A head the scan is not sure of (fhkUnsure) goes neither way: it is
       // left to the loop's reading below, which reads that for-in statement
       // only while for-in loops are on.
@@ -9352,6 +9356,9 @@ begin
            not IsAwait and EffectiveNonStrictModeEnabled then
         begin
           RewindTo(SavedCurrent);
+          if not FForInLoopsEnabled and LooksLikeForInInitializerHead(True) then
+            Exit(SkipUnsupportedLoop(SForInLoopsDisabled, SSuggestForInLoops,
+              Line, Column, SavedCurrent));
           Exit(ParseTraditionalForBody(Line, Column, True));
         end;
         RefuseForHead(Peek);

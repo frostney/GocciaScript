@@ -7225,17 +7225,22 @@ console.log("A for head with no ';' of its own...");
   // What a run that ends well printed, in order: the first line of each
   // warning, and the lines the sources below print themselves ("ran" and a
   // value from a loop's body, "after" from the statement past the loop). A
-  // loop that is skipped prints its warning and no "ran" line.
+  // loop that is skipped prints its warning and no "ran" line. With
+  // withPositions the position line under each warning or error counts too,
+  // as `--> <stdin>:1:1`.
   const traditionalWarning = `Warning: ${traditionalDisabled}`;
   const forInWarning = `Warning: ${forInDisabled}`;
-  const assertPrints = (source: string, desc: string, flags: readonly string[], expected: readonly string[]) => {
+  const assertPrints = (
+    source: string, desc: string, flags: readonly string[], expected: readonly string[], withPositions = false,
+  ) => {
     const run = spawnSync([RUNNER, ...flags, "-"], {
       stdin: new TextEncoder().encode(source),
       stdout: "pipe",
       stderr: "pipe",
     });
     const printed = normalizeLineEndings(run.stdout.toString() + run.stderr.toString());
-    const lines = printed.split("\n").filter((line) => /^(ran |after$|Warning: |\w*Error: )/.test(line));
+    const shown = withPositions ? /^(ran |after$|Warning: |\w*Error: |\s*--> )/ : /^(ran |after$|Warning: |\w*Error: )/;
+    const lines = printed.split("\n").filter((line) => shown.test(line)).map((line) => line.trimStart());
     if (run.exitCode !== 0 || lines.length !== expected.length || lines.some((line, index) => line !== expected[index]))
       throw new Error(
         `${desc} (${flags.join(" ") || "no options"}) should print ${JSON.stringify(expected)}, got exit=${run.exitCode} ${JSON.stringify(lines)}\n${printed}`,
@@ -7467,6 +7472,13 @@ console.log("A for head with no ';' of its own...");
     for (const { name, flags } of everyProfile)
       assertRejected(source, `${desc} (${name})`, flags, message, line, column);
 
+  // A `;` past the `of` that ends the search is not the head's own: the head
+  // is refused at its second name, as without the `;`, and warning recovery
+  // does not skip it, where before #3067 it skipped the head as a
+  // for(init; test; update) loop.
+  assertRejected('for (a b of xs; ; ) {}\nconsole.log("after");\n', "two names before of and two semicolons",
+    [warningRecovery], needsOfOrIn, 1, 8);
+
   // After `let` alone the profiles part. In strict mode code `let` starts a
   // declaration, and the token after it stands where the binding goes. In
   // non-strict code `let` may name a variable, and a token that goes on with
@@ -7652,6 +7664,34 @@ console.log("A for head with no ';' of its own...");
     else
       assertRejected(initializerHead, desc, flags, forInDisabled, 2, 1);
   }
+  // Its initializer is not read either: the loop is skipped unread, as any
+  // loop of a kind that is off is (ADR 0086), so what the initializer holds
+  // neither warns nor fails, and a nest of such heads is read once. Before
+  // this was so, the first row warned for its inner loop first, the second
+  // failed at the class's second field, and the third warned once per head,
+  // reading each initializer once for every head around it.
+  const unreadInitializers = [
+    {
+      desc: "a for-in head with a var initializer inside the initializer",
+      source: 'for (var x = (() => { for (var y = 2 in {}) {} }) in {}) {}\nconsole.log("after");\n',
+    },
+    {
+      desc: "a class with a duplicate private field in the initializer",
+      source: 'for (var x = class { #a; #a; } in {}) {}\nconsole.log("after");\n',
+    },
+    {
+      desc: "200 nested for-in heads with var initializers",
+      source: `${"for (var f = () => { ".repeat(200)}0;${" } in {}) {}".repeat(200)}\nconsole.log("after");\n`,
+    },
+  ] as const;
+
+  for (const { desc, source } of unreadInitializers)
+    for (const loops of [[], [traditionalLoops]]) {
+      const name = `${desc} while for-in loops are off${loops.length ? " (traditional loops)" : ""}`;
+      assertPrints(source, name, [...nonStrictVar, ...loops, warningRecovery],
+        [forInWarning, "--> <stdin>:1:1", "after"], true);
+      assertRejected(source, name, [...nonStrictVar, ...loops], forInDisabled, 1, 1);
+    }
   // With them on it runs, whichever other options are set. Guards: it ran
   // before #3067 too, and these hold in place that a head with no `;` which
   // goes on with an initializer is still read as this statement.
