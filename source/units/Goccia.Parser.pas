@@ -3093,6 +3093,21 @@ begin
   Result := True;
 end;
 
+// Whether AToken is a word that follows the binding of a for-in or for-of
+// declaration: `in`, `of`, or `is`, this language's pattern filter. One
+// written with an escape, which is an identifier token whatever it spells,
+// counts only with AAllowEscaped.
+function IsForBindingFollower(const AToken: TGocciaToken;
+  const AAllowEscaped: Boolean): Boolean;
+begin
+  if AToken.TokenType = gttIn then
+    Exit(True);
+  Result := (AToken.TokenType = gttIdentifier) and
+    (AAllowEscaped or not AToken.ContainsEscape) and
+    ((AToken.Lexeme = KEYWORD_OF) or (AToken.Lexeme = KEYWORD_IN) or
+     (AToken.Lexeme = KEYWORD_IS));
+end;
+
 // After `for (` in non-strict code, at `let of`: whether that declares `of`.
 // `for (let of xs)` reads as a for-of loop that assigns to `let`, which the
 // lookahead of ES2026 §14.7.5 forbids, so `let of` can only be the
@@ -3128,9 +3143,8 @@ begin
 
   AfterName := FTokens[FCurrent + 2];
   Result := (AfterName.TokenType in
-      [gttIn, gttAssign, gttComma, gttSemicolon, gttColon]) or
-    ((AfterName.TokenType = gttIdentifier) and not AfterName.ContainsEscape and
-     ((AfterName.Lexeme = KEYWORD_OF) or (AfterName.Lexeme = KEYWORD_IS)));
+      [gttAssign, gttComma, gttSemicolon, gttColon]) or
+    IsForBindingFollower(AfterName, False);
 end;
 
 // In a for head, whether the token at AIndex is the one that follows the
@@ -3146,7 +3160,6 @@ end;
 // which reaches that token scans it under its own goal.
 function TGocciaParser.ForInOfFollowsBindingAt(const AIndex: Integer): Boolean;
 var
-  AfterBinding: TGocciaToken;
   SavedLexer: TGocciaLexerCheckpoint;
 begin
   Result := False;
@@ -3157,14 +3170,7 @@ begin
     // and under it a `/` cannot raise an unterminated-regex error.
     EnsureToken(AIndex, glgInputElementDiv);
     if AIndex < FTokens.Count then
-    begin
-      AfterBinding := FTokens[AIndex];
-      Result := (AfterBinding.TokenType = gttIn) or
-        ((AfterBinding.TokenType = gttIdentifier) and
-         ((AfterBinding.Lexeme = KEYWORD_OF) or
-          (AfterBinding.Lexeme = KEYWORD_IN) or
-          (AfterBinding.Lexeme = KEYWORD_IS)));
-    end;
+      Result := IsForBindingFollower(FTokens[AIndex], True);
   except
     // A token that does not scan follows no binding.
     on TGocciaLexerError do
@@ -8869,7 +8875,7 @@ begin
     // `for (await using x = …; …)` head before it rewinds to parse one
     // (ParseTraditionalForBody): its LexicalDeclaration is [+Await] grammar
     // too (ES2027 §14.7.4).
-    // The probe also takes `await using let` before `in` or `of`: the
+    // The probe also takes `await using let` before `in`, `of` or `is`: the
     // declaration it would be with a name, whose `let` the Consume call below
     // reports as the name it cannot be.
     if IsAwaitUsingDeclarationStart(DroppedGoalSensitiveAfterAwait, True) then
@@ -8999,8 +9005,9 @@ begin
       // (outside strict mode code) `static`.
       // A token that cannot be the binding, before `in`, `of` or `is`, is
       // still the binding of a for-in or for-of head, and the Consume call
-      // below reports it as the name it cannot be: `for (let let of xs)`,
-      // `for (const class in obj)` (ES2026 §14.7.5.1, §13.1.1).
+      // below reports it as the name it cannot be: `for (let let of xs)`
+      // (ES2026 §14.7.5.1) and `for (const class in obj)` (ES2026 §13.1: an
+      // Identifier is an IdentifierName but not a ReservedWord).
       else if IsIdentifierBindingToken(Peek.TokenType) or
               (IsVar and Check(gttLet) and EffectiveNonStrictModeEnabled) or
               ForInOfFollowsBindingAt(FCurrent + 1) then

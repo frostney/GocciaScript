@@ -4328,7 +4328,7 @@ console.log("A for head that starts with let in non-strict mode...");
 console.log("A for-in or for-of head whose binding is no name...");
 {
   // ES2026 §14.7.5.1: the BoundNames of a ForDeclaration may not contain "let",
-  // and no reserved word or other token is a BindingIdentifier (§13.1.1). A
+  // and no reserved word or other token is a BindingIdentifier (§13.1). A
   // declaration followed by `in`, `of` or the pattern filter's `is` is a for-in
   // or for-of head whatever stands where its binding goes, so the error is that
   // token's, the one `let let = 1;` reports. It is never the error of a
@@ -4433,7 +4433,10 @@ console.log("A for-in or for-of head whose binding is no name...");
       line: 1,
       column: 10,
     },
-    // ES2027 §14.7.5.1 says the same of a using declaration's binding.
+    // ES2027 §14.7.5.1 says the same of a using declaration's binding in a
+    // for-of head. A for-in head takes no using declaration at all (its
+    // ForDeclaration is [~Using]); one whose binding is `let` is reported at
+    // that binding all the same.
     { desc: "a using binding named let in a for-of head", source: "for (using let of []) {}\n", line: 1, column: 12 },
     { desc: "a using binding named let in a for-in head", source: "for (using let in {}) {}\n", line: 1, column: 12 },
     {
