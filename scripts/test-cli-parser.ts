@@ -5836,6 +5836,548 @@ console.log("Expressions inside type syntax (computed keys and defaults)...");
   }
 }
 
+// -- A generic function type as the first type argument (#2683) ------------------
+
+console.log("A generic function type as the first type argument...");
+{
+  // The lexer reads `<<` as one token. Where a generic function type is the
+  // first type argument of a type name, `Array<<T>(x: T) => T>`, that token
+  // opens two lists, the type arguments and the function type's type
+  // parameters (tests/language/types-as-comments/
+  // generic-function-type-first-type-argument.ts has the forms that run). It is
+  // read that way only on the line of a type name that takes type arguments,
+  // and only where the head of a generic function type follows: the type
+  // parameters, their '>', a parenthesized parameter list and '=>'. Where a type
+  // is checked (an annotation of a variable, a parameter, a return type or a
+  // field, and the type parameters of a generic arrow function), every other
+  // '<<' is reported at the '<<', as before. An arrow function's own types are
+  // checked only once the source is read as an arrow function, and a '<<'
+  // that is not read can leave the '>' after it without a partner: the source
+  // is then an expression with that expression's error, as before too (the
+  // rows in arrowNotRead). One case is new: an arrow function whose type
+  // parameters hold a '<<' after a type name, where the
+  // '>' after it is followed by the arrow's own parameter list and '=>'
+  // (`<F = A << B>(x: F) => x`), is not read as an arrow function, because the
+  // look reads those as the head of that '<<' and the arrow's list stays open.
+  // It reports `Expected expression` at its '<' (the rows below). A type that
+  // is erased whole is not checked: `type F = Array<<T>>;` and
+  // `declare let d: A << B;` run. The same holds for the type parameters of a
+  // class, an interface and a type alias.
+  const notTypeSyntax = '"<<" is not valid type syntax';
+  const fn = "<T>(x: T) => T>";
+  // '<<' nested through the defaults of type parameters, none of them with a
+  // parameter list or '=>' after the type parameters.
+  const defaults = (depth: number): string => `${"A<<T = ".repeat(depth)}number${">".repeat(depth)}`;
+  const nested = (depth: number): string => {
+    let type = "T";
+    for (let i = 0; i < depth; i++) type = `Array<<T${i}>(x: ${type}) => T${i}>`;
+    return type;
+  };
+  const nestedInConstraints = (depth: number): string => {
+    let type = "string";
+    for (let i = 0; i < depth; i++) type = `Array<<T${i} extends ${type}>(x: T${i}) => T${i}>`;
+    return type;
+  };
+
+  // What stands before the '<<' is not a type name that takes type arguments.
+  const afterNoTypeName = [
+    { desc: "after a type query's name", source: `const x = 1; let a: typeof x<${fn} = 1;\n`, line: 1, column: 29 },
+    { desc: "after a member in a type query", source: `const x = { y: 1 }; let a: typeof x.y<${fn} = 1;\n`, line: 1, column: 38 },
+    { desc: "after keyof", source: `let a: keyof<${fn} = 1;\n`, line: 1, column: 13 },
+    { desc: "after readonly", source: `let a: readonly<${fn} = 1;\n`, line: 1, column: 16 },
+    { desc: "after a predefined type", source: `let a: string<${fn} = 1;\n`, line: 1, column: 14 },
+    { desc: "after in", source: `let a: in<${fn} = 1;\n`, line: 1, column: 10 },
+    { desc: "after this", source: `class C { m(): this<${fn} { return this; } }\n`, line: 1, column: 20 },
+    { desc: "after a literal type", source: `let a: 1<${fn} = 1;\n`, line: 1, column: 9 },
+    { desc: "after a member's name in an object type", source: `let a: { m<${fn}(): void } = { m() {} };\n`, line: 1, column: 11 },
+    { desc: "after a parenthesized type", source: `let a: (Array)<${fn} = [];\n`, line: 1, column: 15 },
+    { desc: "after a parenthesized type in a union", source: `let a: null | (Array)<${fn} = [];\n`, line: 1, column: 22 },
+    { desc: "after an array type", source: `let a: Array[]<${fn} = [];\n`, line: 1, column: 15 },
+    { desc: "after a closed type argument list", source: `let a: Array<string><${fn} = [];\n`, line: 1, column: 21 },
+    { desc: "at the start of a type", source: `let a: <${fn} = 1;\n`, line: 1, column: 8 },
+    { desc: "after a union's bar", source: `let a: string | <${fn} = 1;\n`, line: 1, column: 17 },
+    { desc: "on the line after the type name", source: `let a: Array\n<${fn} = [];\n`, line: 2, column: 1 },
+    {
+      desc: "on the line after a type name in a list",
+      source: `let a: Map<string, Array\n<${fn}> = new Map();\n`,
+      line: 2,
+      column: 1,
+    },
+  ];
+
+  // A type name stands before the '<<', and no generic function type's head
+  // follows it.
+  const withoutAHead = [
+    { desc: "a shift of two type names", source: "let a: A << B = 1;\n", column: 10 },
+    { desc: "a number for a type parameter's name", source: "let a: Array<<1>(x: number) => void> = [];\n", column: 13 },
+    { desc: "a union for a type parameter's name", source: "let a: Array<<T | U>(x: T) => T> = [];\n", column: 13 },
+    { desc: "a comma before the first type parameter", source: "let a: Array<<,>(x: number) => void> = [];\n", column: 13 },
+    { desc: "two commas after a type parameter", source: "let a: Array<<T,,>(x: T) => T> = [];\n", column: 13 },
+    { desc: "a third '<'", source: "let a: Array<<<T>(x: T) => T>> = [];\n", column: 13 },
+    { desc: "no parameter list", source: "let a: Array<<T>> = [];\n", column: 13 },
+    { desc: "a name where the parameter list starts", source: "let a: Array<<T>string> = [];\n", column: 13 },
+    { desc: "no '=>' after the parameter list", source: "let a: Array<<T>(x: T)> = [];\n", column: 13 },
+    { desc: "a ':' for the '=>'", source: "let a: Array<<T>(x: T): T> = [];\n", column: 13 },
+    { desc: "type parameters closed by '>>'", source: "let a: Array<<T>>(x: T) => T = [];\n", column: 13 },
+    { desc: "a '>>' after a constraint", source: "let a: Array<<T extends U>>(=> T) = [];\n", column: 13 },
+    { desc: "a name for the parameter list before '=>'", source: "let a: Array<<T>x => T> = [];\n", column: 13 },
+    { desc: "a parameter list that never closes", source: "let a: Array<<T>(x: T => T> = [];\n", column: 13 },
+    { desc: "32 '<<' in defaults, none of them opening a head", source: `let a: ${defaults(32)} = null;\n`, column: 9 },
+    { desc: "a '<<' without a head inside the head", source: "let a: Array<<T>(x: Array<<U>>) => T> = [];\n", column: 13 },
+    { desc: "the end of the file in the type parameters", source: "let a: Array<<T", column: 13 },
+    { desc: "a string that never ends in the parameter list", source: 'let a: Array<<T>(x: "abc) => T> = [];\n', column: 13 },
+    { desc: "a class field", source: "class Box { fns: A << B = 1; }\n", column: 20 },
+    { desc: "an arrow function's parameter", source: "const f = (a: A << B) => a;\n", column: 17 },
+  ];
+
+  // A head inside another's parameters or constraint is read to 32 deep. The
+  // 33rd is not, and the error at the outermost '<<' names the limit instead
+  // of the shift operator. (An arrow function's parameter that holds 33 does
+  // not get this message: the parenthesis is not known to be an arrow
+  // function's parameter list, so it reports `Expected ")" after expression`.)
+  // The look stops at the limit before it can know whether any of the heads
+  // is complete, so the message holds for 33 '<<' that open none as well.
+  const nestingLimit = '"<<" nests at most 32 deep at the start of a type argument list';
+  const beyondTheLimit = [
+    { desc: "33 '<<' in defaults, none of them opening a head", source: `let a: ${defaults(33)} = null;\n`, column: 9 },
+    { desc: "33 heads nested in parameters", source: `let a: ${nested(33)} | null = null;\n`, column: 13 },
+    { desc: "33 heads nested in constraints", source: `let a: ${nestedInConstraints(33)} | null = null;\n`, column: 13 },
+    { desc: "33 heads nested in a class field's type", source: `class Box { f: ${nested(33)} | null = null; }\n`, column: 21 },
+    { desc: "33 heads nested in a generic arrow function's constraint", source: `const f = <F extends ${nested(33)}>(x: F) => x;\n`, column: 27 },
+    { desc: "33 heads nested in a generic arrow function's default", source: `const f = <F = ${nested(33)}>(x: F) => x;\n`, column: 21 },
+    {
+      desc: "33 heads nested in an implemented interface's type arguments",
+      source: `interface I<F> { f?: F; } class A implements I<${nested(33)}> { f = undefined; }\n`,
+      column: 53,
+    },
+  ];
+
+  // The other places do not check the type: the look gives up at the 33rd
+  // head, the '<<' stays the shift it is, and each place reports what it
+  // reports for a '<<' it does not read (docs/type-annotations.md).
+  const leftAsAShiftAtTheLimit = [
+    {
+      desc: "an arrow function's parameter",
+      source: `const f = (a: ${nested(33)} | null) => null;\n`,
+      message: 'Expected ")" after expression',
+      column: 13,
+    },
+    {
+      desc: "an arrow function's return type",
+      source: `const f = (): ${nested(33)} | null => null;\n`,
+      message: "Expected expression",
+      column: 12,
+    },
+    {
+      desc: "a class's type parameters",
+      source: `class C<F extends ${nested(33)}> {}\n`,
+      message: 'Expected "{" before class body',
+      column: 30,
+    },
+    {
+      desc: "an extended class's type arguments",
+      source: `class Base<F> { f?: F; } class A extends Base<${nested(33)}> { }\n`,
+      message: 'Expected "{" before class body',
+      column: 58,
+    },
+    {
+      desc: "a method's type parameters",
+      source: `class C { m<F extends ${nested(33)}>() {} }\n`,
+      message: 'Expected "{" before method body',
+      column: 789,
+    },
+    {
+      desc: "an interface's type parameters",
+      source: `interface I<F extends ${nested(33)}> {}\n`,
+      message: 'Unexpected ">>" in type syntax',
+      column: 795,
+    },
+    {
+      desc: "an extended interface's type arguments",
+      source: `interface J<F> { f?: F; } interface I extends J<${nested(33)}> { }\n`,
+      message: 'Unexpected ">>" in type syntax',
+      column: 821,
+    },
+  ];
+  // A type that is erased whole and the type of an `as` or `satisfies`
+  // assertion report nothing for a '<<' they do not read, so 33 heads run
+  // there, as they do on a build without the limit: these are guards.
+  const runsBeyondTheLimit = [
+    `type Q<F extends ${nested(33)}> = F;`,
+    `declare let z: ${nested(33)};`,
+    `interface I { m: ${nested(33)} }`,
+    `const v = [] as ${nested(33)};`,
+    `const w = null satisfies ${nested(33)} | null;`,
+  ];
+
+  // A template's substitution is stepped over by the look for the head
+  // around it, so heads that each stand in a template in the head around
+  // them are counted from one again at each template (ADR 0289).
+  const nestedThroughTemplates = (depth: number): string => {
+    let type = "T";
+    for (let i = 0; i < depth; i++) type = `Array<<T${i}>(x: \`\${${type}}\`) => T${i}>`;
+    return type;
+  };
+
+  // A '<<' that is not read can leave the '>' after it without a partner.
+  // In an arrow function's own types the source is then not read as an arrow
+  // function, and the error is the one the same text has as an expression,
+  // not the '<<'. These are the same on a build without the change: guards.
+  const arrowNotRead = [
+    {
+      desc: "an arrow function's parameter type",
+      source: "const f = (a: Array<<T>>) => a;\n",
+      message: 'Expected ")" after expression',
+      column: 13,
+    },
+    {
+      desc: "an arrow function's return type",
+      source: "const f = (): Array<<T>> => [];\n",
+      message: "Expected expression",
+      column: 12,
+    },
+    {
+      desc: "a generic arrow function's constraint with no parameter list after the '<<'",
+      source: "const f = <F extends Array<<T>>>(x: F) => x;\n",
+      message: "Expected expression",
+      column: 11,
+    },
+  ];
+
+  // The look reads the '<<' of a generic arrow function's type parameters as
+  // the head of a function type when the arrow's own parameter list and '=>'
+  // follow the '>' after it, so the arrow's list stays open and the source is
+  // not read as an arrow function (ReadsGenericFunctionTypeHead and
+  // CollectGenericParameters): the error is at the arrow's '<'.
+  const arrowTypeParameters = [
+    {
+      desc: "a generic arrow function's default that holds a '<<' after a type name",
+      source: "const f = <F = A << B>(x: F) => x;\n",
+      message: "Expected expression",
+      column: 11,
+    },
+    {
+      desc: "a generic arrow function's constraint that holds a '<<' after a type name",
+      source: "const f = <X extends B << C>(x: X) => x;\n",
+      message: "Expected expression",
+      column: 11,
+    },
+  ];
+
+  // The name of a declaration and the names of its `extends` and `implements`
+  // lists take their type arguments from a '<' alone, and before the '{' of
+  // the body TypeScript rejects a '<<' after them too; the text after the head
+  // is what the list holds, so its errors are the ones any list has.
+  const otherErrors = [
+    {
+      desc: "an extended class's type arguments",
+      source: `class Base<F> { f?: F; } class A extends Base<${fn} { }\n`,
+      message: 'Expected "{" before class body',
+      column: 46,
+    },
+    {
+      desc: "an implemented interface's type arguments",
+      source: `interface I<F> { f?: F; } class A implements I<${fn} { f = undefined; }\n`,
+      message: 'Expected "," or "{" after implemented interface',
+      column: 47,
+    },
+    {
+      desc: "an extended interface's type arguments",
+      source: `interface J<F> { f?: F; } interface I extends J<${fn} { }\n`,
+      message: 'Unexpected ">" in type syntax',
+      column: 51,
+    },
+    // TypeScript 5.9.3 accepts both of these: it reads the '<<' by its rule
+    // for the type arguments of a call when a ',' or a line break follows the
+    // list. GocciaScript reads it as it does before the '{' of the body, which
+    // TypeScript rejects (docs/type-annotations.md).
+    {
+      desc: "an implemented interface's type arguments, a ',' after the list",
+      source: `interface I<F> { f?: F; } interface J { } class A implements I<${fn}, J { }\n`,
+      message: 'Expected "," or "{" after implemented interface',
+      column: 63,
+    },
+    {
+      desc: "an implemented interface's type arguments, a line break after the list",
+      source: `interface I<F> { f?: F; } class A implements I<${fn}\n{ }\n`,
+      message: 'Expected "," or "{" after implemented interface',
+      column: 47,
+    },
+    {
+      desc: "an interface's type parameters",
+      source: `interface I<${fn} { }\n`,
+      message: 'Unexpected ">" in type syntax',
+      column: 15,
+    },
+    {
+      desc: "a declared class's implemented interface",
+      source: `declare class A implements I<${fn} { }\n`,
+      message: 'Unexpected ">" in type syntax',
+      column: 32,
+    },
+    {
+      desc: "a declared namespace's name",
+      source: `declare namespace N<${fn} { }\n`,
+      message: 'Unexpected ">" in type syntax',
+      column: 23,
+    },
+    {
+      desc: "a type argument list that never closes after the head",
+      source: "let a: Array<<T>(x: T) => T = [];\n",
+      message: 'Unclosed "<<" in type syntax',
+      column: 13,
+    },
+    {
+      desc: "a statement inside the list after the head",
+      source: "let a: Array<<T>(x: T) => T; n++;> = [];\n",
+      message: 'Unexpected ";" in type syntax',
+      column: 28,
+    },
+  ];
+
+  // The type arguments of a call, of `new`, of a tagged template and of an
+  // instantiation expression are not read this way ("Type Annotations" in
+  // docs/type-annotations.md): there the '<<' is still the shift operator.
+  const callSites = [
+    {
+      desc: "a call's type arguments",
+      source: `const id = <F,>(f: F): F => f; console.log(id<${fn}((x) => x)(3));\n`,
+      message: "An arrow function or yield expression must be parenthesized to be an operand",
+      column: 50,
+    },
+    {
+      desc: "a constructor's type arguments",
+      source: `class Box<F> { f?: F; } console.log(typeof new Box<${fn}());\n`,
+      message: "Expected expression",
+      column: 68,
+    },
+    {
+      desc: "a tagged template's type arguments",
+      source: "const tag = <F,>(s: TemplateStringsArray): number => s.length; console.log(tag<" + fn + "`a`);\n",
+      message: "An arrow function or yield expression must be parenthesized to be an operand",
+      column: 83,
+    },
+    {
+      desc: "an instantiation expression",
+      source: `const id = <F,>(f: F): F => f; const g = id<${fn}; console.log(typeof g);\n`,
+      message: "Expected expression",
+      column: 60,
+    },
+  ];
+
+  // Source in which '<<' shifts, beside the forms a type scanner looks at
+  // before it knows whether it reads a type: a conditional's parenthesized
+  // consequent, which may be an arrow function's parameters, with a ':' that
+  // may start its return type.
+  const shifts = [
+    { desc: "a shift", source: "const a = 1, b = 3; console.log(a << b);\n", output: "8\n" },
+    { desc: "a shift assignment", source: "let a = 1; const b = 3; a <<= b; console.log(a);\n", output: "8\n" },
+    {
+      desc: "a shift compared in a call's argument",
+      source: "const f = (v) => v; const a = 1, b = 3, c = 2; console.log(f(a << b > c));\n",
+      output: "true\n",
+    },
+    { desc: "a shift after '<'", source: "const x = 1, y = 2, z = 3; console.log(x < y << z);\n", output: "true\n" },
+    {
+      desc: "a shift after a conditional's parenthesized consequent",
+      source: "const c = true, a = 1, d = 2, e = 3; console.log(c ? (a) : d << e);\n",
+      output: "1\n",
+    },
+    {
+      desc: "a shift compared with a parenthesized operand",
+      source: "const c = false, a = 1, d = 2, e = 3, f = 4; console.log(c ? (a) : d << e > (f));\n",
+      output: "true\n",
+    },
+    {
+      desc: "a shift compared by '>=' with a parenthesized operand",
+      source: "const c = false, a = 1, d = 2, e = 3, f = 4; console.log(c ? (a) : d << e >= (f));\n",
+      output: "true\n",
+    },
+    {
+      desc: "a shift compared with a parenthesized operand that starts with a regular expression",
+      source: 'const c = false, a = 1, d = 2, e = 3; console.log(c ? (a) : d << e > (/x/.test("y") ? 5 : 6));\n',
+      output: "true\n",
+    },
+    {
+      desc: "a shift compared with a call",
+      source: "const c = false, a = 1, d = 2, e = 3; const f = (x) => x; console.log(c ? (a) : d << e > f(2));\n",
+      output: "true\n",
+    },
+    {
+      desc: "a shift before a comma and a comparison with a parenthesized operand",
+      source: "const c = false, a = 1, d = 2, e = 3, g = 5; console.log([c ? (a) : d << e, g > (e)].length);\n",
+      output: "2\n",
+    },
+    {
+      desc: "a shift in a nested conditional",
+      source: "const c = false, a = 1, d = 2, e = 3; console.log(c ? (a) : c ? (d) : d << e);\n",
+      output: "16\n",
+    },
+    {
+      desc: "a shift in an arrow function's body after a conditional",
+      source: "const c = false, a = 1, d = 2; const f = c ? (a) : (x) => x << d; console.log(f(1));\n",
+      output: "4\n",
+    },
+    {
+      desc: "a member shifted",
+      source: "const c = false, a = 1, o = { p: 2 }, e = 3; console.log(c ? (a) : o.p << e > (a));\n",
+      output: "true\n",
+    },
+    {
+      desc: "a call's result shifted",
+      source: "const c = false, a = 1, e = 3; const g = () => 2; console.log(c ? (a) : g() << e > (a));\n",
+      output: "true\n",
+    },
+    {
+      desc: "a shift in an object literal's value",
+      source: "const a = 1, b = 3; const o = { k: a << b > (a) }; console.log(o.k);\n",
+      output: "true\n",
+    },
+    {
+      desc: "a shift after a case's parenthesized test",
+      source: "const a = 1, b = 3; let r = 0; switch (8) { case (a) << b: r = 1; } console.log(r);\n",
+      output: "1\n",
+    },
+  ];
+  const tmp = mkdtemp("goccia-first-type-argument-");
+  try {
+    const typeScript = (source: string): string[] => {
+      const path = join(tmp, "case.ts");
+      writeFileSync(path, source);
+      return [path];
+    };
+
+    for (const { desc, source, line, column } of afterNoTypeName)
+      assertSyntaxError("", `'<<' ${desc}`, typeScript(source), { messageIncludes: notTypeSyntax, line, column });
+    for (const { desc, source, column } of withoutAHead)
+      assertSyntaxError("", `'<<' without a head: ${desc}`, typeScript(source),
+        { messageIncludes: notTypeSyntax, line: 1, column });
+    for (const { desc, source, column } of beyondTheLimit)
+      assertSyntaxError("", `'<<' ${desc}`, typeScript(source), { messageIncludes: nestingLimit, line: 1, column });
+    for (const { desc, source, message, column } of leftAsAShiftAtTheLimit)
+      assertSyntaxError("", `33 nested heads in ${desc}`, typeScript(source), { messageIncludes: message, line: 1, column });
+    assertSyntaxError("", "33 nested heads in a function signature skipped under warnings",
+      ["--warning-unsupported-features", ...typeScript(`function g(a: ${nested(33)}): void;\n`)],
+      { messageIncludes: 'Unexpected ">" in type syntax', line: 1, column: 25 });
+    assertSyntaxError("", "33 nested heads in a function declaration's type parameters",
+      ["--compat-function", ...typeScript(`function g<F extends ${nested(33)}>(x: F) { return x; }\n`)],
+      { messageIncludes: 'Expected "{" before function body', line: 1, column: 788 });
+    assertSyntaxError("", "33 nested heads in the type parameters of a function signature skipped under warnings",
+      ["--warning-unsupported-features", ...typeScript(`function g<F extends ${nested(33)}>(x: F): void;\n`)],
+      { messageIncludes: "Expected expression", line: 1, column: 788 });
+    // Every bracket of this parameter's type has its partner, so the source is
+    // read as an arrow function and the '<<' is reported (a guard).
+    assertSyntaxError("", "'<<' between two names in an arrow function's parameter type",
+      typeScript("const f = (a: A << B) => a;\n"), { messageIncludes: notTypeSyntax, line: 1, column: 17 });
+    for (const { desc, source, message, column } of [
+      ...arrowNotRead, ...arrowTypeParameters, ...otherErrors, ...callSites,
+    ])
+      assertSyntaxError("", `'<<' in ${desc}`, typeScript(source), { messageIncludes: message, line: 1, column });
+
+    // Under ASI the line break ends the type at the name, and the '<<' starts
+    // the next statement.
+    assertSyntaxError("", "'<<' on the line after the type name under ASI",
+      ["--compat-asi", ...typeScript(`let a: Array\n<${fn} = [];\n`)],
+      { messageIncludes: "Expected expression", line: 2, column: 1 });
+
+    const expectOutput = (label: string, stdin: string, args: string[], output: string, timeout?: number): void => {
+      const res = runLoaderJson(stdin, args, { timeout });
+      if (res.exitCode !== 0 || res.json.ok !== true)
+        throw new Error(`${label}: should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error)}`);
+      if (normalizeLineEndings(res.json.output) !== output)
+        throw new Error(`${label}: expected ${JSON.stringify(output)}, got ${JSON.stringify(res.json.output)}`);
+    };
+    for (const { desc, source, output } of shifts)
+      for (const { where, stdin, args } of sourceInputs(tmp, source))
+        expectOutput(`${desc} (${where})`, stdin, args, output);
+
+    // An arrow function is no operand of '>', so the one source that would
+    // read both ways is invalid as an expression too.
+    for (const { where, stdin, args } of sourceInputs(tmp,
+      "const c = false, a = 1, d = 2, e = 3; console.log(c ? (a) : d << e > (x) => x);\n"))
+      assertSyntaxError(stdin, `an arrow function after a shift and '>' (${where})`, args, {
+        messageIncludes: "An arrow function or yield expression must be parenthesized to be an operand",
+        line: 1,
+        column: 70,
+      });
+
+    // 32 heads, one inside the other, are read, each of them once: reading a
+    // head again from every head around it would not end in this time.
+    for (const type of [nested(32), nestedInConstraints(32)])
+      expectOutput("32 nested heads", "", typeScript(`let a: ${type} | null = null; console.log(a);\n`), "null\n",
+        20000);
+    expectOutput("33 heads, each in a template in the head around it", "",
+      typeScript(`let v: ${nestedThroughTemplates(33)} | null = null; console.log(v);\n`), "null\n");
+    for (const source of runsBeyondTheLimit)
+      expectOutput(`33 nested heads where no type is checked (${source.slice(0, 22)})`, "",
+        typeScript(`${source} console.log("ran");\n`), "ran\n");
+
+    // A template in a head's default is stepped by the scanner that asked for
+    // the head, not by the look for it. A look that read the template too
+    // would read the templates inside a head without '=>' twice, once in the
+    // look and once after it, and the work would double at each of these 24
+    // levels: that took 40 s, so the timeout is what such a regression fails.
+    const templateNest = (depth: number, afterTypeParameters: string): string => {
+      let type = "string";
+      for (let i = 0; i < depth; i++) type = `\`\${A<<T = ${type}${afterTypeParameters}}\``;
+      return type;
+    };
+    assertSyntaxError("", "'<<' without a head in each of 24 nested templates",
+      typeScript(`let a: ${templateNest(24, ">(x: T) oops>")} = null;\n`),
+      { messageIncludes: notTypeSyntax, line: 1, column: 12, timeout: 20000 });
+    expectOutput("a head in each of 24 nested templates", "",
+      typeScript(`let a: ${templateNest(24, ">(x: T) => T>")} | null = null; console.log(a);\n`), "null\n", 20000);
+
+    // goccia:ast reads the ranges of an erased alias again, from its tokens,
+    // and decides each '<<' there once. Heads nested through their parameter
+    // lists, each inside the parameters of the one before, put one '<<' in
+    // every parameter group of the others: a read that scanned the group again
+    // for each of them took 10 s at this depth, and its time grew with the
+    // square of the size, so the timeout is what such a regression fails.
+    const astPath = join(tmp, "nested-parameter-lists.js");
+    const parameterNest = `type F = ${"A<<T>(x: ".repeat(16000)}T${") => T>".repeat(16000)};\n`;
+    writeFileSync(astPath,
+      `import { parse } from "goccia:ast";\n` +
+      `const tree = parse(${JSON.stringify(parameterNest)}, { fileName: "t.ts", expressions: true });\n` +
+      `console.log("parsed", tree.root.children.length);\n`);
+    expectOutput("16,000 heads nested through their parameter lists, read by goccia:ast", "",
+      ["--experimental-ast", astPath], "parsed 1\n", 5000);
+
+    // A function's signature skipped under --warning-unsupported-features
+    // reads the same lists; the signatures that hold a head are in
+    // tests/language/types-as-comments/unsupported-function-annotations/
+    // generic-function-type-first-type-argument.ts. Such a signature is skipped unchecked, so a '<<' without a head stays in
+    // it, and the skip reads what the look for a head read as if nothing had:
+    // a '>=' the look split to close the type parameters is whole again, a
+    // '/' it read as the start of a regular expression divides again, and a
+    // string that never ends is reported where the skip meets it.
+    for (const parameters of ["a: A<<U>= 1", 'a: A<<T = /x>/.test("x>") ? 1 : 2', "a: A<<T = b / (c / 2)"])
+      expectOutput(`a skipped function signature with a '<<' that opens no head (${parameters})`, "",
+        ["--warning-unsupported-features",
+          ...typeScript(`function f(${parameters}) { return 1; }\nconsole.log("after");\n`)],
+        "after\n");
+    assertSyntaxError("", "a string that never ends in a skipped function signature, after a '<<'",
+      ["--warning-unsupported-features",
+        ...typeScript('function f<X = A<<T>(x: "abc) { return 1; }\nconsole.log("after");\n')],
+      { messageIncludes: "String literals cannot contain unescaped line terminators", line: 1, column: 44 });
+
+    // An exported declaration that is erased whole reads the same lists (the
+    // ones that are not exported are in tests/language/types-as-comments/
+    // generic-function-type-first-type-argument-erased-declarations.ts).
+    for (const declaration of [
+      `type F = Array<${fn};`,
+      `interface H { fns: Array<${fn}; same(fns: Array<${fn}): Array<${fn}; }`,
+      `declare const d: Map<string, Array<${fn}>;`,
+      `declare function g(fns: Array<${fn}): Array<${fn};`,
+      `declare class C { fns: Array<${fn}; }`,
+    ])
+      expectOutput(`an exported declaration (${declaration})`, "",
+        typeScript(`export ${declaration}\nconsole.log("after");\n`), "after\n");
+  } finally {
+    clean(tmp);
+  }
+}
+
 // -- Line break before is, as and satisfies --------------------------------------
 
 console.log("Line break before is, as and satisfies...");
