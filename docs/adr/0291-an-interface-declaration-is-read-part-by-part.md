@@ -108,7 +108,11 @@ though TypeScript's checker reports it (TS1099), and so is code inside a list
   `interface I extends J<<T>(x: T) => T>, K {}`, or the same head with a line break before its body, and here the
   `<<` is a `SyntaxError`, as before this decision
   ([#3073](https://github.com/frostney/GocciaScript/issues/3073) asks for it in a class's lists).
-- TypeScript's parser refuses a word reserved in strict code that is written with an escape, such as an escaped
-  `implements`, as an entry (TS1260). Here it is a name, as it is in an ambient declaration's name.
-- Every token of the head is read once, so the skip still takes time in proportion to the declaration's length.
+- TypeScript 5.9.3 reads `implements` after `extends`, or after a `,` of the list, as its own heritage keyword.
+  Written with an escape there it is TS1260 to its parser. Written plainly, its parser reads an empty list or a
+  trailing comma and then an `implements` clause, and its checker refuses those (TS1097 or TS1009, with TS1176). Here
+  `implements` is a name in both spellings, as it is in an ambient declaration's name. The other words reserved only
+  in strict code (`let`, `static`, `yield`) are names here and to TypeScript's parser, with or without an escape; its
+  checker reports them in strict code (TS1212, TS1214).
+- The head is read in one pass, so the skip still takes time in proportion to the declaration's length.
 - For a complete interface, the empty statement the compiler receives and what `goccia:ast` reports are unchanged.

@@ -11494,12 +11494,13 @@ end;
 // `for (;;)`) is read identically. Raises a SyntaxError at the first token
 // that does not fit so code after `implements` is never silently erased.
 // SkipInterfaceDeclaration reads an interface's `extends` list with the same
-// grammar and messages, but steps over its type arguments unchecked and takes
-// the names an ambient declaration takes. SkipAmbientClass does not read an
-// ambient class's `implements` clause: it steps over the tokens to the next
-// '{' or ';' without asking for names, so a statement after an ambient class
-// with no body is erased (#3108). See the comment there before changing the
-// grammar of one of them.
+// grammar and messages worded alike ("extended interface" for "implemented
+// interface"), but steps over its type arguments unchecked and takes the names
+// an ambient declaration takes. SkipAmbientClass does not read an ambient
+// class's `implements` clause: it steps over the tokens to the next '{' or ';'
+// without asking for names, so a statement after an ambient class with no body
+// is erased (#3108). See the comment there before changing the grammar of one
+// of them.
 function TGocciaParser.CollectImplementsClause: string;
 var
   Buffer: TStringBuffer;
@@ -19169,8 +19170,8 @@ end;
 // `interface Box extends Base<{ id: string }>`, is therefore not taken for the
 // body. Template literal types are skipped whole: the '}' that closes a
 // substitution would otherwise count as a brace (see SkipTemplateLiteral).
-// Every token of the head is read once, so the skip takes time in proportion
-// to the declaration's length.
+// The head is read in one pass, so the skip takes time in proportion to the
+// declaration's length.
 //
 // No expression starts where the head reads a token, after the name, an entry
 // or a list, so each read takes the Div goal: a '/' there is a punctuator and
@@ -19654,8 +19655,8 @@ begin
       SkipAmbientClassExtendsExpression;
 
     // Remaining heritage clauses (`implements ...`) up to the body's `{`, or
-    // for a named class a `;`. The tokens are stepped over bracket by bracket
-    // and not read name by name, as a class's `implements` list
+    // for a class declaration a `;`. The tokens are stepped over bracket by
+    // bracket and not read name by name, as a class's `implements` list
     // (CollectImplementsClause) and an interface's `extends` list
     // (SkipInterfaceDeclaration) are, so the walk does not stop where the head
     // ends: with no body it erases the statements up to the next `{` or `;`

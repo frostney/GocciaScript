@@ -469,7 +469,7 @@ describe("where an interface declaration stands", () => {
     expect(afterAmbientWords).toBe(1);
   });
 
-  test("in the block of a declare namespace or a declare module, skipped with the block", () => {
+  test("in the block of a declare namespace, a declare module or declare global, skipped with the block", () => {
     expect(afterAmbientBlocks).toBe(3);
   });
 });
