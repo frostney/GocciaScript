@@ -3920,16 +3920,18 @@ console.log("A type-only export is read as an export form...");
 {
   // `export type { A }`, `export type { A } from "m"`, `export type * from "m"`
   // and `export type * as ns from "m"` are read as the value exports they look
-  // like and then erased, so they bind and load nothing. What a value export
-  // refuses, a type-only export refuses with the same message at the same
-  // token. Before, the statement was skipped to its `;`, and whatever stood
-  // before that was erased with it. Each refused case is run a second time as
-  // the value export it is without ` type`, unless `valueForm` says it has
-  // none.
+  // like and then erased, so they bind and load nothing. A fault in the form
+  // of one is refused as in the value export, with the same message at the
+  // same token. Before, the statement was skipped to its `;`, and whatever
+  // stood before that was erased with it. Each refused case is run a second
+  // time as the value export it is without ` type`, unless `valueForm` says
+  // it has none.
   // The forms that run are in tests/language/asi/
   // type-only-export-line-breaks.ts, type-only-export-ends.ts and
   // type-only-export-names.js and, without ASI, in tests/language/
-  // types-as-comments/type-only-exports.ts and import-export-type.js.
+  // types-as-comments/type-only-exports.ts and import-export-type.js. Only a
+  // case that is refused for its missing `;` is run here under ASI too, to
+  // show what the same source does there.
   const afterExport = 'Expected ";" after export declaration';
   const afterReExport = 'Expected ";" after re-export declaration';
   const exportName = "Expected export name";
@@ -4236,9 +4238,11 @@ console.log("A type-only export is read as an export form...");
     },
     // Import attributes that are not ones. A type-only export loads nothing,
     // so its attributes are read for their shape alone: a key the loader does
-    // not read is not refused (tests/language/types-as-comments/
-    // type-only-exports.ts), but a key that is no IdentifierName or string
-    // is, as a value export's is.
+    // not read is not refused, and neither is a key written twice
+    // (tests/language/types-as-comments/type-only-exports.ts), but a key that
+    // is no IdentifierName or string is, as a value export's is. The last two
+    // cases are where that ends: a value export's key is held to what the
+    // loader reads and is written once.
     {
       desc: "with before a semicolon",
       source: `export type * from "./x.js" with;\n${after}`,
@@ -4296,6 +4300,22 @@ console.log("A type-only export is read as an export form...");
       line: 1,
       column: 36,
     },
+    {
+      desc: "a key the loader does not read after a value export's module path",
+      source: `export * from "./x.js" with { "resolution-mode": "import" };\n${after}`,
+      message: 'Unsupported import attribute "resolution-mode"',
+      line: 1,
+      column: 31,
+      valueForm: false,
+    },
+    {
+      desc: "an import attribute written twice after a value export's module path",
+      source: `export { A } from "./x.json" with { type: "json", type: "json" };\n${after}`,
+      message: 'Duplicate import attribute "type"',
+      line: 1,
+      column: 51,
+      valueForm: false,
+    },
     // `type` written with an escape is not the keyword, before a list or a
     // wildcard as before an alias's name: `export` then has nothing to export.
     {
@@ -4317,14 +4337,23 @@ console.log("A type-only export is read as an export form...");
   ];
 
   // Refused without ASI only: the statement has no `;` and the next token is
-  // on a later line. Under ASI each of these runs.
-  const needsSemicolon: Refused[] = [
+  // on a later line. Under ASI the export ends at that line break and what
+  // follows it is a statement of its own, so each case says in `underAsi`
+  // what it does there. All but the last run and print `output`. The last is
+  // refused for another reason: its `assert` is then an identifier with `{`
+  // on its line and no `;` between the two.
+  type NeedsSemicolon = Refused & {
+    underAsi: { output: string } | { message: string; line: number; column: number };
+  };
+
+  const needsSemicolon: NeedsSemicolon[] = [
     {
       desc: "a statement on the line after a specifier list",
       source: `type A = 1;\nexport type { A }\n${after}`,
       message: afterExport,
       line: 3,
       column: 1,
+      underAsi: { output: "after\n" },
     },
     {
       desc: "a statement on the line after a specifier list's module path",
@@ -4332,6 +4361,7 @@ console.log("A type-only export is read as an export form...");
       message: afterReExport,
       line: 2,
       column: 1,
+      underAsi: { output: "after\n" },
     },
     {
       desc: "a statement on the line after a wildcard's module path",
@@ -4339,6 +4369,7 @@ console.log("A type-only export is read as an export form...");
       message: afterReExport,
       line: 2,
       column: 1,
+      underAsi: { output: "after\n" },
     },
     {
       desc: "a statement on the line after a named wildcard's module path",
@@ -4346,6 +4377,7 @@ console.log("A type-only export is read as an export form...");
       message: afterReExport,
       line: 2,
       column: 1,
+      underAsi: { output: "after\n" },
     },
     {
       desc: "a statement after a specifier list that starts on the line after export type",
@@ -4353,6 +4385,7 @@ console.log("A type-only export is read as an export form...");
       message: afterExport,
       line: 4,
       column: 1,
+      underAsi: { output: "after\n" },
     },
     {
       desc: "a statement after a wildcard that starts on the line after export type",
@@ -4360,6 +4393,7 @@ console.log("A type-only export is read as an export form...");
       message: afterReExport,
       line: 3,
       column: 1,
+      underAsi: { output: "after\n" },
     },
     {
       desc: "a statement after a named wildcard that starts on the line after export type",
@@ -4367,6 +4401,7 @@ console.log("A type-only export is read as an export form...");
       message: afterReExport,
       line: 3,
       column: 1,
+      underAsi: { output: "after\n" },
     },
     {
       desc: "a call after a comment that holds a line break",
@@ -4374,6 +4409,7 @@ console.log("A type-only export is read as an export form...");
       message: afterExport,
       line: 4,
       column: 6,
+      underAsi: { output: "n = 1\n" },
     },
     {
       desc: "assert and its braces on the line after a module path",
@@ -4381,6 +4417,7 @@ console.log("A type-only export is read as an export form...");
       message: afterReExport,
       line: 2,
       column: 1,
+      underAsi: { message: 'Expected ";" between expressions', line: 2, column: 8 },
     },
   ];
 
@@ -4394,41 +4431,22 @@ console.log("A type-only export is read as an export form...");
     };
   };
 
-  // Under ASI the list or the wildcard may start on the line after
-  // `export type`, as in TypeScript. Import attributes may start on the line
-  // after the module path, as a value re-export's may: ES2026 §16.2.3 has no
-  // line break rule before `with`. TypeScript reads a `with` statement there.
-  const runsUnderAsi = [
-    { desc: "a specifier list on the line after export type", source: `type A = 1;\nexport type\n{ A }\n${after}` },
-    { desc: "a wildcard on the line after export type", source: `export type\n* from "./x.js"\n${after}` },
-    { desc: "a named wildcard on the line after export type", source: `export type\n* as ns from "./x.js"\n${after}` },
-    {
-      desc: "import attributes on the line after a type-only export's module path",
-      source: `export type { A } from "./x.json"\nwith { type: "json" };\n${after}`,
-    },
-  ];
-
-  // Erased with and without ASI, as before: each statement ends in a `;` or
-  // is the last of the file.
-  const runs = [
-    { desc: "a specifier list", source: `type A = 1;\nexport type { A };\n${after}`, output: "after\n" },
-    { desc: "a re-exported specifier list", source: `export type { A } from "./x.js";\n${after}`, output: "after\n" },
-    { desc: "a wildcard", source: `export type * from "./x.js";\n${after}`, output: "after\n" },
-    { desc: "a named wildcard", source: `export type * as ns from "./x.js";\n${after}`, output: "after\n" },
-    { desc: "a specifier list as the last tokens of the file", source: 'console.log("before");\nexport type { A }', output: "before\n" },
-    {
-      desc: "a wildcard and its module path as the last tokens of the file",
-      source: 'console.log("before");\nexport type * from "./x.js"',
-      output: "before\n",
-    },
-  ];
-
   const tmp = mkdtemp("goccia-type-only-export-");
   try {
     const assertRefused = (label: string, flags: string[], source: string, message: string, line: number, column: number) => {
       for (const { where, stdin, args } of sourceInputs(tmp, source))
         assertSyntaxError(stdin, `${label} (${where}, ${flags.join(" ") || "no flags"})`,
           [...flags, ...args], { messageIncludes: message, line, column });
+    };
+    // A refused case, and the value export it is without ` type`, which is
+    // refused with the same message at the same token.
+    const assertRefusedAsBoth = (flags: string[], refusedCase: Refused) => {
+      const { desc, source, message, line, column, valueForm } = refusedCase;
+      assertRefused(desc, flags, source, message, line, column);
+      if (valueForm !== false) {
+        const value = asValueExport(refusedCase);
+        assertRefused(`${desc}, as a value export`, flags, value.source, message, line, value.column);
+      }
     };
     const assertRuns = (label: string, flags: string[], source: string, output: string) => {
       for (const { where, stdin, args } of sourceInputs(tmp, source)) {
@@ -4441,26 +4459,14 @@ console.log("A type-only export is read as an export form...");
       }
     };
 
-    for (const { cases, modes } of [
-      { cases: refused, modes: [[], ["--compat-asi"]] },
-      { cases: needsSemicolon, modes: [[]] },
-    ])
-      for (const flags of modes)
-        for (const refusedCase of cases) {
-          const { desc, source, message, line, column, valueForm } = refusedCase;
-          assertRefused(desc, flags, source, message, line, column);
-          if (valueForm !== false) {
-            const value = asValueExport(refusedCase);
-            assertRefused(`${desc}, as a value export`, flags, value.source, message, line, value.column);
-          }
-        }
-
-    for (const { desc, source } of runsUnderAsi)
-      assertRuns(desc, ["--compat-asi"], source, "after\n");
-
     for (const flags of [[], ["--compat-asi"]])
-      for (const { desc, source, output } of runs)
-        assertRuns(desc, flags, source, output);
+      for (const refusedCase of refused) assertRefusedAsBoth(flags, refusedCase);
+
+    for (const { underAsi, ...refusedCase } of needsSemicolon) {
+      assertRefusedAsBoth([], refusedCase);
+      if ("output" in underAsi) assertRuns(refusedCase.desc, ["--compat-asi"], refusedCase.source, underAsi.output);
+      else assertRefusedAsBoth(["--compat-asi"], { ...refusedCase, ...underAsi });
+    }
   } finally {
     clean(tmp);
   }

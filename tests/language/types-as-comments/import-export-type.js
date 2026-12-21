@@ -73,6 +73,18 @@ test("a module's type-only exports are not among the names it exports", () => {
   expect(Object.keys(typeOnlyExports)).toEqual(["kept"]);
 });
 
+test("a type-only specifier list with no semicolon may be the last statement of a module", async () => {
+  const namespace = await import("./helpers/type-only-export-list-ends-file.ts");
+
+  expect(Object.keys(namespace)).toEqual(["kept"]);
+});
+
+test("a type-only wildcard with no semicolon may be the last statement of a module", async () => {
+  const namespace = await import("./helpers/type-only-export-wildcard-ends-file.ts");
+
+  expect(Object.keys(namespace)).toEqual(["kept"]);
+});
+
 test("type declarations in a block or a switch case bind nothing", () => {
   {
     type InBlock = number;

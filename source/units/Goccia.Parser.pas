@@ -10840,12 +10840,13 @@ var
 
   // The attributes after a re-export's module path. ATypeOnly marks those of
   // a type-only export, which loads nothing: they are read for their shape
-  // alone, so a key the loader does not read is not refused. TypeScript
-  // writes `with { "resolution-mode": "import" }` there, and on the module
-  // path's line it still reads `assert`, the word `with` replaced, before the
-  // same braces. After `assert` a `/` divides, so the token after it is
-  // scanned under the division goal, where it cannot raise an
-  // unterminated-regex error.
+  // alone, so a key the loader does not read is not refused, and neither is
+  // a key written twice. TypeScript writes
+  // `with { "resolution-mode": "import" }` there, and on the module path's
+  // line it still reads `assert`, the word `with` replaced, before the same
+  // braces. After `assert` a `/` divides, so the token after it is scanned
+  // under the division goal, where it cannot raise an unterminated-regex
+  // error.
   function ParseReExportAttributeTypeIfPresent(
     const ATypeOnly: Boolean): string;
   var
@@ -10881,12 +10882,18 @@ var
         'Import attribute values must be string literals');
       RecordImportAttribute(AttributeKeyToken, AttributeValueToken);
       // ES2026 §16.2.2 AttributeKey: an IdentifierName or a string. A
-      // type-only export's key of that shape is not held to what the loader
-      // reads; any other key is refused as a value export's is.
+      // type-only export's key of that shape is held neither to what the
+      // loader reads nor to being written once (ES2026 §16.2.2.1): both
+      // rules are about the attributes of a module request, and a type-only
+      // export requests no module. So `with { type: "json", type: "json" }`
+      // is accepted there, as TypeScript's parser accepts it; its checker
+      // reports every type-only export whose attributes are not one
+      // `resolution-mode` key. Any other key is refused as a value export's
+      // is.
       if not (ATypeOnly and ((AttributeKeyToken.TokenType = gttString) or
          IsIdentifierNameToken(AttributeKeyToken.TokenType))) then
       begin
-        // ES2026 16.2.1.1: WithClauseToAttributes may not list a key twice
+        // ES2026 §16.2.2.1: WithClauseToAttributes may not list a key twice
         if (AttributeKey = KEYWORD_TYPE) and SeenTypeAttribute then
           raise TGocciaSyntaxError.Create(
             Format('Duplicate import attribute "%s"', [AttributeKey]),

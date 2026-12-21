@@ -3,6 +3,7 @@
 **Date:** 2026-12-21
 **Area:** `parser`, `types as comments`, `modules`
 **Related:** [#3066](https://github.com/frostney/GocciaScript/issues/3066),
+[#3070](https://github.com/frostney/GocciaScript/issues/3070),
 [ADR 0161](0161-goccia-ast-reports-type-level-declarations-by-kind.md),
 [ADR 0168](0168-goccia-ast-reports-the-children-of-type-only-module-statements.md),
 [ADR 0224](0224-a-nested-type-only-import-or-export-is-a-syntaxerror.md),
@@ -33,26 +34,32 @@ attributes and the rules for the end of a statement: the grammar the value expor
 **An `export type` list or wildcard is read by the statements that read a value export.** `export type` before a `{`
 or a `*` goes on into the same code as `export` before one: the list, the wildcard and its `as` name, the `from`
 clause, the import attributes and the end of the statement (ES2026 §16.2.3). So it goes on across a line break
-wherever a value export does, and what a value export refuses, a type-only export refuses with the same message at
-the same token: `export type { A } f();` is `Expected ";" after export declaration`, as `export { a } f();` is.
+wherever a value export does, and outside the three places below, what a value export refuses, a type-only export
+refuses with the same message at the same token: `export type { A } f();` is
+`Expected ";" after export declaration`, as `export { a } f();` is.
 
 **What comes of it is what the skip left.** The statement is still the empty statement of ADR 0161, tagged as an
 export or a re-export, with the ranges of ADR 0168 read back from its tokens. The compiler receives the same node and
 `goccia:ast` reports the same tree. It exports no name, looks none up and loads no module.
 
-**Three rules of a value export do not apply, because nothing is bound or loaded:**
+**In three places a value export's rules do not apply, because nothing is bound or loaded:**
 
 - **The names are types.** Each is read as a name written with the `type` modifier is, so the checks on a binding do
   not run: a name may be exported twice, a string may be a local name without a module to come from, and a name with
   no declaration is not looked up.
 - **An attribute is read for its shape.** A key that is a name or a string (ES2026 §16.2.2 AttributeKey) is not held
   to the keys the loader reads, so `with { "resolution-mode": "import" }`, which TypeScript writes there, is accepted.
-  A value that is not a string, or a key of another shape, is refused as in a value export.
+  Nor is it held to being written once: `with { type: "json", type: "json" }` is accepted, where a value export is
+  `Duplicate import attribute "type"`. That rule (ES2026 §16.2.2.1) is about the attributes a module request carries,
+  and a type-only export requests no module. TypeScript 5.9.3 decides it the same way: its parser accepts a repeated
+  key in any export, and its checker reports one only as it reports every type-only export whose attributes are not
+  one `resolution-mode` key. A value that is not a string, or a key of another shape, is refused as in a value export.
 - **`assert` before braces on the line of the module path is read as `with` is.** TypeScript 5.9.3 still accepts
   `assert { "resolution-mode": "import" }` after a type-only export, and the skip erased it. A value export has no
   `assert` clause, and on the next line `assert` is an identifier, as in TypeScript.
 
-`export type T = ...` is an alias and keeps its own rules. `import type` is still skipped.
+`export type T = ...` is an alias and keeps its own rules. `import type` is still skipped, and still erases what
+stands between it and the next `;` ([#3070](https://github.com/frostney/GocciaScript/issues/3070)).
 
 ### Rejected
 
@@ -62,11 +69,14 @@ export or a re-export, with the ranges of ADR 0168 read back from its tokens. Th
   learn to skip the node, and a type-only re-export would take part in module linking.
 - **Taking the erased statement's ranges from what the value reading records.** `import type` is still skipped and
   read back from its tokens; one way of recording both keeps their trees alike.
-- **Refusing what TypeScript's checker refuses.** An inner `type` modifier, attributes other than `resolution-mode`, a
-  name exported twice and a string as a local name are reported by TypeScript's checker, not its parser. GocciaScript
-  checks no types and erased each of them before.
+- **Refusing what TypeScript's checker refuses.** An inner `type` modifier, attributes other than one
+  `resolution-mode` key (a key written twice among them), a name with no declaration, a name exported twice and a
+  string as a local name before `as` are reported by TypeScript's checker, not its parser. For a string that is a
+  specifier's only name, `export type { "a b" }`, TypeScript reports nothing. GocciaScript checks no types and
+  erased each of them before.
 - **Reading `import type` the same way in the same change.** It has the same defect, but its forms differ from a
-  value import's where `type` may be the default binding, so it is a change of its own.
+  value import's where `type` may be the default binding, so it is a change of its own
+  ([#3070](https://github.com/frostney/GocciaScript/issues/3070)).
 
 ## Consequences
 

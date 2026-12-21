@@ -105,9 +105,10 @@ import type { Foo } from './types.js';
 export type { Bar };
 
 // A type-only export is read as the value export it looks like and then
-// erased: it exports no name, looks none up and loads no module. What a value
-// export refuses, it refuses the same way: `export type { Bar } start();` is
+// erased: it exports no name, looks none up and loads no module. A fault in
+// its form is refused as in a value export: `export type { Bar } start();` is
 // `Expected ";" after export declaration`, as `export { bar } start();` is.
+// What it accepts where a value export does not is listed after this block.
 export type { Shape as Outline } from './shapes.js';
 export type * from './shapes.js';
 export type * as Shapes from './shapes.js';
@@ -197,10 +198,10 @@ A type-level statement erased this way still has a kind of its own in [`goccia:a
 A type-only export (`export type { A }`, `export type { A } from "m"`, `export type * from "m"` and `export type * as ns from "m"`) is read by the rules of the value export it looks like before it is erased. A list or a wildcard that is not one, a `from` without a module path and a missing `;` are each the `SyntaxError` they are in a value export, with the same message at the same token. What sets it apart is what it leaves:
 
 - **Its names are types** — They are not exported and not looked up, and a binding's rules do not apply to them: a name may be exported twice, and a string may be a local name without a module to come from.
-- **It loads no module** — The import attributes after its module path are read for their shape alone, so a key the loader does not read is not refused: `with { "resolution-mode": "import" }`, which TypeScript writes there, is erased. A value that is not a string, or a key that is neither a name nor a string, is refused as in a value export.
+- **It loads no module** — The import attributes after its module path are read for their shape alone, so a key the loader does not read is not refused, and neither is a key written twice: `with { "resolution-mode": "import" }`, which TypeScript writes there, is erased, and so is `with { type: "json", type: "json" }`, which is `Duplicate import attribute "type"` in a value export. A value that is not a string, or a key that is neither a name nor a string, is refused as in a value export.
 - **`assert` is read where TypeScript still reads it** — On the line of the module path, `assert` before braces is read as `with` is. A value export has no `assert` clause, and on the next line `assert` is an identifier.
 
-TypeScript's checker, not its parser, reports a name exported twice, a string as a local name, an inner `type` modifier (`export type { type A }`) and attributes other than `resolution-mode`; GocciaScript erases each of them.
+TypeScript's checker, not its parser, reports a name with no declaration, a name exported twice, a string as a local name before `as` (`export type { "a b" as C }`), an inner `type` modifier (`export type { type A }`) and attributes other than one `resolution-mode` key, a key written twice among them; GocciaScript erases each of them. For a string that is a specifier's only name (`export type { "a b" }`), TypeScript reports nothing.
 
 ## Angle Brackets and JSX
 

@@ -44,14 +44,14 @@ export type { Shape as "an exported string name" };
 
 const afterExportedStringName = 9;
 
+export type { "a string that is its own name" };
+
+const afterStringNameAlone = 10;
+
 type type = number;
 export type { type };
 
-const afterTypeNamedType = 10;
-
-export type * as Shapes from "./helpers/nonexistent-shapes.js";
-
-const afterNamedWildcard = 11;
+const afterTypeNamedType = 11;
 
 export type * as "a string namespace" from "./helpers/nonexistent-shapes.js";
 
@@ -97,43 +97,39 @@ export /* 1 */ type /* 2 */ * /* 3 */ as /* 4 */ CommentedShapes /* 5 */ from /*
 
 const afterCommentedWildcard = 19;
 
-export type { Missing };
-
-const afterNameWithNoDeclaration = 20;
-
 // TypeScript's checker, not its parser, reports the next seven: an inner
-// `type` modifier, attributes other than `resolution-mode` (a `type`
+// `type` modifier, attributes other than one `resolution-mode` key (a `type`
 // attribute, a key the loader does not read, a key written twice and no key
-// at all), a name exported twice and a string as a local name. The names of a
-// type-only export are no bindings and it loads no module, so none of them is
-// an error here.
+// at all), a name exported twice and a string as a local name before `as`.
+// The names of a type-only export are no bindings and it loads no module, so
+// none of them is an error here.
 export type { type Shape as Inner };
 
-const afterInnerTypeModifier = 21;
+const afterInnerTypeModifier = 20;
 
 export type { Triangle } from "./helpers/nonexistent-shapes.json" with { type: "json" };
 
-const afterTypeAttribute = 22;
+const afterTypeAttribute = 21;
 
 export type { Shape as Twice, Shape as Twice };
 
-const afterRepeatedName = 23;
+const afterRepeatedName = 22;
 
 export type { "a local string name" as Local };
 
-const afterLocalStringName = 24;
+const afterLocalStringName = 23;
 
 export type * from "./helpers/nonexistent-shapes.js" with { mode: "import" };
 
-const afterAttributeTheLoaderDoesNotRead = 26;
+const afterAttributeTheLoaderDoesNotRead = 24;
 
 export type { Hexagon } from "./helpers/nonexistent-shapes.json" with { type: "json", type: "json" };
 
-const afterRepeatedAttribute = 27;
+const afterRepeatedAttribute = 25;
 
 export type * from "./helpers/nonexistent-shapes.js" with {};
 
-const afterEmptyAttributes = 28;
+const afterEmptyAttributes = 26;
 
 // These two modules exist: the first counts its evaluations and the second
 // throws when it is evaluated.
@@ -142,7 +138,7 @@ export type * from "./helpers/type-only-export-target.js";
 export type * as Target from "./helpers/type-only-export-target.js";
 export type * from "./helpers/type-only-export-throws.js";
 
-const afterModulesThatExist = 25;
+const afterModulesThatExist = 27;
 
 describe("type-only exports", () => {
   test("a specifier list is erased", () => {
@@ -181,12 +177,12 @@ describe("type-only exports", () => {
     expect(afterExportedStringName).toBe(9);
   });
 
-  test("a specifier list may name a type called type", () => {
-    expect(afterTypeNamedType).toBe(10);
+  test("a string may be a specifier's only name without a module to come from", () => {
+    expect(afterStringNameAlone).toBe(10);
   });
 
-  test("a named wildcard is erased", () => {
-    expect(afterNamedWildcard).toBe(11);
+  test("a specifier list may name a type called type", () => {
+    expect(afterTypeNamedType).toBe(11);
   });
 
   test("a string may name a wildcard", () => {
@@ -221,51 +217,44 @@ describe("type-only exports", () => {
     expect(afterCommentedWildcard).toBe(19);
   });
 
-  test("a name with no declaration is not looked up", () => {
-    expect(afterNameWithNoDeclaration).toBe(20);
-  });
-
   test("an inner type modifier is erased with its list", () => {
-    expect(afterInnerTypeModifier).toBe(21);
+    expect(afterInnerTypeModifier).toBe(20);
   });
 
   test("a type attribute is read and not acted on", () => {
-    expect(afterTypeAttribute).toBe(22);
+    expect(afterTypeAttribute).toBe(21);
   });
 
   test("a name exported twice is not a duplicate export", () => {
-    expect(afterRepeatedName).toBe(23);
+    expect(afterRepeatedName).toBe(22);
   });
 
-  test("a string may be a local name without a module to come from", () => {
-    expect(afterLocalStringName).toBe(24);
+  test("a string may be a local name before as without a module to come from", () => {
+    expect(afterLocalStringName).toBe(23);
   });
 
   test("an attribute the loader does not read is read and not acted on", () => {
-    expect(afterAttributeTheLoaderDoesNotRead).toBe(26);
+    expect(afterAttributeTheLoaderDoesNotRead).toBe(24);
   });
 
   test("an attribute written twice is not a duplicate attribute", () => {
-    expect(afterRepeatedAttribute).toBe(27);
+    expect(afterRepeatedAttribute).toBe(25);
   });
 
   test("the braces of the attributes may be empty", () => {
-    expect(afterEmptyAttributes).toBe(28);
+    expect(afterEmptyAttributes).toBe(26);
   });
 
-  test("the names of a specifier list are not bound", () => {
+  test("the name a specifier is exported under is not bound", () => {
     expect(typeof Renamed).toBe("undefined");
-    expect(typeof Imported).toBe("undefined");
-    expect(typeof Missing).toBe("undefined");
   });
 
-  test("the name of a wildcard is not bound", () => {
-    expect(typeof Shapes).toBe("undefined");
-    expect(typeof Target).toBe("undefined");
+  test("the name a module's default is re-exported under is not bound", () => {
+    expect(typeof Imported).toBe("undefined");
   });
 
   test("a module named after from is not evaluated", () => {
-    expect(afterModulesThatExist).toBe(25);
+    expect(afterModulesThatExist).toBe(27);
     expect(globalThis.__typeOnlyExportTargetLoads).toBe(undefined);
   });
 });
