@@ -16,10 +16,10 @@ interface Pair<T = unknown, U = unknown> { first: T; second: U }
 // Types whose names are reserved words can only be reached through a
 // namespace, which exports them under those names.
 declare namespace words {
-  interface Marked { marked: true }
-  export { Marked as class, Marked as default, Marked as new, Marked as typeof, Marked as in };
+  interface Marked<T = unknown> { marked: true }
+  export { Marked as class, Marked as default, Marked as new, Marked as typeof, Marked as in, Marked as debugger };
   export namespace inner {
-    interface Deep { deep: true }
+    interface Deep<T = unknown> { deep: true }
     export { Deep as delete, Deep as void, Deep as null, Deep as this, Deep as extends };
   }
 }
@@ -63,15 +63,19 @@ declare interface from { d: 4 }
 declare interface AmbientWords extends let, static, as, from {}
 afterAmbientWords += 1;
 
-// An interface in the block of a `declare namespace` or a `declare module` is
-// skipped with that block and not read part by part, so one with no body
-// there erases nothing after the block.
+// An interface in the block of a `declare namespace`, a `declare module` or
+// a `declare global` is skipped with that block and not read part by part,
+// so one with no body there erases nothing after the block.
 let afterAmbientBlocks = 0;
 declare namespace unread {
   interface Unfinished extends Base
 }
 afterAmbientBlocks += 1;
 declare module "unread" {
+  interface Unfinished
+}
+afterAmbientBlocks += 1;
+declare global {
   interface Unfinished
 }
 afterAmbientBlocks += 1;
@@ -219,6 +223,7 @@ describe("the extends list of an interface", () => {
     interface Shape extends words.class, words.default, words.new, words.typeof, words.in { a: 1 }
     interface Deeper extends words.inner.delete, words.inner.void, words.inner.null, words.inner.this,
       words.inner.extends { b: 2 }
+    interface Unkeyed extends words.debugger, words.\u0063lass { c: 3 }
     ran += 1;
     { ran += 1; }
     expect(ran).toBe(2);
@@ -228,6 +233,7 @@ describe("the extends list of an interface", () => {
     let ran = 0;
     interface Shape<T> extends Pair<T>, Base { a: T }
     interface Numbered extends Base, Pair<number, string> { b: 2 }
+    interface Qualified extends words.inner.delete<number>, words.class<Pair<number, string>[]> { c: 3 }
     ran += 1;
     { ran += 1; }
     expect(ran).toBe(2);
@@ -464,6 +470,6 @@ describe("where an interface declaration stands", () => {
   });
 
   test("in the block of a declare namespace or a declare module, skipped with the block", () => {
-    expect(afterAmbientBlocks).toBe(2);
+    expect(afterAmbientBlocks).toBe(3);
   });
 });

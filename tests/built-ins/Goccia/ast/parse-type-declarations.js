@@ -265,10 +265,12 @@ describe("ast.parse type-level declarations", () => {
 
   test("an interface with no body after its name is a SyntaxError", () => {
     expect(withoutBody("interface Shape")).toThrow(SyntaxError);
+    expect(withoutBody("interface Shape")).toThrow('Expected "{" before interface body (2:1)');
   });
 
   test("an interface with no body after its extends list is a SyntaxError", () => {
     expect(withoutBody("interface Shape extends Base")).toThrow(SyntaxError);
+    expect(withoutBody("interface Shape extends Base")).toThrow('Expected "," or "{" after extended interface (2:1)');
   });
 
   test("a type-level node has no children and withholds its names", () => {

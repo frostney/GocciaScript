@@ -11495,9 +11495,11 @@ end;
 // that does not fit so code after `implements` is never silently erased.
 // SkipInterfaceDeclaration reads an interface's `extends` list with the same
 // grammar and messages, but steps over its type arguments unchecked and takes
-// the names an ambient declaration takes; SkipAmbientClass walks an ambient
-// class's heritage clauses without reading them. See the comment there before
-// changing the grammar of one of them.
+// the names an ambient declaration takes. SkipAmbientClass does not read an
+// ambient class's `implements` clause: it steps over the tokens to the next
+// '{' or ';' without asking for names, so a statement after an ambient class
+// with no body is erased (#3108). See the comment there before changing the
+// grammar of one of them.
 function TGocciaParser.CollectImplementsClause: string;
 var
   Buffer: TStringBuffer;
@@ -19182,8 +19184,10 @@ end;
 // since a class is strict code; an interface's name binds nothing, so only
 // `debugger` and escaped reserved words are refused here, as in an ambient
 // declaration's name. SkipAmbientClass steps over an ambient class's
-// `extends` expression and walks its `implements` clauses to the body's '{'
-// without asking for names. Keep the three in step where they mean the same.
+// `extends` expression (SkipAmbientClassExtendsExpression) and then over
+// every token to the body's '{' or a ';' without asking for names, which
+// erases what follows an ambient class with no body (#3108). Keep the three
+// in step where they mean the same.
 procedure TGocciaParser.SkipInterfaceDeclaration;
 var
   BracketStack: TTypeBracketStack;
@@ -19649,10 +19653,13 @@ begin
     if Match(gttExtends) then
       SkipAmbientClassExtendsExpression;
 
-    // Remaining heritage clauses (`implements ...`) up to the body's `{`.
-    // They are walked bracket by bracket, not read name by name as a class's
-    // `implements` list (CollectImplementsClause) and an interface's `extends`
-    // list (SkipInterfaceDeclaration) are: an ambient class is erased whole.
+    // Remaining heritage clauses (`implements ...`) up to the body's `{`, or
+    // for a named class a `;`. The tokens are stepped over bracket by bracket
+    // and not read name by name, as a class's `implements` list
+    // (CollectImplementsClause) and an interface's `extends` list
+    // (SkipInterfaceDeclaration) are, so the walk does not stop where the head
+    // ends: with no body it erases the statements up to the next `{` or `;`
+    // (#3108).
     BracketStack.Initialize;
     StartIndex := FCurrent;
     while not IsAtEnd do

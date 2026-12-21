@@ -43,6 +43,11 @@ comes a `,` or the `{`. Any other token in one of those places is a `SyntaxError
 - `Expected interface name after "extends"`, `after ","` or `after "."`
 - `Expected "," or "{" after extended interface`
 
+**An entry's first name is a name as an ambient declaration's is.** A reserved word is not one: `debugger`, with or
+without an escape, is `Unexpected reserved word "debugger"`, and a keyword written with a Unicode escape
+(`extends \u0063lass`) is `Keyword must not contain escaped characters`. A word reserved only in strict code (`let`,
+`static`, `yield`, `implements`) is a name there, with or without an escape, and after a `.` every word is a name.
+
 The plain statement, `export interface`, `declare interface` and `export declare interface` are read by the same code.
 
 **A line break ends none of it.** So after `extends` or a `,` a next line that starts with a name is read as an entry:
@@ -77,7 +82,8 @@ though TypeScript's checker reports it (TS1099), and so is code inside a list
 
 - A file with an unfinished interface no longer compiles. Before, the statements after `interface D`, `interface D;`,
   `interface D<T>`, `interface D = 1;`, `interface D()`, `interface D extends A` and `interface D extends` did not
-  run, and no error said so.
+  run, and no error said so. `parse` of `goccia:ast` throws the same `SyntaxError` for such a source, where it
+  returned one `InterfaceDeclaration` node over the statements after the head and the block taken for its body.
 - Source that ran before is an error where the head held a token it cannot hold but a `{` followed:
   `interface D extends A B {}`, `interface D<T> = {}` and the entries above that are no name. TypeScript rejects each,
   in its parser or its checker.
@@ -85,18 +91,24 @@ though TypeScript's checker reports it (TS1099), and so is code inside a list
   bracket with nothing open, such as the `}` of the block around `{ interface D }`, was `Unexpected "}" in type syntax`
   and now names the missing body at the same token. A `<<` right after a name opens no list there (ADR 0289), so
   `interface I<<T>(x: T) => T> {}` and `interface I extends J<<T>(x: T) => T> {}` were `Unexpected ">" in type syntax`
-  at the `>` left without a partner and now report the `<<`, as a class's `implements` list does;
+  at the `>` left without a partner, and `interface I<<T>> {}` and `interface I extends A<<B>> {}` were
+  `Unexpected ">>" in type syntax` at the `>>`. Each now reports the `<<`, as a class's `implements` list does;
   `declare class C extends J<<T>(x: T) => T> {}` still reports that `>`. Where 33 generic function types nest at the
   start of a type argument list, the `<<` that starts them is left as a shift (ADR 0289), and the `>` after the
   outermost one's type parameters closes the list around it. In an interface's type parameters and in the type arguments
   of its `extends` clause that was `Unexpected ">>" in type syntax` at the end of the nesting, and is now
   `Expected "{" before interface body` or `Expected "," or "{" after extended interface` at the token after that `>`.
-  And the token where the head stops comes before a later error in the same declaration: `interface D = "abc` reports
-  the `=`, where it reported the string that does not end, and `interface D / 2;` and `interface D extends A / 2 {}`
-  report the `/`, where they reported a regular expression that does not end.
+  And the token where the head stops comes before a later error, in the declaration or in the statements the old walk
+  passed: `interface D = "abc` reports the `=`, where it reported the string that does not end, and `interface D / 2;`
+  and `interface D extends A / 2 {}` report the `/`, where they reported a regular expression that does not end. After
+  `interface D` on a line of its own, a next line of `let s = "abc`, `` let t = `abc ``, `let r = /abc` or
+  `let a = [1, 2;` reports the missing body at its first token, where it reported the string, template, regular
+  expression or bracket that does not end.
 - One difference from TypeScript 5.9.3 stays as ADR 0289 records it: TypeScript reads
   `interface I extends J<<T>(x: T) => T>, K {}`, or the same head with a line break before its body, and here the
   `<<` is a `SyntaxError`, as before this decision
   ([#3073](https://github.com/frostney/GocciaScript/issues/3073) asks for it in a class's lists).
+- TypeScript's parser refuses a word reserved in strict code that is written with an escape, such as an escaped
+  `implements`, as an entry (TS1260). Here it is a name, as it is in an ambient declaration's name.
 - Every token of the head is read once, so the skip still takes time in proportion to the declaration's length.
 - For a complete interface, the empty statement the compiler receives and what `goccia:ast` reports are unchanged.

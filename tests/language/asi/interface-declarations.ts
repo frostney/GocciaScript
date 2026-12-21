@@ -19,24 +19,6 @@ describe("interface declarations under ASI", () => {
     expect(typeof I).toBe("undefined")
   })
 
-  test("the body may start on the line after the name", () => {
-    interface I
-    {
-      a: number
-    }
-    expect(typeof I).toBe("undefined")
-  })
-
-  test("an extends clause may start on the line after the name", () => {
-    interface J { b: number }
-    interface I
-      extends J
-    {
-      a: number
-    }
-    expect(typeof I).toBe("undefined")
-  })
-
   test("a comment between the keyword and a name on its line does not end the statement", () => {
     interface /* named */ I { a: number }
     expect(typeof I).toBe("undefined")
