@@ -25,12 +25,12 @@ uses
 var
   { the nursery an engine gets when its host names none (TGocciaEngine, EngineInit without one). GOCCIA_NURSERY_KB
     (or GOCCIA_NURSERY_MB) sets it for every host at start-up, the test runner's engines included, so a GC stress
-    run collects where it means to. WebAssembly uses a smaller default so each fresh instance does not commit 32 MiB of
+    run collects where it means to. WebAssembly uses a smaller default so each fresh instance does not commit 8 MB of
     linear memory for short runs while still fitting set-up without a collection during it. }
   {$IFDEF CPUWASM}
   EngineNurseryBytes: SizeInt = 1 * 1024 * 1024;
   {$ELSE}
-  EngineNurseryBytes: SizeInt = 32 * 1024 * 1024;
+  EngineNurseryBytes: SizeInt = 8 * 1024 * 1024;
   {$ENDIF}
 { builds this thread's engine: heap, VM, builtins and the JS preludes; NurseryBytes 0 EngineNurseryBytes }
 procedure EngineInit(ANurseryBytes: SizeInt = 0);

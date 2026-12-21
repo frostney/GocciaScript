@@ -698,7 +698,7 @@ freed cell reads memory those pages still own, and a missing root is a
 
 A missing GC root is a `TValue` that only a Pascal local holds across an allocation. The engine's collector moves
 young cells, so the local then points at a moved or freed cell, but only if a collection falls inside that window, and
-with the default 32 MiB nursery it usually does not. The engine has no separate stress build: its binaries make the window
+with the default 8 MB nursery it usually does not. The engine has no separate stress build: its binaries make the window
 certain at run time, except for an object a normal run still has young when the window opens, which `GCStressAt` covers
 ([GC Stress and Verification](../garbage-collector.md#gc-stress-and-verification)).
 
