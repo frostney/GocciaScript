@@ -2985,6 +2985,8 @@ begin
   GetV(RootAt(TempTop - 1), AtomPrototype, P);
   PushRoot(MkPtr(NewPlainObject(P, 4)));
   HostModSource := MkPtr(NewPlainObject(RootAt(TempTop - 1), 4));
+  { mark HostModSource as a built-in slot for structuredClone without setting VTrue, which AMS_ToStringTag checks }
+  DefineOwn(HostModSource, JSModSourceKey, VUndefined, pfHidden);
   PopRoots(2);
   Result := HostModSource;
 end;
@@ -3226,7 +3228,7 @@ begin
   AddRoot(@AMSCtor); AddRoot(@HostModSource); AddRoot(@JSModSourceProto);
   RealmVals([@AMSCtor, @HostModSource, @JSModSourceProto]);
   { one per agent: a source object made before a ShadowRealm keeps its mark after the realm is made }
-  if not RealmInit then JSModSourceKey := NewKeyAtom('%moduleSource', kfInternal);
+  if not RealmInit then JSModSourceKey := NewKeyAtom('%moduleSource', kfInternal or kfBuiltinSlot);
   { the module map and the pending dynamic imports belong to the agent's first realm }
   if RealmInit then Exit;
   Mods := TList<TModRec>.Create;

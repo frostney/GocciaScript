@@ -92,6 +92,14 @@ describe("an object that only inherits from an ECMAScript built-in's prototype",
   test("Object.create(Promise.prototype) clones as an empty object", () => {
     expectPlainCopy(structuredClone(Object.create(Promise.prototype)), {});
   });
+
+  test("an object inheriting from the host module source or its prototype clones as an empty object", async () => {
+    const hostSource = await import.source("<module source>");
+    expectPlainCopy(structuredClone(Object.create(Object.getPrototypeOf(hostSource))), {});
+    const child = Object.create(hostSource);
+    expect(Object.prototype.toString.call(child)).toBe("[object Object]");
+    expectPlainCopy(structuredClone(child), {});
+  });
 });
 
 describe("an object that only inherits from an iterator or generator prototype", () => {
