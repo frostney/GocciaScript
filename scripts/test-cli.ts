@@ -9,7 +9,6 @@
  * example scripts.
  */
 
-import { $ } from "bun";
 import {
   verifyErrorReportEncoding,
   verifyOutputEncoding,
@@ -40,6 +39,7 @@ import { canCapMemory, containsLine, normalizeLineEndings, runLoaderJson } from 
 import { assertPeakRssBelow, formatMib, type PeakRssRun, runWithPeakRss } from "./test-cli/rss";
 import { mkdtemp, clean } from "./test-cli/tmpdir";
 import { verifyModuleIdentity } from "./test-cli/module-identity";
+import { $, recordSpawned, spawnSync } from "./test-cli/spawn";
 
 verifyOutputEncoding();
 verifyErrorReportEncoding();
@@ -104,7 +104,7 @@ console.log("Module code releases what a top-level statement read; only an entry
     };
     for (const [name, source] of Object.entries(shapes)) {
       writeFileSync(join(tmp, name), source);
-      const proc = Bun.spawnSync([resolve(RUNNER), "--sandbox", "--max-memory=10MiB", name], {
+      const proc = spawnSync([resolve(RUNNER), "--sandbox", "--max-memory=10MiB", name], {
         cwd: tmp,
         stdout: "pipe",
         stderr: "pipe",
@@ -128,7 +128,7 @@ console.log("Module code releases what a top-level statement read; only an entry
         `if (!first) { ${allocateAgain} }`,
       ].join("\n") + "\n",
     );
-    const selfImport = Bun.spawnSync(
+    const selfImport = spawnSync(
       [resolve(RUNNER), "--source-type=script", "--max-memory=10MiB", "self.js"],
       { cwd: tmp, stdout: "pipe", stderr: "pipe" },
     );
@@ -141,7 +141,7 @@ console.log("Module code releases what a top-level statement read; only an entry
     // sandbox entry alike.
     writeFileSync(join(tmp, "dependency.mjs"), "export const one = 1;\n99;\n");
     writeFileSync(join(tmp, "entry.mjs"), 'import { one } from "./dependency.mjs";\n41 + one;\n');
-    const runner = Bun.spawnSync([resolve(RUNNER), "--output=compact-json", "entry.mjs"], {
+    const runner = spawnSync([resolve(RUNNER), "--output=compact-json", "entry.mjs"], {
       cwd: tmp,
       stdout: "pipe",
       stderr: "pipe",
@@ -149,7 +149,7 @@ console.log("Module code releases what a top-level statement read; only an entry
     const result = JSON.parse(runner.stdout.toString()).files?.[0]?.result;
     if (runner.exitCode !== 0 || result !== 42)
       throw new Error(`An entry module's result should stay 42, got exit ${runner.exitCode}, result ${JSON.stringify(result)}: ${runner.stderr.toString()}`);
-    const sandboxed = Bun.spawnSync(
+    const sandboxed = spawnSync(
       [resolve(RUNNER), "--sandbox", "--copy", "dependency.mjs", "--print", "entry.mjs"],
       { cwd: tmp, stdout: "pipe", stderr: "pipe" },
     );
@@ -163,7 +163,7 @@ console.log("Module code releases what a top-level statement read; only an entry
 
 console.log("REPL stdin decodes UTF-8...");
 {
-  const repl = Bun.spawnSync([REPL], {
+  const repl = spawnSync([REPL], {
     stdin: new TextEncoder().encode('"😀".length;\n'),
     stdout: "pipe",
     stderr: "pipe",
@@ -210,7 +210,7 @@ console.log("Stack frames locate each caller at the call it is making...");
     "}",
     "",
   ].join("\n");
-  const proc = Bun.spawnSync([RUNNER], {
+  const proc = spawnSync([RUNNER], {
     stdin: new TextEncoder().encode(source),
     stdout: "pipe",
     stderr: "pipe",
@@ -249,7 +249,7 @@ console.log("A computed static field's initializer is named from its key...");
     "console.log([E.arrow.name, E.arrow(), E[key].name, E.klass.name, E.klass.ownName].join(','));",
     "",
   ].join("\n");
-  const proc = Bun.spawnSync([RUNNER], {
+  const proc = spawnSync([RUNNER], {
     stdin: new TextEncoder().encode(source),
     stdout: "pipe",
     stderr: "pipe",
@@ -273,7 +273,7 @@ console.log("A script read from stdin makes new private names each time it evalu
     "console.log([A.has(new A()), A.has(new B()), B.has(new A())].join(','));",
     "",
   ].join("\n");
-  const proc = Bun.spawnSync([RUNNER], {
+  const proc = spawnSync([RUNNER], {
     stdin: new TextEncoder().encode(source),
     stdout: "pipe",
     stderr: "pipe",
@@ -322,7 +322,7 @@ console.log("An uncaught failed property read is located at its property name...
     ] as const;
     for (const [source, line, column] of cases) {
       writeFileSync(file, source);
-      const proc = Bun.spawnSync([RUNNER, file], {
+      const proc = spawnSync([RUNNER, file], {
         stdout: "pipe",
         stderr: "pipe",
       });
@@ -354,7 +354,7 @@ console.log("A failed strict-types parameter or catch parameter check is located
     ] as const;
     for (const [source, line, column] of cases) {
       writeFileSync(file, source);
-      const proc = Bun.spawnSync([RUNNER, file, "--strict-types"], {
+      const proc = spawnSync([RUNNER, file, "--strict-types"], {
         stdout: "pipe",
         stderr: "pipe",
       });
@@ -370,7 +370,7 @@ console.log("A failed strict-types parameter or catch parameter check is located
       file,
       'type N = { kind: "text" | "row" };\nconst f = (kind: N["kind"]) => kind;\nconsole.log(f("text"));\n',
     );
-    const indexed = Bun.spawnSync([RUNNER, file, "--strict-types"], {
+    const indexed = spawnSync([RUNNER, file, "--strict-types"], {
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -398,7 +398,7 @@ console.log("A failed import() is located at the import() call...");
       [inAsync, 2, 9, '2 |   await import("./nope.js");'],
     ] as const;
     for (const [file, line, column, excerpt] of cases) {
-      const proc = Bun.spawnSync([RUNNER, file], {
+      const proc = spawnSync([RUNNER, file], {
         stdout: "pipe",
         stderr: "pipe",
       });
@@ -414,7 +414,7 @@ console.log("A failed import() is located at the import() call...");
         throw new Error(
           `A failed import() should be located at ${line}:${column} with a code frame, got: ${out}`,
         );
-      const json = Bun.spawnSync([RUNNER, file, "--output=json"], {
+      const json = spawnSync([RUNNER, file, "--output=json"], {
         stdout: "pipe",
         stderr: "pipe",
       });
@@ -447,7 +447,7 @@ console.log("A static import of a missing module is located at its declaration..
       [viaDep, `--> ${realpathSync.native(dep)}:2:1`],
     ] as const;
     for (const [file, expected] of cases) {
-      const proc = Bun.spawnSync([RUNNER, file], {
+      const proc = spawnSync([RUNNER, file], {
         stdout: "pipe",
         stderr: "pipe",
       });
@@ -502,7 +502,7 @@ console.log("Top-level const with a mismatched strict type...");
 
 console.log("REPL top-level const across inputs...");
 {
-  const repl = Bun.spawnSync([REPL], {
+  const repl = spawnSync([REPL], {
     stdin: new TextEncoder().encode(
       [
         "const limit = 16; const readSameInput = () => limit;",
@@ -524,7 +524,7 @@ console.log("REPL top-level const across inputs...");
 
 console.log("REPL strict-types checks writes to typed top-level bindings from later inputs...");
 {
-  const repl = Bun.spawnSync([REPL, "--strict-types", "--compat-var", "--compat-function"], {
+  const repl = spawnSync([REPL, "--strict-types", "--compat-var", "--compat-function"], {
     stdin: new TextEncoder().encode(
       [
         'let text: string = "a"; var count: number = 1;',
@@ -590,7 +590,7 @@ console.log("REPL import bindings across inputs...");
         "",
       ].join("\n"),
     );
-    const repl = Bun.spawnSync([resolve(REPL)], {
+    const repl = spawnSync([resolve(REPL)], {
       cwd: tmp,
       stdin: new TextEncoder().encode(
         [
@@ -627,7 +627,7 @@ console.log("REPL import bindings across inputs...");
 
     // A missing export is rejected before the input runs, so the name is
     // never declared and a corrected import of it succeeds (#1274).
-    const retry = Bun.spawnSync([resolve(REPL)], {
+    const retry = spawnSync([resolve(REPL)], {
       cwd: tmp,
       stdin: new TextEncoder().encode(
         [
@@ -744,7 +744,7 @@ console.log("--deterministic (Loader + Bare)...");
 
   const bareSource =
     '[Math.random(), Math.random(), Date.now(), Temporal.Now.instant().epochNanoseconds.toString(), Temporal.Now.timeZoneId()].join("|");\n';
-  const bare = Bun.spawnSync(
+  const bare = spawnSync(
     [BARE, "-", "--print", "--deterministic"],
     {
       stdin: new TextEncoder().encode(bareSource),
@@ -777,7 +777,7 @@ console.log("--deterministic child realms use stable distinct streams...");
     'print([Math.random(), realm.evalScript("Math.random()"), realm.evalScript("$262.createRealm().evalScript(\\"Math.random()\\")")].join("|"));',
     "",
   ].join("\n");
-  const bareRealm = Bun.spawnSync(
+  const bareRealm = spawnSync(
     [
       TEST262RUNNER,
       "--eval-host",
@@ -802,7 +802,7 @@ console.log("--deterministic child realms use stable distinct streams...");
 
 console.log("--deterministic keeps timeout clock live...");
 {
-  const proc = Bun.spawnSync(
+  const proc = spawnSync(
     [RUNNER, "--deterministic", "--compat-while-loops", "--timeout=20"],
     {
       stdin: new TextEncoder().encode("while (true) {}\n"),
@@ -965,7 +965,7 @@ console.log("--compat-function (Loader) + Bare loader compat parsing...");
         "",
       ].join("\n"),
     );
-    const wideDirectEval = Bun.spawnSync(
+    const wideDirectEval = spawnSync(
       [TEST262RUNNER, "--eval-host"],
       {
         stdin: readFileSync(wideDirectEvalSrc),
@@ -991,7 +991,7 @@ console.log("--compat-function (Loader) + Bare loader compat parsing...");
       'print([shadowedByVar(), shadowedInClosure(), readByEval(), strictEval()].join(","));',
       "",
     ].join("\n");
-    const evalShadow = Bun.spawnSync(
+    const evalShadow = spawnSync(
       [TEST262RUNNER, "--eval-host"],
       {
         stdin: new TextEncoder().encode(evalShadowSource),
@@ -1037,7 +1037,7 @@ console.log("--compat-function (Loader) + Bare loader compat parsing...");
       "ReferenceError: Cannot access 'TOP_LATE' before initialization",
       "TypeError: Assignment to constant variable 'fixed'",
     ].join(" | ");
-    const evalConstTarget = Bun.spawnSync(
+    const evalConstTarget = spawnSync(
       [TEST262RUNNER, "--eval-host"],
       {
         stdin: new TextEncoder().encode(evalConstTargetSource),
@@ -1062,7 +1062,7 @@ console.log("--compat-function (Loader) + Bare loader compat parsing...");
       "print([outcome(C.read), outcome(I.arr[0]), outcome(K.arr[0]), outcome(outside[0])].join(','));",
       "",
     ].join("\n");
-    const evalPrivateArrow = Bun.spawnSync(
+    const evalPrivateArrow = spawnSync(
       [TEST262RUNNER, "--eval-host"],
       {
         stdin: new TextEncoder().encode(evalPrivateArrowSource),
@@ -1153,7 +1153,7 @@ console.log("--compat-function (Loader) + Bare loader compat parsing...");
         "",
       ].join("\n"),
     );
-    const shadowWarningProc = Bun.spawnSync(
+    const shadowWarningProc = spawnSync(
       [TEST262RUNNER, "--eval-host", "--warning-unsupported-features"],
       {
         stdin: readFileSync(shadowWarningSrc),
@@ -1448,7 +1448,7 @@ console.log("Body var named like a parameter starts with its value...");
     'print(unassigned(1).join(":"));',
     "",
   ].join("\n");
-  const evalRun = Bun.spawnSync([TEST262RUNNER, "--eval-host"], {
+  const evalRun = spawnSync([TEST262RUNNER, "--eval-host"], {
     stdin: new TextEncoder().encode(evalSource),
     stdout: "pipe",
     stderr: "pipe",
@@ -1566,7 +1566,7 @@ console.log("Entry source-type detection (Runner, TestRunner, BenchmarkRunner, B
     for (const [name, source] of Object.entries(files)) writeFileSync(join(tmp, name), source);
 
     const run = (binary: string, args: string[]) => {
-      const proc = Bun.spawnSync([resolve(binary), ...args], { cwd: tmp, stdout: "pipe", stderr: "pipe" });
+      const proc = spawnSync([resolve(binary), ...args], { cwd: tmp, stdout: "pipe", stderr: "pipe" });
       return {
         exitCode: proc.exitCode,
         stdout: normalizeLineEndings(proc.stdout.toString()),
@@ -1624,7 +1624,7 @@ console.log("Entry source-type detection (Runner, TestRunner, BenchmarkRunner, B
     const awaitUsingBare = run(BARE, ["--print", join(tmp, "bare-await-using.js")]);
     if (awaitUsingBare.exitCode !== 0 || !containsLine(awaitUsingBare.stdout, "true"))
       throw new Error(`LoaderBare: an entry with an await using in a top-level block should be a Module: ${awaitUsingBare.output}`);
-    const awaitUsingRepl = Bun.spawnSync([resolve(REPL)], {
+    const awaitUsingRepl = spawnSync([resolve(REPL)], {
       cwd: tmp,
       stdin: new TextEncoder().encode("{ await using r = null; }\n"),
       stdout: "pipe",
@@ -1659,7 +1659,7 @@ console.log("Entry source-type detection (Runner, TestRunner, BenchmarkRunner, B
     expectLine("sandbox detected module entry in a cycle", sandboxRun, "y");
 
     // Stdin has no file name, so its goal is detected too, as Node.js does.
-    const stdinRun = Bun.spawnSync([resolve(RUNNER), "--print", "-"], {
+    const stdinRun = spawnSync([resolve(RUNNER), "--print", "-"], {
       cwd: tmp,
       stdin: new TextEncoder().encode("export {};\nthis === undefined;\n"),
       stdout: "pipe",
@@ -1670,7 +1670,7 @@ console.log("Entry source-type detection (Runner, TestRunner, BenchmarkRunner, B
 
     // A REPL line is not an entry file: it stays a Script, so the lines keep
     // sharing one global environment.
-    const repl = Bun.spawnSync([resolve(REPL)], {
+    const repl = spawnSync([resolve(REPL)], {
       cwd: tmp,
       stdin: new TextEncoder().encode("export const replValue = 1; this === globalThis;\nreplValue + 1;\n"),
       stdout: "pipe",
@@ -1715,7 +1715,7 @@ console.log("Entry source-type detection (Runner, TestRunner, BenchmarkRunner, B
     const detectedBare = run(BARE, ["--print", "--source-type=detect", join(tmp, "bare-true.js")]);
     if (detectedBare.exitCode !== 0 || detectedBare.stdout.trim() !== "true")
       throw new Error(`LoaderBare --source-type=detect should detect a Module, got: ${detectedBare.output}`);
-    const detectedHost = Bun.spawnSync([resolve(TEST262RUNNER), "--eval-host", "--source-type=detect"], {
+    const detectedHost = spawnSync([resolve(TEST262RUNNER), "--eval-host", "--source-type=detect"], {
       cwd: tmp,
       stdin: new TextEncoder().encode("export {};\nprint(this === undefined);\n"),
       stdout: "pipe",
@@ -1773,7 +1773,7 @@ console.log("A .cjs entry is always a Script (Runner, TestRunner, BenchmarkRunne
     writeFileSync(join(configDir, "export.cjs"), "export {};\n");
 
     const run = (binary: string, args: string[], cwd = tmp) => {
-      const proc = Bun.spawnSync([resolve(binary), ...args], { cwd, stdout: "pipe", stderr: "pipe" });
+      const proc = spawnSync([resolve(binary), ...args], { cwd, stdout: "pipe", stderr: "pipe" });
       return {
         exitCode: proc.exitCode,
         stdout: normalizeLineEndings(proc.stdout.toString()),
@@ -1886,7 +1886,7 @@ console.log("An imported .cjs file is refused as CommonJS, and loads as text or 
     writeFileSync(join(tmp, "absolute.mjs"), `import { v } from ${JSON.stringify(join(tmp, "lib.cjs"))};\nconsole.log(v);\n`);
 
     const run = (binary: string, args: string[]) => {
-      const proc = Bun.spawnSync([resolve(binary), ...args], { cwd: tmp, stdout: "pipe", stderr: "pipe" });
+      const proc = spawnSync([resolve(binary), ...args], { cwd: tmp, stdout: "pipe", stderr: "pipe" });
       return {
         exitCode: proc.exitCode,
         stdout: normalizeLineEndings(proc.stdout.toString()),
@@ -2250,7 +2250,7 @@ console.log("--timeout (native regex scan)...");
     writeFileSync(dep, `${regexTimeoutScan}export const ready = true;\n`);
     const main = join(tmp, "main.js");
     writeFileSync(main, 'import("./dep.js").then(() => console.log("LOADED")).catch((e) => console.log("CAUGHT: " + e));\n');
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [RUNNER, main, "--output=json", "--timeout=100"],
       { stdout: "pipe", stderr: "pipe", timeout: 10_000 },
     );
@@ -2497,7 +2497,7 @@ console.log("--max-memory (memory outside the heap is charged; sized allocations
     // A refusal made before the allocation carries the suggestion the refusal
     // at a safe point does.
     writeFileSync(path, "''.padEnd(5e8, 'ab');\n");
-    const early = Bun.spawnSync([RUNNER, `--max-memory=${ceiling}`, path], { stdout: "pipe", stderr: "pipe", timeout: 60_000 });
+    const early = spawnSync([RUNNER, `--max-memory=${ceiling}`, path], { stdout: "pipe", stderr: "pipe", timeout: 60_000 });
     const earlyOut = early.stdout.toString() + early.stderr.toString();
     if (early.exitCode !== 1 || !earlyOut.includes("Allocation failed: GC heap size exceeds the configured memory limit") ||
         !earlyOut.includes("Suggestion: call Goccia.gc() to free unreachable objects, or increase the limit with --max-memory"))
@@ -2622,7 +2622,7 @@ Goccia.gc();
 ${ROOM_PROBE}
 console.log('fits', lo);
 `);
-    const control = Bun.spawnSync([RUNNER, "--max-memory=16MiB", "--timeout=10000", path], { stdout: "pipe", stderr: "pipe" });
+    const control = spawnSync([RUNNER, "--max-memory=16MiB", "--timeout=10000", path], { stdout: "pipe", stderr: "pipe" });
     const controlOut = control.stdout.toString() + control.stderr.toString();
     const fits = Number(/^fits (\d+)$/m.exec(controlOut)?.[1]);
     if (control.exitCode !== 0 || !Number.isFinite(fits) || fits <= 0)
@@ -2721,7 +2721,7 @@ console.log("--max-memory (sized reservations account for cell headers, wrappers
     // Measure approximate headroom once in a single process so each constructor only binary-searches a +/- 256 KiB
     // band around the real boundary rather than all of [0, 16 MiB].
     writeFileSync(path, `${ROOM_PROBE}\nconsole.log('approx', lo);\n`);
-    const approxRun = Bun.spawnSync([RUNNER, "--max-memory=16MiB", "--timeout=10000", path], { stdout: "pipe", stderr: "pipe" });
+    const approxRun = spawnSync([RUNNER, "--max-memory=16MiB", "--timeout=10000", path], { stdout: "pipe", stderr: "pipe" });
     const approxOut = approxRun.stdout.toString() + approxRun.stderr.toString();
     const approxBytes = Number(/^approx (\d+)$/m.exec(approxOut)?.[1]);
     if (approxRun.exitCode !== 0 || !Number.isFinite(approxBytes) || approxBytes <= 0)
@@ -2745,7 +2745,7 @@ console.log(tag);
       while (hi - lo > 1) {
         const mid = Math.floor((lo + hi) / 2);
         writeFileSync(path, makeScript(mid));
-        const probe = Bun.spawnSync([RUNNER, "--max-memory=16MiB", "--timeout=10000", path], { stdout: "pipe", stderr: "pipe" });
+        const probe = spawnSync([RUNNER, "--max-memory=16MiB", "--timeout=10000", path], { stdout: "pipe", stderr: "pipe" });
         const out = probe.stdout.toString() + probe.stderr.toString();
         if (probe.exitCode !== 0)
           throw new Error(`${c.name} boundary search should not fail outside try at ${mid}: ${out}`);
@@ -2755,7 +2755,7 @@ console.log(tag);
         throw new Error(`${c.name} boundary ${lo} should lie strictly inside (${initLo}, ${initHi})`);
       for (let sz = Math.max(0, lo - 4 * c.step); sz <= lo + c.span; sz += c.step) {
         writeFileSync(path, makeScript(sz));
-        const run = Bun.spawnSync([RUNNER, "--max-memory=16MiB", "--timeout=10000", path], { stdout: "pipe", stderr: "pipe" });
+        const run = spawnSync([RUNNER, "--max-memory=16MiB", "--timeout=10000", path], { stdout: "pipe", stderr: "pipe" });
         const out = run.stdout.toString() + run.stderr.toString();
         if (run.exitCode !== 0 || !/^(ok|refused)$/m.test(out))
           throw new Error(`${c.name}(${sz}) near boundary ${lo} must not arm a deferred refusal outside try: ${out}`);
@@ -2784,7 +2784,7 @@ for (const i of Array.from({ length: 300 }, (_, k) => k)) keep = new Array(4000)
 keep = null;
 console.log(re.test(subject));
 `);
-    const run = Bun.spawnSync([RUNNER, "--max-memory=8MiB", "--timeout=20000", path], { stdout: "pipe", stderr: "pipe" });
+    const run = spawnSync([RUNNER, "--max-memory=8MiB", "--timeout=20000", path], { stdout: "pipe", stderr: "pipe" });
     const output = run.stdout.toString() + run.stderr.toString();
     if (run.exitCode !== 0 || !/^true$/m.test(output))
       throw new Error(`A match on a heap full of garbage should collect and match: exit ${run.exitCode}: ${output}`);
@@ -2847,7 +2847,7 @@ if (process.platform === "linux") {
     for (const [name, src] of Object.entries(scripts)) {
       const path = join(dir, `${name}.js`);
       writeFileSync(path, src);
-      const proc = Bun.spawnSync([RUNNER, path, `--max-memory=${ceiling}`], {
+      const proc = spawnSync([RUNNER, path, `--max-memory=${ceiling}`], {
 
         stdout: "pipe",
         stderr: "pipe",
@@ -2896,7 +2896,7 @@ console.log("--max-memory (a small live set collects as the heap grows under a f
   try {
     const path = join(dir, "growth.js");
     writeFileSync(path, src);
-    const proc = Bun.spawnSync([RUNNER, path, "--max-memory=2GiB", "--output=json"], {
+    const proc = spawnSync([RUNNER, path, "--max-memory=2GiB", "--output=json"], {
       stdout: "pipe",
       stderr: "pipe",
       timeout: 120_000,
@@ -2938,7 +2938,7 @@ console.log("--max-memory (an import refused at the ceiling reports the refusal,
     let refused = 0;
     const ceilings = Array.from({ length: 13 }, (_, i) => 524_288 + i * 131_072);
     for (const maxMemory of [...ceilings, 67_108_864]) {
-      const proc = Bun.spawnSync([RUNNER, `--max-memory=${maxMemory}`, file], { stdout: "pipe", stderr: "pipe", timeout: 60_000 });
+      const proc = spawnSync([RUNNER, `--max-memory=${maxMemory}`, file], { stdout: "pipe", stderr: "pipe", timeout: 60_000 });
       const out = proc.stdout.toString() + proc.stderr.toString();
       if (out.includes("Cannot resolve bare module specifier"))
         throw new Error(`An import of goccia:jsonl at --max-memory=${maxMemory} reported an unknown module: ${out}`);
@@ -2978,7 +2978,7 @@ console.log("--max-memory (own-key enumeration survives a mid-loop collection)..
   // The window in which a collection lands mid-enumeration moves with the
   // build's object sizes, so sweep limits rather than pinning one value.
   for (const maxMemory of [1_048_576, 1_572_864, 2_097_152, 3_145_728, 8_388_608]) {
-    const proc = Bun.spawnSync([RUNNER, `--max-memory=${maxMemory}`, "--compat-asi"], {
+    const proc = spawnSync([RUNNER, `--max-memory=${maxMemory}`, "--compat-asi"], {
       stdin: new TextEncoder().encode(src),
       stdout: "pipe",
       stderr: "pipe",
@@ -3089,7 +3089,7 @@ console.log("--max-memory (builtin result builders survive mid-build collections
   writeFileSync(srcPath, src);
   try {
     for (const maxMemory of [1_048_576, 1_572_864, 2_097_152, 3_145_728, 8_388_608, 67_108_864]) {
-      const proc = Bun.spawnSync([RUNNER, `--max-memory=${maxMemory}`, srcPath], {
+      const proc = spawnSync([RUNNER, `--max-memory=${maxMemory}`, srcPath], {
         stdout: "pipe",
         stderr: "pipe",
         timeout: 120_000,
@@ -3108,7 +3108,7 @@ console.log("--max-memory (builtin result builders survive mid-build collections
     // With headroom the builders must complete and produce the exact total —
     // an all-RangeError sweep would otherwise verify nothing.
     {
-      const proc = Bun.spawnSync([RUNNER, "--max-memory=134217728", srcPath], {
+      const proc = spawnSync([RUNNER, "--max-memory=134217728", srcPath], {
         stdout: "pipe",
         stderr: "pipe",
         timeout: 120_000,
@@ -3169,7 +3169,7 @@ console.log("--max-memory (builtin result builders survive mid-build collections
     writeFileSync(wave2Path, wave2Src);
     let rangeErrorRefusals = 0;
     for (const maxMemory of [1_048_576, 1_572_864, 2_097_152, 3_145_728, 8_388_608, 67_108_864]) {
-      const proc = Bun.spawnSync([RUNNER, `--max-memory=${maxMemory}`, wave2Path], {
+      const proc = spawnSync([RUNNER, `--max-memory=${maxMemory}`, wave2Path], {
         stdout: "pipe",
         stderr: "pipe",
         timeout: 120_000,
@@ -3191,7 +3191,7 @@ console.log("--max-memory (builtin result builders survive mid-build collections
 
     // As above, one guaranteed-success run so an all-refusals sweep cannot
     // pass vacuously.
-    const proc = Bun.spawnSync([RUNNER, "--max-memory=134217728", wave2Path], {
+    const proc = spawnSync([RUNNER, "--max-memory=134217728", wave2Path], {
       stdout: "pipe",
       stderr: "pipe",
       timeout: 120_000,
@@ -3233,7 +3233,7 @@ console.log("--max-memory (builtin result builders survive mid-build collections
     const parkedPath = join(tmp, "sweep-parked.mjs");
     writeFileSync(parkedPath, parkedSrc);
     for (const maxMemory of [2_097_152, 3_145_728, 4_194_304]) {
-      const proc = Bun.spawnSync([RUNNER, `--max-memory=${maxMemory}`, parkedPath], {
+      const proc = spawnSync([RUNNER, `--max-memory=${maxMemory}`, parkedPath], {
         stdout: "pipe",
         stderr: "pipe",
         timeout: 180_000,
@@ -3471,7 +3471,7 @@ console.log("--max-memory (builtin result builders survive mid-build collections
       for (const maxMemory of [4_194_304, 6_291_456, 8_388_608, 12_582_912]) {
         const sweepPath = join(tmp, `parser-sweep-${probe.name}-${maxMemory}.mjs`);
         writeFileSync(sweepPath, buildSrc([]));
-        const proc = Bun.spawnSync([RUNNER, `--max-memory=${maxMemory}`, sweepPath], {
+        const proc = spawnSync([RUNNER, `--max-memory=${maxMemory}`, sweepPath], {
           stdout: "pipe",
           stderr: "pipe",
           timeout: 180_000,
@@ -3492,7 +3492,7 @@ console.log("--max-memory (builtin result builders survive mid-build collections
       {
         const headroomPath = join(tmp, `parser-headroom-${probe.name}.mjs`);
         writeFileSync(headroomPath, buildSrc([]));
-        const proc = Bun.spawnSync([RUNNER, "--max-memory=134217728", headroomPath], {
+        const proc = spawnSync([RUNNER, "--max-memory=134217728", headroomPath], {
           stdout: "pipe",
           stderr: "pipe",
           timeout: 180_000,
@@ -3680,7 +3680,7 @@ console.log("--max-memory (builtin result builders survive mid-build collections
       // after the parse finished, or not come at all; at no ceiling may it be a
       // SyntaxError or lose its message.
       for (const maxMemory of [2_097_152, 3_145_728, 4_194_304, 6_291_456]) {
-      const proc = Bun.spawnSync([RUNNER, `--max-memory=${maxMemory}`, srcPath], {
+      const proc = spawnSync([RUNNER, `--max-memory=${maxMemory}`, srcPath], {
         stdout: "pipe",
         stderr: "pipe",
         timeout: 180_000,
@@ -3740,7 +3740,7 @@ console.log("TestRunner (a failing file stays exit 1, not an integrity abort)...
     );
     for (const jobsArg of ["--jobs=1", "--jobs=2"]) {
       const label = jobsArg;
-      const proc = Bun.spawnSync(
+      const proc = spawnSync(
         [TESTRUNNER, failTmp, "--no-progress", jobsArg],
 
         { stdout: "pipe", stderr: "pipe" },
@@ -3803,7 +3803,7 @@ console.log("--max-memory (a reservation collects before it refuses)...");
     // would not fit, the heap after a collection does.
     const garbagePath = join(reserveTmp, "reserve-garbage.mjs");
     writeFileSync(garbagePath, reservationSource(false));
-    const garbageProc = Bun.spawnSync([RUNNER, `--max-memory=${RESERVE_CEILING}`, garbagePath], {
+    const garbageProc = spawnSync([RUNNER, `--max-memory=${RESERVE_CEILING}`, garbagePath], {
       stdout: "pipe",
       stderr: "pipe",
       timeout: 180_000,
@@ -3816,7 +3816,7 @@ console.log("--max-memory (a reservation collects before it refuses)...");
     // is refused at once and the script goes on.
     const livePath = join(reserveTmp, "reserve-live.mjs");
     writeFileSync(livePath, reservationSource(true));
-    const liveProc = Bun.spawnSync([RUNNER, `--max-memory=${RESERVE_CEILING}`, livePath], {
+    const liveProc = spawnSync([RUNNER, `--max-memory=${RESERVE_CEILING}`, livePath], {
       stdout: "pipe",
       stderr: "pipe",
       timeout: 180_000,
@@ -3860,7 +3860,7 @@ console.log("goccia:yaml (deep flow nesting reports a named, non-empty error)...
     ].join("\n");
     const srcPath = join(depthTmp, "parse-depth.mjs");
     writeFileSync(srcPath, src);
-    const proc = Bun.spawnSync([RUNNER, srcPath], { stdout: "pipe", stderr: "pipe", timeout: 60_000 });
+    const proc = spawnSync([RUNNER, srcPath], { stdout: "pipe", stderr: "pipe", timeout: 60_000 });
     const out = proc.stdout.toString() + proc.stderr.toString();
     if (proc.exitCode !== 0) throw new Error(`Parse depth run should exit 0, got ${proc.exitCode}: ${out}`);
     if (!/^yaml RangeError :: .+$/m.test(out))
@@ -4100,7 +4100,7 @@ const nativeReentryShapes: Record<string, string> = {
   "map callback": "const f = () => { n++; [0].map(() => { f(); }); }; try { f(); } catch (e) { console.log(e.name, n); }",
 };
 const runNativeReentry = (shape: string, args: string[]) => {
-  const run = Bun.spawnSync([RUNNER, "--max-memory=256MiB", ...args], {
+  const run = spawnSync([RUNNER, "--max-memory=256MiB", ...args], {
     stdin: new TextEncoder().encode(`let n = 0; ${nativeReentryShapes[shape]}\n`),
     stdout: "pipe",
     stderr: "pipe",
@@ -4182,7 +4182,7 @@ console.log("--max-stack (a refused generator resume leaves the generator suspen
       "});",
       "",
     ].join("\n");
-    const run = Bun.spawnSync([RUNNER, limit, "--max-memory=256MiB"], {
+    const run = spawnSync([RUNNER, limit, "--max-memory=256MiB"], {
       stdin: new TextEncoder().encode(src),
       stdout: "pipe",
       stderr: "pipe",
@@ -4440,7 +4440,8 @@ console.log("Console lines reach a piped stdout and stderr while the script runs
         "",
       ].join("\n"),
     );
-    const proc = Bun.spawn([RUNNER, file, "--allow-net=127.0.0.1"], {
+    const command = [RUNNER, file, "--allow-net=127.0.0.1"];
+    const proc = Bun.spawn(command, {
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -4453,6 +4454,7 @@ console.log("Console lines reach a piped stdout and stderr while the script runs
       drain(proc.stderr, (text) => { stderrText += text; }),
       proc.exited,
     ]);
+    recordSpawned(command, proc, stdoutText, stderrText);
     stdoutText = normalizeLineEndings(stdoutText);
     stderrText = normalizeLineEndings(stderrText);
     if (proc.exitCode !== 0)
@@ -4479,7 +4481,7 @@ if (process.platform !== "win32") {
     const file = join(tmp, "closed.js");
     const log = join(tmp, "run.log");
     writeFileSync(file, ['console.error("first");', 'console.error("second");', 'console.log("after");', ""].join("\n"));
-    const proc = Bun.spawnSync(["sh", "-c", 'exec "$0" "$1" --log="$2" 2>&-', RUNNER, file, log], {
+    const proc = spawnSync(["sh", "-c", 'exec "$0" "$1" --log="$2" 2>&-', RUNNER, file, log], {
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -4491,7 +4493,7 @@ if (process.platform !== "win32") {
       throw new Error(`The --log file should hold only its records with stderr closed, got ${JSON.stringify(logged)}`);
     // Descriptor 2 open for reading only: every write to it fails (EBADF)
     // and is dropped.
-    const readOnly = Bun.spawnSync(["sh", "-c", 'exec "$0" "$1" 2</dev/null', RUNNER, file], {
+    const readOnly = spawnSync(["sh", "-c", 'exec "$0" "$1" 2</dev/null', RUNNER, file], {
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -4510,7 +4512,7 @@ if (process.platform !== "win32") {
       late,
       ["const start = Date.now();", "while (Date.now() - start < 500) {}", 'console.error("x".repeat(4000));', 'console.log("after");', ""].join("\n"),
     );
-    const broken = Bun.spawnSync(
+    const broken = spawnSync(
       ["sh", "-c", '{ "$0" "$1" --compat-while-loops 2>&1 >"$2"; echo "$?" >"$3"; } | :', RUNNER, late, lateOutPath, lateStatusPath],
       { stdout: "pipe", stderr: "pipe" },
     );
@@ -4947,7 +4949,7 @@ console.log("Assertion failure text...");
       ].join("\n"),
     );
     const failedTestsOf = (file: string, ...flags: string[]): string[] => {
-      const proc = Bun.spawnSync(
+      const proc = spawnSync(
         [resolve(TESTRUNNER), "-P", file, "--no-progress", "--output=compact-json", ...flags],
         { stdout: "pipe", stderr: "pipe" },
       );
@@ -4991,7 +4993,7 @@ console.log("Assertion failure text...");
     mkdirSync(join(tmp, "__snapshots__"), { recursive: true });
     writeFileSync(titleSnap, `${snapHeader}exports[\`row {} 1\`] = \`"boom"\`;\n`);
     const titleSnapRun = (...flags: string[]) =>
-      Bun.spawnSync([resolve(TESTRUNNER), "-P", titleSnapSrc, "--no-progress", "--output=compact-json", ...flags], {
+      spawnSync([resolve(TESTRUNNER), "-P", titleSnapSrc, "--no-progress", "--output=compact-json", ...flags], {
         stdout: "pipe",
         stderr: "pipe",
         env: { ...process.env, CI: "1" },
@@ -5374,7 +5376,7 @@ console.log("Runtime diagnostics...");
             "",
           ].join("\n"),
         );
-        const proc = Bun.spawnSync(
+        const proc = spawnSync(
           [TESTRUNNER, fifoSrc, "--no-progress"],
 
           { stdout: "pipe", stderr: "pipe", timeout: 20_000 },
@@ -6164,7 +6166,7 @@ console.log("Entry module linking...");
 
     // Each REPL input links its own requests: a failed input evaluates nothing,
     // and the module it linked evaluates once a later input imports it.
-    const repl = Bun.spawnSync([join(process.cwd(), REPL)], {
+    const repl = spawnSync([join(process.cwd(), REPL)], {
       cwd: tmp,
       stdin: new TextEncoder().encode(
         [

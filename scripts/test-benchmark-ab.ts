@@ -14,6 +14,7 @@ import { createRequire } from "node:module";
 import { chmodSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { spawnSync } from "./test-cli/spawn";
 
 const require = createRequire(import.meta.url);
 const { parseArgs, benchmarkFiles, runOnce, mergeRepetitions, report, layoutFor } = require("./benchmark-ab.js");
@@ -218,13 +219,13 @@ if (process.platform !== "win32") {
     const args = [join(import.meta.dir, "benchmark-ab.js")];
     for (const i of [1, 2, 3]) args.push("--baseline", layout(`main${i}`, i), "--candidate", layout(`pr${i}`, 10 * i));
     args.push("--baseline-output", join(dir, "main.json"), "--candidate-output", join(dir, "pr.json"), "--repetitions", "5", benchFile);
-    const proc = Bun.spawnSync(["node", ...args]);
+    const proc = spawnSync(["node", ...args]);
     assertEqual(proc.exitCode, 0, `the driver runs the layouts: ${proc.stderr.toString()}`);
     const runs = (file: string) => JSON.parse(require("fs").readFileSync(join(dir, file), "utf8")).files[0].benchmarks[0].repetitionOpsPerSec;
     assertEqual(runs("main.json"), [1, 2, 3, 1, 2], "main's repetitions run its layouts in turn");
     assertEqual(runs("pr.json"), [10, 20, 30, 10, 20], "and the PR's, repetition r on layout r of both");
     assertEqual(JSON.parse(require("fs").readFileSync(join(dir, "pr.json"), "utf8")).protocol.layouts, 3, "the report records the layouts");
-    const fewer = Bun.spawnSync(["node", ...args.slice(0, -3), "--repetitions", "1", benchFile]);
+    const fewer = spawnSync(["node", ...args.slice(0, -3), "--repetitions", "1", benchFile]);
     assertEqual(fewer.exitCode, 0, `one repetition over three layouts runs: ${fewer.stderr.toString()}`);
     assertEqual(JSON.parse(require("fs").readFileSync(join(dir, "pr.json"), "utf8")).protocol.layouts, 1, "and records the one layout it ran");
   } finally {
