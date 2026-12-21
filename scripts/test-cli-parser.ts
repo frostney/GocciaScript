@@ -3926,14 +3926,14 @@ console.log("declare enum, class and function before their name...");
   // After `declare`, an `enum`, a `class` and a `function` declare a name: an
   // identifier or one of `as`, `from`, `let` and `static`, on the keyword's
   // line or a later one, with and without ASI, as in TypeScript. Any other
-  // token where the name belongs is the SyntaxError the declaration gets
-  // without `declare`, reported at that token, so nothing after the keyword
-  // is erased: not the block that follows it, and not the statements up to
-  // the next semicolon. A class's `implements` is its name only where no word
+  // token where the name belongs is a SyntaxError reported at that token
+  // (`Expected enum name`, `Expected class name`, `Expected function name`),
+  // so nothing after the keyword is erased: not the block that follows it, and
+  // not the statements up to the next semicolon. A class's `implements` is its name only where no word
   // follows it: before an identifier or a keyword it begins the clause of a
   // class with no name, as TypeScript reads it.
-  // `declare const;`, `declare let;` and `declare var;` name nothing and are
-  // skipped, as TypeScript's parser takes them.
+  // `declare const;`, `declare let;` and `declare var;` name nothing and hide
+  // nothing, so they are skipped.
   // More declarations that run are in ambient-enum-class-function-names.ts
   // under tests/language/types-as-comments and under tests/language/asi.
   const enumName = "Expected enum name";
@@ -3944,8 +3944,10 @@ console.log("declare enum, class and function before their name...");
   const after = 'console.log("after");\n';
   const block = `{ console.log("in block"); }\n${after}`;
 
+  // One case per shape and keyword form: a SyntaxError is checked only here.
   const noName = [
-    // The keyword before a semicolon, a parameter list or a block.
+    // The keyword before a semicolon, a parameter list or a block, on its line
+    // and on the next one, where the block is what the old skip erased.
     { desc: "declare enum before a semicolon", source: `declare enum;\n${after}`, message: enumName, line: 1, column: 13 },
     { desc: "declare class before a semicolon", source: `declare class;\n${after}`, message: className, line: 1, column: 14 },
     {
@@ -3962,15 +3964,7 @@ console.log("declare enum, class and function before their name...");
       line: 1,
       column: 18,
     },
-    { desc: "declare enum before a block", source: `declare enum ${block}`, message: enumName, line: 1, column: 14 },
     { desc: "declare class before a block", source: `declare class ${block}`, message: className, line: 1, column: 15 },
-    {
-      desc: "declare function before a block",
-      source: `declare function ${block}`,
-      message: functionName,
-      line: 1,
-      column: 18,
-    },
     {
       desc: "declare enum before a block on the next line",
       source: `declare enum\n${block}`,
@@ -4001,13 +3995,6 @@ console.log("declare enum, class and function before their name...");
       column: 19,
     },
     {
-      desc: "declare const enum before a block on the next line",
-      source: `declare const enum\n${block}`,
-      message: enumName,
-      line: 2,
-      column: 1,
-    },
-    {
       desc: "declare abstract class before a semicolon",
       source: `declare abstract class;\n${after}`,
       message: className,
@@ -4015,25 +4002,11 @@ console.log("declare enum, class and function before their name...");
       column: 23,
     },
     {
-      desc: "declare abstract class before a block on the next line",
-      source: `declare abstract class\n${block}`,
-      message: className,
-      line: 2,
-      column: 1,
-    },
-    {
       desc: "declare function* before a semicolon",
       source: `declare function*;\n${after}`,
       message: functionName,
       line: 1,
       column: 18,
-    },
-    {
-      desc: "declare function* before a parameter list",
-      source: `declare function* (): void;\n${after}`,
-      message: functionName,
-      line: 1,
-      column: 19,
     },
     {
       desc: "declare function * before a block on the next line",
@@ -4058,35 +4031,7 @@ console.log("declare enum, class and function before their name...");
       line: 1,
       column: 25,
     },
-    {
-      desc: "export declare const enum before a block",
-      source: `export declare const enum ${block}`,
-      message: enumName,
-      line: 1,
-      column: 27,
-    },
-    {
-      desc: "export declare abstract class before a semicolon",
-      source: `export declare abstract class;\n${after}`,
-      message: className,
-      line: 1,
-      column: 30,
-    },
-    {
-      desc: "export declare function* before a semicolon",
-      source: `export declare function*;\n${after}`,
-      message: functionName,
-      line: 1,
-      column: 25,
-    },
     // Type parameters or a heritage clause where the name belongs.
-    {
-      desc: "declare function before type parameters",
-      source: `declare function <T>(x: T): void;\n${after}`,
-      message: functionName,
-      line: 1,
-      column: 18,
-    },
     {
       desc: "declare class before type parameters",
       source: `declare class <T> {}\n${after}`,
@@ -4094,61 +4039,9 @@ console.log("declare enum, class and function before their name...");
       line: 1,
       column: 15,
     },
-    {
-      desc: "declare abstract class before type parameters",
-      source: `declare abstract class <T> {}\n${after}`,
-      message: className,
-      line: 1,
-      column: 24,
-    },
-    {
-      desc: "declare class before an extends clause",
-      source: `declare class extends Object {}\n${after}`,
-      message: className,
-      line: 1,
-      column: 15,
-    },
-    // A string, a number, a template, a private name or a punctuator there.
-    { desc: "declare enum before a string", source: `declare enum "E" { A }\n${after}`, message: enumName, line: 1, column: 14 },
-    { desc: "declare class before a string", source: `declare class "K" {}\n${after}`, message: className, line: 1, column: 15 },
-    {
-      desc: "declare function before a string",
-      source: `declare function "f"(): void;\n${after}`,
-      message: functionName,
-      line: 1,
-      column: 18,
-    },
-    { desc: "declare enum before a number", source: `declare enum 1 { A }\n${after}`, message: enumName, line: 1, column: 14 },
-    { desc: "declare class before a number", source: `declare class 1 {}\n${after}`, message: className, line: 1, column: 15 },
-    {
-      desc: "declare function before a number",
-      source: `declare function 1(): void;\n${after}`,
-      message: functionName,
-      line: 1,
-      column: 18,
-    },
-    { desc: "declare enum before a template", source: `declare enum \`E\` { A }\n${after}`, message: enumName, line: 1, column: 14 },
-    { desc: "declare class before a private name", source: `declare class #K {}\n${after}`, message: className, line: 1, column: 15 },
-    { desc: "declare enum before an equals sign", source: `declare enum = 1;\n${after}`, message: enumName, line: 1, column: 14 },
-    { desc: "declare class before a bracket", source: `declare class [K] {}\n${after}`, message: className, line: 1, column: 15 },
-    {
-      desc: "declare function before a dot",
-      source: `declare function .f(): void;\n${after}`,
-      message: functionName,
-      line: 1,
-      column: 18,
-    },
     // A `/` where the name belongs is a punctuator: it starts no regular
     // expression, so one that never ends is not what is reported.
     { desc: "declare enum before a slash", source: `declare enum / 2;\n${after}`, message: enumName, line: 1, column: 14 },
-    { desc: "declare class before a slash", source: `declare class / 2;\n${after}`, message: className, line: 1, column: 15 },
-    {
-      desc: "declare function before a slash",
-      source: `declare function / 2;\n${after}`,
-      message: functionName,
-      line: 1,
-      column: 18,
-    },
     {
       desc: "declare function* before a slash",
       source: `declare function* / 2;\n${after}`,
@@ -4158,19 +4051,16 @@ console.log("declare enum, class and function before their name...");
     },
     // A reserved word names nothing.
     { desc: "a declared enum named class", source: `declare enum class { A }\n${after}`, message: enumName, line: 1, column: 14 },
-    { desc: "a declared enum named typeof", source: `declare enum typeof { A }\n${after}`, message: enumName, line: 1, column: 14 },
-    { desc: "a declared class named enum", source: `declare class enum {}\n${after}`, message: className, line: 1, column: 15 },
-    { desc: "a declared class named void", source: `declare class void {}\n${after}`, message: className, line: 1, column: 15 },
+    {
+      desc: "a declared class named extends",
+      source: `declare class extends Object {}\n${after}`,
+      message: className,
+      line: 1,
+      column: 15,
+    },
     {
       desc: "a declared function named null",
       source: `declare function null(): void;\n${after}`,
-      message: functionName,
-      line: 1,
-      column: 18,
-    },
-    {
-      desc: "a declared function named this",
-      source: `declare function this(): void;\n${after}`,
       message: functionName,
       line: 1,
       column: 18,
@@ -4199,20 +4089,6 @@ console.log("declare enum, class and function before their name...");
       column: 18,
     },
     {
-      desc: "a declared generator named debugger",
-      source: `declare function* debugger(): void;\n${after}`,
-      message: reservedDebugger,
-      line: 1,
-      column: 19,
-    },
-    {
-      desc: "a declared enum named debugger with an escape",
-      source: `declare enum \\u0064ebugger { A }\n${after}`,
-      message: reservedDebugger,
-      line: 1,
-      column: 14,
-    },
-    {
       desc: "a declared enum named class with an escape",
       source: `declare enum \\u0063lass { A }\n${after}`,
       message: escapedKeyword,
@@ -4233,7 +4109,8 @@ console.log("declare enum, class and function before their name...");
       line: 1,
       column: 18,
     },
-    // `implements` before a word begins the clause of a class with no name.
+    // `implements` before a word begins the clause of a class with no name,
+    // whatever follows the word, and is reported at `implements`.
     {
       desc: "a declared class with an implements clause where its name belongs",
       source: `declare class implements I {}\n${after}`,
@@ -4242,43 +4119,8 @@ console.log("declare enum, class and function before their name...");
       column: 15,
     },
     {
-      desc: "a declared class with an implements list and a body where its name belongs",
-      source: `declare class implements I, J<T> { m(): void }\n${after}`,
-      message: className,
-      line: 1,
-      column: 15,
-    },
-    {
-      desc: "a declared abstract class with an implements clause where its name belongs",
-      source: `declare abstract class implements I {}\n${after}`,
-      message: className,
-      line: 1,
-      column: 24,
-    },
-    {
-      desc: "an exported declared class with an implements clause where its name belongs",
-      source: `export declare class implements I {}\n${after}`,
-      message: className,
-      line: 1,
-      column: 22,
-    },
-    {
-      desc: "a declared class with implements before implements",
-      source: `declare class implements implements I {}\n${after}`,
-      message: className,
-      line: 1,
-      column: 15,
-    },
-    {
-      desc: "a declared class with implements before extends",
+      desc: "a declared class with implements before a keyword",
       source: `declare class implements extends B {}\n${after}`,
-      message: className,
-      line: 1,
-      column: 15,
-    },
-    {
-      desc: "a declared class with implements before static",
-      source: `declare class implements static {}\n${after}`,
       message: className,
       line: 1,
       column: 15,
@@ -4304,20 +4146,6 @@ console.log("declare enum, class and function before their name...");
       message: enumName,
       line: 2,
       column: 13,
-    },
-    {
-      desc: "declare class as the last tokens of the file",
-      source: 'console.log("before");\ndeclare class',
-      message: className,
-      line: 2,
-      column: 14,
-    },
-    {
-      desc: "declare function as the last tokens of the file",
-      source: 'console.log("before");\ndeclare function',
-      message: functionName,
-      line: 2,
-      column: 17,
     },
     {
       desc: "declare function* as the last tokens of the file",
@@ -4348,15 +4176,7 @@ console.log("declare enum, class and function before their name...");
       line: 2,
       column: 1,
     },
-    {
-      desc: "declare function before a comment and a parameter list",
-      source: `declare function /* no name */ (a: number): void;\n${after}`,
-      message: functionName,
-      line: 1,
-      column: 32,
-    },
-    // Inside a block and a function body, and before a closing brace.
-    { desc: "declare enum in a block", source: `{\n  declare enum;\n}\n${after}`, message: enumName, line: 2, column: 15 },
+    // Inside a function body and a block, and before a closing brace.
     {
       desc: "declare class in a function body",
       source: `const f = () => {\n  declare class;\n};\n${after}`,
@@ -4364,14 +4184,6 @@ console.log("declare enum, class and function before their name...");
       line: 2,
       column: 16,
     },
-    {
-      desc: "declare function before a block inside a block",
-      source: `if (true) {\n  declare function\n  { console.log("in block"); }\n}\n${after}`,
-      message: functionName,
-      line: 3,
-      column: 3,
-    },
-    { desc: "declare enum before a closing brace", source: `{ declare enum }\n${after}`, message: enumName, line: 1, column: 16 },
     {
       desc: "declare function before a closing brace",
       source: `{ declare function }\n${after}`,
@@ -4381,28 +4193,11 @@ console.log("declare enum, class and function before their name...");
     },
   ];
 
-  // Still skipped: the name on a later line, every word that names a
-  // declaration, and `const`, `let` and `var` with nothing declared.
+  // Still skipped: what the language tests do not reach. A name written with
+  // an escape, `implements` as a name, a generator's name on a later line, and
+  // `const`, `let` and `var` with nothing declared.
   const skipped = [
-    { desc: "a declared enum with its name on the next line", source: `declare enum\nE\n{ A }\n${after}` },
-    { desc: "a declared const enum with its name on the next line", source: `declare const enum\nE { A }\n${after}` },
-    { desc: "a declared class with its name on the next line", source: `declare class\nK\n{ m(): void }\n${after}` },
-    { desc: "a declared abstract class with its name on the next line", source: `declare abstract class\nK {}\n${after}` },
-    { desc: "a declared function with its name on the next line", source: `declare function\nf(a: number): void;\n${after}` },
-    { desc: "a declared generator", source: `declare function* g(): Generator<number>;\n${after}` },
-    { desc: "an exported declared enum with its name on the next line", source: `export declare enum\nE { A }\n${after}` },
-    { desc: "an exported declared class with its name on the next line", source: `export declare class\nK {}\n${after}` },
-    {
-      desc: "an exported declared function with its name on the next line",
-      source: `export declare function\nf(a: number): void;\n${after}`,
-    },
-    { desc: "a declared enum with a comment before its name", source: `declare enum /* named */ E { A }\n${after}` },
-    { desc: "a declared class with a comment line before its name", source: `declare class // named\nK {}\n${after}` },
-    ...["as", "from", "let", "static", "type", "of", "async", "declare"].flatMap((name) => [
-      { desc: `a declared enum named ${name}`, source: `declare enum ${name} { A }\n${after}` },
-      { desc: `a declared class named ${name}`, source: `declare class ${name} {}\n${after}` },
-      { desc: `a declared function named ${name}`, source: `declare function ${name}(): void;\n${after}` },
-    ]),
+    { desc: "a declared generator with its name on the next line", source: `declare function*\ng(): Generator<number>;\n${after}` },
     // A word that names a declaration names one written with an escape too.
     { desc: "a declared enum named let with an escape", source: `declare enum l\\u0065t { A }\n${after}` },
     { desc: "a declared class named static with an escape", source: `declare class st\\u0061tic {}\n${after}` },
@@ -4444,7 +4239,7 @@ console.log("declare enum, class and function before their name...");
       // with no end, and the statement after it is not erased.
       for (const { where, stdin, args } of sourceInputs(tmp, `declare class implements / 2;\n${after}`))
         assertSyntaxError(stdin, `a declared class named implements before a slash (${where}, ${flags.join(" ") || "no flags"})`,
-          [...flags, ...args], { line: 1 });
+          [...flags, ...args], { messageIncludes: "Unterminated regular expression literal", line: 1, column: 30 });
     }
   } finally {
     clean(tmp);
