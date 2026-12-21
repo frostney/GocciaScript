@@ -2913,6 +2913,127 @@ console.log("Type alias skipping under ASI...");
   }
 }
 
+// -- A type alias whose '=' starts the next line under ASI (#3051) ---------------
+
+console.log("A type alias whose '=' starts the next line under ASI...");
+{
+  // Under ASI a type alias continues at an '=' that starts the line after its
+  // head: its name, or its name and a type parameter list whose angle
+  // brackets pair up. TypeScript's alias takes the '=' there, so it is not a
+  // token the grammar refuses and no semicolon is inserted before it (ES2026
+  // §12.10.1). An '=' that starts a line after a complete type, or after a
+  // head that is anything else, is the SyntaxError it was. More forms that
+  // run are in tests/language/asi/type-alias-leading-equals.ts.
+  const accepted = [
+    {
+      desc: "an alias whose = starts the next line",
+      source: 'type T\n= number\nconsole.log("after alias");\n',
+    },
+    {
+      desc: "an alias with type parameters whose = starts the next line",
+      source: 'type Box<T>\n= T[]\nconsole.log("after alias");\n',
+    },
+  ];
+  const rejected = [
+    {
+      desc: "a second = on the line after a continued alias",
+      source: "type T\n= number\n= 5\n",
+      line: 3,
+    },
+    {
+      desc: "a second = after a continued alias with type parameters",
+      source: "type Box<T>\n= T[]\n= 5\n",
+      line: 3,
+    },
+    {
+      desc: "an = on the line after a complete alias",
+      source: "type T = number\n= 5\n",
+      line: 2,
+    },
+    {
+      desc: "an = on the line after an exported specifier list",
+      source: "type A = number;\nexport type { A }\n= 5\n",
+      line: 3,
+    },
+    {
+      desc: "an = on the line after an exported wildcard",
+      source: "export type *\n= 5\n",
+      line: 2,
+    },
+    {
+      desc: "an = on the line after a second word",
+      source: "type A B\n= 5\n",
+      line: 2,
+    },
+    {
+      desc: "an = on the line after a name that follows type inside the alias",
+      source: "type X = type Y\n= 5\n",
+      line: 2,
+    },
+    {
+      desc: "an = on the line after an extends clause",
+      source: "type T extends U\n= number\n",
+      line: 2,
+    },
+    {
+      desc: "an = on the line after unbalanced type parameters",
+      source: "type T<U>>\n= number\n",
+      line: 2,
+    },
+    {
+      desc: "an = on the line after type parameters that open more than they close",
+      source: "type T<<U>\n= number\n",
+      line: 2,
+    },
+    {
+      desc: "an = on the line after type parameters that close before they open",
+      source: "type T><<U>\n= number\n",
+      line: 2,
+    },
+    {
+      desc: "an = on the line after type parameters closed three times too often",
+      source: "type T<U>>>>\n= number\n",
+      line: 2,
+    },
+    {
+      desc: "an = that starts a line inside unfinished type parameters",
+      source: "type T<U\n= string> = U\n",
+      line: 2,
+    },
+  ];
+  // Before a line break `declare type` and `export type` have named no alias,
+  // so an '=' on the next line continues nothing. Which token the error names
+  // is the subject of #3050, so only its kind is checked here.
+  const unnamed = [
+    { desc: "declare type before a line break and an =", source: "declare type\n= number\n" },
+    { desc: "export type before a line break and an =", source: "export type\n= number\n" },
+  ];
+
+  const tmp = mkdtemp("goccia-alias-leading-equals-");
+  try {
+    for (const { desc, source } of accepted)
+      for (const { where, stdin, args } of sourceInputs(tmp, source)) {
+        const label = `${desc} (${where})`;
+        const res = runLoaderJson(stdin, ["--compat-asi", ...args]);
+        if (res.exitCode !== 0 || res.json.ok !== true)
+          throw new Error(`${label}: should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error)}`);
+        if (normalizeLineEndings(res.json.output) !== "after alias\n")
+          throw new Error(`${label}: expected "after alias", got ${JSON.stringify(res.json.output)}`);
+      }
+
+    for (const { desc, source, line } of rejected)
+      for (const { where, stdin, args } of sourceInputs(tmp, source))
+        assertSyntaxError(stdin, `${desc} (${where})`, ["--compat-asi", ...args],
+          { messageIncludes: "Expected expression", line, column: 1 });
+
+    for (const { desc, source } of unnamed)
+      for (const { where, stdin, args } of sourceInputs(tmp, source))
+        assertSyntaxError(stdin, `${desc} (${where})`, ["--compat-asi", ...args]);
+  } finally {
+    clean(tmp);
+  }
+}
+
 // -- interface or type before a line break under ASI (#2971) --------------------
 
 console.log("interface or type before a line break under ASI...");

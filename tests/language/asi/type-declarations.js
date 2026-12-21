@@ -184,4 +184,15 @@ describe("ASI type declarations", () => {
 
     expect(ran).toBe(true);
   });
+
+  // TypeScript reports a missing '=' here. The head is erased without an
+  // error, and the next line is a statement of its own.
+  test("an alias head with no '=' on the next line ends at its line break", () => {
+    let ran = false
+
+    type Unfinished
+    ran = true
+
+    expect(ran).toBe(true);
+  });
 });

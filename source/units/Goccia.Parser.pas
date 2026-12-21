@@ -18201,6 +18201,73 @@ var
       TokenContinuesBinaryExpression(Peek.TokenType);
   end;
 
+  // Whether the '=' at Peek, the first token of its line, is the one the head
+  // of a type alias is waiting for:
+  //
+  //   type Handler<T>
+  //     = (value: T) => void
+  //
+  // The head is `type`, the alias's name and an optional type parameter list
+  // whose angle brackets pair up, and the '=' continues it only directly
+  // after the name or the list. TypeScript's alias takes its '=' there on any
+  // line, so the '=' is not a token the grammar refuses, and rule 1 of
+  // ES2026 §12.10.1 Rules of Automatic Semicolon Insertion inserts a
+  // semicolon at a line break only before one that is.
+  // Where the answer is False and the type before the '=' is complete, the
+  // skip ends before the '=' and the statement it would start is a
+  // SyntaxError: `type T = number` and then `= 5`. A type parameter's default
+  // on a line of its own ends the same way, though TypeScript accepts it:
+  // `type T<A` and then `= Z> = A` is refused at the '='.
+  function AssignContinuesAliasHead: Boolean;
+  var
+    HeadIndex, NameIndex, AngleDepth: Integer;
+
+    function IsUnescapedTypeKeywordAt(const AIndex: Integer): Boolean;
+    var
+      Token: TGocciaToken;
+    begin
+      Token := FTokens[AIndex];
+      Result := (Token.TokenType = gttIdentifier) and
+        (Token.Lexeme = KEYWORD_TYPE) and not Token.ContainsEscape;
+    end;
+
+  begin
+    Result := False;
+    if (Peek.TokenType <> gttAssign) or (StartIndex < 1) then
+      Exit;
+    NameIndex := FCurrent - 1;
+    // Step back over the type parameter list. Inside one, angle brackets
+    // pair up, counted by TypeAngleCloseCount and TypeAngleOpenCount: `>>`
+    // and `>>>` close two and three lists, `>=` closes one before a default's
+    // `=`, and `<<` opens two, as it does where a type argument list starts
+    // with a generic function type (`X<<U>() => U>`).
+    if FTokens[NameIndex].TokenType in [gttGreater, gttRightShift,
+         gttUnsignedRightShift] then
+    begin
+      AngleDepth := 0;
+      repeat
+        Inc(AngleDepth, TypeAngleCloseCount(FTokens[NameIndex].TokenType) -
+          TypeAngleOpenCount(FTokens[NameIndex].TokenType));
+        Dec(NameIndex);
+      until (AngleDepth <= 0) or (NameIndex < StartIndex);
+      // Brackets that do not pair up are no type parameter list: the scan
+      // ran out of the skip's tokens, or a `<<` opened more than was closed.
+      if AngleDepth <> 0 then
+        Exit;
+    end;
+    // The head's `type` is the token before the skip. After `declare` it is
+    // the skip's first token instead. A skip with `type` in neither place is
+    // no alias's, whatever sent it here.
+    if IsUnescapedTypeKeywordAt(StartIndex - 1) then
+      HeadIndex := StartIndex - 1
+    else if IsUnescapedTypeKeywordAt(StartIndex) then
+      HeadIndex := StartIndex
+    else
+      Exit;
+    Result := (NameIndex = HeadIndex + 1) and
+      IsIdentifierNameToken(FTokens[NameIndex].TokenType);
+  end;
+
   // A line break ends the skipped statement under ASI — except where a
   // semicolon could not legally be inserted anyway. Since '<' and '>' are not
   // depth-counted below, that carve-out is what keeps a type argument list
@@ -18233,6 +18300,9 @@ var
   // ended again at each '|', and the erased declaration's members were parsed
   // as statements starting with '|'.
   //
+  // An alias's '=' may start a line as well as end one: `type GroupId` /
+  // newline / `= 'names'` is one alias (AssignContinuesAliasHead).
+  //
   // The '.' of a qualified name is the same on both sides: `typeof shapes.` /
   // newline / `unit` and `typeof shapes` / newline / `.unit` are one type,
   // since no statement starts with a '.', and a word after one is the member
@@ -18253,9 +18323,10 @@ var
          gttUnsignedRightShift]) then
       Exit(False);
     if AMode = ssmTypeDeclaration then
-      Exit((FCurrent = StartIndex) or
-        not TypeContinuesAcrossLineBreak(FCurrent - 1, TypeStartIndex,
-          OpenerFollowsImport, DefaultLexicalGoal));
+      Exit(not AssignContinuesAliasHead and
+        ((FCurrent = StartIndex) or
+         not TypeContinuesAcrossLineBreak(FCurrent - 1, TypeStartIndex,
+           OpenerFollowsImport, DefaultLexicalGoal)));
     if AMode = ssmAmbientDeclaration then
     begin
       if TypeKind <> stkNone then
