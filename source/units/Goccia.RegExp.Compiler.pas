@@ -741,6 +741,9 @@ begin
   SetLength(FStringSets, Result + 1);
 
   FStringSets[Result].CharClassIndex := AddCharClass(AContents.Ranges, AContents.RangeCount);
+  // String sets exist only under v, where i stores the strings folded
+  // (SimpleCaseFoldClassContents) and the ranges closed under folding.
+  FStringSets[Result].IgnoreCase := FModifier.IgnoreCase;
 
   SetLength(FStringSets[Result].Strings, AContents.StringCount);
   StringIndex := 0;
@@ -2150,6 +2153,12 @@ begin
     InitClassContents(Operand);
     Result := ParseClassSetOperandMembers(Operand, AMayContainStrings);
     SimpleCaseFoldClassContents(Operand);
+    // MergeClassContents drops ranges past the buffer. Without folding, the
+    // operand's property ranges are written into AContents directly, and
+    // GetUnicodePropertyRanges raises when they do not fit: raise the same.
+    if AContents.RangeCount + Operand.RangeCount > Length(AContents.Ranges) then
+      raise EConvertError.Create(
+        'Unicode property range count exceeds buffer capacity');
     MergeClassContents(AContents, Operand);
   finally
     ClearClassContents(Operand);

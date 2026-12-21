@@ -92,3 +92,24 @@ describe("folding follows the i modifier", () => {
     expect(/(?-i:[\p{Any}--\q{\u212A}])/iv.test("k")).toBe(true);
   });
 });
+
+describe("large classes", () => {
+  // More than 128 strings compile to one string-set instruction, which
+  // folds the input before comparing it with the folded strings.
+  test("a class of more than 128 strings matches either case", () => {
+    const strings = Array.from({ length: 129 }, (_, i) => "A" + i).join("|");
+    const re = new RegExp("^[\\q{" + strings + "}]$", "iv");
+    expect(re.test("A5")).toBe(true);
+    expect(re.test("a5")).toBe(true);
+    expect(re.test("a128")).toBe(true);
+    expect(re.test("b5")).toBe(false);
+    const sharp = Array.from({ length: 129 }, (_, i) => "ſ" + i).join("|");
+    expect(new RegExp("^[\\q{" + sharp + "}]$", "iv").test("S7")).toBe(true);
+  });
+
+  test("a union too large for the class buffer throws instead of dropping ranges", () => {
+    const union = "[\\p{Cn}\\p{L}\\p{Mn}\\p{Po}\\p{So}]";
+    expect(() => new RegExp(union, "v")).toThrow(SyntaxError);
+    expect(() => new RegExp(union, "iv")).toThrow(SyntaxError);
+  });
+});
