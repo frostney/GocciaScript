@@ -3564,8 +3564,8 @@ begin
   { a Map's @@iterator is entries (kind 2), a Set's values }
   if IsSet then MapIterInit(P, V, True, 0) else MapIterInit(P, V, False, 2);
   It := MkPtr(P);
-  { read again: the allocation may have moved the intrinsic next (young until the first collection), and only the
-    rooted threadvar follows it, not NextFn }
+  { read again after the allocation, from the rooted threadvar: set-up tenures the intrinsics (garbage-collector.md,
+    "Set-up ends with its intrinsics old"), and this keeps the record right should one ever be young here }
   if IsSet then NextM := SetIterNextFn else NextM := MapIterNextFn;
   Result := True;
 end;
