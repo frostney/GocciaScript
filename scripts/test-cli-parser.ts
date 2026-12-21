@@ -8213,6 +8213,294 @@ console.log("Strict mode rejects eval and arguments as BindingIdentifiers...");
   }
 }
 
+// -- A lexical binding named let, written with an escape (#3068) -----------------
+
+console.log("A lexical binding named let, written with an escape...");
+{
+  // ES2026 §14.3.1.1 and §14.7.5.1: a let or const declaration, as a statement
+  // or in a for head, may not bind the name "let". The ES2027 draft says the
+  // same of a using and an await using declaration (§14.3.1.1, §14.7.5.1), and
+  // TC39 Pattern Matching §30.1.1 of a let or const binding in a match pattern. A
+  // bound name is the binding's StringValue (ES2026 §13.1.2), in which an escape
+  // is resolved, so the name written with one is the same name. Non-strict
+  // code, where `let` may name a variable, reports this rule; strict code
+  // reports the name as the reserved word it is there. Either error is at the
+  // binding. What the name may still be in non-strict code is in
+  // tests/language/non-strict-mode/escaped-let/.
+  const lexicalName = "let is disallowed as a lexically bound name";
+  const reservedWord = "Unexpected strict mode reserved word 'let'";
+  const loops = ["--compat-for-in-loop", "--compat-traditional-for-loop"];
+  const nonStrict = ["--compat-non-strict-mode", ...loops];
+  // `let` with an escape in each letter, and with the braced form of one.
+  const spellings = ["\\u006cet", "l\\u0065t", "le\\u0074", "l\\u{65}t"];
+  const oneSpelling = spellings[1];
+  const nonStrictAlone = ["--compat-non-strict-mode"];
+  const inAsync = (body: string) => `const run = async () => {\n  ${body}\n};\n`;
+
+  // The source with the name where `@` stands in the template, and where that is.
+  const place = (template: string, name: string) => {
+    const at = template.indexOf("@");
+    return {
+      source: template.replace("@", name),
+      line: template.slice(0, at).split("\n").length,
+      column: at - template.lastIndexOf("\n", at),
+    };
+  };
+  const assertNamedLet = (
+    desc: string, template: string, name: string, flags: readonly string[], message: string,
+  ) => {
+    const { source, line, column } = place(template, name);
+    assertSyntaxError(source, `${desc}, written ${name}`, [...flags], { message, line, column });
+  };
+
+  // One form for each place the parser takes a lexical binding's name.
+  const sites = [
+    { desc: "a let declaration", template: "let @ = 1;\n" },
+    { desc: "a const declaration", template: "const @ = 1;\n" },
+    { desc: "a name in a let pattern", template: "let [@] = [1];\n" },
+    { desc: "a using declaration", template: "{ using @ = null; }\n" },
+    { desc: "a let binding in a for-of head", template: "for (let @ of [1]) {}\n" },
+    { desc: "a name in a const pattern in a for-of head", template: "for (const [@] of [[1]]) {}\n" },
+    { desc: "a using binding in a for-of head", template: "for (using @ of [null]) {}\n" },
+    {
+      desc: "an await using binding in a for-of head",
+      template: inAsync("for (await using @ of [null]) {}"),
+    },
+    // The first binding of a for(;;) head is read by the check that looks for
+    // `in` or `of` after it. The loop's own reading takes the later declarators.
+    { desc: "the first binding of a for(;;) head", template: "for (let @ = 0; false; ) {}\n" },
+    { desc: "a name in the first pattern of a for(;;) head", template: "for (const [@] = [1]; false; ) {}\n" },
+    { desc: "the second declarator of a for-init", template: "for (let a = 0, @ = 1; false; ) {}\n" },
+    {
+      desc: "a name in the pattern of a for-init's second declarator",
+      template: "for (const a = 0, [@] = [1]; false; ) {}\n",
+    },
+    { desc: "a let binding in a match pattern", template: "const x = 1;\nif (x is let @) {}\n" },
+    { desc: "a binding after as in a match pattern", template: "const x = 1;\nif (x is 1 as @) {}\n" },
+  ];
+
+  // The other forms a binding takes.
+  const forms = [
+    // Declarations.
+    { desc: "a let declaration with no initializer", template: "let @;\n" },
+    { desc: "the second declarator of a let declaration", template: "let a = 1, @ = 2;\n" },
+    { desc: "the second declarator of a const declaration", template: "const a = 1, @ = 2;\n" },
+    { desc: "a let binding on the line after let", template: "let\n@ = 1;\n" },
+    { desc: "a const binding on the line after const", template: "const\n  @ = 1;\n" },
+    { desc: "a const declaration in an arrow function", template: "const f = () => { const @ = 1; };\n" },
+    // Every kind of element a binding pattern has.
+    { desc: "a name in a const array pattern", template: "const [@] = [1];\n" },
+    { desc: "a renamed property", template: "const { a: @ } = { a: 1 };\n" },
+    { desc: "a shorthand property", template: "const { @ } = { let: 1 };\n" },
+    { desc: "an array element with a default", template: "let [@ = 2] = [];\n" },
+    { desc: "a renamed property with a default", template: "const { a: @ = 2 } = {};\n" },
+    { desc: "a shorthand property with a default", template: "let { @ = 2 } = {};\n" },
+    { desc: "an array rest element", template: "const [...@] = [1];\n" },
+    { desc: "an object rest property", template: "let { ...@ } = { a: 1 };\n" },
+    { desc: "a name in a nested array pattern", template: "const [[@]] = [[1]];\n" },
+    { desc: "a name in a nested object pattern", template: "let { a: { b: @ } } = { a: { b: 1 } };\n" },
+    { desc: "a name in an array pattern in an object pattern", template: "const { a: [@] } = { a: [1] };\n" },
+    { desc: "a name in an object pattern in an array pattern", template: "let [{ a: @ }] = [{ a: 1 }];\n" },
+    { desc: "a property with a computed key", template: 'let { ["a"]: @ } = { a: 1 };\n' },
+    { desc: "a name in the pattern of a second declarator", template: "let a = 1, [@] = [2];\n" },
+    // Loop heads.
+    { desc: "a const binding in a for-of head", template: "for (const @ of [1]) {}\n" },
+    { desc: "a let binding in a for-in head", template: "for (let @ in { k: 1 }) {}\n" },
+    { desc: "a const binding in a for-in head", template: "for (const @ in { k: 1 }) {}\n" },
+    { desc: "a name in a let pattern in a for-of head", template: "for (let { a: @ } of [{ a: 1 }]) {}\n" },
+    { desc: "a name in a const pattern in a for-in head", template: "for (const [@] in { k: 1 }) {}\n" },
+    { desc: "a binding before a pattern filter", template: "for (const @ is 1 of [1]) {}\n" },
+    { desc: "a const binding in a for-init", template: "for (const @ = 0; false; ) {}\n" },
+    { desc: "a name in a let pattern in a for-init", template: "for (let { a: @ } = { a: 1 }; false; ) {}\n" },
+    { desc: "a using binding in a for-init", template: "for (using @ = null; false; ) {}\n" },
+    { desc: "a const binding in a for await head", template: inAsync("for await (const @ of [1]) {}") },
+    {
+      desc: "a name in a let pattern in a for await head",
+      template: inAsync("for await (let [@] of [[1]]) {}"),
+    },
+    { desc: "a using binding in a for await head", template: inAsync("for await (using @ of [null]) {}") },
+    {
+      desc: "an await using binding in a for await head",
+      template: inAsync("for await (await using @ of [null]) {}"),
+    },
+    {
+      desc: "an await using binding in a for-init",
+      template: inAsync("for (await using @ = null; false; ) {}"),
+    },
+    // using and await using declarations.
+    { desc: "the second declarator of a using declaration", template: "{ using a = null, @ = null; }\n" },
+    { desc: "an await using declaration", template: inAsync("await using @ = null;") },
+    {
+      desc: "the second declarator of an await using declaration",
+      template: inAsync("await using a = null, @ = null;"),
+    },
+    // Match patterns.
+    { desc: "a const binding in a match pattern", template: "const x = 1;\nif (x is const @) {}\n" },
+    { desc: "a let binding after as in a match pattern", template: "const x = 1;\nif (x is 1 as let @) {}\n" },
+    { desc: "a const binding after as in a match pattern", template: "const x = 1;\nif (x is 1 as const @) {}\n" },
+    {
+      desc: "a let binding in an object match pattern",
+      template: "const x = { a: 1 };\nif (x is { a: let @ }) {}\n",
+    },
+    { desc: "a const binding in an array match pattern", template: "const x = [1];\nif (x is [const @]) {}\n" },
+    { desc: "a let binding in a match clause", template: "const r = match (1) { let @: 1; default: 2; };\n" },
+    {
+      desc: "a const binding in a for-of head's pattern filter",
+      template: "for (const item is { id: const @ } of [{ id: 1 }]) {}\n",
+    },
+  ];
+
+  for (const { desc, template } of [...sites, ...forms])
+    assertNamedLet(desc, template, oneSpelling, nonStrict, lexicalName);
+
+  // How the escape is written decides nothing: the lexer resolves it before
+  // the parser takes the name. One site is run with each other spelling.
+  for (const name of spellings.filter((spelling) => spelling !== oneSpelling))
+    assertNamedLet("a let declaration", "let @ = 1;\n", name, nonStrict, lexicalName);
+
+  // Guards: strict code reports the reserved word at the binding, with one
+  // check for each kind of site. They pass on a build without the change.
+  const strictGuards = [
+    { desc: "a let declaration", template: "let @ = 1;\n" },
+    { desc: "a name in a const pattern", template: "const [@] = [1];\n" },
+    { desc: "a using declaration", template: "{ using @ = null; }\n" },
+    { desc: "a const binding in a for-of head", template: "for (const @ of [1]) {}\n" },
+    { desc: "a let binding in a for-init", template: "for (let @ = 0; false; ) {}\n" },
+    { desc: "a let binding in a match pattern", template: "const x = 1;\nif (x is let @) {}\n" },
+    { desc: "a binding after as in a match pattern", template: "const x = 1;\nif (x is 1 as @) {}\n" },
+  ];
+  for (const { desc, template } of strictGuards)
+    assertNamedLet(`${desc} in strict code`, template, oneSpelling, loops, reservedWord);
+
+  // The loop options do not decide it, nor ASI, and warning recovery does not
+  // skip the loop: a for-in head with for-in loops off and a for(;;) head with
+  // that loop off are reported at their binding too. These are the rows a
+  // profile could decide; one declaration is run with non-strict mode alone.
+  assertNamedLet("a let declaration (non-strict mode alone)", "let @ = 1;\n", oneSpelling, nonStrictAlone,
+    lexicalName);
+  const otherProfiles = [
+    { name: "non-strict mode alone", flags: nonStrictAlone },
+    { name: "non-strict mode and ASI", flags: ["--compat-non-strict-mode", "--compat-asi"] },
+    {
+      name: "non-strict mode and warning recovery",
+      flags: ["--compat-non-strict-mode", "--warning-unsupported-features"],
+    },
+  ];
+  const withoutLoopOptions = [
+    { desc: "a let binding on the line after let", template: "let\n@ = 1;\n" },
+    { desc: "a const binding in a for-in head", template: "for (const @ in { k: 1 }) {}\n" },
+    { desc: "a name in a let pattern in a for-in head", template: "for (let [@] in { k: 1 }) {}\n" },
+    { desc: "the first binding of a for(;;) head", template: "for (let @ = 0; false; ) {}\n" },
+  ];
+  for (const { name, flags } of otherProfiles)
+    for (const { desc, template } of withoutLoopOptions)
+      assertNamedLet(`${desc} (${name})`, template, oneSpelling, flags, lexicalName);
+
+  // A using declaration is no for-in head's, which strict code reports first.
+  // Non-strict code reports the name, where it stands before that `in`.
+  for (const template of ["for (using @ in { k: 1 }) {}\n", inAsync("for (await using @ in { k: 1 }) {}")])
+    assertNamedLet("a using binding in a for-in head", template, oneSpelling, nonStrict, lexicalName);
+
+  // Code that is strict inside a non-strict program reports the reserved word
+  // (guards as well).
+  const strictInside = [
+    {
+      desc: "a let declaration after a use strict directive",
+      template: '"use strict";\nlet @ = 1;\n',
+      flags: ["--compat-non-strict-mode"],
+    },
+    {
+      desc: "a let declaration in a function with a use strict directive",
+      template: 'function f() { "use strict"; let @ = 1; }\n',
+      flags: ["--compat-non-strict-mode", "--compat-function"],
+    },
+    {
+      desc: "a const pattern in a class body",
+      template: "class C { m() { const [@] = [1]; } }\n",
+      flags: ["--compat-non-strict-mode"],
+    },
+    {
+      desc: "a for-of head in module code",
+      template: "for (const @ of [1]) {}\n",
+      flags: ["--compat-non-strict-mode", "--source-type=module"],
+    },
+  ];
+  for (const { desc, template, flags } of strictInside)
+    assertNamedLet(desc, template, oneSpelling, flags, reservedWord);
+
+  // A source with no --source-type is read as a non-strict Script first, and
+  // as strict code once it is found to be a module, so the name is held until
+  // the goal is known. A module reports the reserved word, as it does with
+  // --source-type=module (guards as well).
+  const detectedModules = [
+    { desc: "a let declaration before an export", template: "let @ = 1;\nexport {};\n" },
+    { desc: "a let declaration after an export", template: "export {};\nlet @ = 1;\n" },
+    { desc: "an exported const declaration", template: "export const @ = 1;\n" },
+    {
+      desc: "a let binding in a match pattern before an export",
+      template: "const x = 1;\nif (x is let @) {}\nexport {};\n",
+    },
+    { desc: "a let declaration before a top-level await", template: "let @ = 1;\nawait 0;\n" },
+  ];
+  for (const { desc, template } of detectedModules)
+    assertNamedLet(`${desc}, in a detected module`, template, oneSpelling, nonStrictAlone, reservedWord);
+
+  // With --source-type=script there is no goal to wait for, so nothing is
+  // held: the name is reported where it is met.
+  assertNamedLet("a let declaration in an explicit Script", "let @ = 1;\n", oneSpelling,
+    [...nonStrictAlone, "--source-type=script"], lexicalName);
+
+  // Held is not skipped. A Script that stops on a later error reports the
+  // name, which it met first, and of two held errors the one that comes first.
+  for (const { desc, template } of [
+    { desc: "a let declaration before a syntax error", template: "let @ = 1;\nif (\n" },
+    { desc: "a let declaration before import.meta in a Script", template: "let @ = 1;\nimport.meta;\n" },
+  ])
+    assertNamedLet(desc, template, oneSpelling, nonStrictAlone, lexicalName);
+  // Guards: what stood before the name was checked still stands. import.meta
+  // before the name is the first error of a Script, and a source already read
+  // as a module keeps the error its first reading stops on.
+  assertSyntaxError(`import.meta;\nlet ${oneSpelling} = 1;\n`, "import.meta before a let declaration named let",
+    nonStrictAlone, { message: "import.meta is only allowed in module code", line: 1, column: 1 });
+  for (const { desc, source } of [
+    { desc: "an export, the name, then a syntax error", source: `export {};\nlet ${oneSpelling} = 1;\nif (\n` },
+    { desc: "the name, a top-level await, then a syntax error", source: `let ${oneSpelling} = 1;\nawait 0;\nif (\n` },
+    {
+      desc: "the name, a top-level for await, then a syntax error",
+      source: `let ${oneSpelling} = 1;\nfor await (const x of []) {}\nif (\n`,
+    },
+  ])
+    assertSyntaxError(source, desc, nonStrictAlone, { message: "Expected expression", line: 4, column: 1 });
+
+  // The same from a .js file and a .ts file (the checks above read standard
+  // input), and in a .ts file with a type annotation after the name.
+  const dir = mkdtemp("goccia-lexical-let-");
+  try {
+    for (const template of ["let @ = 1;\n", "for (const [@] of [[1]]) {}\n"]) {
+      const { source, line, column } = place(template, oneSpelling);
+      for (const { where, stdin, args } of sourceInputs(dir, source).filter((input) => input.where !== "stdin"))
+        assertSyntaxError(stdin, `${JSON.stringify(source)} from ${where}`, [...nonStrict, ...args],
+          { message: lexicalName, line, column });
+    }
+    const annotated = [
+      { desc: "an annotated let declaration", template: "let @: number = 1;\n" },
+      { desc: "an annotated const pattern", template: "const [@]: number[] = [1];\n" },
+      { desc: "an annotated using declaration", template: "{ using @: null = null; }\n" },
+      { desc: "a for-of head over an asserted array", template: "for (const @ of [1] as number[]) {}\n" },
+      { desc: "an annotated for-init", template: "for (let @: number = 0; false; ) {}\n" },
+    ];
+    const tsFile = join(dir, "annotated.ts");
+    for (const { desc, template } of annotated) {
+      const { source, line, column } = place(template, oneSpelling);
+      writeFileSync(tsFile, source);
+      assertSyntaxError("", `${desc} in a .ts file`, [...nonStrict, tsFile],
+        { message: lexicalName, line, column });
+    }
+  } finally {
+    clean(dir);
+  }
+}
+
 // -- Reject async / * before getters, setters, and non-method members (#2723) ---
 
 console.log("Modifier before getter, setter, or non-method member...");
