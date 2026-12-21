@@ -26,6 +26,7 @@ unit Goccia.Intl;
     25 weekInfo(region)                     -> [firstDay, weekendStart, weekendEnd, minimalDays], or undefined
     26 timeZoneId(tz)                       -> the identifier in its case from the time zone database, or null
     27 systemTimeZone()                     -> String
+    28 selectPluralDecimal(locale, opts, decimalString, ordinal) -> category as opts round it, or undefined
     50 boundaries(locale, granularity, text) -> [end, wordLike, end, wordLike, ...] in UTF-16 units, or undefined
     41 relativeTimePattern(locale, unit)    -> [future, past] CLDR patterns with {0}, or undefined
     40 compare(locale, a, b, sensitivity, ignorePunctuation, numeric, caseFirst) -> -1, 0 or 1
@@ -384,7 +385,7 @@ end;
 function Intl_Op(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 var S, T, Sym1, Sym2: string; U: UnicodeString; Sens: TIntlCollatorSensitivity; RP: TIntlRelativeTimePattern; BI: TIntlBreakIterator;
   G: TIntlSegmenterGranularity; Pos: Integer; Dg, W1, W2, W3, W4: Integer; WA: PObj; A: IntlTypes.TStringArray; P: TIntlFormatPartArray; Rules: TIntlPluralRuleSet;
-  Ordinal: Boolean; N: Integer;
+  Ordinal: Boolean; PluralType: TIntlPluralType; N: Integer;
   procedure Add(const C: string);
   begin
     SetLength(A, N + 1);
@@ -566,6 +567,13 @@ begin
           if TryKnownPrimaryTimeZoneIdentifier(T, S) then T := S;
           Res := UStr(T);
         end;
+      end;
+    28:
+      { the plural category of a decimal string as the digit options round it (ResolvePlural) }
+      begin
+        if (Argc >= 5) and ToBool(Args[5]) then PluralType := iptOrdinal else PluralType := iptCardinal;
+        if TryICUSelectPluralDecimal(SArg(Args, Argc, 2), SArg(Args, Argc, 4), NumOpts(Args[3]), PluralType, S) then
+          Res := UStr(S);
       end;
     30:
       if (Argc >= 5) and ToBool(Args[5]) then

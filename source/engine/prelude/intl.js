@@ -554,43 +554,26 @@
       return o;
     }
     makeService(PluralRules, "PluralRules", 0, PluralRulesProto);
-    // the number the plural rules see: rounded as the digit options say
-    function pluralValue(s, n) {
-      if (!GlobalIsFinite(n)) return n;
-      var r = n;
-      if (s.roundingType === "significant-digits" || s.roundingType === "more-precision" && s.maximumSignificantDigits !== undefined && s.minimumFractionDigits === undefined) {
-        if (n !== 0) r = +NumberPrototypeToPrecision(n, s.maximumSignificantDigits);
-      } else if (s.maximumFractionDigits !== undefined) {
-        r = +NumberPrototypeToFixed(n, s.maximumFractionDigits);
-      }
-      return r;
+    // 17.5.2 ResolvePlural's category for an Intl mathematical value (a Number, or { d: decimal string }): ICU selects
+    // on the number as the digit options and notation round and format it, so a rounding mode, the visible fraction
+    // digits and a compact exponent are plural operands
+    function resolvePlural(s, x) {
+      if (typeof x === "number" && !GlobalIsFinite(x)) return "other";
+      var cat = intlOp(28, s.locale, nfOpts(s), typeof x === "number" ? "" + x : x.d, s.type === "ordinal");
+      return cat !== undefined ? cat : intlOp(10, s.locale, typeof x === "number" ? x : +x.d, s.type === "ordinal");
     }
-    function selectCategory(s, n) {
-      // compact notation: the plural rules see the compact form's exponent (CLDR operand e), so ICU selects on the
-      // formatted number
-      if (s.notation === "compact" && s.type === "cardinal" && GlobalIsFinite(n)) {
-        var cc = intlOp(10, s.locale, n, false, s.compactDisplay === "long" ? "compact-long" : "compact-short");
-        if (cc !== undefined) return cc;
-      }
-      var x = pluralValue(s, n);
-      var cat = intlOp(10, s.locale, x, s.type === "ordinal");
-      // a visible fraction digit (minimumFractionDigits) makes 1 plural in most locales
-      if (s.type === "cardinal" && s.minimumFractionDigits > 0 && cat === "one" && x === MathFloor(x)) {
-        var c2 = intlOp(10, s.locale, x + 0.5, false);
-        if (c2 !== "one") cat = c2;
-      }
-      return cat;
-    }
+    // 17.3.3 Intl.PluralRules.prototype.select
     method(PluralRulesProto, "select", { select(value) {
       var s = slotsOf(this, "PluralRules", "Intl.PluralRules.prototype.select");
-      return selectCategory(s, ToNumber(value));
+      return resolvePlural(s, ToIntlMathematicalValue(value));
     } }.select);
+    // 17.3.4 Intl.PluralRules.prototype.selectRange, with 17.5.4 ResolvePluralRange's category taken from the end
     method(PluralRulesProto, "selectRange", { selectRange(start, end) {
       var s = slotsOf(this, "PluralRules", "Intl.PluralRules.prototype.selectRange");
       if (start === undefined || end === undefined) throw typeError("start and end are required");
-      var x = ToNumber(start), y = ToNumber(end);
-      if (NumberIsNaN(x) || NumberIsNaN(y)) throw rangeError("start and end must be numbers");
-      return selectCategory(s, y);
+      var x = ToIntlMathematicalValue(start), y = ToIntlMathematicalValue(end);
+      if (isNaNValue(x) || isNaNValue(y)) throw rangeError("start and end must be numbers");
+      return resolvePlural(s, y);
     } }.selectRange);
     method(PluralRulesProto, "resolvedOptions", { resolvedOptions() {
       var s = slotsOf(this, "PluralRules", "Intl.PluralRules.prototype.resolvedOptions");
@@ -722,16 +705,17 @@
       if (typeof p === "string") {
         var s = trimWS(p);
         if (s === "") return 0;
+        // step 9: a value whose RoundMVResult is an infinity or a zero is that value; +s and Num(b) are that
+        // result, signed as the value is
         if (RegExpPrototypeExec(/^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/, s) !== null) {
           var n = +s, exp = StringPrototypeIndexOf(s, "e") >= 0 || StringPrototypeIndexOf(s, "E") >= 0;
-          if (!GlobalIsFinite(n) || +("" + n) !== n || exp || significantLength(s) > 15) {
-            if (GlobalIsFinite(n) || exp) return { d: s[0] === "+" ? StringPrototypeSlice(s, 1) : s, n: n };
-          }
+          if (!GlobalIsFinite(n) || n === 0) return n;
+          if (exp || significantLength(s) > 15) return { d: s[0] === "+" ? StringPrototypeSlice(s, 1) : s };
           return n;
         }
         if (RegExpPrototypeExec(/^0[xX][0-9a-fA-F]+$|^0[oO][0-7]+$|^0[bB][01]+$/, s) !== null) {
-          var b = BigIntCtor(s);
-          return Num(b) === Num(b) && b <= 9007199254740991n ? Num(b) : { d: "" + b };
+          var b = BigIntCtor(s), x = Num(b);
+          return !GlobalIsFinite(x) || b <= 9007199254740991n ? x : { d: "" + b };
         }
         return +s;
       }

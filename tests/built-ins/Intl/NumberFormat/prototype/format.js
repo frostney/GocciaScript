@@ -83,6 +83,29 @@ describe.runIf(isIntl)("Intl.NumberFormat.prototype.format", () => {
     );
   });
 
+  test("format rounds strings beyond the Number range to the infinities", () => {
+    const nf = new Intl.NumberFormat("en-US");
+    const infinity = nf.format(Infinity);
+    const negativeInfinity = nf.format(-Infinity);
+    // the midpoint between Number.MAX_VALUE and 2 ** 1024, and one unit below it
+    const barelyTooBig = "0x" + "fffffffffffffc" + "0".repeat(242);
+    const almostTooBig = "0x" + "fffffffffffffb" + "f".repeat(242);
+
+    expect(nf.format(barelyTooBig)).toBe(infinity);
+    expect(nf.format(almostTooBig)).not.toBe(infinity);
+    expect(nf.format("0o" + "1777777777777777776" + "0".repeat(323))).toBe(infinity);
+    expect(nf.format("0b" + "1".repeat(54) + "0".repeat(970))).toBe(infinity);
+    expect(nf.format("1e400")).toBe(infinity);
+    expect(nf.format("-1e400")).toBe(negativeInfinity);
+    expect(nf.format(BigInt(barelyTooBig))).not.toBe(infinity);
+  });
+
+  test("format rounds strings below the smallest Number to zero", () => {
+    const nf = new Intl.NumberFormat("en-US");
+    expect(nf.format("1e-400")).toBe("0");
+    expect(nf.format("-1e-400")).toBe(nf.format(-0));
+  });
+
   test("percent format produces a string containing the percent sign", () => {
     const nf = new Intl.NumberFormat("en-US", { style: "percent" });
     const result = nf.format(0.75);

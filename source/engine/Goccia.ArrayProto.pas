@@ -1552,7 +1552,12 @@ begin
   Result := False;
   Base := TempTop;
   PushRoot(Saved); PushRoot(VUndefined); PushRoot(VUndefined);
-  if ToObj(Args) and LengthOfArrayLike(Args[0], Len) and SortIndexed(Args[0], Len, True, Base + 1) then
+  if not (ToObj(Args) and LengthOfArrayLike(Args[0], Len)) then
+    { the abrupt completion propagates }
+  else if Len <= 1 then
+    { step 4: at most one element is already sorted, so none is read or written }
+    Result := True
+  else if SortIndexed(Args[0], Len, True, Base + 1) then
   begin
     N := ObjOf(RootAt(Base + 1))^.Elements^.Len;
     J := 0;

@@ -78,6 +78,29 @@ describe("Array.prototype.sort", () => {
     expect(arr).toEqual([1]);
   });
 
+  test("sort neither reads nor writes the element of a length-1 array-like", () => {
+    let lengthReads = 0;
+    let accesses = 0;
+    const obj = {
+      get length() { lengthReads += 1; return 1; },
+      get 0() { accesses += 1; return 0; },
+      set 0(value) { accesses += 1; },
+    };
+    expect(Array.prototype.sort.call(obj)).toBe(obj);
+    expect(lengthReads).toBe(1);
+    expect(accesses).toBe(0);
+  });
+
+  test("sort leaves a hole in a length-1 array-like", () => {
+    const obj = { length: 1 };
+    Array.prototype.sort.call(obj);
+    expect(Object.keys(obj)).toEqual(["length"]);
+  });
+
+  test("sort still rejects a non-callable comparator on a length-1 array", () => {
+    expect(() => [1].sort(1)).toThrow(TypeError);
+  });
+
   test("sort with equal elements", () => {
     const arr = [1, 1, 1];
     arr.sort((a, b) => a - b);
