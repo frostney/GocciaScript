@@ -2,19 +2,20 @@
  * How the scripts/test-cli*.ts harnesses start a child process and read what
  * it wrote, and how a failed check says what its runs returned.
  *
- * spawnSync() takes what Bun.spawnSync() takes, except `stdio` and
- * `maxBuffer`, and returns what it returns, with one difference: a stream the
- * caller reads ("pipe", the default) goes to a file, which is read once the
- * child has exited. Through Bun.spawnSync() a child's exit code can arrive
- * without its output: Bun 1.3.14 closes the pipes of a synchronous child when
- * it handles the exit, without reading them a last time (the `is_sync` branch
- * of the exit handler in its src/runtime/api/bun/subprocess.zig), so what is
- * still in a pipe then is dropped and the run returns the child's own exit
- * code with an empty stream. Counting runs on GitHub's macOS runners, with
- * six or more processes spawning at once, lost output that way through pipes
- * and never through files (the counts are in issue #2945). It is reported
- * upstream as oven-sh/bun#46142, whose answer says oven-sh/bun#33832 removed
- * that close in Bun 1.4.0. A file has no reader that can be closed early.
+ * spawnSync() takes Bun.spawnSync()'s command array and options, except
+ * `stdio` and `maxBuffer`, and returns what it returns, with one difference:
+ * a stream the caller reads ("pipe", the default) goes to a file, which is
+ * read once the child has exited. Through Bun.spawnSync() a child's exit code
+ * can arrive without its output: Bun 1.3.14 closes the pipes of a synchronous
+ * child when it handles the exit, without reading them a last time (the
+ * `is_sync` branch of the exit handler in its
+ * src/runtime/api/bun/subprocess.zig), so what is still in a pipe then is
+ * dropped and the run returns the child's own exit code with an empty stream.
+ * Counting runs on GitHub's macOS runners lost output that way through pipes
+ * with 6 and with 12 processes spawning at once, never with 1 or 3 and never
+ * through files (the counts are in issue #2945). It is reported upstream as
+ * oven-sh/bun#46142, whose answer says oven-sh/bun#33832 removed that close in
+ * Bun 1.4.0. A file has no reader that can be closed early.
  *
  * Every run is also noted in a short journal: its command line, exit code,
  * signal, the byte counts of both streams and stderr's text. A check that
@@ -63,16 +64,18 @@ export type RunFacts = {
 type BunSyncOptions = NonNullable<Parameters<typeof Bun.spawnSync>[1]>;
 type BunSyncResult = ReturnType<typeof Bun.spawnSync>;
 
-/** Bun.spawnSync()'s result with both streams as buffers, and the run's facts. */
+/**
+ * Bun.spawnSync()'s result and the run's facts. A stream the caller reads is
+ * a buffer. The type says so of both streams: one the caller does not read
+ * ("inherit", "ignore", a file) is whatever Bun returns for it.
+ */
 export type SpawnSyncResult = Omit<BunSyncResult, "stdout" | "stderr"> & {
   stdout: Buffer;
   stderr: Buffer;
   run: RunFacts;
 };
 
-/** Runs kept for a failure report. */
-const JOURNAL_SIZE = 8;
-/** Runs a failure report prints. */
+/** Runs a failure report prints, and so the runs the journal keeps. */
 const REPORTED_RUNS = 3;
 /** Characters of stderr and of a command line a report prints. */
 const STDERR_LIMIT = 2000;
@@ -85,7 +88,7 @@ let reportedUpTo = 0;
 let captureDirectory: string | undefined;
 let captureCount = 0;
 
-/** The directory this process keeps its capture files in, made on first use. */
+/** The path of a capture file, in the directory this process keeps them in, made on first use. */
 function captureFile(suffix: string): string {
   captureDirectory ??= mkdtemp("goccia-spawn-");
   return join(captureDirectory, `${captureCount}.${suffix}`);
@@ -96,8 +99,9 @@ function takeCapture(path: string): Buffer {
   try {
     return readFileSync(path);
   } finally {
-    // Windows refuses to remove a file a surviving grandchild still has open;
-    // the exit handler removes the directory.
+    // Windows refuses to remove a file a surviving grandchild still has open.
+    // The exit handler tries again with the whole directory; a file still held
+    // then stays behind in the temporary directory.
     try {
       rmSync(path, { force: true });
     } catch {}
@@ -183,7 +187,7 @@ function keptFacts(facts: RunFacts): RunFacts {
 function recordRun(facts: RunFacts): RunFacts {
   const kept = keptFacts(facts);
   journal.push(kept);
-  if (journal.length > JOURNAL_SIZE) journal.shift();
+  if (journal.length > REPORTED_RUNS) journal.shift();
   recorded++;
   return kept;
 }
@@ -273,7 +277,7 @@ export function $(...template: Parameters<typeof bunShell>): ReturnType<typeof b
   return promise;
 }
 
-/** Leaves the middle out of a text longer than `limit` characters and says how much. */
+/** Leaves the middle out of a text longer than `limit` UTF-16 units and says how many characters that is. */
 function bounded(text: string, limit: number): string {
   if (text.length <= limit) return text;
   const half = Math.floor(limit / 2);
@@ -281,7 +285,10 @@ function bounded(text: string, limit: number): string {
   const startsLowSurrogate = (index: number): boolean => (text.charCodeAt(index) & 0xfc00) === 0xdc00;
   const headEnd = startsLowSurrogate(half) ? half - 1 : half;
   const tailStart = startsLowSurrogate(text.length - half) ? text.length - half + 1 : text.length - half;
-  return `${text.slice(0, headEnd)}\n... ${tailStart - headEnd} characters left out ...\n${text.slice(tailStart)}`;
+  // The two halves of a surrogate pair are one character.
+  let leftOut = 0;
+  for (let index = headEnd; index < tailStart; index++) if (!startsLowSurrogate(index)) leftOut++;
+  return `${text.slice(0, headEnd)}\n... ${leftOut} characters left out ...\n${text.slice(tailStart)}`;
 }
 
 function commandLine(command: readonly string[], shellLine = false): string {
@@ -296,16 +303,17 @@ const byteCount = (bytes: number | null): string => (bytes === null ? "not read"
 /**
  * What a run returned, for a failure message: its exit code, its signal, the
  * byte counts of both streams and the command line on the first line, then
- * stderr's text.
+ * stderr's text: the journal's copy, which is cut to its limit, or `stderr`
+ * when the caller holds the whole text and passes it.
  */
-export function describeRun(run: RunFacts): string {
+export function describeRun(run: RunFacts, stderr: string | null = run.stderr): string {
   const exit = run.exitCode === null ? "no exit code" : `exit ${run.exitCode}`;
   const signal = run.shellLine ? "a shell line reports no signal" : run.signalCode === null ? "no signal" : `signal ${run.signalCode}`;
   const head = `${exit}, ${signal}${run.timedOut ? " (timed out)" : ""}, stdout ${byteCount(run.stdoutBytes)}, ` +
     `stderr ${byteCount(run.stderrBytes)}: ${commandLine(run.command, run.shellLine)}`;
-  if (run.stderr === null) return head;
-  if (run.stderr === "") return `${head}\n  stderr: (empty)`;
-  return `${head}\n  stderr:\n${run.stderr.replace(/\r?\n$/, "").split(/\r?\n/).map((line) => `    ${line}`).join("\n")}`;
+  if (stderr === null) return head;
+  if (stderr === "") return `${head}\n  stderr: (empty)`;
+  return `${head}\n  stderr:\n${stderr.replace(/\r?\n$/, "").split(/\r?\n/).map((line) => `    ${line}`).join("\n")}`;
 }
 
 /** A place in the journal, for describeRunsSince(). */

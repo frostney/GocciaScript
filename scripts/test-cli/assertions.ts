@@ -77,14 +77,14 @@ export function runLoaderJson(
     throw new Error(
       `runLoaderJson: loader did not exit${
         opts?.timeout != null ? ` within ${opts.timeout}ms` : ""
-      } (timed out)\n${describeRun(proc.run)}`,
+      } (timed out)\n${describeRun(proc.run, stderr)}`,
     );
   let json: any;
   try {
     json = JSON.parse(stdout);
   } catch (e: any) {
     // The run's facts first: an empty stdout shows as "stdout 0 bytes".
-    throw new Error(`runLoaderJson: failed to parse JSON: ${e.message}\n${describeRun(proc.run)}\nstdout: ${stdout}`);
+    throw new Error(`runLoaderJson: failed to parse JSON: ${e.message}\n${describeRun(proc.run, stderr)}\nstdout: ${stdout}`);
   }
   return { exitCode: proc.exitCode, json, stderr };
 }

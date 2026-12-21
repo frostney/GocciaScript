@@ -220,7 +220,7 @@ async function runLoaderJsonAsync(
     try {
       json = JSON.parse(stdout);
     } catch (e: any) {
-      throw new Error(`runLoaderJsonAsync: failed to parse JSON: ${e.message}\n${describeRun(run)}\nstdout: ${stdout}`);
+      throw new Error(`runLoaderJsonAsync: failed to parse JSON: ${e.message}\n${describeRun(run, stderr)}\nstdout: ${stdout}`);
     }
     return { exitCode, json, stderr };
   } finally {
@@ -16841,7 +16841,7 @@ await section("Runner sandbox mode: a link or replaced input met at write-back f
         const run = async (swapInput: () => void) => {
           swap = swapInput;
           const command = [resolve(RUNNER), ...args];
-          const proc = Bun.spawn(command, { cwd: tmp, stdout: "pipe", stderr: "pipe" });
+          const proc = Bun.spawn(command, { cwd: tmp, stdout: "ignore", stderr: "pipe" });
           const timer = setTimeout(() => proc.kill(), 20000);
           const exitCode = await proc.exited;
           clearTimeout(timer);
@@ -19129,7 +19129,7 @@ await section("Runner sandbox mode: virtual modules share the CLI surface and ca
 // ============================================================================
 // No-argument stdin policy (clig.dev)
 //
-// The interactive-terminal branch cannot be exercised here — Bun.spawn has no
+// The interactive-terminal branch cannot be exercised here — Bun.spawn() has no
 // pty — so the decision itself is covered by the Pascal unit tests in
 // source/app/Goccia.CLI.Stdin.Test.pas.  What matters for CI is that every
 // NON-terminal path is byte-for-byte unchanged: piped stdin, closed stdin,

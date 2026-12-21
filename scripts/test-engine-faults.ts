@@ -25,7 +25,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { join, resolve } from "path";
 import { BARE, BENCHRUNNER, BUNDLER, REPL, RUNNER, TEST262RUNNER, TESTRUNNER } from "./test-cli/binaries";
 import { clean, makeTmpFactory } from "./test-cli/tmpdir";
-import { describeRunsSince, runMark, runsReported, spawnSync } from "./test-cli/spawn";
+import { describeUnreportedRunsSince, runMark, runsReported, spawnSync } from "./test-cli/spawn";
 
 const EXT = process.platform === "win32" ? ".exe" : "";
 const faultBuild = (app: string) => resolve(`./build/${app}FaultInjection${EXT}`);
@@ -59,7 +59,7 @@ async function section(name: string, body: () => void | Promise<void>): Promise<
   } catch (error) {
     failures++;
     // With what the section's last runs returned: signal and byte counts too (test-cli/spawn.ts).
-    const message = `${(error as Error).message}${describeRunsSince(mark)}`;
+    const message = `${(error as Error).message}${describeUnreportedRunsSince(mark)}`;
     console.error(`FAIL ${name}\n     ${message.split("\n").join("\n     ")}`);
   }
 }

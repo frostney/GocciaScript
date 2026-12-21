@@ -10,7 +10,8 @@
  *   the child regular files where the caller reads a stream.
  * - describeRun() and describeRunsSince() print exactly what a failure message
  *   needs: exit code, signal, the byte counts of both streams, the command
- *   line and stderr, bounded and cut between characters.
+ *   line and stderr, bounded and cut between characters, or whole when the
+ *   caller passes the text.
  * - describeUnreportedRunsSince() and runsReported() keep a run out of a
  *   second report.
  * - recordSpawned() and `$` note runs that keep their pipes.
@@ -20,7 +21,8 @@
  *   passes prints nothing, and neither leaves a capture file behind.
  * - No scripts/test-*.ts harness and no module of scripts/test-cli/ starts a
  *   child through Bun.spawnSync(), Bun's own `$` or node's child-process
- *   module except spawn.ts, and one that calls Bun.spawn() notes its runs.
+ *   module except spawn.ts, and each has a recordSpawned() call for every
+ *   Bun.spawn() call but the ones the scan names.
  *
  * Run: bun run scripts/test-cli-spawn.ts
  */
@@ -180,9 +182,14 @@ console.log("The journal cuts a long stderr between characters...");
   // One character of two UTF-16 units, placed on each of the two cuts in turn.
   const pair = String.fromCodePoint(0x1f600);
   const onFirstCut = recordSpawned(["prog"], child, null, "a".repeat(999) + pair + "b".repeat(2000));
-  assertEqual(onFirstCut.stderr, `${"a".repeat(999)}\n... 1002 characters left out ...\n${"b".repeat(1000)}`, "a pair on the first cut is left out whole");
+  assertEqual(onFirstCut.stderr, `${"a".repeat(999)}\n... 1001 characters left out ...\n${"b".repeat(1000)}`, "a pair on the first cut is left out whole, as one character");
   const onSecondCut = recordSpawned(["prog"], child, null, "a".repeat(2000) + pair + "b".repeat(999));
-  assertEqual(onSecondCut.stderr, `${"a".repeat(1000)}\n... 1002 characters left out ...\n${"b".repeat(999)}`, "and so is one on the second cut");
+  assertEqual(onSecondCut.stderr, `${"a".repeat(1000)}\n... 1001 characters left out ...\n${"b".repeat(999)}`, "and so is one on the second cut");
+  // A caller that holds the whole text gets it printed whole.
+  const whole = "x".repeat(2500);
+  const long = recordSpawned(["prog"], child, null, whole);
+  assertEqual(describeRun(long).includes("characters left out"), true, "the journal's copy is cut");
+  assertEqual(describeRun(long, whole).endsWith(`\n  stderr:\n    ${whole}`), true, "describeRun(run, text) prints the text whole");
 }
 
 // -- describeRun() -----------------------------------------------------------
@@ -456,12 +463,14 @@ console.log("No harness starts a child through Bun.spawnSync(), Bun's own $ or n
   // sources, so no pattern matches its own text here and the samples below
   // are written with % where the name goes.
   const QUOTE = "[\"'`]";
+  // spawn is in the lists too: the count below sees it only as a call on Bun.
   const direct: [string, RegExp][] = [
-    ["a call of spawnSync on Bun", /\bBun\s*\.\s*spawnSync\s*\((?!\))/],
-    ["spawnSync or $ looked up on Bun by name", new RegExp(`\\bBun\\s*\\[\\s*${QUOTE}(spawnSync|\\$)${QUOTE}`)],
-    ["the $ of Bun", /\bBun\s*\.\s*\$/],
-    ["spawnSync or $ taken out of Bun", /\{[^{}]*(\bspawnSync\b|\$)[^{}]*\}\s*=\s*Bun\b/],
-    ["spawnSync or $ imported from the bun module", new RegExp(`import\\s*\\{[^{}]*(\\bspawnSync\\b|\\$)[^{}]*\\}\\s*from\\s*${QUOTE}bun${QUOTE}`)],
+    ["a call of spawnSync on Bun", /\bBun\s*\??\.\s*spawnSync\s*\((?!\))/],
+    ["spawn or spawnSync of Bun taken as a value", /\bBun\s*\??\.\s*spawn(Sync)?\b(?!\s*\()/],
+    ["spawn, spawnSync or $ looked up on Bun by name", new RegExp(`\\bBun\\s*\\??\\.?\\s*\\[\\s*${QUOTE}(spawn|spawnSync|\\$)${QUOTE}`)],
+    ["the $ of Bun", /\bBun\s*\??\.\s*\$/],
+    ["spawn, spawnSync or $ taken out of Bun", /\{[^{}]*(\bspawn(Sync)?\b|\$)[^{}]*\}\s*=\s*Bun\b/],
+    ["spawn, spawnSync or $ imported from the bun module", new RegExp(`import\\s*\\{[^{}]*(\\bspawn(Sync)?\\b|\\$)[^{}]*\\}\\s*from\\s*${QUOTE}bun${QUOTE}`)],
     ["the whole bun module", new RegExp(`(import\\s*\\*\\s*as\\s+\\w+\\s*from|require\\s*\\(|import\\s*\\()\\s*${QUOTE}bun${QUOTE}`)],
     ["the child-process module of node", new RegExp(`${QUOTE}(node:)?child_process${QUOTE}`)],
   ];
@@ -476,9 +485,17 @@ console.log("No harness starts a child through Bun.spawnSync(), Bun's own $ or n
     ['%["spawnSync"](command)', BUN_OBJECT],
     ["%[`$`]", BUN_OBJECT],
     ["await %.$`ls`", BUN_OBJECT],
+    ["%?.spawnSync(command)", BUN_OBJECT],
+    ['%?.["spawnSync"](command)', BUN_OBJECT],
+    ["await %?.$`ls`", BUN_OBJECT],
+    ["const run = %.spawnSync;", BUN_OBJECT],
+    ["const start = %.spawn;", BUN_OBJECT],
+    ["%['spawn'](command)", BUN_OBJECT],
     ["const { spawnSync: run } = %;", BUN_OBJECT],
+    ["const { spawn } = %;", BUN_OBJECT],
     ["const { $ } = %;", BUN_OBJECT],
     ["import { spawnSync } from '%';", BUN_MODULE],
+    ["import { spawn } from '%';", BUN_MODULE],
     ['import { $ as sh } from "%";', BUN_MODULE],
     ['import * as runtime from "%";', BUN_MODULE],
     ["const runtime = require('%');", BUN_MODULE],
@@ -500,11 +517,32 @@ console.log("No harness starts a child through Bun.spawnSync(), Bun's own $ or n
   const texts = sources.map((name) => [name, readFileSync(join(scriptsDir, name), "utf8")] as const);
   const offenders = texts.flatMap(([name, text]) => found(text).map((what) => `${name}: ${what}`));
   assertEqual(offenders.join("; "), "", "every child goes through scripts/test-cli/spawn.ts");
-  // Bun.spawn() keeps its pipes, which is allowed: the helper that reads them notes the run.
-  const unnoted = texts
-    .filter(([, text]) => /\bBun\s*\.\s*spawn\s*\((?!\))/.test(text) && !/\brecordSpawned\s*\(/.test(text))
-    .map(([name]) => name);
-  assertEqual(unnoted.join("; "), "", "a harness that calls Bun.spawn() notes its runs with recordSpawned()");
+  // Bun.spawn() keeps its pipes, which is allowed: the helper that reads them
+  // notes the run, so a source has a recordSpawned() call for each of its
+  // Bun.spawn() calls, except for the children named here.
+  const NOT_NOTED: Record<string, number> = {
+    // The lock holder: a fixture the check kills, not a run it judges.
+    "test-cli-permissions.ts": 1,
+  };
+  const calls = (text: string, pattern: RegExp): number => text.match(pattern)?.length ?? 0;
+  const unnoted = (name: string, text: string): number =>
+    calls(text, /\bBun\s*\??\.\s*spawn\s*\((?!\))/g) - calls(text, /\brecordSpawned\s*\((?!\))/g) - (NOT_NOTED[name] ?? 0);
+  const NOTE = "recordSpawned";
+  const twoSpawns = "const a = %.spawn(one); #(one, a, out, err); const b = %.spawn(two);".replaceAll("%", BUN_OBJECT).replaceAll("#", NOTE);
+  assertEqual(unnoted("sample.ts", twoSpawns), 1, "the count finds a second spawn that is not noted");
+  assertEqual(unnoted("sample.ts", `${twoSpawns} ${"#(two, b, out, err);".replace("#", NOTE)}`), 0, "and none once it is");
+  assertEqual(unnoted("sample.ts", "as %.spawn() does, with #()".replace("%", BUN_OBJECT).replace("#", NOTE)), 0, "a mention is not a call");
+  const counts = texts.map(([name, text]) => [name, unnoted(name, text)] as const);
+  assertEqual(
+    counts.filter(([, count]) => count > 0).map(([name, count]) => `${name}: ${count}`).join("; "),
+    "",
+    "a harness has a recordSpawned() call for each Bun.spawn() call",
+  );
+  assertEqual(
+    Object.keys(NOT_NOTED).filter((name) => (counts.find(([source]) => source === name)?.[1] ?? -1) < 0).join("; "),
+    "",
+    "each child named as not noted is still there and still not noted",
+  );
 }
 
 console.log(`\nAll ${passed} spawn helper assertions passed.`);
