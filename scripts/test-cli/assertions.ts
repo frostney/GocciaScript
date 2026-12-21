@@ -116,12 +116,12 @@ export function runLoaderText(
     stderr: "pipe",
   };
   if (opts?.timeout != null) spawnOpts.timeout = opts.timeout;
-  const proc = Bun.spawnSync([opts?.bin ?? RUNNER, ...(extraArgs ?? []), "-"], spawnOpts);
+  const proc = spawnSync([opts?.bin ?? RUNNER, ...(extraArgs ?? []), "-"], spawnOpts);
   if (proc.exitCode === null)
     throw new Error(
       `runLoaderText: loader did not exit${
         opts?.timeout != null ? ` within ${opts.timeout}ms` : ""
-      } (timed out)`,
+      } (timed out)\n${describeRun(proc.run)}`,
     );
   return {
     exitCode: proc.exitCode,
