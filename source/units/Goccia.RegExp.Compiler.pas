@@ -2147,16 +2147,19 @@ function TRegExpCompiler.ParseClassSetOperand(
   var AContents: TRegExpClassContents; out AMayContainStrings: Boolean): Boolean;
 var
   Operand: TRegExpClassContents;
+  FoldOperand: Boolean;
 begin
+  if not FoldsClassSetOperands then
+    Exit(ParseClassSetOperandMembers(AContents, AMayContainStrings));
   // A nested class is made of operands folded already, and \P{} folds its
   // property before taking the complement: both are closed under folding.
-  if not FoldsClassSetOperands or (Peek = '[') or
-     ((Peek = '\') and (PeekAt(1) = 'P')) then
-    Exit(ParseClassSetOperandMembers(AContents, AMayContainStrings));
+  // They still take the capacity check below.
+  FoldOperand := (Peek <> '[') and not ((Peek = '\') and (PeekAt(1) = 'P'));
   try
     InitClassContents(Operand);
     Result := ParseClassSetOperandMembers(Operand, AMayContainStrings);
-    SimpleCaseFoldClassContents(Operand);
+    if FoldOperand then
+      SimpleCaseFoldClassContents(Operand);
     // MergeClassContents drops ranges past the buffer: merge overlapping
     // ranges first, and raise when the operand still does not fit.
     if AContents.RangeCount + Operand.RangeCount > Length(AContents.Ranges) then

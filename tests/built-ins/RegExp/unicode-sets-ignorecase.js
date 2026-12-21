@@ -129,6 +129,13 @@ describe("large classes", () => {
     expect(re.test("b")).toBe(false);
   });
 
+  test("a nested class or \\P{} after a long run of letters still counts", () => {
+    const run = "a".repeat(1024);
+    expect(new RegExp("[" + run + "[b]]", "iv").test("b")).toBe(true);
+    expect(new RegExp("[" + run + "\\P{ASCII}]", "iv").test("\u00E9")).toBe(true);
+    expect(new RegExp("[" + run + "\\P{ASCII}]", "iv").test("b")).toBe(false);
+  });
+
   test("a union of large properties keeps the members of each", () => {
     const re = new RegExp("[\\p{Cn}\\p{L}\\p{Mn}\\p{Po}\\p{So}]", "iv");
     expect(re.test("\u{1F600}")).toBe(true);
