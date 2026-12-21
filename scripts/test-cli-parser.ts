@@ -3929,9 +3929,10 @@ console.log("A type-only export is read as an export form...");
   // The forms that run are in tests/language/asi/
   // type-only-export-line-breaks.ts, type-only-export-ends.ts and
   // type-only-export-names.js and, without ASI, in tests/language/
-  // types-as-comments/type-only-exports.ts and import-export-type.js. Only a
-  // case that is refused for its missing `;` is run here under ASI too, to
-  // show what the same source does there.
+  // types-as-comments/type-only-exports.ts and import-export-type.js. Every
+  // refused case is run here with and without ASI: one refused for its
+  // missing `;` shows what the same source does under ASI, where it runs or
+  // is refused elsewhere.
   const afterExport = 'Expected ";" after export declaration';
   const afterReExport = 'Expected ";" after re-export declaration';
   const exportName = "Expected export name";

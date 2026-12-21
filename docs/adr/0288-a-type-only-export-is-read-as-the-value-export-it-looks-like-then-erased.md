@@ -90,5 +90,8 @@ stands between it and the next `;` ([#3070](https://github.com/frostney/GocciaSc
   `from` clause on the next line. The import attributes may start on the line after the module path, as a value
   export's may; TypeScript reads a `with` statement there.
 - ADR 0161's "the skipped tokens are still skipped" and ADR 0168's "the skip itself is unchanged" no longer describe
-  an `export type` list or wildcard. They still describe `import type`, type aliases and interfaces. The node the
-  compiler receives, the kinds, `typeOnly` and the children `goccia:ast` reports are unchanged.
+  an `export type` list or wildcard, and neither does ADR 0161's "the only extra work is reading the token after
+  `export type` before the skip, and afterwards checking the tokens already consumed for a `from` after the specifier
+  list": nothing is skipped there and no token is read twice. The three still describe `import type`, type aliases and
+  interfaces. The node the compiler receives, the kinds, `typeOnly` and the children `goccia:ast` reports are
+  unchanged.

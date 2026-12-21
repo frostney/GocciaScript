@@ -1,5 +1,5 @@
 /*---
-description: Under ASI a module's type-only exports add no name to what it exports, across line breaks and at the end of the file
+description: Under ASI a module's type-only exports add no name to what it exports, across line breaks
 features: [compat-asi, types-as-comments]
 ---*/
 
@@ -16,16 +16,4 @@ test("type-only exports whose import attributes start on the line after the modu
   const namespace = await import("./helpers/type-only-export-attributes-on-next-line.ts")
 
   expect(Object.keys(namespace)).toEqual(["first", "second"])
-})
-
-test("a type-only specifier list with no semicolon that ends the file exports no name", async () => {
-  const namespace = await import("./helpers/type-only-export-list-ends-file.ts")
-
-  expect(Object.keys(namespace)).toEqual(["kept"])
-})
-
-test("a type-only wildcard with no semicolon that ends the file exports no name", async () => {
-  const namespace = await import("./helpers/type-only-export-wildcard-ends-file.ts")
-
-  expect(Object.keys(namespace)).toEqual(["kept"])
 })

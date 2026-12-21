@@ -1094,32 +1094,48 @@ describe("ast.parse with expressions: type-only module statements", () => {
     ]);
   });
 
-  test("a type-only re-export reports no import attribute and covers its clause", () => {
-    const lines = [
-      'export type { A } from "./a.json" with { type: "json" };',
-      'export type * from "./b.ts" with { "resolution-mode": "import" };',
-      'export type * as NS from "./c.ts" assert { "resolution-mode": "require" };',
-    ];
-    const source = lines.join("\n") + "\n";
+  test("a type-only named re-export reports no import attribute and covers its with clause", () => {
+    const statement = 'export type { A } from "./a.json" with { type: "json" };';
+    const source = statement + "\n";
     const result = parseExpressions(source, { fileName: "t.ts" });
-    const [named, star, namespaced] = result.root.children;
+    const [named] = result.root.children;
 
     expect(shapeOf(result, named)).toEqual([
       "ExportSpecifier(A)",
       'StringLiteral("./a.json")',
     ]);
+    expect([named.kind, named.typeOnly, source.slice(named.start, named.end)]).toEqual([
+      "ReExportDeclaration",
+      true,
+      statement,
+    ]);
+  });
+
+  test("a type-only wildcard re-export covers a with clause whose key the loader does not read", () => {
+    const statement = 'export type * from "./b.ts" with { "resolution-mode": "import" };';
+    const source = statement + "\n";
+    const result = parseExpressions(source, { fileName: "t.ts" });
+    const [star] = result.root.children;
+
     expect(shapeOf(result, star)).toEqual(['StringLiteral("./b.ts")']);
+    expect([star.kind, star.typeOnly, source.slice(star.start, star.end)]).toEqual([
+      "ReExportDeclaration",
+      true,
+      statement,
+    ]);
+  });
+
+  test("a type-only namespace re-export covers an assert clause", () => {
+    const statement = 'export type * as NS from "./c.ts" assert { "resolution-mode": "require" };';
+    const source = statement + "\n";
+    const result = parseExpressions(source, { fileName: "t.ts" });
+    const [namespaced] = result.root.children;
+
     expect(shapeOf(result, namespaced)).toEqual(['StringLiteral("./c.ts")']);
-    expect(
-      result.root.children.map((node) => [
-        node.kind,
-        node.typeOnly,
-        source.slice(node.start, node.end),
-      ]),
-    ).toEqual([
-      ["ReExportDeclaration", true, lines[0]],
-      ["ReExportDeclaration", true, lines[1]],
-      ["ReExportDeclaration", true, lines[2]],
+    expect([namespaced.kind, namespaced.typeOnly, source.slice(namespaced.start, namespaced.end)]).toEqual([
+      "ReExportDeclaration",
+      true,
+      statement,
     ]);
   });
 

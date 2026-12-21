@@ -101,7 +101,7 @@ children. A type-only import or re-export reports no `ImportAttribute`: it
 loads no module for an attribute to apply to. An `import type` is erased
 without its `with` clause being read, a type-only re-export's clause is read
 for its shape alone ([Type Annotations](type-annotations.md#supported-syntax)),
-and TypeScript rejects every attribute there but `resolution-mode`. An
+and TypeScript rejects every attribute there but one `resolution-mode` key. An
 assertion wraps the expression or assignment target it asserts and covers its
 type, so in `f(a as T)` the argument ends after `T`; the type is its second
 child. A loop or destructuring target keeps its assertions and its

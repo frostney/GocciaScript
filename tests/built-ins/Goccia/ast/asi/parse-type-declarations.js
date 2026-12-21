@@ -78,4 +78,48 @@ describe("ast.parse type-level declarations under ASI", () => {
     expect(nodes.slice(0, 4).map((node) => source.slice(node.start, node.end))).toEqual(lines);
     expect(nodes[4].kind).toBe("VariableDeclaration");
   });
+
+  test("a type-only specifier list that starts on the line after export type is one type-only export", () => {
+    const statement = "export type\n{ A, B as C }";
+    const source = statement + "\nconst value = 1\n";
+    const nodes = parse(source, { expressions: true }).root.children;
+
+    expect(nodes.map((node) => [node.kind, node.typeOnly, source.slice(node.start, node.end)])).toEqual([
+      ["ExportDeclaration", true, statement],
+      ["VariableDeclaration", undefined, "const value = 1"],
+    ]);
+    expect(nodes[0].children.map((child) => `${child.kind}(${source.slice(child.start, child.end)})`)).toEqual([
+      "ExportSpecifier(A)",
+      "ExportSpecifier(B as C)",
+    ]);
+  });
+
+  test("a type-only wildcard that starts on the line after export type is one type-only re-export", () => {
+    const statement = 'export type\n* from "./star.ts"';
+    const source = statement + "\nconst value = 1\n";
+    const nodes = parse(source, { expressions: true }).root.children;
+
+    expect(nodes.map((node) => [node.kind, node.typeOnly, source.slice(node.start, node.end)])).toEqual([
+      ["ReExportDeclaration", true, statement],
+      ["VariableDeclaration", undefined, "const value = 1"],
+    ]);
+    expect(nodes[0].children.map((child) => `${child.kind}(${source.slice(child.start, child.end)})`)).toEqual([
+      'StringLiteral("./star.ts")',
+    ]);
+  });
+
+  test("a type-only specifier list whose from clause is on the next line is one type-only re-export", () => {
+    const statement = 'export type { A }\nfrom "./a.ts"';
+    const source = statement + "\nconst value = 1\n";
+    const nodes = parse(source, { expressions: true }).root.children;
+
+    expect(nodes.map((node) => [node.kind, node.typeOnly, source.slice(node.start, node.end)])).toEqual([
+      ["ReExportDeclaration", true, statement],
+      ["VariableDeclaration", undefined, "const value = 1"],
+    ]);
+    expect(nodes[0].children.map((child) => `${child.kind}(${source.slice(child.start, child.end)})`)).toEqual([
+      "ExportSpecifier(A)",
+      'StringLiteral("./a.ts")',
+    ]);
+  });
 });
