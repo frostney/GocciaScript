@@ -77,6 +77,7 @@ type
     function HonoredSettings: TGocciaHonoredSettings; override;
     function HonorsUnsafeRequests: Boolean; override;
     procedure Configure; override;
+    procedure ConfineConfigOutputPaths(const AEntries: TConfigEntryArray); override;
     function UsageLine: string; override;
     function StdinUsage: TGocciaStdinUsage; override;
     procedure HandleError(const AException: Exception); override;
@@ -157,6 +158,37 @@ begin
     'Write a .map source map file (optional: explicit path)')));
   FOutputPath.WritesHostFile := True;
   FSourceMap.WritesHostFile := True;
+end;
+
+{ When a config sets output to a file and source-map derives its default path
+  beside it (an empty value from config or a bare --source-map), confine and
+  pin the derived .map path against the config that declared output. Directory
+  outputs already cover every derived descendant through HostOutputFiles. }
+procedure TBundlerApp.ConfineConfigOutputPaths(
+  const AEntries: TConfigEntryArray);
+var
+  OutputEntry, MapEntry: TConfigEntry;
+  Key, MapPath: string;
+begin
+  inherited ConfineConfigOutputPaths(AEntries);
+  if (not FOutputPath.Present) or FOutputPath.FromCommandLine or
+     (FOutputPath.Value = '') or OutputPathIsDirectory then
+    Exit;
+  if (not FSourceMap.Present) or (FSourceMap.ValueOr('') <> '') then
+    Exit;
+  if not TryFindConfigEntry(AEntries, FOutputPath.LongName, OutputEntry) then
+    Exit;
+  MapPath := ChangeFileExt(FOutputPath.Value, EXT_MAP);
+  if IsConfinedHostOutput(MapPath) then
+    Exit;
+  if (not FSourceMap.FromCommandLine) and
+     TryFindConfigEntry(AEntries, FSourceMap.LongName, MapEntry) and
+     (MapEntry.SourcePath = OutputEntry.SourcePath) then
+    Key := FSourceMap.LongName
+  else
+    Key := FOutputPath.LongName;
+  ConfineConfigOutputPath(MapPath, MapPath, OutputEntry.SourcePath, Key,
+    FSourceMap.LongName);
 end;
 
 { a file that did not compile prints its report, as GocciaBundler prints a compile error }

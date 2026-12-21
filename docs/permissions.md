@@ -486,7 +486,10 @@ allow-ffi = ["../fixtures/ffi"]
   to the identity it had when the config was read, one directory at a time
   without following links, so a directory swapped for a link while the script
   runs refuses the write instead of redirecting it (for the sandbox's inputs
-  and diff file, see [Write-back](#write-back)).
+  and diff file, see [Write-back](#write-back)). In `GocciaBundler`, a default
+  `.map` path derived from a config-set `output` (`"source-map": ""` or bare
+  `--source-map`) is checked and pinned against that config's directory the
+  same way.
 - Every config governing a run's inputs is loaded and checked before any file
   runs, so a config error never leaves some files run and others not.
 
