@@ -12,79 +12,106 @@ features: [types-as-comments]
 // in scripts/test-cli-parser.ts, since a test file cannot hold one.
 
 // Namespaces and modules are declared at the top level, where TypeScript
-// allows them, and so are the exported forms. Each group counts the
-// statements and blocks that ran after its declarations.
-let afterNamespaces = 0;
-let afterModules = 0;
-let afterExported = 0;
+// allows them, and so are the exported forms. Each counter counts the
+// statements and blocks that ran after the declarations of one test.
+let afterNamespaceName = 0;
+let afterDottedNamespaceName = 0;
+let afterNamespaceNameAcrossLines = 0;
+let afterModuleIdentifier = 0;
+let afterModuleString = 0;
+let afterExportedNamespaceAndModule = 0;
+let afterExportedClass = 0;
+let afterExportedEnum = 0;
 
 declare namespace Shapes { const sides: number; }
-afterNamespaces += 1;
-{ afterNamespaces += 1; }
+afterNamespaceName += 1;
+{ afterNamespaceName += 1; }
 
 declare namespace Shapes.Solids.Round
 {
   const radius: number;
 }
-afterNamespaces += 1;
+afterDottedNamespaceName += 1;
 
 // Each part after a `.` may be a reserved word, as in TypeScript.
 declare namespace Words.class.default /* a comment */ { }
-afterNamespaces += 1;
+afterDottedNamespaceName += 1;
 
 declare namespace Spread
   .Over
   .Lines
 
 { const lines: number; }
-afterNamespaces += 1;
+afterNamespaceNameAcrossLines += 1;
 
 declare module Assets { const url: string; }
-afterModules += 1;
+afterModuleIdentifier += 1;
 
 declare module Assets.Images
 { const width: number; }
-afterModules += 1;
+afterModuleIdentifier += 1;
 
 declare module "virtual:assets" { const url: string; }
-afterModules += 1;
+afterModuleString += 1;
 
 declare module "virtual:styles";
-{ afterModules += 1; }
+{ afterModuleString += 1; }
 
 declare module "virtual:fonts"
 { const family: string; }
-afterModules += 1;
+afterModuleString += 1;
 
 export declare namespace Exported.Inner { }
-afterExported += 1;
+afterExportedNamespaceAndModule += 1;
 export declare module "virtual:exported";
-afterExported += 1;
+afterExportedNamespaceAndModule += 1;
+
 export declare class ExportedBox<T> extends Base<T[]> implements Named, shapes.Sized<T> { }
-afterExported += 1;
+afterExportedClass += 1;
 export declare abstract class ExportedShape
 { abstract area(): number; }
-afterExported += 1;
+afterExportedClass += 1;
+
 export declare enum ExportedColor { Red }
-afterExported += 1;
+afterExportedEnum += 1;
 export declare const enum ExportedSize
 { Small }
-afterExported += 1;
-{ afterExported += 1; }
+afterExportedEnum += 1;
+{ afterExportedEnum += 1; }
 
 describe("an ambient namespace or module before its body", () => {
-  test("a namespace's body may follow its name, a dotted name, or a name across lines", () => {
-    expect(afterNamespaces).toBe(5);
+  test("a namespace's body may follow its name", () => {
+    expect(afterNamespaceName).toBe(2);
     expect(typeof Shapes).toBe("undefined");
   });
 
-  test("a module's body may follow its identifier or its string, on its line or a later one", () => {
-    expect(afterModules).toBe(5);
+  test("a namespace's body may follow a dotted name, whose parts may be reserved words", () => {
+    expect(afterDottedNamespaceName).toBe(2);
+  });
+
+  test("a namespace's body may follow a dotted name that runs across lines", () => {
+    expect(afterNamespaceNameAcrossLines).toBe(1);
+  });
+
+  test("a module's body may follow its identifier or dotted name, on its line or a later one", () => {
+    expect(afterModuleIdentifier).toBe(2);
     expect(typeof Assets).toBe("undefined");
   });
 
-  test("the exported forms are skipped through their bodies", () => {
-    expect(afterExported).toBe(7);
+  test("a module named by a string takes its body on its line or a later one, or ends at a semicolon", () => {
+    expect(afterModuleString).toBe(3);
+  });
+
+  test("an exported namespace and an exported module are skipped", () => {
+    expect(afterExportedNamespaceAndModule).toBe(2);
+  });
+
+  test("an exported class and an exported abstract class are skipped through their bodies", () => {
+    expect(afterExportedClass).toBe(2);
+  });
+
+  test("an exported enum and an exported const enum are skipped through their bodies", () => {
+    expect(afterExportedEnum).toBe(3);
   });
 });
 
@@ -257,10 +284,20 @@ describe("an ambient enum before its body", () => {
 });
 
 describe("an ambient declaration with a body in a block or a function body", () => {
-  test("a class and an enum in a block are skipped through their bodies", () => {
+  test("a class in a block is skipped through its body", () => {
     const calls: string[] = [];
     {
       declare class Shape implements Named { }
+      calls.push("in");
+    }
+    calls.push("after");
+
+    expect(calls).toEqual(["in", "after"]);
+  });
+
+  test("an enum in a block is skipped through its body", () => {
+    const calls: string[] = [];
+    {
       declare enum Color { Red }
       calls.push("in");
     }
@@ -269,9 +306,17 @@ describe("an ambient declaration with a body in a block or a function body", () 
     expect(calls).toEqual(["in", "after"]);
   });
 
-  test("a class and an enum in a function body are skipped through their bodies", () => {
+  test("an abstract class in a function body is skipped through its body", () => {
     const f = () => {
       declare abstract class Shape { }
+      return "ran";
+    };
+
+    expect(f()).toBe("ran");
+  });
+
+  test("a const enum in a function body is skipped through its body", () => {
+    const f = () => {
       declare const enum Size { Small }
       return "ran";
     };

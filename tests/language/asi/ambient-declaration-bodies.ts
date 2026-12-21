@@ -13,45 +13,56 @@ features: [compat-asi, types-as-comments]
 // The forms that are refused are in scripts/test-cli-parser.ts.
 
 // Namespaces and modules are declared at the top level, where TypeScript
-// allows them.
-let afterNamespaces = 0
-let afterModules = 0
+// allows them. Each counter counts the statements and blocks that ran after
+// the declarations of one test.
+let afterNamespaceBodyOnLaterLine = 0
+let afterNamespaceNameBrokenAfterDot = 0
+let afterModuleBodyOnLaterLine = 0
+let afterModuleStringAtLineBreak = 0
 
 declare namespace Shapes.Solids
 {
   const sides: number
 }
-afterNamespaces += 1
-{ afterNamespaces += 1 }
+afterNamespaceBodyOnLaterLine += 1
+{ afterNamespaceBodyOnLaterLine += 1 }
 
 declare namespace Spread.
   Over
 { const lines: number }
-afterNamespaces += 1
+afterNamespaceNameBrokenAfterDot += 1
 
 declare module Assets.Images
 
 { const width: number }
-afterModules += 1
+afterModuleBodyOnLaterLine += 1
 
 declare module "virtual:assets"
 { const url: string }
-afterModules += 1
+afterModuleBodyOnLaterLine += 1
 
 declare module "virtual:styles"
-afterModules += 1
-{ afterModules += 1 }
+afterModuleStringAtLineBreak += 1
+{ afterModuleStringAtLineBreak += 1 }
 
 declare module "virtual:fonts" // ends at the line break
-afterModules += 1
+afterModuleStringAtLineBreak += 1
 
 describe("an ambient namespace or module under ASI", () => {
-  test("a namespace's body may start on a later line, and a dotted name may break after a dot", () => {
-    expect(afterNamespaces).toBe(3)
+  test("a namespace's body may start on a later line", () => {
+    expect(afterNamespaceBodyOnLaterLine).toBe(2)
   })
 
-  test("a module's body may start on a later line, and a module named by a string ends at a line break", () => {
-    expect(afterModules).toBe(5)
+  test("a dotted namespace name may break after a dot", () => {
+    expect(afterNamespaceNameBrokenAfterDot).toBe(1)
+  })
+
+  test("a module's body may start on a later line, after its identifier or its string", () => {
+    expect(afterModuleBodyOnLaterLine).toBe(2)
+  })
+
+  test("a module named by a string with no body ends at a line break", () => {
+    expect(afterModuleStringAtLineBreak).toBe(3)
   })
 })
 
