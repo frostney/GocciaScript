@@ -230,6 +230,10 @@ type
         fhkLoop,
         // None: a for-in or for-of head, complete or not.
         fhkInOrOf,
+        // None that the scan found, but it passed a `/`, which it takes for a
+        // division or for the start of a regular expression by a guess. The
+        // head may be either, so no caller refuses it for having no `;`.
+        fhkUnsure,
         // Not read to its end: its brackets do not pair up, or one of its
         // tokens does not scan.
         fhkUnread
@@ -522,6 +526,7 @@ type
     function IsLexicalDeclarationStart: Boolean;
     function IsForHeadLexicalDeclarationStart: Boolean;
     function ForHeadLetOfIsDeclaration: Boolean;
+    function ForInOfFollowsBindingAt(const AIndex: Integer): Boolean;
     function StatementIsDirective(const AStatement: TGocciaStatement;
       out AIsUseStrict, AHasStrictForbiddenEscape: Boolean): Boolean;
     function IsAwaitOperatorContext: Boolean;
@@ -3125,6 +3130,21 @@ begin
   Result := True;
 end;
 
+// Whether AToken is a word that follows the binding of a for-in or for-of
+// declaration: `in`, `of`, or `is`, this language's pattern filter. One
+// written with an escape, which is an identifier token whatever it spells,
+// counts only with AAllowEscaped.
+function IsForBindingFollower(const AToken: TGocciaToken;
+  const AAllowEscaped: Boolean): Boolean;
+begin
+  if AToken.TokenType = gttIn then
+    Exit(True);
+  Result := (AToken.TokenType = gttIdentifier) and
+    (AAllowEscaped or not AToken.ContainsEscape) and
+    ((AToken.Lexeme = KEYWORD_OF) or (AToken.Lexeme = KEYWORD_IN) or
+     (AToken.Lexeme = KEYWORD_IS));
+end;
+
 // After `for (` in non-strict code, at `let of`: whether that declares `of`.
 // `for (let of xs)` reads as a for-of loop that assigns to `let`, which the
 // lookahead of ES2026 §14.7.5 forbids, so `let of` can only be the
@@ -3160,9 +3180,44 @@ begin
 
   AfterName := FTokens[FCurrent + 2];
   Result := (AfterName.TokenType in
-      [gttAssign, gttComma, gttSemicolon, gttColon, gttIn]) or
-    ((AfterName.TokenType = gttIdentifier) and not AfterName.ContainsEscape and
-     ((AfterName.Lexeme = KEYWORD_OF) or (AfterName.Lexeme = KEYWORD_IS)));
+      [gttAssign, gttComma, gttSemicolon, gttColon]) or
+    IsForBindingFollower(AfterName, False);
+end;
+
+// In a for head, whether the token at AIndex is the one that follows the
+// binding of a for-in or for-of declaration: `in`, `of` or `is`, this
+// language's pattern filter. The caller is at a token that stands where the
+// binding goes and cannot be one. A yes means the head is a for-in or for-of
+// head all the same, so what is wrong with it is that token, as in
+// `for (let let of xs)` (ES2026 §14.7.5.1: the BoundNames of a ForDeclaration
+// may not contain "let"), and it is no for(init; test; update) loop. That
+// holds whatever the rest of the head is, a `;` of its own included: the token
+// is no binding in either reading, so this look needs no scan of the head and
+// no guess (ClassifyForHead). An `in`, `of` or `is` written with an escape
+// counts too: the head is read as that loop, and the escape is an error of its
+// own. Scans no further than AIndex, never raises, and on a no gives back what
+// it scanned, so that the parse which reaches that token scans it under its
+// own goal.
+function TGocciaParser.ForInOfFollowsBindingAt(const AIndex: Integer): Boolean;
+var
+  SavedLexer: TGocciaLexerCheckpoint;
+begin
+  Result := False;
+  if Assigned(FLexer) then
+    SavedLexer := FLexer.CreateCheckpoint;
+  try
+    // The division goal: none of the tokens asked for depends on the goal,
+    // and under it a `/` cannot raise an unterminated-regex error.
+    EnsureToken(AIndex, glgInputElementDiv);
+    if AIndex < FTokens.Count then
+      Result := IsForBindingFollower(FTokens[AIndex], True);
+  except
+    // A token that does not scan follows no binding.
+    on TGocciaLexerError do
+      Result := False;
+  end;
+  if not Result and Assigned(FLexer) then
+    FLexer.RestoreCheckpoint(SavedLexer);
 end;
 
 function TGocciaParser.StatementIsDirective(const AStatement: TGocciaStatement;
@@ -3214,16 +3269,19 @@ begin
 end;
 
 // AInForHead: after `for (`, `await using` and a token on its line that cannot
-// be the binding start the declaration too, unless the head is that of a
-// for(init; test; update) loop or cannot be read (ClassifyForHead), where
-// `await using - 1` is an expression. In a for-in or for-of head no
+// be the binding start the declaration too, where the head has no `;` of its
+// own (ClassifyForHead answers fhkInOrOf). In a for-in or for-of head no
 // expression starts with `await using`: an AwaitExpression is no
 // LeftHandSideExpression (ES2027 §14.7.5). So the token stands where the
 // binding goes, and the caller reports it as the name it cannot be, as in
-// `for (await using let of xs)` (ES2027 §14.7.5.1) and
-// `for (await using class of xs)`. Before `in` the token is reported all the
-// same, though a for-in head takes no using declaration at all (its
-// ForDeclaration is [~Using]).
+// `for (await using class of xs)`. In the head of a for(init; test; update)
+// loop `await using - 1` is an expression, so a head with a `;`, one that
+// cannot be read and one the scan is not sure of (fhkUnsure) are left to that
+// reading. `await using let` before `in`, `of` or `is` is the declaration in
+// every head: no expression has two names in a row, so its `let` is the name
+// it cannot be (ES2027 §14.7.5.1) whatever follows. Before `in` the token is
+// reported all the same, though a for-in head takes no using declaration at
+// all (its ForDeclaration is [~Using]).
 function TGocciaParser.IsAwaitUsingDeclarationStart(
   out ADroppedGoalSensitiveToken: Boolean;
   const AInForHead: Boolean): Boolean;
@@ -3270,7 +3328,10 @@ begin
   if HasLineTerminatorBetween(UsingToken, BindingToken) then
     Exit(False);
   Result := IsIdentifierBindingToken(BindingToken.TokenType) or
-    (AInForHead and (ClassifyForHead(FCurrent + 2, False) = fhkInOrOf));
+    (AInForHead and
+     (((BindingToken.TokenType = gttLet) and
+       ForInOfFollowsBindingAt(FCurrent + 3)) or
+      (ClassifyForHead(FCurrent + 2, False) = fhkInOrOf)));
 end;
 
 // ES2026 §13.1.1: await is reserved in Module identifiers. During
@@ -8853,7 +8914,9 @@ var
   // which is neither `in` nor `of`, and the head has no `;` of its own
   // (ClassifyForHead answers fhkInOrOf), so it is no for(init; test; update)
   // loop either. It is refused at that token in every profile: warning
-  // recovery skips what is unsupported, never what is malformed.
+  // recovery skips what is unsupported, never what is malformed. A caller
+  // refuses on fhkInOrOf alone: fhkUnsure may be a loop whose `;` the scan
+  // did not see, so that head is left to the loop's reading, as on fhkUnread.
   procedure RefuseHead;
   begin
     raise TGocciaSyntaxError.Create(SForHeadNeedsOfOrIn, Peek.StartLine,
@@ -8955,13 +9018,18 @@ begin
 
     // `for (using x of iterable)` is a loop-head using declaration, but
     // `for (using of iterable)` keeps `using` as the assignment target.
-    // Before a token that cannot be the binding, `using` is read as a target
-    // first, since `using.x` and `using[0]` are targets; where that reading
-    // takes `using` alone, the token is reported as the name it cannot be
-    // (below, after the target).
+    // `for (using let of iterable)` is the declaration too, whatever follows
+    // the `in`, `of` or `is` after its `let`: no expression has two names in a
+    // row, and the Consume call below reports the `let` as the name it cannot
+    // be (ES2027 §14.7.5.1). Before any other token that cannot be the
+    // binding, `using` is read as a target first, since `using.x` and
+    // `using[0]` are targets; where that reading takes `using` alone, the
+    // token is reported as the name it cannot be (below, after the target).
     if CheckUnescapedIdentifierKeyword(KEYWORD_USING) and
-       CheckNextIdentifierBindingWithLexicalGoal(glgInputElementDiv) and
-       (FTokens[FCurrent + 1].Lexeme <> KEYWORD_OF) and
+       ((CheckNextIdentifierBindingWithLexicalGoal(glgInputElementDiv) and
+         (FTokens[FCurrent + 1].Lexeme <> KEYWORD_OF)) or
+        (CheckNextWithLexicalGoal(gttLet, glgInputElementDiv) and
+         ForInOfFollowsBindingAt(FCurrent + 2))) and
        not HasLineTerminatorBetween(Peek, FTokens[FCurrent + 1]) then
     begin
       Advance; // consume 'using'
@@ -9031,13 +9099,19 @@ begin
       // ForBinding : BindingIdentifier, which includes `as`, `from` and
       // (outside strict mode code) `static`.
       // A token that cannot be the binding is still the binding of a for-in
-      // or for-of head, one with no `;` of its own, and the Consume call
-      // below reports it as the name it cannot be: `for (let let of xs)`
-      // (ES2026 §14.7.5.1), `for (const class in obj)` (ES2026 §13.1: an
-      // Identifier is an IdentifierName but not a ReservedWord) and
-      // `for (const -1 of xs)`, whatever follows it.
+      // or for-of head, and the Consume call below reports it as the name it
+      // cannot be. It is one before `in`, `of` or `is`, whatever the rest of
+      // the head holds: `for (let let of xs)` (ES2026 §14.7.5.1) and
+      // `for (const class in obj)` (ES2026 §13.1: an Identifier is an
+      // IdentifierName but not a ReservedWord). A private name
+      // (`for (let #x of xs)`) is one token of the language and two of this
+      // lexer's, `#` and its name, so there the follower is looked for one
+      // token further on, and the `#` is reported. Before any other token it
+      // is one in a head with no `;` of its own: `for (const -1 of xs)`.
       else if IsIdentifierBindingToken(Peek.TokenType) or
               (IsVar and Check(gttLet) and EffectiveNonStrictModeEnabled) or
+              ForInOfFollowsBindingAt(FCurrent + 1) or
+              (Check(gttHash) and ForInOfFollowsBindingAt(FCurrent + 2)) or
               (ClassifyForHead(FCurrent, False) = fhkInOrOf) then
       begin
         if IsVar then
@@ -9159,6 +9233,9 @@ begin
       // head without a `;` goes on with an initializer: ES2026 B.3.5
       // `for (var x = init in obj)` in non-strict code, a for-in statement
       // that ParseTraditionalForBody reads, and refuses when it is not one.
+      // A head the scan is not sure of (fhkUnsure) goes neither way: it is
+      // left to the loop's reading below, which reads that for-in statement
+      // only while for-in loops are on.
       if ClassifyForHead(FCurrent, True) = fhkInOrOf then
       begin
         if IsVar and (BindingName <> '') and Check(gttAssign) and
@@ -9294,20 +9371,11 @@ begin
             SSuggestProvideVariableName);
         RefuseHead;
       end;
-    end
-    // `await /` begins no for-in or for-of head: a head without a `;` of its
-    // own is refused at the `/`, read as the division it would be after a
-    // target.
-    else if DroppedGoalSensitiveAfterAwait and
-            (ClassifyForHead(FCurrent, False) = fhkInOrOf) then
-    begin
-      Advance; // consume 'await'
-      PeekWithLexicalGoal(glgInputElementDiv);
-      RefuseHead;
     end;
 
-    // A head with a `;` of its own, or one that cannot be read: a
-    // for(init; test; update) loop (gated by flag)
+    // A head with a `;` of its own, one that cannot be read, or one the scan
+    // for the `;` is not sure of, which every head that starts with `await /`
+    // is: a for(init; test; update) loop (gated by flag)
     RewindTo(SavedCurrent);
   end;
 
@@ -9349,8 +9417,12 @@ end;
 // for-in or for-of head has none (ES2026 §14.7.5), so a `;` at the head's own
 // depth, outside every bracket and template, decides: with one the head is
 // that loop (fhkLoop), and without one it is a for-in or for-of head, complete
-// or not (fhkInOrOf). Every reading of a for head asks here, so a head is that
-// loop, a for-in or for-of head, or an error by one rule.
+// or not (fhkInOrOf). ForStatement, ParseTraditionalForBody and
+// IsAwaitUsingDeclarationStart ask here where their reading of a for-in or
+// for-of head stops, and refuse a head on fhkInOrOf alone. Two looks at a for
+// head do not come here: ForInOfFollowsBindingAt, which reads the one token
+// after a token that cannot be a binding, and LooksLikeForInInitializerHead,
+// the scan for the `in` of ES2026 B.3.5.
 //
 // The scan runs from the token at AFrom, inside the head and at its depth, to
 // the head's closing parenthesis. AFrom is the head's first token, or the
@@ -9360,16 +9432,28 @@ end;
 // as a for-of head, so that the committed parse chooses the lexical goal of
 // the iterable.
 //
-// A head that cannot be read to its end is neither (fhkUnread): one whose
-// brackets do not pair up, and one with a token that does not scan, unless the
-// token follows that `of`. The scan takes a `/` for a division or the start of
-// a regular expression by the token before it, and a wrong guess shows as one
-// of the two. No caller refuses such a head: where it does not parse as a
-// for-in or for-of head it is left to the loop's reading.
+// The scan takes a `/` for a division or the start of a regular expression by
+// the token before it. That is a guess, and it is wrong for one after an
+// `await` that is the operator, after the `>` that closes a type argument
+// list and after the `)` of an `if`, among others. A wrong one hides the
+// head's `;` inside what it takes for a regular expression, or pairs a bracket
+// inside a regular expression with the head's `)` and reads on past the head.
+// So once the scan has passed a `/`, a `/=` or a regular expression, one in a
+// template's substitution included, a head in which it finds no `;` is
+// fhkUnsure and not fhkInOrOf: it may be a loop that runs. A `;` found past
+// one still answers fhkLoop, which refuses nothing: the loop's own parse
+// reads the head next.
 //
-// It never raises and leaves the parser where it was: a token whose reading
-// depends on the lexical goal is given back, so that the parse which reaches
-// it scans it under its own goal.
+// A head that cannot be read to its end is fhkUnread: one whose brackets do
+// not pair up, and one with a token that does not scan, unless the token
+// follows the `of` that ends the scan. No caller refuses a head on fhkUnsure
+// or fhkUnread: where it does not parse as a for-in or for-of head it is left
+// to the loop's reading.
+//
+// It catches a lexer's error and leaves the parser where it was: a token whose
+// reading depends on the lexical goal is given back, so that the parse which
+// reaches it scans it under its own goal. Only the error of a compile limit,
+// which Advance checks, leaves it.
 function TGocciaParser.ClassifyForHead(const AFrom: Integer;
   const AAfterOperand: Boolean): TForHeadKind;
 var
@@ -9383,6 +9467,9 @@ var
   AfterTargetAssertion: Boolean;
   // The scan is outside every bracket it has passed.
   AtHeadDepth: Boolean;
+  // The scan has passed a `/`, a `/=` or a regular expression.
+  PassedSlash: Boolean;
+  TemplateStart, I: Integer;
   LexError: Boolean;
 
   function NextGoal: TGocciaLexicalGoal;
@@ -9390,6 +9477,14 @@ var
     if ScanState.NeedsOperand then
       Exit(glgInputElementRegExp);
     Result := glgInputElementDiv;
+  end;
+
+  // The answer for a head in which the scan found no `;` of its own.
+  function WithoutSemicolon: TForHeadKind;
+  begin
+    if PassedSlash then
+      Exit(fhkUnsure);
+    Result := fhkInOrOf;
   end;
 
   function AwaitRulesOutTarget: Boolean;
@@ -9467,10 +9562,13 @@ begin
       BraceCount := 0;
       CanBeForOfTarget := True;
       AfterTargetAssertion := False;
+      PassedSlash := False;
 
       while True do
       begin
         CurrentType := PeekWithLexicalGoal(NextGoal).TokenType;
+        if CurrentType in [gttSlash, gttSlashAssign, gttRegex] then
+          PassedSlash := True;
         AtHeadDepth := (ParenCount = 0) and (BracketCount = 0) and
           (BraceCount = 0);
         // The head's own `;` settles it. So does its end, the `)` that closes
@@ -9483,12 +9581,12 @@ begin
               Exit(fhkLoop);
           gttEOF:
             if AtHeadDepth then
-              Exit(fhkInOrOf)
+              Exit(WithoutSemicolon)
             else
               Exit(fhkUnread);
           gttRightParen:
             if AtHeadDepth then
-              Exit(fhkInOrOf)
+              Exit(WithoutSemicolon)
             else if ParenCount = 0 then
               Exit(fhkUnread);
           gttRightBracket:
@@ -9527,7 +9625,7 @@ begin
              not (Previous.TokenType in [gttDot, gttOptionalChaining]) and
              CheckContextualKeyword(KEYWORD_OF) and
              not InitializerFollowsOf then
-            Exit(fhkInOrOf);
+            Exit(WithoutSemicolon);
 
           // Once an operator rules out a LeftHandSideExpression, keep scanning
           // the traditional initializer. In particular, an operand named `of`
@@ -9549,7 +9647,18 @@ begin
 
         if CurrentType in [gttTemplateHead, gttTemplate] then
         begin
+          TemplateStart := FCurrent;
           SkipTemplateLiteral;
+          // SkipTemplateLiteral takes a `/` in a substitution by the same
+          // guess, and a wrong one moves the end it finds for the template.
+          if not PassedSlash then
+            for I := TemplateStart + 1 to FCurrent - 1 do
+              if FTokens.At(I).TokenType in
+                 [gttSlash, gttSlashAssign, gttRegex] then
+              begin
+                PassedSlash := True;
+                Break;
+              end;
           FinishScanTemplate(ScanState);
           Continue;
         end;
@@ -9860,14 +9969,17 @@ begin
     // The head sent here to be read as that form is not one. Without a `;`
     // of its own it is no for(init; test; update) loop either
     // (ClassifyForHead): a for-in or for-of head takes no initializer, which
-    // is reported at the token after the name, where `in` or `of` goes. With
-    // one, or where it cannot be read, it is left to that loop, which stays
-    // behind --compat-traditional-for-loop. Under warning recovery that loop
-    // is skipped with its warning from the head's '(', as ForStatement skips
-    // one; the tokens read so far keep their goals
+    // is reported at the token after the name, where `in` or `of` goes. The
+    // scan runs from that token, as ForStatement's does, and not from where
+    // this parse stands: after the initializer an `of` would end it before a
+    // `/` that makes it unsure of the head. With a `;`, where the head cannot
+    // be read, or where the scan is not sure of it, the head is left to that
+    // loop, which stays behind --compat-traditional-for-loop. Under warning
+    // recovery that loop is skipped with its warning from the head's '(', as
+    // ForStatement skips one; the tokens read so far keep their goals
     if AForInOnly then
     begin
-      if ClassifyForHead(FCurrent, True) = fhkInOrOf then
+      if ClassifyForHead(AfterFirstName, True) = fhkInOrOf then
         raise TGocciaSyntaxError.Create(SForHeadNeedsOfOrIn,
           FTokens[AfterFirstName].StartLine, FTokens[AfterFirstName].Column,
           FFileName, FSourceLines, SSuggestForOfHead);
