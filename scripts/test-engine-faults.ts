@@ -25,6 +25,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { join, resolve } from "path";
 import { BARE, BENCHRUNNER, BUNDLER, REPL, RUNNER, TEST262RUNNER, TESTRUNNER } from "./test-cli/binaries";
 import { clean, makeTmpFactory } from "./test-cli/tmpdir";
+import { describeUnreportedRunsSince, runMark, runsReported, spawnSync } from "./test-cli/spawn";
 
 const EXT = process.platform === "win32" ? ".exe" : "";
 const faultBuild = (app: string) => resolve(`./build/${app}FaultInjection${EXT}`);
@@ -51,19 +52,22 @@ const makeTmp = makeTmpFactory("goccia-faults-");
 let failures = 0;
 
 async function section(name: string, body: () => void | Promise<void>): Promise<void> {
+  const mark = runMark();
   try {
     await body();
     console.log(`ok   ${name}`);
   } catch (error) {
     failures++;
-    console.error(`FAIL ${name}\n     ${(error as Error).message.split("\n").join("\n     ")}`);
+    // With what the section's last runs returned: signal and byte counts too (test-cli/spawn.ts).
+    const message = `${(error as Error).message}${describeUnreportedRunsSince(mark)}`;
+    console.error(`FAIL ${name}\n     ${message.split("\n").join("\n     ")}`);
   }
 }
 
 type Run = { code: number | null; stdout: string; stderr: string };
 
 function run(command: string[], options: { cwd?: string; env?: Record<string, string>; stdin?: string } = {}): Run {
-  const result = Bun.spawnSync(command, {
+  const result = spawnSync(command, {
     cwd: options.cwd,
     env: { ...process.env, NO_COLOR: "1", ...options.env },
     stdin: options.stdin === undefined ? "ignore" : Buffer.from(options.stdin),
@@ -656,6 +660,8 @@ await section("GocciaTest262Runner: a crash inside a run ends only that run's wo
 
 if (failures > 0) {
   console.error(`\n${failures} engine-fault section(s) failed`);
+  // Each failed section has its runs: the runs after the last one passed.
+  runsReported();
   process.exit(1);
 }
 console.log("\nevery application stops on an engine fault");

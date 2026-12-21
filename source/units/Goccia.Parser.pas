@@ -511,12 +511,14 @@ type
     function IsLexicalDeclarationStart: Boolean;
     function IsForHeadLexicalDeclarationStart: Boolean;
     function ForHeadLetOfIsDeclaration: Boolean;
+    function ForInOfFollowsBindingAt(const AIndex: Integer): Boolean;
     function StatementIsDirective(const AStatement: TGocciaStatement;
       out AIsUseStrict, AHasStrictForbiddenEscape: Boolean): Boolean;
     function IsAwaitOperatorContext: Boolean;
     function IsAwaitUsingDeclarationStart: Boolean; overload;
     function IsAwaitUsingDeclarationStart(
-      out ADroppedGoalSensitiveToken: Boolean): Boolean; overload;
+      out ADroppedGoalSensitiveToken: Boolean;
+      const AInForHead: Boolean = False): Boolean; overload;
     procedure ValidateAwaitIdentifier(const AToken: TGocciaToken);
     procedure ValidateReservedIdentifierName(const AToken: TGocciaToken;
       const AStrictMode: Boolean);
@@ -2659,12 +2661,13 @@ begin
   FSpecifiers := nil;
 end;
 
-{ What the skip of an erased `import type` or `export type` statement
-  consumed, read back from the tokens it passed over: the specifiers and the
-  module path. It reads only consumed tokens, so it lexes nothing ahead, and
-  it never raises, because it runs on text the parser does not otherwise look
-  at. A shape that is not an import or export clause (`import type A =
-  require("m")`) records nothing. }
+{ The specifiers and the module path of an erased `import type` or
+  `export type` statement, read back from the tokens it consumed. It reads
+  only consumed tokens, so it lexes nothing ahead, and it never raises: an
+  `import type` is skipped, so this runs on text the parser has not otherwise
+  looked at, and an `export type` list or wildcard was already read as a
+  value export is. A shape that is not an import or export clause
+  (`import type A = require("m")`) records nothing. }
 procedure TGocciaParser.RecordErasedModuleParts(
   const AStatement: TGocciaEmptyStatement; const AFirstToken: Integer);
 var
@@ -3111,6 +3114,21 @@ begin
   Result := True;
 end;
 
+// Whether AToken is a word that follows the binding of a for-in or for-of
+// declaration: `in`, `of`, or `is`, this language's pattern filter. One
+// written with an escape, which is an identifier token whatever it spells,
+// counts only with AAllowEscaped.
+function IsForBindingFollower(const AToken: TGocciaToken;
+  const AAllowEscaped: Boolean): Boolean;
+begin
+  if AToken.TokenType = gttIn then
+    Exit(True);
+  Result := (AToken.TokenType = gttIdentifier) and
+    (AAllowEscaped or not AToken.ContainsEscape) and
+    ((AToken.Lexeme = KEYWORD_OF) or (AToken.Lexeme = KEYWORD_IN) or
+     (AToken.Lexeme = KEYWORD_IS));
+end;
+
 // After `for (` in non-strict code, at `let of`: whether that declares `of`.
 // `for (let of xs)` reads as a for-of loop that assigns to `let`, which the
 // lookahead of ES2026 §14.7.5 forbids, so `let of` can only be the
@@ -3146,9 +3164,41 @@ begin
 
   AfterName := FTokens[FCurrent + 2];
   Result := (AfterName.TokenType in
-      [gttIn, gttAssign, gttComma, gttSemicolon, gttColon]) or
-    ((AfterName.TokenType = gttIdentifier) and not AfterName.ContainsEscape and
-     ((AfterName.Lexeme = KEYWORD_OF) or (AfterName.Lexeme = KEYWORD_IS)));
+      [gttAssign, gttComma, gttSemicolon, gttColon]) or
+    IsForBindingFollower(AfterName, False);
+end;
+
+// In a for head, whether the token at AIndex is the one that follows the
+// binding of a for-in or for-of declaration: `in`, `of` or `is`, this
+// language's pattern filter. The caller is at a token that stands where the
+// binding goes and cannot be one. A yes means the head is a for-in or for-of
+// head all the same, so what is wrong with it is that token, as in
+// `for (let let of xs)` (ES2026 §14.7.5.1: the BoundNames of a ForDeclaration
+// may not contain "let"), and it is no for(init; test; update) loop. An `in`,
+// `of` or `is` written with an escape counts too: the head is read as that
+// loop, and the escape is an error of its own. Scans no further than AIndex,
+// never raises, and on a no gives back what it scanned, so that the parse
+// which reaches that token scans it under its own goal.
+function TGocciaParser.ForInOfFollowsBindingAt(const AIndex: Integer): Boolean;
+var
+  SavedLexer: TGocciaLexerCheckpoint;
+begin
+  Result := False;
+  if Assigned(FLexer) then
+    SavedLexer := FLexer.CreateCheckpoint;
+  try
+    // The division goal: none of the tokens asked for depends on the goal,
+    // and under it a `/` cannot raise an unterminated-regex error.
+    EnsureToken(AIndex, glgInputElementDiv);
+    if AIndex < FTokens.Count then
+      Result := IsForBindingFollower(FTokens[AIndex], True);
+  except
+    // A token that does not scan follows no binding.
+    on TGocciaLexerError do
+      Result := False;
+  end;
+  if not Result and Assigned(FLexer) then
+    FLexer.RestoreCheckpoint(SavedLexer);
 end;
 
 function TGocciaParser.StatementIsDirective(const AStatement: TGocciaStatement;
@@ -3199,8 +3249,16 @@ begin
   Result := IsAwaitUsingDeclarationStart(Ignored);
 end;
 
+// AInForHead: after `for (`, `await using let` before `in`, `of` or `is` starts
+// the declaration too. Its binding is named `let`, which the caller reports
+// as the name it cannot be: ES2027 §14.7.5.1 says so of a for-of head, and
+// before `in` the token is reported all the same, though a for-in head takes
+// no using declaration at all (its ForDeclaration is [~Using]). No expression
+// has two names in a row. Only `let` gets this reading: any other token
+// after the name `using` may go on with an expression.
 function TGocciaParser.IsAwaitUsingDeclarationStart(
-  out ADroppedGoalSensitiveToken: Boolean): Boolean;
+  out ADroppedGoalSensitiveToken: Boolean;
+  const AInForHead: Boolean): Boolean;
 var
   AwaitToken, UsingToken, BindingToken: TGocciaToken;
   SavedLexer: TGocciaLexerCheckpoint;
@@ -3241,7 +3299,9 @@ begin
     Exit(False);
 
   BindingToken := FTokens[FCurrent + 2];
-  Result := IsIdentifierBindingToken(BindingToken.TokenType) and
+  Result := (IsIdentifierBindingToken(BindingToken.TokenType) or
+      (AInForHead and (BindingToken.TokenType = gttLet) and
+       ForInOfFollowsBindingAt(FCurrent + 3))) and
     not HasLineTerminatorBetween(UsingToken, BindingToken);
 end;
 
@@ -8855,14 +8915,17 @@ begin
     // `for (await using x = …; …)` head before it rewinds to parse one
     // (ParseTraditionalForBody): its LexicalDeclaration is [+Await] grammar
     // too (ES2027 §14.7.4).
-    if IsAwaitUsingDeclarationStart(DroppedGoalSensitiveAfterAwait) then
+    // The probe also takes `await using let` before `in`, `of` or `is`: the
+    // declaration it would be with a name, whose `let` the Consume call below
+    // reports as the name it cannot be.
+    if IsAwaitUsingDeclarationStart(DroppedGoalSensitiveAfterAwait, True) then
     begin
       CheckAwaitStatement('for (await using ...)');
       RefuseAwaitUsingInSyncFunction;
       Advance; // consume 'await'
       Advance; // consume 'using'
-      Token := Advance;
-      ValidateIdentifierBinding(Token);
+      Token := ConsumeIdentifierBinding('Expected variable name',
+        SSuggestProvideVariableName);
       BindingName := Token.Lexeme;
       BindingNameOffset := Token.Span.StartOffset;
 
@@ -8907,14 +8970,20 @@ begin
 
     // `for (using x of iterable)` is a loop-head using declaration, but
     // `for (using of iterable)` keeps `using` as the assignment target.
+    // `for (using let of iterable)` is the declaration too: no expression
+    // has two names in a row, and the Consume call below reports its `let` as
+    // the name it cannot be (ES2027 §14.7.5.1). Only `let` gets this reading:
+    // any other token after the name `using` may go on with an expression.
     if CheckUnescapedIdentifierKeyword(KEYWORD_USING) and
-       CheckNextIdentifierBindingWithLexicalGoal(glgInputElementDiv) and
-       not HasLineTerminatorBetween(Peek, FTokens[FCurrent + 1]) and
-       (FTokens[FCurrent + 1].Lexeme <> KEYWORD_OF) then
+       ((CheckNextIdentifierBindingWithLexicalGoal(glgInputElementDiv) and
+         (FTokens[FCurrent + 1].Lexeme <> KEYWORD_OF)) or
+        (CheckNextWithLexicalGoal(gttLet, glgInputElementDiv) and
+         ForInOfFollowsBindingAt(FCurrent + 2))) and
+       not HasLineTerminatorBetween(Peek, FTokens[FCurrent + 1]) then
     begin
       Advance; // consume 'using'
-      Token := Advance;
-      ValidateIdentifierBinding(Token);
+      Token := ConsumeIdentifierBinding('Expected variable name',
+        SSuggestProvideVariableName);
       BindingName := Token.Lexeme;
       BindingNameOffset := Token.Span.StartOffset;
 
@@ -8974,8 +9043,18 @@ begin
       // ES2026 §14.7.5 ForDeclaration : LetOrConst ForBinding
       // ForBinding : BindingIdentifier, which includes `as`, `from` and
       // (outside strict mode code) `static`.
+      // A token that cannot be the binding, before `in`, `of` or `is`, is
+      // still the binding of a for-in or for-of head, and the Consume call
+      // below reports it as the name it cannot be: `for (let let of xs)`
+      // (ES2026 §14.7.5.1) and `for (const class in obj)` (ES2026 §13.1: an
+      // Identifier is an IdentifierName but not a ReservedWord). A private
+      // name (`for (let #x of xs)`) is one token of the language and two of
+      // this lexer's, `#` and its name, so there the follower is looked for
+      // one token further on, and the `#` is reported.
       else if IsIdentifierBindingToken(Peek.TokenType) or
-              (IsVar and Check(gttLet) and EffectiveNonStrictModeEnabled) then
+              (IsVar and Check(gttLet) and EffectiveNonStrictModeEnabled) or
+              ForInOfFollowsBindingAt(FCurrent + 1) or
+              (Check(gttHash) and ForInOfFollowsBindingAt(FCurrent + 2)) then
       begin
         if IsVar then
           Token := ConsumeVarBindingName('Expected variable name',
@@ -10804,52 +10883,23 @@ var
   NameToken: TGocciaToken;
   IsReExport: Boolean;
   IsTypeOnlyBinding: Boolean;
-  ErasedTypeKind: TGocciaErasedTypeKind;
+  IsTypeOnlyExport: Boolean;
   ErasedListStart: Integer;
   SpecifierStart: Integer;
   NamespaceNameOffset: Integer;
   AsyncLine, AsyncColumn: Integer;
   I: Integer;
 
-  { `export type` is followed by a specifier list, a wildcard re-export, or
-    the name of an alias. Called with the token after `type` current. }
-  function ExportedErasedTypeKind: TGocciaErasedTypeKind;
+  // What a type-only export leaves, `export type { A }` or `export type *
+  // from "m"`: a statement that binds and loads nothing. Its ranges are read
+  // back from its tokens, as an erased `import type`'s are; what reading it
+  // as a value export recorded for a declaration goes unused.
+  function ErasedTypeOnlyExport(
+    const AKind: TGocciaErasedTypeKind): TGocciaStatement;
   begin
-    if Check(gttLeftBrace) then
-      Result := etkExport
-    else if Check(gttStar) then
-      Result := etkReExport
-    else
-      Result := etkExportTypeAlias;
-  end;
-
-  { At the `type` of `export type`: whether a specifier list, a wildcard or
-    an alias follows. A list or a wildcard is told by its first token, and an
-    alias is one where IsTypeDeclaration finds its name. `export type;` has
-    none of the three, and under ASI neither has `export type` with a name
-    on the next line. A list or a wildcard that starts the next line is
-    taken here under ASI too, but the skip that follows ends at the line
-    break: the list is then parsed as a block statement that reads its names
-    as variables, and the wildcard is a SyntaxError. }
-  function StartsExportedErasedType: Boolean;
-  begin
-    Result := CheckNextWithLexicalGoal(gttLeftBrace, glgInputElementDiv) or
-      CheckNextWithLexicalGoal(gttStar, glgInputElementDiv) or
-      IsTypeDeclaration(DECLARED_NAME_TOKENS, DECLARED_NAME_TOKENS, []);
-  end;
-
-  { Reads only tokens the skip has already consumed, so it lexes nothing
-    ahead and cannot change how the erased statement was tokenized. }
-  function HasFromClauseAfterErasedList: Boolean;
-  var
-    ScanIndex: Integer;
-  begin
-    ScanIndex := ErasedListStart;
-    while (ScanIndex < FCurrent) and
-      (FTokens[ScanIndex].TokenType <> gttRightBrace) do
-      Inc(ScanIndex);
-    Result := (ScanIndex + 1 < FCurrent) and
-      (FTokens[ScanIndex + 1].TokenType = gttFrom);
+    Result := TGocciaEmptyStatement.Create(SourceSpanAtPosition(Line, Column),
+      AKind);
+    RecordErasedModuleParts(TGocciaEmptyStatement(Result), ErasedListStart);
   end;
 
   function HasFromClauseAfterNamedExports: Boolean;
@@ -10869,7 +10919,17 @@ var
       (FTokens[ScanIndex + 1].TokenType = gttFrom);
   end;
 
-  function ParseReExportAttributeTypeIfPresent: string;
+  // The attributes after a re-export's module path. ATypeOnly marks those of
+  // a type-only export, which loads nothing: they are read for their shape
+  // alone, so a key the loader does not read is not refused, and neither is
+  // a key written twice. TypeScript writes
+  // `with { "resolution-mode": "import" }` there, and on the module path's
+  // line it still reads `assert`, the word `with` replaced, before the same
+  // braces. After `assert` a `/` divides, so the token after it is scanned
+  // under the division goal, where it cannot raise an unterminated-regex
+  // error.
+  function ParseReExportAttributeTypeIfPresent(
+    const ATypeOnly: Boolean): string;
   var
     AttributeKey: string;
     AttributeKeyColumn: Integer;
@@ -10880,7 +10940,11 @@ var
   begin
     Result := '';
     SeenTypeAttribute := False;
-    if not Match(gttWith) then
+    if ATypeOnly and CheckUnescapedIdentifierKeyword(KEYWORD_ASSERT) and
+       not HasLineTerminatorBeforePeek and
+       CheckNextWithLexicalGoal(gttLeftBrace, glgInputElementDiv) then
+      Advance
+    else if not Match(gttWith) then
       Exit;
 
     Consume(gttLeftBrace, 'Expected "{" after import attributes "with"',
@@ -10898,18 +10962,31 @@ var
         'Expected string import attribute value',
         'Import attribute values must be string literals');
       RecordImportAttribute(AttributeKeyToken, AttributeValueToken);
-      // ES2026 16.2.1.1: WithClauseToAttributes may not list a key twice
-      if (AttributeKey = KEYWORD_TYPE) and SeenTypeAttribute then
-        raise TGocciaSyntaxError.Create(
-          Format('Duplicate import attribute "%s"', [AttributeKey]),
-          AttributeKeyLine, AttributeKeyColumn, FFileName, FSourceLines);
-      SeenTypeAttribute := SeenTypeAttribute or (AttributeKey = KEYWORD_TYPE);
-      if AttributeKey <> KEYWORD_TYPE then
-        raise TGocciaSyntaxError.Create(
-          Format('Unsupported import attribute "%s"', [AttributeKey]),
-          AttributeKeyLine, AttributeKeyColumn, FFileName, FSourceLines,
-          'GocciaScript currently supports only the "type" import attribute.');
-      Result := AttributeValueToken.Lexeme;
+      // ES2026 §16.2.2 AttributeKey: an IdentifierName or a string. A
+      // type-only export's key of that shape is held neither to what the
+      // loader reads nor to being written once (ES2026 §16.2.2.1): both
+      // rules are about the attributes of a module request, and a type-only
+      // export requests no module. So `with { type: "json", type: "json" }`
+      // is accepted there, as TypeScript's parser accepts it; its checker
+      // reports every type-only export whose attributes are not one
+      // `resolution-mode` key. Any other key is refused as a value export's
+      // is.
+      if not (ATypeOnly and ((AttributeKeyToken.TokenType = gttString) or
+         IsIdentifierNameToken(AttributeKeyToken.TokenType))) then
+      begin
+        // ES2026 §16.2.2.1: WithClauseToAttributes may not list a key twice
+        if (AttributeKey = KEYWORD_TYPE) and SeenTypeAttribute then
+          raise TGocciaSyntaxError.Create(
+            Format('Duplicate import attribute "%s"', [AttributeKey]),
+            AttributeKeyLine, AttributeKeyColumn, FFileName, FSourceLines);
+        SeenTypeAttribute := SeenTypeAttribute or (AttributeKey = KEYWORD_TYPE);
+        if AttributeKey <> KEYWORD_TYPE then
+          raise TGocciaSyntaxError.Create(
+            Format('Unsupported import attribute "%s"', [AttributeKey]),
+            AttributeKeyLine, AttributeKeyColumn, FFileName, FSourceLines,
+            'GocciaScript currently supports only the "type" import attribute.');
+        Result := AttributeValueToken.Lexeme;
+      end;
       if not Match(gttComma) then
         Break;
     end;
@@ -10956,22 +11033,20 @@ begin
     Exit;
   end;
 
+  // `export type T = ...` is an alias where IsTypeDeclaration finds its name.
+  // `export type;` has none, and under ASI neither has `export type` with a
+  // name on the next line. A specifier list or a wildcard after `export type`
+  // is read further down, with the value forms.
   if CheckUnescapedIdentifierKeyword(KEYWORD_TYPE) and
-     StartsExportedErasedType then
+     IsTypeDeclaration(DECLARED_NAME_TOKENS, DECLARED_NAME_TOKENS, []) then
   begin
     Advance;
     ErasedListStart := FCurrent;
-    ErasedTypeKind := ExportedErasedTypeKind;
     SkipUntilSemicolon;
-    if (ErasedTypeKind = etkExport) and HasFromClauseAfterErasedList then
-      ErasedTypeKind := etkReExport;
     Result := TGocciaEmptyStatement.Create(SourceSpanAtPosition(Line, Column),
-      ErasedTypeKind);
-    if ErasedTypeKind in [etkExport, etkReExport] then
-      RecordErasedModuleParts(TGocciaEmptyStatement(Result), ErasedListStart)
-    else
-      TGocciaEmptyStatement(Result).SetTypeRanges(TypeRangesBetween(
-        tsTypeAlias, ErasedListStart - 1, FCurrent));
+      etkExportTypeAlias);
+    TGocciaEmptyStatement(Result).SetTypeRanges(TypeRangesBetween(
+      tsTypeAlias, ErasedListStart - 1, FCurrent));
     Exit;
   end;
 
@@ -11188,6 +11263,22 @@ begin
     Exit;
   end;
 
+  // `export type` before a specifier list or a wildcard is a type-only
+  // export, `export type { A }` or `export type * from "m"`. Its list, its
+  // wildcard, its `from` clause and its end are read below as a value
+  // export's are, so the list or the wildcard may start on the line after
+  // `type` under ASI too, as in TypeScript, and code after the statement is
+  // reported as it is after a value export. Only what comes of it differs: a
+  // statement that binds and loads nothing (ErasedTypeOnlyExport).
+  IsTypeOnlyExport := CheckUnescapedIdentifierKeyword(KEYWORD_TYPE) and
+    (CheckNextWithLexicalGoal(gttLeftBrace, glgInputElementDiv) or
+     CheckNextWithLexicalGoal(gttStar, glgInputElementDiv));
+  if IsTypeOnlyExport then
+  begin
+    Advance;
+    ErasedListStart := FCurrent;
+  end;
+
   if Check(gttStar) then
   begin
     Advance;
@@ -11203,9 +11294,11 @@ begin
     Consume(gttFrom, 'Expected "from" after wildcard export',
       SSuggestAddFromAfterImportList);
     ModulePath := ConsumeModuleSpecifier('Expected module path after "from"');
-    AttributeType := ParseReExportAttributeTypeIfPresent;
+    AttributeType := ParseReExportAttributeTypeIfPresent(IsTypeOnlyExport);
     ConsumeSemicolonOrASI('Expected ";" after re-export declaration',
       SSuggestAddSemicolon);
+    if IsTypeOnlyExport then
+      Exit(ErasedTypeOnlyExport(etkReExport));
     ExportsTable := TStringStringMap.Create;
     Result := TGocciaReExportDeclaration.Create(ExportsTable, ModulePath,
       SourceSpanAtPosition(Line, Column), True, NamespaceName, AttributeType);
@@ -11227,6 +11320,9 @@ begin
     IsTypeOnlyBinding := IsTypeOnlySpecifierModifier;
     if IsTypeOnlyBinding then
       Advance;
+    // Every name of a type-only export is a type, with or without a `type`
+    // of its own, so none of them is a binding the module exports.
+    IsTypeOnlyBinding := IsTypeOnlyBinding or IsTypeOnlyExport;
 
     NameToken := ConsumeModuleExportName('Expected export name',
       SSuggestProvideExportName);
@@ -11287,24 +11383,38 @@ begin
     if Match(gttFrom) then
     begin
       ModulePath := ConsumeModuleSpecifier('Expected module path after "from"');
-      AttributeType := ParseReExportAttributeTypeIfPresent;
+      AttributeType := ParseReExportAttributeTypeIfPresent(IsTypeOnlyExport);
       ConsumeSemicolonOrASI('Expected ";" after re-export declaration',
         SSuggestAddSemicolon);
-      Result := TGocciaReExportDeclaration.Create(ExportsTable, ModulePath,
-        SourceSpanAtPosition(Line, Column), False, '', AttributeType);
-      RecordModuleSpecifier(Result);
+      if IsTypeOnlyExport then
+        Result := ErasedTypeOnlyExport(etkReExport)
+      else
+      begin
+        Result := TGocciaReExportDeclaration.Create(ExportsTable, ModulePath,
+          SourceSpanAtPosition(Line, Column), False, '', AttributeType);
+        RecordModuleSpecifier(Result);
+      end;
     end
     else
     begin
       ConsumeSemicolonOrASI('Expected ";" after export declaration',
         SSuggestAddSemicolon);
-      Result := TGocciaExportDeclaration.Create(ExportsTable, SourceSpanAtPosition(Line, Column));
-      RecordSpecifierRanges(Result);
+      if IsTypeOnlyExport then
+        Result := ErasedTypeOnlyExport(etkExport)
+      else
+      begin
+        Result := TGocciaExportDeclaration.Create(ExportsTable, SourceSpanAtPosition(Line, Column));
+        RecordSpecifierRanges(Result);
+      end;
     end;
   except
     ExportsTable.Free;
     raise;
   end;
+  // The erased statement of a type-only export takes no table: it has no
+  // names to export.
+  if IsTypeOnlyExport then
+    ExportsTable.Free;
 end;
 
 { Gives the members added since the marks the range from AStart to the last

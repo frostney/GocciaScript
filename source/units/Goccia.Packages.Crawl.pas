@@ -148,8 +148,6 @@ uses
   Goccia.Token;
 
 const
-  { The legacy import-assertion keyword; not a reserved word anywhere else. }
-  IDENTIFIER_ASSERT = 'assert';
   PENDING_KEY_SEPARATOR = #0;
 
 function IsRelativeSpecifier(const ASpecifier: string): Boolean;
@@ -249,7 +247,7 @@ function HasImportAttributes(const ACursor: TTokenCursor;
   const AIndex: Integer): Boolean;
 begin
   Result := (ACursor.IsType(AIndex, gttWith) or
-    ACursor.IsIdentifier(AIndex, IDENTIFIER_ASSERT)) and
+    ACursor.IsIdentifier(AIndex, KEYWORD_ASSERT)) and
     ACursor.IsType(AIndex + 1, gttLeftBrace) and
     (ACursor.IsIdentifier(AIndex + 2, KEYWORD_TYPE) or
      (ACursor.IsType(AIndex + 2, gttString) and

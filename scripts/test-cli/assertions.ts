@@ -9,6 +9,7 @@ import { writeFileSync } from "fs";
 import { join } from "path";
 
 import { RUNNER } from "./binaries";
+import { describeRun, spawnSync } from "./spawn";
 
 /**
  * Returns true when `value` appears on its own line in `s`, CRLF-tolerant.
@@ -69,7 +70,7 @@ export function runLoaderJson(
     opts?.memoryCapMiB != null && process.platform === "linux"
       ? ["sh", "-c", `ulimit -v ${opts.memoryCapMiB * 1024} && exec "$@"`, "sh", ...command]
       : command;
-  const proc = Bun.spawnSync(capped, spawnOpts);
+  const proc = spawnSync(capped, spawnOpts);
   const stdout = proc.stdout.toString();
   const stderr = proc.stderr.toString();
   // A killed process has no exit code. With `timeout` set this is the signal
@@ -79,15 +80,14 @@ export function runLoaderJson(
     throw new Error(
       `runLoaderJson: loader did not exit${
         opts?.timeout != null ? ` within ${opts.timeout}ms` : ""
-      } (timed out)\nstderr: ${stderr}`,
+      } (timed out)\n${describeRun(proc.run, stderr)}`,
     );
   let json: any;
   try {
     json = JSON.parse(stdout);
   } catch (e: any) {
-    throw new Error(
-      `runLoaderJson: failed to parse JSON (exitCode=${proc.exitCode}): ${e.message}\nstderr: ${stderr}\nstdout: ${stdout}`,
-    );
+    // The run's facts first: an empty stdout shows as "stdout 0 bytes".
+    throw new Error(`runLoaderJson: failed to parse JSON: ${e.message}\n${describeRun(proc.run, stderr)}\nstdout: ${stdout}`);
   }
   return { exitCode: proc.exitCode, json, stderr };
 }
@@ -98,7 +98,10 @@ export function runLoaderJson(
  * `opts.timeout` bounds the run — required for sources that must be proven to
  * terminate, where a regression hangs the process instead of failing an
  * assertion. `opts.messageIncludes` pins the diagnostic so an unrelated syntax
- * error cannot satisfy the assertion, `opts.line` and `opts.column` pin the
+ * error cannot satisfy the assertion, and `opts.message` pins the whole
+ * message, for a diagnostic whose text starts another one's ("Expected
+ * variable name" and "Expected variable name in for-init"). `opts.line` and
+ * `opts.column` pin the
  * reported source position for errors whose position is itself the thing under
  * test, and `opts.fileName` pins `error.fileName` (such as `<stdin>` or an
  * imported module path).
@@ -110,6 +113,7 @@ export function assertSyntaxError(
   opts?: {
     timeout?: number;
     messageIncludes?: string;
+    message?: string;
     line?: number;
     column?: number;
     fileName?: string;
@@ -135,6 +139,10 @@ export function assertSyntaxError(
   )
     throw new Error(
       `${desc} should mention ${JSON.stringify(opts.messageIncludes)}, got ${JSON.stringify(json.error.message)}`,
+    );
+  if (opts?.message != null && json.error.message !== opts.message)
+    throw new Error(
+      `${desc} should have the message ${JSON.stringify(opts.message)}, got ${JSON.stringify(json.error.message)}`,
     );
   if (opts?.line != null && json.error.line !== opts.line)
     throw new Error(

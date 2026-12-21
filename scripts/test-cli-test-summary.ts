@@ -5,6 +5,7 @@ import { join, resolve } from "path";
 import { TESTRUNNER } from "./test-cli/binaries";
 import { containsLine, normalizeLineEndings } from "./test-cli/assertions";
 import { clean, mkdtemp } from "./test-cli/tmpdir";
+import { spawnSync } from "./test-cli/spawn";
 
 export function verifyTestSummary(binary = TESTRUNNER): void {
   const tmp = mkdtemp("goccia-test-summary-");
@@ -15,7 +16,7 @@ export function verifyTestSummary(binary = TESTRUNNER): void {
       for (const failing of [false, true]) {
         writeFileSync(first, `test("first result", () => { expect(1).toBe(${failing ? 2 : 1}); });\n`);
         writeFileSync(second, `test("second result", () => { expect(2).toBe(${failing ? 3 : 2}); });\n`);
-        const proc = Bun.spawnSync([resolve(binary), "-P", "--no-progress", `--jobs=${jobs}`, first, second], {
+        const proc = spawnSync([resolve(binary), "-P", "--no-progress", `--jobs=${jobs}`, first, second], {
           stdout: "pipe", stderr: "pipe",
         });
         const output = normalizeLineEndings(proc.stdout.toString());
@@ -34,7 +35,7 @@ export function verifyTestSummary(binary = TESTRUNNER): void {
     writeFileSync(second, 'import { match } from "./helper.js"; test("right", () => match("right"));\n');
     for (const attributed of [false, true]) {
       const paths = attributed ? [first, second, helper] : [first, second];
-      const proc = Bun.spawnSync([resolve(binary), "-P", "--no-progress", "--update-snapshots", "--jobs=2", ...paths], {
+      const proc = spawnSync([resolve(binary), "-P", "--no-progress", "--update-snapshots", "--jobs=2", ...paths], {
         stdout: "pipe", stderr: "pipe",
       });
       const output = normalizeLineEndings(proc.stdout.toString());
