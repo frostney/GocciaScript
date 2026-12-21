@@ -58,3 +58,25 @@ describe("type or interface before a line break in non-strict code, then let or 
     expect(after).toBe(2);
   });
 });
+
+describe("let or static before type parameters in non-strict code", () => {
+  test("a generic type alias may be named static", () => {
+    const static = 5;
+    type static<T> = T[];
+    expect(static).toBe(5);
+  });
+
+  test("a generic interface may be named let", () => {
+    interface let<T> extends Array<T> { a: T }
+    const after = 6;
+    expect(after).toBe(6);
+  });
+
+  test("interface as, then a generic function type, asserts a variable named interface", () => {
+    let interface = 1;
+    let calls = 0;
+    const count = () => { calls += 1; };
+    interface as <T>(a: T) => T, count();
+    expect(calls).toBe(1);
+  });
+});

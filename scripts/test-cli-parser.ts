@@ -3562,10 +3562,13 @@ console.log("declare and export type before what they declare...");
 
   // Where `type` or `interface` starts a statement, and after `export
   // interface`, `as`, `from`, `let` or `static` is the declaration's name only
-  // before what goes on the declaration: `=` or `<` after an alias's name, and
-  // `{`, `<` or `extends` after an interface's. Before anything else the line
-  // is read as it is without a declaration, so no skip erases it or the block
-  // after it.
+  // before what goes on the declaration: `=` after an alias's name and `{` or
+  // `extends` after an interface's, after the name's type parameters when it
+  // has them. Before anything else the line is read as it is without a
+  // declaration, so no skip erases it or the block after it. A `<` there that
+  // opens no type parameter list is such a case: it starts the generic
+  // function type of an assertion, or closes nowhere.
+  const neverClosed = '"<" in the type of this assertion is never closed';
   const wordNamesNothing = [
     {
       desc: "interface as before a type",
@@ -3630,6 +3633,48 @@ console.log("declare and export type before what they declare...");
       line: 2,
       column: 6,
     },
+    {
+      desc: "export interface as before a generic function type",
+      source: `export interface as <T>(a: T) => T;\n${block}`,
+      message: nothingToExport,
+      line: 1,
+      column: 8,
+    },
+    {
+      desc: "interface from before type parameters and a semicolon",
+      source: `interface from <T>;\n${block}`,
+      message: reservedWord("interface"),
+      line: 1,
+      column: 1,
+    },
+    {
+      desc: "interface as before type parameters and an implements clause",
+      source: `interface as<T> implements Object {}\n${block}`,
+      message: reservedWord("interface"),
+      line: 1,
+      column: 1,
+    },
+    {
+      desc: "type as before an angle bracket that never closes",
+      source: `type as < 3;\n${block}`,
+      message: neverClosed,
+      line: 1,
+      column: 9,
+    },
+    {
+      desc: "a variable named type before from and a generic function type",
+      source: `let type = 0;\ntype from <T>(a: T) => T;\n${block}`,
+      message: twoWords,
+      line: 2,
+      column: 6,
+    },
+    {
+      desc: "type from before type parameters and a body",
+      source: `type from<T> {}\n${block}`,
+      message: twoWords,
+      line: 1,
+      column: 6,
+    },
   ] as const;
 
   // The same four words as names where the declaration goes on, in strict
@@ -3648,6 +3693,34 @@ console.log("declare and export type before what they declare...");
     { desc: "an interface named as, its body on the next line", source: `interface as\n{ a: number }\n${kept}`, flags: [], output: "kept\n" },
     { desc: "an exported interface named from that extends", source: `export interface from extends Object {}\n${kept}`, flags: [], output: "kept\n" },
     { desc: "an exported generic interface named as", source: `export interface as<T> { a: T }\n${kept}`, flags: [], output: "kept\n" },
+    { desc: "a generic type alias named as", source: `type as<T> = T[];\n${kept}`, flags: [], output: "kept\n" },
+    { desc: "a generic type alias named static", source: `type static<T extends object> = T;\n${kept}`, flags: [], output: "kept\n" },
+    {
+      desc: "a type alias named as whose type parameters close in the token that holds its =",
+      source: `type as<T extends Array<string>>= T;\n${kept}`,
+      flags: [],
+      output: "kept\n",
+    },
+    {
+      desc: "a type alias named from with an object type and a function type in its type parameters",
+      source: `type from<T extends { a: number; b: string }, U = (x: T) => void> = U;\n${kept}`,
+      flags: [],
+      output: "kept\n",
+    },
+    { desc: "a generic interface named as that extends", source: `interface as<T> extends Array<T> {}\n${kept}`, flags: [], output: "kept\n" },
+    { desc: "a generic interface named let that extends", source: `interface let<T> extends Array<T> {}\n${kept}`, flags: [], output: "kept\n" },
+    {
+      desc: "a variable named type asserted as a generic function type, in a longer expression",
+      source: 'let type = 0;\ntype as <T>(a: T) => T, console.log("side");\n',
+      flags: [],
+      output: "side\n",
+    },
+    {
+      desc: "a variable named type asserted as a generic function type with a default, then read",
+      source: 'let type = 0;\nconst f = type as <T extends Array<string>= string[]>(a: T) => T;\nconsole.log(typeof f);\n',
+      flags: [],
+      output: "number\n",
+    },
     {
       desc: "a variable named type asserted as a type, in a longer expression",
       source: 'let type = 0;\ntype as number + console.log("side");\n',
@@ -3657,6 +3730,12 @@ console.log("declare and export type before what they declare...");
     {
       desc: "a variable named interface asserted as a type in non-strict code",
       source: `var interface = 1;\ninterface as number;\n${block}`,
+      flags: ["--compat-non-strict-mode", "--compat-var"],
+      output: "in block\nafter\n",
+    },
+    {
+      desc: "a variable named interface asserted as a generic function type in non-strict code",
+      source: `var interface = 1;\ninterface as <T>(a: T) => T;\n${block}`,
       flags: ["--compat-non-strict-mode", "--compat-var"],
       output: "in block\nafter\n",
     },

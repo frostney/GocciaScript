@@ -71,3 +71,31 @@ describe("type before a line break, then a word that can name a declaration", ()
     expect(after).toBe(2);
   });
 });
+
+describe("as or from before type parameters", () => {
+  test("a generic type alias may be named as", () => {
+    const as = 5;
+    type as<T> = T[];
+    expect(as).toBe(5);
+  });
+
+  test("a generic interface may be named from", () => {
+    const from = 6;
+    interface from<T> extends Array<T> { a: T }
+    expect(from).toBe(6);
+  });
+
+  test("an alias's type parameters may close in the token that holds its =", () => {
+    const as = 7;
+    type as<T extends Array<string>>= T;
+    expect(as).toBe(7);
+  });
+
+  test("type as, then a generic function type, asserts a variable named type", () => {
+    const type = 1;
+    let calls = 0;
+    const count = () => { calls += 1; };
+    type as <T>(a: T) => T, count();
+    expect(calls).toBe(1);
+  });
+});

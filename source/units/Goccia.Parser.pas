@@ -1067,12 +1067,12 @@ const
   DECLARED_NAME_TOKENS: TGocciaTokenTypeSet = [gttIdentifier, gttAs, gttFrom,
     gttStatic, gttLet];
 
-  // What goes on a declaration after its name: `=`, or the `<` of its type
-  // parameters, after a type alias's, and the body, that `<` or `extends`
-  // after an interface's. IsTypeDeclaration asks for one of them after a name
-  // that is `as`, `from`, `let` or `static`.
-  AFTER_ALIAS_NAME_TOKENS: TGocciaTokenTypeSet = [gttAssign, gttLess];
-  AFTER_INTERFACE_NAME_TOKENS: TGocciaTokenTypeSet = [gttLeftBrace, gttLess,
+  // What goes on a declaration after its name and any type parameters: `=`
+  // after a type alias's, and the body or `extends` after an interface's.
+  // Where a caller passes one of these, IsTypeDeclaration asks for one of its
+  // tokens after a name that is `as`, `from`, `let` or `static`.
+  AFTER_ALIAS_NAME_TOKENS: TGocciaTokenTypeSet = [gttAssign];
+  AFTER_INTERFACE_NAME_TOKENS: TGocciaTokenTypeSet = [gttLeftBrace,
     gttExtends];
 
   EXPRESSION_ONLY_TYPE_ARGUMENT_TOKENS: TGocciaTokenTypeSet = [
@@ -19023,17 +19023,64 @@ end;
 // `as`, `from`, `let` and `static` start a statement of their own there, so
 // `type` and then `let v = 2` stay a read of `type` and a declaration.
 // AAfterWordNameTokens, where it is not empty, holds the tokens one of which
-// has to follow a name that is `as`, `from`, `let` or `static`. Such a word
-// after `type` or `interface` is more often the rest of an expression or an
-// error than a name: `type as string;` asserts the type of a variable named
-// `type`, and `interface as number;` declares nothing. The skips that follow
-// a yes do not ask what they skip, so without this those lines would be
-// erased, and after `interface` the next block with them.
+// has to follow a name that is `as`, `from`, `let` or `static`, after the
+// name's type parameters when it has them. Such a word after `type` or
+// `interface` is more often the rest of an expression or an error than a
+// name: `type as string;` asserts the type of a variable named `type`,
+// `type as <T>(a: T) => T` asserts a generic function type, and
+// `interface as number;` declares nothing. The skips that follow a yes do not
+// ask what they skip, so without this those lines would be erased, and after
+// `interface` the next block with them.
 function TGocciaParser.IsTypeDeclaration(const ANextTokens, ALaterLineTokens,
   AAfterWordNameTokens: TTypeTokenSet): Boolean;
 var
   SavedCurrent: Integer;
   NextTokenType: TGocciaTokenType;
+
+  // At the `<` after such a name: whether it opens the declaration's type
+  // parameters. It does when the list starts with a parameter, its name or
+  // the `const` or `in` before one, closes, is type syntax, and one of
+  // AAfterWordNameTokens follows it. Anything else is no: `<T>(a: T) => T`
+  // after `type as` is the type a variable is asserted to have. The list is
+  // read as TryParseGenericArrowFunction reads one, and on a no the lexer is
+  // put back as it does, so the line is then read as it is without this look.
+  function TypeParametersThenDeclaration: Boolean;
+  var
+    ListStart: Integer;
+    SavedLexer: TGocciaLexerCheckpoint;
+  begin
+    Result := False;
+    ListStart := FCurrent;
+    if Assigned(FLexer) then
+      SavedLexer := FLexer.CreateCheckpoint;
+    try
+      try
+        if (CollectGenericParameters(False) <> '') and
+           ((FTokens[ListStart + 1].TokenType in [gttConst, gttIn]) or
+            IsIdentifierBindingToken(FTokens[ListStart + 1].TokenType)) and
+           (PeekWithLexicalGoal(glgInputElementDiv).TokenType in
+             AAfterWordNameTokens) then
+        begin
+          ValidateTypeSyntaxTokens(ListStart, FCurrent);
+          Result := True;
+        end;
+      except
+        // Not a type parameter list: a token that cannot be scanned, a
+        // TGocciaLexerError, is a TGocciaSyntaxError too. What the line is,
+        // an error of its own included, is for the reading that follows.
+        on E: TGocciaSyntaxError do
+          Result := False;
+      end;
+    finally
+      if not Result then
+      begin
+        RewindTo(ListStart);
+        if Assigned(FLexer) then
+          FLexer.RestoreCheckpoint(SavedLexer);
+      end;
+    end;
+  end;
+
 begin
   SavedCurrent := FCurrent;
   try
@@ -19049,8 +19096,11 @@ begin
        (AAfterWordNameTokens <> []) then
     begin
       Advance;
-      Result := PeekWithLexicalGoal(glgInputElementDiv).TokenType in
-        AAfterWordNameTokens;
+      if PeekWithLexicalGoal(glgInputElementDiv).TokenType = gttLess then
+        Result := TypeParametersThenDeclaration
+      else
+        Result := PeekWithLexicalGoal(glgInputElementDiv).TokenType in
+          AAfterWordNameTokens;
     end;
   finally
     RewindTo(SavedCurrent);
