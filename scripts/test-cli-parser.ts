@@ -9,7 +9,7 @@ import { $ } from "bun";
 import { realpathSync, writeFileSync } from "fs";
 import { join, resolve } from "path";
 import { RUNNER, TESTRUNNER } from "./test-cli/binaries";
-import { assertSyntaxError, containsLine, normalizeLineEndings, runLoaderJson } from "./test-cli/assertions";
+import { assertSyntaxError, containsLine, normalizeLineEndings, runLoaderJson, sourceInputs } from "./test-cli/assertions";
 import { clean, mkdtemp } from "./test-cli/tmpdir";
 
 // -- Error display (SyntaxError with caret and suggestion) ----------------------
@@ -3037,30 +3037,19 @@ console.log("interface or type before a line break under ASI...");
 
   const tmp = mkdtemp("goccia-interface-line-break-");
   try {
-    // Each source is read from standard input, from a `.js` file and from a
-    // `.ts` file.
-    const inputs = (source: string) => {
-      const viaFile = ["case.js", "case.ts"].map((name) => {
-        const path = join(tmp, name);
-        writeFileSync(path, source);
-        return { where: name, stdin: "", args: [path] };
-      });
-      return [{ where: "stdin", stdin: source, args: [] as string[] }, ...viaFile];
-    };
-
     for (const { desc, source, line, column } of rejected)
-      for (const { where, stdin, args } of inputs(source))
+      for (const { where, stdin, args } of sourceInputs(tmp, source))
         assertSyntaxError(stdin, `${desc} (${where})`, ["--compat-asi", ...args],
           { messageIncludes: reservedWord, line, column });
 
     for (const flags of [["--compat-asi"], ["--compat-asi", "--compat-non-strict-mode"]])
-      for (const { where, stdin, args } of inputs(exportedSource))
+      for (const { where, stdin, args } of sourceInputs(tmp, exportedSource))
         assertSyntaxError(stdin,
           `export interface with its name on the next line (${where}, ${flags.join(" ")})`,
           [...flags, ...args], { messageIncludes: exportMessage, line: 1, column: 8 });
 
     for (const { desc, source, flags, output } of accepted)
-      for (const { where, stdin, args } of inputs(source)) {
+      for (const { where, stdin, args } of sourceInputs(tmp, source)) {
         const label = `${desc} (${where})`;
         const res = runLoaderJson(stdin, [...flags, ...args]);
         if (res.exitCode !== 0 || res.json.ok !== true)
@@ -3068,6 +3057,742 @@ console.log("interface or type before a line break under ASI...");
         if (normalizeLineEndings(res.json.output) !== output)
           throw new Error(`${label}: expected ${JSON.stringify(output)}, got ${JSON.stringify(res.json.output)}`);
       }
+  } finally {
+    clean(tmp);
+  }
+}
+
+// -- declare and export type before what they declare (#3050) -------------------
+
+console.log("declare and export type before what they declare...");
+{
+  // After `declare`, the words `type`, `interface`, `module`, `namespace` and
+  // `abstract` are declaration keywords only before what they declare: a name,
+  // or `class` after `abstract`. After `export`, `type` is one before a name,
+  // a `{` or a `*`. Under ASI the name or the `class` has to be on the keyword's
+  // line, as in TypeScript. Where one of these words starts no declaration,
+  // `declare` is an identifier with a second word on its line, and `export`
+  // has nothing to export: a SyntaxError in strict and non-strict code alike,
+  // so nothing after it is erased. In strict code `interface` is a reserved
+  // word (ES2026 §13.1.1), and the second word is reported as `interface;`
+  // alone is.
+  // A name is an identifier or one of `as`, `from`, `let` and `static`, at
+  // the start of a statement, after `declare` and after `export` alike; `enum`
+  // and `class` name nothing. Where `type` or `interface` starts a statement,
+  // and after `export interface`, one of those four words is the name only
+  // before what goes on the declaration.
+  // The declarations that run are in tests/language/asi/
+  // ambient-declaration-names.ts, exported-type-alias-names.ts and
+  // type-declaration-names.ts, and, without ASI, in tests/language/
+  // types-as-comments/ambient-declarations.js, import-export-type.js and
+  // type-declaration-names.ts. The ones named `let` or `static` are in the
+  // two type-declaration-names.ts files under tests/language/non-strict-mode.
+  const reservedWord = (word: string) =>
+    `Strict mode code must not use reserved word '${word}' as an identifier`;
+  const twoWords = 'Expected ";" between expressions';
+  const nothingToExport = 'Expected "{", "const", "let", or "var" after "export"';
+  const block = '{ console.log("in block"); }\nconsole.log("after");\n';
+
+  // Nothing the keyword could declare follows it, so these are refused with
+  // and without ASI.
+  const nothingDeclared = [
+    {
+      desc: "declare interface before a semicolon",
+      source: `declare interface;\n${block}`,
+      message: reservedWord("interface"),
+      line: 1,
+      column: 9,
+    },
+    {
+      desc: "declare interface before a block on the next line",
+      source: `declare interface\n${block}`,
+      message: reservedWord("interface"),
+      line: 1,
+      column: 9,
+    },
+    {
+      desc: "declare interface as the last tokens of the file",
+      source: 'console.log("before");\ndeclare interface',
+      message: reservedWord("interface"),
+      line: 2,
+      column: 9,
+    },
+    {
+      desc: "declare type before a semicolon",
+      source: 'declare type;\nconsole.log("after");\n',
+      message: twoWords,
+      line: 1,
+      column: 9,
+    },
+    {
+      desc: "declare type before an equals sign",
+      source: 'declare type = 5;\nconsole.log("after");\n',
+      message: twoWords,
+      line: 1,
+      column: 9,
+    },
+    {
+      desc: "declare type before a reserved word",
+      source: 'declare type class = number;\nconsole.log("after");\n',
+      message: twoWords,
+      line: 1,
+      column: 9,
+    },
+    {
+      desc: "declare type as the last tokens of the file",
+      source: 'console.log("before");\ndeclare type',
+      message: twoWords,
+      line: 2,
+      column: 9,
+    },
+    // `enum` and `class` name no declaration, so `type` and `interface` before
+    // one are identifiers with a second word on their line, and `export` has
+    // nothing to export.
+    {
+      desc: "a type alias named enum",
+      source: 'type enum = string;\nconsole.log("after");\n',
+      message: twoWords,
+      line: 1,
+      column: 6,
+    },
+    {
+      desc: "a type alias named class",
+      source: 'type class = string;\nconsole.log("after");\n',
+      message: twoWords,
+      line: 1,
+      column: 6,
+    },
+    {
+      desc: "an interface named enum",
+      source: 'interface enum {}\nconsole.log("after");\n',
+      message: reservedWord("interface"),
+      line: 1,
+      column: 1,
+    },
+    {
+      desc: "an interface named class",
+      source: 'interface class {}\nconsole.log("after");\n',
+      message: reservedWord("interface"),
+      line: 1,
+      column: 1,
+    },
+    {
+      desc: "an exported interface named enum",
+      source: 'export interface enum {}\nconsole.log("after");\n',
+      message: nothingToExport,
+      line: 1,
+      column: 8,
+    },
+    {
+      desc: "an exported interface named class",
+      source: 'export interface class {}\nconsole.log("after");\n',
+      message: nothingToExport,
+      line: 1,
+      column: 8,
+    },
+    // `static` names a declaration only on the keyword's line. On the next
+    // line it starts a statement of its own, where strict code reserves it.
+    {
+      desc: "static on the line after type",
+      source: 'const type = 1;\ntype\nstatic = 4;\nconsole.log("after");\n',
+      message: reservedWord("static"),
+      line: 3,
+      column: 1,
+    },
+    {
+      desc: "export type before a semicolon",
+      source: 'export type;\nconsole.log("after");\n',
+      message: nothingToExport,
+      line: 1,
+      column: 8,
+    },
+    {
+      desc: "export type before an equals sign",
+      source: 'export type = 5;\nconsole.log("after");\n',
+      message: nothingToExport,
+      line: 1,
+      column: 8,
+    },
+    {
+      desc: "export type as the last tokens of the file",
+      source: 'console.log("before");\nexport type',
+      message: nothingToExport,
+      line: 2,
+      column: 8,
+    },
+    {
+      desc: "declare namespace before a semicolon",
+      source: `declare namespace;\n${block}`,
+      message: twoWords,
+      line: 1,
+      column: 9,
+    },
+    {
+      desc: "declare namespace before a block on the next line",
+      source: `declare namespace\n${block}`,
+      message: twoWords,
+      line: 1,
+      column: 9,
+    },
+    {
+      desc: "declare module before a semicolon",
+      source: `declare module;\n${block}`,
+      message: twoWords,
+      line: 1,
+      column: 9,
+    },
+    {
+      desc: "declare module before a block on the next line",
+      source: `declare module\n${block}`,
+      message: twoWords,
+      line: 1,
+      column: 9,
+    },
+    {
+      desc: "declare abstract before a semicolon",
+      source: `declare abstract;\n${block}`,
+      message: twoWords,
+      line: 1,
+      column: 9,
+    },
+    {
+      desc: "declare abstract before a block on the next line",
+      source: `declare abstract\n${block}`,
+      message: twoWords,
+      line: 1,
+      column: 9,
+    },
+    {
+      desc: "an assignment on the line after declare abstract",
+      source: 'let A = 0;\ndeclare abstract\nA = 7\nconsole.log("A is", A);\n',
+      message: twoWords,
+      line: 2,
+      column: 9,
+    },
+    {
+      desc: "export declare interface before a semicolon",
+      source: `export declare interface;\n${block}`,
+      message: nothingToExport,
+      line: 1,
+      column: 8,
+    },
+    {
+      desc: "export declare type before a semicolon",
+      source: 'export declare type;\nconsole.log("after");\n',
+      message: nothingToExport,
+      line: 1,
+      column: 8,
+    },
+    {
+      desc: "export declare namespace before a semicolon",
+      source: `export declare namespace;\n${block}`,
+      message: nothingToExport,
+      line: 1,
+      column: 8,
+    },
+    {
+      desc: "export declare abstract before a semicolon",
+      source: `export declare abstract;\n${block}`,
+      message: nothingToExport,
+      line: 1,
+      column: 8,
+    },
+  ] as const;
+
+  // What the keyword declares is on the next line, so under ASI these are
+  // refused and the next line is not erased.
+  const onTheNextLine = [
+    {
+      desc: "an assignment on the line after declare interface",
+      source: 'let I = 0;\ndeclare interface\nI = 7\nconsole.log("I is", I);\n',
+      message: reservedWord("interface"),
+      line: 2,
+      column: 9,
+    },
+    {
+      desc: "an assignment on the line after declare type",
+      source: 'let T = 0;\ndeclare type\nT = 7\nconsole.log("T is", T);\n',
+      message: twoWords,
+      line: 2,
+      column: 9,
+    },
+    {
+      desc: "an assignment on the line after export type",
+      source: 'let T = 0;\nexport type\nT = 7\nconsole.log("T is", T);\n',
+      message: nothingToExport,
+      line: 2,
+      column: 8,
+    },
+    {
+      desc: "a declared interface with its name on the next line",
+      source: 'declare interface\nI { a: number }\nconsole.log("after");\n',
+      message: reservedWord("interface"),
+      line: 1,
+      column: 9,
+    },
+    {
+      desc: "a declared type alias with its name on the next line",
+      source: 'declare type\nT = number\nconsole.log("after");\n',
+      message: twoWords,
+      line: 1,
+      column: 9,
+    },
+    {
+      desc: "an exported type alias with its name on the next line",
+      source: 'export type\nT = number\nconsole.log("after");\n',
+      message: nothingToExport,
+      line: 1,
+      column: 8,
+    },
+    {
+      desc: "an assignment on the line after declare namespace",
+      source: 'let N = 0;\ndeclare namespace\nN = 7\nconsole.log("N is", N);\n',
+      message: twoWords,
+      line: 2,
+      column: 9,
+    },
+    {
+      desc: "a declared namespace with its name on the next line",
+      source: 'declare namespace\nN { const a: number }\nconsole.log("after");\n',
+      message: twoWords,
+      line: 1,
+      column: 9,
+    },
+    {
+      desc: "an assignment on the line after declare module",
+      source: 'let M = 0;\ndeclare module\nM = 7\nconsole.log("M is", M);\n',
+      message: twoWords,
+      line: 2,
+      column: 9,
+    },
+    {
+      desc: "a declared module with its string name on the next line",
+      source: 'declare module\n"m" { const a: number }\nconsole.log("after");\n',
+      message: twoWords,
+      line: 1,
+      column: 9,
+    },
+    {
+      desc: "a class on the line after declare abstract",
+      source: "declare abstract\nclass C { m(): void }\nconsole.log(typeof C);\n",
+      message: twoWords,
+      line: 1,
+      column: 9,
+    },
+    {
+      desc: "an assignment on the line after export declare interface",
+      source: 'let I = 0;\nexport declare interface\nI = 7\nconsole.log("I is", I);\n',
+      message: nothingToExport,
+      line: 2,
+      column: 8,
+    },
+    {
+      desc: "an assignment on the line after export declare type",
+      source: 'let T = 0;\nexport declare type\nT = 7\nconsole.log("T is", T);\n',
+      message: nothingToExport,
+      line: 2,
+      column: 8,
+    },
+    {
+      desc: "an assignment on the line after export declare namespace",
+      source: 'let N = 0;\nexport declare namespace\nN = 7\nconsole.log("N is", N);\n',
+      message: nothingToExport,
+      line: 2,
+      column: 8,
+    },
+    {
+      desc: "a class on the line after export declare abstract",
+      source: "export declare abstract\nclass C { m(): void }\nconsole.log(typeof C);\n",
+      message: nothingToExport,
+      line: 1,
+      column: 8,
+    },
+    {
+      desc: "a line comment between declare interface and the line break",
+      source: "let I = 0;\ndeclare interface // not a declaration\nI = 7\n",
+      message: reservedWord("interface"),
+      line: 2,
+      column: 9,
+    },
+    {
+      desc: "a comment that holds the line break after declare type",
+      source: "let T = 0;\ndeclare type /* a\n  b */ T = 7\n",
+      message: twoWords,
+      line: 2,
+      column: 9,
+    },
+    {
+      desc: "declare type before a line break in a block",
+      source: "let T = 0;\n{\n  declare type\n  T = 7\n}\n",
+      message: twoWords,
+      line: 3,
+      column: 11,
+    },
+    {
+      desc: "declare interface before a line break in a function body",
+      source: "const f = () => {\n  let I = 0\n  declare interface\n  I = 7\n  return I\n}\n",
+      message: reservedWord("interface"),
+      line: 3,
+      column: 11,
+    },
+  ] as const;
+
+  // In non-strict code `interface` is not reserved, and `declare interface` is
+  // two words on one line like the others.
+  const nonStrict = [
+    {
+      desc: "declare interface before a semicolon in non-strict code",
+      source: `declare interface;\n${block}`,
+      flags: ["--compat-non-strict-mode"],
+      line: 1,
+    },
+    {
+      desc: "declare interface before a semicolon in non-strict code under ASI",
+      source: `declare interface;\n${block}`,
+      flags: ["--compat-asi", "--compat-non-strict-mode"],
+      line: 1,
+    },
+    {
+      desc: "an assignment on the line after declare interface in non-strict code",
+      source: 'let I = 0;\ndeclare interface\nI = 7\nconsole.log("I is", I);\n',
+      flags: ["--compat-asi", "--compat-non-strict-mode"],
+      line: 2,
+    },
+  ] as const;
+
+  // On the line of the expression before it, `implements`, `interface`,
+  // `package`, `private`, `protected` or `public` is reported in strict code
+  // as the reserved word, unless it is `interface` starting a declaration,
+  // where the missing semicolon is the error. The other three words ES2026
+  // §13.1.1 reserves there, `let`, `static` and `yield`, are reported as the
+  // missing semicolon; `static` written with an escape is an identifier token
+  // and is reported as the reserved word.
+  const afterAnExpression = [
+    {
+      desc: "interface after an expression on its line",
+      source: 'let x = 1;\nx interface;\nconsole.log("after");\n',
+      flags: [],
+      message: reservedWord("interface"),
+    },
+    {
+      desc: "package after an expression on its line",
+      source: 'let x = 1;\nx package;\nconsole.log("after");\n',
+      flags: [],
+      message: reservedWord("package"),
+    },
+    {
+      desc: "implements after an expression on its line",
+      source: 'let x = 1;\nx implements;\nconsole.log("after");\n',
+      flags: [],
+      message: reservedWord("implements"),
+    },
+    {
+      desc: "private after an expression on its line",
+      source: 'let x = 1;\nx private;\nconsole.log("after");\n',
+      flags: [],
+      message: reservedWord("private"),
+    },
+    {
+      desc: "protected after an expression on its line",
+      source: 'let x = 1;\nx protected;\nconsole.log("after");\n',
+      flags: [],
+      message: reservedWord("protected"),
+    },
+    {
+      desc: "public after an expression on its line",
+      source: 'let x = 1;\nx public;\nconsole.log("after");\n',
+      flags: [],
+      message: reservedWord("public"),
+    },
+    {
+      desc: "let after an expression on its line",
+      source: 'let x = 1;\nx let;\nconsole.log("after");\n',
+      flags: [],
+      message: twoWords,
+    },
+    {
+      desc: "static after an expression on its line",
+      source: 'let x = 1;\nx static;\nconsole.log("after");\n',
+      flags: [],
+      message: twoWords,
+    },
+    {
+      desc: "yield after an expression on its line",
+      source: 'let x = 1;\nx yield;\nconsole.log("after");\n',
+      flags: [],
+      message: twoWords,
+    },
+    {
+      desc: "static written with an escape after an expression on its line",
+      source: 'let x = 1;\nx st\\u0061tic;\nconsole.log("after");\n',
+      flags: [],
+      message: reservedWord("static"),
+    },
+    {
+      desc: "an interface declaration named as after an expression on its line",
+      source: 'let x = 1;\nx interface as { a: number }\nconsole.log("after");\n',
+      flags: [],
+      message: twoWords,
+    },
+    {
+      desc: "an interface declaration after an expression on its line",
+      source: 'let x = 1;\nx interface I { a: number }\nconsole.log("after");\n',
+      flags: [],
+      message: twoWords,
+    },
+    {
+      desc: "interface after an expression on its line under ASI, its name on the next line",
+      source: 'let x = 1;\nx interface\nI = 7\nconsole.log("after");\n',
+      flags: ["--compat-asi"],
+      message: reservedWord("interface"),
+    },
+    {
+      desc: "interface after an expression on its line in non-strict code",
+      source: 'let x = 1;\nx interface;\nconsole.log("after");\n',
+      flags: ["--compat-non-strict-mode"],
+      message: twoWords,
+    },
+    {
+      desc: "a string that spells interface after an expression on its line",
+      source: 'let x = 1;\nx "interface";\nconsole.log("after");\n',
+      flags: [],
+      message: twoWords,
+    },
+  ] as const;
+
+  // Where `type` or `interface` starts a statement, and after `export
+  // interface`, `as`, `from`, `let` or `static` is the declaration's name only
+  // before what goes on the declaration: `=` after an alias's name and `{` or
+  // `extends` after an interface's, after the name's type parameters when it
+  // has them. Before anything else the line is read as it is without a
+  // declaration, so no skip erases it or the block after it. A `<` there that
+  // opens no type parameter list is such a case: it starts the generic
+  // function type of an assertion, or closes nowhere.
+  const neverClosed = '"<" in the type of this assertion is never closed';
+  const wordNamesNothing = [
+    {
+      desc: "interface as before a type",
+      source: `interface as number;\n${block}`,
+      message: reservedWord("interface"),
+      line: 1,
+      column: 1,
+    },
+    {
+      desc: "interface from before a semicolon",
+      source: `interface from;\n${block}`,
+      message: reservedWord("interface"),
+      line: 1,
+      column: 1,
+    },
+    {
+      desc: "interface static before a semicolon",
+      source: `interface static;\n${block}`,
+      message: reservedWord("interface"),
+      line: 1,
+      column: 1,
+    },
+    {
+      desc: "interface let before a semicolon",
+      source: `interface let;\n${block}`,
+      message: reservedWord("interface"),
+      line: 1,
+      column: 1,
+    },
+    {
+      desc: "export interface as before a semicolon",
+      source: `export interface as;\n${block}`,
+      message: nothingToExport,
+      line: 1,
+      column: 8,
+    },
+    {
+      desc: "export interface from before a type",
+      source: `export interface from number;\n${block}`,
+      message: nothingToExport,
+      line: 1,
+      column: 8,
+    },
+    {
+      desc: "type let before a line break",
+      source: 'type let\nx = 1\nconsole.log("after");\n',
+      message: twoWords,
+      line: 1,
+      column: 6,
+    },
+    {
+      desc: "type static before a semicolon",
+      source: `type static;\n${block}`,
+      message: twoWords,
+      line: 1,
+      column: 6,
+    },
+    {
+      desc: "a variable named type before from",
+      source: `let type = 0;\ntype from;\n${block}`,
+      message: twoWords,
+      line: 2,
+      column: 6,
+    },
+    {
+      desc: "export interface as before a generic function type",
+      source: `export interface as <T>(a: T) => T;\n${block}`,
+      message: nothingToExport,
+      line: 1,
+      column: 8,
+    },
+    {
+      desc: "interface from before type parameters and a semicolon",
+      source: `interface from <T>;\n${block}`,
+      message: reservedWord("interface"),
+      line: 1,
+      column: 1,
+    },
+    {
+      desc: "interface as before type parameters and an implements clause",
+      source: `interface as<T> implements Object {}\n${block}`,
+      message: reservedWord("interface"),
+      line: 1,
+      column: 1,
+    },
+    {
+      desc: "type as before an angle bracket that never closes",
+      source: `type as < 3;\n${block}`,
+      message: neverClosed,
+      line: 1,
+      column: 9,
+    },
+    {
+      desc: "a variable named type before from and a generic function type",
+      source: `let type = 0;\ntype from <T>(a: T) => T;\n${block}`,
+      message: twoWords,
+      line: 2,
+      column: 6,
+    },
+    {
+      desc: "type from before type parameters and a body",
+      source: `type from<T> {}\n${block}`,
+      message: twoWords,
+      line: 1,
+      column: 6,
+    },
+  ] as const;
+
+  // The same four words as names where the declaration goes on, in strict
+  // code: a declared name is not checked against the words strict code
+  // reserves. And `type as`, then a type, is an expression statement that is
+  // evaluated.
+  const kept = 'console.log("kept");\n';
+  const wordNamesOrIsRead = [
+    { desc: "a type alias named let", source: `type let = string;\n${kept}`, flags: [], output: "kept\n" },
+    { desc: "a type alias named static", source: `type static = string;\n${kept}`, flags: [], output: "kept\n" },
+    { desc: "an interface named let", source: `interface let { a: number }\n${kept}`, flags: [], output: "kept\n" },
+    { desc: "an interface named static", source: `interface static {}\n${kept}`, flags: [], output: "kept\n" },
+    { desc: "a generic type alias named from", source: `type from<T> = T[];\n${kept}`, flags: [], output: "kept\n" },
+    { desc: "a generic interface named from", source: `interface from<T> { a: T }\n${kept}`, flags: [], output: "kept\n" },
+    { desc: "an interface named as that extends", source: `interface as extends Object {}\n${kept}`, flags: [], output: "kept\n" },
+    { desc: "an interface named as, its body on the next line", source: `interface as\n{ a: number }\n${kept}`, flags: [], output: "kept\n" },
+    { desc: "an exported interface named from that extends", source: `export interface from extends Object {}\n${kept}`, flags: [], output: "kept\n" },
+    { desc: "an exported generic interface named as", source: `export interface as<T> { a: T }\n${kept}`, flags: [], output: "kept\n" },
+    { desc: "a generic type alias named as", source: `type as<T> = T[];\n${kept}`, flags: [], output: "kept\n" },
+    { desc: "a generic type alias named static", source: `type static<T extends object> = T;\n${kept}`, flags: [], output: "kept\n" },
+    {
+      desc: "a type alias named as whose type parameters close in the token that holds its =",
+      source: `type as<T extends Array<string>>= T;\n${kept}`,
+      flags: [],
+      output: "kept\n",
+    },
+    {
+      desc: "a type alias named from with an object type and a function type in its type parameters",
+      source: `type from<T extends { a: number; b: string }, U = (x: T) => void> = U;\n${kept}`,
+      flags: [],
+      output: "kept\n",
+    },
+    { desc: "a generic interface named as that extends", source: `interface as<T> extends Array<T> {}\n${kept}`, flags: [], output: "kept\n" },
+    { desc: "a generic interface named let that extends", source: `interface let<T> extends Array<T> {}\n${kept}`, flags: [], output: "kept\n" },
+    {
+      desc: "a variable named type asserted as a generic function type, in a longer expression",
+      source: 'let type = 0;\ntype as <T>(a: T) => T, console.log("side");\n',
+      flags: [],
+      output: "side\n",
+    },
+    {
+      desc: "a variable named type asserted as a generic function type with a default, then read",
+      source: 'let type = 0;\nconst f = type as <T extends Array<string>= string[]>(a: T) => T;\nconsole.log(typeof f);\n',
+      flags: [],
+      output: "number\n",
+    },
+    {
+      desc: "a variable named type asserted as a type, in a longer expression",
+      source: 'let type = 0;\ntype as number + console.log("side");\n',
+      flags: [],
+      output: "side\n",
+    },
+    {
+      desc: "a variable named interface asserted as a type in non-strict code",
+      source: `var interface = 1;\ninterface as number;\n${block}`,
+      flags: ["--compat-non-strict-mode", "--compat-var"],
+      output: "in block\nafter\n",
+    },
+    {
+      desc: "a variable named interface asserted as a generic function type in non-strict code",
+      source: `var interface = 1;\ninterface as <T>(a: T) => T;\n${block}`,
+      flags: ["--compat-non-strict-mode", "--compat-var"],
+      output: "in block\nafter\n",
+    },
+  ] as const;
+
+  const tmp = mkdtemp("goccia-declare-name-");
+  try {
+    for (const flags of [[], ["--compat-asi"]])
+      for (const { desc, source, message, line, column } of wordNamesNothing)
+        for (const { where, stdin, args } of sourceInputs(tmp, source))
+          assertSyntaxError(stdin, `${desc} (${where}, ${flags.join(" ") || "no flags"})`,
+            [...flags, ...args], { messageIncludes: message, line, column });
+
+    for (const asi of [[], ["--compat-asi"]])
+      for (const { desc, source, flags, output } of wordNamesOrIsRead)
+        for (const { where, stdin, args } of sourceInputs(tmp, source)) {
+          const label = `${desc} (${where}, ${[...asi, ...flags].join(" ") || "no flags"})`;
+          const res = runLoaderJson(stdin, [...asi, ...flags, ...args]);
+          if (res.exitCode !== 0 || res.json.ok !== true)
+            throw new Error(`${label}: should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error)}`);
+          if (normalizeLineEndings(res.json.output) !== output)
+            throw new Error(`${label}: expected ${JSON.stringify(output)}, got ${JSON.stringify(res.json.output)}`);
+        }
+
+    // With no variable named `type`, `type as string;` is the ReferenceError
+    // of reading one, not an alias named `as` that would be skipped.
+    for (const flags of [[], ["--compat-asi"]])
+      for (const { where, stdin, args } of sourceInputs(tmp, `type as string;\n${kept}`)) {
+        const label = `type as a type with no variable named type (${where}, ${flags.join(" ") || "no flags"})`;
+        const res = runLoaderJson(stdin, [...flags, ...args]);
+        if (res.exitCode !== 1 || res.json.ok !== false || res.json.error?.type !== "ReferenceError")
+          throw new Error(
+            `${label}: should be a ReferenceError, got exit ${res.exitCode} ok=${res.json.ok} type=${res.json.error?.type}`);
+        if (res.json.error.line !== 1 || res.json.error.column !== 1)
+          throw new Error(`${label}: should be reported at 1:1, got ${res.json.error.line}:${res.json.error.column}`);
+      }
+
+    for (const flags of [[], ["--compat-asi"]])
+      for (const { desc, source, message, line, column } of nothingDeclared)
+        for (const { where, stdin, args } of sourceInputs(tmp, source))
+          assertSyntaxError(stdin, `${desc} (${where}, ${flags.join(" ") || "no flags"})`,
+            [...flags, ...args], { messageIncludes: message, line, column });
+
+    for (const { desc, source, message, line, column } of onTheNextLine)
+      for (const { where, stdin, args } of sourceInputs(tmp, source))
+        assertSyntaxError(stdin, `${desc} (${where})`, ["--compat-asi", ...args],
+          { messageIncludes: message, line, column });
+
+    for (const { desc, source, flags, line } of nonStrict)
+      for (const { where, stdin, args } of sourceInputs(tmp, source))
+        assertSyntaxError(stdin, `${desc} (${where})`, [...flags, ...args],
+          { messageIncludes: twoWords, line, column: 9 });
+
+    for (const { desc, source, flags, message } of afterAnExpression)
+      for (const { where, stdin, args } of sourceInputs(tmp, source))
+        assertSyntaxError(stdin, `${desc} (${where})`, [...flags, ...args],
+          { messageIncludes: message, line: 2, column: 3 });
   } finally {
     clean(tmp);
   }
