@@ -18340,8 +18340,13 @@ var
           not TypeContinuesAcrossLineBreak(FCurrent - 1, TypeStartIndex,
             OpenerFollowsImport, DefaultLexicalGoal)
       else
+        // The name of an ambient declaration may follow the keyword, or a
+        // generator's `*`, on a later line (RequireAmbientDeclarationName).
         Result := not ((PreviousToken.TokenType in [gttLet, gttConst, gttVar,
-            gttFunction]) or (Peek.TokenType in [gttAssign, gttColon]));
+            gttFunction]) or
+          ((PreviousToken.TokenType = gttStar) and (FCurrent >= 2) and
+           (FTokens[FCurrent - 2].TokenType = gttFunction)) or
+          (Peek.TokenType in [gttAssign, gttColon]));
       Exit;
     end;
     if TypeKind <> stkNone then

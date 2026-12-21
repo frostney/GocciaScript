@@ -3,6 +3,23 @@ description: Under ASI a declared enum, class or function is skipped where its n
 features: [compat-asi, types-as-comments]
 ---*/
 
+// `export` is only valid at module scope, so the exported forms are declared
+// here rather than inside their tests.
+export declare enum
+ExportedColor { Red, Green }
+
+const afterExportedEnum = 1
+
+export declare class
+ExportedWidget { render(): void }
+
+const afterExportedClass = 2
+
+export declare function
+exportedGreet(name: string): void
+
+const afterExportedFunction = 3
+
 describe("a declared enum, class or function with its name on a later line under ASI", () => {
   test("a declared enum's name may be on the line after enum", () => {
     declare enum
@@ -41,11 +58,49 @@ describe("a declared enum, class or function with its name on a later line under
     expect(typeof Widget).toBe("undefined")
   })
 
+  test("a declared abstract class's name may be on the line after class", () => {
+    declare abstract class
+      Shape { area(): number }
+
+    expect(typeof Shape).toBe("undefined")
+  })
+
+  test("an exported declared enum's name may be on the line after enum", () => {
+    expect(afterExportedEnum).toBe(1)
+    expect(typeof ExportedColor).toBe("undefined")
+  })
+
+  test("an exported declared class's name may be on the line after class", () => {
+    expect(afterExportedClass).toBe(2)
+    expect(typeof ExportedWidget).toBe("undefined")
+  })
+
+  test("an exported declared function's name may be on the line after function", () => {
+    expect(afterExportedFunction).toBe(3)
+    expect(typeof exportedGreet).toBe("undefined")
+  })
+
   test("a declared function's name may be on the line after function", () => {
     declare function
       greet(name: string): void
 
     expect(typeof greet).toBe("undefined")
+  })
+
+  test("a declared generator's name may be on the line after its star", () => {
+    declare function*
+      walk(): Generator<number>
+
+    expect(typeof walk).toBe("undefined")
+  })
+
+  test("the statement after a declared generator with its name on a later line runs", () => {
+    const seen: string[] = []
+    declare function*
+      walk(): Generator<number>
+    seen.push("after")
+
+    expect(seen).toEqual(["after"])
   })
 
   test("a blank line may stand between enum and its name", () => {

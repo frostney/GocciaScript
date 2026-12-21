@@ -3,6 +3,20 @@ description: A declared enum, class or function is skipped where its name follow
 features: [types-as-comments]
 ---*/
 
+// `export` is only valid at module scope, so the exported forms are declared
+// here rather than inside their tests.
+export declare enum
+ExportedColor { Red, Green }
+const afterExportedEnum = 1;
+
+export declare class
+ExportedWidget { render(): void }
+const afterExportedClass = 2;
+
+export declare function
+exportedGreet(name: string): void;
+const afterExportedFunction = 3;
+
 describe("a declared enum, class or function with its name on a later line", () => {
   test("a declared enum's name may be on the line after enum", () => {
     declare enum
@@ -53,6 +67,21 @@ describe("a declared enum, class or function with its name on a later line", () 
     greet(name: string): void;
 
     expect(typeof greet).toBe("undefined");
+  });
+
+  test("an exported declared enum's name may be on the line after enum", () => {
+    expect(afterExportedEnum).toBe(1);
+    expect(typeof ExportedColor).toBe("undefined");
+  });
+
+  test("an exported declared class's name may be on the line after class", () => {
+    expect(afterExportedClass).toBe(2);
+    expect(typeof ExportedWidget).toBe("undefined");
+  });
+
+  test("an exported declared function's name may be on the line after function", () => {
+    expect(afterExportedFunction).toBe(3);
+    expect(typeof exportedGreet).toBe("undefined");
   });
 
   test("a declared generator's name follows its star", () => {
@@ -207,5 +236,17 @@ describe("words that name a declared enum, class or function", () => {
     const after = 12;
 
     expect(after).toBe(12);
+  });
+});
+
+describe("contextual words that name a declared enum, class or function", () => {
+  test("type, of, async and declare name a declaration as ordinary identifiers do", () => {
+    declare enum type { A }
+    declare class of { m(): void }
+    declare function async(value: number): void;
+    declare enum declare { A }
+    const after = 13;
+
+    expect(after).toBe(13);
   });
 });
