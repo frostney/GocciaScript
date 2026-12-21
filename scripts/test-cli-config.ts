@@ -12,8 +12,10 @@ import {
   readFileSync,
   readdirSync,
   existsSync,
+  linkSync,
   mkdirSync,
   realpathSync,
+  rmSync,
   symlinkSync,
 } from "fs";
 import { join, resolve } from "path";
@@ -25,7 +27,14 @@ import {
   BENCHRUNNER,
 } from "./test-cli/binaries";
 import { containsLine } from "./test-cli/assertions";
-import { ASCII_LOCALE, LATIN1_LOCALE, UTF8_LOCALE, MALFORMED_PATH, PATH_NOT_IN_ENCODING } from "./test-cli/host-paths";
+import {
+  ASCII_LOCALE,
+  LATIN1_LOCALE,
+  UTF8_LOCALE,
+  MALFORMED_PATH,
+  PATH_NOT_IN_ENCODING,
+  PATH_NOT_IN_CODE_PAGE,
+} from "./test-cli/host-paths";
 import { makeTmpFactory, clean } from "./test-cli/tmpdir";
 import { $, spawnSync } from "./test-cli/spawn";
 
@@ -736,8 +745,12 @@ console.log("Confined config outputs and sandbox paths reject lone surrogates an
     for (const c of surrogateCases) {
       writeFileSync(join(proj, "goccia.json"), c.config);
       const res = runCwd(c.bin, c.args, proj, { env: localeEnv, expectFail: true });
+      if (res.exitCode !== 1)
+        throw new Error(`${c.label} should exit 1, got ${res.exitCode}: ${res.combined}`);
       if (!res.combined.includes(MALFORMED_PATH))
         throw new Error(`${c.label} should fail with ${MALFORMED_PATH}, got exit ${res.exitCode}: ${res.combined}`);
+      if (res.combined.includes("RAN"))
+        throw new Error(`${c.label} should refuse before running the script: ${res.combined}`);
       assertOutsideUntouched(c.label, res.combined);
       assertNoExtraProjEntries(c.label);
     }
@@ -745,6 +758,22 @@ console.log("Confined config outputs and sandbox paths reject lone surrogates an
     // Under LC_ALL=C, a path with an accented character must never be converted to '?' and hit
     // an existing file or directory named '?'.
     if (process.platform !== "win32") {
+      // Guard: GocciaBundler opens confined config outputs through CreateHostOutputStream, so a
+      // hard-linked leaf pointing outside the config directory is refused instead of overwritten.
+      const hardlinkGbc = join(proj, "hardlink.gbc");
+      linkSync(outsideSecretPath, hardlinkGbc);
+      try {
+        writeFileSync(join(proj, "goccia.json"), '{"output": "./hardlink.gbc"}\n');
+        const hardlinkRes = runCwd(BUNDLER, ["app.js"], proj, { env: ASCII_LOCALE, expectFail: true });
+        if (!hardlinkRes.combined.includes("not a plain file with a single link"))
+          throw new Error(
+            `config bundler output to hard-linked file should be refused by CreateHostOutputStream, got exit ${hardlinkRes.exitCode}: ${hardlinkRes.combined}`,
+          );
+        assertOutsideUntouched("config bundler output to hard-linked file", hardlinkRes.combined);
+      } finally {
+        rmSync(hardlinkGbc, { force: true });
+      }
+
       const qDir = join(proj, "?");
       const qLog = join(proj, "log-?.log");
       const qGbc = join(proj, "out-?.gbc");
@@ -755,63 +784,94 @@ console.log("Confined config outputs and sandbox paths reject lone surrogates an
       writeFileSync(qGbc, "EXISTING_GBC\n");
       writeFileSync(qDiff, "EXISTING_DIFF\n");
       writeFileSync(qCopy, "Q_SECRET\n");
+      for (const name of ["?", "log-?.log", "out-?.gbc", "diff-?.json", "f-?.txt"])
+        baselineProj.add(name);
 
-      const encodingCases: { label: string; config: string; bin: string; args: string[] }[] = [
+      const encodingCases: { label: string; config: string; bin: string; args: string[]; env: Record<string, string> }[] = [
         {
           label: "config log with accented directory beside '?' under LC_ALL=C",
           config: '{"log": "./\\u00e9/out.log"}\n',
           bin: RUNNER,
           args: ["app.js"],
+          env: ASCII_LOCALE,
         },
         {
           label: "config log with accented filename beside 'log-?.log' under LC_ALL=C",
           config: '{"log": "./log-\\u00e9.log"}\n',
           bin: RUNNER,
           args: ["app.js"],
+          env: ASCII_LOCALE,
         },
         {
           label: "config bundler output with accented directory beside '?' under LC_ALL=C",
           config: '{"output": "./\\u00e9/out.gbc"}\n',
           bin: BUNDLER,
           args: ["app.js"],
+          env: ASCII_LOCALE,
         },
         {
           label: "config bundler output targeting accented directory beside '?' under LC_ALL=C",
           config: '{"output": "./\\u00e9"}\n',
           bin: BUNDLER,
           args: ["app.js"],
+          env: ASCII_LOCALE,
         },
         {
           label: "config bundler output with accented filename beside 'out-?.gbc' under LC_ALL=C",
           config: '{"output": "./out-\\u00e9.gbc"}\n',
           bin: BUNDLER,
           args: ["app.js"],
+          env: ASCII_LOCALE,
         },
         {
           label: "config sandbox.diff-file with accented directory beside '?' under LC_ALL=C",
           config: '{"sandbox": {"diff-file": "./\\u00e9/diff.json"}}\n',
           bin: RUNNER,
           args: ["-P", "sb-write.js"],
+          env: ASCII_LOCALE,
         },
         {
           label: "config sandbox.diff-file with accented filename beside 'diff-?.json' under LC_ALL=C",
           config: '{"sandbox": {"diff-file": "./diff-\\u00e9.json"}}\n',
           bin: RUNNER,
           args: ["-P", "sb-write.js"],
+          env: ASCII_LOCALE,
+        },
+        {
+          label: "config log with euro sign under ISO-8859-1",
+          config: '{"log": "./\\u20ac.log"}\n',
+          bin: RUNNER,
+          args: ["app.js"],
+          env: LATIN1_LOCALE,
+        },
+        {
+          label: "config sandbox.diff-file with euro sign under ISO-8859-1",
+          config: '{"sandbox": {"diff-file": "./\\u20ac.json"}}\n',
+          bin: RUNNER,
+          args: ["-P", "sb-write.js"],
+          env: LATIN1_LOCALE,
         },
       ];
 
       for (const c of encodingCases) {
         writeFileSync(join(proj, "goccia.json"), c.config);
-        const res = runCwd(c.bin, c.args, proj, { env: ASCII_LOCALE, expectFail: true });
-        if (!res.combined.includes(PATH_NOT_IN_ENCODING))
-          throw new Error(`${c.label} should fail with ${PATH_NOT_IN_ENCODING}, got exit ${res.exitCode}: ${res.combined}`);
+        const res = runCwd(c.bin, c.args, proj, { env: c.env, expectFail: true });
+        if (res.exitCode !== 1)
+          throw new Error(`${c.label} should exit 1, got ${res.exitCode}: ${res.combined}`);
+        if (!res.combined.includes(PATH_NOT_IN_CODE_PAGE))
+          throw new Error(`${c.label} should fail with ${PATH_NOT_IN_CODE_PAGE}, got exit ${res.exitCode}: ${res.combined}`);
+        if (res.combined.includes("RAN"))
+          throw new Error(`${c.label} should refuse before running the script: ${res.combined}`);
+        assertOutsideUntouched(c.label, res.combined);
+        assertNoExtraProjEntries(c.label);
       }
 
       // sandbox.copy-rw looks up host names by UTF-8 bytes even under LC_ALL=C, so f-é.txt
       // must fail as missing and never read f-?.txt.
       writeFileSync(join(proj, "goccia.json"), '{"sandbox": {"copy-rw": ["./f-\\u00e9.txt=/s.txt"]}}\n');
       const qCopyRes = runCwd(RUNNER, ["-P", "sb-read.js"], proj, { env: ASCII_LOCALE, expectFail: true });
+      if (!qCopyRes.combined.includes("copy path does not exist"))
+        throw new Error(`config sandbox.copy-rw with accented name should fail as missing, got exit ${qCopyRes.exitCode}: ${qCopyRes.combined}`);
       if (qCopyRes.combined.includes("Q_SECRET"))
         throw new Error(`config sandbox.copy-rw with accented name read f-?.txt: ${qCopyRes.combined}`);
 
@@ -831,6 +891,22 @@ console.log("Confined config outputs and sandbox paths reject lone surrogates an
       runCwd(RUNNER, ["app.js"], proj, { env: ASCII_LOCALE });
       if (!existsSync(join(proj, "dotdot.log")))
         throw new Error("Config log with accented component cancelled by '..' should work under LC_ALL=C");
+
+      // Guard: accented output paths whose characters ISO-8859-1 spells keep working under ISO-8859-1.
+      writeFileSync(join(proj, "goccia.json"), '{"log": "./latin1-\\u00e9.log"}\n');
+      runCwd(RUNNER, ["app.js"], proj, { env: LATIN1_LOCALE });
+      if (!existsSync(join(proj, "latin1-é.log")))
+        throw new Error("Config log with Latin-1 accented path should work under ISO-8859-1");
+
+      writeFileSync(join(proj, "goccia.json"), '{"output": "./latin1-\\u00e9.gbc"}\n');
+      runCwd(BUNDLER, ["app.js"], proj, { env: LATIN1_LOCALE });
+      if (!existsSync(join(proj, "latin1-é.gbc")))
+        throw new Error("Config bundler output with Latin-1 accented path should work under ISO-8859-1");
+
+      writeFileSync(join(proj, "goccia.json"), '{"sandbox": {"diff-file": "./latin1-\\u00e9.json"}}\n');
+      runCwd(RUNNER, ["-P", "sb-write.js"], proj, { env: LATIN1_LOCALE });
+      if (!existsSync(join(proj, "latin1-é.json")))
+        throw new Error("Config sandbox.diff-file with Latin-1 accented path should work under ISO-8859-1");
     }
 
     // Guard: accented config paths still work under a UTF-8 locale.

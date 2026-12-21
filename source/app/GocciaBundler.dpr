@@ -66,6 +66,7 @@ type
     { AHidePaths: --hide-paths as the input's config resolves it }
     procedure WriteSourceMapIfEnabled(const ASource: TStringList; const AOutput: TBundlerOutput; const AHidePaths: Boolean);
     procedure EmitBytecode(const ASource: TStringList; const AOutput: TBundlerOutput; AQuiet: Boolean);
+    function OutputPathIsDirectory: Boolean;
     function ResolveOutputPath(const AInputFile, AInputRoot: string): string;
     procedure AddPlannedFiles(const AFiles: TStringList;
       const AInputRoot: string; const AStdin: Boolean);
@@ -250,16 +251,11 @@ begin
   try
     Stream := CreateHostOutputStream(AOutput.OutputPath);
   except
-    on E: EFCreateError do
+    on E: Exception do
     begin
-      E.Message := MessageNamingFileAs(E.Message, AOutput.OutputPath,
-        EngineOptions.ShownPathWhen(AOutput.OutputPath, Hide));
-      raise;
-    end;
-    on E: EHostOutputRefused do
-    begin
-      E.Message := MessageNamingFileAs(E.Message, AOutput.OutputPath,
-        EngineOptions.ShownPathWhen(AOutput.OutputPath, Hide));
+      if (E is EFCreateError) or (E is EHostOutputRefused) then
+        E.Message := MessageNamingFileAs(E.Message, AOutput.OutputPath,
+          EngineOptions.ShownPathWhen(AOutput.OutputPath, Hide));
       raise;
     end;
   end;
@@ -276,6 +272,14 @@ begin
       [EngineOptions.ShownPathWhen(AOutput.OutputPath, Hide), FormatDuration(EndTime - StartTime)]));
 end;
 
+function TBundlerApp.OutputPathIsDirectory: Boolean;
+begin
+  if IsConfinedHostOutput(FOutputPath.Value) then
+    Result := UTF8HostDirectoryExists(FOutputPath.Value)
+  else
+    Result := DirectoryExists(FOutputPath.Value);
+end;
+
 function TBundlerApp.ResolveOutputPath(const AInputFile,
   AInputRoot: string): string;
 var
@@ -283,7 +287,7 @@ var
 begin
   if FOutputPath.Present then
   begin
-    if DirectoryExists(FOutputPath.Value) then
+    if OutputPathIsDirectory then
     begin
       if AInputRoot <> '' then
         RelativePath := ExtractRelativePath(
@@ -357,7 +361,7 @@ begin
     else
       FPlan[Index].OutputPath := ResolveOutputPath(AFiles[I], AInputRoot);
     FPlan[Index].CreateParents := (AInputRoot <> '') and
-      FOutputPath.Present and DirectoryExists(FOutputPath.Value);
+      FOutputPath.Present and OutputPathIsDirectory;
     if FSourceMap.Present then
     begin
       FPlan[Index].MapOutputPath := FSourceMap.ValueOr('');
@@ -516,14 +520,14 @@ var
   InputRoot: string;
 begin
   if FOutputPath.Present and (FOutputPath.Value <> '') and
-     not DirectoryExists(FOutputPath.Value) and
+     not OutputPathIsDirectory and
      ((APaths.Count > 1) or
       ((APaths.Count = 1) and DirectoryExists(APaths[0]))) then
     raise TParseError.Create(
       '--output must be a directory when compiling multiple files.');
 
   if MultifileEnabled and FOutputPath.Present and
-     (FOutputPath.Value <> '') and not DirectoryExists(FOutputPath.Value) then
+     (FOutputPath.Value <> '') and not OutputPathIsDirectory then
     raise TParseError.Create(
       '--output=<file> cannot be combined with --multifile (an input '
       + 'may expand to multiple sections); pass a directory or omit '
@@ -553,10 +557,10 @@ begin
         if not FOutputPath.Present then
           raise TParseError.Create(
             '--output=<path> is required when compiling from stdin.');
-        if MultifileEnabled and not DirectoryExists(FOutputPath.Value) then
+        if MultifileEnabled and not OutputPathIsDirectory then
           raise TParseError.Create(
             '--output must be a directory when --multifile is set with stdin.');
-        if not MultifileEnabled and DirectoryExists(FOutputPath.Value) then
+        if not MultifileEnabled and OutputPathIsDirectory then
           raise TParseError.Create(
             '--output must be a file when compiling from stdin.');
         ValidateFileConfig(STDIN_FILE_NAME);

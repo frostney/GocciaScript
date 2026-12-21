@@ -407,6 +407,13 @@ begin
     [AConfigPath, AKey, APath, AProblem, AFlag]);
 end;
 
+procedure RaiseConfigPathRefused(const APath, AConfigPath, AKey,
+  AReason: string);
+begin
+  raise TParseError.CreateFmt('%s: "%s" writes to %s (%s)',
+    [AConfigPath, AKey, APath, AReason]);
+end;
+
 { Pins APinTarget under the config's directory first, then checks APath:
   the pin is taken as the path is judged, so an ancestor swapped for a link
   afterwards leads nowhere — every later write walks the pinned route
@@ -416,9 +423,6 @@ function PinInsideConfigDirectory(const APath, APinTarget, AConfigPath, AKey,
 var
   ConfigPath, Problem: string;
 begin
-  if not HostPathIsWellFormed(APath) or not HostPathIsWellFormed(APinTarget) then
-    raise TParseError.CreateFmt('%s: "%s" writes to %s (%s)',
-      [AConfigPath, AKey, APath, HostPathRefusal(APath, APinTarget)]);
   { The config's path as the UTF-8 reading of its bytes, the reading
     APath and APinTarget have (SandboxConfigHostPath, which has already
     refused a config whose directory has no such reading). }
@@ -454,6 +458,17 @@ begin
     if AConfig.Inputs[I].HostPathProblem <> '' then
       raise EGocciaConfigPermissionError.Create(
         AConfig.Inputs[I].HostPathProblem);
+    if not HostPathIsWellFormed(AConfig.Inputs[I].RawHostPath) or
+       not HostPathIsWellFormed(AConfig.Inputs[I].HostPath) then
+    begin
+      if AConfig.Inputs[I].ReadWrite then
+        RaiseConfigPathRefused(AConfig.Inputs[I].HostPath,
+          AConfig.Inputs[I].SourcePath, Key, HOST_PATH_MALFORMED_REASON)
+      else
+        raise TParseError.CreateFmt('%s: "%s" entry "%s": %s (%s)',
+          [AConfig.Inputs[I].SourcePath, Key, AConfig.Inputs[I].Spec,
+           AConfig.Inputs[I].HostPath, HOST_PATH_MALFORMED_REASON]);
+    end;
     Input.Spec := AConfig.Inputs[I].Spec;
     Input.Origin := AConfig.Inputs[I].SourcePath;
     Input.HostPath := ExcludeTrailingHostPathDelimiter(
@@ -595,11 +610,11 @@ begin
   begin
     if AConfig.DiffFileProblem <> '' then
       raise EGocciaConfigPermissionError.Create(AConfig.DiffFileProblem);
-    PathRefusal := HostPathRefusal(AConfig.DiffFile, AConfig.DiffFile);
+    PathRefusal := HostPathCodePageRefusal(AConfig.RawDiffFile,
+      AConfig.DiffFile);
     if PathRefusal <> '' then
-      raise TParseError.CreateFmt('%s: "%s" writes to %s (%s)',
-        [AConfig.DiffFileSourcePath, SANDBOX_CONFIG_KEY + '.diff-file',
-         AConfig.DiffFile, PathRefusal]);
+      RaiseConfigPathRefused(AConfig.DiffFile, AConfig.DiffFileSourcePath,
+        SANDBOX_CONFIG_KEY + '.diff-file', PathRefusal);
     ARequest.DiffFilePin := PinInsideConfigDirectory(AConfig.DiffFile,
       AConfig.DiffFile, AConfig.DiffFileSourcePath,
       SANDBOX_CONFIG_KEY + '.diff-file', '--diff-file');

@@ -170,10 +170,12 @@ var
   Entry: TConfinedOutput;
   Root, Canonical: string;
 begin
+  { Defense in depth: callers validate before registering, and this keeps
+    RegisterConfinedHostOutput safe for direct callers as well. }
   if not HostPathIsWellFormed(APath) or
      not HostPathIsWellFormed(ACanonicalPath) then
     raise EHostOutputRefused.CreateFmt('%s (%s)',
-      [APath, HostPathRefusal(APath, ACanonicalPath)]);
+      [APath, HOST_PATH_MALFORMED_REASON]);
   Root := StripTrailingDelimiter(ACanonicalRoot);
   Canonical := StripTrailingDelimiter(ACanonicalPath);
   Entry := Default(TConfinedOutput);

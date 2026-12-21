@@ -277,11 +277,23 @@ function HostPathSurvivesEncoding(const APath: string): Boolean;
   there this is HostPathIsWellFormed. }
 function HostPathSurvivesCodePage(const APath: string): Boolean;
 
+const
+  { Why HostPathRefusal and HostPathCodePageRefusal refuse a path with an
+    embedded NUL or an unpaired UTF-16 surrogate. }
+  HOST_PATH_MALFORMED_REASON =
+    'the path has an embedded NUL or an unpaired surrogate';
+
 { Why APath, a path as written, and AResolvedPath, the path it resolved to,
   cannot be handed to the host unchanged, in the words an error gives for
   it, and '' when they can: HostPathIsWellFormed of the first and
   HostPathSurvivesEncoding of the second. }
 function HostPathRefusal(const APath, AResolvedPath: string): string;
+
+{ Why APath, a path as written, and AResolvedPath, the path it resolved to,
+  cannot be opened by a writer that sends UTF-8 bytes directly (HostOutputFiles,
+  ReplaceHostFileBeneath) under this locale: HostPathIsWellFormed of both and
+  HostPathSurvivesCodePage of the second (ADR 0265, ADR 0292). }
+function HostPathCodePageRefusal(const APath, AResolvedPath: string): string;
 
 { ABytes, a path as the host handed it back, as text when it is well-formed
   UTF-8 and '' when it is not or is empty: the reading CanonicalHostPath
@@ -1202,15 +1214,27 @@ end;
 
 function HostPathRefusal(const APath, AResolvedPath: string): string;
 const
-  MALFORMED = 'the path has an embedded NUL or an unpaired surrogate';
   NOT_IN_ENCODING = 'a path with a non-ASCII character is not opened under ' +
     'this locale''s single-byte encoding';
 begin
   if not HostPathIsWellFormed(APath) or
      not HostPathIsWellFormed(AResolvedPath) then
-    Exit(MALFORMED);
+    Exit(HOST_PATH_MALFORMED_REASON);
   if not HostPathSurvivesEncoding(AResolvedPath) then
     Exit(NOT_IN_ENCODING);
+  Result := '';
+end;
+
+function HostPathCodePageRefusal(const APath, AResolvedPath: string): string;
+const
+  NOT_IN_CODE_PAGE = 'the path has a character that this locale''s ' +
+    'encoding cannot spell';
+begin
+  if not HostPathIsWellFormed(APath) or
+     not HostPathIsWellFormed(AResolvedPath) then
+    Exit(HOST_PATH_MALFORMED_REASON);
+  if not HostPathSurvivesCodePage(AResolvedPath) then
+    Exit(NOT_IN_CODE_PAGE);
   Result := '';
 end;
 
@@ -1977,12 +2001,19 @@ begin
     Result := '';
 end;
 
-function SplitRelativeHostPath(const APath: string): TStringList;
+function TrySplitRelativeHostPath(const APath: string;
+  out AParts: TStringList; out AError: string): Boolean;
 var
   Part: string;
   I, Start: Integer;
 begin
-  Result := TStringList.Create;
+  AParts := nil;
+  if not HostPathIsWellFormed(APath) then
+  begin
+    AError := 'path cannot be encoded for the host';
+    Exit(False);
+  end;
+  AParts := TStringList.Create;
   Start := 1;
   for I := 1 to Length(APath) + 1 do
     if (I > Length(APath)) or (APath[I] = PathDelim) or
@@ -1990,9 +2021,10 @@ begin
     begin
       Part := Copy(APath, Start, I - Start);
       if Part <> '' then
-        Result.Add(Part);
+        AParts.Add(Part);
       Start := I + 1;
     end;
+  Result := True;
 end;
 
 function ReplaceHostFileBeneath(const ARoot: string;
@@ -2022,12 +2054,8 @@ begin
   Result := False;
   AError := '';
   Created := False;
-  if not HostPathIsWellFormed(ARelativePath) then
-  begin
-    AError := 'path cannot be encoded for the host';
+  if not TrySplitRelativeHostPath(ARelativePath, Parts, AError) then
     Exit;
-  end;
-  Parts := SplitRelativeHostPath(ARelativePath);
   Directory := -1;
   try
     for I := 0 to Parts.Count - 1 do
@@ -2175,12 +2203,8 @@ var
 begin
   Result := False;
   AError := '';
-  if not HostPathIsWellFormed(ARelativePath) then
-  begin
-    AError := 'path cannot be encoded for the host';
+  if not TrySplitRelativeHostPath(ARelativePath, Parts, AError) then
     Exit;
-  end;
-  Parts := SplitRelativeHostPath(ARelativePath);
   try
     if Parts.Count = 0 then
     begin
@@ -2259,12 +2283,8 @@ begin
   Result := False;
   AError := '';
   AIdentity := Default(THostDirectoryIdentity);
-  if not HostPathIsWellFormed(ARoute) then
-  begin
-    AError := 'path cannot be encoded for the host';
+  if not TrySplitRelativeHostPath(ARoute, Parts, AError) then
     Exit;
-  end;
-  Parts := SplitRelativeHostPath(ARoute);
   Directory := -1;
   try
     AError := HostDirectoryIdentityProblem(ARoot, ARootIdentity);
@@ -2327,12 +2347,8 @@ begin
   Result := False;
   AError := '';
   AIdentity := Default(THostDirectoryIdentity);
-  if not HostPathIsWellFormed(ARoute) then
-  begin
-    AError := 'path cannot be encoded for the host';
+  if not TrySplitRelativeHostPath(ARoute, Parts, AError) then
     Exit;
-  end;
-  Parts := SplitRelativeHostPath(ARoute);
   try
     AError := HostDirectoryIdentityProblem(ARoot, ARootIdentity);
     if AError <> '' then
@@ -2510,12 +2526,8 @@ var
 begin
   Result := False;
   AError := '';
-  if not HostPathIsWellFormed(ARelativePath) then
-  begin
-    AError := 'path cannot be encoded for the host';
+  if not TrySplitRelativeHostPath(ARelativePath, Parts, AError) then
     Exit;
-  end;
-  Parts := SplitRelativeHostPath(ARelativePath);
   Directory := -1;
   try
     if Parts.Count = 0 then
@@ -2697,7 +2709,8 @@ begin
   Result := False;
   AError := '';
   Held := nil;
-  Parts := SplitRelativeHostPath(ARelativePath);
+  if not TrySplitRelativeHostPath(ARelativePath, Parts, AError) then
+    Exit;
   try
     if Parts.Count = 0 then
     begin

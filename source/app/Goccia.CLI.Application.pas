@@ -1212,10 +1212,10 @@ begin
     else
       Path := ExpandFileName(IncludeTrailingPathDelimiter(
         ExtractFileDir(Entry.SourcePath)) + Value);
-    { Refuse embedded NULs, unpaired surrogates, and non-ASCII targets under
-      single-byte locales before confinement or registration can drop or
-      replace them. }
-    PathRefusal := HostPathRefusal(Value, Path);
+    { Refuse embedded NULs, unpaired surrogates, and resolved paths whose
+      characters the locale's code page cannot spell before confinement or
+      registration can drop or replace them. }
+    PathRefusal := HostPathCodePageRefusal(Value, Path);
     if PathRefusal <> '' then
       raise TParseError.CreateFmt('%s: "%s" writes to %s (%s)',
         [Entry.SourcePath, Key, Path, PathRefusal]);
