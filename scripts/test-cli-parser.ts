@@ -3134,6 +3134,15 @@ console.log("A type alias with no '=' or no type...");
     { desc: "a << after the name", source: "type T<<U> = U;\n", message: noAssign, line: 1, column: 7 },
     { desc: "an object type after the type parameters", source: "type T<U> { a: U };\n", message: noAssign, line: 1, column: 11 },
     { desc: "a type after the type parameters", source: "type T<U> number;\n", message: noAssign, line: 1, column: 11 },
+    // `satisfies` after `type` on its line is the alias's name, as TypeScript
+    // reads it, so this line asserts nothing about a variable named `type`.
+    {
+      desc: "a variable named type before satisfies and a type",
+      source: "let type = 1;\ntype satisfies number;\n",
+      message: noAssign,
+      line: 2,
+      column: 16,
+    },
     // The doubled keyword: an alias named `type`.
     { desc: "type type and a block", source: "type type { A };\n", message: noAssign, line: 1, column: 11 },
     { desc: "export type type and a block", source: "export type type { A };\n", message: noAssign, line: 1, column: 18 },
