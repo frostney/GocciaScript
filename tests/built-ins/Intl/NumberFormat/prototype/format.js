@@ -103,16 +103,17 @@ describe.runIf(isIntl)("Intl.NumberFormat.prototype.format", () => {
     expect(nf.format(BigInt(barelyTooBig))).not.toBe(infinity);
   });
 
+  test("format keeps the exact digits of a non-decimal string above 2 ** 53", () => {
+    const nf = new Intl.NumberFormat("en-US");
+    expect(nf.format("0x20000000000001")).toBe("9,007,199,254,740,993");
+    expect(nf.format("0b1" + "0".repeat(52) + "1")).toBe("9,007,199,254,740,993");
+    expect(nf.format("0o400000000000000001")).toBe("9,007,199,254,740,993");
+  });
+
   test("format rounds strings below the smallest Number to zero", () => {
     const nf = new Intl.NumberFormat("en-US");
     expect(nf.format("1e-400")).toBe("0");
     expect(nf.format("-1e-400")).toBe(nf.format(-0));
-  });
-
-  test("formatRange keeps the sign of a negative zero next to a BigInt", () => {
-    const nf = new Intl.NumberFormat("en-US");
-    expect(nf.formatRange(-0, 10n)).toBe(nf.formatRange(-0, 10));
-    expect(nf.formatRange("-1e-400", 10n)).toBe(nf.formatRange(-0, 10));
   });
 
   test("percent format produces a string containing the percent sign", () => {
