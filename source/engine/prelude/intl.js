@@ -20,8 +20,6 @@
   var StringPrototypeCharCodeAt = uncurryThis(String.prototype.charCodeAt);
   var StringPrototypeIndexOf = uncurryThis(String.prototype.indexOf);
   var StringPrototypeLastIndexOf = uncurryThis(String.prototype.lastIndexOf);
-  var NumberPrototypeToPrecision = uncurryThis(Number.prototype.toPrecision);
-  var NumberPrototypeToFixed = uncurryThis(Number.prototype.toFixed);
   var NumberPrototypeValueOf = uncurryThis(Number.prototype.valueOf), BigIntPrototypeValueOf = uncurryThis(BigInt.prototype.valueOf);
   var DatePrototypeValueOf = uncurryThis(Date.prototype.valueOf), DatePrototypeToString = uncurryThis(Date.prototype.toString);
   // RegExpBuiltinExec: no exec, flags or Symbol.match lookup on the pattern, unlike test, match and replace, and
@@ -559,7 +557,7 @@
     // digits and a compact exponent are plural operands
     function resolvePlural(s, x) {
       if (typeof x === "number" && !GlobalIsFinite(x)) return "other";
-      var cat = intlOp(28, s.locale, nfOpts(s), typeof x === "number" ? "" + x : x.d, s.type === "ordinal");
+      var cat = intlOp(28, s.locale, nfOpts(s), decimalString(x), s.type === "ordinal");
       return cat !== undefined ? cat : intlOp(10, s.locale, typeof x === "number" ? x : +x.d, s.type === "ordinal");
     }
     // 17.3.3 Intl.PluralRules.prototype.select
@@ -897,9 +895,11 @@
       if (isNaNValue(x) || isNaNValue(y)) throw rangeError("start and end must not be NaN");
       return [x, y];
     }
+    // an Intl mathematical value as a decimal string; ToString drops the sign of negative-zero
+    function decimalString(x) { return typeof x !== "number" ? x.d : x === 0 && 1 / x < 0 ? "-0" : "" + x; }
     function rangeCall(s, x, y, parts) {
       var dec = typeof x !== "number" || typeof y !== "number";
-      var a = dec ? (typeof x === "number" ? "" + x : x.d) : x, b = dec ? (typeof y === "number" ? "" + y : y.d) : y;
+      var a = dec ? decimalString(x) : x, b = dec ? decimalString(y) : y;
       return intlOp(21, icuLocale(s), nfOpts(s), a, b, dec, parts);
     }
     method(NumberFormatProto, "formatRange", { formatRange(start, end) {

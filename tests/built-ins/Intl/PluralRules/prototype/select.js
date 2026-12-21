@@ -34,6 +34,8 @@ describe.runIf(isIntl)("Intl.PluralRules.prototype.select", () => {
     // 10 ** 20 + 2 as a Number is 10 ** 20, which Polish puts in "many"
     expect(new Intl.PluralRules("pl").select(10n ** 20n + 2n)).toBe("few");
     expect(new Intl.PluralRules("pl").select("100000000000000000002")).toBe("few");
+    expect(new Intl.PluralRules("en", { type: "ordinal" }).select(2n)).toBe("two");
+    expect(new Intl.PluralRules("en", { type: "ordinal" }).select(12n)).toBe("other");
   });
 
   test("select rounds a decimal string at its own precision", () => {
@@ -53,7 +55,10 @@ describe.runIf(isIntl)("Intl.PluralRules.prototype.select", () => {
 
   test("select sees visible fraction digits and the compact exponent", () => {
     expect(new Intl.PluralRules("en", { minimumFractionDigits: 1 }).select(1)).toBe("other");
-    expect(new Intl.PluralRules("fr", { notation: "compact" }).select(1e6)).toBe("many");
+    // "1,5 M": the compact exponent 6 makes it "many", where plain 1 500 000 is "other"
+    expect(new Intl.PluralRules("fr").select(1.5e6)).toBe("other");
+    expect(new Intl.PluralRules("fr", { notation: "compact" }).select(1.5e6)).toBe("many");
+    expect(new Intl.PluralRules("fr", { notation: "compact" }).select("1500000")).toBe("many");
     expect(new Intl.PluralRules("en", { type: "ordinal" }).select("3")).toBe("few");
   });
 

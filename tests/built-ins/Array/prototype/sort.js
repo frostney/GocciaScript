@@ -91,14 +91,32 @@ describe("Array.prototype.sort", () => {
     expect(accesses).toBe(0);
   });
 
-  test("sort leaves a hole in a length-1 array-like", () => {
-    const obj = { length: 1 };
-    Array.prototype.sort.call(obj);
-    expect(Object.keys(obj)).toEqual(["length"]);
+  test("sort performs no property operation but the length read on a length-1 array-like", () => {
+    const log = [];
+    const target = { length: 1, 0: "a" };
+    const proxy = new Proxy(target, {
+      get(t, key, receiver) { log.push("get " + String(key)); return Reflect.get(t, key, receiver); },
+      set(t, key, value, receiver) { log.push("set " + String(key)); return Reflect.set(t, key, value, receiver); },
+      has(t, key) { log.push("has " + String(key)); return Reflect.has(t, key); },
+      deleteProperty(t, key) { log.push("delete " + String(key)); return Reflect.deleteProperty(t, key); },
+    });
+    expect(Array.prototype.sort.call(proxy)).toBe(proxy);
+    expect(log).toEqual(["get length"]);
   });
 
-  test("sort still rejects a non-callable comparator on a length-1 array", () => {
-    expect(() => [1].sort(1)).toThrow(TypeError);
+  test("sort returns a frozen length-1 array and a length-1 string's wrapper unchanged", () => {
+    const frozen = Object.freeze([1]);
+    expect(frozen.sort()).toBe(frozen);
+    const wrapper = Array.prototype.sort.call("a");
+    expect(typeof wrapper).toBe("object");
+    expect(String(wrapper)).toBe("a");
+  });
+
+  test("sort rejects a non-callable comparator before reading the length", () => {
+    let lengthReads = 0;
+    const obj = { get length() { lengthReads += 1; return 1; } };
+    expect(() => Array.prototype.sort.call(obj, 1)).toThrow(TypeError);
+    expect(lengthReads).toBe(0);
   });
 
   test("sort with equal elements", () => {

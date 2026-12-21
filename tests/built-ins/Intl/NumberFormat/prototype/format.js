@@ -97,6 +97,9 @@ describe.runIf(isIntl)("Intl.NumberFormat.prototype.format", () => {
     expect(nf.format("0b" + "1".repeat(54) + "0".repeat(970))).toBe(infinity);
     expect(nf.format("1e400")).toBe(infinity);
     expect(nf.format("-1e400")).toBe(negativeInfinity);
+    // Number.MAX_VALUE is 1.7976931348623157e308; the midpoint to 2 ** 1024 lies between these two
+    expect(nf.format("1.7976931348623158e308")).not.toBe(infinity);
+    expect(nf.format("1.7976931348623159e308")).toBe(infinity);
     expect(nf.format(BigInt(barelyTooBig))).not.toBe(infinity);
   });
 
@@ -104,6 +107,12 @@ describe.runIf(isIntl)("Intl.NumberFormat.prototype.format", () => {
     const nf = new Intl.NumberFormat("en-US");
     expect(nf.format("1e-400")).toBe("0");
     expect(nf.format("-1e-400")).toBe(nf.format(-0));
+  });
+
+  test("formatRange keeps the sign of a negative zero next to a BigInt", () => {
+    const nf = new Intl.NumberFormat("en-US");
+    expect(nf.formatRange(-0, 10n)).toBe(nf.formatRange(-0, 10));
+    expect(nf.formatRange("-1e-400", 10n)).toBe(nf.formatRange(-0, 10));
   });
 
   test("percent format produces a string containing the percent sign", () => {
