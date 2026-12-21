@@ -80,7 +80,8 @@ Not chosen:
   nesting is bounded.
 - Templates nested in heads are not bounded by that limit of 32, only by the parser's limit on nesting. The look for
   each head skips the templates inside it, so a nest of templates, each in the head of the one around it, costs work
-  that grows with the square of its depth.
+  that grows with its depth times its size: 1,000 levels in a source of 2.7 MB took 4.4 s where the same types
+  written with `< <` took 0.14 s. A run's `--timeout` covers that time.
 - A `<<` where no head follows keeps the message `"<<" is not valid type syntax`, except where the look stopped at the
   limit of 32 nested heads. A type that is erased whole (a type alias, an interface, a `declare` declaration) is not
   checked, as before, so `type F = Array<<T>>;` runs.
@@ -88,8 +89,8 @@ Not chosen:
   that follows is itself followed by the arrow's parameter list and `=>`, as in `<F = A << B>(x: F) => x`: the look
   reads those as the head of the `<<`, which leaves the arrow's own list open. The source reports `Expected
   expression` at the arrow's `<`, where it reported the `<<` before this change.
-- Differences from TypeScript 5.9.3. It reads a `<<` after the name of a class or an interface, or of a name in its
-  `extends` or `implements` list, when a `,` or a line break follows the list; here it is a `SyntaxError`, and a
-  `<` followed by a space writes the same type ([#3073](https://github.com/frostney/GocciaScript/issues/3073)). It
-  accepts `id<<T>(x: T) => T>(v)` and `new K<<T>(x: T) => T>()`; here the `<<` shifts and the line is a
-  `SyntaxError`.
+- Differences from TypeScript 5.9.3. It reads a `<<` after a name in the `extends` or `implements` list of a class
+  or an interface when a `,` or a line break follows the list; here it is a `SyntaxError`, and a `<` followed by a
+  space writes the same type ([#3073](https://github.com/frostney/GocciaScript/issues/3073)). After the name of
+  the class or the interface itself it rejects a `<<`, as GocciaScript does. It accepts `id<<T>(x: T) => T>(v)`
+  and `new K<<T>(x: T) => T>()`; here the `<<` shifts and the line is a `SyntaxError`.

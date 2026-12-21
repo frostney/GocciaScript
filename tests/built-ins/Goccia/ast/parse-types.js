@@ -536,7 +536,8 @@ describe("ast.parse with expressions: type syntax", () => {
 
   test("a `<<` with no generic function type's head after it opens no list", () => {
     // A type alias is erased unchecked, so these run. The `<<` is no type
-    // syntax there, and the type reads as far as the name before it.
+    // syntax there, and the type reads as far as the name before it. A
+    // guard: this passes without the rule for a head too.
     const result = parseTypes("type Opened = Array<<T>>;\ntype Shifted = A << B;\n");
     const [opened, shifted] = result.root.children;
 

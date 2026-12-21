@@ -4698,6 +4698,65 @@ console.log("A generic function type as the first type argument...");
     { desc: "33 heads nested in parameters", source: `let a: ${nested(33)} | null = null;\n`, column: 13 },
     { desc: "33 heads nested in constraints", source: `let a: ${nestedInConstraints(33)} | null = null;\n`, column: 13 },
     { desc: "33 heads nested in a class field's type", source: `class Box { f: ${nested(33)} | null = null; }\n`, column: 21 },
+    { desc: "33 heads nested in a generic arrow function's constraint", source: `const f = <F extends ${nested(33)}>(x: F) => x;\n`, column: 27 },
+    { desc: "33 heads nested in a generic arrow function's default", source: `const f = <F = ${nested(33)}>(x: F) => x;\n`, column: 21 },
+    {
+      desc: "33 heads nested in an implemented interface's type arguments",
+      source: `interface I<F> { f?: F; } class A implements I<${nested(33)}> { f = undefined; }\n`,
+      column: 53,
+    },
+  ];
+
+  // The other places do not check the type: the look gives up at the 33rd
+  // head, the '<<' stays the shift it is, and each place reports what it
+  // reports for a '<<' it does not read (docs/type-annotations.md).
+  const leftAsAShiftAtTheLimit = [
+    {
+      desc: "an arrow function's parameter",
+      source: `const f = (a: ${nested(33)} | null) => null;\n`,
+      message: 'Expected ")" after expression',
+      column: 13,
+    },
+    {
+      desc: "an arrow function's return type",
+      source: `const f = (): ${nested(33)} | null => null;\n`,
+      message: "Expected expression",
+      column: 12,
+    },
+    {
+      desc: "a class's type parameters",
+      source: `class C<F extends ${nested(33)}> {}\n`,
+      message: 'Expected "{" before class body',
+      column: 30,
+    },
+    {
+      desc: "an extended class's type arguments",
+      source: `class Base<F> { f?: F; } class A extends Base<${nested(33)}> { }\n`,
+      message: 'Expected "{" before class body',
+      column: 58,
+    },
+    {
+      desc: "an interface's type parameters",
+      source: `interface I<F extends ${nested(33)}> {}\n`,
+      message: 'Unexpected ">>" in type syntax',
+      column: 795,
+    },
+    {
+      desc: "an extended interface's type arguments",
+      source: `interface J<F> { f?: F; } interface I extends J<${nested(33)}> { }\n`,
+      message: 'Unexpected ">>" in type syntax',
+      column: 821,
+    },
+  ];
+  // A type that is erased whole and the type of an `as` or `satisfies`
+  // assertion report nothing for a '<<' they do not read, so 33 heads run
+  // there, as they do on a build without the limit: these are guards.
+  const runsBeyondTheLimit = [
+    `type Q<F extends ${nested(33)}> = F;`,
+    `declare let z: ${nested(33)};`,
+    `interface I { m: ${nested(33)} }`,
+    `const v = [] as ${nested(33)};`,
+    `const w = null satisfies ${nested(33)} | null;`,
   ];
 
   // The look reads the '<<' of a generic arrow function's type parameters as
@@ -4910,6 +4969,11 @@ console.log("A generic function type as the first type argument...");
         { messageIncludes: notTypeSyntax, line: 1, column });
     for (const { desc, source, column } of beyondTheLimit)
       assertSyntaxError("", `'<<' ${desc}`, typeScript(source), { messageIncludes: nestingLimit, line: 1, column });
+    for (const { desc, source, message, column } of leftAsAShiftAtTheLimit)
+      assertSyntaxError("", `33 nested heads in ${desc}`, typeScript(source), { messageIncludes: message, line: 1, column });
+    assertSyntaxError("", "33 nested heads in a function signature skipped under warnings",
+      ["--warning-unsupported-features", ...typeScript(`function g(a: ${nested(33)}): void;\n`)],
+      { messageIncludes: 'Unexpected ">" in type syntax', line: 1, column: 25 });
     for (const { desc, source, message, column } of [...arrowTypeParameters, ...otherErrors, ...callSites])
       assertSyntaxError("", `'<<' in ${desc}`, typeScript(source), { messageIncludes: message, line: 1, column });
 
@@ -4945,6 +5009,9 @@ console.log("A generic function type as the first type argument...");
     for (const type of [nested(32), nestedInConstraints(32)])
       expectOutput("32 nested heads", "", typeScript(`let a: ${type} | null = null; console.log(a);\n`), "null\n",
         20000);
+    for (const source of runsBeyondTheLimit)
+      expectOutput(`33 nested heads where no type is checked (${source.slice(0, 22)})`, "",
+        typeScript(`${source} console.log("ran");\n`), "ran\n");
 
     // A template in a head's default is stepped by the scanner that asked for
     // the head, not by the look for it. A look that read the template too
