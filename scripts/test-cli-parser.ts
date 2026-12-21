@@ -5828,7 +5828,7 @@ console.log("A for head with no ';' of its own...");
       assertRejected(initializerHead, desc, flags, forInDisabled, 2, 1);
       continue;
     }
-    const skipped = Bun.spawnSync([RUNNER, ...flags, "-"], {
+    const skipped = spawnSync([RUNNER, ...flags, "-"], {
       stdin: new TextEncoder().encode(initializerHead),
       stdout: "pipe",
       stderr: "pipe",
