@@ -95,7 +95,10 @@ export function runLoaderJson(
  * `opts.timeout` bounds the run — required for sources that must be proven to
  * terminate, where a regression hangs the process instead of failing an
  * assertion. `opts.messageIncludes` pins the diagnostic so an unrelated syntax
- * error cannot satisfy the assertion, `opts.line` and `opts.column` pin the
+ * error cannot satisfy the assertion, and `opts.message` pins the whole
+ * message, for a diagnostic whose text starts another one's ("Expected
+ * variable name" and "Expected variable name in for-init"). `opts.line` and
+ * `opts.column` pin the
  * reported source position for errors whose position is itself the thing under
  * test, and `opts.fileName` pins `error.fileName` (such as `<stdin>` or an
  * imported module path).
@@ -107,6 +110,7 @@ export function assertSyntaxError(
   opts?: {
     timeout?: number;
     messageIncludes?: string;
+    message?: string;
     line?: number;
     column?: number;
     fileName?: string;
@@ -132,6 +136,10 @@ export function assertSyntaxError(
   )
     throw new Error(
       `${desc} should mention ${JSON.stringify(opts.messageIncludes)}, got ${JSON.stringify(json.error.message)}`,
+    );
+  if (opts?.message != null && json.error.message !== opts.message)
+    throw new Error(
+      `${desc} should have the message ${JSON.stringify(opts.message)}, got ${JSON.stringify(json.error.message)}`,
     );
   if (opts?.line != null && json.error.line !== opts.line)
     throw new Error(

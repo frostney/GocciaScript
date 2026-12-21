@@ -4237,7 +4237,7 @@ console.log("A for head that starts with let in non-strict mode...");
 
   // Heads that are only read once traditional loops are enabled.
   const rejectedTraditional = [
-    // `let let` is a declaration whose name is the error (§14.3.1.1), as in
+    // `let let` is a declaration whose name is the error (ES2026 §14.3.1.1), as in
     // strict mode code. Before `in` or `of` it is the binding of a for-in or
     // for-of head, reported the same way whatever the options are: those heads
     // are in the next section (#3054).
@@ -4328,7 +4328,7 @@ console.log("A for head that starts with let in non-strict mode...");
 console.log("A for-in or for-of head whose binding is no name...");
 {
   // ES2026 §14.7.5.1: the BoundNames of a ForDeclaration may not contain "let",
-  // and no reserved word or other token is a BindingIdentifier (§13.1). A
+  // and no reserved word or other token is a BindingIdentifier (ES2026 §13.1). A
   // declaration followed by `in`, `of` or the pattern filter's `is` is a for-in
   // or for-of head whatever stands where its binding goes, so the error is that
   // token's, the one `let let = 1;` reports. It is never the error of a
@@ -4379,14 +4379,7 @@ console.log("A for-in or for-of head whose binding is no name...");
   // is the error this head must not get.
   const assertRejected = (
     source: string, desc: string, flags: readonly string[], message: string, line: number, column: number,
-  ) => {
-    const { exitCode, json } = runLoaderJson(source, [...flags]);
-    if (exitCode !== 1 || json.ok !== false || json.error?.type !== "SyntaxError" ||
-        json.error.message !== message || json.error.line !== line || json.error.column !== column)
-      throw new Error(
-        `${desc} should be the SyntaxError ${JSON.stringify(message)} at ${line}:${column}, got exit=${exitCode} json=${JSON.stringify({ ok: json.ok, error: json.error })}`,
-      );
-  };
+  ) => assertSyntaxError(source, desc, [...flags], { message, line, column });
 
   // Rejected the same way in every profile.
   const noNameAnywhere = [
@@ -4478,6 +4471,20 @@ console.log("A for-in or for-of head whose binding is no name...");
     },
     { desc: "in as a const binding in a for-of head", source: "for (const in of []) {}\n", line: 1, column: 12 },
     { desc: "a number as a const binding in a for-in head", source: "for (const 1 in {}) {}\n", line: 1, column: 12 },
+    // A private name is two of the lexer's tokens, `#` and its name; the `#`
+    // is the token reported.
+    {
+      desc: "a private name as a const binding in a for-of head",
+      source: "for (const #x of []) {}\n",
+      line: 1,
+      column: 12,
+    },
+    {
+      desc: "a private name as a const binding in a for-in head",
+      source: "for (const #x in {}) {}\n",
+      line: 1,
+      column: 12,
+    },
     // How the same name is reported outside a for head.
     { desc: "a let declaration named let", source: "let let = 1;\n", line: 1, column: 5 },
   ] as const;
@@ -4493,6 +4500,7 @@ console.log("A for-in or for-of head whose binding is no name...");
     { desc: "a reserved word as a let binding in a for-of head", source: "for (let enum of []) {}\n" },
     { desc: "in as a let binding in a for-of head", source: "for (let in of []) {}\n" },
     { desc: "a string as a let binding in a for-in head", source: "for (let 'a' in {}) {}\n" },
+    { desc: "a private name as a let binding in a for-of head", source: "for (let #x of []) {}\n" },
   ] as const;
 
   for (const { desc, source } of noNameInStrictCode)
@@ -4513,9 +4521,12 @@ console.log("A for-in or for-of head whose binding is no name...");
     assertRejected("for (var let in {}) {}\n", `a var binding named let in a for-in head (${name})`,
       flags, noName, 1, 10);
   }
-  for (const { name, flags } of [...strictVarProfiles, ...nonStrictProfiles.slice(1)])
+  for (const { name, flags } of [...strictVarProfiles, ...nonStrictProfiles.slice(1)]) {
     assertRejected("for (var class of []) {}\n", `a reserved word as a var binding in a for-of head (${name})`,
       flags, noName, 1, 10);
+    assertRejected("for (var #x of []) {}\n", `a private name as a var binding in a for-of head (${name})`,
+      flags, noName, 1, 10);
+  }
 
   // A pattern's own element named `let` is reported at that `let` already.
   const patterns = [

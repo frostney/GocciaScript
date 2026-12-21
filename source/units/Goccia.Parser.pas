@@ -3230,9 +3230,11 @@ end;
 
 // AInForHead: after `for (`, `await using let` before `in`, `of` or `is` starts
 // the declaration too. Its binding is named `let`, which the caller reports
-// as the name it cannot be (ES2027 §14.7.5.1), and no expression has two
-// names in a row. Only `let` gets this reading: any other token after the
-// name `using` may go on with an expression.
+// as the name it cannot be: ES2027 §14.7.5.1 says so of a for-of head, and
+// before `in` the token is reported all the same, though a for-in head takes
+// no using declaration at all (its ForDeclaration is [~Using]). No expression
+// has two names in a row. Only `let` gets this reading: any other token
+// after the name `using` may go on with an expression.
 function TGocciaParser.IsAwaitUsingDeclarationStart(
   out ADroppedGoalSensitiveToken: Boolean;
   const AInForHead: Boolean): Boolean;
@@ -9007,10 +9009,14 @@ begin
       // still the binding of a for-in or for-of head, and the Consume call
       // below reports it as the name it cannot be: `for (let let of xs)`
       // (ES2026 §14.7.5.1) and `for (const class in obj)` (ES2026 §13.1: an
-      // Identifier is an IdentifierName but not a ReservedWord).
+      // Identifier is an IdentifierName but not a ReservedWord). A private
+      // name (`for (let #x of xs)`) is one token of the language and two of
+      // this lexer's, `#` and its name, so there the follower is looked for
+      // one token further on, and the `#` is reported.
       else if IsIdentifierBindingToken(Peek.TokenType) or
               (IsVar and Check(gttLet) and EffectiveNonStrictModeEnabled) or
-              ForInOfFollowsBindingAt(FCurrent + 1) then
+              ForInOfFollowsBindingAt(FCurrent + 1) or
+              (Check(gttHash) and ForInOfFollowsBindingAt(FCurrent + 2)) then
       begin
         if IsVar then
           Token := ConsumeVarBindingName('Expected variable name',
