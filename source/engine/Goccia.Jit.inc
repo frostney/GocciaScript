@@ -9316,9 +9316,8 @@ begin
     if T^.JitCount < JitHot then Exit(PC);
     if GetCurrentThreadId = JitMainThread then JitCompile(T) else Exit(PC);
   end;
-  { (no region under an instruction count or a frame bound, which its code does not keep) }
-  if (T^.Opt <> nil) and ((POptInfo(T^.Opt)^.Count <= 0) or (POptInfo(T^.Opt)^.Deopts > OPT_MAX_DEOPTS)) and
-     not InstrCounted and (FrameLimitBase = FRAME_MAX) then
+  { (OptMaybe tries no region under an instruction count or a frame bound) }
+  if (T^.Opt <> nil) and ((POptInfo(T^.Opt)^.Count <= 0) or (POptInfo(T^.Opt)^.Deopts > OPT_MAX_DEOPTS)) then
     OptMaybe(Fr, PC);
   if (T^.Jit = nil) or (PPtrUInt(T^.JitTable)[PC] = 0) then
   begin

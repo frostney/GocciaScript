@@ -10957,6 +10957,9 @@ end;
 procedure OptMaybe(Fr: PFrame; PC: Integer); noinline;
 var Info: POptInfo; T: PFuncTemplate; Again: Boolean;
 begin
+  { no region under an instruction count or a frame bound, which its code does not keep (ADR 0276): a template
+    compiled in an earlier, uncounted run on the same engine still asks here, from XJitRun and XJitGenStart }
+  if InstrCounted or (FrameLimitBase <> FRAME_MAX) then Exit;
   Again := False;
   T := Fr^.Tpl;
   Info := POptInfo(T^.Opt);

@@ -4,8 +4,8 @@
 Runs `jit-limits-test counts DIR` with the interpreter (GOCCIA_JIT=0) and with every template compiled on its first
 entry (GOCCIA_JIT_HOT=1), on built engines and on engines cloned from an engine image, and requires the same line
 for every run: how it ended, its instruction count and its output. The JIT's runs must have compiled code (their
-jitmap on stderr). Then `jit-limits-test stops` and `jit-limits-test handoff` in both modes, and
-`jit-limits-test threshold` under two thresholds.
+jitmap on stderr). Then `jit-limits-test stops` and `jit-limits-test handoff` in both modes, `jit-limits-test reuse`
+in both modes, and `jit-limits-test threshold` under two thresholds.
 """
 
 import os
@@ -66,6 +66,17 @@ handoff = run(["handoff"], {"GOCCIA_JIT": "1", "GOCCIA_JIT_HOT": "1", "GOCCIA_JI
 if sum(1 for line in handoff.stderr.splitlines() if line.startswith("jitmap ") and " base " in line) < 2:
     sys.exit("the handoff compiled less than both engines' code")
 sys.stdout.write(handoff.stdout)
+
+# a counted run on an engine whose earlier, uncounted run compiled its code: the interpreter's count, and no
+# optimized region tried (the uncounted run is too short to try one, so any attempt the log shows was counted)
+reuse_plain = run(["reuse"], {"GOCCIA_JIT": "0"}).stdout
+reuse_jit = run(["reuse"], {"GOCCIA_JIT": "1", "GOCCIA_JIT_HOT": "1", "GOCCIA_OPTLOG": "1"})
+if reuse_plain != reuse_jit.stdout:
+    sys.exit(f"the counted run after an uncounted one differs:\ninterpreter: {reuse_plain}jit:         {reuse_jit.stdout}")
+tried = [line for line in reuse_jit.stderr.splitlines() if line.startswith("opt ")]
+if tried:
+    sys.exit(f"the counted run tried an optimized region: {tried[0]}")
+sys.stdout.write(reuse_jit.stdout)
 
 # a host's compile threshold: 60 entries compile under 50 and not under 100, with the same count and output
 def base_lines(done):
