@@ -788,9 +788,9 @@ console.log("Confined config outputs and sandbox paths reject lone surrogates an
       try {
         writeFileSync(join(proj, "goccia.json"), '{"output": "./derived.gbc", "source-map": ""}\n');
         const derivedHardlinkRes = runCwd(BUNDLER, ["app.jsx"], proj, { env: ASCII_LOCALE, expectFail: true });
-        if (!derivedHardlinkRes.combined.includes("not a plain file with a single link"))
+        if (derivedHardlinkRes.exitCode !== 1 || !derivedHardlinkRes.combined.includes("not a plain file with a single link"))
           throw new Error(
-            `config bundler derived source map to hard-linked file should be refused by CreateHostOutputStream, got exit ${derivedHardlinkRes.exitCode}: ${derivedHardlinkRes.combined}`,
+            `config bundler derived source map to hard-linked file should exit 1 and be refused by CreateHostOutputStream, got exit ${derivedHardlinkRes.exitCode}: ${derivedHardlinkRes.combined}`,
           );
         assertOutsideUntouched("config bundler derived source map to hard-linked file", derivedHardlinkRes.combined);
 
@@ -800,9 +800,9 @@ console.log("Confined config outputs and sandbox paths reject lone surrogates an
           env: ASCII_LOCALE,
           expectFail: true,
         });
-        if (!bareCliMapRes.combined.includes("not a plain file with a single link"))
+        if (bareCliMapRes.exitCode !== 1 || !bareCliMapRes.combined.includes("not a plain file with a single link"))
           throw new Error(
-            `config bundler output with bare --source-map to hard-linked map should be refused by CreateHostOutputStream, got exit ${bareCliMapRes.exitCode}: ${bareCliMapRes.combined}`,
+            `config bundler output with bare --source-map to hard-linked map should exit 1 and be refused by CreateHostOutputStream, got exit ${bareCliMapRes.exitCode}: ${bareCliMapRes.combined}`,
           );
         assertOutsideUntouched(
           "config bundler output with bare --source-map to hard-linked map",
@@ -818,9 +818,13 @@ console.log("Confined config outputs and sandbox paths reject lone surrogates an
       try {
         writeFileSync(join(proj, "goccia.json"), '{"output": "./derived.gbc", "source-map": ""}\n');
         const derivedSymlinkRes = runCwd(BUNDLER, ["app.jsx"], proj, { env: ASCII_LOCALE, expectFail: true });
-        if (derivedSymlinkRes.exitCode !== 1 || !derivedSymlinkRes.combined.includes("is a symbolic link"))
+        if (
+          derivedSymlinkRes.exitCode !== 1 ||
+          !derivedSymlinkRes.combined.includes("is a symbolic link") ||
+          !derivedSymlinkRes.combined.includes("--source-map=<path>")
+        )
           throw new Error(
-            `config bundler derived source map to symlink should exit 1 with 'is a symbolic link', got exit ${derivedSymlinkRes.exitCode}: ${derivedSymlinkRes.combined}`,
+            `config bundler derived source map to symlink should exit 1 with 'is a symbolic link' and '--source-map=<path>', got exit ${derivedSymlinkRes.exitCode}: ${derivedSymlinkRes.combined}`,
           );
         if (existsSync(derivedGbc))
           throw new Error("config bundler derived source map symlink should refuse before writing derived.gbc");
@@ -838,9 +842,9 @@ console.log("Confined config outputs and sandbox paths reject lone surrogates an
       try {
         writeFileSync(join(proj, "goccia.json"), '{"output": "./dir-out", "source-map": ""}\n');
         const dirDerivedRes = runCwd(BUNDLER, ["app.jsx"], proj, { env: ASCII_LOCALE, expectFail: true });
-        if (!dirDerivedRes.combined.includes("not a plain file with a single link"))
+        if (dirDerivedRes.exitCode !== 1 || !dirDerivedRes.combined.includes("not a plain file with a single link"))
           throw new Error(
-            `config bundler directory output derived source map to hard-linked file should be refused, got exit ${dirDerivedRes.exitCode}: ${dirDerivedRes.combined}`,
+            `config bundler directory output derived source map to hard-linked file should exit 1 and be refused, got exit ${dirDerivedRes.exitCode}: ${dirDerivedRes.combined}`,
           );
         assertOutsideUntouched(
           "config bundler directory output derived source map to hard-linked file",
@@ -867,9 +871,9 @@ console.log("Confined config outputs and sandbox paths reject lone surrogates an
 
         linkSync(outsideSecretPath, extMap);
         const extHardlinkRes = runCwd(BUNDLER, ["sub.jsx"], extChild, { env: ASCII_LOCALE, expectFail: true });
-        if (!extHardlinkRes.combined.includes("not a plain file with a single link"))
+        if (extHardlinkRes.exitCode !== 1 || !extHardlinkRes.combined.includes("not a plain file with a single link"))
           throw new Error(
-            `config extends derived source map to hard-linked file should be refused, got exit ${extHardlinkRes.exitCode}: ${extHardlinkRes.combined}`,
+            `config extends derived source map to hard-linked file should exit 1 and be refused, got exit ${extHardlinkRes.exitCode}: ${extHardlinkRes.combined}`,
           );
         assertOutsideUntouched("config extends derived source map to hard-linked file", extHardlinkRes.combined);
       } finally {

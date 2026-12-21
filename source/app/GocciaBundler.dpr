@@ -61,12 +61,15 @@ type
   private
     FOutputPath: TStringOption;
     FSourceMap: TStringOption;
+    FConfigOutputSourcePath: string;
+    FConfigDerivedMapKey: string;
     FPlan: array of TBundlerOutput;
 
     { AHidePaths: --hide-paths as the input's config resolves it }
     procedure WriteSourceMapIfEnabled(const ASource: TStringList; const AOutput: TBundlerOutput; const AHidePaths: Boolean);
     procedure EmitBytecode(const ASource: TStringList; const AOutput: TBundlerOutput; AQuiet: Boolean);
     function OutputPathIsDirectory: Boolean;
+    function DerivedSourceMapPath(const AOutputPath: string): string;
     function ResolveOutputPath(const AInputFile, AInputRoot: string): string;
     procedure AddPlannedFiles(const AFiles: TStringList;
       const AInputRoot: string; const AStdin: Boolean);
@@ -163,32 +166,38 @@ end;
 { When a config sets output to a file and source-map derives its default path
   beside it (an empty value from config or a bare --source-map), confine and
   pin the derived .map path against the config that declared output. Directory
-  outputs already cover every derived descendant through HostOutputFiles. }
+  outputs already cover every derived descendant through HostOutputFiles;
+  ValidateOutputPlan also checks planned derived maps in case a directory
+  output vanished between config loading and planning. }
 procedure TBundlerApp.ConfineConfigOutputPaths(
   const AEntries: TConfigEntryArray);
 var
   OutputEntry, MapEntry: TConfigEntry;
-  Key, MapPath: string;
+  MapPath: string;
 begin
   inherited ConfineConfigOutputPaths(AEntries);
+  FConfigOutputSourcePath := '';
+  FConfigDerivedMapKey := '';
   if (not FOutputPath.Present) or FOutputPath.FromCommandLine or
-     (FOutputPath.Value = '') or OutputPathIsDirectory then
-    Exit;
-  if (not FSourceMap.Present) or (FSourceMap.ValueOr('') <> '') then
+     (FOutputPath.Value = '') then
     Exit;
   if not TryFindConfigEntry(AEntries, FOutputPath.LongName, OutputEntry) then
     Exit;
-  MapPath := ChangeFileExt(FOutputPath.Value, EXT_MAP);
-  if IsConfinedHostOutput(MapPath) then
-    Exit;
+  FConfigOutputSourcePath := OutputEntry.SourcePath;
   if (not FSourceMap.FromCommandLine) and
      TryFindConfigEntry(AEntries, FSourceMap.LongName, MapEntry) and
      (MapEntry.SourcePath = OutputEntry.SourcePath) then
-    Key := FSourceMap.LongName
+    FConfigDerivedMapKey := FSourceMap.LongName
   else
-    Key := FOutputPath.LongName;
-  ConfineConfigOutputPath(MapPath, MapPath, OutputEntry.SourcePath, Key,
-    FSourceMap.LongName);
+    FConfigDerivedMapKey := FOutputPath.LongName;
+  if OutputPathIsDirectory or (not FSourceMap.Present) or
+     (FSourceMap.ValueOr('') <> '') then
+    Exit;
+  MapPath := DerivedSourceMapPath(FOutputPath.Value);
+  if IsConfinedHostOutput(MapPath) then
+    Exit;
+  ConfineConfigOutputPath(MapPath, MapPath, FConfigOutputSourcePath,
+    FConfigDerivedMapKey, FSourceMap.LongName + '=<path>');
 end;
 
 { a file that did not compile prints its report, as GocciaBundler prints a compile error }
@@ -312,6 +321,11 @@ begin
     Result := DirectoryExists(FOutputPath.Value);
 end;
 
+function TBundlerApp.DerivedSourceMapPath(const AOutputPath: string): string;
+begin
+  Result := ChangeFileExt(AOutputPath, EXT_MAP);
+end;
+
 function TBundlerApp.ResolveOutputPath(const AInputFile,
   AInputRoot: string): string;
 var
@@ -398,8 +412,8 @@ begin
     begin
       FPlan[Index].MapOutputPath := FSourceMap.ValueOr('');
       if FPlan[Index].MapOutputPath = '' then
-        FPlan[Index].MapOutputPath := ChangeFileExt(
-          FPlan[Index].OutputPath, EXT_MAP);
+        FPlan[Index].MapOutputPath := DerivedSourceMapPath(
+          FPlan[Index].OutputPath);
     end;
   end;
 end;
@@ -441,6 +455,15 @@ begin
     {$IFEND}
     for I := 0 to High(FPlan) do
     begin
+      { Ensure every planned derived map for a config-set output is confined
+        before any worker starts, even if a directory output disappeared after
+        config loading and was planned as a file path. }
+      if (FConfigOutputSourcePath <> '') and FSourceMap.Present and
+         (FSourceMap.ValueOr('') = '') and (FPlan[I].MapOutputPath <> '') and
+         not IsConfinedHostOutput(FPlan[I].MapOutputPath) then
+        ConfineConfigOutputPath(FPlan[I].MapOutputPath, FPlan[I].MapOutputPath,
+          FConfigOutputSourcePath, FConfigDerivedMapKey,
+          FSourceMap.LongName + '=<path>');
       { a collision names two inputs and the output they share, a line that belongs to no single file: as the
         command line and the root config say (--hide-paths, ADR 0229) }
       ReserveDestination(FPlan[I].OutputPath, EngineOptions.ShownPath(FPlan[I].InputFile) + ' (bytecode)');
