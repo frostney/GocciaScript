@@ -41,7 +41,8 @@ const SHOW_JAVASCRIPT_PACKAGE_MANAGER_SECTIONS = false;
  *  Each archive unpacks into one directory named after the archive
  *  (`gocciascript-{version}-{os}-{arch}/`) holding every binary at its
  *  root plus `tests/`, `fixtures/`, `benchmarks/` and `examples/` — there is no
- *  `build/` level inside. See the Package releases step in ci.yml.
+ *  `build/` level inside. See .github/scripts/package-release-archive.sh,
+ *  which the release and the nightly both package with.
  *
  *  The macOS / Linux variants render BOTH arch blocks, with the
  *  detected arch active and the other commented out so the user can

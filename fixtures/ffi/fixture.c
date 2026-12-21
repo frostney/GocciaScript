@@ -17,11 +17,13 @@
 #endif
 
 // The release and nightly archives ship this library beside the tests that
-// open it (#2874), so it has to load wherever the archive's binaries start:
-// glibc 2.17 on aarch64 and the x86_64 limit in check-glibc-floor.sh. Since
-// glibc 2.34 the default pthread_create and pthread_join are GLIBC_2.34, so
-// bind them to the versions every supported glibc has. ci.yml's test job runs
-// check-glibc-floor.sh on the library before it is uploaded.
+// open it (#2874), so it has to load wherever the archive's binaries start.
+// Since glibc 2.34 the default pthread_create and pthread_join are
+// GLIBC_2.34, above aarch64's limit of 2.17 in check-glibc-floor.sh, so bind
+// them to the versions every glibc has (x86_64 too, whose binaries need 2.29).
+// Before 2.34 those versions live in libpthread.so.0, which the GocciaScript
+// binaries that load this library already list as needed. ci.yml's test job
+// runs check-glibc-floor.sh on the library before it is uploaded.
 #if defined(__linux__) && defined(__GLIBC__)
 #  if defined(__x86_64__)
 __asm__(".symver pthread_create,pthread_create@GLIBC_2.2.5");

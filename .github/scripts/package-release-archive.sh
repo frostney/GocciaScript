@@ -164,11 +164,10 @@ else
 fi
 
 cp -R tests/ "$pkg_dir/tests/"
-# The tests import, read and load files from fixtures/ (#2874). A library a
-# local fixtures/ffi/build.sh run left there is the packaging machine's, so
-# only the target's own goes in.
-cp -R fixtures/ "$pkg_dir/fixtures/"
-rm -f "$pkg_dir"/fixtures/ffi/libfixture.*
+# The tests import, read and load files from fixtures/ (#2874). Only the files
+# git tracks go in: a library a local fixtures/ffi/build.sh run left there is
+# the packaging machine's, so only the target's own is added.
+git ls-files -z fixtures | tar --null -T - -cf - | tar -xf - -C "$pkg_dir"
 if [ -n "$ffi_library" ]; then
   cp "$ffi_library" "$pkg_dir/fixtures/ffi/"
 fi
