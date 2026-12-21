@@ -33,9 +33,9 @@
  */
 
 import { $ as bunShell } from "bun";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { clean, mkdtemp } from "./tmpdir";
 
 /** What one run returned. */
 export type RunFacts = {
@@ -82,7 +82,7 @@ let captureCount = 0;
 
 /** The directory this process keeps its capture files in, made on first use. */
 function captureFile(suffix: string): string {
-  captureDirectory ??= mkdtempSync(join(tmpdir(), "goccia-spawn-"));
+  captureDirectory ??= mkdtemp("goccia-spawn-");
   return join(captureDirectory, `${captureCount}.${suffix}`);
 }
 
@@ -317,7 +317,7 @@ process.on("exit", (code) => {
   }
   if (captureDirectory !== undefined) {
     try {
-      rmSync(captureDirectory, { recursive: true, force: true });
+      clean(captureDirectory);
     } catch {}
   }
 });

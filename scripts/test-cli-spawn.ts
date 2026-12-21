@@ -286,6 +286,7 @@ console.log("A script that fails without reporting a run gets its last runs prin
     const scripts: Record<string, string> = {
       "throws.ts": `import { spawnSync } from ${module};\nconst proc = spawnSync(${silent});\nif (!proc.stderr.toString().includes("usage")) throw new Error("expected output to contain usage, got:\\n" + proc.stderr.toString());\n`,
       "exits.ts": `import { spawnSync } from ${module};\nspawnSync(${silent});\nconsole.error("1 failure(s)");\nprocess.exit(1);\n`,
+      "sets-exit-code.ts": `import { spawnSync } from ${module};\nspawnSync(${silent});\nconsole.error("1 failure(s)");\nprocess.exitCode = 1;\n`,
       "reports.ts": `import { describeRunsSince, runMark, spawnSync } from ${module};\nconst mark = runMark();\nspawnSync(${silent});\nconsole.error("failed:" + describeRunsSince(mark));\nprocess.exit(1);\n`,
       "passes.ts": `import { spawnSync } from ${module};\nspawnSync(${silent});\n`,
       "no-run.ts": `import ${module};\nprocess.exit(1);\n`,
@@ -313,6 +314,11 @@ console.log("A script that fails without reporting a run gets its last runs prin
     const exits = runScript("exits.ts");
     assertEqual(exits.exitCode, 1, "process.exit(1)");
     assertEqual(exits.stderr, `1 failure(s)\n${report}`, "the runs after process.exit(1)");
+    assertEqual(exits.left.length, 0, `no capture left: ${exits.left}`);
+
+    const setsExitCode = runScript("sets-exit-code.ts");
+    assertEqual(setsExitCode.exitCode, 1, "process.exitCode = 1");
+    assertEqual(setsExitCode.stderr, `1 failure(s)\n${report}`, "the runs after process.exitCode = 1");
 
     const reports = runScript("reports.ts");
     assertEqual(reports.exitCode, 1, "a script that reports its runs");
