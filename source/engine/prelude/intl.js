@@ -129,10 +129,12 @@
 
     // ---------------- 9.2 locale and parameter negotiation ----------------
     var available = null;
+    var availableCount = 0;
     function availableLocales() {
       if (available === null) {
         var a = intlOp(2), set = ObjectCreate(null);
         for (var i = 0; i < a.length; i++) set[a[i]] = true;
+        availableCount = a.length;
         available = set;
       }
       return available;
@@ -1166,11 +1168,19 @@
     method(LocaleProto, "getNumberingSystems", { getNumberingSystems() {
       var s = loc(this, "getNumberingSystems");
       if (s.numberingSystem !== undefined) return [s.numberingSystem];
-      // ecma402#1074: the numbering systems in common use in the locale, most used first, that Intl.NumberFormat
-      // supports there; CLDR lists them as the default, native, traditional and finance systems
-      var a = intlOp(6, s.locale);
+      // ecma402#1074 NumberingSystemsOfLocale: the numbering systems in common use in the Intl.NumberFormat locale
+      // the tag matches by prefix, most used first, that Intl.NumberFormat supports there; CLDR lists them as the
+      // default, native, traditional and finance systems. Without ICU no locale is available, and the embedded CLDR
+      // answers for the tag itself.
+      var found = s.locale, set = availableLocales();
+      if (availableCount > 0) {
+        var m = LookupMatchingLocale(set, [s.locale]);
+        if (m === undefined) return ["latn"];
+        found = m.locale;
+      }
+      var a = intlOp(6, found);
       if (a.length === 0) return ["latn"];
-      var supported = nuData(s.locale), r = [];
+      var supported = nuData(found), r = [];
       for (var i = 0; i < a.length; i++) if (listIndexOf(supported, a[i]) >= 0) append(r, a[i]);
       return r;
     } }.getNumberingSystems);

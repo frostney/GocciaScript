@@ -26,7 +26,7 @@ An embedded CLDR resource answers, with or without ICU, locale aliases (`iw` bec
 `Intl.PluralRules` reports, the patterns `Intl.RelativeTimeFormat` fills, a currency's default number of digits, and
 parts of `Intl.Locale`'s information, such as its hour cycles and the numbering systems a locale uses
 (`source/engine/Goccia.Intl.pas`). A locale's default numbering system, which `Intl.NumberFormat`,
-`Intl.DateTimeFormat` and `Intl.RelativeTimeFormat` resolve as their `numberingSystem`, comes from this resource too.
+`Intl.DateTimeFormat`, `Intl.RelativeTimeFormat` and `Intl.DurationFormat` resolve as their `numberingSystem`, comes from this resource too.
 
 The available locales are ICU's, regional ones included (`ar-EG`, `de-AT`), so a regional tag resolves to itself and
 takes its own defaults: `new Intl.NumberFormat("ar-EG").format(123)` gives `١٢٣`, while `ar` gives `123`.
