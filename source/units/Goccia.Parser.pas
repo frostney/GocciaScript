@@ -813,6 +813,7 @@ type
     function IsTypeDeclaration(const ANextTokens, ALaterLineTokens,
       AAfterWordNameTokens: TTypeTokenSet): Boolean;
     function StartsTypeAliasStatement: Boolean;
+    procedure SkipTypeAliasDeclaration;
     function StartsInterfaceStatement: Boolean;
     function IsAmbientDeclarationStart: Boolean;
     procedure RequireAmbientDeclarationName(const ANameIndex: Integer;
@@ -7793,7 +7794,7 @@ begin
     Column := Peek.Column;
     TypeStart := FCurrent;
     Advance;
-    SkipUntilSemicolon;
+    SkipTypeAliasDeclaration;
     Result := TGocciaEmptyStatement.Create(SourceSpanAtPosition(Line, Column),
       etkTypeAlias);
     TGocciaEmptyStatement(Result).SetTypeRanges(
@@ -11042,7 +11043,7 @@ begin
   begin
     Advance;
     ErasedListStart := FCurrent;
-    SkipUntilSemicolon;
+    SkipTypeAliasDeclaration;
     Result := TGocciaEmptyStatement.Create(SourceSpanAtPosition(Line, Column),
       etkExportTypeAlias);
     TGocciaEmptyStatement(Result).SetTypeRanges(TypeRangesBetween(
@@ -18329,8 +18330,10 @@ var
   // Where the answer is False and the type before the '=' is complete, the
   // skip ends before the '=' and the statement it would start is a
   // SyntaxError: `type T = number` and then `= 5`. A type parameter's default
-  // on a line of its own ends the same way, though TypeScript accepts it:
-  // `type T<A` and then `= Z> = A` is refused at the '='.
+  // on a line of its own ends the skip the same way, though TypeScript
+  // accepts it: `type T<A` and then `= Z> = A` ends before the '=', where
+  // SkipTypeAliasDeclaration refuses the alias for its open '<'. After
+  // `declare` the '=' is refused instead, as the first token of a statement.
   function AssignContinuesAliasHead: Boolean;
   var
     HeadIndex, NameIndex, AngleDepth: Integer;
@@ -19389,6 +19392,101 @@ begin
   Result := CheckUnescapedIdentifierKeyword(KEYWORD_TYPE) and
     IsTypeDeclaration(DECLARED_NAME_TOKENS, [gttIdentifier],
       AFTER_ALIAS_NAME_TOKENS);
+end;
+
+// Skips a type alias from its name to its end, as SkipUntilSemicolon skips
+// it, and then asks the skipped tokens for what every alias has:
+//
+//   type Name<Parameters> = Type
+//
+// an '=' after the name, or after the type parameter list where there is one,
+// and a type after the '='. The skip follows brackets and line breaks only,
+// so without the question `type T;`, `type T = ;` and `type T { a: 1 };` are
+// erased as `type T = number;` is. Each is a SyntaxError at the token that
+// stands where the '=' or the type belongs: a token of the skip, or the one
+// the skip stopped at (a '}', the end of the source, or under ASI the first
+// token of the next line).
+//
+// The type parameter list is the angle brackets that pair up from the '<'
+// after the name, counted as AssignContinuesAliasHead counts them. Inside a
+// parenthesis or a bracket they are not counted: a parameter's default and a
+// computed key are expressions, where `a > b` compares. A list that does not
+// close, or closes more than is open, is reported as other type syntax
+// reports it. A '>=', '>>=' or '>>>=' that closes the list is the list's end
+// and the alias's '=' in one token: `type Box<T>= T[]`.
+//
+// Only the presence of a type is asked for: its first token is the one after
+// the '=', and what the type holds from there to the end of the skip is not
+// read.
+procedure TGocciaParser.SkipTypeAliasDeclaration;
+var
+  NameIndex, EndIndex, Index, ListIndex: Integer;
+  AngleDepth, BracketDepth, ClosingAngles: Integer;
+  TokenType: TGocciaTokenType;
+  HasAssign: Boolean;
+
+  // The token at AIndex: a skipped one, or the token the skip stopped at.
+  function TokenAt(const AIndex: Integer): TGocciaToken;
+  begin
+    if AIndex < EndIndex then
+      Result := FTokens[AIndex]
+    else
+      Result := Peek;
+  end;
+
+  procedure RaiseAt(const AToken: TGocciaToken; const AMessage: string);
+  begin
+    raise TGocciaSyntaxError.Create(AMessage, AToken.StartLine, AToken.Column,
+      FFileName, FSourceLines, SSuggestTypeAliasSyntax);
+  end;
+
+begin
+  NameIndex := FCurrent;
+  SkipUntilSemicolon;
+  EndIndex := FCurrent;
+
+  Index := NameIndex + 1;
+  HasAssign := False;
+  if (Index < EndIndex) and (FTokens[Index].TokenType = gttLess) then
+  begin
+    ListIndex := Index;
+    AngleDepth := 0;
+    BracketDepth := 0;
+    repeat
+      TokenType := FTokens[Index].TokenType;
+      case TokenType of
+        gttLeftParen, gttLeftBracket:
+          Inc(BracketDepth);
+        gttRightParen, gttRightBracket:
+          if BracketDepth > 0 then
+            Dec(BracketDepth);
+      else
+        if BracketDepth = 0 then
+        begin
+          Inc(AngleDepth, TypeAngleOpenCount(TokenType));
+          ClosingAngles := TypeAngleCloseCount(TokenType);
+          if ClosingAngles > AngleDepth then
+            RaiseUnexpectedTypeBracket(FTokens[Index]);
+          Dec(AngleDepth, ClosingAngles);
+        end;
+      end;
+      Inc(Index);
+    until (AngleDepth = 0) or (Index >= EndIndex);
+    if AngleDepth > 0 then
+      RaiseUnclosedTypeBracket(FTokens[ListIndex]);
+    HasAssign := TokenType in [gttGreaterEqual, gttRightShiftAssign,
+      gttUnsignedRightShiftAssign];
+  end;
+
+  if not HasAssign then
+  begin
+    if TokenAt(Index).TokenType <> gttAssign then
+      RaiseAt(TokenAt(Index), 'Expected "=" after type alias name');
+    Inc(Index);
+  end;
+  // A ';' directly after the '=' is the one that ended the skip.
+  if (Index >= EndIndex) or (FTokens[Index].TokenType = gttSemicolon) then
+    RaiseAt(TokenAt(Index), 'Expected a type after "="');
 end;
 
 // At the start of a statement, or where one should have ended: whether an
