@@ -379,8 +379,12 @@ type
     // (see ReturnTypedArrowClosesConsequents).
     FConditionalConsequentDepth: Integer;
     // How many generic function type heads are being read ahead, one inside
-    // the other (ReadsGenericFunctionTypeHead).
+    // the other (ReadsGenericFunctionTypeHead), the index of the '<<' that
+    // started the outermost look, and the index of the one whose look stopped
+    // at the limit on nesting (-1 for none).
     FGenericFunctionTypeHeadDepth: Integer;
+    FGenericFunctionTypeHeadOuter: Integer;
+    FGenericFunctionTypeHeadLimitFor: Integer;
     // ADR 0134 static detection: what the function being parsed contains
     // so far (TGocciaDirectEvalUsage).
     FDirectEvalUsage: TGocciaDirectEvalUsage;
@@ -697,6 +701,8 @@ type
       const ARaiseOnBracketError: Boolean = False): string;
     function IsIndexOrMappedMemberStart(const ABracketIndex,
       ALastIndex: Integer): Boolean;
+    procedure RaiseLeftShiftNotTypeSyntax(const AToken: TGocciaToken;
+      const ATokenIndex: Integer);
     procedure RaiseUnexpectedTypeBracket(const AToken: TGocciaToken);
     procedure RaiseUnclosedTypeBracket(const AToken: TGocciaToken);
     procedure CheckUnclosedTypeBracket(const AStack: TTypeBracketStack);
@@ -725,6 +731,7 @@ type
       const ATypeStartIndex: Integer): Boolean;
     function IsGenericFunctionTypeLeftShift(
       const ATokenIndex: Integer): Boolean; {$IFDEF FPC}inline;{$ENDIF}
+    function ReadsTemplateTypeSubstitutions: Boolean;
     function DeclarationHeadLeftShiftReading(
       const AStack: TTypeBracketStack): TTypeLeftShiftReading;
     function StepTypeScannerToken(var AStack: TTypeBracketStack;
@@ -1050,6 +1057,11 @@ const
     gttRightParen, gttRightBracket, gttRightBrace);
 
 const
+  // How many generic function type heads are read one inside the other
+  // (ReadsGenericFunctionTypeHead).
+  MAX_GENERIC_FUNCTION_TYPE_HEAD_NESTING = 32;
+
+const
   SWithStatementNeedsNonStrictMode =
     '''with'' statements require --compat-non-strict-mode';
   SSuggestWithStatementNonStrictMode =
@@ -1253,6 +1265,8 @@ begin
   FAllowInExpression := True;
   FConditionalConsequentDepth := 0;
   FGenericFunctionTypeHeadDepth := 0;
+  FGenericFunctionTypeHeadOuter := -1;
+  FGenericFunctionTypeHeadLimitFor := -1;
 end;
 
 function TGocciaParser.GetSourceLinesLazily: TStringList;
@@ -1289,6 +1303,8 @@ begin
   FAllowInExpression := True;
   FConditionalConsequentDepth := 0;
   FGenericFunctionTypeHeadDepth := 0;
+  FGenericFunctionTypeHeadOuter := -1;
+  FGenericFunctionTypeHeadLimitFor := -1;
 end;
 
 function TGocciaParser.SourceSpanAtPosition(const ALine,
@@ -13780,6 +13796,24 @@ begin
     SSuggestMatchTypeBrackets);
 end;
 
+// A '<<' in a type that opens no generic function type. When the look at it
+// stopped at the limit on nesting, ReadsGenericFunctionTypeHead has recorded
+// that, and the error names the limit instead of the shift operator.
+procedure TGocciaParser.RaiseLeftShiftNotTypeSyntax(const AToken: TGocciaToken;
+  const ATokenIndex: Integer);
+begin
+  if FGenericFunctionTypeHeadLimitFor = ATokenIndex then
+    raise TGocciaSyntaxError.Create(
+      Format('Generic function types nest at most %d deep as the first type argument',
+        [MAX_GENERIC_FUNCTION_TYPE_HEAD_NESTING]),
+      AToken.StartLine, AToken.Column, FFileName, FSourceLines,
+      SSuggestGenericFunctionTypeNesting);
+  raise TGocciaSyntaxError.Create(
+    Format('"%s" is not valid type syntax', [AToken.Lexeme]),
+    AToken.StartLine, AToken.Column, FFileName, FSourceLines,
+    SSuggestTypeSyntaxOperator);
+end;
+
 procedure TGocciaParser.RaiseUnclosedTypeBracket(const AToken: TGocciaToken);
 begin
   raise TGocciaSyntaxError.Create(
@@ -15509,23 +15543,26 @@ end;
 // parameters. A '<<' inside the head has to open a head of its own, which is
 // read the same way before this look steps over it, and those nest to a fixed
 // depth: without that limit a run of them, none of which opens one, is read
-// again from each.
+// again from each. A look refused at the limit says no and remembers the '<<'
+// that started the outermost look, so that the error reported at it names the
+// limit (RaiseLeftShiftNotTypeSyntax).
 //
 // On a yes the '<<' and the '>' that closes the type parameters are recorded
 // as a pair (IsGenericFunctionTypeLeftShift), each '>' this look split off a
 // longer token stays split for the scanner that asked, and the cursor is back
 // on the '<<'. On a no everything is as it was before the look: RewindTo puts
 // the split tokens back, and tokens that depend on the lexical goal are
-// dropped for the next reading to scan, as IsArrowFunction does. Never raises:
-// a token that cannot be scanned is a no, and its error belongs to the
-// reading that follows.
+// dropped for the next reading to scan, as IsArrowFunction does. A bracket
+// that does not match is a no, and so is a token that cannot be scanned (a
+// TGocciaLexerError): the reading that follows reports it. Any other error
+// goes on to the caller, as it does from every scanner: the run's limits, and
+// the limit on nesting that a template in a parameter's default can pass.
 function TGocciaParser.ReadsGenericFunctionTypeHead: Boolean;
 type
   // Where the look is in the type parameters: before a parameter's name,
   // after it, or in the type of its constraint or default.
   TTypeParameterPart = (tppName, tppAfterName, tppBound);
 const
-  MAX_GENERIC_FUNCTION_TYPE_HEAD_NESTING = 32;
   // How many brackets are open with the type name's argument list alone, and
   // with the function type's type parameters in it.
   ARGUMENTS_OPEN = 1;
@@ -15567,8 +15604,14 @@ var
 begin
   Result := False;
   if FGenericFunctionTypeHeadDepth >= MAX_GENERIC_FUNCTION_TYPE_HEAD_NESTING then
+  begin
+    // the look that started the outermost one is the '<<' to report
+    FGenericFunctionTypeHeadLimitFor := FGenericFunctionTypeHeadOuter;
     Exit;
+  end;
   ShiftIndex := FCurrent;
+  if FGenericFunctionTypeHeadDepth = 0 then
+    FGenericFunctionTypeHeadOuter := ShiftIndex;
   ListCloseIndex := -1;
   LexError := False;
   if Assigned(FLexer) then
@@ -15658,6 +15701,94 @@ begin
      ReadsGenericFunctionTypeHead);
 end;
 
+// Steps through the template literal type at FCurrent, reading each
+// substitution as a type, so that a '<<' in one is read by the rule that holds
+// anywhere else in a type (LeftShiftOpensGenericFunctionType) and its answer is
+// recorded on the tokens: ``${Array<<T>(x: T) => T>}``. The scanners otherwise
+// skip a template whole (SkipTemplateLiteral), which reads no head.
+//
+// On a yes the cursor is just past the closing backtick, as SkipTemplateLiteral
+// leaves it. On a no everything is as it was before the look and the caller
+// skips the template itself, which is what every template got before: a
+// bracket that does not match, the end of the file, a template that does not
+// continue, and a '/', which reads as a regular expression or a division by
+// the goal the substitution is scanned under (SkipTemplateLiteral scans it
+// operand-aware; this look has no operand state to do that by).
+function TGocciaParser.ReadsTemplateTypeSubstitutions: Boolean;
+var
+  TemplateIndex: Integer;
+  SavedLexer: TGocciaLexerCheckpoint;
+
+  // Steps through the template whose head is at the cursor to its tail.
+  function ReadTemplate: Boolean;
+  var
+    SubstitutionStack: TTypeBracketStack;
+    SubstitutionStart, SkippedStart: Integer;
+    TokenType: TGocciaTokenType;
+  begin
+    Result := False;
+    Advance; // gttTemplateHead
+    repeat
+      SubstitutionStack.Initialize;
+      SubstitutionStart := FCurrent;
+      while True do
+      begin
+        SplitGreaterInTypeSyntax(SubstitutionStack.OpenAngleRun);
+        TokenType := Peek.TokenType;
+        if TokenType in [gttEOF, gttRegex, gttSlash, gttSlashAssign] then
+          Exit;
+        if (TokenType = gttRightBrace) and (SubstitutionStack.Count = 0) then
+          Break;
+        case TokenType of
+          gttTemplate:
+            begin
+              Advance;
+              SubstitutionStack.LastClosedTypeArguments := False;
+            end;
+          gttTemplateHead:
+            begin
+              EnterNesting;
+              try
+                if not ReadTemplate then
+                  Exit;
+              finally
+                LeaveNesting;
+              end;
+              SubstitutionStack.LastClosedTypeArguments := False;
+            end;
+        else
+          case StepTypeScannerToken(SubstitutionStack, SubstitutionStart,
+                 False, tlsrGenericFunctionType, SkippedStart) of
+            tssrBracketError:
+              Exit;
+            tssrToken:
+              Advance;
+          end;
+        end;
+      end;
+      Advance; // the '}' that closes the substitution
+    until ConsumeTemplateContinuation.TokenType = gttTemplateTail;
+    Result := True;
+  end;
+
+begin
+  TemplateIndex := FCurrent;
+  if Assigned(FLexer) then
+    SavedLexer := FLexer.CreateCheckpoint;
+  try
+    Result := ReadTemplate;
+  except
+    on TGocciaSyntaxError do
+      Result := False;
+  end;
+  if not Result then
+  begin
+    RewindTo(TemplateIndex);
+    if Assigned(FLexer) then
+      FLexer.RestoreCheckpoint(SavedLexer);
+  end;
+end;
+
 // Shared per-token step for every lexing type scanner
 // (CollectTypeAnnotationTokens, CollectGenericParameters,
 // SkipInterfaceDeclaration, SkipAmbientDeclaration,
@@ -15683,7 +15814,10 @@ begin
 
   if TokenType in [gttTemplate, gttTemplateHead] then
   begin
-    SkipTemplateLiteral;
+    if not ((ALeftShift = tlsrGenericFunctionType) and
+            (TokenType = gttTemplateHead) and
+            ReadsTemplateTypeSubstitutions) then
+      SkipTemplateLiteral;
     AStack.LastClosedTypeArguments := False;
     Exit(tssrSkipped);
   end;
@@ -15875,10 +16009,7 @@ begin
     LeftShiftOpensLists := AInExpression or
       IsGenericFunctionTypeLeftShift(I);
     if (Token.TokenType = gttLeftShift) and not LeftShiftOpensLists then
-      raise TGocciaSyntaxError.Create(
-        Format('"%s" is not valid type syntax', [Token.Lexeme]),
-        Token.StartLine, Token.Column, FFileName, FSourceLines,
-        SSuggestTypeSyntaxOperator);
+      RaiseLeftShiftNotTypeSyntax(Token, I);
     if Token.TokenType in [gttLeftShiftAssign, gttRightShiftAssign,
         gttUnsignedRightShiftAssign] then
       raise TGocciaSyntaxError.Create(
@@ -16791,11 +16922,13 @@ begin
       tssrBracketError:
         Break;
       tssrToken:
-        if ARaiseOnBracketError and
-           ((TokenType in [gttLeftShiftAssign, gttRightShiftAssign,
-              gttUnsignedRightShiftAssign]) or
-            ((TokenType = gttLeftShift) and not AInExpression and
-             not IsGenericFunctionTypeLeftShift(FCurrent))) then
+        if ARaiseOnBracketError and (TokenType = gttLeftShift) and
+           not AInExpression and
+           not IsGenericFunctionTypeLeftShift(FCurrent) then
+          RaiseLeftShiftNotTypeSyntax(Peek, FCurrent)
+        else if ARaiseOnBracketError and
+           (TokenType in [gttLeftShiftAssign, gttRightShiftAssign,
+              gttUnsignedRightShiftAssign]) then
           raise TGocciaSyntaxError.Create(
             Format('"%s" is not valid type syntax', [Peek.Lexeme]),
             Peek.StartLine, Peek.Column, FFileName, FSourceLines,

@@ -59,4 +59,18 @@ describe("a generic function type as the first type argument under ASI", () => {
 
     expect(make().length).toBe(0)
   })
+
+  test("a list nested in another, closed by '>>' at the end of the line", () => {
+    let byName: Map<string, Array<<T>(x: T) => T>>
+    const size = 2
+
+    expect(size).toBe(2)
+  })
+
+  test("a template literal type that holds one, and a statement on the next line", () => {
+    let label: `${Array<<T>(x: T) => T>}` = "list"
+    const size = label.length
+
+    expect(size).toBe(4)
+  })
 })

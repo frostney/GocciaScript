@@ -4672,9 +4672,18 @@ console.log("A generic function type as the first type argument...");
     { desc: "a string that never ends in the parameter list", source: 'let a: Array<<T>(x: "abc) => T> = [];\n', column: 13 },
     { desc: "a class field", source: "class Box { fns: A << B = 1; }\n", column: 20 },
     { desc: "an arrow function's parameter", source: "const f = (a: A << B) => a;\n", column: 17 },
-    // A head inside another's parameters or constraint is read to 32 deep.
+  ];
+
+  // A head inside another's parameters or constraint is read to 32 deep. The
+  // 33rd is not, and the error at the outermost '<<' names the limit instead
+  // of the shift operator. (An arrow function's parameter that holds 33 does
+  // not get this message: the parenthesis is not known to be an arrow
+  // function's parameter list, so it reports `Expected ")" after expression`.)
+  const nestingLimit = "Generic function types nest at most 32 deep as the first type argument";
+  const beyondTheLimit = [
     { desc: "33 heads nested in parameters", source: `let a: ${nested(33)} | null = null;\n`, column: 13 },
     { desc: "33 heads nested in constraints", source: `let a: ${nestedInConstraints(33)} | null = null;\n`, column: 13 },
+    { desc: "33 heads nested in a class field's type", source: `class Box { f: ${nested(33)} | null = null; }\n`, column: 21 },
   ];
 
   // The name of a declaration and the names of its `extends` and `implements`
@@ -4699,6 +4708,22 @@ console.log("A generic function type as the first type argument...");
       source: `interface J<F> { f?: F; } interface I extends J<${fn} { }\n`,
       message: 'Unexpected ">" in type syntax',
       column: 51,
+    },
+    // TypeScript 5.9.3 accepts both of these: it reads the '<<' by its rule
+    // for the type arguments of a call when a ',' or a line break follows the
+    // list. GocciaScript reads it as it does before the '{' of the body, which
+    // TypeScript rejects (docs/type-annotations.md).
+    {
+      desc: "an implemented interface's type arguments, a ',' after the list",
+      source: `interface I<F> { f?: F; } interface J { } class A implements I<${fn}, J { }\n`,
+      message: 'Expected "," or "{" after implemented interface',
+      column: 63,
+    },
+    {
+      desc: "an implemented interface's type arguments, a line break after the list",
+      source: `interface I<F> { f?: F; } class A implements I<${fn}\n{ }\n`,
+      message: 'Expected "," or "{" after implemented interface',
+      column: 47,
     },
     {
       desc: "an interface's type parameters",
@@ -4879,6 +4904,8 @@ console.log("A generic function type as the first type argument...");
     for (const { desc, source, column } of withoutAHead)
       assertSyntaxError("", `'<<' without a head: ${desc}`, typeScript(source),
         { messageIncludes: notTypeSyntax, line: 1, column });
+    for (const { desc, source, column } of beyondTheLimit)
+      assertSyntaxError("", `'<<' ${desc}`, typeScript(source), { messageIncludes: nestingLimit, line: 1, column });
     for (const { desc, source, message, column } of [...otherErrors, ...callSites])
       assertSyntaxError("", `'<<' in ${desc}`, typeScript(source), { messageIncludes: message, line: 1, column });
 

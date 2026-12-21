@@ -858,6 +858,45 @@ describe("a generic function type as the first type argument in a declaration's 
   });
 });
 
+describe("a generic function type as the first type argument in a template literal type", () => {
+  test("an annotation", () => {
+    let label: `${Array<<T>(x: T) => T>}` = "list";
+
+    expect(label).toBe("list");
+  });
+
+  test("an arrow function's parameter", () => {
+    const echo = (label: `${Array<<T>(x: T) => T>}`) => label;
+
+    expect(echo("list")).toBe("list");
+  });
+
+  test("a type argument list nested in the substitution", () => {
+    let label: `${Map<string, Array<<T>(x: T) => T>>}` = "map";
+
+    expect(label).toBe("map");
+  });
+
+  test("text and a second substitution around it", () => {
+    let label: `id-${Array<<T>(x: T) => T>}-${number}` = "id-a-1";
+
+    expect(label).toBe("id-a-1");
+  });
+
+  test("a template literal type inside another", () => {
+    let label: `${`${Array<<T>(x: T) => T>}`}` = "nested";
+
+    expect(label).toBe("nested");
+  });
+
+  test("a '<<' that opens no head is still no type", () => {
+    const shifted = 1 << 2;
+    const text = `${shifted << 1}`;
+
+    expect(text).toBe("8");
+  });
+});
+
 describe("a generic function type as the first type argument of an asserted type", () => {
   test("a const modifier", () => {
     const fns = [(x) => x] as Array<<const T>(x: T) => T>;

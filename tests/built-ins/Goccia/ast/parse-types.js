@@ -534,6 +534,17 @@ describe("ast.parse with expressions: type syntax", () => {
     ]);
   });
 
+  test("a `<<` with no generic function type's head after it opens no list", () => {
+    // A type alias is erased unchecked, so these run. The `<<` is no type
+    // syntax there, and the type reads as far as the name before it.
+    const result = parseTypes("type Opened = Array<<T>>;\ntype Shifted = A << B;\n");
+    const [opened, shifted] = result.root.children;
+
+    expect(treeOf(result, opened.children[0])).toEqual(["TSTypeReference(Array)"]);
+    expect(treeOf(result, shifted.children[0])).toEqual(["TSTypeReference(A)"]);
+    expect(findAll(result.root, "TSFunctionType")).toEqual([]);
+  });
+
   test("array and indexed access chains apply left to right", () => {
     const result = parseTypes("let grid: Cell[][];\nlet pick: Crate['a'][0];\n");
 

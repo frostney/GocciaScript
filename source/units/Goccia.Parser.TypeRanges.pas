@@ -95,9 +95,14 @@ type
     { Reading the `extends` clause of a conditional type, directly: there an
       `infer U extends C` keeps its constraint even when a `?` follows. }
     FInExtendsClause: Boolean;
+    { The tokens are the type of an `as` or `satisfies` assertion, whose
+      collector counts every `<<` as two lists. }
+    FAssertion: Boolean;
 
     function TokenAt(const AOffset: Integer): TGocciaToken;
     function TypeAt(const AOffset: Integer): TGocciaTokenType;
+    function HeadFollows(const AIndex: Integer): Boolean;
+    function OpensTwoLists(const AIndex: Integer): Boolean;
     function IsWord(const AOffset: Integer): Boolean;
     function WordIs(const AOffset: Integer; const AText: string): Boolean;
     function BreakBefore(const AOffset: Integer): Boolean;
@@ -199,10 +204,59 @@ begin
     Result := nil;
 end;
 
+{ Whether the head of a generic function type follows the `<<` at AIndex: the
+  type parameters up to the `>` that closes them, a parenthesized parameter
+  list and `=>`, as the parser reads it (ReadsGenericFunctionTypeHead), as far
+  as the tokens tell. A `>>` that closes the type parameters and the type
+  arguments together leaves no parameter list to follow. The look stops at the
+  nesting that the parser's own look is bounded by, so that a run of `<<` is not
+  read again from each. }
+function TTypeReader.HeadFollows(const AIndex: Integer): Boolean;
+const
+  { Two lists for each of the 32 heads the parser reads inside one another,
+    and the two of the `<<` itself. }
+  MAX_ANGLES = 66;
+var
+  Index, Angles, ParametersEnd: Integer;
+begin
+  Result := False;
+  Angles := 2;
+  Index := AIndex + 1;
+  while (Index < FEnd) and (Angles > 1) and (Angles <= MAX_ANGLES) do
+  begin
+    case FTokens[Index].TokenType of
+      gttLess: Inc(Angles);
+      gttLeftShift: Inc(Angles, 2);
+      gttGreater: Dec(Angles);
+      gttRightShift: Dec(Angles, 2);
+      gttUnsignedRightShift: Dec(Angles, 3);
+    end;
+    Inc(Index);
+  end;
+  if (Angles <> 1) or (Index >= FEnd) or
+     (FTokens[Index].TokenType <> gttLeftParen) then
+    Exit;
+  ParametersEnd := GroupEnd(Index);
+  Result := (ParametersEnd < FEnd) and
+    (FTokens[ParametersEnd].TokenType = gttArrow);
+end;
+
+{ Whether the `<<` at AIndex opens two lists, the type arguments of the name
+  before it and the type parameters of a generic function type,
+  `Array<<T>(x: T) => T>`. The type of an assertion counts every `<<` that way.
+  Where the parser read a type it recorded the pair when the head follows
+  (TGocciaTokenList.RecordGroup). The parser reads no type in a declaration it
+  erases whole, such as an alias or an interface, and records nothing there:
+  the tokens say whether a head follows. Any other `<<` is no type syntax, and
+  is left as the token it is. }
+function TTypeReader.OpensTwoLists(const AIndex: Integer): Boolean;
+begin
+  Result := FAssertion or (FTokens.GroupClose(AIndex) >= 0) or
+    HeadFollows(AIndex);
+end;
+
 { A `>>` or `>>>` in a type closes two or three lists, so it reads as `>`.
-  A `<<` opens two, the type arguments of the name before it and the type
-  parameters of a generic function type, `Array<<T>(x: T) => T>`, so it reads
-  as `<`. }
+  A `<<` that OpensTwoLists reads as `<`. }
 function TTypeReader.TypeAt(const AOffset: Integer): TGocciaTokenType;
 var
   Token: TGocciaToken;
@@ -213,7 +267,7 @@ begin
   Result := Token.TokenType;
   if Result in [gttRightShift, gttUnsignedRightShift] then
     Result := gttGreater
-  else if Result = gttLeftShift then
+  else if (Result = gttLeftShift) and OpensTwoLists(FPosition + AOffset) then
     Result := gttLess;
 end;
 
@@ -266,7 +320,12 @@ begin
     Exit;
   Token := FTokens[FPosition];
   case Token.TokenType of
-    gttLeftShift, gttRightShift: Angles := 2;
+    gttLeftShift:
+      if OpensTwoLists(FPosition) then
+        Angles := 2
+      else
+        Angles := 0;
+    gttRightShift: Angles := 2;
     gttUnsignedRightShift: Angles := 3;
   else
     Angles := 0;
@@ -1285,6 +1344,7 @@ end;
 
 function TTypeReader.Read(const ASyntax: TGocciaTypeSyntax): TGocciaTypeRangeArray;
 begin
+  FAssertion := ASyntax = tsType;
   case ASyntax of
     tsAnnotation:
       if (FPosition > 0) and (FTokens[FPosition - 1].TokenType = gttColon) then
