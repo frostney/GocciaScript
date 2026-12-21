@@ -74,7 +74,7 @@ type
   { Where reading is, so a loop can tell whether an iteration moved. }
   TTypeReaderMark = record
     Position: Integer;
-    GreaterUsed: Integer;
+    AnglesUsed: Integer;
     Count: Integer;
     LastEnd: Integer;
   end;
@@ -84,9 +84,9 @@ type
     FTokens: TGocciaTokenList;
     FPosition: Integer;
     FEnd: Integer;
-    { How many `>` of a `>>` or `>>>` token have been read: one closes each
-      type argument or type parameter list. }
-    FGreaterUsed: Integer;
+    { How many angle brackets of a `<<`, `>>` or `>>>` token have been read:
+      each one opens or closes one type argument or type parameter list. }
+    FAnglesUsed: Integer;
     { The end offset of the last token, or `>`, read. }
     FLastEnd: Integer;
     FRanges: TGocciaTypeRangeArray;
@@ -199,7 +199,10 @@ begin
     Result := nil;
 end;
 
-{ A `>>` or `>>>` in a type closes two or three lists, so it reads as `>`. }
+{ A `>>` or `>>>` in a type closes two or three lists, so it reads as `>`.
+  A `<<` opens two, the type arguments of the name before it and the type
+  parameters of a generic function type, `Array<<T>(x: T) => T>`, so it reads
+  as `<`. }
 function TTypeReader.TypeAt(const AOffset: Integer): TGocciaTokenType;
 var
   Token: TGocciaToken;
@@ -209,7 +212,9 @@ begin
     Exit(gttEOF);
   Result := Token.TokenType;
   if Result in [gttRightShift, gttUnsignedRightShift] then
-    Result := gttGreater;
+    Result := gttGreater
+  else if Result = gttLeftShift then
+    Result := gttLess;
 end;
 
 function TTypeReader.IsWord(const AOffset: Integer): Boolean;
@@ -244,7 +249,7 @@ function TTypeReader.CurrentStart: Integer;
 begin
   if AtEnd then
     Exit(FLastEnd);
-  Result := FTokens[FPosition].Span.StartOffset + FGreaterUsed;
+  Result := FTokens[FPosition].Span.StartOffset + FAnglesUsed;
 end;
 
 function TTypeReader.AtEnd: Boolean;
@@ -255,28 +260,28 @@ end;
 procedure TTypeReader.Advance;
 var
   Token: TGocciaToken;
-  Greaters: Integer;
+  Angles: Integer;
 begin
   if AtEnd then
     Exit;
   Token := FTokens[FPosition];
   case Token.TokenType of
-    gttRightShift: Greaters := 2;
-    gttUnsignedRightShift: Greaters := 3;
+    gttLeftShift, gttRightShift: Angles := 2;
+    gttUnsignedRightShift: Angles := 3;
   else
-    Greaters := 0;
+    Angles := 0;
   end;
-  if Greaters = 0 then
+  if Angles = 0 then
   begin
     FLastEnd := Token.Span.EndOffset;
     Inc(FPosition);
     Exit;
   end;
-  Inc(FGreaterUsed);
-  FLastEnd := Token.Span.StartOffset + FGreaterUsed;
-  if FGreaterUsed >= Greaters then
+  Inc(FAnglesUsed);
+  FLastEnd := Token.Span.StartOffset + FAnglesUsed;
+  if FAnglesUsed >= Angles then
   begin
-    FGreaterUsed := 0;
+    FAnglesUsed := 0;
     Inc(FPosition);
   end;
 end;
@@ -337,7 +342,7 @@ begin
         Inc(Depth);
       gttRightParen, gttRightBracket, gttRightBrace, gttGreater,
       gttTemplateTail:
-        if not ((FGreaterUsed = 0) and ClosesSubstitution(FPosition)) then
+        if not ((FAnglesUsed = 0) and ClosesSubstitution(FPosition)) then
         begin
           if Depth = 0 then
             Exit;
@@ -367,7 +372,7 @@ end;
 function TTypeReader.Here: TTypeReaderMark;
 begin
   Result.Position := FPosition;
-  Result.GreaterUsed := FGreaterUsed;
+  Result.AnglesUsed := FAnglesUsed;
   Result.Count := FCount;
   Result.LastEnd := FLastEnd;
 end;
@@ -375,14 +380,14 @@ end;
 function TTypeReader.MovedFrom(const AMark: TTypeReaderMark): Boolean;
 begin
   Result := (FPosition <> AMark.Position) or
-    (FGreaterUsed <> AMark.GreaterUsed);
+    (FAnglesUsed <> AMark.AnglesUsed);
 end;
 
 { Ranges are only ever added after the mark, so going back drops them. }
 procedure TTypeReader.Restore(const AMark: TTypeReaderMark);
 begin
   FPosition := AMark.Position;
-  FGreaterUsed := AMark.GreaterUsed;
+  FAnglesUsed := AMark.AnglesUsed;
   FCount := AMark.Count;
   FLastEnd := AMark.LastEnd;
 end;

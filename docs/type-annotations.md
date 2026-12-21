@@ -234,6 +234,21 @@ type Pair<T>=[T, T];
 
 In an expression `>=`, `>>=` and `>>>=` stay single operators: `a<b>=c` compares `a < b` with `c`. A `>>=` or `>>>=` with more `>` than there are open lists, as in `const xs: Array<number>>=[]`, is a `SyntaxError`.
 
+## A Generic Function Type as the First Type Argument
+
+A type argument list whose first argument is a generic function type starts with two `<`, which the lexer reads as one `<<`. After a type name or an import type on the same line, that `<<` opens both lists, the type arguments and the function type's type parameters, as in TypeScript:
+
+```typescript
+let fns: Array<<T>(x: T) => T> = [];
+const first = (fns: Array<<T>(x: T) => T>): number => fns.length;
+const byName: Map<string, Array<<T>(x: T) => T>> = new Map(); // `>>` closes two lists
+class Box<F extends Array<<T>(x: T) => T>> {}
+```
+
+That holds in every annotation, in a type parameter's constraint or default, and in the type arguments nested in those of an `extends` or `implements` clause (`class A implements I<Array<<T>(x: T) => T>>`). The `<<` opens the two lists only where the head of a generic function type follows it: the type parameters, their `>`, a parenthesized parameter list and `=>`. One such function type may hold another in its parameters, constraints and defaults, to 32 deep.
+
+Any other `<<` in a type is a `SyntaxError`, `"<<" is not valid type syntax`: after a predefined type, a type operator such as `keyof`, a reserved word such as `class`, a literal, a closing bracket or the name of a `typeof` query, on the line after the type name, and where no such head follows, as in `Array<<T>>`. The name of a class or an interface and the names in its `extends` and `implements` lists take their type arguments from a `<` alone, so `class A implements I<<T>(x: T) => T> {}` is rejected, as it is in TypeScript; write `I< <T>(x: T) => T>`. TypeScript reads the `<<` there when a `,` or a line break follows the list, by its rule for the type arguments of a call; GocciaScript does not. The type of an `as` or `satisfies` assertion reads `<<` by [its own rule](#operators-after-as-and-satisfies), and the type arguments of a call or of `new` do not read it ([Angle Brackets and JSX](#angle-brackets-and-jsx)): write `id< <T>(x: T) => T>(value)`.
+
 ## Function and Constructor Return Types on Arrows
 
 An arrow function's return type can be an unparenthesized function, generic function, or constructor (`new` or `abstract new`) type, or a type predicate (`a is ...`, `asserts a is ...`, `this is ...`, `asserts this is ...`) whose target type is one of those, including nested function return types and function types inside a conditional return type's `extends`, `?`, or `:` clauses. Each `=>` that belongs to one of those types stays inside the return type; the arrow function's own `=>` is the one after the complete return type:
