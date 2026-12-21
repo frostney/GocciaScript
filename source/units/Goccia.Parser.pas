@@ -1057,11 +1057,6 @@ const
     gttRightParen, gttRightBracket, gttRightBrace);
 
 const
-  // How many generic function type heads are read one inside the other
-  // (ReadsGenericFunctionTypeHead).
-  MAX_GENERIC_FUNCTION_TYPE_HEAD_NESTING = 32;
-
-const
   SWithStatementNeedsNonStrictMode =
     '''with'' statements require --compat-non-strict-mode';
   SSuggestWithStatementNonStrictMode =
@@ -13571,11 +13566,6 @@ begin
     IsIdentifierNameToken(FTokens[ABracketIndex + 1].TokenType) and
     (FTokens[ABracketIndex + 2].TokenType in [gttColon, gttIn]);
 end;
-
-const
-  LEFT_SHIFT_ANGLE_COUNT = 2;
-  RIGHT_SHIFT_ANGLE_COUNT = 2;
-  UNSIGNED_RIGHT_SHIFT_ANGLE_COUNT = 3;
 
 function TypeAngleOpenCount(const ATokenType: TGocciaTokenType): Integer;
 begin

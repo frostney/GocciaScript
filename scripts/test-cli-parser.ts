@@ -4932,6 +4932,21 @@ console.log("A generic function type as the first type argument...");
     expectOutput("a head in each of 24 nested templates", "",
       typeScript(`let a: ${templateNest(24, ">(x: T) => T>")} | null = null; console.log(a);\n`), "null\n", 20000);
 
+    // goccia:ast reads the ranges of an erased alias again, from its tokens,
+    // and decides each '<<' there once. Heads nested through their parameter
+    // lists, each inside the parameters of the one before, put one '<<' in
+    // every parameter group of the others: a read that scanned the group again
+    // for each of them took 10 s at this depth, and its time grew with the
+    // square of the size, so the timeout is what such a regression fails.
+    const astPath = join(tmp, "nested-parameter-lists.js");
+    const parameterNest = `type F = ${"A<<T>(x: ".repeat(16000)}T${") => T>".repeat(16000)};\n`;
+    writeFileSync(astPath,
+      `import { parse } from "goccia:ast";\n` +
+      `const tree = parse(${JSON.stringify(parameterNest)}, { fileName: "t.ts", expressions: true });\n` +
+      `console.log("parsed", tree.root.children.length);\n`);
+    expectOutput("16,000 heads nested through their parameter lists, read by goccia:ast", "",
+      ["--experimental-ast", astPath], "parsed 1\n", 5000);
+
     // A function's signature skipped under --warning-unsupported-features
     // reads the same lists; the signatures that hold a head are in
     // tests/language/types-as-comments/unsupported-function-annotations/
