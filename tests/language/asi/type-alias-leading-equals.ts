@@ -86,6 +86,15 @@ describe("a type alias whose = starts the next line under ASI", () => {
     expect(ran).toBe(1)
   })
 
+  test("a list inside the type parameters may close directly before a default's =", () => {
+    let ran = 0
+    type Bounded<A extends Array<string>= number[]>
+      = A
+    ran = 1
+
+    expect(ran).toBe(1)
+  })
+
   test("a type argument list in a default may start with a generic function type", () => {
     let ran = 0
     type Maker<A = Array<<U>() => U>>

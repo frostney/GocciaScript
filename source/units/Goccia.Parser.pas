@@ -18158,9 +18158,9 @@ var
   // The head is `type`, the alias's name and an optional type parameter list
   // whose angle brackets pair up, and the '=' continues it only directly
   // after the name or the list. TypeScript's alias takes its '=' there on any
-  // line, so the '=' is not a token the grammar refuses, and ES2026 §12.10.1
-  // Rules of Automatic Semicolon Insertion inserts a semicolon only before
-  // one that is.
+  // line, so the '=' is not a token the grammar refuses, and rule 1 of
+  // ES2026 §12.10.1 Rules of Automatic Semicolon Insertion inserts a
+  // semicolon at a line break only before one that is.
   // Where the answer is False and the type before the '=' is complete, the
   // skip ends before the '=' and the statement it would start is a
   // SyntaxError: `type T = number` and then `= 5`. A type parameter's default
@@ -18169,16 +18169,26 @@ var
   function AssignContinuesAliasHead: Boolean;
   var
     HeadIndex, NameIndex, AngleDepth: Integer;
-    BeforeSkip: TGocciaToken;
+
+    function IsUnescapedTypeKeywordAt(const AIndex: Integer): Boolean;
+    var
+      Token: TGocciaToken;
+    begin
+      Token := FTokens[AIndex];
+      Result := (Token.TokenType = gttIdentifier) and
+        (Token.Lexeme = KEYWORD_TYPE) and not Token.ContainsEscape;
+    end;
+
   begin
     Result := False;
     if (Peek.TokenType <> gttAssign) or (StartIndex < 1) then
       Exit;
     NameIndex := FCurrent - 1;
     // Step back over the type parameter list. Inside one, angle brackets
-    // pair up, counted as the forward scanners count them: `>>` and `>>>`
-    // close two and three lists, and `<<` opens two, as it does where a type
-    // argument list starts with a generic function type (`X<<U>() => U>`).
+    // pair up, counted by TypeAngleCloseCount and TypeAngleOpenCount: `>>`
+    // and `>>>` close two and three lists, `>=` closes one before a default's
+    // `=`, and `<<` opens two, as it does where a type argument list starts
+    // with a generic function type (`X<<U>() => U>`).
     if FTokens[NameIndex].TokenType in [gttGreater, gttRightShift,
          gttUnsignedRightShift] then
     begin
@@ -18194,13 +18204,14 @@ var
         Exit;
     end;
     // The head's `type` is the token before the skip. After `declare` it is
-    // the skip's first token instead.
-    BeforeSkip := FTokens[StartIndex - 1];
-    if (BeforeSkip.TokenType = gttIdentifier) and
-       (BeforeSkip.Lexeme = KEYWORD_TYPE) and not BeforeSkip.ContainsEscape then
+    // the skip's first token instead. A skip with `type` in neither place is
+    // no alias's, whatever sent it here.
+    if IsUnescapedTypeKeywordAt(StartIndex - 1) then
       HeadIndex := StartIndex - 1
+    else if IsUnescapedTypeKeywordAt(StartIndex) then
+      HeadIndex := StartIndex
     else
-      HeadIndex := StartIndex;
+      Exit;
     Result := (NameIndex = HeadIndex + 1) and
       IsIdentifierNameToken(FTokens[NameIndex].TokenType);
   end;
