@@ -1,7 +1,8 @@
 // typeof in an inlined callee whose code has no string of the result (the optimizing tier stores the atom itself)
 // when the operand's kind is known there: ints, doubles and booleans; operands of unknown kind (array elements
 // of mixed kinds, properties) keep the baseline's typeof; a loop whose operand changes kind after it was
-// optimized; and the equality helper shape hash tables use, whose typeof results meet in != and switch
+// optimized; the equality helper shape hash tables use, whose typeof results meet in != and switch; and a
+// register that held an object of a known shape and then the atom (its property read checks the receiver again)
 let bad = 0;
 function check(what, got, want) { if (!Object.is(got, want)) { bad++; console.log('FAIL', what, got, want); } }
 
@@ -31,6 +32,15 @@ function changes(n) {
   }
   return s.slice(-6);
 }
+function reuse(o, n) {
+  let r = o;
+  const s = r.x;
+  if (n & 1) r = typeof n;
+  const v = r.x;
+  return s + (v === undefined ? 10 : v);
+}
+function reused(n, o) { let s = 0; for (let i = 0; i < n; i++) s += reuse(o, i); return s; }
+const reuseObj = { x: 1, y: 2 };
 const nums = []; for (let i = 0; i < 2000; i++) nums.push(i);
 const mixed = nums.slice(); mixed[1500] = 'x'; mixed[1600] = true; mixed[1700] = {}; mixed[1800] = undefined; mixed[1999] = 'end';
 const objs = []; for (let i = 0; i < 2000; i++) objs.push({ v: i % 5 === 0 ? 's' + i : i });
@@ -38,9 +48,10 @@ const cases = [
   ['ints', () => ints(2000)], ['dbls', () => dbls(2000)], ['bools', () => bools(2000)],
   ['mixedSame', () => mixedSame(2000)], ['boolLen', () => boolLen(2000)], ['lastKinds', () => lastKinds(2000)], ['elems', () => elems(mixed)], ['elemCount', () => elemCount(mixed)],
   ['props', () => props(objs)], ['eqs int', () => eqs(2000, 17)], ['eqs str', () => eqs(2000, '17')],
-  ['changes', () => changes(2000)],
+  ['changes', () => changes(2000)], ['reused', () => reused(2000, reuseObj)],
 ];
 const want = { ints: 2000, dbls: 2000, bools: 2000, mixedSame: 0, boolLen: 14000, lastKinds: 'numbernumberboolean',
-  elems: 'string', elemCount: 1995, props: 400, 'eqs int': 11993, 'eqs str': 11992, changes: 'nnsobn' };
+  elems: 'string', elemCount: 1995, props: 400, 'eqs int': 11993, 'eqs str': 11992, changes: 'nnsobn',
+  reused: 1000 * 2 + 1000 * 11 };
 for (let r = 0; r < 20; r++) for (const [name, f] of cases) check(name + ' ' + r, f(), want[name]);
 console.log(bad === 0 ? 'ok' : 'FAILED ' + bad);

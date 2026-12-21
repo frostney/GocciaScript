@@ -262,4 +262,17 @@ function boxesWant(bs) {
 check("box warm", sumBoxes(bs), boxesWant(bs));
 bs[100] = new Box("x");
 check("box string", sumBoxes(bs), boxesWant(bs));
+// a ?. or ?? test on an object the loop makes: the test reads the object itself, so it stays allocated
+function nullishTests(n) {
+  let s = 0;
+  for (let i = 0; i < n; i++) {
+    const v = { x: i, y: 1 };
+    s += (v?.x ?? 0) + v.y;
+    const w = v ?? { x: -1000000, y: 0 };
+    s += w.x;
+  }
+  return s;
+}
+function nullishWant(n) { return 2 * (n * (n - 1) / 2) + n; }
+for (let k = 0; k < 200; k++) check("nullish", nullishTests(3000), nullishWant(3000));
 console.log(bad === 0 ? "ok" : "FAILED " + bad);

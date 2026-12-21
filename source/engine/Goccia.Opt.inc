@@ -684,7 +684,7 @@ begin
     opMov, opLoadK, opLoadI, opLoadUndef, opLoadNull, opLoadTrue, opLoadFalse, opLoadHole,
     opAdd, opSub, opMul, opDiv, opMod, opBitAnd, opBitOr, opBitXor, opShl, opShr, opUShr,
     opAddI, opSubI, opIncI, opBitAndI, opBitOrI, opBitXorI, opShlI, opShrI, opUShrI,
-    opNeg, opBitNot, opNot, opToNum, opToNumeric,
+    opNeg, opBitNot, opNot, opToNum, opToNumeric, opTypeof,
     opEq, opNe, opSEq, opSNe, opLt, opLe, opGt, opGe, opGetElem, opGetProp, opGetLength, opGetGlobal,
     opCall, opGetMethod, opGetUpv, opNewObj: Result := OA(I);   { (GetMethod: A + 1 too, its this) }
   else Result := -1;
@@ -10260,6 +10260,9 @@ var
       case OB[B].TermTest of
         otbTruthyTag, otbTpl:
           if In_(OB[B].TermX) then begin BadR(OB[B].TermX, 'test'); Exit; end;
+        otbTagEq:
+          { a ?. / ?? / default-value test reads the object's tag }
+          if In_(OB[B].TermX) then begin BadR(OB[B].TermX, 'nullish'); Exit; end;
         otbTagCmp:
           begin
             if (OB[B].TermX < 0) and In_(-1 - OB[B].TermX) then begin BadR(-1 - OB[B].TermX, 'cmp'); Exit; end;
