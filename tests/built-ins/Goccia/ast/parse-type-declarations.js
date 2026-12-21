@@ -308,44 +308,31 @@ describe("ast.parse type-level declarations", () => {
   const ambientWithoutBody = (head, options) => () =>
     parse(head + "\nconst value = 1;\n{ run(); }\n", { fileName: "types.ts", ...options });
 
-  test("an ambient class with no body is a SyntaxError", () => {
-    for (const options of [{}, { expressions: true }]) {
-      expect(ambientWithoutBody("declare class Shape", options)).toThrow(SyntaxError);
-      expect(ambientWithoutBody("declare class Shape", options)).toThrow('Expected "{" before class body (2:1)');
-    }
-  });
+  const ambientWithoutBodyCases = [
+    ["an ambient class", "declare class Shape", 'Expected "{" before class body (2:1)'],
+    [
+      "an ambient class after its implements list",
+      "declare class Shape implements Named",
+      'Expected "," or "{" after implemented interface (2:1)',
+    ],
+    ["an ambient const enum", "declare const enum Size", 'Expected "{" after enum name (2:1)'],
+    ["an ambient namespace with a dotted name", "declare namespace Shapes.Solids", 'Expected "{" after namespace name (2:1)'],
+    ["an ambient module named by an identifier", "declare module Shapes", 'Expected "{" after module name (2:1)'],
+    ["an ambient module named by a string", 'declare module "shapes"', 'Expected "{" or ";" after module name (2:1)'],
+  ];
+  const ambientWithoutBodyViews = [
+    ["statements", {}],
+    ["expressions", { expressions: true }],
+  ];
 
-  test("an ambient class with no body after its implements list is a SyntaxError", () => {
-    for (const options of [{}, { expressions: true }]) {
-      expect(ambientWithoutBody("declare class Shape implements Named", options)).toThrow(SyntaxError);
-      expect(ambientWithoutBody("declare class Shape implements Named", options)).toThrow(
-        'Expected "," or "{" after implemented interface (2:1)',
-      );
+  for (const [form, head, message] of ambientWithoutBodyCases) {
+    for (const [view, options] of ambientWithoutBodyViews) {
+      test(`${form} with no body before the next line is a SyntaxError (${view} view)`, () => {
+        expect(ambientWithoutBody(head, options)).toThrow(SyntaxError);
+        expect(ambientWithoutBody(head, options)).toThrow(message);
+      });
     }
-  });
-
-  test("an ambient enum with no body is a SyntaxError", () => {
-    for (const options of [{}, { expressions: true }]) {
-      expect(ambientWithoutBody("declare const enum Size", options)).toThrow(SyntaxError);
-      expect(ambientWithoutBody("declare const enum Size", options)).toThrow('Expected "{" after enum name (2:1)');
-    }
-  });
-
-  test("an ambient namespace or module named by an identifier with no body is a SyntaxError", () => {
-    for (const options of [{}, { expressions: true }]) {
-      expect(ambientWithoutBody("declare namespace Shapes.Solids", options)).toThrow(SyntaxError);
-      expect(ambientWithoutBody("declare namespace Shapes.Solids", options)).toThrow('Expected "{" after namespace name (2:1)');
-      expect(ambientWithoutBody("declare module Shapes", options)).toThrow(SyntaxError);
-      expect(ambientWithoutBody("declare module Shapes", options)).toThrow('Expected "{" after module name (2:1)');
-    }
-  });
-
-  test("an ambient module named by a string needs its body or a semicolon before the next line", () => {
-    for (const options of [{}, { expressions: true }]) {
-      expect(ambientWithoutBody('declare module "shapes"', options)).toThrow(SyntaxError);
-      expect(ambientWithoutBody('declare module "shapes"', options)).toThrow('Expected "{" or ";" after module name (2:1)');
-    }
-  });
+  }
 
   test("a type-level node has no children and withholds its names", () => {
     const [alias] = parse("type Point = { x: number, y: number };\n").root.children;
