@@ -41,7 +41,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@6e4934603e875a33f18411966f601a89c1770c04 # main at fpc-toolchain#42, ahead of v1
+        uses: frostney/fpc-toolchain@615e0f1dade0e24941271a1f57115b6b2caad5e2 # tag 3.3.1-b14 (fpc-toolchain#48), ahead of v1
 
       - name: Check formatting
         run: ./format.pas --check
@@ -97,7 +97,7 @@ jobs:
           git show "$GITHUB_SHA:toolchain.lock" > toolchain.lock
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@6e4934603e875a33f18411966f601a89c1770c04 # main at fpc-toolchain#42, ahead of v1
+        uses: frostney/fpc-toolchain@615e0f1dade0e24941271a1f57115b6b2caad5e2 # tag 3.3.1-b14 (fpc-toolchain#48), ahead of v1
 
       - name: Build benchmark runner and GocciaRunner (main base)
         # The PR base may predate the GocciaScriptLoader -> GocciaRunner rename.
@@ -148,7 +148,7 @@ jobs:
           chmod +x "$RUNNER_TEMP/layout/ld.bfd"
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@6e4934603e875a33f18411966f601a89c1770c04 # main at fpc-toolchain#42, ahead of v1
+        uses: frostney/fpc-toolchain@615e0f1dade0e24941271a1f57115b6b2caad5e2 # tag 3.3.1-b14 (fpc-toolchain#48), ahead of v1
 
       - name: Build benchmark runner
         run: ./build.pas --prod benchmarkrunner
@@ -190,7 +190,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@6e4934603e875a33f18411966f601a89c1770c04 # main at fpc-toolchain#42, ahead of v1
+        uses: frostney/fpc-toolchain@615e0f1dade0e24941271a1f57115b6b2caad5e2 # tag 3.3.1-b14 (fpc-toolchain#48), ahead of v1
 
       - name: Build the fault-injection applications
         env:
@@ -254,7 +254,7 @@ jobs:
 
       - name: Install FPC
         if: steps.scope.outputs.run == 'true'
-        uses: frostney/fpc-toolchain@6e4934603e875a33f18411966f601a89c1770c04 # main at fpc-toolchain#42, ahead of v1
+        uses: frostney/fpc-toolchain@615e0f1dade0e24941271a1f57115b6b2caad5e2 # tag 3.3.1-b14 (fpc-toolchain#48), ahead of v1
         with:
           targets: i386-win32
 
@@ -333,6 +333,17 @@ jobs:
           bun run scripts/check-runtime-suggestions.ts --self-test
           bun run scripts/check-runtime-suggestions.ts
 
+      - name: Check that every threadvar an engine image restores is registered
+        # scripts/generate-thread-state.ts writes each unit's <Unit>.ThreadState.inc (Goccia.ThreadState, ADR 0274);
+        # --check fails on a stale or missing one, so a new threadvar is registered or marked thread-owned
+        run: |
+          bun run scripts/generate-thread-state.ts --self-test
+          bun run scripts/generate-thread-state.ts --check
+
+      - name: Check that the Windows manifest resource matches its generator
+        # every program that links FileUtils embeds source/shared/WindowsManifest.res, the longPathAware manifest (#2904)
+        run: node scripts/generate-windows-manifest.js --check
+
       - name: Check parallel CI compilation
         run: python3 .github/scripts/test-compile-programs.py
 
@@ -391,14 +402,15 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC with the wasm32-wasip1 units
-        uses: frostney/fpc-toolchain@6e4934603e875a33f18411966f601a89c1770c04 # main at fpc-toolchain#42, ahead of v1
+        uses: frostney/fpc-toolchain@615e0f1dade0e24941271a1f57115b6b2caad5e2 # tag 3.3.1-b14 (fpc-toolchain#48), ahead of v1
         with:
           targets: wasm32-wasip1
 
       - name: Set up Node.js
         uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with:
-          node-version: 24
+          # Native WebAssembly exceptions (exnref / try_table) are enabled by default in Node.js 24.15+ / 25+
+          node-version: '>=24.15.0 <25'
           package-manager-cache: false
 
       # ICU linked into the modules, and its data (docs/webassembly.md#icu): built from pinned sources by
@@ -426,12 +438,34 @@ jobs:
           path: build/wasm-icu
           key: ${{ steps.wasm-icu.outputs.cache-primary-key }}
 
+      - name: Restore Binaryen (wasm-opt)
+        id: binaryen
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5
+        with:
+          path: build/binaryen
+          key: binaryen-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/install-binaryen.sh') }}
+
+      - name: Install Binaryen (wasm-opt)
+        if: steps.binaryen.outputs.cache-hit != 'true'
+        run: bash scripts/install-binaryen.sh build/binaryen
+
+      - name: Save Binaryen (wasm-opt)
+        if: steps.binaryen.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5
+        with:
+          path: build/binaryen
+          key: ${{ steps.binaryen.outputs.cache-primary-key }}
+
       - name: Build GocciaRunner and GocciaTestRunner for wasm32-wasip1
         env:
           FPC_TARGET_CPU: wasm32
           FPC_TARGET_OS: wasip1
           GOCCIA_WASM_ICU: build/wasm-icu
-        run: ./build.pas --prod runner testrunner
+          GOCCIA_WASM_OPT: '1'
+        run: |
+          export PATH="$GITHUB_WORKSPACE/build/binaryen/bin:$PATH"
+          ./build.pas --prod runner testrunner
 
       - name: Check the modules' imports, timeout and Intl
         if: matrix.shard == 1
@@ -461,7 +495,7 @@ jobs:
           cp ../build/GocciaRunner "$modules/GocciaRunner.wasm"
           cp ../build/GocciaTestRunner "$modules/GocciaTestRunner.wasm"
           GOCCIA_WASM_MODULES="$modules" GOCCIA_WASM_ICU_DATA="$(ls "$GITHUB_WORKSPACE"/build/wasm-icu/icudt*l.dat)" \
-            bun test src/__tests__/wasm-runner.test.ts
+            bun test src/__tests__/wasm-runner.test.ts src/__tests__/examples.test.ts
 
   test:
     needs: build
@@ -580,21 +614,12 @@ jobs:
       - name: Add hosts-file-only names
         run: .github/scripts/add-hosts-file-fixtures.sh
 
+      # Each program runs with an empty temp folder of its own and fails the
+      # step when it leaves anything there (scripts/run-unit-tests.sh).
       - name: Run Pascal unit tests
         env:
           GOCCIA_HOSTS_FILE_FIXTURE: goccia-hosts-file.test
-        run: |
-          found=0
-          for test_bin in build/*.Test build/*.Test.exe; do
-            if [ -f "$test_bin" ]; then
-              found=1
-              "$test_bin"
-            fi
-          done
-          if [ "$found" -eq 0 ]; then
-            echo "::error::No Pascal unit test binaries found"
-            exit 1
-          fi
+        run: bash scripts/run-unit-tests.sh
 
   benchmark:
     # `needs` keeps build-main ordered before this job, but its failure must not
@@ -884,41 +909,12 @@ jobs:
           if-no-files-found: ignore
           path: awfy-report.json
 
-  jetstream-plan:
+  # Runs all six pinned JetStream workloads on one runner so every workload in
+  # a PR report shares the same CPU model and machine class.
+  jetstream-report:
+    needs: [build, build-main]
     runs-on: ubuntu-latest
-    outputs:
-      matrix: ${{ steps.workloads.outputs.matrix }}
-      node-version: ${{ steps.node.outputs.version }}
-    steps:
-      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
-        with:
-          persist-credentials: false
-
-      - name: Check JetStream driver helpers
-        run: node scripts/test-jetstream-driver.js
-
-      # One Node.js reference for every shard of the run: jetstream-report
-      # refuses to merge shards that measured different builds (#2580).
-      - name: Resolve the Node.js reference
-        id: node
-        run: |
-          version="$(bash ./.github/scripts/install-node-reference.sh resolve)"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-
-      - name: Read JetStream workload matrix
-        id: workloads
-        run: |
-          matrix="$(node -e "const m = require('./perf/jetstream/manifest.json'); process.stdout.write(JSON.stringify({ include: m.ciReport.benchmarks.map(workload => ({ workload })) }))")"
-          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
-
-  jetstream-workload:
-    name: jetstream-workload (${{ matrix.workload }})
-    needs: [build, build-main, jetstream-plan]
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.jetstream-plan.outputs.matrix) }}
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash
@@ -928,10 +924,11 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Install the Node.js reference
-        env:
-          NODE_REFERENCE: ${{ needs.jetstream-plan.outputs.node-version }}
-        run: bash ./.github/scripts/install-node-reference.sh install "$NODE_REFERENCE"
+      - name: Set up latest Node.js reference
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: current
+          package-manager-cache: false
 
       - name: Install QuickJS
         run: bash ./.github/scripts/install-quickjs.sh
@@ -985,73 +982,27 @@ jobs:
             /workloads/sync-fs/sync-file-system.js
             /workloads/lazy-collections/lazy-collections.js
 
-      - name: Run JetStream workload report
-        env:
-          WORKLOAD: ${{ matrix.workload }}
+      - name: Check JetStream driver helpers
+        run: node scripts/test-jetstream-driver.js
+
+      - name: Run JetStream report
         run: |
           node scripts/jetstream-ci-report.js \
             --jetstream-dir jetstream-suite \
-            --benchmark "$WORKLOAD" \
             --goccia-baseline build-main/GocciaRunner \
             --goccia-candidate build/GocciaRunner \
             --goccia-baseline-commit "${{ github.event.pull_request.base.sha }}" \
             --goccia-candidate-commit "${{ github.sha }}" \
-            --output "jetstream-report-$WORKLOAD.json"
-
-      - name: Upload JetStream workload report
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: jetstream-report-${{ matrix.workload }}
-          retention-days: 7
-          if-no-files-found: ignore
-          path: jetstream-report-${{ matrix.workload }}.json
-
-  jetstream-report:
-    needs: jetstream-workload
-    # Runs when a shard failed, so a missing shard still fails this job, but
-    # not when a newer push cancelled the run.
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Download JetStream workload reports
-        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
-        with:
-          pattern: jetstream-report-*
-          path: jetstream-reports
-          merge-multiple: true
-
-      - name: Merge JetStream report
-        id: jetstream-merge
-        continue-on-error: true
-        # nullglob: with no workload reports, the script gets no paths and names
-        # every missing workload instead of failing on the literal pattern.
-        run: |
-          shopt -s nullglob
-          node scripts/jetstream-merge-reports.js \
-            --output jetstream-report.json \
-            jetstream-reports/*.json
+            --output jetstream-report.json
 
       - name: Upload JetStream report
-        if: always() && hashFiles('jetstream-report.json') != ''
+        if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: jetstream-report
           retention-days: 7
+          if-no-files-found: ignore
           path: jetstream-report.json
-
-      - name: Fail when JetStream validation failed
-        if: steps.jetstream-merge.outcome == 'failure'
-        run: exit 1
 
   web-tooling-plan:
     runs-on: ubuntu-latest
@@ -1204,7 +1155,9 @@ jobs:
           # no longer the testing-API oracle — see the vitest pin below.
           bun-version: 1.3.14
 
-      - name: Set up Node for the pinned Vitest oracle
+      - name: Set up Node for CLI checks
+        # Used by the pinned Vitest oracle (test-cli-differential.ts) and by
+        # test-regenerate-json5-tests.ts (Node 24 provides module.registerHooks).
         uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with:
           node-version: 24
@@ -1232,8 +1185,8 @@ jobs:
       - name: Make binaries executable
         run: chmod +x build/*
 
-      # test-cli-ffi-callback-slots.ts calls into the FFI fixture library, the
-      # same one the test job builds.
+      # test-cli-ffi-callback-slots.ts and test-cli-permissions.ts load the FFI
+      # fixture library, the same one the test job builds.
       - name: Build FFI fixture library
         run: ./fixtures/ffi/build.sh
 

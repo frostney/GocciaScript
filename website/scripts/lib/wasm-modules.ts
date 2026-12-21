@@ -1,11 +1,29 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { copyFile, mkdir, readdir, readFile, rm } from "node:fs/promises";
+import {
+  copyFile,
+  mkdir,
+  readdir,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import path from "node:path";
-import { gzipSync } from "node:zlib";
+import { promisify } from "node:util";
+import { brotliCompress, constants, gzipSync } from "node:zlib";
 
+import { encodeEnginePathSegment } from "../../src/lib/engine-compression.mjs";
 import type { VendorWasmModules } from "../../src/lib/vendor-manifest";
 import { WASI_IMPORTS } from "../../src/lib/wasi-shim";
+
+const brotliCompressAsync = promisify(brotliCompress);
+
+/** Suffix for precompressed brotli-11 siblings served when `Accept-Encoding`
+ *  allows `br`. */
+export const BROTLI_FILE_SUFFIX = ".br";
+
+/** Brotli quality level used for build-time precompression (maximum = 11). */
+export const BROTLI_QUALITY = constants.BROTLI_MAX_QUALITY;
 
 /** The two modules a `wasm32-wasip1` release archive holds
  *  (`.github/scripts/package-release-archive.sh`). */
@@ -22,8 +40,9 @@ export const ICU_DATA_DIRECTORY = "icu";
 const ICU_DATA_FILE = /^icudt\d+l\.dat$/;
 
 /** How a tag's modules are staged. A cached manifest entry staged another
- *  way (before ICU's data was staged) is staged again. */
-export const WASM_STAGING_REVISION = 2;
+ *  way (e.g. before ICU data or brotli-11 `.br` siblings were staged) is
+ *  staged again. */
+export const WASM_STAGING_REVISION = 3;
 
 /** The URL path the staged modules are served under: `public/engines/` in
  *  the website, so `/engines/<tag>/<sha256 prefix>/<module>`. */
@@ -96,8 +115,8 @@ export function wasmModuleUrls(
   tag: string,
   archiveSha256: string,
   icuDataFile?: string,
-): Omit<VendorWasmModules, "gzipBytes"> {
-  const dir = `${ENGINES_URL_PREFIX}/${encodeURIComponent(tag)}/${archiveSha256.slice(0, DIGEST_DIRECTORY_LENGTH)}`;
+): Omit<VendorWasmModules, "brotliBytes" | "gzipBytes"> {
+  const dir = `${ENGINES_URL_PREFIX}/${encodeEnginePathSegment(tag)}/${archiveSha256.slice(0, DIGEST_DIRECTORY_LENGTH)}`;
   return {
     loader: `${dir}/${WASM_MODULE_FILES.loader}`,
     testRunner: `${dir}/${WASM_MODULE_FILES.testRunner}`,
@@ -132,24 +151,43 @@ export function publicFileForUrl(publicDir: string, url: string): string {
   );
 }
 
-/** Whether both modules of `modules`, and ICU's data when it names it, are
- *  staged under `publicDir`. */
+/** The precompressed brotli-11 sibling file under `publicDir` for `url`. */
+export function brotliFileForUrl(publicDir: string, url: string): string {
+  return `${publicFileForUrl(publicDir, url)}${BROTLI_FILE_SUFFIX}`;
+}
+
+/** Whether both modules of `modules`, ICU's data when named, and each file's
+ *  precompressed `.br` sibling are staged under `publicDir`. */
 export function wasmModulesStaged(
   publicDir: string,
   modules: Pick<VendorWasmModules, "loader" | "testRunner" | "icuData">,
 ): boolean {
-  return (
-    existsSync(publicFileForUrl(publicDir, modules.loader)) &&
-    existsSync(publicFileForUrl(publicDir, modules.testRunner)) &&
-    (modules.icuData === undefined ||
-      existsSync(publicFileForUrl(publicDir, modules.icuData)))
+  const urls = [
+    modules.loader,
+    modules.testRunner,
+    ...(modules.icuData !== undefined ? [modules.icuData] : []),
+  ];
+  return urls.every(
+    (url) =>
+      existsSync(publicFileForUrl(publicDir, url)) &&
+      existsSync(brotliFileForUrl(publicDir, url)),
   );
 }
 
+async function compressBrotli11(raw: Uint8Array): Promise<Buffer> {
+  return await brotliCompressAsync(raw, {
+    params: {
+      [constants.BROTLI_PARAM_QUALITY]: BROTLI_QUALITY,
+      [constants.BROTLI_PARAM_SIZE_HINT]: raw.length,
+    },
+  });
+}
+
 /** Copy the two modules, and ICU's data file when the archive has one, out
- *  of an extracted archive into `publicDir/engines/<tag>/<digest>/`,
- *  replacing whatever that tag had staged before. Throws when either module
- *  is missing or is not a WebAssembly module. */
+ *  of an extracted archive into `publicDir/engines/<tag>/<digest>/`, write a
+ *  brotli quality-11 `.br` sibling beside each file, and replace whatever that
+ *  tag had staged before. Throws when either module is missing or is not a
+ *  WebAssembly module. */
 export async function stageWasmModules(options: {
   archiveRoot: string;
   tag: string;
@@ -157,7 +195,14 @@ export async function stageWasmModules(options: {
   publicDir: string;
 }): Promise<VendorWasmModules> {
   const { archiveRoot, tag, archiveSha256, publicDir } = options;
-  for (const file of Object.values(WASM_MODULE_FILES)) {
+  const rawByKind: Record<keyof typeof WASM_MODULE_FILES, Buffer> = {
+    loader: Buffer.alloc(0),
+    testRunner: Buffer.alloc(0),
+  };
+  for (const [kind, file] of Object.entries(WASM_MODULE_FILES) as [
+    keyof typeof WASM_MODULE_FILES,
+    string,
+  ][]) {
     const source = path.join(archiveRoot, file);
     if (!existsSync(source)) {
       throw new Error(`the wasm32-wasip1 archive of ${tag} has no ${file}`);
@@ -167,37 +212,70 @@ export async function stageWasmModules(options: {
       throw new Error(`${file} in the archive of ${tag} is not a wasm module`);
     }
     checkWasmImports(bytes, `${file} in the archive of ${tag}`);
+    rawByKind[kind] = bytes;
   }
   const icuDataFile = await findIcuDataFile(archiveRoot);
   const urls = wasmModuleUrls(tag, archiveSha256, icuDataFile);
+  const brotliBytes: NonNullable<VendorWasmModules["brotliBytes"]> = {
+    loader: 0,
+    testRunner: 0,
+  };
   const gzipBytes: NonNullable<VendorWasmModules["gzipBytes"]> = {
     loader: 0,
     testRunner: 0,
   };
-  await rm(path.join(publicDir, "engines", tag), {
+  const tagDir = path.join(publicDir, "engines", tag);
+  await rm(tagDir, {
     recursive: true,
     force: true,
   });
-  for (const [kind, file] of Object.entries(WASM_MODULE_FILES) as [
-    keyof typeof WASM_MODULE_FILES,
-    string,
-  ][]) {
-    const dest = publicFileForUrl(publicDir, urls[kind]);
-    await mkdir(path.dirname(dest), { recursive: true });
-    await copyFile(path.join(archiveRoot, file), dest);
-    // About what a browser downloads: the host compresses wasm in transit.
-    gzipBytes[kind] = gzipSync(await readFile(dest)).length;
-  }
+
+  const entries: {
+    key: "loader" | "testRunner" | "icuData";
+    sourcePath: string;
+    destUrl: string;
+    raw?: Buffer;
+  }[] = [
+    {
+      key: "loader",
+      sourcePath: path.join(archiveRoot, WASM_MODULE_FILES.loader),
+      destUrl: urls.loader,
+      raw: rawByKind.loader,
+    },
+    {
+      key: "testRunner",
+      sourcePath: path.join(archiveRoot, WASM_MODULE_FILES.testRunner),
+      destUrl: urls.testRunner,
+      raw: rawByKind.testRunner,
+    },
+  ];
   if (icuDataFile && urls.icuData) {
-    const dest = publicFileForUrl(publicDir, urls.icuData);
-    await mkdir(path.dirname(dest), { recursive: true });
-    await copyFile(
-      path.join(archiveRoot, ICU_DATA_DIRECTORY, icuDataFile),
-      dest,
-    );
-    gzipBytes.icuData = gzipSync(await readFile(dest)).length;
+    entries.push({
+      key: "icuData",
+      sourcePath: path.join(archiveRoot, ICU_DATA_DIRECTORY, icuDataFile),
+      destUrl: urls.icuData,
+    });
   }
-  return { ...urls, gzipBytes };
+
+  try {
+    await Promise.all(
+      entries.map(async (item) => {
+        const dest = publicFileForUrl(publicDir, item.destUrl);
+        await mkdir(path.dirname(dest), { recursive: true });
+        await copyFile(item.sourcePath, dest);
+        const raw = item.raw ?? (await readFile(dest));
+        const compressed = await compressBrotli11(raw);
+        await writeFile(brotliFileForUrl(publicDir, item.destUrl), compressed);
+        brotliBytes[item.key] = compressed.length;
+        gzipBytes[item.key] = gzipSync(raw).length;
+      }),
+    );
+  } catch (err) {
+    await rm(tagDir, { recursive: true, force: true });
+    throw err;
+  }
+
+  return { ...urls, brotliBytes, gzipBytes };
 }
 
 /** Remove every staged tag directory under `publicDir/engines/` that is not

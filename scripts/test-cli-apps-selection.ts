@@ -22,6 +22,7 @@
 import { resolve } from "path";
 import { clean, mkdtemp } from "./test-cli/tmpdir";
 import { parseSectionArgs, SectionRunner, type SectionOptions } from "./test-cli/sections";
+import { spawnSync } from "./test-cli/spawn";
 
 const failures: string[] = [];
 const check = (label: string, ok: boolean, detail: string): void => {
@@ -79,7 +80,7 @@ const NAMES = ["Stdin policy: piped...", "Stdin policy: closed...", "Bundler: co
   const noMatch = "no section is named this";
   const cwd = mkdtemp("goccia-apps-selection-");
   const run = (args: string[]) => {
-    const proc = Bun.spawnSync([process.execPath, "run", script, ...args], { cwd, stdout: "pipe", stderr: "pipe" });
+    const proc = spawnSync([process.execPath, "run", script, ...args], { cwd, stdout: "pipe", stderr: "pipe" });
     return { exitCode: proc.exitCode, stdout: proc.stdout.toString(), stderr: proc.stderr.toString() };
   };
   try {

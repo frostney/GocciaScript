@@ -119,4 +119,42 @@ describe("Atomics.compareExchange", () => {
 
     expect(() => Atomics.compareExchange(u8, 0, 0, 1)).toThrow(TypeError);
   });
+
+  test("handles garbage collection during index conversion on a BigInt64Array", () => {
+    // The gc() before `ta` puts it at the start of the nursery. The gc() in valueOf moves it, and the array made
+    // next takes its old place, so a pointer kept across the conversion reads the other element kind.
+    const sab = new SharedArrayBuffer(16);
+    const index = {
+      valueOf() {
+        Goccia.gc();
+        new Int32Array(sab);
+        return 0;
+      },
+    };
+    Goccia.gc();
+    const ta = new BigInt64Array(sab);
+    ta[0] = 10n;
+
+    expect(Atomics.compareExchange(ta, index, 10n, 20n)).toBe(10n);
+    expect(ta[0]).toBe(20n);
+  });
+
+  test("handles garbage collection during index conversion on an Int32Array", () => {
+    // The gc() before `ta` puts it at the start of the nursery. The gc() in valueOf moves it, and the array made
+    // next takes its old place, so a pointer kept across the conversion reads the other element kind.
+    const sab = new SharedArrayBuffer(16);
+    const index = {
+      valueOf() {
+        Goccia.gc();
+        new BigInt64Array(sab);
+        return 0;
+      },
+    };
+    Goccia.gc();
+    const ta = new Int32Array(sab);
+    ta[0] = 10;
+
+    expect(Atomics.compareExchange(ta, index, 10, 20)).toBe(10);
+    expect(ta[0]).toBe(20);
+  });
 });

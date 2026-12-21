@@ -1,5 +1,8 @@
 /*---
-description: A non-callable callee and a nullish property base are reported with Node's message text, naming the callee as written
+description: >
+  A non-callable callee and a nullish property base are reported with Node's
+  message text, naming the callee as written.
+  This file holds U+FFFF and U+FFFE as raw UTF-8 bytes, not as escapes.
 esid: sec-function-calls-runtime-semantics-evaluation
 ---*/
 
@@ -86,6 +89,34 @@ describe("non-callable callee messages", () => {
     const obj = {};
     const s = Symbol("missing");
     expect(messageOf(() => obj[s]`text`)).toBe("obj[s] is not a function");
+  });
+
+  test("preserves raw U+FFFF in a computed member callee message", () => {
+    const o = {};
+    expect(messageOf(() => o["￿"]())).toBe(
+      `o["${String.fromCharCode(0xffff)}"] is not a function`,
+    );
+  });
+
+  test("preserves raw U+FFFE in a computed member callee message", () => {
+    const o = {};
+    expect(messageOf(() => o["￾"]())).toBe(
+      `o["${String.fromCharCode(0xfffe)}"] is not a function`,
+    );
+  });
+
+  test("preserves raw U+FFFF in a non-constructor callee message", () => {
+    const o = {};
+    expect(messageOf(() => new o["￿"]())).toBe(
+      `o["${String.fromCharCode(0xffff)}"] is not a constructor`,
+    );
+  });
+
+  test("preserves accented and astral characters in a computed member callee message", () => {
+    const o = {};
+    expect(messageOf(() => o["é😀"]())).toBe(
+      `o["é😀"] is not a function`,
+    );
   });
 });
 

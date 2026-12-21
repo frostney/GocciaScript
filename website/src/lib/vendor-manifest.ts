@@ -40,14 +40,22 @@ export type VendorEntry = {
  *  data file when its archive has one, which a module reads on its first use
  *  of ICU (`docs/webassembly.md#icu`). Each path carries a prefix of the
  *  archive's SHA-256, so a URL never changes content and can be cached for
- *  good. `gzipBytes` gives each module's gzip size, about what a browser
- *  downloads, since the host compresses wasm in transit; the playground
- *  tells the visitor before a first run. */
+ *  good. `brotliBytes` gives each file's precompressed brotli quality 11 size
+ *  (what brotli-capable browsers actually download); `gzipBytes` keeps the
+ *  gzip size as a fallback for manifests staged before brotli precompression
+ *  and for clients without `br`. */
+export type VendorWasmModuleSizes = {
+  loader: number;
+  testRunner: number;
+  icuData?: number;
+};
+
 export type VendorWasmModules = {
   loader: string;
   testRunner: string;
   icuData?: string;
-  gzipBytes?: { loader: number; testRunner: number; icuData?: number };
+  brotliBytes?: VendorWasmModuleSizes;
+  gzipBytes?: VendorWasmModuleSizes;
 };
 
 export type VendorManifest = {
@@ -111,14 +119,31 @@ function withValidWasm(entry: VendorEntry): VendorEntry {
     const { wasm: _malformed, ...rest } = entry;
     return rest;
   }
-  if (
-    entry.wasm.gzipBytes === undefined ||
-    isValidSizes(entry.wasm.gzipBytes)
-  ) {
+  const hasBadBrotli =
+    entry.wasm.brotliBytes !== undefined &&
+    !isValidSizes(entry.wasm.brotliBytes);
+  const hasBadGzip =
+    entry.wasm.gzipBytes !== undefined && !isValidSizes(entry.wasm.gzipBytes);
+  if (!hasBadBrotli && !hasBadGzip) {
     return entry;
   }
-  const { gzipBytes: _malformed, ...wasm } = entry.wasm;
-  return { ...entry, wasm };
+  const {
+    brotliBytes: _droppedBrotli,
+    gzipBytes: _droppedGzip,
+    ...base
+  } = entry.wasm;
+  return {
+    ...entry,
+    wasm: {
+      ...base,
+      ...(!hasBadBrotli && entry.wasm.brotliBytes !== undefined
+        ? { brotliBytes: entry.wasm.brotliBytes }
+        : {}),
+      ...(!hasBadGzip && entry.wasm.gzipBytes !== undefined
+        ? { gzipBytes: entry.wasm.gzipBytes }
+        : {}),
+    },
+  };
 }
 
 function isValidSizes(value: unknown): boolean {
@@ -131,10 +156,14 @@ function isValidSizes(value: unknown): boolean {
   return (
     typeof b.loader === "number" &&
     Number.isFinite(b.loader) &&
+    b.loader > 0 &&
     typeof b.testRunner === "number" &&
     Number.isFinite(b.testRunner) &&
+    b.testRunner > 0 &&
     (b.icuData === undefined ||
-      (typeof b.icuData === "number" && Number.isFinite(b.icuData)))
+      (typeof b.icuData === "number" &&
+        Number.isFinite(b.icuData) &&
+        b.icuData > 0))
   );
 }
 

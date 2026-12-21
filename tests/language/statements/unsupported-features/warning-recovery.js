@@ -115,6 +115,22 @@ describe.runIf(hasGoccia)("unsupported features are skipped in warning mode", ()
     expect(typeof y).toBe("undefined");
   });
 
+  test("code after skipped var with non-null division executes", () => {
+    const o = { n: 8 };
+    let x = 1;
+    var a = o.n! / 2;
+    x = 2;
+    expect(x).toBe(2);
+  });
+
+  test("skipped var with non-null division without semicolon skips to the next semicolon", () => {
+    const o = { n: 8 };
+    let x = 1;
+    var a = o.n! / 2
+    x = 2;
+    expect(x).toBe(1);
+  });
+
   test("multiple unsupported statements in sequence", () => {
     let x = 1;
     for (let i = 0; i < 10; i++) { x = 99; }

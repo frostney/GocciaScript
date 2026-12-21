@@ -53,10 +53,15 @@ import {
   loadEngineChoice,
   runsInBrowser,
   saveEngineChoice,
+  WASM_EXNREF_MIN_BROWSERS,
 } from "@/lib/playground-engine";
 import { loadCode, saveCode } from "@/lib/playground-storage";
 import { runtimeTelemetryProperties } from "@/lib/run-telemetry";
-import { runnerBinaryKind } from "@/lib/runner-protocol";
+import {
+  runnerBinaryKind,
+  scriptDurationMs,
+  type TimingJson,
+} from "@/lib/runner-protocol";
 import {
   decodeShare,
   effectiveMode,
@@ -547,11 +552,13 @@ export function Playground({
     redeployedEngines[version] ?? browserEngines?.[version];
   const binaryKind = runnerBinaryKind(runner);
   // The module this runner would load in the browser, and about how much
-  // the first run downloads.
+  // the first run downloads (brotli-11 transfer size, falling back to gzip).
   const offeredModule = browserEngineEntry
     ? {
         url: browserEngineEntry.modules[binaryKind],
-        gzipBytes: browserEngineEntry.modules.gzipBytes?.[binaryKind],
+        downloadBytes:
+          browserEngineEntry.modules.brotliBytes?.[binaryKind] ??
+          browserEngineEntry.modules.gzipBytes?.[binaryKind],
       }
     : null;
   const runInBrowser = runsInBrowser({
@@ -760,7 +767,7 @@ export function Playground({
           fileName?: string | null;
           code?: string;
         } | null;
-        timing?: { total_ms: number };
+        timing?: TimingJson | null;
         memory?: MemoryJson | null;
         exitCode?: number | null;
         truncated?: boolean;
@@ -790,8 +797,8 @@ export function Playground({
           {
             kind: "meta",
             text: `loading ${binary}${
-              browserModule.gzipBytes
-                ? ` (about ${formatBytes(browserModule.gzipBytes)})`
+              browserModule.downloadBytes
+                ? ` (about ${formatBytes(browserModule.downloadBytes)})`
                 : ""
             }…`,
           },
@@ -997,9 +1004,9 @@ export function Playground({
       if (data.rawStdout) {
         lines.push({ kind: "err", text: data.rawStdout.trimEnd() });
       }
-      const totalMs = data.timing?.total_ms;
+      const runMs = scriptDurationMs(data.timing);
       const tail = `— exit ${data.exitCode ?? "?"}${
-        totalMs !== undefined ? ` · ${totalMs.toFixed(2)}ms` : ""
+        runMs !== undefined ? ` · ${runMs.toFixed(2)}ms` : ""
       }${formatMemorySegments(data.memory)}${cached ? " · (cached)" : ""}`;
       lines.push({ kind: "meta", text: tail });
       setOutput(lines);
@@ -1406,23 +1413,30 @@ export function Playground({
 
         {/* Only versions whose release published WebAssembly modules can run
             in the browser, and there they do by default (ADR 0247); the
-            visitor's choice here is remembered. A browser that cannot run
-            the modules gets no checkbox and runs on the server. */}
-        {offeredModule && browserSupported ? (
-          <CheckboxInput
-            className="pg-flag-toggle ml-3"
-            id={browserRunId}
-            label="Run in browser"
-            // Say what opting in costs: the first run downloads the module.
-            description={
-              offeredModule?.gzipBytes
-                ? `Downloads about ${formatBytes(offeredModule.gzipBytes)} once`
-                : "Downloads the engine once"
-            }
-            value={runInBrowser}
-            onChange={chooseEngine}
-            size="sm"
-          />
+            visitor's choice here is remembered. A browser without WebAssembly
+            exnref exceptions or workers runs on the server and sees why. */}
+        {offeredModule ? (
+          browserSupported ? (
+            <CheckboxInput
+              className="pg-flag-toggle ml-3"
+              id={browserRunId}
+              label="Run in browser"
+              // Say what opting in costs: the first run downloads the module.
+              description={
+                offeredModule?.downloadBytes
+                  ? `Downloads about ${formatBytes(offeredModule.downloadBytes)} once`
+                  : "Downloads the engine once"
+              }
+              value={runInBrowser}
+              onChange={chooseEngine}
+              size="sm"
+            />
+          ) : (
+            <span className="ml-3 text-xs text-muted-foreground">
+              Runs on server (browser engine requires {WASM_EXNREF_MIN_BROWSERS}
+              )
+            </span>
+          )
         ) : null}
 
         <div className="ml-auto flex items-center gap-2">

@@ -1,6 +1,6 @@
 /*---
 description: queueMicrotask global function
-features: [queueMicrotask]
+features: [queueMicrotask, ErrorEvent, EventTarget]
 ---*/
 
 test("queueMicrotask is a function", () => {
@@ -105,4 +105,42 @@ test("multiple queueMicrotask with promise resolution", () => {
     log.push("resolved:" + value);
     expect(log).toEqual(["microtask-before-resolve", "resolved:done"]);
   });
+});
+
+describe("a callback's exception", () => {
+  const listen = () => {
+    const events = [];
+    const listener = (event) => {
+      events.push(event);
+      event.preventDefault();
+    };
+    globalThis.addEventListener("error", listener);
+    return { events, stop: () => globalThis.removeEventListener("error", listener) };
+  };
+  const nextTask = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  test("is reported to the global error event, and the callbacks after it run", async () => {
+    const { events, stop } = listen();
+    const error = new Error("from a microtask");
+    const order = [];
+    queueMicrotask(() => {
+      throw error;
+    });
+    queueMicrotask(() => order.push("after"));
+    await nextTask();
+    stop();
+    expect(events.map((event) => event.error)).toEqual([error]);
+    expect(order).toEqual(["after"]);
+  });
+});
+
+test("queueMicrotask is not a constructor, and queues nothing when called with new", async () => {
+  let ran = false;
+  expect(() => new queueMicrotask(() => {
+    ran = true;
+  })).toThrow(TypeError);
+  await Promise.resolve();
+  expect(ran).toBe(false);
+  expect(queueMicrotask.length).toBe(1);
+  expect(queueMicrotask.name).toBe("queueMicrotask");
 });

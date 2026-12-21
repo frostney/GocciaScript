@@ -78,6 +78,7 @@ runtime command lists here.
 ## Where to go next
 
 - **Engine shape:** [docs/architecture.md](docs/architecture.md), [docs/bytecode-vm.md](docs/bytecode-vm.md), [docs/core-patterns.md](docs/core-patterns.md)
+- **After a merge:** `main` is delivered to CI, the website and the nightly prerelease without a further step; [Workflow — After a merge](docs/contributing/workflow.md#after-a-merge) says how to check each for the merged commit
 - **Optional extended agent skills:** [.agents/skills/](.agents/skills/) (installable playbooks; not a substitute for CONTRIBUTING)
 - **Runtime optimization waves:** [.agents/skills/optimize-runtime/SKILL.md](.agents/skills/optimize-runtime/SKILL.md) — Use when closing the bytecode-vs-QuickJS gap or running a measured runtime optimization wave. Benchmark-gated; keep only measured wins
 
@@ -89,7 +90,7 @@ Generated from the `metadata.agents-role` and `metadata.agents-text` of the skil
 
 Delivery (`ORCHESTRATION.md`): entry points that develop, review, test or publish a change continue through `/deliver` to the `merged` endpoint. A defaulted setting gives way to a default stated in the person's standing global agent instructions.
 
-- Always apply `agent-writing`: Write replies, reports, PR and issue text, and docs that give the answer first, in plain words, define or drop any label the reader has not seen, and keep the evidence; a correction re-runs its check first.
+- Always apply `agent-writing`: Lead with the answer in plain words, define or drop unfamiliar labels, keep the evidence, re-run the check behind a claim before correcting it, and end work handoffs with a Left open block.
 - Start with `/code-review`: Review a PR, branch, or worktree for evidence-backed findings.
 - Start with `/create-issue`: File a project-aligned GitHub issue from a short description.
 - Start with `/create-pr`: Publish the current change as a pull request and bring it to ready for review.

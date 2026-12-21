@@ -83,8 +83,8 @@ test("JSON.stringify nested objects", () => {
 });
 
 // SerializeJSONProperty has no nesting limit. The engine serializes values
-// thousands deep, and past its native-recursion bound (10,000) it throws a
-// RangeError instead of exhausting the native stack.
+// thousands deep, and past its nesting bound (10,000) or the thread's native
+// stack guard it throws a RangeError instead of exhausting the native stack.
 test("JSON.stringify writes deeply nested acyclic values", () => {
   const depth = 5000;
   const value = Array(depth).fill(0).reduce((child) => [child], 0);
@@ -93,6 +93,11 @@ test("JSON.stringify writes deeply nested acyclic values", () => {
 
 test("JSON.stringify past the engine's nesting bound throws a RangeError", () => {
   const value = Array(100000).fill(0).reduce((child) => [child], 0);
+  expect(() => JSON.stringify(value)).toThrow(RangeError);
+});
+
+test("JSON.stringify of objects nested past the engine's nesting bound throws a RangeError", () => {
+  const value = Array(12000).fill(0).reduce((child) => ({ child }), 0);
   expect(() => JSON.stringify(value)).toThrow(RangeError);
 });
 

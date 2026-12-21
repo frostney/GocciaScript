@@ -18,6 +18,8 @@ type
     class function Create(const ACapacity: Integer = DEFAULT_CAPACITY): TStringBuffer; static; {$IFDEF FPC}inline;{$ENDIF}
     procedure Append(const S: UnicodeString); {$IFDEF FPC}inline;{$ENDIF}
     procedure AppendChar(const C: WideChar); {$IFDEF FPC}inline;{$ENDIF}
+    { S and the platform's line break (sLineBreak) }
+    procedure AppendLine(const S: UnicodeString);
     procedure Clear; {$IFDEF FPC}inline;{$ENDIF}
     function ToString: UnicodeString; {$IFDEF FPC}inline;{$ENDIF}
     property Length: Integer read GetLength;
@@ -61,6 +63,12 @@ begin
   end;
   Move(S[1], FData[FLen + 1], SLen * SizeOf(WideChar));
   Inc(FLen, SLen);
+end;
+
+procedure TStringBuffer.AppendLine(const S: UnicodeString);
+begin
+  Append(S);
+  Append(sLineBreak);
 end;
 
 procedure TStringBuffer.Clear;

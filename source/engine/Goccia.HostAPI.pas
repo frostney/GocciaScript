@@ -148,12 +148,19 @@ procedure DiscardFailedRunWork(WeakMark, ModuleMark: Int64; Thrown: TValue; cons
 { the test framework API (describe, test, expect, ...) as globals of this thread's realm }
 function InstallTestingAPI(var Err: UnicodeString): Boolean;
 { the test file's vi.mock directives (Goccia.Vitest.MockHoist): each mock's module, served at the address its
-  specifier resolves to ahead of the file there }
+  specifier resolves to ahead of the file there. Kept for the engine's next run of FileName, which hoists them
+  (RunHoistedMocks) once its limits are armed: the hoisting reads the whole file, and the file's --timeout covers it }
 procedure HoistTestMocks(const FileName: string; const Source: UnicodeString);
+{ the run's side of HoistTestMocks (Goccia.Embed, after the run's limits are armed and before the entry compiles):
+  the mocks HoistTestMocks kept for FileName registered, under the run's limits, and nothing when none were kept for
+  it. False when the limits stopped the hoisting (Goccia.NativeLimits ECompileStopped), their abort recorded }
+function RunHoistedMocks(const FileName: string): Boolean;
 { runs the suites the test file registered (after InstallTestingAPI) and the jobs they queue; Json their result
   (totalTests, passed, failed, skipped, assertions, failedTests), or False and Err the error that stopped
-  them }
-function RunTestSuites(var Json, Err: UnicodeString): Boolean;
+  them; Late the uncaught error the work the tests left ended with after the report (a timer's, a queued callback's,
+  a cleanup's or host work's), which ends that work, or a queued callback's no unit took before it; '' for none. Late
+  may be set when the report itself failed too (False, Err its error) }
+function RunTestSuites(var Json, Err, Late: UnicodeString): Boolean;
 { the snapshots of this thread's test file (GocciaScript's Goccia.Builtins.Testing.Snapshots): its host (the .snap
   file and the inline edits) and update mode, before InstallTestingAPI; nil leaves the matchers without snapshots.
   TestSnapshotsDone frees the file's state (its host is reference counted). }
@@ -210,12 +217,13 @@ function CurrentResolver: TModuleResolver;
 implementation
 
 uses
-  Math, MemoryDetection, Generics.Collections, Goccia.Artifact, Goccia.Builtins, Goccia.Instructions, Goccia.VM, Goccia.Typed, Goccia.Modules, Goccia.Snapshot, Goccia.Promise, Goccia.Atomics, Goccia.Eval, Goccia.Weak, Goccia.HeapSnapshot,
+  FileUtils, Math, MemoryDetection, Generics.Collections, Goccia.Artifact, Goccia.LazySetup, Goccia.Builtins, Goccia.ObjModel, Goccia.Instructions, Goccia.VM, Goccia.Typed, Goccia.Modules, Goccia.Snapshot, Goccia.Promise, Goccia.Atomics, Goccia.Eval, Goccia.Weak, Goccia.HeapSnapshot,
   Goccia.DiagnosticPaths, Goccia.Spec.Data, Goccia.Version, Goccia.Platform, Goccia.URL.Parser, Goccia.SourcePipeline, Goccia.Vitest.MockHoist,
   Goccia.AST.Report, Goccia.FileExtensions, TextSemantics, TextEncoding, Goccia.HostSemver, Goccia.DataTree,
   Goccia.YAML, Goccia.TOML, Goccia.URI, Goccia.NativeLimits, Goccia.Modules.Virtual, Goccia.Packages.Address, Goccia.Error.Suggestions,
-  Goccia.Fetch, Goccia.Sandbox, TimingUtils, Goccia.ThreadCleanupRegistry, ConsoleStreams, Goccia.EngineFault,
-  Generated.EncodingData;
+  Goccia.Fetch, Goccia.Sandbox, SandboxVirtualFileSystem, TimingUtils, Goccia.ThreadCleanupRegistry, ConsoleStreams,
+  Goccia.EngineFault, Generated.EncodingData, Goccia.RegExpV,
+  Goccia.ThreadState;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
   (`call U_$...`, for the AFL build, -Aas): called through a local copy, it is called through a register }
@@ -267,12 +275,18 @@ end;
 threadvar
   { the vi.mock modules: address, then source }
   MockModules: TStringList;
+  { the test file HoistTestMocks keeps for the next run's RunHoistedMocks, and its source }
+  HoistFile: string;
+  HoistSource: UnicodeString;
   SharedV, LoadHostModuleV, FindHostModuleV: TValue;
   { the testing prelude's install function, its captures taken when the host's globals were installed (before any
     script ran); InstallTestingAPI calls it }
   TestingInstallV: TValue;
 
-  FireNextV, DiscardTimersV, TimerQueue, TimerHostTasks: TValue;
+  FireNextV, DiscardTimersV, TimerQueue, TimerHostTasks, TimerRearmed, SettleTimersV: TValue;
+  { the events prelude's shared.rejectionTask, which runs one rejection task (Goccia.Promise TakeRejectionTask):
+    fires unhandledrejection for a list of promises, or rejectionhandled for one (ADR 0282) }
+  RejectionTaskV: TValue;
   EventLoopRootedGen: Integer;
   TestApiV: TValue;
   TestApiRootedGen: Integer;
@@ -310,13 +324,18 @@ begin
     for J := 0 to High(Groups[I].Entries) do
     begin
       if J > 0 then Result := Result + ',';
-      Result := Result + '{"name":' + JsonStr(UTF8Decode(Groups[I].Entries[J].Name)) + ',"link":' +
-        JsonStr(UTF8Decode(Groups[I].Entries[J].Link)) + '}';
+      Result := Result + '{"name":' + JsonStr(Groups[I].Entries[J].Name) + ',"link":' +
+        JsonStr(Groups[I].Entries[J].Link) + '}';
     end;
     Result := Result + ']}';
   end;
   Result := Result + ']';
 end;
+
+var
+  { InfoJson's text for each gcStress value ('' not built yet), for every thread of the process, under InfoJsonLock }
+  InfoJsonCache: array[Boolean] of UnicodeString;
+  InfoJsonLock: TRTLCriticalSection;
 
 { the build facts host.js reads: Goccia.version, commit, build, spec and proposal }
 function InfoJson: UnicodeString;
@@ -330,11 +349,27 @@ function InfoJson: UnicodeString;
     if GCStress or GCVerify then Result := 'true' else Result := 'false';
   end;
 
+var Stress: Boolean;
 begin
+  { the text is the same for every engine of the process but for gcStress: built once for each value (every engine's
+    host install reads it, and building it was about a twentieth of an engine's set-up) }
+  Stress := GCStress or GCVerify;
+  EnterCriticalSection(InfoJsonLock);
+  try
+    if InfoJsonCache[Stress] <> '' then Exit(InfoJsonCache[Stress]);
+  finally
+    LeaveCriticalSection(InfoJsonLock);
+  end;
   Result := '{"version":' + JsonStr(UnicodeString(GetVersion)) + ',"commit":' + JsonStr(UnicodeString(GetCommit)) +
     ',"date":' + JsonStr(UnicodeString(GetBuildDate)) + ',"os":' + JsonStr(UnicodeString(GetBuildOS)) +
     ',"arch":' + JsonStr(UnicodeString(GetBuildArch)) + ',"gcStress":' + GCStressText +
     ',"spec":' + GroupsJson(SpecFeatureGroups) + ',"proposal":' + GroupsJson(ProposalFeatureGroups) + '}';
+  EnterCriticalSection(InfoJsonLock);
+  try
+    InfoJsonCache[Stress] := Result;
+  finally
+    LeaveCriticalSection(InfoJsonLock);
+  end;
 end;
 
 { Goccia.gc(): a full collection, the nursery first }
@@ -356,11 +391,24 @@ end;
 { Goccia.gc.suggestedMaxBytes, and the ceiling without --max-memory or goccia.json max-memory: half of the memory
   available to the process (a Linux cgroup's limit, else physical memory; MemoryDetection), at most 8 GB (700 MB on a
   32-bit build) (docs/built-ins.md) }
+var
+  { DefaultHeapCeiling's value once the process has read it (0 not yet): the memory available is read once per process,
+    not by every engine's set-up (on Linux that reads /proc/self/mountinfo and the cgroup files, about a twelfth of an
+    engine's set-up) }
+  DefaultCeilingRead: Int64 = 0;
+
 function DefaultHeapCeiling: Int64;
 const Cap = {$IFDEF CPU64}Int64(8) * 1024 * 1024 * 1024{$ELSE}Int64(700) * 1024 * 1024{$ENDIF};
+var Published: Int64;
 begin
+  Result := InterlockedCompareExchange64(DefaultCeilingRead, 0, 0);
+  if Result > 0 then Exit;
   Result := GetAvailableMemoryBytes div 2;
   if (Result <= 0) or (Result > Cap) then Result := Cap;
+  { the first value published stays, and every caller returns it: a thread that read the memory at the same time as
+    another (which can read another value while a cgroup limit changes) takes the published one }
+  Published := InterlockedCompareExchange64(DefaultCeilingRead, Result, 0);
+  if Published > 0 then Result := Published;
 end;
 
 function Host_GCSuggestedMaxBytes(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
@@ -387,11 +435,6 @@ end;
 function U8(const S: UnicodeString): RawByteString;
 begin
   Result := UTF8Encode(S);
-end;
-
-function FromU8(const S: RawByteString): TValue;
-begin
-  Result := StrFromUnicode(UTF8Decode(S));
 end;
 
 { the array at the temp root Slot, with V pushed (V rooted by the caller or a primitive) }
@@ -424,17 +467,17 @@ var Slot: Integer;
 begin
   PushRoot(MkPtr(NewArray(0, URL_RECORD_LENGTH)));
   Slot := TempTop - 1;
-  PushAt(Slot, FromU8(R.Scheme));
-  PushAt(Slot, FromU8(R.Username));
-  PushAt(Slot, FromU8(R.Password));
-  PushAt(Slot, FromU8(R.Host));
+  PushAt(Slot, StrFromUnicode(R.Scheme));
+  PushAt(Slot, StrFromUnicode(R.Username));
+  PushAt(Slot, StrFromUnicode(R.Password));
+  PushAt(Slot, StrFromUnicode(R.Host));
   PushAt(Slot, MkBool(R.HasNullHost));
   PushAt(Slot, MkInt(R.Port));
-  PushAt(Slot, FromU8(SerializePath(R)));
+  PushAt(Slot, StrFromUnicode(SerializePath(R)));
   PushAt(Slot, MkBool(R.HasOpaquePath));
-  PushAt(Slot, FromU8(R.Query));
+  PushAt(Slot, StrFromUnicode(R.Query));
   PushAt(Slot, MkBool(R.HasNullQuery));
-  PushAt(Slot, FromU8(R.Fragment));
+  PushAt(Slot, StrFromUnicode(R.Fragment));
   PushAt(Slot, MkBool(R.HasNullFragment));
   Result := RootAt(Slot);
   PopRoots(1);
@@ -449,11 +492,11 @@ begin
   try
     if Argc >= 2 then
     begin
-      B := ParseURL(U8(ArgStr(Args, Argc, 2)));
+      B := ParseURL(ArgStr(Args, Argc, 2));
       if not B.IsValid then begin Res := MkInt(-1); Exit; end;
-      R := ParseURLWithBase(U8(ArgStr(Args, Argc, 1)), B);
+      R := ParseURLWithBase(ArgStr(Args, Argc, 1), B);
     end
-    else R := ParseURL(U8(ArgStr(Args, Argc, 1)));
+    else R := ParseURL(ArgStr(Args, Argc, 1));
   except
     on ENativeWorkStopped do Exit(False);
   end;
@@ -462,16 +505,16 @@ end;
 
 { the URL record url.js holds (RecordValue's array) as a TGocciaURLRecord; its path is the serialized one }
 function RecordFromValue(const V: TValue; out R: TGocciaURLRecord): Boolean;
-var A: PObj; Path: RawByteString; I, Start, N: Integer;
+var A: PObj; Path: UnicodeString; I, Start, N: Integer;
 
   function Field(Index: Integer): TValue;
   begin
     Result := A^.Elements^.Data[Index];
   end;
 
-  function FieldStr(Index: Integer): RawByteString;
+  function FieldStr(Index: Integer): UnicodeString;
   begin
-    if IsString(Field(Index)) then Result := U8(StrToUnicode(StrOf(Field(Index)))) else Result := '';
+    if IsString(Field(Index)) then Result := StrToUnicode(StrOf(Field(Index))) else Result := '';
   end;
 
 begin
@@ -515,7 +558,7 @@ end;
   4 pathname, 5 search, 6 hash, as url.js's SET_ constants name them. Null for a record or kind that is not one. The
   caller has made the setter's own checks and removed a search's leading ? or a hash's leading #. }
 function Host_URLSet(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var R: TGocciaURLRecord; Input: RawByteString; Kind: Integer; StateOverride: TGocciaURLStateOverride;
+var R: TGocciaURLRecord; Input: UnicodeString; Kind: Integer; StateOverride: TGocciaURLStateOverride;
 begin
   Result := True;
   if (Argc < 3) or not RecordFromValue(Args[1], R) then begin Res := VNull; Exit; end;
@@ -526,7 +569,7 @@ begin
     Exit;
   end;
   StateOverride := TGocciaURLStateOverride(Kind);
-  Input := U8(ArgStr(Args, Argc, 3));
+  Input := ArgStr(Args, Argc, 3);
   case StateOverride of
     usoSchemeStart: Input := Input + ':';
     usoPathStart: SetLength(R.PathSegments, 0);
@@ -555,11 +598,11 @@ function Host_URLOrigin(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var R: TGocciaURLRecord;
 begin
   R := Default(TGocciaURLRecord);
-  R.Scheme := U8(ArgStr(Args, Argc, 1));
-  R.Host := U8(ArgStr(Args, Argc, 2));
+  R.Scheme := ArgStr(Args, Argc, 1);
+  R.Host := ArgStr(Args, Argc, 2);
   R.HasNullHost := (Argc >= 3) and (Args[3] = VTrue);
   if Argc >= 4 then R.Port := Round(PrimitiveToNumber(Args[4])) else R.Port := URL_NULL_PORT;
-  Res := FromU8(SerializeOrigin(R));
+  Res := StrFromUnicode(SerializeOrigin(R));
   Result := True;
 end;
 
@@ -567,7 +610,7 @@ end;
   setters set it }
 function Host_URLEncodeUserinfo(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
-  Res := FromU8(PercentEncodeForUserinfo(U8(ArgStr(Args, Argc, 1))));
+  Res := StrFromUnicode(PercentEncodeForUserinfo(ArgStr(Args, Argc, 1)));
   Result := True;
 end;
 
@@ -575,13 +618,13 @@ end;
 function Host_FormParse(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Names, Values: TArray<string>; I, Slot: Integer;
 begin
-  ParseFormEncoded(U8(ArgStr(Args, Argc, 1)), Names, Values);
+  ParseFormEncoded(ArgStr(Args, Argc, 1), Names, Values);
   PushRoot(MkPtr(NewArray(0, 2 * Length(Names))));
   Slot := TempTop - 1;
   for I := 0 to High(Names) do
   begin
-    PushAt(Slot, FromU8(Names[I]));
-    PushAt(Slot, FromU8(Values[I]));
+    PushAt(Slot, StrFromUnicode(Names[I]));
+    PushAt(Slot, StrFromUnicode(Values[I]));
   end;
   Res := RootAt(Slot);
   PopRoots(1);
@@ -590,15 +633,45 @@ end;
 
 function Host_FormSerialize(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
-  Res := FromU8(SerializeFormEncoded(U8(ArgStr(Args, Argc, 1)), U8(ArgStr(Args, Argc, 2))));
+  Res := StrFromUnicode(SerializeFormEncoded(ArgStr(Args, Argc, 1), ArgStr(Args, Argc, 2)));
   Result := True;
 end;
 
-{ plainCloneable(v): an ordinary object structuredClone copies property by property (a plain object, an array or
-  an unmapped arguments object), not an exotic or platform object it cannot serialize }
+{ plainCloneable(v): an ordinary object structuredClone copies property by property (a plain object or an array),
+  not an exotic or platform object it cannot serialize. An arguments object is none in either of its kinds: it has
+  a [[ParameterMap]] slot whether or not it maps parameters, and after a write has turned it into okArgumentsOrd
+  too (ECMA-262 CreateUnmappedArgumentsObject and CreateMappedArgumentsObject). An instance of a prelude's
+  class is an ordinary object here, its internal slots private elements: it is told apart by those elements, which
+  only the class's own code can add (HasBuiltinSlot), not by its prototype, which a script can change and any
+  ordinary object can share (HTML StructuredSerializeInternal throws for a value with an internal slot other than
+  [[Prototype]], [[Extensible]] or [[PrivateElements]], or a platform object, and copies any other ordinary object's
+  own properties) }
 function Host_PlainCloneable(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
-  Res := MkBool((Argc >= 1) and IsObject(Args[1]) and (ObjOf(Args[1])^.OKind in [okPlain, okArray, okArgumentsOrd]));
+  Res := MkBool((Argc >= 1) and IsObject(Args[1]) and (ObjOf(Args[1])^.OKind in [okPlain, okArray]) and
+    not HasBuiltinSlot(ObjOf(Args[1])));
+  Result := True;
+end;
+
+{ cloneRefusalTag(v): what structuredClone calls an object plainCloneable refused, found without running script
+  (HTML StructuredSerializeInternal throws for such an object before it reads a property of it, so no getter and no
+  Proxy trap may run for the message): the string data property @@toStringTag the object has or inherits, and where
+  an accessor, a Proxy or a module namespace ends that walk, "Arguments" for an arguments object, "Proxy" for a
+  Proxy and "Object" for any other. Of the kinds Object.prototype.toString has a tag of its own for, only an
+  arguments object reaches the refusal: structuredClone copies or refuses every other before it }
+function Host_CloneRefusalTag(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var Tag: UnicodeString;
+begin
+  if (Argc < 1) or not StringDataProperty(Args[1], SymKey(SymToStringTagW), Tag) then
+  begin
+    Tag := 'Object';
+    if (Argc >= 1) and IsObject(Args[1]) then
+      case ObjOf(Args[1])^.OKind of
+        okArguments, okArgumentsOrd: Tag := 'Arguments';
+        okProxy: Tag := 'Proxy';
+      end;
+  end;
+  Res := StrFromUnicode(Tag);
   Result := True;
 end;
 
@@ -636,35 +709,13 @@ begin
   Result := True;
 end;
 
-{ the UTF-8 bytes of N code units at P, as TextEncoder encodes them (a lone surrogate: U+FFFD's three) }
-function Utf8Count(P: PWideChar; N: Integer): Int64;
-var I: Integer; C: Word;
-begin
-  Result := 0;
-  I := 0;
-  while I < N do
-  begin
-    C := Word(P[I]);
-    if C < $80 then Inc(Result)
-    else if C < $800 then Inc(Result, 2)
-    else if (C >= $D800) and (C <= $DBFF) and (I + 1 < N) and (Word(P[I + 1]) >= $DC00) and
-      (Word(P[I + 1]) <= $DFFF) then
-    begin
-      Inc(Result, 4);
-      Inc(I);
-    end
-    else Inc(Result, 3);
-    Inc(I);
-  end;
-end;
-
 { utf8Length(s): s's bytes in UTF-8 }
 function Host_Utf8Length(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var S: PStr;
 begin
   if (Argc < 1) or not IsString(Args[1]) then Exit(ThrowTypeError('utf8Length: the argument is not a string'));
   S := StrOf(Args[1]);
-  Res := MkNumber(Utf8Count(StrChars(S), S^.Len));
+  Res := MkNumber(UTF8CharsLength(StrChars(S), S^.Len));
   Result := True;
 end;
 
@@ -677,7 +728,7 @@ end;
 { utf8Write(s, bytes, at): s in UTF-8 into the Uint8Array bytes from index at, whole characters while they fit
   (WHATWG Encoding's encodeInto); [the code units read, the bytes written] }
 function Host_Utf8Write(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var S: PStr; O: PObj; P: PWideChar; D: PByte; N, I, Units, K: Integer; Room, W, At: Int64; C: Cardinal;
+var S: PStr; O: PObj; I, W, Room, At: Int64; Read: SizeInt;
 begin
   if (Argc < 3) or not IsString(Args[1]) or not IsByteArray(Args[2]) or not IsNumber(Args[3]) then
     Exit(ThrowTypeError('utf8Write: the arguments are not a string, a byte array and an index'));
@@ -687,41 +738,12 @@ begin
   if ViewImmutable(O) then Exit(ThrowTypeError('Cannot write to a view of an immutable ArrayBuffer'));
   At := Trunc(NumOf(Args[3]));
   if TAOutOfBounds(O) or (At < 0) or (At > TALength(O)) then Room := 0 else Room := TALength(O) - At;
-  P := StrChars(S);
-  N := S^.Len;
-  W := 0;
   I := 0;
+  W := 0;
   if Room > 0 then
   begin
-    D := TAData(O) + At;
-    while I < N do
-    begin
-      C := Word(P[I]);
-      Units := 1;
-      if (C >= $D800) and (C <= $DBFF) and (I + 1 < N) and (Word(P[I + 1]) >= $DC00) and (Word(P[I + 1]) <= $DFFF) then
-      begin
-        C := $10000 + ((C - $D800) shl 10) + (Word(P[I + 1]) - $DC00);
-        Units := 2;
-      end
-      else if (C >= $D800) and (C <= $DFFF) then C := $FFFD;
-      if C < $80 then K := 1 else if C < $800 then K := 2 else if C < $10000 then K := 3 else K := 4;
-      if W + K > Room then Break;
-      case K of
-        1: D[W] := C;
-        2: begin D[W] := $C0 or (C shr 6); D[W + 1] := $80 or (C and 63); end;
-        3:
-          begin
-            D[W] := $E0 or (C shr 12); D[W + 1] := $80 or ((C shr 6) and 63); D[W + 2] := $80 or (C and 63);
-          end;
-      else
-        begin
-          D[W] := $F0 or (C shr 18); D[W + 1] := $80 or ((C shr 12) and 63); D[W + 2] := $80 or ((C shr 6) and 63);
-          D[W + 3] := $80 or (C and 63);
-        end;
-      end;
-      Inc(W, K);
-      Inc(I, Units);
-    end;
+    W := WriteUTF8Chars(StrChars(S), S^.Len, TAData(O) + At, SizeInt(Room), Read);
+    I := Read;
   end;
   PushRoot(MkPtr(NewArray(0, 2)));
   PushAt(TempTop - 1, MkNumber(I));
@@ -854,6 +876,98 @@ begin
   if Charge then Result := PollInstructionUnits(QWord(Far - Charged)) else Result := PollInstructionUnits(0);
 end;
 
+{ WHATWG Encoding's shared UTF-16 decoder (UTF-16BE when BigEndian, else UTF-16LE) over the PL bytes at Prefix
+  (those a streaming decode kept) followed by the N bytes at Data, as Utf8DecodeInto decodes UTF-8: with Dest nil it
+  only counts the code units, with Dest it writes no more than DestCap of them. A lead surrogate followed by a trail
+  surrogate is a pair; one followed by any other code unit is an error, and that code unit is decoded again; a lone
+  trail surrogate is an error; each error is one U+FFFD. A stream leaves undecoded a lead surrogate at its end, with
+  the byte after it if there is one, or a last odd byte: Consumed is where they start (PL + N when there are none).
+  Without Stream, such an end is one error. Bad: an error was replaced; a Fatal pass stops at the first. It polls and
+  charges as Utf8DecodeInto does. False when a limit refused, with its abort pending. }
+function Utf16DecodeInto(Prefix: PByte; PL: Integer; Data: PByte; N: SizeInt; Stream, Fatal, Charge,
+  BigEndian: Boolean; Dest: PWideChar; DestCap: SizeInt; out Units, Consumed: SizeInt; out Bad: Boolean): Boolean;
+var I, Total, NextPoll, Charged, Far: SizeInt; U, V: Cardinal;
+
+  function UnitAt(K: SizeInt): Cardinal;
+  var B0, B1: Byte;
+  begin
+    B0 := DecodeByteAt(Prefix, PL, Data, K);
+    B1 := DecodeByteAt(Prefix, PL, Data, K + 1);
+    if K + 2 > Far then Far := K + 2;
+    if BigEndian then Result := (Cardinal(B0) shl 8) or B1 else Result := B0 or (Cardinal(B1) shl 8);
+  end;
+
+begin
+  Result := True;
+  Units := 0;
+  Bad := False;
+  Total := PL + N;
+  I := 0;
+  NextPoll := UTF8_DECODE_CHUNK;
+  Charged := 0;
+  Far := 0;
+  while Total - I >= 2 do
+  begin
+    if I >= NextPoll then
+    begin
+      if Charge then Result := PollInstructionUnits(QWord(I - Charged)) else Result := PollInstructionUnits(0);
+      if not Result then Exit;
+      Charged := I;
+      Inc(NextPoll, UTF8_DECODE_CHUNK);
+    end;
+    U := UnitAt(I);
+    if (U >= $D800) and (U <= $DBFF) then
+    begin
+      if Total - I >= 4 then
+      begin
+        V := UnitAt(I + 2);
+        if (V >= $DC00) and (V <= $DFFF) then
+        begin
+          DecodePut(Dest, DestCap, Units, U);
+          DecodePut(Dest, DestCap, Units, V);
+          Inc(I, 4);
+          Continue;
+        end;
+        { the code unit after the lead surrogate is decoded again }
+        DecodePut(Dest, DestCap, Units, $FFFD);
+        Bad := True;
+        Inc(I, 2);
+        if Fatal then Break;
+        Continue;
+      end;
+      { the input ends in a lead surrogate, perhaps with one byte after it }
+      if Stream then Break;
+      DecodePut(Dest, DestCap, Units, $FFFD);
+      Bad := True;
+      I := Total;
+      Break;
+    end;
+    if (U >= $DC00) and (U <= $DFFF) then
+    begin
+      DecodePut(Dest, DestCap, Units, $FFFD);
+      Bad := True;
+      Inc(I, 2);
+      if Fatal then Break;
+      Continue;
+    end;
+    DecodePut(Dest, DestCap, Units, U);
+    Inc(I, 2);
+  end;
+  { the input ends in one byte of a code unit }
+  if (I = Total - 1) and not Stream and not (Bad and Fatal) then
+  begin
+    DecodePut(Dest, DestCap, Units, $FFFD);
+    Bad := True;
+    I := Total;
+  end;
+  Consumed := I;
+  if Far < I then Far := I;
+  { a stream's undecoded bytes are kept, so they are read too }
+  if Stream and not (Bad and Fatal) then Far := Total;
+  if Far > Total then Far := Total;
+  if Charge then Result := PollInstructionUnits(QWord(Far - Charged)) else Result := PollInstructionUnits(0);
+end;
+
 { the N bytes at Data copied to Snap UTF8_DECODE_CHUNK at a time, each chunk charged to an instruction limit (one
   unit a byte) before it is copied; the view in Args[2] is read again for each, since a poll can collect. False when
   a limit refused, with its abort pending }
@@ -872,29 +986,46 @@ begin
   Result := True;
 end;
 
-{ utf8Decode(kept, bytes, stream, fatal): the byte arrays kept (the at most three bytes of the incomplete sequence a
-  streaming decode left) and bytes, one after the other, decoded as TextDecoder decodes UTF-8;
+{ utf8Decode(kept, bytes, stream, fatal), and utf16Decode(kept, bytes, stream, fatal, bigEndian) for UTF-16BE or
+  UTF-16LE: the byte arrays kept (the at most three bytes of the incomplete sequence a streaming decode left) and bytes,
+  one after the other, decoded as TextDecoder decodes UTF-8 or UTF-16;
   [the text, the bytes of an incomplete sequence a stream ends in, as an array of numbers], or null when fatal and a
   sequence is ill-formed. Counted first, then written into a string of that length: one allocation, charged before it
   is made. Another thread can write a SharedArrayBuffer's bytes meanwhile, so those are decoded from a copy taken
   here, charged and polled as it is made and checked against the memory limit first; the writing pass also writes
   no more than the counting pass made room for. }
-function Host_Utf8Decode(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+function DecodeKeptAndBytes(Args: PValue; var Res: TValue; Utf16, BigEndian: Boolean): Boolean;
 var O: PObj; Kept, Rest: array[0..2] of Byte; PL, I, At, RestLen: Integer; N, Units, Written, Consumed: SizeInt;
-  Bad, Stream, Fatal, Shared: Boolean; S: PStr; Snap, Data: PByte;
+  Bad, Stream, Fatal, Shared: Boolean; S: PStr; Snap, Data: PByte; SnapCharge: THeapExternalCharge;
+
+  { frees the copy, with its charge }
+  procedure FreeSnap;
+  begin
+    if Snap <> nil then FreeMem(Snap);
+    Snap := nil;
+    SnapCharge.Clear;
+  end;
 
   function Fail: Boolean;
   begin
-    if Snap <> nil then FreeMem(Snap);
+    FreeSnap;
     Result := False;
   end;
 
+  { a counting pass (Charge, no Dest) or a writing pass of the encoding's decoder }
+  function DecodeInto(AFatal, ACharge: Boolean; Dest: PWideChar; DestCap: SizeInt; out Count: SizeInt): Boolean;
+  begin
+    if Utf16 then
+      Result := Utf16DecodeInto(@Kept[0], PL, Data, N, Stream, AFatal, ACharge, BigEndian, Dest, DestCap, Count,
+        Consumed, Bad)
+    else
+      Result := Utf8DecodeInto(@Kept[0], PL, Data, N, Stream, AFatal, ACharge, Dest, DestCap, Count, Consumed, Bad);
+  end;
+
 begin
-  if (Argc < 4) or not IsByteArray(Args[1]) or not IsByteArray(Args[2]) then
-    Exit(ThrowTypeError('utf8Decode: the arguments are not two byte arrays and two flags'));
   O := ObjOf(Args[1]);
   if TAOutOfBounds(O) then PL := 0 else PL := TALength(O);
-  if PL > Length(Kept) then Exit(ThrowTypeError('utf8Decode: more than three kept bytes'));
+  if PL > Length(Kept) then Exit(ThrowTypeError('the decoder kept more than three bytes'));
   for I := 0 to PL - 1 do Kept[I] := TAData(O)[I];
   Stream := Args[3] = VTrue;
   Fatal := Args[4] = VTrue;
@@ -902,15 +1033,17 @@ begin
   if TAOutOfBounds(O) then N := 0 else N := TALength(O);
   Shared := (N > 0) and IsSharedBuffer(O^.Aux1);
   Snap := nil;
+  SnapCharge := Default(THeapExternalCharge);
   if Shared then
   begin
-    if not ReserveHeap(N) then Exit(False);
+    { the copy stays charged until it is freed, so the text's reservation counts it }
+    if not SnapCharge.TryGrow(N) then Exit(ThrowMemoryLimit);
     Snap := GetMem(N);
     if not SnapshotSharedBytes(Args, Snap, N) then Exit(Fail);
     Data := Snap;
   end
   else Data := TAData(ObjOf(Args[2]));
-  if not Utf8DecodeInto(@Kept[0], PL, Data, N, Stream, Fatal, True, nil, 0, Units, Consumed, Bad) then Exit(Fail);
+  if not DecodeInto(Fatal, True, nil, 0, Units) then Exit(Fail);
   if Bad and Fatal then
   begin
     Fail;
@@ -927,8 +1060,7 @@ begin
   PushRoot(MkPtr(S));
   { the allocation may have moved the view's cell: its bytes are found again (a copy stays where it is) }
   if not Shared then Data := TAData(ObjOf(Args[2]));
-  if (Units > 0) and not Utf8DecodeInto(@Kept[0], PL, Data, N, Stream, False, False, StrChars(S), Units, Written,
-    Consumed, Bad) then
+  if (Units > 0) and not DecodeInto(False, False, StrChars(S), Units, Written) then
   begin
     PopRoots(1);
     Exit(Fail);
@@ -936,7 +1068,7 @@ begin
   { the incomplete sequence's bytes, read before the result's allocations can move the view }
   RestLen := PL + N - Consumed;
   for I := 0 to RestLen - 1 do Rest[I] := DecodeByteAt(@Kept[0], PL, Data, Consumed + I);
-  if Snap <> nil then FreeMem(Snap);
+  FreeSnap;
   PushRoot(MkPtr(NewArray(0, 2)));
   PushRoot(MkPtr(NewArray(0, RestLen)));
   { TempTop read once: each threadvar read in a statement of its own }
@@ -947,6 +1079,20 @@ begin
   Res := RootAt(At - 1);
   PopRoots(3);
   Result := True;
+end;
+
+function Host_Utf8Decode(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  if (Argc < 4) or not IsByteArray(Args[1]) or not IsByteArray(Args[2]) then
+    Exit(ThrowTypeError('utf8Decode: the arguments are not two byte arrays and two flags'));
+  Result := DecodeKeptAndBytes(Args, Res, False, False);
+end;
+
+function Host_Utf16Decode(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  if (Argc < 5) or not IsByteArray(Args[1]) or not IsByteArray(Args[2]) then
+    Exit(ThrowTypeError('utf16Decode: the arguments are not two byte arrays and three flags'));
+  Result := DecodeKeptAndBytes(Args, Res, True, Args[5] = VTrue);
 end;
 
 { encodingFor(label): the encoding a TextDecoder label names (WHATWG Encoding's "get an encoding": the label without
@@ -995,14 +1141,14 @@ begin
   end;
 end;
 
-{ an encoding encodingFor answered, from a call's argument: False when V is not one at or above First }
-function EncodingArg(V: TValue; First: Integer; out Enc: Integer): Boolean;
+{ an encoding encodingFor answered, from a call's argument: False when V is not one from First to Last }
+function EncodingArg(V: TValue; First, Last: Integer; out Enc: Integer): Boolean;
 var E: Double;
 begin
   Result := False;
   if not IsNumber(V) then Exit;
   E := NumOf(V);
-  if (E < First) or (E >= ENCODING_COUNT) or (Frac(E) <> 0) then Exit;
+  if (E < First) or (E > Last) or (Frac(E) <> 0) then Exit;
   Enc := Trunc(E);
   Result := True;
 end;
@@ -1011,7 +1157,7 @@ end;
 function Host_EncodingName(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Enc: Integer;
 begin
-  if (Argc < 1) or not EncodingArg(Args[1], ENCODING_UTF8, Enc) then
+  if (Argc < 1) or not EncodingArg(Args[1], ENCODING_UTF8, ENCODING_COUNT - 1, Enc) then
     Exit(ThrowTypeError('encodingName: the argument is not an encoding'));
   Res := StrFromUnicode(UnicodeString(ENCODING_NAMES[Enc]));
   Result := True;
@@ -1027,16 +1173,24 @@ end;
   again after each poll. }
 function Host_SingleByteDecode(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var O: PObj; Enc: Integer; N, I, Done, Len: SizeInt; Fatal, Shared: Boolean; S: PStr; Snap, Data: PByte;
-  D: PWideChar; B: Byte; CP: Word;
+  D: PWideChar; B: Byte; CP: Word; SnapCharge: THeapExternalCharge;
+
+  { frees the copy, with its charge }
+  procedure FreeSnap;
+  begin
+    if Snap <> nil then FreeMem(Snap);
+    Snap := nil;
+    SnapCharge.Clear;
+  end;
 
   function Fail: Boolean;
   begin
-    if Snap <> nil then FreeMem(Snap);
+    FreeSnap;
     Result := False;
   end;
 
 begin
-  if (Argc < 3) or not EncodingArg(Args[1], ENCODING_UTF8 + 1, Enc) or not IsByteArray(Args[2]) then
+  if (Argc < 3) or not EncodingArg(Args[1], ENCODING_UTF8 + 1, ENCODING_SINGLE_BYTE_LAST, Enc) or not IsByteArray(Args[2]) then
     Exit(ThrowTypeError('singleByteDecode: the arguments are not a single-byte encoding, a byte array and a flag'));
   Fatal := Args[3] = VTrue;
   O := ObjOf(Args[2]);
@@ -1044,10 +1198,12 @@ begin
   if N > MAX_STRING_LENGTH then Exit(ThrowError('RangeError', 'Invalid string length'));
   Shared := (N > 0) and IsSharedBuffer(O^.Aux1);
   Snap := nil;
+  SnapCharge := Default(THeapExternalCharge);
   if Shared then
   begin
-    { the copy charges its bytes as it is made, which is this decode's charge }
-    if not ReserveHeap(N) then Exit(False);
+    { the copy charges its bytes to an instruction limit as it is made, which is this decode's charge, and stays
+      charged against the memory limit until it is freed, so the text's reservation counts it }
+    if not SnapCharge.TryGrow(N) then Exit(ThrowMemoryLimit);
     Snap := GetMem(N);
     if not SnapshotSharedBytes(Args, Snap, N) then Exit(Fail);
   end;
@@ -1105,16 +1261,631 @@ begin
     end;
     Inc(Done, Len);
   end;
-  if Snap <> nil then FreeMem(Snap);
+  FreeSnap;
   Res := RootAt(TempTop - 1);
   PopRoots(1);
   Result := True;
 end;
 
-{ isBytecode(f): f is a compiled JS function (a prelude's or a script's), not a native one }
-function Host_IsBytecode(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+{ The legacy multi-byte encodings' decoders (WHATWG Encoding §10 to §13): GBK and gb18030 share gb18030's decoder;
+  Big5, EUC-JP, ISO-2022-JP, Shift_JIS and EUC-KR each have their own. A decoder's state is the standard's: First,
+  Second and Third are gb18030's first, second and third bytes, and every other decoder's leading byte is First;
+  Flag is EUC-JP's jis0212 and ISO-2022-JP's output; IsoState and IsoOutput are ISO-2022-JP's decoder state and
+  decoder output state. A streaming decode keeps it between calls, packed into one number (MultiByteStatePack). }
+const
+  ISO2022JP_ASCII = 0;
+  ISO2022JP_ROMAN = 1;
+  ISO2022JP_KATAKANA = 2;
+  ISO2022JP_LEADING_BYTE = 3;
+  ISO2022JP_TRAILING_BYTE = 4;
+  ISO2022JP_ESCAPE_START = 5;
+  ISO2022JP_ESCAPE = 6;
+
+type
+  TMultiByteState = record
+    First, Second, Third: Byte;
+    Flag: Boolean;
+    IsoState, IsoOutput: Byte;
+  end;
+
+  { what a decoder's handler returns: continue, a code point (or Big5's two), an error or finished }
+  TMultiByteResult = (mbContinue, mbCodePoint, mbError, mbFinished);
+
+  { the bytes a handler restores to the I/O queue, read again before the input's next byte: a stack, the next one
+    on top. A handler restores at most three, the byte it was given and those its state held, so with the bytes a
+    handler can still have to read there are never more than four }
+  TMultiByteRestored = record
+    Bytes: array[0..3] of Byte;
+    Count: Integer;
+  end;
+
+{ the state packed into a number below 2^31: First, Second and Third a byte each from the lowest, then IsoState
+  (three bits), IsoOutput (three bits) and Flag }
+function MultiByteStatePack(const S: TMultiByteState): Cardinal;
 begin
-  Res := MkBool((Argc >= 1) and IsObject(Args[1]) and (ObjOf(Args[1])^.OKind = okFunction));
+  Result := Cardinal(S.First) or (Cardinal(S.Second) shl 8) or (Cardinal(S.Third) shl 16) or
+    (Cardinal(S.IsoState) shl 24) or (Cardinal(S.IsoOutput) shl 27) or (Cardinal(Ord(S.Flag)) shl 30);
+end;
+
+{ a packed state back into its fields: False when V is not one MultiByteStatePack can have made }
+function MultiByteStateUnpack(V: TValue; out S: TMultiByteState): Boolean;
+var D: Double; P: Cardinal;
+begin
+  Result := False;
+  if not IsNumber(V) then Exit;
+  D := NumOf(V);
+  if (D < 0) or (D > 2147483647) or (Frac(D) <> 0) then Exit;
+  P := Cardinal(Trunc(D));
+  S.First := P and $FF;
+  S.Second := (P shr 8) and $FF;
+  S.Third := (P shr 16) and $FF;
+  S.IsoState := (P shr 24) and 7;
+  S.IsoOutput := (P shr 27) and 7;
+  S.Flag := (P shr 30) and 1 = 1;
+  Result := (S.IsoState <= ISO2022JP_ESCAPE) and (S.IsoOutput <= ISO2022JP_LEADING_BYTE);
+end;
+
+{ "restore" one byte to the I/O queue: it is read before those restored earlier that are still unread }
+procedure MultiByteRestore(var R: TMultiByteRestored; B: Byte); inline;
+begin
+  R.Bytes[R.Count] := B;
+  Inc(R.Count);
+end;
+
+{ the code point an index gives a pointer (the "index code point"), 0 for none: Index holds the code points of the
+  pointers from IndexLow on, as Generated.EncodingData's trimmed indexes do }
+function IndexCodePoint(const Index: array of Word; IndexLow, Ptr: Integer): Cardinal; inline;
+begin
+  if (Ptr < IndexLow) or (Ptr - IndexLow > High(Index)) then Result := 0
+  else Result := Index[Ptr - IndexLow];
+end;
+
+{ the "index gb18030 ranges code point" for Ptr, 0 for null }
+function Gb18030RangesCodePoint(Ptr: Cardinal): Cardinal;
+var Lo, Hi, Mid: Integer;
+begin
+  if ((Ptr > 39419) and (Ptr < 189000)) or (Ptr > 1237575) then Exit(0);
+  if Ptr = 7457 then Exit($E7C7);
+  { the last range whose first pointer is Ptr or below: the first range's is 0 }
+  Lo := 0;
+  Hi := High(INDEX_GB18030_RANGE_POINTERS);
+  while Lo < Hi do
+  begin
+    Mid := (Lo + Hi + 1) div 2;
+    if INDEX_GB18030_RANGE_POINTERS[Mid] <= Ptr then Lo := Mid else Hi := Mid - 1;
+  end;
+  Result := INDEX_GB18030_RANGE_CODE_POINTS[Lo] + Ptr - INDEX_GB18030_RANGE_POINTERS[Lo];
+end;
+
+{ index Big5's code point for Ptr, 0 for none }
+function Big5CodePoint(Ptr: Integer): Cardinal;
+var K: Integer;
+begin
+  Result := IndexCodePoint(INDEX_BIG5, Low(INDEX_BIG5), Ptr);
+  if Result = 0 then Exit;
+  K := Ptr - Low(INDEX_BIG5);
+  if (INDEX_BIG5_PLANE_2[K shr 3] shr (K and 7)) and 1 = 1 then Inc(Result, $20000);
+end;
+
+{ gb18030's decoder's handler (GBK's decoder too), given B, or the end of the queue when EOQ }
+function Gb18030DecodeByte(var S: TMultiByteState; B: Byte; EOQ: Boolean; var R: TMultiByteRestored;
+  out CP: Cardinal): TMultiByteResult;
+var Leading: Byte; Offset: Integer;
+begin
+  CP := 0;
+  if EOQ then
+  begin
+    if (S.First = 0) and (S.Second = 0) and (S.Third = 0) then Exit(mbFinished);
+    S.First := 0;
+    S.Second := 0;
+    S.Third := 0;
+    Exit(mbError);
+  end;
+  if S.Third <> 0 then
+  begin
+    if (B < $30) or (B > $39) then
+    begin
+      MultiByteRestore(R, B);
+      MultiByteRestore(R, S.Third);
+      MultiByteRestore(R, S.Second);
+      S.First := 0;
+      S.Second := 0;
+      S.Third := 0;
+      Exit(mbError);
+    end;
+    CP := Gb18030RangesCodePoint(Cardinal(S.First - $81) * (10 * 126 * 10) + Cardinal(S.Second - $30) * (10 * 126) +
+      Cardinal(S.Third - $81) * 10 + Cardinal(B - $30));
+    S.First := 0;
+    S.Second := 0;
+    S.Third := 0;
+    if CP = 0 then Exit(mbError);
+    Exit(mbCodePoint);
+  end;
+  if S.Second <> 0 then
+  begin
+    if (B >= $81) and (B <= $FE) then
+    begin
+      S.Third := B;
+      Exit(mbContinue);
+    end;
+    MultiByteRestore(R, B);
+    MultiByteRestore(R, S.Second);
+    S.First := 0;
+    S.Second := 0;
+    Exit(mbError);
+  end;
+  if S.First <> 0 then
+  begin
+    if (B >= $30) and (B <= $39) then
+    begin
+      S.Second := B;
+      Exit(mbContinue);
+    end;
+    Leading := S.First;
+    S.First := 0;
+    if B < $7F then Offset := $40 else Offset := $41;
+    if ((B >= $40) and (B <= $7E)) or ((B >= $80) and (B <= $FE)) then
+      CP := IndexCodePoint(INDEX_GB18030, Low(INDEX_GB18030), (Leading - $81) * 190 + (B - Offset));
+    if CP <> 0 then Exit(mbCodePoint);
+    if B < $80 then MultiByteRestore(R, B);
+    Exit(mbError);
+  end;
+  if B < $80 then
+  begin
+    CP := B;
+    Exit(mbCodePoint);
+  end;
+  if B = $80 then
+  begin
+    CP := $20AC;
+    Exit(mbCodePoint);
+  end;
+  if B <= $FE then
+  begin
+    S.First := B;
+    Exit(mbContinue);
+  end;
+  Result := mbError;
+end;
+
+{ Big5's decoder's handler; CP2 is the second code point of the four pointers that decode to two }
+function Big5DecodeByte(var S: TMultiByteState; B: Byte; EOQ: Boolean; var R: TMultiByteRestored;
+  out CP, CP2: Cardinal): TMultiByteResult;
+var Leading: Byte; Offset, Ptr: Integer;
+begin
+  CP := 0;
+  CP2 := 0;
+  if EOQ then
+  begin
+    if S.First = 0 then Exit(mbFinished);
+    S.First := 0;
+    Exit(mbError);
+  end;
+  if S.First <> 0 then
+  begin
+    Leading := S.First;
+    S.First := 0;
+    Ptr := -1;
+    if B < $7F then Offset := $40 else Offset := $62;
+    if ((B >= $40) and (B <= $7E)) or ((B >= $A1) and (B <= $FE)) then Ptr := (Leading - $81) * 157 + (B - Offset);
+    case Ptr of
+      1133: begin CP := $CA; CP2 := $304; end;
+      1135: begin CP := $CA; CP2 := $30C; end;
+      1164: begin CP := $EA; CP2 := $304; end;
+      1166: begin CP := $EA; CP2 := $30C; end;
+    else
+      CP := Big5CodePoint(Ptr);
+    end;
+    if CP <> 0 then Exit(mbCodePoint);
+    if B < $80 then MultiByteRestore(R, B);
+    Exit(mbError);
+  end;
+  if B < $80 then
+  begin
+    CP := B;
+    Exit(mbCodePoint);
+  end;
+  if (B >= $81) and (B <= $FE) then
+  begin
+    S.First := B;
+    Exit(mbContinue);
+  end;
+  Result := mbError;
+end;
+
+{ EUC-JP's decoder's handler }
+function EucJpDecodeByte(var S: TMultiByteState; B: Byte; EOQ: Boolean; var R: TMultiByteRestored;
+  out CP: Cardinal): TMultiByteResult;
+var Leading: Byte; Ptr: Integer;
+begin
+  CP := 0;
+  if EOQ then
+  begin
+    if S.First = 0 then Exit(mbFinished);
+    S.First := 0;
+    Exit(mbError);
+  end;
+  if (S.First = $8E) and (B >= $A1) and (B <= $DF) then
+  begin
+    S.First := 0;
+    CP := $FF61 - $A1 + B;
+    Exit(mbCodePoint);
+  end;
+  if (S.First = $8F) and (B >= $A1) and (B <= $FE) then
+  begin
+    S.Flag := True;
+    S.First := B;
+    Exit(mbContinue);
+  end;
+  if S.First <> 0 then
+  begin
+    Leading := S.First;
+    S.First := 0;
+    if (Leading >= $A1) and (Leading <= $FE) and (B >= $A1) and (B <= $FE) then
+    begin
+      Ptr := (Leading - $A1) * 94 + B - $A1;
+      if S.Flag then CP := IndexCodePoint(INDEX_JIS0212, Low(INDEX_JIS0212), Ptr)
+      else CP := IndexCodePoint(INDEX_JIS0208, Low(INDEX_JIS0208), Ptr);
+    end;
+    S.Flag := False;
+    if CP <> 0 then Exit(mbCodePoint);
+    if B < $80 then MultiByteRestore(R, B);
+    Exit(mbError);
+  end;
+  if B < $80 then
+  begin
+    CP := B;
+    Exit(mbCodePoint);
+  end;
+  if (B = $8E) or (B = $8F) or ((B >= $A1) and (B <= $FE)) then
+  begin
+    S.First := B;
+    Exit(mbContinue);
+  end;
+  Result := mbError;
+end;
+
+{ ISO-2022-JP's decoder's handler }
+function Iso2022JpDecodeByte(var S: TMultiByteState; B: Byte; EOQ: Boolean; var R: TMultiByteRestored;
+  out CP: Cardinal): TMultiByteResult;
+var Leading: Byte; NewState: Integer; WasOutput, Ok: Boolean;
+begin
+  CP := 0;
+  case S.IsoState of
+    ISO2022JP_ASCII, ISO2022JP_ROMAN, ISO2022JP_KATAKANA, ISO2022JP_LEADING_BYTE:
+      begin
+        if EOQ then Exit(mbFinished);
+        if B = $1B then
+        begin
+          S.IsoState := ISO2022JP_ESCAPE_START;
+          Exit(mbContinue);
+        end;
+        S.Flag := False;
+        Ok := False;
+        case S.IsoState of
+          ISO2022JP_ASCII:
+            Ok := (B <= $7F) and (B <> $0E) and (B <> $0F);
+          ISO2022JP_ROMAN:
+            begin
+              Ok := (B <= $7F) and (B <> $0E) and (B <> $0F);
+              if B = $5C then CP := $A5
+              else if B = $7E then CP := $203E;
+            end;
+          ISO2022JP_KATAKANA:
+            if (B >= $21) and (B <= $5F) then
+            begin
+              Ok := True;
+              CP := $FF61 - $21 + B;
+            end;
+        else
+          if (B >= $21) and (B <= $7E) then
+          begin
+            S.First := B;
+            S.IsoState := ISO2022JP_TRAILING_BYTE;
+            Exit(mbContinue);
+          end;
+        end;
+        if not Ok then Exit(mbError);
+        { ASCII's and Roman's other bytes decode to themselves (byte 0 to U+0000) }
+        if CP = 0 then CP := B;
+        Exit(mbCodePoint);
+      end;
+    ISO2022JP_TRAILING_BYTE:
+      begin
+        if not EOQ and (B = $1B) then
+        begin
+          S.IsoState := ISO2022JP_ESCAPE_START;
+          Exit(mbError);
+        end;
+        S.IsoState := ISO2022JP_LEADING_BYTE;
+        if EOQ or (B < $21) or (B > $7E) then Exit(mbError);
+        CP := IndexCodePoint(INDEX_JIS0208, Low(INDEX_JIS0208), (S.First - $21) * 94 + B - $21);
+        if CP = 0 then Exit(mbError);
+        Exit(mbCodePoint);
+      end;
+    ISO2022JP_ESCAPE_START:
+      begin
+        if not EOQ and ((B = $24) or (B = $28)) then
+        begin
+          S.First := B;
+          S.IsoState := ISO2022JP_ESCAPE;
+          Exit(mbContinue);
+        end;
+        if not EOQ then MultiByteRestore(R, B);
+        S.Flag := False;
+        S.IsoState := S.IsoOutput;
+        Exit(mbError);
+      end;
+  else
+    { ISO2022JP_ESCAPE }
+    Leading := S.First;
+    S.First := 0;
+    NewState := -1;
+    if not EOQ then
+      if (Leading = $28) and (B = $42) then NewState := ISO2022JP_ASCII
+      else if (Leading = $28) and (B = $4A) then NewState := ISO2022JP_ROMAN
+      else if (Leading = $28) and (B = $49) then NewState := ISO2022JP_KATAKANA
+      else if (Leading = $24) and ((B = $40) or (B = $42)) then NewState := ISO2022JP_LEADING_BYTE;
+    if NewState >= 0 then
+    begin
+      S.IsoState := NewState;
+      S.IsoOutput := NewState;
+      WasOutput := S.Flag;
+      S.Flag := True;
+      if WasOutput then Exit(mbError);
+      Exit(mbContinue);
+    end;
+    if not EOQ then MultiByteRestore(R, B);
+    MultiByteRestore(R, Leading);
+    S.Flag := False;
+    S.IsoState := S.IsoOutput;
+    Result := mbError;
+  end;
+end;
+
+{ Shift_JIS's decoder's handler }
+function ShiftJisDecodeByte(var S: TMultiByteState; B: Byte; EOQ: Boolean; var R: TMultiByteRestored;
+  out CP: Cardinal): TMultiByteResult;
+var Leading: Byte; Offset, LeadingOffset, Ptr: Integer;
+begin
+  CP := 0;
+  if EOQ then
+  begin
+    if S.First = 0 then Exit(mbFinished);
+    S.First := 0;
+    Exit(mbError);
+  end;
+  if S.First <> 0 then
+  begin
+    Leading := S.First;
+    S.First := 0;
+    if B < $7F then Offset := $40 else Offset := $41;
+    if Leading < $A0 then LeadingOffset := $81 else LeadingOffset := $C1;
+    if ((B >= $40) and (B <= $7E)) or ((B >= $80) and (B <= $FC)) then
+    begin
+      Ptr := (Leading - LeadingOffset) * 188 + B - Offset;
+      { the EUDC range: Windows decodes it to the Private Use Area }
+      if (Ptr >= 8836) and (Ptr <= 10715) then
+      begin
+        CP := $E000 - 8836 + Ptr;
+        Exit(mbCodePoint);
+      end;
+      CP := IndexCodePoint(INDEX_JIS0208, Low(INDEX_JIS0208), Ptr);
+    end;
+    if CP <> 0 then Exit(mbCodePoint);
+    if B < $80 then MultiByteRestore(R, B);
+    Exit(mbError);
+  end;
+  if B <= $80 then
+  begin
+    CP := B;
+    Exit(mbCodePoint);
+  end;
+  if (B >= $A1) and (B <= $DF) then
+  begin
+    CP := $FF61 - $A1 + B;
+    Exit(mbCodePoint);
+  end;
+  if ((B >= $81) and (B <= $9F)) or ((B >= $E0) and (B <= $FC)) then
+  begin
+    S.First := B;
+    Exit(mbContinue);
+  end;
+  Result := mbError;
+end;
+
+{ EUC-KR's decoder's handler }
+function EucKrDecodeByte(var S: TMultiByteState; B: Byte; EOQ: Boolean; var R: TMultiByteRestored;
+  out CP: Cardinal): TMultiByteResult;
+var Leading: Byte;
+begin
+  CP := 0;
+  if EOQ then
+  begin
+    if S.First = 0 then Exit(mbFinished);
+    S.First := 0;
+    Exit(mbError);
+  end;
+  if S.First <> 0 then
+  begin
+    Leading := S.First;
+    S.First := 0;
+    if (B >= $41) and (B <= $FE) then
+      CP := IndexCodePoint(INDEX_EUC_KR, Low(INDEX_EUC_KR), (Leading - $81) * 190 + (B - $41));
+    if CP <> 0 then Exit(mbCodePoint);
+    if B < $80 then MultiByteRestore(R, B);
+    Exit(mbError);
+  end;
+  if B < $80 then
+  begin
+    CP := B;
+    Exit(mbCodePoint);
+  end;
+  if (B >= $81) and (B <= $FE) then
+  begin
+    S.First := B;
+    Exit(mbContinue);
+  end;
+  Result := mbError;
+end;
+
+{ the multi-byte decoder of encoding Enc over the N bytes at Data, from state S, which it leaves as the decoder's
+  state after them: a stream stops at the input's end, otherwise the decoder also handles the end of the queue.
+  With Dest nil it only counts the code units; with Dest it writes no more than DestCap of them. Each error is one
+  U+FFFD; Bad: there was one, and a Fatal pass stops at the first. It polls and charges as Utf8DecodeInto does, each
+  input byte once (a restored byte is read again for nothing). False when a limit refused, with its abort pending. }
+function MultiByteDecodeInto(Enc: Integer; var S: TMultiByteState; Data: PByte; N: SizeInt;
+  Stream, Fatal, Charge: Boolean; Dest: PWideChar; DestCap: SizeInt; out Units: SizeInt; out Bad: Boolean): Boolean;
+var I, NextPoll, Charged: SizeInt; R: TMultiByteRestored; B: Byte; EOQ: Boolean; CP, CP2: Cardinal;
+  Outcome: TMultiByteResult;
+
+  procedure PutCodePoint(C: Cardinal);
+  begin
+    if C >= $10000 then
+    begin
+      DecodePut(Dest, DestCap, Units, $D800 + ((C - $10000) shr 10));
+      DecodePut(Dest, DestCap, Units, $DC00 + ((C - $10000) and $3FF));
+    end
+    else DecodePut(Dest, DestCap, Units, C);
+  end;
+
+begin
+  Result := True;
+  Units := 0;
+  Bad := False;
+  R.Count := 0;
+  I := 0;
+  NextPoll := UTF8_DECODE_CHUNK;
+  Charged := 0;
+  while True do
+  begin
+    B := 0;
+    EOQ := False;
+    if R.Count > 0 then
+    begin
+      Dec(R.Count);
+      B := R.Bytes[R.Count];
+    end
+    else if I < N then
+    begin
+      if I >= NextPoll then
+      begin
+        if Charge then Result := PollInstructionUnits(QWord(I - Charged)) else Result := PollInstructionUnits(0);
+        if not Result then Exit;
+        Charged := I;
+        Inc(NextPoll, UTF8_DECODE_CHUNK);
+      end;
+      B := Data[I];
+      Inc(I);
+    end
+    else if Stream then Break
+    else EOQ := True;
+    CP2 := 0;
+    case Enc of
+      ENCODING_GBK, ENCODING_GB18030: Outcome := Gb18030DecodeByte(S, B, EOQ, R, CP);
+      ENCODING_BIG5: Outcome := Big5DecodeByte(S, B, EOQ, R, CP, CP2);
+      ENCODING_EUC_JP: Outcome := EucJpDecodeByte(S, B, EOQ, R, CP);
+      ENCODING_ISO_2022_JP: Outcome := Iso2022JpDecodeByte(S, B, EOQ, R, CP);
+      ENCODING_SHIFT_JIS: Outcome := ShiftJisDecodeByte(S, B, EOQ, R, CP);
+    else
+      Outcome := EucKrDecodeByte(S, B, EOQ, R, CP);
+    end;
+    case Outcome of
+      mbCodePoint:
+        begin
+          PutCodePoint(CP);
+          if CP2 <> 0 then PutCodePoint(CP2);
+        end;
+      mbError:
+        begin
+          DecodePut(Dest, DestCap, Units, $FFFD);
+          Bad := True;
+          if Fatal then Break;
+        end;
+      mbContinue: ;
+      mbFinished: Break;
+    end;
+  end;
+  if Charge then Result := PollInstructionUnits(QWord(I - Charged)) else Result := PollInstructionUnits(0);
+end;
+
+{ multiByteDecode(encoding, bytes, state, stream, fatal): bytes decoded with a legacy multi-byte encoding encodingFor
+  answered, from the decoder state a streaming decode left (0 for a new decoder); [the text, the decoder's state after
+  them], or null when fatal and there is an error. Counted first, then written into a string of that length: one
+  allocation, charged before it is made. A SharedArrayBuffer's bytes are decoded from a copy, as utf8Decode decodes
+  them. }
+function Host_MultiByteDecode(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var O: PObj; Enc, At: Integer; N, Units, Written: SizeInt; Bad, Stream, Fatal, Shared: Boolean; S: PStr;
+  Snap, Data: PByte; SnapCharge: THeapExternalCharge; Start, Counted, Rewritten: TMultiByteState;
+
+  { frees the copy, with its charge }
+  procedure FreeSnap;
+  begin
+    if Snap <> nil then FreeMem(Snap);
+    Snap := nil;
+    SnapCharge.Clear;
+  end;
+
+  function Fail: Boolean;
+  begin
+    FreeSnap;
+    Result := False;
+  end;
+
+begin
+  if (Argc < 5) or not EncodingArg(Args[1], ENCODING_MULTI_BYTE_FIRST, ENCODING_MULTI_BYTE_LAST, Enc) or
+    not IsByteArray(Args[2]) or not MultiByteStateUnpack(Args[3], Start) then
+    Exit(ThrowTypeError('multiByteDecode: the arguments are not a multi-byte encoding, a byte array, a decoder ' +
+      'state and two flags'));
+  Stream := Args[4] = VTrue;
+  Fatal := Args[5] = VTrue;
+  O := ObjOf(Args[2]);
+  if TAOutOfBounds(O) then N := 0 else N := TALength(O);
+  Shared := (N > 0) and IsSharedBuffer(O^.Aux1);
+  Snap := nil;
+  SnapCharge := Default(THeapExternalCharge);
+  if Shared then
+  begin
+    { the copy stays charged until it is freed, so the text's reservation counts it }
+    if not SnapCharge.TryGrow(N) then Exit(ThrowMemoryLimit);
+    Snap := GetMem(N);
+    if not SnapshotSharedBytes(Args, Snap, N) then Exit(Fail);
+    Data := Snap;
+  end
+  else Data := TAData(ObjOf(Args[2]));
+  Counted := Start;
+  if not MultiByteDecodeInto(Enc, Counted, Data, N, Stream, Fatal, True, nil, 0, Units, Bad) then Exit(Fail);
+  if Bad and Fatal then
+  begin
+    Fail;
+    Res := VNull;
+    Exit(True);
+  end;
+  if Units > MAX_STRING_LENGTH then
+  begin
+    Fail;
+    Exit(ThrowError('RangeError', 'Invalid string length'));
+  end;
+  if not ReserveHeap(StringBytes(Units)) then Exit(Fail);
+  S := NewString(Units);
+  PushRoot(MkPtr(S));
+  { the allocation may have moved the view's cell: its bytes are found again (a copy stays where it is) }
+  if not Shared then Data := TAData(ObjOf(Args[2]));
+  Rewritten := Start;
+  if (Units > 0) and not MultiByteDecodeInto(Enc, Rewritten, Data, N, Stream, False, False, StrChars(S), Units,
+    Written, Bad) then
+  begin
+    PopRoots(1);
+    Exit(Fail);
+  end;
+  FreeSnap;
+  PushRoot(MkPtr(NewArray(0, 2)));
+  { TempTop read once: each threadvar read in a statement of its own }
+  At := TempTop - 1;
+  PushAt(At, RootAt(At - 1));
+  PushAt(At, MkNumber(MultiByteStatePack(Counted)));
+  Res := RootAt(At);
+  PopRoots(2);
   Result := True;
 end;
 
@@ -1489,7 +2260,11 @@ begin
     Directory := Base;
     { Resolve the declaring directory before folding '..' in a relative address. }
     if not SandboxActive and IsAbsoluteFilePath(Base) then
-      Directory := UTF8Decode(CanonicalCapabilityPath(UTF8Encode(Base)));
+    begin
+      Directory := CanonicalCapabilityPath(UTF8Encode(Base));
+      { an address base, not a grant: a directory whose real path is unknown keeps its spelling }
+      if Directory = '' then Directory := Base;
+    end;
     A[1] := StrFromUnicode(Directory);
     A[0] := RootAt(TempTop - 2);
     Result := CallValue(RootAt(TempTop - 1), VUndefined, @A[0], 2, R);
@@ -1868,22 +2643,23 @@ begin
   if not Result then Err := TakePendingText;
 end;
 
-{ the registered key of a host module (shared.findHostModule) }
-function FindHostModuleKey(const Key: UnicodeString; out Registered: UnicodeString;
-  IncludeBareRegistry: Boolean = False): Boolean;
+{ the registered key of a host module (shared.findHostModule): 1 with Registered, 0 for none, -1 when the lookup
+  threw, its error pending (a memory refusal is one: it is not an answer that the key is unregistered) }
+function LookupHostModuleKey(const Key: UnicodeString; out Registered: UnicodeString;
+  IncludeBareRegistry: Boolean = False): Integer;
 var A: array[0..0] of TValue; R, Lookup: TValue;
 begin
   if Assigned(MockModules) and (MockModules.IndexOfName(string(Key)) >= 0) then
   begin
     Registered := Key;
-    Exit(True);
+    Exit(1);
   end;
   if NativeModuleRegistered(Key) then
   begin
     Registered := Key;
-    Exit(True);
+    Exit(1);
   end;
-  Result := False;
+  Result := 0;
   Lookup := FindHostModuleV;
   if IncludeBareRegistry and not IsObject(Lookup) then
     if not GetV(SharedV, AtomOf('findHostModule'), Lookup) then Exit;
@@ -1891,15 +2667,25 @@ begin
   PushRoot(Lookup);
   try
     A[0] := StrFromUnicode(Key);
-    if CallValue(RootAt(TempTop - 1), SharedV, @A[0], 1, R) and IsString(R) then
+    if not CallValue(RootAt(TempTop - 1), SharedV, @A[0], 1, R) then Result := -1
+    else if IsString(R) then
     begin
       Registered := StrToUnicode(StrOf(R));
-      Result := True;
+      Result := 1;
     end;
-    Pending := VUndefined;
   finally
     PopRoots(1);
   end;
+end;
+
+{ LookupHostModuleKey as a yes or no, for a caller that cannot report an error: one the lookup threw is dropped }
+function FindHostModuleKey(const Key: UnicodeString; out Registered: UnicodeString;
+  IncludeBareRegistry: Boolean = False): Boolean;
+var Found: Integer;
+begin
+  Found := LookupHostModuleKey(Key, Registered, IncludeBareRegistry);
+  if Found < 0 then Pending := VUndefined;
+  Result := Found > 0;
 end;
 
 function IsHostModuleKey(const Key: UnicodeString): Boolean;
@@ -1914,7 +2700,7 @@ function CanRegisterHostModule(const Specifier, What: UnicodeString; var Err: Un
 var Registered: UnicodeString;
 begin
   Result := False;
-  if IsAbsoluteFilePath(UTF8Encode(Specifier)) or not IsVirtualModuleURI(UTF8Encode(Specifier)) or
+  if IsAbsoluteFilePath(Specifier) or not IsVirtualModuleURI(Specifier) or
     (Pos(#0, Specifier) > 0) or (Pos(#1, Specifier) > 0) then
   begin
     Err := What + ' specifier must be a virtual address';
@@ -1991,7 +2777,8 @@ end;
 { ---- the read policy ---- }
 
 type
-  TReadDenial = (rdDenied, rdOutsideProject, rdComputedImport);
+  { rdUnresolved: the path's real path is unknown (CanonicalCapabilityPath gave ''), which no grant covers }
+  TReadDenial = (rdDenied, rdOutsideProject, rdComputedImport, rdUnresolved);
 
   { a host candidate the policy refused while the resolver probed it }
   EReadRefused = class(Exception)
@@ -2041,6 +2828,18 @@ begin
   GuestLoadsOn := On;
 end;
 
+const
+  READ_DENIAL_REASONS: array[TReadDenial] of string = ('read is denied for this path',
+    'the path is outside the project and no read grant covers it', 'a computed import specifier needs a read grant',
+    'the path''s real path ' + HOST_REAL_PATH_UNKNOWN_CLAUSE + ', so no read scope can judge it');
+
+{ what a read event names: the canonical path, or, when that is unknown, the path as requested made absolute (its
+  links not followed), which the event's reason says is unknown }
+function ReadSubject(const Canonical, Requested: string): string;
+begin
+  if Canonical <> '' then Result := Canonical else Result := ExpandHostFileName(Requested);
+end;
+
 function GuestReadAllowed(const Path: UnicodeString; var Err: UnicodeString): Boolean;
 var Canonical: string; Denial: TReadDenial;
 begin
@@ -2050,7 +2849,7 @@ begin
   ReadPolicy.PackageDir := '';
   if ReadPolicy.Verdict(Canonical, True, Denial) then Exit;
   if Assigned(ReadPolicy.Audit) then
-    ReadPolicy.Audit(False, Canonical, 'the path is outside the project and no read grant covers it');
+    ReadPolicy.Audit(False, ReadSubject(Canonical, UTF8Encode(Path)), READ_DENIAL_REASONS[Denial]);
   Pending := VUndefined;
   Err := 'PermissionDenied: read: ' + ShownSpecifier(Path);
   Result := False;
@@ -2087,6 +2886,9 @@ end;
 
 function TReadPolicy.Verdict(const Canonical: string; Literal_: Boolean; out Denial: TReadDenial): Boolean;
 begin
+  { no scope, project or package can be compared with a path whose real path is unknown }
+  Denial := rdUnresolved;
+  if Canonical = '' then Exit(False);
   Denial := rdDenied;
   if Caps.DeniesCanonicalPath(gcRead, Canonical) then Exit(False);
   if Literal_ and IsProjectGraph(Canonical) then Exit(True);
@@ -2109,7 +2911,7 @@ begin
      not Caps.DeniesCanonicalPath(gcRead, Canonical) then Exit;
   if Verdict(Canonical, Literal, Denial) then Exit;
   E := EReadRefused.Create(Spec);
-  E.Canonical := Canonical;
+  E.Canonical := ReadSubject(Canonical, ACandidatePath);
   E.Denial := Denial;
   raise E;
 end;
@@ -2141,13 +2943,11 @@ begin
   Result := -2;
 end;
 
+{ Canonical is the event's subject (ReadSubject) }
 function DenyRead(const Spec, Canonical: string; Denial: TReadDenial): Integer;
-const
-  Reasons: array[TReadDenial] of string = ('read is denied for this path',
-    'the path is outside the project and no read grant covers it', 'a computed import specifier needs a read grant');
 var Suggestion: string;
 begin
-  if Assigned(ReadPolicy.Audit) and not ReadPolicy.Audit(False, Canonical, Reasons[Denial]) then
+  if Assigned(ReadPolicy.Audit) and not ReadPolicy.Audit(False, Canonical, READ_DENIAL_REASONS[Denial]) then
   begin
     SetResolveError(Pending);
     Pending := VUndefined;
@@ -2158,10 +2958,11 @@ begin
     rdDenied: Suggestion := Format(SSuggestReadDenied, [ShownHostPath(Canonical)]);
     rdOutsideProject: Suggestion := Format(SSuggestReadNotGranted, [ShownHostPath(Canonical),
       ShownHostPath(ExtractFileDir(Canonical))]);
+    rdUnresolved: Suggestion := Format(SSuggestReadUnresolved, [ShownHostPath(Canonical)]);
   else
     Suggestion := Format(SSuggestReadComputed, [ShownHostPath(Canonical), ShownHostPath(ExtractFileDir(Canonical))]);
   end;
-  Result := DenyResolution('read', UTF8Encode(ShownSpecifier(UTF8Decode(Spec))), Suggestion);
+  Result := DenyResolution('read', ShownSpecifier(Spec), Suggestion);
 end;
 
 procedure WarnVirtualShadow(const Key, Path: UnicodeString);
@@ -2194,6 +2995,14 @@ begin
   Result := LimitDeadlinePassed or RunAbortRequested;
 end;
 
+{ a host-module lookup that threw (LookupHostModuleKey): the import throws its error }
+function ResolveLookupFailed: Integer;
+begin
+  SetResolveError(Pending);
+  Pending := VUndefined;
+  Result := -2;
+end;
+
 { a resolution that outlived the run's deadline or its abort (a provider download either ended): the run ends as its
   timeout or the abort ends it, past every handler, instead of with the resolution's own error }
 function ResolveTimedOut: Integer;
@@ -2217,16 +3026,24 @@ begin
   { the import() being resolved: its specifier computed or not (the first resolution takes it) }
   Literal := not ImportComputed;
   ImportComputed := False;
-  if FindHostModuleKey(Spec, Resolved) then
-  begin
-    WarnVirtualShadow(Resolved, Spec);
-    Exit(1);
+  { the import throws what the registry lookup threw, a memory refusal among them, rather than reading as no
+    module of that name }
+  case LookupHostModuleKey(Spec, Resolved) of
+    1:
+    begin
+      WarnVirtualShadow(Resolved, Spec);
+      Exit(1);
+    end;
+    -1: Exit(ResolveLookupFailed);
   end;
   { a relative specifier in a virtual module resolves against its address, hierarchically }
   if IsRelativeSpecifier(Spec) and (Referrer <> '') and IsVirtualKey(Referrer) then
   begin
     Candidate := ResolveRelativeVirtualAddress(Spec, Referrer);
-    if FindHostModuleKey(Candidate, Resolved) then Exit(1);
+    case LookupHostModuleKey(Candidate, Resolved) of
+      1: Exit(1);
+      -1: Exit(ResolveLookupFailed);
+    end;
   end;
   { a registered relative address can name a module even when no file is there }
   if IsRelativeSpecifier(Spec) and (Referrer <> '') and (Referrer[1] <> '<') and not IsVirtualKey(Referrer) and
@@ -2234,10 +3051,13 @@ begin
   begin
     Candidate := UnicodeString(ExpandFileName(IncludeTrailingPathDelimiter(ExtractFileDir(
       ExpandFileName(UTF8Encode(Referrer)))) + UTF8Encode(Spec)));
-    if FindHostModuleKey(Candidate, Resolved) then
-    begin
-      WarnVirtualShadow(Resolved, Candidate);
-      Exit(1);
+    case LookupHostModuleKey(Candidate, Resolved) of
+      1:
+      begin
+        WarnVirtualShadow(Resolved, Candidate);
+        Exit(1);
+      end;
+      -1: Exit(ResolveLookupFailed);
     end;
   end;
   Resolver := CurrentResolver;
@@ -2267,7 +3087,7 @@ begin
     SavedDeadline := Resolver.RunDeadline;
     Resolver.RunDeadline := ProviderRunDeadline;
     try
-      Resolved := UTF8Decode(Resolver.Resolve(UTF8Encode(Spec), Ref));
+      Resolved := Resolver.Resolve(UTF8Encode(Spec), Ref);
     finally
       Resolver.RunDeadline := SavedDeadline;
       if Guard then Resolver.ProbeGuard := SavedGuard;
@@ -2303,8 +3123,8 @@ begin
       if not ProviderAllowed and not Policy.Verdict(Canonical, Literal, Denial) then
       begin
         if (ManifestPath <> '') and (Spec = ManifestPath) then
-          Exit(DenyRead(UTF8Encode(ManifestWritten), Canonical, Denial));
-        Exit(DenyRead(UTF8Encode(Spec), Canonical, Denial));
+          Exit(DenyRead(UTF8Encode(ManifestWritten), ReadSubject(Canonical, UTF8Encode(Resolved)), Denial));
+        Exit(DenyRead(UTF8Encode(Spec), ReadSubject(Canonical, UTF8Encode(Resolved)), Denial));
       end;
       if Assigned(Policy.Audit) and not ProviderAllowed and not (Literal and Policy.IsProjectGraph(Canonical)) and
          not Policy.Audit(True, Canonical, 'a read grant covers the path') then
@@ -2341,13 +3161,80 @@ begin
       { a provider download the run's deadline or its abort cut short fails as the timeout or the abort, not as an
         error import() can catch }
       if ResolveCutShort then Exit(ResolveTimedOut);
-      Resolved := UTF8Decode(E.Message);
+      Resolved := UTF8DecodeKeepingNoncharacters(E.Message);
       if IsAbsoluteFilePath(Spec) then
         Resolved := StringReplace(Resolved, Spec, ShownSpecifier(Spec), [rfReplaceAll]);
-      if E is EModuleNotFound then ResolveCandidate := UTF8Decode(EModuleNotFound(E).ResolvedCandidatePath);
+      if E is EModuleNotFound then ResolveCandidate := EModuleNotFound(E).ResolvedCandidatePath;
       Result := -1;
     end;
   end;
+end;
+
+{ protoFrom(newTarget, default): 10.1.14 GetPrototypeFromConstructor for a host prelude's interface object (DOMException,
+  Blob, File): newTarget's prototype property when it is an object, else default. GetFunctionRealm(newTarget) runs as
+  it does for a built-in, so a revoked proxy, also behind a bound function, is a TypeError }
+function Host_ProtoFrom(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  if Argc < 2 then Exit(ThrowTypeError('protoFrom needs a constructor and a default prototype'));
+  Result := GetPrototypeFromConstructor(Args[1], Args[2], Res);
+end;
+
+{ newError(proto, name, message): allocates an okError object with [[Prototype]] = proto and attaches a stack whose
+  first line comes directly from name and message (no prototype lookup, no text parsing), so a script's prototype
+  mutations cannot alter the header or inject frames, and records name and message for the host's report of it
+  (SetErrorHeader), as a DOMException has no own name or message. InlineCap 6 holds stack, the two header slots and
+  the private fields DOMException stamps on it without an overflow array. }
+function Host_NewError(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var O: PObj; Nm, Msg: UnicodeString;
+begin
+  if (Argc < 3) or not IsObject(Args[1]) or not IsString(Args[2]) or not IsString(Args[3]) then
+    Exit(ThrowTypeError('newError needs a prototype object and string name and message'));
+  Nm := StrToUnicode(StrOf(Args[2]));
+  Msg := StrToUnicode(StrOf(Args[3]));
+  O := NewObject(RootShapeFor(Args[1]), 6, okError);
+  Res := MkPtr(O);
+  PushRoot(Res);
+  AttachStackWithHeader(Res, Nm, Msg);
+  SetErrorHeader(RootAt(TempTop - 1), Nm, Msg);
+  Res := RootAt(TempTop - 1);
+  PopRoots(1);
+  Result := True;
+end;
+
+{ errorHeader(e): [name, message], the ones an error made by newError was made with, or undefined for any other value;
+  the prelude's report of an uncaught error falls back to it where name and message are not string data properties,
+  as the host's own printers do (Goccia.Embed ThrownText), and no getter or trap runs }
+function Host_ErrorHeader(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var Nm, Msg: UnicodeString;
+begin
+  Res := VUndefined;
+  Result := True;
+  if (Argc < 1) or not ErrorHeader(Args[1], Nm, Msg) then Exit;
+  PushRoot(MkPtr(NewArray(0, 2)));
+  PushRoot(StrFromUnicode(Nm));
+  ArrayPush(ObjOf(RootAt(TempTop - 2)), RootAt(TempTop - 1));
+  PopRoots(1);
+  PushRoot(StrFromUnicode(Msg));
+  ArrayPush(ObjOf(RootAt(TempTop - 2)), RootAt(TempTop - 1));
+  PopRoots(1);
+  Res := RootAt(TempTop - 1);
+  PopRoots(1);
+end;
+
+// nameProxy(proxy, name): records the built-in function name of a prelude interface-object Proxy (DOMException, Blob,
+// File) so Function.prototype.toString prints "function <name>() { [native code] }" without running traps or getters
+// and without changing script-created Proxies. The atom lives outside the collected heap. A Proxy that is not
+// callable has no such text to print, so it is refused like any other wrong argument.
+function Host_NameProxy(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var O: PObj;
+begin
+  if (Argc < 2) or not IsObject(Args[1]) or (ObjOf(Args[1])^.OKind <> okProxy) or
+     ((ObjOf(Args[1])^.OFlags and 16) = 0) or not IsString(Args[2]) then
+    Exit(ThrowTypeError('nameProxy needs a callable Proxy and a string name'));
+  O := ObjOf(Args[1]);
+  O^.Native := Pointer(AtomOf(StrToUnicode(StrOf(Args[2]))));
+  Res := Args[1];
+  Result := True;
 end;
 
 { promiseState(p): [0 pending | 1 fulfilled | 2 rejected, the value or reason], or undefined for anything else }
@@ -2365,6 +3252,22 @@ begin
   ArrayPush(ObjOf(RootAt(TempTop - 1)), RootAt(TempTop - 2));
   Res := RootAt(TempTop - 1);
   PopRoots(2);
+end;
+
+{ promiseHandled(p): p.[[PromiseIsHandled]], for the events prelude's notification (HTML 8.1.4.7) }
+function Host_PromiseHandled(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  Res := MkBool((Argc >= 1) and PromiseIsHandled(Args[1]));
+  Result := True;
+end;
+
+{ rejectionNotified(p, canceled): the notification fired unhandledrejection for p (canceled when a listener canceled
+  it); p, if it still has no handler, joins the outstanding rejected promises (Goccia.Promise MarkRejectionNotified) }
+function Host_RejectionNotified(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  if Argc >= 1 then MarkRejectionNotified(Args[1], (Argc >= 2) and (Args[2] = VTrue));
+  Res := VUndefined;
+  Result := True;
 end;
 
 function ReplFormat(V: TValue; Color: Boolean; var Text: UnicodeString): Boolean;
@@ -2441,7 +3344,9 @@ begin
   begin
     Path := ExpandFileName(UTF8Encode(Key));
     Directory := CanonicalCapabilityPath(ExtractFileDir(Path));
-    Key := UTF8Decode(IncludeTrailingPathDelimiter(Directory) + ExtractFileName(Path));
+    { a key, not a grant: a directory whose real path is unknown keeps its spelling }
+    if Directory = '' then Directory := ExtractFileDir(Path);
+    Key := IncludeTrailingPathDelimiter(Directory) + ExtractFileName(Path);
   end;
   Res := StrFromUnicode(Key);
   Result := True;
@@ -2517,12 +3422,15 @@ var Json: string;
   end;
 begin
   try
-    Json := ASTReportJSON(U8(ArgStr(Args, Argc, 1)), ActivePipelineOptions(False), Flag(2), Flag(3), Flag(4), Flag(5),
-      U8(ArgStr(Args, Argc, 6)));
+    Json := ASTReportJSON(ArgStr(Args, Argc, 1), ActivePipelineOptions(False), Flag(2), Flag(3), Flag(4), Flag(5),
+      ArgStr(Args, Argc, 6));
   except
-    on E: EGocciaASTSyntaxError do Exit(ThrowError('SyntaxError', UTF8Decode(E.Message)));
+    on E: EGocciaASTSyntaxError do Exit(ThrowError('SyntaxError', UTF8DecodeKeepingNoncharacters(E.Message)));
+    { the run's limits stopped the parse (Goccia.NativeLimits CheckCompileLimits): the stop recorded the abort, and
+      its error, thrown here, is the run's uncatchable one }
+    on ECompileStopped do Exit(ThrowError(AbortErrorName, AbortErrorMessage));
   end;
-  Res := FromU8(Json);
+  Res := StrFromUnicode(Json);
   Result := True;
 end;
 
@@ -2559,16 +3467,18 @@ begin
       Tree.Free;
     end;
   except
-    on E: EGocciaYAMLParseError do Exit(ThrowError('SyntaxError', UTF8Decode(E.Message)));
-    on E: EGocciaTOMLParseError do Exit(ThrowError('SyntaxError', UTF8Decode(E.Message)));
-    on E: EGocciaDataDepthError do Exit(ThrowError('RangeError', UTF8Decode(E.Message)));
-    on E: ENativeDepthLimit do Exit(ThrowError('RangeError', UTF8Decode(E.Message)));
-    on E: EGocciaDataTypeError do Exit(ThrowError('TypeError', UTF8Decode(E.Message)));
+    on E: EGocciaYAMLParseError do Exit(ThrowError('SyntaxError', UTF8DecodeKeepingNoncharacters(E.Message)));
+    on E: EGocciaTOMLParseError do Exit(ThrowError('SyntaxError', UTF8DecodeKeepingNoncharacters(E.Message)));
+    on E: EGocciaDataDepthError do Exit(ThrowError('RangeError', UTF8DecodeKeepingNoncharacters(E.Message)));
+    on E: ENativeDepthLimit do Exit(ThrowError('RangeError', UTF8DecodeKeepingNoncharacters(E.Message)));
+    on E: EGocciaDataTypeError do Exit(ThrowError('TypeError', UTF8DecodeKeepingNoncharacters(E.Message)));
+    { a spent limit, polled through CheckDataWork: its abort is pending }
+    on ENativeWorkStopped do Exit(False);
     { any other parser failure is still the text's: never let a Pascal exception into the VM }
     on E: Exception do
     begin
       if IsEngineFault(E) then raise;
-      Exit(ThrowError('SyntaxError', UTF8Decode(E.Message)));
+      Exit(ThrowError('SyntaxError', UTF8DecodeKeepingNoncharacters(E.Message)));
     end;
   end;
   Res := StrFromUnicode(Json);
@@ -2589,38 +3499,45 @@ begin
   {$ENDIF}
 end;
 
+const
+  { added to twice the count when SandboxPathOf's list of names grows }
+  SANDBOX_PATH_PARTS_CAPACITY_STEP = 8;
+
 { a sandbox path, Path against the directory Base, as the sandbox's file system canonicalizes it
   (TSandboxVirtualFileSystem.Normalize, without its root-clamp audit, since resolving a name reads nothing): '/'-rooted,
   either slash a separator, '.' dropped and '..' stopping at the root; a trailing slash stays. A host path would get a
-  Windows drive from ExpandFileName. }
+  Windows drive from ExpandFileName. Each name stays the UTF-16 text it was given, as the file system keeps it: a
+  TStringList would take it through the system code page, which turns a lone surrogate into U+FFFD, so a module's
+  address would name a file the sandbox does not hold. }
 function SandboxPathOf(const Path, Base: string): string;
-var Combined, Segment: string; Parts: TStringList; I, Start: Integer;
+var Combined, Segment: string; Parts: array of string; Count, I, Start: Integer;
 begin
-  Combined := StringReplace(Path, '\', '/', [rfReplaceAll]);
+  Combined := NormalizeSandboxPathSeparators(Path);
   if (Combined = '') or (Combined[1] <> '/') then
-    Combined := StringReplace(Base, '\', '/', [rfReplaceAll]) + '/' + Combined;
-  Parts := TStringList.Create;
-  try
-    Start := 1;
-    for I := 1 to Length(Combined) + 1 do
-      if (I > Length(Combined)) or (Combined[I] = '/') then
+    Combined := NormalizeSandboxPathSeparators(Base) + '/' + Combined;
+  Parts := nil;
+  Count := 0;
+  Start := 1;
+  for I := 1 to Length(Combined) + 1 do
+    if (I > Length(Combined)) or (Combined[I] = '/') then
+    begin
+      Segment := Copy(Combined, Start, I - Start);
+      Start := I + 1;
+      if Segment = '..' then
       begin
-        Segment := Copy(Combined, Start, I - Start);
-        Start := I + 1;
-        if Segment = '..' then
-        begin
-          if Parts.Count > 0 then Parts.Delete(Parts.Count - 1);
-        end
-        else if (Segment <> '') and (Segment <> '.') then
-          Parts.Add(Segment);
+        if Count > 0 then Dec(Count);
+      end
+      else if (Segment <> '') and (Segment <> '.') then
+      begin
+        if Count = Length(Parts) then SetLength(Parts, Count * 2 + SANDBOX_PATH_PARTS_CAPACITY_STEP);
+        Parts[Count] := Segment;
+        Inc(Count);
       end;
-    Result := '';
-    for I := 0 to Parts.Count - 1 do Result := Result + '/' + Parts[I];
-    { a directory named with a trailing slash keeps it, as a URL does }
-    if (Result = '') or (Combined[Length(Combined)] = '/') then Result := Result + '/';
-  finally
-    Parts.Free;
-  end;
+    end;
+  Result := '';
+  for I := 0 to Count - 1 do Result := Result + '/' + Parts[I];
+  { a directory named with a trailing slash keeps it, as a URL does }
+  if (Result = '') or (Combined[Length(Combined)] = '/') then Result := Result + '/';
 end;
 
 { the file: URL of a module's path: a sandbox's own path, or a host path (FileURLOf) }
@@ -2654,12 +3571,41 @@ begin
   Result := True;
 end;
 
+{ ownNamedKeys(obj): own enumerable non-symbol string keys stored in an object's shape (console.js uses it for
+  typed arrays so large buffers do not materialize every index as an atom) }
+function Host_OwnNamedKeys(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var O, A: PObj; S: PShape; Key: PStr; I: Integer;
+begin
+  Result := True;
+  if (Argc < 1) or not IsObject(Args[1]) then
+  begin
+    Res := MkPtr(NewArray(0, 0));
+    Exit;
+  end;
+  PushRoot(Args[1]);
+  A := NewArray(0, 4);
+  PushRoot(MkPtr(A));
+  O := ObjOf(RootAt(TempTop - 2));
+  S := O^.Shape;
+  for I := 0 to S^.Count - 1 do
+  begin
+    Key := S^.Keys[I];
+    if Key^.Hdr.Extra <> 0 then Continue;
+    if (S^.PFlags[I] and pfEnumerable) = 0 then Continue;
+    if not PollInterrupt then begin PopRoots(2); Exit(False); end;
+    ArrayPush(ObjOf(RootAt(TempTop - 1)), MkPtr(Key));
+    S := ObjOf(RootAt(TempTop - 2))^.Shape;
+  end;
+  Res := RootAt(TempTop - 1);
+  PopRoots(2);
+end;
+
 { fileURL(path): the file: URL of a module's path }
 function Host_FileURL(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
   { a virtual module's address is its URL already }
   if IsVirtualModuleURI(ArgStr(Args, Argc, 1)) then Res := StrFromUnicode(ArgStr(Args, Argc, 1))
-  else Res := StrFromUnicode(UTF8Decode(ModuleFileURL(UTF8Encode(ArgStr(Args, Argc, 1)))));
+  else Res := StrFromUnicode(ModuleFileURL(ArgStr(Args, Argc, 1)));
   Result := True;
 end;
 
@@ -2700,7 +3646,7 @@ begin
        ExtractFileDir(ExpandFileName(UTF8Encode(Ref)))) + Spec)), Registered)) and
        CurrentResolver.TryExternalAliasTarget(Spec, RefPath, Path) then
     begin
-      Res := StrFromUnicode(UTF8Decode(Path));
+      Res := StrFromUnicode(Path);
       Exit;
     end;
   except
@@ -2714,7 +3660,7 @@ begin
     try
       Path := CurrentResolver.Resolve(Spec, RefPath);
       if IsVirtualModuleURI(UnicodeString(Path)) then Res := StrFromUnicode(UnicodeString(Path))
-      else Res := StrFromUnicode(UTF8Decode(ModuleFileURL(Path)));
+      else Res := StrFromUnicode(ModuleFileURL(Path));
       Exit;
     except
       on E: Exception do
@@ -2731,7 +3677,7 @@ begin
     Path := ExpandFileName(Spec)
   else
     Path := ExpandFileName(ModuleDirOf(UTF8Encode(Ref)) + Spec);
-  Res := StrFromUnicode(UTF8Decode(ModuleFileURL(Path)));
+  Res := StrFromUnicode(ModuleFileURL(Path));
 end;
 
 { Goccia.Modules's import.meta hook: shared.initImportMeta(meta, path) (modules.js) }
@@ -2757,7 +3703,7 @@ var I: Integer;
 begin
   I := -1;
   if ImportSpecifiers <> nil then I := ImportSpecifiers.IndexOfName(UTF8Encode(Key));
-  if I >= 0 then Result := ShownSpecifier(UTF8Decode(ImportSpecifiers.ValueFromIndex[I]))
+  if I >= 0 then Result := ShownSpecifier(UTF8DecodeKeepingNoncharacters(ImportSpecifiers.ValueFromIndex[I]))
   else Result := ShownSpecifier(Key);
 end;
 
@@ -2833,13 +3779,16 @@ end;
 
 { ---- installing the preludes ---- }
 
-{ calls the prelude's function value (Source's completion) with the Argc temp roots from Base; Res its result }
-function CallPrelude(const Name, Source: UnicodeString; Base, Argc: Integer; var Res: TValue;
+{ calls the prelude's function value (Source's completion) with the Argc temp roots from Base; Res its result. Kind
+  says what the prelude is (Goccia.Instructions' TPreludeKind): pkBuiltins for one that defines built-in objects of
+  the web platform or the host, pkLibrary for a library module's source (node:async_hooks, goccia:test and the like,
+  whose classes are ordinary classes). }
+function CallPrelude(const Name, Source: UnicodeString; Kind: TPreludeKind; Base, Argc: Integer; var Res: TValue;
   var Err: UnicodeString): Boolean;
 var T: PFuncTemplate; Clo, Fn, S: TValue; A: array[0..15] of TValue; I: Integer;
 begin
   Result := False;
-  if not CompilePrelude(Name, Source, T, Err) then Exit;
+  if not CompilePrelude(Name, Source, Kind, T, Err) then Exit;
   if MakeScriptClosure(T, Clo) and CallValue(Clo, VUndefined, nil, 0, Fn) then
   begin
     PushRoot(Fn);
@@ -2869,14 +3818,16 @@ begin
   DefineNative(RootAt(TempTop - 1), 'formParse', Host_FormParse, 1);
   DefineNative(RootAt(TempTop - 1), 'formSerialize', Host_FormSerialize, 2);
   DefineNative(RootAt(TempTop - 1), 'plainCloneable', Host_PlainCloneable, 1);
+  DefineNative(RootAt(TempTop - 1), 'cloneRefusalTag', Host_CloneRefusalTag, 1);
   DefineNative(RootAt(TempTop - 1), 'viewInfo', Host_ViewInfo, 1);
   DefineNative(RootAt(TempTop - 1), 'utf8Length', Host_Utf8Length, 1);
   DefineNative(RootAt(TempTop - 1), 'utf8Write', Host_Utf8Write, 3);
   DefineNative(RootAt(TempTop - 1), 'utf8Decode', Host_Utf8Decode, 4);
+  DefineNative(RootAt(TempTop - 1), 'utf16Decode', Host_Utf16Decode, 5);
   DefineNative(RootAt(TempTop - 1), 'encodingFor', Host_EncodingFor, 1);
   DefineNative(RootAt(TempTop - 1), 'encodingName', Host_EncodingName, 1);
   DefineNative(RootAt(TempTop - 1), 'singleByteDecode', Host_SingleByteDecode, 3);
-  DefineNative(RootAt(TempTop - 1), 'isBytecode', Host_IsBytecode, 1);
+  DefineNative(RootAt(TempTop - 1), 'multiByteDecode', Host_MultiByteDecode, 5);
   DefineNative(RootAt(TempTop - 1), 'hrNow', Host_HrNow, 0);
   DefineNative(RootAt(TempTop - 1), 'writeLine', Host_WriteLine, 1);
   DefineNative(RootAt(TempTop - 1), 'semver', Host_Semver, 6);
@@ -2891,6 +3842,7 @@ begin
   DefineNative(RootAt(TempTop - 1), 'dataParse', Host_DataParse, 2);
   DefineNative(RootAt(TempTop - 1), 'fileURL', Host_FileURL, 1);
   DefineNative(RootAt(TempTop - 1), 'inspectDepth', Host_InspectDepth, 0);
+  DefineNative(RootAt(TempTop - 1), 'ownNamedKeys', Host_OwnNamedKeys, 1);
   DefineNative(RootAt(TempTop - 1), 'specifierOf', Host_SpecifierOf, 1);
   DefineNative(RootAt(TempTop - 1), 'metaResolve', Host_MetaResolve, 3);
   DefineNative(RootAt(TempTop - 1), 'readText', Host_ReadText, 2);
@@ -2901,8 +3853,19 @@ begin
   DefineNative(RootAt(TempTop - 1), 'moduleLoaded', Host_ModuleLoaded, 1);
   DefineNative(RootAt(TempTop - 1), 'nativeModuleRegistered', Host_NativeModuleRegistered, 1);
   DefineNative(RootAt(TempTop - 1), 'promiseState', Host_PromiseState, 1);
+  DefineNative(RootAt(TempTop - 1), 'promiseHandled', Host_PromiseHandled, 1);
+  DefineNative(RootAt(TempTop - 1), 'rejectionNotified', Host_RejectionNotified, 2);
+  DefineNative(RootAt(TempTop - 1), 'protoFrom', Host_ProtoFrom, 2);
+  DefineNative(RootAt(TempTop - 1), 'newError', Host_NewError, 3);
+  DefineNative(RootAt(TempTop - 1), 'errorHeader', Host_ErrorHeader, 1);
+  DefineNative(RootAt(TempTop - 1), 'nameProxy', Host_NameProxy, 2);
+  DefineNative(RootAt(TempTop - 1), 'regexpExec', RegExpInternalExec, 2);
   DefineFetchNatives(RootAt(TempTop - 1));
   if SandboxActive then DefineSandboxNatives(RootAt(TempTop - 1));
+  { deferred set-up (Goccia.LazySetup): the host preludes' whenDefined, and the group of a prelude built on first use }
+  PushRoot(LazyNatives);
+  DefineOwn(RootAt(TempTop - 2), AtomOf('lazy'), RootAt(TempTop - 1), pfHidden);
+  PopRoots(1);
   Result := RootAt(TempTop - 1);
   PopRoots(1);
 end;
@@ -2929,10 +3892,26 @@ begin
   else PermissionDeniedCtor := VUndefined;
 end;
 
+{ LazyFinishInstall for the host's install: in eager mode the builds of the preludes it ran, now (Goccia.LazySetup) }
+function FinishHostInstall(Mark: Integer; var Err: UnicodeString): Boolean;
+var Msg: TValue;
+begin
+  Result := LazyFinishInstall(Mark);
+  if not Result then
+  begin
+    if ToStringV(Pending, Msg) and IsString(Msg) then Err := StrToUnicode(StrOf(Msg))
+    else Err := 'a host prelude''s deferred build failed';
+    { the failure is Err now, as CallPrelude leaves it }
+    Pending := VUndefined;
+  end;
+end;
+
 function InstallHostGlobals(ShadowRealm, TestMode: Boolean; const ConfigJson: UnicodeString;
   var Err: UnicodeString; ExposeTimers: Boolean; Bare: Boolean; AnnexB: Boolean): Boolean;
-var Goccia, R: TValue; Base: Integer; T: PFuncTemplate;
+var Goccia, R: TValue; Base, Mark: Integer; T: PFuncTemplate;
 begin
+  { the host preludes' deferred builds (ADR 0266) run at the end of this install in eager mode }
+  Mark := LazyMark;
   if HeapCeiling <= 0 then HeapCeiling := DefaultHeapCeiling;
   RealmHostInit := @CLIRealmInit;
   HostRealm := CurRealm;
@@ -2943,11 +3922,17 @@ begin
     AddRoot(@TestingInstallV);
     AddRoot(@DiscardTimersV);
     AddRoot(@TimerQueue); AddRoot(@TimerHostTasks);
+    AddRoot(@TimerRearmed); AddRoot(@SettleTimersV);
+    AddRoot(@RejectionTaskV);
   end;
   FireNextV := VUndefined;
+  RejectionTaskV := VUndefined;
+  SetRejectionEvents(False);
   DiscardTimersV := VUndefined;
   TimerQueue := VUndefined;
   TimerHostTasks := VUndefined;
+  TimerRearmed := VUndefined;
+  SettleTimersV := VUndefined;
   SharedV := VUndefined;
   LoadHostModuleV := VUndefined;
   FindHostModuleV := VUndefined;
@@ -2972,9 +3957,16 @@ begin
   begin
     { host.js trims the global object to the bare surface (shared.bare) }
     DefineOwn(RootAt(Base + 2), AtomOf('bare'), VTrue, pfDefault);
-    Result := CallPrelude('<goccia:modules>', ModulesSrc, Base, 3, R, Err) and
-      CallPrelude('<goccia:web>', WebSrc, Base, 3, R, Err) and
-      CallPrelude('<goccia:host>', HostSrc, Base, 7, Goccia, Err);
+    Result := CallPrelude('<goccia:modules>', ModulesSrc, pkBuiltins, Base, 3, R, Err) and
+      CallPrelude('<goccia:web>', WebSrc, pkBuiltins, Base, 3, R, Err) and
+      CallPrelude('<goccia:host>', HostSrc, pkBuiltins, Base, 7, Goccia, Err);
+    { rooted while the builds may allocate }
+    if Result then
+    begin
+      PushRoot(Goccia);
+      Result := FinishHostInstall(Mark, Err);
+      Goccia := RootAt(TempTop - 1);
+    end;
     { import resolution and import.meta as the CLIs have them; no host modules (goccia:*) and no timers }
     if Result then
     begin
@@ -2994,32 +3986,34 @@ begin
   end;
   { the timer globals and goccia:timers, or only the queue (ExposeTimers False): known to the host prelude too }
   if not ExposeTimers then DefineOwn(RootAt(Base + 2), AtomOf('exposeTimers'), VFalse, pfDefault);
-  Result := CallPrelude('<goccia:modules>', ModulesSrc, Base, 3, R, Err) and
-    CallPrelude('<goccia:console>', ConsoleSrc, Base, 3, R, Err) and
-    CallPrelude('<goccia:url>', UrlSrc, Base, 3, R, Err) and CallPrelude('<goccia:web>', WebSrc, Base, 3, R, Err) and
-    CallPrelude('<goccia:events>', EventsSrc, Base, 3, R, Err) and
-    CallPrelude('<goccia:fetch>', FetchSrc, Base, 3, R, Err) and
-    CallPrelude('<goccia:json5>', Json5Src, Base, 3, R, Err) and
-    CallPrelude('<goccia:csv>', DelimitedSrc, Base, 3, R, Err) and
-    CallPrelude('<goccia:jsonl>', JsonlSrc, Base, 3, R, Err) and
-    CallPrelude('<goccia:yaml>', DataTreeSrc, Base, 3, R, Err) and
-    CallPrelude('<goccia:semver>', SemverSrc, Base, 3, R, Err) and
-    CallPrelude('<goccia:host>', HostSrc, Base, 7, Goccia, Err);
+  Result := CallPrelude('<goccia:modules>', ModulesSrc, pkBuiltins, Base, 3, R, Err) and
+    CallPrelude('<goccia:console>', ConsoleSrc, pkBuiltins, Base, 3, R, Err) and
+    CallPrelude('<goccia:url>', UrlSrc, pkBuiltins, Base, 3, R, Err) and
+    CallPrelude('<goccia:web>', WebSrc, pkBuiltins, Base, 3, R, Err) and
+    CallPrelude('<goccia:events>', EventsSrc, pkBuiltins, Base, 3, R, Err) and
+    CallPrelude('<goccia:fetch>', FetchSrc, pkBuiltins, Base, 3, R, Err) and
+    CallPrelude('<goccia:json5>', Json5Src, pkLibrary, Base, 3, R, Err) and
+    CallPrelude('<goccia:csv>', DelimitedSrc, pkLibrary, Base, 3, R, Err) and
+    CallPrelude('<goccia:jsonl>', JsonlSrc, pkLibrary, Base, 3, R, Err) and
+    CallPrelude('<goccia:yaml>', DataTreeSrc, pkLibrary, Base, 3, R, Err) and
+    CallPrelude('<goccia:semver>', SemverSrc, pkLibrary, Base, 3, R, Err) and
+    CallPrelude('<goccia:host>', HostSrc, pkBuiltins, Base, 7, Goccia, Err);
   if Result then
   begin
     PushRoot(Goccia);
-    Result := CallPrelude('<goccia:timers>', TimersSrc, Base, 3, R, Err) and
-      CallPrelude('<node:async_hooks>', AsyncHooksSrc, Base, 3, R, Err) and
+    Result := CallPrelude('<goccia:timers>', TimersSrc, pkBuiltins, Base, 3, R, Err) and
+      CallPrelude('<node:async_hooks>', AsyncHooksSrc, pkLibrary, Base, 3, R, Err) and
       { sandbox mode's fs, goccia and goccia:search over the thread's virtual file system }
-      (not SandboxActive or CallPrelude('<goccia:sandbox>', SandboxSrc, Base, 3, R, Err));
+      (not SandboxActive or CallPrelude('<goccia:sandbox>', SandboxSrc, pkLibrary, Base, 3, R, Err));
     { goccia:test's captures, taken now: its first import may come after a script changed the intrinsics }
     if Result then
     begin
       PushRoot(GlobalObj);
       PushRoot(RootAt(Base + 2));
-      Result := CallPrelude('<goccia:test>', TestingSrc, TempTop - 2, 2, TestingInstallV, Err);
+      Result := CallPrelude('<goccia:test>', TestingSrc, pkLibrary, TempTop - 2, 2, TestingInstallV, Err);
       PopRoots(2);
     end;
+    if Result then Result := FinishHostInstall(Mark, Err);
     { (read after the last call that allocates: a collection moves it) }
     Goccia := RootAt(TempTop - 1);
     { shared.timers.fireNext, for the event loop }
@@ -3029,11 +4023,19 @@ begin
       Result := GetV(RootAt(TempTop - 1), AtomOf('fireNext'), FireNextV) and
         GetV(RootAt(TempTop - 1), AtomOf('discard'), DiscardTimersV) and
         GetV(RootAt(TempTop - 1), AtomOf('queue'), TimerQueue) and
-        GetV(RootAt(TempTop - 1), AtomOf('hostTasks'), TimerHostTasks);
+        GetV(RootAt(TempTop - 1), AtomOf('hostTasks'), TimerHostTasks) and
+        GetV(RootAt(TempTop - 1), AtomOf('rearmed'), TimerRearmed) and
+        GetV(RootAt(TempTop - 1), AtomOf('settle'), SettleTimersV);
       PopRoots(1);
     end;
     SharedV := RootAt(Base + 2);
     if Result then HostPermissionDenied;
+    { the global object's unhandledrejection and rejectionhandled events, from the events prelude }
+    if Result then
+    begin
+      Result := GetV(SharedV, AtomOf('rejectionTask'), RejectionTaskV);
+      SetRejectionEvents(Result and IsCallable(RejectionTaskV));
+    end;
     if Result then Result := GetV(SharedV, AtomOf('loadHostModule'), LoadHostModuleV) and
       GetV(SharedV, AtomOf('findHostModule'), FindHostModuleV);
     if Result then
@@ -3072,7 +4074,7 @@ function SnapshotOutcome(Passed: Boolean; const Message: string; var Res: TValue
 begin
   PushRoot(MkPtr(NewArray(0, 2)));
   ArrayPush(ObjOf(RootAt(TempTop - 1)), MkBool(Passed));
-  PushRoot(StrFromUnicode(UTF8Decode(Message)));
+  PushRoot(StrFromUnicode(Message));
   ArrayPush(ObjOf(RootAt(TempTop - 2)), RootAt(TempTop - 1));
   PopRoots(1);
   Res := RootAt(TempTop - 1);
@@ -3083,7 +4085,7 @@ end;
 { a snapshot state's failure (its file unreadable or malformed) as the matcher's error }
 function SnapshotFailed(const E: Exception): Boolean;
 begin
-  Result := ThrowError('Error', UnicodeString(UTF8Decode(E.Message)));
+  Result := ThrowError('Error', UTF8DecodeKeepingNoncharacters(E.Message));
 end;
 
 { snapshot.available() }
@@ -3166,7 +4168,7 @@ begin
     PushRoot(MkPtr(NewArray(0, Errors.Count)));
     for I := 0 to Errors.Count - 1 do
     begin
-      PushRoot(StrFromUnicode(UTF8Decode(Errors[I])));
+      PushRoot(StrFromUnicode(UTF8DecodeKeepingNoncharacters(Errors[I])));
       ArrayPush(ObjOf(RootAt(TempTop - 2)), RootAt(TempTop - 1));
       PopRoots(1);
     end;
@@ -3182,10 +4184,35 @@ function RunEventLoopIn(Intervals: Boolean): Boolean; forward;
 
 { deadline.callWithin(fn, ms): a test's body under its own deadline (--test-timeout), the work it leaves pending run
   here too, so a wait (a fetch) counts against it; ['ok', the promise or value fn returned], ['threw', the error], or
-  ['timeout'] once the deadline ended it. A file deadline sooner than ms stays the one in force, and ends the run. }
+  ['timeout'] once the deadline ended it. A file deadline sooner than ms stays the one in force, and ends the run.
+  That work runs above whatever frames are live when the native is entered, so the testing library enters it for a
+  test as a job, with none live (underDeadline in prelude/testing.js); a describe callback (--describe-timeout) is
+  called where describe is. With a third argument, a function, the result is handed to it before the native returns
+  and what it returns is the native's result: the code that awaits a job goes on only after the jobs queued when the
+  job returns, those an ended body left among them, and the library acts on a timeout before them. }
 function Test_CallWithin(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var Ms, Outer, Elapsed: Int64; NoOuter, Binding, Ok: Boolean; Start: QWord; R, E: TValue; Status: UnicodeString;
-  Mark: Integer; HostMark: QWord; Work: TEmbedderWork;
+var Ms, Outer, OuterLimit, Elapsed: Int64; NoOuter, Binding, Ok: Boolean; Start: QWord; R, E: TValue;
+  Status: UnicodeString; Mark: Integer; TaskMark: Int64; HostMark: QWord; Work: TEmbedderWork;
+
+  { the body's own deadline ends, however the body did. With no file deadline its timer is stopped first and a
+    timeout's abort cleared after: the timer's thread can fire until the stop, and a fire after the clear would end
+    what runs next. With a file deadline the timer goes back to what is left of it and the abort is cleared in one
+    step with that move, so neither a fire of the test's deadline outlives the clear nor a fire of the file's is
+    lost to it (ADR 0285). A timeout of the deadline that is back in force reports that deadline's length again
+    (OuterLimit: the file's limit, or the limit of a test this body's describe callback was called in), not what
+    is left of it }
+  procedure EndOwnDeadline;
+  begin
+    if not Binding then Exit;
+    if NoOuter then
+    begin
+      LimitsDropTimer;
+      ClearTimeoutAbort;
+    end
+    else
+      LimitsRestoreDeadline(Outer - Elapsed, OuterLimit);
+  end;
+
 begin
   if (Argc < 1) or not IsCallable(Args[1]) then Exit(ThrowTypeError('callWithin needs a function'));
   Ms := 0;
@@ -3193,8 +4220,10 @@ begin
   Outer := LimitRemainingMs;
   NoOuter := Outer = 0;
   Binding := (Ms > 0) and (NoOuter or (Ms < Outer));
-  if Binding then LimitsSetDeadline(Ms);
+  OuterLimit := 0;
+  if Binding then OuterLimit := LimitsSetDeadline(Ms);
   Mark := FetchMark;
+  TaskMark := FetchTaskMark;
   Work := EmbedderWork;
   HostMark := 0;
   if Work <> nil then HostMark := Work.Mark;
@@ -3207,9 +4236,7 @@ begin
   E := VUndefined;
   if not Ok and Binding and (AbortKind = 1) then
   begin
-    { the timer stops first: a deadline seen before its thread fired it must not fire into what runs next }
-    LimitsDropTimer;
-    ClearTimeoutAbort;
+    EndOwnDeadline;
     Pending := VUndefined;
     { the requests the body started are not waited for after it: their promises stay pending. An abandoned event the
       sink could not record ends the run, as any failed audit does }
@@ -3218,6 +4245,8 @@ begin
       PopRoots(1);
       Exit(False);
     end;
+    { nor are the fetch tasks it queued run in the next test (ADR 0284); the ones queued before it stay }
+    DiscardFetchTasksFrom(TaskMark);
     if (Work <> nil) and (Work = EmbedderWork) then Work.DiscardFrom(HostMark);
     Status := 'timeout';
   end
@@ -3230,6 +4259,8 @@ begin
       if Binding and NoOuter then LimitsDropTimer;
       Exit(False);
     end;
+    { a deadline that fired as the body threw is not a timeout }
+    EndOwnDeadline;
     E := Pending;
     Pending := VUndefined;
     Status := 'threw';
@@ -3237,13 +4268,9 @@ begin
   else
   begin
     { a deadline that fired as the body finished is not a timeout }
-    if Binding then ClearTimeoutAbort;
+    EndOwnDeadline;
     Status := 'ok';
   end;
-  if Binding then
-    if NoOuter then LimitsDropTimer
-    else if Outer - Elapsed > 0 then LimitsSetDeadline(Outer - Elapsed)
-    else LimitsSetDeadline(1);
   PushRoot(E);
   PushRoot(MkPtr(NewArray(0, 2)));
   PushRoot(StrFromUnicode(Status));
@@ -3251,6 +4278,13 @@ begin
   PopRoots(1);
   if Status = 'ok' then ArrayPush(ObjOf(RootAt(TempTop - 1)), RootAt(TempTop - 3))
   else if Status = 'threw' then ArrayPush(ObjOf(RootAt(TempTop - 1)), RootAt(TempTop - 2));
+  if (Argc >= 3) and IsCallable(Args[3]) then
+  begin
+    R := RootAt(TempTop - 1);
+    Result := CallValue(Args[3], VUndefined, @R, 1, Res);
+    PopRoots(3);
+    Exit;
+  end;
   Res := RootAt(TempTop - 1);
   PopRoots(3);
   Result := True;
@@ -3260,6 +4294,70 @@ end;
 function Work_Mark(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
   Res := MkNumber(RejectionMark);
+  Result := True;
+end;
+
+{ the oldest rejection task (Goccia.Promise TakeRejectionTask), after the end of a microtask checkpoint has queued the
+  about-to-be-notified list; Ran whether one ran. False when the events prelude's task function failed (an abort: it
+  reports a listener's exception itself) }
+function RunRejectionTask(var Ran: Boolean): Boolean;
+var T, R: TValue; A: array[0..1] of TValue;
+begin
+  Ran := False;
+  Result := True;
+  { RejectionTaskV is this engine's only while its events are on (Goccia.Promise RejectionsPending checks the
+    engine): another engine on this thread, such as the test262 runner's, may have freed the heap it points into }
+  if not RejectionsPending or not IsCallable(RejectionTaskV) then Exit;
+  RejectionCheckpoint;
+  T := VUndefined;
+  while TakeRejectionTask(T) do
+  begin
+    Ran := True;
+    A[0] := T;
+    A[1] := MkBool(IsPromiseValue(T));
+    if not CallValue(RejectionTaskV, VUndefined, @A[0], 2, R) then Exit(False);
+    Exit;
+  end;
+end;
+
+{ HTML 8.1.7.3 "perform a microtask checkpoint", which ends by notifying about rejected promises, and then the tasks
+  that queues, or the rejectionhandled ones queued meanwhile, each with a checkpoint after it (ADR 0282). The event
+  loop's checkpoint after each task, and RunHostLoop's (Goccia.Atomics HostCheckpoint) }
+function Checkpoint: Boolean;
+var Ran: Boolean;
+begin
+  repeat
+    if not RunMicrotasks then Exit(False);
+    if not RunRejectionTask(Ran) then Exit(False);
+  until not Ran;
+  Result := True;
+end;
+
+{ work.notify(): the unit ends, so what it left rejected is notified about now (HTML 8.1.4.7), before the runner
+  takes it: the end of a microtask checkpoint, then the oldest rejection task; true when one ran. The testing prelude
+  calls it only once the job queue is empty, as a checkpoint ends only then, and lets the jobs that task queued run
+  before it calls again, as the event loop's checkpoint after a task does, so an
+  unhandledrejection listener that cancels the event, or attaches a handler from a job, keeps the rejection from
+  failing the unit, and a listener's exception is the unit's (ADR 0282) }
+function Work_Notify(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var Ran: Boolean;
+begin
+  Result := RunRejectionTask(Ran);
+  Res := MkBool(Ran);
+end;
+
+{ work.rejectionsPending(): whether a rejection is yet to be notified about, or a rejection task to run
+  (Goccia.Promise RejectionsPending) }
+function Work_RejectionsPending(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  Res := MkBool(RejectionsPending);
+  Result := True;
+end;
+
+{ work.pendingJobs(): the jobs queued and not yet run (Goccia.Promise PendingJobCount) }
+function Work_PendingJobs(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  Res := MkNumber(PendingJobCount);
   Result := True;
 end;
 
@@ -3304,10 +4402,11 @@ begin
   Result := True;
 end;
 
-{ work.discard(): the queued jobs dropped (what a failed unit left must not run in the next one) }
+{ work.discard(): the queued jobs and fetch tasks dropped (what a failed unit left must not run in the next one) }
 function Work_Discard(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
   DiscardJobs;
+  DiscardFetchTasks;
   Res := VUndefined;
   Result := True;
 end;
@@ -3391,6 +4490,9 @@ begin
   PushRoot(MkPtr(NewPlainObject(ObjectProto, 8)));
   DefineNative(RootAt(TempTop - 1), 'mark', Work_Mark, 0);
   DefineNative(RootAt(TempTop - 1), 'take', Work_Take, 1);
+  DefineNative(RootAt(TempTop - 1), 'notify', Work_Notify, 0);
+  DefineNative(RootAt(TempTop - 1), 'pendingJobs', Work_PendingJobs, 0);
+  DefineNative(RootAt(TempTop - 1), 'rejectionsPending', Work_RejectionsPending, 0);
   DefineNative(RootAt(TempTop - 1), 'unhandled', Work_Unhandled, 1);
   DefineNative(RootAt(TempTop - 1), 'jobErrors', Work_JobErrors, 0);
   DefineNative(RootAt(TempTop - 1), 'discard', Work_Discard, 0);
@@ -3411,7 +4513,7 @@ begin
   begin
     PushRoot(GlobalObj);
     PushRoot(SharedV);
-    Result := CallPrelude('<goccia:test>', TestingSrc, Base, 2, Install, Err);
+    Result := CallPrelude('<goccia:test>', TestingSrc, pkLibrary, Base, 2, Install, Err);
     PopRoots(2);
     if not Result then Exit;
   end;
@@ -3432,6 +4534,9 @@ function Test_Done(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var S: TValue;
 begin
   ReportDone := True;
+  { no unit is left to take an exception of the work the tests left: a timer's or a queued callback's is uncaught
+    (RunTestSuites' Late) }
+  JobErrorsToHost := False;
   if (Argc >= 1) and IsString(Args[1]) then ReportJson := StrToUnicode(StrOf(Args[1]))
   else if (Argc >= 2) and ToStringV(Args[2], S) and IsString(S) then ReportErr := StrToUnicode(StrOf(S))
   else ReportErr := 'the test run failed';
@@ -3440,17 +4545,67 @@ begin
 end;
 
 procedure HoistTestMocks(const FileName: string; const Source: UnicodeString);
-var Lines: TStringList; R: TMockResolver; Mocks: TGocciaMockModules; I: Integer;
 begin
-  if (Pos('vi.mock', Source) = 0) and (Pos('vi.unmock', Source) = 0) and (Pos('vitest.mock', Source) = 0) and
-     (Pos('vitest.unmock', Source) = 0) then Exit;
-  Lines := CreateFileTextLines(NormalizeNewlinesToLF(UTF8Encode(Source)));
-  R := TMockResolver.Create;
+  HoistFile := FileName;
+  HoistSource := Source;
+end;
+
+{ whether Source names vi.mock, vi.unmock, vitest.mock or vitest.unmock anywhere, a comment included: one pass, which
+  looks at the run's limits as it goes }
+function MentionsModuleMocks(const Source: UnicodeString): Boolean;
+var I, N, Steps: Integer;
+
+  function TextAt(At: Integer; const Text: UnicodeString): Boolean;
+  var K: Integer;
+  begin
+    if (At < 1) or (At + Length(Text) - 1 > N) then Exit(False);
+    for K := 1 to Length(Text) do
+      if Source[At + K - 1] <> Text[K] then Exit(False);
+    Result := True;
+  end;
+
+begin
+  N := Length(Source);
+  Steps := COMPILE_LIMIT_STEPS;
+  for I := 1 to N do
+  begin
+    Dec(Steps);
+    if Steps <= 0 then CheckCompileLimits(Steps);
+    if (Source[I] = '.') and (TextAt(I - 2, 'vi') or TextAt(I - 6, 'vitest')) and
+       (TextAt(I + 1, 'mock') or TextAt(I + 1, 'unmock')) then
+      Exit(True);
+  end;
+  Result := False;
+end;
+
+function RunHoistedMocks(const FileName: string): Boolean;
+var Lines: TStringList; R: TMockResolver; Mocks: TGocciaMockModules; I: Integer; Source: UnicodeString;
+  SavedResolver: TModuleResolver;
+begin
+  Result := True;
+  if (HoistFile = '') or (HoistFile <> FileName) then Exit;
+  Source := HoistSource;
+  HoistFile := '';
+  HoistSource := '';
+  { the file's specifiers resolve as they did when the hoisting ran before the run, with no host resolver }
+  SavedResolver := ProvidedResolver;
+  ProvidedResolver := nil;
   try
-    Mocks := CollectModuleMocks(Lines, ExpandFileName(FileName), [ppJSX], R.Resolve);
+    try
+      if not MentionsModuleMocks(Source) then Exit;
+      Lines := CreateFileTextLines(NormalizeNewlinesToLF(Source, @CheckCompileLimitsNow), @CheckCompileLimitsNow);
+      R := TMockResolver.Create;
+      try
+        Mocks := CollectModuleMocks(Lines, ExpandFileName(FileName), [ppJSX], R.Resolve);
+      finally
+        R.Free;
+        Lines.Free;
+      end;
+    except
+      on ECompileStopped do Exit(False);
+    end;
   finally
-    R.Free;
-    Lines.Free;
+    ProvidedResolver := SavedResolver;
   end;
   if Length(Mocks) = 0 then Exit;
   if not Assigned(MockModules) then
@@ -3494,8 +4649,22 @@ begin
   if Due - Now_ < Result then Result := Due - Now_;
 end;
 
+{ Goccia.Modules' ModuleHostTaskHook: a globals module's top-level await can wait on a fetch task (a data: URL's
+  response), which needs no event loop turn }
+function RunModuleFetchTask(out Ran: Boolean): Boolean;
+begin
+  Ran := FetchTaskPending;
+  if Ran then Result := RunFetchTask else Result := True;
+end;
+
+{ the async waits' loop returns to the event loop for embedder work or a fetch task (a reaction it ran queued one) }
+function HostWorkOrFetchTaskPending: Boolean;
+begin
+  Result := EmbedderWorkPending or FetchTaskPending;
+end;
+
 function RunEventLoopIn(Intervals: Boolean): Boolean;
-var R: TValue; A: array[0..2] of TValue; Due, Cap: QWord; HostPending, TimersIdle: Boolean; IdleCounter: Int64;
+var R: TValue; A: array[0..3] of TValue; Due, Cap: QWord; HostPending, TimersIdle: Boolean; IdleCounter: Int64;
 begin
   { set once the timers had nothing runnable while host work waits, with the instruction counter then: under an
     instruction limit, idle turns do not run the timers' bytecode again until some guest code (a job, a getter a pump
@@ -3505,24 +4674,45 @@ begin
   while True do
   begin
     if not RunMicrotasks then Exit(False);
+    { an interval whose callback and microtasks have run counts as started again now, before another host job
+      (a fetch task, a FinalizationRegistry cleanup, a fetch, embedder work) can start a timer ahead of it }
+    if IsObject(TimerRearmed) and (ArrayLen(ObjOf(TimerRearmed)) > 0) and IsCallable(SettleTimersV) and
+      not CallValue(SettleTimersV, VUndefined, nil, 0, R) then Exit(False);
+    { the rejection tasks the checkpoint queued, after the interval counts as started again (ADR 0282) }
+    if not Checkpoint then Exit(False);
+    { a fetch task (WHATWG Fetch, queue a fetch task): the response of a request answered without the network, a
+      data: URL's, one task at a time, before the loop waits on any host work, so it waits on no network request,
+      async wait or embedder work; like a fetch that finished, it comes before the timers. Each wait below returns
+      here once a fetch task is queued. A test file's job that threw took the fetch tasks queued before it with it,
+      as it takes the timers }
+    if JobErrorDropsFetchTasks then
+    begin
+      JobErrorDropsFetchTasks := False;
+      DiscardFetchTasks;
+    end;
+    if FetchTaskPending then
+    begin
+      if not RunFetchTask then Exit(False);
+      Continue;
+    end;
     HostPending := EmbedderWorkPending;
     if HostPending then
     begin
-      if not PumpEmbedderWork(0) or not RunMicrotasks then Exit(False);
-      if not EmbedderWorkPending then Continue;
+      if not PumpEmbedderWork(0) or not Checkpoint then Exit(False);
+      if FetchTaskPending or not EmbedderWorkPending then Continue;
       { while an embedder can make progress, take only ready built-in work before returning to it }
       PumpAsyncWaits;
-      if not RunMicrotasks then Exit(False);
-      if FetchPending and (not FetchPump(True, GetTickCount64) or not RunMicrotasks) then Exit(False);
-      if not EmbedderWorkPending then Continue;
+      if not Checkpoint then Exit(False);
+      if FetchPending and (not FetchPump(True, GetTickCount64) or not Checkpoint) then Exit(False);
+      if FetchTaskPending or not EmbedderWorkPending then Continue;
     end
     { async waits and fetches both pending: the waits that fell due settle, then the fetches are waited for until
       the next wait's timeout, so neither holds the other up }
     else if FetchPending and AsyncWaitsPending then
     begin
       PumpAsyncWaits;
-      if not RunMicrotasks then Exit(False);
-      if EmbedderWorkPending then Continue;
+      if not Checkpoint then Exit(False);
+      if FetchTaskPending or EmbedderWorkPending then Continue;
       if not FetchPending then Continue;
       Due := NextAsyncDeadline;
       Cap := GetTickCount64 + 50;
@@ -3532,8 +4722,8 @@ begin
     end
     else
     begin
-      if not RunHostLoop(@EmbedderWorkPending) then Exit(False);
-      if EmbedderWorkPending then Continue;
+      if not RunHostLoop(@HostWorkOrFetchTaskPending) then Exit(False);
+      if EmbedderWorkPending or FetchTaskPending then Continue;
     end;
     { a FinalizationRegistry's cleanup: one job (one dead cell) at a time, the microtasks it queues before the
       next (9.13 HostEnqueueFinalizationRegistryCleanupJob) }
@@ -3566,15 +4756,16 @@ begin
         if IsCallable(DiscardTimersV) and not CallValue(DiscardTimersV, VUndefined, nil, 0, R) then Exit(False);
       end;
       ClearKeptObjects;
-      { after the test report, the work the tests left still runs: its timers, not its intervals }
+      { after the test report, the work the tests left still runs: its timers, not its intervals (ADR 0259) }
       A[0] := MkBool(Intervals and not ReportDone);
+      A[3] := MkBool(ReportDone);
       { real outstanding host work comes before virtual time, as an in-flight fetch does (ADR 0113): while it waits,
         only a timer already due runs }
       A[1] := MkBool(HostPending);
       { a test runner keeps a callback's exception for the unit that scheduled it, as it does a queued callback's;
-        otherwise it ends the loop as an uncaught error and fails the run }
+        otherwise, after the report too (Test_Done), it ends the loop as an uncaught error and fails the run }
       A[2] := MkBool(JobErrorsToHost);
-      if not CallValue(FireNextV, VUndefined, @A[0], 3, R) then Exit(False);
+      if not CallValue(FireNextV, VUndefined, @A[0], 4, R) then Exit(False);
       if R = VTrue then Continue;
       { only intervals or fake timers wait: nothing changes for them until guest code runs }
       TimersIdle := HostPending and InstrCounted;
@@ -3614,37 +4805,71 @@ begin
       else Thrown := MakeError(ErrorProto, FailText);
     FailModuleEvaluationsSince(ModuleMark, Thrown);
   end;
-  DiscardEmbedderWork;
-  DiscardJobs;
-  DiscardRejections;
-  TakeJobErrors;
-  JobErrorDropsTimers := False;
-  if SameEngine(EventLoopRootedGen) then
-  begin
-    if IsObject(TimerQueue) then DiscardMapEntries(TimerQueue);
-    if IsObject(TimerHostTasks) then ArraySetLength(ObjOf(TimerHostTasks), 0);
+  { the embedder's HasPending and Discard may raise: the engine's own work is discarded whatever they did, and the
+    exception goes on to the caller }
+  try
+    DiscardEmbedderWork;
+  finally
+    DiscardJobs;
+    DiscardRejections;
+    TakeJobErrors;
+    JobErrorDropsTimers := False;
+    JobErrorDropsFetchTasks := False;
+    if SameEngine(EventLoopRootedGen) then
+    begin
+      if IsObject(TimerQueue) then DiscardMapEntries(TimerQueue);
+      if IsObject(TimerHostTasks) then ArraySetLength(ObjOf(TimerHostTasks), 0);
+      if IsObject(TimerRearmed) then ArraySetLength(ObjOf(TimerRearmed), 0);
+    end;
+    DiscardFetches;
+    DiscardAsyncWaits;
+    DiscardWeakCleanup(WeakMark);
   end;
-  DiscardFetches;
-  DiscardAsyncWaits;
-  DiscardWeakCleanup(WeakMark);
 end;
 
-function RunTestSuites(var Json, Err: UnicodeString): Boolean;
-var A: array[0..0] of TValue; Report, R: TValue;
+function RunTestSuites(var Json, Err, Late: UnicodeString): Boolean;
+var A: array[0..0] of TValue; Report, R, Errors: TValue; SavedToHost: Boolean;
 begin
   ReportJson := ''; ReportErr := ''; ReportDone := False;
+  Late := '';
+  SavedToHost := JobErrorsToHost;
   if not GetV(TestApiV, AtomOf('report'), Report) then Exit(False);
   { report is read again from its root after the done function's allocation (a collection moves it) }
   PushRoot(Report);
   PushRoot(NewNativeFunction(Test_Done, 'done', 2));
   A[0] := RootAt(TempTop - 1);
   Report := RootAt(TempTop - 2);
-  Result := CallValue(Report, TestApiV, @A[0], 1, R) and RunEventLoopIn(True);
+  { restored however the loop ends, an embedder's exception included (Test_Done turns it off) }
+  try
+    Result := CallValue(Report, TestApiV, @A[0], 1, R) and RunEventLoopIn(True);
+  finally
+    JobErrorsToHost := SavedToHost;
+  end;
   PopRoots(2);
   if not Result then
   begin
-    Err := TakePendingString;
-    Exit;
+    { an uncaught error the work the tests left threw after the report: the report stands, and the error fails the
+      file as a late rejection does (ADR 0214). An abort's error is the run's. }
+    if not ReportDone or (AbortKind <> 0) then
+    begin
+      Err := TakePendingString;
+      Exit;
+    end;
+    Late := TakePendingString;
+    { a thrown value whose text is empty (throw "") still fails the file }
+    if Late = '' then Late := 'uncaught exception';
+  end
+  else if ReportDone then
+  begin
+    { a queued callback that threw after the last unit took its errors and before the report was done was recorded
+      for a unit that never came: the first one is the late error }
+    Errors := TakeJobErrors;
+    if IsObject(Errors) and (ArrayLen(ObjOf(Errors)) > 0) then
+    begin
+      Pending := ObjOf(Errors)^.Elements^.Data[0];
+      Late := TakePendingString;
+      if Late = '' then Late := 'uncaught exception';
+    end;
   end;
   if not ReportDone then Exit(False);
   Json := ReportJson;
@@ -3695,6 +4920,7 @@ end;
 function Bench_Forget(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
   TakeRejections(0);
+  DiscardRejectionTasks;
   Res := VUndefined;
   Result := True;
 end;
@@ -3806,7 +5032,7 @@ begin
   DefineOwn(RootAt(TempTop - 1), AtomOf('calibrationBatch'),
     MkNumber(BenchEnvInt('GOCCIA_BENCH_CALIBRATION_BATCH', 5)), pfDefault);
   DefineOwn(RootAt(TempTop - 1), AtomOf('rounds'), MkNumber(Rounds), pfDefault);
-  Result := CallPrelude('<goccia:microbench>', MicrobenchSrc, Base, 3, BenchApiV, Err);
+  Result := CallPrelude('<goccia:microbench>', MicrobenchSrc, pkLibrary, Base, 3, BenchApiV, Err);
   PopRoots(3);
 end;
 
@@ -3853,6 +5079,8 @@ begin
   ReadPolicy := nil;
   MockModules.Free;
   MockModules := nil;
+  HoistFile := '';
+  HoistSource := '';
   ReportJson := '';
   ReportErr := '';
   ResolveCandidate := '';
@@ -3866,12 +5094,21 @@ begin
 end;
 
 initialization
+  {$I Goccia.HostAPI.ThreadState.inc}
+  InitCriticalSection(InfoJsonLock);
   RegisterThreadvarCleanup(@GocciaHostAPIThreadvarCleanup);
   { a module load failure records the path its missing module resolved to }
   TakeLoadFailureResolved := @TakeResolveCandidate;
+  ModuleHostTaskHook := @RunModuleFetchTask;
   { SysUtils fills TrueBoolStrs and FalseBoolStrs on the first BoolToStr(B, True), without a lock: fill them here, on
     the main thread before any engine thread starts, so every later call only reads them }
   BoolToStr(True, True);
+  { the YAML and TOML parsers' CheckDataWork polls the run's limits (dataParse): a long parse stops at a spent
+    deadline, instruction budget or host abort, one unit per poll }
+  DataTreeGuards.CheckWork := @CheckNativeWork;
+  { RunHostLoop's checkpoint runs the promise rejection events' tasks too (ADR 0282) }
+  HostCheckpoint := @Checkpoint;
 finalization
   HostModulesDone;
+  DoneCriticalSection(InfoJsonLock);
 end.

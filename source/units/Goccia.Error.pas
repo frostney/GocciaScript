@@ -66,6 +66,7 @@ implementation
 
 uses
   StringBuffer,
+  TextSemantics,
 
   Goccia.Terminal.Colors;
 
@@ -179,7 +180,9 @@ begin
 
   // Location: --> file:line:column
   Buffer.Append('  ');
-  Buffer.Append(Colorize(Format('--> %s:%d:%d', [AFileName, ALine, AColumn]), ANSI_CYAN, AUseColor));
+  { appended rather than formatted: Format's string arguments pass through the system code page }
+  Buffer.Append(Colorize('--> ' + AFileName + ':' + IntToStr(ALine) + ':' + IntToStr(AColumn), ANSI_CYAN,
+    AUseColor));
   Buffer.Append(sLineBreak);
 
   // Source context lines. ASourceLines may be either the whole file
@@ -210,12 +213,13 @@ begin
     begin
       Gutter := Format('%' + IntToStr(GutterWidth) + 'd | ', [LineNum]);
       Buffer.Append(Colorize(Gutter, ANSI_DIM, AUseColor));
-      Buffer.Append(ASourceLines[LineNum - AFirstLineNumber]);
+      Buffer.Append(SourceLineText(ASourceLines, LineNum - AFirstLineNumber));
       Buffer.Append(sLineBreak);
     end;
 
     // Error line (bold)
-    LineStr := ASourceLines[ALine - AFirstLineNumber];
+    { each line from the text the list keeps, so the system code page never changes it }
+    LineStr := SourceLineText(ASourceLines, ALine - AFirstLineNumber);
     Gutter := Format('%' + IntToStr(GutterWidth) + 'd | ', [ALine]);
     Buffer.Append(Colorize(Gutter, ANSI_DIM, AUseColor));
     Buffer.Append(Colorize(LineStr, ANSI_BOLD, AUseColor));
@@ -242,7 +246,7 @@ begin
     begin
       Gutter := Format('%' + IntToStr(GutterWidth) + 'd | ', [LineNum]);
       Buffer.Append(Colorize(Gutter, ANSI_DIM, AUseColor));
-      Buffer.Append(ASourceLines[LineNum - AFirstLineNumber]);
+      Buffer.Append(SourceLineText(ASourceLines, LineNum - AFirstLineNumber));
       Buffer.Append(sLineBreak);
     end;
   end;

@@ -161,4 +161,83 @@ describe.runIf(hasGoccia)("JSON.parse GC roots", () => {
       expect(parsed.a[i][0]).toBe(i);
     }
   });
+
+  test("lengthening an array during revival visits only the initial length", () => {
+    const seen = [];
+    const reviver = {
+      revive(key, value) {
+        seen.push(key);
+        if (key === "0") {
+          this.push(99, 100);
+          churn();
+        }
+        return value;
+      },
+    }.revive;
+
+    const out = JSON.parse('[1,2,3,4,"five"]', reviver);
+    expect(out).toEqual([1, 2, 3, 4, "five", 99, 100]);
+    expect(seen).toEqual(["0", "1", "2", "3", "4", ""]);
+  });
+
+  test("shortening an array during revival visits remaining initial indices as undefined", () => {
+    const seen = [];
+    const reviver = {
+      revive(key, value) {
+        seen.push(key + ":" + (value === undefined ? "undefined" : value));
+        if (key === "0") {
+          this.length = 1;
+          churn();
+        }
+        if (key === "3") {
+          return "restored";
+        }
+        return value;
+      },
+    }.revive;
+
+    const out = JSON.parse("[10,20,30,40,50]", reviver);
+    expect(out.length).toBe(4);
+    expect(1 in out).toBe(false);
+    expect(out[3]).toBe("restored");
+    expect(seen).toEqual(["0:10", "1:undefined", "2:undefined", "3:undefined", "4:undefined", ":10,,,restored"]);
+  });
+
+  test("defining a collecting getter on an unvisited sibling revives the getter result", () => {
+    let getterCalls = 0;
+    const reviver = {
+      revive(key, value) {
+        if (key === "a") {
+          Object.defineProperty(this, "b", {
+            enumerable: true,
+            configurable: true,
+            get() {
+              getterCalls += 1;
+              churn();
+              return { fromGetter: getterCalls };
+            },
+          });
+        }
+        return value;
+      },
+    }.revive;
+
+    const out = JSON.parse('{"a":1,"b":2,"c":3,"d":4,"e":"end"}', reviver);
+    expect(getterCalls).toBe(1);
+    expect(out.b.fromGetter).toBe(1);
+  });
+
+  test("returning undefined from a collecting reviver removes the property", () => {
+    const reviver = (key, value) => {
+      if (key === "drop") {
+        churn();
+        return undefined;
+      }
+      return value;
+    };
+
+    const out = JSON.parse('{"drop":1,"keep":"ok"}', reviver);
+    expect("drop" in out).toBe(false);
+    expect(out.keep).toBe("ok");
+  });
 });

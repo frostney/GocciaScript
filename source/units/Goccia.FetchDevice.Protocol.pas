@@ -47,19 +47,22 @@ type
   TGocciaFetchDeviceAnswer = record
     Ok: Boolean;
     Response: THTTPResponse;
+    FinalMethod: string;
     ErrorMessage: string;
     DeniedScope: string;
   end;
 
-{ The request as the device receives it, UTF-8 JSON. ATimeoutMilliseconds is
-  the engine's time left (0: no deadline); the device gets it with
-  FETCH_DEVICE_DEADLINE_SLACK_MS more. ACapabilities' net rules go with it
-  (NetRulesJSON), for a host that checks redirect hops and resolved addresses
-  itself. }
+{ The request as the device receives it: UTF-8 JSON, followed when ABody is
+  non-empty by a line feed and exactly `bodyLength` bytes of body.
+  ATimeoutMilliseconds is the engine's time left (0: no deadline); the device
+  gets it with FETCH_DEVICE_DEADLINE_SLACK_MS more. ACapabilities' net rules
+  go with it (NetRulesJSON), for a host that checks redirect hops and resolved
+  addresses itself. }
 function EncodeFetchDeviceRequest(const AMethod, AURL: string;
   const AHeaders: THTTPHeaders; const ARedirect: THTTPRedirectMode;
   const ATimeoutMilliseconds, AMaxResponseBytes: Integer;
-  const ACapabilities: TGocciaCapabilities): TBytes;
+  const ACapabilities: TGocciaCapabilities;
+  const ABody: TBytes = nil): TBytes;
 { The device's answer. Raises EGocciaFetchDeviceAnswer for one that breaks
   the contract; the engine holds a response to the rules a network response
   meets (the ceiling among them). }
@@ -73,11 +76,19 @@ function DecodeFetchDeviceAnswer(const AAnswer: TBytes): TGocciaFetchDeviceAnswe
   itself. }
 function FetchDeviceDestinationRefused(
   const ACapabilities: TGocciaCapabilities; const AURL: string;
-  out AScope, AReason: string): Boolean;
-{ The same for the final URL of a redirect the host followed; False when
-  there is none (AFinalURL empty or the request's own URL ARequestURL). }
+  out AScope, AReason: string; const AMethod: string = ''): Boolean;
+{ The same for the final URL of a host's answer. When AFinalMethod is
+  supplied (for example by a host that follows redirects itself), no extra
+  check is needed if the URL did not change and the method stayed the same,
+  and otherwise the final destination is judged for AFinalMethod. When
+  AFinalMethod is omitted for a POST (for example from browser XHR, which
+  cannot distinguish a non-redirected POST from a same-URL 303 downgraded to
+  GET), the final destination is judged conservatively against both POST and
+  GET even when the URL did not change. }
 function FetchDeviceFinalURLRefused(const ACapabilities: TGocciaCapabilities;
-  const ARequestURL, AFinalURL: string; out AScope, AReason: string): Boolean;
+  const ARequestURL, AFinalURL: string; out AScope, AReason: string;
+  const AMethod: string = ''; const ARedirected: Boolean = False;
+  const AFinalMethod: string = ''): Boolean;
 
 implementation
 
@@ -95,7 +106,7 @@ const
 
 type
   TAnswerField = (afNone, afOk, afStatus, afStatusText, afURL, afRedirected,
-    afHeaders, afBodyLength, afError, afDeniedScope);
+    afFinalMethod, afHeaders, afBodyLength, afError, afDeniedScope);
 
   { The answer line's fields, read as JSON events: unknown fields are
     skipped, so a host may add some. }
@@ -122,7 +133,7 @@ type
     HasOk, Ok, HasStatus, HasBodyLength, Redirected: Boolean;
     Status: Integer;
     BodyLength: Int64;
-    StatusText, URL, ErrorMessage, DeniedScope: string;
+    StatusText, URL, FinalMethod, ErrorMessage, DeniedScope: string;
     procedure Read(const AText: string);
     property Headers: THTTPHeaders read FHeaders;
   end;
@@ -193,6 +204,12 @@ begin
       StatusText := AValue;
     afURL:
       URL := AValue;
+    afFinalMethod:
+      begin
+        if (AValue <> 'GET') and (AValue <> 'HEAD') and (AValue <> 'POST') then
+          Malformed('"finalMethod" must be GET, HEAD, or POST');
+        FinalMethod := AValue;
+      end;
     afError:
       ErrorMessage := AValue;
     afDeniedScope:
@@ -261,6 +278,8 @@ begin
     FField := afURL
   else if AKey = 'redirected' then
     FField := afRedirected
+  else if AKey = 'finalMethod' then
+    FField := afFinalMethod
   else if AKey = 'headers' then
     FField := afHeaders
   else if AKey = 'bodyLength' then
@@ -320,16 +339,18 @@ end;
 function EncodeFetchDeviceRequest(const AMethod, AURL: string;
   const AHeaders: THTTPHeaders; const ARedirect: THTTPRedirectMode;
   const ATimeoutMilliseconds, AMaxResponseBytes: Integer;
-  const ACapabilities: TGocciaCapabilities): TBytes;
+  const ACapabilities: TGocciaCapabilities;
+  const ABody: TBytes): TBytes;
 var
   Text: string;
   Encoded: UTF8String;
-  I: Integer;
+  I, HeadLen, BodyLen: Integer;
   Timeout: Int64;
 begin
   Timeout := ATimeoutMilliseconds;
   if Timeout > 0 then
     Timeout := Min(Timeout + FETCH_DEVICE_DEADLINE_SLACK_MS, High(Integer));
+  BodyLen := Length(ABody);
   Text := '{"version":' + IntToStr(FETCH_DEVICE_VERSION) +
     ',"method":' + QuoteJSONString(AMethod) +
     ',"url":' + QuoteJSONString(AURL) + ',"headers":[';
@@ -344,11 +365,26 @@ begin
     QuoteJSONString(REDIRECT_MODE_NAMES[ARedirect]) +
     ',"timeoutMs":' + IntToStr(Timeout) +
     ',"maxResponseBytes":' + IntToStr(AMaxResponseBytes) +
-    ',"net":' + ACapabilities.NetRulesJSON + '}';
+    ',"net":' + ACapabilities.NetRulesJSON;
+  if BodyLen > 0 then
+    Text := Text + ',"bodyLength":' + IntToStr(BodyLen);
+  Text := Text + '}';
   Encoded := UTF8Encode(Text);
-  SetLength(Result, Length(Encoded));
-  if Length(Encoded) > 0 then
-    Move(Encoded[1], Result[0], Length(Encoded));
+  HeadLen := Length(Encoded);
+  if BodyLen > 0 then
+  begin
+    SetLength(Result, HeadLen + 1 + BodyLen);
+    if HeadLen > 0 then
+      Move(Encoded[1], Result[0], HeadLen);
+    Result[HeadLen] := LINE_FEED;
+    Move(ABody[0], Result[HeadLen + 1], BodyLen);
+  end
+  else
+  begin
+    SetLength(Result, HeadLen);
+    if HeadLen > 0 then
+      Move(Encoded[1], Result[0], HeadLen);
+  end;
 end;
 
 function DecodeFetchDeviceAnswer(const AAnswer: TBytes): TGocciaFetchDeviceAnswer;
@@ -408,6 +444,7 @@ begin
     Result.Response.Headers := Reader.Headers;
     Result.Response.FinalURL := Reader.URL;
     Result.Response.Redirected := Reader.Redirected;
+    Result.FinalMethod := Reader.FinalMethod;
     SetLength(Result.Response.Body, Reader.BodyLength);
     if Reader.BodyLength > 0 then
       Move(AAnswer[BodyStart], Result.Response.Body[0], Reader.BodyLength);
@@ -422,7 +459,7 @@ const
 
 function FetchDeviceDestinationRefused(
   const ACapabilities: TGocciaCapabilities; const AURL: string;
-  out AScope, AReason: string): Boolean;
+  out AScope, AReason: string; const AMethod: string): Boolean;
 var
   Parsed: THTTPParsedURL;
 begin
@@ -436,24 +473,52 @@ begin
     on EHTTPError do
       Exit;
   end;
-  if ACapabilities.AllowsNetHostUnresolved(Parsed.Host, Parsed.Port) then
+  if ACapabilities.AllowsNetHostUnresolved(Parsed.Host, Parsed.Port, AMethod) then
     Exit;
   AScope := HTTPDestinationScope(Parsed);
-  AReason := ACapabilities.ExplainNetHostDenial(Parsed.Host, Parsed.Port);
+  if (AMethod <> '') and ACapabilities.AllowsNetHostUnresolved(Parsed.Host, Parsed.Port, '') then
+    AScope := UpperCase(AMethod) + ' ' + AScope;
+  AReason := ACapabilities.ExplainNetHostDenial(Parsed.Host, Parsed.Port, AMethod);
   if AReason = '' then
     AReason := PRIVATE_NAME_UNCHECKED;
   Result := True;
 end;
 
 function FetchDeviceFinalURLRefused(const ACapabilities: TGocciaCapabilities;
-  const ARequestURL, AFinalURL: string; out AScope, AReason: string): Boolean;
+  const ARequestURL, AFinalURL: string; out AScope, AReason: string;
+  const AMethod: string; const ARedirected: Boolean;
+  const AFinalMethod: string): Boolean;
+var
+  TargetURL, EffectiveMethod, FinalMethodUpper: string;
+  SameURL: Boolean;
 begin
   AScope := '';
   AReason := '';
-  if (AFinalURL = '') or (AFinalURL = ARequestURL) then
+  SameURL := (not ARedirected) and ((AFinalURL = '') or (AFinalURL = ARequestURL));
+  TargetURL := AFinalURL;
+  if TargetURL = '' then
+    TargetURL := ARequestURL;
+  EffectiveMethod := UpperCase(AMethod);
+  FinalMethodUpper := UpperCase(AFinalMethod);
+  if FinalMethodUpper <> '' then
+  begin
+    if SameURL and (FinalMethodUpper = EffectiveMethod) then
+      Exit(False);
+    Exit(FetchDeviceDestinationRefused(ACapabilities, TargetURL, AScope,
+      AReason, FinalMethodUpper));
+  end;
+  if EffectiveMethod = 'POST' then
+  begin
+    if FetchDeviceDestinationRefused(ACapabilities, TargetURL, AScope,
+       AReason, 'POST') then
+      Exit(True);
+    Exit(FetchDeviceDestinationRefused(ACapabilities, TargetURL, AScope,
+      AReason, 'GET'));
+  end;
+  if SameURL then
     Exit(False);
-  Result := FetchDeviceDestinationRefused(ACapabilities, AFinalURL, AScope,
-    AReason);
+  Result := FetchDeviceDestinationRefused(ACapabilities, TargetURL, AScope,
+    AReason, EffectiveMethod);
 end;
 
 end.

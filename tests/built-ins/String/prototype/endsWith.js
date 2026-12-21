@@ -3,6 +3,12 @@ description: String.prototype.endsWith works correctly
 features: [String.prototype.endsWith]
 ---*/
 
+import {
+  createChurningPosition,
+  createCoercedSearch,
+  createCollectingPosition,
+} from "./helpers/search-gc-fixtures.js";
+
 describe("String.prototype.endsWith", () => {
   test("basic matching", () => {
     expect("hello world".endsWith("world")).toBe(true);
@@ -41,5 +47,34 @@ describe("String.prototype.endsWith", () => {
 
   test("allows object with Symbol.match false", () => {
     expect("hello".endsWith({ [Symbol.match]: false })).toBe(false);
+  });
+
+  test("treats a NaN endPosition as 0 and an undefined one as the length", () => {
+    expect("abc".endsWith("c", NaN)).toBe(false);
+    expect("abc".endsWith("", NaN)).toBe(true);
+    expect("abc".endsWith("c", { valueOf() { return NaN; } })).toBe(false);
+    expect("abc".endsWith("c", undefined)).toBe(true);
+  });
+
+  test("searches for \"undefined\" when called without a search string", () => {
+    expect("undefined".endsWith()).toBe(true);
+    expect("x".endsWith()).toBe(false);
+  });
+
+  test("keeps a runtime search string when converting endPosition runs garbage collection", () => {
+    const haystack = "abc-s" + 10 + "-xyz";
+    const { position, lastIndex } = createChurningPosition(haystack.length - 4);
+    const search = "s" + 10;
+    expect(haystack.endsWith(search, position)).toBe(true);
+    expect(lastIndex()).toBe(199);
+  });
+
+  test("keeps a coerced non-string search argument when converting endPosition runs garbage collection", () => {
+    const haystack = "abc-s" + 42 + "-xyz";
+    const { position, lastSink } = createCollectingPosition(haystack.length - 4);
+    const search = createCoercedSearch("s", 42);
+    Goccia.gc();
+    expect(haystack.endsWith(search, position)).toBe(true);
+    expect(lastSink()).toBe("zzzzzzzz-1");
   });
 });

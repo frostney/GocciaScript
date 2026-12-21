@@ -31,7 +31,8 @@ implementation
 
 uses
   NumericText, Goccia.ObjModel, BigInteger, Goccia.BigIntV, TextSemantics, UnicodeNormalization, Goccia.Error.Messages
-  {$IFDEF GOCCIA_FAULT_INJECTION}, Goccia.FaultInjection{$ENDIF}, Goccia.CMath;
+  {$IFDEF GOCCIA_FAULT_INJECTION}, Goccia.FaultInjection{$ENDIF}, Goccia.CMath,
+  Goccia.ThreadState;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
   (`call U_$...`, for the AFL build, -Aas): called through a local copy, it is called through a register }
@@ -61,11 +62,21 @@ begin
   Result := MkPtr(NewPlainObject(Proto, 4));
 end;
 
-function StrArg(Args: TArgs; Argc, I: Integer; var S: PStr): Boolean;
+{ Convert argument I to a String and store it in Args[I] when present, so the
+  value stack keeps it rooted across any later conversion or allocation (as
+  ThisStr keeps Args[0]); a missing argument yields the permanent 'undefined' atom. }
+function StrArg(Args: TArgs; Argc, I: Integer; var S: PStr): Boolean; inline;
 var V: TValue;
 begin
-  if not ToStringV(Arg(Args, Argc, I), V) then Exit(False);
-  S := StrOf(V);
+  if I <= Argc then
+  begin
+    if IsString(Args[I]) then begin S := StrOf(Args[I]); Exit(True); end;
+    if not ToStringV(Args[I], V) then Exit(False);
+    Args[I] := V;
+    S := StrOf(V);
+    Exit(True);
+  end;
+  S := AtomOf('undefined');
   Result := True;
 end;
 
@@ -78,16 +89,21 @@ begin
   Result := ToNumberV(V, D);
 end;
 
-function IntArg(Args: TArgs; Argc, I: Integer; Default: Int64; var R: Int64): Boolean;
+function IntArgWithNaN(Args: TArgs; Argc, I: Integer; Default, NaNVal: Int64; var R: Int64): Boolean;
 var D: Double;
 begin
   if (I > Argc) or (Args[I] = VUndefined) then begin R := Default; Exit(True); end;
   if not NumArg(Args, Argc, I, D) then Exit(False);
-  if IsNaN(D) then R := 0
+  if IsNaN(D) then R := NaNVal
   else if D > 9e15 then R := High(Int32)
   else if D < -9e15 then R := Low(Int32)
   else R := Trunc(D);
   Result := True;
+end;
+
+function IntArg(Args: TArgs; Argc, I: Integer; Default: Int64; var R: Int64): Boolean; inline;
+begin
+  Result := IntArgWithNaN(Args, Argc, I, Default, 0, R);
 end;
 
 function IsArrayValue(V: TValue): Boolean; inline;
@@ -725,12 +741,15 @@ begin
   Result := True;
 end;
 
-{ 20.2.3.2 Function.prototype.bind }
+const
+  BOUND_NAME_PREFIX: array[0..5] of WideChar = ('b', 'o', 'u', 'n', 'd', ' ');
+
+{ ES2026 §20.2.3.2 Function.prototype.bind(thisArg, ...args) }
 function FuncProto_Bind(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
-var B: PObj; VA: PValueArray; I, N: Integer; Proto, LenV, NameV: TValue; L, D: Double; Has: Boolean;
+var B: PObj; VA: PValueArray; I, N, PrependStatus: Integer; Proto, LenV, NameV: TValue; L, D: Double; Has: Boolean;
 begin
   if not IsCallable(Args[0]) then Exit(ThrowTypeError('Bind must be called on a function'));
-  { BoundFunctionCreate: the target's [[GetPrototypeOf]] }
+  { ES2026 §10.4.1.3 BoundFunctionCreate: read target.[[GetPrototypeOf]]() }
   if ObjOf(Args[0])^.OKind = okProxy then
   begin
     if not GetPrototypeOfV(Args[0], Proto) then Exit(False);
@@ -747,10 +766,10 @@ begin
   B^.Aux1 := Args[0];
   B^.Aux2 := RootAt(TempTop - 1);
   B^.Slots[0] := MkInt(0);
-  B^.Slots[1] := MkPtr(AtomOf(''));
+  B^.Slots[1] := VUndefined;
   PopRoots(2);
   PushRoot(MkPtr(B));
-  { length: the target's own length less the bound arguments }
+  { ES2026 §20.2.3.2 steps 4-7: target's own length less the bound arguments }
   L := 0;
   if not HasOwnPropertyV(Args[0], AtomLength, Has) then begin PopRoots(1); Exit(False); end;
   if Has then
@@ -764,9 +783,23 @@ begin
     end;
   end;
   ObjOf(RootAt(TempTop - 1))^.Slots[0] := MkNumber(L);
+  { ES2026 §20.2.3.2 steps 8-10: Get(Target, "name") and SetFunctionName(F, targetName, "bound") }
   if not GetV(Args[0], AtomName, NameV) then begin PopRoots(1); Exit(False); end;
-  if IsString(NameV) then NameV := StrFromUnicode('bound ' + StrToUnicode(StrOf(NameV)))
-  else NameV := MkPtr(AtomOf('bound '));
+  if IsString(NameV) and (StrOf(NameV)^.Len > 0) then
+  begin
+    PrependStatus := PrependChars(@BOUND_NAME_PREFIX[0], Length(BOUND_NAME_PREFIX), StrOf(NameV), MAX_STRING_LENGTH, NameV);
+    if PrependStatus = PREPEND_TOO_LONG then
+    begin
+      PopRoots(1);
+      Exit(ThrowError('RangeError', 'Invalid string length'));
+    end;
+    if PrependStatus = PREPEND_NO_MEMORY then
+    begin
+      PopRoots(1);
+      Exit(ThrowMemoryLimit);
+    end;
+  end
+  else NameV := MkPtr(AtomBoundPrefix);
   ObjOf(RootAt(TempTop - 1))^.Slots[1] := NameV;
   WriteBarrier(@ObjOf(RootAt(TempTop - 1))^.Hdr, NameV);
   Res := RootAt(TempTop - 1);
@@ -819,7 +852,8 @@ begin
     if (ShapeLookup(O^.Shape, AtomName) = 1) and IsString(O^.Slots[1]) then Nm := StrToUnicode(StrOf(O^.Slots[1]))
     else if T^.Name <> nil then Nm := StrToUnicode(T^.Name);
   end
-  else if (O^.OKind = okNative) and IsString(O^.Aux1) then Nm := StrToUnicode(StrOf(O^.Aux1));
+  else if (O^.OKind = okNative) and IsString(O^.Aux1) then Nm := StrToUnicode(StrOf(O^.Aux1))
+  else if (O^.OKind = okProxy) and (O^.Native <> nil) then Nm := StrToUnicode(PStr(O^.Native));
   Res := StrFromUnicode('function ' + NativeFunctionName(Nm) + '() { [native code] }');
   Result := True;
 end;
@@ -827,7 +861,7 @@ end;
 { ---------------- Array ---------------- }
 
 function Array_Ctor(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
-var A: PObj; D: Double; I: Integer;
+var A: PObj; D: Double; I: Integer; NT, P: TValue; HasProto, MR: Boolean;
 begin
   if (Argc = 1) and IsNumber(Args[1]) then
   begin
@@ -840,9 +874,28 @@ begin
     end
     else
     begin
-      { the elements (holes) are allocated at once: refused before they are when they do not fit }
-      if not ReserveHeap(ValueArrayBytes(Trunc(D))) then Exit(False);
+      HasProto := False;
+      NT := CurNewTarget;
+      MR := MultiRealm;
+      if IsObject(NT) and (MR or (ObjOf(NT)^.OKind <> okNative) or (ObjOf(NT)^.Native <> @Array_Ctor)) then
+      begin
+        if not ProtoFromNewTarget(ArrayProto, P) then Exit(False);
+        PushRoot(P);
+        RootShapeFor(RootAt(TempTop - 1));
+        HasProto := True;
+      end;
+      { the elements (holes) and Array object are allocated at once: refused before they are when they do not fit }
+      if not ReserveHeap(ValueArrayBytes(Trunc(D)) + ObjectCellBytes) then
+      begin
+        if HasProto then PopRoots(1);
+        Exit(False);
+      end;
       A := NewArray(Trunc(D), Trunc(D));
+      if HasProto then
+      begin
+        if A^.Shape^.Proto <> RootAt(TempTop - 1) then SetProto(A, RootAt(TempTop - 1));
+        PopRoots(1);
+      end;
     end;
   end
   else
@@ -1549,7 +1602,7 @@ begin
   if not ThisStr(Args, S) then Exit(False);
   if not IntArg(Args, Argc, 1, 0, X) then Exit(False);
   S := StrOf(Args[0]);
-  if (X < 0) or (X >= S^.Len) then Res := MkPtr(AtomOf('')) else Res := SubString(S, X, 1);
+  if (X < 0) or (X >= S^.Len) then Res := MkPtr(AtomOf('')) else Res := ShortSubString(S, X, 1);
   Result := True;
 end;
 
@@ -1608,34 +1661,40 @@ begin
   Result := -1;
 end;
 
+{ Convert searchString (Args[1], rooted in Args[1] when present) and position
+  (Args[2], defaulting to DefaultPos; NaN maps to NaNPos, which is MaxInt in
+  lastIndexOf and 0 in the other four). Reads S and Sub back from the rooted
+  Args slots after the position conversion so neither pointer can go stale. }
+function SearchArgs(Args: TArgs; Argc: Integer; DefaultPos, NaNPos: Int64;
+  var S, Sub: PStr; var X: Int64): Boolean; inline;
+begin
+  if not StrArg(Args, Argc, 1, Sub) then Exit(False);
+  if (Argc >= 2) and (Args[2] <> VUndefined) then
+  begin
+    if IsInt(Args[2]) then X := IntOf(Args[2])
+    else if not IntArgWithNaN(Args, Argc, 2, DefaultPos, NaNPos, X) then Exit(False);
+  end
+  else X := DefaultPos;
+  S := StrOf(Args[0]);
+  if Argc >= 1 then Sub := StrOf(Args[1]);
+  Result := True;
+end;
+
 function StrProto_IndexOf(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 var S, Sub: PStr; X: Int64;
 begin
   if not ThisStr(Args, S) then Exit(False);
-  if not StrArg(Args, Argc, 1, Sub) then Exit(False);
-  if not IntArg(Args, Argc, 2, 0, X) then Exit(False);
-  Res := MkInt(FindIn(StrOf(Args[0]), Sub, X));
+  if not SearchArgs(Args, Argc, 0, 0, S, Sub, X) then Exit(False);
+  Res := MkInt(FindIn(S, Sub, X));
   Result := True;
 end;
 
 function StrProto_LastIndexOf(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
-var S, Sub: PStr; I, J, Start: Integer; Ok: Boolean; X: Int64; D: Double;
+var S, Sub: PStr; I, J, Start: Integer; Ok: Boolean; X: Int64;
 begin
   if not ThisStr(Args, S) then Exit(False);
-  if not StrArg(Args, Argc, 1, Sub) then Exit(False);
-  { 22.1.3.11 step 5: a NaN position searches from the end }
-  if (Argc >= 2) and (Args[2] <> VUndefined) and not IsNumber(Args[2]) then
-  begin
-    PushRoot(MkPtr(Sub));
-    Ok := ToNumberV(Args[2], D);
-    Sub := StrOf(RootAt(TempTop - 1));
-    PopRoots(1);
-    if not Ok then Exit(False);
-    Args[2] := MkNumber(D);
-  end;
-  if (Argc >= 2) and IsNumber(Args[2]) and IsNaN(NumOf(Args[2])) then X := MaxInt
-  else if not IntArg(Args, Argc, 2, MaxInt, X) then Exit(False);
-  S := StrOf(Args[0]);
+  { ES2026 §22.1.3.11 step 7: a NaN position searches from the end (SearchArgs's NaNPos) }
+  if not SearchArgs(Args, Argc, MaxInt, MaxInt, S, Sub, X) then Exit(False);
   if X < 0 then X := 0;
   Start := S^.Len - Sub^.Len;
   if X < Start then Start := X;
@@ -1675,9 +1734,8 @@ var S, Sub: PStr; X: Int64;
 begin
   if not ThisStr(Args, S) then Exit(False);
   if not RejectRegExp(Arg(Args, Argc, 1), 'includes') then Exit(False);
-  if not StrArg(Args, Argc, 1, Sub) then Exit(False);
-  if not IntArg(Args, Argc, 2, 0, X) then Exit(False);
-  Res := MkBool(FindIn(StrOf(Args[0]), Sub, X) >= 0);
+  if not SearchArgs(Args, Argc, 0, 0, S, Sub, X) then Exit(False);
+  Res := MkBool(FindIn(S, Sub, X) >= 0);
   Result := True;
 end;
 
@@ -1686,9 +1744,7 @@ var S, Sub: PStr; X: Int64;
 begin
   if not ThisStr(Args, S) then Exit(False);
   if not RejectRegExp(Arg(Args, Argc, 1), 'startsWith') then Exit(False);
-  if not StrArg(Args, Argc, 1, Sub) then Exit(False);
-  if not IntArg(Args, Argc, 2, 0, X) then Exit(False);
-  S := StrOf(Args[0]);
+  if not SearchArgs(Args, Argc, 0, 0, S, Sub, X) then Exit(False);
   if X < 0 then X := 0;
   if X > S^.Len then X := S^.Len;
   Res := MkBool((X + Sub^.Len <= S^.Len) and ((Sub^.Len = 0) or (CompareByte(StrChars(S)[X], StrChars(Sub)[0], Sub^.Len * 2) = 0)));
@@ -1700,9 +1756,7 @@ var S, Sub: PStr; P: Integer; X: Int64;
 begin
   if not ThisStr(Args, S) then Exit(False);
   if not RejectRegExp(Arg(Args, Argc, 1), 'endsWith') then Exit(False);
-  if not StrArg(Args, Argc, 1, Sub) then Exit(False);
-  if not IntArg(Args, Argc, 2, MaxInt, X) then Exit(False);
-  S := StrOf(Args[0]);
+  if not SearchArgs(Args, Argc, MaxInt, 0, S, Sub, X) then Exit(False);
   if X < 0 then X := 0;
   if X > S^.Len then X := S^.Len;
   P := X - Sub^.Len;
@@ -1719,8 +1773,7 @@ begin
   S := StrOf(Args[0]);
   A := RelIndex(X, S^.Len); B := RelIndex(Y, S^.Len);
   if B < A then B := A;
-  Res := SubString(S, A, B - A);
-  Result := True;
+  Result := SubStringValue(S, A, B - A, Res);
 end;
 
 function StrProto_Substring(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
@@ -1732,8 +1785,7 @@ begin
   S := StrOf(Args[0]);
   A := Max(0, Min(X, S^.Len)); B := Max(0, Min(Y, S^.Len));
   if A > B then begin T := A; A := B; B := T; end;
-  Res := SubString(S, A, B - A);
-  Result := True;
+  Result := SubStringValue(S, A, B - A, Res);
 end;
 
 function StrProto_Substr(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
@@ -1745,8 +1797,7 @@ begin
   S := StrOf(Args[0]);
   A := RelIndex(X, S^.Len);
   L := Max(0, Min(Y, S^.Len - A));
-  Res := SubString(S, A, L);
-  Result := True;
+  Result := SubStringValue(S, A, L, Res);
 end;
 
 { 22.1.3.28 / 22.1.3.30 toLowerCase / toUpperCase: ASCII in place (the string itself when nothing changes), the
@@ -1861,8 +1912,7 @@ begin
   A := 0; B := S^.Len;
   if Mode <> 2 then while (A < B) and IsJSWhite(StrChars(S)[A]) do Inc(A);
   if Mode <> 1 then while (B > A) and IsJSWhite(StrChars(S)[B - 1]) do Dec(B);
-  if (A = 0) and (B = S^.Len) then Res := MkPtr(S) else Res := SubString(S, A, B - A);
-  Result := True;
+  Result := SubStringValue(S, A, B - A, Res);
 end;
 
 function StrProto_Trim(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
@@ -1879,7 +1929,7 @@ begin
   if not IntArg(Args, Argc, 1, 0, N) then Exit(False);
   S := StrOf(Args[0]);
   if N < 0 then N := N + S^.Len;
-  if (N < 0) or (N >= S^.Len) then Res := VUndefined else Res := SubString(S, N, 1);
+  if (N < 0) or (N >= S^.Len) then Res := VUndefined else Res := ShortSubString(S, N, 1);
   Result := True;
 end;
 
@@ -1980,10 +2030,7 @@ begin
   end;
   { 22.1.3.23 steps 5-6: ToString(separator) before the limit's early return }
   if Arg(Args, Argc, 1) <> VUndefined then
-  begin
     if not StrArg(Args, Argc, 1, Sep) then Exit(False);
-    Args[1] := MkPtr(Sep);
-  end;
   A := NewArray(0, 8);
   PushRoot(MkPtr(A));
   if Lim = 0 then begin Res := RootAt(TempTop - 1); PopRoots(1); Exit(True); end;
@@ -2003,7 +2050,7 @@ begin
     begin
       if ArrayLen(ObjOf(RootAt(TempTop - 2))) >= Lim then Break;
       if not PollInterrupt then begin PopRoots(2); Exit(False); end;
-      Part := SubString(StrOf(Args[0]), I, 1);
+      Part := ShortSubString(StrOf(Args[0]), I, 1);
       ArrayPush(ObjOf(RootAt(TempTop - 2)), Part);
     end;
   end
@@ -2015,7 +2062,7 @@ begin
       P := FindIn(StrOf(Args[0]), StrOf(RootAt(TempTop - 1)), Start);
       if P < 0 then Break;
       if not PollInterrupt then begin PopRoots(2); Exit(False); end;
-      Part := SubString(StrOf(Args[0]), Start, P - Start);
+      if not SubStringValue(StrOf(Args[0]), Start, P - Start, Part) then begin PopRoots(2); Exit(False); end;
       ArrayPush(ObjOf(RootAt(TempTop - 2)), Part);
       if ArrayLen(ObjOf(RootAt(TempTop - 2))) >= Lim then
       begin
@@ -2025,7 +2072,11 @@ begin
       end;
       Start := P + StrOf(RootAt(TempTop - 1))^.Len;
     end;
-    Part := SubString(StrOf(Args[0]), Start, StrOf(Args[0])^.Len - Start);
+    if not SubStringValue(StrOf(Args[0]), Start, StrOf(Args[0])^.Len - Start, Part) then
+    begin
+      PopRoots(2);
+      Exit(False);
+    end;
     ArrayPush(ObjOf(RootAt(TempTop - 2)), Part);
   end;
   Res := RootAt(TempTop - 2);
@@ -2855,21 +2906,26 @@ begin
   Result := True;
 end;
 
+{ ES2026 §20.5.3.4 Error.prototype.toString() }
 function ErrProto_ToString(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 var N, M, SN, SM: TValue;
 begin
+  { ES2026 §20.5.3.4 steps 1-2: throw TypeError if this is not an Object }
   if not IsObject(Args[0]) then Exit(ThrowTypeError('Error.prototype.toString called on a non-object'));
+  { ES2026 §20.5.3.4 steps 3-4: Get(obj, "name"), then ToString unless undefined }
   if not GetV(Args[0], AtomName, N) then Exit(False);
-  PushRoot(N);
+  if N = VUndefined then SN := StrFromUnicode('Error')
+  else if not ToStringV(N, SN) then Exit(False);
+  PushRoot(SN);
+  { ES2026 §20.5.3.4 steps 5-6: Get(obj, "message"), then ToString unless undefined }
   if not GetV(Args[0], AtomMessage, M) then begin PopRoots(1); Exit(False); end;
-  PushRoot(M);
-  if RootAt(TempTop - 2) = VUndefined then SN := StrFromUnicode('Error')
-  else if not ToStringV(RootAt(TempTop - 2), SN) then begin PopRoots(2); Exit(False); end;
-  if RootAt(TempTop - 1) = VUndefined then SM := MkPtr(AtomOf(''))
-  else if not ToStringV(RootAt(TempTop - 1), SM) then begin PopRoots(2); Exit(False); end;
-  PopRoots(2);
-  if StrOf(SM)^.Len = 0 then Res := SN
-  else if StrOf(SN)^.Len = 0 then Res := SM
+  if M = VUndefined then SM := MkPtr(AtomOf(''))
+  else if not ToStringV(M, SM) then begin PopRoots(1); Exit(False); end;
+  SN := RootAt(TempTop - 1);
+  PopRoots(1);
+  { ES2026 §20.5.3.4 steps 7-9: omit ": " when either string is empty }
+  if StrOf(SN)^.Len = 0 then Res := SM
+  else if StrOf(SM)^.Len = 0 then Res := SN
   else Res := StrFromUnicode(StrToUnicode(StrOf(SN)) + ': ' + StrToUnicode(StrOf(SM)));
   Result := True;
 end;
@@ -3596,16 +3652,17 @@ var C, P, G: TValue;
     DefineOwn(RootAt(TempTop - 2), AtomOf(Name), RootAt(TempTop - 1), pfHidden);
     PopRoots(2);
   end;
-  function ErrorType(const Name: UnicodeString; Fn: TNativeFn; Parent: TValue): TValue;
-  var EP, Ctor: TValue;
+  { a NativeError type. It reads ErrorProto from its root, never from a parameter: a minor collection inside
+    NewProtoObject or MakeCtor moves it, and a copy taken before that goes stale }
+  function ErrorType(const Name: UnicodeString; Fn: TNativeFn): TValue;
+  var Ctor: TValue;
   begin
-    EP := NewProtoObject(Parent);
-    CtorTmp := EP;
+    CtorTmp := NewProtoObject(ErrorProto);
     DefineHidden(CtorTmp, 'name', MkPtr(AtomOf(Name)));
     DefineHidden(CtorTmp, 'message', MkPtr(AtomOf('')));
     Ctor := MakeCtor(Fn, Name, 1, CtorTmp);
     { 20.5.6.2: a NativeError constructor's [[Prototype]] is %Error% }
-    if Parent = ErrorProto then SetProto(ObjOf(Ctor), ErrorCtorV);
+    SetProto(ObjOf(Ctor), ErrorCtorV);
     Result := CtorTmp;
   end;
 begin
@@ -3751,10 +3808,9 @@ begin
   StringIterNextFn := NewNativeFunctionData(ArrIter_Next, 'next', 0, 1);
   DefineOwn(StringIterProto, AtomNext, StringIterNextFn, pfHidden);
   DefineOwn(StringIterProto, SymKey(SymToStringTagW), MkPtr(AtomOf('String Iterator')), pfConfigurable);
-  G := NewNativeFunction(Iter_Self, '[Symbol.iterator]', 0);
-  DefineOwn(IteratorProto, PStr(PPointer(PByte(PtrOf(SymIterator)) + 16)^), G, pfHidden);
   AddRoot(@IterSelfFn);
-  IterSelfFn := G;
+  IterSelfFn := NewNativeFunction(Iter_Self, '[Symbol.iterator]', 0);
+  DefineOwn(IteratorProto, PStr(PPointer(PByte(PtrOf(SymIterator)) + 16)^), IterSelfFn, pfHidden);   { the rooted copy: a define can collect }
 
   { String }
   C := MakeCtor(String_Ctor, 'String', 1, StringProto);
@@ -3794,10 +3850,9 @@ begin
   N(StringProto, 'toString', StrProto_ToString, 0);
   N(StringProto, 'valueOf', StrProto_ToString, 0);
   N(StringProto, 'localeCompare', StrProto_LocaleCompare, 1);
-  G := NewNativeFunction(StrProto_Iterator, '[Symbol.iterator]', 0);
-  DefineOwn(StringProto, PStr(PPointer(PByte(PtrOf(SymIterator)) + 16)^), G, pfHidden);
   AddRoot(@StringIterFnPublic);
-  StringIterFnPublic := G;
+  StringIterFnPublic := NewNativeFunction(StrProto_Iterator, '[Symbol.iterator]', 0);
+  DefineOwn(StringProto, PStr(PPointer(PByte(PtrOf(SymIterator)) + 16)^), StringIterFnPublic, pfHidden);   { the rooted copy: a define can collect }
 
   { Number, Boolean, Symbol }
   C := MakeCtor(Number_Ctor, 'Number', 1, NumberProto);
@@ -3874,13 +3929,13 @@ begin
   ErrorCtorV := C;
   AtomCause := AtomOf('cause');
   AtomErrors := AtomOf('errors');
-  TypeErrorProto := ErrorType('TypeError', TypeError_Ctor, ErrorProto);
-  RangeErrorProto := ErrorType('RangeError', RangeError_Ctor, ErrorProto);
-  SyntaxErrorProto := ErrorType('SyntaxError', SyntaxError_Ctor, ErrorProto);
-  ReferenceErrorProto := ErrorType('ReferenceError', ReferenceError_Ctor, ErrorProto);
-  EvalErrorProto := ErrorType('EvalError', EvalError_Ctor, ErrorProto);
-  URIErrorProto := ErrorType('URIError', URIError_Ctor, ErrorProto);
-  AggregateErrorProto := ErrorType('AggregateError', AggregateError_Ctor, ErrorProto);
+  TypeErrorProto := ErrorType('TypeError', TypeError_Ctor);
+  RangeErrorProto := ErrorType('RangeError', RangeError_Ctor);
+  SyntaxErrorProto := ErrorType('SyntaxError', SyntaxError_Ctor);
+  ReferenceErrorProto := ErrorType('ReferenceError', ReferenceError_Ctor);
+  EvalErrorProto := ErrorType('EvalError', EvalError_Ctor);
+  URIErrorProto := ErrorType('URIError', URIError_Ctor);
+  AggregateErrorProto := ErrorType('AggregateError', AggregateError_Ctor);
   { AggregateError's length is 2 }
   GetV(GlobalObj, AtomOf('AggregateError'), C);
   DefineOwn(C, AtomOf('length'), MkInt(2), pfConfigurable);
@@ -3936,5 +3991,8 @@ begin
   DefineHidden(GlobalObj, 'globalThis', GlobalObj);
   N(GlobalObj, 'print', Console_Log, 0);
 end;
+
+initialization
+  {$I Goccia.Builtins.ThreadState.inc}
 
 end.

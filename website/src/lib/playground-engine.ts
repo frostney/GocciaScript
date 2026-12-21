@@ -3,7 +3,8 @@
  * browser, or the server (ADR 0236, and ADR 0247 for the default).
  *
  *   - A version whose modules are staged runs in the browser by default, when
- *     the browser can run them (WebAssembly and module workers).
+ *     the browser can run them (WebAssembly with native exnref exceptions and
+ *     module workers).
  *   - The visitor's explicit choice, the Run in browser checkbox, is kept in
  *     this browser and wins over the default, in both directions.
  *   - A default browser run whose module does not load runs on the server
@@ -13,6 +14,17 @@
  */
 
 import { browserRunFailureOutcome } from "@/lib/browser-engine";
+import {
+  browserSupportsWasmExceptions,
+  WASM_EXNREF_MIN_BROWSERS,
+  WASM_EXNREF_PROBE,
+} from "@/lib/wasm-capabilities";
+
+export {
+  browserSupportsWasmExceptions,
+  WASM_EXNREF_MIN_BROWSERS,
+  WASM_EXNREF_PROBE,
+};
 
 export type EngineChoice = "browser" | "server";
 
@@ -37,15 +49,13 @@ export function saveEngineChoice(choice: EngineChoice): void {
   } catch {}
 }
 
-/** Whether this browser can run a module at all: the runner needs
- *  WebAssembly and a worker. */
+/** Whether this browser can run a module at all: the runner needs WebAssembly
+ *  with native `exnref` exceptions and a worker. */
 export function browserCanRunModules(
   scope: { WebAssembly?: unknown; Worker?: unknown } = globalThis,
 ): boolean {
   return (
-    typeof scope.WebAssembly === "object" &&
-    scope.WebAssembly !== null &&
-    typeof scope.Worker === "function"
+    browserSupportsWasmExceptions(scope) && typeof scope.Worker === "function"
   );
 }
 

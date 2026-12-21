@@ -92,7 +92,7 @@ test("Unix timestamps respect the inclusive Date range and return null beyond it
 describe("report publisher commands", () => {
   test("preserves GitHub metadata, namespace overrides, and daily paths across publishers", () => {
     for (const [script, envPrefix, dailyPath] of [
-      ["awfy-report", "AWFY", "custom/daily/2026-09-04.json"],
+      ["awfy-report", "AWFY", "custom/daily/2026-09-04/101.json"],
       ["jetstream-report", "JETSTREAM", "custom/daily/2026-09-04/101.json"],
       ["web-tooling-report", "WEB_TOOLING", "custom/daily/2026-09-04.json"],
       ["test262-results", "TEST262", "custom/daily/2026-09-04.json"],

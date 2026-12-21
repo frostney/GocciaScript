@@ -107,4 +107,65 @@ describe("String constructor", () => {
     const wrapped = new String("hi");
     expect(String(wrapped)).toBe("hi");
   });
+
+  test("String(obj) returns the string when garbage collection runs inside toString()", () => {
+    const makeToString = (padLen) => () => {
+      Goccia.gc();
+      if (padLen > 0) {
+        "p".repeat(padLen);
+      }
+      return "s".repeat(2);
+    };
+
+    const results = [0, 1, 2, 3, 4, 5, 6, 7].map((pad) => {
+      const fn = makeToString(pad);
+      Goccia.gc();
+      const obj = { toString: fn };
+      return String(obj);
+    });
+
+    expect(results).toEqual(["ss", "ss", "ss", "ss", "ss", "ss", "ss", "ss"]);
+  });
+
+  test("String(obj) returns the string when garbage collection runs inside Symbol.toPrimitive", () => {
+    const makeToPrimitive = (padLen) => (hint) => {
+      Goccia.gc();
+      if (padLen > 0) {
+        "p".repeat(padLen);
+      }
+      return hint === "string" ? "s".repeat(2) : "d".repeat(2);
+    };
+
+    const results = [0, 1, 2, 3, 4, 5, 6, 7].map((pad) => {
+      const fn = makeToPrimitive(pad);
+      Goccia.gc();
+      const obj = { [Symbol.toPrimitive]: fn };
+      return String(obj);
+    });
+
+    expect(results).toEqual(["ss", "ss", "ss", "ss", "ss", "ss", "ss", "ss"]);
+  });
+
+  test("new String(obj) wraps the string when garbage collection runs inside toString()", () => {
+    const fn = () => {
+      Goccia.gc();
+      return "s".repeat(2);
+    };
+    Goccia.gc();
+    const obj = { toString: fn };
+    const wrapped = new String(obj);
+    expect(typeof wrapped).toBe("object");
+    expect(wrapped.valueOf()).toBe("ss");
+  });
+
+  test("String(obj) throws TypeError when toString() returns a Symbol after garbage collection", () => {
+    const fn = () => {
+      Goccia.gc();
+      return Symbol("x");
+    };
+    Goccia.gc();
+    const obj = { toString: fn };
+    expect(() => String(obj)).toThrow(TypeError);
+    expect(() => String(obj)).toThrow("Symbol");
+  });
 });

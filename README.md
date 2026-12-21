@@ -29,7 +29,7 @@ Today the host is a FreePascal application; see
   compared in the same mode, fails CI. The
   [compatibility dashboard](https://www.gocciascript.dev/compatibility) shows
   the current result by area, rendered from the published reports.
-- **Tested beyond the spec.** 17,000+ JavaScript tests run on every pull
+- **Tested beyond the spec.** 35,000+ JavaScript tests run on every pull
   request, and on six targets on main, with differential suites
   checked against Bun and Vitest.
 - **Fuzzed and memory-checked.** Every night the engine and its heap snapshot
@@ -79,11 +79,12 @@ Native hosts can embed GocciaScript to run portable JavaScript with
 application-specific globals, [native modules](docs/embedding.md#native-modules), modules it
 [supplies as source or bytecode on first import](docs/embedding.md#provided-modules),
 [compiled code it keeps across runs](docs/embedding.md#module-compile-cache),
-[bytes it shares with a script without a copy](docs/embedding.md#sharing-native-bytes-with-a-script), capabilities,
+[bytes it shares with a script without a copy](docs/embedding.md#sharing-native-bytes-with-a-script),
+[built-ins it holds before a script runs without setting them up](docs/embedding.md#holding-a-built-in-before-a-script-runs), capabilities,
 and limits. A host can inspect what a script function closed over, its source and its captured bindings
 ([Reading a closure](docs/embedding.md#reading-a-closure)), as input to its own way of running the function elsewhere.
 A host can
-grant or withhold `fetch` through the `net` capability
+grant or withhold `fetch`'s network access through the `net` capability
 ([Fetch Transport](docs/embedding.md#fetch-transport)), mark sandbox paths
 read-only, bound a run with a timeout or measure its charged instructions
 ([Execution Limits](docs/embedding.md#execution-limits)), including one
@@ -282,9 +283,9 @@ Core built-ins include `Math`, `JSON`, `Object`, `Function`, `Array`, `Boolean`,
 `btoa`. The command-line hosts (`GocciaRunner`, `GocciaREPL`,
 `GocciaTestRunner`, and `GocciaBenchmarkRunner`) add the global functions
 `queueMicrotask` and `structuredClone`, and
-`console`, `performance`, `fetch`, `Headers`, `Response` ([WHATWG Fetch](https://fetch.spec.whatwg.org/) — GET/HEAD only),
-`AbortController`, `AbortSignal`, `EventTarget`, `Event`, `URL`,
-`URLSearchParams`, `TextEncoder`, `TextDecoder`, and `Blob` ([File API](https://w3c.github.io/FileAPI/#blob-section)). Error constructors include `Error`, `EvalError`, `TypeError`,
+`console`, `performance`, `fetch`, `Headers`, `Response` ([WHATWG Fetch](https://fetch.spec.whatwg.org/) — `GET`, `HEAD`, and `POST`),
+`AbortController`, `AbortSignal`, `EventTarget`, `Event`, `CustomEvent`, `ErrorEvent`, `PromiseRejectionEvent`, `reportError`, `URL`,
+`URLSearchParams`, `TextEncoder`, `TextDecoder`, `Blob` and `File` ([File API](https://w3c.github.io/FileAPI/)). The global object is an `EventTarget`: an exception in an event listener, a timer or a queued callback is reported to its `error` event ([The global object's error event](docs/built-ins-fetch.md#the-global-objects-error-event)), and a promise left rejected to its `unhandledrejection` event ([its promise rejection events](docs/built-ins-fetch.md#the-global-objects-promise-rejection-events)). Error constructors include `Error`, `EvalError`, `TypeError`,
 `ReferenceError`, `RangeError`, `SyntaxError`, `URIError`, `AggregateError`,
 `SuppressedError`, and `DOMException`.
 
@@ -356,7 +357,10 @@ carries the whole toolchain; see the
 [installation guide](https://www.gocciascript.dev/installation). The binaries
 need only libraries the operating system provides: HTTPS uses the platform's
 TLS stack (OpenSSL on Linux), and `Intl` uses the system ICU when present and
-embedded data otherwise.
+embedded data otherwise. From 0.19.0, each release and the nightly also carry
+`GocciaRunner` and `GocciaTestRunner` as `wasm32-wasip1` WebAssembly modules
+for a WASI host, with ICU's data file beside them; see
+[WebAssembly](docs/webassembly.md#publishing).
 
 ### Build from source
 
@@ -450,7 +454,7 @@ For custom providers, pass a JavaScript module to `--host-environment` or implem
 
 ### Run Tests
 
-GocciaScript has 17,000+ JavaScript end-to-end tests, covering language features, built-in objects, and edge cases.
+GocciaScript has 35,000+ JavaScript end-to-end tests, covering language features, built-in objects, and edge cases.
 
 Some test directories request permissions in their configs, so accept them for
 the run with `-P` (or trust the suite once per checkout with
@@ -498,7 +502,7 @@ above:
 - **ES modules** — default, named, and namespace imports/exports are supported; project code prefers named exports for clarity.
 - **Strict equality by default** — `===` and `!==` (`==`/`!=` require `--compat-loose-equality`)
 
-Beyond the static imports of its own project a script reaches nothing by default: other host reads, computed dynamic imports, `fetch`, FFI, and `node_modules` are all refused with `PermissionDenied` (thrown, or the rejection of the promise a dynamic `import()` or `fetch` returns) until the host grants them with `--allow-read`, `--allow-net`, `--allow-ffi`, or `--allow-import` (or a config file's `permissions` block). A deny always wins. See [Permissions](docs/permissions.md).
+Beyond the static imports of its own project a script reaches nothing by default: other host reads, computed dynamic imports, `fetch` over the network (a [`data:` URL](docs/built-ins-fetch.md#data-urls) needs no grant), FFI, and `node_modules` are all refused with `PermissionDenied` (thrown, or the rejection of the promise a dynamic `import()` or `fetch` returns) until the host grants them with `--allow-read`, `--allow-net`, `--allow-ffi`, or `--allow-import` (or a config file's `permissions` block). A deny always wins. See [Permissions](docs/permissions.md).
 
 A config file's `permissions` block is only a request: its grants take effect once the user trusts the config (`--trust <path>`) or accepts it for one run (`-P`). A block that only denies needs no trust. See [Permissions — Config trust](docs/permissions.md#config-trust).
 
@@ -597,6 +601,7 @@ See [Core patterns](docs/core-patterns.md) and [Architecture](docs/architecture.
 | [AST Built-ins](docs/built-ins-ast.md) | The experimental `goccia:ast` module: statement and expression views, type syntax, ranges, tokens, and comments |
 | [Temporal Built-ins](docs/built-ins-temporal.md) | Temporal API: dates, times, durations, time zones |
 | [Binary Data Built-ins](docs/built-ins-binary-data.md) | ArrayBuffer, SharedArrayBuffer, TypedArray API |
+| [File API Built-ins](docs/built-ins-file.md) | `Blob` and `File` |
 | [Sandbox Search Built-ins](docs/built-ins-sandbox-search.md) | `fs.globSync`, and `grep` and `fuzzyFind` from `goccia:search`, with their shared test vectors |
 | [Async Context](docs/built-ins-async-context.md) | `node:async_hooks`: `AsyncLocalStorage`, `AsyncResource`, and what propagates |
 | [Errors](docs/errors.md) | Error types, parser/runtime display, `Error.cause`, `try`/`catch`/`finally` |

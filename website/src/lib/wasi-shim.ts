@@ -1003,8 +1003,18 @@ export async function runWasi(
     (instance.exports._start as () => void)();
     exitCode = 0;
   } catch (error) {
+    const WasmException = (
+      WebAssembly as unknown as {
+        Exception?: new (...args: never[]) => unknown;
+      }
+    ).Exception;
     if (error instanceof WasiExit) exitCode = error.code;
     else if (error instanceof WasiKill) killed = error.reason;
+    else if (
+      typeof WasmException === "function" &&
+      error instanceof WasmException
+    )
+      trap = new Error("uncaught WebAssembly exception");
     else trap = error instanceof Error ? error : new Error(String(error));
   }
 

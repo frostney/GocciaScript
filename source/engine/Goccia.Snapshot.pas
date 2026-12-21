@@ -30,14 +30,16 @@ interface
 uses
   SysUtils, Classes, Goccia.Core, Goccia.Instructions;
 
-function CompilePrelude(const Name, Source: UnicodeString; var T: PFuncTemplate; var Err: UnicodeString): Boolean;
+{ Kind: pkBuiltins for a prelude that defines built-ins, pkLibrary for a module library's source (TPreludeKind) }
+function CompilePrelude(const Name, Source: UnicodeString; Kind: TPreludeKind; var T: PFuncTemplate;
+  var Err: UnicodeString): Boolean;
 { reads the body of T, a template whose body the snapshot reader skipped (T^.Lazy a PLazyStub with Src nil) }
 function MaterializeSnapshotTemplate(T: PFuncTemplate): Boolean;
 
 implementation
 
 uses
-  BigInteger, Goccia.BigIntV, Goccia.Eval, Goccia.Lazy, Goccia.Compiler;
+  BigInteger, Goccia.BigIntV, Goccia.Eval, Goccia.Lazy, Goccia.Compiler, ProcessEncoding;
 
 {$I Goccia.PreludeSnapshot.inc}
 
@@ -47,7 +49,8 @@ const
   SNAP_MAGIC = $33533247;
 
 { identifies the prelude source a snapshot entry was made from: its length and about 4096 of its characters,
-  evenly spaced (the build makes the snapshot from the same sources; startup hashes every prelude) }
+  evenly spaced (the build makes the snapshot from the same sources; startup hashes every prelude, a constant one
+  once per process: SnapshotEntryData) }
 function SourceHash(const S: UnicodeString): QWord;
 var I, Stride: Integer;
 begin
@@ -149,11 +152,12 @@ end;
 
 var SnapshotStarted: Boolean = False;
 
-{ GOCCIA_SNAPSHOT_OUT names the file the entries are appended to (build.pas turns it into the include) }
+{ GOCCIA_SNAPSHOT_OUT names the file the entries are appended to (build.pas turns it into the include), a path in the
+  locale's code page (LocaleEnvironmentVariable) }
 procedure AppendEntry(const Name, Source: UnicodeString; T: PFuncTemplate);
 var Path: string; F: TFileStream; M: TMemoryStream;
 begin
-  Path := GetEnvironmentVariable('GOCCIA_SNAPSHOT_OUT');
+  Path := LocaleEnvironmentVariable('GOCCIA_SNAPSHOT_OUT');
   if Path = '' then Exit;
   M := TMemoryStream.Create;
   try
@@ -233,7 +237,7 @@ begin
   Inc(P, N * 2);
 end;
 
-function ReadTemplate(var R: TReader; Lazy: Boolean): PFuncTemplate; forward;
+function ReadTemplate(var R: TReader; Lazy: Boolean; Kind: TPreludeKind): PFuncTemplate; forward;
 
 procedure ReadBody(var R: TReader; T: PFuncTemplate);
 var I, N: Integer;
@@ -261,9 +265,9 @@ begin
     T^.ICs[I].Slot := R.I32;
   end;
   SetLength(T^.Children, R.I32);
-  for I := 0 to High(T^.Children) do T^.Children[I] := ReadTemplate(R, True);
+  for I := 0 to High(T^.Children) do T^.Children[I] := ReadTemplate(R, True, T^.Prelude);
   { a class's field initializer runs from its constructor's construction: read now }
-  if R.U8 <> 0 then T^.FieldInit := ReadTemplate(R, False) else T^.FieldInit := nil;
+  if R.U8 <> 0 then T^.FieldInit := ReadTemplate(R, False, T^.Prelude) else T^.FieldInit := nil;
   T^.SourceName := R.Text;
   T^.SourceRange.SetText(R.Text);
   FinishTemplate(T);
@@ -271,7 +275,7 @@ end;
 
 { Lazy: a function whose body is read on its first call (not a class constructor: its construction reads more of
   the template than a call's frame does) }
-function ReadTemplate(var R: TReader; Lazy: Boolean): PFuncTemplate;
+function ReadTemplate(var R: TReader; Lazy: Boolean; Kind: TPreludeKind): PFuncTemplate;
 var T: PFuncTemplate; I, BodyLen: Integer; Flags: Byte; St: PLazyStub;
 begin
   New(T);
@@ -279,7 +283,7 @@ begin
     start empty) }
   FillChar(T^, SizeOf(TFuncTemplate), 0);
   RegisterTemplate(T);
-  T^.Prelude := True;   { a snapshot holds only the preludes }
+  T^.Prelude := Kind;   { a snapshot holds only the preludes, and a nested template is of its prelude's kind }
   T^.Name := R.Str;
   T^.NumParams := R.I32; T^.MaxRegs := R.I32;
   T^.RestReg := R.I32; T^.ArgsReg := R.I32; T^.HomeReg := R.I32; T^.NewTargetReg := R.I32;
@@ -323,27 +327,95 @@ begin
   Result := True;
 end;
 
-function FromSnapshot(const Name, Source: UnicodeString; var T: PFuncTemplate): Boolean;
-var R: TReader; EntryName: UnicodeString; Hash: QWord; Len: Integer;
+type
+  { an entry of the snapshot: its prelude's name and source hash, and where its template starts }
+  TSnapshotEntry = record
+    Name: UnicodeString;
+    Hash: QWord;
+    Data: PByte;
+    { the constant source whose hash matched Hash (nil none yet): a prelude's source is the same constant string in
+      every engine, so the engines after the first skip hashing it }
+    MatchedChars: PWideChar;
+    MatchedLen: Integer;
+  end;
+
+var
+  { the snapshot's entries, read once per process (SnapshotIndexed) under SnapshotLock; SnapshotOff when there is no
+    snapshot to read (none in the program, another version, or GOCCIA_NO_SNAPSHOT set) }
+  SnapshotLock: TRTLCriticalSection;
+  SnapshotIndexed: Boolean = False;
+  SnapshotOff: Boolean = False;
+  SnapshotEntries: array of TSnapshotEntry;
+
+{ under SnapshotLock }
+procedure IndexSnapshot;
+var R: TReader; Len, N: Integer;
 begin
-  Result := False;
-  if (GocciaPreludeSnapshotSize < 4) or (GetEnvironmentVariable('GOCCIA_NO_SNAPSHOT') <> '') then Exit;
+  SnapshotIndexed := True;
+  SnapshotOff := (GocciaPreludeSnapshotSize < 4) or (GetEnvironmentVariable('GOCCIA_NO_SNAPSHOT') <> '');
+  if SnapshotOff then Exit;
   R.P := @GocciaPreludeSnapshot[0];
   R.Limit := R.P + GocciaPreludeSnapshotSize;
-  if R.I32 <> SNAP_MAGIC then Exit;
+  if R.I32 <> SNAP_MAGIC then
+  begin
+    SnapshotOff := True;
+    Exit;
+  end;
+  N := 0;
   while R.P < R.Limit do
   begin
-    EntryName := R.Text;
-    Hash := R.U64;
+    if N >= Length(SnapshotEntries) then SetLength(SnapshotEntries, N * 2 + 16);
+    SnapshotEntries[N] := Default(TSnapshotEntry);
+    SnapshotEntries[N].Name := R.Text;
+    SnapshotEntries[N].Hash := R.U64;
     Len := R.I32;
-    if EntryName = Name then
-    begin
-      if Hash <> SourceHash(Source) then Exit;   { the prelude changed since the snapshot: parse it }
-      T := ReadTemplate(R, False);
-      Exit(True);
-    end;
+    SnapshotEntries[N].Data := R.P;
     Inc(R.P, Len);
+    Inc(N);
   end;
+  SetLength(SnapshotEntries, N);
+end;
+
+{ where the template for the prelude Name with this source starts, or nil: no entry, or the prelude changed since the
+  snapshot was made (its source hashes to another value) }
+function SnapshotEntryData(const Name, Source: UnicodeString): PByte;
+var I: Integer;
+begin
+  Result := nil;
+  EnterCriticalSection(SnapshotLock);
+  try
+    if not SnapshotIndexed then IndexSnapshot;
+    if SnapshotOff then Exit;
+    for I := 0 to High(SnapshotEntries) do
+      if SnapshotEntries[I].Name = Name then
+      begin
+        { a constant string (reference count below 0) keeps its characters for the life of the process: the same
+          characters and length are the same source. Any other source is hashed every time }
+        if (Source = '') or (SnapshotEntries[I].MatchedChars <> PWideChar(Source)) or
+           (SnapshotEntries[I].MatchedLen <> Length(Source)) then
+        begin
+          if SnapshotEntries[I].Hash <> SourceHash(Source) then Exit;
+          if (Source <> '') and (StringRefCount(Source) < 0) then
+          begin
+            SnapshotEntries[I].MatchedChars := PWideChar(Source);
+            SnapshotEntries[I].MatchedLen := Length(Source);
+          end;
+        end;
+        Exit(SnapshotEntries[I].Data);
+      end;
+  finally
+    LeaveCriticalSection(SnapshotLock);
+  end;
+end;
+
+function FromSnapshot(const Name, Source: UnicodeString; Kind: TPreludeKind; var T: PFuncTemplate): Boolean;
+var R: TReader;
+begin
+  R.P := SnapshotEntryData(Name, Source);
+  if R.P = nil then Exit(False);
+  R.Limit := PByte(@GocciaPreludeSnapshot[0]) + GocciaPreludeSnapshotSize;
+  T := ReadTemplate(R, False, Kind);
+  Result := True;
 end;
 
 { a prelude's functions are built-in functions: Function.prototype.toString gives them NativeFunction syntax (20.2.3.5
@@ -357,14 +429,15 @@ end;
 
 { a prelude is the engine's own code: it compiles under the unrestricted profile, whatever profile an earlier run
   on this thread left active (a second engine on a thread compiles its preludes after the first engine's runs) }
-function CompilePrelude(const Name, Source: UnicodeString; var T: PFuncTemplate; var Err: UnicodeString): Boolean;
-var Saved: TLangProfile; SavedPrelude: Boolean;
+function CompilePrelude(const Name, Source: UnicodeString; Kind: TPreludeKind; var T: PFuncTemplate;
+  var Err: UnicodeString): Boolean;
+var Saved: TLangProfile; SavedPrelude: TPreludeKind;
 begin
-  if FromSnapshot(Name, Source, T) then Exit(True);
+  if FromSnapshot(Name, Source, Kind, T) then Exit(True);
   Saved := ActiveProfile;
   SavedPrelude := CompilingPrelude;
   SetActiveProfile(Default(TLangProfile));
-  CompilingPrelude := True;
+  CompilingPrelude := Kind;
   try
     Result := ParseAndCompile(Source, Name, True, T, Err);
   finally
@@ -378,4 +451,8 @@ begin
   end;
 end;
 
+initialization
+  InitCriticalSection(SnapshotLock);
+finalization
+  DoneCriticalSection(SnapshotLock);
 end.

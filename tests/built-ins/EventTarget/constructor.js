@@ -19,12 +19,6 @@ describe("EventTarget constructor", () => {
     expect(() => EventTarget()).toThrow(TypeError);
   });
 
-  test("exposes the listener methods on its prototype", () => {
-    expect(typeof EventTarget.prototype.addEventListener).toBe("function");
-    expect(typeof EventTarget.prototype.removeEventListener).toBe("function");
-    expect(typeof EventTarget.prototype.dispatchEvent).toBe("function");
-  });
-
   test("supports subclassing with class syntax", () => {
     class Emitter extends EventTarget {
       constructor() {
@@ -54,5 +48,20 @@ describe("EventTarget constructor", () => {
       EventTarget.prototype
     );
     expect(Object.getPrototypeOf(AbortSignal)).toBe(EventTarget);
+  });
+});
+
+describe("EventTarget's operations, as Web IDL defines them", () => {
+  test("Object.keys lists the prototype's members in the order they are defined", () => {
+    expect(Object.keys(EventTarget.prototype)).toEqual(["addEventListener", "removeEventListener", "dispatchEvent"]);
+  });
+
+  test("Object.keys lists the static operations in the order they are defined", () => {
+    expect(Object.keys(EventTarget)).toEqual([]);
+  });
+
+  test("constructor and its symbol-keyed members stay not enumerable", () => {
+    expect(EventTarget.prototype.propertyIsEnumerable("constructor")).toBe(false);
+    expect(EventTarget.prototype.propertyIsEnumerable(Symbol.toStringTag)).toBe(false);
   });
 });

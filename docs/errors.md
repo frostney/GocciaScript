@@ -7,12 +7,12 @@
 - **Error types** -- `Error`, `TypeError`, `ReferenceError`, `RangeError`, `SyntaxError`, `URIError`, `AggregateError`, `SuppressedError`, plus the uncatchable resource ceilings `TimeoutError` (`--timeout`), `InstructionLimitError` (`--max-instructions`) and `MemoryLimitError` (`--max-memory`)
 - **`--max-memory` refuses at the next safe point** -- a full collection that leaves more live than the limit makes the next back edge or call throw a **catchable** `RangeError`, so a script can drop what it holds and go on; eight refusals in a row that free nothing end the run with the **uncatchable** `MemoryLimitError`. An explicit reservation that does not fit, such as an `ArrayBuffer`'s bytes, an array's elements or a built string, is a `RangeError` at once and counts toward the eight, unless it alone is larger than the whole limit ([ADR 0185](adr/0185-g2-refuses-memory-at-the-next-safe-point.md), [ADR 0202](adr/0202-the-memory-limit-counts-keys-and-shapes-and-refuses-sized-allocations-first.md), [ADR 0210](adr/0210-a-refused-reservation-counts-toward-the-memory-limits-end.md))
 - **Engine-integrity faults** -- Not an error type at all: an access violation, a failed internal assertion or another engine fault is never turned into a JavaScript error; it unwinds past every `catch` to the host, because a script cannot meaningfully continue on top of one, and the application stops with an `Engine fault:` diagnostic and exit code `70`. See [ADR 0109](adr/0109-engine-integrity-faults-are-uncatchable.md) and [ADR 0201](adr/0201-every-application-stops-on-an-engine-fault.md)
-- **Parser errors** -- Displayed with source context, a caret pointing to the exact column, and optional suggestion text (e.g., "Use 'let' or 'const' instead")
+- **Parser and early syntax errors** -- Displayed with source context, a caret at the error's position (some errors report the start of the declaration or function they are in rather than the offending name, such as a duplicate `export default`, which reports its `export` keyword), and optional suggestion text (e.g., "Use 'let' or 'const' instead")
 - **Runtime errors** -- Carry `name`, `message`, `stack`, and optional `cause`; catchable with `try`/`catch`/`finally`. A promise left rejected with no handler is reported as an uncaught error and fails the run
 - **Sandbox filesystem errors** -- Use real `Error` objects with Node-shaped `code`, `errno`, `path`, `syscall`, and optional `dest` metadata
 - **Module loading errors** -- Script-visible failures name only the specifier as written; the expanded host path reaches hosts through the typed exception and human-readable CLI output, never through `error.message` (the JSON envelope's `error.fileName` remains a host-side path, as it is for every error type)
 - **JSON output** -- `--output=json` wraps every execution result in a structured envelope with `ok`, `error.type`, `error.message`, `error.line`, and `error.column`. `--output=compact-json` produces the same envelope without the `build`, `memory`, `stdout`, or `stderr` fields, leaving only the normalized `output` array and structured `error` for console output. The same `compact-json` value is recognised by `GocciaTestRunner` (via `--output`) and `GocciaBenchmarkRunner` (via `--format`).
-- **`Error.cause`** -- All error constructors accept an options bag with a `cause` property for error chaining (ES2022+)
+- **`Error.cause`** -- `Error`, the six `NativeError` constructors and `AggregateError` accept an options bag with a `cause` property for error chaining (ES2022+)
 
 ## Error Types
 
@@ -24,11 +24,11 @@ GocciaScript supports the standard ECMAScript error constructors plus the resour
 | [`TypeError`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/TypeError) | Property access on `null`/`undefined`, calling a non-function, reassigning `const`, calling a constructor without `new` | [TypeError](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/TypeError) |
 | [`ReferenceError`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/ReferenceError) | Accessing an undeclared variable, using a variable before initialization (TDZ) | [ReferenceError](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/ReferenceError) |
 | [`RangeError`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/RangeError) | Invalid array length, negative `ArrayBuffer` size, out-of-range numeric conversions, call stack depth exceeded (`--max-stack`, or the call stack reaching `--max-memory`) | [RangeError](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/RangeError) |
-| [`SyntaxError`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/SyntaxError) | Invalid syntax detected by the parser or lexer; also throwable at runtime via `new SyntaxError(...)` | [SyntaxError](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/SyntaxError) |
+| [`SyntaxError`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/SyntaxError) | Invalid syntax detected by the lexer, parser, or compiler (early errors); also throwable at runtime via `new SyntaxError(...)` | [SyntaxError](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/SyntaxError) |
 | [`URIError`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/URIError) | Malformed URI passed to `encodeURI`, `decodeURI`, `encodeURIComponent`, or `decodeURIComponent` | [URIError](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/URIError) |
 | [`AggregateError`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/AggregateError) | Multiple errors wrapped together; used by `Promise.any` when all promises reject | [AggregateError](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/AggregateError) |
 | [`SuppressedError`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/SuppressedError) | Disposal error during explicit resource management (`using`/`await using`); wraps both the new and suppressed error | [SuppressedError](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/SuppressedError) |
-| `TimeoutError` | Execution exceeded the `--timeout` limit (CLI only; not a JS-visible constructor) | -- |
+| `TimeoutError` | The run exceeded the `--timeout` limit, while it compiled or while it ran (CLI only; not a JS-visible constructor) | -- |
 | `InstructionLimitError` | Execution exceeded the `--max-instructions` budget (CLI only; not a JS-visible constructor) | -- |
 | `MemoryLimitError` | Eight `--max-memory` refusals in a row freed nothing: the live heap still exceeds the limit (`Live heap of N bytes exceeds ...`), or a reservation still does not fit under it (`An allocation of N bytes does not fit under ...`). Each refusal before it is a catchable `RangeError` (CLI only; not a JS-visible constructor) | -- |
 
@@ -83,16 +83,17 @@ Errors thrown internally by the engine (e.g., property access on `null`) use the
 
 ### Error.isError
 
-GocciaScript implements the ES2026 [`Error.isError`](https://tc39.es/ecma262/#sec-error.iserror) static method, which checks for the internal `[[ErrorData]]` slot:
+GocciaScript implements the ES2026 [`Error.isError`](https://tc39.es/ecma262/#sec-error.iserror) static method, which checks for the internal `[[ErrorData]]` slot (including `DOMException` instances per Web IDL):
 
 ```javascript
 Error.isError(new TypeError("x")); // true
+Error.isError(new DOMException("x", "AbortError")); // true
 Error.isError({ message: "fake" }); // false — plain objects are not errors
 ```
 
 ## Parser Error Display
 
-When the parser encounters invalid syntax, it displays a detailed error with source context. The format includes the error name, message, an optional suggestion, file location, the offending source line, and a caret (`^`) pointing to the exact column:
+When the parser or compiler encounters invalid syntax (including compile-time early errors such as duplicate class constructors or duplicate `__proto__` fields), it displays a detailed error with source context. The format includes the error name, message, an optional suggestion, file location, the offending source line, and a caret (`^`) at the error's position:
 
 ```text
 SyntaxError: Expected ";" after variable declaration
@@ -104,6 +105,10 @@ SyntaxError: Expected ";" after variable declaration
      |             ^
    4 | console.log(z);
 ```
+
+Some errors report the start of the declaration or function they are in rather than the offending name: a duplicate `export default` reports its `export` keyword, and a duplicate parameter the start of its function.
+
+An error at a token that spans lines is reported where the token starts, not on the line it ends on. A string with a line continuation or an unescaped U+2028 or U+2029 starts at its opening quote. A template literal with a line break starts at its opening backtick, and the part of it after a `${…}` at the character after that substitution's `}`.
 
 Up to 2 lines of context are shown before and after the error line.
 
@@ -160,15 +165,19 @@ A runtime error's suggestion comes from the error itself when the engine attache
 
 Stdin input uses `<stdin>` as the filename and retains full source context for error display. If source context is not available (e.g., errors originating inside native function callbacks without a JavaScript source location), GocciaScript falls back to displaying the stack trace string.
 
-An error's name, message and suggestion are written as console output is: each unpaired surrogate becomes U+FFFD, and a surrogate pair is the one character it encodes. That holds for the text report, the `--output=json` envelope's `error.type` and `error.message`, a `runScript` child's `error` and `stderr`, and the test runner's reports, including a suite error such as an uncaught exception from a queued job. The text is then written in the process's code page, as all output is: under a UTF-8 locale U+FFFD is `EF BF BD`, and under a single-byte code page such as the `C` locale's ASCII it is `?`, as any other character the code page lacks is.
+An error's name, message and suggestion are written as console output is: each unpaired surrogate becomes U+FFFD, and a surrogate pair is the one character it encodes. That holds for the text report, the `--output=json` envelope's `error.type` and `error.message`, a `runScript` child's `error` and `stderr`, and the test runner's reports, including a suite error such as an uncaught exception from a queued job. The text report is then written as console output is. On Linux and macOS that is the locale's code page: under a UTF-8 locale U+FFFD is `EF BF BD`, and under a single-byte code page such as the `C` locale's ASCII it is `?`, as any other character the code page lacks is. On Windows it is UTF-8, or UTF-16 to a console. The `--output=json` envelope and the test runner's JSON output and report files are UTF-8 under every locale, so they keep every character ([JSON Output](json-output.md)).
 
 ### Unhandled promise rejections
 
 A promise that is still rejected with no handler once the run has nothing left to do is an uncaught error (ES2026 §27.2.1.9 HostPromiseRejectionTracker). `GocciaRunner` prints the reason in the format above and exits 1, so `Promise.reject(new Error("x"));` and an un-awaited `async` call that throws both fail the run; with `--output=json` the reason is the envelope's `error`. A handler that arrives before the queue drains (a `.catch` attached from a later job, an `await`, a combinator such as `Promise.all`) cancels the report. When several promises are left, the first one rejected is reported; a rejected top-level `await` is an uncaught throw of its own and is reported ahead of them. A `runScript` child that leaves one fails with `failureKind: "script-error"`, the [test runner](testing-api.md#async-tests-promises) fails the test, hook, or file that left it, and the REPL reports it and keeps the session. Embedders choose with `TGocciaEngine.FailOnUnhandledRejection`, off by default ([Embedding](embedding.md#error-handling)); [ADR 0124](adr/0124-unhandled-rejections-fail-the-run.md) records the decision.
 
+Before that, such a promise fires a cancelable `unhandledrejection` event at the global object, and an `unhandledrejection` listener that calls `preventDefault()`, or an `onunhandledrejection` handler that returns `false`, handles it: the run passes ([The global object's promise rejection events](built-ins-fetch.md#the-global-objects-promise-rejection-events), [ADR 0282](adr/0282-global-object-fires-promise-rejection-events.md)). `GocciaScriptLoaderBare` has no global events, so there nothing cancels the report.
+
 ### Timer callbacks
 
-A timer callback that throws is an uncaught error, as a throwing `queueMicrotask` callback is, and as Node treats an exception that reaches its event loop. It is never delivered to a frame that was awaiting, so no `try` in the script catches it. The run fails with it, located where it was thrown, and the work still pending goes with the run, so no later timer fires. `GocciaRunner`, which has no timer globals but runs `AbortSignal.timeout`'s abort on the timer queue, prints it in the format above and exits 1; with `--output=json` it is the envelope's `error`. The REPL reports it as it reports a line that throws and keeps the session. An embedder's `Run` returns it as the run's error. Under the [test runner](testing-api.md#without-fake-timers) it fails the test that scheduled the timer instead. [ADR 0214](adr/0214-a-timer-callbacks-exception-outside-a-test-runner-fails-the-run.md) records the decision.
+A timer callback that throws is an uncaught error, as a throwing `queueMicrotask` callback is, and as Node treats an exception that reaches its event loop. It is never delivered to a frame that was awaiting, so no `try` in the script catches it. The run fails with it, located where it was thrown, and the work still pending goes with the run, so no later timer fires. `GocciaRunner`, which has no timer globals but runs `AbortSignal.timeout`'s abort on the timer queue, prints it in the format above and exits 1; with `--output=json` it is the envelope's `error`. The REPL reports it as it reports a line that throws and keeps the session. An embedder's `Run` returns it as the run's error. Under the [test runner](testing-api.md#without-fake-timers) it fails the test that scheduled the timer instead, or the file when it runs after the file's report, when no test is left. [ADR 0214](adr/0214-a-timer-callbacks-exception-outside-a-test-runner-fails-the-run.md) records the decision.
+
+Before it becomes the run's uncaught error, such an exception, like an event listener's and `reportError`'s, is reported to the global object's `error` event, and an `error` listener that calls `preventDefault()` handles it: the run goes on ([The global object's error event](built-ins-fetch.md#the-global-objects-error-event), [ADR 0260](adr/0260-global-object-is-an-eventtarget-and-reports-exceptions.md)). `GocciaScriptLoaderBare` has no global events, so there it is uncaught at once.
 
 ## Error Properties
 
@@ -185,7 +194,7 @@ Every error object has the following properties:
 
 | Property | Type | Description |
 |----------|------|-------------|
-| `errors` | `Array` | The array of errors passed to the constructor |
+| `errors` | `Array` | An array of the values yielded by the iterable passed to the constructor |
 
 `SuppressedError` adds:
 
@@ -464,7 +473,7 @@ What the program computes for itself is unchanged: `import.meta.url`, `import.me
 
 ## Error.cause
 
-Most error constructors accept an options object with a `cause` property, following [ES2022 Error Cause](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Error/cause). The options argument position varies by constructor: second for `Error`, `TypeError`, `RangeError`, `ReferenceError`, `SyntaxError`, and `URIError`; third for `AggregateError` (`new AggregateError(errors, message, options)`); fourth for `SuppressedError` (`new SuppressedError(error, suppressed, message, options)`).
+Most error constructors accept an options object with a `cause` property, following [ES2022 Error Cause](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Error/cause). The options argument position varies by constructor: second for `Error`, `EvalError`, `TypeError`, `RangeError`, `ReferenceError`, `SyntaxError`, and `URIError`; third for `AggregateError` (`new AggregateError(errors, message, options)`). `SuppressedError` (`new SuppressedError(error, suppressed, message)`) and `DOMException` (`new DOMException(message, name)`) take no options argument.
 
 ```javascript
 const original = new Error("disk full");

@@ -6,7 +6,9 @@ interface
 
 uses
   Generics.Collections,
-  SysUtils;
+  SysUtils,
+
+  DetailedError;
 
 type
   // Forward declarations
@@ -24,6 +26,8 @@ type
     SuiteName: string;
     Status: TTestStatus;
     ErrorMessage: string;
+    // the failure's host-side context (EDetailedError.Detail), '' for none
+    ErrorDetail: string;
     Duration: Int64; // milliseconds
   end;
 
@@ -130,13 +134,60 @@ function CreateUniqueTempDir(const APrefix: string): string;
 // creates the file and deletes it.
 function UniqueTempFileName(const APrefix: string): string;
 
+// Removes APath and everything below it, and returns True when nothing is left
+// at APath, also when nothing was there. A link is removed as a link and never
+// followed, so whatever it points at keeps its content. On Linux and macOS the
+// names below APath are read and removed as the bytes the system has them by,
+// so a name the locale's code page cannot spell, or one that is no text at all,
+// goes too. Elsewhere the listing asks for faSymLink, so a link is listed as
+// the link it is. A directory a test took its owner's read, write
+// or search permission from gets them back before it is listed, and on Windows
+// a file or directory with the read-only attribute loses it first. False when
+// something is still at APath, or cannot be shown to be gone. A path that is
+// not absolute ('.', 'build'), that is a root ('/', 'C:\'), or that has a
+// '.' or '..' among its names ('/.', '<dir>/sub/..', '<link>/.') is never a
+// test's temp tree: nothing is removed and the answer is False. An empty
+// path names nothing, so there the answer is True.
+function RemoveTempTree(const APath: string): Boolean;
+
+type
+  // The three code pages the applications set together from the locale
+  // (ProcessEncoding), as UseProcessCodePage found them.
+  TProcessCodePages = record
+    System, FileSystem, RTLFileSystem: TSystemCodePage;
+  end;
+
+// Sets the file-system code pages to ACodePage, as a process started under
+// that locale has them, and gives back the three code pages as they were; the
+// system code page stays UTF-8 (ADR 0280). A test sets them for its own
+// duration and puts them back with RestoreProcessCodePages in a finally.
+function UseProcessCodePage(const ACodePage: TSystemCodePage): TProcessCodePages;
+procedure RestoreProcessCodePages(const ASaved: TProcessCodePages);
+
+{$IFDEF UNIX}
+// Creates the file ADirectory/<ANameBytes>, named by exactly those bytes
+// whatever the locale's code page is, holding AContent. For a test that needs a
+// name the code page cannot spell, or one that is not UTF-8: joining a path as
+// strings takes the name through the code page, which turns a byte that is not
+// UTF-8 into U+FFFD under a UTF-8 locale and every byte above 7F into `?`
+// under an ASCII one. False when the host refuses the name, as macOS does for
+// one that is not UTF-8, when something has that name already (a link
+// included: it is never followed), or when the content cannot be written.
+function CreateFileNamedByBytes(const ADirectory: string;
+  const ANameBytes: array of Byte; const AContent: RawByteString = ''): Boolean;
+{$ENDIF}
+
 implementation
 
 uses
+  {$IFDEF UNIX}BaseUnix,{$ENDIF}
   DateUtils,
   Generics.Defaults,
   TypInfo,
 
+  { FileUtils brings in ProcessEncoding, so every test program holds text as
+    the applications do (ADR 0280) }
+  FileUtils,
   NumericText,
   OSErrors;
 
@@ -150,8 +201,27 @@ const
 function NextUniqueTempName(const APrefix: string): string;
 begin
   Inc(UniqueTempDirCount);
-  Result := IncludeTrailingPathDelimiter(GetTempDir(False)) + APrefix +
+  Result := IncludeTrailingPathDelimiter(HostTempDirectory) + APrefix +
     IntToStr(GetProcessID) + '-' + IntToStr(UniqueTempDirCount);
+end;
+
+function UseProcessCodePage(const ACodePage: TSystemCodePage): TProcessCodePages;
+begin
+  Result.System := DefaultSystemCodePage;
+  Result.FileSystem := DefaultFileSystemCodePage;
+  Result.RTLFileSystem := DefaultRTLFileSystemCodePage;
+  { the process holds text as UTF-8 under every locale (ADR 0280); only file
+    names, and the command line and environment read through
+    ProcessEncoding.TextFromLocaleBytes, take the locale's code page }
+  DefaultFileSystemCodePage := ACodePage;
+  DefaultRTLFileSystemCodePage := ACodePage;
+end;
+
+procedure RestoreProcessCodePages(const ASaved: TProcessCodePages);
+begin
+  DefaultSystemCodePage := ASaved.System;
+  DefaultFileSystemCodePage := ASaved.FileSystem;
+  DefaultRTLFileSystemCodePage := ASaved.RTLFileSystem;
 end;
 
 function UniqueTempFileName(const APrefix: string): string;
@@ -165,7 +235,7 @@ begin
       Exit;
   end;
   raise Exception.CreateFmt('Could not name a temp file %s... in %s: ' +
-    'every name tried was taken', [APrefix, GetTempDir(False)]);
+    'every name tried was taken', [APrefix, HostTempDirectory]);
 end;
 
 function CreateUniqueTempDir(const APrefix: string): string;
@@ -185,7 +255,303 @@ begin
         [Result, OSErrorMessage(Error)]);
   end;
   raise Exception.CreateFmt('Could not create a temp directory named %s... in %s: ' +
-    'every name tried was taken', [APrefix, GetTempDir(False)]);
+    'every name tried was taken', [APrefix, HostTempDirectory]);
+end;
+
+const
+  NOTHING_AT_PATH = -1;
+  // an entry that may be there and cannot be read: removed as a file is, and
+  // RemoveTempTree answers False while it still cannot be shown to be gone
+  UNREADABLE_ENTRY = 0;
+
+// The attributes of the entry at APath itself, a link not followed:
+// faSymLink for a link, faDirectory for a directory, as FindFirst gives them
+// with faSymLink asked for. NOTHING_AT_PATH only when the system says no such
+// entry exists; any other failure (a parent without search permission, a
+// link loop above it) is UNREADABLE_ENTRY, since the entry may exist
+function EntryAttributes(const APath: string): LongInt;
+{$IFDEF UNIX}
+var
+  Info: Stat;
+begin
+  if fpLstat(ToSingleByteFileSystemEncodedFileName(APath), Info) <> 0 then
+  begin
+    if (fpGetErrno = ESysENOENT) or (fpGetErrno = ESysENOTDIR) then
+      Exit(NOTHING_AT_PATH);
+    Exit(UNREADABLE_ENTRY);
+  end;
+  if fpS_ISLNK(Info.st_mode) then
+    Result := faSymLink
+  else if fpS_ISDIR(Info.st_mode) then
+    Result := faDirectory
+  else
+    Result := 0;
+end;
+{$ELSE}
+const
+  // the Windows error codes for a file or a directory on the way that does not
+  // exist
+  ERROR_FILE_NOT_FOUND = 2;
+  ERROR_PATH_NOT_FOUND = 3;
+var
+  Error: Integer;
+begin
+  // GetFileAttributes reads a junction or a symbolic link itself, never its
+  // target, and gives FILE_ATTRIBUTE_REPARSE_POINT, which is faSymLink; it
+  // answers -1 when it fails
+  Result := FileGetAttr(APath);
+  if Result <> -1 then
+    Exit;
+  Error := GetLastOSError;
+  if (Error = ERROR_FILE_NOT_FOUND) or (Error = ERROR_PATH_NOT_FOUND) then
+    Result := NOTHING_AT_PATH
+  else
+    Result := UNREADABLE_ENTRY;
+end;
+{$ENDIF}
+
+{$IFDEF UNIX}
+const
+  // the first room RemoveDirectoryByBytes makes for a directory's names; it
+  // doubles from there
+  DIRECTORY_NAMES_INITIAL_CAPACITY = 16;
+
+// ADirectory, a separator and AName as one path of bytes. They are not joined
+// as strings: that takes them through the locale's code page, which gives a
+// name it cannot spell other bytes
+function ChildPathBytes(const ADirectory: RawByteString;
+  const AName: PAnsiChar): RawByteString;
+var
+  NameLength: SizeInt;
+begin
+  NameLength := StrLen(AName);
+  SetLength(Result, Length(ADirectory) + 1 + NameLength);
+  Move(ADirectory[1], Result[1], Length(ADirectory));
+  Result[Length(ADirectory) + 1] := PathDelim;
+  Move(AName^, Result[Length(ADirectory) + 2], NameLength);
+end;
+
+// Removes the directory at APath, a path as the bytes the system has it by,
+// with everything in it. The owner gets read, write and search permission
+// first. The names are read before any is removed: removing entries while a
+// directory is read may leave some out. An entry that is no directory, or
+// that cannot be read, is removed as a file is, so a link goes and its
+// target stays
+procedure RemoveDirectoryByBytes(const APath: RawByteString);
+var
+  Directory: pDir;
+  Entry: pDirent;
+  Name: PAnsiChar;
+  Children: array of RawByteString;
+  Info: Stat;
+  Count, I: Integer;
+begin
+  fpChmod(PAnsiChar(APath), S_IRWXU);
+  Children := nil;
+  Count := 0;
+  Directory := fpOpenDir(PAnsiChar(APath));
+  if Directory <> nil then
+  try
+    repeat
+      Entry := fpReadDir(Directory^);
+      if Entry = nil then
+        Break;
+      Name := PAnsiChar(@Entry^.d_name[0]);
+      if (Name[0] = '.') and ((Name[1] = #0) or
+         ((Name[1] = '.') and (Name[2] = #0))) then
+        Continue;
+      if Count = Length(Children) then
+        SetLength(Children, Count * 2 + DIRECTORY_NAMES_INITIAL_CAPACITY);
+      Children[Count] := ChildPathBytes(APath, Name);
+      Inc(Count);
+    until False;
+  finally
+    fpCloseDir(Directory^);
+  end;
+  for I := 0 to Count - 1 do
+    if (fpLstat(PAnsiChar(Children[I]), @Info) = 0) and
+       fpS_ISDIR(Info.st_mode) then
+      RemoveDirectoryByBytes(Children[I])
+    else
+      fpUnlink(PAnsiChar(Children[I]));
+  fpRmdir(PAnsiChar(APath));
+end;
+
+// AAttributes are EntryAttributes' answer for APath: faDirectory for a
+// directory, and anything else (a link, a file, an entry that cannot be read)
+// is removed as a file is
+procedure RemoveTreeEntry(const APath: string; const AAttributes: LongInt);
+var
+  Path: RawByteString;
+begin
+  Path := ToSingleByteFileSystemEncodedFileName(APath);
+  if AAttributes = faDirectory then
+    RemoveDirectoryByBytes(Path)
+  else
+    fpUnlink(PAnsiChar(Path));
+end;
+
+function CreateFileNamedByBytes(const ADirectory: string;
+  const ANameBytes: array of Byte; const AContent: RawByteString): Boolean;
+const
+  OWNER_READ_WRITE_OTHERS_READ = &644;
+var
+  Directory: UTF8String;
+  Path: RawByteString;
+  Handle: cint;
+begin
+  Directory := UTF8Encode(IncludeTrailingPathDelimiter(ADirectory));
+  SetLength(Path, Length(Directory) + Length(ANameBytes));
+  Move(Directory[1], Path[1], Length(Directory));
+  if Length(ANameBytes) > 0 then
+    Move(ANameBytes[0], Path[Length(Directory) + 1], Length(ANameBytes));
+  Handle := fpOpen(PAnsiChar(Path), O_WRONLY or O_CREAT or O_EXCL,
+    OWNER_READ_WRITE_OTHERS_READ);
+  if Handle < 0 then
+    Exit(False);
+  Result := (AContent = '') or
+    (fpWrite(Handle, AContent[1], Length(AContent)) = Length(AContent));
+  fpClose(Handle);
+end;
+{$ELSE}
+procedure RemoveTreeEntry(const APath: string; const AAttributes: LongInt);
+var
+  Search: TSearchRec;
+  {$IFDEF MSWINDOWS}
+  Writable: LongInt;
+  {$ENDIF}
+begin
+  if (AAttributes and faSymLink) <> 0 then
+  begin
+    {$IFDEF MSWINDOWS}
+    // a junction or a link to a directory goes with RemoveDir, which removes
+    // the link and leaves its target
+    if (AAttributes and faDirectory) <> 0 then
+    begin
+      RemoveDir(APath);
+      Exit;
+    end;
+    {$ENDIF}
+    DeleteFile(APath);
+    Exit;
+  end;
+  {$IFDEF MSWINDOWS}
+  // Windows removes neither a file nor a directory that has the read-only
+  // attribute, which git gives every object file it writes. A link keeps its
+  // attributes: it went above, and setting them could reach its target.
+  if (AAttributes and faReadOnly) <> 0 then
+  begin
+    Writable := AAttributes and not (faReadOnly or faDirectory);
+    if Writable = 0 then
+      Writable := faNormal;
+    FileSetAttr(APath, Writable);
+  end;
+  {$ENDIF}
+  if (AAttributes and faDirectory) = 0 then
+  begin
+    DeleteFile(APath);
+    Exit;
+  end;
+  if FindFirst(IncludeTrailingPathDelimiter(APath) + '*',
+    faAnyFile or faSymLink, Search) = 0 then
+  try
+    repeat
+      if (Search.Name <> '.') and (Search.Name <> '..') then
+        RemoveTreeEntry(IncludeTrailingPathDelimiter(APath) + Search.Name,
+          Search.Attr);
+    until FindNext(Search) <> 0;
+  finally
+    FindClose(Search);
+  end;
+  RemoveDir(APath);
+end;
+{$ENDIF}
+
+// Whether AChar separates the names of a path: on Linux and macOS a backslash
+// is a character of a name
+function IsPathSeparator(const AChar: Char): Boolean;
+begin
+  {$IFDEF UNIX}
+  Result := AChar = PathDelim;
+  {$ELSE}
+  Result := CharInSet(AChar, AllowDirectorySeparators);
+  {$ENDIF}
+end;
+
+// Whether APath, which ends in no separator, names something below a root:
+// an absolute path with at least one name in it
+function IsBelowARoot(const APath: string): Boolean;
+{$IFDEF UNIX}
+begin
+  Result := (Length(APath) > 1) and IsPathSeparator(APath[1]);
+end;
+{$ELSE}
+var
+  Drive: string;
+begin
+  // 'C:' or '\\server\share'; empty for a path relative to the working
+  // directory or to the current drive
+  Drive := ExtractFileDrive(APath);
+  Result := (Drive <> '') and (Length(APath) > Length(Drive) + 1) and
+    IsPathSeparator(APath[Length(Drive) + 1]);
+end;
+{$ENDIF}
+
+// Whether AName is '.' or '..', the two names that stand for a directory
+// and its parent
+function IsDotName(const AName: string): Boolean;
+{$IFDEF UNIX}
+begin
+  Result := (AName = '.') or (AName = '..');
+end;
+{$ELSE}
+var
+  Last: Integer;
+begin
+  // Windows drops the dots and spaces a name ends in, so '...' and '.. '
+  // name a directory or its parent too
+  Last := Length(AName);
+  while (Last > 0) and ((AName[Last] = '.') or (AName[Last] = ' ')) do
+    Dec(Last);
+  Result := (AName <> '') and (Last = 0);
+end;
+{$ENDIF}
+
+// Whether one of APath's names is a dot name. Such a path can name a root
+// ('/.'), a tree other than the one its last name suggests ('<dir>/sub/..'),
+// or what a link points at ('<link>/.')
+function HasDotName(const APath: string): Boolean;
+var
+  NameStart, I: Integer;
+begin
+  Result := False;
+  NameStart := 1;
+  for I := 1 to Length(APath) + 1 do
+    if (I > Length(APath)) or IsPathSeparator(APath[I]) then
+    begin
+      if IsDotName(Copy(APath, NameStart, I - NameStart)) then
+        Exit(True);
+      NameStart := I + 1;
+    end;
+end;
+
+function RemoveTempTree(const APath: string): Boolean;
+var
+  Path: string;
+  Attributes: LongInt;
+begin
+  if APath = '' then
+    Exit(True);
+  // every trailing separator goes, so '//' is seen as the root it is
+  Path := APath;
+  while (Path <> '') and IsPathSeparator(Path[Length(Path)]) do
+    SetLength(Path, Length(Path) - 1);
+  if not IsBelowARoot(Path) or HasDotName(Path) then
+    Exit(False);
+  Attributes := EntryAttributes(Path);
+  if Attributes <> NOTHING_AT_PATH then
+    RemoveTreeEntry(Path, Attributes);
+  Result := EntryAttributes(Path) = NOTHING_AT_PATH;
 end;
 
 function TestResultToExitCode: Integer;
@@ -385,6 +751,12 @@ begin
       Result.Status := tsFail;
       Result.ErrorMessage := E.Message;
     end;
+    on E: EDetailedError do
+    begin
+      Result.Status := tsFail;
+      Result.ErrorMessage := E.Message;
+      Result.ErrorDetail := E.Detail;
+    end;
     on E: Exception do
     begin
       Result.Status := tsFail;
@@ -471,7 +843,11 @@ begin
     WriteLn;
 
     if Result.Status = tsFail then
+    begin
       WriteLn('    Error: ', Result.ErrorMessage);
+      if Result.ErrorDetail <> '' then
+        WriteLn('    Detail: ', Result.ErrorDetail);
+    end;
 
     if (Result.Status = tsSkip) and (Result.ErrorMessage <> '') then
       WriteLn('    Skipped: ', Result.ErrorMessage);

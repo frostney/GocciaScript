@@ -65,7 +65,7 @@ describe("toMatchObject", () => {
 
   test("handles cyclic values", () => {
     // DELIBERATE DIVERGENCE for the cyclic ARRAY case, documented in
-    // docs/testing-api.md alongside the DOMException one.
+    // docs/testing-api.md.
     //
     // Vitest 4.1.10 does not hang here — it dies with "RangeError: Maximum
     // call stack size exceeded" in a few milliseconds, and it does so in BOTH
@@ -138,6 +138,244 @@ describe("toMatchObject", () => {
 
   test("supports negation", () => {
     expect({ a: 1, b: 2 }).not.toMatchObject({ a: 9 });
+  });
+
+  test("reads an expected property through a getter on the prototype", () => {
+    class Box {
+      get size() {
+        return 3;
+      }
+    }
+    expect(new Box()).toMatchObject({ size: 3 });
+  });
+
+  test("rejects an expected value that differs from a getter on the prototype", () => {
+    class Box {
+      get size() {
+        return 3;
+      }
+    }
+    expect(new Box()).not.toMatchObject({ size: 4 });
+  });
+
+  test("reads a DOMException's name, message and code from its prototype", () => {
+    const e = new DOMException("m", "AbortError");
+    expect(Object.keys(e)).toEqual([]);
+    expect(e).toMatchObject({ name: "AbortError", message: "m", code: 20 });
+  });
+
+  test("rejects a DOMException code that differs", () => {
+    expect(new DOMException("m", "AbortError")).not.toMatchObject({ code: 8 });
+  });
+
+  test("does not read through a function in the prototype chain", () => {
+    const f = () => {};
+    f.x = 1;
+    expect(Object.create(f)).not.toMatchObject({ x: 1 });
+  });
+
+  test("reads a property inherited from a null-prototype object", () => {
+    const base = Object.assign(Object.create(null), { x: 1 });
+    expect(Object.create(base)).toMatchObject({ x: 1 });
+  });
+
+  test("does not count a property inherited from Object.prototype", () => {
+    expect({}).not.toMatchObject({ toString: Object.prototype.toString });
+    expect({ a: 1 }).not.toMatchObject({ hasOwnProperty: Object.prototype.hasOwnProperty });
+  });
+});
+
+// Vitest is the oracle: its subsetEquality takes an object for a shape, and its
+// hasPropertyInObject finds no key on a function. So a function, at the top or
+// inside objects and arrays, is matched by itself, by a shape without keys or
+// by an asymmetric matcher, and an expected function matches nothing but itself
+// or an asymmetric matcher given as the received value.
+describe("toMatchObject with a function", () => {
+  const withKey = () => {
+    const f = () => {};
+    f.x = 1;
+    return f;
+  };
+
+  test("does not match a received function by its own key", () => {
+    expect(withKey()).not.toMatchObject({ x: 1 });
+  });
+
+  test("fails for a received function that has the key the shape names", () => {
+    expect(() => expect(withKey()).toMatchObject({ x: 1 })).toThrow(Error);
+  });
+
+  test("does not match a received function by a key it inherits", () => {
+    const f = () => {};
+    Object.setPrototypeOf(f, { x: 1 });
+    expect(f).not.toMatchObject({ x: 1 });
+  });
+
+  test("does not match a received function by its name", () => {
+    const named = () => {};
+    expect(named).not.toMatchObject({ name: "named" });
+  });
+
+  test("does not match a class by a static field", () => {
+    class Config {
+      static x = 1;
+    }
+    expect(Config).not.toMatchObject({ x: 1 });
+  });
+
+  test("does not match a class by a static field it inherits", () => {
+    class Base {
+      static x = 1;
+    }
+    class Derived extends Base {}
+    expect(Derived).not.toMatchObject({ x: 1 });
+  });
+
+  test("does not match a bound function by its own key", () => {
+    const bound = (() => {}).bind(null);
+    bound.x = 1;
+    expect(bound).not.toMatchObject({ x: 1 });
+  });
+
+  test("does not match an async function by its own key", () => {
+    const f = async () => {};
+    f.x = 1;
+    expect(f).not.toMatchObject({ x: 1 });
+  });
+
+  test("does not match a generator function by its own key", () => {
+    const g = { *g() {} }.g;
+    g.x = 1;
+    expect(g).not.toMatchObject({ x: 1 });
+  });
+
+  test("does not match a mock function by its own key", () => {
+    const m = mock();
+    m.x = 1;
+    expect(m).not.toMatchObject({ x: 1 });
+  });
+
+  test("does not match a Proxy of a function by its own key", () => {
+    expect(new Proxy(withKey(), {})).not.toMatchObject({ x: 1 });
+  });
+
+  test("does not match a received function by a key holding a function", () => {
+    const f = () => {};
+    const g = () => {};
+    f.g = g;
+    expect(f).not.toMatchObject({ g });
+  });
+
+  test("matches a received function with a shape without keys", () => {
+    expect(withKey()).toMatchObject({});
+  });
+
+  test("matches a received function through an asymmetric matcher", () => {
+    expect(withKey()).toMatchObject(expect.objectContaining({ x: 1 }));
+  });
+
+  test("matches a function with itself", () => {
+    const f = withKey();
+    expect(f).toMatchObject(f);
+  });
+
+  test("does not match a function with another function that has the same keys", () => {
+    expect(withKey()).not.toMatchObject(withKey());
+  });
+
+  test("does not match a class with another class that has the same static field", () => {
+    class Left {
+      static x = 1;
+    }
+    class Right {
+      static x = 1;
+    }
+    expect(Left).not.toMatchObject(Right);
+  });
+
+  test("does not match an object with an expected function that has its keys", () => {
+    expect({ x: 1 }).not.toMatchObject(withKey());
+  });
+
+  test("does not match an object with an expected function without keys", () => {
+    expect({ x: 1 }).not.toMatchObject(() => {});
+  });
+
+  test("matches a nested function by identity", () => {
+    const f = withKey();
+    expect({ f, other: 1 }).toMatchObject({ f });
+  });
+
+  test("does not match a nested function with a shape that names its key", () => {
+    expect({ f: withKey() }).not.toMatchObject({ f: { x: 1 } });
+  });
+
+  test("matches a nested function with a shape without keys", () => {
+    expect({ f: withKey() }).toMatchObject({ f: {} });
+  });
+
+  test("does not match a nested function with another function", () => {
+    expect({ f: withKey() }).not.toMatchObject({ f: withKey() });
+  });
+
+  test("does not match a nested object with an expected function", () => {
+    expect({ f: { x: 1 } }).not.toMatchObject({ f: withKey() });
+  });
+
+  test("does not match a function in an array with a shape that names its key", () => {
+    expect([withKey()]).not.toMatchObject([{ x: 1 }]);
+  });
+
+  test("does not match a function in an array with another function", () => {
+    expect([withKey()]).not.toMatchObject([withKey()]);
+  });
+
+  test("matches a method with an asymmetric matcher", () => {
+    expect({ m() {} }).toMatchObject({ m: expect.any(Function) });
+  });
+
+  test("does not follow a cycle through a received function", () => {
+    const f = () => {};
+    const o = { f };
+    f.o = o;
+    expect(o).not.toMatchObject({ f: { o: {} } });
+  });
+
+  test("reads the shape's getter before it refuses a received function that has the key", () => {
+    const shape = { get x() { throw new RangeError("getter reached"); } };
+    expect(() => expect(withKey()).not.toMatchObject(shape)).toThrow(RangeError);
+  });
+
+  test("reads the shape's getter before it refuses a received function without the key", () => {
+    const shape = { get x() { throw new RangeError("getter reached"); } };
+    expect(() => expect(() => {}).not.toMatchObject(shape)).toThrow(RangeError);
+  });
+
+  test("reads no later key of the shape once a received function has missed the first", () => {
+    let reads = 0;
+    const shape = { a: 1, get x() { reads++; return 1; } };
+    expect(withKey()).not.toMatchObject(shape);
+    expect(reads).toBe(0);
+  });
+});
+
+// Vitest's subsetEquality reads an expected value before it looks for the key on the received value.
+describe("toMatchObject with a getter on the shape", () => {
+  test("reads the getter before it looks for the key on a received object without it", () => {
+    const shape = { get x() { throw new RangeError("getter reached"); } };
+    expect(() => expect({}).not.toMatchObject(shape)).toThrow(RangeError);
+  });
+
+  test("reads the getter for a key the received object has", () => {
+    const shape = { get x() { throw new RangeError("getter reached"); } };
+    expect(() => expect({ x: 1 }).not.toMatchObject(shape)).toThrow(RangeError);
+  });
+
+  test("reads no later key once the received object has missed the first", () => {
+    let reads = 0;
+    const shape = { a: 1, get x() { reads++; return 1; } };
+    expect({}).not.toMatchObject(shape);
+    expect(reads).toBe(0);
   });
 });
 

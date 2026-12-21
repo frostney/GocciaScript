@@ -501,6 +501,23 @@ begin
   T.Held := nil;
 end;
 
+{ a data: URL's response comes in a fetch task the event loop runs before it waits on a request in flight (#2652):
+  a held request does not hold it up }
+procedure CheckDataURLWhileHeld;
+var T: TTestTransport; Ref: IGocciaFetchTransport;
+begin
+  T := TTestTransport.Create(mHold);
+  Ref := T;
+  Expect(RunWith(Ref,
+    'const c = new AbortController();' +
+    'const held = fetch("http://example.test/x", { signal: c.signal }).then(() => "settled", (e) => e.name);' +
+    'const text = await (await fetch("data:,a")).text();' +
+    'const heldThen = transportCalls(); c.abort(); return [text, heldThen, await held];'),
+    '["a",1,"AbortError"]', 'a data: URL answered while a request is held');
+  Check((Length(T.Held) = 1) and T.Held[0].IsCancelled, 'the held request was cancelled by its abort');
+  T.Held := nil;
+end;
+
 { what fetch() or the built-in client refuses never reaches the transport }
 procedure CheckRefusedFirst;
 var T: TTestTransport; Ref: IGocciaFetchTransport; Out_: string;
@@ -511,8 +528,10 @@ begin
   Out_ := RunWith(Ref, 'await fetch("http://other.test/x");');
   Check(Pos('threw PermissionDenied', Out_) = 1, 'a host the capability does not allow: ' + Out_);
   Expect(LastAudit, 'net.fetch deny', 'a refused host''s audit trail');
-  Check(Pos('threw TypeError', RunWith(Ref, 'await fetch("http://example.test/x", { method: "POST" });')) = 1,
+  Check(Pos('threw TypeError', RunWith(Ref, 'await fetch("http://example.test/x", { method: "PUT" });')) = 1,
     'an unsupported method');
+  Check(Pos('threw TypeError', RunWith(Ref, 'await fetch("http://example.test/x", { method: "GET", body: "x" });')) = 1,
+    'a GET request with a body');
   Expect(RunWith(Ref, 'const c = new AbortController(); c.abort();' +
     'try { await fetch("http://example.test/x", { signal: c.signal }); } catch (e) { return e.name; }'),
     '"AbortError"', 'a signal aborted before the call');
@@ -639,6 +658,12 @@ begin
     '302', 'a forwarded manual redirect');
   Check(Pos('threw PermissionDenied', RunWith(Ref, 'await fetch(base + "/redirect-external");')) = 1,
     'a forwarded redirect to a host the capability does not allow');
+  Expect(RunWith(Ref,
+    'const r = await fetch(base + "/echo", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{\"k\":1}" });' +
+    'const d = await r.json(); return [r.status, d.method, d.body, d.headers["content-type"]];'),
+    '[200,"POST","{\"k\":1}","application/json"]', 'a forwarded POST request with body');
+  Check(T.Last.Method = 'POST', 'the transport received method POST');
+  Check(TEncoding.UTF8.GetString(T.Last.Body) = '{"k":1}', 'the transport received the POST body bytes');
   T.WaitThreads;
 end;
 
@@ -657,6 +682,7 @@ begin
     CheckRules;
     CheckFirstAnswerWins;
     CheckCancel;
+    CheckDataURLWhileHeld;
     CheckRefusedFirst;
     CheckCap;
     CheckQueuedCancel;

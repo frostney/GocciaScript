@@ -73,6 +73,37 @@ run_js_with() {
   "$RUNNER" $grant $extra "$TMPFILE" --compat-asi 2>&1
 }
 
+assert_fetch_result() {
+  local desc="$1"
+  local expected_exit="$2"
+  local exit_code="$3"
+  local actual="$4"
+  local expected_output="$5"
+  local announce_pass="$6"
+
+  if [ "$exit_code" -ne "$expected_exit" ]; then
+    echo "FAIL: $desc (exit code: expected $expected_exit, got $exit_code)"
+    echo "  output: $actual"
+    FAIL=$((FAIL + 1))
+    return
+  fi
+
+  if [ -n "$expected_output" ]; then
+    if grep -qF -- "$expected_output" <<< "$actual"; then
+      [ "$announce_pass" = "1" ] && echo "PASS: $desc"
+      PASS=$((PASS + 1))
+    else
+      echo "FAIL: $desc (output mismatch)"
+      echo "  expected to contain: $expected_output"
+      echo "  actual: $actual"
+      FAIL=$((FAIL + 1))
+    fi
+  else
+    [ "$announce_pass" = "1" ] && echo "PASS: $desc"
+    PASS=$((PASS + 1))
+  fi
+}
+
 check_with() {
   local desc="$1"
   local extra="$2"
@@ -84,26 +115,21 @@ check_with() {
   local exit_code
 
   actual="$(run_js_with "$extra" "$source")" && exit_code=0 || exit_code=$?
+  assert_fetch_result "$desc" "$expected_exit" "$exit_code" "$actual" "$expected_output" 0
+}
 
-  if [ "$exit_code" -ne "$expected_exit" ]; then
-    echo "FAIL: $desc (exit code: expected $expected_exit, got $exit_code)"
-    echo "  output: $actual"
-    FAIL=$((FAIL + 1))
-    return
-  fi
+check_args() {
+  local desc="$1"
+  local expected_exit="$2"
+  local source="$3"
+  local expected_output="$4"
+  shift 4
+  local actual
+  local exit_code
 
-  if [ -n "$expected_output" ]; then
-    if grep -qF -- "$expected_output" <<< "$actual"; then
-      PASS=$((PASS + 1))
-    else
-      echo "FAIL: $desc"
-      echo "  expected to contain: $expected_output"
-      echo "  actual: $actual"
-      FAIL=$((FAIL + 1))
-    fi
-  else
-    PASS=$((PASS + 1))
-  fi
+  echo "$source" > "$TMPFILE"
+  actual="$("$RUNNER" "$@" "$TMPFILE" --compat-asi 2>&1)" && exit_code=0 || exit_code=$?
+  assert_fetch_result "$desc" "$expected_exit" "$exit_code" "$actual" "$expected_output" 1
 }
 
 check() {
@@ -112,33 +138,14 @@ check() {
   local source="$3"
   shift 3
   local expected_output="${1:-}"
+  local actual
+  local exit_code
 
   set +e
   actual="$(run_js "$source")"
   exit_code=$?
   set -e
-
-  if [ "$exit_code" -ne "$expected_exit" ]; then
-    echo "FAIL: $desc (exit code: expected $expected_exit, got $exit_code)"
-    echo "  output: $actual"
-    FAIL=$((FAIL + 1))
-    return
-  fi
-
-  if [ -n "$expected_output" ]; then
-    if grep -qF -- "$expected_output" <<< "$actual"; then
-      echo "PASS: $desc"
-      PASS=$((PASS + 1))
-    else
-      echo "FAIL: $desc (output mismatch)"
-      echo "  expected to contain: $expected_output"
-      echo "  actual: $actual"
-      FAIL=$((FAIL + 1))
-    fi
-  else
-    echo "PASS: $desc"
-    PASS=$((PASS + 1))
-  fi
+  assert_fetch_result "$desc" "$expected_exit" "$exit_code" "$actual" "$expected_output" 1
 }
 
 if [ -s "$IPV6_PORT_FILE" ]; then
@@ -349,10 +356,167 @@ const r = await fetch('${BASE}/status/500')
 console.log(r.status, r.ok)
 " "500 false"
 
-# --- Method restriction ---
-check "POST is rejected" 1 \
-  "fetch('${BASE}/', { method: 'POST' })" \
+# --- POST requests and method restriction ---
+check "PUT is rejected" 1 \
+  "fetch('${BASE}/', { method: 'PUT' })" \
   "TypeError"
+
+check "POST sends string body with default text/plain Content-Type" 0 "
+const r = await fetch('${BASE}/echo', { method: 'POST', body: 'hello post' })
+const d = await r.json()
+console.log(r.status, d.method, d.body, d.headers['content-type'], d.headers['content-length'])
+" "200 POST hello post text/plain;charset=UTF-8 10"
+
+check "POST preserves explicit Content-Type and sends JSON body" 0 "
+const payload = JSON.stringify({ ok: true, n: 42 })
+const r = await fetch('${BASE}/echo', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json', 'X-Test': 'post' },
+  body: payload,
+})
+const d = await r.json()
+console.log(r.status, d.method, d.headers['content-type'], d.headers['x-test'], d.body)
+" '200 POST application/json post {"ok":true,"n":42}'
+
+check "POST sends empty body with Content-Length 0" 0 "
+const a = await (await fetch('${BASE}/echo', { method: 'POST' })).json()
+const b = await (await fetch('${BASE}/echo', { method: 'POST', body: '' })).json()
+console.log(a.headers['content-length'], a.headers['content-type'] ?? 'none', b.headers['content-length'], b.headers['content-type'])
+" "0 none 0 text/plain;charset=UTF-8"
+
+check "POST sends binary Uint8Array (including NUL bytes) without clobbering on caller mutation" 0 "
+const bytes = new Uint8Array([0, 1, 127, 128, 255])
+const p = fetch('${BASE}/echo', { method: 'POST', body: bytes })
+bytes[0] = 99
+const d = await (await p).json()
+console.log(d.bodyHex, d.headers['content-length'], d.headers['content-type'] ?? 'none')
+" "00017f80ff 5 none"
+
+check "POST sends ArrayBuffer and offset Uint8Array/DataView slices accurately" 0 "
+const backing = new Uint8Array([10, 20, 30, 40, 50])
+const ab = await (await fetch('${BASE}/echo', { method: 'POST', body: backing.buffer })).json()
+const slice = await (await fetch('${BASE}/echo', { method: 'POST', body: new Uint8Array(backing.buffer, 1, 3) })).json()
+const view = await (await fetch('${BASE}/echo', { method: 'POST', body: new DataView(backing.buffer, 2, 2) })).json()
+console.log(ab.bodyHex, slice.bodyHex, view.bodyHex)
+" "0a141e2832 141e28 1e28"
+
+check "POST sends a string body as UTF-8, an unpaired surrogate as U+FFFD" 0 "
+const d = await (await fetch('${BASE}/echo', { method: 'POST', body: 'é😀\udc00x\ud800' })).json()
+console.log(d.bodyHex, d.headers['content-length'])
+" "c3a9f09f9880efbfbd78efbfbd 13"
+
+check "POST sends URLSearchParams and Blob with inferred Content-Type" 0 "
+const u = await (await fetch('${BASE}/echo', { method: 'POST', body: new URLSearchParams({ a: '1', b: 'two words' }) })).json()
+const b = await (await fetch('${BASE}/echo', { method: 'POST', body: new Blob(['bin'], { type: 'application/octet-stream' }) })).json()
+console.log(u.body, u.headers['content-type'], b.body, b.headers['content-type'])
+" "a=1&b=two+words application/x-www-form-urlencoded;charset=UTF-8 bin application/octet-stream"
+
+check "POST ignores caller Content-Length and Transfer-Encoding headers" 0 "
+const d = await (await fetch('${BASE}/echo', {
+  method: 'POST',
+  headers: { 'Content-Length': '999', 'Transfer-Encoding': 'chunked' },
+  body: 'abc',
+})).json()
+console.log(d.body, d.headers['content-length'], d.headers['transfer-encoding'] ?? 'none')
+" "abc 3 none"
+
+check "POST redirects: 301/302/303 become GET without body or Content-Type; 307/308 preserve POST and body" 0 "
+const req = (path) => fetch('${BASE}' + path, {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json', 'X-Keep': 'yes' },
+  body: '{\"a\":1}',
+}).then((r) => r.json())
+const r301 = await req('/redirect-301')
+const r302 = await req('/redirect-302')
+const r303 = await req('/redirect-303')
+const r307 = await req('/redirect-307')
+const r308 = await req('/redirect-308')
+console.log([
+  r301.method + ':' + (r301.headers['content-type'] ?? 'none') + ':' + r301.headers['x-keep'],
+  r302.method + ':' + (r302.headers['content-type'] ?? 'none') + ':' + r302.headers['x-keep'],
+  r303.method + ':' + (r303.headers['content-type'] ?? 'none') + ':' + r303.headers['x-keep'],
+  r307.method + ':' + r307.headers['content-type'] + ':' + r307.body,
+  r308.method + ':' + r308.headers['content-type'] + ':' + r308.body,
+].join('|'))
+" 'GET:none:yes|GET:none:yes|GET:none:yes|POST:application/json:{"a":1}|POST:application/json:{"a":1}'
+
+check_with "POST 307 cross-origin drops credentials while preserving method and body" "--allow-net=127.0.0.1,localhost,private" 0 "
+const r = await fetch('${BASE}/redirect-307-cross', {
+  method: 'POST',
+  headers: { Authorization: 'Bearer s', Cookie: 'c=1', 'Content-Type': 'text/plain', 'X-Keep': 'ok' },
+  body: 'secret-free',
+})
+const d = await r.json()
+console.log(d.method, d.body, d.headers['authorization'] ?? 'none', d.headers['cookie'] ?? 'none', d.headers['x-keep'])
+" "POST secret-free none none ok"
+
+check "POST with redirect manual and error" 0 "
+const m = await fetch('${BASE}/redirect-307', { method: 'POST', body: 'hi', redirect: 'manual' })
+let err = ''
+try { await fetch('${BASE}/redirect-307', { method: 'POST', body: 'hi', redirect: 'error' }) } catch (e) { err = e.name }
+console.log(m.status, m.redirected, m.headers.get('location'), err)
+" "307 false /echo TypeError"
+
+check_args "method-scoped allow GET+HEAD permits GET and HEAD" 0 "
+const g = await fetch('${BASE}/text')
+const h = await fetch('${BASE}/text', { method: 'HEAD' })
+console.log(g.status, h.status)
+" "200 200" \
+  "--allow-net=GET+HEAD 127.0.0.1"
+
+check_args "method-scoped allow GET+HEAD refuses POST with PermissionDenied" 0 "
+try {
+  await fetch('${BASE}/echo', { method: 'POST', body: 'no' })
+  console.log('allowed')
+} catch (e) {
+  console.log(e.name + '|' + e.message)
+}
+" "PermissionDenied|net: POST 127.0.0.1:${PORT}" \
+  "--allow-net=GET+HEAD 127.0.0.1"
+
+check_args "method-scoped allow GET+HEAD still rejects unsupported PUT with TypeError" 0 "
+try {
+  await fetch('${BASE}/echo', { method: 'PUT' })
+  console.log('allowed')
+} catch (e) {
+  console.log(e.name)
+}
+" "TypeError" \
+  "--allow-net=GET+HEAD 127.0.0.1"
+
+check_args "method-scoped deny POST blocks POST while allowing GET on the same host" 0 "
+const g = await fetch('${BASE}/text')
+let postErr = ''
+try { await fetch('${BASE}/echo', { method: 'POST', body: 'no' }) } catch (e) { postErr = e.name + '|' + e.message }
+console.log(g.status, postErr)
+" "200 PermissionDenied|net: POST 127.0.0.1:${PORT}" \
+  "--allow-net=127.0.0.1" "--deny-net=POST 127.0.0.1"
+
+check_args "307 cross-host redirect checks POST on the target and refuses GET+HEAD-only host" 0 "
+try {
+  await fetch('${BASE}/redirect-307-cross', { method: 'POST', body: 'hi' })
+  console.log('allowed')
+} catch (e) {
+  console.log(e.name + '|' + e.message)
+}
+" "PermissionDenied|net: POST localhost:${PORT}" \
+  "--allow-net=POST 127.0.0.1,GET+HEAD localhost,GET+HEAD private"
+
+check_args "303 cross-host redirect downgrades POST to GET and succeeds on GET+HEAD-only host" 0 "
+const r303 = await (await fetch('${BASE}/redirect-303-cross', { method: 'POST', body: 'hi' })).json()
+console.log(r303.method)
+" "GET" \
+  "--allow-net=POST 127.0.0.1,GET+HEAD localhost,GET+HEAD private"
+
+check_with "POST request body past --max-memory rejects with RangeError" "--max-memory=5MiB" 0 "
+const big = new Uint8Array(2 * 1024 * 1024)
+try {
+  await fetch('${BASE}/echo', { method: 'POST', body: big })
+  console.log('sent')
+} catch (e) {
+  console.log(e.name)
+}
+" "RangeError"
 
 # --- Private ranges (ADR 0122) ---
 #
@@ -584,6 +748,62 @@ const seen = await (await fetch('${BASE}/arrivals')).json()
 console.log(results.join(','), seen.arrivals.includes('first') || seen.arrivals.includes('second') ? 'started' : 'never started')
 " "TimeoutError,TimeoutError,200 never started"
 
+# A request in flight keeps its signal's deadline as the bound on its I/O, since the virtual timer queue does not move
+# while it waits (ADR 0258). A signal AbortSignal.any() made takes the nearest deadline of its sources (#2635).
+check "a request in flight times out through AbortSignal.any() as through the timeout signal itself" 0 "
+const t0 = Date.now()
+const settle = (p) => p.then(() => 'answered', (e) => e.name + (Date.now() - t0 < 1500 ? ' early' : ' late'))
+const direct = settle(fetch('${BASE}/sleep/3000/direct', { signal: AbortSignal.timeout(200) }))
+const any = settle(fetch('${BASE}/sleep/3000/any', { signal: AbortSignal.any([new AbortController().signal, AbortSignal.timeout(200)]) }))
+const nested = settle(fetch('${BASE}/sleep/3000/nested', { signal: AbortSignal.any([AbortSignal.any([AbortSignal.timeout(5000), AbortSignal.timeout(300)])]) }))
+console.log([await direct, await any, await nested].join(','))
+" "TimeoutError early,TimeoutError early,TimeoutError early"
+
+check "a request whose AbortSignal.any() signal outlived two timeout sources is aborted by the one due first, then the other times out" 0 "
+const later = AbortSignal.timeout(400)
+const sooner = AbortSignal.timeout(100)
+const combined = AbortSignal.any([later, sooner])
+const events = []
+later.onabort = () => events.push('later')
+sooner.onabort = () => events.push('sooner')
+combined.onabort = () => events.push('combined')
+const request = fetch('${BASE}/sleep/3000/two', { signal: combined }).then(() => 'answered', (e) => e === sooner.reason ? 'sooner reason' : 'other reason')
+const until = Date.now() + 600
+// busy without yielding past both deadlines: an iterator that ends once the time has passed
+for (const _ of { [Symbol.iterator]: () => ({ next: () => ({ done: Date.now() >= until }) }) }) {}
+const result = await request
+console.log(result, events.join(','), later.aborted)
+" "sooner reason sooner,combined,later true"
+
+check "requests sharing a timeout source past its deadline are aborted in deadline order, not request order" 0 "
+const sooner = AbortSignal.timeout(100)
+const later = AbortSignal.timeout(400)
+const onlyLater = AbortSignal.any([later])
+const both = AbortSignal.any([later, sooner])
+const events = []
+for (const [name, s] of [['sooner', sooner], ['later', later], ['onlyLater', onlyLater], ['both', both]]) s.onabort = () => events.push(name)
+const reasonOf = (e) => e === sooner.reason ? 'sooner' : e === later.reason ? 'later' : 'other'
+const first = fetch('${BASE}/sleep/3000/only-later', { signal: onlyLater }).then(() => 'answered', reasonOf)
+const second = fetch('${BASE}/sleep/3000/both', { signal: both }).then(() => 'answered', reasonOf)
+const until = Date.now() + 600
+for (const _ of { [Symbol.iterator]: () => ({ next: () => ({ done: Date.now() >= until }) }) }) {}
+console.log(await first, await second, events.join(','))
+" "later sooner sooner,both,later,onlyLater"
+
+check "timeout sources with the same deadline abort in the order they were made, whatever order AbortSignal.any() lists them" 0 "
+const first = AbortSignal.timeout(100)
+const second = AbortSignal.timeout(100)
+const combined = AbortSignal.any([second, first])
+const events = []
+first.onabort = () => events.push('first')
+second.onabort = () => events.push('second')
+combined.onabort = () => events.push('combined')
+const request = fetch('${BASE}/sleep/3000/tie', { signal: combined }).then(() => 'answered', (e) => e === first.reason ? 'first reason' : 'other reason')
+const until = Date.now() + 400
+for (const _ of { [Symbol.iterator]: () => ({ next: () => ({ done: Date.now() >= until }) }) }) {}
+console.log(await request, events.join(','))
+" "first reason first,combined,second"
+
 check "slow answers past two seconds arrive, with no signal, a controller's signal, or after waiting" 0 "
 await fetch('${BASE}/arrivals-reset')
 const controller = new AbortController()
@@ -595,9 +815,9 @@ console.log(all.map((r) => r.status === 'fulfilled' ? r.value.status : r.reason.
 " "true"
 
 # fetchCheck keeps the URL it normalized for fetchStart (#2466). Script that runs between them, here an init getter,
-# can check another URL that never starts (a POST is refused after its check); the outer fetch still goes to its own.
+# can check another URL that never starts (a PUT is refused after its check); the outer fetch still goes to its own.
 check "a fetch started from an init getter between the check and the start does not change the outer URL" 0 "
-const outer = await fetch('${BASE}/text', { get method() { fetch('${BASE}/json', { method: 'POST' }).catch(() => {}); return 'GET' } })
+const outer = await fetch('${BASE}/text', { get method() { fetch('${BASE}/json', { method: 'PUT' }).catch(() => {}); return 'GET' } })
 console.log('outer', new URL(outer.url).pathname)
 " "outer /text"
 

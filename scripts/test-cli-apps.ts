@@ -24,7 +24,6 @@
  * sections start.
  */
 
-import { $ } from "bun";
 import {
   writeFileSync,
   readFileSync,
@@ -36,6 +35,7 @@ import {
   symlinkSync,
   readdirSync,
   renameSync,
+  statSync,
   unlinkSync,
 } from "fs";
 import { dirname, join, resolve, sep } from "path";
@@ -51,16 +51,18 @@ import {
   FUZZHARNESS,
 } from "./test-cli/binaries";
 import { containsLine, normalizeLineEndings, runLoaderJson } from "./test-cli/assertions";
+import { ASCII_LOCALE, LATIN1_LOCALE } from "./test-cli/host-paths";
 import { verifySandboxFileEncoding } from "./test-cli-output-encoding";
 import { makeTmpFactory, clean } from "./test-cli/tmpdir";
 import { parseSectionArgs, SectionRunner } from "./test-cli/sections";
 import { runWithPeakRss, assertPeakRssBelow } from "./test-cli/rss";
-import { verifyAllocationProfiles, verifyCompileCounterGrowth, verifyCompileProfiles, verifyDirectoryProfiles, verifyModuleProfiles, verifyRecursiveTotals } from "./test-cli-profiling";
+import { verifyAllocationProfiles, verifyArrowProbeBound, verifyCompileCounterGrowth, verifyCompileProfiles, verifyDirectoryProfiles, verifyModuleNameLookupBound, verifyModuleProfiles, verifyRecursiveTotals, verifyTypeArgumentProbeBound } from "./test-cli-profiling";
 import { verifyAotModules } from "./test-cli-aot";
 import { verifyBundlerLayout } from "./test-cli-bundler-layout";
 import { verifyBundlerReproducibility, verifyBundlerPrivateIsolation } from "./test-cli-bundler-reproducibility";
 
 import { verifyTestSummary } from "./test-cli-test-summary";
+import { $, describeRun, recordSpawned, spawnSync } from "./test-cli/spawn";
 
 const makeTmp = makeTmpFactory("goccia-apps-");
 // The runner reports canonical host paths. On Windows the temp directory's
@@ -191,18 +193,16 @@ async function runLoaderJsonAsync(
   opts?: { timeout?: number },
 ): Promise<{ exitCode: number | null; json: any; stderr: string }> {
   const hasOutputFlag = extraArgs?.some((a) => a.startsWith("--output="));
-  const proc = Bun.spawn(
-    [
-      RUNNER,
-      ...(hasOutputFlag ? [] : ["--output=json"]),
-      ...(extraArgs ?? []),
-    ],
-    {
-      stdin: "pipe",
-      stdout: "pipe",
-      stderr: "pipe",
-    },
-  );
+  const command = [
+    RUNNER,
+    ...(hasOutputFlag ? [] : ["--output=json"]),
+    ...(extraArgs ?? []),
+  ];
+  const proc = Bun.spawn(command, {
+    stdin: "pipe",
+    stdout: "pipe",
+    stderr: "pipe",
+  });
   proc.stdin.write(source);
   proc.stdin.end();
 
@@ -215,13 +215,12 @@ async function runLoaderJsonAsync(
       new Response(proc.stdout).text(),
       new Response(proc.stderr).text(),
     ]);
+    const run = recordSpawned(command, proc, stdout, stderr);
     let json: any;
     try {
       json = JSON.parse(stdout);
     } catch (e: any) {
-      throw new Error(
-        `runLoaderJsonAsync: failed to parse JSON (exitCode=${exitCode}): ${e.message}\nstderr: ${stderr}\nstdout: ${stdout}`,
-      );
+      throw new Error(`runLoaderJsonAsync: failed to parse JSON: ${e.message}\n${describeRun(run, stderr)}\nstdout: ${stdout}`);
     }
     return { exitCode, json, stderr };
   } finally {
@@ -381,7 +380,7 @@ await section("Loader: JSON multi-file structure...", async () => {
     writeFileSync(first, "console.log('first out'); 11;\n");
     writeFileSync(second, "console.error('second err'); 22;\n");
 
-    const proc = Bun.spawnSync([RUNNER, "--output=json", "--jobs=2", first, second], {
+    const proc = spawnSync([RUNNER, "--output=json", "--jobs=2", first, second], {
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -425,7 +424,7 @@ await section("Loader: JSON source-load failure stays per-file...", async () => 
     writeFileSync(valid, "2 + 2;\n");
     if (process.platform !== "win32") {
       chmodSync(unreadable, 0o000);
-      const proc = Bun.spawnSync([RUNNER, "--output=json", "--jobs=1", unreadable, valid], {
+      const proc = spawnSync([RUNNER, "--output=json", "--jobs=1", unreadable, valid], {
         stdout: "pipe",
         stderr: "pipe",
       });
@@ -523,7 +522,7 @@ await section("Loader: compact-json multi-file omits build, memory, stdout, stde
     writeFileSync(first, "11;\n");
     writeFileSync(second, "22;\n");
 
-    const proc = Bun.spawnSync([RUNNER, "--output=compact-json", "--jobs=2", first, second], {
+    const proc = spawnSync([RUNNER, "--output=compact-json", "--jobs=2", first, second], {
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -563,7 +562,7 @@ await section("Loader: parallel human-readable output preserves console output..
     writeFileSync(first, "console.log('parallel first out'); 1;\n");
     writeFileSync(second, "console.log('parallel second out'); 2;\n");
 
-    const proc = Bun.spawnSync([RUNNER, "--jobs=2", first, second], {
+    const proc = spawnSync([RUNNER, "--jobs=2", first, second], {
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -579,7 +578,7 @@ await section("Loader: parallel human-readable output preserves console output..
 // -- --print --------------------------------------------------------------------
 
 await section("Loader: silent (no result line) by default...", async () => {
-  const proc = Bun.spawnSync([RUNNER], {
+  const proc = spawnSync([RUNNER], {
     stdin: new TextEncoder().encode("const r = 'this contains the word error'; r;\n"),
     stdout: "pipe",
     stderr: "pipe",
@@ -595,7 +594,7 @@ await section("Loader: silent (no result line) by default...", async () => {
 });
 
 await section("Loader: --print emits bare value (no 'Result:' prefix)...", async () => {
-  const proc = Bun.spawnSync([RUNNER, "--print"], {
+  const proc = spawnSync([RUNNER, "--print"], {
     stdin: new TextEncoder().encode("const r = 'this contains the word error'; r;\n"),
     stdout: "pipe",
     stderr: "pipe",
@@ -609,7 +608,7 @@ await section("Loader: --print emits bare value (no 'Result:' prefix)...", async
 });
 
 await section("Loader: --print emits 'undefined' when result is undefined...", async () => {
-  const proc = Bun.spawnSync([RUNNER, "--print"], {
+  const proc = spawnSync([RUNNER, "--print"], {
     stdin: new TextEncoder().encode("undefined;\n"),
     stdout: "pipe",
     stderr: "pipe",
@@ -626,7 +625,7 @@ await section("Loader: --print and --output=json convert the last value before i
   // after the engine was freed ended in "Range check error" for these, and
   // in an access violation for a toJSON value.
   const printOf = (source: string) => {
-    const proc = Bun.spawnSync([RUNNER, "--print"], {
+    const proc = spawnSync([RUNNER, "--print"], {
       stdin: new TextEncoder().encode(source),
       stdout: "pipe",
       stderr: "pipe",
@@ -682,7 +681,7 @@ await section("Loader: --print and --output=json convert the last value before i
   try {
     writeFileSync(join(tmp, "a.js"), '({ toString() { throw new Error("boom"); } });\n');
     writeFileSync(join(tmp, "b.js"), "1;\n");
-    const proc = Bun.spawnSync([RUNNER, tmp, "--jobs=2", "--print"], { stdout: "pipe", stderr: "pipe" });
+    const proc = spawnSync([RUNNER, tmp, "--jobs=2", "--print"], { stdout: "pipe", stderr: "pipe" });
     if (proc.exitCode !== 0)
       throw new Error(`--jobs=2 --print should not convert values it does not print, got exit ${proc.exitCode}:\n${proc.stdout.toString()}${proc.stderr.toString()}`);
   } finally {
@@ -696,7 +695,7 @@ await section("Loader: --print honored from goccia.json...", async () => {
     writeFileSync(join(tmp, "goccia.json"), '{"print": true}\n');
     const file = join(tmp, "test.js");
     writeFileSync(file, "1 + 1;\n");
-    const proc = Bun.spawnSync([RUNNER, file], {
+    const proc = spawnSync([RUNNER, file], {
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -714,7 +713,7 @@ await section("Loader: --print honored from goccia.json...", async () => {
 // ============================================================================
 
 await section("Bare Loader: stdin default path...", async () => {
-  const proc = Bun.spawnSync([BARE, "--print"], {
+  const proc = spawnSync([BARE, "--print"], {
     stdin: new TextEncoder().encode("const x = 2 + 2; x;\n"),
     stdout: "pipe",
     stderr: "pipe",
@@ -724,7 +723,7 @@ await section("Bare Loader: stdin default path...", async () => {
 });
 
 await section("Bare Loader: stdin dash path...", async () => {
-  const proc = Bun.spawnSync([BARE, "--print", "-"], {
+  const proc = spawnSync([BARE, "--print", "-"], {
     stdin: new TextEncoder().encode("21 * 2;\n"),
     stdout: "pipe",
     stderr: "pipe",
@@ -735,7 +734,7 @@ await section("Bare Loader: stdin dash path...", async () => {
 
 await section("Bare Loader: quoted source names survive argv parsing...", async () => {
   const sourceName = 'quoted "source".js';
-  const proc = Bun.spawnSync([BARE, `--source-name=${sourceName}`], {
+  const proc = spawnSync([BARE, `--source-name=${sourceName}`], {
     stdin: new TextEncoder().encode("const = ;\n"),
     stdout: "pipe",
     stderr: "pipe",
@@ -750,7 +749,7 @@ await section("Bare Loader: input file...", async () => {
   try {
     const file = join(tmp, "bare.js");
     writeFileSync(file, "40 + 2;\n");
-    const proc = Bun.spawnSync([BARE, "--print", file], {
+    const proc = spawnSync([BARE, "--print", file], {
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -762,7 +761,7 @@ await section("Bare Loader: input file...", async () => {
 });
 
 await section("Bare Loader: print global...", async () => {
-  const proc = Bun.spawnSync([BARE], {
+  const proc = spawnSync([BARE], {
     stdin: new TextEncoder().encode("print('hello', 7); undefined;\n"),
     stdout: "pipe",
     stderr: "pipe",
@@ -771,10 +770,36 @@ await section("Bare Loader: print global...", async () => {
   if (proc.stdout.toString().trim() !== "hello 7") throw new Error(`Bare print expected hello 7, got: ${proc.stdout.toString()}`);
 });
 
+// RefuseModuleLoading decorates the error it throws (#2662): the code, and the host suggestion an uncaught one prints
+await section("Bare Loader: an import that finds its file fails with ERR_MODULE_LOADING_UNSUPPORTED...", async () => {
+  const tmp = makeTmp();
+  try {
+    writeFileSync(join(tmp, "dep.js"), "export const x = 1;\n");
+    const caught = join(tmp, "caught.js");
+    writeFileSync(
+      caught,
+      'import("./dep.js").then(() => print("loaded"), (e) => print(e.name, e.code, e.message));\n',
+    );
+    let proc = spawnSync([BARE, caught], { stdout: "pipe", stderr: "pipe" });
+    const out = proc.stdout.toString().trim();
+    if (out !== "Error ERR_MODULE_LOADING_UNSUPPORTED Cannot load module: no module content provider is configured")
+      throw new Error(`Bare dynamic import refusal printed: ${out} (stderr: ${proc.stderr.toString()})`);
+    const uncaught = join(tmp, "uncaught.js");
+    writeFileSync(uncaught, 'import { x } from "./dep.js";\nprint(x);\n');
+    proc = spawnSync([BARE, uncaught], { stdout: "pipe", stderr: "pipe" });
+    const output = proc.stdout.toString() + proc.stderr.toString();
+    if (proc.exitCode === 0 || !output.includes("no module content provider is configured") ||
+        !output.includes("Install a module content provider on the engine"))
+      throw new Error(`Bare static import refusal exited ${proc.exitCode} with: ${output}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("Bare Loader: --max-stack bounds deep non-tail recursion with RangeError...", async () => {
   const src =
     "const f = (n) => (n === 0 ? 0 : 1 + f(n - 1)); try { f(100000); print('NO THROW'); } catch (e) { print(e.constructor.name); }\n";
-  const proc = Bun.spawnSync([BARE, "--max-stack=1000"], {
+  const proc = spawnSync([BARE, "--max-stack=1000"], {
     stdin: new TextEncoder().encode(src),
     stdout: "pipe",
     stderr: "pipe",
@@ -790,7 +815,7 @@ await section("Bare Loader: proper tail calls reuse the frame (deep strict tail 
   // stack and completes well under the 1000-frame limit.
   const src =
     "const f = (n) => { 'use strict'; return n === 0 ? 'done' : f(n - 1); }; print(f(100000));\n";
-  const proc = Bun.spawnSync([BARE, "--max-stack=1000"], {
+  const proc = spawnSync([BARE, "--max-stack=1000"], {
     stdin: new TextEncoder().encode(src),
     stdout: "pipe",
     stderr: "pipe",
@@ -805,7 +830,7 @@ await section("Bare Loader: tail-call optimization stays strict-mode only...", a
   // is bounded by --max-stack and throws RangeError.
   const src =
     "const f = (n) => (n === 0 ? 'done' : f(n - 1)); try { print(f(100000)); } catch (e) { print(e.constructor.name); }\n";
-  const proc = Bun.spawnSync([BARE, "--max-stack=1000", "--compat-non-strict-mode"], {
+  const proc = spawnSync([BARE, "--max-stack=1000", "--compat-non-strict-mode"], {
     stdin: new TextEncoder().encode(src),
     stdout: "pipe",
     stderr: "pipe",
@@ -816,7 +841,7 @@ await section("Bare Loader: tail-call optimization stays strict-mode only...", a
 });
 
 await section("Bare Loader: removed --stack-size names --max-stack...", async () => {
-  const proc = Bun.spawnSync([BARE, "--stack-size=1000"], {
+  const proc = spawnSync([BARE, "--stack-size=1000"], {
     stdin: new TextEncoder().encode("print(1);\n"),
     stdout: "pipe",
     stderr: "pipe",
@@ -837,7 +862,7 @@ await section("Bare Loader: native re-entry recursion throws RangeError instead 
     "let d = 0; function* g() { d++; for (const x of g()) {} yield 1; } try { for (const x of g()) {} print('NO THROW'); } catch (e) { print(e.constructor.name); }\n",
   ];
   for (const src of cases) {
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [BARE, "--compat-function", "--compat-traditional-for-loop"],
       { stdin: new TextEncoder().encode(src), stdout: "pipe", stderr: "pipe" },
     );
@@ -858,7 +883,7 @@ await section("Bare Loader: no runtime globals...", async () => {
     "(Goccia.semver === undefined);",
     "",
   ].join("\n");
-  const proc = Bun.spawnSync([BARE, "--print"], {
+  const proc = spawnSync([BARE, "--print"], {
     stdin: new TextEncoder().encode(source),
     stdout: "pipe",
     stderr: "pipe",
@@ -870,7 +895,7 @@ await section("Bare Loader: no runtime globals...", async () => {
 });
 
 await section("Bare Loader: module source type...", async () => {
-  const proc = Bun.spawnSync([BARE, "--print", "--source-type=module"], {
+  const proc = spawnSync([BARE, "--print", "--source-type=module"], {
     stdin: new TextEncoder().encode("this === undefined;\n"),
     stdout: "pipe",
     stderr: "pipe",
@@ -885,14 +910,14 @@ await section("Bare Loader: .mjs module inference...", async () => {
     const file = join(tmp, "entry.mjs");
     writeFileSync(file, "this === undefined;\n");
 
-    const proc = Bun.spawnSync([BARE, "--print", file], {
+    const proc = spawnSync([BARE, "--print", file], {
       stdout: "pipe",
       stderr: "pipe",
     });
     if (proc.exitCode !== 0) throw new Error(`Bare .mjs source exited ${proc.exitCode}: ${proc.stderr.toString()}`);
     if (proc.stdout.toString().trim() !== "true") throw new Error(`Bare .mjs source expected true, got: ${proc.stdout.toString()}`);
 
-    const scriptOverride = Bun.spawnSync([BARE, "--print", file, "--source-type=script"], {
+    const scriptOverride = spawnSync([BARE, "--print", file, "--source-type=script"], {
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -919,7 +944,7 @@ await section("Bare Loader: for-in scope survives Goccia.gc...", async () => {
     "print(f());",
     "",
   ].join("\n");
-  const proc = Bun.spawnSync([
+  const proc = spawnSync([
     BARE,
     "--compat-asi",
     "--compat-function",
@@ -947,7 +972,7 @@ await section("Bare Loader: bytecode top-level declarations back globalThis...",
     ");",
     "",
   ].join("\n");
-  const proc = Bun.spawnSync([
+  const proc = spawnSync([
     BARE,
     "--compat-var",
     "--compat-function",
@@ -964,7 +989,7 @@ await section("Bare Loader: bytecode top-level declarations back globalThis...",
 });
 
 await section("Bare Loader: test262 host marker is hidden by default...", async () => {
-  const proc = Bun.spawnSync([BARE], {
+  const proc = spawnSync([BARE], {
     stdin: new TextEncoder().encode("print(typeof $262); print(typeof globalThis.$262);\n"),
     stdout: "pipe",
     stderr: "pipe",
@@ -976,7 +1001,7 @@ await section("Bare Loader: test262 host marker is hidden by default...", async 
 });
 
 await section("Bare Loader: Test262 host option belongs to GocciaTest262Runner...", async () => {
-  const proc = Bun.spawnSync([BARE, "--test262-host"], {
+  const proc = spawnSync([BARE, "--test262-host"], {
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -989,7 +1014,7 @@ await section("Bare Loader: Test262 host option belongs to GocciaTest262Runner..
 });
 
 await section("Test262 Runner: --eval-host exposes the test262 host hooks as $262...", async () => {
-  const proc = Bun.spawnSync([TEST262RUNNER, "--eval-host", "--compat-loose-equality"], {
+  const proc = spawnSync([TEST262RUNNER, "--eval-host", "--compat-loose-equality"], {
     stdin: new TextEncoder().encode([
       "print(typeof $262);",
       "print(typeof $262.createRealm);",
@@ -1071,7 +1096,7 @@ await section("test262 runner: computed imports and importValue may read the sui
       "",
     ].join("\n"));
     const out = join(tmp, "computed.json");
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [
         TEST262RUNNER,
         "--suite-dir", suite,
@@ -1145,7 +1170,7 @@ await section("test262 runner: annexB runs by default and $262 leaves a test's t
     ].join("\n"));
     const out = join(tmp, "annexb.json");
     // No --categories: the default set must include annexB.
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [TEST262RUNNER, "--suite-dir", suite, "--jobs=1", "--output", out],
       { stdout: "pipe", stderr: "pipe", timeout: 30_000 },
     );
@@ -1176,7 +1201,7 @@ await section("test262 runner: --filter takes brace sets and repeats, and a sele
     const runWith = (args: string[]) => {
       const out = join(tmp, "report.json");
       rmSync(out, { force: true });
-      const proc = Bun.spawnSync(
+      const proc = spawnSync(
         [TEST262RUNNER, "--suite-dir", suite, "--categories", "built-ins,language", "--jobs=1", "--output", out, ...args],
         { stdout: "pipe", stderr: "pipe", timeout: 30_000 },
       );
@@ -1216,7 +1241,7 @@ await section("test262 runner: --filter takes brace sets and repeats, and a sele
     const shardRuns = [shard, other].map(({ ids }) => ids?.length);
     if (shard.proc.exitCode !== 0 || other.proc.exitCode !== 0 || JSON.stringify(shardRuns.sort()) !== JSON.stringify([0, 1]))
       throw new Error(`a one-file selection over two shards should run it in one and nothing in the other, both exiting 0; got exits ${shard.proc.exitCode}/${other.proc.exitCode} and runs ${JSON.stringify(shardRuns)}`);
-    const empty = Bun.spawnSync(
+    const empty = spawnSync(
       [TEST262RUNNER, "--suite-dir", suite, "--categories", "intl402", "--jobs=1"],
       { stdout: "pipe", stderr: "pipe", timeout: 30_000 },
     );
@@ -1237,7 +1262,7 @@ await section("test262 runner: --isolation picks how each run gets its worker pr
     writeFileSync(join(suite, "harness", "assert.js"), "");
     writeFileSync(join(suite, "test", "built-ins", "pass.js"), "1;\n");
     const runner = (...args: string[]) => {
-      const proc = Bun.spawnSync([TEST262RUNNER, "--suite-dir", suite, ...args], { stdout: "pipe", stderr: "pipe", timeout: 30_000 });
+      const proc = spawnSync([TEST262RUNNER, "--suite-dir", suite, ...args], { stdout: "pipe", stderr: "pipe", timeout: 30_000 });
       return { code: proc.exitCode, stdout: proc.stdout.toString(), stderr: proc.stderr.toString() };
     };
     const expectError = (r: { code: number | null; stderr: string }, code: number, text: string, what: string) => {
@@ -1316,7 +1341,7 @@ await section("test262 runner: every run and its agents take UTC as the local zo
     const isolations = process.platform === "win32" ? ["process"] : ["fork", "process"];
     for (const isolation of isolations) {
       const out = join(tmp, `${isolation}.json`);
-      const proc = Bun.spawnSync([TEST262RUNNER, "--suite-dir", suite, "--jobs=1", `--isolation=${isolation}`, "--output", out], {
+      const proc = spawnSync([TEST262RUNNER, "--suite-dir", suite, "--jobs=1", `--isolation=${isolation}`, "--output", out], {
         stdout: "pipe", stderr: "pipe", timeout: 60_000, env: { ...process.env, TZ: "Europe/London" },
       });
       const report = JSON.parse(readFileSync(out, "utf8"));
@@ -1345,7 +1370,7 @@ await section("test262 runner: engine timeout is classified as TIMEOUT...", asyn
     const timeoutTest = join(tests, "timeout-loop.js");
     writeFileSync(timeoutTest, "while (true) {}\n");
     const timeoutOut = join(tmp, "timeout-result.json");
-    const timeoutProc = Bun.spawnSync(
+    const timeoutProc = spawnSync(
       [
         TEST262RUNNER,
         "--suite-dir", suite,
@@ -1369,7 +1394,7 @@ await section("test262 runner: engine timeout is classified as TIMEOUT...", asyn
     const thrownErrorTest = join(tests, "timeout-like-error.js");
     writeFileSync(thrownErrorTest, 'throw new Error("file timed out after 50ms");\n');
     const thrownErrorOut = join(tmp, "timeout-like-error-result.json");
-    const thrownErrorProc = Bun.spawnSync(
+    const thrownErrorProc = spawnSync(
       [
         TEST262RUNNER,
         "--suite-dir", suite,
@@ -1395,7 +1420,7 @@ await section("test262 runner: engine timeout is classified as TIMEOUT...", asyn
     const markerErrorTest = join(tests, "timeout-marker-error.js");
     writeFileSync(markerErrorTest, 'throw new Error("\\nGocciaTest262:Timeout:50");\n');
     const markerErrorOut = join(tmp, "timeout-marker-error-result.json");
-    const markerErrorProc = Bun.spawnSync(
+    const markerErrorProc = spawnSync(
       [
         TEST262RUNNER,
         "--suite-dir", suite,
@@ -1433,7 +1458,7 @@ await section("test262 runner: engine timeout is classified as TIMEOUT...", asyn
       "",
     ].join("\n"));
     const engineFaultOut = join(tmp, "engine-fault-result.json");
-    const engineFaultProc = Bun.spawnSync(
+    const engineFaultProc = spawnSync(
       [
         TEST262RUNNER,
         "--suite-dir", suite,
@@ -1593,7 +1618,7 @@ await section("test262 runner: a growable SharedArrayBuffer keeps one block whil
       "",
     ].join("\n"));
     const out = join(tmp, "sab-grow-agents.json");
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [
         TEST262RUNNER,
         "--suite-dir", suite,
@@ -1729,7 +1754,7 @@ await section("test262 runner: negative tests need the expected error in the exp
     for (const [file, lines] of cases) writeFileSync(join(tests, file), lines.join("\n") + "\n");
 
     const out = join(tmp, "negative.json");
-    Bun.spawnSync(
+    spawnSync(
       [
         TEST262RUNNER,
         "--suite-dir", suite,
@@ -1874,7 +1899,7 @@ await section("test262 runner: harness includes run as separate non-strict Scrip
     for (const [file, lines] of cases) writeFileSync(join(tests, file), lines.join("\n") + "\n");
 
     const out = join(tmp, "harness.json");
-    Bun.spawnSync(
+    spawnSync(
       [
         TEST262RUNNER,
         "--suite-dir", suite,
@@ -1953,7 +1978,7 @@ await section("test262 runner: frontmatter flags, inline or a block list, decide
     for (const [file, lines] of cases) writeFileSync(join(tests, file), lines.join("\n") + "\n");
 
     const out = join(tmp, "flags.json");
-    Bun.spawnSync(
+    spawnSync(
       [TEST262RUNNER, "--suite-dir", suite, "--categories", "staging", "--jobs=2", "--output", out],
       { stdout: "pipe", stderr: "pipe", timeout: 30_000 },
     );
@@ -2012,7 +2037,7 @@ await section("test262 comment: runs compare by file and mode, so a strict-only 
       { id: "language/b.js", mode: "non-strict", status: "PASS" },
       { id: "language/b.js", mode: "strict", status: "FAIL" },
     ], 4));
-    const comment = (results: string, base: string) => Bun.spawnSync(
+    const comment = (results: string, base: string) => spawnSync(
       ["bun", "scripts/run_test262_suite.ts", "--comment", results, base],
       { stdout: "pipe", stderr: "pipe", timeout: 10_000 },
     );
@@ -2076,7 +2101,7 @@ await section("test262 comment: a grading-contract change reports but does not b
     writeFileSync(baseline, JSON.stringify(report("PASS")));
     writeFileSync(sameContract, JSON.stringify(report("FAIL", 1)));
     writeFileSync(newContract, JSON.stringify(report("FAIL", 2)));
-    const comment = (results: string) => Bun.spawnSync(
+    const comment = (results: string) => spawnSync(
       ["bun", "scripts/run_test262_suite.ts", "--comment", results, baseline],
       { stdout: "pipe", stderr: "pipe", timeout: 10_000 },
     );
@@ -2128,7 +2153,7 @@ await section("test262 runner: deterministic shards merge into one complete repo
     for (let shard = 0; shard < 4; shard++) {
       const reportPath = join(tmp, `shard-${shard}.json`);
       shardReports.push(reportPath);
-      const proc = Bun.spawnSync(
+      const proc = spawnSync(
         [
           TEST262RUNNER,
           "--suite-dir", suite,
@@ -2181,7 +2206,7 @@ await section("test262 runner: deterministic shards merge into one complete repo
     const mergedPath = join(tmp, "merged.json");
     const profileSummaryPath = join(tmp, "profile-summary.json");
     const profileMarkdownPath = join(tmp, "profile-summary.md");
-    const mergeProc = Bun.spawnSync(
+    const mergeProc = spawnSync(
       [
         "bun",
         "scripts/run_test262_suite.ts",
@@ -2225,7 +2250,7 @@ await section("test262 runner: deterministic shards merge into one complete repo
       );
     }
 
-    const duplicateProc = Bun.spawnSync(
+    const duplicateProc = spawnSync(
       [
         "bun",
         "scripts/run_test262_suite.ts",
@@ -2258,7 +2283,7 @@ await section("test262 runner: deterministic shards merge into one complete repo
     duplicateRun.summary.expectedRuns.strict++;
     const duplicateRunPath = join(tmp, "duplicate-run.json");
     writeFileSync(duplicateRunPath, JSON.stringify(duplicateRun));
-    const duplicateRunProc = Bun.spawnSync(
+    const duplicateRunProc = spawnSync(
       [
         "bun",
         "scripts/run_test262_suite.ts",
@@ -2283,7 +2308,7 @@ await section("test262 runner: deterministic shards merge into one complete repo
       report.summary.totalRun = report.results.length;
       const path = join(tmp, `${name}.json`);
       writeFileSync(path, JSON.stringify(report));
-      return Bun.spawnSync(
+      return spawnSync(
         [
           "bun", "scripts/run_test262_suite.ts", "--merge-shards", "--output", join(tmp, `${name}-merged.json`),
           ...shardReports.map((shardPath, index) => index === duplicateShard ? path : shardPath),
@@ -2335,7 +2360,7 @@ await section("test262 runner: deterministic shards merge into one complete repo
       throw new Error(`test262 merge should reject an unknown mode: ${badModeProc.stderr.toString()}`);
     }
 
-    const missingProc = Bun.spawnSync(
+    const missingProc = spawnSync(
       [
         "bun",
         "scripts/run_test262_suite.ts",
@@ -2354,7 +2379,7 @@ await section("test262 runner: deterministic shards merge into one complete repo
       );
     }
 
-    const noneProc = Bun.spawnSync(
+    const noneProc = spawnSync(
       [
         "bun",
         "scripts/run_test262_suite.ts",
@@ -2380,7 +2405,7 @@ await section("test262 runner: deterministic shards merge into one complete repo
       return modePath;
     };
     const mergeWithFirst = (firstShard: string) =>
-      Bun.spawnSync(
+      spawnSync(
         [
           "bun",
           "scripts/run_test262_suite.ts",
@@ -2412,7 +2437,7 @@ await section("test262 runner: deterministic shards merge into one complete repo
 });
 
 await section("Test262 Runner: child realms expose host records...", async () => {
-  const proc = Bun.spawnSync([TEST262RUNNER, "--eval-host"], {
+  const proc = spawnSync([TEST262RUNNER, "--eval-host"], {
     stdin: new TextEncoder().encode([
       "const child = $262.createRealm();",
       "print(typeof child.evalScript);",
@@ -2452,7 +2477,7 @@ await section("Test262 Runner: child realms expose host records...", async () =>
 });
 
 await section("Test262 Runner: child realm globals expose host hooks...", async () => {
-  const proc = Bun.spawnSync([TEST262RUNNER, "--eval-host"], {
+  const proc = spawnSync([TEST262RUNNER, "--eval-host"], {
     stdin: new TextEncoder().encode([
       "const child = $262.createRealm();",
       "print(typeof child.global.$262);",
@@ -2477,7 +2502,7 @@ await section("Test262 Runner: child realm globals expose host hooks...", async 
 });
 
 await section("Test262 Runner: cross-realm weak constructors use the newTarget realm prototype...", async () => {
-  const proc = Bun.spawnSync([TEST262RUNNER, "--eval-host", "--compat-function"], {
+  const proc = spawnSync([TEST262RUNNER, "--eval-host", "--compat-function"], {
     stdin: new TextEncoder().encode([
       "const child = $262.createRealm();",
       "child.evalScript('function NewTarget() {} NewTarget.prototype = null; globalThis.NewTarget = NewTarget;');",
@@ -2503,7 +2528,7 @@ await section("Test262 Runner: cross-realm weak constructors use the newTarget r
 // Nothing may be called between the two, because calling one of the caller's
 // own built-ins would put the caller's realm back by itself.
 await section("Test262 Runner: calling another realm's built-in returns to the caller's realm...", async () => {
-  const proc = Bun.spawnSync([TEST262RUNNER, "--eval-host"], {
+  const proc = spawnSync([TEST262RUNNER, "--eval-host"], {
     stdin: new TextEncoder().encode([
       "const child = $262.createRealm();",
       "const childAbs = child.global.Math.abs;",
@@ -2529,7 +2554,7 @@ await section("Test262 Runner: calling another realm's built-in returns to the c
 // the bytecode compiler does not read a let binding or a parameter straight
 // from its register.
 await section("Test262 Runner: operands see writes made by functions that direct eval created...", async () => {
-  const proc = Bun.spawnSync(
+  const proc = spawnSync(
     [TEST262RUNNER, "--eval-host", "--compat-function", "--compat-var", "--compat-traditional-for-loop"],
     {
       stdin: new TextEncoder().encode([
@@ -2562,7 +2587,7 @@ await section("Test262 Runner: operands see writes made by functions that direct
 });
 
 await section("Test262 Runner: bytecode eval is direct eval...", async () => {
-  const proc = Bun.spawnSync([TEST262RUNNER, "--eval-host"], {
+  const proc = spawnSync([TEST262RUNNER, "--eval-host"], {
     stdin: new TextEncoder().encode([
       "{",
       "  let x = 41;",
@@ -2601,7 +2626,7 @@ await section("Test262 Runner: bytecode eval is direct eval...", async () => {
 // vm.runInThisContext, ShadowRealm under --experimental-shadow-realm) was run
 // as a cross-check only and agrees with every value.
 const runEvalHostProbe = (lines: string[]) =>
-  Bun.spawnSync([TEST262RUNNER, "--eval-host"], {
+  spawnSync([TEST262RUNNER, "--eval-host"], {
     stdin: new TextEncoder().encode([...lines, ""].join("\n")),
     stdout: "pipe",
     stderr: "pipe",
@@ -2724,7 +2749,7 @@ await section("Test262 Runner: a directive-free indirect eval is non-strict in a
       "",
     ].join("\n"));
     const out = join(tmp, "sloppy.json");
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [
         TEST262RUNNER,
         "--suite-dir", suite,
@@ -2784,7 +2809,7 @@ await section("Test262 Runner: an indirect eval in a module body leaves the modu
       "",
     ].join("\n"));
     // The probe imports from the temporary directory, so it runs there.
-    const proc = Bun.spawnSync([resolve(TEST262RUNNER), "--eval-host"], {
+    const proc = spawnSync([resolve(TEST262RUNNER), "--eval-host"], {
       cwd: tmp,
       stdin: new TextEncoder().encode('import { thisType } from "./mod.js";\nprint(thisType);\n'),
       stdout: "pipe",
@@ -2830,7 +2855,7 @@ await section("Test262 Runner: ShadowRealm evaluate maps early errors to SyntaxE
 });
 
 await section("Test262 Runner: rejected eval source preserves primitive singletons...", async () => {
-  const proc = Bun.spawnSync([
+  const proc = spawnSync([
     TEST262RUNNER,
     "--eval-host",
     "--compat-function",
@@ -2859,7 +2884,7 @@ await section("Test262 Runner: rejected eval source preserves primitive singleto
 });
 
 await section("Test262 Runner: bytecode eval keeps sloppy var declarations in the caller environment...", async () => {
-  const proc = Bun.spawnSync([
+  const proc = spawnSync([
     TEST262RUNNER,
     "--eval-host",
     "--compat-var",
@@ -2909,7 +2934,7 @@ await section("Test262 Runner: bytecode eval keeps sloppy var declarations in th
 });
 
 await section("Test262 Runner: bytecode eval exposes later sloppy vars to existing closures...", async () => {
-  const proc = Bun.spawnSync([
+  const proc = spawnSync([
     TEST262RUNNER,
     "--eval-host",
     "--compat-var",
@@ -2943,7 +2968,7 @@ await section("Test262 Runner: bytecode eval exposes later sloppy vars to existi
 });
 
 await section("Test262 Runner: bytecode eval var declarations shadow outer upvalues...", async () => {
-  const proc = Bun.spawnSync([
+  const proc = spawnSync([
     TEST262RUNNER,
     "--eval-host",
     "--compat-var",
@@ -3080,7 +3105,7 @@ await section("Test262 Runner: eval var declarations conflict only with the call
     "strictSourceBesideOwnConst 5,16",
     "strictCallerBesideOwnConst 5,16",
   ].join("\n");
-  const proc = Bun.spawnSync([
+  const proc = spawnSync([
     TEST262RUNNER,
     "--eval-host",
     "--compat-var",
@@ -3101,7 +3126,7 @@ await section("Test262 Runner: eval var declarations conflict only with the call
 // Node.js gives, ES2026 §19.2.1.1 PerformEval and §19.2.1.3
 // EvalDeclarationInstantiation (#872, ADR 0134 Phase 0).
 function expectEvalHostProbe(label: string, lines: string[], expected: string[]) {
-  const proc = Bun.spawnSync([TEST262RUNNER, "--eval-host"], {
+  const proc = spawnSync([TEST262RUNNER, "--eval-host"], {
     stdin: new TextEncoder().encode([...lines, ""].join("\n")),
     stdout: "pipe",
     stderr: "pipe",
@@ -3731,7 +3756,7 @@ await section("Test262 Runner: eval code's blocks reject redeclared names...", a
 });
 
 await section("Test262 Runner: bytecode eval keeps nested variable environments isolated...", async () => {
-  const proc = Bun.spawnSync([
+  const proc = spawnSync([
     TEST262RUNNER,
     "--eval-host",
     "--compat-var",
@@ -3761,7 +3786,7 @@ await section("Test262 Runner: bytecode eval keeps nested variable environments 
 });
 
 await section("Test262 Runner: bytecode eval preserves lexical upvalue precedence...", async () => {
-  const proc = Bun.spawnSync([
+  const proc = spawnSync([
     TEST262RUNNER,
     "--eval-host",
     "--compat-var",
@@ -3808,7 +3833,7 @@ await section("Test262 Runner: bytecode eval preserves lexical upvalue precedenc
 });
 
 await section("Test262 Runner: bytecode assignment retains its resolved eval environment reference...", async () => {
-  const proc = Bun.spawnSync([
+  const proc = spawnSync([
     TEST262RUNNER,
     "--eval-host",
     "--compat-var",
@@ -3887,7 +3912,7 @@ await section("Test262 Runner: generator parameter eval uses the parameter var e
     "inside,inside,outside",
     "inside,inside,outside",
   ].join("\n");
-  const proc = Bun.spawnSync([
+  const proc = spawnSync([
     TEST262RUNNER,
     "--eval-host",
     "--compat-var",
@@ -3917,7 +3942,7 @@ await section("Test262 Runner: Annex B eval preserves with-object properties..."
     "checkAnnexBEval();",
     "",
   ].join("\n");
-  const proc = Bun.spawnSync([
+  const proc = spawnSync([
     TEST262RUNNER,
     "--eval-host",
     "--compat-var",
@@ -3991,7 +4016,7 @@ await section("Test262 Runner: eval found on a with object is a direct eval...",
     "varDeclaration made:false:false",
     "thisValue true:false",
   ].join("\n");
-  const proc = Bun.spawnSync([
+  const proc = spawnSync([
     TEST262RUNNER,
     "--eval-host",
     "--compat-var",
@@ -4043,7 +4068,7 @@ await section("Test262 Runner: direct eval recognises the realm's eval, not the 
     "replacedGlobal replaced",
     "afterDelete local",
   ].join("\n");
-  const proc = Bun.spawnSync([
+  const proc = spawnSync([
     TEST262RUNNER,
     "--eval-host",
     "--compat-var",
@@ -4086,7 +4111,7 @@ await section("Test262 Runner: eval in a finally block run by return or break re
     "inner,outer,undefined",
     "inner,outer,undefined",
   ].join("\n");
-  const proc = Bun.spawnSync([TEST262RUNNER, "--eval-host"], {
+  const proc = spawnSync([TEST262RUNNER, "--eval-host"], {
     stdin: new TextEncoder().encode(source),
     stdout: "pipe",
     stderr: "pipe",
@@ -4107,7 +4132,7 @@ await section("Test262 Runner: eval reports strict delete identifier as SyntaxEr
     "}",
     "",
   ].join("\n");
-  const proc = Bun.spawnSync([TEST262RUNNER, "--eval-host"], {
+  const proc = spawnSync([TEST262RUNNER, "--eval-host"], {
     stdin: new TextEncoder().encode(source),
     stdout: "pipe",
     stderr: "pipe",
@@ -4146,7 +4171,7 @@ await section("Test262 Runner: eval validates destructuring pattern early errors
     "SyntaxError",
     "SyntaxError",
   ].join("\n");
-  const proc = Bun.spawnSync([TEST262RUNNER, "--eval-host"], {
+  const proc = spawnSync([TEST262RUNNER, "--eval-host"], {
     stdin: new TextEncoder().encode(source),
     stdout: "pipe",
     stderr: "pipe",
@@ -4221,7 +4246,7 @@ await section("Test262 Runner: eval rejects arguments in class field initializer
     "static-arrow:SyntaxError",
     "false",
   ].join("\n");
-  const proc = Bun.spawnSync([TEST262RUNNER, "--eval-host"], {
+  const proc = spawnSync([TEST262RUNNER, "--eval-host"], {
     stdin: new TextEncoder().encode(source),
     stdout: "pipe",
     stderr: "pipe",
@@ -4252,7 +4277,7 @@ await section("Test262 Runner: eval rejects arguments in generator method defaul
     "generator:SyntaxError",
     "async-generator:SyntaxError",
   ].join("\n");
-  const proc = Bun.spawnSync([TEST262RUNNER, "--eval-host", "--compat-var", "--compat-non-strict-mode"], {
+  const proc = spawnSync([TEST262RUNNER, "--eval-host", "--compat-var", "--compat-non-strict-mode"], {
     stdin: new TextEncoder().encode(source),
     stdout: "pipe",
     stderr: "pipe",
@@ -4331,7 +4356,7 @@ await section("Test262 Runner: a decorator's replacement method does not let eva
     "kept getter: base-proto",
     "wrapped method: wrapped base-proto",
   ].join("\n");
-  const proc = Bun.spawnSync([TEST262RUNNER, "--eval-host", "--compat-function"], {
+  const proc = spawnSync([TEST262RUNNER, "--eval-host", "--compat-function"], {
     stdin: new TextEncoder().encode(source),
     stdout: "pipe",
     stderr: "pipe",
@@ -4360,7 +4385,7 @@ await section("Test262 Runner: eval super permissions stop at ordinary function 
     "print(new Derived().method());",
     "",
   ].join("\n");
-  const proc = Bun.spawnSync([TEST262RUNNER, "--eval-host", "--compat-function", "--compat-non-strict-mode"], {
+  const proc = spawnSync([TEST262RUNNER, "--eval-host", "--compat-function", "--compat-non-strict-mode"], {
     stdin: new TextEncoder().encode(source),
     stdout: "pipe",
     stderr: "pipe",
@@ -4473,7 +4498,7 @@ await section("Test262 Runner: assigning a function to a property does not let e
     { label: "strict large-pool", source: largePoolSource("'use strict';"), expected: largePoolExpected, flags: [] },
     { label: "sloppy large-pool", source: largePoolSource(""), expected: largePoolExpected, flags: ["--compat-non-strict-mode"] },
   ]) {
-    const proc = Bun.spawnSync([TEST262RUNNER, "--eval-host", ...probe.flags], {
+    const proc = spawnSync([TEST262RUNNER, "--eval-host", ...probe.flags], {
       stdin: new TextEncoder().encode(probe.source),
       stdout: "pipe",
       stderr: "pipe",
@@ -4532,7 +4557,7 @@ await section("Test262 Runner: bytecode static field initializers are methods fo
     "new.target: undefined",
     "eval var does not leak: undefined 1",
   ].join("\n");
-  const proc = Bun.spawnSync([TEST262RUNNER, "--eval-host", "--compat-function"], {
+  const proc = spawnSync([TEST262RUNNER, "--eval-host", "--compat-function"], {
     stdin: new TextEncoder().encode(source),
     stdout: "pipe",
     stderr: "pipe",
@@ -4567,7 +4592,7 @@ await section("Test262 Runner: bytecode static field initializers are methods fo
     "field before the padding: SyntaxError",
     "field after the padding: SyntaxError",
   ].join("\n");
-  const classReceiver = Bun.spawnSync([TEST262RUNNER, "--eval-host", "--compat-function"], {
+  const classReceiver = spawnSync([TEST262RUNNER, "--eval-host", "--compat-function"], {
     stdin: new TextEncoder().encode(classReceiverSource),
     stdout: "pipe",
     stderr: "pipe",
@@ -4583,7 +4608,7 @@ await section("Test262 Runner: bytecode static field initializers are methods fo
     ["yield", "const o = { *g() { class C { static x = yield 1; } return C.x; } };\n"],
     ["await", "const run = async () => { class C { static x = await Promise.resolve(2); } return C.x; };\n"],
   ] as const) {
-    const suspending = Bun.spawnSync([TEST262RUNNER, "--eval-host"], {
+    const suspending = spawnSync([TEST262RUNNER, "--eval-host"], {
       stdin: new TextEncoder().encode(suspendingSource),
       stdout: "pipe",
       stderr: "pipe",
@@ -4595,7 +4620,7 @@ await section("Test262 Runner: bytecode static field initializers are methods fo
 });
 
 await section("Test262 Runner: bytecode eval inherits arrow lexical super and new.target...", async () => {
-  const proc = Bun.spawnSync([TEST262RUNNER, "--eval-host"], {
+  const proc = spawnSync([TEST262RUNNER, "--eval-host"], {
     stdin: new TextEncoder().encode([
       "class Base {",
       "  constructor() { this.x = 1; }",
@@ -4627,7 +4652,7 @@ await section("Test262 Runner: bytecode eval inherits arrow lexical super and ne
 });
 
 await section("Test262 Runner: bytecode direct eval creates top-level sloppy var...", async () => {
-  const proc = Bun.spawnSync([
+  const proc = spawnSync([
     TEST262RUNNER,
     "--eval-host",
     "--compat-var",
@@ -4651,7 +4676,7 @@ await section("Test262 Runner: bytecode direct eval creates top-level sloppy var
 });
 
 await section("Test262 Runner: bytecode module direct eval keeps module this binding...", async () => {
-  const proc = Bun.spawnSync([
+  const proc = spawnSync([
     TEST262RUNNER,
     "--eval-host",
     "--source-type=module",
@@ -4672,7 +4697,7 @@ await section("Test262 Runner: bytecode module direct eval keeps module this bin
 });
 
 await section("Bare Loader: --help omits the removed --mode and Test262 machinery...", async () => {
-  const proc = Bun.spawnSync([BARE, "--help"], {
+  const proc = spawnSync([BARE, "--help"], {
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -4687,7 +4712,7 @@ await section("Bare Loader: --help omits the removed --mode and Test262 machiner
 // -- --print --------------------------------------------------------------------
 
 await section("Bare Loader: silent by default (no script result printed)...", async () => {
-  const proc = Bun.spawnSync([BARE], {
+  const proc = spawnSync([BARE], {
     stdin: new TextEncoder().encode("const r = 'this contains the word error'; r;\n"),
     stdout: "pipe",
     stderr: "pipe",
@@ -4698,7 +4723,7 @@ await section("Bare Loader: silent by default (no script result printed)...", as
 });
 
 await section("Bare Loader: --print emits bare value...", async () => {
-  const proc = Bun.spawnSync([BARE, "--print"], {
+  const proc = spawnSync([BARE, "--print"], {
     stdin: new TextEncoder().encode("const r = 'this contains the word error'; r;\n"),
     stdout: "pipe",
     stderr: "pipe",
@@ -4709,7 +4734,7 @@ await section("Bare Loader: --print emits bare value...", async () => {
 });
 
 await section("Bare Loader: --print emits 'undefined' (matches node -p)...", async () => {
-  const proc = Bun.spawnSync([BARE, "--print"], {
+  const proc = spawnSync([BARE, "--print"], {
     stdin: new TextEncoder().encode("undefined;\n"),
     stdout: "pipe",
     stderr: "pipe",
@@ -4720,7 +4745,7 @@ await section("Bare Loader: --print emits 'undefined' (matches node -p)...", asy
 });
 
 await section("Bare Loader: print() output independent of --print flag...", async () => {
-  const proc = Bun.spawnSync([BARE], {
+  const proc = spawnSync([BARE], {
     stdin: new TextEncoder().encode("print('explicit'); 'last value';\n"),
     stdout: "pipe",
     stderr: "pipe",
@@ -4731,7 +4756,7 @@ await section("Bare Loader: print() output independent of --print flag...", asyn
 });
 
 await section("Bare Loader: --help documents --print...", async () => {
-  const proc = Bun.spawnSync([BARE, "--help"], {
+  const proc = spawnSync([BARE, "--help"], {
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -4746,7 +4771,7 @@ await section("Bare Loader: --help documents --print...", async () => {
 // closures with dangling template pointers (Range check error on FCode access).
 
 await section("Bare Loader: Promise.then drain...", async () => {
-  const proc = Bun.spawnSync([BARE], {
+  const proc = spawnSync([BARE], {
     stdin: new TextEncoder().encode('Promise.resolve(42).then(v => print("then-" + v));\n'),
     stdout: "pipe",
     stderr: "pipe",
@@ -4759,7 +4784,7 @@ await section("Bare Loader: Promise.then drain...", async () => {
 // -- Promise.then microtask drain (Loader) --------------------------------------
 
 await section("Loader: Promise.then drain...", async () => {
-  const proc = Bun.spawnSync([RUNNER], {
+  const proc = spawnSync([RUNNER], {
     stdin: new TextEncoder().encode('Promise.resolve(42).then(v => console.log("then-" + v));\n'),
     stdout: "pipe",
     stderr: "pipe",
@@ -4773,7 +4798,7 @@ await section("Loader: --audit-log records capability decisions with source loca
   const tmp = makeTmp();
   try {
     const audit = join(tmp, "capabilities.jsonl");
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [
         RUNNER,
         "--allow-ffi",
@@ -4821,7 +4846,7 @@ await section("Loader: --audit-log records capability decisions with source loca
     });
 
     const allowAudit = join(tmp, "function-allow.jsonl");
-    const allow = Bun.spawnSync(
+    const allow = spawnSync(
       [
         RUNNER,
         "--unsafe-function-constructor",
@@ -4867,7 +4892,7 @@ await section("Loader: a capability decision keeps its call site across a nested
     );
     mkdirSync(join(tmp, "allowed"));
     const audit = join(tmp, "nested-call-site.jsonl");
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [
         RUNNER,
         script,
@@ -4908,7 +4933,7 @@ await section("Loader: a capability decision keeps its call site across a nested
 await section("Loader: --audit-log fails closed when the output cannot be opened...", async () => {
   const tmp = makeTmp();
   try {
-    const proc = Bun.spawnSync([RUNNER, `--audit-log=${tmp}`], {
+    const proc = spawnSync([RUNNER, `--audit-log=${tmp}`], {
       stdin: new TextEncoder().encode("1;\n"),
       stdout: "pipe",
       stderr: "pipe",
@@ -4925,7 +4950,7 @@ await section("Loader: --log and --audit-log reject the same output path...", as
   try {
     const shared = join(tmp, "combined.log");
     const alias = `${tmp}/./combined.log`;
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [RUNNER, `--log=${shared}`, `--audit-log=${alias}`],
       {
         stdin: new TextEncoder().encode('console.log("hello");\n'),
@@ -5188,7 +5213,7 @@ await section("Loader: --host-environment errors withhold provider source...", a
       ["Map.prototype.get = null;", "Math.random();", ""].join("\n"),
     );
 
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [
         RUNNER,
         guestPath,
@@ -5378,7 +5403,7 @@ await section("Loader: ShadowRealm.importValue inherits the host module aliases.
     );
     // importValue's specifier is computed, so the module-graph exemption does
     // not cover it; the aliased file needs its own read grant.
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [
         RUNNER,
         entry,
@@ -5418,7 +5443,7 @@ await section("Loader: relative aliases use the invocation or config directory..
     );
     writeFileSync(join(project, "src", "value.js"), 'export const value = "project-root";\n');
 
-    const cliProc = Bun.spawnSync(
+    const cliProc = spawnSync(
       [
         loader,
         "api-tests/alias.test.js",
@@ -5456,7 +5481,7 @@ await section("Loader: relative aliases use the invocation or config directory..
         permissions: { "allow-read": ["./src"] },
       }),
     );
-    const configProc = Bun.spawnSync(
+    const configProc = spawnSync(
       [loader, "-P", "project/api-tests/alias.test.js"],
       { cwd: tmp, stdout: "pipe", stderr: "pipe" },
     );
@@ -5484,7 +5509,7 @@ await section("Loader: --globals file...", async () => {
   }
 });
 
-await section("Loader: raw U+FFFE, U+FFFF and accented text survive any process code page...", async () => {
+await section("Loader: raw U+FFFE, U+FFFF and accented text survive any locale...", async () => {
   const tmp = makeTmp();
   try {
     // raw UTF-8 bytes, not escapes: e-acute and u-umlaut, then U+FFFF (EF BF BF) and U+FFFE (EF BF BE)
@@ -5504,6 +5529,368 @@ await section("Loader: raw U+FFFE, U+FFFF and accented text survive any process 
       if (fromStdin.json.files?.[0]?.result !== expected)
         throw new Error(`stdin source ${label} should give ${expected}, got ${fromStdin.json.files?.[0]?.result}`);
     }
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Loader: --global, --module, --hide-paths, snapshots and LC_ALL=C preserve U+FFFE and U+FFFF...", async () => {
+  const tmp = makeTmp();
+  try {
+    const ffff = String.fromCharCode(0xffff);
+    const fffe = String.fromCharCode(0xfffe);
+    const codes = (expr: string) =>
+      `(() => { const v = ${expr}; return Array.from({ length: v.length }, (_, i) => v.charCodeAt(i)).join(); })()`;
+
+    // --global preserves U+FFFF, U+FFFE, accented, and astral text
+    for (const [label, value, expected] of [
+      ["U+FFFF", ffff, "65535"],
+      ["U+FFFE", fffe, "65534"],
+      ["accented", "\u00e9", "233"],
+      ["astral", "\u{1F600}", "55357,56832"],
+    ] as const) {
+      const res = runLoaderJson(`${codes("g")};\n`, ["--global", `g=${value}`]);
+      if (res.json.files?.[0]?.result !== expected)
+        throw new Error(`--global ${label} should give ${expected}, got ${res.json.files?.[0]?.result}`);
+    }
+
+    // --module preserves U+FFFF and U+FFFE in inline module text
+    {
+      const entry = join(tmp, "inline-mod-entry.mjs");
+      writeFileSync(entry, `import { s } from "m";\nconsole.log(${codes("s")});\n`);
+      const res = spawnSync([RUNNER, "--module", `m=export const s = "${ffff}${fffe}";`, entry], {
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      if (res.exitCode !== 0 || !res.stdout.toString().includes("65535,65534"))
+        throw new Error(`--module should preserve U+FFFF/U+FFFE, got exit=${res.exitCode} stdout=${res.stdout.toString()} stderr=${res.stderr.toString()}`);
+    }
+
+    // --hide-paths keeps U+FFFF and U+FFFE in PermissionDenied messages and ShownHostPath suggestions
+    {
+      const entry = join(tmp, "hide-paths-entry.mjs");
+      writeFileSync(
+        entry,
+        `let msg = "";\ntry { await import("/outside/\\uFFFF-\\uFFFE.js"); } catch (e) { msg = e.message; }\nconsole.log(msg.includes("\\uFFFF-\\uFFFE") ? "ok" : "bad:" + msg);\n`,
+      );
+      const res = spawnSync([RUNNER, "--hide-paths", entry], { stdout: "pipe", stderr: "pipe" });
+      if (res.exitCode !== 0 || !res.stdout.toString().includes("ok"))
+        throw new Error(`--hide-paths should preserve U+FFFF/U+FFFE, got exit=${res.exitCode} stdout=${res.stdout.toString()} stderr=${res.stderr.toString()}`);
+
+      const unhandled = join(tmp, "hide-paths-suggestion.mjs");
+      writeFileSync(unhandled, `await import("/outside/\\uFFFF-\\uFFFE.js");\n`);
+      const sug = spawnSync([RUNNER, "--hide-paths", unhandled], { stdout: "pipe", stderr: "pipe" });
+      const sugOut = sug.stdout.toString("utf8") + sug.stderr.toString("utf8");
+      const sugLine = sugOut.split("\n").find((line) => line.includes("Suggestion:")) ?? "";
+      if (sug.exitCode === 0 || !sugLine.includes(`<external>/${ffff}-${fffe}.js`))
+        throw new Error(`--hide-paths Suggestion should preserve U+FFFF/U+FFFE via ShownHostPath, got exit=${sug.exitCode} output=${sugOut}`);
+    }
+
+    // Static missing import keeps U+FFFF and U+FFFE in the "Resolved to:" candidate path
+    {
+      const missingEntry = join(tmp, "missing-static.mjs");
+      writeFileSync(missingEntry, `import "./missing-\\uFFFF-\\uFFFE.js";\n`);
+      const res = spawnSync([RUNNER, missingEntry], { stdout: "pipe", stderr: "pipe" });
+      const combined = res.stdout.toString("utf8") + res.stderr.toString("utf8");
+      const resolvedLine = combined.split("\n").find((line) => line.includes("Resolved to:")) ?? "";
+      if (res.exitCode === 0 || !resolvedLine.includes(`missing-${ffff}-${fffe}.js`))
+        throw new Error(`Resolved to: should preserve U+FFFF/U+FFFE, got exit=${res.exitCode} output=${combined}`);
+    }
+
+    // GocciaTestRunner snapshot mismatch and obsolete snapshot messages preserve U+FFFF and U+FFFE
+    {
+      const snapTest = join(tmp, "snap-nonchars.test.js");
+      writeFileSync(snapTest, `test("snap", () => { expect("\\uFFFF\\uFFFE").toMatchInlineSnapshot(\`"a"\`); });\n`);
+      const res = spawnSync([TESTRUNNER, "--no-progress", snapTest], { stdout: "pipe", stderr: "pipe" });
+      const combined = res.stdout.toString("utf8") + res.stderr.toString("utf8");
+      if (res.exitCode === 0 || !combined.includes(`Received: "${ffff}${fffe}"`))
+        throw new Error(`snapshot mismatch should preserve U+FFFF/U+FFFE, got exit=${res.exitCode} output=${combined}`);
+
+      const obsDir = join(tmp, "snap-obs");
+      mkdirSync(join(obsDir, "__snapshots__"), { recursive: true });
+      const obsTest = join(obsDir, "obs.test.js");
+      writeFileSync(obsTest, `test("keep", () => { expect(1).toBe(1); });\n`);
+      writeFileSync(
+        join(obsDir, "__snapshots__", "obs.test.js.snap"),
+        `// Goccia Snapshot v1\n\nexports[\`obsolete ${ffff}${fffe} 1\`] = \`"x"\`;\n`,
+      );
+      const obsRes = spawnSync([TESTRUNNER, "--no-progress", obsTest], {
+        stdout: "pipe",
+        stderr: "pipe",
+        env: { ...process.env, CI: "true" },
+      });
+      const obsOut = obsRes.stdout.toString("utf8") + obsRes.stderr.toString("utf8");
+      if (obsRes.exitCode === 0 || !obsOut.includes(`Obsolete snapshot: obsolete ${ffff}${fffe} 1`))
+        throw new Error(`obsolete snapshot error should preserve U+FFFF/U+FFFE, got exit=${obsRes.exitCode} output=${obsOut}`);
+
+      // Snapshots holding lone surrogates in value, test name, or inline snapshot must pass on the second run
+      for (const [label, src] of [
+        ["snapshot value holding a lone surrogate", 'test("s", () => { expect("a\\uD800b").toMatchSnapshot(); });\n'],
+        ["snapshot test name holding a lone surrogate", 'test("s\\uD800n", () => { expect("ok").toMatchSnapshot(); });\n'],
+        ["inline snapshot value holding a lone surrogate", 'test("s", () => { expect("a\\uD800b").toMatchInlineSnapshot(); });\n'],
+      ] as const) {
+        const snapDir = join(tmp, `snap-surr-${label.replace(/[^a-z0-9]+/gi, "-")}`);
+        mkdirSync(snapDir, { recursive: true });
+        const snapFile = join(snapDir, "surr.test.js");
+        writeFileSync(snapFile, src);
+        // --update-snapshots writes the snapshot in CI too, where a missing one otherwise fails the first run
+        const run1 = spawnSync([resolve(TESTRUNNER), "--no-progress", "--update-snapshots", snapFile], {
+          cwd: snapDir,
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        if (run1.exitCode !== 0)
+          throw new Error(`${label} failed on first run: exit=${run1.exitCode} out=${run1.stdout.toString("utf8")}${run1.stderr.toString("utf8")}`);
+        const run2 = spawnSync([resolve(TESTRUNNER), "--no-progress", snapFile], {
+          cwd: snapDir,
+          stdout: "pipe",
+          stderr: "pipe",
+          env: { ...process.env, CI: "true" },
+        });
+        if (run2.exitCode !== 0)
+          throw new Error(`${label} failed on second run: exit=${run2.exitCode} out=${run2.stdout.toString("utf8")}${run2.stderr.toString("utf8")}`);
+      }
+    }
+
+    // Bare module resolver CommonJS refusal preserves U+FFFF, U+FFFE, and accented text
+    {
+      const cjsSrc =
+        'import("./mod\\u00e9\\ufffe\\uffff.cjs").then(\n' +
+        '  () => print("UNEXPECTED_OK"),\n' +
+        '  (e) => print(e.message.includes("./mod\\u00e9\\ufffe\\uffff.cjs") ? "CJS_OK" : "CJS_BAD:" + e.message)\n' +
+        ');\n';
+      const cjsRes = spawnSync([TEST262RUNNER, "--eval-host"], {
+        stdin: new TextEncoder().encode(cjsSrc),
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const cjsOut = cjsRes.stdout.toString("utf8") + cjsRes.stderr.toString("utf8");
+      if (cjsRes.exitCode !== 0 || !cjsOut.includes("CJS_OK"))
+        throw new Error(`CommonJS refusal should preserve U+FFFF/U+FFFE/accented text, got exit=${cjsRes.exitCode} output=${cjsOut}`);
+    }
+
+    // Function.prototype.toString, new Function, call-site TypeError, and Intl preserve U+FFFF, U+FFFE and accented text under LC_ALL=C
+    const envs: (Record<string, string | undefined> | undefined)[] =
+      process.platform === "win32" ? [undefined] : [undefined, { ...process.env, LC_ALL: "C" }];
+    const program = [
+      `const fn = () => "${ffff}${fffe}\u00e9";`,
+      `const src = fn.toString();`,
+      `let dyn = ""; try { dyn = new Function('return "\\uFFFF\\uFFFE\\u00e9"')(); } catch (e) { dyn = "THREW:" + e.message; }`,
+      `let callMsg = ""; try { ({})["${ffff}${fffe}\u00e9"](); } catch (e) { callMsg = e.message; }`,
+      `const lf = new Intl.ListFormat("en").format(["\\uFFFF", "\\uFFFE", "\\u00e9"]);`,
+      `const nf = new Intl.NumberFormat("fr-FR").format(1234.5);`,
+      `const nfGara = new Intl.NumberFormat("fr-FR", { numberingSystem: "gara" }).format(1234.5);`,
+      `const up = "a\\uFFFF\\uFFFE\\u00e9".toLocaleUpperCase("en");`,
+      `const checks = [`,
+      `  ["Function.prototype.toString", src.includes("${ffff}${fffe}\u00e9")],`,
+      `  ["new Function", dyn === "${ffff}${fffe}\u00e9"],`,
+      `  ["call-site TypeError", callMsg.includes("${ffff}${fffe}\u00e9")],`,
+      `  ["Intl.ListFormat", lf.includes("${ffff}") && lf.includes("${fffe}") && lf.includes("\u00e9")],`,
+      `  ["Intl.NumberFormat", nf.includes("\\u202f")],`,
+      `  ["Intl.NumberFormat numberingSystem MapDigits", nfGara === "\\u{10D41}\\u202f\\u{10D42}\\u{10D43}\\u{10D44},\\u{10D45}"],`,
+      `  ["String.prototype.toLocaleUpperCase", up === "A${ffff}${fffe}\u00c9"],`,
+      `];`,
+      `const failed = checks.filter(([, ok]) => !ok).map(([name]) => name);`,
+      `failed.length === 0 ? "ok" : "failed: " + failed.join(", ");`,
+    ].join("\n");
+    for (const env of envs) {
+      const label = env ? "under LC_ALL=C" : "by default";
+      const res = runLoaderJson(program, ["--unsafe-function-constructor"], { env });
+      if (res.json.files?.[0]?.result !== "ok")
+        throw new Error(`engine text ${label} failed checks: ${res.json.files?.[0]?.result}`);
+    }
+
+    // Lone surrogates in import specifiers and config module manifests must not get around read permissions under an ASCII locale
+    if (process.platform !== "win32") {
+      const cEnv = { ...process.env, LC_ALL: "C" };
+      const permRoot = join(tmp, "surrogate-read-perms");
+      const proj = join(permRoot, "proj");
+      const outside = join(permRoot, "outside");
+      mkdirSync(proj, { recursive: true });
+      mkdirSync(outside, { recursive: true });
+      writeFileSync(join(proj, "mod-e.js"), "export const v = 7;\n");
+      writeFileSync(join(outside, "mod-e.js"), "export const v = 99;\n");
+      writeFileSync(join(proj, "man-e.json"), JSON.stringify({ "virt:a": { content: "export const v = 7;" } }));
+      writeFileSync(join(outside, "man-e.json"), JSON.stringify({ "virt:a": { content: "export const v = 99;" } }));
+      writeFileSync(join(proj, "man-e.js"), 'export default { "virt:a": { content: "export const v = 7;" } };\n');
+      writeFileSync(join(outside, "man-e.js"), 'export default { "virt:a": { content: "export const v = 99;" } };\n');
+
+      const denyStatic = join(proj, "deny-static.mjs");
+      writeFileSync(denyStatic, 'import { v } from "./mod-\\uD800e.js";\nconsole.log("read " + v);\n');
+      const outsideStatic = join(proj, "outside-static.mjs");
+      writeFileSync(outsideStatic, 'import { v } from "./.\\uD800./outside/mod-e.js";\nconsole.log("outside " + v);\n');
+      const denyDynLit = join(proj, "deny-dyn-lit.mjs");
+      writeFileSync(denyDynLit, 'import("./mod-\\uD800e.js").then(m => console.log("read " + m.v));\n');
+      const outsideDynLit = join(proj, "outside-dyn-lit.mjs");
+      writeFileSync(outsideDynLit, 'import("./.\\uD800./outside/mod-e.js").then(m => console.log("outside " + m.v));\n');
+      const denyDynComp = join(proj, "deny-dyn-comp.mjs");
+      writeFileSync(denyDynComp, 'const p = "./mod-\\uD800e.js";\nimport(p).then(m => console.log("read " + m.v));\n');
+
+      for (const [desc, args, cwd] of [
+        [
+          "a lone surrogate in an import specifier does not get around a read deny under an ASCII locale",
+          [denyStatic, "--allow-read=.", "--deny-read=./mod-e.js"],
+          proj,
+        ],
+        [
+          "a lone surrogate in an import specifier does not escape the project root under an ASCII locale",
+          [outsideStatic],
+          proj,
+        ],
+        [
+          "a lone surrogate in a literal dynamic import() does not get around a read deny under an ASCII locale",
+          [denyDynLit, "--allow-read=.", "--deny-read=./mod-e.js"],
+          proj,
+        ],
+        [
+          "a lone surrogate in a literal dynamic import() does not escape the project root under an ASCII locale",
+          [outsideDynLit],
+          proj,
+        ],
+        [
+          "a lone surrogate in a computed dynamic import() does not get around a read deny under an ASCII locale",
+          [denyDynComp, "--allow-read=.", "--deny-read=./mod-e.js"],
+          proj,
+        ],
+      ] as const) {
+        const res = spawnSync([resolve(RUNNER), ...args], { cwd, env: cEnv, stdout: "pipe", stderr: "pipe" });
+        const combined = res.stdout.toString("utf8") + res.stderr.toString("utf8");
+        if (res.exitCode === 0 || !combined.includes("PermissionDenied"))
+          throw new Error(`${desc}: expected PermissionDenied, got exit=${res.exitCode} output=${combined}`);
+      }
+
+      for (const ext of ["json", "js"] as const) {
+        const cfgDenyDir = join(permRoot, `cfg-deny-${ext}`);
+        mkdirSync(cfgDenyDir, { recursive: true });
+        writeFileSync(join(cfgDenyDir, `man-e.${ext}`), readFileSync(join(proj, `man-e.${ext}`)));
+        writeFileSync(join(cfgDenyDir, "goccia.json"), `{"modules": "./man-\\uD800e.${ext}"}\n`);
+        writeFileSync(join(cfgDenyDir, "app.mjs"), 'import { v } from "virt:a";\nconsole.log("read " + v);\n');
+        const cfgDenyRes = spawnSync(
+          [resolve(RUNNER), "app.mjs", "--allow-read=.", `--deny-read=./man-e.${ext}`],
+          { cwd: cfgDenyDir, env: cEnv, stdout: "pipe", stderr: "pipe" },
+        );
+        const cfgDenyOut = cfgDenyRes.stdout.toString("utf8") + cfgDenyRes.stderr.toString("utf8");
+        if (cfgDenyRes.exitCode === 0 || !cfgDenyOut.includes("PermissionDenied"))
+          throw new Error(
+            `a lone surrogate in a config .${ext} modules path does not get around a read deny under an ASCII locale: got exit=${cfgDenyRes.exitCode} output=${cfgDenyOut}`,
+          );
+
+        const cfgOutDir = join(permRoot, `cfg-out-${ext}`);
+        mkdirSync(cfgOutDir, { recursive: true });
+        writeFileSync(join(cfgOutDir, "goccia.json"), `{"modules": "./.\\uD800./outside/man-e.${ext}"}\n`);
+        writeFileSync(join(cfgOutDir, "app.mjs"), 'import { v } from "virt:a";\nconsole.log("outside " + v);\n');
+        const cfgOutRes = spawnSync(
+          [resolve(RUNNER), "app.mjs"],
+          { cwd: cfgOutDir, env: cEnv, stdout: "pipe", stderr: "pipe" },
+        );
+        const cfgOutOut = cfgOutRes.stdout.toString("utf8") + cfgOutRes.stderr.toString("utf8");
+        if (cfgOutRes.exitCode === 0 || !cfgOutOut.includes("PermissionDenied"))
+          throw new Error(
+            `a lone surrogate in a config .${ext} modules path does not escape the project root under an ASCII locale: got exit=${cfgOutRes.exitCode} output=${cfgOutOut}`,
+          );
+      }
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("URL and URLSearchParams: accented text, U+FFFE and U+FFFF survive any locale...", async () => {
+  // escapes only, so the source is ASCII: what is checked is the text the URL host functions hand back
+  const source =
+    'const p = new URLSearchParams("a=caf\\u00e9\\uffff&\\u00fc\\ufffe=1");\n' +
+    'const codes = (s) => Array.from(s, (c) => c.charCodeAt(0)).join(".");\n' +
+    'const viaUrl = new URL("http://h/?a=\\u00e9\\uffff").searchParams.get("a");\n' +
+    '[codes(p.get("a")), codes([...p.keys()][1]), p.toString(), codes(viaUrl)].join();\n';
+  const expected = "99.97.102.233.65535,252.65534,a=caf%C3%A9%EF%BF%BF&%C3%BC%EF%BF%BE=1,233.65535";
+  // a parsed name or value is the same text whatever the locale says: a Latin-1 or ASCII locale must not change it.
+  // The Latin-1 name is the spelling macOS has (glibc takes it too); a locale that is not installed runs as "C"
+  for (const locale of [undefined, "en_US.ISO8859-1", "C"]) {
+    const label = locale ? `under LC_ALL=${locale}` : "by default";
+    const env = locale ? { ...process.env, LC_ALL: locale } : undefined;
+    const { json } = runLoaderJson(source, [], { env });
+    if (json.files?.[0]?.result !== expected)
+      throw new Error(`a parsed query ${label} should give ${expected}, got ${json.files?.[0]?.result}`);
+  }
+});
+
+await section("Text that never leaves the engine is the same under every locale (#2837, ADR 0280)...", async () => {
+  const tmp = makeTmp();
+  try {
+    writeFileSync(join(tmp, "u.js"), 'export const name = "José"; export const déjà = "vu";\n');
+    writeFileSync(join(tmp, "u.toml"), 'name = "José"\n"déjà" = "vu"\n');
+    writeFileSync(join(tmp, "u.yaml"), "name: José\ndéjà: vu\n");
+    writeFileSync(join(tmp, "u.json"), '{"name": "José", "déjà": "vu"}');
+    writeFileSync(join(tmp, "dep.mjs"), "export const ä = 1; export const ö = 2;\n");
+    writeFileSync(join(tmp, "sum.mjs"), 'import { ä, ö } from "./dep.mjs"; export const sum = ä + ö;\n');
+    // a nested run's console lines, which its parent reads back as text
+    writeFileSync(join(tmp, "nested.js"), [
+      'import { writeFileSync } from "fs";',
+      'import { runScript } from "goccia";',
+      'writeFileSync("/child.js", \'console.log("caf\\\\u00e9 \\\\u20ac");\');',
+      'console.log(Array.from(runScript("/child.js").stdout.trim(), (c) => c.codePointAt(0).toString(16)).join(" "));',
+      "",
+    ].join("\n"));
+    // each value escaped to ASCII, so what is compared is the engine's text, not the console's code page
+    writeFileSync(join(tmp, "probe.js"), [
+      'import * as TOML from "goccia:toml";',
+      'import * as YAML from "goccia:yaml";',
+      'import * as semver from "goccia:semver";',
+      'const esc = (s) => String(s).replace(/[^\\x20-\\x7e]/g, (c) => "\\\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));',
+      "const read = async (f) => { try { return esc(await f()); } catch (e) { return esc(e.message); } };",
+      "const rows = [",
+      '  await read(async () => Object.keys(await import("./u.js")).join()),',
+      '  await read(async () => Object.keys(await import("./u.toml")).join()),',
+      '  await read(async () => Object.keys(await import("./u.yaml")).join()),',
+      '  await read(async () => Object.keys(await import("./u.json")).join()),',
+      '  await read(async () => (await import("./sum.mjs")).sum),',
+      "  await read(() => TOML.parse('[\"café\"]\\n[\"café\"]')),",
+      '  await read(() => YAML.parse("café: 1\\ncafé: 2\\n")),',
+      '  await read(() => new semver.SemVer("1.é")),',
+      '  await read(async () => await import("./missing-café.js")),',
+      "];",
+      'console.log(rows.join("\\n"));',
+      "",
+    ].join("\n"));
+    // each row as it reads under a UTF-8 locale
+    const expected = [
+      "d\\u00e9j\\u00e0,name",
+      "d\\u00e9j\\u00e0,name",
+      "d\\u00e9j\\u00e0,name",
+      "default,d\\u00e9j\\u00e0,name",
+      "3",
+      'Cannot define table "caf\\u00e9" more than once.',
+      'Line 2, column 1: duplicate mapping key "caf\\u00e9"',
+      "Invalid Version: 1.\\u00e9",
+      'Module not found: "./missing-caf\\u00e9.js"',
+      "63 61 66 e9 20 20ac",
+    ].join("\n");
+    // Windows takes no locale variable, so only the default run is made there
+    const locales = process.platform === "win32" ? [undefined] : [undefined, ASCII_LOCALE.LC_ALL, LATIN1_LOCALE.LC_ALL];
+    for (const locale of locales) {
+      const env: Record<string, string | undefined> = { ...process.env };
+      delete env.LANG;
+      delete env.LC_CTYPE;
+      delete env.LC_ALL;
+      if (locale) env.LC_ALL = locale;
+      const label = locale ? `under LC_ALL=${locale}` : "with no locale variable";
+      const proc = spawnSync([resolve(RUNNER), "probe.js", "--allow-read=."], { cwd: tmp, env, stdout: "pipe", stderr: "pipe" });
+      if (proc.exitCode !== 0)
+        throw new Error(`the probe ${label} should exit 0, got ${proc.exitCode}: ${proc.stdout.toString()}${proc.stderr.toString()}`);
+      const nested = spawnSync([resolve(RUNNER), "--sandbox", "nested.js"], { cwd: tmp, env, stdout: "pipe", stderr: "pipe" });
+      if (nested.exitCode !== 0)
+        throw new Error(`the nested run ${label} should exit 0, got ${nested.exitCode}: ${nested.stdout.toString()}${nested.stderr.toString()}`);
+      const got = [...proc.stdout.toString().split(/\r?\n/).slice(0, 9), nested.stdout.toString().split(/\r?\n/)[0]].join("\n");
+      if (got !== expected)
+        throw new Error(`the probe ${label} should read every non-ASCII name:\n${expected}\ngot:\n${got}`);
+    }
+    // the two suite files that read non-ASCII keys from a TOML and a YAML module (#2837)
+    const suite = spawnSync([TESTRUNNER, "-P", "--no-progress",
+      join("tests", "language", "modules", "toml-import.js"),
+      join("tests", "language", "modules", "yaml-import.js")],
+      { env: { ...process.env, LANG: "", LC_CTYPE: "", LC_ALL: ASCII_LOCALE.LC_ALL }, stdout: "pipe", stderr: "pipe" });
+    if (suite.exitCode !== 0)
+      throw new Error(`toml-import.js and yaml-import.js under LC_ALL=C should pass, got exit ${suite.exitCode}:\n${suite.stdout.toString()}`);
   } finally {
     clean(tmp);
   }
@@ -5578,7 +5965,7 @@ await section("Loader: bare specifiers stay sealed without --allow-import=node_m
   const tmp = makeTmp();
   try {
     const project = writeNodeModulesProject(tmp);
-    const proc = Bun.spawnSync([resolve(RUNNER), "app.js", "--source-type=module"], {
+    const proc = spawnSync([resolve(RUNNER), "app.js", "--source-type=module"], {
       cwd: project,
       stdout: "pipe",
       stderr: "pipe",
@@ -5597,7 +5984,7 @@ await section("Loader: --allow-import=node_modules resolves exports, wildcards, 
   const tmp = makeTmp();
   try {
     const project = writeNodeModulesProject(tmp);
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [resolve(RUNNER), "app.js", "--source-type=module", "--allow-import=node_modules"],
       { cwd: project, stdout: "pipe", stderr: "pipe" },
     );
@@ -5609,7 +5996,7 @@ await section("Loader: --allow-import=node_modules resolves exports, wildcards, 
     // The config-file spelling has to reach the resolver too, since a project
     // that needs the capability wants it recorded, not retyped.
     writeFileSync(join(project, "goccia.json"), JSON.stringify({ permissions: { "allow-import": ["node_modules"] } }));
-    const configProc = Bun.spawnSync([resolve(RUNNER), "-P", "app.js", "--source-type=module"], {
+    const configProc = spawnSync([resolve(RUNNER), "-P", "app.js", "--source-type=module"], {
       cwd: project,
       stdout: "pipe",
       stderr: "pipe",
@@ -5632,7 +6019,7 @@ await section("Loader: --allow-import=node_modules=<dir> caps the ancestor walk.
     const inner = join(project, "src");
     mkdirSync(inner, { recursive: true });
     writeFileSync(join(inner, "app.js"), 'import "pkg-exports";\n');
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [resolve(RUNNER), "src/app.js", "--source-type=module", `--allow-import=node_modules=${inner}`],
       { cwd: project, stdout: "pipe", stderr: "pipe" },
     );
@@ -5658,7 +6045,7 @@ await section("Loader: a relative config ceiling anchors to the config file...",
     // a foreign cwd is the whole point: anchored to the cwd this would look
     // for <foreign>/node_modules and find nothing.
     writeFileSync(join(project, "goccia.json"), JSON.stringify({ permissions: { "allow-import": ["node_modules=./"] } }));
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [resolve(RUNNER), "-P", join(project, "app.js"), "--source-type=module"],
       { cwd: foreign, stdout: "pipe", stderr: "pipe" },
     );
@@ -5673,7 +6060,7 @@ await section("Loader: a relative config ceiling anchors to the config file...",
     mkdirSync(inner, { recursive: true });
     writeFileSync(join(inner, "app.js"), 'import "pkg-exports";\n');
     writeFileSync(join(project, "goccia.json"), JSON.stringify({ permissions: { "allow-import": ["node_modules=./src"] } }));
-    const bounded = Bun.spawnSync(
+    const bounded = spawnSync(
       [resolve(RUNNER), "-P", join(inner, "app.js"), "--source-type=module"],
       { cwd: foreign, stdout: "pipe", stderr: "pipe" },
     );
@@ -5701,7 +6088,7 @@ await section("Loader: a relative config ceiling holds when the project is reach
     const foreign = join(tmp, "foreign");
     mkdirSync(foreign, { recursive: true });
     writeFileSync(join(project, "goccia.json"), JSON.stringify({ permissions: { "allow-import": ["node_modules=./"] } }));
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [resolve(RUNNER), "-P", join(link, "project", "app.js"), "--source-type=module"],
       { cwd: foreign, stdout: "pipe", stderr: "pipe" },
     );
@@ -5712,7 +6099,7 @@ await section("Loader: a relative config ceiling holds when the project is reach
     mkdirSync(join(project, "src"), { recursive: true });
     writeFileSync(join(project, "src", "app.js"), 'import "pkg-exports";\n');
     writeFileSync(join(project, "goccia.json"), JSON.stringify({ permissions: { "allow-import": ["node_modules=./src"] } }));
-    const bounded = Bun.spawnSync(
+    const bounded = spawnSync(
       [resolve(RUNNER), "-P", join(link, "project", "src", "app.js"), "--source-type=module"],
       { cwd: foreign, stdout: "pipe", stderr: "pipe" },
     );
@@ -5729,7 +6116,7 @@ await section("Loader: --allow-import=node_modules audits every node_modules res
   try {
     const project = writeNodeModulesProject(tmp);
     const audit = join(tmp, "node-modules-audit.jsonl");
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [
         resolve(RUNNER),
         "app.js",
@@ -5755,7 +6142,7 @@ await section("Loader: --allow-import=node_modules audits every node_modules res
 
     // The unbounded form carries no ceiling.
     const unboundedAudit = join(tmp, "unbounded-audit.jsonl");
-    const unbounded = Bun.spawnSync(
+    const unbounded = spawnSync(
       [
         resolve(RUNNER),
         "app.js",
@@ -5775,7 +6162,7 @@ await section("Loader: --allow-import=node_modules audits every node_modules res
     // Without the grant a bare specifier stays sealed, and the refusal is
     // audited as a deny.
     const sealedAudit = join(tmp, "sealed-audit.jsonl");
-    const sealed = Bun.spawnSync(
+    const sealed = spawnSync(
       [resolve(RUNNER), "app.js", "--source-type=module", `--audit-log=${sealedAudit}`],
       { cwd: project, stdout: "pipe", stderr: "pipe" },
     );
@@ -5803,7 +6190,7 @@ await section("Loader: package resolution cannot escape the package directory...
       "pkg-main/node_modules/escaped", // node_modules segment
     ]) {
       writeFileSync(join(project, "escape.js"), `import ${JSON.stringify(specifier)};\n`);
-      const proc = Bun.spawnSync(
+      const proc = spawnSync(
         [resolve(RUNNER), "escape.js", "--source-type=module", "--allow-import=node_modules"],
         { cwd: project, stdout: "pipe", stderr: "pipe" },
       );
@@ -5823,7 +6210,7 @@ await section("Loader: a CommonJS package is refused by name, not parsed...", as
   try {
     const project = writeNodeModulesProject(tmp);
     writeFileSync(join(project, "cjs.js"), 'import "pkg-commonjs";\n');
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [resolve(RUNNER), "cjs.js", "--source-type=module", "--allow-import=node_modules"],
       { cwd: project, stdout: "pipe", stderr: "pipe" },
     );
@@ -5865,6 +6252,12 @@ await section("Loader: --globals JSON5 file...", async () => {
     if (exitCode !== 0) throw new Error(`--globals JSON5 exited ${exitCode}: ${stderr}`);
     if (json.files?.[0]?.result !== "goccia:3:true")
       throw new Error(`--globals JSON5 should inject parsed values, got ${json.files?.[0]?.result}`);
+    // #2649: the host parses the file with the JSON5 prelude, whose matches leave RegExp's legacy statics empty for
+    // the script's first statement
+    const statics = runLoaderJson("JSON.stringify([RegExp.input, RegExp.lastMatch, RegExp.$1, unquoted]);\n", [`--globals=${globalsPath}`]);
+    if (statics.exitCode !== 0) throw new Error(`--globals JSON5 statics run exited ${statics.exitCode}: ${statics.stderr}`);
+    if (statics.json.files?.[0]?.result !== '["","","","goccia"]')
+      throw new Error(`a JSON5 --globals file should leave RegExp's legacy statics empty, got ${statics.json.files?.[0]?.result}`);
   } finally {
     clean(tmp);
   }
@@ -5910,6 +6303,13 @@ await section("Loader: --globals from JS module...", async () => {
     writeFileSync(moduleJsPath, 'export const name = "module-value";\n');
     const { json } = runLoaderJson("name;\n", [`--globals=${moduleJsPath}`]);
     if (json.files?.[0]?.result !== "module-value") throw new Error(`--globals JS module should set name, got ${json.files?.[0]?.result}`);
+    // A data: URL's response comes in a fetch task (ADR 0284), which the
+    // module's top-level await still reaches before the entry starts.
+    const fetchingPath = join(tmp, "fetching.js");
+    writeFileSync(fetchingPath, 'export const fetched = await (await fetch("data:,from%20a%20task")).text();\n');
+    const fetching = runLoaderJson("fetched;\n", [`--globals=${fetchingPath}`]).json;
+    if (fetching.files?.[0]?.result !== "from a task")
+      throw new Error(`--globals JS module should await a data: fetch, got ${fetching.files?.[0]?.result} ${JSON.stringify(fetching.files?.[0]?.error)}`);
   } finally {
     clean(tmp);
   }
@@ -5942,7 +6342,7 @@ await section("TestRunner: CLI and config globals modules load before tests...",
         "});",
         "",
       ].join("\n"));
-      const result = Bun.spawnSync([
+      const result = spawnSync([
         resolve(TESTRUNNER), "-P", "suite.test.js", "--no-progress", "--output=json",
         ...(route === "cli" ? ["--globals=./base.json", "--globals=./globals.js"] : []),
         "--global=priority=inline",
@@ -6003,7 +6403,7 @@ await section("Loader: a timer callback that throws fails the run...", async () 
         "",
       ].join("\n"),
     );
-    const proc = Bun.spawnSync([RUNNER, file], { stdout: "pipe", stderr: "pipe" });
+    const proc = spawnSync([RUNNER, file], { stdout: "pipe", stderr: "pipe" });
     const output = normalizeLineEndings(proc.stdout.toString() + proc.stderr.toString());
     if (proc.exitCode !== 1 || !output.includes("end of script") || !output.includes("TypeError: from the abort listener"))
       throw new Error(`A throwing timer callback should fail the run with exit 1, got ${proc.exitCode}: ${output}`);
@@ -6082,11 +6482,43 @@ await section("Loader: an unhandled promise rejection fails the run...", async (
         error: "Error: older",
         module: true,
       },
+      // HTML's "notify about rejected promises" fires a cancelable
+      // unhandledrejection at the global object first: canceling it handles
+      // the rejection, and one no listener cancels still fails the run
+      // (ADR 0282).
+      {
+        name: "canceled by an unhandledrejection listener",
+        source: 'addEventListener("unhandledrejection", (e) => { console.log("seen " + e.reason.message); e.preventDefault(); });\nPromise.reject(new Error("canceled"));\nconsole.log("end of script");\n',
+        exitCode: 0,
+        stdout: "end of script\nseen canceled",
+        error: null,
+      },
+      {
+        name: "seen by an unhandledrejection listener that does not cancel it",
+        source: 'addEventListener("unhandledrejection", (e) => console.log("seen " + e.reason.message));\nPromise.reject(new Error("not canceled"));\n',
+        exitCode: 1,
+        stdout: "seen not canceled",
+        error: "Error: not canceled",
+      },
+      {
+        name: "canceled by onunhandledrejection returning false",
+        source: 'onunhandledrejection = (e) => { console.log("handler " + e.reason.message); return false; };\nPromise.reject(new Error("by handler"));\n',
+        exitCode: 0,
+        stdout: "handler by handler",
+        error: null,
+      },
+      {
+        name: "handled after its unhandledrejection",
+        source: 'addEventListener("unhandledrejection", (e) => queueMicrotask(() => e.promise.catch(() => console.log("handled"))));\naddEventListener("rejectionhandled", (e) => console.log("rejectionhandled " + e.reason.message));\nPromise.reject(new Error("late"));\n',
+        exitCode: 0,
+        stdout: "handled\nrejectionhandled late",
+        error: null,
+      },
     ];
     for (const testCase of cases) {
       const file = join(tmp, testCase.module ? "script.mjs" : "script.js");
       writeFileSync(file, testCase.source);
-      const proc = Bun.spawnSync([RUNNER, file], { stdout: "pipe", stderr: "pipe" });
+      const proc = spawnSync([RUNNER, file], { stdout: "pipe", stderr: "pipe" });
       const output = normalizeLineEndings(proc.stdout.toString() + proc.stderr.toString());
       const label = `Unhandled rejection (${testCase.name})`;
       if (proc.exitCode !== testCase.exitCode)
@@ -6116,7 +6548,7 @@ await section("Loader: an unhandled promise rejection fails the run...", async (
         "",
       ].join("\n"),
     );
-    const importProc = Bun.spawnSync([RUNNER, importer, "--source-type=module"], { stdout: "pipe", stderr: "pipe" });
+    const importProc = spawnSync([RUNNER, importer, "--source-type=module"], { stdout: "pipe", stderr: "pipe" });
     const importOutput = normalizeLineEndings(importProc.stdout.toString() + importProc.stderr.toString());
     if (importProc.exitCode !== 0 || !importOutput.includes("caught top-level await rejects\nagain top-level await rejects\nready\n"))
       throw new Error(`Dynamic import should settle from the module's evaluation, got exit ${importProc.exitCode}: ${importOutput}`);
@@ -6127,7 +6559,7 @@ await section("Loader: an unhandled promise rejection fails the run...", async (
     mkdirSync(files);
     writeFileSync(join(files, "a.js"), 'Promise.reject(new Error("left by a")); throw new Error("a throws");\n');
     writeFileSync(join(files, "b.js"), 'console.log("b is clean");\n');
-    const filesProc = Bun.spawnSync([RUNNER, files, "--jobs=1"], { stdout: "pipe", stderr: "pipe" });
+    const filesProc = spawnSync([RUNNER, files, "--jobs=1"], { stdout: "pipe", stderr: "pipe" });
     const filesOutput = normalizeLineEndings(filesProc.stdout.toString() + filesProc.stderr.toString());
     if (!filesOutput.includes("Error: a throws") || !filesOutput.includes("b is clean") || filesOutput.includes("Error: left by a"))
       throw new Error(`A failed file's rejection should not reach the next file, got: ${filesOutput}`);
@@ -6280,6 +6712,19 @@ await section("Coverage: Loader and TestRunner LCOV and JSON reports...", async 
         'label: "lab";',
       ]);
       expectRecords("static block strings", blocks, ["DA:2,1", "DA:3,1", "DA:5,1", "DA:6,1", "LF:4", "LH:4"]);
+      // A statement counts on the line it starts on, also when its first token ends on a later one: the
+      // template of line 2 ends on line 3, and the string of line 4 is continued on line 5.
+      const spanning = await runCoverage("tokens-spanning-lines", [
+        "let y = 0;",
+        "`A",
+        "B`;",
+        '"C\\',
+        'D";',
+        "y = 1;",
+      ]);
+      expectRecords("statements whose first token spans lines", spanning, [
+        "DA:1,1", "DA:2,1", "DA:4,1", "DA:6,1", "LF:4", "LH:4",
+      ]);
       const unicode = await runCoverage("unicode-names", ["function \u00fc() {}", "function \u{1D4BB}() {}"]);
       expectEqual("non-ASCII function decl", reportDecls(unicode), [[1, 9, 1, 10], [2, 9, 2, 11]]);
       const empty = await runCoverage("empty-switch", ["switch (1) {}", "const a = 1 ? 2 : 3;", "switch (a) {}"]);
@@ -6892,7 +7337,7 @@ await section("Coverage: Loader and TestRunner LCOV and JSON reports...", async 
           "--coverage-format=json",
           `--coverage-output=${outPath}`,
         ];
-        const proc = Bun.spawnSync(args, { stdout: "pipe", stderr: "pipe" });
+        const proc = spawnSync(args, { stdout: "pipe", stderr: "pipe" });
         if (proc.exitCode !== 0)
           throw new Error(`Loader coverage (${label}, jobs=${jobs}) exited ${proc.exitCode}: ${proc.stderr.toString()}`);
         const report = readCoverageByBasename(outPath);
@@ -6933,7 +7378,7 @@ await section("Coverage: Loader and TestRunner LCOV and JSON reports...", async 
     writeFileSync(parallelFirst, 'test("a", () => { expect(1).toBe(1); });\n');
     writeFileSync(parallelSecond, 'test("b", () => { expect(2).toBe(2); });\n');
     const parallelJsonPath = join(tmp, "parallel.json");
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [
         resolve(TESTRUNNER),
         parallelFirst,
@@ -7063,7 +7508,7 @@ await section("TestRunner: Vitest-compatible snapshot lifecycle...", async () =>
   const ciEnv = { ...localEnv, CI: "1" };
   const stringCiEnv = { ...localEnv, CI: "false" };
   const teamCityEnv = { ...localEnv, TEAMCITY_VERSION: "2025.1" };
-  const run = (args: string[], env = localEnv, cwd?: string) => Bun.spawnSync(
+  const run = (args: string[], env = localEnv, cwd?: string) => spawnSync(
     [resolve(TESTRUNNER), ...args, "--no-progress", "--no-results", "--silent"],
     { stdout: "pipe", stderr: "pipe", env, cwd },
   );
@@ -7100,6 +7545,33 @@ await section("TestRunner: Vitest-compatible snapshot lifecycle...", async () =>
       '    fn.value = 1;',
       '    expect(() => expect(fn).toMatchSnapshot({ value: 1 })).toThrow("Received value must be an object");',
       '    expect(() => expect(fn).toMatchInlineSnapshot({ value: 1 }, `ignored`)).toThrow("Received value must be an object");',
+      '  });',
+      '  test("function under a property shape that names its key", () => {',
+      '    const fn = () => {};',
+      '    fn.value = 1;',
+      '    const mismatch = () => expect({ fn }).toMatchSnapshot({ fn: { value: 1 } });',
+      '    expect(mismatch).toThrow(Error);',
+      '    expect(mismatch).toThrow("Snapshot properties mismatched");',
+      '  });',
+      '  test("function under an inline property shape that names its key", () => {',
+      '    const fn = () => {};',
+      '    fn.value = 1;',
+      '    const mismatch = () => expect({ fn }).toMatchInlineSnapshot({ fn: { value: 1 } }, `ignored`);',
+      '    expect(mismatch).toThrow(Error);',
+      '    expect(mismatch).toThrow("Snapshot properties mismatched");',
+      '  });',
+      '  test("function under a property shape that holds another function", () => {',
+      '    const fn = () => {};',
+      '    const mismatch = () => expect({ fn }).toMatchSnapshot({ fn: () => {} });',
+      '    expect(mismatch).toThrow(Error);',
+      '    expect(mismatch).toThrow("Snapshot properties mismatched");',
+      '  });',
+      '  test("object under a property shape that holds a function", () => {',
+      '    const fn = () => {};',
+      '    fn.value = 1;',
+      '    const mismatch = () => expect({ shape: { value: 1 } }).toMatchSnapshot({ shape: fn });',
+      '    expect(mismatch).toThrow(Error);',
+      '    expect(mismatch).toThrow("Snapshot properties mismatched");',
       '  });',
       '  test("special values", () => {',
       '    const date = new Date(0);',
@@ -7514,13 +7986,13 @@ await section("TestRunner: Vitest-compatible snapshot lifecycle...", async () =>
     if (proc.exitCode !== 0)
       throw new Error(`A top-level multiline bracketed snapshot should compare on rerun: ${proc.stdout}${proc.stderr}`);
 
-    const stdinExternal = Bun.spawnSync(
+    const stdinExternal = spawnSync(
       [resolve(TESTRUNNER), "--no-progress", "--no-results", "--silent"],
       { stdin: new Blob(['test("stdin", () => expect(1).toMatchSnapshot());\n']), stdout: "pipe", stderr: "pipe", env: localEnv },
     );
     if (stdinExternal.exitCode === 0)
       throw new Error("External snapshots from stdin should fail");
-    const stdinInline = Bun.spawnSync(
+    const stdinInline = spawnSync(
       [resolve(TESTRUNNER), "--no-progress", "--no-results", "--silent"],
       { stdin: new Blob(['test("stdin", () => expect(1).toMatchInlineSnapshot(`1`));\n']), stdout: "pipe", stderr: "pipe", env: localEnv },
     );
@@ -7564,7 +8036,7 @@ await section("TestRunner: an expired deadline inside a toThrow callable is not 
     // Report to a file: a failing test still prints its marker line to
     // stdout, so stdout is not parseable JSON here.
     const reportPath = join(tmp, "throw-timeout.json");
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [resolve(TESTRUNNER), file, "--test-timeout=300", "--no-progress", `--output=${reportPath}`],
       { stdout: "pipe", stderr: "pipe" },
     );
@@ -7606,7 +8078,7 @@ await section("TestRunner: JSON multi-file structure...", async () => {
       ].join("\n"),
     );
 
-    const proc = Bun.spawnSync([resolve(TESTRUNNER), first, second, "--no-progress", "--jobs=2", `--output=${resultsPath}`], {
+    const proc = spawnSync([resolve(TESTRUNNER), first, second, "--no-progress", "--jobs=2", `--output=${resultsPath}`], {
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -7652,7 +8124,7 @@ await section("TestRunner: a directory's helpers/ and fixtures/ are not collecte
     writeFileSync(fixture, 'throw new Error("fixture evaluated");\n');
     const resultsPath = join(tmp, "results.json");
 
-    const whole = Bun.spawnSync([resolve(TESTRUNNER), tmp, "--no-progress", `--output=${resultsPath}`], {
+    const whole = spawnSync([resolve(TESTRUNNER), tmp, "--no-progress", `--output=${resultsPath}`], {
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -7663,7 +8135,7 @@ await section("TestRunner: a directory's helpers/ and fixtures/ are not collecte
       throw new Error(`TestRunner should collect only suite.js, got totalFiles ${json.totalFiles}, passed ${json.passed}`);
 
     for (const [file, message] of [[fixture, "fixture evaluated"], [helper, "helper evaluated"]] as const) {
-      const named = Bun.spawnSync([resolve(TESTRUNNER), file, "--no-progress"], { stdout: "pipe", stderr: "pipe" });
+      const named = spawnSync([resolve(TESTRUNNER), file, "--no-progress"], { stdout: "pipe", stderr: "pipe" });
       const output = named.stdout.toString() + named.stderr.toString();
       if (named.exitCode === 0 || !output.includes(message))
         throw new Error(`TestRunner should run ${file} when named, exit ${named.exitCode}:\n${output}`);
@@ -7702,7 +8174,7 @@ await section("TestRunner: a parallel worker reclaims each file's garbage before
       mkdirSync(dir);
       for (let i = 0; i < fileCount; i++) writeFileSync(join(dir, `garbage-${i}.js`), source);
       const resultsPath = join(tmp, `files-${fileCount}.json`);
-      const proc = Bun.spawnSync(
+      const proc = spawnSync(
         [resolve(TESTRUNNER), "-P", dir, "--jobs=2", "--no-progress", `--output=${resultsPath}`],
         { stdout: "pipe", stderr: "pipe" },
       );
@@ -7750,14 +8222,14 @@ await section("Runner: --multifile --jobs=1 reclaims each section's garbage befo
       const label = `${fromStdin ? "stdin" : "file"} --multifile garbage run (${sectionCount} sections)`;
       let proc;
       if (fromStdin) {
-        proc = Bun.spawnSync(
+        proc = spawnSync(
           [resolve(RUNNER), "-", "--multifile", "--output=json"],
           { stdin: Buffer.from(sections), stdout: "pipe", stderr: "pipe" },
         );
       } else {
         const file = join(tmp, `gc-${sectionCount}.js`);
         writeFileSync(file, sections);
-        proc = Bun.spawnSync(
+        proc = spawnSync(
           [resolve(RUNNER), file, "--multifile", "--jobs=1", "--output=json"],
           { stdout: "pipe", stderr: "pipe" },
         );
@@ -7806,7 +8278,7 @@ await section("Runner: text-output --jobs=1 runs reclaim each file's garbage bef
     const sectionCount = 16;
 
     const sectionStartBytes = (label: string, args: string[]): number[] => {
-      const proc = Bun.spawnSync([resolve(RUNNER), ...args], { stdout: "pipe", stderr: "pipe" });
+      const proc = spawnSync([resolve(RUNNER), ...args], { stdout: "pipe", stderr: "pipe" });
       if (proc.exitCode !== 0)
         throw new Error(`Runner ${label} garbage run exited ${proc.exitCode}: ${proc.stderr.toString()}`);
       const starts = [...proc.stdout.toString().matchAll(/live:(\d+)/g)].map((m) => Number(m[1]));
@@ -7859,7 +8331,7 @@ await section("TestRunner: --output=json emits structured JSON envelope to stdou
       ].join("\n"),
     );
 
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [resolve(TESTRUNNER), file, "--no-progress", "--output=json"],
       { stdout: "pipe", stderr: "pipe" },
     );
@@ -7880,13 +8352,56 @@ await section("TestRunner: --output=json emits structured JSON envelope to stdou
   }
 });
 
+await section("TestRunner: GOCCIA_NURSERY_KB sizes the nursery of every test file's engine...", async () => {
+  const tmp = makeTmp();
+  try {
+    // About 4 MB of objects: no minor collection in the default 8 MB
+    // nursery, hundreds in a 16 KB one. GC stress runs (scripts/engine/gcstress-tests.py)
+    // rely on the variable reaching the test runner's engines too.
+    const file = join(tmp, "allocates.test.js");
+    writeFileSync(
+      file,
+      [
+        'test("allocates", () => {',
+        '  const kept = Array.from({ length: 20000 }, (_, i) => ({ i, s: "x" + i }));',
+        "  expect(kept.length).toBe(20000);",
+        "});",
+        "",
+      ].join("\n"),
+    );
+    const collections = (nurseryKb: string | undefined): number => {
+      const env: Record<string, string | undefined> = { ...process.env };
+      delete env.GOCCIA_NURSERY_KB;
+      delete env.GOCCIA_NURSERY_MB;
+      if (nurseryKb !== undefined) env.GOCCIA_NURSERY_KB = nurseryKb;
+      const proc = spawnSync(
+        [resolve(TESTRUNNER), "-P", file, "--no-progress", "--output=json"],
+        { stdout: "pipe", stderr: "pipe", env, timeout: 60_000 },
+      );
+      const stdout = proc.stdout.toString();
+      if (proc.exitCode !== 0)
+        throw new Error(`TestRunner (GOCCIA_NURSERY_KB=${nurseryKb}) exited ${proc.exitCode}: ${stdout}\n${proc.stderr.toString()}`);
+      const count = JSON.parse(stdout).memory?.gc?.collections;
+      if (typeof count !== "number")
+        throw new Error(`TestRunner JSON report has no memory.gc.collections: ${stdout}`);
+      return count;
+    };
+    const plain = collections(undefined);
+    const small = collections("16");
+    if (small <= plain)
+      throw new Error(`GOCCIA_NURSERY_KB=16 should collect more often than the default nursery, got ${small} collections against ${plain}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("TestRunner: --output=json keeps stdout clean when test throws...", async () => {
   const tmp = makeTmp();
   try {
     const file = join(tmp, "test-throws.js");
     writeFileSync(file, 'throw new Error("boom");\n');
 
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [resolve(TESTRUNNER), file, "--no-progress", "--output=json"],
       { stdout: "pipe", stderr: "pipe" },
     );
@@ -8077,7 +8592,7 @@ await section("TestRunner: JSON output keeps stdout clean, and hooks and suite e
       const file = join(tmp, "test-reporter-markers.js");
       writeFileSync(file, scenario.source);
 
-      const proc = Bun.spawnSync(
+      const proc = spawnSync(
         [resolve(TESTRUNNER), file, "--no-progress", outputFlag],
         { stdout: "pipe", stderr: "pipe" },
       );
@@ -8146,7 +8661,7 @@ await section("TestRunner: JSON output keeps stdout clean, and hooks and suite e
       ].join("\n"));
       writeFileSync(good, 'describe("clean", () => { test("passes", () => { expect(2).toBe(2); }); });\n');
 
-      const proc = Bun.spawnSync(
+      const proc = spawnSync(
         [resolve(TESTRUNNER), bad, good, "--jobs=2", "--no-progress", "--output=json"],
         { stdout: "pipe", stderr: "pipe" },
       );
@@ -8211,7 +8726,7 @@ await section("TestRunner: JSON output keeps stdout clean, and hooks and suite e
         "",
       ].join("\n"));
 
-      const proc = Bun.spawnSync(
+      const proc = spawnSync(
         [resolve(TESTRUNNER), file, "--no-progress"],
         { stdout: "pipe", stderr: "pipe" },
       );
@@ -8226,7 +8741,7 @@ await section("TestRunner: JSON output keeps stdout clean, and hooks and suite e
       // The skipped body writes no detail line of its own, so the entry is
       // built from the fallback. Without the hook's message carried into it,
       // the JSON payload names the failed test and never says why.
-      const jsonProc = Bun.spawnSync(
+      const jsonProc = spawnSync(
         [resolve(TESTRUNNER), file, "--no-progress", "--output=json"],
         { stdout: "pipe", stderr: "pipe" },
       );
@@ -8269,7 +8784,7 @@ await section("TestRunner: JSON output keeps stdout clean, and hooks and suite e
           "",
         ].join("\n"));
 
-        const proc = Bun.spawnSync(
+        const proc = spawnSync(
           [resolve(TESTRUNNER), file, "--no-progress"],
           { stdout: "pipe", stderr: "pipe" },
         );
@@ -8301,7 +8816,7 @@ await section("TestRunner: JSON output keeps stdout clean, and hooks and suite e
           "",
         ].join("\n"));
 
-        const proc = Bun.spawnSync(
+        const proc = spawnSync(
           [resolve(TESTRUNNER), file, "--no-progress", "--max-memory=67108864"],
           { stdout: "pipe", stderr: "pipe" },
         );
@@ -8344,7 +8859,7 @@ await section("TestRunner: JSON output keeps stdout clean, and hooks and suite e
           "",
         ].join("\n"));
 
-        const proc = Bun.spawnSync(
+        const proc = spawnSync(
           [resolve(TESTRUNNER), file, "--no-progress", "--max-memory=16777216"],
           { stdout: "pipe", stderr: "pipe", timeout: 120_000 },
         );
@@ -8383,7 +8898,7 @@ await section("TestRunner: JSON output keeps stdout clean, and hooks and suite e
       ].join("\n"));
       writeFileSync(good, 'describe("clean", () => { test("passes", () => { expect(2).toBe(2); }); });\n');
 
-      const proc = Bun.spawnSync(
+      const proc = spawnSync(
         [resolve(TESTRUNNER), bad, good, "--jobs=2", "--no-progress", "--output=json"],
         { stdout: "pipe", stderr: "pipe" },
       );
@@ -8461,7 +8976,7 @@ await section("TestRunner: JSON output keeps stdout clean, and hooks and suite e
       }
 
       // Sequential: the loop must break before the next file is opened.
-      const sequential = Bun.spawnSync(
+      const sequential = spawnSync(
         [resolve(TESTRUNNER), failing, ...laterFiles, "--jobs=1", "--no-progress",
           "--exit-on-first-failure"],
         { stdout: "pipe", stderr: "pipe" },
@@ -8480,7 +8995,7 @@ await section("TestRunner: JSON output keeps stdout clean, and hooks and suite e
 
       // Parallel: the pool must cancel the queue, so at least one queued file
       // never runs and never appears as a synthesised failure.
-      const parallel = Bun.spawnSync(
+      const parallel = spawnSync(
         [resolve(TESTRUNNER), failing, ...laterFiles, "--jobs=2", "--no-progress",
           "--exit-on-first-failure", "--output=json"],
         { stdout: "pipe", stderr: "pipe" },
@@ -8580,7 +9095,7 @@ await section("TestRunner: an unhandled promise rejection fails whatever left it
       'describe("next file", () => { test("is clean", () => { expect(1).toBe(1); }); });\n',
     );
     const run = (file: string, extraArgs: string[] = []): any => {
-      const proc = Bun.spawnSync(
+      const proc = spawnSync(
         [resolve(TESTRUNNER), "-P", file, "--no-progress", "--output=json", ...extraArgs],
         { stdout: "pipe", stderr: "pipe" },
       );
@@ -8604,6 +9119,65 @@ await section("TestRunner: an unhandled promise rejection fails whatever left it
     if (kindsFile.passed !== 4 || kindsFile.failed !== 2 || kindsFile.suiteErrors !== 2)
       throw new Error(`TestRunner should count 4 passed, 2 failed and 2 suite errors, got ${JSON.stringify({ passed: kindsFile.passed, failed: kindsFile.failed, suiteErrors: kindsFile.suiteErrors })}`);
 
+    // what a unit leaves rejected is notified about at its end, before the
+    // runner decides, with the jobs each notification queues run after it:
+    // an unhandledrejection listener that cancels the event, or attaches a
+    // handler from a job, handles the rejection, one that does neither
+    // leaves the unit failed, a listener's exception fails the unit it ran
+    // for, and a rejection a listener makes is notified about too; a rejection
+    // the unit's own later jobs handle fires nothing, as the notification
+    // comes only once the jobs are drained (ADR 0282)
+    const events = join(tmp, "events.test.js");
+    writeFileSync(
+      events,
+      [
+        "const seen = [];",
+        "const on = (l) => addEventListener(\"unhandledrejection\", l);",
+        "const off = (l) => removeEventListener(\"unhandledrejection\", l);",
+        'const cancel = (e) => { seen.push("canceled " + e.reason.message); e.preventDefault(); };',
+        'const watch = (e) => { seen.push("seen " + e.reason.message); };',
+        'const throwing = (e) => { seen.push("threw " + e.reason.message); e.preventDefault(); throw new Error("listener throws"); };',
+        'const rejecting = (e) => { seen.push("rejecting " + e.reason.message); e.preventDefault(); if (e.reason.message === "first") Promise.reject(new Error("from the listener")); };',
+        'const deferring = (e) => { seen.push("deferring " + e.reason.message); queueMicrotask(() => e.promise.catch(() => {})); };',
+        'describe("a describe body", () => {',
+        '  on(cancel);',
+        '  Promise.reject(new Error("in a describe body"));',
+        '  test("is collected", () => { off(cancel); expect(seen).toEqual(["canceled in a describe body"]); });',
+        "});",
+        'describe("a handler attached a few jobs later", () => {',
+        '  test("leaves a rejection its own jobs handle", () => { on(watch); const p = Promise.reject(new Error("late")); Array.from({ length: 20 }).reduce((c) => c.then(() => {}), Promise.resolve()).then(() => p.catch(() => {})); });',
+        '  test("fired no event for it", () => { off(watch); expect(seen).toEqual(["canceled in a describe body"]); });',
+        "});",
+        'describe("events", () => {',
+        '  test("cancels it", () => { on(cancel); Promise.reject(new Error("canceled")); });',
+        '  test("stops canceling", () => { off(cancel); on(watch); Promise.reject(new Error("seen")); });',
+        '  test("a listener throws", () => { off(watch); on(throwing); Promise.reject(new Error("thrown at")); });',
+        '  test("is not blamed for the listener", () => { off(throwing); expect(1).toBe(1); });',
+        '  test("a listener rejects another promise", () => { on(rejecting); Promise.reject(new Error("first")); });',
+        '  test("a listener handles it from a job", () => { off(rejecting); on(deferring); Promise.reject(new Error("deferred")); });',
+        "});",
+        'describe("hooks", () => {',
+        '  beforeAll(() => { off(deferring); on(cancel); Promise.reject(new Error("in a hook")); });',
+        "  afterAll(() => { off(cancel); });",
+        '  test("runs after it", () => { expect(seen.at(-1)).toBe("canceled in a hook"); });',
+        "});",
+        'describe("end", () => {',
+        '  test("saw every event", () => { expect(seen).toEqual(["canceled in a describe body", "canceled canceled", "seen seen", "threw thrown at", "rejecting first", "rejecting from the listener", "deferring deferred", "canceled in a hook"]); });',
+        "});",
+        "",
+      ].join("\n"),
+    );
+    const eventsFile = run(events).files[0];
+    const eventFailures = eventsFile.failedTests.join("\n");
+    const expectedEventFailures = [
+      'Test "stops canceling" in suite "events": unhandled promise rejection: Error: seen',
+      'Test "a listener throws" in suite "events": Uncaught exception in a queued job: Error: listener throws',
+    ];
+    for (const line of expectedEventFailures)
+      if (!eventFailures.includes(line))
+        throw new Error(`TestRunner should report ${JSON.stringify(line)}, got:\n${eventFailures}`);
+    if (eventsFile.failedTests.length !== expectedEventFailures.length || eventsFile.passed !== 9 || eventsFile.suiteErrors !== 0)
+      throw new Error(`TestRunner should fail only the units an unhandledrejection listener did not handle or threw for, got ${eventsFile.passed} passed:\n${eventFailures}`);
     // What the file's own top level leaves rejected fails the file before
     // anything is collected, like a top-level throw.
     const topLevelFile = run(topLevel).files[0];
@@ -8667,7 +9241,7 @@ await section("TestRunner: work the tests leave pending runs, and a rejection it
         "",
       ].join("\n"),
     );
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [resolve(TESTRUNNER), "-P", file, "--no-progress"],
       { stdout: "pipe", stderr: "pipe" },
     );
@@ -8677,6 +9251,129 @@ await section("TestRunner: work the tests leave pending runs, and a rejection it
         throw new Error(`TestRunner should run ${JSON.stringify(line)}, got:\n${out}`);
     if (proc.exitCode !== 1 || !out.includes("late.test.js: Error: late rejection"))
       throw new Error(`TestRunner should fail the file for a late rejection, got exit ${proc.exitCode}:\n${out}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("TestRunner: an interval afterAll leaves does not run after the report, even beside a pending timer...", async () => {
+  // The drain after the report runs the timers the tests left, not their
+  // intervals: no test is left to take an interval callback's exception
+  // (ADR 0259).
+  const tmp = makeTmp();
+  try {
+    const file = join(tmp, "late-interval.test.js");
+    writeFileSync(
+      file,
+      [
+        'test("body", () => { expect(true).toBe(true); });',
+        "afterAll(() => {",
+        '  setInterval(() => { console.log("INTERVAL " + "AFTER ALL"); throw new Error("interval error"); }, 1);',
+        '  setTimeout(() => console.log("TIMEOUT " + "AFTER ALL"), 2);',
+        "});",
+        "",
+      ].join("\n"),
+    );
+    const proc = spawnSync(
+      [resolve(TESTRUNNER), "-P", file, "--no-progress"],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    const out = proc.stdout.toString() + proc.stderr.toString();
+    if (!containsLine(out, "TIMEOUT AFTER ALL"))
+      throw new Error(`TestRunner should run the timeout afterAll leaves, got:\n${out}`);
+    if (out.includes("INTERVAL AFTER ALL") || proc.exitCode !== 0)
+      throw new Error(`TestRunner should not run the interval afterAll leaves, got exit ${proc.exitCode}:\n${out}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("TestRunner: a timer or queued callback that throws after the report fails the file...", async () => {
+  // No test is left to take an exception the work the tests left throws after
+  // the report, so it is an uncaught error (ADR 0214): the file's results
+  // stand, the error fails the file, and the work still pending goes with it.
+  const tmp = makeTmp();
+  try {
+    const cases = [
+      {
+        name: "late-timer.test.js",
+        late: '  setTimeout(() => { console.log("TIMER " + "AFTER ALL"); throw new Error("timer error"); }, 1);',
+        ran: "TIMER AFTER ALL",
+        error: "Error: timer error",
+      },
+      {
+        name: "late-job.test.js",
+        late: '  setTimeout(() => queueMicrotask(() => { console.log("JOB " + "AFTER ALL"); throw new Error("job error"); }), 1);',
+        ran: "JOB AFTER ALL",
+        error: "Error: job error",
+      },
+      {
+        name: "late-empty-throw.test.js",
+        late: '  setTimeout(() => { console.log("EMPTY " + "THROW"); throw ""; }, 1);',
+        ran: "EMPTY THROW",
+        error: "uncaught exception",
+      },
+      {
+        name: "late-empty-rejection.test.js",
+        late: '  setTimeout(() => { console.log("EMPTY " + "REJECTION"); Promise.reject(""); }, 1);',
+        ran: "EMPTY REJECTION",
+        error: "unhandled promise rejection",
+        keepsWork: true,
+      },
+      {
+        // queued after the root afterAll's errors were taken and before the report is done
+        name: "late-chained-job.test.js",
+        late: '  Promise.resolve().then(() => {}).then(() => queueMicrotask(() => { console.log("CHAINED " + "JOB"); throw new Error("chained job error"); }));',
+        ran: "CHAINED JOB",
+        error: "Error: chained job error",
+        keepsWork: true,
+      },
+    ];
+    for (const c of cases) {
+      const file = join(tmp, c.name);
+      writeFileSync(
+        file,
+        [
+          'test("body", () => { expect(true).toBe(true); });',
+          "afterAll(() => {",
+          c.late,
+          '  setTimeout(() => console.log("LATER " + "TIMER"), 2);',
+          "});",
+          "",
+        ].join("\n"),
+      );
+      const proc = spawnSync(
+        [resolve(TESTRUNNER), "-P", file, "--no-progress"],
+        { stdout: "pipe", stderr: "pipe" },
+      );
+      const out = proc.stdout.toString() + proc.stderr.toString();
+      if (!containsLine(out, c.ran))
+        throw new Error(`TestRunner should run the callback afterAll leaves (${c.name}), got:\n${out}`);
+      if (proc.exitCode !== 1 || !out.includes(`${c.name}: ${c.error}`))
+        throw new Error(`TestRunner should fail the file for ${c.error}, got exit ${proc.exitCode}:\n${out}`);
+      if (!/Passed: 1 /.test(out) || !/Failed: 1 /.test(out))
+        throw new Error(`TestRunner should keep the passing test's result and add one failure (${c.name}), got:\n${out}`);
+      // an uncaught error takes the work behind it; a rejection does not stop the work
+      if (c.keepsWork ? !containsLine(out, "LATER TIMER") : out.includes("LATER TIMER"))
+        throw new Error(`TestRunner should ${c.keepsWork ? "run" : "drop"} the work left behind (${c.name}), got:\n${out}`);
+    }
+    // A limit that stops the work after the report is still the file's abort.
+    const looping = join(tmp, "late-loop.test.js");
+    writeFileSync(
+      looping,
+      [
+        'test("body", () => { expect(true).toBe(true); });',
+        "afterAll(() => { setTimeout(() => { while (true) {} }, 1); });",
+        "",
+      ].join("\n"),
+    );
+    const timed = spawnSync(
+      [resolve(TESTRUNNER), "-P", looping, "--no-progress", "--compat-while-loops", "--timeout=500"],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    const timedOut = timed.stdout.toString() + timed.stderr.toString();
+    if (timed.exitCode !== 1 || !/late-loop\.test\.js: .*(timed out|timeout)/i.test(timedOut))
+      throw new Error(`TestRunner should report the timeout of work after the report, got exit ${timed.exitCode}:\n${timedOut}`);
   } finally {
     clean(tmp);
   }
@@ -8742,7 +9439,7 @@ await section("TestRunner: a file that fails with work still queued does not rea
       mkdirSync(dir);
       writeFileSync(join(dir, "a-first.test.js"), testCase.first);
       writeFileSync(join(dir, "b-second.test.js"), passingFile);
-      const proc = Bun.spawnSync(
+      const proc = spawnSync(
         [resolve(TESTRUNNER), "-P", dir, "--jobs=1", "--no-progress", "--output=json", ...testCase.args],
         { stdout: "pipe", stderr: "pipe", timeout: 60_000 },
       );
@@ -8765,7 +9462,7 @@ await section("TestRunner: a file that fails with work still queued does not rea
 
       // The JSON reporter mutes the console, so only a plain run can show a
       // leaked job that ran without faulting.
-      const plain = Bun.spawnSync(
+      const plain = spawnSync(
         [resolve(TESTRUNNER), "-P", dir, "--jobs=1", "--no-progress", ...testCase.args],
         { stdout: "pipe", stderr: "pipe", timeout: 60_000 },
       );
@@ -8775,7 +9472,8 @@ await section("TestRunner: a file that fails with work still queued does not rea
     }
 
     // The same holds inside one file: a sibling suite still runs after a
-    // failed beforeAll, and is not handed the timer or the job it left.
+    // failed beforeAll, and is not handed the timer, the job or the data:
+    // URL's fetch task it left (ADR 0284).
     const siblings = join(tmp, "siblings.test.js");
     writeFileSync(
       siblings,
@@ -8784,6 +9482,7 @@ await section("TestRunner: a file that fails with work still queued does not rea
         "  beforeAll(() => {",
         '    setTimeout(() => console.log("leaked " + "timer ran"), 0);',
         '    queueMicrotask(() => console.log("leaked " + "job ran"));',
+        '    fetch("data:,a").then(() => console.log("leaked " + "fetch ran"));',
         '    throw new Error("beforeAll throws");',
         "  });",
         '  test("is skipped", () => { expect(1).toBe(1); });',
@@ -8794,12 +9493,12 @@ await section("TestRunner: a file that fails with work still queued does not rea
         "",
       ].join("\n"),
     );
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [resolve(TESTRUNNER), "-P", siblings, "--no-progress"],
       { stdout: "pipe", stderr: "pipe", timeout: 60_000 },
     );
     const output = proc.stdout.toString() + proc.stderr.toString();
-    if (proc.exitCode !== 1 || !output.includes("beforeAll throws") || !output.includes("sibling suite ran") || /leaked (timer|job) ran/.test(output))
+    if (proc.exitCode !== 1 || !output.includes("beforeAll throws") || !output.includes("sibling suite ran") || /leaked (timer|job|fetch) ran/.test(output))
       throw new Error(`TestRunner should drop what a failed hook left pending, got exit ${proc.exitCode}: ${output.slice(-600)}`);
 
     // A hook fails the same way when its promise rejects or it leaves a
@@ -8829,7 +9528,7 @@ await section("TestRunner: a file that fails with work still queued does not rea
           "",
         ].join("\n"),
       );
-      const proc = Bun.spawnSync(
+      const proc = spawnSync(
         [resolve(TESTRUNNER), "-P", file, "--no-progress"],
         { stdout: "pipe", stderr: "pipe", timeout: 60_000 },
       );
@@ -8854,7 +9553,7 @@ await section("TestRunner: a file that fails with work still queued does not rea
         "",
       ].join("\n"),
     );
-    const keptProc = Bun.spawnSync(
+    const keptProc = spawnSync(
       [resolve(TESTRUNNER), "-P", keptTimer, "--no-progress"],
       { stdout: "pipe", stderr: "pipe", timeout: 60_000 },
     );
@@ -8871,24 +9570,79 @@ await section("TestRunner: a file that fails with work still queued does not rea
       [
         'describe("collection", () => {',
         '  setTimeout(() => console.log("leaked " + "timer ran"), 0);',
+        '  fetch("data:,a").then(() => console.log("leaked " + "fetch ran"));',
         '  queueMicrotask(() => { throw new Error("job from a describe body"); });',
         '  queueMicrotask(() => console.log("leaked " + "job ran"));',
         '  test("runs", async () => {',
         "    await new Promise((resolve) => setTimeout(resolve, 30));",
-        "    expect(1).toBe(1);",
+        '    expect(await (await fetch("data:,b")).text()).toBe("b");',
         '    console.log("first " + "test ran");',
         "  });",
         "});",
         "",
       ].join("\n"),
     );
-    const collectionProc = Bun.spawnSync(
+    const collectionProc = spawnSync(
       [resolve(TESTRUNNER), "-P", collection, "--no-progress"],
       { stdout: "pipe", stderr: "pipe", timeout: 60_000 },
     );
     const collectionOutput = collectionProc.stdout.toString() + collectionProc.stderr.toString();
-    if (collectionProc.exitCode !== 1 || !collectionOutput.includes("Uncaught exception outside a test: Error: job from a describe body") || !collectionOutput.includes("first test ran") || /leaked (timer|job) ran/.test(collectionOutput))
+    if (collectionProc.exitCode !== 1 || !collectionOutput.includes("Uncaught exception outside a test: Error: job from a describe body") || !collectionOutput.includes("first test ran") || /leaked (timer|job|fetch) ran/.test(collectionOutput))
       throw new Error(`TestRunner should drop what a describe body left pending when its job throws, got exit ${collectionProc.exitCode}: ${collectionOutput.slice(-600)}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("TestRunner: a data: URL's response a test leaves runs inside that test (ADR 0284)...", async () => {
+  const tmp = makeTmp();
+  try {
+    // The response comes in a fetch task, not a microtask: the test that
+    // started the fetch drains it before it ends, with or without its own
+    // deadline, and the test after it is not blamed for it.
+    const file = join(tmp, "left.test.js");
+    writeFileSync(
+      file,
+      [
+        'test("leaves a data: fetch", () => {',
+        '  fetch("data:,a").then(() => { throw new Error("left by the first test"); });',
+        "  expect(1).toBe(1);",
+        "});",
+        'test("fetches too", async () => { expect(await (await fetch("data:,b")).text()).toBe("b"); });',
+        "",
+      ].join("\n"),
+    );
+    // Small arrays: a single huge one is refused on 32-bit targets.
+    const timedOut = join(tmp, "timed-out.test.js");
+    writeFileSync(
+      timedOut,
+      [
+        'test("leaves a data: fetch and times out", () => {',
+        '  fetch("data:,a").then(() => { throw new Error("left by the first test"); });',
+        "  const until = Date.now() + 2000;",
+        "  Array.from({ length: 10000 }).some(() => Array.from({ length: 1000 }).some(() => Date.now() > until));",
+        "});",
+        'test("is not blamed", () => { expect(1).toBe(1); });',
+        "",
+      ].join("\n"),
+    );
+    const runs: { name: string; file: string; args: string[]; first: string }[] = [
+      { name: "without a test deadline", file, args: [], first: 'Test "leaves a data: fetch"' },
+      { name: "with a test deadline", file, args: ["--test-timeout=5000"], first: 'Test "leaves a data: fetch"' },
+      { name: "a test that times out", file: timedOut, args: ["--test-timeout=200"], first: 'Test "leaves a data: fetch and times out"' },
+    ];
+    for (const run of runs) {
+      const proc = spawnSync(
+        [resolve(TESTRUNNER), "-P", run.file, "--no-progress", "--output=json", ...run.args],
+        { stdout: "pipe", stderr: "pipe", timeout: 60_000 },
+      );
+      const output = proc.stdout.toString();
+      let report: any;
+      try { report = JSON.parse(output); } catch { throw new Error(`TestRunner (${run.name}) printed no JSON report, exit ${proc.exitCode}: ${output.slice(-600)} ${proc.stderr.toString().slice(-600)}`); }
+      const failures: string[] = report.files?.[0]?.failedTests ?? [];
+      if (proc.exitCode !== 1 || report.passed !== 1 || report.failed !== 1 || failures.length !== 1 || !failures[0].startsWith(run.first))
+        throw new Error(`TestRunner (${run.name}) should fail only the test that left the data: fetch, got exit ${proc.exitCode}: ${JSON.stringify({ passed: report.passed, failed: report.failed, failures })}`);
+    }
   } finally {
     clean(tmp);
   }
@@ -8908,7 +9662,7 @@ await section("TestRunner: --output=json keeps stdout clean when script logs to 
       ].join("\n"),
     );
 
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [resolve(TESTRUNNER), file, "--no-progress", "--output=json"],
       { stdout: "pipe", stderr: "pipe" },
     );
@@ -8929,7 +9683,7 @@ await section("TestRunner: --output=json keeps stdout clean when --coverage is e
     const file = join(tmp, "test-coverage.js");
     writeFileSync(file, 'test("ok", () => { expect(1 + 1).toBe(2); });\n');
 
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [resolve(TESTRUNNER), file, "--no-progress", "--output=json", "--coverage"],
       { stdout: "pipe", stderr: "pipe" },
     );
@@ -8968,7 +9722,7 @@ await section("TestRunner: --output=compact-json omits build, memory, stdout, st
       ].join("\n"),
     );
 
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [resolve(TESTRUNNER), first, second, "--no-progress", "--jobs=2", "--output=compact-json"],
       { stdout: "pipe", stderr: "pipe" },
     );
@@ -9002,6 +9756,703 @@ await section("TestRunner: --output=compact-json omits build, memory, stdout, st
         throw new Error(`TestRunner --output=compact-json files[${idx}] timing should be present`);
       if (file.passed !== 1 || file.failed !== 0)
         throw new Error(`TestRunner --output=compact-json files[${idx}] pass/fail mismatch: ${JSON.stringify(file)}`);
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
+const JSON_ERROR_OUTPUT_FLAGS = ["--output=json", "--output=compact-json"] as const;
+const JSON_ERROR_SPAWN_TIMEOUT_MS = 60_000;
+
+// One failed file through the test runner: its exit status, the counts, files[0].error and its alias
+// results[0].error against the expected object, errorMessage and failedTests.
+function assertTestRunnerFileError(options: {
+  cwd: string;
+  fileArg: string;
+  expectedFailedTestPrefix?: string;
+  extraArgs?: string[];
+  outputFlag: string;
+  label: string;
+  expectedError: unknown;
+  expectedErrorSource?: string;
+  expectedErrorMessage?: string;
+}) {
+  const { cwd, fileArg, extraArgs = [], outputFlag, label, expectedError, expectedErrorMessage } = options;
+  const failedTestPrefix = options.expectedFailedTestPrefix ?? fileArg;
+  const expectedSource = options.expectedErrorSource ?? "expected";
+  const trProc = spawnSync(
+    [resolve(TESTRUNNER), ...extraArgs, fileArg, "--no-progress", outputFlag],
+    { cwd, stdout: "pipe", stderr: "pipe", timeout: JSON_ERROR_SPAWN_TIMEOUT_MS },
+  );
+  if (trProc.exitCode === 0 || trProc.exitCode === null)
+    throw new Error(`TestRunner (${label}, ${outputFlag}) should exit non-zero, got ${trProc.exitCode}`);
+
+  const trJson = JSON.parse(trProc.stdout.toString());
+  const trEntry = trJson.files?.[0];
+  const trResult = trJson.results?.[0];
+
+  if (trJson.ok !== false || trJson.failed !== 1 || trJson.totalTests !== 1)
+    throw new Error(`TestRunner (${label}, ${outputFlag}) unexpected counts: ${JSON.stringify(trJson)}`);
+  if (JSON.stringify(trEntry?.error) !== JSON.stringify(expectedError))
+    throw new Error(
+      `TestRunner (${label}, ${outputFlag}) error mismatch: ` +
+        `testrunner=${JSON.stringify(trEntry?.error)} ${expectedSource}=${JSON.stringify(expectedError)}`,
+    );
+  if (JSON.stringify(trResult?.error) !== JSON.stringify(expectedError))
+    throw new Error(
+      `TestRunner (${label}, ${outputFlag}) results[0].error mismatch: ` +
+        `testrunner=${JSON.stringify(trResult?.error)} ${expectedSource}=${JSON.stringify(expectedError)}`,
+    );
+  if (expectedErrorMessage !== undefined) {
+    if (trEntry?.errorMessage !== expectedErrorMessage)
+      throw new Error(
+        `TestRunner (${label}, ${outputFlag}) unexpected errorMessage: got ${JSON.stringify(trEntry?.errorMessage)}, expected ${JSON.stringify(expectedErrorMessage)}`,
+      );
+  } else if (typeof trEntry?.errorMessage !== "string" || trEntry.errorMessage.length === 0) {
+    throw new Error(`TestRunner (${label}, ${outputFlag}) missing errorMessage: ${JSON.stringify(trEntry)}`);
+  }
+  if (!Array.isArray(trEntry?.failedTests) || trEntry.failedTests.length !== 1 ||
+      trEntry.failedTests[0] !== `${failedTestPrefix}: ${trEntry.errorMessage}`)
+    throw new Error(`TestRunner (${label}, ${outputFlag}) unexpected failedTests: ${JSON.stringify(trEntry?.failedTests)}`);
+
+  return { trJson, trEntry, trResult };
+}
+
+// The same file through GocciaRunner and the test runner: the test runner's error object is GocciaRunner's.
+function assertRunnerTestRunnerErrorParity(options: {
+  cwd: string;
+  fileArg: string;
+  expectedFailedTestPrefix?: string;
+  extraArgs?: string[];
+  outputFlag: string;
+  label: string;
+  expectedErrorMessage?: string;
+}) {
+  const { cwd, fileArg, extraArgs = [], outputFlag, label } = options;
+  const runnerProc = spawnSync(
+    [resolve(RUNNER), ...extraArgs, fileArg, outputFlag],
+    { cwd, stdout: "pipe", stderr: "pipe", timeout: JSON_ERROR_SPAWN_TIMEOUT_MS },
+  );
+  if (runnerProc.exitCode === 0 || runnerProc.exitCode === null)
+    throw new Error(`Runner (${label}, ${outputFlag}) should exit non-zero, got ${runnerProc.exitCode}`);
+
+  const runnerJson = JSON.parse(runnerProc.stdout.toString());
+  const runnerError = runnerJson.files?.[0]?.error;
+  if (runnerJson.ok !== false || JSON.stringify(runnerJson.error) !== JSON.stringify(runnerError))
+    throw new Error(
+      `Runner (${label}, ${outputFlag}) unexpected error: top=${JSON.stringify(runnerJson.error)} file=${JSON.stringify(runnerError)}`,
+    );
+
+  const { trJson, trEntry, trResult } = assertTestRunnerFileError({
+    cwd,
+    fileArg,
+    expectedFailedTestPrefix: options.expectedFailedTestPrefix,
+    extraArgs,
+    outputFlag,
+    label,
+    expectedError: runnerError,
+    expectedErrorSource: "runner",
+    expectedErrorMessage: options.expectedErrorMessage,
+  });
+
+  return { runnerJson, runnerError, trJson, trEntry, trResult };
+}
+
+await section("TestRunner: --output=json reports compile, load, and limit error type and position matching GocciaRunner...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    const cases: Array<{
+      name: string;
+      relPath: string;
+      source: string;
+      extraArgs?: string[];
+      expectedType: string;
+      expectedMessage?: string;
+      expectedLine: number | null;
+      expectedColumn: number | null;
+      expectedErrorMessage?: string;
+    }> = [
+      {
+        name: "parser error",
+        relPath: "parse-error.test.js",
+        source: [
+          'describe("d", () => { test("t", () => { expect(1).toBe(1); }); });',
+          "const a = ;",
+          "",
+        ].join("\n"),
+        expectedType: "SyntaxError",
+        expectedLine: 2,
+        expectedColumn: 11,
+        expectedErrorMessage: "Expected expression",
+      },
+      {
+        name: "compiler early error (two constructors)",
+        relPath: "two-constructors.test.js",
+        source: [
+          'describe("d", () => { test("t", () => { expect(1).toBe(1); }); });',
+          "class C {",
+          "  constructor() {}",
+          "  constructor() {}",
+          "}",
+          "",
+        ].join("\n"),
+        expectedType: "SyntaxError",
+        expectedLine: 4,
+        expectedColumn: 3,
+        expectedErrorMessage: "A class may only have one constructor",
+      },
+      {
+        name: "compiler early error (duplicate parameter)",
+        relPath: "duplicate-param.test.js",
+        source: [
+          'describe("d", () => { test("t", () => { expect(1).toBe(1); }); });',
+          "const f = (a, a) => a;",
+          "",
+        ].join("\n"),
+        expectedType: "SyntaxError",
+        expectedLine: 2,
+        expectedColumn: 11,
+        expectedErrorMessage: "Duplicate parameter name not allowed",
+      },
+      {
+        name: "compiler early error (invalid assignment target)",
+        relPath: "invalid-assignment.test.js",
+        source: [
+          'describe("d", () => { test("t", () => { expect(1).toBe(1); }); });',
+          "1 = 2;",
+          "",
+        ].join("\n"),
+        expectedType: "SyntaxError",
+        expectedLine: 2,
+        expectedColumn: 1,
+        expectedErrorMessage: "Invalid assignment target",
+      },
+      {
+        name: "subdirectory file",
+        relPath: join("nested", "sub-parse.test.js"),
+        source: "const a = ;\n",
+        expectedType: "SyntaxError",
+        expectedLine: 1,
+        expectedColumn: 11,
+        expectedErrorMessage: "Expected expression",
+      },
+      {
+        name: "module parser error",
+        relPath: "module-parse.test.js",
+        source: [
+          "export const x = 1;",
+          "const a = ;",
+          "",
+        ].join("\n"),
+        extraArgs: ["--source-type=module"],
+        expectedType: "SyntaxError",
+        expectedLine: 2,
+        expectedColumn: 11,
+        expectedErrorMessage: "Expected expression",
+      },
+      {
+        name: "module compiler early error",
+        relPath: "module-early.test.js",
+        source: [
+          "export class C {",
+          "  constructor() {}",
+          "  constructor() {}",
+          "}",
+          "",
+        ].join("\n"),
+        extraArgs: ["--source-type=module"],
+        expectedType: "SyntaxError",
+        expectedLine: 3,
+        expectedColumn: 3,
+        expectedErrorMessage: "SyntaxError: A class may only have one constructor",
+      },
+      {
+        name: "non-ASCII file name",
+        relPath: "café-parse.test.js",
+        source: "const a = ;\n",
+        expectedType: "SyntaxError",
+        expectedLine: 1,
+        expectedColumn: 11,
+        expectedErrorMessage: "Expected expression",
+      },
+      {
+        name: "thrown TypeError while loading",
+        relPath: "load-throw.test.js",
+        source: [
+          "const helper = () => 1;",
+          'throw new TypeError("boom");',
+          "",
+        ].join("\n"),
+        expectedType: "TypeError",
+        expectedMessage: "boom",
+        expectedLine: 2,
+        expectedColumn: 7,
+        expectedErrorMessage: "TypeError: boom",
+      },
+      {
+        name: "thrown object with a name and no message",
+        relPath: "load-throw-name-only.test.js",
+        source: 'throw { name: "OnlyName" };\n',
+        expectedType: "OnlyName",
+        expectedMessage: "",
+        expectedLine: null,
+        expectedColumn: null,
+        expectedErrorMessage: "OnlyName",
+      },
+      {
+        name: "top-level --timeout",
+        relPath: "limit-top-timeout.test.js",
+        source: "while (true) {}\n",
+        extraArgs: ["--compat-while-loops", "--timeout=150"],
+        expectedType: "TimeoutError",
+        expectedMessage: "file timed out after 150ms",
+        expectedLine: null,
+        expectedColumn: null,
+        expectedErrorMessage: "file timed out after 150ms",
+      },
+      {
+        name: "top-level --max-instructions",
+        relPath: "limit-top-instructions.test.js",
+        source: "while (true) {}\n",
+        extraArgs: ["--compat-while-loops", "--max-instructions=50000"],
+        expectedType: "InstructionLimitError",
+        expectedMessage: "Execution exceeded instruction limit of 50000",
+        expectedLine: null,
+        expectedColumn: null,
+        expectedErrorMessage: "Error: Execution exceeded instruction limit of 50000",
+      },
+      {
+        name: "top-level uncatchable --max-memory",
+        relPath: "limit-top-memory.test.js",
+        source: [
+          "const keep = [];",
+          "for (const _ of Array(100000).keys()) { try { keep.push(new Uint8Array(65536)); } catch (e) { break; } }",
+          "for (const _ of Array(100).keys()) { try { new Uint8Array(1048576); } catch (e) {} }",
+          "",
+        ].join("\n"),
+        extraArgs: ["--max-memory=16777216"],
+        expectedType: "MemoryLimitError",
+        expectedMessage: "An allocation of 1048576 bytes does not fit under the memory limit of 16777216 bytes",
+        expectedLine: null,
+        expectedColumn: null,
+        expectedErrorMessage: "RangeError: An allocation of 1048576 bytes does not fit under the memory limit of 16777216 bytes",
+      },
+    ];
+
+    mkdirSync(join(tmp, "nested"), { recursive: true });
+    for (const c of cases) {
+      writeFileSync(join(tmp, c.relPath), c.source);
+    }
+
+    for (const c of cases) {
+      for (const outputFlag of JSON_ERROR_OUTPUT_FLAGS) {
+        const { trEntry } = assertRunnerTestRunnerErrorParity({
+          cwd: tmp,
+          fileArg: c.relPath,
+          extraArgs: c.extraArgs,
+          outputFlag,
+          label: c.name,
+          expectedErrorMessage: c.expectedErrorMessage,
+        });
+        if (trEntry?.error?.type !== c.expectedType ||
+            (c.expectedMessage !== undefined && trEntry?.error?.message !== c.expectedMessage) ||
+            trEntry?.error?.line !== c.expectedLine ||
+            trEntry?.error?.column !== c.expectedColumn ||
+            trEntry?.error?.fileName !== c.relPath)
+          throw new Error(
+            `TestRunner (${c.name}, ${outputFlag}) error mismatch: got ${JSON.stringify(trEntry?.error)}, ` +
+              `expected type=${c.expectedType} message=${c.expectedMessage ?? "(any)"} ` +
+              `line=${c.expectedLine} col=${c.expectedColumn} fileName=${c.relPath}`,
+          );
+      }
+    }
+
+    // Limits hit in a test, a hook or a describe body, which GocciaRunner cannot run, produce the same structured
+    // error object. A describe body runs while the file loads, so its errorMessage carries that phase's prefix.
+    const suiteLimitCases: Array<{
+      name: string;
+      relPath: string;
+      source: string;
+      extraArgs: string[];
+      expectedType: string;
+      expectedMessage: string;
+      expectedErrorMessage: string;
+      minSuiteNanoseconds?: number;
+    }> = [
+      {
+        name: "in-test --timeout",
+        relPath: "limit-test-timeout.test.js",
+        source: 'test("t", () => { while (true) {} });\n',
+        extraArgs: ["--compat-while-loops", "--timeout=150"],
+        expectedType: "TimeoutError",
+        expectedMessage: "file timed out after 150ms",
+        expectedErrorMessage: "file timed out after 150ms",
+        minSuiteNanoseconds: 1_000_000,
+      },
+      {
+        name: "in-test --max-instructions",
+        relPath: "limit-test-instructions.test.js",
+        source: 'test("t", () => { while (true) {} });\n',
+        extraArgs: ["--compat-while-loops", "--max-instructions=50000"],
+        expectedType: "InstructionLimitError",
+        expectedMessage: "Execution exceeded instruction limit of 50000",
+        expectedErrorMessage: "Execution exceeded instruction limit of 50000",
+      },
+      {
+        name: "beforeAll --max-instructions",
+        relPath: "limit-beforeall-instructions.test.js",
+        source: 'beforeAll(() => { while (true) {} });\ntest("t", () => { expect(1).toBe(1); });\n',
+        extraArgs: ["--compat-while-loops", "--max-instructions=50000"],
+        expectedType: "InstructionLimitError",
+        expectedMessage: "Execution exceeded instruction limit of 50000",
+        expectedErrorMessage: "Execution exceeded instruction limit of 50000",
+      },
+      {
+        name: "afterAll --max-instructions",
+        relPath: "limit-afterall-instructions.test.js",
+        source: 'afterAll(() => { while (true) {} });\ntest("t", () => { expect(1).toBe(1); });\n',
+        extraArgs: ["--compat-while-loops", "--max-instructions=50000"],
+        expectedType: "InstructionLimitError",
+        expectedMessage: "Execution exceeded instruction limit of 50000",
+        expectedErrorMessage: "Execution exceeded instruction limit of 50000",
+      },
+      {
+        name: "afterEach --max-instructions",
+        relPath: "limit-aftereach-instructions.test.js",
+        source: 'afterEach(() => { while (true) {} });\ntest("t", () => { expect(1).toBe(1); });\n',
+        extraArgs: ["--compat-while-loops", "--max-instructions=50000"],
+        expectedType: "InstructionLimitError",
+        expectedMessage: "Execution exceeded instruction limit of 50000",
+        expectedErrorMessage: "Execution exceeded instruction limit of 50000",
+      },
+      {
+        name: "describe body --max-instructions",
+        relPath: "limit-describe-instructions.test.js",
+        source: 'describe("d", () => { while (true) {} });\n',
+        extraArgs: ["--compat-while-loops", "--max-instructions=50000"],
+        expectedType: "InstructionLimitError",
+        expectedMessage: "Execution exceeded instruction limit of 50000",
+        expectedErrorMessage: "Error: Execution exceeded instruction limit of 50000",
+      },
+      {
+        name: "in-test uncatchable --max-memory",
+        relPath: "limit-test-memory.test.js",
+        source: [
+          'test("t", () => {',
+          "  const keep = [];",
+          "  for (const _ of Array(100000).keys()) { try { keep.push(new Uint8Array(65536)); } catch (e) { break; } }",
+          "  for (const _ of Array(100).keys()) { try { new Uint8Array(1048576); } catch (e) {} }",
+          "});",
+          "",
+        ].join("\n"),
+        extraArgs: ["--max-memory=16777216"],
+        expectedType: "MemoryLimitError",
+        expectedMessage: "An allocation of 1048576 bytes does not fit under the memory limit of 16777216 bytes",
+        expectedErrorMessage: "An allocation of 1048576 bytes does not fit under the memory limit of 16777216 bytes",
+      },
+    ];
+    for (const c of suiteLimitCases) {
+      writeFileSync(join(tmp, c.relPath), c.source);
+    }
+    for (const c of suiteLimitCases) {
+      for (const outputFlag of JSON_ERROR_OUTPUT_FLAGS) {
+        const { trJson } = assertTestRunnerFileError({
+          cwd: tmp,
+          fileArg: c.relPath,
+          extraArgs: c.extraArgs,
+          outputFlag,
+          label: c.name,
+          expectedError: {
+            type: c.expectedType,
+            message: c.expectedMessage,
+            line: null,
+            column: null,
+            fileName: c.relPath,
+          },
+          expectedErrorMessage: c.expectedErrorMessage,
+        });
+        // A timeout reads the same whether it stops the file's load or one of its tests. Only the time the suites
+        // ran tells the two apart: microseconds for a file that never reached its suites, and the rest of the
+        // timeout for one stopped inside a test. The bound is far below that rest, so a slow load does not fail it.
+        if (c.minSuiteNanoseconds !== undefined && !(trJson.durationNanoseconds >= c.minSuiteNanoseconds))
+          throw new Error(
+            `TestRunner (${c.name}, ${outputFlag}) was not stopped inside its suites: ` +
+              `durationNanoseconds=${JSON.stringify(trJson.durationNanoseconds)}`,
+          );
+      }
+    }
+
+    // Parallel workers (--jobs=2) with --hide-paths preserve structured suite-abort errors.
+    for (const outputFlag of JSON_ERROR_OUTPUT_FLAGS) {
+      const parProc = spawnSync(
+        [
+          resolve(TESTRUNNER),
+          "--compat-while-loops",
+          "--max-instructions=50000",
+          "--hide-paths",
+          "--jobs=2",
+          "--no-progress",
+          outputFlag,
+          join(tmp, "limit-test-instructions.test.js"),
+          join(tmp, "limit-beforeall-instructions.test.js"),
+        ],
+        { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: JSON_ERROR_SPAWN_TIMEOUT_MS },
+      );
+      if (parProc.exitCode === 0 || parProc.exitCode === null)
+        throw new Error(`TestRunner (parallel suite limits, ${outputFlag}) should exit non-zero, got ${parProc.exitCode}`);
+      const parJson = JSON.parse(parProc.stdout.toString());
+      if (parJson.ok !== false || parJson.failed !== 2 || parJson.totalFiles !== 2)
+        throw new Error(`TestRunner (parallel suite limits, ${outputFlag}) unexpected totals: ${JSON.stringify(parJson)}`);
+      for (const expectedName of ["limit-test-instructions.test.js", "limit-beforeall-instructions.test.js"]) {
+        const entry = parJson.files?.find((f: any) => f.fileName === expectedName);
+        if (entry?.error?.type !== "InstructionLimitError" ||
+            entry?.error?.message !== "Execution exceeded instruction limit of 50000" ||
+            entry?.error?.line !== null ||
+            entry?.error?.column !== null ||
+            entry?.error?.fileName !== expectedName)
+          throw new Error(`TestRunner (parallel suite limits, ${outputFlag}) mismatch for ${expectedName}: ${JSON.stringify(entry?.error)}`);
+      }
+    }
+
+    // A catchable memory refusal inside a test stays that test's own RangeError with files[].error null.
+    const catchableMemFile = "limit-test-mem-catchable.test.js";
+    writeFileSync(join(tmp, catchableMemFile), 'test("t", () => { new Uint8Array(100 * 1024 * 1024); });\n');
+    for (const outputFlag of JSON_ERROR_OUTPUT_FLAGS) {
+      const memProc = spawnSync(
+        [resolve(TESTRUNNER), "--max-memory=20000000", catchableMemFile, "--no-progress", outputFlag],
+        { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: JSON_ERROR_SPAWN_TIMEOUT_MS },
+      );
+      if (memProc.exitCode === 0 || memProc.exitCode === null)
+        throw new Error(`TestRunner (catchable in-test --max-memory, ${outputFlag}) should exit non-zero, got ${memProc.exitCode}`);
+      const memJson = JSON.parse(memProc.stdout.toString());
+      const memEntry = memJson.files?.[0];
+      if (memJson.ok !== false || memJson.failed !== 1 || memEntry?.error !== null || memEntry?.errorMessage !== "")
+        throw new Error(`TestRunner (catchable in-test --max-memory, ${outputFlag}) should leave files[0].error null: ${JSON.stringify(memEntry)}`);
+    }
+
+    // Absolute path and --hide-paths match GocciaRunner field for field under both JSON forms.
+    const absFile = join(tmp, "parse-error.test.js");
+    for (const [label, extraArgs, expectedFileName] of [
+      ["absolute path", [], absFile],
+      ["--hide-paths on absolute path", ["--hide-paths"], "parse-error.test.js"],
+    ] as const) {
+      for (const outputFlag of JSON_ERROR_OUTPUT_FLAGS) {
+        const { trEntry } = assertRunnerTestRunnerErrorParity({
+          cwd: tmp,
+          fileArg: absFile,
+          expectedFailedTestPrefix: expectedFileName,
+          extraArgs: [...extraArgs],
+          outputFlag,
+          label,
+        });
+        if (trEntry?.error?.fileName !== expectedFileName)
+          throw new Error(
+            `TestRunner (${label}, ${outputFlag}) fileName mismatch: got ${JSON.stringify(trEntry?.error?.fileName)}, expected ${JSON.stringify(expectedFileName)}`,
+          );
+      }
+    }
+
+    // Accented path with --hide-paths and a virtual module address with accented text, U+FFFF, and a lone surrogate keep error.fileName intact.
+    const accentedDir = join(tmp, "caf\u00e9");
+    mkdirSync(accentedDir, { recursive: true });
+    const accentedFile = join(accentedDir, "err\u00e9.test.js");
+    writeFileSync(accentedFile, 'test("t", () => { expect(1).toBe(1); });\nconst a = ;\n');
+    const vmodDir = join(tmp, "vmod-error-filename");
+    mkdirSync(vmodDir, { recursive: true });
+    writeFileSync(
+      join(vmodDir, "goccia.json"),
+      '{"modules": {"v:\u00e9\\uFFFF\\uD800": {"content": "throw new Error(\\"boom\\");"}}}\n',
+    );
+    writeFileSync(join(vmodDir, "vmod.test.js"), 'import "v:\u00e9\\uFFFF\\uD800";\n');
+    for (const outputFlag of JSON_ERROR_OUTPUT_FLAGS) {
+      const accProc = spawnSync(
+        [resolve(TESTRUNNER), accentedFile, "--hide-paths", "--no-progress", outputFlag],
+        { cwd: accentedDir, stdout: "pipe", stderr: "pipe", timeout: JSON_ERROR_SPAWN_TIMEOUT_MS },
+      );
+      if (accProc.exitCode === 0 || accProc.exitCode === null)
+        throw new Error(`TestRunner (accented --hide-paths, ${outputFlag}) should exit non-zero, got ${accProc.exitCode}`);
+      const accJson = JSON.parse(accProc.stdout.toString("utf8"));
+      if (accJson.files?.[0]?.error?.fileName !== "err\u00e9.test.js")
+        throw new Error(
+          `TestRunner (accented --hide-paths, ${outputFlag}) fileName mismatch: got ${JSON.stringify(accJson.files?.[0]?.error?.fileName)}`,
+        );
+
+      const vmodProc = spawnSync(
+        [resolve(TESTRUNNER), "vmod.test.js", "--no-progress", outputFlag],
+        { cwd: vmodDir, stdout: "pipe", stderr: "pipe", timeout: JSON_ERROR_SPAWN_TIMEOUT_MS },
+      );
+      if (vmodProc.exitCode === 0 || vmodProc.exitCode === null)
+        throw new Error(`TestRunner (virtual module fileName, ${outputFlag}) should exit non-zero, got ${vmodProc.exitCode}`);
+      const vmodJson = JSON.parse(vmodProc.stdout.toString("utf8"));
+      if (vmodJson.files?.[0]?.error?.fileName !== "v:\u00e9\uFFFF\uD800")
+        throw new Error(
+          `TestRunner (virtual module fileName, ${outputFlag}) fileName mismatch: got ${JSON.stringify(vmodJson.files?.[0]?.error?.fileName)}`,
+        );
+    }
+
+    // Multiple files in one directory where only one fails to compile (with -P and without, both JSON forms).
+    const multiDir = join(tmp, "multi");
+    mkdirSync(multiDir, { recursive: true });
+    writeFileSync(join(multiDir, "a-good.test.js"), 'test("ok", () => { expect(1).toBe(1); });\n');
+    writeFileSync(join(multiDir, "b-broken.test.js"), 'test("t", () => { expect(1).toBe(1); });\nconst a = ;\n');
+    for (const extraArgs of [[], ["-P"]]) {
+      for (const outputFlag of JSON_ERROR_OUTPUT_FLAGS) {
+        const trProc = spawnSync(
+          [resolve(TESTRUNNER), ...extraArgs, "multi", "--no-progress", outputFlag],
+          { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: JSON_ERROR_SPAWN_TIMEOUT_MS },
+        );
+        if (trProc.exitCode === 0 || trProc.exitCode === null)
+          throw new Error(`TestRunner (multi ${extraArgs.join(" ")}, ${outputFlag}) should exit non-zero, got ${trProc.exitCode}`);
+        const trJson = JSON.parse(trProc.stdout.toString());
+        if (trJson.passed !== 1 || trJson.failed !== 1 || trJson.totalFiles !== 2)
+          throw new Error(`TestRunner (multi ${extraArgs.join(" ")}, ${outputFlag}) unexpected totals: ${JSON.stringify(trJson)}`);
+        const badFile = trJson.files?.find((f: any) => String(f.fileName).endsWith("b-broken.test.js"));
+        const goodFile = trJson.files?.find((f: any) => String(f.fileName).endsWith("a-good.test.js"));
+        if (goodFile?.ok !== true || goodFile?.error !== null)
+          throw new Error(`TestRunner (multi ${extraArgs.join(" ")}, ${outputFlag}) good file should stay ok: ${JSON.stringify(goodFile)}`);
+        if (badFile?.error?.type !== "SyntaxError" || badFile?.error?.line !== 2 ||
+            badFile?.error?.column !== 11 || badFile?.error?.fileName !== badFile?.fileName)
+          throw new Error(`TestRunner (multi ${extraArgs.join(" ")}, ${outputFlag}) bad file error mismatch: ${JSON.stringify(badFile?.error)}`);
+      }
+    }
+
+    // Host-side failure before Engine.Run keeps files[0].error untyped with message from errorMessage under both JSON forms.
+    const goodFile = join(tmp, "host-setup-fallback.test.js");
+    writeFileSync(goodFile, 'test("ok", () => { expect(1).toBe(1); });\n');
+    const badGlobals = join(tmp, "missing-globals.json");
+    for (const outputFlag of JSON_ERROR_OUTPUT_FLAGS) {
+      const setupProc = spawnSync(
+        [resolve(TESTRUNNER), goodFile, `--globals=${badGlobals}`, "--no-progress", outputFlag],
+        { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: JSON_ERROR_SPAWN_TIMEOUT_MS },
+      );
+      if (setupProc.exitCode === 0 || setupProc.exitCode === null)
+        throw new Error(`TestRunner host-setup failure (${outputFlag}) should exit non-zero, got ${setupProc.exitCode}`);
+      const setupJson = JSON.parse(setupProc.stdout.toString());
+      const setupEntry = setupJson.files?.[0];
+      if (typeof setupEntry?.errorMessage !== "string" || setupEntry.errorMessage.length === 0 ||
+          setupEntry?.error?.type !== "" ||
+          setupEntry?.error?.message !== setupEntry.errorMessage ||
+          setupEntry?.error?.line !== null ||
+          setupEntry?.error?.column !== null ||
+          setupEntry?.error?.fileName !== null)
+        throw new Error(`TestRunner host-setup failure (${outputFlag}) should preserve untyped error: ${JSON.stringify(setupEntry)}`);
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner and TestRunner: --output=json reports thrown non-error values matching plain output...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    const cases: Array<{
+      name: string;
+      relPath: string;
+      source: string;
+      expectedMessage: string;
+    }> = [
+      {
+        name: "thrown string",
+        relPath: "throw-string.test.js",
+        source: 'throw "plain";\n',
+        expectedMessage: "plain",
+      },
+      {
+        name: "thrown number",
+        relPath: "throw-number.test.js",
+        source: "throw 42;\n",
+        expectedMessage: "42",
+      },
+      {
+        name: "thrown plain object",
+        relPath: "throw-object.test.js",
+        source: "throw { code: 7 };\n",
+        expectedMessage: "[object Object]",
+      },
+      {
+        name: "thrown symbol",
+        relPath: "throw-symbol.test.js",
+        source: 'throw Symbol("tag");\n',
+        expectedMessage: "Symbol(tag)",
+      },
+      {
+        name: "thrown bigint",
+        relPath: "throw-bigint.test.js",
+        source: "throw 123n;\n",
+        expectedMessage: "123",
+      },
+      {
+        name: "thrown Proxy",
+        relPath: "throw-proxy.test.js",
+        source: 'throw new Proxy({}, { get() { throw new Error("trap"); } });\n',
+        expectedMessage: "[object Proxy]",
+      },
+    ];
+
+    for (const c of cases) {
+      writeFileSync(join(tmp, c.relPath), c.source);
+    }
+
+    for (const c of cases) {
+      const runnerPlain = spawnSync(
+        [resolve(RUNNER), c.relPath],
+        { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: JSON_ERROR_SPAWN_TIMEOUT_MS },
+      );
+      if (runnerPlain.exitCode === 0 || runnerPlain.exitCode === null)
+        throw new Error(`Runner (${c.name}, plain) should exit non-zero, got ${runnerPlain.exitCode}`);
+      const plainText = normalizeLineEndings(runnerPlain.stdout.toString()).trim();
+      if (plainText !== c.expectedMessage)
+        throw new Error(`Runner (${c.name}, plain) expected ${JSON.stringify(c.expectedMessage)}, got ${JSON.stringify(plainText)}`);
+
+      for (const outputFlag of JSON_ERROR_OUTPUT_FLAGS) {
+        const { runnerError } = assertRunnerTestRunnerErrorParity({
+          cwd: tmp,
+          fileArg: c.relPath,
+          outputFlag,
+          label: c.name,
+          expectedErrorMessage: c.expectedMessage,
+        });
+        if (runnerError?.type !== "Error" ||
+            runnerError?.message !== c.expectedMessage ||
+            runnerError?.line !== null ||
+            runnerError?.column !== null ||
+            runnerError?.fileName !== c.relPath)
+          throw new Error(
+            `Runner (${c.name}, ${outputFlag}) unexpected error shape: ${JSON.stringify(runnerError)}`,
+          );
+      }
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner and TestRunner: an uncaught DOMException reports its name, message and location...", async () => {
+  // a DOMException's name and message are getters on its prototype (Web IDL), not own data properties: the report,
+  // made after the run without running a getter, gives the ones it was constructed with
+  const tmp = makeNativeTmp();
+  try {
+    const relPath = "throw-domexception.test.js";
+    writeFileSync(join(tmp, relPath), 'throw new DOMException("boom", "AbortError");\n');
+    const plain = spawnSync([resolve(RUNNER), relPath], {
+      cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: JSON_ERROR_SPAWN_TIMEOUT_MS,
+    });
+    if (plain.exitCode === 0 || plain.exitCode === null)
+      throw new Error(`Runner (plain) should exit non-zero, got ${plain.exitCode}`);
+    const lines = normalizeLineEndings(plain.stdout.toString()).split("\n");
+    if (lines[0] !== "AbortError: boom" || lines[1] !== `  --> ${relPath}:1:7`)
+      throw new Error(`Runner (plain) expected "AbortError: boom" at ${relPath}:1:7, got ${JSON.stringify(lines.slice(0, 2))}`);
+    for (const outputFlag of JSON_ERROR_OUTPUT_FLAGS) {
+      const { runnerError } = assertRunnerTestRunnerErrorParity({
+        cwd: tmp,
+        fileArg: relPath,
+        outputFlag,
+        label: "thrown DOMException",
+      });
+      if (runnerError?.type !== "AbortError" || runnerError?.message !== "boom" ||
+          runnerError?.line !== 1 || runnerError?.column !== 7 || runnerError?.fileName !== relPath)
+        throw new Error(`Runner (thrown DOMException, ${outputFlag}) unexpected error shape: ${JSON.stringify(runnerError)}`);
     }
   } finally {
     clean(tmp);
@@ -9229,7 +10680,7 @@ await section("Bundler: constants folding to Infinity, NaN and -0 compile + roun
         .filter((line) => line.startsWith("fold "))
         .join("\n");
     const run = (...args: string[]): string =>
-      foldLines(Bun.spawnSync([RUNNER, ...args], { stdout: "pipe", stderr: "pipe" }).stdout.toString());
+      foldLines(spawnSync([RUNNER, ...args], { stdout: "pipe", stderr: "pipe" }).stdout.toString());
 
     const src = join(tmp, "folded.js");
     const gbc = join(tmp, "folded.gbc");
@@ -9243,7 +10694,7 @@ await section("Bundler: constants folding to Infinity, NaN and -0 compile + roun
         "",
       ].join("\n"),
     );
-    const compile = Bun.spawnSync([BUNDLER, src, `--output=${gbc}`], { stdout: "pipe", stderr: "pipe" });
+    const compile = spawnSync([BUNDLER, src, `--output=${gbc}`], { stdout: "pipe", stderr: "pipe" });
     if (compile.exitCode !== 0 || !existsSync(gbc))
       throw new Error(
         `Folded non-finite constants should compile to .gbc, got exit ${compile.exitCode}: ${compile.stdout.toString()}${compile.stderr.toString()}`,
@@ -9260,7 +10711,7 @@ await section("Bundler: constants folding to Infinity, NaN and -0 compile + roun
     mkdirSync(dir);
     writeFileSync(join(dir, "a.js"), 'console.log("fold a =", 1 / 0);\n');
     writeFileSync(join(dir, "b.js"), 'console.log("fold b =", 0 / 0);\n');
-    const parallel = Bun.spawnSync([BUNDLER, dir, "--jobs=2"], { stdout: "pipe", stderr: "pipe" });
+    const parallel = spawnSync([BUNDLER, dir, "--jobs=2"], { stdout: "pipe", stderr: "pipe" });
     if (parallel.exitCode !== 0)
       throw new Error(
         `Folded non-finite constants should compile on worker threads, got exit ${parallel.exitCode}: ${parallel.stdout.toString()}${parallel.stderr.toString()}`,
@@ -9285,6 +10736,9 @@ await section("Bundler: independently compiled classes keep private storage isol
 await section("Allocation profiling: host callbacks and native re-entry...", verifyAllocationProfiles);
 await section("Compile profiling: per-function parse and compile records...", verifyCompileProfiles);
 await section("Compile profiling: every counter grows with its shape...", verifyCompileCounterGrowth);
+await section("Compile profiling: a chain of '<' costs probe tokens in proportion to its length...", verifyTypeArgumentProbeBound);
+await section("Compile profiling: nested arrow parameter groups cost probe tokens in proportion to their size...", verifyArrowProbeBound);
+await section("Compile profiling: a module's names cost lookups in proportion to their count (#3001)...", verifyModuleNameLookupBound);
 
 await section("Directory profiling: all files, modes and deterministic captures...", verifyDirectoryProfiles);
 await section("Function profiling: module evaluation across awaits and source-goal retries...", verifyModuleProfiles);
@@ -9302,7 +10756,7 @@ await section("BenchmarkRunner: results are reported under a polluted Array.prot
       'Object.defineProperty(Array.prototype, "0", { set() {}, configurable: true });',
       'group("g", () => { bench("one", () => 1 + 1); bench("two", () => 2 + 2); });',
     ]));
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [resolve(BENCHRUNNER), benchFile, "--source-type=module", "--no-progress", "--format=json", `--output=${outFile}`],
       {
         stdout: "pipe",
@@ -9339,7 +10793,7 @@ await section("BenchmarkRunner: file, stdin, JSON output, profiles and the micro
     console.log("BenchmarkRunner: file benchmark...");
     const fileOut = join(tmp, "file.json");
     {
-      const proc = Bun.spawnSync(
+      const proc = spawnSync(
         [resolve(BENCHRUNNER), "benchmarks/fibonacci.js", "--source-type=module", "--no-progress", "--format=json", `--output=${fileOut}`],
         { stdout: "pipe", stderr: "pipe", env: benchEnv, timeout: 120_000 },
       );
@@ -9397,7 +10851,7 @@ await section("BenchmarkRunner: file, stdin, JSON output, profiles and the micro
       ],
     );
     {
-      const proc = Bun.spawnSync(
+      const proc = spawnSync(
         [resolve(BENCHRUNNER), "--source-type=module", "--no-progress", "--format=json", `--output=${moduleOnlyOut}`],
         {
           stdin: new TextEncoder().encode(moduleOnlySource),
@@ -9460,7 +10914,7 @@ await section("BenchmarkRunner: file, stdin, JSON output, profiles and the micro
 
     }
 
-    const consoleProc = Bun.spawnSync(
+    const consoleProc = spawnSync(
       [resolve(BENCHRUNNER), "--source-type=module", "--no-progress"],
       {
         stdin: new TextEncoder().encode(moduleOnlySource),
@@ -9493,7 +10947,7 @@ await section("BenchmarkRunner: file, stdin, JSON output, profiles and the micro
     );
     {
       const asyncScopesOut = join(tmp, "async-scopes.json");
-      const proc = Bun.spawnSync(
+      const proc = spawnSync(
         [resolve(BENCHRUNNER), "--source-type=module", "--no-progress", "--format=json", `--output=${asyncScopesOut}`],
         {
           stdin: new TextEncoder().encode(asyncScopeSource),
@@ -9530,7 +10984,7 @@ await section("BenchmarkRunner: file, stdin, JSON output, profiles and the micro
       "});",
     ]));
     {
-      const proc = Bun.spawnSync(
+      const proc = spawnSync(
         [
           resolve(BENCHRUNNER),
           profileBench,
@@ -9568,7 +11022,7 @@ await section("BenchmarkRunner: file, stdin, JSON output, profiles and the micro
       "run();",
     ]));
     {
-      const proc = Bun.spawnSync(
+      const proc = spawnSync(
         [
           resolve(BENCHRUNNER),
           scriptRunProfileBench,
@@ -9605,7 +11059,7 @@ await section("BenchmarkRunner: file, stdin, JSON output, profiles and the micro
     writeFileSync(benchA, microbenchModule(['group("a", () => { bench("one", () => 1 + 1); });']));
     writeFileSync(benchB, microbenchModule(['group("b", () => { bench("two", () => 2 + 2); });']));
     {
-      const proc = Bun.spawnSync(
+      const proc = spawnSync(
         [resolve(BENCHRUNNER), benchA, benchB, "--source-type=module", "--no-progress", "--jobs=2", "--format=json", `--output=${multiBenchOut}`],
         { stdout: "pipe", stderr: "pipe", env: benchEnv, timeout: 120_000 },
       );
@@ -9634,7 +11088,7 @@ await section("BenchmarkRunner: file, stdin, JSON output, profiles and the micro
 
     console.log("BenchmarkRunner: files run one at a time unless --jobs asks for more...");
     {
-      const proc = Bun.spawnSync(
+      const proc = spawnSync(
         [resolve(BENCHRUNNER), benchA, benchB, "--source-type=module", "--no-progress", "--format=json", `--output=${multiBenchOut}`],
         { stdout: "pipe", stderr: "pipe", env: benchEnv, timeout: 120_000 },
       );
@@ -9649,7 +11103,7 @@ await section("BenchmarkRunner: file, stdin, JSON output, profiles and the micro
     console.log("BenchmarkRunner: --format=compact-json omits build, memory, stdout, stderr...");
     const compactBenchOut = join(tmp, "bench-compact.json");
     {
-      const proc = Bun.spawnSync(
+      const proc = spawnSync(
         [resolve(BENCHRUNNER), benchA, benchB, "--source-type=module", "--no-progress", "--jobs=2", "--format=compact-json", `--output=${compactBenchOut}`],
         { stdout: "pipe", stderr: "pipe", env: benchEnv, timeout: 120_000 },
       );
@@ -9681,7 +11135,7 @@ await section("BenchmarkRunner: file, stdin, JSON output, profiles and the micro
     const failOut = join(tmp, "benchmark-fail.json");
     writeFileSync(failBench, microbenchModule(['group("fail", () => { bench("boom", () => { throw new Error("boom"); }); });']));
     {
-      const proc = Bun.spawnSync(
+      const proc = spawnSync(
         [resolve(BENCHRUNNER), failBench, "--source-type=module", "--no-progress", "--format=json", `--output=${failOut}`],
         { stdout: "pipe", stderr: "pipe", env: benchEnv, timeout: 120_000 },
       );
@@ -9712,7 +11166,7 @@ await section("BenchmarkRunner: file, stdin, JSON output, profiles and the micro
       "});",
     ]));
     {
-      const proc = Bun.spawnSync(
+      const proc = spawnSync(
         [resolve(BENCHRUNNER), cleanupFailBench, "--source-type=module", "--no-progress", "--format=json", `--output=${cleanupFailOut}`],
         { stdout: "pipe", stderr: "pipe", env: benchEnv, timeout: 120_000 },
       );
@@ -9725,7 +11179,7 @@ await section("BenchmarkRunner: file, stdin, JSON output, profiles and the micro
     const deterministicCleanupFailOut = join(tmp, "benchmark-cleanup-fail-deterministic.json");
     const deterministicCleanupProfileOut = join(tmp, "benchmark-cleanup-fail-profile.json");
     {
-      const proc = Bun.spawnSync(
+      const proc = spawnSync(
         [
           resolve(BENCHRUNNER),
           cleanupFailBench,
@@ -9752,7 +11206,7 @@ await section("BenchmarkRunner: file, stdin, JSON output, profiles and the micro
         '  bench("loop", () => { while (true) {} });',
         "});",
       ]);
-      const proc = Bun.spawnSync(
+      const proc = spawnSync(
         [resolve(BENCHRUNNER), "--source-type=module", "--no-progress", "--timeout=1"],
         {
           stdin: new TextEncoder().encode(timeoutSource),
@@ -9768,7 +11222,7 @@ await section("BenchmarkRunner: file, stdin, JSON output, profiles and the micro
     console.log("BenchmarkRunner: stdin benchmark...");
     const stdinOutPath = join(tmp, "stdin.json");
     {
-      const proc = Bun.spawnSync(
+      const proc = spawnSync(
         [resolve(BENCHRUNNER), "--source-type=module", "--no-progress", "--format=json", `--output=${stdinOutPath}`],
         {
           stdin: new TextEncoder().encode(stdinSource),
@@ -9805,7 +11259,7 @@ await section("BenchmarkRunner: file, stdin, JSON output, profiles and the micro
         "run();",
         "Goccia.gc();",
       ]);
-      const proc = Bun.spawnSync(
+      const proc = spawnSync(
         [resolve(BENCHRUNNER), "--source-type=module", "--no-progress", "--format=json", `--output=${repeatedRunOutPath}`],
         {
           stdin: new TextEncoder().encode(repeatedRunSource),
@@ -9836,7 +11290,7 @@ await section("BenchmarkRunner: file, stdin, JSON output, profiles and the micro
         "  });",
         "});",
       ]);
-      const proc = Bun.spawnSync(
+      const proc = spawnSync(
         [resolve(BENCHRUNNER), "--source-type=module", "--no-progress", "--format=json", `--output=${asyncGeneratorBcOutPath}`],
         {
           stdin: new TextEncoder().encode(asyncGeneratorSource),
@@ -9860,7 +11314,7 @@ await section("BenchmarkRunner: file, stdin, JSON output, profiles and the micro
     console.log("BenchmarkRunner: no valid benchmarks fail...");
     const emptyBcOutPath = join(tmp, "empty-bc.json");
     {
-      const proc = Bun.spawnSync(
+      const proc = spawnSync(
         [resolve(BENCHRUNNER), "--source-type=module", "--no-progress", "--format=json", `--output=${emptyBcOutPath}`],
         {
           stdin: new TextEncoder().encode("const value = 1;\n"),
@@ -9904,7 +11358,7 @@ await section("BenchmarkRunner: a rejection a bench body leaves is forgotten, no
       ]),
     );
     for (const sourceType of [[], ["--source-type=module"]]) {
-      const proc = Bun.spawnSync([BENCHRUNNER, file, ...sourceType], { stdout: "pipe", stderr: "pipe" });
+      const proc = spawnSync([BENCHRUNNER, file, ...sourceType], { stdout: "pipe", stderr: "pipe" });
       const output = proc.stdout.toString() + proc.stderr.toString();
       if (proc.exitCode !== 0 || !output.includes("leaves a rejection") || /violation|Error:/i.test(output))
         throw new Error(`BenchmarkRunner (${sourceType.join(" ")}) should run a bench that leaves a rejection, got exit ${proc.exitCode}: ${output.slice(-600)}`);
@@ -9964,7 +11418,7 @@ await section("REPL: a spent execution limit leaves the session usable and takes
     ["--max-instructions=1000", "Fatal error: Execution exceeded instruction limit of 1000"],
     ["--timeout=100ms", "Fatal error: file timed out after 100ms"],
   ]) {
-    const proc = Bun.spawnSync([REPL, "--compat-while-loops", flag], {
+    const proc = spawnSync([REPL, "--compat-while-loops", flag], {
       stdin: new TextEncoder().encode(
         'Promise.resolve(1).then(() => console.log("JOB FROM ABORTED LINE")); setTimeout(() => console.log("TIMER FROM ABORTED LINE"), 0); while (true) {}\n6 * 7;\n',
       ),
@@ -9984,7 +11438,7 @@ await section("REPL: a spent execution limit leaves the session usable and takes
 });
 
 await section("REPL: a line that throws takes its queued jobs and timers with it...", async () => {
-  const proc = Bun.spawnSync([REPL], {
+  const proc = spawnSync([REPL], {
     stdin: new TextEncoder().encode(
       'Promise.resolve().then(() => console.log("JOB FROM THROWN LINE")); setTimeout(() => console.log("TIMER FROM THROWN LINE"), 0); throw new Error("boom")\n1 + 1\n',
     ),
@@ -10006,7 +11460,7 @@ await section("REPL: a timer callback that throws is reported like a line that t
   // throwing queued callback is: the line fails with it, located where it
   // was thrown, and the timers behind it go with the line (Node stops at the
   // first one too).
-  const proc = Bun.spawnSync([REPL], {
+  const proc = spawnSync([REPL], {
     stdin: new TextEncoder().encode(
       'setTimeout(() => console.log("TIMER " + "BEFORE"), 0); setTimeout(() => { throw new Error("from a timer") }, 0); setTimeout(() => console.log("TIMER " + "AFTER"), 0); "line " + "value"\n6 * 7\n',
     ),
@@ -10034,6 +11488,12 @@ await section("REPL: an unhandled promise rejection is reported and the session 
   if (!normalizeLineEndings(out).split("\n").some((line) => line.endsWith("42")))
     throw new Error(`REPL should keep evaluating after an unhandled rejection, got: ${out}`);
 
+  // An unhandledrejection listener a line added stays on the global object:
+  // canceling the event handles a later line's rejection (ADR 0282).
+  const canceled = await $`printf 'addEventListener("unhandledrejection", (e) => { console.log("canceled " + e.reason.message); e.preventDefault(); }); 1;\nPromise.reject(new Error("repl canceled")); 2;\n6 * 7;\n' | ${REPL} 2>&1`.text();
+  if (!canceled.includes("canceled repl canceled") || canceled.includes("Error: repl canceled") || !normalizeLineEndings(canceled).split("\n").some((line) => line.endsWith("42")))
+    throw new Error(`REPL should let an unhandledrejection listener cancel the report, got: ${canceled}`);
+
   // A line that fails takes what it left rejected with it: the next line is
   // not blamed for it.
   const next = await $`printf 'Promise.reject(new Error("left by a failing line")); throw new Error("line throws");\n10 + 1;\n' | ${REPL} 2>&1`.text();
@@ -10045,7 +11505,7 @@ await section("REPL: an uncaught bytecode throw prints its location, code frame 
   // A guest throw escapes the VM as EGocciaBytecodeThrow; the REPL renders it
   // like the runner does rather than as a bare `Error: <message>` line.
   const src = 'null.x\nthrow new TypeError("boom")\n';
-  const proc = Bun.spawnSync([REPL], {
+  const proc = spawnSync([REPL], {
     stdin: new TextEncoder().encode(src),
     stdout: "pipe",
     stderr: "pipe",
@@ -10076,7 +11536,7 @@ await section("REPL: repeated tagged template execution...", async () => {
     'globalThis.tag = (strings) => globalThis.firstTemplate === strings ? "stale" : strings[0]; tag`second`;',
   ].join("\n") + "\n";
 
-  const proc = Bun.spawnSync([REPL], {
+  const proc = spawnSync([REPL], {
     stdin: new TextEncoder().encode(src),
     stdout: "pipe",
     stderr: "pipe",
@@ -10106,7 +11566,7 @@ await section("Runner: eval is absent in host and sandbox mode, even with the ot
     "}",
     "",
   ].join("\n");
-  const host = Bun.spawnSync(
+  const host = spawnSync(
     [RUNNER, "--unsafe-function-constructor", "--unsafe-shadowrealm"],
     { stdin: new TextEncoder().encode(probe), stdout: "pipe", stderr: "pipe" },
   );
@@ -10119,7 +11579,7 @@ await section("Runner: eval is absent in host and sandbox mode, even with the ot
   const tmp = makeNativeTmp();
   try {
     const tree = writeSandboxTree(tmp, [{ path: "/main.js", text: probe }]);
-    const sandbox = Bun.spawnSync(
+    const sandbox = spawnSync(
       [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js"],
       { stdout: "pipe", stderr: "pipe" },
     );
@@ -10151,7 +11611,7 @@ await section("Runner sandbox mode: a thrown stack cannot read a host file into 
         ].join("\n"),
       },
     ]);
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module"],
       { stdout: "pipe", stderr: "pipe" },
     );
@@ -10176,11 +11636,35 @@ await section("Runner: an aborted fetch frees its slot at once, so requests queu
   // deadline, so the hung sockets have no timeout; the last has a run
   // deadline, which sends each connection attempt through a thread of its own.
   // Then the same through the test runner's per-test timeout.
+  //
+  // The aborts wait until the server has seen the sixteen connections that fit
+  // the slots, however long the runner takes to open them: the server writes
+  // signal/ready.json at the sixteenth, and the script polls for it with a
+  // computed import, which needs a read grant for that directory only.
   let connections = 0;
-  const silent = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { open() { connections++; }, data() {} } });
-  const answering = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("ok") });
   const tmp = makeNativeTmp();
+  // Set up inside the try, so a listener that fails to start still leaves no
+  // temporary directory and no other listener behind.
+  let silent: ReturnType<typeof Bun.listen> | undefined;
+  let answering: ReturnType<typeof Bun.serve> | undefined;
   try {
+    const signalDir = join(tmp, "signal");
+    mkdirSync(signalDir);
+    const ready = join(signalDir, "ready.json");
+    silent = Bun.listen({
+      hostname: "127.0.0.1",
+      port: 0,
+      socket: {
+        open() {
+          if (++connections !== 16) return;
+          // Renamed into place, so the script never reads a half-written file.
+          writeFileSync(`${ready}.part`, "{}");
+          renameSync(`${ready}.part`, ready);
+        },
+        data() {},
+      },
+    });
+    answering = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("ok") });
     const cases: [string, string[]][] = [
       ["http", []],
       ["https", []],
@@ -10188,14 +11672,24 @@ await section("Runner: an aborted fetch frees its slot at once, so requests queu
     ];
     for (const [scheme, extra] of cases) {
       connections = 0;
+      rmSync(ready, { force: true });
       const hung = `${scheme}://127.0.0.1:${silent.port}/`;
       writeFileSync(
         join(tmp, "slots.js"),
         [
           "const controllers = Array.from({ length: 20 }, () => new AbortController());",
           `const aborted = controllers.map((c) => fetch(${JSON.stringify(hung)}, { signal: c.signal }).then(() => "ok", (e) => e.name));`,
-          // Let the sixteen running requests connect and block before the aborts.
-          "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);",
+          // Wait, in 50 ms steps for at most 15 s (inside the last case's
+          // 20 s deadline), until the sixteen running requests have connected.
+          'const ready = "./signal/ready.json";',
+          "const waitStart = Date.now();",
+          "let connected = false;",
+          "for (const _ of Array.from({ length: 1000 })) {",
+          '  connected = await import(ready, { with: { type: "json" } }).then(() => true, () => false);',
+          "  if (connected || Date.now() - waitStart >= 15000) break;",
+          "  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);",
+          "}",
+          'if (!connected) console.log("not connected");',
           "for (const c of controllers) c.abort();",
           "console.log((await Promise.all(aborted)).every((r) => r === 'AbortError'));",
           "const started = Date.now();",
@@ -10204,7 +11698,8 @@ await section("Runner: an aborted fetch frees its slot at once, so requests queu
           "",
         ].join("\n"),
       );
-      const run = Bun.spawn([RUNNER, `--allow-net=127.0.0.1`, ...extra, join(tmp, "slots.js")], {
+      const command = [RUNNER, `--allow-net=127.0.0.1`, `--allow-read=${signalDir}`, ...extra, join(tmp, "slots.js")];
+      const run = Bun.spawn(command, {
         stdout: "pipe",
         stderr: "pipe",
         timeout: 30_000,
@@ -10212,8 +11707,11 @@ await section("Runner: an aborted fetch frees its slot at once, so requests queu
       const out = await new Response(run.stdout).text();
       const err = await new Response(run.stderr).text();
       await run.exited;
+      recordSpawned(command, run, out, err);
       const lines = normalizeLineEndings(out).split("\n").slice(0, 2);
       const label = `${scheme} ${extra.join(" ")}`.trim();
+      if (lines[0] === "not connected")
+        throw new Error(`${label}: the sixteen running requests should have connected within 15 s before the aborts: ${connections} connections ${err}`);
       if (JSON.stringify(lines) !== JSON.stringify(["true", "200 true"]))
         throw new Error(`${label}: the request after the aborted ones should be answered at once: got ${JSON.stringify(lines)} ${err}`);
       if (connections !== 16)
@@ -10232,19 +11730,18 @@ await section("Runner: an aborted fetch frees its slot at once, so requests queu
     lines.push("});", "");
     writeFileSync(suite, lines.join("\n"));
     const reportPath = join(tmp, "slots.json");
-    const tests = Bun.spawn(
-      [resolve(TESTRUNNER), suite, "-P", "--allow-net=127.0.0.1", "--test-timeout=100", "--no-progress", `--output=${reportPath}`],
-      { stdout: "pipe", stderr: "pipe", timeout: 60_000 },
-    );
-    await new Response(tests.stdout).text();
+    const suiteCommand = [resolve(TESTRUNNER), suite, "-P", "--allow-net=127.0.0.1", "--test-timeout=100", "--no-progress", `--output=${reportPath}`];
+    const tests = Bun.spawn(suiteCommand, { stdout: "pipe", stderr: "pipe", timeout: 60_000 });
+    const [suiteStdout, suiteStderr] = await Promise.all([new Response(tests.stdout).text(), new Response(tests.stderr).text()]);
     await tests.exited;
+    recordSpawned(suiteCommand, tests, suiteStdout, suiteStderr);
     const report = JSON.parse(readFileSync(reportPath, "utf-8"));
     const failures: string[] = report.files?.[0]?.failedTests ?? [];
     if (report.failed !== 16 || report.passed !== 1)
       throw new Error(`16 tests timed out on a silent server should leave the last test a slot, got ${report.passed}/${report.failed}: ${failures.join(", ")}`);
   } finally {
-    silent.stop(true);
-    answering.stop(true);
+    silent?.stop(true);
+    answering?.stop(true);
     clean(tmp);
   }
 });
@@ -10254,24 +11751,29 @@ await section("Runner: an aborted fetch frees its slot at once, so requests queu
 // or, when they were reservations', the allocation error (ADR 0210).
 // Each request whose reservation is refused is rejected on its own, so a script
 // that keeps issuing requests reaches the eighth.
+const REFUSED_RESERVATION = /An allocation of \d+ bytes does not fit under the memory limit of \d+ bytes/;
+const LIVE_HEAP_OVER_LIMIT = /Live heap of \d+ bytes exceeds the memory limit of \d+ bytes/;
 function refusedByMemoryLimit(out: string): boolean {
   return (out.includes("RangeError") && out.includes("memory limit")) ||
-    /Live heap of \d+ bytes exceeds the memory limit of \d+ bytes/.test(out) ||
-    /An allocation of \d+ bytes does not fit under the memory limit of \d+ bytes/.test(out);
+    LIVE_HEAP_OVER_LIMIT.test(out) ||
+    REFUSED_RESERVATION.test(out);
 }
 
 async function runFetchScript(tmp: string, name: string, lines: string[], extra: string[] = []) {
   const script = join(tmp, name);
   writeFileSync(script, [...lines, ""].join("\n"));
   // spawned asynchronously: the server answers from this process's event loop
-  const run = Bun.spawn([resolve(RUNNER), script, "--allow-net=127.0.0.1", ...extra], {
+  const command = [resolve(RUNNER), script, "--allow-net=127.0.0.1", ...extra];
+  const run = Bun.spawn(command, {
     stdout: "pipe",
     stderr: "pipe",
     timeout: 60_000,
   });
-  const out = (await new Response(run.stdout).text()) + (await new Response(run.stderr).text());
+  const stdout = await new Response(run.stdout).text();
+  const stderr = await new Response(run.stderr).text();
   await run.exited;
-  return { out, exitCode: run.exitCode };
+  recordSpawned(command, run, stdout, stderr);
+  return { out: stdout + stderr, exitCode: run.exitCode };
 }
 
 await section("Runner: the run's deadline ends a run whose requests are waiting for a worker...", async () => {
@@ -10295,10 +11797,240 @@ await section("Runner: the run's deadline ends a run whose requests are waiting 
   }
 });
 
+/** One GocciaRunner run for the parse-limit sections below (#2993). */
+function parseLimitRun(args: string[]): { exitCode: number | null; out: string } {
+  const proc = spawnSync([resolve(RUNNER), ...args], { stdout: "pipe", stderr: "pipe", timeout: 180_000 });
+  return { exitCode: proc.exitCode, out: proc.stdout.toString() + proc.stderr.toString() };
+}
+
+/**
+ * The same run under --output=json, with the engine's own two times for it.
+ * `totalMs` (timing.total_ns) is end to end: from before the engine is
+ * created to the end of the run. `runMs` (compile_ns + exec_ns) is the
+ * engine's work on the file without that boot, the stretch a --timeout
+ * counts. A run that ends in an error reports its whole time as exec_ns, so
+ * only a run that ends normally has a `runMs` apart from its `totalMs`.
+ */
+function parseTimedRun(args: string[]): { exitCode: number | null; totalMs: number; runMs: number; json: any } {
+  const proc = spawnSync([resolve(RUNNER), ...args, "--output=json"], { stdout: "pipe", stderr: "pipe", timeout: 180_000 });
+  let json: any;
+  try {
+    json = JSON.parse(proc.stdout.toString());
+  } catch {
+    throw new Error(`${args.join(" ")}: no JSON report (exit ${proc.exitCode}):\n${proc.stdout}${proc.stderr}`);
+  }
+  const timing = json.timing ?? {};
+  return {
+    exitCode: proc.exitCode,
+    totalMs: Number(timing.total_ns) / 1e6,
+    runMs: (Number(timing.compile_ns) + Number(timing.exec_ns)) / 1e6,
+    json,
+  };
+}
+
+/**
+ * Writes a parse-limit case whose parse is a module's static import: an entry
+ * that prints "parsing" and then loads `body` as a module of its own, so the
+ * line is printed before the import under test starts. Returns the entry.
+ */
+function writeImportCase(tmp: string, name: string, body: string): string {
+  writeFileSync(join(tmp, `${name}-module.js`), body);
+  const entry = join(tmp, `${name}.js`);
+  writeFileSync(entry, `console.log("parsing");\nawait import("./${name}-module.js");\n`);
+  return entry;
+}
+
+/**
+ * A parse whose work grows with its text must stop at a --timeout that passes
+ * while it runs (#2993). `write(scale)` writes the case at a size and returns
+ * the script, which prints "parsing" right before the parse starts and
+ * "finished" after it, and a control script that prints "parsing" and does
+ * the same work without the parse. Every time is the engine's own
+ * (parseTimedRun). The case grows until the parse takes about 400 ms on this
+ * machine. The parse time is the fastest of three runs of the script less the
+ * fastest of three of the control: a busy machine only adds time, so the
+ * fastest run is the nearest to the work itself. A --timeout counts the run
+ * without the engine's boot, so the limit is set from the runs' own times, a
+ * quarter of the way into the parse. The limited run ends in an error, which
+ * reports only its end-to-end time, so that time is held against the script's
+ * fastest end-to-end time: the limited run must end with the timeout error at
+ * least half a parse earlier than the script ever ended. It must also have
+ * printed "parsing", since a stop before the parse says nothing about it, and
+ * not "finished". A parse too short to hold a limit, even at the largest
+ * size, fails the case instead of passing it. A limited run that a busy
+ * machine delayed gets two more attempts, each timed anew.
+ */
+function expectParseEndsNearDeadline(
+  label: string,
+  write: (scale: number) => { script: string; control: string; args: string[] },
+): void {
+  const unlimited = (file: string, args: string[], finishes: boolean): { runMs: number; totalMs: number } => {
+    const whole = parseTimedRun([file, ...args]);
+    const out = String(whole.json.stdout ?? "");
+    if (whole.exitCode !== 0 || !(whole.runMs > 0) || !out.includes("parsing") || (finishes && !out.includes("finished")))
+      throw new Error(`${label}: ${file} should print "parsing" and run to its end without a limit (exit ${whole.exitCode}): ` +
+        `${JSON.stringify(whole.json.error)} ${JSON.stringify(whole.json.stdout)}`);
+    return { runMs: whole.runMs, totalMs: whole.totalMs };
+  };
+  const fastest = (file: string, args: string[], finishes: boolean): { runMs: number; totalMs: number } => {
+    const runs = [unlimited(file, args, finishes), unlimited(file, args, finishes), unlimited(file, args, finishes)];
+    return { runMs: Math.min(...runs.map((run) => run.runMs)), totalMs: Math.min(...runs.map((run) => run.totalMs)) };
+  };
+  let scale = 1;
+  let files = write(scale);
+  while (scale < 16 && unlimited(files.script, files.args, true).runMs - unlimited(files.control, files.args, false).runMs < 400) {
+    scale *= 2;
+    files = write(scale);
+  }
+  const attempts: string[] = [];
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    let full = fastest(files.script, files.args, true);
+    let control = fastest(files.control, files.args, false);
+    while (full.runMs - control.runMs < 200) {
+      if (scale >= 16)
+        throw new Error(`${label}: the parse takes ${Math.round(full.runMs - control.runMs)} ms at the largest size (scale ${scale}), ` +
+          "too short to set a limit inside it");
+      scale *= 2;
+      files = write(scale);
+      full = fastest(files.script, files.args, true);
+      control = fastest(files.control, files.args, false);
+    }
+    const parseMs = full.runMs - control.runMs;
+    const limit = Math.ceil(control.runMs + parseMs / 4);
+    const boundMs = full.totalMs - parseMs / 2;
+    const limited = parseTimedRun([files.script, ...files.args, `--timeout=${limit}ms`]);
+    const out = String(limited.json.stdout ?? "");
+    const stoppedInParse = limited.exitCode === 1 && limited.json.error?.type === "TimeoutError" &&
+      String(limited.json.error?.message ?? "").includes(`timed out after ${limit}ms`) &&
+      out.includes("parsing") && !/finished|caught|finally ran/.test(out);
+    if (stoppedInParse && limited.totalMs < boundMs) return;
+    attempts.push(`attempt ${attempt} (scale ${scale}): parse ${Math.round(parseMs)} ms after ${Math.round(control.runMs)} ms, ` +
+      `limit ${limit} ms, the script ends after ${Math.round(full.totalMs)} ms end to end, the limited run should end within ` +
+      `${Math.round(boundMs)} ms and ended after ${Math.round(limited.totalMs)} ms ` +
+      `(exit ${limited.exitCode}): ${JSON.stringify(limited.json.error)} ${JSON.stringify(limited.json.stdout)}`);
+  }
+  throw new Error(`${label} should end near its --timeout, inside the parse, not when the parse is done:\n${attempts.join("\n")}`);
+}
+
+await section("Runner: a JSON.parse under way when --timeout passes ends at the limit, as JSON.stringify does (#2993)...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    const element = '{"a":[1,"x",true,null]}';
+    expectParseEndsNearDeadline("JSON.parse", (scale) => {
+      const build = `const text = "[" + ${JSON.stringify(element + ",")}.repeat(${250_000 * scale - 1}) + ${JSON.stringify(element + "]")};`;
+      const script = join(tmp, "parse.js");
+      const control = join(tmp, "parse-control.js");
+      // the stop is the limit's abort: neither the catch nor the finally runs
+      writeFileSync(script, [
+        build,
+        'console.log("parsing");',
+        'try { const value = JSON.parse(text); console.log("finished " + value.length); }',
+        'catch (e) { console.log("caught " + e); } finally { console.log("finally ran"); }',
+        "",
+      ].join("\n"));
+      writeFileSync(control, [build, 'console.log("parsing");', 'console.log("built " + text.length);', ""].join("\n"));
+      return { script, control, args: [] };
+    });
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner: a JSON module import under way when --timeout passes ends at the limit (#2993)...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    writeFileSync(join(tmp, "small.json"), "[1]");
+    expectParseEndsNearDeadline("A JSON module import", (scale) => {
+      const rows = Array.from({ length: 200_000 * scale }, (_, i) => ({ a: i, b: `x${i}`, c: [true, null] }));
+      writeFileSync(join(tmp, "big.json"), JSON.stringify(rows));
+      const script = writeImportCase(tmp, "import",
+        'import data from "./big.json" with { type: "json" };\nconsole.log("finished " + data.length);\n');
+      const control = writeImportCase(tmp, "import-control",
+        'import data from "./small.json" with { type: "json" };\nconsole.log("small " + data.length);\n');
+      return { script, control, args: [] };
+    });
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner: a YAML module import under way when --timeout passes ends at the limit (#2993)...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    writeFileSync(join(tmp, "small.yaml"), "items:\n  - a: 1\n");
+    expectParseEndsNearDeadline("A YAML module import", (scale) => {
+      // long scalars: most of the import is the native parse, not the values built from it
+      const lines = ["items:"];
+      for (let i = 0; i < 2_500 * scale; i++) lines.push(`  - a: ${i}`, `    b: ${"x".repeat(1000)}`);
+      writeFileSync(join(tmp, "big.yaml"), lines.join("\n") + "\n");
+      const script = writeImportCase(tmp, "yaml", 'import { items } from "./big.yaml";\nconsole.log("finished " + items.length);\n');
+      const control = writeImportCase(tmp, "yaml-control",
+        'import { items } from "./small.yaml";\nconsole.log("small " + items.length);\n');
+      return { script, control, args: [] };
+    });
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner: a TOML module import under way when --timeout passes ends at the limit (#2993)...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    writeFileSync(join(tmp, "small.toml"), "[[items]]\na = 1\n");
+    // Tables of scalars only (no array or inline table, whose parse polls on its own) and long strings: most
+    // of the import is the native parse, not the values built from it
+    expectParseEndsNearDeadline("A TOML module import", (scale) => {
+      const lines: string[] = [];
+      for (let i = 0; i < 2_500 * scale; i++) lines.push("[[items]]", `a = ${i}`, `b = "${"x".repeat(1000)}"`);
+      writeFileSync(join(tmp, "big.toml"), lines.join("\n") + "\n");
+      const script = writeImportCase(tmp, "toml", 'import { items } from "./big.toml";\nconsole.log("finished " + items.length);\n');
+      const control = writeImportCase(tmp, "toml-control",
+        'import { items } from "./small.toml";\nconsole.log("small " + items.length);\n');
+      return { script, control, args: [] };
+    });
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner: JSON.parse charges --max-instructions one unit per value and one per 4,096 code units of a string (#2993)...", async () => {
+  // Each script parses about 10,000 units' worth of text; under a budget of
+  // 5,000 the run must end with the instruction limit (a parse used to cost
+  // nothing but its call). The rest of each script costs about 200 units.
+  const tmp = makeNativeTmp();
+  try {
+    const cases: [string, string[]][] = [
+      // one parse of 10,000 values: the countdown's polls
+      ["values", ['const text = "[" + "1,".repeat(9999) + "1]";', "JSON.parse(text);"]],
+      // 10 parses of 1,000 values each, below one poll: the charge at the end
+      ["settled", ['const text = "[" + "1,".repeat(999) + "1]";', "for (const _ of Array(10)) JSON.parse(text);"]],
+      // 10 parses of a string of 4,096,000 plain code units
+      ["plain string", ['const text = JSON.stringify("a".repeat(4096 * 1000));', "for (const _ of Array(10)) JSON.parse(text);"]],
+      // 10 parses of a string of 4,096,000 escapes
+      ["escaped string", ['const text = JSON.stringify("\\n".repeat(4096 * 1000));', "for (const _ of Array(10)) JSON.parse(text);"]],
+    ];
+    for (const [name, lines] of cases) {
+      const script = join(tmp, `${name.replace(/ /g, "-")}.js`);
+      writeFileSync(script, [...lines, 'console.log("finished");', ""].join("\n"));
+      const free = parseLimitRun([script]);
+      if (free.exitCode !== 0 || !free.out.includes("finished"))
+        throw new Error(`${name}: the run without a budget should finish (exit ${free.exitCode}):\n${free.out}`);
+      const budgeted = parseLimitRun([script, "--max-instructions=5000"]);
+      if (budgeted.exitCode !== 1 || !budgeted.out.includes("Execution exceeded instruction limit of 5000") || budgeted.out.includes("finished"))
+        throw new Error(`${name}: the parse should spend the budget (exit ${budgeted.exitCode}):\n${budgeted.out}`);
+      const roomy = parseLimitRun([script, "--max-instructions=1000000"]);
+      if (roomy.exitCode !== 0 || !roomy.out.includes("finished"))
+        throw new Error(`${name}: the parse should fit a budget of 1,000,000 (exit ${roomy.exitCode}):\n${roomy.out}`);
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("Runner: a waiting request's storage counts against --max-memory...", async () => {
   // 2000 requests with a 64 KiB header each wait behind 16 that never get an
   // answer. Their host-side copies (~256 MiB) are charged against the limit, so
-  // the run fails with the memory RangeError instead of growing without bound.
+  // the run ends with the memory-limit error instead of growing without bound.
   const silent = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
   const tmp = makeNativeTmp();
   try {
@@ -10307,6 +12039,7 @@ await section("Runner: a waiting request's storage counts against --max-memory..
     writeFileSync(script, [
       'const big = "v".repeat(64 * 1024);',
       `const requests = Array.from({ length: 2000 }, () => fetch(${JSON.stringify(url)}, { headers: { "x-big": big } }));`,
+      'console.log("loop-done");',
       "await Promise.all(requests);",
       'console.log("answered");',
       "",
@@ -10314,6 +12047,9 @@ await section("Runner: a waiting request's storage counts against --max-memory..
     const run = await runWithPeakRss([resolve(RUNNER), script, "--allow-net=127.0.0.1", "--max-memory=16MiB", "--timeout=20s"]);
     if (run.exitCode === 0 || !refusedByMemoryLimit(run.output))
       throw new Error(`the waiting requests should exhaust --max-memory (exit ${run.exitCode}):\n${run.output}`);
+    // a line of its own: an uncaught error's source excerpt can show the line that prints the word
+    if (containsLine(run.output, "loop-done"))
+      throw new Error(`the memory limit should end the run before all 2000 calls are made:\n${run.output}`);
     assertPeakRssBelow(run, "waiting fetch requests under --max-memory=16MiB", 160 * 1024 * 1024);
   } finally {
     silent.stop(true);
@@ -10324,7 +12060,7 @@ await section("Runner: a waiting request's storage counts against --max-memory..
 await section("Runner: a waiting request is charged for its URL as percent-encoded, not as written...", async () => {
   // Each "€" in the path is one UTF-16 unit as written and nine ("%E2%82%AC")
   // once the request URL is normalized, which is the copy a waiting request
-  // keeps: 200 of them hold about 72 MiB, past a 32 MiB limit, while their
+  // keeps: 200 of them hold about 69 MiB, past a 32 MiB limit, while their
   // URLs as written would fit.
   const silent = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
   const tmp = makeNativeTmp();
@@ -10336,13 +12072,121 @@ await section("Runner: a waiting request is charged for its URL as percent-encod
       [
         `const url = ${JSON.stringify(url)} + "\u20ac".repeat(20000);`,
         "const requests = Array.from({ length: 200 }, () => fetch(url));",
+        'console.log("loop-done");',
         "await Promise.all(requests);",
         'console.log("answered");',
       ],
       ["--max-memory=32MiB", "--timeout=20s"],
     );
-    if (exitCode === 0 || !refusedByMemoryLimit(out))
+    // The refusal is the request's own reservation, and the eighth in a row ends the run (ADR 0210) while the
+    // loop is still making calls: 200 requests would need about 69 MiB.
+    if (exitCode === 0 || !REFUSED_RESERVATION.test(out))
       throw new Error(`the waiting requests' encoded URLs should exhaust --max-memory (exit ${exitCode}):\n${out}`);
+    if (containsLine(out, "loop-done"))
+      throw new Error(`the eighth refused reservation should end the run before all 200 calls are made:\n${out}`);
+  } finally {
+    silent.stop(true);
+    clean(tmp);
+  }
+});
+
+/** Runs `script` with --output=json and returns the bytes the whole run allocated (-1 when the JSON has none);
+ *  throws with `what` when the run does not exit 0. */
+function allocatedDuringRun(script: string, what: string): number {
+  const run = spawnSync([resolve(RUNNER), "--output=json", script], { stdout: "pipe", stderr: "pipe", timeout: 30_000 });
+  if (run.exitCode !== 0)
+    throw new Error(`${what} (exit ${run.exitCode}):\n${run.stdout.toString()}${run.stderr.toString()}`);
+  return JSON.parse(run.stdout.toString()).memory?.gc?.allocatedDuringRunBytes ?? -1;
+}
+
+await section("Runner: a fetch of a network URL builds no URL object to read its scheme...", async () => {
+  // fetch reads the scheme from the string and builds a URL object only for a data: URL. Before #2737 every call
+  // built one and dropped it, about 352 KiB for this URL: twenty refused calls allocated 7.4 MiB, against about
+  // 0.5 MiB now, most of it what an empty script allocates.
+  const tmp = makeNativeTmp();
+  try {
+    const script = join(tmp, "denied-no-url-alloc.js");
+    writeFileSync(
+      script,
+      [
+        'const url = "http://blocked.invalid/" + "\\u20ac".repeat(20000);',
+        "await Promise.all(Array.from({ length: 20 }, () => fetch(url).catch(() => {})));",
+        "",
+      ].join("\n"),
+    );
+    const allocated = allocatedDuringRun(script, "the refused fetches should be caught");
+    if (allocated < 0 || allocated >= 2 * 1024 * 1024)
+      throw new Error(`twenty refused fetches should allocate less than 2 MiB, got allocatedDuringRunBytes=${allocated}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner: Headers does not copy a large header value character by character...", async () => {
+  // normalizeValue returns the string directly when there is no surrounding HTTP whitespace, and slices it otherwise.
+  // Before #2847 it copied every character in a loop, allocating about 2.3 MiB of string views and buffers per
+  // 64 KiB value (about 186 MiB for these 80 values; the whole run allocates about 1 MiB now). A record and a
+  // sequence init are converted by different code before the shared fill, so both are measured. The padded value
+  // is one flat string (JSON.parse), whose slice shares its characters: one built by concatenation is still copied
+  // by the engine's substring (#2855), and 40 of those would not fit the bound.
+  const tmp = makeNativeTmp();
+  try {
+    const script = join(tmp, "headers-no-char-copy.js");
+    writeFileSync(
+      script,
+      [
+        'const big = "v".repeat(64 * 1024);',
+        'const padded = JSON.parse("\\"  " + big + "  \\"");',
+        'for (const _ of Array.from({ length: 20 })) {',
+        '  const a = new Headers({ "x-big": big });',
+        '  const b = new Headers({ "x-pad": padded });',
+        '  const c = new Headers([["x-big", big], ["x-pad", padded]]);',
+        '  if (a.get("x-big").length !== big.length || b.get("x-pad").length !== big.length) throw new Error("mismatch");',
+        '  if (c.get("x-big").length !== big.length || c.get("x-pad").length !== big.length) throw new Error("mismatch");',
+        "}",
+        "",
+      ].join("\n"),
+    );
+    const allocated = allocatedDuringRun(script, "Headers normalization should succeed");
+    if (allocated < 0 || allocated >= 2 * 1024 * 1024)
+      throw new Error(`a run with eighty 64 KiB header values should allocate less than 2 MiB in all, got allocatedDuringRunBytes=${allocated}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner: refused fetches with a large plain header value end at the memory limit...", async () => {
+  // A run ends at the eighth refusal in a row, of either kind, and a row starts again when a refusal, or a later
+  // collection that ends within the limit, leaves less live than the last refusal did (ADR 0210). Before #2847
+  // normalizeValue's per-character copy took the heap over the limit: the calls were refused at the next safe point,
+  // and the collection after each, which freed that copy, left less and started the row again. Traced on that code,
+  // this loop got 190 refusals and never two in a row, made all 300 calls and then waited on the accepted requests
+  // until --timeout. A plain value is no longer copied: what is refused is the request's own reservation, the call
+  // leaves nothing behind for a collection to free, and the eighth refusal ends the run. Which kind the eighth is
+  // depends on the heap's accounting to the byte (ADR 0210): a refused reservation at this limit, a refusal at a
+  // safe point at a few others (23,808 KiB on macOS arm64). Either uncatchable ending passes, a caught RangeError
+  // alone does not.
+  const silent = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+  const tmp = makeNativeTmp();
+  try {
+    const url = `http://127.0.0.1:${silent.port}/`;
+    const { out, exitCode } = await runFetchScript(
+      tmp,
+      "unretained-large-header.js",
+      [
+        'const big = "v".repeat(64 * 1024);',
+        "for (const _ of Array.from({ length: 300 })) {",
+        `  fetch(${JSON.stringify(url)}, { headers: { "x-big": big } }).catch(() => {});`,
+        "  await Promise.resolve();",
+        "}",
+        'console.log("loop-done");',
+      ],
+      ["--max-memory=16MiB", "--timeout=20s"],
+    );
+    if (exitCode === 0 || !(REFUSED_RESERVATION.test(out) || LIVE_HEAP_OVER_LIMIT.test(out)))
+      throw new Error(`the eighth refusal in a row should end the run at --max-memory (exit ${exitCode}):\n${out}`);
+    if (containsLine(out, "loop-done"))
+      throw new Error(`the eighth refusal should end the run before all 300 calls are made:\n${out}`);
   } finally {
     silent.stop(true);
     clean(tmp);
@@ -10379,7 +12223,7 @@ await section("Runner: a virtual module's imports are held to the read policy, a
         "",
       ].join("\n"),
     );
-    const proc = Bun.spawnSync([resolve(RUNNER), join(proj, "main.js")], { cwd: proj, stdout: "pipe", stderr: "pipe" });
+    const proc = spawnSync([resolve(RUNNER), join(proj, "main.js")], { cwd: proj, stdout: "pipe", stderr: "pipe" });
     const lines = proc.stdout.toString().split(/\r?\n/).slice(0, 2);
     const expected = ["dynamic PermissionDenied", "static PermissionDenied"];
     if (JSON.stringify(lines) !== JSON.stringify(expected))
@@ -10399,7 +12243,7 @@ await section("Runner JSON output: a module definition that cannot apply fails t
     const entry = join(tmp, "ok.js");
     writeFileSync(entry, "console.log(1);\n");
     for (const flag of ["--module=x", `--modules=${join(tmp, "missing-manifest.json")}`]) {
-      const proc = Bun.spawnSync([RUNNER, "--output=json", flag, entry], { stdout: "pipe", stderr: "pipe" });
+      const proc = spawnSync([RUNNER, "--output=json", flag, entry], { stdout: "pipe", stderr: "pipe" });
       const out = proc.stdout.toString();
       if (!out.startsWith("{"))
         throw new Error(`${flag}: the JSON envelope should be the whole output, got: ${out}`);
@@ -10434,7 +12278,7 @@ await section("Runner: importing a module again after its dependency failed to l
         "",
       ].join("\n"),
     );
-    const proc = Bun.spawnSync([RUNNER, join(tmp, "main.mjs")], { stdout: "pipe", stderr: "pipe" });
+    const proc = spawnSync([RUNNER, join(tmp, "main.mjs")], { stdout: "pipe", stderr: "pipe" });
     const lines = proc.stdout.toString().split(/\r?\n/).slice(0, 4);
     const expected = [
       "./missing-dep.mjs 1 Error",
@@ -10470,7 +12314,7 @@ await section("Runner sandbox mode: import.meta.url and import.meta.resolve name
         ].join("\n"),
       },
     ]);
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [RUNNER, "--copy", `${tree}=/`, "--entry=/app/main.js", "--source-type=module"],
       { stdout: "pipe", stderr: "pipe" },
     );
@@ -10540,7 +12384,7 @@ await section("Runner sandbox mode: a nested isolated child cannot read the pare
         ].join("\n"),
       },
     ]);
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module"],
       { stdout: "pipe", stderr: "pipe" },
     );
@@ -10555,6 +12399,380 @@ await section("Runner sandbox mode: a nested isolated child cannot read the pare
       throw new Error(
         `Sandbox mode: expected the isolated child to lack FS access to /parent_secret.js, got: ${combined}`,
       );
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner sandbox mode: a nested child's first use of Temporal and Intl reads as the engine without deferred set-up...", async () => {
+  // ADR 0266: Temporal and Intl are set up on their first use. A sandbox child is an engine of its own on a thread
+  // of its own; its first use, by each path below, under the parent's deadline and instruction limit, must print
+  // what it prints when every build runs with the engine's set-up (GOCCIA_LAZY_SETUP=0).
+  const tmp = makeNativeTmp();
+  try {
+    const child = [
+      "const keys = (o) => Reflect.ownKeys(o).map(String).join(',');",
+      "const before = [keys(globalThis), keys(Number.prototype), keys(Date.prototype), keys(String.prototype)].join('|');",
+      "console.log('in:', 'Temporal' in globalThis, 'Intl' in globalThis, Object.keys(globalThis).includes('Temporal'));",
+      "const d = Object.getOwnPropertyDescriptor(globalThis, 'Temporal');",
+      "console.log('desc:', typeof d.value, d.writable, d.enumerable, d.configurable, 'get' in d);",
+      "console.log('delete Intl:', delete globalThis.Intl, typeof globalThis.Intl);",
+      "console.log('locale:', (1234.5).toLocaleString('de'), 'a'.localeCompare('b'));",
+      "try { Temporal.PlainDate.from('bad'); } catch (e) { console.log('throws:', e.name); }",
+      "console.log('date:', Temporal.PlainDate.from('2020-01-02').add({ days: 1 }).toString());",
+      "const after = [keys(globalThis), keys(Number.prototype), keys(Date.prototype), keys(String.prototype)].join('|');",
+      "console.log('keys kept:', before.replace(',Intl', '') === after.replace(',Intl', ''), after.includes('Intl'));",
+    ].join("\n");
+    const tree = writeSandboxTree(tmp, [
+      { path: "/child.js", text: child },
+      {
+        path: "/main.js",
+        text: [
+          'import { runScript } from "goccia";',
+          'const isolated = runScript("/child.js", { sandbox: true, copy: [{ path: "/child.js", text: ' +
+            JSON.stringify(child) +
+            " }] });",
+          "console.log(isolated.ok, isolated.stdout, isolated.stderr);",
+          'const shared = runScript("/child.js");',
+          "console.log(shared.ok, shared.stdout, shared.stderr);",
+          "console.log('parent:', typeof Temporal, Reflect.ownKeys(globalThis).includes('Intl'));",
+        ].join("\n"),
+      },
+    ]);
+    const run = (env: Record<string, string>, maxInstructions = 200_000_000) =>
+      spawnSync(
+        [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module", "--timeout=60s", `--max-instructions=${maxInstructions}`],
+        { stdout: "pipe", stderr: "pipe", env: { ...process.env, ...env } },
+      );
+    const deferred = run({});
+    const eager = run({ GOCCIA_LAZY_SETUP: "0" });
+    const deferredOut = normalizeLineEndings(deferred.stdout.toString());
+    const eagerOut = normalizeLineEndings(eager.stdout.toString());
+    // Both engines read the same declarations, so an attribute the declaration gets wrong would match in both: hold
+    // the eager run to the standard's answers too (Temporal is writable, configurable and not enumerable).
+    const expected = ["in: true true false", "desc: object true false true false", "delete Intl: true undefined", "date: 2020-01-03", "keys kept: true false"];
+    if (eager.exitCode !== 0 || !expected.every((line) => eagerOut.split("\n").filter((l) => l.endsWith(line)).length === 2))
+      throw new Error(`Sandbox first use: the eager run failed (exit ${eager.exitCode}): ${eagerOut}${eager.stderr.toString()}`);
+    if (deferred.exitCode !== eager.exitCode || deferredOut !== eagerOut)
+      throw new Error(
+        `Sandbox first use: deferred set-up printed\n${deferredOut}${deferred.stderr.toString()}\nwhere the eager engine printed\n${eagerOut}`,
+      );
+    // The children's instructions count against the parent's limit. The smallest limit under which the eager run
+    // prints all of it is the deferred run's too, not one less: a child is charged nothing for its builds.
+    const finishes = (env: Record<string, string>, maxInstructions: number) => {
+      const r = run(env, maxInstructions);
+      return r.exitCode === 0 && normalizeLineEndings(r.stdout.toString()) === eagerOut;
+    };
+    let fails = 0;
+    let least = 200_000_000;
+    while (least - fails > 1) {
+      const mid = Math.floor((fails + least) / 2);
+      if (finishes({ GOCCIA_LAZY_SETUP: "0" }, mid)) least = mid;
+      else fails = mid;
+    }
+    if (!finishes({}, least) || finishes({}, least - 1))
+      throw new Error(`Sandbox first use: the eager run needs ${least} instructions, the deferred run does not finish under exactly that many`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("TestRunner: the prelude tripwire watches Temporal's and Intl's builds, not what was built before...", async () => {
+  // ADR 0266: tests/built-ins/prelude-intrinsics/lazy-setup-*-first.js watch a first use of Temporal and Intl with
+  // every intrinsic wired and expect no lookup. That holds in every mode, so they pass whenever the builds ran, and
+  // print what each watch allocated: with deferred set-up a build's worth, with GOCCIA_LAZY_SETUP=0 or heap snapshots
+  // (which name every built-in before the file runs) next to nothing. A tripwire or a harness that set them up before
+  // the watch would leave the first case with next to nothing too.
+  const tmp = makeNativeTmp();
+  try {
+    const dir = "tests/built-ins/prelude-intrinsics";
+    const uses: Record<string, string[]> = {
+      "lazy-setup-temporal-first.js": ["Temporal", "Number.prototype.toLocaleString"],
+      "lazy-setup-intl-first.js": ["Intl"],
+    };
+    const BUILD_BYTES = 32 * 1024;
+    for (const [mode, env, args] of [
+      ["deferred", {}, []],
+      ["eager", { GOCCIA_LAZY_SETUP: "0" }, []],
+      ["heap-snapshots", {}, ["--heap-snapshots"]],
+    ] as const) {
+      for (const [file, names] of Object.entries(uses)) {
+        const log = join(tmp, `${file}.${mode}.log`);
+        const r = spawnSync([TESTRUNNER, "-P", join(dir, file), "--no-progress", `--log=${log}`, ...args], {
+          stdout: "pipe",
+          stderr: "pipe",
+          env: { ...process.env, ...env },
+        });
+        if (r.exitCode !== 0)
+          throw new Error(`Tripwire first use (${mode}): ${file} failed: ${r.stdout.toString()}${r.stderr.toString()}`);
+        const text = existsSync(log) ? readFileSync(log, "utf8") : "";
+        for (const name of names) {
+          const m = text.match(new RegExp(`first use allocated: ${name.replaceAll(".", "\\.")} (\\d+)`));
+          if (!m) throw new Error(`Tripwire first use (${mode}): ${file} printed no allocation for ${name}: ${text}`);
+          const bytes = Number(m[1]);
+          if (mode === "deferred" ? bytes <= BUILD_BYTES : bytes > BUILD_BYTES)
+            throw new Error(`Tripwire first use (${mode}): the watch of ${name} allocated ${bytes} bytes`);
+        }
+      }
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("TestRunner: the host-module tripwire watches each module's build, not what was built before...", async () => {
+  // ADR 0267: tests/built-ins/prelude-intrinsics/lazy-setup-host-modules.js imports each host module for the first
+  // time with every intrinsic wired and expects no lookup, which holds in every mode, and prints what each import
+  // allocated; lazy-setup-host-data.js and lazy-setup-host-data-shared.js do the same for a data file of each
+  // format, whose import builds its module too. The first import of each group runs that group's build inside the watch with deferred set-up, so it
+  // allocates more than the same import with GOCCIA_LAZY_SETUP=0 or heap snapshots (which run every build before the
+  // file); a tripwire or a harness that built them before the watch would leave it equal.
+  const tmp = makeNativeTmp();
+  try {
+    const FILES: [string, string[]][] = [
+      // the first module of each group (goccia:tsv shares csv's, goccia:toml yaml's)
+      ["lazy-setup-host-modules.js", ["goccia:json5", "goccia:jsonl", "goccia:csv", "goccia:yaml", "goccia:semver", "node:async_hooks"]],
+      // a data file of each group's format (YAML shares TOML's group)
+      ["lazy-setup-host-data.js", ["./helpers/lazy-fixture.json5", "./helpers/lazy-fixture.jsonl", "./helpers/module-fixture.csv", "./helpers/lazy-fixture.toml"]],
+      // the formats that share those groups, each first in an engine of its own
+      ["lazy-setup-host-data-shared.js", ["./helpers/lazy-fixture.jsonc", "./helpers/lazy-fixture.tsv", "./helpers/lazy-fixture.yaml"]],
+    ];
+    const BUILD_BYTES = 1000;
+    const allocated = (name: string, firsts: string[], mode: string, env: Record<string, string>, args: string[]) => {
+      const file = `tests/built-ins/prelude-intrinsics/${name}`;
+      const log = join(tmp, `${name}.${mode}.log`);
+      const r = spawnSync([TESTRUNNER, "-P", file, "--no-progress", `--log=${log}`, ...args], {
+        stdout: "pipe",
+        stderr: "pipe",
+        env: { ...process.env, ...env },
+      });
+      if (r.exitCode !== 0)
+        throw new Error(`Host-module tripwire (${name}, ${mode}): the file failed: ${r.stdout.toString()}${r.stderr.toString()}`);
+      const text = existsSync(log) ? readFileSync(log, "utf8") : "";
+      const bytes = new Map<string, number>();
+      for (const m of text.matchAll(/first import allocated: (\S+) (\d+)/g)) bytes.set(m[1], Number(m[2]));
+      for (const first of firsts)
+        if (!bytes.has(first)) throw new Error(`Host-module tripwire (${name}, ${mode}): no allocation printed for ${first}: ${text}`);
+      return bytes;
+    };
+    for (const [name, firsts] of FILES) {
+      const deferred = allocated(name, firsts, "deferred", {}, []);
+      const eager = allocated(name, firsts, "eager", { GOCCIA_LAZY_SETUP: "0" }, []);
+      const snapshots = allocated(name, firsts, "heap-snapshots", {}, ["--heap-snapshots"]);
+      for (const first of firsts) {
+        const built = deferred.get(first)! - eager.get(first)!;
+        if (built < BUILD_BYTES)
+          throw new Error(`Host-module tripwire: the first import of ${first} allocated ${built} bytes more than eager set-up`);
+        if (snapshots.get(first) !== eager.get(first))
+          throw new Error(`Host-module tripwire: with heap snapshots ${first} allocated ${snapshots.get(first)}, eager ${eager.get(first)}`);
+      }
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner sandbox mode: a nested child's first import of the host modules reads as the engine without deferred set-up...", async () => {
+  // ADR 0267: the host modules are set up on their first import. A sandbox child's first import of them, under the
+  // parent's deadline and instruction limit, must print what it prints when the host sets every module up with its
+  // install (GOCCIA_LAZY_SETUP=0), and the least instruction limit the run finishes under must be the same.
+  const tmp = makeNativeTmp();
+  try {
+    const child = [
+      "const keys = (o) => Reflect.ownKeys(o).map(String).join(',');",
+      "(async () => {",
+      "const JSON5 = await import('goccia:json5');",
+      "console.log('json5:', keys(JSON5), JSON.stringify(JSON5.parse('{a: [1,], b: .5}')), JSON5.stringify({ a: 1 }));",
+      "try { JSON5.parse('{a:'); } catch (e) { console.log('json5 throws:', e.name); }",
+      "const CSV = await import('goccia:csv');",
+      "console.log('csv:', keys(CSV), JSON.stringify(CSV.parse('a,b\\n1,2')));",
+      "const YAML = await import('goccia:yaml');",
+      "console.log('yaml:', keys(YAML), JSON.stringify(YAML.parse('a: [1, 2]')));",
+      "const semver = await import('goccia:semver');",
+      "console.log('semver:', semver.satisfies('1.2.3', '^1'), semver.valid('x'));",
+      "const { AsyncLocalStorage } = await import('node:async_hooks');",
+      "const s = new AsyncLocalStorage(); console.log('als:', s.run(5, () => s.getStore()));",
+      "})().catch((e) => console.log('failed:', e.name, e.message));",
+    ].join("\n");
+    const tree = writeSandboxTree(tmp, [
+      { path: "/child.js", text: child },
+      {
+        path: "/main.js",
+        text: [
+          'import { runScript } from "goccia";',
+          'const isolated = runScript("/child.js", { sandbox: true, copy: [{ path: "/child.js", text: ' +
+            JSON.stringify(child) +
+            " }] });",
+          "console.log(isolated.ok, isolated.stdout, isolated.stderr);",
+          'const shared = runScript("/child.js");',
+          "console.log(shared.ok, shared.stdout, shared.stderr);",
+        ].join("\n"),
+      },
+    ]);
+    const run = (env: Record<string, string>, maxInstructions = 200_000_000) =>
+      spawnSync(
+        [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module", "--timeout=60s", `--max-instructions=${maxInstructions}`],
+        { stdout: "pipe", stderr: "pipe", env: { ...process.env, ...env } },
+      );
+    const deferred = run({});
+    const eager = run({ GOCCIA_LAZY_SETUP: "0" });
+    const deferredOut = normalizeLineEndings(deferred.stdout.toString());
+    const eagerOut = normalizeLineEndings(eager.stdout.toString());
+    const expected = ["json5 throws: SyntaxError", "semver: true null", "als: 5"];
+    if (eager.exitCode !== 0 || !expected.every((line) => eagerOut.split("\n").filter((l) => l.endsWith(line)).length === 2))
+      throw new Error(`Sandbox first import: the eager run failed (exit ${eager.exitCode}): ${eagerOut}${eager.stderr.toString()}`);
+    if (deferred.exitCode !== eager.exitCode || deferredOut !== eagerOut)
+      throw new Error(
+        `Sandbox first import: deferred set-up printed\n${deferredOut}${deferred.stderr.toString()}\nwhere the eager engine printed\n${eagerOut}`,
+      );
+    const finishes = (env: Record<string, string>, maxInstructions: number) => {
+      const r = run(env, maxInstructions);
+      return r.exitCode === 0 && normalizeLineEndings(r.stdout.toString()) === eagerOut;
+    };
+    let fails = 0;
+    let least = 200_000_000;
+    while (least - fails > 1) {
+      const mid = Math.floor((fails + least) / 2);
+      if (finishes({ GOCCIA_LAZY_SETUP: "0" }, mid)) least = mid;
+      else fails = mid;
+    }
+    if (!finishes({}, least) || finishes({}, least - 1))
+      throw new Error(`Sandbox first import: the eager run needs ${least} instructions, the deferred run does not finish under exactly that many`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("TestRunner: the web-platform tripwire watches each group's build, not what was built before...", async () => {
+  // ADR 0269: tests/built-ins/prelude-intrinsics/lazy-setup-web-*.js make the first use of each web-platform group (by
+  // its globals, by fetch, which builds the others inside its own build, and by an atob error and an error report)
+  // with every intrinsic wired and expect no lookup, which holds in every mode, and print what each watch allocated.
+  // The atob error, TextEncoder, URL, a Blob, Headers and the error report come after the first clone of an object, so
+  // they show that it built no web group. With deferred set-up the group's build runs inside the watch, so it allocates
+  // more than the same watch with GOCCIA_LAZY_SETUP=0 or heap snapshots (which run every build before the file); a
+  // tripwire or a harness that built them before the watch would leave it equal. The first clone itself builds
+  // nothing (ADR 0270: structuredClone recognizes a built-in's instance by its private fields and keeps no set of
+  // prototypes), so its watch allocates the same in the three modes.
+  const tmp = makeNativeTmp();
+  try {
+    // per file: the first uses that build a group, then the ones that build nothing
+    const FILES: [string, string[], string[]][] = [
+      ["lazy-setup-web-first.js", ["DOMException", "TextEncoder", "URL", "Event", "Blob", "Headers"], []],
+      ["lazy-setup-web-fetch-first.js", ["fetch"], []],
+      ["lazy-setup-web-indirect.js", ["atob", "TextEncoderAfterClone", "URLAfterClone", "BlobAfterClone", "HeadersAfterClone", "reportError"], ["structuredClone"]],
+    ];
+    const BUILD_BYTES = 4000;
+    const allocated = (name: string, firsts: string[], mode: string, env: Record<string, string>, args: string[]) => {
+      const file = `tests/built-ins/prelude-intrinsics/${name}`;
+      const log = join(tmp, `${name}.${mode}.log`);
+      const r = spawnSync([TESTRUNNER, "-P", file, "--no-progress", `--log=${log}`, ...args], {
+        stdout: "pipe",
+        stderr: "pipe",
+        env: { ...process.env, ...env },
+      });
+      if (r.exitCode !== 0)
+        throw new Error(`Web tripwire (${name}, ${mode}): the file failed: ${r.stdout.toString()}${r.stderr.toString()}`);
+      const text = existsSync(log) ? readFileSync(log, "utf8") : "";
+      const bytes = new Map<string, number>();
+      for (const m of text.matchAll(/first use allocated: (\S+) (\d+)/g)) bytes.set(m[1], Number(m[2]));
+      for (const first of firsts)
+        if (!bytes.has(first)) throw new Error(`Web tripwire (${name}, ${mode}): no allocation printed for ${first}: ${text}`);
+      return bytes;
+    };
+    for (const [name, firsts, unbuilt] of FILES) {
+      const watches = [...firsts, ...unbuilt];
+      const deferred = allocated(name, watches, "deferred", {}, []);
+      const eager = allocated(name, watches, "eager", { GOCCIA_LAZY_SETUP: "0" }, []);
+      const snapshots = allocated(name, watches, "heap-snapshots", {}, ["--heap-snapshots"]);
+      for (const first of unbuilt) {
+        if (deferred.get(first) !== eager.get(first) || snapshots.get(first) !== eager.get(first))
+          throw new Error(`Web tripwire: ${first} builds nothing, but its watch allocated ${deferred.get(first)} deferred, ${eager.get(first)} eager and ${snapshots.get(first)} with heap snapshots`);
+      }
+      for (const first of firsts) {
+        const built = deferred.get(first)! - eager.get(first)!;
+        if (built < BUILD_BYTES)
+          throw new Error(`Web tripwire: the first use of ${first} allocated ${built} bytes more than eager set-up`);
+        if (snapshots.get(first) !== eager.get(first))
+          throw new Error(`Web tripwire: with heap snapshots ${first} allocated ${snapshots.get(first)}, eager ${eager.get(first)}`);
+      }
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner sandbox mode: a nested child's first use of the web platform reads as the engine without deferred set-up...", async () => {
+  // ADR 0269: URL, TextEncoder and TextDecoder, DOMException, the events, Blob and File, Headers, Response and fetch
+  // are set up on their first use. A sandbox child's first use of them, by each path below, under the parent's
+  // deadline and instruction limit, must print what it prints when every build runs with the host's install
+  // (GOCCIA_LAZY_SETUP=0), and the least instruction limit the run finishes under must be the same.
+  const tmp = makeNativeTmp();
+  try {
+    const child = [
+      "const keys = (o) => Reflect.ownKeys(o).map(String).join(',');",
+      "const W = ['URL', 'URLSearchParams', 'TextEncoder', 'TextDecoder', 'DOMException', 'ErrorEvent', 'PromiseRejectionEvent', 'Event', 'CustomEvent', 'AbortController', 'AbortSignal', 'Blob', 'File', 'Headers', 'Response', 'fetch'];",
+      "const before = keys(globalThis);",
+      "console.log('in:', W.every((k) => k in globalThis), Object.keys(globalThis).filter((k) => W.includes(k)).length);",
+      "const d = Object.getOwnPropertyDescriptor(globalThis, 'URL');",
+      "console.log('desc:', typeof d.value, d.writable, d.enumerable, d.configurable, 'get' in d);",
+      "console.log('delete Blob:', delete globalThis.Blob, typeof globalThis.Blob);",
+      "try { atob('!'); } catch (e) { console.log('throws:', e.name, e.code, e instanceof DOMException); }",
+      "console.log('url:', new URL('https://a.test/x?y=1').searchParams.get('y'), new TextDecoder().decode(new TextEncoder().encode('h\\u00e9')));",
+      "const c = new AbortController(); c.abort(); console.log('abort:', c.signal.aborted, c.signal.reason.name);",
+      "console.log('response:', new Response('x').status, structuredClone(new File(['ab'], 'n')).name, typeof fetch);",
+      "globalThis.onerror = (m) => { console.log('onerror:', m); return true; }; reportError(new Error('r'));",
+      "const after = keys(globalThis);",
+      "console.log('keys kept:', before.replace(',Blob', '') === after, after.includes('Blob'));",
+    ].join("\n");
+    const tree = writeSandboxTree(tmp, [
+      { path: "/child.js", text: child },
+      {
+        path: "/main.js",
+        text: [
+          'import { runScript } from "goccia";',
+          'const isolated = runScript("/child.js", { sandbox: true, copy: [{ path: "/child.js", text: ' +
+            JSON.stringify(child) +
+            " }] });",
+          "console.log(isolated.ok, isolated.stdout, isolated.stderr);",
+          'const shared = runScript("/child.js");',
+          "console.log(shared.ok, shared.stdout, shared.stderr);",
+          "console.log('parent:', typeof URL, typeof Blob);",
+        ].join("\n"),
+      },
+    ]);
+    const run = (env: Record<string, string>, maxInstructions = 200_000_000) =>
+      spawnSync(
+        [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module", "--timeout=60s", `--max-instructions=${maxInstructions}`],
+        { stdout: "pipe", stderr: "pipe", env: { ...process.env, ...env } },
+      );
+    const deferred = run({});
+    const eager = run({ GOCCIA_LAZY_SETUP: "0" });
+    const deferredOut = normalizeLineEndings(deferred.stdout.toString());
+    const eagerOut = normalizeLineEndings(eager.stdout.toString());
+    // hold the eager run to the standard's answers too (URL is writable, configurable and not enumerable)
+    const expected = ["in: true 0", "desc: function true false true false", "delete Blob: true undefined",
+      "throws: InvalidCharacterError 5 true", "url: 1 hé", "abort: true AbortError", "response: 200 n function",
+      "onerror: Uncaught Error: r", "keys kept: true false"];
+    if (eager.exitCode !== 0 || !expected.every((line) => eagerOut.split("\n").filter((l) => l.endsWith(line)).length === 2))
+      throw new Error(`Sandbox web first use: the eager run failed (exit ${eager.exitCode}): ${eagerOut}${eager.stderr.toString()}`);
+    if (deferred.exitCode !== eager.exitCode || deferredOut !== eagerOut)
+      throw new Error(
+        `Sandbox web first use: deferred set-up printed\n${deferredOut}${deferred.stderr.toString()}\nwhere the eager engine printed\n${eagerOut}`,
+      );
+    // a child is charged nothing for its builds: the eager run's least limit is the deferred run's, not one less
+    const finishes = (env: Record<string, string>, maxInstructions: number) => {
+      const r = run(env, maxInstructions);
+      return r.exitCode === 0 && normalizeLineEndings(r.stdout.toString()) === eagerOut;
+    };
+    let fails = 0;
+    let least = 200_000_000;
+    while (least - fails > 1) {
+      const mid = Math.floor((fails + least) / 2);
+      if (finishes({ GOCCIA_LAZY_SETUP: "0" }, mid)) least = mid;
+      else fails = mid;
+    }
+    if (!finishes({}, least) || finishes({}, least - 1))
+      throw new Error(`Sandbox web first use: the eager run needs ${least} instructions, the deferred run does not finish under exactly that many`);
   } finally {
     clean(tmp);
   }
@@ -10580,7 +12798,7 @@ await section("Runner sandbox mode: a legitimate error in the child's own module
         text: ['import { boom } from "/boom.js";', "void boom;"].join("\n"),
       },
     ]);
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module"],
       { stdout: "pipe", stderr: "pipe" },
     );
@@ -10631,7 +12849,7 @@ await section("Runner sandbox mode: a nested child's genuine module source is wi
         ].join("\n"),
       },
     ]);
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module"],
       { stdout: "pipe", stderr: "pipe" },
     );
@@ -10683,7 +12901,7 @@ await section("Runner sandbox mode: fs callback APIs and promises defer filesyst
       "callback:callback",
       "exists:true",
     ].join("\n");
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module"],
       { stdout: "pipe", stderr: "pipe" },
     );
@@ -10794,7 +13012,7 @@ await section("Runner sandbox mode: fs callback overloads use Node-shaped result
       "exists-shape:true",
       "promise-mkdir:/promise",
     ].join("\n");
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module"],
       { stdout: "pipe", stderr: "pipe" },
     );
@@ -10826,7 +13044,7 @@ await section("Runner sandbox mode: deterministic nested engines use stable dist
 
     const expected = "0.8833108082136426|0.6524484863740322";
     for (let run = 0; run < 2; run++) {
-      const proc = Bun.spawnSync(
+      const proc = spawnSync(
         [
           RUNNER,
           "--copy",
@@ -10873,7 +13091,7 @@ await section("Runner sandbox mode: nested engines created back to back get unre
     const configDir = join(tmp, "config");
     mkdirSync(configDir, { recursive: true });
     writeFileSync(join(configDir, "goccia.json"), JSON.stringify({ deterministic: false }));
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module", `--config=${configDir}`],
       { stdout: "pipe", stderr: "pipe" },
     );
@@ -10911,7 +13129,7 @@ await section("Runner sandbox mode: a runScript child's stderr carries no host-s
       },
       { path: "/child.js", text: 'fetch("http://example.com/");' },
     ]);
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module"],
       { stdout: "pipe", stderr: "pipe" },
     );
@@ -10968,7 +13186,7 @@ await section("Runner sandbox mode: a nested run neither runs nor drops its call
         text: 'Promise.resolve().then(() => console.log("child: never")); throw new Error("child failed");',
       },
     ]);
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module"],
       { stdout: "pipe", stderr: "pipe", timeout: 20_000 },
     );
@@ -11022,7 +13240,7 @@ await section("Runner sandbox mode: an unhandled promise rejection fails the run
       { path: "/clean.js", text: 'console.log("child: clean");' },
       { path: "/getter.js", text: 'console.log("child: getter"); ({ get value() { Promise.reject(new Error("from a result getter")); return 1; } });' },
     ]);
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module"],
       { stdout: "pipe", stderr: "pipe", timeout: 20_000 },
     );
@@ -11071,7 +13289,7 @@ await section("Runner sandbox mode: a runScript result array is copied whole und
       },
       { path: "/child.js", text: '["a", "b", ["c"]];' },
     ]);
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module"],
       { stdout: "pipe", stderr: "pipe", timeout: 20_000 },
     );
@@ -11132,7 +13350,7 @@ await section("Runner sandbox mode: a caller's cleanup and waitAsync jobs that c
       { path: "/child.js", text: [...childBody, 'console.log("child: done");'].join("\n") },
       { path: "/failing.js", text: [...childBody, 'throw new Error("child failed");'].join("\n") },
     ]);
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module"],
       { stdout: "pipe", stderr: "pipe", timeout: 20_000 },
     );
@@ -11214,7 +13432,7 @@ await section("Runner sandbox mode: copied inputs, fs, $, runScript, and diffs..
       },
     ]);
 
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module", `--diff-file=${diff}`],
       { stdout: "pipe", stderr: "pipe" },
     );
@@ -11247,6 +13465,125 @@ await section("Runner sandbox mode: copied inputs, fs, $, runScript, and diffs..
       throw new Error(`Sandbox mode diff should include /hello.txt create, got ${JSON.stringify(changes)}`);
     if (!changes.some((c: any) => c.kind === "create" && c.path === "/child.out"))
       throw new Error(`Sandbox mode diff should include /child.out create, got ${JSON.stringify(changes)}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner sandbox mode: $ supports pipes, chaining, globs, redirections, coreutils, .cwd(), .env(), and limits...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    const tree = writeSandboxTree(tmp, [
+      {
+        path: "/main.js",
+        text: [
+          'import fs from "fs";',
+          'import { $ } from "goccia";',
+          'fs.mkdirSync("/work/sub", { recursive: true });',
+          'fs.writeFileSync("/work/sub/data.txt", "alpha 10\\nbeta 2\\nalpha 30\\n");',
+          'fs.writeFileSync("/work/sub/a.ts", "export const greeting = \'hello\';\\n");',
+          'fs.writeFileSync("/work/sub/b.ts", "export const count = 2;\\n");',
+          'fs.writeFileSync("/work/sub/child.js", "console.log(\'from-child\');");',
+          'await $`cd /work`.run();',
+          'const scoped = await $`pwd && echo $GREET && cd / && export LEAK=yes`.cwd("/work/sub").env({ GREET: "hi-scoped" }).text();',
+          'const afterCwd = await $`pwd`.text();',
+          'const afterEnv = await $`echo "[$GREET][$LEAK]"`.text();',
+          'const piped = await $`grep -E "^alpha ([0-9]+)" /work/sub/data.txt | sed "s/alpha ([0-9]+)/val=\\\\1/" | sort -t= -k2 -n`.text();',
+          'const globbed = await $`echo /work/sub/*.ts`.text();',
+          'const found = await $`find /work -type f -name "*.ts" | sort | xargs grep -h greeting`.text();',
+          'const childPiped = await $`goccia /work/sub/child.js | tr a-z A-Z`.text();',
+          'const bad = await $`if false\\nthen\\ntouch /should-not-exist\\nfi`.nothrow().run();',
+          'let cwdErr = ""; try { $`pwd`.cwd(123); } catch (e) { cwdErr = e.name; }',
+          'let envErr = ""; try { $`pwd`.env({ A: 1 }); } catch (e) { envErr = e.name; }',
+          'console.log(JSON.stringify({ scoped, afterCwd, afterEnv, piped, globbed, found, childPiped, badCode: bad.exitCode, badExists: fs.existsSync("/should-not-exist"), cwdErr, envErr }));',
+        ].join("\n"),
+      },
+    ]);
+    const proc = spawnSync(
+      [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module"],
+      { stdout: "pipe", stderr: "pipe", timeout: 20_000 },
+    );
+    if (proc.exitCode !== 0)
+      throw new Error(`Sandbox shell test should exit 0, got ${proc.exitCode}: ${proc.stdout.toString()}${proc.stderr.toString()}`);
+    const parsed = JSON.parse(normalizeLineEndings(proc.stdout.toString()).trim());
+    if (parsed.scoped !== "/work/sub\nhi-scoped\n")
+      throw new Error(`Expected scoped cwd/env output, got ${JSON.stringify(parsed.scoped)}`);
+    if (parsed.afterCwd !== "/work\n" || parsed.afterEnv !== "[][]\n")
+      throw new Error(`Scoped .cwd()/.env() leaked state: ${JSON.stringify(parsed)}`);
+    if (parsed.piped !== "val=10\nval=30\n")
+      throw new Error(`Expected grep|sed|sort output, got ${JSON.stringify(parsed.piped)}`);
+    if (parsed.globbed !== "/work/sub/a.ts /work/sub/b.ts\n")
+      throw new Error(`Expected deterministic glob output, got ${JSON.stringify(parsed.globbed)}`);
+    if (parsed.found !== "export const greeting = 'hello';\n")
+      throw new Error(`Expected find|xargs grep output, got ${JSON.stringify(parsed.found)}`);
+    if (normalizeLineEndings(parsed.childPiped) !== "FROM-CHILD\n")
+      throw new Error(`Expected goccia|tr output, got ${JSON.stringify(parsed.childPiped)}`);
+    if (parsed.badCode !== 2 || parsed.badExists !== false)
+      throw new Error(`Expected control flow refused before execution, got ${JSON.stringify(parsed)}`);
+    if (parsed.cwdErr !== "TypeError" || parsed.envErr !== "TypeError")
+      throw new Error(`Expected TypeError on invalid .cwd()/.env() args, got ${JSON.stringify(parsed)}`);
+
+    // Verify instruction and memory limits stop shell commands cleanly as guest-reachable limits.
+    const instrFiles: { path: string; text: string }[] = [
+      {
+        path: "/work.js",
+        text: [
+          'import { $ } from "goccia";',
+          'console.log("ENTERED_SHELL");',
+          'await $`find /files -type f | sort | xargs grep -n hello`.text();',
+        ].join("\n"),
+      },
+    ];
+    for (let i = 0; i < 60; i++) {
+      instrFiles.push({ path: `/files/f${i}.txt`, text: "hello world\n".repeat(40) });
+    }
+    const instrTree = writeSandboxTree(tmp, instrFiles, "shell-instr-tree");
+    const instrLimit = spawnSync(
+      [RUNNER, "--copy", `${instrTree}=/`, "--entry=/work.js", "--source-type=module", "--max-instructions=2500"],
+      { stdout: "pipe", stderr: "pipe", timeout: 20_000 },
+    );
+    const instrOut = normalizeLineEndings(instrLimit.stdout.toString());
+    const instrErr = normalizeLineEndings(instrLimit.stderr.toString());
+    if (instrLimit.exitCode === 0 || !instrOut.includes("ENTERED_SHELL") ||
+        !instrErr.toLowerCase().includes("instruction"))
+      throw new Error(`Expected --max-instructions to stop inside shell, got exit ${instrLimit.exitCode}\nstdout: ${instrOut}\nstderr: ${instrErr}`);
+
+    const memTree = writeSandboxTree(tmp, [
+      {
+        path: "/mem.js",
+        text: [
+          'import { $ } from "goccia";',
+          'const big = "a".repeat(32768);',
+          'const args = Array(150).fill("$V").join(" ");',
+          'console.log("ENTERED_MEM_SHELL");',
+          'try {',
+          '  await $(`V=${big}; true ${args}`).run();',
+          '  console.log("UNEXPECTED_OK");',
+          '} catch (e) {',
+          '  console.log("MEM_CAUGHT:" + e.name + ":" + e.message);',
+          '}',
+          'const heavyPattern = "[acegikmoq]".repeat(600);',
+          'try {',
+          '  await $(`echo x | grep -E "${heavyPattern}"`).run();',
+          '  console.log("UNEXPECTED_REGEX_OK");',
+          '} catch (e) {',
+          '  console.log("REGEX_CAUGHT:" + e.name + ":" + e.message);',
+          '}',
+        ].join("\n"),
+      },
+    ], "shell-mem-tree");
+    const memLimit = spawnSync(
+      [RUNNER, "--copy", `${memTree}=/`, "--entry=/mem.js", "--source-type=module", "--max-memory=8MiB"],
+      { stdout: "pipe", stderr: "pipe", timeout: 20_000 },
+    );
+    const memOut = normalizeLineEndings(memLimit.stdout.toString());
+    const memErr = normalizeLineEndings(memLimit.stderr.toString());
+    if (!memOut.includes("ENTERED_MEM_SHELL") ||
+        memOut.includes("UNEXPECTED_OK") ||
+        memOut.includes("UNEXPECTED_REGEX_OK") ||
+        !memOut.includes("MEM_CAUGHT:RangeError:") ||
+        !memOut.includes("REGEX_CAUGHT:RangeError:"))
+      throw new Error(`Expected --max-memory to refuse large shell args and regex compile with RangeError, got exit ${memLimit.exitCode}\nstdout: ${memOut}\nstderr: ${memErr}`);
   } finally {
     clean(tmp);
   }
@@ -11310,7 +13647,7 @@ await section("Runner sandbox mode: fs writes the bytes a view holds after its b
       "out-of-bounds:",
       "detached:",
     ];
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module"],
       { stdout: "pipe", stderr: "pipe" },
     );
@@ -11376,7 +13713,7 @@ await section("Runner sandbox mode: fs Stats expose realm-owned lazy Date metada
       { path: "/tracked.txt", text: "tracked" },
     ]);
 
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module"],
       { stdout: "pipe", stderr: "pipe" },
     );
@@ -11416,7 +13753,7 @@ await section("Runner sandbox mode: JSON diffs always carry metadata, unified di
       { path: "/tracked.txt", text: "unchanged" },
     ]);
 
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module", `--diff-file=${diff}`],
       { stdout: "pipe", stderr: "pipe" },
     );
@@ -11436,7 +13773,7 @@ await section("Runner sandbox mode: JSON diffs always carry metadata, unified di
     if ("size" in tracked.changes || "type" in tracked.changes || "birthtimeMs" in tracked.changes)
       throw new Error(`Metadata diff should not duplicate size/type or change birthtime, got ${JSON.stringify(tracked)}`);
 
-    const unifiedProc = Bun.spawnSync(
+    const unifiedProc = spawnSync(
       [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module", `--diff-file=${unifiedDiff}`],
       { stdout: "pipe", stderr: "pipe" },
     );
@@ -11504,7 +13841,7 @@ await section("Runner sandbox mode: --deterministic stamps every file at the epo
     ]);
 
     const runSandbox = (extra: string[], diff: string) => {
-      const proc = Bun.spawnSync(
+      const proc = spawnSync(
         [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module", `--diff-file=${diff}`, ...extra],
         { stdout: "pipe", stderr: "pipe" },
       );
@@ -11544,7 +13881,7 @@ await section("Runner sandbox mode: --deterministic stamps every file at the epo
 
     // The loader reloads a module, or retries a failed import, only when its
     // file is newer than what it cached; under a frozen clock none ever is.
-    const reload = Bun.spawnSync(
+    const reload = spawnSync(
       [RUNNER, "--copy", `${tree}=/`, "--entry=/reload.js", "--source-type=module", "--deterministic"],
       { stdout: "pipe", stderr: "pipe" },
     );
@@ -11598,7 +13935,7 @@ await section("Runner sandbox mode: fs errors are Node-shaped...", async () => {
       "promise|true|true|Error|ENOENT|true|readFile|/missing.txt|undefined|ENOENT: no such file or directory, readFile '/missing.txt'",
       "rename|true|true|Error|ENOENT|true|rename|/missing.txt|string|ENOENT: no such file or directory, rename '/missing.txt' -> '/destination.txt'",
     ];
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module"],
       { stdout: "pipe", stderr: "pipe" },
     );
@@ -11699,7 +14036,7 @@ await section("Runner sandbox mode: fs writes a view's bytes, not one byte per e
       "detached-dataview:TypeError:false",
       "buffer:TypeError:false",
     ];
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module"],
       { stdout: "pipe", stderr: "pipe" },
     );
@@ -11762,7 +14099,7 @@ await section("Runner sandbox mode: binary reads, writes, diffs and write-back k
     ].join("\n"));
 
     const diff = join(tmp, "diff.json");
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [RUNNER, script, "--copy-rw", `${tree}=/data`, "--source-type=module", `--diff-file=${diff}`],
       { stdout: "pipe", stderr: "pipe" },
     );
@@ -11810,7 +14147,7 @@ await section("Runner sandbox mode: binary reads, writes, diffs and write-back k
       throw new Error(`Sandbox mode JSON diff should list each changed file once, expected ${JSON.stringify(expectedChanges)}, got ${JSON.stringify(changes)}`);
 
     const unifiedDiff = join(tmp, "diff.diff");
-    const unifiedProc = Bun.spawnSync(
+    const unifiedProc = spawnSync(
       [RUNNER, script, "--copy", `${tree}=/data`, "--source-type=module", `--diff-file=${unifiedDiff}`],
       { stdout: "pipe", stderr: "pipe" },
     );
@@ -11849,7 +14186,7 @@ await section("Runner sandbox mode: readFileSync is refused at the memory limit 
       },
     ]);
     for (const [limit, expected] of [["2MiB", "RangeError\ntrue"], ["64MiB", "read\ntrue"]]) {
-      const proc = Bun.spawnSync(
+      const proc = spawnSync(
         [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module", `--max-memory=${limit}`],
         { stdout: "pipe", stderr: "pipe" },
       );
@@ -11889,7 +14226,7 @@ await section("Runner sandbox mode: aliases and import maps resolve sandbox modu
       { path: "/lib/relative.js", text: 'export const relativeLabel = "relative-ok";' },
     ]);
 
-    const aliasProc = Bun.spawnSync(
+    const aliasProc = spawnSync(
       [RUNNER, "--copy", `${tree}=/`, "--entry=/alias-main.js", "--source-type=module", "--alias", "@lib/=/lib/"],
       { stdout: "pipe", stderr: "pipe" },
     );
@@ -11899,7 +14236,7 @@ await section("Runner sandbox mode: aliases and import maps resolve sandbox modu
     if (!containsLine(aliasStdout, "alias-ok"))
       throw new Error(`Sandbox mode alias import should print alias-ok, got: ${aliasStdout}`);
 
-    const importMapProc = Bun.spawnSync(
+    const importMapProc = spawnSync(
       [RUNNER, "--copy", `${tree}=/`, "--entry=/map-main.js", "--source-type=module", `--import-map=${importMap}`],
       { stdout: "pipe", stderr: "pipe" },
     );
@@ -11947,7 +14284,7 @@ await section("Runner sandbox mode: Windows-style sandbox paths normalize to vir
       },
     ]);
 
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [RUNNER, "--copy", `${tree}=/`, String.raw`--entry=\main.js`, "--source-type=module"],
       { stdout: "pipe", stderr: "pipe" },
     );
@@ -11980,7 +14317,7 @@ await section("Runner sandbox mode: the sandbox section rejects non-string entri
       ["non-object section", true, '"sandbox" must be an object'],
     ] as const) {
       writeFileSync(join(tmp, "goccia.json"), JSON.stringify({ sandbox }));
-      const proc = Bun.spawnSync(
+      const proc = spawnSync(
         [RUNNER, join(tmp, "main.js"), "-P"],
         { stdout: "pipe", stderr: "pipe" },
       );
@@ -12010,7 +14347,7 @@ await section("Runner sandbox mode: unified diff includes deleted copied files..
       { path: "/remove.txt", text: "gone" },
     ]);
 
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module", `--diff-file=${diff}`],
       { stdout: "pipe", stderr: "pipe" },
     );
@@ -12037,7 +14374,7 @@ await section("Runner sandbox mode: a sandbox write does not reach the host with
       'fs.writeFileSync("/main.js", "overwritten");',
     ].join("\n"));
 
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [RUNNER, entry, "--copy", `${tree}=/src`, "--source-type=module"],
       { stdout: "pipe", stderr: "pipe" },
     );
@@ -12077,7 +14414,7 @@ await section("Runner sandbox mode: --copy-rw writes back only read-write inputs
       'console.log("guest-output");',
     ].join("\n"));
 
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [RUNNER, entry, "--copy-rw", `${tree}=/src`, "--copy", `${readOnly}=/ro`, "--source-type=module", "--diff"],
       { stdout: "pipe", stderr: "pipe" },
     );
@@ -12118,6 +14455,709 @@ await section("Runner sandbox mode: --copy-rw writes back only read-write inputs
   } finally {
     clean(tmp);
   }
+});
+
+/**
+ * The environment of a run with no locale variable but those in `assignments`
+ * (LANG, LC_ALL or LC_CTYPE), so the locale's code page follows only them.
+ */
+const localeEnv = (assignments: Record<string, string>): Record<string, string | undefined> => {
+  const env: Record<string, string | undefined> = { ...process.env };
+  delete env.LANG;
+  delete env.LC_ALL;
+  delete env.LC_CTYPE;
+  return { ...env, ...assignments };
+};
+
+// Every name a guest prints goes through this escape, so the output is ASCII whatever the locale makes of a name.
+const SANDBOX_NAME_ESCAPE =
+  'const esc = (s) => s.replace(/[^\\x20-\\x7e]/g, (c) => "\\\\u" + c.charCodeAt(0).toString(16).padStart(4, "0"));';
+
+await section("Runner sandbox mode: a file's name is the script's string under every locale (#2871)...", async () => {
+  // Each row of the issue's tables is its own check; every failing row is reported, not only the first.
+  const failures: string[] = [];
+  const check = (row: string, ok: boolean, detail: string): void => {
+    if (!ok) failures.push(`${row}: ${detail}`);
+  };
+  // A JSON diff's changes. Text that does not parse, or a file that is not there, gives none, so its row fails on its own.
+  const diffChanges = (text: string): any[] => {
+    try {
+      const changes = JSON.parse(text).changes;
+      return Array.isArray(changes) ? changes : [];
+    } catch {
+      return [];
+    }
+  };
+  const diffFileChanges = (path: string): any[] => (existsSync(path) ? diffChanges(readFileSync(path, "utf-8")) : []);
+  // Windows makes UTF-8 the code page of text and file names whatever a locale variable says, so only the default locale runs there.
+  const localeDecidesCodePage = process.platform !== "win32";
+  const asciiLocales: [string, Record<string, string>][] = [["no locale variable", {}]];
+  if (localeDecidesCodePage) asciiLocales.push(["LC_ALL=C", ASCII_LOCALE]);
+  const tmp = makeNativeTmp();
+  try {
+    // inside.js: two names that differ only in a non-ASCII character are two files, listed as written.
+    const inside = join(tmp, "inside");
+    mkdirSync(inside, { recursive: true });
+    writeFileSync(join(inside, "inside.js"), [
+      'import { writeFileSync, readFileSync, readdirSync, existsSync } from "fs";',
+      SANDBOX_NAME_ESCAPE,
+      'writeFileSync("/\\u00e9.txt", "a");',
+      'writeFileSync("/\\u00fc.txt", "bb");',
+      'console.log(JSON.stringify([readFileSync("/\\u00e9.txt", "utf8"), existsSync("/?.txt"), readdirSync("/").map(esc)]));',
+      "",
+    ].join("\n"));
+    for (const [label, assignments] of asciiLocales) {
+      const proc = spawnSync([resolve(RUNNER), "inside.js", "--sandbox"], {
+        cwd: inside, env: localeEnv(assignments), stdout: "pipe", stderr: "pipe",
+      });
+      const stdout = proc.stdout.toString().trim();
+      let out: [string, boolean, string[]] = ["", true, []];
+      try {
+        out = JSON.parse(stdout);
+      } catch {
+        failures.push(`inside.js with ${label}: exit=${proc.exitCode} stdout=${stdout} stderr=${proc.stderr.toString()}`);
+        continue;
+      }
+      check(`inside.js with ${label}, content of /é.txt`, out[0] === "a", `expected a, got ${out[0]}`);
+      check(`inside.js with ${label}, existsSync("/?.txt")`, out[1] === false, `expected false, got ${out[1]}`);
+      check(
+        `inside.js with ${label}, readdirSync("/")`,
+        JSON.stringify(out[2]) === '["inside.js","\\\\u00e9.txt","\\\\u00fc.txt"]',
+        `expected inside.js, \\u00e9.txt, \\u00fc.txt, got ${JSON.stringify(out[2])}`,
+      );
+    }
+
+    // rw.js under --copy-rw: the diff names each file once under its own name, and the write-back writes a name the
+    // locale's encoding spells and skips, reports and fails on one it cannot.
+    const rwScript = [
+      'import { writeFileSync } from "fs";',
+      'writeFileSync("/tree/\\u00e9.txt", "a");',
+      'writeFileSync("/tree/\\u00fc.txt", "bb");',
+      'writeFileSync("/tree/plain.txt", "ccc");',
+      "",
+    ].join("\n");
+    const hostFiles = (tree: string): string =>
+      JSON.stringify(readdirSync(tree).sort().map((name) => [name, readFileSync(join(tree, name), "utf-8")]));
+    for (const [label, assignments] of asciiLocales) {
+      const env = localeEnv(assignments);
+      const work = join(tmp, `rw-${Object.keys(assignments).length}`);
+      mkdirSync(join(work, "tree"), { recursive: true });
+      writeFileSync(join(work, "rw.js"), rwScript);
+      // the diff in a file is UTF-8 whatever the locale, so it shows the names exactly
+      const proc = spawnSync(
+        [resolve(RUNNER), "rw.js", "--copy-rw", "tree", "--diff=json", "--diff-file=diff.json"],
+        { cwd: work, env, stdout: "pipe", stderr: "pipe" },
+      );
+      const stderr = normalizeLineEndings(proc.stderr.toString());
+      const creates = diffFileChanges(join(work, "diff.json"))
+        .filter((c: any) => c.kind === "create")
+        .map((c: any) => [c.path, c.newBytes]);
+      const expectedCreates = [["/tree/plain.txt", 3], ["/tree/é.txt", 1], ["/tree/ü.txt", 2]];
+      check(
+        `rw.js --copy-rw with ${label}, create entries`,
+        JSON.stringify(creates) === JSON.stringify(expectedCreates),
+        `expected ${JSON.stringify(expectedCreates)}, got ${JSON.stringify(creates)}`,
+      );
+      // the printed diff is UTF-8 whatever the locale too (#2893), so it has the same entries under the same names
+      mkdirSync(join(work, "empty"));
+      const printedProc = spawnSync([resolve(RUNNER), "rw.js", "--sandbox", "--copy", "empty=/tree", "--diff=json"], {
+        cwd: work, env, stdout: "pipe", stderr: "pipe",
+      });
+      const printed = diffChanges(printedProc.stdout.toString())
+        .filter((c: any) => c.kind === "create")
+        .map((c: any) => [c.path, c.newBytes]);
+      check(
+        `rw.js --diff=json on stdout with ${label}, create entries`,
+        printedProc.exitCode === 0 && JSON.stringify(printed) === JSON.stringify(expectedCreates),
+        `expected ${JSON.stringify(expectedCreates)}, got ${printedProc.stdout.toString()}`,
+      );
+      if (label === "LC_ALL=C") {
+        const skipped =
+          " has a character in its name that this locale's encoding cannot spell, skipped (run under a UTF-8 locale to write it back)";
+        check(
+          `rw.js --copy-rw with ${label}, files on the host`,
+          hostFiles(join(work, "tree")) === JSON.stringify([["plain.txt", "ccc"]]),
+          `expected only plain.txt, got ${hostFiles(join(work, "tree"))}`,
+        );
+        check(
+          `rw.js --copy-rw with ${label}, report and exit status`,
+          proc.exitCode === 1 &&
+            stderr.split("\n").filter((line) => line.startsWith("write-back: ") && line.endsWith(skipped)).length === 2 &&
+            containsLine(stderr, `write-back: ${join(work, "tree", "plain.txt")}`) &&
+            containsLine(stderr, "write-back: 1 file(s) written, 2 skipped"),
+          `expected the two names skipped and reported and exit 1, got exit=${proc.exitCode} stderr=${stderr}`,
+        );
+      } else {
+        const expectedHost = JSON.stringify([["plain.txt", "ccc"], ["é.txt", "a"], ["ü.txt", "bb"]]);
+        check(
+          `rw.js --copy-rw with ${label}, files on the host`,
+          hostFiles(join(work, "tree")) === expectedHost,
+          `expected ${expectedHost}, got ${hostFiles(join(work, "tree"))}`,
+        );
+        check(
+          `rw.js --copy-rw with ${label}, report and exit status`,
+          proc.exitCode === 0 && containsLine(stderr, "write-back: 3 file(s) written, 0 skipped"),
+          `expected 3 written and exit 0, got exit=${proc.exitCode} stderr=${stderr}`,
+        );
+      }
+    }
+
+    // Pairs that one locale or another merged: two files in each, in code point order, under every locale here.
+    // The engine takes its code page from the locale's name alone, so these rows need no installed locale.
+    const pairs = join(tmp, "pairs");
+    mkdirSync(pairs, { recursive: true });
+    writeFileSync(join(pairs, "pairs.js"), [
+      'import { writeFileSync, readFileSync, readdirSync, mkdirSync } from "fs";',
+      SANDBOX_NAME_ESCAPE,
+      'const pairs = [["\\u00e9", "\\u00fc"], ["\\u20ac", "\\u0142"], ["\\u{1F600}", "\\u{1F601}"], ["\\uD800", "\\uD801"], ["a", "A"]];',
+      "const out = pairs.map(([first, second], i) => {",
+      "  try {",
+      '    mkdirSync("/p" + i);',
+      '    writeFileSync("/p" + i + "/" + first + ".txt", "first");',
+      '    writeFileSync("/p" + i + "/" + second + ".txt", "second");',
+      '    return [readFileSync("/p" + i + "/" + first + ".txt", "utf8"), readdirSync("/p" + i).map(esc)];',
+      "  } catch (e) {",
+      "    return [String(e.message), []];",
+      "  }",
+      "});",
+      "console.log(JSON.stringify(out));",
+      "",
+    ].join("\n"));
+    const pairNames = ["é and ü", "€ and ł", "U+1F600 and U+1F601", "unpaired U+D800 and U+D801", "a and A"];
+    const expectedPairs = [
+      ["first", ["\\u00e9.txt", "\\u00fc.txt"]],
+      ["first", ["\\u0142.txt", "\\u20ac.txt"]],
+      ["first", ["\\ud83d\\ude00.txt", "\\ud83d\\ude01.txt"]],
+      ["first", ["\\ud800.txt", "\\ud801.txt"]],
+      ["first", ["A.txt", "a.txt"]],
+    ];
+    const pairLocales: [string, Record<string, string>][] = [...asciiLocales];
+    if (localeDecidesCodePage) {
+      pairLocales.push(
+        ["LANG=de_DE.ISO-8859-1", { LANG: "de_DE.ISO-8859-1" }],
+        ["LANG=de_DE.ISO-8859-15", { LANG: "de_DE.ISO-8859-15" }],
+      );
+    }
+    for (const [label, assignments] of pairLocales) {
+      const proc = spawnSync([resolve(RUNNER), "pairs.js", "--sandbox"], {
+        cwd: pairs, env: localeEnv(assignments), stdout: "pipe", stderr: "pipe",
+      });
+      let out: unknown[] = [];
+      try {
+        out = JSON.parse(proc.stdout.toString());
+      } catch {
+        failures.push(`pairs.js with ${label}: exit=${proc.exitCode} stdout=${proc.stdout.toString()} stderr=${proc.stderr.toString()}`);
+        continue;
+      }
+      expectedPairs.forEach((expected, i) =>
+        check(
+          `names that differ only in ${pairNames[i]}, with ${label}`,
+          JSON.stringify(out[i]) === JSON.stringify(expected),
+          `expected two files ${JSON.stringify(expected)}, got ${JSON.stringify(out[i])}`,
+        ),
+      );
+    }
+
+    // A module's own address spells each name as its UTF-8 bytes under every locale: a module reads a file beside it
+    // through import.meta.url, import.meta.resolve names the file an import would load, and two modules whose names
+    // differ only in a non-ASCII character have two addresses.
+    const modules = join(tmp, "modules");
+    mkdirSync(modules, { recursive: true });
+    const besideSource = [
+      'import { readFileSync } from "fs";',
+      'export const beside = readFileSync(decodeURIComponent(new URL("./data.txt", import.meta.url).pathname), "utf8");',
+      'export const resolved = import.meta.resolve("./\\u00fc.js");',
+      "",
+    ].join("\n");
+    writeFileSync(join(modules, "modules.js"), [
+      'import { writeFileSync, mkdirSync } from "fs";',
+      'mkdirSync("/d\\u00e9");',
+      'writeFileSync("/d\\u00e9/data.txt", "beside");',
+      'writeFileSync("/d\\u00e9/\\u00e9.js", "export const url = import.meta.url;");',
+      'writeFileSync("/d\\u00e9/\\u00fc.js", "export const url = import.meta.url;");',
+      `writeFileSync("/d\\u00e9/beside.js", ${JSON.stringify(besideSource)});`,
+      "const out = [];",
+      "try {",
+      '  const beside = await import("/d\\u00e9/beside.js");',
+      "  out.push(beside.beside, beside.resolved);",
+      "} catch (e) {",
+      "  out.push(String(e.message), \"\");",
+      "}",
+      'out.push((await import("/d\\u00e9/\\u00e9.js")).url, (await import("/d\\u00e9/\\u00fc.js")).url);',
+      "console.log(JSON.stringify(out));",
+      "",
+    ].join("\n"));
+    const expectedModules = ["beside", "file:///d%C3%A9/%C3%BC.js", "file:///d%C3%A9/%C3%A9.js", "file:///d%C3%A9/%C3%BC.js"];
+    const moduleRows = [
+      "a file read through import.meta.url",
+      "import.meta.resolve of a module beside it",
+      "import.meta.url of é.js",
+      "import.meta.url of ü.js",
+    ];
+    for (const [label, assignments] of pairLocales) {
+      const proc = spawnSync([resolve(RUNNER), "modules.js", "--sandbox"], {
+        cwd: modules, env: localeEnv(assignments), stdout: "pipe", stderr: "pipe",
+      });
+      let out: unknown[] = [];
+      try {
+        out = JSON.parse(proc.stdout.toString());
+      } catch {
+        failures.push(`modules.js with ${label}: exit=${proc.exitCode} stdout=${proc.stdout.toString()} stderr=${proc.stderr.toString()}`);
+        continue;
+      }
+      expectedModules.forEach((expected, i) =>
+        check(`${moduleRows[i]}, with ${label}`, out[i] === expected, `expected ${expected}, got ${JSON.stringify(out[i])}`),
+      );
+    }
+
+    // An unpaired surrogate has no host name in any locale: skipped and reported, while the JSON diff keeps it as \u.
+    const lone = join(tmp, "lone");
+    mkdirSync(join(lone, "tree"), { recursive: true });
+    writeFileSync(join(lone, "lone.js"), [
+      'import { writeFileSync } from "fs";',
+      'writeFileSync("/tree/\\uD800.txt", "a");',
+      'writeFileSync("/tree/\\uD801.txt", "bb");',
+      'writeFileSync("/tree/plain.txt", "ccc");',
+      "",
+    ].join("\n"));
+    const loneProc = spawnSync([resolve(RUNNER), "lone.js", "--copy-rw", "tree", "--diff-file=diff.json"], {
+      cwd: lone, env: localeEnv({}), stdout: "pipe", stderr: "pipe",
+    });
+    const loneStderr = normalizeLineEndings(loneProc.stderr.toString());
+    const loneSkip = " has an unpaired surrogate in its name, which no host file name spells, skipped";
+    check(
+      "unpaired-surrogate names under --copy-rw, report and exit status",
+      loneProc.exitCode === 1 &&
+        loneStderr.split("\n").filter((line) => line.endsWith(loneSkip)).length === 2 &&
+        containsLine(loneStderr, "write-back: 1 file(s) written, 2 skipped"),
+      `expected both skipped and reported and exit 1, got exit=${loneProc.exitCode} stderr=${loneStderr}`,
+    );
+    check(
+      "unpaired-surrogate names under --copy-rw, files on the host",
+      JSON.stringify(readdirSync(join(lone, "tree"))) === '["plain.txt"]',
+      `expected only plain.txt, got ${JSON.stringify(readdirSync(join(lone, "tree")))}`,
+    );
+    const loneDiff = existsSync(join(lone, "diff.json")) ? readFileSync(join(lone, "diff.json"), "utf-8") : "";
+    check(
+      "unpaired-surrogate names under --copy-rw, the JSON diff",
+      loneDiff.includes('"/tree/\\ud800.txt"') && loneDiff.includes('"/tree/\\ud801.txt"') &&
+        JSON.stringify(diffChanges(loneDiff).map((c: any) => c.path)) ===
+          JSON.stringify(["/tree/plain.txt", "/tree/\uD800.txt", "/tree/\uD801.txt"]),
+      `expected each name once as a \\u escape, got ${loneDiff}`,
+    );
+
+    // The unified format has no escape: a --diff-file spells the surrogate as U+FFFD.
+    mkdirSync(join(lone, "empty"));
+    const loneUnified = spawnSync(
+      [resolve(RUNNER), "lone.js", "--sandbox", "--copy", "empty=/tree", "--diff-file=diff.diff"],
+      { cwd: lone, env: localeEnv({}), stdout: "pipe", stderr: "pipe" },
+    );
+    const unifiedText = existsSync(join(lone, "diff.diff")) ? readFileSync(join(lone, "diff.diff"), "utf-8") : "";
+    check(
+      "unpaired-surrogate names in a unified --diff-file",
+      loneUnified.exitCode === 0 && containsLine(unifiedText, "--- /tree/\uFFFD.txt") &&
+        containsLine(unifiedText, "+++ /tree/\uFFFD.txt"),
+      `expected U+FFFD in the name and exit 0, got exit=${loneUnified.exitCode} stderr=${loneUnified.stderr.toString()} file=${unifiedText}`,
+    );
+
+    // Guard: under a UTF-8 locale the listings keep their order, readdirSync and the diff in code point order, the
+    // shell's ls in UTF-16 code unit order (JavaScript's default sort). The diff orders whole paths, so d.txt comes
+    // before what the directory d holds: "." sorts before "/", where a walk of the tree would list d's files first.
+    const order = join(tmp, "order");
+    mkdirSync(join(order, "tree"), { recursive: true });
+    writeFileSync(join(order, "order.js"), [
+      'import { writeFileSync, readdirSync, mkdirSync } from "fs";',
+      'import { $ } from "goccia";',
+      SANDBOX_NAME_ESCAPE,
+      'const names = ["z", "B", "a", "\\u00e9", "\\u00c9", "\\u4e2d", "\\ue000", "\\ufffd", "\\uffff", "\\u{10000}", "\\u{1F600}"];',
+      'mkdirSync("/tree/d", { recursive: true });',
+      'for (const n of [...names].reverse()) writeFileSync("/tree/d/" + n, n);',
+      'writeFileSync("/tree/d.txt", "beside");',
+      'const ls = (await $`ls /tree/d`.text()).trim().split("\\n");',
+      'console.log(JSON.stringify([readdirSync("/tree/d").map(esc), ls.map(esc)]));',
+      "",
+    ].join("\n"));
+    const orderProc = spawnSync([resolve(RUNNER), "order.js", "--copy", "tree=/tree", "--diff-file=diff.json"], {
+      cwd: order, env: localeEnv({}), stdout: "pipe", stderr: "pipe",
+    });
+    const codePointOrder = ["B", "a", "z", "\\u00c9", "\\u00e9", "\\u4e2d", "\\ue000", "\\ufffd", "\\uffff", "\\ud800\\udc00", "\\ud83d\\ude00"];
+    const codeUnitOrder = ["B", "a", "z", "\\u00c9", "\\u00e9", "\\u4e2d", "\\ud800\\udc00", "\\ud83d\\ude00", "\\ue000", "\\ufffd", "\\uffff"];
+    const expectedOrder = JSON.stringify([codePointOrder, codeUnitOrder]);
+    check(
+      "listing order under UTF-8 (readdirSync, ls)",
+      orderProc.exitCode === 0 && orderProc.stdout.toString().trim() === expectedOrder,
+      `expected ${expectedOrder}, got exit=${orderProc.exitCode} stdout=${orderProc.stdout.toString()}`,
+    );
+    const diffOrder = diffFileChanges(join(order, "diff.json")).map((c: any) => c.path);
+    const expectedDiffOrder = [
+      "/tree/d",
+      "/tree/d.txt",
+      ...["B", "a", "z", "É", "é", "中", "", "�", "￿", "\u{10000}", "\u{1F600}"].map((n) => "/tree/d/" + n),
+    ];
+    check(
+      "listing order under UTF-8 (the diff)",
+      JSON.stringify(diffOrder) === JSON.stringify(expectedDiffOrder),
+      `expected code point order, got ${JSON.stringify(diffOrder)}`,
+    );
+  } finally {
+    clean(tmp);
+  }
+  if (failures.length > 0) throw new Error(`${failures.length} row(s) failed:\n    ${failures.join("\n    ")}`);
+});
+
+await section("Runner sandbox mode: an edit to a copied file reaches the host file it came from under every locale (#2883)...", async () => {
+  // Each row is its own check; every failing row is reported, not only the first.
+  const failures: string[] = [];
+  const check = (row: string, ok: boolean, detail: string): void => {
+    if (!ok) failures.push(`${row}: ${detail}`);
+  };
+  // The script's lines, parsed one by one: output that is not JSON fails its row instead of ending the section.
+  const jsonLines = (text: string): unknown[] => {
+    try {
+      return text.trim().split("\n").filter((line) => line !== "").map((line) => JSON.parse(line));
+    } catch {
+      return [`not JSON: ${text}`];
+    }
+  };
+  // A host directory as the host has it: each name's bytes in hex, with the file's content. The listing's
+  // entries are copied into a Buffer first: Bun 1.3.14 returns them as plain byte arrays, whose toString
+  // takes no encoding and prints the bytes in decimal.
+  const hostFiles = (dir: string): string =>
+    JSON.stringify(
+      (readdirSync(dir, { encoding: "buffer" }) as Uint8Array[])
+        .map((name) => Buffer.from(name))
+        .map((name) => [name.toString("hex"), readFileSync(Buffer.concat([Buffer.from(`${dir}/`), name]), "utf-8")])
+        .sort(),
+    );
+  const hex = (name: string): string => Buffer.from(name, "utf-8").toString("hex");
+  const cannotSpellName =
+    " has a character in its name that this locale's encoding cannot spell, skipped (run under a UTF-8 locale to write it back)";
+  const cannotSpellPath =
+    " has a character in its path that this locale's encoding cannot spell, skipped (run under a UTF-8 locale to write it back)";
+  // Windows makes UTF-8 the code page of text and file names whatever a locale variable says, so only the default locale runs there.
+  // The engine takes its code page from the locale's name alone, so these rows need no installed locale. Each row
+  // decodes standard error as the locale encodes it: the report is console text.
+  type Row = { label: string; env: Record<string, string>; encoding: "utf-8" | "latin1"; ascii: boolean; latin1: boolean };
+  const rows: Row[] = [{ label: "no locale variable", env: {}, encoding: "utf-8", ascii: false, latin1: false }];
+  if (process.platform !== "win32") {
+    rows.push(
+      { label: "LC_ALL=C", env: ASCII_LOCALE, encoding: "latin1", ascii: true, latin1: false },
+      { label: "LANG=de_DE.ISO-8859-1", env: { LANG: "de_DE.ISO-8859-1" }, encoding: "latin1", ascii: false, latin1: true },
+      { label: "LANG=de_DE.ISO-8859-15", env: { LANG: "de_DE.ISO-8859-15" }, encoding: "latin1", ascii: false, latin1: false },
+    );
+  } else {
+    console.log("  skipped the rows for LC_ALL=C, ISO-8859-1 and ISO-8859-15 and every argument that is not UTF-8: " +
+      "Windows makes UTF-8 the code page of text and file names whatever a locale variable says, and passes arguments as UTF-16");
+  }
+  const run = (row: Row, cwd: string, args: string[]) => {
+    const proc = spawnSync([resolve(RUNNER), ...args], { cwd, env: localeEnv(row.env), stdout: "pipe", stderr: "pipe" });
+    return {
+      exitCode: proc.exitCode,
+      stdout: proc.stdout.toString(),
+      stderr: normalizeLineEndings(Buffer.from(proc.stderr).toString(row.encoding)),
+    };
+  };
+  // A command for /bin/sh with the runner as $1, for arguments and directories whose bytes are not UTF-8, which
+  // printf writes: Bun passes its arguments and working directory as UTF-8.
+  const runShell = (row: Row, cwd: string, command: string, program: string = RUNNER) => {
+    const proc = spawnSync(["/bin/sh", "-c", command, "sh", resolve(program)], {
+      cwd, env: localeEnv(row.env), stdout: "pipe", stderr: "pipe",
+    });
+    return {
+      exitCode: proc.exitCode,
+      stdout: proc.stdout.toString(),
+      stderr: normalizeLineEndings(Buffer.from(proc.stderr).toString(row.encoding)),
+    };
+  };
+  // A group of rows a locale cannot run says so, once per row of the table.
+  const skipped = (row: Row, what: string, why: string): void => console.log(`  skipped with ${row.label}: ${what} (${why})`);
+  const asciiArguments = "reading the command line has already turned each non-ASCII byte of an argument into U+FFFD";
+  const notUTF8HostPath = "copy path is not UTF-8, which sandbox mode reads a host name as under every locale";
+  const notUTF8SandboxPath = "the sandbox path is not UTF-8, which sandbox mode reads a path as under every locale";
+  const editScript = [
+    'import { readdirSync, readFileSync, writeFileSync } from "fs";',
+    SANDBOX_NAME_ESCAPE,
+    'for (const name of readdirSync("/tree")) {',
+    "  console.log(JSON.stringify(esc(name)));",
+    '  writeFileSync("/tree/" + name, readFileSync("/tree/" + name, "utf8") + "+edit");',
+    "}",
+    "",
+  ].join("\n");
+  const tmp = makeNativeTmp();
+  try {
+    rows.forEach((row, index) => {
+      // The issue's table: tree holds é.txt, and the script edits every name it lists.
+      const work = join(tmp, `issue-${index}`);
+      mkdirSync(join(work, "tree"), { recursive: true });
+      writeFileSync(join(work, "tree", "é.txt"), "host");
+      writeFileSync(join(work, "edit.js"), editScript);
+      const edited = run(row, work, ["edit.js", "--copy-rw", "tree"]);
+      const seen = jsonLines(edited.stdout);
+      check(`--copy-rw tree with ${row.label}, the names the script sees`, JSON.stringify(seen) === '["\\\\u00e9.txt"]',
+        `expected \\u00e9.txt, got ${JSON.stringify(seen)} (stderr ${edited.stderr})`);
+      if (row.ascii) {
+        check(`--copy-rw tree with ${row.label}, files on the host`,
+          hostFiles(join(work, "tree")) === JSON.stringify([[hex("é.txt"), "host"]]),
+          `expected only é.txt, untouched, got ${hostFiles(join(work, "tree"))}`);
+        check(`--copy-rw tree with ${row.label}, report and exit status`,
+          edited.exitCode === 1 && containsLine(edited.stderr, `write-back: /tree/?.txt${cannotSpellName}`) &&
+            containsLine(edited.stderr, "write-back: 0 file(s) written, 1 skipped"),
+          `expected the file skipped with the reason and exit 1, got exit=${edited.exitCode} stderr=${edited.stderr}`);
+      } else {
+        check(`--copy-rw tree with ${row.label}, files on the host`,
+          hostFiles(join(work, "tree")) === JSON.stringify([[hex("é.txt"), "host+edit"]]),
+          `expected only é.txt, edited, got ${hostFiles(join(work, "tree"))}`);
+        check(`--copy-rw tree with ${row.label}, report and exit status`,
+          edited.exitCode === 0 && containsLine(edited.stderr, `write-back: ${join(work, "tree", "é.txt")}`) &&
+            containsLine(edited.stderr, "write-back: 1 file(s) written, 0 skipped"),
+          `expected é.txt reported written and exit 0, got exit=${edited.exitCode} stderr=${edited.stderr}`);
+      }
+
+      // A read-only copy shows the script the same name.
+      mkdirSync(join(work, "ro"));
+      writeFileSync(join(work, "ro", "é.txt"), "host");
+      writeFileSync(join(work, "list.js"), [
+        'import { readdirSync } from "fs";',
+        SANDBOX_NAME_ESCAPE,
+        'console.log(JSON.stringify(readdirSync("/tree").map(esc)));',
+        "",
+      ].join("\n"));
+      const listed = run(row, work, ["list.js", "--copy", "ro=/tree"]);
+      check(`--copy ro=/tree with ${row.label}, the names the script sees`,
+        listed.exitCode === 0 && JSON.stringify(jsonLines(listed.stdout)) === '[["\\\\u00e9.txt"]]',
+        `expected [\\u00e9.txt] and exit 0, got exit=${listed.exitCode} stdout=${listed.stdout} stderr=${listed.stderr}`);
+
+      // A file named on the command line. Under an ASCII locale each byte of a non-ASCII argument has already become
+      // U+FFFD, so that row is not here.
+      if (!row.ascii) {
+        for (const name of ["fé.txt", "f€.txt"]) {
+          const dir = join(work, `file-${hex(name)}`);
+          mkdirSync(dir);
+          writeFileSync(join(dir, name), "host");
+          writeFileSync(join(dir, "f.js"), [
+            'import { readdirSync, readFileSync, writeFileSync } from "fs";',
+            'for (const name of readdirSync("/")) {',
+            '  if (name.endsWith(".txt")) writeFileSync("/" + name, readFileSync("/" + name, "utf8") + "+edit");',
+            "}",
+            "",
+          ].join("\n"));
+          const proc = run(row, dir, ["f.js", "--copy-rw", name]);
+          // ISO-8859-1 has no euro sign; the write splits the file's name through the code page
+          if (row.latin1 && name === "f€.txt") {
+            check(`--copy-rw ${name} with ${row.label}, files on the host`,
+              hostFiles(dir) === JSON.stringify([[hex("f.js"), readFileSync(join(dir, "f.js"), "utf-8")], [hex(name), "host"]].sort()),
+              `expected only ${name}, untouched, got ${hostFiles(dir)}`);
+            check(`--copy-rw ${name} with ${row.label}, report and exit status`,
+              proc.exitCode === 1 && proc.stderr.split("\n").some((line) => line.endsWith(cannotSpellPath)) &&
+                containsLine(proc.stderr, "write-back: 0 file(s) written, 1 skipped"),
+              `expected the file skipped with the reason and exit 1, got exit=${proc.exitCode} stderr=${proc.stderr}`);
+          } else {
+            check(`--copy-rw ${name} with ${row.label}, files on the host`,
+              hostFiles(dir) === JSON.stringify([[hex("f.js"), readFileSync(join(dir, "f.js"), "utf-8")], [hex(name), "host+edit"]].sort()),
+              `expected only ${name}, edited, got ${hostFiles(dir)} (stderr ${proc.stderr})`);
+            check(`--copy-rw ${name} with ${row.label}, exit status`, proc.exitCode === 0,
+              `expected exit 0, got exit=${proc.exitCode} stderr=${proc.stderr}`);
+          }
+        }
+        // A directory named on the command line whose own name ISO-8859-1 cannot spell: the write starts at the
+        // directory, which is opened by its UTF-8 bytes, and spells only the names below it, so its file is written.
+        const euroDir = join(work, "dir-euro");
+        mkdirSync(join(euroDir, "d€"), { recursive: true });
+        writeFileSync(join(euroDir, "d€", "a.txt"), "host");
+        writeFileSync(join(euroDir, "edit.js"), editScript);
+        const fromEuroDir = run(row, euroDir, ["edit.js", "--copy-rw", "d€=/tree"]);
+        check(`--copy-rw d€=/tree with ${row.label}`,
+          fromEuroDir.exitCode === 0 && hostFiles(join(euroDir, "d€")) === JSON.stringify([[hex("a.txt"), "host+edit"]]) &&
+            containsLine(fromEuroDir.stderr, "write-back: 1 file(s) written, 0 skipped"),
+          `expected a.txt edited and exit 0, got exit=${fromEuroDir.exitCode} ${hostFiles(join(euroDir, "d€"))} stderr=${fromEuroDir.stderr}`);
+      } else {
+        skipped(row, "--copy-rw of a file and of a directory with a non-ASCII name", asciiArguments);
+      }
+
+      // A config input whose own path is non-ASCII: under ASCII the write would walk to d?, so nothing is written.
+      const configured = join(work, "configured");
+      mkdirSync(join(configured, "dé"), { recursive: true });
+      writeFileSync(join(configured, "dé", "a.txt"), "host");
+      writeFileSync(join(configured, "edit.js"), editScript);
+      writeFileSync(join(configured, "goccia.json"), JSON.stringify({ sandbox: { "copy-rw": ["dé=/tree"] } }));
+      const fromConfig = run(row, configured, ["edit.js", "-P"]);
+      if (row.ascii) {
+        check(`config "copy-rw": ["dé=/tree"] with ${row.label}, files on the host`,
+          hostFiles(join(configured, "dé")) === JSON.stringify([[hex("a.txt"), "host"]]),
+          `expected a.txt untouched, got ${hostFiles(join(configured, "dé"))}`);
+        check(`config "copy-rw": ["dé=/tree"] with ${row.label}, report and exit status`,
+          fromConfig.exitCode === 1 && fromConfig.stderr.includes(" could not be pinned when it was copied (its path has a " +
+            "character that this locale's encoding cannot spell; run under a UTF-8 locale to write it back); nothing written"),
+          `expected nothing written with the reason and exit 1, got exit=${fromConfig.exitCode} stderr=${fromConfig.stderr}`);
+      } else {
+        check(`config "copy-rw": ["dé=/tree"] with ${row.label}, files on the host`,
+          fromConfig.exitCode === 0 && hostFiles(join(configured, "dé")) === JSON.stringify([[hex("a.txt"), "host+edit"]]),
+          `expected a.txt edited and exit 0, got exit=${fromConfig.exitCode} ${hostFiles(join(configured, "dé"))} stderr=${fromConfig.stderr}`);
+      }
+
+      // --entry names a file inside a copied directory the way the script's own source names its neighbour.
+      if (!row.ascii) {
+        const entry = join(work, "entry");
+        mkdirSync(join(entry, "src", "dé"), { recursive: true });
+        writeFileSync(join(entry, "src", "dé", "data.txt"), "beside");
+        writeFileSync(join(entry, "src", "dé", "e.js"),
+          'import { readFileSync } from "fs";\nconsole.log(JSON.stringify(readFileSync("/src/d\\u00e9/data.txt", "utf8")));\n');
+        const entered = run(row, entry, ["--copy", "src", "--entry", "/src/dé/e.js"]);
+        check(`--copy src --entry /src/dé/e.js with ${row.label}`,
+          entered.exitCode === 0 && JSON.stringify(jsonLines(entered.stdout)) === '["beside"]',
+          `expected beside and exit 0, got exit=${entered.exitCode} stdout=${entered.stdout} stderr=${entered.stderr}`);
+      } else {
+        skipped(row, "--entry with a non-ASCII sandbox path", asciiArguments);
+      }
+
+      // --alias names a sandbox path, so its target is read as the copied names are: é, which ISO-8859-1 has, and €,
+      // which it has not. Under an ASCII locale reading the command line has already turned each byte of a non-ASCII
+      // argument into U+FFFD, so that row is not here.
+      const aliased = join(work, "aliased");
+      mkdirSync(join(aliased, "lib"), { recursive: true });
+      writeFileSync(join(aliased, "main.js"), 'import { v } from "x";\nconsole.log(JSON.stringify(v));\n');
+      for (const name of ["é.js", "€.js"]) {
+        writeFileSync(join(aliased, "lib", name), `export const v = ${JSON.stringify(hex(name))};\n`);
+      }
+      if (!row.ascii) {
+        for (const name of ["é.js", "€.js"]) {
+          const proc = run(row, aliased, ["main.js", "--copy", "lib", "--alias", `x=/lib/${name}`]);
+          check(`--copy lib --alias x=/lib/${name} with ${row.label}`,
+            proc.exitCode === 0 && JSON.stringify(jsonLines(proc.stdout)) === JSON.stringify([hex(name)]),
+            `expected the copied module and exit 0, got exit=${proc.exitCode} stdout=${proc.stdout} stderr=${proc.stderr}`);
+        }
+      } else {
+        skipped(row, "--alias with a non-ASCII target", asciiArguments);
+      }
+      // A config's alias is UTF-8 text, and the process holds text as UTF-8 in every locale (ADR 0280), so its target
+      // reaches the resolver whole, also with a character the locale's code page lacks.
+      for (const name of ["é.js", "€.js"]) {
+        writeFileSync(join(aliased, "goccia.json"), JSON.stringify({ alias: [`x=/lib/${name}`], sandbox: { copy: ["lib"] } }));
+        const fromConfigAlias = run(row, aliased, ["main.js", "-P"]);
+        check(`config "alias": ["x=/lib/${name}"] with ${row.label}`,
+          fromConfigAlias.exitCode === 0 && JSON.stringify(jsonLines(fromConfigAlias.stdout)) === JSON.stringify([hex(name)]),
+          `expected the copied module and exit 0, got exit=${fromConfigAlias.exitCode} stdout=${fromConfigAlias.stdout} stderr=${fromConfigAlias.stderr}`);
+      }
+
+      // Run from a directory with a non-ASCII name: the working directory is the runtime library's text in the code
+      // page, which the command line's paths and the config's directory are read through. Under an ASCII locale the
+      // runtime library has already turned each of its bytes into U+FFFD, so that row is not here.
+      if (!row.ascii) {
+        const inside = join(work, "cé");
+        mkdirSync(join(inside, "tree"), { recursive: true });
+        writeFileSync(join(inside, "tree", "a.txt"), "host");
+        writeFileSync(join(inside, "edit.js"), editScript);
+        const fromArgs = run(row, inside, ["edit.js", "--copy-rw", "tree"]);
+        check(`edit.js --copy-rw tree run from cé/ with ${row.label}`,
+          fromArgs.exitCode === 0 && hostFiles(join(inside, "tree")) === JSON.stringify([[hex("a.txt"), "host+edit"]]),
+          `expected a.txt edited and exit 0, got exit=${fromArgs.exitCode} ${hostFiles(join(inside, "tree"))} stderr=${fromArgs.stderr}`);
+        writeFileSync(join(inside, "tree", "a.txt"), "host");
+        writeFileSync(join(inside, "goccia.json"), JSON.stringify({ sandbox: { "copy-rw": ["tree"] } }));
+        const fromConfigDir = run(row, inside, ["edit.js", "-P"]);
+        check(`config "copy-rw": ["tree"] in cé/ with ${row.label}`,
+          fromConfigDir.exitCode === 0 && hostFiles(join(inside, "tree")) === JSON.stringify([[hex("a.txt"), "host+edit"]]),
+          `expected a.txt edited and exit 0, got exit=${fromConfigDir.exitCode} ${hostFiles(join(inside, "tree"))} stderr=${fromConfigDir.stderr}`);
+      } else {
+        skipped(row, "a run from the directory cé/", "the runtime library has already turned each non-ASCII byte of the working directory into U+FFFD");
+      }
+
+      // An argument whose bytes are not UTF-8 (é as a Latin-1 terminal types it, the byte E9) is refused with the
+      // reason. Under an ASCII locale and under UTF-8 the byte has already become U+FFFD, so only
+      // the Latin rows read the byte itself.
+      if (row.encoding === "latin1" && !row.ascii && process.platform !== "win32") {
+        const args = join(work, "args");
+        mkdirSync(join(args, "src"), { recursive: true });
+        writeFileSync(join(args, "src", "e.js"), "1;\n");
+        for (const [what, command, status, reason] of [
+          ["--copy-rw d\\xE9", `exec "$1" src/e.js --copy-rw "$(printf 'd\\351')"`, 1, notUTF8HostPath],
+          ["--copy src=/x\\xE9", `exec "$1" --copy "src=$(printf '/x\\351')" --entry /x/e.js`, 2, notUTF8SandboxPath],
+          ["--entry /src/\\xE9.js", `exec "$1" --copy src --entry "$(printf '/src/\\351.js')"`, 2, `--entry: ${notUTF8SandboxPath}`],
+          ["--alias x=/src/\\xE9.js", `exec "$1" src/e.js --copy src --alias "x=$(printf '/src/\\351.js')"`, 2, notUTF8SandboxPath],
+        ] as const) {
+          const proc = runShell(row, args, command);
+          check(`${what} with ${row.label}`, proc.exitCode === status && proc.stderr.includes(reason),
+            `expected the argument refused with the reason and exit ${status}, got exit=${proc.exitCode} stderr=${proc.stderr}`);
+        }
+      } else if (process.platform !== "win32") {
+        skipped(row, "an argument whose bytes are not UTF-8",
+          row.ascii ? asciiArguments : "reading the command line has already turned each such byte into U+FFFD");
+      }
+    });
+
+    // A host name that is not UTF-8 (é as ISO-8859-1 writes it, the byte E9) is refused with the reason in every
+    // locale. macOS refuses to create such a name and Windows has none.
+    if (process.platform === "linux" || process.platform === "freebsd") {
+      rows.forEach((row, index) => {
+        const work = join(tmp, `latin1-name-${index}`);
+        mkdirSync(join(work, "tree"), { recursive: true });
+        writeFileSync(Buffer.concat([Buffer.from(`${join(work, "tree")}/`), Buffer.from([0xe9]), Buffer.from(".txt")]), "host");
+        writeFileSync(join(work, "edit.js"), editScript);
+        const proc = run(row, work, ["edit.js", "--copy-rw", "tree"]);
+        check(`--copy-rw tree holding the name E9 2E 74 78 74 with ${row.label}, files on the host`,
+          hostFiles(join(work, "tree")) === JSON.stringify([["e92e747874", "host"]]),
+          `expected the one file, untouched, got ${hostFiles(join(work, "tree"))}`);
+        check(`--copy-rw tree holding the name E9 2E 74 78 74 with ${row.label}, message and exit status`,
+          proc.exitCode === 1 &&
+            proc.stderr.includes(`Copy path has a name that is not UTF-8 (not supported): ${join(work, "tree")}/\\xE9.txt`),
+          `expected the name refused with the reason and exit 1, got exit=${proc.exitCode} stderr=${proc.stderr}`);
+
+        // The same bytes as the name of a config's directory and of the entry, under the Latin locales, which decode
+        // them as é: the config's paths and the entry have no UTF-8 reading, and are refused with the reason.
+        if (row.encoding === "latin1" && !row.ascii) {
+          const configDir = Buffer.concat([Buffer.from(`${work}/c`), Buffer.from([0xe9])]);
+          mkdirSync(configDir);
+          mkdirSync(Buffer.concat([configDir, Buffer.from("/tree")]));
+          writeFileSync(Buffer.concat([configDir, Buffer.from("/tree/e.js")]), "1;\n");
+          writeFileSync(Buffer.concat([configDir, Buffer.from("/goccia.json")]),
+            JSON.stringify({ sandbox: { "copy-rw": ["tree"], entry: "/tree/e.js" } }));
+          const configured = runShell(row, work, `cd "$(printf 'c\\351')" && exec "$1" -P`);
+          check(`config "copy-rw": ["tree"] in the directory C E9 with ${row.label}`,
+            configured.exitCode === 2 && configured.stderr.includes(`"sandbox.copy-rw" entry "tree": the config's directory has a name that is not UTF-8`),
+            `expected the config refused with the reason and exit 2, got exit=${configured.exitCode} stderr=${configured.stderr}`);
+          // The refusal belongs to the use of the entry: a run told to ignore the config's requests, a run that
+          // has not accepted them, and a program that does not use the section are not stopped by the name.
+          writeFileSync(Buffer.concat([configDir, Buffer.from("/plain.js")]), 'console.log("ran");\n');
+          const ignored = runShell(row, work, `cd "$(printf 'c\\351')" && exec "$1" plain.js --ignore-config-permissions`);
+          check(`that config with --ignore-config-permissions with ${row.label}`,
+            ignored.exitCode === 0 && ignored.stdout.includes("ran") && !ignored.stderr.includes("is not UTF-8"),
+            `expected the script to run, got exit=${ignored.exitCode} stdout=${ignored.stdout} stderr=${ignored.stderr}`);
+          const unaccepted = runShell(row, work, `cd "$(printf 'c\\351')" && exec "$1" plain.js`);
+          check(`that config, not accepted, with ${row.label}`,
+            unaccepted.exitCode === 2 && unaccepted.stderr.includes("have not been trusted") &&
+              !unaccepted.stderr.includes("is not UTF-8"),
+            `expected the request for trust and exit 2, got exit=${unaccepted.exitCode} stderr=${unaccepted.stderr}`);
+          writeFileSync(Buffer.concat([configDir, Buffer.from("/a.test.js")]), 'test("one", () => { expect(1).toBe(1); });\n');
+          const tested = runShell(row, work, `cd "$(printf 'c\\351')" && exec "$1" a.test.js --no-progress`, TESTRUNNER);
+          check(`GocciaTestRunner beside that config with ${row.label}`,
+            tested.exitCode === 0 && !tested.stderr.includes("is not UTF-8"),
+            `expected the test file to run, got exit=${tested.exitCode} stdout=${tested.stdout} stderr=${tested.stderr}`);
+          // An absolute copy-rw entry of that config is refused where it is pinned: the config's directory has no
+          // reading to place the entry in.
+          mkdirSync(join(work, "elsewhere", "tree"), { recursive: true });
+          writeFileSync(join(work, "elsewhere", "tree", "e.js"), "1;\n");
+          writeFileSync(Buffer.concat([configDir, Buffer.from("/goccia.json")]),
+            JSON.stringify({ sandbox: { "copy-rw": [join(work, "elsewhere", "tree")], entry: "/tree/e.js" } }));
+          const pinned = runShell(row, work, `cd "$(printf 'c\\351')" && exec "$1" -P`);
+          check(`config "copy-rw": ["<absolute>"] in the directory C E9 with ${row.label}`,
+            pinned.exitCode === 1 && pinned.stderr.includes(`"sandbox.copy-rw" writes to ${join(work, "elsewhere", "tree")}, ` +
+              "which cannot be shown to be inside the config's directory, whose name is not UTF-8"),
+            `expected the entry refused with the reason and exit 1, got exit=${pinned.exitCode} stderr=${pinned.stderr}`);
+          writeFileSync(Buffer.concat([Buffer.from(`${work}/`), Buffer.from([0xe9]), Buffer.from(".js")]), "1;\n");
+          const entered = runShell(row, work, `exec "$1" "$(printf '\\351.js')" --sandbox`);
+          check(`the entry E9 2E 6A 73 with ${row.label}`,
+            entered.exitCode === 1 && entered.stderr.includes("is not UTF-8, which sandbox mode reads a host name as under every locale"),
+            `expected the entry refused with the reason and exit 1, got exit=${entered.exitCode} stderr=${entered.stderr}`);
+        }
+      });
+    } else {
+      console.log("  skipped every row that needs a host name that is not UTF-8 (a copied file, a config's directory with the " +
+        "runs that do not use its sandbox section, that config's absolute copy-rw entry, the entry file): " +
+        "this host refuses such a name, or has none");
+    }
+  } finally {
+    clean(tmp);
+  }
+  if (failures.length > 0) throw new Error(`${failures.length} row(s) failed:\n    ${failures.join("\n    ")}`);
 });
 
 await section("goccia:ast expression-style example: fixes quotes, trailing commas (specifier lists included) and long lines, keeping them only under --copy-rw...", async () => {
@@ -12462,7 +15502,7 @@ await section("goccia:ast expression-style example: fixes quotes, trailing comma
     ].join("\n");
     writeFileSync(join(tree, "signatures.ts"), signaturesOriginal);
 
-    const readOnly = Bun.spawnSync(
+    const readOnly = spawnSync(
       [RUNNER, example, "--experimental-ast", "--compat-function", "--copy", `${tree}=/src`],
       { stdout: "pipe", stderr: "pipe" },
     );
@@ -12541,7 +15581,7 @@ await section("goccia:ast expression-style example: fixes quotes, trailing comma
     if (readFileSync(join(tree, "windows.js"), "utf-8") !== crlfOriginal)
       throw new Error("expression-style under --copy changed the host CRLF file");
 
-    const readWrite = Bun.spawnSync(
+    const readWrite = spawnSync(
       [RUNNER, example, "--experimental-ast", "--compat-function", "--copy-rw", `${tree}=/src`],
       { stdout: "pipe", stderr: "pipe" },
     );
@@ -12563,7 +15603,7 @@ await section("goccia:ast expression-style example: fixes quotes, trailing comma
     if (crlfFixed !== crlfExpected)
       throw new Error(`expression-style under --copy-rw should fix the CRLF file and keep CRLF, got:\n${JSON.stringify(crlfFixed)}`);
 
-    const again = Bun.spawnSync(
+    const again = spawnSync(
       [RUNNER, example, "--experimental-ast", "--compat-function", "--copy", `${tree}=/src`],
       { stdout: "pipe", stderr: "pipe" },
     );
@@ -12591,7 +15631,7 @@ await section("Runner sandbox mode: --copy-rw keeps nothing from a run that fail
       'throw new Error("halfway");',
     ].join("\n"));
 
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [RUNNER, entry, "--copy-rw", `${tree}=/src`, "--source-type=module"],
       { stdout: "pipe", stderr: "pipe" },
     );
@@ -12626,7 +15666,7 @@ await section("Runner sandbox mode: --copy-rw refuses a symlink at its temporary
         'fs.writeFileSync("/kept.txt", "after");',
       ].join("\n"));
 
-      const proc = Bun.spawnSync(
+      const proc = spawnSync(
         [RUNNER, entry, "--copy-rw", target, "--source-type=module"],
         { stdout: "pipe", stderr: "pipe" },
       );
@@ -12661,7 +15701,7 @@ await section("Runner sandbox mode: --copy-rw replaces a leftover temporary...",
       'fs.writeFileSync("/kept.txt", "after");',
     ].join("\n"));
 
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [RUNNER, entry, "--copy-rw", `${join(tree, "kept.txt")}=/kept.txt`, "--source-type=module"],
       { stdout: "pipe", stderr: "pipe" },
     );
@@ -12704,7 +15744,7 @@ await section("Runner sandbox mode: runtime modules and a nested child's diff st
       },
     ]);
 
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module", `--diff-file=${diff}`],
       { stdout: "pipe", stderr: "pipe" },
     );
@@ -12792,7 +15832,7 @@ await section("Runner sandbox mode: nested sandbox execution copies from the par
       { path: "/parent.txt", text: "parent-text" },
     ]);
 
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module"],
       { stdout: "pipe", stderr: "pipe" },
     );
@@ -12862,7 +15902,7 @@ await section("Runner sandbox mode: a diff keeps paths that differ only in case,
       },
     ]);
 
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module"],
       { stdout: "pipe", stderr: "pipe" },
     );
@@ -12920,7 +15960,7 @@ await section("Runner sandbox mode: sandbox section paths are relative to the co
 
     // The working directory is elsewhere: every path above resolves against
     // the config file.
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [resolve(RUNNER), join(project, "main.js"), "-P", "--source-type=module"],
       { stdout: "pipe", stderr: "pipe", cwd: tmp },
     );
@@ -12962,7 +16002,7 @@ await section("Runner sandbox mode: --audit-log reports root escapes without cha
     ]);
 
     const audit = join(tmp, "sandbox-audit.jsonl");
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [
         RUNNER,
         "--copy",
@@ -13004,7 +16044,7 @@ await section("Runner sandbox mode: a copied directory rejects a nested host sym
         'console.log(fs.readFileSync("/leak.txt", "utf8"));',
       ].join("\n"));
 
-      const proc = Bun.spawnSync(
+      const proc = spawnSync(
         [RUNNER, mainJs, "--copy", `${seedDir}=/`, "--source-type=module"],
         { stdout: "pipe", stderr: "pipe" },
       );
@@ -13034,7 +16074,7 @@ await section("Runner sandbox mode: --copy rejects a host symlink (no leak)...",
         'console.log(fs.readFileSync("/leak.txt", "utf8"));',
       ].join("\n"));
 
-      const proc = Bun.spawnSync(
+      const proc = spawnSync(
         [RUNNER, mainJs, "--copy", `${link}=/leak.txt`, "--source-type=module"],
         { stdout: "pipe", stderr: "pipe" },
       );
@@ -13061,7 +16101,7 @@ await section("Runner sandbox mode: --copy refuses a FIFO at once, inside a dire
       const nested = join(seedDir, "pipe");
       const top = join(tmp, "top");
       for (const fifo of [nested, top]) {
-        const made = Bun.spawnSync(["mkfifo", fifo], { stdout: "pipe", stderr: "pipe" });
+        const made = spawnSync(["mkfifo", fifo], { stdout: "pipe", stderr: "pipe" });
         if (made.exitCode !== 0)
           throw new Error(`mkfifo ${fifo} failed: ${made.stderr.toString()}`);
       }
@@ -13071,7 +16111,7 @@ await section("Runner sandbox mode: --copy refuses a FIFO at once, inside a dire
       // Nothing writes to either FIFO: a copy that opened one to read it
       // would wait until the timeout kills it.
       for (const [spec, fifo] of [[`${seedDir}=/seed`, nested], [`${top}=/top`, top]]) {
-        const proc = Bun.spawnSync([RUNNER, mainJs, "--copy", spec], {
+        const proc = spawnSync([RUNNER, mainJs, "--copy", spec], {
           stdout: "pipe", stderr: "pipe", timeout: 10_000,
         });
         const stdout = proc.stdout.toString();
@@ -13097,13 +16137,13 @@ await section("Runner sandbox mode: a FIFO named goccia.json beside a copied ent
       mkdirSync(src, { recursive: true });
       writeFileSync(join(src, "main.js"), "1;\n");
       const fifo = join(src, "goccia.json");
-      const made = Bun.spawnSync(["mkfifo", fifo], { stdout: "pipe", stderr: "pipe" });
+      const made = spawnSync(["mkfifo", fifo], { stdout: "pipe", stderr: "pipe" });
       if (made.exitCode !== 0)
         throw new Error(`mkfifo ${fifo} failed: ${made.stderr.toString()}`);
 
       // Config discovery starts beside the entry: reading the FIFO there
       // would wait until the timeout kills the run.
-      const proc = Bun.spawnSync([resolve(RUNNER), join(src, "main.js"), "--copy", src], {
+      const proc = spawnSync([resolve(RUNNER), join(src, "main.js"), "--copy", src], {
         stdout: "pipe", stderr: "pipe", timeout: 10_000, cwd: tmp,
       });
       const stdout = proc.stdout.toString();
@@ -13135,7 +16175,7 @@ await section("Runner sandbox mode: a sandbox-section directory rejects a nested
       ].join("\n"));
       writeFileSync(join(tmp, "goccia.json"), JSON.stringify({ sandbox: { copy: ["./seedDir=/"] } }));
 
-      const proc = Bun.spawnSync(
+      const proc = spawnSync(
         [RUNNER, mainJs, "-P", "--source-type=module"],
         { stdout: "pipe", stderr: "pipe" },
       );
@@ -13168,7 +16208,7 @@ await section("Runner sandbox mode: trailing slash on a symlinked-directory copy
       ].join("\n"));
 
       // A trailing slash must not let POSIX lstat() follow the symlinked leaf.
-      const proc = Bun.spawnSync(
+      const proc = spawnSync(
         [RUNNER, mainJs, "--copy", `${linkDir}/=/`, "--source-type=module"],
         { stdout: "pipe", stderr: "pipe" },
       );
@@ -13204,7 +16244,7 @@ await section("Runner sandbox mode: a Windows directory junction copy is rejecte
         'console.log(fs.readFileSync("/secret.txt", "utf8"));',
       ].join("\n"));
 
-      const proc = Bun.spawnSync(
+      const proc = spawnSync(
         [RUNNER, mainJs, "--copy", `${junction}=/`, "--source-type=module"],
         { stdout: "pipe", stderr: "pipe" },
       );
@@ -13244,7 +16284,7 @@ const runSandboxCli = (
   args: string[],
   options: { cwd?: string; stdin?: string } = {},
 ): SandboxRun => {
-  const proc = Bun.spawnSync([resolve(RUNNER), ...args], {
+  const proc = spawnSync([resolve(RUNNER), ...args], {
     cwd: options.cwd,
     stdin: options.stdin === undefined ? undefined : new TextEncoder().encode(options.stdin),
     stdout: "pipe",
@@ -13465,13 +16505,11 @@ await section("Runner sandbox mode: write-back and the diff file refuse a direct
       ].join("\n"));
       if (fromConfig)
         writeFileSync(join(tmp, "goccia.json"), JSON.stringify({ sandbox: { "copy-rw": ["out"], "diff-file": "dd/diff.json" } }));
-      const proc = Bun.spawn(
-        [resolve(RUNNER), "w.js", "--compat-while-loops", "--source-type=module",
-          // A command-line --diff-file is the user's choice and follows
-          // links; only the config's is pinned.
-          ...(fromConfig ? ["-P"] : ["--copy-rw", "out"])],
-        { cwd: tmp, stdout: "pipe", stderr: "pipe" },
-      );
+      const command = [resolve(RUNNER), "w.js", "--compat-while-loops", "--source-type=module",
+        // A command-line --diff-file is the user's choice and follows
+        // links; only the config's is pinned.
+        ...(fromConfig ? ["-P"] : ["--copy-rw", "out"])];
+      const proc = Bun.spawn(command, { cwd: tmp, stdout: "pipe", stderr: "pipe" });
       // While the guest runs: the copied directory and the diff file's
       // directory both become links to a directory outside.
       await Bun.sleep(500);
@@ -13484,6 +16522,7 @@ await section("Runner sandbox mode: write-back and the diff file refuse a direct
       const exitCode = await proc.exited;
       const stdout = await new Response(proc.stdout).text();
       const stderr = await new Response(proc.stderr).text();
+      recordSpawned(command, proc, stdout, stderr);
       const written = readdirSync(join(tmp, "target"));
       if (written.length !== 0)
         throw new Error(`SECURITY (fromConfig=${fromConfig}): write-back or the diff followed a swapped directory into ${written.join(", ")}:\n${stdout}${stderr}`);
@@ -13734,20 +16773,28 @@ await section("Runner sandbox mode: a command-line --diff-file may be a FIFO..."
   try {
     writeFileSync(join(tmp, "main.js"), 'import fs from "fs"; fs.writeFileSync("/made.txt", "m");');
     const fifo = join(tmp, "diff.fifo");
-    if (Bun.spawnSync(["mkfifo", fifo]).exitCode !== 0) throw new Error("mkfifo failed");
-    const reader = Bun.spawn(["cat", fifo], { stdout: "pipe" });
-    const proc = Bun.spawn([resolve(RUNNER), "main.js", "--sandbox", "--source-type=module", "--diff=unified", `--diff-file=${fifo}`],
-      { cwd: tmp, stdout: "pipe", stderr: "pipe" });
+    if (spawnSync(["mkfifo", fifo]).exitCode !== 0) throw new Error("mkfifo failed");
+    const readerCommand = ["cat", fifo];
+    const reader = Bun.spawn(readerCommand, { stdout: "pipe" });
+    const command = [resolve(RUNNER), "main.js", "--sandbox", "--source-type=module", "--diff=unified", `--diff-file=${fifo}`];
+    const proc = Bun.spawn(command, { cwd: tmp, stdout: "pipe", stderr: "pipe" });
     const timer = setTimeout(() => { proc.kill(); reader.kill(); }, 10000);
-    const exitCode = await proc.exited;
-    const received = await new Response(reader.stdout).text();
+    const [exitCode, received, stdout, stderr] = await Promise.all([
+      proc.exited,
+      new Response(reader.stdout).text(),
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+    ]);
+    await reader.exited;
     clearTimeout(timer);
+    recordSpawned(readerCommand, reader, received, null);
+    recordSpawned(command, proc, stdout, stderr);
     if (exitCode !== 0 || !received.includes("+++ /made.txt"))
-      throw new Error(`A FIFO --diff-file should receive the diff without hanging, got (exit ${exitCode}):\n${received}${await new Response(proc.stderr).text()}`);
+      throw new Error(`A FIFO --diff-file should receive the diff without hanging, got (exit ${exitCode}):\n${received}${stderr}`);
     // Nobody reading: an error at once, not a hang.
     const lonely = join(tmp, "lonely.fifo");
-    if (Bun.spawnSync(["mkfifo", lonely]).exitCode !== 0) throw new Error("mkfifo failed");
-    const alone = Bun.spawnSync([resolve(RUNNER), "main.js", "--sandbox", "--source-type=module", "--diff=unified", `--diff-file=${lonely}`],
+    if (spawnSync(["mkfifo", lonely]).exitCode !== 0) throw new Error("mkfifo failed");
+    const alone = spawnSync([resolve(RUNNER), "main.js", "--sandbox", "--source-type=module", "--diff=unified", `--diff-file=${lonely}`],
       { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 10000 });
     if (alone.exitCode !== 1 || !alone.stderr.toString().includes("no process is reading this FIFO"))
       throw new Error(`A FIFO nobody reads should fail at once, got (exit ${alone.exitCode}):\n${alone.stdout.toString()}${alone.stderr.toString()}`);
@@ -13793,11 +16840,14 @@ await section("Runner sandbox mode: a link or replaced input met at write-back f
         const args = ["w.js", "--source-type=module", "--allow-net=127.0.0.1", ...(fromConfig ? ["-P"] : ["--copy-rw", "out"])];
         const run = async (swapInput: () => void) => {
           swap = swapInput;
-          const proc = Bun.spawn([resolve(RUNNER), ...args], { cwd: tmp, stdout: "pipe", stderr: "pipe" });
+          const command = [resolve(RUNNER), ...args];
+          const proc = Bun.spawn(command, { cwd: tmp, stdout: "ignore", stderr: "pipe" });
           const timer = setTimeout(() => proc.kill(), 20000);
           const exitCode = await proc.exited;
           clearTimeout(timer);
-          const stderr = normalizeLineEndings(await new Response(proc.stderr).text());
+          const written = await new Response(proc.stderr).text();
+          recordSpawned(command, proc, null, written);
+          const stderr = normalizeLineEndings(written);
           if (swap !== null)
             throw new Error(`(config ${fromConfig}) the script never asked for the swap (exit ${exitCode}):\n${stderr}`);
           return { exitCode, stderr };
@@ -14423,7 +17473,7 @@ await section("Runner sandbox mode: binaries that ignore the sandbox section war
     const configPath = join(tmp, "goccia.json");
     writeFileSync(configPath, JSON.stringify({ sandbox: { copy: ["missing-dir"] } }));
     writeFileSync(join(tmp, "a.test.js"), 'test("t", () => { expect(1).toBe(1); });\n');
-    const proc = Bun.spawnSync([resolve(TESTRUNNER), "a.test.js", "--no-progress"], { cwd: tmp, stdout: "pipe", stderr: "pipe" });
+    const proc = spawnSync([resolve(TESTRUNNER), "a.test.js", "--no-progress"], { cwd: tmp, stdout: "pipe", stderr: "pipe" });
     const output = proc.stdout.toString() + proc.stderr.toString();
     // No trust is needed for a section the binary does not use (R5).
     if (proc.exitCode !== 0 || !output.includes("Test Results Passed: 1"))
@@ -14437,7 +17487,7 @@ await section("Runner sandbox mode: binaries that ignore the sandbox section war
 });
 
 await section("Runner: --help lists the sandbox options and explains sandbox mode...", async () => {
-  const proc = Bun.spawnSync([RUNNER, "--help"], { stdout: "pipe", stderr: "pipe" });
+  const proc = spawnSync([RUNNER, "--help"], { stdout: "pipe", stderr: "pipe" });
   const help = normalizeLineEndings(proc.stdout.toString());
   if (proc.exitCode !== 0)
     throw new Error(`GocciaRunner --help exited ${proc.exitCode}: ${proc.stderr.toString()}`);
@@ -14474,7 +17524,7 @@ await section("Runner: --help lists the sandbox options and explains sandbox mod
 
 /** Runs `binary` with `args` in `cwd`; its exit code and its stdout and stderr together. */
 const spawnOutput = (binary: string, args: string[], cwd: string) => {
-  const proc = Bun.spawnSync([resolve(binary), ...args], { cwd, stdout: "pipe", stderr: "pipe" });
+  const proc = spawnSync([resolve(binary), ...args], { cwd, stdout: "pipe", stderr: "pipe" });
   return { exitCode: proc.exitCode, out: normalizeLineEndings(proc.stdout.toString() + proc.stderr.toString()) };
 };
 const expectIncludes = (text: string, needle: string, label: string) => {
@@ -14524,7 +17574,7 @@ await section("Runner: --hide-paths shows diagnostic files relative to the confi
     writeFileSync(join(proj, "link.mjs"), "import { nope } from \"./src/lib.mjs\";\n");
     writeFileSync(join(proj, "throws.js"), "const f = () => { throw new TypeError(\"t\"); };\nf();\n");
     const run = (args: string[], cwd: string) => {
-      const proc = Bun.spawnSync([resolve(RUNNER), ...args], { cwd, stdout: "pipe", stderr: "pipe" });
+      const proc = spawnSync([resolve(RUNNER), ...args], { cwd, stdout: "pipe", stderr: "pipe" });
       return {
         exitCode: proc.exitCode,
         out: normalizeLineEndings(proc.stdout.toString() + proc.stderr.toString()),
@@ -14581,14 +17631,14 @@ await section("Runner: --hide-paths shows diagnostic files relative to the confi
 
     // GocciaTestRunner: a failing test's frame.
     writeFileSync(join(proj, "a.test.js"), "test(\"fails\", () => { throw new TypeError(\"nope\"); });\n");
-    const testProc = Bun.spawnSync([resolve(TESTRUNNER), "-P", "a.test.js", "--hide-paths"],
+    const testProc = spawnSync([resolve(TESTRUNNER), "-P", "a.test.js", "--hide-paths"],
       { cwd: proj, stdout: "pipe", stderr: "pipe" });
     const testOut = normalizeLineEndings(testProc.stdout.toString() + testProc.stderr.toString());
     expectIn(testOut, "    at <anonymous> (a.test.js:1:29)", "a failing test's frame");
     expectNot(testOut, `(${tmp}`, "no absolute frame path in a test report");
     expectNot(testOut, `(${realTmp}`, "no real absolute frame path in a test report");
     // Its JSON report names the file as given on the command line, absolute here, relative to the root.
-    const testJson = Bun.spawnSync([resolve(TESTRUNNER), "-P", join(proj, "a.test.js"), "--hide-paths", "--output=json"],
+    const testJson = spawnSync([resolve(TESTRUNNER), "-P", join(proj, "a.test.js"), "--hide-paths", "--output=json"],
       { cwd: proj, stdout: "pipe", stderr: "pipe" });
     const testText = testJson.stdout.toString();
     if (!testText.includes("\"fileName\":\"a.test.js\"") || testText.includes(tmp) || testText.includes(realTmp))
@@ -14596,7 +17646,7 @@ await section("Runner: --hide-paths shows diagnostic files relative to the confi
 
     // A file that throws before its tests, by absolute path: the JSON's fileName and failedTests entry.
     writeFileSync(join(proj, "top.test.js"), "throw new Error(\"top\");\n");
-    const topJson = Bun.spawnSync([resolve(TESTRUNNER), "-P", join(proj, "top.test.js"), "--hide-paths", "--output=json"],
+    const topJson = spawnSync([resolve(TESTRUNNER), "-P", join(proj, "top.test.js"), "--hide-paths", "--output=json"],
       { cwd: proj, stdout: "pipe", stderr: "pipe" });
     const topText = topJson.stdout.toString();
     if (!topText.includes("top.test.js: ") || topText.includes(tmp) || topText.includes(realTmp))
@@ -14611,7 +17661,7 @@ await section("Runner: --hide-paths shows diagnostic files relative to the confi
     // A nested vi.mock's hoisting warning names the test file as diagnostics do.
     writeFileSync(join(proj, "m.test.js"),
       "test(\"t\", () => { vi.mock(\"./src/lib.mjs\"); expect(1).toBe(1); });\n");
-    const hoist = Bun.spawnSync([resolve(TESTRUNNER), "-P", join(proj, "m.test.js"), "--hide-paths"],
+    const hoist = spawnSync([resolve(TESTRUNNER), "-P", join(proj, "m.test.js"), "--hide-paths"],
       { cwd: proj, stdout: "pipe", stderr: "pipe" });
     const hoistOut = normalizeLineEndings(hoist.stdout.toString() + hoist.stderr.toString());
     expectIn(hoistOut, "  --> m.test.js:1:", "a nested vi.mock's warning");
@@ -14621,7 +17671,7 @@ await section("Runner: --hide-paths shows diagnostic files relative to the confi
 
     // GocciaBenchmarkRunner: a file that throws, by absolute path, in its JSON report.
     writeFileSync(join(proj, "b.bench.js"), "throw new Error(\"bench\");\n");
-    const benchJson = Bun.spawnSync([resolve(BENCHRUNNER), join(proj, "b.bench.js"), "--hide-paths", "--format=json"],
+    const benchJson = spawnSync([resolve(BENCHRUNNER), join(proj, "b.bench.js"), "--hide-paths", "--format=json"],
       { cwd: proj, stdout: "pipe", stderr: "pipe" });
     const benchText = benchJson.stdout.toString();
     if (!benchText.includes("b.bench.js") || benchText.includes(tmp) || benchText.includes(realTmp))
@@ -14796,7 +17846,7 @@ await section("Runner: --hide-paths also hides paths in messages, suggestions an
     expectNoPaths(bench.out, "the benchmark runner's Path not found");
 
     // The REPL: an import() refused from it.
-    const repl = Bun.spawnSync([resolve(REPL), "--hide-paths"], {
+    const repl = spawnSync([resolve(REPL), "--hide-paths"], {
       cwd: proj, stdin: Buffer.from("import(\"../ext/x.mjs\")\n"), stdout: "pipe", stderr: "pipe",
     });
     const replOut = normalizeLineEndings(repl.stdout.toString() + repl.stderr.toString());
@@ -15037,7 +18087,7 @@ await section("Loader: read denials report one suggestion and location...", asyn
     // short spelling the temporary directory was handed out with.
     const suggestion = `Suggestion: a read deny (--deny-read or "deny-read" in goccia.json) covers ${realpathSync.native(outside)}`;
     for (const file of ["static.mjs", "dynamic.mjs"]) {
-      const proc = Bun.spawnSync(
+      const proc = spawnSync(
         [resolve(RUNNER), join(proj, file), "--deny-read"],
         { stdout: "pipe", stderr: "pipe", cwd: tmp },
       );
@@ -15071,7 +18121,7 @@ await section("Loader: a static-import denial is located at the declaration...",
     for (const name of ["static.js", "static.mjs"]) {
       const file = join(proj, name);
       writeFileSync(file, 'const x = 1;\nimport { o } from "../outside.js";\nconsole.log(o);\n');
-      const proc = Bun.spawnSync(
+      const proc = spawnSync(
         [resolve(RUNNER), file],
         { stdout: "pipe", stderr: "pipe", cwd: tmp },
       );
@@ -15092,7 +18142,7 @@ await section("Loader: a fetch() denial is located at the call...", async () => 
   try {
     const file = join(tmp, "denied-fetch.js");
     writeFileSync(file, 'const x = 1;\n  globalThis.result = fetch("http://example.com/");\n');
-    const proc = Bun.spawnSync([resolve(RUNNER), file], {
+    const proc = spawnSync([resolve(RUNNER), file], {
       stdout: "pipe",
       stderr: "pipe",
       cwd: tmp,
@@ -15241,7 +18291,7 @@ await section("TestRunner: a fetch a timed-out test drops records an abandoned a
       `const c = new AbortController();\n` +
       `afterEach(() => c.abort());\n` +
       `test("waits past its timeout", async () => { await fetch("${baseUrl}/sleep/3000/dropped", { signal: c.signal }); });\n`);
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [TESTRUNNER, file, "--no-progress", "--test-timeout=200", "--allow-net=127.0.0.1", `--audit-log=${audit}`],
       { stdout: "pipe", stderr: "pipe", timeout: 30_000 },
     );
@@ -15363,7 +18413,7 @@ await section("Loader: concurrent HTTPS fetches in a fresh process all load Open
   const tmp = makeTmp();
   const certFile = join(tmp, "cert.pem");
   const keyFile = join(tmp, "key.pem");
-  const generated = Bun.spawnSync(
+  const generated = spawnSync(
     [
       "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
       "-keyout", keyFile, "-out", certFile, "-days", "1",
@@ -15398,8 +18448,9 @@ await section("Loader: concurrent HTTPS fetches in a fresh process all load Open
   try {
     for (let run = 1; run <= runs; run++) {
       // Async spawn: the fixture server answers on this process's event loop.
+      const command = [RUNNER, "--source-type=module", "--allow-net=localhost,private", "--timeout=20000", script];
       const proc = Bun.spawn(
-        [RUNNER, "--source-type=module", "--allow-net=localhost,private", "--timeout=20000", script],
+        command,
         // OpenSSL's default verify paths honour SSL_CERT_FILE, so the
         // runner's ordinary certificate verification trusts the fixture.
         { stdout: "pipe", stderr: "pipe", env: { ...process.env, SSL_CERT_FILE: certFile } },
@@ -15409,6 +18460,7 @@ await section("Loader: concurrent HTTPS fetches in a fresh process all load Open
         new Response(proc.stdout).text(),
         new Response(proc.stderr).text(),
       ]);
+      recordSpawned(command, proc, stdout, stderr);
       const lines = normalizeLineEndings(stdout).split("\n").filter((line) => /^(\d{3}|rejected: )/.test(line));
       const failures = lines.filter((line) => line !== "200");
       if (exitCode !== 0 || lines.length !== requestCount || failures.length > 0)
@@ -15439,7 +18491,7 @@ await section("Loader: --multifile splits a single file into N section results..
       "---\n" +
       'console.log("section C:", 3 + 3);\n',
     );
-    const proc = Bun.spawnSync([RUNNER, "--multifile", "--output=json", file], {
+    const proc = spawnSync([RUNNER, "--multifile", "--output=json", file], {
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -15480,7 +18532,7 @@ await section("Loader: --multifile with no separator runs file as a single secti
   try {
     const file = join(tmp, "no-sep.js");
     writeFileSync(file, "console.log('only section');\n");
-    const proc = Bun.spawnSync([RUNNER, "--multifile", "--output=json", file], {
+    const proc = spawnSync([RUNNER, "--multifile", "--output=json", file], {
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -15499,7 +18551,7 @@ await section("Loader: --multifile drops leading/trailing separators...", async 
   try {
     const file = join(tmp, "edge.js");
     writeFileSync(file, "---\nconsole.log('a');\n---\nconsole.log('b');\n---\n");
-    const proc = Bun.spawnSync([RUNNER, "--multifile", "--output=json", file], {
+    const proc = spawnSync([RUNNER, "--multifile", "--output=json", file], {
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -15516,7 +18568,7 @@ await section("Loader: --multifile dispatches sections in parallel with --jobs..
   try {
     const file = join(tmp, "parallel.js");
     writeFileSync(file, "1;\n---\n2;\n---\n3;\n");
-    const proc = Bun.spawnSync([RUNNER, "--multifile", "--jobs=3", file], {
+    const proc = spawnSync([RUNNER, "--multifile", "--jobs=3", file], {
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -15538,7 +18590,7 @@ await section("Runner: parallel --multifile sections lose no console line on std
     const sections = Array.from({ length: 8 }, (_, n) =>
       `for (const i of Array.from({ length: 500 }, (_, k) => k)) { console.log("s${n} " + i); console.error("e${n} " + i); }\n`);
     writeFileSync(file, sections.join("---\n"));
-    const proc = Bun.spawnSync([RUNNER, "--multifile", "--jobs=8", file], { stdout: "pipe", stderr: "pipe" });
+    const proc = spawnSync([RUNNER, "--multifile", "--jobs=8", file], { stdout: "pipe", stderr: "pipe" });
     if (proc.exitCode !== 0) throw new Error(`Runner parallel --multifile should exit 0, got ${proc.exitCode}`);
     for (const [stream, prefix] of [[proc.stdout, "s"], [proc.stderr, "Error: e"]] as const) {
       const lines = stream.toString().split(/\r?\n/).filter((line) => line !== "" && !line.startsWith("Running "));
@@ -15557,7 +18609,7 @@ await section("Loader: --source-map with --multifile is rejected...", async () =
     const file = join(tmp, "sm.js");
     const sm = join(tmp, "sm.map");
     writeFileSync(file, "1;\n---\n2;\n");
-    const proc = Bun.spawnSync([RUNNER, "--multifile", `--source-map=${sm}`, file], {
+    const proc = spawnSync([RUNNER, "--multifile", `--source-map=${sm}`, file], {
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -15583,7 +18635,7 @@ await section("TestRunner: --multifile splits a single test file into N file res
       'describe("section C", () => { test("c", () => { expect(3).toBe(3); }); });\n',
     );
     const out = join(tmp, "results.json");
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [TESTRUNNER, "--multifile", "--no-progress", "--no-results", `--output=${out}`, file],
       { stdout: "pipe", stderr: "pipe" },
     );
@@ -15604,7 +18656,7 @@ await section("Bundler: --multifile compiles each section as a separate .gbc..."
     mkdirSync(out, { recursive: true });
     const file = join(tmp, "bundle.js");
     writeFileSync(file, "const a = 1;\nconsole.log(a);\n---\nconsole.log(2 + 2);\n");
-    const proc = Bun.spawnSync([BUNDLER, "--multifile", `--output=${out}/`, file], {
+    const proc = spawnSync([BUNDLER, "--multifile", `--output=${out}/`, file], {
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -15614,7 +18666,7 @@ await section("Bundler: --multifile compiles each section as a separate .gbc..."
     if (!existsSync(part1)) throw new Error(`Bundler --multifile should emit ${part1}`);
     if (!existsSync(part2)) throw new Error(`Bundler --multifile should emit ${part2}`);
     // Each .gbc should run independently in the script loader.
-    const r1 = Bun.spawnSync([RUNNER, part1], { stdout: "pipe" });
+    const r1 = spawnSync([RUNNER, part1], { stdout: "pipe" });
     if (r1.exitCode !== 0 || !r1.stdout.toString().includes("1"))
       throw new Error(`Bundler --multifile part1 .gbc should run successfully`);
   } finally {
@@ -15628,7 +18680,7 @@ await section("Bundler: --multifile rejects --output=<file>...", async () => {
     const file = join(tmp, "rejected.js");
     writeFileSync(file, "1;\n---\n2;\n");
     const single = join(tmp, "single.gbc");
-    const proc = Bun.spawnSync([BUNDLER, "--multifile", `--output=${single}`, file], {
+    const proc = spawnSync([BUNDLER, "--multifile", `--output=${single}`, file], {
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -15636,6 +18688,65 @@ await section("Bundler: --multifile rejects --output=<file>...", async () => {
     const message = proc.stdout.toString() + proc.stderr.toString();
     if (!message.includes("--multifile") || !message.includes("--output"))
       throw new Error(`Bundler --multifile --output=<file> message should mention both options, got: ${message}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+// #3002: every reader refuses a bytecode file over 64 MiB, but the writer never compared a file's size with that
+// limit, so the bundler wrote a file nothing could load and reported success. An array literal takes two
+// instructions for each element and a file 16 bytes for each instruction, so 2,200,001 elements pass the limit
+// by 3.3 MB, 2,100,000 pass it by about 92 KB and 2,094,000 stay about 100 KB under it: the last two show where the
+// refusal starts, whatever the length of the path the file records.
+await section("Bundler: a bytecode file over the 64 MiB limit is refused where it is written (#3002)...", async () => {
+  const tmp = makeTmp();
+  try {
+    const literal = (elements: number) => `const a = [${"1,".repeat(elements - 1)}1];\nconsole.log(a.length);\n`;
+    const refusal = /the bytecode file would be \d+ bytes, which exceeds the 67108864 byte limit/;
+    const bundle = (args: string[]) => spawnOutput(BUNDLER, args, tmp);
+
+    // one file: the bundler fails and writes nothing at the output path
+    const big = join(tmp, "big.js");
+    const bigOut = join(tmp, "big.gbc");
+    writeFileSync(big, literal(2_200_001));
+    const one = bundle([big, `--output=${bigOut}`]);
+    if (one.exitCode !== 1 || !refusal.test(one.out) || one.out.includes("Compiled to"))
+      throw new Error(`A bytecode file over the limit should be refused with exit 1, got ${one.exitCode}: ${one.out}`);
+    if (existsSync(bigOut)) throw new Error("A refused bytecode file should not be written");
+
+    // a directory, two files at a time (one at a time, the bundler stops at the first file that fails, whatever the
+    // error): the refusal names its file, a bytecode file an earlier build left at that file's output path stays as
+    // it was, and the other file is still written
+    const dir = join(tmp, "dir");
+    const out = join(tmp, "out");
+    mkdirSync(dir, { recursive: true });
+    mkdirSync(out, { recursive: true });
+    writeFileSync(join(dir, "big.js"), literal(2_100_000));
+    writeFileSync(join(dir, "small.js"), 'console.log("small");\n');
+    writeFileSync(join(out, "big.gbc"), "an earlier build");
+    const many = bundle([dir, `--output=${out}`, "--jobs=2"]);
+    if (many.exitCode !== 1 || !/Error in [^\n]*big\.js: the bytecode file would be \d+ bytes/.test(many.out) || !refusal.test(many.out))
+      throw new Error(`A directory bundle should name the file over the limit and exit 1, got ${many.exitCode}: ${many.out}`);
+    const refused = Number(/the bytecode file would be (\d+) bytes/.exec(many.out)?.[1]);
+    if (!(refused > 67_108_864 && refused < 67_300_000))
+      throw new Error(`The refused file should be just over the limit, to show where the refusal starts: ${refused} bytes`);
+    if (readFileSync(join(out, "big.gbc"), "utf-8") !== "an earlier build")
+      throw new Error("A file already at the refused bytecode file's output path should stay as it was");
+    if (!existsSync(join(out, "small.gbc"))) throw new Error(`The directory's other file should still be compiled: ${many.out}`);
+
+    // just under the limit: written as before, and the runner loads it
+    const fits = join(tmp, "fits.js");
+    const fitsOut = join(tmp, "fits.gbc");
+    writeFileSync(fits, literal(2_094_000));
+    const under = bundle([fits, `--output=${fitsOut}`]);
+    if (under.exitCode !== 0 || !existsSync(fitsOut))
+      throw new Error(`A bytecode file under the limit should be written, got ${under.exitCode}: ${under.out}`);
+    const size = statSync(fitsOut).size;
+    if (!(size > 67_000_000 && size <= 67_108_864))
+      throw new Error(`The file under the limit should be just under it, to show where the refusal starts: ${size} bytes`);
+    const run = spawnSync([RUNNER, fitsOut], { stdout: "pipe", stderr: "pipe" });
+    if (run.exitCode !== 0 || !run.stdout.toString().includes("2094000"))
+      throw new Error(`The file under the limit should run, got ${run.exitCode}: ${run.stdout.toString()}${run.stderr.toString()}`);
   } finally {
     clean(tmp);
   }
@@ -15656,7 +18767,7 @@ await section("BenchmarkRunner: --multifile produces multiple file entries...", 
       "---\n" +
       microbenchModule(['group("B", () => { bench("b", () => 2 + 2); });']),
     );
-    const proc = Bun.spawnSync([BENCHRUNNER, "--multifile", "--source-type=module", "--no-progress", "--format=json", file], {
+    const proc = spawnSync([BENCHRUNNER, "--multifile", "--source-type=module", "--no-progress", "--format=json", file], {
       stdout: "pipe",
       stderr: "pipe",
       env: benchEnv,
@@ -15681,7 +18792,7 @@ await section("Loader: goccia.json multifile=true works without --multifile flag
     writeFileSync(join(tmp, "goccia.json"), JSON.stringify({ multifile: true }));
     const file = join(tmp, "config-driven.js");
     writeFileSync(file, "1;\n---\n2;\n");
-    const proc = Bun.spawnSync([RUNNER, "--output=json", file], {
+    const proc = spawnSync([RUNNER, "--output=json", file], {
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -15703,7 +18814,7 @@ await section("Loader: --module virtual modules use the ordinary module pipeline
     'import { url, resolved } from "host:pkg/main";',
     'url + "|" + resolved() + "|" + bytes[2] + "|" + deferred.value + "|" + special + "|" + typeof moduleSource;',
   ].join("\n");
-  const proc = Bun.spawnSync(
+  const proc = spawnSync(
     [
       RUNNER,
       "-",
@@ -15739,7 +18850,7 @@ await section("Loader: dynamic import and ShadowRealm use configured virtual mod
     'new ShadowRealm().importValue("host:realm", "value").then(value => console.log("realm:" + value));',
     'new ShadowRealm().importValue("host:realm-state", "count").then(value => console.log("child-state:" + value));',
   ].join("\n");
-  const proc = Bun.spawnSync(
+  const proc = spawnSync(
     [
       RUNNER,
       "-",
@@ -15763,7 +18874,7 @@ await section("Loader: dynamic import and ShadowRealm use configured virtual mod
 });
 
 await section("Loader: hierarchical virtual module addresses preserve canonical URLs...", async () => {
-  const proc = Bun.spawnSync(
+  const proc = spawnSync(
     [
       RUNNER,
       "-",
@@ -15790,7 +18901,7 @@ await section("Loader: hierarchical virtual module addresses preserve canonical 
 await section("Loader: virtual modules under a non-ASCII directory import and stay apart...", async () => {
   // a character above U+007F once ended a virtual address at what looked like a query, and its segments went through
   // the code page's strings, so mem:/\u65e5/a.js and mem:/\u672c/a.js could meet
-  const proc = Bun.spawnSync(
+  const proc = spawnSync(
     [
       RUNNER,
       "-",
@@ -15827,7 +18938,7 @@ await section("Loader: virtual import.meta.resolve uses aliases for bare specifi
   try {
     const dependency = join(tmp, "dependency.mjs");
     writeFileSync(dependency, "export default 1;\n");
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [
         RUNNER,
         "-",
@@ -15866,7 +18977,7 @@ await section("Loader: virtual import.meta.resolve uses aliases for bare specifi
 });
 
 await section("Loader: attributed virtual modules reinterpret their stored content...", async () => {
-  const proc = Bun.spawnSync(
+  const proc = spawnSync(
     [
       RUNNER,
       "-",
@@ -15890,14 +19001,14 @@ await section("Loader: attributed virtual modules reinterpret their stored conte
 });
 
 await section("Loader: virtual definitions validate eagerly but JavaScript parses lazily...", async () => {
-  const unused = Bun.spawnSync(
+  const unused = spawnSync(
     [RUNNER, "-", "--module", "host:unused=!!! not valid JavaScript !!!"],
     { stdin: new TextEncoder().encode("1;"), stdout: "pipe", stderr: "pipe" },
   );
   if (unused.exitCode !== 0)
     throw new Error(`Unused invalid virtual source should not fail startup: ${unused.stderr.toString()}`);
 
-  const invalidBytes = Bun.spawnSync(
+  const invalidBytes = spawnSync(
     [RUNNER, "-", "--module", 'host:bad={"type":"bytes","content":"%%%"}'],
     { stdin: new TextEncoder().encode("1;"), stdout: "pipe", stderr: "pipe" },
   );
@@ -15905,7 +19016,7 @@ await section("Loader: virtual definitions validate eagerly but JavaScript parse
   if (invalidBytes.exitCode === 0 || !invalidBytesOutput.includes("invalid base64"))
     throw new Error(`Invalid virtual bytes should fail configuration: ${invalidBytesOutput}`);
 
-  const runtimeCollision = Bun.spawnSync(
+  const runtimeCollision = spawnSync(
     [RUNNER, "-", "--module", "goccia:csv=export default 1;"],
     { stdin: new TextEncoder().encode("1;"), stdout: "pipe", stderr: "pipe" },
   );
@@ -15921,7 +19032,7 @@ await section("Runner sandbox mode: virtual modules share the CLI surface and ca
       path: "/main.js",
       text: 'import value from "host:configured"; console.log(value);',
     }]);
-    const configured = Bun.spawnSync(
+    const configured = spawnSync(
       [
         RUNNER,
         "--copy",
@@ -15954,7 +19065,7 @@ await section("Runner sandbox mode: virtual modules share the CLI surface and ca
         [{ path: sandboxEntry, text: 'console.log("isolated");' }],
         "isolation-tree",
       );
-      const isolated = Bun.spawnSync(
+      const isolated = spawnSync(
         [resolve(RUNNER), "--copy", `${isolationTree}=/`, `--entry=${sandboxEntry}`],
         { stdout: "pipe", stderr: "pipe", cwd: tmp },
       );
@@ -15977,7 +19088,7 @@ await section("Runner sandbox mode: virtual modules share the CLI surface and ca
       manifest,
       'import modules from "./module-map.mjs"; export default modules;\n',
     );
-    const configuredFromManifest = Bun.spawnSync(
+    const configuredFromManifest = spawnSync(
       [
         RUNNER,
         "--copy",
@@ -15993,7 +19104,7 @@ await section("Runner sandbox mode: virtual modules share the CLI surface and ca
         normalizeLineEndings(configuredFromManifest.stdout.toString()).trim() !== "19")
       throw new Error(`Sandbox executable module manifest failed: ${configuredFromManifest.stdout.toString()}${configuredFromManifest.stderr.toString()}`);
 
-    const hostCollision = Bun.spawnSync(
+    const hostCollision = spawnSync(
       [
         RUNNER,
         "--copy",
@@ -16018,7 +19129,7 @@ await section("Runner sandbox mode: virtual modules share the CLI surface and ca
 // ============================================================================
 // No-argument stdin policy (clig.dev)
 //
-// The interactive-terminal branch cannot be exercised here — Bun.spawn has no
+// The interactive-terminal branch cannot be exercised here — Bun.spawn() has no
 // pty — so the decision itself is covered by the Pascal unit tests in
 // source/app/Goccia.CLI.Stdin.Test.pas.  What matters for CI is that every
 // NON-terminal path is byte-for-byte unchanged: piped stdin, closed stdin,
@@ -16128,7 +19239,7 @@ await section('Stdin policy: piped stdin, an explicit "-" and closed stdin still
           throw new Error(
             `${name} ${run}: no bundle written from stdin source: ${proc.stdout.toString()}${proc.stderr.toString()}`,
           );
-        const roundtrip = Bun.spawnSync([RUNNER, bundlerOut], {
+        const roundtrip = spawnSync([RUNNER, bundlerOut], {
           stdout: "pipe",
           stderr: "pipe",
           timeout: 120_000,
@@ -16146,7 +19257,7 @@ await section('Stdin policy: piped stdin, an explicit "-" and closed stdin still
     console.log("Stdin policy: piped stdin with no arguments still runs...");
     for (const app of stdinApps) {
       app.reset?.();
-      const proc = Bun.spawnSync([app.bin, ...app.args], {
+      const proc = spawnSync([app.bin, ...app.args], {
         stdin: new TextEncoder().encode(app.source),
         stdout: "pipe",
         stderr: "pipe",
@@ -16163,7 +19274,7 @@ await section('Stdin policy: piped stdin, an explicit "-" and closed stdin still
     console.log('Stdin policy: explicit "-" with piped stdin still runs...');
     for (const app of stdinApps) {
       app.reset?.();
-      const proc = Bun.spawnSync([app.bin, ...app.args, "-"], {
+      const proc = spawnSync([app.bin, ...app.args, "-"], {
         stdin: new TextEncoder().encode(app.source),
         stdout: "pipe",
         stderr: "pipe",
@@ -16182,7 +19293,7 @@ await section('Stdin policy: piped stdin, an explicit "-" and closed stdin still
       // No `stdin` option: Bun attaches the null device, which is not a
       // terminal, so the implicit-stdin path must still be taken.  The run
       // may fail on its empty program, but it must never be the usage exit.
-      const proc = Bun.spawnSync([app.bin, ...app.args], {
+      const proc = spawnSync([app.bin, ...app.args], {
         stdout: "pipe",
         stderr: "pipe",
         env: app.env,
@@ -16209,7 +19320,7 @@ await section("Stdin policy: --help documents the stdin rule and escape hatch...
     { name: "GocciaBenchmarkRunner", bin: BENCHRUNNER },
     { name: "GocciaBundler", bin: BUNDLER },
   ]) {
-    const proc = Bun.spawnSync([app.bin, "--help"], {
+    const proc = spawnSync([app.bin, "--help"], {
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -16233,7 +19344,7 @@ await section("Stdin policy: GocciaREPL opts out...", async () => {
   for (const app of [
     { name: "GocciaREPL", bin: REPL },
   ]) {
-    const proc = Bun.spawnSync([app.bin, "--help"], { stdout: "pipe", stderr: "pipe" });
+    const proc = spawnSync([app.bin, "--help"], { stdout: "pipe", stderr: "pipe" });
     // Without these the test also passes when --help fails outright and prints
     // nothing: an empty stdout trivially lacks "Input:". Same postconditions as
     // the stdin-defaulting binaries above.
@@ -16266,7 +19377,7 @@ await section("TestRunner: vitest compatibility shim and its off-switch...", asy
       ].join("\n"),
     );
 
-    const enabled = Bun.spawnSync([TESTRUNNER, suitePath, "--no-progress"]);
+    const enabled = spawnSync([TESTRUNNER, suitePath, "--no-progress"]);
     const enabledOutput = new TextDecoder().decode(enabled.stdout);
     // Output alone does not pin the contract: the process status is what CI
     // and every caller act on, so assert it on both invocations.
@@ -16279,7 +19390,7 @@ await section("TestRunner: vitest compatibility shim and its off-switch...", asy
         `TestRunner should resolve the bare vitest specifier by default:\n${enabledOutput}`,
       );
 
-    const disabled = Bun.spawnSync([
+    const disabled = spawnSync([
       TESTRUNNER,
       suitePath,
       "--no-progress",
@@ -16346,7 +19457,7 @@ await section("Loader: goccia:test is importable and injects no globals...", asy
       ].join("\n"),
     );
 
-    const proc = Bun.spawnSync([RUNNER, file], {
+    const proc = spawnSync([RUNNER, file], {
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -16380,7 +19491,7 @@ await section("Loader: a failing imported suite is only fatal if the script says
         "",
       ].join("\n"),
     );
-    const lenient = Bun.spawnSync([RUNNER, reporting], { stdout: "pipe", stderr: "pipe" });
+    const lenient = spawnSync([RUNNER, reporting], { stdout: "pipe", stderr: "pipe" });
     const lenientOut = lenient.stdout.toString() + lenient.stderr.toString();
     if (lenient.exitCode !== 0)
       throw new Error(`A failing imported suite should not fail the loader by itself, got ${lenient.exitCode}:\n${lenientOut}`);
@@ -16398,7 +19509,7 @@ await section("Loader: a failing imported suite is only fatal if the script says
         "",
       ].join("\n"),
     );
-    const failing = Bun.spawnSync([RUNNER, strict], { stdout: "pipe", stderr: "pipe" });
+    const failing = spawnSync([RUNNER, strict], { stdout: "pipe", stderr: "pipe" });
     const failingOut = failing.stdout.toString() + failing.stderr.toString();
     if (failing.exitCode === 0)
       throw new Error(`Throwing on a failed suite should fail the loader:\n${failingOut}`);
@@ -16439,7 +19550,7 @@ await section("Loader: goccia:test imported after a script changed the intrinsic
         "",
       ].join("\n"),
     );
-    const proc = Bun.spawnSync([RUNNER, patched], { stdout: "pipe", stderr: "pipe" });
+    const proc = spawnSync([RUNNER, patched], { stdout: "pipe", stderr: "pipe" });
     const out = proc.stdout.toString() + proc.stderr.toString();
     if (proc.exitCode !== 0 || !containsLine(out, "passed:1 failed:0"))
       throw new Error(`goccia:test imported after the intrinsics changed should use the realm's own, exit ${proc.exitCode}:\n${out}`);
@@ -16461,7 +19572,7 @@ await section("Loader: goccia:test imported after a script changed the intrinsic
         "",
       ].join("\n"),
     );
-    const traced = Bun.spawnSync([RUNNER, watched, `--allow-read=${helpers}`], { stdout: "pipe", stderr: "pipe" });
+    const traced = spawnSync([RUNNER, watched, `--allow-read=${helpers}`], { stdout: "pipe", stderr: "pipe" });
     const tracedOut = traced.stdout.toString() + traced.stderr.toString();
     if (traced.exitCode !== 0 || !containsLine(tracedOut, "exports:function") || !containsLine(tracedOut, "hits:[]"))
       throw new Error(`Importing goccia:test should look up nothing a script can replace, exit ${traced.exitCode}:\n${tracedOut}`);
@@ -16477,7 +19588,7 @@ await section("Loader: the bare vitest specifier stays unresolvable...", async (
   try {
     const file = join(tmp, "vitest-import.js");
     writeFileSync(file, 'import { vi } from "vitest";\n');
-    const proc = Bun.spawnSync([RUNNER, file], { stdout: "pipe", stderr: "pipe" });
+    const proc = spawnSync([RUNNER, file], { stdout: "pipe", stderr: "pipe" });
     const out = proc.stdout.toString() + proc.stderr.toString();
     if (proc.exitCode === 0)
       throw new Error(`Loader should not resolve the bare vitest specifier:\n${out}`);
@@ -16493,7 +19604,7 @@ await section("Bare Loader: goccia:test is absent along with the rest of the run
   try {
     const file = join(tmp, "import-test.js");
     writeFileSync(file, 'import { expect } from "goccia:test";\n');
-    const proc = Bun.spawnSync([BARE, file], { stdout: "pipe", stderr: "pipe" });
+    const proc = spawnSync([BARE, file], { stdout: "pipe", stderr: "pipe" });
     const out = proc.stdout.toString() + proc.stderr.toString();
     if (proc.exitCode === 0)
       throw new Error(`Bare loader attaches no runtime, so goccia:test must not resolve:\n${out}`);
@@ -16520,7 +19631,7 @@ await section("Runner sandbox mode: goccia:test is importable and injects no glo
         ].join("\n"),
       },
     ]);
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [RUNNER, "--copy", `${tree}=/`, "--entry=/main.js", "--source-type=module"],
       { stdout: "pipe", stderr: "pipe" },
     );
@@ -16558,7 +19669,7 @@ await section("TestRunner: globals stay injected and share the imported registry
         "",
       ].join("\n"),
     );
-    const proc = Bun.spawnSync([TESTRUNNER, suitePath, "--no-progress"], {
+    const proc = spawnSync([TESTRUNNER, suitePath, "--no-progress"], {
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -16600,7 +19711,7 @@ await section("Fuzz Harness: engine-modelled outcomes exit zero...", async () =>
     for (const [name, source] of Object.entries(cases)) {
       const file = join(tmp, `${name}.js`);
       writeFileSync(file, source);
-      const proc = Bun.spawnSync([FUZZHARNESS, "--verbose", file], {
+      const proc = spawnSync([FUZZHARNESS, "--verbose", file], {
         stdout: "pipe",
         stderr: "pipe",
       });
@@ -16618,7 +19729,7 @@ await section("Fuzz Harness: engine-modelled outcomes exit zero...", async () =>
 });
 
 await section("Fuzz Harness: unmodelled fault exits nonzero with a backtrace...", async () => {
-  const proc = Bun.spawnSync([FUZZHARNESS, "--self-test-fault"], {
+  const proc = spawnSync([FUZZHARNESS, "--self-test-fault"], {
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -16642,7 +19753,7 @@ await section("Fuzz Harness: modules cannot reach the host filesystem...", async
     writeFileSync(secret, "globalThis.__leaked = 1; export const a = 1;\n");
     const entry = join(tmp, "entry.js");
     writeFileSync(entry, `import { a } from ${JSON.stringify(secret)};\n`);
-    const proc = Bun.spawnSync([FUZZHARNESS, "--verbose", entry], {
+    const proc = spawnSync([FUZZHARNESS, "--verbose", entry], {
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -16657,7 +19768,7 @@ await section("Fuzz Harness: modules cannot reach the host filesystem...", async
 });
 
 await section("Fuzz Harness: stdin input path...", async () => {
-  const proc = Bun.spawnSync([FUZZHARNESS, "--verbose", "-"], {
+  const proc = spawnSync([FUZZHARNESS, "--verbose", "-"], {
     stdin: new TextEncoder().encode("const x = 1;\n"),
     stdout: "pipe",
     stderr: "pipe",
@@ -16700,7 +19811,7 @@ await section("Fuzz Harness: oversized stdin is rejected like an oversized file.
   // The size bound must guard both interfaces. A fuzzer can pipe a multi-MB
   // input through `-`; it must be rejected before the lexer, not lexed.
   const huge = "a".repeat(2 * 1024 * 1024) + ";\n";
-  const proc = Bun.spawnSync([FUZZHARNESS, "--verbose", "-"], {
+  const proc = spawnSync([FUZZHARNESS, "--verbose", "-"], {
     stdin: new TextEncoder().encode(huge),
     stdout: "pipe",
     stderr: "pipe",
@@ -16742,7 +19853,7 @@ await section("Memory budget: a large allocation is refused, close to the ceilin
 
     // The same script under a budget that accommodates it must still work,
     // otherwise the gate is just broken rather than enforcing anything.
-    const permitted = Bun.spawnSync([BARE, "--max-memory=2147483648", file], {
+    const permitted = spawnSync([BARE, "--max-memory=2147483648", file], {
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -16812,7 +19923,7 @@ await section("Memory budget: property storage growth is refused before it happe
     // run is refused an 18,874,272-byte doubling both before and after.
     assertPeakRssBelow(refused, "refused property growth", 384 * 1024 * 1024);
 
-    const permitted = Bun.spawnSync([BARE, "--max-memory=16777216", bounded], {
+    const permitted = spawnSync([BARE, "--max-memory=16777216", bounded], {
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -16853,6 +19964,83 @@ await section("Memory budget: aggregated small-object growth is bounded (ADR 020
     // Measured ~37 MB, the process's own ~20 MB included, against ~80 MB when
     // the shapes were not counted. The ceiling is four times the 16 MiB budget.
     assertPeakRssBelow(run, "distributed property growth", 64 * 1024 * 1024);
+  } finally {
+    clean(tmp);
+  }
+});
+
+// A substring of a flat string shares its characters, but one of a string
+// built by concatenation is a copy as long as the script asked for, so it is
+// reserved before it is made, as `repeat` is (ADR 0202, #2855). Before, the
+// copy that did not fit was made and kept, the live heap passed the limit,
+// and the refusal that followed came again inside the script's catch block.
+// Each program keeps copies until one is refused: the handler's line must be
+// printed and the peak live heap must stay within the limit. The count before
+// the refusal is expected too, so that a reservation that refuses a copy that
+// fits is caught as well: the string and each copy take 4 MB of the 16 MiB, so
+// two kept copies fit and a third does not. A form that makes two copies a
+// call (the match and its capture) fits once, and one that makes three (a
+// named group's value as well) never does.
+await section("Memory budget: a substring of a built string is reserved before it is copied (#2855)...", async () => {
+  const tmp = makeTmp();
+  try {
+    const cases: Record<string, [expression: string, made: number]> = {
+      "slice": ["s.slice(1)", 2],
+      "substring": ["s.substring(1)", 2],
+      "substr": ["s.substr(1)", 2],
+      "trimStart": ["s.trimStart()", 2],
+      "split by a string": ['s.split("|")[0]', 2],
+      "the tail of a split by a string": ['s.split(" ")[1]', 2],
+      "split by a RegExp with a capture": ["s.split(/(x+)/)[1]", 2],
+      "a RegExp capture": ["/(x+)/.exec(s)[1]", 1],
+      "a RegExp capture with the d flag": ["/(x+)/d.exec(s)[1]", 1],
+      "a named group": ["/(?<run>x+)/.exec(s).groups.run", 0],
+      "a named group with the d flag": ["/(?<run>x+)/d.exec(s).groups.run", 0],
+      "RegExp.lastMatch": ["(/x+/.exec(s), RegExp.lastMatch)", 2],
+      "match with the g flag": ["s.match(/x+/g)[0]", 2],
+      "matchAll": ["[...s.matchAll(/x+/g)][0][0]", 2],
+    };
+    const failures: string[] = [];
+    for (const [label, [expression, made]] of Object.entries(cases)) {
+      const file = join(tmp, "substring.js");
+      writeFileSync(
+        file,
+        [
+          'let s = " ";',
+          'for (const _ of Array.from({ length: 2000 })) s += "x".repeat(1000);',
+          's += "|";',
+          "const kept = [];",
+          "let made = 0;",
+          "try {",
+          `  for (const _ of Array.from({ length: 12 })) { kept.push(${expression}); made++; }`,
+          '  console.log("made=" + made + ", no refusal");',
+          "} catch (e) {",
+          '  console.log("made=" + made + ", caught " + e.name);',
+          "}",
+          "",
+        ].join("\n"),
+      );
+      const run = spawnSync([RUNNER, "--max-memory=16MiB", "--output=json", file], {
+        stdout: "pipe",
+        stderr: "pipe",
+        timeout: 60_000,
+      });
+      const output = run.stdout.toString() + run.stderr.toString();
+      let json;
+      try {
+        json = JSON.parse(run.stdout.toString());
+      } catch {
+        failures.push(`${label}: expected a JSON report, got exit ${run.exitCode}:\n${output}`);
+        continue;
+      }
+      const gc = json.memory?.gc;
+      if (run.exitCode !== 0 || (json.stdout ?? "").trim() !== `made=${made}, caught RangeError`)
+        failures.push(`${label}: the refusal should reach the script's catch block after ${made} kept ` +
+          `${made === 1 ? "copy" : "copies"}, got exit ${run.exitCode}: ${JSON.stringify(json.error ?? json.stdout)}`);
+      if (typeof gc?.peakLiveBytes !== "number" || gc.peakLiveBytes > gc.limitBytes)
+        failures.push(`${label}: the live heap should stay within the limit, peak ${gc?.peakLiveBytes} of ${gc?.limitBytes}`);
+    }
+    if (failures.length > 0) throw new Error(failures.join("\n"));
   } finally {
     clean(tmp);
   }
@@ -16933,7 +20121,7 @@ await section("Memory budget: unbounded bytecode recursion is refused at the cei
         "const f = (n) => (n === 0 ? 0 : 1 + f(n - 1));\n" +
         'console.log("depth " + f(1000) + " " + big.byteLength);\n',
     );
-    const heavyRun = Bun.spawnSync([RUNNER, "--max-memory=64MiB", heavy], {
+    const heavyRun = spawnSync([RUNNER, "--max-memory=64MiB", heavy], {
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -16964,7 +20152,7 @@ await section("Memory budget: unbounded bytecode recursion is refused at the cei
         "Goccia.gc();\n" +
         'console.log("unstarted " + (created - Goccia.gc.bytesAllocated));\n',
     );
-    const generatorRun = Bun.spawnSync([RUNNER, generators], {
+    const generatorRun = spawnSync([RUNNER, generators], {
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -17009,7 +20197,7 @@ await section("Runner sandbox mode: --max-memory bounds the sandboxed program...
       },
     ]);
 
-    const refused = Bun.spawnSync(
+    const refused = spawnSync(
       [RUNNER, "--copy", `${tree}=/`, "--entry=/alloc.js", "--max-memory=8388608"],
       { stdout: "pipe", stderr: "pipe" },
     );
@@ -17021,7 +20209,7 @@ await section("Runner sandbox mode: --max-memory bounds the sandboxed program...
 
     // The same script under a budget that accommodates it must still run,
     // otherwise the option is not applied so much as the runner is broken.
-    const permitted = Bun.spawnSync(
+    const permitted = spawnSync(
       [RUNNER, "--copy", `${tree}=/`, "--entry=/alloc.js", "--max-memory=67108864"],
       { stdout: "pipe", stderr: "pipe" },
     );
@@ -17052,7 +20240,7 @@ await section("Runner sandbox mode: --allow-net and --deny-net reach the sandbox
       { path: "/name.js", text: fetchScript("http://localhost:1/") },
     ]);
     const run = (file: string, flags: string[]): { exitCode: number | null; out: string } => {
-      const proc = Bun.spawnSync(
+      const proc = spawnSync(
         [RUNNER, "--copy", `${tree}=/`, `--entry=${file}`, "--source-type=module", ...flags],
         { stdout: "pipe", stderr: "pipe" },
       );
@@ -17128,18 +20316,16 @@ const runNestedFetchSandbox = async (
   const tmp = makeNativeTmp();
   try {
     const tree = writeSandboxTree(tmp, files);
-    const proc = Bun.spawn(
-      [
-        RUNNER,
-        "--copy",
-        `${tree}=/`,
-        "--entry=/main.js",
-        "--source-type=module",
-        "--allow-net=127.0.0.1,localhost",
-        ...extraArgs,
-      ],
-      { stdout: "pipe", stderr: "pipe" },
-    );
+    const command = [
+      RUNNER,
+      "--copy",
+      `${tree}=/`,
+      "--entry=/main.js",
+      "--source-type=module",
+      "--allow-net=127.0.0.1,localhost",
+      ...extraArgs,
+    ];
+    const proc = Bun.spawn(command, { stdout: "pipe", stderr: "pipe" });
     let timedOut = false;
     const timer = setTimeout(() => {
       timedOut = true;
@@ -17151,6 +20337,7 @@ const runNestedFetchSandbox = async (
         new Response(proc.stdout).text(),
         new Response(proc.stderr).text(),
       ]);
+      recordSpawned(command, proc, stdout, stderr);
       return {
         exitCode,
         stdout: normalizeLineEndings(stdout).trim(),
@@ -17466,7 +20653,8 @@ await section("Runner: a fetch awaited after a top-level await that settles at o
   ];
   // Async spawns, so this process's event loop stays free to answer.
   const spawnRunner = async (args: string[]) => {
-    const proc = Bun.spawn([RUNNER, ...args], { stdout: "pipe", stderr: "pipe" });
+    const command = [RUNNER, ...args];
+    const proc = Bun.spawn(command, { stdout: "pipe", stderr: "pipe" });
     let timedOut = false;
     const timer = setTimeout(() => {
       timedOut = true;
@@ -17478,6 +20666,7 @@ await section("Runner: a fetch awaited after a top-level await that settles at o
         new Response(proc.stdout).text(),
         new Response(proc.stderr).text(),
       ]);
+      recordSpawned(command, proc, stdout, stderr);
       return { exitCode, stdout: normalizeLineEndings(stdout), combined: stdout + stderr, timedOut };
     } finally {
       clearTimeout(timer);
@@ -17659,6 +20848,7 @@ await section("Runner: a deadline that elapses while a fetch is pending ends the
         new Response(proc.stdout).text(),
         new Response(proc.stderr).text(),
       ]);
+      recordSpawned(command, proc, stdout, stderr);
       return { exitCode, output: normalizeLineEndings(stdout + stderr) };
     } finally {
       clearTimeout(timer);
@@ -17797,12 +20987,12 @@ await section("Runner and TestRunner: a timeout that interrupts a blocking Atomi
     ].join("\n");
     const script = join(tmp, "wait.js");
     writeFileSync(script, blocking);
-    const run = Bun.spawnSync([resolve(RUNNER), script, "--timeout=300"], { stdout: "pipe", stderr: "pipe", timeout: 60_000 });
+    const run = spawnSync([resolve(RUNNER), script, "--timeout=300"], { stdout: "pipe", stderr: "pipe", timeout: 60_000 });
     const runOutput = run.stdout.toString() + run.stderr.toString();
     if (run.exitCode !== 1 || !runOutput.includes("file timed out after 300ms") || /Access violation|ran past the deadline/.test(runOutput))
       throw new Error(`Runner should end the blocked wait with the timeout, got exit ${run.exitCode}: ${runOutput}`);
 
-    const json = Bun.spawnSync([resolve(RUNNER), script, "--timeout=300", "--output=json"], { stdout: "pipe", stderr: "pipe", timeout: 60_000 });
+    const json = spawnSync([resolve(RUNNER), script, "--timeout=300", "--output=json"], { stdout: "pipe", stderr: "pipe", timeout: 60_000 });
     const envelope = JSON.parse(json.stdout.toString());
     if (json.exitCode !== 1 || envelope.ok !== false || envelope.error?.type !== "TimeoutError")
       throw new Error(`Runner should report a TimeoutError in the JSON envelope, got exit ${json.exitCode}: ${json.stdout.toString()}${json.stderr.toString()}`);
@@ -17826,7 +21016,7 @@ await section("Runner and TestRunner: a timeout that interrupts a blocking Atomi
       'describe("next file", () => { test("runs", () => { expect(1 + 1).toBe(2); }); });\n',
     );
     for (const jobs of ["1", "2"]) {
-      const proc = Bun.spawnSync(
+      const proc = spawnSync(
         [resolve(TESTRUNNER), "-P", dir, `--jobs=${jobs}`, "--timeout=300ms", "--no-progress", "--output=json"],
         { stdout: "pipe", stderr: "pipe", timeout: 60_000 },
       );
@@ -17854,11 +21044,12 @@ await section("Runner and TestRunner: a timeout that interrupts a blocking Atomi
   }
 });
 
-await section("Runner sandbox mode: a parent's fetch timeout observed during a nested runScript aborts in the parent's realm...", async () => {
-  // The child's end-of-run drain is what notices the parent's expired
-  // AbortSignal.timeout. The TimeoutError it creates must belong to the
-  // parent's realm: made in the child's, it failed instanceof in the parent
-  // and its constructor ran against the freed child realm.
+await section("Runner sandbox mode: a parent's fetch timeout that expires during a nested runScript aborts in the parent's realm...", async () => {
+  // The parent's AbortSignal.timeout expires while the child runs. It aborts
+  // from the parent's own timer task once the parent yields (DOM § 3.2, ADR
+  // 0258), not while the child runs, and the TimeoutError it creates must
+  // belong to the parent's realm: made in the child's, it failed instanceof in
+  // the parent and its constructor ran against the freed child realm.
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -17900,9 +21091,9 @@ await section("Runner sandbox mode: a parent's fetch timeout observed during a n
     );
     if (run.timedOut || run.exitCode !== 0)
       throw new Error(`the parent should finish (timed out: ${run.timedOut}, exit ${run.exitCode}):\n${run.combined}`);
-    // The first line proves the child's drain is what observed the
-    // timeout; without it the rest would pass vacuously.
-    for (const expected of ["child ok true, parent signal aborted true", "parent:TimeoutError true", "again:true"])
+    // The first line proves the child's run did not abort the parent's signal:
+    // no task of the parent's runs until the parent's script yields.
+    for (const expected of ["child ok true, parent signal aborted false", "parent:TimeoutError true", "again:true"])
       if (!run.stdout.includes(expected))
         throw new Error(`the parent's timeout should abort in its own realm, expected ${JSON.stringify(expected)}, got:\n${run.combined}`);
   } finally {
@@ -17924,7 +21115,7 @@ const runSandboxKinds = (
   tree: string,
   extraArgs: string[] = [],
 ): { stdout: string; exitCode: number | null; combined: string } => {
-  const proc = Bun.spawnSync(
+  const proc = spawnSync(
     [
       RUNNER,
       "--copy",
@@ -18082,7 +21273,7 @@ await section("Loader: an imported module's parse warnings never precede a JSON 
     const plainTest = join(tmp, "plain.test.js");
     writeFileSync(plainTest, 'test("plain", () => { expect(1).toBe(1); });\n');
     const run = (binary: string, args: string[]) => {
-      const proc = Bun.spawnSync([binary, ...args], { stdout: "pipe", stderr: "pipe" });
+      const proc = spawnSync([binary, ...args], { stdout: "pipe", stderr: "pipe" });
       return proc.stdout.toString();
     };
     const warning = "Warning: JSX syntax found in source with a non-JSX extension";
@@ -18118,10 +21309,10 @@ await section("Loader: an imported module's parse warnings never precede a JSON 
     mkdirSync(dir);
     for (const name of ["comp.js", "a.mjs", "b.mjs", "c.mjs"])
       writeFileSync(join(dir, name), name === "comp.js" ? readFileSync(join(tmp, "comp.js")) : 'import { a } from "./comp.js";\n');
-    const serial = Bun.spawnSync([RUNNER, dir, "--jobs=1"], { stdout: "pipe", stderr: "pipe" });
+    const serial = spawnSync([RUNNER, dir, "--jobs=1"], { stdout: "pipe", stderr: "pipe" });
     if (!serial.stdout.toString().includes(warning))
       throw new Error("A one-thread directory run should print the imported module's warning");
-    const parallel = Bun.spawnSync([RUNNER, dir, "--jobs=2"], { stdout: "pipe", stderr: "pipe" });
+    const parallel = spawnSync([RUNNER, dir, "--jobs=2"], { stdout: "pipe", stderr: "pipe" });
     const parallelOut = parallel.stdout.toString();
     if (!/with 2 workers/.test(parallelOut) || parallel.exitCode !== 0)
       throw new Error(`A two-job directory run should use workers and succeed, got exit ${parallel.exitCode}:\n${parallelOut.slice(0, 400)}`);
@@ -18181,7 +21372,7 @@ await section("Loader: --output=json and --silent mute the goccia:test reporter.
     writeFileSync(second, source);
     const reporterMarkers = ["❌", "📝", "⏸️", "Test Results"];
     const run = (args: string[]) => {
-      const proc = Bun.spawnSync([RUNNER, ...args], { stdout: "pipe", stderr: "pipe" });
+      const proc = spawnSync([RUNNER, ...args], { stdout: "pipe", stderr: "pipe" });
       return { exitCode: proc.exitCode, stdout: proc.stdout.toString(), stderr: proc.stderr.toString() };
     };
 
@@ -18239,11 +21430,11 @@ await section("Runner: a Symbol completion value is a JSON string, and --print s
   const tmp = makeTmp();
   try {
     writeFileSync(join(tmp, "symbol.js"), 'Symbol("x");\n');
-    const json = Bun.spawnSync([resolve(RUNNER), "symbol.js", "--output=json"], { cwd: tmp, stdout: "pipe", stderr: "pipe" });
+    const json = spawnSync([resolve(RUNNER), "symbol.js", "--output=json"], { cwd: tmp, stdout: "pipe", stderr: "pipe" });
     const report = JSON.parse(json.stdout.toString());
     if (json.exitCode !== 0 || report.ok !== true || report.files?.[0]?.result !== "Symbol(x)")
       throw new Error(`--output=json of a Symbol should report result "Symbol(x)", got (exit ${json.exitCode}):\n${json.stdout}${json.stderr}`);
-    const print = Bun.spawnSync([resolve(RUNNER), "symbol.js", "--print"], { cwd: tmp, stdout: "pipe", stderr: "pipe" });
+    const print = spawnSync([resolve(RUNNER), "symbol.js", "--print"], { cwd: tmp, stdout: "pipe", stderr: "pipe" });
     if (print.exitCode !== 1 || !(print.stdout.toString() + print.stderr.toString()).includes("TypeError: Cannot convert a Symbol value to a string"))
       throw new Error(`--print of a Symbol should fail with the TypeError, got (exit ${print.exitCode}):\n${print.stdout}${print.stderr}`);
   } finally {
@@ -18271,17 +21462,383 @@ await section("Runner: a globals module and a host-environment provider run unde
     ];
     for (const [label, args, expected] of cases) {
       const started = Date.now();
-      const run = Bun.spawnSync([resolve(RUNNER), "main.js", ...args], { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 30000 });
+      const run = spawnSync([resolve(RUNNER), "main.js", ...args], { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 30000 });
       const out = run.stdout.toString() + run.stderr.toString();
       if (run.exitCode !== 1 || !out.includes(expected) || out.includes("\n1\n") || Date.now() - started > 20000)
         throw new Error(`${label} should stop the set-up module with "${expected}", got (exit ${run.exitCode}):\n${out}`);
     }
     // reported as the entry's own timeout is: a TimeoutError in the JSON report
-    const json = Bun.spawnSync([resolve(RUNNER), "main.js", "--globals=globals.js", "--timeout=300", "--output=json"], { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 30000 });
+    const json = spawnSync([resolve(RUNNER), "main.js", "--globals=globals.js", "--timeout=300", "--output=json"], { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 30000 });
     const envelope = JSON.parse(json.stdout.toString());
     const error = envelope.files?.[0]?.error ?? envelope.error;
     if (envelope.ok !== false || error?.type !== "TimeoutError")
       throw new Error(`a --globals module that times out should report a TimeoutError, got ${JSON.stringify(error)}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+// A source whose parse and compile alone take far longer than a 50 ms limit on any machine (about 200,000 statements;
+// about 350 ms to compile on a fast one). Its statements sit in a block that never runs, so once compiled it runs in
+// next to no time: a run that reaches it was not stopped while it compiled.
+function compileHeavySource(prefix: string, suffix: string): string {
+  const body = Array.from({ length: 200_000 }, (_, i) => `  total = total + ${i % 7};`).join("\n");
+  return `${prefix}\nlet total = 0;\nif (globalThis.neverSet) {\n${body}\n}\n${suffix}\n`;
+}
+
+// One run's report from --output=json, with the engine's own time for it (timing.total_ns). That time starts before
+// the runner resolves the file's configuration and creates its engine, and ends with the run: it leaves out the
+// process's launch and exit, but holds the configuration, the engine's creation and its boot (about 3 ms on a fast
+// machine), which come before the moment --timeout counts from.
+type TimedRun = { exitCode: number | null; ms: number; json: any };
+function timedRun(bin: string, args: string[], cwd: string): TimedRun {
+  const proc = spawnSync([resolve(bin), ...args, "--output=json"], { cwd, stdout: "pipe", stderr: "pipe", timeout: 120000 });
+  let json: any;
+  try {
+    json = JSON.parse(proc.stdout.toString());
+  } catch {
+    throw new Error(`${args.join(" ")}: no JSON report (exit ${proc.exitCode}):\n${proc.stdout}${proc.stderr}`);
+  }
+  return { exitCode: proc.exitCode, ms: Number(json.timing?.total_ns) / 1e6, json };
+}
+
+const medianOf = (values: number[]): number => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)];
+
+// How long this machine takes to run the file to its end with no limit: the median of three runs, each of which must
+// print RAN.
+function unlimitedMs(bin: string, args: string[], cwd: string): number {
+  const times: number[] = [];
+  for (let i = 0; i < 3; i++) {
+    const run = timedRun(bin, args, cwd);
+    if (run.exitCode !== 0 || !String(run.json.stdout ?? "").includes("RAN") || !(run.ms > 0))
+      throw new Error(`${args.join(" ")} should run to its end without --timeout, got (exit ${run.exitCode}) ${JSON.stringify(run.json.error)} ${JSON.stringify(run.json.timing)}`);
+    times.push(run.ms);
+  }
+  return medianOf(times);
+}
+
+// A file whose front end (one pass of it, which the file is built to make the longest) takes far longer than its
+// limit stops in that pass. The limit is a fraction of the file's own unlimited time, at least 50 ms (a few ticks of
+// any system timer); a pass that did not look at the deadline would run to its end, so the stopped run must end
+// before halfway between the limit and the whole run. The times are timedRun's, on this machine, so the case holds no
+// fixed time and no process launch. The set-up both times hold (the configuration, the engine's creation and boot) is
+// a few milliseconds: the stopped run's time is that set-up and the limit, and the bound leaves half the rest of the
+// whole run's time above the limit, hundreds of milliseconds. The fraction puts the limit inside the pass: past the
+// newline normalization and split, which take about a third of a file of one long token. `share` is how far the bound
+// lies from the limit toward the whole run's time, a half unless given: a case that a build without the look stops
+// well before the whole run ends takes a smaller one, so that build still fails it. A stopped run that a busy machine
+// delayed gets two more attempts, each timed anew, as expectParseEndsNearDeadline gives.
+function expectEarlyStop(label: string, bin: string, args: string[], cwd: string, fraction: number, share = 1 / 2): void {
+  const attempts: string[] = [];
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const wholeMs = unlimitedMs(bin, args, cwd);
+    const limitMs = Math.max(50, Math.ceil(wholeMs * fraction));
+    const boundMs = limitMs + (wholeMs - limitMs) * share;
+    const stopped = timedRun(bin, [...args, `--timeout=${limitMs}ms`], cwd);
+    if (stopped.exitCode === 1 && stopped.json.error?.type === "TimeoutError" && !String(stopped.json.stdout ?? "").includes("RAN") &&
+        stopped.ms < boundMs)
+      return;
+    attempts.push(`attempt ${attempt}: --timeout=${limitMs}ms should stop the run within ${Math.round(boundMs)} ms (the whole run takes ${Math.round(wholeMs)} ms), got ${Math.round(stopped.ms)} ms (exit ${stopped.exitCode}) ${JSON.stringify(stopped.json.error)}`);
+  }
+  throw new Error(`${label}: a front end past its --timeout should stop near the limit:\n${attempts.join("\n")}`);
+}
+
+// A block run once per way out of each enclosing try (a finally clause compiles once for each), nested D deep: its
+// statements compile 2^D times, against one parse.
+function finallyNest(depth: number, body: string): string {
+  let text = body;
+  for (let i = 0; i < depth; i++) text = `try {\n} finally {\n${text}\n}\n`;
+  return `if (globalThis.neverSet) {\n${text}}\nconsole.log("RAN");\n`;
+}
+
+await section("Runner: --timeout counts from the moment the file is handed to the engine, its compile included (#2965)...", async () => {
+  const tmp = makeTmp();
+  try {
+    writeFileSync(join(tmp, "big.js"), compileHeavySource("", 'console.log("RAN " + total);'));
+    writeFileSync(join(tmp, "loop.js"), "while (true) {}\n");
+    writeFileSync(join(tmp, "small.js"), 'console.log("small ran");\n');
+    const run = (args: string[]) => spawnSync([resolve(RUNNER), ...args], { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 60000 });
+    const text = (proc: ReturnType<typeof run>) => normalizeLineEndings(proc.stdout.toString() + proc.stderr.toString());
+    // the compile alone is past the limit: the run ends as a timeout met while running does, and nothing of it runs
+    const big = run(["big.js", "--timeout=50ms"]);
+    if (big.exitCode !== 1 || !text(big).includes("Fatal error: file timed out after 50ms") || text(big).includes("RAN"))
+      throw new Error(`a file whose compile passes --timeout should time out, got (exit ${big.exitCode}):\n${text(big)}`);
+    // the JSON report is the one a timeout met while running gives: the same exit code and error, file name aside
+    const bigJson = run(["big.js", "--timeout=50ms", "--output=json"]);
+    const loopJson = run(["loop.js", "--compat-while-loops", "--timeout=50ms", "--output=json"]);
+    const errorOf = (proc: ReturnType<typeof run>) => {
+      const { fileName: _, ...rest } = JSON.parse(proc.stdout.toString()).error ?? {};
+      return JSON.stringify(rest);
+    };
+    if (bigJson.exitCode !== 1 || loopJson.exitCode !== 1 || errorOf(bigJson) !== errorOf(loopJson) || !errorOf(bigJson).includes('"TimeoutError"'))
+      throw new Error(`a compile past --timeout should report what a running timeout does, got (exit ${bigJson.exitCode}) ${errorOf(bigJson)}, against (exit ${loopJson.exitCode}) ${errorOf(loopJson)}`);
+    // the look at the deadline is early, not only at the end of the compile. A .js file is first rewritten by the JSX
+    // transform, which looks at the deadline; a .ts file is not, so there the parser's looks are the first.
+    writeFileSync(join(tmp, "big.ts"), readFileSync(join(tmp, "big.js"), "utf8"));
+    for (const file of ["big.js", "big.ts"]) expectEarlyStop(file, RUNNER, [file], tmp, 1 / 4);
+    const small = run(["small.js", "--timeout=5s"]);
+    if (small.exitCode !== 0 || !text(small).includes("small ran"))
+      throw new Error(`a small file should run under --timeout, got (exit ${small.exitCode}):\n${text(small)}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner: each front-end pass looks at --timeout as it goes: the JSX transform, the lexer's long tokens, statement and expression compiles (#2965)...", async () => {
+  const tmp = makeTmp();
+  try {
+    const n = 16_000_000;
+    // the JSX transform drops JSX text of white space across lines, so it alone reads those characters
+    writeFileSync(join(tmp, "jsx-text.jsx"), `const createElement = () => null;\nconst e = <div>\n${" ".repeat(n)}\n</div>;\nconsole.log("RAN");\n`);
+    expectEarlyStop("JSX text", RUNNER, ["jsx-text.jsx"], tmp, 1 / 2);
+    // the JSX transform copies a long comment a character at a time, and that copy is most of the run
+    writeFileSync(join(tmp, "jsx-comment.jsx"), `const createElement = () => null;\n/*${"a".repeat(n)}*/\nconst e = <div>x</div>;\nconsole.log("RAN");\n`);
+    expectEarlyStop("JSX comment", RUNNER, ["jsx-comment.jsx"], tmp, 1 / 4);
+    // one token of 16 million characters, in a .ts file, which the JSX transform does not read: the newline rewrite,
+    // the line split and the lexer's loop over it are the passes. A comment is read fastest, so it gets three times as
+    // many, and the time the timer thread's lateness takes stays small beside the bound. A long identifier is left
+    // out: after the lexer's loop, its name is interned and copied by code the compile shares with running code,
+    // which looks at nothing (ADR 0277)
+    const tokens: Record<string, string> = {
+      "block-comment": `/*${"a".repeat(3 * n)}*/`,
+      string: `const s = "${"a".repeat(n)}";`,
+      template: `const t = \`${"a".repeat(n)}\`;`,
+      number: `const x = ${"1".repeat(n)};`,
+    };
+    for (const [kind, line] of Object.entries(tokens)) {
+      writeFileSync(join(tmp, `${kind}.ts`), `${line}\nconsole.log("RAN");\n`);
+      expectEarlyStop(`a ${kind} token`, RUNNER, [`${kind}.ts`], tmp, 1 / 2);
+    }
+    // statements with no expression, and one statement of many expressions, each compiled 2^D times against one
+    // parse: the compiler's look at each statement, and at each expression, is the pass
+    writeFileSync(join(tmp, "statements.ts"), finallyNest(12, `${"{".repeat(900)}${"}".repeat(900)}\n`));
+    expectEarlyStop("statements", RUNNER, ["statements.ts"], tmp, 1 / 4);
+    writeFileSync(join(tmp, "expressions.ts"), finallyNest(6, `[${"x, ".repeat(40_000)}];\n`));
+    expectEarlyStop("expressions", RUNNER, ["expressions.ts"], tmp, 1 / 4);
+  } finally {
+    clean(tmp);
+  }
+});
+
+// One token, one statement or one declaration whose compile does work that grows faster than its text, or a pass
+// over it that looked at --timeout nowhere: the source is that construct and little else, so a look placed per token
+// or per statement elsewhere would see none of it. Each takes about half a second on a fast machine. The fraction puts
+// the limit inside that work (expectEarlyStop), and args are the runner's options the source needs.
+const ONE_CONSTRUCT_SOURCES: { label: string; file: string; source: () => string; fraction?: number; args?: string[] }[] = [
+  // a decimal fraction's exact conversion, whose time grows with the square of its digits
+  { label: "one long decimal fraction", file: "fraction.js", source: () => `const n = 1.${"1".repeat(150_000)};\nconsole.log("RAN");\n` },
+  // a decimal BigInt literal's conversion, which grows the same way
+  { label: "one long decimal BigInt literal", file: "bigint.js", source: () => `const n = ${"7".repeat(150_000)}n;\nconsole.log("RAN");\n` },
+  // a long hexadecimal numeral: its conversion, after the lexer's loop over it, is most of the run
+  { label: "one long hexadecimal numeral", file: "hex.js", source: () => `const n = 0x${"f".repeat(32_000_000)};\nconsole.log("RAN");\n`, fraction: 0.7 },
+  // a legacy octal numeral: the parser's check of its digits, then its conversion
+  { label: "one long legacy octal numeral", file: "legacy-octal.js", source: () => `const n = 0${"7".repeat(16_000_000)};\nconsole.log("RAN");\n`, fraction: 1 / 2, args: ["--compat-non-strict-mode"] },
+  // a regular expression literal, compiled once to check it as its script compiles
+  { label: "one long regular expression literal", file: "regexp.js", source: () => `const r = /${"a".repeat(8_000_000)}/;\nconsole.log("RAN");\n`, fraction: 1 / 2 },
+  // an array literal of holes: the parser takes each comma with no other token between
+  { label: "one array literal of holes", file: "holes.js", source: () => `const a = [${",".repeat(4_000_000)}];\nconsole.log("RAN");\n` },
+  // one class of many methods, of many private methods (each compared with the private names before it), and of many
+  // static blocks: the compile of a class's elements
+  { label: "one class of many methods", file: "class-members.js", source: () => `class C { ${Array.from({ length: 262_144 }, (_, i) => `a${i}() {}`).join(" ")} }\nconsole.log("RAN");\n`, fraction: 0.7 },
+  { label: "one class of many private methods", file: "private-methods.js", source: () => `class C { ${Array.from({ length: 4096 }, (_, i) => `#a${i}() {}`).join(" ")} }\nnew C();\nconsole.log("RAN");\n`, fraction: 0.7 },
+  { label: "one class of many static blocks", file: "static-blocks.js", source: () => `class C { ${"static {} ".repeat(524_288)}}\nconsole.log("RAN");\n`, fraction: 1 / 2 },
+  // goccia:ast's parse of a source of one long string: the report's copy of the source text
+  { label: "goccia:ast parse of one long string", file: "ast-string.js", source: () => `import { parse } from "goccia:ast";\nparse('"' + "a".repeat(16_777_216) + '";');\nconsole.log("RAN");\n`, fraction: 0.3, args: ["--experimental-ast"] },
+];
+
+await section("Runner: one token, statement or declaration whose compile grows faster than its text stops at --timeout (#2965)...", async () => {
+  const tmp = makeTmp();
+  try {
+    for (const { label, file, source, fraction, args } of ONE_CONSTRUCT_SOURCES) {
+      writeFileSync(join(tmp, file), source());
+      expectEarlyStop(label, RUNNER, [file, ...(args ?? [])], tmp, fraction ?? 1 / 4);
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner: a config file's timeout covers the compile as --timeout does (#2965)...", async () => {
+  const tmp = makeTmp();
+  try {
+    writeFileSync(join(tmp, "big.js"), compileHeavySource("", 'console.log("RAN " + total);'));
+    const wholeMs = unlimitedMs(RUNNER, ["big.js"], tmp);
+    const limitMs = Math.max(50, Math.ceil(wholeMs / 4));
+    writeFileSync(join(tmp, "goccia.json"), JSON.stringify({ timeout: `${limitMs}ms` }));
+    const stopped = timedRun(RUNNER, ["big.js"], tmp);
+    if (stopped.exitCode !== 1 || stopped.json.error?.type !== "TimeoutError" || !(stopped.ms < limitMs + (wholeMs - limitMs) / 2))
+      throw new Error(`a config file's timeout of ${limitMs} ms should stop a compile of ${Math.round(wholeMs)} ms early, got ${Math.round(stopped.ms)} ms (exit ${stopped.exitCode}) ${JSON.stringify(stopped.json.error)}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner: a file that compiles within --timeout and then loops ends at the limit counted from its start (#2965)...", async () => {
+  const tmp = makeTmp();
+  try {
+    // the same compile-heavy source twice: one ends at once, one prints LOOPING and then loops
+    writeFileSync(join(tmp, "ends.js"), compileHeavySource("", 'console.log("RAN");'));
+    writeFileSync(join(tmp, "loops.js"), compileHeavySource("", 'console.log("LOOPING");\nwhile (true) {}'));
+    // how long this machine takes to run it, from the run's own report
+    const wholeMs = unlimitedMs(RUNNER, ["ends.js"], tmp);
+    // a limit of twice that: the compile fits and the loop does not, which LOOPING shows was reached. Counted from the
+    // start, the run takes the limit; counted from the first statement, as it was before, the limit and the compile.
+    // Half the compile lies between, on any machine, so the check holds no fixed time.
+    const limitMs = Math.max(200, Math.ceil(wholeMs * 2));
+    const loops = timedRun(RUNNER, ["loops.js", "--compat-while-loops", `--timeout=${limitMs}ms`], tmp);
+    if (loops.exitCode !== 1 || loops.json.error?.type !== "TimeoutError" || !String(loops.json.stdout ?? "").includes("LOOPING") ||
+        !(loops.ms < limitMs + wholeMs / 2))
+      throw new Error(`a file that compiles in ${Math.round(wholeMs)} ms and then loops should reach its loop and end near its ${limitMs} ms limit, got ${Math.round(loops.ms)} ms (exit ${loops.exitCode}) ${JSON.stringify(loops.json.error)} stdout ${JSON.stringify(loops.json.stdout)}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner: a module compiled past --timeout ends the run early, even when imported inside a try (#2965)...", async () => {
+  const tmp = makeTmp();
+  try {
+    writeFileSync(join(tmp, "big.js"), compileHeavySource("", 'export const ran = "MODULE RAN";'));
+    writeFileSync(join(tmp, "static.js"), 'import { ran } from "./big.js";\nconsole.log(ran);\nconsole.log("RAN");\n');
+    writeFileSync(join(tmp, "dynamic.js"), [
+      'console.log("before");',
+      "try {",
+      '  const m = await import("./big.js");',
+      "  console.log(m.ran);",
+      "} catch (e) {",
+      '  console.log("CAUGHT " + e);',
+      "} finally {",
+      '  console.log("FINALLY");',
+      "}",
+      'console.log("RAN");',
+      "",
+    ].join("\n"));
+    // neither the catch nor the finally runs, as for a timeout met while running, and the run stops while the module
+    // compiles, well before the time the whole run takes
+    for (const entry of ["static.js", "dynamic.js"]) {
+      const wholeMs = unlimitedMs(RUNNER, [entry], tmp);
+      const limitMs = Math.max(50, Math.ceil(wholeMs / 4));
+      const stopped = timedRun(RUNNER, [entry, `--timeout=${limitMs}ms`], tmp);
+      const out = String(stopped.json.stdout ?? "");
+      if (stopped.exitCode !== 1 || stopped.json.error?.type !== "TimeoutError" || /MODULE RAN|CAUGHT|FINALLY|RAN/.test(out) ||
+          !(stopped.ms < limitMs + (wholeMs - limitMs) / 2))
+        throw new Error(`${entry}: a module whose compile passes --timeout=${limitMs}ms should end the run early (the whole run takes ${Math.round(wholeMs)} ms), got ${Math.round(stopped.ms)} ms (exit ${stopped.exitCode}) ${JSON.stringify(stopped.json.error)} stdout ${JSON.stringify(out)}`);
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner: goccia:ast's parse stops at --timeout, past the script's catch (#2965)...", async () => {
+  const tmp = makeTmp();
+  try {
+    // The parse of a long source is most of the run. An engine whose parse did not look at the deadline still ended
+    // this run early, at about 0.47 of the whole run's time under a limit of a quarter and of an eighth of it, so a
+    // bound halfway to the whole run's time lets it pass. Under an eighth of that time the parse throws the run's
+    // timeout, which the catch does not take, so nothing after it prints, and the run must end within 0.3 of the
+    // whole run's time: 0.14 measured here, against that 0.47.
+    writeFileSync(join(tmp, "ast.js"), [
+      'import { parse } from "goccia:ast";',
+      'const src = "x;\\n".repeat(200000);',
+      'let caught = "none";',
+      "try {",
+      "  parse(src);",
+      "} catch (e) {",
+      '  caught = "CAUGHT " + e.name;',
+      "}",
+      'console.log("RAN " + caught);',
+      "",
+    ].join("\n"));
+    expectEarlyStop("goccia:ast parse", RUNNER, ["ast.js", "--experimental-ast"], tmp, 1 / 8, 1 / 5);
+  } finally {
+    clean(tmp);
+  }
+});
+
+// A limit the small files of a recovery case finish under on this machine: a quarter of the time the compile-heavy
+// source takes to run with no limit (at least 50 ms), so the heavy file still compiles four times as long as it.
+function recoveryLimitMs(tmp: string): number {
+  writeFileSync(join(tmp, "calibrate.js"), compileHeavySource("", 'console.log("RAN");'));
+  return Math.max(50, Math.ceil(unlimitedMs(RUNNER, ["calibrate.js"], tmp) / 4));
+}
+
+await section("TestRunner: a test file compiled past --timeout fails, and the next file in the same process runs (#2965)...", async () => {
+  const tmp = makeTmp();
+  try {
+    const limitMs = recoveryLimitMs(tmp);
+    writeFileSync(join(tmp, "a-big.test.js"), compileHeavySource("", 'test("big", () => { expect(total).toBe(0); });'));
+    writeFileSync(join(tmp, "b-small.test.js"), 'test("small", () => { expect(6 * 7).toBe(42); });\n');
+    const run = spawnSync(
+      [resolve(TESTRUNNER), "a-big.test.js", "b-small.test.js", "-P", "--jobs=1", `--timeout=${limitMs}ms`, "--no-progress", "--output=json"],
+      { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 60000 },
+    );
+    const report = JSON.parse(run.stdout.toString());
+    const byName = (name: string) => report.files?.find((file: { fileName?: string }) => String(file.fileName).endsWith(name));
+    const big = byName("a-big.test.js");
+    const small = byName("b-small.test.js");
+    if (run.exitCode === 0 || big?.ok !== false || big?.error?.type !== "TimeoutError" || small?.ok !== true)
+      throw new Error(`the compile-heavy test file should time out and the small one pass under ${limitMs} ms, got (exit ${run.exitCode}):\n${run.stdout}${run.stderr}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("TestRunner: a test file's vi.mock hoisting runs under --timeout, which stops it (#2965)...", async () => {
+  const tmp = makeTmp();
+  try {
+    // the hoisting parses the whole file when it names vi.mock, before the file's own compile
+    const source = compileHeavySource("// vi.mock is named here, so the file's mocks are collected", 'test("big", () => { expect(total).toBe(0); });');
+    writeFileSync(join(tmp, "mocks.test.js"), source);
+    const report = (file: string, extra: string[]) => {
+      const proc = spawnSync([resolve(TESTRUNNER), file, "-P", "--jobs=1", "--no-progress", "--output=json", ...extra],
+        { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 120000 });
+      const json = JSON.parse(proc.stdout.toString());
+      const entry = json.files?.[0];
+      return { exitCode: proc.exitCode, entry, ms: Number(entry?.timing?.total_ns ?? json.timing?.total_ns) / 1e6 };
+    };
+    // the file with mocks takes its hoisting and its compile with no limit; under a quarter of that it stops early
+    const times: number[] = [];
+    for (let i = 0; i < 3; i++) {
+      const whole = report("mocks.test.js", []);
+      if (whole.entry?.ok !== true || !(whole.ms > 0))
+        throw new Error(`mocks.test.js should pass without --timeout, got (exit ${whole.exitCode}) ${JSON.stringify(whole.entry)}`);
+      times.push(whole.ms);
+    }
+    const wholeMs = medianOf(times);
+    const limitMs = Math.max(50, Math.ceil(wholeMs / 4));
+    const stopped = report("mocks.test.js", [`--timeout=${limitMs}ms`]);
+    if (stopped.entry?.ok !== false || stopped.entry?.error?.type !== "TimeoutError" || !(stopped.ms < limitMs + (wholeMs - limitMs) / 2))
+      throw new Error(`a test file whose mock hoisting passes --timeout=${limitMs}ms should stop early (the whole run takes ${Math.round(wholeMs)} ms), got ${Math.round(stopped.ms)} ms ${JSON.stringify(stopped.entry?.error)}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("REPL: a line or a module compiled past --timeout stops the line, a module is compiled again on the next import, and the session goes on (#2965)...", async () => {
+  const tmp = makeTmp();
+  try {
+    const limitMs = recoveryLimitMs(tmp);
+    writeFileSync(join(tmp, "big.js"), compileHeavySource("", 'export const ran = "MODULE RAN";'));
+    writeFileSync(join(tmp, "small.js"), "export const small = 42;\n");
+    const importLine = (file: string, name: string) =>
+      `import("./${file}").then(m => console.log("got " + m.${name}), e => console.log("REJ" + "ECTED " + e))`;
+    // a line whose own compile passes the limit: the same statements on one line
+    const bigLine = `if (globalThis.neverSet) { ${Array.from({ length: 200_000 }, (_, i) => `globalThis.t = ${i % 7};`).join(" ")} } console.log("LINE " + "RAN")`;
+    const proc = spawnSync([resolve(REPL), `--timeout=${limitMs}ms`], {
+      cwd: tmp,
+      stdin: new TextEncoder().encode(`${importLine("big.js", "ran")}\n6 * 7\n${importLine("big.js", "ran")}\n${bigLine}\n${importLine("small.js", "small")}\n`),
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 60000,
+    });
+    const stdout = proc.stdout.toString();
+    const stderr = proc.stderr.toString();
+    const lines = replOutputLines(`${stdout}\n${stderr}`);
+    const timeouts = lines.filter((line) => line.includes(`Fatal error: file timed out after ${limitMs}ms`)).length;
+    // the second import compiles the module again, under its own line's limit, rather than running a module compiled
+    // by the line that timed out; the long line stops in its compile, and the engine runs the next line
+    if (proc.exitCode !== 0 || timeouts !== 3 || !lines.includes("42") || !lines.includes("got 42") ||
+        lines.some((line) => /MODULE RAN|REJECTED|LINE RAN/.test(line)))
+      throw new Error(`REPL should time out on both imports of the compile-heavy module and on the long line, and go on, got (exit ${proc.exitCode}):\n${stdout}\n${stderr}`);
   } finally {
     clean(tmp);
   }
@@ -18295,7 +21852,7 @@ await section("TestRunner: a test that meets the instruction limit inside a prom
       join(tmp, "spin.test.js"),
       `${spin}\ntest("spins after an await", async () => { await Promise.resolve(); for (const _ of it) {} });\n`,
     );
-    const run = Bun.spawnSync([resolve(TESTRUNNER), "spin.test.js", "-P", "--max-instructions=100000", "--no-progress"], {
+    const run = spawnSync([resolve(TESTRUNNER), "spin.test.js", "-P", "--max-instructions=100000", "--no-progress"], {
       cwd: tmp,
       stdout: "pipe",
       stderr: "pipe",
@@ -18321,7 +21878,7 @@ await section("TestRunner: --test-timeout stops every test that runs past it, no
       "",
     ].join("\n"));
     const reportPath = join(tmp, "rearm.json");
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [resolve(TESTRUNNER), file, "-P", "--test-timeout=300", "--no-progress", `--output=${reportPath}`],
       { stdout: "pipe", stderr: "pipe", timeout: 30000 },
     );
@@ -18331,6 +21888,223 @@ await section("TestRunner: --test-timeout stops every test that runs past it, no
       throw new Error(`expected both spinning tests to time out and the third to pass, got ${json.passed}/${json.failed}: ${failures.join(", ")}\n${proc.stdout}`);
     if (proc.stdout.toString().includes("Unhandled promise rejection"))
       throw new Error(`a timed-out test should fail once, not again as an unhandled rejection:\n${proc.stdout}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("TestRunner: a test and the work it waits for make as many nested calls under --test-timeout as without it (#3031)...", async () => {
+  // --test-timeout runs a test's body in a native that has an event loop of its own. A frame of the testing library
+  // live below that native takes one nested call from the test and from every job, timer and hook the body waits
+  // for, and a file that counts its calls then passes without the option and fails with it. Each test of
+  // depth.test.js fails with the number of nested calls its place can make, so a run's report has one count a place.
+  const tmp = makeTmp();
+  try {
+    const file = join(tmp, "depth.test.js");
+    const places = [
+      'test("a test function that is not async", () => { expect(callsFromHere()).toBe(0); });',
+      'test("before the first await", async () => { expect(callsFromHere()).toBe(0); });',
+      'test("after the first await", async () => { await null; expect(callsFromHere()).toBe(0); });',
+      'test("in a promise job the test waits for", async () => { expect(await Promise.resolve().then(() => callsFromHere())).toBe(0); });',
+      'test("in a timer callback the test waits for", async () => { expect(await new Promise((resolve) => setTimeout(() => resolve(callsFromHere()), 0))).toBe(0); });',
+      'test("the first beforeEach hook before its first await", () => { expect(seen.firstHook).toBe(0); });',
+      'test("the first beforeEach hook after its first await", () => { expect(seen.firstHookAfterAwait).toBe(0); });',
+      'test("the second beforeEach hook", () => { expect(seen.secondHook).toBe(0); });',
+    ];
+    writeFileSync(file, [
+      "const callsFromHere = () => {",
+      "  let calls = 0;",
+      "  const recurse = () => { calls++; recurse(); };",
+      "  try { recurse(); } catch {}",
+      "  return calls + 1;",
+      "};",
+      "const seen = {};",
+      "beforeEach(async () => {",
+      "  seen.firstHook = callsFromHere();",
+      "  await null;",
+      "  seen.firstHookAfterAwait = callsFromHere();",
+      "});",
+      "beforeEach(() => { seen.secondHook = callsFromHere(); });",
+      ...places,
+      "",
+    ].join("\n"));
+    let runs = 0;
+    const counts = (args: string[]): string => {
+      // A report of its own for each run, read only after the exit of a run whose tests failed: a run that ended any
+      // other way (killed after a hang, a crash) wrote none, and must not pass on the counts an earlier run left.
+      const reportPath = join(tmp, `depth-${runs++}.json`);
+      const proc = spawnSync(
+        [resolve(TESTRUNNER), file, "-P", "--no-progress", `--output=${reportPath}`, ...args],
+        { stdout: "pipe", stderr: "pipe", timeout: 120000 },
+      );
+      if (proc.exitCode !== 1)
+        throw new Error(`expected exit 1 with [${args.join(" ")}], every test failing with its count, got exit ${proc.exitCode} (signal ${proc.signalCode}):\n${proc.stdout}${proc.stderr}`);
+      const json = JSON.parse(readFileSync(reportPath, "utf-8"));
+      const failures: string[] = json.files?.[0]?.failedTests ?? [];
+      const rows = failures.map((f) => /^Test "(.+)": Expected (\d+) to be 0$/.exec(f)).map((m) => (m ? `${m[1]}: ${m[2]}` : ""));
+      if (rows.length !== places.length || rows.includes(""))
+        throw new Error(`expected a count for each of the ${places.length} places with [${args.join(" ")}], got (exit ${proc.exitCode}):\n${failures.join("\n")}\n${proc.stdout}${proc.stderr}`);
+      return rows.join("\n");
+    };
+    // every check runs before the section fails, so one run names them all
+    const failures: string[] = [];
+    for (const bound of [[], ["--max-stack=1000"]]) {
+      const plain = counts(bound);
+      const timed = counts([...bound, "--test-timeout=30000"]);
+      if (timed !== plain)
+        failures.push(`with [${bound.join(" ")}] every place should allow as many nested calls under --test-timeout as without it; without:\n${plain}\nwith --test-timeout=30000:\n${timed}`);
+    }
+    // The suite's own file that counts what a module's top level can call, one module of it loaded with import().
+    // Each run is judged by a report of its own: a run that exits 0 and ran no test (it wrote none) must not pass.
+    const suiteFile = "tests/language/modules/imported-module-stack-depth.js";
+    const passedIn = (args: string[]): number => {
+      const reportPath = join(tmp, `imported-${runs++}.json`);
+      const proc = spawnSync(
+        [resolve(TESTRUNNER), suiteFile, "-P", "--no-progress", `--output=${reportPath}`, ...args],
+        { stdout: "pipe", stderr: "pipe", timeout: 120000 },
+      );
+      if (proc.exitCode !== 0)
+        throw new Error(`${suiteFile} should pass with [${args.join(" ")}], got exit ${proc.exitCode} (signal ${proc.signalCode}):\n${proc.stdout}${proc.stderr}`);
+      const json = JSON.parse(readFileSync(reportPath, "utf-8"));
+      if (!(json.passed > 0) || json.failed !== 0 || json.skipped !== 0 || json.passed !== json.totalTests)
+        throw new Error(`${suiteFile} should pass every test with [${args.join(" ")}], got ${json.passed} of ${json.totalTests} passed, ${json.failed} failed, ${json.skipped} skipped:\n${proc.stdout}${proc.stderr}`);
+      return json.passed;
+    };
+    try {
+      const suitePlain = passedIn([]);
+      const suiteTimed = passedIn(["--test-timeout=30000"]);
+      if (suiteTimed !== suitePlain)
+        failures.push(`${suiteFile} should pass as many tests under --test-timeout as without it, got ${suiteTimed} and ${suitePlain}`);
+    } catch (error) {
+      failures.push(error instanceof Error ? error.message : String(error));
+    }
+    if (failures.length > 0) throw new Error(failures.join("\n"));
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("TestRunner: a test that runs past --test-timeout after an await fails as a TIMEOUT before its own rejection (#3031)...", async () => {
+  // The deadline that ends a test's function after an await rejects the promise it returned, which leaves the
+  // library a job that reports the rejection. The deadline's native is entered as a job, whose caller runs after
+  // that one, so the native hands its result to the runner before it returns: the timeout stays the test's first
+  // failure, the one the report keeps.
+  const tmp = makeTmp();
+  try {
+    const file = join(tmp, "late-spin.test.js");
+    writeFileSync(file, [
+      "const spin = () => { const it = { [Symbol.iterator]() { return { next: () => ({ done: false }) }; } }; for (const _ of it) {} };",
+      'test("spins after an await", async () => { await null; spin(); });',
+      'test("the next test passes", () => { expect(1).toBe(1); });',
+      "",
+    ].join("\n"));
+    const reportPath = join(tmp, "late-spin.json");
+    const proc = spawnSync(
+      [resolve(TESTRUNNER), file, "-P", "--test-timeout=300", "--no-progress", `--output=${reportPath}`],
+      { stdout: "pipe", stderr: "pipe", timeout: 30000 },
+    );
+    const json = JSON.parse(readFileSync(reportPath, "utf-8"));
+    const failures: string[] = json.files?.[0]?.failedTests ?? [];
+    if (proc.exitCode !== 1 || json.passed !== 1 || json.failed !== 1 || failures[0] !== 'Test "spins after an await": TIMEOUT after 300ms')
+      throw new Error(`expected the test to fail as a TIMEOUT and the next to pass, got ${json.passed}/${json.failed} (exit ${proc.exitCode}): ${failures.join(", ")}\n${proc.stdout}`);
+    const out = normalizeLineEndings(proc.stdout.toString());
+    const timeoutAt = out.indexOf("spins after an await: Test exceeded per-test timeout of 300ms");
+    const rejectedAt = out.indexOf("spins after an await: Returned Promise rejected");
+    if (timeoutAt < 0 || (rejectedAt >= 0 && rejectedAt < timeoutAt))
+      throw new Error(`the timeout should be reported before the rejection of the promise the test returned:\n${out}`);
+
+    // The jobs queued when the native returns run before the library goes on to the test's afterEach hooks: with the
+    // native called from the library's own frame the hooks ran first. A handler attached to the promise of the async
+    // function the deadline ended is such a job. (A job those jobs queue is not, so a handler on a promise one async
+    // function further out still runs after the first hook has started.) The second test fails with what the first
+    // test's hook saw.
+    const handlerFile = join(tmp, "late-handler.test.js");
+    writeFileSync(handlerFile, [
+      "const spin = () => { const it = { [Symbol.iterator]() { return { next: () => ({ done: false }) }; } }; for (const _ of it) {} };",
+      "let handled = false;",
+      "const seen = [];",
+      "afterEach(() => { seen.push(handled); });",
+      'test("spins after an await, with a handler on the promise that spins", async () => {',
+      "  const body = (async () => { await null; spin(); })();",
+      "  body.catch(() => { handled = true; });",
+      "  await body;",
+      "});",
+      'test("the afterEach hook ran after that handler", () => { expect(seen).toEqual([true]); });',
+      "",
+    ].join("\n"));
+    const handlerReport = join(tmp, "late-handler.json");
+    const handlerProc = spawnSync(
+      [resolve(TESTRUNNER), handlerFile, "-P", "--test-timeout=300", "--no-progress", `--output=${handlerReport}`],
+      { stdout: "pipe", stderr: "pipe", timeout: 30000 },
+    );
+    const handlerJson = JSON.parse(readFileSync(handlerReport, "utf-8"));
+    const handlerFailures: string[] = handlerJson.files?.[0]?.failedTests ?? [];
+    if (handlerProc.exitCode !== 1 || handlerJson.passed !== 1 || handlerJson.failed !== 1 ||
+        handlerFailures[0] !== 'Test "spins after an await, with a handler on the promise that spins": TIMEOUT after 300ms')
+      throw new Error(`expected the handler of the rejection to run before afterEach and the test to fail as a TIMEOUT, got ${handlerJson.passed}/${handlerJson.failed} (exit ${handlerProc.exitCode}): ${handlerFailures.join(", ")}\n${handlerProc.stdout}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("TestRunner: under --test-timeout the runner calls no then a test left on a prototype and looks up no intrinsic a script can replace (#3031)...", async () => {
+  // Under --test-timeout the testing library enters the deadline's native as a promise job and awaits that job's
+  // promise. Neither step may run what a test file put in the way of promises: the job's promise is resolved with
+  // what the runner's own callback returns, not with the native's result, an array whose then a promise would look
+  // up, and the job is queued with the then, the bind and the promise the library captured, taking no species from
+  // Promise. The last file watches every property a script can replace from the first hook to the last test
+  // (tests/built-ins/prelude-intrinsics/helpers/tripwire.js): the tests look up none, and the runner only the
+  // constructor of each promise it awaits, as an await does. Each file passes without the option and has to pass
+  // the same way with it.
+  const tmp = makeTmp();
+  try {
+    const helpers = resolve(dirname(fileURLToPath(import.meta.url)), "..", "tests", "built-ins", "prelude-intrinsics", "helpers");
+    const leavesThen = (prototype: string): string[] => [
+      "let calls = 0;",
+      `afterEach(() => { delete ${prototype}.then; });`,
+      `test("leaves a then on ${prototype} until afterEach", () => { ${prototype}.then = (resolve) => { calls++; resolve(); }; });`,
+      'test("which nothing called", () => { expect(calls).toBe(0); });',
+      "",
+    ];
+    const files: [string, number, string[]][] = [
+      ["then-array.test.js", 2, leavesThen("Array.prototype")],
+      ["then-object.test.js", 2, leavesThen("Object.prototype")],
+      ["lookups.test.js", 3, [
+        `import { installTripwire } from ${JSON.stringify(join(helpers, "tripwire.js"))};`,
+        "const wire = installTripwire();",
+        "const PromiseCtor = Promise;",
+        "let release;",
+        "let watched;",
+        "beforeAll(() => { watched = wire.watchAsync(() => new PromiseCtor((resolve) => { release = resolve; })); });",
+        "beforeEach(() => {});",
+        "afterEach(async () => { await null; });",
+        'test("a synchronous test", () => {});',
+        'test("a test that awaits", async () => { await null; });',
+        'test("the runner looked up nothing but the constructor of a promise it awaited", async () => {',
+        "  release();",
+        "  const r = await watched;",
+        "  wire.uninstall();",
+        "  if (r.threw) throw r.error;",
+        '  expect(r.hits.filter((hit) => hit !== "Promise.prototype.constructor")).toEqual([]);',
+        "});",
+        "",
+      ]],
+    ];
+    for (const [name, tests, lines] of files) {
+      const file = join(tmp, name);
+      writeFileSync(file, lines.join("\n"));
+      for (const args of [[], ["--test-timeout=30000"]]) {
+        // a report of its own for each run: one that exits 0 and writes none must not pass on the run before it
+        const reportPath = join(tmp, `${name}${args.length > 0 ? ".timed" : ""}.json`);
+        const proc = spawnSync(
+          [resolve(TESTRUNNER), file, "-P", "--no-progress", `--allow-read=${helpers}`, `--output=${reportPath}`, ...args],
+          { stdout: "pipe", stderr: "pipe", timeout: 60000 },
+        );
+        const json = JSON.parse(readFileSync(reportPath, "utf-8"));
+        if (proc.exitCode !== 0 || json.passed !== tests || json.failed !== 0)
+          throw new Error(`${name} with [${args.join(" ")}] should pass its ${tests} tests, got ${json.passed}/${json.failed} (exit ${proc.exitCode}):\n${proc.stdout}${proc.stderr}`);
+      }
+    }
   } finally {
     clean(tmp);
   }
@@ -18366,9 +22140,13 @@ await section("Runner and TestRunner: a cancelled fetch frees its worker slot on
       "",
     ].join("\n"));
     // spawned asynchronously: the server answers from this process's event loop
-    const run = Bun.spawn([resolve(RUNNER), script, "--allow-net=127.0.0.1"], { stdout: "pipe", stderr: "pipe", timeout: 30000 });
-    const out = (await new Response(run.stdout).text()) + (await new Response(run.stderr).text());
+    const command = [resolve(RUNNER), script, "--allow-net=127.0.0.1"];
+    const run = Bun.spawn(command, { stdout: "pipe", stderr: "pipe", timeout: 30000 });
+    const stdout = await new Response(run.stdout).text();
+    const stderr = await new Response(run.stderr).text();
     await run.exited;
+    recordSpawned(command, run, stdout, stderr);
+    const out = stdout + stderr;
     if (run.exitCode !== 0 || !out.includes("later 200") || !out.includes("fulfilled:200 fulfilled:200"))
       throw new Error(`fetches after 15 aborted ones should all get a slot, got (exit ${run.exitCode}):\n${out}`);
 
@@ -18381,18 +22159,262 @@ await section("Runner and TestRunner: a cancelled fetch frees its worker slot on
     lines.push("});", "");
     writeFileSync(suite, lines.join("\n"));
     const reportPath = join(tmp, "slots.json");
-    const tests = Bun.spawn(
-      [resolve(TESTRUNNER), suite, "-P", "--allow-net=127.0.0.1", "--test-timeout=100", "--no-progress", `--output=${reportPath}`],
-      { stdout: "pipe", stderr: "pipe", timeout: 60000 },
-    );
-    await new Response(tests.stdout).text();
+    const suiteCommand = [resolve(TESTRUNNER), suite, "-P", "--allow-net=127.0.0.1", "--test-timeout=100", "--no-progress", `--output=${reportPath}`];
+    const tests = Bun.spawn(suiteCommand, { stdout: "pipe", stderr: "pipe", timeout: 60000 });
+    const [suiteStdout, suiteStderr] = await Promise.all([new Response(tests.stdout).text(), new Response(tests.stderr).text()]);
     await tests.exited;
+    recordSpawned(suiteCommand, tests, suiteStdout, suiteStderr);
     const report = JSON.parse(readFileSync(reportPath, "utf-8"));
     const failures: string[] = report.files?.[0]?.failedTests ?? [];
     if (report.failed !== 17 || report.passed !== 1)
       throw new Error(`17 timed-out fetches should leave the last test a slot, got ${report.passed}/${report.failed}: ${failures.join(", ")}`);
   } finally {
     server.stop(true);
+    clean(tmp);
+  }
+});
+
+await section("Runner and TestRunner: throws after super() in a lone process do not fault (#2715)...", async () => {
+  // Once any file creates a second realm, FastLoop's opRet hands every return to Execute for the rest of the
+  // process, so a run of the whole suite never takes FastLoop's super() return. Each check below runs in a
+  // process of its own, with one realm. Every check runs before the section fails, so one run names them all.
+  const failures: string[] = [];
+  const loneTestFiles = [
+    "tests/language/modules/import-defer-symbol-like-keys.js",
+    "tests/language/failed-property-write-messages.js",
+    "tests/language/classes/derived-super-return-throws.js",
+  ];
+  for (const file of loneTestFiles) {
+    const proc = spawnSync([resolve(TESTRUNNER), "-P", "--jobs=1", "--no-progress", file], {
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 30000,
+    });
+    const out = normalizeLineEndings(proc.stdout.toString() + proc.stderr.toString());
+    if (proc.exitCode !== 0 || out.includes("Engine fault:"))
+      failures.push(`lone TestRunner run of ${file} should pass without faulting, got (exit ${proc.exitCode}):\n${out}`);
+  }
+
+  const tmp = makeTmp();
+  try {
+    const script = join(tmp, "super-throw.mjs");
+    writeFileSync(
+      script,
+      [
+        "const frozen = Object.freeze({});",
+        "class Base { constructor() { return frozen; } }",
+        "class Derived extends Base { [Symbol()] = 10; }",
+        "let caught = '';",
+        "try { new Derived(); } catch (e) { caught = e.name; }",
+        "console.log('caught:' + caught);",
+        "",
+      ].join("\n"),
+    );
+    const proc = spawnSync([resolve(RUNNER), script], {
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 30000,
+    });
+    const out = normalizeLineEndings(proc.stdout.toString() + proc.stderr.toString());
+    if (proc.exitCode !== 0 || out.includes("Engine fault:") || !out.includes("caught:TypeError"))
+      failures.push(`lone Runner script with throw after super() should catch TypeError, got (exit ${proc.exitCode}):\n${out}`);
+  } finally {
+    clean(tmp);
+  }
+  if (failures.length > 0) throw new Error(failures.join("\n\n"));
+});
+
+// #2995: a jump's offset is a signed 24-bit field, so a jump over 2^23 = 8,388,608 instructions or more read back
+// as one the other way, and a program that skipped a block that large never finished. The compiler now writes such
+// a jump as hops between islands of jumps it places every 2^22 instructions (LayOutIslands in Goccia.Compiler).
+// Each program below skips, runs or loops over one array literal of 4,195,000 elements (two instructions each, so
+// the jumps across it span just over 2^23) and prints what Node prints; a jump that reads back wrong loops, so each
+// run has a time limit. The 4,194,000-element program is the guard just below the boundary. The programs compile
+// about 8.4 million instructions each, at about 1.6 GB, so two run at a time.
+await section("Runner and Test262 Runner: a jump over 8,388,608 instructions or more reaches its target (#2995)...", async () => {
+  const tmp = makeTmp();
+  try {
+    const big = (n: number) => `[${Array(n).fill("1").join(",")}]`;
+    const N = 4_195_000;
+    type FarJumpCase = { name: string; binary: string; args?: string[]; stdin?: boolean; source: string; expected: string };
+    const cases: FarJumpCase[] = [
+      {
+        name: "jump-4194000.js",
+        binary: RUNNER,
+        source: `if (globalThis.neverSet) {\n  ${big(4_194_000)};\n}\nconsole.log("after the block");\n`,
+        expected: "after the block",
+      },
+      {
+        name: "jump-4195000.js",
+        binary: RUNNER,
+        source: `if (globalThis.neverSet) {\n  ${big(N)};\n}\nconsole.log("after the block");\n`,
+        expected: "after the block",
+      },
+      {
+        // the issue's function form, the block skipped and then run (past the islands it holds)
+        name: "function-4195000.js",
+        binary: RUNNER,
+        source: `const f = (k) => { if (k) { return ${big(N)}.length; } return -1; };\nconsole.log(f(0), f(1));\n`,
+        expected: "-1 4195000",
+      },
+      {
+        // a loop's back edge over the block, a break and a continue across it
+        name: "loop.js",
+        binary: RUNNER,
+        source: [
+          "const log = [];",
+          "for (const r of [1, 2, 3, 4]) {",
+          "  if (r === 1) continue;",
+          "  if (r === 4) break;",
+          `  ${big(N)};`,
+          "  log.push(r);",
+          "  if (r === 2) continue;",
+          '  log.push("after " + r);',
+          "}",
+          'console.log(log.join(","));',
+          "",
+        ].join("\n"),
+        expected: "2,3,after 3",
+      },
+      {
+        // a conditional jump backward over the block
+        name: "do-while.js",
+        binary: RUNNER,
+        args: ["--compat-while-loops"],
+        source: ["let i = 0;", "const log = [];", "do {", `  ${big(N)};`, "  i++;", "  log.push(i);", "} while (i < 2);",
+          'console.log(log.join(","));', ""].join("\n"),
+        expected: "1,2",
+      },
+      {
+        // a switch's case tests to a case past the block, and a try whose catch is past it, finally on every path
+        name: "try-switch.js",
+        binary: RUNNER,
+        source: [
+          "const log = [];",
+          "const f = (k) => {",
+          "  try {",
+          "    switch (k) {",
+          '      case 1: return "returned";',
+          '      case 2: throw new Error("thrown before");',
+          `      case 3: ${big(N)}; throw new Error("thrown after");`,
+          '      case 4: return "far case";',
+          "    }",
+          '    return "fell through";',
+          "  } catch (e) {",
+          '    return "caught " + e.message;',
+          "  } finally {",
+          '    log.push("finally " + k);',
+          "  }",
+          "};",
+          'console.log([1, 2, 3, 4, 5].map(f).join(","));',
+          'console.log(log.join(","));',
+          "",
+        ].join("\n"),
+        expected: "returned,caught thrown before,caught thrown after,far case,fell through\n" +
+          "finally 1,finally 2,finally 3,finally 4,finally 5",
+      },
+      {
+        // a generator suspended and resumed on both sides of the block
+        name: "generator.js",
+        binary: RUNNER,
+        source: [
+          "const o = {",
+          "  *g(k) {",
+          '    yield "start";',
+          "    for (const r of [1, 2]) {",
+          `      if (k) { ${big(N)}; }`,
+          '      yield "r" + r;',
+          "    }",
+          '    yield "end";',
+          "  },",
+          "};",
+          'console.log([...o.g(0)].join(","), [...o.g(1)].join(","));',
+          "",
+        ].join("\n"),
+        expected: "start,r1,r2,end start,r1,r2,end",
+      },
+      {
+        // the inner jump spans 8,388,606 instructions, which fits; the islands the outer jump needs stand inside its
+        // span and make it too long, so it goes through islands too. It must land on the statement after the inner
+        // block, not where the outer jump lands: the count shows that statement ran
+        name: "near-limit.js",
+        binary: RUNNER,
+        source: [
+          "let after = 0;",
+          "const f = (k, j) => {",
+          "  if (k) {",
+          `    if (j) { ${big(4_194_302)}; }`,
+          `    ${big(1000)};`,
+          "    after++;",
+          "  }",
+          '  return "done" + after;',
+          "};",
+          "console.log(f(0, 0), f(1, 0), f(1, 1));",
+          "",
+        ].join("\n"),
+        expected: "done0 done1 done2",
+      },
+      {
+        // a direct eval call whose opEvalHint is the 4,194,304th instruction (the leading hole is one instruction,
+        // each element two, after a 17-instruction start): the islands stand after the call, which must follow the
+        // hint, so the eval stays direct and reads k
+        name: "direct-eval.js",
+        binary: TEST262RUNNER,
+        args: ["--eval-host"],
+        stdin: true,
+        source: [
+          "const f = (k) => {",
+          "  if (k) {",
+          `    [, ${big(2_097_143).slice(1)};`,
+          '    const r = eval("k");',
+          `    ${big(2_100_000)};`,
+          "    return r;",
+          "  }",
+          "  return 0;",
+          "};",
+          'print(f(0) + " " + f(5));',
+          "",
+        ].join("\n"),
+        expected: "0 5",
+      },
+    ];
+    const failures: string[] = [];
+    const runCase = async (c: FarJumpCase) => {
+      const path = join(tmp, c.name);
+      writeFileSync(path, c.source);
+      const started = performance.now();
+      const command = [resolve(c.binary), ...(c.args ?? []), ...(c.stdin ? [] : [path])];
+      const proc = Bun.spawn(command, {
+        stdin: c.stdin ? Bun.file(path) : "ignore",
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      let timedOut = false;
+      const timer = setTimeout(() => { timedOut = true; proc.kill(); }, 60_000);
+      try {
+        const [exitCode, stdout, stderr] = await Promise.all([
+          proc.exited,
+          new Response(proc.stdout).text(),
+          new Response(proc.stderr).text(),
+        ]);
+        recordSpawned(command, proc, stdout, stderr);
+        const lines = normalizeLineEndings(stdout).split("\n")
+          .filter((l) => !l.startsWith("Running script") && !l.trimStart().startsWith("Lex:") && l !== "");
+        const seconds = ((performance.now() - started) / 1000).toFixed(1);
+        if (timedOut)
+          failures.push(`${c.name} did not finish within 60 s (a jump that reads back wrong loops), printed:\n${lines.join("\n")}`);
+        else if (exitCode !== 0 || lines.join("\n") !== c.expected)
+          failures.push(`${c.name} should print ${JSON.stringify(c.expected)}, got (exit ${exitCode}, ${seconds} s):\n` +
+            `${lines.join("\n")}\n${stderr.slice(0, 2000)}`);
+      } finally {
+        clearTimeout(timer);
+        rmSync(path, { force: true });
+      }
+    };
+    // two at a time, in order
+    for (let i = 0; i < cases.length; i += 2) await Promise.all(cases.slice(i, i + 2).map(runCase));
+    if (failures.length > 0) throw new Error(failures.join("\n\n"));
+  } finally {
     clean(tmp);
   }
 });

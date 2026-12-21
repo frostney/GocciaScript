@@ -97,11 +97,16 @@ re-export's module path is a `StringLiteral` child of its declaration, after
 its specifiers (below), and each attribute of its `with` clause an
 `ImportAttribute` after the path, covering `type: "json"` with the key
 (`Identifier` or `StringLiteral`) and the value's `StringLiteral` as its
-children. A type-only import or re-export reports no `ImportAttribute`: it is
-erased without its `with` clause being read, and TypeScript rejects
-attributes there. An
-assertion wraps the expression it asserts and covers its type, so in
-`f(a as T)` the argument ends after `T`; the type is its second child.
+children. A type-only import or re-export reports no `ImportAttribute`: it
+loads no module for an attribute to apply to. An `import type` is erased
+without its `with` clause being read, a type-only re-export's clause is read
+for its shape alone ([Type Annotations](type-annotations.md#supported-syntax)),
+and TypeScript rejects every attribute there but one `resolution-mode` key. An
+assertion wraps the expression or assignment target it asserts and covers its
+type, so in `f(a as T)` the argument ends after `T`; the type is its second
+child. A loop or destructuring target keeps its assertions and its
+parentheses, with or without each other, as in `for (x as T of xs)`,
+`[(x as T)] = a` or `[(x) = 1] = a`.
 
 A node carries the flags its kind is laid out by, and no others:
 
@@ -123,10 +128,11 @@ A node carries the flags its kind is laid out by, and no others:
 Names and literal values stay out of the tree, as in the statement view: a
 rule slices them from `source`, so a string literal's quote character is
 `source[node.start]`. A `Parameter` covers its type annotation and default
-value; a class member covers its decorators and modifiers; a `Property`
-covers its key and value. A method's parameters and body are children of its
-`Property` or `MethodDefinition`, and a function declaration's of the
-declaration.
+value, and a rest parameter its `...`; a `SpreadElement` and a `RestElement`
+cover their `...` and argument; a class member covers its decorators and
+modifiers; a `Property` covers its key and value. A method's parameters and
+body are children of its `Property` or `MethodDefinition`, and a function
+declaration's of the declaration.
 
 A specifier covers the whole of `d`, `* as ns`, `b as bb` or `f as g`, a `type`
 modifier and a string-literal name included, so the text between the last one

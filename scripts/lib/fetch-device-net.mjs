@@ -19,6 +19,21 @@
 
 const PRIVATE_SCOPE = 'private';
 const MAX_PORT = 65535;
+const ALL_NET_METHODS = ['GET', 'HEAD', 'POST'];
+const NET_METHOD_SET = new Set(ALL_NET_METHODS);
+
+/** @param {string} text @returns {Set<string> | null} */
+function parseNetMethods(text) {
+  if (text === '') return null;
+  const parts = text.split('+');
+  const methods = new Set();
+  for (const part of parts) {
+    const upper = part.toUpperCase();
+    if (!NET_METHOD_SET.has(upper) || methods.has(upper)) return null;
+    methods.add(upper);
+  }
+  return methods.size > 0 ? methods : null;
+}
 
 /** @param {string} text @returns {number[] | null} */
 function parseIPv4(text) {
@@ -178,10 +193,10 @@ export function isPrivateAddress(address) {
 }
 
 /**
- * @typedef {{ kind: 'private' }
+ * @typedef {({ kind: 'private' }
  *   | { kind: 'cidr', address: Address, prefix: number, port: number }
  *   | { kind: 'address', address: Address, port: number }
- *   | { kind: 'host' | 'wildcard', host: string, port: number }} NetScope
+ *   | { kind: 'host' | 'wildcard', host: string, port: number }) & { methods?: Set<string> }} NetScope
  */
 
 /** @param {string} text */
@@ -196,9 +211,21 @@ const stripTrailingDot = (host) => (host.length > 1 && host.endsWith('.') ? host
 
 /** A stored net scope, or null for one that does not parse. @param {string} scope @returns {NetScope | null} */
 export function parseNetScope(scope) {
-  const text = scope.trim().toLowerCase();
-  if (text === '') return null;
-  if (text === PRIVATE_SCOPE) return { kind: 'private' };
+  const raw = scope.trim();
+  if (raw === '') return null;
+  /** @type {Set<string> | null} */
+  let methods = null;
+  let text = raw.toLowerCase();
+  const space = raw.indexOf(' ');
+  if (space >= 0) {
+    methods = parseNetMethods(raw.slice(0, space));
+    if (!methods) return null;
+    text = raw.slice(space + 1).trimStart().toLowerCase();
+    if (text === '') return null;
+  }
+  /** @template {object} T @param {T} parsed @returns {T & { methods?: Set<string> }} */
+  const withMethods = (parsed) => (methods ? { ...parsed, methods } : parsed);
+  if (text === PRIVATE_SCOPE) return withMethods({ kind: 'private' });
   if (text.includes('/')) {
     const slash = text.indexOf('/');
     let address = parseRawIPAddress(text.slice(0, slash));
@@ -210,7 +237,7 @@ export function parseNetScope(scope) {
       address = embeddedIPv4(address, 12);
       prefix -= 96;
     }
-    return { kind: 'cidr', address, prefix, port: 0 };
+    return withMethods({ kind: 'cidr', address, prefix, port: 0 });
   }
   let host = text;
   let port = 0;
@@ -235,10 +262,10 @@ export function parseNetScope(scope) {
   if (wildcard) host = host.slice(2);
   if (!wildcard) {
     const address = parseIPAddress(stripTrailingDot(host));
-    if (address) return { kind: 'address', address, port };
+    if (address) return withMethods({ kind: 'address', address, port });
   }
-  if (host.includes(':')) return null;
-  return { kind: wildcard ? 'wildcard' : 'host', host: stripTrailingDot(host), port };
+  if (host.includes(':') || /\s/.test(host)) return null;
+  return withMethods({ kind: wildcard ? 'wildcard' : 'host', host: stripTrailingDot(host), port });
 }
 
 /** @param {NetScope} scope @param {Address} address @param {boolean} forDeny */
@@ -252,8 +279,21 @@ function coversAddress(scope, address, forDeny) {
 }
 
 /**
- * @typedef {{ host: string, hostAddress: Address | null, port: number, address: Address | null }} NetRequest
+ * @typedef {{ host: string, hostAddress: Address | null, port: number, method: string, address: Address | null }} NetRequest
  */
+
+/** @param {NetScope} scope @param {string} method */
+function allowMethodMatches(scope, method) {
+  if (!scope.methods || method === '') return true;
+  return scope.methods.has(method);
+}
+
+/** @param {NetScope} scope @param {string} method */
+function denyMethodMatches(scope, method) {
+  if (!scope.methods) return true;
+  if (method === '') return scope.methods.size === ALL_NET_METHODS.length;
+  return scope.methods.has(method);
+}
 
 /** @param {NetScope} scope @param {NetRequest} request @param {boolean} forDeny */
 function matchesHost(scope, request, forDeny) {
@@ -275,6 +315,7 @@ function layerDenies(layer, request) {
     // a deny this port cannot read denies everything: failing open would let a
     // hop through that the engine refuses
     if (!scope) return true;
+    if (!denyMethodMatches(scope, request.method)) continue;
     if (scope.kind === 'private') {
       if (request.address && isPrivateAddress(request.address)) return true;
     } else if (matchesHost(scope, request, true)) {
@@ -294,7 +335,7 @@ function layerAllows(layer, request, addressIsPrivate) {
   let namesAddress = false;
   for (const text of layer.allow) {
     const scope = parseNetScope(text);
-    if (!scope) continue;
+    if (!scope || !allowMethodMatches(scope, request.method)) continue;
     if (scope.kind === 'private') {
       hasPrivate = true;
       continue;
@@ -317,9 +358,10 @@ function layerAllows(layer, request, addressIsPrivate) {
  * @param {string} host
  * @param {number} port
  * @param {string} [resolvedAddress]
+ * @param {string} [method]
  * @returns {'allowed' | 'denied' | 'notAllowed' | 'privateNotNamed'}
  */
-export function netVerdict(layers, host, port, resolvedAddress) {
+export function netVerdict(layers, host, port, resolvedAddress, method) {
   let name = host.trim().toLowerCase();
   if (name.length >= 2 && name.startsWith('[') && name.endsWith(']')) name = name.slice(1, -1);
   name = stripTrailingDot(name);
@@ -331,8 +373,9 @@ export function netVerdict(layers, host, port, resolvedAddress) {
     // an address that does not parse is refused, not classified
     if (!address) return 'notAllowed';
   }
+  const normalizedMethod = method ? method.trim().toUpperCase() : '';
   /** @type {NetRequest} */
-  const request = { host: name, hostAddress, port, address };
+  const request = { host: name, hostAddress, port, method: normalizedMethod, address };
   if (layers.some((layer) => layerDenies(layer, request))) return 'denied';
   const isPrivate = address !== null && isPrivateAddress(address);
   for (const layer of layers) {

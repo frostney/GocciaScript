@@ -43,7 +43,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@6e4934603e875a33f18411966f601a89c1770c04 # main at fpc-toolchain#42, ahead of v1
+        uses: frostney/fpc-toolchain@615e0f1dade0e24941271a1f57115b6b2caad5e2 # tag 3.3.1-b14 (fpc-toolchain#48), ahead of v1
 
       - name: Build GocciaTestRunner
         run: ./build.pas --prod testrunner
@@ -52,6 +52,9 @@ jobs:
         run: ./fixtures/ffi/build.sh
 
       - name: Run all JavaScript tests, round-tripping what they observe through heap snapshots
+        # The interpreter: the steps below run the suite compiled.
+        env:
+          GOCCIA_JIT: "0"
         run: |
           status=0
           build/GocciaTestRunner -P tests --heap-snapshots --silent --no-progress \
@@ -65,12 +68,43 @@ jobs:
           exit "$status"
 
       - name: Run all JavaScript tests with the JIT and its optimizing tier
-        # A per-file timeout keeps the JIT off (compiled code does not poll a deadline, JitBlockedNow), so the step
-        # above tests the interpreter. No per-file timeout, and one worker (only the worker thread that holds the JIT
-        # runs compiled code), let every file's hot code reach the baseline JIT and the optimizing tier (#2465); this
-        # step's own timeout ends a run that hangs, and the progress lines name the file it was in.
+        # One worker (only the worker thread that holds the JIT runs compiled code) lets every file's hot code reach
+        # the baseline JIT and the optimizing tier (#2465); this step's own timeout ends a run that hangs, and the
+        # progress lines name the file it was in.
         timeout-minutes: 30
         run: build/GocciaTestRunner -P tests --jobs=1 --timeout=0 --silent --output=engine-jit-test-results.json
+
+      - name: Run all JavaScript tests compiled under an instruction count
+        # Every template compiled on its first entry, its instructions charged block by block (ADR 0276); an
+        # instruction budget keeps the optimizing tier out.
+        timeout-minutes: 30
+        env:
+          GOCCIA_JIT_HOT: "1"
+        run: |
+          build/GocciaTestRunner -P tests --jobs=1 --timeout=0 --max-instructions=10000000000000 --silent \
+            --output=engine-jit-counted-test-results.json
+
+      - name: Run all JavaScript tests on engines cloned from an engine image, on every worker and with the JIT
+        # GOCCIA_CLONE=1 makes every engine a clone of one image of a bare engine (Goccia.Clone, ADR 0274), captured
+        # at the first engine; the runner refuses to start an engine if the image is refused. The first run has a
+        # worker per core (clones made side by side, the interpreter); the second has one worker and no per-file
+        # timeout, so compiled code runs in clones as in the step above. Each must say how many engines it cloned.
+        timeout-minutes: 30
+        # Each run's standard error goes to its own log, printed when the run fails and uploaded below.
+        run: |
+          for run in "engine-clone|--output=engine-clone-test-results.json" \
+            "engine-clone-jit|--jobs=1 --timeout=0 --output=engine-clone-jit-test-results.json"; do
+            name=${run%%|*}
+            args=${run#*|}
+            status=0
+            # shellcheck disable=SC2086 # args holds several options
+            GOCCIA_CLONE=1 build/GocciaTestRunner -P tests --silent --no-progress $args 2> "$name.log" || status=$?
+            if [ "$status" -ne 0 ] || ! grep -E '^GOCCIA_CLONE: [1-9][0-9]* engine\(s\) cloned$' "$name.log"; then
+              echo "::error::$name: the runner exited $status or cloned no engine; its standard error follows"
+              tail -n 200 "$name.log"
+              exit 1
+            fi
+          done
 
       - name: Upload results
         if: always()
@@ -83,6 +117,11 @@ jobs:
             engine-test-results.json
             engine-heap-snapshots.log
             engine-jit-test-results.json
+            engine-jit-counted-test-results.json
+            engine-clone-test-results.json
+            engine-clone-jit-test-results.json
+            engine-clone.log
+            engine-clone-jit.log
 
   test262:
     # Two runs side by side, each on its own runner: the JIT at its default threshold, and at 1
@@ -110,7 +149,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@6e4934603e875a33f18411966f601a89c1770c04 # main at fpc-toolchain#42, ahead of v1
+        uses: frostney/fpc-toolchain@615e0f1dade0e24941271a1f57115b6b2caad5e2 # tag 3.3.1-b14 (fpc-toolchain#48), ahead of v1
 
       - name: Build GocciaTest262Runner
         run: ./build.pas --prod test262runner
@@ -166,7 +205,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@6e4934603e875a33f18411966f601a89c1770c04 # main at fpc-toolchain#42, ahead of v1
+        uses: frostney/fpc-toolchain@615e0f1dade0e24941271a1f57115b6b2caad5e2 # tag 3.3.1-b14 (fpc-toolchain#48), ahead of v1
 
       - name: Build the engine, GocciaRunner, GocciaBundler and GocciaFuzzHarness
         run: ./build.pas --prod engine runner bundler fuzzharness
@@ -196,8 +235,26 @@ jobs:
       - name: Execution limits
         run: bash scripts/engine/limits-test.sh build/engine/goccia
 
+      - name: Compiled code keeps a run's instruction count, deadline, abort handle and frame limit, on built and cloned engines
+        # it links against the runner's units, as an embedder's sandbox does
+        run: |
+          fixture=$(mktemp -d build/jit-limits.XXXXXX)
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/runner -FU"$fixture" \
+            -o"$fixture/jit-limits-test" scripts/engine/jit-limits-test.pas
+          timeout 900 python3 scripts/engine/jit-limits-test.py "$fixture/jit-limits-test" scripts/engine/jit-limits
+
+      - name: The sandbox host's root run compiles on its own thread and its nested runs do not
+        run: |
+          fixture=$(mktemp -d build/sandbox-host-jit.XXXXXX)
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/runner -FU"$fixture" \
+            -o"$fixture/sandbox-host-jit-test" scripts/engine/sandbox-host-jit-test.pas
+          timeout 60 "$fixture/sandbox-host-jit-test"
+
       - name: HTML-like comments only under compat-annex-b
         run: bash scripts/engine/html-like-comments-test.sh build/engine/goccia
+
+      - name: Engine binary command-line options
+        run: bash scripts/engine/cli-options-test.sh build/engine/goccia
 
       - name: Goccia.build.gcStress follows --gc-stress and --gc-verify
         # The tests that build large heaps read the flag to shrink under the GC-stress sweep (ADR 0241); were it false
@@ -244,6 +301,17 @@ jobs:
               GOCCIA_NURSERY_KB=$kb build/engine/goccia --gc-verify scripts/engine/regress/$f.js
               GOCCIA_JIT_HOT=1 GOCCIA_NURSERY_KB=$kb build/engine/goccia --gc-verify scripts/engine/regress/$f.js
             done
+          done
+
+      - name: NativeError constructors inherit Error and Error.prototype.toString roots name under small nurseries
+        # ErrorType compared its unrooted Parent parameter to ErrorProto after allocating, skipping SetProto when
+        # ErrorProto moved mid-call (RangeError at 16 KB, AggregateError at 17 KB, a ShadowRealm's AggregateError at 32 KB;
+        # #2738), and ErrProto_ToString held the coerced name string unrooted across message.toString(). At 16, 17 and
+        # 32 KB the constructor check fails first, so 64 KB is the size that reaches the toString half.
+        run: |
+          for kb in 16 17 32 64; do
+            echo "nursery: $kb KB"
+            GOCCIA_NURSERY_KB=$kb build/engine/goccia --gc-verify scripts/engine/regress/error-ctor-proto-moves.js
           done
 
       - name: A deopt from an optimized loop's ToInt32 resumes at its instruction
@@ -348,6 +416,12 @@ jobs:
           python3 scripts/engine/check-jit-publication.py build/jit-permissions-opt/trace.* \
             --jitmap build/jit-permissions-opt/jitmap
 
+      - name: The JIT skips setup and compiles hot application code
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/runner \
+            -obuild/jit-setup-test scripts/engine/jit-setup-test.pas
+          timeout 30 bash scripts/engine/jit-setup-test.sh
+
       - name: A thread that does not hold the JIT never enters it
         env:
           GOCCIA_JIT: "1"
@@ -374,11 +448,48 @@ jobs:
             -obuild/native-work-hook-test scripts/engine/native-work-hook-test.pas
           timeout 30 build/native-work-hook-test
 
+      - name: A compile stops at its deadline by the clock, with the timer thread held back
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+            -obuild/compile-deadline-clock-test scripts/engine/compile-deadline-clock-test.pas
+          timeout 120 build/compile-deadline-clock-test
+
+      - name: The end of a test's own deadline leaves no timer fire behind, loses none of the file's, and keeps a waiting memory refusal
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+            -obuild/test-deadline-end-test scripts/engine/test-deadline-end-test.pas
+          timeout 120 build/test-deadline-end-test
+          # the same ends of a deadline with the compiler on, which keeps the deadline too: it compiles a function
+          # on its first entry (ADR 0276)
+          if [ "$RUNNER_OS" = Linux ] && [ "$(uname -m)" = x86_64 ]; then
+            GOCCIA_JIT=1 GOCCIA_JIT_HOT=1 timeout 120 build/test-deadline-end-test
+          fi
+
+      - name: A stop published while the engine's thread raises its frame bound is noticed by the next call
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+            -obuild/frame-bound-stop-test scripts/engine/frame-bound-stop-test.pas
+          timeout 120 build/frame-bound-stop-test
+          # compiled calls check the same frame bound: every function compiled on its first entry (ADR 0276)
+          if [ "$RUNNER_OS" = Linux ] && [ "$(uname -m)" = x86_64 ]; then
+            GOCCIA_JIT=1 GOCCIA_JIT_HOT=1 timeout 120 build/frame-bound-stop-test
+          fi
+
+      - name: A timeout reports the file's limit after tests and describe callbacks that ran under deadlines of their own
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+            -obuild/timeout-message-test scripts/engine/timeout-message-test.pas
+          timeout 120 build/timeout-message-test
+
       - name: Host threads can abort a run without affecting the next run
         run: |
           fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
             -obuild/host-run-abort-test scripts/engine/host-run-abort-test.pas
           python3 scripts/engine/host-run-abort-test.py build/host-run-abort-test
+          # compiled code stops at the same checkpoints: every function compiled on its first entry (ADR 0276)
+          if [ "$RUNNER_OS" = Linux ] && [ "$(uname -m)" = x86_64 ]; then
+            GOCCIA_JIT=1 GOCCIA_JIT_HOT=1 python3 scripts/engine/host-run-abort-test.py build/host-run-abort-test
+          fi
 
       - name: Aborted runs discard queued work on a reused engine
         run: bash scripts/engine/aborted-run-test.sh
@@ -415,6 +526,85 @@ jobs:
           fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
             -obuild/map-set-iter-first-collection-test scripts/engine/map-set-iter-first-collection-test.pas
           timeout 60 build/map-set-iter-first-collection-test
+
+      - name: Engines cloned from an engine image run as built engines do, on fresh and reused threads, with the JIT and under GCStress
+        # scripts/engine/engine-image-test.pas: the main thread holds the JIT, so its clones must compile the hot
+        # function as its built engines do; a build that leaves a global pointing at its memory must be refused
+        # (it serves a module through the sandbox's resolver, so it links against the runner's units)
+        run: |
+          fixture=$(mktemp -d build/engine-image.XXXXXX)
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/runner -FU"$fixture" \
+            -o"$fixture/engine-image-test" scripts/engine/engine-image-test.pas
+          out=$(timeout 300 "$fixture/engine-image-test")
+          printf '%s\n' "$out"
+          grep -q '^main thread (GCStress False): .* compiled$' <<< "$out"
+          grep -q '^main thread (GCStress True): .* compiled$' <<< "$out"
+
+      - name: An engine image is refused over a memory manager installed after start-up, and engines are built
+        # scripts/engine/engine-image-manager-test.pas: the wrappers forward to the manager taken at start-up, which
+        # threads read with no barrier, so a later manager is never wrapped
+        run: |
+          fixture=$(mktemp -d build/engine-image-manager.XXXXXX)
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/runner -FU"$fixture" \
+            -o"$fixture/engine-image-manager-test" scripts/engine/engine-image-manager-test.pas
+          timeout 60 "$fixture/engine-image-manager-test"
+
+      - name: An engine template gets an image in a program linked against the engine target's units too
+        # scripts/engine/engine-image-engine-units-test.pas (#2981): the steps above link the runner's units, where a
+        # regular expression's padding did not refuse the image
+        run: |
+          fixture=$(mktemp -d build/engine-image-engine-units.XXXXXX)
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine -FU"$fixture" \
+            -o"$fixture/engine-image-engine-units-test" scripts/engine/engine-image-engine-units-test.pas
+          timeout 120 "$fixture/engine-image-engine-units-test"
+
+      - name: Set-up leaves no intrinsic or host global young, and a local copy of each survives the first collection
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+            -obuild/intrinsics-tenured-test scripts/engine/intrinsics-tenured-test.pas
+          timeout 120 build/intrinsics-tenured-test
+
+      - name: Temporal, Intl, the host modules and the web platform set up on first use read as the eager engine's, in every profile and with the JIT
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+            -obuild/lazy-setup-test scripts/engine/lazy-setup-test.pas
+          timeout 300 build/lazy-setup-test
+          GOCCIA_JIT_HOT=8 timeout 300 build/lazy-setup-test
+
+      - name: An embedder holds a deferred global before any script runs without building it, and gets the realm's own value
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+            -obuild/lazy-hold-test scripts/engine/lazy-hold-test.pas
+          timeout 120 build/lazy-hold-test
+
+      - name: Temporal and Intl of a realm that has not set them up yet are its own to another realm
+        # $262.js gives the script $262.createRealm; the last line before goccia's outcome line is the result. With
+        # deferred set-up and without.
+        run: |
+          script=scripts/engine/test262-host/lazy-setup-realms.js
+          for lazy in 1 0; do
+            out=$(GOCCIA_LAZY_SETUP=$lazy build/engine/goccia --test262 --harness '$262.js' "$script" 2>&1) || true
+            printf '%s\n' "$out"
+            test "$(printf '%s\n' "$out" | grep -v $'^\x1e' | tail -1)" = ok
+          done
+
+      - name: A fetch POST holds its body once more while the request starts, for every kind of body
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+            -obuild/fetch-body-copies-test scripts/engine/fetch-body-copies-test.pas
+          timeout 120 build/fetch-body-copies-test
+
+      - name: Constructing a class with fields survives a single collection at each of its allocations
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+            -obuild/new-field-init-collection-test scripts/engine/new-field-init-collection-test.pas
+          timeout 120 build/new-field-init-collection-test
+
+      - name: Proxy getOwnPropertyDescriptor survives a single collection at each of its allocations
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+            -obuild/proxy-get-own-property-collection-test scripts/engine/proxy-get-own-property-collection-test.pas
+          timeout 120 build/proxy-get-own-property-collection-test
 
       - name: An embedder keeps compiled modules and a hit runs as a compile from source does
         run: |
@@ -483,6 +673,13 @@ jobs:
           fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/runner -FU"$fixture" \
             -o"$fixture/sandbox-host-aborts-test" scripts/engine/sandbox-host-aborts-test.pas
           timeout 60 "$fixture/sandbox-host-aborts-test"
+
+      - name: Sandbox runs and their nested runs start as clones of an engine template and print what built engines print
+        run: |
+          fixture=$(mktemp -d build/sandbox-host-template.XXXXXX)
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/runner -FU"$fixture" \
+            -o"$fixture/sandbox-host-template-test" scripts/engine/sandbox-host-template-test.pas
+          timeout 120 "$fixture/sandbox-host-template-test"
 
       - name: Source and artifacts report the failing declaration's location
         run: |
@@ -557,7 +754,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@6e4934603e875a33f18411966f601a89c1770c04 # main at fpc-toolchain#42, ahead of v1
+        uses: frostney/fpc-toolchain@615e0f1dade0e24941271a1f57115b6b2caad5e2 # tag 3.3.1-b14 (fpc-toolchain#48), ahead of v1
         with:
           targets: ${{ matrix.target }}
 
@@ -602,7 +799,7 @@ jobs:
           ./build.pas --prod testrunner
 
       # For the heap-verification step of the JavaScript suite job below:
-      # GocciaTestRunner does not read GOCCIA_NURSERY_KB, the engine does.
+      # it runs with --gc-verify, which only the goccia host takes.
       - name: Build the engine (i386-win32)
         if: matrix.target == 'i386-win32'
         env:
@@ -692,16 +889,27 @@ jobs:
         if: matrix.target == 'x86_64-win64'
         run: gcc -shared -o fixtures/ffi/libfixture.dll fixtures/ffi/fixture.c
 
-      - name: Realm setup and dead registers under a 16 KB nursery with heap verification (i386-win32)
+      - name: Regress scripts under a 16 KB nursery with heap verification (i386-win32)
         # Linux's GC stress runs never see what i386 does differently, such as the order it evaluates a call's
         # arguments in: a root read before an allocating argument went stale there (#2311).
         if: matrix.target == 'i386-win32'
         env:
           GOCCIA_NURSERY_KB: "16"
         run: |
-          build/engine/goccia.exe --gc-verify --unsafe-shadowrealm scripts/engine/regress/realm-setup-moves.js
+          build/engine/goccia.exe --gc-verify scripts/engine/regress/realm-setup-moves.js
           build/engine/goccia.exe --gc-verify scripts/engine/regress/return-dead-registers.js
           build/engine/goccia.exe --gc-verify scripts/engine/regress/callee-dead-registers.js
+          build/engine/goccia.exe --gc-verify scripts/engine/regress/error-ctor-proto-moves.js
+          build/engine/goccia.exe --gc-stress --gc-verify scripts/engine/regress/typed-array-reduce-gc.js
+
+      - name: Realm setup under a 4 KB nursery (i386-win32)
+        # A 16 KB nursery never collected while InitPromise's DefineOwn call read its young target before an allocating
+        # argument; a 4 KB one does, and the stale target faulted (#2662). --gc-stress cannot stand in for it: it promotes
+        # every object at once, so the target is never young at that call.
+        if: matrix.target == 'i386-win32'
+        env:
+          GOCCIA_NURSERY_KB: "4"
+        run: build/engine/goccia.exe scripts/engine/regress/realm-setup-moves.js
 
       - name: A ShadowRealm file, then an ordinary file, in one process
         # A ShadowRealm sets the process-wide MultiRealmAny, so each later file's thread calls natives through

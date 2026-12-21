@@ -11,6 +11,7 @@ from pathlib import Path
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 
 REPO = Path(__file__).resolve().parents[1]
@@ -39,6 +40,8 @@ with tempfile.TemporaryDirectory(prefix="goccia-build-check-") as directory:
         "import json, os, pathlib, subprocess, sys, time\n" +
         "if sys.argv[1:] == ['-iV'] and os.environ.get('GOCCIA_BUILD_CHECK_FPC_VERSION'):\n" +
         "    print(os.environ['GOCCIA_BUILD_CHECK_FPC_VERSION']); sys.exit(0)\n" +
+        "if '-Pwasm32' in sys.argv[1:] and '-iTP' in sys.argv[1:]:\n" +
+        "    print('wasm32 wasip1'); sys.exit(0)\n" +
         f"if any(a.startswith('-i') for a in sys.argv[1:]): os.execv({FPC!r}, [{FPC!r}] + sys.argv[1:])\n" +
         f"trace = pathlib.Path({str(root / 'trace')!r}) / str(os.getpid())\n" +
         "start = time.monotonic()\n" +
@@ -190,10 +193,106 @@ with tempfile.TemporaryDirectory(prefix="goccia-build-check-") as directory:
     output = run("tests", "--test=Alpha", success=False)
     assert len(traces()) == 2 and output.count("retrying once") == 1
     # Running is optional, and a test failure is a build-tool failure.
-    (root / "source/shared/Alpha.Test.pas").write_text("program Bad; begin Halt(7); end.\n")
+    # Its stderr reaches the log, so the cause shows.
+    (root / "source/shared/Alpha.Test.pas").write_text(
+        "program Bad; begin WriteLn(StdErr, 'alpha wrote this to stderr'); Halt(7); end.\n")
     run("tests", "--test=Alpha")
     output = run("tests", "--test=Alpha", "--run-tests", success=False)
-    assert "Test program failed:" in output
+    assert "Test program failed:" in output and "alpha wrote this to stderr" in output, output
+    # Each program runs with an empty temp folder of its own, which goes after
+    # it; one that leaves anything there fails, and the output names it.
+    outer_temp = root / "outer-temp"
+    outer_temp.mkdir()
+    saved_env = dict(env)
+    env.update(TEMP=str(outer_temp), TMP=str(outer_temp), TMPDIR=str(outer_temp))
+    (root / "source/shared/Alpha.Test.pas").write_text(
+        "program Clean; uses SysUtils; var D: string; begin "
+        "D := GetTempDir(False) + 'made'; CreateDir(D); WriteLn('temp ', D); RemoveDir(D); end.\n")
+    output = run("tests", "--test=Alpha", "--run-tests")
+    assert f"temp {outer_temp}{os.sep}goccia-ut-" in output, output
+    assert not list(outer_temp.iterdir()), list(outer_temp.iterdir())
+    (root / "source/shared/Alpha.Test.pas").write_text(
+        "program Leaves; uses SysUtils; begin "
+        "CreateDir(GetTempDir(False) + 'left-behind'); end.\n")
+    output = run("tests", "--test=Alpha", "--run-tests", success=False)
+    assert "left this in its temp folder: left-behind" in output, output
+    assert "Test program failed:" in output and "Alpha.Test.pas" in output, output
+    assert not list(outer_temp.iterdir()), list(outer_temp.iterdir())
+
+    # scripts/run-unit-tests.sh, which CI runs, makes the same check on the
+    # folder the program was given: the entry is found there, not in the temp
+    # folder the script itself was started with.
+    def run_script(success):
+        result = subprocess.run(["bash", str(REPO / "scripts/run-unit-tests.sh"), "build/Alpha.Test"],
+                                cwd=root, env=env, capture_output=True, text=True, timeout=60)
+        output = result.stdout + result.stderr
+        assert (result.returncode == 0) == success, (result.returncode, output)
+        assert not list(outer_temp.iterdir()), list(outer_temp.iterdir())
+        return output
+
+    output = run_script(success=False)
+    assert "build/Alpha.Test left 1 entries in its temp folder: ./left-behind" in output, output
+    assert "1 unit test programs run; 0 failed; 1 left something in the temp folder" in output, output
+    # A link whose target is gone is left behind as well: a listing that
+    # reads each entry through its link would leave it out.
+    (root / "source/shared/Alpha.Test.pas").write_text(
+        "program LeavesLink; uses SysUtils, BaseUnix; var L: AnsiString; begin "
+        "L := GetTempDir(False) + 'dangling'; fpSymlink(PAnsiChar('gone'), PAnsiChar(L)); end.\n")
+    output = run("tests", "--test=Alpha", "--run-tests", success=False)
+    assert "left this in its temp folder: dangling" in output, output
+    assert not list(outer_temp.iterdir()), list(outer_temp.iterdir())
+    output = run_script(success=False)
+    assert "build/Alpha.Test left 1 entries in its temp folder: ./dangling" in output, output
+    # A program that removes the folder it was given, or takes its permissions
+    # away, leaves a folder that cannot be shown empty: both runners fail it.
+    (root / "source/shared/Alpha.Test.pas").write_text(
+        "program Removes; uses SysUtils; begin "
+        "RemoveDir(ExcludeTrailingPathDelimiter(GetTempDir(False))); end.\n")
+    output = run("tests", "--test=Alpha", "--run-tests", success=False)
+    assert "removed its temp folder or took its permissions away" in output, output
+    assert not list(outer_temp.iterdir()), list(outer_temp.iterdir())
+    output = run_script(success=False)
+    assert "build/Alpha.Test removed its temp folder or took its permissions away" in output, output
+    # (root lists a directory whatever its mode, so there this case has nothing to show)
+    if os.geteuid() != 0:
+        (root / "source/shared/Alpha.Test.pas").write_text(
+            "program Locks; uses SysUtils, BaseUnix; begin "
+            "fpChmod(ExcludeTrailingPathDelimiter(GetTempDir(False)), 0); end.\n")
+        output = run("tests", "--test=Alpha", "--run-tests", success=False)
+        assert "removed its temp folder or took its permissions away" in output, output
+        assert not list(outer_temp.iterdir()), list(outer_temp.iterdir())
+        output = run_script(success=False)
+        assert "build/Alpha.Test removed its temp folder or took its permissions away" in output, output
+    # A program that exits with a status other than 0 fails the script's run
+    # as well, with nothing left behind.
+    (root / "source/shared/Alpha.Test.pas").write_text("program Fails; begin Halt(3); end.\n")
+    run("tests", "--test=Alpha")
+    output = run_script(success=False)
+    assert "build/Alpha.Test exited with status 3" in output, output
+    assert "1 unit test programs run; 1 failed; 0 left something in the temp folder" in output, output
+    # The program gets the caller's whole environment, its last variable
+    # included, with all three temp variables naming its own folder (a child
+    # process that is not a Free Pascal program reads TMPDIR alone), and both
+    # runners pass a clean program.
+    env.pop("GOCCIA_BUILD_CHECK_LAST", None)
+    env["GOCCIA_BUILD_CHECK_LAST"] = "reached"
+    assert list(env)[-1] == "GOCCIA_BUILD_CHECK_LAST"
+    (root / "source/shared/Alpha.Test.pas").write_text(
+        "program Reads; uses SysUtils; begin "
+        "WriteLn('last variable ', GetEnvironmentVariable('GOCCIA_BUILD_CHECK_LAST')); "
+        "WriteLn('TEMP ', GetEnvironmentVariable('TEMP')); WriteLn('TMP ', GetEnvironmentVariable('TMP')); "
+        "WriteLn('TMPDIR ', GetEnvironmentVariable('TMPDIR')); "
+        "WriteLn('GOCCIA_UNIT_TEST_TEMP ', GetEnvironmentVariable('GOCCIA_UNIT_TEST_TEMP')); end.\n")
+    output = run("tests", "--test=Alpha", "--run-tests")
+    assert "last variable reached" in output, output
+    for name in ("TEMP", "TMP", "TMPDIR", "GOCCIA_UNIT_TEST_TEMP"):
+        assert f"{name} {outer_temp}{os.sep}goccia-ut-" in output, (name, output)
+    output = run_script(success=True)
+    for name in ("TEMP", "TMP", "TMPDIR", "GOCCIA_UNIT_TEST_TEMP"):
+        assert f"{name} {outer_temp}{os.sep}goccia-ut." in output, (name, output)
+    assert "1 unit test programs run; 0 failed; 0 left something in the temp folder" in output, output
+    env.clear()
+    env.update(saved_env)
 
     # A prelude is UTF-8 text: build.pas writes it as a Pascal constant that
     # holds its UTF-16 code units, which a delphiunicode program compiles to
@@ -235,6 +334,164 @@ with tempfile.TemporaryDirectory(prefix="goccia-build-check-") as directory:
     assert refusal in result.stderr and refusal not in result.stdout, (result.stdout, result.stderr)
     assert not traces()
     del env["GOCCIA_BUILD_CHECK_FPC_VERSION"]
+
+    # wasm32-wasip1 --prod builds validate GOCCIA_WASM_OPT up front, pass
+    # wasm-ld compaction flags (plus target_features only when wasm-opt runs),
+    # and clean up on wasm-opt failure without leaving an unoptimized artifact.
+    (prelude_dir / "url.js").write_bytes(b"void 0;\n")
+    (root / "source/app/GocciaRunner.dpr").write_text("program GocciaRunner; begin end.\n")
+    wasm_env = dict(env,
+                    GOCCIA_BUILD_CHECK_FPC_VERSION="3.3.1",
+                    FPC_TARGET_CPU="wasm32",
+                    FPC_TARGET_OS="wasip1")
+    # Fake cross-compile mode in the fpc wrapper when -Pwasm32 is passed:
+    # write a dummy output file instead of invoking real wasm32 cross-compile.
+    wasm_wrapper = root / "bin/fpc"
+    snap_args_file = root / "snapshot-args.json"
+    # the stub host leaves <goccia:sandbox> out of its snapshot while this file exists
+    no_entry_file = root / "no-sandbox-entry"
+    # Stub host binary: records its arguments and writes a snapshot (Goccia.Snapshot's magic number, then entries)
+    # that names <goccia:sandbox> under --sandbox.
+    stub_host = (f"#!{sys.executable}\n"
+        "import json, os, pathlib, struct, sys\n"
+        f"pathlib.Path({str(snap_args_file)!r}).write_text(json.dumps(sys.argv[1:]))\n"
+        "snap = struct.pack('<I', 0x33533247)\n"
+        f"if '--sandbox' in sys.argv[1:] and not pathlib.Path({str(no_entry_file)!r}).exists():\n"
+        "    name = '<goccia:sandbox>'\n"
+        "    snap += struct.pack('<i', len(name)) + name.encode('utf-16-le') + struct.pack('<Qi', 0, 0)\n"
+        "s = os.environ.get('GOCCIA_SNAPSHOT_OUT')\n"
+        "if s: pathlib.Path(s).write_bytes(snap)\n")
+    wasm_wrapper.write_text(f"#!{sys.executable}\n" +
+        "import json, os, pathlib, subprocess, sys, time\n" +
+        "if sys.argv[1:] == ['-iV'] and os.environ.get('GOCCIA_BUILD_CHECK_FPC_VERSION'):\n" +
+        "    print(os.environ['GOCCIA_BUILD_CHECK_FPC_VERSION']); sys.exit(0)\n" +
+        "if '-Pwasm32' in sys.argv[1:] and '-iTP' in sys.argv[1:]:\n" +
+        "    print('wasm32 wasip1'); sys.exit(0)\n" +
+        f"if any(a.startswith('-i') for a in sys.argv[1:]): os.execv({FPC!r}, [{FPC!r}] + sys.argv[1:])\n" +
+        f"trace = pathlib.Path({str(root / 'trace')!r}) / f'{{os.getpid()}}-{{time.monotonic_ns()}}'\n" +
+        "trace.write_text(json.dumps({'args': sys.argv[1:]}))\n" +
+        "if '-Pwasm32' in sys.argv[1:]:\n" +
+        "    out = next(a[2:] for a in sys.argv[1:] if a.startswith('-o'))\n" +
+        "    pathlib.Path(out).parent.mkdir(parents=True, exist_ok=True)\n" +
+        "    pathlib.Path(out).write_bytes(b'raw-wasm-bytes')\n" +
+        "    sys.exit(0)\n" +
+        "out = next((a[2:] for a in sys.argv[1:] if a.startswith('-o')), None)\n" +
+        "if out and 'build/engine/host/' in out:\n" +
+        "    p = pathlib.Path(out); p.parent.mkdir(parents=True, exist_ok=True)\n" +
+        f"    p.write_text({stub_host!r})\n" +
+        "    p.chmod(0o755); sys.exit(0)\n" +
+        f"sys.exit(subprocess.run([{FPC!r}] + sys.argv[1:]).returncode)\n")
+    wasm_wrapper.chmod(0o755)
+
+    def run_wasm(*args, extra_env=None, success=True):
+        run_env = dict(wasm_env, **(extra_env or {}))
+        result = subprocess.run([str(tool), *args], cwd=root, env=run_env,
+                                capture_output=True, text=True, timeout=60)
+        output = result.stdout + result.stderr
+        assert (result.returncode == 0) == success, (args, result.returncode, output)
+        return output
+
+    # 1. GOCCIA_WASM_OPT=1 with no wasm-opt on PATH fails before compiling.
+    clear_trace()
+    out = run_wasm("--prod", "runner",
+                   extra_env={"GOCCIA_WASM_OPT": "1", "PATH": str(root / "bin")},
+                   success=False)
+    assert "GOCCIA_WASM_OPT requires wasm-opt" in out and not traces(), out
+
+    # 2. Missing explicit path fails before compiling (does not search PATH).
+    clear_trace()
+    out = run_wasm("--prod", "runner",
+                   extra_env={"GOCCIA_WASM_OPT": str(root / "no/such/wasm-opt")},
+                   success=False)
+    assert "GOCCIA_WASM_OPT requires wasm-opt" in out and not traces(), out
+
+    # 3. GOCCIA_WASM_OPT=0 skips wasm-opt and omits target_features retention.
+    clear_trace()
+    out = run_wasm("--prod", "runner", extra_env={"GOCCIA_WASM_OPT": "0"})
+    snap_args = json.loads(snap_args_file.read_text())
+    assert "--sandbox" in snap_args, snap_args
+    wasm_args = [r["args"] for r in traces() if "-Pwasm32" in r["args"]][0]
+    assert "-k--compress-relocations" in wasm_args and "-k-O2" in wasm_args, wasm_args
+    assert "-k--keep-section=target_features" not in wasm_args, wasm_args
+    assert (root / "build/GocciaRunner").read_bytes() == b"raw-wasm-bytes"
+
+    # 3b. A runner snapshot that names no <goccia:sandbox> stops the build before the target is compiled (#2860).
+    clear_trace()
+    no_entry_file.touch()
+    out = run_wasm("--prod", "runner", extra_env={"GOCCIA_WASM_OPT": "0"}, success=False)
+    no_entry_file.unlink()
+    assert "holds no <goccia:sandbox> entry" in out, out
+    assert not [r for r in traces() if "-Pwasm32" in r["args"]], traces()
+
+    # 4. Working wasm-opt keeps target_features, runs with capped single-caller
+    #    inlining, and replaces the linked output cleanly.
+    opt_log = root / "wasm-opt-args.json"
+    stub_ok = root / "wasm-opt-ok"
+    stub_ok.write_text(f"#!{sys.executable}\nimport json, pathlib, sys\n"
+        f"pathlib.Path({str(opt_log)!r}).write_text(json.dumps(sys.argv[1:]))\n"
+        "o = sys.argv[sys.argv.index('-o') + 1]\n"
+        "pathlib.Path(o).write_bytes(b'opt-wasm')\n")
+    stub_ok.chmod(0o755)
+    clear_trace()
+    out = run_wasm("--prod", "runner", extra_env={"GOCCIA_WASM_OPT": str(stub_ok)})
+    wasm_args = [r["args"] for r in traces() if "-Pwasm32" in r["args"]][0]
+    assert "-k--keep-section=target_features" in wasm_args, wasm_args
+    opt_args = json.loads(opt_log.read_text())
+    assert "-O3" in opt_args and "--one-caller-inline-max-function-size=100" in opt_args, opt_args
+    assert "--strip-target-features" in opt_args, opt_args
+    assert (root / "build/GocciaRunner").read_bytes() == b"opt-wasm"
+    assert not (root / "build/GocciaRunner.wasm-opt.tmp").exists()
+
+    # 5. Failing wasm-opt deletes both temp and unoptimized output and prints
+    #    no stale-FPC hint even if wasm-opt reports "internal error".
+    stub_fail = root / "wasm-opt-fail"
+    stub_fail.write_text(f"#!{sys.executable}\nimport sys\n"
+        "print('internal error: synthetic failure', file=sys.stderr)\nsys.exit(1)\n")
+    stub_fail.chmod(0o755)
+    clear_trace()
+    out = run_wasm("--prod", "runner",
+                   extra_env={"GOCCIA_WASM_OPT": str(stub_fail)},
+                   success=False)
+    assert "wasm-opt failed for build/GocciaRunner" in out, out
+    assert "stale FPC build state" not in out, out
+    assert not (root / "build/GocciaRunner").exists()
+    assert not (root / "build/GocciaRunner.wasm-opt.tmp").exists()
+
+    # Several build.pas runs start at once in a checkout with no build/compiled yet, each into a unit directory of its
+    # own under parents none of them has made, as CI's two compiles of the applications do (#3035). SysUtils's
+    # ForceDirectories gave up at a parent another run made first, so the run's unit directory was never made and
+    # writing its compiler stamp stopped it with EFOpenError: 41 of 320 runs (40 rounds of 8) before the fix.
+    RACE_ROUNDS, RACE_RUNS = 10, 8
+    for race_round in range(RACE_ROUNDS):
+        race_root = root / f"race-{race_round}"
+        for folder in ("source/shared", "source/units", "source/app"):
+            (race_root / folder).mkdir(parents=True)
+        (race_root / "config.cfg").write_text("-FEbuild\n-FUbuild/compiled\n")
+        for run_index in range(RACE_RUNS):
+            (race_root / f"source/shared/Race{run_index}.Test.pas").write_text(
+                f"program Race{run_index}; begin end.\n")
+        launches = []
+        try:
+            for run_index in range(RACE_RUNS):
+                # its own process group, so cleanup also reaches the compiler it started
+                launches.append(subprocess.Popen(
+                    [str(tool), "tests", f"--test=Race{run_index}"], cwd=race_root, env=env,
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True))
+            outputs = [launch.communicate(timeout=120)[0] for launch in launches]
+        finally:
+            # a launch, wait or timeout that failed leaves no run writing into the fixture while it is removed
+            for launch in launches:
+                try:
+                    os.killpg(launch.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                launch.wait()
+        for run_index, (launch, output) in enumerate(zip(launches, outputs)):
+            assert launch.returncode == 0, (race_round, run_index, output)
+            assert (race_root / f"build/compiled/tests/source/shared/Race{run_index}.Test/compiler-identity.txt"
+                    ).exists(), (race_round, run_index, output)
+        shutil.rmtree(race_root)
+    clear_trace()
 
 # Two checkouts launch the real ./build.pas, shebang and all, at the same
 # moment. instantfpc caches a compiled script under its file name, so a cache

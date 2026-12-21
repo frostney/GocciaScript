@@ -26,6 +26,7 @@ uses
   SandboxHostInputs,
   SandboxVirtualFileSystem,
   ThreadLaunch,
+  UnicodeStringList,
 
   Goccia.Capabilities,
   Goccia.Embed,
@@ -72,6 +73,11 @@ type
   { Configures the engine ARun.Engine was just given (language profile,
     settings, audit, deterministic profile, console). }
   TGocciaSandboxEngineConfigurator = procedure(const ARun: TGocciaSandboxRun) of object;
+  { The engine template ARun's engine comes from (TGocciaEngineTemplate.NewEngine, ADR 0274), or nil for a built
+    engine. The template's settings are the engine's once OnConfigureEngine has run: timers hidden unless it exposes
+    them, and the run's deterministic profile; an engine whose settings end up otherwise is built after all. Called on
+    the run's thread; the embedder owns the template and frees it after every run. }
+  TGocciaSandboxEngineTemplateSource = function(const ARun: TGocciaSandboxRun): TGocciaEngineTemplate of object;
   { The error text of a run that failed with a script error. }
   TGocciaSandboxFailureFormatter = function(const ARun: TGocciaSandboxRun;
     const AResult: TGocciaRunResult): string of object;
@@ -84,12 +90,16 @@ type
     FMaxInstructions: Int64;
     FInspectDepth: Integer;
     FImportMapPath: string;
-    FAliases: TStringList;
+    { The --alias specs. Not a TStringList, which keeps each string as an
+      AnsiString and loses a lone surrogate. }
+    FAliases: TUnicodeStringList;
     FRootCapabilities: TGocciaCapabilities;
     FOnConfigureEngine: TGocciaSandboxEngineConfigurator;
+    FOnEngineTemplate: TGocciaSandboxEngineTemplateSource;
     FOnFormatFailure: TGocciaSandboxFailureFormatter;
     FPrintRootResult: Boolean;
     FDeterministic: Boolean;
+    FCompileRootRuns: Boolean;
     function ExecuteInContext(const AContext: TGocciaSandboxContext;
       const AEntryPath: string; const AParent: TGocciaSandboxRun): TGocciaSandboxRunResult;
     function ExecuteNested(const AContext: TGocciaSandboxContext;
@@ -131,13 +141,19 @@ type
       the default }
     property InspectDepth: Integer read FInspectDepth write FInspectDepth;
     property ImportMapPath: string read FImportMapPath write FImportMapPath;
-    property Aliases: TStringList read FAliases;
+    property Aliases: TUnicodeStringList read FAliases;
     property RootCapabilities: TGocciaCapabilities read FRootCapabilities
       write FRootCapabilities;
     { the deterministic profile (--deterministic) for every run }
     property Deterministic: Boolean read FDeterministic write FDeterministic;
+    { the root run's thread claims the JIT for its run (JitClaimThread), so its code runs compiled; a nested run's
+      thread never does, and a root run that finds the claim held runs interpreted. Default False: a host whose
+      own threads compile (JitTakeThread) keeps it off. Compiled code keeps every limit the interpreter keeps. }
+    property CompileRootRuns: Boolean read FCompileRootRuns write FCompileRootRuns;
     property OnConfigureEngine: TGocciaSandboxEngineConfigurator
       read FOnConfigureEngine write FOnConfigureEngine;
+    property OnEngineTemplate: TGocciaSandboxEngineTemplateSource
+      read FOnEngineTemplate write FOnEngineTemplate;
     property OnFormatFailure: TGocciaSandboxFailureFormatter
       read FOnFormatFailure write FOnFormatFailure;
     { the root run's completion value as --print shows it (ResultText) }
@@ -173,6 +189,7 @@ const
 
 threadvar
   { the run this thread is carrying out: a nested run's parent }
+  { thread-owned: set before the run's engine exists }
   CurrentRun: TGocciaSandboxRun;
 
 type
@@ -338,9 +355,12 @@ end;
 procedure TGocciaSandboxRunThread.Execute;
 var
   Resolver: TGocciaSandboxModuleResolver;
+  Template: TGocciaEngineTemplate;
   R: TGocciaRunResult;
   Message_: string;
+  OwnsJit: Boolean;
 begin
+  OwnsJit := False;
   { a fault anywhere in the thread's body, its teardown included, stops the process: escaping Execute it would
     end the thread silently in FatalException (ADR 0201) }
   try
@@ -352,6 +372,8 @@ begin
         without classifying }
       Result.FailureKind := sfkHostError;
       Resolver := nil;
+      { the JIT, before the engine is made (VMInit reads which thread compiles) }
+      OwnsJit := (Run.Parent = nil) and Host.CompileRootRuns and JitClaimThread;
       CurrentRun := Run;
       SetSandbox(Run.Context);
       try
@@ -359,7 +381,13 @@ begin
           Resolver := TGocciaSandboxModuleResolver.Create(Run.Context.Fs,
             SANDBOX_ROOT);
           Host.ConfigureResolver(Resolver);
-          Run.Engine := TGocciaEngine.Create;
+          Template := nil;
+          if Assigned(Host.OnEngineTemplate) then
+            Template := Host.OnEngineTemplate(Run);
+          if Template <> nil then
+            Run.Engine := Template.NewEngine
+          else
+            Run.Engine := TGocciaEngine.Create;
           Run.Engine.Resolver := Resolver;
           Run.Engine.Capabilities := Run.Capabilities;
           Run.Engine.Deterministic := Run.Deterministic;
@@ -501,6 +529,9 @@ begin
     finally
       { this thread's engine state: FPC does not finalize managed threadvars }
       RunThreadvarCleanupsOrAbort(Run.EntryPath);
+      { the JIT back once the engine is freed (JitEngineDone cleared its caches on this thread) }
+      if OwnsJit then
+        JitReleaseThread;
     end;
   except
     on E: Exception do
@@ -521,7 +552,7 @@ begin
   FContext := TGocciaSandboxContext.Create(AQuotaBytes, ANodeQuota, AClock);
   FContext.RunScriptCallback := ExecuteNested;
   FInputs := TSandboxHostInputs.Create(FContext.Fs);
-  FAliases := TStringList.Create;
+  FAliases := TUnicodeStringList.Create;
   FRootCapabilities := TGocciaCapabilities.None;
 end;
 

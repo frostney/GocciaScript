@@ -7,13 +7,14 @@ program GocciaFuzzHarness;
   each time on an engine of its own:
 
     [bytecode]  under the engine's limits (timeout, instruction budget,
-                frame limit, memory ceiling). Armed limits keep the JIT
-                off, so this run fuzzes the interpreter and the limits.
+                frame limit, memory ceiling), in the interpreter
+                (JitInterpretThread), so this run fuzzes the interpreter and
+                the limits.
     [jit]       with no engine limits, so the baseline JIT and the
                 optimizing tier compile what gets hot (GOCCIA_JIT_HOT lowers
                 the threshold). The memory ceiling still holds; a watchdog
                 thread ends the process with exit 0 at the deadline, since
-                JIT code does not poll the engine's timeout.
+                this run arms no engine timeout.
 
   Every limit, every uncaught JavaScript throw and every parse error is an
   outcome the engine models, and exits 0. Only what it does not model (a
@@ -67,12 +68,18 @@ uses
   Classes,
   SysUtils,
 
+  ProcessEncoding,
   TextEncoding,
   TextSemantics,
+
+  SandboxShell,
+  SandboxVirtualFileSystem,
 
   Goccia.CLI.Stdin,
   Goccia.Fuzz.Generator,
   Goccia.ModuleResolver,
+  Goccia.NativeLimits,
+  Goccia.Sandbox.Context,
 
   Goccia.Core,
   Goccia.Embed,
@@ -252,6 +259,48 @@ var
   GSnapshotRefusal: string;
   GSetupError: UnicodeString;
 
+type
+  TShellFuzzAccounting = record
+    Reserved: Int64;
+    MemoryLimit: Int64;
+    WorkSteps: QWord;
+    WorkLimit: QWord;
+  end;
+  PShellFuzzAccounting = ^TShellFuzzAccounting;
+
+threadvar
+  TCurrentShellFuzzAccounting: PShellFuzzAccounting;
+
+function ShellFuzzBytesHook(const ABytes: Int64;
+  const AReserve: Boolean): Boolean;
+var
+  State: PShellFuzzAccounting;
+begin
+  State := TCurrentShellFuzzAccounting;
+  if State = nil then
+    Exit(True);
+  if AReserve then
+  begin
+    if State^.Reserved + ABytes > State^.MemoryLimit then
+      Exit(False);
+    Inc(State^.Reserved, ABytes);
+  end
+  else
+    Dec(State^.Reserved, ABytes);
+  Result := True;
+end;
+
+function ShellFuzzWorkHook(const AUnits: QWord): Boolean;
+var
+  State: PShellFuzzAccounting;
+begin
+  State := TCurrentShellFuzzAccounting;
+  if State = nil then
+    Exit(True);
+  Inc(State^.WorkSteps, AUnits);
+  Result := State^.WorkSteps <= State^.WorkLimit;
+end;
+
 procedure TFuzzConsole.Discard(const AMethod, ALine: UnicodeString);
 begin
   if Assigned(GCapture) then
@@ -388,6 +437,9 @@ end;
 function NewFuzzEngine(ABounded: Boolean;
   ADeadline: Boolean = True): TGocciaEngine;
 begin
+  { the bounded run is the interpreter's (compiled code keeps the limits too,
+    but the grammar's differential compares the interpreter with the JIT) }
+  JitInterpretThread(ABounded);
   Result := TGocciaEngine.Create;
   Result.Profile := FuzzProfile;
   Result.OnConsole := GConsole.Discard;
@@ -783,6 +835,8 @@ begin
     ' [--no-deadline] --write-heap-snapshot-seeds <dir>');
   WriteLn(ErrOutput, '       ', FUZZ_PROGRAM_NAME,
     ' [--verbose] --grammar [--print-program] <file>|-');
+  WriteLn(ErrOutput, '       ', FUZZ_PROGRAM_NAME,
+    ' [--verbose] --sandbox-shell <file>|-');
   WriteLn(ErrOutput);
   WriteLn(ErrOutput, 'Runs one input under the engine''s limits, then with ' +
     'the JIT on, each on an engine of its own.');
@@ -950,14 +1004,88 @@ begin
   end;
 end;
 
+{ Runs one command line against TGocciaSandboxContext.Shell under bounded
+  filesystem, memory, work, and output limits. Every modelled outcome (normal
+  exit, syntax error, memory/work/output limit) returns ExitCode 0; any
+  unexpected Pascal exception returns ExitCode 1. }
+function RunSandboxShellFuzz(const ASource: UnicodeString): Integer;
+const
+  SHELL_FUZZ_FS_QUOTA = 256 * 1024;
+  SHELL_FUZZ_NODE_QUOTA = 256;
+  SHELL_FUZZ_OUTPUT_CAP = 64 * 1024;
+  SHELL_FUZZ_MEMORY_CAP = Int64(4) * 1024 * 1024;
+  SHELL_FUZZ_WORK_CAP = 50000;
+var
+  Context: TGocciaSandboxContext;
+  Accounting: TShellFuzzAccounting;
+  PreviousAccounting: PShellFuzzAccounting;
+  PreviousBytesHook: TNativeBytesHook;
+  PreviousWorkHook: TNativeWorkHook;
+  Detail, Trace: string;
+begin
+  Result := EXIT_OK;
+  Accounting.Reserved := 0;
+  Accounting.WorkSteps := 0;
+  Accounting.MemoryLimit := SHELL_FUZZ_MEMORY_CAP;
+  Accounting.WorkLimit := SHELL_FUZZ_WORK_CAP;
+  PreviousAccounting := TCurrentShellFuzzAccounting;
+  PreviousBytesHook := NativeBytesHook;
+  PreviousWorkHook := NativeWorkHook;
+  TCurrentShellFuzzAccounting := @Accounting;
+  NativeBytesHook := @ShellFuzzBytesHook;
+  NativeWorkHook := @ShellFuzzWorkHook;
+  try
+    Context := TGocciaSandboxContext.Create(SHELL_FUZZ_FS_QUOTA,
+      SHELL_FUZZ_NODE_QUOTA);
+    try
+      Context.Fs.MakeDirectory('/work', True);
+      Context.Fs.WriteAllText('/work/a.txt', 'alpha 1'#10'beta 2'#10'alpha 3'#10);
+      Context.Fs.WriteAllText('/work/b.ts', 'export const x = 42;'#10);
+      Context.Shell.MaxOutputBytes := SHELL_FUZZ_OUTPUT_CAP;
+      try
+        Context.Shell.Exec(ASource);
+        Report('sandbox-shell', foCompleted, '');
+      except
+        on E: ENativeWorkStopped do
+          Report('sandbox-shell', foInstructionLimit, E.Message);
+        on E: ENativeMemoryLimit do
+          Report('sandbox-shell', foMemoryLimit, E.Message);
+        on E: ESandboxShellLimitError do
+          Report('sandbox-shell', foMemoryLimit, E.Message);
+        { fault-guard: reported as a finding, exit 1 (AFL_CRASH_EXITCODE) }
+        on E: Exception do
+        begin
+          Detail := E.ClassName + ': ' + E.Message;
+          Trace := CaptureBackTrace;
+          ReportFault('the sandbox shell', Detail, Trace);
+          Result := 1;
+        end;
+      end;
+    finally
+      Context.Free;
+    end;
+    if (Result = EXIT_OK) and (Accounting.Reserved <> 0) then
+    begin
+      ReportFault('the sandbox shell',
+        Format('unreleased native byte reservation: %d', [Accounting.Reserved]),
+        '');
+      Result := 1;
+    end;
+  finally
+    TCurrentShellFuzzAccounting := PreviousAccounting;
+    NativeBytesHook := PreviousBytesHook;
+    NativeWorkHook := PreviousWorkHook;
+  end;
+end;
+
 procedure RunHarness;
 var
   I: Integer;
   Arg, FileName, RunName, Detail, Trace, SeedDirectory: string;
   Source: UnicodeString;
   Outcome: TFuzzOutcome;
-  SelfTestFault, HeapSnapshot, Grammar, PrintProgram, Readable,
-    Deadline: Boolean;
+  SelfTestFault, HeapSnapshot, Grammar, PrintProgram, SandboxShellMode,
+    Readable, Deadline: Boolean;
   Written: Integer;
   Bytes: TBytes;
 begin
@@ -967,11 +1095,12 @@ begin
   Deadline := True;
   Grammar := False;
   PrintProgram := False;
+  SandboxShellMode := False;
   SeedDirectory := '';
   I := 1;
   while I <= ParamCount do
   begin
-    Arg := ParamStr(I);
+    Arg := LocaleParamStr(I);
     if (Arg = '--verbose') or (Arg = '-v') then
       GVerbose := True
     else if Arg = '--self-test-fault' then
@@ -984,12 +1113,14 @@ begin
       Grammar := True
     else if Arg = '--print-program' then
       PrintProgram := True
+    else if Arg = '--sandbox-shell' then
+      SandboxShellMode := True
     else if Arg = '--write-heap-snapshot-seeds' then
     begin
       if I < ParamCount then
       begin
         Inc(I);
-        SeedDirectory := ParamStr(I);
+        SeedDirectory := LocaleParamStr(I);
       end;
     end
     else if (Arg = '--help') or (Arg = '-h') then
@@ -1065,6 +1196,18 @@ begin
   begin
     PrintUsage;
     ExitCode := EXIT_USAGE;
+    Exit;
+  end;
+
+  if SandboxShellMode then
+  begin
+    if not ReadInput(FileName, Source, Detail) then
+    begin
+      Report('sandbox-shell', foInputRejected, Detail);
+      ExitCode := EXIT_OK;
+      Exit;
+    end;
+    ExitCode := RunSandboxShellFuzz(Source);
     Exit;
   end;
 

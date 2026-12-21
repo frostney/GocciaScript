@@ -3,6 +3,12 @@ description: String.prototype.includes works correctly
 features: [String.prototype.includes]
 ---*/
 
+import {
+  createChurningPosition,
+  createCoercedSearch,
+  createCollectingPosition,
+} from "./helpers/search-gc-fixtures.js";
+
 describe("String.prototype.includes", () => {
   test("finds substring", () => {
     expect("hello world".includes("hello")).toBe(true);
@@ -57,5 +63,32 @@ describe("String.prototype.includes", () => {
     expect("ababa".includes("ba", 4294967297)).toBe(false);
     expect("ababa".includes("ba", 2 ** 53)).toBe(false);
     expect("ababa".includes("", 4294967296)).toBe(true);
+  });
+
+  test("treats a NaN position as 0", () => {
+    expect("abc".includes("a", NaN)).toBe(true);
+    expect("abc".includes("a", { valueOf() { return NaN; } })).toBe(true);
+  });
+
+  test("searches for \"undefined\" when called without a search string", () => {
+    expect("undefined".includes()).toBe(true);
+    expect("x".includes()).toBe(false);
+  });
+
+  test("keeps a runtime search string when converting position runs garbage collection", () => {
+    const { position, lastIndex } = createChurningPosition(0);
+    const haystack = "abc-s" + 10 + "-xyz";
+    const search = "s" + 10;
+    expect(haystack.includes(search, position)).toBe(true);
+    expect(lastIndex()).toBe(199);
+  });
+
+  test("keeps a coerced non-string search argument when converting position runs garbage collection", () => {
+    const { position, lastSink } = createCollectingPosition(0);
+    const search = createCoercedSearch("s", 42);
+    const haystack = "abc-s" + 42 + "-xyz";
+    Goccia.gc();
+    expect(haystack.includes(search, position)).toBe(true);
+    expect(lastSink()).toBe("zzzzzzzz-1");
   });
 });

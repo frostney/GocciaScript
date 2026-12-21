@@ -39,6 +39,20 @@ describe("Event constructor", () => {
     expect(new Event(42).type).toBe("42");
   });
 
+  test("rejects a symbol type", () => {
+    expect(() => new Event(Symbol("x"))).toThrow(TypeError);
+  });
+
+  test("falls back to Event.prototype when new.target has no prototype object", () => {
+    // a bound class is a constructor with no "prototype" property
+    const newTarget = (class {}).bind(null);
+    expect(newTarget.prototype).toBe(undefined);
+    const event = Reflect.construct(Event, ["x", { cancelable: true }], newTarget);
+    expect(Object.getPrototypeOf(event)).toBe(Event.prototype);
+    expect(event.type).toBe("x");
+    expect(event.cancelable).toBe(true);
+  });
+
   test("requires a type argument", () => {
     expect(() => new Event()).toThrow(TypeError);
   });
@@ -80,6 +94,31 @@ describe("Event constructor", () => {
     expect(received.detail).toBe("ready");
   });
 
+  test("has the eventPhase constants on the interface and its prototype", () => {
+    const phases = [["NONE", 0], ["CAPTURING_PHASE", 1], ["AT_TARGET", 2], ["BUBBLING_PHASE", 3]];
+    for (const [name, value] of phases) {
+      for (const holder of [Event, Event.prototype]) {
+        const descriptor = Object.getOwnPropertyDescriptor(holder, name);
+        expect(descriptor.value).toBe(value);
+        expect(descriptor.writable).toBe(false);
+        expect(descriptor.enumerable).toBe(true);
+        expect(descriptor.configurable).toBe(false);
+      }
+    }
+  });
+
+  test("starts with eventPhase NONE", () => {
+    expect(new Event("ping").eventPhase).toBe(Event.NONE);
+  });
+
+  test("converts the type before it reads the init dictionary", () => {
+    const order = [];
+    new Event({ toString() { order.push("type"); return "ping"; } }, {
+      get bubbles() { order.push("bubbles"); return false; },
+    });
+    expect(order).toEqual(["type", "bubbles"]);
+  });
+
   test("rejects incompatible receivers on its accessors", () => {
     const descriptor = Object.getOwnPropertyDescriptor(
       Event.prototype,
@@ -88,18 +127,19 @@ describe("Event constructor", () => {
     expect(() => descriptor.get.call({})).toThrow(TypeError);
   });
 
-  // Deliberate deviation from WebIDL, recorded in ADR 0104: this runtime's
-  // accessors are non-enumerable, matching the pre-existing AbortSignal
-  // `aborted` and `reason` accessors rather than WebIDL's enumerable
-  // interface attributes.
-  test("exposes its accessors as non-enumerable, unlike WebIDL", () => {
-    expect(Object.keys(Event.prototype)).toEqual([]);
+  test("lists its attributes, operations and constants as the prototype's keys", () => {
+    expect(Object.keys(Event.prototype)).toEqual([
+      "type", "target", "srcElement", "currentTarget", "eventPhase", "bubbles", "cancelable", "composed",
+      "defaultPrevented", "returnValue", "cancelBubble", "timeStamp",
+      "composedPath", "stopPropagation", "stopImmediatePropagation", "preventDefault", "initEvent",
+      "NONE", "CAPTURING_PHASE", "AT_TARGET", "BUBBLING_PHASE",
+    ]);
+  });
+});
 
-    for (const name of ["type", "bubbles", "cancelable", "defaultPrevented"]) {
-      const descriptor = Object.getOwnPropertyDescriptor(Event.prototype, name);
-      expect(typeof descriptor.get).toBe("function");
-      expect(descriptor.enumerable).toBe(false);
-      expect(descriptor.configurable).toBe(true);
-    }
+describe("Event's members, as Web IDL defines them", () => {
+  test("constructor and its symbol-keyed members stay not enumerable", () => {
+    expect(Event.prototype.propertyIsEnumerable("constructor")).toBe(false);
+    expect(Event.prototype.propertyIsEnumerable(Symbol.toStringTag)).toBe(false);
   });
 });

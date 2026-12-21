@@ -6,7 +6,7 @@
  * FPC tests a `WideChar` against a set of `AnsiChar` by converting the character
  * through the string manager first. A character the conversion cannot map
  * becomes `'?'`: under the applications' string manager (ProcessEncoding, a
- * UTF-8 process code page) that is every character above U+007F, under FPC's
+ * UTF-8 system code page) that is every character above U+007F, under FPC's
  * default one every character above U+00FF. So `C in ['/', '?', '#']` is true
  * for `ä` and for `日`, and `C in [#128..#255]` is false for `é` under a UTF-8
  * code page. `CharInSet(C, [...])` compares the code point itself and has

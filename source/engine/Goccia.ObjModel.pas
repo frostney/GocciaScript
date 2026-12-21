@@ -35,6 +35,11 @@ function ToPropertyDescriptor(V: TValue; var D: TPropDesc): Boolean;
 function FromPropertyDescriptor(const D: TPropDesc; Found: Boolean): TValue;
 { [[GetOwnProperty]] }
 function GetOwnPropertyV(O: TValue; Key: PStr; var D: TPropDesc; var Found: Boolean): Boolean;
+{ an own or inherited string data property, read without running script: an accessor, a Proxy (its traps) or a
+  module namespace (a deferred one evaluates its module) ends the walk unread }
+function StringDataProperty(V: TValue; Key: PStr; out Text: UnicodeString): Boolean;
+{ 10.1.9.2 OrdinarySet's [[Set]] of O's Key to V with Receiver (Reflect.set): Ok False where it returns false }
+function SetWithReceiver(O: TValue; Key: PStr; V, Receiver: TValue; var Ok: Boolean): Boolean;
 { [[DefineOwnProperty]]: Ok the success flag (DefinePropertyOrThrow turns False into a TypeError) }
 function DefineOwnPropertyV(O: TValue; Key: PStr; const DIn: TPropDesc; var Ok: Boolean): Boolean;
 function DefinePropertyOrThrow(O: TValue; Key: PStr; const D: TPropDesc): Boolean;
@@ -63,7 +68,8 @@ function IdxAbsent(O: TValue; K: Int64): Boolean;
 implementation
 
 uses
-  SysUtils, Math, Goccia.Instructions, Goccia.VM, Goccia.Typed;
+  SysUtils, Math, Goccia.Instructions, Goccia.VM, Goccia.Typed, Goccia.LazySetup,
+  Goccia.ThreadState;
 
 { whether no object on O's prototype chain can have the integer key K without its atom existing: each keeps its
   keys in its shape (no exotic index handling, and no dense elements, or an ordinary array's that end before K),
@@ -150,7 +156,7 @@ begin
     end;
     D.HasSet := True; D.Set_ := T;
   end;
-  { the rooted copies were for the Gets in between; the values stay reachable through the descriptor object }
+  { the rooted copies were for the Gets in between; the caller must root D's values before its next allocation }
   if D.HasGet then D.Get := RootAt(TempTop - 1);
   if D.HasValue then D.Value := RootAt(TempTop - 1 - Ord(D.HasGet));
   PopRoots(1 + Ord(D.HasValue) + Ord(D.HasGet));
@@ -272,13 +278,42 @@ function GetOwnPropertyV0(O: TValue; Key: PStr; var D: TPropDesc; var Found: Boo
 
 { 10.4.4.1 a mapped arguments object's [[GetOwnProperty]]: a mapped index's value is the parameter's }
 function GetOwnPropertyV(O: TValue; Key: PStr; var D: TPropDesc; var Found: Boolean): Boolean;
-var U: PUpval; Idx: Int64;
+var U: PUpval; Idx: Int64; MappedArgs: Boolean;
 begin
+  { check before GetOwnPropertyV0, which can collect and move O for other kinds (proxies, deferred namespaces,
+    BigInt typed arrays, string objects, function prototypes); okArgumentsOrd never allocates there }
+  MappedArgs := IsObject(O) and (ObjOf(O)^.OKind = okArgumentsOrd);
   Result := GetOwnPropertyV0(O, Key, D, Found);
-  if Result and Found and IsObject(O) and (ObjOf(O)^.OKind = okArgumentsOrd) then
+  if Result and Found and MappedArgs then
   begin
     U := ArgsMapCell(ObjOf(O), Key, Idx);
     if U <> nil then D.Value := ArgsMapGet(U);
+  end;
+end;
+
+function StringDataProperty(V: TValue; Key: PStr; out Text: UnicodeString): Boolean;
+var D: TPropDesc; Found: Boolean;
+begin
+  Result := False;
+  Text := '';
+  while IsObject(V) do
+  begin
+    if ObjOf(V)^.OKind in [okProxy, okModuleNS] then Exit;
+    if not GetOwnPropertyV(V, Key, D, Found) then
+    begin
+      Pending := VUndefined;
+      Exit;
+    end;
+    if Found then
+    begin
+      if D.HasValue and IsString(D.Value) then
+      begin
+        Text := StrToUnicode(StrOf(D.Value));
+        Result := True;
+      end;
+      Exit;
+    end;
+    V := ProtoOf(ObjOf(V));
   end;
 end;
 
@@ -315,6 +350,15 @@ begin
   S := ShapeLookup(P^.Shape, Key);
   if S >= 0 then
   begin
+    { a deferred property (Goccia.LazySetup): its build first, then the property it defined }
+    if LazySlot(P, S) then
+    begin
+      PushRoot(O);
+      if not LazyMaterialize(P, S) then begin PopRoots(1); Exit(False); end;
+      O := RootAt(TempTop - 1);
+      PopRoots(1);
+      Exit(GetOwnPropertyV0(O, Key, D, Found));
+    end;
     DescFromSlot(P, S, D);
     Found := True;
     Exit;
@@ -336,7 +380,7 @@ begin
     if Key = AtomLength then begin DataDesc(D, MkInt(StrOf(P^.Aux1)^.Len), False, False, False); Found := True; Exit; end;
     if IndexFromString(Key, Idx) and (Idx < StrOf(P^.Aux1)^.Len) then
     begin
-      DataDesc(D, SubString(StrOf(P^.Aux1), Idx, 1), False, True, False);
+      DataDesc(D, ShortSubString(StrOf(P^.Aux1), Idx, 1), False, True, False);
       Found := True;
       Exit;
     end;
@@ -440,7 +484,7 @@ begin
   if (P^.OKind = okArray) and IndexFromString(Key, Idx) and (P^.Elements <> nil) and (Idx >= P^.Elements^.Len) and
      (Idx >= ArrayLength(P)) then
   begin
-    { an index at or past the length extends it (10.4.2.1 step 1.k) }
+    { an index at or past the length extends it (ES2026 §10.4.2.1 step 2.k) }
     PushRoot(O); PushRoot(MV); PushRoot(MG); PushRoot(MS);
     if ((P^.OFlags and ofBigLen) = 0) and ArrayDenseOK(P^.Elements, Idx) then ArraySetLength(P, Idx + 1)
     else ArraySetLengthSparse(P, Idx + 1);
@@ -467,7 +511,7 @@ end;
 
 { 10.4.2.4 ArraySetLength with a descriptor }
 function ArrayDefineLength(O: TValue; const D: TPropDesc; var Ok: Boolean): Boolean;
-var P: PObj; NewLen, OldLen, I: Int64; D1, D2: Double; Cur: TPropDesc; Found: Boolean; S: Integer; K: PStr;
+var P: PObj; NewLen, OldLen, I: Int64; Cur: TPropDesc; Found: Boolean; S: Integer; K: PStr;
   ReadOnly: Boolean;
 begin
   Ok := True;
@@ -481,19 +525,18 @@ begin
     if D.HasWritable and not D.Writable then P^.OFlags := P^.OFlags or ofLenReadOnly or ofElemGuard;
     Exit(True);
   end;
+  { ES2026 §10.4.2.4 ArraySetLength(A, Desc) steps 3-5: ToUint32 and ToNumber of D.Value, which must agree
+    (SameValueZero(newLen, numberLen)) }
   PushRoot(O);
-  if not ToNumberV(D.Value, D1) or not ToNumberV(D.Value, D2) then begin PopRoots(1); Exit(False); end;
+  if not ArrayLengthFromValue(D.Value, NewLen) then begin PopRoots(1); Exit(False); end;
   { the conversions ran the value's valueOf, which may have failed a write of its own: this define's refusals below
     are read-only ones }
   SetFailReason := sfReadOnly;
   O := RootAt(TempTop - 1);
   PopRoots(1);
-  if IsNaN(D2) or (D2 < 0) or (D2 > 4294967295.0) or (Frac(D2) <> 0) or (D1 <> D2) then
-    Exit(ThrowError('RangeError', 'Invalid array length'));
   P := ObjOf(O);
   if (D.HasConfigurable and D.Configurable) or (D.HasEnumerable and D.Enumerable) or IsAccessorDesc(D) then
     begin Ok := False; Exit(True); end;
-  NewLen := Trunc(D2);
   OldLen := ArrayLength(P);
   ReadOnly := (P^.OFlags and ofLenReadOnly) <> 0;
   if ReadOnly then
@@ -586,8 +629,18 @@ begin
   Result := True;
 end;
 
+{ EnumMemberHook: an enum member's DefinePropertyOrThrow (proposal-enum's desugaring, Object.defineProperty with the
+  member's value, not writable, enumerable, not configurable) }
+function EnumMemberOM(O: TValue; Key: PStr; V: TValue): Boolean;
+var D: TPropDesc;
+begin
+  DataDesc(D, V, False, True, False);
+  Result := DefinePropertyOrThrow(O, Key, D);
+end;
+
 function DefineOwnPropertyV(O: TValue; Key: PStr; const DIn: TPropDesc; var Ok: Boolean): Boolean;
 var P: PObj; Cur, M, D: TPropDesc; Found, Mapped: Boolean; Idx, MappedIdx: Int64; Ext: Boolean; Dbl: Double;
+  CurVal: TValue;
 begin
   D := DIn;
   Ok := False;
@@ -598,7 +651,11 @@ begin
   { 10.4.6.6 a namespace's string key: no change but to what it already is }
   if (P^.OKind = okModuleNS) and ((Key^.Hdr.Extra and kfSymbol) = 0) then
   begin
-    if not GetOwnPropertyV(O, Key, Cur, Found) then Exit(False);
+    { GetOwnPropertyV on a deferred namespace evaluates its module, which can collect and move D.Value }
+    PushRoot(D.Value);
+    if not GetOwnPropertyV(O, Key, Cur, Found) then begin PopRoots(1); Exit(False); end;
+    D.Value := RootAt(TempTop - 1);
+    PopRoots(1);
     if not Found then Exit(True);
     if (D.HasConfigurable and D.Configurable) or (D.HasEnumerable and not D.Enumerable) or IsAccessorDesc(D) or
        (D.HasWritable and not D.Writable) then Exit(True);
@@ -621,7 +678,16 @@ begin
     begin
       { ValidateAndApplyPropertyDescriptor against the current non-writable, non-configurable element }
       if (D.HasConfigurable and D.Configurable) or (D.HasEnumerable and not D.Enumerable) or IsAccessorDesc(D) or
-         (D.HasWritable and D.Writable) or (D.HasValue and not SameValueV(D.Value, TAGet(P, Idx))) then Exit(True);
+         (D.HasWritable and D.Writable) then Exit(True);
+      if D.HasValue then
+      begin
+        { TAGet allocates a BigInt for BigInt64Array / BigUint64Array and can collect, moving D.Value }
+        PushRoot(D.Value);
+        CurVal := TAGet(P, Idx);
+        D.Value := RootAt(TempTop - 1);
+        PopRoots(1);
+        if not SameValueV(D.Value, CurVal) then Exit(True);
+      end;
       Ok := True;
       Exit(True);
     end;
@@ -1645,8 +1711,8 @@ begin
   begin
     K := InlinedFrameCount(I);
     if N + 1 + K > Length(Acts) then SetLength(Acts, N + 1 + K + 8);
-    Acts[N].Closure := Frames[I].Closure; Acts[N].Tpl := Frames[I].Tpl;
-    Acts[N].Base := Frames[I].Base; Acts[N].Argc := Frames[I].Argc;
+    Acts[N].Closure := FrameAt(I)^.Closure; Acts[N].Tpl := FrameAt(I)^.Tpl;
+    Acts[N].Base := FrameAt(I)^.Base; Acts[N].Argc := FrameAt(I)^.Argc;
     Inc(N);
     for J := 0 to K - 1 do
     begin
@@ -1860,6 +1926,7 @@ var O, R: TValue; Ok_: Boolean;
   end;
 begin
   CreateDataHook := @CreateDataOM;
+  EnumMemberHook := @EnumMemberOM;
   ProxySetHook := @ProxySetOM;
   TemplateFreezeHook := @FreezeTemplate;
   TemplateCache := VUndefined;
@@ -1950,5 +2017,8 @@ begin
     PopRoots(1);
   end;
 end;
+
+initialization
+  {$I Goccia.ObjModel.ThreadState.inc}
 
 end.

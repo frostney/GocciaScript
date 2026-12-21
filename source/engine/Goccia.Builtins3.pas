@@ -18,7 +18,8 @@ function SymbolRegistryObject: TValue;
 implementation
 
 uses
-  SysUtils, Math, DateUtils, TimingUtils, Goccia.VM, Goccia.Builtins, Goccia.EngineFault;
+  SysUtils, Math, DateUtils, TimingUtils, Goccia.VM, Goccia.Builtins, Goccia.EngineFault,
+  Goccia.ThreadState;
 
 const
   okDate = 18;
@@ -182,21 +183,20 @@ end;
 { ---------------- WeakMap / WeakSet (held strongly: the spike has no ephemerons) ---------------- }
 
 function WeakCtor(Args: TArgs; Argc: Integer; var Res: TValue; IsSet: Boolean): Boolean;
-var MapCtor: TValue; Proto: TValue;
+var MapCtor: TValue;
 begin
   if CurNewTarget = VUndefined then Exit(ThrowTypeError('Constructor requires ''new'''));
   if IsSet then
   begin
     if not GetV(GlobalObj, AtomOf('Set'), MapCtor) then Exit(False);
-    Proto := WeakSetProto;
   end
   else
   begin
     if not GetV(GlobalObj, AtomOf('Map'), MapCtor) then Exit(False);
-    Proto := WeakMapProto;
   end;
   if not Construct(MapCtor, @Args[1], Argc, MapCtor, Res) then Exit(False);
-  SetProto(ObjOf(Res), Proto);
+  { the prototype read after Construct, which allocates and runs the iterable's code }
+  if IsSet then SetProto(ObjOf(Res), WeakSetProto) else SetProto(ObjOf(Res), WeakMapProto);
   Result := True;
 end;
 function WeakMap_Ctor(Args: TArgs; Argc: Integer; var Res: TValue): Boolean; begin Result := WeakCtor(Args, Argc, Res, False); end;
@@ -892,5 +892,8 @@ begin
   N(Scratch, 'has', Reflect_Has, 2);
   N(Scratch, 'getPrototypeOf', Reflect_GetPrototypeOf, 1);
 end;
+
+initialization
+  {$I Goccia.Builtins3.ThreadState.inc}
 
 end.

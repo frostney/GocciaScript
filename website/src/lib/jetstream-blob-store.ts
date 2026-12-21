@@ -4,6 +4,7 @@ import {
   rebuildBlobHistorySnapshots,
 } from "./blob-history";
 import type { QuickjsRatios } from "./performance-engines";
+import type { RunnerHardware } from "./performance-hardware";
 import {
   type BlobAccess,
   type BlobReport,
@@ -37,6 +38,9 @@ export type JetStreamBlobRunSummary = {
   driverVersion: number | null;
   targetNames: string[];
   protocolKey: string | null;
+  // Runner CPU and host-class metadata. Absent from summaries published before
+  // hardware-class tracking; the dashboard keeps those readable as unrecorded.
+  hardware?: RunnerHardware | null;
 };
 
 export type JetStreamBlobReport = BlobReport;

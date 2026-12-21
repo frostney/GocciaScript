@@ -161,3 +161,101 @@ test("Object.defineProperties throws for non-empty string Properties", () => {
   expect(() => Object.defineProperties(target, "hello")).toThrow(TypeError);
   expect(Object.keys(target)).toEqual([]);
 });
+
+test("Object.defineProperties defines array length when valueOf triggers a collection", () => {
+  const arr = [1, 2, 3, 4, 5];
+  let calls = 0;
+  const value = {
+    valueOf() {
+      calls++;
+      Goccia.gc();
+      return 3;
+    },
+  };
+  Object.defineProperties(arr, { length: { value } });
+  expect(arr.length).toBe(3);
+  expect(arr[3]).toBeUndefined();
+  expect(calls).toBe(2);
+});
+
+const definePropsLengthPair = (first, second) => {
+  let calls = 0;
+  return {
+    get calls() {
+      return calls;
+    },
+    valueOf() {
+      return calls++ === 0 ? first : second;
+    },
+  };
+};
+
+test("Object.defineProperties defines array length when valueOf returns 1.5 then 1", () => {
+  const arr = [1, 2, 3];
+  const value = definePropsLengthPair(1.5, 1);
+  Object.defineProperties(arr, { length: { value } });
+  expect(arr.length).toBe(1);
+  expect(value.calls).toBe(2);
+});
+
+test("Object.defineProperties defines array length when valueOf returns 2**32 + 1 then 1", () => {
+  const arr = [1, 2, 3];
+  const value = definePropsLengthPair(2 ** 32 + 1, 1);
+  Object.defineProperties(arr, { length: { value } });
+  expect(arr.length).toBe(1);
+  expect(value.calls).toBe(2);
+});
+
+test("Object.defineProperties defines array length when valueOf returns 2**32 then 0", () => {
+  const arr = [1, 2];
+  const value = definePropsLengthPair(2 ** 32, 0);
+  Object.defineProperties(arr, { length: { value } });
+  expect(arr.length).toBe(0);
+  expect(value.calls).toBe(2);
+});
+
+test("Object.defineProperties defines array length when valueOf returns -1 then 2**32 - 1", () => {
+  const arr = [];
+  const value = definePropsLengthPair(-1, 2 ** 32 - 1);
+  Object.defineProperties(arr, { length: { value } });
+  expect(arr.length).toBe(2 ** 32 - 1);
+  expect(value.calls).toBe(2);
+});
+
+test("Object.defineProperties defines array length when valueOf returns NaN then 0", () => {
+  const arr = [1, 2];
+  const value = definePropsLengthPair(NaN, 0);
+  Object.defineProperties(arr, { length: { value } });
+  expect(arr.length).toBe(0);
+  expect(value.calls).toBe(2);
+});
+
+test("Object.defineProperties defines array length when valueOf returns Infinity then 0", () => {
+  const arr = [1, 2];
+  const value = definePropsLengthPair(Infinity, 0);
+  Object.defineProperties(arr, { length: { value } });
+  expect(arr.length).toBe(0);
+  expect(value.calls).toBe(2);
+});
+
+test("Object.defineProperties throws RangeError on array length when valueOf returns 1 then 2", () => {
+  const arr = [1, 2, 3];
+  const value = definePropsLengthPair(1, 2);
+  expect(() => Object.defineProperties(arr, { length: { value } })).toThrow(RangeError);
+  expect(value.calls).toBe(2);
+  expect(arr.length).toBe(3);
+});
+
+test("Object.defineProperties throws RangeError on array length for -1", () => {
+  const arr = [1, 2];
+  expect(() => Object.defineProperties(arr, { length: { value: -1 } })).toThrow(RangeError);
+  expect(arr.length).toBe(2);
+});
+
+test("Object.defineProperties throws RangeError on array length when valueOf returns -1 then 0", () => {
+  const arr = [1, 2];
+  const value = definePropsLengthPair(-1, 0);
+  expect(() => Object.defineProperties(arr, { length: { value } })).toThrow(RangeError);
+  expect(value.calls).toBe(2);
+  expect(arr.length).toBe(2);
+});

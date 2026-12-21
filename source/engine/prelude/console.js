@@ -29,9 +29,33 @@
   const mapList = (list, f) => { const r = []; for (let i = 0; i < list.length; i++) append(r, f(list[i])); return r; };
   // the inspection depth, read from the host when a value's rendering starts
   let DEPTH = 5;
+  // the display-form printing in progress: whether an error in it also lists a string name or message that is an
+  // own enumerable property (displayFull), and how many of those it left to the heading. Each printing has its own,
+  // put back when it ends, because a getter it reads can run an assertion that prints a message of its own
+  let SHOWING = { own: false, hidden: 0 };
   const brand = (fn) => (v) => { try { apply(fn, v, []); return true; } catch { return false; } };
   const isMap = brand(getOwnPropertyDescriptor(Map.prototype, 'size').get);
   const isSet = brand(getOwnPropertyDescriptor(Set.prototype, 'size').get);
+  const Uint8ArrayCtor = Uint8Array;
+  const TypedArrayProto = getPrototypeOf(Uint8Array.prototype);
+  const typedArrayTag = uncurryThis(getOwnPropertyDescriptor(TypedArrayProto, SymbolToStringTag).get);
+  const typedArrayLength = uncurryThis(getOwnPropertyDescriptor(TypedArrayProto, 'length').get);
+  const abByteLengthGetter = getOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLength').get;
+  const abByteLength = uncurryThis(abByteLengthGetter);
+  const abDetached = uncurryThis(getOwnPropertyDescriptor(ArrayBuffer.prototype, 'detached').get);
+  const isArrayBuffer = brand(abByteLengthGetter);
+  const sabByteLengthGetter = typeof SharedArrayBuffer === 'function'
+    ? getOwnPropertyDescriptor(SharedArrayBuffer.prototype, 'byteLength').get
+    : undefined;
+  const sabByteLength = sabByteLengthGetter !== undefined ? uncurryThis(sabByteLengthGetter) : undefined;
+  const isSharedArrayBuffer = sabByteLengthGetter !== undefined ? brand(sabByteLengthGetter) : () => false;
+  const dvBufferGetter = getOwnPropertyDescriptor(DataView.prototype, 'buffer').get;
+  const dvBuffer = uncurryThis(dvBufferGetter);
+  const dvByteLength = uncurryThis(getOwnPropertyDescriptor(DataView.prototype, 'byteLength').get);
+  const dvByteOffset = uncurryThis(getOwnPropertyDescriptor(DataView.prototype, 'byteOffset').get);
+  const isDataView = brand(dvBufferGetter);
+  const MAX_BINARY_ITEMS = 100;
+  const HEX = '0123456789abcdef';
   const mapForEach = Map.prototype.forEach, setForEach = Set.prototype.forEach;
   const fnToString = Function.prototype.toString;
   const symToString = Symbol.prototype.toString;
@@ -114,6 +138,82 @@
     }
     return { text: p.entries.length > 0 ? join(stack, '{', '}', p.entries, multi) : stack, multi };
   }
+  // a property's value, or UNREADABLE when reading it throws
+  const UNREADABLE = {};
+  const tryGet = (o, k) => { try { return o[k]; } catch { return UNREADABLE; } };
+  // An error in the display form, which is how the test library prints one in a failure message: its name, then
+  // ": " and its message when it has one (as Vitest joins them), with no stack, then in braces what else the
+  // library's equality compares of it: the own enumerable properties (never the stack, which it does not compare),
+  // a name or message that is not a string (the name then reads Error), and an own cause or errors that is not
+  // enumerable, labelled as console.log labels them. A string name or message that is an own enumerable property
+  // is not repeated in the braces, as Node and Vitest leave it out, since the heading shows it and the commonest
+  // error class sets its name that way; it is counted (SHOWING.hidden), and displayFull lists it, for the one
+  // message where nothing else would show that the equality compared it. No part may turn a failed assertion into
+  // a raised error: a property whose getter throws, or whose value cannot be printed (a revoked proxy), is left
+  // out. Each part is read once, also when a getter changes the property it answers for. On one line, as the
+  // display form prints every value (only an error's stack spreads the console form over several)
+  function displayError(e, depth) {
+    const name = tryGet(e, 'name'), message = tryGet(e, 'message');
+    const n = typeof name === 'string' ? name : 'Error', m = typeof message === 'string' ? message : '';
+    const head = m === '' ? n : n + ': ' + m;
+    if (depth >= DEPTH) return { text: head, multi: false };
+    const entries = [];
+    // a part that cannot be printed is left out together with what it counted (SHOWING.hidden): only a heading the
+    // message prints may ask for the second printing
+    const add = (label, v) => {
+      if (v === UNREADABLE) return;
+      const counted = SHOWING.hidden;
+      let text;
+      try { text = render(v, true, depth + 1, false).text; } catch { SHOWING.hidden = counted; return; }
+      append(entries, label + ': ' + text);
+    };
+    const keys = ObjectKeys(e);
+    if (typeof name !== 'string' && !ArrayPrototypeIncludes(keys, 'name')) add('name', name);
+    if (typeof message !== 'string' && !ArrayPrototypeIncludes(keys, 'message')) add('message', message);
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      if (k === 'stack') continue;
+      const v = k === 'name' ? name : k === 'message' ? message : tryGet(e, k);
+      if (!SHOWING.own && (k === 'name' || k === 'message') && typeof v === 'string') { SHOWING.hidden++; continue; }
+      add(k, v);
+    }
+    // not a key the loop above printed: its getter may have made it non-enumerable since the keys were taken
+    const ownHidden = (k) => !ArrayPrototypeIncludes(keys, k) && ObjectPrototypeHasOwnProperty(e, k) &&
+      !ObjectPrototypePropertyIsEnumerable(e, k);
+    if (ownHidden('cause')) add('[cause]', tryGet(e, 'cause'));
+    if (ownHidden('errors')) add('[errors]', tryGet(e, 'errors'));
+    return { text: entries.length > 0 ? join(head, '{', '}', entries, false) : head, multi: false };
+  }
+  function formatBufferBytes(buf, len) {
+    if (len === 0) return '<>';
+    const limit = len > MAX_BINARY_ITEMS ? MAX_BINARY_ITEMS : len;
+    const view = new Uint8ArrayCtor(buf, 0, limit);
+    let out = '<';
+    for (let i = 0; i < limit; i++) {
+      if (i > 0) out += ' ';
+      const b = view[i];
+      out += HEX[b >> 4] + HEX[b & 15];
+    }
+    if (len > MAX_BINARY_ITEMS) {
+      const rest = len - MAX_BINARY_ITEMS;
+      out += ' ... ' + rest + ' more ' + (rest === 1 ? 'byte' : 'bytes');
+    }
+    return out + '>';
+  }
+  function renderBuffer(v, kind, len, detached, depth, consoleForm) {
+    if (depth >= DEPTH) return { text: '[' + kind + ']', multi: false };
+    const entries = [];
+    if (detached) {
+      append(entries, '(detached)');
+      append(entries, '[byteLength]: 0');
+    } else {
+      append(entries, '[Uint8Contents]: ' + formatBufferBytes(v, len));
+      append(entries, '[byteLength]: ' + len);
+    }
+    const p = properties(v, depth, consoleForm, []);
+    for (let i = 0; i < p.entries.length; i++) append(entries, p.entries[i]);
+    return { text: join(kind, '{', '}', entries, p.multi), multi: p.multi };
+  }
   function render(v, nested, depth, consoleForm) {
     const t = typeof v;
     if (t === 'symbol') return { text: apply(symToString, v, []), multi: false };
@@ -152,20 +252,71 @@
       });
       return { text: join('Map(' + pairs.length + ')', '{', '}', entries, multi), multi };
     }
+    const taTag = typedArrayTag(v);
+    if (taTag !== undefined) {
+      if (depth >= DEPTH) return { text: '[' + taTag + ']', multi: false };
+      const len = typedArrayLength(v);
+      const shown = len > MAX_BINARY_ITEMS ? MAX_BINARY_ITEMS : len;
+      let multi = false;
+      const entries = [];
+      for (let i = 0; i < shown; i++) {
+        const r = render(v[i], true, depth + 1, consoleForm);
+        multi = multi || r.multi;
+        append(entries, r.text);
+      }
+      if (len > MAX_BINARY_ITEMS) {
+        const rest = len - MAX_BINARY_ITEMS;
+        append(entries, '... ' + rest + ' more ' + (rest === 1 ? 'item' : 'items'));
+      }
+      const extraKeys = n.ownNamedKeys(v);
+      for (let i = 0; i < extraKeys.length; i++) {
+        const k = extraKeys[i];
+        const r = render(v[k], true, depth + 1, consoleForm);
+        multi = multi || r.multi;
+        append(entries, k + ': ' + r.text);
+      }
+      const header = taTag + '(' + len + ')';
+      return { text: entries.length === 0 ? header + ' []' : join(header, '[', ']', entries, multi), multi };
+    }
+    if (isArrayBuffer(v)) return renderBuffer(v, 'ArrayBuffer', abByteLength(v), abDetached(v), depth, consoleForm);
+    if (isSharedArrayBuffer(v)) return renderBuffer(v, 'SharedArrayBuffer', sabByteLength(v), false, depth, consoleForm);
+    if (isDataView(v)) {
+      if (depth >= DEPTH) return { text: '[DataView]', multi: false };
+      const byteLength = dvByteLength(v);
+      const byteOffset = dvByteOffset(v);
+      const buf = render(dvBuffer(v), true, depth + 1, consoleForm);
+      const entries = [
+        '[byteLength]: ' + byteLength,
+        '[byteOffset]: ' + byteOffset,
+        '[buffer]: ' + buf.text,
+      ];
+      const p = properties(v, depth, consoleForm, []);
+      const multi = buf.multi || p.multi;
+      for (let i = 0; i < p.entries.length; i++) append(entries, p.entries[i]);
+      return { text: join('DataView', '{', '}', entries, multi), multi };
+    }
     if (consoleForm && t === 'function') {
       const base = functionBase(v);
       if (depth >= DEPTH) return { text: base, multi: false };
       const p = properties(v, depth, consoleForm, []);
       return { text: p.entries.length > 0 ? join(base, '{', '}', p.entries, p.multi) : base, multi: p.multi };
     }
-    if (consoleForm && ErrorIsError(v)) return renderError(v, depth, consoleForm);
+    if (ErrorIsError(v)) return consoleForm ? renderError(v, depth, consoleForm) : displayError(v, depth);
     if (depth >= DEPTH) return { text: '[Object]', multi: false };
     const p = properties(v, depth, consoleForm, []);
     return { text: p.entries.length === 0 ? '{}' : join('', '{', '}', p.entries, p.multi), multi: p.multi };
   }
   const inspect = (v) => { DEPTH = n.inspectDepth(); return render(v, false, 0, true).text; };
   shared.inspect = inspect;
-  shared.display = (v) => { DEPTH = n.inspectDepth(); return render(v, false, 0, false).text; };
+  // one display-form printing; seen, when given, is told how many own names and messages were left to a heading
+  const displayAs = (v, own, seen) => {
+    const outer = SHOWING, mine = { own, hidden: 0 };
+    SHOWING = mine;
+    try { DEPTH = n.inspectDepth(); return render(v, false, 0, false).text; }
+    finally { SHOWING = outer; if (seen !== undefined) seen.hidden += mine.hidden; }
+  };
+  shared.display = (v, seen) => displayAs(v, false, seen);
+  shared.displayFull = (v) => displayAs(v, true, undefined);
 
   // ---------------- console ----------------
   let groupDepth = 0;

@@ -376,6 +376,10 @@ var
     if APath = '' then
       Exit;
     Canonical := CanonicalCapabilityPath(APath);
+    { Only a collision check, not a grant: an output whose real path is
+      unknown is compared by its spelling, as before it could be resolved. }
+    if Canonical = '' then
+      Canonical := ExpandFileName(APath);
     if Destinations.Find(Canonical, Index) then
       raise TParseError.CreateFmt(
         'Output collision: %s and %s both write to %s',

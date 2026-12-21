@@ -6,7 +6,7 @@
 
 | Guide | What it covers |
 |-------|---------------|
-| [Workflow](docs/contributing/workflow.md) | Local setup, GocciaScript change steps, PR-title/changelog rule, review and CI specifics, verification |
+| [Workflow](docs/contributing/workflow.md) | Local setup, GocciaScript change steps, PR-title/changelog rule, review and CI specifics, verification, where `main` is delivered after a merge |
 | [Code Style](docs/contributing/code-style.md) | Pascal naming, constants, spec annotations, generics, hash maps, file organization |
 | [Tooling](docs/contributing/tooling.md) | Auto-formatting, Lefthook, editor config, platform-specific pitfalls |
 | [Benchmark Driver Temp Directories](docs/contributing/temp-directories.md) | How the benchmark drivers remove their temp directories, and how to remove a leftover safely |
@@ -95,6 +95,7 @@ JavaScript end-to-end tests are the **primary** way of testing GocciaScript. Whe
   for the shared transport boundary as well.
 - **One method per file** — each test file focuses on a single method or operation.
 - **Edge cases are co-located** — edge case tests belong in the same file as the happy-path tests.
+- **Pascal unit tests leave nothing in the temp folder** — remove a tree with `RemoveTempTree` and check with `bash scripts/run-unit-tests.sh` ([Temp Directories in Pascal Tests](docs/testing.md#temp-directories-in-pascal-tests)).
 - Always verify changes by running the JavaScript suite:
 
   ```bash

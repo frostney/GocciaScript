@@ -77,6 +77,9 @@ const
   okIterator = 12;
   { a generator: its state in OFlags (KindFlags) }
   okGenerator = 13;
+  { a Proxy's Native = the atom of the built-in function name it prints as (Host_NameProxy), or nil. An atom is
+    permanent, so the collector neither traces nor moves it: never store a heap string there, which a minor
+    collection would leave dangling }
   okProxy = 21;     { Aux1 = target, Aux2 = handler (not an object once revoked); OFlags 16 = callable }
   { Goccia.RegExpV: Native = its compiled pattern (nil until RegExpInitialize), whose first field, an Integer, a major
     collection sets to GCMajorCount when it finds the RegExp alive: the patterns it leaves unset are freed }
@@ -278,13 +281,25 @@ function IsCallable(V: TValue): Boolean; inline;
 { ---- heap ---- }
 var
   GCStress: Boolean = False;
+  { with GCStress: 0, a minor collection at every nursery allocation; N > 0, a single minor collection at the Nth
+    nursery allocation from when it is set, after which GCStress goes off, and no major collection forced meanwhile.
+    Collecting at every allocation tenures each object at the allocation after its own, so an object a normal run
+    still has young when code copies it into a local, with an allocation between its making and that copy, is
+    already old under GCStress alone, and the collection inside the window does not move it; a sweep over N puts
+    the one collection at each point of a run while everything made before it is still young. One thread's engine at
+    a time (a global, as GCStress is); N counts the nursery allocations through AllocCell that did not collect
+    anyway, so code the JIT or the optimizing tier compiled before GCStress was set, which allocates inline, is not
+    counted }
+  GCStressAt: Integer = 0;
   GCDescribeNative: function(P: Pointer): string = nil;   { names a function template in GC diagnostics }
   GCVerify: Boolean = False;
 threadvar
-  { execution limits (Goccia.VM LimitsArm): Interrupt is set, by the timeout thread or the instruction count, once a
-    limit is spent; from then on every back edge and call aborts, Aborting is set and no handler runs (catch or
+  { execution limits (Goccia.VM LimitsArm): Interrupt is set once a limit is spent or the host's abort handle asks:
+    by the timeout thread, by the engine thread where it reads the clock (FireLimitTimerIfDue: a compile's look at
+    its limits, and the poll a host without threads makes), by the instruction count, by a memory refusal or by
+    that handle; from then on every back edge and call aborts, Aborting is set and no handler runs (catch or
     finally) until the run is over. AbortKind: 0 none, 1 timeout, 2 instruction limit,
-    3 memory limit (GCLimitHook). }
+    3 memory limit (GCLimitHook), 4 the host's cancellation. }
   Interrupt: LongInt;
   Aborting: Boolean;
   AbortKind: Integer;
@@ -304,6 +319,11 @@ threadvar
 
 function CurrentInterruptWord: PLongInt; noinline;
 procedure HeapInit(NurseryBytes: SizeInt);
+{ an engine cloned into this thread (Goccia.Clone, ADR 0274): what HeapInit makes for the thread rather than for the
+  engine (the temp root stack, the native stack guard) made again; HeapAttachedVars lists the threadvars it and
+  TimeOriginInit set, which an engine image leaves out }
+procedure HeapAttachClone;
+function HeapAttachedVars: TArray<Pointer>;
 { The engines a thread has had: once-per-engine set-up (registering a root) keeps the generation it ran for, so a
   thread's next engine (after EngineDone) runs it again. FirstInEngine: whether Gen is not this engine's yet (and
   makes it so); SameEngine: whether it is. Not inline (a threadvar read across units, tlsscan.py). }
@@ -335,8 +355,9 @@ function HeapAllocatedBytes: Int64;
 { the most the heap has held since HeapInit, garbage included until a collection frees it (peakLiveBytes) }
 function HeapPeakBytes: Int64;
 { whether Bytes more fit under HeapCeiling, after a full collection when they do not yet: the charge of an
-  allocation a RangeError refuses (an ArrayBuffer's bytes). Collects: the caller's values stay rooted }
-function HeapReserve(Bytes: Int64): Boolean;
+  allocation a RangeError refuses (an ArrayBuffer's bytes). Collects: the caller's values stay rooted. ReportBytes
+  is the requested size recorded when refused (defaults to Bytes) }
+function HeapReserve(Bytes: Int64; ReportBytes: Int64 = -1): Boolean;
 { Native storage owned by one engine. Charge growth before allocating and release it when the owner frees it.
   A match holding an unrooted heap pointer can ask for a check that never collects. }
 type
@@ -371,10 +392,14 @@ function HeapPermanentBytes: Int64;
   the ceiling), for a native loop that charges without allocating a cell (an object's attributes changed one by one):
   called where the loop's values are rooted, as for an allocation }
 procedure HeapChargeCollect;
+{ the bytes AllocOld charges for a cell of Size bytes: 8-byte alignment and, up to LARGE_LIMIT, its size class }
+function CellBytes(Size: Int64): Int64;
+{ the bytes of an object cell with InlineCap inline slots, as AllocOld charges it }
+function ObjectCellBytes(InlineCap: Int64 = 0): Int64;
 { the bytes of a value array of Len slots (an array's elements), and of a string of Len code units, as the heap
   allocates them }
-function ValueArrayBytes(Len: Int64): Int64; inline;
-function StringBytes(Len: Int64): Int64; inline;
+function ValueArrayBytes(Len: Int64): Int64;
+function StringBytes(Len: Int64): Int64;
 var
   { the bytes held outside the heap that count against HeapCeiling (SharedArrayBuffer blocks), for every thread }
   HeapExternalBytes: Int64 = 0;
@@ -424,9 +449,16 @@ procedure Remember(Container: PCell);
 threadvar
   { the values natives keep rooted while they allocate, as a stack: a mapping of TEMP_ROOTS_MAX values whose pages
     are committed as they are touched, so a native recursion that roots values at every level (a Proxy chain) has
-    room long after the native stack guard (NativeStackLow) has stopped it }
+    room long after the native stack guard (NativeStackLow) has stopped it. On WebAssembly, linear memory has no
+    lazy virtual mappings, so TempRoots starts small and grows on demand up to TEMP_ROOTS_MAX. }
   TempRoots: PValue;
   TempTop: Integer;
+  {$IFDEF CPUWASM}
+  TempCap: Integer;
+  {$ENDIF}
+{$IFDEF CPUWASM}
+procedure GrowTempRoots;
+{$ENDIF}
 procedure PushRoot(V: TValue); inline;
 function RootAt(I: Integer): TValue; inline;
 procedure PopRoots(N: Integer); inline;
@@ -454,6 +486,18 @@ function IntAtomIfExists(I: Int64): PStr;
   Text is only a description. Ordinary keys (atoms) have Extra 0. }
 const
   kfSymbol = 1; kfPrivate = 2; kfInternal = 4;
+  { with kfPrivate: a private name of a class that a prelude defining built-ins makes (Goccia.VM's XPrivateKeyAt,
+    Goccia.Instructions' pkBuiltins), which stands for a built-in's internal slot, so an object holding one is an
+    instance of that built-in (HasBuiltinSlot) }
+  kfBuiltinSlot = 16;
+  { a flat ckString owned exclusively by cfSlice views that grow backward from the end (PrependChars);
+    never exposed to JavaScript directly. Its Hash field holds UsedStart (0..Len): characters at indices
+    >= UsedStart are immutable forever, and indices < UsedStart are free prefix space. }
+  kfPrependBuf = 8;
+  { PrependChars status codes }
+  PREPEND_OK = 0;
+  PREPEND_TOO_LONG = 1;
+  PREPEND_NO_MEMORY = 2;
 function NewKeyAtom(const Text: UnicodeString; Flags: Word): PStr;
 { a permanent cell allocated outside the atom tables (a Symbol, a BigInt a snapshot holds): HeapDone frees it with
   the engine's heap }
@@ -463,7 +507,19 @@ procedure AddPermanentCell(P: Pointer);
 function UsingKey(I: Integer): PStr;
 function KeyPayload(K: PStr): PValue; inline;
 function ConcatStrings(A, B: PStr): TValue;
-function SubString(S: PStr; Start, Len: Integer): TValue;
+{ Prepends Prefix[0..PrefixLen-1] (static, non-GC memory) to string S, sharing a growable prepend backing
+  buffer via cfSlice views so repeated prepends stay O(n) in memory and time. }
+function PrependChars(Prefix: PWideChar; PrefixLen: Integer; S: PStr; MaxLen: Integer; out Res: TValue): Integer;
+{ the Len code units of S from Start. A result of SLICE_MIN or more code units of a flat string or a slice shares its
+  characters (a cfSlice view); one of a buffered string (a concatenation's growable buffer) is copied, and the copy is
+  reserved first (ADR 0202): False when it does not fit under HeapCeiling after a full collection, with nothing
+  allocated, Res undefined and the refusal recorded for the caller's RangeError (Goccia.VM's SubStringValue throws
+  it). Collects }
+function SubString(S: PStr; Start, Len: Integer; out Res: TValue): Boolean;
+{ a substring shorter than SLICE_MIN code units (a code unit or a code point): S itself when it is the whole of S,
+  else a one-code-unit atom or a copy, never refused (a small cell, which the nursery's bound refuses at the next
+  safe point as any other). Collects }
+function ShortSubString(S: PStr; Start, Len: Integer): TValue;
 function StrCompare(A, B: PStr): Integer;
 
 { ---- shapes ---- }
@@ -473,6 +529,9 @@ function NewDictShape(Proto: TValue): PShape;
   that recorded S (the global object, when a global lexical binding starts to shadow one of its properties) }
 function ShapeFork(S: PShape): PShape;
 function ShapeLookup(S: PShape; Key: PStr): Integer;
+{ O holds a private element marked kfBuiltinSlot: an instance of a built-in written in a prelude, whose internal
+  slots are those elements, whatever its prototype is now }
+function HasBuiltinSlot(O: PObj): Boolean;
 function ShapeAdd(S: PShape; Key: PStr; Flags: Byte): PShape;
 procedure ScanShapesForGC;
 { S was retired by a major collection: its prototype died, so no object has it or can get it again }
@@ -609,6 +668,9 @@ function IsAbsoluteFilePath(const S: UnicodeString): Boolean;
 { ---- memory from the system ---- }
 { Size bytes of zeroed memory whose pages the system supplies on first touch (nil when it has none) }
 function OSAllocZeroed(Size: PtrUInt): Pointer;
+{ Size bytes of reserved memory whose pages the system supplies on first touch: on WebAssembly a recycled block from
+  an earlier engine in the same instance is reused without re-zeroing (fresh memory.grow pages are already zeroed) }
+function OSAllocReserved(Size: PtrUInt): Pointer;
 procedure OSFree(P: Pointer; Size: PtrUInt);
 
 { ---- the deadline on a host without threads ---- }
@@ -699,7 +761,8 @@ implementation
 
 uses
   {$IFDEF UNIX}BaseUnix,{$ENDIF} NumericText, TimingUtils, NativeStackBounds, Goccia.ThreadCleanupRegistry, Goccia.NumberExponentiation,
-  Goccia.EngineFault, Goccia.CMath;
+  Goccia.EngineFault, Goccia.CMath,
+  Goccia.ThreadState;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
   (`call U_$...`, for the AFL build, -Aas): called through a local copy, it is called through a register }
@@ -756,6 +819,11 @@ begin
   {$ENDIF}
 end;
 
+{$IFDEF CPUWASM}
+const
+  TEMP_ROOTS_INIT = 512;
+{$ENDIF}
+
 function OSAllocZeroed(Size: PtrUInt): Pointer;
 begin
   {$IFDEF UNIX}
@@ -765,6 +833,18 @@ begin
   Result := VirtualAlloc(nil, Size, MEM_RESERVE or MEM_COMMIT, PAGE_READWRITE);
   {$ELSE}
   Result := AllocMem(Size);
+  {$ENDIF}
+end;
+
+function OSAllocReserved(Size: PtrUInt): Pointer;
+begin
+  {$IFDEF CPUWASM}
+  { FPC's wasm32 SysOSAlloc grows linear memory via memory.grow (already zeroed by the WebAssembly spec) and owns
+    its linear brk pointer, so calling GetMem avoids both overlapping SysOSAlloc and AllocMem's FillChar pass }
+  if Size = 0 then Exit(nil);
+  Result := GetMem(Size);
+  {$ELSE}
+  Result := OSAllocZeroed(Size);
   {$ENDIF}
 end;
 
@@ -1197,6 +1277,23 @@ begin
   Result := Gen = G;
 end;
 
+procedure HeapAttachClone;
+begin
+  {$IFDEF CPUWASM}
+  raise Exception.Create('an engine image cannot be cloned on WebAssembly');
+  {$ELSE}
+  TempRoots := OSAllocZeroed(TEMP_ROOTS_MAX * SizeOf(TValue));
+  if TempRoots = nil then raise EOutOfMemory.Create('cannot reserve the temp root stack');
+  TempTop := 0;
+  StackGuardInit;
+  {$ENDIF}
+end;
+
+function HeapAttachedVars: TArray<Pointer>;
+begin
+  Result := [@TempRoots, @TempTop, @NativeStackLimit, @TimeOriginMs, @TimeOriginMonoNs];
+end;
+
 procedure HeapInit(NurseryBytes: SizeInt);
 var I, C: Integer;
 begin
@@ -1215,9 +1312,17 @@ begin
     while (C < NUM_CLASSES - 1) and (ClassSizes[C] < I * 8) do Inc(C);
     ClassOf[I] := C;
   end;
+  {$IFDEF CPUWASM}
+  SetLength(GrayStack, 4096);
+  SetLength(RememberedList, 4096);
+  TempCap := TEMP_ROOTS_INIT;
+  TempRoots := GetMem(PtrUInt(TempCap) * SizeOf(TValue));
+  if TempRoots = nil then raise EOutOfMemory.Create('cannot reserve the temp root stack');
+  {$ELSE}
   SetLength(GrayStack, 65536);
   SetLength(RememberedList, 65536);
   TempRoots := OSAllocZeroed(TEMP_ROOTS_MAX * SizeOf(TValue));
+  {$ENDIF}
   TempTop := 0;
 end;
 
@@ -1276,6 +1381,15 @@ end;
 function OverCeiling(Size: SizeInt): Boolean; forward;
 function ShapesDueMajor: Boolean; forward;
 
+{ GCStress's collection is due at this allocation (GCStressAt counts down to its single one) }
+function GCStressDue: Boolean;
+begin
+  if GCStressAt <= 0 then Exit(True);
+  Dec(GCStressAt);
+  Result := GCStressAt = 0;
+  if Result then GCStress := False;
+end;
+
 function AllocCell(Size: SizeInt; Kind: Byte): PCell;
 var OldSize: SizeInt;
 begin
@@ -1309,11 +1423,11 @@ begin
       GCLimitHook;
     Exit;
   end;
-  if (NurseryTop + Size > NurseryLimit) or GCStress then
+  if (NurseryTop + Size > NurseryLimit) or (GCStress and GCStressDue) then
   begin
     CollectMinor;
     if (GCOldBytes - GCOldBytesAtMajor > Max(GCMajorFloor, GCOldBytesAtMajor * GCMajorGrowthPct div 100)) or
-       (GCStress and (GCMinorCount mod 8 = 0)) or OverCeiling(0) or ShapesDueMajor then
+       (GCStress and (GCStressAt = 0) and (GCMinorCount mod 8 = 0)) or OverCeiling(0) or ShapesDueMajor then
       CollectMajor;
   end;
   Result := PCell(NurseryTop);
@@ -1753,15 +1867,28 @@ begin
   Result := EngineBytes + Struct + HeapExternalBytes;
 end;
 
-function ValueArrayBytes(Len: Int64): Int64; inline;
+function CellBytes(Size: Int64): Int64;
 begin
-  if Len < 1 then Len := 1;
-  Result := SizeOf(TValueArray) - SizeOf(TValue) + Len * SizeOf(TValue);
+  if Size > High(Int64) - 7 then Exit(Size);
+  Result := (Size + 7) and not 7;
+  if Result < 16 then Result := 16;
+  if Result <= LARGE_LIMIT then Result := ClassSizes[ClassOf[Result shr 3]];
 end;
 
-function StringBytes(Len: Int64): Int64; inline;
+function ObjectCellBytes(InlineCap: Int64 = 0): Int64;
 begin
-  Result := SizeOf(TStr) - SizeOf(WideChar) + Len * SizeOf(WideChar);
+  Result := CellBytes(SizeOf(TObj) - SizeOf(TValue) + InlineCap * SizeOf(TValue));
+end;
+
+function ValueArrayBytes(Len: Int64): Int64;
+begin
+  if Len < 1 then Len := 1;
+  Result := CellBytes(SizeOf(TValueArray) - SizeOf(TValue) + Len * SizeOf(TValue));
+end;
+
+function StringBytes(Len: Int64): Int64;
+begin
+  Result := CellBytes(SizeOf(TStr) - SizeOf(WideChar) + Len * SizeOf(WideChar));
 end;
 
 function HeapNativeBytes: Int64;
@@ -1809,7 +1936,7 @@ begin
   Result := (Ceiling <= 0) or (Bytes <= Ceiling - HeapUsedBytes - HeapChargedExternalBytes);
 end;
 
-function HeapReserve(Bytes: Int64): Boolean;
+function HeapReserve(Bytes: Int64; ReportBytes: Int64 = -1): Boolean;
 begin
   if HeapHasRoom(Bytes) then
   begin
@@ -1837,10 +1964,14 @@ begin
     begin
       if Assigned(GCLimitClearHook) then GCLimitClearHook;
     end
-    else if Bytes <= HeapCeiling then
+    else
     begin
-      ReserveRefusedBytes := Bytes;
-      ReserveRefusedOld := GCOldBytes + HeapChargedExternalBytes;
+      if ReportBytes <= 0 then ReportBytes := Bytes;
+      if ReportBytes <= HeapCeiling then
+      begin
+        ReserveRefusedBytes := ReportBytes;
+        ReserveRefusedOld := GCOldBytes + HeapChargedExternalBytes;
+      end;
     end;
   end;
 end;
@@ -1923,8 +2054,24 @@ begin
     GCLimitClearHook;
 end;
 
+{$IFDEF CPUWASM}
+procedure GrowTempRoots; noinline;
+var NewCap: Integer;
+begin
+  if TempTop >= TEMP_ROOTS_MAX then
+    raise EOutOfMemory.Create('temp root stack overflow');
+  NewCap := TempCap * 2;
+  if (NewCap <= TempCap) or (NewCap > TEMP_ROOTS_MAX) then NewCap := TEMP_ROOTS_MAX;
+  ReallocMem(TempRoots, PtrUInt(NewCap) * SizeOf(TValue));
+  TempCap := NewCap;
+end;
+{$ENDIF}
+
 procedure PushRoot(V: TValue); inline;
 begin
+  {$IFDEF CPUWASM}
+  if TempTop >= TempCap then GrowTempRoots;
+  {$ENDIF}
   TempRoots[TempTop] := V;
   Inc(TempTop);
 end;
@@ -1949,7 +2096,7 @@ end;
 
 threadvar
   AtomTable: array of PStr;
-  { the atoms of the one-code-unit strings below U+0100, made on first use (SubString of length 1) }
+  { the atoms of the one-code-unit strings below U+0100, made on first use (a substring of length 1) }
   CharAtoms: array[0..255] of PStr;
   AtomCount: Integer;
   AtomMask: Integer;
@@ -2286,19 +2433,146 @@ begin
   Result := MkPtr(R);
 end;
 
-{ the atom of one code unit (out of SubString: the UnicodeString temporary would give it an exception frame) }
+{ the atom of one code unit (out of CopyShortSubString: the UnicodeString temporary would give it an exception
+  frame) }
 function CharAtom(C: WideChar): PStr; noinline;
 begin
   Result := AtomOf(UnicodeString(C));
 end;
 
 const
-  SLICE_MIN = 32;   { a substring at least this long shares its parent's characters (cfSlice) }
+  SLICE_MIN = 32;                { a substring at least this long shares its parent's characters (cfSlice) }
+  PREPEND_SLICE_MIN = 64;        { prepends shorter than this stay plain flat strings }
+  PREPEND_INIT_HEADROOM = 256;   { initial extra prefix room (WideChars) when entering prepend mode }
 
-function SubString(S: PStr; Start, Len: Integer): TValue;
+function NewSliceFromRoot(RootIdx, Start, Len: Integer): PStr;
+var Backing: PStr;
+begin
+  Result := PStr(AllocCell(SizeOf(TStr) - SizeOf(WideChar) + 6 * SizeOf(WideChar), ckString));
+  Backing := PStr(PtrOf(RootAt(RootIdx)));
+  Result^.Len := Len;
+  Result^.Hash := 0;
+  Result^.Atom := nil;
+  Result^.Hdr.Flags := Result^.Hdr.Flags or cfBuffered or cfSlice;
+  PPointer(@Result^.Chars[0])^ := Backing;
+  PInt32(@Result^.Chars[4])^ := Start;
+  WriteBarrier(@Result^.Hdr, MkPtr(Backing));
+end;
+
+function PrependChars(Prefix: PWideChar; PrefixLen: Integer; S: PStr; MaxLen: Integer; out Res: TValue): Integer;
+var
+  Len, Total, Start, UsedStart, NewStart, NewBaseStart: Integer;
+  Cap64: Int64;
+  Backing, R: PStr;
+  FromPrependBuf: Boolean;
+begin
+  Res := VUndefined;
+  if PrefixLen <= 0 then
+  begin
+    Res := MkPtr(S);
+    Exit(PREPEND_OK);
+  end;
+  Len := S^.Len;
+  if Int64(Len) + PrefixLen > MaxLen then Exit(PREPEND_TOO_LONG);
+  Total := Len + PrefixLen;
+
+  if Total < PREPEND_SLICE_MIN then
+  begin
+    PushRoot(MkPtr(S));
+    R := NewString(Total);
+    S := StrOf(RootAt(TempTop - 1));
+    PopRoots(1);
+    Move(Prefix^, R^.Chars[0], PrefixLen * SizeOf(WideChar));
+    if Len > 0 then Move(StrChars(S)^, R^.Chars[PrefixLen], Len * SizeOf(WideChar));
+    Res := MkPtr(R);
+    Exit(PREPEND_OK);
+  end;
+
+  FromPrependBuf := False;
+  if (S^.Hdr.Flags and (cfBuffered or cfSlice)) = (cfBuffered or cfSlice) then
+  begin
+    Backing := PStr(PPointer(@S^.Chars[0])^);
+    if Backing^.Hdr.Extra = kfPrependBuf then
+    begin
+      FromPrependBuf := True;
+      Start := PInt32(@S^.Chars[4])^;
+      UsedStart := Int32(Backing^.Hash);
+      if (Start = UsedStart) and (Start >= PrefixLen) then
+      begin
+        { Unused prefix space right before S: write Prefix in place while indices >= UsedStart stay immutable. }
+        NewStart := Start - PrefixLen;
+        Move(Prefix^, Backing^.Chars[NewStart], PrefixLen * SizeOf(WideChar));
+        Backing^.Hash := UInt32(NewStart);
+        PushRoot(MkPtr(Backing));
+        R := NewSliceFromRoot(TempTop - 1, NewStart, Total);
+        PopRoots(1);
+        Res := MkPtr(R);
+        Exit(PREPEND_OK);
+      end;
+      if (Start >= PrefixLen) and (Start - PrefixLen >= UsedStart) and
+         (CompareByte(Backing^.Chars[Start - PrefixLen], Prefix^, PrefixLen * SizeOf(WideChar)) = 0) then
+      begin
+        { Preceding immutable characters already match Prefix (e.g. repeated sibling binds of the same link). }
+        NewStart := Start - PrefixLen;
+        PushRoot(MkPtr(Backing));
+        R := NewSliceFromRoot(TempTop - 1, NewStart, Total);
+        PopRoots(1);
+        Res := MkPtr(R);
+        Exit(PREPEND_OK);
+      end;
+    end;
+  end;
+
+  if FromPrependBuf or (Total <= PREPEND_INIT_HEADROOM) then
+  begin
+    Cap64 := Int64(Total) * 2;
+    if Cap64 < PREPEND_INIT_HEADROOM then Cap64 := PREPEND_INIT_HEADROOM;
+  end
+  else
+    Cap64 := Int64(Total) + PREPEND_INIT_HEADROOM;
+  if Cap64 > MaxLen then Cap64 := Total;
+
+  PushRoot(MkPtr(S));
+  if not HeapReserve(StringBytes(Cap64) + StringBytes(6)) then
+  begin
+    if (Cap64 > Total) and HeapReserve(StringBytes(Total) + StringBytes(6)) then
+      Cap64 := Total
+    else
+    begin
+      PopRoots(1);
+      Exit(PREPEND_NO_MEMORY);
+    end;
+  end;
+
+  Backing := NewString(Integer(Cap64));
+  Backing^.Hdr.Extra := kfPrependBuf;
+  NewBaseStart := Integer(Cap64) - Len;
+  NewStart := NewBaseStart - PrefixLen;
+  Backing^.Hash := UInt32(NewStart);
+  S := StrOf(RootAt(TempTop - 1));
+  Move(Prefix^, Backing^.Chars[NewStart], PrefixLen * SizeOf(WideChar));
+  if Len > 0 then Move(StrChars(S)^, Backing^.Chars[NewBaseStart], Len * SizeOf(WideChar));
+
+  { If S was a cfSlice into a full prepend backing, redirect S to its identical suffix in the new backing
+    so repeated binds of the same link hit the O(1) reuse path instead of reallocating each time. }
+  if FromPrependBuf then
+  begin
+    PPointer(@S^.Chars[0])^ := Backing;
+    PInt32(@S^.Chars[4])^ := NewBaseStart;
+    WriteBarrier(@S^.Hdr, MkPtr(Backing));
+  end;
+
+  PushRoot(MkPtr(Backing));
+  R := NewSliceFromRoot(TempTop - 1, NewStart, Total);
+  PopRoots(2);
+  Res := MkPtr(R);
+  Result := PREPEND_OK;
+end;
+
+{ ShortSubString's body, inlined into SubString so that a short substring costs it no extra call }
+function CopyShortSubString(S: PStr; Start, Len: Integer): TValue; inline;
 var R: PStr; C: Integer;
 begin
-  if (Start = 0) and (Len = S^.Len) then Exit(MkPtr(S));
   if Len <= 0 then Exit(MkPtr(AtomOf('')));
   if Len = 1 then
   begin
@@ -2310,8 +2584,37 @@ begin
     end;
     Exit(MkPtr(CharAtom(StrChars(S)[Start])));
   end;
+  PushRoot(MkPtr(S));
+  R := NewString(Len);
+  S := StrOf(RootAt(TempTop - 1));
+  PopRoots(1);
+  Move(StrChars(S)[Start], StrChars(R)[0], Len * 2);
+  Result := MkPtr(R);
+end;
+
+function ShortSubString(S: PStr; Start, Len: Integer): TValue;
+begin
+  { the whole string (a one-character string read by index, a lone code point iterated): S, as SubString answers }
+  if (Start = 0) and (Len = S^.Len) then Exit(MkPtr(S));
+  Result := CopyShortSubString(S, Start, Len);
+end;
+
+function SubString(S: PStr; Start, Len: Integer; out Res: TValue): Boolean;
+var R: PStr;
+begin
+  Result := True;
+  if (Start = 0) and (Len = S^.Len) then
+  begin
+    Res := MkPtr(S);
+    Exit;
+  end;
+  if Len < SLICE_MIN then
+  begin
+    Res := CopyShortSubString(S, Start, Len);
+    Exit;
+  end;
   { a long substring of a flat string or a slice: a slice of the flat string (no copy) }
-  if (Len >= SLICE_MIN) and (((S^.Hdr.Flags and cfBuffered) = 0) or ((S^.Hdr.Flags and cfSlice) <> 0)) then
+  if ((S^.Hdr.Flags and cfBuffered) = 0) or ((S^.Hdr.Flags and cfSlice) <> 0) then
   begin
     if (S^.Hdr.Flags and cfSlice) <> 0 then
     begin
@@ -2319,24 +2622,25 @@ begin
       S := PStr(PPointer(@S^.Chars[0])^);
     end;
     PushRoot(MkPtr(S));
-    R := PStr(AllocCell(SizeOf(TStr) - SizeOf(WideChar) + 6 * SizeOf(WideChar), ckString));
-    S := StrOf(RootAt(TempTop - 1));
+    R := NewSliceFromRoot(TempTop - 1, Start, Len);
     PopRoots(1);
-    R^.Len := Len;
-    R^.Hash := 0;
-    R^.Atom := nil;
-    R^.Hdr.Flags := R^.Hdr.Flags or cfBuffered or cfSlice;
-    PPointer(@R^.Chars[0])^ := S;
-    PInt32(@R^.Chars[4])^ := Start;
-    if (R^.Hdr.Flags and cfOld) <> 0 then Remember(@R^.Hdr);
-    Exit(MkPtr(R));
+    Res := MkPtr(R);
+    Exit;
   end;
+  { a long substring of a buffered string: a copy as long as the script asked for, reserved before it is made (the
+    reservation may collect: S stays rooted) }
   PushRoot(MkPtr(S));
+  if not HeapReserve(StringBytes(Len)) then
+  begin
+    PopRoots(1);
+    Res := VUndefined;
+    Exit(False);
+  end;
   R := NewString(Len);
   S := StrOf(RootAt(TempTop - 1));
   PopRoots(1);
   Move(StrChars(S)[Start], StrChars(R)[0], Len * 2);
-  Result := MkPtr(R);
+  Res := MkPtr(R);
 end;
 
 { ---------------- shapes ---------------- }
@@ -2507,6 +2811,9 @@ var I: Integer; P: PPage; Q: PByte; C: PCell; L: PLarge;
   var J: Integer; O: PObj; VA: PValueArray;
   begin
     case C^.Kind of
+      ckString:
+        if (C^.Flags and cfBuffered) <> 0 then
+          CheckP(C, 'strbuf', PPointer(@PStr(C)^.Chars[0])^);
       ckValueArray:
         begin
           VA := PValueArray(C);
@@ -2849,6 +3156,16 @@ begin
     S^.HashSlots[J] := I;
   end;
   ShapeRecharge(S);
+end;
+
+function HasBuiltinSlot(O: PObj): Boolean;
+var I: Integer; KP: ^PStr;
+begin
+  { a raw pointer into the keys, as ShapeLookup reads them }
+  KP := Pointer(O^.Shape^.Keys);
+  for I := 0 to O^.Shape^.Count - 1 do
+    if (KP[I]^.Hdr.Extra and kfBuiltinSlot) <> 0 then Exit(True);
+  Result := False;
 end;
 
 function ShapeLookup(S: PShape; Key: PStr): Integer;
@@ -3789,7 +4106,13 @@ begin
   Ints := SmallIntAtoms;
   if Ints <> nil then Dispose(Ints);
   SmallIntAtoms := nil;
-  GrayStack := nil; GrayTop := 0; RememberedList := nil; RememberedTop := 0; OSFree(TempRoots, TEMP_ROOTS_MAX * SizeOf(TValue));
+  GrayStack := nil; GrayTop := 0; RememberedList := nil; RememberedTop := 0;
+  {$IFDEF CPUWASM}
+  if TempRoots <> nil then FreeMem(TempRoots);
+  TempCap := 0;
+  {$ELSE}
+  OSFree(TempRoots, TEMP_ROOTS_MAX * SizeOf(TValue));
+  {$ENDIF}
   TempRoots := nil; TempTop := 0;
   GCOldBytes := 0; GCOldBytesAtMajor := 0; GCPromotedBytes := 0; GCMinorCount := 0; GCMajorCount := 0;
   GCAllocatedBytes := 0; GCPeakBytes := 0;
@@ -3818,6 +4141,7 @@ begin
 end;
 
 initialization
+  {$I Goccia.Core.ThreadState.inc}
   InitCriticalSection(GCFinalizeHooksLock);
   RegisterThreadvarCleanup(@GocciaCoreThreadvarCleanup);
 

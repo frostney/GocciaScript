@@ -66,7 +66,8 @@ implementation
 uses
   CriticalSections,
 
-  Goccia.Temporal.Utils;
+  Goccia.Temporal.Utils,
+  Goccia.ThreadState;
 
 const
   UTC_TIMEZONE_ID = 'UTC';
@@ -153,12 +154,14 @@ end;
 
 uses
   CriticalSections,
+  ProcessEncoding,
   TextEncoding,
 
   Goccia.EngineFault,
   Goccia.Temporal.Utils,
   Goccia.Temporal.TimeZoneData,
   Goccia.ThreadCleanupRegistry,
+  Goccia.ThreadState,
   TimeZoneInformationFile,
   {$IFDEF UNIX}
   BaseUnix,
@@ -614,7 +617,7 @@ begin
   end
   else
   begin
-    EnvDirectory := GetEnvironmentVariable(GOCCIA_TZDIR_ENV);
+    EnvDirectory := LocaleEnvironmentVariable(GOCCIA_TZDIR_ENV);
     if EnvDirectory <> '' then
       AddTimeZoneIdentifiersFromDirectory(EnvDirectory, '', Result, Count, 0);
     AddTimeZoneIdentifiersFromDirectory(UNIX_ZONEINFO_PATH, '', Result, Count,
@@ -1130,7 +1133,7 @@ begin
     Exit;
   end;
 
-  EnvDirectory := GetEnvironmentVariable(GOCCIA_TZDIR_ENV);
+  EnvDirectory := LocaleEnvironmentVariable(GOCCIA_TZDIR_ENV);
   if TryCanonicalizeTimeZoneInDirectory(EnvDirectory, ATimeZone,
     ACanonicalTimeZone) then
     Result := True;
@@ -1185,7 +1188,7 @@ begin
 
   Result := False;
   APath := '';
-  EnvDirectory := GetEnvironmentVariable(GOCCIA_TZDIR_ENV);
+  EnvDirectory := LocaleEnvironmentVariable(GOCCIA_TZDIR_ENV);
   if TryGetTimeZonePathInDirectory(EnvDirectory, ATimeZone, APath) then
     Result := True;
 
@@ -1394,7 +1397,7 @@ begin
     Exit;
   end;
 
-  EnvDirectory := GetEnvironmentVariable(GOCCIA_TZDIR_ENV);
+  EnvDirectory := LocaleEnvironmentVariable(GOCCIA_TZDIR_ENV);
   if TryLoadTimeZoneDataFromDirectory(EnvDirectory, ATimeZone, AData) then
   begin
     Result := True;
@@ -2318,6 +2321,7 @@ begin
 end;
 
 initialization
+  {$I Goccia.Temporal.TimeZone.ThreadState.inc}
   CachedTimeZoneCount := 0;
   CachedTimeZonePathCount := 0;
   CachedTimeZoneCaseCount := 0;

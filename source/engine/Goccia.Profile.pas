@@ -27,7 +27,8 @@ function GocciaOpcodeName(Op: Byte): string;
 implementation
 
 uses
-  SysUtils, TypInfo, Goccia.Profiler, Goccia.Core, Goccia.Instructions, Goccia.VM, Goccia.ThreadCleanupRegistry;
+  SysUtils, TypInfo, Goccia.Profiler, Goccia.Core, Goccia.Instructions, Goccia.VM, Goccia.ThreadCleanupRegistry,
+  Goccia.ThreadState;
 
 type
   TShadow = record
@@ -126,7 +127,7 @@ begin
   if not DoFns then Exit;
   EndFrom(Index);
   ChargeObjects;
-  T := Frames[Index].Tpl;
+  T := FrameAt(Index)^.Tpl;
   P := -1;
   CountCall := True;
   if T^.TopLevel then
@@ -139,7 +140,7 @@ begin
   begin
     { a resumption counts as a call, but an async function's start: its call resumes it at its entry at once }
     P := ProfileOf(T);
-    CountCall := Frames[Index].PC <> T^.EntryPC;
+    CountCall := FrameAt(Index)^.PC <> T^.EntryPC;
   end
   { a generator's creation runs only to its start (opGenStart): its first resumption is its first call }
   else if not StartsSuspended(T) then
@@ -205,6 +206,7 @@ begin
 end;
 
 initialization
+  {$I Goccia.Profile.ThreadState.inc}
   RegisterThreadvarCleanup(@GocciaProfileThreadvarCleanup);
   ProfPushHook := OnPush;
   ProfStepHook := OnStep;

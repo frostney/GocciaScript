@@ -189,3 +189,31 @@ test("nested [+In] grammar productions restore the in operator in initializers",
   for (value = false && import("unused", "marker" in scope); false;) {}
   expect(value).toBe(false);
 });
+
+test("postfix pattern guard restores the in operator in initializers", () => {
+  const scope = { ok: true };
+  let matched = false;
+  let missing = true;
+
+  for (let result = 5 is 5 if ("ok" in scope); result; result = false) {
+    matched = result;
+  }
+  for (missing = 5 is 5 if ("missing" in scope); false;) {}
+
+  expect(matched).toBe(true);
+  expect(missing).toBe(false);
+});
+
+test("and if pattern guard restores the in operator in initializers", () => {
+  const scope = { ok: true };
+  let matched = false;
+  let missing = true;
+
+  for (let result = 5 is 5 and if ("ok" in scope); result; result = false) {
+    matched = result;
+  }
+  for (missing = 5 is 5 and if ("missing" in scope); false;) {}
+
+  expect(matched).toBe(true);
+  expect(missing).toBe(false);
+});

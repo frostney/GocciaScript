@@ -65,7 +65,7 @@ begin
   { a name only the private scope allows: the host will not report the
     address it resolves to, so nothing could check it }
   if FetchDeviceDestinationRefused(ARequest.Capabilities, ARequest.URL, Scope,
-    Reason) then
+    Reason, ARequest.Method) then
   begin
     AResponder.Fail(Reason, Scope);
     Exit;
@@ -85,7 +85,7 @@ begin
   try
     Request := EncodeFetchDeviceRequest(ARequest.Method, ARequest.URL,
       ARequest.Headers, ARequest.Redirect, ARequest.TimeoutMilliseconds,
-      ARequest.MaxResponseBytes, ARequest.Capabilities);
+      ARequest.MaxResponseBytes, ARequest.Capabilities, ARequest.Body);
     Written := 0;
     while Written < Length(Request) do
     begin
@@ -140,7 +140,8 @@ begin
     Exit;
   end;
   if FetchDeviceFinalURLRefused(ARequest.Capabilities, ARequest.URL,
-    Decoded.Response.FinalURL, Scope, Reason) then
+    Decoded.Response.FinalURL, Scope, Reason, ARequest.Method,
+    Decoded.Response.Redirected, Decoded.FinalMethod) then
   begin
     AResponder.Fail(Reason, Scope);
     Exit;

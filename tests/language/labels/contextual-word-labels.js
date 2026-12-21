@@ -81,6 +81,22 @@ describe("contextual words as labels", () => {
     expect(run()).toBe(3);
   });
 
+  test("eval and arguments are labels in strict code too", () => {
+    const run = () => {
+      "use strict";
+      let n = 0;
+      eval: for (const x of [1, 2]) {
+        arguments: {
+          n += x;
+          break arguments;
+        }
+        continue eval;
+      }
+      return n;
+    };
+    expect(run()).toBe(3);
+  });
+
   test("an escaped let is a label in sloppy code", () => {
     let n = 0;
     l\u0065t: {

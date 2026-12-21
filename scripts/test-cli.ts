@@ -9,10 +9,10 @@
  * example scripts.
  */
 
-import { $ } from "bun";
 import {
   verifyErrorReportEncoding,
   verifyOutputEncoding,
+  verifyReportEncoding,
   verifyReporterEncoding,
   verifySourceInputEncoding,
 } from "./test-cli-output-encoding";
@@ -36,14 +36,16 @@ import {
   BENCHRUNNER,
 } from "./test-cli/binaries";
 import { canCapMemory, containsLine, normalizeLineEndings, runLoaderJson } from "./test-cli/assertions";
-import { assertPeakRssBelow, runWithPeakRss } from "./test-cli/rss";
+import { assertPeakRssBelow, formatMib, type PeakRssRun, runWithPeakRss } from "./test-cli/rss";
 import { mkdtemp, clean } from "./test-cli/tmpdir";
 import { verifyModuleIdentity } from "./test-cli/module-identity";
+import { $, recordSpawned, spawnSync } from "./test-cli/spawn";
 
 verifyOutputEncoding();
 verifyErrorReportEncoding();
 verifyReporterEncoding();
 verifySourceInputEncoding();
+verifyReportEncoding();
 verifyModuleIdentity();
 
 // -- Stdin smoke (Loader) ------------------------------------------------------
@@ -102,7 +104,7 @@ console.log("Module code releases what a top-level statement read; only an entry
     };
     for (const [name, source] of Object.entries(shapes)) {
       writeFileSync(join(tmp, name), source);
-      const proc = Bun.spawnSync([resolve(RUNNER), "--sandbox", "--max-memory=10MiB", name], {
+      const proc = spawnSync([resolve(RUNNER), "--sandbox", "--max-memory=10MiB", name], {
         cwd: tmp,
         stdout: "pipe",
         stderr: "pipe",
@@ -126,7 +128,7 @@ console.log("Module code releases what a top-level statement read; only an entry
         `if (!first) { ${allocateAgain} }`,
       ].join("\n") + "\n",
     );
-    const selfImport = Bun.spawnSync(
+    const selfImport = spawnSync(
       [resolve(RUNNER), "--source-type=script", "--max-memory=10MiB", "self.js"],
       { cwd: tmp, stdout: "pipe", stderr: "pipe" },
     );
@@ -139,7 +141,7 @@ console.log("Module code releases what a top-level statement read; only an entry
     // sandbox entry alike.
     writeFileSync(join(tmp, "dependency.mjs"), "export const one = 1;\n99;\n");
     writeFileSync(join(tmp, "entry.mjs"), 'import { one } from "./dependency.mjs";\n41 + one;\n');
-    const runner = Bun.spawnSync([resolve(RUNNER), "--output=compact-json", "entry.mjs"], {
+    const runner = spawnSync([resolve(RUNNER), "--output=compact-json", "entry.mjs"], {
       cwd: tmp,
       stdout: "pipe",
       stderr: "pipe",
@@ -147,7 +149,7 @@ console.log("Module code releases what a top-level statement read; only an entry
     const result = JSON.parse(runner.stdout.toString()).files?.[0]?.result;
     if (runner.exitCode !== 0 || result !== 42)
       throw new Error(`An entry module's result should stay 42, got exit ${runner.exitCode}, result ${JSON.stringify(result)}: ${runner.stderr.toString()}`);
-    const sandboxed = Bun.spawnSync(
+    const sandboxed = spawnSync(
       [resolve(RUNNER), "--sandbox", "--copy", "dependency.mjs", "--print", "entry.mjs"],
       { cwd: tmp, stdout: "pipe", stderr: "pipe" },
     );
@@ -161,7 +163,7 @@ console.log("Module code releases what a top-level statement read; only an entry
 
 console.log("REPL stdin decodes UTF-8...");
 {
-  const repl = Bun.spawnSync([REPL], {
+  const repl = spawnSync([REPL], {
     stdin: new TextEncoder().encode('"😀".length;\n'),
     stdout: "pipe",
     stderr: "pipe",
@@ -208,7 +210,7 @@ console.log("Stack frames locate each caller at the call it is making...");
     "}",
     "",
   ].join("\n");
-  const proc = Bun.spawnSync([RUNNER], {
+  const proc = spawnSync([RUNNER], {
     stdin: new TextEncoder().encode(source),
     stdout: "pipe",
     stderr: "pipe",
@@ -247,7 +249,7 @@ console.log("A computed static field's initializer is named from its key...");
     "console.log([E.arrow.name, E.arrow(), E[key].name, E.klass.name, E.klass.ownName].join(','));",
     "",
   ].join("\n");
-  const proc = Bun.spawnSync([RUNNER], {
+  const proc = spawnSync([RUNNER], {
     stdin: new TextEncoder().encode(source),
     stdout: "pipe",
     stderr: "pipe",
@@ -271,7 +273,7 @@ console.log("A script read from stdin makes new private names each time it evalu
     "console.log([A.has(new A()), A.has(new B()), B.has(new A())].join(','));",
     "",
   ].join("\n");
-  const proc = Bun.spawnSync([RUNNER], {
+  const proc = spawnSync([RUNNER], {
     stdin: new TextEncoder().encode(source),
     stdout: "pipe",
     stderr: "pipe",
@@ -320,7 +322,7 @@ console.log("An uncaught failed property read is located at its property name...
     ] as const;
     for (const [source, line, column] of cases) {
       writeFileSync(file, source);
-      const proc = Bun.spawnSync([RUNNER, file], {
+      const proc = spawnSync([RUNNER, file], {
         stdout: "pipe",
         stderr: "pipe",
       });
@@ -352,7 +354,7 @@ console.log("A failed strict-types parameter or catch parameter check is located
     ] as const;
     for (const [source, line, column] of cases) {
       writeFileSync(file, source);
-      const proc = Bun.spawnSync([RUNNER, file, "--strict-types"], {
+      const proc = spawnSync([RUNNER, file, "--strict-types"], {
         stdout: "pipe",
         stderr: "pipe",
       });
@@ -368,7 +370,7 @@ console.log("A failed strict-types parameter or catch parameter check is located
       file,
       'type N = { kind: "text" | "row" };\nconst f = (kind: N["kind"]) => kind;\nconsole.log(f("text"));\n',
     );
-    const indexed = Bun.spawnSync([RUNNER, file, "--strict-types"], {
+    const indexed = spawnSync([RUNNER, file, "--strict-types"], {
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -396,7 +398,7 @@ console.log("A failed import() is located at the import() call...");
       [inAsync, 2, 9, '2 |   await import("./nope.js");'],
     ] as const;
     for (const [file, line, column, excerpt] of cases) {
-      const proc = Bun.spawnSync([RUNNER, file], {
+      const proc = spawnSync([RUNNER, file], {
         stdout: "pipe",
         stderr: "pipe",
       });
@@ -412,7 +414,7 @@ console.log("A failed import() is located at the import() call...");
         throw new Error(
           `A failed import() should be located at ${line}:${column} with a code frame, got: ${out}`,
         );
-      const json = Bun.spawnSync([RUNNER, file, "--output=json"], {
+      const json = spawnSync([RUNNER, file, "--output=json"], {
         stdout: "pipe",
         stderr: "pipe",
       });
@@ -445,7 +447,7 @@ console.log("A static import of a missing module is located at its declaration..
       [viaDep, `--> ${realpathSync.native(dep)}:2:1`],
     ] as const;
     for (const [file, expected] of cases) {
-      const proc = Bun.spawnSync([RUNNER, file], {
+      const proc = spawnSync([RUNNER, file], {
         stdout: "pipe",
         stderr: "pipe",
       });
@@ -500,7 +502,7 @@ console.log("Top-level const with a mismatched strict type...");
 
 console.log("REPL top-level const across inputs...");
 {
-  const repl = Bun.spawnSync([REPL], {
+  const repl = spawnSync([REPL], {
     stdin: new TextEncoder().encode(
       [
         "const limit = 16; const readSameInput = () => limit;",
@@ -522,7 +524,7 @@ console.log("REPL top-level const across inputs...");
 
 console.log("REPL strict-types checks writes to typed top-level bindings from later inputs...");
 {
-  const repl = Bun.spawnSync([REPL, "--strict-types", "--compat-var", "--compat-function"], {
+  const repl = spawnSync([REPL, "--strict-types", "--compat-var", "--compat-function"], {
     stdin: new TextEncoder().encode(
       [
         'let text: string = "a"; var count: number = 1;',
@@ -588,7 +590,7 @@ console.log("REPL import bindings across inputs...");
         "",
       ].join("\n"),
     );
-    const repl = Bun.spawnSync([resolve(REPL)], {
+    const repl = spawnSync([resolve(REPL)], {
       cwd: tmp,
       stdin: new TextEncoder().encode(
         [
@@ -625,7 +627,7 @@ console.log("REPL import bindings across inputs...");
 
     // A missing export is rejected before the input runs, so the name is
     // never declared and a corrected import of it succeeds (#1274).
-    const retry = Bun.spawnSync([resolve(REPL)], {
+    const retry = spawnSync([resolve(REPL)], {
       cwd: tmp,
       stdin: new TextEncoder().encode(
         [
@@ -742,7 +744,7 @@ console.log("--deterministic (Loader + Bare)...");
 
   const bareSource =
     '[Math.random(), Math.random(), Date.now(), Temporal.Now.instant().epochNanoseconds.toString(), Temporal.Now.timeZoneId()].join("|");\n';
-  const bare = Bun.spawnSync(
+  const bare = spawnSync(
     [BARE, "-", "--print", "--deterministic"],
     {
       stdin: new TextEncoder().encode(bareSource),
@@ -775,7 +777,7 @@ console.log("--deterministic child realms use stable distinct streams...");
     'print([Math.random(), realm.evalScript("Math.random()"), realm.evalScript("$262.createRealm().evalScript(\\"Math.random()\\")")].join("|"));',
     "",
   ].join("\n");
-  const bareRealm = Bun.spawnSync(
+  const bareRealm = spawnSync(
     [
       TEST262RUNNER,
       "--eval-host",
@@ -800,7 +802,7 @@ console.log("--deterministic child realms use stable distinct streams...");
 
 console.log("--deterministic keeps timeout clock live...");
 {
-  const proc = Bun.spawnSync(
+  const proc = spawnSync(
     [RUNNER, "--deterministic", "--compat-while-loops", "--timeout=20"],
     {
       stdin: new TextEncoder().encode("while (true) {}\n"),
@@ -963,7 +965,7 @@ console.log("--compat-function (Loader) + Bare loader compat parsing...");
         "",
       ].join("\n"),
     );
-    const wideDirectEval = Bun.spawnSync(
+    const wideDirectEval = spawnSync(
       [TEST262RUNNER, "--eval-host"],
       {
         stdin: readFileSync(wideDirectEvalSrc),
@@ -989,7 +991,7 @@ console.log("--compat-function (Loader) + Bare loader compat parsing...");
       'print([shadowedByVar(), shadowedInClosure(), readByEval(), strictEval()].join(","));',
       "",
     ].join("\n");
-    const evalShadow = Bun.spawnSync(
+    const evalShadow = spawnSync(
       [TEST262RUNNER, "--eval-host"],
       {
         stdin: new TextEncoder().encode(evalShadowSource),
@@ -1035,7 +1037,7 @@ console.log("--compat-function (Loader) + Bare loader compat parsing...");
       "ReferenceError: Cannot access 'TOP_LATE' before initialization",
       "TypeError: Assignment to constant variable 'fixed'",
     ].join(" | ");
-    const evalConstTarget = Bun.spawnSync(
+    const evalConstTarget = spawnSync(
       [TEST262RUNNER, "--eval-host"],
       {
         stdin: new TextEncoder().encode(evalConstTargetSource),
@@ -1060,7 +1062,7 @@ console.log("--compat-function (Loader) + Bare loader compat parsing...");
       "print([outcome(C.read), outcome(I.arr[0]), outcome(K.arr[0]), outcome(outside[0])].join(','));",
       "",
     ].join("\n");
-    const evalPrivateArrow = Bun.spawnSync(
+    const evalPrivateArrow = spawnSync(
       [TEST262RUNNER, "--eval-host"],
       {
         stdin: new TextEncoder().encode(evalPrivateArrowSource),
@@ -1151,7 +1153,7 @@ console.log("--compat-function (Loader) + Bare loader compat parsing...");
         "",
       ].join("\n"),
     );
-    const shadowWarningProc = Bun.spawnSync(
+    const shadowWarningProc = spawnSync(
       [TEST262RUNNER, "--eval-host", "--warning-unsupported-features"],
       {
         stdin: readFileSync(shadowWarningSrc),
@@ -1446,7 +1448,7 @@ console.log("Body var named like a parameter starts with its value...");
     'print(unassigned(1).join(":"));',
     "",
   ].join("\n");
-  const evalRun = Bun.spawnSync([TEST262RUNNER, "--eval-host"], {
+  const evalRun = spawnSync([TEST262RUNNER, "--eval-host"], {
     stdin: new TextEncoder().encode(evalSource),
     stdout: "pipe",
     stderr: "pipe",
@@ -1564,7 +1566,7 @@ console.log("Entry source-type detection (Runner, TestRunner, BenchmarkRunner, B
     for (const [name, source] of Object.entries(files)) writeFileSync(join(tmp, name), source);
 
     const run = (binary: string, args: string[]) => {
-      const proc = Bun.spawnSync([resolve(binary), ...args], { cwd: tmp, stdout: "pipe", stderr: "pipe" });
+      const proc = spawnSync([resolve(binary), ...args], { cwd: tmp, stdout: "pipe", stderr: "pipe" });
       return {
         exitCode: proc.exitCode,
         stdout: normalizeLineEndings(proc.stdout.toString()),
@@ -1622,7 +1624,7 @@ console.log("Entry source-type detection (Runner, TestRunner, BenchmarkRunner, B
     const awaitUsingBare = run(BARE, ["--print", join(tmp, "bare-await-using.js")]);
     if (awaitUsingBare.exitCode !== 0 || !containsLine(awaitUsingBare.stdout, "true"))
       throw new Error(`LoaderBare: an entry with an await using in a top-level block should be a Module: ${awaitUsingBare.output}`);
-    const awaitUsingRepl = Bun.spawnSync([resolve(REPL)], {
+    const awaitUsingRepl = spawnSync([resolve(REPL)], {
       cwd: tmp,
       stdin: new TextEncoder().encode("{ await using r = null; }\n"),
       stdout: "pipe",
@@ -1657,7 +1659,7 @@ console.log("Entry source-type detection (Runner, TestRunner, BenchmarkRunner, B
     expectLine("sandbox detected module entry in a cycle", sandboxRun, "y");
 
     // Stdin has no file name, so its goal is detected too, as Node.js does.
-    const stdinRun = Bun.spawnSync([resolve(RUNNER), "--print", "-"], {
+    const stdinRun = spawnSync([resolve(RUNNER), "--print", "-"], {
       cwd: tmp,
       stdin: new TextEncoder().encode("export {};\nthis === undefined;\n"),
       stdout: "pipe",
@@ -1668,7 +1670,7 @@ console.log("Entry source-type detection (Runner, TestRunner, BenchmarkRunner, B
 
     // A REPL line is not an entry file: it stays a Script, so the lines keep
     // sharing one global environment.
-    const repl = Bun.spawnSync([resolve(REPL)], {
+    const repl = spawnSync([resolve(REPL)], {
       cwd: tmp,
       stdin: new TextEncoder().encode("export const replValue = 1; this === globalThis;\nreplValue + 1;\n"),
       stdout: "pipe",
@@ -1713,7 +1715,7 @@ console.log("Entry source-type detection (Runner, TestRunner, BenchmarkRunner, B
     const detectedBare = run(BARE, ["--print", "--source-type=detect", join(tmp, "bare-true.js")]);
     if (detectedBare.exitCode !== 0 || detectedBare.stdout.trim() !== "true")
       throw new Error(`LoaderBare --source-type=detect should detect a Module, got: ${detectedBare.output}`);
-    const detectedHost = Bun.spawnSync([resolve(TEST262RUNNER), "--eval-host", "--source-type=detect"], {
+    const detectedHost = spawnSync([resolve(TEST262RUNNER), "--eval-host", "--source-type=detect"], {
       cwd: tmp,
       stdin: new TextEncoder().encode("export {};\nprint(this === undefined);\n"),
       stdout: "pipe",
@@ -1751,6 +1753,7 @@ console.log("A .cjs entry is always a Script (Runner, TestRunner, BenchmarkRunne
       "reexport.cjs": 'export * from "./lib.js";\n',
       "dynamic.cjs": 'import("./lib.js").then((m) => console.log(m.v, this === globalThis));\n',
       "await.cjs": 'const m = await import("./lib.js");\nconsole.log(m.v);\n',
+      "await-division.cjs": "let await = 10;\nawait /= 2;\nlet x = 0;\nawait / (x = 5) / 2;\nlet g = 2;\nconsole.log(await, x, await /x/g);\n",
       "lib.js": 'export const v = "lib";\n',
       "entry.test.cjs": 'const topLevelThis = this;\ntest(".cjs test file is a Script", () => { expect(topLevelThis === globalThis).toBe(true); });\n',
       "export.test.cjs": 'export const x = 1;\ntest("never runs", () => {});\n',
@@ -1770,7 +1773,7 @@ console.log("A .cjs entry is always a Script (Runner, TestRunner, BenchmarkRunne
     writeFileSync(join(configDir, "export.cjs"), "export {};\n");
 
     const run = (binary: string, args: string[], cwd = tmp) => {
-      const proc = Bun.spawnSync([resolve(binary), ...args], { cwd, stdout: "pipe", stderr: "pipe" });
+      const proc = spawnSync([resolve(binary), ...args], { cwd, stdout: "pipe", stderr: "pipe" });
       return {
         exitCode: proc.exitCode,
         stdout: normalizeLineEndings(proc.stdout.toString()),
@@ -1815,6 +1818,8 @@ console.log("A .cjs entry is always a Script (Runner, TestRunner, BenchmarkRunne
     const awaited = run(RUNNER, ["await.cjs"]);
     if (awaited.exitCode === 0 || !awaited.output.includes("SyntaxError"))
       throw new Error(`top-level await in a .cjs entry should be a SyntaxError, got exit ${awaited.exitCode}: ${awaited.output}`);
+    expectLine("a .cjs entry parses top-level await before `/` and `/=` as division",
+      run(RUNNER, ["await-division.cjs"]), "5 5 0.5");
 
     const testRun = run(TESTRUNNER, ["entry.test.cjs", "--no-progress"]);
     if (testRun.exitCode !== 0 || !testRun.output.includes("Passed: 1"))
@@ -1881,7 +1886,7 @@ console.log("An imported .cjs file is refused as CommonJS, and loads as text or 
     writeFileSync(join(tmp, "absolute.mjs"), `import { v } from ${JSON.stringify(join(tmp, "lib.cjs"))};\nconsole.log(v);\n`);
 
     const run = (binary: string, args: string[]) => {
-      const proc = Bun.spawnSync([resolve(binary), ...args], { cwd: tmp, stdout: "pipe", stderr: "pipe" });
+      const proc = spawnSync([resolve(binary), ...args], { cwd: tmp, stdout: "pipe", stderr: "pipe" });
       return {
         exitCode: proc.exitCode,
         stdout: normalizeLineEndings(proc.stdout.toString()),
@@ -2245,7 +2250,7 @@ console.log("--timeout (native regex scan)...");
     writeFileSync(dep, `${regexTimeoutScan}export const ready = true;\n`);
     const main = join(tmp, "main.js");
     writeFileSync(main, 'import("./dep.js").then(() => console.log("LOADED")).catch((e) => console.log("CAUGHT: " + e));\n');
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [RUNNER, main, "--output=json", "--timeout=100"],
       { stdout: "pipe", stderr: "pipe", timeout: 10_000 },
     );
@@ -2377,6 +2382,42 @@ ${copy};
   }
 }
 
+console.log("--max-memory (TextDecoder's copy of a SharedArrayBuffer counts with the text it decodes to)...");
+{
+  // Decoded as latin1, N bytes make 2N bytes of text, and TextDecoder decodes a
+  // SharedArrayBuffer from an N-byte copy. Under 48 MiB, 13 MiB of input and its
+  // text (39 MiB) fit with the engine's baseline only while the copy goes
+  // uncounted; with it they need 52 MiB. A separate process: the buffer's block
+  // counts against every engine in the process, as a test file's would against
+  // the test runner's parallel workers.
+  const MiB = 1024 * 1024;
+  const dir = mkdtemp("goccia-textdecoder-shared-copy-");
+  try {
+    const path = join(dir, "decode.js");
+    writeFileSync(path, `
+const decode = (label, size) => {
+  Goccia.gc();
+  try {
+    return new TextDecoder(label).decode(new Uint8Array(new SharedArrayBuffer(size)).fill(0x41)).length;
+  } catch (error) {
+    return error instanceof RangeError ? "RangeError" : String(error);
+  }
+};
+const results = [decode("latin1", ${13 * MiB}), decode("utf-8", ${13 * MiB}), decode("utf-16le", ${17 * MiB})];
+for (const _ of [1, 2, 3]) results.push(decode("latin1", ${6 * MiB}), decode("utf-16le", ${6 * MiB}));
+console.log(JSON.stringify(results));
+`);
+    const res = await $`${RUNNER} --max-memory=48MiB --timeout=30000 ${path} 2>&1`.quiet().nothrow();
+    const out = res.text();
+    const expected = JSON.stringify(["RangeError", "RangeError", "RangeError",
+      ...[1, 2, 3].flatMap(() => [6 * MiB, 3 * MiB])]);
+    if (res.exitCode !== 0 || !containsLine(out, expected))
+      throw new Error(`A shared decode's copy should be charged until it is freed, expected ${expected}: ${out}`);
+  } finally {
+    clean(dir);
+  }
+}
+
 console.log("--max-memory (memory outside the heap is charged; sized allocations are refused before they are made)...");
 {
   // Each script grows memory the collected heap did not count before #1173:
@@ -2456,7 +2497,7 @@ console.log("--max-memory (memory outside the heap is charged; sized allocations
     // A refusal made before the allocation carries the suggestion the refusal
     // at a safe point does.
     writeFileSync(path, "''.padEnd(5e8, 'ab');\n");
-    const early = Bun.spawnSync([RUNNER, `--max-memory=${ceiling}`, path], { stdout: "pipe", stderr: "pipe", timeout: 60_000 });
+    const early = spawnSync([RUNNER, `--max-memory=${ceiling}`, path], { stdout: "pipe", stderr: "pipe", timeout: 60_000 });
     const earlyOut = early.stdout.toString() + early.stderr.toString();
     if (early.exitCode !== 1 || !earlyOut.includes("Allocation failed: GC heap size exceeds the configured memory limit") ||
         !earlyOut.includes("Suggestion: call Goccia.gc() to free unreachable objects, or increase the limit with --max-memory"))
@@ -2512,15 +2553,16 @@ console.log("--max-memory (Blob bytes are charged and given back)...");
 }
 
 // The largest buffer that fits under the limit, to 16 KiB, as `lo`. Each try clears its own reference to the
-// buffer it made before it returns. A register still holding the buffer that fit (the loop's, or a scratch register
-// its call left behind, since a callee reuses its caller's) keeps it live until something overwrites that register.
-// When the room it leaves is smaller than the next allocation, such as the loop iterator's result, the collection
-// that allocation runs cannot free it, and the refusal arrives at the next back edge, outside the try; the padding
-// below would be refused too. How close the last buffer that fits comes to the limit varies from run to run with
-// the address layout.
+// buffer it made and collects before it returns, so the buffer is freed inside the try rather than left in old
+// space for the loop's next allocation or the padding below, and any safe-point refusal lands inside the try.
+// A small sacrificial array drops one buffer on each refusal so Goccia.gc() strictly lowers old-space bytes and
+// resets ADR 0210's 8-refusal strike counter, leaving MemStrikes at 0 for the test code that follows.
 const ROOM_PROBE = `
+const _probeResets = Array.from({ length: 16 }, () => new ArrayBuffer(256));
+Goccia.gc();
 const fits = (bytes) => {
-  try { let buffer = new ArrayBuffer(bytes); buffer = null; return true; } catch { return false; }
+  try { let buffer = new ArrayBuffer(bytes); buffer = null; Goccia.gc(); return true; }
+  catch { _probeResets.pop(); Goccia.gc(); return false; }
 };
 let lo = 0;
 let hi = Goccia.gc.maxBytes;
@@ -2528,7 +2570,35 @@ for (const _ of Array.from({ length: 40 })) {
   if (hi - lo <= 16 * 1024) break;
   const mid = Math.floor((lo + hi) / 2);
   if (fits(mid)) lo = mid; else hi = mid;
-}`;
+}
+_probeResets.length = 0;
+Goccia.gc();`;
+
+// The refused run's peak resident memory stays within REFUSAL_MARGIN of a
+// control run: the same script without the refused operation, on the same
+// binary and runner. An absolute ceiling held no margin on a runner whose idle
+// run is larger (macOS arm64, #2616). The margin is far below what each refused
+// operation commits when it is not refused (13 to 37 MiB on Linux x64), so a
+// refusal that comes after the operation's memory is committed fails; it is
+// above the runs' own variation (up to about 2 MiB between a run and its
+// control), so it cannot see finer than that: a check made just after one
+// growth step (about 1 MiB here) instead of before it passes.
+// The measurements are printed, for comparing runners.
+const REFUSAL_MARGIN = 8 * 1024 * 1024;
+async function assertRefusedBeforeCommitted(run: PeakRssRun, controlArgv: string[], label: string): Promise<void> {
+  // where peak RSS cannot be measured (Windows), the helper says the check is the refusal only
+  if (run.method === "unsupported") {
+    assertPeakRssBelow(run, label, Number.POSITIVE_INFINITY);
+    return;
+  }
+  const control = await runWithPeakRss(controlArgv);
+  if (control.exitCode !== 0) throw new Error(`The control run for ${label} failed (exit ${control.exitCode}):\n${control.output}`);
+  if (control.peakRssBytes === null)
+    throw new Error(`The control run for ${label} could not be measured (${control.method})`);
+  if (run.peakRssBytes !== null)
+    console.log(`  ${label}: peak ${formatMib(run.peakRssBytes)}, control ${formatMib(control.peakRssBytes)}`);
+  assertPeakRssBelow(run, `${label}, above its control run`, control.peakRssBytes + REFUSAL_MARGIN);
+}
 
 console.log("--max-memory (compiled RegExp storage shares the allocation budget)...");
 {
@@ -2552,7 +2622,7 @@ Goccia.gc();
 ${ROOM_PROBE}
 console.log('fits', lo);
 `);
-    const control = Bun.spawnSync([RUNNER, "--max-memory=16MiB", "--timeout=10000", path], { stdout: "pipe", stderr: "pipe" });
+    const control = spawnSync([RUNNER, "--max-memory=16MiB", "--timeout=10000", path], { stdout: "pipe", stderr: "pipe" });
     const controlOut = control.stdout.toString() + control.stderr.toString();
     const fits = Number(/^fits (\d+)$/m.exec(controlOut)?.[1]);
     if (control.exitCode !== 0 || !Number.isFinite(fits) || fits <= 0)
@@ -2561,43 +2631,135 @@ console.log('fits', lo);
     // RegExp keeps one cached, before its bytes are committed. (A RegExp the
     // script dropped frees its pattern at the next major collection:
     // tests/built-ins/Goccia/gc/native-memory/regexp-patterns.js.)
+    // The control leaves out the buffer, which would add the ~14 MiB that fit.
+    const controlPath = join(dir, "control.js");
     for (const [name, regexp] of Object.entries(expressions)) {
       if (name === "control") continue;
-      writeFileSync(path, `
+      const script = (allocate: string) => `
 const pattern = ${JSON.stringify(pattern)};
 const re = ${regexp};
 if (!re.test(pattern)) throw new Error('expected a match');
 Goccia.gc();
-new ArrayBuffer(${fits});
+${allocate}
 console.log('buffer allocated', re.source.length);
-`);
+`;
+      writeFileSync(path, script(`new ArrayBuffer(${fits});`));
+      writeFileSync(controlPath, script(""));
       const run = await runWithPeakRss([RUNNER, "--max-memory=16MiB", "--timeout=10000", path]);
       if (run.exitCode !== 1 || !run.output.includes("RangeError") || !run.output.includes("memory limit of"))
         throw new Error(`The buffer should be refused while the ${name} program is cached: ${run.output}`);
-      assertPeakRssBelow(run, `RegExp ${name} budget refusal`, 40 * 1024 * 1024);
+      await assertRefusedBeforeCommitted(run, [RUNNER, "--max-memory=16MiB", "--timeout=10000", controlPath],
+        `RegExp ${name} budget refusal`);
     }
-    const operations = {
-      compile: 'const re = new RegExp("a".repeat(64 * 1024)); console.log(re.source.length);',
-      "compile literal": `console.log(/${"a".repeat(64 * 1024)}/.source.length);`,
-      match: 'const re = new RegExp("a".repeat(256)); console.log(re.test("a".repeat(48 * 1024)));',
+    // Each operation needs far more workspace than the limit, from a short
+    // pattern, so the refusal comes from the compiler's or the matcher's own
+    // workspace checks rather than the charge for the pattern's text: a counted
+    // repetition is unrolled to two million instructions, and /^(a)*$/ backtracks
+    // through a 1 MiB input. Unrefused, they peak 29 (compile) and 37 MiB (match)
+    // above an idle run on Linux x64. The input is made first, then the padding
+    // leaves 1 MiB of what fits (measured: the engine's own keys and shapes count
+    // against the limit too). A literal is compiled with the script, before the
+    // padding exists. Each control keeps the input and the padding and leaves out
+    // the RegExp operation (for the literal, a string literal of its source).
+    const unrolled = "(?:a{1000}){2000}";
+    const operations: Record<string, { input: string; operation: string; control: string }> = {
+      compile: {
+        input: `const source = ${JSON.stringify(unrolled)};`,
+        operation: "console.log(new RegExp(source).source.length);",
+        control: "console.log(source.length);",
+      },
+      "compile literal": {
+        input: "",
+        operation: `console.log(/${unrolled}/.source.length);`,
+        control: `console.log(${JSON.stringify(unrolled)}.length);`,
+      },
+      match: {
+        input: `const re = /^(a)*$/; const input = "a".repeat(${1024 * 1024});`,
+        operation: "console.log(re.test(input));",
+        control: "console.log(re.source, input.length);",
+      },
     };
-    // The padding leaves 1 MiB of what fits (measured: the engine's own keys
-    // and shapes count against the limit too) for the RegExp's workspace. A
-    // literal is compiled with the script, before the padding exists, so its
-    // run takes a limit its compile alone cannot fit under.
-    const limits: Record<string, string> = { compile: "4MiB", "compile literal": "2MiB", match: "4MiB" };
-    for (const [name, operation] of Object.entries(operations)) {
-      writeFileSync(path, `
+    for (const [name, { input, operation, control }] of Object.entries(operations)) {
+      const script = (body: string) => `
+${input}
 ${ROOM_PROBE}
 const padding = new ArrayBuffer(Math.max(lo - 1024 * 1024, 0));
-${operation}
+${body}
 console.log(padding.byteLength);
-`);
-      const run = await runWithPeakRss([RUNNER, `--max-memory=${limits[name]}`, "--timeout=10000", path]);
+`;
+      writeFileSync(path, script(operation));
+      writeFileSync(controlPath, script(control));
+      const run = await runWithPeakRss([RUNNER, "--max-memory=4MiB", "--timeout=10000", path]);
       if (run.exitCode !== 1 || !run.output.includes("RangeError") ||
           !run.output.includes("Allocation failed: GC heap size exceeds the configured memory limit"))
         throw new Error(`RegExp ${name} should report a memory-limit RangeError: ${run.output}`);
-      assertPeakRssBelow(run, `RegExp ${name} workspace refusal`, 40 * 1024 * 1024);
+      await assertRefusedBeforeCommitted(run, [RUNNER, "--max-memory=4MiB", "--timeout=10000", controlPath],
+        `RegExp ${name} workspace refusal`);
+    }
+  } finally {
+    clean(dir);
+  }
+}
+
+console.log("--max-memory (sized reservations account for cell headers, wrappers, and cold shapes at the exact boundary)...");
+{
+  const dir = mkdtemp("goccia-buffer-reserve-boundary-");
+  try {
+    const path = join(dir, "boundary.js");
+    // Locate the exact allocation boundary under --max-memory=16MiB for warmed and cold constructors, then step
+    // across it. Running Goccia.gc() while `b` is still live promotes wrapper TObj cells into old space so missing
+    // TBytesCell headers, alignment, wrapper ObjectCellBytes, or post-HeapReserve cold RootShapeFor charges arm a
+    // deferred safe-point refusal that escapes the try and throws at noop() (#2617).
+    const cases = [
+      { name: "ArrayBuffer", setup: "", expr: (n: number) => `new ArrayBuffer(${n})`, max: 16 * 1024 * 1024, step: 4, span: 64 },
+      { name: "Uint8Array", setup: "", expr: (n: number) => `new Uint8Array(${n})`, max: 16 * 1024 * 1024, step: 4, span: 64 },
+      { name: "Float64Array", setup: "", expr: (n: number) => `new Float64Array(${n})`, max: 2 * 1024 * 1024, step: 1, span: 12 },
+      { name: "SharedArrayBuffer", setup: "", expr: (n: number) => `new SharedArrayBuffer(${n})`, max: 16 * 1024 * 1024, step: 4, span: 64 },
+      { name: "Array", setup: "", expr: (n: number) => `new Array(${n})`, max: 2 * 1024 * 1024, step: 1, span: 12 },
+      { name: "SubArray", setup: "class SubArray extends Array {}", expr: (n: number) => `new SubArray(${n})`, max: 2 * 1024 * 1024, step: 1, span: 12 },
+    ] as const;
+    // Measure approximate headroom once in a single process so each constructor only binary-searches a +/- 256 KiB
+    // band around the real boundary rather than all of [0, 16 MiB].
+    writeFileSync(path, `${ROOM_PROBE}\nconsole.log('approx', lo);\n`);
+    const approxRun = spawnSync([RUNNER, "--max-memory=16MiB", "--timeout=10000", path], { stdout: "pipe", stderr: "pipe" });
+    const approxOut = approxRun.stdout.toString() + approxRun.stderr.toString();
+    const approxBytes = Number(/^approx (\d+)$/m.exec(approxOut)?.[1]);
+    if (approxRun.exitCode !== 0 || !Number.isFinite(approxBytes) || approxBytes <= 0)
+      throw new Error(`Approximate headroom probe should succeed: ${approxOut}`);
+    for (const c of cases) {
+      const makeScript = (n: number) => `
+${c.setup}
+const noop = () => {};
+let tag = "refused";
+Goccia.gc();
+try { let b = ${c.expr(n)}; Goccia.gc(); b = null; tag = "ok"; } catch {}
+noop();
+console.log(tag);
+`;
+      const scale = c.max === 16 * 1024 * 1024 ? 1 : 8;
+      const band = Math.floor((256 * 1024) / scale);
+      const initLo = Math.max(0, Math.floor(approxBytes / scale) - band);
+      const initHi = Math.min(c.max, Math.floor(approxBytes / scale) + band);
+      let lo = initLo;
+      let hi = initHi;
+      while (hi - lo > 1) {
+        const mid = Math.floor((lo + hi) / 2);
+        writeFileSync(path, makeScript(mid));
+        const probe = spawnSync([RUNNER, "--max-memory=16MiB", "--timeout=10000", path], { stdout: "pipe", stderr: "pipe" });
+        const out = probe.stdout.toString() + probe.stderr.toString();
+        if (probe.exitCode !== 0)
+          throw new Error(`${c.name} boundary search should not fail outside try at ${mid}: ${out}`);
+        if (/^ok$/m.test(out)) lo = mid; else hi = mid;
+      }
+      if (lo <= initLo || lo >= initHi)
+        throw new Error(`${c.name} boundary ${lo} should lie strictly inside (${initLo}, ${initHi})`);
+      for (let sz = Math.max(0, lo - 4 * c.step); sz <= lo + c.span; sz += c.step) {
+        writeFileSync(path, makeScript(sz));
+        const run = spawnSync([RUNNER, "--max-memory=16MiB", "--timeout=10000", path], { stdout: "pipe", stderr: "pipe" });
+        const out = run.stdout.toString() + run.stderr.toString();
+        if (run.exitCode !== 0 || !/^(ok|refused)$/m.test(out))
+          throw new Error(`${c.name}(${sz}) near boundary ${lo} must not arm a deferred refusal outside try: ${out}`);
+      }
     }
   } finally {
     clean(dir);
@@ -2622,7 +2784,7 @@ for (const i of Array.from({ length: 300 }, (_, k) => k)) keep = new Array(4000)
 keep = null;
 console.log(re.test(subject));
 `);
-    const run = Bun.spawnSync([RUNNER, "--max-memory=8MiB", "--timeout=20000", path], { stdout: "pipe", stderr: "pipe" });
+    const run = spawnSync([RUNNER, "--max-memory=8MiB", "--timeout=20000", path], { stdout: "pipe", stderr: "pipe" });
     const output = run.stdout.toString() + run.stderr.toString();
     if (run.exitCode !== 0 || !/^true$/m.test(output))
       throw new Error(`A match on a heap full of garbage should collect and match: exit ${run.exitCode}: ${output}`);
@@ -2685,7 +2847,7 @@ if (process.platform === "linux") {
     for (const [name, src] of Object.entries(scripts)) {
       const path = join(dir, `${name}.js`);
       writeFileSync(path, src);
-      const proc = Bun.spawnSync([RUNNER, path, `--max-memory=${ceiling}`], {
+      const proc = spawnSync([RUNNER, path, `--max-memory=${ceiling}`], {
 
         stdout: "pipe",
         stderr: "pipe",
@@ -2734,7 +2896,7 @@ console.log("--max-memory (a small live set collects as the heap grows under a f
   try {
     const path = join(dir, "growth.js");
     writeFileSync(path, src);
-    const proc = Bun.spawnSync([RUNNER, path, "--max-memory=2GiB", "--output=json"], {
+    const proc = spawnSync([RUNNER, path, "--max-memory=2GiB", "--output=json"], {
       stdout: "pipe",
       stderr: "pipe",
       timeout: 120_000,
@@ -2756,6 +2918,41 @@ console.log("--max-memory (a small live set collects as the heap grows under a f
     }
   } finally {
     clean(dir);
+  }
+}
+
+console.log("--max-memory (an import refused at the ceiling reports the refusal, not an unknown module)...");
+{
+  // Resolving goccia:jsonl asks the modules prelude's registry, which
+  // allocates. Under a ceiling the host's set-up already nearly fills, that
+  // call is refused, and the lookup used to drop the error and answer "no
+  // such module": the import then failed as a bare specifier that cannot be
+  // resolved. The refusal is the import's error, and keeps its name. How much
+  // the set-up leaves depends on the target (a 32-bit build's objects are
+  // smaller) and on what it sets up eagerly (ADR 0267 defers the host
+  // modules), so the ceilings step through 512 KiB to 2 MiB.
+  const tmp = mkdtemp("goccia-import-refused-");
+  try {
+    const file = join(tmp, "import-jsonl.mjs");
+    writeFileSync(file, 'import * as JSONLNS from "goccia:jsonl";\nconsole.log("loaded", typeof JSONLNS);\n');
+    let refused = 0;
+    const ceilings = Array.from({ length: 13 }, (_, i) => 524_288 + i * 131_072);
+    for (const maxMemory of [...ceilings, 67_108_864]) {
+      const proc = spawnSync([RUNNER, `--max-memory=${maxMemory}`, file], { stdout: "pipe", stderr: "pipe", timeout: 60_000 });
+      const out = proc.stdout.toString() + proc.stderr.toString();
+      if (out.includes("Cannot resolve bare module specifier"))
+        throw new Error(`An import of goccia:jsonl at --max-memory=${maxMemory} reported an unknown module: ${out}`);
+      if (proc.exitCode === 0) {
+        if (!out.includes("loaded object"))
+          throw new Error(`An import of goccia:jsonl at --max-memory=${maxMemory} exited 0 without loading it: ${out}`);
+      } else if (!out.includes("RangeError")) {
+        throw new Error(`An import of goccia:jsonl at --max-memory=${maxMemory} failed without a RangeError (exit ${proc.exitCode}): ${out}`);
+      } else refused++;
+    }
+    if (refused === 0)
+      throw new Error("No import of goccia:jsonl was refused, so the check proved nothing about a refused lookup");
+  } finally {
+    clean(tmp);
   }
 }
 
@@ -2781,7 +2978,7 @@ console.log("--max-memory (own-key enumeration survives a mid-loop collection)..
   // The window in which a collection lands mid-enumeration moves with the
   // build's object sizes, so sweep limits rather than pinning one value.
   for (const maxMemory of [1_048_576, 1_572_864, 2_097_152, 3_145_728, 8_388_608]) {
-    const proc = Bun.spawnSync([RUNNER, `--max-memory=${maxMemory}`, "--compat-asi"], {
+    const proc = spawnSync([RUNNER, `--max-memory=${maxMemory}`, "--compat-asi"], {
       stdin: new TextEncoder().encode(src),
       stdout: "pipe",
       stderr: "pipe",
@@ -2892,7 +3089,7 @@ console.log("--max-memory (builtin result builders survive mid-build collections
   writeFileSync(srcPath, src);
   try {
     for (const maxMemory of [1_048_576, 1_572_864, 2_097_152, 3_145_728, 8_388_608, 67_108_864]) {
-      const proc = Bun.spawnSync([RUNNER, `--max-memory=${maxMemory}`, srcPath], {
+      const proc = spawnSync([RUNNER, `--max-memory=${maxMemory}`, srcPath], {
         stdout: "pipe",
         stderr: "pipe",
         timeout: 120_000,
@@ -2911,7 +3108,7 @@ console.log("--max-memory (builtin result builders survive mid-build collections
     // With headroom the builders must complete and produce the exact total —
     // an all-RangeError sweep would otherwise verify nothing.
     {
-      const proc = Bun.spawnSync([RUNNER, "--max-memory=134217728", srcPath], {
+      const proc = spawnSync([RUNNER, "--max-memory=134217728", srcPath], {
         stdout: "pipe",
         stderr: "pipe",
         timeout: 120_000,
@@ -2972,7 +3169,7 @@ console.log("--max-memory (builtin result builders survive mid-build collections
     writeFileSync(wave2Path, wave2Src);
     let rangeErrorRefusals = 0;
     for (const maxMemory of [1_048_576, 1_572_864, 2_097_152, 3_145_728, 8_388_608, 67_108_864]) {
-      const proc = Bun.spawnSync([RUNNER, `--max-memory=${maxMemory}`, wave2Path], {
+      const proc = spawnSync([RUNNER, `--max-memory=${maxMemory}`, wave2Path], {
         stdout: "pipe",
         stderr: "pipe",
         timeout: 120_000,
@@ -2994,7 +3191,7 @@ console.log("--max-memory (builtin result builders survive mid-build collections
 
     // As above, one guaranteed-success run so an all-refusals sweep cannot
     // pass vacuously.
-    const proc = Bun.spawnSync([RUNNER, "--max-memory=134217728", wave2Path], {
+    const proc = spawnSync([RUNNER, "--max-memory=134217728", wave2Path], {
       stdout: "pipe",
       stderr: "pipe",
       timeout: 120_000,
@@ -3036,7 +3233,7 @@ console.log("--max-memory (builtin result builders survive mid-build collections
     const parkedPath = join(tmp, "sweep-parked.mjs");
     writeFileSync(parkedPath, parkedSrc);
     for (const maxMemory of [2_097_152, 3_145_728, 4_194_304]) {
-      const proc = Bun.spawnSync([RUNNER, `--max-memory=${maxMemory}`, parkedPath], {
+      const proc = spawnSync([RUNNER, `--max-memory=${maxMemory}`, parkedPath], {
         stdout: "pipe",
         stderr: "pipe",
         timeout: 180_000,
@@ -3274,7 +3471,7 @@ console.log("--max-memory (builtin result builders survive mid-build collections
       for (const maxMemory of [4_194_304, 6_291_456, 8_388_608, 12_582_912]) {
         const sweepPath = join(tmp, `parser-sweep-${probe.name}-${maxMemory}.mjs`);
         writeFileSync(sweepPath, buildSrc([]));
-        const proc = Bun.spawnSync([RUNNER, `--max-memory=${maxMemory}`, sweepPath], {
+        const proc = spawnSync([RUNNER, `--max-memory=${maxMemory}`, sweepPath], {
           stdout: "pipe",
           stderr: "pipe",
           timeout: 180_000,
@@ -3295,7 +3492,7 @@ console.log("--max-memory (builtin result builders survive mid-build collections
       {
         const headroomPath = join(tmp, `parser-headroom-${probe.name}.mjs`);
         writeFileSync(headroomPath, buildSrc([]));
-        const proc = Bun.spawnSync([RUNNER, "--max-memory=134217728", headroomPath], {
+        const proc = spawnSync([RUNNER, "--max-memory=134217728", headroomPath], {
           stdout: "pipe",
           stderr: "pipe",
           timeout: 180_000,
@@ -3321,6 +3518,14 @@ console.log("--max-memory (builtin result builders survive mid-build collections
 // try/catch, an async function, a promise executor, Promise.all's and
 // Promise.race's iteration, an async generator's finally run by
 // `for await ... break`, and an async generator's own await.
+//
+// A shape has to catch the refusal at every await it reaches, or the run can
+// end without the error: in an async generator `yield` awaits its operand
+// (ES2026 §27.5.3.7 Yield), and a refusal met where a job resumes the
+// generator from that await is thrown at the `yield`. Uncaught there it ends
+// the generator, every later next() answers done, and the script, whose
+// `keep` no longer grows, exits 0 (#2956). So the await shape catches around
+// its `yield` as well as around its own await.
 {
   const hold = 'for (const j of Array(1000).keys()) keep.push({ j, s: "x" + j });';
   const loop = "for (const _ of Array(100000).keys())";
@@ -3348,7 +3553,7 @@ console.log("--max-memory (builtin result builders survive mid-build collections
     ],
     [
       "async generator await",
-      `const keep = []; const grow = async () => { ${hold} }; const obj = { async *g() { ${loop} { let r; try { r = await grow(); } catch (e) { r = 0; } if (r === "WRONG") throw new Error("an await resumed with the next request's value"); yield r; } } }; const main = async () => { const it = obj.g(); ${loop} { try { await it.next("WRONG"); } catch (e) { if (!(e instanceof RangeError)) throw e; } } }; main();\n`,
+      `const keep = []; const grow = async () => { ${hold} }; const obj = { async *g() { ${loop} { let r; try { r = await grow(); } catch (e) { r = 0; } if (r === "WRONG") throw new Error("an await resumed with the next request's value"); try { yield r; } catch (e) { if (!(e instanceof RangeError)) throw e; } } } }; const main = async () => { const it = obj.g(); ${loop} { try { await it.next("WRONG"); } catch (e) { if (!(e instanceof RangeError)) throw e; } } }; main();\n`,
     ],
   ];
 
@@ -3475,7 +3680,7 @@ console.log("--max-memory (builtin result builders survive mid-build collections
       // after the parse finished, or not come at all; at no ceiling may it be a
       // SyntaxError or lose its message.
       for (const maxMemory of [2_097_152, 3_145_728, 4_194_304, 6_291_456]) {
-      const proc = Bun.spawnSync([RUNNER, `--max-memory=${maxMemory}`, srcPath], {
+      const proc = spawnSync([RUNNER, `--max-memory=${maxMemory}`, srcPath], {
         stdout: "pipe",
         stderr: "pipe",
         timeout: 180_000,
@@ -3535,7 +3740,7 @@ console.log("TestRunner (a failing file stays exit 1, not an integrity abort)...
     );
     for (const jobsArg of ["--jobs=1", "--jobs=2"]) {
       const label = jobsArg;
-      const proc = Bun.spawnSync(
+      const proc = spawnSync(
         [TESTRUNNER, failTmp, "--no-progress", jobsArg],
 
         { stdout: "pipe", stderr: "pipe" },
@@ -3598,7 +3803,7 @@ console.log("--max-memory (a reservation collects before it refuses)...");
     // would not fit, the heap after a collection does.
     const garbagePath = join(reserveTmp, "reserve-garbage.mjs");
     writeFileSync(garbagePath, reservationSource(false));
-    const garbageProc = Bun.spawnSync([RUNNER, `--max-memory=${RESERVE_CEILING}`, garbagePath], {
+    const garbageProc = spawnSync([RUNNER, `--max-memory=${RESERVE_CEILING}`, garbagePath], {
       stdout: "pipe",
       stderr: "pipe",
       timeout: 180_000,
@@ -3611,7 +3816,7 @@ console.log("--max-memory (a reservation collects before it refuses)...");
     // is refused at once and the script goes on.
     const livePath = join(reserveTmp, "reserve-live.mjs");
     writeFileSync(livePath, reservationSource(true));
-    const liveProc = Bun.spawnSync([RUNNER, `--max-memory=${RESERVE_CEILING}`, livePath], {
+    const liveProc = spawnSync([RUNNER, `--max-memory=${RESERVE_CEILING}`, livePath], {
       stdout: "pipe",
       stderr: "pipe",
       timeout: 180_000,
@@ -3655,7 +3860,7 @@ console.log("goccia:yaml (deep flow nesting reports a named, non-empty error)...
     ].join("\n");
     const srcPath = join(depthTmp, "parse-depth.mjs");
     writeFileSync(srcPath, src);
-    const proc = Bun.spawnSync([RUNNER, srcPath], { stdout: "pipe", stderr: "pipe", timeout: 60_000 });
+    const proc = spawnSync([RUNNER, srcPath], { stdout: "pipe", stderr: "pipe", timeout: 60_000 });
     const out = proc.stdout.toString() + proc.stderr.toString();
     if (proc.exitCode !== 0) throw new Error(`Parse depth run should exit 0, got ${proc.exitCode}: ${out}`);
     if (!/^yaml RangeError :: .+$/m.test(out))
@@ -3895,7 +4100,7 @@ const nativeReentryShapes: Record<string, string> = {
   "map callback": "const f = () => { n++; [0].map(() => { f(); }); }; try { f(); } catch (e) { console.log(e.name, n); }",
 };
 const runNativeReentry = (shape: string, args: string[]) => {
-  const run = Bun.spawnSync([RUNNER, "--max-memory=256MiB", ...args], {
+  const run = spawnSync([RUNNER, "--max-memory=256MiB", ...args], {
     stdin: new TextEncoder().encode(`let n = 0; ${nativeReentryShapes[shape]}\n`),
     stdout: "pipe",
     stderr: "pipe",
@@ -3977,7 +4182,7 @@ console.log("--max-stack (a refused generator resume leaves the generator suspen
       "});",
       "",
     ].join("\n");
-    const run = Bun.spawnSync([RUNNER, limit, "--max-memory=256MiB"], {
+    const run = spawnSync([RUNNER, limit, "--max-memory=256MiB"], {
       stdin: new TextEncoder().encode(src),
       stdout: "pipe",
       stderr: "pipe",
@@ -4235,7 +4440,8 @@ console.log("Console lines reach a piped stdout and stderr while the script runs
         "",
       ].join("\n"),
     );
-    const proc = Bun.spawn([RUNNER, file, "--allow-net=127.0.0.1"], {
+    const command = [RUNNER, file, "--allow-net=127.0.0.1"];
+    const proc = Bun.spawn(command, {
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -4248,6 +4454,7 @@ console.log("Console lines reach a piped stdout and stderr while the script runs
       drain(proc.stderr, (text) => { stderrText += text; }),
       proc.exited,
     ]);
+    recordSpawned(command, proc, stdoutText, stderrText);
     stdoutText = normalizeLineEndings(stdoutText);
     stderrText = normalizeLineEndings(stderrText);
     if (proc.exitCode !== 0)
@@ -4274,7 +4481,7 @@ if (process.platform !== "win32") {
     const file = join(tmp, "closed.js");
     const log = join(tmp, "run.log");
     writeFileSync(file, ['console.error("first");', 'console.error("second");', 'console.log("after");', ""].join("\n"));
-    const proc = Bun.spawnSync(["sh", "-c", 'exec "$0" "$1" --log="$2" 2>&-', RUNNER, file, log], {
+    const proc = spawnSync(["sh", "-c", 'exec "$0" "$1" --log="$2" 2>&-', RUNNER, file, log], {
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -4286,7 +4493,7 @@ if (process.platform !== "win32") {
       throw new Error(`The --log file should hold only its records with stderr closed, got ${JSON.stringify(logged)}`);
     // Descriptor 2 open for reading only: every write to it fails (EBADF)
     // and is dropped.
-    const readOnly = Bun.spawnSync(["sh", "-c", 'exec "$0" "$1" 2</dev/null', RUNNER, file], {
+    const readOnly = spawnSync(["sh", "-c", 'exec "$0" "$1" 2</dev/null', RUNNER, file], {
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -4305,7 +4512,7 @@ if (process.platform !== "win32") {
       late,
       ["const start = Date.now();", "while (Date.now() - start < 500) {}", 'console.error("x".repeat(4000));', 'console.log("after");', ""].join("\n"),
     );
-    const broken = Bun.spawnSync(
+    const broken = spawnSync(
       ["sh", "-c", '{ "$0" "$1" --compat-while-loops 2>&1 >"$2"; echo "$?" >"$3"; } | :', RUNNER, late, lateOutPath, lateStatusPath],
       { stdout: "pipe", stderr: "pipe" },
     );
@@ -4393,9 +4600,10 @@ console.log("--log option...");
 
 // A failed assertion is recorded rather than thrown, so its message cannot be
 // observed from inside a test. These properties are load-bearing enough to pin
-// from the outside: toBeInstanceOf naming what it compared, a rejected returned
-// Promise naming the error it rejected with, and the vitest shim keeping a
-// named, actionable error for every member it does not provide.
+// from the outside: toBeInstanceOf naming what it compared, every message
+// printing an Error as its name and message, a rejected returned Promise naming
+// the error it rejected with, and the vitest shim keeping a named, actionable
+// error for every member it does not provide.
 console.log("Assertion failure text...");
 {
   const tmp = mkdtemp("goccia-assertion-text-");
@@ -4415,6 +4623,12 @@ console.log("Assertion failure text...");
         '  test("plain subject", () => {',
         "    expect(new Plain()).toBeInstanceOf(Sibling);",
         "  });",
+        '  test("typed array subject", () => {',
+        "    expect(new Uint8Array([1, 2])).toBeInstanceOf(Int8Array);",
+        "  });",
+        '  test("array buffer subject", () => {',
+        "    expect(new ArrayBuffer(2)).toBeInstanceOf(Uint8Array);",
+        "  });",
         "});",
         "",
       ].join("\n"),
@@ -4426,10 +4640,375 @@ console.log("Assertion failure text...");
     for (const expected of [
       "Expected Error: boom to be an instance of NamedError",
       "Expected Plain{} to be an instance of Sibling",
+      "Expected Uint8Array(2) [ 1, 2 ] to be an instance of Int8Array",
+      "Expected ArrayBuffer { [Uint8Contents]: <00 00>, [byteLength]: 2 } to be an instance of Uint8Array",
     ]) {
       if (!instanceOfOut.includes(expected))
         throw new Error(`toBeInstanceOf should report ${expected}, got: ${instanceOfOut}`);
     }
+
+    // An Error keeps its name and message off its enumerable keys, so a message
+    // built from the keys said "Expected {} to strictly equal {}" for two
+    // different errors. Every message prints an error as its name and message,
+    // at any depth and without its stack, then in braces what else the equality
+    // compares of it. A string name or message that is an own enumerable
+    // property stays in the heading alone, so the commonest custom error is not
+    // named twice; only a failed toEqual or toStrictEqual whose two sides would
+    // print alike lists it. A property that cannot be read or printed while the
+    // message is built (a getter that throws, a revoked proxy) is left out, so
+    // the failure stays the assertion's. Each case is one failing test and the
+    // whole message it reports.
+    const errorPrelude = [
+      "class MyError extends Error {}",
+      "class Named extends Error { name = 'ValidationFailure'; }",
+      "class Field extends Error { message = 'from a field'; }",
+      "class Inherits extends Error {}",
+      "Inherits.prototype.cause = 'inherited';",
+      "class Thing { get name() { throw new RangeError('name getter'); } }",
+      "const boom = () => new Error('boom');",
+      "const withCode = (code, e = boom()) => Object.assign(e, { code });",
+      // an error with a string name as an own enumerable property, equal to the name it would inherit
+      "const ownName = () => Object.assign(boom(), { name: 'Error' });",
+      // an error whose enumerable getter for key counts its reads and makes the property non-enumerable
+      "const hiding = (key) => { let reads = 0; const e = boom(); return Object.defineProperty(e, key, { enumerable: true, configurable: true, get() { Object.defineProperty(e, key, { enumerable: false }); return ++reads; } }); };",
+      "const throwing = (key, enumerable = false) =>",
+      "  Object.defineProperty(boom(), key, { enumerable, get() { throw new RangeError(key + ' getter'); } });",
+      "const revoked = () => { const r = Proxy.revocable({}, {}); r.revoke(); return r.proxy; };",
+    ];
+    const errorSuites: Array<[string, Array<[string, string, string]>]> = [
+      ["matchers", [
+        ["toBe", "expect(boom()).toBe(1);", "Expected Error: boom to be 1"],
+        ["toBe, expected", "expect(1).toBe(boom());", "Expected 1 to be Error: boom"],
+        ["not.toBe", "const e = boom(); expect(e).not.toBe(e);", "Expected Error: boom not to be Error: boom"],
+        ["toEqual", "expect({ e: new TypeError('bad') }).toEqual({ e: 1 });", "Expected { e: TypeError: bad } to equal { e: 1 }"],
+        ["toStrictEqual", "expect(boom()).toStrictEqual(new Error('other'));", "Expected Error: boom to strictly equal Error: other"],
+        ["toContainEqual", "expect([new Error('a')]).toContainEqual(new Error('b'));", "Expected [ Error: a ] to contain equal Error: b"],
+        ["toContainEqual, not a collection", "expect(boom()).toContainEqual(1);", "Expected an array or a Set but received Error: boom"],
+        ["toMatchObject", "expect({ e: new Error('a') }).toMatchObject({ e: new Error('b') });", "Expected { e: Error: a } to match object { e: Error: b }"],
+        ["toMatch", "expect(boom()).toMatch('boom');", "Expected a string but received Error: boom"],
+        ["toMatch, pattern", "expect('boom').toMatch(boom());", "Expected a string pattern or RegExp but received Error: boom"],
+        ["toBeNull", "expect(boom()).toBeNull();", "Expected Error: boom to be null"],
+        ["toBeUndefined", "expect(boom()).toBeUndefined();", "Expected Error: boom to be undefined"],
+        ["not.toBeDefined", "expect(boom()).not.toBeDefined();", "Expected Error: boom not to be defined"],
+        ["not.toBeTruthy", "expect(boom()).not.toBeTruthy();", "Expected Error: boom not to be truthy"],
+        ["toBeFalsy", "expect(boom()).toBeFalsy();", "Expected Error: boom to be falsy"],
+        ["not.toBeNaN", "expect(boom()).not.toBeNaN();", "Expected Error: boom not to be NaN"],
+        ["toBeGreaterThan", "expect(boom()).toBeGreaterThan(1);", "Expected Error: boom to be greater than 1"],
+        ["toBeGreaterThanOrEqual", "expect(1).toBeGreaterThanOrEqual(boom());", "Expected 1 to be greater than or equal to Error: boom"],
+        ["toBeLessThan", "expect(boom()).toBeLessThan(1);", "Expected Error: boom to be less than 1"],
+        ["toBeLessThanOrEqual", "expect(1).toBeLessThanOrEqual(boom());", "Expected 1 to be less than or equal to Error: boom"],
+        ["toContain", "expect([1]).toContain(boom());", "Expected [ 1 ] to contain Error: boom"],
+        ["toContain, received", "expect(boom()).toContain(1);", "Expected Error: boom to contain 1"],
+        ["toHaveLength", "expect(boom()).toHaveLength(99);", "Expected Error: boom to have length 99"],
+        ["toHaveLength, expected", "expect([1]).toHaveLength(boom());", "Expected [ 1 ] to have length Error: boom"],
+        ["toHaveProperty", "expect(boom()).toHaveProperty('missing');", "Expected Error: boom to have property missing"],
+        [
+          "toHaveProperty, value",
+          "expect({ e: new Error('a') }).toHaveProperty('e', new Error('b'));",
+          "Expected { e: Error: a } to have property e with value Error: b but received Error: a",
+        ],
+        [
+          "not.toHaveProperty, value",
+          "const e = boom(); expect({ e }).not.toHaveProperty('e', e);",
+          "Expected { e: Error: boom } not to have property e with value Error: boom",
+        ],
+        ["toBeCloseTo", "expect(boom()).toBeCloseTo(1);", "Expected Error: boom to be close to 1 (precision: 2)"],
+        ["toHaveReturnedWith", "const m = mock(() => 1); m(); expect(m).toHaveReturnedWith(boom());", "Expected mock to have returned with Error: boom"],
+        [
+          "toHaveLastReturnedWith",
+          "const m = mock(() => 1); m(); expect(m).toHaveLastReturnedWith(boom());",
+          "Expected mock to have last returned with Error: boom",
+        ],
+        ["toHaveNthReturnedWith", "const m = mock(() => 1); m(); expect(m).toHaveNthReturnedWith(1, boom());", "Expected return 1 to be Error: boom"],
+        ["toBeOneOf", "expect(boom()).toBeOneOf([1, new Error('other')]);", "Expected Error: boom to be one of [ 1, Error: other ]"],
+        ["toSatisfy", "expect(boom()).toSatisfy(() => false);", "Expected Error: boom to satisfy the predicate"],
+        ["resolves, not a Promise", "await expect(boom()).resolves.toBe(1);", "Expected a Promise but received Error: boom"],
+        ["rejects, resolved", "await expect(Promise.resolve(boom())).rejects.toBe(1);", "Expected Promise to reject but it resolved with: Error: boom"],
+        ["resolves, rejected", "await expect(Promise.reject(boom())).resolves.toBe(1);", "Expected Promise to resolve but it rejected with: Error: boom"],
+        ["rejects.toBe", "await expect(Promise.reject(boom())).rejects.toBe(1);", "Expected Error: boom to be 1"],
+      ]],
+      ["shapes", [
+        ["subclass", "expect(new MyError('boom')).toBe(1);", "Expected Error: boom to be 1"],
+        ["own name", "expect(new Named('boom')).toBe(1);", "Expected ValidationFailure: boom to be 1"],
+        ["own message", "expect(new Field()).toBe(1);", "Expected Error: from a field to be 1"],
+        [
+          "own name, differ in a property",
+          "expect(withCode(1, new Named('boom'))).toEqual(withCode(2, new Named('boom')));",
+          "Expected ValidationFailure: boom { code: 1 } to equal ValidationFailure: boom { code: 2 }",
+        ],
+        [
+          "own name, equal",
+          "expect(new Named('boom')).not.toEqual(new Named('boom'));",
+          "Expected ValidationFailure: boom not to equal ValidationFailure: boom",
+        ],
+        [
+          "differ in an own name",
+          "const e = boom(); e.name = 'Error'; expect(e).toEqual(boom());",
+          "Expected Error: boom { name: 'Error' } to equal Error: boom",
+        ],
+        [
+          "differ in an enumerable message",
+          "expect(Object.defineProperty(boom(), 'message', { enumerable: true })).toStrictEqual(boom());",
+          "Expected Error: boom { message: 'boom' } to strictly equal Error: boom",
+        ],
+        [
+          "differ in an own name, nested",
+          "const e = withCode(1); e.name = 'Error'; expect({ list: [e] }).toEqual({ list: [withCode(1)] });",
+          "Expected { list: [ Error: boom { code: 1, name: 'Error' } ] } to equal { list: [ Error: boom { code: 1 } ] }",
+        ],
+        [
+          "print alike with no error in them: printed once",
+          "class A {} class B {} let reads = 0; const a = Object.defineProperty(new A(), 'x', { enumerable: true, get() { if (++reads === 2) throw new Error('second read'); return 1; } }); expect(a).toStrictEqual(Object.assign(new B(), { x: 1 }));",
+          "Expected { x: 1 } to strictly equal { x: 1 }",
+        ],
+        [
+          "print alike, the second printing raises",
+          "class A {} class B {} let reads = 0; const a = Object.defineProperty(Object.assign(new A(), { e: ownName() }), 'x', { enumerable: true, get() { if (++reads === 2) throw new Error('second read'); return 1; } }); expect(a).toStrictEqual(Object.assign(new B(), { e: ownName(), x: 1 }));",
+          "Expected { e: Error: boom, x: 1 } to strictly equal { e: Error: boom, x: 1 }",
+        ],
+        [
+          "print alike, an own name inside a property that cannot be printed: printed once",
+          "class A {} class B {} let reads = 0; const a = Object.defineProperty(new A(), 'x', { enumerable: true, get() { return ++reads; } }); a.e = Object.assign(boom(), { omitted: { nested: ownName(), get bad() { throw new Error('bad'); } } }); expect(a).toStrictEqual(Object.assign(new B(), { x: 1, e: boom() }));",
+          "Expected { x: 1, e: Error: boom } to strictly equal { x: 1, e: Error: boom }",
+        ],
+        [
+          "print alike, an own name inside a cause that cannot be printed: printed once",
+          "class A {} class B {} let reads = 0; const a = Object.defineProperty(new A(), 'x', { enumerable: true, get() { return ++reads; } }); a.e = new Error('boom', { cause: { nested: ownName(), get bad() { throw new Error('bad'); } } }); expect(a).toStrictEqual(Object.assign(new B(), { x: 1, e: boom() }));",
+          "Expected { x: 1, e: Error: boom } to strictly equal { x: 1, e: Error: boom }",
+        ],
+        [
+          "differ in an own name, a getter prints a pair of its own",
+          "const a = { get trigger() { try { expect(ownName()).toEqual(boom()); } catch {} return 1; }, e: ownName() }; expect(a).toEqual({ trigger: 1, e: boom() });",
+          "Expected { trigger: 1, e: Error: boom { name: 'Error' } } to equal { trigger: 1, e: Error: boom }",
+        ],
+        [
+          "differ in an own name, a getter fails an assertion whose sides print alike",
+          "const a = { get trigger() { try { expect(Symbol('s')).toEqual(Symbol('s')); } catch {} return 1; }, e: ownName() }; expect(a).toEqual({ trigger: 1, e: boom() });",
+          "Expected { trigger: 1, e: Error: boom { name: 'Error' } } to equal { trigger: 1, e: Error: boom }",
+        ],
+        [
+          "differ in an own name, a getter prints a message of its own",
+          "const said = () => { try { expect(ownName()).toBe(1); } catch (err) { return err.message; } return 'passed'; }; expect({ get said() { return said(); }, e: ownName() }).toEqual({ said: said(), e: boom() });",
+          "Expected { said: 'Expected Error: boom to be 1', e: Error: boom { name: 'Error' } } to equal { said: 'Expected Error: boom to be 1', e: Error: boom }",
+        ],
+        ["no message", "expect(new Error()).toBe(1);", "Expected Error to be 1"],
+        ["empty name", "const e = boom(); e.name = ''; expect(e).toBe(1);", "Expected : boom to be 1"],
+        ["in an array", "expect([new TypeError('bad'), 2]).toBe(1);", "Expected [ TypeError: bad, 2 ] to be 1"],
+        ["in a Map and a Set", "expect(new Map([['k', new Set([boom()])]])).toBe(1);", "Expected Map(1) { 'k' => Set(1) { Error: boom } } to be 1"],
+        ["own property", "expect({ e: withCode(42) }).toBe(1);", "Expected { e: Error: boom { code: 42 } } to be 1"],
+        ["differ in a property", "expect(withCode(1)).toEqual(withCode(2));", "Expected Error: boom { code: 1 } to equal Error: boom { code: 2 }"],
+        [
+          "differ in cause",
+          "expect(new Error('boom', { cause: 'a' })).toEqual(new Error('boom', { cause: 'b' }));",
+          "Expected Error: boom { [cause]: 'a' } to equal Error: boom { [cause]: 'b' }",
+        ],
+        [
+          "cause is an error",
+          "expect(new Error('boom', { cause: new TypeError('inner') })).toBe(1);",
+          "Expected Error: boom { [cause]: TypeError: inner } to be 1",
+        ],
+        ["enumerable cause", "const e = boom(); e.cause = 'c'; expect(e).toBe(1);", "Expected Error: boom { cause: 'c' } to be 1"],
+        ["cause getter hides itself", "expect(hiding('cause')).toBe(1);", "Expected Error: boom { cause: 1 } to be 1"],
+        ["errors getter hides itself", "expect(hiding('errors')).toBe(1);", "Expected Error: boom { errors: 1 } to be 1"],
+        ["inherited cause", "expect(new Inherits('boom')).toBe(1);", "Expected Error: boom to be 1"],
+        [
+          "AggregateError",
+          "expect(new AggregateError([new Error('a'), new TypeError('b')], 'many')).toBe(1);",
+          "Expected AggregateError: many { [errors]: [ Error: a, TypeError: b ] } to be 1",
+        ],
+        ["DOMException", "expect(new DOMException('m', 'AbortError')).toBe(1);", "Expected AbortError: m to be 1"],
+        ["name not a string", "const e = boom(); e.name = 42; expect(e).toBe(1);", "Expected Error: boom { name: 42 } to be 1"],
+        ["message not a string, named error", "const e = new TypeError('boom'); e.message = 7; expect(e).toBe(1);", "Expected TypeError { message: 7 } to be 1"],
+        ["message not a string", "const e = boom(); e.message = 7; expect(e).toBe(1);", "Expected Error { message: 7 } to be 1"],
+        [
+          "no name and no message",
+          "expect(Object.setPrototypeOf(new Error(), null)).toBe(1);",
+          "Expected Error { name: undefined, message: undefined } to be 1",
+        ],
+        ["name getter throws", "expect(throwing('name')).toBe(1);", "Expected Error: boom to be 1"],
+        ["message getter throws", "expect(throwing('message')).toBe(1);", "Expected Error to be 1"],
+        [
+          "getters throw, nested",
+          "expect({ e: throwing('name'), list: [throwing('message')] }).toBe(1);",
+          "Expected { e: Error: boom, list: [ Error ] } to be 1",
+        ],
+        ["cause getter throws", "expect(throwing('cause')).toBe(1);", "Expected Error: boom to be 1"],
+        ["errors getter throws", "expect(throwing('errors')).toBe(1);", "Expected Error: boom to be 1"],
+        [
+          "enumerable getter throws",
+          "expect(Object.defineProperty(withCode(1), 'broken', { enumerable: true, get() { throw new RangeError('broken getter'); } })).toBe(1);",
+          "Expected Error: boom { code: 1 } to be 1",
+        ],
+        ["enumerable name getter throws", "expect(throwing('name', true)).toBe(1);", "Expected Error: boom to be 1"],
+        ["cause that cannot be printed", "expect(new Error('boom', { cause: revoked() })).toBe(1);", "Expected Error: boom to be 1"],
+        [
+          "property that cannot be printed",
+          "expect(Object.assign(withCode(1), { held: revoked(), inner: { get a() { throw new RangeError('a getter'); } } })).toBe(1);",
+          "Expected Error: boom { code: 1 } to be 1",
+        ],
+        ["enumerable stack", "expect(Object.defineProperty(boom(), 'stack', { value: 'S', enumerable: true })).toBe(1);", "Expected Error: boom to be 1"],
+        ["message of two lines", "expect({ e: new Error('a\\nb') }).toBe(1);", "Expected { e: Error: a\nb } to be 1"],
+        ["not an error", "expect(Object.create(Error.prototype)).toBe(1);", "Expected {} to be 1"],
+      ]],
+      ["thrown", [
+        [
+          "toThrow, instance",
+          "expect(() => { throw withCode(1); }).toThrow(withCode(2));",
+          "Expected the function to throw Error: boom { code: 2 } but it threw: Error: boom { code: 1 }",
+        ],
+        ["toThrow, no message", "expect(() => { throw new Error(); }).toThrow(TypeError);", "Expected the function to throw TypeError but it threw: Error"],
+        [
+          "toThrow, name getter throws",
+          "expect(() => { throw throwing('name'); }).toThrow(TypeError);",
+          "Expected the function to throw TypeError but it threw: Error: boom",
+        ],
+        [
+          "not.toThrow, message getter throws",
+          "expect(() => { throw throwing('message'); }).not.toThrow();",
+          "Expected the function not to throw an exception but it threw: Error",
+        ],
+        [
+          "not.toThrow, own name",
+          "expect(() => { throw new Named('boom'); }).not.toThrow();",
+          "Expected the function not to throw an exception but it threw: ValidationFailure: boom",
+        ],
+        [
+          "not.toThrow, enumerable getter throws",
+          "expect(() => { throw throwing('code', true); }).not.toThrow();",
+          "Expected the function not to throw an exception but it threw: Error: boom",
+        ],
+        [
+          "not.toThrow, enumerable cause getter throws",
+          "expect(() => { throw throwing('cause', true); }).not.toThrow();",
+          "Expected the function not to throw an exception but it threw: Error: boom",
+        ],
+        [
+          "toThrow, object holding an error",
+          "expect(() => { throw { e: boom() }; }).toThrow(TypeError);",
+          "Expected the function to throw TypeError but it threw: { e: Error: boom }",
+        ],
+        [
+          "toThrow, object with a name and message",
+          "expect(() => { throw { name: 'X', message: 'y' }; }).toThrow(TypeError);",
+          "Expected the function to throw TypeError but it threw: X: y",
+        ],
+        [
+          "toThrow, object whose name getter throws",
+          "expect(() => { throw new Thing(); }).toThrow(TypeError);",
+          "Expected the function to throw TypeError but it threw: {}",
+        ],
+        [
+          "rejects.toThrow",
+          "await expect(Promise.reject(withCode(1))).rejects.toThrow(withCode(2));",
+          "Expected the rejected promise to throw Error: boom { code: 2 } but it threw: Error: boom { code: 1 }",
+        ],
+        ["toBeInstanceOf", "expect(withCode(42)).toBeInstanceOf(TypeError);", "Expected Error: boom { code: 42 } to be an instance of TypeError"],
+        ["toBeInstanceOf, name getter throws", "expect(throwing('name')).toBeInstanceOf(TypeError);", "Expected Error: boom to be an instance of TypeError"],
+        [
+          "toBeInstanceOf, object whose name getter throws",
+          "expect(new Thing()).toBeInstanceOf(TypeError);",
+          "Expected Thing{} to be an instance of TypeError",
+        ],
+        ["returned rejection", "return Promise.reject(withCode(1));", "Promise rejected: Error: boom { code: 1 }"],
+        ["returned rejection, subclass", "return Promise.reject(withCode(1, new MyError('boom')));", "Promise rejected: MyError: boom { code: 1 }"],
+        ["returned rejection, subclass with no message", "return Promise.reject(new MyError());", "Promise rejected: MyError"],
+        ["returned rejection, own name", "return Promise.reject(new Named('boom'));", "Promise rejected: ValidationFailure: boom"],
+        ["returned rejection, name getter throws", "return Promise.reject(throwing('name'));", "Promise rejected: Error: boom"],
+        ["returned rejection, enumerable getter throws", "return Promise.reject(throwing('code', true));", "Promise rejected: Error: boom"],
+        [
+          "returned rejection, subclass with a message that is not a string",
+          "const e = new MyError('boom'); e.message = 7; return Promise.reject(e);",
+          "Promise rejected: Error { message: 7 }",
+        ],
+        ["thrown object holding an error", "throw { e: boom() };", "{ e: Error: boom }"],
+      ]],
+    ];
+    const errorSrc = join(tmp, "error-values.test.js");
+    writeFileSync(
+      errorSrc,
+      [
+        ...errorPrelude,
+        ...errorSuites.flatMap(([suite, cases]) => [
+          `describe('${suite}', () => {`,
+          ...cases.map(
+            ([name, body]) => `  test('${name}', ${body.includes("await ") ? "async " : ""}() => { ${body} });`,
+          ),
+          "});",
+        ]),
+        // A hook's failure is reported on the test it stopped, and a test.each
+        // title prints a row's value, both through the same code.
+        "describe('hook', () => {",
+        "  beforeEach(() => { throw withCode(1); });",
+        "  test('before each', () => {});",
+        "});",
+        "describe('each', () => {",
+        "  test.each([[boom()]])('row %s', () => { expect(1).toBe(2); });",
+        "  test.each([{ e: new TypeError('bad') }])('named $e', () => { expect(1).toBe(2); });",
+        "});",
+        "",
+      ].join("\n"),
+    );
+    const failedTestsOf = (file: string, ...flags: string[]): string[] => {
+      const proc = spawnSync(
+        [resolve(TESTRUNNER), "-P", file, "--no-progress", "--output=compact-json", ...flags],
+        { stdout: "pipe", stderr: "pipe" },
+      );
+      return JSON.parse(proc.stdout.toString()).files[0].failedTests;
+    };
+    const expectFailures = (got: string[], want: string[]) => {
+      for (let i = 0; i < want.length; i++) {
+        if (got[i] !== want[i])
+          throw new Error(`TestRunner should report ${JSON.stringify(want[i])}, got: ${JSON.stringify(got[i])}`);
+      }
+      if (got.length !== want.length)
+        throw new Error(`TestRunner should report ${want.length} failures, got ${got.length}: ${JSON.stringify(got)}`);
+    };
+    expectFailures(failedTestsOf(errorSrc), [
+      ...errorSuites.flatMap(([suite, cases]) =>
+        cases.map(([name, , message]) => `Test "${name}" in suite "${suite}": ${message}`),
+      ),
+      'Test "before each" in suite "hook": Callback threw an exception: Error: boom { code: 1 }',
+      'Test "row Error: boom" in suite "each": Expected 1 to be 2',
+      'Test "named TypeError: bad" in suite "each": Expected 1 to be 2',
+    ]);
+    // At the inspection depth an error keeps its name and message and drops the
+    // braces, as an object there prints "[Object]".
+    const errorDepthSrc = join(tmp, "error-depth.test.js");
+    writeFileSync(
+      errorDepthSrc,
+      "test('depth', () => { expect({ e: Object.assign(new Error('boom'), { code: 42 }) }).toBe(1); });\n",
+    );
+    expectFailures(failedTestsOf(errorDepthSrc, "--inspect-depth=1"), [
+      'Test "depth": Expected { e: Error: boom } to be 1',
+    ]);
+    // A test.each title is part of the key an external snapshot is stored
+    // under, so a title that printed an error as "{}" stored its snapshot under
+    // that text. The title now names the error: under CI, which writes no
+    // snapshot, the stored entry is obsolete and the new key is missing, and
+    // --update-snapshots moves the file to the new key.
+    const titleSnapSrc = join(tmp, "error-title-snapshot.test.js");
+    const titleSnap = join(tmp, "__snapshots__", "error-title-snapshot.test.js.snap");
+    const snapHeader = "// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html\n\n";
+    writeFileSync(titleSnapSrc, "test.each([[new Error('boom')]])('row %s', (e) => { expect(e.message).toMatchSnapshot(); });\n");
+    mkdirSync(join(tmp, "__snapshots__"), { recursive: true });
+    writeFileSync(titleSnap, `${snapHeader}exports[\`row {} 1\`] = \`"boom"\`;\n`);
+    const titleSnapRun = (...flags: string[]) =>
+      spawnSync([resolve(TESTRUNNER), "-P", titleSnapSrc, "--no-progress", "--output=compact-json", ...flags], {
+        stdout: "pipe",
+        stderr: "pipe",
+        env: { ...process.env, CI: "1" },
+      });
+    const titleSnapCi = titleSnapRun();
+    if (titleSnapCi.exitCode !== 1)
+      throw new Error(`a snapshot stored under the old title should fail under CI, got exit ${titleSnapCi.exitCode}: ${titleSnapCi.stdout}${titleSnapCi.stderr}`);
+    expectFailures(JSON.parse(titleSnapCi.stdout.toString()).files[0].failedTests, [
+      'Test "row Error: boom": Snapshot `row Error: boom 1` is missing',
+      "Obsolete snapshot: row {} 1",
+    ]);
+    const titleSnapUpdate = titleSnapRun("--update-snapshots");
+    const titleSnapUpdated = normalizeLineEndings(readFileSync(titleSnap, "utf-8"));
+    if (titleSnapUpdate.exitCode !== 0 || titleSnapUpdated !== `${snapHeader}exports[\`row Error: boom 1\`] = \`"boom"\`;\n`)
+      throw new Error(`--update-snapshots should move the snapshot to the new title, got exit ${titleSnapUpdate.exitCode} and: ${titleSnapUpdated}`);
 
     // The reason a returned Promise rejected with is the whole failure report,
     // and an Error keeps "name" on its prototype and "message" non-enumerable,
@@ -4797,7 +5376,7 @@ console.log("Runtime diagnostics...");
             "",
           ].join("\n"),
         );
-        const proc = Bun.spawnSync(
+        const proc = spawnSync(
           [TESTRUNNER, fifoSrc, "--no-progress"],
 
           { stdout: "pipe", stderr: "pipe", timeout: 20_000 },
@@ -5339,6 +5918,131 @@ console.log("console.log renders functions, classes and errors as util.inspect d
     const expectedGroup = "G\n  Error: in group\n      at <module> (grouped.js:2:13)\n";
     if (scriptStdout(groupRun.stdout.toString()) !== expectedGroup)
       throw new Error(`Grouped error should be:\n${expectedGroup}\ngot:\n${groupRun.stdout.toString()}`);
+
+    // TypedArrays, ArrayBuffer, SharedArrayBuffer, and DataView render in Node util.inspect's shapes.
+    const binary = join(tmp, "binary.js");
+    writeFileSync(
+      binary,
+      [
+        "console.log(new Uint8Array([1, 2]));",
+        "console.log(new Uint8Array(0));",
+        "console.log(new Int8Array([-1, 0, 127]));",
+        "console.log(new Uint8ClampedArray([0, 255]));",
+        "console.log(new Int16Array([-32768, 32767]));",
+        "console.log(new Uint16Array([0, 65535]));",
+        "console.log(new Int32Array([-1, 42]));",
+        "console.log(new Uint32Array([0xdeadbeef]));",
+        "console.log(new Float16Array([1.5, -0, NaN]));",
+        "console.log(new Float32Array([1.5, -0, NaN, Infinity]));",
+        "console.log(new Float64Array([1.5, -0, NaN, -Infinity]));",
+        "console.log(new BigInt64Array([-1n, 0n, 42n]));",
+        "console.log(new BigUint64Array([0n, 18446744073709551615n]));",
+        'const tagged = new Uint8Array([1, 2]); tagged.label = "hdr";',
+        "console.log(tagged);",
+        'const emptyTagged = new Uint8Array(0); emptyTagged.label = "hdr";',
+        "console.log(emptyTagged);",
+        'const largeTagged = new Uint8Array(101); largeTagged.label = "hdr";',
+        "console.log(largeTagged);",
+        "console.log(new Uint8Array(105));",
+        "const ab = new ArrayBuffer(4);",
+        "new Uint8Array(ab).set([0xde, 0xad, 0xbe, 0xef]);",
+        "console.log(new ArrayBuffer(0));",
+        "console.log(ab);",
+        "const abTagged = new ArrayBuffer(2); abTagged.label = 'buf';",
+        "console.log(abTagged);",
+        "console.log(new ArrayBuffer(101));",
+        "console.log(new ArrayBuffer(105));",
+        "const detached = new ArrayBuffer(4);",
+        "const detachedTA = new Uint8Array(detached);",
+        "const detachedDV = new DataView(detached);",
+        "detached.transfer();",
+        "console.log(detached);",
+        "console.log(detachedTA);",
+        "console.log(detachedDV);",
+        "const rab = new ArrayBuffer(8, { maxByteLength: 16 });",
+        "const oobTA = new Uint8Array(rab, 4, 4);",
+        "const oobDV = new DataView(rab, 4, 4);",
+        "rab.resize(2);",
+        "console.log(oobTA);",
+        "console.log(oobDV);",
+        "const imm = new ArrayBuffer(2);",
+        "new Uint8Array(imm).set([0x0a, 0xff]);",
+        "console.log(imm.transferToImmutable());",
+        "const sab = new SharedArrayBuffer(4);",
+        "new Uint8Array(sab).set([1, 2, 10, 255]);",
+        "console.log(new SharedArrayBuffer(0));",
+        "console.log(sab);",
+        "const gsab = new SharedArrayBuffer(2, { maxByteLength: 8 });",
+        "gsab.grow(4);",
+        "console.log(gsab);",
+        "const dvTagged = new DataView(ab, 1, 2); dvTagged.label = 'view';",
+        "console.log(dvTagged);",
+        "console.log(new DataView(sab, 0, 2));",
+        "console.log({ a: new Uint8Array([1, 2]), b: ab, c: new DataView(ab), d: sab });",
+        "",
+      ].join("\n"),
+    );
+    const hundredZeros = Array(100).fill("0").join(", ");
+    const hundredZeroBytes = Array(100).fill("00").join(" ");
+    const expectedBinary = [
+      "Uint8Array(2) [ 1, 2 ]",
+      "Uint8Array(0) []",
+      "Int8Array(3) [ -1, 0, 127 ]",
+      "Uint8ClampedArray(2) [ 0, 255 ]",
+      "Int16Array(2) [ -32768, 32767 ]",
+      "Uint16Array(2) [ 0, 65535 ]",
+      "Int32Array(2) [ -1, 42 ]",
+      "Uint32Array(1) [ 3735928559 ]",
+      "Float16Array(3) [ 1.5, -0, NaN ]",
+      "Float32Array(4) [ 1.5, -0, NaN, Infinity ]",
+      "Float64Array(4) [ 1.5, -0, NaN, -Infinity ]",
+      "BigInt64Array(3) [ -1n, 0n, 42n ]",
+      "BigUint64Array(2) [ 0n, 18446744073709551615n ]",
+      "Uint8Array(2) [ 1, 2, label: 'hdr' ]",
+      "Uint8Array(0) [ label: 'hdr' ]",
+      `Uint8Array(101) [ ${hundredZeros}, ... 1 more item, label: 'hdr' ]`,
+      `Uint8Array(105) [ ${hundredZeros}, ... 5 more items ]`,
+      "ArrayBuffer { [Uint8Contents]: <>, [byteLength]: 0 }",
+      "ArrayBuffer { [Uint8Contents]: <de ad be ef>, [byteLength]: 4 }",
+      "ArrayBuffer { [Uint8Contents]: <00 00>, [byteLength]: 2, label: 'buf' }",
+      `ArrayBuffer { [Uint8Contents]: <${hundredZeroBytes} ... 1 more byte>, [byteLength]: 101 }`,
+      `ArrayBuffer { [Uint8Contents]: <${hundredZeroBytes} ... 5 more bytes>, [byteLength]: 105 }`,
+      "ArrayBuffer { (detached), [byteLength]: 0 }",
+      "Uint8Array(0) []",
+      "DataView { [byteLength]: 0, [byteOffset]: 0, [buffer]: ArrayBuffer { (detached), [byteLength]: 0 } }",
+      "Uint8Array(0) []",
+      "DataView { [byteLength]: 0, [byteOffset]: 0, [buffer]: ArrayBuffer { [Uint8Contents]: <00 00>, [byteLength]: 2 } }",
+      "ArrayBuffer { [Uint8Contents]: <0a ff>, [byteLength]: 2 }",
+      "SharedArrayBuffer { [Uint8Contents]: <>, [byteLength]: 0 }",
+      "SharedArrayBuffer { [Uint8Contents]: <01 02 0a ff>, [byteLength]: 4 }",
+      "SharedArrayBuffer { [Uint8Contents]: <00 00 00 00>, [byteLength]: 4 }",
+      "DataView { [byteLength]: 2, [byteOffset]: 1, [buffer]: ArrayBuffer { [Uint8Contents]: <de ad be ef>, [byteLength]: 4 }, label: 'view' }",
+      "DataView { [byteLength]: 2, [byteOffset]: 0, [buffer]: SharedArrayBuffer { [Uint8Contents]: <01 02 0a ff>, [byteLength]: 4 } }",
+      "{ a: Uint8Array(2) [ 1, 2 ], b: ArrayBuffer { [Uint8Contents]: <de ad be ef>, [byteLength]: 4 }, c: DataView { [byteLength]: 4, [byteOffset]: 0, [buffer]: ArrayBuffer { [Uint8Contents]: <de ad be ef>, [byteLength]: 4 } }, d: SharedArrayBuffer { [Uint8Contents]: <01 02 0a ff>, [byteLength]: 4 } }",
+      "",
+    ].join("\n");
+    const binaryRun = await $`${RUNNER} ${binary}`.nothrow().quiet();
+    const binaryOut = scriptStdout(binaryRun.stdout.toString());
+    if (binaryRun.exitCode !== 0 || binaryOut !== expectedBinary)
+      throw new Error(`Binary console rendering should be:\n${expectedBinary}\ngot (exit ${binaryRun.exitCode}):\n${binaryOut}${binaryRun.stderr.toString()}`);
+
+    const binaryDepth = join(tmp, "binary-depth.js");
+    writeFileSync(
+      binaryDepth,
+      [
+        "console.log({ a: new Uint8Array([1, 2]), b: new ArrayBuffer(4), c: new DataView(new ArrayBuffer(4)), d: new SharedArrayBuffer(4) });",
+        "console.log(new DataView(new ArrayBuffer(4), 1, 2));",
+        "",
+      ].join("\n"),
+    );
+    const binaryDepthRun = await $`${RUNNER} --inspect-depth=1 ${binaryDepth}`.nothrow().quiet();
+    const binaryDepthOut = scriptStdout(binaryDepthRun.stdout.toString()).trim();
+    const expectedBinaryDepth = [
+      "{ a: [Uint8Array], b: [ArrayBuffer], c: [DataView], d: [SharedArrayBuffer] }",
+      "DataView { [byteLength]: 2, [byteOffset]: 1, [buffer]: [ArrayBuffer] }",
+    ].join("\n");
+    if (binaryDepthRun.exitCode !== 0 || binaryDepthOut !== expectedBinaryDepth)
+      throw new Error(`Binary --inspect-depth=1 should render ${expectedBinaryDepth}, got (exit ${binaryDepthRun.exitCode}): ${binaryDepthOut}${binaryDepthRun.stderr.toString()}`);
   } finally {
     clean(tmp);
   }
@@ -5462,7 +6166,7 @@ console.log("Entry module linking...");
 
     // Each REPL input links its own requests: a failed input evaluates nothing,
     // and the module it linked evaluates once a later input imports it.
-    const repl = Bun.spawnSync([join(process.cwd(), REPL)], {
+    const repl = spawnSync([join(process.cwd(), REPL)], {
       cwd: tmp,
       stdin: new TextEncoder().encode(
         [

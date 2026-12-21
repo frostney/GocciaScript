@@ -65,7 +65,7 @@ console.log(content.length, metadata.fileName);`,
     name: "fetch",
     snippet: `const res = await fetch(url, {
   headers: { Accept: "application/json" },
-});  // GET / HEAD only, opt-in hosts`,
+});  // GET / HEAD / POST, opt-in hosts`,
   },
   {
     name: "fs (sandbox)",

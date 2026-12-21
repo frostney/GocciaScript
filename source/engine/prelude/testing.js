@@ -39,6 +39,7 @@
   const ArrayPrototypeReverse = uncurryThis(Array.prototype.reverse);
   const RegExpPrototypeExec = uncurryThis(RegExp.prototype.exec);
   const FunctionPrototypeToString = uncurryThis(Function.prototype.toString);
+  const FunctionPrototypeBind = uncurryThis(Function.prototype.bind);
   const ObjectPrototypeHasOwnProperty = uncurryThis(Object.prototype.hasOwnProperty);
   const mapSize = uncurryThis(Object.getOwnPropertyDescriptor(Map.prototype, 'size').get);
   const setSize = uncurryThis(Object.getOwnPropertyDescriptor(Set.prototype, 'size').get);
@@ -333,16 +334,37 @@
     }
 
     // ---------------- display ----------------
-    // Goccia.Values.Formatting's display form: strings bare at the top level, quoted when nested
+    // Goccia.Values.Formatting's display form: strings bare at the top level, quoted when nested, an error at any
+    // depth by its name and message and what else the equality compares of it (console.js, displayError)
     function show(v) {
       if (AsymmetricMatcher.is(v)) return AsymmetricMatcher.spec(v).display();
       if (shared && shared.display) return shared.display(v);
       try { return String(v); } catch { return typeof v; }
     }
-    // errors keep name and message off the enumerable keys, so they read as "Name: message"
+    // a failed toEqual or toStrictEqual. Its two sides can print alike although the equality told them apart: it
+    // compares which own enumerable keys an error has, and show leaves a string name or message among them to the
+    // heading. Only then, when a side holds such an error, each side is printed again with those listed (console.js,
+    // displayFull). That reads the values a second time, so when it raises (a getter that throws on its second
+    // read) the first texts stand
+    function unequal(a, e, n, relation) {
+      const seen = { hidden: 0 };
+      const side = (v) => (AsymmetricMatcher.is(v) || !shared || !shared.display ? show(v) : shared.display(v, seen));
+      let x = side(a), y = side(e);
+      if (n === '' && x === y && seen.hidden > 0) {
+        try {
+          const fx = AsymmetricMatcher.is(a) ? x : shared.displayFull(a);
+          const fy = AsymmetricMatcher.is(e) ? y : shared.displayFull(e);
+          x = fx; y = fy;
+        } catch { /* the first texts stand */ }
+      }
+      return `Expected ${x}${n} ${relation} ${y}`;
+    }
+    // a thrown value in a report: an error as show prints it, any other object that carries a string name and
+    // message as "Name: message" (when reading them throws, as show prints the object)
     function describeThrown(v) {
-      if (isObject(v)) {
-        const name = v.name, message = v.message;
+      if (isObject(v) && !isError(v)) {
+        let name, message;
+        try { name = v.name; message = v.message; } catch { return show(v); }
         if (typeof name === 'string' && typeof message === 'string') return name + ': ' + message;
       }
       return show(v);
@@ -351,13 +373,16 @@
       const name = isObject(c) && typeof c.name === 'string' ? c.name : '';
       return name !== '' ? name : show(c);
     }
-    // an instance-of subject: an error as "Name: message", another object prefixed by its constructor's name
+    // an instance-of subject: an error as show prints it, another object prefixed by its constructor's name
     function describeInstance(v) {
       const rendered = describeThrown(v);
-      if (!isObject(v) || rendered !== show(v)) return rendered;
+      if (!isObject(v) || isError(v) || rendered !== show(v)) return rendered;
       const ctor = v.constructor;
       const ctorName = ctor === undefined ? '' : describeConstructor(ctor);
-      return ctorName !== '' && ctorName !== 'Object' && ctorName !== rendered ? ctorName + rendered : rendered;
+      if (ctorName === '' || ctorName === 'Object' || ctorName === rendered ||
+          StringPrototypeStartsWith(rendered, ctorName + '(') ||
+          StringPrototypeStartsWith(rendered, ctorName + ' ')) return rendered;
+      return ctorName + rendered;
     }
 
     // ---------------- asymmetric matchers ----------------
@@ -645,7 +670,10 @@
       if (strict && aKeys.length !== bKeys.length) return false;
       if (seen(pairs, a, b)) return true;
       if (both) {
-        // name and message compare as values, never stringified; cause and errors only when the expected side has them
+        // errors of different kinds by Object.prototype.toString never compare equal (a DOMException and an Error, as
+        // in Vitest's isErrorEqual); name and message compare as values, never stringified; cause and errors only when
+        // the expected side has them
+        if (apply(objectToString, a, []) !== apply(objectToString, b, [])) return false;
         if (!deepEqual(a.name, b.name, strict, pairs) || !deepEqual(a.message, b.message, strict, pairs)) return false;
         if (ObjectPrototypeHasOwnProperty(b, 'cause') && b.cause !== undefined &&
             (!ObjectPrototypeHasOwnProperty(a, 'cause') || !deepEqual(a.cause, b.cause, strict, pairs))) return false;
@@ -665,8 +693,18 @@
       return true;
     }
 
-    // toMatchObject: the expected shape describes a subset of the actual value's own keys
-    // a snapshot's property shape: inherited keys count too (Goccia's IsSnapshotPartialDeepEqual)
+    // toMatchObject: the expected shape describes a subset of the actual value's keys, own or inherited from a
+    // prototype other than Object.prototype (Vitest's and Jest's hasPropertyInObject), so an accessor a class or an
+    // interface defines on its prototype, such as DOMException's name, counts. As there, the walk goes through objects
+    // only: a function in the prototype chain ends it, and a received function never gets here (partialEqual)
+    const ObjectPrototype = Object.prototype;
+    function hasPropertyInObject(o, k) {
+      if (ObjectPrototypeHasOwnProperty(o, k)) return true;
+      for (let p = ObjectGetPrototypeOf(o); p !== null && typeof p === 'object' && p !== ObjectPrototype; p = ObjectGetPrototypeOf(p))
+        if (ObjectPrototypeHasOwnProperty(p, k)) return true;
+      return false;
+    }
+    // a snapshot's property shape: every inherited key counts (Goccia's IsSnapshotPartialDeepEqual)
     const snapshotPartialEqual = (a, b) => partialEqual(a, b, newPairs(), true);
     function partialEqual(a, b, pairs, inherited) {
       // what a shape cannot describe a subset of compares in full: matchers, errors, Sets, Maps and typed arrays
@@ -685,12 +723,19 @@
       }
       // an object shape may describe an array, an array shape only an array
       if (isArray(b)) return false;
-      if (isObject(a) && isObject(b)) {
-        const keys = keysOf(b);
-        if (seen(pairs, a, b)) return true;
+      // a function is not a shape, and a shape names no key of one, as in Vitest (its subsetEquality takes an object
+      // for a shape, and its hasPropertyInObject finds nothing on a function): an expected function is left to the
+      // full comparison below, which matches it only with itself, and a received one matches only a shape without keys
+      if (isObject(a) && isObject(b) && typeof b !== 'function') {
+        const keys = keysOf(b), callable = typeof a === 'function';
+        if (!callable && seen(pairs, a, b)) return true;
         for (let i = 0; i < keys.length; i++) {
           const k = keys[i];
-          if (!(inherited ? k in a : ObjectPrototypeHasOwnProperty(a, k)) || !partialEqual(a[k], b[k], pairs, inherited)) return false;
+          // the expected value is read before its key is looked for, as subsetEquality reads it: a getter on the shape
+          // runs, and what it throws propagates, whatever the received value has. No later key is read after a miss
+          const expected = b[k];
+          if (callable || !(inherited ? k in a : hasPropertyInObject(a, k)) || !partialEqual(a[k], expected, pairs, inherited))
+            return false;
         }
         return true;
       }
@@ -1100,12 +1145,12 @@
       toEqual(...args) {
         requireExactly(args, 1, 'toEqual');
         const a = this.#actual, e = arg(args, 0);
-        this.#check(looseEquals(a, e), (n) => `Expected ${show(a)}${n} to equal ${show(e)}`);
+        this.#check(looseEquals(a, e), (n) => unequal(a, e, n, 'to equal'));
       }
       toStrictEqual(...args) {
         requireExactly(args, 1, 'toStrictEqual');
         const a = this.#actual, e = arg(args, 0);
-        this.#check(strictEquals(a, e), (n) => `Expected ${show(a)}${n} to strictly equal ${show(e)}`);
+        this.#check(strictEquals(a, e), (n) => unequal(a, e, n, 'to strictly equal'));
       }
       toMatchSnapshot(...args) {
         if (this.#not) throw new Error('toMatchSnapshot cannot be used with "not"');
@@ -1623,7 +1668,7 @@
       return show(v);
     }
     // a rejection's reason (Goccia's DescribeRejectionReason): a subclass of Error that inherits Error's name is
-    // named by its class
+    // named by its class, which takes the place of the "Error" its text starts with
     function describeRejection(v) {
       const text = describeThrown(v);
       if (!isObject(v)) return text;
@@ -1634,7 +1679,7 @@
       while (owner !== null && !ObjectPrototypeHasOwnProperty(owner, 'name')) owner = ObjectGetPrototypeOf(owner);
       if (owner !== Error.prototype) return text;
       if (typeof ctor === 'function' && typeof ctor.name === 'string' && ctor.name !== '' &&
-          StringPrototypeStartsWith(FunctionPrototypeToString(ctor), 'class')) return ctor.name + ': ' + message;
+          StringPrototypeStartsWith(FunctionPrototypeToString(ctor), 'class')) return ctor.name + StringPrototypeSlice(text, 5);
       return text;
     }
     // a test's beforeEach or afterEach hooks: every one runs, a failing one gives up what was pending (its timers and
@@ -1655,12 +1700,45 @@
       if (work) work.discard();
       if (shared && shared.timers && shared.timers.discard) shared.timers.discard();
     }
+    // --test-timeout: run() and the work it waits for under a deadline of ms (the native deadline.callWithin), done
+    // called with the native's result; a promise settled once done returned. The native runs that work in an event
+    // loop of its own, so it is entered as a job of the file's event loop, with no frame of this library live: one
+    // live below it would leave the test and every job it waits for one nested call fewer than they have without
+    // the option. The job is the native bound to its arguments, and neither a bound function nor a native takes a
+    // frame. The native calls run() from one frame (start), as runSuite does without the option, so what run() does
+    // before it first waits counts the same too. It calls done before it returns, because a body the deadline ended
+    // leaves jobs behind and the runner has to act on the result before they run; the job's promise is resolved
+    // with what done returns, so done returns nothing (a then would be looked up on an object). The captured then
+    // queues the job on a fulfilled promise whose own constructor is undefined: then looks there for the species of
+    // the promise it makes (ES2026 §7.3.22 SpeciesConstructor(O, defaultConstructor) step 2), so it reads nothing a
+    // script made of Promise.prototype.constructor or Promise[Symbol.species]
+    const fulfilled = testTimeoutMs > 0
+      ? ObjectDefineProperty(PromiseResolve(), 'constructor', { __proto__: null, value: undefined }) : undefined;
+    function underDeadline(run, ms, done) {
+      const start = () => run();
+      const job = FunctionPrototypeBind(shared.deadline.callWithin, undefined, start, ms, done);
+      return apply(promiseThen, fulfilled, [job]);
+    }
+    // HTML's notification about what a unit left rejected, before the runner decides (ADR 0282): while a rejection
+    // waits to be notified about, only once the jobs the unit queued are drained, as a microtask checkpoint notifies
+    // only when its queue is empty, so a handler they attach fires nothing; then each rejection task and the jobs it
+    // queued, so a listener's exception, a rejection it makes and a handler it attaches from a job all count for the
+    // unit. Called only while one waits: awaiting it otherwise would add microtask turns at every unit's end and
+    // move the jobs those turns run into a unit that did not leave them, so a unit with none is decided as before
+    async function notifyRejections() {
+      let ran = false;
+      while (ran || work.rejectionsPending()) {
+        while (work.pendingJobs() > 0) await undefined;
+        ran = work.notify();
+      }
+    }
     // a unit (a hook list, a test): its error, else a rejection it left unhandled, else a queued job of it that threw
     async function runUnit(run) {
       const mark = work ? work.mark() : 0;
       let error = NONE;
       try { await run(); } catch (e) { error = e; }
       if (!work) return { error, rejection: NONE, jobError: NONE };
+      if (work.rejectionsPending()) await notifyRejections();
       const left = work.unhandled(work.take(mark));
       const jobErrors = work.jobErrors();
       return { error, rejection: left[0] ? left[1] : NONE, jobError: jobErrors.length > 0 ? jobErrors[0] : NONE };
@@ -1697,6 +1775,8 @@
       // what the describe bodies and the file's top level left: suite errors, and the tests still run
       if (work) {
         work.collected();
+        // what the describe bodies and the top level left rejected is notified about before any of it is decided
+        if (work.rejectionsPending()) await notifyRejections();
         const outside = work.jobErrors();
         for (let i = 0; i < outside.length; i++) {
           result.suiteErrors++;
@@ -1789,13 +1869,18 @@
           try {
             // --test-timeout: the body and the work it waits for run under the test's own deadline
             if (testTimeoutMs > 0) {
-              const r = shared.deadline.callWithin(body, testTimeoutMs);
-              if (r[0] === 'timeout') timedOut = true;
-              else if (r[0] === 'threw') thrownFailure(r[1]);
-              else await r[1];
+              let r;
+              await underDeadline(body, testTimeoutMs, (result) => {
+                r = result;
+                // the timeout is the test's first failure: the body the deadline ended reports its own later
+                if (r[0] === 'timeout') {
+                  timedOut = true;
+                  fail(`Test exceeded per-test timeout of ${testTimeoutMs}ms`, `TIMEOUT after ${testTimeoutMs}ms`);
+                } else if (r[0] === 'threw') thrownFailure(r[1]);
+              });
+              if (r[0] === 'ok') await r[1];
             } else await body();
           } catch (e) { thrownFailure(e); }
-          if (timedOut) fail(`Test exceeded per-test timeout of ${testTimeoutMs}ms`, `TIMEOUT after ${testTimeoutMs}ms`);
           const afterError = await runEachHooks(chainHooks(suite, 'afterEach'));
           if (afterError !== NONE) fail('Callback threw an exception: ' + describeThrown(afterError));
           const fins = finishedHooks; finishedHooks = null;
@@ -1805,6 +1890,7 @@
           }
           // what the test left: a rejection with no handler, or a queued job that threw, fails it
           if (work) {
+            if (work.rejectionsPending()) await notifyRejections();
             const left = work.unhandled(work.take(testMark));
             const jobErrors = work.jobErrors();
             const hadFailure = detail !== null;

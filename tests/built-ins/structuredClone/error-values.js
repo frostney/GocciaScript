@@ -129,3 +129,62 @@ test("the same error referenced twice clones to one object", () => {
   expect(clone.first.message).toBe("shared");
   expect(clone.first === clone.second).toBe(true);
 });
+
+test("an error's cause is cloned as an own, non-enumerable property", () => {
+  for (const Ctor of [Error, EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError]) {
+    const clone = structuredClone(new Ctor("m", { cause: "my cause" }));
+    const descriptor = Object.getOwnPropertyDescriptor(clone, "cause");
+
+    expect(descriptor.value).toBe("my cause");
+    expect(descriptor.enumerable).toBe(false);
+    expect(descriptor.writable).toBe(true);
+    expect(descriptor.configurable).toBe(true);
+  }
+});
+
+test("an error without a cause gets none", () => {
+  const clone = structuredClone(new Error("m"));
+
+  expect(Object.prototype.hasOwnProperty.call(clone, "cause")).toBe(false);
+});
+
+test("an undefined cause is still an own cause", () => {
+  const clone = structuredClone(new Error("m", { cause: undefined }));
+
+  expect(Object.prototype.hasOwnProperty.call(clone, "cause")).toBe(true);
+  expect(clone.cause).toBe(undefined);
+});
+
+test("the cause is structured-cloned, an error cause and a cycle included", () => {
+  const inner = new TypeError("inner");
+  const outer = new Error("outer", { cause: { inner, list: [1, 2] } });
+  const clone = structuredClone(outer);
+
+  expect(clone.cause.inner instanceof TypeError).toBe(true);
+  expect(clone.cause.inner.message).toBe("inner");
+  expect(clone.cause.inner === inner).toBe(false);
+  expect(clone.cause.list).toEqual([1, 2]);
+
+  const cyclic = new Error("cyclic");
+  cyclic.cause = cyclic;
+  const cyclicClone = structuredClone(cyclic);
+  expect(cyclicClone.cause === cyclicClone).toBe(true);
+});
+
+test("a cause set as an accessor is not read", () => {
+  const original = new Error("m");
+  let read = false;
+  Object.defineProperty(original, "cause", { get() { read = true; return 1; } });
+  const clone = structuredClone(original);
+
+  expect(read).toBe(false);
+  expect(Object.prototype.hasOwnProperty.call(clone, "cause")).toBe(false);
+});
+
+test("a cause that cannot be cloned is a DataCloneError", () => {
+  let error;
+  try { structuredClone(new Error("m", { cause: () => {} })); } catch (e) { error = e; }
+
+  expect(error instanceof DOMException).toBe(true);
+  expect(error.name).toBe("DataCloneError");
+});

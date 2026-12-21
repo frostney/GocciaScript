@@ -35,8 +35,18 @@ describe("Error.isError", () => {
     expect(Error.isError(new AggregateError([], "msg"))).toBe(true);
   });
 
-  test("returns false for DOMException", () => {
-    expect(Error.isError(new DOMException("msg"))).toBe(false);
+  test("returns true for DOMException", () => {
+    expect(Error.isError(new DOMException("msg"))).toBe(true);
+    expect(Error.isError(new DOMException("msg", "AbortError"))).toBe(true);
+  });
+
+  test("returns true for a DOMException subclass instance", () => {
+    class SubDOMException extends DOMException {}
+    expect(Error.isError(new SubDOMException("msg", "TimeoutError"))).toBe(true);
+  });
+
+  test("returns false for Object.create(DOMException.prototype)", () => {
+    expect(Error.isError(Object.create(DOMException.prototype))).toBe(false);
   });
 
   test("returns false for null and undefined", () => {

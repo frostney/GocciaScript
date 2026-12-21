@@ -5,12 +5,12 @@
  * Parser-level CLI tests: error display (caret, suggestions, JSON fields).
  */
 
-import { $ } from "bun";
-import { writeFileSync } from "fs";
-import { join } from "path";
-import { RUNNER } from "./test-cli/binaries";
-import { assertSyntaxError, normalizeLineEndings, runLoaderJson } from "./test-cli/assertions";
+import { realpathSync, writeFileSync } from "fs";
+import { join, resolve } from "path";
+import { RUNNER, TESTRUNNER } from "./test-cli/binaries";
+import { assertSyntaxError, containsLine, normalizeLineEndings, runLoaderJson, runLoaderText, sourceInputs } from "./test-cli/assertions";
 import { clean, mkdtemp } from "./test-cli/tmpdir";
+import { $, spawnSync } from "./test-cli/spawn";
 
 // -- Error display (SyntaxError with caret and suggestion) ----------------------
 
@@ -486,6 +486,11 @@ console.log("Language early errors use the CLI parser...");
       args: [],
     },
     {
+      desc: "asserted unary expression as the base of an exponentiation",
+      source: "const value = 3; -value as number ** 2;\n",
+      args: [],
+    },
+    {
       desc: "pattern-filtered for-of without of",
       source: "for (const item is _ items) {}\n",
       args: [],
@@ -524,6 +529,26 @@ console.log("Language early errors use the CLI parser...");
 
   for (const { source, desc, args } of cases)
     assertSyntaxError(source, desc, [...args]);
+
+  // ES2026 §13.1: `yield` is not a LabelIdentifier inside a generator, so
+  // `yield: 1;` is a SyntaxError at `yield` in every mode, including
+  // `--warning-unsupported-features` (invalid ECMAScript must not run).
+  const yieldLabelInGenerator = "const o = {\n  *g() { yield: 1; },\n};\n";
+  for (const [desc, args] of [
+    ["yield label inside a generator (default)", []],
+    ["yield label inside a generator (--compat-label)", ["--compat-label"]],
+    ["yield label inside a generator (--warning-unsupported-features)", ["--warning-unsupported-features"]],
+    [
+      "yield label inside a generator (--compat-label --warning-unsupported-features)",
+      ["--compat-label", "--warning-unsupported-features"],
+    ],
+  ] as [string, string[]][]) {
+    assertSyntaxError(yieldLabelInGenerator, desc, args, {
+      messageIncludes: "Unexpected reserved word 'yield'",
+      line: 2,
+      column: 10,
+    });
+  }
 }
 
 // -- Annex B labelled-function early errors -----------------------------------
@@ -730,6 +755,174 @@ console.log("ASI and line breaks inside a token...");
     throw new Error(`throw with a multi-line template should throw the template, got: ${JSON.stringify(thrown.json)}`);
 }
 
+// -- Tokens that span lines ----------------------------------------------------
+
+console.log("Tokens that span lines...");
+{
+  // A string with a LineContinuation or a raw U+2028 or U+2029, and a template
+  // literal with a line break, start on one line and end on a later one. An
+  // error at such a token is reported where it starts, and the source text of
+  // the string is read from its opening quote.
+  const LS = String.fromCharCode(0x2028);
+  const PS = String.fromCharCode(0x2029);
+  const T = "`A\nB`"; // a template on lines 2 and 3
+  const S = '"A\\\nB"'; // a string with a line continuation on lines 2 and 3
+  const H = "let y = 0;\n"; // so the token under test starts on line 2
+  const positions: [string, string, string, number, number, string[]][] = [
+    ["a string on one line", H + 'let x = 1 "A";\n', 'Expected ";"', 2, 11, []],
+    ["a string with a line continuation", H + 'let x = 1 "A\\\n";\n', 'Expected ";"', 2, 11, []],
+    ["a string with two line continuations", H + 'let x = 1 "A\\\nB\\\nC";\n', 'Expected ";"', 2, 11, []],
+    ["a string continued by CR LF", H + 'let x = 1 "A\\\r\nB";\n', 'Expected ";"', 2, 11, []],
+    ["a string continued by CR", H + 'let x = 1 "A\\\rB";\n', 'Expected ";"', 2, 11, []],
+    ["a string continued by U+2029", H + `let x = 1 "A\\${PS}B";\n`, 'Expected ";"', 2, 11, []],
+    ["a string holding U+2028", H + `let x = 1 "A${LS}B";\n`, 'Expected ";"', 2, 11, []],
+    ["a template in a class body", H + `class C { ${T} }\n`, "Expected method or property name", 2, 11, []],
+    ["a string after an object property", H + `const o = { a: 1 ${S} };\n`, 'Expected "}"', 2, 18, []],
+    ["a template as an object key", H + `const o = { ${T}: 1 };\n`, "Expected property name", 2, 13, []],
+    ["a string in a parameter list", H + `const f = (a ${S}) => a;\n`, 'Expected ")"', 2, 14, []],
+    ["a string after an import name", H + `import { a ${S} } from "./m.js";\n`, 'Expected "}"', 2, 12,
+      ["--source-type=module"]],
+    ["a template as an import name", H + `import { ${T} } from "./m.js";\n`, "Expected import name", 2, 10,
+      ["--source-type=module"]],
+    ["a string as a local export name", H + `export { ${S} };\n`, "String-literal local exports", 2, 10,
+      ["--source-type=module"]],
+    ["a repeated enum member named by a string", H + 'enum E { ab = 1, "a\\\nb" = 2 }\n', "Duplicate enum member 'ab'",
+      2, 18, []],
+    ["a template as an enum member name", H + `enum E { ${T} = 1 }\n`, "Expected enum member name", 2, 10, []],
+    ["a template after continue", H + `for (const x of [1]) { continue ${T} }\n`, 'Expected ";"', 2, 33,
+      ["--compat-asi"]],
+    ["an untagged template with an invalid escape on its second line", H + "let x = `A\n\\u{110000}`;\n",
+      "Invalid escape sequence in template literal", 2, 9, []],
+    // The part of a template after a substitution is a token of its own, which starts after the `}`.
+    ["an invalid escape on the second line of a template's part after a substitution",
+      H + "let t = `a${1}\n\\u{110000}`;\n", "Invalid escape sequence in template literal", 2, 15, []],
+    // Positions that were right before: the literal's own node, and an error
+    // inside a substitution on a template's later line.
+    ["a string as an assignment target", H + `${S} = 1;\n`, "Invalid assignment target", 2, 1, []],
+    ["a template as an assignment target", H + `${T} = 1;\n`, "Invalid assignment target", 2, 1, []],
+    ["an error in a substitution on a template's second line", H + "let t = `A\nB${ 1 + }`;\n",
+      "Expected expression", 3, 9, []],
+  ];
+  for (const [desc, source, message, line, column, args] of positions)
+    assertSyntaxError(source, `SyntaxError at ${desc}`, args, { messageIncludes: message, line, column });
+
+  // ES2026 §12.9.4.1: a LegacyOctalEscapeSequence or a
+  // NonOctalDecimalEscapeSequence is an early error in strict code, wherever a
+  // line continuation is in the string. The error names the string's start.
+  // One escape of each kind: a legacy octal one, a 0 before a digit, \8.
+  const DECIMAL = "Strict mode string literals must not contain decimal escapes";
+  const terminators: [string, string][] = [
+    ["LF", "\n"], ["CR LF", "\r\n"], ["CR", "\r"], ["U+2028", LS], ["U+2029", PS],
+  ];
+  for (const [name, terminator] of terminators) {
+    for (const escape of ["1", "09", "8"]) {
+      assertSyntaxError(`const s = "a\\${escape}b\\${terminator}c";\n`,
+        `\\${escape} before a line continuation by ${name}`, [], { messageIncludes: DECIMAL, line: 1, column: 11 });
+      assertSyntaxError(`const s = "a\\${terminator}b\\${escape}c";\n`,
+        `\\${escape} after a line continuation by ${name}`, [], { messageIncludes: DECIMAL, line: 1, column: 11 });
+    }
+  }
+  assertSyntaxError(`const s = "a${LS}\\1";\n`, "\\1 after a raw U+2028", [],
+    { messageIncludes: DECIMAL, line: 1, column: 11 });
+  assertSyntaxError(`const s = "a${PS}\\8";\n`, "\\8 after a raw U+2029", [],
+    { messageIncludes: DECIMAL, line: 1, column: 11 });
+  assertSyntaxError('"\\1\\\n";\n', "a directive-like string with \\1 and a line continuation", [],
+    { messageIncludes: DECIMAL, line: 1, column: 1 });
+  assertSyntaxError('function f() {\n  "a\\1\\\n";\n  "use strict";\n}\n',
+    "a directive with \\1 and a line continuation before use strict",
+    ["--compat-function", "--compat-non-strict-mode"],
+    { messageIncludes: "Strict mode directive prologues must not contain decimal escapes", line: 4, column: 3 });
+
+  // A line terminator separates two tokens when the earlier one ends on a line
+  // before the one the later one starts on. A token that ends on the line the
+  // next one starts on leaves no line terminator between them.
+  const sameLine: [string, string, string, number, number][] = [
+    ["a declaration after a template on its last line", `const a = ${T} let b = 1;\n`, 'Expected ";"', 2, 4],
+    ["a method after a field named by a string on its last line", `class K { ${S} m() { return 2; } }\n`,
+      'Expected "(" for method', 2, 4],
+    ["a method after a field initialized with a template on its last line",
+      `class K { a = ${T} m() { return 2; } }\n`, 'Expected ";" after property', 2, 4],
+    ["++ after a template on its last line", `let x = 1;\nconst a = ${T} ++x;\n`,
+      "Invalid target for increment/decrement", 3, 4],
+    ["++ after a string on its last line", `let x = 1;\nconst a = ${S} ++x;\n`,
+      "Invalid target for increment/decrement", 3, 4],
+  ];
+  for (const [desc, source, message, line, column] of sameLine)
+    assertSyntaxError(source, desc, ["--compat-asi"], { messageIncludes: message, line, column });
+  assertSyntaxError(`const f = (a = ${S})\n=> a;\n`, "a line break before => after a string default", ["--compat-asi"],
+    { messageIncludes: 'Line break before "=>"', line: 3, column: 1 });
+  assertSyntaxError(`try {\n  throw\n${T}\n} catch (e) {}\n`, "a line break after throw before a template",
+    ["--compat-asi"], { messageIncludes: "Illegal newline after throw", line: 2, column: 3 });
+}
+
+// -- Strict-mode escapes in a string that names something -----------------------
+
+console.log("Strict-mode escapes in a string that names something...");
+{
+  // ES2026 §12.9.4.1: in strict code no StringLiteral holds a
+  // LegacyOctalEscapeSequence or a NonOctalDecimalEscapeSequence, wherever the
+  // grammar uses one: LiteralPropertyName (§13.2.5), ModuleSpecifier,
+  // ModuleExportName, AttributeKey and an attribute's value (§16.2), and an
+  // enum member name. The error names the string's first character, as for a
+  // string expression.
+  const DECIMAL = "Strict mode string literals must not contain decimal escapes";
+  const MODULE = ["--source-type=module"];
+  const NON_STRICT = ["--compat-non-strict-mode"];
+  const rows: [string, string, number, string[]][] = [
+    ["an object literal key", 'const o = { "a\\1b": 1 };\n', 13, []],
+    ["an object literal key with \\8", 'const o = { "\\8": 1 };\n', 13, []],
+    ["an object literal key with \\0 before a digit", 'const o = { "\\08": 1 };\n', 13, []],
+    ["an object literal key with \\07", 'const o = { "\\07": 1 };\n', 13, []],
+    ["an object literal key with \\1 after a line continuation", 'const o = { "a\\\nb\\1": 1 };\n', 13, []],
+    ["an object literal method name", 'const o = { "a\\1b"() { return 1; } };\n', 13, []],
+    ["an object literal getter name", 'const o = { get "a\\1b"() { return 1; } };\n', 17, []],
+    ["an object literal setter name", 'const o = { set "a\\1"(v) {} };\n', 17, []],
+    ["a class method name", 'class C { "a\\1b"() { return 1; } }\n', 11, []],
+    ["a class getter name", 'class C { get "a\\1"() { return 1; } }\n', 15, []],
+    ["a static async generator method name", 'class C { static async *"a\\1"() {} }\n', 25, []],
+    ["a static field name", 'class C { static "a\\7" = 1; }\n', 18, []],
+    ["a field name after a private field", 'class C { #p = 1; "a\\9" = 2; }\n', 19, []],
+    ["an accessor name", 'class C { accessor "a\\1" = 1; }\n', 20, []],
+    ["an arrow parameter's destructuring key", 'const f = ({ "a\\1b": q }) => q;\n', 14, []],
+    ["a declaration's destructuring key", 'const { "a\\1": q } = {};\n', 9, []],
+    ["a for-of head's destructuring key", 'for (const { "a\\1": q } of []) {}\n', 14, []],
+    ["an assignment pattern's key", 'let q; ({ "a\\1": q } = {});\n', 11, []],
+    ["a key in an is pattern", 'const v = {}; const r = v is { "a\\1": 1 };\n', 32, []],
+    ["a key in a match pattern", 'const v = {}; const r = match (v) { { "a\\1": 1 }: 1, default: 2 };\n', 39, []],
+    ["an enum member name", 'enum E { "a\\1b" = 1 }\n', 10, []],
+    ["an import name", 'import { "a\\1b" as x } from "./dep.mjs";\n', 10, MODULE],
+    ["an import name without as", 'import { "a\\1" } from "./m.mjs";\n', 10, MODULE],
+    ["an export name", 'const v = 1; export { v as "a\\1b" };\n', 28, MODULE],
+    ["a namespace export name", 'export * as "n\\1" from "./dep.mjs";\n', 13, MODULE],
+    ["a re-exported name", 'export { "a\\1" as b } from "./m.mjs";\n', 10, MODULE],
+    ["a re-export's export name", 'export { b as "a\\1" } from "./m.mjs";\n', 15, MODULE],
+    ["an import's module specifier", 'import x from "./m2\\60dep.mjs";\n', 15, MODULE],
+    ["a bare import's module specifier", 'import "./m\\1.mjs";\n', 8, MODULE],
+    ["a namespace import's module specifier", 'import * as ns from "./m\\1.mjs";\n', 21, MODULE],
+    ["a deferred import's module specifier", 'import defer * as ns from "./m\\1.mjs";\n', 27, MODULE],
+    ["a source import's module specifier", 'import source s from "./m\\1.wasm";\n', 22, MODULE],
+    ["a re-export's module specifier", 'export { x } from "./m\\1.mjs";\n', 19, MODULE],
+    ["an export star's module specifier", 'export * from "./m\\1.mjs";\n', 15, MODULE],
+    ["an import attribute key", 'import d from "./d.json" with { "ty\\160e": "json" };\n', 33, MODULE],
+    ["an import attribute value", 'import d from "./d.json" with { type: "js\\157n" };\n', 39, MODULE],
+    ["an export star's attribute key", 'export * from "./d.json" with { "t\\1": "json" };\n', 33, MODULE],
+    ["an export star's attribute value", 'export * from "./d.json" with { type: "j\\1" };\n', 39, MODULE],
+    // A class is strict code in non-strict code: its heritage and its body.
+    ["a class method name in non-strict code", 'class C { "a\\1b"() {} }\n', 11, NON_STRICT],
+    ["a key in a class heritage in non-strict code", 'class C extends ({ "a\\1": 1 }).constructor {}\n', 20,
+      NON_STRICT],
+    ["a key in a class field's initializer in non-strict code",
+      'const C = class { static x = { "a\\1": 1 }; };\n', 32, NON_STRICT],
+    // A function whose body says "use strict" is strict code in non-strict code.
+    ["a key in a strict function in non-strict code", 'function f() { "use strict"; return { "a\\1": 1 }; }\n',
+      39, [...NON_STRICT, "--compat-function"]],
+    ["a destructuring key in a strict function in non-strict code",
+      'function f() { "use strict"; const { "a\\1": q } = {}; }\n', 38, [...NON_STRICT, "--compat-function"]],
+  ];
+  for (const [desc, source, column, args] of rows)
+    assertSyntaxError(source, `\\1, \\8 or \\9 in ${desc}`, args, { messageIncludes: DECIMAL, line: 1, column });
+}
+
 // -- [no LineTerminator here] restrictions ------------------------------------
 
 console.log("[no LineTerminator here] restrictions...");
@@ -780,6 +973,270 @@ console.log("[no LineTerminator here] restrictions...");
     [],
     { line: 2 },
   );
+
+  // What is invalid after `static` stays a SyntaxError. ES2026 §15.7 puts no
+  // [no LineTerminator here] restriction after `static`, `get` or `set`, so
+  // under ASI a line break ends none of them as a field name: after `static`,
+  // a second `static` is the member's name and cannot be followed by `x = 1`
+  // or a block, and a `get` or `set` takes the next line's `x` as its name
+  // and then lacks its `(`. A decorator cannot be applied to a static block,
+  // and none can follow `static` (decorators proposal): on the same line
+  // under ASI, and after a line break without ASI, where nothing ends the
+  // field named `static`.
+  assertSyntaxError(
+    "class C {\nstatic\nstatic x = 1\n}\n",
+    "static followed by line break and static x = 1 under ASI",
+    ["--compat-asi"],
+    {
+      messageIncludes:
+        'Expected "(" for method, "=" for property assignment, or ";" for property declaration',
+      line: 3,
+      column: 8,
+    },
+  );
+  assertSyntaxError(
+    "class C {\nstatic\nstatic\n{}\n}\n",
+    "static followed by line break, static, line break, and static block under ASI",
+    ["--compat-asi"],
+    {
+      messageIncludes: "Expected method or property name",
+      line: 4,
+      column: 1,
+    },
+  );
+  assertSyntaxError(
+    "class C {\nstatic\nget\nx = 1\n}\n",
+    "static followed by line break, get, line break, and field initializer under ASI",
+    ["--compat-asi"],
+    {
+      messageIncludes: 'Expected "(" after getter name',
+      line: 4,
+      column: 3,
+    },
+  );
+  assertSyntaxError(
+    "class C {\nstatic\nset\nx = 1\n}\n",
+    "static followed by line break, set, line break, and field initializer under ASI",
+    ["--compat-asi"],
+    {
+      messageIncludes: 'Expected "(" after setter name',
+      line: 4,
+      column: 3,
+    },
+  );
+  assertSyntaxError(
+    "const dec = (v) => v;\nclass C {\n@dec\nstatic\n{}\n}\n",
+    "decorator before static across line breaks on a static block under ASI",
+    ["--compat-asi"],
+    {
+      messageIncludes: "Decorators cannot be applied to static blocks",
+      line: 5,
+      column: 1,
+    },
+  );
+  assertSyntaxError(
+    "const dec = (v) => v;\nclass C {\nstatic @dec x = 1\n}\n",
+    "static followed by decorator on same line under ASI",
+    ["--compat-asi"],
+    {
+      messageIncludes: "Expected method or property name",
+      line: 3,
+      column: 8,
+    },
+  );
+  assertSyntaxError(
+    "const dec = (v) => v;\nclass C {\nstatic\n@dec\nx = 1\n}\n",
+    "static followed by line break and decorator without ASI",
+    [],
+    {
+      messageIncludes: "Expected method or property name",
+      line: 4,
+      column: 1,
+    },
+  );
+  assertSyntaxError(
+    "class C {\naccessor\ny = 2;\n}\n",
+    "accessor followed by line break and field without ASI",
+    [],
+    {
+      messageIncludes:
+        'Expected "(" for method, "=" for property assignment, or ";" for property declaration',
+      line: 3,
+      column: 1,
+    },
+  );
+  assertSyntaxError(
+    "const dec = (v) => v;\nclass C {\naccessor @dec x = 1;\n}\n",
+    "accessor followed by decorator on same line under ASI",
+    ["--compat-asi"],
+    {
+      messageIncludes: "Expected method or property name",
+      line: 3,
+      column: 10,
+    },
+  );
+  assertSyntaxError(
+    "const dec = (v) => v;\nclass C {\npublic static @dec x = 1;\n}\n",
+    "public static followed by decorator on same line under ASI",
+    ["--compat-asi"],
+    {
+      messageIncludes: "Expected method or property name",
+      line: 3,
+      column: 15,
+    },
+  );
+  assertSyntaxError(
+    "const dec = (v) => v;\nclass C {\npublic static\n@dec\nx = 1;\n}\n",
+    "public static followed by line break and decorator without ASI",
+    [],
+    {
+      messageIncludes: "Expected method or property name",
+      line: 4,
+      column: 1,
+    },
+  );
+  assertSyntaxError(
+    "class C { public static {} }\n",
+    "public static followed by static block",
+    [],
+    {
+      messageIncludes: "Expected method or property name",
+      line: 1,
+      column: 25,
+    },
+  );
+
+  // ES2026 §15.5 and §12.10.1: under ASI, a bare yield ends at the line break,
+  // so tokens that cannot start a statement (and binary + / - where no
+  // statement can end, such as inside parentheses or brackets) are SyntaxErrors
+  // at the token on the next line. On any line, a yield is never the operand
+  // of a unary or binary operator or of `await`, nor a conditional's test
+  // (§13.5 - §13.14, §15.8): the last three cases have no line break.
+  const yieldLineBreakRejections: [string, string, string[], string, number, number][] = [
+    [
+      "const o = { *g() { (yield\n+1) } };\n",
+      "parenthesized bare yield followed by +1 across line under ASI",
+      ["--compat-asi"],
+      'Expected ")" after expression',
+      2,
+      1,
+    ],
+    [
+      "const o = { *g() { (yield\n-1) } };\n",
+      "parenthesized bare yield followed by -1 across line under ASI",
+      ["--compat-asi"],
+      'Expected ")" after expression',
+      2,
+      1,
+    ],
+    [
+      "const o = { *g() { [yield\n+1] } };\n",
+      "array element bare yield followed by +1 across line under ASI",
+      ["--compat-asi"],
+      'Expected "]" after array elements',
+      2,
+      1,
+    ],
+    [
+      "const o = { *g() { ({ a: yield\n+1 }) } };\n",
+      "object property bare yield followed by +1 across line under ASI",
+      ["--compat-asi"],
+      'Expected "}" after object properties',
+      2,
+      1,
+    ],
+    [
+      "const o = { *g() { f(yield\n+1) } };\n",
+      "call argument bare yield followed by +1 across line under ASI",
+      ["--compat-asi"],
+      'Expected ")" after arguments',
+      2,
+      1,
+    ],
+    [
+      "const o = { *g() { return `${yield\n+1}` } };\n",
+      "template interpolation bare yield followed by +1 across line under ASI",
+      ["--compat-asi"],
+      'Expected "}" after template expression',
+      2,
+      1,
+    ],
+    [
+      "const o = { *g() { for (yield\n+1; ; ) {} } };\n",
+      "for-head bare yield followed by +1 across line under ASI",
+      ["--compat-asi", "--compat-traditional-for-loop"],
+      "Expected ';' after for-init expression",
+      2,
+      1,
+    ],
+    [
+      "const o = { *g() { yield\n% 2 } };\n",
+      "bare yield followed by % across line under ASI",
+      ["--compat-asi"],
+      "Expected expression",
+      2,
+      1,
+    ],
+    [
+      "const o = { *g() { yield\n** 2 } };\n",
+      "bare yield followed by ** across line under ASI",
+      ["--compat-asi"],
+      "Expected expression",
+      2,
+      1,
+    ],
+    [
+      "const o = { *g() { yield\nin x } };\n",
+      "bare yield followed by in across line under ASI",
+      ["--compat-asi"],
+      "Expected expression",
+      2,
+      1,
+    ],
+    [
+      "const o = { *g() { yield\n= 1 } };\n",
+      "bare yield followed by = across line under ASI",
+      ["--compat-asi"],
+      "Expected expression",
+      2,
+      1,
+    ],
+    [
+      "const o = { *g() { yield\n? 1 : 2 } };\n",
+      "bare yield followed by ? across line under ASI",
+      ["--compat-asi"],
+      "Expected expression",
+      2,
+      1,
+    ],
+    [
+      "const o = { *g() { yield ? 1 : 2; } };\n",
+      "bare yield followed by ? on the same line",
+      [],
+      "Expected expression",
+      1,
+      26,
+    ],
+    [
+      "const o = { *g() { return 1 + yield 2; } };\n",
+      "unparenthesized yield as binary operand",
+      [],
+      "An arrow function or yield expression must be parenthesized to be an operand",
+      1,
+      31,
+    ],
+    [
+      "const o = { async *g() { return await yield; } };\n",
+      "unparenthesized yield as await operand",
+      [],
+      "An arrow function or yield expression must be parenthesized to be an operand",
+      1,
+      39,
+    ],
+  ];
+  for (const [source, desc, flags, messageIncludes, line, column] of yieldLineBreakRejections) {
+    assertSyntaxError(source, desc, flags, { messageIncludes, line, column });
+  }
 }
 
 // -- Unsupported/default-disabled syntax errors by default ----------------------
@@ -881,6 +1338,46 @@ console.log("Unsupported/default-disabled syntax errors by default...");
   if (normalizeLineEndings(warningAsiRes.json.output) !== "2\n")
     throw new Error(`Expected warning ASI recovery output 2, got: ${warningAsiRes.json.output}`);
 
+  const warningAsiOperatorNameRes = runLoaderJson("var a = keyof\nconsole.log(\"next\")\n", [
+    "--warning-unsupported-features",
+    "--compat-asi",
+  ]);
+  if (warningAsiOperatorNameRes.exitCode !== 0)
+    throw new Error(`warning recovery with ASI after var initializer named keyof should succeed`);
+  if (normalizeLineEndings(warningAsiOperatorNameRes.json.output) !== "next\n")
+    throw new Error(
+      `Expected warning ASI recovery output "next" after keyof, got: ${warningAsiOperatorNameRes.json.output}`,
+    );
+
+  const nonNullVarSource = [
+    "const o = { n: 8 };",
+    "let ran = false;",
+    "var a = o.n! / 2",
+    "ran = true;",
+    "console.log(ran);",
+    "",
+  ].join("\n");
+  const nonNullVarAsiRes = runLoaderJson(nonNullVarSource, [
+    "--warning-unsupported-features",
+    "--compat-asi",
+  ]);
+  if (nonNullVarAsiRes.exitCode !== 0)
+    throw new Error(`warning recovery with ASI after var non-null division should succeed`);
+  if (normalizeLineEndings(nonNullVarAsiRes.json.output) !== "true\n")
+    throw new Error(
+      `Expected warning ASI recovery output "true" after non-null division, got: ${nonNullVarAsiRes.json.output}`,
+    );
+
+  const nonNullVarNoAsiRes = runLoaderJson(nonNullVarSource, [
+    "--warning-unsupported-features",
+  ]);
+  if (nonNullVarNoAsiRes.exitCode !== 0)
+    throw new Error(`warning recovery without ASI after var non-null division should skip to the next semicolon`);
+  if (normalizeLineEndings(nonNullVarNoAsiRes.json.output) !== "false\n")
+    throw new Error(
+      `Expected warning recovery without ASI output "false" after non-null division, got: ${nonNullVarNoAsiRes.json.output}`,
+    );
+
   const compatVarAsiRes = runLoaderJson(sourceBeforeDeclaration, ["--compat-asi", "--compat-var"]);
   if (compatVarAsiRes.exitCode !== 0)
     throw new Error(`compat-var with ASI should parse var without an explicit semicolon`);
@@ -927,7 +1424,7 @@ console.log("await using outside [+Await] code...");
     if (exitCode !== 1 || json.error?.type !== "SyntaxError" || json.error?.message !== message ||
         json.error?.line !== line || json.error?.column !== column)
       throw new Error(`${desc} should be "${message}" at ${line}:${column}, got ${JSON.stringify(json.error)}`);
-    const text = Bun.spawnSync([RUNNER, ...args, "-"], {
+    const text = spawnSync([RUNNER, ...args, "-"], {
       stdin: new TextEncoder().encode(source),
       stdout: "pipe",
       stderr: "pipe",
@@ -935,6 +1432,161 @@ console.log("await using outside [+Await] code...");
     const out = normalizeLineEndings(text.stdout.toString() + text.stderr.toString());
     if (text.exitCode === 0 || !out.includes("^") || (hint !== "" && !out.includes(`Suggestion: ${hint}`)))
       throw new Error(`${desc} should show a caret${hint ? ` and the suggestion "${hint}"` : ""}, got: ${out}`);
+  }
+}
+
+// -- Statement-leading await/async before `/` (#2707) -------------------------
+console.log("Statement-leading await/async before `/`...");
+{
+  for (const [desc, source, args, message, line, column] of [
+    ["await / 2 in an async arrow body", "const f = async () => { await / 2; };\n", [],
+      "Unterminated regular expression literal", 1, 38],
+    ["await / 2 in a module with export", "export {}; await / 2;\n", [],
+      "Unterminated regular expression literal", 1, 22],
+    ["await / 2 with explicit --source-type=module", "await / 2;\n", ["--source-type=module"],
+      "Unterminated regular expression literal", 1, 11],
+    ["malformed export async / 2 reports export syntax error, not unterminated regex",
+      "export async / 2;\n", ["--source-type=module"],
+      'Expected "{", "const", "let", or "var" after "export"', 1, 8],
+    // A line that starts with `/` continues the awaited expression, so this
+    // awaits `using / 2 /`, which has no right operand.
+    ["await using, a line break, then /2/; in an async arrow body",
+      "const f = async () => {\n  await using\n  /2/;\n};\n", [],
+      "Expected expression", 3, 6],
+    // In a Script `await` is a name, so `await of` starts a for-of head whose
+    // target is that name, and the `;` is where an expression is missing.
+    ["for (await of; false; ) at the top level of an explicit Script",
+      "for (await of; false; ) {}\n", ["--source-type=script", "--compat-traditional-for-loop"],
+      "Expected expression", 1, 14],
+  ] as const) {
+    const { exitCode, json } = runLoaderJson(source, [...args]);
+    if (exitCode !== 1 || json.error?.type !== "SyntaxError" || json.error?.message !== message ||
+        json.error?.line !== line || json.error?.column !== column)
+      throw new Error(`${desc} should be "${message}" at ${line}:${column}, got ${JSON.stringify(json.error)}`);
+  }
+
+  // Inside a class static block, `await` is an operator (then rejected as a
+  // static-block early error, ES2026 §15.7.1), so `for (await of; false; ) {}`
+  // must stay a traditional for-head whose init is `await of`, not a for-of
+  // head that fails with "Expected expression" at `;`.
+  for (const [desc, source, args] of [
+    ["for (await of; false; ) in a top-level static block with --source-type=script",
+      "class C { static { for (await of; false; ) {} } }\n",
+      ["--source-type=script", "--compat-traditional-for-loop"]],
+    ["for (await of; false; ) in a static block inside a synchronous function",
+      "const f = () => { class C { static { for (await of; false; ) {} } } };\n",
+      ["--source-type=script", "--compat-traditional-for-loop"]],
+  ] as const) {
+    const { exitCode, json } = runLoaderJson(source, [...args]);
+    if (exitCode !== 1 || json.error?.type !== "SyntaxError" ||
+        json.error?.message !== "await is not allowed in a class static block")
+      throw new Error(`${desc} should be "await is not allowed in a class static block", got ${JSON.stringify(json.error)}`);
+  }
+
+  // With --warning-unsupported-features, a traditional for(;;) header starting
+  // with `await` followed by `/` must skip the loop with its warning and run
+  // the code after it, in both [+Await] (regex) and Script/sync-function
+  // (division) contexts.
+  const traditionalForWarning =
+    "Warning: Traditional 'for(;;)' loops are not supported by default in GocciaScript";
+  for (const [desc, source, args] of [
+    ["for (await /x/g; false;) in an async arrow",
+      'const f = async () => { for (await /x/g; false;) {} console.log("after"); }; f();\n', []],
+    ["for (await /[)]/; false;) in an async arrow",
+      'const f = async () => { for (await /[)]/; false;) {} console.log("after"); }; f();\n', []],
+    ["for (await /x/.test(s); false;) in an async arrow",
+      'const s = "x"; const f = async () => { for (await /x/.test(s); false;) {} console.log("after"); }; f();\n', []],
+    ["for (await newline /x/g; false;) in an async arrow",
+      'const f = async () => { for (await\n/x/g; false;) {} console.log("after"); }; f();\n', []],
+    ["for (await /x/g; false;) in an async function",
+      'const f = async function() { for (await /x/g; false;) {} console.log("after"); }; f();\n',
+      ["--compat-function"]],
+    ["for (await /x/g; false;) at bare top level",
+      'for (await /x/g; false;) {}\nconsole.log("after");\n', []],
+    ["for (await /x/g; false;) in a module with export",
+      'export {};\nfor (await /x/g; false;) {}\nconsole.log("after");\n', []],
+    ["for (await /x/g; false;) with explicit --source-type=module",
+      'for (await /x/g; false;) {}\nconsole.log("after");\n', ["--source-type=module"]],
+    ["for (await /x/g; false;) after top-level await in a detected module",
+      'await 0;\nfor (await /x/g; false;) {}\nconsole.log("after");\n', []],
+    ["for (await /[)]/; false;) in an async arrow inside a module",
+      'export {};\nconst f = async () => { for (await /[)]/; false;) {} console.log("after"); }; f();\n', []],
+    ["for (await /x/g; false;) in an explicit Script",
+      'let await = 10, x = 2, g = 1;\nfor (await /x/g; false;) {}\nconsole.log("after");\n',
+      ["--source-type=script"]],
+    ["for (await / 2; false;) in an explicit Script",
+      'let await = 10;\nfor (await / 2; false;) {}\nconsole.log("after");\n',
+      ["--source-type=script"]],
+    ["for (await / 2 / 5; false;) in an explicit Script",
+      'let await = 20;\nfor (await / 2 / 5; false;) {}\nconsole.log("after");\n',
+      ["--source-type=script"]],
+    ["for (await /x/g; false;) in a synchronous function",
+      'function f(await) { let x = 2, g = 1; for (await /x/g; false;) {} console.log("after"); }\nf(10);\n',
+      ["--compat-function"]],
+    ["for (await / 2; false;) in a detected Script with declared await",
+      'let await = 10;\nfor (await / 2; false;) {}\nconsole.log("after");\n', []],
+    ["for (; yield / 2;) in a non-strict Script outside a generator",
+      'var yield = 10;\nfor (; yield / 2;) {}\nconsole.log("after");\n',
+      ["--source-type=script", "--compat-var", "--compat-non-strict-mode"]],
+  ] as const) {
+    const warningArgs = [...args, "--warning-unsupported-features"];
+    const { exitCode, json } = runLoaderJson(source, warningArgs);
+    if (exitCode !== 0 || json.ok !== true || normalizeLineEndings(json.output) !== "after\n")
+      throw new Error(
+        `${desc} (--warning-unsupported-features) should skip loop and print "after", got exit=${exitCode} json=${JSON.stringify({ ok: json.ok, output: json.output, error: json.error })}`,
+      );
+    const plain = spawnSync([RUNNER, ...warningArgs], {
+      stdin: new TextEncoder().encode(source),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const plainOut = `${plain.stdout.toString()}${plain.stderr.toString()}`;
+    if (plain.exitCode !== 0 || !plainOut.includes(traditionalForWarning) ||
+        !containsLine(plain.stdout.toString(), "after"))
+      throw new Error(
+        `${desc} (--warning-unsupported-features) should print warning and "after", got exit=${plain.exitCode} out=${plainOut}`,
+      );
+  }
+
+  // In [+Await] contexts, `for (await / 2; false;) {}` still has an
+  // unterminated regular expression literal even under warning recovery.
+  for (const [desc, source, args, line, column] of [
+    ["for (await / 2; false;) in an async arrow with --warning-unsupported-features",
+      'const f = async () => { for (await / 2; false;) {} console.log("after"); }; f();\n',
+      ["--warning-unsupported-features"], 1, 81],
+    ["for (await / 2; false;) in a module with export and --warning-unsupported-features",
+      'export {};\nfor (await / 2; false;) {}\nconsole.log("after");\n',
+      ["--warning-unsupported-features"], 2, 27],
+    ["for (await / 2; false;) with --source-type=module and --warning-unsupported-features",
+      'for (await / 2; false;) {}\nconsole.log("after");\n',
+      ["--source-type=module", "--warning-unsupported-features"], 1, 27],
+  ] as const) {
+    const { exitCode, json } = runLoaderJson(source, [...args]);
+    if (exitCode !== 1 || json.error?.type !== "SyntaxError" ||
+        json.error?.message !== "Unterminated regular expression literal" ||
+        json.error?.line !== line || json.error?.column !== column)
+      throw new Error(
+        `${desc} should be "Unterminated regular expression literal" at ${line}:${column}, got ${JSON.stringify(json.error)}`,
+      );
+  }
+
+  // The skip over an unsupported statement's parenthesised header reads a `/`
+  // after an operand as division and a `/` where an operand is due as a
+  // regular expression, so a header that divides is skipped with its warning
+  // like any other.
+  for (const [desc, source] of [
+    ["while (a / 2 > 100)", 'let a = 10;\nwhile (a / 2 > 100) {}\nconsole.log("after");\n'],
+    ["do {} while (a / 2 > 100)", 'let a = 10;\ndo {} while (a / 2 > 100);\nconsole.log("after");\n'],
+    ["for (; a / 2 > 100;)", 'let a = 10;\nfor (; a / 2 > 100;) {}\nconsole.log("after");\n'],
+    ["for (; (a) / 2 / a++ > 100;)", 'let a = 10;\nfor (; (a) / 2 / a++ > 100;) {}\nconsole.log("after");\n'],
+    ["while (/[)]/.test(s) && a / 2 > 100)",
+      'let a = 10, s = "q";\nwhile (/[)]/.test(s) && a / 2 > 100) {}\nconsole.log("after");\n'],
+  ] as const) {
+    const { exitCode, json } = runLoaderJson(source, ["--warning-unsupported-features"]);
+    if (exitCode !== 0 || json.ok !== true || normalizeLineEndings(json.output) !== "after\n")
+      throw new Error(
+        `${desc} (--warning-unsupported-features) should be skipped and print "after", got exit=${exitCode} json=${JSON.stringify({ ok: json.ok, output: json.output, error: json.error })}`,
+      );
   }
 }
 
@@ -1070,7 +1722,7 @@ console.log("Unsupported syntax in imported modules follows the entry policy..."
     writeFileSync(entry, 'import "./dep.js";\nconsole.log("entry");\n');
 
     const label = "module dependency";
-    const defaultProc = Bun.spawnSync([RUNNER, "--source-type=module", entry], {
+    const defaultProc = spawnSync([RUNNER, "--source-type=module", entry], {
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -1080,7 +1732,7 @@ console.log("Unsupported syntax in imported modules follows the entry policy..."
     if (!defaultOut.includes("SyntaxError") || !defaultOut.includes("'var' declarations are not supported"))
       throw new Error(`${label}: expected imported SyntaxError, got: ${defaultOut}`);
 
-    const warningProc = Bun.spawnSync(
+    const warningProc = spawnSync(
       [RUNNER, "--source-type=module", "--warning-unsupported-features", entry],
       { stdout: "pipe", stderr: "pipe" },
     );
@@ -1185,7 +1837,7 @@ console.log("Disabled-feature diagnostics with interpolated template literals...
     if (normalizeLineEndings(warningRes.json.output) !== expected)
       throw new Error(`${desc}: expected output ${JSON.stringify(expected)}, got ${JSON.stringify(warningRes.json.output)}`);
 
-    const diag = Bun.spawnSync([RUNNER], {
+    const diag = spawnSync([RUNNER], {
       stdin: new TextEncoder().encode(source),
       stdout: "pipe",
       stderr: "pipe",
@@ -1425,6 +2077,11 @@ console.log("Malformed type annotations...");
       messageIncludes: "not valid type syntax",
     },
     {
+      desc: "'>>=' with one type argument list open",
+      source: "const b: Array<number>>= [];\n",
+      messageIncludes: "not valid type syntax",
+    },
+    {
       desc: "object type member with no type",
       source: "const f = (): { a: ; } => 1;\n",
       messageIncludes: 'Expected a type after ":"',
@@ -1444,10 +2101,526 @@ console.log("Malformed type annotations...");
       source: "const c: Array<,string> = [];\n",
       messageIncludes: 'Expected a type before ","',
     },
+    // After `x as T` the expression goes on with its operators
+    // (tests/language/types-as-comments/operators-after-assertions.ts), but a
+    // '<' or '<<' after a type name opens type arguments, as in TypeScript,
+    // and here nothing closes them.
+    {
+      desc: "'<' after an asserted type name",
+      source: "class Foo {}\nconst v = 3;\nconst w = v as Foo < 5;\nconsole.log(w);\n",
+      messageIncludes: "is never closed",
+    },
+    {
+      desc: "'<<' after an asserted type name",
+      source: "class Foo {}\nconst v = 3;\nconst w = v as Foo << 1;\nconsole.log(w);\n",
+      messageIncludes: "is never closed",
+    },
+    // #2681: a type takes no call. Erased with the type, the '(' took a call
+    // with it, or the whole next statement when the semicolon was missing.
+    {
+      desc: "a call after an annotation's type",
+      source: "class Foo {}\nlet v: Foo(1) = 2;\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "(" after the type "Foo"',
+    },
+    {
+      desc: "a call after a parameter's type",
+      source: "class Foo {}\nconst f = (a: Foo(1)) => a;\nconsole.log(f(3));\n",
+      messageIncludes: 'Unexpected "(" after the type "Foo"',
+    },
+    {
+      desc: "a call after an arrow function's return type",
+      source: "class Foo {}\nconst f = (): Foo(1) => 1;\nconsole.log(f());\n",
+      messageIncludes: 'Unexpected "(" after the type "Foo"',
+    },
+    {
+      desc: "a call after a class field's type",
+      source: "class Foo {}\nclass A { x: Foo(1) = 2; }\nconsole.log(new A().x);\n",
+      messageIncludes: 'Unexpected "(" after the type "Foo"',
+    },
+    {
+      desc: "a call after a method's return type",
+      source: "class Foo {}\nclass A { m(): Foo(1) { return 1; } }\nconsole.log(new A().m());\n",
+      messageIncludes: 'Unexpected "(" after the type "Foo"',
+    },
+    {
+      desc: "a call after a type argument list",
+      source: "class Foo {}\nlet v: Foo<string>(1) = 2;\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "(" after a type',
+    },
+    {
+      desc: "a call after an array type",
+      source: "let v: number[](1) = 2;\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "(" after a type',
+    },
+    {
+      desc: "a call after a parenthesized type",
+      source: "class Foo {}\nlet v: (Foo)(1) = 2;\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "(" after a type',
+    },
+    {
+      desc: "a call after a literal type",
+      source: 'let v: "a"(1) = 2;\nconsole.log(v);\n',
+      messageIncludes: 'Unexpected "(" after the type "a"',
+    },
+    {
+      desc: "a call after a type inside a tuple type",
+      source: "class Foo {}\nlet v: [Foo(1)] = [];\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "(" after the type "Foo"',
+    },
+    {
+      desc: "a call after a type inside a type argument list",
+      source: "class Foo {}\nlet v: Array<Foo(1)> = [];\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "(" after the type "Foo"',
+    },
+    {
+      desc: "a statement in parentheses after an annotation with no semicolon",
+      source: "class Foo {}\nlet ran = false;\nlet v: Foo\n(() => { ran = true; })();\nconsole.log(ran);\n",
+      messageIncludes: 'Unexpected "(" after the type "Foo"',
+      line: 4,
+    },
+    // An asserted type is held to the same checks, so what follows it is not
+    // erased with it either.
+    {
+      desc: "a call after an asserted type",
+      source: "class Foo {}\nconst calls = [];\nconst note = (n) => { calls.push(n); return n; };\nconst v = note as Foo(note(1));\nconsole.log(calls);\n",
+      messageIncludes: 'Unexpected "(" after the type "Foo"',
+    },
+    {
+      desc: "a method call after an asserted type",
+      source: "const list = [1, 2];\nconst v = list as any.map((n) => n * 2);\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "(" after the type "map"',
+    },
+    {
+      desc: "a call after a satisfies type",
+      source: "class Foo {}\nconst list = [1, 2];\nconst v = list satisfies Foo(1);\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "(" after the type "Foo"',
+    },
+    {
+      desc: "a statement in parentheses after an asserted type with no semicolon",
+      source: "class Foo {}\nlet ran = false;\nconst x = 1 as Foo\n(() => { ran = true; })();\nconsole.log(ran);\n",
+      messageIncludes: 'Unexpected "(" after the type "Foo"',
+      line: 4,
+    },
+    {
+      desc: "a statement after an asserted type with no semicolon",
+      source: 'class Foo {}\nconst v = 1 as Foo\nconsole.log("ran");\nconsole.log(v);\n',
+      messageIncludes: 'Unexpected "console" after the type "Foo"',
+      line: 3,
+    },
+    {
+      desc: "a name and a call after an asserted type",
+      source: "class Foo {}\nconst calls = [];\nconst note = (n) => { calls.push(n); return n; };\nconst v = 1 as Foo note(1);\nconsole.log(calls);\n",
+      messageIncludes: 'Unexpected "note" after the type "Foo"',
+    },
+    {
+      desc: "two type names side by side in an asserted type",
+      source: "const v = 1 as string number;\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "number" after the type "string"',
+    },
+    // Members of an object type are separated by a line break, a ';' or a ',':
+    // two names on one line are still a typo.
+    {
+      desc: "two object type members on one line with no separator",
+      source: "let v: { a: string b: number };\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "b" after the type "string"',
+    },
+    // `void` is a complete type too, and so is a member named by a keyword.
+    {
+      desc: "a call after void",
+      source: "let v: void(9);\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "(" after the type "void"',
+    },
+    {
+      desc: "a statement in parentheses after a void annotation with no semicolon",
+      source: "let x = 1;\nlet v: void\n(x = 5);\nconsole.log(x);\n",
+      messageIncludes: 'Unexpected "(" after the type "void"',
+      line: 3,
+    },
+    {
+      desc: "a statement in parentheses after an asserted void with no semicolon",
+      source: "let x = 1;\nconst w = 0 as void\n(x = 5);\nconsole.log(x);\n",
+      messageIncludes: 'Unexpected "(" after the type "void"',
+      line: 3,
+    },
+    {
+      desc: "a call after a member named by a keyword",
+      source: "const x = 1;\nconst w = x as Shapes.default(9);\nconsole.log(w);\n",
+      messageIncludes: 'Unexpected "(" after the type "default"',
+    },
+    // In an object type a member's type starts at its ':'. From there on it
+    // is a type like any other, up to the ';', ',' or line break that ends
+    // the member.
+    {
+      desc: "a call after a property's type in an object type",
+      source: "class Foo {}\nlet v: { a: Foo(9) } = 1;\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "(" after the type "Foo"',
+    },
+    {
+      desc: "a call after a method's return type in an object type",
+      source: "class Foo {}\nlet v: { m(): Foo (9) } = 1;\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "(" after the type "Foo"',
+    },
+    {
+      desc: "a call signature on the line of the property before it",
+      source: "let v: { a: string (x: number): string } = 1;\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "(" after the type "string"',
+    },
+    {
+      desc: "a name after get in a property's type",
+      source: "let v: { a: get size } = 1;\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "size" after the type "get"',
+    },
+    // A type that ends in a bracket is complete too, so a name or a literal
+    // after it is not erased with it.
+    {
+      desc: "a statement after an asserted array type with no semicolon",
+      source: "let n = 0;\nconst v = 1 as Foo[]\nn++;\nconsole.log(n);\n",
+      messageIncludes: 'Unexpected "n" after a type',
+      line: 3,
+    },
+    {
+      desc: "a statement after an asserted type argument list with no semicolon",
+      source: "let n = 0;\nconst v = 1 as Foo<Bar>\nn++;\nconsole.log(n);\n",
+      messageIncludes: 'Unexpected "n" after a type',
+      line: 3,
+    },
+    {
+      desc: "an assignment after an array annotation with no semicolon",
+      source: "let ran = false;\nlet v: Foo[]\nran = true;\nconsole.log(ran, v);\n",
+      messageIncludes: 'Unexpected "ran" after a type',
+      line: 3,
+    },
+    {
+      desc: "a name after an asserted array type on its line",
+      source: "let n = 0;\nconst v = 1 as Foo[] n++;\nconsole.log(n);\n",
+      messageIncludes: 'Unexpected "n" after a type',
+      line: 2,
+    },
+    {
+      desc: "a name after an asserted object type on its line",
+      source: "let n = 0;\nconst v = 1 as { a: 1 } n++;\nconsole.log(n);\n",
+      messageIncludes: 'Unexpected "n" after a type',
+      line: 2,
+    },
+    // A keyword that starts a statement is the next statement as well.
+    {
+      desc: "an if statement after an asserted type with no semicolon",
+      source: "let n = 0;\nconst v = 1 as Foo\nif (true) { n = 2; }\nconsole.log(n);\n",
+      messageIncludes: 'Unexpected "if" after the type "Foo"',
+      line: 3,
+    },
+    {
+      desc: "a declaration after an asserted type with no semicolon",
+      source: "const v = 1 as Foo\nconst w = 2;\nconsole.log(w);\n",
+      messageIncludes: 'Unexpected "const" after the type "Foo"',
+      line: 2,
+    },
+    {
+      desc: "a return after an asserted type with no semicolon",
+      source: "const g = () => {\n  const v = 1 as Foo\n  return 7;\n};\nconsole.log(g());\n",
+      messageIncludes: 'Unexpected "return" after the type "Foo"',
+      line: 3,
+    },
+    {
+      desc: "a new expression after an annotation with no semicolon",
+      source: "class Foo {}\nlet v: Foo\nnew Foo();\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "new" after the type "Foo"',
+      line: 3,
+    },
+    {
+      desc: "an overload signature with no semicolon",
+      source: "function f(x: number): number\nfunction f(x: any): any { return x; }\nconsole.log(f(1));\n",
+      messageIncludes: 'Unexpected "function" after the type "number"',
+      line: 2,
+      args: ["--compat-function"],
+    },
+    // The other complete types: an object type, a template literal type, and
+    // a list that '>>' closes.
+    {
+      desc: "a call after an object type",
+      source: "let v: { a: number }(1) = 2;\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "(" after a type',
+    },
+    {
+      desc: "a call after a template literal type",
+      source: "let v: `a`(1) = 2;\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "(" after a type',
+    },
+    {
+      desc: "a call after two type argument lists closed at once",
+      source: "const v = 1 as Map<string, Array<number>>(1);\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "(" after a type',
+    },
+    {
+      desc: "a call after a member's type that goes on with a '.' on the next line",
+      source: "let v: {\n  a: Foo\n    .Bar(1)\n} = 1;\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "(" after the type "Bar"',
+      line: 3,
+    },
+    // A word spelled like a type operator names a type at the end of its
+    // line, and after `typeof`.
+    {
+      desc: "a statement in parentheses after a type named asserts with no semicolon",
+      source: "let x = 1;\nlet v: asserts\n(x = 5);\nconsole.log(x);\n",
+      messageIncludes: 'Unexpected "(" after the type "asserts"',
+      line: 3,
+    },
+    {
+      desc: "a call after a type query of a name spelled like an operator",
+      source: "const is = 1;\nlet v: typeof is(1) = 2;\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "(" after the type "is"',
+    },
+    {
+      desc: "a call after a standalone type named is",
+      source: "type is = number;\nlet v: is(1);\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "(" after the type "is"',
+      line: 2,
+      column: 10,
+    },
+    {
+      desc: "a call after a standalone type named asserts",
+      source: "type asserts = number;\nlet v: asserts(1);\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "(" after the type "asserts"',
+      line: 2,
+      column: 15,
+    },
+    {
+      desc: "a call after a standalone type named abstract",
+      source: "type abstract = number;\nlet v: abstract(1);\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "(" after the type "abstract"',
+      line: 2,
+      column: 16,
+    },
+    {
+      desc: "a call after a standalone type named out",
+      source: "type out = number;\nlet v: out(1);\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "(" after the type "out"',
+      line: 2,
+      column: 11,
+    },
+    {
+      desc: "a call after a standalone type named declare",
+      source: "type declare = number;\nlet v: declare(1);\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "(" after the type "declare"',
+      line: 2,
+      column: 15,
+    },
+    {
+      desc: "a name after a standalone type named out",
+      source: "type out = number;\nlet v: out number = 1;\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "number" after the type "out"',
+      line: 2,
+      column: 12,
+    },
+    {
+      desc: "a name after a standalone type named declare",
+      source: "type declare = number;\nlet v: declare number = 1;\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "number" after the type "declare"',
+      line: 2,
+      column: 16,
+    },
+    {
+      desc: "out followed by a name in a type argument list",
+      source: "type out = number;\nlet v: Array<out number> = [];\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "number" after the type "out"',
+      line: 2,
+      column: 18,
+    },
+    {
+      desc: "out after a complete type",
+      source: "let v: string out = 1;\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "out" after the type "string"',
+      line: 1,
+      column: 15,
+    },
+    {
+      desc: "declare after a complete type",
+      source: "let v: string declare = 1;\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "declare" after the type "string"',
+      line: 1,
+      column: 15,
+    },
+    {
+      desc: "satisfies after a complete type",
+      source: "let v: string satisfies = 1;\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "satisfies" after the type "string"',
+      line: 1,
+      column: 15,
+    },
+    {
+      desc: "a new expression on the line after typeof abstract with no semicolon",
+      source: "class Box {}\nconst abstract = 1;\nlet v: typeof abstract\nnew Box();\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "new" after the type "abstract"',
+      line: 4,
+      column: 1,
+    },
+    {
+      desc: "keyof with no operand before a chained as assertion",
+      source: "const v = 5 as keyof as number;\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "number" after the type "as"',
+      line: 1,
+      column: 25,
+    },
+    {
+      desc: "unique with no operand before a chained satisfies assertion",
+      source: "const v = 5 as unique satisfies number;\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "number" after the type "satisfies"',
+      line: 1,
+      column: 33,
+    },
+    {
+      desc: "asserts with no predicate target before a chained as assertion",
+      source: "const v = 5 as asserts as number;\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "number" after the type "as"',
+      line: 1,
+      column: 27,
+    },
+    {
+      desc: "asserts with no predicate target before a chained satisfies assertion",
+      source: "const v = 5 as asserts satisfies number;\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "number" after the type "satisfies"',
+      line: 1,
+      column: 34,
+    },
+    {
+      desc: "asserts with no predicate target before is",
+      source: "const v = 5 as asserts is 5;\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "5" after the type "is"',
+      line: 1,
+      column: 27,
+    },
+    {
+      desc: "in followed by a name in a type argument list",
+      source: "let v: Array<in T> = [];\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "T" after the type "in"',
+      line: 1,
+      column: 17,
+    },
+    {
+      desc: "const followed by a name in a type argument list",
+      source: "let v: Array<const T> = [];\nconsole.log(v);\n",
+      messageIncludes: 'Unexpected "T" after the type "const"',
+      line: 1,
+      column: 20,
+    },
+    {
+      desc: "a call after a standalone in type",
+      source: "let x = 0;\nlet v: in (x = 5);\nconsole.log(x);\n",
+      messageIncludes: 'Unexpected "(" after the type "in"',
+      line: 2,
+      column: 11,
+    },
+    {
+      desc: "a call after a standalone const type",
+      source: "let x = 0;\nlet v: const (x = 5);\nconsole.log(x);\n",
+      messageIncludes: 'Unexpected "(" after the type "const"',
+      line: 2,
+      column: 14,
+    },
+    // On the type's own line nothing ends the statement, with ASI or without.
+    {
+      desc: "a call after an asserted type under ASI",
+      source: "class Foo {}\nconst calls = []\nconst note = (n) => { calls.push(n); return n }\nconst v = note as Foo(note(1))\nconsole.log(calls)\n",
+      messageIncludes: 'Unexpected "(" after the type "Foo"',
+      line: 4,
+      args: ["--compat-asi"],
+    },
+    {
+      desc: "a name after an asserted array type on its line under ASI",
+      source: "let n = 0\nconst v = 1 as Foo[] n++\nconsole.log(n)\n",
+      messageIncludes: 'Unexpected "n" after a type',
+      line: 2,
+      args: ["--compat-asi"],
+    },
+    // A template literal after a complete type: the code in its substitutions
+    // was erased with the type.
+    {
+      desc: "a template literal after an annotation's type",
+      source: "let x = 1;\nlet a: Foo `${x++}`;\nconsole.log(x);\n",
+      messageIncludes: 'Unexpected template literal after the type "Foo"',
+      line: 2,
+    },
+    {
+      desc: "a template literal after an asserted type",
+      source: "let x = 1;\nconst w = 0 as Foo[] `${x++}`;\nconsole.log(x);\n",
+      messageIncludes: "Unexpected template literal after a type",
+      line: 2,
+    },
+    {
+      desc: "a template literal on the line after an annotation with no semicolon",
+      source: "let x = 1;\nlet a: Foo\n`${x++}`;\nconsole.log(x);\n",
+      messageIncludes: 'Unexpected template literal after the type "Foo"',
+      line: 3,
+    },
   ] as const;
 
-  for (const { desc, source, messageIncludes } of malformed)
-    assertSyntaxError(source, desc, [], { messageIncludes });
+  for (const { desc, source, messageIncludes, line, column, args } of malformed)
+    assertSyntaxError(source, desc, [...(args ?? [])], { messageIncludes, line, column });
+
+  // Under ASI the '.' of a qualified type name continues it across a line
+  // break (tests/language/asi/type-annotations.js), but only after a name or
+  // an import type: after any other type a '.' on the next line starts nothing.
+  // `null`, `true`, `false`, `void` and `this` are such types unless they name
+  // a member or the entity of a type query.
+  const dotAfterCompleteType = [
+    {
+      desc: "'.' on the line after an asserted array type",
+      source: "class Foo {}\nconst v = 3 as Foo[]\n  .length\nconsole.log(v)\n",
+    },
+    {
+      desc: "'.' on the line after an asserted parenthesized type",
+      source: "class Foo {}\nconst v = 3 as (Foo)\n  .x\nconsole.log(v)\n",
+    },
+    {
+      desc: "'.' on the line after an annotation's array type",
+      source: "let v: string[]\n  .x\nconsole.log(v)\n",
+    },
+    {
+      desc: "'.' on the line after a type declaration's parenthesized type",
+      source: "class Foo {}\ntype U = (Foo)\n  .x\nconsole.log(1)\n",
+    },
+    {
+      desc: "'.' on the line after a parenthesized type that follows an import type",
+      source: "class Foo {}\ntype U = import(\"m\") | (Foo)\n  .x\nconsole.log(1)\n",
+    },
+    {
+      desc: "'.' on the line after an asserted null type",
+      source: "const v = 3 as null\n  .toString()\nconsole.log(v)\n",
+    },
+    {
+      desc: "'.' on the line after an annotation's true type",
+      source: "let v: true\n  .x = 1\nconsole.log(v)\n",
+    },
+    {
+      desc: "'.' on the line after an annotation's void type",
+      source: "let v: void\n  .x = 1\nconsole.log(v)\n",
+    },
+    {
+      desc: "'.' on the line after an annotation's this type",
+      source: "class C {\n  m() {\n    let v: this\n      .x = 1\n    return v\n  }\n}\nconsole.log(new C().m())\n",
+    },
+    {
+      desc: "'.' on the line after a type declaration's null type",
+      source: "type U = null\n  .x\nconsole.log(1)\n",
+    },
+  ] as const;
+
+  for (const { desc, source } of dotAfterCompleteType)
+    assertSyntaxError(source, desc, ["--compat-asi"], { messageIncludes: "Expected expression" });
+
+  // After a name the '.' does continue the type, so a call on that line is
+  // code after a complete type and is reported as one ("Code After a Complete
+  // Type" in docs/type-annotations.md): it is not erased with the type.
+  assertSyntaxError(
+    "const list = [1, 2];\nconst v = list as any\n  .map((n) => n * 2);\nconsole.log(v);\n",
+    "a call on the line after an asserted type's name", ["--compat-asi"],
+    { messageIncludes: 'Unexpected "(" after the type "map"', line: 3 });
+
+  assertSyntaxError(
+    "const is = { keyof: () => 1 };\nconst v = 5 as typeof is\n  .keyof();\nconsole.log(v);\n",
+    "a call on the line after an asserted type query of is with an operator-named member",
+    ["--compat-asi"],
+    { messageIncludes: 'Unexpected "(" after the type "keyof"', line: 3, column: 9 });
 
   // assertSyntaxError feeds the source over stdin, which the
   // pipeline names `<stdin>`; the accepted forms below are written to a `.ts`
@@ -1455,19 +2628,81 @@ console.log("Malformed type annotations...");
   // for TypeScript extensions — so the rejections are repeated as real `.ts`
   // files rather than being asserted on one path and trusted on the other.
   {
+    const malformedTypeScriptOnly: ReadonlyArray<{
+      desc: string;
+      source: string;
+      messageIncludes: string;
+      line: number;
+      column: number;
+      args?: readonly string[];
+    }> = [
+      {
+        desc: "out followed by a name on the next line in a type parameter list",
+        source: "let f: <out\n  T>(x: T) => T = (x) => x;\nconsole.log(f(1));\n",
+        messageIncludes: 'Unexpected "T" after the type "out"',
+        line: 2,
+        column: 3,
+      },
+      {
+        desc: "out followed by a name inside a type parameter constraint",
+        source: "let f: <T extends out U>(x: T) => T = (x) => x;\nconsole.log(f(1));\n",
+        messageIncludes: 'Unexpected "U" after the type "out"',
+        line: 1,
+        column: 23,
+      },
+      {
+        desc: "in followed by a name on the next line in a type parameter list",
+        source: "let f: <in\n  T>(x: T) => T = (x) => x;\nconsole.log(f(1));\n",
+        messageIncludes: 'Unexpected "T" after the type "in"',
+        line: 2,
+        column: 3,
+      },
+      {
+        desc: "const followed by a name on the next line in a type parameter list",
+        source: "let f: <const\n  T>(x: T) => T = (x) => x;\nconsole.log(f(1));\n",
+        messageIncludes: 'Unexpected "T" after the type "const"',
+        line: 2,
+        column: 3,
+      },
+      {
+        desc: "in followed by a name inside a type parameter constraint",
+        source: "let f: <T extends in U>(x: T) => T = (x) => x;\nconsole.log(f(1));\n",
+        messageIncludes: 'Unexpected "U" after the type "in"',
+        line: 1,
+        column: 22,
+      },
+      {
+        desc: "const followed by a name inside a type parameter constraint",
+        source: "let f: <T extends const U>(x: T) => T = (x) => x;\nconsole.log(f(1));\n",
+        messageIncludes: 'Unexpected "U" after the type "const"',
+        line: 1,
+        column: 25,
+      },
+      {
+        desc: "abstract modifier on an arrow type parameter",
+        source: "const f = <abstract T>(x: T) => x;\nconsole.log(f(1));\n",
+        messageIncludes: 'Unexpected "T" after the type "abstract"',
+        line: 1,
+        column: 21,
+      },
+      {
+        desc: "declare modifier on an arrow type parameter",
+        source: "const f = <declare T>(x: T) => x;\nconsole.log(f(1));\n",
+        messageIncludes: 'Unexpected "T" after the type "declare"',
+        line: 1,
+        column: 20,
+      },
+    ];
     const tmp = mkdtemp("goccia-type-annotations-rejected-");
     try {
-      for (const { desc, source, messageIncludes } of malformed) {
+      for (const { desc, source, messageIncludes, line, column, args } of [...malformed, ...malformedTypeScriptOnly]) {
         const path = join(tmp, "malformed.ts");
         writeFileSync(path, source);
-        const res = await $`${RUNNER} ${path} 2>&1`.quiet().nothrow();
-        const out = res.text();
-        if (res.exitCode === 0)
-          throw new Error(`${desc} (.ts file) should be rejected, got exit 0`);
-        if (!out.includes(messageIncludes))
-          throw new Error(
-            `${desc} (.ts file) should mention "${messageIncludes}", got: ${out}`,
-          );
+        assertSyntaxError("", `${desc} (.ts file)`, [...(args ?? []), path], {
+          messageIncludes,
+          line,
+          column,
+        });
       }
     } finally {
       clean(tmp);
@@ -1500,6 +2735,14 @@ console.log("Malformed type annotations...");
     "const f = (c, a, b, d) => (c ? (a, b) : d << 2);",
     "const q = (x) => (x ? (1, 2) : 3 >> 4);",
     "const r = (x) => (x ? (1, 2) : 3 >>> 4);",
+    // A '>' closes a type argument list whatever follows it. The lexer reads
+    // '>=', '>>=' and '>=' '>' here, and the collectors split the '>' off.
+    "const s: Array<number>=[];",
+    "const t: Map<string, Array<number>>=new Map();",
+    "const u = (a: number): Array<number>=>[a];",
+    // The same probe as above reaches '>=' with a '<' before it, splits it,
+    // and has to put it back when it rewinds.
+    "const v = (c, a, b, d) => (c ? (a) : b < d >= a);",
   ] as const;
 
   {
@@ -1513,6 +2756,37 @@ console.log("Malformed type annotations...");
           throw new Error(
             `Valid type syntax must still parse: ${source}\n  got: ${res.text()}`,
           );
+      }
+      // Deeply nested method return-type predicates (including abstract
+      // constructor types and `as`-named predicate types) must validate in
+      // linear time.
+      const nestedDepth = 16_000;
+      const nestedPredicateShapes = [
+        {
+          name: "optional method predicate ending in abstract new",
+          source: `let x: ${"{ m?(a: ".repeat(nestedDepth)}number${"): a is abstract new () => 0 }".repeat(nestedDepth)} = null as any;\nconsole.log(x);\n`,
+        },
+        {
+          name: "method predicate ending in abstract new",
+          source: `let x: ${"{ m(a: ".repeat(nestedDepth)}number${"): a is abstract new () => 0 }".repeat(nestedDepth)} = null as any;\nconsole.log(x);\n`,
+        },
+        {
+          name: "keyof predicate ending in abstract new",
+          source: `let x: ${"{ m(keyof: ".repeat(nestedDepth)}number${"): keyof is abstract new () => 0 }".repeat(nestedDepth)} = null as any;\nconsole.log(x);\n`,
+        },
+        {
+          name: "method predicate ending in as",
+          source: `let x: ${"{ m(a: ".repeat(20_000)}number${"): a is as }".repeat(20_000)} = null as any;\nconsole.log(x);\n`,
+        },
+      ];
+      for (const { name, source } of nestedPredicateShapes) {
+        const nestedPredicatesPath = join(tmp, "nested-predicates.ts");
+        writeFileSync(nestedPredicatesPath, source);
+        const nestedRes = runLoaderJson("", [nestedPredicatesPath], { timeout: 3_000 });
+        if (nestedRes.exitCode !== 0 || nestedRes.json.ok !== true)
+          throw new Error(`deeply nested return-type predicates (${name}) must parse quickly, got ${JSON.stringify(nestedRes.json.error)}`);
+        if (normalizeLineEndings(nestedRes.json.output) !== "null\n")
+          throw new Error(`deeply nested return-type predicates (${name}) output mismatch: ${JSON.stringify(nestedRes.json.output)}`);
       }
     } finally {
       clean(tmp);
@@ -1639,6 +2913,1754 @@ console.log("Type alias skipping under ASI...");
   }
 }
 
+// -- A type alias whose '=' starts the next line under ASI (#3051) ---------------
+
+console.log("A type alias whose '=' starts the next line under ASI...");
+{
+  // Under ASI a type alias continues at an '=' that starts the line after its
+  // head: its name, or its name and a type parameter list whose angle
+  // brackets pair up. TypeScript's alias takes the '=' there, so it is not a
+  // token the grammar refuses and no semicolon is inserted before it (ES2026
+  // §12.10.1). An '=' that starts a line after a complete type, or after a
+  // head that is anything else, is the SyntaxError it was. More forms that
+  // run are in tests/language/asi/type-alias-leading-equals.ts.
+  const accepted = [
+    {
+      desc: "an alias whose = starts the next line",
+      source: 'type T\n= number\nconsole.log("after alias");\n',
+    },
+    {
+      desc: "an alias with type parameters whose = starts the next line",
+      source: 'type Box<T>\n= T[]\nconsole.log("after alias");\n',
+    },
+  ];
+  const rejected = [
+    {
+      desc: "a second = on the line after a continued alias",
+      source: "type T\n= number\n= 5\n",
+      line: 3,
+    },
+    {
+      desc: "a second = after a continued alias with type parameters",
+      source: "type Box<T>\n= T[]\n= 5\n",
+      line: 3,
+    },
+    {
+      desc: "an = on the line after a complete alias",
+      source: "type T = number\n= 5\n",
+      line: 2,
+    },
+    {
+      desc: "an = on the line after an exported specifier list",
+      source: "type A = number;\nexport type { A }\n= 5\n",
+      line: 3,
+    },
+    {
+      desc: "an = on the line after a second word",
+      source: "type A B\n= 5\n",
+      line: 2,
+    },
+    {
+      desc: "an = on the line after a name that follows type inside the alias",
+      source: "type X = type Y\n= 5\n",
+      line: 2,
+    },
+    {
+      desc: "an = on the line after an extends clause",
+      source: "type T extends U\n= number\n",
+      line: 2,
+    },
+    {
+      desc: "an = on the line after unbalanced type parameters",
+      source: "type T<U>>\n= number\n",
+      line: 2,
+    },
+    {
+      desc: "an = on the line after type parameters that open more than they close",
+      source: "type T<<U>\n= number\n",
+      line: 2,
+    },
+    {
+      desc: "an = on the line after type parameters that close before they open",
+      source: "type T><<U>\n= number\n",
+      line: 2,
+    },
+    {
+      desc: "an = on the line after type parameters closed three times too often",
+      source: "type T<U>>>>\n= number\n",
+      line: 2,
+    },
+    {
+      desc: "an = that starts a line inside unfinished type parameters",
+      source: "type T<U\n= string> = U\n",
+      line: 2,
+    },
+  ];
+  // Before a line break `declare type` and `export type` have named no alias,
+  // so an '=' on the next line continues nothing. Which token the error names
+  // is the subject of #3050, so only its kind is checked here.
+  const unnamed = [
+    { desc: "declare type before a line break and an =", source: "declare type\n= number\n" },
+    { desc: "export type before a line break and an =", source: "export type\n= number\n" },
+  ];
+
+  const tmp = mkdtemp("goccia-alias-leading-equals-");
+  try {
+    for (const { desc, source } of accepted)
+      for (const { where, stdin, args } of sourceInputs(tmp, source)) {
+        const label = `${desc} (${where})`;
+        const res = runLoaderJson(stdin, ["--compat-asi", ...args]);
+        if (res.exitCode !== 0 || res.json.ok !== true)
+          throw new Error(`${label}: should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error)}`);
+        if (normalizeLineEndings(res.json.output) !== "after alias\n")
+          throw new Error(`${label}: expected "after alias", got ${JSON.stringify(res.json.output)}`);
+      }
+
+    for (const { desc, source, line } of rejected)
+      for (const { where, stdin, args } of sourceInputs(tmp, source))
+        assertSyntaxError(stdin, `${desc} (${where})`, ["--compat-asi", ...args],
+          { messageIncludes: "Expected expression", line, column: 1 });
+
+    for (const { desc, source } of unnamed)
+      for (const { where, stdin, args } of sourceInputs(tmp, source))
+        assertSyntaxError(stdin, `${desc} (${where})`, ["--compat-asi", ...args]);
+  } finally {
+    clean(tmp);
+  }
+}
+
+// -- interface or type before a line break under ASI (#2971) --------------------
+
+console.log("interface or type before a line break under ASI...");
+{
+  // Under ASI `interface` starts a declaration only when its name is on the
+  // keyword's line, as in TypeScript. Before a line break it is an identifier
+  // and the statement ends there (ES2026 §12.10.1); in strict code that
+  // identifier is a reserved word (ES2026 §13.1.1), so the line is the
+  // SyntaxError that `interface;` is and the code after it is no longer erased.
+  // The forms that run are in tests/language/non-strict-mode/asi/
+  // interface-before-line-break.{js,ts} and tests/language/asi/
+  // type-before-line-break.{js,ts}.
+  const reservedWord =
+    "Strict mode code must not use reserved word 'interface' as an identifier";
+  const rejected = [
+    {
+      desc: "an assignment on the line after interface",
+      source: "let I = 0;\ninterface\nI = 7\nconsole.log(I);\n",
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "a call on the line after interface",
+      source: 'let I = () => console.log("called");\ninterface\nI()\nconsole.log("end");\n',
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "an object literal assigned on the line after interface",
+      source: "let I = 0;\ninterface\nI = { a: 1 }\nconsole.log(typeof I, I);\n",
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "a member call on the line after interface",
+      source: 'let I = 0;\ninterface\nconsole.log("after")\n',
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "a line comment between interface and the line break",
+      source: "let I = 0;\ninterface // not a declaration\nI = 7\n",
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "a block comment between interface and the line break",
+      source: "let I = 0;\ninterface /* not a declaration */\nI = 7\n",
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "a comment that holds the line break after interface",
+      source: "let I = 0;\ninterface /* a\n  b */ I = 7\n",
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "several line breaks after interface",
+      source: "let I = 0;\ninterface\n\n\nI = 7\n",
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "interface before a line break in a block",
+      source: "let I = 0;\n{\n  interface\n  I = 7\n}\n",
+      line: 3,
+      column: 3,
+    },
+    {
+      desc: "interface before a line break in a function body",
+      source: "const f = () => {\n  let I = 0\n  interface\n  I = 7\n  return I\n}\n",
+      line: 3,
+      column: 3,
+    },
+    // No name follows in these two, so they are refused with or without the
+    // line-break rule.
+    {
+      desc: "interface before a semicolon",
+      source: 'let I = 0;\ninterface;\nconsole.log("after");\n',
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "interface as the last token of the file",
+      source: 'console.log("before");\ninterface',
+      line: 2,
+      column: 1,
+    },
+  ] as const;
+
+  // After `export` the word cannot be an identifier, so an interface whose
+  // name is on the next line is refused in strict and non-strict code alike.
+  const exportedSource = 'export interface\nI { a: number }\nconsole.log("after");\n';
+  const exportMessage = 'Expected "{", "const", "let", or "var" after "export"';
+
+  // Where the word is a variable it is read, the last token of the file
+  // included: `interface` in non-strict code, `type` in any code. Without ASI
+  // no statement ends at a line break, and the name may be on the next line.
+  const accepted = [
+    {
+      desc: "interface as the last token of a non-strict file",
+      source:
+        'Object.defineProperty(globalThis, "interface", { get() { console.log("read"); return 1; } });\ninterface',
+      flags: ["--compat-asi", "--compat-non-strict-mode"],
+      output: "read\n",
+    },
+    {
+      desc: "type as the last token of a file",
+      source:
+        'Object.defineProperty(globalThis, "type", { get() { console.log("read"); return 1; } });\ntype',
+      flags: ["--compat-asi"],
+      output: "read\n",
+    },
+    {
+      desc: "export interface with its name on the next line without ASI",
+      source: exportedSource,
+      flags: [],
+      output: "after\n",
+    },
+  ] as const;
+
+  const tmp = mkdtemp("goccia-interface-line-break-");
+  try {
+    for (const { desc, source, line, column } of rejected)
+      for (const { where, stdin, args } of sourceInputs(tmp, source))
+        assertSyntaxError(stdin, `${desc} (${where})`, ["--compat-asi", ...args],
+          { messageIncludes: reservedWord, line, column });
+
+    for (const flags of [["--compat-asi"], ["--compat-asi", "--compat-non-strict-mode"]])
+      for (const { where, stdin, args } of sourceInputs(tmp, exportedSource))
+        assertSyntaxError(stdin,
+          `export interface with its name on the next line (${where}, ${flags.join(" ")})`,
+          [...flags, ...args], { messageIncludes: exportMessage, line: 1, column: 8 });
+
+    for (const { desc, source, flags, output } of accepted)
+      for (const { where, stdin, args } of sourceInputs(tmp, source)) {
+        const label = `${desc} (${where})`;
+        const res = runLoaderJson(stdin, [...flags, ...args]);
+        if (res.exitCode !== 0 || res.json.ok !== true)
+          throw new Error(`${label}: should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error)}`);
+        if (normalizeLineEndings(res.json.output) !== output)
+          throw new Error(`${label}: expected ${JSON.stringify(output)}, got ${JSON.stringify(res.json.output)}`);
+      }
+  } finally {
+    clean(tmp);
+  }
+}
+
+// -- declare global with no body (#3065) ----------------------------------------
+
+console.log("declare global with no body...");
+{
+  // `declare global` has no name and no head: its body is the `{` after it, on
+  // its line or a later one. With no body the declaration ends where a
+  // statement ends: at a `;`, at the `}` that closes the enclosing block, at
+  // the end of the source, or under ASI at a line break, so the lines after it
+  // are statements of their own. Any other token after `global` is a
+  // SyntaxError at that token, on its line with and without ASI and on a later
+  // line without ASI, so nothing after the keyword is erased: not the
+  // statements up to the next semicolon, and not the block that follows them.
+  // TypeScript reads `declare global` as a declaration only before a `{`, a
+  // name or `export`, and as two expressions before anything else, so the
+  // forms the two read differently are here. The code that runs, with a body,
+  // a `;`, a closing `}` or a line break after `global`, is in
+  // ambient-global-declaration.ts under tests/language/types-as-comments and
+  // under tests/language/asi; only the end of the source, which a test file
+  // cannot end on, runs here.
+  const noBody = 'Expected "{" or ";" after "declare global"';
+  const after = 'console.log("after");\n';
+
+  // A token on the keyword's line that is neither its body nor a statement
+  // end: refused with and without ASI, at that token. The entries are a name
+  // with a statement after it on the line, three tokens TypeScript reads as an
+  // expression (`=`, `(`, `<`), a closing `)` that another error used to catch
+  // first, and a name inside a block.
+  const oneLine = [
+    {
+      desc: "a name after declare global on its line",
+      source: 'let x = 0; declare global x = 1; console.log("x is", x);\n',
+      line: 1,
+      column: 27,
+    },
+    {
+      desc: "an equals sign after declare global on its line",
+      source: `declare global = 1;\n${after}`,
+      line: 1,
+      column: 16,
+    },
+    { desc: "a parenthesis after declare global", source: `declare global(y)\n${after}`, line: 1, column: 15 },
+    { desc: "type parameters after declare global", source: `declare global<T> {}\n${after}`, line: 1, column: 15 },
+    {
+      desc: "a closing parenthesis after declare global on its line",
+      source: `declare global );\n${after}`,
+      line: 1,
+      column: 16,
+    },
+    {
+      desc: "a name after declare global on its line in a block",
+      source: 'let x = 0;\n{ declare global x = 1; }\nconsole.log("x is", x);\n',
+      line: 2,
+      column: 18,
+    },
+  ];
+
+  // The same on the next line: refused without ASI. Under ASI the line break
+  // ends the declaration and the lines after it run, which the asi tests cover.
+  // One entry for each place the declaration can start from: a statement
+  // after a line break, a blank line, a comment that holds the line break,
+  // `export`, and a function body.
+  const laterLine = [
+    {
+      desc: "an assignment on the line after declare global",
+      source: 'let x = 0;\ndeclare global\nx = 1;\nconsole.log("x is", x);\n',
+      line: 3,
+      column: 1,
+    },
+    {
+      desc: "an assignment after a blank line after declare global",
+      source: 'let x = 0;\ndeclare global\n\nx = 1;\nconsole.log("x is", x);\n',
+      line: 4,
+      column: 1,
+    },
+    {
+      desc: "an assignment after a comment that holds a line break",
+      source: 'let x = 0;\ndeclare global /* no\nbody */ x = 1;\nconsole.log("x is", x);\n',
+      line: 3,
+      column: 9,
+    },
+    {
+      desc: "an assignment on the line after export declare global",
+      source: 'let x = 0;\nexport declare global\nx = 1;\nconsole.log("x is", x);\n',
+      line: 3,
+      column: 1,
+    },
+    {
+      desc: "an assignment on the line after declare global in a function body",
+      source: 'const f = () => {\n  let x = 0;\n  declare global\n  x = 1;\n  return x;\n};\nconsole.log("f is", f());\n',
+      line: 4,
+      column: 3,
+    },
+  ];
+
+  // A line that starts no statement is refused in both modes: without ASI as
+  // above, and under ASI as that line alone is. The `)` was refused before
+  // too, as another error at the same position, so the message pins it.
+  const laterLineRefused = [
+    {
+      desc: "an equals sign on the line after declare global",
+      source: `declare global\n= 1;\n${after}`,
+      line: 2,
+      column: 1,
+    },
+    { desc: "a dot on the line after declare global", source: `declare global\n.x;\n${after}`, line: 2, column: 1 },
+    {
+      desc: "a closing parenthesis on the line after declare global",
+      source: `declare global\n);\n${after}`,
+      line: 2,
+      column: 1,
+    },
+  ];
+
+  // `declare global` as the last tokens of the source, with and without the
+  // final line break: a test file cannot end on it, so it runs here.
+  const endOfSource = [
+    {
+      desc: "declare global as the last tokens of the file",
+      source: 'console.log("before");\ndeclare global',
+      output: "before\n",
+    },
+    {
+      desc: "declare global before the final line break",
+      source: 'console.log("before");\ndeclare global\n',
+      output: "before\n",
+    },
+  ];
+
+  const tmp = mkdtemp("goccia-declare-global-");
+  try {
+    const mode = (flags: string[]) => flags.join(" ") || "no flags";
+    const refused = (
+      desc: string,
+      source: string,
+      flags: string[],
+      expected: { message: string; line: number; column: number },
+    ) => {
+      for (const { where, stdin, args } of sourceInputs(tmp, source))
+        assertSyntaxError(stdin, `${desc} (${where}, ${mode(flags)})`, [...flags, ...args], expected);
+    };
+    const runs = (desc: string, source: string, flags: string[], output: string) => {
+      for (const { where, stdin, args } of sourceInputs(tmp, source)) {
+        const label = `${desc} (${where}, ${mode(flags)})`;
+        const res = runLoaderJson(stdin, [...flags, ...args]);
+        if (res.exitCode !== 0 || res.json.ok !== true)
+          throw new Error(`${label}: should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error)}`);
+        if (normalizeLineEndings(res.json.output) !== output)
+          throw new Error(`${label}: expected ${JSON.stringify(output)}, got ${JSON.stringify(res.json.output)}`);
+      }
+    };
+
+    for (const flags of [[], ["--compat-asi"]]) {
+      for (const { desc, source, line, column } of oneLine)
+        refused(desc, source, flags, { message: noBody, line, column });
+      for (const { desc, source, output } of endOfSource) runs(desc, source, flags, output);
+
+      // A `/` after `global` is scanned as before: it begins a regular
+      // expression, which the lexer refuses where it has no end. The message
+      // and the column pin that, so the new error cannot stand in for it.
+      refused("a slash after declare global on its line", `declare global / 2;\n${after}`, flags, {
+        message: "Unterminated regular expression literal",
+        line: 1,
+        column: 20,
+      });
+      refused("a slash on the line after declare global", `declare global\n/ 2;\n${after}`, flags, {
+        message: "Unterminated regular expression literal",
+        line: 2,
+        column: 5,
+      });
+    }
+    for (const { desc, source, line, column } of laterLine)
+      refused(desc, source, [], { message: noBody, line, column });
+    for (const { desc, source, line, column } of laterLineRefused) {
+      refused(desc, source, [], { message: noBody, line, column });
+      refused(desc, source, ["--compat-asi"], { message: "Expected expression", line, column });
+    }
+
+    // The error offers a way out, in the text a person reads: the suggestion
+    // is not part of the JSON error that the checks above read.
+    const hint = "Add a body in braces, or a ';' to end the declaration";
+    const shown = runLoaderText("declare global x;\n");
+    if (shown.exitCode !== 1 || !shown.text.includes(`Suggestion: ${hint}`))
+      throw new Error(`declare global x; should exit 1 and suggest "${hint}", got ${shown.exitCode}: ${shown.text}`);
+  } finally {
+    clean(tmp);
+  }
+}
+
+// -- declare and export type before what they declare (#3050) -------------------
+
+console.log("declare and export type before what they declare...");
+{
+  // After `declare`, the words `type`, `interface`, `module`, `namespace` and
+  // `abstract` are declaration keywords only before what they declare: a name,
+  // or `class` after `abstract`. After `export`, `type` is one before a name,
+  // a `{` or a `*`. Under ASI the name or the `class` has to be on the keyword's
+  // line, as in TypeScript. Where one of these words starts no declaration,
+  // `declare` is an identifier with a second word on its line, and `export`
+  // has nothing to export: a SyntaxError in strict and non-strict code alike,
+  // so nothing after it is erased. In strict code `interface` is a reserved
+  // word (ES2026 §13.1.1), and the second word is reported as `interface;`
+  // alone is.
+  // A name is an identifier or one of `as`, `from`, `let` and `static`, at
+  // the start of a statement, after `declare` and after `export` alike; `enum`
+  // and `class` name nothing. Where `type` or `interface` starts a statement,
+  // and after `export interface`, one of those four words is the name only
+  // before what goes on the declaration.
+  // The declarations that run are in tests/language/asi/
+  // ambient-declaration-names.ts, exported-type-alias-names.ts and
+  // type-declaration-names.ts, and, without ASI, in tests/language/
+  // types-as-comments/ambient-declarations.js, import-export-type.js and
+  // type-declaration-names.ts. The ones named `let` or `static` are in the
+  // two type-declaration-names.ts files under tests/language/non-strict-mode.
+  const reservedWord = (word: string) =>
+    `Strict mode code must not use reserved word '${word}' as an identifier`;
+  const twoWords = 'Expected ";" between expressions';
+  const nothingToExport = 'Expected "{", "const", "let", or "var" after "export"';
+  const block = '{ console.log("in block"); }\nconsole.log("after");\n';
+
+  // Nothing the keyword could declare follows it, so these are refused with
+  // and without ASI.
+  const nothingDeclared = [
+    {
+      desc: "declare interface before a semicolon",
+      source: `declare interface;\n${block}`,
+      message: reservedWord("interface"),
+      line: 1,
+      column: 9,
+    },
+    {
+      desc: "declare interface before a block on the next line",
+      source: `declare interface\n${block}`,
+      message: reservedWord("interface"),
+      line: 1,
+      column: 9,
+    },
+    {
+      desc: "declare interface as the last tokens of the file",
+      source: 'console.log("before");\ndeclare interface',
+      message: reservedWord("interface"),
+      line: 2,
+      column: 9,
+    },
+    {
+      desc: "declare type before a semicolon",
+      source: 'declare type;\nconsole.log("after");\n',
+      message: twoWords,
+      line: 1,
+      column: 9,
+    },
+    {
+      desc: "declare type before an equals sign",
+      source: 'declare type = 5;\nconsole.log("after");\n',
+      message: twoWords,
+      line: 1,
+      column: 9,
+    },
+    {
+      desc: "declare type before a reserved word",
+      source: 'declare type class = number;\nconsole.log("after");\n',
+      message: twoWords,
+      line: 1,
+      column: 9,
+    },
+    {
+      desc: "declare type as the last tokens of the file",
+      source: 'console.log("before");\ndeclare type',
+      message: twoWords,
+      line: 2,
+      column: 9,
+    },
+    // `enum` and `class` name no declaration, so `type` and `interface` before
+    // one are identifiers with a second word on their line, and `export` has
+    // nothing to export.
+    {
+      desc: "a type alias named enum",
+      source: 'type enum = string;\nconsole.log("after");\n',
+      message: twoWords,
+      line: 1,
+      column: 6,
+    },
+    {
+      desc: "a type alias named class",
+      source: 'type class = string;\nconsole.log("after");\n',
+      message: twoWords,
+      line: 1,
+      column: 6,
+    },
+    {
+      desc: "an interface named enum",
+      source: 'interface enum {}\nconsole.log("after");\n',
+      message: reservedWord("interface"),
+      line: 1,
+      column: 1,
+    },
+    {
+      desc: "an interface named class",
+      source: 'interface class {}\nconsole.log("after");\n',
+      message: reservedWord("interface"),
+      line: 1,
+      column: 1,
+    },
+    {
+      desc: "an exported interface named enum",
+      source: 'export interface enum {}\nconsole.log("after");\n',
+      message: nothingToExport,
+      line: 1,
+      column: 8,
+    },
+    {
+      desc: "an exported interface named class",
+      source: 'export interface class {}\nconsole.log("after");\n',
+      message: nothingToExport,
+      line: 1,
+      column: 8,
+    },
+    // `static` names a declaration only on the keyword's line. On the next
+    // line it starts a statement of its own, where strict code reserves it.
+    {
+      desc: "static on the line after type",
+      source: 'const type = 1;\ntype\nstatic = 4;\nconsole.log("after");\n',
+      message: reservedWord("static"),
+      line: 3,
+      column: 1,
+    },
+    {
+      desc: "export type before a semicolon",
+      source: 'export type;\nconsole.log("after");\n',
+      message: nothingToExport,
+      line: 1,
+      column: 8,
+    },
+    {
+      desc: "export type before an equals sign",
+      source: 'export type = 5;\nconsole.log("after");\n',
+      message: nothingToExport,
+      line: 1,
+      column: 8,
+    },
+    {
+      desc: "export type as the last tokens of the file",
+      source: 'console.log("before");\nexport type',
+      message: nothingToExport,
+      line: 2,
+      column: 8,
+    },
+    {
+      desc: "declare namespace before a semicolon",
+      source: `declare namespace;\n${block}`,
+      message: twoWords,
+      line: 1,
+      column: 9,
+    },
+    {
+      desc: "declare namespace before a block on the next line",
+      source: `declare namespace\n${block}`,
+      message: twoWords,
+      line: 1,
+      column: 9,
+    },
+    {
+      desc: "declare module before a semicolon",
+      source: `declare module;\n${block}`,
+      message: twoWords,
+      line: 1,
+      column: 9,
+    },
+    {
+      desc: "declare module before a block on the next line",
+      source: `declare module\n${block}`,
+      message: twoWords,
+      line: 1,
+      column: 9,
+    },
+    {
+      desc: "declare abstract before a semicolon",
+      source: `declare abstract;\n${block}`,
+      message: twoWords,
+      line: 1,
+      column: 9,
+    },
+    {
+      desc: "declare abstract before a block on the next line",
+      source: `declare abstract\n${block}`,
+      message: twoWords,
+      line: 1,
+      column: 9,
+    },
+    {
+      desc: "an assignment on the line after declare abstract",
+      source: 'let A = 0;\ndeclare abstract\nA = 7\nconsole.log("A is", A);\n',
+      message: twoWords,
+      line: 2,
+      column: 9,
+    },
+    {
+      desc: "export declare interface before a semicolon",
+      source: `export declare interface;\n${block}`,
+      message: nothingToExport,
+      line: 1,
+      column: 8,
+    },
+    {
+      desc: "export declare type before a semicolon",
+      source: 'export declare type;\nconsole.log("after");\n',
+      message: nothingToExport,
+      line: 1,
+      column: 8,
+    },
+    {
+      desc: "export declare namespace before a semicolon",
+      source: `export declare namespace;\n${block}`,
+      message: nothingToExport,
+      line: 1,
+      column: 8,
+    },
+    {
+      desc: "export declare abstract before a semicolon",
+      source: `export declare abstract;\n${block}`,
+      message: nothingToExport,
+      line: 1,
+      column: 8,
+    },
+  ] as const;
+
+  // What the keyword declares is on the next line, so under ASI these are
+  // refused and the next line is not erased.
+  const onTheNextLine = [
+    {
+      desc: "an assignment on the line after declare interface",
+      source: 'let I = 0;\ndeclare interface\nI = 7\nconsole.log("I is", I);\n',
+      message: reservedWord("interface"),
+      line: 2,
+      column: 9,
+    },
+    {
+      desc: "an assignment on the line after declare type",
+      source: 'let T = 0;\ndeclare type\nT = 7\nconsole.log("T is", T);\n',
+      message: twoWords,
+      line: 2,
+      column: 9,
+    },
+    {
+      desc: "an assignment on the line after export type",
+      source: 'let T = 0;\nexport type\nT = 7\nconsole.log("T is", T);\n',
+      message: nothingToExport,
+      line: 2,
+      column: 8,
+    },
+    {
+      desc: "a declared interface with its name on the next line",
+      source: 'declare interface\nI { a: number }\nconsole.log("after");\n',
+      message: reservedWord("interface"),
+      line: 1,
+      column: 9,
+    },
+    {
+      desc: "a declared type alias with its name on the next line",
+      source: 'declare type\nT = number\nconsole.log("after");\n',
+      message: twoWords,
+      line: 1,
+      column: 9,
+    },
+    {
+      desc: "an exported type alias with its name on the next line",
+      source: 'export type\nT = number\nconsole.log("after");\n',
+      message: nothingToExport,
+      line: 1,
+      column: 8,
+    },
+    {
+      desc: "an assignment on the line after declare namespace",
+      source: 'let N = 0;\ndeclare namespace\nN = 7\nconsole.log("N is", N);\n',
+      message: twoWords,
+      line: 2,
+      column: 9,
+    },
+    {
+      desc: "a declared namespace with its name on the next line",
+      source: 'declare namespace\nN { const a: number }\nconsole.log("after");\n',
+      message: twoWords,
+      line: 1,
+      column: 9,
+    },
+    {
+      desc: "an assignment on the line after declare module",
+      source: 'let M = 0;\ndeclare module\nM = 7\nconsole.log("M is", M);\n',
+      message: twoWords,
+      line: 2,
+      column: 9,
+    },
+    {
+      desc: "a declared module with its string name on the next line",
+      source: 'declare module\n"m" { const a: number }\nconsole.log("after");\n',
+      message: twoWords,
+      line: 1,
+      column: 9,
+    },
+    {
+      desc: "a class on the line after declare abstract",
+      source: "declare abstract\nclass C { m(): void }\nconsole.log(typeof C);\n",
+      message: twoWords,
+      line: 1,
+      column: 9,
+    },
+    {
+      desc: "an assignment on the line after export declare interface",
+      source: 'let I = 0;\nexport declare interface\nI = 7\nconsole.log("I is", I);\n',
+      message: nothingToExport,
+      line: 2,
+      column: 8,
+    },
+    {
+      desc: "an assignment on the line after export declare type",
+      source: 'let T = 0;\nexport declare type\nT = 7\nconsole.log("T is", T);\n',
+      message: nothingToExport,
+      line: 2,
+      column: 8,
+    },
+    {
+      desc: "an assignment on the line after export declare namespace",
+      source: 'let N = 0;\nexport declare namespace\nN = 7\nconsole.log("N is", N);\n',
+      message: nothingToExport,
+      line: 2,
+      column: 8,
+    },
+    {
+      desc: "a class on the line after export declare abstract",
+      source: "export declare abstract\nclass C { m(): void }\nconsole.log(typeof C);\n",
+      message: nothingToExport,
+      line: 1,
+      column: 8,
+    },
+    {
+      desc: "a line comment between declare interface and the line break",
+      source: "let I = 0;\ndeclare interface // not a declaration\nI = 7\n",
+      message: reservedWord("interface"),
+      line: 2,
+      column: 9,
+    },
+    {
+      desc: "a comment that holds the line break after declare type",
+      source: "let T = 0;\ndeclare type /* a\n  b */ T = 7\n",
+      message: twoWords,
+      line: 2,
+      column: 9,
+    },
+    {
+      desc: "declare type before a line break in a block",
+      source: "let T = 0;\n{\n  declare type\n  T = 7\n}\n",
+      message: twoWords,
+      line: 3,
+      column: 11,
+    },
+    {
+      desc: "declare interface before a line break in a function body",
+      source: "const f = () => {\n  let I = 0\n  declare interface\n  I = 7\n  return I\n}\n",
+      message: reservedWord("interface"),
+      line: 3,
+      column: 11,
+    },
+  ] as const;
+
+  // In non-strict code `interface` is not reserved, and `declare interface` is
+  // two words on one line like the others.
+  const nonStrict = [
+    {
+      desc: "declare interface before a semicolon in non-strict code",
+      source: `declare interface;\n${block}`,
+      flags: ["--compat-non-strict-mode"],
+      line: 1,
+    },
+    {
+      desc: "declare interface before a semicolon in non-strict code under ASI",
+      source: `declare interface;\n${block}`,
+      flags: ["--compat-asi", "--compat-non-strict-mode"],
+      line: 1,
+    },
+    {
+      desc: "an assignment on the line after declare interface in non-strict code",
+      source: 'let I = 0;\ndeclare interface\nI = 7\nconsole.log("I is", I);\n',
+      flags: ["--compat-asi", "--compat-non-strict-mode"],
+      line: 2,
+    },
+  ] as const;
+
+  // On the line of the expression before it, `implements`, `interface`,
+  // `package`, `private`, `protected` or `public` is reported in strict code
+  // as the reserved word, unless it is `interface` starting a declaration,
+  // where the missing semicolon is the error. The other three words ES2026
+  // §13.1.1 reserves there, `let`, `static` and `yield`, are reported as the
+  // missing semicolon; `static` written with an escape is an identifier token
+  // and is reported as the reserved word.
+  const afterAnExpression = [
+    {
+      desc: "interface after an expression on its line",
+      source: 'let x = 1;\nx interface;\nconsole.log("after");\n',
+      flags: [],
+      message: reservedWord("interface"),
+    },
+    {
+      desc: "package after an expression on its line",
+      source: 'let x = 1;\nx package;\nconsole.log("after");\n',
+      flags: [],
+      message: reservedWord("package"),
+    },
+    {
+      desc: "implements after an expression on its line",
+      source: 'let x = 1;\nx implements;\nconsole.log("after");\n',
+      flags: [],
+      message: reservedWord("implements"),
+    },
+    {
+      desc: "private after an expression on its line",
+      source: 'let x = 1;\nx private;\nconsole.log("after");\n',
+      flags: [],
+      message: reservedWord("private"),
+    },
+    {
+      desc: "protected after an expression on its line",
+      source: 'let x = 1;\nx protected;\nconsole.log("after");\n',
+      flags: [],
+      message: reservedWord("protected"),
+    },
+    {
+      desc: "public after an expression on its line",
+      source: 'let x = 1;\nx public;\nconsole.log("after");\n',
+      flags: [],
+      message: reservedWord("public"),
+    },
+    {
+      desc: "let after an expression on its line",
+      source: 'let x = 1;\nx let;\nconsole.log("after");\n',
+      flags: [],
+      message: twoWords,
+    },
+    {
+      desc: "static after an expression on its line",
+      source: 'let x = 1;\nx static;\nconsole.log("after");\n',
+      flags: [],
+      message: twoWords,
+    },
+    {
+      desc: "yield after an expression on its line",
+      source: 'let x = 1;\nx yield;\nconsole.log("after");\n',
+      flags: [],
+      message: twoWords,
+    },
+    {
+      desc: "static written with an escape after an expression on its line",
+      source: 'let x = 1;\nx st\\u0061tic;\nconsole.log("after");\n',
+      flags: [],
+      message: reservedWord("static"),
+    },
+    {
+      desc: "an interface declaration named as after an expression on its line",
+      source: 'let x = 1;\nx interface as { a: number }\nconsole.log("after");\n',
+      flags: [],
+      message: twoWords,
+    },
+    {
+      desc: "an interface declaration after an expression on its line",
+      source: 'let x = 1;\nx interface I { a: number }\nconsole.log("after");\n',
+      flags: [],
+      message: twoWords,
+    },
+    {
+      desc: "interface after an expression on its line under ASI, its name on the next line",
+      source: 'let x = 1;\nx interface\nI = 7\nconsole.log("after");\n',
+      flags: ["--compat-asi"],
+      message: reservedWord("interface"),
+    },
+    {
+      desc: "interface after an expression on its line in non-strict code",
+      source: 'let x = 1;\nx interface;\nconsole.log("after");\n',
+      flags: ["--compat-non-strict-mode"],
+      message: twoWords,
+    },
+    {
+      desc: "a string that spells interface after an expression on its line",
+      source: 'let x = 1;\nx "interface";\nconsole.log("after");\n',
+      flags: [],
+      message: twoWords,
+    },
+  ] as const;
+
+  // Where `type` or `interface` starts a statement, and after `export
+  // interface`, `as`, `from`, `let` or `static` is the declaration's name only
+  // before what goes on the declaration: `=` after an alias's name and `{` or
+  // `extends` after an interface's, after the name's type parameters when it
+  // has them. Before anything else the line is read as it is without a
+  // declaration, so no skip erases it or the block after it. A `<` there that
+  // opens no type parameter list is such a case: it starts the generic
+  // function type of an assertion, or closes nowhere.
+  const neverClosed = '"<" in the type of this assertion is never closed';
+  const wordNamesNothing = [
+    {
+      desc: "interface as before a type",
+      source: `interface as number;\n${block}`,
+      message: reservedWord("interface"),
+      line: 1,
+      column: 1,
+    },
+    {
+      desc: "interface from before a semicolon",
+      source: `interface from;\n${block}`,
+      message: reservedWord("interface"),
+      line: 1,
+      column: 1,
+    },
+    {
+      desc: "interface static before a semicolon",
+      source: `interface static;\n${block}`,
+      message: reservedWord("interface"),
+      line: 1,
+      column: 1,
+    },
+    {
+      desc: "interface let before a semicolon",
+      source: `interface let;\n${block}`,
+      message: reservedWord("interface"),
+      line: 1,
+      column: 1,
+    },
+    {
+      desc: "export interface as before a semicolon",
+      source: `export interface as;\n${block}`,
+      message: nothingToExport,
+      line: 1,
+      column: 8,
+    },
+    {
+      desc: "export interface from before a type",
+      source: `export interface from number;\n${block}`,
+      message: nothingToExport,
+      line: 1,
+      column: 8,
+    },
+    {
+      desc: "type let before a line break",
+      source: 'type let\nx = 1\nconsole.log("after");\n',
+      message: twoWords,
+      line: 1,
+      column: 6,
+    },
+    {
+      desc: "type static before a semicolon",
+      source: `type static;\n${block}`,
+      message: twoWords,
+      line: 1,
+      column: 6,
+    },
+    {
+      desc: "a variable named type before from",
+      source: `let type = 0;\ntype from;\n${block}`,
+      message: twoWords,
+      line: 2,
+      column: 6,
+    },
+    {
+      desc: "export interface as before a generic function type",
+      source: `export interface as <T>(a: T) => T;\n${block}`,
+      message: nothingToExport,
+      line: 1,
+      column: 8,
+    },
+    {
+      desc: "interface from before type parameters and a semicolon",
+      source: `interface from <T>;\n${block}`,
+      message: reservedWord("interface"),
+      line: 1,
+      column: 1,
+    },
+    {
+      desc: "interface as before type parameters and an implements clause",
+      source: `interface as<T> implements Object {}\n${block}`,
+      message: reservedWord("interface"),
+      line: 1,
+      column: 1,
+    },
+    {
+      desc: "type as before an angle bracket that never closes",
+      source: `type as < 3;\n${block}`,
+      message: neverClosed,
+      line: 1,
+      column: 9,
+    },
+    {
+      desc: "a variable named type before from and a generic function type",
+      source: `let type = 0;\ntype from <T>(a: T) => T;\n${block}`,
+      message: twoWords,
+      line: 2,
+      column: 6,
+    },
+    {
+      desc: "type from before type parameters and a body",
+      source: `type from<T> {}\n${block}`,
+      message: twoWords,
+      line: 1,
+      column: 6,
+    },
+  ] as const;
+
+  // The same four words as names where the declaration goes on, in strict
+  // code: a declared name is not checked against the words strict code
+  // reserves. And `type as`, then a type, is an expression statement that is
+  // evaluated.
+  const kept = 'console.log("kept");\n';
+  const wordNamesOrIsRead = [
+    { desc: "a type alias named let", source: `type let = string;\n${kept}`, flags: [], output: "kept\n" },
+    { desc: "a type alias named static", source: `type static = string;\n${kept}`, flags: [], output: "kept\n" },
+    { desc: "an interface named let", source: `interface let { a: number }\n${kept}`, flags: [], output: "kept\n" },
+    { desc: "an interface named static", source: `interface static {}\n${kept}`, flags: [], output: "kept\n" },
+    { desc: "a generic type alias named from", source: `type from<T> = T[];\n${kept}`, flags: [], output: "kept\n" },
+    { desc: "a generic interface named from", source: `interface from<T> { a: T }\n${kept}`, flags: [], output: "kept\n" },
+    { desc: "an interface named as that extends", source: `interface as extends Object {}\n${kept}`, flags: [], output: "kept\n" },
+    { desc: "an interface named as, its body on the next line", source: `interface as\n{ a: number }\n${kept}`, flags: [], output: "kept\n" },
+    { desc: "an exported interface named from that extends", source: `export interface from extends Object {}\n${kept}`, flags: [], output: "kept\n" },
+    { desc: "an exported generic interface named as", source: `export interface as<T> { a: T }\n${kept}`, flags: [], output: "kept\n" },
+    { desc: "a generic type alias named as", source: `type as<T> = T[];\n${kept}`, flags: [], output: "kept\n" },
+    { desc: "a generic type alias named static", source: `type static<T extends object> = T;\n${kept}`, flags: [], output: "kept\n" },
+    {
+      desc: "a type alias named as whose type parameters close in the token that holds its =",
+      source: `type as<T extends Array<string>>= T;\n${kept}`,
+      flags: [],
+      output: "kept\n",
+    },
+    {
+      desc: "a type alias named from with an object type and a function type in its type parameters",
+      source: `type from<T extends { a: number; b: string }, U = (x: T) => void> = U;\n${kept}`,
+      flags: [],
+      output: "kept\n",
+    },
+    { desc: "a generic interface named as that extends", source: `interface as<T> extends Array<T> {}\n${kept}`, flags: [], output: "kept\n" },
+    { desc: "a generic interface named let that extends", source: `interface let<T> extends Array<T> {}\n${kept}`, flags: [], output: "kept\n" },
+    {
+      desc: "a variable named type asserted as a generic function type, in a longer expression",
+      source: 'let type = 0;\ntype as <T>(a: T) => T, console.log("side");\n',
+      flags: [],
+      output: "side\n",
+    },
+    {
+      desc: "a variable named type asserted as a generic function type with a default, then read",
+      source: 'let type = 0;\nconst f = type as <T extends Array<string>= string[]>(a: T) => T;\nconsole.log(typeof f);\n',
+      flags: [],
+      output: "number\n",
+    },
+    {
+      desc: "a variable named type asserted as a type, in a longer expression",
+      source: 'let type = 0;\ntype as number + console.log("side");\n',
+      flags: [],
+      output: "side\n",
+    },
+    {
+      desc: "a variable named interface asserted as a type in non-strict code",
+      source: `var interface = 1;\ninterface as number;\n${block}`,
+      flags: ["--compat-non-strict-mode", "--compat-var"],
+      output: "in block\nafter\n",
+    },
+    {
+      desc: "a variable named interface asserted as a generic function type in non-strict code",
+      source: `var interface = 1;\ninterface as <T>(a: T) => T;\n${block}`,
+      flags: ["--compat-non-strict-mode", "--compat-var"],
+      output: "in block\nafter\n",
+    },
+  ] as const;
+
+  const tmp = mkdtemp("goccia-declare-name-");
+  try {
+    for (const flags of [[], ["--compat-asi"]])
+      for (const { desc, source, message, line, column } of wordNamesNothing)
+        for (const { where, stdin, args } of sourceInputs(tmp, source))
+          assertSyntaxError(stdin, `${desc} (${where}, ${flags.join(" ") || "no flags"})`,
+            [...flags, ...args], { messageIncludes: message, line, column });
+
+    for (const asi of [[], ["--compat-asi"]])
+      for (const { desc, source, flags, output } of wordNamesOrIsRead)
+        for (const { where, stdin, args } of sourceInputs(tmp, source)) {
+          const label = `${desc} (${where}, ${[...asi, ...flags].join(" ") || "no flags"})`;
+          const res = runLoaderJson(stdin, [...asi, ...flags, ...args]);
+          if (res.exitCode !== 0 || res.json.ok !== true)
+            throw new Error(`${label}: should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error)}`);
+          if (normalizeLineEndings(res.json.output) !== output)
+            throw new Error(`${label}: expected ${JSON.stringify(output)}, got ${JSON.stringify(res.json.output)}`);
+        }
+
+    // With no variable named `type`, `type as string;` is the ReferenceError
+    // of reading one, not an alias named `as` that would be skipped.
+    for (const flags of [[], ["--compat-asi"]])
+      for (const { where, stdin, args } of sourceInputs(tmp, `type as string;\n${kept}`)) {
+        const label = `type as a type with no variable named type (${where}, ${flags.join(" ") || "no flags"})`;
+        const res = runLoaderJson(stdin, [...flags, ...args]);
+        if (res.exitCode !== 1 || res.json.ok !== false || res.json.error?.type !== "ReferenceError")
+          throw new Error(
+            `${label}: should be a ReferenceError, got exit ${res.exitCode} ok=${res.json.ok} type=${res.json.error?.type}`);
+        if (res.json.error.line !== 1 || res.json.error.column !== 1)
+          throw new Error(`${label}: should be reported at 1:1, got ${res.json.error.line}:${res.json.error.column}`);
+      }
+
+    for (const flags of [[], ["--compat-asi"]])
+      for (const { desc, source, message, line, column } of nothingDeclared)
+        for (const { where, stdin, args } of sourceInputs(tmp, source))
+          assertSyntaxError(stdin, `${desc} (${where}, ${flags.join(" ") || "no flags"})`,
+            [...flags, ...args], { messageIncludes: message, line, column });
+
+    for (const { desc, source, message, line, column } of onTheNextLine)
+      for (const { where, stdin, args } of sourceInputs(tmp, source))
+        assertSyntaxError(stdin, `${desc} (${where})`, ["--compat-asi", ...args],
+          { messageIncludes: message, line, column });
+
+    for (const { desc, source, flags, line } of nonStrict)
+      for (const { where, stdin, args } of sourceInputs(tmp, source))
+        assertSyntaxError(stdin, `${desc} (${where})`, [...flags, ...args],
+          { messageIncludes: twoWords, line, column: 9 });
+
+    for (const { desc, source, flags, message } of afterAnExpression)
+      for (const { where, stdin, args } of sourceInputs(tmp, source))
+        assertSyntaxError(stdin, `${desc} (${where})`, [...flags, ...args],
+          { messageIncludes: message, line: 2, column: 3 });
+  } finally {
+    clean(tmp);
+  }
+}
+
+// -- A type-only export is read as an export form (#3066) -----------------------
+
+console.log("A type-only export is read as an export form...");
+{
+  // `export type { A }`, `export type { A } from "m"`, `export type * from "m"`
+  // and `export type * as ns from "m"` are read as the value exports they look
+  // like and then erased, so they bind and load nothing. A fault in the form
+  // of one is refused as in the value export, with the same message at the
+  // same token. Before, the statement was skipped to its `;`, and whatever
+  // stood before that was erased with it. Each refused case is run a second
+  // time as the value export it is without ` type`, unless `valueForm` says
+  // it has none.
+  // The forms that run are in tests/language/asi/
+  // type-only-export-line-breaks.ts, type-only-export-ends.ts and
+  // type-only-export-names.js and, without ASI, in tests/language/
+  // types-as-comments/type-only-exports.ts and import-export-type.js. Every
+  // refused case is run here with and without ASI: one refused for its
+  // missing `;` shows what the same source does under ASI, where it runs or
+  // is refused elsewhere.
+  const afterExport = 'Expected ";" after export declaration';
+  const afterReExport = 'Expected ";" after re-export declaration';
+  const exportName = "Expected export name";
+  const closingBrace = 'Expected "}" after exports';
+  const fromAfterWildcard = 'Expected "from" after wildcard export';
+  const modulePath = 'Expected module path after "from"';
+  const counter = "let n = 0; const f = () => { n++; };\n";
+  const count = 'console.log("n =", n);\n';
+  const after = 'console.log("after");\n';
+
+  type Refused = {
+    desc: string;
+    source: string;
+    message: string;
+    line: number;
+    column: number;
+    valueForm?: false;
+  };
+
+  // Refused with and without ASI: the fault is on the statement's own line,
+  // or it is a token no line break excuses.
+  const refused: Refused[] = [
+    // Code after the statement, where a `;` is missing.
+    {
+      desc: "a call after a specifier list",
+      source: `${counter}type A = 1;\nexport type { A } f();\n${count}`,
+      message: afterExport,
+      line: 3,
+      column: 19,
+    },
+    {
+      desc: "a call after a wildcard's module path",
+      source: `${counter}export type * from "./x.js" f();\n${count}`,
+      message: afterReExport,
+      line: 2,
+      column: 29,
+    },
+    {
+      desc: "a call after a specifier list's module path",
+      source: `${counter}export type { A } from "./x.js" f();\n${count}`,
+      message: afterReExport,
+      line: 2,
+      column: 33,
+    },
+    {
+      desc: "a call after a named wildcard's module path",
+      source: `${counter}export type * as ns from "./x.js" f();\n${count}`,
+      message: afterReExport,
+      line: 2,
+      column: 35,
+    },
+    {
+      desc: "a call after import attributes",
+      source: `${counter}export type * from "./x.json" with { type: "json" } f();\n${count}`,
+      message: afterReExport,
+      line: 2,
+      column: 53,
+    },
+    {
+      desc: "a call after an assert clause",
+      source: `${counter}export type * from "./x.js" assert { "resolution-mode": "import" } f();\n${count}`,
+      message: afterReExport,
+      line: 2,
+      column: 68,
+      valueForm: false,
+    },
+    {
+      desc: "a second type-only export on the line of the first",
+      source: `type A = 1;\nexport type { A } export type { A as B };\n${after}`,
+      message: afterExport,
+      line: 2,
+      column: 19,
+    },
+    {
+      desc: "a call after a specifier list that starts on the line after export type",
+      source: `${counter}type A = 1;\nexport type\n{ A } f();\n${count}`,
+      message: afterExport,
+      line: 4,
+      column: 7,
+    },
+    {
+      desc: "a call after a wildcard that starts on the line after export type",
+      source: `${counter}export type\n* from "./x.js" f();\n${count}`,
+      message: afterReExport,
+      line: 3,
+      column: 17,
+    },
+    {
+      desc: "a module path after a specifier list without from",
+      source: `type A = 1;\nexport type { A } "./x.js";\n${after}`,
+      message: afterExport,
+      line: 2,
+      column: 19,
+    },
+    {
+      desc: "import attributes after a specifier list without a module path",
+      source: `type A = 1;\nexport type { A } with { type: "json" };\n${after}`,
+      message: afterExport,
+      line: 2,
+      column: 19,
+    },
+    {
+      desc: "an assert clause after a specifier list without a module path",
+      source: `type A = 1;\nexport type { A } assert { type: "json" };\n${after}`,
+      message: afterExport,
+      line: 2,
+      column: 19,
+    },
+    {
+      desc: "a second with clause",
+      source: `export type * from "./x.json" with { type: "json" } with { type: "json" };\n${after}`,
+      message: afterReExport,
+      line: 1,
+      column: 53,
+    },
+    // `assert` begins an assert clause only before its braces, written out, on
+    // the line of the module path. Anywhere else it is an identifier there,
+    // as it is after a value export.
+    {
+      desc: "assert without braces after a module path",
+      source: `export type * from "./x.js" assert;\n${after}`,
+      message: afterReExport,
+      line: 1,
+      column: 29,
+    },
+    {
+      desc: "assert before a division after a module path",
+      source: `const assert = 4;\nexport type * from "./x.js" assert / 2;\n${after}`,
+      message: afterReExport,
+      line: 2,
+      column: 29,
+    },
+    {
+      desc: "assert written with an escape before its braces",
+      source: `export type * from "./x.js" \\u0061ssert { "resolution-mode": "import" };\n${after}`,
+      message: afterReExport,
+      line: 1,
+      column: 29,
+    },
+    {
+      desc: "an assert clause after a value export's module path",
+      source: `export * from "./x.json" assert { type: "json" };\n${after}`,
+      message: afterReExport,
+      line: 1,
+      column: 26,
+      valueForm: false,
+    },
+    // A specifier list that is not one.
+    {
+      desc: "a specifier list that holds only a comma",
+      source: `export type { , };\n${after}`,
+      message: exportName,
+      line: 1,
+      column: 15,
+    },
+    {
+      desc: "a number in a specifier list",
+      source: `export type { 1 };\n${after}`,
+      message: exportName,
+      line: 1,
+      column: 15,
+    },
+    {
+      desc: "a spread in a specifier list",
+      source: `export type { ...A };\n${after}`,
+      message: exportName,
+      line: 1,
+      column: 15,
+    },
+    {
+      desc: "two names without a comma in a specifier list",
+      source: `export type { A B };\n${after}`,
+      message: closingBrace,
+      line: 1,
+      column: 17,
+    },
+    {
+      desc: "a colon in a specifier list",
+      source: `export type { A: 1 };\n${after}`,
+      message: closingBrace,
+      line: 1,
+      column: 16,
+    },
+    {
+      desc: "two type modifiers before a name",
+      source: `export type { type type A };\n${after}`,
+      message: closingBrace,
+      line: 1,
+      column: 25,
+    },
+    {
+      desc: "as without a name in a specifier list",
+      source: `export type { A as };\n${after}`,
+      message: 'Expected exported name after "as"',
+      line: 1,
+      column: 20,
+    },
+    {
+      desc: "a specifier list the file ends in",
+      source: "export type { A\n",
+      message: closingBrace,
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "an opening brace as the last token of the file",
+      source: "export type {",
+      message: closingBrace,
+      line: 1,
+      column: 14,
+    },
+    // A from clause that is not one.
+    {
+      desc: "from without a module path after a specifier list",
+      source: `export type { A } from;\n${after}`,
+      message: modulePath,
+      line: 1,
+      column: 23,
+    },
+    {
+      desc: "from before a name after a specifier list",
+      source: `export type { A } from x;\n${after}`,
+      message: modulePath,
+      line: 1,
+      column: 24,
+    },
+    {
+      desc: "from on the line after a specifier list and before a statement",
+      source: `type A = 1;\nexport type { A }\nfrom\n${after}`,
+      message: modulePath,
+      line: 4,
+      column: 1,
+    },
+    // A wildcard that is not one.
+    {
+      desc: "a wildcard alone",
+      source: `export type *;\n${after}`,
+      message: fromAfterWildcard,
+      line: 1,
+      column: 14,
+    },
+    {
+      desc: "a wildcard and from without a module path",
+      source: `export type * from;\n${after}`,
+      message: modulePath,
+      line: 1,
+      column: 19,
+    },
+    {
+      desc: "a wildcard and a module path without from",
+      source: `export type * "./x.js";\n${after}`,
+      message: fromAfterWildcard,
+      line: 1,
+      column: 15,
+    },
+    {
+      desc: "a wildcard before a number",
+      source: `export type * 2;\n${after}`,
+      message: fromAfterWildcard,
+      line: 1,
+      column: 15,
+    },
+    {
+      desc: "a wildcard and as without a name",
+      source: `export type * as;\n${after}`,
+      message: 'Expected namespace export name after "as"',
+      line: 1,
+      column: 17,
+    },
+    {
+      desc: "a wildcard named from without its from clause",
+      source: `export type * as from "./x.js";\n${after}`,
+      message: fromAfterWildcard,
+      line: 1,
+      column: 23,
+    },
+    {
+      desc: "an = on the line after a wildcard",
+      source: "export type *\n= 5\n",
+      message: fromAfterWildcard,
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "a wildcard as the last token of the file",
+      source: "export type *",
+      message: fromAfterWildcard,
+      line: 1,
+      column: 14,
+    },
+    {
+      desc: "a wildcard and from as the last tokens of the file",
+      source: "export type * from",
+      message: modulePath,
+      line: 1,
+      column: 19,
+    },
+    {
+      desc: "a wildcard and as as the last tokens of the file",
+      source: "export type * as",
+      message: 'Expected namespace export name after "as"',
+      line: 1,
+      column: 17,
+    },
+    // Import attributes that are not ones. A type-only export loads nothing,
+    // so its attributes are read for their shape alone: a key the loader does
+    // not read is not refused, and neither is a key written twice
+    // (tests/language/types-as-comments/type-only-exports.ts), but a key that
+    // is no IdentifierName or string is, as a value export's is. The last two
+    // cases are where that ends: a value export's key is held to what the
+    // loader reads and is written once.
+    {
+      desc: "with before a semicolon",
+      source: `export type * from "./x.js" with;\n${after}`,
+      message: 'Expected "{" after import attributes "with"',
+      line: 1,
+      column: 33,
+    },
+    {
+      desc: "with as the last token of the file",
+      source: 'export type * from "./x.js" with',
+      message: 'Expected "{" after import attributes "with"',
+      line: 1,
+      column: 33,
+    },
+    {
+      desc: "an import attribute whose value is a number",
+      source: `export type * from "./x.js" with { type: 1 };\n${after}`,
+      message: "Expected string import attribute value",
+      line: 1,
+      column: 42,
+    },
+    {
+      desc: "an assert clause whose value is a number",
+      source: `export type * from "./x.js" assert { type: 1 };\n${after}`,
+      message: "Expected string import attribute value",
+      line: 1,
+      column: 44,
+      valueForm: false,
+    },
+    {
+      desc: "import attributes that are not closed",
+      source: `export type * from "./x.js" with { type: "json";\n${after}`,
+      message: 'Expected "}" after import attributes',
+      line: 1,
+      column: 48,
+    },
+    {
+      desc: "an import attribute without its colon",
+      source: `export type * from "./x.js" with { type "json" };\n${after}`,
+      message: 'Expected ":" after import attribute key',
+      line: 1,
+      column: 41,
+    },
+    {
+      desc: "a computed import attribute key",
+      source: `export type * from "./x.js" with { ["a"]: "a" };\n${after}`,
+      message: "Expected import attribute key",
+      line: 1,
+      column: 36,
+    },
+    {
+      desc: "a number as an import attribute key",
+      source: `export type * from "./x.js" with { 1: "a" };\n${after}`,
+      message: 'Unsupported import attribute "1"',
+      line: 1,
+      column: 36,
+    },
+    {
+      desc: "a key the loader does not read after a value export's module path",
+      source: `export * from "./x.js" with { "resolution-mode": "import" };\n${after}`,
+      message: 'Unsupported import attribute "resolution-mode"',
+      line: 1,
+      column: 31,
+      valueForm: false,
+    },
+    {
+      desc: "an import attribute written twice after a value export's module path",
+      source: `export { A } from "./x.json" with { type: "json", type: "json" };\n${after}`,
+      message: 'Duplicate import attribute "type"',
+      line: 1,
+      column: 51,
+      valueForm: false,
+    },
+    // `type` written with an escape is not the keyword, before a list or a
+    // wildcard as before an alias's name: `export` then has nothing to export.
+    {
+      desc: "type written with an escape before a specifier list",
+      source: `type A = 1;\nexport t\\u0079pe { A };\n${after}`,
+      message: 'Expected "{", "const", "let", or "var" after "export"',
+      line: 2,
+      column: 8,
+      valueForm: false,
+    },
+    {
+      desc: "type written with an escape before a wildcard",
+      source: `export t\\u0079pe * from "./x.js";\n${after}`,
+      message: 'Expected "{", "const", "let", or "var" after "export"',
+      line: 1,
+      column: 8,
+      valueForm: false,
+    },
+  ];
+
+  // Refused without ASI only: the statement has no `;` and the next token is
+  // on a later line. Under ASI the export ends at that line break and what
+  // follows it is a statement of its own, so each case says in `underAsi`
+  // what it does there. All but the last run and print `output`. The last is
+  // refused for another reason: its `assert` is then an identifier with `{`
+  // on its line and no `;` between the two.
+  type NeedsSemicolon = Refused & {
+    underAsi: { output: string } | { message: string; line: number; column: number };
+  };
+
+  const needsSemicolon: NeedsSemicolon[] = [
+    {
+      desc: "a statement on the line after a specifier list",
+      source: `type A = 1;\nexport type { A }\n${after}`,
+      message: afterExport,
+      line: 3,
+      column: 1,
+      underAsi: { output: "after\n" },
+    },
+    {
+      desc: "a statement on the line after a specifier list's module path",
+      source: `export type { A } from "./x.js"\n${after}`,
+      message: afterReExport,
+      line: 2,
+      column: 1,
+      underAsi: { output: "after\n" },
+    },
+    {
+      desc: "a statement on the line after a wildcard's module path",
+      source: `export type * from "./x.js"\n${after}`,
+      message: afterReExport,
+      line: 2,
+      column: 1,
+      underAsi: { output: "after\n" },
+    },
+    {
+      desc: "a statement on the line after a named wildcard's module path",
+      source: `export type * as ns from "./x.js"\n${after}`,
+      message: afterReExport,
+      line: 2,
+      column: 1,
+      underAsi: { output: "after\n" },
+    },
+    {
+      desc: "a statement after a specifier list that starts on the line after export type",
+      source: `type A = 1;\nexport type\n{ A }\n${after}`,
+      message: afterExport,
+      line: 4,
+      column: 1,
+      underAsi: { output: "after\n" },
+    },
+    {
+      desc: "a statement after a wildcard that starts on the line after export type",
+      source: `export type\n* from "./x.js"\n${after}`,
+      message: afterReExport,
+      line: 3,
+      column: 1,
+      underAsi: { output: "after\n" },
+    },
+    {
+      desc: "a statement after a named wildcard that starts on the line after export type",
+      source: `export type\n* as ns from "./x.js"\n${after}`,
+      message: afterReExport,
+      line: 3,
+      column: 1,
+      underAsi: { output: "after\n" },
+    },
+    {
+      desc: "a call after a comment that holds a line break",
+      source: `${counter}type A = 1;\nexport type { A } /* a\nb */ f();\n${count}`,
+      message: afterExport,
+      line: 4,
+      column: 6,
+      underAsi: { output: "n = 1\n" },
+    },
+    {
+      desc: "assert and its braces on the line after a module path",
+      source: `export type * from "./x.js"\nassert { "resolution-mode": "import" };\n${after}`,
+      message: afterReExport,
+      line: 2,
+      column: 1,
+      underAsi: { message: 'Expected ";" between expressions', line: 2, column: 8 },
+    },
+  ];
+
+  // The value export a type-only case is without its ` type`, and the column
+  // its fault is at there: five to the left on the line of `export type`.
+  const asValueExport = ({ source, line, column }: Refused) => {
+    const exportLine = source.slice(0, source.indexOf("export type")).split("\n").length;
+    return {
+      source: source.replace("export type", "export"),
+      column: line === exportLine ? column - " type".length : column,
+    };
+  };
+
+  const tmp = mkdtemp("goccia-type-only-export-");
+  try {
+    const assertRefused = (label: string, flags: string[], source: string, message: string, line: number, column: number) => {
+      for (const { where, stdin, args } of sourceInputs(tmp, source))
+        assertSyntaxError(stdin, `${label} (${where}, ${flags.join(" ") || "no flags"})`,
+          [...flags, ...args], { messageIncludes: message, line, column });
+    };
+    // A refused case, and the value export it is without ` type`, which is
+    // refused with the same message at the same token.
+    const assertRefusedAsBoth = (flags: string[], refusedCase: Refused) => {
+      const { desc, source, message, line, column, valueForm } = refusedCase;
+      assertRefused(desc, flags, source, message, line, column);
+      if (valueForm !== false) {
+        const value = asValueExport(refusedCase);
+        assertRefused(`${desc}, as a value export`, flags, value.source, message, line, value.column);
+      }
+    };
+    const assertRuns = (label: string, flags: string[], source: string, output: string) => {
+      for (const { where, stdin, args } of sourceInputs(tmp, source)) {
+        const res = runLoaderJson(stdin, [...flags, ...args]);
+        const full = `${label} (${where}, ${flags.join(" ") || "no flags"})`;
+        if (res.exitCode !== 0 || res.json.ok !== true)
+          throw new Error(`${full}: should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error)}`);
+        if (normalizeLineEndings(res.json.output) !== output)
+          throw new Error(`${full}: expected ${JSON.stringify(output)}, got ${JSON.stringify(res.json.output)}`);
+      }
+    };
+
+    for (const flags of [[], ["--compat-asi"]])
+      for (const refusedCase of refused) assertRefusedAsBoth(flags, refusedCase);
+
+    for (const { underAsi, ...refusedCase } of needsSemicolon) {
+      assertRefusedAsBoth([], refusedCase);
+      if ("output" in underAsi) assertRuns(refusedCase.desc, ["--compat-asi"], refusedCase.source, underAsi.output);
+      else assertRefusedAsBoth(["--compat-asi"], { ...refusedCase, ...underAsi });
+    }
+  } finally {
+    clean(tmp);
+  }
+}
+
 // -- Parenthesized ternary consequent in minified bundles -----------------------
 
 console.log("Parenthesized ternary consequent...");
@@ -1728,6 +4750,1678 @@ console.log("Arrow in a ternary consequent under ASI...");
   );
 }
 
+// -- Arrow return types that are function or constructor types ------------------
+
+console.log("Arrow return types that are function or constructor types...");
+{
+  // In TypeScript, a parenthesized parameter list, `<T>(...)`, `new (...)`,
+  // `abstract new (...)`, or a type predicate whose target type is one of
+  // those takes the following `=>` as part of the return type, leaving no `=>`
+  // for the enclosing arrow function when no second `=>` follows.
+  // Each entry's message, line and column record where the parser stops today
+  // (TypeScript reports "'=>' expected" at the end of the statement), not a
+  // diagnostic target, so a better diagnostic later may change them.
+  const deep64 = `${"[".repeat(64)}a${"]".repeat(64)}`;
+  const deep65 = `${"[".repeat(65)}a${"]".repeat(65)}`;
+  const deep200 = `${"[".repeat(200)}a${"]".repeat(200)}`;
+  const rejected = [
+    {
+      desc: "parenthesized identifier followed by '=>' with no arrow body",
+      source: "const f = (): (x) => y;\n",
+      message: "Expected expression",
+      line: 1,
+      column: 12,
+    },
+    {
+      desc: "parenthesized 'this' followed by '=>' with no arrow body",
+      source: "const f = (): (this) => 1;\n",
+      message: "Expected expression",
+      line: 1,
+      column: 12,
+    },
+    {
+      desc: "parenthesized type name followed by '=>' with no arrow body",
+      source: "const f = (): (number) => 42;\n",
+      message: "Expected expression",
+      line: 1,
+      column: 12,
+    },
+    {
+      desc: "empty function return type with no arrow '=>'",
+      source: "const f = (): () => 42;\n",
+      message: "Expected expression",
+      line: 1,
+      column: 12,
+    },
+    {
+      desc: "generic function return type with no arrow '=>'",
+      source: "const f = (): <T>() => 42;\n",
+      message: "Expected expression",
+      line: 1,
+      column: 12,
+    },
+    {
+      desc: "constructor return type with no arrow '=>'",
+      source: "const f = (): new () => 42;\n",
+      message: "Expected expression",
+      line: 1,
+      column: 12,
+    },
+    {
+      desc: "abstract constructor return type with no arrow '=>'",
+      source: "const f = (): abstract new () => 42;\n",
+      message: "Expected expression",
+      line: 1,
+      column: 12,
+    },
+    {
+      desc: "type predicate with parenthesized parameter list and no arrow '=>'",
+      source: "const f = (a: unknown): a is (number) => true;\n",
+      message: 'Expected ")" after expression',
+      line: 1,
+      column: 13,
+    },
+    {
+      desc: "nested function return type with no arrow '=>'",
+      source: "const f = (): (x: number) => (y) => 1;\n",
+      message: "Expected expression",
+      line: 1,
+      column: 12,
+    },
+    {
+      desc: "destructuring-shaped object in parens followed by '=>' with no arrow body",
+      source: "const f = (): ({ a: number }) => ({ a: 1 });\n",
+      message: "Expected expression",
+      line: 1,
+      column: 12,
+    },
+    {
+      desc: "destructuring-shaped array in parens followed by '=>' with no arrow body",
+      source: 'const f = (): ([number, string]) => [1, "a"];\n',
+      message: "Expected expression",
+      line: 1,
+      column: 12,
+    },
+    {
+      desc: "deeply nested binding pattern (64 levels) followed by '=>' with no arrow body",
+      source: `const f = (): (${deep64}) => 1;\n`,
+      message: "Expected expression",
+      line: 1,
+      column: 12,
+    },
+    {
+      desc: "deeply nested binding pattern (65 levels) followed by '=>' with no arrow body",
+      source: `const f = (): (${deep65}) => 1;\n`,
+      message: "Expected expression",
+      line: 1,
+      column: 12,
+    },
+    {
+      desc: "deeply nested binding pattern (200 levels) followed by '=>' with no arrow body",
+      source: `const f = (): (${deep200}) => 1;\n`,
+      message: "Expected expression",
+      line: 1,
+      column: 12,
+    },
+    {
+      desc: "type predicate with a line break before 'is' is rejected at '(' after 'is'",
+      source: "const f = (x: any): x\nis (y: number) => void => true;\n",
+      message: 'Unexpected "(" after the type "is"',
+      line: 2,
+      column: 4,
+    },
+    {
+      desc: "this type predicate with a line break before 'is' is rejected at '(' after 'is'",
+      source: "const f = (): this\nis (y: number) => void => true;\n",
+      message: 'Unexpected "(" after the type "is"',
+      line: 2,
+      column: 4,
+    },
+    {
+      desc: "call inside a mapped type in an ordinary annotation",
+      source: "let v: { [K in f()]: number } = {};\n",
+      message: 'Unexpected "(" after the type "f"',
+      line: 1,
+      column: 17,
+    },
+    {
+      desc: "call inside a mapped type in a function-type parameter annotation",
+      source: "const f = (): (x: { [K in g()]: number }) => number => 5;\n",
+      message: 'Unexpected "(" after the type "g"',
+      line: 1,
+      column: 28,
+    },
+    {
+      desc: "call inside a mapped type in a parenthesized return type",
+      source: "const f = (): ({ [K in g()]: number[] }) => ({} as any);\n",
+      message: 'Unexpected "(" after the type "g"',
+      line: 1,
+      column: 25,
+    },
+    {
+      desc: "call inside an index signature in a function-type parameter annotation",
+      source: "const f = (): (x: { [k: g()]: number }) => number => 5;\n",
+      message: 'Unexpected "(" after the type "g"',
+      line: 1,
+      column: 26,
+    },
+    {
+      desc: "missing type after ':' inside a function-type parameter list",
+      source: "const f = (): (x: ) => number => 5;\n",
+      message: 'Expected a type after ":"',
+      line: 1,
+      column: 19,
+    },
+  ] as const;
+
+  // The first four are forms TypeScript reads as function types and rejects,
+  // which GocciaScript reads as parenthesized return types, matching main.
+  // The last entry is valid TypeScript that needs `--compat-asi` to verify
+  // that `asserts x` followed by `is` on the next line continues under ASI.
+  const runningForms = [
+    {
+      desc: "rest 'this' parameter (rejected by TypeScript, read here as parenthesized type as on main)",
+      source: "const f = (): (...this) => number => (x) => x;\nconsole.log(typeof f()(1));\n",
+      output: "function\n",
+      args: [] as string[],
+    },
+    {
+      desc: "modified 'this' parameter (rejected by TypeScript, read here as parenthesized type as on main)",
+      source: "const f = (): (readonly this: unknown) => number => (x) => x;\nconsole.log(typeof f()(1));\n",
+      output: "function\n",
+      args: [] as string[],
+    },
+    {
+      desc: "optional 'this' parameter (rejected by TypeScript, read here as parenthesized type as on main)",
+      source: "const f = (): (this?: unknown) => number => (x) => x;\nconsole.log(typeof f()(1));\n",
+      output: "function\n",
+      args: [] as string[],
+    },
+    {
+      desc: "initialized 'this' parameter (rejected by TypeScript, read here as parenthesized type as on main)",
+      source: "const f = (): (this = 1) => number => (x) => x;\nconsole.log(typeof f()(1));\n",
+      output: "function\n",
+      args: [] as string[],
+    },
+    {
+      desc: "assertion predicate with 'is' on the next line under ASI (valid TypeScript)",
+      source: "const f = (x: unknown): asserts x\nis (y: number) => void => {};\nf(1);\nconsole.log('ok');\n",
+      output: "ok\n",
+      args: ["--compat-asi"],
+    },
+  ] as const;
+
+  const tmp = mkdtemp("goccia-arrow-return-function-type-");
+  try {
+    for (const { desc, source, message, line, column } of rejected) {
+      const path = join(tmp, "rejected.ts");
+      writeFileSync(path, source);
+      assertSyntaxError("", desc, [path], {
+        messageIncludes: message,
+        line,
+        column,
+      });
+    }
+    for (const { desc, source, output, args } of runningForms) {
+      const path = join(tmp, "boundary.ts");
+      writeFileSync(path, source);
+      const res = runLoaderJson("", [...args, path]);
+      if (res.exitCode !== 0 || res.json.ok !== true)
+        throw new Error(`${desc}: expected exit 0, got exit ${res.exitCode} ${JSON.stringify(res.json.error)}`);
+      if (normalizeLineEndings(res.json.output) !== output)
+        throw new Error(`${desc}: expected ${JSON.stringify(output)}, got ${JSON.stringify(res.json.output)}`);
+    }
+  } finally {
+    clean(tmp);
+  }
+}
+
+// -- Expressions inside type syntax (computed keys and defaults) -----------------
+
+console.log("Expressions inside type syntax (computed keys and defaults)...");
+{
+  // #2729: computed property keys and parameter/destructuring defaults inside
+  // type syntax are stepped over as expressions, while type syntax outside or
+  // after them — and index signatures / mapped types — remains validated.
+  const rejected = [
+    {
+      desc: "call in member type after a computed key holding '<'",
+      source: "let x: { [a < b]: number(1) };\n",
+      message: 'Unexpected "(" after the type "number"',
+      line: 1,
+      column: 25,
+    },
+    {
+      desc: "two type names after a computed key holding '<'",
+      source: "let x: { [a < b]: string number };\n",
+      message: 'Unexpected "number" after the type "string"',
+      line: 1,
+      column: 26,
+    },
+    {
+      desc: "two type names in a parameter after a default holding '<'",
+      source: "const f = (): (x = a < b, y: string number) => number => 5;\n",
+      message: 'Unexpected "number" after the type "string"',
+      line: 1,
+      column: 37,
+    },
+    {
+      desc: "two type names in the type annotation after a computed-key binding parameter",
+      source: "const f = (): ({ [a < b]: z }: string number) => number => 5;\n",
+      message: 'Unexpected "number" after the type "string"',
+      line: 1,
+      column: 39,
+    },
+    {
+      desc: "'<<' inside a mapped type constraint stays rejected",
+      source: "let x: { [K in a << b]: number };\n",
+      message: '"<<" is not valid type syntax',
+      line: 1,
+      column: 18,
+    },
+    {
+      desc: "line break after 'out' type parameter modifier on a computed-key method signature stays rejected",
+      source: "let x: { [a < b]<out\n  T>(): T };\n",
+      message: 'Unexpected "T" after the type "out"',
+      line: 2,
+      column: 3,
+    },
+    {
+      desc: "mismatched closer '[)' in variable annotation is rejected instead of swallowing the rest of the file",
+      source: 'let v: [) = 1;\nconsole.log("second");\n',
+      message: 'Unexpected ")" in type syntax',
+      line: 1,
+      column: 9,
+    },
+    {
+      desc: "mismatched closer '>' inside '(' in variable annotation is rejected instead of swallowing the rest of the file",
+      source: 'let v: Array<(number> = 1;\nconsole.log("second");\n',
+      message: 'Unexpected ">" in type syntax',
+      line: 1,
+      column: 21,
+    },
+    {
+      desc: "mismatched closer '[)' in interface heritage is rejected instead of swallowing the rest of the file",
+      source: 'interface I extends A<[)> { } console.log("ok");\n',
+      message: 'Unexpected ")" in type syntax',
+      line: 1,
+      column: 24,
+    },
+    {
+      desc: "stray closer ')' in variable annotation is rejected",
+      source: 'let v: number) = 1;\nconsole.log("after");\n',
+      message: 'Unexpected ")" in type syntax',
+      line: 1,
+      column: 14,
+    },
+    {
+      desc: "unclosed '[' in variable annotation is rejected instead of swallowing the rest of the file",
+      source: 'let v: [number = 1;\nconsole.log("after");\n',
+      message: 'Unclosed "[" in type syntax',
+      line: 1,
+      column: 8,
+    },
+    {
+      desc: "mismatched closer '[)' in declare class type parameter is rejected",
+      source: 'declare class D<T = [)> { }\nconsole.log("after");\n',
+      message: 'Unexpected ")" in type syntax',
+      line: 1,
+      column: 22,
+    },
+    {
+      desc: "unclosed interface body is rejected instead of swallowing the rest of the file",
+      source: 'interface I { a: number\nconsole.log("after");\n',
+      message: 'Unclosed "{" in type syntax',
+      line: 1,
+      column: 13,
+    },
+    {
+      desc: "mismatched closer '[)' in class type parameter is rejected",
+      source: 'class C<T = [)> { }\nconsole.log("after");\n',
+      message: 'Unexpected ")" in type syntax',
+      line: 1,
+      column: 14,
+    },
+    {
+      desc: "adjacent names in parameter default are rejected",
+      source: 'let v: (x = a b) => number = () => 1;\n',
+      message: 'Unexpected "b" in expression',
+      line: 1,
+      column: 15,
+    },
+    {
+      desc: "adjacent names in object type computed key are rejected",
+      source: 'let v: { [a b]: number } = {};\n',
+      message: 'Unexpected "b" in expression',
+      line: 1,
+      column: 13,
+    },
+    {
+      desc: "unparenthesized arrow after binary operator in parameter default is rejected",
+      source: 'let v: (x = a + (y) => y) => number = () => 1;\n',
+      message: 'Unexpected "=>" in expression',
+      line: 1,
+      column: 21,
+    },
+    {
+      desc: "assignment operator after unparenthesized assertion in parameter default is rejected",
+      source: 'let v: (x = a as number /= b) => number = () => 1;\n',
+      message: 'Unexpected "/=" after asserted type',
+      line: 1,
+      column: 25,
+    },
+    {
+      desc: "top-level colon without '?' in computed key is rejected",
+      source: 'let v: { [a + 1 : b]: number } = {};\n',
+      message: 'Unexpected ":" in expression',
+      line: 1,
+      column: 17,
+    },
+    {
+      desc: "unparenthesized return-typed arrow after '<' in computed key is rejected",
+      source: 'let v: { [a < (y: number): number => y]: number } = {};\n',
+      message: 'Unexpected "=>" in expression',
+      line: 1,
+      column: 35,
+    },
+    {
+      desc: "unparenthesized void return-typed arrow after '+' in parameter default is rejected",
+      source: 'let v: (x = a + (): void => 1) => number = () => 1;\n',
+      message: 'Unexpected "=>" in expression',
+      line: 1,
+      column: 26,
+    },
+    {
+      desc: "top-level colon after asserted type without '?' in computed key is rejected",
+      source: 'let v: { [a as number : b]: number } = {};\n',
+      message: 'Unexpected ":" in expression',
+      line: 1,
+      column: 23,
+    },
+    {
+      desc: "fat arrow directly after non-parenthesized asserted type in computed key is rejected",
+      source: 'let v: { [a as number => b]: number } = {};\n',
+      message: 'Unexpected "=>" in expression',
+      line: 1,
+      column: 23,
+    },
+    {
+      desc: "statement keyword after operand in computed key is rejected",
+      source: 'let v: { [a if]: number } = {};\n',
+      message: 'Unexpected "if" in expression',
+      line: 1,
+      column: 13,
+    },
+    {
+      desc: "unparenthesized arrow after unary '!' in parameter default is rejected",
+      source: 'let v: (x = !(y) => y) => number = () => 1;\n',
+      message: 'Unexpected "=>" in expression',
+      line: 1,
+      column: 18,
+    },
+    {
+      desc: "assignment operator after unparenthesized satisfies assertion in parameter default is rejected",
+      source: 'let v: (x = a satisfies number = b) => number = () => 1;\n',
+      message: 'Unexpected "=" after asserted type',
+      line: 1,
+      column: 32,
+    },
+    {
+      desc: "adjacent names in computed key inside as assertion are rejected",
+      source: 'const x = 1 as { [a b]: number };\n',
+      message: 'Unexpected "b" in expression',
+      line: 1,
+      column: 21,
+    },
+    {
+      desc: "unparenthesized return-typed arrow after binary operator inside as assertion is rejected",
+      source: 'const x = 1 as (y = a + (z: number): number => z) => number;\n',
+      message: 'Unexpected "=>" in expression',
+      line: 1,
+      column: 45,
+    },
+    {
+      desc: "assignment after unparenthesized assertion inside as assertion default is rejected",
+      source: 'const x = 1 as (y = a as number /= b) => number;\n',
+      message: 'Unexpected "/=" after asserted type',
+      line: 1,
+      column: 33,
+    },
+    {
+      desc: "stray top-level colon in computed key inside as assertion is rejected",
+      source: 'const x = 1 as { [a + 1 : b]: number };\n',
+      message: 'Unexpected ":" in expression',
+      line: 1,
+      column: 25,
+    },
+    {
+      desc: "adjacent names in computed key inside satisfies assertion are rejected",
+      source: 'const x = 1 satisfies { [a b]: number };\n',
+      message: 'Unexpected "b" in expression',
+      line: 1,
+      column: 28,
+    },
+    {
+      desc: "unparenthesized return-typed arrow after '<' inside satisfies assertion is rejected",
+      source: 'const x = 1 satisfies (y = a < (z: number): number => z) => number;\n',
+      message: 'Unexpected "=>" in expression',
+      line: 1,
+      column: 52,
+    },
+    {
+      desc: "assignment after unparenthesized satisfies assertion inside satisfies default is rejected",
+      source: 'const x = 1 satisfies (y = a satisfies number = b) => number;\n',
+      message: 'Unexpected "=" after asserted type',
+      line: 1,
+      column: 47,
+    },
+    {
+      desc: "stray top-level colon in computed key inside satisfies assertion is rejected",
+      source: 'const x = 1 satisfies { [a + 1 : b]: number };\n',
+      message: 'Unexpected ":" in expression',
+      line: 1,
+      column: 32,
+    },
+    {
+      desc: "adjacent names in computed key inside generic arrow type parameter are rejected",
+      source: 'const f = <T = { [a b]: number }>(x: T) => x;\n',
+      message: 'Unexpected "b" in expression',
+      line: 1,
+      column: 21,
+    },
+    {
+      desc: "unparenthesized return-typed arrow after '+' inside generic arrow type parameter is rejected",
+      source: 'const f = <T = (y = a + (z: number): number => z) => number>(x: T) => x;\n',
+      message: 'Unexpected "=>" in expression',
+      line: 1,
+      column: 45,
+    },
+    {
+      desc: "assignment after unparenthesized assertion inside generic arrow type parameter is rejected",
+      source: 'const f = <T = (y = a as number /= b) => number>(x: T) => x;\n',
+      message: 'Unexpected "/=" after asserted type',
+      line: 1,
+      column: 33,
+    },
+    {
+      desc: "stray top-level colon in computed key inside generic arrow type parameter is rejected",
+      source: 'const f = <T = { [a + 1 : b]: number }>(x: T) => x;\n',
+      message: 'Unexpected ":" in expression',
+      line: 1,
+      column: 25,
+    },
+    {
+      desc: "mismatched closer '[)' in declare class extends type arguments is rejected",
+      source: 'declare class D extends B<A<[)> {}\nconsole.log("after");\n',
+      message: 'Unexpected ")" in type syntax',
+      line: 1,
+      column: 30,
+    },
+    {
+      desc: "mismatched closer '[)' in declare class implements clause after extends expression is rejected",
+      source: 'declare class D extends f(a > b) implements I<[)> {}\nconsole.log("after");\n',
+      message: 'Unexpected ")" in type syntax',
+      line: 1,
+      column: 48,
+    },
+    {
+      desc: "unparenthesized arrow with function return type after '+' in parameter default is rejected",
+      source: 'let v: (x = a + (): () => void => 1) => number = () => 1;\n',
+      message: 'Unexpected "=>" in expression',
+      line: 1,
+      column: 32,
+    },
+  ] as const;
+
+  const tmp = mkdtemp("goccia-expr-in-type-syntax-");
+  try {
+    for (const { desc, source, message, line, column } of rejected) {
+      const path = join(tmp, "rejected.ts");
+      writeFileSync(path, source);
+      assertSyntaxError("", desc, [path], {
+        messageIncludes: message,
+        line,
+        column,
+      });
+    }
+
+    // Type-bracket errors outside assertions print a bracket suggestion rather
+    // than the assertion-specific parenthesization suggestion.
+    const bracketSuggPath = join(tmp, "bracket-suggestion.ts");
+    writeFileSync(bracketSuggPath, "let v: [) = 1;\n");
+    const bracketSuggRes = spawnSync([RUNNER, bracketSuggPath], {
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const bracketSuggText = normalizeLineEndings(
+      bracketSuggRes.stdout.toString() + bracketSuggRes.stderr.toString(),
+    );
+    if (bracketSuggRes.exitCode !== 1)
+      throw new Error(`bracket suggestion: expected exit 1, got ${bracketSuggRes.exitCode}`);
+    if (!bracketSuggText.includes("Suggestion: Match each opening and closing bracket in the type syntax"))
+      throw new Error(`bracket suggestion: unexpected output ${JSON.stringify(bracketSuggText)}`);
+    if (bracketSuggText.includes("parenthesize the assertion"))
+      throw new Error(`bracket suggestion: should not mention assertions: ${JSON.stringify(bracketSuggText)}`);
+
+    // Under --warning-unsupported-features, an unbalanced bracket in a skipped
+    // function signature is a SyntaxError, while an unclosed body still ends
+    // with the block-skipper's `Expected "}"` message.
+    const warnSigPath = join(tmp, "warn-sig-unbalanced.ts");
+    writeFileSync(warnSigPath, 'function foo(h: [) { return 1; }\nconsole.log("after");\n');
+    assertSyntaxError(
+      "",
+      "unbalanced bracket in warning-skipped function signature is rejected",
+      ["--warning-unsupported-features", warnSigPath],
+      { messageIncludes: 'Unexpected ")" in type syntax', line: 1, column: 18 },
+    );
+    const warnBodyPath = join(tmp, "warn-body-unclosed.js");
+    writeFileSync(warnBodyPath, 'function foo(s) { if (s) /}/.test(s); return 1;\n');
+    assertSyntaxError(
+      "",
+      "unclosed body of warning-skipped function keeps Expected '}' message",
+      ["--warning-unsupported-features", warnBodyPath],
+      { messageIncludes: 'Expected "}"', line: 2, column: 1 },
+    );
+
+    // Under ASI, skipping a type alias must not lex a leading '/' on the next
+    // line as a division operator.
+    const asiPath = join(tmp, "asi-regex.ts");
+    writeFileSync(asiPath, 'type F = number\n/abc/.test("abc")\nconsole.log("ok");\n');
+    const asiRes = runLoaderJson("", ["--compat-asi", asiPath]);
+    if (asiRes.exitCode !== 0 || asiRes.json.ok !== true)
+      throw new Error(`ASI regex after type alias: expected exit 0, got exit ${asiRes.exitCode} ${JSON.stringify(asiRes.json.error)}`);
+    if (normalizeLineEndings(asiRes.json.output) !== "ok\n")
+      throw new Error(`ASI regex after type alias: expected "ok\\n", got ${JSON.stringify(asiRes.json.output)}`);
+  } finally {
+    clean(tmp);
+  }
+}
+
+// -- Line break before is, as and satisfies --------------------------------------
+
+console.log("Line break before is, as and satisfies...");
+{
+  // #2675: none of the three words is an operator at the start of a line (the
+  // pattern-matching draft's `[no LineTerminator here] is`; TypeScript for `as`
+  // and `satisfies`). With ASI the line is a statement of its own
+  // (tests/language/asi/contextual-operators.js); without it the statement
+  // before has no semicolon.
+  const continued = [
+    {
+      desc: "a match continued on a line that starts with is",
+      source: "const v = { a: 1 };\nconst ok = v\n  is { a: 1 };\nconsole.log(ok);\n",
+    },
+    {
+      desc: "an assertion continued on a line that starts with as",
+      source: "const v = 1;\nconst n = v\n  as number;\nconsole.log(n);\n",
+    },
+    {
+      desc: "an assertion continued on a line that starts with satisfies",
+      source: "const v = 1;\nconst n = v\n  satisfies number;\nconsole.log(n);\n",
+    },
+    {
+      desc: "a second assertion on the line after an asserted type",
+      source: "const v = 1;\nconst n = v as unknown\n  as number;\nconsole.log(n);\n",
+    },
+    {
+      desc: "a pattern's as binding on the line after its pattern",
+      source: "const v = 1;\nconst ok = v is 1\n  as n;\nconsole.log(ok);\n",
+    },
+    {
+      desc: "a call of is on the next line",
+      source: "const is = (n) => n;\nconst value = 5\nis(1);\nconsole.log(value);\n",
+    },
+    {
+      desc: "a call of as on the next line",
+      source: "const as = (n) => n;\nconst value = 5\nas(1);\nconsole.log(value);\n",
+    },
+  ] as const;
+
+  // Each is reported at the continuation line, where the semicolon is missing.
+  for (const { desc, source } of continued)
+    assertSyntaxError(source, desc, [], { messageIncludes: 'Expected ";"', line: 3 });
+
+  // Inside brackets no semicolon can end the line before, so the word on the
+  // next line is where the bracket should have closed, with ASI as well.
+  const bracketed = [
+    {
+      desc: "an assertion in call arguments continued on a line that starts with as",
+      source: "const v = 1;\nconst s = String(v\n  as number);\nconsole.log(s);\n",
+      messageIncludes: 'Expected ")"',
+    },
+    {
+      desc: "an assertion in parentheses continued on a line that starts with satisfies",
+      source: "const v = 1;\nconst s = (v\n  satisfies number);\nconsole.log(s);\n",
+      messageIncludes: 'Expected ")"',
+    },
+    {
+      desc: "an array pattern's as binding on the line after its pattern",
+      source: "const v = [1];\nconst ok = v is [1\n  as n];\nconsole.log(ok);\n",
+      messageIncludes: 'Expected "]"',
+    },
+    {
+      desc: "a match clause's as binding on the line after its pattern",
+      source: "const v = 1;\nconst r = match (v) { 1\n  as n: n; default: 0; };\nconsole.log(r);\n",
+      messageIncludes: 'Expected ":"',
+    },
+  ] as const;
+
+  for (const { desc, source, messageIncludes } of bracketed)
+    for (const flags of [[], ["--compat-asi"]])
+      assertSyntaxError(source, `${desc}${flags.length ? " (ASI)" : ""}`, flags, { messageIncludes, line: 3 });
+}
+
+// -- Pattern guards and line breaks (#2682) --------------------------------------
+
+console.log("Pattern guards and line breaks...");
+{
+  // #2682: a postfix guard without `and` is read only on the line of its
+  // pattern. Without ASI a line that starts with `if` after a pattern fails for
+  // the missing semicolon at the `if` line (not after the guard's `)`), after
+  // everything a semicolon ends except an expression statement, which the line
+  // break ends (tests/language/pattern-matching/guards.js has that case).
+  const missingSemicolon = [
+    {
+      desc: "an if statement on the line after an is match in a declaration",
+      source: "const v = 3;\nconst r = v is 3\nif (r) { console.log(r); }\n",
+      expectedColumn: 1,
+    },
+    {
+      desc: "an if statement on the line after return with an is match",
+      source: "const f = (v) => {\n  return v is 3\n  if (true) { return false; }\n};\n",
+      expectedColumn: 3,
+    },
+    {
+      desc: "an if statement on the line after an as binding in a pattern",
+      source: "const v = 5;\nconst r = v is 5 as const n\nif (r) { console.log(r); }\n",
+      expectedColumn: 1,
+    },
+    {
+      desc: "an if statement on the line after a same-line postfix guard",
+      source: "const v = 5;\nconst r = v is 5 if (v > 3)\nif (r) { console.log(r); }\n",
+      expectedColumn: 1,
+    },
+    {
+      desc: "an if statement on the line after throw with an is match",
+      source: "const f = (v) => {\n  throw v is 5\n  if (v) { return 1; }\n};\n",
+      expectedColumn: 3,
+    },
+    {
+      desc: "a member named if on the line after a class field with an is match",
+      source: "class A {\n  f = 5 is 5\n  if = 1;\n}\n",
+      expectedColumn: 3,
+    },
+    {
+      desc: "an if statement on the line after a default export with an is match",
+      source: "const v = 5;\nexport default v is 5\nif (v) { console.log(v); }\n",
+      expectedColumn: 1,
+    },
+  ] as const;
+
+  for (const { desc, source, expectedColumn } of missingSemicolon)
+    assertSyntaxError(source, desc, [], {
+      messageIncludes: 'Expected ";"',
+      line: 3,
+      column: expectedColumn,
+    });
+
+  // Inside parentheses, brackets, match arms, for heads and catch clauses, no
+  // statement can end before `if`, so a line break before a postfix guard is a
+  // SyntaxError with or without ASI, reported at the `if` (3:3 in every row)
+  // for the token expected there.
+  const bracketed = [
+    {
+      desc: "a postfix guard on the next line inside an if condition",
+      source: "const v = 5;\nif (v is 5\n  if (v > 3)) { console.log(v); }\n",
+      messageIncludes: 'Expected ")" after if condition',
+    },
+    {
+      desc: "a postfix guard on the next line in a match arm",
+      source: "const v = 5;\nconst r = match (v) { 5\n  if (v > 3): 1; default: 0; };\nconsole.log(r);\n",
+      messageIncludes: 'Expected ":"',
+    },
+    {
+      desc: "a postfix guard on the next line in a for-of pattern filter",
+      source: "const items = [5];\nfor (const item is 5\n  if (item > 3) of items) { console.log(item); }\n",
+      messageIncludes: 'Expected "of"',
+    },
+    {
+      desc: "a postfix guard on the next line in a catch pattern",
+      source: "try { throw 5; }\ncatch (err is 5\n  if (err > 3)) { console.log(err); }\n",
+      messageIncludes: 'Expected ")" after catch parameter',
+    },
+    {
+      desc: "a postfix guard on the next line in an array pattern",
+      source: "const v = [5];\nconst ok = v is [5\n  if (v[0] > 3)];\nconsole.log(ok);\n",
+      messageIncludes: 'Expected "]"',
+    },
+    {
+      desc: "a postfix guard on the next line in an object pattern",
+      source: "const v = { a: 5 };\nconst ok = v is { a: 5\n  if (v.a > 3) };\nconsole.log(ok);\n",
+      messageIncludes: 'Expected "}"',
+    },
+    {
+      desc: "a postfix guard on the next line in a parenthesized pattern",
+      source: "const v = 5;\nconst ok = v is (5\n  if (v > 3));\nconsole.log(ok);\n",
+      messageIncludes: 'Expected ")" after pattern',
+    },
+    {
+      desc: "a postfix guard on the next line in an extractor pattern",
+      source: "const P = { [Symbol.customMatcher](v) { return [v]; } };\nconst ok = 5 is P(5\n  if (true));\nconsole.log(ok);\n",
+      messageIncludes: 'Expected ")" after extractor pattern',
+    },
+  ] as const;
+
+  for (const { desc, source, messageIncludes } of bracketed)
+    for (const flags of [[], ["--compat-asi"]])
+      assertSyntaxError(source, `${desc}${flags.length ? " (ASI)" : ""}`, flags, { messageIncludes, line: 3, column: 3 });
+
+  // A traditional for head expects the `;` after its initializer there.
+  const forInitializer =
+    "const v = 5;\nfor (let r = v is 5\n  if (v > 3); r; r = false) { console.log(r); }\n";
+  for (const flags of [[], ["--compat-asi"]])
+    assertSyntaxError(
+      forInitializer,
+      `a postfix guard on the next line in a for-loop initializer${flags.length ? " (ASI)" : ""}`,
+      ["--compat-traditional-for-loop", ...flags],
+      { messageIncludes: "Expected ';' after for-init declaration", line: 3, column: 3 },
+    );
+
+  // Malformed draft IfPattern forms.
+  const malformedGuards = [
+    {
+      desc: "standalone if pattern without parentheses",
+      source: "const v = 5;\nconst ok = v is if;\n",
+      messageIncludes: 'Expected "(" after pattern guard',
+      line: 2,
+      column: 19,
+    },
+    {
+      desc: "and if pattern without parentheses",
+      source: "const v = 5;\nconst ok = v is 5 and if;\n",
+      messageIncludes: 'Expected "(" after pattern guard',
+      line: 2,
+      column: 25,
+    },
+    {
+      desc: "standalone if pattern with empty condition",
+      source: "const v = 5;\nconst ok = v is if ();\n",
+      messageIncludes: "Expected expression",
+      line: 2,
+      column: 21,
+    },
+    {
+      desc: "standalone if pattern missing closing parenthesis",
+      source: "const v = 5;\nconst ok = v is if (v > 3;\n",
+      messageIncludes: 'Expected ")" after pattern guard',
+      line: 2,
+      column: 26,
+    },
+  ] as const;
+
+  for (const { desc, source, messageIncludes, line, column } of malformedGuards)
+    assertSyntaxError(source, desc, [], { messageIncludes, line, column });
+}
+
+// -- A private-name membership test beside relational operators ------------------
+
+console.log("Private-name membership test beside relational operators...");
+{
+  // #2672: `#x in obj` is a RelationalExpression, so it can be the left
+  // operand of a relational operator
+  // (tests/language/expressions/in/private-name-as-left-operand.js). It is not
+  // a ShiftExpression, so it cannot be the right operand of one, and the
+  // for-loop initializer's rule against `in` covers it. A parenthesized `#x`
+  // is not a PrivateIdentifier, so it cannot be the left operand either
+  // (#2676).
+  const wrap = (expression: string) =>
+    `class C {\n  #x = 1;\n  #y = 2;\n  static t(o, p) {\n    return ${expression};\n  }\n}\n`;
+  const rejected = [
+    { desc: "a membership test as the right operand of '<'", expression: "1 < #x in o" },
+    { desc: "a second membership test after '<'", expression: "#x in o < #y in p" },
+    { desc: "a private name as the right operand of in", expression: "#x in o in #y" },
+    { desc: "a parenthesized private name as the left operand of in", expression: "(#x) in o" },
+  ] as const;
+
+  for (const { desc, expression } of rejected)
+    assertSyntaxError(wrap(expression), desc, [], { line: 5 });
+
+  assertSyntaxError(
+    "class C {\n  #x = 1;\n  static t(o) {\n    for (let a = #x in o < 2; ;) return a;\n  }\n}\n",
+    "a membership test in a for-loop initializer",
+    ["--compat-traditional-for-loop"],
+    { messageIncludes: "The 'in' operator is not allowed in this for-loop initializer" },
+  );
+}
+
+// -- Assertions on a for-in or for-of target (#2674) -----------------------------
+
+console.log("Assertions on a for-in or for-of target...");
+{
+  // The heads that run are in tests/language/types-as-comments/
+  // for-target-assertions.ts and tests/language/for-in-loop/target-assertions.ts,
+  // and with traditional loops enabled in tests/language/for-loop/
+  // for-of-target-assertions.ts and tests/language/for-in-loop/traditional/
+  // target-assertions.ts.
+  const rejected = [
+    {
+      desc: "an as assertion with no type on a for-in target",
+      source: "let x;\nfor (x as in {}) {}\n",
+      messageIncludes: 'Expected type annotation after "as"',
+    },
+    {
+      desc: "a satisfies assertion with no type on a for-in target",
+      source: "let x;\nfor (x satisfies in {}) {}\n",
+      messageIncludes: 'Expected type annotation after "satisfies"',
+    },
+    {
+      desc: "an assertion on a for-of target that cannot be assigned to",
+      source: "const f = () => 1;\nfor (f() as any of [1]) {}\n",
+      messageIncludes: "Invalid destructuring target",
+    },
+    {
+      desc: "an assertion on a for-in target without --compat-for-in-loop",
+      source: "let key;\nfor (key as string in { p: 1 }) {}\n",
+      messageIncludes: "'for...in' loops are not supported by default",
+    },
+    {
+      desc: "a for-of target named async with no assertion",
+      source: "const xs = [1];\nfor (async of xs) {}\n",
+      messageIncludes: "The left-hand side of a for-of loop may not be 'let' or 'async'",
+    },
+  ] as const;
+
+  for (const { desc, source, messageIncludes } of rejected)
+    assertSyntaxError(source, desc, [], { messageIncludes, line: 2 });
+
+  // The type of a target's assertion ends at `is`, as every asserted type
+  // does, so no pattern filter follows it. And the word on the line after a
+  // target is no assertion (#2675). Neither head is a for-of head then: read
+  // as a traditional head, it has no ';' where the line says.
+  const notForOf = [
+    {
+      desc: "a pattern filter after an assertion on a for-of target",
+      source: "let x;\nfor (x as any is Number of [1]) {}\n",
+      line: 2,
+    },
+    {
+      desc: "an as assertion on the line after a for-of target",
+      source: "let x;\nfor (x\n  as any of [1]) {}\n",
+      line: 3,
+    },
+    {
+      desc: "a satisfies assertion on the line after a for-of target",
+      source: "let x;\nfor (x\n  satisfies any of [1]) {}\n",
+      line: 3,
+    },
+  ] as const;
+
+  for (const { desc, source, line } of notForOf)
+    for (const flags of [[], ["--compat-asi"]])
+      assertSyntaxError(source, `${desc}${flags.length ? " (ASI)" : ""}`,
+        ["--compat-traditional-for-loop", ...flags],
+        { messageIncludes: "Expected ';' after for-init expression", line });
+}
+
+// -- A for head that starts with let in non-strict mode (#2970) ------------------
+
+console.log("A for head that starts with let in non-strict mode...");
+{
+  // The heads that run are in tests/language/non-strict-mode/for-head-let/ and,
+  // with --compat-asi, in its asi/ directory. A line break ends neither the
+  // declaration nor the target, so each case is run with and without the flag.
+  const nonStrict = ["--compat-non-strict-mode", "--compat-var", "--compat-for-in-loop"];
+  const traditional = [...nonStrict, "--compat-traditional-for-loop"];
+  const startsWithLet = "The left-hand side of a for-of loop may not start with 'let'";
+  const isLet = "The left-hand side of a for-of loop may not be 'let' or 'async'";
+
+  const rejected = [
+    // ES2026 §14.7.5: for ( [lookahead ∉ { let, async of }] LeftHandSideExpression of
+    // and for await ( [lookahead ≠ let] LeftHandSideExpression of. The target
+    // may not start with `let`, and the error points at that `let`.
+    {
+      desc: "a member of let as a for-of target",
+      source: "var let = {};\nfor (let.x of [5]) {}\n",
+      messageIncludes: startsWithLet,
+      line: 2,
+      column: 6,
+    },
+    {
+      desc: "a member of a call of let as a for-of target",
+      source: "var let = () => ({});\nfor (let().x of [5]) {}\n",
+      messageIncludes: startsWithLet,
+      line: 2,
+      column: 6,
+    },
+    {
+      desc: "a member of a template tagged with let as a for-of target",
+      source: "var let = () => ({});\nfor (let``.x of [5]) {}\n",
+      messageIncludes: startsWithLet,
+      line: 2,
+      column: 6,
+    },
+    {
+      desc: "a member on the line after let as a for-of target",
+      source: "var let = {};\nfor (let\n  .x of [5]) {}\n",
+      messageIncludes: startsWithLet,
+      line: 2,
+      column: 6,
+    },
+    {
+      desc: "a member after let and a comment as a for-of target",
+      source: "var let = {};\nfor (let /* c */ .x of [5]) {}\n",
+      messageIncludes: startsWithLet,
+      line: 2,
+      column: 6,
+    },
+    {
+      desc: "an optional member of let as a for-of target",
+      source: "var let = {};\nfor (let?.x of [5]) {}\n",
+      messageIncludes: startsWithLet,
+      line: 2,
+      column: 6,
+    },
+    {
+      desc: "a member of let with an assertion as a for-of target",
+      source: "var let = {};\nfor (let.x as any of [5]) {}\n",
+      messageIncludes: startsWithLet,
+      line: 2,
+      column: 6,
+    },
+    {
+      desc: "a non-null member of let as a for-of target",
+      source: "var let = {};\nfor (let!.x of [5]) {}\n",
+      messageIncludes: startsWithLet,
+      line: 2,
+      column: 6,
+    },
+    {
+      desc: "a member of let as a for await target",
+      source: "var let = {};\nconst run = async () => {\n  for await (let.x of [5]) {}\n};\n",
+      messageIncludes: startsWithLet,
+      line: 3,
+      column: 14,
+    },
+    // `let of` declares `of` only where a declaration goes on after the name.
+    // Anywhere else the head is the for-of loop whose target is `let`, and the
+    // error points at its `of`.
+    {
+      desc: "let as the target of a for-of loop over a name",
+      source: "var let;\nconst xs = [1];\nfor (let of xs) {}\n",
+      messageIncludes: isLet,
+      line: 3,
+      column: 10,
+    },
+    {
+      desc: "let as the target of a for-of loop over an array literal",
+      source: "var let;\nfor (let of [1]) {}\n",
+      messageIncludes: isLet,
+      line: 2,
+      column: 10,
+    },
+    {
+      desc: "let as the target of a for-of loop with nothing to iterate",
+      source: "var let;\nfor (let of) {}\n",
+      messageIncludes: isLet,
+      line: 2,
+      column: 10,
+    },
+    {
+      desc: "let as the target of a for-of loop whose of is on the next line",
+      source: "var let;\nfor (let\n  of [1]) {}\n",
+      messageIncludes: isLet,
+      line: 3,
+      column: 3,
+    },
+    {
+      desc: "let as the target of a for await loop",
+      source: "var let;\nconst run = async () => {\n  for await (let of [5]) {}\n};\n",
+      messageIncludes: isLet,
+      line: 3,
+      column: 18,
+    },
+    {
+      desc: "let of before an of written with an escape, which is a name",
+      source: "var let;\nfor (let of \\u006ff [9]) {}\n",
+      messageIncludes: isLet,
+      line: 2,
+      column: 10,
+    },
+    // A declared `of` still needs something to iterate.
+    {
+      desc: "a let binding named of with nothing to iterate",
+      source: "for (let of of) {}\n",
+      messageIncludes: "Expected expression",
+      line: 1,
+      column: 15,
+    },
+    // `let [` always starts a declaration (the lookahead `let [` of §14.7.4
+    // and §14.7.5), so an element of a variable named let is never the target.
+    {
+      desc: "an element of let as a for-in target",
+      source: "var let = [];\nfor (let[0] in { a: 1 }) {}\n",
+      messageIncludes: "Expected destructuring pattern",
+      line: 2,
+      column: 10,
+    },
+    {
+      desc: "an element of let as a for-of target",
+      source: "var let = [];\nfor (let[0] of [1]) {}\n",
+      messageIncludes: "Expected destructuring pattern",
+      line: 2,
+      column: 10,
+    },
+  ] as const;
+
+  for (const { desc, source, messageIncludes, line, column } of rejected)
+    for (const flags of [nonStrict, traditional])
+      for (const asi of [[], ["--compat-asi"]])
+        assertSyntaxError(
+          source,
+          `${desc}${flags === traditional ? " (traditional loops)" : ""}${asi.length ? " (ASI)" : ""}`,
+          [...flags, ...asi],
+          { messageIncludes, line, column },
+        );
+
+  // Heads that are only read once traditional loops are enabled.
+  const rejectedTraditional = [
+    // `let let` is a declaration whose name is the error (ES2026 §14.3.1.1), as in
+    // strict mode code. Before `in` or `of` it is the binding of a for-in or
+    // for-of head, reported the same way whatever the options are: those heads
+    // are in the next section (#3054).
+    {
+      desc: "a counter named let",
+      source: "for (let let = 0; ; ) {}\n",
+      messageIncludes: "Expected variable name in for-init",
+      line: 1,
+      column: 10,
+    },
+    {
+      desc: "an element of let assigned in the init expression",
+      source: "var let = [];\nfor (let[0] = 0; ; ) {}\n",
+      messageIncludes: "Expected destructuring pattern",
+      line: 2,
+      column: 10,
+    },
+    // An escaped `let` is an identifier, so no binding follows it.
+    {
+      desc: "a binding after let written with an escape",
+      source: "const xs = [1];\nfor (l\\u0065t x of xs) {}\n",
+      messageIncludes: "Expected ';' after for-init expression",
+      line: 2,
+      column: 15,
+    },
+    // `let of` before a division is no declaration, and the `/` is not read
+    // as the start of a regular expression to find that out.
+    {
+      desc: "let of before a division in the init expression",
+      source: "var let = 8, of = 2;\nfor (let of / 2; ; ) {}\n",
+      messageIncludes: isLet,
+      line: 2,
+      column: 10,
+    },
+    {
+      desc: "let of before a division assignment in the init expression",
+      source: "var let = 8, of = 2;\nfor (let of /= 2; ; ) {}\n",
+      messageIncludes: isLet,
+      line: 2,
+      column: 10,
+    },
+  ] as const;
+
+  for (const { desc, source, messageIncludes, line, column } of rejectedTraditional)
+    for (const asi of [[], ["--compat-asi"]])
+      assertSyntaxError(source, `${desc}${asi.length ? " (ASI)" : ""}`,
+        [...traditional, ...asi], { messageIncludes, line, column });
+
+  // The token after `let of` may not scan at all. Looking at it never reports
+  // that: the head is rejected as the for-of loop it would be, and with
+  // traditional loops enabled the token's own error comes from where it starts.
+  const unscannable = [
+    {
+      desc: "an unterminated string after let of",
+      source: "var let;\nfor (let of \"abc\n",
+      messageIncludes: "String literals cannot contain unescaped line terminators",
+      line: 2,
+      column: 17,
+    },
+    {
+      desc: "an unterminated template after let of",
+      source: "var let;\nfor (let of `abc\n",
+      messageIncludes: "Unterminated template literal",
+      line: 3,
+      column: 1,
+    },
+    {
+      desc: "a character that starts no token after let of",
+      source: "var let;\nfor (let of #) {}\n",
+      messageIncludes: "Unexpected character: #",
+      line: 2,
+      column: 13,
+    },
+  ] as const;
+
+  for (const { desc, source, messageIncludes, line, column } of unscannable)
+    for (const asi of [[], ["--compat-asi"]]) {
+      const suffix = asi.length ? " (ASI)" : "";
+      assertSyntaxError(source, `${desc}${suffix}`, [...nonStrict, ...asi],
+        { messageIncludes: isLet, line: 2, column: 10 });
+      assertSyntaxError(source, `${desc} (traditional loops)${suffix}`,
+        [...traditional, ...asi], { messageIncludes, line, column });
+    }
+}
+
+// -- A for-in or for-of head whose binding is no name (#3054) --------------------
+
+console.log("A for-in or for-of head whose binding is no name...");
+{
+  // ES2026 §14.7.5.1: the BoundNames of a ForDeclaration may not contain "let",
+  // and no reserved word or other token is a BindingIdentifier (ES2026 §13.1). A
+  // declaration followed by `in`, `of` or the pattern filter's `is` is a for-in
+  // or for-of head whatever stands where its binding goes, so the error is that
+  // token's, the one `let let = 1;` reports. It is never the error of a
+  // for(init; test; update) loop, whichever loop forms the options enable, and
+  // warning recovery does not skip the loop.
+  const noName = "Expected variable name";
+  const noNameInInit = "Expected variable name in for-init";
+  const noSemicolon = "Expected ';' after for-init expression";
+  const traditionalDisabled =
+    "Traditional 'for(;;)' loops are not supported by default in GocciaScript";
+  const everyCompatFlag = [
+    "--compat-annex-b", "--compat-arguments-object", "--compat-asi", "--compat-for-in-loop",
+    "--compat-function", "--compat-label", "--compat-loose-equality", "--compat-non-strict-mode",
+    "--compat-traditional-for-loop", "--compat-var", "--compat-while-loops",
+  ];
+  const nonStrict = ["--compat-non-strict-mode", "--compat-var", "--compat-for-in-loop"];
+  const strictProfiles = [
+    { name: "no options", flags: [] },
+    { name: "for-in loops", flags: ["--compat-for-in-loop"] },
+    { name: "traditional loops", flags: ["--compat-traditional-for-loop"] },
+    { name: "for-in and traditional loops", flags: ["--compat-for-in-loop", "--compat-traditional-for-loop"] },
+    { name: "ASI", flags: ["--compat-asi"] },
+    {
+      name: "every compatibility flag but non-strict mode",
+      flags: everyCompatFlag.filter((flag) => flag !== "--compat-non-strict-mode"),
+    },
+    { name: "warning recovery", flags: ["--warning-unsupported-features"] },
+    { name: "warning recovery and for-in loops", flags: ["--warning-unsupported-features", "--compat-for-in-loop"] },
+    { name: "module code", flags: ["--source-type=module"] },
+  ];
+  const nonStrictProfiles = [
+    { name: "non-strict mode", flags: ["--compat-non-strict-mode"] },
+    { name: "non-strict mode, var and for-in loops", flags: nonStrict },
+    {
+      name: "non-strict mode, var, for-in and traditional loops",
+      flags: [...nonStrict, "--compat-traditional-for-loop"],
+    },
+    {
+      name: "non-strict mode, var, for-in and traditional loops, and ASI",
+      flags: [...nonStrict, "--compat-traditional-for-loop", "--compat-asi"],
+    },
+    { name: "every compatibility flag", flags: everyCompatFlag },
+  ];
+  const everyProfile = [...strictProfiles, ...nonStrictProfiles];
+  const inAsync = (head: string) => `const run = async () => {\n  ${head}\n};\n`;
+
+  // The whole message, not a part of it: "Expected variable name in for-init"
+  // is the error this head must not get.
+  const assertRejected = (
+    source: string, desc: string, flags: readonly string[], message: string, line: number, column: number,
+  ) => assertSyntaxError(source, desc, [...flags], { message, line, column });
+
+  // Rejected the same way in every profile.
+  const noNameAnywhere = [
+    { desc: "a let binding named let in a for-of head", source: "for (let let of []) {}\n", line: 1, column: 10 },
+    { desc: "a const binding named let in a for-of head", source: "for (const let of []) {}\n", line: 1, column: 12 },
+    { desc: "a let binding named let in a for-in head", source: "for (let let in {}) {}\n", line: 1, column: 10 },
+    { desc: "a const binding named let in a for-in head", source: "for (const let in {}) {}\n", line: 1, column: 12 },
+    {
+      desc: "a let binding named let in a for await head",
+      source: inAsync("for await (let let of []) {}"),
+      line: 2,
+      column: 18,
+    },
+    {
+      desc: "a const binding named let in a for await head",
+      source: inAsync("for await (const let of []) {}"),
+      line: 2,
+      column: 20,
+    },
+    { desc: "a binding named let on the line after let", source: "for (let\n  let of []) {}\n", line: 2, column: 3 },
+    {
+      desc: "a binding named let on the line after const",
+      source: "for (const\n  let in {}) {}\n",
+      line: 2,
+      column: 3,
+    },
+    { desc: "a binding named let after a comment", source: "for (let /* c */ let of []) {}\n", line: 1, column: 18 },
+    { desc: "a binding named let with nothing to iterate", source: "for (let let of) {}\n", line: 1, column: 10 },
+    {
+      desc: "a binding named let before a pattern filter",
+      source: "for (const let is 1 of []) {}\n",
+      line: 1,
+      column: 12,
+    },
+    {
+      desc: "a binding named let before an of written with an escape",
+      source: "for (let let o\\u0066 []) {}\n",
+      line: 1,
+      column: 10,
+    },
+    {
+      desc: "a binding named let before an in written with an escape",
+      source: "for (let let \\u0069n {}) {}\n",
+      line: 1,
+      column: 10,
+    },
+    // ES2027 §14.7.5.1 says the same of a using declaration's binding in a
+    // for-of head. A for-in head takes no using declaration at all (its
+    // ForDeclaration is [~Using]); one whose binding is `let` is reported at
+    // that binding all the same.
+    { desc: "a using binding named let in a for-of head", source: "for (using let of []) {}\n", line: 1, column: 12 },
+    { desc: "a using binding named let in a for-in head", source: "for (using let in {}) {}\n", line: 1, column: 12 },
+    {
+      desc: "a using binding named let in a for await head",
+      source: inAsync("for await (using let of []) {}"),
+      line: 2,
+      column: 20,
+    },
+    {
+      desc: "a using binding named let before an of written with an escape",
+      source: "for (using let o\\u0066 []) {}\n",
+      line: 1,
+      column: 12,
+    },
+    {
+      desc: "an await using binding named let in a for-of head",
+      source: inAsync("for (await using let of []) {}"),
+      line: 2,
+      column: 20,
+    },
+    {
+      desc: "an await using binding named let in a for-in head",
+      source: inAsync("for (await using let in {}) {}"),
+      line: 2,
+      column: 20,
+    },
+    {
+      desc: "an await using binding named let in a for await head",
+      source: inAsync("for await (await using let of []) {}"),
+      line: 2,
+      column: 26,
+    },
+    // After `const` no token is anything but the binding.
+    {
+      desc: "a reserved word as a const binding in a for-of head",
+      source: "for (const class of []) {}\n",
+      line: 1,
+      column: 12,
+    },
+    { desc: "in as a const binding in a for-of head", source: "for (const in of []) {}\n", line: 1, column: 12 },
+    { desc: "a number as a const binding in a for-in head", source: "for (const 1 in {}) {}\n", line: 1, column: 12 },
+    // A private name is two of the lexer's tokens, `#` and its name; the `#`
+    // is the token reported.
+    {
+      desc: "a private name as a const binding in a for-of head",
+      source: "for (const #x of []) {}\n",
+      line: 1,
+      column: 12,
+    },
+    {
+      desc: "a private name as a const binding in a for-in head",
+      source: "for (const #x in {}) {}\n",
+      line: 1,
+      column: 12,
+    },
+    // How the same name is reported outside a for head.
+    { desc: "a let declaration named let", source: "let let = 1;\n", line: 1, column: 5 },
+  ] as const;
+
+  for (const { desc, source, line, column } of noNameAnywhere)
+    for (const { name, flags } of everyProfile)
+      assertRejected(source, `${desc} (${name})`, flags, noName, line, column);
+
+  // In strict mode code `let` always starts a declaration. In non-strict code
+  // it is a variable's name before a token that starts no binding, and that
+  // head is not a declaration at all (#2970).
+  const noNameInStrictCode = [
+    { desc: "a reserved word as a let binding in a for-of head", source: "for (let enum of []) {}\n" },
+    { desc: "in as a let binding in a for-of head", source: "for (let in of []) {}\n" },
+    { desc: "a string as a let binding in a for-in head", source: "for (let 'a' in {}) {}\n" },
+    { desc: "a private name as a let binding in a for-of head", source: "for (let #x of []) {}\n" },
+  ] as const;
+
+  for (const { desc, source } of noNameInStrictCode)
+    for (const { name, flags } of strictProfiles)
+      assertRejected(source, `${desc} (${name})`, flags, noName, 1, 10);
+
+  // `var` may bind `let` in non-strict code only
+  // (tests/language/for-loop-var/sloppy-let/), and nothing else that is no name.
+  const strictVarProfiles = [
+    { name: "var", flags: ["--compat-var"] },
+    { name: "var and for-in loops", flags: ["--compat-var", "--compat-for-in-loop"] },
+    { name: "var and traditional loops", flags: ["--compat-var", "--compat-traditional-for-loop"] },
+    { name: "var and warning recovery", flags: ["--compat-var", "--warning-unsupported-features"] },
+  ];
+  for (const { name, flags } of strictVarProfiles) {
+    assertRejected("for (var let of []) {}\n", `a var binding named let in a for-of head (${name})`,
+      flags, noName, 1, 10);
+    assertRejected("for (var let in {}) {}\n", `a var binding named let in a for-in head (${name})`,
+      flags, noName, 1, 10);
+  }
+  for (const { name, flags } of [...strictVarProfiles, ...nonStrictProfiles.slice(1)]) {
+    assertRejected("for (var class of []) {}\n", `a reserved word as a var binding in a for-of head (${name})`,
+      flags, noName, 1, 10);
+    assertRejected("for (var #x of []) {}\n", `a private name as a var binding in a for-of head (${name})`,
+      flags, noName, 1, 10);
+  }
+
+  // A pattern's own element named `let` is reported at that `let` already.
+  const patterns = [
+    {
+      desc: "let as an array-pattern element in a for-of head",
+      source: "for (const [let] of [[1]]) {}\n",
+      message: "Expected destructuring pattern",
+      column: 13,
+    },
+    {
+      desc: "let as an object-pattern shorthand in a for-of head",
+      source: "for (const { let } of [{}]) {}\n",
+      message: "Object pattern shorthand requires an identifier binding",
+      column: 14,
+    },
+    {
+      desc: "let as an object-pattern target in a for-of head",
+      source: "for (const { a: let } of [{}]) {}\n",
+      message: "Expected destructuring pattern",
+      column: 17,
+    },
+    {
+      desc: "let as an array-pattern element in a for-in head",
+      source: "for (let [let] in {}) {}\n",
+      message: "Expected destructuring pattern",
+      column: 11,
+    },
+  ] as const;
+
+  for (const { desc, source, message, column } of patterns)
+    for (const { name, flags } of everyProfile)
+      assertRejected(source, `${desc} (${name})`, flags, message, 1, column);
+
+  // A name the grammar reserves only in some code keeps its own error.
+  for (const { name, flags } of strictProfiles)
+    assertRejected("for (let yield of []) {}\n", `a for-of binding named yield (${name})`, flags,
+      "Unexpected reserved word 'yield'", 1, 10);
+
+  // Heads that are no for-in or for-of head stay the for(init; test; update)
+  // loops they were: without the option the loop form is the error, at `for`,
+  // and with it the head's own. Nothing follows the token that is no name but
+  // `=`, `;`, `,` or `)`; a `using` that is not on the line of its `let`, is
+  // written with an escape or is another name starts an expression; and after
+  // the name `using` only `let` is looked for, since any other token may go on
+  // with an expression (`for (using in of)` reads the properties of `of`).
+  const stillTraditional = [
+    {
+      desc: "a counter named let",
+      source: "for (let let = 0; false; ) {}\n",
+      message: noNameInInit,
+      line: 1,
+      column: 10,
+    },
+    {
+      desc: "a const counter named let",
+      source: "for (const let = 0; false; ) {}\n",
+      message: noNameInInit,
+      line: 1,
+      column: 12,
+    },
+    {
+      desc: "a declaration named let before the first semicolon",
+      source: "for (let let; false; ) {}\n",
+      message: noNameInInit,
+      line: 1,
+      column: 10,
+    },
+    {
+      desc: "a declaration named let alone in the head",
+      source: "for (let let) {}\n",
+      message: noNameInInit,
+      line: 1,
+      column: 10,
+    },
+    {
+      desc: "a declaration list that starts with let before of",
+      source: "for (let let, x of []) {}\n",
+      message: noNameInInit,
+      line: 1,
+      column: 10,
+    },
+    {
+      desc: "a using declaration named let before the first semicolon",
+      source: "for (using let; false; ) {}\n",
+      message: noSemicolon,
+      line: 1,
+      column: 12,
+    },
+    {
+      desc: "let on the line after using",
+      source: "for (using\n  let of []) {}\n",
+      message: noSemicolon,
+      line: 2,
+      column: 3,
+    },
+    {
+      desc: "let on the line after await using",
+      source: inAsync("for (await using\n    let of []) {}"),
+      message: noSemicolon,
+      line: 3,
+      column: 5,
+      forColumn: 3,
+    },
+    {
+      desc: "using let on the line after await",
+      source: inAsync("for (await\n    using let of []) {}"),
+      message: noSemicolon,
+      line: 3,
+      column: 11,
+      forColumn: 3,
+    },
+    {
+      desc: "let after using written with an escape",
+      source: "for (\\u0075sing let of []) {}\n",
+      message: noSemicolon,
+      line: 1,
+      column: 17,
+    },
+    {
+      desc: "let after a name other than using",
+      source: "for (a let of []) {}\n",
+      message: noSemicolon,
+      line: 1,
+      column: 8,
+    },
+    {
+      desc: "using let after a name other than await",
+      source: "for (a using let of []) {}\n",
+      message: noSemicolon,
+      line: 1,
+      column: 8,
+    },
+    {
+      desc: "a reserved word after using",
+      source: "for (using enum of []) {}\n",
+      message: noSemicolon,
+      line: 1,
+      column: 12,
+    },
+    {
+      desc: "a reserved word after await using",
+      source: inAsync("for (await using enum of []) {}"),
+      message: noSemicolon,
+      line: 2,
+      column: 20,
+      forColumn: 3,
+    },
+    {
+      desc: "an await using declaration named let before the first semicolon",
+      source: inAsync("for (await using let; false; ) {}"),
+      message: noSemicolon,
+      line: 2,
+      column: 20,
+      forColumn: 3,
+    },
+  ] as const;
+
+  for (const testCase of stillTraditional) {
+    const { desc, source, message, line, column } = testCase;
+    const forLine = "forColumn" in testCase ? 2 : 1;
+    const forColumn = "forColumn" in testCase ? testCase.forColumn : 1;
+    for (const asi of [[], ["--compat-asi"]]) {
+      const suffix = asi.length ? " (ASI)" : "";
+      assertRejected(source, `${desc}${suffix}`, asi, traditionalDisabled, forLine, forColumn);
+      assertRejected(source, `${desc} (traditional loops)${suffix}`,
+        ["--compat-traditional-for-loop", ...asi], message, line, column);
+    }
+  }
+
+  // Outside a for head `await using let` before `of` starts no declaration.
+  assertRejected(inAsync("await using let of [];"), "await using let of as a statement", [],
+    'Expected ";" between expressions', 2, 15);
+
+  // The token after the one that is no name may not scan at all. Looking at
+  // it never reports that: the head is the for(init; test; update) loop it
+  // was, and warning recovery, which reads on, reports the token where it
+  // starts.
+  const unscannable = [
+    {
+      desc: "an unterminated string after a binding named let",
+      source: "for (let let \"abc\n",
+      message: "String literals cannot contain unescaped line terminators",
+      column: 18,
+    },
+    {
+      desc: "a character that starts no token after a binding named let",
+      source: "for (let let #) {}\n",
+      message: "Unexpected character: #",
+      column: 14,
+    },
+  ] as const;
+
+  for (const { desc, source, message, column } of unscannable) {
+    assertRejected(source, desc, [], traditionalDisabled, 1, 1);
+    assertRejected(source, `${desc} (traditional loops)`, ["--compat-traditional-for-loop"], noNameInInit, 1, 10);
+    assertRejected(source, `${desc} (warning recovery)`, ["--warning-unsupported-features"], message, 1, column);
+  }
+
+  // A look at the token after the one that is no name is given back when the
+  // head is no for-in or for-of head: warning recovery then skips the loop
+  // reading the `/` after `(` as the start of a regular expression, whose `)`
+  // closes nothing.
+  {
+    const source = 'for (const (/)/.source); false; ) {}\nconsole.log("after");\n';
+    const { exitCode, json } = runLoaderJson(source, ["--warning-unsupported-features"]);
+    if (exitCode !== 0 || json.ok !== true || normalizeLineEndings(json.output) !== "after\n")
+      throw new Error(
+        `a regular expression after a token that is no binding (warning recovery) should skip the loop and print "after", got exit=${exitCode} json=${JSON.stringify({ ok: json.ok, output: json.output, error: json.error })}`,
+      );
+  }
+}
+
+// -- Invalid private member destructuring targets (#2697) ------------------------
+
+console.log("Invalid private member destructuring targets...");
+{
+  const rejected = [
+    {
+      desc: "optional chain private member with default in array destructuring",
+      source: "class C {\n  #x = 0;\n  m() {\n    [this?.#x = 1] = [];\n  }\n}\n",
+      messageIncludes: "Invalid assignment target",
+      line: 4,
+    },
+    {
+      desc: "optional chain private member with default in object destructuring",
+      source: "class C {\n  #x = 0;\n  m() {\n    ({ a: this?.#x = 1 } = {});\n  }\n}\n",
+      messageIncludes: "Invalid assignment target",
+      line: 4,
+    },
+    {
+      desc: "chained optional private member with default in array destructuring",
+      source: "class C {\n  #x = 0;\n  m(a) {\n    [a?.b.#x = 1] = [];\n  }\n}\n",
+      messageIncludes: "Invalid assignment target",
+      line: 4,
+    },
+    {
+      desc: "optional chain bare private member in array destructuring",
+      source: "class C {\n  #x = 0;\n  m() {\n    [this?.#x] = [1];\n  }\n}\n",
+      messageIncludes: "Invalid destructuring target",
+      line: 4,
+    },
+    {
+      desc: "optional chain bare private member in object destructuring",
+      source: "class C {\n  #x = 0;\n  m() {\n    ({ a: this?.#x } = { a: 1 });\n  }\n}\n",
+      messageIncludes: "Invalid destructuring target",
+      line: 4,
+    },
+    {
+      desc: "parenthesized private member assignment expression in array destructuring",
+      source: "class C {\n  #x = 0;\n  m() {\n    [(this.#x = 1)] = [];\n  }\n}\n",
+      messageIncludes: "Parenthesized destructuring target",
+      line: 4,
+    },
+    {
+      desc: "parenthesized private member assignment expression in object destructuring",
+      source: "class C {\n  #x = 0;\n  m() {\n    ({ a: (this.#x = 1) } = {});\n  }\n}\n",
+      messageIncludes: "Parenthesized destructuring target",
+      line: 4,
+    },
+    {
+      desc: "undeclared private member with default in array destructuring",
+      source: "class C {\n  #x = 0;\n  m() {\n    [this.#y = 1] = [];\n  }\n}\n",
+      messageIncludes: "Private field '#y' must be declared in an enclosing class",
+      line: 4,
+    },
+    {
+      desc: "parenthesized optional chain private member with default in array destructuring",
+      source: "class C {\n  #x = 0;\n  m() {\n    [(this?.#x) = 1] = [];\n  }\n}\n",
+      messageIncludes: "Invalid assignment target",
+      line: 4,
+    },
+    {
+      desc: "compound assignment to a private member in array destructuring",
+      source: "class C {\n  #x = 0;\n  m() {\n    [this.#x += 1] = [];\n  }\n}\n",
+      messageIncludes: "Invalid destructuring target",
+      line: 4,
+    },
+  ] as const;
+
+  for (const { desc, source, messageIncludes, line } of rejected)
+    assertSyntaxError(source, desc, [], { messageIncludes, line });
+
+  // Rest elements/properties with a member default are rejected by the
+  // compiler's early-error check (which emits a SyntaxError without a source
+  // position), matching public member rest targets such as [...o.x = 1] = [].
+  const compilerRejected = [
+    {
+      desc: "array rest element with private member default",
+      source: "class C {\n  #x = 0;\n  m() {\n    [...this.#x = 1] = [];\n  }\n}\n",
+      messageIncludes: "Rest element may not have a default initializer",
+    },
+    {
+      desc: "object rest property with private member default",
+      source: "class C {\n  #x = 0;\n  m() {\n    ({ ...this.#x = 1 } = {});\n  }\n}\n",
+      messageIncludes: "`...` must be followed by an assignable reference in assignment contexts",
+    },
+  ] as const;
+
+  for (const { desc, source, messageIncludes } of compilerRejected) {
+    const { exitCode, json } = runLoaderJson(source);
+    if (exitCode !== 1 || json.ok !== false || json.error?.type !== "SyntaxError")
+      throw new Error(`${desc} should fail with SyntaxError, got exit=${exitCode} error=${JSON.stringify(json.error)}`);
+    if (!String(json.error.message).includes(messageIncludes))
+      throw new Error(`${desc} should mention ${JSON.stringify(messageIncludes)}, got ${JSON.stringify(json.error.message)}`);
+  }
+}
+
 // -- Nesting limit (#1500, #1501) ------------------------------------------------
 //
 // The parser, the bytecode compiler and the RegExp compiler are recursive
@@ -1760,6 +6454,56 @@ console.log("Nesting limit...");
       messageIncludes: desc.startsWith("an addition") || desc.startsWith("a call") ? HEIGHT : NESTING,
       line: desc === "calls" || desc === "a call chain" ? 2 : 1,
     });
+
+  // Nested arrow parameter groups (#2872): the arrow probe at each "(" steps
+  // over a nested group it has already read, so these are refused after one
+  // pass over the source instead of one pass per level. The columns are the
+  // ones the parser reported before that change, which must not move. The
+  // timeout only stops a hang; the cost is checked by verifyArrowProbeBound in
+  // test-cli-profiling.ts, which counts probe tokens instead of timing a run.
+  const arrowShapes: Array<[string, string, string, string, number, string]> = [
+    ["arrow defaults", "(a = ", "1", ") => 1", 5126, NESTING],
+    ["second-parameter defaults", "((a, b = ", "1", ") => 1)", 4611, NESTING],
+    ["object pattern defaults", "({a = ", "1", "}) => 1", 3078, NESTING],
+    ["array pattern defaults", "([a = ", "1", "]) => 1", 3078, NESTING],
+    ["parenthesized object values", "({a: (", "1", ")})", 2057, NESTING],
+    ["parenthesized arrays", "([", "1", "])", 1034, NESTING],
+    ["async arrow defaults", "async (a = ", "1", ") => 1", 11264, NESTING],
+    ["arrow defaults in object patterns", "(a = ({b = ", "1", "}) => 1) => 1", 3762, NESTING],
+  ];
+  for (const [desc, open, inner, close, column, message] of arrowShapes)
+    assertSyntaxError(`const f = ${open.repeat(deep)}${inner}${close.repeat(deep)};\n`,
+      `${desc} nested ${deep} deep`, [], { messageIncludes: message, line: 1, column, timeout: 60_000 });
+
+  // A malformed group deep inside nested defaults: the probe's verdict at each
+  // enclosing "(" and the parser's error position stay what they were.
+  const malformed: Array<[string, string, string, string, number, string]> = [
+    ["a mismatched bracket in nested defaults", "(a = ", "[1)", ") => 1", 1013, "Expected \"]\" after array elements"],
+    ["a mismatched brace in nested patterns", "({a = ", "(1}", "}) => 1", 1213, "Expected \")\" after expression"],
+    ["a regular expression before a mismatched bracket", "(a = ", "/)/ + [1)", ") => 1", 1019, "Expected \"]\" after array elements"],
+  ];
+  for (const [desc, open, inner, close, column, message] of malformed)
+    assertSyntaxError(`const f = ${open.repeat(200)}${inner}${close.repeat(200)};\n`,
+      `${desc} 200 deep`, [], { messageIncludes: message, line: 1, column });
+
+  // The outer probe records "[x, y]" as a group. After the stray "]" the
+  // inner default's skip has one bracket too many closed, so the "[" brings it
+  // back to none open and the skip stops at the "," inside: the inner "(" is
+  // no arrow's parameter list, and the parser reports the ":" where a
+  // parenthesized expression needs ")". Stepping over the recorded group would
+  // pass that ",", reach "=>" and read the inner "(" as an arrow.
+  assertSyntaxError("const f = (a = (b: T = ] [x, y] [) => 1) => 1;\n",
+    "a stray bracket before a recorded group in a nested default", [],
+    { messageIncludes: "Expected \")\" after expression", line: 1, column: 18 });
+
+  // Inside the outer default the ")" after "[" closes a bracket of another
+  // kind, so the "(" before "c" is never recorded as a group: recorded, the
+  // inner probe would step from it to the ")" before "=>" and read "(c: T"
+  // as an arrow's parameters, and the parser would report the "[" group's
+  // ")" instead of the ":".
+  assertSyntaxError("const f = (b = (c: T = ([) )) => 1;\n",
+    "a mismatched bracket inside a group in a nested default", [],
+    { messageIncludes: "Expected \")\" after expression", line: 1, column: 18 });
 
   // Below the limits the same shapes run: nested arrays, and a chain of
   // 2,000 method calls, the shape of the Unicode tables in Babel's bundle.
@@ -1826,16 +6570,21 @@ console.log("Nesting limit...");
   // differs by build and platform; with a few re-entries of room the checked
   // passes can accept a chain that an unchecked one then runs off the end of
   // the stack. Whatever the room, the chain either evaluates or is the
-  // native-stack SyntaxError, never a crash.
+  // native-stack SyntaxError, never a crash. One function measures the depth
+  // and then descends: compiled code's native frame differs from one function
+  // to another (ADR 0276 keeps the JIT on under --max-stack), so a depth
+  // measured with another function can be out by more than the levels of
+  // room. It measures twice, the second time as the descent runs it (compiled
+  // once it is hot).
   const aboveBottom = (levels: number, expression: string): string =>
-    "let maxDepth = 0;\n" +
-    "const measure = (d) => { maxDepth = d; try { return [d + 1].map(measure)[0]; } catch (e) { return 0; } };\n" +
-    "measure(1);\n" +
-    `const target = maxDepth - ${levels};\n` +
-    "let result = \"none\";\n" +
-    "const down = (d) => { if (d >= target) { " +
+    "let maxDepth = 0;\nlet target = 0;\nlet result = \"none\";\n" +
+    "const walk = (d) => { if (target === 0) { maxDepth = d; try { return [d + 1].map(walk)[0]; } catch (e) { return 0; } } " +
+    "if (d >= target) { " +
     `try { result = String(${expression}); } catch (inner) { result = inner.constructor.name + ": " + inner.message; } ` +
-    "return 0; } return [d + 1].map(down)[0]; };\ndown(1);\nconsole.log(result);\n";
+    "return 0; } return [d + 1].map(walk)[0]; };\n" +
+    "walk(1);\nwalk(1);\n" +
+    `target = maxDepth - ${levels};\n` +
+    "walk(1);\nconsole.log(result);\n";
   for (const [desc, expression, args] of lowStackCases.slice(2)) {
     for (const levels of [2, 4, 16]) {
       const res = runLoaderJson(aboveBottom(levels, expression), [...LOW_STACK_ARGS, ...args], { timeout: 60000 });
@@ -1869,6 +6618,3103 @@ console.log("Nesting limit...");
     const printed = normalizeLineEndings(res.json.output);
     if (res.exitCode !== 0 || printed !== `${matched}\nRangeError: Maximum call stack size exceeded\n`)
       throw new Error(`${desc} with nested lookarounds should match on a shallow stack and throw a RangeError on a nearly exhausted native stack, got exit ${res.exitCode} ${JSON.stringify(printed)} ${JSON.stringify(res.json.error)}`);
+  }
+}
+
+// -- Object literal modifiers before spread (#2713) -----------------------------
+
+console.log("Object literal modifiers before spread...");
+{
+  const rejected = [
+    {
+      desc: "async before object spread",
+      source: "const o = { a: 1 };\nconst x = ({async ...o});\n",
+      messageIncludes: "Expected property name",
+      line: 2,
+      column: 19,
+    },
+    {
+      desc: "generator star before object spread",
+      source: "const o = { a: 1 };\nconst x = ({*...o});\n",
+      messageIncludes: "Expected property name",
+      line: 2,
+      column: 14,
+    },
+    {
+      desc: "async generator before object spread",
+      source: "const o = { a: 1 };\nconst x = ({async *...o});\n",
+      messageIncludes: "Expected property name",
+      line: 2,
+      column: 20,
+    },
+    {
+      desc: "async before second-member object spread",
+      source: "const o = { b: 2 };\nconst x = ({a: 1, async ...o});\n",
+      messageIncludes: "Expected property name",
+      line: 2,
+      column: 25,
+    },
+    {
+      desc: "generator star before second-member object spread",
+      source: "const o = { b: 2 };\nconst x = ({a: 1, *...o});\n",
+      messageIncludes: "Expected property name",
+      line: 2,
+      column: 20,
+    },
+    {
+      desc: "async generator before second-member object spread",
+      source: "const o = { b: 2 };\nconst x = ({a: 1, async *...o});\n",
+      messageIncludes: "Expected property name",
+      line: 2,
+      column: 26,
+    },
+    {
+      desc: "generator star followed by line break before object spread",
+      source: "const o = { a: 1 };\nconst x = ({*\n...o});\n",
+      messageIncludes: "Expected property name",
+      line: 3,
+      column: 1,
+    },
+    {
+      desc: "async generator star followed by line break before object spread",
+      source: "const o = { a: 1 };\nconst x = ({async *\n...o});\n",
+      messageIncludes: "Expected property name",
+      line: 3,
+      column: 1,
+    },
+    {
+      desc: "async before rest in destructuring assignment cover grammar",
+      source: "const o = { a: 1 };\nlet r;\n({async ...r} = o);\n",
+      messageIncludes: "Expected property name",
+      line: 3,
+      column: 9,
+    },
+    {
+      desc: "generator star before rest in destructuring assignment cover grammar",
+      source: "const o = { a: 1 };\nlet r;\n({*...r} = o);\n",
+      messageIncludes: "Expected property name",
+      line: 3,
+      column: 4,
+    },
+    {
+      desc: "async generator before rest in destructuring assignment cover grammar",
+      source: "const o = { a: 1 };\nlet r;\n({async *...r} = o);\n",
+      messageIncludes: "Expected property name",
+      line: 3,
+      column: 10,
+    },
+    // Guards: neighbouring rejected forms keep their existing diagnostics.
+    {
+      desc: "get before object spread",
+      source: "const o = { a: 1 };\nconst x = ({get ...o});\n",
+      messageIncludes: "Expected property name",
+      line: 2,
+      column: 17,
+    },
+    {
+      desc: "set before object spread",
+      source: "const o = { a: 1 };\nconst x = ({set ...o});\n",
+      messageIncludes: "Expected property name",
+      line: 2,
+      column: 17,
+    },
+    {
+      desc: "static before object spread",
+      source: "const o = { a: 1 };\nconst x = ({static ...o});\n",
+      messageIncludes: 'Expected "}" after object properties',
+      line: 2,
+      column: 20,
+    },
+    {
+      desc: "class body async before spread",
+      source: "class C { async ...o }\n",
+      messageIncludes: "Expected method or property name",
+      line: 1,
+      column: 17,
+    },
+    {
+      desc: "class body generator star before spread",
+      source: "class C { *...o }\n",
+      messageIncludes: "Expected method or property name",
+      line: 1,
+      column: 12,
+    },
+    {
+      desc: "class body async generator before spread",
+      source: "class C { async *...o }\n",
+      messageIncludes: "Expected method or property name",
+      line: 1,
+      column: 18,
+    },
+    {
+      desc: "class body plain spread",
+      source: "class C { ...o }\n",
+      messageIncludes: "Expected method or property name",
+      line: 1,
+      column: 11,
+    },
+    {
+      desc: "class body get before spread",
+      source: "class C { get ...o }\n",
+      messageIncludes: 'Expected property name after "get"',
+      line: 1,
+      column: 15,
+    },
+    {
+      desc: "class body static before spread",
+      source: "class C { static ...o }\n",
+      messageIncludes: "Expected method or property name",
+      line: 1,
+      column: 18,
+    },
+  ] as const;
+
+  for (const { desc, source, messageIncludes, line, column } of rejected)
+    assertSyntaxError(source, desc, [], { messageIncludes, line, column });
+
+  for (const flags of [[], ["--compat-asi"]])
+    assertSyntaxError(
+      "const async = 1;\nconst o = { a: 1 };\nconst x = ({async\n...o});\n",
+      `async followed by line break before object spread${flags.length ? " (ASI)" : ""}`,
+      flags,
+      {
+        messageIncludes: 'Expected "}" after object properties',
+        line: 4,
+        column: 1,
+      },
+    );
+}
+
+// -- Comma after rest element in binding patterns (#2714) ---------------------
+
+console.log("Comma after rest element in binding patterns...");
+{
+  const ARRAY_REST_MSG = "Rest element must be the last element";
+  const OBJECT_REST_MSG = "Rest property must be the last property";
+
+  const rejected: ReadonlyArray<{
+    desc: string;
+    source: string;
+    args?: readonly string[];
+    messageIncludes: string;
+    line: number;
+    column: number;
+  }> = [
+    // Array binding patterns across every binding-pattern reader
+    {
+      desc: "const array binding pattern with trailing comma after rest",
+      source: "const [...r,] = [1, 2];\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 8,
+    },
+    {
+      desc: "const array binding pattern with element then rest and trailing comma",
+      source: "const [a, ...r,] = [1, 2];\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 11,
+    },
+    {
+      desc: "let array binding pattern with trailing comma after rest",
+      source: "let [...r,] = [1, 2];\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 6,
+    },
+    {
+      desc: "var array binding pattern with trailing comma after rest",
+      source: "var [...r,] = [1, 2];\n",
+      args: ["--compat-var"],
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 6,
+    },
+    {
+      desc: "arrow parameter array binding pattern with trailing comma after rest",
+      source: "const f = ([...r,]) => r;\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 13,
+    },
+    {
+      desc: "async arrow parameter array binding pattern with trailing comma after rest",
+      source: "const f = async ([...r,]) => r;\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 19,
+    },
+    {
+      desc: "arrow parameter array binding pattern with default and trailing comma after rest",
+      source: "const f = ([...r,] = []) => r;\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 13,
+    },
+    {
+      desc: "rest parameter containing array binding pattern with trailing comma after rest",
+      source: "const f = (...[...r,]) => r;\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 16,
+    },
+    {
+      desc: "function parameter array binding pattern with trailing comma after rest",
+      source: "function f([...r,]) { return r; }\n",
+      args: ["--compat-function"],
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 13,
+    },
+    {
+      desc: "object method parameter array binding pattern with trailing comma after rest",
+      source: "const o = { m([...r,]) { return r; } };\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 16,
+    },
+    {
+      desc: "setter parameter array binding pattern with trailing comma after rest",
+      source: "const o = { set x([...r,]) {} };\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 20,
+    },
+    {
+      desc: "class constructor parameter array binding pattern with trailing comma after rest",
+      source: "class C { constructor([...r,]) {} }\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 24,
+    },
+    {
+      desc: "for-of array binding pattern with trailing comma after rest",
+      source: "for (const [...r,] of [[1]]) {}\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 13,
+    },
+    {
+      desc: "traditional for-init array binding pattern with trailing comma after rest",
+      source: "for (const [...r,] = [1]; false;) {}\n",
+      args: ["--compat-traditional-for-loop"],
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 13,
+    },
+    {
+      desc: "for-in array binding pattern with trailing comma after rest",
+      source: "for (const [...r,] in { a: 1 }) {}\n",
+      args: ["--compat-for-in-loop"],
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 13,
+    },
+    {
+      desc: "for-await-of array binding pattern with trailing comma after rest",
+      source: "for await (const [...r,] of [[1]]) {}\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 19,
+    },
+    {
+      desc: "catch array binding pattern with trailing comma after rest",
+      source: "try { throw [1]; } catch ([...r,]) {}\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 28,
+    },
+    {
+      desc: "nested array binding pattern with trailing comma after rest",
+      source: "const [[...r,]] = [[1]];\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 9,
+    },
+    {
+      desc: "nested array rest inside array rest with trailing comma",
+      source: "const [...[...r,]] = [[1]];\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 12,
+    },
+    {
+      desc: "nested array binding pattern with default and trailing comma after rest",
+      source: "const { a: [...r,] = [] } = {};\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 13,
+    },
+    {
+      desc: "array binding pattern with element after rest reports positioned parser error",
+      source: "const [...r, a] = [1, 2];\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 8,
+    },
+    {
+      desc: "array binding pattern with elision after rest reports positioned parser error",
+      source: "const [...r, ,] = [1, 2];\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 8,
+    },
+    {
+      desc: "multiline array binding pattern with trailing comma after rest",
+      source: "const [\n  ...r,\n] = [1, 2];\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 2,
+      column: 3,
+    },
+
+    // Object binding patterns across every binding-pattern reader
+    {
+      desc: "const object binding pattern with trailing comma after rest",
+      source: "const {...r,} = { a: 1 };\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 8,
+    },
+    {
+      desc: "const object binding pattern with property then rest and trailing comma",
+      source: "const { a, ...r, } = { a: 1, b: 2 };\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 12,
+    },
+    {
+      desc: "let object binding pattern with trailing comma after rest",
+      source: "let {...r,} = { a: 1 };\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 6,
+    },
+    {
+      desc: "var object binding pattern with trailing comma after rest",
+      source: "var {...r,} = { a: 1 };\n",
+      args: ["--compat-var"],
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 6,
+    },
+    {
+      desc: "arrow parameter object binding pattern with trailing comma after rest",
+      source: "const f = ({...r,}) => r;\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 13,
+    },
+    {
+      desc: "async arrow parameter object binding pattern with trailing comma after rest",
+      source: "const f = async ({...r,}) => r;\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 19,
+    },
+    {
+      desc: "arrow parameter object binding pattern with default and trailing comma after rest",
+      source: "const f = ({...r,} = {}) => r;\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 13,
+    },
+    {
+      desc: "object method parameter object binding pattern with trailing comma after rest",
+      source: "const o = { m({...r,}) { return r; } };\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 16,
+    },
+    {
+      desc: "setter parameter object binding pattern with trailing comma after rest",
+      source: "const o = { set x({...r,}) {} };\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 20,
+    },
+    {
+      desc: "class constructor parameter object binding pattern with trailing comma after rest",
+      source: "class C { constructor({...r,}) {} }\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 24,
+    },
+    {
+      desc: "for-of object binding pattern with trailing comma after rest",
+      source: "for (const {...r,} of [{ a: 1 }]) {}\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 13,
+    },
+    {
+      desc: "for-in object binding pattern with trailing comma after rest",
+      source: "for (const {...r,} in { a: 1 }) {}\n",
+      args: ["--compat-for-in-loop"],
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 13,
+    },
+    {
+      desc: "for-await-of object binding pattern with trailing comma after rest",
+      source: "for await (const {...r,} of [{ a: 1 }]) {}\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 19,
+    },
+    {
+      desc: "catch object binding pattern with trailing comma after rest",
+      source: "try { throw { a: 1 }; } catch ({...r,}) {}\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 33,
+    },
+    {
+      desc: "rest parameter containing object binding pattern with trailing comma after rest",
+      source: "const f = (...{...r,}) => r;\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 16,
+    },
+    {
+      desc: "function parameter object binding pattern with trailing comma after rest",
+      source: "function f({...r,}) { return r; }\n",
+      args: ["--compat-function"],
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 13,
+    },
+    {
+      desc: "traditional for-init object binding pattern with trailing comma after rest",
+      source: "for (const {...r,} = { a: 1 }; false;) {}\n",
+      args: ["--compat-traditional-for-loop"],
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 13,
+    },
+    {
+      desc: "nested object binding pattern with trailing comma after rest",
+      source: "const { a: { ...r, } } = { a: { x: 1 } };\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 14,
+    },
+    {
+      desc: "object binding pattern nested inside array binding pattern with trailing comma after rest",
+      source: "const [{ ...r, }] = [{ x: 1 }];\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 10,
+    },
+    {
+      desc: "object binding pattern with property after rest reports positioned parser error",
+      source: "const {...r, a} = { a: 1 };\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 8,
+    },
+    {
+      desc: "multiline object binding pattern with trailing comma after rest",
+      source: "const {\n  ...r,\n} = { a: 1 };\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 2,
+      column: 3,
+    },
+
+    // Existing guards that must keep their exact messages and positions
+    {
+      desc: "array assignment pattern with trailing comma after rest",
+      source: "let r; [...r,] = [1, 2];\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 9,
+    },
+    {
+      desc: "object assignment pattern with trailing comma after rest",
+      source: "let r; ({...r,} = { a: 1 });\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 10,
+    },
+    {
+      desc: "arrow rest parameter with trailing comma keeps parameter-list error",
+      source: "const f = (...r,) => r;\n",
+      messageIncludes: 'Expected ")" after parameters',
+      line: 1,
+      column: 16,
+    },
+  ];
+
+  for (const { desc, source, args, messageIncludes, line, column } of rejected)
+    assertSyntaxError(source, desc, [...(args ?? [])], {
+      messageIncludes,
+      line,
+      column,
+    });
+
+  // The suggestion under the error names the fix, in a binding pattern and in
+  // an assignment pattern alike. A rest element with an initializer and a rest
+  // property whose target is a pattern are other mistakes under the same
+  // message and keep the general hint.
+  const REST_HINT = "Suggestion: Nothing may follow a rest element or rest property: remove what comes after it";
+  const TARGET_HINT = "Suggestion: Destructuring targets must be variables or properties, not expressions";
+  for (const [source, hint] of [
+    ["const [...r,] = [1];", REST_HINT],
+    ["const [...r, a] = [1];", REST_HINT],
+    ["const {...r,} = { a: 1 };", REST_HINT],
+    ["let r; [...r,] = [1];", REST_HINT],
+    ["let r; ({...r,} = { a: 1 });", REST_HINT],
+    ["let r; [...r = 1] = [1];", TARGET_HINT],
+    ["let a; ({...[a]} = { a: 1 });", TARGET_HINT],
+  ] as const) {
+    const shown = await $`printf '%s\n' ${source} | ${RUNNER} - 2>&1`.nothrow().quiet();
+    if (shown.exitCode === 0 || !shown.text().includes(hint))
+      throw new Error(`${JSON.stringify(source)} should show "${hint}", got ${shown.text()}`);
+  }
+
+  // TypeScript sources with type annotations on the pattern
+  const tsRejected: ReadonlyArray<{
+    desc: string;
+    source: string;
+    messageIncludes: string;
+    line: number;
+    column: number;
+  }> = [
+    {
+      desc: "typed const array binding pattern with trailing comma after rest",
+      source: "const [...r,]: number[] = [1, 2];\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 8,
+    },
+    {
+      desc: "typed const object binding pattern with trailing comma after rest",
+      source: "const {...r,}: { a: number } = { a: 1 };\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 8,
+    },
+    {
+      desc: "typed arrow array binding pattern with trailing comma after rest",
+      source: "const f = ([...r,]: number[]) => r;\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 13,
+    },
+    {
+      desc: "typed arrow object binding pattern with trailing comma after rest",
+      source: "const f = ({...r,}: { a: number }) => r;\n",
+      messageIncludes: OBJECT_REST_MSG,
+      line: 1,
+      column: 13,
+    },
+    {
+      desc: "generic arrow array binding pattern with trailing comma after rest",
+      source: "const f = <T>([...r,]: T[]) => r;\n",
+      messageIncludes: ARRAY_REST_MSG,
+      line: 1,
+      column: 16,
+    },
+  ];
+
+  const tmp = mkdtemp("goccia-binding-rest-comma-");
+  try {
+    for (const { desc, source, messageIncludes, line, column } of tsRejected) {
+      const path = join(tmp, "case.ts");
+      writeFileSync(path, source);
+      assertSyntaxError("", desc, [path], { messageIncludes, line, column });
+    }
+  } finally {
+    clean(tmp);
+  }
+}
+
+// -- Strict mode rejects eval and arguments as BindingIdentifiers ---------------
+
+console.log("Strict mode rejects eval and arguments as BindingIdentifiers...");
+{
+  const MSG = "Unexpected eval or arguments in strict mode";
+  const cases: ReadonlyArray<readonly [string, string, number, readonly string[]]> = [
+    // Lexical declarations
+    ["const eval = 1;\n", "const eval", 7, []],
+    ["let eval;\n", "let eval", 5, []],
+    ["let arguments = 1;\n", "let arguments", 5, []],
+    ["const \\u0065val = 1;\n", "escaped eval lexical binding", 7, []],
+    ["{ using eval = { [Symbol.dispose]() {} }; }\n", "using eval", 9, []],
+    ["const f = async () => { await using arguments = { [Symbol.asyncDispose]() {} }; };\n", "await using arguments", 37, []],
+
+    // var declarations
+    ["var eval = 1;\n", "var eval", 5, ["--compat-var"]],
+    ["var { arguments } = { arguments: 1 };\n", "var object pattern arguments", 7, ["--compat-var"]],
+
+    // function declarations and expressions
+    ["function eval() {}\n", "function declaration eval", 10, ["--compat-function"]],
+    ["const f = function eval() {};\n", "function expression eval", 20, ["--compat-function"]],
+    ["function* arguments() {}\n", "generator declaration arguments", 11, ["--compat-function"]],
+    ["const f = function* arguments() {};\n", "generator expression arguments", 21, ["--compat-function"]],
+    ["async function eval() {}\n", "async function declaration eval", 16, ["--compat-function"]],
+    ["const f = async function eval() {};\n", "async function expression eval", 26, ["--compat-function"]],
+    ["const f = async function* arguments() {};\n", "async generator expression arguments", 27, ["--compat-function"]],
+    ["function f(eval) {}\n", "function declaration parameter eval", 12, ["--compat-function"]],
+    ["const g = async (a, eval) => 1;\n", "async arrow second parameter eval", 21, []],
+    ["export class arguments {}\n", "exported class arguments", 14, ["--source-type=module"]],
+    ["export default class eval {}\n", "default-exported class eval", 22, ["--source-type=module"]],
+
+    // Class declarations and expressions
+    ["class eval {}\n", "class declaration eval", 7, []],
+    ["const a = class eval {};\n", "class expression eval", 17, []],
+    ["const d = (x) => x; @d class arguments {}\n", "decorated class declaration arguments", 30, []],
+
+    // Destructuring binding patterns
+    ["const [eval] = [1];\n", "array pattern eval", 8, []],
+    ["const [a, eval = 2] = [1];\n", "array pattern default eval", 11, []],
+    ["const [...eval] = [1];\n", "array rest pattern eval", 11, []],
+    ["const [...arguments] = [1];\n", "array rest pattern arguments", 11, []],
+    ["const [[...eval]] = [[1]];\n", "nested array rest pattern eval", 12, []],
+    ["const { eval } = { eval: 1 };\n", "object shorthand pattern eval", 9, []],
+    ["const { a: eval } = { a: 1 };\n", "object renamed pattern eval", 12, []],
+    ["const { ...eval } = { a: 1 };\n", "object rest pattern eval", 12, []],
+    ["const { a: [...eval] } = { a: [1] };\n", "nested object array rest pattern eval", 16, []],
+
+    // Loop heads
+    ["for (const eval of [1]) {}\n", "for-of const eval", 12, []],
+    ["for (const [...eval] of [[1]]) {}\n", "for-of destructuring rest eval", 16, []],
+    ["for (using eval of []) {}\n", "for-of using eval", 12, []],
+    ["const f = async () => { for (await using arguments of []) {} };\n", "for-of await using arguments", 42, []],
+    ["const f = async () => { for await (const eval of []) {} };\n", "for-await-of const eval", 42, []],
+    ["for (const eval in { a: 1 }) {}\n", "for-in const eval", 12, ["--compat-for-in-loop"]],
+    ["for (let arguments = 0; arguments < 1; arguments++) {}\n", "for(;;) let arguments", 10, ["--compat-traditional-for-loop"]],
+    ["for (var x = 0, eval = 1; x < 1; x++) {}\n", "for(;;) var eval", 17, ["--compat-var", "--compat-traditional-for-loop"]],
+
+    // catch parameters
+    ["try { throw 1; } catch (eval) {}\n", "catch identifier eval", 25, []],
+    ["try { throw [1]; } catch ([...eval]) {}\n", "catch array rest eval", 31, []],
+    ["try {} catch ({ a: arguments }) {}\n", "catch object renamed arguments", 20, []],
+    ["try {} catch (e is const eval) {}\n", "catch match pattern eval", 26, []],
+
+    // Arrow, method, constructor, and setter parameters
+    ["const f = eval => 1;\n", "bare arrow param eval", 11, []],
+    ["const f = async arguments => 1;\n", "async bare arrow param arguments", 17, []],
+    ["const f = (eval) => 1;\n", "parenthesized arrow param eval", 12, []],
+    ["const f = (a, eval) => 1;\n", "second arrow param eval", 15, []],
+    ["const f = (eval = 1) => 1;\n", "default arrow param eval", 12, []],
+    ["const f = (...eval) => 1;\n", "rest arrow param eval", 15, []],
+    ["const f = async (...eval) => 1;\n", "async rest arrow param eval", 21, []],
+    ["const f = ([eval]) => 1;\n", "arrow array pattern param eval", 13, []],
+    ["const f = ([...eval]) => 1;\n", "arrow array rest pattern param eval", 16, []],
+    ["const f = (...[arguments]) => 1;\n", "arrow rest pattern param arguments", 16, []],
+    ["const f = ({ eval }) => 1;\n", "arrow object shorthand param eval", 14, []],
+    ["const f = ({ a: eval }) => 1;\n", "arrow object renamed param eval", 17, []],
+    ["const f = ({ ...eval }) => 1;\n", "arrow object rest param eval", 17, []],
+    ["class C { constructor(eval) {} }\n", "class constructor param eval", 23, []],
+    ["class C { m(...eval) {} }\n", "class method rest param eval", 16, []],
+    ["const o = { m([...arguments]) {} };\n", "object method pattern param arguments", 19, []],
+    ["const o = { *m(eval) {} };\n", "object generator method param eval", 16, []],
+    ["const o = { async m(arguments) {} };\n", "object async method param arguments", 21, []],
+    ["const o = { set x(eval) {} };\n", "object setter param eval", 19, []],
+
+    // Import bindings
+    ['import eval from "./dep.mjs";\n', "default import eval", 8, ["--source-type=module"]],
+    ['import * as eval from "./dep.mjs";\n', "namespace import eval", 13, ["--source-type=module"]],
+    ['import { eval } from "./dep.mjs";\n', "shorthand named import eval", 10, ["--source-type=module"]],
+    ['import { v as arguments } from "./dep.mjs";\n', "renamed import arguments", 15, ["--source-type=module"]],
+    ['import defer * as eval from "./dep.mjs";\n', "deferred namespace import eval", 19, ["--source-type=module"]],
+    ['import source arguments from "./dep.mjs";\n', "source phase import arguments", 15, ["--source-type=module"]],
+    ['import eval from "./dep.mjs";\n', "script import eval under compat-non-strict-mode", 8, ["--compat-non-strict-mode", "--source-type=script"]],
+
+    // Enum and pattern matching
+    ["enum eval { A = 1 }\n", "enum declaration eval", 6, []],
+    ["const r = match (1) { const eval: eval; };\n", "match binding pattern eval", 29, []],
+    ["const r = match (1) { 1 as arguments: arguments; };\n", "match as pattern arguments", 28, []],
+
+    // Strict contexts inside --compat-non-strict-mode: "use strict", class, module
+    ['"use strict"; const eval = 1;\n', "use strict top-level const eval", 21, ["--compat-non-strict-mode"]],
+    ['function eval() { "use strict"; }\n', "use strict function declaration name eval", 10, ["--compat-non-strict-mode", "--compat-function"]],
+    ['const f = function eval() { "use strict"; };\n', "use strict function expression name eval", 20, ["--compat-non-strict-mode", "--compat-function"]],
+    ['const f = async function eval() { "use strict"; };\n', "use strict async function expression name eval", 26, ["--compat-non-strict-mode", "--compat-function"]],
+    ['const f = function* arguments() { "use strict"; };\n', "use strict generator expression name arguments", 21, ["--compat-non-strict-mode", "--compat-function"]],
+    ['function f(a, eval) { "use strict"; }\n', "use strict function parameter eval", 15, ["--compat-non-strict-mode", "--compat-function"]],
+    ['const f = (a, eval) => { "use strict"; };\n', "use strict parenthesized arrow param eval", 15, ["--compat-non-strict-mode"]],
+    ['const f = eval => { "use strict"; };\n', "use strict bare arrow param eval", 11, ["--compat-non-strict-mode"]],
+    ['const f = async arguments => { "use strict"; };\n', "use strict async bare arrow param arguments", 17, ["--compat-non-strict-mode"]],
+    ['const o = { m(eval) { "use strict"; } };\n', "use strict object method param eval", 15, ["--compat-non-strict-mode"]],
+    ['const o = { set x(arguments) { "use strict"; } };\n', "use strict object setter param arguments", 19, ["--compat-non-strict-mode"]],
+    ["class eval {}\n", "class declaration eval under compat-non-strict-mode", 7, ["--compat-non-strict-mode"]],
+    ["var a = class arguments {};\n", "class expression arguments under compat-non-strict-mode", 15, ["--compat-non-strict-mode", "--compat-var"]],
+    ["class C { m(eval) {} }\n", "class method param eval under compat-non-strict-mode", 13, ["--compat-non-strict-mode"]],
+    ["class C { static { let eval = 1; } }\n", "class static block let eval under compat-non-strict-mode", 24, ["--compat-non-strict-mode"]],
+    ["class C extends ((eval) => 1) {}\n", "class extends arrow param eval under compat-non-strict-mode", 19, ["--compat-non-strict-mode"]],
+    ["const eval = 1;\n", "explicit module const eval under compat-non-strict-mode", 7, ["--compat-non-strict-mode", "--source-type=module"]],
+    ["const eval = 1; export {};\n", "detected module const eval under compat-non-strict-mode", 7, ["--compat-non-strict-mode"]],
+  ];
+  for (const [source, desc, column, args] of cases) {
+    assertSyntaxError(source, desc, [...args], {
+      messageIncludes: MSG,
+      line: 1,
+      column,
+    });
+  }
+
+  // In a .ts file: a generic arrow (where <T> is type syntax, not JSX), and an overload signature, whose parameter
+  // names are checked like its implementation's (as `function g(implements: number): void;` is, and as tsc does).
+  const tsRejected: { desc: string; source: string; flags: string[]; column: number }[] = [
+    { desc: "generic arrow eval param", source: "const f = <T>(eval: T) => eval;\n", flags: [], column: 15 },
+    {
+      desc: "overload signature eval param",
+      source: "function g(eval: number): void;\nfunction g(x) { return x; }\n",
+      flags: ["--compat-function"],
+      column: 12,
+    },
+  ];
+  const tsDir = mkdtemp("goccia-ts-eval-param-");
+  try {
+    for (const { desc, source, flags, column } of tsRejected) {
+      const tsFile = join(tsDir, "case.ts");
+      writeFileSync(tsFile, source);
+      assertSyntaxError("", desc, [...flags, tsFile], { messageIncludes: MSG, line: 1, column });
+    }
+  } finally {
+    clean(tsDir);
+  }
+}
+
+// -- Reject async / * before getters, setters, and non-method members (#2723) ---
+
+console.log("Modifier before getter, setter, or non-method member...");
+{
+  const METHOD_PAREN_MSG = 'Expected "(" after a method name';
+  const METHOD_PAREN_HINT = "Suggestion: Add '(' to start the method parameter list";
+
+  const rejected: ReadonlyArray<{
+    desc: string;
+    source: string;
+    args?: readonly string[];
+    messageIncludes: string;
+    line: number;
+    column: number;
+  }> = [
+    // Issue #2723 forms: object literals
+    {
+      desc: "object literal async before identifier getter",
+      source: "const a = { async get x() { return 1; } };\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 23,
+    },
+    {
+      desc: "object literal async before identifier setter",
+      source: "const b = { async set x(v) {} };\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 23,
+    },
+    {
+      desc: "object literal async before computed getter",
+      source: "const c = { async get [Symbol.iterator]() { return 1; } };\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 23,
+    },
+    {
+      desc: "object literal async before string getter",
+      source: 'const d = { async get "x"() { return 1; } };\n',
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 23,
+    },
+    {
+      desc: "object literal async before numeric getter",
+      source: "const e = { async get 1() { return 1; } };\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 23,
+    },
+    // Issue #2723 forms: class bodies
+    {
+      desc: "class async before getter",
+      source: "class A { async get x() { return 1; } }\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 21,
+    },
+    {
+      desc: "class async before setter",
+      source: "class B { async set x(v) {} }\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 21,
+    },
+    {
+      desc: "class static async before getter",
+      source: "class C { static async get x() { return 1; } }\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 28,
+    },
+    {
+      desc: "class async before private getter",
+      source: "class D { async get #x() { return 1; } }\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 21,
+    },
+    {
+      desc: "class generator star before getter",
+      source: "class E { *get x() { return 1; } }\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 16,
+    },
+    {
+      desc: "class static generator star before setter",
+      source: "class F { static *set x(v) {} }\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 23,
+    },
+    {
+      desc: "class async generator before getter",
+      source: "class G { async *get x() { return 1; } }\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 22,
+    },
+    // Additional object-literal and class-body combinations
+    {
+      desc: "object literal async before getter named get",
+      source: "const o = { async get get() { return 1; } };\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 23,
+    },
+    {
+      desc: "object literal async get followed by method on next line",
+      source: "const o = { async get\n  y() { return 2; } };\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 2,
+      column: 3,
+    },
+    {
+      desc: "class expression async before getter",
+      source: "const C = class { async get x() { return 1; } };\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 29,
+    },
+    {
+      desc: "class expression static async generator before computed setter",
+      source: 'const k = "k"; const C = class { static async *set [k](v) {} };\n',
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 52,
+    },
+    {
+      desc: "class static async before private setter",
+      source: "class C { static async set #x(v) {} }\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 28,
+    },
+    {
+      desc: "class generator star before string getter",
+      source: 'class C { *get "x"() { return 1; } }\n',
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 16,
+    },
+    {
+      desc: "class async generator before numeric setter",
+      source: "class C { async *set 1(v) {} }\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 22,
+    },
+    {
+      desc: "class generator star before private getter",
+      source: "class C { *get #x() { return 1; } }\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 16,
+    },
+    {
+      desc: "class async generator before private getter",
+      source: "class C { async *get #x() { return 1; } }\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 22,
+    },
+    {
+      desc: "class async before private method name followed by second identifier",
+      source: "class C { async #get x() { return 1; } }\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 22,
+    },
+    {
+      desc: "class generator star across line break before getter",
+      source: "class C {\n  *\n  get x() { return 1; }\n}\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 3,
+      column: 7,
+    },
+    {
+      desc: "class static generator star across line break before setter",
+      source: "class C {\n  static *\n  set x(v) {}\n}\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 3,
+      column: 7,
+    },
+    {
+      desc: "class async get followed by method on next line",
+      source: "class C {\n  async get\n  y() { return 2; }\n}\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 3,
+      column: 3,
+    },
+    {
+      desc: "class async get followed by method on next line under ASI",
+      source: "class C {\n  async get\n  y() { return 2; }\n}\n",
+      args: ["--compat-asi"],
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 3,
+      column: 3,
+    },
+    {
+      desc: "class async get followed by generator method on next line under ASI",
+      source: "class C {\n  async get\n  *x() {}\n}\n",
+      args: ["--compat-asi"],
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 3,
+      column: 3,
+    },
+    {
+      desc: "class async before field initializer",
+      source: "class C { async get = 1; }\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 21,
+    },
+    {
+      desc: "class async before field declaration",
+      source: "class C { async get; }\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 20,
+    },
+    {
+      desc: "class async before bare member name at closing brace",
+      source: "class C { async get }\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 21,
+    },
+    {
+      desc: "class generator star before field initializer",
+      source: "class C { *x = 1; }\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 14,
+    },
+    {
+      desc: "class async generator before field declaration",
+      source: "class C { async *x; }\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 19,
+    },
+    {
+      desc: "class async before identifier followed by method on next line under ASI",
+      source: "class C {\n  async x\n  y() {}\n}\n",
+      args: ["--compat-asi"],
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 3,
+      column: 3,
+    },
+
+    // Existing rejected guards that must keep their messages and positions
+    {
+      desc: "object literal generator star before getter",
+      source: "({ *get x() {} });\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 9,
+    },
+    {
+      desc: "object literal async generator before getter",
+      source: "({ async *get x() {} });\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 15,
+    },
+    {
+      desc: "object literal star after get",
+      source: "({ get *x() {} });\n",
+      messageIncludes: "Accessor methods cannot be generator methods",
+      line: 1,
+      column: 8,
+    },
+    {
+      desc: "class star after get",
+      source: "class C { get *x() {} }\n",
+      messageIncludes: 'Expected property name after "get"',
+      line: 1,
+      column: 15,
+    },
+    {
+      desc: "class field named async without semicolon before getter in default mode",
+      source: "class C {\n  async\n  get x() { return 1; }\n}\n",
+      messageIncludes: 'Expected "(" for method, "=" for property assignment, or ";" for property declaration',
+      line: 3,
+      column: 3,
+    },
+    // a class method whose type parameter list is not followed by "(" reports the same message
+    {
+      desc: "class method type parameters followed by a name",
+      source: "class C { m<T> x }\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 16,
+    },
+  ];
+
+  for (const { desc, source, args, messageIncludes, line, column } of rejected)
+    assertSyntaxError(source, desc, [...(args ?? [])], {
+      messageIncludes,
+      line,
+      column,
+    });
+
+  for (const source of [
+    "const a = { async get x() { return 1; } };",
+    "({ *get x() {} });",
+    "class A { async get x() { return 1; } }",
+    "class E { *get x() { return 1; } }",
+  ]) {
+    const shown = await $`printf '%s\n' ${source} | ${RUNNER} - 2>&1`.nothrow().quiet();
+    if (shown.exitCode === 0 || !shown.text().includes(METHOD_PAREN_HINT))
+      throw new Error(`${JSON.stringify(source)} should show "${METHOD_PAREN_HINT}", got ${shown.text()}`);
+  }
+
+  // TypeScript sources with modifiers, decorators, and annotations
+  const tsRejected: ReadonlyArray<{
+    desc: string;
+    source: string;
+    messageIncludes: string;
+    line: number;
+    column: number;
+  }> = [
+    {
+      desc: "typed class public async before getter",
+      source: "class C { public async get x(): Promise<number> { return 1; } }\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 28,
+    },
+    {
+      desc: "typed class private generator star before setter",
+      source: "class C { private *set x(v: number) {} }\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 24,
+    },
+    {
+      desc: "decorated class async before getter",
+      source: "const dec = (v: unknown) => v; class C { @dec async get x() { return 1; } }\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 57,
+    },
+    {
+      desc: "abstract class abstract async before getter",
+      source: "abstract class C { abstract async get x(): Promise<number>; }\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 39,
+    },
+    {
+      desc: "typed class async before typed field",
+      source: "class C { async get: number = 1; }\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 20,
+    },
+    {
+      desc: "typed class generator star before typed field",
+      source: "class C { *get: number = 1; }\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 15,
+    },
+    {
+      desc: "typed class async before optional typed field",
+      source: "class C { async get?: number; }\n",
+      messageIncludes: METHOD_PAREN_MSG,
+      line: 1,
+      column: 20,
+    },
+  ];
+
+  const tmp = mkdtemp("goccia-modifier-accessor-");
+  try {
+    for (const { desc, source, messageIncludes, line, column } of tsRejected) {
+      const path = join(tmp, "case.ts");
+      writeFileSync(path, source);
+      assertSyntaxError("", desc, [path], { messageIncludes, line, column });
+    }
+  } finally {
+    clean(tmp);
+  }
+}
+
+// -- Class expression reserved-word names match declaration diagnostics ----------
+
+console.log("Class expression reserved-word names...");
+{
+  const cases: ReadonlyArray<readonly [string, string, string, number, readonly string[]]> = [
+    // the declaration's diagnostics, which each expression case below matches
+    [
+      "class static {}\n",
+      "class declaration named static",
+      "Strict mode code must not bind reserved word 'static'",
+      7,
+      [],
+    ],
+    [
+      "class enum {}\n",
+      "class declaration named enum",
+      "Expected class name",
+      7,
+      [],
+    ],
+    [
+      "const C = class static {};\n",
+      "class expression named static",
+      "Strict mode code must not bind reserved word 'static'",
+      17,
+      [],
+    ],
+    [
+      "const C = class static {};\n",
+      "class expression named static under compat-non-strict-mode",
+      "Strict mode code must not bind reserved word 'static'",
+      17,
+      ["--compat-non-strict-mode"],
+    ],
+    [
+      "export default class static {}\n",
+      "default-exported class named static",
+      "Strict mode code must not bind reserved word 'static'",
+      22,
+      ["--source-type=module"],
+    ],
+    [
+      "const C = class enum {};\n",
+      "class expression named enum",
+      "Expected class name",
+      17,
+      [],
+    ],
+    [
+      "const C = class if {};\n",
+      "class expression named if",
+      "Expected class name",
+      17,
+      [],
+    ],
+    [
+      "const C = class let {};\n",
+      "class expression named let",
+      "Expected class name",
+      17,
+      [],
+    ],
+    [
+      "const C = class let {};\n",
+      "class expression named let under compat-non-strict-mode",
+      "Expected class name",
+      17,
+      ["--compat-non-strict-mode"],
+    ],
+    [
+      "export default class enum {}\n",
+      "default-exported class named enum",
+      "Expected class name",
+      22,
+      ["--source-type=module"],
+    ],
+    [
+      "const C = class await {};\n",
+      "class expression named await in module",
+      "Module code must not use await as an identifier",
+      17,
+      ["--source-type=module"],
+    ],
+    [
+      "const C = class \\u0065xtends Object {};\n",
+      "class expression named escaped extends",
+      "Keyword must not contain escaped characters",
+      17,
+      [],
+    ],
+    [
+      "const C = class;\n",
+      "class expression missing body after semicolon",
+      'Expected "{" before class body',
+      16,
+      [],
+    ],
+    // `implements` is the class name unless an identifier token, `as`, `from` or `static` follows it (an
+    // `implements` clause on an anonymous class expression)
+    [
+      "class implements {}\n",
+      "class declaration named implements",
+      "Strict mode code must not bind reserved word 'implements'",
+      7,
+      [],
+    ],
+    [
+      "const C = class implements {};\n",
+      "class expression named implements",
+      "Strict mode code must not bind reserved word 'implements'",
+      17,
+      [],
+    ],
+    [
+      "const C = class implements {};\n",
+      "class expression named implements under compat-non-strict-mode",
+      "Strict mode code must not bind reserved word 'implements'",
+      17,
+      ["--compat-non-strict-mode"],
+    ],
+    [
+      "export default class implements {}\n",
+      "default-exported class named implements",
+      "Strict mode code must not bind reserved word 'implements'",
+      22,
+      ["--source-type=module"],
+    ],
+    [
+      "class B {} class implements extends B {}\n",
+      "class declaration named implements with extends",
+      "Strict mode code must not bind reserved word 'implements'",
+      18,
+      [],
+    ],
+    [
+      "class B {} const C = class implements extends B {};\n",
+      "class expression named implements with extends",
+      "Strict mode code must not bind reserved word 'implements'",
+      28,
+      [],
+    ],
+    [
+      "class B {} export default class implements extends B {}\n",
+      "default-exported class named implements with extends",
+      "Strict mode code must not bind reserved word 'implements'",
+      33,
+      ["--source-type=module"],
+    ],
+    [
+      "class implements I {}\n",
+      "class declaration with implements and no name",
+      "Strict mode code must not bind reserved word 'implements'",
+      7,
+      [],
+    ],
+    [
+      "const C = class implements<T> {};\n",
+      "class expression named implements with type parameters",
+      "Strict mode code must not bind reserved word 'implements'",
+      17,
+      [],
+    ],
+    [
+      "const C = class \\u0069mplements I {};\n",
+      "class expression with escaped implements",
+      "Strict mode code must not bind reserved word 'implements'",
+      17,
+      [],
+    ],
+    [
+      "const C = class implements void {};\n",
+      "class expression named implements before a reserved word",
+      "Strict mode code must not bind reserved word 'implements'",
+      17,
+      [],
+    ],
+    [
+      "(class implements / {});\n",
+      "class expression named implements before a division sign",
+      "Strict mode code must not bind reserved word 'implements'",
+      8,
+      [],
+    ],
+  ];
+
+  for (const [source, desc, messageIncludes, column, args] of cases) {
+    assertSyntaxError(source, desc, [...args], {
+      messageIncludes,
+      line: 1,
+      column,
+    });
+  }
+}
+
+// -- Class implements clause validation -----------------------------------------
+
+console.log("Class implements clause validation...");
+{
+  const EXPECT_NAME_AFTER_IMPLEMENTS = 'Expected interface name after "implements"';
+  const EXPECT_NAME_AFTER_COMMA = 'Expected interface name after ","';
+  const EXPECT_NAME_AFTER_DOT = 'Expected interface name after "."';
+  const EXPECT_COMMA_OR_BRACE = 'Expected "," or "{" after implemented interface';
+  const UNEXPECTED_SEMICOLON = 'Unexpected ";" in type syntax';
+
+  // Run each case as a .ts file so `<...>` is always parsed as type syntax,
+  // never as JSX.
+  const dir = mkdtemp("goccia-implements-");
+  try {
+    const cases: ReadonlyArray<{
+      source: string;
+      desc: string;
+      messageIncludes: string;
+      line: number;
+      column: number;
+      args?: readonly string[];
+      suggestionIncludes?: string;
+    }> = [
+      {
+        source: "class B { b = 1 } class N implements I extends B {}\n",
+        desc: "extends clause after implements",
+        messageIncludes: EXPECT_COMMA_OR_BRACE,
+        line: 1,
+        column: 40,
+        suggestionIncludes: "Put the 'extends' clause before 'implements'",
+      },
+      {
+        source: "class N implements I; const D = 1; {}\n",
+        desc: "semicolon and declaration after implements",
+        messageIncludes: EXPECT_COMMA_OR_BRACE,
+        line: 1,
+        column: 21,
+      },
+      {
+        source: "let n = 0; const f = () => { n++; return 1; }; class N implements I; f(); {}\n",
+        desc: "semicolon and call after implements",
+        messageIncludes: EXPECT_COMMA_OR_BRACE,
+        line: 1,
+        column: 68,
+      },
+      {
+        source: "let n = 0; const f = () => { n++; return 1; };\nclass N implements I\nf();\n{}\n",
+        desc: "multiline call after implements without ASI",
+        messageIncludes: EXPECT_COMMA_OR_BRACE,
+        line: 3,
+        column: 1,
+      },
+      {
+        source: "let n = 0; const f = () => { n++; return 1; };\nclass N implements I\nf();\n{}\n",
+        desc: "multiline call after implements with ASI",
+        messageIncludes: EXPECT_COMMA_OR_BRACE,
+        line: 3,
+        column: 1,
+        args: ["--compat-asi"],
+      },
+      {
+        source: "let n = 0; class N implements (n = 5) {}\n",
+        desc: "parenthesized assignment expression after implements",
+        messageIncludes: EXPECT_NAME_AFTER_IMPLEMENTS,
+        line: 1,
+        column: 31,
+      },
+      {
+        source: "class N implements {}\n",
+        desc: "empty implements list",
+        messageIncludes: EXPECT_NAME_AFTER_IMPLEMENTS,
+        line: 1,
+        column: 20,
+      },
+      {
+        source: "class N implements I J K {}\n",
+        desc: "missing comma between implemented interfaces",
+        messageIncludes: EXPECT_COMMA_OR_BRACE,
+        line: 1,
+        column: 22,
+      },
+      {
+        source: "class N implements I implements J {}\n",
+        desc: "duplicate implements clause",
+        messageIncludes: EXPECT_COMMA_OR_BRACE,
+        line: 1,
+        column: 22,
+      },
+      {
+        source: "class N implements I, {}\n",
+        desc: "trailing comma in implements clause",
+        messageIncludes: EXPECT_NAME_AFTER_COMMA,
+        line: 1,
+        column: 23,
+      },
+      {
+        source: "class N implements 1 + 2 {}\n",
+        desc: "literal and binary operator after implements",
+        messageIncludes: EXPECT_NAME_AFTER_IMPLEMENTS,
+        line: 1,
+        column: 20,
+      },
+      {
+        source: "class N implements I = 3 {}\n",
+        desc: "assignment operator after implemented interface",
+        messageIncludes: EXPECT_COMMA_OR_BRACE,
+        line: 1,
+        column: 22,
+      },
+      {
+        source: "class N implements I / 2 {}\n",
+        desc: "division operator after implemented interface",
+        messageIncludes: EXPECT_COMMA_OR_BRACE,
+        line: 1,
+        column: 22,
+      },
+      {
+        source: "class N implements / 2 {}\n",
+        desc: "division operator directly after implements",
+        messageIncludes: EXPECT_NAME_AFTER_IMPLEMENTS,
+        line: 1,
+        column: 20,
+      },
+      {
+        source: "class N implements void {}\n",
+        desc: "reserved keyword void after implements",
+        messageIncludes: EXPECT_NAME_AFTER_IMPLEMENTS,
+        line: 1,
+        column: 20,
+      },
+      {
+        source: "class N implements \\u0076oid {}\n",
+        desc: "escaped reserved keyword after implements",
+        messageIncludes: "Keyword must not contain escaped characters",
+        line: 1,
+        column: 20,
+      },
+      {
+        source: "class N implements debugger {}\n",
+        desc: "reserved word debugger after implements",
+        messageIncludes: 'Unexpected reserved word "debugger"',
+        line: 1,
+        column: 20,
+      },
+      // Strict-mode reserved words in class heritage (including under --compat-non-strict-mode).
+      {
+        source: "class N implements static {}\n",
+        desc: "strict reserved word static after implements",
+        messageIncludes: "Strict mode code must not use reserved word 'static' as an identifier",
+        line: 1,
+        column: 20,
+      },
+      {
+        source: "class N implements static {}\n",
+        desc: "strict reserved word static after implements under compat-non-strict-mode",
+        messageIncludes: "Strict mode code must not use reserved word 'static' as an identifier",
+        line: 1,
+        column: 20,
+        args: ["--compat-non-strict-mode"],
+      },
+      {
+        source: "class N implements yield {}\n",
+        desc: "strict reserved word yield after implements",
+        messageIncludes: "Strict mode code must not use reserved word 'yield' as an identifier",
+        line: 1,
+        column: 20,
+      },
+      {
+        source: "class N implements let {}\n",
+        desc: "strict reserved word let after implements",
+        messageIncludes: "Strict mode code must not use reserved word 'let' as an identifier",
+        line: 1,
+        column: 20,
+      },
+      {
+        source: "class N implements \\u006cet {}\n",
+        desc: "escaped strict reserved word let after implements",
+        messageIncludes: "Strict mode code must not use reserved word 'let' as an identifier",
+        line: 1,
+        column: 20,
+      },
+      {
+        source: "class N implements I, static {}\n",
+        desc: "strict reserved word as second implemented interface",
+        messageIncludes: "Strict mode code must not use reserved word 'static' as an identifier",
+        line: 1,
+        column: 23,
+      },
+      {
+        source: "function* g() { class N implements yield {} }\n",
+        desc: "strict reserved word yield after implements in generator",
+        messageIncludes: "Strict mode code must not use reserved word 'yield' as an identifier",
+        line: 1,
+        column: 36,
+        args: ["--compat-function"],
+      },
+      {
+        source: "export class N implements await {}\n",
+        desc: "await as implemented interface in module",
+        messageIncludes: "Module code must not use await as an identifier",
+        line: 1,
+        column: 27,
+        args: ["--source-type=module"],
+      },
+      {
+        source: "class N implements await {}\nexport {};\n",
+        desc: "await as implemented interface at detected module top level",
+        messageIncludes: "Module code must not use await as an identifier",
+        line: 1,
+        column: 20,
+      },
+      {
+        source: "const f = async () => { class N implements await {} };\n",
+        desc: "await as implemented interface in async arrow",
+        messageIncludes: "Unexpected reserved word 'await'",
+        line: 1,
+        column: 44,
+      },
+      {
+        source: "async function f() { class N implements await {} }\n",
+        desc: "await as implemented interface in async function",
+        messageIncludes: "Unexpected reserved word 'await'",
+        line: 1,
+        column: 41,
+        args: ["--compat-function"],
+      },
+      {
+        source: "class Outer { async m() { class N implements await {} } }\n",
+        desc: "await as implemented interface in async method",
+        messageIncludes: "Unexpected reserved word 'await'",
+        line: 1,
+        column: 46,
+      },
+      {
+        source: "class Outer { static { class N implements await {} } }\n",
+        desc: "await as implemented interface in class static block",
+        messageIncludes: "Unexpected reserved word 'await'",
+        line: 1,
+        column: 43,
+      },
+      {
+        source: "class Outer { x = class { static { class N implements await {} } }; }\n",
+        desc: "await as implemented interface in static block nested in field initializer",
+        messageIncludes: "Unexpected reserved word 'await'",
+        line: 1,
+        column: 55,
+      },
+      {
+        source: "const f = async (x = class implements await {}) => {};\n",
+        desc: "await as implemented interface in async arrow parameter default",
+        messageIncludes: "Unexpected reserved word 'await'",
+        line: 1,
+        column: 39,
+      },
+      {
+        source: "const g = async () => { const f = (a = async (b = class C implements await {}) => 1) => 1; };\n",
+        desc: "await as implemented interface in async arrow parameter default nested in plain arrow parameter",
+        messageIncludes: "Unexpected reserved word 'await'",
+        line: 1,
+        column: 70,
+      },
+      {
+        source: "const g = async () => { const f = (a = class { static { class C implements await {} } }) => 1; };\n",
+        desc: "await as implemented interface in static block nested in plain arrow parameter",
+        messageIncludes: "Unexpected reserved word 'await'",
+        line: 1,
+        column: 76,
+      },
+      // Anonymous class expressions reaching the same implements reader.
+      {
+        source: "const C = class implements static {};\n",
+        desc: "anonymous class expression implementing strict reserved word static",
+        messageIncludes: "Strict mode code must not use reserved word 'static' as an identifier",
+        line: 1,
+        column: 28,
+      },
+      {
+        source: "export default class implements static {}\n",
+        desc: "default-exported anonymous class implementing strict reserved word static",
+        messageIncludes: "Strict mode code must not use reserved word 'static' as an identifier",
+        line: 1,
+        column: 33,
+        args: ["--source-type=module"],
+      },
+      // Qualified names, type arguments, and EOF.
+      {
+        source: "class N implements ns. {}\n",
+        desc: "qualified interface missing name after dot",
+        messageIncludes: EXPECT_NAME_AFTER_DOT,
+        line: 1,
+        column: 24,
+      },
+      {
+        source: "class N implements I<string>.J {}\n",
+        desc: "member access after interface type arguments",
+        messageIncludes: EXPECT_COMMA_OR_BRACE,
+        line: 1,
+        column: 29,
+      },
+      {
+        source: "class N implements I() {}\n",
+        desc: "call expression after implemented interface",
+        messageIncludes: EXPECT_COMMA_OR_BRACE,
+        line: 1,
+        column: 21,
+      },
+      {
+        source: "class N implements",
+        desc: "end of file right after implements",
+        messageIncludes: EXPECT_NAME_AFTER_IMPLEMENTS,
+        line: 1,
+        column: 19,
+      },
+      {
+        source: "class N implements I",
+        desc: "end of file after implemented interface",
+        messageIncludes: EXPECT_COMMA_OR_BRACE,
+        line: 1,
+        column: 21,
+      },
+      {
+        source: "class N implements I,",
+        desc: "end of file after comma in implements clause",
+        messageIncludes: EXPECT_NAME_AFTER_COMMA,
+        line: 1,
+        column: 22,
+      },
+      {
+        source: "class N implements I<> {}\n",
+        desc: "empty type argument list in implements",
+        messageIncludes: "Type argument list cannot be empty",
+        line: 1,
+        column: 22,
+      },
+      {
+        source: "class N implements I<Array<>> {}\n",
+        desc: "nested empty type argument list in implements",
+        messageIncludes: "Type argument list cannot be empty",
+        line: 1,
+        column: 28,
+      },
+      {
+        source: "class N implements I<string,> {}\n",
+        desc: "trailing comma in implements type arguments",
+        messageIncludes: 'Expected a type after ","',
+        line: 1,
+        column: 29,
+      },
+      {
+        source: "class N implements I<string; f();> {}\n",
+        desc: "semicolon at top level of implements type arguments",
+        messageIncludes: UNEXPECTED_SEMICOLON,
+        line: 1,
+        column: 28,
+      },
+      {
+        source: "class N implements I<Array<string; n++;>> {}\n",
+        desc: "semicolon inside nested implements type arguments",
+        messageIncludes: UNEXPECTED_SEMICOLON,
+        line: 1,
+        column: 34,
+      },
+      {
+        source: "let v: Array<string; n++;> = [];\n",
+        desc: "semicolon inside annotation type arguments",
+        messageIncludes: UNEXPECTED_SEMICOLON,
+        line: 1,
+        column: 20,
+      },
+      {
+        source: "let v: Array<Box<string; n++;>> = [];\n",
+        desc: "semicolon inside nested annotation type arguments",
+        messageIncludes: UNEXPECTED_SEMICOLON,
+        line: 1,
+        column: 24,
+      },
+      {
+        source: "let n = 0; const v = 1 as Array<number; n++>;\n",
+        desc: "semicolon inside as assertion type arguments",
+        messageIncludes: UNEXPECTED_SEMICOLON,
+        line: 1,
+        column: 39,
+      },
+      {
+        source: "let n = 0; const v = 1 satisfies Array<number; n++>;\n",
+        desc: "semicolon inside satisfies assertion type arguments",
+        messageIncludes: UNEXPECTED_SEMICOLON,
+        line: 1,
+        column: 46,
+      },
+      {
+        source: "let n = 0; const f = <T extends Array<number; n++>>(x: T) => x;\n",
+        desc: "semicolon inside generic arrow type parameter list",
+        messageIncludes: UNEXPECTED_SEMICOLON,
+        line: 1,
+        column: 45,
+      },
+      {
+        source: 'let v: [string; number] = ["a", 1];\n',
+        desc: "semicolon inside tuple type annotation",
+        messageIncludes: UNEXPECTED_SEMICOLON,
+        line: 1,
+        column: 15,
+      },
+      {
+        source: 'let v: (string; number) = "a";\n',
+        desc: "semicolon inside parenthesized type annotation",
+        messageIncludes: UNEXPECTED_SEMICOLON,
+        line: 1,
+        column: 15,
+      },
+      {
+        source: "let n = 0; const f = (x: number; n++) => x;\n",
+        desc: "semicolon at top level of parameter type annotation",
+        messageIncludes: UNEXPECTED_SEMICOLON,
+        line: 1,
+        column: 32,
+      },
+      {
+        source: "class N implements I<string>> {}\n",
+        desc: "extra closing angle bracket after implements type arguments",
+        messageIncludes: 'Unexpected ">>" in type syntax',
+        line: 1,
+        column: 28,
+      },
+      {
+        source: "class N implements I<Array<string>>> {}\n",
+        desc: "extra closing angle bracket in >>> after nested type arguments",
+        messageIncludes: 'Unexpected ">>>" in type syntax',
+        line: 1,
+        column: 34,
+      },
+      {
+        source: "class N implements I<string",
+        desc: "end of file inside implements type arguments",
+        messageIncludes: 'Unclosed "<" in type syntax',
+        line: 1,
+        column: 21,
+      },
+      {
+        source: "class N implements I<string)> {}\n",
+        desc: "unmatched closing paren inside implements type arguments",
+        messageIncludes: 'Unexpected ")" in type syntax',
+        line: 1,
+        column: 28,
+      },
+      {
+        source: "class N implements I<string number> {}\n",
+        desc: "two adjacent type names inside implements type arguments",
+        messageIncludes: 'Unexpected "number" after the type "string"',
+        line: 1,
+        column: 29,
+      },
+      {
+        source: "class N implements I<number(f())> {}\n",
+        desc: "call expression inside implements type arguments",
+        messageIncludes: 'Unexpected "(" after the type "number"',
+        line: 1,
+        column: 28,
+      },
+    ];
+
+    let index = 0;
+    for (const c of cases) {
+      const filePath = join(dir, `case-${index++}.ts`);
+      writeFileSync(filePath, c.source);
+      assertSyntaxError("", c.desc, [...(c.args ?? []), filePath], {
+        messageIncludes: c.messageIncludes,
+        line: c.line,
+        column: c.column,
+      });
+      if (c.suggestionIncludes !== undefined) {
+        const res = spawnSync([RUNNER, ...(c.args ?? []), filePath], {
+          stdout: "pipe",
+          stderr: "pipe",
+        });
+        const out = normalizeLineEndings(res.stdout.toString() + res.stderr.toString());
+        if (res.exitCode !== 1 || !out.includes(c.suggestionIncludes)) {
+          throw new Error(
+            `${c.desc} should include suggestion "${c.suggestionIncludes}", got: ${out}`,
+          );
+        }
+      }
+    }
+  } finally {
+    clean(dir);
+  }
+}
+
+// -- Shorthand property initializers named async, get, or set outside patterns --
+
+console.log("Shorthand property initializers named async, get, or set outside patterns...");
+{
+  const SHORTHAND_INIT_MSG = "Invalid shorthand property initializer";
+  const COVER_INIT_MSG = "Cover initialized names are only valid in destructuring patterns";
+
+  const nonPatternGroups: ReadonlyArray<{
+    plain: string;
+    cases: ReadonlyArray<{ desc: string; source: string }>;
+  }> = [
+    {
+      plain: "({ a = 1 });\n",
+      cases: [
+        { desc: "parenthesized object literal with async shorthand initializer", source: "({ async = 1 });\n" },
+        { desc: "parenthesized object literal with get shorthand initializer", source: "({ get = 1 });\n" },
+        { desc: "parenthesized object literal with set shorthand initializer", source: "({ set = 1 });\n" },
+      ],
+    },
+    {
+      plain: "const o = { a = 1 };\n",
+      cases: [
+        { desc: "object literal initializer with async shorthand initializer", source: "const o = { async = 1 };\n" },
+        { desc: "object literal initializer with get shorthand initializer", source: "const o = { get = 1 };\n" },
+        { desc: "object literal initializer with set shorthand initializer", source: "const o = { set = 1 };\n" },
+      ],
+    },
+    {
+      plain: "const f = (x) => x; f({ a = 1 });\n",
+      cases: [
+        { desc: "call argument object literal with get shorthand initializer", source: "const f = (x) => x; f({ get = 1 });\n" },
+        { desc: "call argument object literal with async shorthand initializer", source: "const f = (x) => x; f({ async = 1 });\n" },
+        { desc: "call argument object literal with set shorthand initializer", source: "const f = (x) => x; f({ set = 1 });\n" },
+      ],
+    },
+  ];
+
+  // The message is pinned. The compiler raises this early error, and its line
+  // and column are not pinned as numbers: they are compared with those of the
+  // same source using the name `a`. The check holds whether such an error
+  // carries no position (both are null) or one at the start of the property.
+  for (const group of nonPatternGroups) {
+    const plain = runLoaderJson(group.plain);
+    if (
+      plain.exitCode !== 1 ||
+      plain.json.ok !== false ||
+      plain.json.error?.type !== "SyntaxError" ||
+      plain.json.error?.message !== SHORTHAND_INIT_MSG
+    ) {
+      throw new Error(
+        `Plain shorthand baseline ${JSON.stringify(group.plain)} should fail with ${SHORTHAND_INIT_MSG}, got exit=${plain.exitCode} error=${JSON.stringify(plain.json.error)}`,
+      );
+    }
+
+    for (const { desc, source } of group.cases) {
+      const res = runLoaderJson(source);
+      if (
+        res.exitCode !== 1 ||
+        res.json.ok !== false ||
+        res.json.error?.type !== "SyntaxError" ||
+        res.json.error?.message !== SHORTHAND_INIT_MSG ||
+        res.json.error?.line !== plain.json.error?.line ||
+        res.json.error?.column !== plain.json.error?.column
+      ) {
+        throw new Error(
+          `${desc} should match ${JSON.stringify(group.plain)} (${SHORTHAND_INIT_MSG} at ${plain.json.error?.line}:${plain.json.error?.column}), got exit=${res.exitCode} error=${JSON.stringify(res.json.error)}`,
+        );
+      }
+    }
+  }
+
+  for (const { desc, source, messageIncludes, line, column } of [
+    {
+      desc: "member destructuring target with async cover initialized name",
+      source: "[{ async = 1 }.x] = [1];\n",
+      messageIncludes: COVER_INIT_MSG,
+      line: 1,
+      column: 16,
+    },
+    {
+      desc: "member destructuring target with get cover initialized name",
+      source: "[{ get = 1 }.x] = [1];\n",
+      messageIncludes: COVER_INIT_MSG,
+      line: 1,
+      column: 14,
+    },
+    {
+      desc: "member destructuring target with set cover initialized name",
+      source: "[{ set = 1 }.x] = [1];\n",
+      messageIncludes: COVER_INIT_MSG,
+      line: 1,
+      column: 14,
+    },
+    // A guard that held before `=` was added to the look-aheads: after
+    // `async`, `get` is a method's name, so a `=` cannot follow it.
+    {
+      desc: "object destructuring assignment with async modifier before get shorthand default",
+      source: "({ async get = 1 } = {});\n",
+      messageIncludes: 'Expected "(" after a method name',
+      line: 1,
+      column: 14,
+    },
+  ]) {
+    assertSyntaxError(source, desc, [], { messageIncludes, line, column });
+  }
+}
+
+// -- Enum member names (#2901) ------------------------------------------------
+// TC39 proposal-enum takes any IdentifierName or StringLiteral as a member name,
+// so a reserved word names a member. A number, a computed name, a template
+// literal and a private name still do not, and a later initializer reaches a
+// member named with a reserved word only through the enum: written bare it is
+// still the reserved word, refused where it stands. The same holds for a member
+// named arguments or await where a reference to that name is an early error.
+
+console.log("Enum member names...");
+{
+  const accepted = runLoaderJson("const z = 0;\nenum E {\n  A = 1,\n  yield = 2\n}\nconsole.log(E.yield);\n");
+  if (accepted.exitCode !== 0 || accepted.json.ok !== true || normalizeLineEndings(accepted.json.output) !== "2\n")
+    throw new Error(`a multi-line enum member named yield should be declared, got: ${JSON.stringify(accepted.json)}`);
+
+  // Where yield, let and static are valid variable names, such members stay bindings of later initializers.
+  const sloppy = runLoaderJson(
+    "enum E { yield = 1, let = 2, static = 3, B = yield + let + static }\nconsole.log(E.B);\n",
+    ["--compat-non-strict-mode"],
+  );
+  if (sloppy.exitCode !== 0 || sloppy.json.ok !== true || normalizeLineEndings(sloppy.json.output) !== "6\n")
+    throw new Error(
+      `--compat-non-strict-mode: B should name yield, let and static, got: ${JSON.stringify(sloppy.json)}`,
+    );
+
+  // In a generator, yield is reserved in the body and a variable name in an arrow function there: the arrow reads
+  // the member, not an outer variable of that name.
+  const nested = runLoaderJson(
+    "const yield = 9;\nconst g = { *run() { enum E { yield = 1, B = (() => yield)() } return E.B; } };\n" +
+      "console.log(g.run().next().value);\n",
+    ["--compat-non-strict-mode"],
+  );
+  if (nested.exitCode !== 0 || nested.json.ok !== true || normalizeLineEndings(nested.json.output) !== "1\n")
+    throw new Error(
+      `--compat-non-strict-mode: an arrow in a generator should read member yield, got: ${JSON.stringify(nested.json)}`,
+    );
+
+  const MEMBER_HINT =
+    'Name an enum member with an identifier or a string literal (e.g., enum Color { Red = 0, "dark red" = 1 }); ' +
+    "a number, a computed name, a template literal or a private name cannot name one";
+  for (const [desc, source, message, line, column, hint] of [
+    ["a number as an enum member name", "enum E {\n  A = 1,\n  2 = 2\n}\n", "Expected enum member name", 3, 3, MEMBER_HINT],
+    ["a BigInt as an enum member name", "enum E {\n  1n = 1\n}\n", "Expected enum member name", 2, 3, MEMBER_HINT],
+    ["a computed enum member name", 'enum E {\n  ["a"] = 1\n}\n', "Expected enum member name", 2, 3, MEMBER_HINT],
+    ["a template literal as an enum member name", "enum E {\n  `a` = 1\n}\n", "Expected enum member name", 2, 3,
+      MEMBER_HINT],
+    ["a private name as an enum member name", "enum E {\n  #a = 1\n}\n", "Expected enum member name", 2, 3,
+      MEMBER_HINT],
+    ["a later initializer naming a member called class", "enum E {\n  class = 1,\n  B = class\n}\n",
+      'Expected "{" before class body', 4, 1, "Add '{' to start the class body"],
+    ["a later initializer naming a member called yield", "enum E {\n  yield = 1,\n  B = yield\n}\n",
+      "Unexpected reserved word 'yield'", 3, 7, ""],
+    ["a later initializer naming a member called let", "enum E {\n  let = 1,\n  B = let\n}\n",
+      "Expected expression", 3, 7, "Expected a value, variable, or expression here"],
+    ["a later initializer naming a member called class with an escape",
+      'enum E {\n  "class" = 1,\n  B = cl\\u0061ss\n}\n', "Keyword must not contain escaped characters", 3, 7, ""],
+    ["a later initializer naming a member called arguments in a class static block",
+      "class K {\n  static {\n    enum S {\n      arguments = 1,\n      B = arguments\n    }\n  }\n}\n",
+      "'arguments' is not allowed in class field initializer or static initialization block", 5, 11, ""],
+    ["a later initializer naming a member called arguments in a class field initializer",
+      "class K {\n  x = (() => {\n    enum S {\n      arguments = 1,\n      B = arguments\n    }\n  })();\n}\n",
+      "'arguments' is not allowed in class field initializer or static initialization block", 5, 11, ""],
+    ["a later initializer naming a member called await in a class static block",
+      "class K {\n  static {\n    enum S {\n      await = 1,\n      B = await\n    }\n  }\n}\n",
+      "Unexpected reserved word 'await'", 5, 11, ""],
+  ] as const) {
+    assertSyntaxError(source, desc, [], { messageIncludes: message, line, column });
+    if (hint === "") continue;
+    const text = spawnSync([RUNNER, "-"], { stdin: new TextEncoder().encode(source), stdout: "pipe", stderr: "pipe" });
+    const out = normalizeLineEndings(text.stdout.toString() + text.stderr.toString());
+    if (!out.includes(`Suggestion: ${hint}`))
+      throw new Error(`${desc} should suggest "${hint}", got: ${out}`);
+  }
+}
+
+// -- Enum member names repeated (#2908) --------------------------------------
+// TC39 proposal-enum, Enum Member Names: "An enum may not have duplicate member
+// names." Names are compared as string values, so an identifier, a string and
+// either written with escapes name one member. The error is at the second
+// member and comes before any code runs: nothing is printed.
+
+console.log("Enum member names repeated...");
+{
+  const DUPLICATE_HINT =
+    'Give each enum member a name of its own; an identifier and a string literal with the same text (A and "A") ' +
+    "name the same member";
+  const enumOf = (members: string) => `console.log("start");\nenum E {\n  ${members}\n}\n`;
+  const cases: Array<[string, string, string, number, number, string[]]> = [
+    ["an enum with two members named A", enumOf("A = 1,\n  A = 2"), "A", 4, 3, []],
+    ["an enum with members named A and \"A\"", enumOf('A = 1,\n  "A" = 2,\n  B = A'), "A", 4, 3, []],
+    ["an enum whose later member A names a member between", enumOf("A = 1,\n  B = 2,\n  A = B"), "A", 5, 3, []],
+    ["an enum with A and A written with a Unicode escape", enumOf("A = 1,\n  \\u0041 = 2"), "A", 4, 3, []],
+    ["an enum with A and A written with a braced Unicode escape", enumOf("A = 1,\n  \\u{41} = 2"), "A", 4, 3, []],
+    ["an enum with A and a string with a Unicode escape", enumOf('A = 1,\n  "\\u0041" = 2'), "A", 4, 3, []],
+    ["an enum with A and a single-quoted 'A'", enumOf("A = 1,\n  'A' = 2"), "A", 4, 3, []],
+    ["an enum with class and \"class\"", enumOf('class = 1,\n  "class" = 2'), "class", 4, 3, []],
+    ["an enum with class and an escaped class", enumOf("class = 1,\n  cl\\u0061ss = 2"), "class", 4, 3, []],
+    ["an enum with __proto__ twice", enumOf("__proto__ = 1,\n  __proto__ = 2"), "__proto__", 4, 3, []],
+    ["an enum with \"__proto__\" and __proto__", enumOf('"__proto__" = 1,\n  __proto__ = 2'), "__proto__", 4, 3, []],
+    ["an enum with \"1\" twice", enumOf('"1" = 1,\n  "1" = 2'), "1", 4, 3, []],
+    ["an enum with the empty name twice", enumOf('"" = 1,\n  "" = 2'), "", 4, 3, []],
+    ["an enum with three members named A", enumOf("A = 1,\n  A = 2,\n  A = 3"), "A", 4, 3, []],
+    ["an enum in a function", 'console.log("start");\nconst f = () => {\n  enum E { A = 1, A = 2 }\n};\n',
+      "A", 3, 19, []],
+    ["an enum in a block", 'console.log("start");\n{\n  enum E { A = 1, A = 2 }\n}\n', "A", 3, 19, []],
+    ["an enum in a block that never runs", 'console.log("start");\nif (false) {\n  enum E { A = 1, A = 2 }\n}\n',
+      "A", 3, 19, []],
+    ["an enum in a class method that is never called",
+      'console.log("start");\nclass C {\n  m() {\n    enum E { A = 1, A = 2 }\n  }\n}\n', "A", 4, 21, []],
+    ["an exported enum", 'console.log("start");\nexport enum E {\n  A = 1,\n  A = 2\n}\n', "A", 4, 3,
+      ["--source-type=module"]],
+    ["an enum in a module", enumOf("A = 1,\n  A = 2"), "A", 4, 3, ["--source-type=module"]],
+  ];
+  for (const [desc, source, name, line, column, args] of cases) {
+    assertSyntaxError(source, desc, args, { messageIncludes: `Duplicate enum member '${name}'`, line, column });
+    const { json } = runLoaderJson(source, args);
+    if (normalizeLineEndings(json.output) !== "")
+      throw new Error(`${desc} should run no code, got output: ${JSON.stringify(json.output)}`);
+  }
+  const [desc, source] = cases[0];
+  const text = spawnSync([RUNNER, "-"], { stdin: new TextEncoder().encode(source), stdout: "pipe", stderr: "pipe" });
+  const out = normalizeLineEndings(text.stdout.toString() + text.stderr.toString());
+  if (!out.includes(`Suggestion: ${DUPLICATE_HINT}`))
+    throw new Error(`${desc} should suggest "${DUPLICATE_HINT}", got: ${out}`);
+
+  // A repeated member that does not parse reports its own grammar error: the
+  // name is compared once the member has parsed, as an import attribute's is.
+  assertSyntaxError(enumOf("A = 1,\n  A"), "a repeated enum member without an initializer", [],
+    { messageIncludes: 'Expected "=" after enum member name', line: 5, column: 1 });
+  assertSyntaxError(enumOf("A = 1,\n  A = )"), "a repeated enum member whose initializer does not parse", [],
+    { messageIncludes: "Expected expression", line: 4, column: 7 });
+
+  // Text given to the Function constructor is parsed when the constructor is
+  // called: the code before the call has run, and the call throws the error.
+  const res = runLoaderJson(
+    'console.log("start");\ntry {\n  new Function("enum E { A = 1, A = 2 }");\n  console.log("made");\n} catch (e) {\n' +
+    '  console.log(e.name + "|" + e.message);\n}\n',
+    ["--unsafe-function-constructor"],
+  );
+  if (res.exitCode !== 0)
+    throw new Error(`a caught duplicate enum member from the Function constructor should exit 0, got ${res.exitCode}: ` +
+      JSON.stringify(res.json.error));
+  if (normalizeLineEndings(res.json.output) !== "start\nSyntaxError|Duplicate enum member 'A'\n")
+    throw new Error(`the Function constructor should throw the duplicate enum member error, got: ` +
+      JSON.stringify(res.json.output));
+}
+
+// -- Compiler early SyntaxErrors carry source positions -------------------------
+
+console.log("Compiler early SyntaxErrors carry source positions...");
+{
+  const earlyCases: Array<{
+    desc: string;
+    source: string;
+    args?: string[];
+    messageIncludes: string;
+    line: number;
+    column: number;
+  }> = [
+    {
+      desc: "arguments in class field initializer",
+      source: "class C {\n  x = arguments;\n}\n",
+      messageIncludes: "'arguments' is not allowed in class field initializer or static initialization block",
+      line: 2,
+      column: 7,
+    },
+    {
+      desc: "arguments in class static block",
+      source: "class C {\n  static {\n    arguments;\n  }\n}\n",
+      messageIncludes: "'arguments' is not allowed in class field initializer or static initialization block",
+      line: 3,
+      column: 5,
+    },
+    {
+      desc: "arguments in arrow inside class field initializer",
+      source: "class C {\n  x = () => arguments;\n}\n",
+      messageIncludes: "'arguments' is not allowed in class field initializer or static initialization block",
+      line: 2,
+      column: 13,
+    },
+    {
+      desc: "typeof arguments in class field initializer",
+      source: "class C {\n  x = typeof arguments;\n}\n",
+      messageIncludes: "'arguments' is not allowed in class field initializer or static initialization block",
+      line: 2,
+      column: 14,
+    },
+    {
+      desc: "await identifier in class static block",
+      source: "class C {\n  static {\n    const x = await;\n  }\n}\n",
+      messageIncludes: "Unexpected reserved word 'await'",
+      line: 3,
+      column: 15,
+    },
+    {
+      desc: "await arrow parameter in class static block",
+      source: "class C {\n  static {\n    const f = (await) => {};\n  }\n}\n",
+      messageIncludes: "Unexpected reserved word 'await'",
+      line: 3,
+      column: 16,
+    },
+    {
+      desc: "hoisted let await in class static block",
+      source: "class C {\n  static {\n    const a = 1;\n    let await = 2;\n  }\n}\n",
+      messageIncludes: "Unexpected reserved word 'await'",
+      line: 4,
+      column: 9,
+    },
+    {
+      desc: "destructured await binding in class static block",
+      source: "class C {\n  static {\n    const { a: await } = { a: 1 };\n  }\n}\n",
+      messageIncludes: "Unexpected reserved word 'await'",
+      line: 3,
+      column: 16,
+    },
+    {
+      desc: "hoisted var await in class static block",
+      source: "class C {\n  static {\n    const a = 1;\n    var await = 2;\n  }\n}\n",
+      args: ["--compat-var"],
+      messageIncludes: "Unexpected reserved word 'await'",
+      line: 4,
+      column: 9,
+    },
+    {
+      desc: "yield identifier in strict mode",
+      source: "const a = 1;\nconst x = yield;\n",
+      messageIncludes: "Unexpected reserved word 'yield'",
+      line: 2,
+      column: 11,
+    },
+    {
+      desc: "yield identifier in class method under non-strict script",
+      source: "class C {\n  m() {\n    const x = yield;\n  }\n}\n",
+      args: ["--compat-non-strict-mode"],
+      messageIncludes: "Unexpected reserved word 'yield'",
+      line: 3,
+      column: 15,
+    },
+    {
+      desc: "strict mode reserved word label",
+      source: "const x = 1;\npackage: {}\n",
+      args: ["--compat-label"],
+      messageIncludes: "Unexpected strict mode reserved word 'package'",
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "yield label in strict mode",
+      source: "outer:\nfor (const a of [1]) { yield: { break outer; } }\n",
+      args: ["--compat-label"],
+      messageIncludes: "Unexpected reserved word 'yield'",
+      line: 2,
+      column: 24,
+    },
+    {
+      desc: "await label in class static block",
+      source: "class C {\n  static {\n    await: {}\n  }\n}\n",
+      args: ["--compat-label"],
+      messageIncludes: "Unexpected reserved word 'await'",
+      line: 3,
+      column: 5,
+    },
+    {
+      desc: "stacked labels with invalid outer strict mode reserved word",
+      source: "package:\nouter: {}\n",
+      args: ["--compat-label"],
+      messageIncludes: "Unexpected strict mode reserved word 'package'",
+      line: 1,
+      column: 1,
+    },
+    {
+      desc: "stacked labels with invalid inner strict mode reserved word",
+      source: "outer:\npackage: {}\n",
+      args: ["--compat-label"],
+      messageIncludes: "Unexpected strict mode reserved word 'package'",
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "stacked labels on same line with invalid inner strict mode reserved word",
+      source: "outer: package: {}\n",
+      args: ["--compat-label"],
+      messageIncludes: "Unexpected strict mode reserved word 'package'",
+      line: 1,
+      column: 8,
+    },
+    {
+      desc: "super property access outside method",
+      source: "const f = () =>\n  super.x;\n",
+      messageIncludes: "'super' keyword unexpected here",
+      line: 2,
+      column: 3,
+    },
+    {
+      desc: "super() in non-derived class constructor",
+      source: "class C {\n  constructor() {\n    super();\n  }\n}\n",
+      messageIncludes: "'super' keyword unexpected here",
+      line: 3,
+      column: 5,
+    },
+    {
+      desc: "super() in derived class method",
+      source: "class C extends Object {\n  m() {\n    super();\n  }\n}\n",
+      messageIncludes: "'super' keyword unexpected here",
+      line: 3,
+      column: 5,
+    },
+    {
+      desc: "new.target at top level",
+      source: "const x = 1;\nnew.target;\n",
+      messageIncludes: "new.target expression is not allowed here",
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "eval parameter in strict arrow function",
+      source: "const f = (\n  a,\n  eval\n) => {};\n",
+      messageIncludes: "Unexpected eval or arguments in strict mode",
+      line: 3,
+      column: 3,
+    },
+    {
+      desc: "async function expression named await",
+      source: "const x = 1;\nconst f = async function await() {};\n",
+      args: ["--compat-function"],
+      messageIncludes: "Unexpected reserved word 'await'",
+      line: 2,
+      column: 26,
+    },
+    {
+      desc: "generator function expression named yield",
+      source: "const x = 1;\nconst f = function* yield() {};\n",
+      args: ["--compat-function", "--compat-non-strict-mode"],
+      messageIncludes: "Unexpected reserved word 'yield'",
+      line: 2,
+      column: 21,
+    },
+    {
+      desc: "break inside class static block",
+      source: "while (true) {\n  class C {\n    static {\n      break;\n    }\n  }\n}\n",
+      args: ["--compat-while-loops"],
+      messageIncludes: "Illegal break or continue statement: no such target",
+      line: 4,
+      column: 7,
+    },
+    {
+      desc: "labelled break across class static block",
+      source: "a: while (true) {\n  class C {\n    static {\n      break a;\n    }\n  }\n}\n",
+      args: ["--compat-while-loops", "--compat-label"],
+      messageIncludes: "Illegal break or continue statement: no such target",
+      line: 4,
+      column: 7,
+    },
+    {
+      desc: "await label in module",
+      source: "export const x = 1;\nawait: {}\n",
+      args: ["--compat-label"],
+      messageIncludes: "Unexpected reserved word 'await'",
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "stacked labels in module with invalid outer await label",
+      source: "export const x = 1;\nawait:\nouter: {}\n",
+      args: ["--compat-label"],
+      messageIncludes: "Unexpected reserved word 'await'",
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "stacked labels in module with invalid inner await label",
+      source: "export const x = 1;\nouter:\nawait: {}\n",
+      args: ["--compat-label"],
+      messageIncludes: "Unexpected reserved word 'await'",
+      line: 3,
+      column: 1,
+    },
+    {
+      desc: "labelled async function declaration",
+      source: "a:\n  async function f() {}\n",
+      args: ["--compat-label", "--compat-function", "--compat-non-strict-mode"],
+      messageIncludes: "Labelled function declarations are only allowed for plain functions in non-strict code",
+      line: 2,
+      column: 3,
+    },
+    {
+      desc: "labelled generator function declaration",
+      source: "a:\n  function* f() {}\n",
+      args: ["--compat-label", "--compat-function", "--compat-non-strict-mode"],
+      messageIncludes: "Labelled function declarations are only allowed for plain functions in non-strict code",
+      line: 2,
+      column: 3,
+    },
+    {
+      desc: "duplicate default clause in switch",
+      source: "switch (1) {\n  default: break;\n  default: break;\n}\n",
+      messageIncludes: "More than one default clause in switch statement",
+      line: 3,
+      column: 3,
+    },
+    {
+      desc: "using declaration directly in switch case",
+      source: "switch (1) {\n  case 1:\n    using x = null;\n}\n",
+      messageIncludes: "using declarations are not allowed directly in a switch case clause",
+      line: 3,
+      column: 5,
+    },
+    {
+      desc: "private method named #constructor",
+      source: "class C {\n  #constructor() {}\n}\n",
+      messageIncludes: "Classes may not have a private field named '#constructor'",
+      line: 2,
+      column: 3,
+    },
+    {
+      desc: "static private field named #constructor",
+      source: "class C {\n  static #constructor = 1;\n}\n",
+      messageIncludes: "Classes may not have a private field named '#constructor'",
+      line: 2,
+      column: 10,
+    },
+    {
+      desc: "instance private field named #constructor",
+      source: "class C {\n  #constructor = 1;\n}\n",
+      messageIncludes: "Classes may not have a private field named '#constructor'",
+      line: 2,
+      column: 3,
+    },
+    {
+      desc: "static field named constructor",
+      source: "class C {\n  static constructor = 1;\n}\n",
+      messageIncludes: "Classes may not have a field named 'constructor'",
+      line: 2,
+      column: 10,
+    },
+    {
+      desc: "instance field named constructor",
+      source: "class C {\n  constructor = 1;\n}\n",
+      messageIncludes: "Classes may not have a field named 'constructor'",
+      line: 2,
+      column: 3,
+    },
+    {
+      desc: "static method named prototype",
+      source: "class C {\n  static prototype() {}\n}\n",
+      messageIncludes: "Classes may not have a static property named 'prototype'",
+      line: 2,
+      column: 10,
+    },
+    {
+      desc: "static field named prototype",
+      source: "class C {\n  static prototype = 1;\n}\n",
+      messageIncludes: "Classes may not have a static property named 'prototype'",
+      line: 2,
+      column: 10,
+    },
+    {
+      desc: "async constructor",
+      source: "class C {\n  async constructor() {}\n}\n",
+      messageIncludes: "Class constructor may not be an accessor, a generator or async",
+      line: 2,
+      column: 9,
+    },
+    {
+      desc: "generator constructor",
+      source: "class C {\n  *constructor() {}\n}\n",
+      messageIncludes: "Class constructor may not be an accessor, a generator or async",
+      line: 2,
+      column: 4,
+    },
+    {
+      desc: "getter constructor",
+      source: "class C {\n  get constructor() {}\n}\n",
+      messageIncludes: "Class constructor may not be an accessor, a generator or async",
+      line: 2,
+      column: 7,
+    },
+    {
+      desc: "auto-accessor constructor",
+      source: "class C {\n  accessor constructor = 1;\n}\n",
+      messageIncludes: "Class constructor may not be an accessor, a generator or async",
+      line: 2,
+      column: 12,
+    },
+    {
+      desc: "duplicate class constructor",
+      source: "class C {\n  constructor() {}\n  constructor() {}\n}\n",
+      messageIncludes: "A class may only have one constructor",
+      line: 3,
+      column: 3,
+    },
+    {
+      desc: "class declaration with strict mode reserved word name",
+      source: "const a = 1;\nclass yield {}\n",
+      args: ["--compat-non-strict-mode"],
+      messageIncludes: "Unexpected strict mode reserved word 'yield'",
+      line: 2,
+      column: 7,
+    },
+    {
+      desc: "class expression with strict mode reserved word name",
+      source: "const a = 1;\nconst C = class yield {};\n",
+      args: ["--compat-non-strict-mode"],
+      messageIncludes: "Unexpected strict mode reserved word 'yield'",
+      line: 2,
+      column: 17,
+    },
+    {
+      desc: "unparenthesized arrow function as class heritage",
+      source: "const a = 1;\nclass C extends () => {} {}\n",
+      messageIncludes: "Unexpected token: an arrow function is not a class heritage",
+      line: 2,
+      column: 17,
+    },
+    {
+      desc: "lexical declaration in single-statement if body",
+      source: "if (true)\n  let x = 1;\n",
+      messageIncludes: "Lexical declaration cannot appear in a single-statement context",
+      line: 2,
+      column: 3,
+    },
+    {
+      desc: "class declaration in single-statement if body",
+      source: "if (true)\n  class C {}\n",
+      messageIncludes: "Lexical declaration cannot appear in a single-statement context",
+      line: 2,
+      column: 3,
+    },
+    {
+      desc: "async function declaration in single-statement if body",
+      source: "if (true)\n  async function f() {}\n",
+      args: ["--compat-function", "--compat-non-strict-mode"],
+      messageIncludes: "In strict mode code or a loop body, functions can only be declared at top level or inside a block",
+      line: 2,
+      column: 3,
+    },
+    {
+      desc: "delete private field",
+      source: "class C {\n  #x = 1;\n  m() {\n    delete this.#x;\n  }\n}\n",
+      messageIncludes: "Private fields can not be deleted",
+      line: 4,
+      column: 16,
+    },
+    {
+      desc: "too many arguments in one call",
+      source: `const f = () => {};\nf(${Array(65536).fill("0").join(",")});\n`,
+      messageIncludes: "Too many arguments in one call: more than 65535",
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "new with import()",
+      source: "const a = 1;\nnew import('./a.js');\n",
+      messageIncludes: "Cannot use new with import",
+      line: 2,
+      column: 5,
+    },
+    {
+      desc: "new with import().member()",
+      source: "const a = 1;\nnew import('./a.js').foo();\n",
+      messageIncludes: "Cannot use new with import",
+      line: 2,
+      column: 5,
+    },
+    {
+      desc: "shorthand property initializer in object literal",
+      source: "const o = {\n  a = 1\n};\n",
+      messageIncludes: "Invalid shorthand property initializer",
+      line: 2,
+      column: 3,
+    },
+    {
+      desc: "duplicate __proto__ fields in object literal",
+      source: "const o = {\n  __proto__: null,\n  __proto__: null\n};\n",
+      messageIncludes: "Duplicate __proto__ fields are not allowed in object literals",
+      line: 3,
+      column: 3,
+    },
+    {
+      desc: "too many substitutions in tagged template",
+      source: `const t = () => {};\nt\`${Array(65535).fill("${0}").join("")}\`;\n`,
+      messageIncludes: "Too many substitutions in one tagged template: more than 65534",
+      line: 2,
+      column: 2,
+    },
+    {
+      desc: "invalid regular expression literal",
+      source: "const r =\n  /(?<a>x)(?<a>y)/;\n",
+      messageIncludes: "Invalid regular expression",
+      line: 2,
+      column: 3,
+    },
+    {
+      desc: "yield in class static block inside generator",
+      source: "const o = {\n  *g() {\n    class C {\n      static {\n        yield 1;\n      }\n    }\n  }\n};\n",
+      messageIncludes: "Unexpected yield expression here",
+      line: 5,
+      column: 9,
+    },
+    {
+      desc: "await in class static block inside async function",
+      source: "const f = async () => {\n  class C {\n    static {\n      await 1;\n    }\n  }\n};\n",
+      messageIncludes: "await is not allowed in a class static block",
+      line: 4,
+      column: 7,
+    },
+    {
+      desc: "bare super expression",
+      source: "class C extends Object {\n  m() {\n    const x = super;\n  }\n}\n",
+      messageIncludes: "'super' keyword unexpected here",
+      line: 3,
+      column: 15,
+    },
+    {
+      desc: "super private member access",
+      source: "class C extends Object {\n  #x = 1;\n  m() {\n    return super.#x;\n  }\n}\n",
+      messageIncludes: "'super' keyword unexpected here",
+      line: 4,
+      column: 12,
+    },
+    {
+      desc: "object rest with default initializer in destructuring assignment",
+      source: "let o = {};\n({ ...o.x = 1 } = {});\n",
+      messageIncludes: "`...` must be followed by an assignable reference in assignment contexts",
+      line: 2,
+      column: 4,
+    },
+    {
+      desc: "array rest with member target default in destructuring assignment",
+      source: "let o = {};\n[...o.x = 1] = [];\n",
+      messageIncludes: "Rest element may not have a default initializer",
+      line: 2,
+      column: 2,
+    },
+    {
+      desc: "export of undefined local binding",
+      source: "const a = 1;\nexport { missing };\n",
+      messageIncludes: "Export 'missing' is not defined in module",
+      line: 2,
+      column: 10,
+    },
+    {
+      desc: "duplicate script-companion import binding",
+      source: "import { a } from './m.js';\nimport { a } from './m.js';\n",
+      args: ["--source-type=script"],
+      messageIncludes: "Identifier 'a' has already been declared",
+      line: 2,
+      column: 10,
+    },
+    {
+      desc: "import binding named eval",
+      source: "const a = 1;\nimport { x as eval } from './m.js';\n",
+      messageIncludes: "Unexpected eval or arguments in strict mode",
+      line: 2,
+      column: 15,
+    },
+    {
+      desc: "duplicate local export name",
+      source: "const x = 1;\nexport { x };\nexport { x };\n",
+      messageIncludes: "Duplicate export of 'x'",
+      line: 3,
+      column: 10,
+    },
+    {
+      desc: "duplicate indirect re-export name",
+      source: "export { x } from './a.js';\nexport { x } from './b.js';\n",
+      messageIncludes: "Duplicate export of 'x'",
+      line: 2,
+      column: 10,
+    },
+    // From 16 names on a module's export names are found through a table (#3001): the first duplicate is still the
+    // one reported, at its own position, whichever of the earlier names it repeats.
+    {
+      desc: "duplicate local export name among 40 exports",
+      source: `${Array.from({ length: 40 }, (_, i) => `export const k${i} = ${i};`).join("\n")}\nexport { k7 };\nexport { k9 };\n`,
+      messageIncludes: "Duplicate export of 'k7'",
+      line: 41,
+      column: 10,
+    },
+    {
+      desc: "the first duplicate in an export list of 40 names",
+      source: `${Array.from({ length: 40 }, (_, i) => `const k${i} = ${i};`).join("\n")}\nexport {\n${Array.from({ length: 40 }, (_, i) => `  k${i},`).join("\n")}\n  k39,\n  k0,\n};\n`,
+      messageIncludes: "Duplicate export of 'k39'",
+      line: 82,
+      column: 3,
+    },
+    {
+      desc: "duplicate alias among 40 exports",
+      source: `const v = 1;\n${Array.from({ length: 40 }, (_, i) => `export { v as a${i} };`).join("\n")}\nexport { v as a20 };\n`,
+      messageIncludes: "Duplicate export of 'a20'",
+      line: 42,
+      column: 10,
+    },
+    {
+      desc: "duplicate indirect re-export name among 40 re-exports",
+      source: `export { ${Array.from({ length: 40 }, (_, i) => `k${i}`).join(", ")} } from './a.js';\nexport { k31 } from './b.js';\n`,
+      messageIncludes: "Duplicate export of 'k31'",
+      line: 2,
+      column: 10,
+    },
+    {
+      desc: "a local export that repeats one of 40 re-exported names",
+      source: `export { ${Array.from({ length: 40 }, (_, i) => `k${i}`).join(", ")} } from './a.js';\nexport const k12 = 1;\n`,
+      messageIncludes: "Duplicate export of 'k12'",
+      line: 2,
+      column: 14,
+    },
+    {
+      desc: "duplicate default export",
+      source: "export default 1;\nexport default 2;\n",
+      messageIncludes: "Duplicate export of 'default'",
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "detected module with compiler early error",
+      source: "export const x = 1;\nclass C {\n  constructor() {}\n  constructor() {}\n}\n",
+      messageIncludes: "A class may only have one constructor",
+      line: 4,
+      column: 3,
+    },
+    {
+      desc: "catch parameter reserved word on one line",
+      source: "function* g() {\n  try {} catch (yield) {}\n}\n",
+      args: ["--compat-function"],
+      messageIncludes: "Unexpected reserved word 'yield'",
+      line: 2,
+      column: 17,
+    },
+    {
+      desc: "catch parameter reserved word across lines",
+      source: "function* g() {\n  try {} catch (\n    yield) {}\n}\n",
+      args: ["--compat-function"],
+      messageIncludes: "Unexpected reserved word 'yield'",
+      line: 3,
+      column: 5,
+    },
+    {
+      desc: "destructured catch parameter reserved word across lines",
+      source: "function* g() {\n  try {} catch (\n    [a, yield]) {}\n}\n",
+      args: ["--compat-function"],
+      messageIncludes: "Unexpected reserved word 'yield'",
+      line: 3,
+      column: 9,
+    },
+    {
+      desc: "multi-line undefined local export specifier",
+      source: "const a = 1;\nexport {\n  a,\n  missing\n};\n",
+      messageIncludes: "Export 'missing' is not defined in module",
+      line: 4,
+      column: 3,
+    },
+    {
+      desc: "multi-line undefined local export specifier after type-only specifier",
+      source: "const a = 1;\nexport {\n  type T,\n  a,\n  missing\n};\n",
+      messageIncludes: "Export 'missing' is not defined in module",
+      line: 5,
+      column: 3,
+    },
+    {
+      desc: "multi-line import specifier named eval",
+      source: "import {\n  x as eval\n} from './m.js';\n",
+      messageIncludes: "Unexpected eval or arguments in strict mode",
+      line: 2,
+      column: 8,
+    },
+    {
+      desc: "multi-line namespace import named eval",
+      source: "import\n  * as eval\nfrom './m.js';\n",
+      messageIncludes: "Unexpected eval or arguments in strict mode",
+      line: 2,
+      column: 8,
+    },
+    {
+      desc: "multi-line default import named eval",
+      source: "import\n  eval\nfrom './m.js';\n",
+      messageIncludes: "Unexpected eval or arguments in strict mode",
+      line: 2,
+      column: 3,
+    },
+    {
+      desc: "multi-line duplicate local export across statements",
+      source: "const x = 1, y = 2;\nexport { x };\nexport {\n  y as x\n};\n",
+      messageIncludes: "Duplicate export of 'x'",
+      line: 4,
+      column: 3,
+    },
+    {
+      desc: "multi-line duplicate indirect re-export specifier",
+      source: "export { x } from './a.js';\nexport {\n  a,\n  y as x\n} from './b.js';\n",
+      messageIncludes: "Duplicate export of 'x'",
+      line: 4,
+      column: 3,
+    },
+    {
+      desc: "multi-line duplicate namespace re-export",
+      source: "export const ns = 1;\nexport * as\n  ns from './m.js';\n",
+      messageIncludes: "Duplicate export of 'ns'",
+      line: 3,
+      column: 3,
+    },
+    {
+      desc: "multi-line let declarator list with reserved word",
+      source: "function* g() {\n  let a = 1,\n    b = 2,\n    yield = 3;\n}\n",
+      args: ["--compat-function"],
+      messageIncludes: "Unexpected reserved word 'yield'",
+      line: 4,
+      column: 5,
+    },
+    {
+      desc: "multi-line var declarator list with reserved word",
+      source: "function* g() {\n  var a = 1,\n    b = 2,\n    yield = 3;\n}\n",
+      args: ["--compat-function", "--compat-var"],
+      messageIncludes: "Unexpected reserved word 'yield'",
+      line: 4,
+      column: 5,
+    },
+    {
+      desc: "multi-line for-of binding with reserved word",
+      source: "for (let\n  yield of []) {}\n",
+      messageIncludes: "Unexpected reserved word 'yield'",
+      line: 2,
+      column: 3,
+    },
+    {
+      desc: "multi-line for-in var binding with reserved word",
+      source: "function* g() {\n  for (var\n    yield in {}) {}\n}\n",
+      args: ["--compat-function", "--compat-var", "--compat-for-in-loop"],
+      messageIncludes: "Unexpected reserved word 'yield'",
+      line: 3,
+      column: 5,
+    },
+    {
+      desc: "multi-line new with import()",
+      source: "const a = 1;\nnew\n  import('./a.js');\n",
+      messageIncludes: "Cannot use new with import",
+      line: 3,
+      column: 3,
+    },
+    {
+      desc: "stacked reserved labels report the first label in source order",
+      source: '"use strict";\nprivate: public: ;\n',
+      args: ["--compat-label"],
+      messageIncludes: "Unexpected strict mode reserved word 'private'",
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "multi-line assignment to reserved word",
+      source: "const a = 1;\nyield =\n  foo(1);\n",
+      messageIncludes: "Unexpected reserved word 'yield'",
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "multi-line compound assignment to reserved word",
+      source: "const a = 1;\nyield\n  += foo(1);\n",
+      messageIncludes: "Unexpected reserved word 'yield'",
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "multi-line global var initializer with reserved word",
+      source: "const a = 1;\nvar\n  yield =\n    foo(1);\n",
+      args: ["--compat-var"],
+      messageIncludes: "Unexpected reserved word 'yield'",
+      line: 3,
+      column: 3,
+    },
+    {
+      desc: "multi-line destructuring assignment target with reserved word",
+      source: "let b;\n[b,\n  yield] = [];\n",
+      messageIncludes: "Unexpected reserved word 'yield'",
+      line: 3,
+      column: 3,
+    },
+    {
+      desc: "multi-line match binding with reserved word",
+      source: "const x = 1;\nmatch (x) {\n  when (1): 0,\n  when (const\n    yield): 1\n}\n",
+      messageIncludes: "Unexpected reserved word 'yield'",
+      line: 5,
+      column: 5,
+    },
+    {
+      desc: "multi-line match as binding with reserved word",
+      source: "const x = 1;\nmatch (x) {\n  when (1): 0,\n  when (2 as\n    yield): 1\n}\n",
+      messageIncludes: "Unexpected reserved word 'yield'",
+      line: 5,
+      column: 5,
+    },
+    {
+      desc: "multi-line for-in let binding with reserved word",
+      source: "for (let\n  yield\n  in {}) {}\n",
+      args: ["--compat-for-in-loop"],
+      messageIncludes: "Unexpected reserved word 'yield'",
+      line: 2,
+      column: 3,
+    },
+    {
+      desc: "multi-line global var for-in binding with reserved word",
+      source: "const obj = {};\nfor (var\n  yield in\n    obj) {}\n",
+      args: ["--compat-var", "--compat-for-in-loop"],
+      messageIncludes: "Unexpected reserved word 'yield'",
+      line: 3,
+      column: 3,
+    },
+    {
+      desc: "multi-line global var for-of binding with reserved word",
+      source: "const arr = [];\nfor (var\n  yield of\n    arr) {}\n",
+      args: ["--compat-var"],
+      messageIncludes: "Unexpected reserved word 'yield'",
+      line: 3,
+      column: 3,
+    },
+    {
+      desc: "duplicate script-companion import after merged duplicate in same declaration",
+      source: 'import { b } from "./m2.js";\nimport { a, a,\n  b } from "./m2.js";\n',
+      args: ["--source-type=script"],
+      messageIncludes: "Identifier 'b' has already been declared",
+      line: 3,
+      column: 3,
+    },
+    {
+      desc: "multi-line class declaration with reserved word name",
+      source: "const k = 1;\nclass\n  yield {}\n",
+      messageIncludes: "Unexpected reserved word 'yield'",
+      line: 3,
+      column: 3,
+    },
+    {
+      desc: "multi-line class expression with reserved word name",
+      source: "const k = 1;\nconst C = class\n  yield {};\n",
+      args: ["--compat-non-strict-mode"],
+      messageIncludes: "Unexpected strict mode reserved word 'yield'",
+      line: 3,
+      column: 3,
+    },
+    {
+      desc: "multi-line class named await in class static block",
+      source: "class C {\n  static {\n    class\n      await {}\n  }\n}\n",
+      messageIncludes: "Unexpected reserved word 'await'",
+      line: 4,
+      column: 7,
+    },
+    {
+      desc: "multi-line enum declaration with reserved word name",
+      source: "const z = 0;\nenum\n  yield {}\n",
+      messageIncludes: "Unexpected reserved word 'yield'",
+      line: 3,
+      column: 3,
+    },
+    {
+      desc: "multi-line enum named await in class static block",
+      source: "class C {\n  static {\n    enum\n      await {}\n  }\n}\n",
+      messageIncludes: "Unexpected reserved word 'await'",
+      line: 4,
+      column: 7,
+    },
+    {
+      desc: "multi-line duplicate export of class",
+      source: "const x = 1; export { x as A };\nexport class\n  A {}\n",
+      messageIncludes: "Duplicate export of 'A'",
+      line: 3,
+      column: 3,
+    },
+    {
+      desc: "multi-line duplicate export of enum",
+      source: "const x = 1; export { x as E };\nexport enum\n  E {}\n",
+      messageIncludes: "Duplicate export of 'E'",
+      line: 3,
+      column: 3,
+    },
+    {
+      desc: "multi-line decorated class with reserved word name",
+      source: "const d = (c) => c;\n@d\nclass\n  yield {}\n",
+      messageIncludes: "Unexpected reserved word 'yield'",
+      line: 4,
+      column: 3,
+    },
+    {
+      desc: "multi-line export default class with reserved word name",
+      source: "export default class\n  yield {}\n",
+      messageIncludes: "Unexpected reserved word 'yield'",
+      line: 2,
+      column: 3,
+    },
+  ];
+
+  for (const c of earlyCases) {
+    assertSyntaxError(c.source, c.desc, c.args, {
+      messageIncludes: c.messageIncludes,
+      line: c.line,
+      column: c.column,
+    });
+  }
+
+  // Module-goal entry from stdin reports <stdin> as fileName, matching parser errors.
+  assertSyntaxError("export const a = 1;\nnew.target;\n", "module-goal entry from stdin keeps <stdin> as fileName", undefined, {
+    messageIncludes: "new.target expression is not allowed here",
+    line: 2,
+    column: 1,
+    fileName: "<stdin>",
+  });
+
+  // Imported module early error names the imported file (both static and uncaught dynamic),
+  // caught dynamic import keeps the script-visible SyntaxError unchanged, JSX translates
+  // through the source map, and GocciaTestRunner formats the error with location and caret.
+  // The engine names an imported module by its resolved path, so the expected
+  // names come from the native realpath: it resolves macOS's /var symlink and
+  // expands the 8.3 short names (RUNNER~1) a Windows temp directory can have.
+  const dir = realpathSync.native(mkdtemp("goccia-early-err-"));
+  try {
+    const depPath = join(dir, "dup-ctor.js");
+    const entryPath = join(dir, "entry.js");
+    const dynEntryPath = join(dir, "dyn-entry.js");
+    const dynCatchPath = join(dir, "dyn-catch.js");
+    const jsxPath = join(dir, "comp.jsx");
+    const jsxModPath = join(dir, "m.js");
+    const jsxReExportPath = join(dir, "reexport.jsx");
+    const jsxImportEvalPath = join(dir, "import-eval.jsx");
+    const jsxImportEntryPath = join(dir, "import-jsx-entry.js");
+    const jsxUndefExportPath = join(dir, "undef-export.jsx");
+    writeFileSync(depPath, "class C {\n  constructor() {}\n  constructor() {}\n}\n");
+    writeFileSync(entryPath, 'import "./dup-ctor.js";\n');
+    writeFileSync(dynEntryPath, 'await import("./dup-ctor.js");\n');
+    writeFileSync(
+      dynCatchPath,
+      'try {\n  await import("./dup-ctor.js");\n} catch (e) {\n' +
+      '  console.log(e.name + "|" + e.message + "|" + Object.getOwnPropertyNames(e).join(","));\n}\n',
+    );
+    writeFileSync(
+      jsxPath,
+      "const h = () => null;\nconst el = <div>\n  <span>hello</span>\n</div>;\n" +
+      "class C {\n  constructor() {}\n  constructor() {}\n}\n",
+    );
+    writeFileSync(jsxModPath, "export const x = 1;\n");
+    writeFileSync(
+      jsxReExportPath,
+      "const el = <div>\n  <span/>\n</div>;\n" +
+      'export { x } from "./m.js";\nexport { x } from "./m.js";\n',
+    );
+    writeFileSync(
+      jsxImportEvalPath,
+      "const el = <div>\n  <span/>\n</div>;\n" +
+      'import {\n  x as eval\n} from "./m.js";\n',
+    );
+    writeFileSync(jsxImportEntryPath, 'import "./import-eval.jsx";\n');
+    writeFileSync(
+      jsxUndefExportPath,
+      "const el = <div>\n  <span/>\n</div>;\n" +
+      "export {\n  missing\n};\n",
+    );
+
+    assertSyntaxError("", "static import of module with early error", [entryPath], {
+      messageIncludes: "A class may only have one constructor",
+      line: 3,
+      column: 3,
+      fileName: depPath,
+    });
+    assertSyntaxError("", "uncaught dynamic import of module with early error", [dynEntryPath], {
+      messageIncludes: "A class may only have one constructor",
+      line: 3,
+      column: 3,
+      fileName: depPath,
+    });
+    assertSyntaxError("", "JSX file early error mapped to original source line", [jsxPath], {
+      messageIncludes: "A class may only have one constructor",
+      line: 7,
+      column: 3,
+      fileName: jsxPath,
+    });
+    assertSyntaxError("", "JSX module duplicate re-export mapped once to original source", [jsxReExportPath], {
+      messageIncludes: "Duplicate export of 'x'",
+      line: 5,
+      column: 10,
+      fileName: jsxReExportPath,
+    });
+    assertSyntaxError("", "JSX module import named eval mapped once to original source", [jsxImportEvalPath], {
+      messageIncludes: "Unexpected eval or arguments in strict mode",
+      line: 5,
+      column: 8,
+      fileName: jsxImportEvalPath,
+    });
+    assertSyntaxError("", "static import of JSX module with import named eval mapped once", [jsxImportEntryPath], {
+      messageIncludes: "Unexpected eval or arguments in strict mode",
+      line: 5,
+      column: 8,
+      fileName: jsxImportEvalPath,
+    });
+    assertSyntaxError("", "JSX module undefined export mapped once to original source", [jsxUndefExportPath], {
+      messageIncludes: "Export 'missing' is not defined in module",
+      line: 5,
+      column: 3,
+      fileName: jsxUndefExportPath,
+    });
+
+    const jsxHuman = spawnSync([RUNNER, jsxReExportPath], { stdout: "pipe", stderr: "pipe" });
+    const jsxHumanOut = normalizeLineEndings(jsxHuman.stdout.toString() + jsxHuman.stderr.toString());
+    if (
+      jsxHuman.exitCode !== 1 ||
+      !jsxHumanOut.includes(`--> ${jsxReExportPath}:5:10`) ||
+      !jsxHumanOut.includes('   5 | export { x } from "./m.js";\n     |          ^\n')
+    )
+      throw new Error(`JSX module duplicate re-export should print code frame at 5:10, got:\n${jsxHumanOut}`);
+
+    // Relative entry path keeps the relative name on module early errors, matching parser errors.
+    const relEarlyPath = join(dir, "rel-early.mjs");
+    writeFileSync(relEarlyPath, "export const a = 1;\nnew.target;\n");
+    const relProc = spawnSync([resolve(RUNNER), "rel-early.mjs", "--output=json"], {
+      cwd: dir,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const relJson = JSON.parse(relProc.stdout.toString());
+    if (
+      relProc.exitCode !== 1 ||
+      relJson.error?.type !== "SyntaxError" ||
+      relJson.error?.line !== 2 ||
+      relJson.error?.column !== 1 ||
+      relJson.error?.fileName !== "rel-early.mjs"
+    )
+      throw new Error(`relative module entry early error should keep relative fileName, got:\n${relProc.stdout.toString()}`);
+
+    const caughtRes = runLoaderJson("", [dynCatchPath]);
+    if (caughtRes.exitCode !== 0)
+      throw new Error(`caught dynamic import should succeed, got exit ${caughtRes.exitCode}: ${JSON.stringify(caughtRes.json.error)}`);
+    if (normalizeLineEndings(caughtRes.json.output) !== "SyntaxError|A class may only have one constructor|message,stack\n")
+      throw new Error(`caught dynamic import error changed: ${JSON.stringify(caughtRes.json.output)}`);
+
+    const humanRunner = spawnSync([RUNNER, depPath], { stdout: "pipe", stderr: "pipe" });
+    const humanOut = normalizeLineEndings(humanRunner.stdout.toString() + humanRunner.stderr.toString());
+    if (
+      humanRunner.exitCode !== 1 ||
+      !humanOut.includes(`--> ${depPath}:3:3`) ||
+      !humanOut.includes("   3 |   constructor() {}\n     |   ^\n")
+    )
+      throw new Error(`GocciaRunner should format compiler early error with location and caret, got:\n${humanOut}`);
+
+    const testRunner = spawnSync([TESTRUNNER, depPath], { stdout: "pipe", stderr: "pipe" });
+    const testOut = normalizeLineEndings(testRunner.stdout.toString() + testRunner.stderr.toString());
+    if (
+      testRunner.exitCode !== 1 ||
+      !testOut.includes(`--> ${depPath}:3:3`) ||
+      !testOut.includes("   3 |   constructor() {}\n     |   ^\n")
+    )
+      throw new Error(`GocciaTestRunner should format compiler early error with location and caret, got:\n${testOut}`);
+  } finally {
+    clean(dir);
+  }
+
+  // Caught Function constructor early error preserves name, message, and own properties.
+  {
+    const res = runLoaderJson(
+      'try {\n  new Function("class C {\\n  constructor() {}\\n  constructor() {}\\n}");\n} catch (e) {\n' +
+      '  console.log(e.name + "|" + e.message + "|" + Object.getOwnPropertyNames(e).join(","));\n}\n',
+      ["--unsafe-function-constructor"],
+    );
+    if (res.exitCode !== 0)
+      throw new Error(`caught Function early error should succeed, got exit ${res.exitCode}: ${JSON.stringify(res.json.error)}`);
+    if (normalizeLineEndings(res.json.output) !== "SyntaxError|A class may only have one constructor|message,stack\n")
+      throw new Error(`caught Function early error changed: ${JSON.stringify(res.json.output)}`);
   }
 }
 

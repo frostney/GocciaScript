@@ -27,3 +27,14 @@ describe("AbortController constructor", () => {
     expect(() => new AbortSignal()).toThrow(TypeError);
   });
 });
+
+describe("AbortController's members, as Web IDL defines them", () => {
+  test("constructor and its symbol-keyed members stay not enumerable", () => {
+    expect(AbortController.prototype.propertyIsEnumerable("constructor")).toBe(false);
+    expect(AbortController.prototype.propertyIsEnumerable(Symbol.toStringTag)).toBe(false);
+  });
+
+  test("Object.keys lists the prototype's members in the order they are defined", () => {
+    expect(Object.keys(AbortController.prototype)).toEqual(["signal", "abort"]);
+  });
+});

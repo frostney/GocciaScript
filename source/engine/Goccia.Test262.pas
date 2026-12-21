@@ -45,7 +45,8 @@ implementation
 uses
   Classes, SysUtils, Goccia.Core, Goccia.Instructions, Goccia.Compiler, Goccia.VM, Goccia.Eval, Goccia.Promise, Goccia.Atomics, Goccia.Agent,
   Goccia.Engine, Goccia.TypedArrays, Goccia.Modules, Goccia.Builtins, Goccia.ThreadCleanupRegistry, Goccia.HostEnvironment,
-  TextEncoding, Goccia.EngineFault;
+  TextEncoding, Goccia.EngineFault,
+  Goccia.ThreadState;
 
 {$I Goccia.Test262Host.inc}
 
@@ -278,8 +279,8 @@ begin
   Prof.AnnexB := True;
   SetActiveProfile(Prof);
   GCVerify := GetEnvironmentVariable('GOCCIA_GC_VERIFY') <> '';
-  if GetEnvironmentVariable('GOCCIA_NURSERY_KB') <> '' then EngineInit(StrToInt(GetEnvironmentVariable('GOCCIA_NURSERY_KB')) * 1024)
-  else EngineInit;
+  { (GOCCIA_NURSERY_KB: Goccia.Engine's EngineNurseryBytes) }
+  EngineInit;
   AgentCannotSuspend := CannotBlock;
   InitAgentHost;
   InstallHostHooks;
@@ -429,5 +430,6 @@ begin
 end;
 
 initialization
+  {$I Goccia.Test262.ThreadState.inc}
   RegisterThreadvarCleanup(@GocciaTest262ThreadvarCleanup);
 end.

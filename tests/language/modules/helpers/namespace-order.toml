@@ -1,0 +1,8 @@
+# The keys of namespace-order.json, in the same order.
+"ｆ" = "fullwidth"
+"𝒳" = "script x"
+a = "ascii"
+z = "last ascii"
+"\uE000" = "private use"
+"😀" = "emoji"
+"\uFFFD!" = "replacement"

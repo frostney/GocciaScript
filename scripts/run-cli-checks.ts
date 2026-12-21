@@ -49,9 +49,11 @@ const CHECKS: Check[] = [
   bunScript("test-cli-intl-taint.ts"),
   bunScript("test-cli-apps-selection.ts"),
   bunScript("test-cli-assertions.ts"),
+  bunScript("test-cli-spawn.ts"),
   bunScript("test-benchmark-compare.ts"),
   bunScript("test-benchmark-ab.ts"),
   bunScript("test-layout-ld.ts"),
+  bunScript("test-regenerate-json5-tests.ts"),
 ];
 
 interface Result {

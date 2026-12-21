@@ -7,6 +7,7 @@ import {
   ECMASCRIPT_SCOPE_QUESTION,
   GOCCIASCRIPT_META_DESCRIPTION,
   GOCCIASCRIPT_SUMMARY,
+  NATIVE_PLATFORM_DESCRIPTION,
   NODE_COMPATIBILITY_ANSWER,
   POSITIONING_FAQS,
   PRODUCTION_READY_ANSWER,
@@ -220,6 +221,11 @@ describe("GocciaScript positioning", () => {
       /Delphi support is planned for a later release/i,
       /FreePascal only today/i,
     ]);
+    expectConcepts(NATIVE_PLATFORM_DESCRIPTION, [
+      /FreePascal builds them/i,
+      /Delphi support is planned for a later release/i,
+    ]);
+    expect(NATIVE_PLATFORM_DESCRIPTION).not.toMatch(/Delphi 12/);
   });
 
   test("rejects compressed claims and historical pass rates", () => {

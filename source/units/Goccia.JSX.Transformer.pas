@@ -113,8 +113,18 @@ type
     // The last character copied that is neither whitespace nor part of a
     // comment, 0 before the first: the end of the token before a `<`.
     FLastSignificant: Integer;
+    // Constructs left to copy before the next look at the run's limits
+    // (Goccia.NativeLimits CheckCompileLimits).
+    FLimitCountdown: Integer;
+    // The input position at which AdvanceInput next looks, every
+    // COMPILE_LIMIT_STEPS characters: a long string, template, comment or run
+    // of text is one construct.
+    FNextCharLook: Integer;
 
     function Peek: Char; {$IFDEF FPC}inline;{$ENDIF}
+    // One step of a loop that reads the source by index: ASteps counts down,
+    // and the step that takes it to 0 looks at the run's limits.
+    procedure CountStep(var ASteps: Integer); {$IFDEF FPC}inline;{$ENDIF}
     function PeekAt(const AOffset: Integer): Char; {$IFDEF FPC}inline;{$ENDIF}
     function IsAtEnd: Boolean; {$IFDEF FPC}inline;{$ENDIF}
     procedure AdvanceInput; {$IFDEF FPC}inline;{$ENDIF}
@@ -215,6 +225,7 @@ uses
 
   Goccia.Error.Messages,
   Goccia.FileExtensions,
+  Goccia.NativeLimits,
   Goccia.NestingLimit;
 
 const
@@ -304,6 +315,7 @@ begin
   FFileName := AFileName;
   FSource := ASource;
   FPos := 1;
+  FNextCharLook := COMPILE_LIMIT_STEPS;
   FLine := 1;
   FColumn := 1;
   FOutputLine := 1;
@@ -330,6 +342,13 @@ begin
     Result := FSource[FPos];
 end;
 
+procedure TGocciaJSXTransformer.CountStep(var ASteps: Integer);
+begin
+  Dec(ASteps);
+  if ASteps <= 0 then
+    CheckCompileLimits(ASteps);
+end;
+
 function TGocciaJSXTransformer.PeekAt(const AOffset: Integer): Char;
 var
   Idx: Integer;
@@ -348,6 +367,11 @@ end;
 
 procedure TGocciaJSXTransformer.AdvanceInput;
 begin
+  if FPos >= FNextCharLook then
+  begin
+    CheckCompileLimitsNow;
+    FNextCharLook := FPos + COMPILE_LIMIT_STEPS;
+  end;
   if FSource[FPos] = #10 then
   begin
     Inc(FLine);
@@ -430,6 +454,11 @@ begin
   if FPos > AGuardPosition then
   begin
     AGuardPosition := FPos;
+    // Each construct a scan loop copies counts toward the next look at the
+    // run's limits.
+    Dec(FLimitCountdown);
+    if FLimitCountdown <= 0 then
+      CheckCompileLimits(FLimitCountdown);
     Exit;
   end;
 
@@ -777,7 +806,7 @@ end;
 // is the binding.
 function TGocciaJSXTransformer.IsForOfKeyword(const AStart: Integer): Boolean;
 var
-  Header, Index, WordEnd: Integer;
+  Header, Index, WordEnd, Steps: Integer;
   Word: string;
 begin
   Result := False;
@@ -786,9 +815,14 @@ begin
      FForHeaders[Header].SawOf or (FLastTokenKind <> ltkExpressionEnd) then
     Exit;
 
-  // Back over whitespace and block comments to the word before, if any.
+  // Back over whitespace and block comments to the word before, if any. Like
+  // every look ahead or back below that reads the source by index, it looks
+  // at the run's limits every COMPILE_LIMIT_STEPS characters.
   Index := AStart - 1;
+  Steps := COMPILE_LIMIT_STEPS;
   while Index >= 1 do
+  begin
+    CountStep(Steps);
     if CharInSet(FSource[Index], [' ', #9, #10, #13]) then
       Dec(Index)
     else if (Index >= 2) and (FSource[Index] = '/') and
@@ -797,17 +831,24 @@ begin
       Dec(Index, 2);
       while (Index >= 2) and
             not ((FSource[Index - 1] = '/') and (FSource[Index] = '*')) do
+      begin
+        CountStep(Steps);
         Dec(Index);
+      end;
       Dec(Index, 2);
     end
     else
       Break;
+  end;
   Word := '';
   if (Index >= 1) and IsIdentifierPart(FSource[Index]) then
   begin
     WordEnd := Index;
     while (Index >= 1) and IsIdentifierPart(FSource[Index]) do
+    begin
+      CountStep(Steps);
       Dec(Index);
+    end;
     Word := Copy(FSource, Index + 1, WordEnd - Index);
   end;
 
@@ -998,7 +1039,7 @@ end;
 
 function TGocciaJSXTransformer.IsJSXStart: Boolean;
 var
-  Index, NameStart, TypeArgumentsStart, StoppedAt: Integer;
+  Index, NameStart, TypeArgumentsStart, StoppedAt, Steps: Integer;
   Tail: Char;
 begin
   if not IsJSXContext then
@@ -1072,8 +1113,12 @@ begin
   if not CharInSet(Tail, [' ', #9, #10, #13]) then
     Exit(False);
 
+  Steps := COMPILE_LIMIT_STEPS;
   while (Index <= Length(FSource)) and CharInSet(FSource[Index], [' ', #9, #10, #13]) do
+  begin
+    CountStep(Steps);
     Inc(Index);
+  end;
   if Index > Length(FSource) then
     Exit(False);
   Tail := FSource[Index];
@@ -1161,7 +1206,7 @@ end;
   punctuators and keywords an AssignmentExpression follows. }
 function TGocciaJSXTransformer.StartsAssignmentExpression: Boolean;
 var
-  Last, WordStart: Integer;
+  Last, WordStart, Steps: Integer;
   C, Before: Char;
   Word: string;
 begin
@@ -1174,8 +1219,12 @@ begin
   if IsIdentifierPart(C) then
   begin
     WordStart := Last;
+    Steps := COMPILE_LIMIT_STEPS;
     while (WordStart > 1) and IsIdentifierPart(FSource[WordStart - 1]) do
+    begin
+      CountStep(Steps);
       Dec(WordStart);
+    end;
     Word := Copy(FSource, WordStart, Last - WordStart + 1);
     Exit((Word = KEYWORD_RETURN) or (Word = KEYWORD_THROW) or
       (Word = KEYWORD_CASE) or (Word = KEYWORD_YIELD) or (Word = KEYWORD_OF));
@@ -1209,10 +1258,16 @@ end;
 
 // The index after the identifier characters that start at AIndex.
 function TGocciaJSXTransformer.IdentifierEndAt(const AIndex: Integer): Integer;
+var
+  Steps: Integer;
 begin
   Result := AIndex;
+  Steps := COMPILE_LIMIT_STEPS;
   while (Result <= Length(FSource)) and IsIdentifierPart(FSource[Result]) do
+  begin
+    CountStep(Steps);
     Inc(Result);
+  end;
 end;
 
 function TGocciaJSXTransformer.IsIdentifierStart(const AChar: Char): Boolean;
@@ -1310,17 +1365,24 @@ end;
 // The index of the first character at or after AIndex that is not whitespace
 // or part of a comment.
 function TGocciaJSXTransformer.SkipTriviaAt(const AIndex: Integer): Integer;
+var
+  Steps: Integer;
 begin
   Result := AIndex;
+  Steps := COMPILE_LIMIT_STEPS;
   while Result <= Length(FSource) do
   begin
+    CountStep(Steps);
     if CharInSet(FSource[Result], [' ', #9, #10, #13]) then
       Inc(Result)
     else if (FSource[Result] = '/') and (Result < Length(FSource)) and
             (FSource[Result + 1] = '/') then
     begin
       while (Result <= Length(FSource)) and (FSource[Result] <> #10) do
+      begin
+        CountStep(Steps);
         Inc(Result);
+      end;
     end
     else if (FSource[Result] = '/') and (Result < Length(FSource)) and
             (FSource[Result + 1] = '*') then
@@ -1328,7 +1390,10 @@ begin
       Inc(Result, 2);
       while (Result < Length(FSource)) and
             not ((FSource[Result] = '*') and (FSource[Result + 1] = '/')) do
+      begin
+        CountStep(Steps);
         Inc(Result);
+      end;
       Inc(Result, 2);
     end
     else
@@ -1345,14 +1410,16 @@ function TGocciaJSXTransformer.SkipQuotedAt(const AIndex,
   ADepth: Integer): Integer;
 var
   Quote, C: Char;
-  BraceDepth: Integer;
+  BraceDepth, Steps: Integer;
 begin
   if ADepth > MAX_JSX_DEPTH then
     Exit(0);
   Quote := FSource[AIndex];
   Result := AIndex + 1;
+  Steps := COMPILE_LIMIT_STEPS;
   while Result <= Length(FSource) do
   begin
+    CountStep(Steps);
     C := FSource[Result];
     if C = '\' then
       Inc(Result, 2)
@@ -1367,6 +1434,7 @@ begin
       BraceDepth := 1;
       while (Result <= Length(FSource)) and (BraceDepth > 0) do
       begin
+        CountStep(Steps);
         C := FSource[Result];
         if CharInSet(C, ['''', '"', '`']) then
         begin
@@ -1414,16 +1482,18 @@ end;
 function TGocciaJSXTransformer.JSXTypeArgumentsEnd(const AStart: Integer;
   out AStoppedAt: Integer): Integer;
 var
-  Index, Depth, BracketDepth, QuotedEnd: Integer;
+  Index, Depth, BracketDepth, QuotedEnd, Steps: Integer;
   C: Char;
 begin
   Result := 0;
   Index := AStart;
   Depth := 0;
   BracketDepth := 0;
+  Steps := COMPILE_LIMIT_STEPS;
   try
     while Index <= Length(FSource) do
     begin
+      CountStep(Steps);
       C := FSource[Index];
       if (C = '/') and (Index < Length(FSource)) and
          CharInSet(FSource[Index + 1], ['/', '*']) then
@@ -1522,12 +1592,14 @@ end;
 function TGocciaJSXTransformer.EscapeJSString(const AText: string): string;
 var
   SB: TStringBuffer;
-  I: Integer;
+  I, Steps: Integer;
   C: Char;
 begin
   SB := TStringBuffer.Create(Length(AText));
+  Steps := COMPILE_LIMIT_STEPS;
   for I := 1 to Length(AText) do
   begin
+    CountStep(Steps);
     C := AText[I];
     case C of
       '\': SB.Append('\\');
@@ -1566,7 +1638,7 @@ function TGocciaJSXTransformer.TrimJSXWhitespace(const AText: string): string;
 var
   Lines: TStringList;
   SB: TStringBuffer;
-  I: Integer;
+  I, Steps: Integer;
   Line: string;
   First: Boolean;
   HasNewline: Boolean;
@@ -1578,13 +1650,17 @@ begin
   if not HasNewline then
     Exit(AText);
 
-  Lines := CreateTextLines(AText);
+  { the split and the loop over the lines look at the limits as they go (a JSX
+    text can be as long as the source) }
+  Lines := CreateTextLines(AText, @CheckCompileLimitsNow);
   try
     SB := TStringBuffer.Create;
     First := True;
+    Steps := COMPILE_LIMIT_STEPS;
 
     for I := 0 to Lines.Count - 1 do
     begin
+      CountStep(Steps);
       Line := Lines[I];
       if I = 0 then
         Line := TrimRight(Line)
@@ -1975,18 +2051,17 @@ begin
       // The value starts on the line it is written on.
       AppendPendingNewlines;
 
+      // A JSX attribute string has no escapes (JSXDoubleStringCharacter and
+      // JSXSingleStringCharacter in the JSX specification): a backslash is an
+      // ordinary character, and the string ends at the first quote of its
+      // kind, so `title="C:\dir\"` is a whole value.
       QuoteStart := FPos;
       if not IsAtEnd and (CurrentChar = '"') then
       begin
         AdvanceInput;
         ValueStart := FPos;
         while not IsAtEnd and (CurrentChar <> '"') do
-        begin
-          if CurrentChar = '\' then
-            AdvanceInput;
-          if not IsAtEnd then
-            AdvanceInput;
-        end;
+          AdvanceInput;
         CurrentObjAttrs.Append(' ' + FormatPropertyKey(AttrName) + ': "' + EscapeJSString(Copy(FSource, ValueStart, FPos - ValueStart)) + '"');
         if not IsAtEnd then
           AdvanceInput;
@@ -1997,12 +2072,7 @@ begin
         AdvanceInput;
         ValueStart := FPos;
         while not IsAtEnd and (CurrentChar <> '''') do
-        begin
-          if CurrentChar = '\' then
-            AdvanceInput;
-          if not IsAtEnd then
-            AdvanceInput;
-        end;
+          AdvanceInput;
         CurrentObjAttrs.Append(' ' + FormatPropertyKey(AttrName) + ': "' + EscapeJSString(Copy(FSource, ValueStart, FPos - ValueStart)) + '"');
         if not IsAtEnd then
           AdvanceInput;
@@ -2183,7 +2253,7 @@ end;
 function TGocciaJSXTransformer.IsCommentOnlyJSXExpression(
   out AClosingBrace: Integer; var AComments: TGocciaCommentSpanArray): Boolean;
 var
-  Scan, CommentStart: Integer;
+  Scan, CommentStart, Steps: Integer;
 
   { The comments are dropped with the container, so the lexer never sees
     them; they are kept here for the caller to record once the container is
@@ -2202,8 +2272,10 @@ begin
   Result := False;
   AClosingBrace := 0;
   Scan := FPos;
+  Steps := COMPILE_LIMIT_STEPS;
   while Scan <= Length(FSource) do
   begin
+    CountStep(Steps);
     CommentStart := Scan;
     if FSource[Scan] <= ' ' then
       Inc(Scan)
@@ -2211,7 +2283,10 @@ begin
             (FSource[Scan + 1] = '/') then
     begin
       while (Scan <= Length(FSource)) and (FSource[Scan] <> #10) do
+      begin
+        CountStep(Steps);
         Inc(Scan);
+      end;
       KeepComment(gckLine);
     end
     else if (FSource[Scan] = '/') and (Scan < Length(FSource)) and
@@ -2220,7 +2295,10 @@ begin
       Inc(Scan, 2);
       while (Scan < Length(FSource)) and
             not ((FSource[Scan] = '*') and (FSource[Scan + 1] = '/')) do
+      begin
+        CountStep(Steps);
         Inc(Scan);
+      end;
       // Unterminated block comment: leave it to the ordinary copy path, which
       // copies it to the end of the input, where the enclosing element's
       // missing closing tag is reported.
@@ -2326,7 +2404,7 @@ end;
 
 procedure TGocciaJSXTransformer.ScanPragmas;
 var
-  SavedPos, SavedLine, SavedColumn: Integer;
+  SavedPos, SavedLine, SavedColumn, SavedNextCharLook: Integer;
   CommentStart, PragmaPos: Integer;
   CommentText, PragmaValue: string;
 
@@ -2380,6 +2458,7 @@ begin
   SavedPos := FPos;
   SavedLine := FLine;
   SavedColumn := FColumn;
+  SavedNextCharLook := FNextCharLook;
 
   while not IsAtEnd do
   begin
@@ -2422,9 +2501,12 @@ begin
     Break;
   end;
 
+  // The transform reads these comments again from SavedPos: its next look at
+  // the run's limits is where it was, not past the comments this scan read.
   FPos := SavedPos;
   FLine := SavedLine;
   FColumn := SavedColumn;
+  FNextCharLook := SavedNextCharLook;
 end;
 
 (* Copies the source, transforming its elements. With AContainer it reads the

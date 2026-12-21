@@ -23,12 +23,23 @@ unit Goccia.Capabilities;
 interface
 
 uses
-  SysUtils;
+  SysUtils,
+
+  FileUtils;
 
 type
   TGocciaCapability = (gcRead, gcNet, gcFFI, gcImport);
 
   EGocciaCapabilityScopeError = class(Exception);
+  { A read or ffi scope whose real path is unknown: it exists and has no
+    text form in this process, or the host could not resolve it. Its
+    message says so, without the scope. }
+  EGocciaCapabilityScopeUnresolved = class(EGocciaCapabilityScopeError);
+
+  { The host call CanonicalCapabilityPath asks for a path's real path
+    (ResolveHostRealPath); CanonicalCapabilityPathWith takes a stand-in. }
+  TGocciaHostRealPathResolver = function(const APath: string;
+    out ARealPath: string): THostRealPathKind;
 
   TGocciaCapabilityScopes = array of string;
 
@@ -65,7 +76,9 @@ type
 
     { Returns a copy with AScope allowed (or denied) for ACapability in the
       innermost layer. An empty scope means every scope of that capability.
-      Raises EGocciaCapabilityScopeError for a malformed or relative scope. }
+      Raises EGocciaCapabilityScopeError for a malformed or relative scope,
+      and EGocciaCapabilityScopeUnresolved for a read or ffi scope whose
+      real path is unknown (CanonicalCapabilityPath gives ''). }
     function Allow(const ACapability: TGocciaCapability;
       const AScope: string = ''): TGocciaCapabilities;
     function Deny(const ACapability: TGocciaCapability;
@@ -121,7 +134,8 @@ type
       `private` scope passes provisionally: `private` grants private
       destinations, and whether the name is one is known only once it
       resolves (see AllowsNetAddress). }
-    function AllowsNetHost(const AHost: string; const APort: Integer): Boolean;
+    function AllowsNetHost(const AHost: string; const APort: Integer;
+      const AMethod: string = ''): Boolean;
 
     { net, after name resolution: the request's host and port with the address
       the host resolved to. Private, loopback, and link-local addresses are
@@ -133,27 +147,28 @@ type
     { The verdict AllowsNetHost is based on: allowed, denied by a deny rule,
       a private address nothing names, or not allowed by any rule. }
     function NetHostVerdict(const AHost: string;
-      const APort: Integer): TGocciaNetHostVerdict;
+      const APort: Integer;
+      const AMethod: string = ''): TGocciaNetHostVerdict;
 
     { When a net deny refuses AHost:APort, True with the deny scope that
       matched it ('' for an unscoped deny), for host-side reports. }
     function NetDenyScope(const AHost: string; const APort: Integer;
-      out AScope: string): Boolean;
+      out AScope: string; const AMethod: string = ''): Boolean;
 
     { Why AllowsNetHost refuses AHost:APort, for audit reasons; empty when it
       allows it. Host-side text: never shown to the guest. }
     function ExplainNetHostDenial(const AHost: string;
-      const APort: Integer): string;
+      const APort: Integer; const AMethod: string = ''): string;
 
     function AllowsNetAddress(const AHost: string; const APort: Integer;
-      const AAddress: string): Boolean;
+      const AAddress: string; const AMethod: string = ''): Boolean;
 
     { net, for a destination whose resolved address nothing will check (a
       host that performs the request itself and cannot report it): as
       AllowsNetHost, except that a host name only the `private` scope allows
       is refused, since nothing confirms it resolves to a private address. }
     function AllowsNetHostUnresolved(const AHost: string;
-      const APort: Integer): Boolean;
+      const APort: Integer; const AMethod: string = ''): Boolean;
 
     { import: whether a bare specifier imported from AImportingDirectory may be
       resolved against node_modules, and the highest directory the ancestor
@@ -196,13 +211,27 @@ const
   IMPORT_PROVIDER_GITHUB = 'github';
 
 function CapabilityName(const ACapability: TGocciaCapability): string;
+function NormalizeNetScopeText(const AScope: string): string;
 function TryParseCapabilityName(const AName: string;
   out ACapability: TGocciaCapability): Boolean;
 
 { Absolute, symlink-resolved spelling of APath without a trailing separator.
   The deepest existing ancestor is canonicalized and the rest appended, so a
-  path that does not exist yet still compares against canonical scopes. }
+  path that does not exist yet still compares against canonical scopes.
+
+  The walk steps up only past a path the host reports missing. It stops at
+  the first one that exists, and when that one's real path is unknown
+  (HostRealPathIsUnknown, of ResolveHostRealPath's answer) the result is '':
+  the host would open what the link names, so neither the path's spelling
+  nor any ancestor describes it. '' is also the answer for an empty APath.
+  Every capability check reads '' as a refusal (AllowsCanonicalPath,
+  DeniesCanonicalPath), and a scope that gives it is refused
+  (EGocciaCapabilityScopeUnresolved). On a build with no canonicalization
+  (hrpUnavailable) the lexical spelling is the answer. }
 function CanonicalCapabilityPath(const APath: string): string;
+{ CanonicalCapabilityPath with AResolve asked in place of the host. }
+function CanonicalCapabilityPathWith(const APath: string;
+  const AResolve: TGocciaHostRealPathResolver): string;
 
 { True when APath equals AScope or lives beneath it. Both must already be
   canonical. /a/b does not contain /a/bc. }
@@ -211,7 +240,6 @@ function IsPathWithinScope(const APath, AScope: string): Boolean;
 implementation
 
 uses
-  FileUtils,
   NetworkAddress,
 
   Goccia.JSON.Utils,
@@ -223,11 +251,15 @@ const
   NET_ANY_PORT = -1;
 
 type
+  TGocciaNetMethod = (gnmGet, gnmHead, gnmPost);
+  TGocciaNetMethods = set of TGocciaNetMethod;
+
   TGocciaNetScopeKind = (nskPrivate, nskHost, nskWildcard, nskAddress,
     nskCIDR);
 
   TGocciaNetScope = record
     Kind: TGocciaNetScopeKind;
+    Methods: TGocciaNetMethods;
     Host: string;
     Address: TNetworkAddress;
     PrefixLength: Integer;
@@ -249,6 +281,8 @@ const
   CAPABILITY_NAMES: array[TGocciaCapability] of string = (
     'read', 'net', 'ffi', 'import');
   NODE_MODULES_CEILING_SEPARATOR = '=';
+  UNRESOLVED_SCOPE_REASON = 'its real path ' +
+    HOST_REAL_PATH_UNKNOWN_CLAUSE + ', so no request can be compared with it';
   MAX_PORT = 65535;
 
 function CapabilityName(const ACapability: TGocciaCapability): string;
@@ -295,9 +329,11 @@ begin
     Delete(Result, Length(Result), 1);
 end;
 
-function CanonicalCapabilityPath(const APath: string): string;
+function CanonicalCapabilityPathWith(const APath: string;
+  const AResolve: TGocciaHostRealPathResolver): string;
 var
   Expanded, Parent, Canonical, Suffix: string;
+  Kind: THostRealPathKind;
 begin
   Result := '';
   if APath = '' then
@@ -307,8 +343,15 @@ begin
   Parent := Expanded;
   while Parent <> '' do
   begin
-    Canonical := CanonicalHostPath(Parent);
-    if Canonical <> '' then
+    Kind := AResolve(Parent, Canonical);
+    { It exists, or may: the host would follow its links to a place this
+      spelling does not name, and no ancestor names it either. }
+    if HostRealPathIsUnknown(Kind) then
+      Exit('');
+    { The Lakon lane: no ancestor resolves either. }
+    if Kind = hrpUnavailable then
+      Exit(Expanded);
+    if Kind = hrpResolved then
     begin
       Canonical := StripTrailingDelimiter(Canonical);
       if Suffix = '' then
@@ -317,6 +360,7 @@ begin
         Exit(Canonical + Suffix);
       Exit(Canonical + PathDelim + Suffix);
     end;
+    { Missing: the next ancestor up is asked. }
     if IsRootPath(Parent) then
       Break;
     if Suffix = '' then
@@ -328,9 +372,14 @@ begin
       Break;
     Parent := Canonical;
   end;
-  { No ancestor could be canonicalized (the Lakon lane, or an unreadable
-    root): the lexical spelling is the best answer available. }
+  { Not even the root resolved: the lexical spelling is the best answer
+    available. }
   Result := Expanded;
+end;
+
+function CanonicalCapabilityPath(const APath: string): string;
+begin
+  Result := CanonicalCapabilityPathWith(APath, @ResolveHostRealPath);
 end;
 
 function IsPathWithinScope(const APath, AScope: string): Boolean;
@@ -357,6 +406,11 @@ begin
       '%s scope must be an absolute path: %s',
       [CapabilityName(ACapability), AScope]);
   Result := CanonicalCapabilityPath(AScope);
+  { A deny scope that matched nothing would be silently void, and an allow
+    scope spelled where the host follows a link elsewhere would grant the
+    link's target; neither is taken. }
+  if Result = '' then
+    raise EGocciaCapabilityScopeUnresolved.Create(UNRESOLVED_SCOPE_REASON);
 end;
 
 { ── net scopes ────────────────────────────────────────────────── }
@@ -409,22 +463,154 @@ begin
     Delete(Result, Length(Result), 1);
 end;
 
+function TryParseNetMethod(const AText: string;
+  out AMethod: TGocciaNetMethod): Boolean;
+var
+  Upper: string;
+begin
+  Upper := UpperCase(AText);
+  if Upper = 'GET' then
+  begin
+    AMethod := gnmGet;
+    Exit(True);
+  end;
+  if Upper = 'HEAD' then
+  begin
+    AMethod := gnmHead;
+    Exit(True);
+  end;
+  if Upper = 'POST' then
+  begin
+    AMethod := gnmPost;
+    Exit(True);
+  end;
+  Result := False;
+end;
+
+function TryParseNetMethodList(const AText: string;
+  out AMethods: TGocciaNetMethods): Boolean;
+var
+  StartPos, SepPos: Integer;
+  Token: string;
+  Method: TGocciaNetMethod;
+begin
+  Result := False;
+  AMethods := [];
+  if AText = '' then
+    Exit;
+  StartPos := 1;
+  while StartPos <= Length(AText) do
+  begin
+    SepPos := Pos('+', Copy(AText, StartPos, MaxInt));
+    if SepPos > 0 then
+    begin
+      Token := Copy(AText, StartPos, SepPos - 1);
+      StartPos := StartPos + SepPos;
+      if StartPos > Length(AText) then
+        Exit;
+    end
+    else
+    begin
+      Token := Copy(AText, StartPos, MaxInt);
+      StartPos := Length(AText) + 1;
+    end;
+    if (Token = '') or not TryParseNetMethod(Token, Method) or
+       (Method in AMethods) then
+      Exit;
+    Include(AMethods, Method);
+  end;
+  Result := AMethods <> [];
+end;
+
+function FormatNetMethods(const AMethods: TGocciaNetMethods): string;
+begin
+  Result := '';
+  if gnmGet in AMethods then
+    Result := 'GET';
+  if gnmHead in AMethods then
+  begin
+    if Result <> '' then
+      Result := Result + '+';
+    Result := Result + 'HEAD';
+  end;
+  if gnmPost in AMethods then
+  begin
+    if Result <> '' then
+      Result := Result + '+';
+    Result := Result + 'POST';
+  end;
+end;
+
+function NormalizeNetScopeText(const AScope: string): string;
+var
+  Trimmed: string;
+  SpacePos: Integer;
+  Methods: TGocciaNetMethods;
+begin
+  Trimmed := Trim(AScope);
+  SpacePos := Pos(' ', Trimmed);
+  if (SpacePos > 0) and
+     TryParseNetMethodList(Copy(Trimmed, 1, SpacePos - 1), Methods) then
+    Result := FormatNetMethods(Methods) + ' ' +
+      LowerCase(TrimLeft(Copy(Trimmed, SpacePos + 1, MaxInt)))
+  else
+    Result := LowerCase(Trimmed);
+end;
+
+function NetScopeMatchesMethod(const ANetScope: TGocciaNetScope;
+  const AMethod: string): Boolean;
+var
+  Method: TGocciaNetMethod;
+begin
+  if (ANetScope.Methods = []) or (AMethod = '') then
+    Exit(True);
+  Result := TryParseNetMethod(AMethod, Method) and (Method in ANetScope.Methods);
+end;
+
+function NetDenyMethodMatches(const ANetScope: TGocciaNetScope;
+  const AMethod: string): Boolean;
+var
+  Method: TGocciaNetMethod;
+begin
+  if ANetScope.Methods = [] then
+    Exit(True);
+  if AMethod = '' then
+    Exit(ANetScope.Methods = [gnmGet, gnmHead, gnmPost]);
+  Result := TryParseNetMethod(AMethod, Method) and (Method in ANetScope.Methods);
+end;
+
 { AASCIIText: the scope as written, lower case, with a host name in Unicode
   in its ASCII form (ADR 0221): what a stored scope keeps, so matching it
-  never runs UTS #46 again. }
+  never runs UTS #46 again. An optional leading method list (`GET+HEAD host`)
+  stays uppercase in canonical GET, HEAD, POST order. }
 function TryParseNetScope(const AScope: string;
   out ANetScope: TGocciaNetScope; out AASCIIText: string): Boolean; overload;
 var
-  Text, HostPart, PortPart, ASCIIHost: string;
-  CloseBracket, ColonPos, ColonCount, I: Integer;
+  RawText, MethodPrefix, Text, HostPart, PortPart, ASCIIHost: string;
+  SpacePos, CloseBracket, ColonPos, ColonCount, I: Integer;
   Wildcard: Boolean;
 begin
   Result := False;
   ANetScope := Default(TGocciaNetScope);
-  Text := LowerCase(Trim(AScope));
-  AASCIIText := Text;
-  if Text = '' then
+  MethodPrefix := '';
+  RawText := Trim(AScope);
+  AASCIIText := LowerCase(RawText);
+  if RawText = '' then
     Exit;
+  SpacePos := Pos(' ', RawText);
+  if SpacePos > 0 then
+  begin
+    if not TryParseNetMethodList(Copy(RawText, 1, SpacePos - 1),
+       ANetScope.Methods) then
+      Exit;
+    MethodPrefix := FormatNetMethods(ANetScope.Methods) + ' ';
+    Text := LowerCase(TrimLeft(Copy(RawText, SpacePos + 1, MaxInt)));
+    if Text = '' then
+      Exit;
+  end
+  else
+    Text := LowerCase(RawText);
+  AASCIIText := MethodPrefix + Text;
 
   if Text = NET_PRIVATE_SCOPE then
   begin
@@ -498,6 +684,7 @@ begin
       AASCIIText := '*.' + AASCIIText;
     if PortPart <> '' then
       AASCIIText := AASCIIText + ':' + PortPart;
+    AASCIIText := MethodPrefix + AASCIIText;
   end;
   HostPart := ASCIIHost;
 
@@ -1043,6 +1230,7 @@ type
     HostIsAddress: Boolean;
     HostAddress: TNetworkAddress;
     Port: Integer;
+    Method: string;
     HasAddress: Boolean;
     Address: TNetworkAddress;
     AddressIsPrivate: Boolean;
@@ -1073,7 +1261,8 @@ begin
   if ARule.DenyAll then
     Exit(True);
   for I := 0 to High(ARule.DenyScopes) do
-    if TryParseNetScope(ARule.DenyScopes[I], NetScope) then
+    if TryParseNetScope(ARule.DenyScopes[I], NetScope) and
+       NetDenyMethodMatches(NetScope, ARequest.Method) then
     begin
       if NetScope.Kind = nskPrivate then
       begin
@@ -1110,7 +1299,8 @@ begin
   HasPrivate := False;
   NamesAddress := False;
   for I := 0 to High(ARule.AllowScopes) do
-    if TryParseNetScope(ARule.AllowScopes[I], NetScope) then
+    if TryParseNetScope(ARule.AllowScopes[I], NetScope) and
+       NetScopeMatchesMethod(NetScope, ARequest.Method) then
     begin
       if NetScope.Kind = nskPrivate then
         HasPrivate := True
@@ -1162,11 +1352,12 @@ begin
 end;
 
 function TryBuildNetRequest(const AHost: string; const APort: Integer;
-  out ARequest: TGocciaNetRequest): Boolean;
+  const AMethod: string; out ARequest: TGocciaNetRequest): Boolean;
 begin
   ARequest := Default(TGocciaNetRequest);
   ARequest.Host := NormalizeRequestHost(AHost);
   ARequest.Port := APort;
+  ARequest.Method := UpperCase(Trim(AMethod));
   if ARequest.Host = '' then
     Exit(False);
   ARequest.HostIsAddress := TryParseIPAddress(ARequest.Host,
@@ -1181,30 +1372,30 @@ begin
 end;
 
 function TGocciaCapabilities.NetHostVerdict(const AHost: string;
-  const APort: Integer): TGocciaNetHostVerdict;
+  const APort: Integer; const AMethod: string): TGocciaNetHostVerdict;
 var
   Request: TGocciaNetRequest;
 begin
-  if not TryBuildNetRequest(AHost, APort, Request) then
+  if not TryBuildNetRequest(AHost, APort, AMethod, Request) then
     Exit(nhvNotAllowed);
   Result := NetRequestVerdict(FLayers, Request);
 end;
 
 function TGocciaCapabilities.AllowsNetHost(const AHost: string;
-  const APort: Integer): Boolean;
+  const APort: Integer; const AMethod: string): Boolean;
 begin
-  Result := NetHostVerdict(AHost, APort) = nhvAllowed;
+  Result := NetHostVerdict(AHost, APort, AMethod) = nhvAllowed;
 end;
 
 function TGocciaCapabilities.AllowsNetHostUnresolved(const AHost: string;
-  const APort: Integer): Boolean;
+  const APort: Integer; const AMethod: string): Boolean;
 var
   Request: TGocciaNetRequest;
   I: Integer;
 begin
-  if not AllowsNetHost(AHost, APort) then
+  if not AllowsNetHost(AHost, APort, AMethod) then
     Exit(False);
-  if not TryBuildNetRequest(AHost, APort, Request) then
+  if not TryBuildNetRequest(AHost, APort, AMethod, Request) then
     Exit(False);
   for I := 0 to High(FLayers) do
     if not NetRuleAllows(FLayers[I].Rules[gcNet], Request, True) then
@@ -1213,14 +1404,15 @@ begin
 end;
 
 function TGocciaCapabilities.NetDenyScope(const AHost: string;
-  const APort: Integer; out AScope: string): Boolean;
+  const APort: Integer; out AScope: string;
+  const AMethod: string): Boolean;
 var
   Request: TGocciaNetRequest;
   Single: TGocciaCapabilityRule;
   I, J: Integer;
 begin
   AScope := '';
-  if not TryBuildNetRequest(AHost, APort, Request) then
+  if not TryBuildNetRequest(AHost, APort, AMethod, Request) then
     Exit(False);
   for I := 0 to High(FLayers) do
   begin
@@ -1242,18 +1434,25 @@ begin
 end;
 
 function TGocciaCapabilities.ExplainNetHostDenial(const AHost: string;
-  const APort: Integer): string;
+  const APort: Integer; const AMethod: string): string;
 begin
-  case NetHostVerdict(AHost, APort) of
+  case NetHostVerdict(AHost, APort, AMethod) of
     nhvAllowed:
       Result := '';
     nhvDenied:
-      Result := 'a net deny covers this host';
+      if (AMethod <> '') and (NetHostVerdict(AHost, APort, '') <> nhvDenied) then
+        Result := Format('a net deny covers %s to this host',
+          [UpperCase(AMethod)])
+      else
+        Result := 'a net deny covers this host';
     nhvPrivateNotNamed:
       Result := 'the host is a private, loopback, or link-local address ' +
         'the net capability does not name';
   else
-    if NetHostVerdict(AHost, NET_ANY_PORT) = nhvAllowed then
+    if (AMethod <> '') and (NetHostVerdict(AHost, APort, '') = nhvAllowed) then
+      Result := Format('the net capability does not allow %s to this host',
+        [UpperCase(AMethod)])
+    else if NetHostVerdict(AHost, NET_ANY_PORT, AMethod) = nhvAllowed then
       Result := Format('the net capability does not allow port %d of this ' +
         'host', [APort])
     else
@@ -1262,11 +1461,12 @@ begin
 end;
 
 function TGocciaCapabilities.AllowsNetAddress(const AHost: string;
-  const APort: Integer; const AAddress: string): Boolean;
+  const APort: Integer; const AAddress: string;
+  const AMethod: string): Boolean;
 var
   Request: TGocciaNetRequest;
 begin
-  if not TryBuildNetRequest(AHost, APort, Request) then
+  if not TryBuildNetRequest(AHost, APort, AMethod, Request) then
     Exit(False);
   { An unparseable resolution result is refused rather than classified. }
   if not TryParseIPAddress(NormalizeRequestHost(AAddress), Request.Address) then
@@ -1479,7 +1679,10 @@ begin
         if (not TryParseNetScope(ARequest, NetScope)) or
            not (NetScope.Kind in [nskHost, nskAddress]) then
           Exit(False);
-        Host := LowerCase(Trim(ARequest));
+        Host := Trim(ARequest);
+        if NetScope.Methods <> [] then
+          Host := TrimLeft(Copy(Host, Pos(' ', Host) + 1, MaxInt));
+        Host := LowerCase(Host);
         if NetScope.Kind = nskHost then
           Host := NetScope.Host
         else if Host[1] = '[' then
@@ -1489,7 +1692,13 @@ begin
         end
         else if (NetScope.Port <> 0) and (Pos(':', Host) > 0) then
           Host := Copy(Host, 1, Pos(':', Host) - 1);
-        Result := AllowsNetHost(Host, NetScope.Port);
+        if NetScope.Methods = [] then
+          Result := AllowsNetHost(Host, NetScope.Port)
+        else
+          Result :=
+            ((not (gnmGet in NetScope.Methods)) or AllowsNetHost(Host, NetScope.Port, 'GET')) and
+            ((not (gnmHead in NetScope.Methods)) or AllowsNetHost(Host, NetScope.Port, 'HEAD')) and
+            ((not (gnmPost in NetScope.Methods)) or AllowsNetHost(Host, NetScope.Port, 'POST'));
       end;
     gcImport:
       if SameText(Trim(ARequest), IMPORT_NODE_MODULES_SCOPE) then
@@ -1566,14 +1775,19 @@ end;
 function CanonicalNetScope(const AScope: string): string;
 var
   NetScope: TGocciaNetScope;
+  Prefix: string;
 begin
   if not TryParseNetScope(AScope, NetScope) then
     Exit(AScope);
+  if NetScope.Methods <> [] then
+    Prefix := FormatNetMethods(NetScope.Methods) + ' '
+  else
+    Prefix := '';
   case NetScope.Kind of
     nskPrivate:
-      Exit(NET_PRIVATE_SCOPE);
+      Exit(Prefix + NET_PRIVATE_SCOPE);
     nskCIDR:
-      Exit(NetworkAddressText(NetScope.Address) + '/' +
+      Exit(Prefix + NetworkAddressText(NetScope.Address) + '/' +
         IntToStr(NetScope.PrefixLength));
     nskAddress:
       if NetScope.Address.Family = nafIPv6 then
@@ -1587,6 +1801,7 @@ begin
   end;
   if NetScope.Port <> 0 then
     Result := Result + ':' + IntToStr(NetScope.Port);
+  Result := Prefix + Result;
 end;
 
 function CanonicalNetScopes(

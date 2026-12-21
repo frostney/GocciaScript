@@ -25,6 +25,9 @@ test("descriptor fields on Object.prototype", () => {
   expect(clean(() => new Response("hi").status)).toBe(200);
   expect(clean(() => new Headers({ a: "1" }).get("a"))).toBe("1");
   expect(clean(() => structuredClone({ a: [1] }))).toEqual({ a: [1] });
+  // an error's message is copied only from a data property: its descriptor is not asked for a value it does not hold
+  const lazy = Object.defineProperty(new Error("m"), "message", { get: () => "from the getter" });
+  expect(clean(() => Object.hasOwn(structuredClone(lazy), "message"))).toBe(false);
 });
 
 test("record fields on Object.prototype", () => {

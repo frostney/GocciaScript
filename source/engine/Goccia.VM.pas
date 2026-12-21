@@ -18,10 +18,25 @@ const
   { the frames a thread holds: 200,000 nested calls below the entry's frame (GocciaScript's deepest --max-stack)
     and the three a run keeps besides them (SetMaxFrames) }
   FRAME_MAX = 200003;
+  { the frames past FRAME_MAX that deferred set-up code (RunSetup, Goccia.LazySetup) may take: a script reaches at
+    most FRAME_MAX, so a first use at its deepest still finds the room the set-up takes at the engine's start }
+  SETUP_FRAMES = 1024;
+  FRAME_CAP = FRAME_MAX + SETUP_FRAMES;
+  {$IFDEF CPUWASM}
+  { on WebAssembly, Frames is a fixed-address chunk table so startup allocates one 1024-frame chunk (~48 KB)
+    instead of zero-filling all FRAME_MAX (~9.6 MB), while PFrame pointers never move when chunks are added }
+  FRAME_CHUNK_BITS = 10;
+  FRAME_CHUNK_SIZE = 1 shl FRAME_CHUNK_BITS;
+  FRAME_CHUNK_MASK = FRAME_CHUNK_SIZE - 1;
+  FRAME_CHUNK_COUNT = (FRAME_CAP + FRAME_CHUNK_SIZE - 1) div FRAME_CHUNK_SIZE;
+  {$ENDIF}
   { the longest list of arguments an array-like makes (apply, Reflect.apply / construct), as GocciaScript's }
   MAX_ARGUMENTS_LIST_LENGTH = 1048576;
   okAsyncGen = 26;  { an async generator: Aux1 closure, Aux2 state, as okGenerator }
   STACK_MAX = 4 * 1024 * 1024;
+  { the registers past STACK_MAX that deferred set-up code may take (StackLimit), as SETUP_FRAMES }
+  SETUP_SLOTS = 65536;
+  STACK_CAP = STACK_MAX + SETUP_SLOTS;
   INTRINSIC_CLASS = $80000000;   { TObj.Pad of a function: a built-in class (MarkIntrinsicClass) }
 
 const
@@ -134,6 +149,9 @@ var
   BytesHook: function(const B: RawByteString; var Res: TValue): Boolean = nil;
   { CreateDataPropertyOrThrow on an exotic object through its [[DefineOwnProperty]] (Goccia.ObjModel) }
   CreateDataHook: function(O: TValue; Key: PStr; V: TValue): Boolean = nil;
+  { an enum member's DefinePropertyOrThrow (value V, not writable, enumerable, not configurable) through the object's
+    [[DefineOwnProperty]] and ValidateAndApplyPropertyDescriptor (Goccia.ObjModel) }
+  EnumMemberHook: function(O: TValue; Key: PStr; V: TValue): Boolean = nil;
   { the native of %Function.prototype.call% (Goccia.Builtins): Execute calls f.call(t, ...)'s f itself }
   FuncCallNative: Pointer = nil;
   { the native of %ThrowTypeError% (Goccia.ObjModel): compiled code's gets leave it to JH_GetPropAcc, which gives it
@@ -160,12 +178,24 @@ threadvar
   InstrLeft: Int64;
   InstrMax: Int64;
   SharedInstructionBudget: IGocciaInstructionBudget;
-  { no compiled code runs while a limit or a frame bound is set: it has no back-edge poll, and compiled calls
-    check FRAME_MAX }
+  { no compiled code runs on this thread (JitBlockedNow): it is installing intrinsics or the host, does not hold the
+    JIT, requested the interpreter, has coverage or profiling on, or would enter optimized code under a limit it
+    does not keep. The baseline's code keeps every limit: while
+    InstrCounted it charges each instruction to InstrLeft as the interpreter does, it polls Interrupt at back edges
+    and checks FrameLimit at calls }
   JitBlocked: Boolean;
+  { the running engine installed an optimizing tier's region (OptCompile; JitEngineDone clears it) }
+  OptInstalled: Boolean;
   VStack: PValue;
   StackTop: Integer;          { first value-stack slot not used by any frame }
-  Frames: array of TFrame;
+  { the register bound every call checks: STACK_MAX, and STACK_CAP while deferred set-up code runs (RunSetup) }
+  StackLimit: Integer;
+  {$IFDEF CPUWASM}
+  FrameChunks: array[0..FRAME_CHUNK_COUNT - 1] of PFrame;
+  FrameCap: Integer;
+  {$ELSE}
+  Frames: PFrame;
+  {$ENDIF}
   FrameTop: Integer;          { number of live frames }
   Handlers: array of THandler;
   HandlerTop: Integer;
@@ -189,7 +219,7 @@ threadvar
   LazyCompileHook: function(T: PFuncTemplate): Boolean;
   InjectThrow: Boolean;
   TypedArrayValuesFn: TValue;
-  AtomLength, AtomPrototype, AtomConstructor, AtomName, AtomMessage, AtomNext, AtomReturn, AtomDone, AtomValue,
+  AtomLength, AtomPrototype, AtomConstructor, AtomName, AtomBoundPrefix, AtomMessage, AtomNext, AtomReturn, AtomDone, AtomValue,
     AtomToString, AtomValueOf, AtomFieldInit, AtomIterator, AtomStack, AtomCallee,
     AtomByteLength, AtomByteOffset, AtomBuffer: PStr;
   SymIterator: TValue;
@@ -244,7 +274,7 @@ threadvar
   GenReturnFn: TValue;  { %GeneratorPrototype%.return (Goccia.Builtins2 sets it): a generator's close resumes it directly }
 const
   { opIntrinsic's helpers (the builtins5 prelude's internals, by these indices) }
-  INTRINSIC_ENUM_FINALIZE = 0;    { (scratch, name): the enum (TC39 proposal-enum) its declaration's members make }
+  INTRINSIC_ENUM_FINALIZE = 0;    { (scratch, name, names): the enum (TC39 proposal-enum) its declaration's members make }
   INTRINSIC_MATCH_VALUE = 1;      { (subject, matcher): whether a value pattern matches (pattern matching) }
   INTRINSIC_MATCH_HAS = 2;        { (subject, key): whether an object pattern's key is present }
   INTRINSIC_MATCH_EXTRACT = 3;    { (subject, matcher): an extractor pattern's values, or false }
@@ -300,11 +330,35 @@ var ICHit0, ICHitOther, ICMissN, ICMissFill, ICMissDepthFail: Int64;
   PrevOp: Integer;
   ICWhy: array[0..7] of Int64;   { 0 dict receiver, 1 index key, 2 absent, 3 accessor, 4 virtual, 5 dict/deep proto, 6 proxy, 7 fn prototype }
 procedure VMInit;
+{ an engine cloned into this thread (Goccia.Clone, ADR 0274): what VMInit makes for the thread rather than for the
+  engine (the register and frame stacks, whether the JIT runs here) made again; VMAttachedVars lists those threadvars }
+procedure VMAttachClone;
+function VMAttachedVars: TArray<Pointer>;
 { the JIT compiles on one thread only (its emitter's buffers are shared): the thread that loaded Goccia.VM, until a
   host that runs its engine on another thread hands compiling to that one. Only while no other thread compiles.
   A run on any other thread runs in the interpreter: from that thread's first engine (VMInit) and from each time its
   limits are armed or disarmed. }
 procedure JitTakeThread;
+{ Intrinsic and host installation run in the interpreter without counting entries toward compilation.
+  Pass the previous block returned by BeginJitSetup to EndJitSetup in a finally block. }
+function BeginJitSetup: Boolean;
+procedure EndJitSetup(WasBlocked: Boolean);
+{ the JIT for the calling thread while it holds the claim (one holder at a time in the process): True when this
+  thread took it, False when another thread holds it or the build has no JIT (then this thread's runs are
+  interpreted). Call it before the thread makes its engine; JitReleaseThread, after that engine is freed, hands
+  compiling back to the thread that held it before. A host that claims must not run script code on the previous
+  holder meanwhile. }
+function JitClaimThread: Boolean;
+procedure JitReleaseThread;
+{ True: this thread's code runs in the interpreter from its next engine or limits on, whichever thread holds the JIT
+  (a host that wants the interpreter for a run, as a differential against the JIT); False: as the JIT's holder
+  decides }
+procedure JitInterpretThread(AOn: Boolean);
+{ the entries (calls and loop back edges) a function needs before the baseline JIT compiles it, process-wide: 20 by
+  default, at least 1. Intrinsic and host installation do not count. Set it before any engine runs code.
+  GOCCIA_JIT_HOT, when set in the environment, wins over it (tests compile at once with 1). A build without the JIT
+  ignores it. }
+procedure JitSetCompileThreshold(AEntries: Integer);
 type
   IGocciaAbortHandle = interface
     { Requests the stop from any thread. A request after this run ends cannot affect a later run. }
@@ -337,6 +391,51 @@ const
 procedure LimitsArm(TimeoutMs, MaxInstructions: Int64; MeasureInstructions: Boolean = False;
   const SharedBudget: IGocciaInstructionBudget = nil);
 procedure LimitsDisarm;
+var
+  { tests only: the milliseconds past its deadline every timer thread fires at, as a system that delays a timed wait
+    does, so that a test can tell a stop the engine's thread makes by the clock from one that waits for the timer
+    thread (scripts/engine/compile-deadline-clock-test.pas). A setting a host fixes before any engine starts: no
+    program takes it from its command line or the process environment, so nothing outside a host's own code holds
+    a run past its deadline. A host without threads has no timer thread and ignores it }
+  LimitTimerHoldBackMs: LongWord = 0;
+  { tests only: a timer thread whose deadline has come holds its fire until it is stopped or its deadline moves, and
+    goes on to it then. That is the latest a thread can get there, as when the system suspends it between its look
+    at the clock and its stores, so a test can put the fire after the code that ends a deadline
+    (scripts/engine/test-deadline-end-test.pas). LimitTimerHolding is 1 from when a thread waits there until it
+    is past its stores, made or not. Set as LimitTimerHoldBackMs is, by a host's own code before any engine starts;
+    a host without threads ignores it }
+  LimitTimerHoldsFire: Boolean = False;
+  LimitTimerHolding: LongInt = 0;
+  { tests only: a timer thread that has the timer's lock and has found its deadline unchanged keeps the lock, before
+    its stores, until a move of the deadline waits for it, and at most this many milliseconds: the other place the
+    system can suspend it, where a move has to wait for the stores. LimitTimerHolding is 2 from then until the
+    stores are made, and LimitTimerMoveWaits counts the moves that found the lock held. Set as LimitTimerHoldsFire
+    is }
+  LimitTimerKeepsLockMs: LongWord = 0;
+  LimitTimerMoveWaits: LongInt = 0;
+  { tests only: the engine's thread stays in a move of the deadline, the lock released, until the timer thread has
+    fired the deadline it moved to, and at most this many milliseconds: as when the system suspends the engine's
+    thread right after a move, so a test can put the new deadline's fire before the code that follows the move.
+    LimitTimerMoveSawFire counts the moves that stayed until that fire and LimitTimerMoveGaveUp those whose time
+    ran out first. A host's own code sets and clears it around the move it means }
+  LimitTimerMoveAwaitsFireMs: LongWord = 0;
+  LimitTimerMoveSawFire: LongInt = 0;
+  LimitTimerMoveGaveUp: LongInt = 0;
+  { tests only: a timer cannot be made, as when the system has no room for one, so a test can see that a deadline
+    which cannot start fails its run and leaves no timer behind: 1 its event comes back nil, 2 its lock cannot be
+    made. Set as LimitTimerMoveAwaitsFireMs is }
+  LimitTimerFailsStart: LongInt = 0;
+type
+  { the writes that raise the frame bound after a look at the interrupt: SetMaxFrames', the two of CallRebased
+    (before the call and after it) and the one that delivers a memory refusal }
+  TFrameBoundWrite = (fbwMaxFrames, fbwCallEntry, fbwCallReturn, fbwMemoryRefusal);
+var
+  { tests only: called on the engine's thread between its look at the interrupt and the write of the frame bound
+    that follows it, with the write it is. The system can suspend the thread there, and a stop another thread
+    publishes meanwhile (a host's abort request, the timer's fire) then has its frame bound overwritten. A test
+    publishes such a stop from here, so that it lands inside the window every time
+    (scripts/engine/frame-bound-stop-test.pas). Set as LimitTimerHoldBackMs is, by a host's own code }
+  FrameBoundWindowHook: procedure(Where: TFrameBoundWrite) = nil;
 { The entry counter before disarming, including the step that refused an exhausted cap. }
 function ReadInstructionCount(out Count: QWord): Boolean;
 procedure StopInstructionMeasurement;
@@ -388,6 +487,17 @@ function LimitRemainingMs: Int64;
 function LimitDeadline: QWord;
 { True once the armed deadline has passed, whether or not the timer thread has fired it yet; spends nothing }
 function LimitDeadlinePassed: Boolean;
+{ the look at the run's limits from code that reads or compiles a source, where no instruction runs (Goccia.NativeLimits
+  CompileLimitHook): True once the run is to stop, with its abort recorded as a back edge records it (RecordAbort: the
+  host's cancellation when its abort handle asked, else the timeout, unless an abort was recorded before; Aborting,
+  the frame bound dropped) but no error thrown. The run is to stop once its deadline has passed, its host's abort
+  handle has asked, or an abort is recorded; a memory refusal alone does not stop a compile. The caller unwinds; the
+  error a failed compile throws then passes every handler, and the run reports the abort. Under a deadline it reads
+  the clock and fires one that has passed, as the timer thread would, so the stop does not wait for that thread.
+  Without ReadClock it then goes on only when the interrupt is set: the poll a compile takes every 1,024 steps. With
+  ReadClock it goes on whatever the interrupt says: the look where a compile has failed, where a passed deadline or
+  the host's request replaces the compile's error }
+function CompileStopDue(ReadClock: Boolean): Boolean;
 { on a host without threads (HostPlatform.inc), the timer's work: Interrupt set and the frame bound dropped once the
   deadline has passed; nothing where a timer thread does it }
 procedure PollDeadline;
@@ -398,8 +508,17 @@ function LimitsSuspend: Int64;
 procedure LimitsResume(Ms: Int64);
 { a test's deadline (GocciaTestRunner's --test-timeout): the run's timer set to fire Ms from now, made when the run
   has none (LimitsDropTimer removes it again), the instruction budget left as it is; ClearTimeoutAbort ends a
-  timeout's abort, or a timer that fired before it was seen, so the run goes on }
-procedure LimitsSetDeadline(Ms: Int64);
+  timeout's abort, or a timer that fired before it was seen, so the run goes on. A memory refusal still waiting for
+  its back edge or call keeps the interrupt it is delivered through. LimitsRestoreDeadline ends a deadline that
+  LimitsSetDeadline moved the run's timer to: the timer back at Ms from now, what is left of the run's own
+  deadline, and ClearTimeoutAbort, as one step the timer thread cannot fire into. A fire of the deadline that
+  ended is cleared or never made, and a fire of the restored one comes after the clear.
+  A timeout's message names the length of the deadline in force ('Execution timed out after Nms'): the run's own
+  timeout, or Ms while a deadline that LimitsSetDeadline set is in force. LimitsSetDeadline returns the length
+  named until then (the run's own, or that of a deadline around this one), and LimitsRestoreDeadline names it
+  again, given as TimeoutMs: its Ms is what is left of that deadline, not its length }
+function LimitsSetDeadline(Ms: Int64): Int64;
+procedure LimitsRestoreDeadline(Ms, TimeoutMs: Int64);
 procedure LimitsDropTimer;
 procedure ClearTimeoutAbort;
 { F called as an entry is: the frame bound (SetMaxFrames) counted from the frame F gets, not from the stack's
@@ -410,6 +529,10 @@ function CallRebased(F, This: TValue; var R: TValue): Boolean;
 function CallSiteNow(out Source: UnicodeString; out Line, Column: Integer): Boolean;
 { the most frames a run may have (0: FRAME_MAX); past it a call throws a RangeError }
 procedure SetMaxFrames(N: Integer);
+function FrameAt(I: Integer): PFrame; inline;
+{$IFDEF CPUWASM}
+procedure GrowFrameChunk;
+{$ENDIF}
 { releases this thread's VM state (stacks, roots); HeapDone frees the heap after it }
 procedure VMDone;
 procedure AddRoot(P: PValue);
@@ -448,6 +571,9 @@ function PollInterrupt: Boolean; inline;
   limit's abort (or the memory refusal's catchable RangeError) pending: the caller returns False at once and does not
   start the chunk. Goccia.NativeLimits' CheckNativeWork charges through it (NativeWorkHook) }
 function PollInstructionUnits(Units: QWord): Boolean;
+{ whether the run counts instructions (InstrCounted), for another unit's inline code: a threadvar another unit reads
+  inline goes through a noinline routine of the unit that declares it (docs/core-patterns.md) }
+function InstrCountedNow: Boolean; noinline;
 { the poll's charge of a spent instruction limit: the abort pending, False }
 function AbortInstructions: Boolean;
 const
@@ -518,6 +644,8 @@ function MakeError(Proto: TValue; const Msg: UnicodeString): TValue;
 { gives the error E (just made) its stack property when the profile wants stack traces; otherwise (the
   conformance host) only its provenance, the site it was made at }
 procedure AttachStack(E: TValue);
+{ same as AttachStack, with the first line formed directly from Name and Msg rather than read from E's prototypes }
+procedure AttachStackWithHeader(E: TValue; const Name, Msg: UnicodeString);
 { the stack an error object was made with (its .stack as the engine wrote it, whatever the script has done to the
   property since), or under a profile without stack traces the line "    at source:line:column" of the site it was
   made at: False for anything else, such as a plain object with a stack of its own }
@@ -532,6 +660,11 @@ function StackFramesNow: UnicodeString;
 { a host's suggestion for an error it throws (a PermissionDenied's grant to ask for), kept in an internal slot the
   script cannot see or change; E rooted by the caller }
 procedure SetErrorHostSuggestion(E: TValue; const Text: UnicodeString);
+{ the name and message an error made by a host prelude (newError) was made with, kept in internal slots the script
+  cannot see or change, so a host describes it after the run without running a getter: a DOMException's name and
+  message are accessors on its prototype (Web IDL), not data properties; E rooted by the caller }
+procedure SetErrorHeader(E: TValue; const Name, Msg: UnicodeString);
+function ErrorHeader(E: TValue; out Name, Msg: UnicodeString): Boolean;
 { the memory limit's RangeError for an allocation refused before it is made (Msg, the limit's own message when
   empty), with the suggestion a refusal at a safe point carries (Goccia.gc() or a higher --max-memory); False }
 function ThrowMemoryLimit(const Msg: UnicodeString = ''): Boolean;
@@ -542,10 +675,16 @@ function NoteReserveRefusal: Boolean;
 { HeapReserve(Bytes), else ThrowMemoryLimit: the check before an allocation whose size the script chose (an array's
   elements, a built string). Collects: the caller's values are rooted, as for the allocation itself }
 function ReserveHeap(Bytes: Int64): Boolean;
+{ Goccia.Core's SubString, else ThrowMemoryLimit: a substring a script asked for, whose copy (of a buffered string)
+  is refused before it is made when it does not fit, as ReserveHeap refuses. Collects }
+function SubStringValue(S: PStr; Start, Len: Integer; out Res: TValue): Boolean; inline;
 { an array's length set to any valid one (ArraySetLengthAny, the caller removed what lies at or past it), the
   elements a longer length allocates reserved first (ReserveHeap): False with the RangeError when they do not fit.
   Collects }
 function ArraySetLengthReserved(A: TValue; NewLen: Int64): Boolean;
+{ ES2026 §10.4.2.4 ArraySetLength(A, Desc) steps 3-5: converts V with ToUint32 then ToNumber (rooting V across the
+  first conversion), throws RangeError unless SameValueZero(newLen, numberLen), and returns newLen. Collects }
+function ArrayLengthFromValue(V: TValue; var NewLen: Int64): Boolean;
 function ErrorHostSuggestion(E: TValue; out Text: UnicodeString): Boolean;
 function ErrorSourceLocation(E: TValue; out Source: UnicodeString; out Line, Column: Integer): Boolean;
 function ValidErrorStackProvenance(V: TValue): Boolean;
@@ -711,6 +850,22 @@ procedure RealmInts(const P: array of Pointer);
 procedure SwitchRealm(R: Integer);
 { 9.3.1 InitializeHostDefinedRealm for a new realm, left as the running realm's sibling: R its index }
 function CreateRealm(var R: Integer): Boolean;
+{ deferred set-up code (Goccia.LazySetup, ADR 0266): F called with no arguments as the engine's set-up calls its
+  preludes, wherever a script is when it runs. No limit is charged or checked meanwhile: instructions are not counted,
+  the deadline waits (the run gets the time back), the memory limit, the frame bound and a host's abort request are
+  held, and each is in force again once F returns. Coverage and the profile do not see it, and it has the native
+  stack the error path keeps lent to it, as a realm's set-up has. A run that a limit or the host has already ended
+  ends here instead (the abort pending), as at its next back edge, and F does not run; a memory refusal waiting for
+  the next back edge or call waits through F and is thrown there, as without deferred set-up. F has the frames and
+  registers past a script's deepest (SETUP_FRAMES, SETUP_SLOTS) on top of what the stack holds, so a first use at
+  a script's deepest call runs it as the engine's start did; no compiled code runs in it. False with
+  the exception pending when F did not run (Ran False) or threw. }
+function RunSetup(F: TValue; var Res: TValue; var Ran: Boolean): Boolean;
+{ Top past the register bound every call checks (STACK_MAX, more while RunSetup runs F) }
+function ValueStackFull(Top: Integer): Boolean; noinline;
+{ V appended to the running realm's list of the intrinsics preludes register (MapIntrinsic maps one realm's to
+  another's by place); Goccia.LazySetup holds a deferred build's place with its group }
+procedure AppendIntrinsicRaw(V: TValue);
 function FnRealm(O: PObj): Integer; inline;
 { 7.3.24 GetFunctionRealm }
 function GetFunctionRealm(F: TValue; var R: Integer): Boolean;
@@ -733,7 +888,9 @@ implementation
 
 uses
   {$IFDEF LINUX}Syscall, {$ENDIF}Classes, NumericText, NativeStackBounds, Goccia.Coverage, Goccia.Error.Messages,
-  Goccia.Error.Suggestions, Goccia.NativeLimits, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, Goccia.DiagnosticPaths;
+  Goccia.Error.Suggestions, Goccia.NativeLimits, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, Goccia.DiagnosticPaths,
+  Goccia.LazySetup,
+  Goccia.ThreadState;
 
 { FPC 3.3.1 writes a call of a procedural threadvar as a direct call of the variable in its GNU assembler output
   (`call U_$...`, for the AFL build, -Aas): called through a local copy, it is called through a register }
@@ -802,11 +959,22 @@ type
     PFrameLimit: PInteger;
   end;
   {$ELSE}
-  { waits until the deadline, then interrupts the engine thread through its Interrupt and FrameLimit }
+  { waits until the deadline, then interrupts the engine thread through its Interrupt and FrameLimit. A system may
+    delay this thread's timed wait (on hosted macOS CI runners it woke up to 150 ms past the deadline, and a plain
+    timed wait up to 160 ms: ADR 0281 has the measurements and the kernel's rule), so the engine thread fires a
+    passed deadline itself where it looks at the clock (FireLimitTimerIfDue) }
   TLimitTimer = class(TThread)
     Deadline: QWord;
-    { the deadline it last fired at: it then waits for a new one (LimitsSetDeadline) rather than exit }
+    { the deadline last fired, by this thread or by the engine's: this thread then waits for a new one
+      (LimitsSetDeadline) rather than exit }
     Fired: QWord;
+    { tests only (LimitTimerHoldBackMs): the milliseconds past its deadline this thread fires at }
+    Lag: QWord;
+    { held by this thread while it makes its stores and by the engine's while it moves the deadline: one of them at
+      a time, and this thread makes its stores only for a deadline it finds unchanged with the lock held. So a
+      deadline that has been moved is never fired, however late this thread runs (MoveLimitTimer, ADR 0285). The
+      engine's thread also holds it where it reads the interrupt again after raising its frame bound (RestoreStops) }
+    Lock: TRTLCriticalSection;
     PInterrupt: PLongInt;
     PFrameLimit: PInteger;
     Wake: PRTLEvent;
@@ -879,8 +1047,12 @@ end;
 procedure TRunAbortSignal.Publish;
 begin
   if (FInterrupt = nil) or (FRequested = 0) then Exit;
-  { The frame bound is observed before the interrupt, as with the deadline timer. }
+  { Interrupt first, and a barrier before the frame bound: a call that finds the frame bound at 0 reads Interrupt
+    next (XFrameOverflow, a read barrier between its two reads) and must find it set, or it throws an ordinary
+    RangeError that the script can catch. The exchange alone orders nothing after it on every processor: arm64's is
+    a plain swap, or a load and store pair, with no barrier }
   InterlockedExchange(FInterrupt^, 1);
+  System.WriteBarrier;
   InterlockedExchange(FFrameLimit^, 0);
   if FWaitEvent <> nil then RTLEventSetEvent(FWaitEvent);
 end;
@@ -973,18 +1145,33 @@ begin
   Result := TRunAbortSignal.Create;
 end;
 
-{ JitBlocked's value once nothing stops the run: compiled code runs only while no limit, frame bound, coverage, profile
-  or armed abort handle is set, and only on the thread that compiles (JitTakeThread). Code on another thread runs in
-  the interpreter; left unblocked there, every hot call and loop back edge would go to the JIT's entry only to be
-  handed back. }
+threadvar
+  { thread-owned: attaching a clone must preserve an enclosing setup on the calling thread }
+  JitSetupDepth: Integer;
+
+{ Recheck eligibility whenever the thread, setup state or run restrictions change. }
 function JitBlockedNow: Boolean; forward;
+
+function BeginJitSetup: Boolean;
+begin
+  Result := JitBlocked;
+  Inc(JitSetupDepth);
+  JitBlocked := True;
+end;
+
+procedure EndJitSetup(WasBlocked: Boolean);
+begin
+  Dec(JitSetupDepth);
+  { A limit may have been armed or an interrupt raised inside the install. }
+  JitBlocked := WasBlocked or (Interrupt <> 0) or JitBlockedNow;
+end;
 
 procedure BeginRunAbort(const ASignal: IRunAbortSignal);
 begin
   if ActiveRunAbort <> nil then raise Exception.Create('A run abort handle is already active on this thread');
   ActiveRunAbort := ASignal;
   ActiveRunAbort.Bind(@Interrupt, @FrameLimit);
-  JitBlocked := True;
+  JitBlocked := JitBlockedNow;
 end;
 
 function EndRunAbort: Boolean;
@@ -1010,7 +1197,47 @@ begin
   if ActiveRunAbort <> nil then ActiveRunAbort.Restore;
 end;
 
+{ what another thread stopped the run with, in force again after a write that raised the frame bound. Such a write
+  follows a look at the interrupt, and a stop published between the two has its frame bound of 0 overwritten: the
+  interrupt is then set over a positive frame bound, which no call notices, and the run goes on to its next back
+  edge. A host's abort request is published again by its signal, under the signal's lock. The timer's fire is not a
+  request that can be published again, so the interrupt is read again with the timer's lock held, where the timer
+  thread makes its stores (ADR 0285): a fire made before the lock was taken is seen here and its frame bound
+  dropped again, and one made after it stores after the write. A host without threads has no thread that could
+  publish either }
+procedure RestoreStops;
+{$IFNDEF GOCCIA_NO_THREADS}
+var T: TLimitTimer;
+{$ENDIF}
+begin
+  RestoreRunAbort;
+  {$IFNDEF GOCCIA_NO_THREADS}
+  T := LimitTimer;
+  if T = nil then Exit;
+  EnterCriticalSection(T.Lock);
+  if Interrupt <> 0 then FrameLimit := 0;
+  LeaveCriticalSection(T.Lock);
+  {$ENDIF}
+end;
+
+{ the frame bound at its base again, unless a stop holds it at 0; a stop another thread publishes between the look
+  at the interrupt and the write is in force again afterwards (RestoreStops), so the frame bound is 0 while the
+  interrupt is set }
+procedure RaiseFrameBound(Where: TFrameBoundWrite);
+begin
+  if Interrupt = 0 then
+  begin
+    { tests only: a stop published from here is inside the window }
+    if Assigned(FrameBoundWindowHook) then FrameBoundWindowHook(Where);
+    FrameLimit := FrameLimitBase;
+  end;
+  RestoreStops;
+end;
+
 const
+  { InstrLeft while nothing counts instructions: compiled code skips its charges then, but the units its exits give
+    back still land here, so it sits far from both ends }
+  INSTR_UNCOUNTED = High(Int64) div 2;
   MEM_STRIKES_MAX = 8;
   { a refusal met at a call this deep is the call stack's: reported as a stack overflow at the call }
   MEM_STACK_DEPTH = 1024;
@@ -1022,8 +1249,7 @@ var E: TValue;
 begin
   MemRefusePending := False;
   InterLockedExchange(Interrupt, 0);
-  FrameLimit := FrameLimitBase;
-  RestoreRunAbort;
+  RaiseFrameBound(fbwMemoryRefusal);
   if Interrupt <> 0 then Exit(False);
   { the timer's stores: Interrupt is set after the deadline passes, so a deadline past now set it, or is about to }
   if (LimitTimer <> nil) and (GetTickCount64 >= LimitTimer.Deadline) then
@@ -1054,7 +1280,7 @@ end;
 
 {$IFNDEF GOCCIA_NO_THREADS}
 procedure TLimitTimer.Execute;
-var Now, D: QWord;
+var Now, D, Due, Since: QWord; Waits: LongInt;
 begin
   while not Terminated do
   begin
@@ -1066,24 +1292,52 @@ begin
       RTLEventWaitFor(Wake);
       Continue;
     end;
-    if Now >= D then
+    Due := D + Lag;
+    if Now >= Due then
     begin
-      { Interrupt first (a full barrier): a call that sees the frame bound at 0 must see Interrupt set, or it
-        throws an ordinary RangeError that the script can catch }
-      InterLockedExchange(PInterrupt^, 1);
-      PFrameLimit^ := 0;
-      Fired := D;
+      { tests only (LimitTimerHoldsFire): the fire waits for the stop or for the deadline to move }
+      if LimitTimerHoldsFire then
+      begin
+        InterLockedExchange(LimitTimerHolding, 1);
+        while not Terminated and (Deadline = D) do RTLEventWaitFor(Wake);
+      end;
+      { one of the two threads at a time: the engine's holds the lock while it moves the deadline }
+      Waits := LimitTimerMoveWaits;
+      EnterCriticalSection(Lock);
+      { the deadline is still the one that came due: read with the lock held, where the engine's thread does not
+        write it }
+      if Deadline = D then
+      begin
+        { tests only (LimitTimerKeepsLockMs): the stores wait, the lock held, until a move waits for it }
+        if LimitTimerKeepsLockMs <> 0 then
+        begin
+          InterLockedExchange(LimitTimerHolding, 2);
+          Since := GetTickCount64;
+          while not Terminated and (LimitTimerMoveWaits = Waits) and
+            (GetTickCount64 - Since < LimitTimerKeepsLockMs) do Sleep(1);
+        end;
+        { Interrupt first, and a barrier before the frame bound: a call that sees the frame bound at 0 must see
+          Interrupt set, or it throws an ordinary RangeError that the script can catch. The exchange alone orders
+          nothing after it on every processor (arm64's is a plain swap) }
+        InterLockedExchange(PInterrupt^, 1);
+        System.WriteBarrier;
+        PFrameLimit^ := 0;
+        Fired := D;
+      end;
+      LeaveCriticalSection(Lock);
+      { tests only: this thread is past its stores for that deadline, made or not }
+      if LimitTimerHoldsFire or (LimitTimerKeepsLockMs <> 0) then InterLockedExchange(LimitTimerHolding, 0);
       Continue;
     end;
-    RTLEventWaitFor(Wake, D - Now);
+    RTLEventWaitFor(Wake, Due - Now);
   end;
 end;
 {$ENDIF}
 
-{ the timer's firing, where the run checks its own deadline (GOCCIA_NO_THREADS): Interrupt first, then the frame
-  bound, in the timer thread's order }
-procedure PollLimitTimer; inline;
-{$IFDEF GOCCIA_NO_THREADS}
+{ the timer's firing by the engine's own thread once the deadline has passed by the clock: Interrupt first, then the
+  frame bound, in the timer thread's order. A timer thread that wakes later finds the deadline fired and waits for
+  the next one }
+procedure FireLimitTimerIfDue;
 var T: TLimitTimer; D: QWord;
 begin
   T := LimitTimer;
@@ -1094,10 +1348,14 @@ begin
   T.PFrameLimit^ := 0;
   T.Fired := D;
 end;
-{$ELSE}
+
+{ where the run checks its own deadline because no timer thread does (GOCCIA_NO_THREADS) }
+procedure PollLimitTimer; inline;
 begin
+  {$IFDEF GOCCIA_NO_THREADS}
+  FireLimitTimerIfDue;
+  {$ENDIF}
 end;
-{$ENDIF}
 
 procedure PollDeadline;
 begin
@@ -1109,26 +1367,83 @@ procedure CountForDeadline; forward;
 {$ENDIF}
 
 { the timer started for a deadline Ms from now, or on a host without threads its deadline set for the run to poll
-  (CountForDeadline) }
+  (CountForDeadline). The engine's thread holds the timer only once its event and its lock are made: making either
+  can fail, and a timer whose thread was never started does not finish, which the stop waits for (StopLimitTimer).
+  An event that comes back nil was not made: Windows reports it so and raises nothing, and a thread that waits on
+  nil does not sleep }
 procedure StartLimitTimer(Ms: Int64);
+var
+  T: TLimitTimer;
+  {$IFNDEF GOCCIA_NO_THREADS}
+  Made: Boolean;
+  {$ENDIF}
 begin
-  LimitTimer := TLimitTimer.Create{$IFNDEF GOCCIA_NO_THREADS}(True){$ENDIF};
-  LimitTimer.Deadline := GetTickCount64 + QWord(Ms);
-  LimitTimer.PInterrupt := @Interrupt;
-  LimitTimer.PFrameLimit := @FrameLimit;
+  T := TLimitTimer.Create{$IFNDEF GOCCIA_NO_THREADS}(True){$ENDIF};
+  T.Deadline := GetTickCount64 + QWord(Ms);
+  T.PInterrupt := @Interrupt;
+  T.PFrameLimit := @FrameLimit;
   {$IFDEF GOCCIA_NO_THREADS}
+  LimitTimer := T;
   CountForDeadline;
   {$ELSE}
-  LimitTimer.Wake := RTLEventCreate;
-  LimitTimer.Start;
+  T.Lag := LimitTimerHoldBackMs;
+  Made := False;
+  try
+    T.Wake := RTLEventCreate;
+    { tests only (LimitTimerFailsStart): 1 no event was made, 2 the lock cannot be made }
+    if LimitTimerFailsStart = 1 then
+    begin
+      RTLEventDestroy(T.Wake);
+      T.Wake := nil;
+    end;
+    if (T.Wake = nil) or (LimitTimerFailsStart = 2) then
+      raise EThread.Create('The deadline''s timer could not be started');
+    InitCriticalSection(T.Lock);
+    Made := True;
+  finally
+    if not Made then
+    begin
+      { freed without having started: its thread ends without running Execute }
+      if T.Wake <> nil then RTLEventDestroy(T.Wake);
+      T.Free;
+    end;
+  end;
+  LimitTimer := T;
+  T.Start;
   {$ENDIF}
 end;
 
-{ the timer told that its deadline moved }
-procedure WakeLimitTimer; inline;
+{ the timer's deadline moved, and with EndsAbort a timeout's abort ended in the same step (ClearTimeoutAbort). The
+  timer thread makes its stores only with the lock held and only for a deadline it then finds unchanged. So with
+  the lock held here, a fire for the old deadline has either landed, and EndsAbort clears it, or will never be made;
+  and a fire for the new deadline, which waits for the lock, comes after the clear and is not lost to it (ADR 0285).
+  The timer thread holds the lock for three stores }
+procedure MoveLimitTimer(NewDeadline: QWord; EndsAbort: Boolean);
+{$IFNDEF GOCCIA_NO_THREADS}
+var Since: QWord;
+{$ENDIF}
 begin
   {$IFNDEF GOCCIA_NO_THREADS}
+  if TryEnterCriticalSection(LimitTimer.Lock) = 0 then
+  begin
+    { the timer thread is at its stores: counted for the tests (LimitTimerKeepsLockMs) }
+    InterLockedIncrement(LimitTimerMoveWaits);
+    EnterCriticalSection(LimitTimer.Lock);
+  end;
+  {$ENDIF}
+  LimitTimer.Deadline := NewDeadline;
+  if EndsAbort then ClearTimeoutAbort;
+  {$IFNDEF GOCCIA_NO_THREADS}
+  LeaveCriticalSection(LimitTimer.Lock);
   RTLEventSetEvent(LimitTimer.Wake);
+  { tests only (LimitTimerMoveAwaitsFireMs): this thread stays here until the timer thread has fired the new
+    deadline }
+  if LimitTimerMoveAwaitsFireMs <> 0 then
+  begin
+    Since := GetTickCount64;
+    while (LimitTimer.Fired <> NewDeadline) and (GetTickCount64 - Since < LimitTimerMoveAwaitsFireMs) do Sleep(1);
+    if LimitTimer.Fired = NewDeadline then Inc(LimitTimerMoveSawFire) else Inc(LimitTimerMoveGaveUp);
+  end;
   {$ENDIF}
 end;
 
@@ -1140,24 +1455,88 @@ begin
   Result := T >= L - 2;
 end;
 
-{ a spent limit: the abort, sticky until LimitsDisarm (every later back edge and call aborts again, so that a
-  native that catches it, such as a promise job, cannot run on) }
-procedure XAbort(Kind: Integer); noinline;
+{ Top past the register bound (StackLimit), read in a statement of its own (docs/core-patterns.md) }
+function StackOver(Top: Integer): Boolean; inline;
+var L: Integer;
 begin
-  { a memory refusal is not an abort: the script can catch it }
-  if (Kind = 1) and (AbortKind = 0) then
+  L := StackLimit;
+  Result := Top >= L;
+end;
+
+function ValueStackFull(Top: Integer): Boolean;
+begin
+  Result := StackOver(Top);
+end;
+
+function FrameAt(I: Integer): PFrame; inline;
+begin
+  {$IFDEF CPUWASM}
+  Result := @FrameChunks[I shr FRAME_CHUNK_BITS][I and FRAME_CHUNK_MASK];
+  {$ELSE}
+  Result := @Frames[I];
+  {$ENDIF}
+end;
+
+{$IFDEF CPUWASM}
+procedure GrowFrameChunk; noinline;
+var Idx: Integer; P: PFrame;
+begin
+  Idx := FrameTop shr FRAME_CHUNK_BITS;
+  if Idx >= FRAME_CHUNK_COUNT then
+    raise EOutOfMemory.Create('call frame stack overflow');
+  if FrameChunks[Idx] = nil then
   begin
-    if not RunAbortRequested and MemRefusePending and DeliverMemoryRefusal(False) then Exit;
-    if RunAbortRequested then
+    P := AllocMem(FRAME_CHUNK_SIZE * SizeOf(TFrame));
+    if P = nil then raise EOutOfMemory.Create('cannot grow the call frame stack');
+    FrameChunks[Idx] := P;
+  end;
+  FrameCap := (Idx + 1) * FRAME_CHUNK_SIZE;
+end;
+
+procedure FreeFrameChunks;
+var I: Integer;
+begin
+  for I := 0 to FRAME_CHUNK_COUNT - 1 do
+    if FrameChunks[I] <> nil then
     begin
-      Kind := 4;
-      HostAbortText := SHostRunCancelled;
+      FreeMem(FrameChunks[I]);
+      FrameChunks[I] := nil;
     end;
+  FrameCap := 0;
+end;
+{$ENDIF}
+
+procedure EnsureFrameSlot; inline;
+begin
+  {$IFDEF CPUWASM}
+  if FrameTop >= FrameCap then GrowFrameChunk;
+  {$ENDIF}
+end;
+
+{ a spent limit's abort recorded, sticky until LimitsDisarm, and nothing thrown: what XAbort and the compile's look at
+  the limits (CompileStopDue) share. An interrupt (Kind 1) the host's abort handle asked for is the host's
+  cancellation, whatever else has passed by then; the first abort recorded stays the run's }
+procedure RecordAbort(Kind: Integer);
+begin
+  if (Kind = 1) and (AbortKind = 0) and RunAbortRequested then
+  begin
+    Kind := 4;
+    HostAbortText := SHostRunCancelled;
   end;
   if AbortKind = 0 then AbortKind := Kind;
   Aborting := True;
   Interrupt := 1;
   FrameLimit := 0;
+end;
+
+{ a spent limit: the abort, sticky until LimitsDisarm (every later back edge and call aborts again, so that a
+  native that catches it, such as a promise job, cannot run on) }
+procedure XAbort(Kind: Integer); noinline;
+begin
+  { a memory refusal is not an abort: the script can catch it }
+  if (Kind = 1) and (AbortKind = 0) and not RunAbortRequested and MemRefusePending and DeliverMemoryRefusal(False) then
+    Exit;
+  RecordAbort(Kind);
   ThrowError(AbortErrorName, AbortErrorMessage);
 end;
 
@@ -1324,6 +1703,11 @@ begin
     Exit(AbortInstructions);
   end;
   Result := (Interrupt = 0) or AbortInterrupted;
+end;
+
+function InstrCountedNow: Boolean;
+begin
+  Result := InstrCounted;
 end;
 
 function PollInterrupt: Boolean;
@@ -1534,21 +1918,39 @@ begin
   Result := (LimitTimer <> nil) and (GetTickCount64 >= LimitTimer.Deadline);
 end;
 
+function CompileStopDue(ReadClock: Boolean): Boolean;
+begin
+  { the deadline by the clock, fired here on every host: a compile stops at its own look, whenever the timer thread
+    wakes (ADR 0281). The host's abort handle and a memory refusal set Interrupt too; a refusal alone leaves the
+    compile to finish, for the code that runs next to throw as the catchable RangeError it is }
+  FireLimitTimerIfDue;
+  if not ReadClock and (Interrupt = 0) then Exit(False);
+  ReadBarrier;
+  if not Aborting and not RunAbortRequested and not LimitDeadlinePassed then Exit(False);
+  { recorded as a back edge records it (XAbort): the host's request first }
+  RecordAbort(1);
+  Result := True;
+end;
+
+{ Goccia.NativeLimits' CompileLimitHook while this thread has a VM }
+function CompileLimitSpent: Boolean;
+begin
+  Result := CompileStopDue(False);
+end;
+
 function LimitsSuspend: Int64;
 begin
   Result := 0;
   if LimitTimer = nil then Exit;
   Result := LimitRemainingMs;
   { a day out: the timer wakes then and waits again }
-  LimitTimer.Deadline := GetTickCount64 + 86400000;
-  WakeLimitTimer;
+  MoveLimitTimer(GetTickCount64 + 86400000, False);
 end;
 
 procedure LimitsResume(Ms: Int64);
 begin
   if (LimitTimer = nil) or (Ms <= 0) then Exit;
-  LimitTimer.Deadline := GetTickCount64 + QWord(Ms);
-  WakeLimitTimer;
+  MoveLimitTimer(GetTickCount64 + QWord(Ms), False);
 end;
 
 { a call that found the frames full: the abort of a spent limit, else PushBytecodeFrame's RangeError }
@@ -1583,6 +1985,7 @@ begin
   while not LimitTimer.Finished do ThreadSwitch;
   LimitTimer.WaitFor;
   RTLEventDestroy(LimitTimer.Wake);
+  DoneCriticalSection(LimitTimer.Lock);
   {$ENDIF}
   LimitTimer.Free;
   LimitTimer := nil;
@@ -1615,7 +2018,7 @@ begin
   FrameLimit := FrameLimitBase;
   InstrCounted := False;
   ReleaseSharedBudget;
-  InstrLeft := 0;
+  InstrLeft := INSTR_UNCOUNTED;
   { a refusal the run did not reach a back edge or call for goes with it }
   MemRefusePending := False;
   MemStrikes := 0;
@@ -1672,18 +2075,34 @@ begin
 end;
 {$ENDIF}
 
-procedure LimitsSetDeadline(Ms: Int64);
+{ the timer at Ms from now, and Ms the length a timeout's message names (AbortErrorMessage); with EndsAbort a
+  timeout's abort ended too, in one step with the move of a running timer (MoveLimitTimer) }
+procedure SetDeadline(Ms: Int64; EndsAbort: Boolean);
 begin
   if Ms <= 0 then Ms := 1;
   LimitTimeoutMs := Ms;
   if LimitTimer <> nil then
   begin
-    LimitTimer.Deadline := GetTickCount64 + QWord(Ms);
-    WakeLimitTimer;
+    MoveLimitTimer(GetTickCount64 + QWord(Ms), EndsAbort);
     Exit;
   end;
-  JitBlocked := True;
+  { no timer yet: none that could fire into the clear }
+  if EndsAbort then ClearTimeoutAbort;
   StartLimitTimer(Ms);
+end;
+
+function LimitsSetDeadline(Ms: Int64): Int64;
+begin
+  Result := LimitTimeoutMs;
+  SetDeadline(Ms, False);
+end;
+
+procedure LimitsRestoreDeadline(Ms, TimeoutMs: Int64);
+begin
+  SetDeadline(Ms, True);
+  { Ms is what is left of the deadline that is back in force, not its length: a timeout of that deadline reports
+    the length it had before LimitsSetDeadline replaced it }
+  LimitTimeoutMs := TimeoutMs;
 end;
 
 procedure StopInstructionMeasurement;
@@ -1700,7 +2119,7 @@ begin
   end;
   {$ENDIF}
   InstrCounted := False;
-  InstrLeft := 0;
+  InstrLeft := INSTR_UNCOUNTED;
   JitBlocked := JitBlockedNow;
 end;
 
@@ -1718,9 +2137,13 @@ end;
 procedure ClearTimeoutAbort;
 begin
   if (AbortKind <> 0) and (AbortKind <> 1) then Exit;
-  Interrupt := 0;
   Aborting := False;
   AbortKind := 0;
+  { a memory refusal that has not reached a back edge or call yet is delivered through the interrupt and the frame
+    bound: they stay set for it, and its delivery clears them, a fired timer's stores with them
+    (DeliverMemoryRefusal). Cleared here, the refusal would never reach the script, and no later one would be made }
+  if MemRefusePending then Exit;
+  Interrupt := 0;
   FrameLimit := FrameLimitBase;
   RestoreRunAbort;
 end;
@@ -1731,12 +2154,12 @@ begin
   if FrameLimitBase = FRAME_MAX then Exit(CallValue(F, This, nil, 0, R));
   SavedBase := FrameLimitBase;
   FrameLimitBase := Min(FrameTop + SavedBase, FRAME_MAX);
-  if Interrupt = 0 then FrameLimit := FrameLimitBase;
+  RaiseFrameBound(fbwCallEntry);
   try
     Result := CallValue(F, This, nil, 0, R);
   finally
     FrameLimitBase := SavedBase;
-    if Interrupt = 0 then FrameLimit := FrameLimitBase;
+    RaiseFrameBound(fbwCallReturn);
   end;
 end;
 
@@ -1760,7 +2183,7 @@ begin
     if MaxInstructions > 0 then InstrLeft := MaxInstructions
     else if MeasureInstructions then InstrLeft := High(Int64);
   end;
-  if (TimeoutMs > 0) or InstrCounted or CoverageOn or ProfileOn then JitBlocked := True;
+  JitBlocked := JitBlockedNow;
   if TimeoutMs > 0 then
   begin
     StartLimitTimer(TimeoutMs);
@@ -1772,10 +2195,9 @@ begin
   { N nested calls below the entry's frame: the frame check refuses a push once FrameTop >= FrameLimit - 2, and
     the Nth call is pushed at FrameTop N (the entry's frame and N - 1 calls) }
   if (N <= 0) or (N > FRAME_MAX - 3) then FrameLimitBase := FRAME_MAX else FrameLimitBase := N + 3;
-  if Interrupt = 0 then FrameLimit := FrameLimitBase;
-  { a request another thread published between the test and the write: the signal publishes it again under its
-    lock, so the frame bound stays 0 while the interrupt is set }
-  RestoreRunAbort;
+  { a run under a deadline sets its bound with the timer running, and a deadline that passed while the entry compiled
+    is taken at the run's first call: through the frame bound, which therefore stays 0 while the interrupt is set }
+  RaiseFrameBound(fbwMaxFrames);
   JitBlocked := JitBlockedNow;
 end;
 
@@ -1977,11 +2399,13 @@ type
     Limit, Floor, Backstop: PtrUInt;
     FloorSet: Boolean;
     {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
-    DepthLent: Integer;
+    DepthLent, DepthGrant: Integer;
     {$ENDIF}
   end;
 
-procedure NativeStackLend(var L: TNativeStackLoan); forward;
+{ Setup: a lazy build's loan (RunSetup), whose re-entries are refused only where a built-in's call is, since a build
+  refused part-way is an engine fault rather than an error the script can catch }
+procedure NativeStackLend(var L: TNativeStackLoan; Setup: Boolean); forward;
 procedure NativeStackReturn(const L: TNativeStackLoan); forward;
 
 type
@@ -2050,7 +2474,7 @@ begin
   RealmInit := True;
   { the realm's preludes run to a fixed depth: they may use part of the margin the error path keeps, so a realm can
     be made from deep in a recursion (the code it then runs meets the guard as usual) }
-  NativeStackLend(Loan);
+  NativeStackLend(Loan, False);
   try
     try
       RealmInitProc;
@@ -2090,6 +2514,126 @@ begin
   end;
   R := NewR;
   Result := True;
+end;
+
+threadvar
+  { the RunSetup calls running on the thread: a build that forces another runs it inside its own }
+  SetupDepth: Integer;
+
+function RunSetup(F: TValue; var Res: TValue; var Ran: Boolean): Boolean;
+var SavedCounted, SavedCov, SavedProf, SavedJit: Boolean; SavedCeiling, Paused, SavedObjects: Int64;
+  SavedBase, SavedLimit, SavedStack: Integer;
+  SavedPending: TValue; Loan: TNativeStackLoan; Signal: IRunAbortSignal; OldDeadline: QWord;
+  MemHeld, Stop, Ended: Boolean;
+begin
+  Ran := False;
+  if SetupDepth > 0 then
+  begin
+    { inside another build, which holds the limits, the host's abort request and the hooks until it ends: releasing
+      them here would let a held cancel stop the outer build }
+    SavedPending := Pending;
+    PushRoot(SavedPending);
+    Ran := True;
+    Result := False;
+    Inc(SetupDepth);
+    try
+      Result := CallValue(F, VUndefined, nil, 0, Res);
+    finally
+      Dec(SetupDepth);
+      if Result then Pending := RootAt(TempTop - 1);
+      PopRoots(1);
+    end;
+    Exit;
+  end;
+  { the deadline waits: once it has been moved out, the timer can only have fired for the old one if that has passed
+    (the timer reads the clock before the deadline), so a passed deadline ends the run here }
+  OldDeadline := 0;
+  if LimitTimer <> nil then OldDeadline := LimitTimer.Deadline;
+  Paused := LimitsSuspend;
+  { a host's abort request waits too: Unbind publishes nothing more, and one published before it is in Interrupt }
+  Signal := ActiveRunAbort;
+  if Signal <> nil then Signal.Unbind;
+  ReadBarrier;
+  { a memory refusal waiting for the next back edge or call does not end the run: the build runs, and the refusal
+    is still there for that back edge or call, as in an engine set up eagerly (the build's own polls do not meet it).
+    Each threadvar read in a statement of its own (docs/core-patterns.md) }
+  Stop := Interrupt <> 0;
+  Ended := Aborting;
+  MemHeld := False;
+  if Stop and not Ended then
+  begin
+    MemHeld := MemRefusePending;
+    if MemHeld then MemHeld := AbortKind = 0;
+    if MemHeld then MemHeld := not RunAbortRequested;
+  end;
+  if MemHeld then
+  begin
+    InterLockedExchange(Interrupt, 0);
+    Stop := False;
+  end;
+  if not Stop and (LimitTimer <> nil) then Stop := GetTickCount64 >= OldDeadline;
+  if Stop or Ended then
+  begin
+    if Signal <> nil then Signal.Bind(@Interrupt, @FrameLimit);
+    LimitsResume(Paused);
+    Stop := Interrupt = 0;
+    if Stop and not Ended then
+    begin
+      InterLockedExchange(Interrupt, 1);
+      FrameLimit := 0;
+    end;
+    Exit(AbortInterrupted);
+  end;
+  SavedCounted := InstrCounted;
+  SavedCov := CoverageOn;
+  SavedProf := ProfileOn;
+  SavedCeiling := HeapCeiling;
+  SavedBase := FrameLimitBase;
+  SavedLimit := FrameLimit;
+  SavedPending := Pending;
+  PushRoot(SavedPending);
+  InstrCounted := False;
+  CoverageOn := False;
+  ProfileOn := False;
+  SavedStack := StackLimit;
+  SavedJit := JitBlocked;
+  HeapCeiling := 0;
+  { the reserve past a script's deepest call; compiled code checks the script's bounds, so it does not run here }
+  FrameLimitBase := FRAME_CAP;
+  FrameLimit := FRAME_CAP;
+  StackLimit := STACK_CAP;
+  JitBlocked := True;
+  { the profiler's allocations: the objects the build makes are not the running function's }
+  SavedObjects := ObjectsMade;
+  Result := False;
+  Ran := True;
+  Inc(SetupDepth);
+  NativeStackLend(Loan, True);
+  try
+    Result := CallValue(F, VUndefined, nil, 0, Res);
+  finally
+    NativeStackReturn(Loan);
+    Dec(SetupDepth);
+    ObjectsMade := SavedObjects;
+    InstrCounted := SavedCounted;
+    CoverageOn := SavedCov;
+    ProfileOn := SavedProf;
+    HeapCeiling := SavedCeiling;
+    NurseryFitCeiling;
+    FrameLimitBase := SavedBase;
+    FrameLimit := SavedLimit;
+    StackLimit := SavedStack;
+    JitBlocked := SavedJit;
+    if Result then Pending := RootAt(TempTop - 1);
+    PopRoots(1);
+    if MemHeld then
+    begin
+      InterLockedExchange(Interrupt, 1);
+      FrameLimit := 0;
+    end;
+    if Signal <> nil then Signal.Bind(@Interrupt, @FrameLimit);
+    LimitsResume(Paused);
+  end;
 end;
 
 function FnRealm(O: PObj): Integer; inline;
@@ -2140,7 +2684,20 @@ begin
   if ToR = CurRealm then LT := RealmValSlots[IntrinsicListIdx]^ else LT := Realms[ToR].Vals[IntrinsicListIdx];
   if not IsObject(LF) or not IsObject(LT) then Exit;
   for I := 0 to Min(ArrayLen(ObjOf(LF)), ArrayLen(ObjOf(LT))) - 1 do
+  begin
+    { a deferred build's place (Goccia.LazySetup): its own list, matched with the other realm's build there }
+    if IsInt(ObjOf(LF)^.Elements^.Data[I]) then
+    begin
+      if IsInt(ObjOf(LT)^.Elements^.Data[I]) and
+         LazyMapIntrinsic(IntOf(ObjOf(LF)^.Elements^.Data[I]), IntOf(ObjOf(LT)^.Elements^.Data[I]), V, Result) then Exit;
+      Result := V;
+      { (the lists may have moved: the other realm's build ran) }
+      if FromR = CurRealm then LF := RealmValSlots[IntrinsicListIdx]^ else LF := Realms[FromR].Vals[IntrinsicListIdx];
+      if ToR = CurRealm then LT := RealmValSlots[IntrinsicListIdx]^ else LT := Realms[ToR].Vals[IntrinsicListIdx];
+      Continue;
+    end;
     if ObjOf(LF)^.Elements^.Data[I] = V then Exit(ObjOf(LT)^.Elements^.Data[I]);
+  end;
 end;
 
 procedure ScanRealms;
@@ -2167,12 +2724,12 @@ begin
   Hi := StackTop;
   for I := 0 to FrameTop - 1 do
   begin
-    T := Frames[I].Tpl;
+    T := FrameAt(I)^.Tpl;
     if T = nil then Continue;
-    E := Frames[I].Base + Max(T^.MaxRegs, T^.CoverRegs);
+    E := FrameAt(I)^.Base + Max(T^.MaxRegs, T^.CoverRegs);
     if E > Hi then Hi := E;
   end;
-  if Hi > STACK_MAX then Hi := STACK_MAX;
+  if Hi > STACK_CAP then Hi := STACK_CAP;
   for I := StackTop to Hi - 1 do
     if IsPtr(VStack[I]) then VStack[I] := VUndefined;
 end;
@@ -2184,7 +2741,7 @@ begin
   if GCVerify then
   begin
     for I := 0 to StackTop - 1 do CheckRoot(VStack[I], 'stack', I);
-    for I := 0 to FrameTop - 1 do begin CheckRoot(Frames[I].Closure, 'frame', I); CheckRoot(Frames[I].NewTarget, 'newtarget', I); end;
+    for I := 0 to FrameTop - 1 do begin CheckRoot(FrameAt(I)^.Closure, 'frame', I); CheckRoot(FrameAt(I)^.NewTarget, 'newtarget', I); end;
     for I := 0 to OpenCount - 1 do CheckRoot(OpenUpvals[I], 'upval', I);
     for I := 0 to ExtraRootCount - 1 do CheckRoot(ExtraRoots[I]^, 'extra', I);
     for I := 0 to TempTop - 1 do CheckRoot(TempRoots[I], 'temp', I);
@@ -2193,8 +2750,8 @@ begin
   for I := 0 to StackTop - 1 do GCVisit(VStack[I]);
   for I := 0 to FrameTop - 1 do
   begin
-    GCVisit(Frames[I].Closure);
-    GCVisit(Frames[I].NewTarget);
+    GCVisit(FrameAt(I)^.Closure);
+    GCVisit(FrameAt(I)^.NewTarget);
   end;
   for I := 0 to OpenCount - 1 do GCVisit(OpenUpvals[I]);
   for I := 0 to GLexCount - 1 do GCVisit(GLexCells[I]);
@@ -2668,10 +3225,10 @@ begin
   Result := -1;
   EvalDesc := VUndefined;
   if (EvalHintMode > 0) and (FrameTop = EvalHintFrame) and (FrameTop > 0) and
-     (Frames[FrameTop - 1].PC = EvalHintPC + 1) then
+     (FrameAt(FrameTop - 1)^.PC = EvalHintPC + 1) then
   begin
     Result := EvalHintMode - 1;
-    if EvalHintDesc > 0 then EvalDesc := Frames[FrameTop - 1].Tpl^.Consts[EvalHintDesc - 1];
+    if EvalHintDesc > 0 then EvalDesc := FrameAt(FrameTop - 1)^.Tpl^.Consts[EvalHintDesc - 1];
   end;
   EvalHintMode := 0;
 end;
@@ -2707,7 +3264,7 @@ begin
   PushRoot(MkPtr(Ups));
   for J := 0 to K - 1 do
   begin
-    Fr := @Frames[FrameTop - 1];
+    Fr := FrameAt(FrameTop - 1);
     P := T^.Upvals[J].Index;
     if Kinds[P] = 0 then V := FindOrOpenUpval(Fr^.Base + Idxs[P])
     else V := PValueArray(PtrOf(ObjOf(Fr^.Closure)^.Aux2))^.Data[Idxs[P]];
@@ -3243,13 +3800,13 @@ function NativeCallee(I: Integer): PObj;
 var T: PFuncTemplate; PC: Integer; Ins: QWord; V: TValue;
 begin
   Result := nil;
-  T := Frames[I].Tpl;
+  T := FrameAt(I)^.Tpl;
   if T = nil then Exit;
-  PC := Frames[I].PC - 1;
+  PC := FrameAt(I)^.PC - 1;
   if (PC < 0) or (PC >= T^.CodeLen) then Exit;
   Ins := T^.Code[PC];
   if not (TOp(Ins and $FF) in [opCall, opCallV, opNew, opNewV]) then Exit;
-  V := VStack[Frames[I].Base + InsA(Ins)];
+  V := VStack[FrameAt(I)^.Base + InsA(Ins)];
   if IsObject(V) and (ObjOf(V)^.OKind = okNative) then Result := ObjOf(V);
 end;
 
@@ -3335,7 +3892,7 @@ begin
   Raising := NativeRaising;
   for I := FrameTop - 1 downto 0 do
   begin
-    T := Frames[I].Tpl;
+    T := FrameAt(I)^.Tpl;
     if T = nil then Continue;
     { the preludes' sources are named <...>; a host's <stdin> is the user's code }
     UserSrc := (T^.SourceName <> '') and ((T^.SourceName[1] <> '<') or (T^.SourceName = '<stdin>'));
@@ -3365,7 +3922,7 @@ begin
     else Nm := '';
     if N >= STACK_TRACE_FRAME_LIMIT then begin Inc(Skipped); Continue; end;
     if Nm = '' then Nm := '<anonymous>';
-    PC := Frames[I].PC - 1;
+    PC := FrameAt(I)^.PC - 1;
     L := 0;
     C := 0;
     if (PC >= 0) and (PC <= High(T^.Lines)) then L := T^.Lines[PC];
@@ -3420,6 +3977,48 @@ begin
   PopRoots(1);
 end;
 
+threadvar
+  HeaderNameKey, HeaderMessageKey: PStr;
+  HeaderKeyGen: Integer;
+
+procedure ErrorHeaderKeysNow;
+begin
+  if FirstInEngine(HeaderKeyGen) then
+  begin
+    HeaderNameKey := NewKeyAtom('%errorName', kfInternal);
+    HeaderMessageKey := NewKeyAtom('%errorMessage', kfInternal);
+  end;
+end;
+
+procedure SetErrorHeader(E: TValue; const Name, Msg: UnicodeString);
+begin
+  if not IsObject(E) then Exit;
+  ErrorHeaderKeysNow;
+  PushRoot(E);
+  PushRoot(StrFromUnicode(Name));
+  DefineOwn(RootAt(TempTop - 2), HeaderNameKey, RootAt(TempTop - 1), pfHidden);
+  PopRoots(1);
+  PushRoot(StrFromUnicode(Msg));
+  DefineOwn(RootAt(TempTop - 2), HeaderMessageKey, RootAt(TempTop - 1), pfHidden);
+  PopRoots(2);
+end;
+
+function ErrorHeader(E: TValue; out Name, Msg: UnicodeString): Boolean;
+var N, M: Integer;
+begin
+  Result := False;
+  Name := '';
+  Msg := '';
+  if not IsObject(E) then Exit;
+  ErrorHeaderKeysNow;
+  N := GetOwnSlot(ObjOf(E), HeaderNameKey);
+  M := GetOwnSlot(ObjOf(E), HeaderMessageKey);
+  if (N < 0) or (M < 0) or not IsString(GetSlot(ObjOf(E), N)) or not IsString(GetSlot(ObjOf(E), M)) then Exit;
+  Name := StrToUnicode(StrOf(GetSlot(ObjOf(E), N)));
+  Msg := StrToUnicode(StrOf(GetSlot(ObjOf(E), M)));
+  Result := True;
+end;
+
 function ThrowMemoryLimit(const Msg: UnicodeString): Boolean;
 begin
   { the collection that refused this request found the heap over the limit too, and marked that refusal pending:
@@ -3463,6 +4062,11 @@ begin
   Result := HeapReserve(Bytes) or ThrowMemoryLimit;
 end;
 
+function SubStringValue(S: PStr; Start, Len: Integer; out Res: TValue): Boolean; inline;
+begin
+  Result := SubString(S, Start, Len, Res) or ThrowMemoryLimit;
+end;
+
 function ArraySetLengthReserved(A: TValue; NewLen: Int64): Boolean;
 var P: PObj;
 begin
@@ -3476,6 +4080,33 @@ begin
     if not Result then Exit;
   end;
   ArraySetLengthAny(ObjOf(A), NewLen);
+  Result := True;
+end;
+
+{ ES2026 §10.4.2.4 ArraySetLength(A, Desc) steps 3-5 }
+function ArrayLengthFromValue(V: TValue; var NewLen: Int64): Boolean;
+var D1, D2: Double; U: UInt32;
+begin
+  if IsInt(V) then
+  begin
+    if IntOf(V) < 0 then Exit(ThrowError('RangeError', 'Invalid array length'));
+    NewLen := IntOf(V);
+    Exit(True);
+  end;
+  { ES2026 §10.4.2.4 steps 3-4: both conversions run ToPrimitive on V, so root it across the first conversion }
+  PushRoot(V);
+  if not ToNumberV(V, D1) or not ToNumberV(RootAt(TempTop - 1), D2) then
+  begin
+    PopRoots(1);
+    Exit(False);
+  end;
+  PopRoots(1);
+  { ES2026 §10.4.2.4 step 3: newLen is ToUint32(V) }
+  U := DoubleToUint32Mod(D1);
+  { ES2026 §10.4.2.4 step 5: throw RangeError unless SameValueZero(newLen, numberLen) }
+  if IsNaN(D2) or (Double(U) <> D2) then
+    Exit(ThrowError('RangeError', 'Invalid array length'));
+  NewLen := Int64(U);
   Result := True;
 end;
 
@@ -3499,13 +4130,13 @@ begin
   Column := 0;
   for I := FrameTop - 1 downto 0 do
   begin
-    T := Frames[I].Tpl;
+    T := FrameAt(I)^.Tpl;
     if T = nil then Continue;
     Src := T^.SourceName;
     { the preludes' sources are named <...>: a host's <stdin> and the code a script makes from strings are not }
     if (Src = '') or ((Src[1] = '<') and (Src <> '<stdin>') and (Src <> '<eval>') and (Src <> '<Function>') and
        (Src <> '<shadow-realm-eval>')) then Continue;
-    PC := Frames[I].PC - 1;
+    PC := FrameAt(I)^.PC - 1;
     Source := Src;
     if (PC >= 0) and (PC <= High(T^.Lines)) then Line := T^.Lines[PC];
     if (PC >= 0) and (PC <= High(T^.Cols)) then Column := T^.Cols[PC];
@@ -3514,8 +4145,8 @@ begin
   Result := False;
 end;
 
-procedure AttachStack(E: TValue);
-var V: TValue; Name, Msg, Text, Src, Frames: UnicodeString; Line, Column: Integer; Hidden: Boolean;
+procedure AttachStackWithHeader(E: TValue; const Name, Msg: UnicodeString);
+var Text, Src, Frames: UnicodeString; Line, Column: Integer; Hidden: Boolean;
 begin
   if not IsObject(E) then Exit;
   if not ProfileStackTraces then
@@ -3532,11 +4163,6 @@ begin
     end;
     Exit;
   end;
-  { the first line as Error.prototype.toString would make it, from data properties only }
-  Name := 'Error';
-  if DataPropertyOf(ObjOf(E), AtomName, V) and IsString(V) then Name := StrToUnicode(StrOf(V));
-  Msg := '';
-  if DataPropertyOf(ObjOf(E), AtomMessage, V) and IsString(V) then Msg := StrToUnicode(StrOf(V));
   if Msg = '' then Text := Name else if Name = '' then Text := Msg else Text := Name + ': ' + Msg;
   Frames := StackFramesText;
   { under hidden paths (Goccia.DiagnosticPaths) the script's stack shows each frame's file as a diagnostic does }
@@ -3551,6 +4177,23 @@ begin
   ObjOf(RootAt(TempTop - 2 - Ord(Hidden)))^.Aux2 := RootAt(TempTop - 1);
   WriteBarrier(PCell(ObjOf(RootAt(TempTop - 2 - Ord(Hidden)))), RootAt(TempTop - 1));
   PopRoots(2 + Ord(Hidden));
+end;
+
+procedure AttachStack(E: TValue);
+var V: TValue; Name, Msg: UnicodeString;
+begin
+  if not IsObject(E) then Exit;
+  if not ProfileStackTraces then
+  begin
+    AttachStackWithHeader(E, '', '');
+    Exit;
+  end;
+  { the first line as Error.prototype.toString would make it, from data properties only }
+  Name := 'Error';
+  if DataPropertyOf(ObjOf(E), AtomName, V) and IsString(V) then Name := StrToUnicode(StrOf(V));
+  Msg := '';
+  if DataPropertyOf(ObjOf(E), AtomMessage, V) and IsString(V) then Msg := StrToUnicode(StrOf(V));
+  AttachStackWithHeader(E, Name, Msg);
 end;
 
 { Aux2 is undefined, a stack string, or [stack, source, line, column]. Its values
@@ -3779,7 +4422,7 @@ begin
   Text := '';
   T := ScriptFunctionTemplate(F);
   if (T = nil) or T^.SourceRange.IsEmpty then Exit(False);
-  Text := UTF8Decode(T^.SourceRange.Get);
+  Text := T^.SourceRange.Get;
   Result := True;
 end;
 
@@ -3914,12 +4557,19 @@ begin
   end;
 end;
 
-procedure AppendIntrinsic(V: TValue);
+procedure AppendIntrinsicRaw(V: TValue);
 begin
   PushRoot(V);
   if not IsObject(IntrinsicList) then IntrinsicList := MkPtr(NewArray(0, 64));
   ArrayPush(ObjOf(IntrinsicList), RootAt(TempTop - 1));
   PopRoots(1);
+end;
+
+{ an intrinsic a prelude registers: in its realm's list, or the list of the deferred build registering it
+  (Goccia.LazySetup), which holds that build's place in the realm's list }
+procedure AppendIntrinsic(V: TValue);
+begin
+  if not LazyAddIntrinsic(V) then AppendIntrinsicRaw(V);
 end;
 
 { markIntrinsic(V), for preludes: V is an intrinsic. A function is a built-in class (DefaultConstructProto):
@@ -4129,7 +4779,7 @@ begin
         if Key = AtomLength then begin Res := MkInt(StrOf(O^.Aux1)^.Len); Exit(True); end;
         if IndexFromString(Key, Idx) and (Idx < StrOf(O^.Aux1)^.Len) then
         begin
-          Res := SubString(StrOf(O^.Aux1), Idx, 1);
+          Res := ShortSubString(StrOf(O^.Aux1), Idx, 1);
           Exit(True);
         end;
       end;
@@ -4210,7 +4860,7 @@ begin
     if Key = AtomLength then begin Res := MkInt(S^.Len); Exit(True); end;
     if IndexFromString(Key, Idx) and (Idx < S^.Len) then
     begin
-      Res := SubString(S, Idx, 1);
+      Res := ShortSubString(S, Idx, 1);
       Exit(True);
     end;
   end;
@@ -4222,21 +4872,60 @@ end;
 
 { An arguments object keeps its length equal to its element count, which the array fast paths rely on. An
   operation that would break that (a new index, a write, define or delete of length) first turns it into an
-  ordinary object with the indices and length as shape properties. Returns the object (it may have moved). }
+  ordinary object with the indices and length as shape properties. Returns the object (it may have moved).
+  ECMA-262 (es2026, snapshot 0248456c) 10.4.4.6 CreateUnmappedArgumentsObject and 10.4.4.7
+  CreateMappedArgumentsObject create length before @@iterator and callee, and 10.1.11.1 OrdinaryOwnPropertyKeys lists
+  string and symbol keys in creation order. The virtual length is listed ahead of the shape's keys, so the indices
+  and length go ahead of them here too: the shape is built again from the prototype's root, with the indices and
+  length first and then the keys it held, in their order (@@iterator, callee, and what the script added). }
 function DemoteArguments(Obj: TValue): TValue;
-var I, N: Integer; K: PStr; V: TValue;
+var I, J, N, M, K, Total, Over: Integer; O: PObj; Old, NS: PShape; E, NO: PValueArray;
 begin
   PushRoot(Obj);
-  N := ObjOf(Obj)^.Elements^.Len;
+  O := ObjOf(Obj);
+  Old := O^.Shape;
+  M := Old^.Count;
+  N := O^.Elements^.Len;
+  { the new shape (atoms and shapes live outside the collected heap: nothing here can collect) }
+  NS := RootShapeFor(Old^.Proto);
+  K := 0;
   for I := 0 to N - 1 do
+    if O^.Elements^.Data[I] <> VHole then
+    begin
+      NS := ShapeAdd(NS, IntAtom(I), pfDefault);
+      Inc(K);
+    end;
+  NS := ShapeAdd(NS, AtomLength, pfHidden);
+  for I := 0 to M - 1 do NS := ShapeAdd(NS, Old^.Keys[I], Old^.PFlags[I]);
+  Total := K + 1 + M;
+  { room for Total slots: the overflow grows to hold them, keeping the slots the object has }
+  Over := Total - O^.InlineCap;
+  if (Over > 0) and ((O^.Overflow = nil) or (Over > Integer(O^.Overflow^.Cap))) then
   begin
-    K := IntAtom(I);
-    V := ObjOf(RootAt(TempTop - 1))^.Elements^.Data[I];
-    if V <> VHole then AddProperty(ObjOf(RootAt(TempTop - 1)), K, V, pfDefault);
+    NO := NewValueArray(Over);
+    O := ObjOf(RootAt(TempTop - 1));
+    if O^.Overflow <> nil then Move(O^.Overflow^.Data[0], NO^.Data[0], O^.Overflow^.Len * SizeOf(TValue));
+    O^.Overflow := NO;
+    WriteBarrier(@O^.Hdr, MkPtr(NO));
+    if (NO^.Hdr.Flags and cfOld) <> 0 then Remember(@NO^.Hdr);
   end;
-  AddProperty(ObjOf(RootAt(TempTop - 1)), AtomLength, MkInt(N), pfHidden);
-  ObjOf(RootAt(TempTop - 1))^.Elements := nil;
-  ObjOf(RootAt(TempTop - 1))^.OKind := okArgumentsOrd;
+  if (Over > 0) and (Integer(O^.Overflow^.Len) < Over) then O^.Overflow^.Len := Over;
+  { the shape's values move up past the indices and length, from the last, so none is overwritten before it moves.
+    A non-extensible object may share NS with extensible ones: every tier's cached add transition checks
+    extensibility first (as for a frozen object, whose shape ChangeFlags builds again from the root) }
+  for I := M - 1 downto 0 do SetSlot(O, K + 1 + I, GetSlot(O, I));
+  SetSlot(O, K, MkInt(N));
+  E := O^.Elements;
+  J := 0;
+  for I := 0 to N - 1 do
+    if E^.Data[I] <> VHole then
+    begin
+      SetSlot(O, J, E^.Data[I]);
+      Inc(J);
+    end;
+  O^.Shape := NS;
+  O^.Elements := nil;
+  O^.OKind := okArgumentsOrd;
   Result := RootAt(TempTop - 1);
   PopRoots(1);
 end;
@@ -4414,16 +5103,39 @@ var C, N: TValue; Nm: UnicodeString; I: Integer;
 begin
   Nm := 'Object';
   if IsObject(Obj) and (ObjOf(Obj)^.OKind <> okProxy) and DataPropertyOf(ObjOf(Obj), AtomConstructor, C) and
-     IsObject(C) and DataPropertyOf(ObjOf(C), AtomName, N) and IsString(N) and (StrOf(N)^.Len > 0) then
-    Nm := StrToUnicode(StrOf(N));
+     IsObject(C) then
+  begin
+    // a prelude interface object (DOMException, Blob, File) is a Proxy whose name Host_NameProxy recorded; a
+    // script's own Proxy carries no record and keeps the fallback
+    if ObjOf(C)^.OKind = okProxy then
+    begin
+      if ObjOf(C)^.Native <> nil then Nm := StrToUnicode(PStr(ObjOf(C)^.Native));
+    end
+    else if DataPropertyOf(ObjOf(C), AtomName, N) and IsString(N) and (StrOf(N)^.Len > 0) then
+      Nm := StrToUnicode(StrOf(N));
+  end;
   SetFailNameLen := Length(Nm);
   if SetFailNameLen > 64 then SetFailNameLen := 64;
   for I := 0 to SetFailNameLen - 1 do SetFailName[I] := Nm[I + 1];
 end;
 
+function SetOnObjectOk(Obj: TValue; Key: PStr; V: TValue; var Ok: Boolean): Boolean; forward;
+
+{ SetOnObjectOk at a deferred property's placeholder (Goccia.LazySetup), slot S of H (Obj itself or an object it
+  inherits from): the build, then the set again from the start, which finds the property the build defined }
+function SetLazyAgain(H: PObj; S: Integer; Obj: TValue; Key: PStr; V: TValue; var Ok: Boolean): Boolean; noinline;
+begin
+  PushRoot(Obj); PushRoot(V);
+  if not LazyMaterialize(H, S) then begin PopRoots(2); Exit(False); end;
+  V := RootAt(TempTop - 1);
+  Obj := RootAt(TempTop - 2);
+  PopRoots(2);
+  Result := SetOnObjectOk(Obj, Key, V, Ok);
+end;
+
 { 10.1.9.2 OrdinarySetWithOwnDescriptor (receiver = the object): Ok False where [[Set]] returns false }
 function SetOnObjectOk(Obj: TValue; Key: PStr; V: TValue; var Ok: Boolean): Boolean;
-var O, W: PObj; S: Integer; Flags: Byte; P: TValue; Acc: PAccessor; Idx: Int64; Dummy: TValue; D1, D2: Double;
+var O, W: PObj; S: Integer; Flags: Byte; P: TValue; Acc: PAccessor; Idx, NewLen: Int64; Dummy: TValue;
   U: PUpval;
 begin
   Ok := True;
@@ -4469,6 +5181,8 @@ begin
     Flags := O^.Shape^.PFlags[S];
     if (Flags and pfAccessor) <> 0 then
     begin
+      { a deferred property (Goccia.LazySetup): its build first, then the set again }
+      if LazySlot(O, S) then Exit(SetLazyAgain(O, S, Obj, Key, V, Ok));
       Acc := PAccessor(PtrOf(GetSlot(O, S)));
       if Acc^.Setter = VUndefined then begin SetFailReason := sfGetterOnly; NoteSetFailName(Obj); Ok := False; Exit(True); end;
       Exit(CallValue(Acc^.Setter, Obj, @V, 1, Dummy));
@@ -4497,19 +5211,20 @@ begin
     if Key = AtomLength then
     begin
       if (O^.OFlags and 128) <> 0 then begin SetFailReason := sfReadOnly; Ok := False; Exit(True); end;   { a read-only length }
-      { 10.4.2.4 ArraySetLength: ToUint32 and ToNumber of the value must agree }
-      PushRoot(Obj); PushRoot(V);
-      if not ToNumberV(V, D1) or not ToNumberV(RootAt(TempTop - 1), D2) then begin PopRoots(2); Exit(False); end;
-      O := ObjOf(RootAt(TempTop - 2));
-      PopRoots(2);
-      if IsNaN(D2) or (D2 < 0) or (D2 > 4294967295.0) or (Frac(D2) <> 0) then Exit(ThrowError('RangeError', 'Invalid array length'));
-      { 10.2.4.? a read-only length the conversion made (a valueOf that froze the array): false }
+      { ES2026 §10.4.2.4 ArraySetLength(A, Desc) steps 3-5: ToUint32 and ToNumber of the value must agree }
+      PushRoot(Obj);
+      if not ArrayLengthFromValue(V, NewLen) then begin PopRoots(1); Exit(False); end;
+      O := ObjOf(RootAt(TempTop - 1));
+      PopRoots(1);
+      { ES2026 §10.4.2.4 ArraySetLength(A, Desc) steps 12-13: a read-only length the conversion made (a valueOf
+        that froze the array): false. Step 12 accepts the length the array already has, which this branch
+        refuses too (#2829) }
       if (O^.OFlags and 128) <> 0 then begin SetFailReason := sfReadOnly; Ok := False; Exit(True); end;
-      if Trunc(D2) < ArrayLength(O) then
+      if NewLen < ArrayLength(O) then
       begin
         { index properties in the shape: the deletion from the end, stopped by a non-configurable one }
-        Idx := ArrayDropShapeIndices(O, Trunc(D2));
-        if Idx > Trunc(D2) then
+        Idx := ArrayDropShapeIndices(O, NewLen);
+        if Idx > NewLen then
         begin
           ArraySetLengthAny(O, Idx);
           SetFailReason := sfDeleteStopped;
@@ -4518,7 +5233,7 @@ begin
           Exit(True);
         end;
       end;
-      Exit(ArraySetLengthReserved(MkPtr(O), Trunc(D2)));
+      Exit(ArraySetLengthReserved(MkPtr(O), NewLen));
     end;
   end;
   { setters and read-only properties on the prototype chain }
@@ -4551,6 +5266,7 @@ begin
         Flags := W^.Shape^.PFlags[S];
         if (Flags and pfAccessor) <> 0 then
         begin
+          if LazySlot(W, S) then Exit(SetLazyAgain(W, S, Obj, Key, V, Ok));
           Acc := PAccessor(PtrOf(GetSlot(W, S)));
           if Acc^.Setter = VUndefined then begin SetFailReason := sfGetterOnly; NoteSetFailName(Obj); Ok := False; Exit(True); end;
           { strict-types: a typed var's accessor on a global object the receiver inherits from }
@@ -4589,13 +5305,18 @@ begin
     ValueArrayStore(O^.Elements, Idx, V);
     Exit(True);
   end;
+  { ES2026 §10.4.2.1 step 2.k: an index at or past an array's length extends it; one too far for its elements stays a
+    property of the shape. Set before AddProperty, whose overflow allocation can collect and move a young O (safe
+    because the prototype-chain, non-extensible and read-only length checks above already ran and AddProperty cannot
+    fail). }
+  if (O^.OKind = okArray) and IndexFromString(Key, Idx) then
+  begin
+    if (O^.Elements <> nil) and (Idx >= ArrayLength(O)) then
+      ArraySetLengthSparse(O, Idx + 1)
+    else
+      O^.OFlags := O^.OFlags or 64;
+  end;
   AddProperty(O, Key, V, pfDefault);
-  { 10.4.2.1 step 1.k: an index at or past an array's length extends it; one too far for its elements stays a
-    property of the shape }
-  if (O^.OKind = okArray) and (O^.Elements <> nil) and IndexFromString(Key, Idx) and (Idx >= ArrayLength(O)) then
-    ArraySetLengthSparse(O, Idx + 1)
-  else if (O^.OKind = okArray) and IndexFromString(Key, Idx) then
-    O^.OFlags := O^.OFlags or 64;
   Result := True;
 end;
 
@@ -4788,7 +5509,7 @@ begin
   else if IsString(Obj) and IndexFromValue(Key, Idx) and not IsString(Key) then
   begin
     S := StrOf(Obj);
-    if Idx < S^.Len then begin Res := SubString(S, Idx, 1); Exit(True); end;
+    if Idx < S^.Len then begin Res := ShortSubString(S, Idx, 1); Exit(True); end;
     { 10.4.3.5 StringGetOwnProperty has no index past the end: the prototypes are asked (below) unless none
       has an index key }
     if not PrimitiveProtosIndexed(Obj) then begin Res := VUndefined; Exit(True); end;
@@ -4992,6 +5713,7 @@ begin
   if HintString then Result := ToPrimitiveHint(V, phString, Res) else Result := ToPrimitiveHint(V, phNumber, Res);
 end;
 
+{ 7.1.17 ToString }
 function ToStringV(V: TValue; var Res: TValue): Boolean;
 var P: TValue;
 begin
@@ -5008,10 +5730,10 @@ begin
     Exit(ThrowTypeError('Cannot convert a Symbol value to a string'));
   { the conversion stops at a spent limit (TBigInteger's abort check) }
   if IsBigInt(V) then begin Res := StrFromUnicode(BigToString(V)); Exit(PollInterrupt); end;
+  { a value that is no script value (an internal cell or marker, which only a malformed heap could hold) is not
+    an object: ToPrimitive would return it unchanged and converting it again would not end }
+  if not IsObject(V) then Exit(ThrowTypeError('Cannot convert value to a string'));
   if not ToPrimitiveV(V, True, P) then Exit(False);
-  { a cell that is no value (only a malformed heap could hold one) is its own primitive: converting it again would
-    not end }
-  if P = V then Exit(ThrowTypeError('Cannot convert value to a string'));
   Result := ToStringV(P, Res);
 end;
 
@@ -5072,7 +5794,7 @@ begin
   Result := BigCmpNum(Big, D) = 0;
 end;
 
-{ 7.2.13 steps 6-7: a BigInt against a String is StringToBigInt of the string, unequal when that fails }
+{ 7.2.13 steps 7-8: a BigInt against a String is StringToBigInt of the string, unequal when that fails }
 function BigEqualsString(Big, S: TValue; var Res: Boolean): Boolean; noinline;
 var B: TValue;
 begin
@@ -5087,8 +5809,20 @@ begin
   PopRoots(1);
 end;
 
-function LooseEquals(A, B: TValue; var Res: Boolean): Boolean;
+{ 7.2.13 steps 11-12: convert the object operand while rooting the other across ToPrimitive. Cold: keeps the
+  TempRoots/TempTop threadvar lookups out of LooseEquals's prologue on non-object comparisons }
+function LooseEqualsObject(Obj, Other: TValue; ObjFirst: Boolean; var Res: Boolean): Boolean; noinline;
 var P: TValue;
+begin
+  PushRoot(Other);
+  if not ToPrimitiveHint(Obj, phDefault, P) then begin PopRoots(1); Exit(False); end;
+  Other := RootAt(TempTop - 1);
+  PopRoots(1);
+  if ObjFirst then Result := LooseEquals(P, Other, Res)
+  else Result := LooseEquals(Other, P, Res);
+end;
+
+function LooseEquals(A, B: TValue; var Res: Boolean): Boolean;
 begin
   Result := True;
   if IsNullish(A) or IsNullish(B) then
@@ -5110,16 +5844,8 @@ begin
   if IsNumber(A) and IsString(B) then begin Res := NumOf(A) = PrimitiveToNumber(B); Exit; end;
   if IsString(A) and IsNumber(B) then begin Res := PrimitiveToNumber(A) = NumOf(B); Exit; end;
   if IsObject(A) and IsObject(B) then begin Res := A = B; Exit; end;
-  if IsObject(A) then
-  begin
-    if not ToPrimitiveHint(A, phDefault, P) then Exit(False);
-    Exit(LooseEquals(P, B, Res));
-  end;
-  if IsObject(B) then
-  begin
-    if not ToPrimitiveHint(B, phDefault, P) then Exit(False);
-    Exit(LooseEquals(A, P, Res));
-  end;
+  if IsObject(A) then Exit(LooseEqualsObject(A, B, True, Res));
+  if IsObject(B) then Exit(LooseEqualsObject(B, A, False, Res));
   Res := A = B;
 end;
 
@@ -5632,7 +6358,7 @@ begin
       if (Ord(StrChars(S)[I]) >= $D800) and (Ord(StrChars(S)[I]) <= $DBFF) and (I + 1 < S^.Len) and
          (Ord(StrChars(S)[I + 1]) >= $DC00) and (Ord(StrChars(S)[I + 1]) <= $DFFF) then C := 2;
       O^.Aux2 := MkInt(I + C);
-      Value := SubString(S, I, C);
+      Value := ShortSubString(S, I, C);
       Done := False;
       Exit(True);
     end;
@@ -5937,7 +6663,7 @@ begin
   { the arguments go to the value stack first: Args may be an unrooted buffer }
   SavedTop := StackTop;
   Base := StackTop;
-  if Base + Argc + 4 >= STACK_MAX then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
+  if StackOver(Base + Argc + 4) then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
   VStack[Base] := PV; VStack[Base + 1] := This;
   if Args <> nil then Move(Args^, VStack[Base + 2], Argc * SizeOf(TValue));
   StackTop := Base + Argc + 2;
@@ -5970,7 +6696,7 @@ begin
   if not IsConstructorV(PV) then Exit(ThrowTypeError('value is not a constructor'));
   SavedTop := StackTop;
   Base := StackTop;
-  if Base + Argc + 4 >= STACK_MAX then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
+  if StackOver(Base + Argc + 4) then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
   VStack[Base] := PV; VStack[Base + 1] := NewTarget;
   if Args <> nil then Move(Args^, VStack[Base + 2], Argc * SizeOf(TValue));
   StackTop := Base + Argc + 2;
@@ -6038,7 +6764,7 @@ begin
     Inc(Total, PValueArray(PtrOf(L^.Aux2))^.Len - 1);
     L := ObjOf(L^.Aux1);
   end;
-  if StackTop + Total + 2 >= STACK_MAX then
+  if StackOver(StackTop + Total + 2) then
   begin
     ThrowError('RangeError', 'Maximum call stack size exceeded');
     Exit(-1);
@@ -6098,10 +6824,15 @@ begin
         { a native that calls a native that calls it again (join of an array nested 10,000 deep: join, ToString,
           toString, join) recurses on the native stack, which ends before the value stack does }
         if NativeGuardOff then NativeGuardOff := False
-        else if NativeStackLow then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
+        else if NativeStackLow then
+        begin
+          { a deferred property's placeholder (Goccia.LazySetup) stands for the property, whose read or write calls
+            nothing: its build borrows from the margin below the guard (RunSetup), as it would have run at set-up }
+          if not LazyAccessor(O) then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
+        end;
         SavedTop := StackTop;
         Base := StackTop;
-        if Base + Argc + 2 >= STACK_MAX then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
+        if StackOver(Base + Argc + 2) then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
         { args may point into the value stack: copy before writing }
         VStack[Base] := This;
         if Args <> nil then Move(Args^, VStack[Base + 1], Argc * SizeOf(TValue));
@@ -6160,7 +6891,7 @@ begin
       {$ENDIF}
       SavedTop := StackTop;
       ArgBase := StackTop;
-      if ArgBase + Argc + 2 >= STACK_MAX then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
+      if StackOver(ArgBase + Argc + 2) then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
       VStack[ArgBase] := This;
       if Args <> nil then Move(Args^, VStack[ArgBase + 1], Argc * SizeOf(TValue));
       StackTop := ArgBase + Argc + 1;
@@ -6169,7 +6900,7 @@ begin
         StackTop := SavedTop;
         Exit(False);
       end;
-      if Frames[FrameTop - 1].Tpl^.IsAsync and not Frames[FrameTop - 1].Tpl^.IsGenerator then
+      if FrameAt(FrameTop - 1)^.Tpl^.IsAsync and not FrameAt(FrameTop - 1)^.Tpl^.IsGenerator then
       begin
         Res := SuspendNewGenerator;
         StackTop := SavedTop;
@@ -6214,7 +6945,20 @@ begin
     { a subclass (new.target other than the built-in): a native that takes its prototype from new.target
       does so at its step (ProtoFromNewTarget); for the others it is given to the instance afterwards, so
       their argument checks still come first }
-    PushRoot(F); PushRoot(NewTarget);
+    {$IFDEF CPUWASM}
+    { TempRoots grows on demand on WebAssembly; recompute Args if it pointed inside TempRoots before PushRoot }
+    if (Args <> nil) and (PtrUInt(Args) >= PtrUInt(TempRoots)) and
+       (PtrUInt(Args) < PtrUInt(TempRoots) + PtrUInt(TempCap) * SizeOf(TValue)) then
+    begin
+      I := Args - TempRoots;
+      PushRoot(F); PushRoot(NewTarget);
+      Args := @TempRoots[I];
+    end
+    else
+    {$ENDIF}
+    begin
+      PushRoot(F); PushRoot(NewTarget);
+    end;
     ConstructProtoTaken := False;
     ConstructNT := NewTarget;
     Result := CallValue(F, VUndefined, Args, Argc, Res);
@@ -6289,7 +7033,7 @@ begin
     (Reflect.construct's list), which a collection moves }
   SavedTop := StackTop;
   ArgBase := StackTop;
-  if ArgBase + Argc + 2 >= STACK_MAX then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
+  if StackOver(ArgBase + Argc + 2) then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
   VStack[ArgBase] := VUndefined;
   if Args <> nil then Move(Args^, VStack[ArgBase + 1], Argc * SizeOf(TValue));
   StackTop := ArgBase + Argc + 1;
@@ -6388,7 +7132,7 @@ begin
   T := PFuncTemplate(FObj^.Native);
   if (T^.Lazy <> nil) and not CallLazyCompileHook(T) then Exit(False);
   Base := (Args - VStack) - 1;
-  if (Base + T^.MaxRegs >= STACK_MAX) or FramesFull then
+  if StackOver(Base + T^.MaxRegs) or FramesFull then
     Exit(XFrameOverflow);
   FV := MkPtr(FObj);
   R := @VStack[Base];
@@ -6458,7 +7202,8 @@ begin
     if I < T^.MaxRegs then FillUndef(@R[I], T^.MaxRegs - I);
   end;
   if StackTop < Base + T^.MaxRegs then StackTop := Base + T^.MaxRegs;
-  Fr := @Frames[FrameTop];
+  EnsureFrameSlot;
+  Fr := FrameAt(FrameTop);
   Fr^.Closure := FV;
   Fr^.NewTarget := NewTarget;
   Fr^.Tpl := T;
@@ -6482,6 +7227,10 @@ threadvar
   ReentryFloorSet: Boolean;
   { PushBytecodeFrame's floor, REENTRY_BACKSTOP_SLACK below ReentryFloor (0 where the bounds are unknown) }
   ReentryBackstop: PtrUInt;
+  {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
+  { the depth a lazy build's loan (NativeStackLend's Setup) takes off REENTRY_DEPTH_HEADROOM }
+  ReentryDepthGrant: Integer;
+  {$ENDIF}
 
 const
   { how far below the re-entry floor a frame push from the interpreter may still go: the native entries (CallValue,
@@ -6517,18 +7266,25 @@ const
   { what a realm's set-up borrows of the native stack's error margin (Goccia.Core NATIVE_STACK_MARGIN, 512 KB) }
   REALM_STACK_LOAN = 128 * 1024;
 
-procedure NativeStackLend(var L: TNativeStackLoan);
+procedure NativeStackLend(var L: TNativeStackLoan; Setup: Boolean);
+var Lowered: PtrUInt;
 begin
   if not ReentryFloorSet then SetReentryFloor;
   L.Limit := NativeGuardLend(REALM_STACK_LOAN);
   {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
   L.DepthLent := NativeDepthLend;
+  L.DepthGrant := ReentryDepthGrant;
+  if Setup then ReentryDepthGrant := L.DepthGrant + REENTRY_DEPTH_HEADROOM;
   {$ENDIF}
   L.Floor := ReentryFloor;
   L.Backstop := ReentryBackstop;
   L.FloorSet := ReentryFloorSet;
-  if ReentryFloor > REALM_STACK_LOAN then ReentryFloor := ReentryFloor - REALM_STACK_LOAN;
-  if ReentryBackstop > REALM_STACK_LOAN then ReentryBackstop := ReentryBackstop - REALM_STACK_LOAN;
+  { a realm's set-up keeps the headroom above the lowered guard; a lazy build starts wherever its first use was, so
+    it may enter the interpreter down to the lowered guard itself (still inside NATIVE_STACK_MARGIN) }
+  Lowered := REALM_STACK_LOAN;
+  if Setup then Lowered := REENTRY_HEADROOM + REALM_STACK_LOAN;
+  if L.Floor > Lowered then ReentryFloor := L.Floor - Lowered;
+  if L.Backstop > Lowered then ReentryBackstop := L.Backstop - Lowered;
 end;
 
 procedure NativeStackReturn(const L: TNativeStackLoan);
@@ -6536,6 +7292,7 @@ begin
   NativeGuardRestore(L.Limit);
   {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
   NativeDepthRestore(L.DepthLent);
+  ReentryDepthGrant := L.DepthGrant;
   {$ENDIF}
   ReentryFloor := L.Floor;
   ReentryBackstop := L.Backstop;
@@ -6543,13 +7300,14 @@ begin
 end;
 
 function ReentryTooDeep: Boolean; noinline;
-var Marker: Byte; {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Depth: Integer;{$ENDIF}
+var Marker: Byte; {$IFDEF GOCCIA_HIDDEN_CALL_STACK}Depth, Grant: Integer;{$ENDIF}
 begin
   if not ReentryFloorSet then SetReentryFloor;
   Result := PtrUInt(@Marker) < ReentryFloor;
   {$IFDEF GOCCIA_HIDDEN_CALL_STACK}
   Depth := NativeDepth;
-  if Depth >= NativeDepthLimit - REENTRY_DEPTH_HEADROOM then Result := True;
+  Grant := ReentryDepthGrant;
+  if Depth + REENTRY_DEPTH_HEADROOM - Grant >= NativeDepthLimit then Result := True;
   {$ENDIF}
   if Result then ThrowError('RangeError', 'Maximum call stack size exceeded');
 end;
@@ -6578,14 +7336,15 @@ begin
      (not T^.IsStrict and not T^.IsArrow and not IsObject(This)) then
     Exit(PushBytecodeFrameFull(FObj, This, Args, Argc, RetIdx, Kind, NewTarget));
   Base := (Args - VStack) - 1;
-  if (Base + T^.MaxRegs >= STACK_MAX) or FramesFull then
+  if StackOver(Base + T^.MaxRegs) or FramesFull then
     Exit(XFrameOverflow);
   R := @VStack[Base];
   R[0] := This;
   I := Min(Argc, T^.NumParams) + 1;
   if I < T^.MaxRegs then FillUndef(@R[I], T^.MaxRegs - I);
   if StackTop < Base + T^.MaxRegs then StackTop := Base + T^.MaxRegs;
-  Fr := @Frames[FrameTop];
+  EnsureFrameSlot;
+  Fr := FrameAt(FrameTop);
   Fr^.Closure := MkPtr(FObj);
   Fr^.NewTarget := NewTarget;
   Fr^.Tpl := T;
@@ -6810,11 +7569,15 @@ begin
   Result := False;
 end;
 
+const
+  { the kinds of object OwnVirtual can answer for }
+  VirtualPropKinds = [okArray, okArguments, okFunction, okNative, okStringObj];
+
 { own properties the object model computes instead of storing: value and the spec's attributes }
 function OwnVirtual(O: PObj; Key: PStr; var V: TValue; var Flags: Byte): Boolean;
 begin
   Result := False;
-  if not (O^.OKind in [okArray, okArguments, okFunction, okNative, okStringObj]) then Exit;
+  if not (O^.OKind in VirtualPropKinds) then Exit;
   if VirtualProp(O, Key, V) then
   begin
     if O^.OKind in [okFunction, okNative] then Flags := pfConfigurable
@@ -6919,10 +7682,11 @@ begin
   end;
   Cacheable := not IndexFromString(IC^.Key, Idx);
   {$IFDEF GOCCIA_ICSTATS}if not Cacheable then Inc(ICWhy[1]);{$ENDIF}
+  { every field, the holders and versions past the walk's depth too: the entry is copied into the site and the
+    megamorphic cache whole, so it carries no stack bytes (an engine image built twice is the same) }
+  FillChar(E, SizeOf(E), 0);
   E.Shape := O^.Shape;
   E.Kind := O^.OKind;
-  E.VerMask := 0;
-  E.Acc := 0;
   P := O;
   D := 0;
   while True do
@@ -7428,7 +8192,7 @@ begin
          (I + 1 < StrOf(RootAt(TempTop - 1))^.Len) and (Ord(StrChars(StrOf(RootAt(TempTop - 1)))[I + 1]) >= $DC00) and
          (Ord(StrChars(StrOf(RootAt(TempTop - 1)))[I + 1]) <= $DFFF) then N := 2;
       if not PollInterrupt then begin PopRoots(2); Exit(False); end;
-      V := SubString(StrOf(RootAt(TempTop - 1)), I, N);
+      V := ShortSubString(StrOf(RootAt(TempTop - 1)), I, N);
       ArrayPush(ObjOf(RootAt(TempTop - 2)), V);
       Inc(I, N);
     end;
@@ -7566,14 +8330,14 @@ end;
 function SuspendNewGenerator: TValue;
 var Fr: PFrame; T: PFuncTemplate; State: PValueArray; G: PObj; I, NU: Integer; P: TValue;
 begin
-  Fr := @Frames[FrameTop - 1];
+  Fr := FrameAt(FrameTop - 1);
   T := Fr^.Tpl;
   { the open upvalues of the frame: none, unless a mapped arguments object (10.4.4) opened its parameters' }
   NU := 0;
   while (OpenCount - 1 - NU >= 0) and (PUpval(PtrOf(OpenUpvals[OpenCount - 1 - NU]))^.StackIndex >= Fr^.Base) do Inc(NU);
   State := NewValueArray(T^.MaxRegs + 4 + NU * 2);
   State^.Len := T^.MaxRegs + 4 + NU * 2;
-  Fr := @Frames[FrameTop - 1];
+  Fr := FrameAt(FrameTop - 1);
   Move(VStack[Fr^.Base], State^.Data[0], T^.MaxRegs * SizeOf(TValue));
   State^.Data[T^.MaxRegs] := MkInt(-1);
   State^.Data[T^.MaxRegs + 1] := MkInt(T^.MaxRegs);
@@ -7588,13 +8352,13 @@ begin
   PushRoot(MkPtr(State));
   { 27.5.3.1 OrdinaryCreateFromConstructor(functionObject, "%GeneratorPrototype%"): the function's prototype
     property (a data property: generator functions' is not configurable) }
-  P := FunctionPrototypeOf(Frames[FrameTop - 1].Closure);
+  P := FunctionPrototypeOf(FrameAt(FrameTop - 1)^.Closure);
   if not IsObject(P) then
     if T^.IsAsync then P := AsyncGeneratorProto else P := GeneratorProto;
   PushRoot(P);
   G := NewObject(RootShapeFor(RootAt(TempTop - 1)), 0, okGenerator);
   PopRoots(1);
-  Fr := @Frames[FrameTop - 1];
+  Fr := FrameAt(FrameTop - 1);
   G^.Aux1 := Fr^.Closure;
   G^.Aux2 := RootAt(TempTop - 1);
   G^.Pad := 0;
@@ -7702,7 +8466,7 @@ begin
   State := PValueArray(PtrOf(G^.Aux2));
   SavedTop := StackTop;
   Base := StackTop;
-  if (Base + T^.MaxRegs + 4 >= STACK_MAX) or FramesFull then
+  if StackOver(Base + T^.MaxRegs + 4) or FramesFull then
   begin
     ResumeRefused := True;
     Exit(XFrameOverflow);
@@ -7716,7 +8480,8 @@ begin
     running frame drops (a container a catch clause abandons, a binding set to null) is not kept alive by it }
   if NLive > 0 then FillQWord(State^.Data[0], NLive, VUndefined);
   ResumeReg := IntOf(State^.Data[T^.MaxRegs]);
-  Fr := @Frames[FrameTop];
+  EnsureFrameSlot;
+  Fr := FrameAt(FrameTop);
   Fr^.Closure := G^.Aux1;
   Fr^.NewTarget := Gen;
   Fr^.Tpl := T;
@@ -7885,7 +8650,7 @@ begin
   T := PFuncTemplate(ObjOf(G^.Aux1)^.Native);
   State := PValueArray(PtrOf(G^.Aux2));
   Base := StackTop;
-  if (Base + T^.MaxRegs + 4 >= STACK_MAX) or FramesFull then
+  if StackOver(Base + T^.MaxRegs + 4) or FramesFull then
     Exit(XFrameOverflow);
   NLive := IntOf(State^.Data[T^.MaxRegs + 1]);
   Move(State^.Data[0], VStack[Base], NLive * SizeOf(TValue));
@@ -7894,7 +8659,8 @@ begin
     running frame drops (a container a catch clause abandons, a binding set to null) is not kept alive by it }
   if NLive > 0 then FillQWord(State^.Data[0], NLive, VUndefined);
   ResumeReg := IntOf(State^.Data[T^.MaxRegs]);
-  Fr := @Frames[FrameTop];
+  EnsureFrameSlot;
+  Fr := FrameAt(FrameTop);
   Fr^.Closure := G^.Aux1;
   Fr^.NewTarget := Gen;
   Fr^.Tpl := T;
@@ -7947,7 +8713,7 @@ end;
 procedure XGenConsumerDone(Jump: Boolean); inline;
 var CF: PFrame; Ins: QWord;
 begin
-  CF := @Frames[FrameTop - 1];
+  CF := FrameAt(FrameTop - 1);
   Ins := CF^.Tpl^.Code[CF^.PC - 1];
   VStack[CF^.Base + Integer((Ins shr 24) and $FFFF)] := VUndefined;
   if Jump then Inc(CF^.PC, SarInt64(Int64(Ins), 40));
@@ -7967,7 +8733,7 @@ end;
   generator done and its consumer's iterator done }
 procedure XGenUnwind; noinline;
 begin
-  GenDone(ObjOf(Frames[FrameTop - 1].NewTarget));
+  GenDone(ObjOf(FrameAt(FrameTop - 1)^.NewTarget));
   Dec(FrameTop);
   XGenConsumerDone(False);
   Inc(FrameTop);
@@ -8110,10 +8876,25 @@ begin
   Result := True;
 end;
 
+{ CreateDataPropOrThrow's current property when the shape lacks Key: one the object model computes instead of storing
+  (OwnVirtual), its attributes in Flags. Computing it can allocate (a function's prototype made on first use), so Obj
+  and V are read again from roots after it. Kept out of its caller, whose frame every class field pays for }
+function VirtualOwnFlags(var Obj: TValue; Key: PStr; var V: TValue; var Flags: Byte): Boolean; noinline;
+var Cur: TValue;
+begin
+  PushRoot(Obj); PushRoot(V);
+  Result := OwnVirtual(ObjOf(Obj), Key, Cur, Flags);
+  Obj := RootAt(TempTop - 2); V := RootAt(TempTop - 1);
+  PopRoots(2);
+end;
+
 { 7.3.6 CreateDataPropertyOrThrow: a class field's (opDefField, opDefFieldC) and a prelude's (opDefFieldC, the
-  compiler's CreateDataPropertyOrThrow(O, P, V)); nothing on the prototype chain is consulted }
+  compiler's CreateDataPropertyOrThrow(O, P, V)); nothing on the prototype chain is consulted. The current property
+  is the one [[GetOwnProperty]] gives (10.1.6.3 ValidateAndApplyPropertyDescriptor): the shape's, else one the object
+  model computes instead of storing (OwnVirtual: a function's prototype not made yet, writable, not enumerable, not
+  configurable) }
 function CreateDataPropOrThrow(Obj: TValue; Key: PStr; V: TValue): Boolean;
-var O: PObj; CI: Integer; Idx: Int64;
+var O: PObj; CI: Integer; Idx: Int64; Flags: Byte; Found: Boolean;
 begin
   O := ObjOf(Obj);
   { an array's index or length, or an index of an object with elements: an element store when it is one, else the
@@ -8127,9 +8908,16 @@ begin
   if O^.OKind in [okProxy, okModuleNS, okTypedArray, okArguments, okArgumentsOrd, okStringObj] then
     Exit(CreateDataHook(Obj, Key, V));
   CI := ShapeLookup(O^.Shape, Key);
-  if CI >= 0 then
+  Found := CI >= 0;
+  if Found then Flags := O^.Shape^.PFlags[CI]
+  else if O^.OKind in VirtualPropKinds then
   begin
-    if (O^.Shape^.PFlags[CI] and pfConfigurable) = 0 then
+    Found := VirtualOwnFlags(Obj, Key, V, Flags);
+    O := ObjOf(Obj);
+  end;
+  if Found then
+  begin
+    if (Flags and pfConfigurable) = 0 then
       Exit(ThrowTypeError('Cannot redefine property: ' + StrToUnicode(Key)));
   end
   else if (O^.OFlags and 8) <> 0 then
@@ -8137,6 +8925,28 @@ begin
   if (GTypeCount <> 0) and not GlobalTypeOK(O, Key, V) then Exit(False);
   DefineOwn(Obj, Key, V, pfDefault);
   Result := True;
+end;
+
+{ opDefEnumMember: an enum member's 7.3.8 DefinePropertyOrThrow(O, P, the data descriptor of value V, not writable,
+  enumerable, not configurable), the proposal's desugaring's Object.defineProperty. A name the ordinary object does
+  not have is added (a TypeError when it is not extensible, worded as CreateDataPropertyOrThrow's above); a property
+  an initializer made under the name goes through [[DefineOwnProperty]] (10.1.6.3), extensible or not: a
+  configurable one is replaced; a non-configurable one becomes the member when it is an enumerable data property that
+  is still writable, stays when it is that member already, and is a TypeError otherwise. Nothing on the prototype
+  chain is consulted }
+function DefineEnumMemberOrThrow(Obj: TValue; Key: PStr; V: TValue): Boolean;
+var O: PObj;
+begin
+  O := ObjOf(Obj);
+  if (O^.OKind = okPlain) and (ShapeLookup(O^.Shape, Key) < 0) then
+  begin
+    if (O^.OFlags and 8) <> 0 then
+      Exit(ThrowTypeError('Cannot define property ' + StrToUnicode(Key) + ', object is not extensible'));
+    if (GTypeCount <> 0) and not GlobalTypeOK(O, Key, V) then Exit(False);
+    DefineOwn(Obj, Key, V, pfEnumerable);
+    Exit(True);
+  end;
+  Result := EnumMemberHook(Obj, Key, V);
 end;
 
 { opDefFieldC: CreateDataPropertyOrThrow(R[A], ToPropertyKey(R[C]), R[B]), the registers VStack[Base + ...]; an
@@ -8261,7 +9071,7 @@ begin
   J := FrameTop - 2;
   while (T^.SourceName <> '') and (T^.SourceName[1] = '<') and (J >= 0) do
   begin
-    if Frames[J].Tpl <> nil then T := Frames[J].Tpl;
+    if FrameAt(J)^.Tpl <> nil then T := FrameAt(J)^.Tpl;
     Dec(J);
   end;
   if (T^.SourceName <> '') and (T^.SourceName[1] = '<') then T := Tpl;
@@ -8308,9 +9118,10 @@ begin
   Result := ThrowError('ReferenceError', StrToUnicode(Key) + ' is not defined');
 end;
 
-function XPrivateKey(Name: PStr): PStr; noinline;
+{ a new private name (Flags kfPrivate, with kfBuiltinSlot for an internal slot's) }
+function XPrivateKey(Name: PStr; Flags: Word): PStr; noinline;
 begin
-  Result := NewKeyAtom(StrToUnicode(Name), kfPrivate);
+  Result := NewKeyAtom(StrToUnicode(Name), Flags);
 end;
 
 { a private name of a prelude's class (15.7.14 ClassDefinitionEvaluation makes a new Private Name for each of the
@@ -8324,7 +9135,7 @@ end;
 function XPrivateKeyAt(Tpl: PFuncTemplate; PC: Integer; Name: PStr): PStr; noinline;
 var At: UnicodeString; I, N: Integer; E: ^TPreludePriv;
 begin
-  if not Tpl^.Prelude then Exit(XPrivateKey(Name));
+  if Tpl^.Prelude = pkNone then Exit(XPrivateKey(Name, kfPrivate));
   { the instruction: named by the prelude, the function and its index }
   At := Tpl^.SourceName + '/';
   if Tpl^.Name <> nil then At := At + StrToUnicode(Tpl^.Name);
@@ -8354,8 +9165,10 @@ begin
   N := E^.Taken[CurRealm];
   if N = E^.KeyCount then
   begin
-    { the first realm to evaluate the instruction an Nth time }
-    Result := XPrivateKey(Name);
+    { the first realm to evaluate the instruction an Nth time: a name only prelude code holds, marked as an internal
+      slot's (kfBuiltinSlot) when the prelude defines built-ins }
+    if Tpl^.Prelude = pkBuiltins then Result := XPrivateKey(Name, kfPrivate or kfBuiltinSlot)
+    else Result := XPrivateKey(Name, kfPrivate);
     E := @PreludePriv[I];
     if E^.KeyCount >= Length(E^.Keys) then
     begin
@@ -8482,7 +9295,7 @@ end;
 procedure XTraceThrow; noinline;
 var Fr: PFrame; CI: Integer;
 begin
-  Fr := @Frames[FrameTop - 1];
+  Fr := FrameAt(FrameTop - 1);
   if (Fr^.PC > 0) and (Fr^.PC - 1 < Length(Fr^.Tpl^.Lines)) then
   begin
     WriteLn(ErrOutput, 'throw in ', UTF8Encode(StrToUnicode(Fr^.Tpl^.Name)), ' line ', Fr^.Tpl^.Lines[Fr^.PC - 1], ': ',
@@ -8608,11 +9421,14 @@ begin
   end;
 end;
 
-{ opNew: the instance field initializer of constructor C as a frame above C's just pushed frame (a native
-  or missing one: RunFieldInit now, before the body) }
-function XPushFieldInit(C: TValue): Boolean; noinline;
-var CI, J: Integer; V: TValue; T: PFuncTemplate;
+{ opNew: the instance field initializer of the constructor whose frame was just pushed, as a frame above it (a
+  native or missing one: RunFieldInit now, before the body). The constructor is read from that frame, which a
+  collection updates: pushing the frame can allocate (an arguments object, a rest array), and a copy taken before it
+  can point at a young constructor's old place (#2641, #2655) }
+function XPushFieldInit: Boolean; noinline;
+var CI, J: Integer; V, C: TValue; T: PFuncTemplate;
 begin
+  C := FrameAt(FrameTop - 1)^.Closure;
   T := PFuncTemplate(ObjOf(C)^.Native);
   if Pointer(ObjOf(C)^.Shape) = T^.FIShape then CI := T^.FISlot
   else
@@ -8627,10 +9443,10 @@ begin
   if CI < 0 then Exit(True);
   V := GetSlot(ObjOf(C), CI);
   if not IsObject(V) or (ObjOf(V)^.OKind <> okFunction) then
-    Exit(RunFieldInit(C, VStack[Frames[FrameTop - 1].Base]));
-  J := Frames[FrameTop - 1].Base + Frames[FrameTop - 1].Tpl^.MaxRegs;
+    Exit(RunFieldInit(C, VStack[FrameAt(FrameTop - 1)^.Base]));
+  J := FrameAt(FrameTop - 1)^.Base + FrameAt(FrameTop - 1)^.Tpl^.MaxRegs;
   if J < StackTop then J := StackTop;
-  Result := PushBytecodeFrame(ObjOf(V), VStack[Frames[FrameTop - 1].Base], @VStack[J + 1], 0, J, 0, VUndefined);
+  Result := PushBytecodeFrame(ObjOf(V), VStack[FrameAt(FrameTop - 1)^.Base], @VStack[J + 1], 0, J, 0, VUndefined);
 end;
 
 { 13.3.7.1 SuperCall in the running frame (A its register, the arguments at A + 2, Argc of them) with a bytecode
@@ -8641,7 +9457,7 @@ end;
 function XSuperPush(VA: TValue; A, Argc: Integer): Integer; noinline;
 var Fr: PFrame; T: PFuncTemplate; Proto, NT, This: TValue; ThisO: PObj; Base: Integer;
 begin
-  Fr := @Frames[FrameTop - 1];
+  Fr := FrameAt(FrameTop - 1);
   T := PFuncTemplate(ObjOf(VA)^.Native);
   if T^.IsArrow or (T^.IsMethod and not T^.IsClassCtor) or T^.IsGenerator or T^.IsAsync then Exit(0);
   NT := Fr^.NewTarget;
@@ -8665,21 +9481,29 @@ begin
   VStack[Base] := This;
   if not PushBytecodeFrame(ObjOf(VA), This, @VStack[Base + 1], Argc, Base - 1, 5, NT) then Exit(-1);
   { the frame holds the parent: read it there (pushing the frame can collect) }
-  if not T^.IsDerived and Assigned(T^.FieldInit) and not XPushFieldInit(Frames[FrameTop - 1].Closure) then Exit(-1);
+  if not T^.IsDerived and Assigned(T^.FieldInit) and not XPushFieldInit then Exit(-1);
   Result := 1;
 end;
 
 { a Kind 5 frame (XSuperPush's) returned V, the parent's constructed object; FrameTop is past it, Fr its record:
   13.3.7.1 SuperCall steps 7-11 in the frame that called super, BindThisValue (a second super() throws), the
-  result in the call's register, then that constructor's field initializers (as RunFieldInit) }
-function XSuperReturn(Fr: PFrame; V: TValue): Boolean; noinline;
+  result in the call's register, then that constructor's field initializers (as RunFieldInit). Returns the new
+  top frame (FrameAt(FrameTop - 1)), or nil on a throw. FastLoop takes the frame from here and does not compute
+  FrameAt(FrameTop - 1) itself after the call: that statement is where FPC 3.3.1+14 on aarch64-darwin reused the
+  register holding InjectThrow's address (#2715; docs/engine/README.md, Working rules). }
+function XSuperReturn(Fr: PFrame; V: TValue): PFrame; noinline;
 var CF: PFrame;
 begin
-  CF := @Frames[FrameTop - 1];
-  if VStack[CF^.Base] <> VHole then Exit(ThrowError('ReferenceError', 'Super constructor may only be called once'));
+  CF := FrameAt(FrameTop - 1);
+  if VStack[CF^.Base] <> VHole then
+  begin
+    ThrowError('ReferenceError', 'Super constructor may only be called once');
+    Exit(nil);
+  end;
   VStack[CF^.Base] := V;
   VStack[Fr^.RetIdx] := V;
-  Result := XPushFieldInit(CF^.Closure);
+  if not XPushFieldInit then Exit(nil);
+  Result := FrameAt(FrameTop - 1);
 end;
 
 { FastLoop's opSuperCall (A its register, Argc arguments at A + 2, C 1 when the super constructor was read
@@ -8688,7 +9512,7 @@ function XFastSuper(A, Argc, C: Integer; Spread: Boolean): Integer; noinline;
 var Fr: PFrame; VA, V: TValue; T: PFuncTemplate; O: PObj; J: Integer;
 begin
   if MultiRealmAny then Exit(0);
-  Fr := @Frames[FrameTop - 1];
+  Fr := FrameAt(FrameTop - 1);
   if C = 1 then VA := VStack[Fr^.Base + A + 1] else VA := ObjOf(Fr^.Closure)^.Shape^.Proto;
   if not IsObject(VA) or (ObjOf(VA)^.OKind <> okFunction) or not IsConstructorV(VA) then Exit(0);
   T := PFuncTemplate(ObjOf(VA)^.Native);
@@ -8699,7 +9523,7 @@ begin
       send the call back to Execute }
     O := ObjOf(VStack[Fr^.Base + A + 2]);
     Argc := ArrayLen(O);
-    if Fr^.Base + A + 2 + Argc + 4 >= STACK_MAX then Exit(0);
+    if StackOver(Fr^.Base + A + 2 + Argc + 4) then Exit(0);
     for J := 0 to Argc - 1 do
     begin
       V := O^.Elements^.Data[J];
@@ -8740,12 +9564,12 @@ var
 
 procedure InitFastOps;
 const
-  Ops: array[0..83] of TOp = (opSuperCall, opSuperCallV, opClosure, opNew, opNewObj, opDefProp, opIterNext, opYield, opNop, opMov, opLoadK, opLoadI, opLoadUndef, opLoadNull, opLoadTrue, opLoadFalse,
+  Ops: array[0..84] of TOp = (opSuperCall, opSuperCallV, opClosure, opNew, opNewObj, opDefProp, opIterNext, opYield, opNop, opMov, opLoadK, opLoadI, opLoadUndef, opLoadNull, opLoadTrue, opLoadFalse,
     opLoadHole, opGetUpv, opSetUpv, opModGet, opModGetC, opModGetUC, opModGetU, opGetProp, opGetLength, opGetMethod, opSetProp, opGetElem, opSetElem, opAdd, opAddI, opSubI, opIncI, opBitAndI, opBitOrI, opBitXorI, opShlI, opShrI, opUShrI, opCheckHole, opGetGlobal, opInstanceof, opSub,
     opMul, opDiv, opMod, opShr, opUShr, opBitAnd, opBitOr, opBitXor, opShl, opNeg, opBitNot, opNot, opSEq, opSNe,
     opLt, opLe, opGt, opGe, opJmp, opJT, opJF, opJNullish, opJNotNullish, opJUndef, opJNotUndef, opJNLt, opJNLe,
     opJNGt, opJNGe, opJNSEq, opJSEq, opCall, opRet, opRetUndef, opToNum, opToNumeric, opEq, opNe, opTypeof, opDefField,
-    opDefFieldC);
+    opDefFieldC, opDefEnumMember);
 var Op: TOp;
 begin
   for Op in Ops do FastOp[Ord(Op)] := True;
@@ -8956,7 +9780,7 @@ begin
   if O^.OKind <> okFunction then Exit(0);
   T := PFuncTemplate(O^.Native);
   if T^.IsArrow or (T^.IsMethod and not T^.IsClassCtor) or T^.IsGenerator or T^.IsAsync then Exit(0);
-  Fr := @Frames[FrameTop - 1];
+  Fr := FrameAt(FrameTop - 1);
   Base := Fr^.Base + A + 1;
   if StackTop < Base + 1 + Argc then StackTop := Base + 1 + Argc;
   if T^.IsDerived then
@@ -8976,10 +9800,10 @@ begin
   begin
     { a rest parameter, an arguments object, not compiled yet: PushBytecodeFrame's work }
     if not PushBytecodeFrame(ObjOf(VA), R[A + 1], @R[A + 2], Argc, Base - 1, 1, VA) then Exit(-1);
-    if Assigned(T^.FieldInit) and not XPushFieldInit(Frames[FrameTop - 1].Closure) then Exit(-1);
+    if Assigned(T^.FieldInit) and not XPushFieldInit then Exit(-1);
     Exit(2);
   end;
-  if (Base + T^.MaxRegs >= STACK_MAX) or FramesFull then
+  if StackOver(Base + T^.MaxRegs) or FramesFull then
   begin
     { PushBytecodeFrame's RangeError }
     if not PushBytecodeFrame(ObjOf(VA), R[A + 1], @R[A + 2], Argc, Base - 1, 1, VA) then Exit(-1);
@@ -8987,7 +9811,12 @@ begin
   end;
   if Argc < T^.NumParams then J := Argc + 1 else J := T^.NumParams + 1;
   if J < T^.MaxRegs then FillUndef(@VStack[Base + J], T^.MaxRegs - J);
+  EnsureFrameSlot;
+  {$IFDEF CPUWASM}
+  Fr := FrameAt(FrameTop);
+  {$ELSE}
   Inc(Fr);
+  {$ENDIF}
   Fr^.Closure := VA;
   Fr^.NewTarget := VA;
   Fr^.Tpl := T;
@@ -8999,7 +9828,7 @@ begin
   Inc(FrameTop);
   if ProfilingAny then ProfPush(False);
   if StackTop < Base + T^.MaxRegs then StackTop := Base + T^.MaxRegs;   { (never below the caller's registers: a collection scans them) }
-  if Assigned(T^.FieldInit) and not XPushFieldInit(VA) then Exit(-1);
+  if Assigned(T^.FieldInit) and not XPushFieldInit then Exit(-1);
   Result := 2;
 end;
 
@@ -9011,11 +9840,14 @@ begin
   VA := Reg^;
   if not IsObject(VA) then Exit(SetVS(VA, IC^.Key, V, Strict));
   O := ObjOf(VA);
-  if (O^.Shape = IC^.Shape) and (IC^.NewShape <> nil) and ((O^.OFlags and 8) = 0) then
+  if (O^.Shape = IC^.Shape) and (O^.OKind = okPlain) and (IC^.NewShape <> nil) and ((O^.OFlags and 8) = 0) then
   begin
     { the cached add transition, its overflow slots full: grown here (the callers took every other case). Not for
       an object that is not extensible, which can have the cached shape (Object.freeze and Object.seal leave it on
-      the shapes extensible objects share): the store below refuses the add (10.1.6.3 step 2.a) }
+      the shapes extensible objects share): the store below refuses the add (10.1.6.3 step 2.a). Only for an
+      okPlain object, the kind that fills the cache: an object of another kind can have the same shape while its
+      own [[Set]] is not an ordinary add (an array's length, a function's prototype not made yet, a String object's
+      length, a typed array's NaN or Infinity, an arguments object's length), which the store below performs }
     AddPropertyTo(O, IC^.NewShape, V);
     if (V < DOUBLE_LIMIT) and (IC^.DblNoted = 0) then JitNoteDblStore(IC);
     Exit(True);
@@ -9073,7 +9905,7 @@ begin
   if (O^.OKind <> okFunction) or ((O^.OFlags and 1) <> 0) then Exit;
   T := PFuncTemplate(O^.Native);
   if not T^.FastCall then Exit;
-  if (Frames[FrameTop - 1].Base + A + 1 + T^.MaxRegs >= STACK_MAX) or FramesFull then Exit;
+  if StackOver(FrameAt(FrameTop - 1)^.Base + A + 1 + T^.MaxRegs) or FramesFull then Exit;
   if Argc = 0 then This := VUndefined else This := R[A + 2];
   if not T^.IsStrict and not T^.IsArrow and not IsObject(This) and (This <> VUndefined) and (This <> VNull) then Exit;
   Result := 1;
@@ -9160,24 +9992,90 @@ function OpdDefineTarget(V: TValue; Key: PStr): Boolean; forward;
 
 procedure JitTakeThread;
 begin
-  {$IFDEF GOCCIA_JIT}JitMainThread := GetCurrentThreadId;{$ENDIF}
+  {$IFDEF GOCCIA_JIT}
+  { instanceof's cache holds the shapes of the previous holder's engine, which can end while this thread holds the
+    JIT and leave its addresses to this thread's objects: the new holder starts it empty }
+  if GetCurrentThreadId <> JitMainThread then FillChar(InstOfCache, SizeOf(InstOfCache), 0);
+  JitMainThread := GetCurrentThreadId;
+  {$ENDIF}
+  { an engine this thread already made runs its next code compiled }
+  JitBlocked := JitBlockedNow;
+end;
+
+var
+  JitClaim: LongInt = 0;             { JitClaimThread's holder: 1 while a thread holds the claim }
+  {$IFDEF GOCCIA_JIT}JitClaimPrev: TThreadID;{$ENDIF}   { the thread that compiled before the claim }
+
+function JitClaimThread: Boolean;
+begin
+  {$IFDEF GOCCIA_JIT}
+  Result := InterlockedCompareExchange(JitClaim, 1, 0) = 0;
+  if not Result then Exit;
+  JitClaimPrev := JitMainThread;
+  JitTakeThread;
+  {$ELSE}
+  Result := False;
+  {$ENDIF}
+end;
+
+threadvar
+  { thread-owned: a host sets it for the thread (JitInterpretThread), before or between its engines }
+  JitInterpretOnly: Boolean;   { JitInterpretThread }
+
+procedure JitInterpretThread(AOn: Boolean);
+begin
+  JitInterpretOnly := AOn;
+  JitBlocked := JitBlockedNow;
+end;
+
+procedure JitSetCompileThreshold(AEntries: Integer);
+begin
+  {$IFDEF GOCCIA_JIT}
+  if GetEnvironmentVariable('GOCCIA_JIT_HOT') <> '' then Exit;
+  if AEntries < 1 then AEntries := 1;
+  JitHot := AEntries;
+  {$ENDIF}
+end;
+
+procedure JitReleaseThread;
+begin
+  {$IFDEF GOCCIA_JIT}
+  if (JitClaim <> 1) or (GetCurrentThreadId <> JitMainThread) then Exit;
+  { (instanceof's cache: this thread's shapes, which the thread the JIT goes back to never had) }
+  FillChar(InstOfCache, SizeOf(InstOfCache), 0);
+  JitMainThread := JitClaimPrev;
+  JitBlocked := JitBlockedNow;
+  InterLockedExchange(JitClaim, 0);
+  {$ENDIF}
 end;
 
 function JitBlockedNow: Boolean;
 begin
-  Result := (FrameLimitBase <> FRAME_MAX) or CoverageOn or ProfileOn or InstrCounted or (LimitTimer <> nil) or
-    RunAbortArmed;
+  if JitSetupDepth <> 0 then Exit(True);
+  if CoverageOn then Exit(True);
+  if ProfileOn then Exit(True);
+  if JitInterpretOnly then Exit(True);
   {$IFDEF GOCCIA_JIT}
-  if GetCurrentThreadId <> JitMainThread then Result := True;
+  if GetCurrentThreadId <> JitMainThread then Exit(True);
+  { the optimizing tier charges no instructions and checks no frame bound: an engine that installed one of its
+    regions runs a counted or frame-bounded run in the interpreter }
+  if OptInstalled then
+  begin
+    if InstrCounted then Exit(True);
+    if FrameLimitBase <> FRAME_MAX then Exit(True);
+  end;
   {$ENDIF}
+  Result := False;
 end;
 
 { ---- a bytecode file's code (Goccia.Artifact; TFuncTemplate.Loaded): the instructions that trust a register's kind
   check it there, since the file can put anything in a register. The compiler's code always passes, so its
   templates skip the checks (FastLoop hands these instructions to Execute for a loaded template, the baseline JIT
-  exits to the interpreter for them, the optimizing tier leaves such templates alone). opDefField is the exception:
-  every tier checks its receiver is an object (FastLoop and the baseline JIT inline, their slow path in JH_DefField,
-  the optimizing tier's receiver guard), so a class's field initializers keep the fast tiers. ---- }
+  exits to the interpreter for them, the optimizing tier leaves such templates alone). opDefField and
+  opDefEnumMember are the exception: every tier that runs one checks its receiver is an object (FastLoop inline; the
+  baseline JIT inline for a field, in JH_DefField for a field's slow path and for an enum member; the optimizing
+  tier's receiver guard for a field, and it does not take an enum member), so a class's field initializers and an
+  enum's members keep the fast tiers. ---- }
 
 { a dense array (no length past its elements) }
 function OpdArray(V: TValue): Boolean;
@@ -9460,7 +10358,7 @@ LGetProp:
               if V = VUndefined then begin R[A] := VUndefined; Continue; end;
               if not IsObject(V) or MultiRealmAny then goto LBail;
               O2 := ObjOf(V);
-              if (O2^.OKind = okNative) and (StackTop + 2 < STACK_MAX) then
+              if (O2^.OKind = okNative) and not StackOver(StackTop + 2) then
               begin
                 { a built-in getter (byteLength, size): called here, its throw Execute's with the PC past this }
                 Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
@@ -9476,12 +10374,13 @@ LGetProp:
               if T^.IsAsync or T^.IsGenerator or (T^.RestReg >= 0) or (T^.ArgsReg >= 0) or (T^.Lazy <> nil) then
                 goto LBail;
               Base := StackTop;
-              if (Base + T^.MaxRegs >= STACK_MAX) or FramesFull then goto LBail;
+              if StackOver(Base + T^.MaxRegs) or FramesFull then goto LBail;
               Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
               VS[Base] := VB;
               if T^.MaxRegs > 1 then FillUndef(@VS[Base + 1], T^.MaxRegs - 1);
               J := Fr^.Base + A;
-              Fr := @Frames[FrameTop];
+              EnsureFrameSlot;
+              Fr := FrameAt(FrameTop);
               Fr^.Closure := V;
               Fr^.NewTarget := VUndefined;
               Fr^.Tpl := T;
@@ -9569,8 +10468,8 @@ LGetProp:
             E := O^.Overflow;
             if IC^.NewShape <> nil then
             begin
-              if (E = nil) or (IC^.Slot - O^.InlineCap >= Integer(E^.Cap)) or ((O^.OFlags and 8) <> 0) then
-                goto LSetPropSlow;
+              if (E = nil) or (IC^.Slot - O^.InlineCap >= Integer(E^.Cap)) or ((O^.OFlags and 8) <> 0) or
+                 (O^.OKind <> okPlain) then goto LSetPropSlow;
               if Integer(E^.Len) <= IC^.Slot - O^.InlineCap then E^.Len := IC^.Slot - O^.InlineCap + 1;
               O^.Shape := IC^.NewShape;
             end;
@@ -9581,8 +10480,9 @@ LGetProp:
           end;
           if IC^.NewShape <> nil then
           begin
-            { an add transition: an object that is not extensible may have the cached shape (XSetPropSlow's) }
-            if (O^.OFlags and 8) <> 0 then goto LSetPropSlow;
+            { an add transition: an object that is not extensible, or of a kind other than okPlain, may have the
+              cached shape (XSetPropSlow's) }
+            if ((O^.OFlags and 8) <> 0) or (O^.OKind <> okPlain) then goto LSetPropSlow;
             O^.Shape := IC^.NewShape;
           end;
           if ((O^.Hdr.Flags and (cfOld or cfRemembered)) = cfOld) and ((V shr 48) = TAG_PTR_HI) and
@@ -9597,15 +10497,19 @@ LSetPropSlow:
             Exit(-1);
           end;
         end;
-      opDefField:
+      opDefField, opDefEnumMember:
         begin
-          { a class field's cached add transition (an extensible object with the cached shape); a bytecode file's
-            receiver may be no object (Execute's TypeError) }
-          if Fr^.Tpl^.Loaded and not IsObject(R[A]) then goto LBail;
+          { a class field's or an enum member's cached add transition (an extensible okPlain object with the cached
+            shape: Execute's case says why only that kind); a bytecode file's receiver may be no object (Execute's
+            TypeError), and its enum member's define is Execute's too, which leaves the cache alone }
+          if Fr^.Tpl^.Loaded and (not IsObject(R[A]) or (TOp(PByte(IP)[-8]) = opDefEnumMember)) then goto LBail;
           O := ObjOf(R[A]);
           IC := @ICs[(PCardinal(PByte(IP) - 4)^ shr 8)];
-          if (O^.Shape <> IC^.Shape) or (IC^.NewShape = nil) or (IC^.Slot >= O^.InlineCap) or
-             ((O^.OFlags and 8) <> 0) then goto LBail;
+          if (O^.Shape <> IC^.Shape) or (O^.OKind <> okPlain) or (IC^.NewShape = nil) or
+             (IC^.Slot >= O^.InlineCap) or ((O^.OFlags and 8) <> 0) then goto LBail;
+          { an enum that is already some object's prototype (Hdr.Extra) gains a read-only property: Execute's, whose
+            define tells the caches that hold an add transition below it (Goccia.Core AddProperty's ProtoChanged) }
+          if (O^.Hdr.Extra <> 0) and (TOp(PByte(IP)[-8]) = opDefEnumMember) then goto LBail;
           V := R[PWord(PByte(IP) - 5)^];
           if ((O^.Hdr.Flags and (cfOld or cfRemembered)) = cfOld) and ((V shr 48) = TAG_PTR_HI) and
              (PByte(PtrUInt(V and PTR_MASK)) >= NS) and (PByte(PtrUInt(V and PTR_MASK)) < NL) then Remember(@O^.Hdr);
@@ -10151,7 +11055,7 @@ LSetPropSlow:
           T := PFuncTemplate(O^.Native);
           if not T^.FastCall then goto LBail;
           Base := Fr^.Base + A + 1;
-          if (Base + T^.MaxRegs >= STACK_MAX) or FramesFull then goto LBail;
+          if StackOver(Base + T^.MaxRegs) or FramesFull then goto LBail;
           Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
           R := @VS[Base];
           if not T^.IsStrict and not T^.IsArrow then
@@ -10172,7 +11076,12 @@ LSetPropSlow:
             inline loop cost about seven instructions a register) }
           NP := T^.MaxRegs;
           if J < NP then FillUndef(@R[J], NP - J);
+          EnsureFrameSlot;
+          {$IFDEF CPUWASM}
+          Fr := FrameAt(FrameTop);
+          {$ELSE}
           Inc(Fr);   { the callee's frame, after the caller's at FrameTop - 1 (Frames never moves) }
+          {$ENDIF}
           Fr^.Closure := VA;
           Fr^.NewTarget := VUndefined;
           Fr^.Tpl := T;
@@ -10209,7 +11118,7 @@ LSetPropSlow:
             InjectThrow := True;
             Exit(-1);
           end;
-          Fr := @Frames[FrameTop - 1];
+          Fr := FrameAt(FrameTop - 1);
           T := Fr^.Tpl;
           R := @VS[Fr^.Base];
           Code := @T^.Code[0];
@@ -10231,7 +11140,7 @@ LSetPropSlow:
           end;
           if J = 2 then
           begin
-            Fr := @Frames[FrameTop - 1];
+            Fr := FrameAt(FrameTop - 1);
             T := Fr^.Tpl;
             R := @VS[Fr^.Base];
             Code := @T^.Code[0];
@@ -10268,10 +11177,10 @@ LSetPropSlow:
           if (O^.OKind = okGenerator) and (O^.OFlags <= 1) and (R[CI + 1] = GenNextFn) and not MultiRealmAny then
           begin
             T := PFuncTemplate(ObjOf(O^.Aux1)^.Native);
-            if (StackTop + T^.MaxRegs + 4 >= STACK_MAX) or FramesFull then goto LBail;
+            if StackOver(StackTop + T^.MaxRegs + 4) or FramesFull then goto LBail;
             Fr^.PC := Integer((PtrUInt(IP) - PtrUInt(Code)) shr 3);
             if not XGenInline(VB, Fr^.Base + A) then goto LBail;
-            Fr := @Frames[FrameTop - 1];
+            Fr := FrameAt(FrameTop - 1);
             T := Fr^.Tpl;
             R := @VS[Fr^.Base];
             Code := @T^.Code[0];
@@ -10302,7 +11211,7 @@ LSetPropSlow:
           GenYielded := False;
           VS[J] := RootAt(TempTop - 1);
           PopRoots(1);
-          Fr := @Frames[FrameTop - 1];
+          Fr := FrameAt(FrameTop - 1);
           T := Fr^.Tpl;
           StackTop := Fr^.Base + T^.MaxRegs;
           R := @VS[Fr^.Base];
@@ -10333,7 +11242,7 @@ LSetPropSlow:
             begin
               { a for-of's generator completes (as Execute): done, its consumer's loop ends }
               XGenInlineReturn(Fr);
-              Fr := @Frames[FrameTop - 1];
+              Fr := FrameAt(FrameTop - 1);
               T := Fr^.Tpl;
               StackTop := Fr^.Base + T^.MaxRegs;
               R := @VS[Fr^.Base];
@@ -10391,17 +11300,21 @@ LSetPropSlow:
           begin
             { super()'s construction: this bound in the frame that called it, its field initializers' frame
               above it (XSuperReturn); a second super() throws from that frame }
-            if not XSuperReturn(Fr, V) then
+            Fr := XSuperReturn(Fr, V);
+            if Fr = nil then
             begin
               InjectThrow := True;
               Exit(-1);
             end;
-            Fr := @Frames[FrameTop - 1];
           end
           else
           begin
             VS[Fr^.RetIdx] := V;
+            {$IFDEF CPUWASM}
+            Fr := FrameAt(FrameTop - 1);
+            {$ELSE}
             Dec(Fr);   { the caller's frame: Frames never moves (allocated once, FRAME_MAX long) }
+            {$ENDIF}
           end;
           T := Fr^.Tpl;
           StackTop := Fr^.Base + T^.MaxRegs;
@@ -10453,8 +11366,8 @@ begin
   R0 := CurRealm;
   RC := R0;
   if MultiRealm then
-    if (FrameTop - 1 > StopFrame) and IsObject(Frames[FrameTop - 2].Closure) and
-       (ObjOf(Frames[FrameTop - 2].Closure)^.OKind = okFunction) then RC := FnRealm(ObjOf(Frames[FrameTop - 2].Closure))
+    if (FrameTop - 1 > StopFrame) and IsObject(FrameAt(FrameTop - 2)^.Closure) and
+       (ObjOf(FrameAt(FrameTop - 2)^.Closure)^.OKind = okFunction) then RC := FnRealm(ObjOf(FrameAt(FrameTop - 2)^.Closure))
     else if FrameTop - 1 = StopFrame then RC := EntryRealm;
   SwitchRealm(RC);
   if Kind = 0 then ThrowTypeError('Derived constructors may only return object or undefined')
@@ -10621,7 +11534,7 @@ begin
   R0 := CurRealm;   { the caller's realm, restored when this returns }
   Counted := InstrCounted or CoverageOn or ProfileOn;
 LReload:
-  Fr := @Frames[FrameTop - 1];
+  Fr := FrameAt(FrameTop - 1);
   { the running function's realm (a call or a return crossed into another) }
   if MultiRealmAny then SyncFrameRealm(Fr);
   Tpl := Fr^.Tpl;
@@ -10636,6 +11549,19 @@ LReload:
     InjectThrow := False;
     goto LThrow;
   end;
+  {$IFDEF GOCCIA_JIT}
+  { a counted run's way into compiled code, which charges its own instructions (FastLoop's way in, which a counted run
+    does not take): on entering a frame, and returning or throwing into one }
+  if Counted and (JitEnabled = 1) and not JitBlocked and JitWorthRun(Tpl) then
+  begin
+    PC := XJitRun(Fr, PC);
+    if PC < 0 then
+    begin
+      InjectThrow := True;
+      goto LReload;
+    end;
+  end;
+  {$ENDIF}
   while True do
   begin
     if Counted then
@@ -10865,19 +11791,34 @@ LReload:
           end;
           if ShapeLookup(ObjOf(VB)^.Shape, PStr(PtrOf(R[I shr 40]))) >= 0 then R[A] := VTrue else R[A] := VFalse;
         end;
-      opDefField, opDefFieldC:
+      opDefField, opDefFieldC, opDefEnumMember:
         begin
           Fr^.PC := PC;
           if Tpl^.Loaded and not (IsObject(R[A])) then begin Fr^.PC := PC; XBadOperand; goto LThrow; end;
-          if TOp(I and $FF) = opDefField then
+          if (TOp(I and $FF) = opDefEnumMember) and Tpl^.Loaded then
           begin
-            { a field's CreateDataPropertyOrThrow ignores the prototype chain: an extensible object with the
-              cached shape (so without the key) takes the cached add transition }
+            { a bytecode file's enum member: always the define itself, and the cache is neither read nor filled. The
+              cached add transition is right only for the compiler's code, whose receiver is the ordinary object the
+              declaration made and whose cache no other instruction has: a file can put a function with the cached
+              shape in the register, or point a class field's define at the same cache }
+            if not DefineEnumMemberOrThrow(R[A], Tpl^.ICs[I shr 40].Key, R[(I shr 24) and $FFFF]) then goto LThrow;
+          end
+          else if TOp(I and $FF) <> opDefFieldC then
+          begin
+            { a field's CreateDataPropertyOrThrow and an enum member's define ignore the prototype chain: an
+              extensible ordinary object with the cached shape (so without the key) takes the cached add
+              transition, which adds the key with the attributes the first define gave it. Only an okPlain one,
+              the kind that fills the cache: objects of other kinds can have the same shape, and some have own
+              properties no shape holds (a function's prototype not made yet, an array's length, ...), which the
+              define below must see. Not an enum that is already some object's prototype (Hdr.Extra): its member
+              is read-only, so the define below adds it and tells the caches that hold an add transition below the
+              enum (Goccia.Core AddProperty's ProtoChanged) }
             IC := @Tpl^.ICs[I shr 40];
             Key := IC^.Key;
             O := ObjOf(R[A]);
-            if (O^.Shape = IC^.Shape) and (IC^.NewShape <> nil) and (IC^.Slot < O^.InlineCap) and
-               ((O^.OFlags and 8) = 0) then
+            if (O^.Shape = IC^.Shape) and (O^.OKind = okPlain) and (IC^.NewShape <> nil) and
+               (IC^.Slot < O^.InlineCap) and ((O^.OFlags and 8) = 0) and
+               ((O^.Hdr.Extra = 0) or (TOp(I and $FF) = opDefField)) then
             begin
               V := R[(I shr 24) and $FFFF];
               if (V < DOUBLE_LIMIT) and (IC^.DblNoted = 0) then JitNoteDblStore(IC);
@@ -10887,7 +11828,11 @@ LReload:
               Continue;
             end;
             VB := MkPtr(O^.Shape);
-            if not CreateDataPropOrThrow(R[A], Key, R[(I shr 24) and $FFFF]) then goto LThrow;
+            if TOp(I and $FF) = opDefField then
+            begin
+              if not CreateDataPropOrThrow(R[A], Key, R[(I shr 24) and $FFFF]) then goto LThrow;
+            end
+            else if not DefineEnumMemberOrThrow(R[A], Key, R[(I shr 24) and $FFFF]) then goto LThrow;
             O := ObjOf(R[A]);
             if (O^.OKind = okPlain) and not O^.Shape^.IsDict and (O^.Shape^.Parent = PShape(PtrOf(VB))) and
                (O^.Shape^.Count > 0) and (O^.Shape^.Keys[O^.Shape^.Count - 1] = Key) then
@@ -11001,8 +11946,9 @@ LReload:
                 SetSlot(O, IC^.Slot, V);
                 Continue;
               end;
-              { an add transition: an object that is not extensible may have the cached shape (XSetPropSlow's) }
-              if (IC^.Slot < O^.InlineCap) and ((O^.OFlags and 8) = 0) then
+              { an add transition: an object that is not extensible, or of a kind other than okPlain, may have the
+                cached shape (XSetPropSlow's) }
+              if (IC^.Slot < O^.InlineCap) and ((O^.OFlags and 8) = 0) and (O^.OKind = okPlain) then
               begin
                 O^.Shape := IC^.NewShape;
                 O^.Slots[IC^.Slot] := V;
@@ -11011,7 +11957,8 @@ LReload:
               end;
               { an add into the overflow slots' spare capacity }
               if (IC^.Slot >= O^.InlineCap) and (O^.Overflow <> nil) and
-                 (IC^.Slot - O^.InlineCap < Integer(O^.Overflow^.Cap)) and ((O^.OFlags and 8) = 0) then
+                 (IC^.Slot - O^.InlineCap < Integer(O^.Overflow^.Cap)) and ((O^.OFlags and 8) = 0) and
+                 (O^.OKind = okPlain) then
               begin
                 if Integer(O^.Overflow^.Len) <= IC^.Slot - O^.InlineCap then O^.Overflow^.Len := IC^.Slot - O^.InlineCap + 1;
                 O^.Shape := IC^.NewShape;
@@ -11529,7 +12476,7 @@ LReload:
             if Tpl^.Loaded and not OpdArray(R[A + 2]) then begin Fr^.PC := PC; XBadOperand; goto LThrow; end;
             O := ObjOf(R[A + 2]);
             Argc := ArrayLen(O);
-            if Fr^.Base + A + 2 + Argc + 4 >= STACK_MAX then
+            if StackOver(Fr^.Base + A + 2 + Argc + 4) then
             begin
               Fr^.PC := PC; ThrowError('RangeError', 'Maximum call stack size exceeded'); goto LThrow;
             end;
@@ -11600,7 +12547,7 @@ LReload:
               { 10.2.2 step 6.b InitializeInstanceElements before the body: the field initializer's frame goes above
                 the constructor's (which has not run yet), its result into its own first slot; its return resumes the
                 constructor at its entry, all in this Execute }
-              if Assigned(T^.FieldInit) and not T^.IsDerived and not XPushFieldInit(VA) then goto LThrow;
+              if Assigned(T^.FieldInit) and not T^.IsDerived and not XPushFieldInit then goto LThrow;
               goto LReload;
             end;
             { native or bound constructor }
@@ -11653,7 +12600,7 @@ LReload:
             end;
             StackTop := Max(StackTop, Fr^.Base + A + 2 + Argc);
             if not PushBytecodeFrame(O, R[A + 1], @R[A + 2], Argc, Fr^.Base + A, 0, VUndefined) then goto LThrow;
-            if Frames[FrameTop - 1].Tpl^.IsAsync and not Frames[FrameTop - 1].Tpl^.IsGenerator then
+            if FrameAt(FrameTop - 1)^.Tpl^.IsAsync and not FrameAt(FrameTop - 1)^.Tpl^.IsGenerator then
             begin
               V := SuspendNewGenerator;
               StackTop := Fr^.Base + Tpl^.MaxRegs;
@@ -11724,7 +12671,7 @@ LReload:
             O := ObjOf(R[A + 2]);
             Argc := ArrayLen(O);
             { the arguments go to the registers past R[A + 1]: as many as the value stack holds (opCallV's check) }
-            if Fr^.Base + A + 2 + Argc + 4 >= STACK_MAX then
+            if StackOver(Fr^.Base + A + 2 + Argc + 4) then
             begin
               Fr^.PC := PC; ThrowError('RangeError', 'Maximum call stack size exceeded'); goto LThrow;
             end;
@@ -11804,7 +12751,7 @@ LReload:
           if Fr^.Kind = 5 then
           begin
             { the parent's construction for super(): this bound in the frame that called it }
-            if not XSuperReturn(Fr, V) then InjectThrow := True;
+            if XSuperReturn(Fr, V) = nil then InjectThrow := True;
             goto LReload;
           end;
           if Fr^.Kind <> 2 then VStack[Fr^.RetIdx] := V;
@@ -12389,7 +13336,7 @@ LReload:
             if Tpl^.Loaded and not OpdArray(R[A + 2]) then begin XBadOperand; goto LThrow; end;
             O := ObjOf(R[A + 2]);
             Argc := ArrayLen(O);
-            if Fr^.Base + A + 2 + Argc + 4 >= STACK_MAX then
+            if StackOver(Fr^.Base + A + 2 + Argc + 4) then
             begin
               ThrowError('RangeError', 'Maximum call stack size exceeded'); goto LThrow;
             end;
@@ -12875,6 +13822,18 @@ LBackEdge:
       XAbort(1);
       goto LThrow;
     end;
+    {$IFDEF GOCCIA_JIT}
+    { a counted run's loop: into its compiled code }
+    if Counted and (JitEnabled = 1) and not JitBlocked and JitWorthRun(Tpl) then
+    begin
+      PC := XJitRun(Fr, PC);
+      if PC < 0 then
+      begin
+        InjectThrow := True;
+        goto LReload;
+      end;
+    end;
+    {$ENDIF}
     Continue;
 LThrow:
     if ThrowTrace then XTraceThrow;
@@ -12898,20 +13857,20 @@ LThrow:
       H := @Handlers[HandlerTop];
       while FrameTop - 1 > H^.Frame do
       begin
-        CloseUpvals(Frames[FrameTop - 1].Base);
-        if Frames[FrameTop - 1].Kind = 4 then XGenUnwind;
+        CloseUpvals(FrameAt(FrameTop - 1)^.Base);
+        if FrameAt(FrameTop - 1)^.Kind = 4 then XGenUnwind;
         Dec(FrameTop);
       end;
-      Frames[FrameTop - 1].PC := H^.PC;
+      FrameAt(FrameTop - 1)^.PC := H^.PC;
       VStack[H^.ExcIdx] := Pending;
       Pending := VUndefined;
       goto LReload;
     end;
     while FrameTop > StopFrame do
     begin
-      CloseUpvals(Frames[FrameTop - 1].Base);
-      if (Frames[FrameTop - 1].Kind = 4) and (FrameTop - 1 > StopFrame) then XGenUnwind
-      else if Frames[FrameTop - 1].Kind = 4 then GenDone(ObjOf(Frames[FrameTop - 1].NewTarget));
+      CloseUpvals(FrameAt(FrameTop - 1)^.Base);
+      if (FrameAt(FrameTop - 1)^.Kind = 4) and (FrameTop - 1 > StopFrame) then XGenUnwind
+      else if FrameAt(FrameTop - 1)^.Kind = 4 then GenDone(ObjOf(FrameAt(FrameTop - 1)^.NewTarget));
       Dec(FrameTop);
     end;
     Res := VUndefined;
@@ -12946,16 +13905,18 @@ procedure JitEngineDone;
 {$IFDEF GOCCIA_JIT}
 var I: Integer;
 begin
+  OptInstalled := False;
   JitReleaseCodeMappings;
-  if GetCurrentThreadId <> JitMainThread then Exit;
-  FillChar(InstOfCache, SizeOf(InstOfCache), 0);
-  { the define and private-member caches of the engine's templates }
+  { the define and private-member caches of the engine's templates: this thread's, as its code mappings are }
   for I := 0 to JitDefListCount - 1 do FreeMem(JitDefList[I]);
   for I := 0 to JitPrivListCount - 1 do FreeMem(JitPrivList[I]);
   JitDefList := nil; JitPrivList := nil; JitDefListCount := 0; JitPrivListCount := 0;
   ODblShapes := nil; ODblShapeCount := 0;
   { the closure cells: the engine's code that held them is gone, and the closures they name die with its heap }
   OptCellCount := 0;
+  { the caches only the JIT's thread's code reads and writes }
+  if GetCurrentThreadId <> JitMainThread then Exit;
+  FillChar(InstOfCache, SizeOf(InstOfCache), 0);
 end;
 {$ELSE}
 begin
@@ -12968,13 +13929,20 @@ begin
   ReleaseSharedBudget;
   NativeWorkHook := nil;
   NativeWaitHook := nil;
+  CompileLimitHook := nil;
   JitEngineDone;
   Atoms := TypeofAtoms;
   if Atoms <> nil then Dispose(Atoms);
   TypeofAtoms := nil;
-  OSFree(VStack, STACK_MAX * SizeOf(TValue));
+  OSFree(VStack, STACK_CAP * SizeOf(TValue));
   VStack := nil; StackTop := 0;
-  Frames := nil; FrameTop := 0; Handlers := nil; HandlerTop := 0;
+  {$IFDEF CPUWASM}
+  FreeFrameChunks;
+  {$ELSE}
+  OSFree(Frames, FRAME_CAP * SizeOf(TFrame));
+  Frames := nil;
+  {$ENDIF}
+  FrameTop := 0; Handlers := nil; HandlerTop := 0;
   if OpenUpvals <> nil then FreeMem(OpenUpvals);
   OpenUpvals := nil; OpenCount := 0; OpenCap := 0;
   { a registered root's value goes with the heap: the thread's next engine roots the same thread variables before its
@@ -13000,6 +13968,32 @@ begin
   GLexTypes := nil; GTypeKeys := nil; GTypeCodes := nil; GTypeRealms := nil; GTypeCount := 0;
 end;
 
+procedure VMAttachClone;
+begin
+  {$IFDEF CPUWASM}
+  raise Exception.Create('an engine image cannot be cloned on WebAssembly');
+  {$ELSE}
+  VStack := OSAllocReserved(STACK_CAP * SizeOf(TValue));
+  if VStack = nil then raise EOutOfMemory.Create('cannot reserve the register stack');
+  Frames := OSAllocReserved(FRAME_CAP * SizeOf(TFrame));
+  if Frames = nil then raise EOutOfMemory.Create('cannot reserve the call frame stack');
+  JitBlocked := JitBlockedNow;
+  { the re-entry floor from this thread's stack guard (HeapAttachClone's StackGuardInit), as the image's set-up had it }
+  ReentryFloor := 0;
+  ReentryBackstop := 0;
+  if ReentryFloorSet then SetReentryFloor;
+  {$ENDIF}
+end;
+
+function VMAttachedVars: TArray<Pointer>;
+begin
+  {$IFDEF CPUWASM}
+  Result := [@VStack, @JitBlocked, @ReentryFloor, @ReentryBackstop];
+  {$ELSE}
+  Result := [@VStack, @Frames, @JitBlocked, @ReentryFloor, @ReentryBackstop];
+  {$ENDIF}
+end;
+
 procedure VMInit;
 var OldTypeof: PTypeofAtoms;
 begin
@@ -13012,13 +14006,26 @@ begin
   GCDescribeNative := @DescribeTemplate;
   { Zeroed pages on first touch: an eager GetMem + FillChar of the 32 MB stack
     was 8,192 page faults and 32 MB of RSS in every run, empty script included. }
-  VStack := OSAllocZeroed(STACK_MAX * SizeOf(TValue));
+  VStack := OSAllocReserved(STACK_CAP * SizeOf(TValue));
   if VStack = nil then raise EOutOfMemory.Create('cannot reserve the register stack');
   StackTop := 0;
-  SetLength(Frames, FRAME_MAX);
+  StackLimit := STACK_MAX;
+  {$IFDEF CPUWASM}
+  FillChar(FrameChunks, SizeOf(FrameChunks), 0);
+  FrameChunks[0] := AllocMem(FRAME_CHUNK_SIZE * SizeOf(TFrame));
+  if FrameChunks[0] = nil then raise EOutOfMemory.Create('cannot reserve the call frame stack');
+  FrameCap := FRAME_CHUNK_SIZE;
+  {$ELSE}
+  { zeroed pages on first touch, as the register stack's: SetLength(Frames, FRAME_MAX) zero-filled all 200,003 frames
+    (about 11 MB) in every engine's set-up, a script that never recurses included (#2861) }
+  Frames := OSAllocReserved(FRAME_CAP * SizeOf(TFrame));
+  if Frames = nil then raise EOutOfMemory.Create('cannot reserve the call frame stack');
+  {$ENDIF}
   FrameTop := 0;
   FrameLimitBase := FRAME_MAX;
   FrameLimit := FRAME_MAX;
+  { compiled code charges every instruction: with nothing counted, from a counter it never runs out of }
+  if not InstrCounted then InstrLeft := INSTR_UNCOUNTED;
   { a new thread's first engine runs its preludes before any limit is armed: blocked from here on a thread that does
     not hold the JIT }
   JitBlocked := JitBlockedNow;
@@ -13031,6 +14038,14 @@ begin
   CurNewTarget := VUndefined;
   ConstructNT := VUndefined;   { a threadvar starts as 0, which is the number 0, not undefined }
   ArgsShapeMapped := nil; ArgsShapeUnmapped := nil;   { shapes of this engine's Object.prototype }
+  { the iteration and instanceof caches' shapes: a previous engine's on this thread went with its heap, and a shape
+    of this one can come back at the same address }
+  FillChar(MapSetIterShapes, SizeOf(MapSetIterShapes), 0);
+  FillChar(MSIShape, SizeOf(MSIShape), 0);
+  IRClose.Len := 0;
+  IRArrDestr.Len := 0;
+  ADOk := False;
+  INShape := nil;
   { typeof's result atoms: a previous engine's on this thread went with its heap }
   OldTypeof := TypeofAtoms;
   if OldTypeof <> nil then Dispose(OldTypeof);
@@ -13045,10 +14060,12 @@ begin
   GCLimitClearHook := @MemoryLimitClear;
   NativeWorkHook := @ChargeNativeWork;
   NativeWaitHook := @WaitNativeEvent;
+  CompileLimitHook := @CompileLimitSpent;
   AtomLength := AtomOf('length');
   AtomPrototype := AtomOf('prototype');
   AtomConstructor := AtomOf('constructor');
   AtomName := AtomOf('name');
+  AtomBoundPrefix := AtomOf('bound ');
   AtomMessage := AtomOf('message');
   AtomNext := AtomOf('next');
   AtomReturn := AtomOf('return');
@@ -13150,7 +14167,7 @@ end;
   the template) }
 procedure FreeTemplateJitState(T: PFuncTemplate);
 {$IFDEF GOCCIA_JIT}
-var Info: POptInfo; Base, Opt: PPtrUInt;
+var Info: POptInfo; Base, Opt: PPtrUInt; D: Integer;
 begin
   Info := POptInfo(T^.Opt);
   if Info = nil then
@@ -13163,6 +14180,8 @@ begin
     Opt := Info^.Table;
     if (Opt <> nil) and (Opt <> Base) then FreeMem(Opt);
     if Base <> nil then FreeMem(Base);
+    if Info^.LeadTable <> nil then FreeMem(Info^.LeadTable);
+    for D := 0 to High(Info^.Descs) do FreeMem(Info^.Descs[D]);
     Dispose(Info);
   end;
   T^.JitTable := nil;
@@ -13183,7 +14202,12 @@ begin
   ReleaseSharedBudget;
   { the code a thread's engine published, when the thread ends without freeing the engine }
   {$IFDEF GOCCIA_JIT}JitReleaseCodeMappings;{$ENDIF}
+  {$IFDEF CPUWASM}
+  FreeFrameChunks;
+  {$ELSE}
+  OSFree(Frames, FRAME_CAP * SizeOf(TFrame));
   Frames := nil;
+  {$ENDIF}
   Handlers := nil;
   ExtraRoots := nil;
   GLexCells := nil;
@@ -13211,6 +14235,7 @@ begin
 end;
 
 initialization
+  {$I Goccia.VM.ThreadState.inc}
   RegisterThreadvarCleanup(@GocciaVMThreadvarCleanup);
   BigIntegerAbortCheck := @BigAbortCheck;
   FreeJitStateHook := @FreeTemplateJitState;

@@ -174,6 +174,17 @@ jobs:
           bun run scripts/check-runtime-suggestions.ts --self-test
           bun run scripts/check-runtime-suggestions.ts
 
+      - name: Check that every threadvar an engine image restores is registered
+        # scripts/generate-thread-state.ts writes each unit's <Unit>.ThreadState.inc (Goccia.ThreadState, ADR 0274);
+        # --check fails on a stale or missing one, so a new threadvar is registered or marked thread-owned
+        run: |
+          bun run scripts/generate-thread-state.ts --self-test
+          bun run scripts/generate-thread-state.ts --check
+
+      - name: Check that the Windows manifest resource matches its generator
+        # every program that links FileUtils embeds source/shared/WindowsManifest.res, the longPathAware manifest (#2904)
+        run: node scripts/generate-windows-manifest.js --check
+
       - name: Check parallel CI compilation
         run: python3 .github/scripts/test-compile-programs.py
 
@@ -226,7 +237,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@6e4934603e875a33f18411966f601a89c1770c04 # main at fpc-toolchain#42, ahead of v1
+        uses: frostney/fpc-toolchain@615e0f1dade0e24941271a1f57115b6b2caad5e2 # tag 3.3.1-b14 (fpc-toolchain#48), ahead of v1
         with:
           # The action leaves out the runner's own target.
           targets: ${{ matrix.target }}
@@ -447,7 +458,7 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC
-        uses: frostney/fpc-toolchain@6e4934603e875a33f18411966f601a89c1770c04 # main at fpc-toolchain#42, ahead of v1
+        uses: frostney/fpc-toolchain@615e0f1dade0e24941271a1f57115b6b2caad5e2 # tag 3.3.1-b14 (fpc-toolchain#48), ahead of v1
         with:
           targets: ${{ matrix.target }}
 
@@ -545,14 +556,15 @@ jobs:
           persist-credentials: false
 
       - name: Install FPC with the wasm32-wasip1 units
-        uses: frostney/fpc-toolchain@6e4934603e875a33f18411966f601a89c1770c04 # main at fpc-toolchain#42, ahead of v1
+        uses: frostney/fpc-toolchain@615e0f1dade0e24941271a1f57115b6b2caad5e2 # tag 3.3.1-b14 (fpc-toolchain#48), ahead of v1
         with:
           targets: wasm32-wasip1
 
       - name: Set up Node.js
         uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with:
-          node-version: 24
+          # Native WebAssembly exceptions (exnref / try_table) are enabled by default in Node.js 24.15+ / 25+
+          node-version: '>=24.15.0 <25'
           package-manager-cache: false
 
       # ICU linked into the modules, and its data (docs/webassembly.md#icu): built from pinned sources by
@@ -580,12 +592,34 @@ jobs:
           path: build/wasm-icu
           key: ${{ steps.wasm-icu.outputs.cache-primary-key }}
 
+      - name: Restore Binaryen (wasm-opt)
+        id: binaryen
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5
+        with:
+          path: build/binaryen
+          key: binaryen-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/install-binaryen.sh') }}
+
+      - name: Install Binaryen (wasm-opt)
+        if: steps.binaryen.outputs.cache-hit != 'true'
+        run: bash scripts/install-binaryen.sh build/binaryen
+
+      - name: Save Binaryen (wasm-opt)
+        if: steps.binaryen.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5
+        with:
+          path: build/binaryen
+          key: ${{ steps.binaryen.outputs.cache-primary-key }}
+
       - name: Build GocciaRunner and GocciaTestRunner for wasm32-wasip1
         env:
           FPC_TARGET_CPU: wasm32
           FPC_TARGET_OS: wasip1
           GOCCIA_WASM_ICU: build/wasm-icu
-        run: ./build.pas --prod runner testrunner
+          GOCCIA_WASM_OPT: '1'
+        run: |
+          export PATH="$GITHUB_WORKSPACE/build/binaryen/bin:$PATH"
+          ./build.pas --prod runner testrunner
 
       - name: Check the modules' imports, timeout and Intl
         if: matrix.shard == 1
@@ -813,21 +847,35 @@ jobs:
         if: runner.os != 'Windows'
         run: .github/scripts/add-hosts-file-fixtures.sh
 
+      # Each program runs with an empty temp folder of its own and fails the
+      # step when it leaves anything there (scripts/run-unit-tests.sh).
+      # Windows runners enable long paths, so GOCCIA_REQUIRE_LONG_PATHS makes
+      # the package store's deep-directory test fail, rather than skip, when a
+      # program is not long-path aware (#2904).
       - name: Run Pascal unit tests
         env:
           GOCCIA_HOSTS_FILE_FIXTURE: ${{ runner.os != 'Windows' && 'goccia-hosts-file.test' || '' }}
+          GOCCIA_REQUIRE_LONG_PATHS: ${{ runner.os == 'Windows' && '1' || '' }}
+        run: bash scripts/run-unit-tests.sh
+
+      # The package store's limit where long paths are off, checked against
+      # Windows itself: the machine's policy is turned off for this step, around
+      # one program, and back on however it ends; the test first checks that
+      # the program sees it off (#2904).
+      - name: Run the package store tests with long paths off
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.download-build.outcome == 'success' }}
+        env:
+          GOCCIA_EXPECT_NO_LONG_PATHS: '1'
+        # MSYS_NO_PATHCONV keeps Git Bash from reading reg's switches as paths
         run: |
-          found=0
-          for test_bin in build/*.Test build/*.Test.exe; do
-            if [ -f "$test_bin" ]; then
-              found=1
-              "$test_bin"
-            fi
-          done
-          if [ "$found" -eq 0 ]; then
-            echo "::error::No Pascal unit test binaries found"
-            exit 1
-          fi
+          set -euo pipefail
+          key='HKLM\SYSTEM\CurrentControlSet\Control\FileSystem'
+          before="$(MSYS_NO_PATHCONV=1 reg query "$key" /v LongPathsEnabled | tr -d '\r' | awk '/LongPathsEnabled/ { print $3 }')" || before=''
+          if [ -z "$before" ]; then echo "::error::LongPathsEnabled is not set on this runner"; exit 1; fi
+          restore() { MSYS_NO_PATHCONV=1 reg add "$key" /v LongPathsEnabled /t REG_DWORD /d "$((before))" /f; }
+          trap restore EXIT
+          MSYS_NO_PATHCONV=1 reg add "$key" /v LongPathsEnabled /t REG_DWORD /d 0 /f
+          bash scripts/run-unit-tests.sh build/Goccia.Packages.Store.Test.exe
 
       # The TOML, YAML and JSON5 compliance suites take seconds, so they run
       # here instead of in jobs of their own, which would each wait for a
@@ -1219,41 +1267,12 @@ jobs:
         if: steps.awfy-report.outcome == 'failure'
         run: exit 1
 
-  jetstream-plan:
-    runs-on: ubuntu-latest
-    outputs:
-      matrix: ${{ steps.workloads.outputs.matrix }}
-      node-version: ${{ steps.node.outputs.version }}
-    steps:
-      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
-        with:
-          persist-credentials: false
-
-      - name: Check JetStream driver helpers
-        run: node scripts/test-jetstream-driver.js
-
-      # One Node.js reference for every shard of the run: the jetstream job
-      # refuses to merge shards that measured different builds (#2580).
-      - name: Resolve the Node.js reference
-        id: node
-        run: |
-          version="$(bash ./.github/scripts/install-node-reference.sh resolve)"
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-
-      - name: Read JetStream workload matrix
-        id: workloads
-        run: |
-          matrix="$(node -e "const m = require('./perf/jetstream/manifest.json'); process.stdout.write(JSON.stringify({ include: m.ciReport.benchmarks.map(workload => ({ workload })) }))")"
-          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
-
-  jetstream-workload:
-    name: jetstream-workload (${{ matrix.workload }})
-    needs: [build, jetstream-plan]
+  # Runs all six pinned JetStream workloads on one runner so every workload in
+  # a published report shares the same CPU model and machine class.
+  jetstream:
+    needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.jetstream-plan.outputs.matrix) }}
     defaults:
       run:
         shell: bash
@@ -1263,10 +1282,15 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Install the Node.js reference
-        env:
-          NODE_REFERENCE: ${{ needs.jetstream-plan.outputs.node-version }}
-        run: bash ./.github/scripts/install-node-reference.sh install "$NODE_REFERENCE"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          no-cache: true
+
+      - name: Set up latest Node.js reference
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: current
+          package-manager-cache: false
 
       - name: Install QuickJS
         run: bash ./.github/scripts/install-quickjs.sh
@@ -1312,61 +1336,17 @@ jobs:
             /workloads/sync-fs/sync-file-system.js
             /workloads/lazy-collections/lazy-collections.js
 
-      - name: Run JetStream workload report
-        env:
-          WORKLOAD: ${{ matrix.workload }}
+      - name: Check JetStream driver helpers
+        run: node scripts/test-jetstream-driver.js
+
+      - name: Run JetStream report
+        id: jetstream-report
+        continue-on-error: true
         run: |
           node scripts/jetstream-ci-report.js \
             --jetstream-dir jetstream-suite \
-            --benchmark "$WORKLOAD" \
             --goccia-commit "${{ github.sha }}" \
-            --output "jetstream-report-$WORKLOAD.json"
-
-      - name: Upload JetStream workload report
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: jetstream-report-${{ matrix.workload }}
-          retention-days: 30
-          if-no-files-found: ignore
-          path: jetstream-report-${{ matrix.workload }}.json
-
-  jetstream:
-    needs: jetstream-workload
-    # Runs when a workload failed, so a degraded report is still published on
-    # main, but not when a newer main push cancelled the run: the workload
-    # shards that finished before the cancellation would otherwise merge into a
-    # partial report for the superseded commit.
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          no-cache: true
-
-      - name: Download JetStream workload reports
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
-        with:
-          pattern: jetstream-report-*
-          path: jetstream-reports
-          merge-multiple: true
-
-      - name: Merge JetStream report
-        id: jetstream-merge
-        continue-on-error: true
-        run: |
-          node scripts/jetstream-merge-reports.js \
-            --output jetstream-report.json \
-            jetstream-reports/*.json
+            --output jetstream-report.json
 
       - name: Upload JetStream report
         if: always() && hashFiles('jetstream-report.json') != ''
@@ -1376,6 +1356,8 @@ jobs:
           retention-days: 30
           path: jetstream-report.json
 
+      # !cancelled() rather than always(): a run cancelled by a newer main push
+      # must not publish a report for the superseded commit.
       - name: Publish JetStream report
         if: ${{ !cancelled() && github.ref == 'refs/heads/main' && hashFiles('jetstream-report.json') != '' }}
         env:
@@ -1385,7 +1367,7 @@ jobs:
           bash ./.github/scripts/publish-website-report.sh run publish-jetstream ../jetstream-report.json
 
       - name: Fail when JetStream validation failed
-        if: steps.jetstream-merge.outcome == 'failure'
+        if: steps.jetstream-report.outcome == 'failure'
         run: exit 1
 
   web-tooling-plan:
@@ -1725,7 +1707,9 @@ jobs:
           # no longer the testing-API oracle — see the vitest pin below.
           bun-version: 1.3.14
 
-      - name: Set up Node for the pinned Vitest oracle
+      - name: Set up Node for CLI checks
+        # Used by the pinned Vitest oracle (test-cli-differential.ts) and by
+        # test-regenerate-json5-tests.ts (Node 24 provides module.registerHooks).
         uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with:
           node-version: 24
@@ -1742,8 +1726,8 @@ jobs:
         if: runner.os != 'Windows'
         run: chmod +x build/*
 
-      # test-cli-ffi-callback-slots.ts calls into the FFI fixture library, the
-      # same one the test job builds.
+      # test-cli-ffi-callback-slots.ts and test-cli-permissions.ts load the FFI
+      # fixture library, the same one the test job builds.
       - name: Build FFI fixture library
         if: runner.os != 'Windows'
         run: ./fixtures/ffi/build.sh
@@ -1904,7 +1888,6 @@ jobs:
           args: --latest --strip header
         env:
           OUTPUT: RELEASE_NOTES.md
-          GITHUB_REPO: ${{ github.repository }}
 
       - name: Create release
         uses: softprops/action-gh-release@b4309332981a82ec1c5618f44dd2e27cc8bfbfda # v3

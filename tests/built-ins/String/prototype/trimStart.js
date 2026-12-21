@@ -3,6 +3,8 @@ description: String.prototype.trimStart works correctly
 features: [String.prototype.trimStart]
 ---*/
 
+import { builtText, flatText, TEXT_LENGTH } from "./helpers/built-strings.js";
+
 test("String.prototype.trimStart removes whitespace", () => {
   const str = "  hello world  ";
   expect(str.trimStart()).toBe("hello world  ");
@@ -28,4 +30,15 @@ test("String.prototype.trimStart coerces non-string receivers", () => {
 test("String.prototype.trimLeft aliases trimStart", () => {
   expect(String.prototype.trimLeft).toBe(String.prototype.trimStart);
   expect("  hello  ".trimLeft()).toBe("hello  ");
+});
+
+test("String.prototype.trimStart of a string built by concatenation equals the flat string's", () => {
+  const built = builtText(" \u3000\t");
+  const trimmed = built.trimStart();
+  expect(trimmed.length).toBe(TEXT_LENGTH);
+  expect(trimmed).toBe(flatText(" \u3000\t").trimStart());
+});
+
+test("String.prototype.trimStart of a built string with nothing to trim is the same text", () => {
+  expect(builtText().trimStart()).toBe(flatText());
 });

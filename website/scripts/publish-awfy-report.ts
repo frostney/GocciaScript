@@ -2,12 +2,13 @@
 import { readFile } from "node:fs/promises";
 import {
   type AwfyBlobPublishEntry,
-  awfyBlobDailyPathForDay,
+  awfyBlobDailyPathForRun,
   awfyBlobPrefix,
   awfyBlobReportPathForArtifactId,
   publishAwfyReportsToBlob,
 } from "../src/lib/awfy-blob-store";
 import { finitePositive } from "../src/lib/performance-engines";
+import { extractRunnerHardware } from "../src/lib/performance-hardware";
 import {
   currentRunMetadata,
   quickjsRatiosFromGeomeans,
@@ -29,6 +30,7 @@ type AwfyReport = {
       repetitions?: unknown;
       engineOrder?: unknown;
     };
+    platform?: Record<string, unknown>;
   };
   targets?: Array<{
     name?: unknown;
@@ -165,6 +167,7 @@ export function summaryFromReport(report: AwfyReport) {
         : null,
     targetNames,
     protocolKey: protocolKeyFromReport(report),
+    hardware: extractRunnerHardware(report.metadata?.platform),
   };
 }
 
@@ -216,7 +219,9 @@ async function main() {
   log(
     `publishing ${filePath} to ${awfyBlobReportPathForArtifactId(entry.artifactId, prefix)}`,
   );
-  log(`publishing daily pointer to ${awfyBlobDailyPathForDay(day, prefix)}`);
+  log(
+    `publishing run pointer to ${awfyBlobDailyPathForRun(day, entry.runId, prefix)}`,
+  );
   const runs = await publishAwfyReportsToBlob([entry]);
   log(`published ${runs.length} AWFY report(s)`);
 }

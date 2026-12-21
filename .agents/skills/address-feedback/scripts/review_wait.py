@@ -21,12 +21,16 @@ from kgr_github import (  # noqa: E402
     ExpectedHead,
     Gh,
     Metrics,
+    DEADLINE_HELP,
+    LockHeld,
     StateLock,
     WaitError,
     classify_head,
     commit_sha,
     default_state_path,
     emit,
+    held_result,
+    parse_deadline,
     parse_time,
     positive_interval,
     result_envelope,
@@ -409,7 +413,7 @@ def base_parser() -> argparse.ArgumentParser:
         sub.add_argument("--json", action="store_true")
         sub.add_argument("--page-size", type=int, choices=range(1, 101), default=100, metavar="1..100")
         if name == "wait":
-            sub.add_argument("--deadline", required=True)
+            sub.add_argument("--deadline", required=True, help=DEADLINE_HELP)
             sub.add_argument("--interval", type=float, default=30.0)
             sub.add_argument("--state", type=Path)
     reply = subparsers.add_parser("reply")
@@ -469,28 +473,33 @@ def main() -> int:
             else:
                 args.interval = positive_interval(args.interval)
                 # Rejected arguments leave the checkpoint as it was.
-                deadline = parse_time(args.deadline)
+                deadline = parse_deadline(args.deadline)
                 gh.reserve = CORE_RESERVE
                 state_path = args.state or default_state_path("review", identity)
-                with StateLock(state_path):
-                    expected_head.resume(state_path, "review", identity)
-                    output = wait_for_transition(
-                        kind="review",
-                        identity=identity,
-                        observe=observe,
-                        classify=lambda value: classify(args.head, value),
-                        state_path=state_path,
-                        deadline=deadline,
-                        interval=args.interval,
-                        metrics=metrics,
-                        transition_key=lambda value: review_transition_key(args.head, value),
-                        change_precedes_terminal=True,
-                        pace=gh.pace,
-                        not_before=gh.not_before,
-                        limits=gh,
-                        wake_by=ExpectedHead.due,
-                        keep={"expectedHead": expected_head},
-                    )
+                # A checkpoint another wait holds is waited for until the deadline.
+                try:
+                    with StateLock(state_path, until=deadline):
+                        expected_head.resume(state_path, "review", identity)
+                        pace_fn, not_before_fn = gh.pacing(False)
+                        output = wait_for_transition(
+                            kind="review",
+                            identity=identity,
+                            observe=observe,
+                            classify=lambda value: classify(args.head, value),
+                            state_path=state_path,
+                            deadline=deadline,
+                            interval=args.interval,
+                            metrics=metrics,
+                            transition_key=lambda value: review_transition_key(args.head, value),
+                            change_precedes_terminal=True,
+                            pace=pace_fn,
+                            not_before=not_before_fn,
+                            limits=gh,
+                            wake_by=ExpectedHead.due,
+                            keep={"expectedHead": expected_head},
+                        )
+                except LockHeld as error:
+                    output = held_result("review", identity, metrics, error, state_path)
         elif args.command == "reply":
             repo_parts(args.repo)
             state_path = args.state or default_state_path("review-reply", {

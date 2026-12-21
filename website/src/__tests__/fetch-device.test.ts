@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { EventEmitter } from "node:events";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { KILL_GRACE_MS } from "@/lib/engine-args";
@@ -14,6 +15,7 @@ import {
   parseFetchDeviceRequest,
 } from "@/lib/fetch-device";
 import { MAX_REDIRECTS } from "../../../scripts/lib/fetch-device-codec.mjs";
+import { perform as performNodeFetch } from "../../../scripts/lib/wasi-fetch-device-request.mjs";
 import { type StubRoute, stubXhr } from "./fetch-device-xhr";
 
 const encoder = new TextEncoder();
@@ -97,9 +99,17 @@ describe("the answer's encoding", () => {
       parseFetchDeviceRequest(request({ redirect: "sideways" as "follow" })),
     ).toThrow();
     expect(() => parseFetchDeviceRequest(request({ version: 2 }))).toThrow();
+    expect(() => parseFetchDeviceRequest(request({ method: "PUT" }))).toThrow();
     expect(() =>
-      parseFetchDeviceRequest(request({ method: "POST" })),
+      parseFetchDeviceRequest(
+        request({ method: "GET", body: encoder.encode("nope") }),
+      ),
     ).toThrow();
+    const postReq = parseFetchDeviceRequest(
+      request({ method: "POST", body: encoder.encode("line1\nline2") }),
+    );
+    expect(postReq.method).toBe("POST");
+    expect(decoder.decode(postReq.body)).toBe("line1\nline2");
     expect(() => parseFetchDeviceRequest(request({ timeoutMs: -1 }))).toThrow();
     expect(() =>
       parseFetchDeviceRequest(
@@ -172,6 +182,281 @@ describe("the XMLHttpRequest device", () => {
       bodyLength: 13,
     });
     expect(body).toBe('{"joke":"ha"}');
+  });
+
+  test("sends a POST request body through XMLHttpRequest", () => {
+    const d = device({
+      "https://jokes.example/submit": {
+        status: 201,
+        statusText: "Created",
+        headers: { "Content-Type": "application/json" },
+        body: '{"ok":true}',
+      },
+    });
+    const payload = encoder.encode('{"a":1}');
+    const { head, body } = decode(
+      d.handle(
+        request({
+          method: "POST",
+          url: "https://jokes.example/submit",
+          headers: [["content-type", "application/json"]],
+          body: payload,
+        }),
+      ),
+    );
+    expect(d.calls).toHaveLength(1);
+    expect(d.calls[0]?.method).toBe("POST");
+    expect(d.calls[0]?.body).toEqual(payload);
+    expect(head).toMatchObject({ ok: true, status: 201 });
+    expect(body).toBe('{"ok":true}');
+  });
+
+  test("Node WASI host does not retry a POST after connect on ECONNRESET", async () => {
+    const attempts: string[] = [];
+    const fakeHttp = {
+      request(opts: {
+        lookup: (
+          h: string,
+          o: unknown,
+          cb: (e: null, addr: string, fam: number) => void,
+        ) => void;
+      }) {
+        let addr = "";
+        opts.lookup("example.test", {}, (_e, a) => {
+          addr = a;
+        });
+        attempts.push(addr);
+        const req = new EventEmitter() as EventEmitter & {
+          end: (b?: Uint8Array) => void;
+        };
+        const sock = new EventEmitter() as EventEmitter & {
+          connecting: boolean;
+        };
+        sock.connecting = true;
+        req.end = () => {
+          queueMicrotask(() => {
+            req.emit("socket", sock);
+            sock.connecting = false;
+            sock.emit("connect");
+            const err = Object.assign(new Error("socket hang up"), {
+              code: "ECONNRESET",
+            });
+            req.emit("error", err);
+          });
+        };
+        return req;
+      },
+    };
+    await expect(
+      performNodeFetch(
+        {
+          version: 1,
+          method: "POST",
+          url: "http://example.test/charge",
+          headers: [["content-type", "text/plain"]],
+          redirect: "follow",
+          timeoutMs: 5000,
+          maxResponseBytes: 1024,
+          net: [{ allowAll: true, allow: [], denyAll: false, deny: [] }],
+          body: encoder.encode("charge=1"),
+        },
+        {
+          allowedAddresses: async () => ["203.0.113.1", "203.0.113.2"],
+          transports: { http: fakeHttp, https: fakeHttp },
+        },
+      ),
+    ).rejects.toThrow(/ECONNRESET/);
+    expect(attempts).toEqual(["203.0.113.1"]);
+  });
+
+  const makeNodeRedirectTransport = (statusCode: number) => ({
+    request(opts: { host: string; method: string }) {
+      const req = new EventEmitter() as EventEmitter & {
+        end: (b?: Uint8Array) => void;
+      };
+      req.end = () => {
+        queueMicrotask(() => {
+          const res = new EventEmitter() as EventEmitter & {
+            statusCode: number;
+            statusMessage: string;
+            headers: Record<string, string>;
+            rawHeaders: string[];
+            destroy: () => void;
+            resume: () => void;
+            [Symbol.asyncIterator]: () => AsyncGenerator<Buffer>;
+          };
+          res.destroy = () => {};
+          res.resume = () => {};
+          if (opts.host === "93.184.216.34") {
+            res.statusCode = statusCode;
+            res.statusMessage = "Redirect";
+            res.headers = { location: "http://93.184.216.35/target" };
+            res.rawHeaders = ["Location", "http://93.184.216.35/target"];
+            res[Symbol.asyncIterator] = async function* () {};
+          } else {
+            res.statusCode = 200;
+            res.statusMessage = "OK";
+            res.headers = { "content-type": "text/plain" };
+            res.rawHeaders = ["Content-Type", "text/plain"];
+            const payload = Buffer.from(opts.method);
+            res[Symbol.asyncIterator] = async function* () {
+              yield payload;
+            };
+          }
+          req.emit("response", res);
+        });
+      };
+      return req;
+    },
+  });
+
+  const nodeRedirectBaseRequest = () => ({
+    version: 1,
+    method: "POST",
+    url: "http://93.184.216.34/start",
+    headers: [["content-type", "text/plain"]] as [string, string][],
+    redirect: "follow" as const,
+    timeoutMs: 5000,
+    maxResponseBytes: 1024,
+    net: [
+      {
+        allowAll: false,
+        allow: ["POST 93.184.216.34", "GET+HEAD 93.184.216.35"],
+        denyAll: false,
+        deny: [],
+      },
+    ],
+    body: encoder.encode("hi"),
+  });
+
+  test("Node WASI host refuses a 307 redirect when target disallows POST", async () => {
+    let refused: (Error & { deniedScope?: string }) | null = null;
+    try {
+      const t307 = makeNodeRedirectTransport(307);
+      await performNodeFetch(nodeRedirectBaseRequest(), {
+        transports: { http: t307, https: t307 },
+      });
+    } catch (error) {
+      refused = error as Error & { deniedScope?: string };
+    }
+    expect(refused?.deniedScope).toBe("POST 93.184.216.35");
+  });
+
+  test("Node WASI host allows a 303 redirect downgraded to GET and reports finalMethod", async () => {
+    const t303 = makeNodeRedirectTransport(303);
+    const ok = await performNodeFetch(nodeRedirectBaseRequest(), {
+      transports: { http: t303, https: t303 },
+    });
+    expect(ok.status).toBe(200);
+    expect(ok.finalMethod).toBe("GET");
+    expect(decoder.decode(ok.body)).toBe("GET");
+  });
+
+  test("browser XHR device refuses a redirected GET whose target only allows POST", () => {
+    const stub = stubXhr({
+      "https://a.example/start": {
+        status: 200,
+        finalUrl: "https://b.example/target",
+        body: "secret",
+      },
+    });
+    const handle = createXhrFetchDevice({
+      allowedHosts: ["a.example", "b.example"],
+      XMLHttpRequest: stub.XMLHttpRequest,
+    });
+    const { head } = decode(
+      handle(
+        request({
+          method: "GET",
+          url: "https://a.example/start",
+          net: [
+            {
+              allowAll: false,
+              allow: ["GET a.example", "POST b.example"],
+              denyAll: false,
+              deny: [],
+            },
+          ],
+        }),
+      ),
+    );
+    expect(head).toEqual({
+      ok: false,
+      error: DEVICE_MESSAGES.notAllowed,
+      deniedScope: "GET b.example",
+    });
+  });
+
+  test("browser XHR device refuses a redirected POST whose target only allows GET", () => {
+    const stub = stubXhr({
+      "https://a.example/start": {
+        status: 200,
+        finalUrl: "https://b.example/target",
+        body: "ok",
+      },
+    });
+    const handle = createXhrFetchDevice({
+      allowedHosts: ["a.example", "b.example"],
+      XMLHttpRequest: stub.XMLHttpRequest,
+    });
+    const { head } = decode(
+      handle(
+        request({
+          method: "POST",
+          url: "https://a.example/start",
+          body: encoder.encode("hi"),
+          net: [
+            {
+              allowAll: false,
+              allow: ["POST a.example", "GET b.example"],
+              denyAll: false,
+              deny: [],
+            },
+          ],
+        }),
+      ),
+    );
+    expect(head).toEqual({
+      ok: false,
+      error: DEVICE_MESSAGES.notAllowed,
+      deniedScope: "POST b.example",
+    });
+  });
+
+  test("browser XHR device refuses a same-URL POST response when GET is disallowed", () => {
+    const stub = stubXhr({
+      "https://a.example/form": {
+        status: 200,
+        finalUrl: "https://a.example/form",
+        body: "after-303",
+      },
+    });
+    const handle = createXhrFetchDevice({
+      allowedHosts: ["a.example"],
+      XMLHttpRequest: stub.XMLHttpRequest,
+    });
+    const { head } = decode(
+      handle(
+        request({
+          method: "POST",
+          url: "https://a.example/form",
+          body: encoder.encode("hi"),
+          net: [
+            {
+              allowAll: false,
+              allow: ["POST a.example"],
+              denyAll: false,
+              deny: [],
+            },
+          ],
+        }),
+      ),
+    );
+    expect(head).toEqual({
+      ok: false,
+      error: DEVICE_MESSAGES.notAllowed,
+      deniedScope: "GET a.example",
+    });
   });
 
   test("a 404 is a response", () => {

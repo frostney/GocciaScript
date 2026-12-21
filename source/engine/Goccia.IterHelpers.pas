@@ -20,7 +20,7 @@ uses
 procedure InitIterHelpers;
 var T: PFuncTemplate; Err: UnicodeString; Clo, Fn, R: TValue; CA: array[0..1] of TValue;
 begin
-  if not CompilePrelude('<iterhelpers>', IterHelpersSrc, T, Err) then
+  if not CompilePrelude('<iterhelpers>', IterHelpersSrc, pkBuiltins, T, Err) then
     raise Exception.Create('iterator helpers prelude: ' + string(Err));
   if not MakeScriptClosure(T, Clo) then raise Exception.Create('iterator helpers prelude closure');
   if not CallValue(Clo, VUndefined, nil, 0, Fn) then raise Exception.Create('iterator helpers prelude run');

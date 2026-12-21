@@ -524,3 +524,41 @@ describe.runIf(typeof Goccia !== "undefined")("exec memory charge", () => {
     expect(match.index).toBe(1);
   });
 });
+
+describe("exec on a string built by concatenation", () => {
+  // 302 code units, built one piece at a time: past 256 a concatenation keeps
+  // its characters in a growable buffer, and a capture of 32 or more code units
+  // is copied out of it. The flat spelling, joined from the code units, shares
+  // its characters with its captures instead.
+  const build = () => {
+    let text = "<";
+    for (const _ of Array.from({ length: 60 })) text += "x\uD800y\u{1F600}";
+    return text + ">";
+  };
+  const built = build();
+  const flat = built.split("").join("");
+
+  test("the match and its capture equal the flat string's", () => {
+    const match = /<([^>]+)>/.exec(built);
+    const expected = /<([^>]+)>/.exec(flat);
+    expect(match[0]).toBe(expected[0]);
+    expect(match[1]).toBe(expected[1]);
+    expect(match[1].length).toBe(300);
+  });
+
+  test("a named group equals the flat string's", () => {
+    const match = /<(?<body>[^>]+)>/.exec(built);
+    expect(match.groups.body).toBe(/<(?<body>[^>]+)>/.exec(flat).groups.body);
+    expect(match.groups.body.charCodeAt(1)).toBe(0xd800);
+  });
+
+  test("a named group with indices equals the flat string's", () => {
+    const match = /<(?<body>[^>]+)>/d.exec(built);
+    expect(match.groups.body).toBe(flat.slice(1, -1));
+    expect(match.indices.groups.body).toEqual([1, 301]);
+  });
+
+  test("a capture shorter than 32 code units equals the flat string's", () => {
+    expect(/<(.{31})/.exec(built)[1]).toBe(/<(.{31})/.exec(flat)[1]);
+  });
+});

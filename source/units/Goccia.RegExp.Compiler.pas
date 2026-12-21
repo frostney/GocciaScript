@@ -52,6 +52,9 @@ const
   // instructions; a lookaround target has one bit less (LOOK_TARGET_MASK).
   REGEXP_MAX_OPERAND = $FFFFFF;
   REGEXP_MAX_PROGRAM_LENGTH = REGEXP_MAX_OPERAND;
+  // The characters read and instructions written between two calls of a
+  // compile's step (TRegExpCompileStep).
+  REGEXP_STEP_WORK = 4096;
   SErrorRegExpTooLarge = 'Invalid regular expression: regular expression too large';
   // A group, lookaround or nested class past Goccia.NestingLimit's
   // MAX_NESTING_DEPTH.
@@ -67,9 +70,15 @@ var
 
 type
   TRegExpWorkspaceCheck = procedure(const ABytes: Int64);
+  { A look at the caller's limits, made every REGEXP_STEP_WORK characters the
+    compile reads or instructions it writes; it stops the compile by raising. }
+  TRegExpCompileStep = procedure;
 
+{ AStep, when given, is called as TRegExpCompileStep says; every caller that
+  leaves it out compiles exactly as before. }
 function CompileRegExp(const APattern, AFlags: string;
-  const ACheckWorkspace: TRegExpWorkspaceCheck = nil): TRegExpProgram;
+  const ACheckWorkspace: TRegExpWorkspaceCheck = nil;
+  const AStep: TRegExpCompileStep = nil): TRegExpProgram;
 { An instruction word for AOp with operand AOperand. Raises EConvertError
   (a SyntaxError for the pattern) when AOperand does not fit in the 24-bit
   operand, instead of losing its high bits. }
@@ -141,6 +150,9 @@ type
     FCode: TRegExpCodeArray;
     FCodeLen: Integer;
     FCheckWorkspace: TRegExpWorkspaceCheck;
+    FStep: TRegExpCompileStep;
+    { the characters and instructions left before the next call of FStep }
+    FStepCountdown: Integer;
     FTableBytes: Int64;
     FCharClasses: TRegExpCharClassArray;
     FStringSets: TRegExpStringSetArray;
@@ -190,6 +202,7 @@ type
     function PeekAt(AOffset: Integer): Char;
     function AtEnd: Boolean;
     function HasBracedQuantifierAtCurrentPosition: Boolean;
+    procedure CountStep; {$IFDEF FPC}inline;{$ENDIF}
     function Advance: Char;
     function Match(C: Char): Boolean;
     procedure Emit(AInstr: UInt32);
@@ -276,7 +289,8 @@ type
       ABackrefFlags: Integer);
   public
     constructor Create(const APattern, AFlags: string;
-      const ACheckWorkspace: TRegExpWorkspaceCheck);
+      const ACheckWorkspace: TRegExpWorkspaceCheck;
+      const AStep: TRegExpCompileStep = nil);
     destructor Destroy; override;
     function Compile: TRegExpProgram;
   end;
@@ -440,10 +454,13 @@ begin
 end;
 
 constructor TRegExpCompiler.Create(const APattern, AFlags: string;
-  const ACheckWorkspace: TRegExpWorkspaceCheck);
+  const ACheckWorkspace: TRegExpWorkspaceCheck;
+  const AStep: TRegExpCompileStep);
 begin
   inherited Create;
   FCheckWorkspace := ACheckWorkspace;
+  FStep := AStep;
+  FStepCountdown := REGEXP_STEP_WORK;
   FPattern := APattern;
   FPos := 1;
   FCodeLen := 0;
@@ -512,8 +529,20 @@ begin
   Result := (FPendingCodeUnit < 0) and (FPos > Length(FPattern));
 end;
 
+procedure TRegExpCompiler.CountStep;
+begin
+  Dec(FStepCountdown);
+  if FStepCountdown <= 0 then
+  begin
+    FStepCountdown := REGEXP_STEP_WORK;
+    if Assigned(FStep) then
+      FStep();
+  end;
+end;
+
 function TRegExpCompiler.Advance: Char;
 begin
+  CountStep;
   Result := Peek;
   Inc(FPos);
 end;
@@ -567,6 +596,7 @@ end;
 
 procedure TRegExpCompiler.Emit(AInstr: UInt32);
 begin
+  CountStep;
   if FCodeLen >= REGEXP_MAX_PROGRAM_LENGTH then
     RaiseRegExpTooLarge;
   if FCodeLen >= Length(FCode) then
@@ -1149,14 +1179,11 @@ begin
   ARangeCount := WriteIdx + 1;
 end;
 
+{ every byte, the padding after the two flags included: a compiled program is kept in engine memory, which an engine
+  image (ADR 0274) compares between builds word by word, and padding left as it was on the stack differs between them }
 procedure ClearStartCheck(var ACheck: TRegExpStartCheck);
-var
-  I: Integer;
 begin
-  ACheck.Enabled := False;
-  ACheck.HasNonLatin1 := False;
-  for I := Low(ACheck.Latin1Bits) to High(ACheck.Latin1Bits) do
-    ACheck.Latin1Bits[I] := 0;
+  FillChar(ACheck, SizeOf(ACheck), 0);
 end;
 
 procedure IncludeStartCheckLatin1(var ACheck: TRegExpStartCheck;
@@ -2967,15 +2994,21 @@ begin
       begin
         if not AtEnd and (((Peek >= 'a') and (Peek <= 'z')) or
            ((Peek >= 'A') and (Peek <= 'Z'))) then
-          AddRange(ARanges, ARangeCount, Ord(Advance) mod 32,
-            Ord(FPattern[FPos - 1]) mod 32)
+        begin
+          // Read once: Pascal does not fix the order a call's arguments
+          // are evaluated.
+          CodePoint := Ord(Advance) mod 32;
+          AddRange(ARanges, ARangeCount, CodePoint, CodePoint);
+        end
         else if FUnicode then
           raise EConvertError.Create(
             'Invalid regular expression: invalid control escape in unicode mode')
         else if not AtEnd and (((Peek >= '0') and (Peek <= '9')) or (Peek = '_')) then
+        begin
           // B.1.2 ClassControlLetter: a decimal digit or _
-          AddRange(ARanges, ARangeCount, Ord(Advance) mod 32,
-            Ord(FPattern[FPos - 1]) mod 32)
+          CodePoint := Ord(Advance) mod 32;
+          AddRange(ARanges, ARangeCount, CodePoint, CodePoint);
+        end
         else
         begin
           // B.1.2 ClassAtomNoDash :: \ [lookahead = c]: the backslash, then c
@@ -3905,6 +3938,7 @@ begin
   InCharClass := False;
   while I <= Length(FPattern) do
   begin
+    CountStep;
     if FPattern[I] = '\' then
     begin
       if I + 1 <= Length(FPattern) then
@@ -4167,6 +4201,8 @@ begin
   ValidateNamedGroups;
   CompilePattern;
   SetLength(FCode, FCodeLen);
+  { from zeroed memory, padding included (see ClearStartCheck) }
+  Result := Default(TRegExpProgram);
   Result.Code := FCode;
   Result.CharClasses := FCharClasses;
   Result.CaptureCount := FCaptureCount;
@@ -4184,11 +4220,12 @@ begin
 end;
 
 function CompileRegExp(const APattern, AFlags: string;
-  const ACheckWorkspace: TRegExpWorkspaceCheck): TRegExpProgram;
+  const ACheckWorkspace: TRegExpWorkspaceCheck;
+  const AStep: TRegExpCompileStep): TRegExpProgram;
 var
   Compiler: TRegExpCompiler;
 begin
-  Compiler := TRegExpCompiler.Create(APattern, AFlags, ACheckWorkspace);
+  Compiler := TRegExpCompiler.Create(APattern, AFlags, ACheckWorkspace, AStep);
   try
     Result := Compiler.Compile;
   finally

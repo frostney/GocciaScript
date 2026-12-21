@@ -234,6 +234,13 @@ type
 
   { Receives a node's children from TGocciaASTNode.ForEachChild. }
   TGocciaASTChildVisitor = class
+  protected
+    { the nodes visited since the last look at the run's limits (CountStep); 0 in a new visitor, so a walk over a
+      few nodes looks at nothing }
+    FLimitSteps: Integer;
+    { one node of a walk over the tree: every COMPILE_LIMIT_STEPS nodes, a look at the run's limits
+      (Goccia.NativeLimits CheckCompileLimits, which raises ECompileStopped once the run is to stop) }
+    procedure CountStep; inline;
   public
     { ANode may be nil; a visitor ignores it. }
     procedure VisitChild(const ANode: TGocciaASTNode); virtual; abstract;
@@ -305,6 +312,11 @@ type
       expression can be Parenthesized without it: the parser also marks
       synthesized wrappers. }
     function HasParenRange: Boolean;
+    { Copies recorded parentheses and TypeScript assertions from ASource, for
+      a pattern node built to replace an expression. Call it on a newly built
+      node: the assertions are appended to any the node already has, and
+      copied parentheses also mark the node Parenthesized. }
+    procedure CopyWrappersFrom(const ASource: TGocciaExpression);
     property Parenthesized: Boolean read FParenthesized write FParenthesized;
     property ParenStartOffset: Integer read FParenStartOffset;
     property ParenEndOffset: Integer read FParenEndOffset;
@@ -318,16 +330,24 @@ type
   // another use this alias, so that FPC builds one specialization of it.
   TGocciaExpressionList = TList<TGocciaExpression>;
 
+  // Offset is where the label starts in the source. Its line and column are
+  // computed from it when an error about the label is raised.
+  TGocciaStatementLabel = record
+    Name: string;
+    Offset: Integer;
+  end;
+
   TGocciaStatement = class(TGocciaASTNode)
   private
-    FLabels: TStringList;
+    FLabels: array of TGocciaStatementLabel;
     function GetLabelCount: Integer;
     function GetLabel(const AIndex: Integer): string;
+    function GetLabelOffset(const AIndex: Integer): Integer;
   public
-    destructor Destroy; override;
-    procedure AddLabel(const AName: string);
+    procedure AddLabel(const AName: string; const AOffset: Integer);
     property LabelCount: Integer read GetLabelCount;
     property Labels[const AIndex: Integer]: string read GetLabel;
+    property LabelOffsets[const AIndex: Integer]: Integer read GetLabelOffset;
   end;
 
   // Program node. It owns the arena of the parse that produced it, so freeing
@@ -414,10 +434,23 @@ function FunctionSourceMayReferenceArgumentsObject(
 implementation
 
 uses
-  SysUtils;
+  SysUtils,
+
+  Goccia.NativeLimits,
+  Goccia.ThreadState;
 
 threadvar
   GActiveASTArena: TGocciaASTArena;
+
+procedure TGocciaASTChildVisitor.CountStep;
+begin
+  Inc(FLimitSteps);
+  if FLimitSteps >= COMPILE_LIMIT_STEPS then
+  begin
+    FLimitSteps := 0;
+    CheckCompileLimitsNow;
+  end;
+end;
 
 procedure VisitPartRange(const AVisitor: TGocciaASTChildVisitor;
   const ARange: TGocciaASTPartRange);
@@ -836,6 +869,23 @@ begin
   AppendTypeRanges(FTypeRanges, ARanges);
 end;
 
+procedure TGocciaExpression.CopyWrappersFrom(const ASource: TGocciaExpression);
+var
+  Assertion: TGocciaTypeAssertion;
+  I: Integer;
+begin
+  if not Assigned(ASource) then
+    Exit;
+  if ASource.HasParenRange then
+    MarkParenthesized(ASource.ParenStartOffset, ASource.ParenEndOffset);
+  for I := 0 to ASource.TypeAssertionCount - 1 do
+  begin
+    Assertion := ASource.TypeAssertions[I];
+    AddTypeAssertion(Assertion.Kind, Assertion.StartOffset,
+      Assertion.EndOffset, Assertion.TypeRanges);
+  end;
+end;
+
 function TGocciaExpression.GetTypeAssertionCount: Integer;
 begin
   Result := Length(FTypeAssertions);
@@ -859,33 +909,29 @@ end;
 
 { TGocciaStatement }
 
-destructor TGocciaStatement.Destroy;
-begin
-  FLabels.Free;
-  inherited;
-end;
-
 function TGocciaStatement.GetLabelCount: Integer;
 begin
-  if Assigned(FLabels) then
-    Result := FLabels.Count
-  else
-    Result := 0;
+  Result := Length(FLabels);
 end;
 
 function TGocciaStatement.GetLabel(const AIndex: Integer): string;
 begin
-  Result := FLabels[AIndex];
+  Result := FLabels[AIndex].Name;
 end;
 
-procedure TGocciaStatement.AddLabel(const AName: string);
+function TGocciaStatement.GetLabelOffset(const AIndex: Integer): Integer;
 begin
-  if not Assigned(FLabels) then
-  begin
-    FLabels := TStringList.Create;
-    FLabels.CaseSensitive := True;
-  end;
-  FLabels.Add(AName);
+  Result := FLabels[AIndex].Offset;
+end;
+
+procedure TGocciaStatement.AddLabel(const AName: string; const AOffset: Integer);
+var
+  Index: Integer;
+begin
+  Index := Length(FLabels);
+  SetLength(FLabels, Index + 1);
+  FLabels[Index].Name := AName;
+  FLabels[Index].Offset := AOffset;
 end;
 
 { TGocciaProgram }
@@ -925,5 +971,8 @@ begin
   for I := 0 to FBody.Count - 1 do
     AVisitor.VisitChild(FBody[I]);
 end;
+
+initialization
+  {$I Goccia.AST.Node.ThreadState.inc}
 
 end.

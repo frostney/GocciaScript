@@ -1,0 +1,12 @@
+{
+  "compat-asi": true,
+  "compat-non-strict-mode": true,
+  "compat-var": true,
+  "compat-function": true,
+  "compat-arguments-object": true,
+  "compat-loose-equality": true,
+  "compat-label": true,
+  "compat-traditional-for-loop": true,
+  "compat-for-in-loop": true,
+  "compat-while-loops": true
+}

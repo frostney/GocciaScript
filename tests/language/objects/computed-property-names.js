@@ -1,6 +1,6 @@
 /*---
 description: Computed property names with complex expressions and edge cases
-features: [computed-property-names, symbols, expressions]
+features: [computed-property-names, symbols, expressions, async-await, generators, async-generators]
 ---*/
 
 test("computed property names from mathematical expressions", () => {
@@ -176,4 +176,23 @@ test("a computed key naming a lazy Object.prototype member keeps its value", () 
   expect(Object.getPrototypeOf(number)).toBe(Object.prototype);
   expect(text.__proto__).toBe("v42");
   expect(fraction.__defineGetter__).toBe(1.5);
+});
+
+test("async method with computed property name", async () => {
+  const k = "run";
+  const result = ({ async [k]() { return 6; } });
+  expect(await result.run()).toBe(6);
+});
+
+test("generator method with computed property name", () => {
+  const k = "gen";
+  const result = ({ *[k]() { yield 7; } });
+  expect(result.gen().next()).toEqual({ value: 7, done: false });
+});
+
+test("async generator method with computed property name", async () => {
+  const k = "agen";
+  const result = ({ async *[k]() { yield 8; } });
+  const step = await result.agen().next();
+  expect(step).toEqual({ value: 8, done: false });
 });

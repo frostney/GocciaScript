@@ -14,6 +14,11 @@ type
     it, since it stops the program too. }
   TBigIntegerAbortCheck = function: Boolean;
 
+  { A caller's look at its own limits during a decimal conversion
+    (FromDecimalString), whose time grows with the square of the digit count.
+    It stops the conversion only by raising. }
+  TBigIntegerStep = procedure;
+
   TBigInteger = record
   private
     FLimbs: TLimbArray;
@@ -31,10 +36,17 @@ type
     class function NegativeOne: TBigInteger; static;
     class function FromInt64(const AValue: Int64): TBigInteger; static;
     class function FromDouble(const AValue: Double): TBigInteger; static;
-    class function FromDecimalString(const AValue: string): TBigInteger; static;
-    class function FromHexString(const AValue: string): TBigInteger; static;
-    class function FromBinaryString(const AValue: string): TBigInteger; static;
-    class function FromOctalString(const AValue: string): TBigInteger; static;
+    { AStep, when given, is called each time about DECIMAL_STEP_WORK limb
+      updates have run }
+    class function FromDecimalString(const AValue: string;
+      const AStep: TBigIntegerStep = nil): TBigInteger; static;
+    { AStep, when given, is called every RADIX_STEP_DIGITS digits }
+    class function FromHexString(const AValue: string;
+      const AStep: TBigIntegerStep = nil): TBigInteger; static;
+    class function FromBinaryString(const AValue: string;
+      const AStep: TBigIntegerStep = nil): TBigInteger; static;
+    class function FromOctalString(const AValue: string;
+      const AStep: TBigIntegerStep = nil): TBigInteger; static;
     // A value from its magnitude's 32-bit limbs, least significant first,
     // and its sign; leading zero limbs are dropped and zero is not negative.
     // The value takes ALimbs over: it is not copied unless it has leading
@@ -100,6 +112,11 @@ const
   { how many steps of a long operation's outer loop run between two asks of
     BigIntegerAbortCheck }
   ABORT_CHECK_STEPS = 16;
+  { the limb updates FromDecimalString runs between two calls of its step }
+  DECIMAL_STEP_WORK = 1 shl 20;
+  { the digits FromHexString, FromBinaryString and FromOctalString read
+    between two calls of their step (a mask: a power of two less one) }
+  RADIX_STEP_MASK = (1 shl 20) - 1;
 
 { True when the operation at step AStep should stop }
 function AbortRequested(const AStep: Integer): Boolean; {$IFDEF FPC}inline;{$ENDIF}
@@ -447,14 +464,16 @@ begin
     Result := Result.Negate;
 end;
 
-class function TBigInteger.FromDecimalString(const AValue: string): TBigInteger;
+class function TBigInteger.FromDecimalString(const AValue: string;
+  const AStep: TBigIntegerStep): TBigInteger;
 var
   I, StartIndex: Integer;
   Ch: Char;
   Digit: Cardinal;
   Carry: UInt64;
-  J: Integer;
+  J, Work: Integer;
 begin
+  Work := 0;
   if Length(AValue) = 0 then
     raise Exception.Create('Invalid BigInt string');
 
@@ -478,6 +497,15 @@ begin
     if (Ch < '0') or (Ch > '9') then
       raise Exception.Create('Invalid BigInt string');
     Digit := Ord(Ch) - Ord('0');
+    if Assigned(AStep) then
+    begin
+      Inc(Work, Length(Result.FLimbs) + 1);
+      if Work >= DECIMAL_STEP_WORK then
+      begin
+        Work := 0;
+        AStep();
+      end;
+    end;
 
     // Multiply by 10 and add digit
     {$Q-}{$R-}
@@ -499,7 +527,8 @@ begin
   Result.Normalize;
 end;
 
-class function TBigInteger.FromHexString(const AValue: string): TBigInteger;
+class function TBigInteger.FromHexString(const AValue: string;
+  const AStep: TBigIntegerStep): TBigInteger;
 var
   I, BitPos, LimbIndex: Integer;
   Ch: Char;
@@ -517,6 +546,8 @@ begin
   BitPos := 0;
   for I := Length(AValue) downto 1 do
   begin
+    if Assigned(AStep) and ((I and RADIX_STEP_MASK) = 0) then
+      AStep();
     Ch := AValue[I];
     case Ch of
       '0'..'9': Nibble := Ord(Ch) - Ord('0');
@@ -534,7 +565,8 @@ begin
   Result.Normalize;
 end;
 
-class function TBigInteger.FromBinaryString(const AValue: string): TBigInteger;
+class function TBigInteger.FromBinaryString(const AValue: string;
+  const AStep: TBigIntegerStep): TBigInteger;
 var
   I, BitPos, LimbIndex: Integer;
 begin
@@ -549,6 +581,8 @@ begin
   BitPos := 0;
   for I := Length(AValue) downto 1 do
   begin
+    if Assigned(AStep) and ((I and RADIX_STEP_MASK) = 0) then
+      AStep();
     if AValue[I] = '1' then
     begin
       LimbIndex := BitPos div LIMB_BITS;
@@ -563,7 +597,8 @@ begin
   Result.Normalize;
 end;
 
-class function TBigInteger.FromOctalString(const AValue: string): TBigInteger;
+class function TBigInteger.FromOctalString(const AValue: string;
+  const AStep: TBigIntegerStep): TBigInteger;
 var
   I, BitPos, LimbIndex, Bit: Integer;
   Ch: Char;
@@ -580,6 +615,8 @@ begin
   BitPos := 0;
   for I := Length(AValue) downto 1 do
   begin
+    if Assigned(AStep) and ((I and RADIX_STEP_MASK) = 0) then
+      AStep();
     Ch := AValue[I];
     if (Ch < '0') or (Ch > '7') then
       raise Exception.Create('Invalid BigInt octal string');

@@ -60,3 +60,46 @@ test("declare followed by a division or a division assignment is an expression",
   declare /= 2;
   expect(declare / 2 / 2).toBe(1);
 });
+
+test("without ASI a declared interface's name may be on the line after the keyword", () => {
+  declare interface
+  Sized {
+    size: number;
+  }
+
+  expect(typeof Sized).toBe("undefined");
+});
+
+test("without ASI a declared type alias's name may be on the line after the keyword", () => {
+  declare type
+  Id = string | number;
+
+  expect(typeof Id).toBe("undefined");
+});
+
+test("without ASI a declared type alias named from may have its name on the line after the keyword", () => {
+  const from = 1;
+  declare type
+  from = string;
+
+  expect(from).toBe(1);
+});
+
+test("without ASI a declared namespace's name may be on the line after the keyword", () => {
+  declare namespace
+  Tools {
+    const version: string;
+  }
+
+  expect(typeof Tools).toBe("undefined");
+});
+
+test("without ASI a declared module's name may be on the line after the keyword", () => {
+  declare module
+  "virtual:next-line" {
+    const url: string;
+  }
+
+  const after = 1;
+  expect(after).toBe(1);
+});

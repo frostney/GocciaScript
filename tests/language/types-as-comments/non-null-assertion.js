@@ -103,4 +103,18 @@ test("assertion inside call arguments and array literals", () => {
   expect(Math.max(nonNull.v!.length, 1)).toBe(3);
 });
 
+test("assertion on a private member before in tests the field value as the property key", () => {
+  class Holder {
+    #key = "k";
+
+    has(target) {
+      return this.#key! in target;
+    }
+  }
+
+  const holder = new Holder();
+  expect(holder.has({ k: 1 })).toBe(true);
+  expect(holder.has(holder)).toBe(false);
+});
+
 });

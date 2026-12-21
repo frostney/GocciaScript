@@ -163,9 +163,10 @@ readiness. Recording a walkthrough does not replace behavior testing.
     requirement gaps are resolved.
 12. Invoke `delivery-wait`'s `wait checks-terminal` operation, under its
     [running rules](../delivery-wait/SKILL.md#running-a-wait), with
-    the repository, PR number, exact head, `--all-workflows`, absolute deadline
-    and `--json`. `--all-workflows` waits for every GitHub Actions run and job
-    on the head, including jobs that later stages add. Add one `--check` per
+    the repository, PR number, exact head, `--all-workflows`, and a
+    `--deadline` sized per the running rules. `--all-workflows` waits for every
+    GitHub Actions run and job on the head, including jobs that later stages
+    add. Add one `--check` per
     commit status or other app's check that applies, such as a deployment
     preview. Do not build the `--check` list from the checks visible when the
     wait starts; that set is often partial. For a dispatched run whose checks
@@ -177,15 +178,19 @@ readiness. Recording a walkthrough does not replace behavior testing.
     duplicate run, not a failure of the change: rerun a run it names with
     the command it gives and wait again on the same head, one rerun at a
     time. A `stalled` result means GitHub started no workflow for the head
-    and never computed the PR's mergeability: dispatch on the head's branch
-    the candidate workflows it names that give the PR its checks, after
-    reading what each one's dispatch does and checking that its jobs run
-    rather than skip outside `pull_request` events, and wait again on the
-    same head;
-    report the stall when there is none, a required one cannot be
-    dispatched, or a needed one's file could not be read (`unread`). If expected
-    PR checks have no run, inspect mergeability and resolve an established
-    conflict through `/update-pr` before considering a retrigger. An
+    and never computed the PR's mergeability: close and reopen the PR, which
+    sends the event its workflows start from, and wait again on the same head.
+    A workflow run dispatched with `workflow_dispatch` is an early signal
+    only, since GitHub does not evaluate its checks for a required status
+    check; a run held as `action_required` (a PR opened or updated with
+    `GITHUB_TOKEN`) is approved with the command the wait names. Report the
+    stall when the PR still has no run. Before marking the PR ready, confirm
+    that every required status check context has a passed check from a `push`
+    or `pull_request` run, not only from a `workflow_dispatch` one; step 13
+    confirms the merge state once the PR is ready. When `checks-terminal`
+    reports `changed` for a merge conflict, or when expected PR checks have no
+    run and mergeability shows a conflict, resolve the conflict through
+    `/update-pr` before considering a retrigger. An
     unavailable external dependency remains pending or blocked, never a
     passed check. Call CI green only after the
     wait reports it satisfied for the current head, and then say so in plain
@@ -196,7 +201,14 @@ readiness. Recording a walkthrough does not replace behavior testing.
     the change introduced is in scope.
 13. Once the PR is missing nothing required by the publication and PR-specific
     phases and all applicable CI is observed green for its exact head, mark it
-    ready for review. Return every affected URL and linked issue, native stack
+    ready for review, then read `mergeStateStatus` again for the exact head:
+    `CLEAN`, `UNSTABLE` or `HAS_HOOKS` confirms it. `BLOCKED` with every
+    required context passed means a required review is missing, which is
+    `/address-feedback`'s to obtain, so hand the PR on; `BLOCKED` with a
+    required context still expected is not ready, so approve a held run or
+    close and reopen the PR. `UNKNOWN` is read again until GitHub computes it
+    (or close and reopen the PR if it remains `UNKNOWN`). Return every affected
+    URL and linked issue, native stack
     order when applicable, final states, metadata changes, supplied completion
     evidence, what the publication guard rewrote, and observed readiness and CI
     evidence. Include incomplete walkthrough requirements and actionable

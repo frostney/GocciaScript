@@ -21,17 +21,22 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from kgr_github import (  # noqa: E402
     CORE_RESERVE,
     ExpectedHead,
+    DEADLINE_HELP,
     Gh,
+    LockHeld,
     Metrics,
     RateLimited,
     StateLock,
     TransientError,
     WaitError,
+    _DeadlineReached,
     classify_head,
     commit_sha,
     default_state_path,
     emit,
+    held_result,
     load_state,
+    parse_deadline,
     parse_time,
     positive_interval,
     result_envelope,
@@ -54,7 +59,7 @@ PR_QUERY = """
 query($owner:String!,$name:String!,$number:Int!){
   repository(owner:$owner,name:$name){
     pullRequest(number:$number){
-      headRefOid state merged mergedAt mergeCommit{oid}
+      headRefOid state mergeable mergeStateStatus merged mergedAt mergeCommit{oid}
       commits(last:1){nodes{commit{%s}}}
     }
   }
@@ -76,6 +81,24 @@ query($owner:String!,$name:String!,$oid:GitObjectID!,$after:String){
 }
 """ % (ROLLUP_PAGE % ",after:$after")
 ROLLUP_PAGE_LIMIT = 50
+
+
+# GitHub Actions' GitHub App. Every workflow run has a check suite of its own
+# from this app on the run's commit, and keeps it through reruns.
+ACTIONS_APP_ID = 15368
+
+
+# A commit's GitHub Actions check suites, each with the workflow run it
+# belongs to. GraphQL reads these from the suites themselves, not from the run
+# listing filtered by head_sha, which can lag behind them.
+COMMIT_SUITES_QUERY = """
+query($owner:String!,$name:String!,$oid:GitObjectID!,$after:String){
+  repository(owner:$owner,name:$name){object(oid:$oid){__typename ... on Commit{oid
+    checkSuites(first:100,after:$after,filterBy:{appId:%d}){totalCount pageInfo{hasNextPage endCursor}
+      nodes{databaseId repository{nameWithOwner} workflowRun{databaseId}}}}}}
+}
+""" % ACTIONS_APP_ID
+SUITE_PAGE_LIMIT = 10
 
 
 COMMIT_HEAD_QUERY = """
@@ -131,11 +154,22 @@ def repo_parts(repo: str) -> tuple[str, str]:
     return pieces[0], pieces[1]
 
 
+def rest_merge_state(pull: dict[str, Any]) -> tuple[str | None, str | None]:
+    """Normalize REST pull-request mergeability fields to GraphQL enum names."""
+    mergeable: str | None = None
+    if "mergeable" in pull:
+        raw = pull.get("mergeable")
+        mergeable = "UNKNOWN" if raw is None else ("MERGEABLE" if raw else "CONFLICTING")
+    raw_status = pull.get("mergeable_state")
+    merge_state = str(raw_status).upper() if isinstance(raw_status, str) and raw_status else None
+    return mergeable, merge_state
+
+
 def pr_snapshot(
     gh: Gh, repo: str, number: int, rest_page_size: int = 100, expected: ExpectedHead | None = None,
     listing: dict[str, Any] | None = None, names: frozenset[str] | set[str] = frozenset(),
 ) -> dict[str, Any]:
-    """The pull request's head, state and checks.
+    """The pull request's head, state, mergeability and checks.
 
     With EXPECTED, the head is recorded as soon as GitHub reports it, and the
     checks of any other head are neither read nor judged.
@@ -165,7 +199,12 @@ def pr_snapshot(
             pull.get("commits", {}).get("nodes", [{}])[0].get("commit", {}).get("statusCheckRollup"),
         )
         checks = attribute_actions_checks(gh, repo, pull.get("headRefOid"), checks, names, rest_page_size, listing)
-        return {"head": pull.get("headRefOid"), "state": pull.get("state"), "merged": bool(pull.get("merged")), "mergedAt": pull.get("mergedAt"), "mergeCommit": (pull.get("mergeCommit") or {}).get("oid"), "checks": checks}
+        snapshot = {"head": pull.get("headRefOid"), "state": pull.get("state"), "merged": bool(pull.get("merged")), "mergedAt": pull.get("mergedAt"), "mergeCommit": (pull.get("mergeCommit") or {}).get("oid"), "checks": checks}
+        if pull.get("mergeable") is not None:
+            snapshot["mergeable"] = pull["mergeable"]
+        if pull.get("mergeStateStatus") is not None:
+            snapshot["mergeStateStatus"] = pull["mergeStateStatus"]
+        return snapshot
     except RateLimited:
         gh.metrics.rate_limit_fallbacks += 1
         pull = gh.rest(f"repos/{repo}/pulls/{number}")
@@ -182,7 +221,13 @@ def pr_snapshot(
         # its test merge commit; GraphQL reports MERGED and no merge commit.
         merged = bool(pull.get("merged"))
         state = "MERGED" if merged else str(pull.get("state") or "").upper() or None
-        return {"head": pull["head"]["sha"], "state": state, "merged": merged, "mergedAt": pull.get("merged_at"), "mergeCommit": pull.get("merge_commit_sha") if merged else None, "checks": checks}
+        mergeable, merge_state = rest_merge_state(pull)
+        snapshot = {"head": pull["head"]["sha"], "state": state, "merged": merged, "mergedAt": pull.get("merged_at"), "mergeCommit": pull.get("merge_commit_sha") if merged else None, "checks": checks}
+        if mergeable is not None:
+            snapshot["mergeable"] = mergeable
+        if merge_state is not None:
+            snapshot["mergeStateStatus"] = merge_state
+        return snapshot
 
 
 def rollup_checks(gh: Gh, repo: str, oid: Any, rollup: Any) -> list[dict[str, Any]]:
@@ -251,8 +296,71 @@ def rollup_checks(gh: Gh, repo: str, oid: Any, rollup: Any) -> list[dict[str, An
     return sorted(checks, key=lambda item: str(item["name"]))
 
 
+def actions_suites(gh: Gh, repo: str, sha: str, rest_page_size: int) -> dict[int, int | None]:
+    """The commit's GitHub Actions check suites in REPO, each with its workflow run's id, or None where GitHub names none.
+
+    While GraphQL is rate limited, REST names the suites but not their runs.
+    A commit GitHub does not know has none.
+    """
+    owner, name = repo_parts(repo)
+    try:
+        suites: dict[int, int | None] = {}
+        after, cursors, total, seen = None, set(), None, set()
+        for _ in range(SUITE_PAGE_LIMIT):
+            data = gh.graphql(COMMIT_SUITES_QUERY, {"owner": owner, "name": name, "oid": sha, "after": after})
+            commit = (data.get("repository") or {}).get("object")
+            if commit is None:
+                return {}
+            page = commit.get("checkSuites") if isinstance(commit, dict) else None
+            # A page that is missing or changes its count is a read to retry, never the end of the list.
+            if (not isinstance(commit, dict) or commit.get("__typename") != "Commit" or commit.get("oid") != sha
+                    or not isinstance(page, dict) or not isinstance(page.get("nodes"), list)
+                    or type(page.get("totalCount")) is not int):
+                raise TransientError(f"commit {sha}'s check suites page after {after!r} is incomplete")
+            if total is not None and page["totalCount"] != total:
+                raise TransientError(f"commit {sha}'s check suite count changed while it was read")
+            total = page["totalCount"]
+            for node in page["nodes"]:
+                if not isinstance(node, dict) or type(node.get("databaseId")) is not int:
+                    raise TransientError(f"commit {sha} has a check suite without an id")
+                if node["databaseId"] in seen:
+                    raise TransientError(f"commit {sha}'s check suites list suite {node['databaseId']} twice")
+                seen.add(node["databaseId"])
+                # A fork's suites can sit on the same commit; only this repository's runs are its census.
+                if str((node.get("repository") or {}).get("nameWithOwner") or "").lower() != repo.lower():
+                    continue
+                run = (node.get("workflowRun") or {}).get("databaseId")
+                suites[node["databaseId"]] = run if type(run) is int else None
+            info = page.get("pageInfo") or {}
+            if not info.get("hasNextPage"):
+                if len(seen) != total:
+                    raise TransientError(f"commit {sha}'s check suites listed {len(seen)} of {total}")
+                return suites
+            after = info.get("endCursor")
+            if not after or after in cursors:
+                raise TransientError(f"commit {sha}'s check suites have another page but no new cursor")
+            cursors.add(after)
+        raise WaitError(f"commit {sha} has more than {SUITE_PAGE_LIMIT * 100} GitHub Actions check suites")
+    except RateLimited:
+        gh.metrics.rate_limit_fallbacks += 1
+        items = rest_census(
+            gh.rest_pages(f"repos/{repo}/commits/{sha}/check-suites?app_id={ACTIONS_APP_ID}&per_page={rest_page_size}"),
+            "check_suites", "check suite",
+        )
+        return {item["id"]: None for item in items}
+
+
 def head_runs(gh: Gh, repo: str, sha: str, rest_page_size: int, listing: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-    """Every workflow run for the exact commit, read once per observation when LISTING is shared."""
+    """Every workflow run for the exact commit, read once per observation when LISTING is shared.
+
+    GitHub's run listing filtered by head_sha has left out a commit's runs
+    for an hour after they finished, while the commit's check suites named
+    them. So the listing is checked against the commit's GitHub Actions check
+    suites, one for each run, and a run it leaves out is read by its id.
+    LISTING then keeps, under `lag:<sha>`, the suites the listing left out
+    (`suites`), the runs read by id (`readById`) and the suites whose run
+    GitHub does not name yet (`unread`).
+    """
     if listing is not None and sha in listing:
         return listing[sha]
     runs = rest_census(
@@ -260,6 +368,22 @@ def head_runs(gh: Gh, repo: str, sha: str, rest_page_size: int, listing: dict[st
         "workflow_runs",
         "workflow run",
     )
+    listed = {run.get("check_suite_id") for run in runs}
+    missing = {suite: run for suite, run in actions_suites(gh, repo, sha, rest_page_size).items() if suite not in listed}
+    if missing:
+        read = []
+        for run_id in sorted({run for run in missing.values() if run is not None}):
+            run = gh.rest(f"repos/{repo}/actions/runs/{run_id}")
+            if not isinstance(run, dict) or run.get("id") != run_id:
+                raise TransientError(f"workflow run {run_id} could not be read by its id")
+            read.append(run)
+        runs = sorted(runs + read, key=lambda item: item["id"])
+        if listing is not None:
+            listing[f"lag:{sha}"] = {
+                "suites": sorted(missing),
+                "readById": [run["id"] for run in read],
+                "unread": sorted(suite for suite, run in missing.items() if run is None),
+            }
     if listing is not None:
         listing[sha] = runs
     return runs
@@ -272,8 +396,8 @@ def attribute_actions_checks(
     """Give a named GitHub Actions check GraphQL did not tie to its workflow run that run's workflow and event.
 
     The commit's run listing names each suite's run, so an unbound run's check
-    is left out here too. Only checks in NAMES decide, so only they are looked
-    up: another app's or workflow's check never holds a wait.
+    is left out here too. Only Actions checks in NAMES are looked up: the
+    census judges the other Actions checks through their jobs.
     """
     unknown = [
         check for check in checks
@@ -423,6 +547,39 @@ def failed_checks(expected: set[str], observed: dict[str, list[dict[str, Any]]])
     )
 
 
+def pr_merge_block(observation: dict[str, Any]) -> tuple[str, str] | None:
+    """Whether an open pull request's merge state prevents treating checks as green.
+
+    GitHub does not create `pull_request` workflow runs for a conflicting head,
+    so a passing non-PR run must never look like green PR CI. Merged or closed
+    pull requests are skipped because their mergeability is stale or meaningless.
+    """
+    state = str(observation.get("state") or "").upper()
+    if state in {"MERGED", "CLOSED"} or observation.get("merged"):
+        return None
+    mergeable = str(observation.get("mergeable") or "").upper()
+    merge_state = str(observation.get("mergeStateStatus") or "").upper()
+    if mergeable == "CONFLICTING" or merge_state == "DIRTY":
+        details: list[str] = []
+        if mergeable == "CONFLICTING":
+            details.append(f"mergeable={mergeable}")
+        if merge_state == "DIRTY":
+            details.append(f"mergeStateStatus={merge_state}")
+        return (
+            "changed",
+            f"pull request has a merge conflict ({', '.join(details)}); "
+            "GitHub does not run pull_request workflows on a conflicting head",
+        )
+    if mergeable == "UNKNOWN" or merge_state == "UNKNOWN":
+        return (
+            "waiting",
+            "GitHub has not computed the pull request's mergeability; "
+            "a workflow_dispatch run does not clear it — if it stays unknown, "
+            "close and reopen the pull request so GitHub recomputes mergeability and starts pull_request workflows",
+        )
+    return None
+
+
 def classify_pr(
     kind: str,
     expected_head: str,
@@ -434,7 +591,9 @@ def classify_pr(
         return head
     if kind == "pr-merged":
         if observation.get("merged"):
-            return "satisfied", "pull request merged"
+            merge_commit = observation.get("mergeCommit")
+            note = f" (mergeCommit {merge_commit})" if merge_commit else ""
+            return "satisfied", f"pull request merged{note}"
         if observation.get("state") == "CLOSED":
             return "changed", "pull request was closed without merging"
         return "waiting", "pull request remains open"
@@ -443,26 +602,43 @@ def classify_pr(
     if failed:
         # One failed check decides the result; the others need not finish.
         return "changed", f"a check reached a non-success terminal result: {', '.join(failed)}"
+    merge = pr_merge_block(observation)
+    if merge and merge[0] == "changed":
+        return merge
     missing = expected_checks - set(observed)
     if missing:
         return "waiting", f"expected checks have not appeared: {', '.join(sorted(missing))}"
-    if not expected_checks or not all(
-        check_is_terminal(check) for name in expected_checks for check in observed[name]
-    ):
+    if not expected_checks:
         return "waiting", "checks are not terminal"
-    return "satisfied", "all expected checks are terminal-success"
-
-
-HEAD_QUERY = """
-query($owner:String!,$name:String!,$number:Int!){
-  repository(owner:$owner,name:$name){pullRequest(number:$number){headRefOid}}
-}
-"""
+    pending = sorted(
+        name for name in expected_checks
+        if not all(check_is_terminal(check) for check in observed[name])
+    )
+    if pending:
+        return "waiting", f"checks are not terminal: {', '.join(pending)}"
+    if merge is not None:
+        return merge
+    dispatched = sorted(
+        name for name in expected_checks
+        if "state" in observation and any(check.get("event") == "workflow_dispatch" for check in observed[name])
+    )
+    note = f"; {', '.join(dispatched)} came from workflow_dispatch: {DISPATCH_NOTE}" if dispatched else ""
+    return "satisfied", f"all expected checks are terminal-success{note}"
 
 
 # GitHub Actions run and job conclusions that pass, matching
 # PASSING_CHECK_CONCLUSIONS. Every other terminal conclusion is a failure.
 PASSING_WORKFLOW_CONCLUSIONS = {"success", "neutral", "skipped"}
+
+# GitHub does not evaluate a workflow_dispatch run's checks for a pull
+# request's required status checks, so a passing dispatched check can leave a
+# required context expected on the head.
+DISPATCH_NOTE = (
+    "workflow_dispatch checks are not evaluated by GitHub for a pull request's required status checks, so confirm "
+    "that every required context has a passed check from a run of another event, and once the pull request is ready "
+    "for review that mergeStateStatus is not BLOCKED by a required check "
+    "(`gh pr view <number> --json statusCheckRollup,mergeStateStatus`), before calling it ready"
+)
 
 
 # How long a pull request's head may go with no workflow run at all, not even a
@@ -480,10 +656,11 @@ query($owner:String!,$name:String!,$number:Int!){
 """
 
 
-# After a wait reported `stalled`, the person or agent dispatches workflows
-# and waits again; GitHub creates a dispatched run a few seconds later. The
-# resumed wait gives the head this long without a run before it reports
-# `stalled` again, so the documented recovery does not loop at once.
+# After a wait reported `stalled`, the person or agent closes and reopens the
+# pull request and waits again; GitHub creates the reopened pull request's runs
+# a few seconds later. The resumed wait gives the head this long without a run
+# before it reports `stalled` again, so the documented recovery does not loop
+# at once.
 RESUMED_GRACE = 120
 
 
@@ -603,7 +780,7 @@ def read_repo_file(gh: Gh, repo: str, path: str, ref: str | None = None) -> str 
     """
     try:
         content = gh.rest(f"repos/{repo}/contents/{quote(path)}" + (f"?ref={ref}" if ref else ""))
-    except (RateLimited, TransientError):
+    except (RateLimited, TransientError, _DeadlineReached):
         raise
     except WaitError as error:
         if "404" in str(error) or "not found" in str(error).lower():
@@ -829,19 +1006,6 @@ def unbound_restart_pending(run: dict[str, Any]) -> bool:
     )
 
 
-def pr_head(gh: Gh, repo: str, number: int) -> Any:
-    owner, name = repo_parts(repo)
-    try:
-        data = gh.graphql(HEAD_QUERY, {"owner": owner, "name": name, "number": number})
-        pull = (data.get("repository") or {}).get("pullRequest")
-        if not isinstance(pull, dict):
-            raise WaitError(f"pull request {repo}#{number} was not found")
-        return pull.get("headRefOid")
-    except RateLimited:
-        gh.metrics.rate_limit_fallbacks += 1
-        return (gh.rest(f"repos/{repo}/pulls/{number}").get("head") or {}).get("sha")
-
-
 def rest_census(pages: list[Any], field: str, label: str) -> list[dict[str, Any]]:
     """Join REST pages; never convert partial or racing data to absence."""
     items: list[dict[str, Any]] = []
@@ -885,20 +1049,32 @@ def workflow_census(
     if number is None:
         snapshot = commit_snapshot(gh, repo, head, checks, rest_page_size, listing, names)
     else:
-        snapshot = pr_snapshot(gh, repo, number, rest_page_size, expected, listing, names) if checks else {"head": pr_head(gh, repo, number)}
+        snapshot = pr_snapshot(gh, repo, number, rest_page_size, expected, listing, names)
     observed = snapshot.get("head")
     if not isinstance(observed, str) or not observed:
         raise WaitError(f"pull request {repo}#{number} has no verified head" if number is not None else f"commit {head} has no verified head")
     if expected:
         expected.note(observed)
     observation: dict[str, Any] = {"head": observed}
+    for key in ("state", "mergeable", "mergeStateStatus"):
+        if snapshot.get(key) is not None:
+            observation[key] = snapshot[key]
     if checks:
-        observation["checks"] = snapshot["checks"]
+        # The jobs below stand for the Actions check runs, so only the named
+        # ones are kept, with every commit status and other app's check run.
+        observation["checks"] = [
+            check for check in snapshot["checks"]
+            if check.get("name") in names or not is_actions_check(check)
+        ]
     if observed != head:
         return observation
     runs = head_runs(gh, repo, head, rest_page_size, listing)
+    lag = listing.get(f"lag:{head}")
+    if lag:
+        observation["listingLag"] = lag
     if number is not None and silent is not None:
-        note_silence(gh, repo, number, head, not runs, silent, observation)
+        # A check suite whose run GitHub does not name yet is a run all the same.
+        note_silence(gh, repo, number, head, not runs and not (lag or {}).get("unread"), silent, observation)
     observation["runs"] = []
     observation["unboundRuns"] = []
     for run in runs:
@@ -978,7 +1154,7 @@ def note_silence(
         rest = gh.rest(f"repos/{repo}/pulls/{number}")
         # REST reports an uncomputed mergeability as null.
         head_repo = ((rest.get("head") or {}).get("repo") or {}).get("id")
-        pull = {"mergeable": "UNKNOWN" if rest.get("mergeable") is None else ("MERGEABLE" if rest.get("mergeable") else "CONFLICTING"),
+        pull = {"mergeable": rest_merge_state(rest)[0] or "UNKNOWN",
                 "headRefName": (rest.get("head") or {}).get("ref"),
                 "isCrossRepository": head_repo is None or head_repo != ((rest.get("base") or {}).get("repo") or {}).get("id")}
     record: dict[str, Any] = {"mergeable": pull.get("mergeable")}
@@ -1189,18 +1365,20 @@ def cancelled_duplicates(observation: dict[str, Any], older_run: str) -> list[di
     ]
 
 
-def census_digest(observation: dict[str, Any], checks: set[str]) -> str:
+def census_digest(observation: dict[str, Any]) -> str:
     """The digest two observations must share to confirm a stable census.
 
-    It covers the runs and the named CHECKS. Unbound runs are left out: they
-    keep arriving on a default-branch commit, for example one repository
-    dispatch for each preview deployment, and decide nothing about it. So are
-    checks nobody named, which decide nothing either.
+    It covers the runs and the checks the census judges, which are the only
+    checks `workflow_census` keeps. Where the run listing lagged, the runs are
+    the same however they were read, so `listingLag` is left out. Unbound runs
+    are left out too: they keep arriving on a default-branch commit, for
+    example one repository dispatch for each preview deployment, and decide
+    nothing about it.
     """
-    kept = {key: value for key, value in observation.items() if key != "unboundRuns"}
-    if "checks" in kept:
-        kept["checks"] = [check for check in kept["checks"] if check.get("name") in checks]
-    return stable_digest(kept)
+    return stable_digest({
+        key: value for key, value in observation.items()
+        if key not in {"unboundRuns", "listingLag", "state", "mergeable", "mergeStateStatus"}
+    })
 
 
 def deciding_runs(observation: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1227,7 +1405,7 @@ def possible_duplicates(observation: dict[str, Any]) -> set[int]:
     }
 
 
-def workflow_failures(observation: dict[str, Any]) -> list[str]:
+def workflow_failures(observation: dict[str, Any], repo: str | None = None) -> list[str]:
     failures = []
     finishing = possible_duplicates(observation)
     for run in deciding_runs(observation):
@@ -1240,7 +1418,12 @@ def workflow_failures(observation: dict[str, Any]) -> list[str]:
             continue
         conclusion = run.get("conclusion")
         if run.get("status") == "completed" and conclusion and conclusion not in PASSING_WORKFLOW_CONCLUSIONS:
-            failures.append(f"{run.get('name')}: {conclusion}")
+            held = (
+                f" (held for approval, as for a pull request opened or updated with GITHUB_TOKEN or from a fork; approve "
+                f"it with `gh api -X POST repos/{repo or '<owner>/<repo>'}/actions/runs/{run['id']}/approve`)"
+                if conclusion == "action_required" else ""
+            )
+            failures.append(f"{run.get('name')}: {conclusion}{held}")
         for job in run.get("jobs", []):
             conclusion = job.get("conclusion")
             terminal = job.get("status") == "completed" or job.get("completedAt") is not None
@@ -1257,16 +1440,18 @@ def stalled_reason(stalled: dict[str, Any], repo: str) -> str:
         f"GitHub has started no workflow run for the head since {stalled['since']} and has not computed the "
         "pull request's mergeability, so it has not sent the pull_request event its workflows start from"
     )
+    reason += (
+        f"; close and reopen the pull request (`gh pr close <number> --repo {repo}`, then `gh pr reopen <number> "
+        f"--repo {repo}`), which sends that event, and wait again on the same head"
+    )
     if dispatch.get("fork"):
         reason += "; the head's branch is in a fork, where this repository cannot start a workflow by hand"
     elif dispatch["candidates"]:
         reason += (
             f"; the workflows that run for pull requests and take workflow_dispatch are {', '.join(dispatch['candidates'])}: "
-            f"start the ones that give the pull request its checks with `gh workflow run FILE --repo {repo} --ref "
-            f"{dispatch['branch']}` once you have read what their workflow_dispatch does, since a dispatch can do more "
-            "than a pull request run, such as deploying, and that their jobs run rather than skip outside pull_request "
-            "events; then wait again on the same head, whose census counts those runs, and treat a dispatched run whose "
-            "jobs all skipped as no evidence"
+            f"`gh workflow run FILE --repo {repo} --ref {dispatch['branch']}` gives an early signal only, since GitHub does "
+            "not evaluate a dispatched run's checks for a pull request's required status checks, and a dispatch can do "
+            "more than a pull request run, such as deploying; a dispatched run whose jobs all skipped is no evidence"
         )
     else:
         reason += "; none of the workflows that run for pull requests takes workflow_dispatch, so none can be started by hand"
@@ -1277,12 +1462,25 @@ def stalled_reason(stalled: dict[str, Any], repo: str) -> str:
     return reason
 
 
+def is_actions_check(check: dict[str, Any]) -> bool:
+    """Whether a GitHub Actions workflow run produced CHECK.
+
+    An Actions check run's source starts with the app slug `github-actions`;
+    one whose app the token cannot see still names its run's event.
+    """
+    return str(check.get("source") or "").split("/")[0] == "github-actions" or check.get("event") is not None
+
+
 class WorkflowCensusGate:
     """Classify a workflow census; success needs two identical observations.
 
     A job added by a later matrix or `needs` stage keeps its run in progress,
     and a run triggered after another run finishes appears only later, so one
     all-success snapshot cannot establish the complete census.
+
+    The run census sees only GitHub Actions, so every commit status and other
+    app's check run on the head, such as a Vercel deployment's, is judged as if
+    it were named.
     """
 
     def __init__(self, head: str, checks: set[str], confirm: bool, repo: str, silent: SilentHead | None = None) -> None:
@@ -1293,14 +1491,18 @@ class WorkflowCensusGate:
         self.confirm = confirm
         self.previous: str | None = None
 
+    def judged(self, observation: dict[str, Any]) -> set[str]:
+        """The check names OBSERVATION is judged by: the named ones and every check `workflow_census` kept."""
+        return self.checks | {str(check.get("name")) for check in observation.get("checks", [])}
+
     def failures(self, observation: dict[str, Any]) -> list[str]:
-        failures = workflow_failures(observation)
+        failures = workflow_failures(observation, self.repo)
         observed = checks_by_name(self.fresh(observation))
         failures += [
             f"check {name}: " + ", ".join(sorted({
                 str(check.get("conclusion")).lower() for check in observed[name] if check_failed(check)
             }))
-            for name in failed_checks(self.checks, observed)
+            for name in failed_checks(self.judged(observation), observed)
         ]
         return failures
 
@@ -1372,6 +1574,19 @@ class WorkflowCensusGate:
         if failures:
             self.previous = None
             return "changed", "a workflow run, job or check reached a non-success terminal result: " + "; ".join(failures)
+        merge = pr_merge_block(observation)
+        if merge and merge[0] == "changed":
+            self.previous = None
+            return merge
+        lag = observation.get("listingLag") or {}
+        if lag.get("unread"):
+            # A run GitHub does not name may still be going and could share a
+            # rerun's concurrency group, so it holds recovery as well as success.
+            self.previous = None
+            return "waiting", (
+                f"GitHub's run listing for the head leaves out the workflow runs of its GitHub Actions check suites "
+                f"{', '.join(map(str, lag['unread']))}, and GitHub does not name those runs yet"
+            )
         runs = deciding_runs(observation)
         # Superseded and unbound runs count too: a rerun could cancel any
         # active run that shares its concurrency group.
@@ -1400,7 +1615,7 @@ class WorkflowCensusGate:
             if not self.confirm:
                 self.previous = None
                 return "waiting", f"{reason}, once wait confirms the census is stable"
-            digest = census_digest(observation, self.checks)
+            digest = census_digest(observation)
             confirmed = digest == self.previous
             self.previous = digest
             if not confirmed:
@@ -1448,17 +1663,23 @@ class WorkflowCensusGate:
                 f"{len(pending_runs)} of {len(runs)} workflow runs and "
                 f"{len(pending_jobs)} of {len(jobs)} jobs are not terminal"
             )
-        elif self.checks:
-            state, check_reason = classify_pr("checks-terminal", self.head, self.checks, self.fresh(observation))
+        elif self.judged(observation):
+            state, check_reason = classify_pr("checks-terminal", self.head, self.judged(observation), self.fresh(observation))
             if state != "satisfied":
                 reason = check_reason
+        if not reason and merge is not None:
+            reason = merge[1]
         if reason:
             self.previous = None
             return "waiting", reason
-        summary = f"{len(runs)} workflow runs and {len(jobs)} jobs"
+        judged = sorted(self.judged(observation))
+        summary = (
+            f"{len(runs)} workflow runs, {len(jobs)} jobs and the checks {', '.join(judged)}" if judged
+            else f"{len(runs)} workflow runs and {len(jobs)} jobs"
+        )
         if not self.confirm:
             return "waiting", f"all {summary} succeeded in this snapshot; only wait can confirm the census is stable"
-        digest = census_digest(observation, self.checks)
+        digest = census_digest(observation)
         confirmed = digest == self.previous
         self.previous = digest
         if not confirmed:
@@ -1468,7 +1689,13 @@ class WorkflowCensusGate:
             f"; {len(unbound)} runs of events GitHub records on the default branch's latest commit "
             "were not counted (unboundRuns)" if unbound else ""
         )
-        return "satisfied", f"all {summary} on the head succeeded across two identical observations{uncounted}"
+        lagged = (
+            f"; GitHub's run listing for the head left out {len(lag['readById'])} runs, "
+            "read by id from the commit's check suites (listingLag)" if lag.get("readById") else ""
+        )
+        dispatched = [run for run in runs if run.get("event") == "workflow_dispatch"] if self.silent is not None else []
+        early = f"; {len(dispatched)} of them came from workflow_dispatch: {DISPATCH_NOTE}" if dispatched else ""
+        return "satisfied", f"all {summary} on the head succeeded across two identical observations{uncounted}{lagged}{early}"
 
 
 def workflow_snapshot(gh: Gh, repo: str, run_id: int) -> dict[str, Any]:
@@ -1580,12 +1807,13 @@ def parser() -> argparse.ArgumentParser:
         sub.add_argument("--check", action="append", default=[], help="check or status context that must pass; repeat for each")
         sub.add_argument("--all-workflows", action="store_true", help=(
             "every GitHub Actions run and job on the head must pass, except runs GitHub records on the "
-            "default branch's latest commit whatever started them (unboundRuns), such as repository_dispatch"
+            "default branch's latest commit whatever started them (unboundRuns), such as repository_dispatch, "
+            "and so must every commit status and other app's check run on it, such as Vercel's"
         ))
         sub.add_argument("--rest-page-size", type=int, choices=range(1, 101), default=100, metavar="1..100")
         sub.add_argument("--json", action="store_true")
         if command == "wait":
-            sub.add_argument("--deadline", required=True, help="absolute ISO 8601 time with a timezone")
+            sub.add_argument("--deadline", required=True, help=DEADLINE_HELP)
             sub.add_argument("--interval", type=float, default=30.0)
             sub.add_argument("--state", type=Path)
     return result
@@ -1619,12 +1847,13 @@ def main() -> int:
         )
         if args.kind == "wake-at":
             args.interval = positive_interval(args.interval)
-            deadline = parse_time(args.deadline)
+            deadline = parse_deadline(args.deadline)
+            wake_at = timestamp(deadline)
             with StateLock(state_path):
                 output = wait_for_transition(
                     kind=args.kind,
                     identity=identity,
-                    observe=lambda: {"wakeAt": args.deadline},
+                    observe=lambda: {"wakeAt": wake_at},
                     classify=lambda _value: ("waiting", "wake time has not arrived"),
                     state_path=state_path,
                     deadline=deadline,
@@ -1656,7 +1885,7 @@ def main() -> int:
             restarting = RestartedWorkflows(gh, args.repo)
             if args.kind == "checks-terminal" and not pull_request:
                 if args.all_workflows:
-                    observe = lambda: workflow_census(gh, args.repo, None, args.head, bool(args.check), args.rest_page_size, names=set(args.check), restarting=restarting)
+                    observe = lambda: workflow_census(gh, args.repo, None, args.head, True, args.rest_page_size, names=set(args.check), restarting=restarting)
                     gate = WorkflowCensusGate(args.head, set(args.check), args.command == "wait", args.repo)
                     classify = gate
                 else:
@@ -1667,7 +1896,7 @@ def main() -> int:
                 silent_head = SilentHead(tracking=args.command == "wait")
                 if args.all_workflows:
                     observe = lambda: expected_head.annotate(
-                        workflow_census(gh, args.repo, args.pr, args.head, bool(args.check), args.rest_page_size, expected_head, set(args.check), silent_head, restarting)
+                        workflow_census(gh, args.repo, args.pr, args.head, True, args.rest_page_size, expected_head, set(args.check), silent_head, restarting)
                     )
                     gate = WorkflowCensusGate(args.head, set(args.check), args.command == "wait", args.repo, silent_head)
                     classify = gate
@@ -1748,19 +1977,26 @@ def main() -> int:
                             "conclusion": value.get("conclusion") if completed else None,
                         }
                     return {"terminal": classify(value)[0] != "waiting"}
-                deadline = parse_time(args.deadline)
+                deadline = parse_deadline(args.deadline)
                 args.interval = positive_interval(args.interval)
-                with StateLock(state_path):
-                    if pull_request:
-                        expected_head.resume(state_path, args.kind, identity)
-                    if args.kind == "checks-terminal" and not args.all_workflows:
-                        rekey_legacy_checkpoint(state_path, identity, transition_key)
-                    if args.kind == "checks-terminal":
-                        rekey_unbound_checkpoint(state_path, identity, transition_key, lambda: {
-                            run.get("check_suite_id"): run.get("event")
-                            for run in head_runs(gh, args.repo, args.head, args.rest_page_size)
-                        })
-                    output = wait_for_transition(kind=args.kind, identity=identity, observe=observe, classify=classify, state_path=state_path, deadline=deadline, interval=args.interval, metrics=metrics, transition_key=transition_key, pace=gh.pace, not_before=gh.not_before, limits=gh, wake_by=ExpectedHead.due if pull_request else None, keep=({"expectedHead": expected_head, **({"silentHead": silent_head} if args.all_workflows else {})} if pull_request else None))
+                # A checkpoint another wait holds is waited for until this
+                # wait's deadline, rather than refused.
+                try:
+                    with StateLock(state_path, until=deadline):
+                        if pull_request:
+                            expected_head.resume(state_path, args.kind, identity)
+                        if args.kind == "checks-terminal" and not args.all_workflows:
+                            rekey_legacy_checkpoint(state_path, identity, transition_key)
+                        if args.kind == "checks-terminal":
+                            with gh.observation(gh.observation_deadline(deadline)):
+                                rekey_unbound_checkpoint(state_path, identity, transition_key, lambda: {
+                                    run.get("check_suite_id"): run.get("event")
+                                    for run in head_runs(gh, args.repo, args.head, args.rest_page_size)
+                                })
+                        pace_fn, not_before_fn = gh.pacing(args.all_workflows or args.kind == "workflow-terminal")
+                        output = wait_for_transition(kind=args.kind, identity=identity, observe=observe, classify=classify, state_path=state_path, deadline=deadline, interval=args.interval, metrics=metrics, transition_key=transition_key, pace=pace_fn, not_before=not_before_fn, limits=gh, wake_by=ExpectedHead.due if pull_request else None, keep=({"expectedHead": expected_head, **({"silentHead": silent_head} if args.all_workflows else {})} if pull_request else None))
+                except LockHeld as error:
+                    output = held_result(args.kind, identity, metrics, error, state_path)
         emit(output, args.json)
         return 0
     except WaitError as error:

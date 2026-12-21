@@ -5,7 +5,9 @@ unit TextEncoding;
 interface
 
 uses
-  SysUtils;
+  SysUtils,
+
+  StringBuffer;
 
 function TryDecodeUTF8(const ABytes: TBytes; out AText: string;
   out AErrorOffset: Integer): Boolean;
@@ -19,16 +21,20 @@ function UTF8DecodeKeepingNoncharacters(const AText: RawByteString): UnicodeStri
   without copying the tail first. }
 function DecodeUTF8WithReplacement(const ABytes: TBytes;
   const AStart: Integer): string; overload;
-{ The number of UTF-8 bytes AText[AFirst..AStop - 1] encodes to, an unpaired
-  surrogate counting as U+FFFD (3 bytes); a pair is only one when both its
-  halves are inside the range. }
-function UTF8LengthWithReplacement(const AText: string;
-  const AFirst, AStop: Integer): SizeInt;
-{ Writes AText[AFirst..AStop - 1] as UTF-8 at ABytes[AOffset], an unpaired
-  surrogate as U+FFFD, and advances AOffset; ABytes has room for the length
-  UTF8LengthWithReplacement counts for the same range. }
-procedure WriteUTF8WithReplacement(const AText: string;
-  const AFirst, AStop: Integer; const ABytes: TBytes; var AOffset: SizeInt);
+{ The number of UTF-8 bytes the ACount UTF-16 code units at AChars encode to,
+  an unpaired surrogate counting as U+FFFD (3 bytes), as TextEncoder counts
+  them. }
+function UTF8CharsLength(const AChars: PWideChar; const ACount: SizeInt): SizeInt;
+{ Writes the ACount UTF-16 code units at AChars as UTF-8 at ADest, an unpaired
+  surrogate as U+FFFD, and returns the bytes written; ADest has room for the
+  length UTF8CharsLength counts. }
+function WriteUTF8Chars(const AChars: PWideChar; const ACount: SizeInt;
+  const ADest: PByte): SizeInt; overload;
+{ The same, whole characters while they fit in ARoom bytes (WHATWG Encoding's
+  encodeInto): returns the bytes written, and in ARead the code units they
+  encode. }
+function WriteUTF8Chars(const AChars: PWideChar; const ACount: SizeInt;
+  const ADest: PByte; const ARoom: SizeInt; out ARead: SizeInt): SizeInt; overload;
 function TryEncodeUTF8(const AText: string; out ABytes: TBytes;
   out AErrorOffset: Integer): Boolean;
 function TryEncodeUTF8NullTerminated(const AText: string; out ABytes: TBytes;
@@ -37,14 +43,84 @@ function TryEncodeASCIINullTerminated(const AText: string; out ABytes: TBytes;
   out AErrorOffset: Integer): Boolean;
 function EncodeUTF8WithReplacement(const AText: string): TBytes;
 function CodePointToUTF16(const ACodePoint: Cardinal): string;
+{ Appends AByte to ABuffer percent-encoded: '%' and its two hexadecimal
+  digits in upper case. }
+procedure AppendPercentEncodedByte(var ABuffer: TStringBuffer;
+  const AByte: Byte);
+{ Appends the UTF-8 bytes of the scalar value ACodePoint to ABuffer, each one
+  percent-encoded. A surrogate is not a scalar value: the caller decides what
+  it becomes before the call. }
+procedure AppendPercentEncodedUTF8(var ABuffer: TStringBuffer;
+  const ACodePoint: Cardinal);
 
 implementation
 
-uses
-  StringBuffer;
-
 const
   REPLACEMENT_CHARACTER = Char($FFFD);
+  // Typed WideChar table: an untyped string constant indexes as AnsiChar in
+  // delphiunicode mode and routes every digit through fpc_char_to_uchar.
+  UPPER_HEX_DIGITS: array[0..15] of WideChar = (
+    '0', '1', '2', '3', '4', '5', '6', '7',
+    '8', '9', 'A', 'B', 'C', 'D', 'E', 'F'
+  );
+  HIGH_NIBBLE_SHIFT = 4;
+  LOW_NIBBLE_MASK = $0F;
+  UTF8_ONE_BYTE_MAX_CODE_POINT = $7F;
+  UTF8_TWO_BYTE_MAX_CODE_POINT = $7FF;
+  UTF8_THREE_BYTE_MAX_CODE_POINT = $FFFF;
+  UTF8_TWO_BYTE_PREFIX = $C0;
+  UTF8_THREE_BYTE_PREFIX = $E0;
+  UTF8_FOUR_BYTE_PREFIX = $F0;
+  UTF8_CONTINUATION_PREFIX = $80;
+  UTF8_CONTINUATION_PAYLOAD_MASK = $3F;
+  UTF8_SIX_BIT_SHIFT = 6;
+  UTF8_TWELVE_BIT_SHIFT = 12;
+  UTF8_EIGHTEEN_BIT_SHIFT = 18;
+
+procedure AppendPercentEncodedByte(var ABuffer: TStringBuffer;
+  const AByte: Byte);
+begin
+  ABuffer.AppendChar('%');
+  ABuffer.AppendChar(UPPER_HEX_DIGITS[AByte shr HIGH_NIBBLE_SHIFT]);
+  ABuffer.AppendChar(UPPER_HEX_DIGITS[AByte and LOW_NIBBLE_MASK]);
+end;
+
+procedure AppendPercentEncodedUTF8(var ABuffer: TStringBuffer;
+  const ACodePoint: Cardinal);
+begin
+  if ACodePoint <= UTF8_ONE_BYTE_MAX_CODE_POINT then
+    AppendPercentEncodedByte(ABuffer, Byte(ACodePoint))
+  else if ACodePoint <= UTF8_TWO_BYTE_MAX_CODE_POINT then
+  begin
+    AppendPercentEncodedByte(ABuffer,
+      UTF8_TWO_BYTE_PREFIX or Byte(ACodePoint shr UTF8_SIX_BIT_SHIFT));
+    AppendPercentEncodedByte(ABuffer, UTF8_CONTINUATION_PREFIX or
+      Byte(ACodePoint and UTF8_CONTINUATION_PAYLOAD_MASK));
+  end
+  else if ACodePoint <= UTF8_THREE_BYTE_MAX_CODE_POINT then
+  begin
+    AppendPercentEncodedByte(ABuffer,
+      UTF8_THREE_BYTE_PREFIX or Byte(ACodePoint shr UTF8_TWELVE_BIT_SHIFT));
+    AppendPercentEncodedByte(ABuffer, UTF8_CONTINUATION_PREFIX or
+      Byte((ACodePoint shr UTF8_SIX_BIT_SHIFT) and
+        UTF8_CONTINUATION_PAYLOAD_MASK));
+    AppendPercentEncodedByte(ABuffer, UTF8_CONTINUATION_PREFIX or
+      Byte(ACodePoint and UTF8_CONTINUATION_PAYLOAD_MASK));
+  end
+  else
+  begin
+    AppendPercentEncodedByte(ABuffer,
+      UTF8_FOUR_BYTE_PREFIX or Byte(ACodePoint shr UTF8_EIGHTEEN_BIT_SHIFT));
+    AppendPercentEncodedByte(ABuffer, UTF8_CONTINUATION_PREFIX or
+      Byte((ACodePoint shr UTF8_TWELVE_BIT_SHIFT) and
+        UTF8_CONTINUATION_PAYLOAD_MASK));
+    AppendPercentEncodedByte(ABuffer, UTF8_CONTINUATION_PREFIX or
+      Byte((ACodePoint shr UTF8_SIX_BIT_SHIFT) and
+        UTF8_CONTINUATION_PAYLOAD_MASK));
+    AppendPercentEncodedByte(ABuffer, UTF8_CONTINUATION_PREFIX or
+      Byte(ACodePoint and UTF8_CONTINUATION_PAYLOAD_MASK));
+  end;
+end;
 
 function CodePointToUTF16(const ACodePoint: Cardinal): string;
 var
@@ -268,16 +344,120 @@ begin
     IsLowSurrogate(AText[AIndex + 1]);
 end;
 
+function UTF8CharsLength(const AChars: PWideChar; const ACount: SizeInt): SizeInt;
+var
+  CodeUnit: Cardinal;
+  Index: SizeInt;
+begin
+  Result := 0;
+  Index := 0;
+  while Index < ACount do
+  begin
+    CodeUnit := Ord(AChars[Index]);
+    if CodeUnit <= $7F then
+      Inc(Result)
+    else if CodeUnit <= $7FF then
+      Inc(Result, 2)
+    else if IsHighSurrogate(AChars[Index]) and (Index + 1 < ACount) and
+      IsLowSurrogate(AChars[Index + 1]) then
+    begin
+      Inc(Result, 4);
+      Inc(Index);
+    end
+    else
+      Inc(Result, 3);
+    Inc(Index);
+  end;
+end;
+
+function WriteUTF8Chars(const AChars: PWideChar; const ACount: SizeInt;
+  const ADest: PByte; const ARoom: SizeInt; out ARead: SizeInt): SizeInt;
+var
+  CodePoint: Cardinal;
+  Index, Output, Units, Size: SizeInt;
+begin
+  Output := 0;
+  Index := 0;
+  while Index < ACount do
+  begin
+    CodePoint := Ord(AChars[Index]);
+    Units := 1;
+    if IsHighSurrogate(Char(CodePoint)) and (Index + 1 < ACount) and
+      IsLowSurrogate(AChars[Index + 1]) then
+    begin
+      CodePoint := $10000 + ((CodePoint - $D800) shl 10) +
+        Cardinal(Ord(AChars[Index + 1]) - $DC00);
+      Units := 2;
+    end
+    else if (CodePoint >= $D800) and (CodePoint <= $DFFF) then
+      CodePoint := $FFFD;
+    if CodePoint <= $7F then
+      Size := 1
+    else if CodePoint <= $7FF then
+      Size := 2
+    else if CodePoint <= $FFFF then
+      Size := 3
+    else
+      Size := 4;
+    if Output + Size > ARoom then
+      Break;
+    Inc(Index, Units);
+    if CodePoint <= $7F then
+    begin
+      ADest[Output] := Byte(CodePoint);
+      Inc(Output);
+    end
+    else if CodePoint <= $7FF then
+    begin
+      ADest[Output] := $C0 or Byte(CodePoint shr 6);
+      ADest[Output + 1] := $80 or Byte(CodePoint and $3F);
+      Inc(Output, 2);
+    end
+    else if CodePoint <= $FFFF then
+    begin
+      ADest[Output] := $E0 or Byte(CodePoint shr 12);
+      ADest[Output + 1] := $80 or Byte((CodePoint shr 6) and $3F);
+      ADest[Output + 2] := $80 or Byte(CodePoint and $3F);
+      Inc(Output, 3);
+    end
+    else
+    begin
+      ADest[Output] := $F0 or Byte(CodePoint shr 18);
+      ADest[Output + 1] := $80 or Byte((CodePoint shr 12) and $3F);
+      ADest[Output + 2] := $80 or Byte((CodePoint shr 6) and $3F);
+      ADest[Output + 3] := $80 or Byte(CodePoint and $3F);
+      Inc(Output, 4);
+    end;
+  end;
+  ARead := Index;
+  Result := Output;
+end;
+
+function WriteUTF8Chars(const AChars: PWideChar; const ACount: SizeInt;
+  const ADest: PByte): SizeInt;
+var
+  Read: SizeInt;
+begin
+  Result := WriteUTF8Chars(AChars, ACount, ADest, High(SizeInt), Read);
+end;
+
 { The number of UTF-8 bytes AText[AFirst..ALast] encodes to, and in AStop the
   index where encoding stops: ALast + 1, or the first unpaired surrogate when
-  AReplaceInvalid is False. A surrogate pair takes 4 bytes; an unpaired
-  surrogate is replaced by U+FFFD, 3 bytes. }
+  AReplaceInvalid is False. A surrogate pair takes 4 bytes; with
+  AReplaceInvalid an unpaired surrogate counts as U+FFFD, 3 bytes
+  (UTF8CharsLength). The loop below is the strict count only. }
 function UTF8RangeLength(const AText: string; const AFirst, ALast: Integer;
   const AReplaceInvalid: Boolean; out AStop: Integer): SizeInt;
 var
   CodeUnit: Cardinal;
   Index: Integer;
 begin
+  if AReplaceInvalid then
+  begin
+    AStop := ALast + 1;
+    if ALast < AFirst then Exit(0);
+    Exit(UTF8CharsLength(PWideChar(AText) + AFirst - 1, ALast - AFirst + 1));
+  end;
   Result := 0;
   Index := AFirst;
   while Index <= ALast do
@@ -292,8 +472,7 @@ begin
       Inc(Result, 4);
       Inc(Index);
     end
-    else if (CodeUnit >= $D800) and (CodeUnit <= $DFFF) and
-      not AReplaceInvalid then
+    else if (CodeUnit >= $D800) and (CodeUnit <= $DFFF) then
       Break
     else
       Inc(Result, 3);
@@ -308,76 +487,13 @@ begin
   Result := UTF8RangeLength(AText, 1, Length(AText), AReplaceInvalid, AStop);
 end;
 
-function UTF8LengthWithReplacement(const AText: string;
-  const AFirst, AStop: Integer): SizeInt;
-var
-  Stop: Integer;
-begin
-  Result := UTF8RangeLength(AText, AFirst, AStop - 1, True, Stop);
-end;
-
-procedure WriteUTF8WithReplacement(const AText: string;
-  const AFirst, AStop: Integer; const ABytes: TBytes; var AOffset: SizeInt);
-var
-  CodePoint: Cardinal;
-  Index: Integer;
-  Output: SizeInt;
-begin
-  Output := AOffset;
-  Index := AFirst;
-  while Index < AStop do
-  begin
-    CodePoint := Ord(AText[Index]);
-    if CodePoint <= $7F then
-    begin
-      ABytes[Output] := Byte(CodePoint);
-      Inc(Output);
-      Inc(Index);
-      Continue;
-    end;
-    if IsPairBefore(AText, Index, AStop) then
-    begin
-      CodePoint := $10000 + ((CodePoint - $D800) shl 10) +
-        Cardinal(Ord(AText[Index + 1]) - $DC00);
-      Inc(Index);
-    end
-    else if (CodePoint >= $D800) and (CodePoint <= $DFFF) then
-      CodePoint := $FFFD;
-    Inc(Index);
-    if CodePoint <= $7FF then
-    begin
-      ABytes[Output] := $C0 or Byte(CodePoint shr 6);
-      ABytes[Output + 1] := $80 or Byte(CodePoint and $3F);
-      Inc(Output, 2);
-    end
-    else if CodePoint <= $FFFF then
-    begin
-      ABytes[Output] := $E0 or Byte(CodePoint shr 12);
-      ABytes[Output + 1] := $80 or Byte((CodePoint shr 6) and $3F);
-      ABytes[Output + 2] := $80 or Byte(CodePoint and $3F);
-      Inc(Output, 3);
-    end
-    else
-    begin
-      ABytes[Output] := $F0 or Byte(CodePoint shr 18);
-      ABytes[Output + 1] := $80 or Byte((CodePoint shr 12) and $3F);
-      ABytes[Output + 2] := $80 or Byte((CodePoint shr 6) and $3F);
-      ABytes[Output + 3] := $80 or Byte(CodePoint and $3F);
-      Inc(Output, 4);
-    end;
-  end;
-  AOffset := Output;
-end;
-
 { Writes AText[1..AStop - 1] as UTF-8 into ABytes, which holds exactly the
   length UTF8EncodedLength counted for that range. }
 procedure WriteUTF8(const AText: string; const AStop: Integer;
   const ABytes: TBytes);
-var
-  Offset: SizeInt;
 begin
-  Offset := 0;
-  WriteUTF8WithReplacement(AText, 1, AStop, ABytes, Offset);
+  if AStop > 1 then
+    WriteUTF8Chars(PWideChar(AText), AStop - 1, @ABytes[0]);
 end;
 
 { Counts the output first and allocates it once. Growing the array per code

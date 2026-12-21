@@ -27,6 +27,11 @@ procedure InitAtomics;
 type
   THostLoopYield = function: Boolean;
 function RunHostLoop(ShouldYield: THostLoopYield = nil): Boolean;
+var
+  { the microtask checkpoint after each turn of RunHostLoop: RunMicrotasks, or the host's own, which also runs the
+    tasks the checkpoint queues for the global object's promise rejection events (Goccia.HostAPI Checkpoint,
+    ADR 0282); set once, before any engine thread starts }
+  HostCheckpoint: function: Boolean = nil;
 { one turn of that loop without blocking (a host timer tick): settles the async waits other threads notified
   and those whose timeouts passed; their reactions run as jobs }
 procedure PumpAsyncWaits;
@@ -47,7 +52,8 @@ threadvar
 implementation
 
 uses
-  Goccia.Builtins2, Goccia.Promise, Goccia.ThreadCleanupRegistry;
+  Goccia.Builtins2, Goccia.Promise, Goccia.ThreadCleanupRegistry,
+  Goccia.ThreadState;
 
 threadvar
   SharedBufferProto: TValue;
@@ -136,9 +142,11 @@ begin
     CreateSharedByteDataBlock }
   if not ProtoFromNewTarget(SharedBufferProto, P) then Exit(False);
   PushRoot(P);
+  RootShapeFor(SharedBufferProto);
+  RootShapeFor(RootAt(TempTop - 1));
   { the block counts against Goccia.gc.maxBytes, as an ArrayBuffer's bytes do }
   if MaxLen >= 0 then M := MkNumber(MaxLen) else M := MkNumber(Len);
-  if not HeapReserve(Trunc(NumOf(M))) then
+  if not HeapReserve(Trunc(NumOf(M)) + 1 + ObjectCellBytes, Trunc(NumOf(M))) then
   begin
     PopRoots(1);
     Exit(ThrowMemoryLimit('SharedArrayBuffer allocation of ' + IntToStr(Trunc(NumOf(M))) +
@@ -260,8 +268,10 @@ begin
   Result := True;
 end;
 
-{ 25.4.3.2 ValidateAtomicAccess: the element's byte address }
-function ValidateAccess(O: PObj; Idx: TValue; var P: PByte; var ByteIdx: Int64): Boolean;
+{ 25.4.3.2 ValidateAtomicAccess: the element's byte index in the buffer; O is var so the caller gets the pointer
+  reloaded after ToIndexV (which may run script code and collect). It returns no address: a caller computes the
+  element's address after its last conversion }
+function ValidateAccess(var O: PObj; Idx: TValue; var ByteIdx: Int64): Boolean;
 var I, Len: Int64;
 begin
   { 25.4.3.2 ValidateAtomicAccess: the length is the record's, taken before ToIndex (which may resize or detach) }
@@ -272,7 +282,6 @@ begin
   PopRoots(1);
   if I >= Len then Exit(ThrowError('RangeError', 'Atomics access index out of range'));
   ByteIdx := Int64(O^.Pad) + I * TAElemSize[TAKind(O)];
-  P := TAData(O) + I * TAElemSize[TAKind(O)];
   Result := True;
 end;
 
@@ -362,7 +371,7 @@ function DoRMW(Args: TArgs; Argc: Integer; Op: TAtomicOp; var Res: TValue): Bool
 var O: PObj; P: PByte; ByteIdx: Int64; Old, Bits: QWord; V: TValue;
 begin
   if not ValidateIntTA(Arg(Args, Argc, 1), False, O, True) then Exit(False);
-  if not ValidateAccess(O, Arg(Args, Argc, 2), P, ByteIdx) then Exit(False);
+  if not ValidateAccess(O, Arg(Args, Argc, 2), ByteIdx) then Exit(False);
   if not OperandBits(O, Arg(Args, Argc, 3), Bits, V) then Exit(False);
   O := ObjOf(Args[1]);   { a conversion may have run user code and collected garbage }
   if not Revalidate(O, ByteIdx) then Exit(False);
@@ -384,7 +393,7 @@ function Atomics_CompareExchange(Args: TArgs; Argc: Integer; var Res: TValue): B
 var O: PObj; P: PByte; ByteIdx: Int64; EB, RB, Old, Mask: QWord; W: Integer; V: TValue;
 begin
   if not ValidateIntTA(Arg(Args, Argc, 1), False, O, True) then Exit(False);
-  if not ValidateAccess(O, Arg(Args, Argc, 2), P, ByteIdx) then Exit(False);
+  if not ValidateAccess(O, Arg(Args, Argc, 2), ByteIdx) then Exit(False);
   if not OperandBits(O, Arg(Args, Argc, 3), EB, V) then Exit(False);
   O := ObjOf(Args[1]);
   if not OperandBits(O, Arg(Args, Argc, 4), RB, V) then Exit(False);
@@ -404,9 +413,8 @@ function Atomics_Load(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 var O: PObj; P: PByte; ByteIdx: Int64;
 begin
   if not ValidateIntTA(Arg(Args, Argc, 1), False, O) then Exit(False);
-  if not ValidateAccess(O, Arg(Args, Argc, 2), P, ByteIdx) then Exit(False);
-  { 25.4.9 step 3 RevalidateAtomicAccess: the index's conversion may have detached or shrunk the buffer }
-  O := ObjOf(Args[1]);
+  if not ValidateAccess(O, Arg(Args, Argc, 2), ByteIdx) then Exit(False);
+  { 25.4.9 step 2 RevalidateAtomicAccess: the index's conversion may have detached or shrunk the buffer }
   if not Revalidate(O, ByteIdx) then Exit(False);
   P := TAData(O) + (ByteIdx - O^.Pad);
   Res := FromBits(TAKind(O), AtomicLoad(P, TAElemSize[TAKind(O)]));
@@ -418,7 +426,7 @@ function Atomics_Store(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
 var O: PObj; P: PByte; ByteIdx: Int64; Bits: QWord; V: TValue;
 begin
   if not ValidateIntTA(Arg(Args, Argc, 1), False, O, True) then Exit(False);
-  if not ValidateAccess(O, Arg(Args, Argc, 2), P, ByteIdx) then Exit(False);
+  if not ValidateAccess(O, Arg(Args, Argc, 2), ByteIdx) then Exit(False);
   if not OperandBits(O, Arg(Args, Argc, 3), Bits, V) then Exit(False);
   O := ObjOf(Args[1]);
   if not Revalidate(O, ByteIdx) then Exit(False);
@@ -475,13 +483,13 @@ end;
 
 { 25.4.13 Atomics.wait }
 function Atomics_Wait(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
-var O: PObj; P: PByte; ByteIdx: Int64; T: Double; Cell: TWaitCell; R: TWaitResult; Buf: TValue;
+var O: PObj; ByteIdx: Int64; T: Double; Cell: TWaitCell; R: TWaitResult; Buf: TValue;
   InterruptWord, WaitInterrupt: PLongInt;
 begin
   if not ValidateIntTA(Arg(Args, Argc, 1), True, O) then Exit(False);
   Buf := O^.Aux1;
   if not IsSharedBuffer(Buf) then Exit(ThrowTypeError('Atomics.wait requires a shared Int32Array'));
-  if not ValidateAccess(O, Arg(Args, Argc, 2), P, ByteIdx) then Exit(False);
+  if not ValidateAccess(O, Arg(Args, Argc, 2), ByteIdx) then Exit(False);
   if not WaitExpected(O, Arg(Args, Argc, 3), Cell) then Exit(False);
   if not ToNumberV(Arg(Args, Argc, 4), T) then Exit(False);
   if IsNaN(T) then T := Infinity else if T < 0 then T := 0;
@@ -510,10 +518,10 @@ end;
 
 { 25.4.15 Atomics.notify }
 function Atomics_Notify(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
-var O: PObj; P: PByte; ByteIdx: Int64; D: Double; C: Int64;
+var O: PObj; ByteIdx: Int64; D: Double; C: Int64;
 begin
   if not ValidateIntTA(Arg(Args, Argc, 1), True, O) then Exit(False);
-  if not ValidateAccess(O, Arg(Args, Argc, 2), P, ByteIdx) then Exit(False);
+  if not ValidateAccess(O, Arg(Args, Argc, 2), ByteIdx) then Exit(False);
   if Arg(Args, Argc, 3) = VUndefined then C := -1
   else
   begin
@@ -540,11 +548,11 @@ end;
 
 { 25.4.14 Atomics.waitAsync }
 function Atomics_WaitAsync(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
-var O: PObj; P: PByte; ByteIdx: Int64; D, T: Double; Cell: TWaitCell; Token: Integer; Pr: TValue;
+var O: PObj; ByteIdx: Int64; D, T: Double; Cell: TWaitCell; Token: Integer; Pr: TValue;
 begin
   if not ValidateIntTA(Arg(Args, Argc, 1), True, O) then Exit(False);
   if not IsSharedBuffer(O^.Aux1) then Exit(ThrowTypeError('Atomics.waitAsync requires a shared Int32Array'));
-  if not ValidateAccess(O, Arg(Args, Argc, 2), P, ByteIdx) then Exit(False);
+  if not ValidateAccess(O, Arg(Args, Argc, 2), ByteIdx) then Exit(False);
   if not WaitExpected(O, Arg(Args, Argc, 3), Cell) then Exit(False);
   if not ToNumberV(Arg(Args, Argc, 4), T) then Exit(False);
   if IsNaN(T) then T := Infinity else if T < 0 then T := 0;
@@ -577,14 +585,15 @@ begin
 end;
 
 procedure SettleAsync(Token: Integer; const Outcome: UnicodeString);
-var Pr: TValue;
+var Pr, V: TValue;
 begin
   if not AsyncLive[Token] then Exit;
   AsyncLive[Token] := False;
   Dec(AsyncPending);
+  V := StrFromUnicode(Outcome);   { allocates: read Pr from the rooted array afterwards }
   Pr := ObjOf(AsyncPromises)^.Elements^.Data[Token];
   ObjOf(AsyncPromises)^.Elements^.Data[Token] := VUndefined;
-  ResolvePendingPromise(Pr, StrFromUnicode(Outcome));
+  ResolvePendingPromise(Pr, V);
 end;
 
 function RunHostLoop(ShouldYield: THostLoopYield): Boolean;
@@ -613,7 +622,11 @@ begin
     Now_ := GetTickCount64;
     for I := 0 to AsyncCount - 1 do
       if AsyncLive[I] and (AsyncDeadlines[I] <= Now_) and SharedAsyncCancel(I) then SettleAsync(I, 'timed-out');
-    if not RunMicrotasks then Exit(False);
+    if Assigned(HostCheckpoint) then
+    begin
+      if not HostCheckpoint() then Exit(False);
+    end
+    else if not RunMicrotasks then Exit(False);
     if Assigned(ShouldYield) and ShouldYield() then Exit(True);
   end;
 end;
@@ -676,7 +689,7 @@ begin
 end;
 
 procedure InitAtomics;
-var Sym, C: TValue; TagKey: PStr;
+var Sym, C, Tag: TValue; TagKey: PStr;
 begin
   AddRoot(@SharedBufferProto); AddRoot(@AtomicsObj); AddRoot(@Scratch); AddRoot(@AsyncPromises); AddRoot(@SABCtor);
   RealmVals([@SharedBufferProto, @AtomicsObj, @SABCtor]);
@@ -719,8 +732,11 @@ begin
   if GetV(GlobalObj, AtomOf('Symbol'), Sym) and GetV(Sym, AtomOf('toStringTag'), Sym) and IsPtr(Sym) then
   begin
     TagKey := PStr(PPointer(PByte(PtrOf(Sym)) + 16)^);
-    DefineOwn(AtomicsObj, TagKey, StrFromUnicode('Atomics'), pfConfigurable);
-    DefineOwn(SharedBufferProto, TagKey, StrFromUnicode('SharedArrayBuffer'), pfConfigurable);
+    { each string is made before its target is read (#2662: i386-win32 reads the target first otherwise) }
+    Tag := StrFromUnicode('Atomics');
+    DefineOwn(AtomicsObj, TagKey, Tag, pfConfigurable);
+    Tag := StrFromUnicode('SharedArrayBuffer');
+    DefineOwn(SharedBufferProto, TagKey, Tag, pfConfigurable);
   end;
 end;
 
@@ -733,5 +749,6 @@ begin
 end;
 
 initialization
+  {$I Goccia.Atomics.ThreadState.inc}
   RegisterThreadvarCleanup(@GocciaAtomicsThreadvarCleanup);
 end.

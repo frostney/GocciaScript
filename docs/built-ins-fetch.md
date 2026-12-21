@@ -4,30 +4,35 @@
 
 ## Executive Summary
 
-- **Network authority stays explicit** — `fetch` supports only `GET` and `HEAD`, and every destination needs the engine's `net` capability. `fetch` never throws: a refusal rejects the returned promise with `PermissionDenied`, and an invalid argument with its error, as Web IDL makes every promise-returning operation do.
+- **Network authority stays explicit** — `fetch` supports `GET`, `HEAD`, and `POST`, and every network destination needs the engine's `net` capability; a `data:` URL is answered locally. `fetch` never throws: a refusal rejects the returned promise with `PermissionDenied`, and an invalid argument with its error, as Web IDL makes every promise-returning operation do.
 - **Cancellation is fetch-scoped** — `AbortController`, `AbortSignal.abort`, and `AbortSignal.timeout` reject associated fetch promises with the signal's exact reason.
 - **Bounded concurrency** — each host thread runs at most 16 requests at once; later ones wait their turn in call order instead of failing.
-- **No general event loop** — timeout state is observed at signal access and fetch-completion pump checkpoints.
-- **Real EventTarget base** — `EventTarget` and `Event` are runtime globals, and `AbortSignal` inherits from `EventTarget` for `addEventListener`, `onabort`, and the `abort` event.
+- **Timeouts are timer tasks** — an `AbortSignal.timeout` signal aborts when its timer on the [virtual timer queue](adr/0113-deterministic-virtual-timer-queue.md) runs, or when the fetch pump finds its deadline passed while a request waits on it, never when its state is read.
+- **Real EventTarget base** — `EventTarget`, `Event` and `CustomEvent` are runtime globals, and `AbortSignal` inherits from `EventTarget` for `addEventListener`, `onabort`, and the `abort` event.
 - **The network client is the built-in one** — redirects, credentials, TLS, DNS and the address checks below are the built-in client's. An embedder's [fetch transport](embedding.md#fetch-transport) answers requests after every check `fetch` makes, and its own I/O has only the guarantees it gives. A WebAssembly build has no client of its own: its requests go to the host's [fetch device](webassembly.md#fetch-through-the-host) when the host offers one, and fail without connecting otherwise.
-- **Focused object model** — `Request`, streaming bodies, CORS, event propagation, and `AbortSignal.any` are not implemented.
+- **Focused object model** — `Request`, streaming bodies, CORS and event propagation are not implemented.
 
 ## fetch
 
-`fetch(url, options?)` implements a subset of the [WHATWG Fetch Standard](https://fetch.spec.whatwg.org/#fetch-method) and returns `Promise<Response>`. Without an embedder's fetch transport, each request goes over the network with the built-in client, as this page's sections on redirects, credentials, transport security, the threat model and runtime limits describe. With one, the transport answers each request after the checks `fetch` makes, and what it does on the network is its own ([Embedding — Fetch Transport](embedding.md#fetch-transport)).
+`fetch(url, options?)` implements a subset of the [WHATWG Fetch Standard](https://fetch.spec.whatwg.org/#fetch-method) and returns `Promise<Response>`. A [`data:` URL](#data-urls) is answered locally. Without an embedder's fetch transport, each other request goes over the network with the built-in client, as this page's sections on redirects, credentials, transport security, the threat model and runtime limits describe. With one, the transport answers each request after the checks `fetch` makes, and what it does on the network is its own ([Embedding — Fetch Transport](embedding.md#fetch-transport)).
 
 The `options` object supports:
 
-- `method`: `"GET"` or `"HEAD"` (case-insensitive);
+- `method`: `"GET"`, `"HEAD"`, or `"POST"` (case-insensitive);
 - `headers`: anything [`new Headers(init)`](#headers) accepts: a `Headers` instance, a sequence of name/value pairs, or a record (a plain object's own enumerable keys); `null` or an init `Headers` refuses is a `TypeError`;
+- `body`: on `POST`, a buffered body (`string`, `URLSearchParams`, `Blob`, `ArrayBuffer`, typed array, or `DataView`), `null`, or `undefined` ([ADR 0251](adr/0251-fetch-supports-post-requests-with-bodies.md)). A non-null, non-undefined `body` with `GET` or `HEAD`, or a `Symbol`, rejects with `TypeError`. The request takes its own copy of the bytes synchronously, inside the `fetch()` call, and counts it against `--max-memory`; changing the body afterwards does not change what is sent. For a string, `Blob`, `ArrayBuffer`, typed array or `DataView` that copy is all starting the request adds (a string is encoded to UTF-8 as it is copied). `URLSearchParams` and any other value are first turned into text, which is held as well while the request starts: for `URLSearchParams`, two strings, each twice the text's size in bytes. When `headers` omits `Content-Type`, a string defaults to `text/plain;charset=UTF-8`, `URLSearchParams` to `application/x-www-form-urlencoded;charset=UTF-8`, and a `Blob` with a non-empty `type` to that type. The built-in client always sends `Content-Length` on `POST` (including `0` when empty) and ignores caller `Content-Length` and `Transfer-Encoding` headers;
 - `redirect`: `"follow"` (the default), `"error"`, or `"manual"`; any other value is a `TypeError`;
 - `signal`: an `AbortSignal`, `null`, or `undefined`.
+
+### data: URLs
+
+A `data:` URL is answered without the network, through WHATWG Fetch's [data: URL processor](https://fetch.spec.whatwg.org/#data-url-processor): the response has status 200, `statusText` `"OK"`, type `"basic"`, the URL without its fragment, a `Content-Type` of the URL's MIME type parsed and serialized as [MIME Sniffing](https://mimesniff.spec.whatwg.org/#parsing-a-mime-type) has it (`text/plain;charset=US-ASCII` when it is missing or invalid), and the body percent-decoded, then decoded by forgiving-base64 when the type ends in `;base64`. A `HEAD` request's response has no body. The response comes in a task, as WHATWG Fetch's [fetch response handover](https://fetch.spec.whatwg.org/#fetch-finale) queues it: after the caller's microtasks, every one they queue included, so a signal aborted in the code that follows `fetch()`, after its `await`s too, rejects the promise with its reason; once the response has come, the signal no longer holds it. The event loop runs that task before it waits on any request in flight or other host work, and before the timers, so a zero-delay timer started before the call runs after the response ([ADR 0284](adr/0284-a-data-urls-fetch-response-comes-in-a-fetch-task.md)). A URL without a comma or with invalid base64 rejects with a `TypeError`. The `net` capability and `--max-fetch-bytes` do not apply, as nothing is read from the network; the body counts against the memory limit, and decoding one past it rejects with the limit's `RangeError`, not a `TypeError`. `fetch`'s other arguments are checked as for any request ([#2645](https://github.com/frostney/GocciaScript/issues/2645)).
 
 ### Redirects
 
 A redirect status is 301, 302, 303, 307 or 308; any other status, a 300 or 306 with a `Location` included, is the response. What a redirect does depends on the `redirect` option ([WHATWG Fetch, HTTP fetch](https://fetch.spec.whatwg.org/#http-fetch); [ADR 0156](adr/0156-fetch-honours-the-redirect-mode.md)):
 
-- `"follow"` follows up to 20 redirects. A twenty-first rejects with `TypeError: redirect limit exceeded: more than 20 redirects`. A redirect response without a `Location` is the response. The method stays as it was on every hop, a `HEAD` after a 303 included.
+- `"follow"` follows up to 20 redirects. A twenty-first rejects with `TypeError: redirect limit exceeded: more than 20 redirects`. A redirect response without a `Location` is the response. On `301`, `302`, or `303`, a `POST` request changes to `GET` and drops its body and body-specific headers (`Content-Encoding`, `Content-Language`, `Content-Location`, `Content-Type`); a `HEAD` after a 303 stays `HEAD`. On `307` or `308`, `POST`, its body, and its content headers are preserved (and the redirected `POST` opens a fresh connection rather than reusing keep-alive so a closed socket never retries a non-idempotent request).
 - `"error"` rejects any redirect, one without a `Location` included, with `TypeError: redirect refused: the request's redirect mode is "error"`, as soon as its status line and headers arrive, without reading its body.
 - `"manual"` resolves with the redirect response itself: its status, `statusText`, headers (`Location` included) and body, `redirected` false, and `url` the request's URL. A browser answers with an opaque-redirect response (status 0, no headers) here; GocciaScript has no origin model to protect, so it answers as Node.js and Bun do.
 
@@ -49,10 +54,13 @@ With OpenSSL the process keeps one client context, so the trust store is read on
 
 ### Network capability
 
-Every destination needs the engine's `net` capability; see
-[Permissions](permissions.md#net-scopes-and-private-ranges) for the scopes and
-how they combine. A refused request rejects with a `PermissionDenied` whose
-message names the host (and a non-default port), never the request path:
+Every network destination needs the engine's `net` capability (a [`data:` URL](#data-urls) does not); see
+[Permissions](permissions.md#net-scopes-and-private-ranges) for the scopes
+(including optional method prefixes such as `GET+HEAD api.example.com` and
+`POST api.example.com`) and how they combine. A refused request rejects with a
+`PermissionDenied` whose message names the host (and a non-default port, plus
+the HTTP method when the host is allowed only for other methods), never the
+request path:
 
 ```js
 try {
@@ -151,7 +159,7 @@ The platform resolver returns both IPv4 and IPv6 candidates. Fetch starts with t
 
 Two kinds of name never reach the platform resolver, as [RFC 6761](https://www.rfc-editor.org/rfc/rfc6761) section 6 asks of name-resolution libraries. `localhost` and any name under it get `127.0.0.1` and then `::1` as their address candidates (section 6.3), which the capability checks like any others. `invalid` and any name under it reject with `TypeError: Failed to resolve host: <host> (an .invalid name never resolves)` as soon as the request reaches name resolution, without a DNS query (section 6.4). A platform resolver can send one for such a name and hold the run up until a DNS server replies or the resolver times out.
 
-Each host thread runs at most 16 requests at once, each on its own worker, and runtimes on the same thread share that cap. A request made while all 16 are taken waits its turn: waiting requests start in the order `fetch()` was called, as workers finish, and hold no thread or socket while they wait. A waiting request is otherwise the run's work like a running one: its URL and headers count against [`--max-memory`](permissions.md#limits-and-units), and a request that does not fit rejects with the memory `RangeError`; its `AbortSignal.timeout()` deadline runs from the `fetch()` call; the run waits for it; and an abort, a timed-out test, or an aborted run drops it before it starts. A worker frees its slot when it finishes. The cap is fixed ([ADR 0193](adr/0193-fetch-requests-past-the-worker-cap-wait-their-turn.md)). An abort rejects the pending promise and discards any late completion. It also stops the request wherever it waits on the network: connecting, in a TLS handshake or reading over HTTP or HTTPS. Its worker closes the socket and frees its slot within one 50 ms poll, however silent the server, so a request waiting behind aborted ones starts then. An aborted run, a timed-out test and a freed engine stop their running requests the same way. Two waits are the exceptions. A request aborted during its DNS lookup stops when the lookup returns, which the resolver's own timeouts bound. A send can block only when the server has stopped reading and the request's headers are larger than the socket buffers ([ADR 0196](adr/0196-an-aborted-fetch-stops-at-its-next-socket-poll.md)). `AbortSignal.timeout()` also supplies its deadline to the HTTP worker so platform I/O is bounded by that timeout. An engine waits for, and on failure discards, only the requests it started itself, so a nested engine ending leaves its parent's in-flight requests running. The run's own deadline is not a fetch error: when `--timeout` elapses while requests are pending, the run ends with the uncatchable [`TimeoutError`](json-output.md#timeouterror-in-json), and under `--test-timeout` the test that was waiting is marked as timed out, instead of a fetch promise rejecting with a network error. The requests a timed-out test started are dropped as an abort drops them: the next test does not wait for them, and their promises stay pending. A request is given the deadline in force when it started, so one that outlives it otherwise rejects later with `TypeError: HTTP request timed out`. That message applies to connecting and to reads over plain HTTP and HTTPS alike: a TLS handshake or read ends at the request's deadline however the server paces its bytes, whether it goes silent or trickles a record one byte at a time, and the worker ends with the request. A response that arrives after its `AbortSignal.timeout()` deadline but before the run looks again, while a script is busy, loses to the signal: the run observes a due signal before it delivers any answer.
+Each host thread runs at most 16 requests at once, each on its own worker, and runtimes on the same thread share that cap. A request made while all 16 are taken waits its turn: waiting requests start in the order `fetch()` was called, as workers finish, and hold no thread or socket while they wait. A waiting request is otherwise the run's work like a running one: its URL, headers and request body count against [`--max-memory`](permissions.md#limits-and-units), and a request that does not fit rejects with the memory `RangeError`; its `AbortSignal.timeout()` deadline runs from the `fetch()` call; the run waits for it; and an abort, a timed-out test, or an aborted run drops it before it starts. A worker frees its slot when it finishes. The cap is fixed ([ADR 0193](adr/0193-fetch-requests-past-the-worker-cap-wait-their-turn.md)). An abort rejects the pending promise and discards any late completion. It also stops the request wherever it waits on the network: connecting, in a TLS handshake, sending headers or a request body, or reading over HTTP or HTTPS. Its worker closes the socket and frees its slot within one 50 ms poll, however silent the server, so a request waiting behind aborted ones starts then. An aborted run, a timed-out test and a freed engine stop their running requests the same way. One wait is the exception: a request aborted during its DNS lookup stops when the lookup returns, which the resolver's own timeouts bound ([ADR 0196](adr/0196-an-aborted-fetch-stops-at-its-next-socket-poll.md)). `AbortSignal.timeout()` also supplies its deadline to the HTTP worker so platform I/O is bounded by that timeout. An engine waits for, and on failure discards, only the requests it started itself, so a nested engine ending leaves its parent's in-flight requests running. The run's own deadline is not a fetch error: when `--timeout` elapses while requests are pending, the run ends with the uncatchable [`TimeoutError`](json-output.md#timeouterror-in-json), and under `--test-timeout` the test that was waiting is marked as timed out, instead of a fetch promise rejecting with a network error. The requests a timed-out test started are dropped as an abort drops them: the next test does not wait for them, and their promises stay pending. A request is given the deadline in force when it started, so one that outlives it otherwise rejects later with `TypeError: HTTP request timed out`. That message applies to connecting, sends and uploads, and reads over plain HTTP and HTTPS alike: a TLS handshake, send or read ends at the request's deadline however the server paces its bytes, whether it goes silent or trickles a record one byte at a time, and the worker ends with the request. A response that arrives after its `AbortSignal.timeout()` deadline but before the run looks again, while a script is busy, loses to the signal: the run observes a due signal before it delivers any answer.
 
 The worker guarantees above (the address families, the DNS and socket checks, the 50 ms stop of an aborted request) are the built-in worker's. A request an [embedder's fetch transport](embedding.md#fetch-transport) answers holds a slot under the same cap and order, and frees it when it leaves the pending set; an abort or a discard cancels it at once for the script, while the transport sees it only through `IsCancelled`, so the transport's own I/O, `FetchOverNetwork`'s included, runs to its own deadline.
 
@@ -175,16 +183,17 @@ The cancellation values follow [WHATWG DOM §3, Aborting ongoing activities](htt
 | `signal.throwIfAborted()` | Throws the exact reason when aborted |
 | `AbortSignal.abort(reason?)` | Returns an already-aborted signal |
 | `AbortSignal.timeout(milliseconds)` | Returns a signal that aborts with a `TimeoutError` `DOMException` |
+| `AbortSignal.any(signals)` | Returns a signal that aborts with the reason of the first of `signals` to abort; already aborted if one of them is |
 
 `AbortSignal` cannot be constructed directly. Abort is one-shot: later calls to `controller.abort()` do not replace the first reason. `fetch` rejects with the exact signal reason, including non-Error JavaScript values.
 
-GocciaScript does not provide a general timer task queue. Timeout signals therefore transition when the host reaches an observable checkpoint: reading signal state, calling `throwIfAborted()`, or pumping an associated fetch. This preserves bounded fetch cancellation without adding an unrelated browser event loop.
+An `AbortSignal.timeout(ms)` signal aborts on a timer task, as the DOM Standard has it: its timer runs on the [virtual timer queue](adr/0113-deterministic-virtual-timer-queue.md) in due order with the script's own timers, so `AbortSignal.timeout(0).aborted` is `false` until the code that created it yields. Reading its state never aborts it. Its deadline on the monotonic clock also bounds the I/O of a `fetch` that uses it, and when the fetch pump finds that deadline passed while a request waits on the signal, it aborts the signal then. Fake timers do not move it ([Testing API](testing-api.md#fake-timers)). See [ADR 0258](adr/0258-abortsignal-timeout-aborts-from-its-timer-task.md).
 
-`AbortSignal.any()` is not implemented.
+`AbortSignal.any()` follows the DOM Standard's dependent signals: the signal it returns links to the signals given, or to their own sources when one of them was itself made by `AbortSignal.any()`. When a source aborts, it and every signal that depends on it are marked aborted first; then the source's abort algorithms and `abort` event run, and then each dependent's, in the order the dependents were made. If an `abort` listener throws, the remaining signals still run theirs; the exception is reported to [the global object's error event](#the-global-objects-error-event), not thrown out of `abort()`. A dependent holds its sources weakly, as the standard's weak set does, so it never keeps them alive; a source holds its dependents until it aborts. A `fetch` given a dependent signal is bounded by the nearest deadline among its sources that are `AbortSignal.timeout()` signals. When the fetch pump finds a deadline passed, it aborts every timeout signal past its deadline among the waiting requests' signals and their sources, in the order their timer tasks would run: by deadline, and in the order they were made when deadlines are equal. A source's abort reaches its dependents, so each request rejects with the reason of its source due first.
 
 ### The abort event
 
-`AbortSignal` inherits from [`EventTarget`](#eventtarget-and-event), so an abort is observable as an event as well as a state change.
+`AbortSignal` inherits from [`EventTarget`](#eventtarget-event-and-customevent), so an abort is observable as an event as well as a state change.
 
 | API | Behavior |
 |-----|----------|
@@ -202,21 +211,25 @@ controller.signal.addEventListener("abort", (event) => {
 controller.abort();
 ```
 
-Because there is no timer task queue, an `AbortSignal.timeout()` signal aborts at the moment the host observes its expiry, and its `abort` event is delivered at that same point — reading `.aborted` after the deadline both flips the state and dispatches the event, exactly once. See [ADR 0104](adr/0104-whatwg-eventtarget-base.md).
+An `AbortSignal.timeout()` signal's `abort` event fires from the timer task that aborts it, or from the fetch pump that finds its deadline passed, exactly once. See [ADR 0258](adr/0258-abortsignal-timeout-aborts-from-its-timer-task.md).
 
-## EventTarget and Event
+## EventTarget, Event and CustomEvent
 
-`EventTarget` implements the [WHATWG DOM `EventTarget` interface](https://dom.spec.whatwg.org/#interface-eventtarget) for single-target dispatch.
+`EventTarget` implements the [WHATWG DOM `EventTarget` interface](https://dom.spec.whatwg.org/#interface-eventtarget) for single-target dispatch. The global object is an `EventTarget` too (see [The global object's error event](#the-global-objects-error-event) and [its promise rejection events](#the-global-objects-promise-rejection-events)).
 
 | API | Behavior |
 |-----|----------|
 | `new EventTarget()` | Creates a dispatch target with an empty listener list |
-| `target.addEventListener(type, callback, options?)` | Registers a listener; `options` is a boolean capture flag or `{ capture, once }` |
+| `target.addEventListener(type, callback, options?)` | Registers a listener; `options` is a boolean capture flag or `{ capture, once, passive, signal }` |
 | `target.removeEventListener(type, callback, options?)` | Removes the listener matching `(type, callback, capture)` |
 | `target.dispatchEvent(event)` | Invokes matching listeners in registration order; returns `false` when a cancelable event was canceled |
-| `new Event(type, eventInit?)` | Creates an event; `eventInit` accepts `bubbles` and `cancelable` |
-| `event.type`, `event.target`, `event.currentTarget` | Event identity and dispatch state |
+| `new Event(type, eventInit?)` | Creates an event; `eventInit` accepts `bubbles`, `cancelable` and `composed` |
+| `event.type`, `event.target`, `event.currentTarget`, `event.eventPhase`, `event.timeStamp` | Event identity and dispatch state; `eventPhase` compares with `Event.NONE`, `Event.CAPTURING_PHASE`, `Event.AT_TARGET` and `Event.BUBBLING_PHASE` |
 | `event.bubbles`, `event.cancelable`, `event.defaultPrevented`, `event.preventDefault()` | Cancellation surface |
+| `event.stopPropagation()`, `event.stopImmediatePropagation()` | `stopPropagation()` keeps the event from reaching other targets, while the current target's other listeners still run; `stopImmediatePropagation()` also skips the current target's remaining listeners. Neither interrupts the listener that calls it |
+| `event.isTrusted` | `true` for an event the engine fires, such as `AbortSignal`'s `abort` event; `false` for one a script constructs or dispatches |
+| `event.initEvent(type, bubbles?, cancelable?)` | Legacy: resets the type and flags of an event that is not being dispatched |
+| `new CustomEvent(type, customEventInit?)` | An `Event` that carries `detail` (default `null`) from `customEventInit`; `initCustomEvent(type, bubbles?, cancelable?, detail?)` is its legacy initializer |
 
 A listener is identified by `(type, callback, capture)` and is never added twice. `once` removes the listener before invoking it, removal during a dispatch is respected, and listeners added during a dispatch are not invoked for that event. A non-callable object listener is invoked through its `handleEvent` method. `dispatchEvent` throws an `InvalidStateError` `DOMException` when the event is already being dispatched.
 
@@ -227,9 +240,52 @@ target.dispatchEvent(new Event("ready")); // logs "ready"
 target.dispatchEvent(new Event("ready")); // listener already removed
 ```
 
-An exception thrown by a listener propagates out of `dispatchEvent` (and out of `controller.abort()`, or out of an `await` when a timeout signal is observed by the fetch pump). The WHATWG algorithm instead reports the exception to a global error handler, which GocciaScript does not have; propagating keeps the failure observable rather than discarding it. The dispatch state is still unwound, so the event and the target stay usable, already-rejected requests stay rejected, and any signal not yet reached settles at the next pump.
+An exception thrown by a listener is reported to the global object's `error` event, as the DOM Standard's "inner invoke" reports it, and the listeners after it still run: `dispatchEvent` and `controller.abort()` never throw on a listener's behalf.
 
-GocciaScript has no node tree, so `bubbles` and `capture` are recorded and reported but cause no propagation. `eventPhase`, `stopPropagation`, `stopImmediatePropagation`, `composed`, `composedPath`, `timeStamp`, `isTrusted`, and `CustomEvent` are not implemented; the `passive` listener option is accepted and ignored, and the `signal` member of `AddEventListenerOptions` is not supported.
+GocciaScript has no node tree, so `bubbles`, `composed` and `capture` are recorded and reported but cause no propagation: a dispatch runs the target's listeners only, with `eventPhase` at `AT_TARGET`, and `composedPath()` returns just the target during a dispatch and an empty list otherwise. A `passive` listener's `preventDefault()` has no effect, and a listener added with a `signal` is removed when that signal aborts. The attributes of `Event`, `CustomEvent`, `ErrorEvent`, `PromiseRejectionEvent`, `AbortSignal` and `AbortController` are enumerable accessors on their prototypes, as Web IDL defines them, so `Object.keys(Event.prototype)` and a `for...in` over an event list them with the operations and the phase constants ([ADR 0275](adr/0275-the-event-classes-attributes-are-enumerable-as-web-idl-defines-them.md)). `isTrusted` is an own, enumerable, non-configurable accessor on each event, as DOM's `[LegacyUnforgeable]` makes it, so it is an event's one own key: `Object.keys(new Event("x"))` is `["isTrusted"]`.
+
+### The global object's error event
+
+The global object is an `EventTarget`, as WinterTC's Minimum Common Web API asks of a runtime's global scope: `EventTarget.prototype` is its prototype, and `addEventListener`, `removeEventListener` and `dispatchEvent` work on it, bare or through `globalThis`, with one listener list for the realm.
+
+An exception that a listener, a timer callback or a `queueMicrotask` callback throws, or that `reportError(e)` is given, is reported as HTML's "report an exception" has it: a trusted, cancelable `ErrorEvent` named `error` fires at the global object. A listener that calls `preventDefault()` handles it. One that no listener cancels is the run's uncaught error, as Deno has it: it fails the run, or under the test runner the test that scheduled the callback, or the file once its report is done ([Errors](errors.md#timer-callbacks)). An `error` listener's own exception fires no second event and is uncaught. A fake timer's callback is not reported: its exception is rethrown at the advance that ran it.
+
+| API | Behavior |
+|-----|----------|
+| `new ErrorEvent(type, errorEventInit?)` | An `Event` with `message`, `filename`, `lineno`, `colno` and `error` (defaults `""`, `""`, `0`, `0`, `undefined`) |
+| `reportError(e)` | Reports `e` as above |
+| `onerror` | HTML's `OnErrorEventHandler` on the global object: called with `(message, source, lineno, colno, error)`; returning `true` cancels the event |
+
+The event's `error` is the exception; `filename`, `lineno` and `colno` come from the first located frame of an error's stack, and `message` reads as a browser's (`Uncaught TypeError: x is not a function`). See [ADR 0260](adr/0260-global-object-is-an-eventtarget-and-reports-exceptions.md).
+
+```js
+addEventListener("error", (event) => {
+  console.log(event.message); // "Uncaught Error: boom"
+  event.preventDefault(); // handled: the run goes on
+});
+queueMicrotask(() => {
+  throw new Error("boom");
+});
+```
+
+### The global object's promise rejection events
+
+A promise left rejected with no handler is reported as HTML's "notify about rejected promises" has it. Once the microtask checkpoint that rejected it has run, a task fires a trusted, cancelable `PromiseRejectionEvent` named `unhandledrejection` at the global object, for each such promise that still has no handler, in the order they were rejected. A promise that gets a handler first, from a later job of the same checkpoint, fires nothing. A listener that calls `preventDefault()` handles the rejection. One that no listener cancels and that still has no handler when the run has nothing left to do fails the run, or under the test runner the test, hook or file that left it ([Errors](errors.md#unhandled-promise-rejections)). The test runner fires the events for what a unit left at the unit's end, before it decides. When a promise that fired `unhandledrejection` gets a handler later, a task fires a trusted `rejectionhandled` (not cancelable) at the global object, and the rejection no longer fails the run.
+
+| API | Behavior |
+|-----|----------|
+| `new PromiseRejectionEvent(type, init)` | An `Event` with `promise` and `reason`; `init.promise` is required and must be an object |
+| `onunhandledrejection`, `onrejectionhandled` | Event handler attributes on the global object, called with the event; `onunhandledrejection` returning `false` cancels it (`rejectionhandled` is not cancelable) |
+
+See [ADR 0282](adr/0282-global-object-fires-promise-rejection-events.md).
+
+```js
+addEventListener("unhandledrejection", (event) => {
+  console.log(event.reason.message); // "left"
+  event.preventDefault(); // handled: the run passes
+});
+Promise.reject(new Error("left"));
+```
 
 ## Headers
 
@@ -238,22 +294,24 @@ GocciaScript has no node tree, so `bubbles` and `capture` are recorded and repor
 `new Headers(init)` converts `init` as Web IDL's `(sequence<sequence<ByteString>> or record<ByteString, ByteString>)`, the whole init before any header is added:
 
 - no argument, or `undefined`, is empty; `null` and any other non-object are a `TypeError`;
-- another `Headers` instance is copied;
+- another `Headers` instance converts like any other object, through its `[Symbol.iterator]`, as Fetch's `HeadersInit` has no `Headers` member;
 - an object whose `[Symbol.iterator]` is callable is a sequence, each item converted as the iterator yields it: each must itself be an iterable object (a string is not), with exactly two items; a `[Symbol.iterator]` that is neither callable nor `undefined` or `null` is a `TypeError`;
 - an object whose `[Symbol.iterator]` is `undefined` or `null` is a record: its own enumerable keys in property order, an enumerable Symbol key being a `TypeError`.
 
-Every name and value is a ByteString: a Symbol, or a code unit above U+00FF, is a `TypeError`. A request sends each code unit as the byte it stands for, so `é` (U+00E9) reaches the server as the byte `E9`, as browsers send it, and a response's header bytes read back as the code units U+0000 to U+00FF. `append` and `set` convert both arguments before they check either. A name must be an HTTP token, and a value, once its surrounding tabs, spaces, CRs and LFs are trimmed, must contain no NUL, CR or LF. Repeated names are combined into one value, joined by a comma and a space. `fetch` fills a request's headers the same way, and rejects with the same errors, as it does for its other arguments. A response whose header fields these rules refuse rejects its `fetch` with the `TypeError`.
+Every name and value is a ByteString: a Symbol, or a code unit above U+00FF, is a `TypeError`. A request sends each code unit as the byte it stands for, so `é` (U+00E9) reaches the server as the byte `E9`, as browsers send it, and a response's header bytes read back as the code units U+0000 to U+00FF. `append` and `set` convert both arguments before they check either. A name must be an HTTP token, and a value, once its surrounding tabs, spaces, CRs and LFs are trimmed, must contain no NUL, CR or LF. Each `append` adds an entry of its own, as Fetch's header list keeps them: `get` joins the values of a name with a comma and a space, `set` replaces them all with one, and `getSetCookie()` returns each `Set-Cookie` value. `entries`, `keys`, `values`, `[Symbol.iterator]` and `forEach` go through the names in sorted order with their joined values, except that each `Set-Cookie` value is a pair of its own. The iterators are Web IDL's default iterator objects (`[object Headers Iterator]`, inheriting from `%IteratorPrototype%`): each `next()` reads the headers again, so a header added or removed while iterating is seen. A request sends one field per name, its values joined. `fetch` fills a request's headers the same way, and rejects with the same errors, as it does for its other arguments. A response whose header fields these rules refuse rejects its `fetch` with the `TypeError`.
 
-A `Headers` object has no guard: the mutation methods work on every instance, a response's included, where WHATWG Fetch makes a fetched response's headers immutable.
+A `Headers` object has WHATWG Fetch's guard. A `Response` made by `new Response()` or `Response.json()` has the `response` guard: `append` and `set` of `Set-Cookie` or `Set-Cookie2` do nothing, in its init's `headers` too. The headers of `Response.error()`, `Response.redirect()` and a response `fetch` returns are immutable: `append`, `set` and `delete` throw a `TypeError` once the name and value are checked. A fetched response's headers keep every field the server sent, `Set-Cookie` included. `new Headers()` has no guard, and `clone()` keeps the guard it copies.
 
 ## Response
 
 `Response` implements the focused [WHATWG Fetch `Response` interface](https://fetch.spec.whatwg.org/#response-class):
 
-- metadata: `status`, `statusText`, `ok`, `url`, `headers`, `type`, and `redirected`;
+- metadata: `status`, `statusText`, `ok`, `url`, `headers`, `type` (`"default"` for a response made by script, `"error"` for `Response.error()`, `"basic"` for one `fetch` returns), and `redirected`;
 - body state: `bodyUsed`;
 - buffered body methods: `text()`, `json()`, `arrayBuffer()`, `bytes()`, and `blob()`;
 - `clone()`, which copies an unread body;
-- construction: `new Response(body?, init?)`, `Response.error()`, `Response.json(data, init?)` and `Response.redirect(url, status?)`.
+- construction: `new Response(body?, init?)`, `Response.error()`, `Response.json(data, init?)` (content type `application/json` unless `init.headers` names one) and `Response.redirect(url, status?)`.
+
+`init.statusText` is a ByteString that must match HTTP's reason-phrase (tabs, spaces, visible ASCII and bytes 0x80 to 0xFF); anything else, such as a line break or a code unit above U+00FF, is a `TypeError`.
 
 There is no `Response.body` `ReadableStream` (`body` reads `null`) and no `formData()`. The body is fully buffered and can be consumed once.

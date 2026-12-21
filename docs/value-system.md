@@ -45,9 +45,9 @@ The old engine's number designs are recorded in [ADR 0001](adr/0001-number-dual-
 
 ### Strings and Atoms
 
-A string is a `ckString` cell (`TStr`): length, a cached hash and UTF-16 code units, so `length` and indexing follow ECMAScript's code-unit semantics. Concatenations of 256 or more characters build views on a growable `ckStrBuf` buffer (`ConcatStrings`), so a loop of `s += x` appends in place; a substring of 32 or more characters shares its parent's characters (`SubString`, `cfSlice`). `NewString`, `StrFromUnicode` and `StrToUnicode` convert to and from Pascal strings.
+A string is a `ckString` cell (`TStr`): length, a cached hash and UTF-16 code units, so `length` and indexing follow ECMAScript's code-unit semantics. Concatenations of 256 or more characters build views on a growable `ckStrBuf` buffer (`ConcatStrings`), so a loop of `s += x` appends in place; a substring of 32 or more characters of a flat string or of a slice shares its characters (`SubString`, `cfSlice`), and one of a buffered string is a copy, reserved against the memory limit before it is made. `NewString`, `StrFromUnicode` and `StrToUnicode` convert to and from Pascal strings.
 
-Property keys are atoms: interned `TStr` records outside the collected heap, compared by pointer. `AtomOf` interns Pascal text, `Atomize` a string cell, `IntAtom` an integer's decimal text. Keys no source text can name are key atoms (`NewKeyAtom`) told apart by `Hdr.Extra`: `kfSymbol` for a symbol's key, `kfPrivate` for a class's private name, `kfInternal` for an engine slot.
+Property keys are atoms: interned `TStr` records outside the collected heap, compared by pointer. `AtomOf` interns Pascal text, `Atomize` a string cell, `IntAtom` an integer's decimal text. Keys no source text can name are key atoms (`NewKeyAtom`) told apart by `Hdr.Extra`: `kfSymbol` for a symbol's key, `kfPrivate` for a class's private name, `kfInternal` for an engine slot, and `kfBuiltinSlot` beside `kfPrivate` for a private name that stands for a built-in's internal slot (below).
 
 ### Symbols
 
@@ -114,7 +114,7 @@ An object is a `TObj`:
 | `okIterator` | `Goccia.Core` | array, string, Map and Set iterators |
 | `okGenerator` | `Goccia.Core` | a generator object |
 | `okProxy` | `Goccia.Core` | `Aux1` the target, `Aux2` the handler |
-| `okModuleNS` | `Goccia.Core` | module namespace: `Aux1` the sorted export cells |
+| `okModuleNS` | `Goccia.Core` | module namespace: `Aux1` the [key, cell] pairs, sorted by key in code unit order (`NSLookup` searches them) |
 | `okModCells` | `Goccia.Core` | a module's cell table (`%modcells`): `Aux1` its slots, each a cell or none yet, which only `opModGet`, `opMakeModCell` and `Goccia.Modules` reach. To JavaScript it is an empty object with a null prototype that cannot be extended |
 | `okTypedArray`, `okArrayBuffer`, `okDataView` | `Goccia.Typed` | see [Binary Data](#binary-data) |
 | `okRegExp` | `Goccia.RegExpV` | a RegExp |
@@ -150,7 +150,7 @@ An array (`okArray`) keeps its indexed values in `Elements`, up to `ArrayDenseMa
 
 ### Property Order
 
-`OwnPropertyKeysV` (`Goccia.ObjModel`) returns array-index keys in ascending order, then string keys in creation order, then symbols in creation order (ES2026 §10.1.11.1 OrdinaryOwnPropertyKeys). Shapes keep creation order; elements supply the indices.
+`OwnPropertyKeysV` (`Goccia.ObjModel`) returns array-index keys in ascending order, then string keys in creation order, then symbols in creation order (ES2026 §10.1.11.1 OrdinaryOwnPropertyKeys). Shapes keep creation order; elements supply the indices. An arguments object's virtual `length` comes after its indices and before its shape's keys (`@@iterator`, `callee`, then what the script added), the order ES2026 §10.4.4.6 CreateUnmappedArgumentsObject and §10.4.4.7 CreateMappedArgumentsObject create them in. `DemoteArguments` keeps that order when a write makes the object ordinary: it rebuilds the shape from its prototype's root shape with the indices and `length` first and then the keys the shape held.
 
 ### Prototype Chain and Property Lookup
 
@@ -179,13 +179,13 @@ The prototype is part of the shape: `ProtoOf` reads `Shape^.Proto`, and `SetProt
 | `PreventExtensionsV` | `[[PreventExtensions]]` |
 | `OwnPropertyKeysV` | `[[OwnPropertyKeys]]` |
 
-A descriptor is a `TPropDesc` record with a `Has*` flag per field, so "absent" and "false" stay distinct, and redefining an existing property keeps the attributes the new descriptor leaves out. `Object.defineProperty` and `Reflect.defineProperty` share this path. The descriptor's values are rooted by the caller.
+A descriptor is a `TPropDesc` record with a `Has*` flag per field, so "absent" and "false" stay distinct, and redefining an existing property keeps the attributes the new descriptor leaves out. `Object.defineProperty` and `Reflect.defineProperty` share this path. Because `Value`, `Get` and `Set_` are plain copies in the record, a caller that keeps a descriptor across an allocation roots those fields itself (as `ObjectDefineProperties` does), and `DefineOwnPropertyV` and its helpers root the fields they still read across any operation that can allocate or run script code.
 
 `Object.freeze` and `Object.seal` call `SetIntegrityLevel`; `Object.isFrozen` and `Object.isSealed` call `TestIntegrityLevel`, which checks the object's actual state, so an object made non-extensible with only non-writable, non-configurable properties is frozen without `freeze`.
 
 ### Failed Writes and Deletes
 
-`DeleteIfConfigurable` returns `False` for a non-configurable property. In strict code a `delete` that returns `false` throws `TypeError` (ES2026 §13.5.1.2), and a failed `[[Set]]` (a read-only property, a setter-less accessor, a non-extensible object) throws `TypeError` that names the reason: "Cannot add property 'b', object is not extensible", "Cannot assign to read only property 'a' of object", or "Cannot set property x of #<Object> which has only a getter" (the object named by its constructor, as V8 writes it, so GocciaRunner's suggestions match). A failed prototype write names its own reason too ("Cyclic `__proto__` value", "#<Object> is not extensible"). All code is strict unless script source enables `--compat-non-strict-mode`; then non-strict functions keep the `false` result and silent write. Module code is always strict.
+`DeleteIfConfigurable` returns `False` for a non-configurable property. In strict code a `delete` that returns `false` throws `TypeError` (ES2026 §13.5.1.2), and a failed `[[Set]]` (a read-only property, a setter-less accessor, a non-extensible object) throws `TypeError` that names the reason: "Cannot add property 'b', object is not extensible", "Cannot assign to read only property 'a' of object", or "Cannot set property x of #<Object> which has only a getter" (the object named by its constructor, as V8 writes it, so GocciaRunner's suggestions match; the name is the `name` data property of the constructor, or, for the prelude's `DOMException`, `Blob` and `File`, whose interface objects are `Proxy` values, the name `nameProxy` recorded on that `Proxy`, so building it reads no accessor and runs no trap, and a script's own `Proxy` as `constructor` gives `Object`). A failed prototype write names its own reason too ("Cyclic `__proto__` value", "#<Object> is not extensible"). Non-strict code keeps the `false` result and the silent write: script source under `--compat-non-strict-mode` and, in every profile, the body of a function that the `Function` constructor or one of its generator and async counterparts made and the source given to `ShadowRealm.prototype.evaluate`, each unless it has a `"use strict"` directive ([Strictness Guarantees](language.md#strictness-guarantees)). All other code is strict, a module's own code always.
 
 ## Type Conversion
 
@@ -238,7 +238,12 @@ An object flagged `cfEmulatesUndefined` is the `[[IsHTMLDDA]]` object of ES2026 
 | `okNative` | `NewNativeFunction`, `NewNativeFunctionData` | a Pascal `TNativeFn` |
 | `okBound` | `Function.prototype.bind` | the target with the bound `this` and arguments prepended |
 
-`length` and `name` are ordinary configurable shape properties (`FnShapeFor`). A function's `prototype` object is made on first use (`FunctionPrototypeOf`). A native function given a `prototype` property while the intrinsics are built is a built-in constructor.
+`length` and `name` are ordinary configurable shape properties (`FnShapeFor`). Which callables have a `prototype` and when it is made differs by kind:
+
+- A function made by the `function` keyword, and a generator or async generator function or method, has its `prototype` object made on first use (`MakeFunctionPrototype`, through `FunctionPrototypeOf`), but the property is the function's own from the start, writable, not enumerable and not configurable: before then `[[GetOwnProperty]]`, `[[DefineOwnProperty]]` and the CreateDataPropertyOrThrow of a class field and of a prelude get it from `OwnVirtual`, which makes the object. A shape alone therefore does not tell such a function's own properties apart from an ordinary object's, so the cached add transition of an assignment (`opSetProp`) or a class field's definition (`opDefField`) is taken only for an `okPlain` receiver, in every tier.
+- A class constructor gets its `prototype` when the class is set up (`opClassSetup`), not writable, not enumerable and not configurable.
+- An arrow function, a method, an async function, a bound function and a native function that is not a constructor have none.
+- A native function given a `prototype` property while the intrinsics are built is a built-in constructor; that property is stored, not writable and not configurable.
 
 ### Native Functions
 
@@ -256,17 +261,17 @@ TNativeFn = function(Args: PValue; Argc: Integer; var Result: TValue): Boolean;
 | Arrow function | the enclosing function's `this`, read through the upvalue `%this` |
 | Async and generator forms | as the non-async, non-generator form |
 
-Strict functions receive `undefined` for a call without a receiver. A non-strict function (script source with `--compat-non-strict-mode`) gets the global object for an `undefined` or `null` receiver and a wrapper for a primitive one (ES2026 §10.2.1.2 OrdinaryCallBindThis).
+Strict functions receive `undefined` for a call without a receiver. A non-strict function (one in script source with `--compat-non-strict-mode`, one that the `Function` constructor or one of its generator and async counterparts made, or one in source given to `ShadowRealm.prototype.evaluate`, in each case with no `"use strict"` directive covering it) gets the global object for an `undefined` or `null` receiver and a wrapper for a primitive one (ES2026 §10.2.1.2 OrdinaryCallBindThis).
 
 ### Classes and Private Names
 
-A class constructor is an `okFunction` whose template has `IsClassCtor` (and `IsDerived` for `extends`). Methods are closures whose `Aux1` holds their home object (`opSetHome`), which `super` property lookups start from. The constructor's field initializer adds the private methods, then the fields in source order (public and private together); a base class runs it at construction, a derived class after `super()` returns. A public field is defined, not assigned (ES2026 §7.3.32 DefineField), so it never calls a setter of the same name.
+A class constructor is an `okFunction` whose template has `IsClassCtor` (and `IsDerived` for `extends`). Methods are closures whose `Aux1` holds their home object (`opSetHome`), which `super` property lookups start from. The constructor's field initializer adds the private methods, then the fields in source order (public and private together); a base class runs it at construction, a derived class after `super()` returns. A public field is defined, not assigned (ES2026 §7.3.32 DefineField), so it never calls a setter of the same name, and it throws a `TypeError` where the receiver has a non-configurable own property of that name, a function's `prototype` among them.
 
-A private name is a key atom with `kfPrivate`, made fresh each time the class is evaluated. Private fields, methods and accessors are stored in the instance's shape under that key, so two classes' `#x` never collide and no string key reaches them. `PrivateGet` and `PrivateSet` (ES2026 §7.3.30, §7.3.31) look the key up and throw `TypeError` when the object lacks it; `#x in o` is a shape lookup.
+A private name is a key atom with `kfPrivate`, made fresh each time a script's class is evaluated. A prelude's class gets names of its own at each evaluation within a realm too, but its Nth evaluation in any realm takes the names the Nth evaluation in the first realm made, so every realm's copy of a built-in checks the same internal slots (`XPrivateKeyAt` in `Goccia.VM`). A prelude that defines built-ins (`pkBuiltins`, `TPreludeKind` in `Goccia.Instructions`) also marks its names with `kfBuiltinSlot`, so `structuredClone` refuses an object holding one (`HasBuiltinSlot` in `Goccia.Core`); a prelude that is a module library's source (`pkLibrary`, such as `node:async_hooks` or `goccia:test`) does not, and its classes' instances clone as a script class's do. Private fields, methods and accessors are stored in the instance's shape under that key, so two classes' `#x` never collide and no string key reaches them. `PrivateGet` and `PrivateSet` (ES2026 §7.3.30, §7.3.31) look the key up and throw `TypeError` when the object lacks it; `#x in o` is a shape lookup.
 
 ### Enums
 
-An `enum` declaration (TC39 proposal-enum, as GocciaScript has it) compiles to an object whose members are set in order, then finalized by the `enumFinalize` helper of the builtins5 prelude (`INTRINSIC_ENUM_FINALIZE`): a non-extensible object with a null prototype, each member enumerable, non-writable and non-configurable, members restricted to Number, String and Symbol values (`TypeError` otherwise), a `Symbol.iterator` that yields `[name, value]` entries and `Symbol.toStringTag` set to the enum's name.
+An `enum` declaration (TC39 proposal-enum, as GocciaScript has it) compiles to the proposal's desugaring: the enum object is made first with a null prototype, the enum's name refers to it inside the initializers, and each member is defined on it in order by `opDefEnumMember` (DefinePropertyOrThrow) as an own data property, enumerable, non-writable and non-configurable from that moment (whatever its name, `__proto__` included, and whatever `Object.prototype` holds). The `enumFinalize` helper of the builtins5 prelude (`INTRINSIC_ENUM_FINALIZE`) then finishes that same object with the member names in declaration order: members restricted to Number, String, Symbol and BigInt values (`TypeError` otherwise), a `Symbol.iterator` that yields `[name, value]` entries in declaration order (not the object's own-key order, which puts integer-like names first), `Symbol.toStringTag` set to the enum's name, and no further extension. [Enum Declarations](language.md#enum-declarations-stage-1) has the language's rules and [ADR 0271](adr/0271-an-enum-declaration-defines-its-members-on-the-enum-itself.md) the reasons.
 
 ## Collections
 

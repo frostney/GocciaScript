@@ -14,6 +14,10 @@
  */
 
 import { createIcuDataLoader, icuDataOption } from "@/lib/icu-data";
+import {
+  browserSupportsWasmExceptions,
+  WASM_EXNREF_MIN_BROWSERS,
+} from "@/lib/wasm-capabilities";
 import { createModuleCache } from "@/lib/wasm-module-cache";
 import { runWasmRequest } from "@/lib/wasm-runner";
 import {
@@ -29,9 +33,8 @@ const scope = globalThis as unknown as {
 
 async function compile(url: string): Promise<WebAssembly.Module> {
   let response = await fetch(url);
-  // A 404 under /engines/ is cached as immutably as a module (next.config.mjs
-  // sets the headers by path), so one that a rollback has made stale would
-  // stay: ask the server again before taking it.
+  // Retry with `cache: "reload"` on 404 in case an earlier deployment or
+  // intermediary cached a 404 under /engines/.
   if (response.status === 404) response = await fetch(url, { cache: "reload" });
   if (!response.ok) {
     throw new ModuleLoadError(
@@ -41,14 +44,26 @@ async function compile(url: string): Promise<WebAssembly.Module> {
   }
   // Streaming compilation needs exactly the application/wasm type, without
   // parameters; fall back to compiling the bytes when a server sends another.
-  if (
-    typeof WebAssembly.compileStreaming === "function" &&
-    response.headers.get("content-type")?.trim().toLowerCase() ===
-      "application/wasm"
-  ) {
-    return await WebAssembly.compileStreaming(response);
+  try {
+    if (
+      typeof WebAssembly.compileStreaming === "function" &&
+      response.headers.get("content-type")?.trim().toLowerCase() ===
+        "application/wasm"
+    ) {
+      return await WebAssembly.compileStreaming(response);
+    }
+    return await WebAssembly.compile(await response.arrayBuffer());
+  } catch (error) {
+    if (
+      error instanceof WebAssembly.CompileError &&
+      !browserSupportsWasmExceptions()
+    ) {
+      throw new ModuleLoadError(
+        `this browser does not support WebAssembly exception handling (requires ${WASM_EXNREF_MIN_BROWSERS})`,
+      );
+    }
+    throw error;
   }
-  return await WebAssembly.compile(await response.arrayBuffer());
 }
 
 const loadModule = createModuleCache(compile);

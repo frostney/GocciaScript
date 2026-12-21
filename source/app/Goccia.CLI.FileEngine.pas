@@ -16,6 +16,7 @@ uses
   CLI.ConfigFile,
   CLI.Options,
   SandboxVirtualFileSystem,
+  StringBuffer,
 
   Goccia.Capabilities,
   Goccia.CapabilityAudit,
@@ -31,9 +32,10 @@ type
     method's line, without the prefix the console gave it, on its own stream }
   TGocciaConsoleCapture = class
   private
-    FOutputLines: TStringList;
-    FStdoutLines: TStringList;
-    FStderrLines: TStringList;
+    { each line ended by sLineBreak (AppendLine); a TStringList would hold them as AnsiStrings, which lose a lone surrogate }
+    FOutputLines: TStringBuffer;
+    FStdoutLines: TStringBuffer;
+    FStderrLines: TStringBuffer;
   public
     FileName: string;
     { the directory warnings show files relative to (--hide-paths), '' to show them as they are }
@@ -41,10 +43,11 @@ type
     { the console's lines go to the capture (a JSON report), are dropped (--silent), or go to stdout; and to the
       --log file through LogLine when it is open }
     Capturing, Silent: Boolean;
+    { every printed line on stderr, whatever its method: a structured report owns stdout }
+    ToStderr: Boolean;
     LogLine: procedure(const AMethod, ALine: string) of object;
     procedure Emit(const AMethod, ALine: UnicodeString);
     constructor Create;
-    destructor Destroy; override;
     procedure CaptureOutput(const AMethod, ALine: UnicodeString);
     procedure Discard(const AMethod, ALine: UnicodeString);
     { a parse warning as GocciaRunner prints it (PrintPipelineWarnings); FileName set by the runner }
@@ -112,10 +115,11 @@ function DefineCommandLineVirtualModules(const AEngine: TGocciaEngine; const AEn
 { one file's memory report from its engine's counters and the memory manager's, before and after the file }
 function FileMemoryStats(const AStart, AEnd: TGocciaMemoryStats; const AHeapStart, AHeapEnd: THeapStatus):
   TCLIJSONMemoryStats;
-{ a multi-file report's top-level memory: the files' collections and allocations summed. At once (AParallel) the
-  engines' heaps coexist, so their live and peak bytes add up, as GocciaRunner combines its workers'; one after
-  another each heap is freed before the next, so the peak is the largest and the live bytes are the last file's.
-  memory.heap is the main thread's memory manager over the run. }
+{ top-level memory for one or more files: a single enabled entry is returned unchanged (preserving its post-Create
+  memory.heap). For multiple files, collections and allocations are summed; at once (AParallel) the engines' heaps
+  coexist so their live and peak bytes add up (capped at AWorkers largest peaks), while one after another each heap is
+  freed before the next so the peak is the largest and live bytes are the last file's, with memory.heap taken from the
+  main thread's memory manager over the run. }
 function AggregateMemoryStats(const AStats: array of TCLIJSONMemoryStats; AParallel: Boolean;
   const AHeapStart, AHeapEnd: THeapStatus; AWorkers: Integer = 0): TCLIJSONMemoryStats;
 
@@ -129,6 +133,14 @@ function RuntimeSuggestion(const AMessage: string): string;
 function FailureText(const AFileName: string; const AResult: TGocciaRunResult; const ASource: TStringList;
   AEngine: TGocciaEngine; const AWithheld: string; const AFrameSource: TSandboxVirtualFileSystem;
   AFrames, ASuggestions, AColor: Boolean; ATimeoutMs, AMaxInstructions: Int64): string;
+{ a run or suite abort as a JSON report's error object (type, message, null line and column, fileName under
+  --hide-paths), shared by ErrorInfoOf and GocciaTestRunner's suite aborts }
+function AbortErrorInfoOf(const AFileName: string; const AAborted: TGocciaAbort;
+  const AErrorText: UnicodeString; const AEngine: TGocciaEngine): TCLIJSONErrorInfo;
+{ the run's error as a JSON report's error object (type, message, line, column, fileName under --hide-paths), shared
+  by GocciaRunner and GocciaTestRunner so both report the same error fields }
+function ErrorInfoOf(const AFileName: string; const AResult: TGocciaRunResult;
+  const AEngine: TGocciaEngine): TCLIJSONErrorInfo;
 
 implementation
 
@@ -136,6 +148,7 @@ uses
   Math,
 
   ConsoleStreams,
+  FileUtils,
   TextEncoding,
   TextSemantics,
 
@@ -194,7 +207,7 @@ begin
   AEngine.FetchTransport := CreateFetchDeviceTransport;
   {$ENDIF}
   AEngine.InspectDepth := ASettings.InspectDepth;
-  AEngine.DiagnosticPathRoot := UTF8Decode(ASettings.DiagnosticPathRoot);
+  AEngine.DiagnosticPathRoot := ASettings.DiagnosticPathRoot;
   AEngine.JSModuleSources := ASettings.ExperimentalJSModuleSource;
   if ASettings.MaxMemorySet then
     AEngine.MaxMemory := ASettings.MaxMemory
@@ -216,17 +229,9 @@ end;
 constructor TGocciaConsoleCapture.Create;
 begin
   inherited Create;
-  FOutputLines := TStringList.Create;
-  FStdoutLines := TStringList.Create;
-  FStderrLines := TStringList.Create;
-end;
-
-destructor TGocciaConsoleCapture.Destroy;
-begin
-  FStderrLines.Free;
-  FStdoutLines.Free;
-  FOutputLines.Free;
-  inherited Destroy;
+  FOutputLines := TStringBuffer.Create;
+  FStdoutLines := TStringBuffer.Create;
+  FStderrLines := TStringBuffer.Create;
 end;
 
 function UnformatLine(const AMethod, ALine: string): string;
@@ -261,15 +266,15 @@ procedure TGocciaConsoleCapture.CaptureOutput(const AMethod, ALine: UnicodeStrin
 var
   Method, Line: string;
 begin
-  { as they are: an explicit UTF8Encode drops an unpaired surrogate, which the output's encoder
-    (ProcessEncoding) writes as U+FFFD }
+  { the text the console writes: each unpaired surrogate as U+FFFD, which the report's JSON would otherwise
+    escape as \uD800 }
   Method := AMethod;
-  Line := ALine;
-  FOutputLines.Add(Line);
+  Line := ToWellFormedUTF16(ALine);
+  FOutputLines.AppendLine(Line);
   if ConsoleMethodWritesToStderr(Method) then
-    FStderrLines.Add(UnformatLine(Method, Line))
+    FStderrLines.AppendLine(UnformatLine(Method, Line))
   else
-    FStdoutLines.Add(UnformatLine(Method, Line));
+    FStdoutLines.AppendLine(UnformatLine(Method, Line));
 end;
 
 { --silent }
@@ -286,7 +291,7 @@ begin
   if Capturing then
     CaptureOutput(AMethod, ALine)
   else if not Silent then
-    WriteConsoleLine(ConsoleMethodWritesToStderr(string(AMethod)), ALine);
+    WriteConsoleLine(ToStderr or ConsoleMethodWritesToStderr(string(AMethod)), ALine);
 end;
 
 procedure TGocciaConsoleCapture.PrintWarning(const AMessage, ASuggestion: UnicodeString;
@@ -304,22 +309,22 @@ begin
   WriteLn('Warning: ', UTF8Encode(AMessage));
   if ASuggestion <> '' then
     WriteLn('  Suggestion: ', UTF8Encode(ASuggestion));
-  WriteLn(Format('  --> %s:%d:%d', [HiddenDiagnosticPath(UTF8Encode(AFileName), PathRoot), ALine, AColumn]));
+  WriteLn(Format('  --> %s:%d:%d', [HiddenDiagnosticPath(AFileName, PathRoot), ALine, AColumn]));
 end;
 
 function TGocciaConsoleCapture.OutputText: string;
 begin
-  Result := FOutputLines.Text;
+  Result := FOutputLines.ToString;
 end;
 
 function TGocciaConsoleCapture.StdoutText: string;
 begin
-  Result := FStdoutLines.Text;
+  Result := FStdoutLines.ToString;
 end;
 
 function TGocciaConsoleCapture.StderrText: string;
 begin
-  Result := FStderrLines.Text;
+  Result := FStderrLines.ToString;
 end;
 
 constructor TGocciaImportGrant.Create(const ACapabilities: TGocciaCapabilities);
@@ -493,7 +498,7 @@ begin
       if IsStructuredGlobalsFile(Path) then
       begin
         if not AEngine.GuestReadAllowed(UnicodeString(Path), Err) or
-           not AEngine.InjectDataGlobals(ReadFileUnicode(Path, UTF8Encode(AEngine.DiagnosticPathRoot)),
+           not AEngine.InjectDataGlobals(ReadFileUnicode(Path, AEngine.DiagnosticPathRoot),
            UnicodeString(ExtractFileExt(Path)),
            UnicodeString(Path), Err) then
         begin
@@ -501,7 +506,7 @@ begin
           Exit;
         end;
       end
-      else if not AEngine.InjectModuleGlobals(UTF8Decode(Path), Err) then
+      else if not AEngine.InjectModuleGlobals(Path, Err) then
       begin
         AError := ToWellFormedUTF16(Err);
         Exit;
@@ -516,7 +521,7 @@ begin
       Path := AGlobalFiles.Values[I];
       if IsStructuredGlobalsFile(Path) then
       begin
-        if not AEngine.InjectDataGlobals(ReadFileUnicode(Path, UTF8Encode(AEngine.DiagnosticPathRoot)),
+        if not AEngine.InjectDataGlobals(ReadFileUnicode(Path, AEngine.DiagnosticPathRoot),
            UnicodeString(ExtractFileExt(Path)),
            UnicodeString(Path), Err) then
         begin
@@ -525,7 +530,7 @@ begin
         end;
       end
       { a globals module: its named exports, evaluated in the script's engine }
-      else if not AEngine.InjectModuleGlobals(UTF8Decode(Path), Err) then
+      else if not AEngine.InjectModuleGlobals(Path, Err) then
       begin
         AError := ToWellFormedUTF16(Err);
         Exit;
@@ -534,7 +539,7 @@ begin
   for I := 0 to AInlineGlobals.Values.Count - 1 do
   begin
     Pair := ParseGlobalPair(AInlineGlobals.Values[I]);
-    if not AEngine.InjectInlineGlobal(UTF8Decode(Pair.Key), UTF8Decode(Pair.ValueText), Err) then
+    if not AEngine.InjectInlineGlobal(Pair.Key, Pair.ValueText, Err) then
     begin
       AError := ToWellFormedUTF16(Err);
       Exit;
@@ -557,13 +562,13 @@ begin
   { a config's manifests are read as the script's, under its read capability }
   AEngine.BeginGuestLoads;
   try
-    if (ARootConfigPath <> '') and not AEngine.DefineConfigVirtualModules(UTF8Decode(ARootConfigPath), Err) then
+    if (ARootConfigPath <> '') and not AEngine.DefineConfigVirtualModules(ARootConfigPath, Err) then
     begin
       AError := ToWellFormedUTF16(Err);
       Exit;
     end;
     if (AFileConfigPath <> '') and (ExpandFileName(AFileConfigPath) <> ExpandFileName(ARootConfigPath)) and
-       not AEngine.DefineConfigVirtualModules(UTF8Decode(AFileConfigPath), Err) then
+       not AEngine.DefineConfigVirtualModules(AFileConfigPath, Err) then
     begin
       AError := ToWellFormedUTF16(Err);
       Exit;
@@ -593,13 +598,13 @@ begin
       Ext := LowerCase(ExtractFileExt(Path));
       if (Ext = '.js') or (Ext = '.mjs') or (Ext = '.ts') or (Ext = '.mts') then
       begin
-        if not AEngine.DefineModuleManifestVirtualModules(UTF8Decode(Path), Err) then
+        if not AEngine.DefineModuleManifestVirtualModules(Path, Err) then
         begin
           AError := ToWellFormedUTF16(Err);
           Exit;
         end;
       end
-      else if not AEngine.DefineManifestVirtualModules(UTF8Decode(Path), Err) then
+      else if not AEngine.DefineManifestVirtualModules(Path, Err) then
       begin
         AError := ToWellFormedUTF16(Err);
         Exit;
@@ -607,8 +612,8 @@ begin
     end;
   if AEngineOptions.ModuleDefinitions.FromCommandLine then
     for I := 0 to AEngineOptions.ModuleDefinitions.Values.Count - 1 do
-      if not AEngine.DefineInlineVirtualModule(UTF8Decode(AEngineOptions.ModuleDefinitions.Values[I]),
-         UTF8Decode(GetCurrentDir), Err) then
+      if not AEngine.DefineInlineVirtualModule(AEngineOptions.ModuleDefinitions.Values[I],
+         GetCurrentDir, Err) then
       begin
         AError := ToWellFormedUTF16(Err);
         Exit;
@@ -637,10 +642,6 @@ begin
   Result.HeapDeltaFreeBytes := Result.HeapEndFreeBytes - Result.HeapStartFreeBytes;
 end;
 
-{ a multi-file report's top-level memory: the files' collections and allocations summed. At once (AParallel) the
-  engines' heaps coexist, so their live and peak bytes add up, as GocciaRunner combines its workers'; one after
-  another each heap is freed before the next, so the peak is the largest and the live bytes are the last file's.
-  memory.heap is the main thread's memory manager over the run. }
 { the sum of the K largest peaks among the enabled stats }
 function LargestSum(const AStats: array of TCLIJSONMemoryStats; K: Integer): Int64;
 var
@@ -678,6 +679,12 @@ var
   I: Integer;
   First: Boolean;
 begin
+  { a single file already captured its own engine and thread heap counters over the post-Create span }
+  if (Length(AStats) = 1) and AStats[0].Enabled then
+  begin
+    Result := AStats[0];
+    Exit;
+  end;
   Result := DefaultCLIJSONMemoryStats;
   First := True;
   for I := 0 to High(AStats) do
@@ -824,7 +831,7 @@ begin
     code frame is still found by the real ones }
   Root := '';
   if Assigned(AEngine) and not Assigned(AFrameSource) then
-    Root := UTF8Encode(AEngine.DiagnosticPathRoot);
+    Root := AEngine.DiagnosticPathRoot;
   case AResult.Aborted of
     gaTimeout:
       Exit(Format('Fatal error: file timed out after %dms', [ATimeoutMs]));
@@ -841,8 +848,8 @@ begin
   { a static import that did not load, located at its declaration (FormatHostErrorDiagnostic: no code frame) }
   if AResult.ErrorResolvedPath <> '' then
     Exit(FormatErrorWithSourceContext(Name, ToWellFormedUTF16(AResult.ErrorText),
-      HiddenDiagnosticPath(UTF8Encode(AResult.ErrorFile), Root), AResult.ErrorLine, AResult.ErrorColumn, nil, AColor,
-      '') + '  Resolved to: ' + HiddenDiagnosticPath(UTF8Encode(AResult.ErrorResolvedPath), Root) + sLineBreak);
+      HiddenDiagnosticPath(AResult.ErrorFile, Root), AResult.ErrorLine, AResult.ErrorColumn, nil, AColor,
+      '') + '  Resolved to: ' + HiddenDiagnosticPath(AResult.ErrorResolvedPath, Root) + sLineBreak);
   Suggestion := '';
   if ASuggestions then
   begin
@@ -859,7 +866,7 @@ begin
     if AFrames then
       Source := ASource;
     Loaded := nil;
-    ErrorPath := UTF8Encode(AResult.ErrorFile);
+    ErrorPath := AResult.ErrorFile;
     if (ErrorPath <> '') and (ErrorPath <> AFileName) and
        (PathKey(ErrorPath, AFrameSource) <> PathKey(AFileName, AFrameSource)) then
     begin
@@ -870,13 +877,11 @@ begin
       if (FramePath <> '') and ((AWithheld = '') or (PathKey(ErrorPath, AFrameSource) <> AWithheld)) then
       begin
         try
+          { the file's text as UTF-8, as the module was read, not through the system code page }
           if Assigned(AFrameSource) then
             Loaded := CreateFileTextLines(AFrameSource.SnapshotReadAllText(FramePath))
           else
-          begin
-            Loaded := TStringList.Create;
-            Loaded.LoadFromFile(FramePath);
-          end;
+            Loaded := CreateFileTextLines(ReadUTF8FileText(FramePath));
           Source := Loaded;
         except
           on E: Exception do
@@ -901,6 +906,66 @@ begin
     Result := Name + ': ' + ToWellFormedUTF16(AResult.ErrorText)
   else
     Result := Name;
+end;
+
+function AbortErrorInfoOf(const AFileName: string; const AAborted: TGocciaAbort;
+  const AErrorText: UnicodeString; const AEngine: TGocciaEngine): TCLIJSONErrorInfo;
+begin
+  Result := DefaultCLIJSONErrorInfo;
+  { under --hide-paths the file is named as a diagnostic names it (Goccia.DiagnosticPaths), on every way out }
+  Result.FileName := HiddenDiagnosticPath(AFileName, AEngine.DiagnosticPathRoot);
+  case AAborted of
+    gaTimeout:
+      begin
+        Result.ErrorType := 'TimeoutError';
+        Result.Message := Format('file timed out after %dms', [AEngine.TimeoutMs]);
+      end;
+    gaInstructionLimit:
+      begin
+        Result.ErrorType := 'InstructionLimitError';
+        Result.Message := Format('Execution exceeded instruction limit of %d',
+          [AEngine.MaxInstructions]);
+      end;
+    gaMemoryLimit:
+      begin
+        { GocciaRunner's name for the refusal no script can catch (TGocciaMemoryLimitError) }
+        Result.ErrorType := 'MemoryLimitError';
+        Result.Message := ToWellFormedUTF16(AErrorText);
+      end;
+    gaHostAbort:
+      begin
+        { the only host abort: the audit log could not be written (GocciaRunner's delivery error) }
+        Result.ErrorType := 'EGocciaCapabilityAuditDeliveryError';
+        Result.Message := ToWellFormedUTF16(AErrorText);
+      end;
+  end;
+end;
+
+function ErrorInfoOf(const AFileName: string; const AResult: TGocciaRunResult;
+  const AEngine: TGocciaEngine): TCLIJSONErrorInfo;
+begin
+  if AResult.Aborted <> gaNone then
+    Exit(AbortErrorInfoOf(AFileName, AResult.Aborted, AResult.ErrorText, AEngine));
+  Result := DefaultCLIJSONErrorInfo;
+  { under --hide-paths the file is named as a diagnostic names it (Goccia.DiagnosticPaths), on every way out }
+  Result.FileName := HiddenDiagnosticPath(AFileName, AEngine.DiagnosticPathRoot);
+  if not AResult.ErrorIsError then
+  begin
+    { a thrown value that is not an error has no location; report the same text as FailureText }
+    Result.ErrorType := 'Error';
+    Result.Message := ToWellFormedUTF16(AResult.ErrorMessage);
+    Exit;
+  end;
+  Result.ErrorType := ToWellFormedUTF16(AResult.ErrorName);
+  if Result.ErrorType = '' then
+    Result.ErrorType := 'Error';
+  Result.Message := ToWellFormedUTF16(AResult.ErrorText);
+  if AResult.ErrorFile <> '' then
+    Result.FileName := AResult.ErrorFile;
+  { under --hide-paths the file is named as a diagnostic names it (Goccia.DiagnosticPaths) }
+  Result.FileName := HiddenDiagnosticPath(Result.FileName, AEngine.DiagnosticPathRoot);
+  Result.Line := AResult.ErrorLine;
+  Result.Column := AResult.ErrorColumn;
 end;
 
 end.

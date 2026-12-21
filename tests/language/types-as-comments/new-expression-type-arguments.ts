@@ -46,4 +46,71 @@ describe("new expression type arguments in TypeScript", () => {
     expect(result).toBe(true);
     expect([...values][0][0]).toBe(true);
   });
+
+  test("an operator after '<' keeps a new expression relational", () => {
+    class Comparable {
+      valueOf() {
+        return 1;
+      }
+    }
+    const b = 2;
+    const v = 0;
+
+    expect(new Comparable < b + 1 > (v)).toBe(true);
+  });
+
+  test("a conditional expression after '<' keeps a new expression relational", () => {
+    class Comparable {
+      valueOf() {
+        return 1;
+      }
+    }
+    const b = 2;
+    const v = 0;
+
+    expect(new Comparable < b ? 7 : 2 > (v)).toBe(7);
+  });
+
+  test("an assertion after '<' keeps a new expression relational", () => {
+    class Comparable {
+      valueOf() {
+        return 1;
+      }
+    }
+    const b = 2;
+    const v = 0;
+
+    expect(new Comparable < b as number > (v)).toBe(true);
+  });
+
+  // A mapped type keeps a list from being read as type syntax whole, so the
+  // token scan decides the next two.
+  test("void before the default of a type parameter is a type argument", () => {
+    class Box<T, U> {
+      value = 42;
+    }
+
+    expect(new Box<{ [K in "a"]: K }, <T extends void = never>() => T>().value).toBe(42);
+  });
+
+  test("void before a mapped type's as clause is a type argument", () => {
+    class Box<T> {
+      value = 42;
+    }
+
+    expect(new Box<{ [K in void as string]: K }>().value).toBe(42);
+  });
+
+  test("a typeof query naming an in property after a mapped type is a type argument", () => {
+    class Box<T, U> {
+      value: number;
+      constructor(value: number) {
+        this.value = value;
+      }
+    }
+    const o = { in: 1 };
+    const box = (new Box<{ [K in "k"]: 1 }, typeof o.in>(42));
+
+    expect(box.value).toBe(42);
+  });
 });

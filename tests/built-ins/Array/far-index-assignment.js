@@ -45,3 +45,13 @@ test("far index then truncating length removes the element", () => {
   expect(arr.length).toBe(10);
   expect(arr[2 ** 30]).toBeUndefined();
 });
+
+test("truncating length stops at a far element that is not configurable and throws a TypeError", () => {
+  const arr = [];
+  Object.defineProperty(arr, 2 ** 30, { value: "pinned", writable: true, enumerable: true, configurable: false });
+  arr[2 ** 30 + 1] = "after";
+  expect(() => { arr.length = 10; }).toThrow(TypeError);
+  expect(arr.length).toBe(2 ** 30 + 1);
+  expect(arr[2 ** 30]).toBe("pinned");
+  expect(arr[2 ** 30 + 1]).toBeUndefined();
+});

@@ -10,6 +10,7 @@ interface
 const
   // Semicolons
   SSuggestAddSemicolon = 'Add a '';'' at the end of the statement';
+  SSuggestAddBodyOrSemicolon = 'Add a body in braces, or a '';'' to end the declaration';
 
   // Closing delimiters
   SSuggestCloseBlock = 'Add a matching ''}'' to close the block';
@@ -64,6 +65,7 @@ const
   SSuggestProvideRestParameterName = 'Provide a name for the rest parameter (e.g., ...args)';
   SSuggestProvideClassName = 'Provide a name for the class';
   SSuggestProvideSuperclassName = 'Provide the name of the class to extend (e.g., class Foo extends Bar { ... })';
+  SSuggestProvideImplementsName = 'Provide the name of an interface to implement (e.g., class Foo implements Bar { ... })';
   SSuggestProvideGetterPropertyName = 'Provide the getter property name';
   SSuggestProvideSetterPropertyName = 'Provide the setter property name';
   SSuggestProvideImportName = 'Provide the name of the binding to import';
@@ -95,8 +97,9 @@ const
 
   // Enums
   SSuggestEnumName = 'Enums require a name: enum MyEnum { ... }';
-  SSuggestEnumMemberName = 'Enum members must be identifiers (e.g., enum Color { Red = 0 })';
+  SSuggestEnumMemberName = 'Name an enum member with an identifier or a string literal (e.g., enum Color { Red = 0, "dark red" = 1 }); a number, a computed name, a template literal or a private name cannot name one';
   SSuggestEnumExplicitValues = 'GocciaScript enums require explicit values: MemberName = value';
+  SSuggestEnumDistinctMemberNames = 'Give each enum member a name of its own; an identifier and a string literal with the same text (A and "A") name the same member';
 
   // Classes and types
   SSuggestClassMemberSyntax = 'Class members can be methods, properties, or accessors. Type modifiers (public, private, readonly) are supported as comments';
@@ -112,6 +115,14 @@ const
   SSuggestComputedPropertyNeedsValue = 'Add '': value'' after the computed property (e.g., [key]: value)';
   SSuggestDefiniteAssignmentNeedsAnnotation = 'Add a type annotation after ''!'' (e.g., let x!: number)';
   SSuggestTypeExpected = 'Write the type here, or drop the '':'' to leave the binding unannotated';
+  SSuggestQualifiedTypeNameIdentifier = 'Qualified type names must follow ''.'' with an identifier (e.g., ns.Interface)';
+  SSuggestImplementsTypeArgument = 'Write a type argument inside ''<...>'' (e.g., class Foo implements Bar<string> { ... })';
+  SSuggestExtendsBeforeImplements = 'Put the ''extends'' clause before ''implements'' (e.g., class Foo extends Bar implements Baz { ... })';
+  SSuggestTypeSemicolon = 'Semicolons in type syntax are only valid inside object types ({ ... }); close any open brackets first';
+  SSuggestCloseAssertedType = 'Close the bracket, or parenthesize the assertion when an operator follows it: (x as T) < y';
+  SSuggestMatchTypeBrackets = 'Match each opening and closing bracket in the type syntax';
+  SSuggestCallAfterType = 'A type takes no call: end the statement before the ''('', or parenthesize an assertion to call its value: (x as T)(y)';
+  SSuggestStatementAfterType = 'The type ends here: add a '';'' before the statement that follows it';
   SSuggestTypeSyntaxOperator = 'Types are joined with ''|'', ''&'', ''extends'' or a type argument list — two type names cannot sit side by side';
   SSuggestDefiniteAssignmentNoInitializer = 'Remove the ''!'' — a declaration with an initializer is already assigned';
   SSuggestDefiniteAssignmentNotOnConst = 'Remove the ''!'' — a const is always assigned at its declaration';
@@ -129,6 +140,7 @@ const
   SSuggestDestructuringRequiresInitializer = 'Destructuring declarations require an initializer — add ''= expression'' after the pattern';
   SSuggestDestructuringArrayOrObject = 'Use array destructuring [a, b] or object destructuring { x, y }';
   SSuggestDestructuringInvalidTarget = 'Destructuring targets must be variables or properties, not expressions';
+  SSuggestDestructuringRestLast = 'Nothing may follow a rest element or rest property: remove what comes after it';
   SSuggestObjectPatternPropertyName = 'Use: { name }, { name: alias }, or { name = default }';
 
   // Control flow
@@ -193,7 +205,7 @@ const
   SSuggestCannotDeleteNonConfigurable = 'non-configurable properties cannot be deleted';
   SSuggestPrivateFieldAccess = 'private fields and accessors are only accessible within the class that defines them';
   SSuggestRequiresNew = 'class constructors must be called with ''new''';
-  SSuggestEnumValueType = 'enum member values must be number, string, or symbol literals';
+  SSuggestEnumValueType = 'enum member values must be numbers, strings, symbols, or bigints';
   SSuggestUsingInsideBlock = '''using'' declarations must be inside a block (e.g., { using x = ...; })';
   SSuggestAwaitMicrotaskDrain = 'the promise did not resolve during the microtask queue drain cycle';
   SSuggestAsyncIteratorProtocol = 'the async iterator must have a callable next() method';
@@ -430,6 +442,8 @@ const
   SSuggestReadNotGranted = 'the read capability does not cover %s; grant it with --allow-read=%s, or "allow-read" in the "permissions" block of goccia.json';
   SSuggestReadComputed = 'a computed import() specifier is not part of the module graph, so %s needs a read grant: --allow-read=%s, or "allow-read" in the "permissions" block of goccia.json';
   SSuggestReadDenied = 'a read deny (--deny-read or "deny-read" in goccia.json) covers %s';
+  SSuggestReadUnresolved = 'the real path of %s has no text form in this process, or the host could not resolve it, ' +
+    'so no read scope can describe it and no grant allows it';
   SSuggestFFINotGranted = 'the ffi capability does not cover %s; grant it with --allow-ffi=%s, or "allow-ffi" in the "permissions" block of goccia.json';
   SSuggestProviderImportNotGranted = 'the import capability does not cover %s; grant it with --allow-import=%s (or %s, or github), or "allow-import" in the "permissions" block of goccia.json';
   SSuggestFFIDenied = 'an ffi deny (--deny-ffi or "deny-ffi" in goccia.json) covers %s';

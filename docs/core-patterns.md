@@ -154,6 +154,27 @@ Engines never share realms: each engine builds its first realm in `EngineInit`, 
 
 A threadvar that holds realm state but was not registered keeps the last realm's value after a switch: code of one realm then sees another realm's intrinsic. Register it with `RealmVals`, `RealmPtrs` or `RealmInts` in the Init procedure that sets it. On Linux x86-64, `GOCCIA_REALMCHECK=<size of the TLS segment>` makes `CreateRealm` report every thread-local byte that the new realm's Init procedures changed and the switch back did not restore, which finds such state. Do not cache realm-scoped objects in process-wide `var`s either: other engines run on other threads.
 
+### Thread State
+
+An engine's state is its thread's threadvars and the blocks they reach, so an engine image copies the threadvars an
+engine's set-up wrote ([ADR 0274](adr/0274-engine-clone-from-a-verified-image.md)). Every threadvar is registered for
+that in a generated `<Unit>.ThreadState.inc`, which the unit includes in its `initialization` section:
+
+- After adding, removing or moving a threadvar, run `bun run scripts/generate-thread-state.ts`. CI runs it with
+  `--check`, which fails on a stale or missing include.
+- A threadvar the thread sets for itself, not its engine (a context installed before the engine exists, such as
+  `SetSandbox`'s), gets a `{ thread-owned: why }` comment directly above it, and is never copied.
+- A threadvar whose value differs from engine to engine (a number from a process-wide counter) or depends on the
+  thread (a stack's address) is set when a clone attaches, in the unit's `...AttachClone` procedure, and listed in
+  its `...AttachedVars` (`Goccia.Engine` `EngineAttachClone`). Otherwise the image's capture refuses the image and
+  names the threadvar, and engines are built.
+- A process-wide `var` that set-up changes to point at an engine's memory refuses the image on Linux. Cache such
+  values per thread, as [Realm Ownership](#realm-ownership--slot-registration) already requires.
+- A record kept in engine memory starts from zeroed memory, padding included: the capture compares every byte, and
+  padding filled field by field keeps what was on the building thread's stack. Clear an unmanaged record with
+  `FillChar`, and start a record with managed fields from `Default(T)` before filling it in (a compiled regular
+  expression's `TRegExpProgram`, #2981; `scripts/engine/engine-image-engine-units-test.pas`).
+
 ## Terminology
 
 The canonical project glossary lives in [GocciaScript Context](../CONTEXT.md). This section expands implementation details for the Define vs Assign distinction.
@@ -164,7 +185,7 @@ This distinction is critical in the codebase. Defining creates a property or bin
 
 | Target | Define | Assign |
 |--------|--------|--------|
-| Object property | `DefineOwn` (native set-up: an own property with the given flags), `DefinePropertyOrThrow` (`Goccia.ObjModel`, `[[DefineOwnProperty]]` with validation), `opDefProp` and `opDefField` (object literals and class fields: CreateDataPropertyOrThrow) | `SetV`, `SetVS`, `SetVT`, `SetElemV` and `opSetProp` / `opSetElem`: `[[Set]]`, which walks the prototype chain, runs setters and proxy traps, and in strict code throws where `[[Set]]` returns false |
+| Object property | `DefineOwn` (native set-up: an own property with the given flags), `DefinePropertyOrThrow` (`Goccia.ObjModel`, `[[DefineOwnProperty]]` with validation), `opDefProp` and `opDefField` (object literals and class fields: CreateDataPropertyOrThrow), `opDefEnumMember` (enum members: DefinePropertyOrThrow, non-writable and non-configurable) | `SetV`, `SetVS`, `SetVT`, `SetElemV` and `opSetProp` / `opSetElem`: `[[Set]]`, which walks the prototype chain, runs setters and proxy traps, and in strict code throws where `[[Set]]` returns false |
 | Global lexical binding | `opMakeGLex` (a Script's `let`, `const`, `class`), `InjectGlobalBinding` (a host's `--global`), `BindGlobalImport` (an explicit Script's imports) | `opSetGLex` (`GLexSet`): a `TypeError` for a `const`, a `ReferenceError` in the temporal dead zone |
 | Global `var` and function | `opDeclGlobals`, `opDefGlobalFunc` (ES2026 §16.1.7 GlobalDeclarationInstantiation) | `opSetGlobal` |
 | Module binding | `opMakeModCell` (an export's cell) | An import binding is immutable |
@@ -285,7 +306,7 @@ VHole      = TAG_SPECIAL or 4;
 Every piece of engine state — heap, atoms, shapes, value and frame stacks, built-ins, realms, module records, job queue, host hooks — is a threadvar (`Goccia.Engine`). A thread that calls `EngineInit` has an engine of its own and shares nothing with the others, so values never cross threads, and nothing is locked on the hot paths.
 
 - **One `TGocciaEngine` per thread at a time.** A host that runs several files at once runs each on its own thread; a nested run (a sandbox `runScript`) runs on a new thread while its caller waits, and is refused on a host without threads ([WebAssembly](webassembly.md)).
-- **Process-wide `var`s hold only what every engine shares**: the hooks units install to reach later units (the same routine for every engine), settings a host fixes before any engine starts (`EngineNurseryBytes`), and state that is shared by design and guarded (`HeapExternalBytes`, the bytes of SharedArrayBuffer blocks; `Goccia.Shared`'s waiter lists under one critical section).
+- **Process-wide `var`s hold only what every engine shares**: the hooks units install to reach later units (the same routine for every engine), settings a host fixes before any engine starts (`EngineNurseryBytes`, whose default the process environment's `GOCCIA_NURSERY_KB` sets first), and state that is shared by design and guarded (`HeapExternalBytes`, the bytes of SharedArrayBuffer blocks; `Goccia.Shared`'s waiter lists under one critical section).
 - **Once-per-engine set-up** keeps the generation it ran for (`FirstInEngine`, `SameEngine`), so a thread's next engine runs it again.
 
 ### Configurable Host Surface
@@ -327,7 +348,7 @@ The legacy globals (`parseInt`, `parseFloat`, `isNaN`, `isFinite`) are natives o
 
 ### String Interning — Attempted and Rejected
 
-What was rejected is interning every string value: the old engine cached string values in a dictionary keyed by content and measured a net regression, because hashing a string costs more than allocating a short-lived one and most strings computed at run time are unique ([ADR 0013](adr/0013-reject-string-interning.md)). The engine does not intern string values either. A concatenation, a substring or a number's string form is a new `ckString` cell, and two strings compare by content (`StrEquals`, `StrCompare`). Long concatenations build growable views over a shared buffer (`ckStrBuf`), and a long substring shares its parent's characters (`cfSlice`), which cuts copying rather than allocation.
+What was rejected is interning every string value: the old engine cached string values in a dictionary keyed by content and measured a net regression, because hashing a string costs more than allocating a short-lived one and most strings computed at run time are unique ([ADR 0013](adr/0013-reject-string-interning.md)). The engine does not intern string values either. A concatenation, a substring or a number's string form is a new `ckString` cell, and two strings compare by content (`StrEquals`, `StrCompare`). Long concatenations build growable views over a shared buffer (`ckStrBuf`), and a long substring of a flat string or of a slice shares its parent's characters (`cfSlice`), which cuts copying rather than allocation; one of a buffered string is a copy.
 
 What the engine interns is property keys. An atom is the one string for a given text (`Atomize`, `AtomOf`, `AtomOfChars`, `IntAtom` for an integer's decimal text), kept outside the collected heap; shapes and inline caches compare keys by atom pointer. The scanner interns identifiers straight from the source (`AtomOfChars`), and a string cell caches its hash (`TStr.Hash`) and, once it is known, its atom (`TStr.Atom`). Symbols and private names are key atoms no source text can name (`NewKeyAtom` with `kfSymbol` or `kfPrivate`).
 

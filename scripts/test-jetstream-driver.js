@@ -73,6 +73,9 @@ console.log('jetstream-driver: CLI parsing...');
   equal(ciOptions.engines, '', 'CI report takes its engines from the manifest unless told otherwise');
   equal(options.engineOrder, 'alternate', 'engines alternate their order by default');
   equal(parseDriverArgs(['--engine-order', 'fixed']).engineOrder, 'fixed', 'parses the fixed engine order');
+  equal(parseDriverArgs(['--cpu', '7']).cpu, 7, 'parses optional CPU pinning');
+  equal(parseDriverArgs(['--cpu=0']).cpu, 0, 'parses CPU 0 pinning');
+  throws(() => parseDriverArgs(['--cpu', '-1']), /--cpu must be a non-negative integer/, 'rejects negative CPU index');
   equal(parseDriverArgs(['--jsc=/opt/jsc']).jsc, '/opt/jsc', 'parses the JavaScriptCore shell path');
   throws(() => parseDriverArgs(['--engine-order', 'random']), /--engine-order must be one of/, 'rejects an unknown engine order');
   const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'perf', 'jetstream', 'manifest.json'), 'utf8'));
@@ -486,6 +489,13 @@ console.log('jetstream-comment: barometer framing...');
 
   const prComparison = buildJetStreamComment({
     metadata: {
+      platform: {
+        os: 'linux',
+        arch: 'x64',
+        cpus: 4,
+        cpuModel: 'AMD EPYC 7763 64-Core Processor',
+        cloud: 'azure',
+      },
       engines: ['goccia-baseline', 'goccia-candidate', 'goccia-interpreter-baseline', 'goccia-interpreter-candidate', 'qjs']
         .map((name) => ({ name })),
     },
@@ -493,6 +503,64 @@ console.log('jetstream-comment: barometer framing...');
     geomeanRatios: { 'goccia-candidate_over_qjs': 0.5, 'goccia-interpreter-candidate_over_qjs': 2 },
   });
   assert(prComparison.includes('| Goccia PR vs QuickJS | Goccia PR interpreter vs QuickJS |'), 'a PR comparison gives ratios for the PR binary in both modes');
+  assert(
+    prComparison.includes('Runner: AMD EPYC 7763 64-Core Processor (4 vCPU, linux/x64, Azure).'),
+    'JetStream PR comment includes runner hardware summary',
+  );
+}
+
+console.log('jetstream-merge-reports: hardware class detection across shards...');
+{
+  const manifest = {
+    driver: { version: DRIVER_VERSION },
+    jetStream: { commit: 'abc' },
+    ciReport: { repetitions: 2, benchmarks: ['alpha', 'beta'] },
+  };
+  const makeShard = (name, platform) => ({
+    schemaVersion: 1,
+    metadata: {
+      driver: { version: DRIVER_VERSION },
+      goccia: { checkoutCommit: 'commit-1' },
+      corpus: { jetStream: { commit: 'abc' } },
+      platform,
+      engines: [
+        { name: 'goccia', kind: 'goccia', version: '0.19', env: {} },
+        { name: 'qjs', kind: 'qjs', version: '2026-06-04' },
+      ],
+      options: { repetitions: 2, engineOrder: 'alternate' },
+    },
+    targets: [{
+      name,
+      summary: {
+        checksumAgreement: { ok: true },
+        engineStats: {
+          goccia: { ok: 2, rawCount: 2, medianScore: 20 },
+          qjs: { ok: 2, rawCount: 2, medianScore: 10 },
+        },
+        ratios: { goccia_over_qjs: 0.5 },
+      },
+    }],
+  });
+  const epyc7763 = { os: 'linux', release: '7.0.0-1020-azure', arch: 'x64', cpus: 4, cpuModel: 'AMD EPYC 7763 64-Core Processor', cpuFamily: 25, cpuModelId: 1, cloud: 'azure' };
+  const epyc9v74 = { os: 'linux', release: '7.0.0-1020-azure', arch: 'x64', cpus: 4, cpuModel: 'AMD EPYC 9V74 80-Core Processor', cpuFamily: 25, cpuModelId: 17, cloud: 'azure' };
+
+  const homogeneous = mergeReports([makeShard('alpha', epyc7763), makeShard('beta', epyc7763)], manifest);
+  equal(homogeneous.metadata.platform.cpuModel, 'AMD EPYC 7763 64-Core Processor', 'keeps CPU model when all shards share the same hardware');
+  assert(!homogeneous.metadata.platform.mixed, 'does not flag homogeneous shards as mixed');
+
+  const mixed = mergeReports([makeShard('alpha', epyc7763), makeShard('beta', epyc9v74)], manifest);
+  equal(mixed.metadata.platform.mixed, true, 'marks mixed-CPU shard merges');
+  equal(mixed.metadata.platform.cpuModel, null, 'clears single cpuModel on mixed-CPU merge');
+  equal(
+    JSON.stringify(mixed.metadata.platform.cpuModels),
+    JSON.stringify(['AMD EPYC 7763 64-Core Processor', 'AMD EPYC 9V74 80-Core Processor']),
+    'lists every distinct CPU model in a mixed-CPU merge',
+  );
+  const mixedComment = buildJetStreamComment(mixed);
+  assert(
+    mixedComment.includes('Runner: mixed runner CPUs (AMD EPYC 7763 64-Core Processor; AMD EPYC 9V74 80-Core Processor).'),
+    'JetStream comment reports mixed shard CPUs explicitly',
+  );
 }
 
 console.log(`jetstream-driver: ${passed} assertions passed.`);

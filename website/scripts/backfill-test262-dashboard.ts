@@ -19,6 +19,7 @@ import {
   type Test262TimelinePoint,
   test262ReportFileName,
 } from "../src/lib/test262-dashboard";
+import { githubToken } from "./lib/github-token";
 
 const GITHUB_API_ROOT = "https://api.github.com/repos/frostney/GocciaScript";
 const TEST262_WORKFLOW = "ci.yml";
@@ -91,17 +92,13 @@ function log(message: string) {
   console.log(`[backfill-test262] ${message}`);
 }
 
-function githubToken(): string | undefined {
-  return process.env.GITHUB_TOKEN || process.env.GITHUB_ARTIFACT_TOKEN;
-}
-
 function githubHeaders(requireToken = false): HeadersInit | null {
   const headers: Record<string, string> = {
     Accept: "application/vnd.github+json",
     "X-GitHub-Api-Version": "2022-11-28",
     "User-Agent": "gocciascript-test262-dashboard-backfill",
   };
-  const token = githubToken();
+  const token = githubToken()?.value;
   if (token) headers.Authorization = `Bearer ${token}`;
   if (requireToken && !token) return null;
   return headers;

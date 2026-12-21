@@ -20,11 +20,24 @@ function CreateRegExp(Pattern, Flags: PStr; var Res: TValue): Boolean;
   each file on a thread of its own would otherwise leave them behind with every thread }
 procedure RegExpDone;
 
+{ RegExp.$1-$9, input, lastMatch and the others of every realm left as they are while work the engine does inside a
+  run, which a script must not see, makes matches of its own: a deferred build (Goccia.LazySetup). Each mute is undone
+  by one unmute, in the same frame; nested pairs count }
+procedure RegExpLegacyMute;
+procedure RegExpLegacyUnmute;
+{ the running realm's legacy state as before any match: a host's install leaves none of its own behind }
+procedure RegExpLegacyReset;
+{ internalExec(re, s): RegExpBuiltinExec, as RegExp.prototype.exec runs it, with no change to RegExp.$1, input,
+  lastMatch or the others. The preludes' own matches (Headers' validation, atob, the JSON5 and JSONL parsers, Intl's
+  number strings) run on it: a built-in's call leaves the script's last match as the script left it (#2649) }
+function RegExpInternalExec(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+
 implementation
 
 uses
   Goccia.RegExp.&Program, Goccia.RegExp.Compiler, Goccia.RegExp.Engine, Goccia.Regex, Goccia.Instructions,
-  Goccia.Snapshot, Goccia.ThreadCleanupRegistry, Goccia.Error.Messages, Goccia.EngineFault;
+  Goccia.Snapshot, Goccia.ThreadCleanupRegistry, Goccia.Error.Messages, Goccia.EngineFault, Goccia.NativeLimits,
+  Goccia.ThreadState;
 
 {$I Goccia.RegExpPrelude.inc}
 
@@ -84,7 +97,8 @@ begin
 end;
 
 { the compiled pattern (cached), or False with the SyntaxError's message in Msg }
-function TryCompile(const Pattern, Flags: UnicodeString; var C: PCompiled; var Msg: UnicodeString): Boolean;
+function TryCompile(const Pattern, Flags: UnicodeString; var C: PCompiled; var Msg: UnicodeString;
+  Step: TRegExpCompileStep = nil): Boolean;
 var Key: UnicodeString; Entry: PCompiled; Prog: TRegExpProgram; TextBytes: Int64;
 begin
   TextBytes := (Int64(Length(Flags)) + Length(Pattern)) * SizeOf(WideChar);
@@ -102,9 +116,11 @@ begin
       raise EHeapExternalMemoryLimit.Create(SErrorMemoryLimitExceeded);
     try
       ValidateRegExpFlags(Flags);
-      Prog := CompileRegExp(Pattern, Flags, @CheckRegExpWorkspace);
+      Prog := CompileRegExp(Pattern, Flags, @CheckRegExpWorkspace, Step);
     except
       on E: EHeapExternalMemoryLimit do raise;
+      { the step's stop is not the pattern's error }
+      on E: ECompileStopped do raise;
       on E: Exception do
       begin
         if IsEngineFault(E) then raise;
@@ -170,7 +186,8 @@ function ValidateLiteral(const Pattern, Flags: UnicodeString): UnicodeString;
 var C: PCompiled;
 begin
   Result := '';
-  if not TryCompile(Pattern, Flags, C, Result) then
+  { a literal is compiled as its script is: the run's limits looked at as it goes (Goccia.NativeLimits) }
+  if not TryCompile(Pattern, Flags, C, Result, @CheckCompileLimitsNow) then
   begin
     { an implementation limit (a repetition count Goccia's RegExp compiler cannot copy) is not a syntax error of
       the literal: it throws when the literal is evaluated }
@@ -220,6 +237,7 @@ type
     Pos: array[0..21] of Integer;   { the match, $1-$9 and the last group as start/end pairs (-1: none) }
     State: Integer;     { 0 nothing matched yet, 1 valid, 2 invalidated by a RegExp without legacy features }
     N: Integer;         { the capture count: Pos holds groups 0..min(N, 9), and the last one at 20 when N > 9 }
+    Mute: Integer;      { above 0 while RegExpLegacyMute holds: a match records nothing }
   end;
 
 threadvar
@@ -235,6 +253,28 @@ begin
   for I := 0 to High(LegacyAll) do Dispose(LegacyAll[I]);
   LegacyAll := nil;
   Legacy := nil;
+end;
+
+{ every realm made so far: a build runs no script code, so no realm is made between a mute and its unmute }
+procedure RegExpLegacyMute;
+var I: Integer;
+begin
+  for I := 0 to High(LegacyAll) do Inc(LegacyAll[I]^.Mute);
+end;
+
+procedure RegExpLegacyUnmute;
+var I: Integer;
+begin
+  for I := 0 to High(LegacyAll) do Dec(LegacyAll[I]^.Mute);
+end;
+
+procedure RegExpLegacyReset;
+begin
+  if Legacy = nil then Exit;
+  Legacy^.State := 0;
+  Legacy^.N := 0;
+  Legacy^.MatchStr := VUndefined;
+  Legacy^.InputStr := VUndefined;
 end;
 
 { a match that failed: the run's abort when a spent deadline interrupted it, else the matcher's limit as an
@@ -288,6 +328,7 @@ procedure RecordLegacy(Re: TValue; Sc: TRegexMatcher; S: PStr);
 var I, St, En, N, M: Integer; L: PLegacy;
 begin
   L := Legacy;
+  if L^.Mute > 0 then Exit;
   if (ObjOf(Re)^.OFlags and ofLegacyOff) <> 0 then
   begin
     L^.State := 2;
@@ -342,8 +383,7 @@ begin
     else begin St := Legacy^.Pos[(K - 4) * 2]; En := Legacy^.Pos[(K - 4) * 2 + 1]; end;
   end;
   if St < 0 then begin Res := MkPtr(AtomOf('')); Exit(True); end;
-  Res := SubString(S, St, En - St);
-  Result := True;
+  Result := SubStringValue(S, St, En - St, Res);
 end;
 
 { set RegExp.input / RegExp.$_ }
@@ -489,10 +529,20 @@ begin
   end;
 end;
 
+{ capture I of the scanner's current match, a substring of S (undefined when it did not participate). False with
+  the memory limit's RangeError when its copy does not fit }
+function CaptureValue(Sc: TRegexMatcher; I: Integer; S: PStr; out V: TValue): Boolean;
+var St, En: Integer;
+begin
+  V := VUndefined;
+  if not Sc.TryGetGroup(I, St, En) then Exit(True);
+  Result := SubStringValue(S, St, En - St, V);
+end;
+
 { the groups object of the current match (22.2.7.2 steps 33-34): a name shared by several groups gets the
-  value of the one that participated }
-function GroupsObject(Sc: TRegexMatcher; S: PStr; Indices: TValue): TValue;
-var G: PObj; NG: TGocciaRegExpNamedGroups; I, St, En, K: Integer; V: TValue; Seen: array of PStr; Key: PStr;
+  value of the one that participated. False with the memory limit's RangeError when a group's copy does not fit }
+function GroupsObject(Sc: TRegexMatcher; S: PStr; Indices: TValue; out Res: TValue): Boolean;
+var G: PObj; NG: TGocciaRegExpNamedGroups; I, K: Integer; V: TValue; Seen: array of PStr; Key: PStr;
   Dup: Boolean;
 begin
   GroupsInOrder(Sc, NG);
@@ -508,8 +558,12 @@ begin
     if Dup then Continue;
     if IsObject(RootAt(TempTop - 2)) then
       V := ObjOf(RootAt(TempTop - 2))^.Elements^.Data[NG[I].Index]
-    else if Sc.TryGetGroup(NG[I].Index, St, En) then V := SubString(StrOf(RootAt(TempTop - 3)), St, En - St)
-    else V := VUndefined;
+    else if not CaptureValue(Sc, NG[I].Index, StrOf(RootAt(TempTop - 3)), V) then
+    begin
+      PopRoots(3);
+      Res := VUndefined;
+      Exit(False);
+    end;
     DefineOwn(RootAt(TempTop - 1), Key, V, pfDefault);
     if V <> VUndefined then
     begin
@@ -517,13 +571,15 @@ begin
       Seen[High(Seen)] := Key;
     end;
   end;
-  Result := RootAt(TempTop - 1);
+  Res := RootAt(TempTop - 1);
   PopRoots(3);
+  Result := True;
 end;
 
-{ the exec() result array of the scanner's current match }
-function MatchArray(Sc: TRegexMatcher; C: PCompiled; S: PStr): TValue;
-var A: PObj; I, St, En: Integer; V: TValue; N: Integer; VA: PValueArray;
+{ the exec() result array of the scanner's current match. False with the memory limit's RangeError when a capture's
+  copy does not fit }
+function MatchArray(Sc: TRegexMatcher; C: PCompiled; S: PStr; out Res: TValue): Boolean;
+var A: PObj; I: Integer; V: TValue; N: Integer; VA: PValueArray;
 begin
   N := Sc.CaptureCount;
   PushRoot(MkPtr(S));
@@ -545,25 +601,40 @@ begin
     PushRoot(MkPtr(A));
     for I := 0 to N do
     begin
-      if Sc.TryGetGroup(I, St, En) then V := SubString(StrOf(RootAt(TempTop - 2)), St, En - St) else V := VUndefined;
+      if not CaptureValue(Sc, I, StrOf(RootAt(TempTop - 2)), V) then
+      begin
+        PopRoots(2);
+        Res := VUndefined;
+        Exit(False);
+      end;
       ValueArrayStore(ObjOf(RootAt(TempTop - 1))^.Elements, I, V);
     end;
-    Result := RootAt(TempTop - 1);
+    Res := RootAt(TempTop - 1);
     PopRoots(2);
-    Exit;
+    Exit(True);
   end;
   A := NewArray(N + 1, N + 1);
   PushRoot(MkPtr(A));
   for I := 0 to N do
   begin
-    if Sc.TryGetGroup(I, St, En) then V := SubString(StrOf(RootAt(TempTop - 2)), St, En - St) else V := VUndefined;
+    if not CaptureValue(Sc, I, StrOf(RootAt(TempTop - 2)), V) then
+    begin
+      PopRoots(2);
+      Res := VUndefined;
+      Exit(False);
+    end;
     ValueArrayStore(ObjOf(RootAt(TempTop - 1))^.Elements, I, V);
   end;
   AddProperty(ObjOf(RootAt(TempTop - 1)), AtomIndex, MkInt(Sc.MatchIndex), pfDefault);
   AddProperty(ObjOf(RootAt(TempTop - 1)), AtomInput, RootAt(TempTop - 2), pfDefault);
   if Sc.HasNamedGroups then
   begin
-    V := GroupsObject(Sc, StrOf(RootAt(TempTop - 2)), VUndefined);
+    if not GroupsObject(Sc, StrOf(RootAt(TempTop - 2)), VUndefined, V) then
+    begin
+      PopRoots(2);
+      Res := VUndefined;
+      Exit(False);
+    end;
     AddProperty(ObjOf(RootAt(TempTop - 1)), AtomGroups, V, pfDefault);
   end
   else
@@ -583,14 +654,22 @@ begin
       V := IndexPair(Sc, I);
       ValueArrayStore(ObjOf(RootAt(TempTop - 1))^.Elements, I, V);
     end;
-    if Sc.HasNamedGroups then V := GroupsObject(Sc, StrOf(RootAt(TempTop - 3)), RootAt(TempTop - 1))
-    else V := VUndefined;
+    { given the indices array, GroupsObject reads its pairs and copies no substring, so nothing refuses it today:
+      the exit keeps the roots balanced should that change }
+    if not Sc.HasNamedGroups then V := VUndefined
+    else if not GroupsObject(Sc, StrOf(RootAt(TempTop - 3)), RootAt(TempTop - 1), V) then
+    begin
+      PopRoots(3);
+      Res := VUndefined;
+      Exit(False);
+    end;
     AddProperty(ObjOf(RootAt(TempTop - 1)), AtomGroups, V, pfDefault);
     AddProperty(ObjOf(RootAt(TempTop - 2)), AtomOf('indices'), RootAt(TempTop - 1), pfDefault);
     PopRoots(1);
   end;
-  Result := RootAt(TempTop - 1);
+  Res := RootAt(TempTop - 1);
   PopRoots(2);
+  Result := True;
 end;
 
 { 22.2.7.2 RegExpBuiltinExec: Res the match array (WantArray) or null; Matched whether it matched }
@@ -620,6 +699,8 @@ begin
       if GS then ObjOf(Re)^.Slots[0] := MkInt(0);
       Exit(True);
     end;
+    { the match is recorded, here and in lastIndex, before its result is built (the spec's exec sets lastIndex
+      first too): a result the memory limit refuses (MatchArray) leaves both describing the match found }
     RecordLegacy(Re, Sc, S);
     if GS then ObjOf(Re)^.Slots[0] := MkInt(Sc.MatchEnd);
     if WantArray then
@@ -627,8 +708,9 @@ begin
       { the array reads the captures from C's matcher while it allocates, and nothing here roots Re (a caller may hold
         a RegExp nothing else does): C stays while it does }
       Inc(C^.Pins);
-      Res := MatchArray(Sc, C, S);
+      Result := MatchArray(Sc, C, S, Res);
       Dec(C^.Pins);
+      Exit;
     end;
     Exit(True);
   end;
@@ -653,11 +735,12 @@ begin
     if GS then Exit(SetLastIndex(Re, 0));
     Exit(True);
   end;
+  { (recorded before the result is built, as above) }
   RecordLegacy(RootAt(TempTop - 2), Sc, StrOf(RootAt(TempTop - 1)));
   if GS and not SetLastIndex(Re, Sc.MatchEnd) then begin PopRoots(2); Exit(False); end;
-  if WantArray then Res := MatchArray(Sc, C, StrOf(RootAt(TempTop - 1)));
-  PopRoots(2);
   Result := True;
+  if WantArray then Result := MatchArray(Sc, C, StrOf(RootAt(TempTop - 1)), Res);
+  PopRoots(2);
 end;
 
 { AdvanceStringIndex: past an empty match by one code point (a surrogate pair is one under the u flag) }
@@ -686,6 +769,21 @@ begin
   if not IsRegExpV(Args[0]) then Exit(ThrowTypeError('RegExp.prototype.exec called on an incompatible receiver'));
   if not StrArg(Args, Argc, 1, S) then Exit(False);
   Result := BuiltinExec(Args[0], S, True, Res, M);
+end;
+
+{ the receiver is not read: the preludes call it as a plain function. A muted match records nothing (RecordLegacy) }
+function RegExpInternalExec(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+var S: PStr; M: Boolean; L: PLegacy;
+begin
+  if not IsRegExpV(Arg(Args, Argc, 1)) then Exit(ThrowTypeError('regexpExec called without a RegExp'));
+  if not StrArg(Args, Argc, 2, S) then Exit(False);
+  L := Legacy;
+  Inc(L^.Mute);
+  try
+    Result := BuiltinExec(Args[1], S, True, Res, M);
+  finally
+    Dec(L^.Mute);
+  end;
 end;
 
 { 22.2.6.16 RegExp.prototype.test ( S ): the builtin exec for an unmodified RegExp, else the prelude's }
@@ -1002,7 +1100,14 @@ begin
     if not Ok then Break;
     RecordLegacy(Args[1], Sc, StrOf(Args[0]));
     Sc.TryGetGroup(0, St, En);
-    M := SubString(StrOf(Args[0]), St, En - St);
+    if not SubString(StrOf(Args[0]), St, En - St, M) then
+    begin
+      PopRoots(1);
+      { this match's copy is refused: lastIndex is the match's end, where the spec's exec sets it before it builds
+        its result (the state a refused exec leaves), then the limit's RangeError as SubStringValue throws it }
+      if not SetLastIndex(Args[1], En) then Exit(False);
+      Exit(ThrowMemoryLimit);
+    end;
     ArrayPush(ObjOf(RootAt(TempTop - 1)), M);
     if En = St then St := NextIndex(StrOf(Args[0]), En, C^.Unicode) else St := En;
     S := StrOf(Args[0]);
@@ -1362,7 +1467,7 @@ end;
 
 { 22.2.6.14 for an unmodified RegExp (and RegExp's own species): the sticky splitter is unobservable }
 function Str_Split(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var S: PStr; C: PCompiled; A: PObj; Sc: TRegexMatcher; Ok: Boolean; P, Q, St, En, G, K, L: Integer;
+var S: PStr; C: PCompiled; A: PObj; Sc: TRegexMatcher; Ok: Boolean; P, Q, St, En, G, SLen: Integer;
   Lim: Int64; V: TValue;
 begin
   if not IsObject(Arg(Args, Argc, 1)) then Exit(TNativeFn(ObjOf(StrSplitOrig)^.Native)(Args, Argc, Res));
@@ -1374,8 +1479,10 @@ begin
   A := NewArray(0, 8);
   PushRoot(MkPtr(A));
   S := StrOf(Args[0]);
+  { S can move when a collection runs, and a string's length never changes }
+  SLen := S^.Len;
   if Lim = 0 then begin Res := RootAt(TempTop - 1); PopRoots(1); Exit(True); end;
-  if S^.Len = 0 then
+  if SLen = 0 then
   begin
     Sc := C^.M;
     Ok := ExecMatch(C, Args[1], S, 0, True);
@@ -1387,7 +1494,7 @@ begin
     Exit(True);
   end;
   P := 0; Q := 0;
-  while Q < S^.Len do
+  while Q < SLen do
   begin
     S := StrOf(Args[0]);
     Sc := C^.M;
@@ -1396,15 +1503,15 @@ begin
     if not Ok then begin Q := NextIndex(S, Q, C^.Unicode); Continue; end;
     RecordLegacy(RegExpProto, Sc, StrOf(Args[0]));
     Sc.TryGetGroup(0, St, En);
-    if En > S^.Len then En := S^.Len;
+    if En > SLen then En := SLen;
     if En = P then begin Q := NextIndex(S, Q, C^.Unicode); Continue; end;
-    V := SubString(S, P, Q - P);
+    if not SubStringValue(S, P, Q - P, V) then begin PopRoots(1); Exit(False); end;
     ArrayPush(ObjOf(RootAt(TempTop - 1)), V);
     if ArrayLen(ObjOf(RootAt(TempTop - 1))) >= Lim then begin Res := RootAt(TempTop - 1); PopRoots(1); Exit(True); end;
     for G := 1 to Sc.CaptureCount do
     begin
       S := StrOf(Args[0]);
-      if Sc.TryGetGroup(G, K, L) then V := SubString(S, K, L - K) else V := VUndefined;
+      if not CaptureValue(Sc, G, S, V) then begin PopRoots(1); Exit(False); end;
       ArrayPush(ObjOf(RootAt(TempTop - 1)), V);
       if ArrayLen(ObjOf(RootAt(TempTop - 1))) >= Lim then begin Res := RootAt(TempTop - 1); PopRoots(1); Exit(True); end;
     end;
@@ -1412,7 +1519,7 @@ begin
     Q := P;
   end;
   S := StrOf(Args[0]);
-  V := SubString(S, P, S^.Len - P);
+  if not SubStringValue(S, P, SLen - P, V) then begin PopRoots(1); Exit(False); end;
   ArrayPush(ObjOf(RootAt(TempTop - 1)), V);
   Res := RootAt(TempTop - 1);
   PopRoots(1);
@@ -1473,6 +1580,7 @@ begin
   LegacyAll[High(LegacyAll)] := Legacy;
   AddRoot(@Legacy^.MatchStr); AddRoot(@Legacy^.InputStr);
   Legacy^.State := 0;
+  Legacy^.Mute := 0;
   Legacy^.MatchStr := VUndefined;
   Legacy^.InputStr := VUndefined;
   AtomLastIndex := AtomOf('lastIndex');
@@ -1549,7 +1657,7 @@ const
     DefineOwn(RootAt(TempTop - 1), AtomOf(Name), X, pfDefault);
   end;
 begin
-  if not CompilePrelude('<regexp>', RegExpSrc, T, Err) then raise Exception.Create('regexp prelude: ' + string(Err));
+  if not CompilePrelude('<regexp>', RegExpSrc, pkBuiltins, T, Err) then raise Exception.Create('regexp prelude: ' + string(Err));
   if not MakeScriptClosure(T, Clo) then raise Exception.Create('regexp prelude closure');
   if not CallValue(Clo, VUndefined, nil, 0, Fn) then raise Exception.Create('regexp prelude run');
   PushRoot(Fn);
@@ -1619,5 +1727,6 @@ begin
 end;
 
 initialization
+  {$I Goccia.RegExpV.ThreadState.inc}
   RegisterThreadvarCleanup(@GocciaRegExpVThreadvarCleanup);
 end.

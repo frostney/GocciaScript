@@ -32,9 +32,9 @@ uses
   SysUtils, Classes, Goccia.Core, Goccia.Instructions, Goccia.Compiler, Goccia.Bytecode.Profile;
 
 const
-  GOCCIA_GBC_VERSION = 203;
+  GOCCIA_GBC_VERSION = 205;
   GOCCIA_GBC_RUNTIME_TAG = 'goccia-engine';
-  { the old engine's reader's bounds (Goccia.Bytecode.Binary) }
+  { the bounds every reader applies; SaveArtifact keeps a file to the first, so that it writes none a reader refuses }
   GOCCIA_GBC_MAX_FILE_BYTES = 64 * 1024 * 1024;
   GOCCIA_GBC_MAX_DEPTH = 256;
 
@@ -54,7 +54,8 @@ type
   end;
 
 { the bytes of a compiled Script (A.Info nil) or Module; raises EGocciaArtifact for a template the format cannot
-  hold (a lazy function not compiled yet, a constant of another kind, a filled inline cache) }
+  hold (a lazy function not compiled yet, a constant of another kind, a filled inline cache) and for a file larger
+  than GOCCIA_GBC_MAX_FILE_BYTES, which every reader refuses }
 function SaveArtifact(const A: TGocciaArtifact): TBytes;
 { reads and verifies Size bytes at Data (borrowed for the call only): False with Err set when they are not a
   valid bytecode file for this engine. The templates are registered with this thread's engine (they live as
@@ -82,7 +83,8 @@ function CurrentArtifactProfile(Module, ModuleSource: Boolean; out Unrestricted:
 implementation
 
 uses
-  TypInfo, BigInteger, Goccia.BigIntV, Goccia.VM, Goccia.SourceSpan, Goccia.EngineFault;
+  TypInfo, BigInteger, Goccia.BigIntV, Goccia.VM, Goccia.SourceSpan, Goccia.EngineFault,
+  Goccia.ThreadState;
 
 const
   MAGIC: array[0..3] of Byte = (Ord('G'), Ord('B'), Ord('C'), 0);
@@ -378,7 +380,7 @@ begin
 end;
 
 function SaveArtifact(const A: TGocciaArtifact): TBytes;
-var W: TWriter; I, Lo, Hi: Integer; Body: TWriter;
+var W: TWriter; I, Lo, Hi: Integer; Body: TWriter; Total: Int64;
 begin
   W := TWriter.Create;
   Body := TWriter.Create;
@@ -414,6 +416,11 @@ begin
       W.U8(0);
       W.Text(A.ScriptImports);
     end;
+    { the readers' bound, before the bytes are joined: a file none of them takes is not handed out }
+    Total := W.S.Size + Body.S.Size;
+    if Total > GOCCIA_GBC_MAX_FILE_BYTES then
+      raise EGocciaArtifact.CreateFmt('the bytecode file would be %d bytes, which exceeds the %d byte limit',
+        [Total, GOCCIA_GBC_MAX_FILE_BYTES]);
     W.S.CopyFrom(Body.S, 0);
     SetLength(Result, W.S.Size);
     if W.S.Size > 0 then Move(W.S.Memory^, Result[0], W.S.Size);
@@ -1040,5 +1047,8 @@ begin
   end;
   KeepLiveness := False;
 end;
+
+initialization
+  {$I Goccia.Artifact.ThreadState.inc}
 
 end.

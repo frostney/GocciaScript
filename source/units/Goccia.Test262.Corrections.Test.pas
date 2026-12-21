@@ -12,6 +12,7 @@ uses
   SysUtils,
 
   ChildProcess,
+  ProcessEncoding,
   TestingPascalLibrary,
 
   Goccia.Base64,
@@ -101,32 +102,6 @@ begin
   Result.EncodedPatch := EncodeBase64Standard(BytesOf(APatch));
 end;
 
-procedure RemoveTree(const ADirectory: string);
-var
-  Search: TSearchRec;
-  Path: string;
-begin
-  if FindFirst(IncludeTrailingPathDelimiter(ADirectory) + '*', faAnyFile,
-     Search) = 0 then
-  try
-    repeat
-      if (Search.Name = '.') or (Search.Name = '..') then
-        Continue;
-      Path := IncludeTrailingPathDelimiter(ADirectory) + Search.Name;
-      { a link is removed itself, never followed into its target }
-      if (Search.Attr and faSymLink) <> 0 then
-        DeleteFile(Path)
-      else if (Search.Attr and faDirectory) <> 0 then
-        RemoveTree(Path)
-      else
-        DeleteFile(Path);
-    until FindNext(Search) <> 0;
-  finally
-    FindClose(Search);
-  end;
-  RemoveDir(ADirectory);
-end;
-
 procedure TTest262CorrectionsTests.SetupTests;
 begin
   Test('the paths come from the file headers, not from the hunks',
@@ -176,7 +151,7 @@ end;
 
 procedure TTest262CorrectionsTests.AfterEach;
 begin
-  RemoveTree(FRoot);
+  RemoveTempTree(FRoot);
 end;
 
 function TTest262CorrectionsTests.SuiteDir: string;
@@ -242,7 +217,8 @@ begin
     Process.CurrentDirectory := ADirectory;
     for K := 1 to GetEnvironmentVariableCount do
     begin
-      Entry := GetEnvironmentString(K);
+      { as Goccia.Test262.Corrections reads them: in the locale's code page }
+      Entry := TextFromLocaleBytes(RawByteString(GetEnvironmentString(K)));
       if (Entry <> '') and (Copy(Entry, 1, 4) <> 'GIT_') then
         Process.Environment.Add(Entry);
     end;

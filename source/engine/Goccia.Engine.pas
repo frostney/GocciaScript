@@ -14,34 +14,78 @@ unit Goccia.Engine;
 interface
 
 uses
-  SysUtils, Classes, Math, Goccia.Core, Goccia.Instructions, Goccia.VM;
+  Classes,
+  Math,
+  SysUtils,
+
+  Goccia.Core,
+  Goccia.Instructions,
+  Goccia.VM;
 
 var
-  { the nursery an engine gets when its host names none (TGocciaEngine, EngineInit without one): a host's GC stress
-    setting (goccia --test with GOCCIA_NURSERY_KB) }
+  { the nursery an engine gets when its host names none (TGocciaEngine, EngineInit without one). GOCCIA_NURSERY_KB
+    (or GOCCIA_NURSERY_MB) sets it for every host at start-up, the test runner's engines included, so a GC stress
+    run collects where it means to. WebAssembly uses a smaller default so each fresh instance does not commit 32 MiB of
+    linear memory for short runs while still fitting set-up without a collection during it. }
+  {$IFDEF CPUWASM}
+  EngineNurseryBytes: SizeInt = 1 * 1024 * 1024;
+  {$ELSE}
   EngineNurseryBytes: SizeInt = 32 * 1024 * 1024;
+  {$ENDIF}
 { builds this thread's engine: heap, VM, builtins and the JS preludes; NurseryBytes 0 EngineNurseryBytes }
-procedure EngineInit(NurseryBytes: SizeInt = 0);
+procedure EngineInit(ANurseryBytes: SizeInt = 0);
 { a realm's intrinsics and global object (the builtins' Init procedures, after HeapInit and VMInit) }
 procedure InitIntrinsics;
 { frees this thread's engine; values, templates and closures from it are invalid afterwards }
 procedure EngineDone;
+{ the per-thread part of EngineInit, for an engine cloned into this thread (Goccia.Clone, ADR 0274): the floating-point
+  masks, the stacks and stack guard, the JIT's state, the engine's lazy set-up number and the time origin; EngineAttachedVars lists the threadvars it
+  sets, which an engine image leaves out }
+procedure EngineAttachClone;
+function EngineAttachedVars: TArray<Pointer>;
 { parses, compiles and runs Source as a script, then the microtasks it queued; Err gets an uncaught error's
   message }
-function EngineRunScript(const Source, FileName: UnicodeString; var Err: UnicodeString): Boolean;
+function EngineRunScript(const ASource, AFileName: UnicodeString; var AErr: UnicodeString): Boolean;
 
 implementation
 
 uses
-  Goccia.Lazy, Goccia.Builtins, Goccia.Builtins2, Goccia.RegExpV, Goccia.Eval, Goccia.Builtins3, Goccia.Promise, Goccia.Builtins4, Goccia.Atomics, Goccia.ObjModel, Goccia.ArrayProto, Goccia.IterHelpers, Goccia.TypedArrays, Goccia.Disposal, Goccia.Modules, Goccia.Builtins5, Goccia.Temporal, Goccia.JSON, Goccia.Date, Goccia.Intl, Goccia.ShadowRealm, Goccia.Weak, Goccia.Shared, Goccia.Typed;
+  Goccia.ArrayProto,
+  Goccia.Atomics,
+  Goccia.Builtins,
+  Goccia.Builtins2,
+  Goccia.Builtins3,
+  Goccia.Builtins4,
+  Goccia.Builtins5,
+  Goccia.Date,
+  Goccia.Disposal,
+  Goccia.Eval,
+  Goccia.Intl,
+  Goccia.IterHelpers,
+  Goccia.JSON,
+  Goccia.Lazy,
+  Goccia.LazySetup,
+  Goccia.Modules,
+  Goccia.ObjModel,
+  Goccia.Promise,
+  Goccia.RegExpV,
+  Goccia.ShadowRealm,
+  Goccia.Shared,
+  Goccia.Temporal,
+  Goccia.ThreadState,
+  Goccia.Typed,
+  Goccia.TypedArrays,
+  Goccia.Weak;
 
-procedure EngineInit(NurseryBytes: SizeInt);
+procedure EngineInit(ANurseryBytes: SizeInt);
 begin
+  { a clone that follows this engine on the thread clears what its teardown leaves (Goccia.Clone) }
+  MarkThreadHadEngine;
   { JS arithmetic produces NaN and Infinity instead of trapping; the masks are per thread, and a new thread
     starts with the exceptions enabled }
   SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
-  if NurseryBytes <= 0 then NurseryBytes := EngineNurseryBytes;
-  HeapInit(NurseryBytes);
+  if ANurseryBytes <= 0 then ANurseryBytes := EngineNurseryBytes;
+  HeapInit(ANurseryBytes);
   VMInit;
   InitIntrinsics;
   { performance's time origin: the system's clocks (a host that mocks or provides them takes it again) }
@@ -49,32 +93,59 @@ begin
   TimeOriginInit;
 end;
 
-procedure InitIntrinsics;
+procedure EngineAttachClone;
 begin
+  SetExceptionMask([exInvalidOp, exDenormalized, exZeroDivide, exOverflow, exUnderflow, exPrecision]);
+  HeapAttachClone;
+  VMAttachClone;
+  LazyAttachClone;
+  TimeOriginInit;
+end;
+
+function EngineAttachedVars: TArray<Pointer>;
+begin
+  Result := Concat(HeapAttachedVars, VMAttachedVars, LazyAttachedVars);
+end;
+
+procedure InitIntrinsics;
+var WasBlocked, WasInitializing: Boolean;
+begin
+  WasBlocked := BeginJitSetup;
+  WasInitializing := IntrinsicsInit;
   IntrinsicsInit := True;
-  InitBuiltins;
-  InitBuiltins2;
-  InitRegExp;
-  InitEval;
-  InitPromise;
-  InitBuiltins3;
-  InitBuiltins4;
-  InitAtomics;
-  InitObjModel;
-  InitArrayProto;
-  InitIterHelpers;
-  InitTypedArrays;
-  InitDisposal;
-  InitModules;
-  InitBuiltins5;
-  InitTemporal;
-  InitJSON;
-  InitDate;
-  InitIntl;
-  InitShadowRealm;
-  RecordTypedArrayGuard;
-  IntrinsicsInit := False;
+  try
+    InitBuiltins;
+    InitBuiltins2;
+    InitRegExp;
+    InitEval;
+    InitPromise;
+    InitBuiltins3;
+    InitBuiltins4;
+    InitAtomics;
+    InitObjModel;
+    InitArrayProto;
+    InitIterHelpers;
+    InitTypedArrays;
+    InitDisposal;
+    InitModules;
+    InitBuiltins5;
+    InitTemporal;
+    InitJSON;
+    InitDate;
+    InitIntl;
+    InitShadowRealm;
+    RecordTypedArrayGuard;
+  finally
+    IntrinsicsInit := WasInitializing;
+    EndJitSetup(WasBlocked);
+  end;
   RealmInitProc := @InitIntrinsics;
+  { tenure the realm's intrinsics: one minor collection moves every survivor of set-up to the old space, so the
+    threadvars that hold intrinsics (MapIterNextFn and the rest AddRoot registers) never point into the nursery
+    while a script runs. Left young, an intrinsic moved at the script's first collection, and a native that copied
+    one into a local before an allocation went on with a forwarding cell (`iterator.next is not a function`). A
+    --gc-stress run collected during set-up and so never saw it; with this every run starts as one did. }
+  CollectMinor;
 end;
 
 procedure EngineDone;
@@ -91,17 +162,35 @@ begin
   RegExpDone;
 end;
 
-function EngineRunScript(const Source, FileName: UnicodeString; var Err: UnicodeString): Boolean;
+function EngineRunScript(const ASource, AFileName: UnicodeString; var AErr: UnicodeString): Boolean;
 var T: PFuncTemplate; S: TValue;
 begin
-  Err := '';
-  if not ParseAndCompile(Source, FileName, False, T, Err, 1) then Exit(False);
+  AErr := '';
+  if not ParseAndCompile(ASource, AFileName, False, T, AErr, 1) then Exit(False);
   Result := RunScript(T) and RunMicrotasks and RunHostLoop;
   if not Result then
   begin
-    if ToStringV(Pending, S) and IsString(S) then Err := StrToUnicode(StrOf(S)) else Err := 'uncaught exception';
+    if ToStringV(Pending, S) and IsString(S) then AErr := StrToUnicode(StrOf(S)) else AErr := 'uncaught exception';
     Pending := VUndefined;
   end;
 end;
+
+{ GOCCIA_NURSERY_KB / GOCCIA_NURSERY_MB: the GC stress nursery, read once for the whole process. A value that is not
+  a number, not positive, or a size SizeInt cannot hold (a 32-bit build's 2 GB) leaves the default }
+procedure ReadNurseryEnvironment;
+var N: Int64;
+begin
+  N := StrToInt64Def(GetEnvironmentVariable('GOCCIA_NURSERY_KB'), 0);
+  if (N > 0) and (N <= High(SizeInt) div 1024) then
+  begin
+    EngineNurseryBytes := N * 1024;
+    Exit;
+  end;
+  N := StrToInt64Def(GetEnvironmentVariable('GOCCIA_NURSERY_MB'), 0);
+  if (N > 0) and (N <= High(SizeInt) div (1024 * 1024)) then EngineNurseryBytes := N * 1024 * 1024;
+end;
+
+initialization
+  ReadNurseryEnvironment;
 
 end.

@@ -101,15 +101,12 @@ describe("AbortSignal.prototype.onabort", () => {
     expect(() => descriptor.set.call({}, () => {})).toThrow(TypeError);
   });
 
-  // Deliberate deviation from WebIDL, recorded in ADR 0104: onabort matches the
-  // pre-existing `aborted` and `reason` accessors rather than WebIDL's
-  // enumerable interface attributes.
-  test("is non-enumerable, like aborted and reason", () => {
-    const descriptor = Object.getOwnPropertyDescriptor(
-      AbortSignal.prototype,
-      "onabort"
-    );
-    expect(descriptor.enumerable).toBe(false);
-    expect(Object.keys(AbortSignal.prototype)).toEqual([]);
+  test("is an enumerable, configurable accessor with a getter and a setter", () => {
+    const descriptor = Object.getOwnPropertyDescriptor(AbortSignal.prototype, "onabort");
+    expect(typeof descriptor.get).toBe("function");
+    expect(typeof descriptor.set).toBe("function");
+    expect(descriptor.enumerable).toBe(true);
+    expect(descriptor.configurable).toBe(true);
+    expect(Object.keys(AbortSignal.prototype)).toEqual(["aborted", "reason", "throwIfAborted", "onabort"]);
   });
 });

@@ -26,6 +26,8 @@ import NamedDefaultClassBeforeStatement, {
 import defaultAwaitRegexp from "./helpers/default-await-regexp.js";
 import defaultAwaitSpaceRegexp from "./helpers/default-await-space-regexp.js";
 import defaultAwaitObjectWithFunctionMethod from "./helpers/default-await-object-function-method.js";
+import defaultIdentifierDivision from "./helpers/default-identifier-division.js";
+import defaultAsyncDivision from "./helpers/default-async-division.js";
 
 describe("default export", () => {
   test("exports an expression as default", () => {
@@ -73,5 +75,13 @@ describe("default export", () => {
     expect(defaultAwaitRegexp.test("1")).toBe(true);
     expect(defaultAwaitSpaceRegexp.test(" ")).toBe(true);
     expect(defaultAwaitObjectWithFunctionMethod.function()).toBe("method");
+  });
+
+  test("exports a division expression starting with an identifier", () => {
+    expect(defaultIdentifierDivision).toBe(5);
+  });
+
+  test("exports a division expression starting with async", () => {
+    expect(defaultAsyncDivision).toBe(5);
   });
 });

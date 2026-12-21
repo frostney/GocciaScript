@@ -5,7 +5,9 @@ unit NumericText;
 interface
 
 uses
-  SysUtils;
+  SysUtils,
+
+  BigInteger;
 
 function CreateInvariantFormatSettings: TFormatSettings;
 
@@ -15,8 +17,13 @@ function TryTextToUInt64(const AText: string; out AValue: UInt64): Boolean;
 // Converts a grammar-valid decimal numeral to the nearest binary64 value using
 // round-to-nearest, ties-to-even. Invalid decimal text returns NaN. Callers
 // with a narrower grammar (source literals, JSON, TOML) validate that grammar
-// before delegating the decimal value conversion here.
-function DecimalTextToNumber(const AText: string): Double;
+// before delegating the decimal value conversion here. AStep, when given, is
+// called as the exact conversion goes (TBigInteger.FromDecimalString's step),
+// whose time grows with the square of the digit count: a caller with limits
+// of its own (a compile) stops the conversion by raising from it. Every other
+// caller leaves it out.
+function DecimalTextToNumber(const AText: string;
+  const AStep: TBigIntegerStep = nil): Double;
 
 // DecimalTextToNumber without its fast path: every value goes through the
 // exact rational conversion. The unit tests compare the two.
@@ -24,9 +31,8 @@ function ExactDecimalTextToNumber(const AText: string): Double;
 
 // Decimal text of an integer, written as UTF-16 code units directly.
 // SysUtils.IntToStr returns an AnsiString, and assigning that to a
-// UnicodeString converts through the widestring manager (iconv on Unix):
-// about 800 machine instructions per call. Use this for a property key or any
-// other text built on a hot path.
+// UnicodeString converts through the string manager on every call. Use this
+// for a property key or any other text built on a hot path.
 function IntegerToString(const AValue: Int64): string;
 
 // ES2026 Number::toString for radix 10. The result is the shortest decimal
@@ -42,18 +48,29 @@ function NumberToString(const AValue: Double): string;
 // its own partial parser.
 function StringToNumber(const AText: string): Double;
 
+// The value of a NonDecimalIntegerLiteral's text (0b, 0o or 0x and its
+// digits, no sign, no whitespace and no separators), or NaN when it is not
+// one: StringToNumber's conversion without its trim, which reads the whole
+// text. AStep, when given, is called every 2^20 digits as the digits are
+// checked and converted (TBigInteger's radix steps), for a caller with limits
+// of its own (a compile) that stops the conversion by raising from it.
+function NonDecimalIntegerTextToNumber(const AText: string;
+  const AStep: TBigIntegerStep = nil): Double;
+
 implementation
 
 uses
   Math,
 
-  BigInteger,
   NumberBits,
   TextSemantics;
 
 const
   INFINITY_TEXT = 'Infinity';
   DECIMAL_EXPONENT_CLAMP = 1000000;
+  { the digits TryNonDecimalIntegerToNumber checks between two calls of its
+    step (a mask: a power of two less one) }
+  NON_DECIMAL_STEP_MASK = (1 shl 20) - 1;
   DOUBLE_EXPONENT_BIAS = 1023;
   DOUBLE_EXPONENT_BITS = 11;
   DOUBLE_MANTISSA_BITS = 52;
@@ -901,13 +918,14 @@ begin
 end;
 
 function ExactDecimalToNumber(const ADigits: string;
-  const ADecimalExponent: Integer; const ANegative: Boolean): Double;
+  const ADecimalExponent: Integer; const ANegative: Boolean;
+  const AStep: TBigIntegerStep): Double;
 var
   Numerator, Denominator, FivePower: TBigInteger;
   BinaryScale, BinaryExponent: Integer;
   Significand, Bits: UInt64;
 begin
-  Numerator := TBigInteger.FromDecimalString(ADigits);
+  Numerator := TBigInteger.FromDecimalString(ADigits, AStep);
   Denominator := TBigInteger.One;
   BinaryScale := ADecimalExponent;
   if ADecimalExponent >= 0 then
@@ -971,7 +989,7 @@ end;
 // the non-decimal space; ANumber is then the parsed value, or NaN when the
 // digits after the prefix are missing or invalid for the radix.
 function TryNonDecimalIntegerToNumber(const AText: string;
-  out ANumber: Double): Boolean;
+  out ANumber: Double; const AStep: TBigIntegerStep): Boolean;
 var
   Radix: Integer;
   Index: Integer;
@@ -1001,6 +1019,8 @@ begin
 
   for Index := 3 to Length(AText) do
   begin
+    if Assigned(AStep) and ((Index and NON_DECIMAL_STEP_MASK) = 0) then
+      AStep();
     DigitValue := HexDigitValue(AText[Index]);
     if (DigitValue < 0) or (DigitValue >= Radix) then
     begin
@@ -1010,10 +1030,10 @@ begin
   end;
   Digits := Copy(AText, 3, Length(AText) - 2);
   case Radix of
-    2: IntegerValue := TBigInteger.FromBinaryString(Digits);
-    8: IntegerValue := TBigInteger.FromOctalString(Digits);
+    2: IntegerValue := TBigInteger.FromBinaryString(Digits, AStep);
+    8: IntegerValue := TBigInteger.FromOctalString(Digits, AStep);
   else
-    IntegerValue := TBigInteger.FromHexString(Digits);
+    IntegerValue := TBigInteger.FromHexString(Digits, AStep);
   end;
   ANumber := IntegerValue.ToDouble;
 end;
@@ -1087,7 +1107,7 @@ begin
 end;
 
 function DecimalTextToNumberWith(const AText: string;
-  const AAllowFastPath: Boolean): Double;
+  const AAllowFastPath: Boolean; const AStep: TBigIntegerStep): Double;
 var
   Negative: Boolean;
   Digits: string;
@@ -1109,18 +1129,27 @@ begin
   if DecimalOrder < -324 then
     Exit(SignedZero(Negative));
 
-  Result := ExactDecimalToNumber(Digits, Integer(DecimalExponent), Negative);
+  Result := ExactDecimalToNumber(Digits, Integer(DecimalExponent), Negative,
+    AStep);
 end;
 
 // ES2026 §7.1.4.1.2 Runtime Semantics: StringNumericValue.
-function DecimalTextToNumber(const AText: string): Double;
+function DecimalTextToNumber(const AText: string;
+  const AStep: TBigIntegerStep): Double;
 begin
-  Result := DecimalTextToNumberWith(AText, True);
+  Result := DecimalTextToNumberWith(AText, True, AStep);
 end;
 
 function ExactDecimalTextToNumber(const AText: string): Double;
 begin
-  Result := DecimalTextToNumberWith(AText, False);
+  Result := DecimalTextToNumberWith(AText, False, nil);
+end;
+
+function NonDecimalIntegerTextToNumber(const AText: string;
+  const AStep: TBigIntegerStep): Double;
+begin
+  if not TryNonDecimalIntegerToNumber(AText, Result, AStep) then
+    Result := NaN;
 end;
 
 // ES2026 §7.1.4.1.1 StringToNumber ( str )
@@ -1144,7 +1173,7 @@ begin
     Exit(NegInfinity);
 
   // NonDecimalIntegerLiteral ::: 0b... | 0o... | 0x...  (no sign permitted)
-  if TryNonDecimalIntegerToNumber(Trimmed, Result) then
+  if TryNonDecimalIntegerToNumber(Trimmed, Result, nil) then
     Exit;
 
   // StrDecimalLiteral, or NaN when the text is not a StringNumericLiteral.

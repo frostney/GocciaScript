@@ -210,6 +210,7 @@ uses
   Goccia.JSX.Transformer,
   Goccia.Keywords.Contextual,
   Goccia.Keywords.Reserved,
+  Goccia.NativeLimits,
   Goccia.NestingLimit,
   Goccia.SourceSpan,
   Goccia.Token;
@@ -451,7 +452,8 @@ begin
   else if ANode is TGocciaCallExpression then
     Result := 'CallExpression'
   else if (ANode is TGocciaMemberExpression) or
-          (ANode is TGocciaPrivateMemberExpression) then
+          (ANode is TGocciaPrivateMemberExpression) or
+          (ANode is TGocciaPrivateIdentifierExpression) then
     Result := 'MemberExpression'
   else if ANode is TGocciaArrayExpression then
     Result := 'ArrayExpression'
@@ -490,8 +492,8 @@ begin
     Result := 'NewExpression'
   else if ANode is TGocciaThisExpression then
   begin
-    { `#x in o` has no receiver in the source: the parser puts a `this` at
-      the `#` so the brand check has an object to test. }
+    { Synthetic `this` receivers placed at the same offset as their private
+      member have no `this` token in the source. }
     if (AParent is TGocciaPrivateMemberExpression) and
        (ANode.Span.StartOffset = AParent.Span.StartOffset) then
       Result := ''
@@ -825,6 +827,11 @@ begin
     Report(anfComputed, False);
     Report(anfOptional, TGocciaPrivateMemberExpression(ANode).Optional);
   end
+  else if ANode is TGocciaPrivateIdentifierExpression then
+  begin
+    Report(anfComputed, False);
+    Report(anfOptional, False);
+  end
   else if ANode is TGocciaCallExpression then
     Report(anfOptional, TGocciaCallExpression(ANode).Optional)
   else if ANode is TGocciaArrowFunctionExpression then
@@ -964,6 +971,7 @@ procedure TASTFlattener.VisitChild(const ANode: TGocciaASTNode);
 begin
   if not Assigned(ANode) then
     Exit;
+  CountStep;
   if FDepth >= MAX_WALK_DEPTH then
     Exit;
   if not MarkSeen(ANode) then
@@ -1425,6 +1433,10 @@ begin
     Buffer.Append('"');
     for I := 1 to Length(AText) do
     begin
+      // the source's own text is one of these strings: a look at the run's
+      // limits every COMPILE_LIMIT_STEPS characters
+      if (I and (COMPILE_LIMIT_STEPS - 1)) = 0 then
+        CheckCompileLimitsNow;
       C := AText[I];
       case C of
         '"': Buffer.Append('\"');
@@ -1471,6 +1483,7 @@ var
   First: Boolean;
   Flag: TASTNodeFlag;
 begin
+  AFlattener.CountStep;
   Node := AFlattener.NodeAt(AIndex);
   ABuffer.Append('{"children":[');
   First := True;
@@ -1521,8 +1534,10 @@ var
   First: Boolean;
 begin
   { As Goccia.Builtins.AST's parse: the text normalized up front, so the text
-    handed back is the text the offsets index }
-  SourceText := NormalizeNewlinesToLF(ASource);
+    handed back is the text the offsets index. The passes over the text
+    and the tree look at the run's limits as a compile does (CheckCompileLimits:
+    ECompileStopped once a run is to stop; outside a run nothing stops). }
+  SourceText := NormalizeNewlinesToLF(ASource, @CheckCompileLimitsNow);
   Options := AOptions;
   Options.CollectComments := True;
   Options.WarningUnsupportedFeatures := False;
@@ -1538,7 +1553,7 @@ begin
   Options.CollectTokens := ATokens;
   Options.RecordTypeRanges := AExpressions;
 
-  SourceLines := CreateTextLines(SourceText);
+  SourceLines := CreateTextLines(SourceText, @CheckCompileLimitsNow);
   try
     try
       PipelineResult := TGocciaSourcePipeline.Parse(SourceLines, AFileName,
@@ -1561,6 +1576,8 @@ begin
     First := True;
     for I := 0 to High(CommentSpans) do
     begin
+      if (I and (COMPILE_LIMIT_STEPS - 1)) = 0 then
+        CheckCompileLimitsNow;
       if CommentSpans[I].Kind = gckHashbang then
         Continue;
       if not First then
@@ -1596,6 +1613,8 @@ begin
       Buffer.Append(',"tokens":[');
       for I := 0 to High(FlatTokens) do
       begin
+        if (I and (COMPILE_LIMIT_STEPS - 1)) = 0 then
+          CheckCompileLimitsNow;
         if I > 0 then
           Buffer.Append(',');
         Buffer.Append('{"type":"').Append(TOKEN_TYPE_NAMES[FlatTokens[I].TokenType]);

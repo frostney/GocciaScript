@@ -54,6 +54,11 @@ describe("Error prototype chain", () => {
     expect(re instanceof TypeError).toBe(false);
     expect(ref instanceof TypeError).toBe(false);
   });
+
+  test.each([EvalError, TypeError, RangeError, ReferenceError, SyntaxError, URIError, AggregateError].map((C) => [C.name, C]))("%s constructor inherits from Error", (name, NativeErrorCtor) => {
+    expect(Object.getPrototypeOf(NativeErrorCtor)).toBe(Error);
+    expect(Object.getPrototypeOf(NativeErrorCtor.prototype)).toBe(Error.prototype);
+  });
 });
 
 describe("internally thrown TypeError has correct prototype chain", () => {

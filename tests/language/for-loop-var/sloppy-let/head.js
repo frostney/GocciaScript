@@ -32,3 +32,20 @@ test("var let is allowed in for-of heads", () => {
 
   expect(seen).toBe(1);
 });
+
+test("for (let / ...) parses as division in sloppy mode", () => {
+  var let = 10;
+  var sideEffect = 0;
+
+  for (let / (sideEffect = 2); false; ) {}
+
+  expect(sideEffect).toBe(2);
+});
+
+test("for (let /= ...) parses as division assignment in sloppy mode", () => {
+  var let = 10;
+
+  for (let /= 2; false; ) {}
+
+  expect(let).toBe(5);
+});

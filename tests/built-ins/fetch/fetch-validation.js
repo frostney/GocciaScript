@@ -14,12 +14,43 @@ describe("fetch", () => {
     expect(typeof fetch).toBe("function");
   });
 
+  test("is a writable, configurable property of the global object, a function named fetch with length 1 and native source", () => {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, "fetch");
+    expect(descriptor.value).toBe(fetch);
+    expect(descriptor.writable).toBe(true);
+    expect(descriptor.configurable).toBe(true);
+    expect(fetch.name).toBe("fetch");
+    expect(fetch.length).toBe(1);
+    expect(Function.prototype.toString.call(fetch)).toBe("function fetch() { [native code] }");
+  });
+
   test("rejects with TypeError when called with no arguments", async () => {
     await rejectsWith(fetch(), TypeError, /requires a URL argument/);
   });
 
-  test("rejects with TypeError for POST method", async () => {
-    await rejectsWith(fetch("http://example.com", { method: "POST" }), TypeError, /does not support method 'POST'/);
+  test("accepts POST method case-insensitively and with all supported body forms", async () => {
+    const sentinel = new Error("pre-aborted");
+    const controller = new AbortController();
+    controller.abort(sentinel);
+    const backing = new Uint8Array([10, 20, 30, 40, 50]);
+    for (const init of [
+      { method: "POST" },
+      { method: "post", body: "hello" },
+      { method: "POST", body: "" },
+      { method: "POST", body: null },
+      { method: "POST", body: undefined },
+      { method: "POST", body: new Uint8Array([1, 2, 3]) },
+      { method: "POST", body: new Uint8Array(backing.buffer, 1, 3) },
+      { method: "POST", body: new DataView(backing.buffer, 2, 2) },
+      { method: "POST", body: new ArrayBuffer(4) },
+      { method: "POST", body: new Blob(["hi"], { type: "text/plain" }) },
+      { method: "POST", body: new Blob(["hi"]) },
+      { method: "POST", body: new URLSearchParams({ a: "1" }) },
+    ]) {
+      // Validation and body extraction run before the pre-aborted signal check:
+      // rejecting with the exact sentinel proves none of these forms threw a TypeError.
+      await expect(fetch("http://0.0.0.0:1/", { ...init, signal: controller.signal })).rejects.toBe(sentinel);
+    }
   });
 
   test("rejects with TypeError for PUT method", async () => {
@@ -32,6 +63,39 @@ describe("fetch", () => {
 
   test("rejects with TypeError for PATCH method", async () => {
     await rejectsWith(fetch("http://example.com", { method: "PATCH" }), TypeError, /does not support method 'PATCH'/);
+  });
+
+  test("rejects with TypeError for OPTIONS method", async () => {
+    await rejectsWith(fetch("http://example.com", { method: "OPTIONS" }), TypeError, /does not support method 'OPTIONS'/);
+  });
+
+  test("rejects with TypeError when GET or HEAD carries a body", async () => {
+    await rejectsWith(fetch("http://example.com", { body: "x" }), TypeError, /cannot have a body/);
+    await rejectsWith(fetch("http://example.com", { method: "GET", body: "" }), TypeError, /cannot have a body/);
+    await rejectsWith(fetch("http://example.com", { method: "HEAD", body: "x" }), TypeError, /cannot have a body/);
+    await rejectsWith(fetch("http://example.com", { method: "HEAD", body: new Uint8Array(0) }), TypeError, /cannot have a body/);
+  });
+
+  test("accepts null and undefined body on GET and HEAD", async () => {
+    const sentinel = new Error("pre-aborted");
+    const controller = new AbortController();
+    controller.abort(sentinel);
+    for (const init of [
+      { method: "GET", body: null },
+      { method: "GET", body: undefined },
+      { method: "HEAD", body: null },
+      { method: "HEAD", body: undefined },
+    ]) {
+      await expect(fetch("http://0.0.0.0:1/", { ...init, signal: controller.signal })).rejects.toBe(sentinel);
+    }
+  });
+
+  test("rejects with TypeError when body conversion throws", async () => {
+    await rejectsWith(fetch("http://0.0.0.0:1/", { method: "POST", body: Symbol("x") }), TypeError, /Symbol/);
+    const sentinel = new RangeError("body toString failed");
+    await expect(
+      fetch("http://0.0.0.0:1/", { method: "POST", body: { toString() { throw sentinel; } } }),
+    ).rejects.toBe(sentinel);
   });
 
   test("returns a thenable for GET", () => {
@@ -165,5 +229,16 @@ describe("fetch", () => {
     const p = fetch("http://0.0.0.0:1/", { headers: init });
     p.catch(() => {});
     expect(typeof p.then).toBe("function");
+  });
+
+  // #2649: the call checks its headers before it returns, and the checks match no RegExp a script can see
+  test("leaves the script's RegExp match state alone when it checks the headers", async () => {
+    /(keep)/.exec("xkeepx");
+    const accepted = fetch("http://0.0.0.0:1/", { headers: { "X-One": "a value" } });
+    const refused = fetch("http://0.0.0.0:1/", { headers: { "X-One": "Ā" } });
+    const seen = [RegExp.$1, RegExp.lastMatch, RegExp.input];
+    accepted.catch(() => {});
+    await rejectsWith(refused, TypeError, /greater than 255/);
+    expect(seen).toEqual(["keep", "keep", "xkeepx"]);
   });
 });

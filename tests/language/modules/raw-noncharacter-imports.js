@@ -20,4 +20,26 @@ describe("raw noncharacters in imported files", () => {
     expect(data.noncharacters.charCodeAt(0)).toBe(0xffff);
     expect(data.noncharacters.charCodeAt(1)).toBe(0xfffe);
   });
+
+  test("a missing module import error keeps U+FFFF and U+FFFE in the specifier", async () => {
+    let caught = null;
+    try {
+      await import("./missing-\uFFFF-\uFFFE.js");
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught instanceof Error).toBe(true);
+    expect(caught.message).toContain("./missing-\uFFFF-\uFFFE.js");
+  });
+
+  test("a read-denied import error keeps U+FFFF and U+FFFE in the specifier", async () => {
+    let caught = null;
+    try {
+      await import("/outside/\uFFFF-\uFFFE.js");
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught instanceof PermissionDenied).toBe(true);
+    expect(caught.message).toContain("/outside/\uFFFF-\uFFFE.js");
+  });
 });

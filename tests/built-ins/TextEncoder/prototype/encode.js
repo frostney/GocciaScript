@@ -1,4 +1,18 @@
 describe("TextEncoder.prototype.encode", () => {
+  test("is an enumerable, writable, configurable method", () => {
+    const desc = Object.getOwnPropertyDescriptor(TextEncoder.prototype, "encode");
+    expect(typeof desc.value).toBe("function");
+    expect(desc.enumerable).toBe(true);
+    expect(desc.writable).toBe(true);
+    expect(desc.configurable).toBe(true);
+    expect(desc.value.name).toBe("encode");
+    expect(desc.value.length).toBe(0);
+  });
+
+  test("is not an own property of an instance", () => {
+    expect(Object.hasOwn(new TextEncoder(), "encode")).toBe(false);
+  });
+
   const enc = new TextEncoder();
 
   test("encodes an empty string to an empty Uint8Array", () => {

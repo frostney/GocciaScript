@@ -4,6 +4,20 @@ features: [EventTarget, Event]
 ---*/
 
 describe("EventTarget.prototype.removeEventListener", () => {
+  test("is an enumerable, writable, configurable method", () => {
+    const desc = Object.getOwnPropertyDescriptor(EventTarget.prototype, "removeEventListener");
+    expect(typeof desc.value).toBe("function");
+    expect(desc.enumerable).toBe(true);
+    expect(desc.writable).toBe(true);
+    expect(desc.configurable).toBe(true);
+    expect(desc.value.name).toBe("removeEventListener");
+    expect(desc.value.length).toBe(2);
+  });
+
+  test("is not an own property of an instance", () => {
+    expect(Object.hasOwn(new EventTarget(), "removeEventListener")).toBe(false);
+  });
+
   test("stops a registered listener from being invoked", () => {
     const target = new EventTarget();
     let calls = 0;

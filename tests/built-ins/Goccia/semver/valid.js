@@ -12,4 +12,8 @@ describe("semver.valid", () => {
     expect(semver.valid("1.2")).toBe(null);
     expect(semver.valid("1.2.03")).toBe(null);
   });
+
+  test("rejects lone surrogates instead of dropping them", () => {
+    expect(semver.valid("1.2.3-a\uDC00")).toBe(null);
+  });
 });

@@ -1,5 +1,5 @@
 /*---
-description: Enum members must have Number, String, or Symbol values
+description: Enum members must have Number, String, Symbol, or BigInt values
 features: [enum-declaration]
 ---*/
 
@@ -37,4 +37,42 @@ test("rejects function value", () => {
   expect(() => {
     enum E { A = () => {} }
   }).toThrow(TypeError);
+});
+
+test("rejects a BigInt wrapper object", () => {
+  expect(() => {
+    enum E { A = Object(1n) }
+  }).toThrow(TypeError);
+});
+
+test("the value check names the member", () => {
+  expect(() => {
+    enum E { A = 1, B = {} }
+  }).toThrow(new TypeError("Enum member 'B' must be a number, string, symbol, or bigint"));
+});
+
+test("the value check runs after every initializer", () => {
+  const ran = [];
+
+  expect(() => {
+    enum E { A = (ran.push("A"), {}), B = (ran.push("B"), 2) }
+  }).toThrow(TypeError);
+  expect(ran).toEqual(["A", "B"]);
+});
+
+test("the value check names the first member in declaration order whose value is refused", () => {
+  expect(() => {
+    enum E { b = {}, "1" = [] }
+  }).toThrow(new TypeError("Enum member 'b' must be a number, string, symbol, or bigint"));
+});
+
+test("a declaration evaluated many times still refuses a member once an initializer froze the object the enum's name refers to", () => {
+  const make = (freeze) => {
+    enum E { A = (freeze ? Object.freeze(E) : 0, 1), B = 2 }
+    return E;
+  };
+  const made = Array.from({ length: 5000 }, () => make(false));
+
+  expect([...made[made.length - 1]]).toEqual([["A", 1], ["B", 2]]);
+  expect(() => make(true)).toThrow(TypeError);
 });

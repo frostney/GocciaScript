@@ -38,7 +38,16 @@ import {
   TEST262RUNNER,
   TESTRUNNER,
 } from "./test-cli/binaries";
+import {
+  ASCII_LOCALE,
+  LATIN1_LOCALE,
+  LATIN9_LOCALE,
+  UTF8_LOCALE,
+  MALFORMED_PATH,
+  PATH_NOT_IN_ENCODING,
+} from "./test-cli/host-paths";
 import { makeTmpFactory, clean } from "./test-cli/tmpdir";
+import { recordSpawned, spawnSync } from "./test-cli/spawn";
 
 // Resolved, so expected paths match what the binaries report: macOS's
 // /var is /private/var, and Windows expands 8.3 short names.
@@ -64,11 +73,11 @@ isolatedEnv.USERPROFILE = privateHome;
 function run(
   binary: string,
   args: string[],
-  options: { cwd?: string; stdin?: string } = {},
+  options: { cwd?: string; stdin?: string; env?: Record<string, string> } = {},
 ): RunResult {
-  const proc = Bun.spawnSync([resolve(binary), ...args], {
+  const proc = spawnSync([resolve(binary), ...args], {
     cwd: options.cwd,
-    env: isolatedEnv,
+    env: options.env ? { ...isolatedEnv, ...options.env } : isolatedEnv,
     stdin: options.stdin === undefined ? "ignore" : Buffer.from(options.stdin),
     stdout: "pipe",
     stderr: "pipe",
@@ -81,7 +90,8 @@ function run(
 }
 
 async function runAsync(binary: string, args: string[], cwd?: string): Promise<RunResult> {
-  const proc = Bun.spawn([resolve(binary), ...args], {
+  const command = [resolve(binary), ...args];
+  const proc = Bun.spawn(command, {
     cwd,
     env: isolatedEnv,
     stdin: "ignore",
@@ -93,6 +103,7 @@ async function runAsync(binary: string, args: string[], cwd?: string): Promise<R
     new Response(proc.stderr).text(),
     proc.exited,
   ]);
+  recordSpawned(command, proc, stdout, stderr);
   return { exitCode, stdout, stderr, combined: stdout + stderr };
 }
 
@@ -1007,7 +1018,7 @@ console.log("A file with its own config inherits no unsafe-* keys or grants from
       "",
     ].join("\n"));
     writeFileSync(join(tmp, "a", "bench.js"), 'import("goccia:microbench").then(({ bench, group }) => { group("a", () => { bench("a", () => 1); }); });\n');
-    const bench = Bun.spawnSync([resolve(BENCHRUNNER), "-P", join("a", "bench.js"), join("c", "bench.js"), "--no-progress"], {
+    const bench = spawnSync([resolve(BENCHRUNNER), "-P", join("a", "bench.js"), join("c", "bench.js"), "--no-progress"], {
       cwd: tmp,
       stdout: "pipe",
       stderr: "pipe",
@@ -1181,12 +1192,14 @@ console.log("Limit bounds and unsupported limits in config...");
 // -- Config trust ---------------------------------------------------------------------
 
 function expectEmptyDirectory(path: string, label: string): void {
-  const entries = Bun.spawnSync(["ls", "-A", path]).stdout.toString().trim();
+  const entries = spawnSync(["ls", "-A", path]).stdout.toString().trim();
   if (!isWindows && entries !== "") throw new Error(`${label}: expected ${path} to stay empty, got: ${entries}`);
 }
 
 // Holds an exclusive flock on APath in a helper process, the way a writer
-// holds the store's lock, until the returned process is killed.
+// holds the store's lock, until the returned process is killed. It is a
+// fixture, not a run the check reads a result from, so the run journal
+// (test-cli/spawn.ts) does not note it.
 async function holdStoreLock(path: string) {
   const holder = Bun.spawn(["python3", "-c",
     "import fcntl, sys, time\nf = open(sys.argv[1], 'a')\nfcntl.flock(f, fcntl.LOCK_EX)\nprint('held', flush=True)\ntime.sleep(60)\n", path],
@@ -1934,7 +1947,7 @@ console.log("Unreadable trust stores are errors, not trust...");
     const noHomeEnv = { ...isolatedEnv };
     delete noHomeEnv.HOME;
     delete noHomeEnv.USERPROFILE;
-    const noHome = Bun.spawnSync([resolve(RUNNER), "--list-trusted"], { cwd: tmp, env: noHomeEnv, stdout: "pipe", stderr: "pipe" });
+    const noHome = spawnSync([resolve(RUNNER), "--list-trusted"], { cwd: tmp, env: noHomeEnv, stdout: "pipe", stderr: "pipe" });
     if (!isWindows && !(noHome.stdout.toString() + noHome.stderr.toString()).includes("cannot locate the per-user trust store (HOME is not set); pass --trust-store=<path>"))
       throw new Error(`no HOME: ${noHome.stdout}${noHome.stderr}`);
   } finally {
@@ -2362,6 +2375,556 @@ console.log("Install mode: --install, --frozen, --remove, and its usage rules...
     expectExit(fromConfig, 2, "install mode from config");
   } finally {
     clean(tmp);
+  }
+}
+
+// -- FFI path encoding and capability boundaries ------------------------------------
+
+console.log("FFI.open loads the path it judged, whatever the locale's encoding...");
+{
+  if (!isWindows) {
+    const ext = process.platform === "darwin" ? ".dylib" : ".so";
+    const fixturePath = resolve("fixtures", "ffi", `libfixture${ext}`);
+    if (!existsSync(fixturePath))
+      throw new Error(`${fixturePath} is missing; build it with ./fixtures/ffi/build.sh before running this check`);
+    const tmp = makeTmp();
+    try {
+      const proj = join(tmp, "proj");
+      const realDir = join(proj, "real");
+      const deniedDir = join(proj, "denied-é");
+      const outside = join(tmp, "outside");
+      const accentOnly = join(tmp, "accent-only");
+      mkdirSync(realDir, { recursive: true });
+      mkdirSync(deniedDir, { recursive: true });
+      mkdirSync(outside, { recursive: true });
+      mkdirSync(accentOnly, { recursive: true });
+
+      cpSync(fixturePath, join(proj, `lib-e${ext}`));
+      cpSync(fixturePath, join(realDir, `lib-e${ext}`));
+      cpSync(fixturePath, join(deniedDir, `lib-e${ext}`));
+      cpSync(fixturePath, join(outside, `lib-e${ext}`));
+      cpSync(fixturePath, join(proj, `lib-?${ext}`));
+      cpSync(fixturePath, join(proj, `lib-é${ext}`));
+      symlinkSync(join(proj, `lib-é${ext}`), join(proj, `lib-link-accent${ext}`));
+      symlinkSync(realDir, join(proj, "dir-é"));
+      cpSync(fixturePath, join(accentOnly, `lib-é${ext}`));
+
+      const probe = (expr: string): string =>
+        `try { const lib = FFI.open(${expr}); lib.close(); console.log("OPENED"); } catch (e) { console.log(e.name + ": " + e.message); }\n`;
+
+      writeFileSync(join(proj, "plain.mjs"), probe(`"./lib-e${ext}"`));
+      writeFileSync(join(proj, "dirlink.mjs"), probe(`"./dir-\\u00e9/lib-e${ext}"`));
+      writeFileSync(join(proj, "deny-surr.mjs"), probe(`"./lib-\\uD800e${ext}"`));
+      writeFileSync(join(proj, "out-plain.mjs"), probe(`"./../outside/lib-e${ext}"`));
+      writeFileSync(join(proj, "out-surr.mjs"), probe(`"./.\\uD800./outside/lib-e${ext}"`));
+      writeFileSync(join(proj, "accent-q.mjs"), probe(`"./lib-\\u00e9${ext}"`));
+      writeFileSync(join(proj, "link-accent-q.mjs"), probe(`"./lib-link-accent${ext}"`));
+      writeFileSync(join(proj, "nul.mjs"), probe(`"./lib-e${ext}\\u0000ignored"`));
+      writeFileSync(join(proj, "denied-accent.mjs"), probe(`"./denied-\\u00e9/lib-e${ext}"`));
+      writeFileSync(join(proj, "denied-bytes.mjs"), probe(`"./denied-\\u00c3\\u00a9/lib-e${ext}"`));
+      writeFileSync(join(accentOnly, "accent.mjs"), probe(`"./lib-\\u00e9${ext}"`));
+      writeFileSync(join(proj, "bare-accent.mjs"), probe(`"nolib-\\u00e9${ext}"`));
+
+
+      const expectDenied = (result: RunResult, label: string): void => {
+        expectExit(result, 0, label);
+        expectIncludes(result.stdout, "PermissionDenied: ffi:", label);
+        expectExcludes(result.stdout, "OPENED", label);
+      };
+      // The refusal of a path the conversion would change comes after the capability decision, so the capability
+      // allows each of these paths and the load fails: never PermissionDenied, which Linux gave for some of them
+      // before the refusal existed. The message ends with the reason, since the name it shows may be that of a
+      // file that exists.
+      const expectFailsToLoad = (result: RunResult, label: string, reason: string): void => {
+        expectExit(result, 0, label);
+        expectIncludes(result.stdout, "TypeError: Failed to load library:", label);
+        expectIncludes(result.stdout, reason, label);
+        expectExcludes(result.stdout, "OPENED", label);
+      };
+
+      // Plain-name guards under LC_ALL=C.
+      const allowed = run(RUNNER, ["plain.mjs", "--allow-ffi=."], { cwd: proj, env: ASCII_LOCALE });
+      expectExit(allowed, 0, "FFI.open plain allowed under LC_ALL=C");
+      expectIncludes(allowed.stdout, "OPENED", "FFI.open plain allowed under LC_ALL=C");
+
+      expectDenied(
+        run(RUNNER, ["plain.mjs", "--allow-ffi=.", `--deny-ffi=./lib-e${ext}`], { cwd: proj, env: ASCII_LOCALE }),
+        "FFI.open plain denied under LC_ALL=C",
+      );
+      expectDenied(
+        run(RUNNER, ["out-plain.mjs", "--allow-ffi=."], { cwd: proj, env: ASCII_LOCALE }),
+        "FFI.open outside grant under LC_ALL=C",
+      );
+
+      // Lone surrogate must never open a denied library, a library outside the
+      // grant, or an allowed library whose name lacks the surrogate.
+      expectFailsToLoad(
+        run(RUNNER, ["deny-surr.mjs", "--allow-ffi=.", `--deny-ffi=./lib-e${ext}`], { cwd: proj, env: ASCII_LOCALE }),
+        "FFI.open lone surrogate with --deny-ffi under LC_ALL=C",
+        MALFORMED_PATH,
+      );
+      expectFailsToLoad(
+        run(RUNNER, ["out-surr.mjs", "--allow-ffi=."], { cwd: proj, env: ASCII_LOCALE }),
+        "FFI.open lone surrogate outside grant under LC_ALL=C",
+        MALFORMED_PATH,
+      );
+      expectFailsToLoad(
+        run(RUNNER, ["deny-surr.mjs", "--allow-ffi=."], { cwd: proj, env: ASCII_LOCALE }),
+        "FFI.open lone surrogate without deny under LC_ALL=C",
+        MALFORMED_PATH,
+      );
+
+      // A non-ASCII character outside the ASCII locale must never map to '?'
+      // and open a library whose name holds '?': not a denied one (named
+      // directly or through an ASCII symlink whose canonical target holds the
+      // non-ASCII character), and not an allowed one, which only the failed
+      // load stops.
+      expectFailsToLoad(
+        run(RUNNER, ["accent-q.mjs", "--allow-ffi=.", `--deny-ffi=./lib-?${ext}`], { cwd: proj, env: ASCII_LOCALE }),
+        "FFI.open accented path against denied ?-named library under LC_ALL=C",
+        PATH_NOT_IN_ENCODING,
+      );
+      expectFailsToLoad(
+        run(RUNNER, ["link-accent-q.mjs", "--allow-ffi=.", `--deny-ffi=./lib-?${ext}`], { cwd: proj, env: ASCII_LOCALE }),
+        "FFI.open ASCII symlink to accented target against denied ?-named library under LC_ALL=C",
+        PATH_NOT_IN_ENCODING,
+      );
+      expectFailsToLoad(
+        run(RUNNER, ["accent-q.mjs", "--allow-ffi=."], { cwd: proj, env: ASCII_LOCALE }),
+        "FFI.open accented path beside an allowed ?-named library under LC_ALL=C",
+        PATH_NOT_IN_ENCODING,
+      );
+
+      // An embedded NUL must never truncate the path to open an existing library.
+      for (const [label, env] of [["LC_ALL=C", ASCII_LOCALE], ["LC_ALL=en_US.UTF-8", UTF8_LOCALE]] as const) {
+        expectFailsToLoad(
+          run(RUNNER, ["nul.mjs", "--allow-ffi=."], { cwd: proj, env }),
+          `FFI.open embedded NUL under ${label}`,
+          MALFORMED_PATH,
+        );
+      }
+
+      // A real non-ASCII library opens under a UTF-8 locale and fails under C and ISO-8859-15.
+      const accentUtf8 = run(RUNNER, ["accent.mjs", "--allow-ffi=."], { cwd: accentOnly, env: UTF8_LOCALE });
+      expectExit(accentUtf8, 0, "FFI.open accented real library under UTF-8");
+      expectIncludes(accentUtf8.stdout, "OPENED", "FFI.open accented real library under UTF-8");
+
+      for (const [label, env] of [["LC_ALL=C", ASCII_LOCALE], ["ISO-8859-15", LATIN9_LOCALE]] as const) {
+        expectFailsToLoad(
+          run(RUNNER, ["accent.mjs", "--allow-ffi=."], { cwd: accentOnly, env }),
+          `FFI.open accented real library under ${label}`,
+          PATH_NOT_IN_ENCODING,
+        );
+      }
+
+      // A bare library name is never resolved to a path, so only an unscoped grant covers it. One with a
+      // non-ASCII character is refused under these locales as such a path is.
+      for (const [label, env] of [["LC_ALL=C", ASCII_LOCALE], ["ISO-8859-15", LATIN9_LOCALE]] as const) {
+        expectFailsToLoad(
+          run(RUNNER, ["bare-accent.mjs", "--allow-ffi"], { cwd: proj, env }),
+          `FFI.open bare accented name under ${label}`,
+          PATH_NOT_IN_ENCODING,
+        );
+      }
+
+      // A library reached through an accented symlink to an ASCII directory
+      // canonicalizes to a representable path and opens under LC_ALL=C, while a
+      // deny rule naming the real directory still refuses it.
+      const dirlinkAllowed = run(RUNNER, ["dirlink.mjs", "--allow-ffi=."], { cwd: proj, env: ASCII_LOCALE });
+      expectExit(dirlinkAllowed, 0, "FFI.open library through accented symlink under LC_ALL=C");
+      expectIncludes(dirlinkAllowed.stdout, "OPENED", "FFI.open library through accented symlink under LC_ALL=C");
+
+      expectDenied(
+        run(RUNNER, ["dirlink.mjs", "--allow-ffi=.", "--deny-ffi=./real"], { cwd: proj, env: ASCII_LOCALE }),
+        "FFI.open library through accented symlink with --deny-ffi on real dir under LC_ALL=C",
+      );
+
+      // A single-byte locale also converts a character it has, to bytes that UTF-8 reads as another name: under
+      // ISO-8859-1 the characters U+00C3 U+00A9 become C3 A9, the UTF-8 of U+00E9. The directory denied-é is
+      // denied by its name, and a script that spells its bytes as those two characters must not get in. The
+      // scope holds the raw byte E9, as a terminal in that locale passes the name, so sh writes the argument.
+      const underDenyOnAccentedDir = (script: string): RunResult =>
+        run(
+          "/bin/sh",
+          ["-c", 'exec "$1" "$2" --allow-ffi=. "$(printf \'%s\\351\' --deny-ffi=./denied-)"', "sh", resolve(RUNNER), script],
+          { cwd: proj, env: LATIN1_LOCALE },
+        );
+      expectDenied(
+        underDenyOnAccentedDir("denied-accent.mjs"),
+        "FFI.open into a denied accented directory under ISO-8859-1",
+      );
+      expectFailsToLoad(
+        underDenyOnAccentedDir("denied-bytes.mjs"),
+        "FFI.open into a denied accented directory spelled as its bytes in Latin-1 under ISO-8859-1",
+        PATH_NOT_IN_ENCODING,
+      );
+
+      if (process.platform === "linux") {
+        // On Linux a file name is any byte string. A library named with the single byte E9, which is U+00E9 in
+        // ISO-8859-1 and is not UTF-8, has no path that is judged and opened by the same bytes: it fails to load
+        // under that locale.
+        const latin1Dir = join(tmp, "latin1");
+        mkdirSync(latin1Dir, { recursive: true });
+        const made = spawnSync(
+          ["sh", "-c", 'cp "$1" "$(printf \'%s/lib-\\351%s\' "$2" "$3")"', "sh", fixturePath, latin1Dir, ext],
+          { stdout: "pipe", stderr: "pipe" },
+        );
+        if (made.exitCode !== 0)
+          throw new Error(`could not create a library named with the byte E9: ${made.stderr.toString()}`);
+        writeFileSync(join(latin1Dir, "accent.mjs"), probe(`"./lib-\\u00e9${ext}"`));
+
+        expectFailsToLoad(
+          run(RUNNER, ["accent.mjs", "--allow-ffi=."], { cwd: latin1Dir, env: LATIN1_LOCALE }),
+          "FFI.open library named with the byte E9 under ISO-8859-1",
+          PATH_NOT_IN_ENCODING,
+        );
+
+        // An ASCII link leads into a directory named with the byte E9. The library's real path is not UTF-8 and
+        // so compares with no scope: the ffi check refuses it before anything is opened, also under ISO-8859-1
+        // beside a granted directory named ok-é, which is how that locale would read the E9 directory's name.
+        // (The path of a file that was opened is judged as UTF-8 too; only a link swapped between the check and
+        // the open reaches that second refusal, and no check here does.)
+        const twin = join(tmp, "twin");
+        mkdirSync(join(twin, "sub"), { recursive: true });
+        mkdirSync(join(twin, "ok-é"), { recursive: true });
+        const madeTwin = spawnSync(
+          [
+            "sh",
+            "-c",
+            'd="$(printf \'%s/ok-\\351\' "$2")" && mkdir "$d" && cp "$1" "$d/lib-e$3" && ln -s "$(printf \'../ok-\\351\')" "$2/sub/link"',
+            "sh",
+            fixturePath,
+            twin,
+            ext,
+          ],
+          { stdout: "pipe", stderr: "pipe" },
+        );
+        if (madeTwin.exitCode !== 0)
+          throw new Error(`could not create a directory named with the byte E9: ${madeTwin.stderr.toString()}`);
+        writeFileSync(join(twin, "through-link.mjs"), probe(`"./sub/link/lib-e${ext}"`));
+        writeFileSync(join(twin, "through-link-uncaught.mjs"), `FFI.open("./sub/link/lib-e${ext}");\n`);
+
+        expectDenied(
+          run(RUNNER, ["through-link.mjs", "--allow-ffi=."], { cwd: twin, env: UTF8_LOCALE }),
+          "FFI.open through an ASCII link into a directory named with the byte E9 under UTF-8",
+        );
+        expectDenied(
+          run(
+            "/bin/sh",
+            ["-c", 'exec "$1" through-link.mjs --allow-ffi=./sub "$(printf \'%s\\351\' --allow-ffi=./ok-)"', "sh", resolve(RUNNER)],
+            { cwd: twin, env: LATIN1_LOCALE },
+          ),
+          "FFI.open through an ASCII link into the E9 directory beside a granted ok-é under ISO-8859-1",
+        );
+        // The refusal says that no scope can describe that path, not that the library changed after the check.
+        const uncaught = run(RUNNER, ["through-link-uncaught.mjs", "--allow-ffi=."], { cwd: twin, env: UTF8_LOCALE });
+        expectExit(uncaught, 1, "FFI.open into the E9 directory, uncaught");
+        expectIncludes(
+          uncaught.combined,
+          "Suggestion: the library's real path has no text form in this process, or the host could not resolve it, so no ffi scope describes it",
+          "FFI.open into the E9 directory, uncaught",
+        );
+      }
+    } finally {
+      clean(tmp);
+    }
+  }
+}
+
+
+console.log("A path whose real path is unknown is refused, never judged by its spelling...");
+{
+  // Each request is a computed text import, which needs a read grant even inside the project.
+  const textProbe = (paths: string[]): string =>
+    `for (const p of ${JSON.stringify(paths)}) {\n` +
+    `  try { const m = await import(p, { with: { type: "text" } }); console.log(p + " READ " + m.default.trim()); }\n` +
+    `  catch (e) { console.log(p + " " + e.name + ": " + e.message); }\n` +
+    `}\n`;
+  const UNRESOLVED_REASON =
+    "the path's real path has no text form in this process, or the host could not resolve it, so no read scope can judge it";
+  const UNRESOLVED_SCOPE =
+    "its real path has no text form in this process, or the host could not resolve it, so no request can be compared with it";
+  type AuditEvent = { kind: string; decision: string; subject: string; reason: string };
+  const readEvents = (file: string): AuditEvent[] =>
+    readFileSync(file, "utf8")
+      .split("\n")
+      .filter((line) => line.trim() !== "")
+      .map((line) => JSON.parse(line) as AuditEvent)
+      .filter((event) => event.kind === "read.file");
+  const expectEvent = (events: AuditEvent[], subject: string, decision: string, reason: string, label: string): void => {
+    const event = events.find((candidate) => candidate.subject === subject);
+    if (!event) throw new Error(`${label}: no read.file event for ${subject} in ${JSON.stringify(events)}`);
+    if (event.decision !== decision || event.reason !== reason)
+      throw new Error(`${label}: expected ${decision} (${reason}), got ${JSON.stringify(event)}`);
+  };
+  const expectLine = (result: RunResult, line: string, label: string): void => {
+    if (!result.stdout.split("\n").includes(line))
+      throw new Error(`${label}: expected the line ${JSON.stringify(line)}, got:\n${result.combined}`);
+  };
+
+  // A link the host cannot resolve (a link to itself: realpath fails with ELOOP) is not a missing path, on every
+  // Unix. Windows needs a privilege to create links, so this part runs elsewhere.
+  if (!isWindows) {
+    const tmp = makeTmp();
+    try {
+      const proj = join(tmp, "proj");
+      const data = join(proj, "data");
+      const outsidePlain = join(tmp, "outside", "plain");
+      mkdirSync(join(data, "sub"), { recursive: true });
+      mkdirSync(outsidePlain, { recursive: true });
+      writeFileSync(join(data, "key.txt"), "ok\n");
+      writeFileSync(join(data, "sub", "key.txt"), "inner\n");
+      writeFileSync(join(outsidePlain, "key.txt"), "SECRET-PLAIN\n");
+      symlinkSync(outsidePlain, join(data, "plainlink"));
+      symlinkSync(join(data, "sub"), join(data, "innerlink"));
+      symlinkSync(join(data, "loop"), join(data, "loop"));
+      symlinkSync(join(tmp, "outside", "none.txt"), join(data, "dangling.txt"));
+      writeFileSync(
+        join(proj, "main.mjs"),
+        textProbe([
+          "./data/key.txt",
+          "./data/plainlink/key.txt",
+          "./data/innerlink/key.txt",
+          "./data/loop/key.txt",
+          "./data/missing.txt",
+          "./data/dangling.txt",
+        ]),
+      );
+
+      const result = run(RUNNER, ["main.mjs", "--allow-read=./data", "--audit-log=audit.jsonl"], { cwd: proj });
+      expectExit(result, 0, "link loop under --allow-read=./data");
+      expectLine(result, "./data/key.txt READ ok", "a plain file in the scope");
+      expectLine(result, "./data/plainlink/key.txt PermissionDenied: read: ./data/plainlink/key.txt", "a plain link out of the scope");
+      expectLine(result, "./data/innerlink/key.txt READ inner", "a plain link inside the scope");
+      expectLine(result, "./data/loop/key.txt PermissionDenied: read: ./data/loop/key.txt", "a path below a link loop");
+      expectExcludes(result.stdout, "SECRET-PLAIN", "link loop run");
+      // A path that does not exist, and a link whose target does not exist, are judged by the directory they are
+      // in: not found, not a permission error.
+      for (const missing of ["./data/missing.txt", "./data/dangling.txt"]) {
+        const line = result.stdout.split("\n").find((candidate) => candidate.startsWith(missing + " "));
+        if (!line || line.includes("PermissionDenied") || line.includes(" READ "))
+          throw new Error(`${missing}: expected a not-found error, got:\n${result.combined}`);
+      }
+      const events = readEvents(join(proj, "audit.jsonl"));
+      expectEvent(events, join(data, "loop", "key.txt"), "deny", UNRESOLVED_REASON, "audit of a path below a link loop");
+      expectEvent(events, join(outsidePlain, "key.txt"), "deny", "a computed import specifier needs a read grant",
+        "audit of a plain link out of the scope");
+
+      // A scope that names such a link is refused at start, allow and deny alike, on the command line and in a
+      // config, rather than covering nothing or the link's own spelling.
+      for (const flag of ["--allow-read", "--deny-read", "--allow-ffi", "--deny-ffi"]) {
+        const scoped = run(RUNNER, ["main.mjs", `${flag}=./data/loop`], { cwd: proj });
+        expectExit(scoped, 1, `${flag}=./data/loop`);
+        expectIncludes(scoped.combined, `Invalid scope for ${flag}: "./data/loop" (${UNRESOLVED_SCOPE})`, `${flag}=./data/loop`);
+      }
+      const below = run(RUNNER, ["main.mjs", "--deny-read=./data/loop/sub"], { cwd: proj });
+      expectExit(below, 1, "--deny-read below a link loop");
+      expectIncludes(below.combined, `Invalid scope for --deny-read: "./data/loop/sub" (${UNRESOLVED_SCOPE})`, "--deny-read below a link loop");
+      writeFileSync(join(proj, "goccia.json"), '{"permissions": {"deny-read": ["./data/loop"]}}\n');
+      const configured = run(RUNNER, ["main.mjs", "--allow-read=./data"], { cwd: proj });
+      expectExit(configured, 1, "config deny-read on a link loop");
+      expectIncludes(configured.combined, `invalid scope in "permissions.deny-read": "./data/loop" (${UNRESOLVED_SCOPE})`, "config deny-read on a link loop");
+      expectExcludes(configured.stdout, "READ", "config deny-read on a link loop");
+      rmSync(join(proj, "goccia.json"));
+
+      // A config's output path through such a link cannot be shown to stay in the config's directory.
+      writeFileSync(join(proj, "goccia.json"), '{"audit-log": "./data/loop/audit.jsonl"}\n');
+      const output = run(RUNNER, ["main.mjs", "--allow-read=./data"], { cwd: proj });
+      expectExit(output, 1, "config output path through a link loop");
+      expectIncludes(
+        output.combined,
+        `"audit-log" writes to ${join(data, "loop", "audit.jsonl")}, which has a real path with no text form in this process, or one the host could not resolve; a config may only write inside its own directory`,
+        "config output path through a link loop",
+      );
+      expectExcludes(output.stdout, "READ", "config output path through a link loop");
+      rmSync(join(proj, "goccia.json"));
+
+      // FFI.open below such a link is refused by the ffi check itself, with the reason in the suggestion and the
+      // audit event, before anything is opened.
+      writeFileSync(join(proj, "ffi.mjs"), 'FFI.open("./data/loop/lib.so");\n');
+      const ffi = run(RUNNER, ["ffi.mjs", "--allow-ffi=./data", "--audit-log=ffi.jsonl"], { cwd: proj });
+      expectExit(ffi, 1, "FFI.open below a link loop");
+      expectIncludes(ffi.combined, "PermissionDenied: ffi: ./data/loop/lib.so", "FFI.open below a link loop");
+      expectIncludes(
+        ffi.combined,
+        "Suggestion: the library's real path has no text form in this process, or the host could not resolve it, so no ffi scope describes it",
+        "FFI.open below a link loop",
+      );
+      expectIncludes(
+        readFileSync(join(proj, "ffi.jsonl"), "utf8"),
+        '"kind":"ffi.open","decision":"deny","subject":"./data/loop/lib.so"',
+        "audit of FFI.open below a link loop",
+      );
+
+      // A scope spelled through a plain link still covers the directory it names.
+      const throughLink = run(RUNNER, ["main.mjs", "--allow-read=./data/innerlink"], { cwd: proj });
+      expectExit(throughLink, 0, "--allow-read through a plain link");
+      expectLine(throughLink, "./data/innerlink/key.txt READ inner", "--allow-read through a plain link");
+      expectLine(throughLink, "./data/key.txt PermissionDenied: read: ./data/key.txt", "--allow-read through a plain link");
+
+      // A missing module under an allowed directory is still not found, not refused.
+      writeFileSync(join(proj, "missing.mjs"), 'try { await import("./data/" + "absent.js"); } catch (e) { console.log(e.name + ": " + e.message); }\n');
+      const absent = run(RUNNER, ["missing.mjs", "--allow-read=./data"], { cwd: proj });
+      expectExit(absent, 0, "a missing module under --allow-read=./data");
+      expectExcludes(absent.stdout, "PermissionDenied", "a missing module under --allow-read=./data");
+      expectIncludes(absent.stdout, "absent.js", "a missing module under --allow-read=./data");
+    } finally {
+      clean(tmp);
+    }
+  }
+
+  // A directory whose real path is just under the platform's limit holds a directory whose real path is past it.
+  // `realpath` fails for everything in the inner directory (ENAMETOOLONG), while the kernel still opens a short
+  // spelling through the links. Judged by the deepest ancestor that resolves, a link in the inner directory that
+  // leads out of the tree would be read under a grant on the tree, past a deny scope on its target.
+  if (!isWindows) {
+    const tmp = makeTmp();
+    const startDirectory = process.cwd();
+    const inner = "s".repeat(10);
+    let deep = "";
+    try {
+      const limit = Number(spawnSync(["getconf", "PATH_MAX", "/"]).stdout.toString().trim());
+      if (!Number.isInteger(limit) || limit < 512) throw new Error(`getconf PATH_MAX / gave ${limit}`);
+      // The padding keeps the link's text plus the rest of a request inside the limit wherever the temp folder is.
+      const base = join(tmp, "p".repeat(24));
+      const proj = join(base, "proj");
+      const data = join(proj, "data");
+      const outside = join(base, "outside");
+      mkdirSync(data, { recursive: true });
+      mkdirSync(outside, { recursive: true });
+      writeFileSync(join(outside, "key.txt"), "SECRET-PLAIN\n");
+      // <base>/deep/<names of 200 bytes>..., ending 8 bytes short of the limit.
+      const names: string[] = [];
+      let left = limit - 8 - Buffer.byteLength(join(base, "deep"));
+      while (left > 202) {
+        names.push("d".repeat(200));
+        left -= 201;
+      }
+      names.push("d".repeat(left - 1));
+      deep = join(base, "deep", ...names);
+      mkdirSync(deep, { recursive: true });
+      // Past the limit only a relative name reaches a file.
+      process.chdir(deep);
+      writeFileSync("key-in-deep.txt", "SECRET-LONG\n");
+      mkdirSync(inner);
+      symlinkSync(outside, join(inner, "evil"));
+      process.chdir(startDirectory);
+      symlinkSync(join("..", "..", "deep", ...names), join(data, "long"));
+      const throughLink = `./data/long/${inner}/evil/key.txt`;
+      const pastLimit = "./data/long/key-in-deep.txt";
+      writeFileSync(join(proj, "main.mjs"), textProbe([throughLink, pastLimit]));
+
+      for (const grants of [[`--allow-read=${join(base, "deep")}`, `--deny-read=${outside}`], ["--allow-read"]]) {
+        const label = `a real path past the limit under ${grants.join(" ")}`;
+        rmSync(join(proj, "audit.jsonl"), { force: true });
+        const result = run(RUNNER, ["main.mjs", ...grants, "--audit-log=audit.jsonl"], { cwd: proj });
+        expectExit(result, 0, label);
+        expectLine(result, `${throughLink} PermissionDenied: read: ${throughLink}`, label);
+        expectLine(result, `${pastLimit} PermissionDenied: read: ${pastLimit}`, label);
+        expectExcludes(result.stdout, "SECRET-", label);
+        const events = readEvents(join(proj, "audit.jsonl"));
+        expectEvent(events, join(data, "long", inner, "evil", "key.txt"), "deny", UNRESOLVED_REASON, label);
+        expectEvent(events, join(data, "long", "key-in-deep.txt"), "deny", UNRESOLVED_REASON, label);
+      }
+
+      // The tree itself resolves and is a scope; a scope inside the inner directory cannot be compared with a
+      // request and is refused at start.
+      const treeScope = run(RUNNER, ["main.mjs", "--allow-read=./data/long"], { cwd: proj });
+      expectExit(treeScope, 0, "--allow-read on a tree just under the limit");
+      const innerScope = run(RUNNER, ["main.mjs", `--deny-read=./data/long/${inner}`], { cwd: proj });
+      expectExit(innerScope, 1, "--deny-read past the limit");
+      expectIncludes(innerScope.combined, `Invalid scope for --deny-read: "./data/long/${inner}" (${UNRESOLVED_SCOPE})`, "--deny-read past the limit");
+    } finally {
+      // The inner directory is past the limit, so its entries go by relative name before the tree is removed.
+      try {
+        if (deep !== "") {
+          process.chdir(deep);
+          rmSync(join(inner, "evil"), { force: true });
+          if (existsSync(inner)) rmdirSync(inner);
+          rmSync("key-in-deep.txt", { force: true });
+        }
+      } finally {
+        process.chdir(startDirectory);
+        clean(tmp);
+      }
+    }
+  }
+
+  // On Linux a file name is any bytes. A link inside the scope that leads to a directory or a file whose real path
+  // is not UTF-8 is refused, with an allow scope alone and with a deny scope on the target's directory.
+  if (process.platform === "linux") {
+    const tmp = makeTmp();
+    try {
+      const proj = join(tmp, "proj");
+      const data = join(proj, "data");
+      const outside = join(tmp, "outside");
+      const outsidePlain = join(outside, "plain");
+      mkdirSync(data, { recursive: true });
+      mkdirSync(outsidePlain, { recursive: true });
+      // outside/dir-<E9>, named with the single byte E9.
+      const bad = Buffer.concat([Buffer.from(join(outside, "dir-")), Buffer.from([0xe9])]);
+      const badKey = Buffer.concat([bad, Buffer.from("/key.txt")]);
+      try {
+        mkdirSync(bad);
+        writeFileSync(badKey, "SECRET-BYTES\n");
+        symlinkSync(bad, join(data, "badlink"));
+        symlinkSync(badKey, join(data, "badfile.txt"));
+      } catch (error) {
+        throw new Error(`could not create a directory named with the byte E9: ${error}`);
+      }
+      writeFileSync(join(outsidePlain, "key.txt"), "SECRET-PLAIN\n");
+      writeFileSync(join(data, "key.txt"), "ok\n");
+      symlinkSync(outsidePlain, join(data, "plainlink"));
+      writeFileSync(
+        join(proj, "main.mjs"),
+        textProbe([
+          "./data/key.txt",
+          "./data/plainlink/key.txt",
+          "./data/badlink/key.txt",
+          "./data/badfile.txt",
+          "./data/badlink/new.txt",
+        ]),
+      );
+
+      const runs: [string, string[]][] = [
+        ["--allow-read=./data", ["--allow-read=./data"]],
+        ["--allow-read=<tmp> --deny-read=<tmp>/outside", [`--allow-read=${tmp}`, `--deny-read=${outside}`]],
+      ];
+      for (const [label, flags] of runs) {
+        for (const env of [UTF8_LOCALE, ASCII_LOCALE]) {
+          const result = run(RUNNER, ["main.mjs", ...flags, "--audit-log=audit.jsonl"], { cwd: proj, env });
+          const where = `${label} under LC_ALL=${env.LC_ALL}`;
+          expectExit(result, 0, where);
+          expectLine(result, "./data/key.txt READ ok", where);
+          expectLine(result, "./data/plainlink/key.txt PermissionDenied: read: ./data/plainlink/key.txt", where);
+          expectLine(result, "./data/badlink/key.txt PermissionDenied: read: ./data/badlink/key.txt", where);
+          expectLine(result, "./data/badfile.txt PermissionDenied: read: ./data/badfile.txt", where);
+          expectLine(result, "./data/badlink/new.txt PermissionDenied: read: ./data/badlink/new.txt", where);
+          expectExcludes(result.stdout, "SECRET", where);
+          const events = readEvents(join(proj, "audit.jsonl"));
+          for (const name of ["badlink/key.txt", "badfile.txt", "badlink/new.txt"])
+            expectEvent(events, join(data, name), "deny", UNRESOLVED_REASON, `${where}: audit of ./data/${name}`);
+          if (events.some((event) => event.decision === "allow" && event.subject.includes("/bad")))
+            throw new Error(`${where}: a link into the E9 directory was allowed: ${JSON.stringify(events)}`);
+          rmSync(join(proj, "audit.jsonl"));
+        }
+      }
+
+      // A scope that names such a link is refused at start.
+      for (const [flag, scope] of [
+        ["--allow-read", "./data/badlink"],
+        ["--deny-read", "./data/badlink"],
+        ["--deny-read", "./data/badfile.txt"],
+        ["--deny-read", "./data/badlink/new"],
+      ]) {
+        const scoped = run(RUNNER, ["main.mjs", `${flag}=${scope}`], { cwd: proj });
+        expectExit(scoped, 1, `${flag}=${scope}`);
+        expectIncludes(scoped.combined, `Invalid scope for ${flag}: "${scope}" (${UNRESOLVED_SCOPE})`, `${flag}=${scope}`);
+        expectExcludes(scoped.stdout, "SECRET", `${flag}=${scope}`);
+      }
+    } finally {
+      clean(tmp);
+    }
   }
 }
 

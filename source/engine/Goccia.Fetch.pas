@@ -37,6 +37,17 @@ procedure SetFetchPolicy(const Caps: TGocciaCapabilities; MaxResponseBytes: Inte
 procedure DefineFetchNatives(N: TValue);
 { whether a request of this engine is in flight }
 function FetchPending: Boolean;
+{ whether a fetch task waits (WHATWG Fetch, queue a fetch task): the response of a request answered without the
+  network, a data: URL's, which the event loop delivers before it waits on any host work }
+function FetchTaskPending: Boolean;
+{ runs the next fetch task; the caller runs the microtasks it queued. False when script failed or the run ended }
+function RunFetchTask: Boolean;
+{ the waiting fetch tasks dropped: a failed run's, or a failed test unit's (what it left must not run in the next) }
+procedure DiscardFetchTasks;
+{ the count of fetch tasks this engine has queued: DiscardFetchTasksFrom(FetchTaskMark) later drops the ones queued
+  since and still waiting }
+function FetchTaskMark: Int64;
+procedure DiscardFetchTasksFrom(Mark: Int64);
 { the id the next request gets: FetchCancelFrom(FetchMark) later cancels every request started since }
 function FetchMark: Integer;
 { the requests started since Mark stop being waited for, as their signals' aborts stop them (fetchCancel): a test
@@ -65,7 +76,8 @@ uses
   SysUtils, Classes, Math, HTTPTypes, HTTPClient, NetworkAddress, NetworkCancellation, ThreadLaunch, Goccia.URL.Parser,
   Goccia.Builtins,
   Goccia.Error.Messages,
-  Goccia.Error.Suggestions, Goccia.VM, Goccia.Typed, Goccia.TypedArrays, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, Goccia.NativeLimits, CriticalSections;
+  Goccia.Error.Suggestions, Goccia.VM, Goccia.Typed, Goccia.TypedArrays, Goccia.ThreadCleanupRegistry, Goccia.EngineFault, Goccia.NativeLimits, CriticalSections, TextEncoding,
+  Goccia.ThreadState;
 
 const
   MAX_FETCH_WORKERS = 16;
@@ -108,6 +120,7 @@ type
     Id: Integer;
     URL, Method: string;
     Headers: THTTPHeaders;
+    Body: TBytes;
     Redirect: THTTPRedirectMode;
     TimeoutMs, MaxBytes: Integer;
     Caps: TGocciaCapabilities;
@@ -120,8 +133,8 @@ type
     ErrorMessage, DeniedScope: string;
     Hops: array of THop;
     NameChecks: Integer;
-    function CheckDestination(const AHost: string; const APort: Integer; const AResolvedAddress: string;
-      out AReason: string): Boolean;
+    function CheckDestination(const AMethod, AHost: string; const APort: Integer; const AResolvedAddress: string;
+      out AReason: string; out AMethodDenied: Boolean): Boolean;
     procedure Execute; override;
     destructor Destroy; override;
     { under Owner.Lock: the script no longer waits, and the request stops }
@@ -198,6 +211,7 @@ type
     { the request, kept for its worker until it starts }
     URL, Method: string;
     Headers: THTTPHeaders;
+    Body: TBytes;
     Redirect: THTTPRedirectMode;
     { the bytes of the entry charged against the memory limit (Charge), until it is removed }
     Bytes: Int64;
@@ -225,6 +239,10 @@ threadvar
   Pendings: array of TPendingFetch;
   NextId: Integer;
   SettleFn, PendingCompletions: TValue;
+  { the prelude's fetch tasks, a JS array of functions (fetchRegister's third argument) }
+  FetchTasks: TValue;
+  { the fetch tasks that left the queue, run or dropped: with the queue's length, the count ever queued }
+  FetchTasksGone: Int64;
   RootedGen: Integer;
   { the entries' storage, charged against the memory limit }
   Charge: THeapExternalCharge;
@@ -261,31 +279,47 @@ end;
 
 { the engine's net rules for one hop: its name before it is looked up (AResolvedAddress empty), or an address it
   resolved to; the reason the audit records }
-function DestinationVerdict(const ACaps: TGocciaCapabilities; const AHost: string; const APort: Integer;
-  const AResolvedAddress: string; out AReason: string): Boolean;
+function DestinationVerdict(const ACaps: TGocciaCapabilities; const AMethod, AHost: string; const APort: Integer;
+  const AResolvedAddress: string; out AReason: string; out AMethodDenied: Boolean): Boolean;
 begin
+  AMethodDenied := False;
   if AResolvedAddress = '' then
   begin
-    Result := ACaps.AllowsNetHost(AHost, APort);
+    Result := ACaps.AllowsNetHost(AHost, APort, AMethod);
     if Result then AReason := 'redirect target is allowed by the net capability'
-    else AReason := 'redirect target is not allowed by the net capability';
+    else
+    begin
+      AMethodDenied := (AMethod <> '') and ACaps.AllowsNetHost(AHost, APort, '');
+      if AMethodDenied then
+        AReason := Format('redirect target does not allow %s under the net capability', [UpperCase(AMethod)])
+      else
+        AReason := 'redirect target is not allowed by the net capability';
+    end;
   end
   else
   begin
-    Result := ACaps.AllowsNetAddress(AHost, APort, AResolvedAddress);
+    Result := ACaps.AllowsNetAddress(AHost, APort, AResolvedAddress, AMethod);
     if Result then AReason := 'resolved to ' + AResolvedAddress + ', which the net capability allows'
-    else AReason := 'resolved to ' + AResolvedAddress +
-      ', a private or denied address the net capability does not allow';
+    else
+    begin
+      AMethodDenied := (AMethod <> '') and ACaps.AllowsNetAddress(AHost, APort, AResolvedAddress, '');
+      if AMethodDenied then
+        AReason := Format('resolved to %s, where the net capability does not allow %s',
+          [AResolvedAddress, UpperCase(AMethod)])
+      else
+        AReason := 'resolved to ' + AResolvedAddress +
+          ', a private or denied address the net capability does not allow';
+    end;
   end;
 end;
 
 { the engine's net rules on every hop: before the name is looked up, and again for the address it resolved to; the
   first hop's name was judged by fetchCheck, so only later hops record a name decision }
-function TFetchWorker.CheckDestination(const AHost: string; const APort: Integer; const AResolvedAddress: string;
-  out AReason: string): Boolean;
+function TFetchWorker.CheckDestination(const AMethod, AHost: string; const APort: Integer;
+  const AResolvedAddress: string; out AReason: string; out AMethodDenied: Boolean): Boolean;
 var N: Integer;
 begin
-  Result := DestinationVerdict(Caps, AHost, APort, AResolvedAddress, AReason);
+  Result := DestinationVerdict(Caps, AMethod, AHost, APort, AResolvedAddress, AReason, AMethodDenied);
   if AResolvedAddress = '' then
   begin
     Inc(NameChecks);
@@ -300,9 +334,9 @@ end;
 
 { one request over the network with the built-in client: the response, or the network error (and the scope the
   host check refused) }
-procedure PerformRequest(const AURL, AMethod: string; const AHeaders: THTTPHeaders; ARedirect: THTTPRedirectMode;
-  ATimeoutMs, AMaxBytes: Integer; AHostCheck: THTTPHostCheck; ACancellation: TNetworkCancellation; out AOk: Boolean;
-  out AResponse: THTTPResponse; out AError, AScope: string);
+procedure PerformRequest(const AURL, AMethod: string; const AHeaders: THTTPHeaders; const ABody: TBytes;
+  ARedirect: THTTPRedirectMode; ATimeoutMs, AMaxBytes: Integer; AHostCheck: THTTPMethodHostCheck;
+  ACancellation: TNetworkCancellation; out AOk: Boolean; out AResponse: THTTPResponse; out AError, AScope: string);
 var Policy: THTTPRequestPolicy;
 begin
   AOk := False;
@@ -311,11 +345,12 @@ begin
   AScope := '';
   Policy := DefaultHTTPPolicy;
   Policy.MaxResponseBytes := AMaxBytes;
-  Policy.HostCheck := AHostCheck;
+  Policy.MethodHostCheck := AHostCheck;
   Policy.RedirectMode := ARedirect;
   Policy.Cancellation := ACancellation;
   try
     if AMethod = 'HEAD' then AResponse := HTTPHead(AURL, AHeaders, nil, ATimeoutMs, Policy)
+    else if AMethod = 'POST' then AResponse := HTTPPost(AURL, AHeaders, ABody, nil, ATimeoutMs, Policy)
     else AResponse := HTTPGet(AURL, AHeaders, nil, ATimeoutMs, Policy);
     AOk := True;
   except
@@ -339,8 +374,8 @@ begin
   { a fault anywhere in the thread's body, its teardown included, stops the process: escaping Execute it would
     end the thread silently in FatalException (ADR 0201) }
   try
-    PerformRequest(URL, Method, Headers, Redirect, TimeoutMs, MaxBytes, CheckDestination, Cancellation, Ok, Response,
-      ErrorMessage, DeniedScope);
+    PerformRequest(URL, Method, Headers, Body, Redirect, TimeoutMs, MaxBytes, CheckDestination, Cancellation, Ok,
+      Response, ErrorMessage, DeniedScope);
     O := Owner;
     EnterCriticalSection(O.Lock);
     try
@@ -455,16 +490,18 @@ end;
   it resolves a name (HTTPHostRefusal), a control character in the request target or a header. AScope is the refused destination when the capability refused
   it (the fetch then rejects with PermissionDenied), as the client's host check reports it; like the worker's first
   name check, it is not audited }
-function RequestRefusal(const AURL: string; const AHeaders: THTTPHeaders; out AScope: string): string;
-var Parsed: THTTPParsedURL; Reason: string;
+function RequestRefusal(const AMethod, AURL: string; const AHeaders: THTTPHeaders; out AScope: string): string;
+var Parsed: THTTPParsedURL; Reason: string; MethodDenied: Boolean;
 begin
   Result := '';
   AScope := '';
   try
     Parsed := ParseHTTPURL(AURL);
-    if not DestinationVerdict(Caps, Parsed.Host, Parsed.Port, '', Reason) then
+    if not DestinationVerdict(Caps, AMethod, Parsed.Host, Parsed.Port, '', Reason, MethodDenied) then
     begin
       AScope := HTTPDestinationScope(Parsed);
+      if MethodDenied and (AMethod <> '') then
+        AScope := UpperCase(AMethod) + ' ' + AScope;
       Exit('fetch destination not allowed: ' + AScope + ' (' + Reason + ')');
     end;
     { the client's own refusals of a host before it resolves it (a scoped IPv6 literal, a non-ASCII name) }
@@ -617,14 +654,14 @@ type
   TNetworkHopCheck = class
   public
     Caps: TGocciaCapabilities;
-    function CheckDestination(const AHost: string; const APort: Integer; const AResolvedAddress: string;
-      out AReason: string): Boolean;
+    function CheckDestination(const AMethod, AHost: string; const APort: Integer; const AResolvedAddress: string;
+      out AReason: string; out AMethodDenied: Boolean): Boolean;
   end;
 
-function TNetworkHopCheck.CheckDestination(const AHost: string; const APort: Integer; const AResolvedAddress: string;
-  out AReason: string): Boolean;
+function TNetworkHopCheck.CheckDestination(const AMethod, AHost: string; const APort: Integer;
+  const AResolvedAddress: string; out AReason: string; out AMethodDenied: Boolean): Boolean;
 begin
-  Result := DestinationVerdict(Caps, AHost, APort, AResolvedAddress, AReason);
+  Result := DestinationVerdict(Caps, AMethod, AHost, APort, AResolvedAddress, AReason, AMethodDenied);
 end;
 
 procedure FetchOverNetwork(const ARequest: TGocciaFetchTransportRequest; const AResponder: IGocciaFetchResponder);
@@ -638,7 +675,7 @@ begin
   Check := TNetworkHopCheck.Create;
   try
     Check.Caps := ARequest.Capabilities;
-    PerformRequest(ARequest.URL, ARequest.Method, ARequest.Headers, ARequest.Redirect, Timeout, MaxBytes,
+    PerformRequest(ARequest.URL, ARequest.Method, ARequest.Headers, ARequest.Body, ARequest.Redirect, Timeout, MaxBytes,
       Check.CheckDestination, nil, Ok, Response, Error, Scope);
   finally
     Check.Free;
@@ -664,12 +701,12 @@ end;
 
 { the host-side hint for a refused destination: the deny that matched, a private address nothing names, or a
   missing host grant }
-function NetDenialSuggestion(const Host: string; Port: Integer): string;
+function NetDenialSuggestion(const Host: string; Port: Integer; const Method: string = ''): string;
 var Scope: string; Address: TNetworkAddress;
 begin
-  case Caps.NetHostVerdict(Host, Port) of
+  case Caps.NetHostVerdict(Host, Port, Method) of
     nhvDenied:
-      if Caps.NetDenyScope(Host, Port, Scope) and (Scope <> '') then
+      if Caps.NetDenyScope(Host, Port, Scope, Method) and (Scope <> '') then
         Result := Format(SSuggestFetchDeniedScope, [Scope, Scope])
       else
         Result := SSuggestFetchDeniedAll;
@@ -683,17 +720,28 @@ begin
   end;
 end;
 
-{ fetchCheck(url): the URL normalized as it is sent, its non-ASCII host in its UTS #46 ToASCII form, then parsed and
-  its host judged by the net capability, before any lookup, so a refused request has no observable side effect. The
-  normalized URL is kept for fetchStart, which takes it rather than normalizing the same URL again (#2466) }
+{ fetchCheck(url[, method]): the URL normalized as it is sent, its non-ASCII host in its UTS #46 ToASCII form, then
+  parsed and its host (and, when given, HTTP method) judged by the net capability, before any lookup or body copy, so
+  a refused request has no observable side effect. The normalized URL is kept for the method check and fetchStart,
+  which take it rather than normalizing the same URL again (#2466) }
 function Fetch_Check(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var URL, Host, Normalized: string; Parsed: THTTPParsedURL; S: TValue;
+var URL, Method, Host, Normalized, Scope: string; Parsed: THTTPParsedURL; S, M: TValue;
 begin
   if not ToStringV(ArgOf(Args, Argc, 1), S) then Exit(False);
   URL := StrToUnicode(StrOf(S));
+  Method := '';
+  M := ArgOf(Args, Argc, 2);
+  if M <> VUndefined then
+  begin
+    if not ToStringV(M, S) then Exit(False);
+    Method := UpperCase(StrToUnicode(StrOf(S)));
+  end;
   Normalized := '';
   try
-    Normalized := NormalizeHTTPRequestURL(URL);
+    if (Method <> '') and (URL = CheckedURL) and (CheckedNormalizedURL <> '') then
+      Normalized := CheckedNormalizedURL
+    else
+      Normalized := NormalizeHTTPRequestURL(URL);
     Parsed := ParseHTTPURL(Normalized, False);
   except
     { a host's IDNA polls the run's limits (CheckNativeWork); a refusal leaves the engine's error pending }
@@ -709,15 +757,20 @@ begin
       Exit(ThrowTypeError('Invalid fetch URL: ' + E.Message));
     end;
   end;
-  if not Caps.AllowsNetHost(Parsed.Host, Parsed.Port) then
+  if not Caps.AllowsNetHost(Parsed.Host, Parsed.Port, Method) then
   begin
-    if not AuditDecision(akNetFetch, False, Parsed.Host, Caps.ExplainNetHostDenial(Parsed.Host, Parsed.Port)) then
+    if not AuditDecision(akNetFetch, False, Parsed.Host,
+       Caps.ExplainNetHostDenial(Parsed.Host, Parsed.Port, Method)) then
       Exit(False);
-    if NewPermissionDenied('net', HTTPDestinationScope(Parsed), NetDenialSuggestion(Parsed.Host, Parsed.Port), S) then
+    Scope := HTTPDestinationScope(Parsed);
+    if (Method <> '') and Caps.AllowsNetHost(Parsed.Host, Parsed.Port, '') then
+      Scope := Method + ' ' + Scope;
+    if NewPermissionDenied('net', Scope, NetDenialSuggestion(Parsed.Host, Parsed.Port, Method), S) then
       Pending := S;
     Exit(False);
   end;
-  if not AuditDecision(akNetFetch, True, Parsed.Host, 'the net capability allows this host') then Exit(False);
+  if Method <> '' then
+    if not AuditDecision(akNetFetch, True, Parsed.Host, 'the net capability allows this host') then Exit(False);
   CheckedURL := URL;
   CheckedNormalizedURL := Normalized;
   Res := VUndefined;
@@ -819,12 +872,13 @@ begin
   Request.Method := P.Method;
   Request.URL := P.URL;
   Request.Headers := P.Headers;
-  Request.Body := nil;
+  Request.Body := P.Body;
   Request.Redirect := P.Redirect;
   Request.MaxResponseBytes := MaxResponseBytes;
   Request.Capabilities := Caps;
   P.Headers := nil;
-  Refusal := RequestRefusal(Request.URL, Request.Headers, Scope);
+  P.Body := nil;
+  Refusal := RequestRefusal(Request.Method, Request.URL, Request.Headers, Scope);
   if Refusal <> '' then
   begin
     X.RefusedByEngine := True;
@@ -889,6 +943,7 @@ begin
   W.URL := P.URL;
   W.Method := P.Method;
   W.Headers := P.Headers;
+  W.Body := P.Body;
   W.Redirect := P.Redirect;
   W.TimeoutMs := Integer(Min(Timeout, High(Integer)));
   W.MaxBytes := MaxResponseBytes;
@@ -897,6 +952,7 @@ begin
   P.Worker := W;
   { the worker has its own copies now }
   P.Headers := nil;
+  P.Body := nil;
   { on a host without threads the request runs now, to its end (ThreadLaunch) }
   LaunchThread(W);
 end;
@@ -933,13 +989,17 @@ begin
   end;
 end;
 
-{ fetchStart(url, method, headers, redirect, signalTimeoutMs): the request's id. It starts on a worker when one of
-  the thread's MAX_FETCH_WORKERS slots is free, and otherwise waits its turn behind the requests made before it.
+{ fetchStart(url, method, headers, redirect, signalTimeoutMs, body): the request's id. It starts on a worker when one
+  of the thread's MAX_FETCH_WORKERS slots is free, and otherwise waits its turn behind the requests made before it.
   headers is an array of [name, value] pairs; redirect 0 follow, 1 error, 2 manual; signalTimeoutMs the time left on
-  the request's AbortSignal.timeout (-1 none). A RangeError when the request's storage would pass the memory limit }
+  the request's AbortSignal.timeout (-1 none); body is a TypedArray (its bytes), a string (sent as UTF-8, an unpaired
+  surrogate as U+FFFD) or null/undefined. The request keeps the one copy of the body made here: fetch() passes a view
+  of the caller's own bytes or the string itself, and runs no script between taking them and this call. A RangeError
+  when the request's storage would pass the memory limit }
 function Fetch_Start(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var URL, Method, Checked: string; S, H, P, E: TValue; I, N, Id: Integer; Len, Bytes, SignalMs: Int64;
-  Src: UnicodeString; Line, Col: Integer; Headers: THTTPHeaders; Redirect: THTTPRedirectMode; Entered: QWord;
+var URL, Method, Checked: string; S, H, P, E, B: TValue; I, N, Id: Integer; Len, Bytes, BodyLen, SignalMs: Int64;
+  Src: UnicodeString; Line, Col: Integer; Headers: THTTPHeaders; Body: TBytes; Redirect: THTTPRedirectMode;
+  Entered: QWord; O: PObj;
 begin
   { the signal's time left was read just before this call: its deadline runs from here, before the audit sink, the
     URL's normalization and the reservation take their time }
@@ -992,7 +1052,15 @@ begin
     end;
   CheckedURL := '';
   CheckedNormalizedURL := '';
-  Bytes := SizeOf(TPendingFetch) + (Int64(Length(URL)) + Length(Method)) * SizeOf(Char);
+  BodyLen := 0;
+  B := ArgOf(Args, Argc, 6);
+  if IsString(B) then BodyLen := UTF8CharsLength(StrChars(StrOf(B)), StrOf(B)^.Len)
+  else if IsObject(B) and (ObjOf(B)^.OKind = okTypedArray) then
+  begin
+    O := ObjOf(B);
+    BodyLen := Int64(TALength(O)) * TAElemSize[TAKind(O)];
+  end;
+  Bytes := SizeOf(TPendingFetch) + (Int64(Length(URL)) + Length(Method)) * SizeOf(Char) + BodyLen;
   for I := 0 to High(Headers) do
     Inc(Bytes, (Int64(Length(Headers[I].Name)) + Length(Headers[I].Value)) * SizeOf(Char) + SizeOf(THTTPHeader));
   if CallSiteNow(Src, Line, Col) then Inc(Bytes, Int64(Length(Src)) * SizeOf(WideChar))
@@ -1002,8 +1070,29 @@ begin
     Line := 0;
     Col := 0;
   end;
-  { collects when the entry does not fit yet; nothing below reads Args }
+  { collects when the entry does not fit yet; re-read Args[6] from the rooted stack afterward }
   if not Charge.TryGrow(Bytes) then Exit(ThrowMemoryLimit);
+  Body := nil;
+  if BodyLen > 0 then
+  begin
+    B := ArgOf(Args, Argc, 6);
+    if IsString(B) then
+    begin
+      { a string does not change: the length counted before the collection still holds }
+      SetLength(Body, BodyLen);
+      WriteUTF8Chars(StrChars(StrOf(B)), StrOf(B)^.Len, @Body[0]);
+    end
+    else if IsObject(B) and (ObjOf(B)^.OKind = okTypedArray) then
+    begin
+      O := ObjOf(B);
+      BodyLen := Int64(TALength(O)) * TAElemSize[TAKind(O)];
+      if BodyLen > 0 then
+      begin
+        SetLength(Body, BodyLen);
+        Move(TAData(O)^, Body[0], BodyLen);
+      end;
+    end;
+  end;
   if Owner = nil then Owner := TFetchOwner.Create;
   Id := NextId;
   Inc(NextId);
@@ -1015,11 +1104,16 @@ begin
   Pendings[N].URL := URL;
   Pendings[N].Method := Method;
   Pendings[N].Headers := Headers;
+  Pendings[N].Body := Body;
   Pendings[N].Redirect := Redirect;
   Pendings[N].Bytes := Bytes;
   { the signal's deadline runs from the call, whether the request starts now or waits its turn. A tick past the
-    signal's own: when the pump sees it pass, the signal has timed out too, so observing it aborts the request }
-  if SignalMs >= 0 then Pendings[N].Deadline := Entered + QWord(SignalMs) + 1 else Pendings[N].Deadline := 0;
+    signal's own: when the pump sees it pass, the signal has timed out too, so observing it aborts the request. A
+    signal whose deadline had passed at the call (AbortSignal.timeout(0)) has its deadline now: the request does not
+    start, and the pump aborts it when the script yields, before any answer could come (ADR 0258) }
+  if SignalMs > 0 then Pendings[N].Deadline := Entered + QWord(SignalMs) + 1
+  else if SignalMs = 0 then Pendings[N].Deadline := Entered
+  else Pendings[N].Deadline := 0;
   Pendings[N].SignalDeadline := Pendings[N].Deadline;
   Pendings[N].Site := Src;
   Pendings[N].Line := Line;
@@ -1153,15 +1247,43 @@ procedure DiscardFetches;
 begin
   FetchCancelFrom(0);
   if SameEngine(RootedGen) and IsObject(PendingCompletions) then DiscardMapEntries(PendingCompletions);
+  DiscardFetchTasks;
 end;
 
-{ fetchRegister(settle): the prelude's settle function, called as settle(id, kind, ...): kind 0 a response
-  (status, statusText, [[name, value]...], body ArrayBuffer or null, url, redirected); 1 a rejection (the
-  error); 2 a signal deadline passed (the signals are observed); 3 nothing (a call the run's interrupt ends) }
+procedure DiscardFetchTasks;
+begin
+  DiscardFetchTasksFrom(FetchTasksGone);
+end;
+
+function FetchTaskMark: Int64;
+begin
+  Result := FetchTasksGone;
+  if IsObject(FetchTasks) then Inc(Result, ArrayLen(ObjOf(FetchTasks)));
+end;
+
+procedure DiscardFetchTasksFrom(Mark: Int64);
+var Keep: Int64; Len: Integer;
+begin
+  if not SameEngine(RootedGen) or not IsObject(FetchTasks) then Exit;
+  Len := ArrayLen(ObjOf(FetchTasks));
+  { the tasks queued before Mark that still wait are the queue's first ones }
+  Keep := Mark - FetchTasksGone;
+  if Keep < 0 then Keep := 0;
+  if Keep >= Len then Exit;
+  Inc(FetchTasksGone, Len - Keep);
+  { Keep is below Len, an Integer }
+  ArraySetLength(ObjOf(FetchTasks), Integer(Keep));
+end;
+
+{ fetchRegister(settle, pending, tasks): the prelude's settle function, called as settle(id, kind, ...): kind 0 a
+  response (status, statusText, [[name, value]...], body ArrayBuffer or null, url, redirected); 1 a rejection (the
+  error); 2 a signal deadline passed (the signals are observed); 3 nothing (a call the run's interrupt ends). tasks:
+  the fetch tasks waiting, an array of functions RunFetchTask takes from the front }
 function Fetch_Register(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
   SettleFn := ArgOf(Args, Argc, 1);
   PendingCompletions := ArgOf(Args, Argc, 2);
+  FetchTasks := ArgOf(Args, Argc, 3);
   Res := VUndefined;
   Result := True;
 end;
@@ -1172,15 +1294,18 @@ begin
   begin
     AddRoot(@SettleFn);
     AddRoot(@PendingCompletions);
+    AddRoot(@FetchTasks);
   end;
   SettleFn := VUndefined;
   PendingCompletions := VUndefined;
+  FetchTasks := VUndefined;
+  FetchTasksGone := 0;
   if MaxResponseBytes <= 0 then MaxResponseBytes := DEFAULT_MAX_RESPONSE_BODY_BYTES;
   PushRoot(N);
   DefineNative(RootAt(TempTop - 1), 'fetchCheck', Fetch_Check, 1);
   DefineNative(RootAt(TempTop - 1), 'fetchStart', Fetch_Start, 5);
   DefineNative(RootAt(TempTop - 1), 'fetchCancel', Fetch_Cancel, 1);
-  DefineNative(RootAt(TempTop - 1), 'fetchRegister', Fetch_Register, 2);
+  DefineNative(RootAt(TempTop - 1), 'fetchRegister', Fetch_Register, 3);
   PopRoots(1);
 end;
 
@@ -1192,6 +1317,11 @@ begin
   for I := 0 to High(Pendings) do
     if not Pendings[I].Cancelled then Exit(True);
   Result := False;
+end;
+
+function FetchTaskPending: Boolean;
+begin
+  Result := IsObject(FetchTasks) and (ArrayLen(ObjOf(FetchTasks)) > 0);
 end;
 
 { calls the settle function with A, passed from root slots, which a collection inside the call updates (A's values
@@ -1206,25 +1336,46 @@ begin
   PopRoots(TempTop - Base);
 end;
 
+function RunFetchTask: Boolean;
+var E: PValueArray; T, R: TValue;
+begin
+  Result := True;
+  if not FetchTaskPending then Exit;
+  { taken off the queue before any script runs, so the count of the tasks gone holds whatever ends the call (a
+    test's deadline: DiscardFetchTasksFrom) }
+  E := ObjOf(FetchTasks)^.Elements;
+  T := E^.Data[0];
+  Move(E^.Data[1], E^.Data[0], (E^.Len - 1) * SizeOf(TValue));
+  ArraySetLength(ObjOf(FetchTasks), E^.Len - 1);
+  Inc(FetchTasksGone);
+  if not IsCallable(T) then Exit;
+  PushRoot(T);
+  Result := CallValue(RootAt(TempTop - 1), VUndefined, nil, 0, R);
+  PopRoots(1);
+end;
+
 { the host of a denied scope (HTTPDestinationScope): without its port, an IPv6 literal without its brackets }
 function ScopeHost(const AScope: string): string;
-var I: Integer;
+var S: string; I: Integer;
 begin
-  if (AScope <> '') and (AScope[1] = '[') then
+  S := AScope;
+  I := Pos(' ', S);
+  if I > 0 then S := TrimLeft(Copy(S, I + 1, MaxInt));
+  if (S <> '') and (S[1] = '[') then
   begin
-    I := Pos(']', AScope);
-    if I > 0 then Exit(Copy(AScope, 2, I - 2));
-    Exit(AScope);
+    I := Pos(']', S);
+    if I > 0 then Exit(Copy(S, 2, I - 2));
+    Exit(S);
   end;
-  I := Pos(':', AScope);
-  if I > 0 then Result := Copy(AScope, 1, I - 1) else Result := AScope;
+  I := Pos(':', S);
+  if I > 0 then Result := Copy(S, 1, I - 1) else Result := S;
 end;
 
 { a finished request's answer for the script (a worker's or the transport's), with the hop decisions it made audited
   at its fetch() call }
 function SettleAnswer(AOk: Boolean; const AResponse: THTTPResponse; const AError, AScope: string;
   const AHops: array of THop; const P: TPendingFetch): Boolean;
-var I, Base: Integer; B: PObj; HasBody: Boolean; Len: Int64; E, Pair: TValue; URL: string;
+var I, Base: Integer; B: PObj; HasBody: Boolean; Len, Need: Int64; E, Pair: TValue; URL: string;
 begin
   for I := 0 to High(AHops) do
   begin
@@ -1251,7 +1402,19 @@ begin
     { a HEAD response, and a 204, 205 or 304, has no body; the body's bytes count against the memory limit }
     HasBody := (P.Method <> 'HEAD') and not IsNullBodyStatus(AResponse.StatusCode);
     Len := Length(AResponse.Body);
-    if HasBody and not HeapReserve(Len) then
+    URL := AResponse.FinalURL;
+    if URL = '' then URL := P.URL;
+    Need := 0;
+    if HasBody then
+    begin
+      RootShapeFor(RealmArrayBufferProto);
+      Need := BufferBytes(Len) + ValueArrayBytes(Length(AResponse.Headers)) + ObjectCellBytes +
+        StringBytes(Length(AResponse.StatusText)) + StringBytes(Length(URL));
+      for I := 0 to High(AResponse.Headers) do
+        Inc(Need, ValueArrayBytes(2) + ObjectCellBytes +
+          StringBytes(Length(AResponse.Headers[I].Name)) + StringBytes(Length(AResponse.Headers[I].Value)));
+    end;
+    if HasBody and not HeapReserve(Need, Len) then
     begin
       { a refusal the script gets, as the promise's rejection: it counts toward the run's end (ADR 0210) }
       NoteReserveRefusal;
@@ -1285,8 +1448,6 @@ begin
     end
     else
       PushRoot(VNull);
-    URL := AResponse.FinalURL;
-    if URL = '' then URL := P.URL;
     { every value rooted before the next allocation: a collection inside StrFromUnicode moves what it reaches, so
       the arguments are read from the root slots only after the last of them is made }
     PushRoot(StrFromUnicode(AResponse.StatusText));
@@ -1499,6 +1660,7 @@ var I: Integer; W: TFetchWorker; Listed: TList;
 begin
   SettleFn := VUndefined;
   PendingCompletions := VUndefined;
+  FetchTasks := VUndefined;
   { the transport goes with its engine: a pooled thread's next engine installs its own }
   Transport := nil;
   { so does a URL fetchCheck kept for a fetch() that never started }
@@ -1555,5 +1717,6 @@ begin
 end;
 
 initialization
+  {$I Goccia.Fetch.ThreadState.inc}
   RegisterThreadvarCleanup(@GocciaFetchThreadvarCleanup);
 end.

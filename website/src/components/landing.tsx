@@ -62,6 +62,7 @@ import {
   VITEST_COMPATIBILITY_ANSWER,
   VITEST_COMPATIBILITY_QUESTION,
 } from "@/lib/positioning";
+import { scriptDurationMs, type TimingJson } from "@/lib/runner-protocol";
 import {
   type Test262ModeBreakdown,
   test262ModeRates,
@@ -156,7 +157,7 @@ function HeroRunnableCard({ code }: { code: string }) {
           column?: number | null;
           fileName?: string | null;
         } | null;
-        timing?: { total_ms: number };
+        timing?: TimingJson | null;
         memory?: MemoryJson | null;
         exitCode?: number | null;
       };
@@ -174,11 +175,11 @@ function HeroRunnableCard({ code }: { code: string }) {
           });
         }
       }
-      const totalMs = data.timing?.total_ms;
+      const runMs = scriptDurationMs(data.timing);
       lines.push({
         kind: "meta",
         text: `— exit ${data.exitCode ?? "?"}${
-          totalMs !== undefined ? ` · ${totalMs.toFixed(2)}ms` : ""
+          runMs !== undefined ? ` · ${runMs.toFixed(2)}ms` : ""
         }${formatMemorySegments(data.memory)}${cached ? " · (cached)" : ""}`,
       });
       // Pad to 5 lines so the hero console keeps a fixed height.
@@ -1068,7 +1069,7 @@ export function Landing({
               <VStack gap={2}>
                 <Heading level={4}>Tested on every change</Heading>
                 <Text as="p" type="supporting" display="block">
-                  17,000+ JavaScript tests run on every pull request on Linux
+                  35,000+ JavaScript tests run on every pull request on Linux
                   x64 and on six targets on main. Differential suites are
                   checked against Bun and Vitest.
                 </Text>

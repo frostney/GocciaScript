@@ -689,7 +689,7 @@ begin
   if FSandboxActive or FSandboxRequestedByArguments or ConfigRequestsSandbox then
     WriteLn(ErrOutput, 'Error: ', AException.Message)
   else if IsJsonOutput then
-    WriteLn(BuildCLIScriptErrorJSON('', '', '', '', ExceptionToCLIJSONErrorInfo(AException),
+    WriteUTF8Line(Output, BuildCLIScriptErrorJSON('', '', '', '', ExceptionToCLIJSONErrorInfo(AException),
       Default(TCLIJSONTiming), DefaultCLIJSONMemoryStats, 1, 1, IsCompactJsonOutput))
   else
     inherited HandleError(AException);
@@ -719,61 +719,6 @@ end;
 function TGocciaRunnerApp.IsCompactJsonOutput: Boolean;
 begin
   Result := (not FSandboxActive) and FOutputPath.Present and (FOutputPath.Value = 'compact-json');
-end;
-
-{ The run's error as the JSON report's error object, as GocciaRunner's ExceptionToCLIJSONErrorInfo makes it }
-function ErrorInfoOf(const AFileName: string;
-  const AResult: TGocciaRunResult; const AEngine: TGocciaEngine): TCLIJSONErrorInfo;
-begin
-  Result := DefaultCLIJSONErrorInfo;
-  { under --hide-paths the file is named as a diagnostic names it (Goccia.DiagnosticPaths), on every way out }
-  Result.FileName := HiddenDiagnosticPath(AFileName, UTF8Encode(AEngine.DiagnosticPathRoot));
-  case AResult.Aborted of
-    gaTimeout:
-      begin
-        Result.ErrorType := 'TimeoutError';
-        Result.Message := Format('file timed out after %dms', [AEngine.TimeoutMs]);
-        Exit;
-      end;
-    gaInstructionLimit:
-      begin
-        Result.ErrorType := 'InstructionLimitError';
-        Result.Message := Format('Execution exceeded instruction limit of %d',
-          [AEngine.MaxInstructions]);
-        Exit;
-      end;
-    gaMemoryLimit:
-      begin
-        { GocciaRunner's name for the refusal no script can catch (TGocciaMemoryLimitError) }
-        Result.ErrorType := 'MemoryLimitError';
-        Result.Message := ToWellFormedUTF16(AResult.ErrorText);
-        Exit;
-      end;
-    gaHostAbort:
-      begin
-        { the only host abort: the audit log could not be written (GocciaRunner's delivery error) }
-        Result.ErrorType := 'EGocciaCapabilityAuditDeliveryError';
-        Result.Message := ToWellFormedUTF16(AResult.ErrorText);
-        Exit;
-      end;
-  end;
-  if not AResult.ErrorIsError then
-  begin
-    { the old VM's text for a thrown value that is not an error (EGocciaBytecodeThrow) }
-    Result.ErrorType := 'Error';
-    Result.Message := 'Goccia VM throw';
-    Exit;
-  end;
-  Result.ErrorType := ToWellFormedUTF16(AResult.ErrorName);
-  if Result.ErrorType = '' then
-    Result.ErrorType := 'Error';
-  Result.Message := ToWellFormedUTF16(AResult.ErrorText);
-  if AResult.ErrorFile <> '' then
-    Result.FileName := UTF8Encode(AResult.ErrorFile);
-  { under --hide-paths the file is named as a diagnostic names it (Goccia.DiagnosticPaths) }
-  Result.FileName := HiddenDiagnosticPath(Result.FileName, UTF8Encode(AEngine.DiagnosticPathRoot));
-  Result.Line := AResult.ErrorLine;
-  Result.Column := AResult.ErrorColumn;
 end;
 
 procedure AddTiming(var ATotal: TCLIJSONTiming; const ATiming: TCLIJSONTiming);
@@ -815,11 +760,11 @@ begin
     { the file's memory at the top level only }
     with FReports[0] do
       if Ok then
-        WriteLn(BuildCLIReportJSON(True, OutputText, StdoutText, StderrText, 'null', Timing, Memory,
+        WriteUTF8Line(Output, BuildCLIReportJSON(True, OutputText, StdoutText, StderrText, 'null', Timing, Memory,
           FWorkers, FWorkers, BuildCLIScriptFileSuccessJSON(FileName, ResultJSON, OutputText, StdoutText,
           StderrText, Timing, DefaultCLIJSONMemoryStats, IsCompactJsonOutput), '', IsCompactJsonOutput))
       else
-        WriteLn(BuildCLIReportJSON(False, OutputText, StdoutText, StderrText,
+        WriteUTF8Line(Output, BuildCLIReportJSON(False, OutputText, StdoutText, StderrText,
           BuildCLIErrorObjectJSON(ErrorInfo), Timing, Memory, FWorkers, FWorkers,
           BuildCLIScriptFileErrorJSON(FileName, OutputText, StdoutText, StderrText, ErrorInfo, Timing,
           DefaultCLIJSONMemoryStats, IsCompactJsonOutput), '', IsCompactJsonOutput));
@@ -861,7 +806,7 @@ begin
       FilesJSON := FilesJSON + ',';
     FilesJSON := FilesJSON + FileJSON;
   end;
-  WriteLn(BuildCLIReportJSON(Ok, OutputText, StdoutText, StderrText,
+  WriteUTF8Line(Output, BuildCLIReportJSON(Ok, OutputText, StdoutText, StderrText,
     ErrorJSON, Timing, AggregateMemoryStats(FReports, FWorkers > 1, FHeapStart, GetHeapStatus, FWorkers),
     FWorkers, FWorkers, FilesJSON, '',
     IsCompactJsonOutput));
@@ -1064,7 +1009,6 @@ begin
       AliasBaseDirectory := ExtractFilePath(RootConfigPath);
     ConfigureModuleResolver(Resolver, AFileName, EngineOptions.ImportMap.ValueOr(''),
       EngineOptions.Aliases.Values, AliasBaseDirectory);
-    HeapStart := GetHeapStatus;
     { --coverage: this thread's tracker, the file registered in the run's }
     if Assigned(FCoverageMain) then
     begin
@@ -1080,6 +1024,7 @@ begin
     Engine := TGocciaEngine.Create;
     try
       MemoryStart := Engine.Memory;
+      HeapStart := GetHeapStatus;
       Engine.Capabilities := Capabilities;
       Engine.ProjectRoot := DiscoverProjectRoot(AFileName);
       Engine.ConfigJson := HostConfigJson(EngineOptions, FileConfig);
@@ -1749,24 +1694,28 @@ begin
 end;
 
 { The sandbox path to run. A host entry inside a copied input runs from there; any other host entry is copied,
-  without write-back, to /<basename>. }
+  without write-back, to /<basename>. The entry is the command line's text, which the RTL spelled in the process
+  code page; copy-in reads a host name as its UTF-8 bytes under every locale, so it takes the entry the same way. }
 function TGocciaRunnerApp.ResolveSandboxEntry(const AHost: TGocciaSandboxHost;
   const ARequest: TGocciaSandboxModeRequest): string;
 var
-  Target: string;
+  EntryHost, Target: string;
 begin
   if ARequest.EntrySandbox <> '' then
     Exit(AHost.Context.Fs.Normalize(ARequest.EntrySandbox));
-  if AHost.Inputs.SandboxPathOfHostFile(ARequest.EntryHost, Result) then
+  if not HostPathFromCodePageText(ARequest.EntryHost, EntryHost) then
+    raise Exception.CreateFmt('the entry %s is not UTF-8, which sandbox mode reads a host name as under every ' +
+      'locale', [ARequest.EntryHost]);
+  if AHost.Inputs.SandboxPathOfHostFile(EntryHost, Result) then
     Exit;
-  Target := DefaultSandboxPathFor(ARequest.EntryHost, ARequest.EntryHost, 'the entry');
+  Target := DefaultSandboxPathFor(EntryHost, EntryHost, 'the entry');
   if AHost.Context.Fs.Exists(Target) then
     raise TCLIUsageError.CreateFmt(
       'the entry %s would be copied to %s, which a copied input already ' +
       'fills; name the entry with --entry=%s, or give that input an ' +
-      'explicit =<sandbox> path', [ExtractFileName(ARequest.EntryHost),
+      'explicit =<sandbox> path', [ExtractFileName(EntryHost),
       Target, Target]);
-  Result := AHost.CopyIn(ARequest.EntryHost, Target, False);
+  Result := AHost.CopyIn(EntryHost, Target, False);
 end;
 
 procedure TGocciaRunnerApp.WriteSandboxDiff(const AHost: TGocciaSandboxHost;
@@ -1781,7 +1730,11 @@ begin
   DiffText := AHost.DiffText(ARequest.DiffFormat = sdfUnified);
   if ARequest.DiffFile = '' then
   begin
-    Write(DiffText);
+    { the JSON diff is for a program to read, so UTF-8 under every locale; the unified diff is console text }
+    if ARequest.DiffFormat = sdfJson then
+      WriteUTF8(Output, DiffText)
+    else
+      Write(DiffText);
     Exit;
   end;
   if not TryEncodeUTF8(DiffText, Bytes, ErrorOffset) then
@@ -1989,7 +1942,7 @@ begin
     Host.MaxInstructions := EngineOptions.MaxInstructions.ValueOr(0);
     Host.InspectDepth := InspectDepthOf(EngineOptions);
     Host.ImportMapPath := EngineOptions.ImportMap.ValueOr('');
-    Host.Aliases.Assign(EngineOptions.Aliases.Values);
+    AddSandboxAliases(EngineOptions.Aliases, Host.Aliases);
     { filtered to net by HonoredCapabilities }
     Host.RootCapabilities := ResolveEngineCapabilities('');
     Host.Deterministic := SandboxDeterministic;

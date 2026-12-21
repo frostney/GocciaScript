@@ -1,5 +1,7 @@
 # Tooling
 
+<!-- doc-length-limit: 850 -->
+
 *Auto-formatting, editor configuration, and platform-specific pitfalls for FreePascal development.*
 
 ## Executive Summary
@@ -345,30 +347,61 @@ loop over source text. Likewise, append a scanned character to a string or
 builder directly, or copy a range of the source, instead of building a
 one-character string per character.
 
-### AnsiString RTL Calls on Windows
+### AnsiString RTL Calls and the Process Code Page
 
-GocciaScript strings are UTF-16, but FPC 3.2's RTL is not Unicode: `TFileStream`
-and `FindFirst` take and return AnsiString file names, `TStringList` holds
-AnsiStrings, and `WriteLn` converts text to the output's code page. Each of
-these converts through the system code page. That is the locale's code page on
-Linux and macOS, usually UTF-8, and the ANSI code page (1252 on most systems)
-on Windows, where a character outside it comes back as `?`. On Windows the
-`ProcessEncoding` unit makes UTF-8 the code page of those conversions and of
-the names the RTL returns, and, in a console application, of `Output`,
-`StdOut`, `ErrOutput` and `StdErr`, so output redirected to a file or a pipe
-is UTF-8 bytes; a GUI application's standard files keep the RTL's settings. When one of those
-handles is a console, the `ConsoleOutput` unit replaces the text file's write
-function: each flush converts the UTF-8 in the buffer to UTF-16 and writes it
-with `WriteConsoleW`, so every `Write` and `WriteLn` to the console shows
-characters outside the console's code page, and the code page itself is never
-changed. The RTL opens the standard text files again for each new thread, so
-this covers the main thread, which writes the output the thread pool's workers
-capture. A unit that converts strings through the RTL before `FileUtils` or
-`ConsoleOutput` is initialized lists it in its uses. Because the setting is
-process-wide, it also applies to an application that embeds the engine. On
-Linux and macOS the unit installs `cwstring`, which converts through iconv, and
-in front of it a direct conversion for ASCII text to and from UTF-8 or
-US-ASCII, which produces the same bytes without an iconv call.
+GocciaScript strings are UTF-16, but FPC 3.2's RTL is not Unicode: `Format`,
+`Exception.Message` and `TStringList` items are AnsiStrings, `TFileStream` and
+`FindFirst` take and return AnsiString file names, and `WriteLn` converts text
+to the output's code page. The `ProcessEncoding` unit sets their code pages for
+the whole process, an embedding application's included ([ADR
+0280](../adr/0280-process-text-is-utf-8-in-every-locale.md)).
+
+Text is UTF-8 on every platform: the system code page, which `Format`, exception
+messages and `TStringList` convert through, is UTF-8 whatever the locale, so a
+message keeps every character of the text it quotes; only a lone surrogate,
+which UTF-8 cannot hold, becomes U+FFFD. On Windows the unit also makes UTF-8
+the code page of file names and, in a console application, of `Output`,
+`StdOut`, `ErrOutput` and `StdErr`, so output redirected to a file or a pipe is
+UTF-8 bytes. When one of those handles is a console, the `ConsoleOutput` unit
+replaces the text file's write function: each flush converts the UTF-8 in the
+buffer to UTF-16 and writes it with `WriteConsoleW`, so every `Write` and
+`WriteLn` to the console shows characters outside the console's code page
+without changing it. The RTL opens the standard text files again for each new
+thread, so this covers the main thread, which writes what the workers capture. A
+unit that converts strings through the RTL before `FileUtils` or `ConsoleOutput`
+is initialized lists it in its uses.
+
+On Linux and macOS the unit installs a string manager of its own. File names and
+the standard text files use the locale's code page, taken from the first of
+`LC_ALL`, `LC_CTYPE` and `LANG` that is set and not empty: ASCII for `C`,
+`POSIX` or an ASCII codeset, ISO-8859-1 or ISO-8859-15 for a codeset that names
+one, and UTF-8 for everything else, which covers no variable set, a codeset the
+unit does not know and a locale name without a codeset (`en_US`). The command
+line, the environment and `TMPDIR` are bytes in that code page too, which the
+RTL's `ParamStr`, `GetEnvironmentVariable` and `GetTempDir` would read as UTF-8:
+read them with `CLI.Parser`, `LocaleParamStr`, `LocaleEnvironmentVariable` and
+`HostTempDirectory`, and start a child process through `TChildProcess`, which
+gives it the locale's bytes. Under UTF-8, malformed bytes and a lone surrogate
+become U+FFFD. A single-byte code page loses text in both directions. Written
+out, a character it lacks becomes `?` and a lone surrogate is dropped. Read in
+under ASCII, a byte above 0x7F becomes U+FFFD, so under `LC_ALL=C` a file name
+or an argument with a non-ASCII character does not arrive as written; ISO-8859-1
+and ISO-8859-15 read every byte. `source/shared/ProcessEncoding.pas` has the
+mechanism: no `cwstring` and no `setlocale`, iconv only for a code page that
+code sets explicitly, and ASCII case mapping. On WASI every code page is UTF-8,
+whatever the locale variables say.
+
+A report written for another program to read is UTF-8 whatever the locale ([JSON
+Output](../json-output.md)), so it must not go through `WriteLn` to standard
+output, which on Linux and macOS converts it to the locale's code page, nor
+through `TStringList` or `Format`, which make a lone surrogate U+FFFD. Build
+such a report as a `string`, in a `TStringBuffer` or a `TList<string>`, write it
+to standard output with `WriteUTF8` or `WriteUTF8Line` from
+`source/shared/ConsoleStreams.pas`, and to a file with `WriteHostOutputText`
+from `source/shared/HostOutputFiles.pas`. `scripts/test-cli-output-encoding.ts`
+(`verifyReportEncoding`) reads the reports its comment lists under `LC_ALL=C`
+and an ISO-8859-1 locale, and checks that console text stays in the locale's
+code page.
 
 ### Starting a Child Process on Unix
 
@@ -408,14 +441,30 @@ moment, but no longer for the child's lifetime. Windows needs nothing:
 `TProcess` makes only the child's ends of its pipes inheritable there, and the
 RTL opens files non-inheritable.
 
+### Windows Paths of 260 Characters and More
+
+Windows holds a program's file calls to 260 characters (`MAX_PATH`, the
+terminating NUL included) unless the program declares itself long-path aware
+and the system enables long paths (the `LongPathsEnabled` policy) (#2904).
+`source/shared/WindowsManifest.res` is the application manifest that declares
+it; every program that links `source/shared/FileUtils.pas` embeds it on Windows
+(every shipped program does). `scripts/generate-windows-manifest.js` writes it,
+with no other tool; `node scripts/generate-windows-manifest.js --check` fails
+when the committed file differs from what it would write, and CI's
+`test-structure` job runs that check. A unit FPC reuses from its `.ppu` looks
+for its resource in its unit directory, so `build.pas` copies
+`source/shared/*.res` there for every program and test, and
+`source/generated/*.res` for the engine programs, again whenever the bytes
+differ.
+
 ## Fuzzing and Memory Safety
 
 `GocciaFuzzHarness` runs a single input twice, each time on an engine of its
-own: once under tight instruction, timeout, memory and frame bounds, which
-keep the JIT off and so exercise the parser, the compiler and the interpreter,
+own: once in the interpreter under tight instruction, timeout, memory and
+frame bounds, which exercises the parser, the compiler and the interpreter,
 and once without the engine's limits, so the baseline JIT and the optimizing
 tier compile what gets hot (Linux x86-64 only; a watchdog thread ends that run
-with exit `0` at the deadline, since compiled code does not poll it). It exists
+with exit `0` at the deadline, since it arms no engine timeout). It exists
 because the engine is a from-scratch, manually memory-managed implementation
 whose hosts, sandbox mode among them, run untrusted input — see
 [VISION.md](../../VISION.md).
@@ -608,8 +657,8 @@ JavaScript suite under two tools that answer different questions:
 
 `GOCCIA_VARIANT` gives the build a unit-output directory of its own
 (`build/compiled/targets/testrunner-dev-heaptrc`, or `testrunner-heaptrc` with `--prod`), since FPC does not
-recompile a unit for new options, and `GOCCIA_FPC_FLAGS` comes after
-`build.pas`'s own options, so its flags win. It applies to the engine programs (every application under
+recompile a unit for new options (an engine program's variant has its own prelude snapshot too, so it can build beside
+the plain build), and `GOCCIA_FPC_FLAGS` comes after `build.pas`'s own options, so its flags win. It applies to the engine programs (every application under
 `source/app`) and to `tomlcompliancerunner` and `yamlcompliancerunner`; CI's fault build uses it with `-dGOCCIA_FAULT_INJECTION`
 ([Testing](../testing.md#cli-behavior-tests-ci-integration)). `HEAPTRC=log=FILE` matters: FPC
 3.3.1's heaptrc leaves its report unflushed when stderr is a regular file, so
@@ -647,19 +696,21 @@ freed cell reads memory those pages still own, and a missing root is a
 
 ### GC stress
 
-A missing GC root is a `TValue` that only a Pascal local holds across an
-allocation. The engine's collector moves young cells, so the local then points at a
-moved or freed cell, but only if a collection falls inside that window, and
-with the default 32 MiB nursery it usually does not. The engine has no separate stress
-build: its binaries make the window certain at run time.
+A missing GC root is a `TValue` that only a Pascal local holds across an allocation. The engine's collector moves
+young cells, so the local then points at a moved or freed cell, but only if a collection falls inside that window, and
+with the default 32 MiB nursery it usually does not. The engine has no separate stress build: its binaries make the window
+certain at run time, except for an object a normal run still has young when the window opens, which `GCStressAt` covers
+([GC Stress and Verification](../garbage-collector.md#gc-stress-and-verification)).
 
 | Switch | Effect |
 |---|---|
 | `--gc-stress` (`goccia` command line) | Every allocation runs a minor collection, and every eighth minor collection a major one (`GCStress` in `Goccia.Core`). The JIT's and the optimizing tier's inline allocations take the helper path, which allocates through the collector. |
+| `GCStressAt` (`Goccia.Core`, set with `GCStress` by an engine test) | A single minor collection, at the Nth nursery allocation from then on, after which `GCStress` goes off, so that a sweep over N meets an object that is still young wherever the window falls; see [GC Stress and Verification](../garbage-collector.md#gc-stress-and-verification) and `scripts/engine/new-field-init-collection-test.pas`. |
 | `--gc-verify` (`goccia` command line) | After each collection, `VerifyHeap` checks that no live old cell points into the nursery or at a freed cell, and the VM checks that a nursery pointer it is about to use (a closure's upvalues, a captured register) still leads to the start of a live cell (`NurseryCellOK`). A minor collection fills the emptied nursery with `$DB`, so a pointer a collection did not update meets a header no cell has. A failure prints the cell and field, then the `Engine fault:` diagnostic, and exits 70. |
-| `GOCCIA_NURSERY_KB=<n>` (environment) | Sizes the nursery in KB, so collections run every few kilobytes. `goccia` reads it for its own engine and, with `--test`, for a test file's engine (`EngineNurseryBytes` in `Goccia.Engine`); the test262 host reads it with `GOCCIA_GC_VERIFY` (`Goccia.Test262`). |
+| `GOCCIA_NURSERY_KB=<n>` (environment) | Sizes the nursery in KB, so collections run every few kilobytes (`GOCCIA_NURSERY_MB` in MB). `Goccia.Engine` reads it at start-up into `EngineNurseryBytes`, so every host's engines take it: `goccia` with or without `--test`, the applications (GocciaTestRunner included) and the test262 host, which reads `GOCCIA_GC_VERIFY` with it (`Goccia.Test262`). A mistyped value is ignored silently; see [GC Stress and Verification](../garbage-collector.md#gc-stress-and-verification). |
 | `GOCCIA_ROOTCHECK=1` (environment, `goccia`) | Each native call must leave the temporary root stack as it found it; an imbalance prints the native, then the `Engine fault:` diagnostic, and exits 70. |
 | `GOCCIA_HOST=1` (environment, `goccia`) | Installs the hidden `GocciaHost` object, whose `gc()` collects at once. |
+| `GOCCIA_LAZY_SETUP=0` (environment) | Sets up Temporal and Intl with the engine instead of on their first use, the host modules with the host instead of on their first import, and the web platform's globals with the host instead of on their first use (`Goccia.LazySetup`, [ADR 0266](../adr/0266-temporal-and-intl-are-set-up-on-their-first-use.md), [ADR 0267](../adr/0267-host-modules-are-set-up-on-their-first-import.md), [ADR 0269](../adr/0269-the-web-platform-is-set-up-on-its-first-use.md)): the engine as it was in what a script sees and in instruction counts, which `scripts/engine/lazy-setup-test.pas` compares against, though not in memory ([Embedding — Memory Limit](../embedding.md#memory-limit)) nor in the few instructions ADR 0267 and ADR 0269 move in the host modules and the web platform, which they move in both modes. |
 
 ```bash
 ./build.pas engine
@@ -689,11 +740,11 @@ not fail the rest of the run. A
 `TIMEOUT` is not a failure: verifying a large heap at every collection is slow,
 which is why the tests that build large heaps read `Goccia.build.gcStress` (below). Run it
 for any change near allocation or rooting, as part of the
-[engine gate](../engine/README.md#gate); CI does not run the whole sweep. On every pull request the Engine
-workflow runs one stressed check on i386-win32, `realm-setup-moves.js` with a 16 KB nursery and `--gc-verify`,
-since the scheduled GC-stress workflow below runs on Linux x86-64 only: i386 reads a call's arguments in another
-order than x86-64, so a root read as an argument before an allocating one goes stale only there
-([#2311](https://github.com/frostney/GocciaScript/issues/2311)).
+[engine gate](../engine/README.md#gate); CI does not run the whole sweep. On every pull request the Engine workflow runs
+the regress scripts it lists on i386-win32 with a 16 KB nursery and `--gc-verify`, and `realm-setup-moves.js` again with a 4 KB
+nursery, which collects inside realm setup calls a 16 KB one passes over ([#2662](https://github.com/frostney/GocciaScript/issues/2662)).
+The scheduled GC-stress workflow below runs on Linux x86-64 only, and i386 reads a call's arguments in another order, so a root
+read as an argument before an allocating one goes stale only there ([#2311](https://github.com/frostney/GocciaScript/issues/2311)).
 
 Each collection under stress costs time proportional to the live heap, so a
 test that builds N objects costs time proportional to N times the heap. A test

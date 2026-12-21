@@ -16,4 +16,8 @@ describe("semver.satisfies", () => {
     expect(semver.satisfies("not-a-version", "^1.2.3")).toBe(false);
     expect(semver.satisfies("1.2.3", "invalid")).toBe(false);
   });
+
+  test("rejects lone surrogates in range strings", () => {
+    expect(semver.satisfies("1.0.0", "1\uD800")).toBe(false);
+  });
 });

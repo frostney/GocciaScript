@@ -1,0 +1,586 @@
+import { afterEach, describe, expect, test } from "bun:test";
+import path from "node:path";
+
+import {
+  DEFAULT_SITE_VERSIONS_URL,
+  type GhRelease,
+  GithubRefusalError,
+  isGithubApiUrl,
+  type LookupContext,
+  planReleases,
+} from "../../scripts/lib/release-lookup";
+
+/** The release lookups of `scripts/fetch-binaries.ts` (#2877), against
+ *  stand-ins for GitHub's API and for the live site: a `fetch` that answers
+ *  from a table, or a local server. Nothing here reaches the network. The
+ *  token values are made up. */
+
+const REPO = "frostney/GocciaScript";
+const API = `https://api.github.com/repos/${REPO}`;
+const LIST_URL = `${API}/releases?per_page=30`;
+const FAKE_TOKEN = "made-up-token-for-tests";
+
+/** What GitHub answers an unauthenticated caller over its hourly limit. */
+function rateLimited(): Response {
+  return new Response(
+    JSON.stringify({
+      message:
+        "API rate limit exceeded for 203.0.113.7. (But here's the good news: Authenticated requests get a higher rate limit. Check out the documentation for more details.)",
+      documentation_url:
+        "https://docs.github.com/rest/overview/resources-in-the-rest-api#rate-limiting",
+    }),
+    {
+      status: 403,
+      statusText: "rate limit exceeded",
+      headers: { "x-ratelimit-remaining": "0" },
+    },
+  );
+}
+
+function badCredentials(): Response {
+  return new Response(JSON.stringify({ message: "Bad credentials" }), {
+    status: 401,
+    statusText: "Unauthorized",
+  });
+}
+
+function json(body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status: 200,
+    statusText: "OK",
+  });
+}
+
+function release(tag: string, prerelease = false): GhRelease {
+  return {
+    tag_name: tag,
+    prerelease,
+    published_at: "2026-12-01T00:00:00Z",
+    assets: [
+      {
+        name: `gocciascript-${tag}-linux-x64.tar.gz`,
+        browser_download_url: `https://github.com/${REPO}/releases/download/${tag}/gocciascript-${tag}-linux-x64.tar.gz`,
+        digest: `sha256:${tag.replace(/\W/g, "").padEnd(64, "0")}`,
+      },
+    ],
+  };
+}
+
+const LIST = [
+  release("nightly", true),
+  release("0.20.0"),
+  release("0.19.0"),
+  release("0.18.0"),
+  release("0.17.0"),
+];
+
+const SITE_VERSIONS = {
+  defaultVersion: "0.20.0",
+  vendored: ["0.20.0", "0.19.0", "0.18.0", "nightly"],
+  playground: ["0.20.0", "0.19.0", "nightly"],
+};
+
+type Call = { url: string; authorization: string | null };
+
+/** A stand-in `fetch` answering from `answer`, recording every request. */
+function standIn(
+  answer: (url: string, authorization: string | null) => Response,
+  env: Record<string, string | undefined> = {},
+): { ctx: LookupContext; calls: Call[]; logs: string[]; warnings: string[] } {
+  const calls: Call[] = [];
+  const logs: string[] = [];
+  const warnings: string[] = [];
+  const ctx: LookupContext = {
+    fetch: async (url, init) => {
+      const authorization =
+        new Headers(init.headers).get("authorization") ?? null;
+      calls.push({ url, authorization });
+      return answer(url, authorization);
+    },
+    env,
+    log: (line) => logs.push(line),
+    warn: (line) => warnings.push(line),
+  };
+  return { ctx, calls, logs, warnings };
+}
+
+const OPTIONS = {
+  repo: REPO,
+  nightlyTag: "nightly",
+  explicitTags: null,
+  assetNames: (tag: string) => [
+    `gocciascript-${tag}-linux-x64.tar.gz`,
+    `gocciascript-${tag}-wasm32-wasip1.tar.gz`,
+  ],
+};
+
+describe("a refused releases list without a token (the issue's case)", () => {
+  const run = async () => {
+    const stand = standIn((url) =>
+      url === DEFAULT_SITE_VERSIONS_URL ? json(SITE_VERSIONS) : rateLimited(),
+    );
+    const plan = await planReleases(OPTIONS, stand.ctx);
+    return { plan, ...stand };
+  };
+
+  test("vendors the stable tags the live site lists", async () => {
+    const { plan } = await run();
+    expect(plan.source).toBe("site");
+    expect(plan.stableTags).toEqual(["0.20.0", "0.19.0", "0.18.0"]);
+  });
+
+  test("downloads a stable tag from its release download address", async () => {
+    const { plan } = await run();
+    const record = await plan.release("0.19.0");
+    expect(record.prerelease).toBe(false);
+    expect(record.assets.map((a) => a.browser_download_url)).toEqual([
+      `https://github.com/${REPO}/releases/download/0.19.0/gocciascript-0.19.0-linux-x64.tar.gz`,
+      `https://github.com/${REPO}/releases/download/0.19.0/gocciascript-0.19.0-wasm32-wasip1.tar.gz`,
+    ]);
+  });
+
+  test("downloads nightly from its release download address as a prerelease", async () => {
+    const { plan } = await run();
+    const record = await plan.release("nightly");
+    expect(record.prerelease).toBe(true);
+    expect(record.assets[0].browser_download_url).toBe(
+      `https://github.com/${REPO}/releases/download/nightly/gocciascript-nightly-linux-x64.tar.gz`,
+    );
+  });
+
+  test("asks GitHub's API nothing more once the list is refused", async () => {
+    const { plan, calls } = await run();
+    await plan.release("0.20.0");
+    await plan.release("nightly");
+    expect(calls.map((c) => c.url)).toEqual([
+      LIST_URL,
+      DEFAULT_SITE_VERSIONS_URL,
+    ]);
+  });
+
+  test("says in one warning line that it fell back, and why", async () => {
+    const { warnings } = await run();
+    expect(warnings).toEqual([
+      `GitHub refused the releases list: HTTP 403 rate limit exceeded without a token; vendoring what the live site serves instead (0.20.0, 0.19.0, 0.18.0, nightly, from ${DEFAULT_SITE_VERSIONS_URL}) through the release download addresses, without GitHub's digests`,
+    ]);
+  });
+});
+
+test("never vendors a tag the live site does not list", async () => {
+  const { ctx } = standIn((url) =>
+    url === DEFAULT_SITE_VERSIONS_URL
+      ? json({ vendored: ["0.19.0", "nightly"] })
+      : rateLimited(),
+  );
+  const plan = await planReleases(OPTIONS, ctx);
+  expect(plan.stableTags).toEqual(["0.19.0"]);
+});
+
+test("picks the site's tags by the precedence rule", async () => {
+  const { ctx } = standIn((url) =>
+    url === DEFAULT_SITE_VERSIONS_URL
+      ? json({
+          vendored: [
+            "0.20.1",
+            "0.20.0",
+            "0.19.0",
+            "0.18.0",
+            "0.17.0",
+            "nightly",
+          ],
+        })
+      : rateLimited(),
+  );
+  const plan = await planReleases(OPTIONS, ctx);
+  expect(plan.stableTags).toEqual(["0.20.1", "0.19.0", "0.18.0"]);
+});
+
+test("leaves out a site tag that is not a plain version", async () => {
+  const { ctx } = standIn((url) =>
+    url === DEFAULT_SITE_VERSIONS_URL
+      ? json({
+          vendored: [
+            "0.21.0/../../outside",
+            "0.20.0-rc.1",
+            "0.19.0",
+            "nightly",
+          ],
+        })
+      : rateLimited(),
+  );
+  const plan = await planReleases(OPTIONS, ctx);
+  expect(plan.stableTags).toEqual(["0.19.0"]);
+});
+
+test("keeps a site tag with a `v` before its version", async () => {
+  const { ctx } = standIn((url) =>
+    url === DEFAULT_SITE_VERSIONS_URL
+      ? json({ vendored: ["v0.20.0", "v0.19.1", "nightly"] })
+      : rateLimited(),
+  );
+  const plan = await planReleases(OPTIONS, ctx);
+  expect(plan.stableTags).toEqual(["v0.20.0", "v0.19.1"]);
+});
+
+test("reads the live site's list from GOCCIA_SITE_VERSIONS_URL", async () => {
+  const siteUrl = "https://preview.example/api/versions";
+  const { ctx, calls } = standIn(
+    (url) => (url === siteUrl ? json(SITE_VERSIONS) : rateLimited()),
+    { GOCCIA_SITE_VERSIONS_URL: siteUrl },
+  );
+  await planReleases(OPTIONS, ctx);
+  expect(calls[1].url).toBe(siteUrl);
+});
+
+describe("a token GitHub refuses", () => {
+  for (const status of [401, 403, 429]) {
+    test(`is not sent again after HTTP ${status}: the list is asked once more without it`, async () => {
+      const { ctx, calls } = standIn(
+        (_url, authorization) =>
+          authorization
+            ? new Response(JSON.stringify({ message: "refused" }), { status })
+            : json(LIST),
+        { GITHUB_ARTIFACT_TOKEN: FAKE_TOKEN },
+      );
+      const plan = await planReleases(OPTIONS, ctx);
+      expect(calls.map((c) => c.authorization)).toEqual([
+        `Bearer ${FAKE_TOKEN}`,
+        null,
+      ]);
+      expect(plan.source).toBe("github");
+    });
+  }
+
+  test("does not fail the lookup when GitHub answers without it", async () => {
+    const { ctx } = standIn(
+      (_url, authorization) => (authorization ? badCredentials() : json(LIST)),
+      { GITHUB_ARTIFACT_TOKEN: FAKE_TOKEN },
+    );
+    const plan = await planReleases(OPTIONS, ctx);
+    expect(plan.source).toBe("github");
+    expect(plan.stableTags).toEqual(["0.20.0", "0.19.0", "0.18.0"]);
+  });
+
+  test("is named by its variable and status in one warning line", async () => {
+    const { ctx, logs, warnings } = standIn(
+      (_url, authorization) => (authorization ? badCredentials() : json(LIST)),
+      { GITHUB_ARTIFACT_TOKEN: FAKE_TOKEN },
+    );
+    await planReleases(OPTIONS, ctx);
+    expect(warnings).toEqual([
+      "releases list: HTTP 401 Unauthorized with GITHUB_ARTIFACT_TOKEN; asking again without a token",
+    ]);
+    expect(logs).toEqual(["releases list: HTTP 200 OK without a token"]);
+  });
+
+  test("never appears in the log or a warning", async () => {
+    const { ctx, logs, warnings } = standIn(
+      (url, authorization) =>
+        url === DEFAULT_SITE_VERSIONS_URL
+          ? json(SITE_VERSIONS)
+          : authorization
+            ? badCredentials()
+            : rateLimited(),
+      { GITHUB_TOKEN: FAKE_TOKEN },
+    );
+    const plan = await planReleases(OPTIONS, ctx);
+    await plan.release("nightly");
+    expect([...logs, ...warnings].join("\n")).not.toContain(FAKE_TOKEN);
+  });
+
+  test("and a refusal without it fall back to the live site's list", async () => {
+    const { ctx, warnings } = standIn(
+      (url) =>
+        url === DEFAULT_SITE_VERSIONS_URL ? json(SITE_VERSIONS) : rateLimited(),
+      { GITHUB_TOKEN: FAKE_TOKEN },
+    );
+    const plan = await planReleases(OPTIONS, ctx);
+    expect(plan.source).toBe("site");
+    expect(warnings).toHaveLength(2);
+    expect(warnings[1]).toStartWith(
+      "GitHub refused the releases list: HTTP 403 rate limit exceeded with GITHUB_TOKEN, then HTTP 403 rate limit exceeded without a token;",
+    );
+  });
+});
+
+describe("a token GitHub accepts", () => {
+  test("is named by its variable in the log, with the status", async () => {
+    const { ctx, logs, warnings } = standIn(() => json(LIST), {
+      GITHUB_ARTIFACT_TOKEN: FAKE_TOKEN,
+    });
+    await planReleases(OPTIONS, ctx);
+    expect(logs).toEqual([
+      "releases list: HTTP 200 OK with GITHUB_ARTIFACT_TOKEN",
+    ]);
+    expect(warnings).toEqual([]);
+  });
+});
+
+describe("a refused list when the live site's list cannot be read", () => {
+  const attempt = (env: Record<string, string>) => {
+    const { ctx } = standIn(
+      (url) =>
+        url === DEFAULT_SITE_VERSIONS_URL
+          ? new Response("unavailable", {
+              status: 503,
+              statusText: "Service Unavailable",
+            })
+          : rateLimited(),
+      env,
+    );
+    return planReleases(OPTIONS, ctx);
+  };
+
+  test("fails naming both refusals", async () => {
+    await expect(attempt({ GITHUB_TOKEN: FAKE_TOKEN })).rejects.toThrow(
+      new Error(
+        `GitHub refused the releases list: HTTP 403 rate limit exceeded with GITHUB_TOKEN, then HTTP 403 rate limit exceeded without a token; and the live site's version list at ${DEFAULT_SITE_VERSIONS_URL} could not be read either: HTTP 503 Service Unavailable`,
+      ),
+    );
+  });
+
+  test("fails when the site answers without a vendored list", async () => {
+    const { ctx } = standIn((url) =>
+      url === DEFAULT_SITE_VERSIONS_URL ? json({ ok: true }) : rateLimited(),
+    );
+    await expect(planReleases(OPTIONS, ctx)).rejects.toThrow(
+      "could not be read either: its answer has no `vendored` list of tags",
+    );
+  });
+
+  test("fails when the site's vendored list holds something that is not a tag", async () => {
+    const { ctx } = standIn((url) =>
+      url === DEFAULT_SITE_VERSIONS_URL
+        ? json({ vendored: ["0.19.0", 20] })
+        : rateLimited(),
+    );
+    await expect(planReleases(OPTIONS, ctx)).rejects.toThrow(
+      "could not be read either: its answer has no `vendored` list of tags",
+    );
+  });
+});
+
+describe("the release record of a tag", () => {
+  for (const tag of ["0.20.0", "0.19.0", "0.18.0", "nightly"]) {
+    test(`${tag} is its record from the releases list, with no request of its own`, async () => {
+      const { ctx, calls } = standIn((url) =>
+        url === LIST_URL ? json(LIST) : rateLimited(),
+      );
+      const plan = await planReleases(OPTIONS, ctx);
+      const record = await plan.release(tag);
+      expect(record).toEqual(LIST.find((r) => r.tag_name === tag) as GhRelease);
+      expect(calls.map((c) => c.url)).toEqual([LIST_URL]);
+    });
+  }
+
+  test("a draft carrying a release's tag is not that release's record", async () => {
+    const draft = { ...release("0.20.0"), draft: true, assets: [] };
+    const { ctx } = standIn((url) =>
+      url === LIST_URL ? json([...LIST, draft]) : rateLimited(),
+    );
+    const plan = await planReleases(OPTIONS, ctx);
+    expect((await plan.release("0.20.0")).assets).toHaveLength(1);
+  });
+
+  const withoutNightly = LIST.filter((r) => r.tag_name !== "nightly");
+
+  test("nightly missing from the list is asked for by itself", async () => {
+    const { ctx, calls } = standIn((url) =>
+      url === LIST_URL ? json(withoutNightly) : json(release("nightly", true)),
+    );
+    const plan = await planReleases(OPTIONS, ctx);
+    const record = await plan.release("nightly");
+    expect(record).toEqual(release("nightly", true));
+    expect(calls.map((c) => c.url)).toEqual([
+      LIST_URL,
+      `${API}/releases/tags/nightly`,
+    ]);
+  });
+
+  test("nightly missing from the list and refused uses its download address", async () => {
+    const { ctx, warnings } = standIn((url) =>
+      url === LIST_URL ? json(withoutNightly) : rateLimited(),
+    );
+    const plan = await planReleases(OPTIONS, ctx);
+    const record = await plan.release("nightly");
+    expect(record.prerelease).toBe(true);
+    expect(record.assets[0].digest).toBeNull();
+    expect(warnings).toEqual([
+      "GitHub refused the release nightly: HTTP 403 rate limit exceeded without a token; using its release download address",
+    ]);
+  });
+
+  test("an explicit stable tag no list holds is still skipped", async () => {
+    // Guard: GOCCIA_PLAYGROUND_TAGS reads no list, and the download
+    // addresses serve only nightly and the tags the site lists.
+    const { ctx } = standIn(() => rateLimited());
+    const plan = await planReleases(
+      { ...OPTIONS, explicitTags: ["0.17.0"] },
+      ctx,
+    );
+    await expect(plan.release("0.17.0")).rejects.toThrow(GithubRefusalError);
+  });
+});
+
+describe("failures that are not a refusal keep today's result", () => {
+  test("a releases list answered 404 fails without asking the site", async () => {
+    // Guard: a repository that does not exist is not rescued by the
+    // fallback; this is what origin/main also does.
+    const { ctx, calls } = standIn(
+      () => new Response("{}", { status: 404, statusText: "Not Found" }),
+    );
+    await expect(planReleases(OPTIONS, ctx)).rejects.toThrow(
+      new Error("releases list HTTP 404 Not Found"),
+    );
+    expect(calls).toHaveLength(1);
+  });
+
+  test("a releases list answered 500 fails without asking the site", async () => {
+    const { ctx, calls } = standIn(
+      () =>
+        new Response("{}", {
+          status: 500,
+          statusText: "Internal Server Error",
+        }),
+      { GITHUB_TOKEN: FAKE_TOKEN },
+    );
+    await expect(planReleases(OPTIONS, ctx)).rejects.toThrow(
+      new Error("releases list HTTP 500 Internal Server Error"),
+    );
+    expect(calls).toHaveLength(1);
+  });
+
+  test("a 404 with a token is not asked again without it", async () => {
+    const { ctx, calls } = standIn(
+      () => new Response("{}", { status: 404, statusText: "Not Found" }),
+      { GITHUB_TOKEN: FAKE_TOKEN },
+    );
+    await expect(planReleases(OPTIONS, ctx)).rejects.toThrow(Error);
+    expect(calls).toHaveLength(1);
+  });
+
+  test("a network failure fails without asking the site", async () => {
+    const { ctx, calls } = standIn(() => {
+      throw new TypeError("fetch failed");
+    });
+    await expect(planReleases(OPTIONS, ctx)).rejects.toThrow(TypeError);
+    expect(calls).toHaveLength(1);
+  });
+});
+
+describe("the token goes to https://api.github.com only", () => {
+  test.each([
+    [`${API}/releases`, true],
+    [`https://api.github.com:443/repos/${REPO}`, true],
+    [`http://api.github.com/repos/${REPO}`, false],
+    [`https://api.github.com.example.net/repos/${REPO}`, false],
+    [`https://github.com/${REPO}/releases/download/nightly/x.zip`, false],
+    [`http://127.0.0.1:4000/repos/${REPO}`, false],
+    ["not a url", false],
+  ])("isGithubApiUrl(%p) is %p", (url, expected) => {
+    expect(isGithubApiUrl(url)).toBe(expected);
+  });
+
+  test("the live site's list is asked without it", async () => {
+    const { ctx, calls } = standIn(
+      (url) =>
+        url === DEFAULT_SITE_VERSIONS_URL ? json(SITE_VERSIONS) : rateLimited(),
+      { GITHUB_TOKEN: FAKE_TOKEN, GITHUB_ARTIFACT_TOKEN: FAKE_TOKEN },
+    );
+    await planReleases(OPTIONS, ctx);
+    expect(calls).toEqual([
+      { url: LIST_URL, authorization: `Bearer ${FAKE_TOKEN}` },
+      { url: LIST_URL, authorization: null },
+      { url: DEFAULT_SITE_VERSIONS_URL, authorization: null },
+    ]);
+  });
+
+  test("a stand-in API on another host receives no Authorization header", async () => {
+    const seen: (string | null)[] = [];
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(request) {
+        seen.push(request.headers.get("authorization"));
+        return Response.json(
+          new URL(request.url).pathname.endsWith("/releases")
+            ? LIST.filter((r) => r.tag_name !== "nightly")
+            : release("nightly", true),
+        );
+      },
+    });
+    try {
+      const ctx: LookupContext = {
+        fetch: (url, init) => fetch(url, init),
+        env: {
+          GOCCIA_GITHUB_API_URL: `http://127.0.0.1:${server.port}`,
+          GITHUB_TOKEN: FAKE_TOKEN,
+          GITHUB_ARTIFACT_TOKEN: FAKE_TOKEN,
+        },
+        log: () => {},
+        warn: () => {},
+      };
+      const plan = await planReleases(OPTIONS, ctx);
+      await plan.release("nightly");
+      expect(seen).toEqual([null, null]);
+    } finally {
+      server.stop(true);
+    }
+  });
+});
+
+describe("scripts/fetch-binaries.ts with every lookup refused", () => {
+  let server: ReturnType<typeof Bun.serve> | null = null;
+  afterEach(() => {
+    server?.stop(true);
+    server = null;
+  });
+
+  test("exits 1 naming both refusals", async () => {
+    const seen: string[] = [];
+    server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(request) {
+        const url = new URL(request.url);
+        seen.push(`${request.method} ${url.pathname}`);
+        if (url.pathname === "/api/versions") {
+          return new Response("unavailable", {
+            status: 503,
+            statusText: "Service Unavailable",
+          });
+        }
+        return rateLimited();
+      },
+    });
+    const origin = `http://127.0.0.1:${server.port}`;
+    const child = Bun.spawn(
+      ["bun", path.join(import.meta.dir, "../../scripts/fetch-binaries.ts")],
+      {
+        env: {
+          PATH: process.env.PATH ?? "",
+          HOME: process.env.HOME ?? "",
+          GOCCIA_GITHUB_API_URL: origin,
+          GOCCIA_SITE_VERSIONS_URL: `${origin}/api/versions`,
+          // Anything that still asks the real hosts goes to the stand-in
+          // and fails there, so this test never reaches the network.
+          HTTPS_PROXY: origin,
+          HTTP_PROXY: origin,
+          NO_PROXY: "127.0.0.1",
+        },
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    );
+    const output =
+      (await new Response(child.stdout).text()) +
+      (await new Response(child.stderr).text());
+    expect(await child.exited).toBe(1);
+    // A local server sends the standard reason phrase, not GitHub's
+    // "rate limit exceeded".
+    expect(output).toContain(
+      `[fetch-binaries] failed: GitHub refused the releases list: HTTP 403 Forbidden without a token; and the live site's version list at ${origin}/api/versions could not be read either: HTTP 503 Service Unavailable`,
+    );
+    expect(seen).toEqual([`GET /repos/${REPO}/releases`, "GET /api/versions"]);
+  });
+});

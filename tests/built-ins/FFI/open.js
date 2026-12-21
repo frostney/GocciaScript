@@ -28,4 +28,10 @@ describe("FFI.open", () => {
   test("throws without arguments", () => {
     expect(() => FFI.open()).toThrow(TypeError);
   });
+
+  test("throws TypeError for a path containing an embedded NUL", () => {
+    expect(() =>
+      FFI.open("./fixtures/ffi/libfixture" + FFI.suffix + "\u0000ignored"),
+    ).toThrow(TypeError);
+  });
 });

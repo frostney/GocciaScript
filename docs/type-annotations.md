@@ -96,13 +96,22 @@ class Counter {
 type Point = { x: number, y: number };
 interface Animal { name: string; speak(): string; }
 
-// import type / export type (skipped entirely). `import type`, `export type`,
+// import type / export type (erased entirely). `import type`, `export type`,
 // `export interface` and `export declare` belong at the top level of a file, as
 // a value import or export does. Inside a block or a function body each is a
 // SyntaxError at its `import` or `export`, as in TypeScript (ADR 0224). A
 // nested `type` or `interface` without `export` is skipped.
 import type { Foo } from './types.js';
 export type { Bar };
+
+// A type-only export is read as the value export it looks like and then
+// erased: it exports no name, looks none up and loads no module. A fault in
+// its form is refused as in a value export: `export type { Bar } start();` is
+// `Expected ";" after export declaration`, as `export { bar } start();` is.
+// What it accepts where a value export does not is listed after this block.
+export type { Shape as Outline } from './shapes.js';
+export type * from './shapes.js';
+export type * as Shapes from './shapes.js';
 
 // `type` is a legal default binding, so these are ordinary value imports that
 // bind `type`. After `import type`, a binding, `{` or `*` makes the import
@@ -142,7 +151,25 @@ const asserted = 42 as number;
 const colors = ["red", "green"] as const satisfies Array<string>;
 const names = new Map<string, string>();
 
-// Class annotations: field types, generics, implements, access modifiers
+// Class annotations: field types, generics, implements, access modifiers.
+// An `implements` clause takes one or more comma-separated interface names
+// (simple or qualified, with optional type arguments) followed by `{`. Strict-
+// mode reserved words, `await` where TypeScript treats it as reserved (the
+// body or parameter list of an async function, method or arrow function, a
+// class static block, or a module's top level; not a function, method or
+// arrow function that is not async, its parameter list included, nor a field
+// initializer; a setter's parameter default is still judged by the code
+// around the setter), empty lists, a trailing comma at the end of the clause
+// or of its own type argument list, a semicolon whose innermost bracket is
+// not an object type's `{ ... }`, and anything else outside brackets before
+// `{` (such as a statement or a following `extends`) are `SyntaxError`s;
+// expressions inside brackets in type arguments (such as `I<(n = 5)>`) are
+// still erased as in other type annotations.
+// An anonymous class, whether a class expression or `export default class`,
+// may carry an `implements` clause too:
+// `const C = class implements Container {}` and
+// `export default class implements Container {}`. `class implements {}`
+// still treats `implements` as the class name and is a SyntaxError.
 class Box<T> implements Container {
   public value: T;
   private label?: string;
@@ -168,6 +195,14 @@ try { throw new Error("oops"); } catch (e: Error) { }
 
 A type-level statement erased this way still has a kind of its own in [`goccia:ast`](built-ins-ast.md#the-statement-view), so a tool reading the source can tell it from an empty statement.
 
+A type-only export (`export type { A }`, `export type { A } from "m"`, `export type * from "m"` and `export type * as ns from "m"`) is read by the rules of the value export it looks like before it is erased. A list or a wildcard that is not one, a `from` without a module path and a missing `;` are each the `SyntaxError` they are in a value export, with the same message at the same token. What sets it apart is what it leaves:
+
+- **Its names are types** — They are not exported and not looked up, and a binding's rules do not apply to them: a name may be exported twice, and a string may be a local name without a module to come from.
+- **It loads no module** — The import attributes after its module path are read for their shape alone, so a key the loader does not read is not refused, and neither is a key written twice: `with { "resolution-mode": "import" }`, which TypeScript writes there, is erased, and so is `with { type: "json", type: "json" }`, which is `Duplicate import attribute "type"` in a value export. A value that is not a string, or a key that is neither a name nor a string, is refused as in a value export.
+- **`assert` is read where TypeScript still reads it** — On the line of the module path, `assert` before braces is read as `with` is. A value export has no `assert` clause, and on the next line `assert` is an identifier.
+
+TypeScript's checker, not its parser, reports a name with no declaration, a name exported twice, a string as a local name before `as` (`export type { "a b" as C }`), an inner `type` modifier (`export type { type A }`) and attributes other than one `resolution-mode` key, a key written twice among them; GocciaScript erases each of them. For a string that is a specifier's only name (`export type { "a b" }`), TypeScript reports nothing.
+
 ## Angle Brackets and JSX
 
 A leading `<` is ambiguous: it can open a JSX element or a type parameter list. GocciaScript resolves this by file extension — modeled on TypeScript's `.ts`/`.mts` versus `.tsx` rule, with GocciaScript-specific extensions: JSX is also recognized (with a warning) in `.js` and `.mjs` sources.
@@ -180,7 +215,7 @@ A leading `<` is ambiguous: it can open a JSX element or a type parameter list. 
   const idOf = <T extends { id: number }>(v: T): number => v.id;
   ```
 
-  A `<` after a callee opens call or constructor type arguments only where TypeScript reads it that way: the list closes before `(` or a template, and holds nothing that cannot be type syntax. So `a < b > (c)` is a generic call here, while `a < f() > (c)` and ``a < `x${b + 1}` > (c)`` stay comparisons. A list with a template literal type that has substitutions, such as `` `user-${string}` ``, is erased only when the whole list reads as types: names with type arguments, literals, `keyof`, `typeof`, `readonly`, `infer`, unions, intersections, conditional types, indexed access, arrays, tuples, object types of property signatures, function, generic function and constructor types, import types and templates whose substitutions are such types. Any other list with a template keeps the comparison reading, even where TypeScript would read a rarer type form: a mapped type, a constrained `infer U extends T`, a destructured or computed name, an import type with attributes, a negative number beside the template at the top of the list, or a generic function type written straight after the list's `<` (`f<<T>() => T>`, which lexes as a shift; write `f< <T>() => T>`). A typed tag after `new`, ``new tag<T>`text` ``, is not read either.
+  A `<` after a callee opens call or constructor type arguments only where TypeScript reads it that way: the list closes before `(` or a template, and holds nothing that cannot be type syntax. So `a < b > (c)` is a generic call here, while `a < f() > (c)` and ``a < `x${b + 1}` > (c)`` stay comparisons, and so does a list with an operator, a conditional expression, an assertion or `void` with an operand: `a < b + 1 > (c)`, `a < b ? x : y > (c)`, `a < b as T > (c)`, `a < void 0 > (c)`. The same holds after `new`, in JavaScript files too: `new Foo < b + 1 > (c)` compares, and `new Box<-1>()` passes a negative number as a type argument. The `-` is that sign only where a type can start, so `new Foo < b - 1 > (c)` and `new Foo < out - 1 > (c)` subtract and compare. A list with a template literal type that has substitutions, such as `` `user-${string}` ``, is erased only when the whole list reads as types: names with type arguments, literals, `keyof`, `typeof`, `readonly`, `infer`, unions, intersections, conditional types, indexed access, arrays, tuples, object types of property signatures, function, generic function and constructor types, import types and templates whose substitutions are such types. Any other list with a template keeps the comparison reading, even where TypeScript would read a rarer type form: a mapped type, a constrained `infer U extends T`, a destructured or computed name, an import type with attributes, a negative number beside the template at the top of the list, or a generic function type written straight after the list's `<` (`f<<T>() => T>`, which lexes as a shift; write `f< <T>() => T>`). A typed tag after `new`, ``new tag<T>`text` ``, is not read either.
 
 - **`.js`, `.jsx`, `.tsx`, `.mjs`** — JSX is recognised, so a bare `<T>` is read as a JSX element. Where an assignment expression can start, a type parameter list opens a generic arrow by TypeScript's rule for `.tsx`: a name, after an optional `const`, followed by a trailing comma, a default, another parameter, or `extends` and a constraint:
 
@@ -203,6 +238,32 @@ A leading `<` is ambiguous: it can open a JSX element or a type parameter list. 
   const list = <List<number>>{items}</List>;
   ```
 
+## A Type Argument List Before `=`
+
+In type syntax a `>` closes a type argument list whatever follows it, as in TypeScript, so an annotation needs no space before its initializer, its default or the arrow:
+
+```typescript
+const counts: Record<string, number>={};
+const byName: Map<string, Array<number>>=new Map();
+const wrap = (a: number): Array<number>=>[a];
+type Pair<T>=[T, T];
+```
+
+In an expression `>=`, `>>=` and `>>>=` stay single operators: `a<b>=c` compares `a < b` with `c`. A `>>=` or `>>>=` with more `>` than there are open lists, as in `const xs: Array<number>>=[]`, is a `SyntaxError`.
+
+## Function and Constructor Return Types on Arrows
+
+An arrow function's return type can be an unparenthesized function, generic function, or constructor (`new` or `abstract new`) type, or a type predicate (`a is ...`, `asserts a is ...`, `this is ...`, `asserts this is ...`) whose target type is one of those, including nested function return types and function types inside a conditional return type's `extends`, `?`, or `:` clauses. Each `=>` that belongs to one of those types stays inside the return type; the arrow function's own `=>` is the one after the complete return type:
+
+```typescript
+const make = (): (x: number) => number => (x) => x * 2;
+const generic = (): <T>(x: T) => T => (x) => x;
+const ctor = (): abstract new () => object => Object;
+const isFn = (a: unknown): a is (x: number) => void => typeof a === "function";
+```
+
+A parenthesized group at the start of a type followed by `=>` is read as a function type when its whole token list forms a valid parameter list — including a single name such as `(x)` or a destructuring pattern such as `({ a: number })` or `([number, string])` — so `(): (x) => y`, `(): ({ a: number }) => ...`, and `(): ([number, string]) => ...` with no second `=>` are `SyntaxError`s. A member whose key starts with `[`, a name, and `in` is read as a mapped type rather than a computed property key, so a parenthesized group that holds one (such as `({ [K in string[]]: number })` or `({ [K in Keys]: number })`) stays a parenthesized return type; TypeScript reads such a group as a parameter list when the rest of the key is an expression (for example `({ [a in b]: z }) => number`), and GocciaScript does not. A parenthesized group that is not a valid parameter list — such as `(): ((x: number) => number) => ...`, `(): (number | string) => ...`, or `(): ({ a: number; b: string }) => ...` — stays a parenthesized return type, and the `=>` after it opens the arrow body. Unlike TypeScript, which commits to a function type from the group's first parameter and reports errors on the rest, GocciaScript checks the whole group, so invalid parameter forms that TypeScript rejects — such as `(x, 1)`, `(...this)`, `(readonly this: T)`, `(this?: T)`, and `(this = 1)` — stay parenthesized return types. In a plain type predicate (`a is ...`, `this is ...`), `is` must sit on the same line as its target; a line break before `is` ends the type under `--compat-asi` and is a `SyntaxError` without it as well, matching TypeScript. After `asserts a` or `asserts this`, `is` may start the next line, with `--compat-asi` too.
+
 ## Arrow Return Types in Conditionals
 
 Inside a conditional's consequent, `(x) : y => z` reads two ways: an arrow with return type `y`, or the parenthesized expression `(x)`, the conditional's `:`, and an alternate arrow `y => z`. GocciaScript follows TypeScript's rule: there, the return-typed arrow is kept only when the `:` that closes the conditional follows its body. One `:` is needed for each consequent the arrow is nested in. Otherwise the group is a parenthesized expression, so plain JavaScript such as minified `c ? (l) => ({ a: 1 }) : (l) => 2` parses as written.
@@ -212,15 +273,68 @@ const pick = c ? (x: number): number => x : (y: number) => -y; // return-typed a
 const make = c ? (l) => ({ a: 1 }) : (l) => 2;                 // `({ a: 1 })` is the body
 ```
 
+## Operators After `as` and `satisfies`
+
+An assertion has the precedence of the relational operators, as in TypeScript, and the expression goes on after its type with the asserted value as the left operand. So `v as number + 1` is `(v as number) + 1`, and an assertion takes everything that binds tighter on its left: `1 + v as number * 2` is `((1 + v) as number) * 2`. `as` and `satisfies` sit on the line of the value they assert: at the start of a line each is an ordinary name ([Language](language.md#automatic-semicolon-insertion)).
+
+```typescript
+const big = count as number >= limit;      // (count as number) >= limit
+const next = index as number + 1;          // (index as number) + 1
+const half = total as number / 2;          // a division, not a regular expression
+const kind = value as Shape | undefined;   // a union type: `|` and `&` continue the type
+const pick = value as T extends U ? X : Y; // a conditional type, to its last branch
+```
+
+The type ends at the first operator the expression can go on with. `|` and `&` are not among them, since they join types, and neither is a `-` where the type still needs an operand: `v as number | -1` has a negative literal type, while `v as number - 1` subtracts. A `<` or `<<` on the same line after a type name or an import type (`import("m")<T>`) opens type arguments (`items as Array<Item>`, `fns as Array<<T>(x: T) => T>`). After a predefined type such as `number`, a literal or any other closing bracket, and on the line after a type name, it is the operator: `v as number < 5`. The name of a `typeof` query takes its type arguments from a `<` alone, so `v as typeof x << 2` shifts. A `>` past the last open type argument list starts the operator even without a space before it: `v as Array<number>>= 2` is `(v as Array<number>) >= 2`. When nothing closes those type arguments, as in `v as Shape < 5`, the file is rejected: with `"<" in the type of this assertion is never closed`, or inside another bracket with that bracket's own error, such as `Expected ")" after arguments`. Write `(v as Shape) < 5`. After the `extends` of a conditional type, the `?` and `:` belong to that type; without one they are the conditional expression's, so `v as number ? a : b` is `(v as number) ? a : b`.
+
+A word after a `.`, and the name a `typeof` query reads, is a name whatever it spells. So `v as typeof shapes.keyof - 1` subtracts, `v as ns.extends ? a : b` is a conditional expression, `v as typeof is` asserts to the type of `is` rather than ending the assertion at `is`, and `id as typeof number<string>` passes type arguments to the binding `number`.
+
+An assignment operator ends the type too and assigns to the asserted target, the shift and bitwise ones included: `total as number >>= 1` shifts `total`. TypeScript accepts only the parenthesized form, `(total as number) >>= 1`. Erasure keeps those parentheses, as Node's type stripping does, so `(x as any) = () => {}` and `[(x as any) = () => {}] = []` leave the function unnamed (`x.name` is `""`), while the JavaScript that TypeScript emits drops them and names it `x`.
+
+As in TypeScript, a variable or a property that is the target of a `for...of` or `for...in` loop may carry an assertion without parentheses, which is erased like any other: `for (item as Item of items)` assigns each element to `item`. GocciaScript erases one on a destructuring target the same way, and an `as const` on any target; TypeScript parses both and then reports them. On a loop target the asserted type ends at the loop's `of` or `in` as well, once it is complete: in `for (item as typeof of of items)` the first `of` names the queried value. A `for...in` loop still needs [`--compat-for-in-loop`](language.md#forin-loop).
+
+## Code After a Complete Type
+
+A type is erased, and code that is taken into it is erased with it. So a `(`, a name, a literal (a template literal included) or a keyword that starts a statement is a `SyntaxError` when it follows a complete type, in an annotation, in the type of an `as` or `satisfies` assertion, and in `class ... implements` type arguments alike, where erasing it with the type would drop a call or a whole statement:
+
+```typescript
+const area = shape as Shape.area();   // SyntaxError: Unexpected "(" after the type "area"
+const size = (shape as Shape).area(); // calls area on the asserted value
+let total: number (compute());        // SyntaxError: Unexpected "(" after the type "number"
+const list = input as string[] count; // SyntaxError: Unexpected "count" after a type
+```
+
+A type is complete after a name, a literal, `void`, a closing bracket or the `>` of a type argument list. A word spelled like a type operator is a name where TypeScript reads it as one: after a `.` (`Shapes.default`, `typeof ns.keyof`), after `typeof` (`typeof is`), `abstract` unless `new` follows (on the same line or the next) where a whole type starts (or on the same line for an object type's abstract construct signature, never as the operand of another type operator or as a member name), `asserts` unless a name or `this` follows on the same line, `is` unless a predicate target precedes it on the same line (`x is`, `this is`) or after `asserts x` / `asserts this` (same line or next), `in` except in a mapped type's key (`[K in T]`) or as a type parameter modifier on the same line, `const` and `out` except as type parameter modifiers on the same line (`<in T>`, `<out T>`, `<const T>`, `<in out T>`, `<const out T>` in function, arrow, method and asserted types' type parameter lists), and `declare` and `satisfies` wherever they appear in a type. `keyof`, `readonly`, `unique` and `infer` are also names when they stand as a predicate target (directly after `asserts` on the same line, or before `is` on the same line at the start of any return type), and otherwise take the operand after them, on the next line too, as `typeof`, `new` and `import` do.
+
+A `(` anywhere else is type syntax and stays: a function or constructor type's parameters, a parenthesized type, and in an object type the parameters of a call, method or accessor signature (`{ area(): number }`), which come before the member's `:`. After that `:` a member's type is a type like any other: `{ area: number(1) }` is a `SyntaxError`. Two places inside type syntax hold an expression rather than a type: a computed property key (`{ [Symbol.for("kind")]: string }`, `({ [a < b]: z }) => number`) and a parameter or destructuring default (`(x = a / b) => number`, `([y = a < b]) => number`). Annotations, `as` and `satisfies` assertions, generic parameter lists, `class ... implements` type argument lists, `interface` and `declare` headers, and warning-skipped `function` signatures scan those expressions at the token level rather than parsing them into an AST, tracking whether the next token expects an operand so `/` divides after an operand and starts a regular expression literal elsewhere: relational and shift operators (`<`, `>`, `<<`, `>>`, `>>>`, `<<=`, `>>=`) do not count as type brackets, and calls and `new` expressions (multi-argument generic ones included) stay allowed. Unmatched or unclosed brackets are a `SyntaxError` in validated annotations (`let`/`const`/`var`, parameters, return types, class fields and `catch`), in `as` and `satisfies` assertions, in type parameter and heritage type argument lists of classes, functions, methods and generic arrow functions, in `interface` and `declare` headers and their unclosed `{ ... }` bodies, in `class ... implements` clauses, and in `function` signatures skipped under `--warning-unsupported-features` (`function foo(h: [) {}` fails on the unbalanced bracket, while an unclosed body still reports `Expected "}"` as a skipped block); `type` aliases, bodyless `declare` declarations (`declare let`/`const`/`var`/`function`), and stray closers inside an `interface` or `declare` body stay unchecked. A semicolon is also a `SyntaxError` unless the innermost bracket around it is an object type's `{ ... }` (so `{ a: [number; string] }` is refused), in validated annotations, `as` and `satisfies` assertions, generic arrow type parameter lists, and `class ... implements` type arguments. Expressions in computed keys and parameter/destructuring defaults, such as `for (;;)` inside a function body, are skipped before that rule runs, so a semicolon inside one is not refused and what follows it there is still erased with the type (`(x = 1; n++) => void` never runs `n++`). Inside validated annotations, `as` and `satisfies` assertions, generic arrow type parameter lists, and `class ... implements` type arguments, the expression scan also rejects adjacent operands or statement keywords (`[a b]`, `[a if]`, `(x = a b)`), unparenthesized arrows after a binary or unary operator with or without a return type (`a + (x) => x`, `a < (y: number): number => y`, `!(y) => y`), assignments directly after an unparenthesized `as` or `satisfies` type (`a as number /= b`, `a satisfies number = b`), and a top-level `:` outside a conditional or an arrow return type (`[a + 1 : b]`, `[a as number : b]`); other malformed expressions with missing operands (such as `a +`, `* a`, `a + * b` or `() + 1`) or syntax errors nested inside parenthesized, bracketed or braced subexpressions are skipped without error. Call-site and `new`-site type argument lists (`id<...>(x)`, `new Box<...>()`) use their own probes rather than this expression scan. Index signatures (`[k: string]`), mapped type keys (`[K in T]`), tuples (`[A, B]`), indexed access (`T[K]`), array suffixes (`T[]`), type parameter defaults (`<T = D>`), and type alias `=` remain type syntax and are checked as before.
+
+TypeScript rejects the same forms when they are on the line of the type. Where a line break comes first, TypeScript ends the statement at the break. GocciaScript does that with [ASI](#automatic-semicolon-insertion-and-type-syntax); without it the statement has no end, and what follows the type is this `SyntaxError`. So without ASI an overload signature needs its semicolon: `function area(shape: Circle): number` with the next `function area` on the line below is `Unexpected "function" after the type "number"`.
+
+An asserted type is held to the checks an annotation's type is: `1 as string number` is a `SyntaxError`, as `let n: string number` is. The members of an object type may be separated by line breaks instead of `;` or `,`, and `get` and `set` accessors are members too.
+
 ## Automatic Semicolon Insertion and Type Syntax
 
-Type-level declarations that are skipped rather than parsed (`type`, `import type`, `export type`) are erased whole under ASI, even when they span lines: a union `|` or intersection `&` leading the next line, a break right after the `=`, a break before a function type's `=>`, and a conditional type broken around `?` and `:` all stay part of the declaration. A type argument list wrapped across lines is fine too, because its breaks fall after a `<` or `,` or before a `>`.
+Type-level declarations that are skipped rather than parsed (`type`, `import type`, `declare type`, and `export type` before an alias's name) are erased whole under ASI, even when they span lines: a union `|` or intersection `&` leading the next line, a break right before or right after an alias's `=`, a break before a function type's `=>`, and a conditional type broken around `?` and `:` all stay part of the declaration. A type argument list wrapped across lines is fine too, because its breaks fall after a `<` or `,` or before a `>`. An `=` that starts a line continues an alias directly after its head, which is its name, or its name and a type parameter list whose angle brackets pair up: `type Box<T>` followed by `= T[]` on the next line is one alias, as in TypeScript, and so is the same alias after `export` or `declare`. A type parameter's default does not continue that way: `type Box<T` followed by `= string> = T[]` is a `SyntaxError` at the `=`, though TypeScript accepts it. An `=` that starts a line after a complete type continues nothing and is a `SyntaxError`.
 
-A type query keeps its operand across a line break the same way an operator does, so `let value: typeof` followed by `source` on the next line reads as one annotation.
+Under ASI, `type` and `interface` at the start of a statement, and `interface` after `export`, begin a declaration only when the declaration's name is on the keyword's line, as in TypeScript. Before a line break the word is an identifier and its statement ends there: `interface` and then `I = 7` on the next line are two statements, a read of a variable named `interface` and an assignment. In strict code `interface` is a reserved word, so that line is the `SyntaxError` that `interface;` is; in non-strict code, and for `type` in any code, the variable is read, which is a `ReferenceError` when it is not declared. A comment that holds a line break counts as one. `export interface` with its name on the next line is a `SyntaxError`, since an identifier cannot follow `export`. After the name a declaration continues across lines as before: an interface's `extends` clause or its `{` may start on the next line. Without ASI the name may be on a later line.
+
+The words after `declare` and `export` follow the same rule. After `declare`, `type`, `interface`, `module` and `namespace` begin a declaration only before its name, and `abstract` only before `class`; after `export`, `type` begins one only before a name, a `{` or a `*`. Under ASI the name, or the `class`, has to be on the keyword's line. Where one of these words does not begin a declaration, `declare` is an identifier with a second word on its line and `export` has nothing to export, so `declare type` and then `T = 7` on the next line under ASI, and `declare interface;`, `declare module;` or `export type;` with or without it, are each a `SyntaxError` and the code after them is not erased. The `{` or the `*` after `export type` need not be on the keyword's line: a type-only export goes on across a line break wherever the value export it looks like does, so `export type` and then `{ A }` or `* from "./shapes.js"` on the next line is one type-only export, as in TypeScript, and so is a list with its `from` clause on the next line. Its import attributes may start on the line after the module path as a value export's may, where TypeScript reads a `with` statement. Without ASI it needs its `;` as a value export does: a statement on the line after `export type { A }` is `Expected ";" after export declaration`. In strict code the error for `declare interface;` names the reserved word, as the one for `interface;` does. `implements`, `package`, `private`, `protected` and `public` get that message too where one follows an expression on its line (`x package;`), and so does `static` written with a Unicode escape; `let`, `yield` and `static` written out are reported there as a missing `;`.
+
+`global` after `declare` on its line begins a declaration and has no name. Its body is the `{ … }` after it, on its line or a later one, with or without ASI. With no body the declaration ends where a statement ends: at a `;`, at the `}` that closes the enclosing block, at the end of the source, or under ASI at a line break, so `declare global` and then `x = 1` on the next line are an empty declaration and an assignment, as in TypeScript. Any other token after `global` is a `SyntaxError` at that token, on its line with or without ASI and on a later line without it, and the code after it is not erased: `declare global x = 1;` is one. TypeScript takes `declare global` for a declaration only before a `{`, `export` or an identifier that is not a keyword, and `as`, `of`, `type` and `let` count as keywords there. Before a `;`, a closing `}`, the end of the source or a next line that starts with anything else, it reads the two words as expressions, where GocciaScript erases them. On the keyword's line TypeScript also reads `declare global = 1;`, `declare global(y)`, `declare global .foo` and `declare global<T> {}` as expressions, with no syntax error, and GocciaScript refuses each at the token after `global`, as it refuses `declare interface;`: the line is then two words that JavaScript does not accept together. TypeScript joins a next line that starts with `(`, `[`, `.`, a template or `=` onto `global`; GocciaScript ends the declaration at the line break under ASI, so `(`, `[` and a template begin a statement of their own and `.` and `=` are a `SyntaxError` at that line, and without ASI each of the five is a `SyntaxError` at that line's first token.
+
+Besides an ordinary identifier, `as`, `from`, `let` and `static` can name a declaration, in each of these positions alike: `type from = string`, `interface as {}`, `export interface from {}` and `declare type let = string` are declarations. Where `type` or `interface` starts a statement, and after `export interface`, one of these four words is the name only when the declaration goes on after it: with `=` after an alias's name and with `{` or `extends` after an interface's, in each case after the name's type parameters when it has them (`type as<T> = T[]`). Otherwise the line is read as it is without a declaration: `type as string;` asserts the type of a variable named `type`, a `ReferenceError` when there is none, `type as <T>(a: T) => T` asserts a generic function type, and `interface as number;` is the `SyntaxError` that `interface;` is. A declared name is not checked against the words strict code reserves, so `type let = string` is erased in strict code too, where TypeScript reports the name unless the declaration is ambient. `enum` and `class` name none, so `type enum = string` is a `SyntaxError`. Without ASI, these four words name a declaration from a later line only after `declare` or `export`. After a `type` or `interface` that starts a statement each of them begins a statement of its own, so `type` and then `let v = 2` on the next line are a read of `type` and a declaration of `v`.
+
+A type query keeps its operand across a line break the same way an operator does, so `let value: typeof` followed by `source` on the next line reads as one annotation. The line-break rule shares the completeness rule of [Code After a Complete Type](#code-after-a-complete-type): a line break ends a type wherever that rule treats the last token as complete, and continues onto the next line before the first token of a type or wherever that rule expects an operand across the break. This applies in annotations, asserted types, skipped type declarations, type positions of skipped `declare let`/`const`/`var`/`function` declarations (rather than their binding names), and type positions inside a `var` declaration that is skipped with a warning under `--warning-unsupported-features` (its annotation, `as`/`satisfies` type, or arrow return type). Outside type positions inside such a skipped `var` or other skipped statement, a line break continues only after an operator expecting an operand, across a member `.`, or (inside an initializer or expression) before `.`, `?.`, `(`, `[`, a template literal, `/`, or a binary, assignment, or conditional operator.
+
+The `.` of a qualified name continues it from either side of a line break, in an annotation, an asserted type and a type declaration alike: `let value: typeof shapes` followed by `.unit = 2` on the next line is one annotation, as in TypeScript. A `.` that leads a line continues a name, a keyword or the `)` of an import type (`import("shapes")`). After any other closing bracket or the `>` of a type argument list, after any other literal type (a string, a number, a bigint or a template literal), and after `true`, `false`, `null`, `void` or `this` standing as a type, it continues nothing and the line is a `SyntaxError`; after `typeof` or another `.` those five words are names, so `typeof this` followed by `.unit` is one type. A `.` that ends a line names the next line's first word, unless that line starts with something other than a word or a second word follows the first on it: after `let value: typeof shapes.`, a line `let unit = 2` is a declaration of its own. TypeScript ends the type there too and reports the missing name; GocciaScript erases the unfinished name without an error. What follows a continued name is checked exactly as it is on one line: in an annotation or an asserted type, a call after it is the `SyntaxError` described in [Code After a Complete Type](#code-after-a-complete-type), and a skipped declaration is not checked, so `type Unit = shapes` followed by `.unit(start())` is erased whole and `start` never runs.
+
+A line break ends a complete type before a `(`, so a parenthesized statement on the line after an annotation or an asserted type is a statement of its own: `let count: number` followed by `(() => start())();` declares `count` and calls the function. Without ASI that source is the `SyntaxError` described in [Code After a Complete Type](#code-after-a-complete-type).
 
 This only applies when ASI is enabled; see [Language](language.md#automatic-semicolon-insertion) for the opt-in flag and the general rules.
 
-Both `!` forms are restricted productions: the `!` must appear on the same line as the binding name (definite assignment) or its operand (non-null assertion). A `!` at the start of the next line begins a new expression statement, so ASI code such as `let x` followed by `!fn()` keeps its usual meaning. `!=` and `!==` lex as single tokens and are never assertions.
+`as` and `satisfies` have a line rule too, with or without ASI: see [Language](language.md#automatic-semicolon-insertion).
+
+Both `!` forms are restricted productions: the `!` must appear on the same line as the binding name (definite assignment) or its operand (non-null assertion). A `!` at the start of the next line begins a new expression statement, so ASI code such as `let x` followed by `!fn()` keeps its usual meaning. `!=` and `!==` lex as single tokens and are never assertions. GocciaScript also accepts a non-null `!` on the same line after a postfix `++` or `--` (`n++! / 2`), where TypeScript rejects it.
 
 ## Not Supported
 

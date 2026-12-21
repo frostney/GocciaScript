@@ -316,6 +316,7 @@ uses
   CLI.Units,
   FileUtils,
   HostOutputFiles,
+  ProcessEncoding,
   ProcessorDetection,
   TextEncoding,
   TextSemantics,
@@ -665,7 +666,7 @@ end;
 
 function GetEnvironmentValue(const AName: string): string;
 begin
-  Result := GetEnvironmentVariable(AName);
+  Result := LocaleEnvironmentVariable(AName);
 end;
 
 function TGocciaCLIApplication.ExclusiveModeName: string;
@@ -1158,7 +1159,7 @@ end;
 
 function ConfigOutputPathProblem(const APath, AConfigPath: string): string;
 var
-  Directory: string;
+  Directory, Canonical: string;
 begin
   Result := '';
   Directory := ExtractFileDir(AConfigPath);
@@ -1166,9 +1167,13 @@ begin
   if HostPathIsSymlink(APath) then
     Exit('is a symbolic link');
   { Existing directories along the path are resolved, so a symlinked parent
-    cannot carry the write out of the config's tree. }
-  if not IsPathWithinScope(CanonicalCapabilityPath(APath),
-     CanonicalCapabilityPath(Directory)) then
+    cannot carry the write out of the config's tree. A path whose real path
+    is unknown (CanonicalCapabilityPath gives '') cannot be shown to stay
+    inside it. }
+  Canonical := CanonicalCapabilityPath(APath);
+  if Canonical = '' then
+    Exit(HOST_PATH_REAL_PATH_UNKNOWN);
+  if not IsPathWithinScope(Canonical, CanonicalCapabilityPath(Directory)) then
     Result := 'is outside ' + Directory;
 end;
 

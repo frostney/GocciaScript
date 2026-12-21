@@ -127,7 +127,7 @@ end;
 function ASCIILower(const C: Char): Char; {$IFDEF FPC}inline;{$ENDIF}
 begin
   if (C >= 'A') and (C <= 'Z') then
-    Result := Chr(Ord(C) + 32)
+    Result := Char(Ord(C) + 32)
   else
     Result := C;
 end;
@@ -139,7 +139,7 @@ begin
   Result := S;
   for I := 1 to Length(Result) do
     if (Result[I] >= 'A') and (Result[I] <= 'Z') then
-      Result[I] := Chr(Ord(Result[I]) + 32);
+      Result[I] := Char(Ord(Result[I]) + 32);
 end;
 
 function HexVal(const C: Char): Byte; {$IFDEF FPC}inline;{$ENDIF}
@@ -158,13 +158,19 @@ end;
 // ---------------------------------------------------------------------------
 
 const
-  HEX_DIGITS = '0123456789ABCDEF';
-
-// §1.3.1 percent-encode after encoding
-function PercentEncode(const AByte: Byte): string; {$IFDEF FPC}inline;{$ENDIF}
-begin
-  Result := '%' + HEX_DIGITS[(AByte shr 4) + 1] + HEX_DIGITS[(AByte and $0F) + 1];
-end;
+  ASCII_MAX_CODE_POINT = $7F;
+  HIGH_SURROGATE_MIN = $D800;
+  HIGH_SURROGATE_MAX = $DBFF;
+  LOW_SURROGATE_MIN = $DC00;
+  SURROGATE_MAX = $DFFF;
+  SUPPLEMENTARY_CODE_POINT_BASE = $10000;
+  SURROGATE_TEN_BIT_SHIFT = 10;
+  DOUBLE_DOT_ENCODED_SHORT_LENGTH = 4;
+  DOUBLE_DOT_ENCODED_LONG_LENGTH = 6;
+  SINGLE_DOT_ENCODED_LENGTH = 3;
+  DOUBLE_DOT_LENGTH = 2;
+  SINGLE_DOT_LENGTH = 1;
+  SURROGATE_PAIR_LENGTH = 2;
 
 // §1.3.2 percent-decode: the input's UTF-8 bytes, with each %XX sequence
 // replaced by its byte. AFormEncoded additionally turns '+' into a space
@@ -269,48 +275,62 @@ end;
 type
   TPercentEncodeSet = function(const B: Byte): Boolean;
 
+// §1.3 UTF-8 percent-encode one code point at AInput[AIndex] (ALength = 1 for
+// BMP, 2 for a surrogate pair) directly into ABuffer without temporary strings:
+// an ASCII code point by AInSet, a lone surrogate as U+FFFD, and every other
+// code point's bytes (§1.3.1) through AppendPercentEncodedUTF8, which
+// Goccia.URI's Encode shares.
+procedure AppendUTF8PercentEncodedCodePoint(var ABuffer: TStringBuffer;
+  const AInput: string; const AIndex, ALength: Integer;
+  const AInSet: TPercentEncodeSet);
+var
+  CodePoint: Cardinal;
+begin
+  CodePoint := Ord(AInput[AIndex]);
+  if CodePoint <= ASCII_MAX_CODE_POINT then
+  begin
+    if AInSet(Byte(CodePoint)) then
+      AppendPercentEncodedByte(ABuffer, Byte(CodePoint))
+    else
+      ABuffer.AppendChar(Char(CodePoint));
+    Exit;
+  end;
+  if (ALength = SURROGATE_PAIR_LENGTH) and (CodePoint >= HIGH_SURROGATE_MIN) and
+     (CodePoint <= HIGH_SURROGATE_MAX) then
+    CodePoint := SUPPLEMENTARY_CODE_POINT_BASE +
+      ((CodePoint - HIGH_SURROGATE_MIN) shl SURROGATE_TEN_BIT_SHIFT) +
+      Cardinal(Ord(AInput[AIndex + 1]) - LOW_SURROGATE_MIN)
+  else if (CodePoint >= HIGH_SURROGATE_MIN) and
+          (CodePoint <= SURROGATE_MAX) then
+    CodePoint := UNICODE_REPLACEMENT_CODE_POINT;
+  AppendPercentEncodedUTF8(ABuffer, CodePoint);
+end;
+
 // §1.3 UTF-8 percent-encode: the input as USVString, so a lone surrogate is
 // U+FFFD, then encoded as UTF-8; every byte of a non-ASCII code point is past
 // U+007E and so in each set, and an ASCII byte is encoded when AInSet says so.
 function UTF8PercentEncode(const AInput: string;
   const AInSet: TPercentEncodeSet): string;
 var
-  Bytes: TBytes;
-  I: Integer;
+  I, Step: Integer;
   Buffer: TStringBuffer;
 begin
-  Bytes := EncodeUTF8WithReplacement(AInput);
-  Buffer := TStringBuffer.Create(Length(Bytes) * 2);
-  for I := 0 to High(Bytes) do
-    if (Bytes[I] > $7F) or AInSet(Bytes[I]) then
-      Buffer.Append(PercentEncode(Bytes[I]))
-    else
-      Buffer.AppendChar(Char(Bytes[I]));
+  if AInput = '' then
+    Exit('');
+  Buffer := TStringBuffer.Create(Length(AInput));
+  I := 1;
+  while I <= Length(AInput) do
+  begin
+    Step := CodePointSequenceLengthAt(AInput, I);
+    AppendUTF8PercentEncodedCodePoint(Buffer, AInput, I, Step, AInSet);
+    Inc(I, Step);
+  end;
   Result := Buffer.ToString;
 end;
 
 function PercentEncodeForUserinfo(const AInput: string): string;
 begin
   Result := UTF8PercentEncode(AInput, InUserinfoPercentEncodeSet);
-end;
-
-function PercentEncodeForPath(const AInput: string): string;
-begin
-  Result := UTF8PercentEncode(AInput, InPathPercentEncodeSet);
-end;
-
-function PercentEncodeForQuery(const AInput: string;
-  const AIsSpecial: Boolean): string;
-begin
-  if AIsSpecial then
-    Result := UTF8PercentEncode(AInput, InSpecialQueryPercentEncodeSet)
-  else
-    Result := UTF8PercentEncode(AInput, InQueryPercentEncodeSet);
-end;
-
-function PercentEncodeForFragment(const AInput: string): string;
-begin
-  Result := UTF8PercentEncode(AInput, InFragmentPercentEncodeSet);
 end;
 
 // §5.1 application/x-www-form-urlencoded serializing of one name or value:
@@ -327,7 +347,7 @@ begin
     if Bytes[I] = $20 then
       Buffer.AppendChar('+')
     else if (Bytes[I] > $7F) or InFormPercentEncodeSet(Bytes[I]) then
-      Buffer.Append(PercentEncode(Bytes[I]))
+      AppendPercentEncodedByte(Buffer, Bytes[I])
     else
       Buffer.AppendChar(Char(Bytes[I]));
   Result := Buffer.ToString;
@@ -350,8 +370,8 @@ end;
 function ParseFormEncoded(const AInput: string;
   out ANames: TArray<string>; out AValues: TArray<string>): Boolean;
 var
-  Sequences, Pair: TArray<string>;
-  I, EqPos: Integer;
+  Sequences: TArray<string>;
+  I, Start, PartCount, PartIndex, OutputCount, EqPos: Integer;
   S, Name, Value: string;
 begin
   SetLength(ANames, 0);
@@ -364,23 +384,26 @@ begin
     Exit;
   end;
 
-  // Split on '&' separator
-  SetLength(Sequences, 0);
-  S := '';
+  // Split on '&' separator in one linear pass
+  PartCount := 1;
   for I := 1 to Length(AInput) do
-  begin
+    if AInput[I] = '&' then
+      Inc(PartCount);
+  SetLength(Sequences, PartCount);
+  PartIndex := 0;
+  Start := 1;
+  for I := 1 to Length(AInput) do
     if AInput[I] = '&' then
     begin
-      SetLength(Sequences, Length(Sequences) + 1);
-      Sequences[High(Sequences)] := S;
-      S := '';
-    end
-    else
-      S := S + AInput[I];
-  end;
-  SetLength(Sequences, Length(Sequences) + 1);
-  Sequences[High(Sequences)] := S;
+      Sequences[PartIndex] := Copy(AInput, Start, I - Start);
+      Inc(PartIndex);
+      Start := I + 1;
+    end;
+  Sequences[PartIndex] := Copy(AInput, Start, Length(AInput) - Start + 1);
 
+  SetLength(ANames, PartCount);
+  SetLength(AValues, PartCount);
+  OutputCount := 0;
   for I := 0 to High(Sequences) do
   begin
     S := Sequences[I];
@@ -397,13 +420,12 @@ begin
       Name := S;
       Value := '';
     end;
-    Name := DecodeFormComponent(Name);
-    Value := DecodeFormComponent(Value);
-    SetLength(ANames, Length(ANames) + 1);
-    SetLength(AValues, Length(AValues) + 1);
-    ANames[High(ANames)] := Name;
-    AValues[High(AValues)] := Value;
+    ANames[OutputCount] := DecodeFormComponent(Name);
+    AValues[OutputCount] := DecodeFormComponent(Value);
+    Inc(OutputCount);
   end;
+  SetLength(ANames, OutputCount);
+  SetLength(AValues, OutputCount);
   Result := True;
 end;
 
@@ -913,18 +935,35 @@ end;
 // WHATWG URL §4.5.1 URL path serializing
 function SerializePath(const AURL: TGocciaURLRecord): string;
 var
-  I: Integer;
+  I, TotalLength, Offset, SegmentLength: Integer;
 begin
   if AURL.HasOpaquePath then
   begin
     Result := AURL.OpaquePath;
     Exit;
   end;
-  Result := '';
-  for I := 0 to High(AURL.PathSegments) do
-    Result := Result + '/' + AURL.PathSegments[I];
   if Length(AURL.PathSegments) = 0 then
+  begin
     Result := '';
+    Exit;
+  end;
+  TotalLength := Length(AURL.PathSegments);
+  for I := 0 to High(AURL.PathSegments) do
+    Inc(TotalLength, Length(AURL.PathSegments[I]));
+  SetLength(Result, TotalLength);
+  Offset := 1;
+  for I := 0 to High(AURL.PathSegments) do
+  begin
+    Result[Offset] := '/';
+    Inc(Offset);
+    SegmentLength := Length(AURL.PathSegments[I]);
+    if SegmentLength > 0 then
+    begin
+      Move(AURL.PathSegments[I][1], Result[Offset],
+        SegmentLength * SizeOf(Char));
+      Inc(Offset, SegmentLength);
+    end;
+  end;
 end;
 
 // WHATWG URL §4.5 URL serializer
@@ -1045,6 +1084,38 @@ const
   // Sentinel for EOF
   EOF_CHAR = #0;
 
+// WHATWG URL §4.1 double-dot URL path segment: ".." with either dot as an
+// ASCII case-insensitive "%2e"
+function IsDoubleDotPathSegment(const ASegment: string): Boolean;
+begin
+  case Length(ASegment) of
+    DOUBLE_DOT_LENGTH:
+      Result := ASegment = '..';
+    DOUBLE_DOT_ENCODED_SHORT_LENGTH:
+      Result := (ASegment = '.%2e') or (ASegment = '.%2E') or
+        (ASegment = '%2e.') or (ASegment = '%2E.');
+    DOUBLE_DOT_ENCODED_LONG_LENGTH:
+      Result := (ASegment = '%2e%2e') or (ASegment = '%2E%2E') or
+        (ASegment = '%2E%2e') or (ASegment = '%2e%2E');
+  else
+    Result := False;
+  end;
+end;
+
+// WHATWG URL §4.1 single-dot URL path segment: "." or an ASCII
+// case-insensitive "%2e"
+function IsSingleDotPathSegment(const ASegment: string): Boolean;
+begin
+  case Length(ASegment) of
+    SINGLE_DOT_LENGTH:
+      Result := ASegment = '.';
+    SINGLE_DOT_ENCODED_LENGTH:
+      Result := (ASegment = '%2e') or (ASegment = '%2E');
+  else
+    Result := False;
+  end;
+end;
+
 // With AHasStateOverride the parser starts from AURL, the URL given.
 function ParseURLInternal(const AInput: string; const AHasBase: Boolean;
   const ABase: TGocciaURLRecord; const AStateOverride: TURLParserState;
@@ -1057,7 +1128,9 @@ var
   I, Len: Integer;
   C: Char;
   Buffer: string;
-  AtSignSeen, InsideBrackets, PasswordTokenSeen: Boolean;
+  BufferBuilder, CleanBuilder, OpaquePathBuilder,
+    UsernameBuilder, PasswordBuilder: TStringBuffer;
+  AtSignSeen, InsideBrackets, PasswordTokenSeen, OpaquePathActive: Boolean;
   IsSpecial: Boolean;
   PortNum: Integer;
   Host: string;
@@ -1086,17 +1159,6 @@ var
       Result := EOF_CHAR;
   end;
 
-  function RemainingStartsWith(const S: string): Boolean;
-  var
-    K: Integer;
-  begin
-    Result := False;
-    if I + Length(S) - 1 > Len then Exit;
-    for K := 1 to Length(S) do
-      if Input[I + K - 1] <> S[K] then Exit;
-    Result := True;
-  end;
-
 begin
   if AHasStateOverride then
     URL := AURL
@@ -1113,7 +1175,10 @@ begin
   // The URL API converts its argument to USVString before the parser runs,
   // so a lone surrogate is U+FFFD here, and removing tabs and newlines below
   // cannot join two unpaired halves into a pair.
-  Input := ToWellFormedUTF16(AInput);
+  if IsWellFormedUTF16(AInput) then
+    Input := AInput
+  else
+    Input := ToWellFormedUTF16(AInput);
 
   // §4.4 step 1.3: when no URL is given, remove any leading and trailing C0
   // control or space (U+0000 to U+0020)
@@ -1125,17 +1190,27 @@ begin
     Stop := Length(Input);
     while (Stop >= Start) and (Ord(Input[Stop]) <= $20) do
       Dec(Stop);
-    Input := Copy(Input, Start, Stop - Start + 1);
+    if (Start > 1) or (Stop < Length(Input)) then
+      Input := Copy(Input, Start, Stop - Start + 1);
   end;
 
-  // §4.4 step 2: remove ASCII tabs and newlines
-  J := 1;
-  while J <= Length(Input) do
-  begin
+  // §4.4 step 2: remove ASCII tabs and newlines in one linear pass
+  Start := 0;
+  for J := 1 to Length(Input) do
     if CharInSet(Input[J], [#9, #10, #13]) then
-      Delete(Input, J, 1)
-    else
-      Inc(J);
+    begin
+      Start := J;
+      Break;
+    end;
+  if Start > 0 then
+  begin
+    CleanBuilder := TStringBuffer.Create(Length(Input));
+    if Start > 1 then
+      CleanBuilder.Append(Copy(Input, 1, Start - 1));
+    for J := Start + 1 to Length(Input) do
+      if not CharInSet(Input[J], [#9, #10, #13]) then
+        CleanBuilder.AppendChar(Input[J]);
+    Input := CleanBuilder.ToString;
   end;
 
   Len := Length(Input);
@@ -1145,9 +1220,11 @@ begin
     State := upsSchemeStart;
 
   Buffer := '';
+  BufferBuilder := TStringBuffer.Create;
   AtSignSeen := False;
   InsideBrackets := False;
   PasswordTokenSeen := False;
+  OpaquePathActive := False;
   I := 1;
   IsSpecial := AHasStateOverride and IsSpecialScheme(URL.Scheme);
 
@@ -1164,7 +1241,7 @@ begin
       begin
         if IsASCIIAlpha(C) then
         begin
-          Buffer := Buffer + ASCIILower(C);
+          BufferBuilder.AppendChar(ASCIILower(C));
           State := upsScheme;
           Inc(I);
         end
@@ -1184,11 +1261,13 @@ begin
       begin
         if IsASCIIAlphanumeric(C) or (C = '+') or (C = '-') or (C = '.') then
         begin
-          Buffer := Buffer + ASCIILower(C);
+          BufferBuilder.AppendChar(ASCIILower(C));
           Inc(I);
         end
         else if (C = ':') and AHasStateOverride then
         begin
+          Buffer := BufferBuilder.ToString;
+          BufferBuilder.Clear;
           // §4.4.2 step 2.1 with a state override: a special scheme stays
           // special, a URL with credentials or a port does not become file,
           // and a file URL with an empty host keeps its scheme
@@ -1206,8 +1285,8 @@ begin
         end
         else if C = ':' then
         begin
-          URL.Scheme := Buffer;
-          Buffer := '';
+          URL.Scheme := BufferBuilder.ToString;
+          BufferBuilder.Clear;
           IsSpecial := IsSpecialScheme(URL.Scheme);
 
           if URL.Scheme = 'file' then
@@ -1233,6 +1312,8 @@ begin
           else
           begin
             URL.HasOpaquePath := True;
+            OpaquePathBuilder := TStringBuffer.Create;
+            OpaquePathActive := True;
             State := upsOpaquePath;
             Inc(I);
           end;
@@ -1240,7 +1321,7 @@ begin
         else if not AHasStateOverride then
         begin
           // No colon found — rewind and treat as no scheme
-          Buffer := '';
+          BufferBuilder.Clear;
           URL.Scheme := '';
           State := upsNoScheme;
           I := 1;
@@ -1431,14 +1512,23 @@ begin
       begin
         if C = '@' then
         begin
-          // If we already saw a '@', the current buffer should be prefixed with %40
-          if AtSignSeen then
-            Buffer := '%40' + Buffer;
+          // If we already saw a '@', the current buffer is prefixed with %40
+          if not AtSignSeen then
+          begin
+            UsernameBuilder := TStringBuffer.Create;
+            PasswordBuilder := TStringBuffer.Create;
+          end
+          else if PasswordTokenSeen then
+            PasswordBuilder.Append('%40')
+          else
+            UsernameBuilder.Append('%40');
           AtSignSeen := True;
 
           // §4.4 authority state: each code point of the buffer is appended
           // to the username, or to the password after the first ':' of the
           // whole userinfo, so the parts before every '@' are kept.
+          Buffer := BufferBuilder.ToString;
+          BufferBuilder.Clear;
           J := 1;
           while J <= Length(Buffer) do
           begin
@@ -1446,37 +1536,41 @@ begin
             if (Buffer[J] = ':') and not PasswordTokenSeen then
               PasswordTokenSeen := True
             else if PasswordTokenSeen then
-              URL.Password := URL.Password +
-                PercentEncodeForUserinfo(Copy(Buffer, J, K))
+              AppendUTF8PercentEncodedCodePoint(PasswordBuilder, Buffer, J, K,
+                InUserinfoPercentEncodeSet)
             else
-              URL.Username := URL.Username +
-                PercentEncodeForUserinfo(Copy(Buffer, J, K));
+              AppendUTF8PercentEncodedCodePoint(UsernameBuilder, Buffer, J, K,
+                InUserinfoPercentEncodeSet);
             Inc(J, K);
           end;
 
-          Buffer := '';
           Inc(I);
         end
         else if AtEOF or CharInSet(C, ['/', '?', '#']) or (IsSpecial and (C = '\')) then
         begin
           // End of authority — buffer contains host[:port] accumulated since last '@'
-          if AtSignSeen and (Buffer = '') then
+          if AtSignSeen and (BufferBuilder.Length = 0) then
           begin
             State := upsFailure;
           end
           else
           begin
+            if AtSignSeen then
+            begin
+              URL.Username := UsernameBuilder.ToString;
+              URL.Password := PasswordBuilder.ToString;
+            end;
             // Rewind so host state re-reads the buffer content from the input stream.
             // The buffer was accumulated character by character; moving I back by
             // buffer.length positions it at the first character of the host.
-            Dec(I, Length(Buffer));
-            Buffer := '';
+            Dec(I, BufferBuilder.Length);
+            BufferBuilder.Clear;
             State := upsHost;
           end;
         end
         else
         begin
-          Buffer := Buffer + C;
+          BufferBuilder.AppendChar(C);
           Inc(I);
         end;
       end;
@@ -1492,7 +1586,7 @@ begin
         else if (C = ':') and not InsideBrackets then
         begin
           // host-missing: a port needs a host, whatever the scheme
-          if Buffer = '' then
+          if BufferBuilder.Length = 0 then
           begin
             State := upsFailure;
           end
@@ -1503,6 +1597,7 @@ begin
           end
           else
           begin
+            Buffer := BufferBuilder.ToString;
             if not ParseHost(Buffer, IsSpecial, AKeepNonASCIIDomain, Host) then
             begin
               State := upsFailure;
@@ -1511,7 +1606,7 @@ begin
             begin
               URL.Host := Host;
               URL.HasNullHost := False;
-              Buffer := '';
+              BufferBuilder.Clear;
               State := upsPort;
               Inc(I);
             end;
@@ -1519,11 +1614,11 @@ begin
         end
         else if AtEOF or CharInSet(C, ['/', '?', '#']) or (IsSpecial and (C = '\')) then
         begin
-          if IsSpecial and (Buffer = '') then
+          if IsSpecial and (BufferBuilder.Length = 0) then
           begin
             State := upsFailure;
           end
-          else if AHasStateOverride and (Buffer = '') and
+          else if AHasStateOverride and (BufferBuilder.Length = 0) and
                   (URLHasCredentials(URL) or (URL.Port <> URL_NULL_PORT)) then
           begin
             // step 3.2: a URL with credentials or a port keeps its host
@@ -1531,6 +1626,7 @@ begin
           end
           else
           begin
+            Buffer := BufferBuilder.ToString;
             if not ParseHost(Buffer, IsSpecial, AKeepNonASCIIDomain, Host) then
             begin
               State := upsFailure;
@@ -1539,7 +1635,7 @@ begin
             begin
               URL.Host := Host;
               URL.HasNullHost := False;
-              Buffer := '';
+              BufferBuilder.Clear;
               if AHasStateOverride then
                 State := upsDone
               else
@@ -1552,7 +1648,7 @@ begin
         begin
           if C = '[' then InsideBrackets := True;
           if C = ']' then InsideBrackets := False;
-          Buffer := Buffer + C;
+          BufferBuilder.AppendChar(C);
           Inc(I);
         end;
       end;
@@ -1562,22 +1658,22 @@ begin
       begin
         if IsASCIIDigit(C) then
         begin
-          Buffer := Buffer + C;
+          BufferBuilder.AppendChar(C);
           Inc(I);
         end
         else if AtEOF or CharInSet(C, ['/', '?', '#']) or (IsSpecial and (C = '\')) or
                 AHasStateOverride then
         begin
-          if Buffer <> '' then
+          if BufferBuilder.Length > 0 then
           begin
-            PortNum := StrToIntDef(Buffer, -1);
+            PortNum := StrToIntDef(BufferBuilder.ToString, -1);
             if (PortNum < 0) or (PortNum > 65535) then
             begin
               State := upsFailure;
             end
             else
             begin
-              Buffer := '';
+              BufferBuilder.Clear;
               // Set port (null if default for scheme)
               if PortNum = DefaultPortForScheme(URL.Scheme) then
                 URL.Port := URL_NULL_PORT
@@ -1694,6 +1790,7 @@ begin
         if AtEOF or CharInSet(C, ['/', '\', '?', '#']) then
         begin
           // end of host
+          Buffer := BufferBuilder.ToString;
           if not AHasStateOverride and IsWindowsDriveLetter(Buffer) then
           begin
             // Buffer looks like a drive letter — treat as path
@@ -1721,7 +1818,7 @@ begin
               if Host = 'localhost' then Host := '';
               URL.Host := Host;
               URL.HasNullHost := False;
-              Buffer := '';
+              BufferBuilder.Clear;
               if AHasStateOverride then
                 State := upsDone
               else
@@ -1732,7 +1829,7 @@ begin
         end
         else
         begin
-          Buffer := Buffer + C;
+          BufferBuilder.AppendChar(C);
           Inc(I);
         end;
       end;
@@ -1793,18 +1890,16 @@ begin
            (not AHasStateOverride and ((C = '?') or (C = '#'))) then
         begin
           // Process buffer as a path segment
-          if (ASCIILowerString(Buffer) = '..') or
-             (Buffer = '.%2e') or (Buffer = '.%2E') or
-             (Buffer = '%2e.') or (Buffer = '%2E.') or
-             (Buffer = '%2e%2e') or (Buffer = '%2E%2E') or
-             (Buffer = '%2E%2e') or (Buffer = '%2e%2E') then
+          Segment := BufferBuilder.ToString;
+          BufferBuilder.Clear;
+          if IsDoubleDotPathSegment(Segment) then
           begin
             // Double dot: go up
             ShortenPath(URL.Scheme, URL.PathSegments);
             if (C <> '/') and not (IsSpecial and (C = '\')) then
               AppendPathSegment(URL.PathSegments, '');
           end
-          else if (Buffer = '.') or (Buffer = '%2e') or (Buffer = '%2E') then
+          else if IsSingleDotPathSegment(Segment) then
           begin
             // Single dot: stay (but add empty segment if at end)
             if (C <> '/') and not (IsSpecial and (C = '\')) then
@@ -1814,11 +1909,10 @@ begin
           begin
             // Special case: file scheme with Windows drive letter
             if (URL.Scheme = 'file') and (Length(URL.PathSegments) = 0) and
-               IsWindowsDriveLetter(Buffer) then
-              Buffer := Buffer[1] + ':'; // normalize | to :
-            AppendPathSegment(URL.PathSegments, Buffer);
+               IsWindowsDriveLetter(Segment) then
+              Segment := Segment[1] + ':'; // normalize | to :
+            AppendPathSegment(URL.PathSegments, Segment);
           end;
-          Buffer := '';
 
           if C = '?' then
           begin
@@ -1846,9 +1940,10 @@ begin
         end
         else
         begin
-          // Add the encoded code point to buffer
+          // Add the encoded code point directly to BufferBuilder
           K := CodePointSequenceLengthAt(Input, I);
-          Buffer := Buffer + PercentEncodeForPath(Copy(Input, I, K));
+          AppendUTF8PercentEncodedCodePoint(BufferBuilder, Input, I, K,
+            InPathPercentEncodeSet);
           Inc(I, K);
         end;
       end;
@@ -1875,9 +1970,9 @@ begin
           // A space before the query or fragment is percent-encoded, so the
           // serialization keeps it.
           if (Peek(1) = '?') or (Peek(1) = '#') then
-            URL.OpaquePath := URL.OpaquePath + '%20'
+            OpaquePathBuilder.Append('%20')
           else
-            URL.OpaquePath := URL.OpaquePath + ' ';
+            OpaquePathBuilder.AppendChar(' ');
           Inc(I);
         end
         else if AtEOF then
@@ -1887,8 +1982,8 @@ begin
         else
         begin
           K := CodePointSequenceLengthAt(Input, I);
-          URL.OpaquePath := URL.OpaquePath +
-            UTF8PercentEncode(Copy(Input, I, K), InC0PercentEncodeSet);
+          AppendUTF8PercentEncodedCodePoint(OpaquePathBuilder, Input, I, K,
+            InC0PercentEncodeSet);
           Inc(I, K);
         end;
       end;
@@ -1898,9 +1993,8 @@ begin
       begin
         if (C = '#') and not AHasStateOverride then
         begin
-          // Encode query up to this point
-          URL.Query := URL.Query + PercentEncodeForQuery(Buffer, IsSpecial);
-          Buffer := '';
+          URL.Query := URL.Query + BufferBuilder.ToString;
+          BufferBuilder.Clear;
           URL.Fragment := '';
           URL.HasNullFragment := False;
           State := upsFragment;
@@ -1908,14 +2002,20 @@ begin
         end
         else if AtEOF then
         begin
-          URL.Query := URL.Query + PercentEncodeForQuery(Buffer, IsSpecial);
-          Buffer := '';
+          URL.Query := URL.Query + BufferBuilder.ToString;
+          BufferBuilder.Clear;
           State := upsDone;
         end
         else
         begin
-          Buffer := Buffer + C;
-          Inc(I);
+          K := CodePointSequenceLengthAt(Input, I);
+          if IsSpecial then
+            AppendUTF8PercentEncodedCodePoint(BufferBuilder, Input, I, K,
+              InSpecialQueryPercentEncodeSet)
+          else
+            AppendUTF8PercentEncodedCodePoint(BufferBuilder, Input, I, K,
+              InQueryPercentEncodeSet);
+          Inc(I, K);
         end;
       end;
 
@@ -1924,14 +2024,16 @@ begin
       begin
         if AtEOF then
         begin
-          URL.Fragment := URL.Fragment + PercentEncodeForFragment(Buffer);
-          Buffer := '';
+          URL.Fragment := URL.Fragment + BufferBuilder.ToString;
+          BufferBuilder.Clear;
           State := upsDone;
         end
         else
         begin
-          Buffer := Buffer + C;
-          Inc(I);
+          K := CodePointSequenceLengthAt(Input, I);
+          AppendUTF8PercentEncodedCodePoint(BufferBuilder, Input, I, K,
+            InFragmentPercentEncodeSet);
+          Inc(I, K);
         end;
       end;
 
@@ -1950,14 +2052,20 @@ begin
       State := upsDone;
   end; // while
 
-  // Handle remaining buffer in query/fragment states
-  if Buffer <> '' then
+  // Handle remaining buffer in opaque-path/query/fragment states. The opaque
+  // path is written here and nowhere else: the states after the opaque-path
+  // state (query, fragment) never return failure, so every parse that
+  // entered it reaches this line. A failure exit added after that state has
+  // to write the path first.
+  if OpaquePathActive then
+    URL.OpaquePath := OpaquePathBuilder.ToString;
+  if BufferBuilder.Length > 0 then
   begin
     case State of
       upsQuery:
-        URL.Query := URL.Query + PercentEncodeForQuery(Buffer, IsSpecial);
+        URL.Query := URL.Query + BufferBuilder.ToString;
       upsFragment:
-        URL.Fragment := URL.Fragment + PercentEncodeForFragment(Buffer);
+        URL.Fragment := URL.Fragment + BufferBuilder.ToString;
     end;
   end;
 

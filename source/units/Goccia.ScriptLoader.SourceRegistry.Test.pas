@@ -207,8 +207,10 @@ begin
   Expect<Boolean>(True).ToBe(True);
 end;
 
-{ A registered stdin source reaches the engine as it was read, though the
-  code page of LC_ALL=C turns each of its non-ASCII lines into '?'. }
+{ A registered stdin source reaches the engine as it was read, even under an
+  ASCII system code page, which would turn each of its non-ASCII lines into
+  '?'. No shipped program has that code page any more (ADR 0280); the test
+  keeps the source independent of it. }
 procedure TSourceRegistryTests.TestLoadKeepsTheRegisteredText;
 const
   SOURCE_TEXT = 'const s = "'#$00E9#$00FC'";'#10'[s.length];'#10;

@@ -10,6 +10,7 @@ import { value } from "./helpers/mixed-type-export.js";
 import { kind as exportedKind } from "./helpers/type-renamed-export.js";
 import { answer } from "./helpers/exported-interface.js";
 import type * as MissingNamespace from "./helpers/nonexistent-namespace.js";
+import * as typeOnlyExports from "./helpers/type-only-exports.ts";
 
 // None of these modules exists. Each statement is erased whole, so this file
 // loads without trying to resolve any of them.
@@ -18,6 +19,18 @@ export type * from "./helpers/nonexistent-star.js";
 export type * as MissingStar from "./helpers/nonexistent-star.js";
 import type { Foo } from "./nonexistent.js";
 export type { Bar };
+
+// Without ASI `export type` does not end at a line break, so what follows it
+// may be on the next line: an alias's name, or a specifier list. The name of
+// an exported interface may be there too, and `from` or `as` can be the name.
+export type
+NextLineAlias = string;
+export type
+{ NextLineName };
+export type
+from = string;
+export interface
+as { a: number }
 
 // A type-only import or export belongs at the top level, as a value one does:
 // inside a block or a function body it is a SyntaxError at its keyword, as tsc
@@ -56,6 +69,22 @@ test("type-only namespace imports and type-only re-exports load nothing", () => 
   expect(typeof MissingStar).toBe("undefined");
 });
 
+test("a module's type-only exports are not among the names it exports", () => {
+  expect(Object.keys(typeOnlyExports)).toEqual(["kept"]);
+});
+
+test("a type-only specifier list with no semicolon may be the last statement of a module", async () => {
+  const namespace = await import("./helpers/type-only-export-list-ends-file.ts");
+
+  expect(Object.keys(namespace)).toEqual(["kept"]);
+});
+
+test("a type-only wildcard with no semicolon may be the last statement of a module", async () => {
+  const namespace = await import("./helpers/type-only-export-wildcard-ends-file.ts");
+
+  expect(Object.keys(namespace)).toEqual(["kept"]);
+});
+
 test("type declarations in a block or a switch case bind nothing", () => {
   {
     type InBlock = number;
@@ -70,4 +99,20 @@ test("type declarations in a block or a switch case bind nothing", () => {
       expect(typeof InCase).toBe("undefined");
       break;
   }
+});
+
+test("without ASI an exported type alias's name may be on the line after the keyword", () => {
+  expect(typeof NextLineAlias).toBe("undefined");
+});
+
+test("without ASI a type-only specifier list may be on the line after export type", () => {
+  expect(typeof NextLineName).toBe("undefined");
+});
+
+test("without ASI an exported type alias named from may have its name on the line after the keyword", () => {
+  expect(typeof from).toBe("undefined");
+});
+
+test("without ASI an exported interface named as may have its name on the line after the keyword", () => {
+  expect(typeof as).toBe("undefined");
 });

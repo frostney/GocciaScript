@@ -53,6 +53,20 @@ describe("TextDecoder constructor", () => {
     expect(new TextDecoder("latin1").encoding).toBe("windows-1252");
   });
 
+  test("accepts 'x-user-defined', the label of x-user-defined", () => {
+    expect(new TextDecoder("x-user-defined").encoding).toBe("x-user-defined");
+    expect(new TextDecoder(" X-User-Defined\n").encoding).toBe("x-user-defined");
+  });
+
+  test("accepts the labels of UTF-16LE and UTF-16BE", () => {
+    for (const label of ["utf-16", "utf-16le", "unicode", "ucs-2", "csunicode", "iso-10646-ucs-2", "unicodefeff"]) {
+      expect(new TextDecoder(label).encoding).toBe("utf-16le");
+    }
+    for (const label of ["utf-16be", "unicodefffe"]) {
+      expect(new TextDecoder(label).encoding).toBe("utf-16be");
+    }
+  });
+
   test("strips ASCII whitespace from the label's ends", () => {
     expect(new TextDecoder(" \t\n\f\rlatin1 \t\n\f\r").encoding).toBe("windows-1252");
     expect(new TextDecoder("\n utf-8\t").encoding).toBe("utf-8");
@@ -83,12 +97,19 @@ describe("TextDecoder constructor", () => {
     }
   });
 
-  test("throws RangeError for a label of an encoding it does not decode", () => {
-    // UTF-16, x-user-defined and the legacy multi-byte encodings are not implemented
-    const labels = ["utf-16le", "utf-16be", "utf-16", "x-user-defined", "gbk", "gb18030", "big5", "euc-jp",
-      "iso-2022-jp", "shift_jis", "euc-kr"];
-    for (const label of labels) {
-      expect(() => new TextDecoder(label)).toThrow(RangeError);
+  test("a legacy multi-byte encoding's labels name it, lowercased", () => {
+    const names = {
+      gbk: "gbk", "x-gbk": "gbk", gb2312: "gbk", chinese: "gbk",
+      gb18030: "gb18030",
+      big5: "big5", "big5-hkscs": "big5", "x-x-big5": "big5",
+      "euc-jp": "euc-jp", cseucpkdfmtjapanese: "euc-jp",
+      "iso-2022-jp": "iso-2022-jp", csiso2022jp: "iso-2022-jp",
+      shift_jis: "shift_jis", sjis: "shift_jis", "windows-31j": "shift_jis", ms932: "shift_jis",
+      "euc-kr": "euc-kr", korean: "euc-kr", "windows-949": "euc-kr",
+    };
+    for (const [label, name] of Object.entries(names)) {
+      expect(new TextDecoder(label).encoding).toBe(name);
+      expect(new TextDecoder(` ${label.toUpperCase()}\n`).encoding).toBe(name);
     }
   });
 
@@ -139,5 +160,20 @@ describe("TextDecoder constructor", () => {
   test("prototype has correct toStringTag", () => {
     const dec = new TextDecoder();
     expect(Object.prototype.toString.call(dec)).toBe("[object TextDecoder]");
+  });
+});
+
+describe("TextDecoder's operations, as Web IDL defines them", () => {
+  test("Object.keys lists the prototype's members in the order they are defined", () => {
+    expect(Object.keys(TextDecoder.prototype)).toEqual(["encoding", "fatal", "ignoreBOM", "decode"]);
+  });
+
+  test("Object.keys lists the static operations in the order they are defined", () => {
+    expect(Object.keys(TextDecoder)).toEqual([]);
+  });
+
+  test("constructor and its symbol-keyed members stay not enumerable", () => {
+    expect(TextDecoder.prototype.propertyIsEnumerable("constructor")).toBe(false);
+    expect(TextDecoder.prototype.propertyIsEnumerable(Symbol.toStringTag)).toBe(false);
   });
 });

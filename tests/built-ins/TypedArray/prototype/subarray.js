@@ -131,6 +131,127 @@ describe("TypedArray.prototype.subarray", () => {
     expect(result.byteOffset).toBe(4);
     expect(result.length).toBe(6);
   });
+
+  test("preserves backing buffer for Number subclass when Symbol.species getter triggers GC", () => {
+    class SubInt32 extends Int32Array {
+      static get [Symbol.species]() {
+        Goccia.gc();
+        return Int32Array;
+      }
+    }
+
+    const ta = new SubInt32([10, 20, 30, 40]);
+    const sub = ta.subarray(1, 3);
+
+    expect(sub.buffer).toBe(ta.buffer);
+    expect(sub.byteOffset).toBe(4);
+    expect(sub.length).toBe(2);
+    expect(sub[0]).toBe(20);
+    expect(sub[1]).toBe(30);
+    sub[0] = 99;
+    expect(ta[1]).toBe(99);
+  });
+
+  test("preserves backing buffer for BigInt subclass when Symbol.species getter triggers GC", () => {
+    class SubBigInt64 extends BigInt64Array {
+      static get [Symbol.species]() {
+        Goccia.gc();
+        return BigInt64Array;
+      }
+    }
+
+    const ta = new SubBigInt64([10n, 20n, 30n, 40n]);
+    const sub = ta.subarray(1, 3);
+
+    expect(sub.buffer).toBe(ta.buffer);
+    expect(sub.byteOffset).toBe(8);
+    expect(sub.length).toBe(2);
+    expect(sub[0]).toBe(20n);
+    expect(sub[1]).toBe(30n);
+    sub[0] = 99n;
+    expect(ta[1]).toBe(99n);
+  });
+
+  test("preserves backing buffer when constructor getter triggers GC", () => {
+    const ta = new Int32Array([10, 20, 30, 40]);
+    Object.defineProperty(ta, "constructor", {
+      get() {
+        Goccia.gc();
+        return Int32Array;
+      },
+    });
+
+    const sub = ta.subarray(1, 3);
+
+    expect(sub.buffer).toBe(ta.buffer);
+    expect(sub.byteOffset).toBe(4);
+    expect(sub.length).toBe(2);
+    expect(sub[0]).toBe(20);
+    expect(sub[1]).toBe(30);
+  });
+
+  test("preserves backing buffer for length-tracking view when Symbol.species getter triggers GC", () => {
+    class SubUint16 extends Uint16Array {
+      static get [Symbol.species]() {
+        Goccia.gc();
+        return Uint16Array;
+      }
+    }
+
+    const buf = new ArrayBuffer(8, { maxByteLength: 16 });
+    const ta = new SubUint16(buf, 2);
+    ta[0] = 11;
+    ta[1] = 22;
+    ta[2] = 33;
+
+    const sub = ta.subarray(1);
+
+    expect(sub.buffer).toBe(buf);
+    expect(sub.byteOffset).toBe(4);
+    expect(sub.length).toBe(2);
+    expect(sub[0]).toBe(22);
+    expect(sub[1]).toBe(33);
+    buf.resize(12);
+    expect(sub.length).toBe(4);
+  });
+
+  test("passes the backing buffer to a Proxy species constructor when the Symbol.species getter triggers GC", () => {
+    const SpeciesProxy = new Proxy(Int32Array, {});
+    class SubInt32 extends Int32Array {
+      static get [Symbol.species]() {
+        Goccia.gc();
+        return SpeciesProxy;
+      }
+    }
+
+    const ta = new SubInt32([5, 6, 7, 8]);
+    const sub = ta.subarray(1, 3);
+
+    expect(sub.buffer).toBe(ta.buffer);
+    expect(sub.byteOffset).toBe(4);
+    expect(sub.length).toBe(2);
+    expect(sub[0]).toBe(6);
+    expect(sub[1]).toBe(7);
+  });
+
+  test("passes the backing buffer to a bound species constructor when the Symbol.species getter triggers GC", () => {
+    const BoundInt32 = Int32Array.bind(null);
+    class SubInt32 extends Int32Array {
+      static get [Symbol.species]() {
+        Goccia.gc();
+        return BoundInt32;
+      }
+    }
+
+    const ta = new SubInt32([5, 6, 7, 8]);
+    const sub = ta.subarray(1, 3);
+
+    expect(sub.buffer).toBe(ta.buffer);
+    expect(sub.byteOffset).toBe(4);
+    expect(sub.length).toBe(2);
+    expect(sub[0]).toBe(6);
+    expect(sub[1]).toBe(7);
+  });
 });
 
 describe("TypedArray.prototype.subarray non-finite range arguments", () => {

@@ -18,7 +18,8 @@ procedure InitJSON;
 implementation
 
 uses
-  SysUtils, Math, NumericText, Goccia.Core, Goccia.VM, Goccia.ObjModel, Goccia.BigIntV, Goccia.ThreadCleanupRegistry;
+  SysUtils, Math, NumericText, Goccia.Core, Goccia.VM, Goccia.ObjModel, Goccia.BigIntV, Goccia.ThreadCleanupRegistry,
+  Goccia.ThreadState;
 
 const
   okRawJSON = 28;   { 25.5.3 an object with [[IsRawJSON]]: frozen, null prototype, its rawJSON property }
@@ -29,6 +30,12 @@ const
   {$ELSE}
   MAX_DEPTH = 10000;
   {$ENDIF}
+  { parse polls the run's limits as stringify does (one unit of an instruction limit per value), every
+    JSON_POLL_VALUES values behind a countdown, so a small parse pays a compare (and one charge at its end when the
+    run counts instructions) and a long one stops at a spent deadline, budget or host abort }
+  JSON_POLL_VALUES = 1024;
+  { the code units of one string's value read between two polls, each poll one unit: a single long string stops too }
+  JSON_POLL_CHARS = 4096;
 
 type
   TArgs = PValue;
@@ -116,6 +123,7 @@ type
     Recs: Boolean;            { keep parse records (a reviver will run) }
     RecVals: Integer;         { TempRoots index of the record value array }
     Depth: Integer;
+    PollLeft: Integer;        { the values left before the next poll (JSON_POLL_VALUES at the start) }
   end;
 
 destructor TJRec.Destroy;
@@ -147,15 +155,49 @@ begin
   end;
 end;
 
-{ a JSON string at J.P (the opening quote) }
+{ the poll of a parse: the values read since the last one charged, the countdown reset }
+function JPoll(var J: TJParser): Boolean; noinline;
+begin
+  J.PollLeft := JSON_POLL_VALUES;
+  Result := PollInstructionUnits(JSON_POLL_VALUES);
+end;
+
+{ JSettle's charge, V (the parsed value) rooted across it }
+function JSettleCharge(var J: TJParser; var V: TValue): Boolean; noinline;
+begin
+  PushRoot(V);
+  Result := PollInstructionUnits(QWord(JSON_POLL_VALUES - J.PollLeft));
+  V := RootAt(TempTop - 1);
+  PopRoots(1);
+  J.PollLeft := JSON_POLL_VALUES;
+end;
+
+{ the values read since the last poll charged once the parse has read them all. Only a count is owed: without one
+  the deadline and an abort are seen at the next back edge or call, so a small parse pays a compare }
+function JSettle(var J: TJParser; var V: TValue): Boolean; inline;
+begin
+  if (J.PollLeft = JSON_POLL_VALUES) or not InstrCountedNow then Exit(True);
+  Result := JSettleCharge(J, V);
+end;
+
+{ a JSON string at J.P (the opening quote); False with a SyntaxError or a spent limit's abort pending }
 function JString(var J: TJParser; var Res: UnicodeString): Boolean;
-var Start, I, H, K, Code: Integer; C: WideChar; Buf: UnicodeString; BL: Integer;
+var Start, I, H, K, Code, Stop, PollLeft: Integer; C: WideChar; Buf: UnicodeString; BL: Integer;
 begin
   Inc(J.P);
   Start := J.P;
-  { no escape: one copy }
+  { no escape: one copy. The scan polls once per JSON_POLL_CHARS code units it passed, and the escaped path below
+    goes on from the scan's count, so a string charges one unit per JSON_POLL_CHARS code units of its value
+    however it is written }
   I := J.P;
-  while (I <= J.N) and (J.S[I] <> '"') and (J.S[I] <> '\') and (Ord(J.S[I]) >= $20) do Inc(I);
+  while True do
+  begin
+    Stop := I + JSON_POLL_CHARS;
+    if Stop > J.N + 1 then Stop := J.N + 1;
+    while (I < Stop) and (J.S[I] <> '"') and (J.S[I] <> '\') and (Ord(J.S[I]) >= $20) do Inc(I);
+    if (I < Stop) or (I > J.N) then Break;
+    if not PollInstructionUnits(1) then Exit(False);
+  end;
   if (I <= J.N) and (J.S[I] = '"') then
   begin
     Res := Copy(J.S, Start, I - Start);
@@ -166,6 +208,7 @@ begin
   BL := I - Start;
   if BL > 0 then Move(J.S[Start], Buf[1], BL * SizeOf(WideChar));
   J.P := I;
+  PollLeft := JSON_POLL_CHARS - BL mod JSON_POLL_CHARS;
   while True do
   begin
     if J.P > J.N then Exit(JErr(J, 'Unterminated string'));
@@ -205,6 +248,12 @@ begin
     Inc(BL);
     Buf[BL] := C;
     Inc(J.P);
+    Dec(PollLeft);
+    if PollLeft = 0 then
+    begin
+      PollLeft := JSON_POLL_CHARS;
+      if not PollInstructionUnits(1) then Exit(False);
+    end;
   end;
   Inc(J.P);
   SetLength(Buf, BL);
@@ -265,13 +314,15 @@ begin
   Result := True;
 end;
 
-function NewRec(var J: TJParser; Start: Integer; V: TValue): TJRec;
+function NewRec(var J: TJParser; Start: Integer; var V: TValue): TJRec;
 begin
   Result := TJRec.Create;
   Result.SrcStart := Start;
   Result.SrcLen := J.P - Start;
   Result.ValIdx := ArrayLen(ObjOf(TempRoots[J.RecVals]));
+  { ArrayPush can grow RecVals and collect, moving a young V; read the moved value back }
   ArrayPush(ObjOf(TempRoots[J.RecVals]), V);
+  V := ObjOf(TempRoots[J.RecVals])^.Elements^.Data[Result.ValIdx];
 end;
 
 { a JSON value at J.P (white space before it skipped); Rec its parse record when J.Recs }
@@ -286,13 +337,16 @@ var Start: Integer; T: UnicodeString; V: TValue; K: PStr; Sub: TJRec; Elems, Ent
   end;
 begin
   Rec := nil;
+  { each value one unit, charged at every JSON_POLL_VALUESth (a countdown: see StringToBigIntV in Goccia.VM) }
+  Dec(J.PollLeft);
+  if (J.PollLeft = 0) and not JPoll(J) then Exit(False);
   JWs(J);
   if J.P > J.N then Exit(JErr(J, 'Unexpected end'));
   Start := J.P;
   case J.S[J.P] of
     '{':
       begin
-        if J.Depth >= MAX_DEPTH then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
+        if (J.Depth >= MAX_DEPTH) or NativeStackLow then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
         Inc(J.Depth);
         Inc(J.P);
         PushRoot(MkPtr(NewPlainObject(ObjectProto, 4)));
@@ -340,7 +394,7 @@ begin
       end;
     '[':
       begin
-        if J.Depth >= MAX_DEPTH then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
+        if (J.Depth >= MAX_DEPTH) or NativeStackLow then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
         Inc(J.Depth);
         Inc(J.P);
         PushRoot(MkPtr(NewArray(0, 4)));
@@ -396,7 +450,7 @@ threadvar
   JSrc: UnicodeString;   { the text a reviver's parse records point into }
 
 { the JSON.parse source text access proposal's InternalizeJSONProperty(holder, name, reviver, parseRecord) }
-function Internalize(Holder: TValue; Name: PStr; Reviver: TValue; Rec: TJRec; RecVals: Integer;
+function Internalize(Holder: TValue; Name: PStr; Reviver: TValue; Rec: TJRec; RecVals, Depth: Integer;
   var Res: TValue): Boolean;
 var Val, Ctx, NewEl: TValue; IsArr: Boolean; Len: Int64; I: Int64; KI: Integer; Keys: TValue; K: PStr; N, X: Integer;
   Elems, Ents: array of TJRec; EKeys: array of UnicodeString; Sub: TJRec; CA: array[0..2] of TValue;
@@ -422,6 +476,7 @@ begin
   Val := RootAt(TempTop - 2);
   if IsObject(Val) then
   begin
+    if (Depth >= MAX_DEPTH) or NativeStackLow then begin PopRoots(4); Exit(ThrowError('RangeError', 'Maximum call stack size exceeded')); end;
     if not IsArrayV(Val, IsArr) then begin PopRoots(4); Exit(False); end;
     if IsArr then
     begin
@@ -432,7 +487,7 @@ begin
         if not PollInterrupt then begin PopRoots(4); Exit(False); end;
         K := IntAtom(I);
         if I <= High(Elems) then Sub := Elems[I] else Sub := nil;
-        if not Internalize(RootAt(TempTop - 2), K, RootAt(TempTop - 3), Sub, RecVals, NewEl) then begin PopRoots(4); Exit(False); end;
+        if not Internalize(RootAt(TempTop - 2), K, RootAt(TempTop - 3), Sub, RecVals, Depth + 1, NewEl) then begin PopRoots(4); Exit(False); end;
         if NewEl = VUndefined then
         begin
           if not DeleteProp(RootAt(TempTop - 2), K) then begin PopRoots(4); Exit(False); end;
@@ -456,7 +511,7 @@ begin
           for X := High(EKeys) downto 0 do
             if EKeys[X] = KS then begin Sub := Ents[X]; Break; end;
         end;
-        if not Internalize(RootAt(TempTop - 3), K, RootAt(TempTop - 4), Sub, RecVals, NewEl) then begin PopRoots(5); Exit(False); end;
+        if not Internalize(RootAt(TempTop - 3), K, RootAt(TempTop - 4), Sub, RecVals, Depth + 1, NewEl) then begin PopRoots(5); Exit(False); end;
         if NewEl = VUndefined then
         begin
           if not DeleteProp(RootAt(TempTop - 3), K) then begin PopRoots(5); Exit(False); end;
@@ -482,8 +537,11 @@ begin
   J.P := 1;
   J.N := Length(J.S);
   J.Depth := 0;
+  J.PollLeft := JSON_POLL_VALUES;
   J.Recs := IsCallable(Arg(Args, Argc, 2));
   PushRoot(Arg(Args, Argc, 2));
+  { the record array starts with room for four values: tests/built-ins/JSON/gc/parse-record-growth.js and
+    scripts/engine/regress/json-parse-reviver-record-gc.js place a collection on its first growth, the fifth value }
   PushRoot(MkPtr(NewArray(0, 4)));
   J.RecVals := TempTop - 1;
   Rec := nil;
@@ -491,6 +549,7 @@ begin
     if not JValue(J, V, Rec) then begin PopRoots(2); Exit(False); end;
     JWs(J);
     if J.P <= J.N then begin PopRoots(2); Exit(JErr(J, 'Unexpected non-whitespace character after JSON')); end;
+    if not JSettle(J, V) then begin PopRoots(2); Exit(False); end;
     if not J.Recs then begin Res := V; PopRoots(2); Exit(True); end;
     { 25.5.1 step 11: the root's holder }
     PushRoot(V);
@@ -499,7 +558,7 @@ begin
     Saved := JSrc;
     JSrc := J.S;
     try
-      Result := Internalize(RootAt(TempTop - 1), AtomOf(''), RootAt(TempTop - 4), Rec, J.RecVals, Res);
+      Result := Internalize(RootAt(TempTop - 1), AtomOf(''), RootAt(TempTop - 4), Rec, J.RecVals, 0, Res);
     finally
       JSrc := Saved;
     end;
@@ -706,7 +765,7 @@ function SerializeObject(var O: TJOut; V: TValue): Boolean;
 var Keys: TValue; I, N, Mark: Integer; Stepback: UnicodeString; Any, Skip: Boolean; K: PStr;
 begin
   if InStack(O, V) then Exit(ThrowTypeError('Converting circular structure to JSON'));
-  if O.Depth >= MAX_DEPTH then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
+  if (O.Depth >= MAX_DEPTH) or NativeStackLow then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
   Inc(O.Depth);
   PushRoot(V);
   ArrayPush(ObjOf(TempRoots[O.Stack]), V);
@@ -766,7 +825,7 @@ function SerializeArray(var O: TJOut; V: TValue): Boolean;
 var Len, I: Int64; Stepback: UnicodeString; Skip: Boolean; E: TValue;
 begin
   if InStack(O, V) then Exit(ThrowTypeError('Converting circular structure to JSON'));
-  if O.Depth >= MAX_DEPTH then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
+  if (O.Depth >= MAX_DEPTH) or NativeStackLow then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
   Inc(O.Depth);
   PushRoot(V);
   ArrayPush(ObjOf(TempRoots[O.Stack]), V);
@@ -1020,6 +1079,7 @@ begin
   J.P := 1;
   J.N := Length(S);
   J.Depth := 0;
+  J.PollLeft := JSON_POLL_VALUES;
   J.Recs := False;
   if not JValue(J, V, Rec) then begin PopRoots(1); Exit(False); end;
   if J.P <= J.N then begin PopRoots(1); Exit(JErr(J, 'Unexpected non-whitespace character after JSON')); end;
@@ -1073,5 +1133,6 @@ begin
 end;
 
 initialization
+  {$I Goccia.JSON.ThreadState.inc}
   RegisterThreadvarCleanup(@GocciaJSONThreadvarCleanup);
 end.

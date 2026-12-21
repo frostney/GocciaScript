@@ -37,6 +37,16 @@ describe("atob", () => {
     expect(typeof atob).toBe("function");
   });
 
+  test("is a writable, configurable property of the global object, a function named atob with length 1 and native source", () => {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, "atob");
+    expect(descriptor.value).toBe(atob);
+    expect(descriptor.writable).toBe(true);
+    expect(descriptor.configurable).toBe(true);
+    expect(atob.name).toBe("atob");
+    expect(atob.length).toBe(1);
+    expect(Function.prototype.toString.call(atob)).toBe("function atob() { [native code] }");
+  });
+
   test("decodes empty string", () => {
     expect(atob("")).toBe("");
   });
@@ -174,5 +184,15 @@ describe("atob", () => {
       const ch = String.fromCharCode(b);
       expect(atob(btoa(ch))).toBe(ch);
     });
+  });
+
+  // #2649: the whitespace and alphabet checks match no RegExp a script can see
+  test("leaves the script's RegExp match state alone, decoded or refused", () => {
+    /(keep)/.exec("xkeepx");
+    const decoded = atob(" YW Jj\n");
+    let refused = 0;
+    try { atob("Y*=="); } catch (e) { refused = refused + 1; }
+    const seen = [RegExp.$1, RegExp.lastMatch, RegExp.input, decoded, refused];
+    expect(seen).toEqual(["keep", "keep", "xkeepx", "abc", 1]);
   });
 });

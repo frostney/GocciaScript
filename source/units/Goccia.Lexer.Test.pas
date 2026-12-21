@@ -60,6 +60,14 @@ type
     procedure TestTemplateLineContinuationRawNormalizesTerminators;
     procedure TestUnicodeEscapeOverflowRaisesLexerError;
     procedure TestTokenSpansUseUTF16CodeUnitOffsets;
+    procedure TestGroupRecordAnswersOnlyForTheTokensItPaired;
+    procedure TestIdentifierNameTextFollowsSourceIdentifierRules;
+    procedure AssertTokenLines(const AToken: TGocciaToken;
+      const AStartLine, AColumn, AEndLine: Integer);
+    procedure TestStringSpanningLinesStartsAtItsQuote;
+    procedure TestTemplateSpanningLinesStartsAtItsBacktick;
+    procedure TestTemplatePartsSpanningLinesKeepTheirStart;
+    procedure TestTokenOnOneLineEndsOnItsStartLine;
   public
     procedure TestAstralIdentifierAllocations;
     procedure SetupTests; override;
@@ -99,6 +107,258 @@ begin
   Test('Unicode escape overflow raises lexer error', TestUnicodeEscapeOverflowRaisesLexerError);
   Test('Token spans use zero-based half-open UTF-16 code-unit offsets',
     TestTokenSpansUseUTF16CodeUnitOffsets);
+  Test('A group record answers only for the two tokens it paired',
+    TestGroupRecordAnswersOnlyForTheTokensItPaired);
+  Test('Identifier name text follows the source identifier rules',
+    TestIdentifierNameTextFollowsSourceIdentifierRules);
+  Test('A string that spans lines starts at its quote',
+    TestStringSpanningLinesStartsAtItsQuote);
+  Test('A template that spans lines starts at its backtick',
+    TestTemplateSpanningLinesStartsAtItsBacktick);
+  Test('Template parts that span lines keep their start',
+    TestTemplatePartsSpanningLinesKeepTheirStart);
+  Test('A token on one line ends on the line it starts on',
+    TestTokenOnOneLineEndsOnItsStartLine);
+end;
+
+// IsIdentifierNameText says whether a string (an enum member's name) is one
+// identifier name as source text, under the lexer's rules: standard
+// ID_Start / ID_Continue, plus GocciaScript's non-ASCII extension when the
+// lexer has it.
+procedure TLexerTests.TestIdentifierNameTextFollowsSourceIdentifierRules;
+var
+  Lexer: TGocciaLexer;
+begin
+  Lexer := TGocciaLexer.Create('', '<test>');
+  try
+    Expect<Boolean>(Lexer.IsIdentifierNameText('x')).ToBe(True);
+    Expect<Boolean>(Lexer.IsIdentifierNameText('$_a1')).ToBe(True);
+    Expect<Boolean>(Lexer.IsIdentifierNameText('class')).ToBe(True);
+    Expect<Boolean>(Lexer.IsIdentifierNameText('a' + #$200C + 'b')).ToBe(True);
+    Expect<Boolean>(Lexer.IsIdentifierNameText(#$D801#$DC00)).ToBe(True);
+    Expect<Boolean>(Lexer.IsIdentifierNameText('')).ToBe(False);
+    Expect<Boolean>(Lexer.IsIdentifierNameText('%this')).ToBe(False);
+    Expect<Boolean>(Lexer.IsIdentifierNameText('#a')).ToBe(False);
+    Expect<Boolean>(Lexer.IsIdentifierNameText('a b')).ToBe(False);
+    Expect<Boolean>(Lexer.IsIdentifierNameText('1a')).ToBe(False);
+    Expect<Boolean>(Lexer.IsIdentifierNameText('\u0078')).ToBe(False);
+    Expect<Boolean>(Lexer.IsIdentifierNameText(#$D800)).ToBe(False);
+    // The extension (on by default) takes any non-ASCII character that is
+    // not whitespace, as the lexer reads an emoji identifier.
+    Expect<Boolean>(Lexer.IsIdentifierNameText(#$D83D#$DE00)).ToBe(True);
+    Expect<Boolean>(Lexer.IsIdentifierNameText('a' + #$00A0)).ToBe(False);
+    Lexer.StandardIdentifiers := True;
+    Expect<Boolean>(Lexer.IsIdentifierNameText(#$D83D#$DE00)).ToBe(False);
+    Expect<Boolean>(Lexer.IsIdentifierNameText(#$D801#$DC00)).ToBe(True);
+  finally
+    Lexer.Free;
+  end;
+end;
+
+// A group record (TGocciaTokenList.RecordGroup) is trusted only while its
+// closing bracket still points back at its opening one. A slot whose token
+// was deleted starts again without a partner, so the opening bracket that
+// still names the slot gets no answer, whatever token the slot holds now.
+procedure TLexerTests.TestGroupRecordAnswersOnlyForTheTokensItPaired;
+var
+  Tokens: TGocciaTokenList;
+
+  // ( a [ b ] c ) d
+  procedure AddEightTokens;
+  begin
+    Tokens.Add(gttLeftParen, '(', 0, 1);
+    Tokens.Add(gttIdentifier, 'a', 1, 2);
+    Tokens.Add(gttLeftBracket, '[', 2, 3);
+    Tokens.Add(gttIdentifier, 'b', 3, 4);
+    Tokens.Add(gttRightBracket, ']', 4, 5);
+    Tokens.Add(gttIdentifier, 'c', 5, 6);
+    Tokens.Add(gttRightParen, ')', 6, 7);
+    Tokens.Add(gttIdentifier, 'd', 7, 8);
+  end;
+
+begin
+  Tokens := TGocciaTokenList.Create(nil);
+  try
+    AddEightTokens;
+    Tokens.RecordGroup(2, 4);
+    Tokens.RecordGroup(0, 6);
+
+    // Intact: each opening bracket answers with its closing one, and no
+    // other token answers.
+    Expect<Integer>(Tokens.GroupClose(0)).ToBe(6);
+    Expect<Integer>(Tokens.GroupClose(2)).ToBe(4);
+    Expect<Integer>(Tokens.GroupClose(1)).ToBe(-1);
+    Expect<Integer>(Tokens.GroupClose(4)).ToBe(-1);
+    Expect<Integer>(Tokens.GroupClose(6)).ToBe(-1);
+    Expect<Integer>(Tokens.GroupClose(-1)).ToBe(-1);
+    Expect<Integer>(Tokens.GroupClose(8)).ToBe(-1);
+
+    // A pair that is no pair leaves no record.
+    Tokens.RecordGroup(5, 5);
+    Tokens.RecordGroup(7, 5);
+    Tokens.RecordGroup(5, 8);
+    Expect<Integer>(Tokens.GroupClose(5)).ToBe(-1);
+    Expect<Integer>(Tokens.GroupClose(7)).ToBe(-1);
+
+    // The ')' and what follows it go. The '(' still names slot 6, first
+    // past the end of the list and then holding another token.
+    Tokens.Delete(7);
+    Tokens.Delete(6);
+    Expect<Integer>(Tokens.GroupClose(0)).ToBe(-1);
+    Tokens.Add(gttIdentifier, 'e', 6, 7);
+    Tokens.Add(gttIdentifier, 'f', 7, 8);
+    Expect<Integer>(Tokens.GroupClose(0)).ToBe(-1);
+    // The inner group lost neither bracket.
+    Expect<Integer>(Tokens.GroupClose(2)).ToBe(4);
+
+    // Slot 6 closes another group now: it answers for that one only.
+    Tokens.Delete(7);
+    Tokens.Delete(6);
+    Tokens.Delete(5);
+    Tokens.Add(gttLeftParen, '(', 5, 6);
+    Tokens.Add(gttRightParen, ')', 6, 7);
+    Tokens.RecordGroup(5, 6);
+    Expect<Integer>(Tokens.GroupClose(5)).ToBe(6);
+    Expect<Integer>(Tokens.GroupClose(0)).ToBe(-1);
+
+    // A new record for the old opening bracket holds again.
+    Tokens.Add(gttRightParen, ')', 7, 8);
+    Tokens.RecordGroup(0, 7);
+    Expect<Integer>(Tokens.GroupClose(0)).ToBe(7);
+    Expect<Integer>(Tokens.GroupClose(5)).ToBe(6);
+
+    // Reset keeps the storage and no record: the same tokens in the same
+    // slots answer nothing until a scan pairs them again.
+    Tokens.Reset;
+    AddEightTokens;
+    Expect<Integer>(Tokens.GroupClose(0)).ToBe(-1);
+    Expect<Integer>(Tokens.GroupClose(2)).ToBe(-1);
+    Expect<Integer>(Tokens.GroupClose(5)).ToBe(-1);
+  finally
+    Tokens.Free;
+  end;
+end;
+
+procedure TLexerTests.AssertTokenLines(const AToken: TGocciaToken;
+  const AStartLine, AColumn, AEndLine: Integer);
+begin
+  Expect<Integer>(AToken.StartLine).ToBe(AStartLine);
+  Expect<Integer>(AToken.Column).ToBe(AColumn);
+  Expect<Integer>(AToken.EndLine).ToBe(AEndLine);
+end;
+
+// A string with a line continuation, or with a raw U+2028 or U+2029 (which
+// ES2026 §12.9.4 lets a string hold), starts on one line and ends on a later
+// one. StartLine and Column name its opening quote; EndLine its last line.
+procedure TLexerTests.TestStringSpanningLinesStartsAtItsQuote;
+const
+  UNICODE_LINE_SEPARATOR = #$2028;
+  UNICODE_PARAGRAPH_SEPARATOR = #$2029;
+  Breaks: array[0..6] of string = (
+    '\' + #10,
+    '\' + #13#10,
+    '\' + #13,
+    '\' + UNICODE_LINE_SEPARATOR,
+    '\' + UNICODE_PARAGRAPH_SEPARATOR,
+    UNICODE_LINE_SEPARATOR,
+    UNICODE_PARAGRAPH_SEPARATOR
+  );
+var
+  I: Integer;
+  Lexer: TGocciaLexer;
+  Tokens: TGocciaTokenList;
+begin
+  for I := Low(Breaks) to High(Breaks) do
+  begin
+    Lexer := TGocciaLexer.Create('x = "a' + Breaks[I] + 'b" + 1;', '<test>');
+    try
+      ScanAllTokens(Lexer, glgInputElementRegExp);
+      Tokens := Lexer.Tokens;
+      Expect<TGocciaTokenType>(Tokens[2].TokenType).ToBe(gttString);
+      AssertTokenLines(Tokens[2], 1, 5, 2);
+      Expect<Integer>(Tokens[2].EndColumn).ToBe(2);
+      // The token after it starts on the string's last line.
+      AssertTokenLines(Tokens[3], 2, 4, 2);
+    finally
+      Lexer.Free;
+    end;
+  end;
+
+  Lexer := TGocciaLexer.Create('"a\' + #10 + 'b\' + #10 + 'c"', '<test>');
+  try
+    ScanAllTokens(Lexer, glgInputElementRegExp);
+    AssertTokenLines(Lexer.Tokens[0], 1, 1, 3);
+  finally
+    Lexer.Free;
+  end;
+end;
+
+procedure TLexerTests.TestTemplateSpanningLinesStartsAtItsBacktick;
+var
+  Lexer: TGocciaLexer;
+  Tokens: TGocciaTokenList;
+begin
+  Lexer := TGocciaLexer.Create('y;' + #10 + 'x = `a' + #10 + 'b' + #13#10 + 'c`;', '<test>');
+  try
+    ScanAllTokens(Lexer, glgInputElementRegExp);
+    Tokens := Lexer.Tokens;
+    Expect<TGocciaTokenType>(Tokens[4].TokenType).ToBe(gttTemplate);
+    AssertTokenLines(Tokens[4], 2, 5, 4);
+    AssertTokenLines(Tokens[5], 4, 3, 4);
+  finally
+    Lexer.Free;
+  end;
+end;
+
+// A template with substitutions is a head, middles and a tail, each a token
+// of its own that can span lines; a middle or tail starts after the brace
+// that closes the substitution before it.
+procedure TLexerTests.TestTemplatePartsSpanningLinesKeepTheirStart;
+var
+  Lexer: TGocciaLexer;
+  Tokens: TGocciaTokenList;
+begin
+  Lexer := TGocciaLexer.Create('`a' + #10 + '${1}b' + #10 + '${2}c' + #10 + '`', '<test>');
+  try
+    ScanGoalSequence(Lexer, [
+      glgInputElementRegExp,
+      glgInputElementRegExp,
+      glgInputElementRegExp,
+      glgInputElementTemplateTail,
+      glgInputElementRegExp,
+      glgInputElementRegExp,
+      glgInputElementTemplateTail
+    ]);
+    Tokens := Lexer.Tokens;
+    Expect<TGocciaTokenType>(Tokens[0].TokenType).ToBe(gttTemplateHead);
+    AssertTokenLines(Tokens[0], 1, 1, 2);
+    Expect<TGocciaTokenType>(Tokens[3].TokenType).ToBe(gttTemplateMiddle);
+    AssertTokenLines(Tokens[3], 2, 5, 3);
+    Expect<TGocciaTokenType>(Tokens[6].TokenType).ToBe(gttTemplateTail);
+    AssertTokenLines(Tokens[6], 3, 5, 4);
+  finally
+    Lexer.Free;
+  end;
+end;
+
+procedure TLexerTests.TestTokenOnOneLineEndsOnItsStartLine;
+var
+  Lexer: TGocciaLexer;
+  Tokens: TGocciaTokenList;
+begin
+  Lexer := TGocciaLexer.Create('a' + #10 + '  "bc" `d`' + #10, '<test>');
+  try
+    ScanAllTokens(Lexer, glgInputElementRegExp);
+    Tokens := Lexer.Tokens;
+    AssertTokenLines(Tokens[0], 1, 1, 1);
+    AssertTokenLines(Tokens[1], 2, 3, 2);
+    AssertTokenLines(Tokens[2], 2, 8, 2);
+    // The end of input after a trailing line break is one position.
+    Expect<TGocciaTokenType>(Tokens[3].TokenType).ToBe(gttEOF);
+    AssertTokenLines(Tokens[3], 3, 1, 3);
+  finally
+    Lexer.Free;
+  end;
 end;
 
 procedure TLexerTests.TestTokenSpansUseUTF16CodeUnitOffsets;
@@ -210,9 +470,9 @@ begin
   try
     ScanAllTokens(Lexer, glgInputElementHashbangOrRegExp);
     Tokens := Lexer.Tokens;
-    Expect<Integer>(Tokens[0].Line).ToBe(2);
+    Expect<Integer>(Tokens[0].StartLine).ToBe(2);
     Expect<Integer>(Tokens[0].Column).ToBe(1);
-    Expect<Integer>(Tokens[1].Line).ToBe(2);
+    Expect<Integer>(Tokens[1].StartLine).ToBe(2);
   finally
     Lexer.Free;
   end;
@@ -252,7 +512,7 @@ begin
     Tokens := Lexer.Tokens;
     Expect<Integer>(Tokens.Count).ToBe(6);
     Expect<TGocciaTokenType>(Tokens[0].TokenType).ToBe(gttConst);
-    Expect<Integer>(Tokens[0].Line).ToBe(2);
+    Expect<Integer>(Tokens[0].StartLine).ToBe(2);
   finally
     Lexer.Free;
   end;
@@ -475,7 +735,7 @@ begin
     Tokens := Lexer.Tokens;
     // Second 'const' at index 5 should be on line 2, column 1
     Expect<TGocciaTokenType>(Tokens[5].TokenType).ToBe(gttConst);
-    Expect<Integer>(Tokens[5].Line).ToBe(2);
+    Expect<Integer>(Tokens[5].StartLine).ToBe(2);
     Expect<Integer>(Tokens[5].Column).ToBe(1);
   finally
     Lexer.Free;
@@ -487,7 +747,7 @@ begin
     ScanAllTokens(Lexer, glgInputElementRegExp);
     Tokens := Lexer.Tokens;
     Expect<TGocciaTokenType>(Tokens[5].TokenType).ToBe(gttConst);
-    Expect<Integer>(Tokens[5].Line).ToBe(2);
+    Expect<Integer>(Tokens[5].StartLine).ToBe(2);
     Expect<Integer>(Tokens[5].Column).ToBe(1);
   finally
     Lexer.Free;
@@ -546,7 +806,7 @@ begin
     ScanAllTokens(Lexer, glgInputElementRegExp);
     Tokens := Lexer.Tokens;
     Expect<TGocciaTokenType>(Tokens[0].TokenType).ToBe(gttConst);
-    Expect<Integer>(Tokens[0].Line).ToBe(2);
+    Expect<Integer>(Tokens[0].StartLine).ToBe(2);
   finally
     Lexer.Free;
   end;
@@ -557,7 +817,7 @@ begin
     ScanAllTokens(Lexer, glgInputElementRegExp);
     Tokens := Lexer.Tokens;
     Expect<TGocciaTokenType>(Tokens[0].TokenType).ToBe(gttConst);
-    Expect<Integer>(Tokens[0].Line).ToBe(2);
+    Expect<Integer>(Tokens[0].StartLine).ToBe(2);
   finally
     Lexer.Free;
   end;
@@ -576,7 +836,7 @@ begin
     ScanAllTokens(Lexer, glgInputElementRegExp);
     Tokens := Lexer.Tokens;
     Expect<TGocciaTokenType>(Tokens[0].TokenType).ToBe(gttConst);
-    Expect<Integer>(Tokens[0].Line).ToBe(2);
+    Expect<Integer>(Tokens[0].StartLine).ToBe(2);
   finally
     Lexer.Free;
   end;
@@ -586,7 +846,7 @@ begin
     ScanAllTokens(Lexer, glgInputElementRegExp);
     Tokens := Lexer.Tokens;
     Expect<TGocciaTokenType>(Tokens[0].TokenType).ToBe(gttConst);
-    Expect<Integer>(Tokens[0].Line).ToBe(2);
+    Expect<Integer>(Tokens[0].StartLine).ToBe(2);
   finally
     Lexer.Free;
   end;
@@ -770,7 +1030,7 @@ begin
     Expect<TGocciaTokenType>(Tokens[0].TokenType).ToBe(gttTemplateHead);
     Expect<TGocciaTokenType>(Tokens[3].TokenType).ToBe(gttTemplateTail);
     Expect<TGocciaTokenType>(Tokens[5].TokenType).ToBe(gttConst);
-    Expect<Integer>(Tokens[5].Line).ToBe(2);
+    Expect<Integer>(Tokens[5].StartLine).ToBe(2);
     Expect<Integer>(Tokens[5].Column).ToBe(9);
   finally
     Lexer.Free;

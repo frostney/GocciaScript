@@ -47,8 +47,8 @@ type
   end;
   PGocciaTemplateTokenValue = ^TGocciaTemplateTokenValue;
 
-  // A token is a 24-byte record in its list's chunked storage, and
-  // TGocciaToken points at one. As class instances, a million tokens cost a
+  // A token is a record of 24 bytes on a 64-bit target and 20 on a 32-bit one
+  // in its list's chunked storage, and TGocciaToken points at one. As class instances, a million tokens cost a
   // heap block each (header, VMT, constructor frame) and a list slot. Here a
   // token's address is stable until it is deleted, the list frees them all at
   // once, and two things a token needs are kept once per list instead of per
@@ -65,22 +65,30 @@ type
     FType: TGocciaTokenType;
     FContainsEscape: Boolean;
     FOwner: Word;
+    // For a bracket of a group the list knows to be closed (RecordGroup),
+    // the index of the bracket at its other end plus one; 0 when none. On a
+    // 64-bit target it fills the record's padding, so a token stays 24
+    // bytes; on a 32-bit one it adds 4.
+    FGroupPartner: Integer;
     function GetSpan: TGocciaSourceSpan;
     function GetTemplateValue: TGocciaTemplateTokenValue;
-    function GetLine: Integer;
     function GetStartLine: Integer;
+    function GetEndLine: Integer;
     function GetColumn: Integer;
     function GetEndColumn: Integer;
   public
     property TokenType: TGocciaTokenType read FType;
     property Lexeme: string read FLexeme;
-    // Line is the line the token ends on and StartLine the one it starts on.
-    // They differ for a template literal or a string with a line continuation,
-    // so a line terminator separates two tokens when the first one's Line is
-    // before the second one's StartLine.
-    property Line: Integer read GetLine;
+    // StartLine and Column are where the token starts: the position an
+    // error or a node names. EndLine is the line its last character is on.
+    // They differ for a token that spans lines (a template literal, a string
+    // with a line continuation or an unescaped U+2028 or U+2029), so a line
+    // terminator separates two tokens when the first one's EndLine is before
+    // the second one's StartLine. There is no Line: a position pairs
+    // StartLine with Column, and the end line is asked for by name.
     property StartLine: Integer read GetStartLine;
     property Column: Integer read GetColumn;
+    property EndLine: Integer read GetEndLine;
     property EndColumn: Integer read GetEndColumn;
     property Span: TGocciaSourceSpan read GetSpan;
     property ContainsEscape: Boolean read FContainsEscape;
@@ -121,6 +129,18 @@ type
     procedure Clear;
     // Clear, keeping the token storage for the next tokens
     procedure Reset;
+    // Records that the bracket at AOpenIndex opens a group that the bracket
+    // at ACloseIndex closes, with every bracket between them paired inside
+    // it. A scan that passes the group again can step from one to the other
+    // (GroupClose).
+    procedure RecordGroup(const AOpenIndex, ACloseIndex: Integer); inline;
+    // The index of the bracket that closes the group the bracket at
+    // AOpenIndex opens, as RecordGroup recorded it, or -1 when no record
+    // holds for the tokens the list has now. Tokens only go from the end
+    // and a deleted slot is zeroed, so a record holds while the closing
+    // token still points back at the opening one: deleting the closer, or
+    // any token before it, deletes the closer too.
+    function GroupClose(const AOpenIndex: Integer): Integer; inline;
     // Unchecked: AIndex must be below Count.
     function At(const AIndex: Integer): TGocciaToken; inline;
     property Count: Integer read FCount;
@@ -316,6 +336,30 @@ begin
   FTemplateValues := nil;
 end;
 
+procedure TGocciaTokenList.RecordGroup(const AOpenIndex, ACloseIndex: Integer);
+begin
+  if (AOpenIndex < 0) or (ACloseIndex <= AOpenIndex) or
+     (ACloseIndex >= FCount) then
+    Exit;
+  At(AOpenIndex)^.FGroupPartner := ACloseIndex + 1;
+  At(ACloseIndex)^.FGroupPartner := AOpenIndex + 1;
+end;
+
+function TGocciaTokenList.GroupClose(const AOpenIndex: Integer): Integer;
+var
+  CloseIndex: Integer;
+begin
+  Result := -1;
+  if (AOpenIndex < 0) or (AOpenIndex >= FCount) then
+    Exit;
+  CloseIndex := At(AOpenIndex)^.FGroupPartner - 1;
+  // A slot written since the record was made starts zeroed and points back
+  // at nothing; a later record for the same closer rewrites both ends.
+  if (CloseIndex > AOpenIndex) and (CloseIndex < FCount) and
+     (At(CloseIndex)^.FGroupPartner = AOpenIndex + 1) then
+    Result := CloseIndex;
+end;
+
 function TGocciaTokenList.GetItem(const AIndex: Integer): TGocciaToken;
 begin
   if (AIndex < 0) or (AIndex >= FCount) then
@@ -344,7 +388,7 @@ begin
   end;
 end;
 
-function TGocciaTokenRec.GetLine: Integer;
+function TGocciaTokenRec.GetEndLine: Integer;
 begin
   Result := GetSpan.EndLine;
 end;

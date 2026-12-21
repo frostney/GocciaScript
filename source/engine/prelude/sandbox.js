@@ -509,9 +509,10 @@
   const shellCommand = (line) => {
     const cmd = {};
     let executed = false, result, quiet = false, noThrow = false;
+    let hasCwd = false, cwdPath = '', hasEnv = false, envPairs = [];
     const ensure = () => {
       if (executed) return;
-      result = n.sbShell(line);
+      result = (hasCwd || hasEnv) ? n.sbShell(line, hasCwd, cwdPath, hasEnv, envPairs) : n.sbShell(line);
       executed = true;
       if (result[0] !== 0 && !noThrow)
         throw new TypeErrorC('Shell command failed with exit code ' + result[0] + ': ' + trim(result[2]));
@@ -533,6 +534,30 @@
     def(cmd, 'json', 0, () => settle(() => { ensure(); return parseJSON(result[1]); }));
     def(cmd, 'quiet', 0, () => { quiet = true; return cmd; });
     def(cmd, 'nothrow', 0, () => { noThrow = true; return cmd; });
+    def(cmd, 'cwd', 1, (a) => {
+      if (typeof a[0] !== 'string') throw new TypeErrorC('$.cwd path must be a string');
+      hasCwd = true;
+      cwdPath = a[0];
+      return cmd;
+    });
+    def(cmd, 'env', 1, (a) => {
+      const vars = a[0];
+      if (!isObject(vars)) throw new TypeErrorC('$.env variables must be an object');
+      const keys = ownKeys(vars);
+      const next = [];
+      for (let i = 0; i < keys.length; i++) {
+        const k = keys[i];
+        if (typeof k !== 'string') continue;
+        const v = vars[k];
+        if (v === undefined) continue;
+        if (typeof v !== 'string') throw new TypeErrorC('$.env value for "' + k + '" must be a string');
+        push(next, k);
+        push(next, v);
+      }
+      hasEnv = true;
+      envPairs = next;
+      return cmd;
+    });
     return cmd;
   };
 

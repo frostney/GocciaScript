@@ -25,7 +25,9 @@ implementation
 uses
   SysUtils
   {$IFDEF MSWINDOWS},
-  Windows{$ENDIF};
+  Windows{$ENDIF},
+
+  ProcessEncoding;
 
 {$IFDEF MSWINDOWS}
 type
@@ -231,9 +233,10 @@ end;
 var
   I: Integer;
 begin
+  { the arguments are bytes in the locale's code page }
   SetLength(Result, ParamCount);
   for I := 0 to High(Result) do
-    Result[I] := ParamStr(I + 1);
+    Result[I] := TextFromLocaleBytes(RawByteString(argv[I + 1]));
 end;
 {$ENDIF}
 

@@ -15,7 +15,8 @@ implementation
 
 uses
   SysUtils, Math, DateUtils, BigInteger, Goccia.Core, Goccia.Instructions, Goccia.VM, Goccia.Builtins, Goccia.Eval, Goccia.Snapshot, Goccia.Compiler,
-  Goccia.CMath;
+  Goccia.CMath,
+  Goccia.ThreadState;
 
 type
   TArgs = PValue;
@@ -1440,7 +1441,7 @@ begin
   DefineNative(Scratch, 'toLocaleDateString', Date_ToDateString, 0);
   DefineNative(Scratch, 'toLocaleTimeString', Date_ToTimeString, 0);
 
-  if not CompilePrelude('<builtins4>', Prelude, T, Err) then
+  if not CompilePrelude('<builtins4>', Prelude, pkBuiltins, T, Err) then
     raise Exception.Create('builtins4 prelude: ' + string(Err));
   if not MakeScriptClosure(T, Clo) then raise Exception.Create('builtins4 prelude closure');
   if not CallValue(Clo, VUndefined, nil, 0, Fn) then raise Exception.Create('builtins4 prelude run');
@@ -1455,5 +1456,8 @@ begin
   if GetV(GlobalObj, AtomOf('Symbol'), R) and GetV(R, AtomOf('toPrimitive'), R) and IsPtr(R) then
     ToPrimitiveKey := PStr(PPointer(PByte(PtrOf(R)) + 16)^);
 end;
+
+initialization
+  {$I Goccia.Builtins4.ThreadState.inc}
 
 end.

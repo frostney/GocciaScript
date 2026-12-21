@@ -75,7 +75,8 @@ uses
   IntlICU,
   TextEncoding,
 
-  Goccia.ThreadCleanupRegistry;
+  Goccia.ThreadCleanupRegistry,
+  Goccia.ThreadState;
 
 const
   ICU_SUCCESS = 0;
@@ -3700,6 +3701,7 @@ begin
 end;
 
 initialization
+  {$I Goccia.Temporal.Calendar.ThreadState.inc}
   IntlLunisolarDateHook := @TemporalLunisolarDate;
   CriticalSectionInit(CalendarICULock);
   CalendarICULoadAttempted := False;

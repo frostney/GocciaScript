@@ -128,11 +128,22 @@ type
     ,opCovFn                 { nothing: under coverage, an Istanbul function counter at the start of a function's body: the
                                function registered at index C is called }
     ,opMapArgTypes           { attach the parameter type codes in Consts[C] to the arguments object in R[A] }
+    ,opDefEnumMember         { an enum member: DefinePropertyOrThrow(R[A], ICs[C].Key, the data descriptor of value R[B],
+                               not writable, enumerable, not configurable); caches the add transition as opDefField
+                               does, for an enum that is no object's prototype yet }
     ,opJNotArrIdx            { jump C unless array destructuring of B elements may read R[A]'s first B elements by
                                index instead of through an iterator (Goccia.VM ArrDestrOk) }
   );
 
   PFuncTemplate = ^TFuncTemplate;
+
+  { whose code a template is: a script's (pkNone), or the engine's own, a prelude's (Goccia.Snapshot's CompilePrelude).
+    A prelude that defines built-ins (pkBuiltins: the engine's and the host's global objects, their namespaces and
+    their iterators) keeps their internal slots in its classes' private fields, so its private names are marked as
+    internal slots' (Goccia.Core's kfBuiltinSlot, which structuredClone refuses). A prelude that is a module library's
+    source (pkLibrary: node:async_hooks, goccia:test and the like) defines ordinary classes: an instance's private
+    fields are [[PrivateElements]], as a script class's are, and the object clones as one. }
+  TPreludeKind = (pkNone, pkBuiltins, pkLibrary);
 
   TUpvalDesc = record
     FromParentLocal: Boolean;   { True: parent register Index; False: parent upvalue Index }
@@ -301,9 +312,9 @@ type
       template alone when it has one (Trusting) }
     Loaded: Boolean;
     Trusting: Boolean;
-    { the engine's own code: a prelude's (Goccia.Snapshot's CompilePrelude), whose classes' private names stand for
-      a built-in's internal slots (Goccia.VM's XPrivateKeyAt). Never a script's, whatever its source name. }
-    Prelude: Boolean;
+    { the engine's own code: a prelude's (Goccia.Snapshot's CompilePrelude), whose classes' private names are the same
+      in every realm (Goccia.VM's XPrivateKeyAt), and of which kind. Never a script's, whatever its source name. }
+    Prelude: TPreludeKind;
   end;
 
 function Ins(Op: TOp; A, B: Integer; C: Integer): QWord; inline;
@@ -342,7 +353,8 @@ procedure ForgetRetiredShapes;
 implementation
 
 uses
-  Math, SysUtils, Goccia.ThreadCleanupRegistry;
+  Math, SysUtils, Goccia.ThreadCleanupRegistry,
+  Goccia.ThreadState;
 
 function Ins(Op: TOp; A, B: Integer; C: Integer): QWord; inline;
 begin
@@ -412,6 +424,9 @@ begin
       begin
         T^.ICs[J].Shape := nil;
         T^.ICs[J].NewShape := nil;
+        { and the epoch it was made in (opSetProp's Depth): a forgotten transition keeps nothing of when it was made,
+          so an engine image's captures, whose epochs differ, hold the same bytes (ADR 0274) }
+        T^.ICs[J].Depth := 0;
       end;
   end;
 end;
@@ -507,6 +522,7 @@ begin
 end;
 
 initialization
+  {$I Goccia.Instructions.ThreadState.inc}
   RegisterThreadvarCleanup(@GocciaInstructionsThreadvarCleanup);
   ProtoChangeHook := @ForgetAddTransitions;
 end.

@@ -22,6 +22,7 @@ uses
   ConsoleStreams,
   FileUtils,
   HostOutputFiles,
+  StringBuffer,
   TextSemantics,
   ThreadLaunch,
   TimingUtils,
@@ -79,9 +80,16 @@ type
     FailedTests: array of string;
     { a file that did not load or run its suites: why (also printed on stderr) }
     ErrorMessage: string;
+    { the structured error for a failed Engine.Run or aborted Engine.RunTests (ErrorInfoOf / AbortErrorInfoOf):
+      type, message, line, column and fileName, and the ErrorMessage it was stored with. The JSON reporter writes
+      it only while ErrorMessage is still that text: a later failure that replaces the message (a host exception,
+      a snapshot that cannot be written) is reported without the type and position of the earlier one }
+    HasErrorInfo: Boolean;
+    ErrorInfo: TCLIJSONErrorInfo;
+    ErrorInfoMessage: string;
     { its diagnostic was printed already (the code frame of a file that threw) }
     Reported: Boolean;
-    CompileNanoseconds, ExecuteNanoseconds: Int64;
+    CompileNanoseconds, ExecuteNanoseconds, TotalNanoseconds: Int64;
     { its engine's and the memory manager's counters over the file }
     Memory: TCLIJSONMemoryStats;
     { --heap-snapshots: the objects expect() was given (repeats included, and distinct), how their round trips
@@ -805,10 +813,10 @@ begin
         LeaveCriticalSection(FCoverageLock);
       end;
     end;
-    HeapStart := GetHeapStatus;
     Engine := TGocciaEngine.Create;
     try
       MemoryStart := Engine.Memory;
+      HeapStart := GetHeapStatus;
       Engine.HeapSnapshots := FHeapSnapshots.Present;
       SetUpEngine(Engine);
       SrcText := StringListToEngineSourceText(ASource);
@@ -820,6 +828,11 @@ begin
       else
       begin
         Err := RunResult.ErrorMessage;
+        Res.ErrorInfo := ErrorInfoOf(FileName, RunResult, Engine);
+        Res.HasErrorInfo := True;
+        { a file its --timeout stopped is reported by the limit's text }
+        if RunResult.Aborted = gaTimeout then
+          Err := Res.ErrorInfo.Message;
         { a file that threw is reported as GocciaRunner reports it: the error, its suggestion and a code frame }
         if not IsJsonOutput and (RunResult.Aborted = gaNone) then
         begin
@@ -831,14 +844,17 @@ begin
       Json := '';
       SuitesStart := GetNanoseconds;
       { the file's limits (its --timeout, 30 s by default) cover its suites too }
-      if RunResult.Aborted = gaTimeout then
-        Err := Format('file timed out after %dms', [Engine.TimeoutMs]);
       if Err = '' then
       begin
         if not Engine.RunTests(Json, Err, Aborted) and (Err = '') then
           Err := 'the test suites did not finish';
-        if Aborted = gaTimeout then
-          Err := Format('file timed out after %dms', [Engine.TimeoutMs]);
+        if Aborted <> gaNone then
+        begin
+          Res.ErrorInfo := AbortErrorInfoOf(FileName, Aborted, Err, Engine);
+          Res.HasErrorInfo := True;
+          if Aborted = gaTimeout then
+            Err := Res.ErrorInfo.Message;
+        end;
       end
       else
         Engine.EndTests;
@@ -849,11 +865,13 @@ begin
         HeapRoots := Engine.HeapSnapshotObserved(Res.HeapObservations);
         Res.HeapObjects := Length(HeapRoots);
       end;
-      Res.ExecuteNanoseconds := GetNanoseconds - Start - Res.CompileNanoseconds;
+      Res.ExecuteNanoseconds := RunResult.ExecuteNanoseconds + Res.DurationNanoseconds;
+      Res.TotalNanoseconds := GetNanoseconds - Start;
       if Err <> '' then
       begin
         { a file that threw, or whose suites did not finish, is one failed test (GocciaTestRunner MarkLoadError) }
         Res.ErrorMessage := ToWellFormedUTF16(Err);
+        Res.ErrorInfoMessage := Res.ErrorMessage;
         Res.Failed := 1;
         Res.TotalRunTests := 1;
         SetLength(Res.FailedTests, 1);
@@ -866,8 +884,9 @@ begin
       end
       else
       begin
-        { a rejection the work after the last test left fails the file }
-        Late := ToWellFormedUTF16(Engine.LateRejection);
+        { an exception the work after the last test threw, else a rejection it left, fails the file }
+        Late := ToWellFormedUTF16(Engine.LateError);
+        if Late = '' then Late := ToWellFormedUTF16(Engine.LateRejection);
         if Late <> '' then
         begin
           Res.ErrorMessage := Late;
@@ -918,6 +937,7 @@ begin
       Res.ErrorMessage := E.Message;
       Res.Failed := 1;
       Res.TotalRunTests := 1;
+      Res.TotalNanoseconds := GetNanoseconds - Start;
       SetLength(Res.FailedTests, 1);
       Res.FailedTests[0] := ShownName + ': ' + E.Message;
     end;
@@ -1148,8 +1168,8 @@ begin
     begin
       Inc(Timing.CompileTimeNanoseconds, FResults[I].CompileNanoseconds);
       Inc(Timing.ExecuteTimeNanoseconds, FResults[I].ExecuteNanoseconds);
+      Inc(Timing.TotalTimeNanoseconds, FResults[I].TotalNanoseconds);
     end;
-    Timing.TotalTimeNanoseconds := Timing.CompileTimeNanoseconds + Timing.ExecuteTimeNanoseconds;
     if Timing.TotalTimeNanoseconds = 0 then
       Timing.TotalTimeNanoseconds := GetNanoseconds - Start;
     PrintResults(Timing, MemoryStats);
@@ -1336,7 +1356,8 @@ end;
 procedure TGocciaTestRunnerApp.WriteResultsJSON(const AFileName: string; ACompact: Boolean;
   const ATiming: TCLIJSONTiming; const AMemory: TCLIJSONMemoryStats);
 var
-  Lines: TStringList;
+  { the report's text: a TStringList would hold each line as an AnsiString, which loses a lone surrogate }
+  Lines: TStringBuffer;
   I, Passed, Failed, Skipped, SuiteErrors, RunTests, Assertions: Integer;
   Duration: Int64;
   ErrorInfo: TCLIJSONErrorInfo;
@@ -1348,7 +1369,7 @@ var
     Timing: TCLIJSONTiming;
     ErrorInfo: TCLIJSONErrorInfo;
   begin
-    Lines.Add(Format('  "%s": [', [AName]));
+    Lines.AppendLine(Format('  "%s": [', [AName]));
     for K := 0 to High(FResults) do
     begin
       FailedList := '';
@@ -1361,9 +1382,11 @@ var
       Timing := Default(TCLIJSONTiming);
       Timing.CompileTimeNanoseconds := FResults[K].CompileNanoseconds;
       Timing.ExecuteTimeNanoseconds := FResults[K].ExecuteNanoseconds;
-      Timing.TotalTimeNanoseconds := Timing.CompileTimeNanoseconds + Timing.ExecuteTimeNanoseconds;
+      Timing.TotalTimeNanoseconds := FResults[K].TotalNanoseconds;
       if FResults[K].ErrorMessage = '' then
         ErrorJSON := 'null'
+      else if FResults[K].HasErrorInfo and (FResults[K].ErrorMessage = FResults[K].ErrorInfoMessage) then
+        ErrorJSON := BuildCLIErrorObjectJSON(FResults[K].ErrorInfo)
       else
       begin
         ErrorInfo := DefaultCLIJSONErrorInfo;
@@ -1381,12 +1404,12 @@ var
         ']}';
       if K < High(FResults) then
         Entry := Entry + ',';
-      Lines.Add(Entry);
+      Lines.AppendLine(Entry);
     end;
     if ATrailingComma then
-      Lines.Add('  ],')
+      Lines.AppendLine('  ],')
     else
-      Lines.Add('  ]');
+      Lines.AppendLine('  ]');
   end;
 
 begin
@@ -1412,57 +1435,51 @@ begin
     Inc(Failed);
     Inc(RunTests);
   end;
-  Lines := TStringList.Create;
-  try
-    Lines.Add('{');
-    if not ACompact then
-      Lines.Add('  ' + BuildCLIBuildJSON + ',');
-    Lines.Add(Format('  "ok": %s,', [IfThen((Failed = 0) and (SuiteErrors = 0), 'true', 'false')]));
-    if not ACompact then
-    begin
-      Lines.Add('  "stdout": "",');
-      Lines.Add('  "stderr": "",');
-    end;
-    Lines.Add('  ' + BuildCLIOutputJSON('') + ',');
-    if FFinalizationError = '' then
-      Lines.Add('  "error": null,')
-    else
-    begin
-      ErrorInfo := DefaultCLIJSONErrorInfo;
-      ErrorInfo.Message := FFinalizationError;
-      Lines.Add('  "error": ' + BuildCLIErrorObjectJSON(ErrorInfo) + ',');
-    end;
-    Lines.Add(Format('  "jobCount": %d,', [FJobCount]));
-    Lines.Add(Format('  "totalFiles": %d,', [Length(FResults)]));
-    Lines.Add(Format('  "totalTests": %d,', [RunTests]));
-    Lines.Add(Format('  "passed": %d,', [Passed]));
-    Lines.Add(Format('  "failed": %d,', [Failed]));
-    Lines.Add(Format('  "skipped": %d,', [Skipped]));
-    Lines.Add(Format('  "suiteErrors": %d,', [SuiteErrors]));
-    Lines.Add(Format('  "assertions": %d,', [Assertions]));
-    Lines.Add(Format('  "durationNanoseconds": %d,', [Duration]));
-    Lines.Add('  "lexTimeNanoseconds": 0,');
-    Lines.Add('  "parseTimeNanoseconds": 0,');
-    Lines.Add(Format('  "compileTimeNanoseconds": %d,', [ATiming.CompileTimeNanoseconds]));
-    Lines.Add(Format('  "executeTimeNanoseconds": %d,', [ATiming.ExecuteTimeNanoseconds]));
-    Lines.Add(Format('  "totalEngineNanoseconds": %d,', [ATiming.TotalTimeNanoseconds]));
-    Lines.Add('  ' + BuildCLITimingJSON(ATiming) + ',');
-    if not ACompact then
-      Lines.Add('  ' + BuildCLIMemoryJSON(AMemory) + ',');
-    Lines.Add('  ' + BuildCLIWorkersJSON(FJobCount, FJobCount) + ',');
-    WriteFiles('files', True);
-    WriteFiles('results', False);
-    Lines.Add('}');
-    if AFileName = '' then
-    begin
-      for I := 0 to Lines.Count - 1 do
-        WriteLn(Lines[I]);
-    end
-    else
-      SaveStringsToHostFile(Lines, AFileName);
-  finally
-    Lines.Free;
+  Lines := TStringBuffer.Create;
+  Lines.AppendLine('{');
+  if not ACompact then
+    Lines.AppendLine('  ' + BuildCLIBuildJSON + ',');
+  Lines.AppendLine(Format('  "ok": %s,', [IfThen((Failed = 0) and (SuiteErrors = 0), 'true', 'false')]));
+  if not ACompact then
+  begin
+    Lines.AppendLine('  "stdout": "",');
+    Lines.AppendLine('  "stderr": "",');
   end;
+  Lines.AppendLine('  ' + BuildCLIOutputJSON('') + ',');
+  if FFinalizationError = '' then
+    Lines.AppendLine('  "error": null,')
+  else
+  begin
+    ErrorInfo := DefaultCLIJSONErrorInfo;
+    ErrorInfo.Message := FFinalizationError;
+    Lines.AppendLine('  "error": ' + BuildCLIErrorObjectJSON(ErrorInfo) + ',');
+  end;
+  Lines.AppendLine(Format('  "jobCount": %d,', [FJobCount]));
+  Lines.AppendLine(Format('  "totalFiles": %d,', [Length(FResults)]));
+  Lines.AppendLine(Format('  "totalTests": %d,', [RunTests]));
+  Lines.AppendLine(Format('  "passed": %d,', [Passed]));
+  Lines.AppendLine(Format('  "failed": %d,', [Failed]));
+  Lines.AppendLine(Format('  "skipped": %d,', [Skipped]));
+  Lines.AppendLine(Format('  "suiteErrors": %d,', [SuiteErrors]));
+  Lines.AppendLine(Format('  "assertions": %d,', [Assertions]));
+  Lines.AppendLine(Format('  "durationNanoseconds": %d,', [Duration]));
+  Lines.AppendLine('  "lexTimeNanoseconds": 0,');
+  Lines.AppendLine('  "parseTimeNanoseconds": 0,');
+  Lines.AppendLine(Format('  "compileTimeNanoseconds": %d,', [ATiming.CompileTimeNanoseconds]));
+  Lines.AppendLine(Format('  "executeTimeNanoseconds": %d,', [ATiming.ExecuteTimeNanoseconds]));
+  Lines.AppendLine(Format('  "totalEngineNanoseconds": %d,', [ATiming.TotalTimeNanoseconds]));
+  Lines.AppendLine('  ' + BuildCLITimingJSON(ATiming) + ',');
+  if not ACompact then
+    Lines.AppendLine('  ' + BuildCLIMemoryJSON(AMemory) + ',');
+  Lines.AppendLine('  ' + BuildCLIWorkersJSON(FJobCount, FJobCount) + ',');
+  WriteFiles('files', True);
+  WriteFiles('results', False);
+  Lines.AppendLine('}');
+  { UTF-8 under every locale, on standard output as in a file }
+  if AFileName = '' then
+    WriteUTF8(Output, Lines.ToString)
+  else
+    WriteHostOutputText(AFileName, Lines.ToString);
 end;
 
 var

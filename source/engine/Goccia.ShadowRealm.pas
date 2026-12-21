@@ -15,7 +15,8 @@ procedure InitShadowRealm;
 implementation
 
 uses
-  SysUtils, Math, Goccia.Core, Goccia.Instructions, Goccia.VM, Goccia.Eval, Goccia.ObjModel, Goccia.Promise;
+  SysUtils, Math, Goccia.Core, Goccia.Instructions, Goccia.VM, Goccia.Eval, Goccia.ObjModel, Goccia.Promise,
+  Goccia.ThreadState;
 
 threadvar
   ShadowRealmProto: TValue;
@@ -121,7 +122,7 @@ begin
   { the target, then this and the arguments wrapped for the target's realm, on the value stack (roots) }
   SavedTop := StackTop;
   Base := StackTop;
-  if Base + Argc + 2 >= STACK_MAX then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
+  if ValueStackFull(Base + Argc + 2) then Exit(ThrowError('RangeError', 'Maximum call stack size exceeded'));
   VStack[Base] := ObjOf(NativeSelf)^.Aux1;
   for I := 0 to Argc do VStack[Base + 1 + I] := VUndefined;
   StackTop := Base + Argc + 2;
@@ -226,8 +227,8 @@ begin
     its module record or Script (CallerModule), which name it in whichever realm the import runs }
   if FrameTop > 0 then
   begin
-    Referrer := #0 + Frames[FrameTop - 1].Tpl^.SourceName;
-    CallerModule := Frames[FrameTop - 1].Tpl^.ModuleId;
+    Referrer := #0 + FrameAt(FrameTop - 1)^.Tpl^.SourceName;
+    CallerModule := FrameAt(FrameTop - 1)^.Tpl^.ModuleId;
   end
   else
   begin
@@ -276,5 +277,8 @@ begin
   DefineOwn(ShadowRealmProto, SymKey(SymToStringTagW), RootAt(TempTop - 1), pfConfigurable);
   PopRoots(1);
 end;
+
+initialization
+  {$I Goccia.ShadowRealm.ThreadState.inc}
 
 end.

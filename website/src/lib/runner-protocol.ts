@@ -169,6 +169,29 @@ export function normalizeTiming(value: unknown): TimingJson | null {
   return Object.keys(timing).length > 0 ? timing : null;
 }
 
+/** Milliseconds the script itself spent (lex + parse + compile + execute),
+ *  excluding engine startup. Falls back to `total_ms` when phase timings are
+ *  absent (such as minimal or legacy reports). */
+export function scriptDurationMs(
+  timing: TimingJson | null | undefined,
+): number | undefined {
+  if (!timing) return undefined;
+  if (
+    timing.lex_ms !== undefined ||
+    timing.parse_ms !== undefined ||
+    timing.compile_ms !== undefined ||
+    timing.exec_ms !== undefined
+  ) {
+    return (
+      (timing.lex_ms ?? 0) +
+      (timing.parse_ms ?? 0) +
+      (timing.compile_ms ?? 0) +
+      (timing.exec_ms ?? 0)
+    );
+  }
+  return timing.total_ms;
+}
+
 export function normalizeMemory(value: unknown): MemoryJson | null {
   const record = asRecord(value);
   if (!record) return null;
@@ -190,10 +213,9 @@ export function normalizeMemory(value: unknown): MemoryJson | null {
     if (Object.keys(gc).length > 0) result.gc = gc;
   }
 
-  // `heap` reports the FPC heap manager's net growth during the run — a
-  // broader picture than `gc.peakLiveBytes` (which counts only managed JS
-  // objects). Surfacing `deltaAllocatedBytes` lets the website show "memory
-  // the engine had to allocate to run your script" alongside peak GC heap.
+  // Preserve `heap.deltaAllocatedBytes` as a diagnostic field on the
+  // normalized payload for API/older-version compatibility; the playground's
+  // tail line renders `memory.gc` instead (see ADR 0253).
   const heapRecord = asRecord(record.heap);
   if (heapRecord) {
     const deltaAllocatedBytes = numberField(heapRecord, "deltaAllocatedBytes");

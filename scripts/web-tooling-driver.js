@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { collectPlatformMetadata } = require('./cross-engine-report.js');
 const { makeOwnedTempDir } = require('./lib/owned-temp-dir.js');
 const { diagnosticText, isMemoryFailure } = require('./lib/process-outcome.js');
 
@@ -538,12 +538,7 @@ function collectMetadata(options, manifest) {
       command: options.goccia,
       version: commandText(options.goccia, ['--version']),
     },
-    platform: {
-      os: os.platform(),
-      release: os.release(),
-      arch: os.arch(),
-      cpus: os.cpus().length,
-    },
+    platform: collectPlatformMetadata(),
     corpus: {
       webTooling: manifest.webTooling || null,
     },

@@ -195,9 +195,11 @@ One record per source function, keyed by its file and the line and column of its
 | Parameter-initializer visits | `parameterInitializerVisits` | Each parameter the check that a default initializer creates no closure visits |
 | Parameter-initializer source checks | `parameterInitializerSourceChecks` | Each initializer or pattern checked for a closure |
 | Direct-eval record probes | `directEvalRecordProbes` | Each entry of a direct eval's scope description |
-| Type-argument probe tokens | `typeArgumentProbeTokens` | Tokens the parser visits in constructor lookahead and failed-probe indexing |
+| Module-name lookups, probes | `moduleNameLookups`, `moduleNameProbes` | Each search among a module's import names, export names or exported locals, and the names it compared: 1 once the list is searched through a table (16 names or more), the names walked below that. The searches the compiler makes while it collects a module's declarations are in the module's `<module>` record, whose compile time includes that collection (it was left out of every record before, so a module's `<module>` time is larger than in an older profile of the same source); the ones it makes where code uses an imported name or a name no scope declares, to tell whether the name is an import, are in the record of the function that holds that code (two for each read of an imported name, three under `typeof`); the ones the loader makes when it links a name or gathers a namespace are in the totals only, as they belong to no function's compile |
+| Type-argument probe tokens | `typeArgumentProbeTokens` | Tokens the parser visits to decide whether a `<` after a callee or a constructor opens type arguments: reading the list as type syntax, scanning it, and indexing a failed probe for the `<` tokens it passed |
+| Arrow probe tokens | `arrowProbeTokens` | Tokens the parser steps through to decide whether a `(` opens an arrow function's parameters, including the parameter defaults and patterns it skips and, after a return type in a conditional, the rest of the conditional's branches; a nested group the probe has recorded costs its closing bracket only ([ADR 0264](adr/0264-the-arrow-probe-steps-over-a-nested-group-it-has-already-read.md)). Tokens inside a template literal's substitutions and inside a type annotation are not counted |
 
-The binding-name and type-argument counters are the parser's (`Goccia.Parser`); the rest are `Goccia.Compiler`'s.
+The binding-name, type-argument and arrow probe counters are the parser's (`Goccia.Parser`); the rest are `Goccia.Compiler`'s, and the module-name counters also count the loader's searches (`Goccia.Modules`), so for them the totals can exceed the sum of the records.
 
 Match-pattern nodes are not compiled expression/statement nodes. Compare parser binding work against pattern bindings or tokens; the compiled-node denominator can be very small for a large pattern.
 
@@ -221,7 +223,7 @@ Compile Profile Work (per node: count / nodes compiled; function: the one with t
   Binding-name lookups                   4003        0.3            4001        0.3  g switch-2000.js:1:11
 ```
 
-A linear compile does a bounded amount of each kind of work per node, whatever the size of the function, as here, where no counter reaches 1 per node. A counter whose **per node** figure is in the hundreds, or grows when the same shape gets bigger, is the superlinear spot, and the function next to it is where it happens. Profile two sizes of the input and compare: a figure that doubles when the input doubles is quadratic work. [#1921](https://github.com/frostney/GocciaScript/issues/1921) was this shape in the previous compiler, where every clause walked every local of the function.
+A linear compile does a bounded amount of each kind of work per node, whatever the size of the function, as here, where no counter reaches 1 per node. A counter whose **per node** figure is in the hundreds, or grows when the same shape gets bigger, is the superlinear spot, and the function next to it is where it happens. Profile two sizes of the input and compare: a figure that doubles when the input doubles is quadratic work. The module-name counters are the exception: an import or export list adds at most one node however many names it holds (a module of a constant and a list of 20,000 exported names is 2 nodes and makes 60,000 lookups), and the totals also hold the loader's searches, which belong to no node. Compare those two counters with the module's number of import and export names, or their totals at two sizes of the input: a total that doubles when the names double is linear work, and one that quadruples is quadratic. [#1921](https://github.com/frostney/GocciaScript/issues/1921) was this shape in the previous compiler, where every clause walked every local of the function.
 
 Lookups are the leaves of the walks. When a walk counter (expression-type or constant-evaluation visits) is high, the lookups it makes rise with it, and the largest absolute count can be a lookup counter. The walk is the cause and the lookups are its leaves: fix the walk first. A function whose parse or compile time per token or per node is high while every counter is low is spending its time in work the counters do not cover.
 
@@ -269,7 +271,7 @@ The profile reads the clock at each switch between functions, so its times inclu
 }
 ```
 
-`compile.functions` is sorted by self time (lex + parse + compile), `counters` holds every counter of the [table above](#what-is-recorded) under its JSON key, `nodeKinds` the nodes compiled by kind (kinds with none left out), and `compile.counters` and `compile.nodeKinds` cover every file reported.
+`compile.functions` is sorted by self time (lex + parse + compile), `counters` holds every counter of the [table above](#what-is-recorded) under its JSON key, `nodeKinds` the nodes compiled by kind (kinds with none left out), and `compile.counters` and `compile.nodeKinds` cover every file reported; `compile.counters` also holds the module-name searches of the loader, so those two counters can exceed the sum of the records'.
 
 ## test262 corpus profiles
 

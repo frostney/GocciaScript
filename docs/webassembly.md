@@ -4,7 +4,7 @@
 
 ## Executive Summary
 
-- **Two modules** — `GocciaRunner` and `GocciaTestRunner` build as `wasm32-wasip1` modules that import only WASI preview 1
+- **Two modules** — `GocciaRunner` and `GocciaTestRunner` build as `wasm32-wasip1` modules that import only WASI preview 1 and use native WebAssembly exceptions (`exnref` / `try_table`)
 - **Named host gaps** — `HostPlatform.inc` names what a WASI host lacks; code that works around a gap branches on those symbols
 - **Bounded recursion** — the host's call stack is all native code has; each deep recursion has a limit measured on its own, and recursions combined can still overflow it
 - **Files the host offers** — `fetch` reaches the network through a device file, and Intl reads the locale data of the ICU4C linked in from a data file; where a host offers neither, `fetch` fails without connecting and Intl has no locale data
@@ -31,12 +31,38 @@ bash scripts/build-wasm-icu.sh build/wasm-icu
 GOCCIA_WASM_ICU=build/wasm-icu FPC_TARGET_CPU=wasm32 FPC_TARGET_OS=wasip1 ./build.pas runner testrunner
 ```
 
-`build.pas` links them with `wasm-ld` ([ADR 0244](adr/0244-webassembly-modules-link-with-wasm-ld.md)): for
-`FPC_TARGET_OS=wasip1` it passes `-Xe`, FreePascal's external linker, which runs the `wasm-ld` fpc-toolchain ships in
-its `cross/bin`. `wasm-ld` leaves out the functions, data and imports nothing references, and `--prod`'s `-Xs` strips
+`build.pas` links them with `wasm-ld` ([ADR 0244](adr/0244-webassembly-modules-link-with-wasm-ld.md)) and compiles
+them with native WebAssembly exceptions (`-CTwasmexceptions`, standardized `exnref` / `try_table`,
+[ADR 0255](adr/0255-webassembly-modules-use-native-webassembly-exceptions.md)): for `FPC_TARGET_OS=wasip1` it passes
+`-Xe` and `-CTwasmexceptions`. `fpc-toolchain` `3.3.1+14` ships `wasm-ld` in its `cross/bin`, matching `exnref`
+RTL/package units selected by `fpc.cfg` while keeping wasi-sdk 34's `noeh` C++ libraries so `-fno-exceptions` ICU4C
+links unchanged, and selective `goto` lowering that keeps `br_table` jump tables in labeled procedures such as the VM
+dispatch loops ([ADR 0257](adr/0257-webassembly-builds-use-fpc-toolchain-3-3-1-14-br-table-dispatch.md)). `wasm-ld`
+leaves out the functions, data and imports nothing references, and `--prod`'s `-Xs` strips
 the name section; a development build keeps it, so a trap names its functions, but carries no DWARF, since `wasm-ld`
 cannot read the symbols FreePascal writes for it. `wasm-ld` puts the 8 MB stack at the bottom of linear memory, below
 the static data, so a stack that overflows traps instead of overwriting that data.
+
+Production builds (`--prod`) also pass `--compress-relocations` and `-O2` to `wasm-ld`, and run Binaryen's
+`wasm-opt -O3 --one-caller-inline-max-function-size=100 --strip-target-features` when `wasm-opt` is available
+([ADR 0256](adr/0256-optimize-production-webassembly-modules-with-binaryen-wasm-opt.md)). Install the pinned Binaryen
+release locally with `bash scripts/install-binaryen.sh build/binaryen` and put `build/binaryen/bin` on `PATH` (or set
+`GOCCIA_WASM_OPT=/path/to/wasm-opt`; `GOCCIA_WASM_OPT=0` skips `wasm-opt` and `GOCCIA_WASM_OPT=1` requires it, as CI
+does). `wasm-ld` keeps the `target_features` custom section when `wasm-opt` will run so Binaryen auto-detects the
+exact WebAssembly feature set emitted by FPC and ICU4C, then `--strip-target-features` removes it from the final
+module.
+
+### Runtime and browser support
+
+Because the modules use standardized native WebAssembly exceptions (`exnref` / `try_table`), hosts must support the
+finalized exception-handling proposal:
+
+- **Browsers:** Chrome/Edge 137+, Firefox 131+, Safari 18.4+ (macOS and iOS).
+- **Node.js:** 24.15.0+ or 25+ by default (`--experimental-wasm-exnref` on Node.js 22–24.14).
+- **Wasmtime / Bun:** Wasmtime 47+ and Bun 1.3+.
+
+In the playground, browsers that lack `exnref` support (or `Worker`) automatically run on the server instead of trying
+to compile an unsupported module.
 
 ## How a run differs
 
@@ -45,8 +71,8 @@ The module runs without threads, sockets or FFI:
 - Files run one at a time on the main thread.
 - `--timeout` is checked from the instruction counter, which then counts every instruction, and from the native
   loops that poll for an interrupt, such as the regular expression matcher and BigInt arithmetic: a run with a
-  timeout takes no fast path, about 1.8 times as long on a hot loop. A run with `--max-instructions` counts them
-  anyway.
+  timeout takes the slow dispatch path, about 2.2 times as long across AWFY (up to 3.5 times on a tight loop). A run
+  with `--max-instructions` counts them anyway.
 - `fetch` goes through the host's fetch device when it offers one ([Fetch through the host](#fetch-through-the-host)),
   and fails without connecting otherwise; provider imports always do. `Atomics.wait` and `Atomics.waitAsync` can only time out,
   asleep until their timeout or the run's deadline, as no other agent runs; `$262.agent.start` and a nested sandbox
@@ -58,6 +84,10 @@ The module runs without threads, sockets or FFI:
   forward at most 800 deep, JSON nests at most 1,000 deep, `flat` 2,500, and source code 256 levels (with syntax
   trees at most 1,536 tall). These were measured against V8's default WebAssembly stack of 984 KB; other native
   recursion has no limit of its own and can still overflow the host's stack, which ends the module.
+- Linear memory has no lazy virtual mappings, so the default nursery is 1 MiB (`EngineNurseryBytes`), the temp root
+  stack (`TempRoots`), gray stack, remembered list, and chunked call-frame stack (`FrameChunks`) start small and grow
+  on demand up to their full limits, and the value stack (`VStack`) uses `GetMem` instead of `AllocMem` so WebAssembly's
+  zeroed pages are not eagerly zero-filled.
 
 ## Fetch through the host
 
@@ -69,7 +99,7 @@ perform HTTP requests preopens the directory `/.goccia` holding the file `fetch`
 performs the request at the first read. Without the file, no transport is installed and `fetch` fails without
 connecting.
 
-The request is one UTF-8 JSON object:
+The request is one UTF-8 JSON object (followed, when a `POST` request has a non-empty body, by `"bodyLength"` in the JSON, a line feed, and exactly that many raw body bytes):
 
 ```json
 {"version":1,"method":"GET","url":"https://icanhazdadjoke.com/","headers":[["accept","application/json"]],
@@ -105,10 +135,13 @@ the host performs the request.
 The playground's browser runner performs each request with a synchronous `XMLHttpRequest` in its worker, for the
 page's own allowed hosts only. A browser cannot do all that the server's client does:
 
-- It follows redirects itself and reports only the final URL. The request's URL is checked before the request (by the
-  engine and by the page) and the final URL after it; nothing checks a middle hop, which the browser has already
-  requested. `redirect: "error"` and `"manual"` fail only once a redirect was followed, and `"manual"` cannot answer
-  with the redirect itself.
+- It follows redirects itself and reports only the final URL, without disclosing whether a `POST` stayed `POST` or was
+  downgraded to `GET` (including a `303` redirect back to the exact same URL). The request's URL is checked before the
+  request (by the engine and by the page) and the final URL after it; nothing checks a middle hop, which the browser has
+  already requested. Because the final method of an XHR `POST` is unknown (the browser host omits `finalMethod`), both
+  the browser host and the engine's transport conservatively require both `POST` and `GET` on the final destination
+  before returning a `POST` response, even when the final URL matches the request URL. `redirect: "error"` and `"manual"`
+  fail only once a redirect was followed, and `"manual"` cannot answer with the redirect itself.
 - It resolves names itself, so nothing checks the address any hop reached, and a name only `private` allows is refused.
 - CORS applies: a server that does not allow the page's origin fails as a network error, and only the response headers
   it exposes are seen. `icanhazdadjoke.com`, the playground's example, sends `Access-Control-Allow-Origin: *` and
@@ -171,6 +204,22 @@ branches on `WASI`.
 
 The clocks read WASI's `clock_time_get` to the nanosecond (`TimingUtils`).
 
+## Performance and footprint
+
+On `darwin/arm64` under `Node.js v24.18.0` WASI, the shipped ICU-linked `--prod` `GocciaRunner` module built with
+`fpc-toolchain` `3.3.1+14`, `-CTwasmexceptions`, and Binaryen `wasm-opt` measures:
+
+- **Size:** 12.02 MB raw, 3.24 MB gzip-9, 2.29 MB brotli-11 (`GocciaTestRunner`: 11.98 MB raw, 2.27 MB brotli-11).
+- **Startup (empty script):** 4.5 ms `WebAssembly.compile`, 60 ms cold Node WASI subprocess, 18.4 ms cold
+  `--output=json` `timing.total_ns`, 5.8 ms warm precompiled instantiate + `_start`.
+- **Execution (14 AWFY workloads, geomean):** 0.95x of the native `darwin/arm64` interpreter (`GOCCIA_JIT=0`), and
+  0.62x of QuickJS-ng v0.18.0 `qjs-wasi.wasm` under the manifest warm protocol (0.68x when every workload is warmed
+  past V8 TurboFan tier-up, 0.80x under `--no-liftoff`). With `--timeout` enabled (the playground's slow dispatch
+  path), execution is 1.35x of untimed `qjs-wasi.wasm`.
+
+Full per-workload figures and methodology live in
+[ADR 0257](adr/0257-webassembly-builds-use-fpc-toolchain-3-3-1-14-br-table-dispatch.md).
+
 ## Publishing
 
 The `wasm` job of `ci.yml` uploads the two `--prod` modules, ICU's data file and ICU's license as the
@@ -209,7 +258,7 @@ that `GocciaRunner` formats with ICU's data when its host offers the file and wi
 It also runs `scripts/check-wasm-fetch.js`, which runs `fetch` through the device against a local server (a response,
 a 404, redirects, the ceiling, timeouts, a refused host, a refused middle hop, an unnamed private address and a name
 only `private` allows), beside ICU's data when given, and without it. The `wasm` job of `pr.yml` and `ci.yml` builds
-ICU, or restores it from its cache, builds the modules with `--prod` and runs both scripts under Node 24; on a pull
+ICU, or restores it from its cache, builds the modules with `--prod` and runs both scripts under Node 24 (`>=24.15.0`); on a pull
 request it also
 runs the playground's browser runner on them ([Running in the browser](../website/README.md#running-in-the-browser)).
 

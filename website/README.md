@@ -17,7 +17,11 @@ Open [http://localhost:3000](http://localhost:3000) with your browser to see the
 
 Edit route UI under `src/app/` and `src/components/`. Edit documentation in the repository root; `source.config.ts` defines the collection and generated routes update automatically.
 
+The collection's directory is `../docs`, and the repository's `README.md`, the docs index page, is named from there as `../README.md`; `src/lib/docs-source.ts` gives every page its path from the repository root again. The directory decides what the dev server watches: to notice a page that is added or removed, Fumadocs watches every file below a collection's directory, whatever its `files` patterns say. With the repository root as that directory it watched every file in the repository, `node_modules` included, and on macOS the dev server answered no docs page (#3055). An edit to `README.md` or to a page under `docs/` shows without a restart, and so does a page added under `docs/`. The repository's `README.md` is outside the watched directory, so restart the dev server after adding or removing it. `scripts/check-docs-watch.ts`, which `bun run test` runs, fails when that watcher is asked for anything but `source.config.ts`, `README.md` and `docs/`; its header says what it cannot see.
+
 Fonts (Instrument Serif, IBM Plex Sans, and JetBrains Mono) are self-hosted: the font files live in `src/fonts` and are loaded through `next/font/local` in `src/lib/fonts.ts`, so builds make no requests to Google Fonts. The OG image generator (`src/app/opengraph-image.tsx`) reads the matching display and body fonts from `src/fonts/og`. See `src/fonts/README.md`.
+
+An external image in the Markdown, such as the README's badges, is sized at build time so that the page can give its `<img>` a `width` and `height`: the build requests it from its host. An image in the repository is bundled by the build and needs no request. `src/lib/docs-image-options.ts` gives each such request 10 seconds. An image whose host refuses, fails, answers with an error or does not answer in time is rendered without a size, and the build log names it in a one-line warning (`[Remark Image] Failed obtain image size for <url>`), so an image host that is slow, failing or unreachable does not fail or stall the build (#2807). Two cases differ, both the plugin's own: it skips a failed URL that ends in `.svg` without a warning, and when a host answers with an image whose size cannot be read from it, the warning cannot name the image (`[Remark Image] An image could not be sized, and the error does not name it`). `src/__tests__/docs-images.test.ts` runs that step with the build's options against a refused host, a host that answers with an error page, an image without a readable size, and a silent host. The limit is on the request, not on reading the bytes that arrive: an answer crafted to stall the image reader still holds the build (#2905).
 
 ## Playground engines
 
@@ -30,7 +34,7 @@ set.
 | --- | --- | --- |
 | `vendor/manifest.json` + the binaries | `/api/execute`, `/api/test` | `next.config.mjs` traces `vendor/**` into those two route bundles, which spawn the binaries. |
 | `src/generated/vendor-manifest.json` | every bundle | A **static import** (`src/lib/vendor-manifest-server.ts`). The playground page renders in its own bundle, which does not trace `vendor/**`, so a `process.cwd()` read there finds nothing. |
-| `public/engines/<tag>/<sha256 prefix>/*.wasm` | the visitor's browser | The version's WebAssembly modules, as static files; both manifests name their URLs as the entry's `wasm`. |
+| `public/engines/<tag>/<sha256 prefix>/*.{wasm,dat}` (+ `.br`) | the visitor's browser | The version's WebAssembly modules and ICU data as static files, each alongside a precompressed brotli quality-11 `.br` sibling; both manifests name their URLs as the entry's `wasm`. |
 
 Both are generated, never committed. `postinstall` creates the second one
 empty (`scripts/ensure-generated-manifest.ts`) so a fresh checkout typechecks
@@ -41,12 +45,28 @@ A version gets `wasm` when its release has a
 `gocciascript-<tag>-wasm32-wasip1.tar.gz`; releases from before the
 WebAssembly build have none, which is normal, and a failed wasm download is a
 warning. Each URL carries a prefix of the archive's SHA-256, so
-`next.config.mjs` serves `/engines/**` as `immutable` with the
-`application/wasm` type that streaming compilation needs. The entry also
-records each module's gzip size, about what a browser downloads, which the
+`next.config.mjs` serves `/engines/**` as `immutable` with `Vary: Accept-Encoding`.
+At staging time, `scripts/lib/wasm-modules.ts` also writes a brotli quality-11
+`.br` sibling beside each `.wasm` module and ICU `.dat` file; `next.config.mjs`
+rewrites requests whose `Accept-Encoding` allows `br` to the `.br` sibling with
+`Content-Encoding: br` (and `application/wasm` for `.wasm`,
+`application/octet-stream` for `.dat`), while clients without `br` receive the
+uncompressed file with normal host gzip or identity delivery. The entry records
+each file's precompressed `brotliBytes` (and `gzipBytes` fallback), which the
 playground shows before the first download. Staging refuses a module that
 imports a function the browser's WASI host lacks (`WASI_IMPORTS`), leaving
 that version without `wasm`.
+
+A build also **fails** after `next build` when an API route's function is not
+fit to deploy (`scripts/check-function-traces.ts`, part of `build`): its trace
+(`.next/server/app/api/**/*.nft.json`) lists a file outside `.next/`,
+`node_modules/` and `vendor/`, a traced file is missing, its files add up to
+more than 200 MB (Vercel refuses a function over 250 MB), or no API route was
+traced at all. A file outside those directories is the mark of Turbopack
+tracing the whole project into the function (#2661): find the file-system or
+`child_process` call whose path it cannot bound rather than widening the
+check. A route handler that needs a project file names it in
+`outputFileTracingIncludes`, and the check's list of directories follows.
 
 A build **fails** when the vendored set has no stable release, or none that
 advertises `--deny-read` (or, before 0.14.0, `--no-host-filesystem`) on both
@@ -70,8 +90,10 @@ default and shows **Run in browser**, ticked
 [ADR 0247](../docs/adr/0247-playground-runs-in-the-browser-by-default.md)).
 `src/lib/playground-engine.ts` decides where each run goes:
 
-- A version without `wasm`, or a browser without WebAssembly or `Worker`,
-  runs on the server, with no checkbox.
+- A version without `wasm`, or a browser without WebAssembly native exceptions
+  (`exnref` / `try_table`: Chrome/Edge 137+, Firefox 131+, Safari 18.4+) or
+  `Worker`, runs on the server, with no checkbox and a note stating the
+  minimum browser versions when a version offers modules.
 - Ticking or unticking the checkbox stores the visitor's choice in
   `localStorage` (`goccia.playground.engine.v1`), and a stored choice wins
   over the default for every version.
@@ -147,12 +169,59 @@ the limits
 `src/__tests__/wasi-shim.test.ts` calls the host's imports directly against a
 `WebAssembly.Memory`, the fetch device included, `src/__tests__/fetch-device.test.ts`
 runs the device against a stand-in `XMLHttpRequest`, and
-`src/__tests__/guest-run.test.ts` runs hand-built modules, in every `bun test`. `src/__tests__/wasm-runner.test.ts` runs the
+`src/__tests__/guest-run.test.ts` runs hand-built modules, in every `bun test`. `src/__tests__/wasm-runner.test.ts` and `src/__tests__/examples.test.ts` run the
 real modules end to end when `GOCCIA_WASM_MODULES` names a directory holding
 `GocciaRunner.wasm` and `GocciaTestRunner.wasm`, which the `wasm` job of
-`pr.yml` does with the modules it builds; elsewhere it is skipped. It runs
-scripts' `fetch` through the device too, with the stand-in answering, and
+`pr.yml` does with the modules it builds; elsewhere those real-module tests are
+skipped. They also run
+scripts' `fetch` through the device, with the stand-in answering, and
 Intl with ICU's data when `GOCCIA_WASM_ICU_DATA` names the file.
+
+### Which commits are built
+
+Vercel runs `scripts/vercel-ignore.sh` before every build, production and
+pull request previews alike. It builds when a file the site is built from
+differs between a base commit and the deployed one, or when a release is
+missing from the site (below). `site_paths` in the script lists those files,
+each with why it is there: `website/`, and the files outside it that the build
+reads. `scripts/check-site-paths.ts`, which `bun run test` runs, fails when
+the site is built from a file outside `website/` that the list does not cover,
+or from a reference it cannot follow; its header says what it follows and what
+it cannot see. The base:
+
+- `VERCEL_GIT_PREVIOUS_SHA`, the last successful deployment of the branch,
+  whenever Vercel sets it.
+- Without it, on a production deployment (`VERCEL_ENV=production`, or a
+  deployment of the production branch when `VERCEL_ENV` is not set), the
+  commit's parent. The production branch is `main`, or the one
+  `GOCCIA_PRODUCTION_BRANCH` names; it takes squash merges, so each change
+  arrives as one commit, whose parent is the state before it.
+- Otherwise, the commit where the branch left `main`. On Vercel this is a
+  branch's first deployment (its documentation says the variable is "empty
+  on a branch's first deployment"), so a pull request's first preview is
+  built when the branch changed a site file, whichever of its commits did,
+  and not only when its last commit did. The two commits' files are
+  compared, so a change the branch made and took back does not count.
+
+Vercel's clone is ten commits deep, holds one branch and has no remote, so to
+find where a branch left `main` the step fetches `main` from the repository's
+address on GitHub (`GOCCIA_REPO` names the repository, `GOCCIA_REPO_URL`
+another address), and from `origin` in a clone that has one: its commits
+since a day before the oldest commit in the clone, and both histories whole
+when those do not reach the branch point. A base commit that is not in the
+clone, such as a last successful deployment more than ten commits back, is
+fetched from the same place. The comments on `fetch_quietly`, `ensure_commit`
+and `find_branch_base` in the script say how these fetches are made and why.
+
+When the step can compare, its log names the base commit and why it was
+chosen, in a line starting `Comparing with`, before the line with its
+decision. When it cannot, it builds, and the log says why: `main` or the
+branch's whole history cannot be fetched, the branch shares no history with
+`main`, a commit is neither in the clone nor fetchable, or the commit is
+already on the `main` that was fetched. In the last case nothing tells the
+branch's changes from `main`'s: a branch pushed with no commit of its own
+looks like this, and so does a fork's `main` in a clone whose `origin` is the
+fork.
 
 ### Releases reach the site
 
@@ -169,11 +238,28 @@ previously vendored engines. Two pieces close that loop:
 
 Two settings live outside this repo:
 
-- **Vercel → project → Environment Variables → `GITHUB_TOKEN`** (optional but
-  recommended): used for GitHub API calls while vendoring and in the ignore
-  step. Without it those calls are limited to 60/hour per IP; the ignore step
-  fails toward building, so exhaustion costs build minutes rather than
-  freshness.
+- **Vercel → project → Environment Variables → `GITHUB_TOKEN` or
+  `GITHUB_ARTIFACT_TOKEN`** (optional but recommended): the token for GitHub
+  API calls while vendoring and in the ignore step. `GITHUB_TOKEN` is read
+  first, and `GITHUB_ARTIFACT_TOKEN` when it is unset or empty. The token goes
+  to `api.github.com` only. A request GitHub refuses with it (401, 403 or 429,
+  as for an expired token) is sent again without it. Both steps log the
+  variable's name and the status GitHub answered the token with, so a build
+  shows whether the stored token still works. The pages' own lookups at
+  request time (`src/lib/github.ts`) read `GITHUB_TOKEN` only. Without a
+  usable token the build's calls share a limit of 60/hour per IP with every
+  other caller on the build host:
+  - the ignore step fails toward building, which costs build minutes;
+  - the vendoring step (`scripts/fetch-binaries.ts`) does not fail when GitHub
+    refuses its release list. It vendors the plain version tags the live
+    site's `/api/versions` lists, picked by the same precedence rule, and
+    `nightly`, from their release download addresses, which that limit does
+    not count, and logs one warning that it did. Those archives are not
+    checked against GitHub's digests, and such a build cannot pick up a
+    release newer than the live site serves; the ignore step builds again
+    once GitHub's newest stable release is missing from the site. Only when
+    the site's list cannot be read either does the build fail, naming both
+    refusals.
 - **GitHub → repository → Secrets → `VERCEL_DEPLOY_HOOK_URL`**: a Vercel deploy
   hook for the production branch (Vercel → project → Settings → Git → Deploy
   Hooks). Treat the URL as a credential. Without the secret the workflow step
@@ -190,7 +276,7 @@ profile attachments; each `*-blob-store.ts` adapter owns its schema, environment
 settings, and storage paths. Requests continue reading published Blob data;
 publisher metadata and file processing remain in CI scripts.
 
-AWFY and Web Tooling overwrite one pointer per UTC day. JetStream retains a
+Web Tooling overwrites one pointer per UTC day. AWFY and JetStream retain a
 pointer per run within each day. Test262 keeps its distinct report path and
 profile namespace, with profile access controlled by `TEST262_BLOB_ACCESS`;
 benchmark profiles use `BENCHMARK_PROFILE_BLOB_ACCESS`. See the

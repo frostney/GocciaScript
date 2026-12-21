@@ -417,7 +417,7 @@
   function newPromiseCapability(C) {
     if (!isConstructor(C)) throw new TypeErr("Promise capability constructor is not a constructor");
     var resolve, reject;
-    var executor = (0, function (res, rej) {
+    var executor = (0, (res, rej) => {
       if (resolve !== undefined) throw new TypeErr("Promise capability resolve already set");
       if (reject !== undefined) throw new TypeErr("Promise capability reject already set");
       resolve = res;
@@ -1186,20 +1186,22 @@
   def(Math, "sumPrecise", mathStatics.sumPrecise);
 
   // ---------------- enum declarations (TC39 proposal-enum, as GocciaScript has them) ----------------
-  // opIntrinsic INTRINSIC_ENUM_FINALIZE: the enum made from the scratch object the declaration's members were set on, in order: a
-  // non-extensible object with a null prototype, each member enumerable but neither writable nor configurable and
-  // a Number, String or Symbol, Symbol.iterator yielding [name, value] entries and Symbol.toStringTag the name
-  var ownKeys = Reflect.ownKeys, preventExtensions = Object.preventExtensions, ArrayValues = Array.prototype.values;
+  // opIntrinsic INTRINSIC_ENUM_FINALIZE: the end of the proposal's desugaring. e is the enum object itself (made with
+  // a null prototype, which an initializer may have changed), on which the declaration defined each member in turn,
+  // enumerable but neither writable nor configurable, and names the member names in declaration order, each once.
+  // Each member must be a Number, String, Symbol or BigInt (checked here, after every initializer ran); Symbol.iterator yields
+  // [name, value] entries in declaration order ("for each declared enum member, in document order", which no
+  // object's own-key order keeps) and Symbol.toStringTag is the name; then e is made non-extensible. A member cannot
+  // be missing or changed here: once defined it is non-configurable, so an initializer could neither delete nor
+  // redefine it
+  var preventExtensions = Object.preventExtensions, ArrayValues = Array.prototype.values;
   var SymToStringTag = Symbol.toStringTag;
-  function enumFinalize(scratch, name) {
-    var e = create(null), entries = [], keys = ownKeys(scratch);
-    for (var i = 0; i < keys.length; i++) {
-      var k = keys[i];
-      if (typeof k !== "string") continue;
-      var v = scratch[k], t = typeof v;
-      if (t !== "number" && t !== "string" && t !== "symbol")
-        throw new TypeErr("Enum member '" + k + "' must be a number, string, or symbol");
-      defineProperty(e, k, { __proto__: null, value: v, writable: false, enumerable: true, configurable: false });
+  function enumFinalize(e, name, names) {
+    var entries = [];
+    for (var i = 0; i < names.length; i++) {
+      var k = names[i], v = e[k], t = typeof v;
+      if (t !== "number" && t !== "string" && t !== "symbol" && t !== "bigint")
+        throw new TypeErr("Enum member '" + k + "' must be a number, string, symbol, or bigint");
       push(entries, [k, v]);
     }
     var iterate = { "[Symbol.iterator]"() { return apply(ArrayValues, entries, []); } }["[Symbol.iterator]"];

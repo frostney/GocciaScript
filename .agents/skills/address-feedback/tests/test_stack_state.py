@@ -10,6 +10,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -337,6 +338,36 @@ class StackStateTest(unittest.TestCase):
         self.assertEqual(output["state"], "pending")
         self.assertEqual(output["metrics"]["observations"], 0)
         self.assertNotIn("unchanged", output["reason"])
+
+    def test_a_stack_wait_on_a_checkpoint_held_past_its_deadline_stays_pending(self) -> None:
+        original = stack(member(11, "head-11"), member(12, "head-12"))
+        self.write_scenario(original)
+        _, baseline = self.run_json("inspect", "--repo", "owner/repo", "--stack", "7")
+        state = self.directory / "stack.json"
+        ready = self.directory / "held"
+        holder = subprocess.Popen(
+            [sys.executable, "-c", (
+                "import pathlib, sys, time\n"
+                f"sys.path.insert(0, {str(ROOT / 'delivery-wait' / 'scripts')!r})\n"
+                "from kgr_github import StateLock\n"
+                f"with StateLock(pathlib.Path({str(state)!r})):\n"
+                f"    pathlib.Path({str(ready)!r}).write_text('held')\n"
+                "    time.sleep(3600)\n"
+            )],
+            env=self.environment,
+        )
+        self.addCleanup(lambda: (holder.kill(), holder.wait()))
+        limit = time.monotonic() + 120
+        while not ready.exists():
+            self.assertIsNone(holder.poll(), "the holder ended before it held the checkpoint")
+            self.assertLess(time.monotonic(), limit, "the holder never held the checkpoint")
+            time.sleep(0.02)
+        _, output = self.run_json("wait", "--repo", "owner/repo", "--stack", "7",
+            "--expect", str(self.write_expected(baseline)), "--interval", "0.01",
+            "--state", str(state), "--deadline", "0.5s")
+        self.assertEqual(output["state"], "pending")
+        self.assertEqual(output["metrics"]["observations"], 0)
+        self.assertIn(f"process {holder.pid}", output["reason"])
 
 
 class ObservationRaceTest(unittest.TestCase):

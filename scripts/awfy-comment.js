@@ -6,6 +6,7 @@ const {
   GOCCIA_ENGINES_NOTE,
   REFERENCE_ENGINES,
   engineLabel,
+  formatPlatformSummary,
   isGocciaInterpreterEngine,
 } = require('./cross-engine-report.js');
 
@@ -270,7 +271,9 @@ function buildAwfyReportComment(report) {
   if (probeCount > 0) countParts.push(plural(probeCount, 'diagnostic probe'));
   const sampleCount = reportSampleCount(report);
   const warm = reportIsWarm(report);
+  const runnerSummary = formatPlatformSummary(report.metadata?.platform);
   body += `\n<sub>${countParts.join(' plus ')}. `;
+  if (runnerSummary) body += `Runner: ${runnerSummary}. `;
   if (sampleCount !== null) body += `Medians from ${plural(sampleCount, 'interleaved sample')} per engine; `;
   if (warm) {
     body += 'each sample is one process, timed as the mean of its measured iterations after its warm-up iterations '

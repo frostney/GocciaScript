@@ -474,56 +474,9 @@ begin
     Result := 0;
 end;
 
-procedure MergeSortPaths(var APaths, AScratch: TStringArray;
-  const ALow, AHigh: Integer);
-var
-  Middle, Left, Right, Target: Integer;
-begin
-  if AHigh <= ALow then
-    Exit;
-  Middle := (ALow + AHigh) div 2;
-  MergeSortPaths(APaths, AScratch, ALow, Middle);
-  MergeSortPaths(APaths, AScratch, Middle + 1, AHigh);
-  Left := ALow;
-  Right := Middle + 1;
-  Target := ALow;
-  while (Left <= Middle) and (Right <= AHigh) do
-  begin
-    if CompareSandboxPaths(APaths[Right], APaths[Left]) < 0 then
-    begin
-      AScratch[Target] := APaths[Right];
-      Inc(Right);
-    end
-    else
-    begin
-      AScratch[Target] := APaths[Left];
-      Inc(Left);
-    end;
-    Inc(Target);
-  end;
-  while Left <= Middle do
-  begin
-    AScratch[Target] := APaths[Left];
-    Inc(Left);
-    Inc(Target);
-  end;
-  while Right <= AHigh do
-  begin
-    AScratch[Target] := APaths[Right];
-    Inc(Right);
-    Inc(Target);
-  end;
-  for Target := ALow to AHigh do
-    APaths[Target] := AScratch[Target];
-end;
-
 procedure SortSandboxPaths(var APaths: TStringArray);
-var
-  Scratch: TStringArray;
 begin
-  Scratch := nil;
-  SetLength(Scratch, Length(APaths));
-  MergeSortPaths(APaths, Scratch, 0, High(APaths));
+  SortSandboxStrings(APaths, CompareSandboxPaths);
 end;
 
 { Walking }

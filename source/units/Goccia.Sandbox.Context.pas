@@ -10,6 +10,7 @@ uses
 
   SandboxShell,
   SandboxVirtualFileSystem,
+  UnicodeStringList,
 
   Goccia.HostEnvironment;
 
@@ -142,19 +143,30 @@ type
     FShell: TSandboxShell;
     FRunScriptCallback: TGocciaSandboxRunScriptCallback;
 
-    function HandleShellCommand(const ACommand: string;
-      const AArgs: TStringArray; var AResult: TExecResult): Boolean;
-    procedure AddParentPathCopy(var AOptions: TGocciaSandboxRunOptions;
-      const ASpec: string);
-    function ParseShellRunOptions(const AArgs: TStringArray;
-      out AEntryPath: string; out AOptions: TGocciaSandboxRunOptions;
+    function HandleShellExec(const ACommand: string;
+      const AArgs: TStringArray; const AContext: TSandboxShellCommandContext;
+      var AResult: TExecResult): Boolean;
+    procedure HandleShellWork;
+    procedure HandleShellMemory(const ABytes: Int64; const AReserve: Boolean);
+    function HandleShellRegexCompile(const APattern: string;
+      const ALiteral, AIgnoreCase: Boolean; out AHandle: Pointer;
       out AError: string): Boolean;
+    function HandleShellRegexMatch(const AHandle: Pointer; const AText: string;
+      const AStartIndex: Integer;
+      out AMatch: TSandboxShellRegexMatchResult): Boolean;
+    procedure HandleShellRegexFree(const AHandle: Pointer);
+    procedure AddParentPathCopy(var AOptions: TGocciaSandboxRunOptions;
+      const ASpec, AWorkingDirectory: string);
+    function ParseShellRunOptions(const AArgs: TStringArray;
+      const AWorkingDirectory: string; out AEntryPath: string;
+      out AOptions: TGocciaSandboxRunOptions; out AError: string): Boolean;
     procedure CollectPaths(const AFs: TSandboxVirtualFileSystem;
-      const APath: string; const APaths: TStrings);
-    function JsonEscape(const AValue: string): string;
-    procedure AppendJsonChange(const ABuilder: TStrings; var AFirst: Boolean;
-      const AKind, APath: string; const AOldBytes, ANewBytes: Int64);
-    procedure AppendJsonMetadataChange(const ABuilder: TStrings;
+      const APath: string; var APaths: TStringArray; var ACount: Integer);
+    function SortedPaths(const AFs: TSandboxVirtualFileSystem): TStringArray;
+    procedure AppendJsonChange(const ABuilder: TUnicodeStringList;
+      var AFirst: Boolean; const AKind, APath: string;
+      const AOldBytes, ANewBytes: Int64);
+    procedure AppendJsonMetadataChange(const ABuilder: TUnicodeStringList;
       var AFirst: Boolean; const APath: string;
       const ABaselineStat, ACurrentStat: TSandboxFsStat);
     procedure AppendUnifiedMetadataChange(var AResult: string;
@@ -195,9 +207,18 @@ function SandboxFailureKindName(
 implementation
 
 uses
-  NumericText;
+  NumericText,
+  TextSemantics,
+
+  Goccia.EngineFault,
+  Goccia.JSON.Utils,
+  Goccia.NativeLimits,
+  Goccia.RegExp.VM,
+  Goccia.Sandbox.Search;
 
 const
+  { Added to twice the count when the diff's path array grows. }
+  PATH_CAPACITY_STEP = 16;
   SANDBOX_FAILURE_KIND_NAMES: array[TGocciaSandboxFailureKind] of string = (
     'none',
     'script-error',
@@ -269,7 +290,12 @@ begin
   FClock := AClock;
   FFs := TSandboxVirtualFileSystem.Create(AQuotaBytes, ANodeQuota, AClock);
   FShell := TSandboxShell.Create(FFs, False);
-  FShell.CommandHandler := HandleShellCommand;
+  FShell.ExecHandler := HandleShellExec;
+  FShell.OnWork := HandleShellWork;
+  FShell.OnMemory := HandleShellMemory;
+  FShell.OnRegexCompile := HandleShellRegexCompile;
+  FShell.OnRegexMatch := HandleShellRegexMatch;
+  FShell.OnRegexFree := HandleShellRegexFree;
 end;
 
 destructor TGocciaSandboxContext.Destroy;
@@ -287,7 +313,8 @@ begin
 end;
 
 procedure TGocciaSandboxContext.AddParentPathCopy(
-  var AOptions: TGocciaSandboxRunOptions; const ASpec: string);
+  var AOptions: TGocciaSandboxRunOptions;
+  const ASpec, AWorkingDirectory: string);
 var
   SeparatorIndex: Integer;
   SourcePath: string;
@@ -307,7 +334,7 @@ begin
   end;
 
   CopySpec.Kind := sckParentPath;
-  CopySpec.FromPath := FFs.Normalize(SourcePath, FShell.WorkingDirectory);
+  CopySpec.FromPath := FFs.Normalize(SourcePath, AWorkingDirectory);
   if TargetPath = '' then
     CopySpec.ToPath := CopySpec.FromPath
   else
@@ -321,8 +348,9 @@ begin
 end;
 
 function TGocciaSandboxContext.ParseShellRunOptions(
-  const AArgs: TStringArray; out AEntryPath: string;
-  out AOptions: TGocciaSandboxRunOptions; out AError: string): Boolean;
+  const AArgs: TStringArray; const AWorkingDirectory: string;
+  out AEntryPath: string; out AOptions: TGocciaSandboxRunOptions;
+  out AError: string): Boolean;
 var
   Index: Integer;
   Arg: string;
@@ -363,10 +391,11 @@ begin
         AError := '--copy requires a value';
         Exit;
       end;
-      AddParentPathCopy(AOptions, AArgs[Index]);
+      AddParentPathCopy(AOptions, AArgs[Index], AWorkingDirectory);
     end
     else if HasPrefix(Arg, '--copy=') then
-      AddParentPathCopy(AOptions, Copy(Arg, Length('--copy=') + 1, MaxInt))
+      AddParentPathCopy(AOptions, Copy(Arg, Length('--copy=') + 1, MaxInt),
+        AWorkingDirectory)
     { The pre-0.14 names fail with their replacement rather than being read
       as an entry path. }
     else if (Arg = '--seed') or HasPrefix(Arg, '--seed=') then
@@ -414,12 +443,13 @@ begin
     Exit;
   end;
 
-  AEntryPath := FFs.Normalize(AEntryPath, FShell.WorkingDirectory);
+  AEntryPath := FFs.Normalize(AEntryPath, AWorkingDirectory);
   Result := True;
 end;
 
-function TGocciaSandboxContext.HandleShellCommand(const ACommand: string;
-  const AArgs: TStringArray; var AResult: TExecResult): Boolean;
+function TGocciaSandboxContext.HandleShellExec(const ACommand: string;
+  const AArgs: TStringArray; const AContext: TSandboxShellCommandContext;
+  var AResult: TExecResult): Boolean;
 var
   EntryPath: string;
   Options: TGocciaSandboxRunOptions;
@@ -430,7 +460,8 @@ begin
   if not Result then
     Exit;
 
-  if not ParseShellRunOptions(AArgs, EntryPath, Options, Error) then
+  if not ParseShellRunOptions(AArgs, AContext.WorkingDirectory, EntryPath,
+    Options, Error) then
   begin
     AResult.ErrorOutput := AResult.ErrorOutput +
       'goccia: ' + Error + sLineBreak;
@@ -460,56 +491,124 @@ begin
   end;
 end;
 
+procedure TGocciaSandboxContext.HandleShellWork;
+begin
+  CheckNativeWork;
+end;
+
+procedure TGocciaSandboxContext.HandleShellMemory(const ABytes: Int64;
+  const AReserve: Boolean);
+begin
+  if AReserve then
+    ReserveNativeBytes(ABytes)
+  else
+    ReleaseNativeBytes(ABytes);
+end;
+
+function TGocciaSandboxContext.HandleShellRegexCompile(const APattern: string;
+  const ALiteral, AIgnoreCase: Boolean; out AHandle: Pointer;
+  out AError: string): Boolean;
+var
+  Compiled: TSandboxSearchRegex;
+begin
+  AHandle := nil;
+  AError := '';
+  try
+    Compiled := TSandboxSearchRegex.Create(APattern, ALiteral, AIgnoreCase);
+    AHandle := Pointer(Compiled);
+    Result := True;
+  except
+    on E: ESandboxGrepPatternError do
+    begin
+      AError := E.Message;
+      Result := False;
+    end;
+  end;
+end;
+
+function TGocciaSandboxContext.HandleShellRegexMatch(const AHandle: Pointer;
+  const AText: string; const AStartIndex: Integer;
+  out AMatch: TSandboxShellRegexMatchResult): Boolean;
+var
+  Compiled: TSandboxSearchRegex;
+  MatchStart, MatchLen: Integer;
+  Groups: TStringArray;
+begin
+  AMatch := Default(TSandboxShellRegexMatchResult);
+  Compiled := TSandboxSearchRegex(AHandle);
+  try
+    Result := Compiled.Match(AText, AStartIndex, MatchStart, MatchLen, Groups);
+    if Result then
+    begin
+      AMatch.Matched := True;
+      AMatch.StartIndex := MatchStart;
+      AMatch.MatchLength := MatchLen;
+      AMatch.Groups := Groups;
+    end;
+  except
+    on E: ERegExpStackExhausted do
+      raise ESandboxShellLimitError.Create(E.Message);
+    on E: ERegExpRuntimeError do
+      raise ESandboxShellLimitError.Create(E.Message);
+    on E: Exception do
+    begin
+      if IsEngineFault(E) then
+        raise;
+      raise;
+    end;
+  end;
+end;
+
+procedure TGocciaSandboxContext.HandleShellRegexFree(const AHandle: Pointer);
+begin
+  TSandboxSearchRegex(AHandle).Free;
+end;
+
 procedure TGocciaSandboxContext.CollectPaths(
   const AFs: TSandboxVirtualFileSystem; const APath: string;
-  const APaths: TStrings);
+  var APaths: TStringArray; var ACount: Integer);
 var
   Entries: TSandboxFsStatArray;
   I: Integer;
 begin
-  APaths.Add(APath);
+  if ACount = Length(APaths) then
+    SetLength(APaths, ACount * 2 + PATH_CAPACITY_STEP);
+  APaths[ACount] := APath;
+  Inc(ACount);
   if not AFs.IsDirectory(APath) then
     Exit;
 
   Entries := AFs.SnapshotList(APath);
   for I := 0 to High(Entries) do
-    CollectPaths(AFs, Entries[I].Path, APaths);
+    CollectPaths(AFs, Entries[I].Path, APaths, ACount);
 end;
 
-function TGocciaSandboxContext.JsonEscape(const AValue: string): string;
+{ The diff's path lists: every path of AFs, the root included, in code
+  point order (CompareSandboxNames), case-sensitive, so paths that differ
+  only by case are kept apart and the order of the changes is never a
+  locale's collation or a case fold. The paths stay UTF-16: a TStringList
+  would hold each as an AnsiString, where two names that differ only in a
+  lone surrogate are one path. }
+function TGocciaSandboxContext.SortedPaths(
+  const AFs: TSandboxVirtualFileSystem): TStringArray;
 var
-  I: Integer;
-  Ch: Char;
+  Count: Integer;
 begin
-  Result := '';
-  for I := 1 to Length(AValue) do
-  begin
-    Ch := AValue[I];
-    case Ch of
-      '"': Result := Result + '\"';
-      '\': Result := Result + '\\';
-      #8: Result := Result + '\b';
-      #9: Result := Result + '\t';
-      #10: Result := Result + '\n';
-      #12: Result := Result + '\f';
-      #13: Result := Result + '\r';
-    else
-      if Ord(Ch) < 32 then
-        Result := Result + '\u' + IntToHex(Ord(Ch), 4)
-      else
-        Result := Result + Ch;
-    end;
-  end;
+  Result := nil;
+  Count := 0;
+  CollectPaths(AFs, '/', Result, Count);
+  SetLength(Result, Count);
+  SortSandboxNames(Result);
 end;
 
-procedure TGocciaSandboxContext.AppendJsonChange(const ABuilder: TStrings;
-  var AFirst: Boolean; const AKind, APath: string; const AOldBytes,
-  ANewBytes: Int64);
+procedure TGocciaSandboxContext.AppendJsonChange(
+  const ABuilder: TUnicodeStringList; var AFirst: Boolean;
+  const AKind, APath: string; const AOldBytes, ANewBytes: Int64);
 begin
   if not AFirst then
     ABuilder[ABuilder.Count - 1] := ABuilder[ABuilder.Count - 1] + ',';
-  ABuilder.Add('    { "kind": "' + JsonEscape(AKind) + '", "path": "' +
-    JsonEscape(APath) + '", "oldBytes": ' + IntToStr(AOldBytes) +
+  ABuilder.Add('    { "kind": "' + EscapeJSONString(AKind) + '", "path": "' +
+    EscapeJSONString(APath) + '", "oldBytes": ' + IntToStr(AOldBytes) +
     ', "newBytes": ' + IntToStr(ANewBytes) + ' }');
   AFirst := False;
 end;
@@ -524,7 +623,7 @@ begin
 end;
 
 procedure TGocciaSandboxContext.AppendJsonMetadataChange(
-  const ABuilder: TStrings; var AFirst: Boolean; const APath: string;
+  const ABuilder: TUnicodeStringList; var AFirst: Boolean; const APath: string;
   const ABaselineStat, ACurrentStat: TSandboxFsStat);
 var
   Changes: string;
@@ -559,7 +658,7 @@ begin
 
   if not AFirst then
     ABuilder[ABuilder.Count - 1] := ABuilder[ABuilder.Count - 1] + ',';
-  ABuilder.Add('    { "path": "' + JsonEscape(APath) +
+  ABuilder.Add('    { "path": "' + EscapeJSONString(APath) +
     '", "changes": { ' + Changes + ' } }');
   AFirst := False;
 end;
@@ -596,44 +695,43 @@ begin
       sLineBreak + Changes;
 end;
 
-{ The diff's path lists: case-sensitive and in ordinal byte order, so paths
-  that differ only by case are kept apart and the order of the changes is
-  never a locale's collation or a case fold. The list holds each path in the
-  process code page (UTF-8 unless the locale names another), as the file
-  system's own lists do, so that code page gives a non-ASCII name its bytes. }
-function CreatePathList: TStringList;
+{ The lines of ALines, each ended by sLineBreak, as TStrings.Text gives
+  them. }
+function JoinLines(const ALines: TUnicodeStringList): string;
+var
+  I: Integer;
 begin
-  Result := TStringList.Create;
-  Result.CaseSensitive := True;
-  Result.UseLocale := False;
-  Result.Sorted := True;
+  Result := '';
+  for I := 0 to ALines.Count - 1 do
+    Result := Result + ALines[I] + sLineBreak;
 end;
 
 function TGocciaSandboxContext.DiffJson(
   const AIncludeMetadata: Boolean): string;
 var
-  Builder: TStringList;
-  CurrentPaths: TStringList;
-  BaselinePaths: TStringList;
+  Builder: TUnicodeStringList;
+  CurrentPaths: TStringArray;
+  BaselinePaths: TStringArray;
   First: Boolean;
   I: Integer;
   Path: string;
   CurrentStat: TSandboxFsStat;
   BaselineStat: TSandboxFsStat;
 begin
-  Builder := TStringList.Create;
-  CurrentPaths := CreatePathList;
-  BaselinePaths := CreatePathList;
+  { Not a TStringList: its lines would hold each path in the process code
+    page. }
+  Builder := TUnicodeStringList.Create;
+  BaselinePaths := nil;
   try
     if Assigned(FBaseline) then
-      CollectPaths(FBaseline, '/', BaselinePaths);
-    CollectPaths(FFs, '/', CurrentPaths);
+      BaselinePaths := SortedPaths(FBaseline);
+    CurrentPaths := SortedPaths(FFs);
 
     Builder.Add('{');
     Builder.Add('  "changes": [');
     First := True;
 
-    for I := 0 to CurrentPaths.Count - 1 do
+    for I := 0 to High(CurrentPaths) do
     begin
       Path := CurrentPaths[I];
       if Path = '/' then
@@ -665,7 +763,7 @@ begin
       end;
     end;
 
-    for I := 0 to BaselinePaths.Count - 1 do
+    for I := 0 to High(BaselinePaths) do
     begin
       Path := BaselinePaths[I];
       if (Path <> '/') and (not FFs.Exists(Path)) then
@@ -683,7 +781,7 @@ begin
       Builder.Add('  "metadataChanges": [');
       First := True;
       if Assigned(FBaseline) then
-        for I := 0 to CurrentPaths.Count - 1 do
+        for I := 0 to High(CurrentPaths) do
         begin
           Path := CurrentPaths[I];
           if (Path = '/') or (not FBaseline.Exists(Path)) then
@@ -696,10 +794,8 @@ begin
       Builder.Add('  ]');
     end;
     Builder.Add('}');
-    Result := Builder.Text;
+    Result := JoinLines(Builder);
   finally
-    BaselinePaths.Free;
-    CurrentPaths.Free;
     Builder.Free;
   end;
 end;
@@ -707,63 +803,64 @@ end;
 function TGocciaSandboxContext.DiffUnified(
   const AIncludeMetadata: Boolean): string;
 var
-  CurrentPaths: TStringList;
-  BaselinePaths: TStringList;
+  CurrentPaths: TStringArray;
+  BaselinePaths: TStringArray;
   I: Integer;
   Path: string;
+  Shown: string;
   CurrentStat: TSandboxFsStat;
   BaselineStat: TSandboxFsStat;
 begin
-  CurrentPaths := CreatePathList;
-  BaselinePaths := CreatePathList;
-  try
-    CollectPaths(FFs, '/', CurrentPaths);
-    if Assigned(FBaseline) then
-      CollectPaths(FBaseline, '/', BaselinePaths);
-    Result := '';
-    for I := 0 to CurrentPaths.Count - 1 do
-    begin
-      Path := CurrentPaths[I];
-      if (Path = '/') or (not FFs.IsFile(Path)) then
-        Continue;
-      if Assigned(FBaseline) and FBaseline.IsFile(Path) and
-         FBaseline.SnapshotSameBytes(Path, FFs, Path) then
-        Continue;
-      Result := Result + '--- ' + Path + sLineBreak;
-      Result := Result + '+++ ' + Path + sLineBreak;
-      Result := Result + '@@ sandbox file changed @@' + sLineBreak;
-      if Assigned(FBaseline) and FBaseline.IsFile(Path) then
-        Result := Result + '-' + FBaseline.SnapshotReadAllText(Path) +
-          sLineBreak;
-      Result := Result + '+' + FFs.SnapshotReadAllText(Path) + sLineBreak;
-    end;
-
-    for I := 0 to BaselinePaths.Count - 1 do
-    begin
-      Path := BaselinePaths[I];
-      if (Path = '/') or (not FBaseline.IsFile(Path)) or FFs.Exists(Path) then
-        Continue;
-      Result := Result + '--- ' + Path + sLineBreak;
-      Result := Result + '+++ ' + Path + sLineBreak;
-      Result := Result + '@@ sandbox file deleted @@' + sLineBreak;
+  { The unified format is text for a person and has no escape, so it spells an
+    unpaired surrogate in a name as U+FFFD, as the console would; the name
+    itself, and the JSON format's, keeps it. }
+  CurrentPaths := SortedPaths(FFs);
+  BaselinePaths := nil;
+  if Assigned(FBaseline) then
+    BaselinePaths := SortedPaths(FBaseline);
+  Result := '';
+  for I := 0 to High(CurrentPaths) do
+  begin
+    Path := CurrentPaths[I];
+    if (Path = '/') or (not FFs.IsFile(Path)) then
+      Continue;
+    if Assigned(FBaseline) and FBaseline.IsFile(Path) and
+       FBaseline.SnapshotSameBytes(Path, FFs, Path) then
+      Continue;
+    Shown := ToWellFormedUTF16(Path);
+    Result := Result + '--- ' + Shown + sLineBreak;
+    Result := Result + '+++ ' + Shown + sLineBreak;
+    Result := Result + '@@ sandbox file changed @@' + sLineBreak;
+    if Assigned(FBaseline) and FBaseline.IsFile(Path) then
       Result := Result + '-' + FBaseline.SnapshotReadAllText(Path) +
         sLineBreak;
-    end;
-
-    if AIncludeMetadata and Assigned(FBaseline) then
-      for I := 0 to CurrentPaths.Count - 1 do
-      begin
-        Path := CurrentPaths[I];
-        if (Path = '/') or (not FBaseline.Exists(Path)) then
-          Continue;
-        CurrentStat := FFs.Stat(Path);
-        BaselineStat := FBaseline.Stat(Path);
-        AppendUnifiedMetadataChange(Result, Path, BaselineStat, CurrentStat);
-      end;
-  finally
-    BaselinePaths.Free;
-    CurrentPaths.Free;
+    Result := Result + '+' + FFs.SnapshotReadAllText(Path) + sLineBreak;
   end;
+
+  for I := 0 to High(BaselinePaths) do
+  begin
+    Path := BaselinePaths[I];
+    if (Path = '/') or (not FBaseline.IsFile(Path)) or FFs.Exists(Path) then
+      Continue;
+    Shown := ToWellFormedUTF16(Path);
+    Result := Result + '--- ' + Shown + sLineBreak;
+    Result := Result + '+++ ' + Shown + sLineBreak;
+    Result := Result + '@@ sandbox file deleted @@' + sLineBreak;
+    Result := Result + '-' + FBaseline.SnapshotReadAllText(Path) +
+      sLineBreak;
+  end;
+
+  if AIncludeMetadata and Assigned(FBaseline) then
+    for I := 0 to High(CurrentPaths) do
+    begin
+      Path := CurrentPaths[I];
+      if (Path = '/') or (not FBaseline.Exists(Path)) then
+        Continue;
+      CurrentStat := FFs.Stat(Path);
+      BaselineStat := FBaseline.Stat(Path);
+      AppendUnifiedMetadataChange(Result, ToWellFormedUTF16(Path), BaselineStat,
+        CurrentStat);
+    end;
 end;
 
 end.

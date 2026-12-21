@@ -74,7 +74,30 @@ type
     { The host path is a symbolic link, or resolves outside its input. Copy-in
       refuses links, so one met here was planted during the run: refused,
       and the run fails. }
-    swaSkipOutside
+    swaSkipOutside,
+    { The host path lies below a path whose real path is unknown
+      (HostRealPathIsUnknown) for a reason other than its length: a link
+      loop, a subdirectory of a directory the process may not search, a real
+      path with no text form. Nothing shows the write stays inside its input:
+      refused, and the run fails. }
+    swaSkipUnknownRealPath,
+    { The sandbox path below the input holds an unpaired surrogate, which
+      no host file name spells. Skipped, and the run fails. }
+    swaSkipNameUnpairedSurrogate,
+    { The sandbox path below the input holds a character the process's file
+      system code page lacks (an ASCII, ISO-8859-1 or ISO-8859-15 locale,
+      HostPathSurvivesCodePage). The write splits the path into its names
+      through that code page (SplitRelativeHostPath in FileUtils), so it
+      would land under another name, with '?' for each missing character.
+      Skipped, and the run fails. }
+    swaSkipNameNotInCodePage,
+    { The input's own path below the directory write-back writes under (a
+      file input's name, a config input's route) holds such a character.
+      Copy-in reads a host name as its UTF-8 bytes in every locale, so it
+      copied the file; the write splits this part as it does the names
+      below the input, and would land under another name. Skipped, and the
+      run fails. }
+    swaSkipHostPathNotInCodePage
   );
 
   TSandboxWriteBackItem = record
@@ -161,7 +184,8 @@ type
     function HasReadWriteInput: Boolean;
 
     { Every file of the current filesystem that differs from ABaseline (or is
-      new), sorted by sandbox path, with what write-back does with it. The
+      new), sorted by sandbox path (CompareSandboxNames, the letters A to Z
+      folded to a to z), with what write-back does with it. The
       plan is complete before anything is written, so a path that cannot be
       written is reported rather than discovered halfway. Deletions are never
       part of it. }
@@ -182,7 +206,9 @@ type
 { Pins APath under the directory ARoot as it is now: ARoot canonical, which
   directory it is, and the route to APath's canonical form (its existing part
   resolved, the rest appended). False, with AError, when APath does not lie
-  within ARoot. }
+  within ARoot, or when its existing part has a real path that is unknown
+  (ResolveHostRealPath: no text form here, or the host could not resolve
+  it), which no spelling of it describes. }
 function TryPinBeneath(const ARoot, APath: string; out APin: TSandboxHostPin;
   out AError: string): Boolean;
 
@@ -213,11 +239,15 @@ implementation
 
 {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
 uses
-  BaseUnix;
+  BaseUnix,
+
+  TextEncoding;
 {$ENDIF}
 
 const
   SANDBOX_SEPARATOR = '/';
+  { Added to twice the count when the write-back's path array grows. }
+  PATH_CAPACITY_STEP = 16;
 
 function EnsureSandboxAbsolute(const APath: string): string;
 var
@@ -300,15 +330,19 @@ type
     cekOther);
 
 { What APath is, judged from the name itself without following a link or
-  opening anything, and spelled as the RTL spells file names, the spelling
-  FindFirst listed. One judgement decides a link, a directory, a regular
-  file and anything else, so the refusals cannot disagree about a name. }
+  opening anything, and looked up by its UTF-8 bytes, the bytes
+  ListHostDirectory read the name from. One judgement decides a link, a
+  directory, a regular file and anything else, so the refusals cannot
+  disagree about a name. }
 function CopyEntryKind(const APath: string): TCopyEntryKind;
 {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
 var
   Info: Stat;
+  PathBytes: TBytes;
+  ErrorOffset: Integer;
 begin
-  if fpLStat(APath, Info) <> 0 then
+  if not TryEncodeUTF8NullTerminated(APath, PathBytes, ErrorOffset) or
+     (fpLStat(PAnsiChar(@PathBytes[0]), Info) <> 0) then
     Result := cekMissing
   else if fpS_ISLNK(Info.st_mode) then
     Result := cekLink
@@ -359,15 +393,19 @@ begin
 end;
 
 { APath canonical where it exists, the missing rest appended, so a path
-  that does not exist yet compares against a canonical root. }
+  that does not exist yet compares against a canonical root. The walk steps
+  up only past a name the host reports missing (ResolveHostRealPath), and
+  the answer is '' when the first one that exists has a real path that is
+  unknown. }
 function CanonicalWithMissingTail(const APath: string): string;
 var
   Existing, Tail: string;
+  Kind: THostRealPathKind;
 begin
   Existing := ExcludeTrailingHostPathDelimiter(ExpandHostFileName(APath));
   Tail := '';
-  while (Existing <> '') and not HostFileExists(Existing) and
-     not HostDirectoryExists(Existing) and
+  Kind := ResolveHostRealPath(Existing, Result);
+  while (Kind = hrpMissing) and (Existing <> '') and
      (ExtractFileDir(Existing) <> Existing) do
   begin
     if Tail = '' then
@@ -375,8 +413,14 @@ begin
     else
       Tail := ExtractFileName(Existing) + PathDelim + Tail;
     Existing := ExcludeTrailingHostPathDelimiter(ExtractFileDir(Existing));
+    Kind := ResolveHostRealPath(Existing, Result);
   end;
-  Result := CanonicalOrExpanded(Existing);
+  if HostRealPathIsUnknown(Kind) then
+    Exit('');
+  if Kind = hrpResolved then
+    Result := ExcludeTrailingHostPathDelimiter(Result)
+  else
+    Result := ExcludeTrailingHostPathDelimiter(ExpandHostFileName(Existing));
   if Tail <> '' then
     Result := IncludeTrailingPathDelimiter(Result) + Tail;
 end;
@@ -395,6 +439,11 @@ begin
     Exit(False);
   end;
   Target := CanonicalWithMissingTail(APath);
+  if Target = '' then
+  begin
+    AError := HOST_PATH_REAL_PATH_UNKNOWN;
+    Exit(False);
+  end;
   if not HostPathIsWithin(Target, APin.Root) then
   begin
     AError := 'is outside ' + APin.Root;
@@ -570,8 +619,18 @@ begin
     Result.WriteRoot := APin.Root;
     Result.WriteRootIdentity := APin.RootIdentity;
     Result.WriteRoute := APin.Route;
-    Identified := TryHostDirectoryIdentityBeneath(APin.Root,
-      APin.RootIdentity, APin.Route, Result.WriteRouteIdentity, Problem);
+    { The route is walked one name at a time, split through the code page
+      (TryHostDirectoryIdentityBeneath, as the write): a name it cannot
+      spell would be looked up as another one. }
+    if not HostPathSurvivesCodePage(APin.Route) then
+    begin
+      Identified := False;
+      Problem := 'its path has a character that this locale''s encoding ' +
+        'cannot spell; run under a UTF-8 locale to write it back';
+    end
+    else
+      Identified := TryHostDirectoryIdentityBeneath(APin.Root,
+        APin.RootIdentity, APin.Route, Result.WriteRouteIdentity, Problem);
     { The pin was taken for the input as the config check found it: the
       input itself for a directory, its directory for a file. An input that
       has since turned from one into the other has a route that leads
@@ -652,40 +711,43 @@ begin
   FFs.WriteAllBytes(ASandboxPath, ReadHostBytes(AHostPath));
 end;
 
+{ Each name is read as its UTF-8 bytes in every locale (ListHostDirectory),
+  the bytes write-back writes it as, so a file written back is the file
+  that was copied. A name whose bytes are not UTF-8 has no such text: it is
+  refused, as a link is, rather than copied under a name write-back would
+  spell differently. }
 procedure TSandboxHostInputs.CopyDirectoryContents(const AHostDirectory,
   ASandboxDirectory: string);
 var
-  SearchRec: TSearchRec;
+  Entries: THostDirectoryEntries;
   HostChild: string;
+  I: Integer;
 begin
   FFs.MakeDirectory(ASandboxDirectory, True);
-  if FindFirst(IncludeTrailingPathDelimiter(AHostDirectory) + '*',
-     faAnyFile, SearchRec) <> 0 then
+  if not ListHostDirectory(AHostDirectory, Entries) then
     Exit;
-  try
-    repeat
-      if (SearchRec.Name = '.') or (SearchRec.Name = '..') then
-        Continue;
-      HostChild := IncludeTrailingPathDelimiter(AHostDirectory) +
-        SearchRec.Name;
-      case CopyEntryKind(HostChild) of
-        cekLink:
-          raise ESandboxHostInputError.Create(
-            'Copy path is a symlink (not supported): ' + HostChild);
-        cekDirectory:
-          CopyDirectoryContents(HostChild,
-            SandboxJoinPath(ASandboxDirectory, SearchRec.Name));
-        cekOther:
-          RefuseSpecialFile(HostChild);
-      else
-        { A regular file, or one gone since the listing, which the read
-          reports. }
-        CopyFile(HostChild, SandboxJoinPath(ASandboxDirectory,
-          SearchRec.Name));
-      end;
-    until FindNext(SearchRec) <> 0;
-  finally
-    FindClose(SearchRec);
+  for I := 0 to High(Entries) do
+  begin
+    HostChild := IncludeTrailingPathDelimiter(AHostDirectory) +
+      Entries[I].Name;
+    if not Entries[I].HasText then
+      raise ESandboxHostInputError.Create('Copy path has a name that is ' +
+        'not UTF-8 (not supported): ' + HostChild);
+    case CopyEntryKind(HostChild) of
+      cekLink:
+        raise ESandboxHostInputError.Create(
+          'Copy path is a symlink (not supported): ' + HostChild);
+      cekDirectory:
+        CopyDirectoryContents(HostChild,
+          SandboxJoinPath(ASandboxDirectory, Entries[I].Name));
+      cekOther:
+        RefuseSpecialFile(HostChild);
+    else
+      { A regular file, or one gone since the listing, which the read
+        reports. }
+      CopyFile(HostChild, SandboxJoinPath(ASandboxDirectory,
+        Entries[I].Name));
+    end;
   end;
 end;
 
@@ -864,40 +926,60 @@ begin
   Result := False;
 end;
 
-{ True when writing AHostPath stays inside the recorded root once symbolic
-  links are resolved: the target itself is not a link, and its nearest
-  existing ancestor resolves inside the root. The write repeats the check
-  component by component (ReplaceHostFileBeneath); this one only lets the
-  plan report such a file instead of failing on it. }
-function WriteStaysInside(const AHostPath, AWriteRoot: string): Boolean;
+{ What the plan does with AHostPath, a changed file under a read-write
+  input whose recorded root is AWriteRoot. swaWrite when the write stays
+  inside the root once symbolic links are resolved: the target itself is not
+  a link, and its nearest ancestor the host resolves is inside the root.
+
+  The walk steps up past a name the host reports missing, and past one too
+  long for the host to resolve (ResolveHostRealPath's hrpTooLong): a
+  directory can sit below a path that long, and the write goes one name at a
+  time from the pinned root, with no such limit and following no link
+  (ReplaceHostFileBeneath). An ancestor whose real path is unknown for
+  another reason gives swaSkipUnknownRealPath. The write repeats the check
+  component by component and is the one that holds: this one lets the plan
+  report a file it can tell will be refused, instead of failing on it. }
+function WriteBackActionFor(const AHostPath,
+  AWriteRoot: string): TSandboxWriteBackAction;
 var
   Ancestor, CanonicalAncestor: string;
+  Kind: THostRealPathKind;
 begin
   if HostPathIsSymlink(ExcludeTrailingPathDelimiter(AHostPath)) then
-    Exit(False);
+    Exit(swaSkipOutside);
   Ancestor := ExcludeTrailingHostPathDelimiter(ExtractFileDir(AHostPath));
-  while (Ancestor <> '') and not HostDirectoryExists(Ancestor) do
+  Kind := ResolveHostRealPath(Ancestor, CanonicalAncestor);
+  while (Kind in [hrpMissing, hrpTooLong]) and (Ancestor <> '') and
+     (ExtractFileDir(Ancestor) <> Ancestor) do
   begin
-    if ExtractFileDir(Ancestor) = Ancestor then
-      Break;
     Ancestor := ExcludeTrailingHostPathDelimiter(ExtractFileDir(Ancestor));
+    Kind := ResolveHostRealPath(Ancestor, CanonicalAncestor);
   end;
-  CanonicalAncestor := CanonicalHostPath(Ancestor);
-  if CanonicalAncestor = '' then
-    { The host cannot canonicalize (Lakon/WASI, no links); the lexical check
-      in HostPathForSandboxPath already holds. }
-    Exit(True);
+  { It exists, or may, and where it leads is unknown. }
+  if HostRealPathIsUnknown(Kind) then
+    Exit(swaSkipUnknownRealPath);
+  { Nothing up to the root resolves, or the host cannot canonicalize
+    (Lakon/WASI, no links): the lexical check in HostPathForSandboxPath
+    already holds. }
+  if Kind <> hrpResolved then
+    Exit(swaWrite);
   CanonicalAncestor := ExcludeTrailingHostPathDelimiter(CanonicalAncestor);
-  Result := HostPathIsWithin(CanonicalAncestor, AWriteRoot) or
-    HostPathIsWithin(AWriteRoot, CanonicalAncestor);
+  if HostPathIsWithin(CanonicalAncestor, AWriteRoot) or
+     HostPathIsWithin(AWriteRoot, CanonicalAncestor) then
+    Result := swaWrite
+  else
+    Result := swaSkipOutside;
 end;
 
 function TSandboxHostInputs.PlanWriteBack(
   const ABaseline: TSandboxVirtualFileSystem): TSandboxWriteBackPlan;
 var
-  Paths: TStringList;
+  { Not a TStringList, whose items are AnsiStrings: a name with a lone
+    surrogate would become another one. }
+  Paths: TStringArray;
+  PathCount: Integer;
   Origin: TSandboxHostOrigin;
-  HostPath: string;
+  HostPath, BelowInput: string;
   I, Count: Integer;
 
   procedure Collect(const ADirectory: string);
@@ -908,53 +990,66 @@ var
     Listing := FFs.SnapshotList(ADirectory);
     for Index := 0 to High(Listing) do
       if Listing[Index].Kind = nkFile then
-        Paths.Add(Listing[Index].Path)
+      begin
+        if PathCount = Length(Paths) then
+          SetLength(Paths, PathCount * 2 + PATH_CAPACITY_STEP);
+        Paths[PathCount] := Listing[Index].Path;
+        Inc(PathCount);
+      end
       else
         Collect(Listing[Index].Path);
   end;
 
 begin
   Result := nil;
-  Paths := TStringList.Create;
-  try
-    Collect(SANDBOX_SEPARATOR);
-    Paths.Sort;
-    SetLength(Result, Paths.Count);
-    Count := 0;
-    for I := 0 to Paths.Count - 1 do
-    begin
-      if Assigned(ABaseline) and ABaseline.IsFile(Paths[I]) and
-         ABaseline.SnapshotSameBytes(Paths[I], FFs, Paths[I]) then
-        Continue;
+  Paths := nil;
+  PathCount := 0;
+  Collect(SANDBOX_SEPARATOR);
+  SetLength(Paths, PathCount);
+  SortSandboxNames(Paths, True);
+  SetLength(Result, PathCount);
+  Count := 0;
+  for I := 0 to PathCount - 1 do
+  begin
+    if Assigned(ABaseline) and ABaseline.IsFile(Paths[I]) and
+       ABaseline.SnapshotSameBytes(Paths[I], FFs, Paths[I]) then
+      Continue;
 
-      Result[Count].SandboxPath := Paths[I];
-      Result[Count].HostPath := '';
-      Result[Count].OriginIndex := -1;
-      Result[Count].RelativePath := '';
-      if not HostPathForSandboxPath(Paths[I], Origin, HostPath) then
-        Result[Count].Action := swaSkipNoOrigin
+    Result[Count].SandboxPath := Paths[I];
+    Result[Count].HostPath := '';
+    Result[Count].OriginIndex := -1;
+    Result[Count].RelativePath := '';
+    if not HostPathForSandboxPath(Paths[I], Origin, HostPath) then
+      Result[Count].Action := swaSkipNoOrigin
+    else
+    begin
+      Result[Count].HostPath := HostPath;
+      Result[Count].OriginIndex := BestOrigin(Paths[I]);
+      Result[Count].RelativePath := HostPathBelow(HostPath,
+        OriginRootPath(Origin));
+      if Origin.WriteRoute <> '' then
+        Result[Count].RelativePath := Origin.WriteRoute + PathDelim +
+          Result[Count].RelativePath;
+      { The names below the input are the sandbox's, checked as the script
+        gave them and before anything converts them for the host. The plan
+        records which of the two reasons it met, so the report never judges
+        another part of the path than the plan did. }
+      BelowInput := Copy(Paths[I], Length(Origin.SandboxPath) + 1, MaxInt);
+      if not Origin.ReadWrite then
+        Result[Count].Action := swaSkipReadOnly
+      else if not HostPathIsWellFormed(BelowInput) then
+        Result[Count].Action := swaSkipNameUnpairedSurrogate
+      else if not HostPathSurvivesCodePage(BelowInput) then
+        Result[Count].Action := swaSkipNameNotInCodePage
+      else if not HostPathSurvivesCodePage(Result[Count].RelativePath) then
+        Result[Count].Action := swaSkipHostPathNotInCodePage
       else
-      begin
-        Result[Count].HostPath := HostPath;
-        Result[Count].OriginIndex := BestOrigin(Paths[I]);
-        Result[Count].RelativePath := HostPathBelow(HostPath,
-          OriginRootPath(Origin));
-        if Origin.WriteRoute <> '' then
-          Result[Count].RelativePath := Origin.WriteRoute + PathDelim +
-            Result[Count].RelativePath;
-        if not Origin.ReadWrite then
-          Result[Count].Action := swaSkipReadOnly
-        else if not WriteStaysInside(HostPath, OriginWriteDirectory(Origin)) then
-          Result[Count].Action := swaSkipOutside
-        else
-          Result[Count].Action := swaWrite;
-      end;
-      Inc(Count);
+        Result[Count].Action := WriteBackActionFor(HostPath,
+          OriginWriteDirectory(Origin));
     end;
-    SetLength(Result, Count);
-  finally
-    Paths.Free;
+    Inc(Count);
   end;
+  SetLength(Result, Count);
 end;
 
 function TSandboxHostInputs.ApplyWriteBack(const APlan: TSandboxWriteBackPlan;
@@ -990,17 +1085,56 @@ begin
         Inc(Skipped);
         Result := False;
       end;
+      swaSkipUnknownRealPath:
+      begin
+        AReport.Add(WRITE_BACK_REPORT_PREFIX + APlan[I].HostPath +
+          ' is below a path whose real path ' +
+          HOST_REAL_PATH_UNKNOWN_CLAUSE + '; refused');
+        Inc(Skipped);
+        Result := False;
+      end;
+      swaSkipNameUnpairedSurrogate:
+      begin
+        AReport.Add(WRITE_BACK_REPORT_PREFIX + APlan[I].SandboxPath +
+          ' has an unpaired surrogate in its name, which no host file ' +
+          'name spells, skipped');
+        Inc(Skipped);
+        Result := False;
+      end;
+      swaSkipNameNotInCodePage:
+      begin
+        AReport.Add(WRITE_BACK_REPORT_PREFIX + APlan[I].SandboxPath +
+          ' has a character in its name that this locale''s encoding ' +
+          'cannot spell, skipped (run under a UTF-8 locale to write ' +
+          'it back)');
+        Inc(Skipped);
+        Result := False;
+      end;
+      swaSkipHostPathNotInCodePage:
+      begin
+        AReport.Add(WRITE_BACK_REPORT_PREFIX + APlan[I].HostPath +
+          ' has a character in its path that this locale''s encoding ' +
+          'cannot spell, skipped (run under a UTF-8 locale to write ' +
+          'it back)');
+        Inc(Skipped);
+        Result := False;
+      end;
     end;
 
   { Every input written under must still be the directory that was copied.
     One that is not has been moved or swapped for a link while the run was
     going on, and one that could not be pinned when it was copied has no
     directory to compare against; a half-applied write-back is worse than
-    none, so nothing is written. }
+    none, so nothing is written. An input counts as written under when the
+    run changed a file below it, also when that file is refused or skipped
+    here: one skipped for its name would have been written under another
+    locale, and the other inputs' files are not written beside a replaced
+    input either way. }
   Replaced := False;
   for I := 0 to High(APlan) do
-    if (APlan[I].Action in [swaWrite, swaSkipOutside]) and
-       (APlan[I].OriginIndex >= 0) and
+    if (APlan[I].Action in [swaWrite, swaSkipOutside,
+       swaSkipUnknownRealPath, swaSkipNameUnpairedSurrogate,
+       swaSkipNameNotInCodePage, swaSkipHostPathNotInCodePage]) and (APlan[I].OriginIndex >= 0) and
        FOrigins[APlan[I].OriginIndex].ReadWrite then
     begin
       Origin := FOrigins[APlan[I].OriginIndex];

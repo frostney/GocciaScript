@@ -123,6 +123,20 @@ describe("ast.parse with expressions", () => {
     expect(findAll(result.root, "ThisExpression")).toEqual([]);
   });
 
+  test("a private member access on the left of in keeps its receiver", () => {
+    const result = parseExpressions(
+      "class K {\n  #x = 'k';\n  has(o) { return this.#x in o; }\n}\n",
+    );
+    const check = find(result.root, "BinaryExpression");
+    const member = check.children[0];
+
+    expect(text(result, check)).toBe("this.#x in o");
+    expect(member.kind).toBe("MemberExpression");
+    expect(text(result, member)).toBe("this.#x");
+    expect(kinds(member)).toEqual(["ThisExpression"]);
+    expect(text(result, member.children[0])).toBe("this");
+  });
+
   test("an arrow function reports async and its body kind", () => {
     const result = parseExpressions(
       "const f = async (a) => a;\nconst g = () => {\n  return 1;\n};\n",
@@ -191,6 +205,21 @@ describe("ast.parse with expressions", () => {
     expect(parameters.map((parameter) => kinds(parameter)[0])).toEqual([
       "ObjectPattern",
       "ArrayPattern",
+    ]);
+  });
+
+  test("a member named by a string with escapes reports the string as its key", () => {
+    const source = 'const o = { "a\\x41": 1, "b\\0"() {} };\nclass C { "c\\\\1" = 1; }\n';
+    const result = parseExpressions(source);
+    const keys = [
+      ...findAll(result.root, "Property"),
+      ...findAll(result.root, "PropertyDefinition"),
+    ].map((member) => `${member.children[0].kind}(${text(result, member.children[0])})`);
+
+    expect(keys).toEqual([
+      'StringLiteral("a\\x41")',
+      'StringLiteral("b\\0")',
+      'StringLiteral("c\\\\1")',
     ]);
   });
 
@@ -1062,6 +1091,51 @@ describe("ast.parse with expressions: type-only module statements", () => {
     expect(shapeOf(result, exported)).toEqual([
       "ExportSpecifier(D)",
       'StringLiteral("./d.ts")',
+    ]);
+  });
+
+  test("a type-only named re-export reports no import attribute and covers its with clause", () => {
+    const statement = 'export type { A } from "./a.json" with { type: "json" };';
+    const source = statement + "\n";
+    const result = parseExpressions(source, { fileName: "t.ts" });
+    const [named] = result.root.children;
+
+    expect(shapeOf(result, named)).toEqual([
+      "ExportSpecifier(A)",
+      'StringLiteral("./a.json")',
+    ]);
+    expect([named.kind, named.typeOnly, source.slice(named.start, named.end)]).toEqual([
+      "ReExportDeclaration",
+      true,
+      statement,
+    ]);
+  });
+
+  test("a type-only wildcard re-export covers a with clause whose key the loader does not read", () => {
+    const statement = 'export type * from "./b.ts" with { "resolution-mode": "import" };';
+    const source = statement + "\n";
+    const result = parseExpressions(source, { fileName: "t.ts" });
+    const [star] = result.root.children;
+
+    expect(shapeOf(result, star)).toEqual(['StringLiteral("./b.ts")']);
+    expect([star.kind, star.typeOnly, source.slice(star.start, star.end)]).toEqual([
+      "ReExportDeclaration",
+      true,
+      statement,
+    ]);
+  });
+
+  test("a type-only namespace re-export covers an assert clause", () => {
+    const statement = 'export type * as NS from "./c.ts" assert { "resolution-mode": "require" };';
+    const source = statement + "\n";
+    const result = parseExpressions(source, { fileName: "t.ts" });
+    const [namespaced] = result.root.children;
+
+    expect(shapeOf(result, namespaced)).toEqual(['StringLiteral("./c.ts")']);
+    expect([namespaced.kind, namespaced.typeOnly, source.slice(namespaced.start, namespaced.end)]).toEqual([
+      "ReExportDeclaration",
+      true,
+      statement,
     ]);
   });
 

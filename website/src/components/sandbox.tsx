@@ -23,6 +23,7 @@ import {
   TerminalIcon,
 } from "@/components/icons";
 import { formatMemorySegments, type MemoryJson } from "@/lib/format-memory";
+import { scriptDurationMs, type TimingJson } from "@/lib/runner-protocol";
 import {
   buildLlmRequest,
   LLM_CALL_TOKENS,
@@ -524,7 +525,7 @@ export function Sandbox({
         output?: string;
         value?: unknown;
         error?: { message: string; line?: number | null } | null;
-        timing?: { total_ms: number };
+        timing?: TimingJson | null;
         memory?: MemoryJson | null;
       };
 
@@ -566,11 +567,11 @@ export function Sandbox({
             lines.push({ kind: "out", text: line });
           }
         }
-        const totalMs = data.timing?.total_ms;
+        const runMs = scriptDurationMs(data.timing);
         lines.push({
           kind: "meta",
           text: `— exit 0${
-            totalMs !== undefined ? ` · ${totalMs.toFixed(2)}ms` : ""
+            runMs !== undefined ? ` · ${runMs.toFixed(2)}ms` : ""
           }${formatMemorySegments(data.memory)}`,
         });
       }

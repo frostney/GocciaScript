@@ -347,7 +347,9 @@ begin
 end;
 
 threadvar
+  { thread-owned: the thread's own stack }
   GNativeStackLimit: NativeUInt;
+  { thread-owned: the thread's own stack }
   GNativeStackLimitFound: Boolean;
 
 function FindNativeStackLimit: NativeUInt;

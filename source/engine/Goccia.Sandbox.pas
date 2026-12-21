@@ -60,9 +60,12 @@ const
   MAX_ENCODE_DEPTH = 10000;
 
 threadvar
+  { thread-owned: SetSandbox installs the run's context before its engine exists }
   Box: TGocciaSandboxContext;
+  { thread-owned: reset by SetSandbox with the context }
   CeilingHit: Boolean;
   { a nested run's audit delivery failure ended this run (NestedFailure) }
+  { thread-owned: reset by SetSandbox with the context }
   AuditFailureHit: Boolean;
 
 { ---- the virtual file system as the thread's files ---- }
@@ -283,14 +286,21 @@ end;
 function BufferOf(const Bytes: TBytes; var Res: TValue): Boolean;
 var B: PObj; Proto: TValue;
 begin
-  if not HeapReserve(Length(Bytes)) then
-    Exit(ThrowMemoryLimit);
   if GetV(GlobalObj, AtomOf('ArrayBuffer'), Proto) and GetV(Proto, AtomPrototype, Proto) then
   else
   begin
     Pending := VUndefined;
     Proto := ObjectProto;
   end;
+  PushRoot(Proto);
+  RootShapeFor(RootAt(TempTop - 1));
+  if not HeapReserve(BufferBytes(Length(Bytes)), Length(Bytes)) then
+  begin
+    PopRoots(1);
+    Exit(ThrowMemoryLimit);
+  end;
+  Proto := RootAt(TempTop - 1);
+  PopRoots(1);
   B := NewArrayBuffer(Length(Bytes), Proto);
   if Length(Bytes) > 0 then Move(Bytes[0], BufferData(B)^, Length(Bytes));
   Res := MkPtr(B);
@@ -359,7 +369,7 @@ begin
     if BoolArg(Args, Argc, 2) then
     begin
       Text := Box.Fs.ReadAllText(Path);
-      if not HeapReserve(Int64(Length(Text)) * 2) then
+      if not HeapReserve(StringBytes(Length(Text))) then
         Exit(ThrowMemoryLimit);
       Res := StrFromUnicode(Text);
       Exit(True);
@@ -772,20 +782,40 @@ begin
   Result := HostAbort(E.Message);
 end;
 
-{ sbShell(commandLine): [exitCode, stdout, stderr] }
+{ sbShell(commandLine, hasCwd, cwd, hasEnv, envPairs): [exitCode, stdout, stderr] }
 function SB_Shell(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var R: TExecResult; Base: Integer;
+var R: TExecResult; Opt: TSandboxShellExecOptions; Base: Integer; OutBytes: Int64;
 begin
   if Box = nil then Exit(NoSandbox);
+  Opt := DefaultSandboxShellExecOptions;
+  if Argc >= 2 then
+  begin
+    Opt.HasCwd := BoolArg(Args, Argc, 2);
+    if Opt.HasCwd then Opt.Cwd := StrArg(Args, Argc, 3);
+  end;
+  if Argc >= 4 then
+  begin
+    Opt.HasEnv := BoolArg(Args, Argc, 4);
+    if Opt.HasEnv and (Argc >= 5) then Opt.Environment := StrsArg(Args, Argc, 5);
+  end;
   try
-    R := Box.Shell.Exec(StrArg(Args, Argc, 1));
+    if Opt.HasCwd or Opt.HasEnv then
+      R := Box.Shell.Exec(StrArg(Args, Argc, 1), Opt)
+    else
+      R := Box.Shell.Exec(StrArg(Args, Argc, 1));
   except
+    on E: ENativeWorkStopped do Exit(False);
+    on E: ENativeMemoryLimit do Exit(ThrowMemoryLimit(E.Message));
+    on E: ESandboxShellLimitError do Exit(SandboxCeiling(E.Message));
     on E: Exception do
     begin
       if IsEngineFault(E) then raise;
       Exit(NestedFailure(E));
     end;
   end;
+  OutBytes := (Int64(Length(R.Output)) + Int64(Length(R.ErrorOutput))) * SizeOf(WideChar);
+  if (OutBytes > 0) and not HeapReserve(StringBytes(Length(R.Output)) + StringBytes(Length(R.ErrorOutput)) +
+     ValueArrayBytes(3) + ObjectCellBytes, OutBytes) then Exit(ThrowMemoryLimit);
   Base := TempTop;
   PushArray(3);
   Append(Base, MkNumber(R.ExitCode));
@@ -895,7 +925,7 @@ begin
   DefineNative(RootAt(TempTop - 1), 'sbGlob', SB_Glob, 5);
   DefineNative(RootAt(TempTop - 1), 'sbGrep', SB_Grep, 10);
   DefineNative(RootAt(TempTop - 1), 'sbFuzzy', SB_Fuzzy, 6);
-  DefineNative(RootAt(TempTop - 1), 'sbShell', SB_Shell, 1);
+  DefineNative(RootAt(TempTop - 1), 'sbShell', SB_Shell, 5);
   DefineNative(RootAt(TempTop - 1), 'sbRunScript', SB_RunScript, 5);
   PopRoots(1);
 end;

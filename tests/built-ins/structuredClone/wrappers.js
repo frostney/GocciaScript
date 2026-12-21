@@ -87,6 +87,20 @@ describe("RegExp cloning", () => {
   test("keeps the sticky, unicode and dotAll flags", () => {
     expect(structuredClone(/\u{1F600}/suy).flags).toBe("suy");
   });
+
+  test("a RegExp whose prototype was set to null still clones as a RegExp", () => {
+    const clone = structuredClone(Object.setPrototypeOf(/ab+c/gi, null));
+    expect(Object.prototype.toString.call(clone)).toBe("[object RegExp]");
+    expect(Object.getPrototypeOf(clone)).toBe(RegExp.prototype);
+    expect(clone.source).toBe("ab+c");
+    expect(clone.flags).toBe("gi");
+  });
+
+  test("RegExp.prototype, which is no RegExp, clones as a plain object", () => {
+    const clone = structuredClone(RegExp.prototype);
+    expect(Object.prototype.toString.call(clone)).toBe("[object Object]");
+    expect(Object.getPrototypeOf(clone)).toBe(Object.prototype);
+  });
 });
 
 describe("primitive wrapper cloning", () => {

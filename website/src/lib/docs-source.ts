@@ -16,7 +16,12 @@ function slugsFromRepositoryPath(file: { path: string }): string[] {
 
 export const docsSource = loader({
   baseUrl: "/docs",
-  source: docs.toFumadocsSource(),
+  // The collection's directory is docs/ (source.config.ts), so its files are
+  // named from there: "built-ins.md", and "../README.md" for the repository's
+  // README. `baseDir` names each from the repository root instead, as
+  // "docs/built-ins.md" and "README.md": the paths the slugs, the links
+  // between pages and the navigation groups are written for.
+  source: docs.toFumadocsSource({ baseDir: "docs" }),
   slugs: slugsFromRepositoryPath,
 });
 

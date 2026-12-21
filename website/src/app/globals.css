@@ -1477,6 +1477,71 @@ p {
   color: var(--ink-2);
   font-size: 0.88rem;
 }
+.perf-metric .perf-metric-hardware {
+  margin: 0.25rem 0 0;
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  color: var(--ink-3);
+}
+.perf-hardware-bar {
+  display: grid;
+  gap: 0.55rem;
+  margin-bottom: 0.75rem;
+}
+.perf-hardware-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-inline-size: 0;
+}
+.perf-hardware-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-height: 44px;
+  padding: 0.45rem 0.75rem;
+  border: 1px solid var(--rule-soft);
+  border-radius: 8px;
+  background: var(--paper-2);
+  color: var(--ink-2);
+  font-family: var(--mono);
+  font-size: 0.8rem;
+  cursor: pointer;
+}
+.perf-hardware-button:hover {
+  border-color: var(--rule);
+  color: var(--ink);
+}
+.perf-hardware-button[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: color-mix(in oklab, var(--accent) 14%, var(--paper-2));
+  color: var(--ink);
+  font-weight: 600;
+}
+.perf-hardware-button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.perf-hardware-count {
+  padding: 0.1rem 0.4rem;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--rule) 45%, transparent);
+  font-size: 0.72rem;
+}
+.perf-hardware-summary {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: 0.88rem;
+}
+.perf-workload-meta {
+  margin: -0.35rem 0 0.75rem;
+  color: var(--ink-3);
+  font-family: var(--mono);
+  font-size: 0.8rem;
+}
 .perf-page .compat-range-buttons button {
   min-height: 44px;
 }

@@ -953,6 +953,14 @@ describe("ast.parse with expressions: type syntax", () => {
     ]);
   });
 
+  test("a string literal type with a line continuation, then [] on its last line, is an array type", () => {
+    const result = parseTypes("type Pair = \"a\\\nb\"[];\n");
+
+    expect(findAll(result.root, "TSArrayType").map((node) => text(result, node))).toEqual([
+      "\"a\\\nb\"[]",
+    ]);
+  });
+
   test("without the option an overload signature and an ambient declaration have no children", () => {
     const source = 'function pick(text: "a"): string;\ndeclare module "*.css";\n';
 

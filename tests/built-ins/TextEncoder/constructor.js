@@ -24,3 +24,18 @@ describe("TextEncoder constructor", () => {
     expect(Object.prototype.toString.call(enc)).toBe("[object TextEncoder]");
   });
 });
+
+describe("TextEncoder's operations, as Web IDL defines them", () => {
+  test("Object.keys lists the prototype's members in the order they are defined", () => {
+    expect(Object.keys(TextEncoder.prototype)).toEqual(["encoding", "encode", "encodeInto"]);
+  });
+
+  test("Object.keys lists the static operations in the order they are defined", () => {
+    expect(Object.keys(TextEncoder)).toEqual([]);
+  });
+
+  test("constructor and its symbol-keyed members stay not enumerable", () => {
+    expect(TextEncoder.prototype.propertyIsEnumerable("constructor")).toBe(false);
+    expect(TextEncoder.prototype.propertyIsEnumerable(Symbol.toStringTag)).toBe(false);
+  });
+});

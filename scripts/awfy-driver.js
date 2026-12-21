@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const crossEngine = require('./cross-engine-report.js');
@@ -576,12 +575,7 @@ function collectMetadata(options, manifest, engines) {
       headline: 'mean of the measured iterations per process; median over processes',
       engineOrder: options.engineOrder,
     },
-    platform: {
-      os: os.platform(),
-      release: os.release(),
-      arch: os.arch(),
-      cpus: os.cpus().length,
-    },
+    platform: crossEngine.collectPlatformMetadata(),
     corpus: {
       awfy: manifest.awfy || null,
     },

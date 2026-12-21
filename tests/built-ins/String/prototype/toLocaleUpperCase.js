@@ -17,4 +17,20 @@ describe("String.prototype.toLocaleUpperCase", () => {
     expect(String.prototype.toLocaleUpperCase.name).toBe("toLocaleUpperCase");
     expect(String.prototype.toLocaleUpperCase.length).toBe(0);
   });
+
+  test("preserves U+FFFF and U+FFFE with an explicit locale", () => {
+    const result = "a\uFFFF\uFFFE".toLocaleUpperCase("en");
+    expect(result.length).toBe(3);
+    expect(result.charCodeAt(0)).toBe(0x41);
+    expect(result.charCodeAt(1)).toBe(0xffff);
+    expect(result.charCodeAt(2)).toBe(0xfffe);
+  });
+
+  test("preserves lone surrogates with an explicit locale", () => {
+    expect("a\uD800".toLocaleUpperCase("en")).toBe("A\uD800");
+  });
+
+  test("preserves astral characters with an explicit locale", () => {
+    expect("a\u{1F600}".toLocaleUpperCase("en")).toBe("A\u{1F600}");
+  });
 });

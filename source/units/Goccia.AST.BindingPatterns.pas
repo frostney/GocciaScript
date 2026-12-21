@@ -77,7 +77,9 @@ procedure CollectLexicallyDeclaredNames(const ANode: TGocciaASTNode;
 implementation
 
 uses
-  Goccia.ClassMask;
+  Goccia.ClassMask,
+  Goccia.NativeLimits,
+  Goccia.ThreadState;
 
 function VarBindingNameCollectionMode(
   const ANonStrictMode, ACompatibilityNonStrictMode: Boolean):
@@ -95,6 +97,15 @@ procedure CountBindingNameLookup(const AProfile: TGocciaCompileProfiler;
   const AProbes: Integer);
 begin
   AProfile.CountLookup(ccBindingNameLookups, ccBindingNameProbes, AProbes);
+end;
+
+// A list of a declaration's or a parameter list's names is as long as its
+// source: a look at the run's limits at every COMPILE_LIMIT_STEPS-th item
+// (Goccia.NativeLimits CheckCompileLimits).
+procedure LimitStepAt(const AIndex: Integer); inline;
+begin
+  if (AIndex mod COMPILE_LIMIT_STEPS) = COMPILE_LIMIT_STEPS - 1 then
+    CheckCompileLimitsNow;
 end;
 
 function BindingNameSeen(const ANames: TUnicodeStringList; const AName: string;
@@ -146,15 +157,21 @@ begin
   begin
     ObjPat := TGocciaObjectDestructuringPattern(APattern);
     for I := 0 to ObjPat.Properties.Count - 1 do
+    begin
+      LimitStepAt(I);
       CollectPatternBindingNames(ObjPat.Properties[I].Pattern, ANames, AUnique,
         AProfile);
+    end;
   end
   else if APattern is TGocciaArrayDestructuringPattern then
   begin
     ArrPat := TGocciaArrayDestructuringPattern(APattern);
     for I := 0 to ArrPat.Elements.Count - 1 do
+    begin
+      LimitStepAt(I);
       CollectPatternBindingNames(ArrPat.Elements[I], ANames, AUnique,
         AProfile);
+    end;
   end
   else if APattern is TGocciaAssignmentDestructuringPattern then
     CollectPatternBindingNames(
@@ -185,8 +202,11 @@ var
   I: Integer;
 begin
   for I := 0 to High(ADeclaration.Variables) do
+  begin
+    LimitStepAt(I);
     CollectVariableInfoBindingNames(ADeclaration.Variables[I], ANames,
       AUnique, AProfile);
+  end;
 end;
 
 function ParameterListBindsName(const AParameters: TGocciaParameterArray;
@@ -242,6 +262,7 @@ begin
   try
     for I := 0 to High(AParameters) do
     begin
+      LimitStepAt(I);
       if AParameters[I].IsPattern then
       begin
         PatternNames.Clear;
@@ -879,5 +900,8 @@ begin
     AddBindingName(ANames,
       TGocciaExportEnumDeclaration(ANode).Declaration.Name, False);
 end;
+
+initialization
+  {$I Goccia.AST.BindingPatterns.ThreadState.inc}
 
 end.

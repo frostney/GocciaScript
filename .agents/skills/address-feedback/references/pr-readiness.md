@@ -25,6 +25,12 @@ Record the repository, PR number or URL, and final head object ID. A PR is
 - GitHub reports the PR mergeable without conflict, and its `mergeStateStatus`
   is not `BEHIND`, which it reports only when the repository requires
   up-to-date branches;
+- every status check context the base branch requires has a passed check from a
+  run of an event GitHub evaluates, not only from `workflow_dispatch`, and
+  `mergeStateStatus` is `CLEAN`, `UNSTABLE` or `HAS_HOOKS`: a required context
+  GitHub still expects, as when only a dispatched run passed, keeps it
+  `BLOCKED`, and so does a missing required review, which the review
+  conditions below obtain;
 - every intentionally active review automation has a terminal completed verdict
   explicitly tied to that head, with no newer incomplete or follow-up review;
   CodeRabbit alone is exempt when its adapter reports `bot-skip` or
@@ -46,17 +52,19 @@ runs GitHub Actions on the head, and one `--check` for each commit status or
 other app's check on it. Where nothing runs in Actions, or policy declares an
 Actions workflow advisory, name every other check with `--check` instead,
 because `--all-workflows` waits for a run to appear and counts every
-workflow. A `recoverable` result names a cancelled duplicate run that GitHub
+workflow. A `changed` result naming a merge conflict goes to `/update-pr` to
+resolve it; see `delivery-wait`'s [Results](../../delivery-wait/SKILL.md#results).
+A `recoverable` result names a cancelled duplicate run that GitHub
 counts in place of an older run that passed: rerun it with the command the
 result gives and await `checks-terminal` again on the same head, one rerun
 at a time when it names several. A `stalled` result means GitHub started no
-workflow for the head and never computed the PR's mergeability: dispatch on
-the head's branch the candidate workflows it names that give the PR its
-checks, after reading what each one's dispatch does and checking that its jobs
-run rather than skip outside `pull_request` events, and await
-`checks-terminal` again on the same head. Report the stall when there is no
-candidate, a required workflow cannot be dispatched, or a needed one's file
-could not be read (`unread`). The PR
+workflow for the head and never computed the PR's mergeability: close and
+reopen the PR, which sends the event its workflows start from, and await
+`checks-terminal` again on the same head. A workflow run dispatched with
+`workflow_dispatch` is an early signal only, since GitHub does not evaluate
+its checks for a required status check, and a run held as `action_required`
+(a PR opened or updated with `GITHUB_TOKEN`) is approved with the command the
+wait names. Report the stall when the PR still has no run. The PR
 stays pending until that wait reports `satisfied`. A `recoverable` rerun needs
 no decision from the person, and the cancelled run never justifies bypassing a
 required check.
@@ -163,7 +171,7 @@ CodeRabbit command or work out a CodeRabbit wait yourself.
 - `status --repo <owner/repo> --pr <n> --head <n>=<sha> --json` reads each
   head's state without posting, and names the run that holds the trigger
   lock. Repeat `--pr` and `--head` for several pull requests.
-- `run --repo <owner/repo> --pr <n> --head <sha> --deadline <RFC 3339>
+- `run --repo <owner/repo> --pr <n> --head <sha> --deadline <RFC 3339 or duration>
   [--interval <seconds>] --json` takes the trigger lock, posts any trigger
   the head needs, and waits until the head reaches a final state or the
   deadline.

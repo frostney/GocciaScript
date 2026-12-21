@@ -197,7 +197,7 @@ var
   OCapList: array of Integer;
   OPropSlot: array of Integer;       { per GetProp / SetProp: the IC's slot (-1 none); per GetLength a LEN_ kind }
   OPropShape: array of PShape;       { per GetProp / SetProp: the IC's receiver shape }
-  OPropKind: array of Byte;          { per GetProp: the IC's receiver object kind }
+  OPropKind: array of Byte;          { per GetProp: the IC's receiver object kind (okPlain for an add transition) }
   OPropVK: array of Byte;            { per GetProp: the value's kind speculated (vkTag: kept tagged in VStack) }
   OPropNew: array of PShape;         { per add store (SetProp's transition, DefProp's): the shape after it }
   { per NewObj: its inline capacity (-1 not allocated inline); per DefProp of an object literal: the slot it
@@ -2134,6 +2134,15 @@ begin
   if not OFail and (OVFrame[PC] >= 0) and not OLiveOut(B, PC, R) then ON[N].Dead := True;
 end;
 
+{ whether property store PC (its opcode Op) takes a cached add transition that only an okPlain receiver may take: a
+  class field's definition, and an assignment that adds (an object of another kind can have the shape while its own
+  [[Set]] or [[DefineOwnProperty]] is not an ordinary add, XSetPropSlow's). An object literal's define (opDefProp)
+  only ever sees the literal }
+function OPropAddsOkPlain(Op: TOp; PC: Integer): Boolean; inline;
+begin
+  Result := (Op = opDefField) or ((Op = opSetProp) and (OPropNew[PC] <> nil));
+end;
+
 { instruction PC (I) of block B into nodes }
 procedure OInstr(B, PC: Integer; I: QWord);
 var Op: TOp; A, X, Y, N, DK: Integer; V: TValue; Ovf: Boolean; D: Double; Imm: Int64;
@@ -2317,7 +2326,12 @@ begin
           region allocated since its last embed is extensible }
         if OFactCap[X] > OPropSlot[PC] then Imm := Imm or PROP_YOUNG
         else if (Op = opDefField) or ((Op = opSetProp) and (OPropNew[PC] <> nil)) then Imm := Imm or PROP_EXT;
-        if OFactShape[X] = OPropShape[PC] then Imm := Imm or PROP_KNOWN else OFactKind[X] := 255;
+        { a class field's or an assignment's add transition needs its receiver known to be okPlain as well: objects
+          of other kinds can have the shape, and the transition is right only for that kind (OPropReceiver checks it
+          otherwise) }
+        if (OFactShape[X] = OPropShape[PC]) and (not OPropAddsOkPlain(Op, PC) or (OFactKind[X] = okPlain)) then
+          Imm := Imm or PROP_KNOWN
+        else OFactKind[X] := 255;
         { a slot below PLAIN_MIN_CAP of an object known plain: inline (no capacity check) }
         if ((Imm and PROP_KNOWN) <> 0) and (OFactKind[X] = okPlain) and (OPropSlot[PC] < PLAIN_MIN_CAP) then
           Imm := Imm or PROP_INL;
@@ -2327,6 +2341,7 @@ begin
         ON[N].Reg := X;
         OGuard(N, PC);
         if OPropNew[PC] <> nil then OFactShape[X] := OPropNew[PC] else OFactShape[X] := OPropShape[PC];
+        if OPropAddsOkPlain(Op, PC) then OFactKind[X] := okPlain;
         Exit;
       end;
     opNewObj:
@@ -5241,8 +5256,9 @@ begin
 end;
 
 { property node N's receiver (VStack register Reg) in rax as an object: unless its shape is known to hold, checked
-  to be an object of the IC's shape (and for a get, its object kind) }
-procedure OPropReceiver(N: Integer; Get: Boolean);
+  to be an object of the IC's shape (and for a get or a store taking an add transition, OPropAddsOkPlain, Kind, its
+  object kind) }
+procedure OPropReceiver(N: Integer; Kind: Boolean);
 begin
   OLdTag(ON[N].Reg);
   AluRR($31, jAX, jR13, True);
@@ -5257,7 +5273,7 @@ begin
   MovRI(jCX, JitPin(OPropShape[ON[N].PC]));
   CmpRM(jCX, jAX, PtrInt(@PObj(nil)^.Shape));
   OJccGuardFb(ccNE, N, ofbProp);
-  if Get then
+  if Kind then
   begin
     CmpBMI(jAX, PtrInt(@PObj(nil)^.OKind), OPropKind[ON[N].PC]);
     OJccGuardFb(ccNE, N, ofbProp);
@@ -5724,7 +5740,7 @@ end;
 procedure OCode(N: Integer);
 var L, CC, LH, KH, LE, LU, R, S, L2, L3, L4, L5, L6, L7, C: Integer; LS: array[0..8] of Integer; D: Int64; IC: PPropIC;
   V: TValue;
-  Quiet, VK: Boolean; OnceM: Byte;
+  Quiet, VK, Plain: Boolean; OnceM: Byte;
 begin
   if (OOnceFastL >= 0) and (ON[N].Op <> onConst) and not OOnceFastFor(N) then OOnceFlush;
   if ON[N].Op <> onStoreTag then OTagRaxOk := False;
@@ -6269,11 +6285,14 @@ begin
           OBox(ON[N].Y);
           MovMR(jSP, OScratch, jAX);
         end;
+        { an add an okPlain receiver alone may take (OPropAddsOkPlain) that must also check extensibility checks both
+          in one test (TestPlainExtensible); a receiver of a known shape already untagged in rax needs nothing }
+        Plain := OPropAddsOkPlain(OOpOf(OIns(ON[N].PC)), ON[N].PC);
         if ((ON[N].Imm and PROP_KNOWN) = 0) or (OUntagReg <> ON[N].Reg) or (OUntagAt <> JitLen) or (OUntagR <> jAX) then
-          OPropReceiver(N, False);
+          OPropReceiver(N, Plain and ((ON[N].Imm and PROP_EXT) = 0));
         if (ON[N].Imm and PROP_EXT) <> 0 then
         begin
-          TestBMI(jAX, PtrInt(@PObj(nil)^.OFlags), 8);
+          if Plain then TestPlainExtensible(jAX) else TestBMI(jAX, PtrInt(@PObj(nil)^.OFlags), 8);
           OJccGuardFb(ccNE, N, ofbProp);
         end;
         if ((ON[N].Imm and PROP_ICCHK) <> 0) and OAddByEpoch(ON[N].PC) then
@@ -8985,6 +9004,7 @@ type
   POptCellChunk = ^TOptCellChunk;
 
 threadvar
+  { thread-owned: the thread's engines reuse its chunks; an engine's cells are the first OptCellCount }
   OptCellChunks: array of POptCellChunk;
   OptCellCount: Integer;
 
@@ -9009,7 +9029,7 @@ begin
       Exit(@OptCellChunks[C div OPT_CELL_CHUNK]^[C mod OPT_CELL_CHUNK]);
   if OptCellCount >= OPT_CELLS_MAX then Exit(nil);
   if OptCellCount = 0 then AddGCFinalizeHook(@OptCellsHook);
-  if OptCellCount mod OPT_CELL_CHUNK = 0 then
+  if OptCellCount div OPT_CELL_CHUNK >= Length(OptCellChunks) then
   begin
     SetLength(OptCellChunks, Length(OptCellChunks) + 1);
     New(OptCellChunks[High(OptCellChunks)]);
@@ -9033,7 +9053,10 @@ begin
     (which leaves it to the interpreter). The guard's template is one realm's: each realm has its own templates }
   if MultiRealmAny and (FnRealm(O) <> CurRealm) then Exit;
   T := PFuncTemplate(O^.Native);
-  if (T = OT) or not OInlEligible(T, OOpOf(I) = opNew) or ((OOpOf(I) = opNew) and (OptAlloc = 0)) then Exit;
+  { (an inlined constructor allocates its this inline, past AllocCell: not under GCStress, whose collections and
+    GCStressAt's countdown run in AllocCell, as NewObj's inline allocation is not) }
+  if (T = OT) or not OInlEligible(T, OOpOf(I) = opNew) or ((OOpOf(I) = opNew) and ((OptAlloc = 0) or GCStress)) then
+    Exit;
   if OOpOf(I) = opNew then
   begin
     { the constructor's prototype as its caches have it, in an inline slot }
@@ -9413,7 +9436,7 @@ end;
 
 { site S's deopt descriptor (made once per compilation, kept with the code) }
 function OInlDesc(S: Integer): POInlDesc;
-var Ch: array[0..OPT_INLINE_DEPTH - 1] of Integer; N, P, J: Integer;
+var Ch: array[0..OPT_INLINE_DEPTH - 1] of Integer; N, P, J, L: Integer;
 begin
   if OSites[S].D <> nil then Exit(POInlDesc(OSites[S].D));
   N := 0;
@@ -9425,6 +9448,10 @@ begin
     P := OSites[P].Parent;
   end;
   Result := AllocMem(SizeOf(TOInlDesc));
+  { owned by the template being compiled, whether or not the region is installed }
+  L := Length(OInfo^.Descs);
+  SetLength(OInfo^.Descs, L + 1);
+  OInfo^.Descs[L] := Result;
   Result^.N := N;
   Result^.NextPC := OSites[S].K + 1;
   for J := 0 to N - 1 do
@@ -9555,10 +9582,12 @@ begin
 end;
 
 { the region entered at PC of frame Fr's template, compiled and installed in its JitTable; False when it cannot be }
-var
+threadvar
   { open addressing on the shape pointer and slot (retired shapes leave: JitForgetRetiredShapes): a shape whose
     number properties have all held doubles (Slot -1), or one property of it (its IC entry's slot; a prototype
-    holder's slot shares the key, which only reads that property as a double too) }
+    holder's slot shares the key, which only reads that property as a double too). Per thread, as the code
+    mappings are: its shapes belong to the engine of the thread that compiled, which empties it when that engine
+    ends (JitEngineDone), whichever thread holds the JIT then }
   ODblShapes: array of record Sh: PShape; Slot: Integer; end;
   ODblShapeCount: Integer;
 
@@ -9655,11 +9684,11 @@ end;
 
 { Goccia.Core's retired shapes leave what compiled code caches outside the templates: the define and private-member
   caches start over, the double shapes drop them (their records are freed, and a new shape can take an address).
-  Only the thread that compiles has these. }
+  The define and private-member caches are the thread's own (a thread that compiled keeps them while another holds
+  the JIT); the double shapes are the compiling thread's. }
 procedure JitForgetRetiredShapes;
 var I, J, K: Integer; D: PDefCache; Old: array of record Sh: PShape; Slot: Integer; end;
 begin
-  if GetCurrentThreadId <> JitMainThread then Exit;
   for I := 0 to JitDefListCount - 1 do
   begin
     D := JitDefList[I];
@@ -10679,26 +10708,30 @@ begin
         end;
       opDefField:
         begin
-          { a class field's cached add transition (as the baseline's) }
+          { a class field's cached add transition (as the baseline's), for an okPlain receiver only: the node checks
+            the kind as well as the shape (OPropReceiver) }
           IC := @OVTpl[K]^.ICs[OCU(OIns(K))];
           if (IC^.Shape <> nil) and not IC^.Shape^.IsDict and (IC^.NewShape <> nil) and not IC^.NewShape^.IsDict and
              (IC^.Slot >= 0) and (IC^.NewShape^.Count - 1 = IC^.Slot) then
           begin
             OPropSlot[K] := IC^.Slot;
             OPropShape[K] := IC^.Shape;
+            OPropKind[K] := okPlain;
             OPropNew[K] := IC^.NewShape;
             OPropIC[K] := IC;
           end;
         end;
       opSetProp:
         begin
-          { an own store, or an add transition (checked still cached: a prototype change forgets it) }
+          { an own store, or an add transition (checked still cached: a prototype change forgets it; for an okPlain
+            receiver only, as the baseline's: the node checks the kind as well as the shape, OPropReceiver) }
           IC := @OVTpl[K]^.ICs[OCU(OIns(K))];
           if (IC^.Shape <> nil) and not IC^.Shape^.IsDict and (IC^.Slot >= 0) and
              ((IC^.NewShape = nil) or (not IC^.NewShape^.IsDict and (IC^.NewShape^.Count - 1 = IC^.Slot))) then
           begin
             OPropSlot[K] := IC^.Slot;
             OPropShape[K] := IC^.Shape;
+            if IC^.NewShape <> nil then OPropKind[K] := okPlain;
             OPropNew[K] := IC^.NewShape;
             OPropIC[K] := IC;
           end;
@@ -10788,6 +10821,8 @@ begin
   end;
   OInfo^.Table[PC] := PtrUInt(Code);
   OT^.JitTable := OInfo^.Table;
+  { this engine's counted or frame-bounded runs stay in the interpreter (JitBlockedNow) }
+  OptInstalled := True;
   Result := True;
 end;
 
@@ -10899,11 +10934,23 @@ begin
   Again := False;
   T := Fr^.Tpl;
   Info := POptInfo(T^.Opt);
+  if Info^.Capped then
+  begin
+    { past the cap: the counter asks again only after 2^31 count-downs, and a region's code that still runs in a
+      frame may count deopts, which no longer drop anything }
+    Info^.Count := High(Integer);
+    Info^.Deopts := 0;
+    Exit;
+  end;
   if Info^.Deopts > OPT_MAX_DEOPTS then
   begin
-    { the speculation failed too often: back to the baseline, and each region may be tried again (with the
-      recorded feedback) }
-    T^.JitTable := Info^.BaseTable;
+    { the speculation failed too often: back to the baseline's own table (its blocks' leaders, as JitCompile left
+      it), and each region may be tried again (with the recorded feedback). The optimized table goes: compiled code
+      reads it through Info^.Table at each use and XJitRun reads JitTable again after this call, so nothing holds
+      it. Dropped and not freed, every template that deopted past the bound kept one until the process ended. The
+      regions' code and BaseTable stay, as their code addresses BaseTable directly. }
+    if (Info^.Table <> nil) and (Info^.Table <> Info^.BaseTable) then FreeMem(Info^.Table);
+    T^.JitTable := Info^.LeadTable;
     Info^.Table := nil;
     Info^.Deopts := 0;
     { new feedback (bounded: bits are only ever set) is not a failed recompile, but a template keeps a cap }
@@ -10913,7 +10960,13 @@ begin
     FillChar(Info^.Tried[0], Length(Info^.Tried), 0);
     if OptLog then WriteLn(ErrOutput, 'opt ', PtrUInt(T) and $FFFFFF, ' dropped after deopts, recompiles ', Info^.Recompiles,
       ' feedback drops ', Info^.FbDrops);
-    if Info^.Recompiles > 4 then begin T^.Opt := nil; Exit; end;
+    { (marked, not dropped: T^.Opt nil left the record, BaseTable and Tried unowned until the process ended) }
+    if Info^.Recompiles > 4 then
+    begin
+      Info^.Capped := True;
+      Info^.Count := High(Integer);
+      Exit;
+    end;
   end;
   if Info^.Count > 0 then Exit;
   { a generator's entry: its region would end at its opGenStart; the count stays run out for XJitGenStart, which

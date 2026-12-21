@@ -60,9 +60,8 @@ function CreateHostOutputStream(const APath: string): TStream;
   writers keep their existing missing-parent behavior. Call only after the
   complete output plan has been validated. Does not create the output file. }
 procedure EnsureHostOutputParent(const APath: string);
-{ AStrings.SaveToFile(APath), through CreateHostOutputStream. }
-procedure SaveStringsToHostFile(const AStrings: TStrings; const APath: string);
-{ AText as UTF-8 (lone surrogates replaced), through CreateHostOutputStream. }
+{ AText as UTF-8 (lone surrogates replaced), through CreateHostOutputStream, so a report file is UTF-8 whatever the
+  locale. Build the text as a string, not in a TStrings, whose AnsiString items lose a lone surrogate. }
 procedure WriteHostOutputText(const APath, AText: string);
 
 implementation
@@ -424,18 +423,6 @@ begin
     if not ForceHostDirectories(Parent) then
       raise EHostOutputRefused.CreateFmt('Cannot create output directory %s',
         [Parent]);
-  end;
-end;
-
-procedure SaveStringsToHostFile(const AStrings: TStrings; const APath: string);
-var
-  Stream: TStream;
-begin
-  Stream := CreateHostOutputStream(APath);
-  try
-    AStrings.SaveToStream(Stream);
-  finally
-    Stream.Free;
   end;
 end;
 

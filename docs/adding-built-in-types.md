@@ -188,7 +188,9 @@ def(G, "WeakMap", WeakMap);
 
 - **`markIntrinsic`** marks the class a built-in, so a construction whose new.target has no object `prototype` falls back to the class's own prototype, as a built-in constructor's does. It marks a `function` constructor the same way: when the specification creates the object before any other step (the Intl constructors in `intl.js`), the function uses the `this` its own construction made, which read `new.target.prototype` once, instead of making a second object.
 - **A check before the object exists.** A class constructor, like a `function` one, creates its object from new.target before its body runs, which reads `new.target.prototype`. When the specification checks an argument before OrdinaryCreateFromConstructor (`WeakRef`, `FinalizationRegistry`), the public class `extends null`, so its constructor creates nothing: once the check passes it makes the object with `createFrom(new.target, fallback)` and returns it, and a class around the public one, whose `static` block defines it, gives that object the private fields its methods read (`WeakRefSlots` in `builtins5.js`). When the methods read the slots only through a brand check and a reader that the slots class's `static` block exports, the slots class can stand beside the public class instead of around it (`PlainDateSlots` and the other Temporal classes in `temporal.js`). Each evaluation of a prelude's class makes private names of its own, so one factory can make several slots classes, each with its own brand. The same evaluation in another realm shares them (`XPrivateKeyAt` in `Goccia.VM.pas`): the Nth evaluation of a class in each realm takes the same private names, so another realm's methods accept the built-in's objects. Evaluate such classes when the prelude runs, in an order no script decides, so the Nth evaluation is the same built-in in every realm.
+- **A function that is not a constructor.** ECMA-262 gives a built-in function that it does not identify as a constructor no [[Construct]] and no `prototype` property, and Web IDL makes every operation such a function. A `function` declaration or expression is a constructor with a `prototype`, so a prelude writes every other function a script can reach as a method, as a class's members already are: in an object literal, taken by its name (`def(RegExpCtor, "escape", { escape(string) { ... } }.escape)`, or `const { reportError, queueMicrotask } = { reportError(e) { ... }, queueMicrotask(callback) { ... } }` for several), a getter's function included (the table `installGetters` takes in `temporal.js`), or as an arrow function when it reads neither `this` nor `arguments` (the executor `newPromiseCapability` hands to a constructor in `builtins5.js`). A method keeps the name, the `length`, its own `this` and `arguments` and the native source a `function` has; it is not hoisted, so the prelude defines it before it uses it. `function` stays for a constructor (the Intl services in `intl.js`) and for helpers no script reaches. `tests/built-ins/built-in-function-objects/not-constructors.js` follows every property and prototype from the global object and from the hidden roots `helpers/walk.js` lists (the intrinsics a script reaches only through a value, and the functions a built-in hands to a script or returns, such as a Promise executor), in the main realm and in a ShadowRealm, and names each function outside its list of the standards' constructors that constructs or has a `prototype`. A new constructor goes in that list. A function that reaches a script only by being handed to it or returned is checked only once a hidden root captures it, so a new one goes in the hidden roots.
 - **Non-enumerable globals.** `def` defines the global writable, configurable and not enumerable, as built-ins are.
+- **A web interface's members.** Web IDL makes an interface's attributes and operations, static ones included, enumerable, where a class makes its methods and accessors not enumerable. The host preludes name them once the class exists with `webIDL(C, members, statics)` (`web.js`, which gives it to the others as `shared.webIDL`); this includes the attributes of the event classes (`Event`, `CustomEvent`, `ErrorEvent`, `PromiseRejectionEvent`, `AbortSignal`, `AbortController`), which [ADR 0275](adr/0275-the-event-classes-attributes-are-enumerable-as-web-idl-defines-them.md) makes enumerable. `isTrusted`, the own accessor of each event (`[LegacyUnforgeable]`), is defined enumerable where the event is made, since the rule names prototype and static members only.
 - **Captured intrinsics.** Call only what the prelude captured when it ran, never a global or a prototype method a script can replace; see [Captured intrinsics](#captured-intrinsics).
 - **Native source.** A prelude's functions keep no source text: `Function.prototype.toString` gives them native-function syntax.
 - **UTF-8.** The build turns each prelude into a Pascal string constant (`PreludeConstant`), with any non-ASCII character as its UTF-16 code units, so `§` in a comment or `é` in a string is fine. A prelude that is not valid UTF-8 stops the build with `<file>(<line>,<column>) Error: not valid UTF-8` on standard error. In a string literal, write a character that is invisible or easy to mistake, such as a no-break space, as a `\u` escape; between tokens, use an ordinary space, since an escape is not allowed there.
@@ -206,9 +208,38 @@ its first import outside the test runner, is two functions: the one `InstallHost
 library calls and returns the one `InstallTestingAPI` calls on that import, which makes the library from those
 captures alone. Its CLI test watches the import with the tripwire below and expects no lookup.
 
+A prelude set up on its first use ([ADR 0266](adr/0266-temporal-and-intl-are-set-up-on-their-first-use.md)) keeps
+the same rule. `temporal.js` and `intl.js` run their capture prologue with the engine's set-up and hand the rest to
+`lazy.group(build)` (`Goccia.LazySetup`), and a build reads only what its prologue captured or the engine passed
+it. Each property a build defines on an object a script can reach first (a global, a method on an existing
+prototype) is declared in the prologue with `lazy.property(group, object, key, attributes)`, configurable, at its
+place in the object's key order, and the build writes it with `lazy.resolve` or `lazy.resolveAccessor`. One on an
+object another group builds is declared from that group's `whenBuilt` (Intl's `toLocaleString` on Temporal's
+prototypes), which runs inside that build before anything else can reach the object. A host
+prelude that reads or extends a deferred built-in at its own install registers with
+`lazy.whenDefined(object, key, f)` instead of reading it. `lazy-setup-temporal-first.js` and
+`lazy-setup-intl-first.js` watch each build with the tripwire and expect no lookup, and
+`scripts/engine/lazy-setup-test.pas` compares each first use with the engine set up eagerly. A host prelude that
+only backs a module or a data format ([ADR 0267](adr/0267-host-modules-are-set-up-on-their-first-import.md)) needs
+no placeholder: its `shared.hostModules` and `shared.dataFormats` functions call `lazy.force(group)` and use what the
+build returned (`lazy-setup-host-modules.js`). The web platform's preludes ([ADR 0269](adr/0269-the-web-platform-is-set-up-on-its-first-use.md))
+declare their globals with placeholders and reach each other's groups only through `lazy.force`: a group passes on
+`shared` as itself (`shared.urlGroup`) or behind a wrapper that always forces it, never as a value read once it is
+built, so no call counts different instructions in the two modes. A brand check that runs on values not of the group
+(structuredClone's `isDOMException`) reads a private field a prologue class stamps on each instance, so it builds
+nothing. structuredClone refuses an instance of a class a deferred build defines as it refuses any other built-in's,
+by the private fields the class added ([ADR 0270](adr/0270-structured-clone-recognizes-a-prelude-class-instance-by-its-private-fields.md)),
+so it reads no prototype and a build registers nothing for it
+(`tests/built-ins/structuredClone/unsupported-built-first.js`).
+
 - **Globals.** Bind each global a function body uses at the top: `const { TypeError, String } = G;`, or a
   renamed local (`var TypeErr = TypeError`). Capture static functions too (`var ObjectKeys = Object.keys`,
   `MathFloor = Math.floor`): `Math.floor(x)` reads `floor` from the live `Math`.
+- **Regular expressions.** Match with the host's `n.regexpExec(re, s)` (`intl.js`: its `regexpExec` argument), which
+  is `RegExp.prototype.exec` without recording the match in `RegExp.$1`, `lastMatch` and the other legacy statics,
+  or loop over code units. A built-in's own match must not replace the script's last match
+  ([ADR 0283](adr/0283-built-in-regexp-matches-leave-the-legacy-statics-alone.md)); `regexp.js`, which matches for
+  the script, is the exception.
 - **Prototype methods.** Capture each one uncurried and call it with the receiver first:
   `var uncurryThis = Function.prototype.bind.bind(Function.prototype.call);`
   `var StringPrototypeSlice = uncurryThis(String.prototype.slice);` then `StringPrototypeSlice(s, 1, 2)`. Getters
@@ -289,7 +320,7 @@ none of them.
      procedure InitFoo;
      var T: PFuncTemplate; Err: UnicodeString; Clo, Fn, R: TValue; A: array[0..1] of TValue; Ok: Boolean;
      begin
-       if not CompilePrelude('<foo>', FooSrc, T, Err) then
+       if not CompilePrelude('<foo>', FooSrc, pkBuiltins, T, Err) then
          raise Exception.Create('foo prelude: ' + string(Err));
        if not MakeScriptClosure(T, Clo) or not CallValue(Clo, VUndefined, nil, 0, Fn) then
          raise Exception.Create('foo prelude run');
@@ -303,7 +334,7 @@ none of them.
      end;
      ```
 
-   - **Host prelude.** Add a `CallPrelude('<goccia:foo>', FooSrc, Base, 3, R, Err)` to the chain in `InstallHostGlobals`, at the point in the install order where what it uses exists. Host preludes take `(G, n, shared)`: the global object, the host's natives (`HostNatives`, where a new native is one more `DefineNative` line) and the preludes' shared internals. A global it installs is added to `shared.runtimeGlobals`, which the `runtimeGlobals` list on the `Goccia` global reports; a module is registered as `shared.hostModules['goccia:foo'] = () => exports`.
+   - **Host prelude.** Add a `CallPrelude('<goccia:foo>', FooSrc, pkBuiltins, Base, 3, R, Err)` to the chain in `InstallHostGlobals`, at the point in the install order where what it uses exists. The kind is `pkBuiltins` for a prelude that defines built-in objects of the language, the web platform or the host, and `pkLibrary` for the source of a library module, such as `node:async_hooks` or `goccia:test`, whose classes are ordinary classes (`TPreludeKind` in `Goccia.Instructions`): only a `pkBuiltins` prelude's private fields count as internal slots, which `structuredClone` refuses (Step 3). Host preludes take `(G, n, shared)`: the global object, the host's natives (`HostNatives`, where a new native is one more `DefineNative` line) and the preludes' shared internals. A global it installs is added to `shared.runtimeGlobals`, which the `runtimeGlobals` list on the `Goccia` global reports; a module is registered as `shared.hostModules['goccia:foo'] = () => exports`.
 
 5. Build. The build compiles each program once, runs it to snapshot the preludes it compiles (`Goccia.Snapshot`, `SnapshotEnginePreludes` in `build.pas`) and compiles it again with their bytecode embedded, so start-up does not parse them. `CompilePrelude` takes a snapshot entry only while the prelude's source still matches it, and otherwise parses the source.
 
@@ -321,7 +352,7 @@ A host prelude is registered in `InstallHostGlobals` as above. A new realm of a 
 
 ## Step 3: structuredClone and Heap Snapshots
 
-- **structuredClone** is `web.js`'s. It refuses an object of a native kind it does not know (`plainCloneable` accepts only `okPlain`, `okArray` and `okArgumentsOrd`) and an instance of any prelude class, with a `DataCloneError`. A cloneable type needs a branch in `structuredClone`'s `clone` function, brand-checked through an intrinsic captured at the top of the section, before the plain-object case.
+- **structuredClone** is `web.js`'s. It refuses an object of a native kind it does not know (`plainCloneable` accepts only `okPlain` and `okArray`) and an instance of a class that a `pkBuiltins` prelude defines, with a `DataCloneError`. Such an instance is recognized by its private fields: a private name that a `pkBuiltins` prelude makes is marked as an internal slot's (`kfBuiltinSlot`, `HasBuiltinSlot` in `Goccia.Core`), so an object holding one is refused whatever its prototype is now, and an object that only inherits from the class's prototype is copied as a plain object. A class must add those fields only to an object it made: a derived class's `super()` calls whatever its [[Prototype]] is now, which a script can replace with a constructor that returns an object of its own, so a built-in that inherits from another extends `null` and stamps an object it made through a slots class, as `CustomEvent` and `AbortSignal` in `events.js` do. A `pkLibrary` prelude's classes are ordinary classes, and their instances clone as a script class's do. A prelude type is covered with no step of its own as long as it keeps its internal slots in private fields, as the checklist below asks; state kept in a `WeakMap` or a closure instead leaves its instances cloning as plain objects ([ADR 0270](adr/0270-structured-clone-recognizes-a-prelude-class-instance-by-its-private-fields.md)). A cloneable type needs a branch in `structuredClone`'s `clone` function, brand-checked through an intrinsic captured at the top of the section, before the plain-object case.
 - **Heap snapshots** (`Goccia.HeapSnapshot`) refuse every object kind without a codec, which `GocciaTestRunner --heap-snapshots` reports as refused, not failed. Add the kind to `KindName` so the refusal names it.
 
 ## Step 4: Tests
@@ -438,7 +469,8 @@ Use this checklist when adding a new built-in type:
 - [ ] Native: every method brand-checks `this`; values rooted across allocation and calls; write barrier on direct pointer stores
 - [ ] Native: Init procedure with `AddRoot` and `RealmVals` for each threadvar it fills
 - [ ] Native: Init procedure called from `InitIntrinsics` in `Goccia.Engine`, after what it reads
-- [ ] Prelude: internal slots as private fields, `markIntrinsic` on the class, intrinsics captured, UTF-8 text
+- [ ] Prelude: internal slots as private fields (structuredClone recognizes an instance by them), `markIntrinsic` on the class, intrinsics captured, every function a script can reach that is not a constructor written as a method, or as an arrow function where it reads neither `this` nor `arguments`, UTF-8 text
+- [ ] A new constructor added to `CONSTRUCTORS` in `tests/built-ins/built-in-function-objects/helpers/walk.js`, and a function a script is only handed or returned added to its hidden roots
 - [ ] New prelude file: `GOCCIA_PRELUDES` row and bound in `build.pas`, `{$I}` of the generated include, installed by an Init procedure or `InstallHostGlobals`
 - [ ] `Symbol.toStringTag` on the prototype
 - [ ] structuredClone branch in `web.js` (if cloneable); `KindName` entry in `Goccia.HeapSnapshot` (native kinds)

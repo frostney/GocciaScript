@@ -148,6 +148,106 @@ check big-parse --timeout=200 "$T" 'BigInt("7".repeat(3000000));'
 # characters runs for about a second with no limit, all of it in one call
 check own-entries-timeout --timeout=200 "$T" 'Object.entries("x".repeat(4000000)); console.log("returned");'
 check under-timeout --timeout=5000 '499999500000' 'let s = 0; for (let i = 0; i < 1e6; i++) s += i; console.log(s);'
+# the deadline counts from the moment the file is handed to the engine (#2965): a file of 1,200,000 statements, about
+# 600 ms to pre-parse, parse and compile on a fast machine, times out under 50 ms before any of it runs. Its statements
+# sit in a block that never runs, so with no limit it prints at once after its compile.
+{
+  echo 'let total = 0;'
+  echo 'if (globalThis.neverSet) {'
+  awk 'BEGIN { for (i = 0; i < 1200000; i++) printf "  total = total + %d;\n", i % 7 }'
+  echo '}'
+  echo 'console.log("ran " + total);'
+} > "$D/compile-heavy.js"
+got=$(timeout 60 "$ENGINE" --timeout=50 "$D/compile-heavy.js" 2>&1); rc=$?
+if [ "$got" != 'Fatal error: file timed out after 50ms' ] || [ $rc -ne 1 ]; then
+  echo "FAIL compile-heavy-timeout: exit $rc, output: $got (want exit 1: Fatal error: file timed out after 50ms)"
+  fails=$((fails + 1))
+fi
+# a module imported while the script runs is compiled under the same deadline (its pre-parse included), and a catch
+# does not take the timeout
+printf '%s\n' 'import("./compile-heavy.js").then(() => console.log("imported"), (e) => console.log("caught " + e));' \
+  > "$D/compile-heavy-import.js"
+got=$(timeout 60 "$ENGINE" --timeout=50 "$D/compile-heavy-import.js" 2>&1); rc=$?
+if [ "$got" != 'Fatal error: file timed out after 50ms' ] || [ $rc -ne 1 ]; then
+  echo "FAIL compile-heavy-import-timeout: exit $rc, output: $got (want exit 1: Fatal error: file timed out after 50ms)"
+  fails=$((fails + 1))
+fi
+got=$(timeout 60 "$ENGINE" "$D/compile-heavy.js" 2>&1); rc=$?
+if [ "$got" != 'ran 0' ] || [ $rc -ne 0 ]; then
+  echo "FAIL compile-heavy-unlimited: exit $rc, output: $got (want exit 0: ran 0)"
+  fails=$((fails + 1))
+fi
+# The stop is early, not only at the end of the compile. Each file below runs to its end with no limit, printing
+# "ran ...". Its time is measured on this machine: the median of three runs, less the median of three runs of a file
+# that does nothing (the process's start-up and exit). The limit is a quarter of that time, at least 50 ms (a few ticks
+# of any system timer). A pass that did not look at the deadline would run to its end, so the stopped run must end
+# before halfway between the limit and the whole run. No fixed time is held.
+now_ms() { perl -MTime::HiRes=time -e 'printf "%d\n", time * 1000'; }
+median3() { printf '%s\n' "$@" | sort -n | sed -n 2p; }
+run_ms() {
+  local t0 t1
+  t0=$(now_ms); timeout 120 "$ENGINE" "$@" > /dev/null 2>&1; t1=$(now_ms)
+  echo $((t1 - t0))
+}
+printf '%s\n' 'console.log("ran");' > "$D/nothing.js"
+START_MS=$(median3 "$(run_ms "$D/nothing.js")" "$(run_ms "$D/nothing.js")" "$(run_ms "$D/nothing.js")")
+# early_stop NAME FILE [NUM DEN]: FILE prints "ran ..." with no limit, and under NUM/DEN of its time (a quarter
+# when not given: a fraction that puts the limit inside the pass the file is built to make the longest) stops early
+early_stop() {
+  local name=$1 file=$2 num=${3:-1} den=${4:-4} whole limit bound got rc t0 t1 stopped
+  got=$(timeout 120 "$ENGINE" "$file" 2>&1); rc=$?
+  case $got in ran*) ;; *) echo "FAIL $name-unlimited: exit $rc, output: $got (want ran ...)"; fails=$((fails + 1)); return ;; esac
+  whole=$(( $(median3 "$(run_ms "$file")" "$(run_ms "$file")" "$(run_ms "$file")") - START_MS ))
+  limit=$((whole * num / den)); [ "$limit" -lt 50 ] && limit=50
+  bound=$((limit + (whole - limit) / 2))
+  t0=$(now_ms); got=$(timeout 120 "$ENGINE" --timeout=$limit "$file" 2>&1); rc=$?; t1=$(now_ms)
+  stopped=$((t1 - t0 - START_MS))
+  if [ "$got" != "Fatal error: file timed out after ${limit}ms" ] || [ $rc -ne 1 ] || [ "$stopped" -ge "$bound" ]; then
+    echo "FAIL $name: --timeout=$limit should stop within $bound ms (the whole run takes $whole ms), took $stopped ms, exit $rc, output: $got"
+    fails=$((fails + 1))
+  fi
+}
+# a module imported inside a try while the script runs: neither its catch nor its finally runs
+printf '%s\n' '(async () => {' '  try { await import("./compile-heavy.js"); console.log("imported"); }' \
+  '  catch (e) { console.log("caught " + e); }' '  finally { console.log("finally"); }' '})();' > "$D/compile-heavy-try.js"
+early_stop compile-heavy-import-early "$D/compile-heavy-try.js"
+# the pre-parser's look at each token (Goccia.Scan): a function that is never called is read by the pre-parser alone,
+# which skips its body for the parser, so its 2,000,000 statements are the pass
+{
+  echo 'function f() {'
+  awk 'BEGIN { for (i = 0; i < 2000000; i++) print "  x = 1;" }'
+  echo '}'
+  echo 'console.log("ran");'
+} > "$D/scan-statements.js"
+early_stop scan-statements "$D/scan-statements.js"
+# one token, statement or declaration whose compile grows faster than its text, or a pass over it that looked at the
+# deadline nowhere: each file is that construct and little else (as scripts/test-cli-apps.ts's table)
+# a numeral of many digits: a decimal fraction's exact conversion, a hexadecimal one's, a legacy octal one's digit
+# check and conversion
+long_line() { awk -v pre="$1" -v d="$2" -v n="$3" -v post="$4" 'BEGIN { s = d; while (length(s) < n) s = s s; printf "%s%s%s\nconsole.log(\"ran\");\n", pre, substr(s, 1, n), post }'; }
+long_line 'const n = 1.' 1 150000 ';' > "$D/fraction.js"; early_stop fraction "$D/fraction.js" 1 2
+long_line 'const n = 0x' f 32000000 ';' > "$D/hex.js"; early_stop hex "$D/hex.js" 7 10
+long_line 'const n = 0' 7 16000000 ';' > "$D/legacy-octal.js"; early_stop legacy-octal "$D/legacy-octal.js"
+# a regular expression literal, compiled once to check it, and an array literal of holes
+long_line 'const r = /' a 8000000 '/;' > "$D/regexp.js"; early_stop regexp "$D/regexp.js"
+long_line 'const a = [' , 4000000 '];' > "$D/holes.js"; early_stop holes "$D/holes.js"
+# one class of many methods, of many private methods, and of many static blocks
+awk 'BEGIN { printf "class C {"; for (i = 0; i < 262144; i++) printf " a%d() {}", i; print " }\nconsole.log(\"ran\");" }' \
+  > "$D/class-members.js"
+early_stop class-members "$D/class-members.js" 7 10
+awk 'BEGIN { printf "class C {"; for (i = 0; i < 4096; i++) printf " #a%d() {}", i; print " }\nnew C();\nconsole.log(\"ran\");" }' \
+  > "$D/private-methods.js"
+early_stop private-methods "$D/private-methods.js" 7 10
+awk 'BEGIN { printf "class C {"; for (i = 0; i < 524288; i++) printf " static {}"; print " }\nconsole.log(\"ran\");" }' \
+  > "$D/static-blocks.js"
+early_stop static-blocks "$D/static-blocks.js" 1 2
+# a long hashbang: the pre-parse's scanner skips it as it is created, and a stop there ends the run as a timeout
+long_line '#!' a 32000000 '' > "$D/hashbang.js"
+got=$(timeout 120 "$ENGINE" --timeout=5ms "$D/hashbang.js" 2>&1); rc=$?
+if [ "$got" != "Fatal error: file timed out after 5ms" ] || [ $rc -ne 1 ]; then
+  echo "FAIL hashbang: --timeout=5ms should time out, exit $rc, output: $(printf '%s' "$got" | head -2)"
+  fails=$((fails + 1))
+fi
 
 I='Fatal error: Execution exceeded instruction limit of 1000'
 check instr-loop --max-instructions=1000 "$I" 'while (true) {}'
@@ -199,12 +299,168 @@ check mem-own-entries --max-memory=32MiB 'RangeError' \
 
 check max-stack --max-stack=100 '100 true' 'let d = 0; function r() { d++; r(); } try { r(); } catch (e) { console.log(d, e instanceof RangeError); }'
 
+# native stack guard in JSON.stringify and JSON.parse on a 1.5 MiB stack (GocciaTestRunner's 64 MiB worker threads hide
+# it). Every value nests deeper than the 10,000-level bound: how many levels fit in the stack differs by target and by
+# build, so a shallower value can end in the stack check on one and print ok on another. Past the bound a build answers
+# with the RangeError from whichever comes first, and one that has lost a stack check overflows wherever 10,000 levels
+# do not fit. The stack is small so that they do not fit even when a build makes a level cheap, and above 1 MiB, at or
+# below which the engine leaves its stack guard off.
+check_small_stack() {
+  local name=$1 want=$2 src=$3 got rc
+  printf '%s\n' "$src" > "$D/$name.js"
+  got=$( (ulimit -s 1536 && timeout 20 "$ENGINE" "$D/$name.js") 2>&1 ); rc=$?
+  if [ "$got" != "$want" ] || [ $rc -ne 0 ]; then
+    echo "FAIL $name (ulimit -s 1536): exit $rc, output: $got (want exit 0: $want)"
+    fails=$((fails + 1))
+  fi
+}
+check_small_stack json-stringify-array-small-stack 'RangeError: Maximum call stack size exceeded' \
+  'const v = Array(12000).fill(0).reduce((c) => [c], 0); try { JSON.stringify(v); console.log("ok"); } catch (e) { console.log(e.name + ": " + e.message); }'
+check_small_stack json-stringify-object-small-stack 'RangeError: Maximum call stack size exceeded' \
+  'const v = Array(12000).fill(0).reduce((c) => ({ c }), 0); try { JSON.stringify(v); console.log("ok"); } catch (e) { console.log(e.name + ": " + e.message); }'
+check_small_stack json-stringify-indent-small-stack 'RangeError: Maximum call stack size exceeded' \
+  'const v = Array(12000).fill(0).reduce((c) => ({ c }), 0); try { JSON.stringify(v, null, 1); console.log("ok"); } catch (e) { console.log(e.name + ": " + e.message); }'
+check_small_stack json-parse-array-small-stack 'RangeError: Maximum call stack size exceeded' \
+  'try { JSON.parse("[".repeat(12000) + "]".repeat(12000)); console.log("ok"); } catch (e) { console.log(e.name + ": " + e.message); }'
+check_small_stack json-parse-object-small-stack 'RangeError: Maximum call stack size exceeded' \
+  'try { JSON.parse("{\"c\":".repeat(12000) + "0" + "}".repeat(12000)); console.log("ok"); } catch (e) { console.log(e.name + ": " + e.message); }'
+# the reviver walk meets a deep value only when the reviver puts one in: the parser refuses deep text before the walk starts
+check_small_stack json-parse-reviver-inject-small-stack 'RangeError: Maximum call stack size exceeded' \
+  'const deep = Array(12000).fill(0).reduce((c) => [c], 0); const h = { revive(k, v) { if (k === "a") this.b = deep; return v; } }; try { JSON.parse("{\"a\":1,\"b\":2}", h.revive); console.log("ok"); } catch (e) { console.log(e.name + ": " + e.message); }'
+
 # a file that does not exist, or none: an error and its exit status, not an unhandled exception
 got=$("$ENGINE" "$D/missing.js" 2>&1); rc=$?
 [ "$got" = "Error: Path not found: $D/missing.js" ] && [ $rc -eq 1 ] ||
   { echo "FAIL missing-file: exit $rc, output: $got"; fails=$((fails + 1)); }
 got=$("$ENGINE" 2>&1); rc=$?
-[ "$got" = "Usage: goccia [options] <file>" ] && [ $rc -eq 2 ] ||
+[ "$got" = "Usage: goccia [options] [--] <file>" ] && [ $rc -eq 2 ] ||
   { echo "FAIL no-file: exit $rc, output: $got"; fails=$((fails + 1)); }
+
+# pre-parser nesting limit and native stack guard (#2817). In lazy mode, the default, the pre-parser reads the whole
+# file first and the parser then skips the bodies of functions not yet called, so only the pre-parser bounds those.
+# Each generated case is refused with the nesting limit's message and exit status 2. Two kinds:
+# - 100,000 levels or more, most at the top level and some inside a function, a method or a class body: the pre-parser
+#   stops with the error instead of overflowing the native stack.
+# - preparse-at-limit-*: one level past the parser's limit, in a function that is never called. A pre-parser that
+#   counts a level fewer than the parser there accepts the file, the body is never parsed and the program runs; each
+#   case names the routine of source/engine/Goccia.PreParse.pas whose count it needs. (A pre-parser that counts a
+#   level more refuses the file, which then goes to the eager parse: the result is the same, so no case here shows it.
+#   It does so in a for-in or for-of head that is an expression and in most parameter defaults of an arrow function.)
+# After the generated cases: an import() of such a file rejects with a SyntaxError that the importing program catches
+# (exit status 0), and five runs on a small stack, which may end with the stack guard's message instead.
+NEST_MSG='parse error: Nesting exceeds the supported limit of 1024 levels'
+STACK_MSG='parse error: Nesting is too deep for the native stack that is left'
+PREPARSE_CASES=$(python3 - "$D" <<'PY'
+import os, sys
+d = sys.argv[1]
+N = 100000
+cases = [
+    ("preparse-parens", "const x = " + "(" * N + "1" + ")" * N + ";"),
+    ("preparse-arrays", "const x = " + "[" * N + "1" + "]" * N + ";"),
+    ("preparse-objects", "const x = " + "{a:" * N + "1" + "}" * N + ";"),
+    ("preparse-calls", "const f = v => v; const x = " + "f(" * N + "1" + ")" * N + ";"),
+    ("preparse-arrows", "const x = " + "() => " * N + "1;"),
+    ("preparse-arrows-block", "const x = " + "() => { return " * N + "1" + "; }" * N + ";"),
+    ("preparse-templates", "const x = " + "`${" * N + "1" + "}`" * N + ";"),
+    ("preparse-blocks", "{" * N + "1;" + "}" * N),
+    ("preparse-decl-array-pat", "const " + "[" * N + "a" + "]" * N + " = [];"),
+    ("preparse-decl-obj-pat", "const " + "{a:" * N + "b" + "}" * N + " = {};"),
+    ("preparse-decl-rest-pat", "const " + "[..." * (2 * N) + "a" + "]" * (2 * N) + " = [];"),
+    ("preparse-param-array-pat", "function f(" + "[" * N + "a" + "]" * N + ") {}"),
+    ("preparse-param-obj-pat", "function f(" + "{a:" * N + "b" + "}" * N + ") {}"),
+    ("preparse-param-default", "function f(a = " + "(" * N + "1" + ")" * N + ") {}"),
+    ("preparse-assign-array-pat", "let a; " + "[" * N + "a" + "]" * N + " = [];"),
+    ("preparse-assign-obj-pat", "let b; (" + "{a:" * N + "b" + "}" * N + " = {});"),
+    ("preparse-class-extends", "const C = " + "class extends " * N + "class {}" + " {}" * N + ";"),
+    ("preparse-class-in-field", "const C = " + "class { a = " * N + "1" + " }" * N + ";"),
+    ("preparse-class-in-method", "class C { " + "m() { class D { " * N + "x() {}" + " } }" * N + " }"),
+    ("preparse-class-in-static", "class C { " + "static { class D { " * N + "x = 1;" + " } }" * N + " }"),
+    ("preparse-class-decorator", "const d = () => x => x; const C = " + "@(d(" * N + "1" + ")) class {}" * N + ";"),
+    ("preparse-fn-decl", "function f() { " * N + "return 1;" + " }" * N),
+    ("preparse-obj-method", "const o = " + "{ m() { return " * N + "1" + "; } }" * N + ";"),
+    ("preparse-cond-test", "const x = " + "(" * N + "1" + " ? 2 : 3)" * N + ";"),
+    ("preparse-cond-conseq", "const x = " + "1 ? " * N + "2" + " : 3" * N + ";"),
+    ("preparse-cond-alt", "const x = " + "1 ? 2 : " * N + "3;"),
+    ("preparse-computed-member", "const a = {}; const x = " + "a[" * N + "0" + "]" * N + ";"),
+    ("preparse-opt-computed", "const a = {}; const x = " + "a?.[" * N + "0" + "]" * N + ";"),
+    ("preparse-yield-chain", "function* g() { return " + "yield " * N + "1; }"),
+    ("preparse-exp-chain", "const x = " + "2 ** " * N + "1;"),
+    ("preparse-assign-chain", "let a = 0; " + "a = " * N + "1;"),
+    ("preparse-obj-computed-key", "const x = " + "{[" * N + "1" + "]:1}" * N + ";"),
+    ("preparse-array-spread", "const x = " + "[..." * N + "[]" + "]" * N + ";"),
+    ("preparse-if-else-if", "if (0) {} " + "else if (0) {} " * N + "else {}"),
+    ("preparse-nested-for", "for (;0;) " * N + "1;"),
+    ("preparse-nested-while", "while (0) " * N + "1;"),
+    ("preparse-nested-do", "do " * N + "1;" + " while (0);" * N),
+    ("preparse-nested-switch", "switch (0) { case 0: " * N + "break;" + " }" * N),
+    ("preparse-nested-try", "try { " * N + "1;" + " } catch {}" * N),
+    ("preparse-nested-labels", "".join(f"L{i}: " for i in range(N)) + "1;"),
+    ("preparse-nested-with", "with ({}) " * N + "1;"),
+    ("preparse-unary-bang", "const x = " + "!" * 250000 + "1;"),
+    ("preparse-await-chain", "async function f() { return " + "await " * 250000 + "1; }"),
+    # invalid at any depth (`++ ++x` has no simple target): it reaches the pre-parser's nesting limit through
+    # NestedUnary before the target is checked, so it shows that `++` and `--` count their operand
+    ("preparse-inc-chain", "let x = 0; " + "++ " * 250000 + "x;"),
+    ("preparse-new-chain", "const C = function() {}; const x = " + "new " * 250000 + "C;"),
+]
+# one level past the parser's limit, inside g, which is never called. Beside its steps a shape has three levels, g's
+# declaration among them, so a shape of one level per step runs with 1,021 steps and is refused with 1,022
+def g(body):
+    return "function g() { " + body + " }\nconsole.log(\"ran\");"
+cases += [
+    ("preparse-at-limit-statement", g("{" * 1022 + "1;" + "}" * 1022)),  # ParseStatement
+    ("preparse-at-limit-assignment", g("const x = " + "(" * 1022 + "1" + ")" * 1022 + ";")),  # ParseAssignment
+    ("preparse-at-limit-exponent", g("const x = " + "2 ** " * 1022 + "1;")),  # NestedBinary
+    ("preparse-at-limit-prefix", g("const x = " + "!" * 1022 + "1;")),  # NestedUnary
+    ("preparse-at-limit-new", g("const x = " + "new " * 1022 + "C;")),  # ParseNew
+    ("preparse-at-limit-extends", g("const C = " + "class extends " * 1022 + "class {}" + " {}" * 1022 + ";")),  # ParseClass
+    # three levels a step (the decorator, its parenthesized expression and the call's argument) and two more innermost
+    ("preparse-at-limit-decorator", g("const C = " + "@(d(" * 340 + "((1))" + ")) class {}" * 340 + ";")),  # ParseDecorators
+    # two levels a step: the directive's statement and its expression
+    ("preparse-at-limit-directive", g('"x" + function(){ ' * 511 + "x" + " }" * 511 + ";")),  # ParseDirectives
+    ("preparse-at-limit-array-literal", g("const x = " + "[" * 1022 + "1" + "]" * 1022 + ";")),  # LoneLiteral
+    ("preparse-at-limit-object-literal", g("const x = " + "{a:" * 1022 + "1" + "}" * 1022 + ";")),  # LoneLiteral
+    # ParseBindingTarget's patterns, and the name innermost (ParseBindingElement, and its rest targets)
+    ("preparse-at-limit-array-pattern", g("const " + "[" * 1022 + "a" + "]" * 1022 + " = [];")),
+    ("preparse-at-limit-object-pattern", g("const " + "{a:" * 1022 + "b" + "}" * 1022 + " = {};")),
+    ("preparse-at-limit-array-rest", g("const " + "[..." * 1022 + "a" + "]" * 1022 + " = [];")),
+    ("preparse-at-limit-object-rest", g("const " + "{a:" * 1021 + "{...r}" + "}" * 1021 + " = {};")),
+]
+for name, src in cases:
+    with open(os.path.join(d, name + ".js"), "w") as f:
+        f.write(src + "\n")
+    print(name)
+with open(os.path.join(d, "preparse-import-module.js"), "w") as f:
+    f.write('import("./preparse-parens.js").catch(e => console.log(e.name + ": " + e.message));\n')
+PY
+) || { echo "FAIL preparse: the case generator failed"; fails=$((fails + 1)); }
+for name in $PREPARSE_CASES; do
+  got=$(timeout 20 "$ENGINE" "$D/$name.js" 2>&1); rc=$?
+  if [ "$got" != "$NEST_MSG" ] || [ $rc -ne 2 ]; then
+    echo "FAIL $name: exit $rc, output: $got (want exit 2: $NEST_MSG)"
+    fails=$((fails + 1))
+  fi
+done
+got=$(timeout 20 "$ENGINE" "$D/preparse-import-module.js" 2>&1); rc=$?
+if [ "$got" != "SyntaxError: Nesting exceeds the supported limit of 1024 levels" ] || [ $rc -ne 0 ]; then
+  echo "FAIL preparse-import-module: exit $rc, output: $got"
+  fails=$((fails + 1))
+fi
+# On a small stack. Once the pre-parser refuses a file, the parser reads it and prints its own error, so the message
+# is the parser's. Measured on macOS arm64: every case below prints the stack guard's message. Without the
+# pre-parser's stack guard the four 1 MiB cases still pass, since the pre-parser reaches the 1,024-level limit within
+# 1 MiB there; only the 512 KiB case shows the guard, as a segmentation fault without it.
+for name in preparse-parens preparse-blocks preparse-unary-bang preparse-new-chain; do
+  got=$( (ulimit -s 1024 && timeout 20 "$ENGINE" "$D/$name.js") 2>&1 ); rc=$?
+  if { [ "$got" != "$NEST_MSG" ] && [ "$got" != "$STACK_MSG" ]; } || [ $rc -ne 2 ]; then
+    echo "FAIL $name (ulimit -s 1024): exit $rc, output: $got (want exit 2: nesting limit or stack guard)"
+    fails=$((fails + 1))
+  fi
+done
+got=$( (ulimit -s 512 && timeout 20 "$ENGINE" "$D/preparse-parens.js") 2>&1 ); rc=$?
+if { [ "$got" != "$NEST_MSG" ] && [ "$got" != "$STACK_MSG" ]; } || [ $rc -ne 2 ]; then
+  echo "FAIL preparse-parens (ulimit -s 512): exit $rc, output: $got (want exit 2: nesting limit or stack guard)"
+  fails=$((fails + 1))
+fi
 
 [ $fails -eq 0 ] && echo "limits: all passed" || { echo "limits: $fails failed"; exit 1; }

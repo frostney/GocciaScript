@@ -45,6 +45,16 @@ end;
 procedure JoinThread(const AThread: TThread);
 begin
   {$IFNDEF GOCCIA_NO_THREADS}
+  {$IFDEF UNIX}
+  { the Unix RTL's TThread.WaitFor on the main thread polls CheckSynchronize in 100 ms steps until the thread has
+    finished, and nothing wakes it when the thread ends, so a join there returned up to 100 ms after the thread's work
+    (#2862). Waiting in 1 ms steps still runs what the thread synchronizes, and WaitFor then finds the thread finished
+    and only joins it. A thread that frees itself (FreeOnTerminate) is not read after it ends: WaitFor alone guards
+    that. Windows' WaitFor wakes when the thread ends, so it keeps the plain WaitFor. }
+  if (GetCurrentThreadID = MainThreadID) and not AThread.FreeOnTerminate then
+    while not AThread.Finished do
+      CheckSynchronize(1);
+  {$ENDIF}
   AThread.WaitFor;
   {$ENDIF}
 end;
