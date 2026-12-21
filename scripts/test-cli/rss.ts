@@ -99,10 +99,8 @@ async function runSampled(argv: string[]): Promise<PeakRssRun> {
 
   let peak = 0;
   const sample = () => {
-    const ps = spawnSync(["ps", "-o", "rss=", "-p", String(child.pid)], {
-      stdout: "pipe",
-      stderr: "pipe",
-    });
+    // A sample every 15 ms is not a run of the check: it stays out of the journal a failure prints.
+    const ps = spawnSync(["ps", "-o", "rss=", "-p", String(child.pid)], { stdout: "pipe", stderr: "pipe" }, false);
     const kilobytes = Number.parseInt(ps.stdout.toString().trim(), 10);
     if (Number.isFinite(kilobytes) && kilobytes > 0) peak = Math.max(peak, kilobytes * 1024);
   };

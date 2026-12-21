@@ -10,14 +10,17 @@
  *   the child regular files where the caller reads a stream.
  * - describeRun() and describeRunsSince() print exactly what a failure message
  *   needs: exit code, signal, the byte counts of both streams, the command
- *   line and stderr, bounded.
+ *   line and stderr, bounded and cut between characters.
+ * - describeUnreportedRunsSince() and runsReported() keep a run out of a
+ *   second report.
  * - recordSpawned() and `$` note runs that keep their pipes.
- * - A failed section of SectionRunner carries the section's runs.
- * - A script that ends with a failing exit code and reported no run itself
- *   gets its last runs printed as it exits; one that passes prints nothing,
- *   and neither leaves a capture file behind.
+ * - A failed section of SectionRunner carries the section's runs, once.
+ * - A script that ends with a failing exit code gets the runs after its last
+ *   report printed as it exits: its last runs when it reported none. One that
+ *   passes prints nothing, and neither leaves a capture file behind.
  * - No scripts/test-*.ts harness and no module of scripts/test-cli/ starts a
- *   child through Bun.spawnSync() or Bun's own `$` except spawn.ts.
+ *   child through Bun.spawnSync(), Bun's own `$` or node's child-process
+ *   module except spawn.ts, and one that calls Bun.spawn() notes its runs.
  *
  * Run: bun run scripts/test-cli-spawn.ts
  */
@@ -25,7 +28,17 @@
 import { readdirSync, readFileSync, writeFileSync } from "fs";
 import { join, resolve } from "path";
 import { SectionRunner } from "./test-cli/sections";
-import { $, describeRun, describeRunsSince, recordSpawned, runMark, spawnSync, type RunFacts } from "./test-cli/spawn";
+import {
+  $,
+  describeRun,
+  describeRunsSince,
+  describeUnreportedRunsSince,
+  recordSpawned,
+  runMark,
+  runsReported,
+  spawnSync,
+  type RunFacts,
+} from "./test-cli/spawn";
 import { clean, mkdtemp } from "./test-cli/tmpdir";
 
 let passed = 0;
@@ -129,15 +142,18 @@ console.log("spawnSync() reports a time limit and a signal...");
   }
 }
 
-console.log("spawnSync() refuses stdio and reports a program that does not exist...");
+console.log("spawnSync() refuses stdio and maxBuffer, and reports a program that does not exist...");
 {
-  let refused = "";
-  try {
-    spawnSync(js(""), { stdio: ["ignore", "pipe", "pipe"] });
-  } catch (error) {
-    refused = (error as Error).message;
-  }
-  assertIncludes(refused, "not as stdio", "stdio");
+  const refusal = (options: object): string => {
+    try {
+      spawnSync(js(""), options as Parameters<typeof spawnSync>[1]);
+    } catch (error) {
+      return (error as Error).message;
+    }
+    return "";
+  };
+  assertIncludes(refusal({ stdio: ["ignore", "pipe", "pipe"] }), "not as stdio", "stdio");
+  assertIncludes(refusal({ maxBuffer: 1024 }), "maxBuffer is not supported", "maxBuffer");
   let missing = "";
   const mark = runMark();
   try {
@@ -147,6 +163,26 @@ console.log("spawnSync() refuses stdio and reports a program that does not exist
   }
   assertEqual(missing !== "", true, "a missing program throws, as Bun.spawnSync() does");
   assertEqual(runMark(), mark, "and is not noted as a run");
+}
+
+console.log("spawnSync() leaves a run out of the journal when told to...");
+{
+  const mark = runMark();
+  const probe = spawnSync(js('process.stderr.write("sampled"); process.exit(3);'), {}, false);
+  assertEqual(`${probe.exitCode}|${probe.stderr.toString()}|${probe.run.stderrBytes}`, "3|sampled|7", "the result and its facts are whole");
+  assertEqual(runMark(), mark, "and no run is noted");
+  assertEqual(describeRunsSince(mark), "", "so a report has nothing of it");
+}
+
+console.log("The journal cuts a long stderr between characters...");
+{
+  const child = { exitCode: 0, signalCode: null };
+  // One character of two UTF-16 units, placed on each of the two cuts in turn.
+  const pair = String.fromCodePoint(0x1f600);
+  const onFirstCut = recordSpawned(["prog"], child, null, "a".repeat(999) + pair + "b".repeat(2000));
+  assertEqual(onFirstCut.stderr, `${"a".repeat(999)}\n... 1002 characters left out ...\n${"b".repeat(1000)}`, "a pair on the first cut is left out whole");
+  const onSecondCut = recordSpawned(["prog"], child, null, "a".repeat(2000) + pair + "b".repeat(999));
+  assertEqual(onSecondCut.stderr, `${"a".repeat(1000)}\n... 1002 characters left out ...\n${"b".repeat(999)}`, "and so is one on the second cut");
 }
 
 // -- describeRun() -----------------------------------------------------------
@@ -197,6 +233,30 @@ console.log("describeRunsSince() prints the runs since a mark, the last three at
   assertEqual(/exit 2, [^]*exit 3, [^]*exit 4, /.test(several) && !several.includes("exit 1,") && !several.includes("exit 7,"), true, several);
   assertIncludes(several, "\n      stderr:\n        e4", "stderr under its run");
   assertEqual(describeRunsSince(runMark()), "", "nothing after a new mark");
+}
+
+console.log("describeUnreportedRunsSince() leaves out the runs a report has covered...");
+{
+  const mark = runMark();
+  spawnSync(js("process.exit(11);"));
+  assertIncludes(describeRunsSince(mark), "exit 11, ", "a first report");
+  assertEqual(describeUnreportedRunsSince(mark), "", "leaves nothing for the next one");
+  assertEqual(describeUnreportedRunsSince(), "", "nor without a mark");
+  spawnSync(js("process.exit(12);"));
+  spawnSync(js("process.exit(13);"));
+  const later = describeUnreportedRunsSince(mark);
+  assertIncludes(later, "\nThe 2 runs before this returned, oldest first:\n  - exit 12, ", "the runs after the first report");
+  assertEqual(later.includes("exit 11,"), false, "without the run already reported");
+  spawnSync(js("process.exit(14);"));
+  runsReported();
+  assertEqual(describeUnreportedRunsSince(mark), "", "runsReported() covers every run so far");
+  spawnSync(js("process.exit(15);"));
+  spawnSync(js("process.exit(16);"));
+  assertEqual(
+    describeUnreportedRunsSince(runMark() - 1),
+    `\nThe run before this returned:\n  - exit 16, no signal, stdout 0 bytes, stderr 0 bytes: ${BUN} -e "process.exit(16);"\n      stderr: (empty)`,
+    "a mark after the last report still decides",
+  );
 }
 
 // -- Runs that keep their pipes --------------------------------------------------
@@ -264,13 +324,32 @@ console.log("A failed section carries what its runs returned...");
     const proc = spawnSync(js("process.exit(1);"));
     throw new Error(`expected a message, got (exit ${proc.exitCode}):\n${proc.stdout.toString()}${proc.stderr.toString()}`);
   });
+  let printedInside = "";
+  await runner.section("reports its own runs", () => {
+    spawnSync(js("process.exit(9);"));
+    // A helper that prints each failure as it finds it, goes on to a run that
+    // passes, says that it reported its runs and fails the section with a count.
+    printedInside = describeUnreportedRunsSince();
+    spawnSync(js(""));
+    runsReported();
+    throw new Error("1 failure(s)");
+  });
   await runner.section("no child", () => {
     throw new Error("broke by itself");
   });
+  spawnSync(js("process.exit(10);"));
   assertEqual(runner.finish("demo.ts"), 1, "the run fails");
   const report = `\nThe run before this returned:\n  - exit 1, no signal, stdout 0 bytes, stderr 0 bytes: ${BUN} -e "process.exit(1);"\n      stderr: (empty)`;
   assertIncludes(out.join("\n"), `  FAILED: expected a message, got (exit 1):\n${report}`, "where it failed");
-  assertIncludes(err.join("\n"), `  - silent child\n      expected a message, got (exit 1):\n${report}`, "and in the summary");
+  assertIncludes(
+    err.join("\n"),
+    `  - silent child\n      expected a message, got (exit 1):\n\n      The run before this returned:\n` +
+      `        - exit 1, no signal, stdout 0 bytes, stderr 0 bytes: ${BUN} -e "process.exit(1);"\n            stderr: (empty)`,
+    "and in the summary, every line under the section's name",
+  );
+  assertIncludes(printedInside, "\nThe run before this returned:\n  - exit 9, ", "a helper's own report has its run");
+  assertIncludes(out.join("\n"), "reports its own runs\n  FAILED: 1 failure(s)\nno child", "which the section does not print again");
+  assertEqual(describeUnreportedRunsSince(), "", "and finish() leaves no run for the report at exit");
   assertEqual(out.join("\n").includes("exit 8,"), false, "without an earlier section's runs");
   assertEqual(out.join("\n").endsWith("no child\n  FAILED: broke by itself"), true, "a section without a run adds nothing");
 }
@@ -282,12 +361,18 @@ console.log("A script that fails without reporting a run gets its last runs prin
   const dir = mkdtemp("goccia-spawn-test-");
   try {
     const module = JSON.stringify(resolve(import.meta.dir, "test-cli/spawn.ts"));
+    const sections = JSON.stringify(resolve(import.meta.dir, "test-cli/sections.ts"));
     const silent = JSON.stringify(js("process.exit(2);"));
+    const later = JSON.stringify(js("process.exit(5);"));
     const scripts: Record<string, string> = {
       "throws.ts": `import { spawnSync } from ${module};\nconst proc = spawnSync(${silent});\nif (!proc.stderr.toString().includes("usage")) throw new Error("expected output to contain usage, got:\\n" + proc.stderr.toString());\n`,
       "exits.ts": `import { spawnSync } from ${module};\nspawnSync(${silent});\nconsole.error("1 failure(s)");\nprocess.exit(1);\n`,
       "sets-exit-code.ts": `import { spawnSync } from ${module};\nspawnSync(${silent});\nconsole.error("1 failure(s)");\nprocess.exitCode = 1;\n`,
       "reports.ts": `import { describeRunsSince, runMark, spawnSync } from ${module};\nconst mark = runMark();\nspawnSync(${silent});\nconsole.error("failed:" + describeRunsSince(mark));\nprocess.exit(1);\n`,
+      "reports-then-runs.ts": `import { describeRunsSince, runMark, spawnSync } from ${module};\nconst mark = runMark();\nspawnSync(${silent});\nconsole.error("failed:" + describeRunsSince(mark));\nspawnSync(${later});\nprocess.exit(1);\n`,
+      "says-reported.ts": `import { runsReported, spawnSync } from ${module};\nspawnSync(${silent});\nconsole.error("1 failure(s), each printed above");\nrunsReported();\nprocess.exit(1);\n`,
+      "section-fails.ts": `import { SectionRunner } from ${sections};\nimport { spawnSync } from ${module};\nconst runner = new SectionRunner({ filters: [], list: false });\nawait runner.section("silent child", () => {\n  spawnSync(${silent});\n  throw new Error("no output");\n});\nprocess.exit(runner.finish("demo.ts"));\n`,
+      "section-unmatched.ts": `import { SectionRunner } from ${sections};\nimport { spawnSync } from ${module};\nconst runner = new SectionRunner({ filters: ["passing", "no such section"], list: false });\nawait runner.section("passing child", () => {\n  spawnSync(${silent});\n});\nprocess.exit(runner.finish("demo.ts"));\n`,
       "passes.ts": `import { spawnSync } from ${module};\nspawnSync(${silent});\n`,
       "no-run.ts": `import ${module};\nprocess.exit(1);\n`,
     };
@@ -324,6 +409,29 @@ console.log("A script that fails without reporting a run gets its last runs prin
     assertEqual(reports.exitCode, 1, "a script that reports its runs");
     assertEqual(reports.stderr, `failed:${report.replace("The run this script made returned:", "The run before this returned:")}`, "prints them once, itself");
 
+    const reportsThenRuns = runScript("reports-then-runs.ts");
+    assertEqual(
+      reportsThenRuns.stderr,
+      `failed:${report.replace("The run this script made returned:", "The run before this returned:")}` +
+        `\nThe run this script made since its last report returned:\n  - exit 5, no signal, stdout 0 bytes, stderr 0 bytes: ${BUN} -e "process.exit(5);"\n      stderr: (empty)\n`,
+      "a run after a script's own report is printed as it exits",
+    );
+
+    const saysReported = runScript("says-reported.ts");
+    assertEqual(`${saysReported.exitCode}|${saysReported.stderr}`, "1|1 failure(s), each printed above\n", "runsReported() leaves nothing for the exit");
+
+    const sectionFails = runScript("section-fails.ts");
+    assertEqual(sectionFails.exitCode, 1, "a failed section fails the script");
+    assertIncludes(sectionFails.stderr, "\n1 section(s) failed:\n  - silent child\n      no output\n      The run before this returned:\n", "the summary has the run");
+    assertEqual(sectionFails.stderr.includes("this script made"), false, "and no second report follows as it exits");
+
+    const sectionUnmatched = runScript("section-unmatched.ts");
+    assertEqual(
+      `${sectionUnmatched.exitCode}|${sectionUnmatched.stderr}`,
+      '1|\nNo section matched "no such section"; --list prints the names.\n',
+      "a --section text that matches nothing prints no passing run",
+    );
+
     const passes = runScript("passes.ts");
     assertEqual(`${passes.exitCode}|${passes.stderr}|${passes.stdout}|${passes.left.length}`, "0|||0", "a passing script prints nothing and leaves nothing");
 
@@ -336,7 +444,7 @@ console.log("A script that fails without reporting a run gets its last runs prin
 
 // -- Every harness starts its children through spawn.ts ------------------------------
 
-console.log("No harness starts a child through Bun.spawnSync() or Bun's own $...");
+console.log("No harness starts a child through Bun.spawnSync(), Bun's own $ or node's child-process module...");
 {
   const scriptsDir = import.meta.dir;
   const sources = [
@@ -344,17 +452,59 @@ console.log("No harness starts a child through Bun.spawnSync() or Bun's own $...
     ...readdirSync(join(scriptsDir, "test-cli")).filter((name) => name.endsWith(".ts") && name !== "spawn.ts").map((name) => `test-cli/${name}`),
   ];
   assertEqual(sources.length > 20, true, `found the harnesses: ${sources.length}`);
-  // A call or an import, not a mention: none of these matches its own text here.
+  // A call, a lookup or an import, not a mention. This file is one of the
+  // sources, so no pattern matches its own text here and the samples below
+  // are written with % where the name goes.
+  const QUOTE = "[\"'`]";
   const direct: [string, RegExp][] = [
-    ["a Bun.spawnSync call", /\bBun\.spawnSync\((?!\))/],
-    ["Bun's own $", /import\s*\{[^}]*\$[^}]*\}\s*from\s*"bun"/],
-    ["node's child_process", /from\s*"(node:)?child_process"/],
+    ["a call of spawnSync on Bun", /\bBun\s*\.\s*spawnSync\s*\((?!\))/],
+    ["spawnSync or $ looked up on Bun by name", new RegExp(`\\bBun\\s*\\[\\s*${QUOTE}(spawnSync|\\$)${QUOTE}`)],
+    ["the $ of Bun", /\bBun\s*\.\s*\$/],
+    ["spawnSync or $ taken out of Bun", /\{[^{}]*(\bspawnSync\b|\$)[^{}]*\}\s*=\s*Bun\b/],
+    ["spawnSync or $ imported from the bun module", new RegExp(`import\\s*\\{[^{}]*(\\bspawnSync\\b|\\$)[^{}]*\\}\\s*from\\s*${QUOTE}bun${QUOTE}`)],
+    ["the whole bun module", new RegExp(`(import\\s*\\*\\s*as\\s+\\w+\\s*from|require\\s*\\(|import\\s*\\()\\s*${QUOTE}bun${QUOTE}`)],
+    ["the child-process module of node", new RegExp(`${QUOTE}(node:)?child_process${QUOTE}`)],
   ];
-  const offenders = sources.flatMap((name) => {
-    const text = readFileSync(join(scriptsDir, name), "utf8");
-    return direct.filter(([, pattern]) => pattern.test(text)).map(([what]) => `${name}: ${what}`);
-  });
+  const found = (text: string): string[] => direct.filter(([, pattern]) => pattern.test(text)).map(([what]) => what);
+
+  const BUN_OBJECT = "Bun";
+  const BUN_MODULE = "bun";
+  const CHILD_PROCESS = ["child", "process"].join("_");
+  const caught: [string, string][] = [
+    ["%.spawnSync(command)", BUN_OBJECT],
+    ["% . spawnSync (command, {})", BUN_OBJECT],
+    ['%["spawnSync"](command)', BUN_OBJECT],
+    ["%[`$`]", BUN_OBJECT],
+    ["await %.$`ls`", BUN_OBJECT],
+    ["const { spawnSync: run } = %;", BUN_OBJECT],
+    ["const { $ } = %;", BUN_OBJECT],
+    ["import { spawnSync } from '%';", BUN_MODULE],
+    ['import { $ as sh } from "%";', BUN_MODULE],
+    ['import * as runtime from "%";', BUN_MODULE],
+    ["const runtime = require('%');", BUN_MODULE],
+    ['const runtime = await import("%");', BUN_MODULE],
+    ["import { execFileSync } from '%';", CHILD_PROCESS],
+    ['const cp = require("node:%");', CHILD_PROCESS],
+    ["const cp = await import(`%`);", CHILD_PROCESS],
+  ];
+  for (const [sample, name] of caught) assertEqual(found(sample.replace("%", name)).length > 0, true, `the scan catches ${sample}`);
+  const allowed: [string, string][] = [
+    ["as %.spawnSync() does", BUN_OBJECT],
+    ['%.spawn(command, { stdout: "pipe" })', BUN_OBJECT],
+    ["%.serve({ port: 0 })", BUN_OBJECT],
+    ['import { $, spawnSync } from "./test-cli/%";', "spawn"],
+    ["the % module of node", CHILD_PROCESS],
+  ];
+  for (const [sample, name] of allowed) assertEqual(found(sample.replace("%", name)).join(", "), "", `the scan allows ${sample}`);
+
+  const texts = sources.map((name) => [name, readFileSync(join(scriptsDir, name), "utf8")] as const);
+  const offenders = texts.flatMap(([name, text]) => found(text).map((what) => `${name}: ${what}`));
   assertEqual(offenders.join("; "), "", "every child goes through scripts/test-cli/spawn.ts");
+  // Bun.spawn() keeps its pipes, which is allowed: the helper that reads them notes the run.
+  const unnoted = texts
+    .filter(([, text]) => /\bBun\s*\.\s*spawn\s*\((?!\))/.test(text) && !/\brecordSpawned\s*\(/.test(text))
+    .map(([name]) => name);
+  assertEqual(unnoted.join("; "), "", "a harness that calls Bun.spawn() notes its runs with recordSpawned()");
 }
 
 console.log(`\nAll ${passed} spawn helper assertions passed.`);

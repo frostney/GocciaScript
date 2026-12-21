@@ -5,7 +5,7 @@
  */
 
 import { parseArgs } from "util";
-import { describeRunsSince, runMark } from "./spawn";
+import { describeUnreportedRunsSince, runMark, runsReported } from "./spawn";
 
 export type SectionOptions = { filters: string[]; list: boolean };
 
@@ -84,7 +84,8 @@ export class SectionRunner {
     try {
       await body();
     } catch (error) {
-      const message = `${messageOf(error)}${describeRunsSince(mark)}`;
+      // A section whose helper printed its own failures has reported those runs already.
+      const message = `${messageOf(error)}${describeUnreportedRunsSince(mark)}`;
       this.failures.push({ name, message });
       this.log(`  FAILED: ${message}`);
     }
@@ -103,10 +104,14 @@ export class SectionRunner {
       this.logError(`\n${this.failures.length} section(s) failed:`);
       for (const failure of this.failures) {
         this.logError(`  - ${failure.name}`);
-        this.logError(`      ${failure.message}`);
+        this.logError(`      ${failure.message.replace(/\n(?=[^\n])/g, "\n      ")}`);
       }
     }
-    if (unmatched.length > 0 || this.failures.length > 0) return 1;
+    if (unmatched.length > 0 || this.failures.length > 0) {
+      // Each failed section's message has its runs, and an unmatched filter failed no run.
+      runsReported();
+      return 1;
+    }
     this.log(
       this.skipped === 0
         ? `\nAll ${script} tests passed.`

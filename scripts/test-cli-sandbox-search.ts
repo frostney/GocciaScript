@@ -14,7 +14,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "fs";
 import { dirname, join } from "path";
 import { RUNNER } from "./test-cli/binaries";
 import { makeTmpFactory, clean } from "./test-cli/tmpdir";
-import { describeRunsSince, runMark, spawnSync } from "./test-cli/spawn";
+import { describeUnreportedRunsSince, runsReported, spawnSync } from "./test-cli/spawn";
 
 const makeTmp = makeTmpFactory("goccia-search-");
 
@@ -29,7 +29,6 @@ type Vectors = {
 
 const vectors: Vectors = JSON.parse(readFileSync("fixtures/sandbox-search/vectors.json", "utf8"));
 const failures: string[] = [];
-let reportedThrough = runMark();
 
 /**
  * Notes a failure with what the runs since the last noted failure returned:
@@ -37,8 +36,7 @@ let reportedThrough = runMark();
  * (test-cli/spawn.ts), so an empty stdout shows as that.
  */
 function fail(message: string): void {
-  failures.push(`${message}${describeRunsSince(reportedThrough)}`);
-  reportedThrough = runMark();
+  failures.push(`${message}${describeUnreportedRunsSince()}`);
 }
 
 /**
@@ -388,6 +386,8 @@ function checkCap(name: string, body: string, small: Record<string, FileSpec>, l
 if (failures.length > 0) {
   console.error(`\n${failures.length} failure(s):`);
   for (const failure of failures) console.error(`  - ${failure.replace(/\n/g, "\n    ")}`);
+  // Each failure has its runs: the runs after the last one passed.
+  runsReported();
   process.exit(1);
 }
 console.log("\nAll test-cli-sandbox-search.ts tests passed.");

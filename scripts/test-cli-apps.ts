@@ -11730,12 +11730,11 @@ await section("Runner: an aborted fetch frees its slot at once, so requests queu
     lines.push("});", "");
     writeFileSync(suite, lines.join("\n"));
     const reportPath = join(tmp, "slots.json");
-    const tests = Bun.spawn(
-      [resolve(TESTRUNNER), suite, "-P", "--allow-net=127.0.0.1", "--test-timeout=100", "--no-progress", `--output=${reportPath}`],
-      { stdout: "pipe", stderr: "pipe", timeout: 60_000 },
-    );
-    await new Response(tests.stdout).text();
+    const suiteCommand = [resolve(TESTRUNNER), suite, "-P", "--allow-net=127.0.0.1", "--test-timeout=100", "--no-progress", `--output=${reportPath}`];
+    const tests = Bun.spawn(suiteCommand, { stdout: "pipe", stderr: "pipe", timeout: 60_000 });
+    const [suiteStdout, suiteStderr] = await Promise.all([new Response(tests.stdout).text(), new Response(tests.stderr).text()]);
     await tests.exited;
+    recordSpawned(suiteCommand, tests, suiteStdout, suiteStderr);
     const report = JSON.parse(readFileSync(reportPath, "utf-8"));
     const failures: string[] = report.files?.[0]?.failedTests ?? [];
     if (report.failed !== 16 || report.passed !== 1)
@@ -16775,15 +16774,23 @@ await section("Runner sandbox mode: a command-line --diff-file may be a FIFO..."
     writeFileSync(join(tmp, "main.js"), 'import fs from "fs"; fs.writeFileSync("/made.txt", "m");');
     const fifo = join(tmp, "diff.fifo");
     if (spawnSync(["mkfifo", fifo]).exitCode !== 0) throw new Error("mkfifo failed");
-    const reader = Bun.spawn(["cat", fifo], { stdout: "pipe" });
-    const proc = Bun.spawn([resolve(RUNNER), "main.js", "--sandbox", "--source-type=module", "--diff=unified", `--diff-file=${fifo}`],
-      { cwd: tmp, stdout: "pipe", stderr: "pipe" });
+    const readerCommand = ["cat", fifo];
+    const reader = Bun.spawn(readerCommand, { stdout: "pipe" });
+    const command = [resolve(RUNNER), "main.js", "--sandbox", "--source-type=module", "--diff=unified", `--diff-file=${fifo}`];
+    const proc = Bun.spawn(command, { cwd: tmp, stdout: "pipe", stderr: "pipe" });
     const timer = setTimeout(() => { proc.kill(); reader.kill(); }, 10000);
-    const exitCode = await proc.exited;
-    const received = await new Response(reader.stdout).text();
+    const [exitCode, received, stdout, stderr] = await Promise.all([
+      proc.exited,
+      new Response(reader.stdout).text(),
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+    ]);
+    await reader.exited;
     clearTimeout(timer);
+    recordSpawned(readerCommand, reader, received, null);
+    recordSpawned(command, proc, stdout, stderr);
     if (exitCode !== 0 || !received.includes("+++ /made.txt"))
-      throw new Error(`A FIFO --diff-file should receive the diff without hanging, got (exit ${exitCode}):\n${received}${await new Response(proc.stderr).text()}`);
+      throw new Error(`A FIFO --diff-file should receive the diff without hanging, got (exit ${exitCode}):\n${received}${stderr}`);
     // Nobody reading: an error at once, not a hang.
     const lonely = join(tmp, "lonely.fifo");
     if (spawnSync(["mkfifo", lonely]).exitCode !== 0) throw new Error("mkfifo failed");
@@ -16838,8 +16845,9 @@ await section("Runner sandbox mode: a link or replaced input met at write-back f
           const timer = setTimeout(() => proc.kill(), 20000);
           const exitCode = await proc.exited;
           clearTimeout(timer);
-          const stderr = normalizeLineEndings(await new Response(proc.stderr).text());
-          recordSpawned(command, proc, null, stderr);
+          const written = await new Response(proc.stderr).text();
+          recordSpawned(command, proc, null, written);
+          const stderr = normalizeLineEndings(written);
           if (swap !== null)
             throw new Error(`(config ${fromConfig}) the script never asked for the swap (exit ${exitCode}):\n${stderr}`);
           return { exitCode, stderr };
@@ -22151,12 +22159,11 @@ await section("Runner and TestRunner: a cancelled fetch frees its worker slot on
     lines.push("});", "");
     writeFileSync(suite, lines.join("\n"));
     const reportPath = join(tmp, "slots.json");
-    const tests = Bun.spawn(
-      [resolve(TESTRUNNER), suite, "-P", "--allow-net=127.0.0.1", "--test-timeout=100", "--no-progress", `--output=${reportPath}`],
-      { stdout: "pipe", stderr: "pipe", timeout: 60000 },
-    );
-    await new Response(tests.stdout).text();
+    const suiteCommand = [resolve(TESTRUNNER), suite, "-P", "--allow-net=127.0.0.1", "--test-timeout=100", "--no-progress", `--output=${reportPath}`];
+    const tests = Bun.spawn(suiteCommand, { stdout: "pipe", stderr: "pipe", timeout: 60000 });
+    const [suiteStdout, suiteStderr] = await Promise.all([new Response(tests.stdout).text(), new Response(tests.stderr).text()]);
     await tests.exited;
+    recordSpawned(suiteCommand, tests, suiteStdout, suiteStderr);
     const report = JSON.parse(readFileSync(reportPath, "utf-8"));
     const failures: string[] = report.files?.[0]?.failedTests ?? [];
     if (report.failed !== 17 || report.passed !== 1)

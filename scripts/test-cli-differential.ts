@@ -58,7 +58,7 @@ import { basename, join } from "path";
 
 import { TESTRUNNER } from "./test-cli/binaries";
 import { clean, mkdtemp } from "./test-cli/tmpdir";
-import { describeRunsSince, runMark, spawnSync } from "./test-cli/spawn";
+import { describeRunsSince, runMark, runsReported, spawnSync } from "./test-cli/spawn";
 
 const DIFFERENTIAL_DIR = join(import.meta.dir, "differential");
 const GOCCIA_BIN = process.env.GOCCIA_BIN ?? TESTRUNNER;
@@ -578,4 +578,7 @@ if (advisories.length > 0)
   console.log(
     `${advisories.length} file(s) with advisory-only drift (${advisories.join(", ")}) — reported, not gating`,
   );
+// A divergence is between verdicts the runs returned, and a run without one is
+// printed with its file above: the last runs would add nothing as this exits.
+runsReported();
 process.exit(findings.length > 0 ? 1 : 0);

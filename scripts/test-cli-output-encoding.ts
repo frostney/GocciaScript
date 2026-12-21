@@ -5,9 +5,7 @@ import { join, resolve } from "path";
 import { clean, mkdtemp } from "./test-cli/tmpdir";
 import { BARE, BENCHRUNNER, BUNDLER, REPL, RUNNER, TEST262RUNNER, TESTRUNNER } from "./test-cli/binaries";
 import { ASCII_LOCALE, LATIN1_LOCALE } from "./test-cli/host-paths";
-import { describeRunsSince, runMark, spawnSync } from "./test-cli/spawn";
-
-let reportedThrough = runMark();
+import { describeUnreportedRunsSince, runsReported, spawnSync } from "./test-cli/spawn";
 
 /**
  * Prints a failure with what the runs since the last printed failure
@@ -15,8 +13,17 @@ let reportedThrough = runMark();
  * (test-cli/spawn.ts).
  */
 function fail(message: string): void {
-  console.error(`${message}${describeRunsSince(reportedThrough)}`);
-  reportedThrough = runMark();
+  console.error(`${message}${describeUnreportedRunsSince()}`);
+}
+
+/**
+ * Ends a check after fail() printed each of its failures: every run so far is
+ * reported, so neither the section this runs in nor the report at exit prints
+ * the runs that passed after the last failure.
+ */
+function failed(count: number, what: string): never {
+  runsReported();
+  throw new Error(`${count} ${what} failures`);
 }
 
 /** The end of a console line and of a report's line */
@@ -76,7 +83,7 @@ export function verifyOutputEncoding(runner = RUNNER): void {
     } finally { clean(tmp); }
     console.log(`checked ${label}`);
   }
-  if (failures) throw new Error(`${failures} output encoding failures`);
+  if (failures) failed(failures, "output encoding");
   console.log("Output encoding checks passed.");
 }
 
@@ -158,7 +165,7 @@ export function verifyErrorReportEncoding(runner = RUNNER, testRunner: string | 
       }
     } finally { clean(tmp); }
   }
-  if (failures) throw new Error(`${failures} error report encoding failures`);
+  if (failures) failed(failures, "error report encoding");
   console.log("Error report encoding checks passed.");
 }
 
@@ -217,7 +224,7 @@ export function verifySandboxFileEncoding(runner = RUNNER): void {
       }
     } finally { clean(tmp); }
   }
-  if (failures) throw new Error(`${failures} sandbox file encoding failures`);
+  if (failures) failed(failures, "sandbox file encoding");
   console.log("Sandbox file encoding checks passed.");
 }
 
@@ -289,7 +296,7 @@ export function verifySourceInputEncoding(): void {
       }
     }
   } finally { clean(tmp); }
-  if (failures) throw new Error(`${failures} source input encoding failures`);
+  if (failures) failed(failures, "source input encoding");
   console.log("Source input encoding checks passed.");
 }
 
@@ -542,7 +549,7 @@ export function verifyReportEncoding(): void {
       }
     }
   } finally { clean(tmp); }
-  if (failures) throw new Error(`${failures} report encoding failures`);
+  if (failures) failed(failures, "report encoding");
   console.log("Report encoding checks passed.");
 }
 

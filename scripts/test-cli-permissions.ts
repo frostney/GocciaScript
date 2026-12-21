@@ -1197,7 +1197,9 @@ function expectEmptyDirectory(path: string, label: string): void {
 }
 
 // Holds an exclusive flock on APath in a helper process, the way a writer
-// holds the store's lock, until the returned process is killed.
+// holds the store's lock, until the returned process is killed. It is a
+// fixture, not a run the check reads a result from, so the run journal
+// (test-cli/spawn.ts) does not note it.
 async function holdStoreLock(path: string) {
   const holder = Bun.spawn(["python3", "-c",
     "import fcntl, sys, time\nf = open(sys.argv[1], 'a')\nfcntl.flock(f, fcntl.LOCK_EX)\nprint('held', flush=True)\ntime.sleep(60)\n", path],

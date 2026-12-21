@@ -25,7 +25,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { join, resolve } from "path";
 import { BARE, BENCHRUNNER, BUNDLER, REPL, RUNNER, TEST262RUNNER, TESTRUNNER } from "./test-cli/binaries";
 import { clean, makeTmpFactory } from "./test-cli/tmpdir";
-import { describeRunsSince, runMark, spawnSync } from "./test-cli/spawn";
+import { describeRunsSince, runMark, runsReported, spawnSync } from "./test-cli/spawn";
 
 const EXT = process.platform === "win32" ? ".exe" : "";
 const faultBuild = (app: string) => resolve(`./build/${app}FaultInjection${EXT}`);
@@ -660,6 +660,8 @@ await section("GocciaTest262Runner: a crash inside a run ends only that run's wo
 
 if (failures > 0) {
   console.error(`\n${failures} engine-fault section(s) failed`);
+  // Each failed section has its runs: the runs after the last one passed.
+  runsReported();
   process.exit(1);
 }
 console.log("\nevery application stops on an engine fault");

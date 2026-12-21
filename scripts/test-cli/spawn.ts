@@ -2,17 +2,19 @@
  * How the scripts/test-cli*.ts harnesses start a child process and read what
  * it wrote, and how a failed check says what its runs returned.
  *
- * spawnSync() takes what Bun.spawnSync() takes and returns what it returns,
- * with one difference: a stream the caller reads ("pipe", the default) goes
- * to a file, which is read once the child has exited. Through Bun.spawnSync()
- * a child's exit code can arrive without its output: Bun 1.3 closes the pipes
- * of a synchronous child when it handles the exit, without reading them a
- * last time, so what is still in a pipe then is dropped and the run returns
- * the child's own exit code with an empty stream. That is seen on macOS when
- * the harness process is held off the CPU while its child runs
- * (oven-sh/bun#46142, fixed in Bun 1.4.0 by oven-sh/bun#33832). A file has no
- * reader that can be closed early. On Linux, Bun 1.3 already hands such a
- * child an in-memory file.
+ * spawnSync() takes what Bun.spawnSync() takes, except `stdio` and
+ * `maxBuffer`, and returns what it returns, with one difference: a stream the
+ * caller reads ("pipe", the default) goes to a file, which is read once the
+ * child has exited. Through Bun.spawnSync() a child's exit code can arrive
+ * without its output: Bun 1.3.14 closes the pipes of a synchronous child when
+ * it handles the exit, without reading them a last time (the `is_sync` branch
+ * of the exit handler in its src/runtime/api/bun/subprocess.zig), so what is
+ * still in a pipe then is dropped and the run returns the child's own exit
+ * code with an empty stream. Counting runs on GitHub's macOS runners, with
+ * six or more processes spawning at once, lost output that way through pipes
+ * and never through files (the counts are in issue #2945). It is reported
+ * upstream as oven-sh/bun#46142, whose answer says oven-sh/bun#33832 removed
+ * that close in Bun 1.4.0. A file has no reader that can be closed early.
  *
  * Every run is also noted in a short journal: its command line, exit code,
  * signal, the byte counts of both streams and stderr's text. A check that
@@ -21,14 +23,16 @@
  *
  * - SectionRunner (sections.ts) adds the runs of a failed section to its
  *   message.
- * - A check that collects its own failures adds describeRunsSince(mark).
- * - Any other check that ends with a failing exit code gets its last runs
- *   printed on stderr as it exits.
+ * - A check that collects its own failures adds describeRunsSince(mark), or
+ *   describeUnreportedRunsSince() for the runs no report has printed yet.
+ * - A check that ends with a failing exit code gets the runs after its last
+ *   such report printed on stderr as it exits: its last runs when it made no
+ *   report, and none once it has said runsReported().
  *
- * Two other ways to start a child read its streams to their end themselves,
- * so they keep their pipes and only note the run: a helper that starts a child
- * with Bun.spawn() calls recordSpawned(), and a shell line goes through the
- * `$` exported here, which is Bun's with the note added.
+ * Two other ways to start a child keep their pipes and only note the run:
+ * a helper that starts a child with Bun.spawn() reads the streams itself and
+ * calls recordSpawned(), and a shell line goes through the `$` exported here,
+ * which is Bun's with the note added.
  * scripts/test-cli-spawn.ts tests this module.
  */
 
@@ -76,7 +80,8 @@ const COMMAND_LIMIT = 400;
 
 const journal: RunFacts[] = [];
 let recorded = 0;
-let failureReported = false;
+/** How many of the noted runs a report has covered: describeRunsSince() and runsReported() move it. */
+let reportedUpTo = 0;
 let captureDirectory: string | undefined;
 let captureCount = 0;
 
@@ -105,16 +110,20 @@ const reads = (stream: unknown): boolean => stream === undefined || stream === "
  * Bun.spawnSync(command, options), with every stream the caller reads sent
  * to a file and read after the child has exited. `stdout` and `stderr` of the
  * result are buffers when read and whatever Bun returns otherwise ("inherit",
- * "ignore", a file).
+ * "ignore", a file). `maxBuffer` is refused: a stream that goes to a file is
+ * kept whole. With `noted` false the run stays out of the journal: for a probe
+ * a helper repeats while the run under test goes on, such as a memory sample.
  */
-export function spawnSync(command: string[], options: BunSyncOptions = {}): SpawnSyncResult {
+export function spawnSync(command: string[], options: BunSyncOptions = {}, noted = true): SpawnSyncResult {
   if ("stdio" in options) throw new Error("spawnSync: name the streams as stdin, stdout and stderr, not as stdio");
+  if ("maxBuffer" in options) throw new Error("spawnSync: maxBuffer is not supported, a stream the caller reads is kept whole");
   captureCount++;
   const stdoutPath = reads(options.stdout) ? captureFile("out") : undefined;
   const stderrPath = reads(options.stderr) ? captureFile("err") : undefined;
   let proc: BunSyncResult;
   let stdout: Buffer | undefined;
   let stderr: Buffer | undefined;
+  let readError: unknown;
   try {
     proc = Bun.spawnSync(command, {
       ...options,
@@ -128,23 +137,31 @@ export function spawnSync(command: string[], options: BunSyncOptions = {}): Spaw
       let bytes: Buffer | undefined;
       try {
         bytes = takeCapture(path);
-      } catch {}
+      } catch (error) {
+        readError ??= error;
+      }
       if (path === stdoutPath) stdout = bytes;
       else stderr = bytes;
     }
   }
+  const signalCode = (proc as { signalCode?: string }).signalCode ?? null;
   if ((stdoutPath !== undefined && stdout === undefined) || (stderrPath !== undefined && stderr === undefined))
-    throw new Error(`spawnSync: the output of ${commandLine(command)} could not be read back`);
-  const run = recordRun({
+    throw new Error(
+      `spawnSync: the output of ${commandLine(command)} could not be read back ` +
+        `(exit code ${proc.exitCode}, signal ${signalCode ?? "none"})`,
+      { cause: readError },
+    );
+  const facts: RunFacts = {
     command,
     shellLine: false,
     exitCode: proc.exitCode,
-    signalCode: (proc as { signalCode?: string }).signalCode ?? null,
+    signalCode,
     timedOut: (proc as { exitedDueToTimeout?: boolean }).exitedDueToTimeout === true,
     stdoutBytes: stdout === undefined ? null : stdout.length,
     stderrBytes: stderr === undefined ? null : stderr.length,
     stderr: stderr === undefined ? null : stderr.toString(),
-  });
+  };
+  const run = noted ? recordRun(facts) : keptFacts(facts);
   return {
     ...proc,
     stdout: stdout ?? (proc.stdout as Buffer),
@@ -153,13 +170,18 @@ export function spawnSync(command: string[], options: BunSyncOptions = {}): Spaw
   } as SpawnSyncResult;
 }
 
-/** Notes a run in the journal and returns the facts as kept. */
-function recordRun(facts: RunFacts): RunFacts {
-  const kept: RunFacts = {
+/** A run's facts as the journal keeps them: its own copy of the command line, stderr cut to its limit. */
+function keptFacts(facts: RunFacts): RunFacts {
+  return {
     ...facts,
     command: [...facts.command],
     stderr: facts.stderr === null ? null : bounded(facts.stderr, STDERR_LIMIT),
   };
+}
+
+/** Notes a run in the journal and returns the facts as kept. */
+function recordRun(facts: RunFacts): RunFacts {
+  const kept = keptFacts(facts);
   journal.push(kept);
   if (journal.length > JOURNAL_SIZE) journal.shift();
   recorded++;
@@ -255,7 +277,11 @@ export function $(...template: Parameters<typeof bunShell>): ReturnType<typeof b
 function bounded(text: string, limit: number): string {
   if (text.length <= limit) return text;
   const half = Math.floor(limit / 2);
-  return `${text.slice(0, half)}\n... ${text.length - 2 * half} characters left out ...\n${text.slice(text.length - half)}`;
+  // A cut falls between characters, never between the two halves of a surrogate pair.
+  const startsLowSurrogate = (index: number): boolean => (text.charCodeAt(index) & 0xfc00) === 0xdc00;
+  const headEnd = startsLowSurrogate(half) ? half - 1 : half;
+  const tailStart = startsLowSurrogate(text.length - half) ? text.length - half + 1 : text.length - half;
+  return `${text.slice(0, headEnd)}\n... ${tailStart - headEnd} characters left out ...\n${text.slice(tailStart)}`;
 }
 
 function commandLine(command: readonly string[], shellLine = false): string {
@@ -290,12 +316,26 @@ export function runMark(): number {
 /**
  * The runs noted since `mark`, at most the last REPORTED_RUNS of them, as
  * text to append to a failure message; empty when there are none. The title
- * says how many there were when not all are printed. A check that calls this
- * reports its own failures, so the report at exit is left out.
+ * says how many there were when not all are printed. The report at exit
+ * leaves out the runs noted up to this call.
  */
 export function describeRunsSince(mark: number): string {
-  failureReported = true;
+  reportedUpTo = recorded;
   return describeLastRuns(recorded - mark, "before this");
+}
+
+/**
+ * As describeRunsSince(), without the runs an earlier report already covered:
+ * for a check that prints each failure as it finds it, and for a caller whose
+ * callee may have reported its own runs.
+ */
+export function describeUnreportedRunsSince(mark = 0): string {
+  return describeRunsSince(Math.max(mark, reportedUpTo));
+}
+
+/** Says that the check has printed its own report of every run so far, so none follows at exit. */
+export function runsReported(): void {
+  reportedUpTo = recorded;
 }
 
 /** The last runs of `total`, titled "The last 3 of the 12 runs <which> returned, oldest first:". */
@@ -311,8 +351,11 @@ function describeLastRuns(total: number, which: string): string {
 }
 
 process.on("exit", (code) => {
-  if (code !== 0 && !failureReported) {
-    const report = describeLastRuns(recorded, "this script made");
+  if (code !== 0) {
+    const report = describeLastRuns(
+      recorded - reportedUpTo,
+      reportedUpTo === 0 ? "this script made" : "this script made since its last report",
+    );
     if (report !== "") console.error(report);
   }
   if (captureDirectory !== undefined) {
