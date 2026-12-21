@@ -136,4 +136,5 @@ for (let round = 0; round < 300; round++) {
   check("class instanceof Object", isA(D1, Object), true);
 }
 
-console.log(bad === 0 ? "ok " + hits : "bad " + bad);
+console.log("hits " + hits);
+console.log(bad === 0 ? "ok" : "bad " + bad);

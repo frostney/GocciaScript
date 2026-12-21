@@ -1,4 +1,4 @@
-// The branch's compiled generator and for-of paths: integer generators stepped directly, pipelines of generators,
+// Compiled generator and for-of paths: integer generators stepped directly, pipelines of generators,
 // yields inside try blocks, yield* delegation, early closes, and a Map's entries destructured into two names.
 function* nat(n) { let i = 0; while (i < n) { yield i; i = i + 1; } }
 function* evens(src) { for (const x of src) { if (x % 2 === 0) yield x; } }

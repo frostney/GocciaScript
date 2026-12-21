@@ -448,6 +448,12 @@ begin
   JB($0F); JB($85); AddFix(-1 - PC);                                         { jne: the exit at PC }
 end;
 
+{ cmp byte fs:[InstrCounted], 0: ZF clear in an instruction-counted run }
+procedure JitCmpInstrCounted;
+begin
+  JB($64); JB($80); JB($3C); JB($25); JD(Cardinal(JitFsInstrCounted)); JB(0);
+end;
+
 { cmp dword fs:[FrameLimitBase], FRAME_MAX: ZF clear under a frame bound (MaxFrames) }
 procedure JitCmpFrameBound;
 begin
@@ -474,7 +480,7 @@ begin
   { nothing counted (InstrCounted False): no charge, and no read-modify-write of InstrLeft on the way. The charge
     sits on the path the code was compiled for: inline when compiled during a counted run, else out of line with
     the uncounted path falling through }
-  JB($64); JB($80); JB($3C); JB($25); JD(Cardinal(JitFsInstrCounted)); JB(0);   { cmp byte fs:[InstrCounted], 0 }
+  JitCmpInstrCounted;
   if JitChargeFailCount >= Length(JitChargeFails) then SetLength(JitChargeFails, JitChargeFailCount * 2 + 64);
   JitChargeFails[JitChargeFailCount].OutOfLine := not JitChargeInline;
   if JitChargeInline then
@@ -1057,8 +1063,9 @@ type
     Feedback: PByte;               { per instruction: the guards that failed there (the template's OptFb) }
     Seen: array of TOptSeen;       { the callees an inlined call's guard found instead (XOptNoteCallee): a few; the
                                      region's dispatch inlines them }
-    Descs: array of Pointer;       { the inlined calls' deopt descriptors its compilations made (OInlDesc): code that
-                                     may still run holds them, so they go with the template (FreeTemplateJitState) }
+    Descs: array of Pointer;       { the inlined calls' deopt descriptors and the exits' records of objects to
+                                     materialize its compilations made (OInlDesc, OVMaterialize): code that may still
+                                     run holds them, so they go with the template (FreeTemplateJitState) }
     Capped: Boolean;               { dropped past the recompile cap: no region is tried again. The record stays, as
                                      the baseline code addresses its Count, Table and Deopts }
   end;
@@ -1234,7 +1241,9 @@ function XJitGenCreate(Fr: PFrame; A, Argc, ThisFlag: Integer; T: PFuncTemplate)
 var V: TValue; E: PValueArray; G, O: PObj; Live, MR, N, J: Integer; R: PValue;
 begin
   Result := False;
-  if (T^.Lazy <> nil) or (T^.CodeLen = 0) or InstrCounted or CoverageOn or ProfileOn or ProfilingAny then Exit;
+  { (at the frame bound the interpreter's call throws: ADR 0276) }
+  if (T^.Lazy <> nil) or (T^.CodeLen = 0) or InstrCounted or CoverageOn or ProfileOn or ProfilingAny or FramesFull then
+    Exit;
   if T^.IsAsync or (T^.RestReg >= 0) or (T^.ArgsReg >= 0) or (TOp(T^.Code[T^.EntryPC] and $FF) <> opGenStart) then
   begin
     T^.GenNoDirect := True;
@@ -1336,7 +1345,7 @@ begin
   begin
     T := PFuncTemplate(ObjOf(F)^.Native);
     if T^.IsGenerator and not T^.IsAsync and (T^.Lazy = nil) and (T^.CodeLen > 0) and (T^.RestReg < 0) and
-       (T^.ArgsReg < 0) and not (InstrCounted or CoverageOn or ProfileOn or ProfilingAny) and
+       (T^.ArgsReg < 0) and not (InstrCounted or CoverageOn or ProfileOn or ProfilingAny or FramesFull) and
        (TOp(T^.Code[T^.EntryPC] and $FF) = opGenStart) then
     begin
       MR := T^.MaxRegs;
@@ -3235,36 +3244,28 @@ begin
   if Res >= 0 then
   begin
     Ins := T^.Code[Res];
-    { a yield or return the code exits at is run here, not by the interpreter: charged here as the interpreter
-      charges it; with no local unit left, the interpreter runs it (its charge takes a shared budget's next
-      reserve, or aborts the run where it would have) }
-    if (TOp(Ins and $FF) in [opYield, opRet, opRetUndef]) and (InstrLeft > 0) then
+    { a yield the code exits at is run here, not by the interpreter (a return is JitGenStepAfter's): charged here
+      as the interpreter charges it; with no local unit left, the interpreter runs it (its charge takes a shared
+      budget's next reserve, or aborts the run where it would have) }
+    if (TOp(Ins and $FF) = opYield) and (InstrLeft > 0) then
     begin
       Dec(InstrLeft);
-      if (TOp(Ins and $FF) = opYield) and (JitGenSuspendFast(GF, T, Ins, Res) or
+      if JitGenSuspendFast(GF, T, Ins, Res) or
          JitGenSuspendHandlers(GF, T, Integer((Ins shr 8) and $FFFF), Res + 1, Integer(Ins shr 40),
-           VStack[GF^.Base + Integer((Ins shr 24) and $FFFF)])) then
+           VStack[GF^.Base + Integer((Ins shr 24) and $FFFF)]) then
       begin
         StackTop := SavedTop;
         Exit(0);
       end;
-      if TOp(Ins and $FF) = opYield then
-      begin
-        { suspended, its value in the consumer's register }
-        PushRoot(VStack[GF^.Base + Integer((Ins shr 24) and $FFFF)]);
-        J := GF^.RetIdx;
-        SaveSuspension(GF, T, @VStack[GF^.Base], Integer((Ins shr 8) and $FFFF), Res + 1, Integer(Ins shr 40));
-        GenYielded := False;
-        VStack[J] := RootAt(TempTop - 1);
-        PopRoots(1);
-        StackTop := SavedTop;
-        Exit(0);
-      end;
-      { completed: done, the consumer's loop ends (XGenInlineReturn leaves its iterator done) }
-      GF^.PC := Res + 1;
-      XGenInlineReturn(GF);
+      { suspended, its value in the consumer's register }
+      PushRoot(VStack[GF^.Base + Integer((Ins shr 24) and $FFFF)]);
+      J := GF^.RetIdx;
+      SaveSuspension(GF, T, @VStack[GF^.Base], Integer((Ins shr 8) and $FFFF), Res + 1, Integer(Ins shr 40));
+      GenYielded := False;
+      VStack[J] := RootAt(TempTop - 1);
+      PopRoots(1);
       StackTop := SavedTop;
-      Exit(1);
+      Exit(0);
     end;
     GF^.PC := Res;
   end
@@ -3316,7 +3317,25 @@ begin
     PushRoot(V);
     if not GetV(V, AtomDone, Gv) then begin PopRoots(1); VStack[Fr^.Base + B] := VUndefined; Exit(-1); end;
     Done := ToBool(Gv);
-    if Done then begin PopRoots(1); VStack[Fr^.Base + B] := VUndefined; Exit(1); end;
+    if Done then
+    begin
+      { done: a yield* (the consumer's instruction before its PC, which both consumers set) takes the result's
+        value (IteratorValue) as its own; a for-of reads nothing more }
+      GenStepRet := VUndefined;
+      if (Fr^.Tpl <> nil) and (Fr^.PC > 0) and (TOp(Fr^.Tpl^.Code[Fr^.PC - 1] and $FF) = opYieldStar) then
+      begin
+        if not GetV(RootAt(TempTop - 1), AtomValue, Gv) then
+        begin
+          PopRoots(1);
+          VStack[Fr^.Base + B] := VUndefined;
+          Exit(-1);
+        end;
+        GenStepRet := Gv;
+      end;
+      PopRoots(1);
+      VStack[Fr^.Base + B] := VUndefined;
+      Exit(1);
+    end;
     if not GetV(RootAt(TempTop - 1), AtomValue, Gv) then begin PopRoots(1); VStack[Fr^.Base + B] := VUndefined; Exit(-1); end;
     PopRoots(1);
     V := Gv;
@@ -3672,7 +3691,7 @@ var
   below Live is kept, and GenYielded is cleared as JitYieldStarSuspend clears it. False: nothing emitted (too many
   registers to copy unrolled) }
 function JitSuspendCode(T: PFuncTemplate; PC, Live, ResumeCode, VR, ResumePC: Integer; Star: Boolean): Boolean;
-var MR, LiveH, K, L1, L2, L3: Integer; Mask: QWord;
+var MR, LiveH, K, L1, L2, L3: Integer; Mask: QWord; UndefIn: Boolean;
 
   procedure Fail(CC: Integer);
   begin
@@ -3768,14 +3787,21 @@ begin
   Fail(ccE);
   { the suspension: nothing exits from here on }
   Mov32MR(jCX, PtrInt(@PValueArray(nil)^.Len), jDX);
-  { of the first Live registers, those read after the resumption (JitYieldLive): a slot not written keeps a value
-    of the array's, which no code reads; then the handlers' registers past them }
+  { of the first Live registers, those read after the resumption (JitYieldLive); the others undefined, so the
+    suspended generator keeps nothing alive that no code reads (an earlier suspension's value, as XGenInline's
+    clearing intends); then the handlers' registers past them }
   if Star then Mask := not QWord(0) else Mask := JitYieldLive(T, PC);
+  UndefIn := False;
   for K := 0 to LiveH - 1 do
     if (K >= Live) or (((Mask shr K) and 1) <> 0) then
     begin
       MovRM(jDX, jBX, K * 8);
       MovMR(jCX, PtrInt(@PValueArray(nil)^.Data) + K * 8, jDX);
+    end
+    else
+    begin
+      if not UndefIn then begin MovRI(jSI, VUndefined); UndefIn := True; end;
+      MovMR(jCX, PtrInt(@PValueArray(nil)^.Data) + K * 8, jSI);
     end;
   MovRI(jDX, MkInt(ResumeCode));
   MovMR(jCX, PtrInt(@PValueArray(nil)^.Data) + MR * 8, jDX);
@@ -5437,7 +5463,7 @@ begin
           AluRI(7, jDX, 7, False);
           LMap := JccFwd(ccNE);
           { a counted run's step is the generic one: the destructuring's instructions run and are charged one by one }
-          JB($64); JB($80); JB($3C); JB($25); JD(Cardinal(JitFsInstrCounted)); JB(0);   { cmp byte fs:[InstrCounted], 0 }
+          JitCmpInstrCounted;
           LMapC := JccFwd(ccNE);
           MovRM(jCX, jBX, (B + 1) * 8);
           MovRFs(jDX, JitFsMapIterNext);
@@ -5900,7 +5926,9 @@ var Slow: array[0..47] of Integer; NSlow, K, L1, L2, L3, LRet0, LRet1, LRet2, LR
       MovqXR(0, jCX);
       PatchHere(L2);
     end;
-    { this: a DataView (rcx) }
+    { this: given (a call with no receiver leaves its register unwritten), a DataView (rcx) }
+    JB($41); JB($F7); JB($C6); JD($10000);                           { test r14d, $10000: this given }
+    AddG(JccFwd(ccNE));
     MovRM(jCX, jR13, 8);
     GenIfNotCell(jCX, ckObject);
     CmpBMI(jCX, PtrInt(@PObj(nil)^.OKind), okDataView); AddG(JccFwd(ccNE));
@@ -6288,8 +6316,6 @@ begin
   LRet1 := JccFwd(ccE);
   MovRI(jAX, $FFFFFFFF);
   LRet2 := JmpFwd;
-  { a native callee: String.prototype.charCodeAt of a flat or sliced string's code unit at an int index inside it
-    here (rax the callee); anything else XJitCall's }
   { a generator function (rsi its template): XJitGenCall makes the generator (0 done), else XJitCall's }
   PatchHere(LGenFn);
   CmpBMI(jSI, PtrInt(@PFuncTemplate(nil)^.IsGenerator), 0); AddS(JccFwd(ccE));
@@ -6322,6 +6348,8 @@ begin
     JB(0);
     GS[NGS] := JccFwd(ccNE); Inc(NGS);
   end;
+  { under a frame bound XJitGenCall's (the interpreter's call can throw there: ADR 0276) }
+  JitCmpFrameBound; GS[NGS] := JccFwd(ccNE); Inc(NGS);
   { this: undefined for the flag (a strict callee takes it as it is) }
   JB($41); JB($F7); JB($C6); JD($10000);                           { test r14d, $10000 }
   L1 := JccFwd(ccE);
@@ -6473,6 +6501,8 @@ begin
   { rsi the native's code, for the natives computed here (each match may then use rsi) }
   MovRM(jSI, jAX, PtrInt(@PObj(nil)^.Native));
   LGen := -1;
+  { String.prototype.charCodeAt of a flat or sliced string's code unit at an int index inside it here (rax the
+    callee); anything else XJitCall's }
   if JitCharCodeAtFn <> nil then
   begin
     LGen := IfNotNative(JitCharCodeAtFn);
@@ -6735,8 +6765,9 @@ var LFound, LFound2, LLoop, K, KeyedAt, LNot1, LNot2: Integer;
   { the accessor in the entry's (r9) slot of r11: its getter, a compiled function the call stub calls inline (as
     JH_GetPropAcc's 2) or a native, eax 2 and rcx the getter; anything else 0 (JH_GetPropAcc's). A getter that only
     returns a property of its this (TrivGetIC) whose cache's first entry is an own data property of the receiver's
-    shape: that property read here instead of the call (eax 1) }
-  var LO, LV, LNat, LT1, LT2, LT3: Integer;
+    shape: that property read here instead of the call (eax 1), unless the run is counted or frame-bounded (the
+    interpreter charges the getter's instructions and pushes its frame) }
+  var LO, LV, LNat, LT1, LT2, LT3, LC1, LC2: Integer;
   begin
     Mov32RM(jCX, jR9, PtrInt(@PICEntry(nil)^.Slot));
     MovzxWRM(jR8, jR11, PtrInt(@PObj(nil)^.InlineCap));
@@ -6763,6 +6794,9 @@ var LFound, LFound2, LLoop, K, KeyedAt, LNot1, LNot2: Integer;
     MovRI(jAX, QWord(PtrUInt(@MultiRealmAny)));
     CmpBMI(jAX, 0, 0); AddF(JccFwd(ccNE));
     MovRM(jR8, jR8, PtrInt(@PObj(nil)^.Native));                   { its template }
+    JitCmpInstrCounted;
+    LC1 := JccFwd(ccNE);
+    JitCmpFrameBound; LC2 := JccFwd(ccNE);
     MovRM(jAX, jR8, PtrInt(@PFuncTemplate(nil)^.TrivGetIC));
     AluRR($85, jAX, jAX, True); LT1 := JccFwd(ccE);
     MovRM(jR10, jDI, PtrInt(@PObj(nil)^.Shape));
@@ -6771,7 +6805,7 @@ var LFound, LFound2, LLoop, K, KeyedAt, LNot1, LNot2: Integer;
     Cmp32RM(jR10, jAX, PtrInt(@PPropIC(nil)^.Poly0) + PtrInt(@PICEntry(nil)^.Kind)); LT3 := JccFwd(ccNE);
     LeaRM(jR9, jAX, PtrInt(@PPropIC(nil)^.Poly0));
     ReadSlot(jDI, False);
-    PatchHere(LT1); PatchHere(LT2); PatchHere(LT3);
+    PatchHere(LC1); PatchHere(LC2); PatchHere(LT1); PatchHere(LT2); PatchHere(LT3);
     CmpBMI(jR8, PtrInt(@PFuncTemplate(nil)^.JitState), 1); AddF(JccFwd(ccNE));
     TestBMI(jR8, PtrInt(@PFuncTemplate(nil)^.JitCallKind), 1); AddF(JccFwd(ccE));
     MovsxdRM(jAX, jR8, PtrInt(@PFuncTemplate(nil)^.EntryPC));
@@ -7229,6 +7263,10 @@ begin
   JitNewStub := P;
 end;
 
+const
+  { the most registers a resume entry copies (JitEmitResume), and so a template with direct steps has }
+  MAX_RESUME_REGS = 64;
+
 { the resume entry of generator template T's code (T^.JitResume), which JitGenStepStub calls for a generator of T
   with rdi Fr, esi A, rax the generator's object, [rsp + 8] a slot for the old StackTop and [rsp + 16] the
   generator (a slot for the frame): the generic path's resume with T's constants, its registers copied 16 bytes a
@@ -7238,7 +7276,6 @@ end;
   code returns as from its prologue: -5 for its own suspension (JitYieldFast), else JitGenStepAfter's Res. Its
   offset in the code, -1 when T's registers are too many for the copy to be worth unrolling }
 function JitEmitResume(T: PFuncTemplate): Integer;
-const MAX_RESUME_REGS = 64;
 var MR, K, L1, L2: Integer; Fail: array[0..15] of Integer; NFail: Integer;   { (at most 9 checks) }
   procedure AddF(L: Integer); begin Fail[NFail] := L; Inc(NFail); end;
   procedure Cmp32MZero(Base, Disp: Integer);                 { cmp dword [Base + Disp], 0 }
@@ -7253,7 +7290,7 @@ begin
   L1 := -1;
   if JitDYCount > 0 then
   begin
-    JB($64); JB($80); JB($3C); JB($25); JD(Cardinal(JitFsInstrCounted)); JB(0);   { cmp byte fs:[InstrCounted], 0 }
+    JitCmpInstrCounted;
     L1 := JccFwd(ccNE);
   end;
   for K := 0 to JitDYCount - 1 do
@@ -8193,16 +8230,22 @@ begin
   end;
 end;
 
-{ generator T's yields whose step has a direct copy (JitDirectStep), in JitDYield: a template whose suspensions
-  save no handlers and reopen no upvalues, whose registers JitEmitResume copies }
+{ whether generator T's yields can have direct steps: GOCCIA_JITDIRECT not 0, a template whose suspensions save no
+  handlers and reopen no upvalues, whose registers JitEmitResume copies }
+function JitDirectEligible(T: PFuncTemplate): Boolean;
+begin
+  if JitDirectEnv < 0 then
+    if GetEnvironmentVariable('GOCCIA_JITDIRECT') = '0' then JitDirectEnv := 0 else JitDirectEnv := 1;
+  Result := (JitDirectEnv <> 0) and T^.IsGenerator and not T^.IsAsync and T^.NoHandlers and T^.NoCaptures and
+    (T^.MaxRegs > 0) and (T^.MaxRegs <= MAX_RESUME_REGS);
+end;
+
+{ generator T's yields whose step has a direct copy (JitDirectStep), in JitDYield (JitDirectEligible's templates) }
 procedure JitDirectYields(T: PFuncTemplate);
 var Y: Integer; InSet: array of Boolean;
 begin
   JitDYCount := 0;
-  if JitDirectEnv < 0 then
-    if GetEnvironmentVariable('GOCCIA_JITDIRECT') = '0' then JitDirectEnv := 0 else JitDirectEnv := 1;
-  if (JitDirectEnv = 0) or not T^.IsGenerator or T^.IsAsync or not T^.NoHandlers or not T^.NoCaptures or
-     (T^.MaxRegs <= 0) or (T^.MaxRegs > 64) then Exit;
+  if not JitDirectEligible(T) then Exit;
   SetLength(InSet, T^.CodeLen);
   for Y := 0 to T^.CodeLen - 1 do
     if (InsOp(T^.Code[Y]) = opYield) and JitDirectStep(T, Y, InSet) then
@@ -8559,7 +8602,8 @@ function JitIterCtr(G: PFuncTemplate; Y: Integer): PInteger;
 var P, K: Integer; InSet: array of Boolean;
 begin
   Result := nil;
-  if (G^.JitTable = nil) or (Y < 0) or (Y >= G^.CodeLen) or (InsOp(G^.Code[Y]) <> opYield) then Exit;
+  if (G^.JitTable = nil) or (Y < 0) or (Y >= G^.CodeLen) or (InsOp(G^.Code[Y]) <> opYield) or
+     not JitDirectEligible(G) then Exit;
   SetLength(InSet, G^.CodeLen);
   K := 0;
   for P := 0 to Y - 1 do
@@ -8602,11 +8646,8 @@ begin
   JitIGFixN := 0;
   JitIGAftN := 0;
   if OnceAt <> nil then OnceAt^ := -1;
-  if JitDirectEnv < 0 then
-    if GetEnvironmentVariable('GOCCIA_JITDIRECT') = '0' then JitDirectEnv := 0 else JitDirectEnv := 1;
   MR := G^.MaxRegs;
-  if (JitDirectEnv = 0) or not G^.IsGenerator or G^.IsAsync or not G^.NoHandlers or not G^.NoCaptures or
-     (MR <= 0) or (MR > 64) or (G^.Jit = nil) or (G^.JitResume = nil) or (G^.JitTable = nil) or (Y < 0) or
+  if not JitDirectEligible(G) or (G^.Jit = nil) or (G^.JitResume = nil) or (G^.JitTable = nil) or (Y < 0) or
      (Y >= G^.CodeLen) or (InsOp(G^.Code[Y]) <> opYield) then Exit;
   SetLength(InSet, G^.CodeLen);
   Ctr := JitIterCtr(G, Y);
@@ -8925,7 +8966,8 @@ begin
   { an armed limit: nothing compiled (the template stays untried for a later run) }
   if JitBlocked then Exit;
   T^.JitState := 2;
-  { a generator's body runs compiled between its suspensions (its yields and returns are the interpreter's) }
+  { a generator's body runs compiled, and so do its yields and returns where the code can make them
+    (JitSuspendCode, JitGenStepAfter); an async body is the interpreter's }
   if (T^.Lazy <> nil) or (T^.CodeLen = 0) or T^.IsAsync then Exit;
   if JitCallStub = nil then JitBuildCallStub;
   if JitICGetHitCode = nil then JitBuildICGetHit;
@@ -8962,7 +9004,7 @@ begin
   begin
     if not JitBatchOp(InsOp(T^.Code[PC])) then JitLeader[PC + 1] := True;
     if InsOp(T^.Code[PC]) in [opJmp, opJT, opJF, opJNullish, opJNotNullish, opJUndef, opJNotUndef, opJNLt, opJNLe,
-       opJNGt, opJNGe, opJSEq, opJNSEq, opIterNext, opTry] then
+       opJNGt, opJNGe, opJSEq, opJNSEq, opJNotArrIdx, opIterNext, opTry] then
     begin
       Target := PC + 1 + Integer(SarInt64(Int64(T^.Code[PC]), 40));
       if (Target >= 0) and (Target < T^.CodeLen) then JitLeader[Target] := True;
@@ -9347,11 +9389,11 @@ begin
   JitFsMapIterProto := PtrInt(PtrUInt(@MapIterProto) - JitFsBase);
   JitFsMapIterFn := PtrInt(PtrUInt(@MapIterFnPublic) - JitFsBase);
   JitFsMSIShape0 := PtrInt(PtrUInt(@MSIShape[0]) - JitFsBase);
-  JitFsMSIShape1 := PtrInt(PtrUInt(@MSIShape[1]) - JitFsBase);
+  JitFsMSIShape1 := JitFsMSIShape0 + SizeOf(MSIShape[0]);   { (element 1: element 0's address and a constant, not @MSIShape[1]) }
   JitFsMSIVer0 := PtrInt(PtrUInt(@MSIVer[0]) - JitFsBase);
-  JitFsMSIVer1 := PtrInt(PtrUInt(@MSIVer[1]) - JitFsBase);
+  JitFsMSIVer1 := JitFsMSIVer0 + SizeOf(MSIVer[0]);   { (element 1: element 0's address and a constant, not @MSIVer[1]) }
   JitFsMSISlot0 := PtrInt(PtrUInt(@MSISlot[0]) - JitFsBase);
-  JitFsMSISlot1 := PtrInt(PtrUInt(@MSISlot[1]) - JitFsBase);
+  JitFsMSISlot1 := JitFsMSISlot0 + SizeOf(MSISlot[0]);   { (element 1: element 0's address and a constant, not @MSISlot[1]) }
   JitFsMapIterShape := PtrInt(PtrUInt(@MapSetIterShapes[0]) - JitFsBase);
   JitFsCoverageOn := PtrInt(PtrUInt(@CoverageOn) - JitFsBase);
   JitFsProfileOn := PtrInt(PtrUInt(@ProfileOn) - JitFsBase);
@@ -9376,7 +9418,8 @@ begin
      (Abs(JitFsMapIterFn) > $7FFFFFF0) or (Abs(JitFsMSIShape0) > $7FFFFFF0) or (Abs(JitFsMSIShape1) > $7FFFFFF0) or
      (Abs(JitFsMSIVer0) > $7FFFFFF0) or (Abs(JitFsMSIVer1) > $7FFFFFF0) or (Abs(JitFsMSISlot0) > $7FFFFFF0) or
      (Abs(JitFsMSISlot1) > $7FFFFFF0) or (Abs(JitFsMapIterShape) > $7FFFFFF0) or
-     (Abs(JitFsInstrLeft) > $7FFFFFF0) or (Abs(JitFsFrameLimit) > $7FFFFFF0) or (Abs(JitFsFrameLimitBase) > $7FFFFFF0) then
+     (Abs(JitFsInstrLeft) > $7FFFFFF0) or (Abs(JitFsFrameLimit) > $7FFFFFF0) or (Abs(JitFsFrameLimitBase) > $7FFFFFF0) or
+     (Abs(JitFsGenYielded) > $7FFFFFF0) or (Abs(JitFsGenStepRet) > $7FFFFFF0) then
     JitEnabled := 0;
   if JitEnabled < 0 then
     if GetEnvironmentVariable('GOCCIA_JIT') = '0' then JitEnabled := 0 else JitEnabled := 1;   { on unless GOCCIA_JIT=0 }
@@ -9410,5 +9453,6 @@ end;
 
 procedure JitNoteDblStore(IC: PPropIC);
 begin
+  IC^.DblNoted := 1;
 end;
 {$ENDIF}

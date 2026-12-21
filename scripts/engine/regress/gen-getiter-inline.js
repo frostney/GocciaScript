@@ -90,4 +90,5 @@ for (const v of [1, undefined, {}]) {
   check("not iterable " + String(v), t, "TypeError");
 }
 
-console.log(bad === 0 ? "ok " + total : "bad " + bad);
+console.log("total " + total);
+console.log(bad === 0 ? "ok" : "bad " + bad);

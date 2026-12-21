@@ -379,15 +379,15 @@ function IsReservedWord(const N: UnicodeString): Boolean; forward;
 function StrictTypeCode(const Annotation: string; Init: TGocciaExpression): Integer; forward;
 
 procedure TPrivScan.VisitChild(const ANode: TGocciaASTNode);
-var CN: string;
 begin
   if (ANode = nil) or Found then Exit;
-  CN := ANode.ClassName;
+  CountStep;
   if (ANode is TGocciaFunctionExpression) or (ANode is TGocciaArrowFunctionExpression) or
      (ANode is TGocciaObjectMethodDefinition) or (ANode is TGocciaClassExpression) or
      (ANode is TGocciaGetterExpression) or (ANode is TGocciaSetterExpression) or
      (ANode is TGocciaFunctionDeclaration) or (ANode is TGocciaClassDeclaration) or (ANode is TGocciaWithStatement) or
-     (Pos('Function', CN) > 0) or (Pos('Class', CN) > 0) or (Pos('Method', CN) > 0) or (Pos('With', CN) > 0) or
+     (ANode is TGocciaClassMethod) or (ANode is TGocciaLazyFunctionBody) or
+     (ANode is TGocciaExportFunctionDeclaration) or (ANode is TGocciaExportClassDeclaration) or
      ((ANode is TGocciaIdentifierExpression) and ((TGocciaIdentifierExpression(ANode).Name = 'eval') or
       (TGocciaIdentifierExpression(ANode).Name = 'arguments'))) then
   begin

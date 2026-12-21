@@ -4,7 +4,7 @@ program MapSetIterFirstCollectionTest;
   the engine's first collection. The intrinsic next of the iterator prototype is still young then: the collection
   moves it, and the record must hold where it went (what the rooted MapIterNextFn / SetIterNextFn hold), not the
   address it had before the allocation, which then holds only a forwarding cell. A script cannot choose which
-  allocation collects first, so each case starts a fresh engine (an 8 MB nursery, no collection yet), makes the
+  allocation collects first, so each case starts a fresh engine (the default nursery, no collection yet), makes the
   collection from a script, and steps GCStress on around GetIteratorRec alone. }
 
 {$mode delphiunicode}{$H+}

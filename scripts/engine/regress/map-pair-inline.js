@@ -89,4 +89,5 @@ for (let round = 0; round < 300; round++) {
   check("own iterator", pairs(own), "own=0;");
 }
 
-console.log(bad === 0 ? "ok " + rounds : "bad " + bad);
+console.log("rounds " + rounds);
+console.log(bad === 0 ? "ok" : "bad " + bad);

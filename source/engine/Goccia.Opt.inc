@@ -442,12 +442,12 @@ begin Result := (-2 - Reg) shr 12; end;
 function OVRegSlot(Reg: Integer): Integer; inline;
 begin Result := ((-2 - Reg) and $FFF) - 1; end;
 
-{ whether node N's Y is a node too (a store's Y may instead be a VStack register, -1 - its index; a DataView
-  setFloat64's is the value stored) }
 { the arguments of OptMathFns entry R inlined: Math.max and Math.min (5, 6) of two, the others of one }
 function OMathArgc(R: Integer): Integer; inline;
 begin if R >= 5 then Result := 2 else Result := 1; end;
 
+{ whether node N's Y is a node too (a store's Y may instead be a VStack register, -1 - its index; a DataView
+  setFloat64's is the value stored) }
 function OHasNodeY(N: Integer): Boolean;
 begin
   Result := (ON[N].Op in [onAddI, onSubI, onMulI, onModI, onAndI, onOrI, onXorI, onShlI, onShrI, onUShrI, onAddD,
@@ -485,7 +485,6 @@ function OB_(I: QWord): Integer; inline; begin Result := (I shr 24) and $FFFF; e
 function OC(I: QWord): Integer; inline; begin Result := Integer(SarInt64(Int64(I), 40)); end;
 function OCU(I: QWord): Integer; inline; begin Result := Integer(I shr 40); end;
 
-{ the instructions the tier can take at all (whether it takes one also depends on its operands' kinds) }
 { IC's entry E (0 Poly0, 1-3 More) }
 function OICEntry(IC: PPropIC; E: Integer): PICEntry; inline;
 begin
@@ -582,6 +581,7 @@ begin
     end;
 end;
 
+{ the instructions the tier can take at all (whether it takes one also depends on its operands' kinds) }
 function OStaticOk(Op: TOp): Boolean;
 begin
   case Op of
@@ -1851,10 +1851,12 @@ begin
   V := OMap[R];
   { a register with R's value number already held as a number (a reused get's copy and the get it copies): that
     (neither captured: only an embedded call writes one today, renewing every number, but an inlined upvalue store
-    would write it without a new one) }
+    would write it without a new one). Held as K, or as an int when K is a double: a double asked for as an int
+    would take ToInt32 below with no guard, where unboxing R checks the speculation }
   if (V < 0) and (Length(OValId) = ORegs) then
     for R2 := 0 to ORegs - 1 do
-      if (R2 <> R) and (OValId[R2] = OValId[R]) and (OMap[R2] >= 0) and (ON[OMap[R2]].Kind in [vkInt, vkDbl]) and
+      if (R2 <> R) and (OValId[R2] = OValId[R]) and (OMap[R2] >= 0) and
+         ((ON[OMap[R2]].Kind = K) or ((ON[OMap[R2]].Kind = vkInt) and (K = vkDbl))) and (K in [vkInt, vkDbl]) and
          not OCaptured[R] and not OCaptured[R2] then
       begin
         V := OMap[R2];
@@ -3086,7 +3088,6 @@ begin
   Result := not Body[0];
 end;
 
-{ OLoopOnce: the quiet loops and their gets' bits (the outermost such loop takes a get) }
 { whether instruction PC (of a loop OLoopOnceSet keeps) stores nothing a read of a callee could see: no property,
   element, upvalue, global or captured register, and no code of its own (an embed) }
 function OStoresNothing(PC: Integer): Boolean;
@@ -3142,6 +3143,7 @@ begin
   else Result := (OVRole[PC] = 5) and (OOpOf(OIns(PC)) = opCall) and ((OOnceClr[PC] < 0) or (OOnceClr[PC] = K));
 end;
 
+{ OLoopOnce: the quiet loops and their gets' bits (the outermost such loop takes a get) }
 procedure OLoopOnceSet;
 var Body: array of Boolean; H, Q, K, P, PC, W, A, S, Bits, Q2, PC2, D: Integer; Ok, Quiet, Entry, Inv: Boolean; Op: TOp;
   I: QWord;
@@ -3302,6 +3304,8 @@ begin
             if Op in [opGetProp, opGetMethod] then
             begin
               if (OOnceOf[W] < 0) or (OOnceOf[W] shr 6 <> OLoopOnceCount) then Continue;
+              { a folded getter's or byteLength's bit says its holders were checked, not that it read the closure }
+              if (OPropAcc[W] <> nil) or (OPropNat[W] <> 0) then Continue;
             end
             else if Op in [opGetUpv, opGetGlobal] then
             begin
@@ -5492,8 +5496,6 @@ begin
   OJccGuardFb(ccA, N, ofbProp);
 end;
 
-{ get-IC entry E's holder for the receiver in rax (of E's shape) into rax: from E's shape (a constant) along its
-  prototypes, each checked to have E's holder shape }
 { get node N's once bit (OLoopOnce): its byte's offset from rsp and its mask in it, False when it has none }
 function OOnceBitAt(PC: Integer; out Disp: Integer; out Mask: Byte): Boolean;
 var B: Integer;
@@ -5591,6 +5593,8 @@ begin
   Result := (OSites[S].Guard = G) and (OVTpl[G - 1] = OSites[S].Tc) and (OA(OIns(G - 1)) = OA(OIns(G)));
 end;
 
+{ get-IC entry E's holder for the receiver in rax (of E's shape) into rax: from E's shape (a constant) along its
+  prototypes, each checked to have E's holder shape }
 procedure OPropHolder(N: Integer; E: PICEntry; Fb: Integer = ofbProp);
 var D: Integer;
 begin
@@ -7367,6 +7371,10 @@ begin
       else Inc(L);
   if ND = 0 then Exit;
   Rec := AllocMem(L * SizeOf(Int64));
+  { owned by the template being compiled, as OInlDesc's descriptors are }
+  K := Length(OInfo^.Descs);
+  SetLength(OInfo^.Descs, K + 1);
+  OInfo^.Descs[K] := Rec;
   Rec[0] := ND;
   P := 1; NV := 0; NFAt := -1;
   for K := FS to FS + FSN - 1 do
@@ -7375,7 +7383,7 @@ begin
     D := OVRegDesc(OFS[K].Reg);
     if OVRegSlot(OFS[K].Reg) < 0 then
     begin
-      Rec[P] := Int64(PtrUInt(OVDesc[D].Shape));
+      Rec[P] := Int64(JitPin(OVDesc[D].Shape));
       Rec[P + 1] := OVDesc[D].Cap;
       Rec[P + 2] := Length(OVDesc[D].Regs);
       Inc(P, 3);
@@ -9643,7 +9651,12 @@ begin ODblKeyAdd(Sh, -1); end;
 procedure JitNoteDblStore(IC: PPropIC);
 var Sh: PShape;
 begin
-  if GetCurrentThreadId <> JitMainThread then Exit;
+  { (a thread that compiles nothing: noted at once, so its stores do not call this again) }
+  if GetCurrentThreadId <> JitMainThread then
+  begin
+    IC^.DblNoted := 1;
+    Exit;
+  end;
   Sh := IC^.NewShape;
   if Sh = nil then Sh := IC^.Shape;
   if (Sh = nil) or Sh^.IsDict or (IC^.Slot < 0) or (IC^.Slot >= Sh^.Count) then Exit;
@@ -9754,9 +9767,6 @@ begin
   end;
 end;
 
-{ GOCCIA_OPTLOG: which of the region's allocations (onNewObj) could stay virtual: every register holding the
-  object (it and its copies) read only by known-shape property gets and sets of number values, overwritten, or live
-  at an exit, in blocks reached from the allocation by single-predecessor edges (a probe; nothing changes) }
 { allocation sinking: the objects the region allocates (onNewObj) that only the region's own accesses of their
   fields reach until they die are not allocated. They are tracked through the registers that hold them (copies
   between registers), and through joins and loops where every way in holds such an object of one shape in the

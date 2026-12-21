@@ -205,4 +205,4 @@ for (let round = 0; round < 2000; round++) {
   if (round % 100 === 0) check("deep", deep(220), 50000 + 170);
   check("tryLoop", tryLoop(30), 26 + 12 + 40 + 68 + 96);
 }
-console.log(bad === 0 ? "ok 2000" : "FAILED " + bad);
+console.log(bad === 0 ? "ok" : "FAILED " + bad);

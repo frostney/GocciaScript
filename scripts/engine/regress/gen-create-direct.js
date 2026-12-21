@@ -131,5 +131,6 @@ check("finals", finals, 6000);
 check("strict finals", sfinals, 6000);
 Promise.all(pending).then(() => {
   check("async generators", asyncSeen, 6000);
-  console.log(bad === 0 ? "ok " + nchecks : "FAILED " + bad);
+  console.log("checks " + nchecks);
+  console.log(bad === 0 ? "ok" : "FAILED " + bad);
 });
