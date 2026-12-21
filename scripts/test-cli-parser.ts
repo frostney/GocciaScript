@@ -2759,15 +2759,18 @@ console.log("Malformed type annotations...");
       }
       // Deeply nested method return-type predicates (including abstract
       // constructor types and `as`-named predicate types) must validate in
-      // linear time. The bound is on the report's own `compile_ns`, which
-      // covers lexing and parsing, and not on wall-clock time, which also
-      // counts process start-up and the report write: a busy CI runner once
-      // took more than 3 s over a run whose parse had already finished
-      // (#3106). On x86_64 Linux each shape parses in under 0.1 s; with
-      // `IsReturnTypeStart` scanning back to the matching '(' again, the
-      // quadratic parse fixed in #2774, each takes 23 s or more. The
-      // wall-clock timeout only guards against a hang, and is long enough for
-      // such a quadratic parse to finish and report its compile time.
+      // linear time. The bound is on the report's own `compile_ns`, the time
+      // spent lexing, parsing and compiling, and not on the whole process's
+      // wall-clock time, which also counts start-up and the report write: a
+      // busy CI runner once took more than 3 s over a run whose parse had
+      // already finished (#3106). The compile profiler has no counter for the
+      // return-type scan, so no count can stand in for the time here, as
+      // verifyArrowProbeBound's does in test-cli-profiling.ts. On x86_64
+      // Linux each shape compiles in under 0.1 s; with `IsReturnTypeStart`
+      // scanning back to the matching '(' again, the quadratic parse fixed in
+      // #2774, each takes 23 s or more. The wall-clock timeout only guards
+      // against a hang, and on that machine it is long enough for such a
+      // quadratic parse to finish and report its compile time.
       const NESTED_PREDICATE_COMPILE_LIMIT_MS = 2_000;
       const NESTED_PREDICATE_HANG_TIMEOUT_MS = 60_000;
       const nestedDepth = 16_000;
@@ -6142,16 +6145,32 @@ console.log("A generic function type as the first type argument...");
     // and decides each '<<' there once. Heads nested through their parameter
     // lists, each inside the parameters of the one before, put one '<<' in
     // every parameter group of the others: a read that scanned the group again
-    // for each of them took 10 s at this depth, and its time grew with the
-    // square of the size, so the timeout is what such a regression fails.
+    // for each of them grows with the square of the size. The parse runs in
+    // the script, so the bound is on the report's own `exec_ns`, not on the
+    // process's wall-clock time, which also counts start-up and the report
+    // write (#3106). On x86_64 Linux the run takes under 0.1 s; with
+    // ParametersEnd in Goccia.Parser.TypeRanges.pas scanning every group
+    // again, it takes about 3 s. The timeout only guards against a hang.
     const astPath = join(tmp, "nested-parameter-lists.js");
     const parameterNest = `type F = ${"A<<T>(x: ".repeat(16000)}T${") => T>".repeat(16000)};\n`;
     writeFileSync(astPath,
       `import { parse } from "goccia:ast";\n` +
       `const tree = parse(${JSON.stringify(parameterNest)}, { fileName: "t.ts", expressions: true });\n` +
       `console.log("parsed", tree.root.children.length);\n`);
-    expectOutput("16,000 heads nested through their parameter lists, read by goccia:ast", "",
-      ["--experimental-ast", astPath], "parsed 1\n", 5000);
+    {
+      const label = "16,000 heads nested through their parameter lists, read by goccia:ast";
+      const AST_PARSE_LIMIT_MS = 1_000;
+      const res = runLoaderJson("", ["--experimental-ast", astPath], { timeout: 60_000 });
+      if (res.exitCode !== 0 || res.json.ok !== true)
+        throw new Error(`${label}: should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error)}`);
+      if (normalizeLineEndings(res.json.output) !== "parsed 1\n")
+        throw new Error(`${label}: expected "parsed 1", got ${JSON.stringify(res.json.output)}`);
+      const execMs = Number(res.json.timing?.exec_ns) / 1e6;
+      if (!Number.isFinite(execMs))
+        throw new Error(`${label}: the report has no timing.exec_ns, got ${JSON.stringify(res.json.timing)}`);
+      if (execMs > AST_PARSE_LIMIT_MS)
+        throw new Error(`${label} must take time linear in its size: the run took ${execMs.toFixed(0)} ms, over the ${AST_PARSE_LIMIT_MS} ms bound`);
+    }
 
     // A function's signature skipped under --warning-unsupported-features
     // reads the same lists; the signatures that hold a head are in
