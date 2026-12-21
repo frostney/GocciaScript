@@ -813,8 +813,6 @@ type
     function StartsTypeAliasStatement: Boolean;
     function StartsInterfaceStatement: Boolean;
     function IsAmbientDeclarationStart: Boolean;
-    procedure RaiseAmbientDeclarationNameExpected(const AToken: TGocciaToken;
-      const AMessage, ASuggestion: string);
     procedure RequireAmbientDeclarationName(const ANameIndex: Integer;
       const AMessage, ASuggestion: string);
     procedure SkipAmbientClassExtendsExpression;
@@ -18781,19 +18779,6 @@ begin
     gttClass, gttEnum]) or IsKeyword(KEYWORD_GLOBAL);
 end;
 
-// The SyntaxError of an ambient `enum`, `class` or `function` with no name, at
-// AToken: the token where the name belongs.
-procedure TGocciaParser.RaiseAmbientDeclarationNameExpected(
-  const AToken: TGocciaToken; const AMessage, ASuggestion: string);
-var
-  Error: TGocciaSyntaxError;
-begin
-  Error := TGocciaSyntaxError.Create(AMessage, AToken.StartLine,
-    AToken.Column, FFileName, FSourceLines);
-  Error.Suggestion := ASuggestion;
-  raise Error;
-end;
-
 // An ambient `enum`, `class` or `function` declares a name: the token at
 // ANameIndex, a word TypeScript takes as an identifier there. The keyword is
 // a reserved word (ES2026 §12.7.2), which ends no statement, so the name may
@@ -18816,7 +18801,8 @@ begin
   EnsureToken(ANameIndex, glgInputElementDiv);
   NameToken := FTokens[ANameIndex];
   if not (NameToken.TokenType in DECLARED_NAME_TOKENS) then
-    RaiseAmbientDeclarationNameExpected(NameToken, AMessage, ASuggestion);
+    raise TGocciaSyntaxError.Create(AMessage, NameToken.StartLine,
+      NameToken.Column, FFileName, FSourceLines, ASuggestion);
   // `debugger`, and a reserved word written with an escape, reach here as
   // identifiers and name nothing either.
   ValidateReservedIdentifierName(NameToken, False);
@@ -18985,7 +18971,8 @@ begin
         EnsureToken(FCurrent + 1, glgInputElementRegExp);
         if (FCurrent + 1 < FTokens.Count) and
            IsIdentifierNameToken(FTokens[FCurrent + 1].TokenType) then
-          RaiseAmbientDeclarationNameExpected(Peek, 'Expected class name',
+          raise TGocciaSyntaxError.Create('Expected class name',
+            Peek.StartLine, Peek.Column, FFileName, FSourceLines,
             SSuggestProvideClassName);
       end;
     end;
