@@ -4193,29 +4193,6 @@ console.log("declare enum, class and function before their name...");
     },
   ];
 
-  // Still skipped: what the language tests do not reach. A name written with
-  // an escape, `implements` as a name, a generator's name on a later line, and
-  // `const`, `let` and `var` with nothing declared.
-  const skipped = [
-    { desc: "a declared generator with its name on the next line", source: `declare function*\ng(): Generator<number>;\n${after}` },
-    // A word that names a declaration names one written with an escape too.
-    { desc: "a declared enum named let with an escape", source: `declare enum l\\u0065t { A }\n${after}` },
-    { desc: "a declared class named static with an escape", source: `declare class st\\u0061tic {}\n${after}` },
-    { desc: "a declared function named as with an escape", source: `declare function \\u0061s(): void;\n${after}` },
-    { desc: "a declared enum with an escape in its name", source: `declare enum \\u0045 { A }\n${after}` },
-    // `implements` names a class where no word follows it.
-    { desc: "a declared class named implements", source: `declare class implements {}\n${after}` },
-    { desc: "a declared class named implements with a member", source: `declare class implements { m(): void }\n${after}` },
-    { desc: "a declared class named implements with type parameters", source: `declare class implements<T> { m(): T }\n${after}` },
-    { desc: "a declared class named implements that implements", source: `declare class implements<T> implements I {}\n${after}` },
-    { desc: "a declared class named implements before its body on the next line", source: `declare class implements\n{}\n${after}` },
-    { desc: "a declared enum named implements", source: `declare enum implements { A }\n${after}` },
-    { desc: "a declared function named implements", source: `declare function implements(): void;\n${after}` },
-    { desc: "declare const with nothing declared", source: `declare const;\n${after}` },
-    { desc: "declare let with nothing declared", source: `declare let;\n${after}` },
-    { desc: "declare var with nothing declared", source: `declare var;\n${after}` },
-  ];
-
   const tmp = mkdtemp("goccia-declare-enum-class-function-");
   try {
     for (const flags of [[], ["--compat-asi"]]) {
@@ -4223,16 +4200,6 @@ console.log("declare enum, class and function before their name...");
         for (const { where, stdin, args } of sourceInputs(tmp, source))
           assertSyntaxError(stdin, `${desc} (${where}, ${flags.join(" ") || "no flags"})`,
             [...flags, ...args], { messageIncludes: message, line, column });
-
-      for (const { desc, source } of skipped)
-        for (const { where, stdin, args } of sourceInputs(tmp, source)) {
-          const label = `${desc} (${where}, ${flags.join(" ") || "no flags"})`;
-          const res = runLoaderJson(stdin, [...flags, ...args]);
-          if (res.exitCode !== 0 || res.json.ok !== true)
-            throw new Error(`${label}: should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error)}`);
-          if (normalizeLineEndings(res.json.output) !== "after\n")
-            throw new Error(`${label}: expected "after", got ${JSON.stringify(res.json.output)}`);
-        }
 
       // A `/` is no word, so `implements` before it is the class's name, and what
       // follows the name is read as before: the lexer refuses a regular expression

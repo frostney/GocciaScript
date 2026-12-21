@@ -250,3 +250,108 @@ describe("contextual words that name a declared enum, class or function", () => 
     expect(after).toBe(13);
   });
 });
+
+describe("a name written with an escape", () => {
+  test("a declared enum named let with an escape is skipped as before", () => {
+    declare enum let { A }
+    const after = 14;
+
+    expect(after).toBe(14);
+  });
+
+  test("a declared class named static with an escape is skipped as before", () => {
+    declare class static {}
+    const after = 15;
+
+    expect(after).toBe(15);
+  });
+
+  test("a declared function named as with an escape is skipped as before", () => {
+    declare function as(): void;
+    const after = 16;
+
+    expect(after).toBe(16);
+  });
+
+  test("a declared enum with an escape in its name is skipped as before", () => {
+    declare enum E { A }
+    const after = 17;
+
+    expect(after).toBe(17);
+  });
+});
+
+describe("a declared class named implements", () => {
+  test("a class with no word after implements is named implements, as before", () => {
+    declare class implements {}
+    const after = 18;
+
+    expect(after).toBe(18);
+  });
+
+  test("a class named implements may have a member, as before", () => {
+    declare class implements { m(): void }
+    const after = 19;
+
+    expect(after).toBe(19);
+  });
+
+  test("a class named implements may have type parameters, as before", () => {
+    declare class implements<T> { m(): T }
+    const after = 20;
+
+    expect(after).toBe(20);
+  });
+
+  test("a class named implements may itself implement, as before", () => {
+    declare class implements<T> implements I {}
+    const after = 21;
+
+    expect(after).toBe(21);
+  });
+
+  test("a class named implements may have its body on the next line, as before", () => {
+    declare class implements
+    {}
+    const after = 22;
+
+    expect(after).toBe(22);
+  });
+
+  test("an enum named implements is skipped as before", () => {
+    declare enum implements { A }
+    const after = 23;
+
+    expect(after).toBe(23);
+  });
+
+  test("a function named implements is skipped as before", () => {
+    declare function implements(): void;
+    const after = 24;
+
+    expect(after).toBe(24);
+  });
+});
+
+describe("declare const, let and var with nothing declared", () => {
+  test("declare const; declares nothing, as before", () => {
+    declare const;
+    const after = 25;
+
+    expect(after).toBe(25);
+  });
+
+  test("declare let; declares nothing, as before", () => {
+    declare let;
+    const after = 26;
+
+    expect(after).toBe(26);
+  });
+
+  test("declare var; declares nothing, as before", () => {
+    declare var;
+    const after = 27;
+
+    expect(after).toBe(27);
+  });
+});

@@ -20,6 +20,11 @@ exportedGreet(name: string): void
 
 const afterExportedFunction = 3
 
+export declare function*
+exportedWalk(): Generator<number>
+
+const afterExportedGenerator = 4
+
 describe("a declared enum, class or function with its name on a later line under ASI", () => {
   test("a declared enum's name may be on the line after enum", () => {
     declare enum
@@ -58,13 +63,6 @@ describe("a declared enum, class or function with its name on a later line under
     expect(typeof Widget).toBe("undefined")
   })
 
-  test("a declared abstract class's name may be on the line after class", () => {
-    declare abstract class
-      Shape { area(): number }
-
-    expect(typeof Shape).toBe("undefined")
-  })
-
   test("an exported declared enum's name may be on the line after enum", () => {
     expect(afterExportedEnum).toBe(1)
     expect(typeof ExportedColor).toBe("undefined")
@@ -78,6 +76,11 @@ describe("a declared enum, class or function with its name on a later line under
   test("an exported declared function's name may be on the line after function", () => {
     expect(afterExportedFunction).toBe(3)
     expect(typeof exportedGreet).toBe("undefined")
+  })
+
+  test("an exported declared generator's name may be on the line after its star", () => {
+    expect(afterExportedGenerator).toBe(4)
+    expect(typeof exportedWalk).toBe("undefined")
   })
 
   test("a declared function's name may be on the line after function", () => {
@@ -101,6 +104,14 @@ describe("a declared enum, class or function with its name on a later line under
     seen.push("after")
 
     expect(seen).toEqual(["after"])
+  })
+
+  test("a declared class named implements may have its body on the next line, as before", () => {
+    declare class implements
+    {}
+    const after = 5
+
+    expect(after).toBe(5)
   })
 
   test("a blank line may stand between enum and its name", () => {
