@@ -147,4 +147,29 @@ describe("ast.parse type-level declarations under ASI", () => {
       'StringLiteral("./a.ts")',
     ]);
   });
+
+  test("an interface goes on across line breaks from its name to the end of its body", () => {
+    const declaration = "interface Shape\n  extends Base\n{\n  area(): number\n}";
+    const source = declaration + "\nconst value = 1\n";
+    const nodes = parse(source).root.children;
+
+    expect(nodes.map((node) => [node.kind, node.typeOnly, source.slice(node.start, node.end)])).toEqual([
+      ["InterfaceDeclaration", true, declaration],
+      ["VariableDeclaration", undefined, "const value = 1"],
+    ]);
+  });
+
+  // An interface that never reaches its body used to be a declaration over the
+  // lines after it, up to the next block, which was taken for the body.
+  const withoutBody = (head) => () => parse(head + "\nconst value = 1\n{ run() }\n");
+
+  test("an interface with no body after its name is a SyntaxError", () => {
+    expect(withoutBody("interface Shape")).toThrow(SyntaxError);
+    expect(withoutBody("interface Shape")).toThrow('Expected "{" before interface body (2:1)');
+  });
+
+  test("an interface with no body after its extends list is a SyntaxError", () => {
+    expect(withoutBody("interface Shape extends Base")).toThrow(SyntaxError);
+    expect(withoutBody("interface Shape extends Base")).toThrow('Expected "," or "{" after extended interface (2:1)');
+  });
 });

@@ -12,6 +12,26 @@ import { assertSyntaxError, containsLine, normalizeLineEndings, runLoaderJson, r
 import { clean, mkdtemp } from "./test-cli/tmpdir";
 import { $, spawnSync } from "./test-cli/spawn";
 
+// How a failure names the flags a source ran with.
+const mode = (flags: string[]) => flags.join(" ") || "no flags";
+
+/**
+ * Asserts that `source` is the SyntaxError `expected` under `flags`, on
+ * standard input and, when `dir` is given, also as the files `case.js` and
+ * `case.ts` that {@link sourceInputs} writes into it.
+ */
+const refused = (
+  desc: string,
+  source: string,
+  flags: string[],
+  expected: { message: string; line: number; column: number },
+  dir?: string,
+) => {
+  const inputs = dir == null ? [{ where: "stdin", stdin: source, args: [] as string[] }] : sourceInputs(dir, source);
+  for (const { where, stdin, args } of inputs)
+    assertSyntaxError(stdin, `${desc}: ${JSON.stringify(source)} (${where}, ${mode(flags)})`, [...flags, ...args], expected);
+};
+
 // -- Error display (SyntaxError with caret and suggestion) ----------------------
 
 console.log("Error display (SyntaxError with caret and suggestion)...");
@@ -3308,16 +3328,6 @@ console.log("declare global with no body...");
 
   const tmp = mkdtemp("goccia-declare-global-");
   try {
-    const mode = (flags: string[]) => flags.join(" ") || "no flags";
-    const refused = (
-      desc: string,
-      source: string,
-      flags: string[],
-      expected: { message: string; line: number; column: number },
-    ) => {
-      for (const { where, stdin, args } of sourceInputs(tmp, source))
-        assertSyntaxError(stdin, `${desc} (${where}, ${mode(flags)})`, [...flags, ...args], expected);
-    };
     const runs = (desc: string, source: string, flags: string[], output: string) => {
       for (const { where, stdin, args } of sourceInputs(tmp, source)) {
         const label = `${desc} (${where}, ${mode(flags)})`;
@@ -3331,7 +3341,7 @@ console.log("declare global with no body...");
 
     for (const flags of [[], ["--compat-asi"]]) {
       for (const { desc, source, line, column } of oneLine)
-        refused(desc, source, flags, { message: noBody, line, column });
+        refused(desc, source, flags, { message: noBody, line, column }, tmp);
       for (const { desc, source, output } of endOfSource) runs(desc, source, flags, output);
 
       // A `/` after `global` is scanned as before: it begins a regular
@@ -3341,18 +3351,18 @@ console.log("declare global with no body...");
         message: "Unterminated regular expression literal",
         line: 1,
         column: 20,
-      });
+      }, tmp);
       refused("a slash on the line after declare global", `declare global\n/ 2;\n${after}`, flags, {
         message: "Unterminated regular expression literal",
         line: 2,
         column: 5,
-      });
+      }, tmp);
     }
     for (const { desc, source, line, column } of laterLine)
-      refused(desc, source, [], { message: noBody, line, column });
+      refused(desc, source, [], { message: noBody, line, column }, tmp);
     for (const { desc, source, line, column } of laterLineRefused) {
-      refused(desc, source, [], { message: noBody, line, column });
-      refused(desc, source, ["--compat-asi"], { message: "Expected expression", line, column });
+      refused(desc, source, [], { message: noBody, line, column }, tmp);
+      refused(desc, source, ["--compat-asi"], { message: "Expected expression", line, column }, tmp);
     }
 
     // The error offers a way out, in the text a person reads: the suggestion
@@ -3364,6 +3374,230 @@ console.log("declare global with no body...");
   } finally {
     clean(tmp);
   }
+}
+
+// -- An interface declaration needs its body (#3089) ----------------------------
+
+console.log("An interface declaration needs its body...");
+{
+  // An interface is its name, type parameters if it has them, an `extends`
+  // list if it has one, and its `{ ... }` body. After the name or the type
+  // parameters comes `extends` or the `{`; an entry of the list is a name or a
+  // qualified name, with or without type arguments; and after an entry comes
+  // a `,` or the `{`. Any other token in one of those places is a SyntaxError
+  // at that token, with and without ASI, and nothing runs. The skip used to
+  // go on to the next `{` or to the end of the source instead, so the
+  // statements it passed were erased and the next block was taken for the
+  // body. TypeScript reports every source here as well: its parser, or its
+  // checker where the parser takes an entry as an expression. The
+  // declarations that are accepted are in interface-declaration-heads.ts under
+  // tests/language/types-as-comments and tests/language/asi.
+  const noBody = 'Expected "{" before interface body';
+  const afterEntry = 'Expected "," or "{" after extended interface';
+  const nameAfterExtends = 'Expected interface name after "extends"';
+  const nameAfterComma = 'Expected interface name after ","';
+  const nameAfterDot = 'Expected interface name after "."';
+  const after = 'console.log("after");\n';
+
+  // After the name or the type parameters, a token that is neither `extends`
+  // nor `{`: the statement on the next line, the end of the source, a `;`, and
+  // tokens that go on with something an interface does not have. The last
+  // four were refused before, at a later token: the closing brace as a bracket
+  // that does not match, the slashes as the start of a regular expression with
+  // no end and the string as one with no end. A `<<` after the name is in the
+  // section on a generic function type as the first type argument.
+  const withoutBody = [
+    { desc: "a statement on the line after the name", source: `interface D\n${after}`, line: 2, column: 1 },
+    { desc: "a statement after blank lines after the name", source: `interface D\n\n\n${after}`, line: 4, column: 1 },
+    { desc: "the name before the final line break", source: "interface D\n", line: 2, column: 1 },
+    { desc: "the name as the last token of the source", source: "interface D", line: 1, column: 12 },
+    { desc: "a semicolon after the name", source: `interface D;\n${after}`, line: 1, column: 12 },
+    { desc: "a statement on the line after the type parameters", source: `interface D<T>\n${after}`, line: 2, column: 1 },
+    { desc: "a semicolon after the type parameters", source: `interface D<T>;\n${after}`, line: 1, column: 15 },
+    { desc: "an equals sign after the name", source: `interface D = 1;\n${after}`, line: 1, column: 13 },
+    { desc: "an equals sign after the type parameters", source: `interface D<T> = {}\n${after}`, line: 1, column: 16 },
+    { desc: "an equals sign joined to the type parameters", source: `interface D<T>= {}\n${after}`, line: 1, column: 15 },
+    { desc: "a parenthesis after the name", source: `interface D()\n${after}`, line: 1, column: 12 },
+    { desc: "a second name", source: `interface D E {}\n${after}`, line: 1, column: 13 },
+    { desc: "a dot after the name", source: `interface D.E {}\n${after}`, line: 1, column: 12 },
+    { desc: "an implements clause", source: `interface D implements A {}\n${after}`, line: 1, column: 13 },
+    { desc: "a template after the name", source: `interface D \`x\` {}\n${after}`, line: 1, column: 13 },
+    { desc: "a regular expression after the name", source: `interface D /x/ {}\n${after}`, line: 1, column: 13 },
+    { desc: "a statement after an exported name", source: `export interface D\n${after}`, line: 2, column: 1 },
+    { desc: "a semicolon after an exported name", source: `export interface D;\n${after}`, line: 1, column: 19 },
+    { desc: "a statement after an ambient name", source: `declare interface D\n${after}`, line: 2, column: 1 },
+    { desc: "a statement after an exported ambient name", source: `export declare interface D\n${after}`, line: 2, column: 1 },
+    { desc: "the closing brace of the enclosing block", source: `{ interface D }\n${after}`, line: 1, column: 15 },
+    { desc: "a slash after the name", source: `interface D / 2;\n${after}`, line: 1, column: 13 },
+    { desc: "a slash after the type parameters", source: `interface D<T> / 2 {}\n${after}`, line: 1, column: 16 },
+    { desc: "an equals sign before a string with no end", source: `interface D = "abc\n${after}`, line: 1, column: 13 },
+  ];
+
+  // After an entry of the `extends` list, a token that is neither `,` nor
+  // `{`. A statement on the next line that starts with a name is read as an
+  // entry where one may follow, after `extends` or a `,`, and is refused at
+  // the first token no entry has. A slash after an entry was refused before as
+  // the start of a regular expression with no end. A `<<` after an entry's
+  // name is in the section on a generic function type as the first type
+  // argument.
+  const afterAnEntry = [
+    { desc: "a statement on the line after an entry", source: `interface D extends A\n${after}`, line: 2, column: 1 },
+    { desc: "a semicolon after an entry", source: `interface D extends A;\n${after}`, line: 1, column: 22 },
+    { desc: "a second name after an entry", source: `interface D extends A B {}\n${after}`, line: 1, column: 23 },
+    { desc: "an entry as the last token of the source", source: "interface D extends A", line: 1, column: 22 },
+    { desc: "a statement after two entries", source: `interface D extends A, B\n${after}`, line: 2, column: 1 },
+    { desc: "a statement after type arguments", source: `interface D extends A<number>\n${after}`, line: 2, column: 1 },
+    { desc: "a statement after a list on the name's next line", source: `interface D\nextends A\n${after}`, line: 3, column: 1 },
+    { desc: "a statement on the line after a comma", source: `interface D extends A,\n${after}`, line: 2, column: 12 },
+    { desc: "a statement on the line after extends", source: `interface D extends\n${after}`, line: 2, column: 12 },
+    { desc: "a statement after an exported entry", source: `export interface D extends A\n${after}`, line: 2, column: 1 },
+    { desc: "a statement after an ambient entry", source: `declare interface D extends A\n${after}`, line: 2, column: 1 },
+    { desc: "an implements clause after the list", source: `interface D extends A implements B {}\n${after}`, line: 1, column: 23 },
+    { desc: "a second extends", source: `interface D extends A extends B {}\n${after}`, line: 1, column: 23 },
+    { desc: "an element access", source: `interface D extends A["b"] {}\n${after}`, line: 1, column: 22 },
+    { desc: "a call", source: `interface D extends A(B) {}\n${after}`, line: 1, column: 22 },
+    { desc: "a union", source: `interface D extends A | B {}\n${after}`, line: 1, column: 23 },
+    { desc: "a name after type arguments", source: `interface D extends A<B>.C {}\n${after}`, line: 1, column: 25 },
+    { desc: "a slash after an entry", source: `interface D extends A / 2 {}\n${after}`, line: 1, column: 23 },
+    { desc: "a slash after type arguments", source: `interface D extends A<B> / 2 {}\n${after}`, line: 1, column: 26 },
+    {
+      desc: "the closing brace of the enclosing function body",
+      source: `const f = () => { interface D extends A }; f();\n${after}`,
+      line: 1,
+      column: 41,
+    },
+  ];
+
+  // Where the name of an entry belongs, after `extends`, a `,` or the `.` of
+  // a qualified name, a token that is no name: the body, a second comma, the
+  // end of the source, a slash, and the expressions TypeScript's parser takes
+  // there and its checker refuses. `debugger` and a reserved word written with
+  // an escape arrive as names and are refused as the first name of an entry,
+  // as TypeScript's parser refuses them; after a `.` any word is a name.
+  const withoutName = [
+    { desc: "the body after extends", source: `interface D extends {}\n${after}`, message: nameAfterExtends, line: 1, column: 21 },
+    { desc: "a semicolon after extends", source: `interface D extends;\n${after}`, message: nameAfterExtends, line: 1, column: 20 },
+    { desc: "extends as the last token of the source", source: "interface D extends", message: nameAfterExtends, line: 1, column: 20 },
+    { desc: "a second extends at once", source: `interface D extends extends A {}\n${after}`, message: nameAfterExtends, line: 1, column: 21 },
+    { desc: "a parenthesized entry", source: `interface D extends (A) {}\n${after}`, message: nameAfterExtends, line: 1, column: 21 },
+    { desc: "null as an entry", source: `interface D extends null {}\n${after}`, message: nameAfterExtends, line: 1, column: 21 },
+    { desc: "this as an entry", source: `interface D extends this {}\n${after}`, message: nameAfterExtends, line: 1, column: 21 },
+    { desc: "a type query as an entry", source: `interface D extends typeof x {}\n${after}`, message: nameAfterExtends, line: 1, column: 21 },
+    { desc: "a string as an entry", source: `interface D extends "a" {}\n${after}`, message: nameAfterExtends, line: 1, column: 21 },
+    { desc: "the body after a comma", source: `interface D extends A, {}\n${after}`, message: nameAfterComma, line: 1, column: 24 },
+    { desc: "a second comma", source: `interface D extends A,, B {}\n${after}`, message: nameAfterComma, line: 1, column: 23 },
+    { desc: "a comma as the last token of the source", source: "interface D extends A,", message: nameAfterComma, line: 1, column: 23 },
+    { desc: "the body after a dot", source: `interface D extends A. {}\n${after}`, message: nameAfterDot, line: 1, column: 24 },
+    { desc: "a second dot", source: `interface D extends A..B {}\n${after}`, message: nameAfterDot, line: 1, column: 23 },
+    { desc: "a private name after a dot", source: `interface D extends A.#b {}\n${after}`, message: nameAfterDot, line: 1, column: 23 },
+    { desc: "a dot as the last token of the source", source: "interface D extends A.", message: nameAfterDot, line: 1, column: 23 },
+    { desc: "a slash after extends", source: `interface D extends / 2 {}\n${after}`, message: nameAfterExtends, line: 1, column: 21 },
+    { desc: "a slash after a comma", source: `interface D extends A, / 2 {}\n${after}`, message: nameAfterComma, line: 1, column: 24 },
+    { desc: "a slash after a dot", source: `interface D extends A./ 2 {}\n${after}`, message: nameAfterDot, line: 1, column: 23 },
+    {
+      desc: "debugger as an entry",
+      source: `interface D extends debugger {}\n${after}`,
+      message: 'Unexpected reserved word "debugger"',
+      line: 1,
+      column: 21,
+    },
+    {
+      desc: "a reserved word written with an escape as an entry",
+      source: `interface D extends \\u0063lass {}\n${after}`,
+      message: "Keyword must not contain escaped characters",
+      line: 1,
+      column: 21,
+    },
+  ];
+
+  // Without ASI the name may be on a line after the keyword, and the
+  // declaration it starts needs its body as any other. Under ASI the keyword
+  // alone on its line starts no declaration, which the section on `interface`
+  // before a line break covers.
+  const nameOnLaterLine = [
+    { desc: "a statement after a name on the keyword's next line", source: `interface\nD\n${after}`, line: 3, column: 1 },
+    { desc: "the same after export", source: `export interface\nD\n${after}`, line: 3, column: 1 },
+    { desc: "the same after declare", source: `declare interface\nD\n${after}`, line: 3, column: 1 },
+  ];
+
+  // What a list holds between its `<` and its `>` is scanned as before: a
+  // bracket that does not match and a list that the source ends in report
+  // what they did. The messages pin that the new errors do not stand in for
+  // these. A body with no end is in the section on unclosed type brackets.
+  const asBefore = [
+    { desc: "type parameters that do not close", source: `interface D<T {}\n${after}`, message: 'Unclosed "<" in type syntax', line: 1, column: 12 },
+    { desc: "one closing bracket too many", source: `interface D<T>> {}\n${after}`, message: 'Unexpected ">>" in type syntax', line: 1, column: 14 },
+    { desc: "type arguments that do not close", source: `interface D extends A<B\n${after}`, message: 'Unclosed "<" in type syntax', line: 1, column: 22 },
+  ];
+
+  // The head reads no line break, so a row runs under ASI too only where a
+  // line break comes before the token it is refused at.
+  const rows = [
+    ...withoutBody.map((row) => ({ ...row, message: noBody })),
+    ...afterAnEntry.map((row) => ({ ...row, message: afterEntry })),
+    ...withoutName,
+    ...asBefore,
+  ];
+  for (const { desc, source, message, line, column } of rows) {
+    refused(desc, source, [], { message, line, column });
+    if (line > 1) refused(desc, source, ["--compat-asi"], { message, line, column });
+  }
+
+  for (const flags of [[], ["--compat-asi"]]) {
+    // With a block further down, the block was taken for the body: the lines
+    // before it were erased and the one after it ran. Now nothing runs.
+    const partial = 'interface D extends A\nconsole.log("one");\nif (true) { console.log("two"); }\nconsole.log("after");\n';
+    const res = runLoaderJson(partial, flags);
+    const error = res.json.error;
+    if (res.exitCode !== 1 || error?.type !== "SyntaxError" || error.message !== afterEntry)
+      throw new Error(`an interface before a block (${mode(flags)}): expected "${afterEntry}", got exit ${res.exitCode} ${JSON.stringify(error)}`);
+    if (error.line !== 2 || error.column !== 1)
+      throw new Error(`an interface before a block (${mode(flags)}): expected the error at 2:1, got ${error.line}:${error.column}`);
+    if (normalizeLineEndings(res.json.output) !== "")
+      throw new Error(`an interface before a block (${mode(flags)}): nothing should run, got ${JSON.stringify(res.json.output)}`);
+  }
+  for (const { desc, source, line, column } of nameOnLaterLine) refused(desc, source, [], { message: noBody, line, column });
+
+  // Each caller reaches the skip from a file too: the rows above that start
+  // with `export` or `declare` run as `case.js` and `case.ts` as well.
+  const tmp = mkdtemp("goccia-interface-body-");
+  try {
+    for (const { desc, source, message, line, column } of rows.filter(({ source }) => /^(export|declare) /.test(source)))
+      for (const { where, args } of sourceInputs(tmp, source).filter(({ where }) => where !== "stdin"))
+        assertSyntaxError("", `${desc}: ${JSON.stringify(source)} (${where})`, args, { message, line, column });
+  } finally {
+    clean(tmp);
+  }
+
+  // The error shows where the declaration stopped and offers a way out, in
+  // the text a person reads: the caret and the suggestion are not part of the
+  // JSON error that the checks above read.
+  const shown = (source: string, expected: string[]) => {
+    const res = runLoaderText(source);
+    const missing = expected.filter((text) => !res.text.includes(text));
+    if (res.exitCode !== 1 || missing.length > 0)
+      throw new Error(`${JSON.stringify(source)} should exit 1 and show ${JSON.stringify(missing)}, got ${res.exitCode}: ${res.text}`);
+  };
+  shown(`interface D\n${after}`, [
+    `SyntaxError: ${noBody}\n`,
+    "Suggestion: Add '{' to start the interface body (e.g., interface Point { x: number })\n",
+    "--> <stdin>:2:1\n",
+    '   2 | console.log("after");\n     | ^\n',
+  ]);
+  shown("interface D extends A B {}\n", [
+    `SyntaxError: ${afterEntry}\n`,
+    "Suggestion: Separate the interfaces to extend with ',' and start the body with '{' (e.g., interface Foo extends Bar, Baz { ... })\n",
+    "--> <stdin>:1:23\n",
+    `   1 | interface D extends A B {}\n     | ${" ".repeat(22)}^\n`,
+  ]);
+  shown("interface D extends {}\n", [
+    `SyntaxError: ${nameAfterExtends}\n`,
+    "Suggestion: Provide the name of an interface to extend (e.g., interface Foo extends Bar { ... })\n",
+  ]);
+  shown("interface D extends A. {}\n", [
+    `SyntaxError: ${nameAfterDot}\n`,
+    "Suggestion: Qualified type names must follow '.' with an identifier (e.g., ns.Interface)\n",
+  ]);
 }
 
 // -- declare and export type before what they declare (#3050) -------------------
@@ -5784,14 +6018,14 @@ console.log("A generic function type as the first type argument...");
     {
       desc: "an interface's type parameters",
       source: `interface I<F extends ${nested(33)}> {}\n`,
-      message: 'Unexpected ">>" in type syntax',
-      column: 795,
+      message: 'Expected "{" before interface body',
+      column: 34,
     },
     {
       desc: "an extended interface's type arguments",
       source: `interface J<F> { f?: F; } interface I extends J<${nested(33)}> { }\n`,
-      message: 'Unexpected ">>" in type syntax',
-      column: 821,
+      message: 'Expected "," or "{" after extended interface',
+      column: 60,
     },
   ];
   // A type that is erased whole and the type of an `as` or `satisfies`
@@ -5862,7 +6096,9 @@ console.log("A generic function type as the first type argument...");
   // The name of a declaration and the names of its `extends` and `implements`
   // lists take their type arguments from a '<' alone, and before the '{' of
   // the body TypeScript rejects a '<<' after them too; the text after the head
-  // is what the list holds, so its errors are the ones any list has.
+  // is what the list holds, so its errors are the ones any list has. An
+  // interface and an `implements` clause ask for what follows a name, so they
+  // report the '<<' itself.
   const otherErrors = [
     {
       desc: "an extended class's type arguments",
@@ -5879,10 +6115,10 @@ console.log("A generic function type as the first type argument...");
     {
       desc: "an extended interface's type arguments",
       source: `interface J<F> { f?: F; } interface I extends J<${fn} { }\n`,
-      message: 'Unexpected ">" in type syntax',
-      column: 51,
+      message: 'Expected "," or "{" after extended interface',
+      column: 48,
     },
-    // TypeScript 5.9.3 accepts both of these: it reads the '<<' by its rule
+    // TypeScript 5.9.3 accepts these four: it reads the '<<' by its rule
     // for the type arguments of a call when a ',' or a line break follows the
     // list. GocciaScript reads it as it does before the '{' of the body, which
     // TypeScript rejects (docs/type-annotations.md).
@@ -5899,10 +6135,22 @@ console.log("A generic function type as the first type argument...");
       column: 47,
     },
     {
+      desc: "an extended interface's type arguments, a ',' after the list",
+      source: `interface J<F> { f?: F; } interface K { } interface I extends J<${fn}, K { }\n`,
+      message: 'Expected "," or "{" after extended interface',
+      column: 64,
+    },
+    {
+      desc: "an extended interface's type arguments, a line break after the list",
+      source: `interface J<F> { f?: F; } interface I extends J<${fn}\n{ }\n`,
+      message: 'Expected "," or "{" after extended interface',
+      column: 48,
+    },
+    {
       desc: "an interface's type parameters",
       source: `interface I<${fn} { }\n`,
-      message: 'Unexpected ">" in type syntax',
-      column: 15,
+      message: 'Expected "{" before interface body',
+      column: 12,
     },
     {
       desc: "a declared class's implemented interface",

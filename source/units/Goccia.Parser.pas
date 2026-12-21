@@ -11856,6 +11856,14 @@ end;
 // in type syntax (including computed keys and defaults containing `/` or
 // `for (;;)`) is read identically. Raises a SyntaxError at the first token
 // that does not fit so code after `implements` is never silently erased.
+// SkipInterfaceDeclaration reads an interface's `extends` list with the same
+// grammar and messages worded alike ("extended interface" for "implemented
+// interface"), but steps over its type arguments unchecked and takes the names
+// an ambient declaration takes. SkipAmbientClass does not read an ambient
+// class's `implements` clause: it steps over the tokens to the next '{' or ';'
+// without asking for names, so a statement after an ambient class with no body
+// is erased (#3108). See the comment there before changing the grammar of one
+// of them.
 function TGocciaParser.CollectImplementsClause: string;
 var
   Buffer: TStringBuffer;
@@ -19522,30 +19530,126 @@ begin
 end;
 
 // Skips an interface from the token after its name: its type parameters, its
-// `extends` list and its body. The body is the first '{' outside every bracket
-// and type argument list, so an object type in a type parameter's default or
-// constraint, `interface Box<T = {}>`, or in a type argument,
-// `interface Box extends Base<{ id: string }>`, is not taken for it. Template
-// literal types are skipped whole: the '}' that closes a substitution would
-// otherwise count as a brace (see SkipTemplateLiteral).
+// `extends` list and its body, each asked for where it belongs. After the name
+// and its type parameters comes `extends` or the '{' of the body. An entry of
+// the `extends` list is a name or a qualified name, whose parts after a '.'
+// may be reserved words (`extends A.class`), with or without type arguments,
+// and after an entry comes a ',' or the '{'. Any other token is a SyntaxError
+// at that token. A walk to the next '{' instead would erase the statements it
+// passed and take the next block for the body: `interface D`, a line break
+// and `run();` ran nothing. A line break changes none of this, with or
+// without ASI: the body or `extends` may start on a later line.
+//
+// TypeScript's parser reads an entry as an expression, and its checker
+// refuses every entry that is no such name (TS2499), an empty list (TS1097),
+// a ',' before the body (TS1009), a second `extends` (TS1172) and an
+// `implements` clause (TS1176), so these rules refuse no source it accepts.
+// A '<<' after a name is refused as it was before them, since it opens no
+// list there (see DeclarationHeadLeftShiftReading).
+//
+// A type parameter list or a type argument list is stepped as the type
+// scanners step one, from its '<' to the '>' that closes it, and what it holds
+// is not checked. An object type in a type parameter's default or constraint,
+// `interface Box<T = {}>`, or in a type argument,
+// `interface Box extends Base<{ id: string }>`, is therefore not taken for the
+// body. Template literal types are skipped whole: the '}' that closes a
+// substitution would otherwise count as a brace (see SkipTemplateLiteral).
+// The head is read in one pass, so the skip takes time in proportion to the
+// declaration's length.
+//
+// No expression starts where the head reads a token, after the name, an entry
+// or a list, so each read takes the Div goal: a '/' there is a punctuator and
+// the error is at it, not a regular expression the lexer refuses where it has
+// no end (docs/architecture.md).
+//
+// Two other readers walk a heritage list. CollectImplementsClause reads a
+// class's `implements` list with the same grammar and messages, but keeps the
+// clause's text, checks its type arguments (`implements A<>` is refused there
+// and erased here, #2828) and checks each first name as strict code's binding,
+// since a class is strict code; an interface's name binds nothing, so only
+// `debugger` and escaped reserved words are refused here, as in an ambient
+// declaration's name. SkipAmbientClass steps over an ambient class's
+// `extends` expression (SkipAmbientClassExtendsExpression) and then over
+// every token to the body's '{' or a ';' without asking for names, which
+// erases what follows an ambient class with no body (#3108). Keep the three
+// in step where they mean the same.
 procedure TGocciaParser.SkipInterfaceDeclaration;
 var
   BracketStack: TTypeBracketStack;
-  StartIndex, SkippedStart: Integer;
+  StartIndex: Integer;
+  AfterComma: Boolean;
+
+  // Steps over the list whose '<' is at the cursor, to the token after the '>'
+  // that closes it.
+  procedure SkipAngleBracketList;
+  var
+    SkippedStart: Integer;
+  begin
+    repeat
+      SplitGreaterInTypeSyntax(BracketStack.OpenAngleRun);
+      if IsAtEnd then
+        Break;
+      if StepTypeScannerToken(BracketStack, StartIndex, True,
+           DeclarationHeadLeftShiftReading(BracketStack),
+           SkippedStart) = tssrToken then
+        Advance;
+    until BracketStack.Count = 0;
+    CheckUnclosedTypeBracket(BracketStack);
+  end;
+
+  // The token at the cursor is none the head can go on with.
+  procedure RaiseAtCursor(const AMessage, ASuggestion: string);
+  var
+    Token: TGocciaToken;
+  begin
+    Token := Peek;
+    raise TGocciaSyntaxError.Create(AMessage, Token.StartLine, Token.Column,
+      FFileName, FSourceLines, ASuggestion);
+  end;
+
 begin
   BracketStack.Initialize;
   StartIndex := FCurrent;
-  while not IsAtEnd do
+
+  if CheckWithLexicalGoal(gttLess, glgInputElementDiv) then
+    SkipAngleBracketList;
+
+  if MatchWithLexicalGoal(gttExtends, glgInputElementDiv) then
   begin
-    SplitGreaterInTypeSyntax(BracketStack.OpenAngleRun);
-    if (BracketStack.Count = 0) and Check(gttLeftBrace) then
-      Break;
-    if StepTypeScannerToken(BracketStack, StartIndex, True,
-         DeclarationHeadLeftShiftReading(BracketStack),
-         SkippedStart) = tssrToken then
+    AfterComma := False;
+    repeat
+      if not (PeekWithLexicalGoal(glgInputElementDiv).TokenType in
+         DECLARED_NAME_TOKENS) then
+      begin
+        if AfterComma then
+          RaiseAtCursor('Expected interface name after ","',
+            SSuggestProvideExtendsName);
+        RaiseAtCursor('Expected interface name after "extends"',
+          SSuggestProvideExtendsName);
+      end;
+      // `debugger`, and a reserved word written with an escape, reach here as
+      // identifiers and name nothing; TypeScript's parser refuses both there.
+      ValidateReservedIdentifierName(Peek, False);
       Advance;
-  end;
-  CheckUnclosedTypeBracket(BracketStack);
+      while MatchWithLexicalGoal(gttDot, glgInputElementDiv) do
+      begin
+        if not IsIdentifierNameToken(
+           PeekWithLexicalGoal(glgInputElementDiv).TokenType) then
+          RaiseAtCursor('Expected interface name after "."',
+            SSuggestQualifiedTypeNameIdentifier);
+        Advance;
+      end;
+      if CheckWithLexicalGoal(gttLess, glgInputElementDiv) then
+        SkipAngleBracketList;
+      AfterComma := MatchWithLexicalGoal(gttComma, glgInputElementDiv);
+    until not AfterComma;
+    if not CheckWithLexicalGoal(gttLeftBrace, glgInputElementDiv) then
+      RaiseAtCursor('Expected "," or "{" after extended interface',
+        SSuggestInterfaceExtendsList);
+  end
+  else if not CheckWithLexicalGoal(gttLeftBrace, glgInputElementDiv) then
+    RaiseAtCursor('Expected "{" before interface body',
+      SSuggestOpenBraceInterfaceBody);
 
   SkipBracedBody;
 end;
@@ -19934,7 +20038,13 @@ begin
     if Match(gttExtends) then
       SkipAmbientClassExtendsExpression;
 
-    // Remaining heritage clauses (`implements ...`) up to the body's `{`.
+    // Remaining heritage clauses (`implements ...`) up to the body's `{`, or
+    // for a class declaration a `;`. The tokens are stepped over bracket by
+    // bracket and not read name by name, as a class's `implements` list
+    // (CollectImplementsClause) and an interface's `extends` list
+    // (SkipInterfaceDeclaration) are, so the walk does not stop where the head
+    // ends: with no body it erases the statements up to the next `{` or `;`
+    // (#3108).
     BracketStack.Initialize;
     StartIndex := FCurrent;
     while not IsAtEnd do
