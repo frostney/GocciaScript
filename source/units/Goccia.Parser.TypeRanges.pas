@@ -36,6 +36,19 @@ type
     tsInterface       // `interface I<P> extends A { ... }`, likewise
   );
 
+const
+  { How many generic function type heads the parser reads one inside the
+    other at the start of a type argument list (ADR 0289). The type range
+    reader's look at a `<<` is bounded by the same depth. }
+  MAX_GENERIC_FUNCTION_TYPE_HEAD_NESTING = 32;
+
+  { How many angle brackets each of the tokens `<<`, `>>` and `>>>` stands
+    for in a type: each opens or closes one type argument or type parameter
+    list. }
+  LEFT_SHIFT_ANGLE_COUNT = 2;
+  RIGHT_SHIFT_ANGLE_COUNT = 2;
+  UNSIGNED_RIGHT_SHIFT_ANGLE_COUNT = 3;
+
 { The ranges in ATokens[AStartIndex] up to, not including, ATokens[AEndIndex]. }
 function ReadTypeRanges(const ATokens: TGocciaTokenList;
   const ASyntax: TGocciaTypeSyntax;
@@ -51,6 +64,17 @@ const
   { Past this a type's remaining structure is not read. A type nested this
     deep is generated text, and reading it would recurse without bound. }
   MAX_TYPE_DEPTH = 256;
+
+  { What HeadFollows has answered for a `<<`. }
+  HEAD_ANSWER_UNKNOWN = 0;
+  HEAD_ANSWER_YES = 1;
+  HEAD_ANSWER_NO = 2;
+
+  { Two lists for each of the heads the parser reads inside one another, and
+    the two of the `<<` itself: the open lists past which the look at a `<<`
+    does not go on. }
+  MAX_HEAD_ANGLES = (MAX_GENERIC_FUNCTION_TYPE_HEAD_NESTING + 1) *
+    LEFT_SHIFT_ANGLE_COUNT;
 
   { Tokens that read as a name in a type: an identifier, and every reserved
     word, since a member or a namespace may be named with one. }
@@ -74,7 +98,7 @@ type
   { Where reading is, so a loop can tell whether an iteration moved. }
   TTypeReaderMark = record
     Position: Integer;
-    GreaterUsed: Integer;
+    AnglesUsed: Integer;
     Count: Integer;
     LastEnd: Integer;
   end;
@@ -83,10 +107,20 @@ type
   private
     FTokens: TGocciaTokenList;
     FPosition: Integer;
+    FStart: Integer;
     FEnd: Integer;
-    { How many `>` of a `>>` or `>>>` token have been read: one closes each
-      type argument or type parameter list. }
-    FGreaterUsed: Integer;
+    { What HeadFollows answered for the `<<` at each index from FStart, one
+      answer each: HeadAnswerUnknown until asked. Allocated by the first `<<`
+      that has no record from the parser. }
+    FHeadAnswers: array of Byte;
+    { The index just past the group that each opening bracket from FStart
+      opens (0 before it is known), and the scan's stack of open brackets.
+      Allocated with FHeadAnswers; see ParametersEnd. }
+    FGroupEnds: array of Integer;
+    FOpenBrackets: array of Integer;
+    { How many angle brackets of a `<<`, `>>` or `>>>` token have been read:
+      each one opens or closes one type argument or type parameter list. }
+    FAnglesUsed: Integer;
     { The end offset of the last token, or `>`, read. }
     FLastEnd: Integer;
     FRanges: TGocciaTypeRangeArray;
@@ -95,9 +129,16 @@ type
     { Reading the `extends` clause of a conditional type, directly: there an
       `infer U extends C` keeps its constraint even when a `?` follows. }
     FInExtendsClause: Boolean;
+    { The tokens are the type of an `as` or `satisfies` assertion, whose
+      collector counts every `<<` as two lists. }
+    FAssertion: Boolean;
 
     function TokenAt(const AOffset: Integer): TGocciaToken;
     function TypeAt(const AOffset: Integer): TGocciaTokenType;
+    function HeadFollows(const AIndex: Integer): Boolean;
+    function LooksForHead(const AIndex: Integer): Boolean;
+    function ParametersEnd(const AIndex: Integer): Integer;
+    function OpensTwoLists(const AIndex: Integer): Boolean;
     function IsWord(const AOffset: Integer): Boolean;
     function WordIs(const AOffset: Integer; const AText: string): Boolean;
     function BreakBefore(const AOffset: Integer): Boolean;
@@ -179,6 +220,7 @@ begin
   inherited Create;
   FTokens := ATokens;
   FPosition := AStartIndex;
+  FStart := AStartIndex;
   FEnd := AEndIndex;
   if FEnd > FTokens.Count then
     FEnd := FTokens.Count;
@@ -199,7 +241,155 @@ begin
     Result := nil;
 end;
 
-{ A `>>` or `>>>` in a type closes two or three lists, so it reads as `>`. }
+{ The index just past the bracketed group that the `(`, `[` or `{` at AIndex
+  opens, which is what GroupEnd answers for it, kept for every bracket the scan
+  passes: one scan, from AIndex to the end of its group, with a stack of the
+  open brackets' indices, records the end of each group opened inside it, and a
+  group found already recorded is stepped over whole. A group asked about later,
+  whatever its place in one scanned before, costs no scan, so the groups a run
+  holds are scanned once in all and not again for each `<<` inside them. Any
+  closing bracket closes the innermost open one, the brace that closes a
+  template substitution closes none, and a group the run ends in ends at FEnd.
+  An index that is no opening bracket gets the index after it. }
+function TTypeReader.ParametersEnd(const AIndex: Integer): Integer;
+var
+  Index, Open, Top, Slot: Integer;
+begin
+  Slot := AIndex - FStart;
+  if (Slot < 0) or (Slot >= Length(FGroupEnds)) then
+    Exit(GroupEnd(AIndex));
+  if FGroupEnds[Slot] <> 0 then
+    Exit(FGroupEnds[Slot]);
+  Top := 0;
+  Index := AIndex;
+  repeat
+    case FTokens[Index].TokenType of
+      gttLeftParen, gttLeftBracket, gttLeftBrace:
+        if (Index <> AIndex) and (FGroupEnds[Index - FStart] <> 0) then
+        begin
+          Index := FGroupEnds[Index - FStart];
+          Continue;
+        end
+        else
+        begin
+          if Top >= Length(FOpenBrackets) then
+            SetLength(FOpenBrackets, Top * 2 + 16);
+          FOpenBrackets[Top] := Index;
+          Inc(Top);
+        end;
+      gttRightParen, gttRightBracket:
+        if Top > 0 then
+        begin
+          Dec(Top);
+          FGroupEnds[FOpenBrackets[Top] - FStart] := Index + 1;
+        end;
+      gttRightBrace:
+        if (Top > 0) and not ClosesSubstitution(Index) then
+        begin
+          Dec(Top);
+          FGroupEnds[FOpenBrackets[Top] - FStart] := Index + 1;
+        end;
+    end;
+    Inc(Index);
+  until (Index >= FEnd) or (Top = 0);
+  { The group the run ends in, and every group inside it, ends at FEnd. }
+  while Top > 0 do
+  begin
+    Dec(Top);
+    FGroupEnds[FOpenBrackets[Top] - FStart] := FEnd;
+  end;
+  if FGroupEnds[Slot] <> 0 then
+    Result := FGroupEnds[Slot]
+  else
+    Result := AIndex + 1;
+end;
+
+{ The look at a `<<`, once: the type parameters up to the `>` that closes them
+  (the open angle brackets are counted, to at most MAX_HEAD_ANGLES, so that a
+  run of `<<` is not read to its end from each of them), then the parenthesized
+  parameter list and `=>`. }
+function TTypeReader.LooksForHead(const AIndex: Integer): Boolean;
+var
+  Index, Angles, ListEnd: Integer;
+begin
+  Result := False;
+  Angles := LEFT_SHIFT_ANGLE_COUNT;
+  Index := AIndex + 1;
+  while (Index < FEnd) and (Angles > 1) and (Angles <= MAX_HEAD_ANGLES) do
+  begin
+    case FTokens[Index].TokenType of
+      gttLess: Inc(Angles);
+      gttLeftShift: Inc(Angles, LEFT_SHIFT_ANGLE_COUNT);
+      gttGreater: Dec(Angles);
+      gttRightShift: Dec(Angles, RIGHT_SHIFT_ANGLE_COUNT);
+      gttUnsignedRightShift: Dec(Angles, UNSIGNED_RIGHT_SHIFT_ANGLE_COUNT);
+    end;
+    Inc(Index);
+  end;
+  if (Angles <> 1) or (Index >= FEnd) or
+     (FTokens[Index].TokenType <> gttLeftParen) then
+    Exit;
+  ListEnd := ParametersEnd(Index);
+  Result := (ListEnd < FEnd) and (FTokens[ListEnd].TokenType = gttArrow);
+end;
+
+{ Whether the head of a generic function type follows the `<<` at AIndex: the
+  type parameters up to the `>` that closes them, a parenthesized parameter
+  list and `=>`. A `>>` that closes the type parameters and the type arguments
+  together leaves no parameter list to follow.
+
+  This is the parser's look at a `<<` (ReadsGenericFunctionTypeHead) as far as
+  the tokens tell, and a looser one. It has no type-name rule (the parser asks
+  only after a type name, on the line of the name), so a `<<` after anything
+  reads as two lists once a head follows, `typeof a<<T>(x: T) => T>` among them;
+  it does not check that a type parameter is a name, so `A<<1>(x: T) => T>`
+  has a type parameter list with no parameter in it. Both run over text that
+  TypeScript rejects, in declarations that are erased unchecked
+  (docs/type-annotations.md).
+
+  What bounds the work: the angle brackets of one look are counted, to at most
+  MAX_HEAD_ANGLES, the lists that the nesting limit of the parser's look allows.
+  That bounds a nest through the type parameters only. A nest through the
+  parameter lists, `A<<T>(x: A<<T>(x: ...) => T>) => T>`, is bounded by this:
+  each `<<` is decided once (FHeadAnswers), and the end of a parameter group
+  comes from one scan of the group it is in (ParametersEnd), so that the
+  groups of a run are scanned once in all and the time grows with the size. }
+function TTypeReader.HeadFollows(const AIndex: Integer): Boolean;
+var
+  Slot: Integer;
+begin
+  Slot := AIndex - FStart;
+  if (Slot < 0) or (Slot >= FEnd - FStart) then
+    Exit(LooksForHead(AIndex));
+  if Length(FHeadAnswers) = 0 then
+  begin
+    SetLength(FHeadAnswers, FEnd - FStart);
+    SetLength(FGroupEnds, FEnd - FStart);
+  end;
+  if FHeadAnswers[Slot] = HEAD_ANSWER_UNKNOWN then
+    if LooksForHead(AIndex) then
+      FHeadAnswers[Slot] := HEAD_ANSWER_YES
+    else
+      FHeadAnswers[Slot] := HEAD_ANSWER_NO;
+  Result := FHeadAnswers[Slot] = HEAD_ANSWER_YES;
+end;
+
+{ Whether the `<<` at AIndex opens two lists, the type arguments of the name
+  before it and the type parameters of a generic function type,
+  `Array<<T>(x: T) => T>`. The type of an assertion counts every `<<` that way.
+  Where the parser read a type it recorded the pair when the head follows
+  (TGocciaTokenList.RecordGroup). The parser reads no type in a declaration it
+  erases whole, such as an alias or an interface, and records nothing there:
+  the tokens say whether a head follows. Any other `<<` is no type syntax, and
+  is left as the token it is. }
+function TTypeReader.OpensTwoLists(const AIndex: Integer): Boolean;
+begin
+  Result := FAssertion or (FTokens.GroupClose(AIndex) >= 0) or
+    HeadFollows(AIndex);
+end;
+
+{ A `>>` or `>>>` in a type closes two or three lists, so it reads as `>`.
+  A `<<` that OpensTwoLists reads as `<`. }
 function TTypeReader.TypeAt(const AOffset: Integer): TGocciaTokenType;
 var
   Token: TGocciaToken;
@@ -209,7 +399,9 @@ begin
     Exit(gttEOF);
   Result := Token.TokenType;
   if Result in [gttRightShift, gttUnsignedRightShift] then
-    Result := gttGreater;
+    Result := gttGreater
+  else if (Result = gttLeftShift) and OpensTwoLists(FPosition + AOffset) then
+    Result := gttLess;
 end;
 
 function TTypeReader.IsWord(const AOffset: Integer): Boolean;
@@ -244,7 +436,7 @@ function TTypeReader.CurrentStart: Integer;
 begin
   if AtEnd then
     Exit(FLastEnd);
-  Result := FTokens[FPosition].Span.StartOffset + FGreaterUsed;
+  Result := FTokens[FPosition].Span.StartOffset + FAnglesUsed;
 end;
 
 function TTypeReader.AtEnd: Boolean;
@@ -255,28 +447,33 @@ end;
 procedure TTypeReader.Advance;
 var
   Token: TGocciaToken;
-  Greaters: Integer;
+  Angles: Integer;
 begin
   if AtEnd then
     Exit;
   Token := FTokens[FPosition];
   case Token.TokenType of
-    gttRightShift: Greaters := 2;
-    gttUnsignedRightShift: Greaters := 3;
+    gttLeftShift:
+      if OpensTwoLists(FPosition) then
+        Angles := LEFT_SHIFT_ANGLE_COUNT
+      else
+        Angles := 0;
+    gttRightShift: Angles := RIGHT_SHIFT_ANGLE_COUNT;
+    gttUnsignedRightShift: Angles := UNSIGNED_RIGHT_SHIFT_ANGLE_COUNT;
   else
-    Greaters := 0;
+    Angles := 0;
   end;
-  if Greaters = 0 then
+  if Angles = 0 then
   begin
     FLastEnd := Token.Span.EndOffset;
     Inc(FPosition);
     Exit;
   end;
-  Inc(FGreaterUsed);
-  FLastEnd := Token.Span.StartOffset + FGreaterUsed;
-  if FGreaterUsed >= Greaters then
+  Inc(FAnglesUsed);
+  FLastEnd := Token.Span.StartOffset + FAnglesUsed;
+  if FAnglesUsed >= Angles then
   begin
-    FGreaterUsed := 0;
+    FAnglesUsed := 0;
     Inc(FPosition);
   end;
 end;
@@ -337,7 +534,7 @@ begin
         Inc(Depth);
       gttRightParen, gttRightBracket, gttRightBrace, gttGreater,
       gttTemplateTail:
-        if not ((FGreaterUsed = 0) and ClosesSubstitution(FPosition)) then
+        if not ((FAnglesUsed = 0) and ClosesSubstitution(FPosition)) then
         begin
           if Depth = 0 then
             Exit;
@@ -367,7 +564,7 @@ end;
 function TTypeReader.Here: TTypeReaderMark;
 begin
   Result.Position := FPosition;
-  Result.GreaterUsed := FGreaterUsed;
+  Result.AnglesUsed := FAnglesUsed;
   Result.Count := FCount;
   Result.LastEnd := FLastEnd;
 end;
@@ -375,14 +572,14 @@ end;
 function TTypeReader.MovedFrom(const AMark: TTypeReaderMark): Boolean;
 begin
   Result := (FPosition <> AMark.Position) or
-    (FGreaterUsed <> AMark.GreaterUsed);
+    (FAnglesUsed <> AMark.AnglesUsed);
 end;
 
 { Ranges are only ever added after the mark, so going back drops them. }
 procedure TTypeReader.Restore(const AMark: TTypeReaderMark);
 begin
   FPosition := AMark.Position;
-  FGreaterUsed := AMark.GreaterUsed;
+  FAnglesUsed := AMark.AnglesUsed;
   FCount := AMark.Count;
   FLastEnd := AMark.LastEnd;
 end;
@@ -1280,6 +1477,7 @@ end;
 
 function TTypeReader.Read(const ASyntax: TGocciaTypeSyntax): TGocciaTypeRangeArray;
 begin
+  FAssertion := ASyntax = tsType;
   case ASyntax of
     tsAnnotation:
       if (FPosition > 0) and (FTokens[FPosition - 1].TokenType = gttColon) then
