@@ -30,7 +30,16 @@
   const keepPairs = (list, keep) => { const r = []; for (let i = 0; i < list.length; i++) if (keep(list[i], i)) append(r, list[i]); return r; };
 
   function hidden(o, k, v) { defineProperty(o, k, { __proto__: null, value: v, writable: true, enumerable: false, configurable: true }); }
+  const ObjectGetPrototypeOf = Object.getPrototypeOf;
+  const ObjectPrototypeHasOwnProperty = uncurryThis(Object.prototype.hasOwnProperty);
   const lazy = n.lazy;
+  // a brand stamped on every URL instance so testing.js recognises a URL without forcing its deferred setup (ADR 0269)
+  class URLBase { constructor(o) { return o; } }
+  let hasURLBrand;
+  class URLBrand extends URLBase {
+    #brand;
+    static { hasURLBrand = (o) => #brand in o; }
+  }
 
   // The rest builds URL and URLSearchParams on the first use of either (deferred set-up, ADR 0269): the global
   // properties are placeholders until then, and the build reads nothing a script can change, only what the lines
@@ -233,6 +242,7 @@
         } else r = n.urlParse(s);
         if (r === null || r === -1) throw new TypeError(`Invalid URL: ${s}`);
         this.#r = r;
+        new URLBrand(this);
       }
 
       static #check(o, what) {
@@ -404,4 +414,9 @@
   lazy.property(group, G, 'URL', 5);
   lazy.property(group, G, 'URLSearchParams', 5);
   shared.urlGroup = group;
+  shared.isURL = (v) => v !== null && typeof v === 'object' && hasURLBrand(v);
+  shared.urlHref = (u) => {
+    const url = lazy.force(group);
+    return ObjectGetPrototypeOf(u) === url.URL.prototype && !ObjectPrototypeHasOwnProperty(u, 'href') ? url.href(u) : u.href;
+  };
 })

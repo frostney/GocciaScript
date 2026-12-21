@@ -573,3 +573,240 @@ describe("toEqual with typed arrays", () => {
     expect(withExtra).not.toEqual(new Uint8Array([1]));
   });
 });
+
+describe("toEqual with Dates, RegExps, boxed values, Temporal, URL and classes", () => {
+  class SubDate extends Date {}
+  class SubRegExp extends RegExp {}
+  class SubNumber extends Number {}
+  class SubBoolean extends Boolean {}
+  class SubURL extends URL {}
+
+  test("compares Dates by time value and treats two invalid Dates as equal", () => {
+    expect(new Date(5)).toEqual(new Date(5));
+    expect(new Date(0)).not.toEqual(new Date(1));
+    expect(new Date(NaN)).toEqual(new Date(NaN));
+    expect(new Date(NaN)).not.toEqual(new Date(0));
+    expect({ at: new Date(0) }).not.toEqual({ at: new Date(1) });
+    expect(new Date(0)).not.toEqual({});
+    expect(new Date(0)).not.toEqual(0);
+    expect(Object.assign(new Date(0), { extra: 1 })).toEqual(new Date(0));
+    expect(new SubDate(0)).toEqual(new Date(0));
+    expect(new SubDate(0)).not.toEqual(new Date(1));
+  });
+
+  test("honours an own valueOf override or a Date-tagged function", () => {
+    const overridden = new Date(0);
+    overridden.valueOf = () => 1;
+    expect(overridden).toEqual(new Date(1));
+    expect(overridden).not.toEqual(new Date(0));
+
+    const fakeDate = () => {};
+    fakeDate[Symbol.toStringTag] = "Date";
+    fakeDate.valueOf = () => 0;
+    expect(new Date(0)).toEqual(fakeDate);
+    expect(new Date(1)).not.toEqual(fakeDate);
+
+    const negZeroDate = { [Symbol.toStringTag]: "Date", valueOf: () => -0 };
+    expect(new Date(0)).toEqual(negZeroDate);
+  });
+
+  test("compares RegExps by source and flags and ignores lastIndex and own keys", () => {
+    expect(/a/gi).toEqual(/a/ig);
+    expect(/a/).not.toEqual(/b/);
+    expect(/a/g).not.toEqual(/a/i);
+    expect(/a/).not.toEqual({});
+
+    const moved = /a/g;
+    moved.lastIndex = 5;
+    expect(moved).toEqual(/a/g);
+    expect(Object.assign(/a/, { extra: 1 })).toEqual(/a/);
+    expect(new SubRegExp("a", "g")).toEqual(/a/g);
+
+    const fakeRegExp = () => {};
+    fakeRegExp[Symbol.toStringTag] = "RegExp";
+    fakeRegExp.source = "a";
+    fakeRegExp.flags = "g";
+    expect(/a/g).toEqual(fakeRegExp);
+    expect(/a/i).not.toEqual(fakeRegExp);
+  });
+
+  test("compares boxed Number, String and Boolean objects by primitive value", () => {
+    expect(new Number(1)).toEqual(new Number(1));
+    expect(new Number(1)).not.toEqual(new Number(2));
+    expect(new Number(NaN)).toEqual(new Number(NaN));
+    expect(new Number(-0)).not.toEqual(new Number(0));
+    expect(new Number(1)).not.toEqual(1);
+    expect(new Number(1)).not.toEqual({});
+    expect(Object.assign(new Number(1), { extra: 1 })).toEqual(new Number(1));
+    expect(new SubNumber(1)).toEqual(new Number(1));
+
+    const overriddenNum = new Number(1);
+    overriddenNum.valueOf = () => 2;
+    expect(overriddenNum).toEqual(new Number(2));
+    expect(overriddenNum).not.toEqual(new Number(1));
+
+    expect(new Boolean(true)).toEqual(new Boolean(true));
+    expect(new Boolean(true)).not.toEqual(new Boolean(false));
+    expect(new Boolean(true)).not.toEqual(true);
+    expect(new Boolean(true)).not.toEqual({});
+    expect(new SubBoolean(true)).toEqual(new Boolean(true));
+
+    expect(new String("a")).toEqual(new String("a"));
+    expect(new String("a")).not.toEqual(new String("b"));
+    expect(new String("")).toEqual(new String(""));
+    expect(new String("")).not.toEqual({});
+    expect(new String("a")).not.toEqual("a");
+    expect(new String("a")).not.toEqual({ 0: "a" });
+    expect(new String("a")).not.toEqual(["a"]);
+
+    const fakeNumFn = () => {};
+    fakeNumFn[Symbol.toStringTag] = "Number";
+    fakeNumFn.valueOf = () => 1;
+    expect(new Number(1)).not.toEqual(fakeNumFn);
+  });
+
+  test("distinguishes boxed Symbol and BigInt objects from primitives and plain objects", () => {
+    const sym = Symbol("a");
+    expect(Object(sym)).not.toEqual(sym);
+    expect(Object(sym)).not.toEqual({});
+    expect(Object(Symbol("a"))).toEqual(Object(Symbol("b")));
+
+    expect(Object(1n)).not.toEqual(1n);
+    expect(Object(1n)).not.toEqual({});
+    expect(Object(1n)).toEqual(Object(2n));
+  });
+
+  test("compares Temporal objects by value and never equates them with plain objects", () => {
+    expect(Temporal.Instant.from("2025-01-01T00:00:00Z")).toEqual(
+      Temporal.Instant.from("2025-01-01T00:00:00Z"),
+    );
+    expect(Temporal.Instant.from("2025-01-01T00:00:00Z")).not.toEqual(
+      Temporal.Instant.from("2025-01-02T00:00:00Z"),
+    );
+    expect(Temporal.ZonedDateTime.from("2025-01-01T00:00:00[UTC]")).toEqual(
+      Temporal.ZonedDateTime.from("2025-01-01T00:00:00[Etc/UTC]"),
+    );
+    expect(Temporal.ZonedDateTime.from("2025-01-01T00:00:00[UTC]")).not.toEqual(
+      Temporal.ZonedDateTime.from("2025-01-02T00:00:00[UTC]"),
+    );
+    expect(Temporal.PlainDateTime.from("2025-01-01T10:00:00")).not.toEqual(
+      Temporal.PlainDateTime.from("2025-01-01T11:00:00"),
+    );
+    expect(Temporal.PlainDate.from("2025-01-01")).toEqual(
+      Temporal.PlainDate.from("2025-01-01"),
+    );
+    expect(Temporal.PlainDate.from("2025-01-01")).not.toEqual(
+      Temporal.PlainDate.from("2025-01-02"),
+    );
+    expect(Temporal.PlainDate.from("2025-01-01")).not.toEqual({});
+    expect(Temporal.PlainTime.from("10:00:00")).not.toEqual(
+      Temporal.PlainTime.from("11:00:00"),
+    );
+    expect(Temporal.PlainYearMonth.from("2025-01")).not.toEqual(
+      Temporal.PlainYearMonth.from("2025-02"),
+    );
+    expect(Temporal.PlainMonthDay.from("01-01")).not.toEqual(
+      Temporal.PlainMonthDay.from("01-02"),
+    );
+    expect(Temporal.Duration.from({ hours: 1 })).toEqual(
+      Temporal.Duration.from({ hours: 1 }),
+    );
+    expect(Temporal.Duration.from({ days: 0 })).toEqual(
+      Temporal.Duration.from({ seconds: 0 }),
+    );
+    expect(Temporal.Duration.from({ hours: 1 })).not.toEqual(
+      Temporal.Duration.from({ minutes: 60 }),
+    );
+    expect(Temporal.Duration.from({ hours: 1 })).not.toEqual(
+      Temporal.Duration.from({ hours: 2 }),
+    );
+  });
+
+  test("compares URLs by href and never equates them with plain or fake objects", () => {
+    expect(new URL("https://a.example")).toEqual(new URL("https://a.example/"));
+    expect(new URL("https://a.example")).not.toEqual(new URL("https://b.example"));
+    expect(new URL("https://a.example")).not.toEqual({});
+    expect(new URL("https://a.example")).not.toEqual({
+      [Symbol.toStringTag]: "URL",
+      href: "https://a.example/",
+    });
+    expect(new SubURL("https://a.example")).toEqual(new URL("https://a.example"));
+
+    const taggedUrl = new URL("https://a.example");
+    Object.defineProperty(taggedUrl, Symbol.toStringTag, { value: "Other" });
+    expect(taggedUrl).toEqual(new URL("https://a.example"));
+  });
+
+  test("distinguishes values by Object.prototype.toString class", () => {
+    expect({ [Symbol.toStringTag]: "A" }).not.toEqual({ [Symbol.toStringTag]: "B" });
+    expect({ [Symbol.toStringTag]: "A" }).not.toEqual({});
+    expect({ [Symbol.toStringTag]: "A", x: 1 }).toEqual({
+      [Symbol.toStringTag]: "A",
+      x: 1,
+    });
+    expect(new ArrayBuffer(1)).not.toEqual({});
+    expect(new ArrayBuffer(1)).toEqual(new ArrayBuffer(2));
+    expect(new SharedArrayBuffer(1)).not.toEqual({});
+    expect(new DataView(new ArrayBuffer(1))).not.toEqual({});
+    expect(new WeakMap()).not.toEqual({});
+    expect(Promise.resolve(1)).not.toEqual({});
+
+    const taggedArray = [1];
+    Object.defineProperty(taggedArray, Symbol.toStringTag, { value: "Other" });
+    expect(taggedArray).not.toEqual([1]);
+
+    const taggedSet = new Set([1]);
+    Object.defineProperty(taggedSet, Symbol.toStringTag, { value: "Other" });
+    expect(taggedSet).toEqual(new Set([1]));
+
+    const taggedMap = new Map([["a", 1]]);
+    Object.defineProperty(taggedMap, Symbol.toStringTag, { value: "Other" });
+    expect(taggedMap).toEqual(new Map([["a", 1]]));
+
+    const taggedTyped = new Uint8Array([1]);
+    Object.defineProperty(taggedTyped, Symbol.toStringTag, { value: "Other" });
+    expect(taggedTyped).toEqual(new Uint8Array([1]));
+  });
+
+  test("applies value equality inside Sets, Maps, toContainEqual, objectContaining and mocks", () => {
+    expect(new Set([new Date(0)])).toEqual(new Set([new Date(0)]));
+    expect(new Set([new Date(0)])).not.toEqual(new Set([new Date(1)]));
+    expect(new Set([new Number(1)])).toEqual(new Set([new Number(1)]));
+    expect(new Set([new Number(1)])).not.toEqual(new Set([new Number(2)]));
+    expect(new Set([new Number(1)])).not.toEqual(new Set([1]));
+    expect(new Set([new String("a")])).not.toEqual(new Set([new String("b")]));
+    expect(new Set([new Boolean(true)])).not.toEqual(new Set([new Boolean(false)]));
+    expect(new Set([/a/])).not.toEqual(new Set([/b/]));
+    expect(new Set([Temporal.PlainDate.from("2025-01-01")])).not.toEqual(
+      new Set([Temporal.PlainDate.from("2025-01-02")]),
+    );
+    expect(new Set([new URL("https://a.example")])).not.toEqual(
+      new Set([new URL("https://b.example")]),
+    );
+
+    expect(new Map([[new Number(1), "a"]])).not.toEqual(
+      new Map([[new Number(2), "a"]]),
+    );
+    expect(new Map([["k", new Date(0)]])).not.toEqual(
+      new Map([["k", new Date(1)]]),
+    );
+
+    expect([new Date(0)]).not.toContainEqual(new Date(1));
+    expect([new Date(0)]).toContainEqual(new Date(0));
+    expect({ at: new Date(0) }).not.toEqual(
+      expect.objectContaining({ at: new Date(1) }),
+    );
+    expect({ at: new Date(0) }).toEqual(
+      expect.objectContaining({ at: new Date(0) }),
+    );
+    expect([new Date(0)]).not.toEqual(expect.arrayContaining([new Date(1)]));
+    expect({ at: new Date(0) }).not.toHaveProperty("at", new Date(1));
+
+    const fn = mock(() => new Date(0));
+    fn(new Date(0));
+    expect(fn).toHaveBeenCalledWith(new Date(0));
+    expect(fn).not.toHaveBeenCalledWith(new Date(1));
+    expect(fn).toHaveReturnedWith(new Date(0));
+    expect(fn).not.toHaveReturnedWith(new Date(1));
+  });
+});

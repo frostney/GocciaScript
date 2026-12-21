@@ -226,3 +226,83 @@ describe("toStrictEqual with typed arrays", () => {
     expect(new Uint8Array([1])).not.toStrictEqual(new Int8Array([1]));
   });
 });
+
+describe("toStrictEqual with Dates, RegExps, boxed values, Temporal, URL and buffers", () => {
+  class SubDate extends Date {}
+  class SubRegExp extends RegExp {}
+  class SubNumber extends Number {}
+  class SubBoolean extends Boolean {}
+  class SubString extends String {}
+  class SubURL extends URL {}
+
+  test("compares Dates, RegExps, boxed values, Temporal and URLs strictly", () => {
+    expect(new Date(5)).toStrictEqual(new Date(5));
+    expect(new Date(0)).not.toStrictEqual(new Date(1));
+    expect(new Date(NaN)).toStrictEqual(new Date(NaN));
+    expect(new SubDate(0)).not.toStrictEqual(new Date(0));
+
+    const fakeDate = () => {};
+    fakeDate[Symbol.toStringTag] = "Date";
+    fakeDate.valueOf = () => 0;
+    expect(new Date(0)).not.toStrictEqual(fakeDate);
+
+    expect(/a/g).toStrictEqual(/a/g);
+    expect(/a/).not.toStrictEqual(/b/);
+    expect(/a/g).not.toStrictEqual(/a/i);
+    expect(new SubRegExp("a")).not.toStrictEqual(/a/);
+
+    expect(new Number(1)).toStrictEqual(new Number(1));
+    expect(new Number(1)).not.toStrictEqual(new Number(2));
+    expect(new Number(NaN)).toStrictEqual(new Number(NaN));
+    expect(new Number(-0)).not.toStrictEqual(new Number(0));
+    expect(new SubNumber(1)).not.toStrictEqual(new Number(1));
+
+    expect(new Boolean(true)).toStrictEqual(new Boolean(true));
+    expect(new Boolean(true)).not.toStrictEqual(new Boolean(false));
+    expect(new SubBoolean(true)).not.toStrictEqual(new Boolean(true));
+
+    expect(new String("a")).toStrictEqual(new String("a"));
+    expect(new String("a")).not.toStrictEqual(new String("b"));
+    expect(new String("")).not.toStrictEqual({});
+    expect(new SubString("a")).not.toStrictEqual(new String("a"));
+
+    expect(new URL("https://a.example")).toStrictEqual(new URL("https://a.example"));
+    expect(new URL("https://a.example")).not.toStrictEqual(new URL("https://b.example"));
+    expect(new SubURL("https://a.example")).not.toStrictEqual(new URL("https://a.example"));
+
+    expect(Temporal.PlainDate.from("2025-01-01")).toStrictEqual(
+      Temporal.PlainDate.from("2025-01-01"),
+    );
+    expect(Temporal.PlainDate.from("2025-01-01")).not.toStrictEqual(
+      Temporal.PlainDate.from("2025-01-02"),
+    );
+  });
+
+  test("compares ArrayBuffer and DataView bytes strictly", () => {
+    expect(new ArrayBuffer(2)).toStrictEqual(new ArrayBuffer(2));
+    expect(new ArrayBuffer(1)).not.toStrictEqual(new ArrayBuffer(2));
+    expect(new Uint8Array([1, 2]).buffer).toStrictEqual(new Uint8Array([1, 2]).buffer);
+    expect(new Uint8Array([1, 2]).buffer).not.toStrictEqual(new Uint8Array([1, 3]).buffer);
+
+    const buf = new Uint8Array([1, 2, 1, 2]).buffer;
+    expect(new DataView(buf, 0, 2)).toStrictEqual(new DataView(buf, 2, 2));
+    expect(new DataView(buf, 0, 2)).not.toStrictEqual(new DataView(buf, 1, 2));
+    expect(new DataView(buf, 0, 1)).not.toStrictEqual(new DataView(buf, 0, 2));
+    expect(new ArrayBuffer(1)).not.toStrictEqual(new DataView(new ArrayBuffer(1)));
+
+    const detached = new ArrayBuffer(1);
+    structuredClone(detached, { transfer: [detached] });
+    expect(detached).toStrictEqual(new ArrayBuffer(1));
+
+    expect(new SharedArrayBuffer(1)).toStrictEqual(new SharedArrayBuffer(2));
+  });
+
+  test("applies strict equality to boxed values and Dates inside Sets and Maps", () => {
+    expect(new Set([new Date(0)])).not.toStrictEqual(new Set([new Date(1)]));
+    expect(new Set([new SubDate(0)])).not.toStrictEqual(new Set([new Date(0)]));
+    expect(new Set([new Number(1)])).not.toStrictEqual(new Set([new Number(2)]));
+    expect(new Map([["k", new Number(1)]])).not.toStrictEqual(
+      new Map([["k", new Number(2)]]),
+    );
+  });
+});

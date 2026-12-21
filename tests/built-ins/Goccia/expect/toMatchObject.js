@@ -434,3 +434,60 @@ describe("toMatchObject with typed arrays", () => {
     expect({ 0: 9, 1: 2 }).not.toMatchObject(new Uint8Array([1, 2]));
   });
 });
+
+describe("toMatchObject with Dates, String objects and tagged functions", () => {
+  class SubDate extends Date {}
+
+  test("compares expected Dates in full, top-level and nested", () => {
+    expect(new Date(0)).toMatchObject(new Date(0));
+    expect(new Date(0)).not.toMatchObject(new Date(1));
+    expect(new Date(NaN)).toMatchObject(new Date(NaN));
+    expect(new Date(0)).not.toMatchObject(new Date(NaN));
+    expect({ d: new Date(0) }).toMatchObject({ d: new Date(0) });
+    expect({ d: new Date(0) }).not.toMatchObject({ d: new Date(1) });
+    expect({}).not.toMatchObject(new Date(0));
+    expect(new Date(0)).toMatchObject({});
+    expect(new Date(0)).not.toMatchObject(Object.create(Date.prototype));
+    expect(new SubDate(0)).not.toMatchObject(new Date(1));
+    expect(new Date(0)).toMatchObject(new SubDate(0));
+  });
+
+  test("compares a Date or RegExp against an expected function tagged as one", () => {
+    const fakeDate0 = () => {};
+    fakeDate0[Symbol.toStringTag] = "Date";
+    fakeDate0.valueOf = () => 0;
+    expect(new Date(0)).toMatchObject(fakeDate0);
+
+    const fakeDate1 = () => {};
+    fakeDate1[Symbol.toStringTag] = "Date";
+    fakeDate1.valueOf = () => 1;
+    expect(new Date(0)).not.toMatchObject(fakeDate1);
+
+    const fakeRegExp = () => {};
+    fakeRegExp[Symbol.toStringTag] = "RegExp";
+    fakeRegExp.source = "a";
+    fakeRegExp.flags = "g";
+    expect(/a/g).toMatchObject(fakeRegExp);
+    expect(/a/i).not.toMatchObject(fakeRegExp);
+  });
+
+  test("compares two String objects in full and one against a plain object as a subset", () => {
+    expect(new String("a")).toMatchObject(new String("a"));
+    expect(new String("a")).not.toMatchObject(new String("b"));
+    expect(new String("ab")).not.toMatchObject(new String("a"));
+    expect(new String("ab")).toMatchObject({ 0: "a" });
+    expect({ 0: "a", 1: "b" }).toMatchObject(new String("a"));
+    expect({}).toMatchObject(new String(""));
+  });
+
+  test("treats expected RegExp, Number, Boolean, Temporal and URL objects as shapes", () => {
+    expect(/a/).toMatchObject(/b/);
+    expect({}).toMatchObject(/a/);
+    expect(new Number(1)).toMatchObject(new Number(2));
+    expect(new Boolean(true)).toMatchObject(new Boolean(false));
+    expect(Temporal.PlainDate.from("2025-01-01")).toMatchObject(
+      Temporal.PlainDate.from("2025-01-02"),
+    );
+    expect(new URL("https://a.example")).toMatchObject(new URL("https://b.example"));
+  });
+});
