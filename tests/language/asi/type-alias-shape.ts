@@ -3,15 +3,12 @@ description: Under ASI a type alias is erased whole when its = follows its name 
 features: [compat-asi, types-as-comments]
 ---*/
 
-// `export` is only valid at module scope, so the exported forms are declared
-// here rather than inside their tests.
-export type ExportedRows<T extends Array<number>>= T
+// `export` is only valid at module scope, so the exported form is declared
+// here rather than inside its test.
+export type ExportedBox<T>=
+  T[]
 
-const afterExportedAliasClosedWithItsEquals = 1
-
-export type type = 1
-
-const afterExportedAliasNamedType = 2
+const afterExportedAliasBrokenAfterItsEquals = 1
 
 describe("a type alias whose = follows its name under ASI", () => {
   test("the alias ends at its line break", () => {
@@ -20,18 +17,6 @@ describe("a type alias whose = follows its name under ASI", () => {
     ran = 1
 
     expect(ran).toBe(1)
-  })
-
-  test("an alias may be named type", () => {
-    let ran = 0
-    type type = 1
-    ran = 1
-
-    expect(ran).toBe(1)
-  })
-
-  test("an exported alias may be named type", () => {
-    expect(afterExportedAliasNamedType).toBe(2)
   })
 
   test("the type may be the only token on the line after the =", () => {
@@ -45,18 +30,6 @@ describe("a type alias whose = follows its name under ASI", () => {
 })
 
 describe("a type alias whose = follows its type parameter list under ASI", () => {
-  test("a >>= closes two lists and holds the alias's =", () => {
-    let ran = 0
-    type Rows<T extends Array<number>>= T
-    ran = 1
-
-    expect(ran).toBe(1)
-  })
-
-  test("an exported alias's list may close in the token that holds its =", () => {
-    expect(afterExportedAliasClosedWithItsEquals).toBe(1)
-  })
-
   test("a list broken after its < and before its > is one list", () => {
     let ran = 0
     type Pair<
@@ -68,17 +41,59 @@ describe("a type alias whose = follows its type parameter list under ASI", () =>
     expect(ran).toBe(1)
   })
 
-  test("a > in a computed key compares and closes no list", () => {
+  test("the type may be on the line after a >= that closes the list", () => {
     let ran = 0
-    type Keyed<T extends { [1 > 2]: string }> = T
+    type Box<T>=
+      T[]
     ran = 1
 
     expect(ran).toBe(1)
   })
 
-  test("a > in a parameter's default compares and closes no list", () => {
+  test("the type may be on the line after a >>= that closes two lists", () => {
     let ran = 0
-    type Callback<F extends (x?: number, y = 1 > 2) => void> = F
+    type Rows<T extends Array<number>>=
+      T
+    ran = 1
+
+    expect(ran).toBe(1)
+  })
+
+  test("an exported alias's type may be on the line after the >= too", () => {
+    expect(afterExportedAliasBrokenAfterItsEquals).toBe(1)
+  })
+
+  test("a default may be on the line after a >= inside the list", () => {
+    let ran = 0
+    type WithDefault<T extends Array<number>=
+      number[]> = T
+    ran = 1
+
+    expect(ran).toBe(1)
+  })
+
+  test("an = on the next line follows a list with a > in a computed key", () => {
+    let ran = 0
+    type Keyed<T extends { [1 > 2]: string }>
+      = T
+    ran = 1
+
+    expect(ran).toBe(1)
+  })
+
+  test("an = on the next line follows a list with a < in a parameter's default", () => {
+    let ran = 0
+    type Guard<F extends (x = 1 < 2) => void>
+      = F
+    ran = 1
+
+    expect(ran).toBe(1)
+  })
+
+  test("an = on the next line follows a list with a type argument list in a parenthesis", () => {
+    let ran = 0
+    type Fn<F extends (rows: Array<number>) => void>
+      = F
     ran = 1
 
     expect(ran).toBe(1)

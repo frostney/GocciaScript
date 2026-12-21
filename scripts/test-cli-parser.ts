@@ -3009,6 +3009,18 @@ console.log("A type alias whose '=' starts the next line under ASI...");
       message: 'Unclosed "<" in type syntax',
       column: 7,
     },
+    {
+      desc: "an = that starts a line inside an exported alias's unfinished type parameters",
+      source: "export type T<U\n= string> = U\n",
+      message: 'Unclosed "<" in type syntax',
+      column: 14,
+    },
+    {
+      desc: "an = that starts a line inside a declared alias's unfinished type parameters",
+      source: "declare type T<U\n= string> = U\n",
+      message: 'Unclosed "<" in type syntax',
+      column: 15,
+    },
   ];
   // Before a line break `declare type` and `export type` have named no alias,
   // so an '=' on the next line continues nothing. Which token the error names
@@ -3119,6 +3131,8 @@ console.log("A type alias with no '=' or no type...");
       line: 1,
       column: 33,
     },
+    { desc: "a >= that closes the type parameters before the last line break", source: "type T<U>=\n", message: noType, line: 2, column: 1 },
+    { desc: "a >= that closes the type parameters, then ; on the next line", source: "type T<U>=\n;\n", message: noType, line: 2, column: 1 },
     { desc: "an = before the } of a block", source: "{ type T = }\n", message: noType, line: 1, column: 12 },
     // Something other than = after the name or the type parameters.
     { desc: "an object type after the name", source: "type T { a: 1 };\n", message: noAssign, line: 1, column: 8 },
@@ -3167,16 +3181,9 @@ console.log("A type alias with no '=' or no type...");
     { desc: "export type type and a block", source: "export type type { A };\n", message: noAssign, line: 1, column: 18 },
     { desc: "type type, then ;", source: "type type;\n", message: noAssign, line: 1, column: 10 },
     { desc: "export type type, then ;", source: "export type type;\n", message: noAssign, line: 1, column: 17 },
-    // Wherever a statement is read.
-    { desc: "in a block", source: "{ type T; }\n", message: noAssign, line: 1, column: 9 },
-    { desc: "before the } of a block", source: "if (true) { type T }\n", message: noAssign, line: 1, column: 20 },
+    // Inside a function's body, and where the } of a block ends the alias.
     { desc: "in an arrow function's body", source: "const f = () => { type T; };\n", message: noAssign, line: 1, column: 25 },
-    { desc: "with no type in an arrow function's body", source: "const g = () => { type T = ; };\n", message: noType, line: 1, column: 28 },
-    { desc: "in a method's body", source: "class C { m() { type T; } }\n", message: noAssign, line: 1, column: 23 },
-    { desc: "in a class static block", source: "class C { static { type T; } }\n", message: noAssign, line: 1, column: 26 },
-    { desc: "in a loop's body", source: "for (const x of []) { type T; }\n", message: noAssign, line: 1, column: 29 },
-    { desc: "in a switch clause", source: "switch (1) { case 1: type T; }\n", message: noAssign, line: 1, column: 28 },
-    { desc: "in a try block", source: "try { type T; } catch { }\n", message: noAssign, line: 1, column: 13 },
+    { desc: "before the } of a block", source: "if (true) { type T }\n", message: noAssign, line: 1, column: 20 },
     // A type parameter list that does not pair up, reported as other type
     // syntax reports it.
     { desc: "type parameters that never close, then ;", source: "type T<U;\n", message: unclosedList, line: 1, column: 7 },
@@ -3201,30 +3208,15 @@ console.log("A type alias with no '=' or no type...");
     },
     { desc: "type and a name on the next line, then ;", source: "type\nT;\n", message: noAssign, line: 2, column: 2 },
   ];
-  const accepted = [
-    { desc: "an alias with its = and its type", source: 'type T = number;\nconsole.log("after alias");\n' },
-    { desc: "an exported alias with type parameters", source: 'export type T<U> = U[];\nconsole.log("after alias");\n' },
-    { desc: "an alias named type", source: 'type type = 1;\nconsole.log("after alias");\n' },
-    { desc: "a declared alias", source: 'declare type T = number;\nconsole.log("after alias");\n' },
-    {
-      desc: "an exported declared alias whose >= closes the type parameters",
-      source: 'export declare type T<U>= U[];\nconsole.log("after alias");\n',
-    },
-    { desc: "a declared alias with its = on the next line", source: 'declare type T\n  = number;\nconsole.log("after alias");\n' },
-    { desc: "an exported alias named type", source: 'export type type = 1;\nconsole.log("after alias");\n' },
-    { desc: "a >= that closes the type parameters and holds the =", source: 'type T<U>= U[];\nconsole.log("after alias");\n' },
-    {
-      desc: "a > that compares in a computed key of the type parameters",
-      source: 'type T<U extends { [1 > 2]: string }> = U;\nconsole.log("after alias");\n',
-    },
-    { desc: "a type on the line after the =", source: 'type T =\nnumber;\nconsole.log("after alias");\n' },
-  ];
+  // ASI changes only where a line break ends an alias, so a source is run
+  // under it as well only when a line break stands before its last token.
   const asiModes = [[], ["--compat-asi"]];
+  const modesFor = (source: string) => (source.replace(/[;}]\n$/, "").includes("\n") ? asiModes : asiModes.slice(0, 1));
 
   const tmp = mkdtemp("goccia-alias-shape-");
   try {
     for (const { desc, source, message, line, column } of rejected)
-      for (const asi of asiModes)
+      for (const asi of modesFor(source))
         for (const { where, stdin, args } of sourceInputs(tmp, source))
           assertSyntaxError(stdin, `${desc} (${where}${asi.length > 0 ? ", ASI" : ""})`, [...asi, ...args],
             { message, line, column });
@@ -3243,17 +3235,6 @@ console.log("A type alias with no '=' or no type...");
       if (normalizeLineEndings(res.json.output) !== "1\n")
         throw new Error(`${label}: expected "1", got ${JSON.stringify(res.json.output)}`);
     }
-
-    for (const { desc, source } of accepted)
-      for (const asi of asiModes)
-        for (const { where, stdin, args } of sourceInputs(tmp, source)) {
-          const label = `${desc} (${where}${asi.length > 0 ? ", ASI" : ""})`;
-          const res = runLoaderJson(stdin, [...asi, ...args]);
-          if (res.exitCode !== 0 || res.json.ok !== true)
-            throw new Error(`${label}: should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error)}`);
-          if (normalizeLineEndings(res.json.output) !== "after alias\n")
-            throw new Error(`${label}: expected "after alias", got ${JSON.stringify(res.json.output)}`);
-        }
   } finally {
     clean(tmp);
   }

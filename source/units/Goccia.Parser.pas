@@ -18336,7 +18336,7 @@ var
   // `export` and `declare` as well.
   function AssignContinuesAliasHead: Boolean;
   var
-    HeadIndex, NameIndex, AngleDepth: Integer;
+    HeadIndex, NameIndex, AngleDepth, BracketDepth: Integer;
 
     function IsUnescapedTypeKeywordAt(const AIndex: Integer): Boolean;
     var
@@ -18356,14 +18356,28 @@ var
     // pair up, counted by TypeAngleCloseCount and TypeAngleOpenCount: `>>`
     // and `>>>` close two and three lists, `>=` closes one before a default's
     // `=`, and `<<` opens two, as it does where a type argument list starts
-    // with a generic function type (`X<<U>() => U>`).
+    // with a generic function type (`X<<U>() => U>`). Inside a parenthesis or
+    // a square bracket they are not counted, as SkipTypeAliasDeclaration does
+    // not count them from the other end: a computed key and a function type's
+    // parameter default hold expressions, where `a > b` compares. The skip
+    // asks at its own bracket depth 0, so the brackets behind the '=' pair up.
     if FTokens[NameIndex].TokenType in [gttGreater, gttRightShift,
          gttUnsignedRightShift] then
     begin
       AngleDepth := 0;
+      BracketDepth := 0;
       repeat
-        Inc(AngleDepth, TypeAngleCloseCount(FTokens[NameIndex].TokenType) -
-          TypeAngleOpenCount(FTokens[NameIndex].TokenType));
+        case FTokens[NameIndex].TokenType of
+          gttRightParen, gttRightBracket:
+            Inc(BracketDepth);
+          gttLeftParen, gttLeftBracket:
+            Dec(BracketDepth);
+        else
+          if BracketDepth = 0 then
+            Inc(AngleDepth,
+              TypeAngleCloseCount(FTokens[NameIndex].TokenType) -
+              TypeAngleOpenCount(FTokens[NameIndex].TokenType));
+        end;
         Dec(NameIndex);
       until (AngleDepth <= 0) or (NameIndex < StartIndex);
       // Brackets that do not pair up are no type parameter list: the scan
@@ -18371,14 +18385,10 @@ var
       if AngleDepth <> 0 then
         Exit;
     end;
-    // The head's `type` is the token before the skip. After `declare` it is
-    // the skip's first token instead. A skip with `type` in neither place is
-    // no alias's, whatever sent it here.
-    if IsUnescapedTypeKeywordAt(StartIndex - 1) then
-      HeadIndex := StartIndex - 1
-    else if IsUnescapedTypeKeywordAt(StartIndex) then
-      HeadIndex := StartIndex
-    else
+    // The head's `type` is the token before the skip: each skip in this mode
+    // starts after one. A skip that starts anywhere else is no alias's.
+    HeadIndex := StartIndex - 1;
+    if not IsUnescapedTypeKeywordAt(HeadIndex) then
       Exit;
     Result := (NameIndex = HeadIndex + 1) and
       IsIdentifierNameToken(FTokens[NameIndex].TokenType);
@@ -18439,10 +18449,19 @@ var
          gttUnsignedRightShift]) then
       Exit(False);
     if AMode = ssmTypeDeclaration then
+    begin
+      // A '>=', '>>=' or '>>>=' closes a type parameter or argument list and
+      // holds the '=' after it (`type Box<T>=`), so a break after one leaves
+      // the alias, or a type parameter's default, waiting for its type as a
+      // break after '=' does.
+      if PreviousToken.TokenType in [gttGreaterEqual, gttRightShiftAssign,
+           gttUnsignedRightShiftAssign] then
+        Exit(False);
       Exit(not AssignContinuesAliasHead and
         ((FCurrent = StartIndex) or
          not TypeContinuesAcrossLineBreak(FCurrent - 1, TypeStartIndex,
            OpenerFollowsImport, DefaultLexicalGoal)));
+    end;
     if AMode = ssmAmbientDeclaration then
     begin
       if TypeKind <> stkNone then
@@ -19413,13 +19432,13 @@ end;
 // token of the next line).
 //
 // The type parameter list is the angle brackets that pair up from the '<'
-// after the name, counted as AssignContinuesAliasHead counts them. Inside a
-// parenthesis or a bracket they are not counted: a parameter's default and a
-// computed key are expressions, where `a > b` compares. A list that does not
-// close or closes more than is open, and a ')' or ']' in it that closes
-// nothing, are reported as other type syntax reports them. A '>=', '>>=' or
-// '>>>=' that closes the list is the list's end and the alias's '=' in one
-// token: `type Box<T>= T[]`.
+// after the name, counted as AssignContinuesAliasHead counts them from the
+// other end. Inside a parenthesis or a square bracket they are not counted:
+// a computed key and a function type's parameter default are expressions,
+// where `a > b` compares. A list that does not close or closes more than is
+// open, and a ')' or ']' in it that closes nothing, are reported as other
+// type syntax reports them. A '>=', '>>=' or '>>>=' that closes the list is
+// the list's end and the alias's '=' in one token: `type Box<T>= T[]`.
 //
 // Only the presence of a type is asked for: its first token is the one after
 // the '=', and what the type holds from there to the end of the skip is not

@@ -13,6 +13,20 @@ export type type = 1;
 
 const afterExportedAliasNamedType = 2;
 
+// `declare` modifies a declaration at module scope too.
+declare type DeclaredId = number;
+
+const afterDeclaredAlias = 3;
+
+declare type DeclaredOnTwoLines
+  = number;
+
+const afterDeclaredAliasOnTwoLines = 4;
+
+export declare type ExportedDeclaredBox<T>= T[];
+
+const afterExportedDeclaredAlias = 5;
+
 describe("a type alias whose = follows its name", () => {
   test("the = may touch the name and the type", () => {
     let ran = 0;
@@ -42,6 +56,15 @@ describe("a type alias whose = follows its name", () => {
     expect(afterExportedAliasNamedType).toBe(2);
   });
 
+  test("the type may be on the line after the =", () => {
+    let ran = 0;
+    type Id =
+      number;
+    ran = 1;
+
+    expect(ran).toBe(1);
+  });
+
   test("an alias in a nested block is erased where it stands", () => {
     let ran = 0;
     {
@@ -53,7 +76,29 @@ describe("a type alias whose = follows its name", () => {
   });
 });
 
+describe("a declared type alias", () => {
+  test("it takes its = and its type", () => {
+    expect(afterDeclaredAlias).toBe(3);
+  });
+
+  test("its = may start the next line", () => {
+    expect(afterDeclaredAliasOnTwoLines).toBe(4);
+  });
+
+  test("an exported one's list may close in the token that holds its =", () => {
+    expect(afterExportedDeclaredAlias).toBe(5);
+  });
+});
+
 describe("a type alias whose = follows its type parameter list", () => {
+  test("a >= closes the list and holds the alias's =", () => {
+    let ran = 0;
+    type Box<T>= T[];
+    ran = 1;
+
+    expect(ran).toBe(1);
+  });
+
   test("a >>= closes two lists and holds the alias's =", () => {
     let ran = 0;
     type Rows<T extends Array<number>>= T;
