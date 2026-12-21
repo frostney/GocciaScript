@@ -64,6 +64,7 @@ Code, tests or output that worked in 0.20.0 can behave differently:
 
 ### 🏗️ Internal
 
+- chore(awfy): bump pin to 18be3568 (#3093)
 - chore(test262): bump pin to e4a5a93b (#2794)
 - chore(skills): sync provisioned skills (#2988)
 - chore(awfy): bump pin to 0b6dd93a (#2986)
