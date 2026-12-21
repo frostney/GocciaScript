@@ -19411,9 +19411,10 @@ end;
 // after the name, counted as AssignContinuesAliasHead counts them. Inside a
 // parenthesis or a bracket they are not counted: a parameter's default and a
 // computed key are expressions, where `a > b` compares. A list that does not
-// close, or closes more than is open, is reported as other type syntax
-// reports it. A '>=', '>>=' or '>>>=' that closes the list is the list's end
-// and the alias's '=' in one token: `type Box<T>= T[]`.
+// close or closes more than is open, and a ')' or ']' in it that closes
+// nothing, are reported as other type syntax reports them. A '>=', '>>=' or
+// '>>>=' that closes the list is the list's end and the alias's '=' in one
+// token: `type Box<T>= T[]`.
 //
 // Only the presence of a type is asked for: its first token is the one after
 // the '=', and what the type holds from there to the end of the skip is not
@@ -19458,8 +19459,11 @@ begin
         gttLeftParen, gttLeftBracket:
           Inc(BracketDepth);
         gttRightParen, gttRightBracket:
-          if BracketDepth > 0 then
+          begin
+            if BracketDepth = 0 then
+              RaiseUnexpectedTypeBracket(FTokens[Index]);
             Dec(BracketDepth);
+          end;
       else
         if BracketDepth = 0 then
         begin
