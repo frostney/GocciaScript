@@ -29,6 +29,7 @@
 
 import { readdirSync, readFileSync, writeFileSync } from "fs";
 import { join, resolve } from "path";
+import { pathToFileURL } from "url";
 import { SectionRunner } from "./test-cli/sections";
 import {
   $,
@@ -59,6 +60,10 @@ function assertIncludes(text: string, part: string, message: string): void {
 }
 
 const BUN = process.execPath;
+// A report prints a word as it is when a shell reads every character of it as
+// written, and as a JSON string otherwise: on Windows the path of Bun has
+// backslashes.
+const BUN_WORD = /^[\w@%+=:,./-]+$/.test(BUN) ? BUN : JSON.stringify(BUN);
 const isWindows = process.platform === "win32";
 /** A child that runs `code`. */
 const js = (code: string): string[] => [BUN, "-e", code];
@@ -207,6 +212,11 @@ console.log("describeRun() prints the exit code, signal, byte counts, command an
     "stderr text, an argument with a space and an empty one",
   );
   assertEqual(
+    describeRun(facts({ command: ["C:\\tools\\prog.exe", "--check-refs"], exitCode: 2 })),
+    'exit 2, no signal, stdout 0 bytes, stderr 0 bytes: "C:\\\\tools\\\\prog.exe" --check-refs\n  stderr: (empty)',
+    "a path with backslashes, as a JSON string",
+  );
+  assertEqual(
     describeRun(facts({ exitCode: null, signalCode: "SIGSEGV", stdoutBytes: 12, stderrBytes: null, stderr: null })),
     "no exit code, signal SIGSEGV, stdout 12 bytes, stderr not read: prog",
     "a signal and a stream that was not read",
@@ -230,7 +240,7 @@ console.log("describeRunsSince() prints the runs since a mark, the last three at
   spawnSync(js("process.exit(7);"));
   assertEqual(
     describeRunsSince(mark),
-    `\nThe run before this returned:\n  - exit 7, no signal, stdout 0 bytes, stderr 0 bytes: ${BUN} -e "process.exit(7);"\n      stderr: (empty)`,
+    `\nThe run before this returned:\n  - exit 7, no signal, stdout 0 bytes, stderr 0 bytes: ${BUN_WORD} -e "process.exit(7);"\n      stderr: (empty)`,
     "one run",
   );
   for (const code of [1, 2, 3, 4]) spawnSync(js(`process.stderr.write("e${code}"); process.exit(${code});`));
@@ -261,7 +271,7 @@ console.log("describeUnreportedRunsSince() leaves out the runs a report has cove
   spawnSync(js("process.exit(16);"));
   assertEqual(
     describeUnreportedRunsSince(runMark() - 1),
-    `\nThe run before this returned:\n  - exit 16, no signal, stdout 0 bytes, stderr 0 bytes: ${BUN} -e "process.exit(16);"\n      stderr: (empty)`,
+    `\nThe run before this returned:\n  - exit 16, no signal, stdout 0 bytes, stderr 0 bytes: ${BUN_WORD} -e "process.exit(16);"\n      stderr: (empty)`,
     "a mark after the last report still decides",
   );
 }
@@ -346,12 +356,12 @@ console.log("A failed section carries what its runs returned...");
   });
   spawnSync(js("process.exit(10);"));
   assertEqual(runner.finish("demo.ts"), 1, "the run fails");
-  const report = `\nThe run before this returned:\n  - exit 1, no signal, stdout 0 bytes, stderr 0 bytes: ${BUN} -e "process.exit(1);"\n      stderr: (empty)`;
+  const report = `\nThe run before this returned:\n  - exit 1, no signal, stdout 0 bytes, stderr 0 bytes: ${BUN_WORD} -e "process.exit(1);"\n      stderr: (empty)`;
   assertIncludes(out.join("\n"), `  FAILED: expected a message, got (exit 1):\n${report}`, "where it failed");
   assertIncludes(
     err.join("\n"),
     `  - silent child\n      expected a message, got (exit 1):\n\n      The run before this returned:\n` +
-      `        - exit 1, no signal, stdout 0 bytes, stderr 0 bytes: ${BUN} -e "process.exit(1);"\n            stderr: (empty)`,
+      `        - exit 1, no signal, stdout 0 bytes, stderr 0 bytes: ${BUN_WORD} -e "process.exit(1);"\n            stderr: (empty)`,
     "and in the summary, every line under the section's name",
   );
   assertIncludes(printedInside, "\nThe run before this returned:\n  - exit 9, ", "a helper's own report has its run");
@@ -367,8 +377,8 @@ console.log("A script that fails without reporting a run gets its last runs prin
 {
   const dir = mkdtemp("goccia-spawn-test-");
   try {
-    const module = JSON.stringify(resolve(import.meta.dir, "test-cli/spawn.ts"));
-    const sections = JSON.stringify(resolve(import.meta.dir, "test-cli/sections.ts"));
+    const module = JSON.stringify(pathToFileURL(resolve(import.meta.dir, "test-cli/spawn.ts")).href);
+    const sections = JSON.stringify(pathToFileURL(resolve(import.meta.dir, "test-cli/sections.ts")).href);
     const silent = JSON.stringify(js("process.exit(2);"));
     const later = JSON.stringify(js("process.exit(5);"));
     const scripts: Record<string, string> = {
@@ -394,7 +404,7 @@ console.log("A script that fails without reporting a run gets its last runs prin
         clean(temp);
       }
     };
-    const report = `\nThe run this script made returned:\n  - exit 2, no signal, stdout 0 bytes, stderr 0 bytes: ${BUN} -e "process.exit(2);"\n      stderr: (empty)\n`;
+    const report = `\nThe run this script made returned:\n  - exit 2, no signal, stdout 0 bytes, stderr 0 bytes: ${BUN_WORD} -e "process.exit(2);"\n      stderr: (empty)\n`;
 
     const throws = runScript("throws.ts");
     assertEqual(throws.exitCode, 1, "an uncaught error exits 1");
@@ -420,7 +430,7 @@ console.log("A script that fails without reporting a run gets its last runs prin
     assertEqual(
       reportsThenRuns.stderr,
       `failed:${report.replace("The run this script made returned:", "The run before this returned:")}` +
-        `\nThe run this script made since its last report returned:\n  - exit 5, no signal, stdout 0 bytes, stderr 0 bytes: ${BUN} -e "process.exit(5);"\n      stderr: (empty)\n`,
+        `\nThe run this script made since its last report returned:\n  - exit 5, no signal, stdout 0 bytes, stderr 0 bytes: ${BUN_WORD} -e "process.exit(5);"\n      stderr: (empty)\n`,
       "a run after a script's own report is printed as it exits",
     );
 
