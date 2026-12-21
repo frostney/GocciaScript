@@ -38,15 +38,22 @@ class WaitError(RuntimeError):
 
 
 def not_found(error: WaitError) -> bool:
-    """Whether GitHub answered ERROR's request that what it names does not exist."""
+    """Whether GitHub answered ERROR's request that what it names does not exist.
+
+    A rate limit, a REST hold or a transient failure is never that answer,
+    whatever its message says. Otherwise the status decides; an error without
+    one counts only when its text says "not found", never for the digits 404,
+    which a hold's end time can contain.
+    """
+    if isinstance(error, (RateLimited, TransientError)):
+        return False
     if getattr(error, "status", None) is not None:
         return error.status == 404
-    detail = str(getattr(error, "detail", error)).lower()
-    return "404" in detail or "not found" in detail
+    return "not found" in str(getattr(error, "detail", error)).lower()
 
 
 class RateLimited(WaitError):
-    """The primary GraphQL read is explicitly rate-limited."""
+    """GitHub rate-limited the request, or a REST hold kept it from being sent."""
 
 
 class LockHeld(WaitError):
@@ -664,8 +671,46 @@ def stable_digest(value: Any) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
+# What git rev-parse says outside a working tree, such as in a bare repository or its .git directory.
+NO_WORK_TREE = ("not a git repository", "must be run in a work tree")
+
+
+def checkout_top() -> Path:
+    """The top of the working tree the current directory is in, or the current directory outside one.
+
+    Raises WaitError when Git cannot tell, so a retry never picks another checkpoint than the one it wrote.
+    """
+    env = {key: value for key, value in os.environ.items() if key not in ("GIT_DIR", "GIT_WORK_TREE")}
+    env["LC_ALL"] = "C"
+    try:
+        found = run_present(["git", "rev-parse", "--show-toplevel"], capture_output=True, env=env, timeout=30)
+    except (OSError, subprocess.SubprocessError) as error:
+        raise WaitError(f"cannot find the checkout's top for the default --state path: {error}") from error
+    if found.returncode != 0:
+        message = os.fsdecode(found.stderr).strip()
+        here = Path.cwd()
+        # Git also says so inside a checkout it cannot read, such as one whose object directory is missing.
+        if any(marker in message for marker in NO_WORK_TREE) and not any(
+                (directory / ".git").exists() for directory in (here, *here.parents)):
+            return here
+        raise WaitError(f"cannot find the checkout's top for the default --state path: {message}")
+    # Only Git's own newline ends the path: a directory name can end in whitespace or be no valid UTF-8.
+    return Path(os.fsdecode(found.stdout[:-1] if found.stdout.endswith(b"\n") else found.stdout))
+
+
 def default_state_path(kind: str, identity: dict[str, Any]) -> Path:
-    return Path(".agent/waits") / f"{kind}-{stable_digest(identity)[:12]}.json"
+    """The state file for KIND and IDENTITY in .agent/waits/ at the top of the checkout, whatever the directory.
+
+    Earlier versions wrote it below the current directory. A file left there, or the lock an earlier version
+    holds there before it writes one, with no file at the top yet, is still the one to use from that
+    directory: it can hold a reply's posting receipt that keeps a retry from posting it twice. From another
+    directory, pass it with --state.
+    """
+    name = f"{kind}-{stable_digest(identity)[:12]}.json"
+    current = checkout_top() / ".agent" / "waits" / name
+    earlier = Path.cwd() / ".agent" / "waits" / name
+    left = earlier.exists() or Path(f"{earlier}.lock").exists()
+    return earlier if left and not current.exists() else current
 
 
 def load_state(path: Path | None) -> dict[str, Any] | None:
