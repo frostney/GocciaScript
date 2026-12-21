@@ -9978,10 +9978,10 @@ begin
     begin
       if not FForInLoopsEnabled then
       begin
-        Result := SkipUnsupportedLoop(SForInLoopsDisabled, SSuggestForInLoops,
-          ALine, AColumn, HeadStart);
+        // The skip reads the head again and uses nothing parsed so far.
         Variables[0].Initializer.Free;
-        Exit;
+        Exit(SkipUnsupportedLoop(SForInLoopsDisabled, SSuggestForInLoops,
+          ALine, AColumn, HeadStart));
       end;
 
       Advance; // consume 'in'
@@ -10019,14 +10019,13 @@ begin
     begin
       if ClassifyForHead(AfterFirstName, True, True) = fhkInOrOf then
         RefuseForHead(FTokens[AfterFirstName]);
-      Result := SkipUnsupportedLoop(STraditionalForLoopsDisabled,
-        SSuggestTraditionalForLoops, ALine, AColumn, HeadStart);
       for I := 0 to High(Variables) do
       begin
         Variables[I].Pattern.Free;
         Variables[I].Initializer.Free;
       end;
-      Exit;
+      Exit(SkipUnsupportedLoop(STraditionalForLoopsDisabled,
+        SSuggestTraditionalForLoops, ALine, AColumn, HeadStart));
     end;
 
     Consume(gttSemicolon, 'Expected '';'' after for-init declaration',
