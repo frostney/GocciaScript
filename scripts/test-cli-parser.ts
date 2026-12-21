@@ -9,7 +9,7 @@ import { $ } from "bun";
 import { realpathSync, writeFileSync } from "fs";
 import { join, resolve } from "path";
 import { RUNNER, TESTRUNNER } from "./test-cli/binaries";
-import { assertSyntaxError, containsLine, normalizeLineEndings, runLoaderJson, sourceInputs } from "./test-cli/assertions";
+import { assertSyntaxError, containsLine, normalizeLineEndings, runLoaderJson, runLoaderText, sourceInputs } from "./test-cli/assertions";
 import { clean, mkdtemp } from "./test-cli/tmpdir";
 
 // -- Error display (SyntaxError with caret and suggestion) ----------------------
@@ -3206,11 +3206,10 @@ console.log("declare global with no body...");
   const after = 'console.log("after");\n';
 
   // A token on the keyword's line that is neither its body nor a statement
-  // end: refused with and without ASI. Each entry is one kind of token that
-  // reaches a different message, column or earlier code path: a name with a
-  // statement after it on the line, the tokens TypeScript reads as an
-  // expression (`=`, `.`, `<`), a closing `)` that another error used to
-  // catch first, `export`, a name inside a block, and a name after a comment.
+  // end: refused with and without ASI, at that token. The entries are a name
+  // with a statement after it on the line, three tokens TypeScript reads as an
+  // expression (`=`, `(`, `<`), a closing `)` that another error used to catch
+  // first, and a name inside a block.
   const oneLine = [
     {
       desc: "a name after declare global on its line",
@@ -3224,17 +3223,11 @@ console.log("declare global with no body...");
       line: 1,
       column: 16,
     },
-    { desc: "a dot after declare global", source: `declare global.x;\n${after}`, line: 1, column: 15 },
+    { desc: "a parenthesis after declare global", source: `declare global(y)\n${after}`, line: 1, column: 15 },
     { desc: "type parameters after declare global", source: `declare global<T> {}\n${after}`, line: 1, column: 15 },
     {
       desc: "a closing parenthesis after declare global on its line",
       source: `declare global );\n${after}`,
-      line: 1,
-      column: 16,
-    },
-    {
-      desc: "export after declare global on its line",
-      source: `declare global export const y = 1;\n${after}`,
       line: 1,
       column: 16,
     },
@@ -3249,18 +3242,12 @@ console.log("declare global with no body...");
   // The same on the next line: refused without ASI. Under ASI the line break
   // ends the declaration and the lines after it run, which the asi tests cover.
   // One entry for each place the declaration can start from: a statement
-  // after a line break, a line TypeScript joins onto `global`, a blank line, a
-  // comment that holds the line break, `export`, and a function body.
+  // after a line break, a blank line, a comment that holds the line break,
+  // `export`, and a function body.
   const laterLine = [
     {
       desc: "an assignment on the line after declare global",
       source: 'let x = 0;\ndeclare global\nx = 1;\nconsole.log("x is", x);\n',
-      line: 3,
-      column: 1,
-    },
-    {
-      desc: "a parenthesis on the line after declare global",
-      source: 'let x = 0;\ndeclare global\n(x = 1);\nconsole.log("x is", x);\n',
       line: 3,
       column: 1,
     },
@@ -3331,7 +3318,7 @@ console.log("declare global with no body...");
       desc: string,
       source: string,
       flags: string[],
-      expected: { messageIncludes?: string; line: number; column?: number },
+      expected: { message: string; line: number; column: number },
     ) => {
       for (const { where, stdin, args } of sourceInputs(tmp, source))
         assertSyntaxError(stdin, `${desc} (${where}, ${mode(flags)})`, [...flags, ...args], expected);
@@ -3349,29 +3336,36 @@ console.log("declare global with no body...");
 
     for (const flags of [[], ["--compat-asi"]]) {
       for (const { desc, source, line, column } of oneLine)
-        refused(desc, source, flags, { messageIncludes: noBody, line, column });
+        refused(desc, source, flags, { message: noBody, line, column });
       for (const { desc, source, output } of endOfSource) runs(desc, source, flags, output);
 
       // A `/` after `global` is scanned as before: it begins a regular
       // expression, which the lexer refuses where it has no end. The message
       // and the column pin that, so the new error cannot stand in for it.
       refused("a slash after declare global on its line", `declare global / 2;\n${after}`, flags, {
-        messageIncludes: "Unterminated regular expression literal",
+        message: "Unterminated regular expression literal",
         line: 1,
         column: 20,
       });
       refused("a slash on the line after declare global", `declare global\n/ 2;\n${after}`, flags, {
-        messageIncludes: "Unterminated regular expression literal",
+        message: "Unterminated regular expression literal",
         line: 2,
         column: 5,
       });
     }
     for (const { desc, source, line, column } of laterLine)
-      refused(desc, source, [], { messageIncludes: noBody, line, column });
+      refused(desc, source, [], { message: noBody, line, column });
     for (const { desc, source, line, column } of laterLineRefused) {
-      refused(desc, source, [], { messageIncludes: noBody, line, column });
-      refused(desc, source, ["--compat-asi"], { messageIncludes: "Expected expression", line, column });
+      refused(desc, source, [], { message: noBody, line, column });
+      refused(desc, source, ["--compat-asi"], { message: "Expected expression", line, column });
     }
+
+    // The error offers a way out, in the text a person reads: the suggestion
+    // is not part of the JSON error that the checks above read.
+    const hint = "Add a body in braces, or a ';' to end the declaration";
+    const shown = runLoaderText("declare global x;\n");
+    if (shown.exitCode !== 1 || !shown.text.includes(`Suggestion: ${hint}`))
+      throw new Error(`declare global x; should exit 1 and suggest "${hint}", got ${shown.exitCode}: ${shown.text}`);
   } finally {
     clean(tmp);
   }

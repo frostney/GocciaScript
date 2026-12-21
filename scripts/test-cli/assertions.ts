@@ -93,6 +93,43 @@ export function runLoaderJson(
 }
 
 /**
+ * Runs the loader on `source` in its human-readable output mode and returns
+ * the exit code and what it printed on both streams, stdout then stderr, with
+ * CRLF read as LF. For checks of the text a person reads, such as the
+ * `Suggestion:` line of an error, which `--output=json` does not carry.
+ * `opts.bin` names another loader binary, `opts.timeout` bounds the run in
+ * milliseconds; a killed process throws, as {@link runLoaderJson} does.
+ */
+export function runLoaderText(
+  source: string,
+  extraArgs?: string[],
+  opts?: { bin?: string; timeout?: number },
+): { exitCode: number; text: string } {
+  const spawnOpts: {
+    stdin: Uint8Array;
+    stdout: "pipe";
+    stderr: "pipe";
+    timeout?: number;
+  } = {
+    stdin: new TextEncoder().encode(source),
+    stdout: "pipe",
+    stderr: "pipe",
+  };
+  if (opts?.timeout != null) spawnOpts.timeout = opts.timeout;
+  const proc = Bun.spawnSync([opts?.bin ?? RUNNER, ...(extraArgs ?? []), "-"], spawnOpts);
+  if (proc.exitCode === null)
+    throw new Error(
+      `runLoaderText: loader did not exit${
+        opts?.timeout != null ? ` within ${opts.timeout}ms` : ""
+      } (timed out)`,
+    );
+  return {
+    exitCode: proc.exitCode,
+    text: normalizeLineEndings(proc.stdout.toString() + proc.stderr.toString()),
+  };
+}
+
+/**
  * Asserts the loader rejects `source` with a positioned SyntaxError.
  *
  * `opts.timeout` bounds the run — required for sources that must be proven to
