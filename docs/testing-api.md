@@ -790,7 +790,7 @@ expect(set).toEqual(new Set([2, 1]));
 
 One of those rows is worth expanding, because it cost a debugging session before it was written down:
 
-**The 12-hour time separator** is a data difference, not a formatting one. GocciaScript's `Intl` data is generated from CLDR 45, whose `en` time patterns put U+202F (narrow no-break space) before the day period; the ICU that Node 24 and bun 1.3 ship emits U+0020 for the same pattern. It applies to every 12-hour format — `timeStyle: "short"`, an explicit `hour`/`minute` skeleton, and `toLocaleTimeString` alike. A test written as `/^\d{2}:\d{2} (AM|PM)$/` therefore fails against `06:04 AM` for a reason nothing in the output shows. Match with `\s` or a character class covering both code points rather than a literal space. This is a deliberate divergence and stands: the pinned CLDR release is the source of truth for the data.
+**The 12-hour time separator** is a data difference, not a formatting one. GocciaScript formats dates with the ICU it loads ([Intl — Data Strategy](built-ins-intl.md#data-strategy)), and since CLDR 42 ICU's `en` time patterns put U+202F (narrow no-break space) before the day period; the ICU that Node 24 and bun 1.3 ship emits U+0020 for the same pattern. It applies to every 12-hour format — `timeStyle: "short"`, an explicit `hour`/`minute` skeleton, and `toLocaleTimeString` alike. A test written as `/^\d{2}:\d{2} (AM|PM)$/` therefore fails against `06:04 AM` for a reason nothing in the output shows. Match with `\s` or a character class covering both code points rather than a literal space. This is a deliberate divergence and stands: the locale data in use is the source of truth.
 
 ## Related documents
 

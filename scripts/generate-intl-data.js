@@ -18,15 +18,22 @@ const DEFAULT_OUTPUT = path.join(
   "generated",
   "Generated.IntlData.pas",
 );
-const DEFAULT_CLDR_VERSION = "45.0.0";
+const DEFAULT_CLDR_VERSION = "49.0.0";
+// CLDR stopped publishing the `-modern` packages after 45.0.0, so the
+// locale-specific data comes from the `-full` packages, restricted to the
+// locales at modern coverage (what the `-modern` packages held).
 const CLDR_PACKAGES = [
   "cldr-bcp47",
   "cldr-core",
-  "cldr-numbers-modern",
-  "cldr-misc-modern",
-  "cldr-dates-modern",
-  "cldr-localenames-modern",
+  "cldr-numbers-full",
+  "cldr-misc-full",
+  "cldr-dates-full",
+  "cldr-localenames-full",
 ];
+// The CLDR numbering-system categories a locale names, in descending order of
+// use: the default for formatting, then the locale's native digits, its
+// traditional numerals and its financial numerals.
+const OTHER_NUMBERING_SYSTEM_CATEGORIES = ["native", "traditional", "finance"];
 const TARGET_LOCALES = [
   "ar", "cs", "de", "en", "es", "fr", "hi", "id", "it", "ja",
   "ko", "nl", "pl", "pt", "ru", "sv", "th", "tr", "vi", "zh",
@@ -82,6 +89,16 @@ function downloadCldrPackages(cldrVersion, outputDirectory) {
 
 function readJson(filePath) {
   return JSON.parse(fs.readFileSync(filePath, "utf8"));
+}
+
+// The locales of a `-full` package's main directory that CLDR rates at modern
+// coverage: the set the `-modern` packages held up to CLDR 45.
+function modernLocales(cldrDir, mainDir) {
+  const data = readJson(path.join(cldrDir, "cldr-core", "coverageLevels.json"));
+  const levels = data.effectiveCoverageLevels;
+  return fs.readdirSync(mainDir)
+    .filter((locale) => levels[locale] === "modern")
+    .sort();
 }
 
 function extractLikelySubtags(cldrDir) {
@@ -140,7 +157,7 @@ function extractPluralRules(cldrDir, type) {
 }
 
 function extractNumberSymbols(cldrDir, locale) {
-  const data = readJson(path.join(cldrDir, "cldr-numbers-modern", "main", locale, "numbers.json"));
+  const data = readJson(path.join(cldrDir, "cldr-numbers-full", "main", locale, "numbers.json"));
   const numbers = data.main[locale].numbers;
   const numSys = numbers.defaultNumberingSystem;
   const symbols = numbers[`symbols-numberSystem-${numSys}`];
@@ -160,7 +177,7 @@ function extractNumberSymbols(cldrDir, locale) {
 }
 
 function extractNumberPatterns(cldrDir, locale) {
-  const data = readJson(path.join(cldrDir, "cldr-numbers-modern", "main", locale, "numbers.json"));
+  const data = readJson(path.join(cldrDir, "cldr-numbers-full", "main", locale, "numbers.json"));
   const numbers = data.main[locale].numbers;
   const numSys = numbers.defaultNumberingSystem;
 
@@ -177,7 +194,7 @@ function extractNumberPatterns(cldrDir, locale) {
 }
 
 function extractListPatterns(cldrDir, locale) {
-  const data = readJson(path.join(cldrDir, "cldr-misc-modern", "main", locale, "listPatterns.json"));
+  const data = readJson(path.join(cldrDir, "cldr-misc-full", "main", locale, "listPatterns.json"));
   const patterns = data.main[locale].listPatterns;
 
   const result = {};
@@ -203,7 +220,7 @@ function extractListPatterns(cldrDir, locale) {
 }
 
 function extractRelativeTimePatterns(cldrDir, locale) {
-  const data = readJson(path.join(cldrDir, "cldr-dates-modern", "main", locale, "dateFields.json"));
+  const data = readJson(path.join(cldrDir, "cldr-dates-full", "main", locale, "dateFields.json"));
   const fields = data.main[locale].dates.fields;
 
   const result = {};
@@ -249,17 +266,17 @@ function extractRelativeTimePatterns(cldrDir, locale) {
 
 function extractDisplayNames(cldrDir, locale, category) {
   if (category === "languages") {
-    const data = readJson(path.join(cldrDir, "cldr-localenames-modern", "main", locale, "languages.json"));
+    const data = readJson(path.join(cldrDir, "cldr-localenames-full", "main", locale, "languages.json"));
     return data.main[locale].localeDisplayNames.languages;
   }
 
   if (category === "territories") {
-    const data = readJson(path.join(cldrDir, "cldr-localenames-modern", "main", locale, "territories.json"));
+    const data = readJson(path.join(cldrDir, "cldr-localenames-full", "main", locale, "territories.json"));
     return data.main[locale].localeDisplayNames.territories;
   }
 
   if (category === "scripts") {
-    const data = readJson(path.join(cldrDir, "cldr-localenames-modern", "main", locale, "scripts.json"));
+    const data = readJson(path.join(cldrDir, "cldr-localenames-full", "main", locale, "scripts.json"));
     return data.main[locale].localeDisplayNames.scripts;
   }
 
@@ -355,11 +372,16 @@ function extractHourCyclePreferences(cldrDir) {
   return result;
 }
 
+// The numbering systems in common use in each locale, as a space-separated
+// list: the default first, then the native, traditional and finance systems
+// CLDR names (UTS #35 Numbers, "Numbering Systems"). Intl.Locale's
+// getNumberingSystems keeps the ones Intl.NumberFormat supports; the default
+// is also the locale's default `nu`.
 function extractNumberingSystemPreferences(cldrDir) {
-  const mainDir = path.join(cldrDir, "cldr-numbers-modern", "main");
+  const mainDir = path.join(cldrDir, "cldr-numbers-full", "main");
   const result = {};
 
-  for (const locale of fs.readdirSync(mainDir).sort()) {
+  for (const locale of modernLocales(cldrDir, mainDir)) {
     const numbersPath = path.join(mainDir, locale, "numbers.json");
     if (!fs.existsSync(numbersPath)) {
       continue;
@@ -367,7 +389,11 @@ function extractNumberingSystemPreferences(cldrDir) {
     const data = readJson(numbersPath);
     const numbers = data.main[locale].numbers;
     if (numbers.defaultNumberingSystem) {
-      result[locale] = numbers.defaultNumberingSystem;
+      const others = numbers.otherNumberingSystems || {};
+      result[locale] = uniqueSpaceSeparated([
+        numbers.defaultNumberingSystem,
+        ...OTHER_NUMBERING_SYSTEM_CATEGORIES.map((category) => others[category] || ""),
+      ]);
     }
   }
 
@@ -375,10 +401,10 @@ function extractNumberingSystemPreferences(cldrDir) {
 }
 
 function extractTextDirections(cldrDir) {
-  const mainDir = path.join(cldrDir, "cldr-misc-modern", "main");
+  const mainDir = path.join(cldrDir, "cldr-misc-full", "main");
   const result = {};
 
-  for (const locale of fs.readdirSync(mainDir).sort()) {
+  for (const locale of modernLocales(cldrDir, mainDir)) {
     const layoutPath = path.join(mainDir, locale, "layout.json");
     if (!fs.existsSync(layoutPath)) {
       continue;

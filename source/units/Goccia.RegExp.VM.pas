@@ -707,8 +707,11 @@ var
       Move(ASlots[0], Entry^.Slots[0], SlotCount * SizeOf(Integer));
   end;
 
+  // ES2026 §22.2.2.7.3 Canonicalize(rer, ch): with AIgnoreCase the sequence
+  // is stored simple-case-folded, so the input's code point is folded before
+  // the comparison.
   function MatchStringSequence(const ASequence: TRegExpStringSequence;
-    AStartPos: Integer; out AEndPos: Integer): Boolean;
+    AIgnoreCase: Boolean; AStartPos: Integer; out AEndPos: Integer): Boolean;
   var
     CandidatePos: Integer;
     I: Integer;
@@ -717,7 +720,11 @@ var
     for I := 0 to High(ASequence.CodePoints) do
     begin
       if not ReadInputCodePoint(AInput, CandidatePos, AProgram.FullUnicode,
-         CodePoint, ByteLen) or (CodePoint <> ASequence.CodePoints[I]) then
+         CodePoint, ByteLen) then
+        Exit(False);
+      if AIgnoreCase then
+        CodePoint := RegExpCanonicalizeCodePoint(CodePoint, True, True);
+      if CodePoint <> ASequence.CodePoints[I] then
         Exit(False);
       Inc(CandidatePos, ByteLen);
     end;
@@ -744,7 +751,8 @@ var
     FirstEndPos := -1;
     for I := 0 to High(StringSet.Strings) do
     begin
-      if MatchStringSequence(StringSet.Strings[I], InputPos, SequenceEndPos) then
+      if MatchStringSequence(StringSet.Strings[I], StringSet.IgnoreCase,
+         InputPos, SequenceEndPos) then
       begin
         FirstIndex := I;
         FirstEndPos := SequenceEndPos;
@@ -779,7 +787,8 @@ var
 
     for I := High(StringSet.Strings) downto FirstIndex + 1 do
     begin
-      if MatchStringSequence(StringSet.Strings[I], InputPos, SequenceEndPos) and
+      if MatchStringSequence(StringSet.Strings[I], StringSet.IgnoreCase,
+         InputPos, SequenceEndPos) and
          not MemoContains(Memo, ANextPC, SequenceEndPos) then
         PushBacktrack(ANextPC, SequenceEndPos);
     end;

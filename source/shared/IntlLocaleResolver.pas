@@ -113,7 +113,10 @@ begin
     SetLength(ALocales, Length(Available));
     for I := 0 to High(Available) do
     begin
-      Canonical := CanonicalizeUnicodeLocaleId(Available[I]);
+      // [[AvailableLocales]] holds no Unicode extension: ICU's en_US_POSIX
+      // becomes en-US-u-va-posix, which is en-US once the extension goes
+      Canonical := LocaleWithoutUnicodeExtension(
+        CanonicalizeUnicodeLocaleId(Available[I]));
       AppendUniqueLocale(ALocales, Count, Canonical);
     end;
     for I := Low(CLDR_REGIONAL_AVAILABLE_LOCALES) to

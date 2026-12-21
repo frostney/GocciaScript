@@ -251,6 +251,10 @@ type
         // list, for a later scan to step over (SkipToRecordedGroupClose).
         RecordsGroups: Boolean;
       end;
+      // An early error on one name a binding pattern binds, raised at the
+      // name's position (CheckPatternBindingNames).
+      TBindingNameCheck = procedure(const AName: string;
+        const ALine, AColumn: Integer) of object;
   private
     FTokens: TGocciaTokenList;
     FLexer: TGocciaLexer;
@@ -354,6 +358,10 @@ type
     FDeferredImportMetaColumn: Integer;
     FDeferredWithLine: Integer;
     FDeferredWithColumn: Integer;
+    // Where the non-strict reading of a detected source first met a lexical binding named `let` through an escape
+    // (RejectLetAsLexicalBinding); line 0 while it has met none.
+    FDeferredLetNameLine: Integer;
+    FDeferredLetNameColumn: Integer;
     FLabelStatementsEnabled: Boolean;
     FForInLoopsEnabled: Boolean;
     FWarningUnsupportedFeatures: Boolean;
@@ -542,8 +550,12 @@ type
     procedure ValidateIdentifierReference(const AToken: TGocciaToken);
     procedure RejectEvalOrArgumentsBinding(const AName: string;
       const ALine, AColumn: Integer);
-    procedure RejectEvalOrArgumentsInPattern(
-      const APattern: TGocciaDestructuringPattern);
+    procedure RaiseLetAsLexicalBinding(const ALine, AColumn: Integer);
+    procedure RejectLetAsLexicalBinding(const AName: string;
+      const ALine, AColumn: Integer);
+    procedure CheckPatternBindingNames(
+      const APattern: TGocciaDestructuringPattern;
+      const ACheck: TBindingNameCheck);
     procedure ValidateIdentifierBinding(const AToken: TGocciaToken);
     procedure ValidateShorthandImportBinding(const AToken: TGocciaToken);
     function IsErasedEvalOrArgumentsSpecifier(const AIsTypeOnly: Boolean;
@@ -562,6 +574,8 @@ type
     function ConsumeClassBindingName(const AMessage,
       ASuggestion: string): TGocciaToken;
     function ConsumeVarBindingName(const AMessage,
+      ASuggestion: string): TGocciaToken;
+    function ConsumeLexicalBindingName(const AMessage,
       ASuggestion: string): TGocciaToken;
     // ES2026 B.3.9: outside strict mode code a (non-optional) call expression
     // is an assignment target that throws a ReferenceError when evaluated
@@ -1541,7 +1555,8 @@ begin
   if ARejectStrictBindingNames then
     for I := 0 to High(AParameters) do
       if AParameters[I].IsPattern then
-        RejectEvalOrArgumentsInPattern(AParameters[I].Pattern)
+        CheckPatternBindingNames(AParameters[I].Pattern,
+          RejectEvalOrArgumentsBinding)
       else
         RejectEvalOrArgumentsBinding(AParameters[I].Name, AParameters[I].Line,
           AParameters[I].Column);
@@ -3391,31 +3406,67 @@ begin
       ALine, AColumn, FFileName, FSourceLines);
 end;
 
-procedure TGocciaParser.RejectEvalOrArgumentsInPattern(
-  const APattern: TGocciaDestructuringPattern);
+procedure TGocciaParser.RaiseLetAsLexicalBinding(const ALine,
+  AColumn: Integer);
+begin
+  raise TGocciaSyntaxError.Create('let is disallowed as a lexically bound name',
+    ALine, AColumn, FFileName, FSourceLines);
+end;
+
+// ES2026 §14.3.1.1 and §14.7.5.1 Static Semantics: Early Errors
+// A let or const declaration, as a statement or in a for head, may not bind the name "let". The ES2027 draft says
+// the same of a using and an await using declaration (§14.3.1.1, §14.7.5.1), and TC39 Pattern Matching §30.1.1 of
+// a let or const binding in a match pattern. The name is the binding's StringValue (ES2026 §13.1.2), in which an
+// escape is resolved, so writing the name with one is no way around the rule. Only non-strict code needs it here:
+// written plainly, `let` is a token that no lexical binding takes, and in strict mode code the name is a reserved
+// word, reported as one.
+// A source whose goal is detected is read as a non-strict Script first and, once it is found to be a Module, again
+// as strict code, which reports the name as that reserved word (TGocciaSourcePipeline.Parse). So during detection
+// the error is held: SettleDetectedModuleGoal raises it for a Script, and ParseProgram when the parse stops on
+// another error before the goal is known.
+procedure TGocciaParser.RejectLetAsLexicalBinding(const AName: string;
+  const ALine, AColumn: Integer);
+begin
+  if FEarlyErrorsChecked or not EffectiveNonStrictModeEnabled or
+     (AName <> KEYWORD_LET) then
+    Exit;
+  if not FDetectModuleGoal then
+    RaiseLetAsLexicalBinding(ALine, AColumn)
+  // Only the first error a Script would report is held: an import.meta held already comes before this name.
+  else if (FDeferredLetNameLine = 0) and (FDeferredImportMetaLine = 0) then
+  begin
+    FDeferredLetNameLine := ALine;
+    FDeferredLetNameColumn := AColumn;
+  end;
+end;
+
+// Runs ACheck on each name APattern binds, however deep in it; a name in a default value is no binding.
+procedure TGocciaParser.CheckPatternBindingNames(
+  const APattern: TGocciaDestructuringPattern;
+  const ACheck: TBindingNameCheck);
 var
   I: Integer;
 begin
   if not Assigned(APattern) then
     Exit;
   if APattern is TGocciaIdentifierDestructuringPattern then
-    RejectEvalOrArgumentsBinding(
-      TGocciaIdentifierDestructuringPattern(APattern).Name,
+    ACheck(TGocciaIdentifierDestructuringPattern(APattern).Name,
       APattern.Line, APattern.Column)
   else if APattern is TGocciaAssignmentDestructuringPattern then
-    RejectEvalOrArgumentsInPattern(
-      TGocciaAssignmentDestructuringPattern(APattern).Left)
+    CheckPatternBindingNames(
+      TGocciaAssignmentDestructuringPattern(APattern).Left, ACheck)
   else if APattern is TGocciaRestDestructuringPattern then
-    RejectEvalOrArgumentsInPattern(
-      TGocciaRestDestructuringPattern(APattern).Argument)
+    CheckPatternBindingNames(
+      TGocciaRestDestructuringPattern(APattern).Argument, ACheck)
   else if APattern is TGocciaArrayDestructuringPattern then
     for I := 0 to TGocciaArrayDestructuringPattern(APattern).Elements.Count - 1 do
-      RejectEvalOrArgumentsInPattern(
-        TGocciaArrayDestructuringPattern(APattern).Elements[I])
+      CheckPatternBindingNames(
+        TGocciaArrayDestructuringPattern(APattern).Elements[I], ACheck)
   else if APattern is TGocciaObjectDestructuringPattern then
     for I := 0 to TGocciaObjectDestructuringPattern(APattern).Properties.Count - 1 do
-      RejectEvalOrArgumentsInPattern(
-        TGocciaObjectDestructuringPattern(APattern).Properties[I].Pattern);
+      CheckPatternBindingNames(
+        TGocciaObjectDestructuringPattern(APattern).Properties[I].Pattern,
+        ACheck);
 end;
 
 procedure TGocciaParser.ValidateIdentifierBinding(const AToken: TGocciaToken);
@@ -3550,6 +3601,14 @@ begin
   if Check(gttLet) and EffectiveNonStrictModeEnabled then
     Exit(Advance);
   Result := ConsumeIdentifierBinding(AMessage, ASuggestion);
+end;
+
+// The name of a let, const, using or await using binding, or of a let, const or as binding in a match pattern.
+function TGocciaParser.ConsumeLexicalBindingName(const AMessage,
+  ASuggestion: string): TGocciaToken;
+begin
+  Result := ConsumeIdentifierBinding(AMessage, ASuggestion);
+  RejectLetAsLexicalBinding(Result.Lexeme, Result.StartLine, Result.Column);
 end;
 
 function TGocciaParser.Expression: TGocciaExpression;
@@ -5780,7 +5839,7 @@ begin
         DeclarationType := dtConst
       else if Match(gttLet) then
         DeclarationType := dtLet;
-      Name := ConsumeIdentifierBinding('Expected binding name after "as"',
+      Name := ConsumeLexicalBindingName('Expected binding name after "as"',
         SSuggestProvideVariableName).Lexeme;
       Result := TGocciaAsMatchPattern.Create(Result, Name, DeclarationType,
         Token.Span);
@@ -5851,7 +5910,7 @@ begin
       DeclarationType := dtConst
     else
       DeclarationType := dtLet;
-    Name := ConsumeIdentifierBinding('Expected binding name in pattern',
+    Name := ConsumeLexicalBindingName('Expected binding name in pattern',
       SSuggestProvideVariableName).Lexeme;
     Result := TGocciaBindingMatchPattern.Create(Name, DeclarationType,
       Token.Span);
@@ -8233,6 +8292,8 @@ begin
     if Check(gttLeftBracket) or Check(gttLeftBrace) then
     begin
       Variables[VariableCount].Pattern := ParsePattern;
+      CheckPatternBindingNames(Variables[VariableCount].Pattern,
+        RejectLetAsLexicalBinding);
       Variables[VariableCount].IsPattern := True;
       if Check(gttColon) then
       begin
@@ -8248,7 +8309,7 @@ begin
     end
     else
     begin
-      Name := ConsumeIdentifierBinding('Expected variable name',
+      Name := ConsumeLexicalBindingName('Expected variable name',
         SSuggestProvideVariableName).Lexeme;
       Variables[VariableCount].Name := Name;
       Variables[VariableCount].NameOffset := Previous.Span.StartOffset;
@@ -8327,7 +8388,7 @@ begin
   repeat
     SetLength(Variables, VariableCount + 1);
 
-    Name := ConsumeIdentifierBinding('Expected variable name after "using"',
+    Name := ConsumeLexicalBindingName('Expected variable name after "using"',
       'Provide an identifier for the disposable resource').Lexeme;
     Variables[VariableCount].Name := Name;
     Variables[VariableCount].NameOffset := Previous.Span.StartOffset;
@@ -8960,7 +9021,7 @@ begin
       RefuseAwaitUsingInSyncFunction;
       Advance; // consume 'await'
       Advance; // consume 'using'
-      Token := ConsumeIdentifierBinding('Expected variable name',
+      Token := ConsumeLexicalBindingName('Expected variable name',
         SSuggestProvideVariableName);
       BindingName := Token.Lexeme;
       BindingNameOffset := Token.Span.StartOffset;
@@ -9018,7 +9079,7 @@ begin
        not HasLineTerminatorBetween(Peek, FTokens[FCurrent + 1]) then
     begin
       Advance; // consume 'using'
-      Token := ConsumeIdentifierBinding('Expected variable name',
+      Token := ConsumeLexicalBindingName('Expected variable name',
         SSuggestProvideVariableName);
       BindingName := Token.Lexeme;
       BindingNameOffset := Token.Span.StartOffset;
@@ -9074,6 +9135,8 @@ begin
       if Check(gttLeftBracket) or Check(gttLeftBrace) then
       begin
         BindingPattern := ParsePattern;
+        if not IsVar then
+          CheckPatternBindingNames(BindingPattern, RejectLetAsLexicalBinding);
         BindingName := '';
       end
       // ES2026 §14.7.5 ForDeclaration : LetOrConst ForBinding
@@ -9096,7 +9159,7 @@ begin
           Token := ConsumeVarBindingName('Expected variable name',
             SSuggestProvideVariableName)
         else
-          Token := ConsumeIdentifierBinding('Expected variable name',
+          Token := ConsumeLexicalBindingName('Expected variable name',
             SSuggestProvideVariableName);
         BindingName := Token.Lexeme;
         BindingNameOffset := Token.Span.StartOffset;
@@ -9656,6 +9719,9 @@ begin
       if Check(gttLeftBracket) or Check(gttLeftBrace) then
       begin
         Variables[VarCount].Pattern := ParsePattern;
+        if not IsVarKeyword then
+          CheckPatternBindingNames(Variables[VarCount].Pattern,
+            RejectLetAsLexicalBinding);
         Variables[VarCount].IsPattern := True;
         if Check(gttColon) then
         begin
@@ -9677,7 +9743,7 @@ begin
               SSuggestProvideVariableName).Lexeme
         else
           Variables[VarCount].Name :=
-            ConsumeIdentifierBinding('Expected variable name in for-init',
+            ConsumeLexicalBindingName('Expected variable name in for-init',
               SSuggestProvideVariableName).Lexeme;
         Variables[VarCount].NameOffset := Previous.Span.StartOffset;
         if Check(gttColon) then
@@ -12555,8 +12621,12 @@ begin
         FFileName, FSourceLines);
     if FDeferredWithLine > 0 then
       RaiseModuleWithStatementError(FDeferredWithLine, FDeferredWithColumn);
+    // A held `let` name is the strict reading's to report, as the reserved word.
     Exit;
   end;
+  // A Script reports the first error it held; a `let` name is held only while no import.meta is.
+  if FDeferredLetNameLine > 0 then
+    RaiseLetAsLexicalBinding(FDeferredLetNameLine, FDeferredLetNameColumn);
   if FDeferredImportMetaLine > 0 then
     RaiseImportMetaOutsideModuleError(FDeferredImportMetaLine,
       FDeferredImportMetaColumn);
@@ -12663,6 +12733,8 @@ begin
   FDeferredImportMetaColumn := 0;
   FDeferredWithLine := 0;
   FDeferredWithColumn := 0;
+  FDeferredLetNameLine := 0;
+  FDeferredLetNameColumn := 0;
   InDirectivePrologue := True;
   PrologueHasForbiddenEscape := False;
   Statements := TObjectList<TGocciaStatement>.Create(False);
@@ -12753,8 +12825,23 @@ begin
       Result.DirectEvalUsage := FDirectEvalUsage;
     except
       { The statements belong to the arena; only the list is this method's. }
-      Statements.Free;
-      raise;
+      on TGocciaSyntaxError do
+      begin
+        Statements.Free;
+        // A `let` name held before this error came first, so that is the error to report, unless the source
+        // already reads as a Module (as SettleDetectedModuleGoal judges it): there the name is the strict
+        // reading's to report, and this reading's error stands as it did before the name was checked.
+        if (FDeferredLetNameLine > 0) and not (FModuleSyntaxDetected or
+           FAmbiguousTopLevelAwait or FTopLevelAwaitStatement) then
+          RaiseLetAsLexicalBinding(FDeferredLetNameLine,
+            FDeferredLetNameColumn);
+        raise;
+      end;
+      else
+      begin
+        Statements.Free;
+        raise;
+      end;
     end;
   finally
     LeaveDirectEvalScope(OuterDirectEvalUsage);
