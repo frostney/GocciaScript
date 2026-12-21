@@ -58,7 +58,7 @@ describe.runIf(isIntl)("Intl.NumberFormat.prototype.formatRangeToParts", () => {
 
   test("formatRangeToParts gives an infinite end the type infinity", () => {
     const nf = new Intl.NumberFormat("en-US");
-    for (const [start, end] of [[Infinity, 10000], ["1e400", 10000n], [5, Infinity]]) {
+    for (const [start, end] of [[Infinity, 10000], ["1e400", 10000n], [5, Infinity], [Infinity, Infinity]]) {
       const parts = nf.formatRangeToParts(start, end);
       const infinite = parts.filter((part) => part.value === "\u221e");
       expect(infinite.length).toBe(1);
