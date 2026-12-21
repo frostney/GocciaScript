@@ -813,6 +813,8 @@ type
     function StartsTypeAliasStatement: Boolean;
     function StartsInterfaceStatement: Boolean;
     function IsAmbientDeclarationStart: Boolean;
+    procedure RaiseAmbientDeclarationNameExpected(const AToken: TGocciaToken;
+      const AMessage, ASuggestion: string);
     procedure RequireAmbientDeclarationName(const ANameIndex: Integer;
       const AMessage, ASuggestion: string);
     procedure SkipAmbientClassExtendsExpression;
@@ -18774,6 +18776,19 @@ begin
     gttClass, gttEnum]) or IsKeyword(KEYWORD_GLOBAL);
 end;
 
+// The SyntaxError of an ambient `enum`, `class` or `function` with no name, at
+// AToken: the token where the name belongs.
+procedure TGocciaParser.RaiseAmbientDeclarationNameExpected(
+  const AToken: TGocciaToken; const AMessage, ASuggestion: string);
+var
+  Error: TGocciaSyntaxError;
+begin
+  Error := TGocciaSyntaxError.Create(AMessage, AToken.StartLine,
+    AToken.Column, FFileName, FSourceLines);
+  Error.Suggestion := ASuggestion;
+  raise Error;
+end;
+
 // An ambient `enum`, `class` or `function` declares a name: the token at
 // ANameIndex, a word TypeScript takes as an identifier there. The keyword is
 // a reserved word (ES2026 §12.7.2), which ends no statement, so the name may
@@ -18789,24 +18804,17 @@ procedure TGocciaParser.RequireAmbientDeclarationName(
   const ANameIndex: Integer; const AMessage, ASuggestion: string);
 var
   NameToken: TGocciaToken;
-  Error: TGocciaSyntaxError;
 begin
   // No expression starts where the name belongs, so a `/` there is a
   // punctuator and not the start of a regular expression, which may have no
   // end. A word scans the same under either goal.
   EnsureToken(ANameIndex, glgInputElementDiv);
   NameToken := FTokens[ANameIndex];
-  if NameToken.TokenType in DECLARED_NAME_TOKENS then
-  begin
-    // `debugger`, and a reserved word written with an escape, reach here as
-    // identifiers and name nothing either.
-    ValidateReservedIdentifierName(NameToken, False);
-    Exit;
-  end;
-  Error := TGocciaSyntaxError.Create(AMessage, NameToken.StartLine,
-    NameToken.Column, FFileName, FSourceLines);
-  Error.Suggestion := ASuggestion;
-  raise Error;
+  if not (NameToken.TokenType in DECLARED_NAME_TOKENS) then
+    RaiseAmbientDeclarationNameExpected(NameToken, AMessage, ASuggestion);
+  // `debugger`, and a reserved word written with an escape, reach here as
+  // identifiers and name nothing either.
+  ValidateReservedIdentifierName(NameToken, False);
 end;
 
 // Steps over the LeftHandSideExpression (plus optional heritage or call-site
@@ -18959,8 +18967,21 @@ begin
   try
     Advance; // consume `class`
     if not AAllowAnonymous then
+    begin
       RequireAmbientDeclarationName(FCurrent, 'Expected class name',
         SSuggestProvideClassName);
+      // `implements` is the name only where no word follows it: before an
+      // identifier or a keyword it begins the `implements` clause of a class
+      // with no name, as TypeScript reads it.
+      if CheckUnescapedIdentifierKeyword(KEYWORD_IMPLEMENTS) then
+      begin
+        EnsureToken(FCurrent + 1, glgInputElementDiv);
+        if (FCurrent + 1 < FTokens.Count) and
+           IsIdentifierNameToken(FTokens[FCurrent + 1].TokenType) then
+          RaiseAmbientDeclarationNameExpected(Peek, 'Expected class name',
+            SSuggestProvideClassName);
+      end;
+    end;
     if not IsAtEnd and not (Peek.TokenType in [gttLess, gttExtends,
          gttLeftBrace, gttSemicolon, gttRightParen, gttRightBracket,
          gttRightBrace]) then

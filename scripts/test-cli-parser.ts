@@ -3929,7 +3929,9 @@ console.log("declare enum, class and function before their name...");
   // token where the name belongs is the SyntaxError the declaration gets
   // without `declare`, reported at that token, so nothing after the keyword
   // is erased: not the block that follows it, and not the statements up to
-  // the next semicolon.
+  // the next semicolon. A class's `implements` is its name only where no word
+  // follows it: before an identifier or a keyword it begins the clause of a
+  // class with no name, as TypeScript reads it.
   // `declare const;`, `declare let;` and `declare var;` name nothing and are
   // skipped, as TypeScript's parser takes them.
   // More declarations that run are in ambient-enum-class-function-names.ts
@@ -4231,6 +4233,70 @@ console.log("declare enum, class and function before their name...");
       line: 1,
       column: 18,
     },
+    // `implements` before a word begins the clause of a class with no name.
+    {
+      desc: "a declared class with an implements clause where its name belongs",
+      source: `declare class implements I {}\n${after}`,
+      message: className,
+      line: 1,
+      column: 15,
+    },
+    {
+      desc: "a declared class with an implements list and a body where its name belongs",
+      source: `declare class implements I, J<T> { m(): void }\n${after}`,
+      message: className,
+      line: 1,
+      column: 15,
+    },
+    {
+      desc: "a declared abstract class with an implements clause where its name belongs",
+      source: `declare abstract class implements I {}\n${after}`,
+      message: className,
+      line: 1,
+      column: 24,
+    },
+    {
+      desc: "an exported declared class with an implements clause where its name belongs",
+      source: `export declare class implements I {}\n${after}`,
+      message: className,
+      line: 1,
+      column: 22,
+    },
+    {
+      desc: "a declared class with implements before implements",
+      source: `declare class implements implements I {}\n${after}`,
+      message: className,
+      line: 1,
+      column: 15,
+    },
+    {
+      desc: "a declared class with implements before extends",
+      source: `declare class implements extends B {}\n${after}`,
+      message: className,
+      line: 1,
+      column: 15,
+    },
+    {
+      desc: "a declared class with implements before static",
+      source: `declare class implements static {}\n${after}`,
+      message: className,
+      line: 1,
+      column: 15,
+    },
+    {
+      desc: "a declared class with implements before a word on the next line",
+      source: `declare class implements\nI {}\n${after}`,
+      message: className,
+      line: 1,
+      column: 15,
+    },
+    {
+      desc: "a declared class with an implements clause on the next line",
+      source: `declare class\nimplements I\n${block}`,
+      message: className,
+      line: 2,
+      column: 1,
+    },
     // The end of the source where the name belongs.
     {
       desc: "declare enum as the last tokens of the file",
@@ -4342,6 +4408,14 @@ console.log("declare enum, class and function before their name...");
     { desc: "a declared class named static with an escape", source: `declare class st\\u0061tic {}\n${after}` },
     { desc: "a declared function named as with an escape", source: `declare function \\u0061s(): void;\n${after}` },
     { desc: "a declared enum with an escape in its name", source: `declare enum \\u0045 { A }\n${after}` },
+    // `implements` names a class where no word follows it.
+    { desc: "a declared class named implements", source: `declare class implements {}\n${after}` },
+    { desc: "a declared class named implements with a member", source: `declare class implements { m(): void }\n${after}` },
+    { desc: "a declared class named implements with type parameters", source: `declare class implements<T> { m(): T }\n${after}` },
+    { desc: "a declared class named implements that implements", source: `declare class implements<T> implements I {}\n${after}` },
+    { desc: "a declared class named implements before its body on the next line", source: `declare class implements\n{}\n${after}` },
+    { desc: "a declared enum named implements", source: `declare enum implements { A }\n${after}` },
+    { desc: "a declared function named implements", source: `declare function implements(): void;\n${after}` },
     { desc: "declare const with nothing declared", source: `declare const;\n${after}` },
     { desc: "declare let with nothing declared", source: `declare let;\n${after}` },
     { desc: "declare var with nothing declared", source: `declare var;\n${after}` },
