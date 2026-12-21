@@ -1,6 +1,6 @@
 /*---
-description: With traditional loops enabled a for head keeps its reading when a function in it holds a regular expression after the condition of an if statement, which the scan for the head's own semicolon takes for a division (ES2026 §14.7.4, §14.7.5)
-features: [traditional-for-loop, for-of, async-iteration]
+description: A for-of loop, a for await loop and a for(init; test; update) loop run when a function in the head holds a regular expression directly after the condition of an if statement, whatever closing brackets or semicolon that regular expression holds (ES2026 §14.7.4, §14.7.5). The for-of loop whose target holds the semicolon was a SyntaxError before #3067; the other tests are guards: their loops ran before, and they hold in place that such a regular expression gets no loop refused or read as another kind of loop
+features: [compat-traditional-for-loop, for-of, async-iteration]
 ---*/
 
 describe("a for head holding a regular expression after an if condition", () => {

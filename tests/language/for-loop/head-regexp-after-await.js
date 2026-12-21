@@ -1,5 +1,5 @@
 /*---
-description: With traditional loops enabled a for(init; test; update) head keeps its reading when a regular expression follows await, which the scan for the head's own semicolon takes for a division, so that the brackets in the regular expression pair up with those after the loop (ES2026 §14.7.4)
+description: A for(init; test; update) loop runs when its head holds a regular expression directly after await, in each part of the head, and a for-of loop over one stays a for-of loop, whatever opening brackets the regular expression holds (ES2026 §14.7.4, §14.7.5). Every test is a guard: these loops ran before a for head with no semicolon of its own became a SyntaxError (#3067), and the file holds in place that such a regular expression gets no loop refused under that rule
 features: [compat-traditional-for-loop, async-await, regexp]
 ---*/
 

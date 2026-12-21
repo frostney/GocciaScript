@@ -1,5 +1,5 @@
 /*---
-description: With traditional loops enabled a for(init; test; update) head keeps its reading when a division follows the > that closes a type argument list, which the scan for the head's own semicolon takes for the start of a regular expression that ends at the update's division (ES2026 §14.7.4)
+description: A for(init; test; update) loop runs when its head divides directly after the > that closes a type argument list, in each part of the head and with a second division in its update, and a for-of loop over such a division stays a for-of loop (ES2026 §14.7.4, §14.7.5). Every test is a guard: these loops ran before a for head with no semicolon of its own became a SyntaxError (#3067), and the file holds in place that such a division gets no loop refused under that rule
 features: [compat-traditional-for-loop, types-as-comments]
 ---*/
 

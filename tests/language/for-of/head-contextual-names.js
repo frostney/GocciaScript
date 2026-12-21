@@ -1,5 +1,5 @@
 /*---
-description: A for-of head keeps its reading when a contextual keyword names its binding or its target (ES2026 §14.7.5, ES2027 §14.7.5 for using)
+description: A for-of loop runs when a contextual keyword names its binding or its target (ES2026 §14.7.5, ES2027 §14.7.5 for using). Every test is a guard: these loops ran before a for head that goes wrong after using or async was reported at that token (#3067), and the file holds in place that the names themselves are still read as names
 features: [for-of, explicit-resource-management]
 ---*/
 
