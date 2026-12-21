@@ -38,9 +38,9 @@ function type, when two things hold:
 cannot be scanned is a no; the look then puts everything back (`RewindTo`, and the lexer's checkpoint where it
 scanned a token that depends on the lexical goal), and the reading that follows reports whatever is wrong. On a yes it
 records the answer on the tokens: `RecordGroup(ShiftIndex, ListCloseIndex)` pairs the `<<` with the `>` that closes the
-function type's type parameters. The passes over tokens a scanner already took (`ValidateTypeSyntaxTokens`,
-`IsFunctionTypeParameterList`, and the type range reader behind `goccia:ast`) read the record through
-`IsGenericFunctionTypeLeftShift`, so they count the `<<` as the scanner did. A backtrack that scans the tokens again
+function type's type parameters. The passes over tokens a scanner already took read the record, `ValidateTypeSyntaxTokens`
+and `IsFunctionTypeParameterList` through `IsGenericFunctionTypeLeftShift` and the type range reader behind
+`goccia:ast` through `OpensTwoLists`, so they count the `<<` as the scanner did. A backtrack that scans the tokens again
 drops the record with them. A head read once is not read again.
 
 - **The limit.** Heads read one inside the other, in the parameters, constraints and defaults of a head, nest to 32

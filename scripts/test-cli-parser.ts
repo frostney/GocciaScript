@@ -4609,8 +4609,12 @@ console.log("A generic function type as the first type argument...");
   // parameters, their '>', a parenthesized parameter list and '=>'. Where a type
   // is checked (an annotation of a variable, a parameter, a return type or a
   // field, and the type parameters of a generic arrow function), every other
-  // '<<' is reported at the '<<', as before, with one exception: an arrow
-  // function whose type parameters hold a '<<' after a type name, where the
+  // '<<' is reported at the '<<', as before. An arrow function's own types are
+  // checked only once the source is read as an arrow function, and a '<<'
+  // that is not read can leave the '>' after it without a partner: the source
+  // is then an expression with that expression's error, as before too (the
+  // rows in arrowNotRead). One case is new: an arrow function whose type
+  // parameters hold a '<<' after a type name, where the
   // '>' after it is followed by the arrow's own parameter list and '=>'
   // (`<F = A << B>(x: F) => x`), is not read as an arrow function, because the
   // look reads those as the head of that '<<' and the arrow's list stays open.
@@ -4736,6 +4740,12 @@ console.log("A generic function type as the first type argument...");
       column: 58,
     },
     {
+      desc: "a method's type parameters",
+      source: `class C { m<F extends ${nested(33)}>() {} }\n`,
+      message: 'Expected "{" before method body',
+      column: 789,
+    },
+    {
       desc: "an interface's type parameters",
       source: `interface I<F extends ${nested(33)}> {}\n`,
       message: 'Unexpected ">>" in type syntax',
@@ -4757,6 +4767,40 @@ console.log("A generic function type as the first type argument...");
     `interface I { m: ${nested(33)} }`,
     `const v = [] as ${nested(33)};`,
     `const w = null satisfies ${nested(33)} | null;`,
+  ];
+
+  // A template's substitution is stepped over by the look for the head
+  // around it, so heads that each stand in a template in the head around
+  // them are counted from one again at each template (ADR 0289).
+  const nestedThroughTemplates = (depth: number): string => {
+    let type = "T";
+    for (let i = 0; i < depth; i++) type = `Array<<T${i}>(x: \`\${${type}}\`) => T${i}>`;
+    return type;
+  };
+
+  // A '<<' that is not read can leave the '>' after it without a partner.
+  // In an arrow function's own types the source is then not read as an arrow
+  // function, and the error is the one the same text has as an expression,
+  // not the '<<'. These are the same on a build without the change: guards.
+  const arrowNotRead = [
+    {
+      desc: "an arrow function's parameter type",
+      source: "const f = (a: Array<<T>>) => a;\n",
+      message: 'Expected ")" after expression',
+      column: 13,
+    },
+    {
+      desc: "an arrow function's return type",
+      source: "const f = (): Array<<T>> => [];\n",
+      message: "Expected expression",
+      column: 12,
+    },
+    {
+      desc: "a generic arrow function's constraint with no parameter list after the '<<'",
+      source: "const f = <F extends Array<<T>>>(x: F) => x;\n",
+      message: "Expected expression",
+      column: 11,
+    },
   ];
 
   // The look reads the '<<' of a generic arrow function's type parameters as
@@ -4974,7 +5018,19 @@ console.log("A generic function type as the first type argument...");
     assertSyntaxError("", "33 nested heads in a function signature skipped under warnings",
       ["--warning-unsupported-features", ...typeScript(`function g(a: ${nested(33)}): void;\n`)],
       { messageIncludes: 'Unexpected ">" in type syntax', line: 1, column: 25 });
-    for (const { desc, source, message, column } of [...arrowTypeParameters, ...otherErrors, ...callSites])
+    assertSyntaxError("", "33 nested heads in a function declaration's type parameters",
+      ["--compat-function", ...typeScript(`function g<F extends ${nested(33)}>(x: F) { return x; }\n`)],
+      { messageIncludes: 'Expected "{" before function body', line: 1, column: 788 });
+    assertSyntaxError("", "33 nested heads in the type parameters of a function signature skipped under warnings",
+      ["--warning-unsupported-features", ...typeScript(`function g<F extends ${nested(33)}>(x: F): void;\n`)],
+      { messageIncludes: "Expected expression", line: 1, column: 788 });
+    // Every bracket of this parameter's type has its partner, so the source is
+    // read as an arrow function and the '<<' is reported (a guard).
+    assertSyntaxError("", "'<<' between two names in an arrow function's parameter type",
+      typeScript("const f = (a: A << B) => a;\n"), { messageIncludes: notTypeSyntax, line: 1, column: 17 });
+    for (const { desc, source, message, column } of [
+      ...arrowNotRead, ...arrowTypeParameters, ...otherErrors, ...callSites,
+    ])
       assertSyntaxError("", `'<<' in ${desc}`, typeScript(source), { messageIncludes: message, line: 1, column });
 
     // Under ASI the line break ends the type at the name, and the '<<' starts
@@ -5009,6 +5065,8 @@ console.log("A generic function type as the first type argument...");
     for (const type of [nested(32), nestedInConstraints(32)])
       expectOutput("32 nested heads", "", typeScript(`let a: ${type} | null = null; console.log(a);\n`), "null\n",
         20000);
+    expectOutput("33 heads, each in a template in the head around it", "",
+      typeScript(`let v: ${nestedThroughTemplates(33)} | null = null; console.log(v);\n`), "null\n");
     for (const source of runsBeyondTheLimit)
       expectOutput(`33 nested heads where no type is checked (${source.slice(0, 22)})`, "",
         typeScript(`${source} console.log("ran");\n`), "ran\n");
