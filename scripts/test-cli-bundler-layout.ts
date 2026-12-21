@@ -8,6 +8,7 @@ import { dirname, join, resolve } from "path";
 import { BUNDLER, RUNNER } from "./test-cli/binaries";
 import { normalizeLineEndings } from "./test-cli/assertions";
 import { clean, mkdtemp } from "./test-cli/tmpdir";
+import { spawnSync } from "./test-cli/spawn";
 
 const jsx = 'const createElement = (t, p, ...c) => ({ t, p, c });\nconst el = <div>hello</div>;\n';
 
@@ -43,7 +44,7 @@ export function verifyBundlerLayout(bundler = BUNDLER, runner = RUNNER): void {
     }
   }
   function invoke(binary: string, args: string[], input?: string, cwd?: string) {
-    const result = Bun.spawnSync([resolve(binary), ...args], {
+    const result = spawnSync([resolve(binary), ...args], {
       cwd, stdin: input === undefined ? "ignore" : Buffer.from(input),
       stdout: "pipe", stderr: "pipe", timeout: 60_000,
     });

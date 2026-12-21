@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFile
 import { join, resolve } from "node:path";
 import { BUNDLER, RUNNER, TESTRUNNER } from "./binaries";
 import { clean, mkdtemp } from "./tmpdir";
+import { spawnSync } from "./spawn";
 
 export function verifyModuleIdentity() {
   console.log("Filesystem module aliases share a module record...");
@@ -16,7 +17,7 @@ export function verifyModuleIdentity() {
   }
 
   function run(binary: string, ...args: string[]) {
-    const proc = Bun.spawnSync([resolve(binary), ...args], { cwd: project, stdout: "pipe", stderr: "pipe" });
+    const proc = spawnSync([resolve(binary), ...args], { cwd: project, stdout: "pipe", stderr: "pipe" });
     const output = `${proc.stdout}${proc.stderr}`.replaceAll("\r\n", "\n");
     assert.equal(proc.exitCode, 0, `${binary} ${args.join(" ")}\n${output}`);
     return output;
@@ -163,7 +164,7 @@ export function verifyModuleIdentity() {
       symlinkSync(join(project, "throws-main.mjs"), join(project, "fa", "throws-main-link.mjs"));
       write("broken-main.mjs", ['import "./fa/broken.mjs";']);
       const failing = (...args: string[]) => {
-        const proc = Bun.spawnSync([resolve(RUNNER), ...args], { cwd: project, stdout: "pipe", stderr: "pipe" });
+        const proc = spawnSync([resolve(RUNNER), ...args], { cwd: project, stdout: "pipe", stderr: "pipe" });
         const output = `${proc.stdout}${proc.stderr}`.replaceAll("\r\n", "\n");
         assert.equal(proc.exitCode, 1, `${args.join(" ")}\n${output}`);
         return output;
