@@ -66,9 +66,15 @@ type
     FContainsEscape: Boolean;
     FOwner: Word;
     // For a bracket of a group the list knows to be closed (RecordGroup),
-    // the index of the bracket at its other end plus one; 0 when none. On a
-    // 64-bit target it fills the record's padding, so a token stays 24
-    // bytes; on a 32-bit one it adds 4.
+    // the index of the bracket at its other end plus one; 0 when none. A '<<'
+    // in a type can carry a record too, though it is no bracket of one group:
+    // it is paired with the '>' that closes the type parameters of the generic
+    // function type it opens with the type arguments (`Array<<T>(x: T) => T>`),
+    // as the stored answer of the look-ahead that read that head
+    // (TGocciaParser.ReadsGenericFunctionTypeHead). Nothing steps over a group
+    // from a '<<' (SkipToRecordedGroupClose steps only from '(', '[' and '{').
+    // On a 64-bit target the field fills the record's padding, so a token stays
+    // 24 bytes; on a 32-bit one it adds 4.
     FGroupPartner: Integer;
     function GetSpan: TGocciaSourceSpan;
     function GetTemplateValue: TGocciaTemplateTokenValue;
@@ -132,7 +138,9 @@ type
     // Records that the bracket at AOpenIndex opens a group that the bracket
     // at ACloseIndex closes, with every bracket between them paired inside
     // it. A scan that passes the group again can step from one to the other
-    // (GroupClose).
+    // (GroupClose). The parser also records a '<<' in a type with the '>'
+    // that closes its function type's type parameters, which pairs no
+    // brackets: the record there says that the '<<' opens two lists.
     procedure RecordGroup(const AOpenIndex, ACloseIndex: Integer); inline;
     // The index of the bracket that closes the group the bracket at
     // AOpenIndex opens, as RecordGroup recorded it, or -1 when no record

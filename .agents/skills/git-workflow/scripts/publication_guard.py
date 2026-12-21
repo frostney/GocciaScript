@@ -20,8 +20,14 @@ regular expressions in .github/publication-guard.json as {"keep": ["^Ticket:"]}.
 
 A failed run moves each message, title or body file it was given to
 FILE.unchecked, so a command that ignores the exit status, such as one after
-`| tail -1 &&`, finds nothing to publish. A command after `--` runs only after
-a clean check, and the guard exits with its status.
+`| tail -1 &&`, finds nothing to publish. Run again with the same file names:
+a file that is missing is taken back from the newest copy a failed run moved
+aside within the last WITHHELD_SECONDS (an hour), and checked. A command
+after `--` runs only after a clean check, and the guard exits with its status.
+
+A GitHub call that fails on the network, such as a TLS handshake timeout or an
+unreachable host, is tried again for up to NETWORK_RETRY_SECONDS (60, or the
+KGR_PUBLICATION_GUARD_RETRY_SECONDS environment variable) before the guard stops.
 """
 from __future__ import annotations
 
@@ -36,6 +42,7 @@ from pathlib import Path
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -133,6 +140,23 @@ DEFAULT_KEEP = (
 MISSING_GRACE = 60
 MISSING_POLL = 1
 
+# A GitHub call that fails on the network is tried again until this many
+# seconds have passed since the first try, waiting 1, 2, 4, then 8 seconds
+# and at most NETWORK_RETRY_CAP between tries.
+NETWORK_RETRY_SECONDS = 60
+NETWORK_RETRY_CAP = 15
+# A rerun takes back only a copy a failed run withheld this recently; an older
+# one is likely another publication's that reused the file name.
+WITHHELD_SECONDS = 3600
+NETWORK_MARKERS = (
+    "tls handshake timeout", "i/o timeout", "timed out", "timeout awaiting response headers",
+    "context deadline exceeded", "network is unreachable", "could not resolve host", "no such host",
+    "error connecting to", "connection reset", "connection refused", "broken pipe", "temporary failure",
+    "something went wrong while executing your query",
+    "unexpected eof", "unexpected end of json input", "stream error: stream id", "http2:",
+    "bad gateway", "service unavailable", "gateway timeout", "http 408", "http 502", "http 503", "http 504",
+)
+
 
 class GuardError(RuntimeError):
     pass
@@ -216,8 +240,36 @@ def reserved_route(match):
             and match.group("uo").lower() in NOT_REPOSITORY_OWNERS)
 
 
+def network_failure(result):
+    """Whether a failed gh call failed on the way to GitHub rather than in GitHub's answer."""
+    text = result.stderr.decode(errors="replace").lower()
+    if re.search(r"\bhttp 4(?!08)\d\d\b", text):
+        return False  # GitHub answered, refusing the request.
+    return any(marker in text for marker in NETWORK_MARKERS) or text.rstrip().endswith(": eof")
+
+
+def retry_seconds():
+    value = os.environ.get("KGR_PUBLICATION_GUARD_RETRY_SECONDS")
+    try:
+        return max(0.0, float(value)) if value else NETWORK_RETRY_SECONDS
+    except ValueError:
+        return NETWORK_RETRY_SECONDS
+
+
 def gh_api(*args, host="github.com"):
-    return run(["gh", "api", "--hostname", host, *args], check=False)
+    """`gh api` with ARGS, tried again while it fails on the network, for up to retry_seconds()."""
+    give_up = time.monotonic() + retry_seconds()
+    delay = 1
+    while True:
+        result = run(["gh", "api", "--hostname", host, *args], check=False)
+        left = give_up - time.monotonic()
+        if result.returncode == 0 or not network_failure(result) or left <= 0:
+            return result
+        wait = min(delay, left)
+        print(f"publication guard: GitHub did not answer ({failure(result).splitlines()[-1] if failure(result) else 'no reason given'});"
+              f" trying again in {wait:.0f}s", file=sys.stderr)
+        time.sleep(wait)
+        delay = min(delay * 2, NETWORK_RETRY_CAP)
 
 
 def rate_limited(result):
@@ -1160,6 +1212,61 @@ def withhold(argv):
                   file=sys.stderr)
 
 
+def withheld_copy(path, inputs, now=None):
+    """The copy of PATH a failed run moved aside last, and whether it did so within WITHHELD_SECONDS.
+
+    (None, False) when there is none. Never another input of this run. The
+    move itself dates a copy: a rename sets its status-change time, while its
+    number only says which names were free.
+    """
+    folder, name = os.path.split(path)
+    copies = []
+    try:
+        entries = os.listdir(folder or ".")
+    except OSError:
+        return None, False
+    for entry in entries:
+        suffix = entry[len(name):]
+        if entry.startswith(name) and (suffix == ".unchecked" or (suffix.startswith(".unchecked.") and suffix[11:].isdigit())):
+            copy = os.path.join(folder, entry)
+            try:
+                status = os.lstat(copy)
+            except OSError:
+                continue
+            if stat.S_ISREG(status.st_mode) and os.path.abspath(copy) not in inputs:
+                copies.append((status.st_ctime, copy))
+    if not copies:
+        return None, False
+    moved, copy = max(copies)
+    return copy, (time.time() if now is None else now) - moved <= WITHHELD_SECONDS
+
+
+def recover(argv):
+    """Puts back each missing file ARGV names from the newest copy a failed run withheld, to be checked again.
+
+    A check that fails moves it aside again, so nothing unchecked stays in place.
+    """
+    paths = named_files(argv)
+    inputs = {os.path.abspath(path) for path in paths}
+    for path in dict.fromkeys(paths):
+        if os.path.lexists(path):
+            continue
+        copy, recent = withheld_copy(path, inputs)
+        if copy is None:
+            continue
+        if not recent:
+            print(f"publication guard: {path} is missing; {copy} was withheld over an hour ago, so it is not taken "
+                  "back: move it back yourself if it is still the text to publish", file=sys.stderr)
+            continue
+        try:
+            os.rename(copy, path)
+        except OSError as error:
+            print(f"publication guard: cannot take {path} back from {copy} ({error})", file=sys.stderr)
+            continue
+        print(f"publication guard: took {path} back from {copy}, which a failed run withheld; checking it",
+              file=sys.stderr)
+
+
 def check(argv):
     if sys.version_info < (3, 11):
         raise GuardError("Python 3.11 or newer is required")
@@ -1180,6 +1287,8 @@ def check(argv):
     for command in (staged, outgoing, pr):
         command.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
+    # After parsing, so --help, which exits before any check, takes nothing back.
+    recover(argv)
     return args, guard(args)
 
 

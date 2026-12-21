@@ -8,7 +8,7 @@
 import { realpathSync, writeFileSync } from "fs";
 import { join, resolve } from "path";
 import { RUNNER, TESTRUNNER } from "./test-cli/binaries";
-import { assertSyntaxError, containsLine, normalizeLineEndings, runLoaderJson, sourceInputs } from "./test-cli/assertions";
+import { assertSyntaxError, containsLine, normalizeLineEndings, runLoaderJson, runLoaderText, sourceInputs } from "./test-cli/assertions";
 import { clean, mkdtemp } from "./test-cli/tmpdir";
 import { $, spawnSync } from "./test-cli/spawn";
 
@@ -2956,11 +2956,6 @@ console.log("A type alias whose '=' starts the next line under ASI...");
       line: 3,
     },
     {
-      desc: "an = on the line after an exported wildcard",
-      source: "export type *\n= 5\n",
-      line: 2,
-    },
-    {
       desc: "an = on the line after a second word",
       source: "type A B\n= 5\n",
       line: 2,
@@ -3178,6 +3173,194 @@ console.log("interface or type before a line break under ASI...");
         if (normalizeLineEndings(res.json.output) !== output)
           throw new Error(`${label}: expected ${JSON.stringify(output)}, got ${JSON.stringify(res.json.output)}`);
       }
+  } finally {
+    clean(tmp);
+  }
+}
+
+// -- declare global with no body (#3065) ----------------------------------------
+
+console.log("declare global with no body...");
+{
+  // `declare global` has no name and no head: its body is the `{` after it, on
+  // its line or a later one. With no body the declaration ends where a
+  // statement ends: at a `;`, at the `}` that closes the enclosing block, at
+  // the end of the source, or under ASI at a line break, so the lines after it
+  // are statements of their own. Any other token after `global` is a
+  // SyntaxError at that token, on its line with and without ASI and on a later
+  // line without ASI, so nothing after the keyword is erased: not the
+  // statements up to the next semicolon, and not the block that follows them.
+  // TypeScript reads `declare global` as a declaration only before a `{`, a
+  // name or `export`, and as two expressions before anything else, so the
+  // forms the two read differently are here. The code that runs, with a body,
+  // a `;`, a closing `}` or a line break after `global`, is in
+  // ambient-global-declaration.ts under tests/language/types-as-comments and
+  // under tests/language/asi; only the end of the source, which a test file
+  // cannot end on, runs here.
+  const noBody = 'Expected "{" or ";" after "declare global"';
+  const after = 'console.log("after");\n';
+
+  // A token on the keyword's line that is neither its body nor a statement
+  // end: refused with and without ASI, at that token. The entries are a name
+  // with a statement after it on the line, three tokens TypeScript reads as an
+  // expression (`=`, `(`, `<`), a closing `)` that another error used to catch
+  // first, and a name inside a block.
+  const oneLine = [
+    {
+      desc: "a name after declare global on its line",
+      source: 'let x = 0; declare global x = 1; console.log("x is", x);\n',
+      line: 1,
+      column: 27,
+    },
+    {
+      desc: "an equals sign after declare global on its line",
+      source: `declare global = 1;\n${after}`,
+      line: 1,
+      column: 16,
+    },
+    { desc: "a parenthesis after declare global", source: `declare global(y)\n${after}`, line: 1, column: 15 },
+    { desc: "type parameters after declare global", source: `declare global<T> {}\n${after}`, line: 1, column: 15 },
+    {
+      desc: "a closing parenthesis after declare global on its line",
+      source: `declare global );\n${after}`,
+      line: 1,
+      column: 16,
+    },
+    {
+      desc: "a name after declare global on its line in a block",
+      source: 'let x = 0;\n{ declare global x = 1; }\nconsole.log("x is", x);\n',
+      line: 2,
+      column: 18,
+    },
+  ];
+
+  // The same on the next line: refused without ASI. Under ASI the line break
+  // ends the declaration and the lines after it run, which the asi tests cover.
+  // One entry for each place the declaration can start from: a statement
+  // after a line break, a blank line, a comment that holds the line break,
+  // `export`, and a function body.
+  const laterLine = [
+    {
+      desc: "an assignment on the line after declare global",
+      source: 'let x = 0;\ndeclare global\nx = 1;\nconsole.log("x is", x);\n',
+      line: 3,
+      column: 1,
+    },
+    {
+      desc: "an assignment after a blank line after declare global",
+      source: 'let x = 0;\ndeclare global\n\nx = 1;\nconsole.log("x is", x);\n',
+      line: 4,
+      column: 1,
+    },
+    {
+      desc: "an assignment after a comment that holds a line break",
+      source: 'let x = 0;\ndeclare global /* no\nbody */ x = 1;\nconsole.log("x is", x);\n',
+      line: 3,
+      column: 9,
+    },
+    {
+      desc: "an assignment on the line after export declare global",
+      source: 'let x = 0;\nexport declare global\nx = 1;\nconsole.log("x is", x);\n',
+      line: 3,
+      column: 1,
+    },
+    {
+      desc: "an assignment on the line after declare global in a function body",
+      source: 'const f = () => {\n  let x = 0;\n  declare global\n  x = 1;\n  return x;\n};\nconsole.log("f is", f());\n',
+      line: 4,
+      column: 3,
+    },
+  ];
+
+  // A line that starts no statement is refused in both modes: without ASI as
+  // above, and under ASI as that line alone is. The `)` was refused before
+  // too, as another error at the same position, so the message pins it.
+  const laterLineRefused = [
+    {
+      desc: "an equals sign on the line after declare global",
+      source: `declare global\n= 1;\n${after}`,
+      line: 2,
+      column: 1,
+    },
+    { desc: "a dot on the line after declare global", source: `declare global\n.x;\n${after}`, line: 2, column: 1 },
+    {
+      desc: "a closing parenthesis on the line after declare global",
+      source: `declare global\n);\n${after}`,
+      line: 2,
+      column: 1,
+    },
+  ];
+
+  // `declare global` as the last tokens of the source, with and without the
+  // final line break: a test file cannot end on it, so it runs here.
+  const endOfSource = [
+    {
+      desc: "declare global as the last tokens of the file",
+      source: 'console.log("before");\ndeclare global',
+      output: "before\n",
+    },
+    {
+      desc: "declare global before the final line break",
+      source: 'console.log("before");\ndeclare global\n',
+      output: "before\n",
+    },
+  ];
+
+  const tmp = mkdtemp("goccia-declare-global-");
+  try {
+    const mode = (flags: string[]) => flags.join(" ") || "no flags";
+    const refused = (
+      desc: string,
+      source: string,
+      flags: string[],
+      expected: { message: string; line: number; column: number },
+    ) => {
+      for (const { where, stdin, args } of sourceInputs(tmp, source))
+        assertSyntaxError(stdin, `${desc} (${where}, ${mode(flags)})`, [...flags, ...args], expected);
+    };
+    const runs = (desc: string, source: string, flags: string[], output: string) => {
+      for (const { where, stdin, args } of sourceInputs(tmp, source)) {
+        const label = `${desc} (${where}, ${mode(flags)})`;
+        const res = runLoaderJson(stdin, [...flags, ...args]);
+        if (res.exitCode !== 0 || res.json.ok !== true)
+          throw new Error(`${label}: should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error)}`);
+        if (normalizeLineEndings(res.json.output) !== output)
+          throw new Error(`${label}: expected ${JSON.stringify(output)}, got ${JSON.stringify(res.json.output)}`);
+      }
+    };
+
+    for (const flags of [[], ["--compat-asi"]]) {
+      for (const { desc, source, line, column } of oneLine)
+        refused(desc, source, flags, { message: noBody, line, column });
+      for (const { desc, source, output } of endOfSource) runs(desc, source, flags, output);
+
+      // A `/` after `global` is scanned as before: it begins a regular
+      // expression, which the lexer refuses where it has no end. The message
+      // and the column pin that, so the new error cannot stand in for it.
+      refused("a slash after declare global on its line", `declare global / 2;\n${after}`, flags, {
+        message: "Unterminated regular expression literal",
+        line: 1,
+        column: 20,
+      });
+      refused("a slash on the line after declare global", `declare global\n/ 2;\n${after}`, flags, {
+        message: "Unterminated regular expression literal",
+        line: 2,
+        column: 5,
+      });
+    }
+    for (const { desc, source, line, column } of laterLine)
+      refused(desc, source, [], { message: noBody, line, column });
+    for (const { desc, source, line, column } of laterLineRefused) {
+      refused(desc, source, [], { message: noBody, line, column });
+      refused(desc, source, ["--compat-asi"], { message: "Expected expression", line, column });
+    }
+
+    // The error offers a way out, in the text a person reads: the suggestion
+    // is not part of the JSON error that the checks above read.
+    const hint = "Add a body in braces, or a ';' to end the declaration";
+    const shown = runLoaderText("declare global x;\n");
+    if (shown.exitCode !== 1 || !shown.text.includes(`Suggestion: ${hint}`))
+      throw new Error(`declare global x; should exit 1 and suggest "${hint}", got ${shown.exitCode}: ${shown.text}`);
   } finally {
     clean(tmp);
   }
@@ -3919,6 +4102,859 @@ console.log("declare and export type before what they declare...");
   }
 }
 
+// -- A type-only export is read as an export form (#3066) -----------------------
+
+console.log("A type-only export is read as an export form...");
+{
+  // `export type { A }`, `export type { A } from "m"`, `export type * from "m"`
+  // and `export type * as ns from "m"` are read as the value exports they look
+  // like and then erased, so they bind and load nothing. A fault in the form
+  // of one is refused as in the value export, with the same message at the
+  // same token. Before, the statement was skipped to its `;`, and whatever
+  // stood before that was erased with it. Each refused case is run a second
+  // time as the value export it is without ` type`, unless `valueForm` says
+  // it has none.
+  // The forms that run are in tests/language/asi/
+  // type-only-export-line-breaks.ts, type-only-export-ends.ts and
+  // type-only-export-names.js and, without ASI, in tests/language/
+  // types-as-comments/type-only-exports.ts and import-export-type.js. Every
+  // refused case is run here with and without ASI: one refused for its
+  // missing `;` shows what the same source does under ASI, where it runs or
+  // is refused elsewhere.
+  const afterExport = 'Expected ";" after export declaration';
+  const afterReExport = 'Expected ";" after re-export declaration';
+  const exportName = "Expected export name";
+  const closingBrace = 'Expected "}" after exports';
+  const fromAfterWildcard = 'Expected "from" after wildcard export';
+  const modulePath = 'Expected module path after "from"';
+  const counter = "let n = 0; const f = () => { n++; };\n";
+  const count = 'console.log("n =", n);\n';
+  const after = 'console.log("after");\n';
+
+  type Refused = {
+    desc: string;
+    source: string;
+    message: string;
+    line: number;
+    column: number;
+    valueForm?: false;
+  };
+
+  // Refused with and without ASI: the fault is on the statement's own line,
+  // or it is a token no line break excuses.
+  const refused: Refused[] = [
+    // Code after the statement, where a `;` is missing.
+    {
+      desc: "a call after a specifier list",
+      source: `${counter}type A = 1;\nexport type { A } f();\n${count}`,
+      message: afterExport,
+      line: 3,
+      column: 19,
+    },
+    {
+      desc: "a call after a wildcard's module path",
+      source: `${counter}export type * from "./x.js" f();\n${count}`,
+      message: afterReExport,
+      line: 2,
+      column: 29,
+    },
+    {
+      desc: "a call after a specifier list's module path",
+      source: `${counter}export type { A } from "./x.js" f();\n${count}`,
+      message: afterReExport,
+      line: 2,
+      column: 33,
+    },
+    {
+      desc: "a call after a named wildcard's module path",
+      source: `${counter}export type * as ns from "./x.js" f();\n${count}`,
+      message: afterReExport,
+      line: 2,
+      column: 35,
+    },
+    {
+      desc: "a call after import attributes",
+      source: `${counter}export type * from "./x.json" with { type: "json" } f();\n${count}`,
+      message: afterReExport,
+      line: 2,
+      column: 53,
+    },
+    {
+      desc: "a call after an assert clause",
+      source: `${counter}export type * from "./x.js" assert { "resolution-mode": "import" } f();\n${count}`,
+      message: afterReExport,
+      line: 2,
+      column: 68,
+      valueForm: false,
+    },
+    {
+      desc: "a second type-only export on the line of the first",
+      source: `type A = 1;\nexport type { A } export type { A as B };\n${after}`,
+      message: afterExport,
+      line: 2,
+      column: 19,
+    },
+    {
+      desc: "a call after a specifier list that starts on the line after export type",
+      source: `${counter}type A = 1;\nexport type\n{ A } f();\n${count}`,
+      message: afterExport,
+      line: 4,
+      column: 7,
+    },
+    {
+      desc: "a call after a wildcard that starts on the line after export type",
+      source: `${counter}export type\n* from "./x.js" f();\n${count}`,
+      message: afterReExport,
+      line: 3,
+      column: 17,
+    },
+    {
+      desc: "a module path after a specifier list without from",
+      source: `type A = 1;\nexport type { A } "./x.js";\n${after}`,
+      message: afterExport,
+      line: 2,
+      column: 19,
+    },
+    {
+      desc: "import attributes after a specifier list without a module path",
+      source: `type A = 1;\nexport type { A } with { type: "json" };\n${after}`,
+      message: afterExport,
+      line: 2,
+      column: 19,
+    },
+    {
+      desc: "an assert clause after a specifier list without a module path",
+      source: `type A = 1;\nexport type { A } assert { type: "json" };\n${after}`,
+      message: afterExport,
+      line: 2,
+      column: 19,
+    },
+    {
+      desc: "a second with clause",
+      source: `export type * from "./x.json" with { type: "json" } with { type: "json" };\n${after}`,
+      message: afterReExport,
+      line: 1,
+      column: 53,
+    },
+    // `assert` begins an assert clause only before its braces, written out, on
+    // the line of the module path. Anywhere else it is an identifier there,
+    // as it is after a value export.
+    {
+      desc: "assert without braces after a module path",
+      source: `export type * from "./x.js" assert;\n${after}`,
+      message: afterReExport,
+      line: 1,
+      column: 29,
+    },
+    {
+      desc: "assert before a division after a module path",
+      source: `const assert = 4;\nexport type * from "./x.js" assert / 2;\n${after}`,
+      message: afterReExport,
+      line: 2,
+      column: 29,
+    },
+    {
+      desc: "assert written with an escape before its braces",
+      source: `export type * from "./x.js" \\u0061ssert { "resolution-mode": "import" };\n${after}`,
+      message: afterReExport,
+      line: 1,
+      column: 29,
+    },
+    {
+      desc: "an assert clause after a value export's module path",
+      source: `export * from "./x.json" assert { type: "json" };\n${after}`,
+      message: afterReExport,
+      line: 1,
+      column: 26,
+      valueForm: false,
+    },
+    // A specifier list that is not one.
+    {
+      desc: "a specifier list that holds only a comma",
+      source: `export type { , };\n${after}`,
+      message: exportName,
+      line: 1,
+      column: 15,
+    },
+    {
+      desc: "a number in a specifier list",
+      source: `export type { 1 };\n${after}`,
+      message: exportName,
+      line: 1,
+      column: 15,
+    },
+    {
+      desc: "a spread in a specifier list",
+      source: `export type { ...A };\n${after}`,
+      message: exportName,
+      line: 1,
+      column: 15,
+    },
+    {
+      desc: "two names without a comma in a specifier list",
+      source: `export type { A B };\n${after}`,
+      message: closingBrace,
+      line: 1,
+      column: 17,
+    },
+    {
+      desc: "a colon in a specifier list",
+      source: `export type { A: 1 };\n${after}`,
+      message: closingBrace,
+      line: 1,
+      column: 16,
+    },
+    {
+      desc: "two type modifiers before a name",
+      source: `export type { type type A };\n${after}`,
+      message: closingBrace,
+      line: 1,
+      column: 25,
+    },
+    {
+      desc: "as without a name in a specifier list",
+      source: `export type { A as };\n${after}`,
+      message: 'Expected exported name after "as"',
+      line: 1,
+      column: 20,
+    },
+    {
+      desc: "a specifier list the file ends in",
+      source: "export type { A\n",
+      message: closingBrace,
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "an opening brace as the last token of the file",
+      source: "export type {",
+      message: closingBrace,
+      line: 1,
+      column: 14,
+    },
+    // A from clause that is not one.
+    {
+      desc: "from without a module path after a specifier list",
+      source: `export type { A } from;\n${after}`,
+      message: modulePath,
+      line: 1,
+      column: 23,
+    },
+    {
+      desc: "from before a name after a specifier list",
+      source: `export type { A } from x;\n${after}`,
+      message: modulePath,
+      line: 1,
+      column: 24,
+    },
+    {
+      desc: "from on the line after a specifier list and before a statement",
+      source: `type A = 1;\nexport type { A }\nfrom\n${after}`,
+      message: modulePath,
+      line: 4,
+      column: 1,
+    },
+    // A wildcard that is not one.
+    {
+      desc: "a wildcard alone",
+      source: `export type *;\n${after}`,
+      message: fromAfterWildcard,
+      line: 1,
+      column: 14,
+    },
+    {
+      desc: "a wildcard and from without a module path",
+      source: `export type * from;\n${after}`,
+      message: modulePath,
+      line: 1,
+      column: 19,
+    },
+    {
+      desc: "a wildcard and a module path without from",
+      source: `export type * "./x.js";\n${after}`,
+      message: fromAfterWildcard,
+      line: 1,
+      column: 15,
+    },
+    {
+      desc: "a wildcard before a number",
+      source: `export type * 2;\n${after}`,
+      message: fromAfterWildcard,
+      line: 1,
+      column: 15,
+    },
+    {
+      desc: "a wildcard and as without a name",
+      source: `export type * as;\n${after}`,
+      message: 'Expected namespace export name after "as"',
+      line: 1,
+      column: 17,
+    },
+    {
+      desc: "a wildcard named from without its from clause",
+      source: `export type * as from "./x.js";\n${after}`,
+      message: fromAfterWildcard,
+      line: 1,
+      column: 23,
+    },
+    {
+      desc: "an = on the line after a wildcard",
+      source: "export type *\n= 5\n",
+      message: fromAfterWildcard,
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "a wildcard as the last token of the file",
+      source: "export type *",
+      message: fromAfterWildcard,
+      line: 1,
+      column: 14,
+    },
+    {
+      desc: "a wildcard and from as the last tokens of the file",
+      source: "export type * from",
+      message: modulePath,
+      line: 1,
+      column: 19,
+    },
+    {
+      desc: "a wildcard and as as the last tokens of the file",
+      source: "export type * as",
+      message: 'Expected namespace export name after "as"',
+      line: 1,
+      column: 17,
+    },
+    // Import attributes that are not ones. A type-only export loads nothing,
+    // so its attributes are read for their shape alone: a key the loader does
+    // not read is not refused, and neither is a key written twice
+    // (tests/language/types-as-comments/type-only-exports.ts), but a key that
+    // is no IdentifierName or string is, as a value export's is. The last two
+    // cases are where that ends: a value export's key is held to what the
+    // loader reads and is written once.
+    {
+      desc: "with before a semicolon",
+      source: `export type * from "./x.js" with;\n${after}`,
+      message: 'Expected "{" after import attributes "with"',
+      line: 1,
+      column: 33,
+    },
+    {
+      desc: "with as the last token of the file",
+      source: 'export type * from "./x.js" with',
+      message: 'Expected "{" after import attributes "with"',
+      line: 1,
+      column: 33,
+    },
+    {
+      desc: "an import attribute whose value is a number",
+      source: `export type * from "./x.js" with { type: 1 };\n${after}`,
+      message: "Expected string import attribute value",
+      line: 1,
+      column: 42,
+    },
+    {
+      desc: "an assert clause whose value is a number",
+      source: `export type * from "./x.js" assert { type: 1 };\n${after}`,
+      message: "Expected string import attribute value",
+      line: 1,
+      column: 44,
+      valueForm: false,
+    },
+    {
+      desc: "import attributes that are not closed",
+      source: `export type * from "./x.js" with { type: "json";\n${after}`,
+      message: 'Expected "}" after import attributes',
+      line: 1,
+      column: 48,
+    },
+    {
+      desc: "an import attribute without its colon",
+      source: `export type * from "./x.js" with { type "json" };\n${after}`,
+      message: 'Expected ":" after import attribute key',
+      line: 1,
+      column: 41,
+    },
+    {
+      desc: "a computed import attribute key",
+      source: `export type * from "./x.js" with { ["a"]: "a" };\n${after}`,
+      message: "Expected import attribute key",
+      line: 1,
+      column: 36,
+    },
+    {
+      desc: "a number as an import attribute key",
+      source: `export type * from "./x.js" with { 1: "a" };\n${after}`,
+      message: 'Unsupported import attribute "1"',
+      line: 1,
+      column: 36,
+    },
+    {
+      desc: "a key the loader does not read after a value export's module path",
+      source: `export * from "./x.js" with { "resolution-mode": "import" };\n${after}`,
+      message: 'Unsupported import attribute "resolution-mode"',
+      line: 1,
+      column: 31,
+      valueForm: false,
+    },
+    {
+      desc: "an import attribute written twice after a value export's module path",
+      source: `export { A } from "./x.json" with { type: "json", type: "json" };\n${after}`,
+      message: 'Duplicate import attribute "type"',
+      line: 1,
+      column: 51,
+      valueForm: false,
+    },
+    // `type` written with an escape is not the keyword, before a list or a
+    // wildcard as before an alias's name: `export` then has nothing to export.
+    {
+      desc: "type written with an escape before a specifier list",
+      source: `type A = 1;\nexport t\\u0079pe { A };\n${after}`,
+      message: 'Expected "{", "const", "let", or "var" after "export"',
+      line: 2,
+      column: 8,
+      valueForm: false,
+    },
+    {
+      desc: "type written with an escape before a wildcard",
+      source: `export t\\u0079pe * from "./x.js";\n${after}`,
+      message: 'Expected "{", "const", "let", or "var" after "export"',
+      line: 1,
+      column: 8,
+      valueForm: false,
+    },
+  ];
+
+  // Refused without ASI only: the statement has no `;` and the next token is
+  // on a later line. Under ASI the export ends at that line break and what
+  // follows it is a statement of its own, so each case says in `underAsi`
+  // what it does there. All but the last run and print `output`. The last is
+  // refused for another reason: its `assert` is then an identifier with `{`
+  // on its line and no `;` between the two.
+  type NeedsSemicolon = Refused & {
+    underAsi: { output: string } | { message: string; line: number; column: number };
+  };
+
+  const needsSemicolon: NeedsSemicolon[] = [
+    {
+      desc: "a statement on the line after a specifier list",
+      source: `type A = 1;\nexport type { A }\n${after}`,
+      message: afterExport,
+      line: 3,
+      column: 1,
+      underAsi: { output: "after\n" },
+    },
+    {
+      desc: "a statement on the line after a specifier list's module path",
+      source: `export type { A } from "./x.js"\n${after}`,
+      message: afterReExport,
+      line: 2,
+      column: 1,
+      underAsi: { output: "after\n" },
+    },
+    {
+      desc: "a statement on the line after a wildcard's module path",
+      source: `export type * from "./x.js"\n${after}`,
+      message: afterReExport,
+      line: 2,
+      column: 1,
+      underAsi: { output: "after\n" },
+    },
+    {
+      desc: "a statement on the line after a named wildcard's module path",
+      source: `export type * as ns from "./x.js"\n${after}`,
+      message: afterReExport,
+      line: 2,
+      column: 1,
+      underAsi: { output: "after\n" },
+    },
+    {
+      desc: "a statement after a specifier list that starts on the line after export type",
+      source: `type A = 1;\nexport type\n{ A }\n${after}`,
+      message: afterExport,
+      line: 4,
+      column: 1,
+      underAsi: { output: "after\n" },
+    },
+    {
+      desc: "a statement after a wildcard that starts on the line after export type",
+      source: `export type\n* from "./x.js"\n${after}`,
+      message: afterReExport,
+      line: 3,
+      column: 1,
+      underAsi: { output: "after\n" },
+    },
+    {
+      desc: "a statement after a named wildcard that starts on the line after export type",
+      source: `export type\n* as ns from "./x.js"\n${after}`,
+      message: afterReExport,
+      line: 3,
+      column: 1,
+      underAsi: { output: "after\n" },
+    },
+    {
+      desc: "a call after a comment that holds a line break",
+      source: `${counter}type A = 1;\nexport type { A } /* a\nb */ f();\n${count}`,
+      message: afterExport,
+      line: 4,
+      column: 6,
+      underAsi: { output: "n = 1\n" },
+    },
+    {
+      desc: "assert and its braces on the line after a module path",
+      source: `export type * from "./x.js"\nassert { "resolution-mode": "import" };\n${after}`,
+      message: afterReExport,
+      line: 2,
+      column: 1,
+      underAsi: { message: 'Expected ";" between expressions', line: 2, column: 8 },
+    },
+  ];
+
+  // The value export a type-only case is without its ` type`, and the column
+  // its fault is at there: five to the left on the line of `export type`.
+  const asValueExport = ({ source, line, column }: Refused) => {
+    const exportLine = source.slice(0, source.indexOf("export type")).split("\n").length;
+    return {
+      source: source.replace("export type", "export"),
+      column: line === exportLine ? column - " type".length : column,
+    };
+  };
+
+  const tmp = mkdtemp("goccia-type-only-export-");
+  try {
+    const assertRefused = (label: string, flags: string[], source: string, message: string, line: number, column: number) => {
+      for (const { where, stdin, args } of sourceInputs(tmp, source))
+        assertSyntaxError(stdin, `${label} (${where}, ${flags.join(" ") || "no flags"})`,
+          [...flags, ...args], { messageIncludes: message, line, column });
+    };
+    // A refused case, and the value export it is without ` type`, which is
+    // refused with the same message at the same token.
+    const assertRefusedAsBoth = (flags: string[], refusedCase: Refused) => {
+      const { desc, source, message, line, column, valueForm } = refusedCase;
+      assertRefused(desc, flags, source, message, line, column);
+      if (valueForm !== false) {
+        const value = asValueExport(refusedCase);
+        assertRefused(`${desc}, as a value export`, flags, value.source, message, line, value.column);
+      }
+    };
+    const assertRuns = (label: string, flags: string[], source: string, output: string) => {
+      for (const { where, stdin, args } of sourceInputs(tmp, source)) {
+        const res = runLoaderJson(stdin, [...flags, ...args]);
+        const full = `${label} (${where}, ${flags.join(" ") || "no flags"})`;
+        if (res.exitCode !== 0 || res.json.ok !== true)
+          throw new Error(`${full}: should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error)}`);
+        if (normalizeLineEndings(res.json.output) !== output)
+          throw new Error(`${full}: expected ${JSON.stringify(output)}, got ${JSON.stringify(res.json.output)}`);
+      }
+    };
+
+    for (const flags of [[], ["--compat-asi"]])
+      for (const refusedCase of refused) assertRefusedAsBoth(flags, refusedCase);
+
+    for (const { underAsi, ...refusedCase } of needsSemicolon) {
+      assertRefusedAsBoth([], refusedCase);
+      if ("output" in underAsi) assertRuns(refusedCase.desc, ["--compat-asi"], refusedCase.source, underAsi.output);
+      else assertRefusedAsBoth(["--compat-asi"], { ...refusedCase, ...underAsi });
+    }
+  } finally {
+    clean(tmp);
+  }
+}
+
+// -- declare enum, class and function before their name (#3064) -----------------
+
+console.log("declare enum, class and function before their name...");
+{
+  // After `declare`, an `enum`, a `class` and a `function` declare a name: an
+  // identifier or one of `as`, `from`, `let` and `static`, on the keyword's
+  // line or a later one, with and without ASI, as in TypeScript. Any other
+  // token where the name belongs is a SyntaxError reported at that token
+  // (`Expected enum name`, `Expected class name`, `Expected function name`),
+  // so nothing after the keyword is erased: not the block that follows it, and
+  // not the statements up to the next semicolon. A class's `implements` is its name only where no word
+  // follows it: before an identifier or a keyword it begins the clause of a
+  // class with no name, as TypeScript reads it.
+  // `declare const;`, `declare let;` and `declare var;` name nothing and hide
+  // nothing, so they are skipped.
+  // More declarations that run are in ambient-enum-class-function-names.ts
+  // under tests/language/types-as-comments and under tests/language/asi.
+  const enumName = "Expected enum name";
+  const className = "Expected class name";
+  const functionName = "Expected function name";
+  const reservedDebugger = 'Unexpected reserved word "debugger"';
+  const escapedKeyword = "Keyword must not contain escaped characters";
+  const after = 'console.log("after");\n';
+  const block = `{ console.log("in block"); }\n${after}`;
+
+  // One case per shape and keyword form: a SyntaxError is checked only here.
+  const noName = [
+    // The keyword before a semicolon, a parameter list or a block, on its line
+    // and on the next one, where the block is what the old skip erased.
+    { desc: "declare enum before a semicolon", source: `declare enum;\n${after}`, message: enumName, line: 1, column: 13 },
+    { desc: "declare class before a semicolon", source: `declare class;\n${after}`, message: className, line: 1, column: 14 },
+    {
+      desc: "declare function before a semicolon",
+      source: `declare function;\n${after}`,
+      message: functionName,
+      line: 1,
+      column: 17,
+    },
+    {
+      desc: "declare function before a parameter list",
+      source: `declare function (a: number): void;\n${after}`,
+      message: functionName,
+      line: 1,
+      column: 18,
+    },
+    { desc: "declare class before a block", source: `declare class ${block}`, message: className, line: 1, column: 15 },
+    {
+      desc: "declare enum before a block on the next line",
+      source: `declare enum\n${block}`,
+      message: enumName,
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "declare class before a block on the next line",
+      source: `declare class\n${block}`,
+      message: className,
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "declare function before a block on the next line",
+      source: `declare function\n${block}`,
+      message: functionName,
+      line: 2,
+      column: 1,
+    },
+    // `const` before `enum`, `abstract` before `class`, and a generator's `*`.
+    {
+      desc: "declare const enum before a semicolon",
+      source: `declare const enum;\n${after}`,
+      message: enumName,
+      line: 1,
+      column: 19,
+    },
+    {
+      desc: "declare abstract class before a semicolon",
+      source: `declare abstract class;\n${after}`,
+      message: className,
+      line: 1,
+      column: 23,
+    },
+    {
+      desc: "declare function* before a semicolon",
+      source: `declare function*;\n${after}`,
+      message: functionName,
+      line: 1,
+      column: 18,
+    },
+    {
+      desc: "declare function * before a block on the next line",
+      source: `declare function *\n${block}`,
+      message: functionName,
+      line: 2,
+      column: 1,
+    },
+    // After `export`.
+    { desc: "export declare enum before a semicolon", source: `export declare enum;\n${after}`, message: enumName, line: 1, column: 20 },
+    {
+      desc: "export declare class before a block on the next line",
+      source: `export declare class\n${block}`,
+      message: className,
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "export declare function before a parameter list",
+      source: `export declare function (a: number): void;\n${after}`,
+      message: functionName,
+      line: 1,
+      column: 25,
+    },
+    // Type parameters or a heritage clause where the name belongs.
+    {
+      desc: "declare class before type parameters",
+      source: `declare class <T> {}\n${after}`,
+      message: className,
+      line: 1,
+      column: 15,
+    },
+    // A `/` where the name belongs is a punctuator: it starts no regular
+    // expression, so one that never ends is not what is reported.
+    { desc: "declare enum before a slash", source: `declare enum / 2;\n${after}`, message: enumName, line: 1, column: 14 },
+    {
+      desc: "declare function* before a slash",
+      source: `declare function* / 2;\n${after}`,
+      message: functionName,
+      line: 1,
+      column: 19,
+    },
+    // A reserved word names nothing.
+    { desc: "a declared enum named class", source: `declare enum class { A }\n${after}`, message: enumName, line: 1, column: 14 },
+    {
+      desc: "a declared class named extends",
+      source: `declare class extends Object {}\n${after}`,
+      message: className,
+      line: 1,
+      column: 15,
+    },
+    {
+      desc: "a declared function named null",
+      source: `declare function null(): void;\n${after}`,
+      message: functionName,
+      line: 1,
+      column: 18,
+    },
+    // `debugger`, and a reserved word written with an escape, reach the parser
+    // as identifiers and name nothing either (ES2026 §12.7.2).
+    {
+      desc: "a declared enum named debugger",
+      source: `declare enum debugger { A }\n${after}`,
+      message: reservedDebugger,
+      line: 1,
+      column: 14,
+    },
+    {
+      desc: "a declared class named debugger",
+      source: `declare class debugger {}\n${after}`,
+      message: reservedDebugger,
+      line: 1,
+      column: 15,
+    },
+    {
+      desc: "a declared function named debugger",
+      source: `declare function debugger(): void;\n${after}`,
+      message: reservedDebugger,
+      line: 1,
+      column: 18,
+    },
+    {
+      desc: "a declared enum named class with an escape",
+      source: `declare enum \\u0063lass { A }\n${after}`,
+      message: escapedKeyword,
+      line: 1,
+      column: 14,
+    },
+    {
+      desc: "a declared class named enum with an escape",
+      source: `declare class \\u0065num {}\n${after}`,
+      message: escapedKeyword,
+      line: 1,
+      column: 15,
+    },
+    {
+      desc: "a declared function named void with an escape",
+      source: `declare function v\\u006fid(): void;\n${after}`,
+      message: escapedKeyword,
+      line: 1,
+      column: 18,
+    },
+    // `implements` before a word begins the clause of a class with no name,
+    // whatever follows the word, and is reported at `implements`.
+    {
+      desc: "a declared class with an implements clause where its name belongs",
+      source: `declare class implements I {}\n${after}`,
+      message: className,
+      line: 1,
+      column: 15,
+    },
+    {
+      desc: "a declared class with implements before a keyword",
+      source: `declare class implements extends B {}\n${after}`,
+      message: className,
+      line: 1,
+      column: 15,
+    },
+    {
+      desc: "a declared class with implements before a word on the next line",
+      source: `declare class implements\nI {}\n${after}`,
+      message: className,
+      line: 1,
+      column: 15,
+    },
+    {
+      desc: "a declared class with an implements clause on the next line",
+      source: `declare class\nimplements I\n${block}`,
+      message: className,
+      line: 2,
+      column: 1,
+    },
+    // The end of the source where the name belongs.
+    {
+      desc: "declare enum as the last tokens of the file",
+      source: 'console.log("before");\ndeclare enum',
+      message: enumName,
+      line: 2,
+      column: 13,
+    },
+    {
+      desc: "declare function* as the last tokens of the file",
+      source: 'console.log("before");\ndeclare function*',
+      message: functionName,
+      line: 2,
+      column: 18,
+    },
+    {
+      desc: "declare enum before the file's last line break",
+      source: 'console.log("before");\ndeclare enum\n',
+      message: enumName,
+      line: 3,
+      column: 1,
+    },
+    // A comment is no name.
+    {
+      desc: "declare enum before a comment and a semicolon",
+      source: `declare enum /* no name */ ;\n${after}`,
+      message: enumName,
+      line: 1,
+      column: 28,
+    },
+    {
+      desc: "declare class before a comment and a block on the next line",
+      source: `declare class // no name\n${block}`,
+      message: className,
+      line: 2,
+      column: 1,
+    },
+    // Inside a function body and a block, and before a closing brace.
+    {
+      desc: "declare class in a function body",
+      source: `const f = () => {\n  declare class;\n};\n${after}`,
+      message: className,
+      line: 2,
+      column: 16,
+    },
+    {
+      desc: "declare function before a closing brace",
+      source: `{ declare function }\n${after}`,
+      message: functionName,
+      line: 1,
+      column: 20,
+    },
+  ];
+
+  const tmp = mkdtemp("goccia-declare-enum-class-function-");
+  try {
+    for (const flags of [[], ["--compat-asi"]]) {
+      for (const { desc, source, message, line, column } of noName)
+        for (const { where, stdin, args } of sourceInputs(tmp, source))
+          assertSyntaxError(stdin, `${desc} (${where}, ${flags.join(" ") || "no flags"})`,
+            [...flags, ...args], { messageIncludes: message, line, column });
+
+      // A `/` is no word, so `implements` before it is the class's name, and what
+      // follows the name is read as before: the lexer refuses a regular expression
+      // with no end, and the statement after it is not erased.
+      for (const { where, stdin, args } of sourceInputs(tmp, `declare class implements / 2;\n${after}`))
+        assertSyntaxError(stdin, `a declared class named implements before a slash (${where}, ${flags.join(" ") || "no flags"})`,
+          [...flags, ...args], { messageIncludes: "Unterminated regular expression literal", line: 1, column: 30 });
+    }
+  } finally {
+    clean(tmp);
+  }
+}
+
 // -- Parenthesized ternary consequent in minified bundles -----------------------
 
 console.log("Parenthesized ternary consequent...");
@@ -4590,6 +5626,548 @@ console.log("Expressions inside type syntax (computed keys and defaults)...");
       throw new Error(`ASI regex after type alias: expected exit 0, got exit ${asiRes.exitCode} ${JSON.stringify(asiRes.json.error)}`);
     if (normalizeLineEndings(asiRes.json.output) !== "ok\n")
       throw new Error(`ASI regex after type alias: expected "ok\\n", got ${JSON.stringify(asiRes.json.output)}`);
+  } finally {
+    clean(tmp);
+  }
+}
+
+// -- A generic function type as the first type argument (#2683) ------------------
+
+console.log("A generic function type as the first type argument...");
+{
+  // The lexer reads `<<` as one token. Where a generic function type is the
+  // first type argument of a type name, `Array<<T>(x: T) => T>`, that token
+  // opens two lists, the type arguments and the function type's type
+  // parameters (tests/language/types-as-comments/
+  // generic-function-type-first-type-argument.ts has the forms that run). It is
+  // read that way only on the line of a type name that takes type arguments,
+  // and only where the head of a generic function type follows: the type
+  // parameters, their '>', a parenthesized parameter list and '=>'. Where a type
+  // is checked (an annotation of a variable, a parameter, a return type or a
+  // field, and the type parameters of a generic arrow function), every other
+  // '<<' is reported at the '<<', as before. An arrow function's own types are
+  // checked only once the source is read as an arrow function, and a '<<'
+  // that is not read can leave the '>' after it without a partner: the source
+  // is then an expression with that expression's error, as before too (the
+  // rows in arrowNotRead). One case is new: an arrow function whose type
+  // parameters hold a '<<' after a type name, where the
+  // '>' after it is followed by the arrow's own parameter list and '=>'
+  // (`<F = A << B>(x: F) => x`), is not read as an arrow function, because the
+  // look reads those as the head of that '<<' and the arrow's list stays open.
+  // It reports `Expected expression` at its '<' (the rows below). A type that
+  // is erased whole is not checked: `type F = Array<<T>>;` and
+  // `declare let d: A << B;` run. The same holds for the type parameters of a
+  // class, an interface and a type alias.
+  const notTypeSyntax = '"<<" is not valid type syntax';
+  const fn = "<T>(x: T) => T>";
+  // '<<' nested through the defaults of type parameters, none of them with a
+  // parameter list or '=>' after the type parameters.
+  const defaults = (depth: number): string => `${"A<<T = ".repeat(depth)}number${">".repeat(depth)}`;
+  const nested = (depth: number): string => {
+    let type = "T";
+    for (let i = 0; i < depth; i++) type = `Array<<T${i}>(x: ${type}) => T${i}>`;
+    return type;
+  };
+  const nestedInConstraints = (depth: number): string => {
+    let type = "string";
+    for (let i = 0; i < depth; i++) type = `Array<<T${i} extends ${type}>(x: T${i}) => T${i}>`;
+    return type;
+  };
+
+  // What stands before the '<<' is not a type name that takes type arguments.
+  const afterNoTypeName = [
+    { desc: "after a type query's name", source: `const x = 1; let a: typeof x<${fn} = 1;\n`, line: 1, column: 29 },
+    { desc: "after a member in a type query", source: `const x = { y: 1 }; let a: typeof x.y<${fn} = 1;\n`, line: 1, column: 38 },
+    { desc: "after keyof", source: `let a: keyof<${fn} = 1;\n`, line: 1, column: 13 },
+    { desc: "after readonly", source: `let a: readonly<${fn} = 1;\n`, line: 1, column: 16 },
+    { desc: "after a predefined type", source: `let a: string<${fn} = 1;\n`, line: 1, column: 14 },
+    { desc: "after in", source: `let a: in<${fn} = 1;\n`, line: 1, column: 10 },
+    { desc: "after this", source: `class C { m(): this<${fn} { return this; } }\n`, line: 1, column: 20 },
+    { desc: "after a literal type", source: `let a: 1<${fn} = 1;\n`, line: 1, column: 9 },
+    { desc: "after a member's name in an object type", source: `let a: { m<${fn}(): void } = { m() {} };\n`, line: 1, column: 11 },
+    { desc: "after a parenthesized type", source: `let a: (Array)<${fn} = [];\n`, line: 1, column: 15 },
+    { desc: "after a parenthesized type in a union", source: `let a: null | (Array)<${fn} = [];\n`, line: 1, column: 22 },
+    { desc: "after an array type", source: `let a: Array[]<${fn} = [];\n`, line: 1, column: 15 },
+    { desc: "after a closed type argument list", source: `let a: Array<string><${fn} = [];\n`, line: 1, column: 21 },
+    { desc: "at the start of a type", source: `let a: <${fn} = 1;\n`, line: 1, column: 8 },
+    { desc: "after a union's bar", source: `let a: string | <${fn} = 1;\n`, line: 1, column: 17 },
+    { desc: "on the line after the type name", source: `let a: Array\n<${fn} = [];\n`, line: 2, column: 1 },
+    {
+      desc: "on the line after a type name in a list",
+      source: `let a: Map<string, Array\n<${fn}> = new Map();\n`,
+      line: 2,
+      column: 1,
+    },
+  ];
+
+  // A type name stands before the '<<', and no generic function type's head
+  // follows it.
+  const withoutAHead = [
+    { desc: "a shift of two type names", source: "let a: A << B = 1;\n", column: 10 },
+    { desc: "a number for a type parameter's name", source: "let a: Array<<1>(x: number) => void> = [];\n", column: 13 },
+    { desc: "a union for a type parameter's name", source: "let a: Array<<T | U>(x: T) => T> = [];\n", column: 13 },
+    { desc: "a comma before the first type parameter", source: "let a: Array<<,>(x: number) => void> = [];\n", column: 13 },
+    { desc: "two commas after a type parameter", source: "let a: Array<<T,,>(x: T) => T> = [];\n", column: 13 },
+    { desc: "a third '<'", source: "let a: Array<<<T>(x: T) => T>> = [];\n", column: 13 },
+    { desc: "no parameter list", source: "let a: Array<<T>> = [];\n", column: 13 },
+    { desc: "a name where the parameter list starts", source: "let a: Array<<T>string> = [];\n", column: 13 },
+    { desc: "no '=>' after the parameter list", source: "let a: Array<<T>(x: T)> = [];\n", column: 13 },
+    { desc: "a ':' for the '=>'", source: "let a: Array<<T>(x: T): T> = [];\n", column: 13 },
+    { desc: "type parameters closed by '>>'", source: "let a: Array<<T>>(x: T) => T = [];\n", column: 13 },
+    { desc: "a '>>' after a constraint", source: "let a: Array<<T extends U>>(=> T) = [];\n", column: 13 },
+    { desc: "a name for the parameter list before '=>'", source: "let a: Array<<T>x => T> = [];\n", column: 13 },
+    { desc: "a parameter list that never closes", source: "let a: Array<<T>(x: T => T> = [];\n", column: 13 },
+    { desc: "32 '<<' in defaults, none of them opening a head", source: `let a: ${defaults(32)} = null;\n`, column: 9 },
+    { desc: "a '<<' without a head inside the head", source: "let a: Array<<T>(x: Array<<U>>) => T> = [];\n", column: 13 },
+    { desc: "the end of the file in the type parameters", source: "let a: Array<<T", column: 13 },
+    { desc: "a string that never ends in the parameter list", source: 'let a: Array<<T>(x: "abc) => T> = [];\n', column: 13 },
+    { desc: "a class field", source: "class Box { fns: A << B = 1; }\n", column: 20 },
+    { desc: "an arrow function's parameter", source: "const f = (a: A << B) => a;\n", column: 17 },
+  ];
+
+  // A head inside another's parameters or constraint is read to 32 deep. The
+  // 33rd is not, and the error at the outermost '<<' names the limit instead
+  // of the shift operator. (An arrow function's parameter that holds 33 does
+  // not get this message: the parenthesis is not known to be an arrow
+  // function's parameter list, so it reports `Expected ")" after expression`.)
+  // The look stops at the limit before it can know whether any of the heads
+  // is complete, so the message holds for 33 '<<' that open none as well.
+  const nestingLimit = '"<<" nests at most 32 deep at the start of a type argument list';
+  const beyondTheLimit = [
+    { desc: "33 '<<' in defaults, none of them opening a head", source: `let a: ${defaults(33)} = null;\n`, column: 9 },
+    { desc: "33 heads nested in parameters", source: `let a: ${nested(33)} | null = null;\n`, column: 13 },
+    { desc: "33 heads nested in constraints", source: `let a: ${nestedInConstraints(33)} | null = null;\n`, column: 13 },
+    { desc: "33 heads nested in a class field's type", source: `class Box { f: ${nested(33)} | null = null; }\n`, column: 21 },
+    { desc: "33 heads nested in a generic arrow function's constraint", source: `const f = <F extends ${nested(33)}>(x: F) => x;\n`, column: 27 },
+    { desc: "33 heads nested in a generic arrow function's default", source: `const f = <F = ${nested(33)}>(x: F) => x;\n`, column: 21 },
+    {
+      desc: "33 heads nested in an implemented interface's type arguments",
+      source: `interface I<F> { f?: F; } class A implements I<${nested(33)}> { f = undefined; }\n`,
+      column: 53,
+    },
+  ];
+
+  // The other places do not check the type: the look gives up at the 33rd
+  // head, the '<<' stays the shift it is, and each place reports what it
+  // reports for a '<<' it does not read (docs/type-annotations.md).
+  const leftAsAShiftAtTheLimit = [
+    {
+      desc: "an arrow function's parameter",
+      source: `const f = (a: ${nested(33)} | null) => null;\n`,
+      message: 'Expected ")" after expression',
+      column: 13,
+    },
+    {
+      desc: "an arrow function's return type",
+      source: `const f = (): ${nested(33)} | null => null;\n`,
+      message: "Expected expression",
+      column: 12,
+    },
+    {
+      desc: "a class's type parameters",
+      source: `class C<F extends ${nested(33)}> {}\n`,
+      message: 'Expected "{" before class body',
+      column: 30,
+    },
+    {
+      desc: "an extended class's type arguments",
+      source: `class Base<F> { f?: F; } class A extends Base<${nested(33)}> { }\n`,
+      message: 'Expected "{" before class body',
+      column: 58,
+    },
+    {
+      desc: "a method's type parameters",
+      source: `class C { m<F extends ${nested(33)}>() {} }\n`,
+      message: 'Expected "{" before method body',
+      column: 789,
+    },
+    {
+      desc: "an interface's type parameters",
+      source: `interface I<F extends ${nested(33)}> {}\n`,
+      message: 'Unexpected ">>" in type syntax',
+      column: 795,
+    },
+    {
+      desc: "an extended interface's type arguments",
+      source: `interface J<F> { f?: F; } interface I extends J<${nested(33)}> { }\n`,
+      message: 'Unexpected ">>" in type syntax',
+      column: 821,
+    },
+  ];
+  // A type that is erased whole and the type of an `as` or `satisfies`
+  // assertion report nothing for a '<<' they do not read, so 33 heads run
+  // there, as they do on a build without the limit: these are guards.
+  const runsBeyondTheLimit = [
+    `type Q<F extends ${nested(33)}> = F;`,
+    `declare let z: ${nested(33)};`,
+    `interface I { m: ${nested(33)} }`,
+    `const v = [] as ${nested(33)};`,
+    `const w = null satisfies ${nested(33)} | null;`,
+  ];
+
+  // A template's substitution is stepped over by the look for the head
+  // around it, so heads that each stand in a template in the head around
+  // them are counted from one again at each template (ADR 0289).
+  const nestedThroughTemplates = (depth: number): string => {
+    let type = "T";
+    for (let i = 0; i < depth; i++) type = `Array<<T${i}>(x: \`\${${type}}\`) => T${i}>`;
+    return type;
+  };
+
+  // A '<<' that is not read can leave the '>' after it without a partner.
+  // In an arrow function's own types the source is then not read as an arrow
+  // function, and the error is the one the same text has as an expression,
+  // not the '<<'. These are the same on a build without the change: guards.
+  const arrowNotRead = [
+    {
+      desc: "an arrow function's parameter type",
+      source: "const f = (a: Array<<T>>) => a;\n",
+      message: 'Expected ")" after expression',
+      column: 13,
+    },
+    {
+      desc: "an arrow function's return type",
+      source: "const f = (): Array<<T>> => [];\n",
+      message: "Expected expression",
+      column: 12,
+    },
+    {
+      desc: "a generic arrow function's constraint with no parameter list after the '<<'",
+      source: "const f = <F extends Array<<T>>>(x: F) => x;\n",
+      message: "Expected expression",
+      column: 11,
+    },
+  ];
+
+  // The look reads the '<<' of a generic arrow function's type parameters as
+  // the head of a function type when the arrow's own parameter list and '=>'
+  // follow the '>' after it, so the arrow's list stays open and the source is
+  // not read as an arrow function (ReadsGenericFunctionTypeHead and
+  // CollectGenericParameters): the error is at the arrow's '<'.
+  const arrowTypeParameters = [
+    {
+      desc: "a generic arrow function's default that holds a '<<' after a type name",
+      source: "const f = <F = A << B>(x: F) => x;\n",
+      message: "Expected expression",
+      column: 11,
+    },
+    {
+      desc: "a generic arrow function's constraint that holds a '<<' after a type name",
+      source: "const f = <X extends B << C>(x: X) => x;\n",
+      message: "Expected expression",
+      column: 11,
+    },
+  ];
+
+  // The name of a declaration and the names of its `extends` and `implements`
+  // lists take their type arguments from a '<' alone, and before the '{' of
+  // the body TypeScript rejects a '<<' after them too; the text after the head
+  // is what the list holds, so its errors are the ones any list has.
+  const otherErrors = [
+    {
+      desc: "an extended class's type arguments",
+      source: `class Base<F> { f?: F; } class A extends Base<${fn} { }\n`,
+      message: 'Expected "{" before class body',
+      column: 46,
+    },
+    {
+      desc: "an implemented interface's type arguments",
+      source: `interface I<F> { f?: F; } class A implements I<${fn} { f = undefined; }\n`,
+      message: 'Expected "," or "{" after implemented interface',
+      column: 47,
+    },
+    {
+      desc: "an extended interface's type arguments",
+      source: `interface J<F> { f?: F; } interface I extends J<${fn} { }\n`,
+      message: 'Unexpected ">" in type syntax',
+      column: 51,
+    },
+    // TypeScript 5.9.3 accepts both of these: it reads the '<<' by its rule
+    // for the type arguments of a call when a ',' or a line break follows the
+    // list. GocciaScript reads it as it does before the '{' of the body, which
+    // TypeScript rejects (docs/type-annotations.md).
+    {
+      desc: "an implemented interface's type arguments, a ',' after the list",
+      source: `interface I<F> { f?: F; } interface J { } class A implements I<${fn}, J { }\n`,
+      message: 'Expected "," or "{" after implemented interface',
+      column: 63,
+    },
+    {
+      desc: "an implemented interface's type arguments, a line break after the list",
+      source: `interface I<F> { f?: F; } class A implements I<${fn}\n{ }\n`,
+      message: 'Expected "," or "{" after implemented interface',
+      column: 47,
+    },
+    {
+      desc: "an interface's type parameters",
+      source: `interface I<${fn} { }\n`,
+      message: 'Unexpected ">" in type syntax',
+      column: 15,
+    },
+    {
+      desc: "a declared class's implemented interface",
+      source: `declare class A implements I<${fn} { }\n`,
+      message: 'Unexpected ">" in type syntax',
+      column: 32,
+    },
+    {
+      desc: "a declared namespace's name",
+      source: `declare namespace N<${fn} { }\n`,
+      message: 'Unexpected ">" in type syntax',
+      column: 23,
+    },
+    {
+      desc: "a type argument list that never closes after the head",
+      source: "let a: Array<<T>(x: T) => T = [];\n",
+      message: 'Unclosed "<<" in type syntax',
+      column: 13,
+    },
+    {
+      desc: "a statement inside the list after the head",
+      source: "let a: Array<<T>(x: T) => T; n++;> = [];\n",
+      message: 'Unexpected ";" in type syntax',
+      column: 28,
+    },
+  ];
+
+  // The type arguments of a call, of `new`, of a tagged template and of an
+  // instantiation expression are not read this way ("Type Annotations" in
+  // docs/type-annotations.md): there the '<<' is still the shift operator.
+  const callSites = [
+    {
+      desc: "a call's type arguments",
+      source: `const id = <F,>(f: F): F => f; console.log(id<${fn}((x) => x)(3));\n`,
+      message: "An arrow function or yield expression must be parenthesized to be an operand",
+      column: 50,
+    },
+    {
+      desc: "a constructor's type arguments",
+      source: `class Box<F> { f?: F; } console.log(typeof new Box<${fn}());\n`,
+      message: "Expected expression",
+      column: 68,
+    },
+    {
+      desc: "a tagged template's type arguments",
+      source: "const tag = <F,>(s: TemplateStringsArray): number => s.length; console.log(tag<" + fn + "`a`);\n",
+      message: "An arrow function or yield expression must be parenthesized to be an operand",
+      column: 83,
+    },
+    {
+      desc: "an instantiation expression",
+      source: `const id = <F,>(f: F): F => f; const g = id<${fn}; console.log(typeof g);\n`,
+      message: "Expected expression",
+      column: 60,
+    },
+  ];
+
+  // Source in which '<<' shifts, beside the forms a type scanner looks at
+  // before it knows whether it reads a type: a conditional's parenthesized
+  // consequent, which may be an arrow function's parameters, with a ':' that
+  // may start its return type.
+  const shifts = [
+    { desc: "a shift", source: "const a = 1, b = 3; console.log(a << b);\n", output: "8\n" },
+    { desc: "a shift assignment", source: "let a = 1; const b = 3; a <<= b; console.log(a);\n", output: "8\n" },
+    {
+      desc: "a shift compared in a call's argument",
+      source: "const f = (v) => v; const a = 1, b = 3, c = 2; console.log(f(a << b > c));\n",
+      output: "true\n",
+    },
+    { desc: "a shift after '<'", source: "const x = 1, y = 2, z = 3; console.log(x < y << z);\n", output: "true\n" },
+    {
+      desc: "a shift after a conditional's parenthesized consequent",
+      source: "const c = true, a = 1, d = 2, e = 3; console.log(c ? (a) : d << e);\n",
+      output: "1\n",
+    },
+    {
+      desc: "a shift compared with a parenthesized operand",
+      source: "const c = false, a = 1, d = 2, e = 3, f = 4; console.log(c ? (a) : d << e > (f));\n",
+      output: "true\n",
+    },
+    {
+      desc: "a shift compared by '>=' with a parenthesized operand",
+      source: "const c = false, a = 1, d = 2, e = 3, f = 4; console.log(c ? (a) : d << e >= (f));\n",
+      output: "true\n",
+    },
+    {
+      desc: "a shift compared with a parenthesized operand that starts with a regular expression",
+      source: 'const c = false, a = 1, d = 2, e = 3; console.log(c ? (a) : d << e > (/x/.test("y") ? 5 : 6));\n',
+      output: "true\n",
+    },
+    {
+      desc: "a shift compared with a call",
+      source: "const c = false, a = 1, d = 2, e = 3; const f = (x) => x; console.log(c ? (a) : d << e > f(2));\n",
+      output: "true\n",
+    },
+    {
+      desc: "a shift before a comma and a comparison with a parenthesized operand",
+      source: "const c = false, a = 1, d = 2, e = 3, g = 5; console.log([c ? (a) : d << e, g > (e)].length);\n",
+      output: "2\n",
+    },
+    {
+      desc: "a shift in a nested conditional",
+      source: "const c = false, a = 1, d = 2, e = 3; console.log(c ? (a) : c ? (d) : d << e);\n",
+      output: "16\n",
+    },
+    {
+      desc: "a shift in an arrow function's body after a conditional",
+      source: "const c = false, a = 1, d = 2; const f = c ? (a) : (x) => x << d; console.log(f(1));\n",
+      output: "4\n",
+    },
+    {
+      desc: "a member shifted",
+      source: "const c = false, a = 1, o = { p: 2 }, e = 3; console.log(c ? (a) : o.p << e > (a));\n",
+      output: "true\n",
+    },
+    {
+      desc: "a call's result shifted",
+      source: "const c = false, a = 1, e = 3; const g = () => 2; console.log(c ? (a) : g() << e > (a));\n",
+      output: "true\n",
+    },
+    {
+      desc: "a shift in an object literal's value",
+      source: "const a = 1, b = 3; const o = { k: a << b > (a) }; console.log(o.k);\n",
+      output: "true\n",
+    },
+    {
+      desc: "a shift after a case's parenthesized test",
+      source: "const a = 1, b = 3; let r = 0; switch (8) { case (a) << b: r = 1; } console.log(r);\n",
+      output: "1\n",
+    },
+  ];
+  const tmp = mkdtemp("goccia-first-type-argument-");
+  try {
+    const typeScript = (source: string): string[] => {
+      const path = join(tmp, "case.ts");
+      writeFileSync(path, source);
+      return [path];
+    };
+
+    for (const { desc, source, line, column } of afterNoTypeName)
+      assertSyntaxError("", `'<<' ${desc}`, typeScript(source), { messageIncludes: notTypeSyntax, line, column });
+    for (const { desc, source, column } of withoutAHead)
+      assertSyntaxError("", `'<<' without a head: ${desc}`, typeScript(source),
+        { messageIncludes: notTypeSyntax, line: 1, column });
+    for (const { desc, source, column } of beyondTheLimit)
+      assertSyntaxError("", `'<<' ${desc}`, typeScript(source), { messageIncludes: nestingLimit, line: 1, column });
+    for (const { desc, source, message, column } of leftAsAShiftAtTheLimit)
+      assertSyntaxError("", `33 nested heads in ${desc}`, typeScript(source), { messageIncludes: message, line: 1, column });
+    assertSyntaxError("", "33 nested heads in a function signature skipped under warnings",
+      ["--warning-unsupported-features", ...typeScript(`function g(a: ${nested(33)}): void;\n`)],
+      { messageIncludes: 'Unexpected ">" in type syntax', line: 1, column: 25 });
+    assertSyntaxError("", "33 nested heads in a function declaration's type parameters",
+      ["--compat-function", ...typeScript(`function g<F extends ${nested(33)}>(x: F) { return x; }\n`)],
+      { messageIncludes: 'Expected "{" before function body', line: 1, column: 788 });
+    assertSyntaxError("", "33 nested heads in the type parameters of a function signature skipped under warnings",
+      ["--warning-unsupported-features", ...typeScript(`function g<F extends ${nested(33)}>(x: F): void;\n`)],
+      { messageIncludes: "Expected expression", line: 1, column: 788 });
+    // Every bracket of this parameter's type has its partner, so the source is
+    // read as an arrow function and the '<<' is reported (a guard).
+    assertSyntaxError("", "'<<' between two names in an arrow function's parameter type",
+      typeScript("const f = (a: A << B) => a;\n"), { messageIncludes: notTypeSyntax, line: 1, column: 17 });
+    for (const { desc, source, message, column } of [
+      ...arrowNotRead, ...arrowTypeParameters, ...otherErrors, ...callSites,
+    ])
+      assertSyntaxError("", `'<<' in ${desc}`, typeScript(source), { messageIncludes: message, line: 1, column });
+
+    // Under ASI the line break ends the type at the name, and the '<<' starts
+    // the next statement.
+    assertSyntaxError("", "'<<' on the line after the type name under ASI",
+      ["--compat-asi", ...typeScript(`let a: Array\n<${fn} = [];\n`)],
+      { messageIncludes: "Expected expression", line: 2, column: 1 });
+
+    const expectOutput = (label: string, stdin: string, args: string[], output: string, timeout?: number): void => {
+      const res = runLoaderJson(stdin, args, { timeout });
+      if (res.exitCode !== 0 || res.json.ok !== true)
+        throw new Error(`${label}: should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error)}`);
+      if (normalizeLineEndings(res.json.output) !== output)
+        throw new Error(`${label}: expected ${JSON.stringify(output)}, got ${JSON.stringify(res.json.output)}`);
+    };
+    for (const { desc, source, output } of shifts)
+      for (const { where, stdin, args } of sourceInputs(tmp, source))
+        expectOutput(`${desc} (${where})`, stdin, args, output);
+
+    // An arrow function is no operand of '>', so the one source that would
+    // read both ways is invalid as an expression too.
+    for (const { where, stdin, args } of sourceInputs(tmp,
+      "const c = false, a = 1, d = 2, e = 3; console.log(c ? (a) : d << e > (x) => x);\n"))
+      assertSyntaxError(stdin, `an arrow function after a shift and '>' (${where})`, args, {
+        messageIncludes: "An arrow function or yield expression must be parenthesized to be an operand",
+        line: 1,
+        column: 70,
+      });
+
+    // 32 heads, one inside the other, are read, each of them once: reading a
+    // head again from every head around it would not end in this time.
+    for (const type of [nested(32), nestedInConstraints(32)])
+      expectOutput("32 nested heads", "", typeScript(`let a: ${type} | null = null; console.log(a);\n`), "null\n",
+        20000);
+    expectOutput("33 heads, each in a template in the head around it", "",
+      typeScript(`let v: ${nestedThroughTemplates(33)} | null = null; console.log(v);\n`), "null\n");
+    for (const source of runsBeyondTheLimit)
+      expectOutput(`33 nested heads where no type is checked (${source.slice(0, 22)})`, "",
+        typeScript(`${source} console.log("ran");\n`), "ran\n");
+
+    // A template in a head's default is stepped by the scanner that asked for
+    // the head, not by the look for it. A look that read the template too
+    // would read the templates inside a head without '=>' twice, once in the
+    // look and once after it, and the work would double at each of these 24
+    // levels: that took 40 s, so the timeout is what such a regression fails.
+    const templateNest = (depth: number, afterTypeParameters: string): string => {
+      let type = "string";
+      for (let i = 0; i < depth; i++) type = `\`\${A<<T = ${type}${afterTypeParameters}}\``;
+      return type;
+    };
+    assertSyntaxError("", "'<<' without a head in each of 24 nested templates",
+      typeScript(`let a: ${templateNest(24, ">(x: T) oops>")} = null;\n`),
+      { messageIncludes: notTypeSyntax, line: 1, column: 12, timeout: 20000 });
+    expectOutput("a head in each of 24 nested templates", "",
+      typeScript(`let a: ${templateNest(24, ">(x: T) => T>")} | null = null; console.log(a);\n`), "null\n", 20000);
+
+    // goccia:ast reads the ranges of an erased alias again, from its tokens,
+    // and decides each '<<' there once. Heads nested through their parameter
+    // lists, each inside the parameters of the one before, put one '<<' in
+    // every parameter group of the others: a read that scanned the group again
+    // for each of them took 10 s at this depth, and its time grew with the
+    // square of the size, so the timeout is what such a regression fails.
+    const astPath = join(tmp, "nested-parameter-lists.js");
+    const parameterNest = `type F = ${"A<<T>(x: ".repeat(16000)}T${") => T>".repeat(16000)};\n`;
+    writeFileSync(astPath,
+      `import { parse } from "goccia:ast";\n` +
+      `const tree = parse(${JSON.stringify(parameterNest)}, { fileName: "t.ts", expressions: true });\n` +
+      `console.log("parsed", tree.root.children.length);\n`);
+    expectOutput("16,000 heads nested through their parameter lists, read by goccia:ast", "",
+      ["--experimental-ast", astPath], "parsed 1\n", 5000);
+
+    // A function's signature skipped under --warning-unsupported-features
+    // reads the same lists; the signatures that hold a head are in
+    // tests/language/types-as-comments/unsupported-function-annotations/
+    // generic-function-type-first-type-argument.ts. Such a signature is skipped unchecked, so a '<<' without a head stays in
+    // it, and the skip reads what the look for a head read as if nothing had:
+    // a '>=' the look split to close the type parameters is whole again, a
+    // '/' it read as the start of a regular expression divides again, and a
+    // string that never ends is reported where the skip meets it.
+    for (const parameters of ["a: A<<U>= 1", 'a: A<<T = /x>/.test("x>") ? 1 : 2', "a: A<<T = b / (c / 2)"])
+      expectOutput(`a skipped function signature with a '<<' that opens no head (${parameters})`, "",
+        ["--warning-unsupported-features",
+          ...typeScript(`function f(${parameters}) { return 1; }\nconsole.log("after");\n`)],
+        "after\n");
+    assertSyntaxError("", "a string that never ends in a skipped function signature, after a '<<'",
+      ["--warning-unsupported-features",
+        ...typeScript('function f<X = A<<T>(x: "abc) { return 1; }\nconsole.log("after");\n')],
+      { messageIncludes: "String literals cannot contain unescaped line terminators", line: 1, column: 44 });
+
+    // An exported declaration that is erased whole reads the same lists (the
+    // ones that are not exported are in tests/language/types-as-comments/
+    // generic-function-type-first-type-argument-erased-declarations.ts).
+    for (const declaration of [
+      `type F = Array<${fn};`,
+      `interface H { fns: Array<${fn}; same(fns: Array<${fn}): Array<${fn}; }`,
+      `declare const d: Map<string, Array<${fn}>;`,
+      `declare function g(fns: Array<${fn}): Array<${fn};`,
+      `declare class C { fns: Array<${fn}; }`,
+    ])
+      expectOutput(`an exported declaration (${declaration})`, "",
+        typeScript(`export ${declaration}\nconsole.log("after");\n`), "after\n");
   } finally {
     clean(tmp);
   }
@@ -7862,6 +9440,294 @@ console.log("Strict mode rejects eval and arguments as BindingIdentifiers...");
     }
   } finally {
     clean(tsDir);
+  }
+}
+
+// -- A lexical binding named let, written with an escape (#3068) -----------------
+
+console.log("A lexical binding named let, written with an escape...");
+{
+  // ES2026 §14.3.1.1 and §14.7.5.1: a let or const declaration, as a statement
+  // or in a for head, may not bind the name "let". The ES2027 draft says the
+  // same of a using and an await using declaration (§14.3.1.1, §14.7.5.1), and
+  // TC39 Pattern Matching §30.1.1 of a let or const binding in a match pattern. A
+  // bound name is the binding's StringValue (ES2026 §13.1.2), in which an escape
+  // is resolved, so the name written with one is the same name. Non-strict
+  // code, where `let` may name a variable, reports this rule; strict code
+  // reports the name as the reserved word it is there. Either error is at the
+  // binding. What the name may still be in non-strict code is in
+  // tests/language/non-strict-mode/escaped-let/.
+  const lexicalName = "let is disallowed as a lexically bound name";
+  const reservedWord = "Unexpected strict mode reserved word 'let'";
+  const loops = ["--compat-for-in-loop", "--compat-traditional-for-loop"];
+  const nonStrict = ["--compat-non-strict-mode", ...loops];
+  // `let` with an escape in each letter, and with the braced form of one.
+  const spellings = ["\\u006cet", "l\\u0065t", "le\\u0074", "l\\u{65}t"];
+  const oneSpelling = spellings[1];
+  const nonStrictAlone = ["--compat-non-strict-mode"];
+  const inAsync = (body: string) => `const run = async () => {\n  ${body}\n};\n`;
+
+  // The source with the name where `@` stands in the template, and where that is.
+  const place = (template: string, name: string) => {
+    const at = template.indexOf("@");
+    return {
+      source: template.replace("@", name),
+      line: template.slice(0, at).split("\n").length,
+      column: at - template.lastIndexOf("\n", at),
+    };
+  };
+  const assertNamedLet = (
+    desc: string, template: string, name: string, flags: readonly string[], message: string,
+  ) => {
+    const { source, line, column } = place(template, name);
+    assertSyntaxError(source, `${desc}, written ${name}`, [...flags], { message, line, column });
+  };
+
+  // One form for each place the parser takes a lexical binding's name.
+  const sites = [
+    { desc: "a let declaration", template: "let @ = 1;\n" },
+    { desc: "a const declaration", template: "const @ = 1;\n" },
+    { desc: "a name in a let pattern", template: "let [@] = [1];\n" },
+    { desc: "a using declaration", template: "{ using @ = null; }\n" },
+    { desc: "a let binding in a for-of head", template: "for (let @ of [1]) {}\n" },
+    { desc: "a name in a const pattern in a for-of head", template: "for (const [@] of [[1]]) {}\n" },
+    { desc: "a using binding in a for-of head", template: "for (using @ of [null]) {}\n" },
+    {
+      desc: "an await using binding in a for-of head",
+      template: inAsync("for (await using @ of [null]) {}"),
+    },
+    // The first binding of a for(;;) head is read by the check that looks for
+    // `in` or `of` after it. The loop's own reading takes the later declarators.
+    { desc: "the first binding of a for(;;) head", template: "for (let @ = 0; false; ) {}\n" },
+    { desc: "a name in the first pattern of a for(;;) head", template: "for (const [@] = [1]; false; ) {}\n" },
+    { desc: "the second declarator of a for-init", template: "for (let a = 0, @ = 1; false; ) {}\n" },
+    {
+      desc: "a name in the pattern of a for-init's second declarator",
+      template: "for (const a = 0, [@] = [1]; false; ) {}\n",
+    },
+    { desc: "a let binding in a match pattern", template: "const x = 1;\nif (x is let @) {}\n" },
+    { desc: "a binding after as in a match pattern", template: "const x = 1;\nif (x is 1 as @) {}\n" },
+  ];
+
+  // The other forms a binding takes.
+  const forms = [
+    // Declarations.
+    { desc: "a let declaration with no initializer", template: "let @;\n" },
+    { desc: "the second declarator of a let declaration", template: "let a = 1, @ = 2;\n" },
+    { desc: "the second declarator of a const declaration", template: "const a = 1, @ = 2;\n" },
+    { desc: "a let binding on the line after let", template: "let\n@ = 1;\n" },
+    { desc: "a const binding on the line after const", template: "const\n  @ = 1;\n" },
+    { desc: "a const declaration in an arrow function", template: "const f = () => { const @ = 1; };\n" },
+    // Every kind of element a binding pattern has.
+    { desc: "a name in a const array pattern", template: "const [@] = [1];\n" },
+    { desc: "a renamed property", template: "const { a: @ } = { a: 1 };\n" },
+    { desc: "a shorthand property", template: "const { @ } = { let: 1 };\n" },
+    { desc: "an array element with a default", template: "let [@ = 2] = [];\n" },
+    { desc: "a renamed property with a default", template: "const { a: @ = 2 } = {};\n" },
+    { desc: "a shorthand property with a default", template: "let { @ = 2 } = {};\n" },
+    { desc: "an array rest element", template: "const [...@] = [1];\n" },
+    { desc: "an object rest property", template: "let { ...@ } = { a: 1 };\n" },
+    { desc: "a name in a nested array pattern", template: "const [[@]] = [[1]];\n" },
+    { desc: "a name in a nested object pattern", template: "let { a: { b: @ } } = { a: { b: 1 } };\n" },
+    { desc: "a name in an array pattern in an object pattern", template: "const { a: [@] } = { a: [1] };\n" },
+    { desc: "a name in an object pattern in an array pattern", template: "let [{ a: @ }] = [{ a: 1 }];\n" },
+    { desc: "a property with a computed key", template: 'let { ["a"]: @ } = { a: 1 };\n' },
+    { desc: "a name in the pattern of a second declarator", template: "let a = 1, [@] = [2];\n" },
+    // Loop heads.
+    { desc: "a const binding in a for-of head", template: "for (const @ of [1]) {}\n" },
+    { desc: "a let binding in a for-in head", template: "for (let @ in { k: 1 }) {}\n" },
+    { desc: "a const binding in a for-in head", template: "for (const @ in { k: 1 }) {}\n" },
+    { desc: "a name in a let pattern in a for-of head", template: "for (let { a: @ } of [{ a: 1 }]) {}\n" },
+    { desc: "a name in a const pattern in a for-in head", template: "for (const [@] in { k: 1 }) {}\n" },
+    { desc: "a binding before a pattern filter", template: "for (const @ is 1 of [1]) {}\n" },
+    { desc: "a const binding in a for-init", template: "for (const @ = 0; false; ) {}\n" },
+    { desc: "a name in a let pattern in a for-init", template: "for (let { a: @ } = { a: 1 }; false; ) {}\n" },
+    { desc: "a using binding in a for-init", template: "for (using @ = null; false; ) {}\n" },
+    { desc: "a const binding in a for await head", template: inAsync("for await (const @ of [1]) {}") },
+    {
+      desc: "a name in a let pattern in a for await head",
+      template: inAsync("for await (let [@] of [[1]]) {}"),
+    },
+    { desc: "a using binding in a for await head", template: inAsync("for await (using @ of [null]) {}") },
+    {
+      desc: "an await using binding in a for await head",
+      template: inAsync("for await (await using @ of [null]) {}"),
+    },
+    {
+      desc: "an await using binding in a for-init",
+      template: inAsync("for (await using @ = null; false; ) {}"),
+    },
+    // using and await using declarations.
+    { desc: "the second declarator of a using declaration", template: "{ using a = null, @ = null; }\n" },
+    { desc: "an await using declaration", template: inAsync("await using @ = null;") },
+    {
+      desc: "the second declarator of an await using declaration",
+      template: inAsync("await using a = null, @ = null;"),
+    },
+    // Match patterns.
+    { desc: "a const binding in a match pattern", template: "const x = 1;\nif (x is const @) {}\n" },
+    { desc: "a let binding after as in a match pattern", template: "const x = 1;\nif (x is 1 as let @) {}\n" },
+    { desc: "a const binding after as in a match pattern", template: "const x = 1;\nif (x is 1 as const @) {}\n" },
+    {
+      desc: "a let binding in an object match pattern",
+      template: "const x = { a: 1 };\nif (x is { a: let @ }) {}\n",
+    },
+    { desc: "a const binding in an array match pattern", template: "const x = [1];\nif (x is [const @]) {}\n" },
+    { desc: "a let binding in a match clause", template: "const r = match (1) { let @: 1; default: 2; };\n" },
+    {
+      desc: "a const binding in a for-of head's pattern filter",
+      template: "for (const item is { id: const @ } of [{ id: 1 }]) {}\n",
+    },
+  ];
+
+  for (const { desc, template } of [...sites, ...forms])
+    assertNamedLet(desc, template, oneSpelling, nonStrict, lexicalName);
+
+  // How the escape is written decides nothing: the lexer resolves it before
+  // the parser takes the name. One site is run with each other spelling.
+  for (const name of spellings.filter((spelling) => spelling !== oneSpelling))
+    assertNamedLet("a let declaration", "let @ = 1;\n", name, nonStrict, lexicalName);
+
+  // Guards: strict code reports the reserved word at the binding, with one
+  // check for each kind of site. They pass on a build without the change.
+  const strictGuards = [
+    { desc: "a let declaration", template: "let @ = 1;\n" },
+    { desc: "a name in a const pattern", template: "const [@] = [1];\n" },
+    { desc: "a using declaration", template: "{ using @ = null; }\n" },
+    { desc: "a const binding in a for-of head", template: "for (const @ of [1]) {}\n" },
+    { desc: "a let binding in a for-init", template: "for (let @ = 0; false; ) {}\n" },
+    { desc: "a let binding in a match pattern", template: "const x = 1;\nif (x is let @) {}\n" },
+    { desc: "a binding after as in a match pattern", template: "const x = 1;\nif (x is 1 as @) {}\n" },
+  ];
+  for (const { desc, template } of strictGuards)
+    assertNamedLet(`${desc} in strict code`, template, oneSpelling, loops, reservedWord);
+
+  // The loop options do not decide it, nor ASI, and warning recovery does not
+  // skip the loop: a for-in head with for-in loops off and a for(;;) head with
+  // that loop off are reported at their binding too. These are the rows a
+  // profile could decide; one declaration is run with non-strict mode alone.
+  assertNamedLet("a let declaration (non-strict mode alone)", "let @ = 1;\n", oneSpelling, nonStrictAlone,
+    lexicalName);
+  const otherProfiles = [
+    { name: "non-strict mode alone", flags: nonStrictAlone },
+    { name: "non-strict mode and ASI", flags: ["--compat-non-strict-mode", "--compat-asi"] },
+    {
+      name: "non-strict mode and warning recovery",
+      flags: ["--compat-non-strict-mode", "--warning-unsupported-features"],
+    },
+  ];
+  const withoutLoopOptions = [
+    { desc: "a let binding on the line after let", template: "let\n@ = 1;\n" },
+    { desc: "a const binding in a for-in head", template: "for (const @ in { k: 1 }) {}\n" },
+    { desc: "a name in a let pattern in a for-in head", template: "for (let [@] in { k: 1 }) {}\n" },
+    { desc: "the first binding of a for(;;) head", template: "for (let @ = 0; false; ) {}\n" },
+  ];
+  for (const { name, flags } of otherProfiles)
+    for (const { desc, template } of withoutLoopOptions)
+      assertNamedLet(`${desc} (${name})`, template, oneSpelling, flags, lexicalName);
+
+  // A using declaration is no for-in head's, which strict code reports first.
+  // Non-strict code reports the name, where it stands before that `in`.
+  for (const template of ["for (using @ in { k: 1 }) {}\n", inAsync("for (await using @ in { k: 1 }) {}")])
+    assertNamedLet("a using binding in a for-in head", template, oneSpelling, nonStrict, lexicalName);
+
+  // Code that is strict inside a non-strict program reports the reserved word
+  // (guards as well).
+  const strictInside = [
+    {
+      desc: "a let declaration after a use strict directive",
+      template: '"use strict";\nlet @ = 1;\n',
+      flags: ["--compat-non-strict-mode"],
+    },
+    {
+      desc: "a let declaration in a function with a use strict directive",
+      template: 'function f() { "use strict"; let @ = 1; }\n',
+      flags: ["--compat-non-strict-mode", "--compat-function"],
+    },
+    {
+      desc: "a const pattern in a class body",
+      template: "class C { m() { const [@] = [1]; } }\n",
+      flags: ["--compat-non-strict-mode"],
+    },
+    {
+      desc: "a for-of head in module code",
+      template: "for (const @ of [1]) {}\n",
+      flags: ["--compat-non-strict-mode", "--source-type=module"],
+    },
+  ];
+  for (const { desc, template, flags } of strictInside)
+    assertNamedLet(desc, template, oneSpelling, flags, reservedWord);
+
+  // A source with no --source-type is read as a non-strict Script first, and
+  // as strict code once it is found to be a module, so the name is held until
+  // the goal is known. A module reports the reserved word, as it does with
+  // --source-type=module (guards as well).
+  const detectedModules = [
+    { desc: "a let declaration before an export", template: "let @ = 1;\nexport {};\n" },
+    { desc: "a let declaration after an export", template: "export {};\nlet @ = 1;\n" },
+    { desc: "an exported const declaration", template: "export const @ = 1;\n" },
+    {
+      desc: "a let binding in a match pattern before an export",
+      template: "const x = 1;\nif (x is let @) {}\nexport {};\n",
+    },
+    { desc: "a let declaration before a top-level await", template: "let @ = 1;\nawait 0;\n" },
+  ];
+  for (const { desc, template } of detectedModules)
+    assertNamedLet(`${desc}, in a detected module`, template, oneSpelling, nonStrictAlone, reservedWord);
+
+  // With --source-type=script there is no goal to wait for, so nothing is
+  // held: the name is reported where it is met.
+  assertNamedLet("a let declaration in an explicit Script", "let @ = 1;\n", oneSpelling,
+    [...nonStrictAlone, "--source-type=script"], lexicalName);
+
+  // Held is not skipped. A Script that stops on a later error reports the
+  // name, which it met first, and of two held errors the one that comes first.
+  for (const { desc, template } of [
+    { desc: "a let declaration before a syntax error", template: "let @ = 1;\nif (\n" },
+    { desc: "a let declaration before import.meta in a Script", template: "let @ = 1;\nimport.meta;\n" },
+  ])
+    assertNamedLet(desc, template, oneSpelling, nonStrictAlone, lexicalName);
+  // Guards: what stood before the name was checked still stands. import.meta
+  // before the name is the first error of a Script, and a source already read
+  // as a module keeps the error its first reading stops on.
+  assertSyntaxError(`import.meta;\nlet ${oneSpelling} = 1;\n`, "import.meta before a let declaration named let",
+    nonStrictAlone, { message: "import.meta is only allowed in module code", line: 1, column: 1 });
+  for (const { desc, source } of [
+    { desc: "an export, the name, then a syntax error", source: `export {};\nlet ${oneSpelling} = 1;\nif (\n` },
+    { desc: "the name, a top-level await, then a syntax error", source: `let ${oneSpelling} = 1;\nawait 0;\nif (\n` },
+    {
+      desc: "the name, a top-level for await, then a syntax error",
+      source: `let ${oneSpelling} = 1;\nfor await (const x of []) {}\nif (\n`,
+    },
+  ])
+    assertSyntaxError(source, desc, nonStrictAlone, { message: "Expected expression", line: 4, column: 1 });
+
+  // The same from a .js file and a .ts file (the checks above read standard
+  // input), and in a .ts file with a type annotation after the name.
+  const dir = mkdtemp("goccia-lexical-let-");
+  try {
+    for (const template of ["let @ = 1;\n", "for (const [@] of [[1]]) {}\n"]) {
+      const { source, line, column } = place(template, oneSpelling);
+      for (const { where, stdin, args } of sourceInputs(dir, source).filter((input) => input.where !== "stdin"))
+        assertSyntaxError(stdin, `${JSON.stringify(source)} from ${where}`, [...nonStrict, ...args],
+          { message: lexicalName, line, column });
+    }
+    const annotated = [
+      { desc: "an annotated let declaration", template: "let @: number = 1;\n" },
+      { desc: "an annotated const pattern", template: "const [@]: number[] = [1];\n" },
+      { desc: "an annotated using declaration", template: "{ using @: null = null; }\n" },
+      { desc: "a for-of head over an asserted array", template: "for (const @ of [1] as number[]) {}\n" },
+      { desc: "an annotated for-init", template: "for (let @: number = 0; false; ) {}\n" },
+    ];
+    const tsFile = join(dir, "annotated.ts");
+    for (const { desc, template } of annotated) {
+      const { source, line, column } = place(template, oneSpelling);
+      writeFileSync(tsFile, source);
+      assertSyntaxError("", `${desc} in a .ts file`, [...nonStrict, tsFile],
+        { message: lexicalName, line, column });
+    }
+  } finally {
+    clean(dir);
   }
 }
 

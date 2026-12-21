@@ -138,6 +138,29 @@ describe("ast.parse type-level declarations", () => {
     ]);
   });
 
+  test("declare global with no body ends at its semicolon, before a closing brace or at the end of the text", () => {
+    const lines = [
+      "declare global;",
+      "{ declare global }",
+      "declare global",
+      "{ interface Window { app: unknown } }",
+      "const value = 1;",
+      "declare global",
+    ];
+    const source = lines.join("\n") + "\n";
+    const nodes = parse(source, { fileName: "types.ts" }).root.children;
+    const shape = (node) => [node.kind, node.typeOnly, source.slice(node.start, node.end)];
+
+    expect(nodes.map(shape)).toEqual([
+      ["AmbientDeclaration", true, lines[0]],
+      ["BlockStatement", undefined, lines[1]],
+      ["AmbientDeclaration", true, lines.slice(2, 4).join("\n")],
+      ["VariableDeclaration", undefined, lines[4]],
+      ["AmbientDeclaration", true, lines[5]],
+    ]);
+    expect(nodes[1].children.map(shape)).toEqual([["AmbientDeclaration", true, "declare global"]]);
+  });
+
   test("an overload signature is reported by kind, and the implementation as a function", () => {
     const lines = [
       "function pick(text: string): string;",

@@ -718,10 +718,9 @@ type
   public
     constructor Create(const ASpan: TGocciaSourceSpan;
       const AErasedTypeKind: TGocciaErasedTypeKind = etkNone);
-    { The ranges the parser saw while it skipped an erased `import type` or
-      `export type` statement: each specifier and the module path, in source
-      order. Offsets only: no name is kept, and neither the evaluator nor the
-      compiler reads them. }
+    { The ranges of an erased `import type` or `export type` statement: each
+      specifier and the module path, in source order. Offsets only: no name
+      is kept, and neither the evaluator nor the compiler reads them. }
     procedure SetModuleParts(const AParts: TGocciaASTPartRangeArray);
     { What the parser read of an erased `type` or `interface` declaration
       before skipping it, when the parse records type ranges (ADR 0172): its

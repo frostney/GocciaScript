@@ -469,6 +469,83 @@ describe("ast.parse with expressions: type syntax", () => {
     ).toEqual(["<B<C<D>>>", "<C<D>>", "<D>"]);
   });
 
+  test("`<<` opens a type argument list and the type parameters of the generic function type that comes first in it", () => {
+    const result = parseTypes("let fns: Array<<T>(x: T) => T> = [];\n");
+
+    expect(treeOf(result, find(result.root, "TSTypeReference"))).toEqual([
+      "TSTypeReference(Array<<T>(x: T) => T>)",
+      "TSTypeParameterInstantiation(<<T>(x: T) => T>)",
+      "TSFunctionType(<T>(x: T) => T)",
+      "TSTypeParameterDeclaration(<T>)",
+      "TSTypeParameter(T)",
+      "Parameter(x: T)",
+      "TSTypeAnnotation(: T)",
+      "TSTypeReference(T)",
+      "TSTypeAnnotation(=> T)",
+      "TSTypeReference(T)",
+    ]);
+  });
+
+  test("`<<` in an asserted type opens the same two lists", () => {
+    const result = parseTypes("const fns = [] as Array<<T>(x: T) => T>;\n");
+    const assertion = find(result.root, "TSAsExpression");
+
+    expect(shapeOf(result, assertion)).toEqual([
+      "ArrayExpression([])",
+      "TSTypeReference(Array<<T>(x: T) => T>)",
+    ]);
+    expect(shapeOf(result, find(assertion, "TSTypeParameterInstantiation"))).toEqual([
+      "TSFunctionType(<T>(x: T) => T)",
+    ]);
+  });
+
+  test("lists opened by `<<` and closed by `>>` each end at their own `>`", () => {
+    const result = parseTypes(
+      "let byName: Map<string, Array<<T extends Set<string>>(x: T) => T>> = new Map();\n",
+    );
+
+    expect(
+      findAll(result.root, "TSTypeParameterInstantiation").map((list) => text(result, list)),
+    ).toEqual([
+      "<string, Array<<T extends Set<string>>(x: T) => T>>",
+      "<<T extends Set<string>>(x: T) => T>",
+      "<string>",
+    ]);
+    expect(text(result, find(result.root, "TSTypeParameterDeclaration"))).toBe(
+      "<T extends Set<string>>",
+    );
+  });
+
+  test("`<<` opens the two lists in a type alias and in an interface member", () => {
+    const result = parseTypes(
+      "type Fns = Array<<T>(x: T) => T>;\ninterface Holder { fns: Array<<T>(x: T) => T>; size: number }\n",
+    );
+    const [alias, holder] = result.root.children;
+
+    expect(treeOf(result, alias.children[0]).slice(0, 4)).toEqual([
+      "TSTypeReference(Array<<T>(x: T) => T>)",
+      "TSTypeParameterInstantiation(<<T>(x: T) => T>)",
+      "TSFunctionType(<T>(x: T) => T)",
+      "TSTypeParameterDeclaration(<T>)",
+    ]);
+    expect(shapeOf(result, find(holder, "TSInterfaceBody"))).toEqual([
+      "TSPropertySignature(fns: Array<<T>(x: T) => T>)",
+      "TSPropertySignature(size: number)",
+    ]);
+  });
+
+  test("a `<<` with no generic function type's head after it opens no list", () => {
+    // A type alias is erased unchecked, so these run. The `<<` is no type
+    // syntax there, and the type reads as far as the name before it. A
+    // guard: this passes without the rule for a head too.
+    const result = parseTypes("type Opened = Array<<T>>;\ntype Shifted = A << B;\n");
+    const [opened, shifted] = result.root.children;
+
+    expect(treeOf(result, opened.children[0])).toEqual(["TSTypeReference(Array)"]);
+    expect(treeOf(result, shifted.children[0])).toEqual(["TSTypeReference(A)"]);
+    expect(findAll(result.root, "TSFunctionType")).toEqual([]);
+  });
+
   test("array and indexed access chains apply left to right", () => {
     const result = parseTypes("let grid: Cell[][];\nlet pick: Crate['a'][0];\n");
 
