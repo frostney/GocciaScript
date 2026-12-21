@@ -4894,31 +4894,37 @@ console.log("Assertions on a for-in or for-of target...");
 
   // The type of a target's assertion ends at `is`, as every asserted type
   // does, so no pattern filter follows it. And the word on the line after a
-  // target is no assertion (#2675). Neither head is a for-of head then: read
-  // as a traditional head, it has no ';' where the line says.
+  // target is no assertion (#2675). Neither head is a for-of head then, and
+  // with no `;` of its own it is no for(init; test; update) loop either
+  // (#3067): the word stands where `of` or `in` goes, whether or not
+  // traditional loops are enabled.
   const notForOf = [
     {
       desc: "a pattern filter after an assertion on a for-of target",
       source: "let x;\nfor (x as any is Number of [1]) {}\n",
       line: 2,
+      column: 15,
     },
     {
       desc: "an as assertion on the line after a for-of target",
       source: "let x;\nfor (x\n  as any of [1]) {}\n",
       line: 3,
+      column: 3,
     },
     {
       desc: "a satisfies assertion on the line after a for-of target",
       source: "let x;\nfor (x\n  satisfies any of [1]) {}\n",
       line: 3,
+      column: 3,
     },
   ] as const;
 
-  for (const { desc, source, line } of notForOf)
-    for (const flags of [[], ["--compat-asi"]])
-      assertSyntaxError(source, `${desc}${flags.length ? " (ASI)" : ""}`,
-        ["--compat-traditional-for-loop", ...flags],
-        { messageIncludes: "Expected ';' after for-init expression", line });
+  for (const { desc, source, line, column } of notForOf)
+    for (const loops of [[], ["--compat-traditional-for-loop"]])
+      for (const asi of [[], ["--compat-asi"]])
+        assertSyntaxError(source, `${desc}${loops.length ? " (traditional loops)" : ""}${asi.length ? " (ASI)" : ""}`,
+          [...loops, ...asi],
+          { message: 'Expected "of" or "in" after the left-hand side of a for loop', line, column });
 }
 
 // -- A for head that starts with let in non-strict mode (#2970) ------------------
@@ -5069,6 +5075,15 @@ console.log("A for head that starts with let in non-strict mode...");
       line: 2,
       column: 10,
     },
+    // An escaped `let` is an identifier, so no binding follows it: the head is
+    // a target and then a name, and is reported at the name (#3067).
+    {
+      desc: "a binding after let written with an escape",
+      source: "const xs = [1];\nfor (l\\u0065t x of xs) {}\n",
+      messageIncludes: 'Expected "of" or "in" after the left-hand side of a for loop',
+      line: 2,
+      column: 15,
+    },
   ] as const;
 
   for (const { desc, source, messageIncludes, line, column } of rejected)
@@ -5101,14 +5116,6 @@ console.log("A for head that starts with let in non-strict mode...");
       line: 2,
       column: 10,
     },
-    // An escaped `let` is an identifier, so no binding follows it.
-    {
-      desc: "a binding after let written with an escape",
-      source: "const xs = [1];\nfor (l\\u0065t x of xs) {}\n",
-      messageIncludes: "Expected ';' after for-init expression",
-      line: 2,
-      column: 15,
-    },
     // `let of` before a division is no declaration, and the `/` is not read
     // as the start of a regular expression to find that out.
     {
@@ -5133,40 +5140,23 @@ console.log("A for head that starts with let in non-strict mode...");
         [...traditional, ...asi], { messageIncludes, line, column });
 
   // The token after `let of` may not scan at all. Looking at it never reports
-  // that: the head is rejected as the for-of loop it would be, and with
-  // traditional loops enabled the token's own error comes from where it starts.
+  // that: the head is rejected as the for-of loop it would be, whether or not
+  // traditional loops are enabled (#3067).
   const unscannable = [
-    {
-      desc: "an unterminated string after let of",
-      source: "var let;\nfor (let of \"abc\n",
-      messageIncludes: "String literals cannot contain unescaped line terminators",
-      line: 2,
-      column: 17,
-    },
-    {
-      desc: "an unterminated template after let of",
-      source: "var let;\nfor (let of `abc\n",
-      messageIncludes: "Unterminated template literal",
-      line: 3,
-      column: 1,
-    },
-    {
-      desc: "a character that starts no token after let of",
-      source: "var let;\nfor (let of #) {}\n",
-      messageIncludes: "Unexpected character: #",
-      line: 2,
-      column: 13,
-    },
+    { desc: "an unterminated string after let of", source: "var let;\nfor (let of \"abc\n" },
+    { desc: "an unterminated template after let of", source: "var let;\nfor (let of `abc\n" },
+    { desc: "a character that starts no token after let of", source: "var let;\nfor (let of #) {}\n" },
   ] as const;
 
-  for (const { desc, source, messageIncludes, line, column } of unscannable)
-    for (const asi of [[], ["--compat-asi"]]) {
-      const suffix = asi.length ? " (ASI)" : "";
-      assertSyntaxError(source, `${desc}${suffix}`, [...nonStrict, ...asi],
-        { messageIncludes: isLet, line: 2, column: 10 });
-      assertSyntaxError(source, `${desc} (traditional loops)${suffix}`,
-        [...traditional, ...asi], { messageIncludes, line, column });
-    }
+  for (const { desc, source } of unscannable)
+    for (const flags of [nonStrict, traditional])
+      for (const asi of [[], ["--compat-asi"]])
+        assertSyntaxError(
+          source,
+          `${desc}${flags === traditional ? " (traditional loops)" : ""}${asi.length ? " (ASI)" : ""}`,
+          [...flags, ...asi],
+          { messageIncludes: isLet, line: 2, column: 10 },
+        );
 }
 
 // -- A for-in or for-of head whose binding is no name (#3054) --------------------
@@ -5411,13 +5401,10 @@ console.log("A for-in or for-of head whose binding is no name...");
     assertRejected("for (let yield of []) {}\n", `a for-of binding named yield (${name})`, flags,
       "Unexpected reserved word 'yield'", 1, 10);
 
-  // Heads that are no for-in or for-of head stay the for(init; test; update)
-  // loops they were: without the option the loop form is the error, at `for`,
-  // and with it the head's own. Nothing follows the token that is no name but
-  // `=`, `;`, `,` or `)`; a `using` that is not on the line of its `let`, is
-  // written with an escape or is another name starts an expression; and after
-  // the name `using` only `let` is looked for, since any other token may go on
-  // with an expression (`for (using in of)` reads the properties of `of`).
+  // A head with a `;` of its own stays the for(init; test; update) loop it
+  // was: without the option the loop form is the error, at `for`, and with it
+  // the head's own. A head without one is never that loop (#3067, the next
+  // section).
   const stillTraditional = [
     {
       desc: "a counter named let",
@@ -5441,84 +5428,11 @@ console.log("A for-in or for-of head whose binding is no name...");
       column: 10,
     },
     {
-      desc: "a declaration named let alone in the head",
-      source: "for (let let) {}\n",
-      message: noNameInInit,
-      line: 1,
-      column: 10,
-    },
-    {
-      desc: "a declaration list that starts with let before of",
-      source: "for (let let, x of []) {}\n",
-      message: noNameInInit,
-      line: 1,
-      column: 10,
-    },
-    {
       desc: "a using declaration named let before the first semicolon",
       source: "for (using let; false; ) {}\n",
       message: noSemicolon,
       line: 1,
       column: 12,
-    },
-    {
-      desc: "let on the line after using",
-      source: "for (using\n  let of []) {}\n",
-      message: noSemicolon,
-      line: 2,
-      column: 3,
-    },
-    {
-      desc: "let on the line after await using",
-      source: inAsync("for (await using\n    let of []) {}"),
-      message: noSemicolon,
-      line: 3,
-      column: 5,
-      forColumn: 3,
-    },
-    {
-      desc: "using let on the line after await",
-      source: inAsync("for (await\n    using let of []) {}"),
-      message: noSemicolon,
-      line: 3,
-      column: 11,
-      forColumn: 3,
-    },
-    {
-      desc: "let after using written with an escape",
-      source: "for (\\u0075sing let of []) {}\n",
-      message: noSemicolon,
-      line: 1,
-      column: 17,
-    },
-    {
-      desc: "let after a name other than using",
-      source: "for (a let of []) {}\n",
-      message: noSemicolon,
-      line: 1,
-      column: 8,
-    },
-    {
-      desc: "using let after a name other than await",
-      source: "for (a using let of []) {}\n",
-      message: noSemicolon,
-      line: 1,
-      column: 8,
-    },
-    {
-      desc: "a reserved word after using",
-      source: "for (using enum of []) {}\n",
-      message: noSemicolon,
-      line: 1,
-      column: 12,
-    },
-    {
-      desc: "a reserved word after await using",
-      source: inAsync("for (await using enum of []) {}"),
-      message: noSemicolon,
-      line: 2,
-      column: 20,
-      forColumn: 3,
     },
     {
       desc: "an await using declaration named let before the first semicolon",
@@ -5582,6 +5496,437 @@ console.log("A for-in or for-of head whose binding is no name...");
       throw new Error(
         `a regular expression after a token that is no binding (warning recovery) should skip the loop and print "after", got exit=${exitCode} json=${JSON.stringify({ ok: json.ok, output: json.output, error: json.error })}`,
       );
+  }
+}
+
+// -- A for head with no ';' of its own is no for(init; test; update) loop (#3067) -
+
+console.log("A for head with no ';' of its own...");
+{
+  // The head of a for(init; test; update) loop has two `;` of its own (ES2026
+  // §14.7.4) and a for-in or for-of head has none (ES2026 §14.7.5). A head
+  // without one is therefore a for-in or for-of head, complete or not: where it
+  // goes wrong it is a SyntaxError at that token, whichever loop forms the
+  // options enable, and warning recovery does not skip it. A token that stands
+  // where a declaration's binding goes is the name it cannot be, as in #3054;
+  // any other token stands where `of` or `in` goes.
+  const noName = "Expected variable name";
+  const needsOfOrIn = 'Expected "of" or "in" after the left-hand side of a for loop';
+  const forInDisabled = "'for...in' loops are not supported by default in GocciaScript";
+  const traditionalDisabled =
+    "Traditional 'for(;;)' loops are not supported by default in GocciaScript";
+  const warningRecovery = "--warning-unsupported-features";
+  const forInLoops = "--compat-for-in-loop";
+  const traditionalLoops = "--compat-traditional-for-loop";
+  const nonStrictMode = "--compat-non-strict-mode";
+  const varDeclarations = "--compat-var";
+  type Profile = { name: string; flags: string[] };
+  const strictProfiles: Profile[] = [
+    { name: "no options", flags: [] },
+    { name: "warning recovery", flags: [warningRecovery] },
+    { name: "for-in loops", flags: [forInLoops] },
+    { name: "traditional loops", flags: [traditionalLoops] },
+    {
+      name: "warning recovery, for-in and traditional loops",
+      flags: [warningRecovery, forInLoops, traditionalLoops],
+    },
+    { name: "ASI", flags: ["--compat-asi"] },
+  ];
+  const withFlags = (profiles: Profile[], label: string, flags: string[]): Profile[] =>
+    profiles.map((profile) => ({ name: `${label}, ${profile.name}`, flags: [...flags, ...profile.flags] }));
+  const nonStrictProfiles = withFlags(strictProfiles, "non-strict mode", [nonStrictMode]);
+  const everyProfile = [
+    ...strictProfiles,
+    { name: "module code", flags: ["--source-type=module"] },
+    ...nonStrictProfiles,
+  ];
+  const inAsync = (head: string) => `const run = async () => {\n  ${head}\n};\n`;
+
+  // The whole message, not a part of it: no other message starts with either.
+  const assertRejected = (
+    source: string, desc: string, flags: readonly string[], message: string, line: number, column: number,
+  ) => assertSyntaxError(source, desc, [...flags], { message, line, column });
+
+  // Rejected the same way in every profile.
+  const rejected = [
+    // After `using`, `await using`, and `let` where it may name a variable, the
+    // token on their line stands where the binding goes.
+    { desc: "a reserved word after using", source: "for (using class of []) {}\n", message: noName, line: 1, column: 12 },
+    { desc: "enum after using", source: "for (using enum of []) {}\n", message: noName, line: 1, column: 12 },
+    { desc: "a number after using", source: "for (using 1 of []) {}\n", message: noName, line: 1, column: 12 },
+    { desc: "a pattern after using", source: "for (using {a} of []) {}\n", message: noName, line: 1, column: 12 },
+    {
+      desc: "a reserved word after await using",
+      source: inAsync("for (await using class of []) {}"),
+      message: noName,
+      line: 2,
+      column: 20,
+    },
+    {
+      desc: "enum after await using",
+      source: inAsync("for (await using enum of []) {}"),
+      message: noName,
+      line: 2,
+      column: 20,
+    },
+    {
+      desc: "a number after await using",
+      source: inAsync("for (await using 1 of []) {}"),
+      message: noName,
+      line: 2,
+      column: 20,
+    },
+    {
+      desc: "a reserved word after using in a for await head",
+      source: inAsync("for await (using class of []) {}"),
+      message: noName,
+      line: 2,
+      column: 20,
+    },
+    { desc: "a reserved word after let", source: "for (let class of []) {}\n", message: noName, line: 1, column: 10 },
+    { desc: "a number after let in a for-in head", source: "for (let 1 in {}) {}\n", message: noName, line: 1, column: 10 },
+    { desc: "an operator after let", source: "for (let + 1 of []) {}\n", message: noName, line: 1, column: 10 },
+    { desc: "an initializer after let", source: "for (let = 1 of []) {}\n", message: noName, line: 1, column: 10 },
+    // More than one token where the binding goes.
+    { desc: "a negative number after const", source: "for (const -1 of []) {}\n", message: noName, line: 1, column: 12 },
+    { desc: "a negated name after let", source: "for (let -x of []) {}\n", message: noName, line: 1, column: 10 },
+    { desc: "a sum after const", source: "for (const 1 + 2 of []) {}\n", message: noName, line: 1, column: 12 },
+    { desc: "a parenthesised name after const", source: "for (const (a) of []) {}\n", message: noName, line: 1, column: 12 },
+    { desc: "a string after const", source: "for (const 'a' of []) {}\n", message: noName, line: 1, column: 12 },
+    { desc: "a template after const", source: "for (const `t` in {}) {}\n", message: noName, line: 1, column: 12 },
+    // The scan for the head's own `;` passes one inside brackets.
+    {
+      desc: "a negative number after const before a function body",
+      source: "for (const -1 of [() => { f(); }]) {}\n",
+      message: noName,
+      line: 1,
+      column: 12,
+    },
+    // Nothing where the binding goes.
+    { desc: "let alone in the head", source: "for (let) {}\n", message: noName, line: 1, column: 9 },
+    { desc: "const alone in the head", source: "for (const) {}\n", message: noName, line: 1, column: 11 },
+    { desc: "a declaration named let alone in the head", source: "for (let let) {}\n", message: noName, line: 1, column: 10 },
+    {
+      desc: "a declaration list that starts with let before of",
+      source: "for (let let, x of []) {}\n",
+      message: noName,
+      line: 1,
+      column: 10,
+    },
+    // A second name.
+    { desc: "two names", source: "for (a b of []) {}\n", message: needsOfOrIn, line: 1, column: 8 },
+    { desc: "a const binding and a name", source: "for (const x y of []) {}\n", message: needsOfOrIn, line: 1, column: 14 },
+    {
+      desc: "a let binding and a name in a for-in head",
+      source: "for (let x y in {}) {}\n",
+      message: needsOfOrIn,
+      line: 1,
+      column: 12,
+    },
+    { desc: "a using binding and a name", source: "for (using x y of []) {}\n", message: needsOfOrIn, line: 1, column: 14 },
+    {
+      desc: "an await using binding and a name",
+      source: inAsync("for (await using x y of []) {}"),
+      message: needsOfOrIn,
+      line: 2,
+      column: 22,
+    },
+    { desc: "a pattern and a name", source: "for (const [a] b of []) {}\n", message: needsOfOrIn, line: 1, column: 16 },
+    { desc: "a member and a name", source: "for (x.y z of []) {}\n", message: needsOfOrIn, line: 1, column: 10 },
+    // `using` is the target here, so the token after its member stands where
+    // `of` or `in` goes and not where a binding does.
+    {
+      desc: "a reserved word after a member of using",
+      source: "for (using.x class of []) {}\n",
+      message: needsOfOrIn,
+      line: 1,
+      column: 14,
+    },
+    { desc: "a name after async", source: "for (async x of []) {}\n", message: needsOfOrIn, line: 1, column: 12 },
+    {
+      desc: "a const binding and a name in a for await head",
+      source: inAsync("for await (const x y of []) {}"),
+      message: needsOfOrIn,
+      line: 2,
+      column: 22,
+    },
+    {
+      desc: "two names in a for await head",
+      source: inAsync("for await (a b of []) {}"),
+      message: needsOfOrIn,
+      line: 2,
+      column: 16,
+    },
+    // A line break ends no head, with or without ASI: no semicolon is ever
+    // inserted as one of the two of a for(init; test; update) head (ES2026
+    // §12.10.1).
+    { desc: "a name on the line after a binding", source: "for (let x\n y of []) {}\n", message: needsOfOrIn, line: 2, column: 2 },
+    { desc: "a name on the line after a name", source: "for (a\n b of []) {}\n", message: needsOfOrIn, line: 2, column: 2 },
+    // `using` starts a declaration only before a name on its own line, and one
+    // written with an escape is a name. Anything else after it is a second
+    // name.
+    { desc: "a name on the line after using", source: "for (using\n x of []) {}\n", message: needsOfOrIn, line: 2, column: 2 },
+    { desc: "let on the line after using", source: "for (using\n  let of []) {}\n", message: needsOfOrIn, line: 2, column: 3 },
+    {
+      desc: "let after using written with an escape",
+      source: "for (\\u0075sing let of []) {}\n",
+      message: needsOfOrIn,
+      line: 1,
+      column: 17,
+    },
+    { desc: "let after a name other than using", source: "for (a let of []) {}\n", message: needsOfOrIn, line: 1, column: 8 },
+    {
+      desc: "using let after a name other than await",
+      source: "for (a using let of []) {}\n",
+      message: needsOfOrIn,
+      line: 1,
+      column: 8,
+    },
+    // An initializer, an operator or a second declaration where `of` or `in`
+    // goes.
+    { desc: "a let binding with an initializer", source: "for (let x = 1 of []) {}\n", message: needsOfOrIn, line: 1, column: 12 },
+    {
+      desc: "a const binding with an initializer in a for-in head",
+      source: "for (const x = 1 in {}) {}\n",
+      message: needsOfOrIn,
+      line: 1,
+      column: 14,
+    },
+    {
+      desc: "a using binding with an initializer",
+      source: "for (using x = 1 of []) {}\n",
+      message: needsOfOrIn,
+      line: 1,
+      column: 14,
+    },
+    { desc: "a pattern with an initializer", source: "for (let [a] = [1] of []) {}\n", message: needsOfOrIn, line: 1, column: 14 },
+    { desc: "two declarations", source: "for (let x, y of []) {}\n", message: needsOfOrIn, line: 1, column: 11 },
+    { desc: "a type annotation on the binding", source: "for (const x: number of []) {}\n", message: needsOfOrIn, line: 1, column: 13 },
+    { desc: "an assignment", source: "for (a = 1 of []) {}\n", message: needsOfOrIn, line: 1, column: 8 },
+    { desc: "a sum", source: "for (a + b of []) {}\n", message: needsOfOrIn, line: 1, column: 8 },
+    { desc: "a conditional", source: "for (x ? y : z of []) {}\n", message: needsOfOrIn, line: 1, column: 8 },
+    // After a binding a `!` negates nothing, so the `of` after it still ends
+    // the scan for the head's own `;`, before the one in the iterable.
+    {
+      desc: "an exclamation mark after a binding before a regular expression holding a semicolon",
+      source: 'for (let x! of /a;b/.exec("a;b")) {}\n',
+      message: needsOfOrIn,
+      line: 1,
+      column: 11,
+    },
+    { desc: "an assignment to a member in a for-in head", source: "for (x.y = 1 in {}) {}\n", message: needsOfOrIn, line: 1, column: 10 },
+    // A head that ends where `of` or `in` goes, at its `)` or with the source.
+    { desc: "a binding alone in the head", source: "for (let x) {}\n", message: needsOfOrIn, line: 1, column: 11 },
+    { desc: "a name alone in the head", source: "for (x) {}\n", message: needsOfOrIn, line: 1, column: 7 },
+    {
+      desc: "a binding with an initializer alone in the head",
+      source: "for (let x = 1) {}\n",
+      message: needsOfOrIn,
+      line: 1,
+      column: 12,
+    },
+    { desc: "two names alone in the head", source: "for (x y) {}\n", message: needsOfOrIn, line: 1, column: 8 },
+    { desc: "a binding at the end of the source", source: "for (let x", message: needsOfOrIn, line: 1, column: 11 },
+    { desc: "two names at the end of the source", source: "for (a b", message: needsOfOrIn, line: 1, column: 8 },
+    { desc: "const at the end of the source", source: "for (const", message: noName, line: 1, column: 11 },
+    // The iterable after `of` may not scan: the head is refused before it is
+    // reached.
+    {
+      desc: "a reserved word after const before a string that does not end",
+      source: 'for (const class of "abc\n',
+      message: noName,
+      line: 1,
+      column: 12,
+    },
+    { desc: "two names before a string that does not end", source: 'for (a b of "abc\n', message: needsOfOrIn, line: 1, column: 8 },
+  ] as const;
+
+  for (const { desc, source, message, line, column } of rejected)
+    for (const { name, flags } of everyProfile)
+      assertRejected(source, `${desc} (${name})`, flags, message, line, column);
+
+  // `await` begins no for-in or for-of head before a name, before `using`
+  // on another line than its binding (ES2027 §14.7.5), or before a `/`. Module
+  // code refuses `await` as a name before the head is read, and where `await`
+  // is the operator a `/` after it starts a regular expression.
+  const afterAwait = [
+    { desc: "a name after await in an async function", source: inAsync("for (await x of []) {}"), line: 2, column: 14 },
+    {
+      desc: "let on the line after await using",
+      source: inAsync("for (await using\n    let of []) {}"),
+      line: 2,
+      column: 14,
+    },
+    {
+      desc: "using let on the line after await",
+      source: inAsync("for (await\n    using let of []) {}"),
+      line: 3,
+      column: 5,
+    },
+    { desc: "a division after await", source: "for (await / 2 of []) {}\n", line: 1, column: 12 },
+  ] as const;
+
+  for (const { desc, source, line, column } of afterAwait)
+    for (const { name, flags } of [...strictProfiles, ...nonStrictProfiles])
+      assertRejected(source, `${desc} (${name})`, flags, needsOfOrIn, line, column);
+
+  // In non-strict code `let` may be a variable, and a member of it is a
+  // target with no binding after it.
+  for (const { name, flags } of nonStrictProfiles)
+    assertRejected("for (let.x 1 in {}) {}\n", `a number after a member of let (${name})`, flags, needsOfOrIn, 1, 12);
+
+  // A `var` head is one more declaration.
+  const strictVarProfiles = withFlags(strictProfiles, "var", [varDeclarations]);
+  const nonStrictVarProfiles = withFlags(nonStrictProfiles, "var", [varDeclarations]);
+  const rejectedVar = [
+    { desc: "a number after var in a for-in head", source: "for (var 1 in {}) {}\n", message: noName, column: 10 },
+    { desc: "a negative number after var", source: "for (var -1 of []) {}\n", message: noName, column: 10 },
+    { desc: "a var binding and a name", source: "for (var x y of []) {}\n", message: needsOfOrIn, column: 12 },
+    { desc: "a var binding with an initializer", source: "for (var x = 1 of []) {}\n", message: needsOfOrIn, column: 12 },
+    { desc: "two var declarations before in", source: "for (var x = 1, y in {}) {}\n", message: needsOfOrIn, column: 12 },
+    {
+      desc: "a var binding with an initializer alone in the head",
+      source: "for (var x = 1) {}\n",
+      message: needsOfOrIn,
+      column: 12,
+    },
+    {
+      desc: "a var pattern with an initializer in a for-in head",
+      source: "for (var [a] = [1] in {}) {}\n",
+      message: needsOfOrIn,
+      column: 14,
+    },
+    {
+      desc: "a var binding with an initializer in a for await head",
+      source: inAsync("for await (var x = 1 of []) {}"),
+      message: needsOfOrIn,
+      line: 2,
+      column: 20,
+    },
+  ] as const;
+
+  for (const testCase of rejectedVar)
+    for (const { name, flags } of [...strictVarProfiles, ...nonStrictVarProfiles])
+      assertRejected(testCase.source, `${testCase.desc} (${name})`, flags, testCase.message,
+        "line" in testCase ? testCase.line : 1, testCase.column);
+
+  // ES2026 B.3.5: in non-strict code `for (var x = init in obj)` is a for-in
+  // statement, the one head with no `;` that goes on with an initializer. In
+  // strict mode code the initializer is where `in` goes.
+  const initializerHead = 'var o = { a: 1 };\nfor (var x = 1 in o) {}\nconsole.log("after");\n';
+  for (const { name, flags } of [
+    ...strictVarProfiles,
+    { name: "var, module code", flags: [varDeclarations, "--source-type=module"] },
+  ])
+    assertRejected(initializerHead, `a for-in head with a var initializer in strict mode code (${name})`,
+      flags, needsOfOrIn, 2, 12);
+  // While for-in loops are off it is reported as the for-in loop it is, with
+  // or without traditional loops, and warning recovery skips it as one.
+  for (const { name, flags } of nonStrictVarProfiles.filter((profile) => !profile.flags.includes(forInLoops))) {
+    const desc = `a for-in head with a var initializer while for-in loops are off (${name})`;
+    if (!flags.includes(warningRecovery)) {
+      assertRejected(initializerHead, desc, flags, forInDisabled, 2, 1);
+      continue;
+    }
+    const skipped = Bun.spawnSync([RUNNER, ...flags, "-"], {
+      stdin: new TextEncoder().encode(initializerHead),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const printed = normalizeLineEndings(skipped.stdout.toString() + skipped.stderr.toString());
+    if (skipped.exitCode !== 0 || !printed.includes(`Warning: ${forInDisabled}`) ||
+        printed.includes(traditionalDisabled) || !containsLine(printed, "after"))
+      throw new Error(`${desc} should be skipped with the for-in warning, got exit=${skipped.exitCode} ${printed}`);
+  }
+  // With them on it runs, whichever other options are set.
+  for (const { name, flags } of nonStrictVarProfiles.filter((profile) => profile.flags.includes(forInLoops))) {
+    const ran = runLoaderJson(initializerHead, flags);
+    if (ran.exitCode !== 0 || normalizeLineEndings(ran.json.output) !== "after\n")
+      throw new Error(
+        `a for-in head with a var initializer (${name}) should run, got exit=${ran.exitCode} json=${JSON.stringify({ ok: ran.json.ok, output: ran.json.output, error: ran.json.error })}`,
+      );
+  }
+
+  // A head with a `;` of its own is still the for(init; test; update) loop: the
+  // loop form is the error at `for`, warning recovery skips it, and with
+  // traditional loops on the head gets its own error or runs.
+  const stillLoops = [
+    { desc: "one semicolon", source: "for (a; b) {}\n", message: "Expected ';' after for-condition", column: 10 },
+    { desc: "a semicolon alone", source: "for (;) {}\n", message: "Expected expression", column: 7 },
+    { desc: "two names before a semicolon", source: "for (a b; false; ) {}\n", message: "Expected ';' after for-init expression", column: 8 },
+    {
+      desc: "a const binding and a name before a semicolon",
+      source: "for (const x y; false; ) {}\n",
+      message: "'const' declaration in for-init must have an initializer",
+      column: 6,
+    },
+    { desc: "a number after let before a semicolon", source: "for (let 1; false; ) {}\n", message: "Expected variable name in for-init", column: 10 },
+    // Brackets that do not pair up leave the head to the loop's reading: an
+    // unclosed bracket may stand before the loop's own `;`.
+    {
+      desc: "a semicolon inside a bracket that is not closed",
+      source: "for (let i = [1; i < 2; i++) {}\n",
+      message: 'Expected "]" after array elements',
+      column: 16,
+    },
+    {
+      desc: "a negative number after const before a bracket that is not closed",
+      source: "for (const -1 of [1, 2) {}\n",
+      message: "Expected variable name in for-init",
+      column: 12,
+    },
+  ] as const;
+
+  for (const { desc, source, message, column } of stillLoops) {
+    assertRejected(source, desc, [], traditionalDisabled, 1, 1);
+    assertRejected(source, `${desc} (traditional loops)`, [traditionalLoops], message, 1, column);
+    const skipped = runLoaderJson(`${source}console.log("after");\n`, [warningRecovery]);
+    if (skipped.exitCode !== 0 || normalizeLineEndings(skipped.json.output) !== "after\n")
+      throw new Error(
+        `${desc} (warning recovery) should be skipped and print "after", got exit=${skipped.exitCode} json=${JSON.stringify({ ok: skipped.json.ok, output: skipped.json.output, error: skipped.json.error })}`,
+      );
+  }
+
+  // Loops that run once traditional loops are on. The scan for the head's own
+  // `;` reads past a `;` in a regular expression, a template and a function
+  // body. A regular expression after the `)` of an `if` it takes for a
+  // division, and the brackets in one then pair up with none of the head's:
+  // such a head is left to the loop's reading.
+  const loopsThatRun = [
+    { desc: "a let counter", head: "let i = 0; i < 0; i++" },
+    { desc: "a pattern with an initializer", head: "const [a, b] = [1, 2]; false; " },
+    { desc: "a using declaration", head: "using x = null; false; " },
+    { desc: "a semicolon in a regular expression", head: "let re = /;/; false; " },
+    { desc: "a semicolon in a template", head: "let s = `${1};`; false; " },
+    { desc: "a semicolon in a function body", head: "let f = () => { g(); }; false; " },
+    {
+      desc: "a closing parenthesis in a regular expression after an if condition",
+      head: 'let f = () => { if (true) /[)]/.test(""); return 1; }; false; ',
+    },
+    {
+      desc: "a closing bracket in a regular expression after an if condition",
+      head: 'let f = () => { if (true) /]/.test(""); return 1; }; false; ',
+    },
+    {
+      desc: "two closing braces in a regular expression after an if condition",
+      head: 'let f = () => { if (true) /}}/.test(""); return 1; }; false; ',
+    },
+    {
+      desc: "two opening parentheses in a regular expression after an if condition",
+      head: 'let f = () => { if (true) /[(][(]/.test(""); return 1; }; false; ',
+    },
+  ] as const;
+
+  for (const { desc, head } of loopsThatRun) {
+    const source = `for (${head}) console.log("skip");\nconsole.log("after");\n`;
+    assertRejected(source, `a loop with ${desc}`, [], traditionalDisabled, 1, 1);
+    for (const flags of [[warningRecovery], [traditionalLoops], [warningRecovery, traditionalLoops]]) {
+      const ran = runLoaderJson(source, flags);
+      if (ran.exitCode !== 0 || normalizeLineEndings(ran.json.output) !== "after\n")
+        throw new Error(
+          `a loop with ${desc} (${flags.join(" ")}) should print "after", got exit=${ran.exitCode} json=${JSON.stringify({ ok: ran.json.ok, output: ran.json.output, error: ran.json.error })}`,
+        );
+    }
   }
 }
 
