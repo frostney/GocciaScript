@@ -43,16 +43,6 @@ test("u flag with ignoreCase applies property complement before folding", () => 
   expect(new RegExp("\\P{ASCII}", "iu").test("K")).toBe(true);
 });
 
-// ES2026 §22.2.2.9: under v, the property is folded before CharacterComplement
-// takes it within the characters that fold to themselves.
-test("v flag with ignoreCase folds the property before its complement", () => {
-  expect(new RegExp("\\P{Lowercase_Letter}", "iv").test("a")).toBe(false);
-  expect(new RegExp("\\P{Lowercase_Letter}", "iv").test("A")).toBe(false);
-  expect(new RegExp("\\P{Lowercase_Letter}", "iv").test("1")).toBe(true);
-  expect(new RegExp("\\P{ASCII}", "iv").test("k")).toBe(false);
-  expect(new RegExp("\\P{ASCII}", "iv").test("\u212A")).toBe(false);
-});
-
 test("u flag with ignoreCase applies Unicode folding to backreferences", () => {
   expect(/([ſ])\1/iu.test("ſs")).toBe(true);
   expect(/([Ω])\1/iu.test("Ωω")).toBe(true);

@@ -707,9 +707,9 @@ var
       Move(ASlots[0], Entry^.Slots[0], SlotCount * SizeOf(Integer));
   end;
 
-  // AIgnoreCase: the sequence is stored simple-case-folded, so the input's
-  // code point is folded before the comparison (ES2026 §22.2.2.9.3
-  // Canonicalize).
+  // ES2026 §22.2.2.7.3 Canonicalize(rer, ch): with AIgnoreCase the sequence
+  // is stored simple-case-folded, so the input's code point is folded before
+  // the comparison.
   function MatchStringSequence(const ASequence: TRegExpStringSequence;
     AIgnoreCase: Boolean; AStartPos: Integer; out AEndPos: Integer): Boolean;
   var

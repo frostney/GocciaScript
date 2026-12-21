@@ -411,7 +411,7 @@ begin
 end;
 
 { ICase: the sequence is stored simple-case-folded (a v-flag class under i), so each input code point is folded
-  before the comparison, as Canonicalize does (ES2026 §22.2.2.9.3). }
+  before the comparison, as 22.2.2.7.3 Canonicalize does. }
 function MatchSeq(P: PWideChar; Len, Pos: Integer; Uni, ICase: Boolean; const ASeq: TRegExpStringSequence;
   out AEnd: Integer): Boolean;
 var I, W: Integer; CP: Cardinal;

@@ -58,6 +58,9 @@ describe("property operands are folded", () => {
     expect(/[\P{ASCII}]/iv.test("\u017F")).toBe(false);
     expect(/[\P{ASCII}&&\p{L}]/iv.test("\u212A")).toBe(false);
     expect(/[\P{ASCII}&&\p{L}]/iv.test("\u00C9")).toBe(true);
+    expect(new RegExp("\\P{Lowercase_Letter}", "iv").test("a")).toBe(false);
+    expect(new RegExp("\\P{Lowercase_Letter}", "iv").test("A")).toBe(false);
+    expect(new RegExp("\\P{Lowercase_Letter}", "iv").test("1")).toBe(true);
   });
 
   test("with u instead of v, \\P{} keeps its unfolded complement", () => {
@@ -68,6 +71,11 @@ describe("property operands are folded", () => {
 });
 
 describe("complements are taken within folded characters", () => {
+  test("a nested class keeps its folded members", () => {
+    expect(/[[[\p{Lu}]]&&a]/iv.test("a")).toBe(true);
+    expect(/[[[\q{\u212A}]]--k]/iv.test("\u212A")).toBe(false);
+  });
+
   test("a nested negated class excludes characters that fold out of it", () => {
     expect(/[[^\p{ASCII}]&&\p{L}]/iv.test("\u017F")).toBe(false);
     expect(/[[^\p{ASCII}]&&\p{L}]/iv.test("\u00E9")).toBe(true);
@@ -103,13 +111,29 @@ describe("large classes", () => {
     expect(re.test("a5")).toBe(true);
     expect(re.test("a128")).toBe(true);
     expect(re.test("b5")).toBe(false);
-    const sharp = Array.from({ length: 129 }, (_, i) => "ſ" + i).join("|");
-    expect(new RegExp("^[\\q{" + sharp + "}]$", "iv").test("S7")).toBe(true);
+    const longS = Array.from({ length: 129 }, (_, i) => "\u017F" + i).join("|");
+    expect(new RegExp("^[\\q{" + longS + "}]$", "iv").test("S7")).toBe(true);
   });
 
-  test("a union too large for the class buffer throws instead of dropping ranges", () => {
-    const union = "[\\p{Cn}\\p{L}\\p{Mn}\\p{Po}\\p{So}]";
-    expect(() => new RegExp(union, "v")).toThrow(SyntaxError);
-    expect(() => new RegExp(union, "iv")).toThrow(SyntaxError);
+  test("a property of strings outside a class matches either case", () => {
+    // U+24C2 CIRCLED LATIN CAPITAL LETTER M folds to U+24DC.
+    expect(/^\p{RGI_Emoji}$/iv.test("\u24C2\uFE0F")).toBe(true);
+    expect(/^\p{RGI_Emoji}$/iv.test("\u24DC\uFE0F")).toBe(true);
+    expect(/^[\p{RGI_Emoji}]$/iv.test("\u24DC\uFE0F")).toBe(true);
+    expect(/^\p{RGI_Emoji}$/v.test("\u24DC\uFE0F")).toBe(false);
+  });
+
+  test("a long run of one repeated letter compiles", () => {
+    const re = new RegExp("[" + "a".repeat(1025) + "]", "iv");
+    expect(re.test("A")).toBe(true);
+    expect(re.test("b")).toBe(false);
+  });
+
+  test("a union of large properties keeps the members of each", () => {
+    const re = new RegExp("[\\p{Cn}\\p{L}\\p{Mn}\\p{Po}\\p{So}]", "iv");
+    expect(re.test("\u{1F600}")).toBe(true);
+    expect(re.test("\u2603")).toBe(true);
+    expect(re.test("\u00C9")).toBe(true);
+    expect(re.test("5")).toBe(false);
   });
 });
