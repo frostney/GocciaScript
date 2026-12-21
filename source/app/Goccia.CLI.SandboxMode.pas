@@ -416,6 +416,9 @@ function PinInsideConfigDirectory(const APath, APinTarget, AConfigPath, AKey,
 var
   ConfigPath, Problem: string;
 begin
+  if not HostPathIsWellFormed(APath) or not HostPathIsWellFormed(APinTarget) then
+    raise TParseError.CreateFmt('%s: "%s" writes to %s (%s)',
+      [AConfigPath, AKey, APath, HostPathRefusal(APath, APinTarget)]);
   { The config's path as the UTF-8 reading of its bytes, the reading
     APath and APinTarget have (SandboxConfigHostPath, which has already
     refused a config whose directory has no such reading). }
@@ -575,6 +578,7 @@ procedure ResolveDiff(const AOptions: TGocciaSandboxOptions;
 var
   Explicit: string;
   ExplicitSource: string;
+  PathRefusal: string;
 begin
   ARequest.DiffRequested := False;
   ARequest.DiffFormat := sdfJson;
@@ -591,6 +595,11 @@ begin
   begin
     if AConfig.DiffFileProblem <> '' then
       raise EGocciaConfigPermissionError.Create(AConfig.DiffFileProblem);
+    PathRefusal := HostPathRefusal(AConfig.DiffFile, AConfig.DiffFile);
+    if PathRefusal <> '' then
+      raise TParseError.CreateFmt('%s: "%s" writes to %s (%s)',
+        [AConfig.DiffFileSourcePath, SANDBOX_CONFIG_KEY + '.diff-file',
+         AConfig.DiffFile, PathRefusal]);
     ARequest.DiffFilePin := PinInsideConfigDirectory(AConfig.DiffFile,
       AConfig.DiffFile, AConfig.DiffFileSourcePath,
       SANDBOX_CONFIG_KEY + '.diff-file', '--diff-file');

@@ -208,7 +208,7 @@ var
   R: TGocciaRunResult;
   StartTime, EndTime: Int64;
   Failure: EGocciaBundleFailure;
-  Stream: TFileStream;
+  Stream: TStream;
   SnapshotErr: UnicodeString;
   Hide: Boolean;
 begin
@@ -248,9 +248,15 @@ begin
   if AOutput.CreateParents then
     EnsureHostOutputParent(AOutput.OutputPath);
   try
-    Stream := TFileStream.Create(AOutput.OutputPath, fmCreate);
+    Stream := CreateHostOutputStream(AOutput.OutputPath);
   except
     on E: EFCreateError do
+    begin
+      E.Message := MessageNamingFileAs(E.Message, AOutput.OutputPath,
+        EngineOptions.ShownPathWhen(AOutput.OutputPath, Hide));
+      raise;
+    end;
+    on E: EHostOutputRefused do
     begin
       E.Message := MessageNamingFileAs(E.Message, AOutput.OutputPath,
         EngineOptions.ShownPathWhen(AOutput.OutputPath, Hide));

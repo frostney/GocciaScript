@@ -2022,6 +2022,11 @@ begin
   Result := False;
   AError := '';
   Created := False;
+  if not HostPathIsWellFormed(ARelativePath) then
+  begin
+    AError := 'path cannot be encoded for the host';
+    Exit;
+  end;
   Parts := SplitRelativeHostPath(ARelativePath);
   Directory := -1;
   try
@@ -2170,6 +2175,11 @@ var
 begin
   Result := False;
   AError := '';
+  if not HostPathIsWellFormed(ARelativePath) then
+  begin
+    AError := 'path cannot be encoded for the host';
+    Exit;
+  end;
   Parts := SplitRelativeHostPath(ARelativePath);
   try
     if Parts.Count = 0 then
@@ -2249,6 +2259,11 @@ begin
   Result := False;
   AError := '';
   AIdentity := Default(THostDirectoryIdentity);
+  if not HostPathIsWellFormed(ARoute) then
+  begin
+    AError := 'path cannot be encoded for the host';
+    Exit;
+  end;
   Parts := SplitRelativeHostPath(ARoute);
   Directory := -1;
   try
@@ -2312,6 +2327,11 @@ begin
   Result := False;
   AError := '';
   AIdentity := Default(THostDirectoryIdentity);
+  if not HostPathIsWellFormed(ARoute) then
+  begin
+    AError := 'path cannot be encoded for the host';
+    Exit;
+  end;
   Parts := SplitRelativeHostPath(ARoute);
   try
     AError := HostDirectoryIdentityProblem(ARoot, ARootIdentity);
@@ -2490,6 +2510,11 @@ var
 begin
   Result := False;
   AError := '';
+  if not HostPathIsWellFormed(ARelativePath) then
+  begin
+    AError := 'path cannot be encoded for the host';
+    Exit;
+  end;
   Parts := SplitRelativeHostPath(ARelativePath);
   Directory := -1;
   try

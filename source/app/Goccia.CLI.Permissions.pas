@@ -292,6 +292,14 @@ var
   Directory: string;
 begin
   AProblem := '';
+  { Refuse embedded NULs and unpaired surrogates before path expansion or
+    UTF-8 splitting turns a lone surrogate into U+FFFD. }
+  if not HostPathIsWellFormed(APath) then
+  begin
+    AProblem := Format('%s: "%s" %s: %s (%s)',
+      [ALocation, AKey, AWhat, APath, HostPathRefusal(APath, APath)]);
+    Exit(APath);
+  end;
   if IsAbsoluteHostPath(APath) then
     Exit(ExcludeTrailingHostPathDelimiter(ExpandHostFileName(APath)));
   if not HostPathFromCodePageText(ExpandHostFileName(ExtractFilePath(

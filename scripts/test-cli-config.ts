@@ -10,6 +10,7 @@
 import {
   writeFileSync,
   readFileSync,
+  readdirSync,
   existsSync,
   mkdirSync,
   realpathSync,
@@ -24,7 +25,7 @@ import {
   BENCHRUNNER,
 } from "./test-cli/binaries";
 import { containsLine } from "./test-cli/assertions";
-import { ASCII_LOCALE, LATIN1_LOCALE, MALFORMED_PATH, PATH_NOT_IN_ENCODING } from "./test-cli/host-paths";
+import { ASCII_LOCALE, LATIN1_LOCALE, UTF8_LOCALE, MALFORMED_PATH, PATH_NOT_IN_ENCODING } from "./test-cli/host-paths";
 import { makeTmpFactory, clean } from "./test-cli/tmpdir";
 import { $, spawnSync } from "./test-cli/spawn";
 
@@ -574,6 +575,287 @@ if (process.platform !== "win32") {
         PATH_NOT_IN_ENCODING,
       );
     }
+  } finally {
+    clean(tmp);
+  }
+}
+
+// -- Confined config outputs and sandbox paths reject lone surrogates and ? collisions --
+
+console.log("Confined config outputs and sandbox paths reject lone surrogates and never alias '?'...");
+{
+  const tmp = makeTmp();
+  try {
+    const proj = join(tmp, "proj");
+    const outside = join(tmp, "outside");
+    mkdirSync(proj, { recursive: true });
+    mkdirSync(outside, { recursive: true });
+
+    const outsideSecretPath = join(outside, "s-e.txt");
+    writeFileSync(outsideSecretPath, "OUTSIDE_SECRET\n");
+    writeFileSync(join(proj, "app.js"), 'console.log("RAN");\n');
+    writeFileSync(join(proj, "app.jsx"), "const h = () => null;\nconst v = <div />;\n");
+    writeFileSync(join(proj, "a.test.js"), 'test("t", () => { expect(1).toBe(1); });\n');
+    writeFileSync(
+      join(proj, "b.js"),
+      microbenchScript(['group("g", () => {', '  bench("b", () => 1 + 1);', "});"]),
+    );
+    writeFileSync(
+      join(proj, "sb-read.js"),
+      'import fs from "fs";\nconsole.log(fs.readFileSync("/s.txt", "utf8"));\n',
+    );
+    writeFileSync(
+      join(proj, "sb-dir.js"),
+      'import fs from "fs";\nconsole.log(fs.readFileSync("/out/s-e.txt", "utf8"));\n',
+    );
+    writeFileSync(
+      join(proj, "sb-write.js"),
+      'import fs from "fs";\nfs.writeFileSync("/a.txt", "changed");\n',
+    );
+    writeFileSync(
+      join(proj, "sb-accent.js"),
+      'import fs from "fs";\nconsole.log(fs.readFileSync("/s.txt", "utf8").trim());\nfs.writeFileSync("/s.txt", "ACCENT_UPDATED\\n");\n',
+    );
+
+    const localeEnv = process.platform === "win32" ? {} : ASCII_LOCALE;
+    const utf8Env = process.platform === "win32" ? {} : UTF8_LOCALE;
+    const baselineProj = new Set(readdirSync(proj));
+    baselineProj.add("goccia.json");
+
+    const assertOutsideUntouched = (label: string, combined: string): void => {
+      if (combined.includes("OUTSIDE_SECRET"))
+        throw new Error(`${label} leaked OUTSIDE_SECRET: ${combined}`);
+      const outsideFiles = readdirSync(outside);
+      if (outsideFiles.length !== 1 || outsideFiles[0] !== "s-e.txt")
+        throw new Error(`${label} created files in outside/: ${JSON.stringify(outsideFiles)}`);
+      if (readFileSync(outsideSecretPath, "utf8") !== "OUTSIDE_SECRET\n")
+        throw new Error(`${label} modified outside/s-e.txt`);
+    };
+
+    const assertNoExtraProjEntries = (label: string): void => {
+      const extras = readdirSync(proj).filter((name) => !baselineProj.has(name));
+      if (extras.length > 0)
+        throw new Error(`${label} created unexpected entries in proj/: ${JSON.stringify(extras)}`);
+    };
+
+    // Every key ConfineConfigOutputPaths confines and every caller of PinInsideConfigDirectory
+    // must refuse a lone surrogate rather than dropping it into '..' or replacing it with U+FFFD/'?'.
+    const surrogateCases: { label: string; config: string; bin: string; args: string[] }[] = [
+      {
+        label: "config log with lone surrogate parent escape",
+        config: '{"log": "./.\\uD800./outside/pwn.log"}\n',
+        bin: RUNNER,
+        args: ["app.js"],
+      },
+      {
+        label: "config log with lone surrogate in filename",
+        config: '{"log": "./pwn-\\uD800.log"}\n',
+        bin: RUNNER,
+        args: ["app.js"],
+      },
+      {
+        label: "config audit-log with lone surrogate parent escape",
+        config: '{"audit-log": "./.\\uD800./outside/pwn.audit"}\n',
+        bin: RUNNER,
+        args: ["app.js"],
+      },
+      {
+        label: "config coverage-output with lone surrogate parent escape",
+        config: '{"coverage-output": "./.\\uD800./outside/pwn.lcov", "coverage-format": "lcov"}\n',
+        bin: RUNNER,
+        args: ["app.js"],
+      },
+      {
+        label: "config profile-output with lone surrogate parent escape",
+        config: '{"profile-output": "./.\\uD800./outside/pwn.json", "profile": "functions"}\n',
+        bin: RUNNER,
+        args: ["app.js"],
+      },
+      {
+        label: "config runner source-map with lone surrogate parent escape",
+        config: '{"source-map": "./.\\uD800./outside/pwn.map"}\n',
+        bin: RUNNER,
+        args: ["app.jsx"],
+      },
+      {
+        label: "config bundler source-map with lone surrogate parent escape",
+        config: '{"source-map": "./.\\uD800./outside/pwn.map"}\n',
+        bin: BUNDLER,
+        args: ["app.jsx"],
+      },
+      {
+        label: "config testrunner output with lone surrogate parent escape",
+        config: '{"output": "./.\\uD800./outside/pwn.json"}\n',
+        bin: TESTRUNNER,
+        args: ["a.test.js", "--no-progress"],
+      },
+      {
+        label: "config benchmarkrunner output with lone surrogate parent escape",
+        config: '{"output": "./.\\uD800./outside/pwn.json", "format": ["json"]}\n',
+        bin: BENCHRUNNER,
+        args: ["b.js", "--no-progress"],
+      },
+      {
+        label: "config bundler output with lone surrogate parent escape",
+        config: '{"output": "./.\\uD800./outside/pwn.gbc"}\n',
+        bin: BUNDLER,
+        args: ["app.js"],
+      },
+      {
+        label: "config bundler output with lone surrogate in filename",
+        config: '{"output": "./pwn-\\uD800.gbc"}\n',
+        bin: BUNDLER,
+        args: ["app.js"],
+      },
+      {
+        label: "config sandbox.copy-rw file with lone surrogate parent escape",
+        config: '{"sandbox": {"copy-rw": ["./.\\uD800./outside/s-e.txt=/s.txt"]}}\n',
+        bin: RUNNER,
+        args: ["-P", "sb-read.js"],
+      },
+      {
+        label: "config sandbox.copy-rw directory with lone surrogate parent escape",
+        config: '{"sandbox": {"copy-rw": ["./.\\uD800./outside=/out"]}}\n',
+        bin: RUNNER,
+        args: ["-P", "sb-dir.js"],
+      },
+      {
+        label: "config sandbox.diff-file with lone surrogate parent escape",
+        config: '{"sandbox": {"diff-file": "./.\\uD800./outside/pwn.json"}}\n',
+        bin: RUNNER,
+        args: ["-P", "sb-write.js"],
+      },
+      {
+        label: "config sandbox.diff-file with lone surrogate in filename",
+        config: '{"sandbox": {"diff-file": "./diff-\\uD800.json"}}\n',
+        bin: RUNNER,
+        args: ["-P", "sb-write.js"],
+      },
+    ];
+
+    for (const c of surrogateCases) {
+      writeFileSync(join(proj, "goccia.json"), c.config);
+      const res = runCwd(c.bin, c.args, proj, { env: localeEnv, expectFail: true });
+      if (!res.combined.includes(MALFORMED_PATH))
+        throw new Error(`${c.label} should fail with ${MALFORMED_PATH}, got exit ${res.exitCode}: ${res.combined}`);
+      assertOutsideUntouched(c.label, res.combined);
+      assertNoExtraProjEntries(c.label);
+    }
+
+    // Under LC_ALL=C, a path with an accented character must never be converted to '?' and hit
+    // an existing file or directory named '?'.
+    if (process.platform !== "win32") {
+      const qDir = join(proj, "?");
+      const qLog = join(proj, "log-?.log");
+      const qGbc = join(proj, "out-?.gbc");
+      const qDiff = join(proj, "diff-?.json");
+      const qCopy = join(proj, "f-?.txt");
+      mkdirSync(qDir);
+      writeFileSync(qLog, "EXISTING_LOG\n");
+      writeFileSync(qGbc, "EXISTING_GBC\n");
+      writeFileSync(qDiff, "EXISTING_DIFF\n");
+      writeFileSync(qCopy, "Q_SECRET\n");
+
+      const encodingCases: { label: string; config: string; bin: string; args: string[] }[] = [
+        {
+          label: "config log with accented directory beside '?' under LC_ALL=C",
+          config: '{"log": "./\\u00e9/out.log"}\n',
+          bin: RUNNER,
+          args: ["app.js"],
+        },
+        {
+          label: "config log with accented filename beside 'log-?.log' under LC_ALL=C",
+          config: '{"log": "./log-\\u00e9.log"}\n',
+          bin: RUNNER,
+          args: ["app.js"],
+        },
+        {
+          label: "config bundler output with accented directory beside '?' under LC_ALL=C",
+          config: '{"output": "./\\u00e9/out.gbc"}\n',
+          bin: BUNDLER,
+          args: ["app.js"],
+        },
+        {
+          label: "config bundler output targeting accented directory beside '?' under LC_ALL=C",
+          config: '{"output": "./\\u00e9"}\n',
+          bin: BUNDLER,
+          args: ["app.js"],
+        },
+        {
+          label: "config bundler output with accented filename beside 'out-?.gbc' under LC_ALL=C",
+          config: '{"output": "./out-\\u00e9.gbc"}\n',
+          bin: BUNDLER,
+          args: ["app.js"],
+        },
+        {
+          label: "config sandbox.diff-file with accented directory beside '?' under LC_ALL=C",
+          config: '{"sandbox": {"diff-file": "./\\u00e9/diff.json"}}\n',
+          bin: RUNNER,
+          args: ["-P", "sb-write.js"],
+        },
+        {
+          label: "config sandbox.diff-file with accented filename beside 'diff-?.json' under LC_ALL=C",
+          config: '{"sandbox": {"diff-file": "./diff-\\u00e9.json"}}\n',
+          bin: RUNNER,
+          args: ["-P", "sb-write.js"],
+        },
+      ];
+
+      for (const c of encodingCases) {
+        writeFileSync(join(proj, "goccia.json"), c.config);
+        const res = runCwd(c.bin, c.args, proj, { env: ASCII_LOCALE, expectFail: true });
+        if (!res.combined.includes(PATH_NOT_IN_ENCODING))
+          throw new Error(`${c.label} should fail with ${PATH_NOT_IN_ENCODING}, got exit ${res.exitCode}: ${res.combined}`);
+      }
+
+      // sandbox.copy-rw looks up host names by UTF-8 bytes even under LC_ALL=C, so f-é.txt
+      // must fail as missing and never read f-?.txt.
+      writeFileSync(join(proj, "goccia.json"), '{"sandbox": {"copy-rw": ["./f-\\u00e9.txt=/s.txt"]}}\n');
+      const qCopyRes = runCwd(RUNNER, ["-P", "sb-read.js"], proj, { env: ASCII_LOCALE, expectFail: true });
+      if (qCopyRes.combined.includes("Q_SECRET"))
+        throw new Error(`config sandbox.copy-rw with accented name read f-?.txt: ${qCopyRes.combined}`);
+
+      if (readdirSync(qDir).length !== 0)
+        throw new Error(`Accented config path wrote inside proj/?: ${JSON.stringify(readdirSync(qDir))}`);
+      if (readFileSync(qLog, "utf8") !== "EXISTING_LOG\n")
+        throw new Error("Accented config log overwrote proj/log-?.log");
+      if (readFileSync(qGbc, "utf8") !== "EXISTING_GBC\n")
+        throw new Error("Accented config bundler output overwrote proj/out-?.gbc");
+      if (readFileSync(qDiff, "utf8") !== "EXISTING_DIFF\n")
+        throw new Error("Accented config sandbox.diff-file overwrote proj/diff-?.json");
+      if (readFileSync(qCopy, "utf8") !== "Q_SECRET\n")
+        throw new Error("Accented config sandbox.copy-rw modified proj/f-?.txt");
+
+      // Guard: an accented component cancelled by '..' leaves an ASCII target inside proj/ and still works under LC_ALL=C.
+      writeFileSync(join(proj, "goccia.json"), '{"log": "./d-\\u00e9/../dotdot.log"}\n');
+      runCwd(RUNNER, ["app.js"], proj, { env: ASCII_LOCALE });
+      if (!existsSync(join(proj, "dotdot.log")))
+        throw new Error("Config log with accented component cancelled by '..' should work under LC_ALL=C");
+    }
+
+    // Guard: accented config paths still work under a UTF-8 locale.
+    writeFileSync(join(proj, "goccia.json"), '{"log": "./caf\\u00e9.log"}\n');
+    runCwd(RUNNER, ["app.js"], proj, { env: utf8Env });
+    if (!existsSync(join(proj, "café.log")) || !readFileSync(join(proj, "café.log"), "utf8").includes("RAN"))
+      throw new Error("Config log with accented path should write café.log under UTF-8");
+
+    writeFileSync(join(proj, "goccia.json"), '{"output": "./caf\\u00e9.gbc"}\n');
+    runCwd(BUNDLER, ["app.js"], proj, { env: utf8Env });
+    if (!existsSync(join(proj, "café.gbc")))
+      throw new Error("Config bundler output with accented path should write café.gbc under UTF-8");
+
+    writeFileSync(join(proj, "café.txt"), "ACCENT_OK\n");
+    writeFileSync(
+      join(proj, "goccia.json"),
+      '{"sandbox": {"copy-rw": ["./caf\\u00e9.txt=/s.txt"], "diff-file": "./caf\\u00e9.json"}}\n',
+    );
+    const sbAccent = runCwd(RUNNER, ["-P", "sb-accent.js"], proj, { env: utf8Env });
+    if (!containsLine(sbAccent.stdout, "ACCENT_OK"))
+      throw new Error(`Config sandbox.copy-rw with accented path should read café.txt under UTF-8, got: ${sbAccent.combined}`);
+    if (readFileSync(join(proj, "café.txt"), "utf8") !== "ACCENT_UPDATED\n")
+      throw new Error("Config sandbox.copy-rw with accented path should write back café.txt under UTF-8");
+    if (!existsSync(join(proj, "café.json")))
+      throw new Error("Config sandbox.diff-file with accented path should write café.json under UTF-8");
   } finally {
     clean(tmp);
   }

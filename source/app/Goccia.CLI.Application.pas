@@ -1186,7 +1186,7 @@ var
   I: Integer;
   Option: TOptionBase;
   Entry: TConfigEntry;
-  Key, Value, Path, Problem: string;
+  Key, Value, Path, PathRefusal, Problem: string;
 begin
   for I := 0 to High(FAllOptions) do
   begin
@@ -1212,6 +1212,13 @@ begin
     else
       Path := ExpandFileName(IncludeTrailingPathDelimiter(
         ExtractFileDir(Entry.SourcePath)) + Value);
+    { Refuse embedded NULs, unpaired surrogates, and non-ASCII targets under
+      single-byte locales before confinement or registration can drop or
+      replace them. }
+    PathRefusal := HostPathRefusal(Value, Path);
+    if PathRefusal <> '' then
+      raise TParseError.CreateFmt('%s: "%s" writes to %s (%s)',
+        [Entry.SourcePath, Key, Path, PathRefusal]);
     Problem := ConfigOutputPathProblem(Path, Entry.SourcePath);
     if Problem <> '' then
       raise TParseError.CreateFmt('%s: "%s" writes to %s, which %s; a ' +

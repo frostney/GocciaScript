@@ -676,6 +676,17 @@ begin
     'outside ' + ExtractFileDir(ConfigPath) + '; a config may only write ' +
     'inside its own directory (pass --diff-file on the command line to ' +
     'write elsewhere)');
+
+  { Lone surrogates in config sandbox paths are refused before expansion. }
+  Config := ConfigSection('confined/project/goccia.json',
+    '{"sandbox": {"copy-rw": ["./.\uD800./outside/x.txt=/s.txt"]}}');
+  Expect<Boolean>(Pos('embedded NUL or an unpaired surrogate',
+    ResolveError(['main.js'], Config, CommandLine)) > 0).ToBe(True);
+
+  Config := ConfigSection('confined/project/goccia.json',
+    '{"sandbox": {"diff-file": "./.\uD800./outside/changes.json"}}');
+  Expect<Boolean>(Pos('embedded NUL or an unpaired surrogate',
+    ResolveError(['main.js'], Config, CommandLine)) > 0).ToBe(True);
 end;
 
 procedure TSandboxModeTests.TestDiffResolution;

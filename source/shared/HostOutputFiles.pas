@@ -170,6 +170,10 @@ var
   Entry: TConfinedOutput;
   Root, Canonical: string;
 begin
+  if not HostPathIsWellFormed(APath) or
+     not HostPathIsWellFormed(ACanonicalPath) then
+    raise EHostOutputRefused.CreateFmt('%s (%s)',
+      [APath, HostPathRefusal(APath, ACanonicalPath)]);
   Root := StripTrailingDelimiter(ACanonicalRoot);
   Canonical := StripTrailingDelimiter(ACanonicalPath);
   Entry := Default(TConfinedOutput);
