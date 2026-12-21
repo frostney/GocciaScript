@@ -81,15 +81,22 @@ though TypeScript's checker reports it (TS1099), and so is code inside a list
 - Source that ran before is an error where the head held a token it cannot hold but a `{` followed:
   `interface D extends A B {}`, `interface D<T> = {}` and the entries above that are no name. TypeScript rejects each,
   in its parser or its checker.
-- Three kinds of source that were errors before report another error, at the token where the head stops. A closing
-  bracket with nothing open, such as the `}` of the block around `{ interface D }`, was
-  `Unexpected "}" in type syntax` and now names the missing body at the same token. A `<<` right after a name opens
-  no list there (ADR 0289), so `interface I<<T>(x: T) => T> {}` and `interface I extends J<<T>(x: T) => T> {}` were
-  `Unexpected ">" in type syntax` at the `>` left without a partner and now report the `<<`, as a class with the same
-  head does. And the token where the head stops comes before a later error in the same declaration:
-  `interface D = "abc` reports the `=`, where it reported the string that does not end.
+- Four kinds of source that were errors before report another error, at the token where the head stops. A closing
+  bracket with nothing open, such as the `}` of the block around `{ interface D }`, was `Unexpected "}" in type syntax`
+  and now names the missing body at the same token. A `<<` right after a name opens no list there (ADR 0289), so
+  `interface I<<T>(x: T) => T> {}` and `interface I extends J<<T>(x: T) => T> {}` were `Unexpected ">" in type syntax`
+  at the `>` left without a partner and now report the `<<`, as a class's `implements` list does;
+  `declare class C extends J<<T>(x: T) => T> {}` still reports that `>`. Where 33 generic function types nest at the
+  start of a type argument list, the `<<` that starts them is left as a shift (ADR 0289), and the `>` after the
+  outermost one's type parameters closes the list around it. In an interface's type parameters and in the type arguments
+  of its `extends` clause that was `Unexpected ">>" in type syntax` at the end of the nesting, and is now
+  `Expected "{" before interface body` or `Expected "," or "{" after extended interface` at the token after that `>`.
+  And the token where the head stops comes before a later error in the same declaration: `interface D = "abc` reports
+  the `=`, where it reported the string that does not end, and `interface D / 2;` and `interface D extends A / 2 {}`
+  report the `/`, where they reported a regular expression that does not end.
 - One difference from TypeScript 5.9.3 stays as ADR 0289 records it: TypeScript reads
-  `interface I extends J<<T>(x: T) => T>, K {}`, and here the `<<` is a `SyntaxError`, as before this decision
+  `interface I extends J<<T>(x: T) => T>, K {}`, or the same head with a line break before its body, and here the
+  `<<` is a `SyntaxError`, as before this decision
   ([#3073](https://github.com/frostney/GocciaScript/issues/3073) asks for it in a class's lists).
 - Every token of the head is read once, so the skip still takes time in proportion to the declaration's length.
 - For a complete interface, the empty statement the compiler receives and what `goccia:ast` reports are unchanged.
