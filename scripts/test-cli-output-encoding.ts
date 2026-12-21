@@ -5,6 +5,19 @@ import { join, resolve } from "path";
 import { clean, mkdtemp } from "./test-cli/tmpdir";
 import { BARE, BENCHRUNNER, BUNDLER, REPL, RUNNER, TEST262RUNNER, TESTRUNNER } from "./test-cli/binaries";
 import { ASCII_LOCALE, LATIN1_LOCALE } from "./test-cli/host-paths";
+import { describeRunsSince, runMark, spawnSync } from "./test-cli/spawn";
+
+let reportedThrough = runMark();
+
+/**
+ * Prints a failure with what the runs since the last printed failure
+ * returned: exit code, signal, the byte counts of both streams and stderr
+ * (test-cli/spawn.ts).
+ */
+function fail(message: string): void {
+  console.error(`${message}${describeRunsSince(reportedThrough)}`);
+  reportedThrough = runMark();
+}
 
 /** The end of a console line and of a report's line */
 const EOL = process.platform === "win32" ? "\r\n" : "\n";
@@ -24,7 +37,7 @@ export function verifyOutputEncoding(runner = RUNNER): void {
   for (const [label, expression, expected] of cases) {
     // warn and error write to stderr, the others to stdout (as in Node).
     for (const [method, prefix, toStderr] of [["log", "", false], ["info", "Info: ", false], ["debug", "Debug: ", false], ["warn", "Warning: ", true], ["error", "Error: ", true]] as const) {
-      const result = Bun.spawnSync([runner, "-"], {
+      const result = spawnSync([runner, "-"], {
         stdin: Buffer.from(`console.${method}(${expression});`),
         stdout: "pipe", stderr: "pipe",
       });
@@ -34,30 +47,30 @@ export function verifyOutputEncoding(runner = RUNNER): void {
         ? result.stderr.equals(bytes) && !firstStdoutLine.equals(bytes)
         : firstStdoutLine.equals(bytes) && result.stderr.length === 0;
       if (result.exitCode !== 0 || !ok) {
-        console.error(`${method} ${label}: expected ${bytes.toString("hex")}, got ${result.stdout.toString("hex")} stderr=${result.stderr.toString("hex")}`);
+        fail(`${method} ${label}: expected ${bytes.toString("hex")}, got ${result.stdout.toString("hex")} stderr=${result.stderr.toString("hex")}`);
         failures++;
       }
     }
     // Only the first line is script output; the runner adds its timing banner.
     // The JSON report's captured lines are UTF-8 text.
-    const json = Bun.spawnSync([runner, "--output=json", "-"], {
+    const json = spawnSync([runner, "--output=json", "-"], {
       stdin: Buffer.from(`console.log(${expression});`), stdout: "pipe", stderr: "pipe",
     });
     const captured = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(json.stdout)).output;
     if (json.exitCode !== 0 || captured.length !== 1 || captured[0] !== expected) {
-      console.error(`JSON ${label}: ${JSON.stringify(captured)}`);
+      fail(`JSON ${label}: ${JSON.stringify(captured)}`);
       failures++;
     }
     // The explicit log-file encoder is an already-passing control.
     const tmp = mkdtemp("goccia-output-encoding-");
     try {
       const path = join(tmp, "console.log");
-      const logged = Bun.spawnSync([runner, `--log=${path}`, "-"], {
+      const logged = spawnSync([runner, `--log=${path}`, "-"], {
         stdin: Buffer.from(`console.log(${expression});`), stdout: "pipe", stderr: "pipe",
       });
       const expectedLog = Buffer.from(`[log] ${expected}` + EOL);
       if (logged.exitCode !== 0 || !readFileSync(path).equals(expectedLog)) {
-        console.error(`log file ${label} differs`);
+        fail(`log file ${label} differs`);
         failures++;
       }
     } finally { clean(tmp); }
@@ -86,9 +99,9 @@ export function verifyErrorReportEncoding(runner = RUNNER, testRunner: string | 
       const path = join(tmp, "throw.js");
       // the name carries the same code units, so the JSON report's type is checked too
       writeFileSync(path, `const error = new Error(${expression});\nerror.name = "E" + ${expression};\nthrow error;\n`);
-      const text = Bun.spawnSync([runner, path], { stdout: "pipe", stderr: "pipe" });
+      const text = spawnSync([runner, path], { stdout: "pipe", stderr: "pipe" });
       const output = Buffer.concat([text.stdout, text.stderr]);
-      const json = Bun.spawnSync([runner, "--output=json", path], { stdout: "pipe", stderr: "pipe" });
+      const json = spawnSync([runner, "--output=json", path], { stdout: "pipe", stderr: "pipe" });
       let error: { type?: unknown; message?: unknown } = {};
       try { error = JSON.parse(utf8.decode(json.stdout)).error ?? {}; } catch { error = {}; }
       const child = join(tmp, "parent.js");
@@ -98,7 +111,7 @@ export function verifyErrorReportEncoding(runner = RUNNER, testRunner: string | 
           `fs.writeFileSync("/child.js", ${JSON.stringify(`throw new Error(${expression});`)});\n` +
           `const run = runScript("/child.js");\nconsole.log(JSON.stringify([run.error, run.stderr]));\n`,
       );
-      const nested = Bun.spawnSync([runner, "--sandbox", child], { stdout: "pipe", stderr: "pipe" });
+      const nested = spawnSync([runner, "--sandbox", child], { stdout: "pipe", stderr: "pipe" });
       let reports: unknown = [];
       try { reports = JSON.parse(utf8.decode(nested.stdout).split("\n")[0] ?? ""); } catch { reports = []; }
       // the test runner (skipped for a runner-only build): its diagnostic on stderr and the error object and flat
@@ -108,15 +121,15 @@ export function verifyErrorReportEncoding(runner = RUNNER, testRunner: string | 
       if (testRunner) {
         const testFile = join(tmp, "throw.test.js");
         writeFileSync(testFile, `throw new Error(${expression});\n`);
-        const tested = Bun.spawnSync([testRunner, testFile], { stdout: "pipe", stderr: "pipe" });
-        const testJson = Bun.spawnSync([testRunner, "--output=json", testFile], { stdout: "pipe", stderr: "pipe" });
+        const tested = spawnSync([testRunner, testFile], { stdout: "pipe", stderr: "pipe" });
+        const testJson = spawnSync([testRunner, "--output=json", testFile], { stdout: "pipe", stderr: "pipe" });
         let testEntry: { error?: { type?: unknown; message?: unknown }; errorMessage?: unknown } | undefined;
         try { testEntry = JSON.parse(utf8.decode(testJson.stdout)).files?.[0]; } catch { testEntry = undefined; }
         // a queued job's throw outside a test reaches the runner through the suite report's JSON, not the file's error
         const queuedFile = join(tmp, "queued.test.js");
         writeFileSync(queuedFile, `queueMicrotask(() => { throw new Error(${expression}); });\ntest("runs", () => {});\n`);
-        const queued = Bun.spawnSync([testRunner, queuedFile], { stdout: "pipe", stderr: "pipe" });
-        const queuedJson = Bun.spawnSync([testRunner, "--output=json", queuedFile], { stdout: "pipe", stderr: "pipe" });
+        const queued = spawnSync([testRunner, queuedFile], { stdout: "pipe", stderr: "pipe" });
+        const queuedJson = spawnSync([testRunner, "--output=json", queuedFile], { stdout: "pipe", stderr: "pipe" });
         let listed: unknown;
         try { listed = JSON.parse(utf8.decode(queuedJson.stdout)).files?.[0]?.failedTests; } catch { listed = undefined; }
         const suiteError = `Uncaught exception outside a test: Error: ${expected}`;
@@ -137,7 +150,7 @@ export function verifyErrorReportEncoding(runner = RUNNER, testRunner: string | 
         reports.every((r) => typeof r === "string" && r.startsWith(childLine)) &&
         testOk;
       if (!ok) {
-        console.error(
+        fail(
           `error report ${label}: text ${output.toString("hex")} json ${JSON.stringify(error)} ` +
             `child ${JSON.stringify(reports)}${testDetail}`,
         );
@@ -155,7 +168,7 @@ export function verifyReporterEncoding(binary = TESTRUNNER): void {
   try {
     const path = join(tmp, "report.js");
     writeFileSync(path, 'test("name\\uD800\\uDC00\\uDC00\\uD800?", () => { expect(1).toBe(2); });');
-    const result = Bun.spawnSync([binary, "-P", "--no-progress", path], { stdout: "pipe", stderr: "pipe" });
+    const result = spawnSync([binary, "-P", "--no-progress", path], { stdout: "pipe", stderr: "pipe" });
     if (result.exitCode !== 1 || !result.stdout.includes(Buffer.from("name𐀀��?")) ||
         result.stdout.includes(Buffer.from("name𐀀???")))
       throw new Error(`Reporter encoding differs: ${result.stdout.toString("hex")}`);
@@ -191,7 +204,7 @@ export function verifySandboxFileEncoding(runner = RUNNER): void {
           `  callback: hex(fs.readFileSync("/callback.txt")), promise: hex(fs.readFileSync("/promise.txt")),\n` +
           `  encoder: hex(new TextEncoder().encode(s)) }));\n`,
       );
-      const result = Bun.spawnSync([runner, "--sandbox", path], { stdout: "pipe", stderr: "pipe" });
+      const result = spawnSync([runner, "--sandbox", path], { stdout: "pipe", stderr: "pipe" });
       const line = result.stdout.toString().split("\n")[0] ?? "";
       const want = Buffer.from(expected).toString("hex");
       let got: Record<string, string> = {};
@@ -199,7 +212,7 @@ export function verifySandboxFileEncoding(runner = RUNNER): void {
       const ok = result.exitCode === 0 && got.sync === want && got.append === `78${want}` && got.callback === want &&
         got.promise === want && got.encoder === want;
       if (!ok) {
-        console.error(`fs ${label}: expected ${want}, got ${line} stderr=${result.stderr.toString()}`);
+        fail(`fs ${label}: expected ${want}, got ${line} stderr=${result.stderr.toString()}`);
         failures++;
       }
     } finally { clean(tmp); }
@@ -235,11 +248,11 @@ export function verifySourceInputEncoding(): void {
       const env = locale === undefined ? process.env : { ...process.env, LC_ALL: locale };
       const label = locale ?? "default";
       const run = (command: string[], stdin?: Buffer) =>
-        Bun.spawnSync(command, { stdin: stdin ?? "ignore", stdout: "pipe", stderr: "pipe", env, timeout: 60_000 });
+        spawnSync(command, { stdin: stdin ?? "ignore", stdout: "pipe", stderr: "pipe", env, timeout: 60_000 });
       const lines = (result: { stdout: Buffer }) => result.stdout.toString().split(/\r?\n/);
       const check = (name: string, ok: boolean, result: { exitCode: number | null; stdout: Buffer; stderr: Buffer }) => {
         if (!ok || result.exitCode !== 0) {
-          console.error(`${label} ${name}: exit ${result.exitCode} stdout ${result.stdout.toString()} stderr ${result.stderr.toString()}`);
+          fail(`${label} ${name}: exit ${result.exitCode} stdout ${result.stdout.toString()} stderr ${result.stderr.toString()}`);
           failures++;
         }
       };
@@ -271,7 +284,7 @@ export function verifySourceInputEncoding(): void {
       const invalid = run([RUNNER, "-"], Buffer.from([0x61, 0xff, 0x62]));
       const invalidOutput = invalid.stdout.toString() + invalid.stderr.toString();
       if (invalid.exitCode !== 1 || !invalidOutput.includes('Invalid UTF-8 at byte 1 in file "<stdin>"')) {
-        console.error(`${label} invalid UTF-8 on stdin: exit ${invalid.exitCode} output ${invalidOutput}`);
+        fail(`${label} invalid UTF-8 on stdin: exit ${invalid.exitCode} output ${invalidOutput}`);
         failures++;
       }
     }
@@ -471,7 +484,7 @@ export function verifyReportEncoding(): void {
       for (const [name, command, read, pick, expected] of cases) {
         if (read.file) rmSync(join(tmp, read.file), { force: true });
         // the fixtures are named relative to tmp, so the binary is named absolutely
-        const result = Bun.spawnSync([resolve(command[0]!), ...command.slice(1)],
+        const result = spawnSync([resolve(command[0]!), ...command.slice(1)],
           { cwd: tmp, env, stdout: "pipe", stderr: "pipe", timeout: 60_000 });
         let got: unknown;
         try {
@@ -481,7 +494,7 @@ export function verifyReportEncoding(): void {
           got = `unreadable (${error instanceof Error ? error.message : String(error)})`;
         }
         if (JSON.stringify(got) !== JSON.stringify(expected)) {
-          console.error(`${name} ${label}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(got)} ` +
+          fail(`${name} ${label}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(got)} ` +
             `(exit ${result.exitCode}, stderr ${result.stderr.toString().slice(0, 300)})`);
           failures++;
         }
@@ -499,7 +512,7 @@ export function verifyReportEncoding(): void {
     for (const [locale, octal, name] of process.platform === "win32" ? [] : envelopes) {
       const env = localeEnv(locale);
       // printf writes the name's bytes, which a JavaScript string argument would give as UTF-8
-      const result = Bun.spawnSync(["/bin/sh", "-c", `exec "$0" --output=json "$(printf '${octal}')"`, resolve(RUNNER)],
+      const result = spawnSync(["/bin/sh", "-c", `exec "$0" --output=json "$(printf '${octal}')"`, resolve(RUNNER)],
         { cwd: tmp, env, stdout: "pipe", stderr: "pipe", timeout: 60_000 });
       let got: unknown;
       try { got = JSON.parse(utf8.decode(result.stdout)).error?.message; } catch (error) {
@@ -507,7 +520,7 @@ export function verifyReportEncoding(): void {
       }
       if (result.exitCode !== 1 || got !== `Path not found: ${name}`) {
         const label = locale === undefined ? "with no locale variable" : `under LC_ALL=${locale}`;
-        console.error(`GocciaRunner --output=json, a missing file's envelope ${label}: ` +
+        fail(`GocciaRunner --output=json, a missing file's envelope ${label}: ` +
           `expected ${JSON.stringify(`Path not found: ${name}`)}, got ${JSON.stringify(got)} ` +
           `(exit ${result.exitCode}, stderr ${result.stderr.toString().slice(0, 300)})`);
         failures++;
@@ -518,12 +531,12 @@ export function verifyReportEncoding(): void {
     const consoleBytes: [string, string][] = [["C.UTF-8", "c3a9"], [ASCII_LOCALE.LC_ALL, "3f"], [LATIN1_LOCALE.LC_ALL, "e9"]];
     for (const [locale, expected] of process.platform === "win32" ? [] : consoleBytes) {
       const env = localeEnv(locale);
-      const result = Bun.spawnSync([resolve(RUNNER), "out.js"], { cwd: tmp, env, stdout: "pipe", stderr: "pipe" });
+      const result = spawnSync([resolve(RUNNER), "out.js"], { cwd: tmp, env, stdout: "pipe", stderr: "pipe" });
       const prefix = Buffer.from("caf");
       const got = result.stdout.subarray(0, prefix.length).equals(prefix)
         ? result.stdout.subarray(prefix.length, prefix.length + expected.length / 2).toString("hex") : "";
       if (got !== expected) {
-        console.error(`GocciaRunner console text under LC_ALL=${locale}: expected é as ${expected}, got ` +
+        fail(`GocciaRunner console text under LC_ALL=${locale}: expected é as ${expected}, got ` +
           `${result.stdout.subarray(0, 16).toString("hex")} (exit ${result.exitCode})`);
         failures++;
       }

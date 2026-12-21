@@ -6,6 +6,7 @@
  */
 
 import { RUNNER } from "./binaries";
+import { describeRun, spawnSync } from "./spawn";
 
 /**
  * Returns true when `value` appears on its own line in `s`, CRLF-tolerant.
@@ -66,7 +67,7 @@ export function runLoaderJson(
     opts?.memoryCapMiB != null && process.platform === "linux"
       ? ["sh", "-c", `ulimit -v ${opts.memoryCapMiB * 1024} && exec "$@"`, "sh", ...command]
       : command;
-  const proc = Bun.spawnSync(capped, spawnOpts);
+  const proc = spawnSync(capped, spawnOpts);
   const stdout = proc.stdout.toString();
   const stderr = proc.stderr.toString();
   // A killed process has no exit code. With `timeout` set this is the signal
@@ -76,15 +77,14 @@ export function runLoaderJson(
     throw new Error(
       `runLoaderJson: loader did not exit${
         opts?.timeout != null ? ` within ${opts.timeout}ms` : ""
-      } (timed out)\nstderr: ${stderr}`,
+      } (timed out)\n${describeRun(proc.run)}`,
     );
   let json: any;
   try {
     json = JSON.parse(stdout);
   } catch (e: any) {
-    throw new Error(
-      `runLoaderJson: failed to parse JSON (exitCode=${proc.exitCode}): ${e.message}\nstderr: ${stderr}\nstdout: ${stdout}`,
-    );
+    // The run's facts first: an empty stdout shows as "stdout 0 bytes".
+    throw new Error(`runLoaderJson: failed to parse JSON: ${e.message}\n${describeRun(proc.run)}\nstdout: ${stdout}`);
   }
   return { exitCode: proc.exitCode, json, stderr };
 }

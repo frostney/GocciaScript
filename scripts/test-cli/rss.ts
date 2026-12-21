@@ -30,6 +30,8 @@
  * measurement cannot quietly turn these assertions into no-ops.
  */
 
+import { recordSpawned, spawnSync } from "./spawn";
+
 export type PeakRssRun = {
   exitCode: number;
   /** stdout and stderr concatenated, including any `/usr/bin/time` report. */
@@ -76,7 +78,7 @@ function usableTimeSpec(): TimeSpec | null {
   if (probedTimeSpec !== undefined) return probedTimeSpec;
   const spec = timeSpecForPlatform();
   try {
-    const probe = Bun.spawnSync([...spec.prefix, "/bin/echo", "probe"], {
+    const probe = spawnSync([...spec.prefix, "/bin/echo", "probe"], {
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -97,7 +99,7 @@ async function runSampled(argv: string[]): Promise<PeakRssRun> {
 
   let peak = 0;
   const sample = () => {
-    const ps = Bun.spawnSync(["ps", "-o", "rss=", "-p", String(child.pid)], {
+    const ps = spawnSync(["ps", "-o", "rss=", "-p", String(child.pid)], {
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -109,10 +111,12 @@ async function runSampled(argv: string[]): Promise<PeakRssRun> {
   const timer = setInterval(sample, 15);
   const exitCode = await child.exited;
   clearInterval(timer);
+  const [out, err] = [await stdout, await stderr];
+  recordSpawned(argv, child, out, err);
 
   return {
     exitCode,
-    output: (await stdout) + (await stderr),
+    output: out + err,
     peakRssBytes: peak > 0 ? peak : null,
     method: "sampler",
   };
@@ -121,7 +125,7 @@ async function runSampled(argv: string[]): Promise<PeakRssRun> {
 /** Runs `argv` to completion and reports its peak RSS where the platform allows. */
 export async function runWithPeakRss(argv: string[]): Promise<PeakRssRun> {
   if (process.platform === "win32") {
-    const proc = Bun.spawnSync(argv, { stdout: "pipe", stderr: "pipe" });
+    const proc = spawnSync(argv, { stdout: "pipe", stderr: "pipe" });
     return {
       exitCode: proc.exitCode,
       output: proc.stdout.toString() + proc.stderr.toString(),
@@ -132,7 +136,7 @@ export async function runWithPeakRss(argv: string[]): Promise<PeakRssRun> {
 
   const spec = usableTimeSpec();
   if (spec) {
-    const proc = Bun.spawnSync([...spec.prefix, ...argv], { stdout: "pipe", stderr: "pipe" });
+    const proc = spawnSync([...spec.prefix, ...argv], { stdout: "pipe", stderr: "pipe" });
     const output = proc.stdout.toString() + proc.stderr.toString();
     return { exitCode: proc.exitCode, output, peakRssBytes: spec.parse(output), method: "time" };
   }

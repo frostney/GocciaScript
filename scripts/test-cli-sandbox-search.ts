@@ -14,6 +14,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "fs";
 import { dirname, join } from "path";
 import { RUNNER } from "./test-cli/binaries";
 import { makeTmpFactory, clean } from "./test-cli/tmpdir";
+import { describeRunsSince, runMark, spawnSync } from "./test-cli/spawn";
 
 const makeTmp = makeTmpFactory("goccia-search-");
 
@@ -28,6 +29,17 @@ type Vectors = {
 
 const vectors: Vectors = JSON.parse(readFileSync("fixtures/sandbox-search/vectors.json", "utf8"));
 const failures: string[] = [];
+let reportedThrough = runMark();
+
+/**
+ * Notes a failure with what the runs since the last noted failure returned:
+ * exit code, signal, the byte counts of both streams and stderr
+ * (test-cli/spawn.ts), so an empty stdout shows as that.
+ */
+function fail(message: string): void {
+  failures.push(`${message}${describeRunsSince(reportedThrough)}`);
+  reportedThrough = runMark();
+}
 
 /**
  * Writes the tree and an entry script to the host, runs the entry in
@@ -53,7 +65,7 @@ function runInTree(tree: Record<string, FileSpec>, body: string, extraArgs: stri
         body,
       ].join("\n"),
     );
-    const proc = Bun.spawnSync(
+    const proc = spawnSync(
       [RUNNER, "--copy-rw", `${root}=/`, `--entry=${entry}`, "--source-type=module", ...extraArgs],
       { stdout: "pipe", stderr: "pipe" },
     );
@@ -88,7 +100,7 @@ for (const treeName of Object.keys(vectors.trees)) {
   try {
     results = JSON.parse(runInTree(vectors.trees[treeName], body).trim());
   } catch (error) {
-    failures.push(`tree ${treeName}: ${(error as Error).message}`);
+    fail(`tree ${treeName}: ${(error as Error).message}`);
     continue;
   }
   cases.forEach((c, index) => {
@@ -101,7 +113,7 @@ for (const treeName of Object.keys(vectors.trees)) {
         deepStrictEqual(got.value, c.expect);
       }
     } catch (error) {
-      failures.push(`${c.kind}: ${c.name}: ${(error as Error).message}`);
+      fail(`${c.kind}: ${c.name}: ${(error as Error).message}`);
     }
   });
   console.log(`vectors (${treeName}): ${cases.length} cases`);
@@ -140,7 +152,7 @@ for (const treeName of Object.keys(vectors.trees)) {
     });
     console.log("fs.glob and fs.promises.glob: ok");
   } catch (error) {
-    failures.push(`fs.glob forms: ${(error as Error).message}`);
+    fail(`fs.glob forms: ${(error as Error).message}`);
   }
 }
 
@@ -161,7 +173,7 @@ for (const treeName of Object.keys(vectors.trees)) {
     if (out !== "unchanged") throw new Error(out);
     console.log("timestamps: ok");
   } catch (error) {
-    failures.push(`timestamps: ${(error as Error).message}`);
+    fail(`timestamps: ${(error as Error).message}`);
   }
 }
 
@@ -178,7 +190,7 @@ for (const treeName of Object.keys(vectors.trees)) {
     if (out !== "Error: true") throw new Error(out);
     console.log("step limit: ok");
   } catch (error) {
-    failures.push(`step limit: ${(error as Error).message}`);
+    fail(`step limit: ${(error as Error).message}`);
   }
 }
 
@@ -217,7 +229,7 @@ function checkCap(name: string, body: string, small: Record<string, FileSpec>, l
     if (runCapped(large, body, low + margin) !== "limit") throw new Error(`the large tree finished within ${low + margin}`);
     console.log(`${name}: ok (${low})`);
   } catch (error) {
-    failures.push(`${name}: ${(error as Error).message}`);
+    fail(`${name}: ${(error as Error).message}`);
   }
 }
 
@@ -294,7 +306,7 @@ function checkCap(name: string, body: string, small: Record<string, FileSpec>, l
     deepStrictEqual(out, { literal: 0, fuzzy: 0, glob: "TypeError", long: "TypeError" });
     console.log(`adversarial inputs: ok (${Date.now() - startedAt} ms)`);
   } catch (error) {
-    failures.push(`adversarial inputs: ${(error as Error).message}`);
+    fail(`adversarial inputs: ${(error as Error).message}`);
   }
 }
 
@@ -311,7 +323,7 @@ function checkCap(name: string, body: string, small: Record<string, FileSpec>, l
     deepStrictEqual(out, { all: 3001, deepest: 3000 });
     console.log("deep tree: ok");
   } catch (error) {
-    failures.push(`deep tree: ${(error as Error).message}`);
+    fail(`deep tree: ${(error as Error).message}`);
   }
 }
 
@@ -339,7 +351,7 @@ function checkCap(name: string, body: string, small: Record<string, FileSpec>, l
     if (!out.filled || !out.refused || out.second > 6) throw new Error(JSON.stringify(out));
     console.log("memory ledger after refusals: ok");
   } catch (error) {
-    failures.push(`memory ledger: ${(error as Error).message}`);
+    fail(`memory ledger: ${(error as Error).message}`);
   }
 }
 
@@ -369,13 +381,13 @@ function checkCap(name: string, body: string, small: Record<string, FileSpec>, l
     deepStrictEqual(polluted, clean);
     console.log("result arrays under a polluted Array.prototype: ok");
   } catch (error) {
-    failures.push(`polluted Array.prototype: ${(error as Error).message}`);
+    fail(`polluted Array.prototype: ${(error as Error).message}`);
   }
 }
 
 if (failures.length > 0) {
   console.error(`\n${failures.length} failure(s):`);
-  for (const failure of failures) console.error(`  - ${failure}`);
+  for (const failure of failures) console.error(`  - ${failure.replace(/\n/g, "\n    ")}`);
   process.exit(1);
 }
 console.log("\nAll test-cli-sandbox-search.ts tests passed.");

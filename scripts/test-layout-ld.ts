@@ -14,6 +14,7 @@ import { createRequire } from "node:module";
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { spawnSync } from "./test-cli/spawn";
 
 const require = createRequire(import.meta.url);
 const { procedureSections, textAddress, rankSections, shiftSection, scriptObjects, scriptPath, layoutSeeds } = require("./layout/ld.bfd");
@@ -214,7 +215,7 @@ console.log("layoutSeeds()...");
 // The wrapper end to end, on a program GNU as and ld build: its layouts keep
 // .text's start and the code before the moved procedure, move the rest, differ
 // from each other, and run. Linux on x86-64 with binutils only.
-const binutils = (tool: string) => Bun.spawnSync(["sh", "-c", `command -v ${tool}`]).exitCode === 0;
+const binutils = (tool: string) => spawnSync(["sh", "-c", `command -v ${tool}`]).exitCode === 0;
 if (process.platform === "linux" && process.arch === "x64" && binutils("as") && binutils("ld.bfd") && binutils("nm")) {
   console.log("ld.bfd relinks...");
   const dir = mkdtempSync(join(tmpdir(), "goccia-layout-test-"));
@@ -227,18 +228,18 @@ if (process.platform === "linux" && process.arch === "x64" && binutils("as") && 
       join(build, "t.s"),
       `${procedures.join("")}.section .text.n_start,"ax",@progbits\n.globl _start\n_start: call p0\n mov $60, %eax\n xor %edi, %edi\n syscall\n`,
     );
-    const as = Bun.spawnSync(["as", "--64", "-o", join(build, "t.o"), join(build, "t.s")]);
+    const as = spawnSync(["as", "--64", "-o", join(build, "t.o"), join(build, "t.s")]);
     assertEqual(as.exitCode, 0, `as assembles the test program: ${as.stderr.toString()}`);
     // FPC's link scripts add to ld's default script, as this one does.
     writeFileSync(join(build, "link.res"), `INPUT(\n"${join(build, "t.o")}"\n)\nSECTIONS\n{\n  .fpcdata : { KEEP (*(.fpc)) }\n}\nINSERT AFTER .data;\n`);
     const program = join(build, "prog");
-    const wrapper = Bun.spawnSync(["node", join(import.meta.dir, "layout", "ld.bfd"), "-o", program, "-T", join(build, "link.res"), "-e", "_start"], {
+    const wrapper = spawnSync(["node", join(import.meta.dir, "layout", "ld.bfd"), "-o", program, "-T", join(build, "link.res"), "-e", "_start"], {
       env: { ...process.env, GOCCIA_LAYOUT_SEEDS: "1 2 3", TMPDIR: build },
     });
     assertEqual(wrapper.exitCode, 0, `the wrapper links the program and its layouts: ${wrapper.stderr.toString()}`);
     const symbols = (file: string) =>
       new Map(
-        Bun.spawnSync(["nm", file])
+        spawnSync(["nm", file])
           .stdout.toString()
           .trim()
           .split("\n")
@@ -257,7 +258,7 @@ if (process.platform === "linux" && process.arch === "x64" && binutils("as") && 
       assert(moved.length > 0, `${layout}: some code moved`);
       const first = Number(moved[0].slice(1));
       assert([...base.keys()].every((name) => (Number(name.slice(1)) < first) === (laid.get(name) === base.get(name))), `${layout}: code before the moved procedure stays, and from it on moves`);
-      assertEqual(Bun.spawnSync([layout]).exitCode, 0, `${layout} runs`);
+      assertEqual(spawnSync([layout]).exitCode, 0, `${layout} runs`);
       moves.push(moved[0]);
     }
     assertEqual(new Set(moves).size, 3, "each seed moves code from another procedure");

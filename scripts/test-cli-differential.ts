@@ -58,6 +58,7 @@ import { basename, join } from "path";
 
 import { TESTRUNNER } from "./test-cli/binaries";
 import { clean, mkdtemp } from "./test-cli/tmpdir";
+import { describeRunsSince, runMark, spawnSync } from "./test-cli/spawn";
 
 const DIFFERENTIAL_DIR = join(import.meta.dir, "differential");
 const GOCCIA_BIN = process.env.GOCCIA_BIN ?? TESTRUNNER;
@@ -214,34 +215,37 @@ type Verdict = {
   /** `null` when the runtime's output does not distinguish file failure. */
   fileFailed: boolean | null;
 };
-type Run = { verdict: Verdict | null; error: string | null };
+/** `returned` is what the run returned (test-cli/spawn.ts), kept when it gave no verdict. */
+type Run = { verdict: Verdict | null; error: string | null; returned?: string };
 
 const scratch = mkdtemp("goccia-differential-");
 
 /** Runs one file under goccia and reads back its JSON result envelope. */
 function gocciaResults(path: string, extraFlags: string[] = []): Run {
   const outPath = join(scratch, `${basename(path)}.json`);
-  const proc = Bun.spawnSync([GOCCIA_BIN, path, `--output=${outPath}`, ...GFLAGS, ...extraFlags], {
+  const mark = runMark();
+  const proc = spawnSync([GOCCIA_BIN, path, `--output=${outPath}`, ...GFLAGS, ...extraFlags], {
     stdout: "pipe",
     stderr: "pipe",
     timeout: TIMEOUT_MS,
   });
-  if (proc.exitedDueToTimeout) return { verdict: null, error: "TIMEOUT" };
+  const noVerdict = (error: string): Run => ({ verdict: null, error, returned: describeRunsSince(mark) });
+  if (proc.exitedDueToTimeout) return noVerdict("TIMEOUT");
 
   let envelope: any;
   try {
     envelope = JSON.parse(readFileSync(outPath, "utf8"));
   } catch (e: any) {
     // Any unreadable envelope is the same finding.
-    return { verdict: null, error: `NO-JSON (${e.message})` };
+    return noVerdict(`NO-JSON (${e.message})`);
   } finally {
     rmSync(outPath, { force: true });
   }
 
   const file = envelope.files?.[0];
-  if (!file) return { verdict: null, error: "NO-JSON (envelope has no files[0])" };
+  if (!file) return noVerdict("NO-JSON (envelope has no files[0])");
   if (file.errorMessage) {
-    return { verdict: null, error: `LOAD-FAIL: ${file.errorMessage.split("\n")[0].slice(0, 100)}` };
+    return noVerdict(`LOAD-FAIL: ${file.errorMessage.split("\n")[0].slice(0, 100)}`);
   }
 
   const failedNames = new Set<string>();
@@ -270,12 +274,13 @@ function gocciaResults(path: string, extraFlags: string[] = []): Run {
 
 /** Runs one file under `bun test`; parses the human summary for verdicts. */
 function bunResults(path: string): Run {
-  const proc = Bun.spawnSync(["bun", "test", path], {
+  const mark = runMark();
+  const proc = spawnSync(["bun", "test", path], {
     stdout: "pipe",
     stderr: "pipe",
     timeout: TIMEOUT_MS,
   });
-  if (proc.exitedDueToTimeout) return { verdict: null, error: "TIMEOUT" };
+  if (proc.exitedDueToTimeout) return { verdict: null, error: "TIMEOUT", returned: describeRunsSince(mark) };
 
   const out = proc.stdout.toString() + proc.stderr.toString();
   const lines = out.split("\n");
@@ -292,7 +297,7 @@ function bunResults(path: string): Run {
   }
   if (passed === 0 && failed === 0) {
     const tail = lines.length > 0 ? lines[lines.length - 1].slice(0, 100) : "EMPTY";
-    return { verdict: null, error: `NO-TESTS: ${tail}` };
+    return { verdict: null, error: `NO-TESTS: ${tail}`, returned: describeRunsSince(mark) };
   }
   return {
     verdict: {
@@ -321,9 +326,10 @@ function vitestResults(paths: string[]): Map<string, Run> {
 
   const outPath = join(scratch, "vitest.json");
   const names = paths.map((p) => basename(p));
+  const mark = runMark();
   let proc;
   try {
-    proc = Bun.spawnSync(
+    proc = spawnSync(
       [NODE_BIN, VITEST_ENTRY, "run", "--reporter=json", `--outputFile=${outPath}`, ...names],
       {
         cwd: DIFFERENTIAL_DIR,
@@ -337,14 +343,19 @@ function vitestResults(paths: string[]): Map<string, Run> {
   } catch (e: any) {
     return fillVitest(results, names, `NO-VITEST (${e.message})`);
   }
-  if (proc.exitedDueToTimeout) return fillVitest(results, names, "TIMEOUT");
+  // One process ran every file, so what it returned is printed once, here.
+  const noReport = (error: string): Map<string, Run> => {
+    console.log(`vitest gave no report: ${error}${describeRunsSince(mark)}`);
+    return fillVitest(results, names, error);
+  };
+  if (proc.exitedDueToTimeout) return noReport("TIMEOUT");
 
   let report: any;
   try {
     report = JSON.parse(readFileSync(outPath, "utf8"));
   } catch (e: any) {
     const tail = proc.stderr.toString().trim().split("\n").slice(-1)[0] ?? "";
-    return fillVitest(results, names, `NO-JSON (${e.message}) ${tail.slice(0, 100)}`);
+    return noReport(`NO-JSON (${e.message}) ${tail.slice(0, 100)}`);
   } finally {
     rmSync(outPath, { force: true });
   }
@@ -553,6 +564,9 @@ for (const path of files) {
   console.log(
     `${name.padEnd(28)} [${classification.kind}] goccia=${fmt(goccia)}  vitest=${fmt(vt)}  bun=${fmt(bn)}${marker}${advisoryMarker}`,
   );
+  if (disagree.length > 0 || advisory.length > 0)
+    for (const [label, run] of [["goccia", goccia], ["bun", bn]] as [string, Run][])
+      if (run.returned) console.log(`  ${label}:${run.returned.replace(/\n/g, "\n  ")}`);
   if (disagree.length > 0) findings.push(name);
   else if (advisory.length > 0) advisories.push(name);
 }
