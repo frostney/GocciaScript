@@ -348,6 +348,10 @@ type
     FDeferredImportMetaColumn: Integer;
     FDeferredWithLine: Integer;
     FDeferredWithColumn: Integer;
+    // Where the non-strict reading of a detected source first met a lexical binding named `let` through an escape
+    // (RejectLetAsLexicalBinding); line 0 while it has met none.
+    FDeferredLetNameLine: Integer;
+    FDeferredLetNameColumn: Integer;
     FLabelStatementsEnabled: Boolean;
     FForInLoopsEnabled: Boolean;
     FWarningUnsupportedFeatures: Boolean;
@@ -529,6 +533,7 @@ type
     procedure ValidateIdentifierReference(const AToken: TGocciaToken);
     procedure RejectEvalOrArgumentsBinding(const AName: string;
       const ALine, AColumn: Integer);
+    procedure RaiseLetAsLexicalBinding(const ALine, AColumn: Integer);
     procedure RejectLetAsLexicalBinding(const AName: string;
       const ALine, AColumn: Integer);
     procedure CheckPatternBindingNames(
@@ -3362,21 +3367,38 @@ begin
       ALine, AColumn, FFileName, FSourceLines);
 end;
 
+procedure TGocciaParser.RaiseLetAsLexicalBinding(const ALine,
+  AColumn: Integer);
+begin
+  raise TGocciaSyntaxError.Create('let is disallowed as a lexically bound name',
+    ALine, AColumn, FFileName, FSourceLines);
+end;
+
 // ES2026 §14.3.1.1 and §14.7.5.1 Static Semantics: Early Errors
 // A let or const declaration, as a statement or in a for head, may not bind the name "let". The ES2027 draft says
-// the same of a using and an await using declaration (§14.3.1.1), and TC39 Pattern Matching §30.1.1 of a let or
-// const binding in a match pattern. The name is the binding's StringValue (ES2026 §13.1.2), in which an escape
-// is resolved, so writing the name with one is no way around the rule. Only non-strict code needs it here: written
-// plainly, `let` is a token that no lexical binding takes, and in strict mode code the name is a reserved word,
-// reported as one.
+// the same of a using and an await using declaration (§14.3.1.1, §14.7.5.1), and TC39 Pattern Matching §30.1.1 of
+// a let or const binding in a match pattern. The name is the binding's StringValue (ES2026 §13.1.2), in which an
+// escape is resolved, so writing the name with one is no way around the rule. Only non-strict code needs it here:
+// written plainly, `let` is a token that no lexical binding takes, and in strict mode code the name is a reserved
+// word, reported as one.
+// A source whose goal is detected is read as a non-strict Script first and, once it is found to be a Module, again
+// as strict code, which reports the name as that reserved word (TGocciaSourcePipeline.Parse). So during detection
+// the error is held: SettleDetectedModuleGoal raises it for a Script, and ParseProgram when the parse stops on
+// another error before the goal is known.
 procedure TGocciaParser.RejectLetAsLexicalBinding(const AName: string;
   const ALine, AColumn: Integer);
 begin
-  if FEarlyErrorsChecked or not EffectiveNonStrictModeEnabled then
+  if FEarlyErrorsChecked or not EffectiveNonStrictModeEnabled or
+     (AName <> KEYWORD_LET) then
     Exit;
-  if AName = KEYWORD_LET then
-    raise TGocciaSyntaxError.Create('let is disallowed as a lexically bound name',
-      ALine, AColumn, FFileName, FSourceLines);
+  if not FDetectModuleGoal then
+    RaiseLetAsLexicalBinding(ALine, AColumn)
+  // Only the first error a Script would report is held: an import.meta held already comes before this name.
+  else if (FDeferredLetNameLine = 0) and (FDeferredImportMetaLine = 0) then
+  begin
+    FDeferredLetNameLine := ALine;
+    FDeferredLetNameColumn := AColumn;
+  end;
 end;
 
 // Runs ACheck on each name APattern binds, however deep in it; a name in a default value is no binding.
@@ -12560,8 +12582,12 @@ begin
         FFileName, FSourceLines);
     if FDeferredWithLine > 0 then
       RaiseModuleWithStatementError(FDeferredWithLine, FDeferredWithColumn);
+    // A held `let` name is the strict reading's to report, as the reserved word.
     Exit;
   end;
+  // A Script reports the first error it held; a `let` name is held only while no import.meta is.
+  if FDeferredLetNameLine > 0 then
+    RaiseLetAsLexicalBinding(FDeferredLetNameLine, FDeferredLetNameColumn);
   if FDeferredImportMetaLine > 0 then
     RaiseImportMetaOutsideModuleError(FDeferredImportMetaLine,
       FDeferredImportMetaColumn);
@@ -12668,6 +12694,8 @@ begin
   FDeferredImportMetaColumn := 0;
   FDeferredWithLine := 0;
   FDeferredWithColumn := 0;
+  FDeferredLetNameLine := 0;
+  FDeferredLetNameColumn := 0;
   InDirectivePrologue := True;
   PrologueHasForbiddenEscape := False;
   Statements := TObjectList<TGocciaStatement>.Create(False);
@@ -12758,8 +12786,23 @@ begin
       Result.DirectEvalUsage := FDirectEvalUsage;
     except
       { The statements belong to the arena; only the list is this method's. }
-      Statements.Free;
-      raise;
+      on TGocciaSyntaxError do
+      begin
+        Statements.Free;
+        // A `let` name held before this error came first, so that is the error to report, unless the source
+        // already reads as a Module (as SettleDetectedModuleGoal judges it): there the name is the strict
+        // reading's to report, and this reading's error stands as it did before the name was checked.
+        if (FDeferredLetNameLine > 0) and not (FModuleSyntaxDetected or
+           FAmbiguousTopLevelAwait or FTopLevelAwaitStatement) then
+          RaiseLetAsLexicalBinding(FDeferredLetNameLine,
+            FDeferredLetNameColumn);
+        raise;
+      end;
+      else
+      begin
+        Statements.Free;
+        raise;
+      end;
     end;
   finally
     LeaveDirectEvalScope(OuterDirectEvalUsage);
