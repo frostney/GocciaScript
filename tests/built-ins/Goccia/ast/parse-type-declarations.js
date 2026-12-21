@@ -311,6 +311,11 @@ describe("ast.parse type-level declarations", () => {
     expect(withoutBody("interface Shape extends Base")).toThrow('Expected "," or "{" after extended interface (2:1)');
   });
 
+  test("a default-exported interface with no body is the same SyntaxError", () => {
+    expect(withoutBody("export default interface Shape")).toThrow(SyntaxError);
+    expect(withoutBody("export default interface Shape")).toThrow('Expected "{" before interface body (2:1)');
+  });
+
   test("a type-level node has no children and withholds its names", () => {
     const [alias] = parse("type Point = { x: number, y: number };\n").root.children;
 

@@ -5,6 +5,7 @@
 **Related:** [#3072](https://github.com/frostney/GocciaScript/issues/3072),
 [#3089](https://github.com/frostney/GocciaScript/issues/3089),
 [ADR 0161](0161-goccia-ast-reports-type-level-declarations-by-kind.md),
+[ADR 0291](0291-an-interface-declaration-is-read-part-by-part.md),
 [Type annotations](../type-annotations.md), [goccia:ast](../built-ins-ast.md)
 
 ## Context
@@ -32,8 +33,11 @@ an identifier under ASI, because non-strict code may use the word as a name. Aft
 not exist: only a module has a default export, a module is strict mode code (ES2026 §11.2.2), and there the word is
 reserved. TypeScript reads a declaration there too.
 
-**The declaration has to go on after its name.** A `<`, `extends` or the body's `{` must follow the name, an
-identifier as well. With no name, or with a name and nothing of a declaration after it, the statement is the
+**From its name on, it is read as after `export interface`.** An identifier is the name whatever follows it, and
+`as`, `from`, `let` or `static` only before a `<`, `extends` or the body's `{`. The routine the two forms share then
+refuses a head that does not reach its body at the token where it stops (ADR 0291): `export default interface D;` is
+`Expected "{" before interface body` at its `;`, as `export interface D;` is. TypeScript's parser reads an interface
+after `export default interface` whatever follows, and reports the same heads. With no name the statement is the
 `SyntaxError` it was, at `interface`, and nothing after it is erased.
 
 **`goccia:ast` reports it as `ExportInterfaceDeclaration`**, with `typeOnly: true`, the whole text from `export`
@@ -54,8 +58,7 @@ node's text says which one it is.
 - ADR 0161's sentence that `export default interface` is a syntax error with no kind no longer holds. Its other
   statements about interfaces do.
 - A `.js` or `.mjs` file takes the form wherever it takes `export interface`.
-- What an interface must hold after its head, its body above all, is asked by the routine the two forms share, so
-  the default form gets every check `export interface` gets and no others
-  ([#3089](https://github.com/frostney/GocciaScript/issues/3089) is the check for a missing body).
+- What an interface must hold after its name, its body above all, is asked by the routine the two forms share, so
+  the default form gets every check `export interface` gets and no others (ADR 0291).
 - `interface D {}` followed by `export default D;` still fails at run time with `D is not defined`. TypeScript
   erases that statement; an export of a name that is only a type is a different question from this declaration.

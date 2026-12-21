@@ -3203,13 +3203,14 @@ console.log("interface or type before a line break under ASI...");
 console.log("export default interface...");
 {
   // After `export default`, `interface` begins a declaration when a name
-  // follows it, on its line or a later one, with and without ASI, and the
-  // declaration goes on after the name: with type parameters, `extends` or
-  // its body, as in TypeScript. It is erased as `export interface` is and
-  // gives the module no default export. Anything else after
-  // `export default interface` is refused at `interface`, a reserved word in
-  // a module (ES2026 §12.7.2), so nothing after it is erased: not the
-  // statements up to the next brace, and not the block they end at.
+  // follows it, on its line or a later one, with and without ASI, as in
+  // TypeScript. It is read as `export interface` is, so a head that does not
+  // reach its body is refused at the token where it stops (#3089), and it is
+  // erased as `export interface` is and gives the module no default export.
+  // With no name after `export default interface` the line is refused at
+  // `interface`, a reserved word in a module (ES2026 §12.7.2), so nothing
+  // after it is erased: not the statements up to the next brace, and not the
+  // block they end at.
   // More declarations that run, and what an importing module sees, are in
   // export-default-interface.ts under tests/language/types-as-comments and
   // under tests/language/asi.
@@ -3221,6 +3222,8 @@ console.log("export default interface...");
   const block = `{ console.log("in block"); }\n${after}`;
 
   // Each is refused at its `interface`, in column 16 of the line given.
+  // `as`, `from`, `let` and `static` name the interface only where `<`,
+  // `extends` or the body follows them, as after `export interface`.
   const noDeclaration = [
     // No name where one belongs.
     { desc: "no name before a body", source: `export default interface {}\n${after}`, line: 1 },
@@ -3238,38 +3241,84 @@ console.log("export default interface...");
     { desc: "a reserved word where the name belongs", source: `export default interface class {}\n${after}`, line: 1 },
     { desc: "enum where the name belongs", source: `export default interface enum {}\n${after}`, line: 1 },
     { desc: "a string where the name belongs", source: `export default interface "D" {}\n${after}`, line: 1 },
-    // A name the declaration does not go on after. Read as a name alone, it
-    // would take the statements after it up to the next block for its head.
-    { desc: "a name before a semicolon", source: `export default interface D;\n${block}`, line: 1 },
-    { desc: "a name before a statement on the next line", source: `export default interface D\n${after}{ }\n`, line: 1 },
-    {
-      desc: "a statement on the next line where the name belongs",
-      source: `export default interface\n${after}{ }\n`,
-      line: 1,
-    },
-    { desc: "a name as the last token of the file", source: "export default interface D", line: 1 },
-    { desc: "a name before an equals sign", source: `export default interface D = {};\n${after}`, line: 1 },
-    { desc: "a name before a parameter list", source: `export default interface D() {}\n${after}`, line: 1 },
-    {
-      desc: "a name before implements",
-      source: `interface A {}\nexport default interface D implements A {}\n${after}`,
-      line: 2,
-    },
     { desc: "the name as before a type", source: `export default interface as number;\n${after}`, line: 1 },
-    // Type parameters the declaration does not go on after, and a `<` that
-    // opens none.
-    { desc: "type parameters before a semicolon", source: `export default interface D<T>;\n${block}`, line: 1 },
-    {
-      desc: "type parameters before a parameter list",
-      source: `export default interface D<T>(a: T) {}\n${after}`,
-      line: 1,
-    },
-    { desc: "a less-than sign that opens no list", source: `export default interface D < 1;\n${block}`, line: 1 },
-    { desc: "a list that starts with a number", source: `export default interface D<1> {}\n${after}`, line: 1 },
-    { desc: "type parameters that do not close", source: `export default interface D<T {}\n${after}`, line: 1 },
     // Written with an escape, `interface` is not the keyword.
     { desc: "interface written with an escape", source: `export default \\u0069nterface D {}\n${after}`, line: 1 },
   ] as const;
+
+  // A head that does not reach its body, refused where and as the same head
+  // after `export interface` is, one row for each place the head can stop
+  // (the #3089 section below has the rest). A name on the next line, which
+  // `export interface` takes only without ASI, and a block after the head
+  // are not taken into it. The head reads no line break, so a row runs under
+  // ASI too only where a line break comes before the token it is refused at.
+  const noBody = 'Expected "{" before interface body';
+  const asAfterExportInterface = [
+    { desc: "a semicolon after the name", source: `export default interface D;\n${block}`, message: noBody, line: 1, column: 27 },
+    { desc: "a statement after the name", source: `export default interface D\n${after}`, message: noBody, line: 2, column: 1 },
+    { desc: "the name as the last token of the source", source: "export default interface D", message: noBody, line: 1, column: 27 },
+    {
+      desc: "a statement on the line after interface",
+      source: `export default interface\n${after}`,
+      message: noBody,
+      line: 2,
+      column: 8,
+    },
+    { desc: "a semicolon after the type parameters", source: `export default interface D<T>;\n${block}`, message: noBody, line: 1, column: 30 },
+    {
+      desc: "a statement after an entry",
+      source: `export default interface D extends A\n${after}${block}`,
+      message: 'Expected "," or "{" after extended interface',
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "the body after extends",
+      source: `export default interface D extends {}\n${after}`,
+      message: 'Expected interface name after "extends"',
+      line: 1,
+      column: 36,
+    },
+    {
+      desc: "the body after a comma",
+      source: `export default interface D extends A, {}\n${after}`,
+      message: 'Expected interface name after ","',
+      line: 1,
+      column: 39,
+    },
+    {
+      desc: "a private name after a dot",
+      source: `export default interface D extends A.#b {}\n${after}`,
+      message: 'Expected interface name after "."',
+      line: 1,
+      column: 38,
+    },
+    {
+      desc: "debugger as an entry",
+      source: `export default interface D extends debugger {}\n${after}`,
+      message: 'Unexpected reserved word "debugger"',
+      line: 1,
+      column: 36,
+    },
+    {
+      desc: "a reserved word written with an escape as an entry",
+      source: `export default interface D extends \\u0063lass {}\n${after}`,
+      message: "Keyword must not contain escaped characters",
+      line: 1,
+      column: 36,
+    },
+    {
+      desc: "a less-than sign that opens no list",
+      source: `export default interface D < 1;\n${block}`,
+      message: 'Unclosed "<" in type syntax',
+      line: 1,
+      column: 28,
+    },
+  ];
+  for (const { desc, source, message, line, column } of asAfterExportInterface) {
+    refused(`export default interface: ${desc}`, source, [], { message, line, column });
+    if (line > 1) refused(`export default interface: ${desc}`, source, ["--compat-asi"], { message, line, column });
+  }
 
   // What is refused elsewhere: a modifier or a decorator before `interface`,
   // which only a class takes after `export default`; the declaration inside a

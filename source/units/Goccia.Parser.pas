@@ -20252,9 +20252,8 @@ end;
 // word is never an expression to export: a module is strict mode code (ES2026
 // §11.2.2), in which it is a reserved word (§12.7.2), and no other code has a
 // default export. So a name on a later line makes it a declaration under ASI
-// too, as it does for TypeScript. And one of AAfterWordNameTokens has to
-// follow every name there, an identifier too, so an `interface` that starts
-// no declaration is still refused.
+// too, as it does for TypeScript. What follows the name is asked as after
+// `export interface`, so SkipInterfaceDeclaration refuses the same heads.
 function TGocciaParser.IsTypeDeclaration(const ANextTokens, ALaterLineTokens,
   AAfterWordNameTokens: TTypeTokenSet;
   const AAfterExportDefault: Boolean): Boolean;
@@ -20269,9 +20268,6 @@ var
   // after `type as` is the type a variable is asserted to have. The list is
   // read as TryParseGenericArrowFunction reads one, and on a no the lexer is
   // put back as it does, so the line is then read as it is without this look.
-  // An identifier is asked only after `export default`, and its list may be
-  // empty: TypeScript takes `interface I<> {}`, and so does the skip where an
-  // identifier is not asked.
   function TypeParametersThenDeclaration: Boolean;
   var
     ListStart: Integer;
@@ -20285,9 +20281,7 @@ var
       try
         if (CollectGenericParameters(False) <> '') and
            ((FTokens[ListStart + 1].TokenType in [gttConst, gttIn]) or
-            IsIdentifierBindingToken(FTokens[ListStart + 1].TokenType) or
-            ((NextTokenType = gttIdentifier) and
-             (FTokens[ListStart + 1].TokenType = gttGreater))) and
+            IsIdentifierBindingToken(FTokens[ListStart + 1].TokenType)) and
            (PeekWithLexicalGoal(glgInputElementDiv).TokenType in
              AAfterWordNameTokens) then
         begin
@@ -20321,7 +20315,7 @@ begin
     else
       Result := (AAfterExportDefault or not FAutomaticSemicolonInsertion) and
         (NextTokenType in ALaterLineTokens);
-    if Result and (AAfterExportDefault or (NextTokenType <> gttIdentifier)) and
+    if Result and (NextTokenType <> gttIdentifier) and
        (NextTokenType in DECLARED_NAME_TOKENS) and
        (AAfterWordNameTokens <> []) then
     begin

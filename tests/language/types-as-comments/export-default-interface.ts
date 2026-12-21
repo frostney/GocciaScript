@@ -109,6 +109,22 @@ export default interface EmptyTypeParameters<> {}
 
 const afterEmptyTypeParameters = 16;
 
+// The head is read as after `export interface` (#3089): an entry of the
+// `extends` list is a name or a qualified name, whose parts after a `.` may be
+// reserved words, with or without type arguments, and a word reserved only in
+// strict code is a name there. What a type argument list holds is not checked.
+export default interface QualifiedNames<T> extends Base, shapes.Shape<T[]>, shapes.class {}
+
+const afterQualifiedNames = 17;
+
+export default interface StrictModeWordEntry extends let {}
+
+const afterStrictModeWordEntry = 18;
+
+export default interface EmptyTypeArguments extends Base<> {}
+
+const afterEmptyTypeArguments = 19;
+
 // The code after each of these forms counts when it runs, and the counter is
 // read before the form and after that code, so each test sees only what
 // followed its own form.
@@ -202,6 +218,18 @@ describe("export default interface", () => {
 
   test("an empty type parameter list", () => {
     expect(afterEmptyTypeParameters).toBe(16);
+  });
+
+  test("an extends list of qualified names with type arguments and a reserved word after a dot", () => {
+    expect(afterQualifiedNames).toBe(17);
+  });
+
+  test("a word reserved only in strict code as an entry of the extends list", () => {
+    expect(afterStrictModeWordEntry).toBe(18);
+  });
+
+  test("an empty type argument list in the extends list, which is not checked (#2828)", () => {
+    expect(afterEmptyTypeArguments).toBe(19);
   });
 
   test("a statement on the line of the closing brace runs", () => {
