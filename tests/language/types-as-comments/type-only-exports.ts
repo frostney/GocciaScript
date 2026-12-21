@@ -101,10 +101,12 @@ export type { Missing };
 
 const afterNameWithNoDeclaration = 20;
 
-// TypeScript's checker, not its parser, reports the next four: an inner
-// `type` modifier, attributes other than `resolution-mode`, a name exported
-// twice and a string as a local name. The names of a type-only export are no
-// bindings and it loads no module, so none of them is an error here.
+// TypeScript's checker, not its parser, reports the next seven: an inner
+// `type` modifier, attributes other than `resolution-mode` (a `type`
+// attribute, a key the loader does not read, a key written twice and no key
+// at all), a name exported twice and a string as a local name. The names of a
+// type-only export are no bindings and it loads no module, so none of them is
+// an error here.
 export type { type Shape as Inner };
 
 const afterInnerTypeModifier = 21;
@@ -120,6 +122,18 @@ const afterRepeatedName = 23;
 export type { "a local string name" as Local };
 
 const afterLocalStringName = 24;
+
+export type * from "./helpers/nonexistent-shapes.js" with { mode: "import" };
+
+const afterAttributeTheLoaderDoesNotRead = 26;
+
+export type { Hexagon } from "./helpers/nonexistent-shapes.json" with { type: "json", type: "json" };
+
+const afterRepeatedAttribute = 27;
+
+export type * from "./helpers/nonexistent-shapes.js" with {};
+
+const afterEmptyAttributes = 28;
 
 // These two modules exist: the first counts its evaluations and the second
 // throws when it is evaluated.
@@ -225,6 +239,18 @@ describe("type-only exports", () => {
 
   test("a string may be a local name without a module to come from", () => {
     expect(afterLocalStringName).toBe(24);
+  });
+
+  test("an attribute the loader does not read is read and not acted on", () => {
+    expect(afterAttributeTheLoaderDoesNotRead).toBe(26);
+  });
+
+  test("an attribute written twice is not a duplicate attribute", () => {
+    expect(afterRepeatedAttribute).toBe(27);
+  });
+
+  test("the braces of the attributes may be empty", () => {
+    expect(afterEmptyAttributes).toBe(28);
   });
 
   test("the names of a specifier list are not bound", () => {

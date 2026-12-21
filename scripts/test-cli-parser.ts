@@ -4296,6 +4296,24 @@ console.log("A type-only export is read as an export form...");
       line: 1,
       column: 36,
     },
+    // `type` written with an escape is not the keyword, before a list or a
+    // wildcard as before an alias's name: `export` then has nothing to export.
+    {
+      desc: "type written with an escape before a specifier list",
+      source: `type A = 1;\nexport t\\u0079pe { A };\n${after}`,
+      message: 'Expected "{", "const", "let", or "var" after "export"',
+      line: 2,
+      column: 8,
+      valueForm: false,
+    },
+    {
+      desc: "type written with an escape before a wildcard",
+      source: `export t\\u0079pe * from "./x.js";\n${after}`,
+      message: 'Expected "{", "const", "let", or "var" after "export"',
+      line: 1,
+      column: 8,
+      valueForm: false,
+    },
   ];
 
   // Refused without ASI only: the statement has no `;` and the next token is
