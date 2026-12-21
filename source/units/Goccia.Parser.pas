@@ -3364,8 +3364,8 @@ end;
 
 // ES2026 §14.3.1.1 and §14.7.5.1 Static Semantics: Early Errors
 // A let or const declaration, as a statement or in a for head, may not bind the name "let". The ES2027 draft says
-// the same of a using and an await using declaration (§14.3.1.1), and the pattern matching draft of a let or const
-// binding in a match pattern (§30.1.1). The name is the binding's StringValue (ES2026 §13.1.2), in which an escape
+// the same of a using and an await using declaration (§14.3.1.1), and TC39 Pattern Matching §30.1.1 of a let or
+// const binding in a match pattern. The name is the binding's StringValue (ES2026 §13.1.2), in which an escape
 // is resolved, so writing the name with one is no way around the rule. Only non-strict code needs it here: written
 // plainly, `let` is a token that no lexical binding takes, and in strict mode code the name is a reserved word,
 // reported as one.
@@ -3542,7 +3542,7 @@ begin
   Result := ConsumeIdentifierBinding(AMessage, ASuggestion);
 end;
 
-// The name of a let, const, using or await using binding.
+// The name of a let, const, using or await using binding, or of a let, const or as binding in a match pattern.
 function TGocciaParser.ConsumeLexicalBindingName(const AMessage,
   ASuggestion: string): TGocciaToken;
 begin

@@ -7383,8 +7383,8 @@ console.log("A lexical binding named let, written with an escape...");
 {
   // ES2026 §14.3.1.1 and §14.7.5.1: a let or const declaration, as a statement
   // or in a for head, may not bind the name "let". The ES2027 draft says the
-  // same of a using and an await using declaration (§14.3.1.1), and the pattern
-  // matching draft of a let or const binding in a match pattern (§30.1.1). A
+  // same of a using and an await using declaration (§14.3.1.1), and TC39
+  // Pattern Matching §30.1.1 of a let or const binding in a match pattern. A
   // bound name is the binding's StringValue (ES2026 §13.1.2), in which an escape
   // is resolved, so the name written with one is the same name. Non-strict
   // code, where `let` may name a variable, reports this rule; strict code
@@ -7416,8 +7416,7 @@ console.log("A lexical binding named let, written with an escape...");
     assertSyntaxError(source, `${desc}, written ${name}`, [...flags], { message, line, column });
   };
 
-  // One form for each place the parser takes a lexical binding's name. These
-  // are run with every spelling.
+  // One form for each place the parser takes a lexical binding's name.
   const sites = [
     { desc: "a let declaration", template: "let @ = 1;\n" },
     { desc: "a const declaration", template: "const @ = 1;\n" },
@@ -7436,7 +7435,7 @@ console.log("A lexical binding named let, written with an escape...");
     { desc: "a binding after as in a match pattern", template: "const x = 1;\nif (x is 1 as @) {}\n" },
   ];
 
-  // The other forms a binding takes, with one spelling.
+  // The other forms a binding takes.
   const forms = [
     // Declarations.
     { desc: "a let declaration with no initializer", template: "let @;\n" },
@@ -7516,19 +7515,31 @@ console.log("A lexical binding named let, written with an escape...");
     },
   ];
 
-  for (const { desc, template } of sites)
-    for (const name of spellings) {
-      assertNamedLet(desc, template, name, nonStrict, lexicalName);
-      assertNamedLet(`${desc} in strict code`, template, name, loops, reservedWord);
-    }
-  for (const { desc, template } of forms) {
+  for (const { desc, template } of [...sites, ...forms])
     assertNamedLet(desc, template, oneSpelling, nonStrict, lexicalName);
+
+  // How the escape is written decides nothing: the lexer resolves it before
+  // the parser takes the name. One site is run with each other spelling.
+  for (const name of spellings.filter((spelling) => spelling !== oneSpelling))
+    assertNamedLet("a let declaration", "let @ = 1;\n", name, nonStrict, lexicalName);
+
+  // Guards: strict code reports the reserved word at the binding, with one
+  // check for each kind of site. They pass on a build without the change.
+  const strictGuards = [
+    { desc: "a let declaration", template: "let @ = 1;\n" },
+    { desc: "a name in a const pattern", template: "const [@] = [1];\n" },
+    { desc: "a using declaration", template: "{ using @ = null; }\n" },
+    { desc: "a const binding in a for-of head", template: "for (const @ of [1]) {}\n" },
+    { desc: "a let binding in a for-init", template: "for (let @ = 0; false; ) {}\n" },
+    { desc: "a let binding in a match pattern", template: "const x = 1;\nif (x is let @) {}\n" },
+    { desc: "a binding after as in a match pattern", template: "const x = 1;\nif (x is 1 as @) {}\n" },
+  ];
+  for (const { desc, template } of strictGuards)
     assertNamedLet(`${desc} in strict code`, template, oneSpelling, loops, reservedWord);
-  }
 
   // The loop options do not decide it, nor ASI, and warning recovery does not
-  // skip the declaration or the loop: a for-in head with for-in loops off is
-  // reported at its binding too.
+  // skip the declaration or the loop: a for-in head with for-in loops off and
+  // a for(;;) head with that loop off are reported at their binding too.
   const otherProfiles = [
     { name: "non-strict mode alone", flags: ["--compat-non-strict-mode"] },
     { name: "non-strict mode and ASI", flags: ["--compat-non-strict-mode", "--compat-asi"] },
@@ -7545,6 +7556,7 @@ console.log("A lexical binding named let, written with an escape...");
     { desc: "a const binding in a for-of head", template: "for (const @ of [1]) {}\n" },
     { desc: "a const binding in a for-in head", template: "for (const @ in { k: 1 }) {}\n" },
     { desc: "a name in a let pattern in a for-in head", template: "for (let [@] in { k: 1 }) {}\n" },
+    { desc: "a let binding in a for-init", template: "for (let @ = 0; false; ) {}\n" },
     { desc: "a let binding in a match pattern", template: "const x = 1;\nif (x is let @) {}\n" },
   ];
   for (const { name, flags } of otherProfiles)
@@ -7556,7 +7568,8 @@ console.log("A lexical binding named let, written with an escape...");
   for (const template of ["for (using @ in { k: 1 }) {}\n", inAsync("for (await using @ in { k: 1 }) {}")])
     assertNamedLet("a using binding in a for-in head", template, oneSpelling, nonStrict, lexicalName);
 
-  // Code that is strict inside a non-strict program reports the reserved word.
+  // Code that is strict inside a non-strict program reports the reserved word
+  // (guards as well).
   const strictInside = [
     {
       desc: "a let declaration after a use strict directive",

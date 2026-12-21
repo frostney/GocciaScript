@@ -1,6 +1,7 @@
 {
   "extends": "../goccia.json",
   "compat-var": true,
+  "compat-label": true,
   "compat-for-in-loop": true,
   "compat-traditional-for-loop": true
 }

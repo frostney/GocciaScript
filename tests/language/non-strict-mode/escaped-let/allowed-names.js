@@ -1,6 +1,6 @@
 /*---
 description: In non-strict code let written with an escape names all that the word may name but a lexical binding
-features: [compat-non-strict-mode, compat-function, compat-var, compat-for-in-loop, compat-traditional-for-loop]
+features: [compat-non-strict-mode, compat-function, compat-var, compat-label, compat-for-in-loop, compat-traditional-for-loop]
 ---*/
 
 test("names a var, with the escape in any letter", () => {
@@ -74,6 +74,15 @@ test("names a catch parameter", () => {
   let caught;
   try { throw 7; } catch (l\u0065t) { caught = let; }
   expect(caught).toBe(7);
+});
+
+test("names a label", () => {
+  let sum = 0;
+  l\u0065t: for (const x of [1, 2]) {
+    sum += x;
+    break l\u0065t;
+  }
+  expect(sum).toBe(1);
 });
 
 test("names a property, a method and a class member", () => {
