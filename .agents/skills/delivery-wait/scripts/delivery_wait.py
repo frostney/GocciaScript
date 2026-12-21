@@ -36,6 +36,7 @@ from kgr_github import (  # noqa: E402
     emit,
     held_result,
     load_state,
+    not_found,
     parse_deadline,
     parse_time,
     positive_interval,
@@ -59,12 +60,20 @@ PR_QUERY = """
 query($owner:String!,$name:String!,$number:Int!){
   repository(owner:$owner,name:$name){
     pullRequest(number:$number){
-      headRefOid state mergeable mergeStateStatus merged mergedAt mergeCommit{oid}
+      headRefOid state mergeable mergeStateStatus merged mergedAt mergeCommit{oid}%s
       commits(last:1){nodes{commit{%s}}}
     }
   }
 }
-""" % ROLLUP
+"""
+# What pr-merged also reads of an open pull request's base: GitHub's test
+# merge of the pull request and the base branch's tip with its latest commits.
+LANDED_FIELDS = """
+      baseRefName
+      potentialMergeCommit{oid tree{oid} parents(first:2){nodes{oid}}}
+      baseRef{target{... on Commit{oid tree{oid} history(first:50){nodes{oid messageHeadline}}}}}"""
+PR_MERGE_QUERY = PR_QUERY % (LANDED_FIELDS, ROLLUP)
+PR_QUERY = PR_QUERY % ("", ROLLUP)
 
 
 COMMIT_QUERY = """
@@ -167,12 +176,14 @@ def rest_merge_state(pull: dict[str, Any]) -> tuple[str | None, str | None]:
 
 def pr_snapshot(
     gh: Gh, repo: str, number: int, rest_page_size: int = 100, expected: ExpectedHead | None = None,
-    listing: dict[str, Any] | None = None, names: frozenset[str] | set[str] = frozenset(),
+    listing: dict[str, Any] | None = None, names: frozenset[str] | set[str] = frozenset(), landing: bool = False,
 ) -> dict[str, Any]:
     """The pull request's head, state, mergeability and checks.
 
     With EXPECTED, the head is recorded as soon as GitHub reports it, and the
-    checks of any other head are neither read nor judged.
+    checks of any other head are neither read nor judged. With LANDING, as for
+    pr-merged, the same request also tells whether an open pull request's
+    change is already on its base (`landed`).
     """
     def other_head(head: Any, state: Any, merged: bool, merged_at: Any, merge_commit: Any) -> dict[str, Any] | None:
         if expected is None:
@@ -184,7 +195,7 @@ def pr_snapshot(
 
     owner, name = repo_parts(repo)
     try:
-        data = gh.graphql(PR_QUERY, {"owner": owner, "name": name, "number": number})
+        data = gh.graphql(PR_MERGE_QUERY if landing else PR_QUERY, {"owner": owner, "name": name, "number": number})
         pull = data.get("repository", {}).get("pullRequest")
         if not isinstance(pull, dict):
             raise WaitError(f"pull request {repo}#{number} was not found")
@@ -204,6 +215,10 @@ def pr_snapshot(
             snapshot["mergeable"] = pull["mergeable"]
         if pull.get("mergeStateStatus") is not None:
             snapshot["mergeStateStatus"] = pull["mergeStateStatus"]
+        if landing and snapshot["state"] == "OPEN" and not snapshot["merged"]:
+            landed = landed_change(pull, number)
+            if landed:
+                snapshot["landed"] = landed
         return snapshot
     except RateLimited:
         gh.metrics.rate_limit_fallbacks += 1
@@ -228,6 +243,34 @@ def pr_snapshot(
         if merge_state is not None:
             snapshot["mergeStateStatus"] = merge_state
         return snapshot
+
+
+def landed_change(pull: dict[str, Any], number: int) -> dict[str, Any] | None:
+    """Where open pull request NUMBER's change already is on its base, read from PULL's LANDED_FIELDS, though GitHub has not recorded a merge.
+
+    A squash merge can answer an error, such as "Base branch was modified",
+    and still put its commit on the base branch while the pull request stays
+    open (seen on 7 Dec 2026). The change is on the base when GitHub's test
+    merge of the pull request's current head into the base's current tip
+    changes nothing: the merge has the tip's tree. The commit is the latest of the base's last
+    50 whose subject ends with the pull request's `(#N)`, when one does.
+    GraphQL alone answers this; while its budget is spent, it is not asked.
+    """
+    merge = pull.get("potentialMergeCommit") or {}
+    tip = ((pull.get("baseRef") or {}).get("target")) or {}
+    parents = [parent.get("oid") for parent in (merge.get("parents") or {}).get("nodes") or []]
+    tree = (tip.get("tree") or {}).get("oid")
+    # A test merge GitHub computed before the base or the head last moved says nothing.
+    if (not tip.get("oid") or parents != [tip["oid"], pull.get("headRefOid")] or not tree
+            or (merge.get("tree") or {}).get("oid") != tree):
+        return None
+    named = next(
+        (commit for commit in (tip.get("history") or {}).get("nodes") or []
+         if str(commit.get("messageHeadline") or "").rstrip().endswith(f"(#{number})")),
+        None,
+    )
+    return {"base": pull.get("baseRefName"), "tip": tip["oid"], "commit": (named or {}).get("oid"),
+            "headline": (named or {}).get("messageHeadline")}
 
 
 def rollup_checks(gh: Gh, repo: str, oid: Any, rollup: Any) -> list[dict[str, Any]]:
@@ -350,6 +393,24 @@ def actions_suites(gh: Gh, repo: str, sha: str, rest_page_size: int) -> dict[int
         return {item["id"]: None for item in items}
 
 
+def named_yet_unserved(read: Any, what: str) -> Any:
+    """READ(), taking a 404 for WHAT as GitHub not serving it yet: another read has just named it.
+
+    A run GitHub creates appears in its commit's check suites, and so in the
+    census, a moment before GitHub serves it or its jobs; a 404 then is retried
+    within the deadline instead of ending the wait.
+    """
+    try:
+        return read()
+    except (RateLimited, TransientError, _DeadlineReached):
+        raise
+    except WaitError as error:
+        if not_found(error):
+            raise TransientError(f"GitHub does not serve {what} yet, though it was just named: {error.detail}",
+                                 status=error.status, request=error.request) from error
+        raise
+
+
 def head_runs(gh: Gh, repo: str, sha: str, rest_page_size: int, listing: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     """Every workflow run for the exact commit, read once per observation when LISTING is shared.
 
@@ -373,7 +434,7 @@ def head_runs(gh: Gh, repo: str, sha: str, rest_page_size: int, listing: dict[st
     if missing:
         read = []
         for run_id in sorted({run for run in missing.values() if run is not None}):
-            run = gh.rest(f"repos/{repo}/actions/runs/{run_id}")
+            run = named_yet_unserved(lambda: gh.rest(f"repos/{repo}/actions/runs/{run_id}"), f"workflow run {run_id}")
             if not isinstance(run, dict) or run.get("id") != run_id:
                 raise TransientError(f"workflow run {run_id} could not be read by its id")
             read.append(run)
@@ -479,7 +540,7 @@ def commit_snapshot(
             commit = gh.rest(f"repos/{repo}/commits/{sha}")
         except WaitError as error:
             if not isinstance(error, (RateLimited, TransientError)) and (
-                "404" in str(error) or "422" in str(error) or "not found" in str(error).lower()
+                not_found(error) or error.status == 422 or (error.status is None and "422" in error.detail)
             ):
                 raise WaitError(f"commit {sha} was not found in {repo}") from error
             raise
@@ -596,6 +657,21 @@ def classify_pr(
             return "satisfied", f"pull request merged{note}"
         if observation.get("state") == "CLOSED":
             return "changed", "pull request was closed without merging"
+        landed = observation.get("landed")
+        if landed and landed.get("commit"):
+            return "landed", (
+                f"the pull request is open and GitHub records no merge, but its change is already on "
+                f"{landed.get('base')} in {landed['commit']} ({landed['headline']}): merging the pull request "
+                "into that tip changes nothing. Do not merge it again, which would add an empty commit. Close "
+                "the pull request and each issue it closes with a comment naming the commit, and check that "
+                f"{landed.get('base')}'s push workflows ran for it; GitHub may start none"
+            )
+        if landed:
+            return "landed", (
+                f"the pull request is open, and merging it into {landed.get('base')}'s tip {landed['tip']} "
+                "changes nothing, but no recent commit there names it: its change came in another way, or it "
+                "has none. Do not merge it; find where its change went before closing it or its issues"
+            )
         return "waiting", "pull request remains open"
     observed = checks_by_name(observation)
     failed = failed_checks(expected_checks, observed)
@@ -783,7 +859,7 @@ def read_repo_file(gh: Gh, repo: str, path: str, ref: str | None = None) -> str 
     except (RateLimited, TransientError, _DeadlineReached):
         raise
     except WaitError as error:
-        if "404" in str(error) or "not found" in str(error).lower():
+        if not_found(error):
             return None
         raise Unreadable(str(error)) from error
     if not isinstance(content, dict) or not content.get("content"):
@@ -1093,7 +1169,10 @@ def workflow_census(
             })
             continue
         jobs = rest_census(
-            gh.rest_pages(f"repos/{repo}/actions/runs/{run['id']}/jobs?filter=latest&per_page={rest_page_size}"),
+            named_yet_unserved(
+                lambda: gh.rest_pages(f"repos/{repo}/actions/runs/{run['id']}/jobs?filter=latest&per_page={rest_page_size}"),
+                f"the jobs of workflow run {run['id']}",
+            ),
             "jobs",
             f"workflow run {run['id']} job",
         )
@@ -1725,14 +1804,14 @@ def tag_snapshot(gh: Gh, repo: str, tag: str) -> dict[str, Any]:
                 annotated = gh.rest(f"repos/{repo}/git/tags/{oid}")
                 oid = annotated.get("object", {}).get("sha")
         except WaitError as error:
-            if "404" in str(error) or "not found" in str(error).lower():
+            if not_found(error):
                 oid = None
             else:
                 raise
         try:
             release = gh.rest(f"repos/{repo}/releases/tags/{quote(tag, safe='')}")
         except WaitError as error:
-            if "404" in str(error) or "not found" in str(error).lower():
+            if not_found(error):
                 release = None
             else:
                 raise
@@ -1776,7 +1855,10 @@ KINDS_HELP = """kinds and the flags each needs besides --repo:
                      context, or both. With --pr N it waits on that pull
                      request's head; without --pr, on the commit itself, such
                      as a merge commit on the default branch (full SHA).
-  pr-merged          --pr N and --head SHA
+  pr-merged          --pr N and --head SHA. Reports landed when the pull
+                     request is open but its change is already on its base,
+                     as after a merge call that answered an error: do not
+                     merge again; its reason says whether to close it.
   workflow-terminal  --run-id ID; --head SHA also checks the run's commit
   tag-target         --tag NAME and --head SHA
   release-assets     --tag NAME, --head SHA and one --asset NAME per asset
@@ -1900,6 +1982,9 @@ def main() -> int:
                     )
                     gate = WorkflowCensusGate(args.head, set(args.check), args.command == "wait", args.repo, silent_head)
                     classify = gate
+                elif args.kind == "pr-merged":
+                    observe = lambda: expected_head.annotate(pr_snapshot(gh, args.repo, args.pr, args.rest_page_size, expected_head, {}, landing=True))
+                    classify = lambda value: classify_pr(args.kind, args.head, set(), value)
                 else:
                     observe = lambda: expected_head.annotate(pr_snapshot(gh, args.repo, args.pr, args.rest_page_size, expected_head, {}, set(args.check)))
                     classify = lambda value: classify_pr(args.kind, args.head, set(args.check), value)
@@ -1968,6 +2053,7 @@ def main() -> int:
                             "head": value.get("head"),
                             "merged": value.get("merged"),
                             "mergeCommit": value.get("mergeCommit") if value.get("merged") else None,
+                            **({"landed": value["landed"].get("tip")} if value.get("landed") else {}),
                         }
                     if args.kind == "workflow-terminal":
                         completed = value.get("status") == "completed"
