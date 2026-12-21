@@ -4614,6 +4614,9 @@ console.log("A generic function type as the first type argument...");
   // holds for the type parameters of a class, an interface and a type alias.
   const notTypeSyntax = '"<<" is not valid type syntax';
   const fn = "<T>(x: T) => T>";
+  // '<<' nested through the defaults of type parameters, none of them with a
+  // parameter list or '=>' after the type parameters.
+  const defaults = (depth: number): string => `${"A<<T = ".repeat(depth)}number${">".repeat(depth)}`;
   const nested = (depth: number): string => {
     let type = "T";
     for (let i = 0; i < depth; i++) type = `Array<<T${i}>(x: ${type}) => T${i}>`;
@@ -4671,6 +4674,7 @@ console.log("A generic function type as the first type argument...");
     { desc: "a '>>' after a constraint", source: "let a: Array<<T extends U>>(=> T) = [];\n", column: 13 },
     { desc: "a name for the parameter list before '=>'", source: "let a: Array<<T>x => T> = [];\n", column: 13 },
     { desc: "a parameter list that never closes", source: "let a: Array<<T>(x: T => T> = [];\n", column: 13 },
+    { desc: "32 '<<' in defaults, none of them opening a head", source: `let a: ${defaults(32)} = null;\n`, column: 9 },
     { desc: "a '<<' without a head inside the head", source: "let a: Array<<T>(x: Array<<U>>) => T> = [];\n", column: 13 },
     { desc: "the end of the file in the type parameters", source: "let a: Array<<T", column: 13 },
     { desc: "a string that never ends in the parameter list", source: 'let a: Array<<T>(x: "abc) => T> = [];\n', column: 13 },
@@ -4683,8 +4687,11 @@ console.log("A generic function type as the first type argument...");
   // of the shift operator. (An arrow function's parameter that holds 33 does
   // not get this message: the parenthesis is not known to be an arrow
   // function's parameter list, so it reports `Expected ")" after expression`.)
-  const nestingLimit = "Generic function types nest at most 32 deep as the first type argument";
+  // The look stops at the limit before it can know whether any of the heads
+  // is complete, so the message holds for 33 '<<' that open none as well.
+  const nestingLimit = '"<<" nests at most 32 deep at the start of a type argument list';
   const beyondTheLimit = [
+    { desc: "33 '<<' in defaults, none of them opening a head", source: `let a: ${defaults(33)} = null;\n`, column: 9 },
     { desc: "33 heads nested in parameters", source: `let a: ${nested(33)} | null = null;\n`, column: 13 },
     { desc: "33 heads nested in constraints", source: `let a: ${nestedInConstraints(33)} | null = null;\n`, column: 13 },
     { desc: "33 heads nested in a class field's type", source: `class Box { f: ${nested(33)} | null = null; }\n`, column: 21 },

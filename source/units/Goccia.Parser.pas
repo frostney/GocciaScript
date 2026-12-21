@@ -13794,7 +13794,7 @@ procedure TGocciaParser.RaiseLeftShiftNotTypeSyntax(const AToken: TGocciaToken;
 begin
   if FGenericFunctionTypeHeadLimitFor = ATokenIndex then
     raise TGocciaSyntaxError.Create(
-      Format('Generic function types nest at most %d deep as the first type argument',
+      Format('"<<" nests at most %d deep at the start of a type argument list',
         [MAX_GENERIC_FUNCTION_TYPE_HEAD_NESTING]),
       AToken.StartLine, AToken.Column, FFileName, FSourceLines,
       SSuggestGenericFunctionTypeNesting);
