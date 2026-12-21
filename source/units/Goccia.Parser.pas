@@ -15547,6 +15547,8 @@ end;
 // TGocciaLexerError): the reading that follows reports it. Any other error
 // goes on to the caller, as it does from every scanner: the run's limits, and
 // the limit on nesting that a template in a parameter's default can pass.
+// (ReadsTemplateTypeSubstitutions takes any syntax error that reaches it for a
+// no and leaves the limit to be raised where the template is skipped.)
 function TGocciaParser.ReadsGenericFunctionTypeHead: Boolean;
 type
   // Where the look is in the type parameters: before a parameter's name,
@@ -15712,6 +15714,11 @@ end;
 // the templates inside the head, so a nest of templates, each in the head of
 // the one around it, costs work that grows with the square of its depth, which
 // the limit on nesting bounds.
+//
+// Every TGocciaSyntaxError the read raises is a no, whatever its cause: the
+// causes above, and the limit on nesting too. The limit is not lost by that:
+// the caller skips the template itself, and SkipTemplateLiteral raises it again
+// where it reaches the same depth.
 function TGocciaParser.ReadsTemplateTypeSubstitutions: Boolean;
 var
   TemplateIndex: Integer;

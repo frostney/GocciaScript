@@ -2,10 +2,11 @@
 
 **Date:** 2026-12-21
 **Area:** `parser`, `lexer`
+**Refines:** [ADR 0264](0264-the-arrow-probe-steps-over-a-nested-group-it-has-already-read.md), which described a
+group record as a pairing of brackets, and [ADR 0079](0079-keep-speculatively-scanned-tokens.md), which left keeping a
+probe's answer out of scope
 **Related:** [#2683](https://github.com/frostney/GocciaScript/issues/2683),
 [#3073](https://github.com/frostney/GocciaScript/issues/3073),
-[ADR 0079](0079-keep-speculatively-scanned-tokens.md),
-[ADR 0264](0264-the-arrow-probe-steps-over-a-nested-group-it-has-already-read.md),
 [Type Annotations: A Generic Function Type as the First Type Argument](../type-annotations.md#a-generic-function-type-as-the-first-type-argument)
 
 ## Context
@@ -45,7 +46,9 @@ drops the record with them. A head read once is not read again.
 - **The limit.** Heads read one inside the other, in the parameters, constraints and defaults of a head, nest to 32
   (`MAX_GENERIC_FUNCTION_TYPE_HEAD_NESTING`); a return type is not read by the look and does not count. Without a
   limit a run of `<<`, none of which opens a head, is read again from each. A look refused at the limit says no and
-  remembers the `<<` that started the outermost look, so the error reported at it names the limit.
+  remembers the `<<` that started the outermost look, so the error reported at it names the limit: `"<<" nests at most
+  32 deep at the start of a type argument list`. The look stops before it can know whether any of those `<<` begins a
+  complete head, so the message does not say that one does.
 - **Where it holds.** In annotations, in type parameter lists, in the type arguments nested in those of an `extends` or
   `implements` clause, in a function signature skipped under `--warning-unsupported-features`, and in the substitutions
   of a template literal type (read in place by `ReadsTemplateTypeSubstitutions`; one that holds a `/` is skipped whole
@@ -53,7 +56,8 @@ drops the record with them. A head read once is not read again.
   the head whole and leaves its substitutions to the scanner that asked: a look that read them too would read the
   templates inside a head without `=>` twice, once in the look and once after it, and a nest of such templates would
   double the work at each level. A declaration the parser erases without reading a type, such as a type alias or an
-  interface, records nothing; the type range reader decides there from the tokens, by the same head.
+  interface, records nothing; the type range reader decides there from the tokens, by the same head, once for each
+  `<<` and with one scan of each bracketed group, so that its time grows with the size of the type.
 - **Where it does not.** The name of a class or an interface and the names in its `extends` and `implements` lists take
   their type arguments from a `<` alone. The type arguments of a call or of `new` do not read the form: there the
   `<<` is still the shift operator.
@@ -80,6 +84,10 @@ Not chosen:
 - A `<<` where no head follows keeps the message `"<<" is not valid type syntax`, except where the look stopped at the
   limit of 32 nested heads. A type that is erased whole (a type alias, an interface, a `declare` declaration) is not
   checked, as before, so `type F = Array<<T>>;` runs.
+- A generic arrow function whose type parameters hold a `<<` after a type name is not read as an arrow when the `>`
+  that follows is itself followed by the arrow's parameter list and `=>`, as in `<F = A << B>(x: F) => x`: the look
+  reads those as the head of the `<<`, which leaves the arrow's own list open. The source reports `Expected
+  expression` at the arrow's `<`, where it reported the `<<` before this change.
 - Differences from TypeScript 5.9.3. It reads a `<<` after the name of a class or an interface, or of a name in its
   `extends` or `implements` list, when a `,` or a line break follows the list; here it is a `SyntaxError`, and a
   `<` followed by a space writes the same type ([#3073](https://github.com/frostney/GocciaScript/issues/3073)). It
