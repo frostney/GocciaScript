@@ -528,12 +528,14 @@ type
     function IsLexicalDeclarationStart: Boolean;
     function IsForHeadLexicalDeclarationStart: Boolean;
     function ForHeadLetOfIsDeclaration: Boolean;
+    function ForInOfFollowsBindingAt(const AIndex: Integer): Boolean;
     function StatementIsDirective(const AStatement: TGocciaStatement;
       out AIsUseStrict, AHasStrictForbiddenEscape: Boolean): Boolean;
     function IsAwaitOperatorContext: Boolean;
     function IsAwaitUsingDeclarationStart: Boolean; overload;
     function IsAwaitUsingDeclarationStart(
-      out ADroppedGoalSensitiveToken: Boolean): Boolean; overload;
+      out ADroppedGoalSensitiveToken: Boolean;
+      const AInForHead: Boolean = False): Boolean; overload;
     procedure ValidateAwaitIdentifier(const AToken: TGocciaToken);
     procedure ValidateReservedIdentifierName(const AToken: TGocciaToken;
       const AStrictMode: Boolean);
@@ -3144,6 +3146,21 @@ begin
   Result := True;
 end;
 
+// Whether AToken is a word that follows the binding of a for-in or for-of
+// declaration: `in`, `of`, or `is`, this language's pattern filter. One
+// written with an escape, which is an identifier token whatever it spells,
+// counts only with AAllowEscaped.
+function IsForBindingFollower(const AToken: TGocciaToken;
+  const AAllowEscaped: Boolean): Boolean;
+begin
+  if AToken.TokenType = gttIn then
+    Exit(True);
+  Result := (AToken.TokenType = gttIdentifier) and
+    (AAllowEscaped or not AToken.ContainsEscape) and
+    ((AToken.Lexeme = KEYWORD_OF) or (AToken.Lexeme = KEYWORD_IN) or
+     (AToken.Lexeme = KEYWORD_IS));
+end;
+
 // After `for (` in non-strict code, at `let of`: whether that declares `of`.
 // `for (let of xs)` reads as a for-of loop that assigns to `let`, which the
 // lookahead of ES2026 §14.7.5 forbids, so `let of` can only be the
@@ -3179,9 +3196,41 @@ begin
 
   AfterName := FTokens[FCurrent + 2];
   Result := (AfterName.TokenType in
-      [gttIn, gttAssign, gttComma, gttSemicolon, gttColon]) or
-    ((AfterName.TokenType = gttIdentifier) and not AfterName.ContainsEscape and
-     ((AfterName.Lexeme = KEYWORD_OF) or (AfterName.Lexeme = KEYWORD_IS)));
+      [gttAssign, gttComma, gttSemicolon, gttColon]) or
+    IsForBindingFollower(AfterName, False);
+end;
+
+// In a for head, whether the token at AIndex is the one that follows the
+// binding of a for-in or for-of declaration: `in`, `of` or `is`, this
+// language's pattern filter. The caller is at a token that stands where the
+// binding goes and cannot be one. A yes means the head is a for-in or for-of
+// head all the same, so what is wrong with it is that token, as in
+// `for (let let of xs)` (ES2026 §14.7.5.1: the BoundNames of a ForDeclaration
+// may not contain "let"), and it is no for(init; test; update) loop. An `in`,
+// `of` or `is` written with an escape counts too: the head is read as that
+// loop, and the escape is an error of its own. Scans no further than AIndex,
+// never raises, and on a no gives back what it scanned, so that the parse
+// which reaches that token scans it under its own goal.
+function TGocciaParser.ForInOfFollowsBindingAt(const AIndex: Integer): Boolean;
+var
+  SavedLexer: TGocciaLexerCheckpoint;
+begin
+  Result := False;
+  if Assigned(FLexer) then
+    SavedLexer := FLexer.CreateCheckpoint;
+  try
+    // The division goal: none of the tokens asked for depends on the goal,
+    // and under it a `/` cannot raise an unterminated-regex error.
+    EnsureToken(AIndex, glgInputElementDiv);
+    if AIndex < FTokens.Count then
+      Result := IsForBindingFollower(FTokens[AIndex], True);
+  except
+    // A token that does not scan follows no binding.
+    on TGocciaLexerError do
+      Result := False;
+  end;
+  if not Result and Assigned(FLexer) then
+    FLexer.RestoreCheckpoint(SavedLexer);
 end;
 
 function TGocciaParser.StatementIsDirective(const AStatement: TGocciaStatement;
@@ -3232,8 +3281,16 @@ begin
   Result := IsAwaitUsingDeclarationStart(Ignored);
 end;
 
+// AInForHead: after `for (`, `await using let` before `in`, `of` or `is` starts
+// the declaration too. Its binding is named `let`, which the caller reports
+// as the name it cannot be: ES2027 §14.7.5.1 says so of a for-of head, and
+// before `in` the token is reported all the same, though a for-in head takes
+// no using declaration at all (its ForDeclaration is [~Using]). No expression
+// has two names in a row. Only `let` gets this reading: any other token
+// after the name `using` may go on with an expression.
 function TGocciaParser.IsAwaitUsingDeclarationStart(
-  out ADroppedGoalSensitiveToken: Boolean): Boolean;
+  out ADroppedGoalSensitiveToken: Boolean;
+  const AInForHead: Boolean): Boolean;
 var
   AwaitToken, UsingToken, BindingToken: TGocciaToken;
   SavedLexer: TGocciaLexerCheckpoint;
@@ -3274,7 +3331,9 @@ begin
     Exit(False);
 
   BindingToken := FTokens[FCurrent + 2];
-  Result := IsIdentifierBindingToken(BindingToken.TokenType) and
+  Result := (IsIdentifierBindingToken(BindingToken.TokenType) or
+      (AInForHead and (BindingToken.TokenType = gttLet) and
+       ForInOfFollowsBindingAt(FCurrent + 3))) and
     not HasLineTerminatorBetween(UsingToken, BindingToken);
 end;
 
@@ -8888,14 +8947,17 @@ begin
     // `for (await using x = …; …)` head before it rewinds to parse one
     // (ParseTraditionalForBody): its LexicalDeclaration is [+Await] grammar
     // too (ES2027 §14.7.4).
-    if IsAwaitUsingDeclarationStart(DroppedGoalSensitiveAfterAwait) then
+    // The probe also takes `await using let` before `in`, `of` or `is`: the
+    // declaration it would be with a name, whose `let` the Consume call below
+    // reports as the name it cannot be.
+    if IsAwaitUsingDeclarationStart(DroppedGoalSensitiveAfterAwait, True) then
     begin
       CheckAwaitStatement('for (await using ...)');
       RefuseAwaitUsingInSyncFunction;
       Advance; // consume 'await'
       Advance; // consume 'using'
-      Token := Advance;
-      ValidateIdentifierBinding(Token);
+      Token := ConsumeIdentifierBinding('Expected variable name',
+        SSuggestProvideVariableName);
       BindingName := Token.Lexeme;
       BindingNameOffset := Token.Span.StartOffset;
 
@@ -8940,14 +9002,20 @@ begin
 
     // `for (using x of iterable)` is a loop-head using declaration, but
     // `for (using of iterable)` keeps `using` as the assignment target.
+    // `for (using let of iterable)` is the declaration too: no expression
+    // has two names in a row, and the Consume call below reports its `let` as
+    // the name it cannot be (ES2027 §14.7.5.1). Only `let` gets this reading:
+    // any other token after the name `using` may go on with an expression.
     if CheckUnescapedIdentifierKeyword(KEYWORD_USING) and
-       CheckNextIdentifierBindingWithLexicalGoal(glgInputElementDiv) and
-       not HasLineTerminatorBetween(Peek, FTokens[FCurrent + 1]) and
-       (FTokens[FCurrent + 1].Lexeme <> KEYWORD_OF) then
+       ((CheckNextIdentifierBindingWithLexicalGoal(glgInputElementDiv) and
+         (FTokens[FCurrent + 1].Lexeme <> KEYWORD_OF)) or
+        (CheckNextWithLexicalGoal(gttLet, glgInputElementDiv) and
+         ForInOfFollowsBindingAt(FCurrent + 2))) and
+       not HasLineTerminatorBetween(Peek, FTokens[FCurrent + 1]) then
     begin
       Advance; // consume 'using'
-      Token := Advance;
-      ValidateIdentifierBinding(Token);
+      Token := ConsumeIdentifierBinding('Expected variable name',
+        SSuggestProvideVariableName);
       BindingName := Token.Lexeme;
       BindingNameOffset := Token.Span.StartOffset;
 
@@ -9007,8 +9075,18 @@ begin
       // ES2026 §14.7.5 ForDeclaration : LetOrConst ForBinding
       // ForBinding : BindingIdentifier, which includes `as`, `from` and
       // (outside strict mode code) `static`.
+      // A token that cannot be the binding, before `in`, `of` or `is`, is
+      // still the binding of a for-in or for-of head, and the Consume call
+      // below reports it as the name it cannot be: `for (let let of xs)`
+      // (ES2026 §14.7.5.1) and `for (const class in obj)` (ES2026 §13.1: an
+      // Identifier is an IdentifierName but not a ReservedWord). A private
+      // name (`for (let #x of xs)`) is one token of the language and two of
+      // this lexer's, `#` and its name, so there the follower is looked for
+      // one token further on, and the `#` is reported.
       else if IsIdentifierBindingToken(Peek.TokenType) or
-              (IsVar and Check(gttLet) and EffectiveNonStrictModeEnabled) then
+              (IsVar and Check(gttLet) and EffectiveNonStrictModeEnabled) or
+              ForInOfFollowsBindingAt(FCurrent + 1) or
+              (Check(gttHash) and ForInOfFollowsBindingAt(FCurrent + 2)) then
       begin
         if IsVar then
           Token := ConsumeVarBindingName('Expected variable name',

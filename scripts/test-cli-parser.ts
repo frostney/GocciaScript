@@ -5,12 +5,12 @@
  * Parser-level CLI tests: error display (caret, suggestions, JSON fields).
  */
 
-import { $ } from "bun";
 import { realpathSync, writeFileSync } from "fs";
 import { join, resolve } from "path";
 import { RUNNER, TESTRUNNER } from "./test-cli/binaries";
 import { assertSyntaxError, containsLine, normalizeLineEndings, runLoaderJson, sourceInputs } from "./test-cli/assertions";
 import { clean, mkdtemp } from "./test-cli/tmpdir";
+import { $, spawnSync } from "./test-cli/spawn";
 
 // -- Error display (SyntaxError with caret and suggestion) ----------------------
 
@@ -1424,7 +1424,7 @@ console.log("await using outside [+Await] code...");
     if (exitCode !== 1 || json.error?.type !== "SyntaxError" || json.error?.message !== message ||
         json.error?.line !== line || json.error?.column !== column)
       throw new Error(`${desc} should be "${message}" at ${line}:${column}, got ${JSON.stringify(json.error)}`);
-    const text = Bun.spawnSync([RUNNER, ...args, "-"], {
+    const text = spawnSync([RUNNER, ...args, "-"], {
       stdin: new TextEncoder().encode(source),
       stdout: "pipe",
       stderr: "pipe",
@@ -1535,7 +1535,7 @@ console.log("Statement-leading await/async before `/`...");
       throw new Error(
         `${desc} (--warning-unsupported-features) should skip loop and print "after", got exit=${exitCode} json=${JSON.stringify({ ok: json.ok, output: json.output, error: json.error })}`,
       );
-    const plain = Bun.spawnSync([RUNNER, ...warningArgs], {
+    const plain = spawnSync([RUNNER, ...warningArgs], {
       stdin: new TextEncoder().encode(source),
       stdout: "pipe",
       stderr: "pipe",
@@ -1722,7 +1722,7 @@ console.log("Unsupported syntax in imported modules follows the entry policy..."
     writeFileSync(entry, 'import "./dep.js";\nconsole.log("entry");\n');
 
     const label = "module dependency";
-    const defaultProc = Bun.spawnSync([RUNNER, "--source-type=module", entry], {
+    const defaultProc = spawnSync([RUNNER, "--source-type=module", entry], {
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -1732,7 +1732,7 @@ console.log("Unsupported syntax in imported modules follows the entry policy..."
     if (!defaultOut.includes("SyntaxError") || !defaultOut.includes("'var' declarations are not supported"))
       throw new Error(`${label}: expected imported SyntaxError, got: ${defaultOut}`);
 
-    const warningProc = Bun.spawnSync(
+    const warningProc = spawnSync(
       [RUNNER, "--source-type=module", "--warning-unsupported-features", entry],
       { stdout: "pipe", stderr: "pipe" },
     );
@@ -1837,7 +1837,7 @@ console.log("Disabled-feature diagnostics with interpolated template literals...
     if (normalizeLineEndings(warningRes.json.output) !== expected)
       throw new Error(`${desc}: expected output ${JSON.stringify(expected)}, got ${JSON.stringify(warningRes.json.output)}`);
 
-    const diag = Bun.spawnSync([RUNNER], {
+    const diag = spawnSync([RUNNER], {
       stdin: new TextEncoder().encode(source),
       stdout: "pipe",
       stderr: "pipe",
@@ -4547,7 +4547,7 @@ console.log("Expressions inside type syntax (computed keys and defaults)...");
     // than the assertion-specific parenthesization suggestion.
     const bracketSuggPath = join(tmp, "bracket-suggestion.ts");
     writeFileSync(bracketSuggPath, "let v: [) = 1;\n");
-    const bracketSuggRes = Bun.spawnSync([RUNNER, bracketSuggPath], {
+    const bracketSuggRes = spawnSync([RUNNER, bracketSuggPath], {
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -5500,35 +5500,16 @@ console.log("A for head that starts with let in non-strict mode...");
 
   // Heads that are only read once traditional loops are enabled.
   const rejectedTraditional = [
-    // `let let` is a declaration whose name is the error (§14.7.5.1), as in
-    // strict mode code.
-    {
-      desc: "a for-of binding named let",
-      source: "const xs = [1];\nfor (let let of xs) {}\n",
-      messageIncludes: "Expected variable name in for-init",
-      line: 2,
-      column: 10,
-    },
-    {
-      desc: "a for-in binding named let",
-      source: "const o = {};\nfor (let let in o) {}\n",
-      messageIncludes: "Expected variable name in for-init",
-      line: 2,
-      column: 10,
-    },
+    // `let let` is a declaration whose name is the error (ES2026 §14.3.1.1), as in
+    // strict mode code. Before `in` or `of` it is the binding of a for-in or
+    // for-of head, reported the same way whatever the options are: those heads
+    // are in the next section (#3054).
     {
       desc: "a counter named let",
       source: "for (let let = 0; ; ) {}\n",
       messageIncludes: "Expected variable name in for-init",
       line: 1,
       column: 10,
-    },
-    {
-      desc: "a binding named let on the line after let",
-      source: "const xs = [1];\nfor (let\n  let of xs) {}\n",
-      messageIncludes: "Expected variable name in for-init",
-      line: 3,
-      column: 3,
     },
     {
       desc: "an element of let assigned in the init expression",
@@ -5603,6 +5584,422 @@ console.log("A for head that starts with let in non-strict mode...");
       assertSyntaxError(source, `${desc} (traditional loops)${suffix}`,
         [...traditional, ...asi], { messageIncludes, line, column });
     }
+}
+
+// -- A for-in or for-of head whose binding is no name (#3054) --------------------
+
+console.log("A for-in or for-of head whose binding is no name...");
+{
+  // ES2026 §14.7.5.1: the BoundNames of a ForDeclaration may not contain "let",
+  // and no reserved word or other token is a BindingIdentifier (ES2026 §13.1). A
+  // declaration followed by `in`, `of` or the pattern filter's `is` is a for-in
+  // or for-of head whatever stands where its binding goes, so the error is that
+  // token's, the one `let let = 1;` reports. It is never the error of a
+  // for(init; test; update) loop, whichever loop forms the options enable, and
+  // warning recovery does not skip the loop.
+  const noName = "Expected variable name";
+  const noNameInInit = "Expected variable name in for-init";
+  const noSemicolon = "Expected ';' after for-init expression";
+  const traditionalDisabled =
+    "Traditional 'for(;;)' loops are not supported by default in GocciaScript";
+  const everyCompatFlag = [
+    "--compat-annex-b", "--compat-arguments-object", "--compat-asi", "--compat-for-in-loop",
+    "--compat-function", "--compat-label", "--compat-loose-equality", "--compat-non-strict-mode",
+    "--compat-traditional-for-loop", "--compat-var", "--compat-while-loops",
+  ];
+  const nonStrict = ["--compat-non-strict-mode", "--compat-var", "--compat-for-in-loop"];
+  const strictProfiles = [
+    { name: "no options", flags: [] },
+    { name: "for-in loops", flags: ["--compat-for-in-loop"] },
+    { name: "traditional loops", flags: ["--compat-traditional-for-loop"] },
+    { name: "for-in and traditional loops", flags: ["--compat-for-in-loop", "--compat-traditional-for-loop"] },
+    { name: "ASI", flags: ["--compat-asi"] },
+    {
+      name: "every compatibility flag but non-strict mode",
+      flags: everyCompatFlag.filter((flag) => flag !== "--compat-non-strict-mode"),
+    },
+    { name: "warning recovery", flags: ["--warning-unsupported-features"] },
+    { name: "warning recovery and for-in loops", flags: ["--warning-unsupported-features", "--compat-for-in-loop"] },
+    { name: "module code", flags: ["--source-type=module"] },
+  ];
+  const nonStrictProfiles = [
+    { name: "non-strict mode", flags: ["--compat-non-strict-mode"] },
+    { name: "non-strict mode, var and for-in loops", flags: nonStrict },
+    {
+      name: "non-strict mode, var, for-in and traditional loops",
+      flags: [...nonStrict, "--compat-traditional-for-loop"],
+    },
+    {
+      name: "non-strict mode, var, for-in and traditional loops, and ASI",
+      flags: [...nonStrict, "--compat-traditional-for-loop", "--compat-asi"],
+    },
+    { name: "every compatibility flag", flags: everyCompatFlag },
+  ];
+  const everyProfile = [...strictProfiles, ...nonStrictProfiles];
+  const inAsync = (head: string) => `const run = async () => {\n  ${head}\n};\n`;
+
+  // The whole message, not a part of it: "Expected variable name in for-init"
+  // is the error this head must not get.
+  const assertRejected = (
+    source: string, desc: string, flags: readonly string[], message: string, line: number, column: number,
+  ) => assertSyntaxError(source, desc, [...flags], { message, line, column });
+
+  // Rejected the same way in every profile.
+  const noNameAnywhere = [
+    { desc: "a let binding named let in a for-of head", source: "for (let let of []) {}\n", line: 1, column: 10 },
+    { desc: "a const binding named let in a for-of head", source: "for (const let of []) {}\n", line: 1, column: 12 },
+    { desc: "a let binding named let in a for-in head", source: "for (let let in {}) {}\n", line: 1, column: 10 },
+    { desc: "a const binding named let in a for-in head", source: "for (const let in {}) {}\n", line: 1, column: 12 },
+    {
+      desc: "a let binding named let in a for await head",
+      source: inAsync("for await (let let of []) {}"),
+      line: 2,
+      column: 18,
+    },
+    {
+      desc: "a const binding named let in a for await head",
+      source: inAsync("for await (const let of []) {}"),
+      line: 2,
+      column: 20,
+    },
+    { desc: "a binding named let on the line after let", source: "for (let\n  let of []) {}\n", line: 2, column: 3 },
+    {
+      desc: "a binding named let on the line after const",
+      source: "for (const\n  let in {}) {}\n",
+      line: 2,
+      column: 3,
+    },
+    { desc: "a binding named let after a comment", source: "for (let /* c */ let of []) {}\n", line: 1, column: 18 },
+    { desc: "a binding named let with nothing to iterate", source: "for (let let of) {}\n", line: 1, column: 10 },
+    {
+      desc: "a binding named let before a pattern filter",
+      source: "for (const let is 1 of []) {}\n",
+      line: 1,
+      column: 12,
+    },
+    {
+      desc: "a binding named let before an of written with an escape",
+      source: "for (let let o\\u0066 []) {}\n",
+      line: 1,
+      column: 10,
+    },
+    {
+      desc: "a binding named let before an in written with an escape",
+      source: "for (let let \\u0069n {}) {}\n",
+      line: 1,
+      column: 10,
+    },
+    // ES2027 §14.7.5.1 says the same of a using declaration's binding in a
+    // for-of head. A for-in head takes no using declaration at all (its
+    // ForDeclaration is [~Using]); one whose binding is `let` is reported at
+    // that binding all the same.
+    { desc: "a using binding named let in a for-of head", source: "for (using let of []) {}\n", line: 1, column: 12 },
+    { desc: "a using binding named let in a for-in head", source: "for (using let in {}) {}\n", line: 1, column: 12 },
+    {
+      desc: "a using binding named let in a for await head",
+      source: inAsync("for await (using let of []) {}"),
+      line: 2,
+      column: 20,
+    },
+    {
+      desc: "a using binding named let before an of written with an escape",
+      source: "for (using let o\\u0066 []) {}\n",
+      line: 1,
+      column: 12,
+    },
+    {
+      desc: "an await using binding named let in a for-of head",
+      source: inAsync("for (await using let of []) {}"),
+      line: 2,
+      column: 20,
+    },
+    {
+      desc: "an await using binding named let in a for-in head",
+      source: inAsync("for (await using let in {}) {}"),
+      line: 2,
+      column: 20,
+    },
+    {
+      desc: "an await using binding named let in a for await head",
+      source: inAsync("for await (await using let of []) {}"),
+      line: 2,
+      column: 26,
+    },
+    // After `const` no token is anything but the binding.
+    {
+      desc: "a reserved word as a const binding in a for-of head",
+      source: "for (const class of []) {}\n",
+      line: 1,
+      column: 12,
+    },
+    { desc: "in as a const binding in a for-of head", source: "for (const in of []) {}\n", line: 1, column: 12 },
+    { desc: "a number as a const binding in a for-in head", source: "for (const 1 in {}) {}\n", line: 1, column: 12 },
+    // A private name is two of the lexer's tokens, `#` and its name; the `#`
+    // is the token reported.
+    {
+      desc: "a private name as a const binding in a for-of head",
+      source: "for (const #x of []) {}\n",
+      line: 1,
+      column: 12,
+    },
+    {
+      desc: "a private name as a const binding in a for-in head",
+      source: "for (const #x in {}) {}\n",
+      line: 1,
+      column: 12,
+    },
+    // How the same name is reported outside a for head.
+    { desc: "a let declaration named let", source: "let let = 1;\n", line: 1, column: 5 },
+  ] as const;
+
+  for (const { desc, source, line, column } of noNameAnywhere)
+    for (const { name, flags } of everyProfile)
+      assertRejected(source, `${desc} (${name})`, flags, noName, line, column);
+
+  // In strict mode code `let` always starts a declaration. In non-strict code
+  // it is a variable's name before a token that starts no binding, and that
+  // head is not a declaration at all (#2970).
+  const noNameInStrictCode = [
+    { desc: "a reserved word as a let binding in a for-of head", source: "for (let enum of []) {}\n" },
+    { desc: "in as a let binding in a for-of head", source: "for (let in of []) {}\n" },
+    { desc: "a string as a let binding in a for-in head", source: "for (let 'a' in {}) {}\n" },
+    { desc: "a private name as a let binding in a for-of head", source: "for (let #x of []) {}\n" },
+  ] as const;
+
+  for (const { desc, source } of noNameInStrictCode)
+    for (const { name, flags } of strictProfiles)
+      assertRejected(source, `${desc} (${name})`, flags, noName, 1, 10);
+
+  // `var` may bind `let` in non-strict code only
+  // (tests/language/for-loop-var/sloppy-let/), and nothing else that is no name.
+  const strictVarProfiles = [
+    { name: "var", flags: ["--compat-var"] },
+    { name: "var and for-in loops", flags: ["--compat-var", "--compat-for-in-loop"] },
+    { name: "var and traditional loops", flags: ["--compat-var", "--compat-traditional-for-loop"] },
+    { name: "var and warning recovery", flags: ["--compat-var", "--warning-unsupported-features"] },
+  ];
+  for (const { name, flags } of strictVarProfiles) {
+    assertRejected("for (var let of []) {}\n", `a var binding named let in a for-of head (${name})`,
+      flags, noName, 1, 10);
+    assertRejected("for (var let in {}) {}\n", `a var binding named let in a for-in head (${name})`,
+      flags, noName, 1, 10);
+  }
+  for (const { name, flags } of [...strictVarProfiles, ...nonStrictProfiles.slice(1)]) {
+    assertRejected("for (var class of []) {}\n", `a reserved word as a var binding in a for-of head (${name})`,
+      flags, noName, 1, 10);
+    assertRejected("for (var #x of []) {}\n", `a private name as a var binding in a for-of head (${name})`,
+      flags, noName, 1, 10);
+  }
+
+  // A pattern's own element named `let` is reported at that `let` already.
+  const patterns = [
+    {
+      desc: "let as an array-pattern element in a for-of head",
+      source: "for (const [let] of [[1]]) {}\n",
+      message: "Expected destructuring pattern",
+      column: 13,
+    },
+    {
+      desc: "let as an object-pattern shorthand in a for-of head",
+      source: "for (const { let } of [{}]) {}\n",
+      message: "Object pattern shorthand requires an identifier binding",
+      column: 14,
+    },
+    {
+      desc: "let as an object-pattern target in a for-of head",
+      source: "for (const { a: let } of [{}]) {}\n",
+      message: "Expected destructuring pattern",
+      column: 17,
+    },
+    {
+      desc: "let as an array-pattern element in a for-in head",
+      source: "for (let [let] in {}) {}\n",
+      message: "Expected destructuring pattern",
+      column: 11,
+    },
+  ] as const;
+
+  for (const { desc, source, message, column } of patterns)
+    for (const { name, flags } of everyProfile)
+      assertRejected(source, `${desc} (${name})`, flags, message, 1, column);
+
+  // A name the grammar reserves only in some code keeps its own error.
+  for (const { name, flags } of strictProfiles)
+    assertRejected("for (let yield of []) {}\n", `a for-of binding named yield (${name})`, flags,
+      "Unexpected reserved word 'yield'", 1, 10);
+
+  // Heads that are no for-in or for-of head stay the for(init; test; update)
+  // loops they were: without the option the loop form is the error, at `for`,
+  // and with it the head's own. Nothing follows the token that is no name but
+  // `=`, `;`, `,` or `)`; a `using` that is not on the line of its `let`, is
+  // written with an escape or is another name starts an expression; and after
+  // the name `using` only `let` is looked for, since any other token may go on
+  // with an expression (`for (using in of)` reads the properties of `of`).
+  const stillTraditional = [
+    {
+      desc: "a counter named let",
+      source: "for (let let = 0; false; ) {}\n",
+      message: noNameInInit,
+      line: 1,
+      column: 10,
+    },
+    {
+      desc: "a const counter named let",
+      source: "for (const let = 0; false; ) {}\n",
+      message: noNameInInit,
+      line: 1,
+      column: 12,
+    },
+    {
+      desc: "a declaration named let before the first semicolon",
+      source: "for (let let; false; ) {}\n",
+      message: noNameInInit,
+      line: 1,
+      column: 10,
+    },
+    {
+      desc: "a declaration named let alone in the head",
+      source: "for (let let) {}\n",
+      message: noNameInInit,
+      line: 1,
+      column: 10,
+    },
+    {
+      desc: "a declaration list that starts with let before of",
+      source: "for (let let, x of []) {}\n",
+      message: noNameInInit,
+      line: 1,
+      column: 10,
+    },
+    {
+      desc: "a using declaration named let before the first semicolon",
+      source: "for (using let; false; ) {}\n",
+      message: noSemicolon,
+      line: 1,
+      column: 12,
+    },
+    {
+      desc: "let on the line after using",
+      source: "for (using\n  let of []) {}\n",
+      message: noSemicolon,
+      line: 2,
+      column: 3,
+    },
+    {
+      desc: "let on the line after await using",
+      source: inAsync("for (await using\n    let of []) {}"),
+      message: noSemicolon,
+      line: 3,
+      column: 5,
+      forColumn: 3,
+    },
+    {
+      desc: "using let on the line after await",
+      source: inAsync("for (await\n    using let of []) {}"),
+      message: noSemicolon,
+      line: 3,
+      column: 11,
+      forColumn: 3,
+    },
+    {
+      desc: "let after using written with an escape",
+      source: "for (\\u0075sing let of []) {}\n",
+      message: noSemicolon,
+      line: 1,
+      column: 17,
+    },
+    {
+      desc: "let after a name other than using",
+      source: "for (a let of []) {}\n",
+      message: noSemicolon,
+      line: 1,
+      column: 8,
+    },
+    {
+      desc: "using let after a name other than await",
+      source: "for (a using let of []) {}\n",
+      message: noSemicolon,
+      line: 1,
+      column: 8,
+    },
+    {
+      desc: "a reserved word after using",
+      source: "for (using enum of []) {}\n",
+      message: noSemicolon,
+      line: 1,
+      column: 12,
+    },
+    {
+      desc: "a reserved word after await using",
+      source: inAsync("for (await using enum of []) {}"),
+      message: noSemicolon,
+      line: 2,
+      column: 20,
+      forColumn: 3,
+    },
+    {
+      desc: "an await using declaration named let before the first semicolon",
+      source: inAsync("for (await using let; false; ) {}"),
+      message: noSemicolon,
+      line: 2,
+      column: 20,
+      forColumn: 3,
+    },
+  ] as const;
+
+  for (const testCase of stillTraditional) {
+    const { desc, source, message, line, column } = testCase;
+    const forLine = "forColumn" in testCase ? 2 : 1;
+    const forColumn = "forColumn" in testCase ? testCase.forColumn : 1;
+    for (const asi of [[], ["--compat-asi"]]) {
+      const suffix = asi.length ? " (ASI)" : "";
+      assertRejected(source, `${desc}${suffix}`, asi, traditionalDisabled, forLine, forColumn);
+      assertRejected(source, `${desc} (traditional loops)${suffix}`,
+        ["--compat-traditional-for-loop", ...asi], message, line, column);
+    }
+  }
+
+  // Outside a for head `await using let` before `of` starts no declaration.
+  assertRejected(inAsync("await using let of [];"), "await using let of as a statement", [],
+    'Expected ";" between expressions', 2, 15);
+
+  // The token after the one that is no name may not scan at all. Looking at
+  // it never reports that: the head is the for(init; test; update) loop it
+  // was, and warning recovery, which reads on, reports the token where it
+  // starts.
+  const unscannable = [
+    {
+      desc: "an unterminated string after a binding named let",
+      source: "for (let let \"abc\n",
+      message: "String literals cannot contain unescaped line terminators",
+      column: 18,
+    },
+    {
+      desc: "a character that starts no token after a binding named let",
+      source: "for (let let #) {}\n",
+      message: "Unexpected character: #",
+      column: 14,
+    },
+  ] as const;
+
+  for (const { desc, source, message, column } of unscannable) {
+    assertRejected(source, desc, [], traditionalDisabled, 1, 1);
+    assertRejected(source, `${desc} (traditional loops)`, ["--compat-traditional-for-loop"], noNameInInit, 1, 10);
+    assertRejected(source, `${desc} (warning recovery)`, ["--warning-unsupported-features"], message, 1, column);
+  }
+
+  // A look at the token after the one that is no name is given back when the
+  // head is no for-in or for-of head: warning recovery then skips the loop
+  // reading the `/` after `(` as the start of a regular expression, whose `)`
+  // closes nothing.
+  {
+    const source = 'for (const (/)/.source); false; ) {}\nconsole.log("after");\n';
+    const { exitCode, json } = runLoaderJson(source, ["--warning-unsupported-features"]);
+    if (exitCode !== 0 || json.ok !== true || normalizeLineEndings(json.output) !== "after\n")
+      throw new Error(
+        `a regular expression after a token that is no binding (warning recovery) should skip the loop and print "after", got exit=${exitCode} json=${JSON.stringify({ ok: json.ok, output: json.output, error: json.error })}`,
+      );
+  }
 }
 
 // -- Invalid private member destructuring targets (#2697) ------------------------
@@ -7709,7 +8106,7 @@ console.log("Class implements clause validation...");
         column: c.column,
       });
       if (c.suggestionIncludes !== undefined) {
-        const res = Bun.spawnSync([RUNNER, ...(c.args ?? []), filePath], {
+        const res = spawnSync([RUNNER, ...(c.args ?? []), filePath], {
           stdout: "pipe",
           stderr: "pipe",
         });
@@ -7900,7 +8297,7 @@ console.log("Enum member names...");
   ] as const) {
     assertSyntaxError(source, desc, [], { messageIncludes: message, line, column });
     if (hint === "") continue;
-    const text = Bun.spawnSync([RUNNER, "-"], { stdin: new TextEncoder().encode(source), stdout: "pipe", stderr: "pipe" });
+    const text = spawnSync([RUNNER, "-"], { stdin: new TextEncoder().encode(source), stdout: "pipe", stderr: "pipe" });
     const out = normalizeLineEndings(text.stdout.toString() + text.stderr.toString());
     if (!out.includes(`Suggestion: ${hint}`))
       throw new Error(`${desc} should suggest "${hint}", got: ${out}`);
@@ -7952,7 +8349,7 @@ console.log("Enum member names repeated...");
       throw new Error(`${desc} should run no code, got output: ${JSON.stringify(json.output)}`);
   }
   const [desc, source] = cases[0];
-  const text = Bun.spawnSync([RUNNER, "-"], { stdin: new TextEncoder().encode(source), stdout: "pipe", stderr: "pipe" });
+  const text = spawnSync([RUNNER, "-"], { stdin: new TextEncoder().encode(source), stdout: "pipe", stderr: "pipe" });
   const out = normalizeLineEndings(text.stdout.toString() + text.stderr.toString());
   if (!out.includes(`Suggestion: ${DUPLICATE_HINT}`))
     throw new Error(`${desc} should suggest "${DUPLICATE_HINT}", got: ${out}`);
@@ -8928,7 +9325,7 @@ console.log("Compiler early SyntaxErrors carry source positions...");
       fileName: jsxUndefExportPath,
     });
 
-    const jsxHuman = Bun.spawnSync([RUNNER, jsxReExportPath], { stdout: "pipe", stderr: "pipe" });
+    const jsxHuman = spawnSync([RUNNER, jsxReExportPath], { stdout: "pipe", stderr: "pipe" });
     const jsxHumanOut = normalizeLineEndings(jsxHuman.stdout.toString() + jsxHuman.stderr.toString());
     if (
       jsxHuman.exitCode !== 1 ||
@@ -8940,7 +9337,7 @@ console.log("Compiler early SyntaxErrors carry source positions...");
     // Relative entry path keeps the relative name on module early errors, matching parser errors.
     const relEarlyPath = join(dir, "rel-early.mjs");
     writeFileSync(relEarlyPath, "export const a = 1;\nnew.target;\n");
-    const relProc = Bun.spawnSync([resolve(RUNNER), "rel-early.mjs", "--output=json"], {
+    const relProc = spawnSync([resolve(RUNNER), "rel-early.mjs", "--output=json"], {
       cwd: dir,
       stdout: "pipe",
       stderr: "pipe",
@@ -8961,7 +9358,7 @@ console.log("Compiler early SyntaxErrors carry source positions...");
     if (normalizeLineEndings(caughtRes.json.output) !== "SyntaxError|A class may only have one constructor|message,stack\n")
       throw new Error(`caught dynamic import error changed: ${JSON.stringify(caughtRes.json.output)}`);
 
-    const humanRunner = Bun.spawnSync([RUNNER, depPath], { stdout: "pipe", stderr: "pipe" });
+    const humanRunner = spawnSync([RUNNER, depPath], { stdout: "pipe", stderr: "pipe" });
     const humanOut = normalizeLineEndings(humanRunner.stdout.toString() + humanRunner.stderr.toString());
     if (
       humanRunner.exitCode !== 1 ||
@@ -8970,7 +9367,7 @@ console.log("Compiler early SyntaxErrors carry source positions...");
     )
       throw new Error(`GocciaRunner should format compiler early error with location and caret, got:\n${humanOut}`);
 
-    const testRunner = Bun.spawnSync([TESTRUNNER, depPath], { stdout: "pipe", stderr: "pipe" });
+    const testRunner = spawnSync([TESTRUNNER, depPath], { stdout: "pipe", stderr: "pipe" });
     const testOut = normalizeLineEndings(testRunner.stdout.toString() + testRunner.stderr.toString());
     if (
       testRunner.exitCode !== 1 ||

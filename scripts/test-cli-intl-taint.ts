@@ -16,7 +16,7 @@
  * output.
  */
 
-import { $ } from "bun";
+import { $ } from "./test-cli/spawn";
 import { BARE } from "./test-cli/binaries";
 
 const SENTINEL = "INTL_TAINT_OK";

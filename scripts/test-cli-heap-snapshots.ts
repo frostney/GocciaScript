@@ -3,11 +3,12 @@ import { mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FUZZHARNESS, TESTRUNNER } from "./test-cli/binaries";
+import { recordSpawned, spawnSync } from "./test-cli/spawn";
 
 // Each accepted root must restore into a fresh engine. Module records are not
 // written: the restore compiles the entry's imported module without evaluating
 // it, and the closures carry the module bindings they use.
-const modules = Bun.spawnSync([
+const modules = spawnSync([
   TESTRUNNER, "-P", "tests/language/modules/heap-snapshot-round-trip.js",
   "--heap-snapshots", "--silent", "--no-progress", "--output=json",
 ], { stdout: "pipe", stderr: "pipe", timeout: 120_000 });
@@ -45,15 +46,17 @@ test("same-content module reload round trips", async () => {
   expect(root).toBe(root);
 });
 `);
-  const proc = Bun.spawn([
+  const command = [
     TESTRUNNER, "-P", entry, "--allow-net=127.0.0.1", "--heap-snapshots",
     "--silent", "--no-progress", "--output=json",
-  ], { stdout: "pipe", stderr: "pipe" });
+  ];
+  const proc = Bun.spawn(command, { stdout: "pipe", stderr: "pipe" });
   const timer = setTimeout(() => proc.kill(), 120_000);
   try {
     const [exitCode, stdout, stderr] = await Promise.all([
       proc.exited, new Response(proc.stdout).text(), new Response(proc.stderr).text(),
     ]);
+    recordSpawned(command, proc, stdout, stderr);
     if (exitCode !== 0 || JSON.parse(stdout).ok !== true ||
         !/Heap snapshots: observations=1 objects=1 passed=1 refused=0 failed=0/.test(stderr))
       throw new Error(`Same-content reload round trip failed: ${exitCode} ${stderr} ${stdout}`);
@@ -83,7 +86,7 @@ for (const moduleOnly of [false, true]) {
   const source = moduleOnly
     ? 'import { test, expect } from "goccia:test";\n' + body
     : body;
-  const result = Bun.spawnSync([
+  const result = spawnSync([
     TESTRUNNER, "-P", "--heap-snapshots", "--jobs=2", "--silent",
     "--no-progress", "--output=json",
     ...(moduleOnly ? ["--no-vitest-compat", "--source-type=module"] : []), "-",
@@ -106,7 +109,7 @@ for (const moduleOnly of [false, true]) {
   if (JSON.stringify(refusals) !== JSON.stringify(expectedRefusals))
     throw new Error(`Unexpected refusal counts or order: ${diagnostics}`);
 }
-const collected = Bun.spawnSync([
+const collected = spawnSync([
   TESTRUNNER, "-P", "tests/built-ins/Promise/try.js",
   "tests/built-ins/Function/constructor/scope.js",
   "tests/language/classes/static-prototype-field-throws.js", "--heap-snapshots",
@@ -144,7 +147,7 @@ if (collected.exitCode !== 0 || JSON.parse(collected.stdout.toString()).ok !== t
   // One restore: its stderr, a failure's description when it failed, and
   // whether it was still running at HANG_MS.
   const restore = (file: string): { failure?: string; hung: boolean; stderr: string } => {
-    const run = Bun.spawnSync([FUZZHARNESS, "--verbose", "--no-deadline", "--heap-snapshot", file], { stdout: "pipe", stderr: "pipe", timeout: HANG_MS });
+    const run = spawnSync([FUZZHARNESS, "--verbose", "--no-deadline", "--heap-snapshot", file], { stdout: "pipe", stderr: "pipe", timeout: HANG_MS });
     const stderr = run.stderr.toString();
     const hung = run.exitedDueToTimeout === true;
     if (hung) return { failure: `still running after ${HANG_MS} ms`, hung, stderr };
@@ -158,7 +161,7 @@ if (collected.exitCode !== 0 || JSON.parse(collected.stdout.toString()).ok !== t
   };
   const dir = mkdtempSync(join(tmpdir(), "goccia-snapshot-flips-"));
   try {
-    const seeds = Bun.spawnSync([FUZZHARNESS, "--no-deadline", "--write-heap-snapshot-seeds", dir], { stdout: "pipe", stderr: "pipe", timeout: 120_000 });
+    const seeds = spawnSync([FUZZHARNESS, "--no-deadline", "--write-heap-snapshot-seeds", dir], { stdout: "pipe", stderr: "pipe", timeout: 120_000 });
     if (seeds.exitCode !== 0) throw new Error(`Writing the heap snapshot seeds failed: ${seeds.stderr}`);
     const seedFile = join(dir, "heap-snapshot-1.ghsn");
     const untouched = restore(seedFile);
