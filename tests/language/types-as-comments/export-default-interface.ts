@@ -228,15 +228,10 @@ describe("export default interface and the module's exports", () => {
   });
 
   test("a default import of such a module does not link", async () => {
-    let error: unknown;
-    try {
-      await import("./helpers/default-interface-importer.ts");
-    } catch (e) {
-      error = e;
-    }
+    const linking = import("./helpers/default-interface-importer.ts");
 
-    expect(error instanceof SyntaxError).toBe(true);
-    expect(String((error as Error).message)).toContain("default");
+    await expect(linking).rejects.toThrow(SyntaxError);
+    await expect(linking).rejects.toThrow("default");
   });
 
   test("an interface that ends the file, with no line break after it, is erased", () => {
