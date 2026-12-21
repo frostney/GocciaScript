@@ -50,6 +50,9 @@ type
   TGocciaSandboxInputRequest = record
     { The entry as written. }
     Spec: string;
+    { The host part as written, before path expansion can replace an unpaired
+      surrogate with U+FFFD. }
+    RawHostPath: string;
     { The host part, made absolute against the declaring file's directory. }
     HostPath: string;
     { '', or the whole message that refuses the entry because HostPath could
@@ -77,6 +80,8 @@ type
     { '', SANDBOX_DIFF_DEFAULT (`true`: a diff in the default format, or the
       one the diff file's extension names), `json`, or `unified`. }
     Diff: string;
+    { The diff-file value as written, before path expansion. }
+    RawDiffFile: string;
     { Absolute, against the declaring file's directory; '' when absent. }
     DiffFile: string;
     { As an input's HostPathProblem, for DiffFile. }
@@ -556,6 +561,7 @@ begin
           '%s: "%s" entry "%s" names no sandbox path after "="',
           [ALocation, AEntry.Key, AEntry.Value]);
       Input.Spec := AEntry.Value;
+      Input.RawHostPath := HostPart;
       Input.HostPath := SandboxConfigHostPath(HostPart, ALocation,
         AEntry.Key, Format('entry "%s"', [AEntry.Value]),
         Input.HostPathProblem);
@@ -598,6 +604,7 @@ begin
           '%s: "%s" names no file', [ALocation, AEntry.Key]);
       if not Overridden then
       begin
+        ARequest.RawDiffFile := AEntry.Value;
         ARequest.DiffFile := SandboxConfigHostPath(AEntry.Value, ALocation,
           AEntry.Key, Format('"%s"', [AEntry.Value]),
           ARequest.DiffFileProblem);
