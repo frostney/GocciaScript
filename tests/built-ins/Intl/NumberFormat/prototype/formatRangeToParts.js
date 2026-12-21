@@ -55,4 +55,14 @@ describe.runIf(isIntl)("Intl.NumberFormat.prototype.formatRangeToParts", () => {
     expect(parts.map((part) => part.type)).toEqual(["approximatelySign", "currency", "integer"]);
     expect(parts.map((part) => part.value).join("")).toBe("~$3");
   });
+
+  test("formatRangeToParts gives an infinite end the type infinity", () => {
+    const nf = new Intl.NumberFormat("en-US");
+    for (const [start, end] of [[Infinity, 10000], ["1e400", 10000n], [5, Infinity]]) {
+      const parts = nf.formatRangeToParts(start, end);
+      const infinite = parts.filter((part) => part.value === "\u221e");
+      expect(infinite.length).toBe(1);
+      expect(infinite[0].type).toBe("infinity");
+    }
+  });
 });

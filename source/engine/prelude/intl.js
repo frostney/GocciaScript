@@ -911,6 +911,11 @@
       var s = slotsOf(this, "NumberFormat", "Intl.NumberFormat.prototype.formatRangeToParts");
       var xy = rangeArgs(start, end), p = rangeCall(s, xy[0], xy[1], true);
       if (p === undefined) p = [["integer", FormatNumeric(s, xy[0]), "startRange"], ["literal", "\u2013", "shared"], ["integer", FormatNumeric(s, xy[1]), "endRange"]];
+      // ICU's range parts give an infinite end the type "integer"
+      for (var i = 0; i < p.length; i++) {
+        var v = p[i][2] === "startRange" ? xy[0] : p[i][2] === "endRange" ? xy[1] : 0;
+        if (p[i][0] === "integer" && typeof v === "number" && !GlobalIsFinite(v)) p[i][0] = "infinity";
+      }
       return partsToArray(p, true);
     } }.formatRangeToParts);
     method(NumberFormatProto, "resolvedOptions", { resolvedOptions() {

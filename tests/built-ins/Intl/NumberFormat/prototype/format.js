@@ -114,6 +114,9 @@ describe.runIf(isIntl)("Intl.NumberFormat.prototype.format", () => {
     const nf = new Intl.NumberFormat("en-US");
     expect(nf.format("1e-400")).toBe("0");
     expect(nf.format("-1e-400")).toBe(nf.format(-0));
+    const scientific = new Intl.NumberFormat("en-US", { notation: "scientific" });
+    expect(scientific.format("1e-400")).toBe("0E0");
+    expect(scientific.format("-1e-400")).toBe("-0E0");
   });
 
   test("percent format produces a string containing the percent sign", () => {

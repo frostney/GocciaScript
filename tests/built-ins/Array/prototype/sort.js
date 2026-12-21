@@ -91,17 +91,18 @@ describe("Array.prototype.sort", () => {
     expect(accesses).toBe(0);
   });
 
-  test("sort performs no property operation but the length read on a length-1 array-like", () => {
-    const log = [];
-    const target = { length: 1, 0: "a" };
-    const proxy = new Proxy(target, {
-      get(t, key, receiver) { log.push("get " + String(key)); return Reflect.get(t, key, receiver); },
-      set(t, key, value, receiver) { log.push("set " + String(key)); return Reflect.set(t, key, value, receiver); },
-      has(t, key) { log.push("has " + String(key)); return Reflect.has(t, key); },
-      deleteProperty(t, key) { log.push("delete " + String(key)); return Reflect.deleteProperty(t, key); },
-    });
-    expect(Array.prototype.sort.call(proxy)).toBe(proxy);
-    expect(log).toEqual(["get length"]);
+  test("sort performs no property operation but the length read on a length-0 or length-1 array-like", () => {
+    for (const target of [{ length: 1, 0: "a" }, { length: 0 }]) {
+      const log = [];
+      const proxy = new Proxy(target, {
+        get(t, key, receiver) { log.push("get " + String(key)); return Reflect.get(t, key, receiver); },
+        set(t, key, value, receiver) { log.push("set " + String(key)); return Reflect.set(t, key, value, receiver); },
+        has(t, key) { log.push("has " + String(key)); return Reflect.has(t, key); },
+        deleteProperty(t, key) { log.push("delete " + String(key)); return Reflect.deleteProperty(t, key); },
+      });
+      expect(Array.prototype.sort.call(proxy)).toBe(proxy);
+      expect(log).toEqual(["get length"]);
+    }
   });
 
   test("sort returns a frozen length-1 array and a length-1 string's wrapper unchanged", () => {
