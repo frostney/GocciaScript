@@ -10,6 +10,7 @@ interface
 const
   // Semicolons
   SSuggestAddSemicolon = 'Add a '';'' at the end of the statement';
+  SSuggestAddBodyOrSemicolon = 'Add a body in braces, or a '';'' to end the declaration';
 
   // Closing delimiters
   SSuggestCloseBlock = 'Add a matching ''}'' to close the block';
