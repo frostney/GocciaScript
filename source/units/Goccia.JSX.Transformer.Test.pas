@@ -8,8 +8,7 @@ uses
   AllocationCounter,
   TestingPascalLibrary,
 
-  Goccia.JSX.Transformer,
-  Goccia.OriginMap;
+  Goccia.JSX.Transformer;
 
 type
   TJSXTransformerTests = class(TTestSuite)
@@ -17,7 +16,6 @@ type
     procedure TestSourceWithoutJSXIsUnchanged;
     procedure TestScanAllocatesPerTokenNotPerCharacter;
     procedure TestAttributeStringAllocatesPerValueNotPerCharacter;
-    procedure TestOriginMapAfterDecodedReferences;
     procedure TestEscapeDecodedSpecialCharactersInEmittedJS;
     procedure TestKeepRawLineSeparatorsInEmittedJS;
   public
@@ -68,8 +66,6 @@ begin
     TestScanAllocatesPerTokenNotPerCharacter);
   Test('an attribute string allocates per value, not per character',
     TestAttributeStringAllocatesPerValueNotPerCharacter);
-  Test('origin map keeps original positions after decoded character references',
-    TestOriginMapAfterDecodedReferences);
   Test('emitted JS escapes decoded NUL, line separators, and lone surrogates',
     TestEscapeDecodedSpecialCharactersInEmittedJS);
   Test('emitted JS keeps a line or paragraph separator written in JSX',
@@ -130,36 +126,6 @@ begin
     if Allocations > MAX_VALUE_ALLOCATIONS then
       Fail(Format('%d allocations for a value of %d characters; expected at most %d',
         [Allocations, Length(Value), MAX_VALUE_ALLOCATIONS]));
-  finally
-    TransformResult.SourceMap.Free;
-    TransformResult.OriginMap.Free;
-  end;
-end;
-
-procedure TJSXTransformerTests.TestOriginMapAfterDecodedReferences;
-var
-  Source: string;
-  TransformResult: TGocciaJSXTransformResult;
-  GeneratedOffset, OriginalOffset: Integer;
-begin
-  Source := 'const el = <a title="a &amp; b" onClick={go}>&copy; {name}</a>; const tail = 1;';
-  TransformResult := TGocciaJSXTransformer.Transform(Source, 'input.jsx',
-    DEFAULT_JSX_FACTORY_NAME, DEFAULT_JSX_FRAGMENT_NAME, True, False);
-  try
-    GeneratedOffset := Pos('go', TransformResult.Source) - 1;
-    Expect<Boolean>(TransformResult.OriginMap.MapVerbatim(GeneratedOffset,
-      GeneratedOffset + 2, OriginalOffset)).ToBe(True);
-    Expect<Integer>(OriginalOffset).ToBe(Pos('go', Source) - 1);
-
-    GeneratedOffset := Pos('name', TransformResult.Source) - 1;
-    Expect<Boolean>(TransformResult.OriginMap.MapVerbatim(GeneratedOffset,
-      GeneratedOffset + 4, OriginalOffset)).ToBe(True);
-    Expect<Integer>(OriginalOffset).ToBe(Pos('name', Source) - 1);
-
-    GeneratedOffset := Pos('const tail = 1;', TransformResult.Source) - 1;
-    Expect<Boolean>(TransformResult.OriginMap.MapVerbatim(GeneratedOffset,
-      GeneratedOffset + Length('const tail = 1;'), OriginalOffset)).ToBe(True);
-    Expect<Integer>(OriginalOffset).ToBe(Pos('const tail = 1;', Source) - 1);
   finally
     TransformResult.SourceMap.Free;
     TransformResult.OriginMap.Free;

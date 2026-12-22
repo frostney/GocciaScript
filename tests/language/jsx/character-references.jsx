@@ -14,11 +14,13 @@ describe("JSX HTML character references", () => {
         xml="&quot;&lt;&gt;&apos;"
         latin="&nbsp;|&copy;|&AElig;|&zwnj;|&thetasym;"
         caseSensitive="&Agrave;&agrave;&Alpha;&alpha;&Dagger;&dagger;"
+        prefixes="&not;&notin;&sup;&sup1;&supe;&theta;"
       />
     );
     expect(el.props.amp).toBe("a & b");
     expect(el.props.xml).toBe("\"<>'");
     expect(el.props.latin).toBe(" |©|Æ|‌|ϑ");
+    expect(el.props.prefixes).toBe("\u00AC\u2209\u2283\u00B9\u2287\u03B8");
     expect(el.props.caseSensitive).toBe("ÀàΑα‡†");
   });
 
@@ -115,17 +117,22 @@ describe("JSX HTML character references", () => {
   });
 
   test("leaves malformed numeric references and an uppercase X as written", () => {
-    const el = <a t="&#; &#x; &#xZZ; &#1_0; &#X41;">&#; &#x; &#xZZ; &#X41;</a>;
-    expect(el.props.t).toBe("&#; &#x; &#xZZ; &#1_0; &#X41;");
-    expect(el.children).toEqual(["&#; &#x; &#xZZ; &#X41;"]);
+    const el = <a t="&#; &#x; &#xZZ; &#1_0; &#6a; &#X41;">&#; &#x; &#xZZ; &#6a; &#X41;</a>;
+    expect(el.props.t).toBe("&#; &#x; &#xZZ; &#1_0; &#6a; &#X41;");
+    expect(el.children).toEqual(["&#; &#x; &#xZZ; &#6a; &#X41;"]);
+    const cut = <a t="x&" u="x&#" v="x&#x">x&#x</a>;
+    expect([cut.props.t, cut.props.u, cut.props.v]).toEqual(["x&", "x&#", "x&#x"]);
+    expect(cut.children).toEqual(["x&#x"]);
   });
 
   test("leaves numeric references past U+10FFFF as written", () => {
     const el = (
-      <a t="&#1114112; &#x110000; &#999999999999999999999999;">&#1114112; &#x110000;</a>
+      <a t="&#1114112; &#x110000; &#999999999999999999999999; &#4294967361; &#x100000041;">
+        &#1114112; &#x110000; &#4294967361; &#x100000041;
+      </a>
     );
-    expect(el.props.t).toBe("&#1114112; &#x110000; &#999999999999999999999999;");
-    expect(el.children).toEqual(["&#1114112; &#x110000;"]);
+    expect(el.props.t).toBe("&#1114112; &#x110000; &#999999999999999999999999; &#4294967361; &#x100000041;");
+    expect(el.children).toEqual(["&#1114112; &#x110000; &#4294967361; &#x100000041;"]);
   });
 
   test("decodes a reference right after an ampersand that starts none", () => {
@@ -162,7 +169,7 @@ describe("JSX HTML character references", () => {
       </a>
     );
     expect(el.props.quoteAndSlash).toBe('"\\\'\\&');
-    expect(el.props.lineTerms).toBe("\n\r\t  ");
+    expect(el.props.lineTerms).toBe("\n\r\t\u2028\u2029");
     expect(el.props.nulBeforeDigit).toBe("\u00005\u00009");
     expect(el.props.surrogates.length).toBe(6);
     expect(el.props.surrogates.charCodeAt(0)).toBe(0xD800);
@@ -170,7 +177,7 @@ describe("JSX HTML character references", () => {
     expect(el.props.surrogates.charCodeAt(2)).toBe(0xDC00);
     expect(el.props.surrogates.charCodeAt(3)).toBe(0x7C);
     expect(el.props.surrogates.codePointAt(4)).toBe(0x10000);
-    expect(el.children[0]).toBe('"\\\n\r\t  \u00007\uD800');
+    expect(el.children[0]).toBe('"\\\n\r\t\u2028\u2029\u00007\uD800');
   });
 
   test("does not touch JavaScript strings or template literals in expression containers or outside JSX", () => {
