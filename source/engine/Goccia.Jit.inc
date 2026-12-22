@@ -2998,7 +2998,7 @@ begin
     opRegExp:
       begin
         if not Assigned(RegExpCreateHook) then Exit(ThrowError('SyntaxError', 'RegExp is not available'));
-        if not CallRegExpCreateHook(PStr(PtrOf(Fr^.Tpl^.Consts[B])), PStr(PtrOf(Fr^.Tpl^.Consts[C])), V) then Exit(False);
+        if not CallRegExpCreateHook(PStr(PtrOf(Fr^.Tpl^.Consts[C])), B, V) then Exit(False);
         VStack[Fr^.Base + A] := V;
       end;
     opGetPriv:

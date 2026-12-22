@@ -796,7 +796,9 @@ type
     function Here: Integer;
     function AddConst(V: TValue): Integer;
     function AtomConst(const S: UnicodeString): Integer;
+    function CheckedAtomConst(const S: UnicodeString; Limit: Integer): Integer;
     function NewIC(const Key: UnicodeString): Integer;
+    function SuperIC(const Key: UnicodeString): Integer;
     { registers }
     function AllocReg: Integer;
     function AllocRegs(N: Integer): Integer;
@@ -1942,6 +1944,8 @@ begin
       H := (H + 1) and Mask;
     end;
   end;
+  if FS.NConsts > MAX_C_INDEX then
+    raise ECompileError.Create('Too many constants in one function: more than 16777216');
   if FS.NConsts >= Length(T^.Consts) then SetLength(T^.Consts, FS.NConsts * 2 + 8);
   Result := FS.NConsts;
   T^.Consts[Result] := V;
@@ -1973,6 +1977,8 @@ function TCompiler.NewICSlot: Integer;
 var T: PFuncTemplate;
 begin
   T := FS.Tpl;
+  if FS.NICs > MAX_C_INDEX then
+    raise ECompileError.Create('Too many inline caches in one function: more than 16777216');
   if FS.NICs >= Length(T^.ICs) then SetLength(T^.ICs, FS.NICs * 2 + 8);
   Result := FS.NICs;
   Inc(FS.NICs);
@@ -1985,10 +1991,24 @@ begin
   Result := AddConst(MkPtr(AtomOf(S)));
 end;
 
+function TCompiler.CheckedAtomConst(const S: UnicodeString; Limit: Integer): Integer;
+begin
+  Result := AtomConst(S);
+  if Result > Limit then
+    raise ECompileError.CreateFmt('Too many constants in one function: more than %d', [Limit + 1]);
+end;
+
 function TCompiler.NewIC(const Key: UnicodeString): Integer;
 begin
   Result := NewICSlot;
   FS.Tpl^.ICs[Result].Key := AtomOf(Key);
+end;
+
+function TCompiler.SuperIC(const Key: UnicodeString): Integer;
+begin
+  Result := NewIC(Key);
+  if Result > MAX_C_SIGNED_INDEX then
+    raise ECompileError.Create('Too many inline caches in one function: more than 8388608');
 end;
 
 { ---------------- registers and scopes ---------------- }
@@ -2408,6 +2428,8 @@ begin
   T := F.Tpl;
   if ResolveLocal(F.Parent, N, Reg) then
   begin
+    if Length(T^.Upvals) >= MAX_UPVALS then
+      raise ECompileError.Create('Too many upvalues in one function: more than 65536');
     MarkCaptured(F.Parent, Reg);
     F.AddUpvalName(N);
     SetLength(T^.Upvals, Length(T^.Upvals) + 1);
@@ -2417,6 +2439,8 @@ begin
   end;
   PIdx := ResolveUpval(F.Parent, N);
   if PIdx < 0 then Exit(-1);
+  if Length(T^.Upvals) >= MAX_UPVALS then
+    raise ECompileError.Create('Too many upvalues in one function: more than 65536');
   F.AddUpvalName(N);
   SetLength(T^.Upvals, Length(T^.Upvals) + 1);
   T^.Upvals[High(T^.Upvals)].FromParentLocal := False;
@@ -2559,7 +2583,7 @@ begin
     LoadIdentInternal(WithNames[Idx[I]], T);
     Emit(Ins(opWithHas, T + 1, T, AtomConst(N)));
     J := EmitJ(opJF, T + 1, 0);
-    Emit(Ins(opWithGet, Dest, T, AtomConst(N)) or (QWord(Ord(FS.Tpl^.IsStrict)) shl 63));
+    Emit(Ins(opWithGet, Dest, T, CheckedAtomConst(N, MAX_C_SIGNED_INDEX)) or (QWord(Ord(FS.Tpl^.IsStrict)) shl 63));
     { ThisReg: the reference's environment; a call's this, where an eval's variable environment (declarative)
       gives undefined }
     if ThisReg >= 0 then
@@ -2591,7 +2615,7 @@ var J, J2, T: Integer;
 begin
   J := EmitJ(opJUndef, Env, 0);
   { 9.1.1.2.5 SetMutableBinding of an object environment }
-  Emit(Ins(opWithSet, Env, Src, AtomConst(N)) or (QWord(2 + Ord(FS.Tpl^.IsStrict)) shl 62));
+  Emit(Ins(opWithSet, Env, Src, CheckedAtomConst(N, MAX_WITH_SET_CONST)) or (QWord(2 + Ord(FS.Tpl^.IsStrict)) shl 62));
   J2 := EmitJ(opJmp, 0, 0);
   PatchHere(J);
   StoreIdentStatic(N, Src, False);
@@ -2705,7 +2729,7 @@ begin
   if N = 'NaN' then begin LoadNumber(NaN, Dest); Exit; end;
   if N = 'Infinity' then begin LoadNumber(Infinity, Dest); Exit; end;
   U := GLexIndex(AtomOf(N));
-  if U >= 0 then begin Emit(Ins(opGetGLex, Dest, 0, U)); Exit; end;
+  if (U >= 0) and (U <= MAX_C_INDEX) then begin Emit(Ins(opGetGLex, Dest, 0, U)); Exit; end;
   Emit(Ins(opGetGlobal, Dest, 0, NewIC(N)));
 end;
 
@@ -2722,7 +2746,7 @@ begin
     LoadIdentInternal(WithNames[Idx[I]], T);
     Emit(Ins(opWithHas, T + 1, T, AtomConst(N)));
     J := EmitJ(opJF, T + 1, 0);
-    Emit(Ins(opWithSet, T, Src, AtomConst(N)) or (QWord(2 + Ord(FS.Tpl^.IsStrict)) shl 62));
+    Emit(Ins(opWithSet, T, Src, CheckedAtomConst(N, MAX_WITH_SET_CONST)) or (QWord(2 + Ord(FS.Tpl^.IsStrict)) shl 62));
     SetLength(Ends, Length(Ends) + 1);
     Ends[High(Ends)] := EmitJ(opJmp, 0, 0);
     PatchHere(J);
@@ -2851,7 +2875,7 @@ begin
     end;
   end;
   U := GLexIndex(AtomOf(N));
-  if U >= 0 then begin Emit(Ins(opSetGLex, Src, 0, U)); Exit; end;
+  if (U >= 0) and (U <= MAX_C_INDEX) then begin Emit(Ins(opSetGLex, Src, 0, U)); Exit; end;
   Emit(Ins(opSetGlobal, Src, 0, NewIC(N)));
 end;
 
@@ -2963,6 +2987,8 @@ function TCompiler.ChildIndex(T: PFuncTemplate): Integer;
 var P: PFuncTemplate;
 begin
   P := FS.Tpl;
+  if Length(P^.Children) > MAX_C_INDEX then
+    raise ECompileError.Create('Too many nested functions in one function: more than 16777216');
   SetLength(P^.Children, Length(P^.Children) + 1);
   P^.Children[High(P^.Children)] := T;
   Result := High(P^.Children);
@@ -3180,6 +3206,8 @@ begin
   ProfLine := -1;
   if Length(PresetUpvals) > 0 then
   begin
+    if Length(PresetUpvals) > MAX_UPVALS then
+      raise ECompileError.Create('Too many upvalues in one function: more than 65536');
     SetLength(T^.Upvals, Length(PresetUpvals));
     for I := 0 to High(PresetUpvals) do
     begin
@@ -4049,7 +4077,7 @@ begin
   begin
     U := AllocReg;
     LoadIdentInternal(EvalVarEnv, U);
-    Emit(Ins(opWithSet, U, Src, AtomConst(FD.Name)));
+    Emit(Ins(opWithSet, U, Src, CheckedAtomConst(FD.Name, MAX_WITH_SET_CONST)));
     FreeTo(U);
     Exit;
   end;
@@ -4302,7 +4330,7 @@ begin
   if EvalVarEnv = '' then Exit(False);
   U := AllocReg;
   LoadIdentInternal(EvalVarEnv, U);
-  Emit(Ins(opWithSet, U, R, AtomConst(N)));
+  Emit(Ins(opWithSet, U, R, CheckedAtomConst(N, MAX_WITH_SET_CONST)));
   FreeTo(U);
 end;
 
@@ -7193,7 +7221,7 @@ begin
           if Def.FElements[J].Kind = cekGetter then LoadIdentInternal('%m' + IntToStr(J), R)
           else LoadIdentInternal('%m' + IntToStr(J), R + 1);
         end;
-      Emit(Ins(opAddPriv, Obj, R or $8000, K));
+      Emit(Ins(opAddPriv, Obj, R, K or ADDPRIV_ACCESSOR));
     end;
     FreeTo(K);
   end;
@@ -7630,9 +7658,16 @@ begin
             EmitClosure(Tmp, T);
             if KeyReg >= 0 then Emit(Ins(opSetFnName, Tmp, KeyReg, 1));
             { GocciaScript's auto-accessor is an enumerable property }
-            if E.Kind = cekAccessor then R := Tmp or $8000 else R := Tmp;
-            if KeyReg >= 0 then Emit(Ins(opDefGetterC, Target, R, KeyReg))
-            else Emit(Ins(opDefGetter, Target, R, AtomConst(Name)));
+            if KeyReg >= 0 then
+            begin
+              if E.Kind = cekAccessor then Emit(Ins(opDefGetterC, Target, Tmp, KeyReg or DEF_ACCESSORC_ENUM))
+              else Emit(Ins(opDefGetterC, Target, Tmp, KeyReg));
+            end
+            else
+            begin
+              if E.Kind = cekAccessor then Emit(Ins(opDefGetter, Target, Tmp, CheckedAtomConst(Name, MAX_C_SIGNED_INDEX) or DEF_ACCESSOR_ENUM))
+              else Emit(Ins(opDefGetter, Target, Tmp, CheckedAtomConst(Name, MAX_C_SIGNED_INDEX)));
+            end;
           end;
           if E.Kind in [cekSetter, cekAccessor] then
           begin
@@ -7645,7 +7680,7 @@ begin
             EmitClosure(Tmp, T);
             if KeyReg >= 0 then Emit(Ins(opSetFnName, Tmp, KeyReg, 2));
             if KeyReg >= 0 then Emit(Ins(opDefSetterC, Target, Tmp, KeyReg))
-            else Emit(Ins(opDefSetter, Target, Tmp, AtomConst(Name)));
+            else Emit(Ins(opDefSetter, Target, Tmp, CheckedAtomConst(Name, MAX_C_SIGNED_INDEX)));
           end;
           CovMute := False;
           if (KeyReg >= 0) and (Length(E.Decorators) = 0) and (E.Kind <> cekAccessor) then FreeTo(KeyReg)
@@ -8249,10 +8284,10 @@ begin
     if FS.Tpl^.IsStrict then EvalHint := 2
     else EvalHint := Ord((FS.Parent = nil) and (Goal in [1, 2])) * 2 + 1;
     { in function code the eval code gets the call site's bindings }
-    if FS.Parent <> nil then EvalDescConst := AtomConst(BuildEvalDesc) + 1
+    if FS.Parent <> nil then EvalDescConst := CheckedAtomConst(BuildEvalDesc, MAX_C_INDEX - 1) + 1
     else if ((Goal in [0, 1, 2]) and TopLevelBlockBindings) or (Goal = 3) then
       { (a module's top level always: its this is undefined, and its imports are its names) }
-      EvalDescConst := AtomConst(BuildEvalDescTop) + 1;
+      EvalDescConst := CheckedAtomConst(BuildEvalDescTop, MAX_C_INDEX - 1) + 1;
   end;
   if E.Optional then ChainAdd(EmitJ(opJNullish, Base, 0));
   Argc := CompileArgs(E.Arguments, Base + 2, Spread, E);
@@ -8320,7 +8355,7 @@ begin
     Emit(Ins(opGetSuper, Dest, H, -1 - K));
   end
   else
-    Emit(Ins(opGetSuper, Dest, H, NewIC(Key)));
+    Emit(Ins(opGetSuper, Dest, H, SuperIC(Key)));
   FreeTo(Save);
 end;
 
@@ -8340,7 +8375,7 @@ begin
     ExprTo(KeyExpr, K);
     KeyOp := -1 - K;
   end
-  else KeyOp := NewIC(Key);
+  else KeyOp := SuperIC(Key);
   H := HomeRegister(SuperNode);
   if H < 0 then
   begin
@@ -8452,7 +8487,7 @@ begin
     ExprTo(KeyExpr, K);
     KeyOp := -1 - K;
   end
-  else KeyOp := NewIC(Key);
+  else KeyOp := SuperIC(Key);
   H := HomeRegister(SuperNode);
   if H < 0 then
   begin
@@ -8667,7 +8702,7 @@ begin
             False, True, False, False, False, False);
           T^.SourceRange := TGocciaGetterExpression(P.Accessor).SourceRange;
           EmitClosure(V, T);
-          Emit(Ins(opDefGetter, Obj, V or $8000, AtomConst(P.StaticKey)));
+          Emit(Ins(opDefGetter, Obj, V, CheckedAtomConst(P.StaticKey, MAX_C_SIGNED_INDEX) or DEF_ACCESSOR_ENUM));
         end;
       pstSetter:
         begin
@@ -8679,7 +8714,7 @@ begin
             TGocciaSetterExpression(P.Accessor).Body, False, True, False, False, False, False);
           T^.SourceRange := TGocciaSetterExpression(P.Accessor).SourceRange;
           EmitClosure(V, T);
-          Emit(Ins(opDefSetter, Obj, V or $8000, AtomConst(P.StaticKey)));
+          Emit(Ins(opDefSetter, Obj, V, CheckedAtomConst(P.StaticKey, MAX_C_SIGNED_INDEX) or DEF_ACCESSOR_ENUM));
         end;
       pstComputedGetter, pstComputedSetter:
         begin
@@ -8696,7 +8731,7 @@ begin
             T^.SourceRange := TGocciaGetterExpression(Pair.Value).SourceRange;
             EmitClosure(V, T);
             Emit(Ins(opSetFnName, V, K, 1));
-            Emit(Ins(opDefGetterC, Obj, V or $8000, K));
+            Emit(Ins(opDefGetterC, Obj, V, K or DEF_ACCESSORC_ENUM));
           end
           else
           begin
@@ -8709,7 +8744,7 @@ begin
             T^.SourceRange := TGocciaSetterExpression(Pair.Value).SourceRange;
             EmitClosure(V, T);
             Emit(Ins(opSetFnName, V, K, 2));
-            Emit(Ins(opDefSetterC, Obj, V or $8000, K));
+            Emit(Ins(opDefSetterC, Obj, V, K or DEF_ACCESSORC_ENUM));
           end;
         end;
     else
@@ -8826,8 +8861,11 @@ begin
   end;
   Strs := AllocReg;
   { 13.2.8.4 GetTemplateObject: one frozen template object per site and realm }
-  Site := TemplateSiteNext;
-  Inc(TemplateSiteNext);
+  { the site numbers are the thread's (a bytecode file reserves its own the same way), so the limit counts every tagged
+    template this thread compiled }
+  Site := ReserveTemplateSites(1);
+  if Site < 0 then
+    raise ECompileError.Create('Too many tagged templates compiled on one thread: more than 8388607');
   Emit(Ins(opTemplateObj, Strs, 0, Site));
   JMade := EmitJ(opJNotUndef, Strs, 0);
   Emit(Ins(opNewArr, Strs, 0, 0));
@@ -9394,8 +9432,8 @@ begin
       Msg := CallRegExpValidateHook(TGocciaRegexLiteralExpression(E).Pattern, TGocciaRegexLiteralExpression(E).Flags);
       if Msg <> '' then RaiseEarlyError(Msg, E);
     end;
-    Emit(Ins(opRegExp, Dest, AtomConst(TGocciaRegexLiteralExpression(E).Pattern),
-      AtomConst(TGocciaRegexLiteralExpression(E).Flags)));
+    Emit(Ins(opRegExp, Dest, EncodeRegExpFlags(TGocciaRegexLiteralExpression(E).Flags),
+      AtomConst(TGocciaRegexLiteralExpression(E).Pattern)));
   end
   else if E is TGocciaYieldExpression then
   begin
@@ -10118,7 +10156,12 @@ begin
   begin
     if (Slot < MODCACHE_LIMIT) and ResolveLocal(FS, ModCacheName(Slot), C) and (C < MODCACHE_LIMIT) then
       Emit(Ins(opModGetC, Dest, T, Slot or (C shl 12)))
-    else Emit(Ins(opModGet, Dest, T, Slot));
+    else
+    begin
+      if Slot > MAX_C_INDEX then
+        raise ECompileError.Create('Too many module bindings: more than 16777216');
+      Emit(Ins(opModGet, Dest, T, Slot));
+    end;
     Exit;
   end;
   if Slot < MODCACHE_LIMIT then
@@ -10134,6 +10177,8 @@ begin
       end;
     end;
   end;
+  if Slot > MAX_C_INDEX then
+    raise ECompileError.Create('Too many module bindings: more than 16777216');
   T := AllocReg;
   LoadIdentInternal('%modcells', T);
   Emit(Ins(opModGet, Dest, T, Slot));
@@ -10189,6 +10234,8 @@ begin
     { the cell reaches other modules and namespaces before the declaration runs: its entry stores the hole. An
       export const's cell is marked immutable, for its importers' caches }
     InTDZ(ModPublish[I]);
+    if ModImportNames.Count + I >= MODCELL_CONST then
+      raise ECompileError.Create('Too many module bindings: more than 8388608');
     if BindingIsConst(ModPublish[I]) then Emit(Ins(opMakeModCell, R, TR, (ModImportNames.Count + I) or MODCELL_CONST))
     else Emit(Ins(opMakeModCell, R, TR, ModImportNames.Count + I));
   end;
