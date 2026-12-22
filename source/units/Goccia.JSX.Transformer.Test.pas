@@ -20,6 +20,7 @@ type
     procedure TestDecodeCharacterReferencesZeroAllocWhenUnchanged;
     procedure TestOriginMapAfterDecodedReferences;
     procedure TestEscapeDecodedSpecialCharactersInEmittedJS;
+    procedure TestEscapeRawLineSeparatorsInEmittedJS;
   public
     procedure SetupTests; override;
   end;
@@ -50,6 +51,8 @@ begin
     TestOriginMapAfterDecodedReferences);
   Test('emitted JS escapes decoded NUL, line separators, and lone surrogates',
     TestEscapeDecodedSpecialCharactersInEmittedJS);
+  Test('emitted JS escapes a line or paragraph separator written in JSX',
+    TestEscapeRawLineSeparatorsInEmittedJS);
 end;
 
 procedure TJSXTransformerTests.TestSourceWithoutJSXIsUnchanged;
@@ -145,6 +148,27 @@ begin
   try
     Expect<Boolean>(Pos('\u00005\n\r\t\u2028\u2029\uD800|\uDC00\"\\',
       TransformResult.Source) > 0).ToBe(True);
+  finally
+    TransformResult.SourceMap.Free;
+    TransformResult.OriginMap.Free;
+  end;
+end;
+
+{ A raw U+2028 or U+2029 left in the emitted string would end a line for
+  the lexer, so every later position in the file would be counted a line too
+  far. }
+procedure TJSXTransformerTests.TestEscapeRawLineSeparatorsInEmittedJS;
+var
+  Source: string;
+  TransformResult: TGocciaJSXTransformResult;
+begin
+  Source := 'const el = <a v="x' + #$2028 + 'y">p' + #$2029 + 'q</a>;';
+  TransformResult := TGocciaJSXTransformer.Transform(Source, 'input.jsx');
+  try
+    Expect<Integer>(Pos(#$2028, TransformResult.Source)).ToBe(0);
+    Expect<Integer>(Pos(#$2029, TransformResult.Source)).ToBe(0);
+    Expect<Boolean>(Pos('"x\u2028y"', TransformResult.Source) > 0).ToBe(True);
+    Expect<Boolean>(Pos('"p\u2029q"', TransformResult.Source) > 0).ToBe(True);
   finally
     TransformResult.SourceMap.Free;
     TransformResult.OriginMap.Free;

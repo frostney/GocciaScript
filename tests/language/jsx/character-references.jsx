@@ -113,6 +113,17 @@ describe("JSX HTML character references", () => {
     ]);
   });
 
+  test("decodes each reference once, so a decoded ampersand does not start another reference", () => {
+    const el = (
+      <a double="&amp;copy; &amp;#65; &amp;amp; &#38;lt;" single='&amp;copy; &#x26;quot;'>
+        &amp;copy; &amp;#65; &amp;amp; &#38;lt;
+      </a>
+    );
+    expect(el.props.double).toBe("&copy; &#65; &amp; &lt;");
+    expect(el.props.single).toBe("&copy; &quot;");
+    expect(el.children).toEqual(["&copy; &#65; &amp; &lt;"]);
+  });
+
   test("escapes every decoded special character cleanly in emitted JavaScript strings", () => {
     const el = (
       <a
