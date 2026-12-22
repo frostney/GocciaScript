@@ -30,6 +30,9 @@ test("goccia:json5", () => {
   const badKey = wire.watch(() => JSON5.parse("{\r\n\r\u2028\u2029\\u0021:1}"));
   expect(badKey.threw).toBe(true);
   expect(badKey.hits).toEqual([]);
+  const trailingCr = wire.watch(() => JSON5.parse("/*\r"));
+  expect(trailingCr.threw).toBe(true);
+  expect(trailingCr.hits).toEqual([]);
 });
 
 test("goccia:jsonl", () => {
