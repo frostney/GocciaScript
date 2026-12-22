@@ -781,6 +781,14 @@ begin
               TestFailed := True;
               RecordTestFailure(Result, E);
             end;
+          on E: TObject do
+            if not TestFailed then
+            begin
+              TestFailed := True;
+              Result.Status := tsFail;
+              Result.ErrorMessage := E.ClassName;
+              Result.ErrorDetail := '';
+            end;
         end;
       end;
     end;
