@@ -122,6 +122,11 @@ test('workflow jobs that run after a failed dependency skip a cancelled run', ()
 // inside it does not count, and neither does one under another key of the
 // step, such as `env:`.
 function githubScriptSteps(workflowText) {
+  // A plain or quoted scalar without its quotes and trailing comment.
+  const scalar = text => {
+    const quoted = /^(['"])(.*?)\1 *(?:#.*)?$/.exec(text);
+    return quoted ? quoted[2] : text.replace(/ +#.*$/, '').trimEnd();
+  };
   const steps = [];
   let step = null;
   const close = () => {
@@ -140,8 +145,8 @@ function githubScriptSteps(workflowText) {
     const key = /^ {6}(?:- | {2})([\w-]+): *(.*)$/.exec(line);
     if (key) {
       step.key = key[1];
-      const value = key[2].replace(/ +#.*$/, '').replace(/^(['"])(.*)\1$/, '$2');
-      if (key[1] === 'name') step.name = key[2];
+      const value = scalar(key[2]);
+      if (key[1] === 'name') step.name = value;
       if (key[1] === 'uses' && value.startsWith('actions/github-script@')) step.uses = value;
     }
     const retries = /^ {10}retries: *['"]?(\d+)['"]? *(?:#.*)?$/.exec(line);
@@ -169,12 +174,19 @@ test('the github-script step reader counts only the retries input of a step', ()
     '        with:',
     '          script: |',
     '            retries: 3',
-    '      - uses: "actions/github-script@0123456789abcdef"',
+    '      - name: "Quoted name" # with a comment',
+    '        uses: "actions/github-script@0123456789abcdef" # v9',
     '        with:',
-    "          retries: '2'",
+    "          retries: '2' # twice",
     '          script: return 1',
     '      - name: Another action',
     '        uses: actions/checkout@0123456789abcdef',
+    '        with:',
+    '          retries: 3',
+    '      - uses: actions/github-script@0123456789abcdef # v9',
+    '  matrix:',
+    '    strategy:',
+    '      matrix:',
     '        with:',
     '          retries: 3',
     '  reusable:',
@@ -183,7 +195,8 @@ test('the github-script step reader counts only the retries input of a step', ()
   assert.deepEqual(githubScriptSteps(workflow), [
     { name: 'Sets the input', retries: 3 },
     { name: 'Sets it somewhere else', retries: 0 },
-    { name: 'actions/github-script@0123456789abcdef', retries: 2 },
+    { name: 'Quoted name', retries: 2 },
+    { name: 'actions/github-script@0123456789abcdef', retries: 0 },
   ]);
 });
 
@@ -192,13 +205,14 @@ test('github-script steps try a failed GitHub API request again', () => {
   for (const file of readdirSync(workflows).filter(name => /\.ya?ml$/.test(name))) {
     const text = readFileSync(join(workflows, file), 'utf8');
     const steps = githubScriptSteps(text);
-    const uses = text.split('\n')
-      .filter(line => /^\s*(?:- )?uses: *['"]?actions\/github-script@/.test(line)).length;
-    assert.equal(steps.length, uses,
-      `${file} names actions/github-script ${uses} times, but this test read ${steps.length} steps that use it`);
+    // Every line that names the action must be a step this test read, so a
+    // step written in a shape the reader skips fails here instead of passing.
+    const mentions = text.split('\n').filter(line => line.includes('actions/github-script@')).length;
+    assert.equal(steps.length, mentions,
+      `${file} names actions/github-script@ on ${mentions} line(s), but this test read ${steps.length} step(s) that use it: write each as a block-style step with \`uses:\` and its value on one line`);
     for (const step of steps) {
       assert.ok(step.retries >= 1,
-        `${file} step "${step.name}" uses actions/github-script without \`retries\`, so one 5xx answer from GitHub's API fails its job`);
+        `${file} step "${step.name}" uses actions/github-script without a literal \`retries\` of 1 or more under \`with:\`; with none, one 5xx answer from GitHub's API fails its job`);
     }
   }
 });
