@@ -147,6 +147,27 @@ describe("await in an async arrow function in a class static block", () => {
     expect(await build()).toBe("deep");
   });
 
+  test("accepts await in the methods and fields of a class in the arrow's parameters", async () => {
+    class Box {
+      static read;
+      static {
+        Box.read = async (
+          Inner = class {
+            later = async () => await Promise.resolve("field");
+            async read() {
+              return await Promise.resolve("method");
+            }
+          },
+        ) => {
+          const inner = new Inner();
+          return [await inner.read(), await inner.later()];
+        };
+      }
+    }
+
+    expect(await Box.read()).toEqual(["method", "field"]);
+  });
+
   test("rejects the arrow's promise when the awaited promise rejects", async () => {
     class Box {
       static read;
