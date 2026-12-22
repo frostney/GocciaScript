@@ -78,18 +78,22 @@ Every request `scripts/fetch-binaries.ts` makes (the release lookups, the live
 site's version list on fallback, and every archive download) retries server
 errors (`500`, `502`, `503`, `504`), `429`, timeouts, and network errors up to
 4 attempts with growing pauses (`1s`, `2s`, `4s`, or a longer `Retry-After`),
-and starts no attempt or pause once 60 seconds have passed (#2972). An attempt
-waits at most 30 seconds for an answer and then for each next part of its body,
-so a slow download that keeps arriving is not cut. Client errors such as `401`,
-`403`, and `404` are not retried by this rule (token refusal still falls back
-without a token, and missing assets keep their existing behavior), except a
+and starts no attempt or pause once 60 seconds have passed since the request
+began (#2972). An attempt waits at most 30 seconds for an answer and then for
+each next part of its body, so a slow download that keeps arriving is not cut.
+Client errors are not retried by this rule. A token GitHub refuses (`401`,
+`403`, or `429`) is not sent again: the request is made again at once without
+it. A request without a token that GitHub refuses, also after retrying a `429`,
+falls back to the live site's list (for the nightly's lookup, to its download
+address), and missing assets keep their existing behavior. The exception is a
 `404` for the nightly: the nightly workflow deletes its release and creates it
 again, so the nightly's release lookup and archives are asked again every 5
-seconds for up to 60 seconds, and a nightly archive that no longer matches the
-record read earlier sends the nightly through again with a fresh record
-(#3134). Each request of that wait follows the first rule, so a nightly request
-that keeps failing gives up after at most about two and a half minutes. A
-released version's `404` is asked once.
+seconds for up to 60 seconds (#3134). Each request of that wait follows the
+rule above, so a nightly request that keeps failing gives up after at most
+about two and a half minutes, or twice that when GitHub refuses the token
+partway through. A nightly archive whose digest no longer matches the record
+read earlier sends the nightly through again when a fresh record's digests
+differ, at most twice. A released version's `404` is asked once.
 
 The flags come from running each version's two binaries with `--help` and with
 no arguments, on every build, cached or not. A binary that does neither cleanly

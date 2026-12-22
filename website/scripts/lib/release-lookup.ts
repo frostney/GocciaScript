@@ -29,6 +29,7 @@
 import { pickPrecedenceVersions } from "../../src/lib/github";
 import { type GithubToken, githubToken } from "./github-token";
 import {
+  downloadAssetBytes,
   formatDuration,
   formatElapsed,
   formatFailureDetail,
@@ -66,7 +67,7 @@ export function isNightlyTag(tag: string, nightlyTag: string): boolean {
 /** The retry options an archive download of `tag` adds to the shared rule:
  *  the nightly's archives wait out a `404` (#3134), a released version's do
  *  not. */
-export function archiveRetryOptions(
+function archiveRetryOptions(
   tag: string,
   nightlyTag: string,
   assetName: string,
@@ -77,6 +78,26 @@ export function archiveRetryOptions(
     notFoundWaitMs: NIGHTLY_NOT_FOUND_WAIT_MS,
     onNotFound: (info) => warn(notFoundWaitLine(`download ${assetName}`, info)),
   };
+}
+
+/** Download a release archive of `tag` under the shared retry rule
+ *  (#2972); the nightly's archives also wait out a `404` while the nightly
+ *  workflow replaces its release (#3134). */
+export function downloadReleaseAsset(
+  tag: string,
+  nightlyTag: string,
+  asset: { name: string; browser_download_url: string },
+  ctx: Pick<LookupContext, "fetch" | "warn" | "retry">,
+): Promise<Uint8Array> {
+  return downloadAssetBytes(asset, {
+    fetch: ctx.fetch,
+    userAgent: USER_AGENT,
+    warn: ctx.warn,
+    retry: {
+      ...ctx.retry,
+      ...archiveRetryOptions(tag, nightlyTag, asset.name, ctx.warn),
+    },
+  });
 }
 
 /** The one origin a GitHub token is sent to. */
@@ -157,7 +178,8 @@ export function githubApiRoot(env: LookupContext["env"]): string {
  *  errors, timeouts and network errors are retried through `retryFetch` (and
  *  unauthenticated `429` as well); a token GitHub refuses (`401`, `403` or
  *  `429`) is not sent again and gets a fresh lookup without it. Throws
- *  `GithubRefusalError` when the last attempt was refused, and a plain `Error`
+ *  `GithubRefusalError` when the last request was refused at any attempt
+ *  (so a `429` retried into a `5xx` still falls back), and a plain `Error`
  *  with `<label> HTTP <status>` (plus attempt count when retried) for any
  *  other failure. */
 export async function githubApiGet<T>(
@@ -167,6 +189,10 @@ export async function githubApiGet<T>(
   retry: RetryOptions = {},
 ): Promise<T> {
   const attempts: string[] = [];
+  // The last refused answer (401, 403 or 429) of the current `send`, which
+  // may be followed by other failures while an unauthenticated 429 is
+  // retried.
+  let refusal: string | null = null;
   const send = async (
     token: GithubToken | null,
   ): Promise<RetryFetchResult<string>> => {
@@ -177,6 +203,14 @@ export async function githubApiGet<T>(
     };
     if (token) headers.Authorization = `Bearer ${token.value}`;
     const credential = token ? `with ${token.variable}` : "without a token";
+    refusal = null;
+    const watchRefusal = async (u: string, init: RequestInit) => {
+      const res = await ctx.fetch(u, init);
+      if (REFUSED_STATUSES.has(res.status)) {
+        refusal = `${formatHttpStatus(res)} ${credential}`;
+      }
+      return res;
+    };
     const retryOptions: RetryOptions = {
       ...ctx.retry,
       ...retry,
@@ -200,7 +234,7 @@ export async function githubApiGet<T>(
     let result: RetryFetchResult<string>;
     try {
       result = await retryFetch(
-        ctx.fetch,
+        watchRefusal,
         url,
         { headers },
         (res) => res.text(),
@@ -208,6 +242,10 @@ export async function githubApiGet<T>(
       );
     } catch (err) {
       if (err instanceof RetryFetchError) {
+        if (refusal) {
+          attempts.push(refusal, err.message);
+          throw new GithubRefusalError(label, attempts);
+        }
         throw new Error(`${label}: ${err.message}`, { cause: err });
       }
       throw err;
@@ -215,6 +253,13 @@ export async function githubApiGet<T>(
     const status = formatHttpStatus(result.response);
     const detail = result.ok ? "" : formatFailureDetail(result);
     const attempt = `${status} ${credential}${detail}`;
+    if (
+      !result.ok &&
+      refusal &&
+      !REFUSED_STATUSES.has(result.response.status)
+    ) {
+      attempts.push(refusal);
+    }
     attempts.push(attempt);
     if (token && REFUSED_STATUSES.has(result.response.status)) {
       ctx.warn(`${label}: ${attempt}; asking again without a token`);
@@ -230,7 +275,10 @@ export async function githubApiGet<T>(
     result = await send(null);
   }
   if (result.ok) return JSON.parse(result.body) as T;
-  if (REFUSED_STATUSES.has(result.response.status)) {
+  // As on `main`, a refusal falls back (to the live site, or the nightly's
+  // download address), also when an unauthenticated `429` was retried and
+  // the request then failed otherwise.
+  if (REFUSED_STATUSES.has(result.response.status) || refusal) {
     throw new GithubRefusalError(label, attempts);
   }
   throw new Error(`${label} ${formatHttpFailure(result)}`);
@@ -397,11 +445,12 @@ export async function planReleases(
     ctx.warn(
       `${err.message}; vendoring what the live site serves instead (${[...stableTags, nightlyTag].join(", ")}, from ${siteUrl}) through the release download addresses, without GitHub's digests`,
     );
+    const lookUpSite = async (tag: string) => fromDownloads(tag);
     return {
       stableTags,
       source: "site",
-      release: async (tag) => fromDownloads(tag),
-      refresh: async (tag) => fromDownloads(tag),
+      release: lookUpSite,
+      refresh: lookUpSite,
     };
   }
 
@@ -437,7 +486,9 @@ function replacedBy(old: GhRelease, fresh: GhRelease): boolean {
  *  whole release is vendored again from the new record (at most
  *  `maxRefreshes` times). A mismatch no new record explains stays what it
  *  was: the end of a native download, and for the wasm archive `withoutWasm`,
- *  the entry without its modules, as before. */
+ *  the entry without its modules, as before. Once native binaries were
+ *  vendored, any later failure returns `withoutWasm` of the last ones, so the
+ *  entry always describes the binaries on disk. */
 export async function vendorReplaceableRelease<E>(
   first: GhRelease,
   options: {
@@ -451,13 +502,19 @@ export async function vendorReplaceableRelease<E>(
 ): Promise<E> {
   const maxRefreshes = options.maxRefreshes ?? 2;
   let release = first;
+  // The native binaries last vendored, which stay on disk when a later pass
+  // fails before vendoring its own.
+  let entry: E | undefined;
   for (let refreshes = 0; ; refreshes++) {
-    let entry: E | undefined;
     try {
       entry = await options.native(release);
       return await options.wasm(release, entry);
     } catch (err) {
-      if (!(err instanceof DigestMismatchError)) throw err;
+      if (!(err instanceof DigestMismatchError)) {
+        if (entry !== undefined)
+          return options.withoutWasm(entry, err as Error);
+        throw err;
+      }
       let failure: Error = err;
       if (refreshes < maxRefreshes) {
         let fresh: GhRelease | undefined;

@@ -111,8 +111,6 @@ export class RetryFetchError extends Error {
   constructor(
     message: string,
     readonly attempts: number,
-    readonly timedOut: boolean,
-    readonly stoppedByDeadline: boolean,
     options?: { cause?: unknown },
   ) {
     super(message, options);
@@ -126,7 +124,7 @@ export function formatHttpStatus(
   return `HTTP ${res.status}${res.statusText ? ` ${res.statusText}` : ""}`;
 }
 
-export function formatAttempts(attempts: number): string {
+function formatAttempts(attempts: number): string {
   return `${attempts} ${attempts === 1 ? "attempt" : "attempts"}`;
 }
 
@@ -134,7 +132,7 @@ export function formatDuration(ms: number): string {
   return ms % 1_000 === 0 ? `${ms / 1_000}s` : `${ms}ms`;
 }
 
-export function formatAttemptSuffix(
+function formatAttemptSuffix(
   attempts: number,
   stoppedByDeadline: boolean,
   totalTimeoutMs: number,
@@ -429,7 +427,6 @@ async function retryTransient<T>(
         ),
     );
 
-    let activeResponse: Response | null = null;
     let attemptOutcome:
       | { kind: "ok"; response: Response; body: T }
       | { kind: "non-retryable-status"; response: Response }
@@ -439,7 +436,12 @@ async function retryTransient<T>(
     try {
       const work = (async () => {
         const res = await fetchFn(url, { ...init, signal: controller.signal });
-        activeResponse = res;
+        // An answer that comes after the attempt ended (from a `fetchFn`
+        // that ignores its signal) is dropped, not read.
+        if (controller.signal.aborted) {
+          cancelBody(res);
+          throw controller.signal.reason;
+        }
         if (!res.ok) {
           cancelBody(res);
           return isRetryableStatus(res.status)
@@ -467,7 +469,6 @@ async function retryTransient<T>(
       work.catch(() => {});
       attemptOutcome = await Promise.race([work, abortPromise]);
     } catch (err) {
-      if (activeResponse) cancelBody(activeResponse);
       if (externalSignal?.aborted) {
         throw err;
       }
@@ -475,6 +476,11 @@ async function retryTransient<T>(
     } finally {
       clearTimeout(timer);
       externalSignal?.removeEventListener("abort", onExternalAbort);
+      // End whatever of the attempt is still running: a `fetchFn` still
+      // waiting for an answer, or a body `watchBody` is reading (which this
+      // cancels). After a whole body this changes nothing.
+      if (!controller.signal.aborted)
+        controller.abort(new Error("attempt ended"));
     }
 
     if (attemptOutcome.kind === "ok") {
@@ -565,8 +571,6 @@ async function retryTransient<T>(
     throw new RetryFetchError(
       `timed out after ${formatDuration(limitMs)} (after ${formatAttempts(attemptsMade)})`,
       attemptsMade,
-      true,
-      stoppedByDeadline || lastHitTotalLimit,
       { cause: lastError },
     );
   }
@@ -574,8 +578,6 @@ async function retryTransient<T>(
   throw new RetryFetchError(
     `${errorMessage(lastError)} (${formatAttemptSuffix(attemptsMade, stoppedByDeadline, totalTimeoutMs)})`,
     attemptsMade,
-    false,
-    stoppedByDeadline,
     { cause: lastError },
   );
 }

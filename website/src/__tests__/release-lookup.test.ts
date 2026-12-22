@@ -2,8 +2,8 @@ import { afterEach, describe, expect, test } from "bun:test";
 import path from "node:path";
 
 import {
-  archiveRetryOptions,
   DEFAULT_SITE_VERSIONS_URL,
+  downloadReleaseAsset,
   type GhRelease,
   GithubRefusalError,
   isGithubApiUrl,
@@ -92,10 +92,21 @@ const SITE_VERSIONS = {
 type Call = { url: string; authorization: string | null };
 
 /** A stand-in `fetch` answering from `answer`, recording every request. */
+/** A clock that moves only when the code under test pauses. */
+function counterClock(): RetryOptions {
+  let time = 0;
+  return {
+    now: () => time,
+    sleep: async (ms) => {
+      time += ms;
+    },
+  };
+}
+
 function standIn(
   answer: (url: string, authorization: string | null) => Response,
   env: Record<string, string | undefined> = {},
-  retry: RetryOptions = { sleep: async () => {} },
+  retry: RetryOptions = counterClock(),
 ): { ctx: LookupContext; calls: Call[]; logs: string[]; warnings: string[] } {
   const calls: Call[] = [];
   const logs: string[] = [];
@@ -605,6 +616,58 @@ describe("transient server errors and 429 on release lookups (#2972)", () => {
     ).toBe(true);
   });
 
+  test("an unauthenticated 429 retried into 502s still falls back to the live site, as on main", async () => {
+    let listCalls = 0;
+    const { ctx, warnings } = standIn((url) => {
+      if (url === DEFAULT_SITE_VERSIONS_URL) return json(SITE_VERSIONS);
+      listCalls++;
+      return listCalls === 1
+        ? new Response("Too Many Requests", {
+            status: 429,
+            statusText: "Too Many Requests",
+          })
+        : new Response("Bad Gateway", {
+            status: 502,
+            statusText: "Bad Gateway",
+          });
+    });
+    const plan = await planReleases(OPTIONS, ctx);
+    expect(plan.source).toBe("site");
+    expect(listCalls).toBe(DEFAULT_MAX_ATTEMPTS);
+    expect(
+      warnings.some((w) =>
+        w.includes(
+          `GitHub refused the releases list: HTTP 429 Too Many Requests without a token, then HTTP 502 Bad Gateway without a token (after ${DEFAULT_MAX_ATTEMPTS} attempts);`,
+        ),
+      ),
+    ).toBe(true);
+  });
+
+  test("an unauthenticated 429 retried into network errors still falls back to the live site", async () => {
+    let listCalls = 0;
+    const { ctx, warnings } = standIn((url) => {
+      if (url === DEFAULT_SITE_VERSIONS_URL) return json(SITE_VERSIONS);
+      listCalls++;
+      if (listCalls === 1) {
+        return new Response("Too Many Requests", {
+          status: 429,
+          statusText: "Too Many Requests",
+        });
+      }
+      throw new TypeError("fetch failed");
+    });
+    const plan = await planReleases(OPTIONS, ctx);
+    expect(plan.source).toBe("site");
+    expect(listCalls).toBe(DEFAULT_MAX_ATTEMPTS);
+    expect(
+      warnings.some((w) =>
+        w.includes(
+          `GitHub refused the releases list: HTTP 429 Too Many Requests without a token, then fetch failed (after ${DEFAULT_MAX_ATTEMPTS} attempts);`,
+        ),
+      ),
+    ).toBe(true);
+  });
+
   test("a 503 then 200 from the live site fallback succeeds", async () => {
     let siteCalls = 0;
     const { ctx } = standIn((url) => {
@@ -993,6 +1056,47 @@ describe("vendorReplaceableRelease (#3134)", () => {
     expect(refreshes).toBe(0);
   });
 
+  test("a later pass that fails keeps the native binaries the first pass vendored, without modules", async () => {
+    const warnings: string[] = [];
+    let natives = 0;
+    const entry = await vendorReplaceableRelease(old, {
+      refresh: async () => replaced,
+      native: async (r) => {
+        natives++;
+        if (r === replaced)
+          throw new Error("download failed (after 4 attempts)");
+        return "native old";
+      },
+      wasm: async () => {
+        throw mismatch();
+      },
+      withoutWasm: (e, err) => {
+        warnings.push(`skipped: ${err.message}`);
+        return e;
+      },
+      warn: () => {},
+    });
+    expect(entry).toBe("native old");
+    expect(natives).toBe(2);
+    expect(warnings).toEqual(["skipped: download failed (after 4 attempts)"]);
+  });
+
+  test("a later pass whose native archive does not match either keeps the first pass's binaries", async () => {
+    const entry = await vendorReplaceableRelease(old, {
+      refresh: async () => replaced,
+      native: async (r) => {
+        if (r === replaced) throw mismatch();
+        return "native old";
+      },
+      wasm: async () => {
+        throw mismatch();
+      },
+      withoutWasm: (e) => e,
+      warn: () => {},
+    });
+    expect(entry).toBe("native old");
+  });
+
   test("stops after maxRefreshes new records", async () => {
     let n = 0;
     let natives = 0;
@@ -1022,32 +1126,73 @@ describe("vendorReplaceableRelease (#3134)", () => {
   });
 });
 
-describe("which archive downloads wait out a 404 (#3134)", () => {
-  test("the nightly's do, and say so while waiting", () => {
-    const warnings: string[] = [];
-    const options = archiveRetryOptions(
-      "nightly",
-      "nightly",
-      "gocciascript-nightly-linux-x64.tar.gz",
-      (line) => warnings.push(line),
+describe("release archive downloads (#2972, #3134)", () => {
+  const ARCHIVE = {
+    name: "gocciascript-nightly-linux-x64.tar.gz",
+    browser_download_url: "https://example.test/nightly.tar.gz",
+  };
+  const RELEASED = {
+    name: "gocciascript-0.20.0-linux-x64.tar.gz",
+    browser_download_url: "https://example.test/0.20.0.tar.gz",
+  };
+  const bytes = new Uint8Array([1, 2, 3]);
+  const notFound = () =>
+    new Response("Not Found", { status: 404, statusText: "Not Found" });
+
+  test("the nightly's archive answered 404, 404, then 200 is downloaded, saying so while waiting", async () => {
+    let n = 0;
+    const { ctx, calls, warnings } = standIn(() =>
+      ++n <= 2 ? notFound() : new Response(bytes),
     );
-    expect(options?.notFoundWaitMs).toBe(NIGHTLY_NOT_FOUND_WAIT_MS);
-    options?.onNotFound?.({ waitedMs: 5_000, waitMs: 60_000, delayMs: 5_000 });
+    expect(
+      await downloadReleaseAsset("nightly", "nightly", ARCHIVE, ctx),
+    ).toEqual(bytes);
+    expect(calls).toHaveLength(3);
     expect(warnings).toEqual([
+      "download gocciascript-nightly-linux-x64.tar.gz: HTTP 404 Not Found; asking again in 5s (a release being replaced answers 404 for a while; 0s of up to 60s)",
       "download gocciascript-nightly-linux-x64.tar.gz: HTTP 404 Not Found; asking again in 5s (a release being replaced answers 404 for a while; 5s of up to 60s)",
     ]);
   });
 
-  test("the nightly tag is matched whatever its case", () => {
-    expect(isNightlyTag("Nightly", "nightly")).toBe(true);
-    expect(
-      archiveRetryOptions("NIGHTLY", "nightly", "x", () => {}),
-    ).toBeDefined();
+  test("the nightly's archive answered 404 for the whole wait fails naming the time waited", async () => {
+    const { ctx, calls } = standIn(() => notFound());
+    await expect(
+      downloadReleaseAsset("Nightly", "nightly", ARCHIVE, ctx),
+    ).rejects.toThrow(
+      `download gocciascript-nightly-linux-x64.tar.gz HTTP 404 Not Found (still missing after asking for ${NIGHTLY_NOT_FOUND_WAIT_MS / 1_000}s, 13 requests)`,
+    );
+    expect(calls).toHaveLength(13);
   });
 
-  test("a released version's do not", () => {
+  test("a released version's archive answered 404 is asked once", async () => {
+    const { ctx, calls, warnings } = standIn(() => notFound());
+    await expect(
+      downloadReleaseAsset("0.20.0", "nightly", RELEASED, ctx),
+    ).rejects.toThrow(
+      "download gocciascript-0.20.0-linux-x64.tar.gz HTTP 404 Not Found",
+    );
+    expect(calls).toHaveLength(1);
+    expect(warnings).toEqual([]);
+  });
+
+  test("a released version's archive answered 504 then 200 is downloaded", async () => {
+    let n = 0;
+    const { ctx, calls } = standIn(() =>
+      ++n === 1
+        ? new Response("Gateway Timeout", {
+            status: 504,
+            statusText: "Gateway Timeout",
+          })
+        : new Response(bytes),
+    );
     expect(
-      archiveRetryOptions("0.20.0", "nightly", "x", () => {}),
-    ).toBeUndefined();
+      await downloadReleaseAsset("0.20.0", "nightly", RELEASED, ctx),
+    ).toEqual(bytes);
+    expect(calls).toHaveLength(2);
+  });
+
+  test("the nightly tag is matched whatever its case", () => {
+    expect(isNightlyTag("Nightly", "nightly")).toBe(true);
+    expect(isNightlyTag("0.20.0", "nightly")).toBe(false);
   });
 });

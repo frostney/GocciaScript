@@ -330,15 +330,15 @@ describe("retryFetch time limits", () => {
         {
           maxAttempts: 4,
           initialDelayMs: 10,
-          attemptTimeoutMs: 40,
-          totalTimeoutMs: 110,
+          attemptTimeoutMs: 200,
+          totalTimeoutMs: 550,
         },
       ),
-    ).rejects.toThrow(/timed out after 110ms \(after [23] attempts\)/);
+    ).rejects.toThrow(/timed out after 550ms \(after [23] attempts\)/);
     const elapsed = Date.now() - started;
     expect(calls).toBeGreaterThanOrEqual(2);
     expect(abortedSignals).toBe(calls);
-    expect(elapsed).toBeLessThan(1_000);
+    expect(elapsed).toBeLessThan(3_000);
   });
 
   test("recovers when attempt 1 hangs past attemptTimeoutMs and attempt 2 answers", async () => {
@@ -483,18 +483,18 @@ describe("downloadAssetBytes", () => {
             retry: {
               maxAttempts: 4,
               initialDelayMs: 10,
-              attemptTimeoutMs: 50,
-              totalTimeoutMs: 130,
+              attemptTimeoutMs: 250,
+              totalTimeoutMs: 650,
             },
           },
         ),
       ).rejects.toThrow(
         new RegExp(
-          `download ${ASSET.name.replaceAll(".", "\\.")}: timed out after 130ms \\(after \\d+ attempts?\\)`,
+          `download ${ASSET.name.replaceAll(".", "\\.")}: timed out after 650ms \\(after \\d+ attempts?\\)`,
         ),
       );
       expect(seen).toBeGreaterThanOrEqual(2);
-      expect(Date.now() - started).toBeLessThan(2_000);
+      expect(Date.now() - started).toBeLessThan(4_000);
     });
 
     test("cuts off a server that stalls mid-body and recovers on retry", async () => {
@@ -530,8 +530,8 @@ describe("downloadAssetBytes", () => {
           retry: {
             maxAttempts: 3,
             initialDelayMs: 10,
-            attemptTimeoutMs: 60,
-            totalTimeoutMs: 1_000,
+            attemptTimeoutMs: 200,
+            totalTimeoutMs: 3_000,
           },
         },
       );
@@ -567,17 +567,17 @@ describe("a slow body and Retry-After", () => {
     const result = await retryFetch(
       async () => {
         calls++;
-        return new Response(trickle(12, 20), { status: 200 });
+        return new Response(trickle(30, 20), { status: 200 });
       },
       "https://example.test/slow",
       {},
       async (res) => new Uint8Array(await res.arrayBuffer()),
-      { attemptTimeoutMs: 80, totalTimeoutMs: 100, initialDelayMs: 1 },
+      { attemptTimeoutMs: 200, totalTimeoutMs: 100, initialDelayMs: 1 },
     );
 
     expect(result.ok).toBe(true);
     if (result.ok) {
-      expect(result.body).toHaveLength(12);
+      expect(result.body).toHaveLength(30);
       expect(result.attempts).toBe(1);
     }
     expect(calls).toBe(1);
@@ -599,8 +599,8 @@ describe("a slow body and Retry-After", () => {
       {},
       (res) => res.text(),
       {
-        attemptTimeoutMs: 60,
-        totalTimeoutMs: 2_000,
+        attemptTimeoutMs: 200,
+        totalTimeoutMs: 3_000,
         initialDelayMs: 1,
         onRetry: (info) => reasons.push(info.reason),
       },
@@ -610,7 +610,7 @@ describe("a slow body and Retry-After", () => {
     if (result.ok) expect(result.body).toBe("whole");
     expect(calls).toBe(2);
     expect(reasons).toEqual([
-      "stalled: no data for 60ms while reading the body",
+      "stalled: no data for 200ms while reading the body",
     ]);
   });
 
@@ -712,6 +712,73 @@ describe("a slow body and Retry-After", () => {
 
     expect(result.ok).toBe(true);
     expect(calls).toBe(2);
+    expect(cancelled).toBe(true);
+  });
+
+  test("an answer that comes after its attempt timed out is cancelled, not read", async () => {
+    let lateCancelled = false;
+    let calls = 0;
+    const result = await retryFetch(
+      async () => {
+        calls++;
+        if (calls > 1) return new Response("whole", { status: 200 });
+        // A fetch that ignores its signal and answers after the time-out.
+        await Bun.sleep(300);
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            pull: () => new Promise(() => {}),
+            cancel() {
+              lateCancelled = true;
+            },
+          }),
+          { status: 200 },
+        );
+      },
+      "https://example.test/late",
+      {},
+      (res) => res.text(),
+      { attemptTimeoutMs: 100, totalTimeoutMs: 3_000, initialDelayMs: 1 },
+    );
+
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.body).toBe("whole");
+    await Bun.sleep(400);
+    expect(lateCancelled).toBe(true);
+  });
+
+  test("a body the reader stops reading partway through is cancelled", async () => {
+    let cancelled = false;
+    let sent = false;
+    await expect(
+      retryFetch(
+        async () =>
+          new Response(
+            new ReadableStream<Uint8Array>({
+              pull(controller) {
+                if (!sent) {
+                  sent = true;
+                  controller.enqueue(new Uint8Array([1]));
+                  return;
+                }
+                return new Promise(() => {});
+              },
+              cancel() {
+                cancelled = true;
+              },
+            }),
+            { status: 200 },
+          ),
+        "https://example.test/partial",
+        {},
+        async (res) => {
+          const reader = res.body?.getReader();
+          await reader?.read();
+          throw new SyntaxError("not the expected format");
+        },
+        { maxAttempts: 1, attemptTimeoutMs: 5_000 },
+      ),
+    ).rejects.toThrow("not the expected format");
+    await Bun.sleep(50);
     expect(cancelled).toBe(true);
   });
 

@@ -28,9 +28,9 @@
  * fetches as static files, and both manifests record their URLs as the
  * entry's `wasm`. Releases before the WebAssembly build have no such archive;
  * that, and a failed wasm download, leaves the entry without `wasm` and is
- * never fatal. A nightly wasm archive whose digest no longer matches the
- * release record first sends the nightly through again with a fresh record
- * when the release was replaced meanwhile (#3134).
+ * never fatal. A nightly archive (native or wasm) whose digest no longer
+ * matches the release record sends the nightly through again with a fresh
+ * record when the release was replaced meanwhile (#3134).
  *
  * The run hard-fails when the resulting set is not fit to deploy — see
  * `checkVendorManifestFloor`. Individual tag failures stay warnings above
@@ -93,15 +93,14 @@ import {
 import { resolveArchiveBinaryNames } from "./lib/archive-binaries";
 import { probeVendoredEntries } from "./lib/probe-binary";
 import {
-  archiveRetryOptions,
+  downloadReleaseAsset,
   type GhAsset,
   type GhRelease,
+  isNightlyTag,
   type LookupContext,
   planReleases,
-  USER_AGENT,
   vendorReplaceableRelease,
 } from "./lib/release-lookup";
-import { downloadAssetBytes } from "./lib/retry-fetch";
 import {
   checkAssetDigest,
   DigestMismatchError,
@@ -199,7 +198,7 @@ function selectExplicitTags(): string[] | null {
     .map((s) => s.trim())
     .filter(Boolean);
   if (tags.length === 0) return null;
-  return tags.filter((t) => t.toLowerCase() !== NIGHTLY_TAG.toLowerCase());
+  return tags.filter((t) => !isNightlyTag(t, NIGHTLY_TAG));
 }
 
 /** The platform archive's name: `gocciascript-<tag>-<os>-<arch>.<ext>` from
@@ -352,17 +351,12 @@ async function downloadArchive(
   );
   const work = await mkdtemp(path.join(tmpdir(), prefix));
   try {
-    const bytes = await downloadAssetBytes(ghAsset, {
-      fetch: lookupContext.fetch,
-      userAgent: USER_AGENT,
-      warn: lookupContext.warn,
-      retry: archiveRetryOptions(
-        tag,
-        NIGHTLY_TAG,
-        ghAsset.name,
-        lookupContext.warn,
-      ),
-    });
+    const bytes = await downloadReleaseAsset(
+      tag,
+      NIGHTLY_TAG,
+      ghAsset,
+      lookupContext,
+    );
     const sha256 = checkAssetDigest(bytes, ghAsset.digest);
     const archive = path.join(work, ghAsset.name);
     await writeFile(archive, bytes);
@@ -616,11 +610,10 @@ async function main(): Promise<void> {
       console.warn(
         `[fetch-binaries] nightly fetch failed (${(err as Error).message}); reusing cached vendor/${NIGHTLY_TAG}`,
       );
-      const { wasm, wasmSourceAssetDigest, wasmStaging, ...rest } = cached;
       nightlyEntry =
-        wasm && wasmModulesStaged(PUBLIC_DIR, wasm)
-          ? { ...rest, wasm, wasmSourceAssetDigest, wasmStaging }
-          : rest;
+        cached.wasm && wasmModulesStaged(PUBLIC_DIR, cached.wasm)
+          ? cached
+          : withoutWasmFields(cached);
     } else {
       throw new Error(
         `nightly is required but fetch failed and no cached binary exists: ${(err as Error).message}`,
