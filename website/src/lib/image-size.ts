@@ -31,8 +31,9 @@ const SVG_UNIT_PX: Record<string, number> = {
   ex: 8,
 };
 
+// The number, its exponent included (`1e2` is 100), then an optional unit.
 const SVG_LENGTH_RE =
-  /^([0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?(in|cm|mm|m|pc|pt|px|em|ex)?$/;
+  /^((?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)(in|cm|mm|m|pc|pt|px|em|ex)?$/;
 
 function positiveDimensions(
   width: number,

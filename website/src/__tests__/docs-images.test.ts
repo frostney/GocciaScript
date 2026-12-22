@@ -266,6 +266,18 @@ describe("image-size reader", () => {
         ),
       ),
     ).toEqual({ width: 192, height: 96 });
+    // A length's exponent counts, and a number may end in its decimal point,
+    // as Fumadocs' bundled reader read them.
+    expect(
+      readImageDimensions(
+        new TextEncoder().encode('<svg width="1e2" height="2.5E+1px"/>'),
+      ),
+    ).toEqual({ width: 100, height: 25 });
+    expect(
+      readImageDimensions(
+        new TextEncoder().encode('<svg width="10." height="20"/>'),
+      ),
+    ).toEqual({ width: 10, height: 20 });
     expect(readImageDimensions(makePng(320, 180))).toEqual({
       width: 320,
       height: 180,
@@ -688,6 +700,37 @@ describe("docs images", () => {
       warn.mockRestore();
     }
   }, 5_000);
+
+  test("a body of empty chunks ends at the read cap, not at the time limit", async () => {
+    const maxBytes = 64;
+    let reads = 0;
+    let cancelled = false;
+    replaceFetch(async () => {
+      const body = new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          reads++;
+          await new Promise((resolve) => setTimeout(resolve, 0));
+          controller.enqueue(new Uint8Array(0));
+        },
+        cancel() {
+          cancelled = true;
+        },
+      });
+      return new Response(body);
+    });
+    const warn = spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const url = "https://img.example/empty-chunks.svg";
+      const tree = fromMarkdown(`![empty](${url})\n`);
+      await remarkExternalImages({ maxBytes, timeoutMs: 60_000 })(tree);
+      expect(sizeOf(externalImages(tree)[0])).toBeUndefined();
+      expect(reads).toBeLessThanOrEqual(maxBytes + 2);
+      expect(cancelled).toBe(true);
+      expect(String(warn.mock.calls[0]?.[0])).toContain(url);
+    } finally {
+      warn.mockRestore();
+    }
+  }, 2_000);
 
   test("the time limit is 10 seconds, the read cap is 512 KiB, and the README says so", () => {
     expect(EXTERNAL_IMAGE_TIMEOUT_MS).toBe(10_000);

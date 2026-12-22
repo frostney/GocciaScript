@@ -92,9 +92,12 @@ function abortReason(signal: AbortSignal): Error {
 }
 
 /**
- * Reads at most `maxBytes` from `body` while `signal` has not aborted. Races
- * each chunk read against `signal` directly so a stalled body stream cannot
- * hang even if the underlying `ReadableStream` ignores `fetch`'s signal.
+ * Reads at most `maxBytes` from `body`, in at most `maxBytes` reads, while
+ * `signal` has not aborted. Races each chunk read against `signal` directly so
+ * a stalled body stream cannot hang even if the underlying `ReadableStream`
+ * ignores `fetch`'s signal. The reads are counted as well as the bytes because
+ * a body can answer every read with an empty chunk, and such reads can settle
+ * one after another without the timer that aborts `signal` ever running.
  */
 async function readBoundedBytes(
   body: ReadableStream<Uint8Array> | null,
@@ -118,8 +121,13 @@ async function readBoundedBytes(
 
   let buffer = new Uint8Array(Math.min(16_384, maxBytes));
   let total = 0;
+  let reads = 0;
   try {
     while (total < maxBytes) {
+      if (reads++ >= maxBytes) {
+        void reader.cancel().catch(() => {});
+        break;
+      }
       const step = await Promise.race([reader.read(), aborted]);
       if (signal.aborted) throw abortReason(signal);
       if (step.done) break;
