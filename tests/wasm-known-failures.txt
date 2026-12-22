@@ -21,6 +21,7 @@ tests/built-ins/FFI/prototype/close.js                                          
 tests/built-ins/FFI/prototype/mixed.js                                                        # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
 tests/built-ins/FFI/prototype/symbol.js                                                       # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
 tests/built-ins/FFI/prototype/variadic.js                                                     # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
+tests/built-ins/FFI/structured-clone.js                                                       # no shared libraries to load (GOCCIA_NO_DYNAMIC_LIBRARIES)
 tests/built-ins/Goccia/ast/parse-expressions.js                                               # source nests at most 256 levels and trees 1,536 tall (Goccia.NestingLimit)
 tests/built-ins/Goccia/ast/parse-types.js                                                     # source nests at most 256 levels and trees 1,536 tall (Goccia.NestingLimit)
 tests/built-ins/JSON/parse.js                                                                 # JSON nests at most 1,000 deep (Goccia.JSON MAX_DEPTH)

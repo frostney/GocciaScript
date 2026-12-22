@@ -9,10 +9,10 @@ mark covered only the private names of a prelude that defines built-ins.
 
 ## Context
 
-A `ShadowRealm`, the FFI's objects (a library handle, a pointer, a type descriptor, an aggregate view, a callback
-handle and a varargs marker) and module sources are made by native code as ordinary objects (`okPlain`). Their state is
-a property under an internal key, a key atom made with `kfInternal` that no source text can name. ADR 0270 marks only
-the private names a `pkBuiltins` prelude makes, so `plainCloneable` took these objects for ordinary ones and
+A `ShadowRealm`, the FFI's objects (a library handle, a pointer, a type descriptor, an aggregate view, a callback handle
+and a varargs marker) and module sources are made by native code as ordinary objects (`okPlain`). Their state, or a mark
+of it, is a property under an internal key, a key atom made with `kfInternal` that no source text can name. ADR 0270
+marks only the private names a `pkBuiltins` prelude makes, so `plainCloneable` took these objects for ordinary ones and
 `structuredClone(new ShadowRealm())` returned `{}` (#2918). The HTML Standard's StructuredSerializeInternal throws for a
 value with an internal slot other than [[Prototype]], [[Extensible]] or [[PrivateElements]], and for a platform object
 that is not serializable.
@@ -50,7 +50,7 @@ Two other ways were weighed:
   from its prototype, is copied as a plain object.
 - An object that only inherits from a module source is no longer tagged `ModuleSource`.
 - Unlike ADR 0270's prelude classes, a native type is not covered without a step: its author makes its brand key with
-  the flag, as `docs/adding-built-in-types.md` asks. A native type that does not clones as a plain object, as these
-  did before.
+  the flag, as `docs/adding-built-in-types.md` asks. A native type whose brand key lacks the flag clones as a plain
+  object, as these did before.
 - Nothing is added per instance or to a hot path: the flag is on the key atom, and the clone already scanned each
   object's keys. The host's module source gains its mark, one hidden key, once per realm when it is first made.
