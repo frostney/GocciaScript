@@ -372,6 +372,13 @@ begin
       '{"name":"badpkg","type":"module","exports":{".":"./index.js\u0000zzz"}}');
     WriteUTF8FileText(ModulesDirectory + 'badpkg' + PathDelim + 'index.js',
       'export const b = 1;');
+    { A manifest with no exports names its entry in main, which no segment
+      check sees before the target is probed. }
+    ForceDirectories(ModulesDirectory + 'mainpkg');
+    WriteUTF8FileText(ModulesDirectory + 'mainpkg' + PathDelim + 'package.json',
+      '{"name":"mainpkg","main":"./index.js\u0000zzz"}');
+    WriteUTF8FileText(ModulesDirectory + 'mainpkg' + PathDelim + 'index.js',
+      'export const m = 1;');
     EntryPath := TempDir + PathDelim + 'entry.js';
     Resolver := TTestModuleResolver.Create(TempDir);
     try
@@ -398,6 +405,23 @@ begin
       Expect<Boolean>(FNulProbed).ToBe(False);
       Expect<string>(FailureMessage).ToBe(
         Format(MODULE_NOT_FOUND_MESSAGE_FORMAT, ['badpkg']));
+
+      FNulProbed := False;
+      Raised := False;
+      FailureMessage := '';
+      try
+        Resolver.Resolve('mainpkg', EntryPath);
+      except
+        on E: EModuleNotFound do
+        begin
+          Raised := True;
+          FailureMessage := E.Message;
+        end;
+      end;
+      Expect<Boolean>(Raised).ToBe(True);
+      Expect<Boolean>(FNulProbed).ToBe(False);
+      Expect<string>(FailureMessage).ToBe(
+        Format(MODULE_NOT_FOUND_MESSAGE_FORMAT, ['mainpkg']));
     finally
       Resolver.Free;
     end;

@@ -648,7 +648,8 @@ console.log("Confined config outputs and sandbox paths reject lone surrogates an
     };
 
     // Every key ConfineConfigOutputPaths confines and every caller of PinInsideConfigDirectory
-    // must refuse a lone surrogate rather than dropping it into '..' or replacing it with U+FFFD/'?'.
+    // must refuse a lone surrogate rather than dropping it into '..' or replacing it with U+FFFD/'?',
+    // and an embedded NUL rather than writing or copying the file named before it.
     const surrogateCases: { label: string; config: string; bin: string; args: string[] }[] = [
       {
         label: "config log with lone surrogate parent escape",
@@ -745,6 +746,24 @@ console.log("Confined config outputs and sandbox paths reject lone surrogates an
         config: '{"sandbox": {"diff-file": "./diff-\\uD800.json"}}\n',
         bin: RUNNER,
         args: ["-P", "sb-write.js"],
+      },
+      {
+        label: "config log with an embedded NUL in its filename",
+        config: '{"log": "./pwn.log\\u0000zzz"}\n',
+        bin: RUNNER,
+        args: ["app.js"],
+      },
+      {
+        label: "config sandbox.copy file with an embedded NUL",
+        config: '{"sandbox": {"copy": ["./app.js\\u0000zzz=/s.txt"]}}\n',
+        bin: RUNNER,
+        args: ["-P", "sb-read.js"],
+      },
+      {
+        label: "config sandbox.copy-rw file with an embedded NUL",
+        config: '{"sandbox": {"copy-rw": ["./app.js\\u0000zzz=/s.txt"]}}\n',
+        bin: RUNNER,
+        args: ["-P", "sb-read.js"],
       },
     ];
 

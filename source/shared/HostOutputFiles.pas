@@ -379,8 +379,6 @@ function OpenConfinedOutput(const APath: string; const AEntry: TConfinedOutput;
 var
   Parent: string;
 begin
-  if Pos(#0, APath) > 0 then
-    Refuse(APath, 'the path contains a NUL character');
   if ARoute = '' then
     Refuse(APath, 'it names the config''s directory itself');
   if HostPathIsSymlink(APath) then
@@ -402,13 +400,16 @@ var
   Entry: TConfinedOutput;
   Route, Canonical: string;
 begin
-  if not FindConfinedOutput(APath, Entry, Route, Canonical) then
+  { A host call reads a name only up to an embedded NUL, so such a path
+    would write the file named before it. }
+  if HostPathHasNul(APath) then
   begin
-    if Pos(#0, APath) > 0 then
-      raise EFCreateError.CreateFmt(
-        'Unable to create file "%s": path contains a NUL character', [APath]);
-    Exit(TFileStream.Create(APath, fmCreate));
+    if IsConfinedHostOutput(APath) then
+      Refuse(APath, HOST_PATH_MALFORMED_REASON);
+    raise HostPathNulCreateError(APath);
   end;
+  if not FindConfinedOutput(APath, Entry, Route, Canonical) then
+    Exit(TFileStream.Create(APath, fmCreate));
   {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
   Result := OpenConfinedOutput(APath, Entry, Route);
   {$ELSE}
@@ -421,10 +422,14 @@ var
   Entry: TConfinedOutput;
   Route, Canonical, Parent: string;
 begin
+  if HostPathHasNul(APath) then
+  begin
+    if IsConfinedHostOutput(APath) then
+      Refuse(APath, HOST_PATH_MALFORMED_REASON);
+    raise HostPathNulCreateError(APath);
+  end;
   if FindConfinedOutput(APath, Entry, Route, Canonical) then
   begin
-    if Pos(#0, APath) > 0 then
-      Refuse(APath, 'the path contains a NUL character');
     {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
     OpenConfinedOutput(APath, Entry, Route, True);
     {$ELSE}
@@ -434,10 +439,6 @@ begin
   end
   else
   begin
-    if Pos(#0, APath) > 0 then
-      raise EHostOutputRefused.CreateFmt(
-        'Cannot create output directory for %s: path contains a NUL character',
-        [APath]);
     Parent := ExtractFileDir(ExpandFileName(APath));
     if not ForceHostDirectories(Parent) then
       raise EHostOutputRefused.CreateFmt('Cannot create output directory %s',

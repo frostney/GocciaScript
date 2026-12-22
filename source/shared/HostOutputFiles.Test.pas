@@ -374,7 +374,19 @@ begin
   RegisterConfinedHostOutput(Directory, CanonicalHostPath(Directory),
     CanonicalHostPath(FProject));
   ConfinedPath := Directory + PathDelim + 'report.json';
-  Expect<Boolean>(Refused(ConfinedPath + #0 + 'zzz')).ToBe(True);
+  Raised := False;
+  try
+    WriteText(ConfinedPath + #0 + 'zzz', 'WRITTEN');
+  except
+    on E: EHostOutputRefused do
+    begin
+      Raised := True;
+      Expect<string>(E.Message).ToBe('Refusing to write ' + ConfinedPath +
+        #0 + 'zzz: ' + HOST_PATH_MALFORMED_REASON + '; a config may only ' +
+        'write inside its own directory');
+    end;
+  end;
+  Expect<Boolean>(Raised).ToBe(True);
   Expect<Boolean>(HostFileExists(ConfinedPath)).ToBe(False);
 
   { An output nobody registered is refused before the file is created. }
@@ -383,8 +395,12 @@ begin
   try
     WriteText(UnconfinedPath + #0 + 'zzz', 'ignored');
   except
-    on EFCreateError do
+    on E: EFCreateError do
+    begin
       Raised := True;
+      Expect<string>(E.Message).ToBe('Unable to create file "' +
+        UnconfinedPath + #0 + 'zzz": ' + HOST_PATH_MALFORMED_REASON);
+    end;
   end;
   Expect<Boolean>(Raised).ToBe(True);
   Expect<Boolean>(HostFileExists(UnconfinedPath)).ToBe(False);

@@ -155,7 +155,9 @@ type
     hrpUnrepresentable,
     { The host could not answer, so the path may exist: `realpath` failed
       with an error not named here (EACCES, ELOOP, EIO, ...) or returned
-      more than its buffer holds. }
+      more than its buffer holds. Also the answer for a path with an
+      embedded NUL, which a host call reads only up to the NUL: the file
+      before it may exist (HostPathHasNul). }
     hrpUnresolved,
     { The host resolves no path this long, so the path may exist: `realpath`
       failed with ENAMETOOLONG, for a name longer than the file system
@@ -250,6 +252,13 @@ function PathLengthProblem(const APath: string; const ALimit: Integer): string;
   link or `..` before anything reaches the host. }
 function HostPathIsWellFormed(const APath: string): Boolean;
 
+{ True when APath has an embedded NUL. No host name can hold one, and a host
+  call reads a name only up to it, so a call handed such a path would reach
+  the file named by the text before the NUL: every host file call refuses
+  it, answering as for a file that is not there or failing with
+  HOST_PATH_MALFORMED_REASON. }
+function HostPathHasNul(const APath: string): Boolean;
+
 { True when APath is well-formed (HostPathIsWellFormed) and, on POSIX hosts,
   the RTL's conversion to the locale's code page yields exactly APath's UTF-8
   bytes. A path is judged by its UTF-8 bytes whatever the locale
@@ -294,6 +303,14 @@ function HostPathRefusal(const APath, AResolvedPath: string): string;
   write-back rule and guards any RTL path helper or fallback that converts
   through DefaultFileSystemCodePage (ADR 0265, ADR 0292). }
 function HostPathCodePageRefusal(const APath, AResolvedPath: string): string;
+
+{ The error a read of a path with an embedded NUL raises: the class and the
+  wording of a file that cannot be opened, with HOST_PATH_MALFORMED_REASON.
+  AShown is the path as the error names it. }
+function HostPathNulOpenError(const AShown: string): EFOpenError;
+
+{ The same for a file that cannot be created. }
+function HostPathNulCreateError(const AShown: string): EFCreateError;
 
 { ABytes, a path as the host handed it back, as text when it is well-formed
   UTF-8 and '' when it is not or is empty: the reading CanonicalHostPath
@@ -658,21 +675,33 @@ begin
     Result := ExcludeTrailingPathDelimiter(APath);
 end;
 
-function HasEmbeddedNul(const APath: string): Boolean; {$IFDEF FPC}inline;{$ENDIF}
+function HostPathHasNul(const APath: string): Boolean;
 begin
   Result := Pos(#0, APath) > 0;
 end;
 
+function HostPathNulOpenError(const AShown: string): EFOpenError;
+begin
+  Result := EFOpenError.CreateFmt('Unable to open file "%s": %s',
+    [AShown, HOST_PATH_MALFORMED_REASON]);
+end;
+
+function HostPathNulCreateError(const AShown: string): EFCreateError;
+begin
+  Result := EFCreateError.CreateFmt('Unable to create file "%s": %s',
+    [AShown, HOST_PATH_MALFORMED_REASON]);
+end;
+
 function HostDirectoryExists(const APath: string): Boolean;
 begin
-  if HasEmbeddedNul(APath) then
+  if HostPathHasNul(APath) then
     Exit(False);
   Result := DirectoryExists(APath);
 end;
 
 function HostFileExists(const APath: string): Boolean;
 begin
-  if HasEmbeddedNul(APath) then
+  if HostPathHasNul(APath) then
     Exit(False);
   Result := FileExists(APath);
 end;
@@ -681,7 +710,7 @@ function ForceHostDirectories(const ADirectory: string): Boolean;
 var
   Attempt, I, Levels: Integer;
 begin
-  if HasEmbeddedNul(ADirectory) then
+  if HostPathHasNul(ADirectory) then
     Exit(False);
   { An attempt that loses a race stops at a level a concurrent creator has
     just made, so the next attempt gets at least one level further. One
@@ -713,7 +742,7 @@ end;
 var
   Attr: LongInt;
 begin
-  if HasEmbeddedNul(APath) then
+  if HostPathHasNul(APath) then
     Exit(False);
   Attr := FileGetAttr(APath);
   Result := (Attr <> -1) and ((Attr and faSymLink) <> 0);
@@ -735,7 +764,7 @@ end;
 var
   Attributes: LongInt;
 begin
-  if HasEmbeddedNul(APath) then
+  if HostPathHasNul(APath) then
     Exit(False);
   Attributes := FileGetAttr(APath);
   Result := (Attributes <> -1) and
@@ -748,13 +777,13 @@ function HostPathNamesRegularFile(const APath: string): Boolean;
 var
   Info: Stat;
 begin
-  if HasEmbeddedNul(APath) then
+  if HostPathHasNul(APath) then
     Exit(False);
   Result := (fpStat(APath, Info) = 0) and fpS_ISREG(Info.st_mode);
 end;
 {$ELSE}
 begin
-  if HasEmbeddedNul(APath) then
+  if HostPathHasNul(APath) then
     Exit(False);
   Result := FileExists(APath) and not DirectoryExists(APath);
 end;
@@ -858,7 +887,7 @@ var
   WidePath: UnicodeString;
 begin
   AFinalPath := '';
-  if HasEmbeddedNul(APath) then
+  if HostPathHasNul(APath) then
   begin
     AHandle := INVALID_HANDLE_VALUE;
     Exit(False);
@@ -904,9 +933,9 @@ begin
   ABytes := nil;
   AError := '';
   Result := rhfFailed;
-  if HasEmbeddedNul(APath) then
+  if HostPathHasNul(APath) then
   begin
-    AError := 'the path contains a NUL character';
+    AError := HOST_PATH_MALFORMED_REASON;
     Exit;
   end;
   { By its UTF-8 bytes, so the name opened is the one ListHostDirectory
@@ -976,9 +1005,9 @@ begin
   ABytes := nil;
   AError := '';
   Result := rhfFailed;
-  if HasEmbeddedNul(APath) then
+  if HostPathHasNul(APath) then
   begin
-    AError := 'the path contains a NUL character';
+    AError := HOST_PATH_MALFORMED_REASON;
     Exit;
   end;
   {$IFDEF MSWINDOWS}
@@ -1064,10 +1093,15 @@ var
   ErrorOffset, Length_: Integer;
 begin
   ARealPath := '';
-  { No host file has an empty name, an embedded NUL, or an unpaired surrogate,
-    which has no UTF-8 bytes. }
-  if (APath = '') or HasEmbeddedNul(APath) then
+  { No host file has an empty name, or one with an unpaired surrogate in
+    it, which has no UTF-8 bytes. A name with an embedded NUL names nothing
+    either, but `realpath` and every other host call read it only up to the
+    NUL, so the file before it is what a call would reach: such a path is
+    never judged by its spelling. }
+  if APath = '' then
     Exit(hrpMissing);
+  if HostPathHasNul(APath) then
+    Exit(hrpUnresolved);
   if not TryEncodeUTF8NullTerminated(APath, PathBytes, ErrorOffset) then
     Exit(hrpMissing);
   FillChar(Buffer[0], SizeOf(Buffer), 0);
@@ -1091,8 +1125,11 @@ var
   Handle: THandle;
 begin
   ARealPath := '';
-  if (APath = '') or HasEmbeddedNul(APath) then
+  if APath = '' then
     Exit(hrpMissing);
+  { As on POSIX: a host call reads a name only up to an embedded NUL. }
+  if HostPathHasNul(APath) then
+    Exit(hrpUnresolved);
   { FILE_FLAG_BACKUP_SEMANTICS is what lets a *directory* be opened at all, and
     zero desired access asks only for the metadata this needs — no read rights,
     so an unreadable file still canonicalizes. Every share mode is granted so
@@ -1362,7 +1399,7 @@ var
   Count: Integer;
 begin
   AEntries := nil;
-  if HasEmbeddedNul(ADirectory) then
+  if HostPathHasNul(ADirectory) then
     Exit(False);
   if FindFirst(IncludeTrailingPathDelimiter(ADirectory) + '*', faAnyFile,
      SearchRec) <> 0 then
@@ -1527,6 +1564,11 @@ begin
   Result := False;
   AError := '';
   Created := False;
+  if HostPathHasNul(ATemporaryPath) or HostPathHasNul(APath) then
+  begin
+    AError := HOST_PATH_MALFORMED_REASON;
+    Exit;
+  end;
   if not TryEncodeUTF8NullTerminated(ATemporaryPath, TemporaryBytes,
        ErrorOffset) or
      not TryEncodeUTF8NullTerminated(APath, PathBytes, ErrorOffset) then
@@ -1601,9 +1643,9 @@ var
 begin
   Result := False;
   AError := '';
-  if HasEmbeddedNul(ATemporaryPath) or HasEmbeddedNul(APath) then
+  if HostPathHasNul(ATemporaryPath) or HostPathHasNul(APath) then
   begin
-    AError := 'path cannot be encoded for the host';
+    AError := HOST_PATH_MALFORMED_REASON;
     Exit;
   end;
   if HostPathIsSymlink(ATemporaryPath) then
@@ -1699,9 +1741,9 @@ var
 begin
   Result := False;
   AError := '';
-  if HasEmbeddedNul(ATemporaryPath) or HasEmbeddedNul(APath) then
+  if HostPathHasNul(ATemporaryPath) or HostPathHasNul(APath) then
   begin
-    AError := 'path cannot be encoded for the host';
+    AError := HOST_PATH_MALFORMED_REASON;
     Exit;
   end;
   try
@@ -1751,9 +1793,8 @@ function ReadFileBytes(const APath: string): TBytes;
 var
   Stream: TFileStream;
 begin
-  if HasEmbeddedNul(APath) then
-    raise EFOpenError.CreateFmt(
-      'Unable to open file "%s": path contains a NUL character', [APath]);
+  if HostPathHasNul(APath) then
+    raise HostPathNulOpenError(APath);
   Stream := TFileStream.Create(APath, fmOpenRead);
   try
     SetLength(Result, Stream.Size);
@@ -1792,9 +1833,8 @@ function ReadFileBytes(const APath: string): TBytes;
 var
   Stream: TFileStream;
 begin
-  if HasEmbeddedNul(APath) then
-    raise EFOpenError.CreateFmt(
-      'Unable to open file "%s": path contains a NUL character', [APath]);
+  if HostPathHasNul(APath) then
+    raise HostPathNulOpenError(APath);
   Stream := TFileStream.Create(APath, fmOpenRead or fmShareDenyWrite);
   try
     SetLength(Result, Stream.Size);
@@ -1813,9 +1853,8 @@ var
   ErrorOffset: Integer;
   Stream: TFileStream;
 begin
-  if HasEmbeddedNul(APath) then
-    raise EFCreateError.CreateFmt(
-      'Unable to create file "%s": path contains a NUL character', [APath]);
+  if HostPathHasNul(APath) then
+    raise HostPathNulCreateError(APath);
   if not TryEncodeUTF8(AText, Bytes, ErrorOffset) then
     raise EConvertError.CreateFmt(
       'Cannot encode lone UTF-16 surrogate at code-unit %d in file "%s"',
@@ -1896,7 +1935,7 @@ var
 begin
   AIdentity := Default(THostDirectoryIdentity);
   Result := False;
-  if HasEmbeddedNul(APath) or not DirectoryExists(APath) then
+  if HostPathHasNul(APath) or not DirectoryExists(APath) then
     Exit;
   { Opened for no access at all, only to ask which file it is; backup
     semantics lets a directory be opened. }
@@ -1930,7 +1969,7 @@ end;
 {$ELSE}
 begin
   AIdentity := Default(THostDirectoryIdentity);
-  Result := (not HasEmbeddedNul(APath)) and DirectoryExists(APath);
+  Result := (not HostPathHasNul(APath)) and DirectoryExists(APath);
 end;
 {$ENDIF}
 
@@ -1974,7 +2013,7 @@ var
 begin
   AIdentity := Default(THostDirectoryIdentity);
   Result := False;
-  if HasEmbeddedNul(APath) or not FileExists(APath) or DirectoryExists(APath) then
+  if HostPathHasNul(APath) or not FileExists(APath) or DirectoryExists(APath) then
     Exit;
   { Opened for no access at all, only to ask which file it is. }
   Handle := CreateFileW(PWideChar(UnicodeString(APath)), 0,
@@ -2108,6 +2147,12 @@ begin
   Result := False;
   AError := '';
   Created := False;
+  { The relative path is checked by TrySplitRelativeHostPath. }
+  if HostPathHasNul(ARoot) or HostPathHasNul(ATemporarySuffix) then
+  begin
+    AError := HOST_PATH_MALFORMED_REASON;
+    Exit;
+  end;
   if not TrySplitRelativeHostPath(ARelativePath, Parts, AError) then
     Exit;
   Directory := -1;
@@ -2257,10 +2302,10 @@ var
 begin
   Result := False;
   AError := '';
-  if HasEmbeddedNul(ARoot) or HasEmbeddedNul(ARelativePath) or
-     HasEmbeddedNul(ATemporarySuffix) then
+  { The relative path is checked by TrySplitRelativeHostPath. }
+  if HostPathHasNul(ARoot) or HostPathHasNul(ATemporarySuffix) then
   begin
-    AError := 'path cannot be encoded for the host';
+    AError := HOST_PATH_MALFORMED_REASON;
     Exit;
   end;
   if not TrySplitRelativeHostPath(ARelativePath, Parts, AError) then
@@ -2343,9 +2388,10 @@ begin
   Result := False;
   AError := '';
   AIdentity := Default(THostDirectoryIdentity);
-  if HasEmbeddedNul(ARoot) or HasEmbeddedNul(ARoute) then
+  { The route is checked by TrySplitRelativeHostPath. }
+  if HostPathHasNul(ARoot) then
   begin
-    AError := 'path cannot be encoded for the host';
+    AError := HOST_PATH_MALFORMED_REASON;
     Exit;
   end;
   if not TrySplitRelativeHostPath(ARoute, Parts, AError) then
@@ -2412,9 +2458,10 @@ begin
   Result := False;
   AError := '';
   AIdentity := Default(THostDirectoryIdentity);
-  if HasEmbeddedNul(ARoot) or HasEmbeddedNul(ARoute) then
+  { The route is checked by TrySplitRelativeHostPath. }
+  if HostPathHasNul(ARoot) then
   begin
-    AError := 'path cannot be encoded for the host';
+    AError := HOST_PATH_MALFORMED_REASON;
     Exit;
   end;
   if not TrySplitRelativeHostPath(ARoute, Parts, AError) then
@@ -2463,9 +2510,8 @@ var
   Attempt: Integer;
   ReadError: string;
 begin
-  if HasEmbeddedNul(APath) then
-    raise EFOpenError.CreateFmt(
-      'Unable to open file "%s": path contains a NUL character', [APath]);
+  if HostPathHasNul(APath) then
+    raise HostPathNulOpenError(APath);
   Attempt := 0;
   repeat
     Handle := CreateFileW(PWideChar(UnicodeString(APath)), GENERIC_READ,
@@ -2599,9 +2645,10 @@ var
 begin
   Result := False;
   AError := '';
-  if HasEmbeddedNul(ARoot) or HasEmbeddedNul(ARelativePath) then
+  { The relative path is checked by TrySplitRelativeHostPath. }
+  if HostPathHasNul(ARoot) then
   begin
-    AError := 'path cannot be encoded for the host';
+    AError := HOST_PATH_MALFORMED_REASON;
     Exit;
   end;
   if not TrySplitRelativeHostPath(ARelativePath, Parts, AError) then
@@ -2787,9 +2834,10 @@ begin
   Result := False;
   AError := '';
   Held := nil;
-  if HasEmbeddedNul(ARoot) or HasEmbeddedNul(ARelativePath) then
+  { The relative path is checked by TrySplitRelativeHostPath. }
+  if HostPathHasNul(ARoot) then
   begin
-    AError := 'path cannot be encoded for the host';
+    AError := HOST_PATH_MALFORMED_REASON;
     Exit;
   end;
   if not TrySplitRelativeHostPath(ARelativePath, Parts, AError) then

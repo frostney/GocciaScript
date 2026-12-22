@@ -455,6 +455,10 @@ function ReadFileUnicode(const APath, ARoot: string): UnicodeString;
 var
   Lines: TStringList;
 begin
+  { A host call reads a name only up to an embedded NUL, so such a path would
+    read the file named before it. }
+  if HostPathHasNul(APath) then
+    raise HostPathNulOpenError(HiddenDiagnosticPath(APath, ARoot));
   Lines := TStringList.Create;
   try
     try

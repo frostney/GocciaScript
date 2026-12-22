@@ -32,8 +32,9 @@ type
 
   EGocciaCapabilityScopeError = class(Exception);
   { A read or ffi scope whose real path is unknown: it exists and has no
-    text form in this process, or the host could not resolve it. Its
-    message says so, without the scope. }
+    text form in this process, or the host could not resolve it; or one with
+    an embedded NUL, which names no host file. Its message says so, without
+    the scope. }
   EGocciaCapabilityScopeUnresolved = class(EGocciaCapabilityScopeError);
 
   { The host call CanonicalCapabilityPath asks for a path's real path
@@ -78,7 +79,8 @@ type
       innermost layer. An empty scope means every scope of that capability.
       Raises EGocciaCapabilityScopeError for a malformed or relative scope,
       and EGocciaCapabilityScopeUnresolved for a read or ffi scope whose
-      real path is unknown (CanonicalCapabilityPath gives ''). }
+      real path is unknown (CanonicalCapabilityPath gives '') or that has
+      an embedded NUL. }
     function Allow(const ACapability: TGocciaCapability;
       const AScope: string = ''): TGocciaCapabilities;
     function Deny(const ACapability: TGocciaCapability;
@@ -224,6 +226,10 @@ function TryParseCapabilityName(const AName: string;
   (HostRealPathIsUnknown, of ResolveHostRealPath's answer) the result is '':
   the host would open what the link names, so neither the path's spelling
   nor any ancestor describes it. '' is also the answer for an empty APath.
+  A path with an embedded NUL (HostPathHasNul) is judged by the text before
+  the NUL, on every build: that is the file a host call reading the name
+  would reach, so a scope covering that file covers the path, and every host
+  call then refuses the path itself.
   Every capability check reads '' as a refusal (AllowsCanonicalPath,
   DeniesCanonicalPath), and a scope that gives it is refused
   (EGocciaCapabilityScopeUnresolved). On a build with no canonicalization
@@ -336,6 +342,9 @@ var
   Kind: THostRealPathKind;
 begin
   Result := '';
+  if HostPathHasNul(APath) then
+    Exit(CanonicalCapabilityPathWith(Copy(APath, 1, Pos(#0, APath) - 1),
+      AResolve));
   if APath = '' then
     Exit;
   Expanded := StripTrailingDelimiter(ExpandHostFileName(APath));
@@ -405,6 +414,10 @@ begin
     raise EGocciaCapabilityScopeError.CreateFmt(
       '%s scope must be an absolute path: %s',
       [CapabilityName(ACapability), AScope]);
+  { No host name holds a NUL, so such a scope would cover nothing, or what
+    the text before the NUL names; it is never taken. }
+  if HostPathHasNul(AScope) then
+    raise EGocciaCapabilityScopeUnresolved.Create(HOST_PATH_MALFORMED_REASON);
   Result := CanonicalCapabilityPath(AScope);
   { A deny scope that matched nothing would be silently void, and an allow
     scope spelled where the host follows a link elsewhere would grant the

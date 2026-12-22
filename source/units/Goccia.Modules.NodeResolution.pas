@@ -649,7 +649,7 @@ var
   end;
 
 begin
-  if Pos(#0, APath) > 0 then
+  if HostPathHasNul(APath) then
     Exit(True);
   PathLength := Length(APath);
   SegmentStart := 1;
@@ -911,7 +911,7 @@ var
 begin
   APackageName := '';
   ASubpath := '';
-  if (ASpecifier = '') or (Pos(#0, ASpecifier) > 0) then
+  if (ASpecifier = '') or HostPathHasNul(ASpecifier) then
     Exit(False);
   if ASpecifier[1] in ['.', '/', '\', '#'] then
     Exit(False);

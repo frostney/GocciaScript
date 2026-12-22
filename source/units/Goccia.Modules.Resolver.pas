@@ -334,7 +334,7 @@ var
   Package: TGocciaMaterializedPackage;
 begin
   ResetCompanionResolution;
-  if Pos(#0, AModulePath) > 0 then
+  if HostPathHasNul(AModulePath) then
     raise EModuleNotFound.CreateNotFound(AModulePath, '');
   { A package names its own files by relative specifier. An absolute path
     is let through to CheckPathCandidate, which keeps it inside the package:

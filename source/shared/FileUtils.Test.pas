@@ -1731,6 +1731,9 @@ begin
   Expect<Boolean>(TryEncodeUTF8NullTerminated('abc' + #0 + 'def', Bytes,
     ErrorOffset)).ToBe(False);
   Expect<Integer>(ErrorOffset).ToBe(3);
+  Expect<Boolean>(HostPathHasNul(NulFilePath)).ToBe(True);
+  Expect<Boolean>(HostPathHasNul(NulEndPath)).ToBe(True);
+  Expect<Boolean>(HostPathHasNul(FilePath)).ToBe(False);
 
   Expect<Boolean>(HostFileExists(FilePath)).ToBe(True);
   Expect<Boolean>(HostFileExists(NulFilePath)).ToBe(False);
@@ -1744,22 +1747,28 @@ begin
   Expect<Boolean>(HostPathIsSymlink(NulFilePath)).ToBe(False);
   Expect<Boolean>(ListHostDirectory(NulDirPath, Entries)).ToBe(False);
 
+  { The file before the NUL exists, so the path is not missing: a host call
+    would reach that file. }
   Expect<Integer>(Ord(ResolveHostRealPath(NulFilePath, RealPath))).ToBe(
-    Ord(hrpMissing));
+    Ord(hrpUnresolved));
   Expect<string>(RealPath).ToBe('');
   Expect<string>(CanonicalHostPath(NulFilePath)).ToBe('');
   Expect<string>(CanonicalHostPath(NulEndPath)).ToBe('');
 
   Expect<Integer>(Ord(ReadRegularHostFileBytes(NulFilePath, Bytes,
     ErrorMessage))).ToBe(Ord(rhfFailed));
-  Expect<Boolean>(ErrorMessage <> '').ToBe(True);
+  Expect<string>(ErrorMessage).ToBe(HOST_PATH_MALFORMED_REASON);
 
   Raised := False;
   try
     ReadFileBytes(NulFilePath);
   except
-    on EFOpenError do
+    on E: EFOpenError do
+    begin
       Raised := True;
+      Expect<string>(E.Message).ToBe('Unable to open file "' + NulFilePath +
+        '": ' + HOST_PATH_MALFORMED_REASON);
+    end;
   end;
   Expect<Boolean>(Raised).ToBe(True);
 
@@ -1768,8 +1777,12 @@ begin
   try
     WriteUTF8FileText(ReplaceTarget + #0 + 'zzz', 'should-not-write');
   except
-    on EFCreateError do
+    on E: EFCreateError do
+    begin
       Raised := True;
+      Expect<string>(E.Message).ToBe('Unable to create file "' +
+        ReplaceTarget + #0 + 'zzz": ' + HOST_PATH_MALFORMED_REASON);
+    end;
   end;
   Expect<Boolean>(Raised).ToBe(True);
   Expect<Boolean>(HostFileExists(ReplaceTarget)).ToBe(False);
@@ -1779,6 +1792,7 @@ begin
   Bytes[1] := Ord('k');
   Expect<Boolean>(ReplaceHostFile(ReplaceTarget + #0 + 'zzz',
     ReplaceTarget + '.tmp', Bytes, ErrorMessage)).ToBe(False);
+  Expect<string>(ErrorMessage).ToBe(HOST_PATH_MALFORMED_REASON);
   Expect<Boolean>(HostFileExists(ReplaceTarget)).ToBe(False);
 end;
 

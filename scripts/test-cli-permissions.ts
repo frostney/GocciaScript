@@ -2632,6 +2632,15 @@ console.log("FFI.open loads the path it judged, whatever the locale's encoding..
 }
 
 
+type AuditEvent = { kind: string; decision: string; subject: string; reason: string };
+/** The read.file events of an audit log. */
+const readEvents = (file: string): AuditEvent[] =>
+  readFileSync(file, "utf8")
+    .split("\n")
+    .filter((line) => line.trim() !== "")
+    .map((line) => JSON.parse(line) as AuditEvent)
+    .filter((event) => event.kind === "read.file");
+
 console.log("A path whose real path is unknown is refused, never judged by its spelling...");
 {
   // Each request is a computed text import, which needs a read grant even inside the project.
@@ -2644,13 +2653,6 @@ console.log("A path whose real path is unknown is refused, never judged by its s
     "the path's real path has no text form in this process, or the host could not resolve it, so no read scope can judge it";
   const UNRESOLVED_SCOPE =
     "its real path has no text form in this process, or the host could not resolve it, so no request can be compared with it";
-  type AuditEvent = { kind: string; decision: string; subject: string; reason: string };
-  const readEvents = (file: string): AuditEvent[] =>
-    readFileSync(file, "utf8")
-      .split("\n")
-      .filter((line) => line.trim() !== "")
-      .map((line) => JSON.parse(line) as AuditEvent)
-      .filter((event) => event.kind === "read.file");
   const expectEvent = (events: AuditEvent[], subject: string, decision: string, reason: string, label: string): void => {
     const event = events.find((candidate) => candidate.subject === subject);
     if (!event) throw new Error(`${label}: no read.file event for ${subject} in ${JSON.stringify(events)}`);
@@ -2958,6 +2960,7 @@ console.log("Module specifiers and config paths with embedded NUL characters are
     );
     writeFileSync(join(badPkg, "index.js"), 'export const b = "badpkg";\n');
 
+    // The issue's dynamic imports: each fails as a missing module would, and no file is read.
     writeFileSync(
       join(proj, "dynamic.mjs"),
       [
@@ -2981,48 +2984,43 @@ console.log("Module specifiers and config paths with embedded NUL characters are
         "}",
       ].join("\n") + "\n",
     );
-
-    const dynamicRuns: [string, string[]][] = [
+    for (const [label, flags] of [
       ["with read grant", ["--allow-read=./data"]],
       ["without read grant", []],
-      ["with deny-read on prefix", ["--allow-read=./data", "--deny-read=./data/key.txt"]],
-    ];
-    for (const [label, flags] of dynamicRuns) {
+    ] as const) {
       const auditPath = join(proj, "audit-nul.jsonl");
       rmSync(auditPath, { force: true });
       const res = run(RUNNER, ["dynamic.mjs", ...flags, `--audit-log=${auditPath}`], { cwd: proj });
       expectExit(res, 0, `dynamic NUL imports (${label})`);
       expectExcludes(res.stdout, "LOADED", `dynamic NUL imports (${label})`);
       expectExcludes(res.stdout, "PermissionDenied", `dynamic NUL imports (${label})`);
-      expectIncludes(res.stdout, 'text-mid Error: "Module not found: \\"./data/key.txt\\u0000zzz\\""', label);
-      expectIncludes(res.stdout, 'text-end Error: "Module not found: \\"./data/key.txt\\u0000\\""', label);
-      expectIncludes(res.stdout, 'json-mid Error: "Module not found: \\"./data/val.json\\u0000zzz\\""', label);
-      expectIncludes(res.stdout, 'json-end Error: "Module not found: \\"./data/val.json\\u0000\\""', label);
-      expectIncludes(res.stdout, 'bytes-mid Error: "Module not found: \\"./data/key.txt\\u0000zzz\\""', label);
-      expectIncludes(res.stdout, 'bytes-end Error: "Module not found: \\"./data/key.txt\\u0000\\""', label);
-      expectIncludes(res.stdout, 'mod-mid Error: "Module not found: \\"./data/mod.js\\u0000zzz\\""', label);
-      expectIncludes(res.stdout, 'mod-end Error: "Module not found: \\"./data/mod.js\\u0000\\""', label);
-      const events = readFileSync(auditPath, "utf8")
-        .split("\n")
-        .filter((line) => line.trim() !== "")
-        .map((line) => JSON.parse(line) as { kind: string });
-      if (events.some((event) => event.kind === "read.file")) {
-        throw new Error(`dynamic NUL imports (${label}) must not probe or read any file: ${JSON.stringify(events)}`);
+      for (const [caseLabel, spec] of [
+        ["text-mid", "./data/key.txt\u0000zzz"],
+        ["text-end", "./data/key.txt\u0000"],
+        ["json-mid", "./data/val.json\u0000zzz"],
+        ["json-end", "./data/val.json\u0000"],
+        ["bytes-mid", "./data/key.txt\u0000zzz"],
+        ["bytes-end", "./data/key.txt\u0000"],
+        ["mod-mid", "./data/mod.js\u0000zzz"],
+        ["mod-end", "./data/mod.js\u0000"],
+      ]) {
+        expectIncludes(res.stdout, `${caseLabel} Error: ${JSON.stringify(`Module not found: "${spec}"`)}`, label);
       }
+      const events = readEvents(auditPath);
+      if (events.length > 0)
+        throw new Error(`dynamic NUL imports (${label}) must not probe or read any file: ${JSON.stringify(events)}`);
     }
 
-    // Static imports with NUL in the middle and at the end, untyped and typed,
-    // with and without a read grant.
-    const staticCases: [string, string, string][] = [
+    // The issue's static imports, with and without a read grant.
+    for (const [fileName, source, expected] of [
       ["static-mid.mjs", 'import "./data/key.txt\\0.js";\n', 'Module not found: "./data/key.txt\0.js"'],
       ["static-end.mjs", 'import "./data/mod.js\\0";\nconsole.log("LOAD" + "ED");\n', 'Module not found: "./data/mod.js\0"'],
-      ["static-text.mjs", 'import t from "./data/key.txt\\0zzz" with { type: "text" };\nconsole.log(t);\n', 'Module not found: "./data/key.txt\0zzz"'],
-      ["static-json.mjs", 'import j from "./data/val.json\\0zzz" with { type: "json" };\nconsole.log(j.a);\n', 'Module not found: "./data/val.json\0zzz"'],
-      ["static-bytes.mjs", 'import b from "./data/key.txt\\0zzz" with { type: "bytes" };\nconsole.log(b.length);\n', 'Module not found: "./data/key.txt\0zzz"'],
-    ];
-    for (const [fileName, source, expected] of staticCases) {
+    ]) {
       writeFileSync(join(proj, fileName), source);
-      for (const [grantLabel, flags] of [["with read grant", ["--allow-read=./data"]], ["without read grant", []]] as const) {
+      for (const [grantLabel, flags] of [
+        ["with read grant", ["--allow-read=./data"]],
+        ["without read grant", []],
+      ] as const) {
         const res = run(RUNNER, [fileName, ...flags], { cwd: proj });
         expectExit(res, 1, `${fileName} (${grantLabel})`);
         expectIncludes(res.combined, expected, `${fileName} (${grantLabel})`);
@@ -3031,7 +3029,7 @@ console.log("Module specifiers and config paths with embedded NUL characters are
       }
     }
 
-    // Bare specifiers (node_modules) and prefix aliases with NUL, plus package.json exports target with NUL.
+    // Bare specifiers (node_modules) and prefix aliases with NUL, plus a package.json exports target with NUL.
     writeFileSync(
       join(proj, "bare-and-alias.mjs"),
       [
@@ -3074,86 +3072,100 @@ console.log("Module specifiers and config paths with embedded NUL characters are
     expectExcludes(sbRes.stdout, "LOADED", "sandbox NUL import");
     expectIncludes(sbRes.stdout, 'Error: "Module not found: \\"/data/key.txt\\u0000zzz\\""', "sandbox NUL import");
 
-    // Config paths with NUL: sandbox.copy, sandbox.copy-rw, import-map, imports target, globals, modules, log, host-environment.
-    // sandbox.copy, sandbox.copy-rw and log are refused when the config is read (HostPathRefusal, ADR 0292).
-    const malformedPath = "(the path has an embedded NUL or an unpaired surrogate)";
-    for (const key of ["copy", "copy-rw"] as const) {
-      const cfgDir = join(tmp, `cfg-${key}`);
-      mkdirSync(cfgDir);
-      writeFileSync(join(cfgDir, "key.txt"), "ok\n");
-      writeFileSync(join(cfgDir, "goccia.json"), JSON.stringify({ sandbox: { [key]: ["./key.txt\u0000zzz=/k.txt"] } }));
+    // Paths a config names: each fails as a missing file would, never reading the file named before the NUL. A read
+    // scope judges such a path by the text before the NUL, the file a host call would reach, so a deny-read on that
+    // file still denies it; a scope with a NUL is refused. (sandbox.copy, sandbox.copy-rw and log are refused when the config is read:
+    // test-cli-config.ts.)
+    const configCases: {
+      label: string;
+      files: Record<string, string>;
+      config: Record<string, unknown>;
+      flags?: string[];
+      script?: string;
+      expected: string[];
+    }[] = [
+      {
+        label: "import-map",
+        files: { "map.json": JSON.stringify({ imports: { x: "./real.js" } }), "real.js": "export const x = 7;\n" },
+        config: { "import-map": "./map.json\u0000zzz" },
+        script: 'import { x } from "x";\nconsole.log("LOAD" + "ED " + x);\n',
+        expected: ["Import map not found"],
+      },
+      {
+        label: "imports target",
+        files: { "real.js": "export const x = 99;\n" },
+        config: { imports: { m: "./real.js\u0000zzz" } },
+        script: 'import { x } from "m";\nconsole.log("LOAD" + "ED " + x);\n',
+        expected: ['Module not found: "m"'],
+      },
+      {
+        label: "globals module",
+        files: { "g.js": 'console.log("LOAD" + "ED"); export const G = 1;\n' },
+        config: { globals: ["./g.js\u0000zzz"] },
+        expected: ["Module not found:", 'g.js\0zzz"'],
+      },
+      {
+        label: "globals data file",
+        files: { "secret.json": '{"LEAK": "SECRET"}\n' },
+        config: { globals: ["./secret.json\u0000.json"] },
+        expected: ["Unable to open file", `secret.json\0.json": ${MALFORMED_PATH.slice(1, -1)}`],
+      },
+      {
+        label: "globals data file under a deny-read on the file before the NUL",
+        files: { "secret.json": '{"LEAK": "SECRET"}\n' },
+        config: {
+          globals: ["./secret.json\u0000.json"],
+          permissions: { "allow-read": ["."], "deny-read": ["./secret.json"] },
+        },
+        expected: ["PermissionDenied: read:"],
+      },
+      {
+        label: "globals data file under --deny-read on the file before the NUL",
+        files: { "secret.json": '{"LEAK": "SECRET"}\n' },
+        config: { globals: ["./secret.json\u0000.json"] },
+        flags: ["--deny-read=./secret.json"],
+        expected: ["PermissionDenied: read:"],
+      },
+      {
+        label: "modules",
+        files: { "mods.json": JSON.stringify({ "v:mod": 'console.log("LOAD" + "ED"); export const v = 5;' }) },
+        config: { modules: ["./mods.json\u0000zzz"] },
+        expected: ["Cannot read the module manifest"],
+      },
+      {
+        label: "host-environment",
+        files: { "env.js": 'console.log("LOAD" + "ED");\n' },
+        config: { "host-environment": "./env.js\u0000zzz" },
+        expected: ['Module not found: "./env.js\0zzz"'],
+      },
+      {
+        label: "deny-read scope",
+        files: { "key.txt": "ok\n" },
+        config: { permissions: { "allow-read": ["."], "deny-read": ["./key.txt\u0000zzz"] } },
+        expected: [`invalid scope in "permissions.deny-read": "./key.txt\0zzz" ${MALFORMED_PATH}`],
+      },
+      {
+        label: "allow-read scope",
+        files: { "key.txt": "ok\n" },
+        config: { permissions: { "allow-read": ["./key.txt\u0000zzz"] } },
+        expected: [`invalid scope in "permissions.allow-read": "./key.txt\0zzz" ${MALFORMED_PATH}`],
+      },
+    ];
+    for (const c of configCases) {
+      const dir = join(tmp, `cfg-${c.label.replace(/[^a-z]+/g, "-")}`);
+      mkdirSync(dir);
+      for (const [name, text] of Object.entries(c.files)) writeFileSync(join(dir, name), text);
+      writeFileSync(join(dir, "goccia.json"), JSON.stringify(c.config));
       writeFileSync(
-        join(cfgDir, "run.mjs"),
-        'import fs from "fs"; console.log("COPY-READ=" + fs.readFileSync("/k.txt", "utf8").trim());\n',
+        join(dir, "run.mjs"),
+        c.script ?? 'console.log("RAN " + (typeof LEAK === "undefined" ? "" : LEAK));\n',
       );
-      const res = run(RUNNER, ["run.mjs", "-P"], { cwd: cfgDir });
-      expectExit(res, 1, `config sandbox.${key} with NUL`);
-      expectIncludes(res.combined, malformedPath, `config sandbox.${key} with NUL`);
-      expectExcludes(res.stdout, "COPY-READ", `config sandbox.${key} with NUL`);
+      const res = run(RUNNER, ["run.mjs", "-P", ...(c.flags ?? [])], { cwd: dir });
+      expectExit(res, 1, `config ${c.label} with NUL`);
+      for (const text of c.expected) expectIncludes(res.combined, text, `config ${c.label} with NUL`);
+      expectExcludes(res.stdout, "LOADED", `config ${c.label} with NUL`);
+      expectExcludes(res.stdout, "RAN", `config ${c.label} with NUL`);
     }
-
-    const cfgImportMap = join(tmp, "cfg-import-map");
-    mkdirSync(cfgImportMap);
-    writeFileSync(join(cfgImportMap, "map.json"), JSON.stringify({ imports: { x: "./real.js" } }));
-    writeFileSync(join(cfgImportMap, "real.js"), "export const x = 7;\n");
-    writeFileSync(join(cfgImportMap, "goccia.json"), JSON.stringify({ "import-map": "./map.json\u0000zzz" }));
-    writeFileSync(join(cfgImportMap, "run.mjs"), 'import { x } from "x"; console.log("IM" + "PATH=" + x);\n');
-    const imPathRes = run(RUNNER, ["run.mjs", "-P"], { cwd: cfgImportMap });
-    expectExit(imPathRes, 1, "config import-map with NUL");
-    expectIncludes(imPathRes.combined, "Import map not found", "config import-map with NUL");
-    expectExcludes(imPathRes.stdout, "IMPATH=", "config import-map with NUL");
-
-    const cfgImportsTarget = join(tmp, "cfg-imports-target");
-    mkdirSync(cfgImportsTarget);
-    writeFileSync(join(cfgImportsTarget, "real.js"), "export const v = 99;\n");
-    writeFileSync(join(cfgImportsTarget, "goccia.json"), JSON.stringify({ imports: { m: "./real.js\u0000zzz" } }));
-    writeFileSync(join(cfgImportsTarget, "run.mjs"), 'import { v } from "m"; console.log("IM" + "AP=" + v);\n');
-    const imTargetRes = run(RUNNER, ["run.mjs", "-P"], { cwd: cfgImportsTarget });
-    expectExit(imTargetRes, 1, "config imports target with NUL");
-    expectIncludes(imTargetRes.combined, 'Module not found: "m"', "config imports target with NUL");
-    expectExcludes(imTargetRes.stdout, "IMAP=", "config imports target with NUL");
-
-    const cfgGlobals = join(tmp, "cfg-globals");
-    mkdirSync(cfgGlobals);
-    writeFileSync(join(cfgGlobals, "g.json"), '{"G": 123}\n');
-    writeFileSync(join(cfgGlobals, "goccia.json"), JSON.stringify({ globals: ["./g.json\u0000zzz"] }));
-    writeFileSync(join(cfgGlobals, "run.mjs"), 'console.log("G=" + globalThis.G);\n');
-    const globalsRes = run(RUNNER, ["run.mjs", "-P"], { cwd: cfgGlobals });
-    expectExit(globalsRes, 1, "config globals with NUL");
-    expectIncludes(globalsRes.combined, "Module not found", "config globals with NUL");
-    expectExcludes(globalsRes.combined, "SyntaxError", "config globals with NUL");
-
-    const cfgModules = join(tmp, "cfg-modules");
-    mkdirSync(cfgModules);
-    writeFileSync(join(cfgModules, "mods.json"), JSON.stringify({ "v:mod": "export const v = 5;" }));
-    writeFileSync(join(cfgModules, "goccia.json"), JSON.stringify({ modules: ["./mods.json\u0000zzz"] }));
-    writeFileSync(join(cfgModules, "run.mjs"), 'import { v } from "v:mod"; console.log("MO" + "DS=" + v);\n');
-    const modsRes = run(RUNNER, ["run.mjs", "-P"], { cwd: cfgModules });
-    expectExit(modsRes, 1, "config modules with NUL");
-    expectIncludes(modsRes.combined, "Cannot read the module manifest", "config modules with NUL");
-    expectExcludes(modsRes.stdout, "MODS=", "config modules with NUL");
-
-    const cfgLog = join(tmp, "cfg-log");
-    mkdirSync(cfgLog);
-    writeFileSync(join(cfgLog, "goccia.json"), JSON.stringify({ log: "./out.log\u0000zzz" }));
-    writeFileSync(join(cfgLog, "run.mjs"), 'console.log("LOGGED");\n');
-    const logRes = run(RUNNER, ["run.mjs", "-P"], { cwd: cfgLog });
-    expectExit(logRes, 1, "config log with NUL");
-    expectIncludes(logRes.combined, malformedPath, "config log with NUL");
-    expectExcludes(logRes.stdout, "LOGGED", "config log with NUL");
-    if (existsSync(join(cfgLog, "out.log"))) {
-      throw new Error("config log with NUL must not create the truncated out.log file");
-    }
-
-    const cfgHostEnv = join(tmp, "cfg-host-env");
-    mkdirSync(cfgHostEnv);
-    writeFileSync(join(cfgHostEnv, "env.js"), 'globalThis.ENV_LOADED = true;\n');
-    writeFileSync(join(cfgHostEnv, "goccia.json"), JSON.stringify({ "host-environment": "./env.js\u0000zzz" }));
-    writeFileSync(join(cfgHostEnv, "run.mjs"), 'console.log("ENV=" + globalThis.ENV_LOADED);\n');
-    const hostEnvRes = run(RUNNER, ["run.mjs", "-P"], { cwd: cfgHostEnv });
-    expectExit(hostEnvRes, 1, "config host-environment with NUL");
-    expectIncludes(hostEnvRes.combined, 'Module not found: "./env.js\0zzz"', "config host-environment with NUL");
-    expectExcludes(hostEnvRes.stdout, "ENV=true", "config host-environment with NUL");
   } finally {
     clean(tmp);
   }

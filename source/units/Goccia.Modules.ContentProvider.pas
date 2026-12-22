@@ -121,7 +121,7 @@ function TryGetFileLastModified(const APath: string;
 var
   FileAgeValue: LongInt;
 begin
-  if Pos(#0, APath) > 0 then
+  if HostPathHasNul(APath) then
   begin
     ALastModified := 0;
     Exit(False);
@@ -266,9 +266,8 @@ var
   Stream: TFileStream;
 begin
   CanonicalIdentity := '';
-  if Pos(#0, APath) > 0 then
-    raise EFOpenError.CreateFmt(
-      'Unable to open file "%s": path contains a NUL character', [APath]);
+  if HostPathHasNul(APath) then
+    raise HostPathNulOpenError(APath);
   Stream := TFileStream.Create(APath, fmOpenRead or fmShareDenyWrite);
   try
 {$IFDEF UNIX}
@@ -317,9 +316,8 @@ var
 begin
   if AMaxBytes < 0 then
     raise EArgumentException.Create('Invalid module byte limit');
-  if Pos(#0, APath) > 0 then
-    raise EFOpenError.CreateFmt(
-      'Unable to open file "%s": path contains a NUL character', [APath]);
+  if HostPathHasNul(APath) then
+    raise HostPathNulOpenError(APath);
   Stream := TFileStream.Create(APath, fmOpenRead or fmShareDenyWrite);
   try
     ByteCount := Stream.Size;
