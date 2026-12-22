@@ -956,6 +956,7 @@ console.log("A string module export name that is not well-formed Unicode...");
   const MODULE = ["--source-type=module"];
   const rows: [string, string, number][] = [
     ["an import name that is a lone lead surrogate", 'import { "\\ud800" as x } from "./d.json";\n', 10],
+    ["an import name after a default import that is a lone lead surrogate", 'import d, { "\\ud800" as x } from "./d.json";\n', 13],
     ["an export name that is a lone trail surrogate", 'const v = 1; export { v as "\\udc00" };\n', 28],
     ["a namespace export name that is a lone lead surrogate", 'export * as "\\ud800" from "./d.json";\n', 13],
     ["a re-exported name that ends in a lead surrogate", 'export { "a\\ud800" as b } from "./d.json";\n', 10],

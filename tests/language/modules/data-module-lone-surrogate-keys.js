@@ -56,6 +56,8 @@ const expectValues = (ns) => {
 };
 
 const JSON_ORDER = ["a", "a\ud800", "default", ...ORDER.slice(2)];
+// the 16 own names of the two modules of 16 names or more, in code unit order
+const OWN_16 = Array.from({ length: 16 }, (_, i) => `n${i}`).sort();
 
 describe("data module namespaces with lone-surrogate keys", () => {
   test("a JSON module lists each key once, lone surrogates beside U+FFFD, in code unit order", () => {
@@ -78,18 +80,27 @@ describe("data module namespaces with lone-surrogate keys", () => {
 
   test("a JSON key named default is the default export beside lone-surrogate keys", () => {
     expect(Object.keys(ownDefault)).toEqual(["default", "\ud800", "\ufffd"]);
+  });
+
+  test("a JSON module with a key named default reads it and its lone-surrogate keys", () => {
     expect(ownDefault.default).toBe(11);
     expect(ownDefault["\ud800"]).toBe(1);
     expect(ownDefault["\ufffd"]).toBe(7);
   });
 
-  test("a JSON module imported with type json lists and reads its lone-surrogate keys", () => {
+  test("a JSON module imported with type json lists its lone-surrogate keys", () => {
     expect(Object.keys(typedJson)).toEqual(JSON_ORDER);
+  });
+
+  test("a JSON module imported with type json reads its lone-surrogate keys", () => {
     expectValues(typedJson);
   });
 
-  test("a JSON5 module lists and reads its lone-surrogate keys", () => {
+  test("a JSON5 module lists its lone-surrogate keys in code unit order", () => {
     expect(Object.keys(json5)).toEqual(ORDER);
+  });
+
+  test("a JSON5 module reads its lone-surrogate keys", () => {
     expectValues(json5);
   });
 
@@ -106,9 +117,11 @@ describe("data module namespaces with lone-surrogate keys", () => {
     expectReadable(yaml, ORDER);
   });
 
-  test("export * from a JSON module carries its lone-surrogate keys beside the module's own export", () => {
-    const order = ["a", "a\ud800", "own", ...ORDER.slice(2)];
-    expect(Object.keys(reExported)).toEqual(order);
+  test("export * from a JSON module lists its lone-surrogate keys beside the module's own export", () => {
+    expect(Object.keys(reExported)).toEqual(["a", "a\ud800", "own", ...ORDER.slice(2)]);
+  });
+
+  test("export * from a JSON module reads its lone-surrogate keys beside the module's own export", () => {
     expectValues(reExported);
     expect(reExported.own).toBe("own");
   });
@@ -120,9 +133,12 @@ describe("data module namespaces with lone-surrogate keys", () => {
     expect("x" in both).toBe(false);
   });
 
-  test("export * from two data modules keeps keys that differ only in their lone surrogate", () => {
+  test("export * from two data modules lists keys that differ only in their lone surrogate", () => {
     // "\udc00" of the second is not the first's "\ufffd"
     expect(Object.keys(both)).toEqual(["\ud801", "\udc00", "\ufffd"]);
+  });
+
+  test("export * from two data modules reads keys that differ only in their lone surrogate", () => {
     expect(both["\ud801"]).toBe(2);
     expect(both["\udc00"]).toBe(30);
     expect(both["\ufffd"]).toBe(3);
@@ -130,8 +146,10 @@ describe("data module namespaces with lone-surrogate keys", () => {
 
   test("export * from a data module into a module of 16 names or more lists each lone-surrogate key and the empty key once", () => {
     // the module's own "" wins over the data module's; its names are searched through a table from 16 names on
-    const own = Array.from({ length: 16 }, (_, i) => `n${i}`).sort();
-    expect(Object.keys(manyNames)).toEqual(["", ...own, "\ud800", "\ufffd"]);
+    expect(Object.keys(manyNames)).toEqual(["", ...OWN_16, "\ud800", "\ufffd"]);
+  });
+
+  test("export * from a data module into a module of 16 names or more reads the module's own empty key and the lone-surrogate keys", () => {
     expect(manyNames[""]).toBe("own");
     expect(manyNames["\ud800"]).toBe(2);
     expect(manyNames["\ufffd"]).toBe(3);
@@ -139,24 +157,36 @@ describe("data module namespaces with lone-surrogate keys", () => {
 
   test("the empty key that two export * paths reach in a module of 16 names or more is listed once", () => {
     // both paths resolve "" to the same binding of the data module, so it is not ambiguous
-    const own = Array.from({ length: 16 }, (_, i) => `n${i}`).sort();
-    expect(Object.keys(emptyTwice)).toEqual(["", ...own, "\ud800", "\ufffd"]);
+    expect(Object.keys(emptyTwice)).toEqual(["", ...OWN_16, "\ud800", "\ufffd"]);
+  });
+
+  test("the empty key that two export * paths reach in a module of 16 names or more reads the data module's value", () => {
     expect(emptyTwice[""]).toBe(1);
   });
 
   test("export * as from a JSON module exports that module's namespace", () => {
     expect(namespaceExporter.data).toBe(json);
+  });
+
+  test("export * as from a JSON module lists its lone-surrogate keys", () => {
     expect(Object.keys(namespaceExporter.data)).toEqual(JSON_ORDER);
   });
 
-  test("import() gives the namespace with every lone-surrogate key", async () => {
+  test("import() gives the module's namespace", async () => {
     const dynamic = await import("./helpers/lone-surrogate-keys.json");
     expect(dynamic).toBe(json);
+  });
+
+  test("import() gives a namespace with every lone-surrogate key", async () => {
+    const dynamic = await import("./helpers/lone-surrogate-keys.json");
     expect(Object.keys(dynamic)).toEqual(JSON_ORDER);
   });
 
-  test("a deferred namespace lists and reads the lone-surrogate keys", () => {
+  test("a deferred namespace lists the lone-surrogate keys", () => {
     expect(Object.keys(deferred)).toEqual(JSON_ORDER);
+  });
+
+  test("a deferred namespace reads the lone-surrogate keys", () => {
     expectValues(deferred);
   });
 

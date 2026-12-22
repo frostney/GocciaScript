@@ -1716,19 +1716,27 @@ begin
 end;
 
 { the names as their UTF-16 code units, as the module records hold them: a data module's key may be a lone surrogate,
-  which a byte string cannot hold (it would come back as U+FFFD). Names finds a name through its own table once it
-  holds 16 (FindString). }
+  which a byte string cannot hold (it would come back as U+FFFD). Names arrives empty (from GetNamespace, or from this
+  routine for an export * source) and finds a name through its own table from HASH_INDEX_MIN_COUNT names on
+  (FindString), as ADR 0279 and ADR 0299 say. }
 procedure ExportedNames(M: TModRec; Seen: TList<TModRec>; Names: TUnicodeStringList);
 var I, J, Probes: Integer; S: TUnicodeStringList; HasEmpty, Found: Boolean;
 begin
   if Seen.IndexOf(M) >= 0 then Exit;
   Seen.Add(M);
-  for I := 0 to High(M.Info.LocalExports) do Names.Add(M.Info.LocalExports[I].ExportName);
-  for I := 0 to High(M.Info.IndirectExports) do Names.Add(M.Info.IndirectExports[I].ExportName);
-  if Length(M.Info.StarExports) = 0 then Exit;
-  { Names' table never holds the empty name, which FindString walks the list for: from 16 names on HasEmpty answers
-    for it with one probe, as for any other name (ADR 0279) }
-  HasEmpty := Names.IndexOf('') >= 0;
+  { Names' table never holds the empty name, which FindString walks the list for: HasEmpty answers for it instead from
+    the count at which FindString's table starts, with one probe, as for any other name }
+  HasEmpty := False;
+  for I := 0 to High(M.Info.LocalExports) do
+  begin
+    Names.Add(M.Info.LocalExports[I].ExportName);
+    if M.Info.LocalExports[I].ExportName = '' then HasEmpty := True;
+  end;
+  for I := 0 to High(M.Info.IndirectExports) do
+  begin
+    Names.Add(M.Info.IndirectExports[I].ExportName);
+    if M.Info.IndirectExports[I].ExportName = '' then HasEmpty := True;
+  end;
   for I := 0 to High(M.Info.StarExports) do
   begin
     S := TUnicodeStringList.Create;
@@ -1737,7 +1745,7 @@ begin
       for J := 0 to S.Count - 1 do
       begin
         if S[J] = 'default' then Continue;
-        if (S[J] = '') and (Names.Count >= NAME_INDEX_MIN_COUNT) then
+        if (S[J] = '') and (Names.Count >= TUnicodeStringList.HASH_INDEX_MIN_COUNT) then
         begin
           Found := HasEmpty;
           Probes := 1;
@@ -1841,7 +1849,7 @@ begin
   PopRoots(3);
 end;
 
-{ 16.2.1.10 GetModuleNamespace / 10.4.6.12 ModuleNamespaceCreate }
+// ES2026 §16.2.1.13 GetModuleNamespace / §10.4.6.12 ModuleNamespaceCreate
 function GetNamespace(M: TModRec): TValue;
 var Names: TUnicodeStringList; Seen: TList<TModRec>; I: Integer; R: TResolution; O: PObj; Arr: PObj; Base: Integer;
 begin
