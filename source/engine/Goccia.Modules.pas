@@ -19,7 +19,7 @@ uses
 procedure InitModules;
 { frees this thread's module map with the engine it belongs to (EngineDone) }
 procedure ModulesDone;
-{ 28.1.1 %AbstractModuleSource% of the running realm (made when asked: no module source exists yet) }
+{ 28.1.1 %AbstractModuleSource% of the running realm (made when asked: the first module source or $262 asks) }
 function AbstractModuleSourceIntrinsic: TValue;
 { loads, links and evaluates the module at Path (the host's entry point); False with the error pending, Phase
   0 when it is a parse or link (resolution) error, 1 an evaluation error }
@@ -2962,9 +2962,11 @@ end;
 
 { the realm's %ModuleSource% and %ModuleSource.prototype%, which every source text module's source object in the
   realm inherits from (ESM Phase Imports, sec-module-source-object and
-  sec-properties-of-the-%modulesource%-prototype-object): the function is no global; the proposal gives it no
-  [[Prototype]] and no length of its own, so it has ECMA-262's defaults for a built-in (%Function.prototype%, 0),
-  and its prototype property is fixed as every built-in constructor's and %AbstractModuleSource%'s is }
+  sec-properties-of-the-%modulesource%-prototype-object): the function is no global, and its length is 0, from
+  "ModuleSource ( )". The proposal's text gives neither the function's [[Prototype]] nor its prototype property; its
+  README calls ModuleSource a class "extending AbstractModuleSource", so it has a subclass constructor's: the
+  [[Prototype]] is %AbstractModuleSource%, as a NativeError's is %Error% (20.5.6.2) and WebAssembly.Module's is, and
+  the prototype property is fixed, as on %AbstractModuleSource% and every ECMA-262 constructor with one }
 procedure MakeModuleSourceIntrinsic;
 var Base: Integer; P: TValue;
 begin
@@ -2974,6 +2976,7 @@ begin
   PushRoot(P);
   PushRoot(NewNativeFunction(MS_Ctor, 'ModuleSource', 0));
   ObjOf(RootAt(Base + 2))^.OFlags := ObjOf(RootAt(Base + 2))^.OFlags or 32;   { a constructor }
+  SetProto(ObjOf(RootAt(Base + 2)), RootAt(Base));
   PushRoot(MkPtr(NewPlainObject(RootAt(Base + 1), 4)));
   DefineOwn(RootAt(Base + 2), AtomPrototype, RootAt(Base + 3), 0);
   DefineOwn(RootAt(Base + 3), AtomConstructor, RootAt(Base + 2), pfHidden);

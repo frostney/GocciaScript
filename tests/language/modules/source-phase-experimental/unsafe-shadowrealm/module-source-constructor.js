@@ -19,7 +19,10 @@ const askInRealm = (realm, specifier) => {
         ownConstructor: Object.hasOwn(prototype, "constructor"),
         name: constructor.name,
         sharedPrototype: constructor.prototype === prototype,
-        realmFunction: Object.getPrototypeOf(constructor) === Function.prototype,
+        // the class it extends is this realm's AbstractModuleSource, made with this realm's Function.prototype
+        realmFunction:
+          Object.getPrototypeOf(constructor).name === "AbstractModuleSource" &&
+          Object.getPrototypeOf(Object.getPrototypeOf(constructor)) === Function.prototype,
         global: Object.hasOwn(globalThis, "ModuleSource"),
       }));
     },
