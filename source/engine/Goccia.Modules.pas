@@ -3057,6 +3057,7 @@ begin
     if C^.Lazy <> nil then
     begin
       Stub := PLazyStub(C^.Lazy);
+      if Stub^.Failed then Continue;
       if (Stub^.Src = nil) or (Stub^.Id < 0) or (Stub^.Id > High(Stub^.Src.Recs)) then Exit(True);
       R := Stub^.Src.Recs[Stub^.Id];
       if Pos('meta', Copy(Stub^.Src.Text, R.Start + 1, R.Stop - R.Start)) > 0 then Exit(True);

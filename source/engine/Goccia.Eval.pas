@@ -523,11 +523,14 @@ end;
 function LazyParseAndCompileModule(const Source, FileName: UnicodeString; Id: Integer; var T: PFuncTemplate;
   var Info: TModuleInfo; var Err, ErrName: UnicodeString; out Ok: Boolean): Boolean;
 var PP: TPreParser; LS: TLazySource; L: TGocciaLexer; P: TGocciaParser; Prog: TGocciaProgram;
+  SrcMark: Integer; FreeLS: Boolean;
 begin
   Result := False;
   Ok := False;
   LS := nil;
   PP := nil;
+  SrcMark := LazySourceMark;
+  FreeLS := False;
   try
     try
       { the scanner skips a hashbang as it is created, looking at the limits as it goes }
@@ -580,6 +583,7 @@ begin
       on E: Exception do
       begin
         if IsEngineFault(E) then raise;
+        FreeLS := True;
         RecordCompileFailure(E, Err, ErrName);
       end;
     end;
@@ -588,6 +592,7 @@ begin
     Prog.Free;
     P.Free;
     L.Free;
+    if FreeLS then FreeLazySourcesFrom(SrcMark);
   end;
 end;
 
@@ -597,11 +602,14 @@ end;
 function LazyParseAndCompile(const Source, FileName: UnicodeString; var T: PFuncTemplate; var Err: UnicodeString;
   out Ok: Boolean): Boolean;
 var PP: TPreParser; LS: TLazySource; L: TGocciaLexer; P: TGocciaParser; Prog: TGocciaProgram; ErrName: UnicodeString;
+  SrcMark: Integer; FreeLS: Boolean;
 begin
   Result := False;
   Ok := False;
   LS := nil;
   PP := nil;
+  SrcMark := LazySourceMark;
+  FreeLS := False;
   try
     try
       { the scanner skips a hashbang as it is created, looking at the limits as it goes }
@@ -657,6 +665,7 @@ begin
       on E: Exception do
       begin
         if IsEngineFault(E) then raise;
+        FreeLS := True;
         if (E is EEarlySyntaxError) or (E is EHeapExternalMemoryLimit) then CompileFailKind := 1;
         RecordCompileFailure(E, Err, ErrName);
       end;
@@ -665,6 +674,7 @@ begin
     Prog.Free;
     P.Free;
     L.Free;
+    if FreeLS then FreeLazySourcesFrom(SrcMark);
   end;
 end;
 
@@ -743,10 +753,12 @@ var St: PLazyStub; LS, PrevSrc: TLazySource; R: ^TLazyRec; L: TGocciaLexer; P: T
   NT: PFuncTemplate; SaveUp: array of TUpvalDesc; SaveUpNames: array of PStr; SaveName: PStr; SaveRange: TGocciaLazySourceText;
   Finder: TBodyFinder; IsMethod: Boolean; PrevModule: Integer;
   Arena, PrevArena: TGocciaASTArena; Msg, ErrorName: UnicodeString; TS0, TS1, TSa, TSb: Int64; RStart, RStop: Integer;
+  CompileFailed, TransientFail: Boolean;
 begin
-  TS0 := GetNanoseconds;
   St := PLazyStub(T^.Lazy);
+  if St^.Failed then Exit(ThrowError(St^.FailName, St^.FailMsg));
   if St^.Src = nil then Exit(MaterializeSnapshotTemplate(T));
+  TS0 := GetNanoseconds;
   LS := St^.Src;
   R := @LS.Recs[St^.Id];
   if LazyDebug < 0 then
@@ -757,6 +769,8 @@ begin
   L := nil; P := nil; Finder := nil;
   Msg := '';
   ErrorName := 'SyntaxError';
+  CompileFailed := False;
+  TransientFail := False;
   IsMethod := R^.CStart >= 0;
   Arena := TGocciaASTArena.Create;
   try
@@ -843,8 +857,10 @@ begin
       on Ex: Exception do
       begin
         if IsEngineFault(Ex) then raise;
+        CompileFailed := True;
         Msg := UnicodeString(Ex.Message);
-        if Ex is EHeapExternalMemoryLimit then ErrorName := 'RangeError';
+        ErrorName := ParseFailureName(Ex);
+        TransientFail := (Ex is EHeapExternalMemoryLimit) or (Ex is ECompileStopped) or CompileStopDue(True);
         { the run's limits stopped the compile, or it failed after they were spent: the error is the abort's
           (RecordCompileFailure) }
         if (Ex is ECompileStopped) or CompileStopDue(True) then
@@ -868,7 +884,16 @@ begin
   TS1 := GetNanoseconds;
   Inc(LazyCompileCount);
   Inc(LazyCompileNs, TS1 - TS0);
-  if Msg <> '' then Exit(ThrowError(ErrorName, Msg));
+  if CompileFailed then
+  begin
+    if not TransientFail then
+    begin
+      St^.Failed := True;
+      St^.FailName := ErrorName;
+      St^.FailMsg := Msg;
+    end;
+    Exit(ThrowError(ErrorName, Msg));
+  end;
   Result := True;
 end;
 
@@ -1041,6 +1066,7 @@ const
     'AsyncGeneratorFunction');
 var I: Integer; Params, Body, Src, Err: UnicodeString; S: TValue; T: PFuncTemplate; Clo: TValue; Kind: Integer;
   Prof: TGocciaCompileProfiler; Ident, Err2: UnicodeString; Depth, Depth2: Integer; T2: PFuncTemplate;
+  Mark, ParamMark: Integer; ParamOk: Boolean;
 begin
   Kind := NativeData;
   { a restricted profile creates functions from strings only with unsafe-function-constructor; the host audits
@@ -1076,12 +1102,14 @@ begin
     Depth := Prof.UnitDepth;
     Prof.BeginUnit('<Function>', Ident);
     Depth2 := Prof.UnitDepth;
+    ParamMark := TemplateMark;
     Prof.BeginUnit('<Function:params>', Ident);
     CompileDynamic(Heads[Kind] + Params + #10') {'#10'})', T2, Err2);
     Prof.EndUnitTo(Depth2);
     Prof.BeginUnit('<Function:body>', Ident);
     CompileDynamic(Heads[Kind] + #10') {'#10 + Body + #10'})', T2, Err2);
     Prof.EndUnitTo(Depth2);
+    FreeTemplatesFrom(ParamMark);
     Pending := VUndefined;
   end;
   try
@@ -1089,14 +1117,22 @@ begin
       function they open does not end in the body) }
     if ParamsMayEscape(Params) then
     begin
-      if not CompileDynamic(Heads[Kind] + Params + #10') {'#10'})', T, Err) then Exit(ThrowError('SyntaxError', Err));
+      ParamMark := TemplateMark;
+      ParamOk := CompileDynamic(Heads[Kind] + Params + #10') {'#10'})', T, Err);
+      FreeTemplatesFrom(ParamMark);
+      if not ParamOk then Exit(ThrowError('SyntaxError', Err));
     end;
     Src := Heads[Kind] + Params + #10') {'#10 + Body + #10'})';
+    Mark := TemplateMark;
     if not CompileDynamic(Src, T, Err) then Exit(ThrowError('SyntaxError', Err));
   finally
     if Prof <> nil then Prof.EndUnitTo(Depth);
   end;
-  if not MakeScriptClosure(T, Clo) then Exit(False);
+  if not MakeScriptClosure(T, Clo) then
+  begin
+    FreeTemplatesFrom(Mark);
+    Exit(False);
+  end;
   Result := CallValue(Clo, VUndefined, nil, 0, Res);
   { and the body as a FunctionBody: the function the source makes ends at the brace added after it }
   if Result and IsObject(Res) and (ObjOf(Res)^.OKind = okFunction) and

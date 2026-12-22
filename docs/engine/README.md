@@ -135,8 +135,7 @@ constructor, a dynamic `import()`), which stops by the clock too.
 (`LimitTimerHoldBackMs` in `Goccia.VM`, a setting for tests that only a host's own code sets: no command line
 option or environment variable reaches it). The compile stops once the deadline has passed or the host's
 abort handle has asked: it records the abort as a back edge does (`RecordAbort`, the host's request first) and raises
-`ECompileStopped`; the compile frees the tree it built (the function templates it registered stay until the engine is
-destroyed) and the host prints the same `Fatal error: file timed out after Nms`, or reports the host's cancellation. A
+`ECompileStopped`; the compile frees the tree it built (and the function templates it registered) and the host prints the same `Fatal error: file timed out after Nms`, or reports the host's cancellation. A
 deadline that passes after the compile is taken at the run's first call. The instruction budget does not count the
 compile.
 

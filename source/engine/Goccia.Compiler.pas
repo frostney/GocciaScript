@@ -165,7 +165,7 @@ implementation
 
 uses
   TypInfo, Goccia.SourceSpan, Goccia.Coverage, Goccia.Types.LocalType, Goccia.Profiler.Compile, Goccia.VM, Goccia.Lazy, Goccia.PreParse, Goccia.ThreadCleanupRegistry,
-  Goccia.NativeLimits, Goccia.ThreadState, ProcessEncoding;
+  Goccia.EngineFault, Goccia.NativeLimits, Goccia.ThreadState, ProcessEncoding;
 
 type
   { code through which something other than a function's own instructions could write its locals: a closure (a
@@ -3008,6 +3008,7 @@ begin
   { a named function expression calls itself by its name, bound around it (CompileFuncExpr) }
   if (ffExpression in R^.Flags) and (R^.Name <> '') then ResolveUpval(FS, R^.Name);
   New(Stub);
+  Stub^ := Default(TLazyStub);
   Stub^.Src := Src;
   Stub^.Id := Id;
   Stub^.CompileName := Name;
@@ -3060,6 +3061,7 @@ var Outer, F: TFuncState; T: PFuncTemplate; I, R, J, NP, HomeNop, NTNop, CtorNop
   SavedTail, SavedLine, SavedCol, MapTypesNop: Integer;
   CovFnIdx: Integer; CovLocBody, CovDecl: TGocciaCoverageLoc; CovHas: Boolean;
   VarTypes: TVarTypes; VarType: Byte;
+  Mark: Integer;
 
   { strict-types: a parameter with a default has its annotation's type from its turn on. The value in Reg, the
     argument or the default, is checked there, and a failed check is located at the parameter }
@@ -3112,85 +3114,88 @@ begin
   SloppyEval := NextSloppyEval;
   NextSloppyEval := False;
   SavedWith := WithCount;
+  Outer := FS;
+  F := nil;
+  Mark := TemplateMark;
   New(T);
   RegisterTemplate(T);
   FillChar(T^, SizeOf(TFuncTemplate), 0);
-  T^.Name := AtomOf(Name);
-  { where coverage locates the function: its body's start (a hoisted declaration or a method is compiled away from
-    where it stands), else where the compiler stands }
-  if (Body <> nil) and (Body.Span.Coordinates <> nil) then
-    Body.Span.Coordinates.PositionAtOffset(Body.Span.StartOffset, T^.DeclLine, T^.DeclCol)
-  { a class's implicit constructor is not in the source (-1: no function of the source) }
-  else if IsClassCtor and (Body = nil) then
-    T^.DeclLine := -1
-  else if FS <> nil then
-  begin
-    T^.DeclLine := FS.CurLine;
-    T^.DeclCol := FS.CurCol;
-  end;
-  ObjMeth := ObjLiteralMethod;
-  ObjLiteralMethod := False;
-  NoArgs := PendingNoArguments;
-  PendingNoArguments := False;
-  StaticBlk := PendingStaticBlock;
-  PendingStaticBlock := False;
-  T^.IsArrow := IsArrow; T^.IsMethod := IsMethod; T^.IsClassCtor := IsClassCtor; T^.IsDerived := IsDerived;
-  T^.IsGenerator := IsGenerator; T^.IsAsync := IsAsync;
-  T^.RestReg := -1; T^.ArgsReg := -1; T^.HomeReg := -1; T^.NewTargetReg := -1; T^.AsyncReg := -1;
-  T^.ModuleId := CompilingModuleIdOf;
-  T^.Prelude := CompilingPreludeOf;
-  T^.SourceName := SourceName;
-  if PendingStrict >= 0 then T^.IsStrict := PendingStrict = 1
-  else if FS <> nil then T^.IsStrict := FS.Tpl^.IsStrict
-  else T^.IsStrict := False;
-  T^.TopLevel := FS = nil;
-  { class code is strict; an object literal's method is a method (no constructor, no prototype) but not strict }
-  if (IsMethod and not ObjMeth) or IsClassCtor then T^.IsStrict := True;
-  if ObjMeth then T^.IsMethod := True;
-  PendingStrict := -1;
-  Outer := FS;
-  F := TFuncState.Create;
-  F.Parent := Outer;
-  F.Tpl := T;
-  F.ClearTemps := (Name = '<module>') and (Outer = nil);
-  F.IsArrow := IsArrow;
-  F.HomeReg := -1; F.NewTargetReg := -1;
-  F.NoArguments := NoArgs;
-  F.UsingCapReg := -1;
-  F.IsStaticBlock := StaticBlk;
-  F.PrivState := -1;
-  F.PrivBody := Body;
-  F.PrivNodes := BodyNodes;
-  F.PrivParamsOk := True;
-  for I := 0 to High(Params) do
-    if Params[I].IsPattern or Assigned(Params[I].DefaultValue) then F.PrivParamsOk := False;
-  if Outer <> nil then begin F.CurLine := Outer.CurLine; F.CurCol := Outer.CurCol; end;
-  FS := F;
-  F.Prof := Prof;
-  if Prof <> nil then
-  begin
-    { the function as the parser recorded it: the top level at 0:0, a function at its node }
-    if Outer = nil then begin PLine := 0; PCol := 0; end
-    else if ProfLine >= 0 then begin PLine := ProfLine; PCol := ProfCol; end
-    else begin PLine := T^.DeclLine; PCol := T^.DeclCol; end;
-    ProfPositions.AddOrSetValue(T, (Int64(PLine) shl 32) or Int64(Cardinal(PCol)));
-    if Outer <> nil then Prof.EnterTemplate(ProfTplName(Outer.Tpl), Outer.Tpl^.CodeLen, Name, SourceName, PLine, PCol)
-    else Prof.EnterTemplate('', -1, '<module>', SourceName, 0, 0);
-  end;
-  ProfLine := -1;
-  if Length(PresetUpvals) > 0 then
-  begin
-    SetLength(T^.Upvals, Length(PresetUpvals));
-    for I := 0 to High(PresetUpvals) do
-    begin
-      F.AddUpvalName(PresetUpvals[I]);
-      T^.Upvals[I].FromParentLocal := True;
-      T^.Upvals[I].Index := I;
-    end;
-    PresetUpvals := nil;
-  end;
   try
-    PushScope(True);
+    try
+      T^.Name := AtomOf(Name);
+      { where coverage locates the function: its body's start (a hoisted declaration or a method is compiled away from
+        where it stands), else where the compiler stands }
+      if (Body <> nil) and (Body.Span.Coordinates <> nil) then
+        Body.Span.Coordinates.PositionAtOffset(Body.Span.StartOffset, T^.DeclLine, T^.DeclCol)
+      { a class's implicit constructor is not in the source (-1: no function of the source) }
+      else if IsClassCtor and (Body = nil) then
+        T^.DeclLine := -1
+      else if FS <> nil then
+      begin
+        T^.DeclLine := FS.CurLine;
+        T^.DeclCol := FS.CurCol;
+      end;
+      ObjMeth := ObjLiteralMethod;
+      ObjLiteralMethod := False;
+      NoArgs := PendingNoArguments;
+      PendingNoArguments := False;
+      StaticBlk := PendingStaticBlock;
+      PendingStaticBlock := False;
+      T^.IsArrow := IsArrow; T^.IsMethod := IsMethod; T^.IsClassCtor := IsClassCtor; T^.IsDerived := IsDerived;
+      T^.IsGenerator := IsGenerator; T^.IsAsync := IsAsync;
+      T^.RestReg := -1; T^.ArgsReg := -1; T^.HomeReg := -1; T^.NewTargetReg := -1; T^.AsyncReg := -1;
+      T^.ModuleId := CompilingModuleIdOf;
+      T^.Prelude := CompilingPreludeOf;
+      T^.SourceName := SourceName;
+      if PendingStrict >= 0 then T^.IsStrict := PendingStrict = 1
+      else if FS <> nil then T^.IsStrict := FS.Tpl^.IsStrict
+      else T^.IsStrict := False;
+      T^.TopLevel := FS = nil;
+      { class code is strict; an object literal's method is a method (no constructor, no prototype) but not strict }
+      if (IsMethod and not ObjMeth) or IsClassCtor then T^.IsStrict := True;
+      if ObjMeth then T^.IsMethod := True;
+      PendingStrict := -1;
+      F := TFuncState.Create;
+      F.Parent := Outer;
+      F.Tpl := T;
+      F.ClearTemps := (Name = '<module>') and (Outer = nil);
+      F.IsArrow := IsArrow;
+      F.HomeReg := -1; F.NewTargetReg := -1;
+      F.NoArguments := NoArgs;
+      F.UsingCapReg := -1;
+      F.IsStaticBlock := StaticBlk;
+      F.PrivState := -1;
+      F.PrivBody := Body;
+      F.PrivNodes := BodyNodes;
+      F.PrivParamsOk := True;
+      for I := 0 to High(Params) do
+        if Params[I].IsPattern or Assigned(Params[I].DefaultValue) then F.PrivParamsOk := False;
+      if Outer <> nil then begin F.CurLine := Outer.CurLine; F.CurCol := Outer.CurCol; end;
+      FS := F;
+      F.Prof := Prof;
+      if Prof <> nil then
+      begin
+        { the function as the parser recorded it: the top level at 0:0, a function at its node }
+        if Outer = nil then begin PLine := 0; PCol := 0; end
+        else if ProfLine >= 0 then begin PLine := ProfLine; PCol := ProfCol; end
+        else begin PLine := T^.DeclLine; PCol := T^.DeclCol; end;
+        ProfPositions.AddOrSetValue(T, (Int64(PLine) shl 32) or Int64(Cardinal(PCol)));
+        if Outer <> nil then Prof.EnterTemplate(ProfTplName(Outer.Tpl), Outer.Tpl^.CodeLen, Name, SourceName, PLine, PCol)
+        else Prof.EnterTemplate('', -1, '<module>', SourceName, 0, 0);
+      end;
+      ProfLine := -1;
+      if Length(PresetUpvals) > 0 then
+      begin
+        SetLength(T^.Upvals, Length(PresetUpvals));
+        for I := 0 to High(PresetUpvals) do
+        begin
+          F.AddUpvalName(PresetUpvals[I]);
+          T^.Upvals[I].FromParentLocal := True;
+          T^.Upvals[I].Index := I;
+        end;
+        PresetUpvals := nil;
+      end;
+      PushScope(True);
     { R0 = this }
     if IsArrow then AllocReg else DeclareInScopeInternal(FS.Scopes[0], '%this', False);
     NP := 0;
@@ -3719,30 +3724,40 @@ begin
     KeepUpvalNames(T, F);
     FinishTemplate(T);
     Result := T;
-  finally
-    { back to the function around it }
-    if (Prof <> nil) and (Outer <> nil) and ProfPositions.TryGetValue(Outer.Tpl, PPos) then
-      Prof.EnterTemplate(ProfTplName(T), T^.CodeLen, '', SourceName, Integer(PPos shr 32),
-        Integer(PPos and $FFFFFFFF));
-    FS := Outer;
-    { a compile error leaves the function's scopes and loops open (PopScope and EndLoop free each on the way out
-      otherwise) }
-    while F.ScopeCount > 0 do
-    begin
-      Dec(F.ScopeCount);
-      F.Scopes[F.ScopeCount].Free;
+    finally
+      { back to the function around it }
+      if (F <> nil) and (Prof <> nil) and (Outer <> nil) and ProfPositions.TryGetValue(Outer.Tpl, PPos) then
+        Prof.EnterTemplate(ProfTplName(T), T^.CodeLen, '', SourceName, Integer(PPos shr 32),
+          Integer(PPos and $FFFFFFFF));
+      FS := Outer;
+      { a compile error leaves the function's scopes and loops open (PopScope and EndLoop free each on the way out
+        otherwise) }
+      if F <> nil then
+      begin
+        while F.ScopeCount > 0 do
+        begin
+          Dec(F.ScopeCount);
+          F.Scopes[F.ScopeCount].Free;
+        end;
+        while F.LoopCount > 0 do
+        begin
+          Dec(F.LoopCount);
+          FreeAndNil(F.Loops[F.LoopCount].Labels);
+        end;
+        FreeAndNil(F.PendingLabels);
+        FreeAndNil(F.ParamTDZ);
+        F.Free;
+      end;
+      GlobalTop := SavedGlobalTop;
+      InParamInit := SavedParamInit;
+      WithCount := SavedWith;
     end;
-    while F.LoopCount > 0 do
+  except
+    on E: Exception do
     begin
-      Dec(F.LoopCount);
-      FreeAndNil(F.Loops[F.LoopCount].Labels);
+      if not IsEngineFault(E) then FreeTemplatesFrom(Mark);
+      raise;
     end;
-    FreeAndNil(F.PendingLabels);
-    FreeAndNil(F.ParamTDZ);
-    F.Free;
-    GlobalTop := SavedGlobalTop;
-    InParamInit := SavedParamInit;
-    WithCount := SavedWith;
   end;
 end;
 

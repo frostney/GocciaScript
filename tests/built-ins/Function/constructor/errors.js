@@ -93,4 +93,13 @@ describe("Function constructor errors", () => {
     expect(() => new Function("return { [super.value]: 1 };")).toThrow(SyntaxError);
     expect(() => new Function("return `${super.value}`;")).toThrow(SyntaxError);
   });
+
+  test("repeated compile-limit failures throw SyntaxError consistently", () => {
+    const body = Array.from({ length: 66000 }, (_, i) => `let v${i} = 0;`).join(" ");
+    for (let i = 0; i < 3; i++) {
+      expect(() => new Function(body)).toThrow(SyntaxError);
+      expect(() => new Function("a = (1)", body)).toThrow(SyntaxError);
+    }
+    expect(new Function("a = (1)", "return a + 1;")()).toBe(2);
+  });
 });

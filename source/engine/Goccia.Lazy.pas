@@ -60,6 +60,8 @@ type
     Src: TLazySource;            { nil: a snapshot template's body not read yet (Goccia.Snapshot), at SnapPos }
     SnapPos: PByte;
     Id: Integer;                 { its record in Src }
+    Failed: Boolean;             { compilation failed: rethrow FailName / FailMsg without compiling again }
+    FailName, FailMsg: UnicodeString;
     CompileName: UnicodeString;  { the name CompileFunction was given }
     IsArrow, IsGenerator, IsAsync, IsStrict: Boolean;
     { CompileFunction's other arguments and pending flags, replayed }
@@ -92,6 +94,10 @@ threadvar
 
 { every TLazySource made by this thread's engine }
 procedure FreeLazySources;
+{ the number of lazy sources recorded so far: a mark taken before a compile that may fail }
+function LazySourceMark: Integer;
+{ frees the lazy sources recorded since Mark, and leaves the list at Mark }
+procedure FreeLazySourcesFrom(Mark: Integer);
 
 implementation
 
@@ -213,6 +219,23 @@ begin
   for I := 0 to SourceCount - 1 do AllSources[I].Free;
   AllSources := nil;
   SourceCount := 0;
+end;
+
+function LazySourceMark: Integer;
+begin
+  Result := SourceCount;
+end;
+
+procedure FreeLazySourcesFrom(Mark: Integer);
+var I: Integer;
+begin
+  if (Mark < 0) or (Mark > SourceCount) then Exit;
+  for I := SourceCount - 1 downto Mark do
+  begin
+    AllSources[I].Free;
+    AllSources[I] := nil;
+  end;
+  SourceCount := Mark;
 end;
 
 procedure FreeLazyStub(P: Pointer);
