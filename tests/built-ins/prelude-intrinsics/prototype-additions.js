@@ -171,6 +171,12 @@ describe("json5", () => {
     expect([r.error.lineNumber, r.error.columnNumber]).toEqual([1, 4]);
     expect(r.hits).toEqual([]);
   });
+  test("a trailing-CR parse error reads no prototype index past end of text", () => {
+    const r = withPrototypeAdditions(() => JSON5.parse("/*\r"), NAMES);
+    expect(r.threw).toBe(true);
+    expect([r.error.lineNumber, r.error.columnNumber]).toEqual([2, 1]);
+    expect(r.hits).toEqual([]);
+  });
   test("a reviver's replacement of an element it deleted", () => {
     // (a method: the reviver's this is the holder)
     const { reviver } = { reviver(k, v) { if (k === "0") { delete this[0]; return 5; } return v; } };

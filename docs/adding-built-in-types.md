@@ -402,7 +402,7 @@ Run them:
 ./build.pas testrunner && ./build/GocciaTestRunner -P tests/built-ins/YourType
 ```
 
-- **GC stress** — For native code that allocates, run the tests with a 16 KB nursery and heap verification after every collection: `./build.pas engine && python3 scripts/engine/gcstress-tests.py build/engine/goccia 8 tests/built-ins/YourType`. A file reported `BAD` reads a value an allocation moved or misses a root.
+- **GC stress** — For native code that allocates, run the tests with a 16 KB nursery and heap verification after every collection: `./build.pas testrunner && python3 scripts/engine/gcstress-tests.py build/GocciaTestRunner 8 tests/built-ins/YourType`. A file reported `BAD` reads a value an allocation moved or misses a root; one reported `FAIL` does not pass even without stress, so it was not checked.
 - **test262** — For an ECMA-262 or ECMA-402 built-in, run its test262 directory ([test262](test262.md)). CI expects both the suite and test262 to pass in full: any failure fails the job.
 
 ## Step 5: Benchmarks

@@ -338,7 +338,7 @@ console.log("An uncaught failed property read is located at its property name...
   }
 }
 
-console.log("A failed strict-types parameter or catch parameter check is located at its parameter...");
+console.log("A failed strict-types parameter, catch parameter or return check is located at what it checks...");
 {
   const tmp = mkdtemp("goccia-strict-parameter-");
   try {
@@ -351,6 +351,12 @@ console.log("A failed strict-types parameter or catch parameter check is located
       ['const f = (a,\n  x: number = 1) => x;\nf(0, "a");\n', 2, 3],
       // a catch parameter, checked as the clause binds the caught value
       ['try {\n  throw 1;\n} catch (e: string) {\n}\n', 3, 10],
+      // a return type, checked at the value returned: a return's, a concise body's
+      ['const f = (x): number => {\n  return x;\n};\nf("a");\n', 2, 10],
+      ['const f = (x): number =>\n  x;\nf("a");\n', 2, 3],
+      // undefined, from a bare return at the statement and from the end of the body at its closing brace
+      ["const f = (): number => {\n  return;\n};\nf();\n", 2, 3],
+      ["const f = (): number => {\n};\nf();\n", 2, 1],
     ] as const;
     for (const [source, line, column] of cases) {
       writeFileSync(file, source);
@@ -362,7 +368,7 @@ console.log("A failed strict-types parameter or catch parameter check is located
       const { header, caretColumn } = codeFrameLocation(out);
       if (proc.exitCode === 0 || header !== `--> ${file}:${line}:${column}` || caretColumn !== column)
         throw new Error(
-          `A failed parameter check should be located at ${line}:${column} with the caret under it, got header "${header}", caret ${caretColumn}: ${out}`,
+          `A failed type check should be located at ${line}:${column} with the caret under it, got header "${header}", caret ${caretColumn}: ${out}`,
         );
     }
     // An indexed access type is the type of the property it names.

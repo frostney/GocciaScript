@@ -43,7 +43,14 @@ later reality. Whether to keep a decision log is the project's own choice.
 - `DEFINITION_OF_READY.md`: outcome, scope, required behavior, constraints,
   and resolved dependencies.
 - `DEFINITION_OF_DONE.md`: implementation, meaningful tests, current docs,
-  passing project gate, review evidence, and required handoff artifacts.
+  passing project gate, review evidence, required handoff artifacts, and the
+  live verifier: the check that exercises a change as its user would, such as
+  a visual or browser check, an end-to-end flow, or a live or production
+  smoke, as fits the deliverable. Where the deliverable uses real data, the
+  verifier runs on real data; sample data does not stand in for it. It
+  runs before handoff and, for a `merged` delivery, again on the delivered
+  result after the merge; the Definition of Done names any limit on when,
+  where or for which changes it runs.
 
 Every applicable readiness or completion item is a gate, not a suggestion.
 

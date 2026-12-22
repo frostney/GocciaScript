@@ -27,6 +27,14 @@ printf 'console.log("ddash-ran");\n' > "$D/--ddash.js"
 printf '(typeof print === "function" ? print : console.log)("ddash-file-ran");\n' > "$D/--"
 printf 'const r = new ShadowRealm(); console.log("sr=" + r.evaluate("1 + 2"));\n' > "$D/sr.js"
 printf 'test("ok", () => { expect(1 + 1).toBe(2); });\n' > "$D/t.js"
+# --test under a goccia.json: a source phase import of a JavaScript module needs experimental-js-module-source
+mkdir "$D/module-source" "$D/no-module-source"
+for d in module-source no-module-source; do
+  printf 'export const x = 1;\n' > "$D/$d/lib.mjs"
+  printf 'import source lib from "./lib.mjs";\ntest("source", () => { expect(typeof lib).toBe("object"); });\n' > "$D/$d/t.mjs"
+done
+printf '{ "experimental-js-module-source": true }\n' > "$D/module-source/goccia.json"
+printf '{}\n' > "$D/no-module-source/goccia.json"
 printf 'let y = 1; console.log(2 <!--y\n);\n' > "$D/annexb.js"
 printf 'try { throw new Error("boom"); } catch (e) { console.log("caught"); }\n' > "$D/throw.js"
 printf 'print("t262-ok");\n' > "$D/t262.js"
@@ -230,6 +238,8 @@ check_t262_help t262-help-short -h
 check_ok guard-normal-run "a-ran" -- a.js
 check_ok guard-shadowrealm-default "sr=3" -- sr.js
 check_ok guard-opt-test '"passed":1' -- --test t.js
+check_ok test-config-module-source '"passed":1' -- --test module-source/t.mjs
+check_ok test-config-no-module-source 'has no source phase representation' -- --test no-module-source/t.mjs
 check_ok guard-opt-compat-annex-b "2" -- --compat-annex-b annexb.js
 check_ok guard-opt-gc-stress "a-ran" -- --gc-stress a.js
 check_ok guard-opt-gc-verify "a-ran" -- --gc-verify a.js
