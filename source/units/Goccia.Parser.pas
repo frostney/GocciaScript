@@ -19030,8 +19030,7 @@ begin
           Decided := not ((ArgumentCounts[Event] > ArgumentCounts[I]) and
             (Depths[Event] = Depths[I] - 1) and
             (Brackets[Event] = Brackets[I]) and
-            (TypeAt(Event + 1) in [gttLeftParen, gttTemplate,
-              gttTemplateHead]));
+            (TypeAt(Event + 1) in CALL_TYPE_ARGUMENT_FOLLOWERS));
         // The probe reaches the rejection the list ends at, unless it has
         // ended first.
         if (Rejection > I) and ((Event < 0) or (Rejection < Event)) then
