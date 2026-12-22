@@ -451,6 +451,8 @@ describe("toMatchObject with Dates, String objects and tagged functions", () => 
     expect(new SubDate(0)).not.toMatchObject(new Date(1));
     expect(new Date(0)).toMatchObject(new SubDate(0));
     expect(new Date(0)).toMatchObject(Object.assign(new Date(0), { extra: 1 }));
+    // without Date.prototype an expected Date is a shape with no keys, as Vitest's instanceof Date decides
+    expect(new Date(5)).toMatchObject(Object.setPrototypeOf(new Date(0), null));
   });
 
   test("compares a Date or RegExp against an expected function tagged as one", () => {
@@ -480,6 +482,20 @@ describe("toMatchObject with Dates, String objects and tagged functions", () => 
     expect({ 0: "a", 1: "b" }).toMatchObject(new String("a"));
     expect({}).toMatchObject(new String(""));
     expect(Object.assign(new String("a"), { extra: 1 })).not.toMatchObject(new String("a"));
+  });
+
+  test("matches two String objects' own entries in order and count, each value as a subset", () => {
+    const str = (v, extra) => Object.assign(new String(v), extra);
+    expect(new String("a")).not.toMatchObject(str("a", { x: undefined }));
+    expect(str("a", { x: { p: 1, q: 2 } })).toMatchObject(str("a", { x: { p: 1 } }));
+    expect({ s: str("a", { x: { p: 1, q: 2 } }) }).toMatchObject({ s: str("a", { x: { p: 1 } }) });
+    expect(str("a", { x: { p: 1 } })).not.toMatchObject(str("a", { x: { p: 2 } }));
+
+    const a = new String("a");
+    a.self = a;
+    const b = new String("a");
+    b.self = b;
+    expect(a).toMatchObject(b);
     // without String.prototype it has no iterator for Vitest's iterableEquality, so it is a shape of index keys
     expect(new String("ab")).toMatchObject(Object.setPrototypeOf(new String("a"), null));
   });

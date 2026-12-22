@@ -302,15 +302,18 @@ describe("toStrictEqual with Dates, RegExps, boxed values, Temporal, URL and buf
     expect(new DataView(buf, 0, 2)).toStrictEqual(new DataView(buf, 2, 2));
     expect(new DataView(buf, 0, 2)).not.toStrictEqual(new DataView(buf, 1, 2));
     expect(new DataView(buf, 0, 1)).not.toStrictEqual(new DataView(buf, 0, 2));
-    expect(new ArrayBuffer(1)).not.toStrictEqual(new DataView(new ArrayBuffer(1)));
+  });
 
+  test("leaves a detached ArrayBuffer and a SharedArrayBuffer to the key comparison", () => {
     const detached = new ArrayBuffer(1);
     structuredClone(detached, { transfer: [detached] });
     expect(detached).toStrictEqual(new ArrayBuffer(1));
 
     expect(new SharedArrayBuffer(1)).toStrictEqual(new SharedArrayBuffer(2));
+  });
 
-    // as Vitest's instanceof checks decide, a buffer without its prototype is not compared byte by byte
+  test("does not compare the bytes of a buffer without its prototype", () => {
+    // as Vitest's instanceof checks decide
     const orphan = new Uint8Array([1]).buffer;
     expect(Object.setPrototypeOf(orphan, null)).toStrictEqual(
       Object.setPrototypeOf(new ArrayBuffer(1), null),

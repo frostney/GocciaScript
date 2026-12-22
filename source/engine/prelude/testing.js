@@ -668,6 +668,16 @@
         try { return patternFlags(v); } catch {}
       return v.flags;
     }
+    // two String objects' own enumerable entries, as Vitest's iterableEquality compares them after their characters:
+    // the same keys in the same order and count (one holding undefined included), each value by the matcher's compare
+    function stringEntriesEqual(a, b, pairs, compare) {
+      if (seen(pairs, a, b)) return true;
+      const aKeys = keysOf(a), bKeys = keysOf(b);
+      if (aKeys.length !== bKeys.length) return false;
+      for (let i = 0; i < aKeys.length; i++)
+        if (aKeys[i] !== bKeys[i] || !compare(a[aKeys[i]], b[bKeys[i]], pairs)) return false;
+      return true;
+    }
     // which of Vitest's instanceof DataView and instanceof ArrayBuffer checks v passes (1 and 2, else 0), read from
     // the prototype chain without calling a script's Symbol.hasInstance; a plain object throws nothing here, where a
     // brand check would throw for it on every pair a strict comparison visits
@@ -751,11 +761,9 @@
             if (typeof a !== typeof b || typeof a !== 'object') return false;
             return ObjectIs(boxValue(a, className), boxValue(b, className));
           case '[object String]':
-            // a String object's own keys count too: Vitest reaches two of them through iterableEquality, which
-            // compares their entries, so an equal value goes on to the key comparison below
             if (typeof a !== typeof b || typeof a !== 'object' || !ObjectIs(boxValue(a, className), boxValue(b, className)))
               return false;
-            break;
+            return stringEntriesEqual(a, b, pairs, (x, y, p) => deepEqual(x, y, strict, p));
           case '[object Date]': {
             const numA = dateNumber(a), numB = dateNumber(b);
             return numA === numB || (NumberIsNaN(numA) && NumberIsNaN(numB));
@@ -835,13 +843,15 @@
     // a snapshot's property shape: every inherited key counts (Goccia's IsSnapshotPartialDeepEqual)
     const snapshotPartialEqual = (a, b) => partialEqual(a, b, newPairs(), true);
     function partialEqual(a, b, pairs, inherited) {
-      // what a shape cannot describe a subset of compares in full: matchers, errors, Sets, Maps, Dates, typed arrays
-      // against typed arrays, and String objects against String objects (Vitest's iterableEquality, reached through
-      // String.prototype's iterator: the prototype check first, so a plain object throws nothing)
+      // what a shape cannot describe a subset of compares in full: matchers, errors, Sets, Maps, Dates, and typed
+      // arrays against typed arrays
       if (isAsym(a) || isAsym(b) || isError(b) || isSet(b) || isMap(b) || isDateProto(b) ||
-          (typedKind(b) !== undefined && typedKind(a) !== undefined) ||
-          (isStringProto(b) && isStringObj(b) && isStringProto(a) && isStringObj(a)))
-        return deepEqual(a, b, false, newPairs(pairs));
+          (typedKind(b) !== undefined && typedKind(a) !== undefined)) return deepEqual(a, b, false, newPairs(pairs));
+      // two String objects meet Vitest's iterableEquality, reached through String.prototype's iterator: the value, then
+      // the entries, each value as a subset (the prototype check first, so a plain object throws nothing)
+      if (isStringProto(b) && isStringObj(b) && isStringProto(a) && isStringObj(a))
+        return ObjectIs(boxValue(a, '[object String]'), boxValue(b, '[object String]')) &&
+          stringEntriesEqual(a, b, pairs, (x, y, p) => partialEqual(x, y, p, inherited));
       if (isArray(a) && isArray(b)) {
         // arrays stay whole: every element is described, each one partially
         if (a.length !== b.length) return false;

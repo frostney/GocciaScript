@@ -583,6 +583,7 @@ describe("values compared by what they hold", () => {
     expect({}).not.toMatchObject(new Date(0));
     expect(new Date(0)).toMatchObject({});
     expect(new Date(0)).toMatchObject(Object.assign(new Date(0), { extra: 1 }));
+    expect(new Date(5)).toMatchObject(Object.setPrototypeOf(new Date(0), null));
     expect(Object.assign(new Date(0), { extra: 1 })).toStrictEqual(new Date(0));
     expect(new Date(0)).not.toMatchObject(Object.create(Date.prototype));
     expect([new Date(0)]).not.toContainEqual(new Date(1));
@@ -640,32 +641,69 @@ describe("values compared by what they hold", () => {
     expect(/a/).toMatchObject(/b/);
   });
 
-  test("boxed Number, String and Boolean objects compare by primitive value", () => {
+  test("Number and Boolean objects compare by primitive value and ignore own keys", () => {
     expect(new Number(1)).toEqual(new Number(1));
     expect(new Number(1)).not.toEqual(new Number(2));
     expect(new Number(NaN)).toEqual(new Number(NaN));
     expect(new Number(-0)).not.toEqual(new Number(0));
     expect(new Number(1)).not.toEqual(1);
     expect(new Number(1)).not.toEqual({});
-    expect(new Number(1)).toMatchObject(new Number(2));
-
+    expect(Object.assign(new Number(1), { x: 1 })).toStrictEqual(new Number(1));
     expect(new Boolean(true)).toEqual(new Boolean(true));
     expect(new Boolean(true)).not.toEqual(new Boolean(false));
     expect(new Boolean(true)).not.toEqual(true);
     expect(new Boolean(true)).not.toEqual({});
+  });
 
+  test("Number objects are shapes to toMatchObject", () => {
+    expect(new Number(1)).toMatchObject(new Number(2));
+  });
+
+  test("own valueOf, Symbol.toPrimitive, source and flags are read live", () => {
+    class N extends Number { valueOf() { return 2; } }
+    expect(new N(1)).toEqual(new Number(2));
+    const d = Object.defineProperty(new Date(0), Symbol.toPrimitive, { value: () => 5 });
+    expect(d).toEqual(new Date(5));
+    const r = /a/g;
+    Object.defineProperty(r, "source", { value: "b" });
+    expect(r).toEqual(/b/g);
+    class R extends RegExp { get flags() { return "m"; } }
+    expect(new R("a", "g")).toEqual(/a/m);
+    const b = new Boolean(true);
+    b.valueOf = () => false;
+    expect(b).toEqual(new Boolean(false));
+    const f = () => {};
+    f[Symbol.toStringTag] = "Number";
+    const g = () => {};
+    g[Symbol.toStringTag] = "Number";
+    expect(f).not.toEqual(g);
+  });
+
+  test("String objects compare by value and by own entries in order and count", () => {
+    const str = (v, extra) => Object.assign(new String(v), extra);
     expect(new String("a")).toEqual(new String("a"));
     expect(new String("a")).not.toEqual(new String("b"));
     expect(new String("")).not.toEqual({});
     expect(new String("a")).not.toEqual({ 0: "a" });
     expect(new String("a")).not.toEqual("a");
+    expect(str("a", { x: 1 })).not.toEqual(new String("a"));
+    expect(str("a", { x: 1 })).not.toStrictEqual(new String("a"));
+    expect(str("a", { x: undefined })).not.toEqual(new String("a"));
+    expect(str("a", { x: 1, y: 2 })).not.toEqual(str("a", { y: 2, x: 1 }));
+    const s = new String("a");
+    s.valueOf = () => "b";
+    expect(s).not.toEqual(new String("a"));
+  });
+
+  test("String objects under toMatchObject match entries in count, each value as a subset", () => {
+    const str = (v, extra) => Object.assign(new String(v), extra);
     expect(new String("ab")).not.toMatchObject(new String("a"));
     expect(new String("ab")).toMatchObject({ 0: "a" });
     expect({ 0: "a", 1: "b" }).toMatchObject(new String("a"));
-    expect(Object.assign(new String("a"), { x: 1 })).not.toEqual(new String("a"));
-    expect(Object.assign(new String("a"), { x: 1 })).not.toStrictEqual(new String("a"));
-    expect(Object.assign(new String("a"), { x: 1 })).not.toMatchObject(new String("a"));
-    expect(Object.assign(new Number(1), { x: 1 })).toStrictEqual(new Number(1));
+    expect(str("a", { x: 1 })).not.toMatchObject(new String("a"));
+    expect(new String("a")).not.toMatchObject(str("a", { x: undefined }));
+    expect(str("a", { x: { p: 1, q: 2 } })).toMatchObject(str("a", { x: { p: 1 } }));
+    expect({ s: str("a", { x: { p: 1, q: 2 } }) }).toMatchObject({ s: str("a", { x: { p: 1 } }) });
     expect(new String("ab")).toMatchObject(Object.setPrototypeOf(new String("a"), null));
   });
 
@@ -726,10 +764,13 @@ describe("values compared by what they hold", () => {
     expect(new Set([duration("PT1H", 1)])).not.toEqual(new Set([duration("PT2H", 1)]));
   });
 
-  test("URLs and ArrayBuffers/DataViews follow Vitest equality", () => {
+  test("URLs compare by href", () => {
     expect(new URL("https://a.example")).toEqual(new URL("https://a.example/"));
     expect(new URL("https://a.example")).not.toEqual(new URL("https://b.example"));
     expect(new URL("https://a.example")).not.toEqual({});
+  });
+
+  test("toEqual ignores buffer bytes and toStrictEqual compares them", () => {
     expect(new ArrayBuffer(1)).toEqual(new ArrayBuffer(2));
     expect(new DataView(new Uint8Array([1]).buffer)).toEqual(
       new DataView(new Uint8Array([2]).buffer),
@@ -740,6 +781,9 @@ describe("values compared by what they hold", () => {
     expect(new DataView(new Uint8Array([1]).buffer)).not.toStrictEqual(
       new DataView(new Uint8Array([2]).buffer),
     );
+  });
+
+  test("a buffer without its prototype is not compared byte by byte", () => {
     expect(Object.setPrototypeOf(new Uint8Array([1]).buffer, null)).toStrictEqual(
       Object.setPrototypeOf(new ArrayBuffer(1), null),
     );

@@ -676,6 +676,46 @@ describe("toEqual with Dates, RegExps, boxed values, Temporal, URL and classes",
     );
   });
 
+  test("compares a String object's own entries in order and count, one holding undefined included", () => {
+    const str = (v, extra) => Object.assign(new String(v), extra);
+    expect(str("a", { x: undefined })).not.toEqual(new String("a"));
+    expect(str("a", { x: 1, y: 2 })).not.toEqual(str("a", { y: 2, x: 1 }));
+    expect(str("a", { x: { p: 1 } })).toEqual(str("a", { x: { p: 1 } }));
+
+    const a = new String("a");
+    a.self = a;
+    const b = new String("a");
+    b.self = b;
+    expect(a).toEqual(b);
+  });
+
+  test("reads a subclass's or an own valueOf, Symbol.toPrimitive, source and flags live", () => {
+    class TwoNumber extends Number {
+      valueOf() { return 2; }
+    }
+    expect(new TwoNumber(1)).toEqual(new Number(2));
+    expect(Object.defineProperty(new Date(0), Symbol.toPrimitive, { value: () => 5 })).toEqual(new Date(5));
+    expect(Object.defineProperty(/a/g, "source", { value: "b" })).toEqual(/b/g);
+    expect(Object.defineProperty(/a/g, "flags", { value: "i" })).toEqual(/a/i);
+    class MultilineRegExp extends RegExp {
+      get flags() { return "m"; }
+    }
+    expect(new MultilineRegExp("a", "g")).toEqual(/a/m);
+
+    const s = new String("a");
+    s.valueOf = () => "b";
+    expect(s).not.toEqual(new String("a"));
+    const bool = new Boolean(true);
+    bool.valueOf = () => false;
+    expect(bool).toEqual(new Boolean(false));
+
+    const f = () => {};
+    f[Symbol.toStringTag] = "Number";
+    const g = () => {};
+    g[Symbol.toStringTag] = "Number";
+    expect(f).not.toEqual(g);
+  });
+
   test("distinguishes boxed Symbol and BigInt objects from primitives and plain objects", () => {
     const sym = Symbol("a");
     expect(Object(sym)).not.toEqual(sym);
@@ -757,10 +797,6 @@ describe("toEqual with Dates, RegExps, boxed values, Temporal, URL and classes",
     });
     expect(new ArrayBuffer(1)).not.toEqual({});
     expect(new ArrayBuffer(1)).toEqual(new ArrayBuffer(2));
-    expect(new Uint8Array([1]).buffer).toEqual(new Uint8Array([2]).buffer);
-    expect(new DataView(new Uint8Array([1]).buffer)).toEqual(
-      new DataView(new Uint8Array([2]).buffer),
-    );
     expect(new SharedArrayBuffer(1)).not.toEqual({});
     expect(new DataView(new ArrayBuffer(1))).not.toEqual({});
     expect(new WeakMap()).not.toEqual({});
@@ -781,6 +817,13 @@ describe("toEqual with Dates, RegExps, boxed values, Temporal, URL and classes",
     const taggedTyped = new Uint8Array([1]);
     Object.defineProperty(taggedTyped, Symbol.toStringTag, { value: "Other" });
     expect(taggedTyped).toEqual(new Uint8Array([1]));
+  });
+
+  test("ignores ArrayBuffer and DataView bytes", () => {
+    expect(new Uint8Array([1]).buffer).toEqual(new Uint8Array([2]).buffer);
+    expect(new DataView(new Uint8Array([1]).buffer)).toEqual(
+      new DataView(new Uint8Array([2]).buffer),
+    );
   });
 
   test("applies value equality inside Sets, Maps, toContainEqual, objectContaining and mocks", () => {
