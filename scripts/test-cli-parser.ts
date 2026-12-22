@@ -12454,6 +12454,50 @@ console.log("Enum member names repeated...");
       JSON.stringify(res.json.output));
 }
 
+// -- A "/" after an unparenthesized new expression divides -----------------------
+
+console.log('A "/" after an unparenthesized new expression divides...');
+{
+  // Accepted divisions live in tests/language/expressions/new/. These are the
+  // sources the division goal makes a SyntaxError: reading the "/" as an
+  // operator leaves the rest of the line to be parsed as an expression, and
+  // there is no expression there.
+  const header = "class Ten { valueOf() { return 10; } }\n";
+
+  // `new Ten` + line break + `/1/.test("1")` is `new Ten / 1 / .test("1")`:
+  // no automatic semicolon is inserted, because "/" continues the expression,
+  // and "." has no operand before it. V8 refuses it at the same place.
+  refused(
+    "a regular expression literal on the line after a bare new",
+    `${header}new Ten\n/1/.test("1")\n`,
+    [],
+    { message: "Expected expression", line: 3, column: 4 },
+  );
+
+  // The same line break before "/=", which is one token: the declaration's
+  // initializer becomes `new Ten /= 2 / console.log(quotient)`, whose target
+  // is a new expression. V8 points at `new Ten` here too.
+  refused(
+    "a divide-assign on the line after a bare new",
+    `${header}let quotient = new Ten\n/=2/\nconsole.log(quotient);\n`,
+    [],
+    { message: "Invalid assignment target", line: 2, column: 16 },
+  );
+
+  // The look for "?." past the callee takes the division goal with the rest,
+  // so its own diagnostic still reports the chain rather than a stray literal.
+  refused(
+    "optional chaining in an unparenthesized new expression",
+    `${header}const box = { Ten };\nnew box?.Ten;\n`,
+    [],
+    {
+      message: "Optional chaining is not allowed in an unparenthesized new expression",
+      line: 3,
+      column: 8,
+    },
+  );
+}
+
 // -- Compiler early SyntaxErrors carry source positions -------------------------
 
 console.log("Compiler early SyntaxErrors carry source positions...");

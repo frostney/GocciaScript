@@ -2460,17 +2460,19 @@ begin
 
   NextType := FTokens[FCurrent + 1].TokenType;
   // What Primary and Unary can start an operand with. `as`, `from` and
-  // `static` are IdentifierReferences that lex as tokens of their own, so an
-  // operand named with one of them (`await as(x)`) starts here too, and `@`
-  // starts a decorated class expression (`await @dec class {}`). `let` is an
-  // IdentifierReference only where Primary takes it as a name, so it is
-  // gated as Primary gates it.
+  // `static` lex as tokens of their own, so an operand named with one of them
+  // (`await as(x)`) starts here through IsIdentifierBindingToken, the same set
+  // the binding sites take; `@` starts a decorated class expression
+  // (`await @dec class {}`). Strict code refuses `static` as a name, but it
+  // does so inside Primary, in the message that names the reserved word, so
+  // counting it here is what reports that rather than a missing operand.
+  // `let` is the asymmetric one: Primary refuses it as a name outright in
+  // strict code, so it counts as a start only where Primary takes it.
   // The one start left out is `<`, a generic arrow function's type parameters
   // (#3176): after `await` it is also the relational operator where `await` is
   // an identifier, so counting it would make `await < x` ambiguous for
   // Script-versus-Module detection.
-  Result := (NextType in [
-    gttIdentifier, gttAs, gttFrom, gttStatic,
+  Result := IsIdentifierBindingToken(NextType) or (NextType in [
     gttNumber, gttBigInt, gttString, gttTemplate,
     gttTemplateHead, gttRegex, gttTrue, gttFalse, gttNull, gttThis,
     gttSuper, gttNew, gttFunction, gttClass, gttImport, gttLeftParen,
@@ -5259,15 +5261,18 @@ begin
         // member chain is as deep as it is long.
         EnterNesting;
         Expr := Primary;
-        // Every look past the callee takes the division goal: a `new`
-        // expression's callee is a complete operand, so the only tokens that
-        // may continue it are '.', '[', '<', a template tag and the argument
-        // list's '('. A '/' there divides what `new` constructs
-        // (`new Date/1e3`), and the default goal would scan it as the start of
-        // a regular expression literal instead. ES2026 §12.9.5 keeps such a
-        // literal on one line, so it swallows the text up to the next '/' on
-        // that line, and reports its error there rather than at the division;
-        // with no second '/' the line ends as an unterminated literal.
+        // Each look past the callee below takes the division goal: a `new`
+        // expression's callee is a complete operand, so the tokens this loop
+        // takes as continuing it are '.', '[', '<', a template tag and the
+        // argument list's '('. A '/' there divides what `new` constructs
+        // (`new Date/1e3`), and ES2026 §12 lets a token be scanned under one
+        // goal only, so the default goal would fix it as the opener of a
+        // regular expression literal. Such a literal stays on one line
+        // (§12.9.5), so it swallows the text up to the next '/' on that line
+        // and reports its error there rather than at the division.
+        // The type-argument probe keeps its own goals, and a '/' right after
+        // its '>' is still mis-scanned (`new Box<number>/2` in TypeScript,
+        // #3179).
         while PeekWithLexicalGoal(glgInputElementDiv).TokenType in
               [gttDot, gttLeftBracket] do
         begin

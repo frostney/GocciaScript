@@ -56,13 +56,6 @@ describe("division after an unparenthesized new expression", () => {
     expect(quotient).toBe(5);
   });
 
-  test("refuses a regular expression on the line after a bare new", () => {
-    // `new Ten` + line break + `/1/.test("1")` is `new Ten / 1 / .test("1")`,
-    // which has no operand after the second "/", so it is a SyntaxError here
-    // as it is in V8. GocciaScript accepted it until the goal was corrected.
-    expect(() => new Function('new Ten\n/1/.test("1")')).toThrow(SyntaxError);
-  });
-
   test("divides after a new expression with an argument list", () => {
     expect(new Ten() / 2).toBe(5);
   });
@@ -87,5 +80,28 @@ describe("division after an unparenthesized new expression", () => {
     const tag = () => Ten;
 
     expect(new tag`x` / 2).toBe(5);
+  });
+
+  test("divides after a bare new whose callee is a class expression", () => {
+    expect(new class { valueOf() { return 10; } } / 2).toBe(5);
+  });
+
+  test("divides after a bare new in an arrow parameter default", () => {
+    const half = (quotient = new Ten / 2) => quotient;
+
+    expect(half()).toBe(5);
+  });
+
+  test("divides after a bare new in a class field initializer", () => {
+    class Holder {
+      static share = new Ten / 2;
+      own = new Ten / 5;
+    }
+
+    expect([Holder.share, new Holder().own]).toEqual([5, 2]);
+  });
+
+  test("divides after a bare new in an object literal, an array literal and a template", () => {
+    expect([{ q: new Ten / 2 }.q, [new Ten / 5][0], `${new Ten / 4}`]).toEqual([5, 2, "2.5"]);
   });
 });
