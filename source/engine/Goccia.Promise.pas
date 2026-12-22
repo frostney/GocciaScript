@@ -1877,7 +1877,9 @@ begin
   DefineNative(PromiseCtor, 'try', Promise_Try, 1);
   DefineNative(PromiseCtor, 'withResolvers', Promise_WithResolvers, 0);
   DefineNativeGetterKey(PromiseCtor, SymKey(SymSpecies), 'get [Symbol.species]', Promise_Species);
-  DefineNative(GlobalObj, 'queueMicrotask', QueueMicrotask, 1);
+  { HTML §8.2 WindowOrWorkerGlobalScope / Web IDL §3.7.7: global operation is enumerable }
+  Scratch := NewNativeFunction(QueueMicrotask, 'queueMicrotask', 1);
+  DefineOwn(GlobalObj, AtomOf('queueMicrotask'), Scratch, pfDefault);
 end;
 
 function NewPendingPromise: TValue;

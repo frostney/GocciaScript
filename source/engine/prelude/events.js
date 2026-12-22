@@ -10,7 +10,7 @@
 // needs them (ADR 0269).
 (function (G, n, shared) {
   'use strict';
-  const makeDOMException = shared.makeDOMException, webIDL = shared.webIDL;
+  const makeDOMException = shared.makeDOMException, webIDL = shared.webIDL, webGlobal = shared.webGlobal;
   // what the functions below call, captured before any script runs: a script that replaces a prototype method or a
   // global does not reach into these interfaces
   const { TypeError, String, Number } = G;
@@ -763,7 +763,8 @@
         }
       },
     }, name);
-    defineProperty(G, name, { __proto__: null, get: d.get, set: d.set, enumerable: false, configurable: true });
+    // Web IDL §3.8 / §3.7.6: an attribute of a [Global] interface is an own, enumerable, configurable accessor
+    defineProperty(G, name, { __proto__: null, get: d.get, set: d.set, enumerable: true, configurable: true });
   }
   // an EventHandler's call: with the event, and a return value of false cancels it
   const invokeHandler = (h, event) => { if (ReflectApply(h, G, [event]) === false) cancel(event); };
@@ -809,8 +810,8 @@
     }
   };
 
-  hidden(G, 'reportError', reportError);
-  hidden(G, 'queueMicrotask', queueMicrotask);
+  webGlobal(G, 'reportError', reportError);
+  webGlobal(G, 'queueMicrotask', queueMicrotask);
   lazy.property(group, G, 'ErrorEvent', 5);
   lazy.property(group, G, 'PromiseRejectionEvent', 5);
   lazy.property(group, G, 'Event', 5);

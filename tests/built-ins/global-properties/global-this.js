@@ -218,3 +218,28 @@ describe("globalThis shadowing", () => {
     expect(fn("test")).toBe("test");
   });
 });
+
+describe("globalThis enumerability", () => {
+  test("ECMAScript globals, Web IDL interface objects, namespaces, and host globals stay non-enumerable", () => {
+    const nonEnumerable = [
+      "Object", "Function", "Array", "String", "Number", "Boolean", "Symbol",
+      "Map", "Set", "WeakMap", "WeakSet", "WeakRef", "FinalizationRegistry",
+      "Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError", "EvalError", "URIError", "AggregateError",
+      "Math", "JSON", "Reflect", "Atomics", "Date", "RegExp", "Promise", "Proxy", "BigInt",
+      "ArrayBuffer", "SharedArrayBuffer", "DataView", "Uint8Array", "Iterator",
+      "parseInt", "parseFloat", "isNaN", "isFinite", "encodeURI", "decodeURI", "encodeURIComponent", "decodeURIComponent",
+      "NaN", "Infinity", "undefined", "globalThis",
+      "Temporal", "Intl",
+      "URL", "URLSearchParams", "TextEncoder", "TextDecoder", "DOMException",
+      "EventTarget", "Event", "CustomEvent", "ErrorEvent", "PromiseRejectionEvent",
+      "AbortController", "AbortSignal", "Blob", "File", "Headers", "Response", "Performance",
+      "console", "Goccia", "PermissionDenied",
+    ];
+    const keys = Object.keys(globalThis);
+    for (const name of nonEnumerable) {
+      expect(keys.includes(name)).toBe(false);
+      const desc = Object.getOwnPropertyDescriptor(globalThis, name);
+      expect(desc.enumerable).toBe(false);
+    }
+  });
+});

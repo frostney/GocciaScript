@@ -16,13 +16,13 @@ const runtimeModuleGlobalNames = [
   "YAML",
 ];
 const lazyShims = [
-  ["btoa", "function"],
-  ["atob", "function"],
-  ["parseInt", "function"],
-  ["parseFloat", "function"],
-  ["isNaN", "function"],
-  ["isFinite", "function"],
-  ["Date", "function"],
+  ["btoa", "function", true],
+  ["atob", "function", true],
+  ["parseInt", "function", false],
+  ["parseFloat", "function", false],
+  ["isNaN", "function", false],
+  ["isFinite", "function", false],
+  ["Date", "function", false],
 ];
 
 describe("runtime module APIs are not ambient globals", () => {
@@ -62,15 +62,15 @@ describe("lazy name-bound shims: fresh named access", () => {
 });
 
 describe("lazy name-bound shims", () => {
-  test("each is a present, non-enumerable, writable, configurable own property", () => {
-    for (const [name, expectedType] of lazyShims) {
+  test("each is a present, writable, configurable own property with its specification's enumerability", () => {
+    for (const [name, expectedType, expectedEnumerable] of lazyShims) {
       expect(name in globalThis).toBe(true);
       expect(Object.hasOwn(globalThis, name)).toBe(true);
       expect(Object.getOwnPropertyNames(globalThis).includes(name)).toBe(true);
       expect(typeof globalThis[name]).toBe(expectedType);
 
       const desc = Object.getOwnPropertyDescriptor(globalThis, name);
-      expect(desc.enumerable).toBe(false);
+      expect(desc.enumerable).toBe(expectedEnumerable);
       expect(desc.writable).toBe(true);
       expect(desc.configurable).toBe(true);
     }
