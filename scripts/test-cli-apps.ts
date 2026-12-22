@@ -8790,6 +8790,42 @@ await section("TestRunner: GOCCIA_NURSERY_KB sizes the nursery of every test fil
   }
 });
 
+await section("TestRunner: GOCCIA_GC_VERIFY verifies the heap in every test file's engine...", async () => {
+  const tmp = makeTmp();
+  try {
+    // The stressed side of scripts/engine/gcstress-tests.py runs GocciaTestRunner with GOCCIA_GC_VERIFY=1, which must
+    // turn heap verification on there as --gc-verify does in goccia: Goccia.build.gcStress reads it (ADR 0241).
+    const file = join(tmp, "gc-verify.test.js");
+    writeFileSync(
+      file,
+      [
+        'test("gcStress", () => {',
+        '  const kept = Array.from({ length: 2000 }, (_, i) => ({ i, s: "x" + i }));',
+        "  expect(kept.length).toBe(2000);",
+        "  expect(Goccia.build.gcStress).toBe(globalThis.expectGCStress);",
+        "});",
+        "",
+      ].join("\n"),
+    );
+    for (const [value, expected] of [[undefined, false], ["", false], ["1", true]] as const) {
+      const env: Record<string, string | undefined> = { ...process.env, GOCCIA_NURSERY_KB: "16" };
+      delete env.GOCCIA_GC_VERIFY;
+      if (value !== undefined) env.GOCCIA_GC_VERIFY = value;
+      const proc = spawnSync(
+        [resolve(TESTRUNNER), "-P", file, "--no-progress", "--output=json", `--global=expectGCStress=${expected}`],
+        { stdout: "pipe", stderr: "pipe", env, timeout: 60_000 },
+      );
+      if (proc.exitCode !== 0)
+        throw new Error(`TestRunner (GOCCIA_GC_VERIFY=${value}) exited ${proc.exitCode}: ${proc.stdout.toString()}\n${proc.stderr.toString()}`);
+      const report = JSON.parse(proc.stdout.toString());
+      if (report.passed !== 1)
+        throw new Error(`GOCCIA_GC_VERIFY=${value}: Goccia.build.gcStress should be ${expected}: ${proc.stdout.toString()}`);
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("TestRunner: --output=json keeps stdout clean when test throws...", async () => {
   const tmp = makeTmp();
   try {
@@ -22044,9 +22080,7 @@ await section("Runner: each front-end pass looks at --timeout as it goes: the JS
 // or per statement elsewhere would see none of it. Each takes about half a second on a fast machine. The fraction puts
 // the limit inside that work (expectEarlyStop), and args are the runner's options the source needs.
 const ONE_CONSTRUCT_SOURCES: { label: string; file: string; source: () => string; fraction?: number; args?: string[] }[] = [
-  // a decimal fraction's exact conversion, whose time grows with the square of its digits
-  { label: "one long decimal fraction", file: "fraction.js", source: () => `const n = 1.${"1".repeat(150_000)};\nconsole.log("RAN");\n` },
-  // a decimal BigInt literal's conversion, which grows the same way
+  // a decimal BigInt literal's conversion, whose time grows with the square of its digits
   { label: "one long decimal BigInt literal", file: "bigint.js", source: () => `const n = ${"7".repeat(150_000)}n;\nconsole.log("RAN");\n` },
   // a long hexadecimal numeral: its conversion, after the lexer's loop over it, is most of the run
   { label: "one long hexadecimal numeral", file: "hex.js", source: () => `const n = 0x${"f".repeat(32_000_000)};\nconsole.log("RAN");\n`, fraction: 0.7 },

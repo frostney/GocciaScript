@@ -9,8 +9,9 @@ description: >-
 license: Unlicense OR MIT
 compatibility: >-
   Requires git; pull-request operations also require the GitHub CLI (gh) and
-  network access. Publishing to GitHub also requires Python 3.11+; protected
-  native stack publication also requires a POSIX shell.
+  network access. Publishing to GitHub and removing merged worktrees also
+  require Python 3.11+; removal also needs /proc or lsof. Protected native
+  stack publication also requires a POSIX shell.
 ---
 
 # Git workflow
@@ -27,10 +28,11 @@ new repository or operation needs its own scope.
 ## Start or resume work
 
 - Resolve the base from the remote default; never hardcode `main`.
-- Before the first fetch, pull or fast-forward of new work, lock each
+- Before the first fetch, pull or fast-forward of new work,
+  [remove merged worktrees](#remove-merged-worktrees). The same run locks each
   registered worktree whose checkout is missing and has no evidence it was
-  deleted, as [remove merged worktrees](#remove-merged-worktrees) describes:
-  automatic maintenance they can start prunes unlocked missing entries.
+  deleted: automatic maintenance a fetch can start prunes unlocked missing
+  entries.
 - Make remote-default synchronization an automatic preflight for new work; do
   not ask permission to perform a safe clean update.
 - When new work starts from the local default branch, inspect status before
@@ -52,8 +54,7 @@ new repository or operation needs its own scope.
   before editing; merge it in only under the
   [up-to-date rule](#update-commit-and-push) below.
 - Before new work starts, apply the
-  [default-branch health](#default-branch-health) gate and
-  [remove merged worktrees](#remove-merged-worktrees).
+  [default-branch health](#default-branch-health) gate.
 
 ## Update, commit, and push
 
@@ -153,9 +154,17 @@ Act on its result:
 - `warning:` about `.github/publication-guard.json` or a keep pattern: report
   it; the guard used its default keep list for what it could not read.
 - Exit 2: Git or GitHub could not answer a question the guard depends on, or
-  an argument was wrong. Nothing was rewritten, and the files it was given are
-  where its `moved FILE to` lines say, usually `FILE.unchecked`. Fix the cause
-  the error names, move the files back and rerun. A spent REST budget alone is not such a cause, since the guard
+  an argument was wrong. A GitHub call that failed on the network, such as a
+  TLS handshake timeout or an unreachable host, was already tried again for up
+  to a minute. Nothing was rewritten, and the files it was given are where its
+  `moved FILE to` lines say, usually `FILE.unchecked`. Fix the cause the error
+  names and rerun with the same file names: a rerun takes each missing file
+  back from the newest copy a failed run moved aside within the last hour,
+  says so in a `took FILE back` line, and checks it. When it says a copy
+  `was withheld over an hour ago, so it is not taken back`, or that it
+  `cannot take FILE back`, read that copy and move it back yourself only if
+  it is still the text to publish. A spent
+  REST budget alone is not such a cause, since the guard
   then asks GraphQL; an error naming both REST and GraphQL means GraphQL could
   not answer either, because its budget is spent too or it failed. An answer
   that names no known visibility stops the guard too. Never publish without a
@@ -295,6 +304,27 @@ result decides, and everything that became ready meanwhile merges.
 - Before each merge, recheck
   [default-branch health](#default-branch-health).
 - Squash-merge pull requests and delete the source branch afterward.
+- A merge call that answers an error, such as "Base branch was modified", or
+  that does not report a merge can still have put the commit on the base
+  while the pull request stays open. A call that reports the pull request
+  queued or set to merge automatically is neither: await it with
+  `delivery-wait`'s `wait pr-merged`. Before trying the merge again, run
+  `inspect pr-merged --repo OWNER/REPO --pr N --head SHA` on the head you
+  merged, and act on its [result](../delivery-wait/SKILL.md#results):
+  - `satisfied`: it merged.
+  - `landed`: its change is already on the base. Never merge it again; act
+    on its reason, which says whether to close it.
+  - `waiting` with the reason `pull request remains open` and nothing after
+    it: GitHub's current test merge of the head into the base's tip changes
+    the base, so the change is not there. Retry the merge.
+  - Any other `waiting`, such as GitHub not having computed its test merge
+    for the current tip yet, or GraphQL being rate limited: whether the
+    change landed is unknown. Do not merge; inspect again as its reason
+    says. A reason naming a conflict goes to `/update-pr`, which resolves
+    it, and is inspected again on the new head. When the same reason holds
+    for ten minutes, report the pull request instead of inspecting again.
+  - Anything else: do not merge. Handle it as the Results section says,
+    and after an `operational-error`, inspect again.
 - Because the merge is a squash, the pull request **title** becomes the commit
   subject on the base branch: the branch's own commit subjects do not survive.
   Give the title a Conventional Commit subject that states the observable impact
@@ -302,8 +332,17 @@ result decides, and everything that became ready meanwhile merges.
   most frequent commit under it. Where a project generates its changelog or
   version bump from commit history, a non-conforming title merges cleanly and is
   then silently absent from it.
-- After a squash merge, sync the local base, then
-  [remove the merged worktree](#remove-merged-worktrees) and its local branch.
+- In the same turn as the confirmed merge, before any wait or later step,
+  [remove merged worktrees](#remove-merged-worktrees), passing the merged
+  worktree, if there is one, as `--just-merged`, then sync the local base.
+  After a `landed` result, act on its reason first, closing the pull request
+  when it says so, then run the helper. When that run keeps the worktree with
+  a reason naming the closed pull request, run it again with the same
+  `--just-merged` once the sync has fetched. A host can close the session
+  soon after its last linked pull request merges, so a later turn may never
+  come. Run it from the main worktree and carry on from there: the merged
+  worktree is removed even when the session changed into it, and kept only
+  while a running process uses it, such as a host started inside it.
 
 ## Remove merged worktrees
 
@@ -313,9 +352,18 @@ the disk fills. At each point that links here, remove every merged worktree
 that is safe to remove, whichever run created it, remove the entry of a
 merged checkout shown to be deleted, not only missing, and report each
 worktree kept with its reason. Never stash,
-commit, discard or force-remove anything to make a worktree removable. Read
-[references/merged-worktrees.md](references/merged-worktrees.md) before
-removing or pruning any worktree.
+commit, discard or force-remove anything to make a worktree removable.
+
+Do it in one call of
+[scripts/merged_worktrees.py](scripts/merged_worktrees.py) from this installed
+skill, with `--remove` and the repository's main worktree as its path, run
+from outside the worktrees it should remove; it applies every rule and reports
+each worktree's outcome. Add `--checkout-deleted <path>` for each missing
+checkout you have positive evidence was deleted; without it, a missing one is
+only locked. Read
+[references/merged-worktrees.md](references/merged-worktrees.md) before the
+first run in a session, for its options, what counts as that evidence, and
+the rules it applies.
 
 ## Native GitHub stacks
 

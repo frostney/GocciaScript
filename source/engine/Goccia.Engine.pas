@@ -190,7 +190,16 @@ begin
   if (N > 0) and (N <= High(SizeInt) div (1024 * 1024)) then EngineNurseryBytes := N * 1024 * 1024;
 end;
 
+{ GOCCIA_GC_VERIFY: any value but the empty string verifies the heap around every collection (Goccia.Core GCVerify),
+  as goccia's --gc-verify does, read once for the whole process, so every host's engines take it, GocciaTestRunner's
+  in scripts/engine/gcstress-tests.py and the test262 host's among them }
+procedure ReadGCVerifyEnvironment;
+begin
+  if GetEnvironmentVariable('GOCCIA_GC_VERIFY') <> '' then GCVerify := True;
+end;
+
 initialization
   ReadNurseryEnvironment;
+  ReadGCVerifyEnvironment;
 
 end.

@@ -32,8 +32,8 @@ longer. These rules keep a wait armed for as long as the transition needs:
   of the host's foreground one-command limit. Keep the time the caller gives up
   on the transition separately. A `timed-out` result before that time means:
   run the wait again with the same `--state`, unless its reason names an
-  action, such as closing and reopening the pull request; take that action
-  first. That resumes one wait; it is not a heartbeat.
+  action, such as retriggering the pull request as [Results](#results) say;
+  take that action first. That resumes one wait; it is not a heartbeat.
 - Run the helper as the whole command, with nothing piped or chained after it,
   so the exit status the host reports is the helper's own. A host notice that
   the command finished says only that it ended; the result envelope says what
@@ -130,16 +130,24 @@ Normal wait completions are also written under `terminalResult` in `--state`,
 except `operational-error`, a mismatched checkpoint identity, a wait blocked on
 another process's lock, and `wake-at`; after those, the file may still hold the
 previous run's `terminalResult`.
-Skills default state files beneath `.agent/waits/`, which the consuming
-repository must gitignore; another harness may supply any private state path
-through `--state`.
+Without `--state`, the state file goes in `.agent/waits/` at the top of the
+working tree that holds the current directory, so a wait run from any of its
+directories finds the same file; outside a working tree it goes in
+`.agent/waits/` below the current directory. When Git cannot tell which, the
+command stops with `operational-error` rather than pick another file. Earlier
+versions wrote the file below the current directory: while none exists at the
+top, a run from that directory still uses the one left there, and a run from
+elsewhere names it with `--state`. The consuming repository must gitignore
+`.agent/waits/`; another harness may supply any private state path through
+`--state`.
 
 ## Invocation
 
 The first argument is the operation, `wait` or `inspect`, and the kind follows
 it. A kind alone, such as `delivery_wait.py checks-terminal`, is rejected. The
-path is relative to this skill directory, and the helper runs the same with or
-without `python3 -I`:
+path is relative to this skill directory; run the script by that path from the
+checkout the wait is for, and the helper runs the same with or without
+`python3 -I`:
 
 ```sh
 python3 scripts/delivery_wait.py wait checks-terminal --repo <owner/repo> \
@@ -162,22 +170,24 @@ requires its own identity flags, which `--help` also lists:
   waits on that pull request's head. For an open pull request, it also reports
   `changed` when a merge conflict is present (`mergeable=CONFLICTING` or
   `mergeStateStatus=DIRTY`), even if a `push` or other non-`pull_request` run
-  passed. It never reports `satisfied` while `mergeable` or `mergeStateStatus`
-  is `UNKNOWN`: it keeps waiting and ends `timed-out` at the deadline (or
-  `stalled` with `--all-workflows` when no run appears), naming close-and-reopen
-  once its runs have passed. Merged and closed pull requests are not blocked by
-  mergeability. Without `--pr` it waits on the commit itself, such as a merge
-  commit on the default branch after a merge: `--head` is then the commit SHA,
-  which `pr-merged` reports as `mergeCommit`, and `--check` reads that commit's
-  own checks and statuses. A commit has no head to move, so the head-lag rules
-  below do not apply.
+  passed. It never reports `satisfied` or `no-checks` while `mergeable` or
+  `mergeStateStatus` is `UNKNOWN`: it keeps waiting and ends `timed-out` at the
+  deadline (or `stalled` with `--all-workflows` when no run appears although a
+  workflow can run for the head), naming the retrigger [Results](#results)
+  describe once its runs have passed. Merged and closed pull requests are not
+  blocked by mergeability. Without `--pr` it waits on the commit itself, such
+  as a merge commit on the default branch after a merge: `--head` is then the
+  commit SHA, which `pr-merged` reports as `mergeCommit`, and `--check` reads
+  that commit's own checks and statuses. A commit has no head to move, so the
+  head-lag rules below do not apply.
   - `--all-workflows` needs no check names. It finds every GitHub Actions
     workflow run for the exact head and every job in each run's latest attempt.
     Of several runs of one workflow for the same event, only the newest
     counts, as for GitHub's own merge checks: GitHub numbers runs and check
     suites in creation order, whichever run was cancelled. An older run is
     reported with `superseded` and decides nothing.
-    It waits while there is no run, or while any run or job is queued, in
+    It waits while there is no run that a workflow can still start (see
+    `no-checks` below), or while any run or job is queued, in
     progress, waiting, pending or requested. It reports `changed` as soon as a
     run or job ends in failure, cancelled, timed out, action required or
     another non-success conclusion, except a cancelled duplicate run, below.
@@ -227,6 +237,16 @@ requires its own identity flags, which `--help` also lists:
     record and wait on it with `workflow-terminal`, or name the commit status
     it posts on your commit with `--check`. A `pull_request_target` run is
     recorded on the pull request's head and counts.
+  - A `pull_request` run of a workflow whose file, at the head and at the
+    pull request's merge ref, which GitHub runs it from, runs on
+    `pull_request` only for the `closed` type, such as one that deletes a
+    closed pull request's previews, says nothing about the change: closing and
+    reopening the pull request starts it on the head, and the reopened pull
+    request's own runs can cancel it. It is listed under `unboundRuns` with
+    `closeEvent`, decides nothing, and does not end the head's silence. A
+    workflow that also runs for other pull request activity, one whose file
+    cannot be read, and a `pull_request_target` run, which GitHub starts from
+    the base branch's file, count.
   - Some workflows cancel their own run by design and are started again,
     such as a build that cancels itself while an image it needs waits for a
     runner and is rerun once the image is pushed. A repository declares them
@@ -256,7 +276,8 @@ requires its own identity flags, which `--help` also lists:
     With `--all-workflows --pr`, while the head has no workflow run the
     observation's `noRuns` records the mergeability GitHub reports and, in
     `wait`, since when, kept in the checkpoint. After ten minutes with no run,
-    when mergeability is `UNKNOWN`, the wait reports `stalled`, with
+    when mergeability is `UNKNOWN` and a workflow can run for the head (next
+    bullet), the wait reports `stalled`, with
     `noRuns.dispatch`: the head's `branch`, the active workflows that run on
     `pull_request` and take `workflow_dispatch` (`candidates`), the
     `pull_request` workflows that do not (`notDispatchable`), the workflow
@@ -269,8 +290,40 @@ requires its own identity flags, which `--help` also lists:
     reports it again only after two more minutes with no run from the resume,
     so a reopened pull request's runs have time to appear. A
     run on the head ends the silence. Ten minutes with no run while GitHub
-    reports `MERGEABLE` goes on waiting: the repository may run nothing for
-    the pull request.
+    reports `MERGEABLE` goes on waiting while a workflow can still run for
+    the head.
+  - While the head has no run other than `unboundRuns`, the observation's
+    `configured` records what could still report on it. `workflows` is the
+    first file in `.github/workflows` found whose top-level `on:` names an
+    event that can start a run on the head (one naming no event counts).
+    GitHub-managed workflows, such as Copilot code review, run only when
+    someone asks for them or a ruleset rule requires them, so only the rule
+    counts. `unread` lists the files, or a `.github/workflows` that is no
+    directory, it could not read, or whose `on:` is a form the helper does
+    not parse, such as a flow list that goes on past its line, and `idle` the
+    files read that start only
+    by hand (`workflow_dispatch`), from another workflow (`workflow_call`),
+    when a release or package is published (`release`, `registry_package`) or
+    on the default branch's tip. A pull request's runs take their files from
+    its test merge, so the files on its base count too. Branch, path and type
+    filters are not evaluated: a file counts whether or not they match, and
+    so does a disabled workflow's file and one that starts on `merge_group`,
+    whose commit becomes the base's next one. When
+    nothing can run, it adds the status check contexts the base's branch
+    protection and rulesets require (`requiredChecks`), and the workflows a
+    ruleset runs and every other ruleset rule except those GitHub checks
+    itself on a push or merge, such as `pull_request` or `non_fast_forward`
+    (`requiredWorkflows`; code scanning, Copilot review and any rule type the
+    helper does not know count); a commit has no base, so both are empty, and
+    `requiredUnread` replaces them when GitHub refuses those reads. Only with
+    both lists and nothing in either has no run been coming: the checks on
+    the head, the `--check` names and `requiredChecks` then decide alone, a
+    required check is awaited until it appears, and with none of them the
+    wait reports `no-checks` once the head has stayed so for two minutes
+    from `configured.since`, kept in the checkpoint, and across the two
+    identical observations that `satisfied` needs: an app outside Actions,
+    such as an external CI, can post its first status some time after the
+    push.
   - GitHub's run listing filtered by a commit can leave out its runs for an
     hour after they finished, while the commit's check suites name them, as
     seen on 2 Dec 2026. GitHub Actions gives every workflow run a check suite
@@ -285,10 +338,17 @@ requires its own identity flags, which `--help` also lists:
     listing that is incomplete, overlaps or changes its count while it is
     read is read again, never taken as the whole. While GraphQL is
     rate limited, REST names the suites but not their runs, so each one the
-    listing leaves out is `unread` until GraphQL answers again.
-  - `--all-workflows` does not cover commit statuses or check runs from other
-    apps, such as CodeRabbit or Vercel. Add a `--check` for each one the caller
-    needs; the wait then also requires those contexts to succeed.
+    listing leaves out is `unread` until GraphQL answers again. GitHub names
+    a new run in its commit's check suites a moment before it serves that
+    run or its jobs, so a 404 for a run or jobs the census has named is read
+    again until the deadline, not ended as `operational-error`; a
+    `timed-out` reason then names the request that kept failing.
+  - `--all-workflows` also judges every commit status and other app's check
+    run on the head, such as Vercel's or CodeRabbit's, as if each were named:
+    one that fails ends the wait `changed`, and one still pending holds it.
+    It sees only those already on the head, so add a `--check` for each one
+    the caller needs that may appear later; the wait then waits for it to
+    appear and succeed.
   - A named check passes when it ends in success, skipped or neutral. The wait
     reports `changed` as soon as one named check ends any other way, even
     while the rest still run. Check runs that share a name count once per
@@ -306,7 +366,16 @@ requires its own identity flags, which `--help` also lists:
     such as the repository's required status checks. Checks visible at wait
     time are not that set: workflows add jobs in stages.
 - `pr-merged`: `--pr <number>` and `--head <sha>`. It reports `changed` when
-  the pull request is closed without merging.
+  the pull request is closed without merging, and `landed` when it is still
+  open but its change is already on its base: GitHub's test merge of the
+  current head into the base's current tip has that tip's tree, as after a
+  merge call that answered an error yet put the commit on the base. A test
+  merge GitHub has not computed for the current tip and head says nothing
+  either way, and neither does a read while GraphQL is rate limited, since
+  only GraphQL answers this. Then an open pull request stays `waiting` (a
+  `wait` ends `timed-out`) with a reason saying whether its change landed is
+  unknown and not to merge it while that holds. Only the plain reason
+  `pull request remains open` says the change is not on the base.
 - `workflow-terminal`: `--run-id <id>`. Use it for a dispatched or other run
   whose checks do not appear on the pull request. A run keeps its commit, so
   `--head <sha>` is optional: given, it reports `invalidated` when the run is
@@ -332,7 +401,8 @@ an existing wait can resume with a different REST page size.
 `--json` prints one envelope with `state` and `reason` first (ahead of
 `observation`); without `--json`, the helper prints `<state>: <reason>` on one
 line (with `(mergeCommit <sha>)` for `pr-merged`). Only `satisfied`
-establishes the awaited fact. `changed` means a check or workflow reached a
+establishes the awaited fact, and `no-checks` that there is none to await.
+`changed` means a check or workflow reached a
 non-success terminal result, an open pull request has a merge conflict, or
 other relevant state moved; inspect it before deciding. `recoverable`, from `checks-terminal --all-workflows`, means a run
 is a cancelled duplicate whose older run passed, nothing else has failed and
@@ -347,13 +417,22 @@ retries the same commit; it is never a reason to bypass a required check or
 merge protection. `stalled`, from
 `checks-terminal --all-workflows --pr`, means GitHub has started no workflow
 run for the head in ten minutes and has not computed the pull request's
-mergeability, so it has not sent the event the workflows start from. Close
-and reopen the pull request (`gh pr close N --repo REPO`, then
-`gh pr reopen N --repo REPO`), which sends that event, then wait again on the
-same head. A run dispatched with `gh workflow run FILE --repo REPO --ref BRANCH`
-is an early signal only: GitHub does not evaluate the checks of a
-`workflow_dispatch` run for a pull request's required status checks, so a
-dispatched run leaves a required check expected and the pull request blocked.
+mergeability, so it has not sent the event the workflows start from. Closing
+and reopening the pull request (`gh pr close N --repo REPO`, then
+`gh pr reopen N --repo REPO`) sends that event, but closing also starts every
+workflow that runs when a pull request closes. A `stalled` result names them
+in `noRuns.dispatch.onClose`, names in `onCloseUnknown` those whose types their
+files give in a form it does not read, and says when it read none, as for a
+fork. Read what each does first. When one undoes work the pull request still
+needs, such as deleting its previews, or the repository's instructions name
+another remedy, do not close it: push a new commit through the publication
+path, such as an empty commit through `/update-pr`, which sends
+`synchronize`, and wait on the new head. Otherwise close and reopen it, then
+wait again on the same head. A run dispatched with
+`gh workflow run FILE --repo REPO --ref BRANCH` is an early signal only:
+GitHub does not evaluate the checks of a `workflow_dispatch` run for a pull
+request's required status checks, so a dispatched run leaves a required check
+expected and the pull request blocked.
 Read what a workflow's
 `workflow_dispatch` does first, since a dispatch can do more than its pull
 request run, such as deploying, and a dispatched run whose jobs all skipped is
@@ -368,11 +447,23 @@ another event, and, once the pull request is ready for review, that
 `mergeStateStatus` is not `BLOCKED` by a required check
 (`gh pr view N --json statusCheckRollup,mergeStateStatus`), before calling it
 ready. If the pull request still
-has no run, report the stall. `invalidated` means the
+has no run, report the stall. `landed`, from `pr-merged`, means the pull
+request is open and GitHub records no merge, yet its change is already on its
+base. Never merge it again, which would add an empty commit. When the reason
+names a commit, close the pull request and each issue it closes with a
+comment naming that commit, and check that the base's push workflows ran for
+it, since GitHub may start none. When it names none, find where the change
+went before closing anything. `invalidated` means the
 expected head, ref, or saved identity no longer matches, `timed-out` means the
 deadline passed, its reason giving what the wait still waited for and, when its
-last read failed or GitHub's budget held the next one, why it read no more, and `cancelled` means the wait was interrupted. These exit 0;
-`operational-error` exits 2. `inspect` can also report `waiting`.
+last read failed or GitHub's budget held the next one, why it read no more, and `cancelled` means the wait was interrupted.
+`no-checks`, from `checks-terminal --all-workflows`, means no workflow file
+can start a run on the head, its base requires no check or workflow, and no
+check or status appeared on it for two minutes: there is no remote CI to
+call green. An app that reports later is not awaited
+unless named with `--check`. Every result exits
+0 except `operational-error`, which exits 2. `inspect` can also report
+`waiting`.
 
 GitHub moves a pull request's head to a pushed commit some seconds after
 `git push` returns, so `checks-terminal` and `pr-merged` can be armed right
