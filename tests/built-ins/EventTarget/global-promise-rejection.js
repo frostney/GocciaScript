@@ -190,15 +190,15 @@ describe("rejectionhandled", () => {
 });
 
 describe("onunhandledrejection and onrejectionhandled", () => {
-  test("are null event handler attributes of the global object, not enumerable, as onerror is", () => {
+  test("are null event handler attributes of the global object, enumerable as Web IDL defines them", () => {
     for (const name of ["onunhandledrejection", "onrejectionhandled"]) {
       const d = Object.getOwnPropertyDescriptor(globalThis, name);
       expect(typeof d.get).toBe("function");
       expect(typeof d.set).toBe("function");
       expect(d.configurable).toBe(true);
-      expect(d.enumerable).toBe(false);
+      expect(d.enumerable).toBe(true);
       expect(globalThis[name]).toBe(null);
-      expect(Object.keys(globalThis).includes(name)).toBe(false);
+      expect(Object.keys(globalThis).includes(name)).toBe(true);
     }
   });
 

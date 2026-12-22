@@ -171,6 +171,12 @@ describe("json5", () => {
     expect([r.error.lineNumber, r.error.columnNumber]).toEqual([1, 4]);
     expect(r.hits).toEqual([]);
   });
+  test("a trailing-CR parse error reads no prototype index past end of text", () => {
+    const r = withPrototypeAdditions(() => JSON5.parse("/*\r"), NAMES);
+    expect(r.threw).toBe(true);
+    expect([r.error.lineNumber, r.error.columnNumber]).toEqual([2, 1]);
+    expect(r.hits).toEqual([]);
+  });
   test("a reviver's replacement of an element it deleted", () => {
     // (a method: the reviver's this is the holder)
     const { reviver } = { reviver(k, v) { if (k === "0") { delete this[0]; return 5; } return v; } };
@@ -303,6 +309,11 @@ describe("goccia:ast", () => {
   test("a parse with tokens", () => {
     const names = ["tokens", "type", "start", "end", "loc", "line", "column", "children", "kind", "comments", "root", "source"];
     expect(clean(() => parse("a;\n", { __proto__: null, tokens: true }).tokens.length, names)).toBe(2);
+  });
+  test("a parse with compat modes", () => {
+    const names = ["compat", "function", "var", "children", "kind", "comments", "root", "source"];
+    expect(clean(() => parse("function f() { var x = 1; }\n", { __proto__: null, compat: ["function", "var"] }).root.children[0].kind, names))
+      .toBe("FunctionDeclaration");
   });
 });
 

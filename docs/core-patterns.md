@@ -37,7 +37,7 @@ end;
 - Atoms (interned property keys), shapes and function templates live outside the collected heap and do not move.
 - Storing a young value into an old cell goes through the write barrier (`WriteBarrier`, `ValueArrayStore`, `SetSlot`), which remembers the old cell for the next minor collection.
 
-`scripts/engine/gcstress.sh` and `scripts/engine/gcstress-tests.py` run the bundles and `tests/` with a tiny nursery and `--gc-verify`, which finds a missed root as a crash or a wrong value ([Engine § Gate](engine/README.md#gate)).
+`scripts/engine/gcstress.sh` and `scripts/engine/gcstress-tests.py` run the bundles and `tests/` with a tiny nursery and heap verification, which finds a missed root as a crash or a wrong value ([Engine § Gate](engine/README.md#gate)).
 
 ### Native functions
 
@@ -306,7 +306,7 @@ VHole      = TAG_SPECIAL or 4;
 Every piece of engine state — heap, atoms, shapes, value and frame stacks, built-ins, realms, module records, job queue, host hooks — is a threadvar (`Goccia.Engine`). A thread that calls `EngineInit` has an engine of its own and shares nothing with the others, so values never cross threads, and nothing is locked on the hot paths.
 
 - **One `TGocciaEngine` per thread at a time.** A host that runs several files at once runs each on its own thread; a nested run (a sandbox `runScript`) runs on a new thread while its caller waits, and is refused on a host without threads ([WebAssembly](webassembly.md)).
-- **Process-wide `var`s hold only what every engine shares**: the hooks units install to reach later units (the same routine for every engine), settings a host fixes before any engine starts (`EngineNurseryBytes`, whose default the process environment's `GOCCIA_NURSERY_KB` sets first), and state that is shared by design and guarded (`HeapExternalBytes`, the bytes of SharedArrayBuffer blocks; `Goccia.Shared`'s waiter lists under one critical section).
+- **Process-wide `var`s hold only what every engine shares**: the hooks units install to reach later units (the same routine for every engine), settings a host fixes before any engine starts (`EngineNurseryBytes`, whose default the process environment's `GOCCIA_NURSERY_KB` sets first, and `GCVerify`, which `GOCCIA_GC_VERIFY` turns on), and state that is shared by design and guarded (`HeapExternalBytes`, the bytes of SharedArrayBuffer blocks; `Goccia.Shared`'s waiter lists under one critical section).
 - **Once-per-engine set-up** keeps the generation it ran for (`FirstInEngine`, `SameEngine`), so a thread's next engine runs it again.
 
 ### Configurable Host Surface

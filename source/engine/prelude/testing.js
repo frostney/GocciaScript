@@ -65,8 +65,22 @@
   const setForEach = Set.prototype.forEach, setHas = Set.prototype.has;
   const mapForEach = Map.prototype.forEach, mapHas = Map.prototype.has, mapGet = Map.prototype.get;
   const promiseThen = Promise.prototype.then;
-  // a promise: %Promise.prototype% on its chain (instanceof would call a Symbol.hasInstance a script defined)
-  const isPromise = (v) => { if (!isObject(v)) return false; for (let p = ObjectGetPrototypeOf(v); p !== null; p = ObjectGetPrototypeOf(p)) if (p === Promise.prototype) return true; return false; };
+  const PromisePrototype = Promise.prototype;
+  const DatePrototype = global.Date.prototype;
+  const RegExpPrototype = RegExp.prototype;
+  const BooleanPrototype = Boolean.prototype;
+  const NumberPrototype = Number.prototype;
+  const StringPrototype = String.prototype;
+  const SymbolToPrimitive = Symbol.toPrimitive, SymbolIterator = Symbol.iterator;
+  // prototype-chain check without calling a script's Symbol.hasInstance
+  const hasPrototype = (v, proto) => {
+    if (!isObject(v)) return false;
+    for (let p = ObjectGetPrototypeOf(v); p !== null; p = ObjectGetPrototypeOf(p)) if (p === proto) return true;
+    return false;
+  };
+  const isPromise = (v) => hasPrototype(v, PromisePrototype);
+  const isDateProto = (v) => hasPrototype(v, DatePrototype);
+  const isStringProto = (v) => hasPrototype(v, StringPrototype);
   const StringCtor = String, NumberCtor = Number, BooleanCtor = Boolean, BigIntCtor = BigInt, SymbolCtor = Symbol;
   const FunctionCtor = Function, ObjectCtor = Object;
   // the primitive inside a string or number, boxed or not, or undefined
@@ -130,11 +144,19 @@
   // a pattern's canonical flags from its internal slot, each flag's own getter (the flags getter looks each one up)
   const FLAG_GETTERS = [];
   for (const [f, k] of [['d', 'hasIndices'], ['g', 'global'], ['i', 'ignoreCase'], ['m', 'multiline'], ['s', 'dotAll'],
-    ['u', 'unicode'], ['v', 'unicodeSets'], ['y', 'sticky']]) append(FLAG_GETTERS, [f, uncurryThis(getOwnPropertyDescriptor(RegExp.prototype, k).get)]);
-  const dateToISOString = global.Date.prototype.toISOString;
-  const dateGetTime = global.Date.prototype.getTime;
+    ['u', 'unicode'], ['v', 'unicodeSets'], ['y', 'sticky']]) append(FLAG_GETTERS, [f, uncurryThis(getOwnPropertyDescriptor(RegExp.prototype, k).get), k]);
+  const dateToISOString = DatePrototype.toISOString;
+  const dateGetTime = DatePrototype.getTime;
+  const DatePrototypeGetTime = uncurryThis(dateGetTime);
   const isDateValue = brand(dateGetTime);
   const objectToString = Object.prototype.toString;
+  const ObjectPrototypeToString = uncurryThis(objectToString);
+  const BooleanPrototypeValueOf = uncurryThis(BooleanPrototype.valueOf);
+  const NumberPrototypeValueOf = uncurryThis(NumberPrototype.valueOf);
+  const StringPrototypeValueOf = uncurryThis(StringPrototype.valueOf);
+  const isStringObj = brand(StringPrototype.valueOf);
+  const StringPrototypeIterator = uncurryThis(StringPrototype[SymbolIterator]);
+  const StringIteratorNext = uncurryThis(ObjectGetPrototypeOf(StringPrototypeIterator('')).next);
   const weakMapHas = global.WeakMap.prototype.has, weakSetHas = global.WeakSet.prototype.has;
   const isWeakMap = (v) => { try { apply(weakMapHas, v, [{}]); return true; } catch { return false; } };
   const isWeakSet = (v) => { try { apply(weakSetHas, v, [{}]); return true; } catch { return false; } };
@@ -144,6 +166,7 @@
   const dataViewBuffer = getOwnPropertyDescriptor(global.DataView.prototype, 'buffer').get;
   const dataViewByteLength = getOwnPropertyDescriptor(global.DataView.prototype, 'byteLength').get;
   const dataViewByteOffset = getOwnPropertyDescriptor(global.DataView.prototype, 'byteOffset').get;
+  const DataViewPrototype = global.DataView.prototype, ArrayBufferPrototype = global.ArrayBuffer.prototype;
   const isArrayBuffer = brand(arrayBufferByteLength);
   const isSharedBuffer = (v) => sharedBufferByteLength !== undefined && brand(sharedBufferByteLength)(v);
   const isDataView = brand(dataViewBuffer);
@@ -613,6 +636,122 @@
     const isUndefinedHole = (o, i) => !(i in o);
     function setMembers(s) { const out = []; apply(setForEach, s, [(x) => append(out, x)]); return out; }
     function mapEntries(m) { const out = []; apply(mapForEach, m, [(v, k) => append(out, [k, v])]); return out; }
+    const isURL = shared && shared.isURL, urlHref = shared && shared.urlHref;
+    // unmodified instances read their internal slots via the captured intrinsics so user-replaced prototype methods
+    // are not observed; subclasses, proxies, own overrides and tagged fakes fall back to the live operations Vitest uses
+    function boxValue(v, className) {
+      if (className === '[object Number]') {
+        if (ObjectGetPrototypeOf(v) === NumberPrototype && !ObjectPrototypeHasOwnProperty(v, 'valueOf'))
+          try { return NumberPrototypeValueOf(v); } catch {}
+        return v.valueOf();
+      }
+      if (className === '[object String]') {
+        if (ObjectGetPrototypeOf(v) === StringPrototype && !ObjectPrototypeHasOwnProperty(v, 'valueOf'))
+          try { return StringPrototypeValueOf(v); } catch {}
+        return v.valueOf();
+      }
+      if (ObjectGetPrototypeOf(v) === BooleanPrototype && !ObjectPrototypeHasOwnProperty(v, 'valueOf'))
+        try { return BooleanPrototypeValueOf(v); } catch {}
+      return v.valueOf();
+    }
+    function dateNumber(v) {
+      if (ObjectGetPrototypeOf(v) === DatePrototype &&
+          !ObjectPrototypeHasOwnProperty(v, 'valueOf') &&
+          !ObjectPrototypeHasOwnProperty(v, SymbolToPrimitive))
+        try { return DatePrototypeGetTime(v); } catch {}
+      return +v;
+    }
+    function regExpSourceOf(v) {
+      if (ObjectGetPrototypeOf(v) === RegExpPrototype && !ObjectPrototypeHasOwnProperty(v, 'source'))
+        try { return patternSource(v); } catch {}
+      return v.source;
+    }
+    function hasOwnFlag(v) {
+      for (let i = 0; i < FLAG_GETTERS.length; i++) if (ObjectPrototypeHasOwnProperty(v, FLAG_GETTERS[i][2])) return true;
+      return false;
+    }
+    function regExpFlagsOf(v) {
+      if (ObjectGetPrototypeOf(v) === RegExpPrototype && !ObjectPrototypeHasOwnProperty(v, 'flags') && !hasOwnFlag(v))
+        try { return patternFlags(v); } catch {}
+      return v.flags;
+    }
+    // an unmodified String object: String.prototype's constructor and iterator, no size, and index entries that are
+    // its characters in the order that iterator gives them, whatever a script did to String.prototype
+    const STRING_READS = [SymbolIterator, SymbolToPrimitive, 'toString', 'constructor', 'size'];
+    function isPlainString(v) {
+      if (ObjectGetPrototypeOf(v) !== StringPrototype || !isStringObj(v)) return false;
+      for (let i = 0; i < STRING_READS.length; i++) if (ObjectPrototypeHasOwnProperty(v, STRING_READS[i])) return false;
+      return true;
+    }
+    // Vitest's hasIterator, which decides whether two objects meet its iterableEquality
+    const hasIterator = (v) => isPlainString(v) || !!v[SymbolIterator];
+    // an unmodified String object's characters, from the iterator String.prototype had at load run on its primitive:
+    // an iterable that asks String.prototype nothing
+    const plainCharacters = (v) => ({ __proto__: null, [SymbolIterator]: () => {
+      const iterator = StringPrototypeIterator(StringPrototypeValueOf(v));
+      return { __proto__: null, next: () => StringIteratorNext(iterator) };
+    } });
+    // Vitest's iterableEquality for two String-tagged objects that both have an iterator: the same constructor and
+    // size, the same values from their iterators, then the same own enumerable entries (the same keys in the same
+    // order and count, one holding undefined included), each value by the matcher's compare. It asks neither for its
+    // value, so a valueOf of their own is never called. An unmodified pair is asked nothing: its entries decide. A
+    // subclass, an object with one of those members of its own, or a tagged object is read live, as Vitest reads it,
+    // and an unmodified object beside one is still read from the captured intrinsics, each operand by its own state
+    function iterableStringsEqual(a, b, pairs, compare) {
+      const aPlain = isPlainString(a), bPlain = isPlainString(b);
+      if ((aPlain ? StringCtor : a.constructor) !== (bPlain ? StringCtor : b.constructor)) return false;
+      if (seen(pairs, a, b)) return true;
+      if (!aPlain || !bPlain) {
+        const size = aPlain ? undefined : a.size;
+        if (size !== undefined && size !== (bPlain ? undefined : b.size)) return false;
+        const aValues = aPlain ? plainCharacters(a) : a;
+        const bIterator = (bPlain ? plainCharacters(b) : b)[SymbolIterator]();
+        for (const x of aValues) {
+          const next = bIterator.next();
+          if (next.done || !compare(x, next.value, pairs)) return false;
+        }
+        if (!bIterator.next().done) return false;
+      }
+      const aKeys = keysOf(a), bKeys = keysOf(b);
+      if (aKeys.length !== bKeys.length) return false;
+      for (let i = 0; i < aKeys.length; i++)
+        if (aKeys[i] !== bKeys[i] || !compare(a[aKeys[i]], b[bKeys[i]], pairs)) return false;
+      return true;
+    }
+    // which of Vitest's instanceof DataView and instanceof ArrayBuffer checks v passes (1 and 2, else 0), read from
+    // the prototype chain without calling a script's Symbol.hasInstance; a plain object throws nothing here, where a
+    // brand check would throw for it on every pair a strict comparison visits
+    function bufferKind(v) {
+      for (let p = ObjectGetPrototypeOf(v); p !== null; p = ObjectGetPrototypeOf(p)) {
+        if (p === DataViewPrototype) return 1;
+        if (p === ArrayBufferPrototype) return 2;
+      }
+      return 0;
+    }
+    // Vitest's arrayBufferEquality (toStrictEqual only): compares two DataViews or two ArrayBuffers byte by byte.
+    // A detached ArrayBuffer fails view construction and falls through, matching Vitest.
+    function arrayBufferEqual(a, b) {
+      const kind = bufferKind(a);
+      if (kind === 0 || bufferKind(b) !== kind) return undefined;
+      let viewA, viewB;
+      if (kind === 1 && isDataView(a) && isDataView(b)) {
+        const lenA = apply(dataViewByteLength, a, []), lenB = apply(dataViewByteLength, b, []);
+        if (lenA !== lenB) return false;
+        viewA = new Uint8Array(apply(dataViewBuffer, a, []), apply(dataViewByteOffset, a, []), lenA);
+        viewB = new Uint8Array(apply(dataViewBuffer, b, []), apply(dataViewByteOffset, b, []), lenB);
+      } else if (kind === 2 && isArrayBuffer(a) && isArrayBuffer(b)) {
+        try {
+          viewA = new Uint8Array(a);
+          viewB = new Uint8Array(b);
+        } catch {
+          return undefined;
+        }
+        if (taLength(viewA) !== taLength(viewB)) return false;
+      } else return undefined;
+      const len = taLength(viewA);
+      for (let i = 0; i < len; i++) if (viewA[i] !== viewB[i]) return false;
+      return true;
+    }
 
     function deepEqual(a, b, strict, pairs) {
       const am = isAsym(a), bm = isAsym(b);
@@ -622,26 +761,16 @@
       if (bm) return asymMatch(b, a, eq);
       // Object.is for leaves: NaN equals NaN, +0 and -0 differ
       if (ObjectIs(a, b)) return true;
-      // distinct functions are never equal, or every schema validator would match every other
-      if (typeof a === 'function' || typeof b === 'function') return false;
       if (!isObject(a) || !isObject(b)) return false;
+      if (strict && a.constructor !== b.constructor) return false;
+      if (isURL && isURL(a) && isURL(b)) return urlHref(a) === urlHref(b);
+      if (strict) {
+        const bufEq = arrayBufferEqual(a, b);
+        if (bufEq !== undefined) return bufEq;
+      }
       // different kinds of container never compare equal, nor typed arrays of different kinds
       const aArray = isArray(a), aSet = isSet(a), aMap = isMap(a), aKind = typedKind(a);
       if (aArray !== isArray(b) || aSet !== isSet(b) || aMap !== isMap(b) || aKind !== typedKind(b)) return false;
-      if (aArray) {
-        // length first: [1] never equals [1, undefined]; loosely a hole reads as undefined, strictly only as a hole
-        if (a.length !== b.length) return false;
-        if (seen(pairs, a, b)) return true;
-        for (let i = 0; i < a.length; i++) {
-          const aHole = isUndefinedHole(a, i), bHole = isUndefinedHole(b, i);
-          if (strict && (aHole || bHole)) {
-            if (aHole !== bHole) return false;
-            continue;
-          }
-          if (!deepEqual(aHole ? undefined : a[i], bHole ? undefined : b[i], strict, pairs)) return false;
-        }
-        return true;
-      }
       // Sets and Maps ignore order; every actual member must equal some expected member, which may match several
       if (aSet) {
         if (setSize(a) !== setSize(b)) return false;
@@ -660,10 +789,62 @@
         for (let i = 0; i < xs.length; i++) { const x = xs[i]; if (!someList(ys, (y) => tryPairs(pairs, (p) => entryEqual(x, y, p)))) return false; }
         return true;
       }
+      // compare by Object.prototype.toString class first, as Vitest's eq does: values of different classes never equal,
+      // and boxed primitives, Dates, RegExps and Temporal objects compare by what they hold (including functions whose
+      // Symbol.toStringTag names one of these classes, before the function check below)
+      if (aKind === undefined) {
+        const className = ObjectPrototypeToString(a);
+        if (className !== ObjectPrototypeToString(b)) return false;
+        switch (className) {
+          case '[object Boolean]':
+          case '[object Number]':
+            if (typeof a !== typeof b || typeof a !== 'object') return false;
+            return ObjectIs(boxValue(a, className), boxValue(b, className));
+          case '[object String]':
+            if (typeof a !== typeof b || typeof a !== 'object') return false;
+            // two objects with an iterator meet Vitest's iterableEquality; a String-tagged object without one, and an
+            // array, compares by its valueOf alone
+            if (!aArray && hasIterator(a) && hasIterator(b))
+              return iterableStringsEqual(a, b, pairs, (x, y, p) => deepEqual(x, y, strict, p));
+            return ObjectIs(boxValue(a, className), boxValue(b, className));
+          case '[object Date]': {
+            const numA = dateNumber(a), numB = dateNumber(b);
+            return numA === numB || (NumberIsNaN(numA) && NumberIsNaN(numB));
+          }
+          case '[object RegExp]':
+            return regExpSourceOf(a) === regExpSourceOf(b) && regExpFlagsOf(a) === regExpFlagsOf(b);
+          // read live, as Vitest reads them: a Temporal value's own equals and toString decide
+          case '[object Temporal.Instant]':
+          case '[object Temporal.ZonedDateTime]':
+          case '[object Temporal.PlainDateTime]':
+          case '[object Temporal.PlainDate]':
+          case '[object Temporal.PlainTime]':
+          case '[object Temporal.PlainYearMonth]':
+          case '[object Temporal.PlainMonthDay]':
+            return !!a.equals(b);
+          case '[object Temporal.Duration]':
+            return a.toString() === b.toString();
+        }
+      }
+      // distinct functions are never equal, or every schema validator would match every other
+      if (typeof a === 'function' || typeof b === 'function') return false;
+      if (aArray) {
+        // length first: [1] never equals [1, undefined]; loosely a hole reads as undefined, strictly only as a hole
+        if (a.length !== b.length) return false;
+        if (seen(pairs, a, b)) return true;
+        for (let i = 0; i < a.length; i++) {
+          const aHole = isUndefinedHole(a, i), bHole = isUndefinedHole(b, i);
+          if (strict && (aHole || bHole)) {
+            if (aHole !== bHole) return false;
+            continue;
+          }
+          if (!deepEqual(aHole ? undefined : a[i], bHole ? undefined : b[i], strict, pairs)) return false;
+        }
+        return true;
+      }
       // an error is never equal to a plain object, whose visible keys would otherwise match any error's
       const aError = isError(a), bError = isError(b);
       if (aError !== bError) return false;
-      if (strict && a.constructor !== b.constructor) return false;
       const both = aError && bError;
       // an error's stack is incidental
       const comparable = (keys) => (both ? filterList(keys, (k) => k !== 'stack') : keys);
@@ -671,10 +852,7 @@
       if (strict && aKeys.length !== bKeys.length) return false;
       if (seen(pairs, a, b)) return true;
       if (both) {
-        // errors of different kinds by Object.prototype.toString never compare equal (a DOMException and an Error, as
-        // in Vitest's isErrorEqual); name and message compare as values, never stringified; cause and errors only when
-        // the expected side has them
-        if (apply(objectToString, a, []) !== apply(objectToString, b, [])) return false;
+        // name and message compare as values, never stringified; cause and errors only when the expected side has them
         if (!deepEqual(a.name, b.name, strict, pairs) || !deepEqual(a.message, b.message, strict, pairs)) return false;
         if (ObjectPrototypeHasOwnProperty(b, 'cause') && b.cause !== undefined &&
             (!ObjectPrototypeHasOwnProperty(a, 'cause') || !deepEqual(a.cause, b.cause, strict, pairs))) return false;
@@ -712,8 +890,9 @@
     // a snapshot's property shape: every inherited key counts (Goccia's IsSnapshotPartialDeepEqual)
     const snapshotPartialEqual = (a, b) => partialEqual(a, b, null, null, true, null);
     function partialEqual(a, b, iterablePairs, arrayPairs, inherited, activeShapes) {
-      // what a shape cannot describe a subset of compares in full: matchers, errors, and typed arrays against typed arrays
-      if (isAsym(a) || isAsym(b) || isError(b) ||
+      // what a shape cannot describe a subset of compares in full: matchers, errors, Dates, and typed arrays against
+      // typed arrays
+      if (isAsym(a) || isAsym(b) || isError(b) || isDateProto(b) ||
           (typedKind(b) !== undefined && typedKind(a) !== undefined)) return deepEqual(a, b, false, newPairs());
       if (isSet(b)) {
         // Sets stay whole in size; every received member must match some expected member by the subset rule, as in
@@ -746,6 +925,15 @@
               partialEqual(xv, y[1], next, null, inherited, activeShapes))) return false;
         }
         return true;
+      }
+      // two String objects with an iterator meet Vitest's iterableEquality, which runs before its subset check: each
+      // entry's value is compared as a subset (the prototype check first, so a plain object throws nothing), and the
+      // pair joins the iterables under comparison, as a Set's does
+      if (isStringProto(b) && isStringObj(b) && isStringProto(a) && isStringObj(a) &&
+          hasIterator(a) && hasIterator(b)) {
+        for (let c = iterablePairs; c !== null; c = c.next) if (c.a === a) return c.b === b;
+        const next = { a, b, next: iterablePairs };
+        return iterableStringsEqual(a, b, newPairs(), (x, y) => partialEqual(x, y, next, null, inherited, activeShapes));
       }
       if (isArray(a) && isArray(b)) {
         // arrays stay whole: every element is described, each one partially

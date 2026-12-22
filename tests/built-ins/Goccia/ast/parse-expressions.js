@@ -63,6 +63,17 @@ describe("ast.parse with expressions", () => {
     expect(kinds(result.root.children[0])).toEqual(["CallExpression"]);
   });
 
+  test("an enum member without an initializer reports no initializer, beside the initializers that are written", () => {
+    const source = "enum E { A, B = f(1), C }\n";
+    const result = parseExpressions(source);
+    const statement = result.root.children[0];
+
+    expect(statement.kind).toBe("EnumDeclaration");
+    expect(text(result, statement)).toBe("enum E { A, B = f(1), C }");
+    expect(shapeOf(result, statement)).toEqual(["CallExpression(f(1))"]);
+    expect(parse(source).root.children.map((node) => node.kind)).toEqual(["EnumDeclaration"]);
+  });
+
   test("a call reports its callee and arguments in source order", () => {
     const result = parseExpressions("f(a, 'b', ...c);\n");
     const call = firstExpression(result);
@@ -684,6 +695,18 @@ describe("ast.parse with expressions", () => {
 
     expect(findAll(result.root, "StringLiteral")).toEqual([]);
     expect(findAll(result.root, "ObjectExpression")).toEqual([]);
+  });
+
+  test("with jsx on, an expression after a decoded character reference is measured in the file", () => {
+    const source =
+      "const view = <a t=\"&amp;&amp;&#x1F600;\" u={f(1)}>\n  &copy;&lt; {g(2)}\n</a>; h(3);\n";
+    const result = parseExpressions(source, { jsx: true, fileName: "view.tsx" });
+
+    expect(findAll(result.root, "CallExpression").map((call) => text(result, call))).toEqual([
+      "f(1)",
+      "g(2)",
+      "h(3)",
+    ]);
   });
 
   test("a deeply nested expression does not exhaust the stack", () => {

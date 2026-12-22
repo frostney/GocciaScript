@@ -48,4 +48,30 @@ describe("own properties of a String object", () => {
     boxed["1000000000"] = "ten digits";
     expect(Object.getOwnPropertyNames(boxed)).toEqual(["0", "1", "1000000000", "2147483647", "length", "name"]);
   });
+
+  test("an object that inherits from a String object cannot assign its length or characters", () => {
+    // ES2026 §10.1.9.2 OrdinarySetWithOwnDescriptor step 2.a: a non-writable data property found on the
+    // prototype chain makes the assignment fail, and nothing is added to the receiver.
+    const boxed = new String("abc");
+    const child = Object.create(boxed);
+    expect(() => {
+      child.length = 5;
+    }).toThrow(TypeError);
+    expect(() => {
+      child[0] = "x";
+    }).toThrow(TypeError);
+    expect(Reflect.set(child, "length", 5)).toBe(false);
+    expect(Object.hasOwn(child, "length")).toBe(false);
+    expect(Object.hasOwn(child, "0")).toBe(false);
+    expect(child.length).toBe(3);
+    expect(child[0]).toBe("a");
+  });
+
+  test("an object that inherits from a String object takes an index past the string as its own", () => {
+    const child = Object.create(new String("abc"));
+    child[3] = "d";
+    expect(Object.hasOwn(child, "3")).toBe(true);
+    expect(child[3]).toBe("d");
+    expect(child.length).toBe(3);
+  });
 });

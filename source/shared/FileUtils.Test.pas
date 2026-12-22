@@ -9,7 +9,8 @@ uses
   SysUtils,
 
   FileUtils,
-  TestingPascalLibrary;
+  TestingPascalLibrary,
+  TextEncoding;
 
 type
   TFileUtilsTests = class(TTestSuite)
@@ -71,6 +72,7 @@ type
     procedure TestListHostDirectoryMarksANameThatIsNotUTF8;
     procedure TestHostPathFromCodePageText;
     procedure TestHostCallsLookUpAPathByItsUTF8Bytes;
+    procedure TestEmbeddedNulPathIsRefusedByHostFileCalls;
   public
     procedure SetupTests; override;
     procedure BeforeEach; override;
@@ -200,6 +202,8 @@ begin
     'missing and unavailable', TestHostRealPathIsUnknown);
   Test('ResolveHostRealPath tells a missing path from a present one',
     TestResolveHostRealPathTellsMissingFromPresent);
+  Test('Host file calls refuse a path with an embedded NUL instead of truncating it',
+    TestEmbeddedNulPathIsRefusedByHostFileCalls);
   {$IFDEF UNIX}
   Test('ResolveHostRealPath reports a link loop, and a path below one, as ' +
     'unresolved rather than missing',
@@ -1706,6 +1710,91 @@ end;
 begin
 end;
 {$IFEND}
+
+procedure TFileUtilsTests.TestEmbeddedNulPathIsRefusedByHostFileCalls;
+var
+  Bytes: TBytes;
+  DirPath, ErrorMessage, FilePath, NulDirPath, NulEndPath, NulFilePath: string;
+  RealPath, ReplaceTarget: string;
+  Entries: THostDirectoryEntries;
+  ErrorOffset: Integer;
+  Raised: Boolean;
+begin
+  CreateTempFile('present.txt');
+  CreateTempDir('subdir');
+  FilePath := FTempDir + PathDelim + 'present.txt';
+  DirPath := FTempDir + PathDelim + 'subdir';
+  NulFilePath := FilePath + #0 + 'zzz';
+  NulEndPath := FilePath + #0;
+  NulDirPath := DirPath + #0 + 'zzz';
+
+  Expect<Boolean>(TryEncodeUTF8NullTerminated('abc' + #0 + 'def', Bytes,
+    ErrorOffset)).ToBe(False);
+  Expect<Integer>(ErrorOffset).ToBe(3);
+  Expect<Boolean>(HostPathHasNul(NulFilePath)).ToBe(True);
+  Expect<Boolean>(HostPathHasNul(NulEndPath)).ToBe(True);
+  Expect<Boolean>(HostPathHasNul(FilePath)).ToBe(False);
+
+  Expect<Boolean>(HostFileExists(FilePath)).ToBe(True);
+  Expect<Boolean>(HostFileExists(NulFilePath)).ToBe(False);
+  Expect<Boolean>(HostFileExists(NulEndPath)).ToBe(False);
+  Expect<Boolean>(HostDirectoryExists(DirPath)).ToBe(True);
+  Expect<Boolean>(HostDirectoryExists(NulDirPath)).ToBe(False);
+  Expect<Boolean>(UTF8HostFileExists(NulFilePath)).ToBe(False);
+  Expect<Boolean>(UTF8HostDirectoryExists(NulDirPath)).ToBe(False);
+  Expect<Boolean>(HostPathIsRegularFile(NulFilePath)).ToBe(False);
+  Expect<Boolean>(HostPathNamesRegularFile(NulFilePath)).ToBe(False);
+  Expect<Boolean>(HostPathIsSymlink(NulFilePath)).ToBe(False);
+  Expect<Boolean>(ListHostDirectory(NulDirPath, Entries)).ToBe(False);
+
+  { The file before the NUL exists, so the path is not missing: a host call
+    would reach that file. }
+  Expect<Integer>(Ord(ResolveHostRealPath(NulFilePath, RealPath))).ToBe(
+    Ord(hrpUnresolved));
+  Expect<string>(RealPath).ToBe('');
+  Expect<string>(CanonicalHostPath(NulFilePath)).ToBe('');
+  Expect<string>(CanonicalHostPath(NulEndPath)).ToBe('');
+
+  Expect<Integer>(Ord(ReadRegularHostFileBytes(NulFilePath, Bytes,
+    ErrorMessage))).ToBe(Ord(rhfFailed));
+  Expect<string>(ErrorMessage).ToBe(HOST_PATH_MALFORMED_REASON);
+
+  Raised := False;
+  try
+    ReadFileBytes(NulFilePath);
+  except
+    on E: EFOpenError do
+    begin
+      Raised := True;
+      Expect<string>(E.Message).ToBe('Unable to open file "' + NulFilePath +
+        '": ' + HOST_PATH_MALFORMED_REASON);
+    end;
+  end;
+  Expect<Boolean>(Raised).ToBe(True);
+
+  ReplaceTarget := FTempDir + PathDelim + 'truncated.txt';
+  Raised := False;
+  try
+    WriteUTF8FileText(ReplaceTarget + #0 + 'zzz', 'should-not-write');
+  except
+    on E: EFCreateError do
+    begin
+      Raised := True;
+      Expect<string>(E.Message).ToBe('Unable to create file "' +
+        ReplaceTarget + #0 + 'zzz": ' + HOST_PATH_MALFORMED_REASON);
+    end;
+  end;
+  Expect<Boolean>(Raised).ToBe(True);
+  Expect<Boolean>(HostFileExists(ReplaceTarget)).ToBe(False);
+
+  SetLength(Bytes, 2);
+  Bytes[0] := Ord('o');
+  Bytes[1] := Ord('k');
+  Expect<Boolean>(ReplaceHostFile(ReplaceTarget + #0 + 'zzz',
+    ReplaceTarget + '.tmp', Bytes, ErrorMessage)).ToBe(False);
+  Expect<string>(ErrorMessage).ToBe(HOST_PATH_MALFORMED_REASON);
+  Expect<Boolean>(HostFileExists(ReplaceTarget)).ToBe(False);
+end;
 
 begin
   TestRunnerProgram.AddSuite(TFileUtilsTests.Create('FileUtils'));

@@ -37,11 +37,13 @@ describe("atob", () => {
     expect(typeof atob).toBe("function");
   });
 
-  test("is a writable, configurable property of the global object, a function named atob with length 1 and native source", () => {
+  test("is a writable, enumerable, configurable property of the global object, a function named atob with length 1 and native source", () => {
     const descriptor = Object.getOwnPropertyDescriptor(globalThis, "atob");
     expect(descriptor.value).toBe(atob);
     expect(descriptor.writable).toBe(true);
+    expect(descriptor.enumerable).toBe(true);
     expect(descriptor.configurable).toBe(true);
+    expect(Object.keys(globalThis).includes("atob")).toBe(true);
     expect(atob.name).toBe("atob");
     expect(atob.length).toBe(1);
     expect(Function.prototype.toString.call(atob)).toBe("function atob() { [native code] }");

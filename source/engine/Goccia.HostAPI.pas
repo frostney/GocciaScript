@@ -341,9 +341,10 @@ var
 function InfoJson: UnicodeString;
 
   { Goccia.build.gcStress: true while the engine collects at every allocation (--gc-stress) or verifies the heap after
-    each collection (--gc-verify), so a test shrinks what grows with the live heap times the number of
-    collections (ADR 0155, ADR 0241). Not BoolToStr(B, True): the RTL fills its shared TrueBoolStrs and FalseBoolStrs
-    on first use, unguarded, so engines set up at once on two threads read an empty string or a half-grown array there }
+    each collection (--gc-verify, GOCCIA_GC_VERIFY), so a test shrinks what grows with the live heap times the
+    number of collections (ADR 0155, ADR 0241). Not BoolToStr(B, True): the RTL fills its shared TrueBoolStrs and
+    FalseBoolStrs on first use, unguarded, so engines set up at once on two threads read an empty string or a
+    half-grown array there }
   function GCStressText: UnicodeString;
   begin
     if GCStress or GCVerify then Result := 'true' else Result := 'false';
@@ -641,11 +642,12 @@ end;
   not an exotic or platform object it cannot serialize. An arguments object is none in either of its kinds: it has
   a [[ParameterMap]] slot whether or not it maps parameters, and after a write has turned it into okArgumentsOrd
   too (ECMA-262 CreateUnmappedArgumentsObject and CreateMappedArgumentsObject). An instance of a prelude's
-  class is an ordinary object here, its internal slots private elements: it is told apart by those elements, which
-  only the class's own code can add (HasBuiltinSlot), not by its prototype, which a script can change and any
-  ordinary object can share (HTML StructuredSerializeInternal throws for a value with an internal slot other than
-  [[Prototype]], [[Extensible]] or [[PrivateElements]], or a platform object, and copies any other ordinary object's
-  own properties) }
+  class or a native okPlain built-in/host object (ShadowRealm, FFI objects, module sources) is an ordinary object
+  here, its internal slots private elements or internal keys marked kfBuiltinSlot: it is told apart by those slots,
+  which only the engine or the class's own code can add (HasBuiltinSlot), not by its prototype, which a script can
+  change and any ordinary object can share (HTML StructuredSerializeInternal throws for a value with an internal slot
+  other than [[Prototype]], [[Extensible]] or [[PrivateElements]], or a platform object, and copies any other
+  ordinary object's own properties) }
 function Host_PlainCloneable(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
   Res := MkBool((Argc >= 1) and IsObject(Args[1]) and (ObjOf(Args[1])^.OKind in [okPlain, okArray]) and
@@ -2967,7 +2969,7 @@ end;
 
 procedure WarnVirtualShadow(const Key, Path: UnicodeString);
 begin
-  if not IsAbsoluteFilePath(Path) or not FileExists(UTF8Encode(Path)) then Exit;
+  if not IsAbsoluteFilePath(Path) or not HostFileExists(UTF8Encode(Path)) then Exit;
   if ShadowWarned = nil then ShadowWarned := TStringList.Create;
   if ShadowWarned.IndexOf(UTF8Encode(Key)) >= 0 then Exit;
   ShadowWarned.Add(UTF8Encode(Key));
@@ -3026,6 +3028,15 @@ begin
   { the import() being resolved: its specifier computed or not (the first resolution takes it) }
   Literal := not ImportComputed;
   ImportComputed := False;
+  { a specifier with an embedded NUL names no module, a registered one included: the registry's key for a path judges
+    its directories by the text before the NUL, so it would match another module's (ADR 0296) }
+  if Pos(#0, Spec) > 0 then
+  begin
+    Resolved := UTF8DecodeKeepingNoncharacters(Format(MODULE_NOT_FOUND_MESSAGE_FORMAT, [UTF8Encode(Spec)]));
+    if IsAbsoluteFilePath(Spec) then
+      Resolved := StringReplace(Resolved, Spec, ShownSpecifier(Spec), [rfReplaceAll]);
+    Exit(-1);
+  end;
   { the import throws what the registry lookup threw, a memory refusal among them, rather than reading as no
     module of that name }
   case LookupHostModuleKey(Spec, Resolved) of
@@ -3412,17 +3423,41 @@ begin
   Result := True;
 end;
 
-{ astParse(source, jsx, module, tokens, expressions, fileName): goccia:ast's parse as JSON text (Goccia.AST.Report);
-  a source that does not parse throws its SyntaxError }
+{ astParse(source, jsx, module, tokens, expressions, fileName[, compat]): goccia:ast's parse as JSON text
+  (Goccia.AST.Report). When compat is omitted or undefined, the host's language modes apply; when an array of mode
+  names is passed, it sets the exact compatibility modes for that parse alone. A source that does not parse throws its
+  SyntaxError; an unknown mode name throws RangeError. }
 function Host_ASTParse(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var Json: string;
+var Json: string; Opts: TGocciaSourcePipelineOptions; CompatArr: PObj; Elem: TValue; Mode: UnicodeString;
+  CompatFlag: TGocciaCompatibility; I, Count: Integer;
   function Flag(I: Integer): Boolean;
   begin
     Result := (Argc >= I) and (Args[I] = VTrue);
   end;
 begin
+  if (Argc >= 7) and (Args[7] <> VUndefined) then
+  begin
+    { defensive guard: host.js validates compat and copies it into a dense array of strings }
+    if not IsObject(Args[7]) or (ObjOf(Args[7])^.OKind <> okArray) then
+      Exit(ThrowTypeError('parse compat option must be an array of mode names'));
+    Opts := TGocciaSourcePipeline.DefaultOptions;
+    CompatArr := ObjOf(Args[7]);
+    Count := ArrayLen(CompatArr);
+    for I := 0 to Count - 1 do
+    begin
+      Elem := CompatArr^.Elements^.Data[I];
+      if not IsString(Elem) then
+        Exit(ThrowTypeError('parse compat mode names must be strings'));
+      Mode := StrToUnicode(StrOf(Elem));
+      if not TryParseCompatibilityModeName(Mode, CompatFlag) then
+        Exit(ThrowError('RangeError', 'Unknown compat mode: "' + Mode + '"'));
+      Include(Opts.Compatibility, CompatFlag);
+    end;
+  end
+  else
+    Opts := ActivePipelineOptions(False);
   try
-    Json := ASTReportJSON(ArgStr(Args, Argc, 1), ActivePipelineOptions(False), Flag(2), Flag(3), Flag(4), Flag(5),
+    Json := ASTReportJSON(ArgStr(Args, Argc, 1), Opts, Flag(2), Flag(3), Flag(4), Flag(5),
       ArgStr(Args, Argc, 6));
   except
     on E: EGocciaASTSyntaxError do Exit(ThrowError('SyntaxError', UTF8DecodeKeepingNoncharacters(E.Message)));
@@ -3838,7 +3873,7 @@ begin
   DefineNative(RootAt(TempTop - 1), 'asyncSet', Host_AsyncSet, 1);
   DefineNative(RootAt(TempTop - 1), 'vitestSource', Host_VitestSource, 1);
   DefineNative(RootAt(TempTop - 1), 'testingModule', Host_TestingModule, 0);
-  DefineNative(RootAt(TempTop - 1), 'astParse', Host_ASTParse, 6);
+  DefineNative(RootAt(TempTop - 1), 'astParse', Host_ASTParse, 7);
   DefineNative(RootAt(TempTop - 1), 'dataParse', Host_DataParse, 2);
   DefineNative(RootAt(TempTop - 1), 'fileURL', Host_FileURL, 1);
   DefineNative(RootAt(TempTop - 1), 'inspectDepth', Host_InspectDepth, 0);
@@ -4101,8 +4136,8 @@ var Msg: string; Passed: Boolean;
 begin
   if SnapshotState = nil then Exit(ThrowError('Error', 'toMatchSnapshot is only available when a snapshot host is installed'));
   try
-    Passed := SnapshotState.MatchExternal(U8(ArgStr(Args, Argc, 1)), U8(ArgStr(Args, Argc, 2)),
-      U8(ArgStr(Args, Argc, 3)), (Argc >= 4) and ToBool(Args[4]), Msg);
+    Passed := SnapshotState.MatchExternal(ArgStr(Args, Argc, 1), ArgStr(Args, Argc, 2),
+      ArgStr(Args, Argc, 3), (Argc >= 4) and ToBool(Args[4]), Msg);
   except
     on E: Exception do
     begin
@@ -4127,8 +4162,8 @@ begin
   ArgIndex := 0;
   if (Argc >= 7) and IsNumber(Args[7]) then ArgIndex := Trunc(NumOf(Args[7]));
   try
-    Passed := SnapshotState.MatchInline(U8(ArgStr(Args, Argc, 1)), U8(ArgStr(Args, Argc, 2)),
-      U8(ArgStr(Args, Argc, 3)), U8(ArgStr(Args, Argc, 4)), (Argc >= 5) and ToBool(Args[5]),
+    Passed := SnapshotState.MatchInline(ArgStr(Args, Argc, 1), ArgStr(Args, Argc, 2),
+      ArgStr(Args, Argc, 3), ArgStr(Args, Argc, 4), (Argc >= 5) and ToBool(Args[5]),
       (Argc >= 6) and ToBool(Args[6]), U8(Src), Line, Col, ArgIndex, Msg);
   except
     on E: Exception do
@@ -4143,7 +4178,7 @@ end;
 { snapshot.preserve(testName): a skipped or todo test keeps its snapshots }
 function Snap_Preserve(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
-  if SnapshotState <> nil then SnapshotState.PreserveTestSnapshots(U8(ArgStr(Args, Argc, 1)));
+  if SnapshotState <> nil then SnapshotState.PreserveTestSnapshots(ArgStr(Args, Argc, 1));
   Res := VUndefined;
   Result := True;
 end;

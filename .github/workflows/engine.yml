@@ -106,6 +106,17 @@ jobs:
             fi
           done
 
+      # Both run whatever the suite's steps above found, so a pull request sees every result at once.
+      - name: The GC-stress and round-trip sweeps report what they could not check
+        if: ${{ !cancelled() }}
+        run: python3 scripts/engine/testfile-sweep-test.py build/GocciaTestRunner
+
+      - name: Bytecode files round-trip every test file
+        # Each file through GocciaTestRunner under its goccia.json, plainly and with GOCCIA_ARTIFACT_ROUNDTRIP=1; a
+        # file whose plain run does not pass fails the step, since two runs that fail alike would agree.
+        if: ${{ !cancelled() }}
+        run: python3 scripts/engine/artifact-roundtrip-tests.py build/GocciaTestRunner 4 tests
+
       - name: Upload results
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -256,9 +267,12 @@ jobs:
       - name: Engine binary command-line options
         run: bash scripts/engine/cli-options-test.sh build/engine/goccia
 
+      - name: Engine gate test262 runner grades real outcomes and rejects drift
+        run: python3 scripts/engine/run262-test.py build/engine/goccia
+
       - name: Goccia.build.gcStress follows --gc-stress and --gc-verify
-        # The tests that build large heaps read the flag to shrink under the GC-stress sweep (ADR 0241); were it false
-        # there, they would run past the sweep's timeout and go unchecked.
+        # The tests that build large heaps read the flag to shrink under heap verification (ADR 0241). The GC-stress sweep
+        # turns that on with GOCCIA_GC_VERIFY, which scripts/test-cli-apps.ts checks in GocciaTestRunner.
         run: |
           printf '%s\n' 'test("flag", () => { console.log("gcStress=" + Goccia.build.gcStress); });' > "$RUNNER_TEMP/gcstress-flag.js"
           for flags in "" --gc-stress --gc-verify; do
@@ -529,6 +543,12 @@ jobs:
             -obuild/closure-capture-test scripts/engine/closure-capture-test.pas
           timeout 20 build/closure-capture-test
 
+      - name: A host's list of rejected promises skips what is no rejected promise
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+            -obuild/unhandled-rejection-list-test scripts/engine/unhandled-rejection-list-test.pas
+          timeout 20 build/unhandled-rejection-list-test
+
       - name: A module's cell table never travels in a heap snapshot
         run: |
           fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
@@ -711,9 +731,6 @@ jobs:
 
       - name: A symlinked bytecode Script resolves import() from the real directory across runs
         run: bash scripts/engine/script-artifact-imports-test.sh
-
-      - name: Bytecode files round-trip every test file
-        run: python3 scripts/engine/artifact-roundtrip-tests.py build/engine/goccia 4 tests
 
       - name: Tampered bytecode files fail in every tier
         run: python3 scripts/engine/artifact-tamper-tests.py build/GocciaBundler build/GocciaRunner

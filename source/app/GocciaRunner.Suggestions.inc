@@ -4,7 +4,7 @@
   scripts/check-runtime-suggestions.ts checks that the engine throws every template (CI's test-structure job); the
   compiler checks the array's bound against its rows. }
 const
-  RUNTIME_SUGGESTIONS: array[0..170, 0..1] of string = (
+  RUNTIME_SUGGESTIONS: array[0..171, 0..1] of string = (
     (SErrorMapConstructorNotIterable, SSuggestNotIterable),
     (SErrorStructuredCloneNotCloneable, SSuggestStructuredClone),
     (SErrorFunctionExpectsFunctionArg, SSuggestTestUsage),
@@ -44,6 +44,7 @@ const
     (SErrorCannotUseDetachedDataView, SSuggestArrayBufferDetached),
     (SErrorDecoratorMustBeFunction, SSuggestDecoratorFunction),
     (SErrorEnumMemberType, SSuggestEnumValueType),
+    (SErrorEnumMemberAutoNotNumber, SSuggestEnumExplicitValues),
     (SErrorExpectedArrayOfVersions, SSuggestSemverUsage),
     (SErrorFFIAggregateDefinitionObject, SSuggestFFIUsage),
     (SErrorFFIAggregateDefinitionEmpty, SSuggestFFIUsage),

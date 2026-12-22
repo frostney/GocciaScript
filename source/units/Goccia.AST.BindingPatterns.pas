@@ -298,6 +298,43 @@ function PatternContainsExpressionClass(
   const AExpressionClass: TClass): Boolean; forward;
 
 function ExpressionContainsClass(const AExpr: TGocciaExpression;
+  const AExpressionClass: TClass): Boolean; forward;
+
+{ What a class evaluates in the code around it: its decorators, its heritage
+  and its members' decorators and computed keys, and none of its bodies
+  (ES2026 §8.5.1 Contains, §8.5.2 ComputedPropertyContains). The element array
+  holds every member that has a decorator or a computed key. }
+function ClassContainsExpressionClass(
+  const ADefinition: TGocciaClassDefinition;
+  const AExpressionClass: TClass): Boolean;
+
+  function DecoratorsContain(const ADecorators: TGocciaDecoratorList): Boolean;
+  var
+    J: Integer;
+  begin
+    for J := 0 to High(ADecorators) do
+      if ExpressionContainsClass(ADecorators[J], AExpressionClass) then
+        Exit(True);
+    Result := False;
+  end;
+
+var
+  I: Integer;
+begin
+  if DecoratorsContain(ADefinition.Decorators) or
+     ExpressionContainsClass(ADefinition.SuperClassExpression,
+       AExpressionClass) then
+    Exit(True);
+  for I := 0 to High(ADefinition.FElements) do
+    if DecoratorsContain(ADefinition.FElements[I].Decorators) or
+       (ADefinition.FElements[I].IsComputed and ExpressionContainsClass(
+         ADefinition.FElements[I].ComputedKeyExpression,
+         AExpressionClass)) then
+      Exit(True);
+  Result := False;
+end;
+
+function ExpressionContainsClass(const AExpr: TGocciaExpression;
   const AExpressionClass: TClass): Boolean;
 var
   ArrayExpr: TGocciaArrayExpression;
@@ -509,6 +546,9 @@ begin
     Exit(ParameterListContainsExpressionClass(
       TGocciaObjectMethodDefinition(AExpr).FunctionExpression.Parameters,
       AExpressionClass))
+  else if AExpr is TGocciaClassExpression then
+    Exit(ClassContainsExpressionClass(
+      TGocciaClassExpression(AExpr).ClassDefinition, AExpressionClass))
   else if AExpr is TGocciaIsExpression then
     Exit(ExpressionContainsClass(TGocciaIsExpression(AExpr).Subject,
       AExpressionClass))

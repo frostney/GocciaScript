@@ -213,6 +213,54 @@ describe("ast.parse type-level declarations", () => {
     ]);
   });
 
+  test("a default-exported interface is an exported interface over its whole text", () => {
+    const declaration = "export default interface I { x: number }";
+    const defaultClass = "export default class C {}";
+
+    expect(topLevel(`${declaration}\n${defaultClass}\n`)).toEqual([
+      { kind: "ExportInterfaceDeclaration", typeOnly: true, text: declaration },
+      { kind: "ExportDefaultDeclaration", typeOnly: undefined, text: defaultClass },
+    ]);
+  });
+
+  test("a default-exported interface with a comment between every two tokens covers the comments", () => {
+    const declaration = "export /* a */ default /* b */ interface /* c */ J /* d */ {}";
+
+    expect(topLevel(`${declaration}\n`)).toEqual([
+      { kind: "ExportInterfaceDeclaration", typeOnly: true, text: declaration },
+    ]);
+  });
+
+  test("a default-exported interface with an empty type parameter list is an exported interface", () => {
+    const declaration = "export default interface K<> {}";
+
+    expect(topLevel(`${declaration}\n`)).toEqual([
+      { kind: "ExportInterfaceDeclaration", typeOnly: true, text: declaration },
+    ]);
+  });
+
+  test("a default-exported interface spanning lines keeps the whole declaration", () => {
+    const source = [
+      "export default interface",
+      "Shape",
+      "<T>",
+      "{",
+      "  area(): T;",
+      "}",
+      "const after = 1;",
+      "",
+    ].join("\n");
+
+    expect(topLevel(source)).toEqual([
+      {
+        kind: "ExportInterfaceDeclaration",
+        typeOnly: true,
+        text: "export default interface\nShape\n<T>\n{\n  area(): T;\n}",
+      },
+      { kind: "VariableDeclaration", typeOnly: undefined, text: "const after = 1;" },
+    ]);
+  });
+
   test("type declarations inside a block, a function body and a switch case keep their kinds", () => {
     const source = [
       "{ type V = 1; interface K {} }",
@@ -261,7 +309,8 @@ describe("ast.parse type-level declarations", () => {
 
   // An interface that never reaches its body used to be a declaration over the
   // statements after it, up to the next block, which was taken for the body.
-  const withoutBody = (head) => () => parse(head + "\nconst value = 1;\n{ run(); }\n", { fileName: "types.ts" });
+  const withoutBody = (head, options) => () =>
+    parse(head + "\nconst value = 1;\n{ run(); }\n", { fileName: "types.ts", ...options });
 
   test("an interface with no body after its name is a SyntaxError", () => {
     expect(withoutBody("interface Shape")).toThrow(SyntaxError);
@@ -272,6 +321,97 @@ describe("ast.parse type-level declarations", () => {
     expect(withoutBody("interface Shape extends Base")).toThrow(SyntaxError);
     expect(withoutBody("interface Shape extends Base")).toThrow('Expected "," or "{" after extended interface (2:1)');
   });
+
+  test("a default-exported interface with no body is the same SyntaxError", () => {
+    expect(withoutBody("export default interface Shape")).toThrow(SyntaxError);
+    expect(withoutBody("export default interface Shape")).toThrow('Expected "{" before interface body (2:1)');
+  });
+
+  test("an ambient class, enum, namespace or module whose body starts on a later line covers its text up to the end of its body", () => {
+    const lines = [
+      "declare class Box<T>",
+      "  extends Base<T[]>",
+      "  implements Named, shapes.Sized<T>",
+      "{ value: T; }",
+      "declare const enum Size",
+      "{ Small }",
+      "declare namespace Shapes.Solids",
+      "{ const sides: number; }",
+      'declare module "virtual:assets"',
+      "{ const url: string; }",
+      "const value = 1;",
+    ];
+    const source = lines.join("\n") + "\n";
+    const expected = [
+      { kind: "AmbientDeclaration", typeOnly: true, text: lines.slice(0, 4).join("\n") },
+      { kind: "AmbientDeclaration", typeOnly: true, text: lines.slice(4, 6).join("\n") },
+      { kind: "AmbientDeclaration", typeOnly: true, text: lines.slice(6, 8).join("\n") },
+      { kind: "AmbientDeclaration", typeOnly: true, text: lines.slice(8, 10).join("\n") },
+      { kind: "VariableDeclaration", typeOnly: undefined, text: lines[10] },
+    ];
+
+    expect(topLevel(source)).toEqual(expected);
+    expect(
+      parse(source, { fileName: "types.ts", expressions: true }).root.children.map((node) => describeNode(source, node)),
+    ).toEqual(expected);
+  });
+
+  // An ambient class, enum, namespace or module that never reaches its body
+  // used to be a declaration over the statements after it, up to the next
+  // block, which was taken for the body. Each is a SyntaxError for both views.
+
+  const ambientWithoutBodyCases = [
+    ["an ambient class", "declare class Shape", 'Expected "{" before class body (2:1)'],
+    [
+      "an ambient class after its implements list",
+      "declare class Shape implements Named",
+      'Expected "," or "{" after implemented interface (2:1)',
+    ],
+    ["an ambient const enum", "declare const enum Size", 'Expected "{" after enum name (2:1)'],
+    ["an ambient namespace with a dotted name", "declare namespace Shapes.Solids", 'Expected "{" after namespace name (2:1)'],
+    ["an ambient module named by an identifier", "declare module Shapes", 'Expected "{" after module name (2:1)'],
+    ["an ambient module named by a string", 'declare module "shapes"', 'Expected "{" or ";" after module name (2:1)'],
+  ];
+  const ambientWithoutBodyViews = [
+    ["statements", {}],
+    ["expressions", { expressions: true }],
+  ];
+
+  for (const [form, head, message] of ambientWithoutBodyCases) {
+    for (const [view, options] of ambientWithoutBodyViews) {
+      test(`${form} with no body before the next line is a SyntaxError (${view} view)`, () => {
+        expect(withoutBody(head, options)).toThrow(SyntaxError);
+        expect(withoutBody(head, options)).toThrow(message);
+      });
+    }
+  }
+
+  // A declaration's head that names nothing or does not end where it should
+  // is a SyntaxError for both views: `debugger` or an escaped reserved word as
+  // an interface's, a type alias's, a namespace's or a module's name (#3121,
+  // #3114), a string after `namespace`, and a member after the type arguments
+  // of an ambient class's `extends` expression (#3115), and a `/` after a
+  // class's type parameters (#3113).
+  const headCases = [
+    ["an interface named if with an escape", "interface \\u0069f {}", "Keyword must not contain escaped characters (1:11)"],
+    ["a type alias named debugger", "type debugger = number;", 'Unexpected reserved word "debugger" (1:6)'],
+    ["a namespace named debugger", "declare namespace debugger {}", 'Unexpected reserved word "debugger" (1:19)'],
+    ["a namespace named by a string", 'declare namespace "m" {}', "Expected namespace name (1:19)"],
+    ["an ambient class with a member after its extends type arguments", "declare class C extends A<B>.C {}", 'Expected "{" before class body (1:29)'],
+    ["an ambient class with an optional call with type arguments after its extends type arguments", "declare class C extends A<B>?.<C>() {}", 'Expected "{" before class body (1:29)'],
+    ["an ambient class with a second type argument list after its extends type arguments", "declare class C extends A<B><D> {}", 'Expected "{" before class body (1:29)'],
+    ["a class with a slash after its type parameters", "class C<T> / 2 {}", 'Expected "{" before class body (1:12)'],
+  ];
+
+  for (const [form, source, message] of headCases) {
+    for (const [view, options] of ambientWithoutBodyViews) {
+      test(`${form} is a SyntaxError (${view} view)`, () => {
+        const read = () => parse(source + "\nconst value = 1;\n", { fileName: "types.ts", ...options });
+        expect(read).toThrow(SyntaxError);
+        expect(read).toThrow(message);
+      });
+    }
+  }
 
   test("a type-level node has no children and withholds its names", () => {
     const [alias] = parse("type Point = { x: number, y: number };\n").root.children;
@@ -294,6 +434,7 @@ describe("ast.parse type-level declarations", () => {
       "export type { A };",
       "export type T = A;",
       "export interface I {}",
+      "export default interface D {}",
       "type U = A;",
       "interface J {}",
       "",

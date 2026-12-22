@@ -21,7 +21,7 @@ The collection's directory is `../docs`, and the repository's `README.md`, the d
 
 Fonts (Instrument Serif, IBM Plex Sans, and JetBrains Mono) are self-hosted: the font files live in `src/fonts` and are loaded through `next/font/local` in `src/lib/fonts.ts`, so builds make no requests to Google Fonts. The OG image generator (`src/app/opengraph-image.tsx`) reads the matching display and body fonts from `src/fonts/og`. See `src/fonts/README.md`.
 
-An external image in the Markdown, such as the README's badges, is sized at build time so that the page can give its `<img>` a `width` and `height`: the build requests it from its host. An image in the repository is bundled by the build and needs no request. `src/lib/docs-image-options.ts` gives each such request 10 seconds. An image whose host refuses, fails, answers with an error or does not answer in time is rendered without a size, and the build log names it in a one-line warning (`[Remark Image] Failed obtain image size for <url>`), so an image host that is slow, failing or unreachable does not fail or stall the build (#2807). Two cases differ, both the plugin's own: it skips a failed URL that ends in `.svg` without a warning, and when a host answers with an image whose size cannot be read from it, the warning cannot name the image (`[Remark Image] An image could not be sized, and the error does not name it`). `src/__tests__/docs-images.test.ts` runs that step with the build's options against a refused host, a host that answers with an error page, an image without a readable size, and a silent host. The limit is on the request, not on reading the bytes that arrive: an answer crafted to stall the image reader still holds the build (#2905).
+An external image in the Markdown, such as the README's badges, is sized at build time so that the page can give its `<img>` a `width` and `height`: the build requests it from its host. An image in the repository is bundled by the build and needs no request. External images are sized by `remarkExternalImages` in `src/lib/docs-image-options.ts`, not by Fumadocs' image plugin (`external: false`), whose bundled reader never returns on some crafted answers (#2905). Unlike the requests of `scripts/fetch-binaries.ts` below, an image is requested once and not asked again. The step gives each such request 10 seconds, its body included, reads at most 512 KiB of the answer (4 KiB of an error page), and reads the size of an SVG, PNG, JPEG, GIF or WebP image with `src/lib/image-size.ts`, in time that grows in step with the bytes read. An image of another type (such as AVIF, BMP, ICO or TIFF), one whose size is not in its first 512 KiB (such as a JPEG with large metadata before its frame header), or one whose host refuses, fails, answers with an error, does not answer in time or sends bytes whose size cannot be read, is rendered without a size, and the build log names it in a one-line warning (`[Remark Image] Failed obtain image size for <url>`), so an image host cannot fail or stall the build (#2807). `src/__tests__/docs-images.test.ts` runs the build's image plugins against such answers and against crafted answers that held the build before.
 
 ## Playground engines
 
@@ -73,6 +73,32 @@ advertises `--deny-read` (or, before 0.14.0, `--no-host-filesystem`) on both
 binaries — a playground offering only `nightly` is a broken playground, not a
 degraded one. Individual tag failures stay warnings. Override with `ALLOW_NIGHTLY_ONLY_PLAYGROUND=1` only
 when shipping without a stable engine is intended.
+
+Every request `scripts/fetch-binaries.ts` makes (the release lookups, the live
+site's version list on fallback, and every archive download) retries server
+errors (`500`, `502`, `503`, `504`), `429`, timeouts, and network errors up to
+4 attempts with growing pauses (`1s`, `2s`, `4s`, or a longer `Retry-After`),
+and starts no attempt or pause once 60 seconds have passed since the request
+began (#2972). An attempt waits at most 30 seconds for an answer and then for
+each next part of its body, so a slow download that keeps arriving is not cut.
+Client errors are not retried by this rule. A token GitHub refuses (`401`,
+`403`, or `429`) is not sent again: the request is made again at once without
+it. A request without a token that GitHub refuses, also after retrying a `429`,
+falls back to the live site's list (for the nightly's lookup, to its download
+address), and missing assets keep their existing behavior. The exception is a
+`404` for the nightly: the nightly workflow deletes its release and creates it
+again, so the nightly's release lookup and archives are asked again every 5
+seconds for up to 60 seconds (#3134). Each request of that wait follows the
+rule above, so a nightly request that keeps failing gives up after at most
+about two and a half minutes, or twice that when GitHub refuses the token
+partway through. A nightly archive whose digest no longer matches the record
+read earlier sends the nightly through again when a fresh record's digests
+differ, at most twice. A released version's `404` is asked once. So is the
+nightly's WebAssembly archive when its record carries no digest (a build that
+fell back to the release download addresses): nothing would tie an archive
+that came back to the native binaries fetched before it, so its modules are
+skipped. The native binaries of a second pass replace the first pass's only
+once both are copied.
 
 The flags come from running each version's two binaries with `--help` and with
 no arguments, on every build, cached or not. A binary that does neither cleanly

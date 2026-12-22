@@ -3,8 +3,8 @@ description: A return-type annotation does not decide the type of a call's resul
 features: [types-as-comments]
 ---*/
 
-// Annotations have no runtime effect (TC39 types-as-comments), and return
-// types are not enforced even under --strict-types (#1276). ES2026 §13.15.3
+// Annotations have no runtime effect (TC39 types-as-comments) without
+// --strict-types, which these tests run without. ES2026 §13.15.3
 // ApplyStringOrNumericBinaryOperator then decides each result from the
 // values the calls actually return.
 
@@ -125,5 +125,22 @@ describe("call to an arrow annotated with another primitive type", () => {
   test(": number with a string result keeps the exponent conversion", () => {
     const three = (): number => "3";
     expect(three() ** 1).toBe(3);
+  });
+});
+
+describe("other functions annotated with a type they do not return", () => {
+  test("methods and getters", () => {
+    const o = {
+      method(): number { return "s"; },
+      get read(): object { return 1; },
+    };
+    class C {
+      static fixed(): string { return 1; }
+      get read(): boolean {}
+    }
+    expect(o.method() + 1).toBe("s1");
+    expect(o.read + 1).toBe(2);
+    expect(C.fixed() + 1).toBe(2);
+    expect(new C().read).toBe(undefined);
   });
 });

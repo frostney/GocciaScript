@@ -1465,7 +1465,7 @@ end;
 
 function TGocciaEngine.CompileArtifact(const FileName: string; const Source: UnicodeString; out Bytes: TBytes;
   var R: TGocciaRunResult): Boolean;
-var Kind: Integer; T: PFuncTemplate; IsModule, Unr: Boolean; Err, ErrName, ModuleSource: UnicodeString; A: TGocciaArtifact;
+var Kind: Integer; T: PFuncTemplate; IsModule, Unr: Boolean; Err, ErrName: UnicodeString; A: TGocciaArtifact;
 begin
   Result := False;
   Bytes := nil;
@@ -1482,10 +1482,10 @@ begin
   SetEagerCompile(True);
   SetArtifactCompile(True);
   try
-    { a Script keeps its completion value, so a runner can report it whatever its options }
-    if not HostCompileEntry(Source, UnicodeString(FileName), Kind, T, IsModule, Err, True) and not IsModule then
+    { a Script or Module keeps its completion value, so a runner can report it whatever its options }
+    if not HostCompileEntryArtifact(Source, UnicodeString(FileName), Kind, T, A.Info, IsModule, Err, ErrName) then
     begin
-      R.ErrorName := ParseErrorName;
+      R.ErrorName := ErrName;
       R.ErrorLine := ParseErrorLine;
       R.ErrorColumn := ParseErrorColumn;
       R.ErrorSuggestion := ParseErrorSuggestion;
@@ -1495,29 +1495,7 @@ begin
       R.ErrorFile := UnicodeString(FileName);
       Exit;
     end;
-    if IsModule then
-    begin
-      ModuleReturnLast := True;
-      try
-        ModuleSource := Source;
-        if (ModuleSource <> '') and (ModuleSource[1] = #$FEFF) then Delete(ModuleSource, 1, 1);
-        if not ParseAndCompileModule(ModuleSource, UnicodeString(FileName), 0, T, A.Info, Err, ErrName) then
-        begin
-          R.ErrorName := ErrName;
-          R.ErrorLine := ParseErrorLine;
-          R.ErrorColumn := ParseErrorColumn;
-          R.ErrorSuggestion := ParseErrorSuggestion;
-          R.ErrorText := Err;
-          R.ErrorMessage := Err;
-          R.ErrorIsError := True;
-          R.ErrorFile := UnicodeString(FileName);
-          Exit;
-        end;
-      finally
-        ModuleReturnLast := False;
-      end;
-    end
-    else A.ScriptImports := ScriptImportSource;
+    if not IsModule then A.ScriptImports := ScriptImportSource;
     R.Compiled := True;
     R.IsModule := IsModule;
     A.SourcePath := UnicodeString(FileName);
@@ -1944,7 +1922,8 @@ begin
     end
     else
       Compiled := RunHoistedMocks(FileName) and HostCompileEntry(Source, UnicodeString(FileName), Kind, T,
-        Result.IsModule, Err, (FResultForm <> grfNone) or FProfileOpcodes or (TGocciaCompileProfiler.Instance <> nil));
+        Result.IsModule, Err, (FResultForm <> grfNone) or FProfileOpcodes or (TGocciaCompileProfiler.Instance <> nil),
+        EntryKey);
     Result.CompileNanoseconds := GetNanoseconds - Start;
     if not Compiled then
     begin
@@ -2151,6 +2130,7 @@ begin
       finally
         ProfileStop;
         SetProvidedSource('', '');
+        ClearParsedEntryModule;
         SetHostResolver(nil);
         SetModuleContentCheck(nil);
         SetModuleCache(nil, nil);

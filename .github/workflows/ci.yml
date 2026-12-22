@@ -20,8 +20,12 @@ jobs:
   # commit is an ancestor of another in-flight main run. Runs for the same
   # commit (re-runs) and diverged commits are left alone. Tag runs and every
   # workflow_dispatch run are never cancelled, and a failed API call only logs
-  # a warning. The job always runs and gates its step instead, because a skipped
-  # job also skips the jobs further down the chain, such as build.
+  # a warning and cancels nothing that depended on it. One run is left to
+  # finish once no main run has succeeded for three hours, so a busy day still
+  # gives nightly.yml a build (#3202); .github/scripts/supersede-main-runs.js
+  # says which. The job always runs and gates its steps instead, and neither
+  # step can fail it, because a skipped or failed job also skips the jobs
+  # further down the chain, such as build.
   # The nightly release is published by nightly.yml after a main run succeeds,
   # outside this cancellable scope, and the report jobs below use !cancelled()
   # so a cancelled run publishes nothing.
@@ -30,81 +34,28 @@ jobs:
     permissions:
       # List and cancel CI runs.
       actions: write
-      # Compare commits.
+      # Compare commits, read workflow trees and check out the script.
       contents: read
-    defaults:
-      run:
-        shell: bash
     steps:
+      - name: Check out the supersede script
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+          sparse-checkout-cone-mode: true
+
       - name: Cancel CI runs for older main commits
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set +e
-          repo="$GITHUB_REPOSITORY"
-          own_run="$GITHUB_RUN_ID"
-          own_sha="$GITHUB_SHA"
-
-          warn() {
-            echo "::warning::$1; continuing without cancelling."
-          }
-
-          workflow_id="$(gh api "repos/${repo}/actions/runs/${own_run}" --jq .workflow_id)"
-          if ! [[ "$workflow_id" =~ ^[0-9]+$ ]]; then
-            warn "Could not read this run's workflow"
-            exit 0
-          fi
-
-          runs=""
-          for status in queued in_progress waiting requested pending; do
-            if ! page="$(gh api "repos/${repo}/actions/workflows/${workflow_id}/runs?branch=main&event=push&status=${status}&per_page=100" \
-              --jq ".workflow_runs[] | select(.id != ${own_run}) | \"\(.id) \(.head_sha)\"")"; then
-              warn "Could not list ${status} main runs"
-              continue
-            fi
-            runs+="${page}"$'\n'
-          done
-
-          newer_run=""
-          while read -r run_id run_sha; do
-            [ -n "$run_id" ] || continue
-            if [ "$run_sha" = "$own_sha" ]; then
-              echo "Run ${run_id} is for the same commit; leaving it."
-              continue
-            fi
-            relation="$(gh api "repos/${repo}/compare/${run_sha}...${own_sha}?per_page=1" --jq .status)"
-            case "$relation" in
-              ahead)
-                echo "Run ${run_id} is for ${run_sha}, an ancestor of ${own_sha}; cancelling it."
-                gh api -X POST "repos/${repo}/actions/runs/${run_id}/cancel" > /dev/null \
-                  || warn "Could not cancel run ${run_id}"
-                ;;
-              behind)
-                echo "Run ${run_id} is for ${run_sha}, which descends from ${own_sha}."
-                newer_run="$run_id"
-                ;;
-              identical|diverged)
-                echo "Run ${run_id} is for ${run_sha} (${relation} relative to ${own_sha}); leaving it."
-                ;;
-              *)
-                warn "Could not compare ${run_sha} with ${own_sha}"
-                ;;
-            esac
-          done <<< "$(printf '%s' "$runs" | sort -u)"
-
-          if [ -n "$newer_run" ]; then
-            echo "Run ${newer_run} tests a newer main commit; cancelling this run."
-            if gh api -X POST "repos/${repo}/actions/runs/${own_run}/cancel" > /dev/null; then
-              # Hold this job until the cancellation reaches it, so build
-              # never starts macOS work for a superseded commit.
-              for _ in $(seq 1 30); do sleep 10; done
-              echo "::warning::This run is still active five minutes after cancelling itself; continuing."
-            else
-              warn "Could not cancel this run"
-            fi
-          fi
-          exit 0
+        continue-on-error: true
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          retries: 3
+          # Cancelling a run that has just finished answers 409: no retry.
+          retry-exempt-status-codes: 400,401,403,404,409,422
+          script: |
+            await require('./.github/scripts/supersede-main-runs.js')({ github, context, core });
 
   # The same documentation checks pr.yml runs, so a direct push or an admin
   # merge to main is checked too. Keep the two lists of steps identical.
@@ -193,6 +144,9 @@ jobs:
 
       - name: Check CI report publishing helpers
         run: node --test .github/scripts/test-report-publishing.js
+
+      - name: Check which superseded main runs are cancelled
+        run: node --test .github/scripts/test-supersede-main-runs.js
 
   build:
     needs: supersede
@@ -316,16 +270,19 @@ jobs:
 
           mkdir -p "build"
 
-          # compile-programs.py writes the baked version constants
-          # (Goccia.Version.Generated.inc) before its compilers start.
+          # compile-programs.py's build.pas generate run writes the baked
+          # version constants (Goccia.Version.Generated.inc), with one build
+          # date for the step, before its compilers start.
           # Use the runner's cores without sharing FPC unit/resource caches.
-          # All programs still receive -B and the same production flags.
+          # The tests and compliance runners still receive -B, and every
+          # program the same production flags.
           if [ "$OS" = darwin ]; then
             JOBS="$(sysctl -n hw.logicalcpu)"
           else
             JOBS="$(nproc)"
           fi
           if [ "$JOBS" -gt 4 ]; then JOBS=4; fi
+          # shellcheck disable=SC2086 # EXTRA_FLAGS holds several options
           python3 .github/scripts/compile-programs.py --jobs "$JOBS" "$CPU" "$OS" -- $EXTRA_FLAGS
 
       - name: Fetch ICU for Windows
@@ -417,9 +374,9 @@ jobs:
   # faults reach the process as signals on Linux and macOS and as SEH exceptions
   # on Windows, so each platform runs them. No shipped target sets
   # GOCCIA_FAULT_INJECTION, and the artifact is not named gocciascript-*, so
-  # nothing that packages a build picks it up. It builds beside `build`, as
-  # build.pas does (the same runners, link libraries and flags), so the hook's
-  # builds do not lengthen the path every other job waits on.
+  # nothing that packages a build picks it up. It builds beside `build`, with
+  # compile-programs.py as build does (the same runners, link libraries and
+  # flags), so the hook's builds do not lengthen the path every other job waits on.
   fault-build:
     needs: supersede
     runs-on: ${{ matrix.runner }}
@@ -512,17 +469,23 @@ jobs:
             darwin)
               SDK_ROOT="$(xcrun --show-sdk-path)"
               EXTRA_FLAGS="-Fl${SDK_ROOT}/usr/lib -k-F${SDK_ROOT}/System/Library/Frameworks"
-              # instantfpc compiles build.pas for the host, which on a macOS
-              # runner needs the SDK paths too (as in compile-programs.py)
-              export INSTANTFPCOPTIONS="${INSTANTFPCOPTIONS:-} ${EXTRA_FLAGS}"
               ;;
             *)
               EXTRA_FLAGS=""
               ;;
           esac
-          FPC_TARGET_CPU="${{ matrix.cpu }}" FPC_TARGET_OS="${{ matrix.os }}" \
-            GOCCIA_VARIANT=FaultInjection GOCCIA_FPC_FLAGS="${EXTRA_FLAGS} -dGOCCIA_FAULT_INJECTION" \
-            ./build.pas --prod runner testrunner benchmarkrunner bundler repl loaderbare test262runner fuzzharness tomlcompliancerunner yamlcompliancerunner
+          # every application and both compliance runners, each through a
+          # build.pas run of its own as the variant FaultInjection, as many at
+          # a time as build runs compilers
+          if [ "${{ matrix.os }}" = darwin ]; then
+            JOBS="$(sysctl -n hw.logicalcpu)"
+          else
+            JOBS="$(nproc)"
+          fi
+          if [ "$JOBS" -gt 4 ]; then JOBS=4; fi
+          # shellcheck disable=SC2086 # EXTRA_FLAGS holds several options
+          python3 .github/scripts/compile-programs.py --jobs "$JOBS" --variant FaultInjection \
+            --variant-flags=-dGOCCIA_FAULT_INJECTION "${{ matrix.cpu }}" "${{ matrix.os }}" -- $EXTRA_FLAGS
 
       - name: Upload the fault-injection applications
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7

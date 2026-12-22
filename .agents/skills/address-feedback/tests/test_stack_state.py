@@ -26,7 +26,10 @@ import json, os, pathlib, sys
 scenario = json.loads(pathlib.Path(os.environ["FAKE_GH_SCENARIO"]).read_text())
 counter_path = pathlib.Path(os.environ["FAKE_GH_COUNTER"])
 counter = int(counter_path.read_text()) if counter_path.exists() else 0
-counter_path.write_text(str(counter + 1))
+# Written whole: a wait that ends at its deadline kills this process, maybe mid-write.
+partial = counter_path.with_name(f"{counter_path.name}.{os.getpid()}.partial")
+partial.write_text(str(counter + 1))
+os.replace(partial, counter_path)
 args = sys.argv[1:]
 endpoint = next((arg for arg in args if arg.startswith("repos/")), "")
 # A REST GET asks for headers and may repeat an ETag, as GitHub's API answers them.

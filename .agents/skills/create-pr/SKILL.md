@@ -136,8 +136,9 @@ readiness. Recording a walkthrough does not replace behavior testing.
    `Closes #N` after the change summary, and only on the layer that completes
    that issue. Run
    [`template-check`](../template-check/SKILL.md#running-a-check) on the draft
-   with `--kind pr --body FILE` and fix every heading problem it reports
-   before publishing.
+   with `--kind pr --body FILE` and fix every problem it reports before
+   publishing: the template's headings, and the two character counts and the
+   structure of the PR description reference, which it checks too.
 9. After the publication checks pass, or under the preview-only draft rule
    above, push an ordinary branch normally and set its upstream when needed,
    then open one draft PR against the remote default or the named base. Its
@@ -154,8 +155,8 @@ readiness. Recording a walkthrough does not replace behavior testing.
 10. Run the PR-specific phase. Compare the actual PR diff, body, links, metadata,
     committed tests and documentation, supplied completion evidence, and facts
     that exist only after publication. Run `template-check` on the live body
-    with `--pr N`; a reported heading problem is a metadata-only gap. Correct
-    metadata-only gaps without a commit.
+    with `--pr N`; a problem it reports, a heading or a description limit,
+    is a metadata-only gap. Correct metadata-only gaps without a commit.
 11. If the PR-specific phase or CI exposes an in-scope repository, behavior,
     fidelity, test, documentation or compatibility gap, repair it through the
     development loop. Revalidate affected requirements, then use `/update-pr`
@@ -166,11 +167,16 @@ readiness. Recording a walkthrough does not replace behavior testing.
     the repository, PR number, exact head, `--all-workflows`, and a
     `--deadline` sized per the running rules. `--all-workflows` waits for every
     GitHub Actions run and job on the head, including jobs that later stages
-    add. Add one `--check` per
-    commit status or other app's check that applies, such as a deployment
-    preview. Do not build the `--check` list from the checks visible when the
-    wait starts; that set is often partial. For a dispatched run whose checks
-    do not appear on the PR, also run `wait workflow-terminal --run-id <id>
+    add, and judges every commit status and other app's check already on it.
+    Add one `--check` per commit status or other app's check that applies,
+    such as a deployment preview, so the wait also waits for one that has not
+    appeared yet. Where policy declares a check advisory, drop
+    `--all-workflows` and name every check that is not advisory with
+    `--check`, as
+    [pr-readiness](../address-feedback/references/pr-readiness.md) says.
+    Do not build the `--check` list from the checks visible when the wait
+    starts; that set is often partial. For a dispatched run whose checks do
+    not appear on the PR, also run `wait workflow-terminal --run-id <id>
     --head <sha>`. Passively await meaningful transitions; do not
     substitute repeated model turns for a passive wait, and report an
     unavailable host capability. Inspect failed logs and return established
@@ -178,8 +184,12 @@ readiness. Recording a walkthrough does not replace behavior testing.
     duplicate run, not a failure of the change: rerun a run it names with
     the command it gives and wait again on the same head, one rerun at a
     time. A `stalled` result means GitHub started no workflow for the head
-    and never computed the PR's mergeability: close and reopen the PR, which
-    sends the event its workflows start from, and wait again on the same head.
+    and never computed the PR's mergeability: retrigger it as
+    `delivery-wait`'s [results](../delivery-wait/SKILL.md#results) say, by
+    closing and reopening the PR unless a workflow that runs on its closing,
+    or the repository's instructions, make a new commit the remedy, and wait
+    again on the head that gives. Handle a `no-checks` result as
+    [pr-readiness](../address-feedback/references/pr-readiness.md) says.
     A workflow run dispatched with `workflow_dispatch` is an early signal
     only, since GitHub does not evaluate its checks for a required status
     check; a run held as `action_required` (a PR opened or updated with
@@ -194,22 +204,24 @@ readiness. Recording a walkthrough does not replace behavior testing.
     unavailable external dependency remains pending or blocked, never a
     passed check. Call CI green only after the
     wait reports it satisfied for the current head, and then say so in plain
-    words. Call a local check passing from its actual result on the tested
-    content. Treat a failure as flaky or transient only after its failing log
+    words; after `no-checks`, say the head has no remote CI. Call a local
+    check passing from its actual result on the tested content. Treat a failure as flaky or transient only after its failing log
     shows it is intermittent. Blaming something other than the change, or
     leaving the failure out of repair, needs its own evidence; a flaky failure
     the change introduced is in scope.
 13. Once the PR is missing nothing required by the publication and PR-specific
-    phases and all applicable CI is observed green for its exact head, mark it
+    phases and all applicable CI is observed green for its exact head, or the
+    wait reported `no-checks` for it and pr-readiness's condition for that
+    holds, mark it
     ready for review, then read `mergeStateStatus` again for the exact head:
     `CLEAN`, `UNSTABLE` or `HAS_HOOKS` confirms it. `BLOCKED` with every
     required context passed means a required review is missing, which is
     `/address-feedback`'s to obtain, so hand the PR on; `BLOCKED` with a
     required context still expected is not ready, so approve a held run or
-    close and reopen the PR. `UNKNOWN` is read again until GitHub computes it
-    (or close and reopen the PR if it remains `UNKNOWN`). Return every affected
-    URL and linked issue, native stack
-    order when applicable, final states, metadata changes, supplied completion
+    retrigger it as for `stalled`. `UNKNOWN` is read again until GitHub
+    computes it (or retrigger it as for `stalled` if it remains `UNKNOWN`).
+    Return every affected URL and linked issue, native stack order when
+    applicable, final states, metadata changes, supplied completion
     evidence, what the publication guard rewrote, and observed readiness and CI
     evidence. Include incomplete walkthrough requirements and actionable
     remedies, even when the PR is ready. Started directly, continue under the

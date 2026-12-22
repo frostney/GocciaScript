@@ -36,6 +36,7 @@ type
     procedure TestRejectsLateFlushFromPreviousRun;
     procedure TestRefusesSymlinkedSnapshotFile;
     procedure TestRefusesSymlinkedSnapshotDirectory;
+    procedure TestEscapesLoneSurrogatesInInlineSnapshots;
   public
     procedure SetupTests; override;
     procedure BeforeEach; override;
@@ -80,6 +81,8 @@ begin
   {$ENDIF}
   Test('Rejects a late inline flush from the previous run',
     TestRejectsLateFlushFromPreviousRun);
+  Test('Escapes lone surrogates in inline snapshots',
+    TestEscapesLoneSurrogatesInInlineSnapshots);
 end;
 
 procedure TSnapshotHostTests.BeforeEach;
@@ -579,6 +582,41 @@ begin
   finally
     ClosedHostRef := nil;
     OldHostRef := nil;
+  end;
+end;
+
+procedure TSnapshotHostTests.TestEscapesLoneSurrogatesInInlineSnapshots;
+const
+  LONE_HIGH = #$D800;
+  LONE_LOW = #$DC00;
+  SURROGATE_PAIR = #$D83D#$DE00;
+var
+  Edit: TGocciaInlineSnapshotEdit;
+  Host: TGocciaTestRunnerSnapshotHost;
+  HostRef: IGocciaSnapshotHost;
+  Line, Source, SourcePath: string;
+begin
+  Line := '  expect(value).toMatchInlineSnapshot();';
+  Source := 'test("surrogates", () => {' + #10 + Line + #10 + '});' + #10;
+  SourcePath := FTempDir + PathDelim + 'inline-surrogates.test.js';
+  WriteSource(SourcePath, Source);
+  Host := TGocciaTestRunnerSnapshotHost.Create(SourcePath);
+  HostRef := Host;
+  try
+    Edit.Line := 2;
+    Edit.Column := MethodCallColumn(Line);
+    Edit.SnapshotArgumentIndex := 0;
+    Edit.Snapshot := '{' + #10 +
+      '  "k' + LONE_HIGH + '": "a' + LONE_LOW + SURROGATE_PAIR + '\uD800",' + #10 +
+      '}';
+    Host.QueueInlineSnapshot(Edit);
+    Host.FlushInlineSnapshots;
+    FlushPendingInlineSnapshots;
+    Source := ReadUTF8FileText(SourcePath);
+    Expect<Boolean>(Pos('"k\uD800": "a\uDC00' + SURROGATE_PAIR + '\\uD800",',
+      Source) > 0).ToBe(True);
+  finally
+    HostRef := nil;
   end;
 end;
 

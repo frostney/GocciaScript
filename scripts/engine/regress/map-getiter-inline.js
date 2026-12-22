@@ -113,7 +113,9 @@ for (let round = 0; round < 200; round++) {
   check("clear", s, "az");
 }
 
-// generators suspended part-way through a map while collections run, and resumed
+// generators suspended part-way through a map while collections run, and resumed. --gc-verify walks the whole old
+// space at every collection, so that space is kept small: only the junk's last 8 objects survive a collection, and
+// each round asks for a major one, which frees the junk promoted so far and marks the suspended generators
 function* walk(m) { for (const [k, v] of m) yield k + v; }
 for (let round = 0; round < 40; round++) {
   const maps = [];
@@ -121,9 +123,9 @@ for (let round = 0; round < 40; round++) {
   const gens = maps.map(walk);
   let s = "";
   for (const g of gens) s += g.next().value;
-  let junk = [];
-  for (let i = 0; i < 20000; i++) junk.push({ i, s: "j" + i });
-  junk = null;
+  const junk = [];
+  for (let i = 0; i < 20000; i++) junk[i % 8] = { i, s: "j" + i };
+  if (typeof GocciaHost !== "undefined") GocciaHost.gc();
   for (const g of gens) s += g.next().value + g.next().done;
   let want = "";
   for (let i = 0; i < 50; i++) want += "x" + i + i;

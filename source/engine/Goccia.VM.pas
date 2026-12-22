@@ -212,7 +212,7 @@ threadvar
   ExtraRootCount: Integer;
   ThrowTrace: Boolean;
   GenYielded: Boolean;
-  RegExpCreateHook: function(Pattern, Flags: PStr; var Res: TValue): Boolean;
+  RegExpCreateHook: function(Pattern: PStr; FlagsMask: Integer; var Res: TValue): Boolean;
   { Goccia.RegExpV: the early-error check of a regular expression literal ('' when valid) }
   RegExpValidateHook: function(const Pattern, Flags: UnicodeString): UnicodeString;
   { compiles a lazy template (TFuncTemplate.Lazy, Goccia.Lazy) before its first frame; False with an exception pending }
@@ -908,11 +908,11 @@ begin
   Result := H(Pattern, Flags);
 end;
 
-function CallRegExpCreateHook(Pattern, Flags: PStr; var Res: TValue): Boolean;
-var H: function(Pattern, Flags: PStr; var Res: TValue): Boolean;
+function CallRegExpCreateHook(Pattern: PStr; FlagsMask: Integer; var Res: TValue): Boolean;
+var H: function(Pattern: PStr; FlagsMask: Integer; var Res: TValue): Boolean;
 begin
   H := RegExpCreateHook;
-  Result := H(Pattern, Flags, Res);
+  Result := H(Pattern, FlagsMask, Res);
 end;
 
 function CallAsyncStartHook(G: TValue): TValue;
@@ -4471,6 +4471,18 @@ begin
   DefineOwn(O, AtomOf(Name), F, pfHidden);
 end;
 
+{ ES2026 §10.2.5 MakeConstructor(F [, writablePrototype [, prototype]]), §15.4.5, §15.5.3-15.5.4, §15.6.3-15.6.4,
+  §20.2.1.1.1 CreateDynamicFunction: whether an okFunction object owns a 'prototype' property (ordinary functions,
+  generator functions/methods, and async generator functions/methods; not arrows, non-generator methods, or plain
+  async functions) }
+function FunctionHasPrototype(O: PObj): Boolean; inline;
+var T: PFuncTemplate;
+begin
+  if (O^.OFlags and 4) <> 0 then Exit(False);
+  T := PFuncTemplate(O^.Native);
+  Result := T^.IsGenerator or not (T^.IsArrow or T^.IsMethod or T^.IsAsync);
+end;
+
 { a function's 'prototype' object, created on first use }
 { FunctionPrototypeOf's first use of a function's prototype property: made in the function's realm (MakeConstructor
   ran when it was created) }
@@ -4478,6 +4490,7 @@ function MakeFunctionPrototype(F: TValue): TValue; noinline;
 var O, P: PObj; T: PFuncTemplate;
 begin
   O := ObjOf(F);
+  if not FunctionHasPrototype(O) then Exit(VUndefined);
   T := PFuncTemplate(O^.Native);
   if T^.IsGenerator then
   begin
@@ -4493,7 +4506,6 @@ begin
     PopRoots(2);
     Exit;
   end;
-  if T^.IsArrow or T^.IsMethod or T^.IsAsync then Exit(VUndefined);
   PushRoot(F);
   P := NewPlainObject(MapIntrinsic(ObjectProto, CurRealm, FnRealm(O)), 4);
   PushRoot(MkPtr(P));
@@ -4739,9 +4751,7 @@ begin
     end;
   end;
   { a function's 'prototype' not created yet is non-configurable too }
-  if (S < 0) and (O^.OKind = okFunction) and (Key = AtomPrototype) and ((O^.OFlags and 4) = 0) and
-     (PFuncTemplate(O^.Native)^.IsGenerator or
-      not (PFuncTemplate(O^.Native)^.IsArrow or PFuncTemplate(O^.Native)^.IsMethod or PFuncTemplate(O^.Native)^.IsAsync)) then
+  if (S < 0) and (O^.OKind = okFunction) and (Key = AtomPrototype) and FunctionHasPrototype(O) then
     Exit(False);
   DeleteProperty(O, Key);
   Result := True;
@@ -4763,6 +4773,7 @@ begin
   else Result := VNull;
 end;
 
+{ Keep in sync with HasVirtualProp below whenever a new computed own property is added. }
 function VirtualProp(O: PObj; Key: PStr; var Res: TValue): Boolean;
 var T: PFuncTemplate; Idx: Int64;
 begin
@@ -4783,6 +4794,22 @@ begin
           Exit(True);
         end;
       end;
+  end;
+end;
+
+{ whether O has a computed own property for Key without allocating or materializing it (VirtualProp plus a
+  function's lazily created 'prototype') }
+function HasVirtualProp(O: PObj; Key: PStr): Boolean; inline;
+var Idx: Int64;
+begin
+  Result := False;
+  case O^.OKind of
+    okArray, okArguments:
+      Result := Key = AtomLength;
+    okStringObj:
+      Result := (Key = AtomLength) or (IndexFromString(Key, Idx) and (Idx < StrOf(O^.Aux1)^.Len));
+    okFunction:
+      Result := (Key = AtomPrototype) and FunctionHasPrototype(O);
   end;
 end;
 
@@ -5192,9 +5219,7 @@ begin
     Exit(True);
   end;
   { a function's own 'prototype' not created yet (FunctionPrototypeOf): writable, so the value just becomes it }
-  if (O^.OKind = okFunction) and (Key = AtomPrototype) and ((O^.OFlags and 4) = 0) and
-     (PFuncTemplate(O^.Native)^.IsGenerator or
-      not (PFuncTemplate(O^.Native)^.IsArrow or PFuncTemplate(O^.Native)^.IsMethod or PFuncTemplate(O^.Native)^.IsAsync)) then
+  if (O^.OKind = okFunction) and (Key = AtomPrototype) and FunctionHasPrototype(O) then
   begin
     AddProperty(O, AtomPrototype, V, pfWritable);
     Exit(True);
@@ -5245,6 +5270,19 @@ begin
       W := ObjOf(P);
       { a proxy on the chain: its [[Set]] with this object as the receiver }
       if W^.OKind = okProxy then Exit(ProxySetHook(P, Key, V, Obj, Ok));
+      { 10.4.6.9 a module namespace on the chain: its [[Set]] returns false for every key }
+      if W^.OKind = okModuleNS then begin SetFailReason := sfReadOnly; Ok := False; Exit(True); end;
+      { an own property the object model computes instead of storing (HasVirtualProp) decides like any data property
+        (10.1.9.2 step 2): a String object's length and characters (10.4.3) and a read-only array length (10.4.2) are
+        non-writable and refuse; an array's or arguments object's writable length and a function's 'prototype' not
+        created yet end the walk, whatever lies farther up. A property the shape stores keeps its own attributes
+        there and decides below: a function's 'prototype' once created may have been made read-only }
+      if HasVirtualProp(W, Key) and (ShapeLookup(W^.Shape, Key) < 0) then
+      begin
+        if (W^.OKind = okStringObj) or ((W^.OKind = okArray) and ((W^.OFlags and 128) <> 0)) then
+        begin SetFailReason := sfReadOnly; Ok := False; Exit(True); end;
+        Break;
+      end;
       { 10.4.5.5 a typed array on the chain answers a canonical numeric key: an invalid index sets nothing (true), a
         valid one is a writable data property, so the receiver gets its own }
       if W^.OKind = okTypedArray then
@@ -5260,6 +5298,9 @@ begin
           if TAOutOfBounds(W) or (Idx >= TALength(W)) then Exit(True);
           Break;
         end;
+      { an own element on the chain is a default data property: writable, so the walk ends here too }
+      if (W^.Elements <> nil) and IndexFromString(Key, Idx) and (Idx < W^.Elements^.Len) and
+         (W^.Elements^.Data[Idx] <> VHole) then Break;
       S := ShapeLookup(W^.Shape, Key);
       if S >= 0 then
       begin
@@ -6581,6 +6622,7 @@ begin
   PopRoots(1);
 end;
 
+{ ES2026 §10.1.7 [[HasProperty]](P) / §10.1.7.1 OrdinaryHasProperty(O, P) }
 function HasPropertyV(Obj: TValue; Key: PStr; var Found: Boolean): Boolean;
 var O: PObj; V: TValue; Idx: Int64;
 begin
@@ -6597,7 +6639,7 @@ begin
     if (O^.OKind = okTypedArray) and CanonicalNumericNonIndex(Key) then Exit;
     if (O^.Elements <> nil) and IndexFromString(Key, Idx) and (Idx < O^.Elements^.Len) and (O^.Elements^.Data[Idx] <> VHole) then
     begin Found := True; Exit; end;
-    if (ShapeLookup(O^.Shape, Key) >= 0) or VirtualProp(O, Key, V) then begin Found := True; Exit; end;
+    if (ShapeLookup(O^.Shape, Key) >= 0) or HasVirtualProp(O, Key) then begin Found := True; Exit; end;
     if not IsObject(O^.Shape^.Proto) then Exit;
     O := ObjOf(O^.Shape^.Proto);
   end;
@@ -7542,31 +7584,11 @@ begin
   Result := (IC^.PolyCount > 1) and ICGetOther(IC, O, Res);
 end;
 
-{ HasProperty on O's prototypes for a global name: a proxy on the chain answers through its has trap }
+{ ES2026 §9.1.1.4.1 HasBinding(N), §10.1.7.1 OrdinaryHasProperty(O, P): same walk as HasPropertyV starting at
+  O's prototype, so proxies, module namespaces, typed arrays, elements and computed own properties are seen }
 function InheritedHasV(O: PObj; Key: PStr; var Found: Boolean): Boolean;
-var Pv: TValue;
 begin
-  Found := False;
-  Result := True;
-  Pv := O^.Shape^.Proto;
-  while IsObject(Pv) do
-  begin
-    if ObjOf(Pv)^.OKind = okProxy then Exit(HasPropertyV(Pv, Key, Found));
-    if ShapeLookup(ObjOf(Pv)^.Shape, Key) >= 0 then begin Found := True; Exit; end;
-    Pv := ObjOf(Pv)^.Shape^.Proto;
-  end;
-end;
-
-function InheritedHas(O: PObj; Key: PStr): Boolean;
-var Pv: TValue;
-begin
-  Pv := O^.Shape^.Proto;
-  while IsObject(Pv) do
-  begin
-    if ShapeLookup(ObjOf(Pv)^.Shape, Key) >= 0 then Exit(True);
-    Pv := ObjOf(Pv)^.Shape^.Proto;
-  end;
-  Result := False;
+  Result := HasPropertyV(O^.Shape^.Proto, Key, Found);
 end;
 
 const
@@ -7586,7 +7608,7 @@ begin
     else Flags := 0;
     Exit(True);
   end;
-  if (O^.OKind = okFunction) and (Key = AtomPrototype) and ((O^.OFlags and 4) = 0) then
+  if (O^.OKind = okFunction) and (Key = AtomPrototype) and FunctionHasPrototype(O) then
   begin
     V := FunctionPrototypeOf(MkPtr(O));
     Flags := pfWritable;
@@ -8245,13 +8267,13 @@ end;
 
 { an own property of an ordinary object (a proxy's are not checked: it shadows nothing here) }
 function ForInOwnHas(O: PObj; Key: PStr): Boolean;
-var Idx: Int64; V: TValue;
+var Idx: Int64;
 begin
   if O^.OKind = okProxy then Exit(False);
   if (O^.OKind = okTypedArray) and IndexFromString(Key, Idx) then Exit(Idx < TALength(O));
   if (O^.Elements <> nil) and IndexFromString(Key, Idx) and (Idx < O^.Elements^.Len) and (O^.Elements^.Data[Idx] <> VHole) then
     Exit(True);
-  Result := (ShapeLookup(O^.Shape, Key) >= 0) or VirtualProp(O, Key, V);
+  Result := (ShapeLookup(O^.Shape, Key) >= 0) or HasVirtualProp(O, Key);
 end;
 
 { 14.7.5.9 EnumerateObjectProperties: the enumerable string keys of V and its prototypes, each once, a prototype's
@@ -11751,8 +11773,15 @@ LReload:
       opDefPrivField, opAddPriv:
         begin
           Fr^.PC := PC;
-          if Tpl^.Loaded and not (OpdPrivKey(R[I shr 40])) then begin Fr^.PC := PC; XBadOperand; goto LThrow; end;
-          Key := PStr(PtrOf(R[I shr 40]));
+          CI := I shr 40;
+          if TOp(I and $FF) = opAddPriv then
+          begin
+            Bool := (CI and ADDPRIV_ACCESSOR) <> 0;
+            CI := CI and OPERAND_REG_MASK;
+          end
+          else Bool := False;
+          if Tpl^.Loaded and not (OpdPrivKey(R[CI])) then begin Fr^.PC := PC; XBadOperand; goto LThrow; end;
+          Key := PStr(PtrOf(R[CI]));
           if not IsObject(R[A]) then begin ThrowTypeError('Cannot add a private element to a primitive'); goto LThrow; end;
           if ShapeLookup(ObjOf(R[A])^.Shape, Key) >= 0 then
           begin
@@ -11770,10 +11799,9 @@ LReload:
           end;
           B := (I shr 24) and $FFFF;
           if TOp(I and $FF) = opDefPrivField then AddProperty(ObjOf(R[A]), Key, R[B], pfWritable)
-          else if (B and $8000) = 0 then AddProperty(ObjOf(R[A]), Key, R[B], 0)
+          else if not Bool then AddProperty(ObjOf(R[A]), Key, R[B], 0)
           else
           begin
-            B := B and $7FFF;
             VB := MkPtr(NewAccessor(R[B], R[B + 1]));
             AddProperty(ObjOf(R[A]), Key, VB, pfAccessor);
           end;
@@ -13026,10 +13054,10 @@ LReload:
         end;
       opDefGetter, opDefSetter:
         begin
-          Key := PStr(PtrOf(K[I shr 40]));
+          CI := I shr 40;
+          Bool := (CI and DEF_ACCESSOR_ENUM) <> 0;
+          Key := PStr(PtrOf(K[CI and DEF_ACCESSOR_KEY_MASK]));
           B := (I shr 24) and $FFFF;
-          Bool := (B and $8000) <> 0;
-          B := B and $7FFF;
           if Tpl^.Loaded and not (OpdDefineTarget(R[A], Key) and OpdClosure(R[B])) then begin Fr^.PC := PC; XBadOperand; goto LThrow; end;
           V := R[B];
           ObjOf(V)^.Aux1 := R[A];
@@ -13592,11 +13620,14 @@ LReload:
         begin
           Fr^.PC := PC;
           { B = 1: 13.5.1.2 delete of a super reference; 2: a strict assignment to a binding (Consts[C]) its object
-            environment lost; 3: a ReferenceError with the message Consts[C] (Annex B call assignment targets) }
+            environment lost; 3: a ReferenceError with the message Consts[C] (Annex B call assignment targets); 4: a
+            TypeError with the message Consts[C] (an enum member with no initializer after a member that is no
+            Number) }
           case (I shr 24) and $FFFF of
             1: ThrowError('ReferenceError', 'Unsupported reference to ''super''');
             2: XThrowNotDefined(PStr(PtrOf(K[I shr 40])));
             3: ThrowError('ReferenceError', StrToUnicode(PStr(PtrOf(K[I shr 40]))));
+            4: ThrowTypeError(StrToUnicode(PStr(PtrOf(K[I shr 40]))));
           else ThrowTypeError('Assignment to constant variable ''' + StrToUnicode(PStr(PtrOf(K[I shr 40]))) + '''');
           end;
           goto LThrow;
@@ -13695,7 +13726,7 @@ LReload:
         begin
           Fr^.PC := PC;
           if not Assigned(RegExpCreateHook) then begin ThrowError('SyntaxError', 'RegExp is not available'); goto LThrow; end;
-          if not CallRegExpCreateHook(PStr(PtrOf(K[(I shr 24) and $FFFF])), PStr(PtrOf(K[I shr 40])), V) then goto LThrow;
+          if not CallRegExpCreateHook(PStr(PtrOf(K[I shr 40])), (I shr 24) and $FFFF, V) then goto LThrow;
           R[A] := V;
         end;
       opYield, opAwait:
@@ -13776,8 +13807,11 @@ LReload:
       opDefGetterC, opDefSetterC:
         begin
           Fr^.PC := PC;
-          if not ToPropKey(R[I shr 40], Key) then goto LThrow;
-          if Tpl^.Loaded and not (OpdDefineObject(R[A]) and OpdClosure(R[((I shr 24) and $FFFF) and $7FFF])) then
+          CI := I shr 40;
+          Bool := (CI and DEF_ACCESSORC_ENUM) <> 0;   { enumerable: an object literal's accessor (a class's is not) }
+          if not ToPropKey(R[CI and OPERAND_REG_MASK], Key) then goto LThrow;
+          B := (I shr 24) and $FFFF;
+          if Tpl^.Loaded and not (OpdDefineObject(R[A]) and OpdClosure(R[B])) then
             begin Fr^.PC := PC; XBadOperand; goto LThrow; end;
           CI := ShapeLookup(ObjOf(R[A])^.Shape, Key);
           if (CI >= 0) and ((ObjOf(R[A])^.Shape^.PFlags[CI] and pfConfigurable) = 0) then
@@ -13785,9 +13819,6 @@ LReload:
             ThrowTypeError('Cannot redefine a non-configurable property with a computed accessor name');
             goto LThrow;
           end;
-          B := (I shr 24) and $FFFF;
-          Bool := (B and $8000) <> 0;   { enumerable: an object literal's accessor (a class's is not) }
-          B := B and $7FFF;
           ObjOf(R[B])^.Aux1 := R[A];
           WriteBarrier(@ObjOf(R[B])^.Hdr, R[A]);
           O := ObjOf(R[A]);

@@ -34,6 +34,7 @@ type
     procedure TestSymlinkCanonicalization;
     procedure TestWalkStopsAtAnUnknownRealPath;
     procedure TestWalkKeepsTheSpellingWithoutCanonicalization;
+    procedure TestAPathOrScopeWithANulIsNeverJudgedBySpelling;
     procedure TestAnUnknownRealPathIsNeverAllowed;
     procedure TestALinkLoopIsNotJudgedByItsSpelling;
     procedure TestAScopeWithAnUnknownRealPathIsRefused;
@@ -101,6 +102,8 @@ begin
     'canonicalization', TestWalkKeepsTheSpellingWithoutCanonicalization);
   Test('A path whose real path is unknown is denied and never allowed',
     TestAnUnknownRealPathIsNeverAllowed);
+  Test('A path or scope with an embedded NUL is never judged by its spelling',
+    TestAPathOrScopeWithANulIsNeverJudgedBySpelling);
   {$IFDEF UNIX}
   Test('A request through a link loop is refused, not judged by its spelling',
     TestALinkLoopIsNotJudgedByItsSpelling);
@@ -507,6 +510,70 @@ procedure TCapabilitiesTests.TestWalkKeepsTheSpellingWithoutCanonicalization;
 begin
   Expect<string>(CanonicalCapabilityPathWith(StandInPath('data/badlink/key.txt'),
     @StandInUnavailable)).ToBe(StandInPath('data/badlink/key.txt'));
+end;
+
+procedure TCapabilitiesTests.TestAPathOrScopeWithANulIsNeverJudgedBySpelling;
+var
+  Capability: TGocciaCapability;
+  Capabilities: TGocciaCapabilities;
+  Refusals: Integer;
+begin
+  { A host call reads the name only up to the NUL, so the file before it is
+    what it would reach, and what the path is judged by on every build. }
+  Expect<string>(CanonicalCapabilityPathWith(
+    StandInPath('data/key.txt') + #0 + 'zzz', @StandInResolve)).ToBe(
+    StandInPath('real/data/key.txt'));
+  Expect<string>(CanonicalCapabilityPathWith(
+    StandInPath('data/key.txt') + #0 + 'zzz', @StandInUnavailable)).ToBe(
+    StandInPath('data/key.txt'));
+  Expect<string>(CanonicalCapabilityPathWith(
+    StandInPath('data/badlink/key.txt') + #0, @StandInResolve)).ToBe('');
+  Expect<string>(CanonicalCapabilityPathWith(#0 + StandInPath('data/key.txt'),
+    @StandInResolve)).ToBe('');
+  { So a deny scope on that file covers the path, whatever follows the NUL. }
+  Capabilities := TGocciaCapabilities.None.Allow(gcRead, RootPath('a'))
+    .Deny(gcRead, RootPath('a/key.txt'));
+  Expect<Boolean>(Capabilities.AllowsPath(gcRead,
+    RootPath('a/key.txt') + #0 + 'zzz')).ToBe(False);
+  Expect<Boolean>(Capabilities.DeniesPath(gcRead,
+    RootPath('a/key.txt') + #0 + '.json')).ToBe(True);
+  Expect<Boolean>(Capabilities.AllowsPath(gcRead,
+    RootPath('a/other.txt') + #0 + 'zzz')).ToBe(True);
+  { A scope with a NUL would cover nothing, or what the text before the NUL
+    names: it is refused, allow and deny alike. }
+  Refusals := 0;
+  for Capability in [gcRead, gcFFI] do
+  begin
+    try
+      TGocciaCapabilities.None.Allow(Capability, RootPath('a') + #0 + 'zzz');
+    except
+      on E: EGocciaCapabilityScopeUnresolved do
+      begin
+        Expect<string>(E.Message).ToBe(HOST_PATH_MALFORMED_REASON);
+        Inc(Refusals);
+      end;
+    end;
+    try
+      TGocciaCapabilities.None.Deny(Capability, RootPath('a/key.txt') + #0);
+    except
+      on E: EGocciaCapabilityScopeUnresolved do
+        Inc(Refusals);
+    end;
+    { A scope of a NUL alone is not an unscoped grant or deny. }
+    try
+      TGocciaCapabilities.None.Allow(Capability, #0);
+    except
+      on E: EGocciaCapabilityScopeUnresolved do
+        Inc(Refusals);
+    end;
+    try
+      TGocciaCapabilities.None.Deny(Capability, ' ' + #0);
+    except
+      on E: EGocciaCapabilityScopeUnresolved do
+        Inc(Refusals);
+    end;
+  end;
+  Expect<Integer>(Refusals).ToBe(8);
 end;
 
 procedure TCapabilitiesTests.TestAnUnknownRealPathIsNeverAllowed;

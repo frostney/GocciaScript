@@ -28,7 +28,9 @@
  * fetches as static files, and both manifests record their URLs as the
  * entry's `wasm`. Releases before the WebAssembly build have no such archive;
  * that, and a failed wasm download, leaves the entry without `wasm` and is
- * never fatal.
+ * never fatal. A nightly archive (native or wasm) whose digest no longer
+ * matches the release record sends the nightly through again with a fresh
+ * record when the release was replaced meanwhile (#3134).
  *
  * The run hard-fails when the resulting set is not fit to deploy — see
  * `checkVendorManifestFloor`. Individual tag failures stay warnings above
@@ -67,15 +69,7 @@
 
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import {
-  chmod,
-  copyFile,
-  mkdir,
-  mkdtemp,
-  readFile,
-  rm,
-  writeFile,
-} from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -88,17 +82,24 @@ import {
   GENERATED_MANIFEST_NOTE,
   GENERATED_MANIFEST_PATH,
 } from "./ensure-generated-manifest";
-import { resolveArchiveBinaryNames } from "./lib/archive-binaries";
+import {
+  BinaryPairChangedError,
+  placeArchiveBinaries,
+  resolveArchiveBinaryNames,
+} from "./lib/archive-binaries";
 import { probeVendoredEntries } from "./lib/probe-binary";
 import {
+  downloadReleaseAsset,
   type GhAsset,
   type GhRelease,
+  isNightlyTag,
   type LookupContext,
   planReleases,
-  USER_AGENT,
+  vendorReplaceableRelease,
 } from "./lib/release-lookup";
 import {
   checkAssetDigest,
+  DigestMismatchError,
   pruneStagedEngines,
   stageWasmModules,
   WASM_STAGING_REVISION,
@@ -193,7 +194,7 @@ function selectExplicitTags(): string[] | null {
     .map((s) => s.trim())
     .filter(Boolean);
   if (tags.length === 0) return null;
-  return tags.filter((t) => t.toLowerCase() !== NIGHTLY_TAG.toLowerCase());
+  return tags.filter((t) => !isNightlyTag(t, NIGHTLY_TAG));
 }
 
 /** The platform archive's name: `gocciascript-<tag>-<os>-<arch>.<ext>` from
@@ -252,20 +253,7 @@ async function vendorBinaries(
   const names = resolveArchiveBinaryNames(archiveRoot, isWindows);
   const versionDir = path.join(VENDOR_DIR, tag);
   await mkdir(versionDir, { recursive: true });
-
-  for (const fname of [names.loader, names.testRunner]) {
-    const src = path.join(archiveRoot, fname);
-    const dest = path.join(versionDir, fname);
-    await rm(dest, { force: true });
-    // `rename()` fails with EXDEV when `tmpdir()` is on a different mount —
-    // common on CI workers. Use `copyFile` for a reliable cross-device move.
-    await copyFile(src, dest);
-    if (!isWindows) {
-      // Defensive: tar/unzip should preserve POSIX modes, but a permissive
-      // 0o755 ensures the function can `execve` the binary.
-      await chmod(dest, 0o755);
-    }
-  }
+  await placeArchiveBinaries(archiveRoot, versionDir, names, isWindows);
 
   // Manifest paths are relative to `vendor/`.
   return {
@@ -332,34 +320,51 @@ async function loadExistingManifest(): Promise<Manifest | null> {
 
 /** Download a release asset into a new temporary directory, check it
  *  against GitHub's digest, and extract it there. The caller removes `work`.
- *  Returns the directory and the archive's SHA-256. */
+ *  Returns the directory and the archive's SHA-256. The nightly's archives
+ *  are asked again for a while after a `404`: the nightly workflow deletes
+ *  and recreates its release (#3134). `afterEarlierArchive` is passed on to
+ *  `downloadReleaseAsset`. */
 async function downloadArchive(
+  tag: string,
   ghAsset: GhAsset,
   ext: PlatformAsset["ext"],
   prefix: string,
+  afterEarlierArchive = false,
 ): Promise<{ work: string; sha256: string }> {
   console.log(
     `[fetch-binaries] fetching ${ghAsset.name} ← ${ghAsset.browser_download_url}`,
   );
   const work = await mkdtemp(path.join(tmpdir(), prefix));
   try {
-    const res = await fetch(ghAsset.browser_download_url, {
-      headers: { "user-agent": USER_AGENT },
-    });
-    if (!res.ok) {
-      throw new Error(
-        `download ${ghAsset.name} HTTP ${res.status} ${res.statusText}`,
-      );
-    }
-    const bytes = new Uint8Array(await res.arrayBuffer());
+    const bytes = await downloadReleaseAsset(
+      tag,
+      NIGHTLY_TAG,
+      ghAsset,
+      lookupContext,
+      { afterEarlierArchive },
+    );
     const sha256 = checkAssetDigest(bytes, ghAsset.digest);
     const archive = path.join(work, ghAsset.name);
     await writeFile(archive, bytes);
     await extractAsset(archive, ext, work);
     return { work, sha256 };
   } catch (err) {
-    await rm(work, { recursive: true, force: true });
+    await removeWorkDir(work);
     throw err;
+  }
+}
+
+/** Remove an archive's temporary directory. A failure is a warning: it must
+ *  not replace the error being reported, nor turn binaries or modules already
+ *  in place into a failed step, after which an earlier manifest entry would
+ *  be returned for files it no longer describes. */
+async function removeWorkDir(work: string): Promise<void> {
+  try {
+    await rm(work, { recursive: true, force: true });
+  } catch (err) {
+    console.warn(
+      `[fetch-binaries] WARN: could not remove ${work}: ${(err as Error).message}`,
+    );
   }
 }
 
@@ -391,6 +396,7 @@ async function fetchOne(
   }
 
   const { work } = await downloadArchive(
+    tag,
     ghAsset,
     asset.ext,
     `goccia-vendor-${tag}-`,
@@ -410,26 +416,41 @@ async function fetchOne(
       sourceAssetDigest: ghAsset.digest ?? null,
     };
   } finally {
-    await rm(work, { recursive: true, force: true });
+    await removeWorkDir(work);
   }
 }
 
-/** The entry with its `wasm` fields set from this release: the modules of
- *  its `wasm32-wasip1` archive, staged under `public/engines/`, or none when
- *  the release has no such archive. A failure here is a warning; the native
- *  binaries still serve the version. */
-async function withWasmModules(
-  tag: string,
-  release: GhRelease,
-  entry: ManifestEntry,
-  cached: ManifestEntry | null,
-): Promise<ManifestEntry> {
+/** The entry without its `wasm` fields. */
+function withoutWasmFields(entry: ManifestEntry): ManifestEntry {
   const {
     wasm: _previous,
     wasmSourceAssetDigest: _previousDigest,
     wasmStaging: _previousStaging,
     ...base
   } = entry;
+  return base;
+}
+
+function warnWasmSkipped(tag: string, err: Error): void {
+  console.warn(
+    `[fetch-binaries] WARN: ${tag}: WebAssembly modules skipped: ${err.message}`,
+  );
+}
+
+/** The entry with its `wasm` fields set from this release: the modules of
+ *  its `wasm32-wasip1` archive, staged under `public/engines/`, or none when
+ *  the release has no such archive. A failure here is a warning; the native
+ *  binaries still serve the version. With `throwDigestMismatch` (the
+ *  nightly), a digest mismatch is thrown instead, so the caller can read a
+ *  replaced release again. */
+async function withWasmModules(
+  tag: string,
+  release: GhRelease,
+  entry: ManifestEntry,
+  cached: ManifestEntry | null,
+  options: { throwDigestMismatch?: boolean } = {},
+): Promise<ManifestEntry> {
+  const base = withoutWasmFields(entry);
   const name = wasmArchiveName(tag);
   const ghAsset = release.assets.find((a) => a.name === name);
   if (!ghAsset) {
@@ -457,9 +478,11 @@ async function withWasmModules(
   let work: string | null = null;
   try {
     const download = await downloadArchive(
+      tag,
       ghAsset,
       "tar.gz",
       `goccia-vendor-wasm-${tag}-`,
+      true,
     );
     work = download.work;
     const wasm = await stageWasmModules({
@@ -475,12 +498,13 @@ async function withWasmModules(
       wasmStaging: WASM_STAGING_REVISION,
     };
   } catch (err) {
-    console.warn(
-      `[fetch-binaries] WARN: ${tag}: WebAssembly modules skipped: ${(err as Error).message}`,
-    );
+    if (options.throwDigestMismatch && err instanceof DigestMismatchError) {
+      throw err;
+    }
+    warnWasmSkipped(tag, err as Error);
     return base;
   } finally {
-    if (work) await rm(work, { recursive: true, force: true });
+    if (work) await removeWorkDir(work);
   }
 }
 
@@ -554,17 +578,33 @@ async function main(): Promise<void> {
 
   // Nightly: hard-fail if it doesn't land *and* there's no cached binary,
   // matching the existing fail-loud behavior of fetch-nightly-binary.mjs.
+  // The nightly workflow can replace the release while this runs (#3134): an
+  // archive that no longer matches the record read earlier sends the nightly
+  // through again with a fresh record. A wasm mismatch nothing explains is
+  // the warning it always was.
   let nightlyEntry: ManifestEntry | null = null;
   try {
-    const release = await plan.release(NIGHTLY_TAG);
     const cached = cachedByTag.get(NIGHTLY_TAG) ?? null;
-    nightlyEntry = await withWasmModules(
-      NIGHTLY_TAG,
-      release,
-      await fetchOne(NIGHTLY_TAG, release, asset, cached),
-      cached,
+    nightlyEntry = await vendorReplaceableRelease(
+      await plan.release(NIGHTLY_TAG),
+      {
+        refresh: () => plan.refresh(NIGHTLY_TAG),
+        native: (release) => fetchOne(NIGHTLY_TAG, release, asset, cached),
+        wasm: (release, entry) =>
+          withWasmModules(NIGHTLY_TAG, release, entry, cached, {
+            throwDigestMismatch: true,
+          }),
+        withoutWasm: (entry, err) => {
+          warnWasmSkipped(NIGHTLY_TAG, err);
+          return withoutWasmFields(entry);
+        },
+        warn: lookupContext.warn,
+      },
     );
   } catch (err) {
+    // A step that stopped partway through replacing the binaries left a pair
+    // no entry describes, the cached one included.
+    if (err instanceof BinaryPairChangedError) throw err;
     const cached = cachedByTag.get(NIGHTLY_TAG);
     if (
       cached &&
@@ -574,11 +614,10 @@ async function main(): Promise<void> {
       console.warn(
         `[fetch-binaries] nightly fetch failed (${(err as Error).message}); reusing cached vendor/${NIGHTLY_TAG}`,
       );
-      const { wasm, wasmSourceAssetDigest, wasmStaging, ...rest } = cached;
       nightlyEntry =
-        wasm && wasmModulesStaged(PUBLIC_DIR, wasm)
-          ? { ...rest, wasm, wasmSourceAssetDigest, wasmStaging }
-          : rest;
+        cached.wasm && wasmModulesStaged(PUBLIC_DIR, cached.wasm)
+          ? cached
+          : withoutWasmFields(cached);
     } else {
       throw new Error(
         `nightly is required but fetch failed and no cached binary exists: ${(err as Error).message}`,

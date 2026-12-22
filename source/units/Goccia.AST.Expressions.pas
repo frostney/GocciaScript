@@ -485,6 +485,7 @@ type
   private
     FParameters: TGocciaParameterArray;
     FBody: TGocciaASTNode;
+    FReturnType: string;
     FIsAsync: Boolean;
     FIsGenerator: Boolean;
     FHasOwnPrototype: Boolean;
@@ -501,6 +502,7 @@ type
       const ASpan: TGocciaSourceSpan);
     property Parameters: TGocciaParameterArray read FParameters;
     property Body: TGocciaASTNode read FBody;
+    property ReturnType: string read FReturnType write FReturnType;
     property IsAsync: Boolean read FIsAsync write FIsAsync;
     property IsGenerator: Boolean read FIsGenerator write FIsGenerator;
     // True when this function node represents a `function`/`function*`
@@ -627,6 +629,7 @@ type
   TGocciaGetterExpression = class(TGocciaExpression)
   private
     FBody: TGocciaASTNode;
+    FReturnType: string;
     FSourceRange: TGocciaLazySourceText;
     FDirectEvalUsage: TGocciaDirectEvalUsage;
     function GetSourceText: string;
@@ -635,6 +638,7 @@ type
     procedure ForEachChild(const AVisitor: TGocciaASTChildVisitor); override;
     constructor Create(const ABody: TGocciaASTNode; const ASpan: TGocciaSourceSpan);
     property Body: TGocciaASTNode read FBody;
+    property ReturnType: string read FReturnType write FReturnType;
     property SourceText: string read GetSourceText write SetSourceText;
     property SourceRange: TGocciaLazySourceText read FSourceRange write FSourceRange;
     property DirectEvalUsage: TGocciaDirectEvalUsage read FDirectEvalUsage

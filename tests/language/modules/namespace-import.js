@@ -36,6 +36,43 @@ describe("namespace import", () => {
     expect(math.PI).toBe(3.14159);
   });
 
+  test("an object that inherits from a namespace cannot be assigned through it", () => {
+    // ES2026 §10.4.6.9 [[Set]] of a module namespace returns false for every key, also when an
+    // inheriting object's assignment reaches it (§10.1.9.2 OrdinarySetWithOwnDescriptor step 1.b.i).
+    const child = Object.create(math);
+    expect(() => {
+      child.PI = 0;
+    }).toThrow(TypeError);
+    expect(() => {
+      child.notAnExport = 1;
+    }).toThrow(TypeError);
+    expect(Reflect.set(child, "PI", 0)).toBe(false);
+    expect(Object.hasOwn(child, "PI")).toBe(false);
+    expect(Object.hasOwn(child, "notAnExport")).toBe(false);
+    expect(child.PI).toBe(3.14159);
+    expect(math.PI).toBe(3.14159);
+  });
+
+  test("an array nearer than a namespace decides for its own length and elements", () => {
+    // ES2026 §10.1.9.2 OrdinarySetWithOwnDescriptor step 2: the first owner on the prototype chain decides,
+    // so the namespace is asked only for a key the array does not own.
+    const parent = Object.setPrototypeOf([10], math);
+    const child = Object.create(parent);
+    child.length = 7;
+    child[0] = 7;
+    expect(Object.hasOwn(child, "length")).toBe(true);
+    expect(Object.hasOwn(child, "0")).toBe(true);
+    expect(parent.length).toBe(1);
+    expect(parent[0]).toBe(10);
+    expect(() => {
+      child[1] = 7;
+    }).toThrow(TypeError);
+    expect(() => {
+      child.notAnExport = 1;
+    }).toThrow(TypeError);
+    expect(Object.hasOwn(child, "1")).toBe(false);
+  });
+
   test("creates a namespace object for JSON modules", () => {
     expect(configJson.name).toBe("goccia-test");
     expect(configJson.version).toBe("1.0.0");
