@@ -8,7 +8,7 @@
 - **Change workflow** — Git and pull request mechanics follow known-good-route `git-workflow`; a GocciaScript change adds spec verification, tests, and docs or ADR updates
 - **Pull request titles** — Conventional Commits, because `cliff.toml` builds the changelog from the squash-merge subject
 - **Verification** — Run the JavaScript suite before every push: `./build.pas testrunner` and `./build/GocciaTestRunner -P tests` ([Testing requirements](../../CONTRIBUTING.md#3-testing-requirements) explains `-P`)
-- **After a merge** — `main` is delivered without a further step: CI runs on it, docs changes go live on the website, and a later nightly prerelease, built from a passing `main` commit that contains the merge, carries the programs ([After a merge](#after-a-merge))
+- **After a merge** — `main` is delivered without a further step: CI runs on it, docs changes go live on the website, and a later nightly prerelease, built from a passing `main` commit that contains the merge, carries the programs ([After a merge](#after-a-merge)); `git-workflow`'s clean-up removes a merged worktree that holds only generated files ([Merged worktrees](#merged-worktrees))
 
 ## Local setup
 
@@ -212,3 +212,35 @@ website or the nightly carries is delivered once CI passes.
   cd gocciascript-nightly-<platform>
   ./GocciaTestRunner -P tests
   ```
+
+### Merged worktrees
+
+A worktree whose pull request is merged holds no work, only its checkout and
+what a build left in it. `git-workflow`'s clean-up script
+(`merged_worktrees.py`) removes such a worktree after a merge, and keeps one
+that holds an ignored file it cannot tell from local data, because removing a
+worktree deletes its ignored files too
+([what is safe to remove](https://github.com/frostney/known-good-route/blob/main/git-workflow/references/merged-worktrees.md#safe-to-remove)).
+
+`.github/merged-worktrees.json` names the ignored paths a build of this
+repository writes again, beyond the dependency and build output the clean-up
+knows by itself, such as `node_modules/`, `build/` and `website/.next/`:
+
+| Path | Written again by |
+|---|---|
+| `source/units/Goccia.Version.Generated.inc` | `build.pas` |
+| `fixtures/ffi/libfixture.dylib`, `.so`, `.dll` | `fixtures/ffi/build.sh` |
+| `website/.source/` | `fumadocs-mdx`, in the site's `postinstall` |
+| `website/src/generated/` | `ensure-generated-manifest.ts` in the site's `postinstall`, `fetch-binaries.ts` in its `prebuild` ([Playground engines](../../website/README.md#playground-engines)) |
+| `website/vendor/`, `website/public/engines/` | `fetch-binaries.ts` in the site's `prebuild` ([Playground engines](../../website/README.md#playground-engines)) |
+
+A change that adds an ignored path a build or a script writes adds it to that
+file. A path that can hold something a person asked for or put there stays
+out: `tmp/`, where commands write the results and probes they were asked for,
+and `.goccia/`, the package cache of provider imports, which no build writes.
+`website/vendor/` is listed whole although an offline build
+(`SKIP_VENDOR_FETCH=1`) uses engines placed there by hand: the clean-up removes
+them with the worktree, so keep the only copy of such an engine somewhere else.
+The clean-up itself keeps a worktree for an `.env` or key file, inside a listed
+directory too. It reads the file at the worktree's own `HEAD`, so a branch made
+before a path was listed is still kept for it.
