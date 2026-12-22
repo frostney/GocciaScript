@@ -20251,9 +20251,10 @@ end;
 // AAfterExportDefault marks an `interface` after `export default`, where the
 // word is never an expression to export: a module is strict mode code (ES2026
 // §11.2.2), in which it is a reserved word (§12.7.2) that is no identifier
-// (§13.1.1), and no other code has a default export. So a name on a later line makes it a declaration under ASI
-// too, as it does for TypeScript. What follows the name is asked as after
-// `export interface`, so SkipInterfaceDeclaration refuses the same heads.
+// (§13.1.1), and no other code has a default export. So a name on a later
+// line makes it a declaration under ASI too, as it does for TypeScript. What
+// follows the name is asked as after `export interface`, so
+// SkipInterfaceDeclaration refuses the same heads.
 function TGocciaParser.IsTypeDeclaration(const ANextTokens, ALaterLineTokens,
   AAfterWordNameTokens: TTypeTokenSet;
   const AAfterExportDefault: Boolean): Boolean;

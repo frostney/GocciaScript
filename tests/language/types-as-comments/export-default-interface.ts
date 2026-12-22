@@ -16,7 +16,9 @@ import interfaceValue from "./helpers/default-interface-named-value.ts";
 // the constant with it.
 // TypeScript's parser takes every form here. Its checker merges the
 // default-exported interfaces of one module into one declaration, and so
-// reports the type parameter lists that differ between them (TS2428).
+// reports the type parameter lists that differ between them (TS2428); it also
+// refuses `let` and `static` as names in a module (TS1214) and an empty type
+// argument list (TS1099), which GocciaScript, checking no types, erases.
 interface Base { value: number }
 
 export default interface EmptyBody {}
@@ -105,7 +107,8 @@ export default interface from<T> extends Base { other: T }
 
 const afterNameFrom = 15;
 
-// So do `let` and `static`, which are no reserved words in a declared name.
+// So do `let` and `static`: GocciaScript does not check a declared name
+// against the words strict code reserves.
 export default interface let { value: number }
 
 const afterNameLet = 20;

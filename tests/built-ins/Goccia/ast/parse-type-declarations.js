@@ -214,18 +214,28 @@ describe("ast.parse type-level declarations", () => {
   });
 
   test("a default-exported interface is an exported interface over its whole text", () => {
-    const lines = [
-      "export default interface I { x: number }",
-      "export default class C {}",
-      "export /* a */ default /* b */ interface /* c */ J /* d */ {}",
-      "export default interface K<> {}",
-    ];
+    const declaration = "export default interface I { x: number }";
+    const defaultClass = "export default class C {}";
 
-    expect(topLevel(lines.join("\n") + "\n")).toEqual([
-      { kind: "ExportInterfaceDeclaration", typeOnly: true, text: lines[0] },
-      { kind: "ExportDefaultDeclaration", typeOnly: undefined, text: lines[1] },
-      { kind: "ExportInterfaceDeclaration", typeOnly: true, text: lines[2] },
-      { kind: "ExportInterfaceDeclaration", typeOnly: true, text: lines[3] },
+    expect(topLevel(`${declaration}\n${defaultClass}\n`)).toEqual([
+      { kind: "ExportInterfaceDeclaration", typeOnly: true, text: declaration },
+      { kind: "ExportDefaultDeclaration", typeOnly: undefined, text: defaultClass },
+    ]);
+  });
+
+  test("a default-exported interface with a comment between every two tokens covers the comments", () => {
+    const declaration = "export /* a */ default /* b */ interface /* c */ J /* d */ {}";
+
+    expect(topLevel(`${declaration}\n`)).toEqual([
+      { kind: "ExportInterfaceDeclaration", typeOnly: true, text: declaration },
+    ]);
+  });
+
+  test("a default-exported interface with an empty type parameter list is an exported interface", () => {
+    const declaration = "export default interface K<> {}";
+
+    expect(topLevel(`${declaration}\n`)).toEqual([
+      { kind: "ExportInterfaceDeclaration", typeOnly: true, text: declaration },
     ]);
   });
 

@@ -82,23 +82,44 @@ describe("ast.parse type-level declarations under ASI", () => {
     expect(declaration.kind).toBe("VariableDeclaration");
   });
 
-  test("a default-exported interface keeps its kind wherever its name is", () => {
-    const declarations = [
-      "export default interface I {}",
-      "export default interface\nJ {}",
-      "export default\ninterface\nK\n{}",
-      "export default interface /* a comment that\nholds a line break */ L {}",
-    ];
+  test("a default-exported interface with its name on the line of interface keeps its kind", () => {
+    const declaration = "export default interface I {}";
+    const source = `${declaration}\nconst value = 1\n`;
 
-    for (const declaration of declarations) {
-      const source = declaration + "\nconst value = 1\n";
-      const nodes = parse(source).root.children;
+    expect(parse(source).root.children.map((node) => [node.kind, node.typeOnly, source.slice(node.start, node.end)])).toEqual([
+      ["ExportInterfaceDeclaration", true, declaration],
+      ["VariableDeclaration", undefined, "const value = 1"],
+    ]);
+  });
 
-      expect(nodes.map((node) => [node.kind, node.typeOnly, source.slice(node.start, node.end)])).toEqual([
-        ["ExportInterfaceDeclaration", true, declaration],
-        ["VariableDeclaration", undefined, "const value = 1"],
-      ]);
-    }
+  test("a default-exported interface with its name on the line after interface keeps its kind", () => {
+    const declaration = "export default interface\nJ {}";
+    const source = `${declaration}\nconst value = 1\n`;
+
+    expect(parse(source).root.children.map((node) => [node.kind, node.typeOnly, source.slice(node.start, node.end)])).toEqual([
+      ["ExportInterfaceDeclaration", true, declaration],
+      ["VariableDeclaration", undefined, "const value = 1"],
+    ]);
+  });
+
+  test("a default-exported interface with a line break after every token keeps its kind", () => {
+    const declaration = "export default\ninterface\nK\n{}";
+    const source = `${declaration}\nconst value = 1\n`;
+
+    expect(parse(source).root.children.map((node) => [node.kind, node.typeOnly, source.slice(node.start, node.end)])).toEqual([
+      ["ExportInterfaceDeclaration", true, declaration],
+      ["VariableDeclaration", undefined, "const value = 1"],
+    ]);
+  });
+
+  test("a default-exported interface with a comment that holds a line break before its name keeps its kind", () => {
+    const declaration = "export default interface /* a comment that\nholds a line break */ L {}";
+    const source = `${declaration}\nconst value = 1\n`;
+
+    expect(parse(source).root.children.map((node) => [node.kind, node.typeOnly, source.slice(node.start, node.end)])).toEqual([
+      ["ExportInterfaceDeclaration", true, declaration],
+      ["VariableDeclaration", undefined, "const value = 1"],
+    ]);
   });
 
   test("the semicolon-less type-only module forms report their specifiers and module path", () => {

@@ -61,7 +61,9 @@ node's text says which one it is.
 
 - ADR 0161's sentence that `export default interface` is a syntax error with no kind no longer holds. Its other
   statements about interfaces do.
-- A `.js` or `.mjs` file takes the form wherever it takes `export interface`.
+- A `.js` or `.mjs` file takes the form wherever it takes `export interface`, and so does script code, where
+  GocciaScript accepts an `export` declaration at the top level (ADR 0140): it is erased there as `export interface`
+  is, while `export default 1;` stays `Cannot use import or export outside a module`.
 - What an interface must hold after its name, its body above all, is asked by the routine the two forms share, so
   the default form gets every check `export interface` gets and no others (ADR 0291).
 - `interface D {}` followed by `export default D;` still fails at run time with `D is not defined`. TypeScript

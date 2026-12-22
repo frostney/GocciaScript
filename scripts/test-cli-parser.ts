@@ -3418,7 +3418,9 @@ console.log("export default interface...");
   // from stdin, and the first accepted form also from a `.js` and a `.ts`
   // file, which take it as they take `export interface`. A row runs under ASI
   // too only where a line break comes inside the form, where the reading
-  // depends on it, and the two forms of the report run under both.
+  // depends on it, and the two forms of the report run under both. The rows
+  // of a head that stops before its body repeat #3089's for the default form
+  // on purpose: ADR 0290 gives it every check `export interface` gets.
   const tmp = mkdtemp("goccia-export-default-interface-");
   try {
     for (const { desc, source, line, asi } of noDeclaration)
@@ -3430,7 +3432,9 @@ console.log("export default interface...");
 
     for (const [index, { desc, source, asi }] of erased.entries())
       for (const flags of asi ? [[], ["--compat-asi"]] : [[]]) {
-        const inputs = index === 0 ? sourceInputs(tmp, source) : [{ where: "stdin", stdin: source, args: [] as string[] }];
+        const inputs = index === 0 && flags.length === 0
+          ? sourceInputs(tmp, source)
+          : [{ where: "stdin", stdin: source, args: [] as string[] }];
         for (const { where, stdin, args } of inputs) {
           const label = `export default interface: ${desc} (${where}, ${mode(flags)})`;
           const res = runLoaderJson(stdin, [...flags, ...args]);
@@ -3442,10 +3446,14 @@ console.log("export default interface...");
       }
 
     // `--compat-non-strict-mode` changes nothing here: a module is strict
-    // code with it too, so `interface` is not read as a variable.
+    // code with it too, so `interface` is not read as a variable, and the
+    // declaration is erased as without it.
     for (const source of [`export default interface;\n${after}`, `export default interface + 1;\n${after}`])
       refused("export default interface with no name in non-strict mode", source, ["--compat-non-strict-mode"],
         { message: reservedWord, line: 1, column: 16 });
+    const nonStrict = runLoaderJson(erased[0].source, ["--compat-non-strict-mode"]);
+    if (nonStrict.exitCode !== 0 || normalizeLineEndings(nonStrict.json.output) !== "ran\n")
+      throw new Error(`export default interface in non-strict mode: should run, got ${JSON.stringify(nonStrict.json)}`);
   } finally {
     clean(tmp);
   }
