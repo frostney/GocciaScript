@@ -19,9 +19,10 @@
  *  is missing from the site). Server errors (`500`, `502`, `503`, `504`),
  *  `429` (except with a refused token, which falls back to unauthenticated at
  *  once), timeouts, and network errors go through `scripts/lib/retry-fetch.ts`
- *  before failing; they are not refusals unless the final unauthenticated
- *  attempt still ends in `429`, so a 404, 5xx, timeout or network failure
- *  still fails without asking the live site.
+ *  before failing. A request whose unauthenticated attempts saw a `429`
+ *  still falls back to the live site, also when it then ends in a 5xx, a
+ *  timeout or a network failure, as on `main`; a 404, 5xx, timeout or
+ *  network failure with no refusal fails without asking the live site.
  *
  *  Everything reaches the network through the `fetch` the caller passes, so
  *  the tests run these lookups against stand-ins. */

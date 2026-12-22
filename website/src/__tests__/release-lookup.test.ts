@@ -91,7 +91,6 @@ const SITE_VERSIONS = {
 
 type Call = { url: string; authorization: string | null };
 
-/** A stand-in `fetch` answering from `answer`, recording every request. */
 /** A clock that moves only when the code under test pauses. */
 function counterClock(): RetryOptions {
   let time = 0;
@@ -103,6 +102,7 @@ function counterClock(): RetryOptions {
   };
 }
 
+/** A stand-in `fetch` answering from `answer`, recording every request. */
 function standIn(
   answer: (url: string, authorization: string | null) => Response,
   env: Record<string, string | undefined> = {},
