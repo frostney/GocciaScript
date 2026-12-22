@@ -3074,6 +3074,29 @@ console.log("Module specifiers and config paths with embedded NUL characters are
     expectExcludes(sbRes.stdout, "LOADED", "sandbox NUL import");
     expectIncludes(sbRes.stdout, 'Error: "Module not found: \\"/data/key.txt\\u0000zzz\\""', "sandbox NUL import");
 
+    // A registered module is never reached through a specifier with a NUL in a directory name, which the registry's key
+    // would otherwise judge by the text before the NUL. The same module loads by its own name.
+    mkdirSync(join(proj, "lib"));
+    writeFileSync(
+      join(proj, "virtual.mjs"),
+      [
+        'console.log("GOOD " + (await import("./lib/v.js")).default);',
+        "try {",
+        '  const m = await import("./lib\\0zz/v.js");',
+        '  console.log("LOAD" + "ED " + m.default);',
+        "} catch (e) {",
+        '  console.log(e.name + ": " + JSON.stringify(e.message));',
+        "}",
+      ].join("\n") + "\n",
+    );
+    const virtualRes = run(RUNNER, ["virtual.mjs", "--module", `${join(proj, "lib", "v.js")}=export default 7`], {
+      cwd: proj,
+    });
+    expectExit(virtualRes, 0, "registered module behind a NUL");
+    expectIncludes(virtualRes.stdout, "GOOD 7", "registered module behind a NUL");
+    expectExcludes(virtualRes.stdout, "LOADED", "registered module behind a NUL");
+    expectIncludes(virtualRes.stdout, 'Error: "Module not found: \\"./lib\\u0000zz/v.js\\""', "registered module behind a NUL");
+
     // Paths a config names: each fails as a missing file would, never reading the file named before the NUL. A read
     // scope judges such a path by the text before the NUL, the file a host call would reach, so a deny-read on that
     // file still denies it; a scope with a NUL is refused. (sandbox.copy, sandbox.copy-rw and log are refused when the config is read:

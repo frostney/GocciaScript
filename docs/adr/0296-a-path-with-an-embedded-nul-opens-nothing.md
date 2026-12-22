@@ -36,31 +36,32 @@ file. A scope was resolved the same way: `"deny-read": ["./data/key.txt\0zzz"]` 
 
 ## Decision
 
-1. **No host call opens a path with an embedded NUL.** `HostPathHasNul` in `FileUtils` names the check. The host
-   file calls there (existence and type checks, listing, reads, writes, replacements and the calls that walk from a
-   pinned directory), `TryEncodeUTF8NullTerminated`, the module content provider, the engine's own file reads,
-   `HostOutputFiles` and the CLI's `globals` reader refuse it as they refuse a file that is not there: a check
-   answers false, a read raises `Unable to open file "<path>": the path has an embedded NUL or an unpaired
-   surrogate`, a write `Unable to create file "<path>": ...`, and a call that returns an error gives that reason,
-   the one ADR 0292 uses.
+1. **No host call opens a path with an embedded NUL.** `HostPathHasNul` in `FileUtils` names the check. The host file
+   calls there (existence and type checks, listing, reads, writes, replacements and the calls that walk from a pinned
+   directory), `TryEncodeUTF8NullTerminated`, the module content provider, the engine's own file reads,
+   `HostOutputFiles` and the CLI's `globals` reader refuse it as they refuse a file that is not there: a check answers
+   false, a read raises `Unable to open file "<path>": the path has an embedded NUL or an unpaired surrogate`, a write
+   `Unable to create file "<path>": ...`, and a call that returns an error gives that reason, the one ADR 0292 uses.
 2. **A module request with a NUL is a missing module.** A specifier with one, or an alias, `imports` entry or package
-   target that gives one, fails with `Module not found: "<specifier>"` before any file is probed; a resolver trying
-   candidates never tries one that holds a NUL. A static import fails the module graph the same way.
-3. **A capability judges the text before the NUL.** Where a path with a NUL reaches a capability check, as from
-   `FFI.open` or a config `globals` data file, `CanonicalCapabilityPath` judges it as the file a host call reading
-   the name would reach. A deny scope covering that file covers the path, and a grant covering it lets the call go on
-   to the refusal of the first point. The decision and its audit record come first, as ADR 0262 orders them: a
-   denied path is `PermissionDenied`, and `FFI.open` of a granted one still fails with `Failed to load library:
-   <path> (<reason>)`. An import never reaches a capability check: the second point refuses it first, so it is
-   `Module not found` under a deny scope as without one, and no read is decided or audited. `ResolveHostRealPath`
-   itself answers that the host could not resolve the path, so a caller that confines a write or a package by real
-   path (ADR 0263, point 4) refuses it. This refines ADR 0263, which judges a path the host reports missing by its
-   existing ancestor: a path with a NUL is not missing, since the file before the NUL may exist.
+   target that gives one, fails with `Module not found: "<specifier>"` before any file is probed or any registered
+   module is looked up; a resolver trying candidates never tries one that holds a NUL. A static import fails the module
+   graph the same way.
+3. **A capability judges the text before the NUL.** On every platform, the Lakon lane included, where a path with a NUL
+   reaches a capability check, as from `FFI.open` or a config `globals` data file, `CanonicalCapabilityPath` judges it
+   as the file a host call reading the name would reach. A deny scope covering that file covers the path, and a grant
+   covering it lets the call go on to the refusal of the first point. The decision and its audit record come first, as
+   ADR 0262 orders them: a denied path is `PermissionDenied`, and `FFI.open` of a granted one still fails with `Failed
+   to load library: <path> (<reason>)`. An import never reaches a capability check: the second point refuses it first,
+   so it is `Module not found` under a deny scope as without one, and no read is decided or audited.
+   `ResolveHostRealPath` itself answers that the host could not resolve the path, so a caller that confines a write or a
+   package by real path (ADR 0263, point 4) refuses it, on Windows too. This refines ADR 0263, which judges a path the
+   host reports missing by its existing ancestor and leaves Windows and the Lakon lane as they were: a path with a NUL
+   is not missing, since the file before the NUL may exist.
 4. **A scope with a NUL is an invalid value.** A `read` or `ffi` scope with an embedded NUL, a scope of NULs alone and
-   one ending in a NUL included, raises `EGocciaCapabilityScopeUnresolved` with the reason, and a config reports it
-   as an invalid scope, as ADR 0263
-   refuses a scope whose real path is unknown: it names neither what was written nor anything a request could
-   match. A command line cannot carry a NUL, so only a config or an embedder can give one.
+   one ending in a NUL included, raises `EGocciaCapabilityScopeUnresolved` with the reason, and a config reports it as
+   an invalid scope (one of NULs alone as an empty scope), as ADR 0263 refuses a scope whose real path is unknown: it
+   names neither what was written nor anything a request could match. A command line cannot carry a NUL, so only a
+   config or an embedder can give one.
 
 ## Consequences
 
