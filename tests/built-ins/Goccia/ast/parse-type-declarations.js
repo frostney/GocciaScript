@@ -261,7 +261,8 @@ describe("ast.parse type-level declarations", () => {
 
   // An interface that never reaches its body used to be a declaration over the
   // statements after it, up to the next block, which was taken for the body.
-  const withoutBody = (head) => () => parse(head + "\nconst value = 1;\n{ run(); }\n", { fileName: "types.ts" });
+  const withoutBody = (head, options) => () =>
+    parse(head + "\nconst value = 1;\n{ run(); }\n", { fileName: "types.ts", ...options });
 
   test("an interface with no body after its name is a SyntaxError", () => {
     expect(withoutBody("interface Shape")).toThrow(SyntaxError);
@@ -305,8 +306,6 @@ describe("ast.parse type-level declarations", () => {
   // An ambient class, enum, namespace or module that never reaches its body
   // used to be a declaration over the statements after it, up to the next
   // block, which was taken for the body. Each is a SyntaxError for both views.
-  const ambientWithoutBody = (head, options) => () =>
-    parse(head + "\nconst value = 1;\n{ run(); }\n", { fileName: "types.ts", ...options });
 
   const ambientWithoutBodyCases = [
     ["an ambient class", "declare class Shape", 'Expected "{" before class body (2:1)'],
@@ -328,8 +327,8 @@ describe("ast.parse type-level declarations", () => {
   for (const [form, head, message] of ambientWithoutBodyCases) {
     for (const [view, options] of ambientWithoutBodyViews) {
       test(`${form} with no body before the next line is a SyntaxError (${view} view)`, () => {
-        expect(ambientWithoutBody(head, options)).toThrow(SyntaxError);
-        expect(ambientWithoutBody(head, options)).toThrow(message);
+        expect(withoutBody(head, options)).toThrow(SyntaxError);
+        expect(withoutBody(head, options)).toThrow(message);
       });
     }
   }

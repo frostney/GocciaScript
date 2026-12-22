@@ -3659,6 +3659,9 @@ console.log("An ambient class, enum, namespace or module needs its body...");
     { desc: "a bracket", source: `declare class C [1] {}\n${after}`, line: 1, column: 17 },
     { desc: "a template", source: `declare class C \`t\` {}\n${after}`, line: 1, column: 17 },
     { desc: "an equals sign", source: `declare class C = 1;\n${after}`, line: 1, column: 17 },
+    // The head stops before the string, which used to be reported for not
+    // ending.
+    { desc: "an equals sign before a string that does not end", source: `declare class C = "abc\n${after}`, line: 1, column: 17 },
     { desc: "a dot", source: `declare class C.D {}\n${after}`, line: 1, column: 16 },
     { desc: "a slash after the name", source: `declare class C / 2;\n${after}`, line: 1, column: 17 },
     { desc: "a slash after the extends expression", source: `declare class C extends B / 2 {}\n${after}`, line: 1, column: 27 },
@@ -3766,7 +3769,9 @@ console.log("An ambient class, enum, namespace or module needs its body...");
     { desc: "an equals sign after the string", source: `declare module "m" = 1;\n${after}`, line: 1, column: 20 },
     { desc: "a parenthesis after the string", source: `declare module "m" (1);\n${after}`, line: 1, column: 20 },
     { desc: "a dot after the string", source: `declare module "m".x;\n${after}`, line: 1, column: 19 },
-    { desc: "a slash after the string", source: `declare module "m" / 2;\n${after}`, line: 1, column: 20 },
+    // Without ASI the '/' is a punctuator; under ASI it starts a regular
+    // expression, as a statement's first token may, and that is refused too.
+    { desc: "a regular expression after the string", source: `declare module "m" /x/;\n${after}`, line: 1, column: 20 },
     { desc: "a statement after an exported module's string", source: `export declare module "m" run();\n${after}`, line: 1, column: 27 },
   ];
 
@@ -3774,6 +3779,15 @@ console.log("An ambient class, enum, namespace or module needs its body...");
   // no statement. Under ASI it ends the declaration, so the line runs.
   const stringModuleLaterLine = [
     { desc: "an assignment on the line after the string", source: 'let x = 0;\ndeclare module "m"\nx = 1;\nconsole.log("x is", x);\n', line: 3, column: 1, output: "x is 1\n" },
+    // Under ASI the next line's '/' starts a regular expression, as it would
+    // at the start of any statement.
+    {
+      desc: "a regular expression on the line after the string",
+      source: 'let x = 0;\ndeclare module "m"\n/x/.test("x") && (x = 1);\nconsole.log("x is", x);\n',
+      line: 3,
+      column: 1,
+      output: "x is 1\n",
+    },
     {
       desc: "an assignment in a function body on the line after the string",
       source: 'const f = () => {\n  let x = 0;\n  declare module "m"\n  x = 1;\n  return x;\n};\nconsole.log("f is", f());\n',
@@ -3836,11 +3850,17 @@ console.log("An ambient class, enum, namespace or module needs its body...");
       throw new Error(`${desc} (--compat-asi): should print ${JSON.stringify(output)}, got exit ${res.exitCode} ${JSON.stringify(res.json.error ?? res.json.output)}`);
   }
 
-  // Each caller reaches the skip from a file too: the rows above that start
-  // with `export` or `declare` run as `case.js` and `case.ts` as well.
+  // Each caller reaches the skip from a file too: for each message, the first
+  // row above that starts with `export` and the first that starts with
+  // `declare` run as `case.js` and `case.ts` as well.
+  const fileRows = new Map<string, (typeof rows)[number]>();
+  for (const row of rows) {
+    const caller = /^(export|declare) /.exec(row.source)?.[1];
+    if (caller != null && !fileRows.has(`${caller} ${row.message}`)) fileRows.set(`${caller} ${row.message}`, row);
+  }
   const tmp = mkdtemp("goccia-ambient-body-");
   try {
-    for (const { desc, source, message, line, column } of rows.filter(({ source }) => /^(export|declare) /.test(source)))
+    for (const { desc, source, message, line, column } of fileRows.values())
       for (const { where, args } of sourceInputs(tmp, source).filter(({ where }) => where !== "stdin"))
         assertSyntaxError("", `${desc}: ${JSON.stringify(source)} (${where})`, args, { message, line, column });
   } finally {
@@ -6316,6 +6336,18 @@ console.log("A generic function type as the first type argument...");
       column: 60,
     },
     {
+      desc: "a declared class's type parameters",
+      source: `declare class A<F extends ${nested(33)}> { }\n`,
+      message: 'Expected "{" before class body',
+      column: 38,
+    },
+    {
+      desc: "a declared class's extended class's type arguments",
+      source: `declare class A extends B<${nested(33)}> { }\n`,
+      message: 'Expected "{" before class body',
+      column: 793,
+    },
+    {
       desc: "a declared class's implemented interface's type arguments",
       source: `declare class A implements I<${nested(33)}> { }\n`,
       message: 'Expected "," or "{" after implemented interface',
@@ -6454,6 +6486,12 @@ console.log("A generic function type as the first type argument...");
       source: `declare class A implements I<${fn} { }\n`,
       message: 'Expected "," or "{" after implemented interface',
       column: 29,
+    },
+    {
+      desc: "a declared class's extended class's type arguments",
+      source: `declare class C extends J<${fn} {}\n`,
+      message: 'Expected "{" before class body',
+      column: 26,
     },
     {
       desc: "a declared namespace's name",

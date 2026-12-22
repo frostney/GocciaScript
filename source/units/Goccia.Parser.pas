@@ -19844,9 +19844,10 @@ end;
 // be on its line or on a later one, with or without ASI. Any other token
 // there is a SyntaxError at that token, with the message that a plain `enum`
 // or `class` declaration with no name gives (a plain `function` declaration
-// gives it only under --compat-function): the skip that follows does not ask
-// what it skips, so with no name it would run on to the next '{' or ';' and
-// erase what it passed, a block statement included. An ambient name binds
+// gives it only under --compat-function). Without it, a `function`'s skip,
+// which does not ask what it skips, would run on to the next '{' or ';' and
+// erase what it passed, a block statement included, and the head of an enum or
+// a class would take the token for its name. An ambient name binds
 // nothing at run time, so the words strict code reserves are allowed as it,
 // as in TypeScript; `debugger` and an escaped reserved word are not.
 // ANameIndex follows a token that is not the end of the source, so there is a
@@ -20120,12 +20121,16 @@ end;
 // SyntaxError at that token, with and without ASI. The body may start on a
 // later line. A walk to the next '{' or ';' instead would erase the
 // statements it passed and take the next block for the body (#3075, #3108).
-// No expression starts there, so the token is read under the Div goal.
+// No expression starts there, so the token is read under the Div goal. After
+// a module's string, under ASI, the next line may start a statement, so that
+// token is read as a statement's first token is and a regular expression there
+// stays one, as after `global`; without ASI only a '{', a ';', a '}' or the end
+// may follow, and a '/' is refused at its position.
 procedure TGocciaParser.SkipAmbientDeclaration;
 var
   NameIndex: Integer;
   Keyword: string;
-  HasBody: Boolean;
+  Goal: TGocciaLexicalGoal;
 begin
   Advance;
   if CheckUnescapedIdentifierKeyword(KEYWORD_INTERFACE) then
@@ -20155,9 +20160,8 @@ begin
   // one. With no body the declaration ends where a statement ends: at a ';',
   // at a '}' or the end of the source, or under ASI at a line break (ES2026
   // §12.10.1), so the lines after it are statements of their own. Any other
-  // token there is a SyntaxError at that token and nothing is skipped: the
-  // head scan below, which runs to the next '{' or ';', would erase the
-  // statements it passed.
+  // token there is a SyntaxError at that token and nothing is skipped, so the
+  // statements after it are not erased.
   if CheckUnescapedIdentifierKeyword(KEYWORD_GLOBAL) then
   begin
     Advance;
@@ -20181,7 +20185,11 @@ begin
     if Check(gttString) then
     begin
       Advance;
-      if CheckWithLexicalGoal(gttLeftBrace, glgInputElementDiv) then
+      if FAutomaticSemicolonInsertion then
+        Goal := glgInputElementRegExp
+      else
+        Goal := glgInputElementDiv;
+      if CheckWithLexicalGoal(gttLeftBrace, Goal) then
         SkipBracedBody
       else
         ConsumeSemicolonOrASI('Expected "{" or ";" after ' + Keyword + ' name',
@@ -20203,21 +20211,16 @@ begin
     SkipBracedBody;
     Exit;
   end;
-  HasBody := Check(gttEnum);
   if Check(gttConst) then
   begin
     Advance;
-    HasBody := Check(gttEnum);
-    if not HasBody then
+    if not Check(gttEnum) then
     begin
       SkipUntilSemicolon(ssmAmbientDeclaration);
       Exit;
     end;
   end;
-  if Check(gttEnum) then
-    RequireAmbientDeclarationName(FCurrent + 1, 'Expected enum name',
-      SSuggestEnumName);
-  if not HasBody then
+  if not Check(gttEnum) then
   begin
     if Check(gttFunction) then
     begin
@@ -20236,6 +20239,8 @@ begin
   end;
 
   // An enum: its name, then its body.
+  RequireAmbientDeclarationName(FCurrent + 1, 'Expected enum name',
+    SSuggestEnumName);
   Advance;
   Advance;
   if not CheckWithLexicalGoal(gttLeftBrace, glgInputElementDiv) then

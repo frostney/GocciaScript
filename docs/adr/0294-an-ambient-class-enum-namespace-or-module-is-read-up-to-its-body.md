@@ -51,7 +51,8 @@ function body.
 **An ambient class's `implements` list is read as an interface's `extends` list is** (ADR 0291), with its own words:
 an entry is a name or a qualified name, with or without type arguments, and after it comes a `,` or the `{`. That is
 how a class that is not ambient reads its `implements` list, with the messages
-`Expected interface name after "implements"` and `Expected "," or "{" after implemented interface`.
+`Expected interface name after "implements"`, `Expected interface name after ","` or `after "."`, and
+`Expected "," or "{" after implemented interface`.
 
 **What TypeScript's parser reads and its checker refuses is refused here too, as for a class that is not ambient.**
 TypeScript's parser reads an `extends` list and an `implements` entry as expressions, and its checker refuses a second
@@ -62,7 +63,9 @@ refuses each, and nothing would use the expression an ambient head held, so each
 `implements A extends B`, `implements A implements B`, `implements A, {}` and `implements {}`.
 
 **No expression starts where the head is read**, so a `/` there is a punctuator and the error is at it, not at a regular
-expression that does not end.
+expression that does not end. The one exception is the token after a module's string under `--compat-asi`: a statement
+may start on the next line, so that token is read as a statement's first token is, as after `declare global`, and a
+regular expression on the next line stays one.
 
 ### Rejected
 
@@ -84,8 +87,10 @@ expression that does not end.
   one without `--compat-asi`; with it the line break ends the declaration.
 - Source that ran before is now an error where an ambient class's head held one of the forms TypeScript's checker
   refuses (above), or a token after the list such as `implements A B {}`.
-- Source that was an error before reports the token where the head stops: `{ declare module "m" }` now runs, where it
-  was `Unexpected "}" in type syntax`; `declare class implements / 2;` and `declare class C extends B / 2 {}` report the
+- Source that was an error before reports the token where the head stops: `{ declare module "m" }` now runs, as #3075
+  asks, where it was `Unexpected "}" in type syntax` (TypeScript's parser reads it and its checker refuses a module
+  declared inside a block, TS1234), and `declare module "m" }` with no `{` before it is `Expected expression` at the `}`,
+  where it was `Unexpected "}" in type syntax`; `declare class implements / 2;` and `declare class C extends B / 2 {}` report the
   `/`, where they reported a regular expression with no end; `declare class C = "abc` reports the `=`, where it reported
   the string. A `<<` that opens no list in an ambient class's `implements` list or `extends` type arguments, or after a
   namespace's name, was `Unexpected ">" in type syntax` at the `>` left without a partner and now reports the `<<`, as

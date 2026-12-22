@@ -64,6 +64,14 @@ describe("an ambient namespace or module under ASI", () => {
   test("a module named by a string with no body ends at a line break", () => {
     expect(afterModuleStringAtLineBreak).toBe(3)
   })
+
+  test("a module named by a string with no body ends at the closing brace on its line", () => {
+    const calls: string[] = []
+    { calls.push("in"); declare module "virtual:in-block" }
+    calls.push("after")
+
+    expect(calls).toEqual(["in", "after"])
+  })
 })
 
 describe("an ambient class under ASI", () => {
