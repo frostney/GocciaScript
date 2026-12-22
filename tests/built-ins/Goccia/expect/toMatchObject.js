@@ -434,3 +434,134 @@ describe("toMatchObject with typed arrays", () => {
     expect({ 0: 9, 1: 2 }).not.toMatchObject(new Uint8Array([1, 2]));
   });
 });
+
+describe("toMatchObject with Dates, String objects and tagged functions", () => {
+  class SubDate extends Date {}
+
+  test("compares expected Dates in full, top-level and nested", () => {
+    expect(new Date(0)).toMatchObject(new Date(0));
+    expect(new Date(0)).not.toMatchObject(new Date(1));
+    expect(new Date(NaN)).toMatchObject(new Date(NaN));
+    expect(new Date(0)).not.toMatchObject(new Date(NaN));
+    expect({ d: new Date(0) }).toMatchObject({ d: new Date(0) });
+    expect({ d: new Date(0) }).not.toMatchObject({ d: new Date(1) });
+    expect({}).not.toMatchObject(new Date(0));
+    expect(new Date(0)).toMatchObject({});
+    expect(new Date(0)).not.toMatchObject(Object.create(Date.prototype));
+    expect(new SubDate(0)).not.toMatchObject(new Date(1));
+    expect(new Date(0)).toMatchObject(new SubDate(0));
+    expect(new Date(0)).toMatchObject(Object.assign(new Date(0), { extra: 1 }));
+    // without Date.prototype an expected Date is a shape with no keys, as Vitest's instanceof Date decides
+    expect(new Date(5)).toMatchObject(Object.setPrototypeOf(new Date(0), null));
+  });
+
+  test("compares a Date or RegExp against an expected function tagged as one", () => {
+    const fakeDate0 = () => {};
+    fakeDate0[Symbol.toStringTag] = "Date";
+    fakeDate0.valueOf = () => 0;
+    expect(new Date(0)).toMatchObject(fakeDate0);
+
+    const fakeDate1 = () => {};
+    fakeDate1[Symbol.toStringTag] = "Date";
+    fakeDate1.valueOf = () => 1;
+    expect(new Date(0)).not.toMatchObject(fakeDate1);
+
+    const fakeRegExp = () => {};
+    fakeRegExp[Symbol.toStringTag] = "RegExp";
+    fakeRegExp.source = "a";
+    fakeRegExp.flags = "g";
+    expect(/a/g).toMatchObject(fakeRegExp);
+    expect(/a/i).not.toMatchObject(fakeRegExp);
+  });
+
+  test("compares two String objects by value and own keys, and one against a plain object as a subset", () => {
+    expect(new String("a")).toMatchObject(new String("a"));
+    expect(new String("a")).not.toMatchObject(new String("b"));
+    expect(new String("ab")).not.toMatchObject(new String("a"));
+    expect(new String("ab")).toMatchObject({ 0: "a" });
+    expect({ 0: "a", 1: "b" }).toMatchObject(new String("a"));
+    expect({}).toMatchObject(new String(""));
+    expect(Object.assign(new String("a"), { extra: 1 })).not.toMatchObject(new String("a"));
+  });
+
+  test("matches two String objects' own entries in order and count, each value as a subset", () => {
+    const str = (v, extra) => Object.assign(new String(v), extra);
+    expect(new String("a")).not.toMatchObject(str("a", { x: undefined }));
+    expect(str("a", { x: { p: 1, q: 2 } })).toMatchObject(str("a", { x: { p: 1 } }));
+    expect({ s: str("a", { x: { p: 1, q: 2 } }) }).toMatchObject({ s: str("a", { x: { p: 1 } }) });
+    expect(str("a", { x: { p: 1 } })).not.toMatchObject(str("a", { x: { p: 2 } }));
+
+    const a = new String("a");
+    a.self = a;
+    const b = new String("a");
+    b.self = b;
+    expect(a).toMatchObject(b);
+    // without String.prototype it has no iterator for Vitest's iterableEquality, so it is a shape of index keys
+    expect(new String("ab")).toMatchObject(Object.setPrototypeOf(new String("a"), null));
+  });
+
+  test("matches two String objects as iterables: no valueOf call, the same constructor, live iteration", () => {
+    const hide = (o, k, value) => Object.defineProperty(o, k, { value, configurable: true, writable: true });
+    const thrower = () => { throw new Error("called"); };
+    const gen = (...values) => ({ *g() { yield* values; } }).g;
+    class SubString extends String {}
+    expect(hide(new String("a"), "valueOf", thrower)).toMatchObject(new String("a"));
+    expect(new String("a")).toMatchObject(hide(new String("a"), "valueOf", thrower));
+    expect(hide(new String("a"), "valueOf", () => "b")).toMatchObject(new String("a"));
+    expect(new SubString("a")).not.toMatchObject(new String("a"));
+    expect(new String("a")).not.toMatchObject(new SubString("a"));
+    expect({ s: new SubString("a") }).not.toMatchObject({ s: new String("a") });
+    expect(new SubString("a")).toMatchObject(new SubString("a"));
+    expect(hide(new String("a"), "toString", () => "b")).not.toMatchObject(new String("a"));
+    expect(hide(new String("ab"), Symbol.iterator, gen("a", "c"))).not.toMatchObject(new String("ab"));
+    expect(hide(new String("a"), "size", 1)).not.toMatchObject(new String("a"));
+    // without an iterator the expected String object is a shape of index keys
+    expect(hide(new String("a"), Symbol.iterator, undefined)).toMatchObject(new String("a"));
+    expect(new String("ab")).toMatchObject(hide(new String("a"), Symbol.iterator, undefined));
+  });
+
+  test("reads an unmodified String object from the captured intrinsics beside a modified one", () => {
+    const hide = (o, k, value) => Object.defineProperty(o, k, { value, configurable: true, writable: true });
+    const gen = (...values) => ({ *g() { yield* values; } }).g;
+    // every member the comparison reads of the modified object is its own, so only the unmodified one could reach
+    // String.prototype
+    const modified = (text, ...values) => {
+      const s = hide(new String(text), Symbol.iterator, gen(...values));
+      return hide(hide(s, "constructor", String), "size", undefined);
+    };
+    const replacing = (keys, descriptor, run) => {
+      const saved = keys.map((k) => Object.getOwnPropertyDescriptor(String.prototype, k));
+      keys.forEach((k) => Object.defineProperty(String.prototype, k, { ...descriptor, configurable: true }));
+      try {
+        run();
+      } finally {
+        keys.forEach((k, i) => {
+          if (saved[i] === undefined) delete String.prototype[k];
+          else Object.defineProperty(String.prototype, k, saved[i]);
+        });
+      }
+    };
+    const throwing = { get() { throw new Error("String.prototype was read"); } };
+    replacing([Symbol.iterator, "constructor", "size", "toString", Symbol.toPrimitive], throwing, () => {
+      expect(modified("ab", "a", "b")).toMatchObject(new String("ab"));
+      expect(new String("ab")).toMatchObject(modified("ab", "a", "b"));
+      expect(modified("ab", "a", "c")).not.toMatchObject(new String("ab"));
+      expect({ s: new String("ab") }).toMatchObject({ s: modified("ab", "a", "b") });
+    });
+    replacing([Symbol.iterator], { value: gen("z", "z"), writable: true }, () => {
+      expect(modified("ab", "a", "b")).toMatchObject(new String("ab"));
+      expect(new String("ab")).not.toMatchObject(modified("ab", "z", "z"));
+    });
+  });
+
+  test("treats expected RegExp, Number, Boolean, Temporal and URL objects as shapes", () => {
+    expect(/a/).toMatchObject(/b/);
+    expect({}).toMatchObject(/a/);
+    expect(new Number(1)).toMatchObject(new Number(2));
+    expect(new Boolean(true)).toMatchObject(new Boolean(false));
+    expect(Temporal.PlainDate.from("2025-01-01")).toMatchObject(
+      Temporal.PlainDate.from("2025-01-02"),
+    );
+    expect(new URL("https://a.example")).toMatchObject(new URL("https://b.example"));
+  });
+});
