@@ -166,7 +166,10 @@ website or the nightly carries is delivered once CI passes.
   [Build System](../build-system.md#ciyml--push-to-main--tags); `engine.yml`
   through its concurrency group, [Gate](../engine/README.md#gate)), so a
   cancelled run says nothing about the merge: read the runs of the next commit
-  on `main` whose runs completed, which contains it. A run that failed is
+  on `main` whose runs completed, which contains it. On a busy day that run
+  can come hours later: once no `ci.yml` run on `main` has succeeded for three
+  hours, `supersede` leaves the earliest in-flight run on `main`'s workflow
+  files to finish while newer pushes are still cancelled. A run that failed is
   handled under `git-workflow`'s
   [default-branch health](https://github.com/frostney/known-good-route/blob/main/git-workflow/SKILL.md#default-branch-health).
 - **The website**, for a change to one of the `site_paths` in

@@ -20,8 +20,22 @@ jobs:
   # commit is an ancestor of another in-flight main run. Runs for the same
   # commit (re-runs) and diverged commits are left alone. Tag runs and every
   # workflow_dispatch run are never cancelled, and a failed API call only logs
-  # a warning. The job always runs and gates its step instead, because a skipped
-  # job also skips the jobs further down the chain, such as build.
+  # a warning and cancels nothing that depended on it.
+  # On a busy day every run would be overtaken before it finishes, and with no
+  # successful main run nightly.yml has nothing to publish (#3202). So once no
+  # main push run has succeeded for PROTECT_AFTER_HOURS (3, the nightly's
+  # cadence) in .github/scripts/supersede-main-runs.js, counted from the oldest
+  # run created after the newest successful one, the in-flight run that
+  # started earliest among those on main's .github/workflows files is left to
+  # finish: no push cancels it and it does not cancel itself. Only one run is
+  # protected at a time, and every other superseded run is cancelled as before.
+  # nightly.yml publishes only a commit with main's workflow files, so a run on
+  # older ones is never protected; a workflow change that lands while the
+  # protected run is in flight moves the protection to the earliest run with
+  # the new files, and if the files change faster than a run takes, the
+  # nightly still cannot advance.
+  # The job always runs and gates its steps instead, because a skipped job also
+  # skips the jobs further down the chain, such as build.
   # The nightly release is published by nightly.yml after a main run succeeds,
   # outside this cancellable scope, and the report jobs below use !cancelled()
   # so a cancelled run publishes nothing.
@@ -30,81 +44,24 @@ jobs:
     permissions:
       # List and cancel CI runs.
       actions: write
-      # Compare commits.
+      # Compare commits, read workflow trees and check out the script.
       contents: read
-    defaults:
-      run:
-        shell: bash
     steps:
+      - name: Check out the supersede script
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+          sparse-checkout-cone-mode: true
+
       - name: Cancel CI runs for older main commits
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set +e
-          repo="$GITHUB_REPOSITORY"
-          own_run="$GITHUB_RUN_ID"
-          own_sha="$GITHUB_SHA"
-
-          warn() {
-            echo "::warning::$1; continuing without cancelling."
-          }
-
-          workflow_id="$(gh api "repos/${repo}/actions/runs/${own_run}" --jq .workflow_id)"
-          if ! [[ "$workflow_id" =~ ^[0-9]+$ ]]; then
-            warn "Could not read this run's workflow"
-            exit 0
-          fi
-
-          runs=""
-          for status in queued in_progress waiting requested pending; do
-            if ! page="$(gh api "repos/${repo}/actions/workflows/${workflow_id}/runs?branch=main&event=push&status=${status}&per_page=100" \
-              --jq ".workflow_runs[] | select(.id != ${own_run}) | \"\(.id) \(.head_sha)\"")"; then
-              warn "Could not list ${status} main runs"
-              continue
-            fi
-            runs+="${page}"$'\n'
-          done
-
-          newer_run=""
-          while read -r run_id run_sha; do
-            [ -n "$run_id" ] || continue
-            if [ "$run_sha" = "$own_sha" ]; then
-              echo "Run ${run_id} is for the same commit; leaving it."
-              continue
-            fi
-            relation="$(gh api "repos/${repo}/compare/${run_sha}...${own_sha}?per_page=1" --jq .status)"
-            case "$relation" in
-              ahead)
-                echo "Run ${run_id} is for ${run_sha}, an ancestor of ${own_sha}; cancelling it."
-                gh api -X POST "repos/${repo}/actions/runs/${run_id}/cancel" > /dev/null \
-                  || warn "Could not cancel run ${run_id}"
-                ;;
-              behind)
-                echo "Run ${run_id} is for ${run_sha}, which descends from ${own_sha}."
-                newer_run="$run_id"
-                ;;
-              identical|diverged)
-                echo "Run ${run_id} is for ${run_sha} (${relation} relative to ${own_sha}); leaving it."
-                ;;
-              *)
-                warn "Could not compare ${run_sha} with ${own_sha}"
-                ;;
-            esac
-          done <<< "$(printf '%s' "$runs" | sort -u)"
-
-          if [ -n "$newer_run" ]; then
-            echo "Run ${newer_run} tests a newer main commit; cancelling this run."
-            if gh api -X POST "repos/${repo}/actions/runs/${own_run}/cancel" > /dev/null; then
-              # Hold this job until the cancellation reaches it, so build
-              # never starts macOS work for a superseded commit.
-              for _ in $(seq 1 30); do sleep 10; done
-              echo "::warning::This run is still active five minutes after cancelling itself; continuing."
-            else
-              warn "Could not cancel this run"
-            fi
-          fi
-          exit 0
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9
+        with:
+          retries: 3
+          script: |
+            await require('./.github/scripts/supersede-main-runs.js')({ github, context, core });
 
   # The same documentation checks pr.yml runs, so a direct push or an admin
   # merge to main is checked too. Keep the two lists of steps identical.
@@ -193,6 +150,9 @@ jobs:
 
       - name: Check CI report publishing helpers
         run: node --test .github/scripts/test-report-publishing.js
+
+      - name: Check which superseded main runs are cancelled
+        run: node --test .github/scripts/test-supersede-main-runs.js
 
   build:
     needs: supersede

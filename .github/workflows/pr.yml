@@ -353,6 +353,9 @@ jobs:
       - name: Check CI report publishing helpers
         run: node --test .github/scripts/test-report-publishing.js
 
+      - name: Check which superseded main runs are cancelled
+        run: node --test .github/scripts/test-supersede-main-runs.js
+
   # The website's own checks. Vercel only builds the site, so without this job a
   # lint or test failure under website/ reached main unnoticed.
   website:
