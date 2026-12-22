@@ -813,6 +813,12 @@
       }
       throw rangeError("no time zone in " + s);
     }
+    // where a duration's designator, character c in either ASCII case, stands in units, or -1: also for none (c is NaN
+    // past the end of the text)
+    function unitOf(units, c) {
+      for (var u = 0; u < units.length; u++) if ((c | 32) === (StringPrototypeCharCodeAt(units, u) | 32)) return u;
+      return -1;
+    }
     // ParseTemporalDurationString: the ten components
     function ParseTemporalDurationString(s) {
       var i = 0, n = s.length, sg = 1;
@@ -829,12 +835,6 @@
         while (i < n && isDigit(StringPrototypeCharCodeAt(s, i))) i++;
         if (i === st) throw rangeError("invalid duration: " + s);
         return StringPrototypeSlice(s, st, i);
-      }
-      // the place of designator c, an ASCII letter of either case, in units, or -1: for no designator too (c is NaN
-      // past the end of the text)
-      function unitOf(units, c) {
-        for (var u = 0; u < units.length; u++) if ((c | 32) === (StringPrototypeCharCodeAt(units, u) | 32)) return u;
-        return -1;
       }
       while (i < n) {
         c = StringPrototypeCharCodeAt(s, i);
