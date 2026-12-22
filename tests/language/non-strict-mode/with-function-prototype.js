@@ -73,4 +73,5 @@ test("with deletes and assigns prototype on an unread function", () => {
     prototype = 7;
   }
   expect(g.prototype).toBe(7);
+  expect(Object.hasOwn(globalThis, "prototype")).toBe(false);
 });

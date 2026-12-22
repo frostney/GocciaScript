@@ -896,26 +896,28 @@ test("in and Reflect.has stay false for callables that do not own prototype", ()
   }
 });
 
-test("in and Reflect.has handle computed keys, proxies, non-extensible functions, and overwritten prototype", () => {
-  const f1 = function () {};
-  const computed = "proto" + "type";
-  expect(computed in f1).toBe(true);
-  expect(Reflect.has(f1, { toString: () => "prototype" })).toBe(true);
-  expect(Symbol("prototype") in f1).toBe(false);
-  expect(Reflect.has(f1, Symbol("prototype"))).toBe(false);
+test("in and Reflect.has handle dynamic string keys and symbol keys for prototype", () => {
+  const f = function () {};
+  const key = "proto" + "type";
+  expect(key in f).toBe(true);
+  expect(Reflect.has(f, { toString: () => "prototype" })).toBe(true);
+  expect(Symbol("prototype") in f).toBe(false);
+  expect(Reflect.has(f, Symbol("prototype"))).toBe(false);
+});
 
-  const f2 = function () {};
-  const proxy = new Proxy(f2, {});
+test("in and Reflect.has handle proxies targeting or inheriting from an unread function", () => {
+  const f1 = function () {};
+  const proxy = new Proxy(f1, {});
   expect("prototype" in proxy).toBe(true);
   expect(Reflect.has(proxy, "prototype")).toBe(true);
 
-  const f3 = function () {};
-  const childProxy = new Proxy(Object.create(f3), {});
+  const f2 = function () {};
+  const childProxy = new Proxy(Object.create(f2), {});
   expect("prototype" in childProxy).toBe(true);
   expect(Reflect.has(childProxy, "prototype")).toBe(true);
 
-  const f4 = function () {};
-  const rejectingProxy = new Proxy(f4, {
+  const f3 = function () {};
+  const rejectingProxy = new Proxy(f3, {
     has() {
       return false;
     },
@@ -923,31 +925,35 @@ test("in and Reflect.has handle computed keys, proxies, non-extensible functions
   expect(() => "prototype" in rejectingProxy).toThrow(TypeError);
   expect(() => Reflect.has(rejectingProxy, "prototype")).toThrow(TypeError);
 
-  const f4b = function () {};
-  const forwardingTrapProxy = new Proxy(f4b, {
+  const f4 = function () {};
+  const forwardingTrapProxy = new Proxy(f4, {
     has(target, prop) {
       return Reflect.has(target, prop);
     },
   });
   expect("prototype" in forwardingTrapProxy).toBe(true);
   expect(Reflect.has(forwardingTrapProxy, "prototype")).toBe(true);
+});
 
-  const f5 = function () {};
-  Object.preventExtensions(f5);
-  expect("prototype" in f5).toBe(true);
-  expect(Reflect.has(f5, "prototype")).toBe(true);
-  expect(typeof f5.prototype).toBe("object");
-  expect(Object.isExtensible(f5)).toBe(false);
+test("in and Reflect.has see prototype on a non-extensible unread function", () => {
+  const f = function () {};
+  Object.preventExtensions(f);
+  expect("prototype" in f).toBe(true);
+  expect(Reflect.has(f, "prototype")).toBe(true);
+  expect(typeof f.prototype).toBe("object");
+  expect(Object.isExtensible(f)).toBe(false);
+});
 
-  const f6 = function () {};
-  f6.prototype = undefined;
-  expect("prototype" in f6).toBe(true);
-  expect(Reflect.has(f6, "prototype")).toBe(true);
-  expect(f6.prototype).toBeUndefined();
+test("in and Reflect.has handle overwritten prototype and preserve prototype constructor after in", () => {
+  const f1 = function () {};
+  f1.prototype = undefined;
+  expect("prototype" in f1).toBe(true);
+  expect(Reflect.has(f1, "prototype")).toBe(true);
+  expect(f1.prototype).toBeUndefined();
 
-  const f7 = function () {};
-  expect("prototype" in f7).toBe(true);
-  expect(f7.prototype.constructor).toBe(f7);
+  const f2 = function () {};
+  expect("prototype" in f2).toBe(true);
+  expect(f2.prototype.constructor).toBe(f2);
 });
 
 test("global scope lookup reads prototype on an unread function on globalThis prototype chain", () => {

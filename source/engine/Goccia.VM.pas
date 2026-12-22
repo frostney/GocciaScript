@@ -4471,9 +4471,10 @@ begin
   DefineOwn(O, AtomOf(Name), F, pfHidden);
 end;
 
-{ ES2026 §10.2.5 MakeConstructor, §15.5.3-15.5.4, §15.6.3-15.6.4: whether an okFunction object owns a 'prototype'
-  property (ordinary functions, generator functions/methods, and async generator functions/methods; not arrows,
-  non-generator methods, or plain async functions) }
+{ ES2026 §10.2.5 MakeConstructor(F [, writablePrototype [, prototype]]), §15.4.5, §15.5.3-15.5.4, §15.6.3-15.6.4,
+  §20.2.1.1.1 CreateDynamicFunction: whether an okFunction object owns a 'prototype' property (ordinary functions,
+  generator functions/methods, and async generator functions/methods; not arrows, non-generator methods, or plain
+  async functions) }
 function FunctionHasPrototype(O: PObj): Boolean; inline;
 var T: PFuncTemplate;
 begin
@@ -4772,6 +4773,7 @@ begin
   else Result := VNull;
 end;
 
+{ Keep in sync with HasVirtualProp below whenever a new computed own property is added. }
 function VirtualProp(O: PObj; Key: PStr; var Res: TValue): Boolean;
 var T: PFuncTemplate; Idx: Int64;
 begin
@@ -6604,7 +6606,7 @@ begin
   PopRoots(1);
 end;
 
-{ ES2026 §10.1.7 [[HasProperty]] / §10.1.7.1 OrdinaryHasProperty }
+{ ES2026 §10.1.7 [[HasProperty]](P) / §10.1.7.1 OrdinaryHasProperty(O, P) }
 function HasPropertyV(Obj: TValue; Key: PStr; var Found: Boolean): Boolean;
 var O: PObj; V: TValue; Idx: Int64;
 begin
@@ -7566,7 +7568,7 @@ begin
   Result := (IC^.PolyCount > 1) and ICGetOther(IC, O, Res);
 end;
 
-{ ES2026 §9.1.1.2.1 HasBinding on O's prototype chain for a global name: same walk as HasPropertyV starting at
+{ ES2026 §9.1.1.4.1 HasBinding(N), §10.1.7.1 OrdinaryHasProperty(O, P): same walk as HasPropertyV starting at
   O's prototype, so proxies, module namespaces, typed arrays, elements and computed own properties are seen }
 function InheritedHasV(O: PObj; Key: PStr; var Found: Boolean): Boolean;
 begin

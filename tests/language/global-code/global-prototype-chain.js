@@ -1,6 +1,8 @@
 /*---
-description: Global identifier lookups see own properties of objects on globalThis's prototype chain per ES2026 §9.1.1.2.1 HasBinding
+description: Global identifier lookups see own properties of objects on globalThis's prototype chain per ES2026 §9.1.1.4.1 HasBinding
 ---*/
+
+import * as ns from "./helpers/exported-value.js";
 
 test("global scope lookup sees Array length on globalThis prototype chain", () => {
   const originalProto = Object.getPrototypeOf(globalThis);
@@ -26,14 +28,12 @@ test("global scope lookup sees String object length on globalThis prototype chai
   }
 });
 
-test("global scope lookup sees an unread null-prototype generator method's prototype on globalThis prototype chain", () => {
+test("global scope lookup sees module namespace exports on globalThis prototype chain", () => {
   const originalProto = Object.getPrototypeOf(globalThis);
   try {
-    const g = ({ *m() {} }).m;
-    Object.setPrototypeOf(g, null);
-    Object.setPrototypeOf(globalThis, g);
-    expect(typeof prototype).toBe("object");
-    expect(prototype).toBe(g.prototype);
+    Object.setPrototypeOf(globalThis, ns);
+    expect(typeof exportedFromNamespace).toBe("number");
+    expect(exportedFromNamespace).toBe(41);
   } finally {
     Object.setPrototypeOf(globalThis, originalProto);
   }
