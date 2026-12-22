@@ -4,6 +4,7 @@
 **Area:** `parser`, `types as comments`
 **Related:** [#3121](https://github.com/frostney/GocciaScript/issues/3121),
 [#3114](https://github.com/frostney/GocciaScript/issues/3114),
+[#3115](https://github.com/frostney/GocciaScript/issues/3115),
 [#2828](https://github.com/frostney/GocciaScript/issues/2828),
 [ADR 0291](0291-an-interface-declaration-is-read-part-by-part.md),
 [ADR 0294](0294-an-ambient-class-enum-namespace-or-module-is-read-up-to-its-body.md),
@@ -19,6 +20,11 @@ every form: `interface debugger {}`, `type \u0069f = number;` and `export defaul
 and the file ran (#3121). The first name of `declare namespace` and `declare module` was not checked either, and a
 string after `namespace` was read as a module's: `declare namespace debugger {}`, `declare namespace \u0063lass {}` and
 `declare namespace "m" {}` ran (#3114). ADR 0294 left both open. TypeScript 5.9.3 reports each of them.
+
+An ambient class's `extends` expression went on after its type arguments through a `.`, a `?.`, a `[`, a `!` or a
+second `<`: `declare class C extends A<B>.C {}` and `declare class C extends A<B>[0] {}` ran (#3115), where a class that
+is not ambient refuses the same heads with `Expected "{" before class body` at the token after the `>`. TypeScript's
+parser refuses them too (TS1477 and `',' expected`).
 
 ## Decision
 
@@ -38,11 +44,21 @@ by a string:** a string after `namespace` is `Expected namespace name` at the st
 before a name or a string, as `type` and `interface` do only before a name, and a keyword is neither, so the line is
 `declare` and a second word, as `declare interface class {}` is.
 
+**Type arguments end an ambient class's `extends` expression unless a call's `(` or a template follows them**, which
+is where a class that is not ambient reads them as part of the expression: there type arguments are a call's or a
+tagged template's, and anything else ends the expression. Any other token after the `>` is
+`Expected "{" before class body` at that token, with and without `--compat-asi`; `A<B>(1).C` and ``A<B>`t` `` go on as
+before. That refuses one head TypeScript's parser reads, an optional call (`declare class C extends A<B>?.() {}`): a
+class that is not ambient refuses it too, and the ambient head follows that class, as ADR 0294 has it follow it for a
+`,` after the expression.
+
 ## Consequences
 
 - Source that ran before is now a `SyntaxError`: an interface, a type alias, a namespace or a module named `debugger`
   or a reserved word written with an escape, and a namespace named by a string. TypeScript's parser or checker refuses
   each of them (TS2427, TS2457, TS2819, TS1359, TS1260, TS1003).
+- `declare class C extends A<B>.C {}`, `A<B>?.C`, `A<B>[0]`, `A<B>!`, `A<B><D>` and `A<B>?.()` after an ambient
+  class's `extends` are now a `SyntaxError` at the token after the `>`, as they are for a class that is not ambient.
 - A declaration inside the body of a `declare namespace`, `declare module` or `declare global` is skipped with that body
   and is not checked, as ADRs 0291 and 0294 record.
 - What a type parameter list holds is still not checked, so `interface I<debugger> {}` is erased

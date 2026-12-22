@@ -4449,6 +4449,55 @@ console.log("An ambient class, enum, namespace or module needs its body...");
   ]);
 }
 
+// -- An ambient class's extends expression ends after its type arguments (#3115) -
+
+console.log("An ambient class's extends expression ends after its type arguments...");
+{
+  // Type arguments end an ambient class's `extends` expression unless a call's
+  // `(` or a template follows them, where a class that is not ambient ends it:
+  // a member, an optional chain, an element access, a non-null `!` or a second
+  // list after them is `Expected "{" before class body` at that token, with
+  // and without ASI. The skip used to go on through them, so the head was
+  // erased with the file running on. TypeScript's parser refuses each of them
+  // too (TS1477, `',' expected`), except an optional call, `A<B>?.()`, which it
+  // reads: a class that is not ambient refuses it as well. The declarations that
+  // are accepted are in ambient-declaration-bodies.ts under
+  // tests/language/types-as-comments.
+  const classBody = 'Expected "{" before class body';
+  const after = 'console.log("after");\n';
+  const block = '{ console.log("block"); }\n';
+
+  const rows = [
+    { desc: "a member after the type arguments", source: `declare class C extends A<B>.C {}\n${after}`, line: 1, column: 29 },
+    { desc: "an optional member after the type arguments", source: `declare class C extends A<B>?.C {}\n${after}`, line: 1, column: 29 },
+    { desc: "a method call after the type arguments", source: `declare class C extends A<B>.f() {}\n${after}`, line: 1, column: 29 },
+    { desc: "an element access after the type arguments", source: `declare class C extends A<B>[0] {}\n${after}`, line: 1, column: 29 },
+    { desc: "an optional call after the type arguments", source: `declare class C extends A<B>?.() {}\n${after}`, line: 1, column: 29 },
+    { desc: "a non-null assertion after the type arguments", source: `declare class C extends A<B>! {}\n${after}`, line: 1, column: 29 },
+    // A list that is no JSX element: on standard input and in a `.js` file a
+    // `<D>` here is read as one.
+    { desc: "a second type argument list", source: `declare class C extends A<B><[D]> {}\n${after}`, line: 1, column: 29 },
+    { desc: "a member after a qualified name's type arguments", source: `declare class C extends A.B<D>.E {}\n${after}`, line: 1, column: 31 },
+    { desc: "a member after nested type arguments closed by >>", source: `declare class C extends A<B<D>>.E {}\n${after}`, line: 1, column: 32 },
+    { desc: "a member after the type arguments of a call's result", source: `declare class C extends A(1)<B>.c {}\n${after}`, line: 1, column: 32 },
+    { desc: "a member on the next line", source: `declare class C extends A<B>\n.C {}\n${after}`, line: 2, column: 1 },
+    { desc: "a member and a block on the next lines", source: `declare class C extends A<B>\n.C\n${block}${after}`, line: 2, column: 1 },
+    { desc: "a member after an exported class's type arguments", source: `export declare class C extends A<B>.C {}\n${after}`, line: 1, column: 36 },
+    { desc: "a member after the type arguments in a class expression's extends clause", source: `declare class C extends class extends A<B>.C {} {}\n${after}`, line: 1, column: 43 },
+    // The class that is not ambient, for comparison.
+    { desc: "a member after the type arguments of a class that is not ambient", source: `class C extends A<B>.C {}\n${after}`, line: 1, column: 21 },
+    { desc: "an element access after the type arguments of a class that is not ambient", source: `class C extends A<B>[0] {}\n${after}`, line: 1, column: 21 },
+  ];
+
+  const tmp = mkdtemp("goccia-ambient-extends-type-arguments-");
+  try {
+    for (const flags of [[], ["--compat-asi"]])
+      for (const { desc, source, line, column } of rows) refused(desc, source, flags, { message: classBody, line, column }, tmp);
+  } finally {
+    clean(tmp);
+  }
+}
+
 // -- declare and export type before what they declare (#3050) -------------------
 
 console.log("declare and export type before what they declare...");

@@ -19941,7 +19941,9 @@ end;
 // expression inside it. Relational and shift operators inside parenthesized,
 // bracketed or braced parts of the expression are scanned by SkipTypeExpression
 // rather than counted as type brackets, while `<...>` at expression depth 0
-// remains type arguments and keeps its bracket checks.
+// remains type arguments and keeps its bracket checks. Such type arguments end
+// the expression unless a call's '(' or a template follows them, as for a
+// class that is not ambient: `extends A<B>.C` stops at the `.` (#3115).
 procedure TGocciaParser.SkipAmbientClassExtendsExpression;
 var
   HasPrimary: Boolean;
@@ -20078,7 +20080,18 @@ begin
         gttTemplate, gttTemplateHead:
           SkipTemplateLiteral;
         gttLess:
-          CollectGenericParameters;
+          begin
+            CollectGenericParameters;
+            // Type arguments end the expression unless a call or a tagged
+            // template follows them, which is where a class that is not
+            // ambient reads them as part of its `extends` expression
+            // (TryCollectCallExpressionTypeArguments): a member, an element
+            // access, a non-null `!` or a second list after them is refused
+            // at that token by the class head, as there.
+            if not (PeekWithLexicalGoal(glgInputElementDiv).TokenType in
+               [gttLeftParen, gttTemplate, gttTemplateHead]) then
+              Break;
+          end;
         gttNot:
           if not HasLineTerminatorBeforePeek then
             Advance

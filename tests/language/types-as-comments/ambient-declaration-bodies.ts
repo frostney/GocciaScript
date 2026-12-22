@@ -288,6 +288,35 @@ describe("an ambient class before its body", () => {
     expect(ran).toBe(2);
   });
 
+  // Type arguments end an extends expression unless a call or a tagged
+  // template follows them (#3115); what follows those goes on as before.
+  test("an extends clause that calls a name with type arguments comes before the body", () => {
+    let ran = 0;
+    declare class Made extends make<number>(1) { }
+    ran += 1;
+    { ran += 1; }
+
+    expect(ran).toBe(2);
+  });
+
+  test("an extends clause that reads a member of a call with type arguments comes before the body", () => {
+    let ran = 0;
+    declare class Chained extends make<number>(1).Base<string> { }
+    ran += 1;
+    { ran += 1; }
+
+    expect(ran).toBe(2);
+  });
+
+  test("an extends clause that tags a template with type arguments comes before the body", () => {
+    let ran = 0;
+    declare class Tagged extends tag<string>`base` { }
+    ran += 1;
+    { ran += 1; }
+
+    expect(ran).toBe(2);
+  });
+
   test("an extends clause in parentheses comes before the body", () => {
     let ran = 0;
     declare class Grouped extends (Base as any) { }
