@@ -2923,7 +2923,8 @@ begin
 end;
 
 { 28.1.3.1 get %AbstractModuleSource%.prototype [ @@toStringTag ]: the [[ModuleSourceClassName]] of a module
-  source, else undefined (the engine has no module source objects) }
+  source, else undefined; the engine's module sources are the host's source module and, under
+  --experimental-js-module-source, a source text module's source object (ModuleSourceOf), both "ModuleSource" }
 function AMS_ToStringTag(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var Mark: TValue;
 begin
@@ -2980,8 +2981,9 @@ begin
   PopRoots(4);
 end;
 
-{ the realm's source object of the host's source module: an object whose prototype inherits from
-  %AbstractModuleSource%.prototype (a WebAssembly.Module, say, in a host that has those) }
+{ M's source object in the realm: a source text module's own, an instance of %ModuleSource%; else the host's source
+  module's, an object whose prototype inherits from %AbstractModuleSource%.prototype (a WebAssembly.Module, say, in a
+  host that has those) }
 function ModuleSourceOf(M: TModRec): TValue;
 var C, P: TValue; E: PValueArray;
 begin
