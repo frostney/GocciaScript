@@ -62,7 +62,8 @@
   const typedArrayTag = getOwnPropertyDescriptor(ObjectGetPrototypeOf(Int8Array.prototype), Symbol.toStringTag).get;
   const typedKind = (v) => apply(typedArrayTag, v, []);
   const isError = typeof Error.isError === 'function' ? Error.isError : (v) => v instanceof Error;
-  const setForEach = Set.prototype.forEach, setHas = Set.prototype.has, mapForEach = Map.prototype.forEach;
+  const setForEach = Set.prototype.forEach, setHas = Set.prototype.has;
+  const mapForEach = Map.prototype.forEach, mapHas = Map.prototype.has, mapGet = Map.prototype.get;
   const promiseThen = Promise.prototype.then;
   // a promise: %Promise.prototype% on its chain (instanceof would call a Symbol.hasInstance a script defined)
   const isPromise = (v) => { if (!isObject(v)) return false; for (let p = ObjectGetPrototypeOf(v); p !== null; p = ObjectGetPrototypeOf(p)) if (p === Promise.prototype) return true; return false; };
@@ -704,20 +705,59 @@
         if (ObjectPrototypeHasOwnProperty(p, k)) return true;
       return false;
     }
+    function hasShape(shapes, v) {
+      for (let c = shapes; c !== null; c = c.next) if (c.value === v) return true;
+      return false;
+    }
     // a snapshot's property shape: every inherited key counts (Goccia's IsSnapshotPartialDeepEqual)
-    const snapshotPartialEqual = (a, b) => partialEqual(a, b, newPairs(), true);
-    function partialEqual(a, b, pairs, inherited) {
-      // what a shape cannot describe a subset of compares in full: matchers, errors, Sets, Maps and typed arrays
-      // against typed arrays
-      if (isAsym(a) || isAsym(b) || isError(b) || isSet(b) || isMap(b) ||
-          (typedKind(b) !== undefined && typedKind(a) !== undefined)) return deepEqual(a, b, false, newPairs(pairs));
+    const snapshotPartialEqual = (a, b) => partialEqual(a, b, null, null, true, null);
+    function partialEqual(a, b, iterablePairs, arrayPairs, inherited, activeShapes) {
+      // what a shape cannot describe a subset of compares in full: matchers, errors, and typed arrays against typed arrays
+      if (isAsym(a) || isAsym(b) || isError(b) ||
+          (typedKind(b) !== undefined && typedKind(a) !== undefined)) return deepEqual(a, b, false, newPairs());
+      if (isSet(b)) {
+        // Sets stay whole in size; every received member must match some expected member by the subset rule, as in
+        // Vitest's iterableEquality with subsetEquality
+        if (!isSet(a) || setSize(a) !== setSize(b)) return false;
+        for (let c = iterablePairs; c !== null; c = c.next) if (c.a === a) return c.b === b;
+        const xs = setMembers(a), ys = setMembers(b);
+        if (xs.length !== ys.length) return false;
+        const next = { a, b, next: iterablePairs };
+        for (let i = 0; i < xs.length; i++) {
+          const x = xs[i];
+          if (apply(setHas, b, [x])) continue;
+          if (!someList(ys, (y) => partialEqual(x, y, next, null, inherited, activeShapes))) return false;
+        }
+        return true;
+      }
+      if (isMap(b)) {
+        // Maps stay whole in size; every received entry must match some expected entry on both key and value by the
+        // subset rule, as in Vitest's iterableEquality with subsetEquality
+        if (!isMap(a) || mapSize(a) !== mapSize(b)) return false;
+        for (let c = iterablePairs; c !== null; c = c.next) if (c.a === a) return c.b === b;
+        const xs = mapEntries(a), ys = mapEntries(b);
+        if (xs.length !== ys.length) return false;
+        const next = { a, b, next: iterablePairs };
+        for (let i = 0; i < xs.length; i++) {
+          const xk = xs[i][0], xv = xs[i][1];
+          if (apply(mapHas, b, [xk]) &&
+              partialEqual(xv, apply(mapGet, b, [xk]), next, null, inherited, activeShapes)) continue;
+          if (!someList(ys, (y) => partialEqual(xk, y[0], next, null, inherited, activeShapes) &&
+              partialEqual(xv, y[1], next, null, inherited, activeShapes))) return false;
+        }
+        return true;
+      }
       if (isArray(a) && isArray(b)) {
         // arrays stay whole: every element is described, each one partially
         if (a.length !== b.length) return false;
-        if (seen(pairs, a, b)) return true;
+        for (let c = arrayPairs; c !== null; c = c.next) {
+          if (c.a === a) return c.b === b;
+          if (c.b === b) return false;
+        }
+        const next = { a, b, next: arrayPairs };
         for (let i = 0; i < a.length; i++)
-          if (!partialEqual(isUndefinedHole(a, i) ? undefined : a[i], isUndefinedHole(b, i) ? undefined : b[i], pairs,
-            inherited))
+          if (!partialEqual(isUndefinedHole(a, i) ? undefined : a[i], isUndefinedHole(b, i) ? undefined : b[i],
+            iterablePairs, next, inherited, activeShapes))
             return false;
         return true;
       }
@@ -728,18 +768,26 @@
       // full comparison below, which matches it only with itself, and a received one matches only a shape without keys
       if (isObject(a) && isObject(b) && typeof b !== 'function') {
         const keys = keysOf(b), callable = typeof a === 'function';
-        if (!callable && seen(pairs, a, b)) return true;
         for (let i = 0; i < keys.length; i++) {
           const k = keys[i];
           // the expected value is read before its key is looked for, as subsetEquality reads it: a getter on the shape
           // runs, and what it throws propagates, whatever the received value has. No later key is read after a miss
           const expected = b[k];
-          if (callable || !(inherited ? k in a : hasPropertyInObject(a, k)) || !partialEqual(a[k], expected, pairs, inherited))
+          const track = expected !== null && typeof expected === 'object';
+          // once an expected key reaches a shape object already under comparison on this path, compare the pair in full
+          // as Vitest's subsetEquality does with seenReferences; sibling keys get the parent path back
+          if (track && hasShape(activeShapes, expected)) {
+            if (!deepEqual(a[k], expected, false, newPairs())) return false;
+            continue;
+          }
+          if (callable || !(inherited ? k in a : hasPropertyInObject(a, k)) ||
+              !partialEqual(a[k], expected, iterablePairs, null, inherited,
+                track ? { value: expected, next: activeShapes } : activeShapes))
             return false;
         }
         return true;
       }
-      return deepEqual(a, b, false, newPairs(pairs));
+      return deepEqual(a, b, false, newPairs());
     }
 
     // ---------------- toThrow ----------------
@@ -1215,7 +1263,7 @@
         const a = this.#actual, e = arg(args, 0);
         if (!isObject(a)) return this.#not ? passed() : failed('Expected an object but received ' + show(a));
         if (!isObject(e)) return this.#not ? passed() : failed('Expected a match object but received ' + show(e));
-        this.#check(partialEqual(a, e, newPairs()), (n) => `Expected ${show(a)}${n} to match object ${show(e)}`);
+        this.#check(partialEqual(a, e, null, null, false, null), (n) => `Expected ${show(a)}${n} to match object ${show(e)}`);
       }
       toMatch(...args) {
         requireExactly(args, 1, 'toMatch');

@@ -31,10 +31,26 @@ test("the equality and value matchers", () => {
     map: new Map([[1, { a: [1, 2] }]]), set: new Set(["x", 1]), date: new Date(0), re: /a/g, err: new TypeError("t"),
     nested: { a: [1, { b: 2 }], s: Symbol.for("k") }, typed: new Uint8Array([1, 2]), str: "hello world",
   };
+  const partialShape = {
+    nested: { a: [1, { b: 2 }] },
+    map: new Map([[1, { a: [1, 2] }]]),
+    set: new Set(["x", 1]),
+  };
+  const setActual = new Set([{ a: 1, b: 2 }]);
+  const setShape = new Set([{ a: 1 }]);
+  const mapActual = new Map([[{ k: 1, extra: 2 }, { a: 1, b: 2 }]]);
+  const mapShape = new Map([[{ k: 1 }, { a: 1 }]]);
+  const cyclicA = { v: 1, extra: 2 };
+  cyclicA.self = cyclicA;
+  const cyclicB = { v: 1 };
+  cyclicB.self = cyclicB;
   expect(valueChecked(() => {
     expect(values).toEqual(twin);
     expect(values).toStrictEqual(twin);
-    expect(values).toMatchObject({ nested: { a: [1, { b: 2 }] } });
+    expect(values).toMatchObject(partialShape);
+    expect(setActual).toMatchObject(setShape);
+    expect(mapActual).toMatchObject(mapShape);
+    expect(cyclicA).not.toMatchObject(cyclicB);
     expect(values.str).toMatch("world");
     expect(values.str).toContain("lo w");
     expect([1, 2, 3]).toContain(2);
