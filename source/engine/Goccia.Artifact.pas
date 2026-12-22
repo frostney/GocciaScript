@@ -757,6 +757,8 @@ var I: Integer;
 begin
   if (T^.MaxRegs < 0) or (T^.MaxRegs > MAX_REGS) then Reject(T, -1, Format('register count %d', [T^.MaxRegs]));
   if (T^.NumParams < 0) or (T^.NumParams > T^.MaxRegs) then Reject(T, -1, Format('parameter count %d', [T^.NumParams]));
+  { the compiler refuses a function that captures more (Goccia.Instructions MAX_UPVALS) }
+  if Length(T^.Upvals) > MAX_UPVALS then Reject(T, -1, Format('upvalue count %d', [Length(T^.Upvals)]));
   OptReg(T^.RestReg, 'rest');
   OptReg(T^.ArgsReg, 'arguments');
   OptReg(T^.HomeReg, 'home object');

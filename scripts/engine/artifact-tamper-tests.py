@@ -27,8 +27,14 @@ which must hand JavaScript only an inert object, with no array, property or cell
 a read's cache register, then a nested read's cache and table upvalues, outside what the function has, which the
 verifier must refuse (#2384).
 
-A last case drops the name of a Script's typed global var (strict-types) from the file: the verifier must refuse
-the file rather than declare a var with no name.
+A case drops the name of a Script's typed global var (strict-types) from the file: the verifier must refuse the
+file rather than declare a var with no name.
+
+The last case tampers with the operands that keep flags beside a register or an index (#3000): opRegExp's flags in
+B (a bit past the eight flags, or u and v together), opDefGetterC's and opAddPriv's C (a flag bit they do not
+have), opDefGetter's C (a name index past the constants, with its enumerable flag set, which must name that index
+and not one with the flag's bit in it), and opAddPriv's accessor pair (getter and setter in R[B] and R[B + 1], with
+B the last register). The verifier must refuse each, with its own message.
 
 Prints "OK <case>" or "BAD <case>: <what>" per case and exits 1 when one is BAD.
 
@@ -58,6 +64,7 @@ OP_GETUPV = opcode('opGetUpv')
 OP_REGEXP = opcode('opRegExp')
 OP_DEFGETTERC = opcode('opDefGetterC')
 OP_ADDPRIV = opcode('opAddPriv')
+OP_DEFGETTER = opcode('opDefGetter')
 
 # (case, switch point, program): the field x's value comes from g() or G, an object until the switch point
 CASES = []
@@ -401,7 +408,9 @@ def run_flag_bits_case(tmp):
         'const o = { get [k]() { return 1; } };\n'
         'class C { static #m() { return 2; } static run() { return C.#m(); } }\n'
         'const r = /needle/g;\n'
-        'console.log(o.x, C.run(), r.source);\n'
+        'const p = { get y() { return 3; } };\n'
+        'class D { static get #a() { return 4; } static set #a(v) {} static run() { return D.#a; } }\n'
+        'console.log(o.x, C.run(), r.source, p.y, D.run());\n'
     )
     p = subprocess.run([BUNDLER, js, '--output=' + gbc], capture_output=True, timeout=120)
     if p.returncode != 0:
@@ -428,10 +437,32 @@ def run_flag_bits_case(tmp):
     priv_hits = find_single(OP_ADDPRIV, lambda a, b, c: a < 32 and b < 32 and c < 32)
     if len(priv_hits) != 1:
         return 'found %d opAddPriv instructions, expected 1' % len(priv_hits)
+    getter_hits = find_single(OP_DEFGETTER, lambda a, b, c: a < 32 and b < 32 and (c & 0x800000) != 0 and (c & 0x7FFFFF) < 64)
+    if len(getter_hits) != 1:
+        return 'found %d enumerable opDefGetter instructions, expected 1' % len(getter_hits)
+    pair_hits = find_single(OP_ADDPRIV, lambda a, b, c: a < 32 and b < 32 and (c & ~0x1FFFF) == 0 and (c & 0x10000) != 0)
+    if len(pair_hits) != 1:
+        return 'found %d opAddPriv accessor pairs, expected 1' % len(pair_hits)
 
     re_off, re_a, _, re_c = re_hits[0]
     get_off, get_a, get_b, get_c = get_hits[0]
     priv_off, priv_a, priv_b, priv_c = priv_hits[0]
+    getter_off, getter_a, getter_b, _ = getter_hits[0]
+    pair_off, pair_a, _, pair_c = pair_hits[0]
+
+    def refusal(off, ins):
+        tampered = bytearray(data)
+        struct.pack_into('<Q', tampered, off, ins)
+        open(gbc, 'wb').write(tampered)
+        p = subprocess.run([RUNNER, gbc], capture_output=True, timeout=120)
+        return p.returncode, p.stdout.decode('utf-8', 'replace') + p.stderr.decode('utf-8', 'replace')
+
+    # the accessor pair's last register: the verifier names the function's register range when B is past it
+    rc, out = refusal(pair_off, OP_ADDPRIV | (pair_a << 8) | (0xFFFE << 24) | (pair_c << 40))
+    m = re.search(r'registers 65534\.\.65535 outside 0\.\.(\d+)', out)
+    if rc == 0 or not m:
+        return 'opAddPriv pair past the registers: rc %d, expected the verifier to refuse it, got %r' % (rc, out[-300:])
+    last = int(m.group(1))
     tampers = [
         ('opRegExp out-of-range flags', re_off, OP_REGEXP | (re_a << 8) | (0x100 << 24) | (re_c << 40),
          'RegExp flags 256 outside 0..255'),
@@ -441,6 +472,11 @@ def run_flag_bits_case(tmp):
          'unknown accessor flag'),
         ('opAddPriv unknown flag', priv_off, OP_ADDPRIV | (priv_a << 8) | (priv_b << 24) | ((priv_c | 0x20000) << 40),
          'unknown private element flag'),
+        ('opDefGetter name past the constants', getter_off,
+         OP_DEFGETTER | (getter_a << 8) | (getter_b << 24) | ((0x800000 | 0x7FFFF0) << 40),
+         'constant %d outside' % 0x7FFFF0),
+        ('opAddPriv pair at the last register', pair_off, OP_ADDPRIV | (pair_a << 8) | (last << 24) | (pair_c << 40),
+         'registers %d..%d outside 0..%d' % (last, last + 1, last)),
     ]
     for what, off, ins, want in tampers:
         tampered = bytearray(data)

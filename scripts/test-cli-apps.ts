@@ -22470,8 +22470,20 @@ await section("Runner and Bundler: RegExp literals past 65,536 constants, high-r
       }
     }
 
-    // 2. Exact constant-table boundary (65,535 and 65,536 constants ahead of the literal) in every tier:
-    // interpreter (GOCCIA_JIT=0), baseline JIT (GOCCIA_JIT=1, GOCCIA_JIT_HOT=1), and optimizing tier hot loop.
+    // An invalid literal's message names its flags in the source's order, though the literal is compiled under
+    // them in the order dgimsuvy
+    {
+      const res = await runScript("re-invalid-flags-order.js", "const re = /(/ig;\n");
+      if (res.exitCode === 0 || !`${res.output}\n${res.stderr}`.includes("Invalid regular expression: /(/ig:")) {
+        throw new Error(`re-invalid-flags-order.js: expected the message to name /(/ig, got exit ${res.exitCode}: ${res.output}\n${res.stderr}`);
+      }
+    }
+
+    // 2. Exact constant-table boundary (65,535 and 65,536 constants ahead of the literal) in each tier that
+    // compiles opRegExp: the interpreter, and the baseline JIT (Linux x86-64 only), whose compile map
+    // (GOCCIA_JITMAP) must name f. The optimizing tier does not take opRegExp: it leaves its region there.
+    // Each program is also bundled to a .gbc file and run from it.
+    const jitHere = process.platform === "linux" && process.arch === "x64";
     for (const n of [65535, 65536]) {
       const consts = Array.from({ length: n }, (_, i) => `"s${i}";`).join("\n");
       const src = [
@@ -22484,45 +22496,38 @@ await section("Runner and Bundler: RegExp literals past 65,536 constants, high-r
         '  return `${r0.source}|${r0.flags}|${r1.flags}|${r2.flags}|${r3.flags}|${r3.test("NEEDLE")}`;',
         "};",
         'let out = "";',
-        "for (let i = 0; i < 1500; i++) out = f(false);",
+        "Array.from({ length: 1500 }).forEach(() => { out = f(false); });",
         "console.log(out);",
         "",
       ].join("\n");
       const want = "needle||dgimsuy|dgimsy|iv|true";
       for (const [label, env] of [
         ["interpreter", { GOCCIA_JIT: "0" }],
-        ["baseline-jit", { GOCCIA_JIT: "1", GOCCIA_JIT_HOT: "1" }],
-        ["opt-jit", { GOCCIA_JIT: "1", GOCCIA_OPT: "1" }],
+        ["baseline-jit", { GOCCIA_JIT: "1", GOCCIA_JIT_HOT: "1", GOCCIA_JITMAP: "1" }],
       ] as const) {
-        const res = await runScript(`re-tier-${label}-${n}.js`, src, env, ["--compat-traditional-for-loop"]);
+        const res = await runScript(`re-tier-${label}-${n}.js`, src, env);
         if (res.exitCode !== 0 || res.output !== want) {
           throw new Error(`re-tier-${label}-${n}: expected ${JSON.stringify(want)}, got exit ${res.exitCode}: ${res.output}\n${res.stderr}`);
         }
+        if (label === "baseline-jit" && jitHere && !/^jitmap \S+ \d+ \S+ f len /m.test(res.stderr)) {
+          throw new Error(`re-tier-${label}-${n}: the baseline JIT did not compile f\n${res.stderr.slice(0, 2000)}`);
+        }
       }
-    }
-
-    // 3. Bytecode artifact round-trip (.gbc) with a RegExp literal past 65,536 constants
-    {
-      const keys = Array.from({ length: 65540 }, (_, i) => `p${i}: ${i}`).join(",");
-      const jsPath = join(tmp, "re-65540-aot.js");
-      const gbcPath = join(tmp, "re-65540-aot.gbc");
-      writeFileSync(
-        jsPath,
-        `const o = {${keys}};\nconst re = /needle/gi;\nconsole.log(Object.keys(o).length, re.source, re.flags, re.test("A NEEDLE"));\n`,
-      );
+      const jsPath = join(tmp, `re-tier-interpreter-${n}.js`);
+      const gbcPath = join(tmp, `re-tier-${n}.gbc`);
       const bundle = spawnSync([BUNDLER, jsPath, `--output=${gbcPath}`], { stdout: "pipe", stderr: "pipe" });
       if (bundle.exitCode !== 0) {
-        throw new Error(`GocciaBundler failed on re-65540-aot.js: ${bundle.stderr.toString()}`);
+        throw new Error(`GocciaBundler failed on re-tier-${n}: ${bundle.stderr.toString()}`);
       }
       const runGbc = spawnSync([RUNNER, gbcPath], { stdout: "pipe", stderr: "pipe" });
-      const lines = normalizeLineEndings(runGbc.stdout.toString()).split("\n")
+      const gbcLines = normalizeLineEndings(runGbc.stdout.toString()).split("\n")
         .filter((l) => !l.startsWith("Running script") && !l.trimStart().startsWith("Lex:") && l !== "");
-      if (runGbc.exitCode !== 0 || lines.join("\n") !== "65540 needle gi true") {
-        throw new Error(`re-65540-aot.gbc: expected "65540 needle gi true", got exit ${runGbc.exitCode}: ${lines.join("\n")}\n${runGbc.stderr.toString()}`);
+      if (runGbc.exitCode !== 0 || gbcLines.join("\n") !== want) {
+        throw new Error(`re-tier-${n}.gbc: expected ${JSON.stringify(want)}, got exit ${runGbc.exitCode}: ${gbcLines.join("\n")}\n${runGbc.stderr.toString()}`);
       }
     }
 
-    // 4. Upvalue boundary: 65,536 upvalues runs cleanly in interpreter and JIT; 65,537 is refused with the limit
+    // 3. Upvalue boundary: 65,536 upvalues runs cleanly in interpreter and JIT; 65,537 is refused with the limit
     {
       const makeUpvalSrc = (total: number) => {
         const n1 = 33000;
@@ -22551,7 +22556,7 @@ await section("Runner and Bundler: RegExp literals past 65,536 constants, high-r
       }
     }
 
-    // 5. High-register (>= 32,768) object/class static & computed getters/setters, auto-accessors and private elements
+    // 4. High-register (>= 32,768) object/class static & computed getters/setters, auto-accessors and private elements
     {
       const decls = Array.from({ length: 32800 }, (_, i) => `const v${i} = ${i};`).join("\n");
       const src = [

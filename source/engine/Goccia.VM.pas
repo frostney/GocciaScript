@@ -11755,7 +11755,7 @@ LReload:
           if TOp(I and $FF) = opAddPriv then
           begin
             Bool := (CI and ADDPRIV_ACCESSOR) <> 0;
-            CI := CI and $FFFF;
+            CI := CI and OPERAND_REG_MASK;
           end
           else Bool := False;
           if Tpl^.Loaded and not (OpdPrivKey(R[CI])) then begin Fr^.PC := PC; XBadOperand; goto LThrow; end;
@@ -13034,7 +13034,7 @@ LReload:
         begin
           CI := I shr 40;
           Bool := (CI and DEF_ACCESSOR_ENUM) <> 0;
-          Key := PStr(PtrOf(K[CI and $7FFFFF]));
+          Key := PStr(PtrOf(K[CI and DEF_ACCESSOR_KEY_MASK]));
           B := (I shr 24) and $FFFF;
           if Tpl^.Loaded and not (OpdDefineTarget(R[A], Key) and OpdClosure(R[B])) then begin Fr^.PC := PC; XBadOperand; goto LThrow; end;
           V := R[B];
@@ -13784,7 +13784,7 @@ LReload:
           Fr^.PC := PC;
           CI := I shr 40;
           Bool := (CI and DEF_ACCESSORC_ENUM) <> 0;   { enumerable: an object literal's accessor (a class's is not) }
-          if not ToPropKey(R[CI and $FFFF], Key) then goto LThrow;
+          if not ToPropKey(R[CI and OPERAND_REG_MASK], Key) then goto LThrow;
           B := (I shr 24) and $FFFF;
           if Tpl^.Loaded and not (OpdDefineObject(R[A]) and OpdClosure(R[B])) then
             begin Fr^.PC := PC; XBadOperand; goto LThrow; end;

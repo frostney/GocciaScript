@@ -183,12 +183,20 @@ end;
 
 { 13.2.7.2 a literal's early errors: the pattern compiled now (and cached), or the error message }
 function ValidateLiteral(const Pattern, Flags: UnicodeString): UnicodeString;
-var C: PCompiled;
+var C: PCompiled; Canon, Shown: UnicodeString;
 begin
   Result := '';
+  { the literal is created with its flags in the order dgimsuvy (opRegExp keeps them as a bitmask), so it is compiled
+    and cached under that string; flags that are not each one of dgimsuvy once keep their own order, for the error }
+  Canon := DecodeRegExpFlags(EncodeRegExpFlags(Flags));
+  if Length(Canon) <> Length(Flags) then Canon := Flags;
   { a literal is compiled as its script is: the run's limits looked at as it goes (Goccia.NativeLimits) }
-  if not TryCompile(Pattern, Flags, C, Result, @CheckCompileLimitsNow) then
+  if not TryCompile(Pattern, Canon, C, Result, @CheckCompileLimitsNow) then
   begin
+    { the message names the flags as the source wrote them }
+    Shown := 'Invalid regular expression: /' + Pattern + '/';
+    if (Canon <> Flags) and (Copy(Result, 1, Length(Shown) + Length(Canon)) = Shown + Canon) then
+      Result := Shown + Flags + Copy(Result, Length(Shown) + Length(Canon) + 1, MaxInt);
     { an implementation limit (a repetition count Goccia's RegExp compiler cannot copy) is not a syntax error of
       the literal: it throws when the literal is evaluated }
     if Pos('quantifier bound too large', Result) > 0 then Result := '';
@@ -206,22 +214,6 @@ begin
   ObjOf(Res)^.Native := C;
   ObjOf(Res)^.Slots[0] := MkInt(0);
   Result := True;
-end;
-
-function DecodeRegExpFlags(FlagsMask: Integer): UnicodeString;
-var Buf: array[0..7] of WideChar; Len: Integer;
-begin
-  if FlagsMask = 0 then Exit('');
-  Len := 0;
-  if (FlagsMask and REGEXP_FLAG_D) <> 0 then begin Buf[Len] := 'd'; Inc(Len); end;
-  if (FlagsMask and REGEXP_FLAG_G) <> 0 then begin Buf[Len] := 'g'; Inc(Len); end;
-  if (FlagsMask and REGEXP_FLAG_I) <> 0 then begin Buf[Len] := 'i'; Inc(Len); end;
-  if (FlagsMask and REGEXP_FLAG_M) <> 0 then begin Buf[Len] := 'm'; Inc(Len); end;
-  if (FlagsMask and REGEXP_FLAG_S) <> 0 then begin Buf[Len] := 's'; Inc(Len); end;
-  if (FlagsMask and REGEXP_FLAG_U) <> 0 then begin Buf[Len] := 'u'; Inc(Len); end;
-  if (FlagsMask and REGEXP_FLAG_V) <> 0 then begin Buf[Len] := 'v'; Inc(Len); end;
-  if (FlagsMask and REGEXP_FLAG_Y) <> 0 then begin Buf[Len] := 'y'; Inc(Len); end;
-  SetString(Result, PWideChar(@Buf[0]), Len);
 end;
 
 function CreateRegExp(Pattern: PStr; FlagsMask: Integer; var Res: TValue): Boolean;

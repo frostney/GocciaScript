@@ -42,10 +42,21 @@ const
 
   { opDefGetter / opDefSetter's C flag: enumerable (an object literal's accessor; a class's is not); B holds the full 16-bit closure register }
   DEF_ACCESSOR_ENUM = $800000;
+  { opDefGetter / opDefSetter's C below DEF_ACCESSOR_ENUM: the name's constant index }
+  DEF_ACCESSOR_KEY_MASK = DEF_ACCESSOR_ENUM - 1;
   { opDefGetterC / opDefSetterC's C flag: enumerable (bits 0..15 hold the key register; B holds the full 16-bit closure register) }
   DEF_ACCESSORC_ENUM = $10000;
   { opAddPriv's C flag: private getter/setter pair in R[B], R[B + 1] instead of a method in R[B] (bits 0..15 hold the private name register) }
   ADDPRIV_ACCESSOR = $10000;
+  { the register below DEF_ACCESSORC_ENUM and ADDPRIV_ACCESSOR in opDefGetterC's, opDefSetterC's and opAddPriv's C }
+  OPERAND_REG_MASK = $FFFF;
+
+  { table-index limits of the 64-bit instruction (16-bit B, 24-bit C, and a C that keeps flags beside the index): the
+    compiler refuses a function past one (no index is written through a mask) and the bytecode verifier a file }
+  MAX_UPVALS = $10000;           { 65,536 upvalues: opGetUpv's and opSetUpv's 16-bit B (indices 0..65535) }
+  MAX_C_INDEX = $FFFFFF;         { 16,777,215: the largest index in the 24-bit unsigned C (16,777,216 entries) }
+  MAX_C_SIGNED_INDEX = $7FFFFF;  { 8,388,607: the largest in a C with a sign or a flag in bit 23 (8,388,608 entries) }
+  MAX_WITH_SET_CONST = $3FFFFF;  { 4,194,303: the largest in opWithSet's 22-bit C (4,194,304 entries) }
 
 type
   TOp = (
@@ -342,6 +353,11 @@ function InsB(I: QWord): Integer; inline;
 function InsC(I: QWord): Integer; inline;      { signed 24-bit }
 function InsCU(I: QWord): Integer; inline;     { unsigned }
 
+{ a regular expression literal's flags as opRegExp's B (REGEXP_FLAG_*), and back as a string in the order dgimsuvy
+  (the flags getter's, ES2026 22.2.6.4); a character outside dgimsuvy adds nothing }
+function EncodeRegExpFlags(const Flags: UnicodeString): Integer;
+function DecodeRegExpFlags(FlagsMask: Integer): UnicodeString;
+
 { Every template this thread's engine made, so EngineDone can free them: templates live as long as the
   engine (closures and the code of running functions point at them). }
 procedure RegisterTemplate(T: PFuncTemplate);
@@ -384,6 +400,39 @@ function InsA(I: QWord): Integer; inline; begin Result := (I shr 8) and $FFFF; e
 function InsB(I: QWord): Integer; inline; begin Result := (I shr 24) and $FFFF; end;
 function InsC(I: QWord): Integer; inline; begin Result := SarInt64(Int64(I), 40); end;
 function InsCU(I: QWord): Integer; inline; begin Result := I shr 40; end;
+
+function EncodeRegExpFlags(const Flags: UnicodeString): Integer;
+var I: Integer;
+begin
+  Result := 0;
+  for I := 1 to Length(Flags) do
+    case Flags[I] of
+      'd': Result := Result or REGEXP_FLAG_D;
+      'g': Result := Result or REGEXP_FLAG_G;
+      'i': Result := Result or REGEXP_FLAG_I;
+      'm': Result := Result or REGEXP_FLAG_M;
+      's': Result := Result or REGEXP_FLAG_S;
+      'u': Result := Result or REGEXP_FLAG_U;
+      'v': Result := Result or REGEXP_FLAG_V;
+      'y': Result := Result or REGEXP_FLAG_Y;
+    end;
+end;
+
+function DecodeRegExpFlags(FlagsMask: Integer): UnicodeString;
+var Buf: array[0..7] of WideChar; Len: Integer;
+begin
+  if FlagsMask = 0 then Exit('');
+  Len := 0;
+  if (FlagsMask and REGEXP_FLAG_D) <> 0 then begin Buf[Len] := 'd'; Inc(Len); end;
+  if (FlagsMask and REGEXP_FLAG_G) <> 0 then begin Buf[Len] := 'g'; Inc(Len); end;
+  if (FlagsMask and REGEXP_FLAG_I) <> 0 then begin Buf[Len] := 'i'; Inc(Len); end;
+  if (FlagsMask and REGEXP_FLAG_M) <> 0 then begin Buf[Len] := 'm'; Inc(Len); end;
+  if (FlagsMask and REGEXP_FLAG_S) <> 0 then begin Buf[Len] := 's'; Inc(Len); end;
+  if (FlagsMask and REGEXP_FLAG_U) <> 0 then begin Buf[Len] := 'u'; Inc(Len); end;
+  if (FlagsMask and REGEXP_FLAG_V) <> 0 then begin Buf[Len] := 'v'; Inc(Len); end;
+  if (FlagsMask and REGEXP_FLAG_Y) <> 0 then begin Buf[Len] := 'y'; Inc(Len); end;
+  SetString(Result, PWideChar(@Buf[0]), Len);
+end;
 
 
 procedure FinishTemplate(T: PFuncTemplate);

@@ -554,11 +554,6 @@ const
   { a jump that spans more goes through islands (LayOutIslands): their groups stand before every ISLAND_SPACING-th
     instruction, so a hop spans about that many of the function's instructions and the islands of two groups }
   ISLAND_SPACING = 1 shl 22;
-  { table-index limits imposed by the 64-bit instruction layout (16-bit B, 24-bit C, and narrowed flag-sharing C) }
-  MAX_UPVALS = $10000;           { 65,536: 16-bit B operand of opGetUpv / opSetUpv (indices 0..65535) }
-  MAX_C_INDEX = $FFFFFF;         { 16,777,215: 24-bit unsigned C operand (16,777,216 entries) }
-  MAX_C_SIGNED_INDEX = $7FFFFF;  { 8,388,607: signed/23-bit C operand (8,388,608 entries) }
-  MAX_WITH_SET_CONST = $3FFFFF;  { 4,194,303: 22-bit C operand of opWithSet (4,194,304 entries) }
 
 type
   TBinding = record
@@ -2014,23 +2009,6 @@ begin
   Result := NewIC(Key);
   if Result > MAX_C_SIGNED_INDEX then
     raise ECompileError.Create('Too many inline caches in one function: more than 8388608');
-end;
-
-function EncodeRegExpFlags(const Flags: UnicodeString): Integer;
-var I: Integer;
-begin
-  Result := 0;
-  for I := 1 to Length(Flags) do
-    case Flags[I] of
-      'd': Result := Result or REGEXP_FLAG_D;
-      'g': Result := Result or REGEXP_FLAG_G;
-      'i': Result := Result or REGEXP_FLAG_I;
-      'm': Result := Result or REGEXP_FLAG_M;
-      's': Result := Result or REGEXP_FLAG_S;
-      'u': Result := Result or REGEXP_FLAG_U;
-      'v': Result := Result or REGEXP_FLAG_V;
-      'y': Result := Result or REGEXP_FLAG_Y;
-    end;
 end;
 
 { ---------------- registers and scopes ---------------- }
@@ -8883,10 +8861,11 @@ begin
   end;
   Strs := AllocReg;
   { 13.2.8.4 GetTemplateObject: one frozen template object per site and realm }
-  if TemplateSiteNext > MAX_C_INDEX then
-    raise ECompileError.Create('Too many tagged templates: more than 16777216');
-  Site := TemplateSiteNext;
-  Inc(TemplateSiteNext);
+  { the site numbers are the thread's (a bytecode file reserves its own the same way), so the limit counts every tagged
+    template this thread compiled }
+  Site := ReserveTemplateSites(1);
+  if Site < 0 then
+    raise ECompileError.Create('Too many tagged templates compiled on one thread: more than 8388607');
   Emit(Ins(opTemplateObj, Strs, 0, Site));
   JMade := EmitJ(opJNotUndef, Strs, 0);
   Emit(Ins(opNewArr, Strs, 0, 0));

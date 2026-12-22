@@ -237,7 +237,7 @@ begin
         begin
           Reg(A);
           Reg(B);
-          KonstStr(C and $7FFFFF);
+          KonstStr(C and DEF_ACCESSOR_KEY_MASK);
         end;
       opDefPropC: begin Reg(A); Reg(B); Reg(C); end;
       opDefMethodC: begin Reg(A); Reg(B); Reg(C); end;
@@ -245,8 +245,8 @@ begin
         begin
           Reg(A);
           Reg(B);
-          if (C and not ($FFFF or DEF_ACCESSORC_ENUM)) <> 0 then Bad('unknown accessor flag');
-          Reg(C and $FFFF);
+          if (C and not (OPERAND_REG_MASK or DEF_ACCESSORC_ENUM)) <> 0 then Bad('unknown accessor flag');
+          Reg(C and OPERAND_REG_MASK);
         end;
       opObjSpread, opCopyDataProps: begin Reg(A); Reg(B); if C <> 0 then Reg(C - 1); end;
       opClosure:
@@ -305,9 +305,9 @@ begin
       opAddPriv:
         begin
           Reg(A);
-          if (C and not ($FFFF or ADDPRIV_ACCESSOR)) <> 0 then Bad('unknown private element flag');
+          if (C and not (OPERAND_REG_MASK or ADDPRIV_ACCESSOR)) <> 0 then Bad('unknown private element flag');
           if (C and ADDPRIV_ACCESSOR) <> 0 then Regs(B, 2) else Reg(B);
-          Reg(C and $FFFF);
+          Reg(C and OPERAND_REG_MASK);
         end;
       opPrivIn: begin Reg(A); Reg(B); Reg(C); end;
       opDefField, opDefEnumMember: begin Reg(A); Reg(B); IC(C); end;
