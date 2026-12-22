@@ -7,8 +7,8 @@
 // ends. Fake timers: the clock moves only when the suite moves it (advanceTimersByTime and the rest), with the
 // semantics probed against Vitest 4.1.10's fake timers that the ADR tabulates.
 //
-// Called once per realm with the global object, the host's natives (n) and the preludes' shared internals; sets
-// shared.timers and shared.hostModules['goccia:timers'].
+// Called once per realm with the global object, the host's natives (n) and the preludes' shared internals
+// (reads shared.webGlobal and shared.exposeTimers; sets shared.timers and shared.hostModules['goccia:timers']).
 (function (G, n, shared) {
   'use strict';
   // what the functions below call, captured before any script runs: a script that replaces a prototype method or a

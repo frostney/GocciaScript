@@ -4,7 +4,7 @@
 // them: attributes and operations are enumerable, as Web IDL defines them (ADR 0275, which replaces ADR 0104's
 // deviation), an exception no error listener cancels is the run's uncaught error (ADR 0260), and a rejection no
 // unhandledrejection listener cancels still fails the run (ADR 0282). Called once per realm with the global object, the
-// host's natives (n) and the preludes' shared internals (makeDOMException, webIDL, timers). EventTarget, the global's
+// host's natives (n) and the preludes' shared internals (makeDOMException, webIDL, webGlobal, timers). EventTarget, the global's
 // own members and the reporting of errors and rejections are set up here; Event, CustomEvent, ErrorEvent,
 // PromiseRejectionEvent, AbortController and AbortSignal by a deferred build on the first use of one of them or of what
 // needs them (ADR 0269).

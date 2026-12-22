@@ -19615,6 +19615,29 @@ await section("Bare Loader: goccia:test is absent along with the rest of the run
   }
 });
 
+await section("Bare Loader: only atob and btoa are enumerable on globalThis...", async () => {
+  const tmp = makeTmp();
+  try {
+    const file = join(tmp, "bare-enum.js");
+    writeFileSync(
+      file,
+      [
+        "print(Object.keys(globalThis).sort().join(','));",
+        "print(Object.getOwnPropertyDescriptor(globalThis, 'atob').enumerable, Object.getOwnPropertyDescriptor(globalThis, 'btoa').enumerable);",
+        "print(Object.getOwnPropertyDescriptor(globalThis, 'Object').enumerable, Object.getOwnPropertyDescriptor(globalThis, 'DOMException').enumerable);",
+      ].join("\n"),
+    );
+    for (const env of [{}, { GOCCIA_LAZY_SETUP: "0" }]) {
+      const proc = spawnSync([BARE, file], { stdout: "pipe", stderr: "pipe", env: { ...process.env, ...env } });
+      const out = normalizeLineEndings(proc.stdout.toString()).trim();
+      if (proc.exitCode !== 0 || out !== "atob,btoa\ntrue true\nfalse false")
+        throw new Error(`Bare loader global enumerability mismatch (${JSON.stringify(env)}):\nstdout=${out}\nstderr=${proc.stderr.toString()}`);
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
 await section("Runner sandbox mode: goccia:test is importable and injects no globals...", async () => {
   const tmp = makeNativeTmp();
   try {

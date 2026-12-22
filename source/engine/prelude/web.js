@@ -17,7 +17,7 @@
   const makeError = n.newError;
   const nameProxy = n.nameProxy;
   const hidden = (o, k, v) => defineProperty(o, k, { __proto__: null, value: v, writable: true, enumerable: false, configurable: true });
-  // Web IDL §3.8 / §3.7.7: operations and attributes of the global scope are writable, enumerable and configurable,
+  // Web IDL §3.8 / §3.7.7: operations of the global scope are writable, enumerable and configurable,
   // unlike interface objects, namespaces and ECMAScript built-ins. Shared with events.js and timers.js.
   const webGlobal = (o, k, v) => defineProperty(o, k, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true });
   // Web IDL: an interface's attributes and operations, static ones included, are enumerable, where class syntax makes

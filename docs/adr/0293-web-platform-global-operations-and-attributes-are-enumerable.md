@@ -5,9 +5,13 @@
 **Refines:** [ADR 0269](0269-the-web-platform-is-set-up-on-its-first-use.md)'s statement that every lazily declared
 web platform global is "writable and configurable, not enumerable": `fetch` is a Web IDL operation of the global scope
 and its placeholder and resolved property are enumerable (`pfWritable or pfEnumerable or pfConfigurable`, `7`); the
-deferred interface objects stay not enumerable (`5`). ADR 0269's other decisions stand.
+deferred interface objects stay not enumerable (`5`). Also refines
+[ADR 0282](0282-global-object-fires-promise-rejection-events.md)'s note that `Object.keys(globalThis)` is unchanged by
+`onunhandledrejection` and `onrejectionhandled`. ADR 0269's and ADR 0282's other decisions stand.
 **Related:** [#2944](https://github.com/frostney/GocciaScript/issues/2944),
+[ADR 0260](0260-global-object-is-an-eventtarget-and-reports-exceptions.md),
 [ADR 0275](0275-the-event-classes-attributes-are-enumerable-as-web-idl-defines-them.md),
+[ADR 0282](0282-global-object-fires-promise-rejection-events.md),
 [Adding built-in types](../adding-built-in-types.md)
 
 ## Context
@@ -21,19 +25,20 @@ Web IDL defines how a `[Global]` interface's members and references are installe
   `PropertyDescriptor{[[Value]]: method, [[Writable]]: true, [[Enumerable]]: true, [[Configurable]]: true}`.
 - **§3.7.6 Attributes ("define the attributes"):** each regular attribute is defined with
   `PropertyDescriptor{[[Getter]]: getter, [[Setter]]: setter, [[Enumerable]]: true, [[Configurable]]: true}`.
-- **§3.7 Interfaces and §3.13 Namespaces:** interface objects and namespace objects are defined on the global object
-  through `DefineMethodProperty(target, id, object, false)`, which makes them writable, configurable and **not**
-  enumerable.
+- **§3.8 Platform objects implementing interfaces ("define the global property references"):** interface objects
+  (§3.7) and namespace objects (§3.13) are defined on the global object through
+  `DefineMethodProperty(target, id, object, false)`, which makes them writable, configurable and **not** enumerable.
 
 The HTML Living Standard (`https://html.spec.whatwg.org/multipage/webappapis.html` §8.2 `WindowOrWorkerGlobalScope`,
-`https://html.spec.whatwg.org/multipage/workers.html` `WorkerGlobalScope`, read 2026-12-22), the Fetch Living Standard
-(`https://fetch.spec.whatwg.org/`, read 2026-12-22), and High Resolution Time (`https://w3c.github.io/hr-time/`, read
-2026-12-22) place the following operations and attributes on the global scope:
+`GlobalEventHandlers`, `WindowEventHandlers`, and `https://html.spec.whatwg.org/multipage/workers.html`
+`WorkerGlobalScope`, read 2026-12-22), the Fetch Living Standard (`https://fetch.spec.whatwg.org/`, read 2026-12-22),
+and High Resolution Time (`https://w3c.github.io/hr-time/`, read 2026-12-22) place the following operations and
+attributes on the global scope:
 
 - Operations (`WindowOrWorkerGlobalScope`): `atob`, `btoa`, `structuredClone`, `queueMicrotask`, `reportError`,
   `fetch`, and the timers `setTimeout`, `setInterval`, `clearTimeout`, `clearInterval`.
-- Attributes (`WindowOrWorkerGlobalScope` / `WorkerGlobalScope`): `performance`, `onerror`, `onunhandledrejection`,
-  and `onrejectionhandled`.
+- Attributes: `performance` (`WindowOrWorkerGlobalScope`); `onerror` (`GlobalEventHandlers`), `onunhandledrejection`
+  and `onrejectionhandled` (`WindowEventHandlers`) on `Window`, and all three on `WorkerGlobalScope` on workers.
 
 By contrast, `console` is a Web IDL namespace (`https://console.spec.whatwg.org/`, read 2026-12-22), `URL`,
 `URLSearchParams`, `TextEncoder`, `TextDecoder`, `DOMException`, `EventTarget`, `Event`, `CustomEvent`, `ErrorEvent`,
