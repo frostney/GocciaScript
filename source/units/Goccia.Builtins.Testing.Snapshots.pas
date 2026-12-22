@@ -99,6 +99,8 @@ uses
   SysUtils,
 
   StringBuffer,
+  TextEncoding,
+  TextSemantics,
 
   Goccia.EngineFault;
 
@@ -109,13 +111,12 @@ const
   HIGH_SURROGATE_END = $DBFF;
   LOW_SURROGATE_START = $DC00;
   LOW_SURROGATE_END = $DFFF;
-  SUPPLEMENTARY_BASE = $10000;
-  MAX_UNICODE_CODE_POINT = $10FFFF;
-  SURROGATE_TEN_BIT_SHIFT = 10;
-  SURROGATE_LOW_TEN_BIT_MASK = $3FF;
-  HEX_NIBBLE_SHIFT_1 = 4;
-  HEX_NIBBLE_SHIFT_2 = 8;
-  HEX_NIBBLE_SHIFT_3 = 12;
+  SURROGATE_PAIR_LENGTH = 2;
+  UNICODE_ESCAPE_HEX_DIGITS = 4;
+  HEX_NIBBLE_BITS = 4;
+  HEX_NIBBLE_SHIFT_SECOND = 4;
+  HEX_NIBBLE_SHIFT_THIRD = 8;
+  HEX_NIBBLE_SHIFT_TOP = 12;
   HEX_NIBBLE_MASK = $0F;
   HEX_LETTER_OFFSET = 10;
   UPPER_HEX_DIGITS: array[0..15] of WideChar = (
@@ -163,81 +164,16 @@ procedure AppendUnicodeEscape(var ABuffer: TStringBuffer;
 begin
   ABuffer.Append('\u');
   ABuffer.AppendChar(
-    UPPER_HEX_DIGITS[(ACodeUnit shr HEX_NIBBLE_SHIFT_3) and HEX_NIBBLE_MASK]);
+    UPPER_HEX_DIGITS[(ACodeUnit shr HEX_NIBBLE_SHIFT_TOP) and HEX_NIBBLE_MASK]);
   ABuffer.AppendChar(
-    UPPER_HEX_DIGITS[(ACodeUnit shr HEX_NIBBLE_SHIFT_2) and HEX_NIBBLE_MASK]);
+    UPPER_HEX_DIGITS[(ACodeUnit shr HEX_NIBBLE_SHIFT_THIRD) and HEX_NIBBLE_MASK]);
   ABuffer.AppendChar(
-    UPPER_HEX_DIGITS[(ACodeUnit shr HEX_NIBBLE_SHIFT_1) and HEX_NIBBLE_MASK]);
+    UPPER_HEX_DIGITS[(ACodeUnit shr HEX_NIBBLE_SHIFT_SECOND) and HEX_NIBBLE_MASK]);
   ABuffer.AppendChar(UPPER_HEX_DIGITS[ACodeUnit and HEX_NIBBLE_MASK]);
 end;
 
-function EscapeLoneSurrogates(const AValue: string): string;
-var
-  Buffer: TStringBuffer;
-  CodeUnit: Cardinal;
-  HasLoneSurrogate: Boolean;
-  I: Integer;
-begin
-  HasLoneSurrogate := False;
-  I := 1;
-  while I <= Length(AValue) do
-  begin
-    CodeUnit := Ord(AValue[I]);
-    if IsHighSurrogate(CodeUnit) then
-    begin
-      if (I < Length(AValue)) and IsLowSurrogate(Ord(AValue[I + 1])) then
-        Inc(I, 2)
-      else
-      begin
-        HasLoneSurrogate := True;
-        Break;
-      end;
-    end
-    else if IsLowSurrogate(CodeUnit) then
-    begin
-      HasLoneSurrogate := True;
-      Break;
-    end
-    else
-      Inc(I);
-  end;
-  if not HasLoneSurrogate then
-    Exit(AValue);
-
-  Buffer := TStringBuffer.Create(Length(AValue));
-  I := 1;
-  while I <= Length(AValue) do
-  begin
-    CodeUnit := Ord(AValue[I]);
-    if IsHighSurrogate(CodeUnit) then
-    begin
-      if (I < Length(AValue)) and IsLowSurrogate(Ord(AValue[I + 1])) then
-      begin
-        Buffer.AppendChar(AValue[I]);
-        Buffer.AppendChar(AValue[I + 1]);
-        Inc(I, 2);
-      end
-      else
-      begin
-        AppendUnicodeEscape(Buffer, CodeUnit);
-        Inc(I);
-      end;
-    end
-    else if IsLowSurrogate(CodeUnit) then
-    begin
-      AppendUnicodeEscape(Buffer, CodeUnit);
-      Inc(I);
-    end
-    else
-    begin
-      Buffer.AppendChar(AValue[I]);
-      Inc(I);
-    end;
-  end;
-  Result := Buffer.ToString;
-end;
-
-function EscapeSnapshotTemplateString(const AValue: string): string;
+function FormatWithEscapedSurrogates(const AValue: string;
+  const AEscapeTemplate, AEscapeBackslashes: Boolean): string;
 var
   Buffer: TStringBuffer;
   CodeUnit: Cardinal;
@@ -254,7 +190,7 @@ begin
       begin
         Buffer.AppendChar(AValue[I]);
         Buffer.AppendChar(AValue[I + 1]);
-        Inc(I, 2);
+        Inc(I, SURROGATE_PAIR_LENGTH);
       end
       else
       begin
@@ -269,15 +205,29 @@ begin
     end
     else
     begin
-      if (AValue[I] = '`') or (AValue[I] = '\') or
-         ((AValue[I] = '$') and (I < Length(AValue)) and
-          (AValue[I + 1] = '{')) then
+      if (AEscapeBackslashes and (AValue[I] = '\')) or
+         (AEscapeTemplate and
+          ((AValue[I] = '`') or
+           ((AValue[I] = '$') and (I < Length(AValue)) and
+            (AValue[I + 1] = '{')))) then
         Buffer.AppendChar('\');
       Buffer.AppendChar(AValue[I]);
       Inc(I);
     end;
   end;
   Result := Buffer.ToString;
+end;
+
+function EscapeLoneSurrogates(const AValue: string): string;
+begin
+  if IsWellFormedUTF16(AValue) then
+    Exit(AValue);
+  Result := FormatWithEscapedSurrogates(AValue, False, False);
+end;
+
+function EscapeSnapshotTemplateString(const AValue: string): string;
+begin
+  Result := FormatWithEscapedSurrogates(AValue, True, True);
 end;
 
 function TryHexDigitValue(const ACharacter: Char;
@@ -309,14 +259,14 @@ var
   Offset: Integer;
 begin
   ACodeUnit := 0;
-  if AStart + 3 > Length(AContent) then
+  if AStart + UNICODE_ESCAPE_HEX_DIGITS - 1 > Length(AContent) then
     Exit(False);
   Value := 0;
-  for Offset := 0 to 3 do
+  for Offset := 0 to UNICODE_ESCAPE_HEX_DIGITS - 1 do
   begin
     if not TryHexDigitValue(AContent[AStart + Offset], Digit) then
       Exit(False);
-    Value := (Value shl HEX_NIBBLE_SHIFT_1) or Digit;
+    Value := (Value shl HEX_NIBBLE_BITS) or Digit;
   end;
   ACodeUnit := Value;
   Result := True;
@@ -341,9 +291,9 @@ begin
   begin
     if not TryHexDigitValue(AContent[Index], Digit) then
       Exit(False);
-    if Value > (MAX_UNICODE_CODE_POINT shr HEX_NIBBLE_SHIFT_1) then
+    if Value > (MAX_UNICODE_CODE_POINT shr HEX_NIBBLE_BITS) then
       Exit(False);
-    Value := (Value shl HEX_NIBBLE_SHIFT_1) or Digit;
+    Value := (Value shl HEX_NIBBLE_BITS) or Digit;
     if Value > MAX_UNICODE_CODE_POINT then
       Exit(False);
     Inc(Index);
@@ -360,7 +310,7 @@ function ReadBacktickString(const AContent: string; var AIndex: Integer;
 var
   BracedEnd: Integer;
   Buffer: TStringBuffer;
-  CodePoint, Supplementary: Cardinal;
+  CodePoint: Cardinal;
   Escaped: Boolean;
 begin
   Result := False;
@@ -380,21 +330,12 @@ begin
         if TryReadFourHexDigits(AContent, AIndex + 1, CodePoint) then
         begin
           Buffer.AppendChar(Char(CodePoint));
-          Inc(AIndex, 4);
+          Inc(AIndex, UNICODE_ESCAPE_HEX_DIGITS);
         end
         else if TryReadBracedUnicodeEscape(AContent, AIndex + 1, CodePoint,
                   BracedEnd) then
         begin
-          if CodePoint < SUPPLEMENTARY_BASE then
-            Buffer.AppendChar(Char(CodePoint))
-          else
-          begin
-            Supplementary := CodePoint - SUPPLEMENTARY_BASE;
-            Buffer.AppendChar(Char(HIGH_SURROGATE_START +
-              (Supplementary shr SURROGATE_TEN_BIT_SHIFT)));
-            Buffer.AppendChar(Char(LOW_SURROGATE_START +
-              (Supplementary and SURROGATE_LOW_TEN_BIT_MASK)));
-          end;
+          Buffer.Append(CodePointToUTF16(CodePoint));
           AIndex := BracedEnd;
         end
         else
@@ -762,6 +703,7 @@ function TGocciaSnapshotState.Reconcile(const AKey, AReceived,
   AExpected: string; const AHasSnapshot, APropertyMatched: Boolean;
   out AFailureMessage: string): Boolean;
 var
+  ExpectedText, ReceivedText: string;
   Matches: Boolean;
 begin
   AFailureMessage := '';
@@ -780,11 +722,20 @@ begin
     Exit(True);
 
   if AHasSnapshot then
+  begin
+    ExpectedText := RemoveSnapshotLineBreaks(AExpected);
+    ReceivedText := RemoveSnapshotLineBreaks(AReceived);
+    if (not IsWellFormedUTF16(ExpectedText)) or
+       (not IsWellFormedUTF16(ReceivedText)) then
+    begin
+      ExpectedText := FormatWithEscapedSurrogates(ExpectedText, False, True);
+      ReceivedText := FormatWithEscapedSurrogates(ReceivedText, False, True);
+    end;
     AFailureMessage := 'Snapshot `' + EscapeLoneSurrogates(AKey) +
       '` mismatched' + sLineBreak +
-      'Expected: ' + EscapeLoneSurrogates(RemoveSnapshotLineBreaks(AExpected)) +
-      sLineBreak +
-      'Received: ' + EscapeLoneSurrogates(RemoveSnapshotLineBreaks(AReceived))
+      'Expected: ' + ExpectedText + sLineBreak +
+      'Received: ' + ReceivedText;
+  end
   else
     AFailureMessage := 'Snapshot `' + EscapeLoneSurrogates(AKey) +
       '` is missing';

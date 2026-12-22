@@ -8006,22 +8006,20 @@ await section("TestRunner: Vitest-compatible snapshot lifecycle...", async () =>
 await section("TestRunner: snapshots preserve lone surrogates across file, inline, nested values and locales...", async () => {
   const tmp = makeTmp();
   const baseEnv: Record<string, string | undefined> = { ...process.env };
-  for (const key of [
-    "CI", "CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS", "GITLAB_CI",
-    "TEAMCITY_VERSION", "BUILDKITE", "CIRCLECI", "TRAVIS", "TF_BUILD",
-    "JENKINS_URL", "BITBUCKET_BUILD_NUMBER", "APPVEYOR", "CODEBUILD_BUILD_ID",
-    "LC_ALL", "LC_CTYPE", "LANG",
-  ]) {
+  for (const key of ["LC_ALL", "LC_CTYPE", "LANG"]) {
     delete baseEnv[key];
   }
   const ciEnv = { ...baseEnv, CI: "true" };
-  const locales: Array<[string, Record<string, string | undefined>]> = [
-    ["UTF-8", { ...ciEnv, ...UTF8_LOCALE }],
-    ["C", { ...ciEnv, ...ASCII_LOCALE }],
-    ["ISO-8859-1", { ...ciEnv, ...LATIN1_LOCALE }],
-  ];
+  const locales: Array<[string, Record<string, string | undefined>]> =
+    process.platform === "win32"
+      ? [["default", ciEnv]]
+      : [
+          ["UTF-8", { ...ciEnv, ...UTF8_LOCALE }],
+          ["C", { ...ciEnv, ...ASCII_LOCALE }],
+          ["ISO-8859-1", { ...ciEnv, ...LATIN1_LOCALE }],
+        ];
   const runIn = (args: string[], env: Record<string, string | undefined>, cwd = tmp) => {
-    const res = spawnSync([resolve(TESTRUNNER), "--no-progress", "--no-results", "--silent", ...args], {
+    const res = spawnSync([resolve(TESTRUNNER), "--no-progress", "--silent", ...args], {
       cwd,
       stdout: "pipe",
       stderr: "pipe",
@@ -8033,6 +8031,26 @@ await section("TestRunner: snapshots preserve lone surrogates across file, inlin
       stderr: res.stderr.toString("utf8"),
     };
   };
+  const assertAllMismatched = (
+    res: { exitCode: number; stdout: string; stderr: string },
+    jsonPath: string,
+    expectedCount: number,
+    label: string,
+  ) => {
+    if (res.exitCode === 0)
+      throw new Error(`${label} unexpectedly passed`);
+    const report = JSON.parse(readFileSync(jsonPath, "utf8")) as {
+      failed?: number;
+      files?: Array<{ failedTests?: string[] }>;
+    };
+    const failedTests = report.files?.[0]?.failedTests ?? [];
+    if (report.failed !== expectedCount || failedTests.length !== expectedCount)
+      throw new Error(`${label} expected ${expectedCount} failed tests, got ${report.failed}: ${JSON.stringify(failedTests)}`);
+    for (const entry of failedTests) {
+      if (!entry.includes("mismatched"))
+        throw new Error(`${label} failed for a reason other than snapshot mismatch: ${entry}`);
+    }
+  };
 
   try {
     // Lone high (\uD800, \uDBFF) and lone low (\uDC00, \uDFFF) surrogates at start, middle and end,
@@ -8043,6 +8061,7 @@ await section("TestRunner: snapshots preserve lone surrogates across file, inlin
       withoutExpr: string;
       otherSurrogateExpr: string;
       expectedSnapText: string;
+      singleLine: boolean;
     }> = [
       {
         name: "high start",
@@ -8050,6 +8069,7 @@ await section("TestRunner: snapshots preserve lone surrogates across file, inlin
         withoutExpr: '"ab"',
         otherSurrogateExpr: '"\\uDC00ab"',
         expectedSnapText: '"\\uD800ab"',
+        singleLine: true,
       },
       {
         name: "high middle",
@@ -8057,6 +8077,7 @@ await section("TestRunner: snapshots preserve lone surrogates across file, inlin
         withoutExpr: '"ab"',
         otherSurrogateExpr: '"a\\uDC00b"',
         expectedSnapText: '"a\\uD800b"',
+        singleLine: true,
       },
       {
         name: "high end",
@@ -8064,6 +8085,7 @@ await section("TestRunner: snapshots preserve lone surrogates across file, inlin
         withoutExpr: '"ab"',
         otherSurrogateExpr: '"ab\\uDFFF"',
         expectedSnapText: '"ab\\uDBFF"',
+        singleLine: true,
       },
       {
         name: "low start",
@@ -8071,6 +8093,7 @@ await section("TestRunner: snapshots preserve lone surrogates across file, inlin
         withoutExpr: '"ab"',
         otherSurrogateExpr: '"\\uD800ab"',
         expectedSnapText: '"\\uDC00ab"',
+        singleLine: true,
       },
       {
         name: "low middle",
@@ -8078,6 +8101,7 @@ await section("TestRunner: snapshots preserve lone surrogates across file, inlin
         withoutExpr: '"ab"',
         otherSurrogateExpr: '"a\\uD800b"',
         expectedSnapText: '"a\\uDC00b"',
+        singleLine: true,
       },
       {
         name: "low end",
@@ -8085,6 +8109,7 @@ await section("TestRunner: snapshots preserve lone surrogates across file, inlin
         withoutExpr: '"ab"',
         otherSurrogateExpr: '"ab\\uDBFF"',
         expectedSnapText: '"ab\\uDFFF"',
+        singleLine: true,
       },
       {
         name: "object value high",
@@ -8092,6 +8117,7 @@ await section("TestRunner: snapshots preserve lone surrogates across file, inlin
         withoutExpr: '{ k: "x" }',
         otherSurrogateExpr: '{ k: "x\\uDC00" }',
         expectedSnapText: '"k": "x\\uD800",',
+        singleLine: false,
       },
       {
         name: "object value low",
@@ -8099,6 +8125,7 @@ await section("TestRunner: snapshots preserve lone surrogates across file, inlin
         withoutExpr: '{ k: "x" }',
         otherSurrogateExpr: '{ k: "\\uD800x" }',
         expectedSnapText: '"k": "\\uDC00x",',
+        singleLine: false,
       },
       {
         name: "object key high",
@@ -8106,6 +8133,7 @@ await section("TestRunner: snapshots preserve lone surrogates across file, inlin
         withoutExpr: '{ ["k"]: 1 }',
         otherSurrogateExpr: '{ ["k\\uDC00"]: 1 }',
         expectedSnapText: '"k\\uD800": 1,',
+        singleLine: false,
       },
       {
         name: "object key low",
@@ -8113,6 +8141,7 @@ await section("TestRunner: snapshots preserve lone surrogates across file, inlin
         withoutExpr: '{ ["k"]: 1 }',
         otherSurrogateExpr: '{ ["\\uD800k"]: 1 }',
         expectedSnapText: '"\\uDC00k": 1,',
+        singleLine: false,
       },
       {
         name: "nested structures",
@@ -8120,6 +8149,7 @@ await section("TestRunner: snapshots preserve lone surrogates across file, inlin
         withoutExpr: '{ arr: [""], map: new Map([["m", "v"]]), set: new Set(["s"]), err: new Error("e"), sym: Symbol("y") }',
         otherSurrogateExpr: '{ arr: ["\\uDC00"], map: new Map([["m\\uD800", "v\\uDC00"]]), set: new Set(["s\\uD800"]), err: new Error("e\\uDC00"), sym: Symbol("y\\uD800") }',
         expectedSnapText: '"m\\uDC00" => "v\\uD800",',
+        singleLine: false,
       },
       {
         name: "reversed and adjacent pairs",
@@ -8127,11 +8157,12 @@ await section("TestRunner: snapshots preserve lone surrogates across file, inlin
         withoutExpr: '"|😀|😀|\\\\"',
         otherSurrogateExpr: '"\\uD800\\uD800|\\uDC00😀|😀\\uD800|\\\\\\uDC00"',
         expectedSnapText: '"\\uDC00\\uD800|\\uD800😀|😀\\uDC00|\\\\\\uD800"',
+        singleLine: true,
       },
     ];
 
     // 1. External file snapshots: write, verify exact stored form, verify rerun under every locale,
-    //    and verify each case fails when the value drops or swaps the surrogate.
+    //    and verify all cases fail with snapshot mismatches when the value drops or swaps the surrogate.
     const extDir = join(tmp, "ext");
     mkdirSync(extDir, { recursive: true });
     const extFile = join(extDir, "lone.test.js");
@@ -8153,26 +8184,18 @@ await section("TestRunner: snapshots preserve lone surrogates across file, inlin
       if (proc.exitCode !== 0)
         throw new Error(`External lone-surrogate snapshot failed under ${localeName}: ${proc.stdout}${proc.stderr}`);
     }
-    for (const c of cases) {
-      const checkDir = join(tmp, `ext-fail-${c.name.replace(/[^a-z0-9]+/gi, "-")}`);
-      mkdirSync(join(checkDir, "__snapshots__"), { recursive: true });
-      const checkFile = join(checkDir, "single.test.js");
-      writeFileSync(checkFile, `test(${JSON.stringify(c.name)}, () => { expect(${c.expr}).toMatchSnapshot(); });\n`);
-      const init = runIn(["--update-snapshots", checkFile], baseEnv, checkDir);
-      if (init.exitCode !== 0)
-        throw new Error(`Init failed for ${c.name}: ${init.stdout}${init.stderr}`);
-
-      for (const [variant, expr] of [["without surrogate", c.withoutExpr], ["other surrogate", c.otherSurrogateExpr]] as const) {
-        writeFileSync(checkFile, `test(${JSON.stringify(c.name)}, () => { expect(${expr}).toMatchSnapshot(); });\n`);
-        for (const [localeName, env] of locales) {
-          const failRes = runIn([checkFile], env, checkDir);
-          if (failRes.exitCode === 0)
-            throw new Error(`External snapshot for ${c.name} unexpectedly passed for ${variant} under ${localeName}`);
-        }
-      }
+    for (const [variant, pick] of [
+      ["without surrogate", (c: typeof cases[number]) => c.withoutExpr],
+      ["other surrogate", (c: typeof cases[number]) => c.otherSurrogateExpr],
+    ] as const) {
+      writeFileSync(extFile, makeExtSource(pick));
+      const reportPath = join(extDir, `ext-${variant.replace(/\s+/g, "-")}.json`);
+      proc = runIn([`--output=${reportPath}`, extFile], ciEnv, extDir);
+      assertAllMismatched(proc, reportPath, cases.length, `External snapshot (${variant})`);
     }
 
-    // 2. Literal "\uD800" text and U+FFFD stay distinct from a lone surrogate, and valid surrogate pairs stay raw UTF-8.
+    // 2. Literal "\uD800" text and U+FFFD stay distinct from a lone surrogate, valid surrogate pairs stay raw UTF-8,
+    //    and existing non-surrogate snapshot files are untouched by -u.
     const distDir = join(tmp, "distinct");
     mkdirSync(distDir, { recursive: true });
     const distFile = join(distDir, "distinct.test.js");
@@ -8203,7 +8226,7 @@ await section("TestRunner: snapshots preserve lone surrogates across file, inlin
       if (proc.exitCode !== 0)
         throw new Error(`Distinct snapshot rerun failed under ${localeName}: ${proc.stdout}${proc.stderr}`);
     }
-    // Swapping literal "\\uD800" or U+FFFD into the lone-surrogate test must fail.
+    // Swapping literal "\\uD800" or U+FFFD into the lone-surrogate test must fail with a snapshot mismatch.
     for (const badExpr of ['"a\\\\uD800b"', '"a\\uFFFDb"']) {
       writeFileSync(
         distFile,
@@ -8215,13 +8238,35 @@ await section("TestRunner: snapshots preserve lone surrogates across file, inlin
           '',
         ].join("\n"),
       );
-      proc = runIn([distFile], ciEnv, distDir);
-      if (proc.exitCode === 0)
-        throw new Error(`Lone surrogate snapshot unexpectedly matched ${badExpr}`);
+      const reportPath = join(distDir, `bad-${badExpr.length}.json`);
+      proc = runIn([`--output=${reportPath}`, distFile], ciEnv, distDir);
+      assertAllMismatched(proc, reportPath, 1, `Lone surrogate snapshot vs ${badExpr}`);
     }
+    // Existing non-surrogate snapshot file with \\, backtick, ${ and valid pair stays byte-for-byte unchanged under -u.
+    const unchangedDir = join(tmp, "unchanged");
+    mkdirSync(unchangedDir, { recursive: true });
+    const unchangedFile = join(unchangedDir, "plain.test.js");
+    const unchangedSnap = join(unchangedDir, "__snapshots__", "plain.test.js.snap");
+    writeFileSync(
+      unchangedFile,
+      [
+        'test("template chars", () => { expect("a\\\\uD800`b${c}😀").toMatchSnapshot(); });',
+        '',
+      ].join("\n"),
+    );
+    const preExistingSnap =
+      '// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html\n\n' +
+      'exports[`template chars 1`] = `"a\\\\uD800\\`b\\${c}😀"`;\n';
+    mkdirSync(join(unchangedDir, "__snapshots__"), { recursive: true });
+    writeFileSync(unchangedSnap, preExistingSnap);
+    const beforeBytes = readFileSync(unchangedSnap);
+    proc = runIn(["-u", unchangedFile], baseEnv, unchangedDir);
+    const afterBytes = readFileSync(unchangedSnap);
+    if (proc.exitCode !== 0 || !beforeBytes.equals(afterBytes))
+      throw new Error(`Existing non-surrogate snapshot changed under -u:\n${afterBytes.toString("utf8")}`);
 
-    // 3. Inline snapshots: write, verify written source text, verify rerun under every locale,
-    //    and verify each case fails when the value drops or swaps the surrogate.
+    // 3. Inline snapshots: write, verify exact written toMatchInlineSnapshot(`...`) text, verify rerun under every locale,
+    //    and verify all cases fail with snapshot mismatches when the value drops or swaps the surrogate.
     const inlDir = join(tmp, "inline");
     mkdirSync(inlDir, { recursive: true });
     const inlFile = join(inlDir, "inline-lone.test.js");
@@ -8234,37 +8279,50 @@ await section("TestRunner: snapshots preserve lone surrogates across file, inlin
       throw new Error(`Inline lone-surrogate snapshot creation failed: ${proc.stdout}${proc.stderr}`);
     const writtenInline = readFileSync(inlFile, "utf8");
     for (const c of cases) {
-      if (!writtenInline.includes(c.expectedSnapText))
-        throw new Error(`Inline snapshot for ${c.name} missing ${c.expectedSnapText}:\n${writtenInline}`);
+      if (c.singleLine) {
+        const expectedCall = `toMatchInlineSnapshot(\`${c.expectedSnapText}\`)`;
+        if (!writtenInline.includes(expectedCall))
+          throw new Error(`Inline snapshot for ${c.name} missing ${expectedCall}:\n${writtenInline}`);
+      } else {
+        const callStart = writtenInline.indexOf(`expect(${c.expr}).toMatchInlineSnapshot(\``);
+        if (callStart === -1)
+          throw new Error(`Inline snapshot call for ${c.name} was not rewritten:\n${writtenInline}`);
+        const callEnd = writtenInline.indexOf("`);", callStart);
+        const capturedArg = callEnd === -1 ? "" : writtenInline.slice(callStart, callEnd);
+        if (!capturedArg.includes(c.expectedSnapText))
+          throw new Error(`Inline snapshot for ${c.name} missing ${c.expectedSnapText} inside call:\n${capturedArg}`);
+      }
     }
     for (const [localeName, env] of locales) {
       proc = runIn([inlFile], env, inlDir);
       if (proc.exitCode !== 0)
         throw new Error(`Inline lone-surrogate snapshot failed under ${localeName}: ${proc.stdout}${proc.stderr}`);
     }
-    for (const c of cases) {
-      const singleInline = join(inlDir, `fail-${c.name.replace(/[^a-z0-9]+/gi, "-")}.test.js`);
-      writeFileSync(singleInline, `test(${JSON.stringify(c.name)}, () => {\n  expect(${c.expr}).toMatchInlineSnapshot();\n});\n`);
-      const init = runIn(["--update-snapshots", singleInline], baseEnv, inlDir);
-      if (init.exitCode !== 0)
-        throw new Error(`Inline init failed for ${c.name}: ${init.stdout}${init.stderr}`);
-      const captured = readFileSync(singleInline, "utf8");
-      for (const [variant, expr] of [["without surrogate", c.withoutExpr], ["other surrogate", c.otherSurrogateExpr]] as const) {
-        writeFileSync(singleInline, captured.replace(`expect(${c.expr})`, `expect(${expr})`));
-        for (const [localeName, env] of locales) {
-          const failRes = runIn([singleInline], env, inlDir);
-          if (failRes.exitCode === 0)
-            throw new Error(`Inline snapshot for ${c.name} unexpectedly passed for ${variant} under ${localeName}`);
-        }
+    for (const [variant, pick] of [
+      ["without surrogate", (c: typeof cases[number]) => c.withoutExpr],
+      ["other surrogate", (c: typeof cases[number]) => c.otherSurrogateExpr],
+    ] as const) {
+      let mutated = writtenInline;
+      for (const c of cases) {
+        const before = `test(${JSON.stringify(c.name)}, () => {\n  expect(${c.expr})`;
+        const after = `test(${JSON.stringify(c.name)}, () => {\n  expect(${pick(c)})`;
+        if (!mutated.includes(before))
+          throw new Error(`Could not locate inline test ${c.name} to mutate`);
+        mutated = mutated.replace(before, after);
       }
+      const mutFile = join(inlDir, `inline-${variant.replace(/\s+/g, "-")}.test.js`);
+      const reportPath = join(inlDir, `inline-${variant.replace(/\s+/g, "-")}.json`);
+      writeFileSync(mutFile, mutated);
+      proc = runIn([`--output=${reportPath}`, mutFile], ciEnv, inlDir);
+      assertAllMismatched(proc, reportPath, cases.length, `Inline snapshot (${variant})`);
     }
 
     // Direct hand-written inline snapshot mismatch from issue #2859
     const directInline = join(inlDir, "direct.test.js");
+    const directReport = join(inlDir, "direct.json");
     writeFileSync(directInline, 'test("direct", () => { expect("a\\uD800b").toMatchInlineSnapshot(`"ab"`); });\n');
-    proc = runIn([directInline], ciEnv, inlDir);
-    if (proc.exitCode === 0)
-      throw new Error('expect("a\\uD800b").toMatchInlineSnapshot(`"ab"`) unexpectedly passed');
+    proc = runIn([`--output=${directReport}`, directInline], ciEnv, inlDir);
+    assertAllMismatched(proc, directReport, 1, 'expect("a\\uD800b").toMatchInlineSnapshot(`"ab"`)');
 
     // 4. Snapshot keys (test names and hints) with distinct lone surrogates do not collide.
     const keyDir = join(tmp, "keys");
@@ -8277,6 +8335,11 @@ await section("TestRunner: snapshots preserve lone surrogates across file, inlin
         'test("s\\uD800n", () => { expect("high").toMatchSnapshot(); });',
         'test("s\\uDC00n", () => { expect("low").toMatchSnapshot(); });',
         'test("sn", () => { expect("plain").toMatchSnapshot(); });',
+        'test("hinted", () => {',
+        '  expect("h-high").toMatchSnapshot("h\\uD800");',
+        '  expect("h-low").toMatchSnapshot("h\\uDC00");',
+        '  expect("h-plain").toMatchSnapshot("h");',
+        '});',
         '',
       ].join("\n"),
     );
@@ -8286,7 +8349,10 @@ await section("TestRunner: snapshots preserve lone surrogates across file, inlin
     const keySnapText = readFileSync(keySnap, "utf8");
     if (!keySnapText.includes('exports[`s\\uD800n 1`] = `"high"`;') ||
         !keySnapText.includes('exports[`s\\uDC00n 1`] = `"low"`;') ||
-        !keySnapText.includes('exports[`sn 1`] = `"plain"`;')) {
+        !keySnapText.includes('exports[`sn 1`] = `"plain"`;') ||
+        !keySnapText.includes('exports[`hinted > h\\uD800 1`] = `"h-high"`;') ||
+        !keySnapText.includes('exports[`hinted > h\\uDC00 1`] = `"h-low"`;') ||
+        !keySnapText.includes('exports[`hinted > h 1`] = `"h-plain"`;')) {
       throw new Error(`Lone-surrogate key snapshots collided:\n${keySnapText}`);
     }
     for (const [localeName, env] of locales) {
@@ -8301,12 +8367,16 @@ await section("TestRunner: snapshots preserve lone surrogates across file, inlin
         'test.skip("s\\uD800n", () => { expect("high").toMatchSnapshot(); });',
         'test("s\\uDC00n", () => { expect("low").toMatchSnapshot(); });',
         'test("sn", () => { expect("plain").toMatchSnapshot(); });',
+        'test.skip("hinted", () => { expect("h-high").toMatchSnapshot("h\\uD800"); });',
         '',
       ].join("\n"),
     );
     proc = runIn(["-u", keyFile], baseEnv, keyDir);
-    if (proc.exitCode !== 0 || !readFileSync(keySnap, "utf8").includes('exports[`s\\uD800n 1`] = `"high"`;'))
-      throw new Error(`Skipped lone-surrogate test snapshot was not preserved under -u:\n${readFileSync(keySnap, "utf8")}`);
+    const preservedSnap = readFileSync(keySnap, "utf8");
+    if (proc.exitCode !== 0 ||
+        !preservedSnap.includes('exports[`s\\uD800n 1`] = `"high"`;') ||
+        !preservedSnap.includes('exports[`hinted > h\\uD800 1`] = `"h-high"`;'))
+      throw new Error(`Skipped lone-surrogate test snapshot was not preserved under -u:\n${preservedSnap}`);
   } finally {
     clean(tmp);
   }

@@ -32,6 +32,7 @@ type
     procedure TestLoneSurrogatesRoundTripAndStayDistinct;
     procedure TestLoneSurrogateKeysAndPreserve;
     procedure TestReadsLowercaseAndBracedUnicodeEscapes;
+    procedure TestMalformedAndPairUnicodeEscapes;
   public
     procedure SetupTests; override;
   end;
@@ -77,6 +78,8 @@ begin
     TestLoneSurrogateKeysAndPreserve);
   Test('Snapshot files decode lowercase and braced Unicode escapes',
     TestReadsLowercaseAndBracedUnicodeEscapes);
+  Test('Snapshot files handle malformed and surrogate-pair Unicode escapes',
+    TestMalformedAndPairUnicodeEscapes);
 end;
 
 procedure TSnapshotStateTests.TestNormalizesCRLFSnapshotValues;
@@ -580,6 +583,8 @@ begin
   try
     Expect<Boolean>(State.MatchExternal('high', '', '"a\uD800b"', True,
       Failure)).ToBe(False);
+    Expect<Boolean>(Pos('Expected: "a\uD800b"', Failure) > 0).ToBe(True);
+    Expect<Boolean>(Pos('Received: "a\\uD800b"', Failure) > 0).ToBe(True);
     Expect<Boolean>(State.MatchExternal('low', '',
       '"a' + REPLACEMENT_CHAR + 'b"', True, Failure)).ToBe(False);
   finally
@@ -610,6 +615,12 @@ begin
       True, Failure)).ToBe(True);
     Expect<Boolean>(State.MatchExternal('sn', '', '"plain"',
       True, Failure)).ToBe(True);
+    Expect<Boolean>(State.MatchExternal('hinted', 'h' + LONE_HIGH, '"h-high"',
+      True, Failure)).ToBe(True);
+    Expect<Boolean>(State.MatchExternal('hinted', 'h' + LONE_LOW, '"h-low"',
+      True, Failure)).ToBe(True);
+    Expect<Boolean>(State.MatchExternal('hinted', 'h', '"h-plain"',
+      True, Failure)).ToBe(True);
     State.Finish(Errors);
     Expect<Integer>(Errors.Count).ToBe(0);
     Expect<Boolean>(Pos('exports[`s\uD800n 1`] = `"high"`;',
@@ -617,6 +628,12 @@ begin
     Expect<Boolean>(Pos('exports[`s\uDC00n 1`] = `"low"`;',
       Host.SnapshotContent) > 0).ToBe(True);
     Expect<Boolean>(Pos('exports[`sn 1`] = `"plain"`;',
+      Host.SnapshotContent) > 0).ToBe(True);
+    Expect<Boolean>(Pos('exports[`hinted > h\uD800 1`] = `"h-high"`;',
+      Host.SnapshotContent) > 0).ToBe(True);
+    Expect<Boolean>(Pos('exports[`hinted > h\uDC00 1`] = `"h-low"`;',
+      Host.SnapshotContent) > 0).ToBe(True);
+    Expect<Boolean>(Pos('exports[`hinted > h 1`] = `"h-plain"`;',
       Host.SnapshotContent) > 0).ToBe(True);
   finally
     Errors.Free;
@@ -627,6 +644,7 @@ begin
   Errors := TStringList.Create;
   try
     State.PreserveTestSnapshots('s' + LONE_HIGH + 'n');
+    State.PreserveTestSnapshots('hinted');
     Expect<Boolean>(State.MatchExternal('sn', '', '"plain"',
       True, Failure)).ToBe(True);
     State.Finish(Errors);
@@ -659,6 +677,44 @@ begin
     Expect<Boolean>(State.MatchExternal('escapes', '',
       '"a' + LONE_HIGH + 'b' + LONE_LOW + SURROGATE_PAIR + '"',
       True, Failure)).ToBe(True);
+  finally
+    State.Free;
+    HostRef := nil;
+  end;
+end;
+
+procedure TSnapshotStateTests.TestMalformedAndPairUnicodeEscapes;
+const
+  SURROGATE_PAIR = #$D83D#$DE00;
+var
+  Failure: string;
+  Host: TGocciaMemorySnapshotHost;
+  HostRef: IGocciaSnapshotHost;
+  State: TGocciaSnapshotState;
+begin
+  Host := TGocciaMemorySnapshotHost.Create;
+  HostRef := Host;
+  Host.WriteSnapshotFile('// Snapshot v1' + #10#10 +
+    'exports[`bad-hex 1`] = `"\uZZZZ"`;' + #10#10 +
+    'exports[`empty-brace 1`] = `"\u{}"`;' + #10#10 +
+    'exports[`out-of-range 1`] = `"\u{110000}"`;' + #10#10 +
+    'exports[`truncated 1`] = `\uD8`;' + #10#10 +
+    'exports[`escaped-backslash 1`] = `"\u005CuD800"`;' + #10#10 +
+    'exports[`pair-escapes 1`] = `"\uD83D\uDE00"`;' + #10);
+  State := TGocciaSnapshotState.Create(HostRef, sumNone);
+  try
+    Expect<Boolean>(State.MatchExternal('bad-hex', '', '"uZZZZ"', True,
+      Failure)).ToBe(True);
+    Expect<Boolean>(State.MatchExternal('empty-brace', '', '"u{}"', True,
+      Failure)).ToBe(True);
+    Expect<Boolean>(State.MatchExternal('out-of-range', '', '"u{110000}"',
+      True, Failure)).ToBe(True);
+    Expect<Boolean>(State.MatchExternal('truncated', '', 'uD8', True,
+      Failure)).ToBe(True);
+    Expect<Boolean>(State.MatchExternal('escaped-backslash', '', '"\uD800"',
+      True, Failure)).ToBe(True);
+    Expect<Boolean>(State.MatchExternal('pair-escapes', '',
+      '"' + SURROGATE_PAIR + '"', True, Failure)).ToBe(True);
   finally
     State.Free;
     HostRef := nil;
