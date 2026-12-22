@@ -4,6 +4,7 @@
 **Area:** `parser`, `types as comments`
 **Related:** [#3108](https://github.com/frostney/GocciaScript/issues/3108),
 [#3075](https://github.com/frostney/GocciaScript/issues/3075),
+[#3114](https://github.com/frostney/GocciaScript/issues/3114),
 [#2828](https://github.com/frostney/GocciaScript/issues/2828),
 [ADR 0289](0289-a-left-shift-after-a-type-name-opens-two-lists-when-a-generic-function-type-head-follows.md),
 [ADR 0291](0291-an-interface-declaration-is-read-part-by-part.md),
@@ -70,7 +71,8 @@ expression that does not end.
 - **Reading the declarations inside a `declare namespace` or `declare module` body**, as ADR 0291 declines for an
   interface there. The body is skipped from its `{` to the `}` that closes it and erases nothing outside it.
 - **Checking a namespace's name further in the same change.** `declare namespace debugger {}`, a name written with a
-  Unicode escape and `declare namespace "m" {}` are still read as before; TypeScript's parser refuses all three.
+  Unicode escape and `declare namespace "m" {}` are still read as before; TypeScript's parser refuses all three
+  ([#3114](https://github.com/frostney/GocciaScript/issues/3114)).
 
 ## Consequences
 
