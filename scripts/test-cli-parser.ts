@@ -7801,6 +7801,24 @@ console.log("Private-name membership test beside relational operators...");
   );
 }
 
+// -- A private name right after an operand (#3213) -------------------------------
+
+console.log("A private name right after an operand...");
+{
+  // ES2026 §13.3: only `.` and `?.` lead to a private member, so a private
+  // name right after an operand is a SyntaxError
+  // (tests/language/classes/private-members-across-lines.js has the ones after
+  // a dot). Under --compat-asi a line break ends the statement before it, and
+  // the private name alone is no expression.
+  for (const operand of ["this", "this\n", "o", "o.p", "o?.p", "o[0]", "o()", "(o)", "new o"]) {
+    const source = `class C {\n  #a = 1;\n  m(o) { return ${operand} #a; }\n}\n`;
+    for (const args of [[], ["--compat-asi"]])
+      assertSyntaxError(source, `a private name after ${JSON.stringify(operand)} ${args.join(" ")}`, args);
+  }
+  for (const use of ["this #a()", "this #a = 1"])
+    assertSyntaxError(`class C { #a = 1; m() { ${use}; } }\n`, use);
+}
+
 // -- Assertions on a for-in or for-of target (#2674) -----------------------------
 
 console.log("Assertions on a for-in or for-of target...");

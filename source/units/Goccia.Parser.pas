@@ -4464,15 +4464,6 @@ begin
             False, SourceSpanFromToken(Token), IsOptionalChain);
         end;
       end;
-    gttHash:
-      begin
-        Token := Consume(gttIdentifier, 'Expected private field name after "#"',
-          SSuggestPrivateFieldMustFollow);
-        PropertyName := Token.Lexeme;
-        RecordPrivateNameReference(PropertyName, Token.StartLine, Token.Column);
-        Result := TGocciaPrivateMemberExpression.Create(AReceiver, PropertyName,
-          SourceSpanFromToken(SegmentToken));
-      end;
     gttLeftBracket:
       begin
         Argument := ExpressionAllowIn;
@@ -4521,7 +4512,7 @@ begin
      (Previous.TokenType = gttRightBrace) then
     Exit;
   case PeekWithLexicalGoal(glgInputElementDiv).TokenType of
-    gttLeftParen, gttDot, gttOptionalChaining, gttHash, gttLeftBracket,
+    gttLeftParen, gttDot, gttOptionalChaining, gttLeftBracket,
     gttNot, gttIncrement, gttDecrement, gttTemplate, gttTemplateHead, gttLess:
       Result := CallTail(Result);
   end;
@@ -4585,8 +4576,12 @@ begin
           end;
           CountChainLink;
         end;
-      gttDot, gttOptionalChaining, gttHash, gttLeftBracket:
+      gttDot, gttOptionalChaining, gttLeftBracket:
         begin
+          // A private name is a member only after one of the first two (ES2026
+          // §13.3): a `#` right after an operand is no part of its chain, so
+          // under ASI the private member on the line after a field's
+          // initializer starts a member of the class.
           // A link counts once its operands are parsed: an argument or a
           // computed key is a sibling of the callee, not nested in its chain.
           Result := ParseMemberAccessSegment(Result, True);
