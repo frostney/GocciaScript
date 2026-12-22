@@ -24,6 +24,7 @@ type
     procedure TestDecimalLiterals;
     procedure TestDecimalRoundingBoundaries;
     procedure TestLongDecimalTruncationAndStickyRounding;
+    procedure TestLongDecimalStepCallback;
     procedure TestFastPathMatchesExactConversion;
     procedure TestShortDecimalAllocations;
     procedure TestEveryRoundingModeConvertsToNearest;
@@ -63,6 +64,8 @@ begin
     TestDecimalRoundingBoundaries);
   Test('long decimals truncate past 768 significant digits with sticky rounding',
     TestLongDecimalTruncationAndStickyRounding);
+  Test('long decimal scan invokes and propagates step callback',
+    TestLongDecimalStepCallback);
   Test('the fast path converts as the exact conversion does',
     TestFastPathMatchesExactConversion);
   Test('every floating-point rounding mode converts to nearest, ties to even',
@@ -251,20 +254,81 @@ begin
   ExpectBitsHex('overflow-below', DecimalTextToNumber(
     OverflowBelowDigits + '.' + TrailingNines), UInt64($7FEFFFFFFFFFFFFF));
 
+  // Cap reached in the integer part while dropped digits cross the decimal
+  // point (verifies DroppedDigits - FractionDigits cancellation and sticky).
+  ExpectBitsHex('min-mid-cross-dot-zeros', DecimalTextToNumber(
+    MinMidDigits + TrailingZeros + '.' + TrailingZeros + 'e-2075'),
+    UInt64($0000000000000000));
+  ExpectBitsHex('min-mid-cross-dot-above', DecimalTextToNumber(
+    MinMidDigits + TrailingZeros + '.' + TrailingZeros + '1e-2075'),
+    UInt64($0000000000000001));
+  ExpectBitsHex('even-768-cross-dot-zeros', DecimalTextToNumber(
+    EvenMidDigits + TrailingZeros + '.' + TrailingZeros + 'e-2075'),
+    UInt64($001FFFFFFFFFFFFE));
+  ExpectBitsHex('even-768-cross-dot-above', DecimalTextToNumber(
+    EvenMidDigits + TrailingZeros + '.' + TrailingZeros + '1e-2075'),
+    UInt64($001FFFFFFFFFFFFF));
+
   // Trailing zeros before a distant non-zero digit remain significant.
   ExpectBitsHex('trailing-zeros-before-nonzero', DecimalTextToNumber(
     '0.5' + TrailingZeros + '1'), DoubleToBits(0.5));
 
-  // Long fractions and long integers with negative exponents match exact mode.
+  // Long trailing-zero integer that strips down into Clinger's fast path
+  // matches exact-path conversion.
+  ExpectBitsHex('long-trailing-zeros-fast-vs-exact',
+    DecimalTextToNumber('1' + TrailingZeros + 'e-1000'),
+    DoubleToBits(ExactDecimalTextToNumber('1' + TrailingZeros + 'e-1000')));
+
+  // Long fractions and long integers with negative exponents match 1/9 bits.
   LongFraction := '0.' + StringOfChar('1', 50000);
   LongIntegerExponent := StringOfChar('1', 50000) + 'e-50000';
-  ExpectBitsHex('long-fraction-vs-exact', DecimalTextToNumber(LongFraction),
-    DoubleToBits(ExactDecimalTextToNumber(LongFraction)));
-  ExpectBitsHex('long-int-exp-vs-exact',
-    DecimalTextToNumber(LongIntegerExponent),
-    DoubleToBits(ExactDecimalTextToNumber(LongIntegerExponent)));
   ExpectBitsHex('long-fraction-value', DecimalTextToNumber(LongFraction),
     UInt64($3FBC71C71C71C71C));
+  ExpectBitsHex('long-int-exp-value',
+    DecimalTextToNumber(LongIntegerExponent),
+    UInt64($3FBC71C71C71C71C));
+end;
+
+type
+  EStepAborted = class(Exception);
+
+var
+  GStepCallCount: Integer;
+
+procedure CountDecimalStep;
+begin
+  Inc(GStepCallCount);
+end;
+
+procedure AbortDecimalStep;
+begin
+  Inc(GStepCallCount);
+  raise EStepAborted.Create('step limit');
+end;
+
+procedure TNumericTextTests.TestLongDecimalStepCallback;
+var
+  LongText: string;
+  Aborted: Boolean;
+begin
+  LongText := '0.' + StringOfChar('1', (1 shl 20) + 16);
+
+  GStepCallCount := 0;
+  ExpectBitsHex('step-count-value',
+    DecimalTextToNumber(LongText, @CountDecimalStep),
+    UInt64($3FBC71C71C71C71C));
+  Expect<Boolean>(GStepCallCount >= 1).ToBe(True);
+
+  GStepCallCount := 0;
+  Aborted := False;
+  try
+    DecimalTextToNumber(LongText, @AbortDecimalStep);
+  except
+    on EStepAborted do
+      Aborted := True;
+  end;
+  Expect<Boolean>(Aborted).ToBe(True);
+  Expect<Integer>(GStepCallCount).ToBe(1);
 end;
 
 procedure ExpectSameAsExact(const AText: string);

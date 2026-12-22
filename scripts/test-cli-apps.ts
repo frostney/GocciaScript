@@ -21625,9 +21625,7 @@ await section("Runner: each front-end pass looks at --timeout as it goes: the JS
 // or per statement elsewhere would see none of it. Each takes about half a second on a fast machine. The fraction puts
 // the limit inside that work (expectEarlyStop), and args are the runner's options the source needs.
 const ONE_CONSTRUCT_SOURCES: { label: string; file: string; source: () => string; fraction?: number; args?: string[] }[] = [
-  // a decimal fraction's exact conversion, whose time grows with the square of its digits
-  { label: "one long decimal fraction", file: "fraction.js", source: () => `const n = 1.${"1".repeat(150_000)};\nconsole.log("RAN");\n` },
-  // a decimal BigInt literal's conversion, which grows the same way
+  // a decimal BigInt literal's conversion, whose time grows with the square of its digits
   { label: "one long decimal BigInt literal", file: "bigint.js", source: () => `const n = ${"7".repeat(150_000)}n;\nconsole.log("RAN");\n` },
   // a long hexadecimal numeral: its conversion, after the lexer's loop over it, is most of the run
   { label: "one long hexadecimal numeral", file: "hex.js", source: () => `const n = 0x${"f".repeat(32_000_000)};\nconsole.log("RAN");\n`, fraction: 0.7 },

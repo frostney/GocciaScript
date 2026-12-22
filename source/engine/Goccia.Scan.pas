@@ -650,7 +650,7 @@ begin
   end;
 end;
 
-{ the exact conversion's time grows with the square of the digit count: it looks at the run's limits as it goes }
+{ scans the digits, looking at the run's limits every 2^20 characters }
 function DecimalText(P: PWideChar; L: Integer): Double;
 var T: string;
 begin

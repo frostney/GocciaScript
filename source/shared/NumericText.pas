@@ -27,8 +27,9 @@ function TryTextToUInt64(const AText: string; out AValue: UInt64): Boolean;
 function DecimalTextToNumber(const AText: string;
   const AStep: TBigIntegerStep = nil): Double;
 
-// DecimalTextToNumber without its fast path: every value goes through the
-// exact rational conversion. The unit tests compare the two.
+// DecimalTextToNumber without Clinger's fast path: every value goes through
+// the exact rational conversion after the same 768-significant-digit plus
+// sticky-digit scan. The unit tests compare fast-path and exact-path results.
 function ExactDecimalTextToNumber(const AText: string): Double;
 
 // Decimal text of an integer, written as UTF-16 code units directly.
@@ -777,6 +778,26 @@ begin
   Result := (AChar >= '0') and (AChar <= '9');
 end;
 
+procedure AppendSignificantDigit(var AComponents: TDecimalComponents;
+  var AStoredDigits: Integer; var ADroppedDigits: Int64;
+  const AChar: Char); {$IFDEF FPC}inline;{$ENDIF}
+begin
+  if (AStoredDigits > 0) or (AChar <> '0') then
+  begin
+    if AStoredDigits < MAX_SIGNIFICANT_DECIMAL_DIGITS then
+    begin
+      AComponents.Digits[AStoredDigits] := AChar;
+      Inc(AStoredDigits);
+    end
+    else
+    begin
+      Inc(ADroppedDigits);
+      if AChar <> '0' then
+        AComponents.HasTruncatedNonZero := True;
+    end;
+  end;
+end;
+
 function TryDecimalComponents(const AText: string;
   out AComponents: TDecimalComponents;
   const AStep: TBigIntegerStep): Boolean;
@@ -817,20 +838,7 @@ begin
     if not IsDecimalDigit(Character) then
       Break;
     HasAnyDigit := True;
-    if (StoredDigits > 0) or (Character <> '0') then
-    begin
-      if StoredDigits < MAX_SIGNIFICANT_DECIMAL_DIGITS then
-      begin
-        AComponents.Digits[StoredDigits] := Character;
-        Inc(StoredDigits);
-      end
-      else
-      begin
-        Inc(DroppedDigits);
-        if Character <> '0' then
-          AComponents.HasTruncatedNonZero := True;
-      end;
-    end;
+    AppendSignificantDigit(AComponents, StoredDigits, DroppedDigits, Character);
     Inc(Index);
   end;
 
@@ -846,20 +854,8 @@ begin
         Break;
       HasAnyDigit := True;
       Inc(FractionDigits);
-      if (StoredDigits > 0) or (Character <> '0') then
-      begin
-        if StoredDigits < MAX_SIGNIFICANT_DECIMAL_DIGITS then
-        begin
-          AComponents.Digits[StoredDigits] := Character;
-          Inc(StoredDigits);
-        end
-        else
-        begin
-          Inc(DroppedDigits);
-          if Character <> '0' then
-            AComponents.HasTruncatedNonZero := True;
-        end;
-      end;
+      AppendSignificantDigit(AComponents, StoredDigits, DroppedDigits,
+        Character);
       Inc(Index);
     end;
   end;

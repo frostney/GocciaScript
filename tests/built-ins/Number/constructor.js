@@ -161,6 +161,9 @@ describe("Number constructor", () => {
     expect(Number(minMid + "0".repeat(1000) + "1e-324")).toBe(Number.MIN_VALUE);
     expect(Object.is(Number(minMidDigits + "0".repeat(1000) + "e-2075"), 0)).toBe(true);
     expect(Number(minMidDigits + "0".repeat(1000) + "1e-2076")).toBe(Number.MIN_VALUE);
+    // Cap reached in the integer part while dropped digits cross the decimal point.
+    expect(Object.is(Number(minMidDigits + "0".repeat(1000) + "." + "0".repeat(1000) + "e-2075"), 0)).toBe(true);
+    expect(Number(minMidDigits + "0".repeat(1000) + "." + "0".repeat(1000) + "1e-2075")).toBe(Number.MIN_VALUE);
     expect(Object.is(Number("-" + minMid + "0".repeat(1000) + "e-324"), -0)).toBe(true);
     expect(Number("-" + minMid + "0".repeat(1000) + "1e-324")).toBe(-Number.MIN_VALUE);
 
@@ -173,6 +176,8 @@ describe("Number constructor", () => {
     expect(Number(evenMaxMid + "e-308")).toBe(evenLow);
     expect(Number(evenMaxMid + "0".repeat(1000) + "e-308")).toBe(evenLow);
     expect(Number(evenMaxMid + "0".repeat(1000) + "1e-308")).toBe(evenHigh);
+    expect(Number(evenMaxMidDigits + "0".repeat(1000) + "." + "0".repeat(1000) + "e-2075")).toBe(evenLow);
+    expect(Number(evenMaxMidDigits + "0".repeat(1000) + "." + "0".repeat(1000) + "1e-2075")).toBe(evenHigh);
 
     const oddMaxMidDigits = (((1n << 54n) - 1n) * (5n ** 1075n)).toString();
     const oddMaxMid = oddMaxMidDigits[0] + "." + oddMaxMidDigits.slice(1);
@@ -199,7 +204,7 @@ describe("Number constructor", () => {
     expect(Number("0." + "0".repeat(50000) + "1e50000")).toBe(0.1);
   });
 
-  test("converting a long decimal grows linearly with digit count", () => {
+  test("converting a long decimal stays within 3x of linear growth", () => {
     // Pair the large and small inputs inside each round, alternating which runs
     // first, and take the median of the per-round ratios so load shifting between
     // stretches does not skew linear code past the bound.
