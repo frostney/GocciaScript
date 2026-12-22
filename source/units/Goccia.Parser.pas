@@ -1197,6 +1197,12 @@ const
   AFTER_INTERFACE_NAME_TOKENS: TGocciaTokenTypeSet = [gttLeftBrace,
     gttExtends];
 
+  // What makes type arguments a call's or a tagged template's: a '(' or a
+  // template after them. A class's `extends` expression, ambient or not, goes
+  // on past type arguments only before one of these (#3115).
+  CALL_TYPE_ARGUMENT_FOLLOWERS: TGocciaTokenTypeSet = [gttLeftParen,
+    gttTemplate, gttTemplateHead];
+
   EXPRESSION_ONLY_TYPE_ARGUMENT_TOKENS: TGocciaTokenTypeSet = [
     gttAnd, gttOr, gttNullishCoalescing, gttNot,
     gttPlus, gttMinus, gttStar, gttSlash, gttPercent, gttPower,
@@ -7986,7 +7992,6 @@ begin
     Column := Peek.Column;
     TypeStart := FCurrent;
     Advance;
-    Advance;
     SkipInterfaceDeclaration;
     Result := TGocciaEmptyStatement.Create(SourceSpanAtPosition(Line, Column),
       etkInterface);
@@ -10615,8 +10620,13 @@ begin
 
   MethodGenericParams := CollectGenericParameters(MethodTypeRanges);
 
-  Consume(gttLeftParen, 'Expected "(" after a method name',
-    SSuggestOpenParenMethodParameterList);
+  // No expression starts after a method's type parameters, so the token there
+  // is read under the Div goal: a '/' is a punctuator refused at its position
+  // (#3113).
+  if not CheckWithLexicalGoal(gttLeftParen, glgInputElementDiv) then
+    RaiseSyntaxErrorAtCursor('Expected "(" after a method name',
+      SSuggestOpenParenMethodParameterList);
+  Advance;
 
   SavedInAsyncFunction := FInAsyncFunction;
   SavedInGeneratorFunction := FInGeneratorFunction;
@@ -11348,7 +11358,6 @@ var
     InterfaceStart: Integer;
   begin
     InterfaceStart := FCurrent;
-    Advance;
     Advance;
     SkipInterfaceDeclaration;
     Result := TGocciaEmptyStatement.Create(SourceSpanAtPosition(Line, Column),
@@ -12167,7 +12176,11 @@ begin
   FStrictModeActive := True;
   FStrictModeSourceActive := True;
   try
-    if Match(gttExtends) then
+    // No expression starts after the type parameters or after the type
+    // arguments of the `extends` clause, so the token there is read under the
+    // Div goal: a '/' is a punctuator that the head refuses at its position
+    // (#3113).
+    if MatchWithLexicalGoal(gttExtends, glgInputElementDiv) then
     begin
       // `class extends class extends ...` nests through the heritage.
       EnterNesting;
@@ -12190,7 +12203,8 @@ begin
       SuperClass := '';
 
     ClassImplementsClause := '';
-    if CheckUnescapedIdentifierKeyword(KEYWORD_IMPLEMENTS) then
+    if CheckUnescapedIdentifierKeywordWithLexicalGoal(KEYWORD_IMPLEMENTS,
+       glgInputElementDiv) then
     begin
       Advance;
       TypeStart := FCurrent;
@@ -17626,7 +17640,12 @@ begin
   Advance;
   StartIndex := FCurrent;
 
-  while not IsAtEnd and (BracketStack.Count > 0) do
+  // The list's own count is asked first, so the token after the '>' that
+  // closes it is not read here: the caller reads it under the goal its place
+  // takes. A head that no expression can go on from reads it under the Div
+  // goal, so a '/' there is a punctuator, not the start of a regular
+  // expression that may have no end (#3113).
+  while (BracketStack.Count > 0) and not IsAtEnd do
   begin
     // `type Pair<T>=[T, T]`, `<T extends Array<number>=Array<number>>`
     SplitGreaterInTypeSyntax(BracketStack.OpenAngleRun);
@@ -18240,8 +18259,6 @@ end;
 function TGocciaParser.TryReadTypeArgumentList(const AConstructor: Boolean;
   const ACallOnly: Boolean): Boolean;
 const
-  CALL_FOLLOWERS: TGocciaTokenTypeSet = [gttLeftParen, gttTemplate,
-    gttTemplateHead];
   CONSTRUCTOR_FOLLOWERS: TGocciaTokenTypeSet = [gttLeftParen, gttSemicolon,
     gttComma, gttRightParen, gttRightBracket, gttRightBrace, gttEOF];
 var
@@ -18254,7 +18271,7 @@ begin
   else if ACallOnly then
     Followers := [gttLeftParen]
   else
-    Followers := CALL_FOLLOWERS;
+    Followers := CALL_TYPE_ARGUMENT_FOLLOWERS;
   SavedCurrent := FCurrent;
   if Assigned(FLexer) then
     SavedLexer := FLexer.CreateCheckpoint;
@@ -18383,7 +18400,7 @@ begin
       // '(' or a template, bar a method signature in an object type's
       // braces, so `a < f() > (c)` stays a comparison.
       if PreviousEndsOperand and
-        (TokenType in [gttLeftParen, gttTemplate, gttTemplateHead]) and
+        (TokenType in CALL_TYPE_ARGUMENT_FOLLOWERS) and
         (Innermost <> '{') then
       begin
         AEndsAtRejection := True;
@@ -19013,8 +19030,7 @@ begin
           Decided := not ((ArgumentCounts[Event] > ArgumentCounts[I]) and
             (Depths[Event] = Depths[I] - 1) and
             (Brackets[Event] = Brackets[I]) and
-            (TypeAt(Event + 1) in [gttLeftParen, gttTemplate,
-              gttTemplateHead]));
+            (TypeAt(Event + 1) in CALL_TYPE_ARGUMENT_FOLLOWERS));
         // The probe reaches the rejection the list ends at, unless it has
         // ended first.
         if (Rejection > I) and ((Event < 0) or (Rejection < Event)) then
@@ -19590,8 +19606,12 @@ begin
     Result := tlsrGenericFunctionType;
 end;
 
-// Skips an interface from the token after its name: its type parameters, its
-// `extends` list and its body, each asked for where it belongs. After the name
+// Skips an interface from its name: the name, its type parameters, its
+// `extends` list and its body, each asked for where it belongs. The name binds
+// nothing at run time, so, as an ambient declaration's name
+// (RequireAmbientDeclarationName), it may be a word that only strict code
+// reserves, and `debugger` and a reserved word written with an escape are a
+// SyntaxError at it, before anything after it is read. After the name
 // and its type parameters comes `extends` or the '{' of the body. An entry of
 // the `extends` list is a name or a qualified name, whose parts after a '.'
 // may be reserved words (`extends A.class`), with or without type arguments,
@@ -19638,6 +19658,10 @@ var
   BracketStack: TTypeBracketStack;
   StartIndex: Integer;
 begin
+  // IsTypeDeclaration has found a name here. `debugger`, and a reserved word
+  // written with an escape, reach here as identifiers and name nothing.
+  ValidateReservedIdentifierName(Peek, False);
+  Advance;
   BracketStack.Initialize;
   StartIndex := FCurrent;
 
@@ -19885,7 +19909,9 @@ begin
     Exit(False);
   if IsKeyword(KEYWORD_TYPE) or IsKeyword(KEYWORD_INTERFACE) then
     Exit(KeywordStartsDeclaration(DECLARED_NAME_TOKENS));
-  // A module is named by a string as well: `declare module "m"`.
+  // A module is named by a string as well: `declare module "m"`. A string
+  // after `namespace` begins the declaration too, so that its skip refuses
+  // the string where the name belongs.
   if IsKeyword(KEYWORD_MODULE) or IsKeyword(KEYWORD_NAMESPACE) then
     Exit(KeywordStartsDeclaration(DECLARED_NAME_TOKENS + [gttString]));
   if IsKeyword(KEYWORD_ABSTRACT) then
@@ -19905,7 +19931,9 @@ end;
 // erase what it passed, a block statement included, and the head of an enum or
 // a class would take the token for its name. An ambient name binds
 // nothing at run time, so the words strict code reserves are allowed as it,
-// as in TypeScript; `debugger` and an escaped reserved word are not.
+// as in TypeScript; `debugger` and an escaped reserved word are not. The
+// name of an interface, a type alias, a namespace and a module is checked the
+// same way (ValidateReservedIdentifierName without strict mode).
 // ANameIndex follows a token that is not the end of the source, so there is a
 // token at it.
 procedure TGocciaParser.RequireAmbientDeclarationName(
@@ -19931,7 +19959,9 @@ end;
 // expression inside it. Relational and shift operators inside parenthesized,
 // bracketed or braced parts of the expression are scanned by SkipTypeExpression
 // rather than counted as type brackets, while `<...>` at expression depth 0
-// remains type arguments and keeps its bracket checks.
+// remains type arguments and keeps its bracket checks. Such type arguments end
+// the expression unless a call's '(' or a template follows them, as for a
+// class that is not ambient: `extends A<B>.C` stops at the `.` (#3115).
 procedure TGocciaParser.SkipAmbientClassExtendsExpression;
 var
   HasPrimary: Boolean;
@@ -20039,12 +20069,10 @@ begin
       end;
     end;
 
-    // The token after each part is read under the Div goal before anything
-    // else reads it, so a '/' after the expression is a punctuator that the
-    // class head refuses at its position. The token after type arguments is
-    // the exception: CollectGenericParameters reads it under the RegExp goal
-    // (#3113). The end of the source ends the loop as any token that goes on
-    // with no expression does.
+    // The token after each part, type arguments included, is read under the
+    // Div goal before anything else reads it, so a '/' after the expression is
+    // a punctuator that the class head refuses at its position. The end of the
+    // source ends the loop as any token that goes on with no expression does.
     while True do
     begin
       CurrentType := PeekWithLexicalGoal(glgInputElementDiv).TokenType;
@@ -20068,7 +20096,18 @@ begin
         gttTemplate, gttTemplateHead:
           SkipTemplateLiteral;
         gttLess:
-          CollectGenericParameters;
+          begin
+            CollectGenericParameters;
+            // Type arguments end the expression unless a call or a tagged
+            // template follows them, which is where a class that is not
+            // ambient reads them as part of its `extends` expression
+            // (TryCollectCallExpressionTypeArguments): a member, an element
+            // access, a non-null `!` or a second list after them is refused
+            // at that token by the class head, as there.
+            if not (PeekWithLexicalGoal(glgInputElementDiv).TokenType in
+               CALL_TYPE_ARGUMENT_FOLLOWERS) then
+              Break;
+          end;
         gttNot:
           if not HasLineTerminatorBeforePeek then
             Advance
@@ -20102,10 +20141,9 @@ end;
 // (TS1174).
 //
 // No expression starts where the head is read, so the tokens the head reads
-// itself are read under the Div goal: a '/' there is a punctuator and the
-// error is at it, not a regular expression the lexer refuses where it has no
-// end. The token after type parameters is read by CollectGenericParameters
-// under the RegExp goal (#3113).
+// itself are read under the Div goal, the one after type parameters included:
+// a '/' there is a punctuator and the error is at it, not a regular expression
+// the lexer refuses where it has no end.
 procedure TGocciaParser.SkipAmbientClass(const AAllowAnonymous: Boolean);
 var
   BracketStack: TTypeBracketStack;
@@ -20211,7 +20249,6 @@ begin
   if CheckUnescapedIdentifierKeyword(KEYWORD_INTERFACE) then
   begin
     Advance;
-    Advance;
     SkipInterfaceDeclaration;
     Exit;
   end;
@@ -20251,14 +20288,20 @@ begin
   // `declare global` does. A namespace, or a module named by an identifier,
   // has a name, whose parts after a '.' may be reserved words
   // (`declare namespace A.B.C`), and then its body. IsAmbientDeclarationStart
-  // has seen the name or the string after the keyword. A namespace named by a
-  // string is read as such a module.
+  // has seen the name or the string after the keyword. Only a module is named
+  // by a string: a string after `namespace` is a SyntaxError at it, as in
+  // TypeScript. The first name is one an ambient enum's or class's name may be
+  // (RequireAmbientDeclarationName): `debugger` and a reserved word written
+  // with an escape name nothing.
   if CheckUnescapedIdentifierKeyword(KEYWORD_MODULE) or
      CheckUnescapedIdentifierKeyword(KEYWORD_NAMESPACE) then
   begin
     Keyword := Advance.Lexeme;
     if Check(gttString) then
     begin
+      if Keyword = KEYWORD_NAMESPACE then
+        RaiseSyntaxErrorAtCursor('Expected namespace name',
+          SSuggestNamespaceName);
       Advance;
       if FAutomaticSemicolonInsertion then
         Goal := glgInputElementRegExp
@@ -20282,6 +20325,7 @@ begin
       QualifiedNameSuggestion := SSuggestQualifiedNamespaceName;
       BodySuggestion := SSuggestOpenBraceNamespaceBody;
     end;
+    ValidateReservedIdentifierName(Peek, False);
     Advance;
     while MatchWithLexicalGoal(gttDot, glgInputElementDiv) do
     begin
@@ -20497,6 +20541,10 @@ end;
 // Only the presence of a type is asked for: its first token is the one after
 // the '=', and what the type holds from there to the end of the skip is not
 // read.
+//
+// The name is one an ambient declaration's name may be, as an interface's is
+// (SkipInterfaceDeclaration): `debugger` and a reserved word written with an
+// escape are a SyntaxError at it, before anything after it is read.
 procedure TGocciaParser.SkipTypeAliasDeclaration;
 var
   NameIndex, EndIndex, Index: Integer;
@@ -20520,6 +20568,7 @@ var
 
 begin
   NameIndex := FCurrent;
+  ValidateReservedIdentifierName(Peek, False);
   SkipUntilSemicolon(ssmTypeAlias);
   EndIndex := FCurrent;
 

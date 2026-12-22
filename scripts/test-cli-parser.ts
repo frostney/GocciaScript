@@ -4472,6 +4472,108 @@ console.log("An ambient class, enum, namespace or module needs its body...");
   ]);
 }
 
+// -- An ambient class's extends expression ends after its type arguments (#3115) -
+
+console.log("An ambient class's extends expression ends after its type arguments...");
+{
+  // Type arguments end an ambient class's `extends` expression unless a call's
+  // `(` or a template follows them, where a class that is not ambient ends it:
+  // a member, an optional chain, an element access, a non-null `!` or a second
+  // list after them is `Expected "{" before class body` at that token, with
+  // and without ASI. The skip used to go on through them, so the head was
+  // erased with the file running on. TypeScript's parser refuses each of them
+  // too (TS1477, `',' expected`), except an optional chain other than a `?.`
+  // before a name (`?.()`, `?.[0]`, `?.<C>()`) and a `[0]` or `?.()` on the
+  // next line, which it reads: a class that is not ambient refuses those too.
+  // The declarations that are accepted are in ambient-declaration-bodies.ts
+  // under tests/language/types-as-comments.
+  const classBody = 'Expected "{" before class body';
+  const after = 'console.log("after");\n';
+  const block = '{ console.log("block"); }\n';
+
+  const rows = [
+    { desc: "a member after the type arguments", source: `declare class C extends A<B>.C {}\n${after}`, line: 1, column: 29 },
+    { desc: "an optional member after the type arguments", source: `declare class C extends A<B>?.C {}\n${after}`, line: 1, column: 29 },
+    { desc: "an element access after the type arguments", source: `declare class C extends A<B>[0] {}\n${after}`, line: 1, column: 29 },
+    { desc: "an optional call after the type arguments", source: `declare class C extends A<B>?.() {}\n${after}`, line: 1, column: 29 },
+    { desc: "an optional element access after the type arguments", source: `declare class C extends A<B>?.[0] {}\n${after}`, line: 1, column: 29 },
+    { desc: "an optional call with type arguments after the type arguments", source: `declare class C extends A<B>?.<[C]>() {}\n${after}`, line: 1, column: 29 },
+    { desc: "a non-null assertion after the type arguments", source: `declare class C extends A<B>! {}\n${after}`, line: 1, column: 29 },
+    // A list that is no JSX element: on standard input and in a `.js` file a
+    // `<D>` here is read as one.
+    { desc: "a second type argument list", source: `declare class C extends A<B><[D]> {}\n${after}`, line: 1, column: 29 },
+    { desc: "a member after a qualified name's type arguments", source: `declare class C extends A.B<D>.E {}\n${after}`, line: 1, column: 31 },
+    { desc: "a member after nested type arguments closed by >>", source: `declare class C extends A<B<D>>.E {}\n${after}`, line: 1, column: 32 },
+    { desc: "a member after the type arguments of a call's result", source: `declare class C extends A(1)<B>.c {}\n${after}`, line: 1, column: 32 },
+    { desc: "a member on the next line", source: `declare class C extends A<B>\n.C {}\n${after}`, line: 2, column: 1 },
+    { desc: "an element access on the next line", source: `declare class C extends A<B>\n[0] {}\n${after}`, line: 2, column: 1 },
+    { desc: "an optional call on the next line", source: `declare class C extends A<B>\n?.() {}\n${after}`, line: 2, column: 1 },
+    { desc: "a member after an exported class's type arguments", source: `export declare class C extends A<B>.C {}\n${after}`, line: 1, column: 36 },
+    { desc: "a member after the type arguments in a class expression's extends clause", source: `declare class C extends class extends A<B>.C {} {}\n${after}`, line: 1, column: 43 },
+    // The class that is not ambient, for comparison.
+    { desc: "a member after the type arguments of a class that is not ambient", source: `class C extends A<B>.C {}\n${after}`, line: 1, column: 21 },
+    { desc: "an element access after the type arguments of a class that is not ambient", source: `class C extends A<B>[0] {}\n${after}`, line: 1, column: 21 },
+  ];
+
+  const tmp = mkdtemp("goccia-ambient-extends-type-arguments-");
+  try {
+    for (const flags of [[], ["--compat-asi"]])
+      for (const { desc, source, line, column } of rows) refused(desc, source, flags, { message: classBody, line, column }, tmp);
+  } finally {
+    clean(tmp);
+  }
+}
+
+// -- A slash after a class's or a method's type parameters (#3113) ---------------
+
+console.log("A slash after a class's or a method's type parameters...");
+{
+  // No expression starts after the `>` that closes a class's type parameters
+  // (a declaration, an expression and an ambient class), a method's type
+  // parameters, or the type arguments of a class's `extends` or `implements`
+  // clause. The token there is read as a punctuator, so a `/` or a `/=` is
+  // refused at its position with the message any other token gets there, with
+  // and without ASI and on the next line too. It used to start a regular
+  // expression, reported where it had no end. TypeScript reports each of them
+  // at the same token. The heads that run are in class-type-parameter-heads.ts
+  // under tests/language/types-as-comments and tests/language/asi.
+  const classBody = 'Expected "{" before class body';
+  const afterImplemented = 'Expected "," or "{" after implemented interface';
+  const methodParen = 'Expected "(" after a method name';
+  const after = 'console.log("after");\n';
+
+  const rows = [
+    { desc: "a slash after a class's type parameters", source: `class C<T> / 2 {}\n${after}`, message: classBody, line: 1, column: 12 },
+    // A regular expression that ends was refused at its start before, and is still.
+    { desc: "a regular expression after a class's type parameters", source: `class C<T> /x/ {}\n${after}`, message: classBody, line: 1, column: 12 },
+    { desc: "a slash on the line after a class's type parameters", source: `class C<T>\n/ 2 {}\n${after}`, message: classBody, line: 2, column: 1 },
+    { desc: "a slash-assign after a class's type parameters", source: `class C<T> /= 2 {}\n${after}`, message: classBody, line: 1, column: 12 },
+    { desc: "a slash after type parameters closed by >>", source: `class C<T extends A<B>> / 2 {}\n${after}`, message: classBody, line: 1, column: 25 },
+    { desc: "a slash after a class expression's type parameters", source: `const D = class <T> / 2 {};\n${after}`, message: classBody, line: 1, column: 21 },
+    { desc: "a slash after the type parameters of a class expression in an extends clause", source: `class E extends class <T> / 2 {} {}\n${after}`, message: classBody, line: 1, column: 27 },
+    { desc: "a slash after an ambient class's type parameters", source: `declare class C<T> / 2 {}\n${after}`, message: classBody, line: 1, column: 20 },
+    { desc: "a slash after the extends type arguments", source: `class C extends B<T> / 2 {}\n${after}`, message: classBody, line: 1, column: 22 },
+    { desc: "a slash on the line after the extends type arguments", source: `class C extends B<T>\n/ 2 {}\n${after}`, message: classBody, line: 2, column: 1 },
+    { desc: "a slash after extends type arguments closed by >>", source: `class C extends A<B<D>> / 2 {}\n${after}`, message: classBody, line: 1, column: 25 },
+    { desc: "a slash after an ambient class's extends type arguments", source: `declare class C extends B<T> / 2 {}\n${after}`, message: classBody, line: 1, column: 30 },
+    { desc: "a slash after the implements type arguments", source: `class C implements I<T> / 2 {}\n${after}`, message: afterImplemented, line: 1, column: 25 },
+    { desc: "a slash after the second implements entry's type arguments", source: `class C implements I<T>, J<U> / 2 {}\n${after}`, message: afterImplemented, line: 1, column: 31 },
+    { desc: "a slash after a method's type parameters", source: `class C { m<T> / 2 () {} }\n${after}`, message: methodParen, line: 1, column: 16 },
+    { desc: "a slash on the line after a method's type parameters", source: `class C {\n  m<T>\n  / 2 () {}\n}\n${after}`, message: methodParen, line: 3, column: 3 },
+    { desc: "a slash-assign after a method's type parameters", source: `class C { m<T> /= 2 () {} }\n${after}`, message: methodParen, line: 1, column: 16 },
+    { desc: "a slash after a static method's type parameters", source: `class C { static m<T> / 2 () {} }\n${after}`, message: methodParen, line: 1, column: 23 },
+    { desc: "a slash after a generator method's type parameters", source: `class C { *m<T> / 2 () {} }\n${after}`, message: methodParen, line: 1, column: 17 },
+  ];
+
+  const tmp = mkdtemp("goccia-class-type-parameter-slash-");
+  try {
+    for (const flags of [[], ["--compat-asi"]])
+      for (const { desc, source, message, line, column } of rows) refused(desc, source, flags, { message, line, column }, tmp);
+  } finally {
+    clean(tmp);
+  }
+}
+
 // -- declare and export type before what they declare (#3050) -------------------
 
 console.log("declare and export type before what they declare...");
@@ -6056,6 +6158,101 @@ console.log("declare enum, class and function before their name...");
         assertSyntaxError(stdin, `a declared class named implements before a slash (${where}, ${flags.join(" ") || "no flags"})`,
           [...flags, ...args], { messageIncludes: 'Expected "{" before class body', line: 1, column: 26 });
     }
+  } finally {
+    clean(tmp);
+  }
+}
+
+// -- The name of an interface, a type alias, a namespace or a module (#3121, #3114)
+
+console.log("The name of an interface, a type alias, a namespace or a module...");
+{
+  // The name of an interface, a type alias, a namespace and a module binds
+  // nothing at run time, so it is checked as an ambient declaration's name is
+  // (#3064): `debugger` and a reserved word written with a Unicode escape are a
+  // SyntaxError at the name, worded as they are after `declare enum`, with and
+  // without ASI, so nothing after the declaration is erased. TypeScript reports
+  // each of them too (TS2427, TS2457, TS2819, TS1359). A namespace's parts
+  // after a `.` may be reserved words, and only a module is named by a string:
+  // a string after `namespace` is `Expected namespace name`, TypeScript's
+  // `Identifier expected`. An escape that spells no reserved word is a name, and
+  // so are the words only strict code reserves; those that run are in
+  // declaration-name-words.ts under tests/language/types-as-comments.
+  const reservedDebugger = 'Unexpected reserved word "debugger"';
+  const escapedKeyword = "Keyword must not contain escaped characters";
+  const namespaceName = "Expected namespace name";
+  const after = 'console.log("after");\n';
+
+  const rows = [
+    { desc: "an interface named if with an escape", source: `interface \\u0069f {}\n${after}`, message: escapedKeyword, line: 1, column: 11 },
+    { desc: "an interface named class with an escape", source: `interface \\u0063lass {}\n${after}`, message: escapedKeyword, line: 1, column: 11 },
+    { desc: "an interface named debugger", source: `interface debugger {}\n${after}`, message: reservedDebugger, line: 1, column: 11 },
+    { desc: "an interface named debugger with an escape", source: `interface \\u0064ebugger {}\n${after}`, message: reservedDebugger, line: 1, column: 11 },
+    { desc: "an exported interface named if with an escape", source: `export interface \\u0069f {}\n${after}`, message: escapedKeyword, line: 1, column: 18 },
+    { desc: "an ambient interface named if with an escape", source: `declare interface \\u0069f {}\n${after}`, message: escapedKeyword, line: 1, column: 19 },
+    { desc: "an exported ambient interface named debugger", source: `export declare interface debugger {}\n${after}`, message: reservedDebugger, line: 1, column: 26 },
+    { desc: "a default-exported interface named if with an escape", source: `export default interface \\u0069f {}\n${after}`, message: escapedKeyword, line: 1, column: 26 },
+    { desc: "a default-exported interface named debugger", source: `export default interface debugger {}\n${after}`, message: reservedDebugger, line: 1, column: 26 },
+    { desc: "an interface with type parameters named new with an escape", source: `interface \\u006eew<T> {}\n${after}`, message: escapedKeyword, line: 1, column: 11 },
+    { desc: "an interface with an extends list named void with an escape", source: `interface v\\u006fid extends A {}\n${after}`, message: escapedKeyword, line: 1, column: 11 },
+    { desc: "a type alias named if with an escape", source: `type \\u0069f = number;\n${after}`, message: escapedKeyword, line: 1, column: 6 },
+    { desc: "a type alias named debugger", source: `type debugger = number;\n${after}`, message: reservedDebugger, line: 1, column: 6 },
+    { desc: "an exported type alias named if with an escape", source: `export type \\u0069f = number;\n${after}`, message: escapedKeyword, line: 1, column: 13 },
+    { desc: "an ambient type alias named if with an escape", source: `declare type \\u0069f = number;\n${after}`, message: escapedKeyword, line: 1, column: 14 },
+    { desc: "an exported ambient type alias named typeof with an escape", source: `export declare type \\u0074ypeof = number;\n${after}`, message: escapedKeyword, line: 1, column: 21 },
+    { desc: "a type alias with type parameters named this with an escape", source: `type \\u0074his<T> = T;\n${after}`, message: escapedKeyword, line: 1, column: 6 },
+    // The name is checked before the rest of the declaration is read.
+    { desc: "a type alias named debugger with no =", source: `type debugger;\n${after}`, message: reservedDebugger, line: 1, column: 6 },
+    { desc: "an interface named debugger with no body", source: `interface debugger\n${after}`, message: reservedDebugger, line: 1, column: 11 },
+    // In a block and in a function body.
+    { desc: "an interface named debugger in a block", source: `{ interface debugger {} }\n${after}`, message: reservedDebugger, line: 1, column: 13 },
+    { desc: "a type alias named if with an escape in a function body", source: `const f = () => {\n  type \\u0069f = number;\n};\n${after}`, message: escapedKeyword, line: 2, column: 8 },
+    // The first name of a namespace and of a module named by an identifier.
+    { desc: "a namespace named debugger", source: `declare namespace debugger {}\n${after}`, message: reservedDebugger, line: 1, column: 19 },
+    { desc: "a module named debugger", source: `declare module debugger {}\n${after}`, message: reservedDebugger, line: 1, column: 16 },
+    { desc: "an exported namespace named debugger", source: `export declare namespace debugger {}\n${after}`, message: reservedDebugger, line: 1, column: 26 },
+    { desc: "a namespace named class with an escape", source: `declare namespace \\u0063lass {}\n${after}`, message: escapedKeyword, line: 1, column: 19 },
+    { desc: "a module named if with an escape", source: `declare module \\u0069f {}\n${after}`, message: escapedKeyword, line: 1, column: 16 },
+    { desc: "a namespace named debugger with an escape", source: `declare namespace \\u0064ebugger {}\n${after}`, message: reservedDebugger, line: 1, column: 19 },
+    { desc: "a dotted namespace whose first part is debugger", source: `declare namespace debugger.Inner {}\n${after}`, message: reservedDebugger, line: 1, column: 19 },
+    { desc: "a dotted module whose first part is enum with an escape", source: `declare module \\u0065num.Inner.Last {}\n${after}`, message: escapedKeyword, line: 1, column: 16 },
+    { desc: "a namespace named debugger with no body", source: `declare namespace debugger\n${after}`, message: reservedDebugger, line: 1, column: 19 },
+    { desc: "a namespace named debugger in a block", source: `{ declare namespace debugger {} }\n${after}`, message: reservedDebugger, line: 1, column: 21 },
+    // A keyword after `namespace` begins no declaration: the line is `declare`
+    // and a second word, as `declare interface class {}` is.
+    { desc: "a namespace named class", source: `declare namespace class {}\n${after}`, message: 'Expected ";" between expressions', line: 1, column: 9 },
+    // A string after `namespace`, which only a module may have.
+    { desc: "a namespace named by a string", source: `declare namespace "m" {}\n${after}`, message: namespaceName, line: 1, column: 19 },
+    { desc: "a namespace named by a string with no body", source: `declare namespace "m";\n${after}`, message: namespaceName, line: 1, column: 19 },
+    { desc: "an exported namespace named by a string", source: `export declare namespace 'm' {}\n${after}`, message: namespaceName, line: 1, column: 26 },
+    { desc: "a namespace named by a string in a function body", source: `const f = () => {\n  declare namespace "m" {}\n};\n${after}`, message: namespaceName, line: 2, column: 21 },
+  ];
+
+  // The name on the line after the keyword. Without ASI it names the
+  // declaration. Under ASI it does so only after `export default interface`:
+  // elsewhere the keyword before the line break begins no declaration and the
+  // line is a SyntaxError of its own, except that an escaped `if` that starts a
+  // line after `type` is refused as the identifier it is there.
+  const laterLine = [
+    { desc: "an interface named if with an escape on the next line", source: `interface\n\\u0069f {}\n${after}`, message: escapedKeyword, line: 2, column: 1 },
+    { desc: "a type alias named debugger on the next line", source: `type\ndebugger = number;\n${after}`, message: reservedDebugger, line: 2, column: 1 },
+    { desc: "an ambient interface named debugger on the next line", source: `declare interface\ndebugger {}\n${after}`, message: reservedDebugger, line: 2, column: 1 },
+    { desc: "a namespace named debugger on the next line", source: `declare namespace\ndebugger {}\n${after}`, message: reservedDebugger, line: 2, column: 1 },
+    { desc: "a module named class with an escape on the next line", source: `declare module\n\\u0063lass {}\n${after}`, message: escapedKeyword, line: 2, column: 1 },
+    { desc: "a namespace named by a string on the next line", source: `declare namespace\n"m" {}\n${after}`, message: namespaceName, line: 2, column: 1 },
+  ];
+  const laterLineEveryMode = [
+    { desc: "a default-exported interface named if with an escape on the next line", source: `export default interface\n\\u0069f {}\n${after}`, message: escapedKeyword, line: 2, column: 1 },
+    { desc: "a type alias named if with an escape on the next line", source: `type\n\\u0069f = number;\n${after}`, message: escapedKeyword, line: 2, column: 1 },
+  ];
+
+  const tmp = mkdtemp("goccia-type-declaration-name-");
+  try {
+    for (const flags of [[], ["--compat-asi"]]) {
+      for (const { desc, source, message, line, column } of [...rows, ...laterLineEveryMode])
+        refused(desc, source, flags, { message, line, column }, tmp);
+    }
+    for (const { desc, source, message, line, column } of laterLine) refused(desc, source, [], { message, line, column }, tmp);
   } finally {
     clean(tmp);
   }
