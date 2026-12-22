@@ -2459,8 +2459,12 @@ begin
     Exit(False);
 
   NextType := FTokens[FCurrent + 1].TokenType;
+  // The set is what Primary and Unary can start an operand with. `as`, `from`,
+  // `static` and `let` are IdentifierReferences that lex as tokens of their
+  // own, so an operand named with one of them (`await as(x)`) starts here too.
   Result := NextType in [
-    gttIdentifier, gttNumber, gttBigInt, gttString, gttTemplate,
+    gttIdentifier, gttAs, gttFrom, gttStatic, gttLet,
+    gttNumber, gttBigInt, gttString, gttTemplate,
     gttTemplateHead, gttRegex, gttTrue, gttFalse, gttNull, gttThis,
     gttSuper, gttNew, gttFunction, gttClass, gttImport, gttLeftParen,
     gttLeftBracket, gttLeftBrace, gttNot, gttMinus, gttPlus,
@@ -5248,17 +5252,25 @@ begin
         // member chain is as deep as it is long.
         EnterNesting;
         Expr := Primary;
-        while Check(gttDot) or Check(gttLeftBracket) do
+        // Every look past the callee takes the division goal: a `new`
+        // expression's callee is a complete operand, so the only tokens that
+        // may continue it are '.', '[', '<', a template tag and the argument
+        // list's '('. A '/' there divides what `new` constructs
+        // (`new Date/1e3`), and the default goal would scan it as the start of
+        // a regular expression literal that runs to the next '/' in the file.
+        while CheckWithLexicalGoal(gttDot, glgInputElementDiv) or
+              CheckWithLexicalGoal(gttLeftBracket, glgInputElementDiv) do
         begin
           Expr := ParseMemberAccessSegment(Expr, False);
           CountChainLink;
         end;
         TryCollectNewExpressionTypeArguments(TypeRanges);
-        if Check(gttOptionalChaining) then
+        if CheckWithLexicalGoal(gttOptionalChaining, glgInputElementDiv) then
           raise TGocciaSyntaxError.Create(
             'Optional chaining is not allowed in an unparenthesized new expression',
             Peek.StartLine, Peek.Column, FFileName, FSourceLines);
-        while Check(gttTemplate) or Check(gttTemplateHead) do
+        while CheckWithLexicalGoal(gttTemplate, glgInputElementDiv) or
+              CheckWithLexicalGoal(gttTemplateHead, glgInputElementDiv) do
         begin
           Token := Advance;
           Expr := ParseTaggedTemplate(Expr, Token);
@@ -5266,7 +5278,7 @@ begin
         end;
         LeaveNesting;
         // Parse constructor arguments if present
-        if Match(gttLeftParen) then
+        if MatchWithLexicalGoal(gttLeftParen, glgInputElementDiv) then
         begin
           Args := TObjectList<TGocciaExpression>.Create(True);
           try
