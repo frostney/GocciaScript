@@ -61,6 +61,21 @@ describe("ast.parse namespaces", () => {
     ]);
   });
 
+  test("typeOnly looks into nested namespaces, and a declare statement is code that runs", () => {
+    const lines = [
+      "namespace Outer { namespace Inner { type T = 1; } }",
+      "namespace Ambient { declare const x: number; }",
+    ];
+    const nodes = topLevel(lines.join("\n") + "\n");
+    expect(nodes.map((node) => [node.kind, node.typeOnly, node.text])).toEqual([
+      ["NamespaceDeclaration", true, lines[0]],
+      ["NamespaceDeclaration", false, lines[1]],
+    ]);
+    expect(nodes[0].children.map((node) => [node.kind, node.typeOnly])).toEqual([
+      ["NamespaceDeclaration", true],
+    ]);
+  });
+
   test("a nested exported namespace is an ExportNamespaceDeclaration inside its parent", () => {
     const source = "namespace A { export namespace B { export const z = 3; } }";
     const [outer] = topLevel(source);
@@ -83,7 +98,7 @@ describe("ast.parse namespaces", () => {
     ]);
   });
 
-  test("a namespace that breaks a namespace rule is a SyntaxError", () => {
+  test("the parser refuses a namespace's export forms and enum merges, and leaves this to the compiler", () => {
     expect(() => parse("namespace N { this; }")).not.toThrow();
     expect(() => parse("namespace N { export default 1; }")).toThrow(SyntaxError);
     expect(() => parse("enum E { A }\nnamespace E { export const x = 1; }")).toThrow(

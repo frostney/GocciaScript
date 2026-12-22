@@ -574,6 +574,7 @@ const
   SErrorBytecodeArgumentLimit = 'Too many arguments in one call: more than %d';
   SErrorBytecodeSubstitutionLimit = 'Too many substitutions in one tagged template: more than %d';
   SErrorBytecodeDirectEvalLimit = 'Too many direct eval calls in one function: more than %d';
+  SErrorBytecodeWithLimit = 'Too many with statements around one name: more than %d';
   SErrorBytecodePreambleLimit = 'Parameter initialization of one function is longer than %d instructions';
   SErrorBytecodeJumpLimit = 'A branch jumps over more than %d instructions';
 

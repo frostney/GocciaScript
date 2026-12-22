@@ -42,7 +42,7 @@ interfaces and namespaces of types emits nothing.
 
 ## Decision
 
-**A namespace runs as the code tsc emits for it, in every execution mode.** The compiler builds that shape from the
+**A namespace runs as the code tsc emits for it, with the JIT on and off.** The compiler builds that shape from the
 syntax tree, with no source rewrite: a namespace is a new object, or the object of the declaration it merges with; its
 body runs as a function called at once with `this` undefined; an exported declaration in the body sets the object's
 property when it runs; and in the body, and in every function in it, a name the namespace exports and the body declares
@@ -58,22 +58,25 @@ or a class or function after it, is `Identifier 'N' has already been declared`. 
 all of them export, so a name exported by one block reads the property in another, and an exported nested namespace
 declared in two blocks of a merged parent is one object, as in TypeScript.
 
-**An enum does not merge.** An enum is frozen when its declaration ends
-([ADR 0271](0271-an-enum-declaration-defines-its-members-on-the-enum-itself.md)), so a namespace could add nothing to
-it. A namespace that would emit code after an enum of its name is a `SyntaxError` before any code runs
-(`Namespace 'E' cannot add to the enum of its name: an enum is frozen when its declaration ends`); a namespace of types
-alone merges with one, as it emits nothing.
+**An enum does not merge, pending the owner's decision.** The brief for #1551 asks a namespace to merge with an
+earlier enum of its name, as tsc does, and also keeps the enum object's proposal-enum shape, which is frozen when its
+declaration ends ([ADR 0271](0271-an-enum-declaration-defines-its-members-on-the-enum-itself.md)). The two cannot both
+hold, and the owner has not chosen between them, so this change keeps the enum frozen: a namespace that would emit
+code after an enum of its name is a `SyntaxError` before any code runs
+(`Namespace 'E' cannot add to the enum of its name: an enum is frozen when its declaration ends`), and a namespace of
+types alone merges with one, as it emits nothing. Letting such a namespace add to the enum would be a new decision.
 
 **What tsc refuses in a body is refused before any code runs.** `this` (TS2331), `arguments`, `new.target` and
 `return` at the body's level are a `SyntaxError` at the token, as are an export list, `export default`, a re-export,
 `export =` and an `import` in a body: a body exports declarations only. A function in the body has its own `this` and
-`return`, as anywhere. An exported `const` is read-only from code in the body that runs after its
-declaration: assigning it throws `TypeError: Assignment to constant variable`, where tsc reports TS2588 and emits the
-property write.
+`return`, as anywhere. An exported `const` is read-only everywhere but in its own declaration's binding: assigning
+it, even from its declaration's initializer or from another block of the namespace, throws
+`TypeError: Assignment to constant variable`, where tsc reports TS2588 and emits the property write.
 
-**A namespace is read wherever a type declaration is.** That is any statement position, including blocks and function
-bodies (tsc reports TS1235 outside a module, a script or a namespace), and `export namespace` at a module's top level
-and in a namespace body. `declare namespace` and `declare module` are erased as before.
+**A namespace is read wherever a declaration is.** That is a statement list at any depth, including blocks and
+function bodies (tsc reports TS1235 outside a module, a script or a namespace), and `export namespace` at a module's
+top level and in a namespace body. As the body of an `if`, an `else` or a loop, a namespace that runs is
+`Lexical declaration cannot appear in a single-statement context`, as a class or an enum there is. `declare namespace` and `declare module` are erased as before.
 
 **`goccia:ast` reports a namespace as `NamespaceDeclaration`, or `ExportNamespaceDeclaration` with `export`**, over its
 whole text, with its body's statements as children. Both carry `typeOnly`, true when the namespace holds types alone.
@@ -81,11 +84,14 @@ whole text, with its body's statements as children. Both carry `typeOnly`, true 
 ## Consequences
 
 - TypeScript namespaces run as tsc's output does. The test files under `tests/language/namespaces/`, compiled by tsc
-  7.1.2 and run in Node, give the same results, apart from the exported `const` assignment above.
-- Deliberate differences from tsc's output, each where TypeScript reports an error or GocciaScript's profile has no
-  `var`: a script's top-level namespace is a global lexical binding, not a property of `globalThis`; reading a
-  namespace before its declaration is a `ReferenceError`, not a `TypeError` on `undefined`; a namespace is accepted at
-  any statement position; and the errors above stop the file before it runs.
+  7.1.2 (`--target es2022`) and run in Node, give the same results, apart from the exported `const` assignment above.
+  Those files read namespaces early only inside functions and blocks, where tsc 7.1.2 itself emits `let N;`.
+- Deliberate differences from tsc's output, where TypeScript reports an error or GocciaScript's profile has no `var`:
+  at a script's or module's top level, where tsc emits `var N;`, the namespace is a lexical binding, so a script's
+  is not a property of `globalThis` and reading it before its declaration is a `ReferenceError`, not a `TypeError` on
+  `undefined`; a namespace is accepted in a nested statement list; and the errors above stop the file before it runs.
+- One difference is not of that kind: tsc lets a namespace add to an earlier enum of its name, and GocciaScript refuses
+  it while the owner's decision is pending (above).
 - A direct `eval` in a namespace body sees the body's own bindings, not the exported names as properties.
 - The compiler gains a namespace kind of its static `with` entries (kind 5); no opcode and no `.gbc` format change.
 - The language reference's "deliberately unsupported" list no longer names namespaces; parameter properties,

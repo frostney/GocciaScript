@@ -658,8 +658,8 @@ type
       constructor checks it (opCheckThis: a ReferenceError before super()) }
     DerivedThis: Boolean;
     UsingCapReg: Integer;   { the innermost using block's dispose capability register, -1 none }
-    IsStaticBlock: Boolean;   { ClassStaticBlockStatementList: await is reserved in it }
-    IsNamespaceBody: Boolean;   { a namespace's body (#1551): this, arguments and new.target are SyntaxErrors in it }   { a field initializer or static block: arguments is a SyntaxError in it and its arrows }
+    IsStaticBlock: Boolean;   { ClassStaticBlockStatementList: await is reserved in it }   { a field initializer or static block: arguments is a SyntaxError in it and its arrows }
+    IsNamespaceBody: Boolean;   { a namespace's body (#1551): this, arguments and new.target are SyntaxErrors in it }
     HomeReg, NewTargetReg: Integer;   { reserved registers, -1 for arrows }
     HomeUsed, NewTargetUsed, ArgsUsed, CtorUsed: Boolean;
     CtorReg: Integer;   { a derived constructor's register for itself (super() in arrows), -1 otherwise }
@@ -2584,8 +2584,12 @@ begin
       end;
     end;
     if Inside then Break;   { an inner declaration shadows this with and every outer one }
+    if Result > High(Idx) then
+      RaiseEarlyError(Format(SErrorBytecodeWithLimit, [High(Idx) + 1]), FS.CurLine, FS.CurCol);
     Idx[Result] := I;
     Inc(Result);
+    { a namespace's entry reads its object's property unconditionally: no outer entry is reached }
+    if WithKinds[I] = 5 then Break;
   end;
 end;
 
@@ -2652,6 +2656,21 @@ begin
       Emit(Ins(opSetProp, Env, Src, NewIC(N)));
     Exit;
   end;
+  { a namespace's exported const behind a with statement in its body: Env is the namespace's object when no with
+    object held N }
+  for J := 0 to C - 1 do
+    if (WithKinds[Idx[J]] = 5) and not NsInitializing and (WithConsts[Idx[J]] <> nil) and
+       (WithConsts[Idx[J]].IndexOf(N) >= 0) then
+    begin
+      T := AllocReg;
+      LoadIdentInternal(WithNames[Idx[J]], T);
+      Emit(Ins(opSEq, T, T, Env));
+      J2 := EmitJ(opJF, T, 0);
+      Emit(Ins(opThrowConst, 0, 0, AtomConst(N)));
+      PatchHere(J2);
+      FreeTo(T);
+      Break;
+    end;
   J := EmitJ(opJUndef, Env, 0);
   { 9.1.1.2.5 SetMutableBinding of an object environment }
   Emit(Ins(opWithSet, Env, Src, CheckedAtomConst(N, MAX_WITH_SET_CONST)) or (QWord(2 + Ord(FS.Tpl^.IsStrict)) shl 62));
@@ -5410,7 +5429,7 @@ procedure TCompiler.CompileNamespaceExportVariables(D: TGocciaNamespaceExportVar
 var R, K: Integer; SavedInit: Boolean; VD: TGocciaVariableDeclaration; DD: TGocciaDestructuringDeclaration;
 begin
   SavedInit := NsInitializing;
-  NsInitializing := True;
+  NsInitializing := False;
   try
     R := FS.FreeReg;
     AllocReg;
@@ -5421,8 +5440,11 @@ begin
       begin
         if not VD.Variables[K].HasInitializer then Continue;
         ExprTo(VD.Variables[K].Initializer, R);
+        { BindPattern's stores are initializations, its defaults and computed keys are not }
+        NsInitializing := VD.Variables[K].IsPattern;
         if VD.Variables[K].IsPattern then BindPattern(VD.Variables[K].Pattern, R, False, False)
         else StoreIdent(VD.Variables[K].Name, R, True, D);
+        NsInitializing := False;
       end;
     end
     else if D.Declaration is TGocciaDestructuringDeclaration then
@@ -5431,7 +5453,9 @@ begin
       if Assigned(DD.Initializer) then
       begin
         ExprTo(DD.Initializer, R);
+        NsInitializing := True;
         BindPattern(DD.Pattern, R, False, False);
+        NsInitializing := False;
       end;
     end;
     FreeTo(R);
@@ -7545,6 +7569,8 @@ begin
     end;
     if (K = 2) and not FS.IsArrow then
     begin
+      { TypeScript's TS2331, as LoadThis reports it }
+      if FS.IsNamespaceBody then RaiseEarlyError(SErrorNamespaceThis, E);
       if Prof <> nil then ProfExpr(E);
       if InDerivedCtor then Emit(Ins(opCheckThis, 0, 0, 0));
       Exit(0);
@@ -8256,7 +8282,9 @@ begin
   if (S is TGocciaClassDeclaration) or
      ((S is TGocciaVariableDeclaration) and not TGocciaVariableDeclaration(S).IsVar) or
      ((S is TGocciaDestructuringDeclaration) and not TGocciaDestructuringDeclaration(S).IsVar) or
-     (S is TGocciaUsingDeclaration) then
+     (S is TGocciaUsingDeclaration) or (S is TGocciaEnumDeclaration) or
+     { a namespace that runs binds its name as let does (TypeScript's TS1235); one of types alone is erased }
+     ((S is TGocciaNamespaceDeclaration) and TGocciaNamespaceDeclaration(S).IsInstantiated) then
     RaiseEarlyError('Lexical declaration cannot appear in a single-statement context', S);
   if S is TGocciaFunctionDeclaration then
     if not IfClause or Strict or TGocciaFunctionDeclaration(S).FunctionExpression.IsAsync or
@@ -10102,6 +10130,8 @@ type
 var Save, V, It, I, J, K, Tmp, Exc, H, RS: Integer; OP: TGocciaObjectDestructuringPattern; AP: TGocciaArrayDestructuringPattern;
   Prop: TGocciaDestructuringProperty; Name: UnicodeString; Keys, CompKeys: array of Integer; R: Integer; HasRest: Boolean;
   Ref: TRef; Idx: Boolean; Slow, Done: Integer;
+  { an exported const's initialization (NsInitializing) is its stores alone, not the defaults and keys in between }
+  InitStores: Boolean;
   { 13.15.5.5 / 13.15.5.6: an assignment target that is not a pattern is evaluated (its reference: the base and the
     key, not yet ToPropertyKey'd) before the value is read; PutValue comes after the initializer }
   function EvalRef(Pat: TGocciaDestructuringPattern): TRef;
@@ -10194,12 +10224,16 @@ var Save, V, It, I, J, K, Tmp, Exc, H, RS: Integer; OP: TGocciaObjectDestructuri
         if CompileCoverage then CovPatternDefault(AD);
         CompilePatternDefault(AD, ValReg);
         PatchHere(Sk);
+        NsInitializing := InitStores;
         StoreIdentRef(TGocciaIdentifierDestructuringPattern(AD.Left).Name, Rf.O, ValReg);
+        NsInitializing := False;
       end
       else
       begin
         if Pat is TGocciaRestDestructuringPattern then Pat := TGocciaRestDestructuringPattern(Pat).Argument;
+        NsInitializing := InitStores;
         StoreIdentRef(TGocciaIdentifierDestructuringPattern(Pat).Name, Rf.O, ValReg);
+        NsInitializing := False;
       end;
     end
     else if Rf.Kind <> 0 then
@@ -10235,16 +10269,27 @@ var Save, V, It, I, J, K, Tmp, Exc, H, RS: Integer; OP: TGocciaObjectDestructuri
           later does not treat its register as unwritten (ClearDeadAtSuspension) }
         MarkInitialized(Name);
       end
-      else StoreIdent(Name, ValReg, False, Pat);
+      else
+      begin
+        NsInitializing := InitStores;
+        StoreIdent(Name, ValReg, False, Pat);
+        NsInitializing := False;
+      end;
     end
     else if Pat is TGocciaMemberExpressionDestructuringPattern then
       AssignToTarget(TGocciaMemberExpressionDestructuringPattern(Pat).Expression, ValReg)
     else if Pat is TGocciaPrivateMemberExpressionDestructuringPattern then
       AssignToTarget(TGocciaPrivateMemberExpressionDestructuringPattern(Pat).Expression, ValReg)
     else
+    begin
+      NsInitializing := InitStores;
       BindPattern(Pat, ValReg, Declare, IsConst);
+      NsInitializing := False;
+    end;
   end;
 begin
+  InitStores := NsInitializing;
+  NsInitializing := False;
   { declared names get their registers before any temporary is taken }
   if Declare then DeclarePatternNames(P, IsConst);
   Save := FS.FreeReg;
@@ -10424,7 +10469,12 @@ begin
       Emit(Ins(opMov, R, Src, 0));
       MarkInitialized(Name);
     end
-    else StoreIdent(Name, Src, False, P);
+    else
+    begin
+      NsInitializing := InitStores;
+      StoreIdent(Name, Src, False, P);
+      NsInitializing := False;
+    end;
   end
   else if P is TGocciaAssignmentDestructuringPattern then
   begin
@@ -10434,7 +10484,9 @@ begin
     if CompileCoverage then CovPatternDefault(TGocciaAssignmentDestructuringPattern(P));
     CompilePatternDefault(TGocciaAssignmentDestructuringPattern(P), V);
     PatchHere(J);
+    NsInitializing := InitStores;
     BindPattern(TGocciaAssignmentDestructuringPattern(P).Left, V, Declare, IsConst);
+    NsInitializing := False;
   end
   else if P is TGocciaMemberExpressionDestructuringPattern then
     AssignToTarget(TGocciaMemberExpressionDestructuringPattern(P).Expression, Src)
@@ -10443,6 +10495,7 @@ begin
   else
     raise ECompileError.Create('unsupported pattern ' + P.ClassName);
   FreeTo(Save);
+  NsInitializing := InitStores;
 end;
 
 { ---------------- entry ---------------- }

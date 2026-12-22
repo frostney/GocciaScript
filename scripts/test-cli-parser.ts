@@ -13531,6 +13531,7 @@ console.log("Namespaces...");
   const start = 'console.log("start");\n';
   const exportForm = "Export declarations are not permitted in a namespace";
   const declared = "Identifier 'N' has already been declared";
+  const lexical = "Lexical declaration cannot appear in a single-statement context";
   const cases: [string, string, string, number, number, string[]][] = [
     ["this in a namespace body", "namespace N {\n  const t = this;\n}\n", "'this' cannot be referenced in a namespace body", 3, 13, []],
     ["this in an arrow function in a namespace body", "namespace N { const f = () => this; }\n",
@@ -13548,6 +13549,27 @@ console.log("Namespaces...");
     ["a class after a namespace of its name", "namespace N { export const x = 1; }\nclass N {}\n", declared, 3, 1, []],
     ["a namespace after an enum of its name", "enum N { A }\nnamespace N { export const x = 1; }\n",
       "Namespace 'N' cannot add to the enum of its name: an enum is frozen when its declaration ends", 3, 1, []],
+    ["a property of this in a namespace body", "namespace N { export const v = this.x; }\n",
+      "'this' cannot be referenced in a namespace body", 2, 32, []],
+    ["typeof this in a namespace body", "namespace N { console.log(typeof this); }\n",
+      "'this' cannot be referenced in a namespace body", 2, 34, []],
+    ["a method call on this in a namespace body", "namespace N { this.m(); }\n",
+      "'this' cannot be referenced in a namespace body", 2, 15, []],
+    ["a namespace as an if statement's body", "if (true) namespace N { export const a = 1; }\n", lexical, 2, 11, []],
+    ["a namespace as an else clause", "if (false) {} else namespace N { export const a = 1; }\n", lexical, 2, 20, []],
+    ["a namespace as a for-of body", "for (const x of [1]) namespace N { export const a = x; }\n", lexical, 2, 22, []],
+    ["a namespace as an if statement's body in a function",
+      "const f = () => { if (true) namespace N { export const a = 1; } };\n", lexical, 2, 29, []],
+    ["an enum as an if statement's body", "if (true) enum E { A }\n", lexical, 2, 11, []],
+    ["export = in a namespace", "namespace N { export = 1; }\n", exportForm, 2, 15, []],
+    ["export import in a namespace", "namespace N { export import X = Y; }\n", exportForm, 2, 15, []],
+    ["export type of a list in a namespace", "namespace N { export type { }; }\n", exportForm, 2, 15, []],
+    ["an import in a namespace", 'namespace N { import x from "./a.ts"; }\n',
+      "An import declaration may only appear at the top level of a module", 2, 15, []],
+    ["a const before a namespace of its name", "const N = 1;\nnamespace N { export const x = 1; }\n", declared, 3, 1, []],
+    ["a var before a namespace of its name", "var N = 1;\nnamespace N { export const x = 1; }\n", declared, 3, 1,
+      ["--compat-var"]],
+    ["an enum after a namespace of its name", "namespace N { export const x = 1; }\nenum N { A }\n", declared, 3, 1, []],
   ];
   for (const [desc, source, message, line, column, args] of cases) {
     assertSyntaxError(start + source, desc, args, { messageIncludes: message, line, column });
@@ -13575,6 +13597,39 @@ console.log("Namespaces...");
     const res = runLoaderJson(source, []);
     if (res.exitCode !== 0 || normalizeLineEndings(res.json.output) !== "0\n")
       throw new Error(`${desc} should run, got exit ${res.exitCode}: ${JSON.stringify(res.json)}`);
+  }
+  // Seventy nested namespaces that each export x: each body reads its own namespace's property.
+  {
+    const depth = 70;
+    let source = "";
+    for (let i = 0; i < depth; i++) source += `${i > 0 ? "export " : ""}namespace N${i} { export const x = ${i}; `;
+    source += "export const read = () => x; ";
+    source += "}".repeat(depth) + "\n";
+    let path = "N0";
+    for (let i = 1; i < depth; i++) path += `.N${i}`;
+    source += `console.log(${path}.read(), ${path}.x);\n`;
+    const res = runLoaderJson(source, []);
+    if (res.exitCode !== 0 || normalizeLineEndings(res.json.output) !== `${depth - 1} ${depth - 1}\n`)
+      throw new Error(`seventy nested namespaces should read their own x, got exit ${res.exitCode}: ${JSON.stringify(res.json)}`);
+  }
+  // More with statements around one name than the compiler tracks is a SyntaxError, not a write past its table.
+  {
+    const depth = 65;
+    const source = "const o = {};\n" + "with (o) ".repeat(depth) + "x;\n";
+    assertSyntaxError(source, "sixty-five with statements around one name", ["--compat-non-strict-mode"],
+      { messageIncludes: "Too many with statements around one name: more than 64" });
+  }
+  // An exported const behind a with statement in the body stays read-only when no with object holds it.
+  {
+    const res = runLoaderJson(
+      "namespace N {\n  export const c = 1;\n  with ({}) { c = 2; }\n}\n", ["--compat-non-strict-mode"]);
+    if (res.exitCode === 0 || !JSON.stringify(res.json.error).includes("Assignment to constant variable 'c'"))
+      throw new Error(`assigning a namespace's exported const inside a with should throw, got: ${JSON.stringify(res.json)}`);
+    const held = runLoaderJson(
+      "namespace N {\n  export const c = 1;\n  const o = { c: 0 };\n  with (o) { c = 2; }\n  console.log(o.c, c);\n}\n",
+      ["--compat-non-strict-mode"]);
+    if (held.exitCode !== 0 || normalizeLineEndings(held.json.output) !== "2 1\n")
+      throw new Error(`a with object that holds the name should take the write, got: ${JSON.stringify(held.json)}`);
   }
   // An exported const is read-only from code that runs after the declaration that set it, as tsc reports it.
   const late = suggestionOf("namespace N { export const x = 1; }\nnamespace N { x = 2; }\n");

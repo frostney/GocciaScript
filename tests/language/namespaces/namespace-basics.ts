@@ -115,6 +115,52 @@ test("assigning to an exported const in the body is a TypeError and leaves the p
   expect(Constants.fixed).toBe(1);
 });
 
+test("an exported const's initializer cannot change an exported const declared before it", () => {
+  const assignInInitializer = () => {
+    namespace K {
+      export const c = 1;
+      export const d = (c = 5, 0);
+    }
+  };
+  const incrementInInitializer = () => {
+    namespace K {
+      export const c = 1;
+      export const d = c++;
+    }
+  };
+  const assignInPatternDefault = () => {
+    namespace K {
+      export const c = 1;
+      export const { e = (c = 6) } = {};
+    }
+  };
+  const assignFromAnotherBlock = () => {
+    namespace K {
+      export const c = 1;
+    }
+    namespace K {
+      export const d = (c = 7, 0);
+    }
+  };
+  expect(assignInInitializer).toThrow(TypeError);
+  expect(incrementInInitializer).toThrow(TypeError);
+  expect(assignInPatternDefault).toThrow(TypeError);
+  expect(assignFromAnotherBlock).toThrow(TypeError);
+});
+
+test("an exported const's own pattern default runs, and its binding is set", () => {
+  namespace P {
+    export const { a = 2, b: [c = 3] = [] } = {};
+  }
+  expect(P.a).toBe(2);
+  expect(P.c).toBe(3);
+});
+
+test("a script's top-level namespace is a lexical binding, not a property of globalThis", () => {
+  expect(typeof Shapes).toBe("object");
+  expect("Shapes" in globalThis).toBe(false);
+});
+
 namespace Named {
   export const arrow = () => 1;
   export function declared() { return 2; }

@@ -70,11 +70,16 @@ test("an exported function, class and enum are copied to the object where they a
     export const classBefore = typeof Order.Thing;
     export class Thing {}
     export const classAfter = typeof Order.Thing;
+    export const enumBefore = typeof Order.Kind;
+    export enum Kind { A }
+    export const enumAfter = typeof Order.Kind;
   }
   expect(Order.before).toBe("undefined");
   expect(Order.after).toBe("function");
   expect(Order.classBefore).toBe("undefined");
   expect(Order.classAfter).toBe("function");
+  expect(Order.enumBefore).toBe("undefined");
+  expect(Order.enumAfter).toBe("object");
 });
 
 test("a namespace's functions run in the compiled tiers like any other", () => {
