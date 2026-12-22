@@ -851,7 +851,20 @@ begin
 end;
 
 function DVP_ByteLength(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
+var O, B: PObj; L: Integer;
 begin
+  { the common case: a fixed-length view of a fixed, unshared buffer, inside it }
+  if IsDV(Args[0]) then
+  begin
+    O := ObjOf(Args[0]);
+    B := ObjOf(O^.Aux1);
+    L := IntOf(O^.Aux2);
+    if ((B^.OFlags and (bfShared or bfResizable or bfDetached)) = 0) and (L >= 0) and (Int64(O^.Pad) + L <= BufferLen(B)) then
+    begin
+      Res := MkInt(L);
+      Exit(True);
+    end;
+  end;
   if not NeedDV(Args, 'byteLength') then Exit(False);
   { 25.3.4.2 step 5 (ECMA-262 main): a view out of bounds (or detached) has byte length +0 }
   if DVOutOfBounds(ObjOf(Args[0])) then begin Res := MkInt(0); Exit(True); end;
@@ -870,8 +883,9 @@ end;
 
 { 25.3.1.5 GetViewValue / 25.3.1.6 SetViewValue; Kind a typed array kind }
 { GetViewValue / SetViewValue's common case: an int32 index, a Number value (set), a fixed-length view of a fixed,
-  unshared, mutable buffer, a non-BigInt kind (False: not this case, DVAccess2's general path takes it) }
-function DVAccessFast(Args: TArgs; Argc: Integer; var Res: TValue; Kind: Integer; IsSet: Boolean): Boolean;
+  unshared, mutable buffer, a non-BigInt kind (False: not this case, DVAccess2's general path takes it). Inline in
+  each kind's native (DVG0 .. DVS11), where Kind and IsSet are constants that fold its cases away }
+function DVAccessFast(Args: TArgs; Argc: Integer; var Res: TValue; Kind: Integer; IsSet: Boolean): Boolean; inline;
 var O, B: PObj; Idx, ES, VL: Integer; LE, V: TValue; Little: Boolean; P: PByte; Bytes: array[0..7] of Byte;
   D: Double; Q: QWord;
 begin
@@ -950,7 +964,6 @@ function DVAccess2(Args: TArgs; Argc: Integer; var Res: TValue; Kind: Integer; I
 var Idx: Int64; Little: Boolean; N, LE: TValue; O: PObj; ES, I: Integer; Bytes: array[0..7] of Byte; P: PByte;
   Q: QWord; D: Double; Base: Integer;
 begin
-  if DVAccessFast(Args, Argc, Res, Kind, IsSet) then Exit(True);
   if not NeedDV(Args, 'get/set') then Exit(False);
   if IsSet and ViewImmutable(ObjOf(Args[0])) then Exit(ThrowTypeError('the DataView''s buffer is immutable'));
   if not ToIndex(Arg(Args, Argc, 1), Idx) then Exit(False);
@@ -1024,28 +1037,28 @@ begin
   Result := True;
 end;
 
-function DVG0(Args: TArgs; Argc: Integer; var Res: TValue): Boolean; begin Result := DVAccess2(Args, Argc, Res, taInt8, False); end;
-function DVG1(Args: TArgs; Argc: Integer; var Res: TValue): Boolean; begin Result := DVAccess2(Args, Argc, Res, taUint8, False); end;
-function DVG3(Args: TArgs; Argc: Integer; var Res: TValue): Boolean; begin Result := DVAccess2(Args, Argc, Res, taInt16, False); end;
-function DVG4(Args: TArgs; Argc: Integer; var Res: TValue): Boolean; begin Result := DVAccess2(Args, Argc, Res, taUint16, False); end;
-function DVG5(Args: TArgs; Argc: Integer; var Res: TValue): Boolean; begin Result := DVAccess2(Args, Argc, Res, taInt32, False); end;
-function DVG6(Args: TArgs; Argc: Integer; var Res: TValue): Boolean; begin Result := DVAccess2(Args, Argc, Res, taUint32, False); end;
-function DVG7(Args: TArgs; Argc: Integer; var Res: TValue): Boolean; begin Result := DVAccess2(Args, Argc, Res, taFloat32, False); end;
-function DVG8(Args: TArgs; Argc: Integer; var Res: TValue): Boolean; begin Result := DVAccess2(Args, Argc, Res, taFloat64, False); end;
-function DVG9(Args: TArgs; Argc: Integer; var Res: TValue): Boolean; begin Result := DVAccess2(Args, Argc, Res, taFloat16, False); end;
-function DVG10(Args: TArgs; Argc: Integer; var Res: TValue): Boolean; begin Result := DVAccess2(Args, Argc, Res, taBigInt64, False); end;
-function DVG11(Args: TArgs; Argc: Integer; var Res: TValue): Boolean; begin Result := DVAccess2(Args, Argc, Res, taBigUint64, False); end;
-function DVS0(Args: TArgs; Argc: Integer; var Res: TValue): Boolean; begin Result := DVAccess2(Args, Argc, Res, taInt8, True); end;
-function DVS1(Args: TArgs; Argc: Integer; var Res: TValue): Boolean; begin Result := DVAccess2(Args, Argc, Res, taUint8, True); end;
-function DVS3(Args: TArgs; Argc: Integer; var Res: TValue): Boolean; begin Result := DVAccess2(Args, Argc, Res, taInt16, True); end;
-function DVS4(Args: TArgs; Argc: Integer; var Res: TValue): Boolean; begin Result := DVAccess2(Args, Argc, Res, taUint16, True); end;
-function DVS5(Args: TArgs; Argc: Integer; var Res: TValue): Boolean; begin Result := DVAccess2(Args, Argc, Res, taInt32, True); end;
-function DVS6(Args: TArgs; Argc: Integer; var Res: TValue): Boolean; begin Result := DVAccess2(Args, Argc, Res, taUint32, True); end;
-function DVS7(Args: TArgs; Argc: Integer; var Res: TValue): Boolean; begin Result := DVAccess2(Args, Argc, Res, taFloat32, True); end;
-function DVS8(Args: TArgs; Argc: Integer; var Res: TValue): Boolean; begin Result := DVAccess2(Args, Argc, Res, taFloat64, True); end;
-function DVS9(Args: TArgs; Argc: Integer; var Res: TValue): Boolean; begin Result := DVAccess2(Args, Argc, Res, taFloat16, True); end;
-function DVS10(Args: TArgs; Argc: Integer; var Res: TValue): Boolean; begin Result := DVAccess2(Args, Argc, Res, taBigInt64, True); end;
-function DVS11(Args: TArgs; Argc: Integer; var Res: TValue): Boolean; begin Result := DVAccess2(Args, Argc, Res, taBigUint64, True); end;
+function DVG0(Args: TArgs; Argc: Integer; var Res: TValue): Boolean; begin Result := DVAccessFast(Args, Argc, Res, taInt8, False) or DVAccess2(Args, Argc, Res, taInt8, False); end;
+function DVG1(Args: TArgs; Argc: Integer; var Res: TValue): Boolean; begin Result := DVAccessFast(Args, Argc, Res, taUint8, False) or DVAccess2(Args, Argc, Res, taUint8, False); end;
+function DVG3(Args: TArgs; Argc: Integer; var Res: TValue): Boolean; begin Result := DVAccessFast(Args, Argc, Res, taInt16, False) or DVAccess2(Args, Argc, Res, taInt16, False); end;
+function DVG4(Args: TArgs; Argc: Integer; var Res: TValue): Boolean; begin Result := DVAccessFast(Args, Argc, Res, taUint16, False) or DVAccess2(Args, Argc, Res, taUint16, False); end;
+function DVG5(Args: TArgs; Argc: Integer; var Res: TValue): Boolean; begin Result := DVAccessFast(Args, Argc, Res, taInt32, False) or DVAccess2(Args, Argc, Res, taInt32, False); end;
+function DVG6(Args: TArgs; Argc: Integer; var Res: TValue): Boolean; begin Result := DVAccessFast(Args, Argc, Res, taUint32, False) or DVAccess2(Args, Argc, Res, taUint32, False); end;
+function DVG7(Args: TArgs; Argc: Integer; var Res: TValue): Boolean; begin Result := DVAccessFast(Args, Argc, Res, taFloat32, False) or DVAccess2(Args, Argc, Res, taFloat32, False); end;
+function DVG8(Args: TArgs; Argc: Integer; var Res: TValue): Boolean; begin Result := DVAccessFast(Args, Argc, Res, taFloat64, False) or DVAccess2(Args, Argc, Res, taFloat64, False); end;
+function DVG9(Args: TArgs; Argc: Integer; var Res: TValue): Boolean; begin Result := DVAccessFast(Args, Argc, Res, taFloat16, False) or DVAccess2(Args, Argc, Res, taFloat16, False); end;
+function DVG10(Args: TArgs; Argc: Integer; var Res: TValue): Boolean; begin Result := DVAccessFast(Args, Argc, Res, taBigInt64, False) or DVAccess2(Args, Argc, Res, taBigInt64, False); end;
+function DVG11(Args: TArgs; Argc: Integer; var Res: TValue): Boolean; begin Result := DVAccessFast(Args, Argc, Res, taBigUint64, False) or DVAccess2(Args, Argc, Res, taBigUint64, False); end;
+function DVS0(Args: TArgs; Argc: Integer; var Res: TValue): Boolean; begin Result := DVAccessFast(Args, Argc, Res, taInt8, True) or DVAccess2(Args, Argc, Res, taInt8, True); end;
+function DVS1(Args: TArgs; Argc: Integer; var Res: TValue): Boolean; begin Result := DVAccessFast(Args, Argc, Res, taUint8, True) or DVAccess2(Args, Argc, Res, taUint8, True); end;
+function DVS3(Args: TArgs; Argc: Integer; var Res: TValue): Boolean; begin Result := DVAccessFast(Args, Argc, Res, taInt16, True) or DVAccess2(Args, Argc, Res, taInt16, True); end;
+function DVS4(Args: TArgs; Argc: Integer; var Res: TValue): Boolean; begin Result := DVAccessFast(Args, Argc, Res, taUint16, True) or DVAccess2(Args, Argc, Res, taUint16, True); end;
+function DVS5(Args: TArgs; Argc: Integer; var Res: TValue): Boolean; begin Result := DVAccessFast(Args, Argc, Res, taInt32, True) or DVAccess2(Args, Argc, Res, taInt32, True); end;
+function DVS6(Args: TArgs; Argc: Integer; var Res: TValue): Boolean; begin Result := DVAccessFast(Args, Argc, Res, taUint32, True) or DVAccess2(Args, Argc, Res, taUint32, True); end;
+function DVS7(Args: TArgs; Argc: Integer; var Res: TValue): Boolean; begin Result := DVAccessFast(Args, Argc, Res, taFloat32, True) or DVAccess2(Args, Argc, Res, taFloat32, True); end;
+function DVS8(Args: TArgs; Argc: Integer; var Res: TValue): Boolean; begin Result := DVAccessFast(Args, Argc, Res, taFloat64, True) or DVAccess2(Args, Argc, Res, taFloat64, True); end;
+function DVS9(Args: TArgs; Argc: Integer; var Res: TValue): Boolean; begin Result := DVAccessFast(Args, Argc, Res, taFloat16, True) or DVAccess2(Args, Argc, Res, taFloat16, True); end;
+function DVS10(Args: TArgs; Argc: Integer; var Res: TValue): Boolean; begin Result := DVAccessFast(Args, Argc, Res, taBigInt64, True) or DVAccess2(Args, Argc, Res, taBigInt64, True); end;
+function DVS11(Args: TArgs; Argc: Integer; var Res: TValue): Boolean; begin Result := DVAccessFast(Args, Argc, Res, taBigUint64, True) or DVAccess2(Args, Argc, Res, taBigUint64, True); end;
 
 { 21.3.2.17 Math.f16round }
 function M_F16Round(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
@@ -1209,6 +1222,7 @@ begin
   F := MakeCtor(DV_Ctor2, 'DataView', 1, DataViewProtoV, True);
   Getter(DataViewProtoV, 'buffer', DVP_Buffer);
   Getter(DataViewProtoV, 'byteLength', DVP_ByteLength);
+  JitDVByteLengthFn := @DVP_ByteLength;
   Getter(DataViewProtoV, 'byteOffset', DVP_ByteOffset);
   Def(DataViewProtoV, 'getInt8', DVG0, 1); Def(DataViewProtoV, 'setInt8', DVS0, 2);
   Def(DataViewProtoV, 'getUint8', DVG1, 1); Def(DataViewProtoV, 'setUint8', DVS1, 2);
@@ -1219,6 +1233,7 @@ begin
   Def(DataViewProtoV, 'getFloat16', DVG9, 1); Def(DataViewProtoV, 'setFloat16', DVS9, 2);
   Def(DataViewProtoV, 'getFloat32', DVG7, 1); Def(DataViewProtoV, 'setFloat32', DVS7, 2);
   Def(DataViewProtoV, 'getFloat64', DVG8, 1); Def(DataViewProtoV, 'setFloat64', DVS8, 2);
+  JitDVGetF64Fn := @DVG8; JitDVSetF64Fn := @DVS8;
   Def(DataViewProtoV, 'getBigInt64', DVG10, 1); Def(DataViewProtoV, 'setBigInt64', DVS10, 2);
   Def(DataViewProtoV, 'getBigUint64', DVG11, 1); Def(DataViewProtoV, 'setBigUint64', DVS11, 2);
   Tag(DataViewProtoV, 'DataView');

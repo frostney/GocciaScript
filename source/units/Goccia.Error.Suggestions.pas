@@ -54,6 +54,7 @@ const
   SSuggestOpenBraceFinallyBlock = 'Add ''{'' to start the finally block';
   SSuggestOpenBraceClassBody = 'Add ''{'' to start the class body';
   SSuggestOpenBraceEnumBody = 'Add ''{'' to start the enum body (e.g., enum Color { Red = 0, Green = 1 })';
+  SSuggestOpenBraceInterfaceBody = 'Add ''{'' to start the interface body (e.g., interface Point { x: number })';
   SSuggestOpenBraceImportList = 'Add ''{'' to start the import list';
   SSuggestOpenBraceExportOrDeclaration = 'Add ''{'' or a declaration after export';
   SSuggestOpenBraceSwitchBody = 'Add ''{'' to start the switch body';
@@ -67,6 +68,8 @@ const
   SSuggestProvideFunctionName = 'Provide a name for the function declaration';
   SSuggestProvideSuperclassName = 'Provide the name of the class to extend (e.g., class Foo extends Bar { ... })';
   SSuggestProvideImplementsName = 'Provide the name of an interface to implement (e.g., class Foo implements Bar { ... })';
+  SSuggestProvideExtendsName = 'Provide the name of an interface to extend (e.g., interface Foo extends Bar { ... })';
+  SSuggestInterfaceExtendsList = 'Separate the interfaces to extend with '','' and start the body with ''{'' (e.g., interface Foo extends Bar, Baz { ... })';
   SSuggestProvideGetterPropertyName = 'Provide the getter property name';
   SSuggestProvideSetterPropertyName = 'Provide the setter property name';
   SSuggestProvideImportName = 'Provide the name of the binding to import';
@@ -116,6 +119,7 @@ const
   SSuggestComputedPropertyNeedsValue = 'Add '': value'' after the computed property (e.g., [key]: value)';
   SSuggestDefiniteAssignmentNeedsAnnotation = 'Add a type annotation after ''!'' (e.g., let x!: number)';
   SSuggestTypeExpected = 'Write the type here, or drop the '':'' to leave the binding unannotated';
+  SSuggestTypeAliasSyntax = 'A type alias gives a name to a type: type Name = Type';
   SSuggestQualifiedTypeNameIdentifier = 'Qualified type names must follow ''.'' with an identifier (e.g., ns.Interface)';
   SSuggestImplementsTypeArgument = 'Write a type argument inside ''<...>'' (e.g., class Foo implements Bar<string> { ... })';
   SSuggestExtendsBeforeImplements = 'Put the ''extends'' clause before ''implements'' (e.g., class Foo extends Bar implements Baz { ... })';

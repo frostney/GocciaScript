@@ -168,6 +168,18 @@ uses
   Goccia.NativeLimits, Goccia.ThreadState, ProcessEncoding;
 
 type
+  { code through which something other than a function's own instructions could write its locals: a closure (a
+    function, arrow, method, accessor or class, declared or an expression), eval (a direct call), arguments (a
+    sloppy function's mapped object aliases its parameters) or a with statement }
+  TPrivScan = class(TGocciaASTChildVisitor)
+  public
+    Found: Boolean;
+    procedure VisitChild(const ANode: TGocciaASTNode); override;
+    procedure EnterPart(const AKind: TGocciaASTPartKind; const AStartOffset, AEndOffset: Integer;
+      const AFlags: TGocciaASTPartFlags); override;
+    procedure LeavePart; override;
+  end;
+
   { an expression that makes a closure (a function, arrow, method, accessor or class) }
   TClosureScan = class(TGocciaASTChildVisitor)
   public
@@ -365,6 +377,34 @@ end;
 function IsReservedWord(const N: UnicodeString): Boolean; forward;
 { strict-types: opCheckType's code for a declaration (defined with the strict-types section) }
 function StrictTypeCode(const Annotation: string; Init: TGocciaExpression): Integer; forward;
+
+procedure TPrivScan.VisitChild(const ANode: TGocciaASTNode);
+begin
+  if (ANode = nil) or Found then Exit;
+  CountStep;
+  if (ANode is TGocciaFunctionExpression) or (ANode is TGocciaArrowFunctionExpression) or
+     (ANode is TGocciaObjectMethodDefinition) or (ANode is TGocciaClassExpression) or
+     (ANode is TGocciaGetterExpression) or (ANode is TGocciaSetterExpression) or
+     (ANode is TGocciaFunctionDeclaration) or (ANode is TGocciaClassDeclaration) or (ANode is TGocciaWithStatement) or
+     (ANode is TGocciaClassMethod) or (ANode is TGocciaLazyFunctionBody) or
+     (ANode is TGocciaExportFunctionDeclaration) or (ANode is TGocciaExportClassDeclaration) or
+     ((ANode is TGocciaIdentifierExpression) and ((TGocciaIdentifierExpression(ANode).Name = 'eval') or
+      (TGocciaIdentifierExpression(ANode).Name = 'arguments'))) then
+  begin
+    Found := True;
+    Exit;
+  end;
+  ANode.ForEachChild(Self);
+end;
+
+procedure TPrivScan.EnterPart(const AKind: TGocciaASTPartKind; const AStartOffset, AEndOffset: Integer;
+  const AFlags: TGocciaASTPartFlags);
+begin
+end;
+
+procedure TPrivScan.LeavePart;
+begin
+end;
 
 function MakesClosure(N: TGocciaASTNode): Boolean;
 var Sc: TClosureScan;
@@ -632,6 +672,11 @@ type
     CurCol: Integer;
     VarRegs: array of Integer;   { per register: bindings of the open scopes that use it }
     IsEvalOuter: Boolean;   { goal 4: the stand-in for a direct eval's caller, its bindings the caller's }
+    { LocalsPrivate's answer (-1 not yet known) and what it scans: the body and its parameters }
+    PrivState: Integer;
+    PrivBody: TGocciaASTNode;
+    PrivNodes: TList<TGocciaASTNode>;
+    PrivParamsOk: Boolean;
     { parameter expressions and a non-strict direct eval: the body's variable environment is an object of its own
       ('%evalenvb'), between the parameters and the body (10.2.11 step 28) }
     HasBodyEvalEnv: Boolean;
@@ -941,6 +986,8 @@ type
     procedure CompilePreludeDefine(E: TGocciaCallExpression; Dest: Integer);
     function PureRead(E: TGocciaExpression): Boolean;
     function StableBase(E: TGocciaExpression): Boolean;
+    function LocalsPrivate: Boolean;
+    function OwnBase(E: TGocciaExpression; K, V: TGocciaExpression): Boolean;
     function NewICSlot: Integer;
     procedure BranchFalse(E: TGocciaExpression; var L: TJumpList);
     procedure BranchTrue(E: TGocciaExpression; var L: TJumpList);
@@ -3159,6 +3206,12 @@ begin
   F.NoArguments := NoArgs;
   F.UsingCapReg := -1;
   F.IsStaticBlock := StaticBlk;
+  F.PrivState := -1;
+  F.PrivBody := Body;
+  F.PrivNodes := BodyNodes;
+  F.PrivParamsOk := True;
+  for I := 0 to High(Params) do
+    if Params[I].IsPattern or Assigned(Params[I].DefaultValue) then F.PrivParamsOk := False;
   if Outer <> nil then begin F.CurLine := Outer.CurLine; F.CurCol := Outer.CurCol; end;
   FS := F;
   F.Prof := Prof;
@@ -6947,6 +7000,42 @@ begin
   Result := False;
 end;
 
+{ only the function's own instructions write its locals (TPrivScan finds nothing in its body or parameters), so an
+  expression can reassign one only by writing it itself }
+function TCompiler.LocalsPrivate: Boolean;
+var Sc: TPrivScan; I: Integer;
+begin
+  if FS.PrivState < 0 then
+  begin
+    FS.PrivState := 0;
+    if FS.PrivParamsOk and not FS.IsEvalOuter and ((FS.PrivBody <> nil) or (FS.PrivNodes <> nil)) then
+    begin
+      Sc := TPrivScan.Create;
+      try
+        if FS.PrivBody <> nil then Sc.VisitChild(FS.PrivBody);
+        if FS.PrivNodes <> nil then
+          for I := 0 to FS.PrivNodes.Count - 1 do Sc.VisitChild(FS.PrivNodes[I]);
+        if not Sc.Found then FS.PrivState := 1;
+      finally
+        Sc.Free;
+      end;
+    end;
+  end;
+  Result := FS.PrivState = 1;
+end;
+
+{ base E of an assignment to its property (key K, nil for a named one; value V) read from its own register: a
+  local that nothing evaluated after it can reassign (StableBase, or LocalsPrivate and neither K nor V writes
+  it) }
+function TCompiler.OwnBase(E: TGocciaExpression; K, V: TGocciaExpression): Boolean;
+var N: UnicodeString;
+begin
+  if StableBase(E) then Exit(True);
+  if not PureRead(E) or not (E is TGocciaIdentifierExpression) or not LocalsPrivate then Exit(False);
+  N := TGocciaIdentifierExpression(E).Name;
+  Result := ((K = nil) or not WritesName(K, N)) and not WritesName(V, N);
+end;
+
 { an assignment or update whose value, when unused, need not be copied (TopDiscard) }
 function TCompiler.IsDiscardable(E: TGocciaExpression): Boolean;
 begin
@@ -8965,7 +9054,7 @@ begin
     { the base is read before the value: a local's own register only when the value cannot run code that
       reassigns it }
     PA := TGocciaPropertyAssignmentExpression(E);
-    if PureRead(PA.Value) or StableBase(PA.ObjectExpr) then O := ExprAny(PA.ObjectExpr)
+    if PureRead(PA.Value) or OwnBase(PA.ObjectExpr, nil, PA.Value) then O := ExprAny(PA.ObjectExpr)
     else begin O := AllocReg; ExprTo(PA.ObjectExpr, O); end;
     if O = Dest then begin O := AllocReg; Emit(Ins(opMov, O, Dest, 0)); end;
     if Discard and PureRead(PA.Value) then V := ExprAny(PA.Value)
@@ -8976,7 +9065,8 @@ begin
   begin
     { 13.15.2: base, then key, then value; locals' own registers where nothing evaluated later can reassign them }
     CA := TGocciaComputedPropertyAssignmentExpression(E);
-    if (PureRead(CA.Value) and PureRead(CA.PropertyExpression)) or StableBase(CA.ObjectExpr) then
+    if (PureRead(CA.Value) and PureRead(CA.PropertyExpression)) or
+       OwnBase(CA.ObjectExpr, CA.PropertyExpression, CA.Value) then
       O := ExprAny(CA.ObjectExpr)
     else begin O := AllocReg; ExprTo(CA.ObjectExpr, O); end;
     if PureRead(CA.Value) or StableBase(CA.PropertyExpression) then K := ExprAny(CA.PropertyExpression)
@@ -9559,7 +9649,7 @@ type
                                                4 super (EvalSuperRef: O the base, K the key operand) }
 var Save, V, It, I, J, K, Tmp, Exc, H, RS: Integer; OP: TGocciaObjectDestructuringPattern; AP: TGocciaArrayDestructuringPattern;
   Prop: TGocciaDestructuringProperty; Name: UnicodeString; Keys, CompKeys: array of Integer; R: Integer; HasRest: Boolean;
-  Ref: TRef;
+  Ref: TRef; Idx: Boolean; Slow, Done: Integer;
   { 13.15.5.5 / 13.15.5.6: an assignment target that is not a pattern is evaluated (its reference: the base and the
     key, not yet ToPropertyKey'd) before the value is read; PutValue comes after the initializer }
   function EvalRef(Pat: TGocciaDestructuringPattern): TRef;
@@ -9804,6 +9894,33 @@ begin
         if TGocciaRestDestructuringPattern(AP.Elements[I]).Argument is TGocciaAssignmentDestructuringPattern then
           RaiseEarlyError('Rest element may not have a default initializer', AP.Elements[I]);
       end;
+    { a declaration of plain names (no default, rest or nested pattern): when Src is an array an intrinsic
+      iterator would read the same way (opJNotArrIdx), its first elements read by index, then bound; neither the
+      reads nor the bindings run code, so no step is observable apart from the values bound }
+    Idx := Declare and (AP.Elements.Count > 0) and (AP.Elements.Count <= 16);
+    if Idx then
+      for I := 0 to AP.Elements.Count - 1 do
+        if (AP.Elements[I] <> nil) and not (AP.Elements[I] is TGocciaIdentifierDestructuringPattern) then
+          Idx := False;
+    if Idx then
+    begin
+      Slow := EmitJ(opJNotArrIdx, Src, AP.Elements.Count);
+      RS := FS.FreeReg;
+      K := AllocReg;
+      V := AllocRegs(AP.Elements.Count);
+      for I := 0 to AP.Elements.Count - 1 do
+        if AP.Elements[I] <> nil then
+        begin
+          LoadNumber(I, K);
+          Emit(Ins(opGetElem, V + I, Src, K));
+        end;
+      Ref.Kind := 0;
+      for I := 0 to AP.Elements.Count - 1 do
+        if AP.Elements[I] <> nil then Target(AP.Elements[I], V + I, Ref);
+      FreeTo(RS);
+      Done := EmitJ(opJmp, 0, 0);
+      PatchHere(Slow);
+    end;
     It := AllocReg;
     AllocReg;   { the iterator record's next method }
     Exc := AllocReg;
@@ -9844,6 +9961,7 @@ begin
     Emit(Ins(opIterCloseThrow, It, Exc, 1));
     Emit(Ins(opThrow, Exc, 0, 0));
     PatchHere(K);
+    if Idx then PatchHere(Done);
   end
   else if P is TGocciaIdentifierDestructuringPattern then
   begin

@@ -492,9 +492,83 @@ function AP_ReduceRight(Args: TArgs; Argc: Integer; var Res: TValue): Boolean; b
 
 { ---- search ---- }
 
+{$IFDEF GOCCIA_JIT}
+var
+  Avx2State: Integer = -1;   { -1 not yet asked, 0 no AVX2 (or the OS keeps no YMM state), 1 AVX2 }
+
+{ CPUID leaf 7's ebx bit 5 (AVX2), with leaf 1's OSXSAVE and AVX bits and XCR0's XMM and YMM state (the OS
+  saves the upper halves): 1 when the 256-bit integer compares can run, else 0 }
+function CpuAvx2: Integer; assembler; nostackframe;
+asm
+  pushq %rbx
+  xorl %r8d, %r8d
+  movl $1, %eax
+  cpuid
+  andl $0x18000000, %ecx
+  cmpl $0x18000000, %ecx
+  jne .Lno
+  xorl %ecx, %ecx
+  xgetbv
+  andl $6, %eax
+  cmpl $6, %eax
+  jne .Lno
+  movl $7, %eax
+  xorl %ecx, %ecx
+  cpuid
+  shrl $5, %ebx
+  andl $1, %ebx
+  movl %ebx, %r8d
+.Lno:
+  movl %r8d, %eax
+  popq %rbx
+end;
+
+{ the index of the first of the N (at least 16) values from P whose bits equal X's, N when none: sixteen values
+  a step through four 256-bit compares (FPC's loop takes three instructions a value), then the rest one at a time }
+function ScanBitsAvx2(P: PValue; N: NativeInt; X: TValue): NativeInt; assembler; nostackframe;
+asm
+  vmovq %rdx, %xmm0
+  vpbroadcastq %xmm0, %ymm0
+  xorl %eax, %eax
+  movq %rsi, %rcx
+  andq $-16, %rcx
+  je .Ltail
+.Lsixteen:
+  vpcmpeqq (%rdi,%rax,8), %ymm0, %ymm1
+  vpcmpeqq 32(%rdi,%rax,8), %ymm0, %ymm2
+  vpcmpeqq 64(%rdi,%rax,8), %ymm0, %ymm3
+  vpcmpeqq 96(%rdi,%rax,8), %ymm0, %ymm4
+  vpor %ymm1, %ymm2, %ymm5
+  vpor %ymm3, %ymm4, %ymm1
+  vpor %ymm5, %ymm1, %ymm5
+  vptest %ymm5, %ymm5
+  jne .Lfound
+  addq $16, %rax
+  cmpq %rcx, %rax
+  jb .Lsixteen
+.Ltail:
+  cmpq %rsi, %rax
+  jae .Ldone
+.Lone:
+  cmpq (%rdi,%rax,8), %rdx
+  je .Ldone
+  incq %rax
+  cmpq %rsi, %rax
+  jb .Lone
+  jmp .Ldone
+.Lfound:
+  cmpq (%rdi,%rax,8), %rdx
+  je .Ldone
+  incq %rax
+  jmp .Lfound
+.Ldone:
+  vzeroupper
+end;
+{$ENDIF}
+
 { 23.1.3.17 indexOf }
 function AP_IndexOf(Args: TArgs; Argc: Integer; var Res: TValue): Boolean;
-var Len, K, N: Int64; D: Double; Has: Boolean; V, X: TValue; E: PValueArray; P, PEnd: PValue;
+var Len, K, N, J: Int64; D: Double; Has: Boolean; V, X: TValue; E: PValueArray; P, PEnd: PValue;
 begin
   if not ToObj(Args) then Exit(False);
   if not LengthOfArrayLike(Args[0], Len) then Exit(False);
@@ -521,7 +595,25 @@ begin
         if K < N then
         begin
           P := @E^.Data[K];
+          {$IFDEF GOCCIA_JIT}
+          if N - K >= 16 then
+          begin
+            if Avx2State < 0 then Avx2State := CpuAvx2;
+            if Avx2State = 1 then
+            begin
+              J := ScanBitsAvx2(P, N - K, X);
+              if J < N - K then Res := IdxVal(K + J);
+              Exit(True);
+            end;
+          end;
+          {$ENDIF}
           PEnd := @E^.Data[N];
+          { four at a time while four remain (one bound check for each four) }
+          while P + 4 <= PEnd do
+          begin
+            if (P[0] = X) or (P[1] = X) or (P[2] = X) or (P[3] = X) then Break;
+            Inc(P, 4);
+          end;
           while P < PEnd do
           begin
             if P^ = X then begin Res := IdxVal(K + (P - PValue(@E^.Data[K]))); Exit(True); end;
@@ -1552,7 +1644,12 @@ begin
   Result := False;
   Base := TempTop;
   PushRoot(Saved); PushRoot(VUndefined); PushRoot(VUndefined);
-  if ToObj(Args) and LengthOfArrayLike(Args[0], Len) and SortIndexed(Args[0], Len, True, Base + 1) then
+  if not (ToObj(Args) and LengthOfArrayLike(Args[0], Len)) then
+    { the abrupt completion propagates }
+  else if Len <= 1 then
+    { step 4: at most one element is already sorted, so none is read or written }
+    Result := True
+  else if SortIndexed(Args[0], Len, True, Base + 1) then
   begin
     N := ObjOf(RootAt(Base + 1))^.Elements^.Len;
     J := 0;
@@ -1908,7 +2005,9 @@ begin
   Def(ArrayProto, 'lastIndexOf', AP_LastIndexOf, 1);
   Def(ArrayProto, 'map', AP_Map, 1);
   Def(ArrayProto, 'pop', AP_Pop, 0);
+  JitArrPopFn := @AP_Pop;
   Def(ArrayProto, 'push', AP_Push, 1);
+  JitArrPushFn := @AP_Push;
   Def(ArrayProto, 'reduce', AP_Reduce, 1);
   Def(ArrayProto, 'reduceRight', AP_ReduceRight, 1);
   Def(ArrayProto, 'reverse', AP_Reverse, 0);

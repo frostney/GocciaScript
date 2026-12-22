@@ -64,9 +64,15 @@ type
     RetIdx: Integer;
     Argc: Integer;
     Kind: Byte;          { 0 call, 1 construct (object result or this), 2 discard result }
+    { FastLoop's entries counted toward JitHot in this call while its template was not tried, the PC of the last
+      entry and the frame's template (JitEntryTpl): never reset, a stale record from an earlier call of the same
+      template in the slot is told from this call by its later PC, or costs one count at most }
+    JitEntries: Word;
+    JitEntryPC: Integer;
     { the optimizing tier's inlined frames in this frame's code while an embedded instruction of theirs runs: their
       descriptor (nil otherwise; InlinedFrameCount) }
     Inl: Pointer;
+    JitEntryTpl: PFuncTemplate;
   end;
 
   THandler = record
@@ -78,10 +84,21 @@ type
 
 var
   HostRootScanner: procedure = nil;   { visits host-held roots (the embedding layer's handles) }
-  { Goccia.Builtins' Math natives the optimizing tier computes inline: sqrt, floor, ceil, abs, trunc }
-  OptMathFns: array[0..4] of Pointer;
+  { Goccia.Builtins' Math natives the optimizing tier computes inline: sqrt, floor, ceil, abs, trunc, max, min }
+  OptMathFns: array[0..6] of Pointer;
   { Goccia.Builtins' String.prototype.charCodeAt: the baseline JIT's call stub reads a code unit inline for it }
   JitCharCodeAtFn: Pointer = nil;
+  { Goccia.Builtins' Math.floor and Goccia.TypedArrays' DataView.prototype.getFloat64 and setFloat64: the call stub
+    computes their common cases inline }
+  JitFloorFn: Pointer = nil;
+  JitDVGetF64Fn: Pointer = nil;
+  JitDVSetF64Fn: Pointer = nil;
+  { Goccia.TypedArrays' DataView.prototype.byteLength getter: the call stub reads a fixed view's length inline }
+  JitDVByteLengthFn: Pointer = nil;
+  { Goccia.ArrayProto's Array.prototype.push: the call stub appends one value inline }
+  JitArrPushFn: Pointer = nil;
+  { Goccia.ArrayProto's Array.prototype.pop: the call stub removes the last element inline }
+  JitArrPopFn: Pointer = nil;
   RootCheck: Boolean = False;
   { 10.5.9 Proxy [[Set]] (Goccia.ObjModel): Ok is the [[Set]] result }
   ProxySetHook: function(PV: TValue; Key: PStr; V, Receiver: TValue; var Ok: Boolean): Boolean = nil;
@@ -137,6 +154,9 @@ var
   EnumMemberHook: function(O: TValue; Key: PStr; V: TValue): Boolean = nil;
   { the native of %Function.prototype.call% (Goccia.Builtins): Execute calls f.call(t, ...)'s f itself }
   FuncCallNative: Pointer = nil;
+  { the native of %ThrowTypeError% (Goccia.ObjModel): compiled code's gets leave it to JH_GetPropAcc, which gives it
+    the key (AccessorGetKey) }
+  ThrowerNative: Pointer = nil;
   { the native of %Array% (Goccia.Builtins): compiled code's new Array(...) calls it directly (XJitNew) }
   ArrayCtorNative: Pointer = nil;
   { 13.2.8.4 GetTemplateObject: SetIntegrityLevel(frozen) of the raw strings array and of the template (Goccia.ObjModel) }
@@ -281,6 +301,20 @@ const
 threadvar
   Intrinsics: array[0..INTRINSIC_COUNT - 1] of TValue;
   MapIterNextFn, SetIterNextFn: TValue;   { %MapIteratorPrototype%.next, %SetIteratorPrototype%.next }
+  { Goccia.Builtins: a Map's or Set's iterator record made directly (as its @@iterator and the iterator's next
+    would), when they are the intrinsics; False otherwise, nothing done }
+  MapSetIterHook: function(V: TValue; var It, NextM: TValue): Boolean;
+  { its iterators' root shapes (0 a Map's, 1 a Set's; nil none), cleared when a major collection retires one }
+  MapSetIterShapes: array[0..1] of PShape;
+  { (Goccia.Builtins') %MapIteratorPrototype% and %SetIteratorPrototype%, and %Map.prototype%[@@iterator] (entries)
+    and %Set.prototype%[@@iterator] (values) }
+  MapIterProto, SetIterProto, MapIterFnPublic, SetIterFnPublic: TValue;
+  { MapSetIntrinsicIter's cached lookups (0 Map.prototype's @@iterator, 1 %MapIteratorPrototype%'s next, 2 and 3
+    the Set's), by shape and its version as ArrayIterationIntact's; compiled code reads the Map's (JitInstr0
+    opGetIter) }
+  MSIShape: array[0..3] of PShape;
+  MSIVer: array[0..3] of Cardinal;
+  MSISlot: array[0..3] of Integer;
   { the function and iterator intrinsics of generators and async code (Goccia.Promise makes them) }
   GenFunctionProto, AsyncFunctionProto, AsyncGenFunctionProto, AsyncGeneratorProto, AsyncIteratorProto,
     AsyncFromSyncIterProto: TValue;
@@ -3308,9 +3342,67 @@ begin
   Result := (GCSlotGP >= 0) and (GetSlot(GP, GCSlotGP) = GenReturnFn);
 end;
 
+{ an iterator whose prototype chain, its own shape included, has no "return" key and only ordinary objects (an
+  array or a string iterator over the intrinsic prototypes): IteratorClose's GetMethod(iterator, "return") is
+  undefined. The last chain that held is cached by shape and version (a prototype change gives a new shape, a
+  property added to a dictionary shape a new version) }
+type
+  TIterReturnChain = record
+    Shapes: array[0..3] of PShape;
+    Vers: array[0..3] of Cardinal;
+    Len: Integer;
+  end;
+
+threadvar
+  IRClose: TIterReturnChain;     { IteratorCloseV's chain }
+  IRArrDestr: TIterReturnChain;  { ArrDestrOk's chain, from %ArrayIteratorPrototype% }
+
+function IterReturnAbsentSlow(O: PObj; var C: TIterReturnChain): Boolean;
+var S: PShape; P: TValue; N: Integer;
+begin
+  C.Len := 0;
+  N := 0;
+  S := O^.Shape;
+  while True do
+  begin
+    if (N > High(C.Shapes)) or (ShapeLookup(S, AtomReturn) >= 0) then Exit(False);
+    C.Shapes[N] := S;
+    C.Vers[N] := S^.Version;
+    Inc(N);
+    P := S^.Proto;
+    if not IsObject(P) then Break;
+    if ObjOf(P)^.OKind <> okPlain then Exit(False);
+    S := ObjOf(P)^.Shape;
+  end;
+  C.Len := N;
+  Result := True;
+end;
+
+function IterReturnAbsent(O: PObj; var C: TIterReturnChain): Boolean;
+var S: PShape; P: TValue; N: Integer;
+begin
+  S := O^.Shape;
+  N := 0;
+  while N < C.Len do
+  begin
+    if (S <> C.Shapes[N]) or (S^.Version <> C.Vers[N]) then Break;
+    Inc(N);
+    P := S^.Proto;
+    if not IsObject(P) then
+    begin
+      if N = C.Len then Exit(True);
+      Break;
+    end;
+    S := ObjOf(P)^.Shape;
+  end;
+  Result := IterReturnAbsentSlow(O, C);
+end;
+
 function IteratorCloseV(It: TValue; Throwing: Boolean): Boolean;
 var Ret, R, Saved, V: TValue; Done: Boolean;
 begin
+  { an array or string iterator with no "return" anywhere on its chain: nothing to call (a throw stays pending) }
+  if IsObject(It) and (ObjOf(It)^.OKind = okIterator) and IterReturnAbsent(ObjOf(It), IRClose) then Exit(not Throwing);
   if IsObject(It) and (ObjOf(It)^.OKind = okGenerator) and GenCloseIntact(ObjOf(It)) then
   begin
     if Throwing then
@@ -3404,6 +3496,60 @@ begin
 end;
 
 threadvar
+  ADOk: Boolean;   { ArrDestrIntact last held, for AIShapeA/AIShapeB and IRArrDestr's chain as they are }
+
+{ ArrayIterationIntact and IterReturnAbsent(%ArrayIteratorPrototype%, IRArrDestr) together, the fast path first:
+  while Array.prototype's and %ArrayIteratorPrototype%'s shapes and versions and the rest of the return chain's
+  are those both recorded when they last held, only the two slots' accessor bits and values are read again (an
+  assignment keeps the shape) }
+function ArrDestrIntact: Boolean;
+var A, B: PObj; S: PShape; P: TValue; N: Integer;
+begin
+  A := ObjOf(ArrayProto); B := ObjOf(ArrayIteratorProto);
+  if ADOk and (A^.Shape = AIShapeA) and (A^.Shape^.Version = AIVerA) and (B^.Shape = AIShapeB) and
+     (B^.Shape^.Version = AIVerB) and (IRArrDestr.Len > 0) and (B^.Shape = IRArrDestr.Shapes[0]) and
+     (B^.Shape^.Version = IRArrDestr.Vers[0]) then
+  begin
+    S := B^.Shape;
+    N := 1;
+    while True do
+    begin
+      P := S^.Proto;
+      if not IsObject(P) then Break;
+      if N >= IRArrDestr.Len then begin N := -1; Break; end;
+      S := ObjOf(P)^.Shape;
+      if (S <> IRArrDestr.Shapes[N]) or (S^.Version <> IRArrDestr.Vers[N]) then begin N := -1; Break; end;
+      Inc(N);
+    end;
+    if (N = IRArrDestr.Len) and (AISlotA >= 0) and (AISlotB >= 0) and
+       ((A^.Shape^.PFlags[AISlotA] and pfAccessor) = 0) and ((B^.Shape^.PFlags[AISlotB] and pfAccessor) = 0) and
+       (GetSlot(A, AISlotA) = ArrayValuesFnPublic) and (GetSlot(B, AISlotB) = ArrayIterNextFn) then Exit(True);
+  end;
+  Result := ArrayIterationIntact and IterReturnAbsent(ObjOf(ArrayIteratorProto), IRArrDestr);
+  ADOk := Result;
+end;
+
+{ array destructuring of N elements may read V's first N elements by index (opJNotArrIdx): V is an array whose
+  prototype is %Array.prototype%, with no own @@iterator, so GetIterator makes an intrinsic array iterator
+  (ArrayIterationIntact); its first N elements are present data elements, so each of the N steps reads one
+  without running code and none ends the iteration; and no "return" on %ArrayIteratorPrototype%'s chain, so
+  closing the unfinished iterator after the N steps calls nothing }
+function ArrDestrOk(V: TValue; N: Integer): Boolean;
+var O: PObj; E: PValueArray; I: Integer;
+begin
+  Result := False;
+  if not IsObject(V) then Exit;
+  O := ObjOf(V);
+  if (O^.OKind <> okArray) or (O^.Shape^.Proto <> ArrayProto) then Exit;
+  E := O^.Elements;
+  if (E = nil) or (Integer(E^.Len) < N) then Exit;
+  for I := 0 to N - 1 do
+    if E^.Data[I] = VHole then Exit;
+  if ShapeLookup(O^.Shape, SymKey(SymIterator)) >= 0 then Exit;
+  Result := ArrDestrIntact;
+end;
+
+threadvar
   GIShapeGP, GIShapeIP: PShape;   { GenIterationIntact's cached lookups (the shapes they were made for), per agent }
   GISlotGP, GISlotIP: Integer;
   GIOkGP, GIOkIP: Boolean;
@@ -3443,7 +3589,7 @@ begin
 end;
 
 function GetIteratorRec(V: TValue; var It, NextM: TValue; const NotIterable: UnicodeString): Boolean;
-var F: TValue;
+var F: TValue; H: function(V: TValue; var It, NextM: TValue): Boolean;
 begin
   if IsNullish(V) then Exit(ThrowNotIterable(V, NotIterable));
   { a generator with the intrinsics in place: itself, its next the intrinsic (stepped without a call) }
@@ -3477,6 +3623,11 @@ begin
     It := NewArrayIterator(V, 0);
     NextM := ArrayIterNextFn;
     Exit(True);
+  end;
+  if IsObject(V) and (ObjOf(V)^.OKind in [okMap, okSet]) then
+  begin
+    H := MapSetIterHook;
+    if Assigned(H) and H(V, It, NextM) then Exit(True);
   end;
   PushRoot(V);
   if not GetElemV(V, SymIterator, F) then begin PopRoots(1); Exit(False); end;
@@ -5714,6 +5865,10 @@ threadvar
     to be the intrinsic one, and the last function shape without an own @@hasInstance }
   HIFPShape, HIPlainShape: PShape;
   HIFPVer: Cardinal;
+  { instanceof a native constructor (JH_InstanceOf, NativeInstOfFill): the last one's shape, with Function.prototype
+    its prototype, no own @@hasInstance and a data prototype property at INSlot (cleared when the shape retires) }
+  INShape: PShape;
+  INSlot: Integer;
 
 { C, an ordinary function, gets Function.prototype's intrinsic @@hasInstance: OrdinaryHasInstance decides }
 function HasInstanceIntrinsic(O: PObj): Boolean;
@@ -5738,6 +5893,19 @@ begin
   end;
   if O^.OKind = okFunction then PFuncTemplate(O^.Native)^.NoHIShape := O^.Shape;
   Result := True;
+end;
+
+{ INShape and INSlot for O, a native function: its shape when instanceof may read its prototype property's slot and
+  walk the chain (HasInstanceIntrinsic, a data property), else nil }
+procedure NativeInstOfFill(O: PObj);
+var S: Integer;
+begin
+  INShape := nil;
+  if O^.Shape^.IsDict or not HasInstanceIntrinsic(O) then Exit;
+  S := ShapeLookup(O^.Shape, AtomPrototype);
+  if (S < 0) or ((O^.Shape^.PFlags[S] and pfAccessor) <> 0) then Exit;
+  INSlot := S;
+  INShape := O^.Shape;
 end;
 
 const
@@ -6133,6 +6301,43 @@ begin
   end;
 end;
 
+{ a step of O, a Map or Set iterator not done (Goccia.Builtins MapIterKind: Aux1 the map, Aux2 the entry list it is
+  in, Native its data index there, 24.1.5.1 CreateMapIterator's index: the next entry to look at): True with E the
+  list and I the entry's data index (key at I, value at I + 1), O past it; False at the end, O done }
+function MapIterAdvance(O: PObj; var E: PValueArray; var I: Integer): Boolean;
+var Src: TValue;
+begin
+  Src := O^.Aux1;
+  I := Integer(PtrUInt(O^.Native));
+  E := PValueArray(PtrOf(O^.Aux2));
+  if O^.Pad <> ObjOf(Src)^.Pad then
+  begin
+    { a clear since the last step emptied the list: the entries added after it start at 0 (24.1.3.1) }
+    I := 0;
+    O^.Pad := ObjOf(Src)^.Pad;
+    E := PValueArray(PtrOf(ObjOf(Src)^.Aux1));
+  end
+  else if (E^.Hdr.Extra and MEL_FORWARD) <> 0 then
+    MapListFollow(E, I);
+  if E <> PValueArray(PtrOf(O^.Aux2)) then
+  begin
+    O^.Aux2 := MkPtr(E);
+    WriteBarrier(@O^.Hdr, MkPtr(E));
+    E^.Hdr.Extra := E^.Hdr.Extra or MEL_ITERATED;
+  end;
+  while (I < Integer(E^.Len)) and (E^.Data[I] = VHole) do Inc(I, 2);
+  if I >= Integer(E^.Len) then
+  begin
+    { done: it holds neither the map nor a list any longer }
+    O^.Aux1 := VUndefined;
+    O^.Aux2 := VUndefined;
+    O^.Native := nil;
+    Exit(False);
+  end;
+  O^.Native := Pointer(PtrUInt(I + 2));
+  Result := True;
+end;
+
 function IteratorStepImpl(It: TValue; var Value: TValue; var Done: Boolean; Raw: Boolean): Boolean;
 var O: PObj; I: Integer; Src: TValue; S: PStr; NextF, R: TValue; C: Integer; Len: Int64; E: PValueArray; K: Byte;
 begin
@@ -6159,37 +6364,8 @@ begin
     end;
     if K >= 5 then
     begin
-      { a Map or Set iterator (Goccia.Builtins MapIterKind): Aux1 the map (undefined once done), Aux2 the entry list
-        it is in, Native its data index there (24.1.5.1 CreateMapIterator's index: the next entry to look at) }
-      if Src = VUndefined then begin Done := True; Exit(True); end;
-      I := Integer(PtrUInt(O^.Native));
-      E := PValueArray(PtrOf(O^.Aux2));
-      if O^.Pad <> ObjOf(Src)^.Pad then
-      begin
-        { a clear since the last step emptied the list: the entries added after it start at 0 (24.1.3.1) }
-        I := 0;
-        O^.Pad := ObjOf(Src)^.Pad;
-        E := PValueArray(PtrOf(ObjOf(Src)^.Aux1));
-      end
-      else if (E^.Hdr.Extra and MEL_FORWARD) <> 0 then
-        MapListFollow(E, I);
-      if E <> PValueArray(PtrOf(O^.Aux2)) then
-      begin
-        O^.Aux2 := MkPtr(E);
-        WriteBarrier(@O^.Hdr, MkPtr(E));
-        E^.Hdr.Extra := E^.Hdr.Extra or MEL_ITERATED;
-      end;
-      while (I < Integer(E^.Len)) and (E^.Data[I] = VHole) do Inc(I, 2);
-      if I >= Integer(E^.Len) then
-      begin
-        { done: it holds neither the map nor a list any longer }
-        O^.Aux1 := VUndefined;
-        O^.Aux2 := VUndefined;
-        O^.Native := nil;
-        Done := True;
-        Exit(True);
-      end;
-      O^.Native := Pointer(PtrUInt(I + 2));
+      { a Map or Set iterator (Goccia.Builtins MapIterKind): Aux1 the map (undefined once done) }
+      if (Src = VUndefined) or not MapIterAdvance(O, E, I) then begin Done := True; Exit(True); end;
       Done := False;
       case K of
         5, ikSetValues: Value := E^.Data[I];
@@ -7275,6 +7451,8 @@ type
   PMegaEntry = ^TMegaEntry;
 
 procedure JitForgetRetiredShapes; forward;
+{ a double stored through store cache IC (Goccia.Opt.inc: the optimizing tier then reads that property as a double) }
+procedure JitNoteDblStore(IC: PPropIC); forward;
 
 { Goccia.Core's GCShapeSweepHook: the templates' caches, the compiled code's, then the megamorphic cache's entries that
   name a retired shape }
@@ -7283,6 +7461,9 @@ var I, D: Integer; E: PMegaEntry; Stale: Boolean;
 begin
   ForgetRetiredShapes;
   JitForgetRetiredShapes;
+  for I := 0 to 1 do
+    if (MapSetIterShapes[I] <> nil) and ShapeRetired(MapSetIterShapes[I]) then MapSetIterShapes[I] := nil;
+  if (INShape <> nil) and ShapeRetired(INShape) then INShape := nil;
   if MegaICTab = nil then Exit;
   for I := 0 to (1 shl MEGA_BITS) - 1 do
   begin
@@ -7491,7 +7672,11 @@ begin
        MegaGet(@M^.E, O, Res) then
     begin
       { what the walk would add to the site (an absent key: nothing): runs of one shape hit it inline }
-      if M^.E.Slot >= 0 then ICAddEntry(IC, M^.E);
+      if M^.E.Slot >= 0 then
+      begin
+        if (M^.E.Depth = 0) and (M^.E.Slot >= O^.InlineCap) then IC^.OvfSeen := 1;
+        ICAddEntry(IC, M^.E);
+      end;
       Exit(True);
     end;
   end;
@@ -7537,6 +7722,7 @@ begin
         {$IFDEF GOCCIA_ICSTATS}Inc(ICMissFill);{$ENDIF}
         E.Depth := D;
         E.Slot := S;
+        if (D = 0) and (S >= O^.InlineCap) then IC^.OvfSeen := 1;
         ICAddEntry(IC, E);
         MegaPut(IC^.Key, E);
       end;
@@ -8233,6 +8419,42 @@ begin
     Value := Arg;
     Exit(True);
   end;
+  { 27.5.3.4 GeneratorResumeAbrupt: a return at a yield outside every try (no handler saved with the suspension)
+    and not in yield* leaves the body at once, nothing run: the generator completes with it, without the frame }
+  if (Mode = 2) and (G^.OKind = okGenerator) and not ProfilingAny then
+  begin
+    T := PFuncTemplate(ObjOf(G^.Aux1)^.Native);
+    State := PValueArray(PtrOf(G^.Aux2));
+    if (IntOf(State^.Data[T^.MaxRegs + 2]) = 0) and (IntOf(State^.Data[T^.MaxRegs]) >= -1) then
+    begin
+      GenDone(G);
+      Done := True;
+      Value := Arg;
+      Exit(True);
+    end;
+  end;
+  { a next() at a suspension whose next instruction returns (the body's last yield), with no handler, no captured
+    register and nothing counted per instruction: the generator completes with that value, without the frame }
+  if (Mode = 0) and (G^.OKind = okGenerator) and not (ProfilingAny or CoverageOn or ProfileOn or InstrCounted) then
+  begin
+    T := PFuncTemplate(ObjOf(G^.Aux1)^.Native);
+    State := PValueArray(PtrOf(G^.Aux2));
+    if (IntOf(State^.Data[T^.MaxRegs + 2]) = 0) and (IntOf(State^.Data[T^.MaxRegs + 3]) = 0) and
+       (IntOf(State^.Data[T^.MaxRegs]) >= -1) and (TOp(T^.Code[G^.Pad] and $FF) in [opRet, opRetUndef]) then
+    begin
+      if TOp(T^.Code[G^.Pad] and $FF) = opRetUndef then Value := VUndefined
+      else
+      begin
+        J := Integer((T^.Code[G^.Pad] shr 8) and $FFFF);
+        if J = IntOf(State^.Data[T^.MaxRegs]) then Value := Arg
+        else if J < IntOf(State^.Data[T^.MaxRegs + 1]) then Value := State^.Data[J]
+        else Value := VUndefined;
+      end;
+      GenDone(G);
+      Done := True;
+      Exit(True);
+    end;
+  end;
   { a resumption from native code (next, return, throw) nests the interpreter: refused at the re-entry floor with
     the generator left as it was }
   if ReentryTooDeep then
@@ -8488,7 +8710,7 @@ end;
 
 { the consumer below a Kind 4 frame that is gone: its iterator register (opIterNext's B) done; Jump: also take
   that instruction's done jump }
-procedure XGenConsumerDone(Jump: Boolean);
+procedure XGenConsumerDone(Jump: Boolean); inline;
 var CF: PFrame; Ins: QWord;
 begin
   CF := FrameAt(FrameTop - 1);
@@ -9466,10 +9688,54 @@ end;
 
 { FastLoop's opClosure (as Execute's): the closure of the running frame's child template Idx in R[A] }
 procedure XFastClosure(Fr: PFrame; R: PValue; A: NativeInt; Idx: Integer); noinline;
-var T: PFuncTemplate; NP, J, NP2: Integer; Ups: PValueArray; V: TValue; O: PObj;
+var T: PFuncTemplate; NP, J, NP2: Integer; Ups: PValueArray; V: TValue; O: PObj; Shape: PShape;
 begin
   T := Fr^.Tpl^.Children[Idx];
   NP := Length(T^.Upvals);
+  { the captures first (an open upvalue may allocate), held as roots; then both cells in one bump (NewClosure's
+    shape and fields), else the cells one at a time }
+  if not GCVerify and (NP <= 16) then
+  begin
+    for J := 0 to NP - 1 do
+      if T^.Upvals[J].FromParentLocal then PushRoot(FindOrOpenUpval(Fr^.Base + T^.Upvals[J].Index))
+      else PushRoot(PValueArray(PtrOf(ObjOf(Fr^.Closure)^.Aux2))^.Data[T^.Upvals[J].Index]);
+    if not (T^.IsGenerator or T^.IsAsync) or (GenFunctionShape = nil) then Shape := FunctionShape
+    else if T^.IsGenerator and T^.IsAsync then Shape := AsyncGenFunctionShape
+    else if T^.IsGenerator then Shape := GenFunctionShape
+    else Shape := AsyncFunctionShape;
+    O := NewClosurePair(Shape, NP, Ups);
+    if O = nil then
+    begin
+      { (a collection while the cells are made: the captures are roots) }
+      if NP > 0 then
+      begin
+        Ups := NewValueArray(NP);
+        Ups^.Len := NP;
+        PushRoot(MkPtr(Ups));
+        O := NewObject(Shape, 3, okFunction);
+        Ups := PValueArray(PtrOf(RootAt(TempTop - 1)));
+        PopRoots(1);
+      end
+      else O := NewObject(Shape, 3, okFunction);
+    end;
+    if NP > 0 then
+    begin
+      { (the array is no older than the object: young values need no barrier in either) }
+      for J := 0 to NP - 1 do Ups^.Data[J] := RootAt(TempTop - NP + J);
+      PopRoots(NP);
+      if (Ups^.Hdr.Flags and cfOld) <> 0 then
+        for J := 0 to NP - 1 do WriteBarrier(@Ups^.Hdr, Ups^.Data[J]);
+      O^.Aux2 := MkPtr(Ups);
+      if (O^.Hdr.Flags and cfOld) <> 0 then WriteBarrier(@O^.Hdr, O^.Aux2);
+    end;
+    O^.Native := T;
+    O^.Pad := UInt32(CurRealm) shl REALM_SHIFT;
+    if T^.IsArrow then O^.OFlags := O^.OFlags or 4;
+    O^.Slots[0] := MkInt(T^.Length);
+    O^.Slots[1] := MkPtr(T^.Name);
+    R[A] := MkPtr(O);
+    Exit;
+  end;
   if NP > 0 then
   begin
     Ups := NewValueArray(NP);
@@ -9583,14 +9849,16 @@ begin
       own [[Set]] is not an ordinary add (an array's length, a function's prototype not made yet, a String object's
       length, a typed array's NaN or Infinity, an arguments object's length), which the store below performs }
     AddPropertyTo(O, IC^.NewShape, V);
+    if (V < DOUBLE_LIMIT) and (IC^.DblNoted = 0) then JitNoteDblStore(IC);
     Exit(True);
   end;
   CI := ShapeLookup(O^.Shape, IC^.Key);
   if (CI >= 0) and ((O^.Shape^.PFlags[CI] and (pfAccessor or pfWritable)) = pfWritable) and not O^.Shape^.IsDict and
      ((GTypeCount = 0) or (GlobalTypeCodeOf(O, IC^.Key) = 0)) then
   begin
-    IC^.Shape := O^.Shape; IC^.Slot := CI; IC^.NewShape := nil;
+    IC^.Shape := O^.Shape; IC^.Slot := CI; IC^.NewShape := nil; IC^.DblNoted := 0;
     SetSlot(O, CI, V);
+    if (V < DOUBLE_LIMIT) and (IC^.DblNoted = 0) then JitNoteDblStore(IC);
     Exit(True);
   end;
   if CI < 0 then
@@ -9611,6 +9879,8 @@ begin
       IC^.Shape := PShape(PtrOf(VB));
       IC^.NewShape := O^.Shape;
       IC^.Slot := O^.Shape^.Count - 1;
+      IC^.DblNoted := 0;
+      if (V < DOUBLE_LIMIT) and (IC^.DblNoted = 0) then JitNoteDblStore(IC);
     end;
     Exit(True);
   end;
@@ -9715,6 +9985,8 @@ function XBadOperand: Boolean; noinline;
 begin
   Result := ThrowTypeError('Invalid bytecode: an instruction''s operand is not the kind it requires');
 end;
+
+function OpdDefineTarget(V: TValue; Key: PStr): Boolean; forward;
 
 {$I Goccia.Jit.inc}
 
@@ -9921,11 +10193,30 @@ var
   U: PUpval;
   P: PByte;
   Bool: Boolean;
+  EnterJit: Boolean;
   IP: PQWord;   { the next instruction: a pointer, not Code[PC], saves FastLoop's spilled Code load per step }
 begin
   {$IFDEF GOCCIA_JIT}
-  { a compiled template's code first (it stops at an instruction it does not take) }
+  { a compiled template's code first (it stops at an instruction it does not take). A template not tried yet counts
+    each entry (XJitRun's JitCount), but one call's at most a quarter of JitHot: a few calls never make it hot, so a
+    long body run once or twice (a large literal, a set-up function), entered again further on after each
+    instruction FastLoop leaves to Execute, is not compiled for the rest of its calls. A later call of the template
+    in the frame's slot, or a loop, enters at or before the last entry's PC: a count of its own }
   if (JitEnabled = 1) and not JitBlocked and (Fr^.Tpl^.JitState <> 2) then
+  begin
+    if Fr^.Tpl^.JitState = 0 then
+    begin
+      if (PC <= Fr^.JitEntryPC) or (Fr^.JitEntryTpl <> Fr^.Tpl) then Fr^.JitEntries := 0;
+      { (a call's first entry always counts: JitHot 1 compiles at the first) }
+      EnterJit := (Fr^.JitEntries = 0) or (Fr^.JitEntries < JitHot div 4);
+      if EnterJit and (Fr^.JitEntries < High(Word)) then Inc(Fr^.JitEntries);
+      Fr^.JitEntryPC := PC;
+      Fr^.JitEntryTpl := Fr^.Tpl;
+    end
+    else EnterJit := True;
+  end
+  else EnterJit := False;
+  if EnterJit then
   begin
     PC := XJitRun(Fr, PC);
     if PC < 0 then begin InjectThrow := True; Exit(-1); end;   { a throw out of a call the code made }
@@ -10169,6 +10460,7 @@ LGetProp:
           O := ObjOf(VA);
           if O^.Shape <> IC^.Shape then goto LSetPropSlow;
           V := R[PWord(PByte(IP) - 5)^];
+          if (V < DOUBLE_LIMIT) and (IC^.DblNoted = 0) then JitNoteDblStore(IC);
           if IC^.Slot >= O^.InlineCap then
           begin
             { a property in the overflow slots: an existing one, or an add into their spare capacity (growing them
@@ -11535,6 +11827,7 @@ LReload:
                ((O^.Hdr.Extra = 0) or (TOp(I and $FF) = opDefField)) then
             begin
               V := R[(I shr 24) and $FFFF];
+              if (V < DOUBLE_LIMIT) and (IC^.DblNoted = 0) then JitNoteDblStore(IC);
               O^.Shape := IC^.NewShape;
               O^.Slots[IC^.Slot] := V;
               WriteBarrier(@O^.Hdr, V);
@@ -11553,6 +11846,9 @@ LReload:
               IC^.Shape := PShape(PtrOf(VB));
               IC^.NewShape := O^.Shape;
               IC^.Slot := O^.Shape^.Count - 1;
+              IC^.DblNoted := 0;
+              V := R[(I shr 24) and $FFFF];
+              if (V < DOUBLE_LIMIT) and (IC^.DblNoted = 0) then JitNoteDblStore(IC);
             end;
             Continue;
           end
@@ -11650,6 +11946,7 @@ LReload:
             O := ObjOf(VA);
             if O^.Shape = IC^.Shape then
             begin
+              if (V < DOUBLE_LIMIT) and (IC^.DblNoted = 0) then JitNoteDblStore(IC);
               if IC^.NewShape = nil then
               begin
                 SetSlot(O, IC^.Slot, V);
@@ -12135,6 +12432,7 @@ LReload:
       opJNotNullish: if (R[A] <> VUndefined) and (R[A] <> VNull) then begin CI := SarInt64(Int64(I), 40); Inc(PC, CI); if CI < 0 then goto LBackEdge; end;
       opJUndef: if R[A] = VUndefined then begin CI := SarInt64(Int64(I), 40); Inc(PC, CI); if CI < 0 then goto LBackEdge; end;
       opJNotUndef: if R[A] <> VUndefined then begin CI := SarInt64(Int64(I), 40); Inc(PC, CI); if CI < 0 then goto LBackEdge; end;
+      opJNotArrIdx: if not ArrDestrOk(R[A], (I shr 24) and $FFFF) then begin CI := SarInt64(Int64(I), 40); Inc(PC, CI); if CI < 0 then goto LBackEdge; end;
       opJNLt, opJNLe, opJNGt, opJNGe:
         begin
           VA := R[A];
@@ -12923,6 +13221,49 @@ LReload:
           J := IntOf(R[B + 3]);
           V := R[B + 2];
           R[B + 3] := MkInt(0);
+          if (J = 0) and (R[B + 1] = GenNextFn) and IsObject(R[B]) and (ObjOf(R[B])^.OKind = okGenerator) then
+          begin
+            { a generator stepped by its intrinsic next (IteratorStepImpl's shortcut): resumed here, its value and
+              done read without the iterator result object next would make for them (a fresh object nothing else
+              sees); a raw result (its own yield* of another iterator's) goes on as next's result would }
+            GenYieldRaw := False;
+            if not GeneratorResume(R[B], V, 0, VB, Done) then goto LThrow;
+            if GenYieldRaw then
+            begin
+              GenYieldRaw := False;
+              VA := VB;
+            end
+            else
+            begin
+              if Done then
+              begin
+                R[A] := VB;
+                Continue;
+              end;
+              R[B + 2] := VB;
+              if Fr^.Kind = 4 then
+              begin
+                { a for-of's generator (Kind 4): suspended at the step, the consumer gets the value }
+                J := Fr^.RetIdx;
+                SuspendKeep(Fr, Tpl, R, -(B + 2) - 2, PC - 1, Integer(Code[PC - 1] shr 40), VB);
+                GenYielded := False;
+                VStack[J] := VB;
+                goto LReload;
+              end;
+              if (Fr^.Kind <> 3) or (FrameTop - 1 <> StopFrame) then
+              begin
+                ThrowError('SyntaxError', 'yield outside a running generator');
+                goto LThrow;
+              end;
+              { the value yielded as it is (the step runs again): the outer next makes its result }
+              SuspendKeep(Fr, Tpl, R, -(B + 2) - 2, PC - 1, Integer(Code[PC - 1] shr 40), VB);
+              GenYieldRaw := False;
+              SuspendedByAwait := False;
+              Res := VB;
+              begin Result := True; goto LDone; end;
+            end;
+          end
+          else
           case J of
             0: begin
                  if not IsCallable(R[B + 1]) then begin ThrowTypeError('iterator.next is not a function'); goto LThrow; end;
@@ -13399,7 +13740,7 @@ LReload:
           if not IsObject(V) then
             if Tpl^.IsAsync then V := AsyncGeneratorProto else V := GeneratorProto;
           PushRoot(V);
-          E := NewValueArray(Tpl^.MaxRegs + 4);
+          E := NewValueArray(Tpl^.MaxRegs + 4 + Tpl^.GenHandlerRoom);
           PushRoot(MkPtr(E));
           O := NewObject(RootShapeFor(RootAt(TempTop - 2)), 0, okGenerator);
           O^.Aux1 := Fr^.Closure;
@@ -13577,6 +13918,8 @@ begin
   for I := 0 to JitPrivListCount - 1 do FreeMem(JitPrivList[I]);
   JitDefList := nil; JitPrivList := nil; JitDefListCount := 0; JitPrivListCount := 0;
   ODblShapes := nil; ODblShapeCount := 0;
+  { the closure cells: the engine's code that held them is gone, and the closures they name die with its heap }
+  OptCellCount := 0;
   { the caches only the JIT's thread's code reads and writes }
   if GetCurrentThreadId <> JitMainThread then Exit;
   FillChar(InstOfCache, SizeOf(InstOfCache), 0);
@@ -13701,6 +14044,17 @@ begin
   CurNewTarget := VUndefined;
   ConstructNT := VUndefined;   { a threadvar starts as 0, which is the number 0, not undefined }
   ArgsShapeMapped := nil; ArgsShapeUnmapped := nil;   { shapes of this engine's Object.prototype }
+  { the iteration and instanceof caches' shapes: a previous engine's on this thread went with its heap, and a shape
+    of this one can come back at the same address }
+  FillChar(MapSetIterShapes, SizeOf(MapSetIterShapes), 0);
+  FillChar(MSIShape, SizeOf(MSIShape), 0);
+  IRClose.Len := 0;
+  IRArrDestr.Len := 0;
+  ADOk := False;
+  INShape := nil;
+  AIShapeA := nil; AIShapeB := nil; SIShapeA := nil; SIShapeB := nil;
+  GIShapeGP := nil; GIShapeIP := nil; GIOkGP := False; GIOkIP := False;
+  HIFPShape := nil; HIPlainShape := nil;
   { typeof's result atoms: a previous engine's on this thread went with its heap }
   OldTypeof := TypeofAtoms;
   if OldTypeof <> nil then Dispose(OldTypeof);

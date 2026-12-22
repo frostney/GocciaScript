@@ -241,6 +241,38 @@ describe("ast.parse type-level declarations", () => {
     ]);
   });
 
+  test("an interface whose head spans lines covers its text up to the end of its body", () => {
+    const lines = [
+      "interface Shape",
+      "  <T>",
+      "  extends Base<{ id: T }>,",
+      "    words.class",
+      "{",
+      "  area(): number;",
+      "}",
+      "const value = 1;",
+    ];
+
+    expect(topLevel(lines.join("\n") + "\n")).toEqual([
+      { kind: "InterfaceDeclaration", typeOnly: true, text: lines.slice(0, 7).join("\n") },
+      { kind: "VariableDeclaration", typeOnly: undefined, text: lines[7] },
+    ]);
+  });
+
+  // An interface that never reaches its body used to be a declaration over the
+  // statements after it, up to the next block, which was taken for the body.
+  const withoutBody = (head) => () => parse(head + "\nconst value = 1;\n{ run(); }\n", { fileName: "types.ts" });
+
+  test("an interface with no body after its name is a SyntaxError", () => {
+    expect(withoutBody("interface Shape")).toThrow(SyntaxError);
+    expect(withoutBody("interface Shape")).toThrow('Expected "{" before interface body (2:1)');
+  });
+
+  test("an interface with no body after its extends list is a SyntaxError", () => {
+    expect(withoutBody("interface Shape extends Base")).toThrow(SyntaxError);
+    expect(withoutBody("interface Shape extends Base")).toThrow('Expected "," or "{" after extended interface (2:1)');
+  });
+
   test("a type-level node has no children and withholds its names", () => {
     const [alias] = parse("type Point = { x: number, y: number };\n").root.children;
 
