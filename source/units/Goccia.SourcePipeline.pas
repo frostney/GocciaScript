@@ -27,6 +27,31 @@ type
     cfLabel, cfForIn, cfAnnexB, cfExperimentalJSModuleSource);
   TGocciaCompatibilityFlags = set of TGocciaCompatibility;
 
+const
+  { User-facing names for the `--compat-*` language modes (each CLI flag /
+    `goccia.json` key without its `compat-` prefix). `cfExperimentalJSModuleSource`
+    is a runtime module-loading switch rather than a `--compat-*` mode, so its
+    entry is empty. }
+  COMPATIBILITY_MODE_NAMES: array[TGocciaCompatibility] of string = (
+    'asi',
+    'var',
+    'function',
+    'traditional-for-loop',
+    'while-loops',
+    'loose-equality',
+    'non-strict-mode',
+    'arguments-object',
+    'label',
+    'for-in-loop',
+    'annex-b',
+    ''
+  );
+
+function TryParseCompatibilityModeName(const AName: string;
+  out AFlag: TGocciaCompatibility): Boolean;
+
+type
+
   { The goal symbol an entry's source is parsed and run with (ES2026 §16.1
     Script, §16.2 Module). stDetect leaves it to the source (ADR 0140): a
     top-level import or export declaration or valid top-level await makes
@@ -211,6 +236,22 @@ threadvar
   // (nil at rest), so it is not a thread-exit leak (object-reference threadvar
   // audit, #892).
   GActiveSourcePipelineOptionsScope: TGocciaSourcePipelineOptionsScope;
+
+function TryParseCompatibilityModeName(const AName: string;
+  out AFlag: TGocciaCompatibility): Boolean;
+var
+  Candidate: TGocciaCompatibility;
+begin
+  if AName = '' then
+    Exit(False);
+  for Candidate := Low(TGocciaCompatibility) to High(TGocciaCompatibility) do
+    if COMPATIBILITY_MODE_NAMES[Candidate] = AName then
+    begin
+      AFlag := Candidate;
+      Exit(True);
+    end;
+  Result := False;
+end;
 
 function SourceTextToLines(const ASource: string): TStringList;
 begin
