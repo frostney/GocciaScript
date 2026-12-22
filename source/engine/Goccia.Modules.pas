@@ -19,7 +19,7 @@ uses
 procedure InitModules;
 { frees this thread's module map with the engine it belongs to (EngineDone) }
 procedure ModulesDone;
-{ 28.1.1 %AbstractModuleSource% of the running realm (made when asked: no module source exists yet) }
+{ 28.1.1 %AbstractModuleSource% of the running realm (made when asked: the first module source or $262 asks) }
 function AbstractModuleSourceIntrinsic: TValue;
 { loads, links and evaluates the module at Path (the host's entry point); False with the error pending, Phase
   0 when it is a parse or link (resolution) error, 1 an evaluation error }
@@ -2975,8 +2975,40 @@ begin
   PopRoots(2);
 end;
 
-{ the realm's source object of the host's source module: an object whose prototype inherits from
-  %AbstractModuleSource%.prototype (a WebAssembly.Module, say, in a host that has those) }
+{ ESM Phase Imports (tc39/proposal-esm-phase-imports, spec.emu at 20189c7b), sec-modulesource: ModuleSource()
+  throws a TypeError, called or constructed }
+function MS_Ctor(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  Result := ThrowTypeError('ModuleSource cannot be called or constructed: import source makes module sources');
+end;
+
+{ the realm's %ModuleSource% and %ModuleSource.prototype%, which every source text module's source object in the
+  realm inherits from (ESM Phase Imports, sec-module-source-object and
+  sec-properties-of-the-%modulesource%-prototype-object): the function is no global. The proposal's text gives it no
+  [[Prototype]] or length of its own, so it has ECMA-262's for a built-in (clause 18,
+  sec-ecmascript-standard-built-in-objects): %Function.prototype%, and 0 from "ModuleSource ( )". Its README calls
+  ModuleSource a class "extending AbstractModuleSource", which would make the [[Prototype]] %AbstractModuleSource%;
+  the text does not say so. Its prototype property is fixed, as on %AbstractModuleSource% and every ECMA-262
+  constructor with one }
+procedure MakeModuleSourceIntrinsic;
+var Base: Integer; P: TValue;
+begin
+  Base := TempTop;
+  PushRoot(AbstractModuleSourceIntrinsic);
+  GetV(RootAt(Base), AtomPrototype, P);
+  PushRoot(P);
+  PushRoot(NewNativeFunction(MS_Ctor, 'ModuleSource', 0));
+  ObjOf(RootAt(Base + 2))^.OFlags := ObjOf(RootAt(Base + 2))^.OFlags or 32;   { a constructor }
+  PushRoot(MkPtr(NewPlainObject(RootAt(Base + 1), 4)));
+  DefineOwn(RootAt(Base + 2), AtomPrototype, RootAt(Base + 3), 0);
+  DefineOwn(RootAt(Base + 3), AtomConstructor, RootAt(Base + 2), pfHidden);
+  JSModSourceProto := RootAt(Base + 3);
+  PopRoots(4);
+end;
+
+{ M's source object in the realm: a source text module's own, an instance of %ModuleSource%; else the host's source
+  module's, an object whose prototype inherits from %AbstractModuleSource%.prototype (a WebAssembly.Module, say, in a
+  host that has those) }
 function ModuleSourceOf(M: TModRec): TValue;
 var C, P: TValue; E: PValueArray;
 begin
@@ -2985,14 +3017,7 @@ begin
     { a source text module's own source object, made once }
     E := ObjOf(JSModSources)^.Elements;
     if (E <> nil) and (E^.Len > M.Id) and IsObject(E^.Data[M.Id]) then Exit(E^.Data[M.Id]);
-    if not IsObject(JSModSourceProto) then
-    begin
-      C := AbstractModuleSourceIntrinsic;
-      PushRoot(C);
-      GetV(RootAt(TempTop - 1), AtomPrototype, P);
-      JSModSourceProto := MkPtr(NewPlainObject(P, 4));
-      PopRoots(1);
-    end;
+    if not IsObject(JSModSourceProto) then MakeModuleSourceIntrinsic;
     PushRoot(MkPtr(NewPlainObject(JSModSourceProto, 2)));
     DefineOwn(RootAt(TempTop - 1), JSModSourceKey, VTrue, pfHidden);
     while (ObjOf(JSModSources)^.Elements = nil) or (ObjOf(JSModSources)^.Elements^.Len <= M.Id) do
