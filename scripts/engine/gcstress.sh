@@ -16,6 +16,8 @@ WORK=$(mktemp -d "${TMPDIR:-/tmp}/gcstress.XXXXXX") || exit 1
 trap 'rm -rf "$WORK"' EXIT
 ENGINE=$WORK/goccia
 cp "${GOCCIA_ENGINE_BIN:-build/engine/goccia}" "$ENGINE" || exit 1
+TESTRUNNER=${GOCCIA_TESTRUNNER_BIN:-build/GocciaTestRunner}
+[ -x "$TESTRUNNER" ] || { echo "gcstress.sh: no GocciaTestRunner at $TESTRUNNER (./build.pas testrunner)" >&2; exit 1; }
 run() {
   f=$1; n=$(basename $f .js)
   # AWFY without --gc-verify: verifying after every collection walks the whole heap, and Havlak's takes hours
@@ -46,5 +48,5 @@ export -f run regress; export ENGINE KB ref
 ls scripts/engine/regress/*.js | xargs -P 8 -I{} bash -c 'regress {}' | sort >> build/engine/gcstress.txt
 # GocciaScript's own tests through GocciaTestRunner at a 16 KB nursery (scripts/engine/gcstress-tests.py): one OK
 # line, or a FAIL line for each file whose plain run did not pass
-python3 scripts/engine/gcstress-tests.py "${GOCCIA_TESTRUNNER_BIN:-build/GocciaTestRunner}" 12 tests >> build/engine/gcstress.txt
+python3 scripts/engine/gcstress-tests.py "$TESTRUNNER" 12 tests >> build/engine/gcstress.txt
 grep -c "^OK" build/engine/gcstress.txt | sed "s/^/ok: /"; grep "^BAD\|^FAIL\|^TIMEOUT" build/engine/gcstress.txt; true

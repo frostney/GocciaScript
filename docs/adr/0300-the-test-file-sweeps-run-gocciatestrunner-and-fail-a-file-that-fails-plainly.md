@@ -32,7 +32,8 @@ gave the same totals as the whole-suite run for every file.
 **A file whose plain run does not pass is `FAIL`, and the sweep fails.** A plain run passes when it reports no failed
 test, no suite error and no file error, and neither crashes nor times out. Two runs that fail alike say nothing about
 the collector or the bytecode files, so such a file is reported as not checked instead of agreeing. The other run is
-compared only with a passing plain run, as ADR 0241 compares it.
+compared only with a passing plain run, as ADR 0241 compares it. A stressed run past its time limit stays `TIMEOUT`,
+not a failure, since verifying the heap at every collection is slow; a round trip has no such reason and is `BAD`.
 
 The shared part lives in `scripts/engine/testfile_sweep.py`, and `scripts/engine/testfile-sweep-test.py` checks both
 scripts against a stand-in runner and, given a built runner, against GocciaTestRunner.
@@ -43,6 +44,7 @@ scripts against a stand-in runner and, given a built runner, against GocciaTestR
   `goccia --test` lacks is still checked, and a test that stops passing plainly fails the sweep by name.
 - The round trip runs in the Engine workflow's `suite` job, which builds GocciaTestRunner, instead of the `engine`
   job; the GC-stress workflow builds GocciaTestRunner beside the engine. A `FAIL` there fails the workflow as a
-  comparison it could not complete, not as a GC finding, so it files no GC-stress issue.
+  comparison it could not complete, not as a GC finding, so it files no GC-stress issue by itself. Findings of the
+  same run are still filed, with the files it could not check listed below them.
 - `goccia --test` stays the engine binary's test host and now reads `experimental-js-module-source` too; packages
   under `node_modules`, a config's virtual modules and globals, and snapshots remain GocciaTestRunner's alone.

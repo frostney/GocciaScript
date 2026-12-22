@@ -49,7 +49,8 @@ try:
     runner = os.path.join(work, os.path.basename(GIVEN_RUNNER))
     shutil.copy2(GIVEN_RUNNER, runner)
     status = testfile_sweep.sweep(runner, PATHS, JOBS, 'stressed (%s KB)' % KB,
-                                  {'GOCCIA_NURSERY_KB': KB, 'GOCCIA_GC_VERIFY': '1'}, TIMEOUT_S, compare)
+                                  {'GOCCIA_NURSERY_KB': KB, 'GOCCIA_GC_VERIFY': '1'}, TIMEOUT_S, compare,
+                                  slow_mode=True)
 finally:
     shutil.rmtree(work, ignore_errors=True)
 sys.exit(status)

@@ -5,7 +5,8 @@ Against a stand-in runner, whose report for each file and run the file itself na
 prints and returns: a file whose two runs fail alike is FAIL and the sweep fails, never "OK"; a plain run that crashes
 or times out is FAIL, and so is a path with no test file; a run that differs from a passing plain run, or crashes, is BAD; the cases each script accepts
 (a case skipped under stress, a reclamation test passing fewer after a round trip) stay OK; and a test mode set in the
-caller's environment does not reach the plain run.
+caller's environment does not reach the plain run. It also checks the exit status of scripts/engine/gc-stress-ci.py,
+which runs the first script in CI.
 
 Given a built GocciaTestRunner, it also runs both scripts with it over a failing file, which each must report FAIL,
 and over tests/language/modules/source-phase-experimental, whose files need their goccia.json's
@@ -13,11 +14,13 @@ experimental-js-module-source and so passed only by failing alike before the scr
 print "OK tests (<n> files)" for all of them.
 
 Usage: testfile-sweep-test.py [GocciaTestRunner binary]"""
-import contextlib, io, json, os, re, shutil, subprocess, sys, tempfile
+import contextlib, importlib.util, io, json, os, re, shutil, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 GCSTRESS = os.path.join(HERE, 'gcstress-tests.py')
 ROUNDTRIP = os.path.join(HERE, 'artifact-roundtrip-tests.py')
+sys.path.insert(0, HERE)
+import testfile_sweep
 
 # The stand-in runner: checks it was called as the sweep calls GocciaTestRunner, picks the run from the environment
 # (round trip, stressed or plain) and prints the report the file's first line names for that run, or crashes or
@@ -138,18 +141,49 @@ def stand_in_cases(work):
                                 {'GOCCIA_GC_VERIFY': '1', 'GOCCIA_NURSERY_KB': '16', 'GOCCIA_ARTIFACT_ROUNDTRIP': '1'})
         kinds, _ = reported(out)
         expect('%s caller environment' % tag, kinds.get('other-differs.js') == 'BAD', 'stdout %r' % out)
-    # a plain run past the time limit is FAIL (the sweep itself, with a limit of two seconds)
-    hang = os.path.join(files, 'plain-hang.js')
-    with open(hang, 'w') as f:
-        f.write('// sweep-test: %s\n' % json.dumps({'plain': {'hang': True}}))
-    sys.path.insert(0, HERE)
-    import testfile_sweep
-    out = io.StringIO()
-    with contextlib.redirect_stdout(out):
-        rc = testfile_sweep.sweep(runner, [hang], 1, 'other', {}, 2, lambda path, a, b: None)
-    kinds, ok = reported(out.getvalue())
-    expect('plain run past the time limit', rc == 1 and ok is None and kinds.get('plain-hang.js') == 'FAIL',
-           'exit %d, stdout %r' % (rc, out.getvalue()))
+    # past the time limit (two seconds here): a plain run is FAIL, the other run TIMEOUT where the mode is slow by nature
+    # (GC stress) and BAD where it is not (the round trip)
+    for name, spec, slow_mode, want in (('plain-hang.js', {'plain': {'hang': True}}, True, 'FAIL'),
+                                        ('slow-hang.js', {'plain': PASS3, 'roundtrip': {'hang': True}}, True, 'TIMEOUT'),
+                                        ('other-hang.js', {'plain': PASS3, 'roundtrip': {'hang': True}}, False, 'BAD')):
+        path = os.path.join(files, name)
+        with open(path, 'w') as f:
+            f.write('// sweep-test: %s\n' % json.dumps(spec))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = testfile_sweep.sweep(runner, [path], 1, 'other', {'GOCCIA_ARTIFACT_ROUNDTRIP': '1'}, 2,
+                                      lambda path, a, b: None, slow_mode)
+        kinds, ok = reported(out.getvalue())
+        expect('time limit, %s' % name, kinds == {name: want} and (rc, ok) == ((0, 1) if want == 'TIMEOUT' else (1, None)),
+               'exit %d, stdout %r' % (rc, out.getvalue()))
+
+
+def ci_exit_cases(work):
+    """gc-stress-ci.py's exit status, which gc-stress.yml files its issue on: findings win over what went unchecked"""
+    spec = importlib.util.spec_from_file_location('gc_stress_ci', os.path.join(HERE, 'gc-stress-ci.py'))
+    ci = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ci)
+    ci.run_regress = lambda goccia: []
+    ci.run_test262 = lambda *args: {}
+    out_dir = os.path.join(work, 'ci')
+    argv = sys.argv
+    sys.argv = ['gc-stress-ci.py', '--suite-dir=unused', '--out-dir=' + out_dir]
+    try:
+        for bad, unchecked, want in (([], [], 0), (['BAD a.js: x'], [], 1), ([], ['FAIL b.js: y'], 2),
+                                     (['BAD a.js: x'], ['FAIL b.js: y'], 1)):
+            ci.run_tests = lambda *args: (bad, [], unchecked)
+            rc = None
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    ci.main()
+            except SystemExit as e:
+                rc = e.code
+            report = open(os.path.join(out_dir, 'report.md')).read()
+            expect('gc-stress-ci.py with %r and %r' % (bad, unchecked),
+                   rc == want and all(l in report for l in bad) and ('b.js: y' in report) == bool(unchecked),
+                   'want exit %d, got %r, report %r' % (want, rc, report))
+    finally:
+        sys.argv = argv
 
 
 def real_runner_cases(runner, work):
@@ -158,8 +192,7 @@ def real_runner_cases(runner, work):
     with open(failing, 'w') as f:
         f.write('test("fails in every run", () => { expect(1).toBe(2); });\n')
     target = os.path.join('tests', 'language', 'modules', 'source-phase-experimental')
-    # every test file GocciaTestRunner -P tests runs there (helpers/ holds the modules the tests import)
-    count = sum(1 for d, s, fs in os.walk(target) if 'helpers' not in d.split(os.sep) for f in fs if f.endswith('.js'))
+    count = len(testfile_sweep.discover(target))
     for script in (GCSTRESS, ROUNDTRIP):
         tag = os.path.basename(script) + ' (GocciaTestRunner)'
         rc, out, err = run_script(script, runner, [failing])
@@ -175,6 +208,7 @@ def real_runner_cases(runner, work):
 work = tempfile.mkdtemp(prefix='testfile-sweep-test-')
 try:
     stand_in_cases(work)
+    ci_exit_cases(work)
     if len(sys.argv) > 1:
         real_runner_cases(os.path.abspath(sys.argv[1]), work)
 finally:

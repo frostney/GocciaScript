@@ -111,7 +111,7 @@ jobs:
         # file whose plain run does not pass fails the step, since two runs that fail alike would agree.
         run: python3 scripts/engine/artifact-roundtrip-tests.py build/GocciaTestRunner 4 tests
 
-      - name: The GC-stress and round-trip sweeps report a file whose plain run does not pass
+      - name: The GC-stress and round-trip sweeps report what they could not check
         run: python3 scripts/engine/testfile-sweep-test.py build/GocciaTestRunner
 
       - name: Upload results
@@ -268,8 +268,8 @@ jobs:
         run: python3 scripts/engine/run262-test.py build/engine/goccia
 
       - name: Goccia.build.gcStress follows --gc-stress and --gc-verify
-        # The tests that build large heaps read the flag to shrink under the GC-stress sweep (ADR 0241); were it false
-        # there, they would run past the sweep's timeout and go unchecked.
+        # The tests that build large heaps read the flag to shrink under heap verification (ADR 0241). The GC-stress sweep
+        # turns that on with GOCCIA_GC_VERIFY, which scripts/test-cli-apps.ts checks in GocciaTestRunner.
         run: |
           printf '%s\n' 'test("flag", () => { console.log("gcStress=" + Goccia.build.gcStress); });' > "$RUNNER_TEMP/gcstress-flag.js"
           for flags in "" --gc-stress --gc-verify; do

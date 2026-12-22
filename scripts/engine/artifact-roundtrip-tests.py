@@ -6,13 +6,13 @@ node_modules, helpers or fixtures skipped; a path may also name one file) runs t
 under its goccia.json as the suite's CI runs it (scripts/engine/testfile_sweep.py): as is, and with
 GOCCIA_ARTIFACT_ROUNDTRIP=1, which writes every compiled Script and module to a bytecode file (Goccia.Artifact),
 reads it back and verifies it before it runs. A file whose plain run passed and whose round trip differs from it, is
-rejected ("artifact round trip: ... rejected") or crashes is a gap in the format, the reader or the verifier: BAD. A
+rejected ("artifact round trip: ... rejected"), crashes or outlasts TIMEOUT_S is a gap in the format, the reader or the verifier: BAD. A
 file whose plain run did not pass is FAIL, since two runs that fail alike say nothing about bytecode files.
 
 A reclamation test (RECLAIM) may pass fewer of its tests after the round trip.
 
-Prints one line per such file, "FAIL <file>: <why>" or "BAD <file>: <what>", and "TIMEOUT <file>" for one whose
-round-trip run outlasted TIMEOUT_S, then "OK tests (<n> files)" when no file is FAIL or BAD. Exits 1 when one is.
+Prints one line per such file, "FAIL <file>: <why>" or "BAD <file>: <what>", then "OK tests (<n> files)" when no file
+is FAIL or BAD. Exits 1 when one is.
 
 Usage: artifact-roundtrip-tests.py <GocciaTestRunner binary> [jobs] [path ...]   (default path: tests)"""
 import re, sys

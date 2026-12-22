@@ -612,13 +612,9 @@ run, any `WRAPPER_INFRA` result in `NEW` or `BASE`, a newly failing pair, or a W
 on stderr when `GOCCIA_WT_DIR` is unset and digests are skipped); `run262.py` caps each host process's address space
 where `RLIMIT_AS` can be lowered and notes on stderr when a platform such as macOS refuses it and runs without that cap.
 `gcstress.sh` runs every bundle with a 256 KB nursery and `--gc-verify`, the scripts in `scripts/engine/regress` (a first line
-`// goccia-flags: ...` adds flags), and `scripts/engine/gcstress-tests.py`. That script runs every file under `tests/`
-through GocciaTestRunner twice, under its `goccia.json` as the suite's CI runs it: plain, and with a 16 KB nursery
-(`GOCCIA_NURSERY_KB`) and `GOCCIA_GC_VERIFY=1`. It reports a file whose plain run passed and whose stressed run
-differs or crashes as `BAD`, and a file whose plain run did not pass as `FAIL`, since two runs that fail alike agree
-([ADR 0300](../adr/0300-the-test-file-sweeps-run-gocciatestrunner-and-fail-a-file-that-fails-plainly.md)). A stressed run past 600 s is reported as
-`TIMEOUT`, not a failure: the deep-chain tests under `tests/built-ins/Goccia/gc` verify a large heap at
-every collection. `scripts/engine/artifact-roundtrip-tests.py` and `scripts/engine/artifact-tamper-tests.py` (see
+`// goccia-flags: ...` adds flags), and `scripts/engine/gcstress-tests.py`, which runs every file under `tests/` plainly and under stress;
+[GC Stress and Verification](../garbage-collector.md#gc-stress-and-verification) says what its `BAD`, `FAIL` and `TIMEOUT` lines mean.
+`scripts/engine/artifact-roundtrip-tests.py` and `scripts/engine/artifact-tamper-tests.py` (see
 [Bytecode files](#bytecode-files)) run with the gate. The digest bundles print `DIGEST n:hash` of each workload's result; `scripts/engine/digests.txt`
 holds the expected lines.
 

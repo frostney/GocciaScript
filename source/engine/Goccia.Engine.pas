@@ -191,8 +191,8 @@ begin
 end;
 
 { GOCCIA_GC_VERIFY: any value but the empty string verifies the heap around every collection (Goccia.Core GCVerify),
-  as goccia's --gc-verify does, read once for the whole process, so every host's engines take it: GocciaTestRunner's
-  in scripts/engine/gcstress-tests.py, and the test262 host's, which also reads it itself }
+  as goccia's --gc-verify does, read once for the whole process, so every host's engines take it, GocciaTestRunner's
+  in scripts/engine/gcstress-tests.py and the test262 host's among them }
 procedure ReadGCVerifyEnvironment;
 begin
   if GetEnvironmentVariable('GOCCIA_GC_VERIFY') <> '' then GCVerify := True;

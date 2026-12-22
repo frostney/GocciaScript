@@ -37,7 +37,7 @@ end;
 - Atoms (interned property keys), shapes and function templates live outside the collected heap and do not move.
 - Storing a young value into an old cell goes through the write barrier (`WriteBarrier`, `ValueArrayStore`, `SetSlot`), which remembers the old cell for the next minor collection.
 
-`scripts/engine/gcstress.sh` and `scripts/engine/gcstress-tests.py` run the bundles and `tests/` with a tiny nursery and `--gc-verify`, which finds a missed root as a crash or a wrong value ([Engine § Gate](engine/README.md#gate)).
+`scripts/engine/gcstress.sh` and `scripts/engine/gcstress-tests.py` run the bundles and `tests/` with a tiny nursery and heap verification, which finds a missed root as a crash or a wrong value ([Engine § Gate](engine/README.md#gate)).
 
 ### Native functions
 

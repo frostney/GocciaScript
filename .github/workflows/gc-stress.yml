@@ -79,8 +79,9 @@ jobs:
       - name: Run plainly and under stress, and compare
         id: stress
         # --jobs=4 matches the 4 vCPUs of ubuntu-latest for public
-        # repositories. gc-stress-ci.py exits 1 for stress-only failures and 2
-        # when a part could not run; the result is recorded so the report and
+        # repositories. gc-stress-ci.py exits 1 for stress-only failures, even
+        # beside a part that could not run, and 2 when there is only the
+        # latter; the result is recorded so the report and
         # upload steps still run, and the last step fails.
         run: |
           set +e

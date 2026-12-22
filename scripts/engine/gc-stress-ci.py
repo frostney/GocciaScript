@@ -15,8 +15,8 @@ is a plain failure and not a finding:
    finding.
 
 Usage: gc-stress-ci.py --suite-dir=<test262 checkout> [--out-dir=DIR] [--jobs=N] [--bin-dir=DIR]
-Writes <out-dir>/report.md and <out-dir>/summary.json. Exits 0 with no finding, 1 with findings, 2 when a part
-could not run."""
+Writes <out-dir>/report.md and <out-dir>/summary.json. Exits 1 with findings, also when a part could not run or a
+file could not be checked, since gc-stress.yml files its issue on 1; 2 with none when that happened; else 0."""
 import argparse, json, os, subprocess, sys
 
 TEST262_CATEGORIES = [
@@ -138,7 +138,7 @@ def main():
     json.dump({"findings": findings, "timeouts": notes, "errors": errors},
               open(os.path.join(args.out_dir, "summary.json"), "w"), indent=2)
     print("\n".join(lines))
-    sys.exit(2 if errors else 1 if findings else 0)
+    sys.exit(1 if findings else 2 if errors else 0)
 
 
 if __name__ == "__main__":

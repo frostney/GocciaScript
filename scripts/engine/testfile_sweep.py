@@ -11,10 +11,11 @@ A file is reported as
   FAIL <file>: ...     its plain run did not pass (a failed test, a suite error, a file error, a crash or a timeout),
                        so the comparison says nothing about it: two runs that fail the same way agree;
   BAD <file>: ...      its plain run passed and the other run differs from it, or crashes;
-  TIMEOUT <file>: ...  the other run outlasted the sweep's time limit (not a failure).
+  TIMEOUT <file>: ...  the other run outlasted the sweep's time limit, in a sweep whose mode is slow by nature
+                       (slow_mode: not a failure); in any other sweep that is BAD.
 "OK tests (<n> files)" follows when no file is FAIL or BAD, and the sweep exits 1 when one is. A path that names no
 test file (a mistyped one) is "FAIL <path>: no test files" too."""
-import json, os, re, subprocess
+import json, os, subprocess
 from concurrent.futures import ThreadPoolExecutor
 
 EXTS = ('.js', '.jsx', '.ts', '.tsx', '.mjs', '.mts')
@@ -81,7 +82,7 @@ def plain_failure(r):
     return '; '.join(why) or None
 
 
-def sweep(runner, paths, jobs, mode_name, mode_env, timeout_s, compare):
+def sweep(runner, paths, jobs, mode_name, mode_env, timeout_s, compare, slow_mode=False):
     """Runs every file under paths plainly and with mode_env; compare(path, plain, other) returns None when the runs
     agree or what differs. Prints the report and returns the exit status."""
     found = [(p, discover(p)) for p in paths]
@@ -95,7 +96,7 @@ def sweep(runner, paths, jobs, mode_name, mode_env, timeout_s, compare):
             return path, 'FAIL', 'the plain run did not pass, so the %s run was not compared: %s' % (mode_name, why)
         other = run(runner, path, mode_env, timeout_s)
         if other['status'] == 'timeout':
-            return path, 'TIMEOUT', '%s run past %d s' % (mode_name, timeout_s)
+            return path, 'TIMEOUT' if slow_mode else 'BAD', '%s run past %d s' % (mode_name, timeout_s)
         if other['status'] == 'crash':
             return path, 'BAD', '%s run crashed (rc %s): %s' % (mode_name, other['rc'], other['msg'])
         differs = compare(path, plain, other)
