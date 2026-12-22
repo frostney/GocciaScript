@@ -3075,6 +3075,8 @@ console.log("Module specifiers and config paths with embedded NUL characters are
     expectIncludes(sbRes.stdout, 'Error: "Module not found: \\"/data/key.txt\\u0000zzz\\""', "sandbox NUL import");
 
     // Config paths with NUL: sandbox.copy, sandbox.copy-rw, import-map, imports target, globals, modules, log, host-environment.
+    // sandbox.copy, sandbox.copy-rw and log are refused when the config is read (HostPathRefusal, ADR 0292).
+    const malformedPath = "(the path has an embedded NUL or an unpaired surrogate)";
     for (const key of ["copy", "copy-rw"] as const) {
       const cfgDir = join(tmp, `cfg-${key}`);
       mkdirSync(cfgDir);
@@ -3086,7 +3088,7 @@ console.log("Module specifiers and config paths with embedded NUL characters are
       );
       const res = run(RUNNER, ["run.mjs", "-P"], { cwd: cfgDir });
       expectExit(res, 1, `config sandbox.${key} with NUL`);
-      expectIncludes(res.combined, "copy path does not exist", `config sandbox.${key} with NUL`);
+      expectIncludes(res.combined, malformedPath, `config sandbox.${key} with NUL`);
       expectExcludes(res.stdout, "COPY-READ", `config sandbox.${key} with NUL`);
     }
 
@@ -3137,6 +3139,8 @@ console.log("Module specifiers and config paths with embedded NUL characters are
     writeFileSync(join(cfgLog, "run.mjs"), 'console.log("LOGGED");\n');
     const logRes = run(RUNNER, ["run.mjs", "-P"], { cwd: cfgLog });
     expectExit(logRes, 1, "config log with NUL");
+    expectIncludes(logRes.combined, malformedPath, "config log with NUL");
+    expectExcludes(logRes.stdout, "LOGGED", "config log with NUL");
     if (existsSync(join(cfgLog, "out.log"))) {
       throw new Error("config log with NUL must not create the truncated out.log file");
     }
