@@ -3,11 +3,13 @@ describe("btoa", () => {
     expect(typeof btoa).toBe("function");
   });
 
-  test("is a writable, configurable property of the global object, a function named btoa with length 1 and native source", () => {
+  test("is a writable, enumerable, configurable property of the global object, a function named btoa with length 1 and native source", () => {
     const descriptor = Object.getOwnPropertyDescriptor(globalThis, "btoa");
     expect(descriptor.value).toBe(btoa);
     expect(descriptor.writable).toBe(true);
+    expect(descriptor.enumerable).toBe(true);
     expect(descriptor.configurable).toBe(true);
+    expect(Object.keys(globalThis).includes("btoa")).toBe(true);
     expect(btoa.name).toBe("btoa");
     expect(btoa.length).toBe(1);
     expect(Function.prototype.toString.call(btoa)).toBe("function btoa() { [native code] }");

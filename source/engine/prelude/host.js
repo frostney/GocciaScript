@@ -92,8 +92,19 @@
         const o = options !== null && typeof options === 'object' ? options : { __proto__: null };
         const flag = (k, d) => (o[k] === undefined ? d : !!o[k]);
         const fileName = typeof o.fileName === 'string' ? o.fileName : '<source>';
+        const compat = o.compat;
+        let compatArg;
+        if (compat !== undefined) {
+          if (!ArrayIsArray(compat)) throw new TypeErrorCtor('parse compat option must be an array of mode names');
+          compatArg = [];
+          for (let i = 0; i < compat.length; i++) {
+            const mode = compat[i];
+            if (typeof mode !== 'string') throw new TypeErrorCtor('parse compat mode names must be strings');
+            append(compatArg, mode);
+          }
+        }
         const raw = JSONParse(n.astParse(source, flag('jsx', false), flag('module', true), flag('tokens', false),
-          flag('expressions', false), fileName));
+          flag('expressions', false), fileName, compatArg));
         const result = ObjectCreate(null);
         result.source = raw.source;
         result.comments = nullPrototypes(raw.comments);

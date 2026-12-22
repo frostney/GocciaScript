@@ -115,3 +115,105 @@ test('workflow jobs that run after a failed dependency skip a cancelled run', ()
       `pr.yml job ${job} must still run after a failed dependency in a run that was not cancelled`);
   }
 });
+
+// Steps that use actions/github-script, each with the `retries` input of its
+// `with:` block. A step starts at six spaces, its keys sit at eight and its
+// inputs at ten; the script is a block scalar on deeper lines, so a `retries:`
+// inside it does not count, and neither does one under another key of the
+// step, such as `env:`.
+function githubScriptSteps(workflowText) {
+  // A plain or quoted scalar without its quotes and trailing comment.
+  const scalar = text => {
+    const quoted = /^(['"])(.*?)\1 *(?:#.*)?$/.exec(text);
+    return quoted ? quoted[2] : text.replace(/ +#.*$/, '').trimEnd();
+  };
+  const steps = [];
+  let step = null;
+  const close = () => {
+    if (step && step.uses) steps.push({ name: step.name ?? step.uses, retries: step.retries });
+    step = null;
+  };
+  for (const line of workflowText.split('\n')) {
+    if (/^ {6}- /.test(line)) {
+      close();
+      step = { name: null, uses: null, retries: 0, key: null };
+    } else if (/^ {0,6}\S/.test(line)) {
+      close();
+      continue;
+    }
+    if (!step) continue;
+    const key = /^ {6}(?:- | {2})([\w-]+): *(.*)$/.exec(line);
+    if (key) {
+      step.key = key[1];
+      const value = scalar(key[2]);
+      if (key[1] === 'name') step.name = value;
+      if (key[1] === 'uses' && value.startsWith('actions/github-script@')) step.uses = value;
+    }
+    const retries = /^ {10}retries: *['"]?(\d+)['"]? *(?:#.*)?$/.exec(line);
+    if (retries && step.key === 'with') step.retries = Number(retries[1]);
+  }
+  close();
+  return steps;
+}
+
+test('the github-script step reader counts only the retries input of a step', () => {
+  const workflow = [
+    'jobs:',
+    '  comment:',
+    '    steps:',
+    '      - name: Sets the input',
+    '        uses: actions/github-script@0123456789abcdef # v9',
+    '        with:',
+    '          retries: 3',
+    '          script: |',
+    '            const retries = 0;',
+    '      - name: Sets it somewhere else',
+    '        uses: actions/github-script@0123456789abcdef # v9',
+    '        env:',
+    '          retries: 3',
+    '        with:',
+    '          script: |',
+    '            retries: 3',
+    '      - name: "Quoted name" # with a comment',
+    '        uses: "actions/github-script@0123456789abcdef" # v9',
+    '        with:',
+    "          retries: '2' # twice",
+    '          script: return 1',
+    '      - name: Another action',
+    '        uses: actions/checkout@0123456789abcdef',
+    '        with:',
+    '          retries: 3',
+    '      - uses: actions/github-script@0123456789abcdef # v9',
+    '  matrix:',
+    '    strategy:',
+    '      matrix:',
+    '        with:',
+    '          retries: 3',
+    '  reusable:',
+    '    uses: actions/github-script@0123456789abcdef',
+  ].join('\n');
+  assert.deepEqual(githubScriptSteps(workflow), [
+    { name: 'Sets the input', retries: 3 },
+    { name: 'Sets it somewhere else', retries: 0 },
+    { name: 'Quoted name', retries: 2 },
+    { name: 'actions/github-script@0123456789abcdef', retries: 0 },
+  ]);
+});
+
+test('github-script steps try a failed GitHub API request again', () => {
+  const workflows = resolve(__dirname, '../workflows');
+  for (const file of readdirSync(workflows).filter(name => /\.ya?ml$/.test(name))) {
+    const text = readFileSync(join(workflows, file), 'utf8');
+    const steps = githubScriptSteps(text);
+    // Every line that names the action must be a step this test read, so a
+    // step written in a shape the reader skips fails here instead of passing.
+    const mentions = text.split('\n')
+      .flatMap((line, index) => (line.includes('actions/github-script@') ? [index + 1] : []));
+    assert.equal(steps.length, mentions.length,
+      `${file} names actions/github-script@ on line(s) ${mentions.join(', ')}, but this test read ${steps.length} step(s) that use it: write each use as a block-style step with \`uses:\` and its value on one line, and name the action nowhere else in a workflow`);
+    for (const step of steps) {
+      assert.ok(step.retries >= 1,
+        `${file} step "${step.name}" uses actions/github-script without a literal \`retries\` of 1 or more under \`with:\`; with none, one 5xx answer from GitHub's API fails its job`);
+    }
+  }
+});

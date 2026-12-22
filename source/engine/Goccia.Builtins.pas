@@ -3977,7 +3977,8 @@ begin
   N(GlobalObj, '__gocciaInjectFault', G_InjectFault, 1);
   {$ENDIF}
   PerfObj := NewProtoObject(ObjectProto);
-  DefineHidden(GlobalObj, 'performance', PerfObj);
+  { High Resolution Time / Web IDL §3.8 & §3.7.6: WindowOrWorkerGlobalScope attribute is enumerable }
+  DefineOwn(GlobalObj, AtomOf('performance'), PerfObj, pfDefault);
   N(PerfObj, 'now', Perf_Now, 0);
   DateObj := NewProtoObject(ObjectProto);
   DefineHidden(GlobalObj, 'Date', DateObj);

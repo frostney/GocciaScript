@@ -33,4 +33,6 @@ test("goccia:ast parse", () => {
   expect(r.source).toBe("const a = [1]; // c");
   expect(r.comments.length).toBe(1);
   expect(r.tokens.length > 0).toBe(true);
+  const c = expectClean(wire.watch(() => parse("function f() { var x = 1; }", { compat: ["function", "var"] })));
+  expect(c.root.children[0].kind).toBe("FunctionDeclaration");
 });

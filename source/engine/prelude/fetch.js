@@ -1062,7 +1062,8 @@
   lazy.property(blobGroup, G, 'File', 5);
   lazy.property(fetchGroup, G, 'Headers', 5);
   lazy.property(fetchGroup, G, 'Response', 5);
-  lazy.property(fetchGroup, G, 'fetch', 5);
+  // 7 = pfWritable | pfEnumerable | pfConfigurable: Web IDL §3.7.7 operation of WindowOrWorkerGlobalScope
+  lazy.property(fetchGroup, G, 'fetch', 7);
   // structuredClone's serialization of a Blob or File: a value without the stamp is none (the group need not be
   // built for it), and one with it goes through the group, which its constructor built
   shared.cloneBlob = (v) => (hasBlobBrand(v) ? force(blobGroup).cloneBlob(v) : undefined);

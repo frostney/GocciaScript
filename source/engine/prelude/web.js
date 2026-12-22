@@ -3,7 +3,7 @@
 // (WHATWG Encoding). Called once per realm with the global object, the host's natives (n) and the preludes' shared
 // internals; installs atob, btoa and structuredClone, declares DOMException, TextEncoder and TextDecoder, which deferred
 // builds define on their first use (ADR 0269), and gives the other host preludes atob, interfaceObject, webIDL,
-// makeDOMException, isDOMException and encodingGroup on shared.
+// webGlobal, makeDOMException, isDOMException and encodingGroup on shared.
 (function (G, n, shared) {
   'use strict';
   const defineProperty = Object.defineProperty;
@@ -17,6 +17,9 @@
   const makeError = n.newError;
   const nameProxy = n.nameProxy;
   const hidden = (o, k, v) => defineProperty(o, k, { __proto__: null, value: v, writable: true, enumerable: false, configurable: true });
+  // Web IDL §3.8 / §3.7.7: operations of the global scope are writable, enumerable and configurable,
+  // unlike interface objects, namespaces and ECMAScript built-ins. Shared with events.js and timers.js.
+  const webGlobal = (o, k, v) => defineProperty(o, k, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true });
   // Web IDL: an interface's attributes and operations, static ones included, are enumerable, where class syntax makes
   // a method or an accessor not enumerable: each named member of C.prototype, and each named static member of C, made
   // enumerable, its other attributes kept (a descriptor with only [[Enumerable]]). An index loop and descriptors without
@@ -693,12 +696,13 @@
   lazy.property(encodingGroup, G, 'TextEncoder', 5);
   lazy.property(encodingGroup, G, 'TextDecoder', 5);
   lazy.property(domGroup, G, 'DOMException', 5);
-  hidden(G, 'atob', atob);
+  webGlobal(G, 'atob', atob);
   shared.atob = atob;
-  hidden(G, 'btoa', btoa);
-  hidden(G, 'structuredClone', structuredClone);
+  webGlobal(G, 'btoa', btoa);
+  webGlobal(G, 'structuredClone', structuredClone);
   shared.interfaceObject = interfaceObject;
   shared.webIDL = webIDL;
+  shared.webGlobal = webGlobal;
   shared.makeDOMException = makeDOMException;
   shared.isDOMException = isDOMException;
   shared.encodingGroup = encodingGroup;
