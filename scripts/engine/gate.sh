@@ -25,7 +25,16 @@ if [ "$run262_rc" -ne 0 ]; then
   exit "$run262_rc"
 fi
 grep '^note:' "$OUT/$N.err" >&2 || true
-infra=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["summary"]["wrapperInfraFailures"])' "$OUT/$N.json") || exit 1
+read -r total_run infra <<EOF
+$(python3 -c 'import json, sys; s = json.load(open(sys.argv[1]))["summary"]; print(s["totalRun"], s["wrapperInfraFailures"])' "$OUT/$N.json")
+EOF
+if [ -z "${total_run:-}" ] || [ -z "${infra:-}" ]; then
+  exit 1
+fi
+if [ "$total_run" -eq 0 ]; then
+  echo "gate: $N ran 0 tests; check GOCCIA_TEST262" >&2
+  gate_rc=1
+fi
 if [ "$infra" -ne 0 ]; then
   echo "gate: $N had $infra wrapper-infra failure(s); runner output cannot be trusted" >&2
   gate_rc=1
@@ -35,7 +44,16 @@ if [ -n "$B" ]; then
     echo "gate: baseline report not found: $OUT/$B.json" >&2
     exit 1
   fi
-  base_infra=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["summary"]["wrapperInfraFailures"])' "$OUT/$B.json") || exit 1
+  read -r base_total base_infra <<EOF
+$(python3 -c 'import json, sys; s = json.load(open(sys.argv[1]))["summary"]; print(s["totalRun"], s["wrapperInfraFailures"])' "$OUT/$B.json")
+EOF
+  if [ -z "${base_total:-}" ] || [ -z "${base_infra:-}" ]; then
+    exit 1
+  fi
+  if [ "$base_total" -eq 0 ]; then
+    echo "gate: baseline $B ran 0 tests; comparison cannot be trusted" >&2
+    gate_rc=1
+  fi
   if [ "$base_infra" -ne 0 ]; then
     echo "gate: baseline $B had $base_infra wrapper-infra failure(s); comparison cannot be trusted" >&2
     gate_rc=1

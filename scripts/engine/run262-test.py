@@ -163,6 +163,33 @@ with tempfile.TemporaryDirectory(prefix='goccia-run262-test-') as tmp:
         f'rc={p.returncode} summary={data1b["summary"]} stderr={p.stderr!r}',
     )
 
+    # 1c. Missing test directory exits non-zero instead of silently reporting 0 runs
+    out1c = os.path.join(tmp, 'out-missing-suite.json')
+    p = run_cmd([sys.executable, RUN262, os.path.join(tmp, 'no-such-suite'), ENGINE, out1c, '2'])
+    check(
+        'missing-test-dir-nonzero',
+        p.returncode != 0 and 'test directory not found' in p.stderr,
+        f'rc={p.returncode} stderr={p.stderr!r}',
+    )
+
+    # 1d. A test file containing a non-UTF-8 byte in a comment still grades cleanly instead of UnicodeDecodeError
+    suite1d = os.path.join(tmp, 'suite-nonutf8')
+    make_suite(suite1d, {})
+    nonutf8_path = os.path.join(suite1d, 'test', 'a', 'nonutf8.js')
+    os.makedirs(os.path.dirname(nonutf8_path), exist_ok=True)
+    with open(nonutf8_path, 'wb') as f:
+        f.write(b'/*---\ndescription: non-utf8 byte \xff\n---*/\nassert.sameValue(1 + 1, 2);\n')
+    out1d = os.path.join(tmp, 'out-nonutf8.json')
+    p = run_cmd([sys.executable, RUN262, suite1d, ENGINE, out1d, '2'])
+    data1d, m1d = status_map(out1d)
+    check(
+        'nonutf8-test-passes',
+        p.returncode == 0
+        and m1d.get(('a/nonutf8.js', 'non-strict'), {}).get('status') == 'PASS'
+        and m1d.get(('a/nonutf8.js', 'strict'), {}).get('status') == 'PASS',
+        f'rc={p.returncode} results={m1d} stderr={p.stderr!r}',
+    )
+
     # 2. Unexpected \x1e outcome mark: all runs wrong mark
     suite2 = os.path.join(tmp, 'suite-two')
     make_suite(
@@ -251,6 +278,30 @@ with tempfile.TemporaryDirectory(prefix='goccia-run262-test-') as tmp:
         'partial-infra-counts',
         data5['summary']['passed'] == 2 and data5['summary']['wrapperInfraFailures'] == 2,
         f'summary={data5["summary"]}',
+    )
+
+    # 5b. Partial non-zero exit after test stdout containing \x1e is reported as non-zero exit, not mark drift
+    rs_then_crash_host = os.path.join(tmp, 'host-rs-then-crash.py')
+    write_file(
+        rs_then_crash_host,
+        '#!/usr/bin/env python3\n'
+        'import sys\n'
+        'if sys.argv[-1].endswith("fail.js"):\n'
+        '    sys.stdout.write("\\x1eUserOutput\\n")\n'
+        '    sys.exit(70)\n'
+        'sys.stdout.write("\\x1eGocciaT262 {\\"kind\\":\\"ok\\",\\"name\\":\\"\\",\\"message\\":\\"\\",\\"file\\":\\"\\"}\\n")\n',
+        executable=True,
+    )
+    out5b = os.path.join(tmp, 'out-rs-then-crash.json')
+    p = run_cmd([sys.executable, RUN262, suite2, rs_then_crash_host, out5b, '2'])
+    data5b, m5b = status_map(out5b)
+    check(
+        'nonzero-after-rs-not-mark-drift',
+        p.returncode == 0
+        and data5b['summary']['passed'] == 2
+        and data5b['summary']['wrapperInfraFailures'] == 2
+        and 'host exited with status 70' in m5b[('a/fail.js', 'non-strict')]['message'],
+        f'rc={p.returncode} summary={data5b["summary"]} entry={m5b.get(("a/fail.js", "non-strict"))} stderr={p.stderr!r}',
     )
 
     # 6. Simulated macOS RLIMIT_AS refusal: sitecustomize raises ValueError('current limit exceeds maximum limit')
@@ -441,6 +492,18 @@ with tempfile.TemporaryDirectory(prefix='goccia-run262-test-') as tmp:
     check(
         'gate-broken-base-fails',
         p.returncode != 0 and 'baseline partial had 2 wrapper-infra' in p.stderr,
+        f'rc={p.returncode} out={p.stdout!r} err={p.stderr!r}',
+    )
+
+    # An empty suite directory (test/ exists with 0 tests) must fail gate.sh instead of silently reporting newly failing 0
+    empty_suite = os.path.join(tmp, 'suite-empty')
+    make_suite(empty_suite, {})
+    os.makedirs(os.path.join(empty_suite, 'test'), exist_ok=True)
+    env_empty_suite = dict(gate_env, GOCCIA_TEST262=empty_suite)
+    p = run_cmd(['sh', GATE, 'empty', 'base'], env=env_empty_suite)
+    check(
+        'gate-empty-suite-fails',
+        p.returncode != 0 and 'ran 0 tests' in p.stderr,
         f'rc={p.returncode} out={p.stdout!r} err={p.stderr!r}',
     )
 

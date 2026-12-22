@@ -168,7 +168,7 @@ def run_one(job):
         )
 
     try:
-        with open(path, encoding='utf-8') as f:
+        with open(path, encoding='utf-8', errors='replace') as f:
             src = f.read()
         includes, flags, neg = frontmatter(src)
         cmd = [_ENGINE, '--test262']
@@ -206,6 +206,8 @@ def run_one(job):
         err = p.stderr.decode('utf-8', 'replace')
         if p.returncode < 0:
             return res('WRAPPER_INFRA', 'host died with signal %d: %s' % (-p.returncode, (out + err)[-200:]))
+        if p.returncode != 0:
+            return res('WRAPPER_INFRA', 'host exited with status %d: %s' % (p.returncode, (out + err)[-200:]))
         line_start, line = find_outcome_line(out)
         if line_start is None:
             return res('WRAPPER_INFRA', 'no outcome line, rc %d: %s' % (p.returncode, (out + err)[-200:]))
@@ -217,8 +219,6 @@ def run_one(job):
                 'unexpected outcome mark, expected %r, got %r (rc %d): %s' % (MARK, got_mark, p.returncode, line[:200]),
                 unexpected_mark=got_mark,
             )
-        if p.returncode != 0:
-            return res('WRAPPER_INFRA', 'host exited with status %d: %s' % (p.returncode, (out + err)[-200:]))
         payload = line[len(MARK):]
         try:
             o = json.loads(payload)
@@ -303,6 +303,9 @@ def main(argv=None):
     prefixes = args[4:]
     test_dir = os.path.join(t262, 'test')
     harness_dir = os.path.join(t262, 'harness')
+    if not os.path.isdir(test_dir):
+        print(f'error: test262 test directory not found: {test_dir}', file=sys.stderr)
+        return 2
 
     cap_bytes, cap_note = probe_rlimit_as(MEM_BYTES)
     if cap_bytes is None:
