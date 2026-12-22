@@ -60,6 +60,8 @@ type
     procedure TestHostPathSurvivesEncodingOfNonASCIIPaths;
     procedure TestHostPathSurvivesCodePage;
     procedure TestHostPathRefusal;
+    procedure TestHostPathCodePageRefusal;
+    procedure TestBeneathHelpersRefuseLoneSurrogates;
     procedure TestHostPathFromUTF8Bytes;
     procedure TestHostRealPathFromBytes;
     procedure TestHostRealPathKindOfError;
@@ -181,6 +183,11 @@ begin
     TestHostPathSurvivesCodePage);
   Test('HostPathRefusal names why a path is refused and is empty for a ' +
     'path that is accepted', TestHostPathRefusal);
+  Test('HostPathCodePageRefusal accepts characters the code page spells and ' +
+    'refuses lone surrogates and unspellable characters',
+    TestHostPathCodePageRefusal);
+  Test('Beneath host-file helpers refuse relative paths with lone surrogates',
+    TestBeneathHelpersRefuseLoneSurrogates);
   Test('HostPathFromUTF8Bytes reads well-formed UTF-8 and gives an empty ' +
     'path for anything else', TestHostPathFromUTF8Bytes);
   Test('HostRealPathFromBytes reads well-formed UTF-8 as a resolved path ' +
@@ -1250,6 +1257,78 @@ begin
   {$ELSE}
   Expect<string>(HostPathRefusal(PLAIN, Accented)).ToBe('');
   {$IFEND}
+end;
+
+procedure TFileUtilsTests.TestHostPathCodePageRefusal;
+const
+  PLAIN = './out.log';
+  RESOLVED = '/tmp/out.log';
+  HIGH_SURROGATE = Char($D800);
+  LATIN_SMALL_E_ACUTE = Char($00E9);
+  EURO_SIGN = Char($20AC);
+  NOT_IN_CODE_PAGE = 'the path has a character that this locale''s ' +
+    'encoding cannot spell';
+{$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+  CP_LATIN1 = 28591;
+  CP_LATIN9 = 28605;
+{$IFEND}
+var
+  Accented, Euro: string;
+{$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+  Saved: TSystemCodePage;
+{$IFEND}
+begin
+  Expect<string>(HostPathCodePageRefusal(PLAIN, RESOLVED)).ToBe('');
+  Expect<string>(HostPathCodePageRefusal(PLAIN + #0 + 'x', RESOLVED)).ToBe(
+    HOST_PATH_MALFORMED_REASON);
+  Expect<string>(HostPathCodePageRefusal('./pwn-' + HIGH_SURROGATE + '.log',
+    RESOLVED)).ToBe(HOST_PATH_MALFORMED_REASON);
+  Expect<string>(HostPathCodePageRefusal(PLAIN, '/tmp/pwn-' + HIGH_SURROGATE +
+    '.log')).ToBe(HOST_PATH_MALFORMED_REASON);
+  Accented := '/tmp/caf' + LATIN_SMALL_E_ACUTE + '.log';
+  Euro := '/tmp/' + EURO_SIGN + '.log';
+  {$IF DEFINED(UNIX) AND NOT DEFINED(LAKON)}
+  Saved := DefaultFileSystemCodePage;
+  try
+    DefaultFileSystemCodePage := CP_UTF8;
+    Expect<string>(HostPathCodePageRefusal(PLAIN, Accented)).ToBe('');
+    Expect<string>(HostPathCodePageRefusal(PLAIN, Euro)).ToBe('');
+    DefaultFileSystemCodePage := CP_ASCII;
+    Expect<string>(HostPathCodePageRefusal(PLAIN, Accented)).ToBe(
+      NOT_IN_CODE_PAGE);
+    DefaultFileSystemCodePage := CP_LATIN1;
+    Expect<string>(HostPathCodePageRefusal(PLAIN, Accented)).ToBe('');
+    Expect<string>(HostPathCodePageRefusal(PLAIN, Euro)).ToBe(NOT_IN_CODE_PAGE);
+    DefaultFileSystemCodePage := CP_LATIN9;
+    Expect<string>(HostPathCodePageRefusal(PLAIN, Euro)).ToBe('');
+  finally
+    DefaultFileSystemCodePage := Saved;
+  end;
+  {$ELSE}
+  Expect<string>(HostPathCodePageRefusal(PLAIN, Accented)).ToBe('');
+  Expect<string>(HostPathCodePageRefusal(PLAIN, Euro)).ToBe('');
+  {$IFEND}
+end;
+
+procedure TFileUtilsTests.TestBeneathHelpersRefuseLoneSurrogates;
+const
+  HIGH_SURROGATE = Char($D800);
+var
+  Identity, ResolvedIdentity: THostDirectoryIdentity;
+  Error, BadPath: string;
+  Bytes: TBytes;
+begin
+  Expect<Boolean>(TryHostDirectoryIdentity(FTempDir, Identity)).ToBe(True);
+  BadPath := '.' + HIGH_SURROGATE + './outside/pwn.json';
+  Bytes := TEncoding.UTF8.GetBytes('data');
+  Expect<Boolean>(ReplaceHostFileBeneath(FTempDir, Identity, BadPath, '.tmp',
+    Bytes, Error)).ToBe(False);
+  Expect<string>(Error).ToBe(HOST_PATH_MALFORMED_REASON);
+  Expect<Boolean>(TryHostDirectoryIdentityBeneath(FTempDir, Identity, BadPath,
+    ResolvedIdentity, Error)).ToBe(False);
+  Expect<string>(Error).ToBe(HOST_PATH_MALFORMED_REASON);
+  Expect<Boolean>(RemoveHostTreeBeneath(FTempDir, BadPath, Error)).ToBe(False);
+  Expect<string>(Error).ToBe(HOST_PATH_MALFORMED_REASON);
 end;
 
 procedure TFileUtilsTests.TestHostPathFromUTF8Bytes;

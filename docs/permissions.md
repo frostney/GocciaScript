@@ -477,8 +477,11 @@ allow-ffi = ["../fixtures/ffi"]
   `audit-log`, `coverage-output`, `profile-output`, `source-map`, `output`,
   and the `sandbox` section's `copy-rw` inputs and `diff-file` resolve against
   the declaring file and fail with status 1 if they lead outside it, through a
-  symbolic link or otherwise (see
-  [Build System](build-system.md#configuration-file-gocciajson)). The check
+  symbolic link or otherwise, if they contain an embedded NUL or unpaired
+  surrogate, or (for confined outputs and `sandbox.diff-file`) if the resolved
+  path contains a character the locale's single-byte code page cannot spell
+  ([ADR 0292](adr/0292-confined-config-outputs-and-sandbox-paths-refuse-malformed-and.md);
+  see [Build System](build-system.md#configuration-file-gocciajson)). The check
   holds until the write: the file is opened from the config's directory, held
   to the identity it had when the config was read, one directory at a time
   without following links, so a directory swapped for a link while the script
@@ -931,9 +934,13 @@ sandbox mode warn that they ignore the section instead of asking for trust.
 
 **Confinement.** The host paths a config can write — its `copy-rw` inputs and
 its `diff-file` — must lie inside the declaring config's own directory tree,
-judged canonically, so a symbolic link cannot lead out of it; otherwise the run
-fails with status 1, naming the key and the config. The same values on the
-command line may name any path.
+judged canonically, so a symbolic link cannot lead out of it; paths with an
+embedded NUL or unpaired surrogate (`copy`, `copy-rw`, `diff-file`) and
+`diff-file` paths with characters the locale's single-byte code page cannot
+spell are also refused
+([ADR 0292](adr/0292-confined-config-outputs-and-sandbox-paths-refuse-malformed-and.md));
+otherwise the run fails with status 1, naming the key and the config. The same
+values on the command line may name any path.
 
 **Combining with the command line.** Command-line `--copy` and `--copy-rw`
 inputs add to the section's. When a command-line input has the same sandbox

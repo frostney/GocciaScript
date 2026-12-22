@@ -36,6 +36,7 @@ type
     procedure TestReplacedRootIsRefused;
     procedure TestHardLinkedLeafIsRefused;
     procedure TestEmbeddedNulOutputIsRefused;
+    procedure TestMalformedPathRegistrationIsRefused;
   public
     procedure SetupTests; override;
     procedure BeforeEach; override;
@@ -58,6 +59,8 @@ begin
     TestMissingDirectoryIsNamed);
   Test('An output path with an embedded NUL is refused without creating the prefix',
     TestEmbeddedNulOutputIsRefused);
+  Test('Registering a confined path with a lone surrogate is refused',
+    TestMalformedPathRegistrationIsRefused);
   { Symbolic and hard links need an API this build only has on UNIX. }
   {$IFDEF UNIX}
   Test('A nested directory swapped for a link is refused',
@@ -362,14 +365,19 @@ end;
 
 procedure THostOutputFilesTests.TestEmbeddedNulOutputIsRefused;
 var
-  ConfinedPath, UnconfinedPath: string;
+  Directory, ConfinedPath, UnconfinedPath: string;
   Raised: Boolean;
 begin
-  ConfinedPath := FProject + PathDelim + 'out' + PathDelim + 'report.json';
-  Register(ConfinedPath + #0 + 'zzz');
+  { A file named beneath a confined directory output is refused, not opened
+    under the name before the NUL. }
+  Directory := FProject + PathDelim + 'out';
+  RegisterConfinedHostOutput(Directory, CanonicalHostPath(Directory),
+    CanonicalHostPath(FProject));
+  ConfinedPath := Directory + PathDelim + 'report.json';
   Expect<Boolean>(Refused(ConfinedPath + #0 + 'zzz')).ToBe(True);
   Expect<Boolean>(HostFileExists(ConfinedPath)).ToBe(False);
 
+  { An output nobody registered is refused before the file is created. }
   UnconfinedPath := FTempDir + PathDelim + 'unconfined.log';
   Raised := False;
   try
@@ -380,6 +388,26 @@ begin
   end;
   Expect<Boolean>(Raised).ToBe(True);
   Expect<Boolean>(HostFileExists(UnconfinedPath)).ToBe(False);
+end;
+
+procedure THostOutputFilesTests.TestMalformedPathRegistrationIsRefused;
+const
+  HIGH_SURROGATE = Char($D800);
+var
+  Path, Message: string;
+begin
+  Path := FProject + PathDelim + 'pwn-' + HIGH_SURROGATE + '.log';
+  Message := '';
+  try
+    RegisterConfinedHostOutput(Path, CanonicalHostPath(FProject) + PathDelim +
+      'pwn-' + HIGH_SURROGATE + '.log', CanonicalHostPath(FProject));
+  except
+    on E: EHostOutputRefused do
+      Message := E.Message;
+  end;
+  Expect<Boolean>(Pos('embedded NUL or an unpaired surrogate', Message) > 0)
+    .ToBe(True);
+  Expect<Boolean>(IsConfinedHostOutput(Path)).ToBe(False);
 end;
 
 begin

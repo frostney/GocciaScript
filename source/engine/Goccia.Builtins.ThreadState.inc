@@ -8,8 +8,6 @@ ThreadStateAdd(AtomCause, SizeOf(AtomCause), 'Goccia.Builtins.AtomCause');
 ThreadStateAdd(AtomErrors, SizeOf(AtomErrors), 'Goccia.Builtins.AtomErrors');
 ThreadStateAdd(AggregateErrorProto, SizeOf(AggregateErrorProto), 'Goccia.Builtins.AggregateErrorProto');
 ThreadStateAdd(ErrorCtorV, SizeOf(ErrorCtorV), 'Goccia.Builtins.ErrorCtorV');
-ThreadStateAdd(MapIterProto, SizeOf(MapIterProto), 'Goccia.Builtins.MapIterProto');
-ThreadStateAdd(SetIterProto, SizeOf(SetIterProto), 'Goccia.Builtins.SetIterProto');
 ThreadStateAdd(MathObj, SizeOf(MathObj), 'Goccia.Builtins.MathObj');
 ThreadStateAdd(JSONObj, SizeOf(JSONObj), 'Goccia.Builtins.JSONObj');
 ThreadStateAdd(ConsoleObj, SizeOf(ConsoleObj), 'Goccia.Builtins.ConsoleObj');

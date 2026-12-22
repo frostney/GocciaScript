@@ -122,6 +122,33 @@ describe("a type alias whose = starts the next line under ASI", () => {
     expect(ran).toBe(1)
   })
 
+  test("an = on the next line follows a list with a > in a computed key", () => {
+    let ran = 0
+    type Keyed<T extends { [1 > 2]: string }>
+      = T
+    ran = 1
+
+    expect(ran).toBe(1)
+  })
+
+  test("an = on the next line follows a list with a < in a parameter's default", () => {
+    let ran = 0
+    type Guard<F extends (x = 1 < 2) => void>
+      = F
+    ran = 1
+
+    expect(ran).toBe(1)
+  })
+
+  test("an = on the next line follows a list with a type argument list in a parenthesis", () => {
+    let ran = 0
+    type Fn<F extends (rows: Array<number>) => void>
+      = F
+    ran = 1
+
+    expect(ran).toBe(1)
+  })
+
   test("type parameters may hold a function type", () => {
     let ran = 0
     type Listener<T extends () => void>

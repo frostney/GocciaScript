@@ -451,6 +451,17 @@ begin
     if AConfig.Inputs[I].HostPathProblem <> '' then
       raise EGocciaConfigPermissionError.Create(
         AConfig.Inputs[I].HostPathProblem);
+    if not HostPathIsWellFormed(AConfig.Inputs[I].RawHostPath) or
+       not HostPathIsWellFormed(AConfig.Inputs[I].HostPath) then
+    begin
+      if AConfig.Inputs[I].ReadWrite then
+        RaiseConfigPathRefused(AConfig.Inputs[I].HostPath,
+          AConfig.Inputs[I].SourcePath, Key, HOST_PATH_MALFORMED_REASON)
+      else
+        raise TParseError.CreateFmt('%s: "%s" entry "%s": %s (%s)',
+          [AConfig.Inputs[I].SourcePath, Key, AConfig.Inputs[I].Spec,
+           AConfig.Inputs[I].HostPath, HOST_PATH_MALFORMED_REASON]);
+    end;
     Input.Spec := AConfig.Inputs[I].Spec;
     Input.Origin := AConfig.Inputs[I].SourcePath;
     Input.HostPath := ExcludeTrailingHostPathDelimiter(
@@ -575,6 +586,7 @@ procedure ResolveDiff(const AOptions: TGocciaSandboxOptions;
 var
   Explicit: string;
   ExplicitSource: string;
+  PathRefusal: string;
 begin
   ARequest.DiffRequested := False;
   ARequest.DiffFormat := sdfJson;
@@ -591,6 +603,11 @@ begin
   begin
     if AConfig.DiffFileProblem <> '' then
       raise EGocciaConfigPermissionError.Create(AConfig.DiffFileProblem);
+    PathRefusal := HostPathCodePageRefusal(AConfig.RawDiffFile,
+      AConfig.DiffFile);
+    if PathRefusal <> '' then
+      RaiseConfigPathRefused(AConfig.DiffFile, AConfig.DiffFileSourcePath,
+        SANDBOX_CONFIG_KEY + '.diff-file', PathRefusal);
     ARequest.DiffFilePin := PinInsideConfigDirectory(AConfig.DiffFile,
       AConfig.DiffFile, AConfig.DiffFileSourcePath,
       SANDBOX_CONFIG_KEY + '.diff-file', '--diff-file');

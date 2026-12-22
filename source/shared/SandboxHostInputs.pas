@@ -86,17 +86,16 @@ type
     swaSkipNameUnpairedSurrogate,
     { The sandbox path below the input holds a character the process's file
       system code page lacks (an ASCII, ISO-8859-1 or ISO-8859-15 locale,
-      HostPathSurvivesCodePage). The write splits the path into its names
-      through that code page (SplitRelativeHostPath in FileUtils), so it
-      would land under another name, with '?' for each missing character.
-      Skipped, and the run fails. }
+      HostPathSurvivesCodePage). RTL path helpers, fallbacks, and console
+      output convert through DefaultFileSystemCodePage, turning unspellable
+      characters into '?', so write-back skips the file per ADR 0265 and the
+      run fails. }
     swaSkipNameNotInCodePage,
     { The input's own path below the directory write-back writes under (a
       file input's name, a config input's route) holds such a character.
       Copy-in reads a host name as its UTF-8 bytes in every locale, so it
-      copied the file; the write splits this part as it does the names
-      below the input, and would land under another name. Skipped, and the
-      run fails. }
+      copied the file; write-back skips it under the same ADR 0265 code-page
+      rule, and the run fails. }
     swaSkipHostPathNotInCodePage
   );
 
