@@ -7,7 +7,8 @@
  * JXL `jxlp` box of size 0, and quadratic `.slice()` loops in JPEG and TIFF)
  * that stall or OOM the website build after the HTTP request finishes (#2905).
  * Every parser here makes at most one forward pass over a bounded buffer with
- * strictly increasing offsets and no backtracking regular expressions.
+ * strictly increasing offsets, and its regular expressions take time linear
+ * in their input.
  */
 
 export type ImageDimensions = {
@@ -128,8 +129,8 @@ function readWebp(data: Uint8Array): ImageDimensions | undefined {
     const payload = offset + 8;
     if (asciiAt(data, offset, "VP8X")) {
       if (chunkSize < 10 || payload + 10 > data.length) return undefined;
-      const flags = data[payload];
-      if ((flags & 0xc0) !== 0 || (flags & 0x01) !== 0) return undefined;
+      // The flags' reserved bits are not checked: RFC 9649 says readers
+      // must ignore them.
       return positiveDimensions(
         1 + readUInt24LE(data, payload + 4),
         1 + readUInt24LE(data, payload + 7),

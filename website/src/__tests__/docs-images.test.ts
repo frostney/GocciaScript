@@ -172,7 +172,11 @@ function makeWebpLossless(width: number, height: number): Uint8Array {
   return buf;
 }
 
-function makeWebpExtended(width: number, height: number): Uint8Array {
+function makeWebpExtended(
+  width: number,
+  height: number,
+  flags = 0x00,
+): Uint8Array {
   // Include a leading unknown chunk to verify chunk walking advances past it.
   const buf = new Uint8Array(40);
   const view = new DataView(buf.buffer);
@@ -183,7 +187,7 @@ function makeWebpExtended(width: number, height: number): Uint8Array {
   view.setUint32(16, 1, true); // odd size -> padded to 2 bytes (total 10 bytes)
   writeAscii(buf, 22, "VP8X");
   view.setUint32(26, 10, true);
-  buf[30] = 0x00; // flags (reserved bits 0)
+  buf[30] = flags;
   const w = width - 1;
   const h = height - 1;
   buf[34] = w & 0xff;
@@ -324,6 +328,11 @@ describe("image-size reader", () => {
     expect(readImageDimensions(makeWebpExtended(1920, 1080))).toEqual({
       width: 1920,
       height: 1080,
+    });
+    // Readers ignore VP8X's reserved flag bits (RFC 9649, section 2.7).
+    expect(readImageDimensions(makeWebpExtended(64, 32, 0xc1))).toEqual({
+      width: 64,
+      height: 32,
     });
   });
 
