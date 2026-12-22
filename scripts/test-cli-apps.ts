@@ -51,7 +51,7 @@ import {
   FUZZHARNESS,
 } from "./test-cli/binaries";
 import { containsLine, normalizeLineEndings, runLoaderJson } from "./test-cli/assertions";
-import { ASCII_LOCALE, LATIN1_LOCALE } from "./test-cli/host-paths";
+import { ASCII_LOCALE, LATIN1_LOCALE, UTF8_LOCALE } from "./test-cli/host-paths";
 import { verifySandboxFileEncoding } from "./test-cli-output-encoding";
 import { makeTmpFactory, clean } from "./test-cli/tmpdir";
 import { parseSectionArgs, SectionRunner } from "./test-cli/sections";
@@ -7998,6 +7998,315 @@ await section("TestRunner: Vitest-compatible snapshot lifecycle...", async () =>
     );
     if (stdinInline.exitCode !== 0)
       throw new Error(`Existing inline snapshots from stdin should compare: ${stdinInline.stdout}${stdinInline.stderr}`);
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("TestRunner: snapshots preserve lone surrogates across file, inline, nested values and locales...", async () => {
+  const tmp = makeTmp();
+  const baseEnv: Record<string, string | undefined> = { ...process.env };
+  for (const key of [
+    "CI", "CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS", "GITLAB_CI",
+    "TEAMCITY_VERSION", "BUILDKITE", "CIRCLECI", "TRAVIS", "TF_BUILD",
+    "JENKINS_URL", "BITBUCKET_BUILD_NUMBER", "APPVEYOR", "CODEBUILD_BUILD_ID",
+    "LC_ALL", "LC_CTYPE", "LANG",
+  ]) {
+    delete baseEnv[key];
+  }
+  const ciEnv = { ...baseEnv, CI: "true" };
+  const locales: Array<[string, Record<string, string | undefined>]> = [
+    ["UTF-8", { ...ciEnv, ...UTF8_LOCALE }],
+    ["C", { ...ciEnv, ...ASCII_LOCALE }],
+    ["ISO-8859-1", { ...ciEnv, ...LATIN1_LOCALE }],
+  ];
+  const runIn = (args: string[], env: Record<string, string | undefined>, cwd = tmp) => {
+    const res = spawnSync([resolve(TESTRUNNER), "--no-progress", "--no-results", "--silent", ...args], {
+      cwd,
+      stdout: "pipe",
+      stderr: "pipe",
+      env,
+    });
+    return {
+      exitCode: res.exitCode,
+      stdout: res.stdout.toString("utf8"),
+      stderr: res.stderr.toString("utf8"),
+    };
+  };
+
+  try {
+    // Lone high (\uD800, \uDBFF) and lone low (\uDC00, \uDFFF) surrogates at start, middle and end,
+    // in object values and keys, nested values, adjacent to valid pairs and backslashes, for both snapshot kinds.
+    const cases: Array<{
+      name: string;
+      expr: string;
+      withoutExpr: string;
+      otherSurrogateExpr: string;
+      expectedSnapText: string;
+    }> = [
+      {
+        name: "high start",
+        expr: '"\\uD800ab"',
+        withoutExpr: '"ab"',
+        otherSurrogateExpr: '"\\uDC00ab"',
+        expectedSnapText: '"\\uD800ab"',
+      },
+      {
+        name: "high middle",
+        expr: '"a\\uD800b"',
+        withoutExpr: '"ab"',
+        otherSurrogateExpr: '"a\\uDC00b"',
+        expectedSnapText: '"a\\uD800b"',
+      },
+      {
+        name: "high end",
+        expr: '"ab\\uDBFF"',
+        withoutExpr: '"ab"',
+        otherSurrogateExpr: '"ab\\uDFFF"',
+        expectedSnapText: '"ab\\uDBFF"',
+      },
+      {
+        name: "low start",
+        expr: '"\\uDC00ab"',
+        withoutExpr: '"ab"',
+        otherSurrogateExpr: '"\\uD800ab"',
+        expectedSnapText: '"\\uDC00ab"',
+      },
+      {
+        name: "low middle",
+        expr: '"a\\uDC00b"',
+        withoutExpr: '"ab"',
+        otherSurrogateExpr: '"a\\uD800b"',
+        expectedSnapText: '"a\\uDC00b"',
+      },
+      {
+        name: "low end",
+        expr: '"ab\\uDFFF"',
+        withoutExpr: '"ab"',
+        otherSurrogateExpr: '"ab\\uDBFF"',
+        expectedSnapText: '"ab\\uDFFF"',
+      },
+      {
+        name: "object value high",
+        expr: '{ k: "x\\uD800" }',
+        withoutExpr: '{ k: "x" }',
+        otherSurrogateExpr: '{ k: "x\\uDC00" }',
+        expectedSnapText: '"k": "x\\uD800",',
+      },
+      {
+        name: "object value low",
+        expr: '{ k: "\\uDC00x" }',
+        withoutExpr: '{ k: "x" }',
+        otherSurrogateExpr: '{ k: "\\uD800x" }',
+        expectedSnapText: '"k": "\\uDC00x",',
+      },
+      {
+        name: "object key high",
+        expr: '{ ["k\\uD800"]: 1 }',
+        withoutExpr: '{ ["k"]: 1 }',
+        otherSurrogateExpr: '{ ["k\\uDC00"]: 1 }',
+        expectedSnapText: '"k\\uD800": 1,',
+      },
+      {
+        name: "object key low",
+        expr: '{ ["\\uDC00k"]: 1 }',
+        withoutExpr: '{ ["k"]: 1 }',
+        otherSurrogateExpr: '{ ["\\uD800k"]: 1 }',
+        expectedSnapText: '"\\uDC00k": 1,',
+      },
+      {
+        name: "nested structures",
+        expr: '{ arr: ["\\uD800"], map: new Map([["m\\uDC00", "v\\uD800"]]), set: new Set(["s\\uDC00"]), err: new Error("e\\uD800"), sym: Symbol("y\\uDC00") }',
+        withoutExpr: '{ arr: [""], map: new Map([["m", "v"]]), set: new Set(["s"]), err: new Error("e"), sym: Symbol("y") }',
+        otherSurrogateExpr: '{ arr: ["\\uDC00"], map: new Map([["m\\uD800", "v\\uDC00"]]), set: new Set(["s\\uD800"]), err: new Error("e\\uDC00"), sym: Symbol("y\\uD800") }',
+        expectedSnapText: '"m\\uDC00" => "v\\uD800",',
+      },
+      {
+        name: "reversed and adjacent pairs",
+        expr: '"\\uDC00\\uD800|\\uD800😀|😀\\uDC00|\\\\\\uD800"',
+        withoutExpr: '"|😀|😀|\\\\"',
+        otherSurrogateExpr: '"\\uD800\\uD800|\\uDC00😀|😀\\uD800|\\\\\\uDC00"',
+        expectedSnapText: '"\\uDC00\\uD800|\\uD800😀|😀\\uDC00|\\\\\\uD800"',
+      },
+    ];
+
+    // 1. External file snapshots: write, verify exact stored form, verify rerun under every locale,
+    //    and verify each case fails when the value drops or swaps the surrogate.
+    const extDir = join(tmp, "ext");
+    mkdirSync(extDir, { recursive: true });
+    const extFile = join(extDir, "lone.test.js");
+    const extSnap = join(extDir, "__snapshots__", "lone.test.js.snap");
+    const makeExtSource = (pick: (c: typeof cases[number]) => string) =>
+      cases.map((c) => `test(${JSON.stringify(c.name)}, () => { expect(${pick(c)}).toMatchSnapshot(); });`).join("\n") + "\n";
+
+    writeFileSync(extFile, makeExtSource((c) => c.expr));
+    let proc = runIn(["--update-snapshots", extFile], baseEnv, extDir);
+    if (proc.exitCode !== 0)
+      throw new Error(`External lone-surrogate snapshot creation failed: ${proc.stdout}${proc.stderr}`);
+    const snapText = readFileSync(extSnap, "utf8");
+    for (const c of cases) {
+      if (!snapText.includes(c.expectedSnapText))
+        throw new Error(`External snapshot for ${c.name} missing ${c.expectedSnapText}:\n${snapText}`);
+    }
+    for (const [localeName, env] of locales) {
+      proc = runIn([extFile], env, extDir);
+      if (proc.exitCode !== 0)
+        throw new Error(`External lone-surrogate snapshot failed under ${localeName}: ${proc.stdout}${proc.stderr}`);
+    }
+    for (const c of cases) {
+      const checkDir = join(tmp, `ext-fail-${c.name.replace(/[^a-z0-9]+/gi, "-")}`);
+      mkdirSync(join(checkDir, "__snapshots__"), { recursive: true });
+      const checkFile = join(checkDir, "single.test.js");
+      writeFileSync(checkFile, `test(${JSON.stringify(c.name)}, () => { expect(${c.expr}).toMatchSnapshot(); });\n`);
+      const init = runIn(["--update-snapshots", checkFile], baseEnv, checkDir);
+      if (init.exitCode !== 0)
+        throw new Error(`Init failed for ${c.name}: ${init.stdout}${init.stderr}`);
+
+      for (const [variant, expr] of [["without surrogate", c.withoutExpr], ["other surrogate", c.otherSurrogateExpr]] as const) {
+        writeFileSync(checkFile, `test(${JSON.stringify(c.name)}, () => { expect(${expr}).toMatchSnapshot(); });\n`);
+        for (const [localeName, env] of locales) {
+          const failRes = runIn([checkFile], env, checkDir);
+          if (failRes.exitCode === 0)
+            throw new Error(`External snapshot for ${c.name} unexpectedly passed for ${variant} under ${localeName}`);
+        }
+      }
+    }
+
+    // 2. Literal "\uD800" text and U+FFFD stay distinct from a lone surrogate, and valid surrogate pairs stay raw UTF-8.
+    const distDir = join(tmp, "distinct");
+    mkdirSync(distDir, { recursive: true });
+    const distFile = join(distDir, "distinct.test.js");
+    const distSnap = join(distDir, "__snapshots__", "distinct.test.js.snap");
+    writeFileSync(
+      distFile,
+      [
+        'test("lone", () => { expect("a\\uD800b").toMatchSnapshot(); });',
+        'test("literal escape", () => { expect("a\\\\uD800b").toMatchSnapshot(); });',
+        'test("replacement", () => { expect("a\\uFFFDb").toMatchSnapshot(); });',
+        'test("pair", () => { expect("a😀b").toMatchSnapshot(); });',
+        '',
+      ].join("\n"),
+    );
+    proc = runIn(["--update-snapshots", distFile], baseEnv, distDir);
+    if (proc.exitCode !== 0)
+      throw new Error(`Distinct snapshot creation failed: ${proc.stdout}${proc.stderr}`);
+    const distSnapBytes = readFileSync(distSnap);
+    const distSnapText = distSnapBytes.toString("utf8");
+    if (!distSnapText.includes('exports[`lone 1`] = `"a\\uD800b"`;') ||
+        !distSnapText.includes('exports[`literal escape 1`] = `"a\\\\uD800b"`;') ||
+        !distSnapText.includes('exports[`replacement 1`] = `"a\uFFFDb"`;') ||
+        !distSnapBytes.includes(Buffer.from([0x61, 0xf0, 0x9f, 0x98, 0x80, 0x62]))) {
+      throw new Error(`Distinct snapshot serialization mismatch:\n${distSnapText}`);
+    }
+    for (const [localeName, env] of locales) {
+      proc = runIn([distFile], env, distDir);
+      if (proc.exitCode !== 0)
+        throw new Error(`Distinct snapshot rerun failed under ${localeName}: ${proc.stdout}${proc.stderr}`);
+    }
+    // Swapping literal "\\uD800" or U+FFFD into the lone-surrogate test must fail.
+    for (const badExpr of ['"a\\\\uD800b"', '"a\\uFFFDb"']) {
+      writeFileSync(
+        distFile,
+        [
+          `test("lone", () => { expect(${badExpr}).toMatchSnapshot(); });`,
+          'test("literal escape", () => { expect("a\\\\uD800b").toMatchSnapshot(); });',
+          'test("replacement", () => { expect("a\\uFFFDb").toMatchSnapshot(); });',
+          'test("pair", () => { expect("a😀b").toMatchSnapshot(); });',
+          '',
+        ].join("\n"),
+      );
+      proc = runIn([distFile], ciEnv, distDir);
+      if (proc.exitCode === 0)
+        throw new Error(`Lone surrogate snapshot unexpectedly matched ${badExpr}`);
+    }
+
+    // 3. Inline snapshots: write, verify written source text, verify rerun under every locale,
+    //    and verify each case fails when the value drops or swaps the surrogate.
+    const inlDir = join(tmp, "inline");
+    mkdirSync(inlDir, { recursive: true });
+    const inlFile = join(inlDir, "inline-lone.test.js");
+    writeFileSync(
+      inlFile,
+      cases.map((c) => `test(${JSON.stringify(c.name)}, () => {\n  expect(${c.expr}).toMatchInlineSnapshot();\n});`).join("\n") + "\n",
+    );
+    proc = runIn(["--update-snapshots", inlFile], baseEnv, inlDir);
+    if (proc.exitCode !== 0)
+      throw new Error(`Inline lone-surrogate snapshot creation failed: ${proc.stdout}${proc.stderr}`);
+    const writtenInline = readFileSync(inlFile, "utf8");
+    for (const c of cases) {
+      if (!writtenInline.includes(c.expectedSnapText))
+        throw new Error(`Inline snapshot for ${c.name} missing ${c.expectedSnapText}:\n${writtenInline}`);
+    }
+    for (const [localeName, env] of locales) {
+      proc = runIn([inlFile], env, inlDir);
+      if (proc.exitCode !== 0)
+        throw new Error(`Inline lone-surrogate snapshot failed under ${localeName}: ${proc.stdout}${proc.stderr}`);
+    }
+    for (const c of cases) {
+      const singleInline = join(inlDir, `fail-${c.name.replace(/[^a-z0-9]+/gi, "-")}.test.js`);
+      writeFileSync(singleInline, `test(${JSON.stringify(c.name)}, () => {\n  expect(${c.expr}).toMatchInlineSnapshot();\n});\n`);
+      const init = runIn(["--update-snapshots", singleInline], baseEnv, inlDir);
+      if (init.exitCode !== 0)
+        throw new Error(`Inline init failed for ${c.name}: ${init.stdout}${init.stderr}`);
+      const captured = readFileSync(singleInline, "utf8");
+      for (const [variant, expr] of [["without surrogate", c.withoutExpr], ["other surrogate", c.otherSurrogateExpr]] as const) {
+        writeFileSync(singleInline, captured.replace(`expect(${c.expr})`, `expect(${expr})`));
+        for (const [localeName, env] of locales) {
+          const failRes = runIn([singleInline], env, inlDir);
+          if (failRes.exitCode === 0)
+            throw new Error(`Inline snapshot for ${c.name} unexpectedly passed for ${variant} under ${localeName}`);
+        }
+      }
+    }
+
+    // Direct hand-written inline snapshot mismatch from issue #2859
+    const directInline = join(inlDir, "direct.test.js");
+    writeFileSync(directInline, 'test("direct", () => { expect("a\\uD800b").toMatchInlineSnapshot(`"ab"`); });\n');
+    proc = runIn([directInline], ciEnv, inlDir);
+    if (proc.exitCode === 0)
+      throw new Error('expect("a\\uD800b").toMatchInlineSnapshot(`"ab"`) unexpectedly passed');
+
+    // 4. Snapshot keys (test names and hints) with distinct lone surrogates do not collide.
+    const keyDir = join(tmp, "keys");
+    mkdirSync(keyDir, { recursive: true });
+    const keyFile = join(keyDir, "keys.test.js");
+    const keySnap = join(keyDir, "__snapshots__", "keys.test.js.snap");
+    writeFileSync(
+      keyFile,
+      [
+        'test("s\\uD800n", () => { expect("high").toMatchSnapshot(); });',
+        'test("s\\uDC00n", () => { expect("low").toMatchSnapshot(); });',
+        'test("sn", () => { expect("plain").toMatchSnapshot(); });',
+        '',
+      ].join("\n"),
+    );
+    proc = runIn(["--update-snapshots", keyFile], baseEnv, keyDir);
+    if (proc.exitCode !== 0)
+      throw new Error(`Lone-surrogate key snapshot creation failed: ${proc.stdout}${proc.stderr}`);
+    const keySnapText = readFileSync(keySnap, "utf8");
+    if (!keySnapText.includes('exports[`s\\uD800n 1`] = `"high"`;') ||
+        !keySnapText.includes('exports[`s\\uDC00n 1`] = `"low"`;') ||
+        !keySnapText.includes('exports[`sn 1`] = `"plain"`;')) {
+      throw new Error(`Lone-surrogate key snapshots collided:\n${keySnapText}`);
+    }
+    for (const [localeName, env] of locales) {
+      proc = runIn([keyFile], env, keyDir);
+      if (proc.exitCode !== 0)
+        throw new Error(`Lone-surrogate key snapshot rerun failed under ${localeName}: ${proc.stdout}${proc.stderr}`);
+    }
+    // Skipping a test whose title holds a lone surrogate preserves its snapshot entry under -u.
+    writeFileSync(
+      keyFile,
+      [
+        'test.skip("s\\uD800n", () => { expect("high").toMatchSnapshot(); });',
+        'test("s\\uDC00n", () => { expect("low").toMatchSnapshot(); });',
+        'test("sn", () => { expect("plain").toMatchSnapshot(); });',
+        '',
+      ].join("\n"),
+    );
+    proc = runIn(["-u", keyFile], baseEnv, keyDir);
+    if (proc.exitCode !== 0 || !readFileSync(keySnap, "utf8").includes('exports[`s\\uD800n 1`] = `"high"`;'))
+      throw new Error(`Skipped lone-surrogate test snapshot was not preserved under -u:\n${readFileSync(keySnap, "utf8")}`);
   } finally {
     clean(tmp);
   }

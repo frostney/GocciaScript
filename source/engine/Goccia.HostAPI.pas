@@ -4101,8 +4101,8 @@ var Msg: string; Passed: Boolean;
 begin
   if SnapshotState = nil then Exit(ThrowError('Error', 'toMatchSnapshot is only available when a snapshot host is installed'));
   try
-    Passed := SnapshotState.MatchExternal(U8(ArgStr(Args, Argc, 1)), U8(ArgStr(Args, Argc, 2)),
-      U8(ArgStr(Args, Argc, 3)), (Argc >= 4) and ToBool(Args[4]), Msg);
+    Passed := SnapshotState.MatchExternal(ArgStr(Args, Argc, 1), ArgStr(Args, Argc, 2),
+      ArgStr(Args, Argc, 3), (Argc >= 4) and ToBool(Args[4]), Msg);
   except
     on E: Exception do
     begin
@@ -4127,8 +4127,8 @@ begin
   ArgIndex := 0;
   if (Argc >= 7) and IsNumber(Args[7]) then ArgIndex := Trunc(NumOf(Args[7]));
   try
-    Passed := SnapshotState.MatchInline(U8(ArgStr(Args, Argc, 1)), U8(ArgStr(Args, Argc, 2)),
-      U8(ArgStr(Args, Argc, 3)), U8(ArgStr(Args, Argc, 4)), (Argc >= 5) and ToBool(Args[5]),
+    Passed := SnapshotState.MatchInline(ArgStr(Args, Argc, 1), ArgStr(Args, Argc, 2),
+      ArgStr(Args, Argc, 3), ArgStr(Args, Argc, 4), (Argc >= 5) and ToBool(Args[5]),
       (Argc >= 6) and ToBool(Args[6]), U8(Src), Line, Col, ArgIndex, Msg);
   except
     on E: Exception do
@@ -4143,7 +4143,7 @@ end;
 { snapshot.preserve(testName): a skipped or todo test keeps its snapshots }
 function Snap_Preserve(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 begin
-  if SnapshotState <> nil then SnapshotState.PreserveTestSnapshots(U8(ArgStr(Args, Argc, 1)));
+  if SnapshotState <> nil then SnapshotState.PreserveTestSnapshots(ArgStr(Args, Argc, 1));
   Res := VUndefined;
   Result := True;
 end;
