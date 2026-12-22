@@ -421,13 +421,11 @@ conventions](contributing/cli-conventions.md#exit-codes)).
 
 ### Snapshot Testing
 
-`toMatchSnapshot()` writes external snapshots to `__snapshots__/<test-file>.snap`.
-`toMatchInlineSnapshot()` inserts or updates the snapshot in the test source. Both use
-Vitest-compatible formatting and escape lone UTF-16 surrogates in keys and values as
-`\uXXXX` template escapes (keeping valid pairs as UTF-8) so a lone surrogate survives a
-write and read under any locale. The runner refuses a `.snap` file or a `__snapshots__`
-directory that is a symbolic link rather than read, write, or delete through it, so a link
-cannot redirect a snapshot update outside the project; it writes beside it and renames.
+`toMatchSnapshot()` writes external snapshots to `__snapshots__/<test-file>.snap`; `toMatchInlineSnapshot()` inserts or updates them in the test source. Both use Vitest-compatible formatting and escape lone UTF-16 surrogates as `\uXXXX` template escapes (in `.snap` keys and values, and in inline template literals, keeping valid pairs as UTF-8), while `.snap` reads decode `\uXXXX` and `\u{...}` so lone surrogates survive under any locale; older `.snap` files that dropped a lone surrogate fail until updated with `-u`. The runner refuses a `.snap` file
+or a `__snapshots__` directory that is a symbolic link rather than read, write,
+or delete through it, so a link committed to a repository cannot redirect a
+snapshot update outside the project; a snapshot file is replaced by writing
+beside it and renaming.
 
 ```javascript
 test("user", () => {

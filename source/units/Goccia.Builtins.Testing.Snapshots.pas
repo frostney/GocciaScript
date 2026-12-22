@@ -107,11 +107,6 @@ uses
 const
   SNAPSHOT_HEADER =
     '// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html';
-  HIGH_SURROGATE_START = $D800;
-  HIGH_SURROGATE_END = $DBFF;
-  LOW_SURROGATE_START = $DC00;
-  LOW_SURROGATE_END = $DFFF;
-  SURROGATE_PAIR_LENGTH = 2;
   UNICODE_ESCAPE_HEX_DIGITS = 4;
   HEX_NIBBLE_BITS = 4;
   HEX_NIBBLE_SHIFT_SECOND = 4;
@@ -147,18 +142,6 @@ begin
     Result := AValue;
 end;
 
-function IsHighSurrogate(const ACodeUnit: Cardinal): Boolean; {$IFDEF FPC}inline;{$ENDIF}
-begin
-  Result := (ACodeUnit >= HIGH_SURROGATE_START) and
-    (ACodeUnit <= HIGH_SURROGATE_END);
-end;
-
-function IsLowSurrogate(const ACodeUnit: Cardinal): Boolean; {$IFDEF FPC}inline;{$ENDIF}
-begin
-  Result := (ACodeUnit >= LOW_SURROGATE_START) and
-    (ACodeUnit <= LOW_SURROGATE_END);
-end;
-
 procedure AppendUnicodeEscape(var ABuffer: TStringBuffer;
   const ACodeUnit: Cardinal);
 begin
@@ -176,32 +159,23 @@ function FormatWithEscapedSurrogates(const AValue: string;
   const AEscapeTemplate, AEscapeBackslashes: Boolean): string;
 var
   Buffer: TStringBuffer;
-  CodeUnit: Cardinal;
-  I: Integer;
+  CodePoint: Cardinal;
+  CodeUnitCount, I: Integer;
 begin
   Buffer := TStringBuffer.Create(Length(AValue));
   I := 1;
   while I <= Length(AValue) do
   begin
-    CodeUnit := Ord(AValue[I]);
-    if IsHighSurrogate(CodeUnit) then
+    if TryReadCodePointAtAllowSurrogates(AValue, I, CodePoint,
+         CodeUnitCount) and IsUnicodeSurrogateCodePoint(CodePoint) then
     begin
-      if (I < Length(AValue)) and IsLowSurrogate(Ord(AValue[I + 1])) then
-      begin
-        Buffer.AppendChar(AValue[I]);
-        Buffer.AppendChar(AValue[I + 1]);
-        Inc(I, SURROGATE_PAIR_LENGTH);
-      end
-      else
-      begin
-        AppendUnicodeEscape(Buffer, CodeUnit);
-        Inc(I);
-      end;
+      AppendUnicodeEscape(Buffer, CodePoint);
+      Inc(I, CodeUnitCount);
     end
-    else if IsLowSurrogate(CodeUnit) then
+    else if CodeUnitCount > 1 then
     begin
-      AppendUnicodeEscape(Buffer, CodeUnit);
-      Inc(I);
+      Buffer.Append(Copy(AValue, I, CodeUnitCount));
+      Inc(I, CodeUnitCount);
     end
     else
     begin
@@ -222,7 +196,7 @@ function EscapeLoneSurrogates(const AValue: string): string;
 begin
   if IsWellFormedUTF16(AValue) then
     Exit(AValue);
-  Result := FormatWithEscapedSurrogates(AValue, False, False);
+  Result := FormatWithEscapedSurrogates(AValue, False, True);
 end;
 
 function EscapeSnapshotTemplateString(const AValue: string): string;

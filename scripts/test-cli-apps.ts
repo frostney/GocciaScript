@@ -8242,7 +8242,8 @@ await section("TestRunner: snapshots preserve lone surrogates across file, inlin
       proc = runIn([`--output=${reportPath}`, distFile], ciEnv, distDir);
       assertAllMismatched(proc, reportPath, 1, `Lone surrogate snapshot vs ${badExpr}`);
     }
-    // Existing non-surrogate snapshot file with \\, backtick, ${ and valid pair stays byte-for-byte unchanged under -u.
+    // Existing non-surrogate snapshot file with \\, backtick, ${ and valid pair stays byte-for-byte unchanged under -u,
+    // both when untouched and when another snapshot entry dirties and re-serializes the file.
     const unchangedDir = join(tmp, "unchanged");
     mkdirSync(unchangedDir, { recursive: true });
     const unchangedFile = join(unchangedDir, "plain.test.js");
@@ -8254,9 +8255,10 @@ await section("TestRunner: snapshots preserve lone surrogates across file, inlin
         '',
       ].join("\n"),
     );
+    const existingEntryLine = 'exports[`template chars 1`] = `"a\\\\uD800\\`b\\${c}😀"`;';
     const preExistingSnap =
       '// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html\n\n' +
-      'exports[`template chars 1`] = `"a\\\\uD800\\`b\\${c}😀"`;\n';
+      `${existingEntryLine}\n`;
     mkdirSync(join(unchangedDir, "__snapshots__"), { recursive: true });
     writeFileSync(unchangedSnap, preExistingSnap);
     const beforeBytes = readFileSync(unchangedSnap);
@@ -8264,6 +8266,20 @@ await section("TestRunner: snapshots preserve lone surrogates across file, inlin
     const afterBytes = readFileSync(unchangedSnap);
     if (proc.exitCode !== 0 || !beforeBytes.equals(afterBytes))
       throw new Error(`Existing non-surrogate snapshot changed under -u:\n${afterBytes.toString("utf8")}`);
+    writeFileSync(
+      unchangedFile,
+      [
+        'test("template chars", () => { expect("a\\\\uD800`b${c}😀").toMatchSnapshot(); });',
+        'test("added", () => { expect("n\\uD800").toMatchSnapshot(); });',
+        '',
+      ].join("\n"),
+    );
+    proc = runIn(["-u", unchangedFile], baseEnv, unchangedDir);
+    const rewrittenSnap = readFileSync(unchangedSnap, "utf8");
+    if (proc.exitCode !== 0 ||
+        !rewrittenSnap.includes(`${existingEntryLine}\n`) ||
+        !rewrittenSnap.includes('exports[`added 1`] = `"n\\uD800"`;'))
+      throw new Error(`Rewriting a dirty snapshot file altered the existing non-surrogate entry:\n${rewrittenSnap}`);
 
     // 3. Inline snapshots: write, verify exact written toMatchInlineSnapshot(`...`) text, verify rerun under every locale,
     //    and verify all cases fail with snapshot mismatches when the value drops or swaps the surrogate.

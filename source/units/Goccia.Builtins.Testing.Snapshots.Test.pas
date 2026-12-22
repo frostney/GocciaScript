@@ -611,7 +611,7 @@ begin
   try
     Expect<Boolean>(State.MatchExternal('s' + LONE_HIGH + 'n', '', '"high"',
       True, Failure)).ToBe(True);
-    Expect<Boolean>(State.MatchExternal('s' + LONE_LOW + 'n', '', '"low"',
+    Expect<Boolean>(State.MatchExternal('s\uDC00' + LONE_LOW + 'n', '', '"low"',
       True, Failure)).ToBe(True);
     Expect<Boolean>(State.MatchExternal('sn', '', '"plain"',
       True, Failure)).ToBe(True);
@@ -625,7 +625,7 @@ begin
     Expect<Integer>(Errors.Count).ToBe(0);
     Expect<Boolean>(Pos('exports[`s\uD800n 1`] = `"high"`;',
       Host.SnapshotContent) > 0).ToBe(True);
-    Expect<Boolean>(Pos('exports[`s\uDC00n 1`] = `"low"`;',
+    Expect<Boolean>(Pos('exports[`s\\uDC00\uDC00n 1`] = `"low"`;',
       Host.SnapshotContent) > 0).ToBe(True);
     Expect<Boolean>(Pos('exports[`sn 1`] = `"plain"`;',
       Host.SnapshotContent) > 0).ToBe(True);
@@ -649,7 +649,7 @@ begin
       True, Failure)).ToBe(True);
     State.Finish(Errors);
     Expect<Integer>(Errors.Count).ToBe(1);
-    Expect<string>(Errors[0]).ToBe('Obsolete snapshot: s\uDC00n 1');
+    Expect<string>(Errors[0]).ToBe('Obsolete snapshot: s\\uDC00\uDC00n 1');
   finally
     Errors.Free;
     State.Free;
