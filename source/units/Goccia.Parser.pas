@@ -7060,6 +7060,7 @@ function TGocciaParser.ParseGetterExpressionImpl(
 var
   Line, Column: Integer;
   ReturnType: TGocciaTypeRangeArray;
+  GetterReturnType: string;
   GetterSpan: TGocciaSourceSpan;
   SavedActiveLabels, SavedActiveIterationLabels: TUnicodeStringList;
   SavedDirectLabelStart: Integer;
@@ -7072,16 +7073,17 @@ begin
     SSuggestOpenParenGetterParameterList);
   Consume(gttRightParen, 'Getters cannot have parameters',
     SSuggestGetterNoParameters);
+  GetterReturnType := '';
   ReturnType := nil;
   if Check(gttColon) then
   begin
     Advance;
     if AAllowSignature then
-      CollectTypeAnnotation([gttLeftBrace, gttSemicolon, gttRightBrace], '',
-        '', True, True, ReturnType)
+      GetterReturnType := CollectTypeAnnotation([gttLeftBrace, gttSemicolon,
+        gttRightBrace], '', '', True, True, ReturnType)
     else
-      CollectTypeAnnotation([gttLeftBrace], '', '', True, True,
-        ReturnType);
+      GetterReturnType := CollectTypeAnnotation([gttLeftBrace], '', '', True,
+        True, ReturnType);
   end;
   if AAllowSignature and ClassMemberSignatureEnds then
     Exit(nil);
@@ -7103,6 +7105,7 @@ begin
     Result := TGocciaGetterExpression.Create(ParseFunctionBodyBlock,
       GetterSpan);
     Result.DirectEvalUsage := FDirectEvalUsage;
+    Result.ReturnType := GetterReturnType;
     Result.AddTypeRanges(ReturnType);
   finally
     LeaveDirectEvalScope(OuterDirectEvalUsage);
@@ -7287,6 +7290,7 @@ function TGocciaParser.ParseFunctionBodyExpressionImpl(const ALine, AColumn: Int
 var
   Parameters: TGocciaParameterArray;
   ThisParameter, ReturnType: TGocciaTypeRangeArray;
+  FnReturnType: string;
   Body: TGocciaASTNode;
   FunctionIsStrict: Boolean;
   SavedActiveLabels, SavedActiveIterationLabels: TUnicodeStringList;
@@ -7312,16 +7316,17 @@ begin
     ValidateParameterEarlyErrors(Parameters, ALine, AColumn, False,
       AIsAsync, AIsGenerator);
 
+    FnReturnType := '';
     ReturnType := nil;
     if Check(gttColon) then
     begin
       Advance;
       if AAllowSignature then
-        CollectTypeAnnotation([gttLeftBrace, gttSemicolon], '', '', True,
-          True, ReturnType)
+        FnReturnType := CollectTypeAnnotation([gttLeftBrace, gttSemicolon],
+          '', '', True, True, ReturnType)
       else
-        CollectTypeAnnotation([gttLeftBrace], '', '', True, True,
-          ReturnType);
+        FnReturnType := CollectTypeAnnotation([gttLeftBrace], '', '', True,
+          True, ReturnType);
     end;
 
     if AAllowSignature and (Check(gttSemicolon) or IsAtEnd or
@@ -7348,6 +7353,7 @@ begin
       Result := TGocciaFunctionExpression.Create(Parameters, Body, SourceSpanAtPosition(ALine, AColumn));
       Result.AddTypeRanges(ThisParameter);
       Result.AddTypeRanges(ReturnType);
+      TGocciaFunctionExpression(Result).ReturnType := FnReturnType;
       TGocciaFunctionExpression(Result).IsAsync := AIsAsync;
       TGocciaFunctionExpression(Result).IsGenerator := AIsGenerator;
       TGocciaFunctionExpression(Result).ParsedInStrictMode := FunctionIsStrict;

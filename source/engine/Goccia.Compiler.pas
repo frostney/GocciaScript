@@ -378,6 +378,7 @@ end;
 function IsReservedWord(const N: UnicodeString): Boolean; forward;
 { strict-types: opCheckType's code for a declaration (defined with the strict-types section) }
 function StrictTypeCode(const Annotation: string; Init: TGocciaExpression): Integer; forward;
+function StrictCodeOf(T: TGocciaLocalType): Integer; forward;
 
 procedure TPrivScan.VisitChild(const ANode: TGocciaASTNode);
 begin
@@ -652,6 +653,8 @@ type
     { 10.4.4 whether a mapped arguments object's aliasing could show: a parameter (registers 1 .. NParamRegs)
       written, or the arguments object used other than by reading its properties }
     NParamRegs: Integer;
+    { strict-types: opCheckType's code for the values this function returns, 0 for none (EmitReturnCheck) }
+    RetType: Integer;
     ParamWritten, ArgsEscaped: Boolean;
     NoNewTarget: Boolean;   { goal 4: the caller has no non-arrow function around it (new.target a SyntaxError) }
     { goal 4: the eval's caller is a derived class constructor (or an arrow in one), so its this is checked as the
@@ -712,6 +715,7 @@ type
       LimitCountdown down and looks at the run's limits when it runs out }
     procedure CountStep; inline;
     function ProfAt(N: TGocciaASTNode): TCompiler;
+    function Returning(const Annotation: string): TCompiler;
     procedure ProfNameAll(T: PFuncTemplate);
     procedure ProfExpr(E: TGocciaExpression);
   public
@@ -724,6 +728,7 @@ type
     NoIdentCheck: Boolean;
     PendingNoArguments: Boolean;
     PendingStaticBlock: Boolean;   { the next CompileFunction is a field initializer or static block (15.7.1: no arguments) }   { a function expression's own name: checked in its own context instead }
+    PendingRetType: Integer;       { opCheckType's code for the next CompileFunction's returned values (Returning) }
     ReturnLast: Boolean;            { the script returns the value of its last expression statement }
     Goal: Integer;                  { see CompileProgram; the top level of goals 1 and 2 declares globals }
     { the next CompileFunction's upvalues, in order (a lazy compile: the stub's) }
@@ -955,6 +960,8 @@ type
     procedure CompileTry(S: TGocciaTryStatement);
     procedure ClearDeadAtSuspension(Dest, Operand: Integer);
     function TailEligible: Boolean;
+    procedure EmitReturnCheck(Reg, Line, Col: Integer);
+    procedure EmitReturnUndefined(Line, Col: Integer);
     procedure CollectTailCalls(E: TGocciaExpression);
     function IsTailCall(N: TObject): Boolean;
     procedure CompileReturn(S: TGocciaReturnStatement);
@@ -2059,6 +2066,14 @@ begin
   ProfCol := N.Column;
 end;
 
+{ strict-types: the function compiled next declares Annotation as its return type }
+function TCompiler.Returning(const Annotation: string): TCompiler;
+begin
+  Result := Self;
+  if ProfileStrictTypes and (Annotation <> '') then
+    PendingRetType := StrictCodeOf(ReturnAnnotationToLocalType(Annotation));
+end;
+
 { each function's final name and instruction count, from T down }
 procedure TCompiler.ProfNameAll(T: PFuncTemplate);
 var I: Integer; Pos: Int64; Name: UnicodeString;
@@ -3087,7 +3102,7 @@ var Outer, F: TFuncState; T: PFuncTemplate; I, R, J, NP, HomeNop, NTNop, CtorNop
   ParamsClose: Boolean; ArgKeep: array of Integer; B: Integer; PLine, PCol: Integer; PPos: Int64;
   SavedTail, SavedLine, SavedCol, MapTypesNop: Integer;
   CovFnIdx: Integer; CovLocBody, CovDecl: TGocciaCoverageLoc; CovHas: Boolean;
-  VarTypes: TVarTypes; VarType: Byte;
+  VarTypes: TVarTypes; VarType: Byte; RetType: Integer;
 
   { strict-types: a parameter with a default has its annotation's type from its turn on. The value in Reg, the
     argument or the default, is checked there, and a failed check is located at the parameter }
@@ -3162,6 +3177,8 @@ begin
   PendingNoArguments := False;
   StaticBlk := PendingStaticBlock;
   PendingStaticBlock := False;
+  RetType := PendingRetType;
+  PendingRetType := 0;
   T^.IsArrow := IsArrow; T^.IsMethod := IsMethod; T^.IsClassCtor := IsClassCtor; T^.IsDerived := IsDerived;
   T^.IsGenerator := IsGenerator; T^.IsAsync := IsAsync;
   T^.RestReg := -1; T^.ArgsReg := -1; T^.HomeReg := -1; T^.NewTargetReg := -1; T^.AsyncReg := -1;
@@ -3186,6 +3203,9 @@ begin
   F.NoArguments := NoArgs;
   F.UsingCapReg := -1;
   F.IsStaticBlock := StaticBlk;
+  { a generator's or async function's annotation is the type of what the call gives, a generator object or a promise,
+    not of the value its body returns; a constructor has none }
+  if not IsGenerator and not IsAsync and not IsClassCtor then F.RetType := RetType;
   F.PrivState := -1;
   F.PrivBody := Body;
   F.PrivNodes := BodyNodes;
@@ -3697,7 +3717,11 @@ begin
       end
       else
         StmtNodes(Nodes);
-      Emit(Ins(opRetUndef, 0, 0, 0));
+      { strict-types: running off the end returns undefined, a failed check located at the body's closing brace }
+      Tmp := 0; K := 0;
+      if (F.RetType <> 0) and (Body.Span.Coordinates <> nil) then
+        Body.Span.Coordinates.PositionAtOffset(Body.Span.EndOffset - 1, Tmp, K);
+      EmitReturnUndefined(Tmp, K);
     end
     else if Body is TGocciaExpression then
     begin
@@ -3713,6 +3737,7 @@ begin
       end;
       ExprTo(TGocciaExpression(Body), Ret);
       TailCallCount := SavedTail;
+      EmitReturnCheck(Ret, Body.Line, Body.Column);
       Emit(Ins(opRet, Ret, 0, 0));
     end
     else
@@ -3795,7 +3820,7 @@ begin
     { an arrow's own "use strict" directive makes its code strict (11.2.2) }
     if HasUseStrictDirective(AE.Body) then PendingStrict := 1;
     if CompileCoverage then CovFunctionNote(AE.Span, -1, '');
-    T := ProfAt(AE).CompileFunction(NameHint, AE.Parameters, AE.Body, True, False, False, False, False, AE.IsAsync);
+    T := ProfAt(AE).Returning(AE.ReturnType).CompileFunction(NameHint, AE.Parameters, AE.Body, True, False, False, False, False, AE.IsAsync);
     T^.SourceRange := AE.SourceRange;
     EmitClosure(Dest, T);
   end
@@ -3828,9 +3853,9 @@ begin
       if ObjLiteralMethod then CovFunctionNote(FE.Span, -1, '') else CovFunctionNote(FE.Span, -1, FE.Name);
     end;
     if FE.Name <> '' then
-      T := ProfAt(FE).CompileFunction(FE.Name, FE.Parameters, FE.Body, False, False, False, False, FE.IsGenerator, FE.IsAsync)
+      T := ProfAt(FE).Returning(FE.ReturnType).CompileFunction(FE.Name, FE.Parameters, FE.Body, False, False, False, False, FE.IsGenerator, FE.IsAsync)
     else
-      T := ProfAt(FE).CompileFunction(NameHint, FE.Parameters, FE.Body, False, False, False, False, FE.IsGenerator, FE.IsAsync);
+      T := ProfAt(FE).Returning(FE.ReturnType).CompileFunction(NameHint, FE.Parameters, FE.Body, False, False, False, False, FE.IsGenerator, FE.IsAsync);
     T^.SourceRange := FE.SourceRange;
     if NameScope then
     begin
@@ -4650,7 +4675,7 @@ begin
       PendingStrict := Ord(FD.FunctionExpression.ParsedInStrictMode);
       NextSloppyEval := deuSloppyDirectEval in FD.FunctionExpression.DirectEvalUsage;
       if CompileCoverage then CovFunctionNote(FD.Span, -1, FD.Name);
-      T := ProfAt(FD.FunctionExpression).CompileFunction(FD.Name, FD.FunctionExpression.Parameters, FD.FunctionExpression.Body, False, False, False,
+      T := ProfAt(FD.FunctionExpression).Returning(FD.FunctionExpression.ReturnType).CompileFunction(FD.Name, FD.FunctionExpression.Parameters, FD.FunctionExpression.Body, False, False, False,
         False, FD.FunctionExpression.IsGenerator, FD.FunctionExpression.IsAsync);
       T^.SourceRange := FD.FunctionExpression.SourceRange;
       if GlobalTop then
@@ -5083,6 +5108,18 @@ end;
   a function or a construction), keeps that type; every value stored into it is checked first (opCheckType), so
   a store that fails leaves the old value }
 
+{ opCheckType's code for a strict type, 0 for none }
+function StrictCodeOf(T: TGocciaLocalType): Integer;
+begin
+  case T of
+    sltInteger, sltFloat: Result := TYPE_NUMBER;
+    sltBoolean: Result := TYPE_BOOLEAN;
+    sltString: Result := TYPE_STRING;
+    sltReference: Result := TYPE_OBJECT;
+  else Result := 0;
+  end;
+end;
+
 { opCheckType's code for an annotation ('' none) or, without one, the initializer's evident type; 0 for none }
 function StrictTypeCode(const Annotation: string; Init: TGocciaExpression): Integer;
 var T: TGocciaLocalType;
@@ -5092,12 +5129,39 @@ begin
   if Annotation <> '' then T := TypeAnnotationToLocalType(Annotation)
   else if Init <> nil then T := InferLocalType(Init)
   else Exit;
-  case T of
-    sltInteger, sltFloat: Result := TYPE_NUMBER;
-    sltBoolean: Result := TYPE_BOOLEAN;
-    sltString: Result := TYPE_STRING;
-    sltReference: Result := TYPE_OBJECT;
+  Result := StrictCodeOf(T);
+end;
+
+{ strict-types: the value in Reg is what a function with a checked return type returns; a failed check is located at
+  Line and Col (0: where the compiler stands) }
+procedure TCompiler.EmitReturnCheck(Reg, Line, Col: Integer);
+var SavedLine, SavedCol: Integer;
+begin
+  if FS.RetType = 0 then Exit;
+  SavedLine := FS.CurLine;
+  SavedCol := FS.CurCol;
+  if Line > 0 then
+  begin
+    FS.CurLine := Line;
+    FS.CurCol := Col;
   end;
+  Emit(Ins(opCheckType, Reg, 0, FS.RetType));
+  FS.CurLine := SavedLine;
+  FS.CurCol := SavedCol;
+end;
+
+{ a return without a value: undefined, checked as any returned value is }
+procedure TCompiler.EmitReturnUndefined(Line, Col: Integer);
+var R: Integer;
+begin
+  if FS.RetType <> 0 then
+  begin
+    R := AllocReg;
+    Emit(Ins(opLoadUndef, R, 0, 0));
+    EmitReturnCheck(R, Line, Col);
+    FreeTo(R);
+  end;
+  Emit(Ins(opRetUndef, 0, 0, 0));
 end;
 
 function TCompiler.BindingType(const N: UnicodeString): Integer;
@@ -6738,11 +6802,12 @@ end;
 
 { 15.10.1 IsInTailPosition, for a return here: strict code of a function that is not a generator or async, with no
   try block, using declaration or for-of iterator that must act after the call (only a catch block without a
-  finally, or a finally block, is a tail position inside a try statement: those have left TryCount) }
+  finally, or a finally block, is a tail position inside a try statement: those have left TryCount), and no
+  strict-types check of what the call returns }
 function TCompiler.TailEligible: Boolean;
 begin
   Result := FS.Tpl^.IsStrict and not FS.Tpl^.IsGenerator and not FS.Tpl^.IsAsync and (FS.TryCount = 0) and
-    not FS.IsEvalOuter and not FS.IsLazyOuter and (FS.Parent <> nil);
+    not FS.IsEvalOuter and not FS.IsLazyOuter and (FS.Parent <> nil) and (FS.RetType = 0);
 end;
 
 { 15.10.2 HasCallInTailPosition: E's calls in tail position, through a conditional's branches, the right operand of
@@ -6789,8 +6854,10 @@ begin
   Result := False;
 end;
 
+{ strict-types checks the value the function gives its caller, so after the finally blocks and iterator closes that
+  can still replace it }
 procedure TCompiler.CompileReturn(S: TGocciaReturnStatement);
-var R, SavedTail: Integer;
+var R, V, SavedTail: Integer;
 begin
   if S.HasExpression and Assigned(S.Value) and FS.Tpl^.IsAsync and FS.Tpl^.IsGenerator then
   begin
@@ -6811,7 +6878,9 @@ begin
       R := FS.FreeReg;
       SavedTail := TailCallCount;
       if TailEligible then CollectTailCalls(S.Value);
-      Emit(Ins(opRet, ExprAny(S.Value), 0, 0));
+      V := ExprAny(S.Value);
+      EmitReturnCheck(V, S.Value.Line, S.Value.Column);
+      Emit(Ins(opRet, V, 0, 0));
       TailCallCount := SavedTail;
       FreeTo(R);
       Exit;
@@ -6819,13 +6888,14 @@ begin
     R := FS.FreeReg; AllocReg;
     ExprTo(S.Value, R);
     if FS.TryCount > 0 then EmitFinallyUnwind(0);
+    EmitReturnCheck(R, S.Value.Line, S.Value.Column);
     Emit(Ins(opRet, R, 0, 0));
     FreeTo(R);
   end
   else
   begin
     if FS.TryCount > 0 then EmitFinallyUnwind(0);
-    Emit(Ins(opRetUndef, 0, 0, 0));
+    EmitReturnUndefined(S.Line, S.Column);
   end;
 end;
 
@@ -7605,13 +7675,13 @@ begin
             case E.Kind of
               cekMethod:
                 begin
-                  T := ProfAt(E.MethodNode).CompileFunction(PrivKeyName(E.Name), E.MethodNode.Parameters, E.MethodNode.Body, False,
+                  T := ProfAt(E.MethodNode).Returning(E.MethodNode.ReturnType).CompileFunction(PrivKeyName(E.Name), E.MethodNode.Parameters, E.MethodNode.Body, False,
                     True, False, False, E.MethodNode.IsGenerator, E.MethodNode.IsAsync);
                   T^.SourceRange := E.MethodNode.SourceRange;
                 end;
               cekGetter:
                 begin
-                  T := CompileFunction('get ' + PrivKeyName(E.Name), NoParams, E.GetterNode.Body, False, True,
+                  T := Returning(E.GetterNode.ReturnType).CompileFunction('get ' + PrivKeyName(E.Name), NoParams, E.GetterNode.Body, False, True,
                     False, False, False, False);
                   T^.SourceRange := E.GetterNode.SourceRange;
                 end;
@@ -7641,7 +7711,7 @@ begin
           if E.Kind = cekMethod then
           begin
             if CompileCoverage then CovFunctionNote(E.MethodNode.Span, ElementStartOf(E), '');
-            T := ProfAt(E.MethodNode).CompileFunction(Name, E.MethodNode.Parameters, E.MethodNode.Body, False, True, False, False,
+            T := ProfAt(E.MethodNode).Returning(E.MethodNode.ReturnType).CompileFunction(Name, E.MethodNode.Parameters, E.MethodNode.Body, False, True, False, False,
               E.MethodNode.IsGenerator, E.MethodNode.IsAsync);
             T^.SourceRange := E.MethodNode.SourceRange;
             EmitClosure(Tmp, T);
@@ -7653,9 +7723,9 @@ begin
           if E.Kind in [cekGetter, cekAccessor] then
           begin
             if CompileCoverage and (E.Kind = cekGetter) then CovFunctionNote(E.GetterNode.Span, ElementStartOf(E), '');
-            if KeyReg < 0 then T := CompileFunction('get ' + Name, NoParams, E.GetterNode.Body, False, True, False,
+            if KeyReg < 0 then T := Returning(E.GetterNode.ReturnType).CompileFunction('get ' + Name, NoParams, E.GetterNode.Body, False, True, False,
               False, False, False)
-            else T := CompileFunction('', NoParams, E.GetterNode.Body, False, True, False, False, False, False);
+            else T := Returning(E.GetterNode.ReturnType).CompileFunction('', NoParams, E.GetterNode.Body, False, True, False, False, False, False);
             T^.SourceRange := E.GetterNode.SourceRange;
             EmitClosure(Tmp, T);
             if KeyReg >= 0 then Emit(Ins(opSetFnName, Tmp, KeyReg, 1));
@@ -8700,7 +8770,7 @@ begin
           if HasUseStrictDirective(TGocciaGetterExpression(P.Accessor).Body) then PendingStrict := 1;
           NextSloppyEval := deuSloppyDirectEval in TGocciaGetterExpression(P.Accessor).DirectEvalUsage;
           if CompileCoverage then CovFunctionNote(P.Accessor.Span, CoverageAccessorStart(P.Accessor.Span, P.Accessor.Span.StartOffset, 'get'), '');
-          T := CompileFunction('get ' + P.StaticKey, NoParams, TGocciaGetterExpression(P.Accessor).Body,
+          T := Returning(TGocciaGetterExpression(P.Accessor).ReturnType).CompileFunction('get ' + P.StaticKey, NoParams, TGocciaGetterExpression(P.Accessor).Body,
             False, True, False, False, False, False);
           T^.SourceRange := TGocciaGetterExpression(P.Accessor).SourceRange;
           EmitClosure(V, T);
@@ -8728,7 +8798,7 @@ begin
             if HasUseStrictDirective(TGocciaGetterExpression(Pair.Value).Body) then PendingStrict := 1;
             NextSloppyEval := deuSloppyDirectEval in TGocciaGetterExpression(Pair.Value).DirectEvalUsage;
             if CompileCoverage then CovFunctionNote(Pair.Value.Span, CoverageAccessorStart(Pair.Value.Span, Pair.Value.Span.StartOffset, 'get'), '');
-            T := CompileFunction('get', NoParams, TGocciaGetterExpression(Pair.Value).Body,
+            T := Returning(TGocciaGetterExpression(Pair.Value).ReturnType).CompileFunction('get', NoParams, TGocciaGetterExpression(Pair.Value).Body,
               False, True, False, False, False, False);
             T^.SourceRange := TGocciaGetterExpression(Pair.Value).SourceRange;
             EmitClosure(V, T);
@@ -10221,8 +10291,8 @@ begin
           else CovFunctionNote(Span, -1, D.LocalName);
         end;
         if D.LocalName = GOCCIA_DEFAULT_EXPORT_BINDING then
-          T := CompileFunction('default', Parameters, Body, False, False, False, False, IsGenerator, IsAsync)
-        else T := CompileFunction(D.LocalName, Parameters, Body, False, False, False, False, IsGenerator, IsAsync);
+          T := Returning(ReturnType).CompileFunction('default', Parameters, Body, False, False, False, False, IsGenerator, IsAsync)
+        else T := Returning(ReturnType).CompileFunction(D.LocalName, Parameters, Body, False, False, False, False, IsGenerator, IsAsync);
         T^.SourceRange := SourceRange;
       end;
       EmitClosure(R, T);
