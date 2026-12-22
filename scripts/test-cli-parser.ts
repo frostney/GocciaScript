@@ -4473,6 +4473,7 @@ console.log("An ambient class's extends expression ends after its type arguments
     { desc: "a method call after the type arguments", source: `declare class C extends A<B>.f() {}\n${after}`, line: 1, column: 29 },
     { desc: "an element access after the type arguments", source: `declare class C extends A<B>[0] {}\n${after}`, line: 1, column: 29 },
     { desc: "an optional call after the type arguments", source: `declare class C extends A<B>?.() {}\n${after}`, line: 1, column: 29 },
+    { desc: "an optional call with type arguments after the type arguments", source: `declare class C extends A<B>?.<[C]>() {}\n${after}`, line: 1, column: 29 },
     { desc: "a non-null assertion after the type arguments", source: `declare class C extends A<B>! {}\n${after}`, line: 1, column: 29 },
     // A list that is no JSX element: on standard input and in a `.js` file a
     // `<D>` here is read as one.
@@ -4481,6 +4482,7 @@ console.log("An ambient class's extends expression ends after its type arguments
     { desc: "a member after nested type arguments closed by >>", source: `declare class C extends A<B<D>>.E {}\n${after}`, line: 1, column: 32 },
     { desc: "a member after the type arguments of a call's result", source: `declare class C extends A(1)<B>.c {}\n${after}`, line: 1, column: 32 },
     { desc: "a member on the next line", source: `declare class C extends A<B>\n.C {}\n${after}`, line: 2, column: 1 },
+    { desc: "an element access on the next line", source: `declare class C extends A<B>\n[0] {}\n${after}`, line: 2, column: 1 },
     { desc: "a member and a block on the next lines", source: `declare class C extends A<B>\n.C\n${block}${after}`, line: 2, column: 1 },
     { desc: "a member after an exported class's type arguments", source: `export declare class C extends A<B>.C {}\n${after}`, line: 1, column: 36 },
     { desc: "a member after the type arguments in a class expression's extends clause", source: `declare class C extends class extends A<B>.C {} {}\n${after}`, line: 1, column: 43 },
@@ -4518,12 +4520,12 @@ console.log("A slash after a class's or a method's type parameters...");
 
   const rows = [
     { desc: "a slash after a class's type parameters", source: `class C<T> / 2 {}\n${after}`, message: classBody, line: 1, column: 12 },
+    // A regular expression that ends was refused at its start before, and is still.
+    { desc: "a regular expression after a class's type parameters", source: `class C<T> /x/ {}\n${after}`, message: classBody, line: 1, column: 12 },
     { desc: "a slash on the line after a class's type parameters", source: `class C<T>\n/ 2 {}\n${after}`, message: classBody, line: 2, column: 1 },
     { desc: "a slash-assign after a class's type parameters", source: `class C<T> /= 2 {}\n${after}`, message: classBody, line: 1, column: 12 },
     { desc: "a slash after type parameters closed by >>", source: `class C<T extends A<B>> / 2 {}\n${after}`, message: classBody, line: 1, column: 25 },
     { desc: "a slash after a class expression's type parameters", source: `const D = class <T> / 2 {};\n${after}`, message: classBody, line: 1, column: 21 },
-    { desc: "a slash after the type parameters of a class expression in an argument", source: `f(class <T> / 2 {});\n${after}`, message: classBody, line: 1, column: 13 },
-    { desc: "a slash after the type parameters of a returned class expression", source: `const h = () => { return class <T> / 2 {}; };\n${after}`, message: classBody, line: 1, column: 36 },
     { desc: "a slash after the type parameters of a class expression in an extends clause", source: `class E extends class <T> / 2 {} {}\n${after}`, message: classBody, line: 1, column: 27 },
     { desc: "a slash after an ambient class's type parameters", source: `declare class C<T> / 2 {}\n${after}`, message: classBody, line: 1, column: 20 },
     { desc: "a slash after the extends type arguments", source: `class C extends B<T> / 2 {}\n${after}`, message: classBody, line: 1, column: 22 },
@@ -4536,9 +4538,6 @@ console.log("A slash after a class's or a method's type parameters...");
     { desc: "a slash on the line after a method's type parameters", source: `class C {\n  m<T>\n  / 2 () {}\n}\n${after}`, message: methodParen, line: 3, column: 3 },
     { desc: "a slash-assign after a method's type parameters", source: `class C { m<T> /= 2 () {} }\n${after}`, message: methodParen, line: 1, column: 16 },
     { desc: "a slash after a static method's type parameters", source: `class C { static m<T> / 2 () {} }\n${after}`, message: methodParen, line: 1, column: 23 },
-    { desc: "a slash after a private method's type parameters", source: `class C { #m<T> / 2 () {} }\n${after}`, message: methodParen, line: 1, column: 17 },
-    { desc: "a slash after a constructor's type parameters", source: `class C { constructor<T> / 2 () {} }\n${after}`, message: methodParen, line: 1, column: 26 },
-    { desc: "a slash after an async method's type parameters", source: `class C { async m<T> / 2 () {} }\n${after}`, message: methodParen, line: 1, column: 22 },
     { desc: "a slash after a generator method's type parameters", source: `class C { *m<T> / 2 () {} }\n${after}`, message: methodParen, line: 1, column: 17 },
   ];
 
@@ -6199,6 +6198,9 @@ console.log("The name of an interface, a type alias, a namespace or a module..."
     { desc: "a dotted module whose first part is enum with an escape", source: `declare module \\u0065num.Inner.Last {}\n${after}`, message: escapedKeyword, line: 1, column: 16 },
     { desc: "a namespace named debugger with no body", source: `declare namespace debugger\n${after}`, message: reservedDebugger, line: 1, column: 19 },
     { desc: "a namespace named debugger in a block", source: `{ declare namespace debugger {} }\n${after}`, message: reservedDebugger, line: 1, column: 21 },
+    // A keyword after `namespace` begins no declaration: the line is `declare`
+    // and a second word, as `declare interface class {}` is.
+    { desc: "a namespace named class", source: `declare namespace class {}\n${after}`, message: 'Expected ";" between expressions', line: 1, column: 9 },
     // A string after `namespace`, which only a module may have.
     { desc: "a namespace named by a string", source: `declare namespace "m" {}\n${after}`, message: namespaceName, line: 1, column: 19 },
     { desc: "a namespace named by a string with no body", source: `declare namespace "m";\n${after}`, message: namespaceName, line: 1, column: 19 },

@@ -1197,6 +1197,12 @@ const
   AFTER_INTERFACE_NAME_TOKENS: TGocciaTokenTypeSet = [gttLeftBrace,
     gttExtends];
 
+  // What makes type arguments a call's or a tagged template's: a '(' or a
+  // template after them. A class's `extends` expression, ambient or not, goes
+  // on past type arguments only before one of these (#3115).
+  CALL_TYPE_ARGUMENT_FOLLOWERS: TGocciaTokenTypeSet = [gttLeftParen,
+    gttTemplate, gttTemplateHead];
+
   EXPRESSION_ONLY_TYPE_ARGUMENT_TOKENS: TGocciaTokenTypeSet = [
     gttAnd, gttOr, gttNullishCoalescing, gttNot,
     gttPlus, gttMinus, gttStar, gttSlash, gttPercent, gttPower,
@@ -18253,8 +18259,6 @@ end;
 function TGocciaParser.TryReadTypeArgumentList(const AConstructor: Boolean;
   const ACallOnly: Boolean): Boolean;
 const
-  CALL_FOLLOWERS: TGocciaTokenTypeSet = [gttLeftParen, gttTemplate,
-    gttTemplateHead];
   CONSTRUCTOR_FOLLOWERS: TGocciaTokenTypeSet = [gttLeftParen, gttSemicolon,
     gttComma, gttRightParen, gttRightBracket, gttRightBrace, gttEOF];
 var
@@ -18267,7 +18271,7 @@ begin
   else if ACallOnly then
     Followers := [gttLeftParen]
   else
-    Followers := CALL_FOLLOWERS;
+    Followers := CALL_TYPE_ARGUMENT_FOLLOWERS;
   SavedCurrent := FCurrent;
   if Assigned(FLexer) then
     SavedLexer := FLexer.CreateCheckpoint;
@@ -18396,7 +18400,7 @@ begin
       // '(' or a template, bar a method signature in an object type's
       // braces, so `a < f() > (c)` stays a comparison.
       if PreviousEndsOperand and
-        (TokenType in [gttLeftParen, gttTemplate, gttTemplateHead]) and
+        (TokenType in CALL_TYPE_ARGUMENT_FOLLOWERS) and
         (Innermost <> '{') then
       begin
         AEndsAtRejection := True;
@@ -20102,7 +20106,7 @@ begin
             // access, a non-null `!` or a second list after them is refused
             // at that token by the class head, as there.
             if not (PeekWithLexicalGoal(glgInputElementDiv).TokenType in
-               [gttLeftParen, gttTemplate, gttTemplateHead]) then
+               CALL_TYPE_ARGUMENT_FOLLOWERS) then
               Break;
           end;
         gttNot:

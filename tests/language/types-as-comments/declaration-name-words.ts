@@ -55,6 +55,7 @@ describe("words that name an interface or a type alias", () => {
   test("words only strict code reserves name a type alias and an interface", () => {
     type let = number;
     type static = string;
+    type yield = boolean;
     interface implements { a: number }
     const value: implements = { a: 3 };
     expect(value.a).toBe(3);
@@ -62,6 +63,7 @@ describe("words that name an interface or a type alias", () => {
 
   test("words that are keywords only in some places name a type alias and an interface", () => {
     type type = number;
+    type await = string;
     type declare = string;
     interface of { a: number }
     interface async { b: number }

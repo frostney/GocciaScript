@@ -55,29 +55,31 @@ before a name or a string, as `type` and `interface` do only before a name, and 
 is where a class that is not ambient reads them as part of the expression: there type arguments are a call's or a
 tagged template's, and anything else ends the expression. Any other token after the `>` is
 `Expected "{" before class body` at that token, with and without `--compat-asi`; `A<B>(1).C` and ``A<B>`t` `` go on as
-before. That refuses two heads TypeScript's parser reads: an optional call (`declare class C extends A<B>?.() {}`) and
-an element access on the line after the `>` (`declare class C extends A<B>` and then `[0] {}`), which it reads as an
-access of the instantiated expression. A class that is not ambient refuses both, and the ambient head follows that
-class, as ADR 0294 has it follow it for a `,` after the expression.
+before. That refuses heads TypeScript's parser reads: an optional call, with or without type arguments of its own
+(`declare class C extends A<B>?.() {}`, `A<B>?.<C>()`), and an element access on the line after the `>`
+(`declare class C extends A<B>` and then `[0] {}`), which it reads as an access of the instantiated expression. A class
+that is not ambient refuses each of them at the same token, and the ambient head follows that class, as ADR 0294 has it
+follow it for a `,` after the expression.
 
 **The token after a type parameter or type argument list is read by the head it ends, not by the list's reader.** No
 expression starts after a class's type parameters (a declaration, an expression or an ambient class), after a method's
 type parameters, or after the type arguments of a class's `extends` or `implements` clause, so the head reads that
 token under the goal that takes a `/` for a punctuator. A `/` or a `/=` there is the `SyntaxError` any other token
 there is, at that token: `Expected "{" before class body`, `Expected "," or "{" after implemented interface` or
-`Expected "(" after a method name`, as TypeScript reports `'{' expected`, `',' expected` or `'(' expected` there. Every
-other reader of such a list reads the token after it as it did, under its own goal. A function's type parameters are
-followed by its `(` read under the goal of a statement's or expression's start, and a `/` after a function's name, with
-or without type parameters, starts a regular expression there too, so that is a question of the function head, left
-out here.
+`Expected "(" after a method name`, and TypeScript's parser reports an error at the same token. Every other reader of
+such a list reads the token after it as it did, under its own goal. A function's type parameters are followed by its
+`(` read under the goal of a statement's or expression's start, and a `/` after a function's name, with or without type
+parameters, starts a regular expression there too, so that is a question of the function head, left out here
+([#3136](https://github.com/frostney/GocciaScript/issues/3136)).
 
 ## Consequences
 
 - Source that ran before is now a `SyntaxError`: an interface, a type alias, a namespace or a module named `debugger`
   or a reserved word written with an escape, and a namespace named by a string. TypeScript's parser or checker refuses
-  each of them (TS2427, TS2457, TS2819, TS1359, TS1260, TS1003).
-- `declare class C extends A<B>.C {}`, `A<B>?.C`, `A<B>[0]`, `A<B>!`, `A<B><D>` and `A<B>?.()` after an ambient
-  class's `extends` are now a `SyntaxError` at the token after the `>`, as they are for a class that is not ambient.
+  each of them (TS2427, TS2457, TS2819, TS1359, TS1003).
+- `declare class C extends A<B>.C {}`, `A<B>?.C`, `A<B>[0]`, `A<B>!`, `A<B><D>`, `A<B>?.()` and `A<B>?.<C>()` after an
+  ambient class's `extends` are now a `SyntaxError` at the token after the `>`, as they are for a class that is not
+  ambient.
 - `class C<T> / 2 {}` and the other heads above report the `/` where they reported a regular expression with no end;
   `class C<T> /x/ {}` reports the same token as before. Nothing that ran before stops running for this rule.
 - A declaration inside the body of a `declare namespace`, `declare module` or `declare global` is skipped with that body
