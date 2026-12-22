@@ -468,6 +468,7 @@ Use this checklist when adding a new built-in type:
 - [ ] Native: budgeted storage is charged before allocation and uncharged when freed, including on failure
 - [ ] Native: every method brand-checks `this`; values rooted across allocation and calls; write barrier on direct pointer stores
 - [ ] Native: Init procedure with `AddRoot` and `RealmVals` for each threadvar it fills
+- [ ] Native on an ordinary object (`okPlain`): the internal key that brands it made with `kfInternal or kfBuiltinSlot` and read only on the object itself, so structuredClone refuses it
 - [ ] Native: Init procedure called from `InitIntrinsics` in `Goccia.Engine`, after what it reads
 - [ ] Prelude: internal slots as private fields (structuredClone recognizes an instance by them), `markIntrinsic` on the class, intrinsics captured, every function a script can reach that is not a constructor written as a method, or as an arrow function where it reads neither `this` nor `arguments`, UTF-8 text
 - [ ] A new constructor added to `CONSTRUCTORS` in `tests/built-ins/built-in-function-objects/helpers/walk.js`, and a function a script is only handed or returned added to its hidden roots

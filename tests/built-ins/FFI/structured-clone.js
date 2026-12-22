@@ -247,8 +247,10 @@ describe("structuredClone with FFI data that clones", () => {
     } catch (e) {
       denied = e;
     }
+    expect(denied.name).toBe("PermissionDenied");
     const clone = structuredClone(denied);
     expect(clone instanceof Error).toBe(true);
+    expect(clone.name).toBe("Error");
     expect(clone.message).toBe(denied.message);
   });
 });

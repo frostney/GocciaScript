@@ -51,9 +51,13 @@ describe("the ModuleSource tag", () => {
     expect(keys).toEqual([]);
   });
 
-  test("the host's module source is tagged ModuleSource and an object inheriting from it is not", async () => {
+  test("the host's module source is tagged ModuleSource", async () => {
     const hostSource = await import.source("<module source>");
     expect(Object.prototype.toString.call(hostSource)).toBe("[object ModuleSource]");
+  });
+
+  test("an object made with Object.create from the host's module source is not tagged ModuleSource", async () => {
+    const hostSource = await import.source("<module source>");
     expect(Object.prototype.toString.call(Object.create(hostSource))).toBe("[object Object]");
   });
 });

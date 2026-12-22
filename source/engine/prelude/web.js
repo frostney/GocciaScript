@@ -493,7 +493,8 @@
       }
       // an ordinary object, unless it is an instance of a prelude's class (its internal slots are private fields:
       // plainCloneable sees them on a real instance, whichever prototype it has now, and on no object that only
-      // inherits from the class's prototype, which HTML's last step copies as any other ordinary object). The
+      // inherits from the class's prototype, which HTML's last step copies as any other ordinary object) or an
+      // ordinary object native code branded with an internal key, which plainCloneable sees the same way (ADR 0297). The
       // refusal reads no property of it: cloneRefusalTag names it without running a getter or a Proxy trap
       if (!n.plainCloneable(v)) throw cloneError(n.cloneRefusalTag(v) + ' object');
       if (isArray(v)) {

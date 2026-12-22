@@ -53,4 +53,4 @@ Two other ways were weighed:
   the flag, as `docs/adding-built-in-types.md` asks. A native type that does not clones as a plain object, as these
   did before.
 - Nothing is added per instance or to a hot path: the flag is on the key atom, and the clone already scanned each
-  object's keys.
+  object's keys. The host's module source gains its mark, one hidden key, once per realm when it is first made.

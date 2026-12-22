@@ -10,9 +10,10 @@ features: [structuredClone]
 // built-in's prototype is not one (inherited-prototypes.js). Making a plain
 // URL, Headers or Temporal.Duration throw is unsupported.js's.
 
-const expectDataCloneError = (make) => {
+const expectDataCloneError = (make, message) => {
+  const fields = message === undefined ? { name: "DataCloneError", code: 25 } : { name: "DataCloneError", code: 25, message };
   expect(() => structuredClone(make())).toThrow(DOMException);
-  expect(() => structuredClone(make())).toThrow(expect.objectContaining({ name: "DataCloneError", code: 25 }));
+  expect(() => structuredClone(make())).toThrow(expect.objectContaining(fields));
 };
 const url = () => new URL("https://a.example/");
 
@@ -159,14 +160,14 @@ describe("an object a built-in hands out", () => {
 
   test("the host module source throws DataCloneError", async () => {
     const hostSource = await import.source("<module source>");
-    expectDataCloneError(() => hostSource);
+    expectDataCloneError(() => hostSource, "Object object could not be cloned.");
   });
 
   test("the host module source whose prototype was set to null throws DataCloneError", async () => {
     const hostSource = await import.source("<module source>");
     const prototype = Object.getPrototypeOf(hostSource);
     try {
-      expectDataCloneError(() => Object.setPrototypeOf(hostSource, null));
+      expectDataCloneError(() => Object.setPrototypeOf(hostSource, null), "Object object could not be cloned.");
     } finally {
       Object.setPrototypeOf(hostSource, prototype);
     }
@@ -176,7 +177,7 @@ describe("an object a built-in hands out", () => {
     const hostSource = await import.source("<module source>");
     const prototype = Object.getPrototypeOf(hostSource);
     try {
-      expectDataCloneError(() => Object.setPrototypeOf(hostSource, Object.prototype));
+      expectDataCloneError(() => Object.setPrototypeOf(hostSource, Object.prototype), "Object object could not be cloned.");
     } finally {
       Object.setPrototypeOf(hostSource, prototype);
     }
