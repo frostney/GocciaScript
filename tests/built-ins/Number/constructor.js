@@ -200,21 +200,44 @@ describe("Number constructor", () => {
   });
 
   test("converting a long decimal grows linearly with digit count", () => {
+    // Pair the large and small inputs inside each round, alternating which runs
+    // first, and take the median of the per-round ratios so load shifting between
+    // stretches does not skew linear code past the bound.
     const MIN_ROUND_MS = 15;
-    const measurePerCall = (text) => {
-      const probeStart = performance.now();
-      Number(text);
-      const probe = Math.max(performance.now() - probeStart, 0.01);
-      const calls = Math.min(2000, Math.max(1, Math.ceil(MIN_ROUND_MS / probe)));
-      let best = Infinity;
-      for (const _ of Array.from({ length: 7 })) {
-        const start = performance.now();
-        for (const __ of Array.from({ length: calls })) {
-          Number(text);
-        }
-        best = Math.min(best, (performance.now() - start) / calls);
+    const MAX_LARGE_CALLS = 200;
+    const ROUNDS = 11;
+    const timeBatch = (text, calls) => {
+      const start = performance.now();
+      for (const _ of Array.from({ length: calls })) {
+        Number(text);
       }
-      return best;
+      return (performance.now() - start) / calls;
+    };
+    const growth = (smallText, largeText, scale) => {
+      Number(smallText);
+      const probeStart = performance.now();
+      Number(largeText);
+      const probe = Math.max(performance.now() - probeStart, 0.01);
+      const largeCalls = Math.min(
+        MAX_LARGE_CALLS,
+        Math.max(1, Math.ceil(MIN_ROUND_MS / probe)),
+      );
+      const smallCalls = largeCalls * scale;
+      const ratios = [];
+      for (const round of Array.from({ length: ROUNDS }, (_, index) => index)) {
+        let smallTime;
+        let largeTime;
+        if (round % 2 === 0) {
+          largeTime = timeBatch(largeText, largeCalls);
+          smallTime = timeBatch(smallText, smallCalls);
+        } else {
+          smallTime = timeBatch(smallText, smallCalls);
+          largeTime = timeBatch(largeText, largeCalls);
+        }
+        ratios.push(largeTime / smallTime);
+      }
+      ratios.sort((a, b) => a - b);
+      return ratios[Math.floor(ratios.length / 2)];
     };
 
     // 10x more digits costs about 10x as much when linear, ~100x when quadratic.
@@ -222,12 +245,12 @@ describe("Number constructor", () => {
     const largeFraction = "0." + "1".repeat(50000);
     expect(Number(smallFraction)).toBe(1 / 9);
     expect(Number(largeFraction)).toBe(1 / 9);
-    expect(measurePerCall(largeFraction) / measurePerCall(smallFraction)).toBeLessThan(30);
+    expect(growth(smallFraction, largeFraction, 10)).toBeLessThan(30);
 
     const smallIntegerExp = "1".repeat(5000) + "e-5000";
     const largeIntegerExp = "1".repeat(50000) + "e-50000";
     expect(Number(smallIntegerExp)).toBe(1 / 9);
     expect(Number(largeIntegerExp)).toBe(1 / 9);
-    expect(measurePerCall(largeIntegerExp) / measurePerCall(smallIntegerExp)).toBeLessThan(30);
+    expect(growth(smallIntegerExp, largeIntegerExp, 10)).toBeLessThan(30);
   });
 });
