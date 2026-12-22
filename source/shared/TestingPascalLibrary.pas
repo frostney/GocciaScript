@@ -686,10 +686,13 @@ end;
 
 { TTestRunner }
 
-procedure RecordTestFailure(var AResult: TTestResult; const AError: Exception);
+procedure RecordTestFailure(var AResult: TTestResult; const AError: TObject);
 begin
   AResult.Status := tsFail;
-  AResult.ErrorMessage := AError.Message;
+  if AError is Exception then
+    AResult.ErrorMessage := Exception(AError).Message
+  else
+    AResult.ErrorMessage := AError.ClassName;
   if AError is EDetailedError then
     AResult.ErrorDetail := EDetailedError(AError).Detail
   else
@@ -775,19 +778,11 @@ begin
         try
           ASuite.AfterEach;
         except
-          on E: Exception do
-            if not TestFailed then
-            begin
-              TestFailed := True;
-              RecordTestFailure(Result, E);
-            end;
           on E: TObject do
             if not TestFailed then
             begin
               TestFailed := True;
-              Result.Status := tsFail;
-              Result.ErrorMessage := E.ClassName;
-              Result.ErrorDetail := '';
+              RecordTestFailure(Result, E);
             end;
         end;
       end;

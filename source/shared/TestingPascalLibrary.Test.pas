@@ -814,6 +814,7 @@ type
   private
     FLog: string;
     FAfterEachCount: Integer;
+    FRaiseInAfterEach: Boolean;
     procedure RaisesObject;
   protected
     procedure BeforeEach; override;
@@ -822,6 +823,7 @@ type
     procedure SetupTests; override;
     property Log: string read FLog;
     property AfterEachCount: Integer read FAfterEachCount;
+    property RaiseInAfterEach: Boolean read FRaiseInAfterEach write FRaiseInAfterEach;
   end;
 
   TSimplePassingSuite = class(TTestSuite)
@@ -1126,6 +1128,8 @@ procedure TNonExceptionRaiseSuite.AfterEach;
 begin
   Inc(FAfterEachCount);
   AppendLog(FLog, 'after');
+  if FRaiseInAfterEach then
+    raise Exception.Create('cleanup failed after non-Exception raise');
 end;
 
 procedure TNonExceptionRaiseSuite.RaisesObject;
@@ -1370,14 +1374,58 @@ begin
   finally
     Runner.Free;
   end;
+
+  CaughtObject := False;
+  Runner := TTestRunner.Create;
+  try
+    Runner.Silent := True;
+    Suite := TNonExceptionRaiseSuite.Create('non-exception-raise-with-aftereach-error');
+    Suite.RaiseInAfterEach := True;
+    Runner.AddSuite(Suite);
+    try
+      Runner.Run;
+    except
+      on TNonExceptionRaisedObject do
+        CaughtObject := True;
+    end;
+
+    Expect<Boolean>(CaughtObject).ToBe(True);
+    Expect<Integer>(Runner.Results.Count).ToBe(0);
+    Expect<Integer>(Suite.AfterEachCount).ToBe(1);
+    Expect<string>(Suite.Log).ToBe('before;raise;after');
+  finally
+    Runner.Free;
+  end;
 end;
 
 procedure TTestingPascalLibraryTests.TestSilentDefaultsToFalseAndSuppressesOutput;
 var
   Runner: TTestRunner;
-  SavedOutput: Text;
   SilentCapturePath, VerboseCapturePath: string;
   SilentText, VerboseText: string;
+
+  procedure RunCapturingOutput(const ARunner: TTestRunner; const APath: string);
+  var
+    SavedOutput: Text;
+    Opened: Boolean;
+  begin
+    Flush(Output);
+    SavedOutput := Output;
+    Opened := False;
+    try
+      AssignFile(Output, APath);
+      Rewrite(Output);
+      Opened := True;
+      ARunner.Run;
+    finally
+      try
+        if Opened then
+          CloseFile(Output);
+      finally
+        Output := SavedOutput;
+      end;
+    end;
+  end;
 
   function ReadAllText(const APath: string): string;
   var
@@ -1407,16 +1455,7 @@ begin
       Expect<Boolean>(Runner.Silent).ToBe(False);
       Runner.Silent := True;
       Runner.AddSuite(TSimplePassingSuite.Create('silent-suite'));
-      Flush(Output);
-      SavedOutput := Output;
-      AssignFile(Output, SilentCapturePath);
-      Rewrite(Output);
-      try
-        Runner.Run;
-      finally
-        CloseFile(Output);
-        Output := SavedOutput;
-      end;
+      RunCapturingOutput(Runner, SilentCapturePath);
     finally
       Runner.Free;
     end;
@@ -1424,16 +1463,7 @@ begin
     Runner := TTestRunner.Create;
     try
       Runner.AddSuite(TSimplePassingSuite.Create('verbose-suite'));
-      Flush(Output);
-      SavedOutput := Output;
-      AssignFile(Output, VerboseCapturePath);
-      Rewrite(Output);
-      try
-        Runner.Run;
-      finally
-        CloseFile(Output);
-        Output := SavedOutput;
-      end;
+      RunCapturingOutput(Runner, VerboseCapturePath);
     finally
       Runner.Free;
     end;
