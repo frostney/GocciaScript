@@ -82,9 +82,13 @@ describe("return types that stay unenforced", () => {
     const checkList = (value): asserts value is string[] => {};
     const checkText = (value): asserts value is string => {};
     const checkNamed = (is): is is string[] => true;
+    const checkReadonly = (readonly): readonly is [] => true;
     expect([isList([]), isEmpty([]), isText(1), isCallback(1)]).toEqual([true, true, false, false]);
+    // `asserts value` alone has no `is`: it reads as an unknown name, which is not enforced.
     expect([check(1), checkList(1), checkText(1)]).toEqual([undefined, undefined, undefined]);
     expect(checkNamed(1)).toBe(true);
+    // TypeScript reads `readonly is []` as a predicate on a value named `readonly`.
+    expect(checkReadonly(1)).toBe(true);
     class Box {
       full = true;
       isFull(): this is Box[] { return this.full; }
@@ -309,6 +313,20 @@ describe("the value checked is the one the caller gets", () => {
     expect(f(2000, one)).toBe(1);
     expect(() => f(2000, text)).toThrow(TypeError);
     expect(() => outer(2000)).toThrow(TypeError);
+    const checked = (): number => text();
+    const deep = (n) => {
+      if (n > 0) {
+        const name = deep(n - 1);
+        return name;
+      }
+      try {
+        checked();
+        return "none";
+      } catch (e) {
+        return e.name;
+      }
+    };
+    expect(deep(1500)).toBe("TypeError");
   });
 
   test("a class constructor is not checked: its caller gets the object", () => {

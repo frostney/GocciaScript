@@ -341,7 +341,8 @@ end;
 
 { Whether ATokens spells a type predicate, as TypeScript starts one: a name or
   `this` followed by `is`, with or without `asserts` before it. `typeof` is
-  reserved, so `typeof is[]` is an array of the type of a variable `is`.
+  reserved, so `typeof is[]` is an array of the type of a variable `is`; the
+  other type operators are not, so `readonly is[]` is a predicate.
   `asserts x` has no `is`, and reads as no type of its own. }
 function IsTypePredicateTokens(const ATokens: TTypeAnnotationTokens): Boolean;
 begin
