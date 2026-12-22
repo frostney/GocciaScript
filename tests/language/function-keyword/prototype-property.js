@@ -776,3 +776,215 @@ test("class static method: async generator method has async generator prototype"
   expect(Object.prototype.hasOwnProperty.call(C.gen, "prototype")).toBe(true);
   expect(Object.getPrototypeOf(C.gen.prototype)).toBe(Object.getPrototypeOf(async function* () {}).prototype);
 });
+
+test("in and Reflect.has see prototype before it is read on every function kind that owns one", () => {
+  const expectHasBeforeAndAfter = (makeFn) => {
+    const f = makeFn();
+    expect("prototype" in f).toBe(true);
+    expect(Reflect.has(f, "prototype")).toBe(true);
+    expect("prototype" in Object.create(f)).toBe(true);
+    expect(Reflect.has(Object.create(f), "prototype")).toBe(true);
+    expect(Object.hasOwn(f, "prototype")).toBe(true);
+    expect(Object.prototype.hasOwnProperty.call(f, "prototype")).toBe(true);
+
+    const proto = f.prototype;
+    expect(typeof proto).toBe("object");
+    expect(proto).not.toBeNull();
+    expect("prototype" in f).toBe(true);
+    expect(Reflect.has(f, "prototype")).toBe(true);
+    expect("prototype" in Object.create(f)).toBe(true);
+    expect(Object.hasOwn(f, "prototype")).toBe(true);
+  };
+
+  expectHasBeforeAndAfter(() => function () {});
+  expectHasBeforeAndAfter(() => {
+    function decl() {}
+    return decl;
+  });
+  expectHasBeforeAndAfter(() => function named() {});
+  expectHasBeforeAndAfter(() => function* () {});
+  expectHasBeforeAndAfter(() => async function* () {});
+  expectHasBeforeAndAfter(() => class C {});
+  expectHasBeforeAndAfter(() => ({ *m() {} }).m);
+  expectHasBeforeAndAfter(() => ({ async *m() {} }).m);
+  expectHasBeforeAndAfter(() => {
+    class C {
+      *m() {}
+    }
+    return C.prototype.m;
+  });
+  expectHasBeforeAndAfter(() => {
+    class C {
+      static async *m() {}
+    }
+    return C.m;
+  });
+});
+
+test("in and Reflect.has see prototype on generators whose prototype chain is null before any read", () => {
+  const factories = [
+    () => function* () {},
+    () => async function* () {},
+    () => ({ *m() {} }).m,
+    () => ({ async *m() {} }).m,
+    () => {
+      class C {
+        *m() {}
+      }
+      return C.prototype.m;
+    },
+    () => {
+      class C {
+        async *m() {}
+      }
+      return C.prototype.m;
+    },
+  ];
+
+  for (const makeFn of factories) {
+    const g = makeFn();
+    Object.setPrototypeOf(g, null);
+    expect("prototype" in g).toBe(true);
+    expect(Reflect.has(g, "prototype")).toBe(true);
+    expect("prototype" in Object.create(g)).toBe(true);
+    expect(Reflect.has(Object.create(g), "prototype")).toBe(true);
+    expect(Object.hasOwn(g, "prototype")).toBe(true);
+    expect(typeof g.prototype).toBe("object");
+  }
+});
+
+test("in and Reflect.has stay false for callables that do not own prototype", () => {
+  const factories = [
+    () => () => {},
+    () => async () => {},
+    () => ({ m() {} }).m,
+    () => async function () {},
+    () => {
+      async function decl() {}
+      return decl;
+    },
+    () => ({ async m() {} }).m,
+    () => Object.getOwnPropertyDescriptor({ get x() {} }, "x").get,
+    () => Object.getOwnPropertyDescriptor({ set x(_v) {} }, "x").set,
+    () => {
+      class C {
+        m() {}
+      }
+      return C.prototype.m;
+    },
+    () => {
+      class C {
+        static m() {}
+      }
+      return C.m;
+    },
+    () => (function () {}).bind(null),
+  ];
+
+  for (const makeFn of factories) {
+    const f = makeFn();
+    expect("prototype" in f).toBe(false);
+    expect(Reflect.has(f, "prototype")).toBe(false);
+    expect("prototype" in Object.create(f)).toBe(false);
+    expect(Object.hasOwn(f, "prototype")).toBe(false);
+
+    expect(f.prototype).toBeUndefined();
+    expect("prototype" in f).toBe(false);
+    expect(Reflect.has(f, "prototype")).toBe(false);
+    expect("prototype" in Object.create(f)).toBe(false);
+    expect(Object.hasOwn(f, "prototype")).toBe(false);
+  }
+});
+
+test("in and Reflect.has handle computed keys, proxies, non-extensible functions, and overwritten prototype", () => {
+  const f1 = function () {};
+  const computed = "proto" + "type";
+  expect(computed in f1).toBe(true);
+  expect(Reflect.has(f1, { toString: () => "prototype" })).toBe(true);
+  expect(Symbol("prototype") in f1).toBe(false);
+  expect(Reflect.has(f1, Symbol("prototype"))).toBe(false);
+
+  const f2 = function () {};
+  const proxy = new Proxy(f2, {});
+  expect("prototype" in proxy).toBe(true);
+  expect(Reflect.has(proxy, "prototype")).toBe(true);
+
+  const f3 = function () {};
+  const childProxy = new Proxy(Object.create(f3), {});
+  expect("prototype" in childProxy).toBe(true);
+  expect(Reflect.has(childProxy, "prototype")).toBe(true);
+
+  const f4 = function () {};
+  const rejectingProxy = new Proxy(f4, {
+    has() {
+      return false;
+    },
+  });
+  expect(() => "prototype" in rejectingProxy).toThrow(TypeError);
+  expect(() => Reflect.has(rejectingProxy, "prototype")).toThrow(TypeError);
+
+  const f5 = function () {};
+  Object.preventExtensions(f5);
+  expect("prototype" in f5).toBe(true);
+  expect(Reflect.has(f5, "prototype")).toBe(true);
+  expect(typeof f5.prototype).toBe("object");
+  expect(Object.isExtensible(f5)).toBe(false);
+
+  const f6 = function () {};
+  f6.prototype = undefined;
+  expect("prototype" in f6).toBe(true);
+  expect(Reflect.has(f6, "prototype")).toBe(true);
+  expect(f6.prototype).toBeUndefined();
+
+  const f7 = function () {};
+  expect("prototype" in f7).toBe(true);
+  expect(f7.prototype.constructor).toBe(f7);
+});
+
+test("global scope lookup sees unread function prototype and computed properties on globalThis prototype chain", () => {
+  const originalProto = Object.getPrototypeOf(globalThis);
+  try {
+    const f = function () {};
+    Object.setPrototypeOf(globalThis, f);
+    expect(typeof prototype).toBe("object");
+    expect(prototype).toBe(f.prototype);
+
+    const g = function* () {};
+    Object.setPrototypeOf(g, null);
+    Object.setPrototypeOf(globalThis, g);
+    expect(typeof prototype).toBe("object");
+    expect(prototype).toBe(g.prototype);
+
+    const arrow = () => {};
+    Object.setPrototypeOf(globalThis, arrow);
+    expect(typeof prototype).toBe("undefined");
+
+    const arr = [1, 2];
+    Object.setPrototypeOf(globalThis, arr);
+    expect(typeof length).toBe("number");
+    expect(length).toBe(2);
+
+    const str = new String("abc");
+    Object.setPrototypeOf(globalThis, str);
+    expect(typeof length).toBe("number");
+    expect(length).toBe(3);
+
+    const fAssign = function () {};
+    Object.setPrototypeOf(globalThis, fAssign);
+    const replacement = { tag: "global-assign" };
+    prototype = replacement;
+    expect(Object.hasOwn(globalThis, "prototype")).toBe(true);
+    expect(globalThis.prototype).toBe(replacement);
+    delete globalThis.prototype;
+
+    const fImpure = function () {};
+    Object.setPrototypeOf(globalThis, fImpure);
+    prototype = (() => ({ tag: "impure-rhs" }))();
+    expect(Object.hasOwn(globalThis, "prototype")).toBe(true);
+    expect(globalThis.prototype.tag).toBe("impure-rhs");
+    delete globalThis.prototype;
+  } finally {
+    delete globalThis.prototype;
+    Object.setPrototypeOf(globalThis, originalProto);
+  }
+});
