@@ -18,8 +18,9 @@ import { dirname, join, relative } from "path";
 import { clean, mkdtemp } from "../test-cli/tmpdir";
 import { findMarkdownFiles } from "./markdown-files";
 
-// Environment variables that point git at another repository or index,
-// overriding both cwd and GIT_CEILING_DIRECTORIES (for example in a git hook).
+// Environment variables that redirect git to another repository, index or
+// object store (for example in a git hook); GIT_DIR also bypasses cwd and
+// GIT_CEILING_DIRECTORIES.
 const GIT_REDIRECT_VARS = [
   "GIT_DIR",
   "GIT_WORK_TREE",
@@ -60,8 +61,8 @@ const write = (root: string, path: string, content = "# doc\n"): void => {
 
 const git = (root: string, ...args: string[]): void => {
   // Pass process.env explicitly: Bun's spawnSync ignores in-process edits to
-  // process.env when env is omitted.
-  const result = spawnSync("git", args, { cwd: root, encoding: "utf8", env: { ...process.env } });
+  // process.env when env is omitted. Pin LC_ALL=C for English git errors.
+  const result = spawnSync("git", args, { cwd: root, encoding: "utf8", env: { ...process.env, LC_ALL: "C" } });
   if (result.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${result.stderr}`);
 };
 
@@ -169,6 +170,12 @@ try {
       walked,
     );
 
+    expectThrows(
+      "self-test isolation: git helper sees GIT_CEILING_DIRECTORIES",
+      () => git(root, "rev-parse", "--git-dir"),
+      /not a git repository/i,
+    );
+
     // Caller git overrides (such as GIT_DIR / GIT_WORK_TREE from a git hook)
     // bypass GIT_CEILING_DIRECTORIES unless cleared before invoking git.
     process.env.GIT_DIR = join(sandbox, ".git");
@@ -176,7 +183,7 @@ try {
     process.env.GIT_INDEX_FILE = join(sandbox, ".git", "index");
     try {
       expectFiles(
-        "self-test isolation: withIsolatedGitEnv clears caller git redirect variables",
+        "self-test isolation: a caller GIT_DIR does not bypass the ceiling",
         withIsolatedGitEnv(sandbox, () => discover(root)),
         walked,
       );
