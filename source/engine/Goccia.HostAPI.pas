@@ -3423,17 +3423,41 @@ begin
   Result := True;
 end;
 
-{ astParse(source, jsx, module, tokens, expressions, fileName): goccia:ast's parse as JSON text (Goccia.AST.Report);
-  a source that does not parse throws its SyntaxError }
+{ astParse(source, jsx, module, tokens, expressions, fileName[, compat]): goccia:ast's parse as JSON text
+  (Goccia.AST.Report). When compat is omitted or undefined, the host's language modes apply; when an array of mode
+  names is passed, it sets the exact compatibility modes for that parse alone. A source that does not parse throws its
+  SyntaxError; an unknown mode name throws RangeError. }
 function Host_ASTParse(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var Json: string;
+var Json: string; Opts: TGocciaSourcePipelineOptions; CompatArr: PObj; Elem: TValue; Mode: UnicodeString;
+  CompatFlag: TGocciaCompatibility; I, Count: Integer;
   function Flag(I: Integer): Boolean;
   begin
     Result := (Argc >= I) and (Args[I] = VTrue);
   end;
 begin
+  if (Argc >= 7) and (Args[7] <> VUndefined) then
+  begin
+    { defensive guard: host.js validates compat and copies it into a dense array of strings }
+    if not IsObject(Args[7]) or (ObjOf(Args[7])^.OKind <> okArray) then
+      Exit(ThrowTypeError('parse compat option must be an array of mode names'));
+    Opts := TGocciaSourcePipeline.DefaultOptions;
+    CompatArr := ObjOf(Args[7]);
+    Count := ArrayLen(CompatArr);
+    for I := 0 to Count - 1 do
+    begin
+      Elem := CompatArr^.Elements^.Data[I];
+      if not IsString(Elem) then
+        Exit(ThrowTypeError('parse compat mode names must be strings'));
+      Mode := StrToUnicode(StrOf(Elem));
+      if not TryParseCompatibilityModeName(Mode, CompatFlag) then
+        Exit(ThrowError('RangeError', 'Unknown compat mode: "' + Mode + '"'));
+      Include(Opts.Compatibility, CompatFlag);
+    end;
+  end
+  else
+    Opts := ActivePipelineOptions(False);
   try
-    Json := ASTReportJSON(ArgStr(Args, Argc, 1), ActivePipelineOptions(False), Flag(2), Flag(3), Flag(4), Flag(5),
+    Json := ASTReportJSON(ArgStr(Args, Argc, 1), Opts, Flag(2), Flag(3), Flag(4), Flag(5),
       ArgStr(Args, Argc, 6));
   except
     on E: EGocciaASTSyntaxError do Exit(ThrowError('SyntaxError', UTF8DecodeKeepingNoncharacters(E.Message)));
@@ -3849,7 +3873,7 @@ begin
   DefineNative(RootAt(TempTop - 1), 'asyncSet', Host_AsyncSet, 1);
   DefineNative(RootAt(TempTop - 1), 'vitestSource', Host_VitestSource, 1);
   DefineNative(RootAt(TempTop - 1), 'testingModule', Host_TestingModule, 0);
-  DefineNative(RootAt(TempTop - 1), 'astParse', Host_ASTParse, 6);
+  DefineNative(RootAt(TempTop - 1), 'astParse', Host_ASTParse, 7);
   DefineNative(RootAt(TempTop - 1), 'dataParse', Host_DataParse, 2);
   DefineNative(RootAt(TempTop - 1), 'fileURL', Host_FileURL, 1);
   DefineNative(RootAt(TempTop - 1), 'inspectDepth', Host_InspectDepth, 0);

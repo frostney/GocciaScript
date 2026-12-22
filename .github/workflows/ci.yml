@@ -316,16 +316,19 @@ jobs:
 
           mkdir -p "build"
 
-          # compile-programs.py writes the baked version constants
-          # (Goccia.Version.Generated.inc) before its compilers start.
+          # compile-programs.py's build.pas generate run writes the baked
+          # version constants (Goccia.Version.Generated.inc), with one build
+          # date for the step, before its compilers start.
           # Use the runner's cores without sharing FPC unit/resource caches.
-          # All programs still receive -B and the same production flags.
+          # The tests and compliance runners still receive -B, and every
+          # program the same production flags.
           if [ "$OS" = darwin ]; then
             JOBS="$(sysctl -n hw.logicalcpu)"
           else
             JOBS="$(nproc)"
           fi
           if [ "$JOBS" -gt 4 ]; then JOBS=4; fi
+          # shellcheck disable=SC2086 # EXTRA_FLAGS holds several options
           python3 .github/scripts/compile-programs.py --jobs "$JOBS" "$CPU" "$OS" -- $EXTRA_FLAGS
 
       - name: Fetch ICU for Windows
@@ -417,9 +420,9 @@ jobs:
   # faults reach the process as signals on Linux and macOS and as SEH exceptions
   # on Windows, so each platform runs them. No shipped target sets
   # GOCCIA_FAULT_INJECTION, and the artifact is not named gocciascript-*, so
-  # nothing that packages a build picks it up. It builds beside `build`, as
-  # build.pas does (the same runners, link libraries and flags), so the hook's
-  # builds do not lengthen the path every other job waits on.
+  # nothing that packages a build picks it up. It builds beside `build`, with
+  # compile-programs.py as build does (the same runners, link libraries and
+  # flags), so the hook's builds do not lengthen the path every other job waits on.
   fault-build:
     needs: supersede
     runs-on: ${{ matrix.runner }}
@@ -512,17 +515,23 @@ jobs:
             darwin)
               SDK_ROOT="$(xcrun --show-sdk-path)"
               EXTRA_FLAGS="-Fl${SDK_ROOT}/usr/lib -k-F${SDK_ROOT}/System/Library/Frameworks"
-              # instantfpc compiles build.pas for the host, which on a macOS
-              # runner needs the SDK paths too (as in compile-programs.py)
-              export INSTANTFPCOPTIONS="${INSTANTFPCOPTIONS:-} ${EXTRA_FLAGS}"
               ;;
             *)
               EXTRA_FLAGS=""
               ;;
           esac
-          FPC_TARGET_CPU="${{ matrix.cpu }}" FPC_TARGET_OS="${{ matrix.os }}" \
-            GOCCIA_VARIANT=FaultInjection GOCCIA_FPC_FLAGS="${EXTRA_FLAGS} -dGOCCIA_FAULT_INJECTION" \
-            ./build.pas --prod runner testrunner benchmarkrunner bundler repl loaderbare test262runner fuzzharness tomlcompliancerunner yamlcompliancerunner
+          # every application and both compliance runners, each through a
+          # build.pas run of its own as the variant FaultInjection, as many at
+          # a time as build runs compilers
+          if [ "${{ matrix.os }}" = darwin ]; then
+            JOBS="$(sysctl -n hw.logicalcpu)"
+          else
+            JOBS="$(nproc)"
+          fi
+          if [ "$JOBS" -gt 4 ]; then JOBS=4; fi
+          # shellcheck disable=SC2086 # EXTRA_FLAGS holds several options
+          python3 .github/scripts/compile-programs.py --jobs "$JOBS" --variant FaultInjection \
+            --variant-flags=-dGOCCIA_FAULT_INJECTION "${{ matrix.cpu }}" "${{ matrix.os }}" -- $EXTRA_FLAGS
 
       - name: Upload the fault-injection applications
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7

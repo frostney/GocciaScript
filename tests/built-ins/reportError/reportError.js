@@ -25,6 +25,18 @@ const report = (value) => {
 };
 
 describe("reportError", () => {
+  test("is a writable, enumerable, configurable property of the global object, a function named reportError with length 1 and native source", () => {
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, "reportError");
+    expect(descriptor.value).toBe(reportError);
+    expect(descriptor.writable).toBe(true);
+    expect(descriptor.enumerable).toBe(true);
+    expect(descriptor.configurable).toBe(true);
+    expect(Object.keys(globalThis).includes("reportError")).toBe(true);
+    expect(reportError.name).toBe("reportError");
+    expect(reportError.length).toBe(1);
+    expect(Function.prototype.toString.call(reportError)).toBe("function reportError() { [native code] }");
+  });
+
   test("reports its argument", () => {
     const events = report("plain");
     expect(events.length).toBe(1);

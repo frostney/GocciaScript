@@ -894,6 +894,42 @@ await section("Bare Loader: no runtime globals...", async () => {
     throw new Error(`Bare runtime-global check mismatch, got: ${output}`);
 });
 
+await section("Bare Loader: only atob and btoa are enumerable on globalThis...", async () => {
+  const source = [
+    "print(Object.keys(globalThis).sort().join(','));",
+    "print(Object.getOwnPropertyDescriptor(globalThis, 'atob').enumerable, Object.getOwnPropertyDescriptor(globalThis, 'btoa').enumerable);",
+    "print(Object.getOwnPropertyDescriptor(globalThis, 'Object').enumerable, Object.getOwnPropertyDescriptor(globalThis, 'DOMException').enumerable);",
+    "",
+  ].join("\n");
+  for (const env of [{}, { GOCCIA_LAZY_SETUP: "0" }]) {
+    const proc = spawnSync([BARE], {
+      stdin: new TextEncoder().encode(source),
+      stdout: "pipe",
+      stderr: "pipe",
+      env: { ...process.env, ...env },
+    });
+    const out = normalizeLineEndings(proc.stdout.toString()).trim();
+    if (proc.exitCode !== 0 || out !== "atob,btoa\ntrue true\nfalse false")
+      throw new Error(`Bare loader global enumerability mismatch (${JSON.stringify(env)}):\nstdout=${out}\nstderr=${proc.stderr.toString()}`);
+  }
+});
+
+await section("Runner: only the 10 web platform global operations and attributes are enumerable on globalThis...", async () => {
+  const source = "console.log(Object.keys(globalThis).sort().join(','));\n";
+  const want = "atob,btoa,fetch,onerror,onrejectionhandled,onunhandledrejection,performance,queueMicrotask,reportError,structuredClone";
+  for (const env of [{}, { GOCCIA_LAZY_SETUP: "0" }]) {
+    const proc = spawnSync([RUNNER], {
+      stdin: new TextEncoder().encode(source),
+      stdout: "pipe",
+      stderr: "pipe",
+      env: { ...process.env, ...env },
+    });
+    const firstLine = normalizeLineEndings(proc.stdout.toString()).split("\n")[0]?.trim() ?? "";
+    if (proc.exitCode !== 0 || firstLine !== want)
+      throw new Error(`Runner global enumerability mismatch (${JSON.stringify(env)}):\nstdout=${proc.stdout.toString()}\nstderr=${proc.stderr.toString()}`);
+  }
+});
+
 await section("Bare Loader: module source type...", async () => {
   const proc = spawnSync([BARE, "--print", "--source-type=module"], {
     stdin: new TextEncoder().encode("this === undefined;\n"),
@@ -13142,7 +13178,7 @@ await section("Runner sandbox mode: a nested child's first use of the web platfo
       "const keys = (o) => Reflect.ownKeys(o).map(String).join(',');",
       "const W = ['URL', 'URLSearchParams', 'TextEncoder', 'TextDecoder', 'DOMException', 'ErrorEvent', 'PromiseRejectionEvent', 'Event', 'CustomEvent', 'AbortController', 'AbortSignal', 'Blob', 'File', 'Headers', 'Response', 'fetch'];",
       "const before = keys(globalThis);",
-      "console.log('in:', W.every((k) => k in globalThis), Object.keys(globalThis).filter((k) => W.includes(k)).length);",
+      "console.log('in:', W.every((k) => k in globalThis), Object.keys(globalThis).filter((k) => W.includes(k)).join(','));",
       "const d = Object.getOwnPropertyDescriptor(globalThis, 'URL');",
       "console.log('desc:', typeof d.value, d.writable, d.enumerable, d.configurable, 'get' in d);",
       "console.log('delete Blob:', delete globalThis.Blob, typeof globalThis.Blob);",
@@ -13179,8 +13215,8 @@ await section("Runner sandbox mode: a nested child's first use of the web platfo
     const eager = run({ GOCCIA_LAZY_SETUP: "0" });
     const deferredOut = normalizeLineEndings(deferred.stdout.toString());
     const eagerOut = normalizeLineEndings(eager.stdout.toString());
-    // hold the eager run to the standard's answers too (URL is writable, configurable and not enumerable)
-    const expected = ["in: true 0", "desc: function true false true false", "delete Blob: true undefined",
+    // hold the eager run to the standard's answers too (URL is writable, configurable and not enumerable; fetch is enumerable)
+    const expected = ["in: true fetch", "desc: function true false true false", "delete Blob: true undefined",
       "throws: InvalidCharacterError 5 true", "url: 1 hé", "abort: true AbortError", "response: 200 n function",
       "onerror: Uncaught Error: r", "keys kept: true false"];
     if (eager.exitCode !== 0 || !expected.every((line) => eagerOut.split("\n").filter((l) => l.endsWith(line)).length === 2))

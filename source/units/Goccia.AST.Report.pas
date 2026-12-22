@@ -186,9 +186,10 @@ function MappedOffset(const AOriginMap: TGocciaOriginMap;
   const AOffset: Integer; const ABias: TGocciaOriginBias): Integer;
 
 { `goccia:ast`'s parse(source, options) as JSON text: source (newlines
-  normalized to LF), comments, root and, with tokens, tokens. AOptions is the
-  host's language profile; jsx, module, tokens, expressions and fileName are
-  the call's options. A syntax error raises EGocciaASTSyntaxError with the
+  normalized to LF), comments, root and, with tokens, tokens. AOptions carries
+  the language compatibility modes for this parse (the host's, or the call's
+  `compat` override); jsx, module, tokens, expressions and fileName are the
+  call's other options. A syntax error raises EGocciaASTSyntaxError with the
   message parse reports. }
 type
   EGocciaASTSyntaxError = class(Exception);

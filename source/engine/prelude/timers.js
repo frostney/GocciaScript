@@ -7,8 +7,8 @@
 // ends. Fake timers: the clock moves only when the suite moves it (advanceTimersByTime and the rest), with the
 // semantics probed against Vitest 4.1.10's fake timers that the ADR tabulates.
 //
-// Called once per realm with the global object, the host's natives (n) and the preludes' shared internals; sets
-// shared.timers and shared.hostModules['goccia:timers'].
+// Called once per realm with the global object, the host's natives (n) and the preludes' shared internals
+// (reads shared.webGlobal and shared.exposeTimers; sets shared.timers and shared.hostModules['goccia:timers']).
 (function (G, n, shared) {
   'use strict';
   // what the functions below call, captured before any script runs: a script that replaces a prototype method or a
@@ -21,7 +21,7 @@
   const MapPrototypeClear = uncurryThis(Map.prototype.clear), MapPrototypeForEach = uncurryThis(Map.prototype.forEach);
   const MapPrototypeGetSize = uncurryThis(Object.getOwnPropertyDescriptor(Map.prototype, 'size').get);
   const ArrayPrototypeShift = uncurryThis(Array.prototype.shift);
-  const hidden = (o, k, v) => defineProperty(o, k, { __proto__: null, value: v, writable: true, enumerable: false, configurable: true });
+  const webGlobal = shared.webGlobal;
   const LOOP_LIMIT = 10000;
   // one advance may fire a great many timers (a 10ms interval over an hour fires 360000); the bound only stops a
   // zero-period interval, which re-arms at the instant it ran so the clock cannot move past it
@@ -353,10 +353,10 @@
   // neither the globals nor goccia:timers
   const exposed = shared.exposeTimers !== false;
   if (exposed) {
-    hidden(G, 'setTimeout', setTimeout);
-    hidden(G, 'setInterval', setInterval);
-    hidden(G, 'clearTimeout', clearTimeout);
-    hidden(G, 'clearInterval', clearInterval);
+    webGlobal(G, 'setTimeout', setTimeout);
+    webGlobal(G, 'setInterval', setInterval);
+    webGlobal(G, 'clearTimeout', clearTimeout);
+    webGlobal(G, 'clearInterval', clearInterval);
   }
 
   const timersModule = {

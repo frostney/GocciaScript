@@ -218,3 +218,39 @@ describe("globalThis shadowing", () => {
     expect(fn("test")).toBe("test");
   });
 });
+
+describe("globalThis enumerability", () => {
+  test("only web platform global operations and attributes are enumerable; all other globals stay non-enumerable", () => {
+    const expectedEnumerable = [
+      "atob", "btoa", "clearInterval", "clearTimeout", "fetch",
+      "onerror", "onrejectionhandled", "onunhandledrejection",
+      "performance", "queueMicrotask", "reportError",
+      "setInterval", "setTimeout", "structuredClone",
+    ];
+    expect(Object.keys(globalThis).sort()).toEqual(expectedEnumerable);
+
+    const nonEnumerable = [
+      "Object", "Function", "Array", "String", "Number", "Boolean", "Symbol",
+      "Map", "Set", "WeakMap", "WeakSet", "WeakRef", "FinalizationRegistry",
+      "Error", "TypeError", "RangeError", "SyntaxError", "ReferenceError", "EvalError", "URIError", "AggregateError", "SuppressedError",
+      "Math", "JSON", "Reflect", "Atomics", "Date", "RegExp", "Promise", "Proxy", "BigInt",
+      "ArrayBuffer", "SharedArrayBuffer", "DataView", "Iterator",
+      "Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array",
+      "Int32Array", "Uint32Array", "Float16Array", "Float32Array", "Float64Array",
+      "BigInt64Array", "BigUint64Array",
+      "DisposableStack", "AsyncDisposableStack",
+      "parseInt", "parseFloat", "isNaN", "isFinite", "encodeURI", "decodeURI", "encodeURIComponent", "decodeURIComponent",
+      "NaN", "Infinity", "undefined", "globalThis",
+      "Temporal", "Intl",
+      "URL", "URLSearchParams", "TextEncoder", "TextDecoder", "DOMException",
+      "EventTarget", "Event", "CustomEvent", "ErrorEvent", "PromiseRejectionEvent",
+      "AbortController", "AbortSignal", "Blob", "File", "Headers", "Response", "Performance",
+      "console", "Goccia", "PermissionDenied",
+    ];
+    for (const name of nonEnumerable) {
+      const desc = Object.getOwnPropertyDescriptor(globalThis, name);
+      expect(desc).toBeDefined();
+      expect(desc.enumerable).toBe(false);
+    }
+  });
+});
