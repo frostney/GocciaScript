@@ -41,7 +41,13 @@
     function syntaxError(message, text, pos) {
       let line = 1, column = 1;
       for (let i = 0; i < pos && i < text.length; i++) {
-        if (text[i] === '\n') { line++; column = 1; } else column++;
+        const c = text[i];
+        if (c === '\n' || c === '\u2028' || c === '\u2029' || (c === '\r' && (i + 1 >= text.length || text[i + 1] !== '\n'))) {
+          line++;
+          column = 1;
+        } else {
+          column++;
+        }
       }
       const e = new SyntaxError(`JSON5: ${message} at ${line}:${column}`);
       // defined, as an assignment would reach a setter a script put on Error.prototype or Object.prototype
@@ -141,16 +147,17 @@
           let ch;
           const c = at(pos);
           if (c === '\\') {
+            const start = pos;
             if (at(pos + 1) !== 'u') { pos++; fail(); }
             pos += 2;
             ch = fromCharCode(hexDigits(4));
+            if (!RegExpTest(first ? ID_START : ID_CONTINUE, ch)) { pos = start; fail('invalid identifier character'); }
           } else {
             if (c === undefined) break;
             ch = fromCodePoint(StringPrototypeCodePointAt(text, pos));
             if (!RegExpTest(first ? ID_START : ID_CONTINUE, ch)) break;
             pos += ch.length;
           }
-          if (!RegExpTest(first ? ID_START : ID_CONTINUE, ch)) fail(`invalid identifier character`);
           name += ch;
           first = false;
         }
