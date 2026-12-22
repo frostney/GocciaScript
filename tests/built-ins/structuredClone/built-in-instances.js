@@ -157,12 +157,26 @@ describe("an object a built-in hands out", () => {
     expectDataCloneError(() => new Intl.Segmenter("en").segment("ab"));
   });
 
-  test("the host module source throws DataCloneError, also with its prototype set to null", async () => {
+  test("the host module source throws DataCloneError", async () => {
     const hostSource = await import.source("<module source>");
     expectDataCloneError(() => hostSource);
+  });
+
+  test("the host module source whose prototype was set to null throws DataCloneError", async () => {
+    const hostSource = await import.source("<module source>");
     const prototype = Object.getPrototypeOf(hostSource);
     try {
       expectDataCloneError(() => Object.setPrototypeOf(hostSource, null));
+    } finally {
+      Object.setPrototypeOf(hostSource, prototype);
+    }
+  });
+
+  test("the host module source whose prototype was set to Object.prototype throws DataCloneError", async () => {
+    const hostSource = await import.source("<module source>");
+    const prototype = Object.getPrototypeOf(hostSource);
+    try {
+      expectDataCloneError(() => Object.setPrototypeOf(hostSource, Object.prototype));
     } finally {
       Object.setPrototypeOf(hostSource, prototype);
     }

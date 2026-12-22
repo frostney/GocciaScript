@@ -1,20 +1,24 @@
 /*---
-description: structuredClone throws DataCloneError for JavaScript ModuleSource objects whatever their prototype, and clones ordinary objects inheriting from their prototype
+description: structuredClone throws DataCloneError for a JavaScript ModuleSource whatever its prototype, and clones an ordinary object that only inherits from one
 features: [source-phase-imports, structuredClone]
 ---*/
+
+// A module source has the internal slots of a module source object, so HTML's
+// StructuredSerializeInternal throws for it. The engine recognizes it by the
+// internal key that brands it (ADR 0297). Its refusal message names Object:
+// the clone reads the tag without running the Symbol.toStringTag getter.
 
 import source mathModuleSource from "../helpers/math-utils.js";
 
 const expectDataCloneError = (value) => {
-  let error;
-  try {
-    structuredClone(value);
-  } catch (e) {
-    error = e;
-  }
-  expect(error instanceof DOMException).toBe(true);
-  expect(error.name).toBe("DataCloneError");
-  expect(error.code).toBe(25);
+  expect(() => structuredClone(value)).toThrow(DOMException);
+  expect(() => structuredClone(value)).toThrow(
+    expect.objectContaining({
+      name: "DataCloneError",
+      code: 25,
+      message: "Object object could not be cloned.",
+    }),
+  );
 };
 
 const expectPlainCopy = (clone, expected) => {
@@ -22,39 +26,60 @@ const expectPlainCopy = (clone, expected) => {
   expect(clone).toEqual(expected);
 };
 
-describe("structuredClone with JavaScript ModuleSource", () => {
-  test("throws DataCloneError for a static import source binding", () => {
+const withPrototype = (source, prototype, run) => {
+  const original = Object.getPrototypeOf(source);
+  Object.setPrototypeOf(source, prototype);
+  try {
+    run();
+  } finally {
+    Object.setPrototypeOf(source, original);
+  }
+};
+
+describe("structuredClone with a JavaScript ModuleSource", () => {
+  test("a static import source binding throws DataCloneError", () => {
     expectDataCloneError(mathModuleSource);
+  });
+
+  test("a module source inside an object throws DataCloneError", () => {
     expectDataCloneError({ source: mathModuleSource });
   });
 
-  test("throws DataCloneError for a dynamic import.source() result", async () => {
+  test("a dynamic import.source() result throws DataCloneError", async () => {
     const dynamicSource = await import.source("../helpers/source-dynamic-import-side-effect.js");
     expectDataCloneError(dynamicSource);
   });
 
-  test("throws DataCloneError when a ModuleSource's prototype was set to null or Object.prototype", () => {
-    const prototype = Object.getPrototypeOf(mathModuleSource);
-    try {
-      Object.setPrototypeOf(mathModuleSource, null);
-      expectDataCloneError(mathModuleSource);
-
-      Object.setPrototypeOf(mathModuleSource, Object.prototype);
-      expectDataCloneError(mathModuleSource);
-    } finally {
-      Object.setPrototypeOf(mathModuleSource, prototype);
-    }
+  test("a module source whose prototype was set to null throws DataCloneError", () => {
+    withPrototype(mathModuleSource, null, () => expectDataCloneError(mathModuleSource));
   });
 
-  test("clones ordinary objects inheriting from a ModuleSource prototype or instance", () => {
-    const moduleSourcePrototype = Object.getPrototypeOf(mathModuleSource);
-    const abstractModuleSourcePrototype = Object.getPrototypeOf(moduleSourcePrototype);
+  test("a module source whose prototype was set to Object.prototype throws DataCloneError", () => {
+    withPrototype(mathModuleSource, Object.prototype, () => expectDataCloneError(mathModuleSource));
+  });
 
-    expectPlainCopy(structuredClone(Object.create(moduleSourcePrototype)), {});
-    expectPlainCopy(structuredClone(Object.create(abstractModuleSourcePrototype)), {});
-    expectPlainCopy(structuredClone(Object.setPrototypeOf({ a: 1 }, moduleSourcePrototype)), {
-      a: 1,
-    });
+  test("a dynamic import.source() result whose prototype was set to null throws DataCloneError", async () => {
+    const dynamicSource = await import.source("../helpers/source-dynamic-import-side-effect.js");
+    withPrototype(dynamicSource, null, () => expectDataCloneError(dynamicSource));
+  });
+});
+
+describe("structuredClone with an object that only inherits from a JavaScript ModuleSource", () => {
+  test("Object.create(ModuleSource.prototype) clones as an empty object", () => {
+    expectPlainCopy(structuredClone(Object.create(Object.getPrototypeOf(mathModuleSource))), {});
+  });
+
+  test("Object.create(AbstractModuleSource.prototype) clones as an empty object", () => {
+    const abstractPrototype = Object.getPrototypeOf(Object.getPrototypeOf(mathModuleSource));
+    expectPlainCopy(structuredClone(Object.create(abstractPrototype)), {});
+  });
+
+  test("an object with its own data and ModuleSource.prototype as its prototype clones as that data", () => {
+    const value = Object.setPrototypeOf({ a: 1 }, Object.getPrototypeOf(mathModuleSource));
+    expectPlainCopy(structuredClone(value), { a: 1 });
+  });
+
+  test("an object whose prototype is a module source clones as an empty object", () => {
     expectPlainCopy(structuredClone(Object.create(mathModuleSource)), {});
   });
 });

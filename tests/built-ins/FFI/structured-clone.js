@@ -1,19 +1,19 @@
 /*---
-description: structuredClone throws DataCloneError for FFI objects whatever their prototype, and clones ordinary data and prototype-only objects
+description: structuredClone throws DataCloneError for FFI objects whatever their prototype, and clones ordinary data and objects that only inherit from them
 features: [FFI, structuredClone]
 ---*/
 
+// Each FFI object holds native state under the internal key that brands it
+// (ADR 0297), so HTML's StructuredSerializeInternal throws for it, whatever
+// its prototype is now. FFI.metadata returns plain data, which clones.
+
+const libraryPath = "./fixtures/ffi/libfixture" + FFI.suffix;
+
 const expectDataCloneError = (value, message) => {
-  let error;
-  try {
-    structuredClone(value);
-  } catch (e) {
-    error = e;
-  }
-  expect(error instanceof DOMException).toBe(true);
-  expect(error.name).toBe("DataCloneError");
-  expect(error.code).toBe(25);
-  if (message !== undefined) expect(error.message).toBe(message);
+  expect(() => structuredClone(value)).toThrow(DOMException);
+  expect(() => structuredClone(value)).toThrow(
+    expect.objectContaining({ name: "DataCloneError", code: 25, message }),
+  );
 };
 
 const expectPlainCopy = (clone, expected) => {
@@ -21,153 +21,226 @@ const expectPlainCopy = (clone, expected) => {
   expect(clone).toEqual(expected);
 };
 
-describe("structuredClone with FFI objects", () => {
-  test("throws DataCloneError for an FFILibrary open, closed, or with changed prototype", () => {
-    const lib = FFI.open("./fixtures/ffi/libfixture" + FFI.suffix);
-    const prototype = Object.getPrototypeOf(lib);
-    try {
-      expectDataCloneError(lib, "FFILibrary object could not be cloned.");
-      expectDataCloneError({ lib });
+const withLibrary = (run) => {
+  const lib = FFI.open(libraryPath);
+  const prototype = Object.getPrototypeOf(lib);
+  try {
+    run(lib);
+  } finally {
+    Object.setPrototypeOf(lib, prototype);
+    lib.close();
+  }
+};
 
-      Object.setPrototypeOf(lib, Object.prototype);
-      expectDataCloneError(lib, "Object object could not be cloned.");
+const withCallback = (run) => {
+  const callback = FFI.callback({ args: ["i32"], returns: "i32" }).create((value) => value);
+  const prototype = Object.getPrototypeOf(callback);
+  try {
+    run(callback);
+  } finally {
+    Object.setPrototypeOf(callback, prototype);
+    callback.close();
+  }
+};
 
-      Object.setPrototypeOf(lib, null);
-      expectDataCloneError(lib, "Object object could not be cloned.");
-    } finally {
-      Object.setPrototypeOf(lib, prototype);
-      lib.close();
-    }
+describe("structuredClone with an FFI library", () => {
+  test("an open library throws DataCloneError", () => {
+    withLibrary((lib) => expectDataCloneError(lib, "FFILibrary object could not be cloned."));
+  });
+
+  test("a library inside an object throws DataCloneError", () => {
+    withLibrary((lib) => expectDataCloneError({ lib }, "FFILibrary object could not be cloned."));
+  });
+
+  test("a library whose prototype was set to Object.prototype throws DataCloneError", () => {
+    withLibrary((lib) => {
+      expectDataCloneError(
+        Object.setPrototypeOf(lib, Object.prototype),
+        "Object object could not be cloned.",
+      );
+    });
+  });
+
+  test("a library whose prototype was set to null throws DataCloneError", () => {
+    withLibrary((lib) => {
+      expectDataCloneError(Object.setPrototypeOf(lib, null), "Object object could not be cloned.");
+    });
+  });
+
+  test("a closed library throws DataCloneError", () => {
+    const lib = FFI.open(libraryPath);
+    lib.close();
     expectDataCloneError(lib, "FFILibrary object could not be cloned.");
   });
+});
 
-  test("throws DataCloneError for FFIPointer values whatever their prototype", () => {
+describe("structuredClone with an FFI pointer", () => {
+  test("FFI.nullptr throws DataCloneError", () => {
     expectDataCloneError(FFI.nullptr, "FFIPointer object could not be cloned.");
-
-    const lib = FFI.open("./fixtures/ffi/libfixture" + FFI.suffix);
-    try {
-      const symbolPointer = lib.symbol("add_i32");
-      expectDataCloneError(symbolPointer, "FFIPointer object could not be cloned.");
-
-      Object.setPrototypeOf(symbolPointer, Object.prototype);
-      expectDataCloneError(symbolPointer, "Object object could not be cloned.");
-
-      Object.setPrototypeOf(symbolPointer, null);
-      expectDataCloneError(symbolPointer, "Object object could not be cloned.");
-    } finally {
-      lib.close();
-    }
   });
 
-  test("throws DataCloneError for FFIType descriptors whatever their prototype", () => {
-    const structType = FFI.struct({ a: "i32" });
-    const unionType = FFI.union({ a: "i32", b: "f32" });
-    const arrayType = FFI.array("i32", 2);
-    const callbackType = FFI.callback({ args: ["i32"], returns: "i32" });
-    const nullableType = FFI.nullable("utf8string");
-
-    expectDataCloneError(structType, "FFIType object could not be cloned.");
-    expectDataCloneError(unionType, "FFIType object could not be cloned.");
-    expectDataCloneError(arrayType, "FFIType object could not be cloned.");
-    expectDataCloneError(callbackType, "FFIType object could not be cloned.");
-    expectDataCloneError(nullableType, "FFIType object could not be cloned.");
-
-    Object.setPrototypeOf(structType, null);
-    expectDataCloneError(structType, "Object object could not be cloned.");
-
-    Object.setPrototypeOf(arrayType, Object.prototype);
-    expectDataCloneError(arrayType, "Object object could not be cloned.");
+  test("a symbol's pointer throws DataCloneError", () => {
+    withLibrary((lib) => {
+      expectDataCloneError(lib.symbol("add_i32"), "FFIPointer object could not be cloned.");
+    });
   });
 
-  test("throws DataCloneError for FFIAggregate values including nested views and detached buffers", () => {
+  test("a pointer whose prototype was set to Object.prototype throws DataCloneError", () => {
+    withLibrary((lib) => {
+      expectDataCloneError(
+        Object.setPrototypeOf(lib.symbol("add_i32"), Object.prototype),
+        "Object object could not be cloned.",
+      );
+    });
+  });
+
+  test("a pointer whose prototype was set to null throws DataCloneError", () => {
+    withLibrary((lib) => {
+      expectDataCloneError(
+        Object.setPrototypeOf(lib.symbol("add_i32"), null),
+        "Object object could not be cloned.",
+      );
+    });
+  });
+});
+
+describe("structuredClone with an FFI type", () => {
+  test("a struct type throws DataCloneError", () => {
+    expectDataCloneError(FFI.struct({ a: "i32" }), "FFIType object could not be cloned.");
+  });
+
+  test("a union type throws DataCloneError", () => {
+    expectDataCloneError(FFI.union({ a: "i32", b: "f32" }), "FFIType object could not be cloned.");
+  });
+
+  test("an array type throws DataCloneError", () => {
+    expectDataCloneError(FFI.array("i32", 2), "FFIType object could not be cloned.");
+  });
+
+  test("a callback type throws DataCloneError", () => {
+    expectDataCloneError(
+      FFI.callback({ args: ["i32"], returns: "i32" }),
+      "FFIType object could not be cloned.",
+    );
+  });
+
+  test("a nullable type throws DataCloneError", () => {
+    expectDataCloneError(FFI.nullable("utf8string"), "FFIType object could not be cloned.");
+  });
+
+  test("a type whose prototype was set to Object.prototype throws DataCloneError", () => {
+    expectDataCloneError(
+      Object.setPrototypeOf(FFI.array("i32", 2), Object.prototype),
+      "Object object could not be cloned.",
+    );
+  });
+
+  test("a type whose prototype was set to null throws DataCloneError", () => {
+    expectDataCloneError(
+      Object.setPrototypeOf(FFI.struct({ a: "i32" }), null),
+      "Object object could not be cloned.",
+    );
+  });
+});
+
+describe("structuredClone with an FFI aggregate", () => {
+  test("a struct value throws DataCloneError", () => {
+    expectDataCloneError(
+      FFI.struct({ a: "i32" }).create({ a: 42 }),
+      "FFIAggregate object could not be cloned.",
+    );
+  });
+
+  test("a union value throws DataCloneError", () => {
+    expectDataCloneError(
+      FFI.union({ asInt: "i32", asFloat: "f32" }).create({ asInt: 7 }),
+      "FFIAggregate object could not be cloned.",
+    );
+  });
+
+  test("an array value throws DataCloneError", () => {
+    expectDataCloneError(FFI.array("i32", 2).create([1, 2]), "FFIAggregate object could not be cloned.");
+  });
+
+  test("a nested struct view throws DataCloneError", () => {
     const Point = FFI.struct({ a: "i32" });
-    const Word = FFI.union({ asInt: "i32", asFloat: "f32" });
-    const Pair = FFI.array("i32", 2);
-    const Holder = FFI.struct({ point: Point });
+    const holder = FFI.struct({ point: Point }).create({ point: Point.create({ a: 42 }) });
+    expectDataCloneError(holder.point, "FFIAggregate object could not be cloned.");
+  });
 
-    const point = Point.create({ a: 42 });
-    const word = Word.create({ asInt: 7 });
-    const pair = Pair.create([1, 2]);
-    const holder = Holder.create({ point });
-    const nestedPoint = holder.point;
+  test("a value whose prototype was set to null throws DataCloneError", () => {
+    expectDataCloneError(
+      Object.setPrototypeOf(FFI.struct({ a: "i32" }).create({ a: 42 }), null),
+      "Object object could not be cloned.",
+    );
+  });
 
-    expectDataCloneError(point, "FFIAggregate object could not be cloned.");
-    expectDataCloneError(word, "FFIAggregate object could not be cloned.");
-    expectDataCloneError(pair, "FFIAggregate object could not be cloned.");
-    expectDataCloneError(nestedPoint, "FFIAggregate object could not be cloned.");
-
-    Object.setPrototypeOf(point, null);
-    expectDataCloneError(point, "Object object could not be cloned.");
-
-    // Detaching the backing buffer must still fail with DataCloneError rather than
-    // invoking a field getter that throws TypeError.
+  test("a value whose buffer was detached throws DataCloneError, not a field getter's TypeError", () => {
+    const pair = FFI.array("i32", 2).create([1, 2]);
     pair.buffer.transfer();
     expectDataCloneError(pair, "FFIAggregate object could not be cloned.");
   });
+});
 
-  test("throws DataCloneError for FFICallback handles open, closed, or with changed prototype", () => {
-    const CallbackType = FFI.callback({ args: ["i32"], returns: "i32" });
-    const callback = CallbackType.create((value) => value);
-    try {
+describe("structuredClone with an FFI callback", () => {
+  test("an open callback throws DataCloneError", () => {
+    withCallback((callback) => {
       expectDataCloneError(callback, "FFICallback object could not be cloned.");
-
-      Object.setPrototypeOf(callback, Object.prototype);
-      expectDataCloneError(callback, "Object object could not be cloned.");
-
-      Object.setPrototypeOf(callback, null);
-      expectDataCloneError(callback, "Object object could not be cloned.");
-    } finally {
-      callback.close();
-    }
-    expectDataCloneError(callback, "Object object could not be cloned.");
+    });
   });
 
-  test("throws DataCloneError for FFIVarArgs markers whatever their prototype", () => {
-    const varArgs = FFI.varargs(["i32"], [1]);
-    expectDataCloneError(varArgs, "FFIVarArgs object could not be cloned.");
-
-    Object.setPrototypeOf(varArgs, null);
-    expectDataCloneError(varArgs, "Object object could not be cloned.");
+  test("a callback whose prototype was set to Object.prototype throws DataCloneError", () => {
+    withCallback((callback) => {
+      expectDataCloneError(
+        Object.setPrototypeOf(callback, Object.prototype),
+        "Object object could not be cloned.",
+      );
+    });
   });
 
-  test("clones FFI.metadata plain data objects and the FFI namespace object", () => {
-    const Point = FFI.struct({ a: "i32" });
-    const point = Point.create({ a: 42 });
-    const metadata = FFI.metadata(point);
-    const clonedMetadata = structuredClone(metadata);
+  test("a callback whose prototype was set to null throws DataCloneError", () => {
+    withCallback((callback) => {
+      expectDataCloneError(Object.setPrototypeOf(callback, null), "Object object could not be cloned.");
+    });
+  });
 
-    expect(Object.getPrototypeOf(clonedMetadata)).toBe(Object.prototype);
-    expect(clonedMetadata.buffer instanceof ArrayBuffer).toBe(true);
-    expect(clonedMetadata.buffer).not.toBe(metadata.buffer);
-    expect(clonedMetadata.byteOffset).toBe(0);
-    expect(clonedMetadata.size).toBe(4);
-    expect(new Int32Array(clonedMetadata.buffer)[0]).toBe(42);
+  test("a closed callback throws DataCloneError", () => {
+    const callback = FFI.callback({ args: ["i32"], returns: "i32" }).create((value) => value);
+    callback.close();
+    expectDataCloneError(callback, "FFICallback object could not be cloned.");
+  });
+});
 
+describe("structuredClone with an FFI varargs marker", () => {
+  test("a varargs marker throws DataCloneError", () => {
+    expectDataCloneError(FFI.varargs(["i32"], [1]), "FFIVarArgs object could not be cloned.");
+  });
+
+  test("a varargs marker whose prototype was set to null throws DataCloneError", () => {
+    expectDataCloneError(
+      Object.setPrototypeOf(FFI.varargs(["i32"], [1]), null),
+      "Object object could not be cloned.",
+    );
+  });
+});
+
+describe("structuredClone with FFI data that clones", () => {
+  test("FFI.metadata's result clones as its data, with a copy of the buffer", () => {
+    const metadata = FFI.metadata(FFI.struct({ a: "i32" }).create({ a: 42 }));
+    const clone = structuredClone(metadata);
+    expect(Object.getPrototypeOf(clone)).toBe(Object.prototype);
+    expect(clone.buffer instanceof ArrayBuffer).toBe(true);
+    expect(clone.buffer).not.toBe(metadata.buffer);
+    expect(clone.byteOffset).toBe(0);
+    expect(clone.size).toBe(4);
+    expect(new Int32Array(clone.buffer)[0]).toBe(42);
+  });
+
+  test("the FFI namespace object clones as an empty object", () => {
     expectPlainCopy(structuredClone(FFI), {});
   });
 
-  test("clones ordinary objects that only inherit from FFI prototypes or instances", () => {
-    const lib = FFI.open("./fixtures/ffi/libfixture" + FFI.suffix);
-    const Point = FFI.struct({ a: "i32" });
-    const point = Point.create({ a: 42 });
-    const CallbackType = FFI.callback({ args: ["i32"], returns: "i32" });
-    const callback = CallbackType.create((value) => value);
-    const varArgs = FFI.varargs(["i32"], [1]);
-
-    try {
-      for (const source of [lib, FFI.nullptr, Point, point, callback, varArgs]) {
-        const prototype = Object.getPrototypeOf(source);
-        expectPlainCopy(structuredClone(Object.create(prototype)), {});
-        expectPlainCopy(structuredClone(Object.setPrototypeOf({ a: 1 }, prototype)), { a: 1 });
-        expectPlainCopy(structuredClone(Object.create(source)), {});
-      }
-    } finally {
-      callback.close();
-      lib.close();
-    }
-  });
-
-  test("still clones an error carrying a host suggestion as an Error", () => {
+  test("an error that carries a host suggestion still clones as an Error", () => {
     let denied;
     try {
       FFI.open("./nonexistent" + FFI.suffix);
@@ -178,4 +251,37 @@ describe("structuredClone with FFI objects", () => {
     expect(clone instanceof Error).toBe(true);
     expect(clone.message).toBe(denied.message);
   });
+});
+
+describe("structuredClone with an object that only inherits from an FFI object", () => {
+  const kinds = [
+    ["a library", (run) => withLibrary(run)],
+    ["a pointer", (run) => run(FFI.nullptr)],
+    ["a type", (run) => run(FFI.struct({ a: "i32" }))],
+    ["an aggregate", (run) => run(FFI.struct({ a: "i32" }).create({ a: 42 }))],
+    ["a callback", (run) => withCallback(run)],
+    ["a varargs marker", (run) => run(FFI.varargs(["i32"], [1]))],
+  ];
+
+  for (const [kind, use] of kinds) {
+    test(`Object.create of ${kind}'s prototype clones as an empty object`, () => {
+      use((value) => {
+        expectPlainCopy(structuredClone(Object.create(Object.getPrototypeOf(value))), {});
+      });
+    });
+
+    test(`an object with its own data and ${kind}'s prototype clones as that data`, () => {
+      use((value) => {
+        expectPlainCopy(structuredClone(Object.setPrototypeOf({ a: 1 }, Object.getPrototypeOf(value))), {
+          a: 1,
+        });
+      });
+    });
+
+    test(`an object whose prototype is ${kind} clones as an empty object`, () => {
+      use((value) => {
+        expectPlainCopy(structuredClone(Object.create(value)), {});
+      });
+    });
+  }
 });

@@ -3,17 +3,15 @@ description: structuredClone throws DataCloneError for a ShadowRealm instance wh
 features: [ShadowRealm, structuredClone]
 ---*/
 
-const expectDataCloneError = (make, message) => {
-  let error;
-  try {
-    structuredClone(make());
-  } catch (e) {
-    error = e;
-  }
-  expect(error instanceof DOMException).toBe(true);
-  expect(error.name).toBe("DataCloneError");
-  expect(error.code).toBe(25);
-  if (message !== undefined) expect(error.message).toBe(message);
+// A ShadowRealm has the [[ShadowRealm]] internal slot, so HTML's
+// StructuredSerializeInternal throws for it. The engine recognizes it by the
+// internal key that brands it (ADR 0297), not by its prototype.
+
+const expectDataCloneError = (value, message) => {
+  expect(() => structuredClone(value)).toThrow(DOMException);
+  expect(() => structuredClone(value)).toThrow(
+    expect.objectContaining({ name: "DataCloneError", code: 25, message }),
+  );
 };
 
 const expectPlainCopy = (clone, expected) => {
@@ -21,44 +19,60 @@ const expectPlainCopy = (clone, expected) => {
   expect(clone).toEqual(expected);
 };
 
-describe("structuredClone with ShadowRealm", () => {
-  test("throws DataCloneError for a ShadowRealm instance", () => {
-    expectDataCloneError(() => new ShadowRealm(), "ShadowRealm object could not be cloned.");
+describe("structuredClone with a ShadowRealm", () => {
+  test("a ShadowRealm instance throws DataCloneError", () => {
+    expectDataCloneError(new ShadowRealm(), "ShadowRealm object could not be cloned.");
   });
 
-  test("throws DataCloneError for a ShadowRealm nested in an object or array", () => {
-    expectDataCloneError(() => ({ realm: new ShadowRealm() }));
-    expectDataCloneError(() => [new ShadowRealm()]);
+  test("a ShadowRealm inside an object throws DataCloneError", () => {
+    expectDataCloneError({ realm: new ShadowRealm() }, "ShadowRealm object could not be cloned.");
   });
 
-  test("throws DataCloneError when a ShadowRealm's prototype was set to null", () => {
+  test("a ShadowRealm inside an array throws DataCloneError", () => {
+    expectDataCloneError([new ShadowRealm()], "ShadowRealm object could not be cloned.");
+  });
+
+  test("a ShadowRealm whose prototype was set to null throws DataCloneError", () => {
     expectDataCloneError(
-      () => Object.setPrototypeOf(new ShadowRealm(), null),
+      Object.setPrototypeOf(new ShadowRealm(), null),
       "Object object could not be cloned.",
     );
   });
 
-  test("throws DataCloneError when a ShadowRealm's prototype was set to Object.prototype", () => {
+  test("a ShadowRealm whose prototype was set to Object.prototype throws DataCloneError", () => {
     expectDataCloneError(
-      () => Object.setPrototypeOf(new ShadowRealm(), Object.prototype),
+      Object.setPrototypeOf(new ShadowRealm(), Object.prototype),
       "Object object could not be cloned.",
     );
   });
 
-  test("throws DataCloneError for a frozen or sealed ShadowRealm whose prototype was set to null", () => {
-    expectDataCloneError(() => Object.freeze(Object.setPrototypeOf(new ShadowRealm(), null)));
-    expectDataCloneError(() => Object.seal(Object.setPrototypeOf(new ShadowRealm(), null)));
+  test("a frozen ShadowRealm whose prototype was set to null throws DataCloneError", () => {
+    expectDataCloneError(
+      Object.freeze(Object.setPrototypeOf(new ShadowRealm(), null)),
+      "Object object could not be cloned.",
+    );
   });
 
-  test("throws DataCloneError for an instance of a subclass extending ShadowRealm", () => {
-    expectDataCloneError(() => new (class DerivedRealm extends ShadowRealm {})());
+  test("a sealed ShadowRealm whose prototype was set to null throws DataCloneError", () => {
+    expectDataCloneError(
+      Object.seal(Object.setPrototypeOf(new ShadowRealm(), null)),
+      "Object object could not be cloned.",
+    );
   });
 
-  test("throws DataCloneError for Reflect.construct(ShadowRealm, [], Object)", () => {
-    expectDataCloneError(() => Reflect.construct(ShadowRealm, [], Object));
+  test("an instance of a class that extends ShadowRealm throws DataCloneError", () => {
+    class DerivedRealm extends ShadowRealm {}
+    expectDataCloneError(new DerivedRealm(), "ShadowRealm object could not be cloned.");
   });
 
-  test("refuses a ShadowRealm without running an own Symbol.toStringTag getter", () => {
+  test("a ShadowRealm constructed with Object as new.target throws DataCloneError", () => {
+    expectDataCloneError(
+      Reflect.construct(ShadowRealm, [], Object),
+      "Object object could not be cloned.",
+    );
+  });
+
+  test("a ShadowRealm is refused without running its own Symbol.toStringTag getter", () => {
     const realm = new ShadowRealm();
     let reads = 0;
     Object.defineProperty(realm, Symbol.toStringTag, {
@@ -67,27 +81,29 @@ describe("structuredClone with ShadowRealm", () => {
         throw new Error("getter ran");
       },
     });
-    expectDataCloneError(() => realm, "Object object could not be cloned.");
+    expectDataCloneError(realm, "Object object could not be cloned.");
     expect(reads).toBe(0);
   });
+});
 
-  test("clones Object.create(ShadowRealm.prototype) as an empty plain object", () => {
+describe("structuredClone with an object that only inherits from ShadowRealm", () => {
+  test("Object.create(ShadowRealm.prototype) clones as an empty object", () => {
     expectPlainCopy(structuredClone(Object.create(ShadowRealm.prototype)), {});
   });
 
-  test("clones an ordinary object with ShadowRealm.prototype and own data as that data", () => {
+  test("an object with its own data and ShadowRealm.prototype as its prototype clones as that data", () => {
     expectPlainCopy(structuredClone(Object.setPrototypeOf({ a: 1 }, ShadowRealm.prototype)), {
       a: 1,
     });
   });
 
-  test("clones Reflect.construct(Object, [], ShadowRealm) as an empty plain object", () => {
+  test("Reflect.construct(Object, [], ShadowRealm) clones as an empty object", () => {
     const value = Reflect.construct(Object, [], ShadowRealm);
     expect(Object.getPrototypeOf(value)).toBe(ShadowRealm.prototype);
     expectPlainCopy(structuredClone(value), {});
   });
 
-  test("clones an ordinary object inheriting from a ShadowRealm instance as a plain object", () => {
+  test("an object whose prototype is a ShadowRealm clones as its own data", () => {
     const child = Object.create(new ShadowRealm());
     child.x = 1;
     expectPlainCopy(structuredClone(child), { x: 1 });
