@@ -324,7 +324,7 @@ export function pickStableTags(
     if (r.draft || r.prerelease) continue;
     const tag = r.tag_name;
     if (typeof tag !== "string") continue;
-    if (tag.toLowerCase() === nightlyTag.toLowerCase()) continue;
+    if (isNightlyTag(tag, nightlyTag)) continue;
     stable.push(tag);
   }
   return pickPrecedenceVersions(stable);
