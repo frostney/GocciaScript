@@ -543,6 +543,12 @@ jobs:
             -obuild/closure-capture-test scripts/engine/closure-capture-test.pas
           timeout 20 build/closure-capture-test
 
+      - name: A host's list of rejected promises skips what is no rejected promise
+        run: |
+          fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \
+            -obuild/unhandled-rejection-list-test scripts/engine/unhandled-rejection-list-test.pas
+          timeout 20 build/unhandled-rejection-list-test
+
       - name: A module's cell table never travels in a heap snapshot
         run: |
           fpc -vw-n-h-i-l-d-u-t-p-c-x- -Fubuild/compiled/targets/engine \

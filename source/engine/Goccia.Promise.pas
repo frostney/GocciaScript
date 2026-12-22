@@ -436,7 +436,8 @@ begin
   for I := 0 to ArrayLen(ObjOf(List)) - 1 do
   begin
     P := ObjOf(List)^.Elements^.Data[I];
-    if IsObject(P) and ((ObjOf(P)^.OFlags and (pfHandled or pfReportCanceled)) = 0) then
+    if IsPromise(P) and (ObjOf(P)^.Pad = psRejected) and
+      ((ObjOf(P)^.OFlags and (pfHandled or pfReportCanceled)) = 0) then
     begin
       Reason := ObjOf(P)^.Aux1;
       Exit(True);
