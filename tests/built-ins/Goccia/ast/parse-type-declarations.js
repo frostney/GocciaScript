@@ -309,7 +309,8 @@ describe("ast.parse type-level declarations", () => {
 
   // An interface that never reaches its body used to be a declaration over the
   // statements after it, up to the next block, which was taken for the body.
-  const withoutBody = (head) => () => parse(head + "\nconst value = 1;\n{ run(); }\n", { fileName: "types.ts" });
+  const withoutBody = (head, options) => () =>
+    parse(head + "\nconst value = 1;\n{ run(); }\n", { fileName: "types.ts", ...options });
 
   test("an interface with no body after its name is a SyntaxError", () => {
     expect(withoutBody("interface Shape")).toThrow(SyntaxError);
@@ -325,6 +326,65 @@ describe("ast.parse type-level declarations", () => {
     expect(withoutBody("export default interface Shape")).toThrow(SyntaxError);
     expect(withoutBody("export default interface Shape")).toThrow('Expected "{" before interface body (2:1)');
   });
+
+  test("an ambient class, enum, namespace or module whose body starts on a later line covers its text up to the end of its body", () => {
+    const lines = [
+      "declare class Box<T>",
+      "  extends Base<T[]>",
+      "  implements Named, shapes.Sized<T>",
+      "{ value: T; }",
+      "declare const enum Size",
+      "{ Small }",
+      "declare namespace Shapes.Solids",
+      "{ const sides: number; }",
+      'declare module "virtual:assets"',
+      "{ const url: string; }",
+      "const value = 1;",
+    ];
+    const source = lines.join("\n") + "\n";
+    const expected = [
+      { kind: "AmbientDeclaration", typeOnly: true, text: lines.slice(0, 4).join("\n") },
+      { kind: "AmbientDeclaration", typeOnly: true, text: lines.slice(4, 6).join("\n") },
+      { kind: "AmbientDeclaration", typeOnly: true, text: lines.slice(6, 8).join("\n") },
+      { kind: "AmbientDeclaration", typeOnly: true, text: lines.slice(8, 10).join("\n") },
+      { kind: "VariableDeclaration", typeOnly: undefined, text: lines[10] },
+    ];
+
+    expect(topLevel(source)).toEqual(expected);
+    expect(
+      parse(source, { fileName: "types.ts", expressions: true }).root.children.map((node) => describeNode(source, node)),
+    ).toEqual(expected);
+  });
+
+  // An ambient class, enum, namespace or module that never reaches its body
+  // used to be a declaration over the statements after it, up to the next
+  // block, which was taken for the body. Each is a SyntaxError for both views.
+
+  const ambientWithoutBodyCases = [
+    ["an ambient class", "declare class Shape", 'Expected "{" before class body (2:1)'],
+    [
+      "an ambient class after its implements list",
+      "declare class Shape implements Named",
+      'Expected "," or "{" after implemented interface (2:1)',
+    ],
+    ["an ambient const enum", "declare const enum Size", 'Expected "{" after enum name (2:1)'],
+    ["an ambient namespace with a dotted name", "declare namespace Shapes.Solids", 'Expected "{" after namespace name (2:1)'],
+    ["an ambient module named by an identifier", "declare module Shapes", 'Expected "{" after module name (2:1)'],
+    ["an ambient module named by a string", 'declare module "shapes"', 'Expected "{" or ";" after module name (2:1)'],
+  ];
+  const ambientWithoutBodyViews = [
+    ["statements", {}],
+    ["expressions", { expressions: true }],
+  ];
+
+  for (const [form, head, message] of ambientWithoutBodyCases) {
+    for (const [view, options] of ambientWithoutBodyViews) {
+      test(`${form} with no body before the next line is a SyntaxError (${view} view)`, () => {
+        expect(withoutBody(head, options)).toThrow(SyntaxError);
+        expect(withoutBody(head, options)).toThrow(message);
+      });
+    }
+  }
 
   test("a type-level node has no children and withholds its names", () => {
     const [alias] = parse("type Point = { x: number, y: number };\n").root.children;

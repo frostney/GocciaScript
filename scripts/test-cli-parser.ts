@@ -4095,6 +4095,360 @@ console.log("An interface declaration needs its body...");
   ]);
 }
 
+// -- An ambient class, enum, namespace or module needs its body (#3108, #3075) --
+
+console.log("An ambient class, enum, namespace or module needs its body...");
+{
+  // After the head of an ambient class (its name, type parameters, `extends`
+  // expression and `implements` list), after the name of an ambient enum, and
+  // after the name of a namespace or of a module named by an identifier comes
+  // the `{ ... }` body, on that line or a later one. Any other token there is
+  // a SyntaxError at that token, with and without ASI, and nothing runs. The
+  // `implements` list is read as an interface's `extends` list is: an entry is
+  // a name or a qualified name with or without type arguments, and after it
+  // comes a `,` or the `{`. The `extends` expression ends where an
+  // expression would: a `.` or a `?.` needs a name after it, and an operator,
+  // a `;` or a `}` starts none. A module named by a string has a body or ends
+  // where a statement ends: at a `;`, a `}`, the end of the source, or under
+  // ASI a line break. The skip used to go on to the next `{` or `;` instead,
+  // so the statements it passed were erased and the next block was taken for
+  // the body. TypeScript reports every source here as well, at the same token,
+  // except a `,` after the `extends` expression, which its parser reads and
+  // its checker refuses (TS1174), and an `implements` entry that is no name,
+  // which it reads as an expression. The declarations that are accepted are in
+  // ambient-declaration-bodies.ts under tests/language/types-as-comments and
+  // tests/language/asi.
+  const classBody = 'Expected "{" before class body';
+  const afterImplemented = 'Expected "," or "{" after implemented interface';
+  const nameAfterImplements = 'Expected interface name after "implements"';
+  const nameAfterComma = 'Expected interface name after ","';
+  const nameAfterDot = 'Expected interface name after "."';
+  const enumBody = 'Expected "{" after enum name';
+  const namespaceBody = 'Expected "{" after namespace name';
+  const moduleBody = 'Expected "{" after module name';
+  const namespaceAfterDot = 'Expected namespace name after "."';
+  const moduleAfterDot = 'Expected module name after "."';
+  const stringModuleEnd = 'Expected "{" or ";" after module name';
+  const propertyAfterDot = 'Expected property name after "."';
+  const after = 'console.log("after");\n';
+  const block = '{ console.log("block"); }\n';
+
+  // After a class's head, a token that is not its `{`: a statement on the
+  // next line, the end of the source, a `;`, the closing brace of the
+  // enclosing block, and each kind of token on the head's line.
+  const withoutClassBody = [
+    { desc: "a statement on the line after the name", source: `declare class C\n${after}`, line: 2, column: 1 },
+    { desc: "a statement after blank lines", source: `declare class C\n\n\n${after}`, line: 4, column: 1 },
+    { desc: "a statement after a comment that holds a line break", source: "let x = 0;\ndeclare class C /* no\nbody */ x = 1;\n", line: 3, column: 9 },
+    { desc: "a semicolon after the name", source: `declare class C;\n${after}`, line: 1, column: 16 },
+    { desc: "a statement on the name's line", source: "let x = 0; declare class C x = 1;\n", line: 1, column: 28 },
+    { desc: "the name as the last token of the source", source: "declare class C", line: 1, column: 16 },
+    { desc: "the name before the final line break", source: "declare class C\n", line: 2, column: 1 },
+    { desc: "the closing brace of the enclosing block", source: `{ declare class C }\n${after}`, line: 1, column: 19 },
+    { desc: "a statement after an abstract class's name", source: `declare abstract class C\n${after}`, line: 2, column: 1 },
+    { desc: "a statement after an exported class's type parameters", source: `export declare class C<T>\n${after}`, line: 2, column: 1 },
+    { desc: "a semicolon after the type parameters", source: `declare class C<T>;\n${after}`, line: 1, column: 19 },
+    { desc: "a statement after the extends expression", source: `declare class C extends B\n${after}`, line: 2, column: 1 },
+    { desc: "a statement after the extends type arguments", source: `declare class C extends B<T>\n${after}`, line: 2, column: 1 },
+    { desc: "a second name", source: `declare class C D {}\n${after}`, line: 1, column: 17 },
+    { desc: "a keyword", source: `declare class C if {}\n${after}`, line: 1, column: 17 },
+    { desc: "a string", source: `declare class C "s" {}\n${after}`, line: 1, column: 17 },
+    { desc: "a number", source: `declare class C 1 {}\n${after}`, line: 1, column: 17 },
+    { desc: "a parenthesis", source: `declare class C()\n${after}`, line: 1, column: 16 },
+    { desc: "a bracket", source: `declare class C [1] {}\n${after}`, line: 1, column: 17 },
+    { desc: "a template", source: `declare class C \`t\` {}\n${after}`, line: 1, column: 17 },
+    { desc: "an equals sign", source: `declare class C = 1;\n${after}`, line: 1, column: 17 },
+    // The head stops before the string, which used to be reported for not
+    // ending.
+    { desc: "an equals sign before a string that does not end", source: `declare class C = "abc\n${after}`, line: 1, column: 17 },
+    { desc: "a dot", source: `declare class C.D {}\n${after}`, line: 1, column: 16 },
+    { desc: "a slash after the name", source: `declare class C / 2;\n${after}`, line: 1, column: 17 },
+    { desc: "a slash after the extends expression", source: `declare class C extends B / 2 {}\n${after}`, line: 1, column: 27 },
+    // TypeScript's parser reads a list here and its checker refuses it, as a
+    // class that is not ambient refuses it here.
+    { desc: "a comma after the extends expression", source: `declare class C extends A, B {}\n${after}`, line: 1, column: 26 },
+    { desc: "a statement after a class expression in the extends clause", source: "let x = 0;\ndeclare class C extends class {}\nx = 1;\n", line: 3, column: 1 },
+    { desc: "a number where a class expression's name belongs", source: `declare class C extends class 5 {} {}\n${after}`, line: 1, column: 31 },
+    {
+      desc: "a statement after the name in a function body",
+      source: "const f = () => {\n  let x = 0;\n  declare class C\n  x = 1;\n  return x;\n};\nconsole.log(f());\n",
+      line: 4,
+      column: 3,
+    },
+  ];
+
+  // After an entry of the `implements` list, a token that is neither `,` nor
+  // `{`. A statement on the next line that starts with a name is read as an
+  // entry where one may follow, after `implements` or a `,`, and is refused at
+  // the first token no entry has.
+  const afterAnEntry = [
+    { desc: "a statement on the line after an entry", source: `declare class C implements A\n${after}`, line: 2, column: 1 },
+    { desc: "a second name after an entry", source: `declare class C implements A B { }\n${after}`, line: 1, column: 30 },
+    { desc: "a semicolon after an entry", source: `declare class C implements A;\n${after}`, line: 1, column: 29 },
+    { desc: "an entry as the last token of the source", source: "declare class C implements A", line: 1, column: 29 },
+    { desc: "a statement after type arguments", source: `declare class C implements A<T>\n${after}`, line: 2, column: 1 },
+    { desc: "a statement after two entries", source: `declare class C implements A, B\n${after}`, line: 2, column: 1 },
+    { desc: "a statement on the line after implements", source: "let x = 0;\ndeclare class C implements\nx = 1;\n", line: 3, column: 3 },
+    { desc: "a statement on the line after a comma", source: `declare class C implements A,\n${after}`, line: 2, column: 12 },
+    { desc: "an extends clause after the list", source: `declare class C implements A extends B {}\n${after}`, line: 1, column: 30 },
+    { desc: "a second implements", source: `declare class C implements A implements B {}\n${after}`, line: 1, column: 30 },
+    { desc: "an element access", source: `declare class C implements A["b"] {}\n${after}`, line: 1, column: 29 },
+    { desc: "a call", source: `declare class C implements A(B) {}\n${after}`, line: 1, column: 29 },
+    { desc: "a slash after an entry", source: `declare class C implements A / 2 {}\n${after}`, line: 1, column: 30 },
+    { desc: "a statement after an exported entry", source: `export declare class C implements A\n${after}`, line: 2, column: 1 },
+  ];
+
+  // Where an entry's name belongs, a token that is no name.
+  const withoutEntryName = [
+    { desc: "the body after implements", source: `declare class C implements {}\n${after}`, message: nameAfterImplements, line: 1, column: 28 },
+    { desc: "a semicolon after implements", source: `declare class C implements;\n${after}`, message: nameAfterImplements, line: 1, column: 27 },
+    { desc: "a parenthesized entry", source: `declare class C implements (A) {}\n${after}`, message: nameAfterImplements, line: 1, column: 28 },
+    { desc: "a string as an entry", source: `declare class C implements "a" {}\n${after}`, message: nameAfterImplements, line: 1, column: 28 },
+    { desc: "the body after a comma", source: `declare class C implements A, {}\n${after}`, message: nameAfterComma, line: 1, column: 31 },
+    { desc: "the body after a dot", source: `declare class C implements A. {}\n${after}`, message: nameAfterDot, line: 1, column: 31 },
+    {
+      desc: "debugger as an entry",
+      source: `declare class C implements debugger {}\n${after}`,
+      message: 'Unexpected reserved word "debugger"',
+      line: 1,
+      column: 28,
+    },
+    {
+      desc: "a reserved word written with an escape as an entry",
+      source: `declare class C implements \\u0063lass {}\n${after}`,
+      message: "Keyword must not contain escaped characters",
+      line: 1,
+      column: 28,
+    },
+  ];
+
+  // After an enum's name, a token that is not its `{`.
+  const withoutEnumBody = [
+    { desc: "a statement on the line after an enum's name", source: `declare enum E\n${after}`, line: 2, column: 1 },
+    { desc: "a semicolon after an enum's name", source: `declare enum E;\n${after}`, line: 1, column: 15 },
+    { desc: "a statement on an enum name's line", source: "let x = 0; declare enum E x = 1;\n", line: 1, column: 27 },
+    { desc: "a statement after a const enum's name", source: `declare const enum E\n${after}`, line: 2, column: 1 },
+    { desc: "a statement after an exported enum's name", source: `export declare enum E\n${after}`, line: 2, column: 1 },
+    { desc: "a semicolon after an exported const enum's name", source: `export declare const enum E;\n${after}`, line: 1, column: 28 },
+    { desc: "an enum's name as the last token of the source", source: "declare enum E", line: 1, column: 15 },
+    { desc: "the closing brace after an enum's name", source: `{ declare enum E }\n${after}`, line: 1, column: 18 },
+    { desc: "type parameters after an enum's name", source: `declare enum E<T> {}\n${after}`, line: 1, column: 15 },
+    { desc: "a dot after an enum's name", source: `declare enum E.F {}\n${after}`, line: 1, column: 15 },
+    { desc: "an equals sign after an enum's name", source: `declare enum E = 1;\n${after}`, line: 1, column: 16 },
+    { desc: "a slash after an enum's name", source: `declare enum E / 2 {}\n${after}`, line: 1, column: 16 },
+    {
+      desc: "a statement after an enum's name in a function body",
+      source: "const f = () => {\n  let x = 0;\n  declare enum E\n  x = 1;\n  return x;\n};\nconsole.log(f());\n",
+      line: 4,
+      column: 3,
+    },
+  ];
+
+  // After a namespace's name or a module's identifier, a token that is not
+  // its `{`, and after a `.` of a dotted name, a token that is no word.
+  const withoutNamespaceBody = [
+    { desc: "a statement on the line after a namespace's name", source: `declare namespace N\n${after}`, message: namespaceBody, line: 2, column: 1 },
+    { desc: "a semicolon after a namespace's name", source: `declare namespace N;\n${after}`, message: namespaceBody, line: 1, column: 20 },
+    { desc: "a statement on a namespace name's line", source: "let x = 0; declare namespace N x = 1;\n", message: namespaceBody, line: 1, column: 32 },
+    { desc: "a statement after a dotted name", source: `declare namespace A.B.C\n${after}`, message: namespaceBody, line: 2, column: 1 },
+    { desc: "a statement after an exported namespace's name", source: `export declare namespace N\n${after}`, message: namespaceBody, line: 2, column: 1 },
+    { desc: "a namespace's name as the last token of the source", source: "declare namespace N", message: namespaceBody, line: 1, column: 20 },
+    { desc: "the closing brace after a namespace's name", source: `{ declare namespace N }\n${after}`, message: namespaceBody, line: 1, column: 23 },
+    { desc: "type parameters after a namespace's name", source: `declare namespace N<T> {}\n${after}`, message: namespaceBody, line: 1, column: 20 },
+    { desc: "a slash after a namespace's name", source: `declare namespace N / 2 {}\n${after}`, message: namespaceBody, line: 1, column: 21 },
+    { desc: "the body after a dot", source: `declare namespace A. {}\n${after}`, message: namespaceAfterDot, line: 1, column: 22 },
+    { desc: "a second dot", source: `declare namespace A..B {}\n${after}`, message: namespaceAfterDot, line: 1, column: 21 },
+    { desc: "a string after a dot", source: `declare namespace A."b" {}\n${after}`, message: namespaceAfterDot, line: 1, column: 21 },
+    { desc: "a dot as the last token of the source", source: "declare namespace A.", message: namespaceAfterDot, line: 1, column: 21 },
+    { desc: "a statement on the line after a module's name", source: `declare module M\n${after}`, message: moduleBody, line: 2, column: 1 },
+    { desc: "a semicolon after a module's dotted name", source: `declare module A.B;\n${after}`, message: moduleBody, line: 1, column: 19 },
+    { desc: "a statement after an exported module's name", source: `export declare module M\n${after}`, message: moduleBody, line: 2, column: 1 },
+    { desc: "the body after a dot in a module's name", source: `declare module A. {}\n${after}`, message: moduleAfterDot, line: 1, column: 19 },
+    {
+      desc: "a statement after a namespace's name in a function body",
+      source: "const f = () => {\n  let x = 0;\n  declare namespace N\n  x = 1;\n  return x;\n};\nconsole.log(f());\n",
+      message: namespaceBody,
+      line: 4,
+      column: 3,
+    },
+  ];
+
+  // An `extends` expression that has no end: a `.` or a `?.` with no name
+  // after it, or an operator, a `;` or a `}` where the expression starts. A block on the
+  // next line was taken for the body and erased. The class that is not
+  // ambient reports these with the same messages.
+  const extendsWithoutEnd = [
+    { desc: "a block after a dot with no name", source: `declare class C extends A.\n${block}${after}`, message: propertyAfterDot, line: 2, column: 1 },
+    { desc: "a block after an optional chain with no name", source: `declare class C extends A?.\n${block}${after}`, message: propertyAfterDot, line: 2, column: 1 },
+    { desc: "a block after new and a dot", source: `declare class C extends new.\n${block}${after}`, message: propertyAfterDot, line: 2, column: 1 },
+    { desc: "a slash after a dot", source: `declare class C extends A. / 2 {}\n${after}`, message: propertyAfterDot, line: 1, column: 28 },
+    { desc: "an operator where the expression starts", source: `declare class C extends +\n${block}${after}`, message: "Expected expression", line: 1, column: 25 },
+    { desc: "a semicolon where the expression starts", source: `declare class C extends ;\n${after}`, message: "Expected expression", line: 1, column: 25 },
+    { desc: "the closing brace of the enclosing block where the expression starts", source: `{ declare class C extends }\n${after}`, message: "Expected expression", line: 1, column: 27 },
+  ];
+
+  // After a module's string, a token that is neither its `{` nor the end of a
+  // statement, on the string's line: refused with and without ASI.
+  const stringModuleOneLine = [
+    { desc: "a statement on the string's line", source: "let x = 0; declare module \"m\" x = 1;\n", line: 1, column: 31 },
+    { desc: "an extends clause after the string", source: `declare module "m" extends\n${after}`, line: 1, column: 20 },
+    { desc: "an equals sign after the string", source: `declare module "m" = 1;\n${after}`, line: 1, column: 20 },
+    { desc: "a parenthesis after the string", source: `declare module "m" (1);\n${after}`, line: 1, column: 20 },
+    { desc: "a dot after the string", source: `declare module "m".x;\n${after}`, line: 1, column: 19 },
+    // Without ASI the '/' is a punctuator; under ASI it starts a regular
+    // expression, as a statement's first token may, and that is refused too.
+    { desc: "a regular expression after the string", source: `declare module "m" /x/;\n${after}`, line: 1, column: 20 },
+    { desc: "a statement after an exported module's string", source: `export declare module "m" run();\n${after}`, line: 1, column: 27 },
+  ];
+
+  // A '}' after the string ends the declaration, as it ends a statement, and
+  // at the top level that '}' closes nothing.
+  const stringModuleBeforeBrace = { desc: "a closing brace after the string at the top level", source: `declare module "m" }\n${after}`, message: "Expected expression", line: 1, column: 20 };
+
+  // The same on the next line: refused without ASI, where the line break ends
+  // no statement. Under ASI it ends the declaration, so the line runs.
+  const stringModuleLaterLine = [
+    { desc: "an assignment on the line after the string", source: 'let x = 0;\ndeclare module "m"\nx = 1;\nconsole.log("x is", x);\n', line: 3, column: 1, output: "x is 1\n" },
+    // Under ASI the next line's '/' starts a regular expression, as it would
+    // at the start of any statement.
+    {
+      desc: "a regular expression on the line after the string",
+      source: 'let x = 0;\ndeclare module "m"\n/x/.test("x") && (x = 1);\nconsole.log("x is", x);\n',
+      line: 3,
+      column: 1,
+      output: "x is 1\n",
+    },
+    {
+      desc: "an assignment in a function body on the line after the string",
+      source: 'const f = () => {\n  let x = 0;\n  declare module "m"\n  x = 1;\n  return x;\n};\nconsole.log("f is", f());\n',
+      line: 4,
+      column: 3,
+      output: "f is 1\n",
+    },
+  ];
+
+  // A module named by a string as the last tokens of the source, with and
+  // without the final line break: a test file cannot end on it, so it runs
+  // here.
+  const stringModuleEndOfSource = [
+    { desc: "a module's string as the last token of the file", source: 'console.log("before");\ndeclare module "m"' },
+    { desc: "a module's string before the final line break", source: 'console.log("before");\ndeclare module "m"\n' },
+  ];
+
+  const rows = [
+    ...withoutClassBody.map((row) => ({ ...row, message: classBody })),
+    ...afterAnEntry.map((row) => ({ ...row, message: afterImplemented })),
+    ...withoutEntryName,
+    ...withoutEnumBody.map((row) => ({ ...row, message: enumBody })),
+    ...withoutNamespaceBody,
+    ...extendsWithoutEnd,
+    ...stringModuleOneLine.map((row) => ({ ...row, message: stringModuleEnd })),
+    stringModuleBeforeBrace,
+  ];
+  for (const flags of [[], ["--compat-asi"]]) {
+    for (const { desc, source, message, line, column } of rows) refused(desc, source, flags, { message, line, column });
+
+    // With a block further down, the block was taken for the body: the lines
+    // before it were erased and the one after it ran. Now nothing runs.
+    const beforeBlock = [
+      { head: "declare class C", message: classBody },
+      { head: "declare class C implements A", message: afterImplemented },
+      { head: "declare enum E", message: enumBody },
+      { head: "declare namespace N", message: namespaceBody },
+      { head: "declare module M", message: moduleBody },
+    ];
+    for (const { head, message } of beforeBlock) {
+      const source = `${head}\nconsole.log("one");\nif (true) { console.log("two"); }\nconsole.log("after");\n`;
+      const res = runLoaderJson(source, flags);
+      const error = res.json.error;
+      if (res.exitCode !== 1 || error?.type !== "SyntaxError" || error.message !== message)
+        throw new Error(`${head} before a block (${mode(flags)}): expected "${message}", got exit ${res.exitCode} ${JSON.stringify(error)}`);
+      if (error.line !== 2 || error.column !== 1)
+        throw new Error(`${head} before a block (${mode(flags)}): expected the error at 2:1, got ${error.line}:${error.column}`);
+      if (normalizeLineEndings(res.json.output) !== "")
+        throw new Error(`${head} before a block (${mode(flags)}): nothing should run, got ${JSON.stringify(res.json.output)}`);
+    }
+
+    for (const { desc, source } of stringModuleEndOfSource) {
+      const res = runLoaderJson(source, flags);
+      if (res.exitCode !== 0 || res.json.ok !== true || normalizeLineEndings(res.json.output) !== "before\n")
+        throw new Error(`${desc} (${mode(flags)}): should print "before", got exit ${res.exitCode} ${JSON.stringify(res.json.error ?? res.json.output)}`);
+    }
+  }
+  for (const { desc, source, line, column, output } of stringModuleLaterLine) {
+    refused(desc, source, [], { message: stringModuleEnd, line, column });
+    const res = runLoaderJson(source, ["--compat-asi"]);
+    if (res.exitCode !== 0 || normalizeLineEndings(res.json.output) !== output)
+      throw new Error(`${desc} (--compat-asi): should print ${JSON.stringify(output)}, got exit ${res.exitCode} ${JSON.stringify(res.json.error ?? res.json.output)}`);
+  }
+
+  // Each caller reaches the skip from a file too: for each message, the first
+  // row above that starts with `export` and the first that starts with
+  // `declare` run as `case.js` and `case.ts` as well.
+  const fileRows = new Map<string, (typeof rows)[number]>();
+  for (const row of rows) {
+    const caller = /^(export|declare) /.exec(row.source)?.[1];
+    if (caller != null && !fileRows.has(`${caller} ${row.message}`)) fileRows.set(`${caller} ${row.message}`, row);
+  }
+  const tmp = mkdtemp("goccia-ambient-body-");
+  try {
+    for (const { desc, source, message, line, column } of fileRows.values())
+      for (const { where, args } of sourceInputs(tmp, source).filter(({ where }) => where !== "stdin"))
+        assertSyntaxError("", `${desc}: ${JSON.stringify(source)} (${where})`, args, { message, line, column });
+  } finally {
+    clean(tmp);
+  }
+
+  // The error shows where the declaration stopped and offers a way out, in
+  // the text a person reads: the caret and the suggestion are not part of the
+  // JSON error that the checks above read.
+  const shown = (source: string, expected: string[]) => {
+    const res = runLoaderText(source);
+    const missing = expected.filter((text) => !res.text.includes(text));
+    if (res.exitCode !== 1 || missing.length > 0)
+      throw new Error(`${JSON.stringify(source)} should exit 1 and show ${JSON.stringify(missing)}, got ${res.exitCode}: ${res.text}`);
+  };
+  shown(`declare class C\n${after}`, [
+    `SyntaxError: ${classBody}\n`,
+    "Suggestion: Add '{' to start the class body\n",
+    "--> <stdin>:2:1\n",
+    '   2 | console.log("after");\n     | ^\n',
+  ]);
+  shown("declare class C implements A extends B {}\n", [
+    `SyntaxError: ${afterImplemented}\n`,
+    "Suggestion: Put the 'extends' clause before 'implements' (e.g., class Foo extends Bar implements Baz { ... })\n",
+  ]);
+  shown("declare class C implements {}\n", [
+    `SyntaxError: ${nameAfterImplements}\n`,
+    "Suggestion: Provide the name of an interface to implement (e.g., class Foo implements Bar { ... })\n",
+  ]);
+  shown("declare enum E;\n", [
+    `SyntaxError: ${enumBody}\n`,
+    "Suggestion: Add '{' to start the enum body (e.g., enum Color { Red = 0, Green = 1 })\n",
+  ]);
+  shown("declare namespace N;\n", [
+    `SyntaxError: ${namespaceBody}\n`,
+    "Suggestion: Add '{' to start the body (e.g., declare namespace Shapes { ... })\n",
+  ]);
+  shown("declare namespace A. {}\n", [
+    `SyntaxError: ${namespaceAfterDot}\n`,
+    "Suggestion: Follow '.' with the name of the inner namespace (e.g., declare namespace Outer.Inner { ... })\n",
+  ]);
+  // A module's suggestions name a module.
+  shown("declare module M;\n", [
+    `SyntaxError: ${moduleBody}\n`,
+    "Suggestion: Add '{' to start the body (e.g., declare module Shapes { ... })\n",
+  ]);
+  shown("declare module A. {}\n", [
+    `SyntaxError: ${moduleAfterDot}\n`,
+    "Suggestion: Follow '.' with the name of the inner module (e.g., declare module Outer.Inner { ... })\n",
+  ]);
+  shown('declare module "m" x;\n', [
+    `SyntaxError: ${stringModuleEnd}\n`,
+    "Suggestion: Add a body in braces, or a ';' to end the declaration\n",
+  ]);
+}
+
 // -- declare and export type before what they declare (#3050) -------------------
 
 console.log("declare and export type before what they declare...");
@@ -5672,12 +6026,12 @@ console.log("declare enum, class and function before their name...");
           assertSyntaxError(stdin, `${desc} (${where}, ${flags.join(" ") || "no flags"})`,
             [...flags, ...args], { messageIncludes: message, line, column });
 
-      // A `/` is no word, so `implements` before it is the class's name, and what
-      // follows the name is read as before: the lexer refuses a regular expression
-      // with no end, and the statement after it is not erased.
+      // A `/` is no word, so `implements` before it is the class's name, and the
+      // `/` after the name is refused where the class's body belongs (#3108), so
+      // the statement after it is not erased.
       for (const { where, stdin, args } of sourceInputs(tmp, `declare class implements / 2;\n${after}`))
         assertSyntaxError(stdin, `a declared class named implements before a slash (${where}, ${flags.join(" ") || "no flags"})`,
-          [...flags, ...args], { messageIncludes: "Unterminated regular expression literal", line: 1, column: 30 });
+          [...flags, ...args], { messageIncludes: 'Expected "{" before class body', line: 1, column: 26 });
     }
   } finally {
     clean(tmp);
@@ -6522,6 +6876,24 @@ console.log("A generic function type as the first type argument...");
       message: 'Expected "," or "{" after extended interface',
       column: 60,
     },
+    {
+      desc: "a declared class's type parameters",
+      source: `declare class A<F extends ${nested(33)}> { }\n`,
+      message: 'Expected "{" before class body',
+      column: 38,
+    },
+    {
+      desc: "a declared class's extended class's type arguments",
+      source: `declare class A extends B<${nested(33)}> { }\n`,
+      message: 'Expected "{" before class body',
+      column: 793,
+    },
+    {
+      desc: "a declared class's implemented interface's type arguments",
+      source: `declare class A implements I<${nested(33)}> { }\n`,
+      message: 'Expected "," or "{" after implemented interface',
+      column: 41,
+    },
   ];
   // A type that is erased whole and the type of an `as` or `satisfies`
   // assertion report nothing for a '<<' they do not read, so 33 heads run
@@ -6647,17 +7019,26 @@ console.log("A generic function type as the first type argument...");
       message: 'Expected "{" before interface body',
       column: 12,
     },
+    // An ambient class's `implements` list is read as an interface's
+    // `extends` list is, and a namespace's name asks for its body, so each
+    // reports the '<<', where TypeScript reports it (#3108, #3075).
     {
       desc: "a declared class's implemented interface",
       source: `declare class A implements I<${fn} { }\n`,
-      message: 'Unexpected ">" in type syntax',
-      column: 32,
+      message: 'Expected "," or "{" after implemented interface',
+      column: 29,
+    },
+    {
+      desc: "a declared class's extended class's type arguments",
+      source: `declare class C extends J<${fn} {}\n`,
+      message: 'Expected "{" before class body',
+      column: 26,
     },
     {
       desc: "a declared namespace's name",
       source: `declare namespace N<${fn} { }\n`,
-      message: 'Unexpected ">" in type syntax',
-      column: 23,
+      message: 'Expected "{" after namespace name',
+      column: 20,
     },
     {
       desc: "a type argument list that never closes after the head",
