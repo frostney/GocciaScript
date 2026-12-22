@@ -11,15 +11,14 @@
 // One exception keeps main from going without a finished run on a busy day,
 // when every run is overtaken before it ends (#3202). Once no main push run has
 // succeeded for PROTECT_AFTER_HOURS, counted from the oldest run created after
-// the newest successful one, the in-flight run that started earliest among
-// those created after that success on main's current `.github/workflows` files
-// is protected: no push
-// cancels it and it does not cancel itself. nightly.yml publishes only a
-// commit with main's workflow files, so a run on older ones is never
-// protected: a workflow change that lands while the protected run is in flight
-// hands the protection to the earliest run with the new files, and the next
-// push cancels the old one. Every evaluation picks the same earliest run, so
-// at most one run is protected at a time.
+// the newest successful one, one run is protected: no push cancels it and it
+// does not cancel itself. It is the in-flight run that started earliest among
+// those created after that success on main's current `.github/workflows`
+// files. nightly.yml publishes only a commit with main's workflow files, so a
+// run on older ones is never protected: a workflow change that lands while the
+// protected run is in flight hands the protection to the earliest run with the
+// new files, and the next push cancels the old one. Every evaluation picks the
+// same earliest run, so at most one run is protected at a time.
 //
 // Every failed API call logs a warning and cancels nothing that depended on
 // it: a run that cannot be compared is left alone, and when the protected run
@@ -58,15 +57,15 @@ async function findProtectedRun({ github, owner, repo, workflowId, own, inFlight
   const unverified = recent.filter(r => Date.parse(r.created_at) > lastSuccess).map(r => Date.parse(r.created_at));
   const oldestUnverified = Math.min(Date.parse(own.created_at), ...unverified);
   const waited = now - oldestUnverified;
-  const succeeded = lastSuccess === -Infinity
-    ? `No main run created in the last ${LOOKBACK_HOURS} hours has succeeded`
-    : `The newest successful main run was created at ${new Date(lastSuccess).toISOString()}`;
+  const waiting = lastSuccess === -Infinity
+    ? `No main run created in the last ${LOOKBACK_HOURS} hours has succeeded, and the oldest of them`
+    : `The newest successful main run was created at ${new Date(lastSuccess).toISOString()}, and the oldest run after it`;
   const hours = (waited / HOUR_MS).toFixed(1);
   if (waited < protectAfterHours * HOUR_MS) {
-    log(`${succeeded}, and the oldest run after it was created ${hours} hours ago, under ${protectAfterHours}: no run is protected.`);
+    log(`${waiting} was created ${hours} hours ago, under ${protectAfterHours}: no run is protected.`);
     return null;
   }
-  log(`${succeeded}, and the oldest run after it was created ${hours} hours ago: protecting the earliest in-flight run on main's workflow files.`);
+  log(`${waiting} was created ${hours} hours ago: protecting the earliest in-flight run on main's workflow files.`);
 
   // Only a run created after the newest success can move main past it, and a
   // run stuck in the queue for longer than the lookback (one queued since
