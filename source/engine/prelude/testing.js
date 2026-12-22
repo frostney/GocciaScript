@@ -903,9 +903,10 @@
       return undefined;
     }
     // shapeMemo holds, for one toMatchObject or snapshot comparison, received objects that matched an expected object
-    // in a walk that met no cycle check and no Set, Map or String object (shapeHits counts those): such a walk read
-    // every key below the pair and its answer does not depend on the path, so a shape that shares one sub-object under
-    // many keys is matched once per pair, not once per path
+    // in a walk that began with no iterable under comparison and answered no cycle check from the path (shapeHits
+    // counts those: a shape object, an array or an iterable met again): such a walk read every key below the pair and
+    // its answer does not depend on the path, so a shape that shares one sub-object under many keys is matched once
+    // per pair, not once per path
     let shapeMemo = null, shapeHits = 0;
     function partialMatch(a, b, inherited) {
       const saved = shapeMemo;
@@ -933,7 +934,7 @@
       // typed arrays against typed arrays
       if (isAsym(a) || isAsym(b) || isError(b) || isDateProto(b) ||
           (!member && typedKind(b) !== undefined && typedKind(a) !== undefined)) return deepEqual(a, b, false, newPairs());
-      if (member || shapeMemo === null || !isObject(a) || !isObject(b))
+      if (member || shapeMemo === null || iterablePairs !== null || !isObject(a) || !isObject(b))
         return partialWalk(a, b, iterablePairs, arrayPairs, inherited, activeShapes, member);
       if (WeakMapPrototypeGet(shapeMemo, a) === b) return true;
       const hits = shapeHits;
@@ -948,10 +949,12 @@
       if (isSet(b)) {
         // Sets stay whole in size; every received member must match some expected member by the subset rule, as in
         // Vitest's iterableEquality with subsetEquality, which tries every expected member
-        shapeHits++;
         if (!isSet(a) || setSize(a) !== setSize(b)) return false;
         const paired = pairedIterable(iterablePairs, a, b);
-        if (paired !== undefined) return paired;
+        if (paired !== undefined) {
+          shapeHits++;
+          return paired;
+        }
         const xs = setMembers(a), ys = setMembers(b);
         const next = { a, b, next: iterablePairs };
         for (let i = 0; i < xs.length; i++) {
@@ -968,10 +971,12 @@
         // Maps stay whole in size; every received entry must match some expected entry on both key and value by the
         // subset rule, as in Vitest's iterableEquality with subsetEquality, which tries every expected entry's key and
         // the value of each whose key matched
-        shapeHits++;
         if (!isMap(a) || mapSize(a) !== mapSize(b)) return false;
         const paired = pairedIterable(iterablePairs, a, b);
-        if (paired !== undefined) return paired;
+        if (paired !== undefined) {
+          shapeHits++;
+          return paired;
+        }
         const xs = mapEntries(a), ys = mapEntries(b);
         const next = { a, b, next: iterablePairs };
         for (let i = 0; i < xs.length; i++) {
@@ -991,9 +996,11 @@
       // nothing), and the pair joins the iterables under comparison, as a Set's does
       if (!member && isStringProto(b) && isStringObj(b) && isStringProto(a) && isStringObj(a) &&
           hasIterator(a) && hasIterator(b)) {
-        shapeHits++;
         const paired = pairedIterable(iterablePairs, a, b);
-        if (paired !== undefined) return paired;
+        if (paired !== undefined) {
+          shapeHits++;
+          return paired;
+        }
         const next = { a, b, next: iterablePairs };
         return iterableStringsEqual(a, b, newPairs(),
           (x, y) => partialEqual(x, y, next, null, inherited, memberShapes, true));

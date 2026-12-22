@@ -1243,6 +1243,15 @@ describe("toMatchObject with Sets and Maps of values compared by class", () => {
     expect({ r: withSet(true) }).not.toMatchObject({ r: withSet(false) });
     expect(withSet(true)).not.toMatchObject(withSet(false));
     expect([withSet(true)]).not.toMatchObject([withSet(false)]);
+    // a String object, and a Map inside an array, on such a cycle keep the member rule too
+    const withStr = (x, text = "a") => cyclic({ s: str(text, { x }) });
+    expect(new Set([withStr({ p: 1, q: 2 })])).toMatchObject(new Set([withStr({ p: 1 })]));
+    expect(new Set([withStr({ p: 1, q: 2 })])).not.toMatchObject(new Set([withStr({ p: 2 })]));
+    expect(new Set([withStr({ p: 1 })])).not.toMatchObject(new Set([withStr({ p: 1 }, "b")]));
+    expect({ r: withStr({ p: 1, q: 2 }) }).not.toMatchObject({ r: withStr({ p: 1 }) });
+    const withMapList = (extra) => cyclic({ l: [new Map([["k", extra ? { a: 1, b: 2 } : { a: 1 }]])] });
+    expect(new Set([withMapList(true)])).toMatchObject(new Set([withMapList(false)]));
+    expect({ r: withMapList(true) }).not.toMatchObject({ r: withMapList(false) });
   });
 
   test("every expected member is tried, so a getter on a later one runs", () => {
