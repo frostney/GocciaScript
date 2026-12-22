@@ -6038,20 +6038,24 @@ console.log("declare enum, class and function before their name...");
   }
 }
 
-// -- The name of an interface or a type alias (#3121) ----------------------------
+// -- The name of an interface, a type alias, a namespace or a module (#3121, #3114)
 
-console.log("The name of an interface or a type alias...");
+console.log("The name of an interface, a type alias, a namespace or a module...");
 {
-  // An interface's or a type alias's name binds nothing at run time, so it is
-  // checked as an ambient declaration's name is (#3064): `debugger` and a
-  // reserved word written with a Unicode escape are a SyntaxError at the name,
-  // worded as they are after `declare enum`, with and without ASI, so nothing
-  // after the declaration is erased. TypeScript reports each of them too
-  // (TS2427, TS2457, TS1359). An escape that spells no reserved word is a
-  // name, and so are the words only strict code reserves; those that run are in
-  // type-declaration-names.ts under tests/language/types-as-comments.
+  // The name of an interface, a type alias, a namespace and a module binds
+  // nothing at run time, so it is checked as an ambient declaration's name is
+  // (#3064): `debugger` and a reserved word written with a Unicode escape are a
+  // SyntaxError at the name, worded as they are after `declare enum`, with and
+  // without ASI, so nothing after the declaration is erased. TypeScript reports
+  // each of them too (TS2427, TS2457, TS2819, TS1359). A namespace's parts
+  // after a `.` may be reserved words, and only a module is named by a string:
+  // a string after `namespace` is `Expected namespace name`, TypeScript's
+  // `Identifier expected`. An escape that spells no reserved word is a name, and
+  // so are the words only strict code reserves; those that run are in
+  // declaration-name-words.ts under tests/language/types-as-comments.
   const reservedDebugger = 'Unexpected reserved word "debugger"';
   const escapedKeyword = "Keyword must not contain escaped characters";
+  const namespaceName = "Expected namespace name";
   const after = 'console.log("after");\n';
 
   const rows = [
@@ -6082,16 +6086,36 @@ console.log("The name of an interface or a type alias...");
     // In a block and in a function body.
     { desc: "an interface named debugger in a block", source: `{ interface debugger {} }\n${after}`, message: reservedDebugger, line: 1, column: 13 },
     { desc: "a type alias named if with an escape in a function body", source: `const f = () => {\n  type \\u0069f = number;\n};\n${after}`, message: escapedKeyword, line: 2, column: 8 },
+    // The first name of a namespace and of a module named by an identifier.
+    { desc: "a namespace named debugger", source: `declare namespace debugger {}\n${after}`, message: reservedDebugger, line: 1, column: 19 },
+    { desc: "a module named debugger", source: `declare module debugger {}\n${after}`, message: reservedDebugger, line: 1, column: 16 },
+    { desc: "an exported namespace named debugger", source: `export declare namespace debugger {}\n${after}`, message: reservedDebugger, line: 1, column: 26 },
+    { desc: "a namespace named class with an escape", source: `declare namespace \\u0063lass {}\n${after}`, message: escapedKeyword, line: 1, column: 19 },
+    { desc: "a module named if with an escape", source: `declare module \\u0069f {}\n${after}`, message: escapedKeyword, line: 1, column: 16 },
+    { desc: "a namespace named debugger with an escape", source: `declare namespace \\u0064ebugger {}\n${after}`, message: reservedDebugger, line: 1, column: 19 },
+    { desc: "a dotted namespace whose first part is debugger", source: `declare namespace debugger.Inner {}\n${after}`, message: reservedDebugger, line: 1, column: 19 },
+    { desc: "a dotted module whose first part is enum with an escape", source: `declare module \\u0065num.Inner.Last {}\n${after}`, message: escapedKeyword, line: 1, column: 16 },
+    { desc: "a namespace named debugger with no body", source: `declare namespace debugger\n${after}`, message: reservedDebugger, line: 1, column: 19 },
+    { desc: "a namespace named debugger in a block", source: `{ declare namespace debugger {} }\n${after}`, message: reservedDebugger, line: 1, column: 21 },
+    // A string after `namespace`, which only a module may have.
+    { desc: "a namespace named by a string", source: `declare namespace "m" {}\n${after}`, message: namespaceName, line: 1, column: 19 },
+    { desc: "a namespace named by a string with no body", source: `declare namespace "m";\n${after}`, message: namespaceName, line: 1, column: 19 },
+    { desc: "an exported namespace named by a string", source: `export declare namespace 'm' {}\n${after}`, message: namespaceName, line: 1, column: 26 },
+    { desc: "a namespace named by a string in a function body", source: `const f = () => {\n  declare namespace "m" {}\n};\n${after}`, message: namespaceName, line: 2, column: 21 },
   ];
 
   // The name on the line after the keyword. Without ASI it names the
-  // declaration; under ASI only after `export default` and after `declare`
-  // (where the keyword cannot end a statement), and otherwise the keyword is
-  // an identifier that ends its statement, a SyntaxError of its own.
+  // declaration. Under ASI it does so only after `export default interface`:
+  // elsewhere the keyword before the line break begins no declaration and the
+  // line is a SyntaxError of its own, except that an escaped `if` that starts a
+  // line after `type` is refused as the identifier it is there.
   const laterLine = [
     { desc: "an interface named if with an escape on the next line", source: `interface\n\\u0069f {}\n${after}`, message: escapedKeyword, line: 2, column: 1 },
     { desc: "a type alias named debugger on the next line", source: `type\ndebugger = number;\n${after}`, message: reservedDebugger, line: 2, column: 1 },
     { desc: "an ambient interface named debugger on the next line", source: `declare interface\ndebugger {}\n${after}`, message: reservedDebugger, line: 2, column: 1 },
+    { desc: "a namespace named debugger on the next line", source: `declare namespace\ndebugger {}\n${after}`, message: reservedDebugger, line: 2, column: 1 },
+    { desc: "a module named class with an escape on the next line", source: `declare module\n\\u0063lass {}\n${after}`, message: escapedKeyword, line: 2, column: 1 },
+    { desc: "a namespace named by a string on the next line", source: `declare namespace\n"m" {}\n${after}`, message: namespaceName, line: 2, column: 1 },
   ];
   const laterLineEveryMode = [
     { desc: "a default-exported interface named if with an escape on the next line", source: `export default interface\n\\u0069f {}\n${after}`, message: escapedKeyword, line: 2, column: 1 },

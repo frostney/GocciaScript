@@ -19891,7 +19891,9 @@ begin
     Exit(False);
   if IsKeyword(KEYWORD_TYPE) or IsKeyword(KEYWORD_INTERFACE) then
     Exit(KeywordStartsDeclaration(DECLARED_NAME_TOKENS));
-  // A module is named by a string as well: `declare module "m"`.
+  // A module is named by a string as well: `declare module "m"`. A string
+  // after `namespace` begins the declaration too, so that its skip refuses
+  // the string where the name belongs.
   if IsKeyword(KEYWORD_MODULE) or IsKeyword(KEYWORD_NAMESPACE) then
     Exit(KeywordStartsDeclaration(DECLARED_NAME_TOKENS + [gttString]));
   if IsKeyword(KEYWORD_ABSTRACT) then
@@ -19911,7 +19913,9 @@ end;
 // erase what it passed, a block statement included, and the head of an enum or
 // a class would take the token for its name. An ambient name binds
 // nothing at run time, so the words strict code reserves are allowed as it,
-// as in TypeScript; `debugger` and an escaped reserved word are not.
+// as in TypeScript; `debugger` and an escaped reserved word are not. The
+// name of an interface, a type alias, a namespace and a module is checked the
+// same way (ValidateReservedIdentifierName without strict mode).
 // ANameIndex follows a token that is not the end of the source, so there is a
 // token at it.
 procedure TGocciaParser.RequireAmbientDeclarationName(
@@ -20256,14 +20260,20 @@ begin
   // `declare global` does. A namespace, or a module named by an identifier,
   // has a name, whose parts after a '.' may be reserved words
   // (`declare namespace A.B.C`), and then its body. IsAmbientDeclarationStart
-  // has seen the name or the string after the keyword. A namespace named by a
-  // string is read as such a module.
+  // has seen the name or the string after the keyword. Only a module is named
+  // by a string: a string after `namespace` is a SyntaxError at it, as in
+  // TypeScript. The first name is one an ambient enum's or class's name may be
+  // (RequireAmbientDeclarationName): `debugger` and a reserved word written
+  // with an escape name nothing.
   if CheckUnescapedIdentifierKeyword(KEYWORD_MODULE) or
      CheckUnescapedIdentifierKeyword(KEYWORD_NAMESPACE) then
   begin
     Keyword := Advance.Lexeme;
     if Check(gttString) then
     begin
+      if Keyword = KEYWORD_NAMESPACE then
+        RaiseSyntaxErrorAtCursor('Expected namespace name',
+          SSuggestNamespaceName);
       Advance;
       if FAutomaticSemicolonInsertion then
         Goal := glgInputElementRegExp
@@ -20287,6 +20297,7 @@ begin
       QualifiedNameSuggestion := SSuggestQualifiedNamespaceName;
       BodySuggestion := SSuggestOpenBraceNamespaceBody;
     end;
+    ValidateReservedIdentifierName(Peek, False);
     Advance;
     while MatchWithLexicalGoal(gttDot, glgInputElementDiv) do
     begin

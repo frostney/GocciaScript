@@ -388,10 +388,13 @@ describe("ast.parse type-level declarations", () => {
 
   // A declaration's head that names nothing or does not end where it should
   // is a SyntaxError for both views: `debugger` or an escaped reserved word as
-  // an interface's or a type alias's name (#3121).
+  // an interface's, a type alias's, a namespace's or a module's name (#3121,
+  // #3114), and a string after `namespace`.
   const headCases = [
     ["an interface named if with an escape", "interface \\u0069f {}", "Keyword must not contain escaped characters (1:11)"],
     ["a type alias named debugger", "type debugger = number;", 'Unexpected reserved word "debugger" (1:6)'],
+    ["a namespace named debugger", "declare namespace debugger {}", 'Unexpected reserved word "debugger" (1:19)'],
+    ["a namespace named by a string", 'declare namespace "m" {}', "Expected namespace name (1:19)"],
   ];
 
   for (const [form, source, message] of headCases) {
