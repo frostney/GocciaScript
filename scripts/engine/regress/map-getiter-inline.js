@@ -114,8 +114,8 @@ for (let round = 0; round < 200; round++) {
 }
 
 // generators suspended part-way through a map while collections run, and resumed. --gc-verify walks the whole old
-// space at every collection, so only the junk's last 8 objects survive one; the major collection, which marks the
-// suspended generators, is asked for
+// space at every collection, so that space is kept small: only the junk's last 8 objects survive a collection, and
+// each round asks for a major one, which frees the junk promoted so far and marks the suspended generators
 function* walk(m) { for (const [k, v] of m) yield k + v; }
 for (let round = 0; round < 40; round++) {
   const maps = [];
