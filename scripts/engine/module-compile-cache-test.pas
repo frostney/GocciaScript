@@ -16,6 +16,7 @@ uses
   Goccia.Core,
   Goccia.Embed,
   Goccia.HostAPI,
+  Goccia.Profiler.Compile,
   TestingPascalLibrary;
 
 type
@@ -701,6 +702,203 @@ begin
   WriteLn('ok   a module whose bytecode file would pass the 64 MiB limit is refused by CompileArtifact and never stored');
 end;
 
+type
+  TEntryWarnings = class
+  public
+    Count: Integer;
+    procedure Warning(const Message, Suggestion: UnicodeString; Line, Column: Integer);
+  end;
+
+procedure TEntryWarnings.Warning(const Message, Suggestion: UnicodeString; Line, Column: Integer);
+begin
+  Inc(Count);
+end;
+
+procedure TestEntryModuleWarningsAreNotCached;
+{ an entry module whose compile warns reports through OnWarning, not OnModuleWarning, and is not stored in the
+  compiled module cache, so every run still reports its warnings }
+var Cache: TTestCache; Engine: TGocciaEngine; EntryWarnings: TEntryWarnings; ModuleWarnings: TWarnings;
+  Profile: TLangProfile; R: TGocciaRunResult; Got: UnicodeString; I: Integer;
+begin
+  WriteFile('main.mjs', 'var legacy = 1;' + LineEnding + 'export const value = 2;' + LineEnding +
+    'console.log(value);');
+  Cache := TTestCache.Create;
+  EntryWarnings := TEntryWarnings.Create;
+  ModuleWarnings := TWarnings.Create;
+  try
+    for I := 1 to 2 do
+    begin
+      Engine := TGocciaEngine.Create;
+      try
+        Profile := Engine.Profile;
+        Profile.WarningUnsupported := True;
+        Engine.Profile := Profile;
+        Engine.OnWarning := EntryWarnings.Warning;
+        Engine.OnModuleWarning := ModuleWarnings.Warning;
+        EntryWarnings.Count := 0;
+        ModuleWarnings.Count := 0;
+        Cache.ResetCounts;
+        Got := RunMain(Cache, R, Engine);
+        Check(R.Ok and (Got = '2'), Format('entry warning run %d: %s', [I, Got]));
+        Check(EntryWarnings.Count > 0, Format('entry warning run %d fired OnWarning 0 times', [I]));
+        Check(ModuleWarnings.Count = 0, Format('entry warning run %d fired OnModuleWarning %d times',
+          [I, ModuleWarnings.Count]));
+        Check((Cache.Lookups = 1) and (Cache.Hits = 0) and (Cache.Stores = 0),
+          Format('entry warning run %d: %d lookups, %d hits, %d stores (must not store)',
+            [I, Cache.Lookups, Cache.Hits, Cache.Stores]));
+      finally
+        Engine.Free;
+      end;
+    end;
+  finally
+    ModuleWarnings.Free;
+    EntryWarnings.Free;
+    Cache.Free;
+  end;
+  WriteLn('ok   an entry module whose compile warns is not stored in the module compile cache');
+end;
+
+function TotalProfiledTokens: Int64;
+var I: Integer; Prof: TGocciaCompileProfiler; Fn: TGocciaCompileFunctionProfile;
+begin
+  Result := 0;
+  Prof := TGocciaCompileProfiler.Instance;
+  if Prof = nil then Exit;
+  for I := 0 to Prof.FunctionCount - 1 do
+  begin
+    Fn := Prof.GetFunction(I);
+    if not Prof.IsExcluded(Fn.SourceFile) then
+      Inc(Result, Fn.Tokens);
+  end;
+end;
+
+procedure TestEntryModuleParsedOnce;
+{ CompileArtifact and Run parse a module entry once (not twice), BOM entries keep line 1 col 1 and parse once,
+  and a filling cache run parses the entry once while a reused engine clears unconsumed entries (#3010) }
+const
+  SCRIPT_SRC = 'const a = 1;' + LineEnding + 'const b = a + 2;' + LineEnding + 'b;';
+  MODULE_SRC = 'export const a = 1;' + LineEnding + 'const b = a + 2;' + LineEnding + 'b;';
+var
+  Engine: TGocciaEngine; R: TGocciaRunResult; Bytes: TBytes; Cache: TTestCache;
+  ScriptTokens, ModuleFlagTokens, MjsTokens, DetectTokens, BomTokens, CacheFillTokens: Int64;
+begin
+  { CompileArtifact: script, --source-type=module, .mjs, detected .js, and BOM .mjs each scan once }
+  TGocciaCompileProfiler.Initialize;
+  try
+    Engine := TGocciaEngine.Create;
+    try
+      Engine.SourceKind := gskScript;
+      Check(Engine.CompileArtifact(Dir + 'once.js', SCRIPT_SRC, Bytes, R) and not R.IsModule,
+        'CompileArtifact script: ' + R.ErrorMessage);
+      ScriptTokens := TotalProfiledTokens;
+    finally
+      Engine.Free;
+    end;
+  finally
+    TGocciaCompileProfiler.Shutdown;
+  end;
+
+  TGocciaCompileProfiler.Initialize;
+  try
+    Engine := TGocciaEngine.Create;
+    try
+      Engine.SourceKind := gskModule;
+      Check(Engine.CompileArtifact(Dir + 'once.js', SCRIPT_SRC, Bytes, R) and R.IsModule,
+        'CompileArtifact --source-type=module: ' + R.ErrorMessage);
+      ModuleFlagTokens := TotalProfiledTokens;
+    finally
+      Engine.Free;
+    end;
+  finally
+    TGocciaCompileProfiler.Shutdown;
+  end;
+  Check(ModuleFlagTokens = ScriptTokens,
+    Format('CompileArtifact module scanned %d tokens, script scanned %d', [ModuleFlagTokens, ScriptTokens]));
+
+  TGocciaCompileProfiler.Initialize;
+  try
+    Engine := TGocciaEngine.Create;
+    try
+      Engine.SourceKind := gskDetect;
+      Check(Engine.CompileArtifact(Dir + 'once.mjs', MODULE_SRC, Bytes, R) and R.IsModule,
+        'CompileArtifact .mjs: ' + R.ErrorMessage);
+      MjsTokens := TotalProfiledTokens;
+    finally
+      Engine.Free;
+    end;
+  finally
+    TGocciaCompileProfiler.Shutdown;
+  end;
+
+  TGocciaCompileProfiler.Initialize;
+  try
+    Engine := TGocciaEngine.Create;
+    try
+      Engine.SourceKind := gskDetect;
+      Check(Engine.CompileArtifact(Dir + 'once-detect.js', MODULE_SRC, Bytes, R) and R.IsModule,
+        'CompileArtifact detect .js: ' + R.ErrorMessage);
+      DetectTokens := TotalProfiledTokens;
+    finally
+      Engine.Free;
+    end;
+  finally
+    TGocciaCompileProfiler.Shutdown;
+  end;
+  Check((MjsTokens = ScriptTokens + 1) and (DetectTokens = MjsTokens),
+    Format('CompileArtifact .mjs=%d, detect=%d, expected %d', [MjsTokens, DetectTokens, ScriptTokens + 1]));
+
+  { Run with a leading BOM still parses once }
+  TGocciaCompileProfiler.Initialize;
+  try
+    Engine := TGocciaEngine.Create;
+    try
+      Engine.SourceKind := gskModule;
+      Engine.ResultForm := grfString;
+      R := Engine.Run(Dir + 'bom.mjs', #$FEFF + MODULE_SRC);
+      Check(R.Ok and (R.ResultText = '3'), 'BOM Run: ' + R.ErrorMessage + ' / ' + R.ResultText);
+      BomTokens := TotalProfiledTokens;
+    finally
+      Engine.Free;
+    end;
+  finally
+    TGocciaCompileProfiler.Shutdown;
+  end;
+  Check(BomTokens = MjsTokens,
+    Format('BOM module Run scanned %d tokens, expected %d', [BomTokens, MjsTokens]));
+
+  { A filling module-cache run parses the entry once, stores it, and a reused engine cleans up unconsumed parses }
+  Cache := TTestCache.Create;
+  try
+    TGocciaCompileProfiler.Initialize;
+    try
+      Engine := TGocciaEngine.Create;
+      try
+        Engine.SourceKind := gskModule;
+        Engine.ResultForm := grfString;
+        Engine.ModuleCacheLookup := Cache.Lookup;
+        Engine.ModuleCacheStore := Cache.Store;
+        R := Engine.Run(Dir + 'cached-once.mjs', MODULE_SRC);
+        Check(R.Ok and (R.ResultText = '3'), 'cache fill Run: ' + R.ErrorMessage);
+        CacheFillTokens := TotalProfiledTokens;
+        { Running the same entry again on the same engine hits FindModule without re-compiling }
+        R := Engine.Run(Dir + 'cached-once.mjs', MODULE_SRC);
+        Check(R.Ok, 'reused engine same entry: ' + R.ErrorMessage);
+      finally
+        Engine.Free;
+      end;
+    finally
+      TGocciaCompileProfiler.Shutdown;
+    end;
+    Check((Cache.Lookups = 1) and (Cache.Hits = 0) and (Cache.Stores = 1),
+      Format('cache fill: %d lookups, %d hits, %d stores', [Cache.Lookups, Cache.Hits, Cache.Stores]));
+    Check(CacheFillTokens = MjsTokens,
+      Format('cache fill module Run scanned %d tokens, expected %d', [CacheFillTokens, MjsTokens]));
+  finally
+    Cache.Free;
+  end;
+  WriteLn('ok   CompileArtifact and Run parse a module entry once across module modes, BOM, and cache fill');
+end;
+
 begin
   Dir := IncludeTrailingPathDelimiter(CreateUniqueTempDir('goccia-module-cache-'));
   try
@@ -712,6 +910,8 @@ begin
     TestReloadOnReusedEngine;
     TestSuspensionKeepsCompiledLiveness;
     TestWarningsAreNotCached;
+    TestEntryModuleWarningsAreNotCached;
+    TestEntryModuleParsedOnce;
     TestFailedRunLeavesNoHook;
     TestThrowingWarningHandlerLeavesNoHook;
     TestClassErrorsMatch;

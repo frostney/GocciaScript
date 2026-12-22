@@ -562,6 +562,107 @@ export function verifyArrowProbeBound(): void {
   }
 }
 
+/** A module entry is lexed and parsed once, as a script entry is (#3010).
+ * Every way an entry becomes a module (--source-type=module, .mjs, a .js file
+ * settled by detection, and stdin), whether named by a relative or absolute
+ * path, produces one file record in `--profile=compile` with the single-parse
+ * token count and both parse and compile times, and one record per function.
+ * Syntax errors, compiler early errors, imports, circular imports back to the
+ * entry, and runtime stack frames keep their existing behaviour. */
+export function verifyModuleEntryParsedOnce(): void {
+  const tmp = mkdtemp("goccia-module-entry-once-");
+  try {
+    writeFileSync(join(tmp, "tiny.js"), "const a = 1;\nconsole.log(a);\n");
+    writeFileSync(join(tmp, "tiny.mjs"), "export const a = 1;\nconsole.log(a);\n");
+    writeFileSync(join(tmp, "detect.js"), "export const a = 1;\nconsole.log(a);\n");
+    writeFileSync(join(tmp, "dep.mjs"), 'import { tag } from "./entry-rel.mjs";\nexport const depVal = () => tag + 1;\n');
+    writeFileSync(join(tmp, "entry-rel.mjs"), [
+      'import { depVal } from "./dep.mjs";',
+      "export const tag = 41;",
+      "const run = (n) => n + depVal();",
+      "console.log(run(0));",
+    ].join("\n"));
+
+    type FileSummary = {
+      sourceFile: string; tokens: number; instructions: number;
+      lexTimeNs: number; parseTimeNs: number; compileTimeNs: number;
+    };
+    const profileOf = (args: string[], outputName: string, stdinText?: string): {
+      stdout: string; files: FileSummary[]; functions: CompileFunction[];
+      counters: Record<string, number>;
+    } => {
+      const output = join(tmp, outputName);
+      const proc = spawnSync([resolve(RUNNER), ...args, "--profile=compile", `--profile-output=${output}`],
+        { cwd: tmp, stdin: stdinText !== undefined ? Buffer.from(stdinText) : undefined,
+          stdout: "pipe", stderr: "pipe", timeout: 120_000 });
+      if (proc.exitCode !== 0)
+        throw new Error(`profile run (${args.join(" ")}) exited ${proc.exitCode}: ${proc.stderr.toString()}`);
+      const compile = JSON.parse(readFileSync(output, "utf-8")).compile;
+      return {
+        stdout: proc.stdout.toString().split(/\r?\n/)[0],
+        files: compile.files,
+        functions: compile.functions,
+        counters: compile.counters,
+      };
+    };
+
+    const scriptTiny = profileOf(["tiny.js"], "tiny-script.json");
+    const moduleFlagTiny = profileOf(["tiny.js", "--source-type=module"], "tiny-module.json");
+    const mjsTiny = profileOf(["tiny.mjs"], "tiny-mjs.json");
+    const absMjsTiny = profileOf([join(tmp, "tiny.mjs")], "tiny-mjs-abs.json");
+    const detectModule = profileOf(["detect.js"], "detect-module.json");
+    const detectScript = profileOf(["detect.js", "--source-type=script"], "detect-script.json");
+    const stdinModule = profileOf([], "stdin-module.json", "export const a = 1;\nconsole.log(a);\n");
+
+    const singleFileCases: [string, ReturnType<typeof profileOf>, string, number, number][] = [
+      ["tiny.js", scriptTiny, "tiny.js", scriptTiny.files[0].tokens, scriptTiny.counters.bindingNameLookups],
+      ["tiny.js --source-type=module", moduleFlagTiny, "tiny.js", scriptTiny.files[0].tokens, scriptTiny.counters.bindingNameLookups],
+      ["tiny.mjs", mjsTiny, "tiny.mjs", detectScript.files[0].tokens, detectScript.counters.bindingNameLookups],
+      ["abs tiny.mjs", absMjsTiny, join(tmp, "tiny.mjs"), detectScript.files[0].tokens, detectScript.counters.bindingNameLookups],
+      ["detect.js", detectModule, "detect.js", detectScript.files[0].tokens, detectScript.counters.bindingNameLookups],
+      ["detect.js --source-type=script", detectScript, "detect.js", detectScript.files[0].tokens, detectScript.counters.bindingNameLookups],
+      ["stdin module", stdinModule, "<stdin>", detectScript.files[0].tokens, detectScript.counters.bindingNameLookups],
+    ];
+    for (const [label, result, expectedFile, expectedTokens, expectedBindingLookups] of singleFileCases) {
+      if (result.stdout !== "1")
+        throw new Error(`${label} must print 1, got ${JSON.stringify(result.stdout)}`);
+      if (result.files.length !== 1)
+        throw new Error(`${label} must produce 1 compile profile file record, got ${result.files.length}: ${JSON.stringify(result.files)}`);
+      const [file] = result.files;
+      if (file.sourceFile !== expectedFile)
+        throw new Error(`${label} must report sourceFile ${expectedFile}, got ${file.sourceFile}`);
+      if (file.tokens !== expectedTokens)
+        throw new Error(`${label} must scan ${expectedTokens} tokens once, got ${file.tokens}`);
+      if (!(file.instructions > 0) || !(file.compileTimeNs > 0))
+        throw new Error(`${label} must merge parse and compile into one record: ${JSON.stringify(file)}`);
+      if (result.counters.bindingNameLookups !== expectedBindingLookups)
+        throw new Error(`${label} must count bindingNameLookups once (${expectedBindingLookups}), got ${result.counters.bindingNameLookups}`);
+    }
+
+    // Relative module entry with an imported module and a circular import back
+    // to the entry: two file records total, and `run` meets parse + compile in
+    // one function record under the entry's name.
+    const graph = profileOf(["entry-rel.mjs"], "entry-rel.json");
+    if (graph.stdout !== "42")
+      throw new Error(`entry-rel.mjs must print 42, got ${JSON.stringify(graph.stdout)}`);
+    if (graph.files.length !== 2)
+      throw new Error(`entry-rel.mjs with dep.mjs must produce 2 file records, got ${graph.files.length}: ${JSON.stringify(graph.files)}`);
+    const runRecords = graph.functions.filter((fn) => fn.name === "run");
+    if (runRecords.length !== 1 || runRecords[0].sourceFile !== "entry-rel.mjs" ||
+        !(runRecords[0].parseTimeNs > 0) || !(runRecords[0].compileTimeNs > 0) || !(runRecords[0].tokens > 0))
+      throw new Error(`run in relative entry-rel.mjs must have one merged parse+compile record: ${JSON.stringify(runRecords)}`);
+
+    // Syntax error in a module entry is still reported once at its exact line/column.
+    writeFileSync(join(tmp, "bad.mjs"), "export const x = 1;\nexport const = ;\n");
+    const bad = spawnSync([resolve(RUNNER), "bad.mjs"], { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 120_000 });
+    const badText = bad.stdout.toString() + bad.stderr.toString();
+    if (bad.exitCode !== 1 || !badText.includes("SyntaxError") || !badText.includes("bad.mjs:2:"))
+      throw new Error(`bad.mjs syntax error must report bad.mjs:2:*, got exit ${bad.exitCode}: ${badText}`);
+  } finally {
+    clean(tmp);
+  }
+}
+
 type TimedProfile = { name: string; calls: number; selfTimeNs: number; totalTimeNs: number };
 
 /** Recursive workloads whose recursion runs in nested frames: direct and
@@ -842,6 +943,8 @@ if (import.meta.main) {
   console.log("Arrow probe checks passed (nested arrow parameter groups cost probe tokens in proportion to their size).");
   verifyModuleNameLookupBound();
   console.log("Module name lookup checks passed (a module's names cost lookups in proportion to their count).");
+  verifyModuleEntryParsedOnce();
+  console.log("Module entry parse-once checks passed (every module entry form lexes and parses once).");
   verifyDirectoryProfiles();
   console.log("Directory profiling checks passed (all modes, aggregation, determinism, failures, flame export).");
   verifyRecursiveTotals();

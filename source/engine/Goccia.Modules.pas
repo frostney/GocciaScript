@@ -2423,7 +2423,11 @@ begin
   end
   else Entry := ResolvePath(Path, '');
   EntryEvalPromise := VUndefined;
-  if not LoadAndLink(Entry, M) then Exit(False);
+  try
+    if not LoadAndLink(Entry, M) then Exit(False);
+  finally
+    ClearParsedEntryModule;
+  end;
   Phase := 1;
   PushRoot(EvaluateModule(M));
   EntryEvalPromise := RootAt(TempTop - 1);
