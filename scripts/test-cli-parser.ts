@@ -2804,17 +2804,22 @@ console.log("Malformed type annotations...");
       // Deeply nested method return-type predicates (including abstract
       // constructor types and `as`-named predicate types) must validate in
       // linear time. With `IsReturnTypeStart` scanning back to the matching
-      // '(' again, the quadratic parse fixed in #2774, 16,000 levels took 23 s
-      // or more. goccia:ast reads the same types with the same parser, so the
-      // check times 1,000 and 4,000 levels of each shape in one process
-      // (scripts/test-cli/parse-growth.ts): a linear read takes the larger
-      // about 4 times as long, that regression about 15 times. The compile
-      // profiler has no counter for the return-type scan, so no count can
-      // stand in for the time here, as verifyArrowProbeBound's does in
-      // test-cli-profiling.ts. A fixed bound on one run's `compile_ns` failed
-      // when a busy runner held the run up (#3106, #3168). Each shape then
-      // runs as a file at full depth, with its compile time printed; the
-      // wall-clock timeout only guards against a hang.
+      // '(' again, the quadratic parse fixed in #2774, each shape at 16,000
+      // levels took 23 s or more to compile on x86_64 Linux. goccia:ast's
+      // `parse` reads the same types with the same parser (the type syntax
+      // check that calls IsReturnTypeStart), so the check times 1,000 and
+      // 4,000 levels of each shape in one process
+      // (scripts/test-cli/parse-growth.ts): on an arm64 Mac a linear read
+      // takes the larger about 4 times as long, that regression about 15
+      // times. It fails on growth faster than linear, not on a parse that is
+      // slower in proportion to its size, and it times the parse, not the
+      // compile after it. The compile profiler has no counter for the
+      // return-type scan, so no count can stand in for the time here, as
+      // verifyArrowProbeBound's does in test-cli-profiling.ts. A fixed bound on
+      // one run's `compile_ns` was not seen failing; #3168 asks for the same
+      // treatment as the goccia:ast check below, whose fixed bound did. Each
+      // shape then runs as a file at full depth, with its compile time
+      // printed; the wall-clock timeout only guards against a hang.
       const NESTED_PREDICATE_HANG_TIMEOUT_MS = 60_000;
       const nestedPredicateShapes = [
         { name: "optional method predicate ending in abstract new", open: "{ m?(a: ", close: "): a is abstract new () => 0 }", depth: 16_000 },
@@ -2825,7 +2830,7 @@ console.log("Malformed type annotations...");
       for (const { name, open, close, depth } of nestedPredicateShapes) {
         const shape = { before: "let x: ", open, inner: "number", close, after: " = null as any;\nconsole.log(x);\n" };
         expectParseGrowsLinearly(`deeply nested return-type predicates (${name})`, tmp, shape, 1000,
-          { fileName: "t.ts" }, { timeout: 120_000 });
+          { fileName: "t.ts" }, { timeout: 180_000 });
         const nestedPredicatesPath = join(tmp, "nested-predicates.ts");
         writeFileSync(nestedPredicatesPath,
           shape.before + open.repeat(depth) + shape.inner + close.repeat(depth) + shape.after);
@@ -2834,8 +2839,9 @@ console.log("Malformed type annotations...");
           throw new Error(`deeply nested return-type predicates (${name}) must parse, got ${JSON.stringify(nestedRes.json.error)}`);
         if (normalizeLineEndings(nestedRes.json.output) !== "null\n")
           throw new Error(`deeply nested return-type predicates (${name}) output mismatch: ${JSON.stringify(nestedRes.json.output)}`);
-        console.log(`  deeply nested return-type predicates (${name}), ${depth} levels as a file: compile took ` +
-          `${(Number(nestedRes.json.timing?.compile_ns) / 1e6).toFixed(0)} ms`);
+        const compileMs = Number(nestedRes.json.timing?.compile_ns) / 1e6;
+        console.log(`  deeply nested return-type predicates (${name}), ${depth} levels as a file: ` +
+          (Number.isFinite(compileMs) ? `compile took ${compileMs.toFixed(0)} ms` : "no compile time in the report"));
       }
     } finally {
       clean(tmp);
@@ -7461,16 +7467,19 @@ console.log("A generic function type as the first type argument...");
     // lists, each inside the parameters of the one before, put one '<<' in
     // every parameter group of the others: a read that scanned the group again
     // for each of them grows with the square of the size. The check times
-    // 3,000 and 12,000 levels in one process (scripts/test-cli/parse-growth.ts):
-    // a linear read takes the larger about 2 to 4 times as long, and with
-    // ParametersEnd in Goccia.Parser.TypeRanges.pas scanning every group again
-    // about 14 times. One run timed against a fixed bound failed on a busy
-    // runner whose reads of the same build took from 0.2 s to 2.8 s (#3168).
+    // 2,000 and 8,000 levels in one process (scripts/test-cli/parse-growth.ts):
+    // on an arm64 Mac a linear read takes the larger about 2 times as long (a
+    // fixed cost per read weighs in), and with ParametersEnd in
+    // Goccia.Parser.TypeRanges.pas scanning every group again about 14 times.
+    // It fails on growth faster than linear, not on a read that is slower in
+    // proportion to its size. One run of 32,000 levels timed against a fixed
+    // 1,000 ms failed on the macOS Intel runner, where that read's median was
+    // about 300 ms and the same build took up to 2.8 s (#3168).
     {
       const label = "heads nested through their parameter lists, read by goccia:ast";
       expectParseGrowsLinearly(label, tmp,
         { before: "type F = ", open: "A<<T>(x: ", inner: "T", close: ") => T>", after: ";\n" },
-        3000, { fileName: "t.ts", expressions: true }, { timeout: 120_000 });
+        2000, { fileName: "t.ts", expressions: true }, { timeout: 180_000 });
     }
     // 32,000 of them still read, with the time the run took printed beside
     // the check; the timeout only guards against a hang.
@@ -7484,7 +7493,8 @@ console.log("A generic function type as the first type argument...");
         `console.log("parsed", tree.root.children.length);\n`);
       const label = "32,000 heads nested through their parameter lists, read by goccia:ast";
       const res = expectOutput(label, "", ["--experimental-ast", astPath], "parsed 1\n", AST_PARSE_HANG_TIMEOUT_MS);
-      console.log(`  ${label}: the run took ${(Number(res.json.timing?.exec_ns) / 1e6).toFixed(0)} ms`);
+      const execMs = Number(res.json.timing?.exec_ns) / 1e6;
+      console.log(`  ${label}: ${Number.isFinite(execMs) ? `the run took ${execMs.toFixed(0)} ms` : "no run time in the report"}`);
     }
 
     // A function's signature skipped under --warning-unsupported-features
