@@ -746,7 +746,7 @@ The primary assertion API uses a standalone generic `Expect<T>` function that re
 
 On failure, `ToBe` produces descriptive messages like `Expected "hello" to be "world"` or `Expected 3.14 to be 2.71`. Strings of every kind (`string`, `AnsiString`, `WideString`, `ShortString`) appear in full, and `TestingPascalLibrary.Test.pas` checks these messages. The RTL's `Exception` stores its message as an `AnsiString` in the system code page, which is UTF-8 on every platform, so only a lone surrogate changes, to U+FFFD.
 
-`TTestSuite` also provides a `Fail(Message)` method to force a test failure with a custom message.
+`TTestSuite` also provides a `Fail(Message)` method to force a test failure with a custom message. Its `AfterEach` hook runs once after every test whose `BeforeEach` succeeded, even when the test fails an assertion or raises another exception; the test's own failure is reported, while an exception from `AfterEach` after a passing test fails that test, and a failing `BeforeEach` skips both the test and `AfterEach`.
 
 #### Temp Directories in Pascal Tests
 
