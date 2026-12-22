@@ -635,7 +635,7 @@ export function verifyModuleEntryParsedOnce(): void {
         throw new Error(`${label} must report sourceFile ${expectedFile}, got ${file.sourceFile}`);
       if (file.tokens !== expectedTokens)
         throw new Error(`${label} must scan ${expectedTokens} tokens once, got ${file.tokens}`);
-      if (!(file.instructions > 0) || !(file.compileTimeNs > 0))
+      if (!(file.parseTimeNs > 0) || !(file.instructions > 0) || !(file.compileTimeNs > 0))
         throw new Error(`${label} must merge parse and compile into one record: ${JSON.stringify(file)}`);
       if (result.counters.bindingNameLookups !== expectedBindingLookups)
         throw new Error(`${label} must count bindingNameLookups once (${expectedBindingLookups}), got ${result.counters.bindingNameLookups}`);
@@ -670,12 +670,21 @@ export function verifyModuleEntryParsedOnce(): void {
     if (dup.exitCode !== 1 || dupSyntaxCount !== 1 || !dupText.includes("dup.mjs:2:10"))
       throw new Error(`dup.mjs early error must report one SyntaxError at dup.mjs:2:10, got exit ${dup.exitCode} (count=${dupSyntaxCount}): ${dupText}`);
 
-    // JSX module entry compiler early error maps its position through the handed-over SourceMap.
-    writeFileSync(join(tmp, "jsx-early.jsx"), "const el = <div><span>hi</span></div>;\nexport { missing };\n");
+    // Multi-line JSX collapses lines in the transformed output; a compiler early error after it
+    // must map back to original line 6 through the handed-over SourceMap.
+    writeFileSync(join(tmp, "jsx-early.jsx"), [
+      "const el = (",
+      "  <div>",
+      "    <span>hi</span>",
+      "  </div>",
+      ");",
+      "export { missing };",
+      "",
+    ].join("\n"));
     const jsxErr = spawnSync([resolve(RUNNER), "jsx-early.jsx"], { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 120_000 });
     const jsxErrText = jsxErr.stdout.toString() + jsxErr.stderr.toString();
-    if (jsxErr.exitCode !== 1 || !jsxErrText.includes("SyntaxError") || !jsxErrText.includes("jsx-early.jsx:2:10"))
-      throw new Error(`jsx-early.jsx early error must map to jsx-early.jsx:2:10, got exit ${jsxErr.exitCode}: ${jsxErrText}`);
+    if (jsxErr.exitCode !== 1 || !jsxErrText.includes("SyntaxError") || !jsxErrText.includes("jsx-early.jsx:6:10"))
+      throw new Error(`jsx-early.jsx early error must map to jsx-early.jsx:6:10, got exit ${jsxErr.exitCode}: ${jsxErrText}`);
 
     // Runtime stack frames in a relative module entry keep the entry path.
     writeFileSync(join(tmp, "throw.mjs"), "export const boom = () => { throw new Error('boom'); };\nboom();\n");
@@ -684,7 +693,7 @@ export function verifyModuleEntryParsedOnce(): void {
     if (thrown.exitCode !== 1 || !thrownText.includes("Error: boom") || !thrownText.includes("throw.mjs:1:"))
       throw new Error(`throw.mjs must keep throw.mjs:1:* stack frame, got exit ${thrown.exitCode}: ${thrownText}`);
 
-    // Limits (--max-instructions, --timeout) work on module entries.
+    // Smoke checks: limits (--max-instructions, --timeout) remain enforced on module entries.
     const instrOk = spawnSync([resolve(RUNNER), "tiny.mjs", "--max-instructions=50000"], { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 120_000 });
     if (instrOk.exitCode !== 0 || instrOk.stdout.toString().split(/\r?\n/)[0] !== "1")
       throw new Error(`tiny.mjs under --max-instructions=50000 must print 1, got exit ${instrOk.exitCode}: ${instrOk.stderr.toString()}`);
@@ -694,7 +703,7 @@ export function verifyModuleEntryParsedOnce(): void {
     if (timed.exitCode !== 1 || !timedText.includes("timed out"))
       throw new Error(`spin.mjs under --timeout=50ms must time out, got exit ${timed.exitCode}: ${timedText}`);
 
-    // GocciaBundler CLI compiles a module entry once and the resulting .gbc runs cleanly.
+    // Smoke check: GocciaBundler CLI compiles a module entry and the resulting .gbc runs cleanly.
     const gbcOut = join(tmp, "tiny.gbc");
     const bundled = spawnSync([resolve(BUNDLER), "tiny.mjs", `--output=${gbcOut}`], { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 120_000 });
     if (bundled.exitCode !== 0)
@@ -988,7 +997,7 @@ if (import.meta.main) {
   verifyModuleNameLookupBound();
   console.log("Module name lookup checks passed (a module's names cost lookups in proportion to their count).");
   verifyModuleEntryParsedOnce();
-  console.log("Module entry parse-once checks passed (every module entry form lexes and parses once).");
+  console.log("Module entry parse-once checks passed (default restricted flags).");
   verifyDirectoryProfiles();
   console.log("Directory profiling checks passed (all modes, aggregation, determinism, failures, flame export).");
   verifyRecursiveTotals();

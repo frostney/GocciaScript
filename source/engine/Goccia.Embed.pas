@@ -1479,14 +1479,13 @@ begin
   A := Default(TGocciaArtifact);
   T := nil;
   Err := '';
-  ErrName := '';
   SetEagerCompile(True);
   SetArtifactCompile(True);
   try
     { a Script or Module keeps its completion value, so a runner can report it whatever its options }
     if not HostCompileEntryArtifact(Source, UnicodeString(FileName), Kind, T, A.Info, IsModule, Err, ErrName) then
     begin
-      if ErrName <> '' then R.ErrorName := ErrName else R.ErrorName := ParseErrorName;
+      R.ErrorName := ErrName;
       R.ErrorLine := ParseErrorLine;
       R.ErrorColumn := ParseErrorColumn;
       R.ErrorSuggestion := ParseErrorSuggestion;
@@ -1989,7 +1988,6 @@ begin
         Result.Ok := RunModuleFile(EntryKey, Phase) and RunEventLoop;
       finally
         ModuleWarningEntry := '';
-        ClearParsedEntryModule;
       end;
       Completion := EntryCompletion;
       PopRoots(1);

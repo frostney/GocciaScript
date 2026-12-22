@@ -30,14 +30,16 @@ procedure ApplyProfileOptions(P: TObject; Module: Boolean);
 { the CLIs' front-end options (Goccia.SourcePipeline) for the active profile and the goal }
 function ActivePipelineOptions(Module: Boolean): TGocciaSourcePipelineOptions;
 { an entry file under a restricted profile, parsed as the CLIs parse it (SourceType 0 detect, 1 Script, 2
-  Module): a Script compiled (goal 1) into T; a Module reported (IsModule), and when ModuleKey is given its parsed
-  program kept for the next ParseAndCompileModule of that key and source so Goccia.Modules compiles it without
-  parsing the text again }
+  Module): a Script compiled (goal 1) into T; a Module reported (IsModule), and when ActiveProfile.Restricted,
+  ModuleKey is given, and the source has no leading BOM on a detected entry, its parsed program is kept for the
+  next ParseAndCompileModule of that key and source so Goccia.Modules compiles it without parsing the text again }
 function HostCompileEntry(const Source, FileName: UnicodeString; SourceType: Integer; var T: PFuncTemplate;
   out IsModule: Boolean; var Err: UnicodeString; ReturnLast: Boolean = False;
   const ModuleKey: UnicodeString = ''): Boolean;
-{ an entry compiled for a bytecode artifact (TGocciaEngine.CompileArtifact): parses once and compiles either a
-  Script (goal 1) or a Module (goal 3, Id 0, Info owned by the caller) with its completion value kept }
+{ an entry compiled for a bytecode artifact (TGocciaEngine.CompileArtifact): under a restricted profile (without a
+  leading BOM on a detected entry), parses once and compiles either a Script (goal 1) or a Module (goal 3, Id 0,
+  Info owned by the caller) with its completion value kept; unrestricted profiles delegate modules to
+  ParseAndCompileModule }
 function HostCompileEntryArtifact(const Source, FileName: UnicodeString; SourceType: Integer; var T: PFuncTemplate;
   var Info: TModuleInfo; out IsModule: Boolean; var Err, ErrName: UnicodeString): Boolean;
 { frees any parsed entry module kept by HostCompileEntry }
@@ -507,8 +509,6 @@ begin
   SourceMap := ParsedEntry.SourceMap;
   ProfileName := ParsedEntry.ProfileName;
   Warnings := ParsedEntry.Warnings;
-  ParsedEntry.Prog := nil;
-  ParsedEntry.SourceMap := nil;
   ParsedEntry := Default(TParsedEntryModule);
 end;
 
@@ -516,6 +516,20 @@ function StripLeadingBOM(const Source: UnicodeString): UnicodeString;
 begin
   if (Source <> '') and (Source[1] = #$FEFF) then Result := Copy(Source, 2, MaxInt)
   else Result := Source;
+end;
+
+procedure CompileParsedModule(Prog: TGocciaProgram; const FileName: UnicodeString; Id: Integer;
+  ReturnLast: Boolean; const Locations: TModuleDeclarationLocations; const ProfileName: UnicodeString;
+  var T: PFuncTemplate; var Info: TModuleInfo);
+begin
+  CompilingModuleId := Id;
+  try
+    T := CompileProgram(Prog, FileName, ReturnLast, 3, Locations, ProfileName);
+    Info := TakeLastModuleInfo;
+    if RoundTripOn then RoundTrip(T, Info, FileName, Id);
+  finally
+    CompilingModuleId := 0;
+  end;
 end;
 
 procedure ReportModuleWarnings(const FileName: UnicodeString); forward;
@@ -575,14 +589,7 @@ begin
           end;
           ReportModuleWarnings(FileName);
           ExcludeHostSource(FileName);
-          CompilingModuleId := 0;
-          try
-            T := CompileProgram(Prog, FileName, ReturnLast, 3, Locations);
-            Info := TakeLastModuleInfo;
-            if RoundTripOn then RoundTrip(T, Info, FileName, 0);
-          finally
-            CompilingModuleId := 0;
-          end;
+          CompileParsedModule(Prog, FileName, 0, ReturnLast, Locations, FileName, T, Info);
           Exit(True);
         end;
         if ActiveProfile.Restricted and (ModuleKey <> '') and ((EntrySource = '') or (EntrySource[1] <> #$FEFF)) then
@@ -1017,10 +1024,7 @@ begin
   ModuleParseWarnings := 0;
   ExcludeHostSource(FileName);
   if not ScriptCompanion and LazyOn and LazyParseAndCompileModule(Source, FileName, Id, T, Info, Err, ErrName, Result) then
-  begin
-    if ParsedEntry.Key = FileName then ClearParsedEntryModule;
     Exit;
-  end;
   Result := False;
   L := nil; P := nil; Prog := nil; Map := nil;
   ProfileName := FileName;
@@ -1059,10 +1063,7 @@ begin
         Prog := P.Parse;
         L.Tokens.Clear;
       end;
-      CompilingModuleId := Id;
-      T := CompileProgram(Prog, FileName, ModuleReturnLast, 3, Locations, ProfileName);
-      Info := TakeLastModuleInfo;
-      if RoundTripOn then RoundTrip(T, Info, FileName, Id);
+      CompileParsedModule(Prog, FileName, Id, ModuleReturnLast, Locations, ProfileName, T, Info);
       Result := True;
     except
       on E: Exception do
@@ -1072,7 +1073,6 @@ begin
       end;
     end;
   finally
-    CompilingModuleId := 0;
     Map.Free;
     Prog.Free;
     P.Free;

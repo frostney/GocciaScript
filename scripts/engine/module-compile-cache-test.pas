@@ -781,6 +781,7 @@ const
   MODULE_SRC = 'export const a = 1;' + LineEnding + 'const b = a + 2;' + LineEnding + 'b;';
 var
   Engine: TGocciaEngine; Profile: TLangProfile; R: TGocciaRunResult; Bytes: TBytes; Cache: TTestCache;
+  ModuleWarnings: TWarnings;
   ScriptTokens, ModuleFlagTokens, MjsTokens, DetectTokens, BomTokens, CacheFillTokens, ReusedTokens: Int64;
 begin
   { CompileArtifact: script, --source-type=module, .mjs, detected .js, and BOM .mjs each scan once }
@@ -869,7 +870,7 @@ begin
 
   { Explicit BOM module entries match imported modules (leading BOM stripped: 1:1 link errors, 1:14 syntax error,
     hashbang after BOM accepted); Script entries keep their leading BOM; BOM-detected .js modules still run and
-    compile with 1:1 link locations }
+    compile cleanly via the fallback path }
   WriteFile('bom-dep.mjs', 'export const present = 1;');
   Engine := TGocciaEngine.Create;
   try
@@ -923,8 +924,29 @@ begin
     Cache.Free;
   end;
 
+  { CompileArtifact reports restricted-profile module warnings through OnModuleWarning once }
+  ModuleWarnings := TWarnings.Create;
+  try
+    Engine := TGocciaEngine.Create;
+    try
+      Profile := Engine.Profile;
+      Profile.WarningUnsupported := True;
+      Engine.Profile := Profile;
+      Engine.SourceKind := gskModule;
+      Engine.OnModuleWarning := ModuleWarnings.Warning;
+      Check(Engine.CompileArtifact(Dir + 'warn-artifact.mjs', 'export var x = 1;', Bytes, R) and R.IsModule,
+        'CompileArtifact warning module: ' + R.ErrorMessage);
+      Check(ModuleWarnings.Count = 1,
+        Format('CompileArtifact fired OnModuleWarning %d times, expected 1', [ModuleWarnings.Count]));
+    finally
+      Engine.Free;
+    end;
+  finally
+    ModuleWarnings.Free;
+  end;
+
   { A filling module-cache run parses the entry once, stores it, a reused engine hits FindModule cleanly, and a
-    cache-hit run on a fresh engine releases unconsumed ParsedEntry before linking imports }
+    cache hit with an import runs cleanly }
   Cache := TTestCache.Create;
   try
     WriteFile('cache-dep.mjs', 'export const dep = 2;');
@@ -968,6 +990,7 @@ begin
     finally
       Engine.Free;
     end;
+    Cache.ResetCounts;
     Engine := TGocciaEngine.Create;
     try
       Engine.SourceKind := gskModule;
@@ -978,7 +1001,9 @@ begin
     finally
       Engine.Free;
     end;
-    Check(Cache.Hits >= 1, Format('expected at least 1 cache hit, got %d', [Cache.Hits]));
+    Check((Cache.Lookups = 2) and (Cache.Hits = 2) and (Cache.Stores = 0),
+      Format('cache hit with dep: %d lookups, %d hits, %d stores (expected 2/2/0)',
+        [Cache.Lookups, Cache.Hits, Cache.Stores]));
   finally
     Cache.Free;
   end;
@@ -1010,8 +1035,6 @@ begin
     end;
   end;
   finally
-    DeleteFile(Dir + 'main.mjs');
-    DeleteFile(Dir + 'lib.mjs');
-    RemoveDir(Dir);
+    RemoveTempTree(Dir);
   end;
 end.
