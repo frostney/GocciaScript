@@ -3,8 +3,8 @@ description: A return-type annotation does not decide the type of a call's resul
 features: [types-as-comments]
 ---*/
 
-// Annotations have no runtime effect (TC39 types-as-comments), and return
-// types are not enforced even under --strict-types (#1276). ES2026 §13.15.3
+// Annotations have no runtime effect (TC39 types-as-comments) without
+// --strict-types, which these tests run without. ES2026 §13.15.3
 // ApplyStringOrNumericBinaryOperator then decides each result from the
 // values the calls actually return.
 
