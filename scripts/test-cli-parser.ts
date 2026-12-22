@@ -7808,15 +7808,21 @@ console.log("A private name right after an operand...");
   // ES2026 §13.3: only `.` and `?.` lead to a private member, so a private
   // name right after an operand is a SyntaxError
   // (tests/language/classes/private-members-across-lines.js has the ones after
-  // a dot). Under --compat-asi a line break ends the statement before it, and
-  // the private name alone is no expression.
-  for (const operand of ["this", "this\n", "o", "o.p", "o?.p", "o[0]", "o()", "(o)", "new o"]) {
+  // a dot).
+  for (const operand of ["this", "o", "o.p", "o?.p", "o[0]", "o()", "(o)", "new o"]) {
     const source = `class C {\n  #a = 1;\n  m(o) { return ${operand} #a; }\n}\n`;
+    const at = { line: 3, column: 18 + operand.length };
     for (const args of [[], ["--compat-asi"]])
-      assertSyntaxError(source, `a private name after ${JSON.stringify(operand)} ${args.join(" ")}`, args);
+      assertSyntaxError(source, `a private name after ${operand} (${mode(args)})`, args, at);
   }
+  // Under --compat-asi a line break ends the statement before the private name,
+  // which alone is no expression.
+  const nextLine = "class C { #a = 1; m() { return this\n#a; } }\n";
+  assertSyntaxError(nextLine, "a private name on the line after this", [], { line: 2, column: 1 });
+  assertSyntaxError(nextLine, "a private name on the line after this (--compat-asi)", ["--compat-asi"],
+    { messageIncludes: 'Expected "in" after private field name', line: 2 });
   for (const use of ["this #a()", "this #a = 1"])
-    assertSyntaxError(`class C { #a = 1; m() { ${use}; } }\n`, use);
+    assertSyntaxError(`class C { #a = 1; m() { ${use}; } }\n`, use, [], { line: 1, column: 30 });
 }
 
 // -- Assertions on a for-in or for-of target (#2674) -----------------------------
