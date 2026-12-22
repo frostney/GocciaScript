@@ -902,11 +902,13 @@
       for (let c = iterablePairs; c !== null; c = c.next) if (c.a === a) return c.b === b;
       return undefined;
     }
-    // shapeMemo holds, for one toMatchObject or snapshot comparison, received objects that matched an expected object
-    // in a walk that began with no iterable under comparison and answered no cycle check from the path (shapeHits
-    // counts those: a shape object, an array or an iterable met again): such a walk read every key below the pair and
-    // its answer does not depend on the path, so a shape that shares one sub-object under many keys is matched once
-    // per pair, not once per path
+    // shapeMemo holds, for one toMatchObject or snapshot comparison, received objects that matched an expected object,
+    // with the iterables under comparison where that walk began, in a walk that answered no cycle check from the path
+    // and walked every object below the pair (shapeHits counts what breaks that: a shape object, an array or an
+    // iterable met again, and an object a Set or Map holds on both sides or an array on both sides, which is matched
+    // unwalked). Met again with
+    // the same iterables under comparison, such a pair's answer does not depend on the path, so a shape that shares
+    // one sub-object under many keys is matched once per pair, not once per path, inside a member's walk too
     let shapeMemo = null, shapeHits = 0;
     function partialMatch(a, b, inherited) {
       const saved = shapeMemo;
@@ -934,13 +936,14 @@
       // typed arrays against typed arrays
       if (isAsym(a) || isAsym(b) || isError(b) || isDateProto(b) ||
           (!member && typedKind(b) !== undefined && typedKind(a) !== undefined)) return deepEqual(a, b, false, newPairs());
-      if (member || shapeMemo === null || iterablePairs !== null || !isObject(a) || !isObject(b))
+      if (member || shapeMemo === null || !isObject(a) || !isObject(b))
         return partialWalk(a, b, iterablePairs, arrayPairs, inherited, activeShapes, member);
-      if (WeakMapPrototypeGet(shapeMemo, a) === b) return true;
+      const known = WeakMapPrototypeGet(shapeMemo, a);
+      if (known !== undefined && known.b === b && known.pairs === iterablePairs) return true;
       const hits = shapeHits;
       const memo = shapeMemo;
       const matched = partialWalk(a, b, iterablePairs, arrayPairs, inherited, activeShapes, member);
-      if (matched && hits === shapeHits) WeakMapPrototypeSet(memo, a, b);
+      if (matched && hits === shapeHits) WeakMapPrototypeSet(memo, a, { b, pairs: iterablePairs });
       return matched;
     }
     function partialWalk(a, b, iterablePairs, arrayPairs, inherited, activeShapes, member) {
@@ -959,7 +962,10 @@
         const next = { a, b, next: iterablePairs };
         for (let i = 0; i < xs.length; i++) {
           const x = xs[i];
-          if (apply(setHas, b, [x])) continue;
+          if (apply(setHas, b, [x])) {
+            if (isObject(x)) shapeHits++;
+            continue;
+          }
           let found = false;
           for (let j = 0; j < ys.length; j++)
             if (partialEqual(x, ys[j], next, null, inherited, memberShapes, true)) found = true;
@@ -981,8 +987,9 @@
         const next = { a, b, next: iterablePairs };
         for (let i = 0; i < xs.length; i++) {
           const xk = xs[i][0], xv = xs[i][1];
-          if (apply(mapHas, b, [xk]) &&
-              partialEqual(xv, apply(mapGet, b, [xk]), next, null, inherited, memberShapes, true)) continue;
+          const held = apply(mapHas, b, [xk]);
+          if (held && isObject(xk)) shapeHits++;
+          if (held && partialEqual(xv, apply(mapGet, b, [xk]), next, null, inherited, memberShapes, true)) continue;
           let found = false;
           for (let j = 0; j < ys.length; j++)
             if (partialEqual(xk, ys[j][0], next, null, inherited, memberShapes, true) &&
@@ -1006,7 +1013,12 @@
           (x, y) => partialEqual(x, y, next, null, inherited, memberShapes, true));
       }
       if (isArray(a) && isArray(b)) {
-        // arrays stay whole: every element is described, each one partially
+        // arrays stay whole: every element is described, each one partially. No tester of Vitest's takes two arrays,
+        // so its eq answers Object.is before its cycle check; an identical array is matched unwalked (see shapeMemo)
+        if (a === b) {
+          shapeHits++;
+          return true;
+        }
         if (a.length !== b.length) return false;
         for (let c = arrayPairs; c !== null; c = c.next) {
           if (c.a === a || c.b === b) {

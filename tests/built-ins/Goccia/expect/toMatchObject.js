@@ -70,9 +70,10 @@ describe("toMatchObject", () => {
     // Vitest 4.1.10 does not hang here — it dies with "RangeError: Maximum
     // call stack size exceeded" in a few milliseconds, and it does so in BOTH
     // polarities (`toMatchObject` and `not.toMatchObject` alike), so there is
-    // no vitest verdict to copy. Only its top-level array walk lacks the cycle
-    // guard: the same cyclic array nested one level inside an object matches
-    // cleanly, as do cyclic objects, Sets and Maps.
+    // no vitest verdict to copy. The walk that builds its diff follows array
+    // elements without a cycle guard (docs/testing-api.md names the shapes):
+    // the same cyclic array nested one level inside an object that matches
+    // passes cleanly, as do cyclic objects, Sets and Maps.
     //
     // Goccia terminates and reports a match, which is exactly the answer
     // vitest itself gives whenever it manages to complete. Reproducing a stack
@@ -1082,6 +1083,80 @@ describe("toMatchObject with Sets and Maps of values compared by class", () => {
     expect({ r: withMapList(true) }).not.toMatchObject({ r: withMapList(false) });
   });
 
+  test("a match is not carried to a path where the same pair closes a cycle", () => {
+    // M sits in both Sets, so it matches unwalked, as in Vitest, and the cycle back to A through it stays unseen there
+    const sharedMember = (firstKey) => {
+      const E = {};
+      const A = {};
+      const M = { k2: E };
+      A.k = new Set([M]);
+      E.a = A;
+      const r1 = { a: { k: new Set([M]), extra: 1 } };
+      const second = { k: new Set([{ k2: r1 }]) };
+      return firstKey ? [{ first: r1, second }, { first: E, second: A }] : [{ second, first: r1 }, { second: A, first: E }];
+    };
+    const [received, expected] = sharedMember(true);
+    expect(received).not.toMatchObject(expected);
+    const [receivedSwapped, expectedSwapped] = sharedMember(false);
+    expect(receivedSwapped).not.toMatchObject(expectedSwapped);
+    // the same holds for an array both sides hold, which matches unwalked, as Vitest's eq answers Object.is first
+    const sharedArray = () => {
+      const E = {};
+      const A = {};
+      const L = [{ k2: E }];
+      A.k = L;
+      E.a = A;
+      const r1 = { a: { k: L, extra: 1 } };
+      return [{ first: r1, second: { k: [{ k2: r1 }] } }, { first: E, second: A }];
+    };
+    const [arrayReceived, arrayExpected] = sharedArray();
+    expect(arrayReceived).not.toMatchObject(arrayExpected);
+    const self = [];
+    self.push(self);
+    expect({ w: self }).toMatchObject({ w: [self] });
+    const E = {};
+    const A = {};
+    const K = { k2: E };
+    A.m = new Map([[K, 1]]);
+    E.a = A;
+    const r1 = { a: { m: new Map([[K, 1]]), extra: 1 } };
+    expect({ first: r1, second: { m: new Map([[{ k2: r1 }, 1]]) } }).not.toMatchObject({ first: E, second: A });
+    // a container met first as an element and then under a key closes its cycle on the key's shape the second time
+    const set = (extra) => {
+      const member = extra ? { x: 1, extra: 2 } : { x: 1 };
+      const s = new Set([member]);
+      member.s = s;
+      return s;
+    };
+    const map = (extra) => {
+      const value = extra ? { x: 1, extra: 2 } : { x: 1 };
+      const m = new Map([["k", value]]);
+      value.m = m;
+      return m;
+    };
+    const text = (extra) => {
+      const s = new String("a");
+      s.e = extra ? { x: 1, extra: 2, back: s } : { x: 1, back: s };
+      return s;
+    };
+    for (const make of [set, map, text]) {
+      const s1 = make(true);
+      const s2 = make(false);
+      expect([s1, { k: s1 }]).not.toMatchObject([s2, { k: s2 }]);
+      const e1 = make(false);
+      expect([e1, { k: e1 }]).toMatchObject([s2, { k: s2 }]);
+    }
+    // a pair that matched with no container under comparison does not match where its container is paired with
+    // another one: below the Set compared first, a.s meets X again beside a different expected Set
+    const a = {};
+    const X = new Set([{ inner: a }]);
+    a.s = X;
+    const b = { s: new Set([{}]) };
+    const Y = new Set([{ inner: b }]);
+    expect({ p: a }).toMatchObject({ p: b });
+    expect([{ p: a }, X]).not.toMatchObject([{ p: b }, Y]);
+  });
+
   test("every expected member is tried, so a getter on a later one runs", () => {
     const boom = {
       get a() {
@@ -1134,6 +1209,11 @@ describe("toMatchObject with Sets and Maps of values compared by class", () => {
     expect(withLeaf(() => new Map([["k", { a: 1, b: 2 }]]))).toMatchObject(withLeaf(() => new Map([["k", { a: 1 }]])));
     expect(withLeaf(() => ({ t: new String("ab") }))).toMatchObject(withLeaf(() => ({ t: new String("ab") })));
     expect(withLeaf(() => new Set([1, 2]))).not.toMatchObject(withLeaf(() => new Set([1])));
+    // and the shared object inside a Set or Map member is matched once per pair as well
+    expect(new Set([objects(true)])).toMatchObject(new Set([objects(false)]));
+    expect(new Map([["k", objects(true)]])).toMatchObject(new Map([["k", objects(false)]]));
+    expect([new Set([objects(true)])]).toMatchObject([new Set([objects(false)])]);
+    expect(new Set([objects(false)])).not.toMatchObject(new Set([objects(true)]));
   });
 
   test("a pair matched where a cycle closed is matched again where it closes elsewhere", () => {

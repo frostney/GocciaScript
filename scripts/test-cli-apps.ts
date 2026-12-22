@@ -7619,7 +7619,7 @@ await section("TestRunner: Vitest-compatible snapshot lifecycle...", async () =>
       '    const inlineMismatch = () => expect(received).toMatchInlineSnapshot(shape, `ignored`);',
       '    expect(inlineMismatch).toThrow("Snapshot properties mismatched");',
       '  });',
-      '  test("Set and Map size mismatch under a property shape", () => {',
+      '  test("Set size and Map value mismatches under a property shape", () => {',
       '    expect(() => expect({ s: new Set([1, 2]) }).toMatchSnapshot({ s: new Set([1]) })).toThrow("Snapshot properties mismatched");',
       '    expect(() => expect({ m: new Map([["k", { a: 1 }]]) }).toMatchInlineSnapshot({ m: new Map([["k", { a: 2 }]]) }, `ignored`)).toThrow("Snapshot properties mismatched");',
       '  });',
