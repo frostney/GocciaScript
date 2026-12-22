@@ -90,6 +90,7 @@ type
 
 function AddSnapshotLineBreaks(const AValue: string): string;
 function RemoveSnapshotLineBreaks(const AValue: string): string;
+function EscapeSnapshotTemplateString(const AValue: string): string;
 
 implementation
 
@@ -97,11 +98,26 @@ uses
   Generics.Defaults,
   SysUtils,
 
+  StringBuffer,
+  TextEncoding,
+  TextSemantics,
+
   Goccia.EngineFault;
 
 const
   SNAPSHOT_HEADER =
     '// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html';
+  UNICODE_ESCAPE_HEX_DIGITS = 4;
+  HEX_NIBBLE_BITS = 4;
+  HEX_NIBBLE_SHIFT_SECOND = 4;
+  HEX_NIBBLE_SHIFT_THIRD = 8;
+  HEX_NIBBLE_SHIFT_TOP = 12;
+  HEX_NIBBLE_MASK = $0F;
+  HEX_LETTER_OFFSET = 10;
+  UPPER_HEX_DIGITS: array[0..15] of WideChar = (
+    '0', '1', '2', '3', '4', '5', '6', '7',
+    '8', '9', 'A', 'B', 'C', 'D', 'E', 'F'
+  );
 
 function AddSnapshotLineBreaks(const AValue: string): string;
 begin
@@ -126,26 +142,149 @@ begin
     Result := AValue;
 end;
 
-function EscapeBacktickString(const AValue: string): string;
-var
-  I: Integer;
+procedure AppendUnicodeEscape(var ABuffer: TStringBuffer;
+  const ACodeUnit: Cardinal);
 begin
-  Result := '';
+  ABuffer.Append('\u');
+  ABuffer.AppendChar(
+    UPPER_HEX_DIGITS[(ACodeUnit shr HEX_NIBBLE_SHIFT_TOP) and HEX_NIBBLE_MASK]);
+  ABuffer.AppendChar(
+    UPPER_HEX_DIGITS[(ACodeUnit shr HEX_NIBBLE_SHIFT_THIRD) and HEX_NIBBLE_MASK]);
+  ABuffer.AppendChar(
+    UPPER_HEX_DIGITS[(ACodeUnit shr HEX_NIBBLE_SHIFT_SECOND) and HEX_NIBBLE_MASK]);
+  ABuffer.AppendChar(UPPER_HEX_DIGITS[ACodeUnit and HEX_NIBBLE_MASK]);
+end;
+
+function FormatWithEscapedSurrogates(const AValue: string;
+  const AEscapeTemplate, AEscapeBackslashes: Boolean): string;
+var
+  Buffer: TStringBuffer;
+  CodePoint: Cardinal;
+  CodeUnitCount, I: Integer;
+begin
+  Buffer := TStringBuffer.Create(Length(AValue));
   I := 1;
   while I <= Length(AValue) do
   begin
-    if (AValue[I] = '`') or (AValue[I] = '\') or
-       ((AValue[I] = '$') and (I < Length(AValue)) and
-        (AValue[I + 1] = '{')) then
-      Result := Result + '\';
-    Result := Result + AValue[I];
-    Inc(I);
+    if TryReadCodePointAtAllowSurrogates(AValue, I, CodePoint,
+         CodeUnitCount) and IsUnicodeSurrogateCodePoint(CodePoint) then
+    begin
+      AppendUnicodeEscape(Buffer, CodePoint);
+      Inc(I, CodeUnitCount);
+    end
+    else if CodeUnitCount > 1 then
+    begin
+      Buffer.Append(Copy(AValue, I, CodeUnitCount));
+      Inc(I, CodeUnitCount);
+    end
+    else
+    begin
+      if (AEscapeBackslashes and (AValue[I] = '\')) or
+         (AEscapeTemplate and
+          ((AValue[I] = '`') or
+           ((AValue[I] = '$') and (I < Length(AValue)) and
+            (AValue[I + 1] = '{')))) then
+        Buffer.AppendChar('\');
+      Buffer.AppendChar(AValue[I]);
+      Inc(I);
+    end;
   end;
+  Result := Buffer.ToString;
+end;
+
+function EscapeLoneSurrogates(const AValue: string): string;
+begin
+  if IsWellFormedUTF16(AValue) then
+    Exit(AValue);
+  Result := FormatWithEscapedSurrogates(AValue, False, True);
+end;
+
+function EscapeSnapshotTemplateString(const AValue: string): string;
+begin
+  Result := FormatWithEscapedSurrogates(AValue, True, True);
+end;
+
+function TryHexDigitValue(const ACharacter: Char;
+  out AValue: Cardinal): Boolean;
+begin
+  if (ACharacter >= '0') and (ACharacter <= '9') then
+  begin
+    AValue := Ord(ACharacter) - Ord('0');
+    Exit(True);
+  end;
+  if (ACharacter >= 'A') and (ACharacter <= 'F') then
+  begin
+    AValue := Ord(ACharacter) - Ord('A') + HEX_LETTER_OFFSET;
+    Exit(True);
+  end;
+  if (ACharacter >= 'a') and (ACharacter <= 'f') then
+  begin
+    AValue := Ord(ACharacter) - Ord('a') + HEX_LETTER_OFFSET;
+    Exit(True);
+  end;
+  AValue := 0;
+  Result := False;
+end;
+
+function TryReadFourHexDigits(const AContent: string; const AStart: Integer;
+  out ACodeUnit: Cardinal): Boolean;
+var
+  Digit, Value: Cardinal;
+  Offset: Integer;
+begin
+  ACodeUnit := 0;
+  if AStart + UNICODE_ESCAPE_HEX_DIGITS - 1 > Length(AContent) then
+    Exit(False);
+  Value := 0;
+  for Offset := 0 to UNICODE_ESCAPE_HEX_DIGITS - 1 do
+  begin
+    if not TryHexDigitValue(AContent[AStart + Offset], Digit) then
+      Exit(False);
+    Value := (Value shl HEX_NIBBLE_BITS) or Digit;
+  end;
+  ACodeUnit := Value;
+  Result := True;
+end;
+
+function TryReadBracedUnicodeEscape(const AContent: string;
+  const AStart: Integer; out ACodePoint: Cardinal;
+  out AEndIndex: Integer): Boolean;
+var
+  Digit, Value: Cardinal;
+  Index: Integer;
+begin
+  ACodePoint := 0;
+  AEndIndex := AStart;
+  if (AStart > Length(AContent)) or (AContent[AStart] <> '{') then
+    Exit(False);
+  Index := AStart + 1;
+  if (Index > Length(AContent)) or (AContent[Index] = '}') then
+    Exit(False);
+  Value := 0;
+  while (Index <= Length(AContent)) and (AContent[Index] <> '}') do
+  begin
+    if not TryHexDigitValue(AContent[Index], Digit) then
+      Exit(False);
+    if Value > (MAX_UNICODE_CODE_POINT shr HEX_NIBBLE_BITS) then
+      Exit(False);
+    Value := (Value shl HEX_NIBBLE_BITS) or Digit;
+    if Value > MAX_UNICODE_CODE_POINT then
+      Exit(False);
+    Inc(Index);
+  end;
+  if (Index > Length(AContent)) or (AContent[Index] <> '}') then
+    Exit(False);
+  ACodePoint := Value;
+  AEndIndex := Index;
+  Result := True;
 end;
 
 function ReadBacktickString(const AContent: string; var AIndex: Integer;
   out AValue: string): Boolean;
 var
+  BracedEnd: Integer;
+  Buffer: TStringBuffer;
+  CodePoint: Cardinal;
   Escaped: Boolean;
 begin
   Result := False;
@@ -154,12 +293,30 @@ begin
     Exit;
 
   Inc(AIndex);
+  Buffer := TStringBuffer.Create;
   Escaped := False;
   while AIndex <= Length(AContent) do
   begin
     if Escaped then
     begin
-      AValue := AValue + AContent[AIndex];
+      if AContent[AIndex] = 'u' then
+      begin
+        if TryReadFourHexDigits(AContent, AIndex + 1, CodePoint) then
+        begin
+          Buffer.AppendChar(Char(CodePoint));
+          Inc(AIndex, UNICODE_ESCAPE_HEX_DIGITS);
+        end
+        else if TryReadBracedUnicodeEscape(AContent, AIndex + 1, CodePoint,
+                  BracedEnd) then
+        begin
+          Buffer.Append(CodePointToUTF16(CodePoint));
+          AIndex := BracedEnd;
+        end
+        else
+          Buffer.AppendChar('u');
+      end
+      else
+        Buffer.AppendChar(AContent[AIndex]);
       Escaped := False;
     end
     else if AContent[AIndex] = '\' then
@@ -167,10 +324,11 @@ begin
     else if AContent[AIndex] = '`' then
     begin
       Inc(AIndex);
+      AValue := Buffer.ToString;
       Exit(True);
     end
     else
-      AValue := AValue + AContent[AIndex];
+      Buffer.AppendChar(AContent[AIndex]);
     Inc(AIndex);
   end;
 end;
@@ -519,6 +677,7 @@ function TGocciaSnapshotState.Reconcile(const AKey, AReceived,
   AExpected: string; const AHasSnapshot, APropertyMatched: Boolean;
   out AFailureMessage: string): Boolean;
 var
+  ExpectedText, ReceivedText: string;
   Matches: Boolean;
 begin
   AFailureMessage := '';
@@ -537,11 +696,23 @@ begin
     Exit(True);
 
   if AHasSnapshot then
-    AFailureMessage := 'Snapshot `' + AKey + '` mismatched' + sLineBreak +
-      'Expected: ' + RemoveSnapshotLineBreaks(AExpected) + sLineBreak +
-      'Received: ' + RemoveSnapshotLineBreaks(AReceived)
+  begin
+    ExpectedText := RemoveSnapshotLineBreaks(AExpected);
+    ReceivedText := RemoveSnapshotLineBreaks(AReceived);
+    if (not IsWellFormedUTF16(ExpectedText)) or
+       (not IsWellFormedUTF16(ReceivedText)) then
+    begin
+      ExpectedText := FormatWithEscapedSurrogates(ExpectedText, False, True);
+      ReceivedText := FormatWithEscapedSurrogates(ReceivedText, False, True);
+    end;
+    AFailureMessage := 'Snapshot `' + EscapeLoneSurrogates(AKey) +
+      '` mismatched' + sLineBreak +
+      'Expected: ' + ExpectedText + sLineBreak +
+      'Received: ' + ReceivedText;
+  end
   else
-    AFailureMessage := 'Snapshot `' + AKey + '` is missing';
+    AFailureMessage := 'Snapshot `' + EscapeLoneSurrogates(AKey) +
+      '` is missing';
   Result := False;
 end;
 
@@ -633,8 +804,8 @@ begin
       if I > 0 then
         Result := Result + #10#10;
       Key := Keys[I];
-      Result := Result + 'exports[`' + EscapeBacktickString(Key) +
-        '`] = `' + EscapeBacktickString(FSnapshots[Key]) + '`;';
+      Result := Result + 'exports[`' + EscapeSnapshotTemplateString(Key) +
+        '`] = `' + EscapeSnapshotTemplateString(FSnapshots[Key]) + '`;';
     end;
     Result := Result + #10;
   finally
@@ -659,7 +830,7 @@ begin
     end
     else if FUpdateMode = sumNone then
       for Key in UncheckedKeys do
-        AErrors.Add('Obsolete snapshot: ' + Key);
+        AErrors.Add('Obsolete snapshot: ' + EscapeLoneSurrogates(Key));
   end;
 
   if (FUpdateMode = sumAll) and FSnapshotFileExists and
