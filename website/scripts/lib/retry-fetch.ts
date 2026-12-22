@@ -4,7 +4,7 @@
  *  (#2972).
  *
  *  Server errors (`500`, `502`, `503`, `504`), `429`, timeouts, and network
- *  errors (while connecting or while reading the response body) are retried up
+ *  errors (while connecting or while reading the response body) are tried up
  *  to `DEFAULT_MAX_ATTEMPTS` times with doubling pauses (`1s`, `2s`, `4s`), or
  *  after the server's `Retry-After` when that is longer. An attempt waits at
  *  most `DEFAULT_ATTEMPT_TIMEOUT_MS` for an answer and, once answered, for each
@@ -13,7 +13,11 @@
  *  Client errors such as `401`, `403`, and `404` are returned after one
  *  attempt without retrying, except a `404` the caller asks to wait out
  *  (`notFoundWaitMs`, #3134): that one is asked again every
- *  `DEFAULT_NOT_FOUND_PAUSE_MS` until the wait is over. */
+ *  `DEFAULT_NOT_FOUND_PAUSE_MS` until the wait is over. Each request of such a
+ *  wait is a whole request under the rules above, so a request that keeps
+ *  failing through a `404` wait of 60 s gives up after at most about two and
+ *  a half minutes: the wait, then its last request's own 60 s and that
+ *  request's last attempt's 30 s. */
 
 /** HTTP statuses that usually clear on a quick retry. */
 export const RETRYABLE_STATUSES: ReadonlySet<number> = new Set([
@@ -44,6 +48,9 @@ export type RetryAttemptInfo = {
   maxAttempts: number;
   delayMs: number;
   reason: string;
+  /** True when the pause is the server's `Retry-After`, longer than the
+   *  backoff. */
+  retryAfter: boolean;
 };
 
 export type NotFoundWaitInfo = {
@@ -150,7 +157,7 @@ export function formatFailureDetail(result: RetryFetchFailure): string {
     return ` (still missing after asking for ${formatElapsed(result.notFound.waitedMs)}, ${result.notFound.requests} requests)`;
   }
   if (result.retryAfterMs !== undefined) {
-    return ` (after ${formatAttempts(result.attempts)}; Retry-After ${formatElapsed(result.retryAfterMs)} is past the ${formatDuration(result.totalTimeoutMs)} limit)`;
+    return ` (after ${formatAttempts(result.attempts)}; its Retry-After of ${formatElapsed(result.retryAfterMs)} would pass the ${formatDuration(result.totalTimeoutMs)} limit)`;
   }
   if (!result.exhaustedRetries && result.attempts === 1) return "";
   return ` (${formatAttemptSuffix(result.attempts, result.stoppedByDeadline, result.totalTimeoutMs)})`;
@@ -160,6 +167,16 @@ export function formatFailureDetail(result: RetryFetchFailure): string {
  *  retried, or with `formatFailureDetail`'s note. */
 export function formatHttpFailure(result: RetryFetchFailure): string {
   return `${formatHttpStatus(result.response)}${formatFailureDetail(result)}`;
+}
+
+/** The warning line for one retry: `<subject>: <reason> (attempt n of m);
+ *  retrying in <pause>`, with `detail` after the reason when given. */
+export function formatRetryLine(
+  subject: string,
+  info: RetryAttemptInfo,
+  detail?: string,
+): string {
+  return `${subject}: ${info.reason}${detail ? ` ${detail}` : ""} (attempt ${info.attempt} of ${info.maxAttempts}); retrying in ${formatElapsed(info.delayMs)}${info.retryAfter ? ", as its Retry-After asks" : ""}`;
 }
 
 /** The pause a `Retry-After` header asks for, in milliseconds: delay-seconds
@@ -183,6 +200,38 @@ function defaultSleep(ms: number): Promise<void> {
 function errorMessage(err: unknown): string {
   if (err instanceof Error && err.message) return err.message;
   return String(err);
+}
+
+/** `body` read part by part, calling `onPart` for each, and cancelled once
+ *  `signal` aborts. */
+function watchBody(
+  body: ReadableStream<Uint8Array>,
+  signal: AbortSignal,
+  onPart: () => void,
+): ReadableStream<Uint8Array> {
+  const source = body.getReader();
+  const stop = () => {
+    source.cancel(signal.reason).catch(() => {});
+  };
+  signal.addEventListener("abort", stop, { once: true });
+  return new ReadableStream<Uint8Array>({
+    async pull(out) {
+      const part = await source.read();
+      if (signal.aborted) {
+        out.error(signal.reason);
+      } else if (part.done) {
+        signal.removeEventListener("abort", stop);
+        out.close();
+      } else {
+        onPart();
+        out.enqueue(part.value);
+      }
+    },
+    cancel(reason) {
+      signal.removeEventListener("abort", stop);
+      return source.cancel(reason);
+    },
+  });
 }
 
 function cancelBody(res: Response): void {
@@ -398,15 +447,13 @@ async function retryTransient<T>(
             : ({ kind: "non-retryable-status", response: res } as const);
         }
         arm(attemptTimeoutMs, stallMessage);
+        // Read the body through a reader of our own, so that ending the
+        // attempt cancels it even when `fetchFn` ignores its signal (Bun
+        // 1.3's `pipeThrough` ignores its `signal` option).
         const watched = res.body
           ? new Response(
-              res.body.pipeThrough(
-                new TransformStream<Uint8Array, Uint8Array>({
-                  transform(chunk, out) {
-                    arm(attemptTimeoutMs, stallMessage);
-                    out.enqueue(chunk);
-                  },
-                }),
+              watchBody(res.body, controller.signal, () =>
+                arm(attemptTimeoutMs, stallMessage),
               ),
               // No headers: the body is already decoded, so a copied
               // Content-Encoding would be wrong; callers read `response`.
@@ -487,15 +534,12 @@ async function retryTransient<T>(
       if (delayMs > backoffMs) retryAfterMs = delayMs;
       break;
     }
-    if (delayMs > backoffMs) {
-      retryReason = `${retryReason}, Retry-After ${formatElapsed(delayMs)}`;
-    }
-
     options.onRetry?.({
       attempt,
       maxAttempts,
       delayMs,
       reason: retryReason,
+      retryAfter: delayMs > backoffMs,
     });
     await sleep(delayMs);
     throwIfAborted(externalSignal);
@@ -552,9 +596,7 @@ export async function downloadAssetBytes(
   const retryOptions: RetryOptions = {
     ...retry,
     onRetry: (info) => {
-      warn?.(
-        `download ${asset.name}: ${info.reason} (attempt ${info.attempt} of ${info.maxAttempts}); retrying in ${formatDuration(info.delayMs)}`,
-      );
+      warn?.(formatRetryLine(`download ${asset.name}`, info));
       retry?.onRetry?.(info);
     },
   };

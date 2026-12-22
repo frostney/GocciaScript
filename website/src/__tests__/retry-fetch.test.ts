@@ -14,6 +14,7 @@ import {
   DEFAULT_TOTAL_TIMEOUT_MS,
   downloadAssetBytes,
   formatHttpFailure,
+  formatRetryLine,
   parseRetryAfter,
   RETRYABLE_STATUSES,
   RetryFetchError,
@@ -616,6 +617,7 @@ describe("a slow body and Retry-After", () => {
   test("a 429 with Retry-After waits as long as it asks before asking again", async () => {
     const clock = fakeClock();
     const reasons: string[] = [];
+    const lines: string[] = [];
     let calls = 0;
     const result = await retryFetch(
       async () => {
@@ -634,14 +636,20 @@ describe("a slow body and Retry-After", () => {
       {
         now: clock.now,
         sleep: clock.sleep,
-        onRetry: (info) => reasons.push(info.reason),
+        onRetry: (info) => {
+          reasons.push(info.reason);
+          lines.push(formatRetryLine("release list", info));
+        },
       },
     );
 
     expect(result.ok).toBe(true);
     expect(calls).toBe(2);
     expect(clock.delays).toEqual([5_000]);
-    expect(reasons).toEqual(["HTTP 429 Too Many Requests, Retry-After 5s"]);
+    expect(reasons).toEqual(["HTTP 429 Too Many Requests"]);
+    expect(lines).toEqual([
+      "release list: HTTP 429 Too Many Requests (attempt 1 of 4); retrying in 5s, as its Retry-After asks",
+    ]);
   });
 
   test("a Retry-After past the total limit ends the request at once, naming it", async () => {
@@ -667,9 +675,44 @@ describe("a slow body and Retry-After", () => {
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(formatHttpFailure(result)).toBe(
-        `HTTP 429 Too Many Requests (after 1 attempt; Retry-After 120s is past the ${DEFAULT_TOTAL_TIMEOUT_MS / 1_000}s limit)`,
+        `HTTP 429 Too Many Requests (after 1 attempt; its Retry-After of 120s would pass the ${DEFAULT_TOTAL_TIMEOUT_MS / 1_000}s limit)`,
       );
     }
+  });
+
+  test("a stalled body is cancelled even when fetch ignores the abort signal", async () => {
+    let cancelled = false;
+    let calls = 0;
+    const result = await retryFetch(
+      async () => {
+        calls++;
+        if (calls > 1) return new Response("whole", { status: 200 });
+        let sent = false;
+        // A body that sends one part and then never another, from a
+        // fetch that never looks at its signal.
+        const body = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (!sent) {
+              sent = true;
+              controller.enqueue(new Uint8Array([1]));
+            }
+            return new Promise(() => {});
+          },
+          cancel() {
+            cancelled = true;
+          },
+        });
+        return new Response(body, { status: 200 });
+      },
+      "https://example.test/stall",
+      {},
+      (res) => res.text(),
+      { attemptTimeoutMs: 50, totalTimeoutMs: 2_000, initialDelayMs: 1 },
+    );
+
+    expect(result.ok).toBe(true);
+    expect(calls).toBe(2);
+    expect(cancelled).toBe(true);
   });
 
   test("Retry-After is read as seconds or as an HTTP date", () => {
@@ -761,7 +804,7 @@ describe("a 404 the caller waits out (notFoundWaitMs, #3134)", () => {
     expect(clock.delays).toEqual([DEFAULT_NOT_FOUND_PAUSE_MS, 1_000]);
   });
 
-  test("downloadAssetBytes with the wait gets the archive once it is back, and says so while waiting", async () => {
+  test("downloadAssetBytes with the wait gets the archive once it is back, calling onNotFound before each pause", async () => {
     const clock = fakeClock();
     const warnings: string[] = [];
     const expected = new Uint8Array([7, 8, 9]);

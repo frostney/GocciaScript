@@ -2,14 +2,16 @@ import { afterEach, describe, expect, test } from "bun:test";
 import path from "node:path";
 
 import {
+  archiveRetryOptions,
   DEFAULT_SITE_VERSIONS_URL,
   type GhRelease,
   GithubRefusalError,
   isGithubApiUrl,
+  isNightlyTag,
   type LookupContext,
   NIGHTLY_NOT_FOUND_WAIT_MS,
   planReleases,
-  withReplacedRelease,
+  vendorReplaceableRelease,
 } from "../../scripts/lib/release-lookup";
 import {
   DEFAULT_MAX_ATTEMPTS,
@@ -847,8 +849,18 @@ describe("the nightly while its release is being replaced (#3134)", () => {
   });
 });
 
-describe("withReplacedRelease (#3134)", () => {
-  const old = release("nightly", true);
+describe("vendorReplaceableRelease (#3134)", () => {
+  const old: GhRelease = {
+    ...release("nightly", true),
+    assets: [
+      ...release("nightly", true).assets,
+      {
+        name: "gocciascript-nightly-wasm32-wasip1.tar.gz",
+        browser_download_url: "https://example.test/wasm.tar.gz",
+        digest: `sha256:${"a".repeat(64)}`,
+      },
+    ],
+  };
   const replaced: GhRelease = {
     ...old,
     assets: old.assets.map((a) => ({
@@ -856,54 +868,125 @@ describe("withReplacedRelease (#3134)", () => {
       digest: `sha256:${"f".repeat(64)}`,
     })),
   };
+  const withoutDigests: GhRelease = {
+    ...old,
+    assets: old.assets.map((a) => ({ ...a, digest: null })),
+  };
   const mismatch = () =>
     new DigestMismatchError("digest mismatch: expected …, got …");
 
-  test("vendors from the new record when the release was replaced", async () => {
-    const seen: GhRelease[] = [];
+  /** Steps that record what they were given; `native` and `wasm` throw a
+   *  mismatch while their record is in `stale`. */
+  function steps(options: {
+    stale: { native?: GhRelease[]; wasm?: GhRelease[] };
+    refresh: () => Promise<GhRelease>;
+  }) {
+    const seen: string[] = [];
     const warnings: string[] = [];
-    const result = await withReplacedRelease(old, {
+    const name = (r: GhRelease) =>
+      r === old ? "old" : r === replaced ? "new" : "other";
+    return {
+      seen,
+      warnings,
+      run: () =>
+        vendorReplaceableRelease(old, {
+          refresh: options.refresh,
+          native: async (r) => {
+            seen.push(`native ${name(r)}`);
+            if (options.stale.native?.includes(r)) throw mismatch();
+            return `native ${name(r)}`;
+          },
+          wasm: async (r, entry) => {
+            seen.push(`wasm ${name(r)}`);
+            if (options.stale.wasm?.includes(r)) throw mismatch();
+            return `${entry} + wasm ${name(r)}`;
+          },
+          withoutWasm: (entry, err) => {
+            warnings.push(`skipped: ${err.message}`);
+            return entry;
+          },
+          warn: (line) => warnings.push(line),
+        }),
+    };
+  }
+
+  test("vendors native and wasm again from the new record when the release was replaced", async () => {
+    const t = steps({
+      stale: { native: [old] },
       refresh: async () => replaced,
-      vendor: async (r) => {
-        seen.push(r);
-        if (r === old) throw mismatch();
-        return "vendored";
-      },
-      warn: (line) => warnings.push(line),
     });
-    expect(result).toBe("vendored");
-    expect(seen).toEqual([old, replaced]);
-    expect(warnings).toEqual([
+    expect(await t.run()).toBe("native new + wasm new");
+    expect(t.seen).toEqual(["native old", "native new", "wasm new"]);
+    expect(t.warnings).toEqual([
       "nightly: digest mismatch: expected …, got …; the release was replaced since its record was read, so it is fetched again from the new record",
     ]);
   });
 
-  test("throws a mismatch the new record does not explain", async () => {
-    let vendors = 0;
-    await expect(
-      withReplacedRelease(old, {
-        refresh: async () => ({ ...old }),
-        vendor: async () => {
-          vendors++;
-          throw mismatch();
-        },
-        warn: () => {},
-      }),
-    ).rejects.toThrow(DigestMismatchError);
-    expect(vendors).toBe(1);
+  test("a wasm mismatch from a replaced release vendors both again from the new record", async () => {
+    const t = steps({ stale: { wasm: [old] }, refresh: async () => replaced });
+    expect(await t.run()).toBe("native new + wasm new");
+    expect(t.seen).toEqual([
+      "native old",
+      "wasm old",
+      "native new",
+      "wasm new",
+    ]);
   });
 
-  test("throws any other failure without reading the record again", async () => {
+  test("a native mismatch the new record does not explain is thrown", async () => {
+    const t = steps({
+      stale: { native: [old] },
+      refresh: async () => ({ ...old }),
+    });
+    await expect(t.run()).rejects.toThrow(DigestMismatchError);
+    expect(t.seen).toEqual(["native old"]);
+  });
+
+  test("a wasm mismatch the new record does not explain skips the modules, as before", async () => {
+    const t = steps({
+      stale: { wasm: [old] },
+      refresh: async () => ({ ...old }),
+    });
+    expect(await t.run()).toBe("native old");
+    expect(t.warnings).toEqual(["skipped: digest mismatch: expected …, got …"]);
+  });
+
+  test("a record without digests (a refused lookup) is no replacement", async () => {
+    const t = steps({
+      stale: { native: [old, withoutDigests] },
+      refresh: async () => withoutDigests,
+    });
+    await expect(t.run()).rejects.toThrow(DigestMismatchError);
+    expect(t.seen).toEqual(["native old"]);
+  });
+
+  test("a refresh that fails keeps the mismatch and says why", async () => {
+    const t = steps({
+      stale: { native: [old] },
+      refresh: async () => {
+        throw new Error("release nightly HTTP 503 Service Unavailable");
+      },
+    });
+    await expect(t.run()).rejects.toThrow(
+      new DigestMismatchError(
+        "digest mismatch: expected …, got …; and reading the release again failed: release nightly HTTP 503 Service Unavailable",
+      ),
+    );
+  });
+
+  test("any other failure is thrown without reading the record again", async () => {
     let refreshes = 0;
     await expect(
-      withReplacedRelease(old, {
+      vendorReplaceableRelease(old, {
         refresh: async () => {
           refreshes++;
           return replaced;
         },
-        vendor: async () => {
+        native: async () => {
           throw new Error("download failed");
         },
+        wasm: async (_r, entry) => entry,
+        withoutWasm: (entry) => entry,
         warn: () => {},
       }),
     ).rejects.toThrow("download failed");
@@ -912,9 +995,9 @@ describe("withReplacedRelease (#3134)", () => {
 
   test("stops after maxRefreshes new records", async () => {
     let n = 0;
-    let vendors = 0;
+    let natives = 0;
     await expect(
-      withReplacedRelease(old, {
+      vendorReplaceableRelease(old, {
         refresh: async () => {
           if (n >= 5) throw new Error("refreshed without end");
           return {
@@ -925,14 +1008,46 @@ describe("withReplacedRelease (#3134)", () => {
             })),
           };
         },
-        vendor: async () => {
-          vendors++;
+        native: async () => {
+          natives++;
           throw mismatch();
         },
+        wasm: async (_r, entry) => entry,
+        withoutWasm: (entry) => entry,
         warn: () => {},
         maxRefreshes: 2,
       }),
     ).rejects.toThrow(DigestMismatchError);
-    expect(vendors).toBe(3);
+    expect(natives).toBe(3);
+  });
+});
+
+describe("which archive downloads wait out a 404 (#3134)", () => {
+  test("the nightly's do, and say so while waiting", () => {
+    const warnings: string[] = [];
+    const options = archiveRetryOptions(
+      "nightly",
+      "nightly",
+      "gocciascript-nightly-linux-x64.tar.gz",
+      (line) => warnings.push(line),
+    );
+    expect(options?.notFoundWaitMs).toBe(NIGHTLY_NOT_FOUND_WAIT_MS);
+    options?.onNotFound?.({ waitedMs: 5_000, waitMs: 60_000, delayMs: 5_000 });
+    expect(warnings).toEqual([
+      "download gocciascript-nightly-linux-x64.tar.gz: HTTP 404 Not Found; asking again in 5s (a release being replaced answers 404 for a while; 5s of up to 60s)",
+    ]);
+  });
+
+  test("the nightly tag is matched whatever its case", () => {
+    expect(isNightlyTag("Nightly", "nightly")).toBe(true);
+    expect(
+      archiveRetryOptions("NIGHTLY", "nightly", "x", () => {}),
+    ).toBeDefined();
+  });
+
+  test("a released version's do not", () => {
+    expect(
+      archiveRetryOptions("0.20.0", "nightly", "x", () => {}),
+    ).toBeUndefined();
   });
 });

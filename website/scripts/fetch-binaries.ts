@@ -28,7 +28,9 @@
  * fetches as static files, and both manifests record their URLs as the
  * entry's `wasm`. Releases before the WebAssembly build have no such archive;
  * that, and a failed wasm download, leaves the entry without `wasm` and is
- * never fatal.
+ * never fatal. A nightly wasm archive whose digest no longer matches the
+ * release record first sends the nightly through again with a fresh record
+ * when the release was replaced meanwhile (#3134).
  *
  * The run hard-fails when the resulting set is not fit to deploy — see
  * `checkVendorManifestFloor`. Individual tag failures stay warnings above
@@ -91,14 +93,13 @@ import {
 import { resolveArchiveBinaryNames } from "./lib/archive-binaries";
 import { probeVendoredEntries } from "./lib/probe-binary";
 import {
+  archiveRetryOptions,
   type GhAsset,
   type GhRelease,
   type LookupContext,
-  NIGHTLY_NOT_FOUND_WAIT_MS,
-  notFoundWaitLine,
   planReleases,
   USER_AGENT,
-  withReplacedRelease,
+  vendorReplaceableRelease,
 } from "./lib/release-lookup";
 import { downloadAssetBytes } from "./lib/retry-fetch";
 import {
@@ -335,10 +336,6 @@ async function loadExistingManifest(): Promise<Manifest | null> {
   }
 }
 
-function isNightlyTag(tag: string): boolean {
-  return tag.toLowerCase() === NIGHTLY_TAG.toLowerCase();
-}
-
 /** Download a release asset into a new temporary directory, check it
  *  against GitHub's digest, and extract it there. The caller removes `work`.
  *  Returns the directory and the archive's SHA-256. The nightly's archives
@@ -359,15 +356,12 @@ async function downloadArchive(
       fetch: lookupContext.fetch,
       userAgent: USER_AGENT,
       warn: lookupContext.warn,
-      retry: isNightlyTag(tag)
-        ? {
-            notFoundWaitMs: NIGHTLY_NOT_FOUND_WAIT_MS,
-            onNotFound: (info) =>
-              lookupContext.warn(
-                notFoundWaitLine(`download ${ghAsset.name}`, info),
-              ),
-          }
-        : undefined,
+      retry: archiveRetryOptions(
+        tag,
+        NIGHTLY_TAG,
+        ghAsset.name,
+        lookupContext.warn,
+      ),
     });
     const sha256 = checkAssetDigest(bytes, ghAsset.digest);
     const archive = path.join(work, ghAsset.name);
@@ -432,23 +426,37 @@ async function fetchOne(
   }
 }
 
-/** The entry with its `wasm` fields set from this release: the modules of
- *  its `wasm32-wasip1` archive, staged under `public/engines/`, or none when
- *  the release has no such archive. A failure here is a warning; the native
- *  binaries still serve the version. The nightly's digest mismatch is thrown
- *  instead, so the caller can read its replaced release again. */
-async function withWasmModules(
-  tag: string,
-  release: GhRelease,
-  entry: ManifestEntry,
-  cached: ManifestEntry | null,
-): Promise<ManifestEntry> {
+/** The entry without its `wasm` fields. */
+function withoutWasmFields(entry: ManifestEntry): ManifestEntry {
   const {
     wasm: _previous,
     wasmSourceAssetDigest: _previousDigest,
     wasmStaging: _previousStaging,
     ...base
   } = entry;
+  return base;
+}
+
+function warnWasmSkipped(tag: string, err: Error): void {
+  console.warn(
+    `[fetch-binaries] WARN: ${tag}: WebAssembly modules skipped: ${err.message}`,
+  );
+}
+
+/** The entry with its `wasm` fields set from this release: the modules of
+ *  its `wasm32-wasip1` archive, staged under `public/engines/`, or none when
+ *  the release has no such archive. A failure here is a warning; the native
+ *  binaries still serve the version. With `throwDigestMismatch` (the
+ *  nightly), a digest mismatch is thrown instead, so the caller can read a
+ *  replaced release again. */
+async function withWasmModules(
+  tag: string,
+  release: GhRelease,
+  entry: ManifestEntry,
+  cached: ManifestEntry | null,
+  options: { throwDigestMismatch?: boolean } = {},
+): Promise<ManifestEntry> {
+  const base = withoutWasmFields(entry);
   const name = wasmArchiveName(tag);
   const ghAsset = release.assets.find((a) => a.name === name);
   if (!ghAsset) {
@@ -495,10 +503,10 @@ async function withWasmModules(
       wasmStaging: WASM_STAGING_REVISION,
     };
   } catch (err) {
-    if (isNightlyTag(tag) && err instanceof DigestMismatchError) throw err;
-    console.warn(
-      `[fetch-binaries] WARN: ${tag}: WebAssembly modules skipped: ${(err as Error).message}`,
-    );
+    if (options.throwDigestMismatch && err instanceof DigestMismatchError) {
+      throw err;
+    }
+    warnWasmSkipped(tag, err as Error);
     return base;
   } finally {
     if (work) await rm(work, { recursive: true, force: true });
@@ -577,21 +585,27 @@ async function main(): Promise<void> {
   // matching the existing fail-loud behavior of fetch-nightly-binary.mjs.
   // The nightly workflow can replace the release while this runs (#3134): an
   // archive that no longer matches the record read earlier sends the nightly
-  // through again with a fresh record.
+  // through again with a fresh record. A wasm mismatch nothing explains is
+  // the warning it always was.
   let nightlyEntry: ManifestEntry | null = null;
   try {
     const cached = cachedByTag.get(NIGHTLY_TAG) ?? null;
-    nightlyEntry = await withReplacedRelease(await plan.release(NIGHTLY_TAG), {
-      refresh: () => plan.refresh(NIGHTLY_TAG),
-      vendor: async (release) =>
-        withWasmModules(
-          NIGHTLY_TAG,
-          release,
-          await fetchOne(NIGHTLY_TAG, release, asset, cached),
-          cached,
-        ),
-      warn: lookupContext.warn,
-    });
+    nightlyEntry = await vendorReplaceableRelease(
+      await plan.release(NIGHTLY_TAG),
+      {
+        refresh: () => plan.refresh(NIGHTLY_TAG),
+        native: (release) => fetchOne(NIGHTLY_TAG, release, asset, cached),
+        wasm: (release, entry) =>
+          withWasmModules(NIGHTLY_TAG, release, entry, cached, {
+            throwDigestMismatch: true,
+          }),
+        withoutWasm: (entry, err) => {
+          warnWasmSkipped(NIGHTLY_TAG, err);
+          return withoutWasmFields(entry);
+        },
+        warn: lookupContext.warn,
+      },
+    );
   } catch (err) {
     const cached = cachedByTag.get(NIGHTLY_TAG);
     if (

@@ -87,7 +87,9 @@ without a token, and missing assets keep their existing behavior), except a
 again, so the nightly's release lookup and archives are asked again every 5
 seconds for up to 60 seconds, and a nightly archive that no longer matches the
 record read earlier sends the nightly through again with a fresh record
-(#3134). A released version's `404` is asked once.
+(#3134). Each request of that wait follows the first rule, so a nightly request
+that keeps failing gives up after at most about two and a half minutes. A
+released version's `404` is asked once.
 
 The flags come from running each version's two binaries with `--help` and with
 no arguments, on every build, cached or not. A binary that does neither cleanly

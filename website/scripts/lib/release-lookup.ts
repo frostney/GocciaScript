@@ -34,6 +34,7 @@ import {
   formatFailureDetail,
   formatHttpFailure,
   formatHttpStatus,
+  formatRetryLine,
   type NotFoundWaitInfo,
   RETRYABLE_STATUSES,
   RetryFetchError,
@@ -55,6 +56,27 @@ export const NIGHTLY_NOT_FOUND_WAIT_MS = 60_000;
 /** The warning for one pause of a `404` wait. */
 export function notFoundWaitLine(subject: string, info: NotFoundWaitInfo) {
   return `${subject}: HTTP 404 Not Found; asking again in ${formatElapsed(info.delayMs)} (a release being replaced answers 404 for a while; ${formatElapsed(info.waitedMs)} of up to ${formatDuration(info.waitMs)})`;
+}
+
+/** Whether `tag` is the rolling nightly's tag. */
+export function isNightlyTag(tag: string, nightlyTag: string): boolean {
+  return tag.toLowerCase() === nightlyTag.toLowerCase();
+}
+
+/** The retry options an archive download of `tag` adds to the shared rule:
+ *  the nightly's archives wait out a `404` (#3134), a released version's do
+ *  not. */
+export function archiveRetryOptions(
+  tag: string,
+  nightlyTag: string,
+  assetName: string,
+  warn: (line: string) => void,
+): RetryOptions | undefined {
+  if (!isNightlyTag(tag, nightlyTag)) return undefined;
+  return {
+    notFoundWaitMs: NIGHTLY_NOT_FOUND_WAIT_MS,
+    onNotFound: (info) => warn(notFoundWaitLine(`download ${assetName}`, info)),
+  };
 }
 
 /** The one origin a GitHub token is sent to. */
@@ -171,9 +193,7 @@ export async function githubApiGet<T>(
             !REFUSED_STATUSES.has(status)
         : ctx.retry?.isRetryableStatus,
       onRetry: (info) => {
-        ctx.warn(
-          `${label}: ${info.reason} ${credential} (attempt ${info.attempt} of ${info.maxAttempts}); retrying in ${formatDuration(info.delayMs)}`,
-        );
+        ctx.warn(formatRetryLine(label, info, credential));
         ctx.retry?.onRetry?.(info);
       },
     };
@@ -253,9 +273,7 @@ async function fetchSiteVendoredTags(
     {
       ...ctx.retry,
       onRetry: (info) => {
-        ctx.warn(
-          `live site version list (${url}): ${info.reason} (attempt ${info.attempt} of ${info.maxAttempts}); retrying in ${formatDuration(info.delayMs)}`,
-        );
+        ctx.warn(formatRetryLine(`live site version list (${url})`, info));
         ctx.retry?.onRetry?.(info);
       },
     },
@@ -319,8 +337,7 @@ export async function planReleases(
   ctx: LookupContext,
 ): Promise<ReleasePlan> {
   const { repo, nightlyTag } = options;
-  const isNightly = (tag: string) =>
-    tag.toLowerCase() === nightlyTag.toLowerCase();
+  const isNightly = (tag: string) => isNightlyTag(tag, nightlyTag);
   const repoUrl = `${githubApiRoot(ctx.env)}/repos/${repo}`;
   const fromDownloads = (tag: string) =>
     downloadAddressRelease(repo, tag, options.assetNames(tag), isNightly(tag));
@@ -401,48 +418,66 @@ export async function planReleases(
   };
 }
 
-/** Whether two records of a release name the same archives with the same
- *  digests. */
-function sameAssets(a: GhRelease, b: GhRelease): boolean {
-  const digests = (r: GhRelease) =>
-    JSON.stringify(
-      r.assets
-        .map((asset) => [asset.name, asset.digest ?? null])
-        .sort(([x], [y]) => String(x).localeCompare(String(y))),
-    );
-  return digests(a) === digests(b);
+/** Whether `fresh` is a new release in place of `old`: an archive `old`
+ *  names with a digest has another digest in `fresh`. A record without
+ *  digests (a download-address record, after a refused lookup) proves
+ *  nothing, so it is no replacement. */
+function replacedBy(old: GhRelease, fresh: GhRelease): boolean {
+  return old.assets.some((asset) => {
+    if (!asset.digest) return false;
+    const now = fresh.assets.find((a) => a.name === asset.name)?.digest;
+    return Boolean(now) && now !== asset.digest;
+  });
 }
 
-/** Run `vendor` on a release record, and when an archive does not match the
- *  record's digest because the release was replaced after the record was
- *  read (the nightly workflow replaces `nightly` while builds run, #3134),
- *  read the record again and run `vendor` on the new one. A mismatch the new
- *  record does not explain (its digests are the ones already checked) is
- *  thrown as it was, and so is one after `maxRefreshes` new records. */
-export async function withReplacedRelease<T>(
+/** Vendor a release that its workflow may replace while the build runs (the
+ *  nightly, #3134): `native` and then `wasm`, which throws a digest mismatch
+ *  rather than skipping the modules. When an archive does not match its
+ *  record, the record is read again, and if the release was replaced the
+ *  whole release is vendored again from the new record (at most
+ *  `maxRefreshes` times). A mismatch no new record explains stays what it
+ *  was: the end of a native download, and for the wasm archive `withoutWasm`,
+ *  the entry without its modules, as before. */
+export async function vendorReplaceableRelease<E>(
   first: GhRelease,
   options: {
     refresh: () => Promise<GhRelease>;
-    vendor: (release: GhRelease) => Promise<T>;
+    native: (release: GhRelease) => Promise<E>;
+    wasm: (release: GhRelease, entry: E) => Promise<E>;
+    withoutWasm: (entry: E, err: Error) => E;
     warn: (line: string) => void;
     maxRefreshes?: number;
   },
-): Promise<T> {
+): Promise<E> {
   const maxRefreshes = options.maxRefreshes ?? 2;
   let release = first;
   for (let refreshes = 0; ; refreshes++) {
+    let entry: E | undefined;
     try {
-      return await options.vendor(release);
+      entry = await options.native(release);
+      return await options.wasm(release, entry);
     } catch (err) {
-      if (!(err instanceof DigestMismatchError) || refreshes >= maxRefreshes) {
-        throw err;
+      if (!(err instanceof DigestMismatchError)) throw err;
+      let failure: Error = err;
+      if (refreshes < maxRefreshes) {
+        let fresh: GhRelease | undefined;
+        try {
+          fresh = await options.refresh();
+        } catch (refreshErr) {
+          failure = new DigestMismatchError(
+            `${err.message}; and reading the release again failed: ${(refreshErr as Error).message}`,
+          );
+        }
+        if (fresh && replacedBy(release, fresh)) {
+          options.warn(
+            `${release.tag_name}: ${err.message}; the release was replaced since its record was read, so it is fetched again from the new record`,
+          );
+          release = fresh;
+          continue;
+        }
       }
-      const fresh = await options.refresh();
-      if (sameAssets(fresh, release)) throw err;
-      options.warn(
-        `${release.tag_name}: ${err.message}; the release was replaced since its record was read, so it is fetched again from the new record`,
-      );
-      release = fresh;
+      if (entry !== undefined) return options.withoutWasm(entry, failure);
+      throw failure;
     }
   }
 }
