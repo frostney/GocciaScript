@@ -28,8 +28,10 @@ cannot hold, and that a case the bytecode cannot encode is refused at compile ti
 
 - **`opRegExp`.** B holds the literal's flags as a bitmask of `dgimsuvy` (`REGEXP_FLAG_*`, `EncodeRegExpFlags` and
   `DecodeRegExpFlags` in `Goccia.Instructions`), and C the pattern's constant index. A literal is compiled and cached
-  under its flags in that order, the order the `flags` getter gives; an invalid one's message still names them in the
-  source's order. The order of a literal's flags is not observable: `[[OriginalFlags]]` is only searched for a flag
+  under its flags in that order, the order the `flags` getter gives. An invalid literal's early `SyntaxError` still
+  names them in the source's order; an error thrown only when the literal is evaluated (a repetition count too large
+  for the RegExp compiler) names them in the order `dgimsuvy`, as the instruction keeps no other. Apart from that
+  message text, the order of a literal's flags is not observable: `[[OriginalFlags]]` is only searched for a flag
   (ECMA-262 ES2026, snapshot `0248456c`, 22.2.6.4.1 RegExpHasFlag, 22.2.7.2 RegExpBuiltinExec, 22.2.4.1 RegExp).
 - **Accessor flags.** The flags of `opDefGetter` and `opDefSetter` move to bit 23 of C (`DEF_ACCESSOR_ENUM`, the name's
   index below it); those of `opDefGetterC`, `opDefSetterC` and `opAddPriv` to bit 16 of C (`DEF_ACCESSORC_ENUM`,
