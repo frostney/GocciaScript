@@ -21,4 +21,12 @@ describe.runIf(isIntl)("Intl.NumberFormat.prototype.formatToParts", () => {
     expect(partsString(nf.formatToParts())).toBe("NaN");
     expect(partsString(nf.formatToParts(undefined))).toBe("NaN");
   });
+
+  test.runIf(hasFullICU)("formatToParts leaves out the decimal and fraction of a whole number with trailingZeroDisplay stripIfInteger", () => {
+    const nf = new Intl.NumberFormat("en", { minimumFractionDigits: 2, trailingZeroDisplay: "stripIfInteger" });
+    expect(nf.formatToParts(1).map((part) => part.type)).toEqual(["integer"]);
+    expect(partsString(nf.formatToParts(1))).toBe("1");
+    expect(nf.formatToParts(1.5).map((part) => part.type)).toEqual(["integer", "decimal", "fraction"]);
+    expect(partsString(nf.formatToParts(1.5))).toBe("1.50");
+  });
 });

@@ -2444,7 +2444,7 @@ begin
   end;
 end;
 
-function BuildPrecisionSkeleton(const AOptions: TIntlNumberFormatOptions): string;
+function BuildRoundingPrecisionSkeleton(const AOptions: TIntlNumberFormatOptions): string;
 begin
   if AOptions.RoundingIncrement > 1 then
     Exit('precision-increment/' +
@@ -2471,6 +2471,17 @@ begin
     Result := BuildSignificantPrecisionSkeleton(AOptions)
   else
     Result := BuildFractionPrecisionSkeleton(AOptions);
+end;
+
+{ ECMA-402 16.5.2 FormatNumericToString: with trailingZeroDisplay
+  "stripIfInteger", a rounded number that is whole drops its fraction digits.
+  ICU's /w option on the precision stem (ICU 69+) hides them the same way. }
+function BuildPrecisionSkeleton(const AOptions: TIntlNumberFormatOptions): string;
+begin
+  Result := BuildRoundingPrecisionSkeleton(AOptions);
+  if (AOptions.TrailingZeroDisplay = intzStripIfInteger) and
+     (Result <> '') and (Result <> 'precision-integer') then
+    Result := Result + '/w';
 end;
 
 function BuildNumberSkeleton(const AOptions: TIntlNumberFormatOptions): string;
@@ -2553,6 +2564,7 @@ function CanUseLegacyNumberFormatter(const AOptions: TIntlNumberFormatOptions): 
 begin
   Result := (AOptions.Notation = innStandard) and
     (AOptions.RoundingPriority = inrpAuto) and
+    (AOptions.TrailingZeroDisplay = intzAuto) and
     (AOptions.Style <> insUnit);
 
   if Result and (AOptions.Style = insCurrency) then
