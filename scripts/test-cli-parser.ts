@@ -4459,10 +4459,11 @@ console.log("An ambient class's extends expression ends after its type arguments
   // list after them is `Expected "{" before class body` at that token, with
   // and without ASI. The skip used to go on through them, so the head was
   // erased with the file running on. TypeScript's parser refuses each of them
-  // too (TS1477, `',' expected`), except an optional call, `A<B>?.()`, which it
-  // reads: a class that is not ambient refuses it as well. The declarations that
-  // are accepted are in ambient-declaration-bodies.ts under
-  // tests/language/types-as-comments.
+  // too (TS1477, `',' expected`), except an optional chain other than a `?.`
+  // before a name (`?.()`, `?.[0]`, `?.<C>()`) and a `[0]` or `?.()` on the
+  // next line, which it reads: a class that is not ambient refuses those too.
+  // The declarations that are accepted are in ambient-declaration-bodies.ts
+  // under tests/language/types-as-comments.
   const classBody = 'Expected "{" before class body';
   const after = 'console.log("after");\n';
   const block = '{ console.log("block"); }\n';
@@ -4483,6 +4484,7 @@ console.log("An ambient class's extends expression ends after its type arguments
     { desc: "a member after the type arguments of a call's result", source: `declare class C extends A(1)<B>.c {}\n${after}`, line: 1, column: 32 },
     { desc: "a member on the next line", source: `declare class C extends A<B>\n.C {}\n${after}`, line: 2, column: 1 },
     { desc: "an element access on the next line", source: `declare class C extends A<B>\n[0] {}\n${after}`, line: 2, column: 1 },
+    { desc: "an optional call on the next line", source: `declare class C extends A<B>\n?.() {}\n${after}`, line: 2, column: 1 },
     { desc: "a member after an exported class's type arguments", source: `export declare class C extends A<B>.C {}\n${after}`, line: 1, column: 36 },
     { desc: "a member after the type arguments in a class expression's extends clause", source: `declare class C extends class extends A<B>.C {} {}\n${after}`, line: 1, column: 43 },
     // The class that is not ambient, for comparison.

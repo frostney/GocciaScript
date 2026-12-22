@@ -25,7 +25,8 @@ string after `namespace` was read as a module's: `declare namespace debugger {}`
 An ambient class's `extends` expression went on after its type arguments through a `.`, a `?.`, a `[`, a `!` or a
 second `<`: `declare class C extends A<B>.C {}` and `declare class C extends A<B>[0] {}` ran (#3115), where a class that
 is not ambient refuses the same heads with `Expected "{" before class body` at the token after the `>`. TypeScript's
-parser refuses them too (TS1477 and `',' expected`).
+parser refuses a `.`, a `?.` before a name, a `[`, a `!` and a second `<` there too (TS1477 and `',' expected`), and
+reads the other optional chains, as the decision below records.
 
 After the `>` that closes a class's type parameters, a method's type parameters or the type arguments of a class's
 `extends` or `implements` clause, a `/` started a regular expression: `class C<T> / 2 {}` reported
