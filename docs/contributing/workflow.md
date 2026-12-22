@@ -216,14 +216,15 @@ website or the nightly carries is delivered once CI passes.
 ### Merged worktrees
 
 A worktree whose pull request is merged holds no work, only its checkout and
-what a build left in it. `git-workflow`'s clean-up removes such a worktree
-after a merge, and keeps one that holds an ignored file it cannot tell from
-local data, because removing a worktree deletes its ignored files too
+what a build left in it. `git-workflow`'s clean-up script
+(`merged_worktrees.py`) removes such a worktree after a merge, and keeps one
+that holds an ignored file it cannot tell from local data, because removing a
+worktree deletes its ignored files too
 ([what is safe to remove](https://github.com/frostney/known-good-route/blob/main/git-workflow/references/merged-worktrees.md#safe-to-remove)).
 
 `.github/merged-worktrees.json` names the ignored paths a build of this
-repository writes again, beyond the build output the clean-up knows by
-itself (`build/`, `node_modules/`, `website/.next/`):
+repository writes again, beyond the dependency and build output the clean-up
+knows by itself, such as `node_modules/`, `build/` and `website/.next/`:
 
 | Path | Written again by |
 |---|---|
@@ -236,5 +237,9 @@ itself (`build/`, `node_modules/`, `website/.next/`):
 A change that adds an ignored path a build or a script writes adds it to that
 file. A path that can hold something a person asked for or put there stays
 out: `tmp/`, where commands write the results and probes they were asked for,
-and any `.env` file. The clean-up reads the file at the worktree's own `HEAD`,
-so a branch made before a path was listed is still kept for it.
+and `.goccia/`, the package cache of provider imports, which no build writes.
+`website/vendor/` is listed whole although an offline build
+(`SKIP_VENDOR_FETCH=1`) uses engines placed there by hand: they are copies of
+release archives. The clean-up itself keeps a worktree for an `.env` or key
+file, inside a listed directory too. It reads the file at the worktree's own
+`HEAD`, so a branch made before a path was listed is still kept for it.
