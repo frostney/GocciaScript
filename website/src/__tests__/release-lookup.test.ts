@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import path from "node:path";
 
+import { BinaryPairChangedError } from "../../scripts/lib/archive-binaries";
 import {
   DEFAULT_SITE_VERSIONS_URL,
   downloadReleaseAsset,
@@ -1081,6 +1082,31 @@ describe("vendorReplaceableRelease (#3134)", () => {
     expect(warnings).toEqual(["skipped: download failed (after 4 attempts)"]);
   });
 
+  test("a later pass that fails after replacing some binaries is thrown, since no entry describes them", async () => {
+    const skipped: string[] = [];
+    await expect(
+      vendorReplaceableRelease(old, {
+        refresh: async () => replaced,
+        native: async (r) => {
+          if (r === replaced)
+            throw new BinaryPairChangedError(
+              "1 of 2 binaries in vendor/nightly were replaced before this failed",
+            );
+          return "native old";
+        },
+        wasm: async () => {
+          throw mismatch();
+        },
+        withoutWasm: (e, err) => {
+          skipped.push(err.message);
+          return e;
+        },
+        warn: () => {},
+      }),
+    ).rejects.toBeInstanceOf(BinaryPairChangedError);
+    expect(skipped).toEqual([]);
+  });
+
   test("a later pass whose native archive does not match either keeps the first pass's binaries", async () => {
     const entry = await vendorReplaceableRelease(old, {
       refresh: async () => replaced,
@@ -1162,6 +1188,56 @@ describe("release archive downloads (#2972, #3134)", () => {
       `download gocciascript-nightly-linux-x64.tar.gz HTTP 404 Not Found (still missing after asking for ${NIGHTLY_NOT_FOUND_WAIT_MS / 1_000}s, 13 requests)`,
     );
     expect(calls).toHaveLength(13);
+  });
+
+  test("the nightly's archive fetched after another one, with no digest in its record, is asked once", async () => {
+    const { ctx, calls, warnings } = standIn(() => notFound());
+    const err = await downloadReleaseAsset(
+      "nightly",
+      "nightly",
+      { ...ARCHIVE, digest: null },
+      ctx,
+      { afterEarlierArchive: true },
+    ).catch((e: unknown) => e);
+    expect((err as Error).message).toBe(
+      "download gocciascript-nightly-linux-x64.tar.gz HTTP 404 Not Found",
+    );
+    expect(calls).toHaveLength(1);
+    expect(warnings).toEqual([]);
+  });
+
+  test("the nightly's archive fetched after another one waits out a 404 when its record has a digest", async () => {
+    let n = 0;
+    const { ctx, calls, warnings } = standIn(() =>
+      ++n <= 2 ? notFound() : new Response(bytes),
+    );
+    expect(
+      await downloadReleaseAsset(
+        "nightly",
+        "nightly",
+        { ...ARCHIVE, digest: `sha256:${"a".repeat(64)}` },
+        ctx,
+        { afterEarlierArchive: true },
+      ),
+    ).toEqual(bytes);
+    expect(calls).toHaveLength(3);
+    expect(warnings).toHaveLength(2);
+  });
+
+  test("the nightly's first archive waits out a 404 with no digest in its record", async () => {
+    let n = 0;
+    const { ctx, calls } = standIn(() =>
+      ++n <= 1 ? notFound() : new Response(bytes),
+    );
+    expect(
+      await downloadReleaseAsset(
+        "nightly",
+        "nightly",
+        { ...ARCHIVE, digest: null },
+        ctx,
+      ),
+    ).toEqual(bytes);
+    expect(calls).toHaveLength(2);
   });
 
   test("a released version's archive answered 404 is asked once", async () => {

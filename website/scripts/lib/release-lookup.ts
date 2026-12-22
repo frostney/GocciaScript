@@ -28,6 +28,7 @@
  *  the tests run these lookups against stand-ins. */
 
 import { pickPrecedenceVersions } from "../../src/lib/github";
+import { BinaryPairChangedError } from "./archive-binaries";
 import { type GithubToken, githubToken } from "./github-token";
 import {
   downloadAssetBytes,
@@ -67,28 +68,43 @@ export function isNightlyTag(tag: string, nightlyTag: string): boolean {
 
 /** The retry options an archive download of `tag` adds to the shared rule:
  *  the nightly's archives wait out a `404` (#3134), a released version's do
- *  not. */
+ *  not. Neither does a nightly archive fetched after another one when its
+ *  record has no digest: an archive that comes back after a `404` can be the
+ *  next release's, and beside binaries fetched earlier only a digest tells
+ *  (`checkAssetDigest` then refuses the bytes and the release is vendored
+ *  again). */
 function archiveRetryOptions(
   tag: string,
   nightlyTag: string,
-  assetName: string,
+  asset: { name: string; digest?: string | null },
   warn: (line: string) => void,
+  afterEarlierArchive: boolean,
 ): RetryOptions | undefined {
   if (!isNightlyTag(tag, nightlyTag)) return undefined;
+  if (afterEarlierArchive && !asset.digest) return undefined;
   return {
     notFoundWaitMs: NIGHTLY_NOT_FOUND_WAIT_MS,
-    onNotFound: (info) => warn(notFoundWaitLine(`download ${assetName}`, info)),
+    onNotFound: (info) =>
+      warn(notFoundWaitLine(`download ${asset.name}`, info)),
   };
 }
 
 /** Download a release archive of `tag` under the shared retry rule
  *  (#2972); the nightly's archives also wait out a `404` while the nightly
- *  workflow replaces its release (#3134). */
+ *  workflow replaces its release (#3134). `afterEarlierArchive` says another
+ *  archive of the same release was fetched before this one (the wasm archive
+ *  after the native one): when its record has no digest, its `404` is then
+ *  final, as a released version's is. */
 export function downloadReleaseAsset(
   tag: string,
   nightlyTag: string,
-  asset: { name: string; browser_download_url: string },
+  asset: {
+    name: string;
+    browser_download_url: string;
+    digest?: string | null;
+  },
   ctx: Pick<LookupContext, "fetch" | "warn" | "retry">,
+  options: { afterEarlierArchive?: boolean } = {},
 ): Promise<Uint8Array> {
   return downloadAssetBytes(asset, {
     fetch: ctx.fetch,
@@ -96,7 +112,13 @@ export function downloadReleaseAsset(
     warn: ctx.warn,
     retry: {
       ...ctx.retry,
-      ...archiveRetryOptions(tag, nightlyTag, asset.name, ctx.warn),
+      ...archiveRetryOptions(
+        tag,
+        nightlyTag,
+        asset,
+        ctx.warn,
+        options.afterEarlierArchive ?? false,
+      ),
     },
   });
 }
@@ -488,8 +510,10 @@ function replacedBy(old: GhRelease, fresh: GhRelease): boolean {
  *  `maxRefreshes` times). A mismatch no new record explains stays what it
  *  was: the end of a native download, and for the wasm archive `withoutWasm`,
  *  the entry without its modules, as before. Once native binaries were
- *  vendored, any later failure returns `withoutWasm` of the last ones, so the
- *  entry always describes the binaries on disk. */
+ *  vendored, a later failure returns `withoutWasm` of the last ones: a native
+ *  step that fails leaves the binaries vendored before as they were, so that
+ *  entry still describes the files on disk. The one failure that does not,
+ *  `BinaryPairChangedError`, is thrown on. */
 export async function vendorReplaceableRelease<E>(
   first: GhRelease,
   options: {
@@ -511,6 +535,7 @@ export async function vendorReplaceableRelease<E>(
       entry = await options.native(release);
       return await options.wasm(release, entry);
     } catch (err) {
+      if (err instanceof BinaryPairChangedError) throw err;
       if (!(err instanceof DigestMismatchError)) {
         if (entry !== undefined)
           return options.withoutWasm(entry, err as Error);

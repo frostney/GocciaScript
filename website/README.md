@@ -93,7 +93,12 @@ rule above, so a nightly request that keeps failing gives up after at most
 about two and a half minutes, or twice that when GitHub refuses the token
 partway through. A nightly archive whose digest no longer matches the record
 read earlier sends the nightly through again when a fresh record's digests
-differ, at most twice. A released version's `404` is asked once.
+differ, at most twice. A released version's `404` is asked once. So is the
+nightly's WebAssembly archive when its record carries no digest (a build that
+fell back to the release download addresses): nothing would tie an archive
+that came back to the native binaries fetched before it, so its modules are
+skipped. The native binaries of a second pass replace the first pass's only
+once both are copied.
 
 The flags come from running each version's two binaries with `--help` and with
 no arguments, on every build, cached or not. A binary that does neither cleanly

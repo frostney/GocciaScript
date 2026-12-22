@@ -69,15 +69,7 @@
 
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import {
-  chmod,
-  copyFile,
-  mkdir,
-  mkdtemp,
-  readFile,
-  rm,
-  writeFile,
-} from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -90,7 +82,11 @@ import {
   GENERATED_MANIFEST_NOTE,
   GENERATED_MANIFEST_PATH,
 } from "./ensure-generated-manifest";
-import { resolveArchiveBinaryNames } from "./lib/archive-binaries";
+import {
+  BinaryPairChangedError,
+  placeArchiveBinaries,
+  resolveArchiveBinaryNames,
+} from "./lib/archive-binaries";
 import { probeVendoredEntries } from "./lib/probe-binary";
 import {
   downloadReleaseAsset,
@@ -257,20 +253,7 @@ async function vendorBinaries(
   const names = resolveArchiveBinaryNames(archiveRoot, isWindows);
   const versionDir = path.join(VENDOR_DIR, tag);
   await mkdir(versionDir, { recursive: true });
-
-  for (const fname of [names.loader, names.testRunner]) {
-    const src = path.join(archiveRoot, fname);
-    const dest = path.join(versionDir, fname);
-    await rm(dest, { force: true });
-    // `rename()` fails with EXDEV when `tmpdir()` is on a different mount —
-    // common on CI workers. Use `copyFile` for a reliable cross-device move.
-    await copyFile(src, dest);
-    if (!isWindows) {
-      // Defensive: tar/unzip should preserve POSIX modes, but a permissive
-      // 0o755 ensures the function can `execve` the binary.
-      await chmod(dest, 0o755);
-    }
-  }
+  await placeArchiveBinaries(archiveRoot, versionDir, names, isWindows);
 
   // Manifest paths are relative to `vendor/`.
   return {
@@ -339,12 +322,14 @@ async function loadExistingManifest(): Promise<Manifest | null> {
  *  against GitHub's digest, and extract it there. The caller removes `work`.
  *  Returns the directory and the archive's SHA-256. The nightly's archives
  *  are asked again for a while after a `404`: the nightly workflow deletes
- *  and recreates its release (#3134). */
+ *  and recreates its release (#3134). `afterEarlierArchive` is passed on to
+ *  `downloadReleaseAsset`. */
 async function downloadArchive(
   tag: string,
   ghAsset: GhAsset,
   ext: PlatformAsset["ext"],
   prefix: string,
+  afterEarlierArchive = false,
 ): Promise<{ work: string; sha256: string }> {
   console.log(
     `[fetch-binaries] fetching ${ghAsset.name} ← ${ghAsset.browser_download_url}`,
@@ -356,6 +341,7 @@ async function downloadArchive(
       NIGHTLY_TAG,
       ghAsset,
       lookupContext,
+      { afterEarlierArchive },
     );
     const sha256 = checkAssetDigest(bytes, ghAsset.digest);
     const archive = path.join(work, ghAsset.name);
@@ -363,8 +349,22 @@ async function downloadArchive(
     await extractAsset(archive, ext, work);
     return { work, sha256 };
   } catch (err) {
-    await rm(work, { recursive: true, force: true });
+    await removeWorkDir(work);
     throw err;
+  }
+}
+
+/** Remove an archive's temporary directory. A failure is a warning: it must
+ *  not replace the error being reported, nor turn binaries or modules already
+ *  in place into a failed step, after which an earlier manifest entry would
+ *  be returned for files it no longer describes. */
+async function removeWorkDir(work: string): Promise<void> {
+  try {
+    await rm(work, { recursive: true, force: true });
+  } catch (err) {
+    console.warn(
+      `[fetch-binaries] WARN: could not remove ${work}: ${(err as Error).message}`,
+    );
   }
 }
 
@@ -416,7 +416,7 @@ async function fetchOne(
       sourceAssetDigest: ghAsset.digest ?? null,
     };
   } finally {
-    await rm(work, { recursive: true, force: true });
+    await removeWorkDir(work);
   }
 }
 
@@ -482,6 +482,7 @@ async function withWasmModules(
       ghAsset,
       "tar.gz",
       `goccia-vendor-wasm-${tag}-`,
+      true,
     );
     work = download.work;
     const wasm = await stageWasmModules({
@@ -503,7 +504,7 @@ async function withWasmModules(
     warnWasmSkipped(tag, err as Error);
     return base;
   } finally {
-    if (work) await rm(work, { recursive: true, force: true });
+    if (work) await removeWorkDir(work);
   }
 }
 
@@ -601,6 +602,9 @@ async function main(): Promise<void> {
       },
     );
   } catch (err) {
+    // A step that stopped partway through replacing the binaries left a pair
+    // no entry describes, the cached one included.
+    if (err instanceof BinaryPairChangedError) throw err;
     const cached = cachedByTag.get(NIGHTLY_TAG);
     if (
       cached &&
