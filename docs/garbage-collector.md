@@ -341,7 +341,7 @@ other applications do not take them. `GOCCIA_NURSERY_KB` and `GOCCIA_GC_VERIFY` 
 | `GOCCIA_HOST=1` | Installs the hidden `GocciaHost` object, whose `gc()` collects at once, for the regression scripts |
 
 `scripts/engine/gcstress.sh [KB]` runs the full stress pass and writes `build/engine/gcstress.txt`, printing the count of
-`OK` lines and every `BAD` or `TIMEOUT` line:
+`OK` lines and every `BAD`, `FAIL` or `TIMEOUT` line (it needs `./build.pas engine testrunner`):
 
 1. Every Web Tooling digest bundle (`GOCCIA_WT_DIR`) and JetStream bundle (`GOCCIA_JS_DIR`) with `--gc-verify` under a nursery
    of KB KiB (default 256), plus the AWFY bundles (`GOCCIA_AWFY_DIR`, optional) without `--gc-verify`, whose heap walks

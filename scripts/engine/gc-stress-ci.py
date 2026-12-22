@@ -15,8 +15,9 @@ is a plain failure and not a finding:
    finding.
 
 Usage: gc-stress-ci.py --suite-dir=<test262 checkout> [--out-dir=DIR] [--jobs=N] [--bin-dir=DIR]
-Writes <out-dir>/report.md and <out-dir>/summary.json. Exits 1 with findings, also when a part could not run or a
-file could not be checked, since gc-stress.yml files its issue on 1; 2 with none when that happened; else 0."""
+Writes <out-dir>/report.md and <out-dir>/summary.json. Exits 1 when there are findings, whatever else happened, since
+gc-stress.yml files its issue on 1; 2 when there are none but a part could not run or a file could not be checked;
+0 otherwise."""
 import argparse, json, os, subprocess, sys
 
 TEST262_CATEGORIES = [

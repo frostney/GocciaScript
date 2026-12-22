@@ -46,7 +46,9 @@ if 'hang' in r:
 f = {'fileName': args[4], 'ok': True, 'passed': r.get('passed', 0), 'failed': r.get('failed', 0),
      'skipped': r.get('skipped', 0), 'suiteErrors': r.get('suiteErrors', 0), 'totalTests': r.get('total', 0),
      'errorMessage': r.get('error', ''), 'failedTests': []}
-print(json.dumps({'ok': True, 'files': [f], 'results': [f]}))
+f.pop(r.get('drop'), None)
+print(json.dumps({'ok': not r.get('exit'), 'error': {'message': 'snapshot'} if r.get('exit') else None, 'files': [f]}))
+sys.exit(r.get('exit', 0))
 '''
 
 PASS3 = {'passed': 3, 'total': 3}
@@ -74,6 +76,15 @@ CASES = {
     # but not with an error of its own
     'error-released.js': ({'plain': PASS3, 'roundtrip': {'passed': 2, 'failed': 1, 'total': 3, 'suiteErrors': 1}},
                           'OK', 'BAD'),
+    # a setup hook that fails only under stress skips its tests, which alone would pass as skipped under stress
+    'setup-error-under-stress.js': ({'plain': PASS3, 'stressed': {'skipped': 3, 'suiteErrors': 1, 'total': 3}},
+                                    'BAD', 'OK'),
+    # an error the runner ties to no file: a clean file entry beside a failing exit status
+    'runner-error.js': ({'plain': dict(PASS3, exit=1)}, 'FAIL', 'FAIL'),
+    'other-runner-error.js': ({'plain': PASS3, 'stressed': dict(PASS3, exit=1), 'roundtrip': dict(PASS3, exit=1)},
+                              'BAD', 'BAD'),
+    # a report without a field the sweep compares
+    'missing-field.js': ({'plain': dict(PASS3, drop='suiteErrors')}, 'FAIL', 'FAIL'),
 }
 
 failures = []
@@ -192,7 +203,9 @@ def real_runner_cases(runner, work):
     with open(failing, 'w') as f:
         f.write('test("fails in every run", () => { expect(1).toBe(2); });\n')
     target = os.path.join('tests', 'language', 'modules', 'source-phase-experimental')
-    count = len(testfile_sweep.discover(target))
+    # the runner's own count, so the sweep's discovery cannot drift from it
+    count = json.loads(subprocess.run([runner, '-P', '--no-progress', '--output=compact-json', target],
+                                      capture_output=True, text=True, timeout=600).stdout)['totalFiles']
     for script in (GCSTRESS, ROUNDTRIP):
         tag = os.path.basename(script) + ' (GocciaTestRunner)'
         rc, out, err = run_script(script, runner, [failing])

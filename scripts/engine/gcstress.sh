@@ -5,9 +5,8 @@
 # GOCCIA_HOST gives them GocciaHost.gc()), and every test file under tests/ (scripts/engine/gcstress-tests.py).
 #   GOCCIA_WT_DIR  the Web Tooling digest bundles; GOCCIA_JS_DIR  the JetStream bundles (jetstream-*.js);
 #   GOCCIA_AWFY_DIR  the AWFY bundles (awfy-*.js, optional); GOCCIA_ENGINE_BIN  the binary (default build/engine/goccia);
-#   GOCCIA_TESTRUNNER_BIN  the GocciaTestRunner that runs tests/ (default build/GocciaTestRunner, which
-#   gcstress-tests.py copies itself)
-# Every step runs a copy of that binary, made in a temporary directory at the start and removed at the end, so a
+#   GOCCIA_TESTRUNNER_BIN  the GocciaTestRunner that runs tests/ (default build/GocciaTestRunner)
+# Every step runs a copy of those binaries, made in a temporary directory at the start and removed at the end, so a
 # rebuild of build/engine/goccia during the run (the build replaces that file) does not fail what is left of it.
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$ROOT"
@@ -16,8 +15,8 @@ WORK=$(mktemp -d "${TMPDIR:-/tmp}/gcstress.XXXXXX") || exit 1
 trap 'rm -rf "$WORK"' EXIT
 ENGINE=$WORK/goccia
 cp "${GOCCIA_ENGINE_BIN:-build/engine/goccia}" "$ENGINE" || exit 1
-TESTRUNNER=${GOCCIA_TESTRUNNER_BIN:-build/GocciaTestRunner}
-[ -x "$TESTRUNNER" ] || { echo "gcstress.sh: no GocciaTestRunner at $TESTRUNNER (./build.pas testrunner)" >&2; exit 1; }
+TESTRUNNER=$WORK/GocciaTestRunner
+cp "${GOCCIA_TESTRUNNER_BIN:-build/GocciaTestRunner}" "$TESTRUNNER" || exit 1
 run() {
   f=$1; n=$(basename $f .js)
   # AWFY without --gc-verify: verifying after every collection walks the whole heap, and Havlak's takes hours

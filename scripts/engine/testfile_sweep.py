@@ -53,17 +53,20 @@ def run(runner, path, mode_env, timeout_s):
     out = p.stdout.decode('utf-8', 'replace')
     err = p.stderr.decode('utf-8', 'replace')
     try:
-        files = json.loads(out)['files']
-        if len(files) != 1:
-            raise ValueError('%d files in the report' % len(files))
-        f = files[0]
+        report = json.loads(out)
+        f, = report['files']
+        r = {'status': 'done', 'passed': f['passed'], 'failed': f['failed'], 'skipped': f['skipped'],
+             'total': f['totalTests'], 'suiteErrors': f['suiteErrors'], 'error': f['errorMessage']}
+        if not (r['error'] or r['failed'] or r['suiteErrors']) and (p.returncode or not report['ok']):
+            # an error the runner ties to no file, such as a snapshot it could not write back
+            r['error'] = 'the runner exited %d: %s' % (p.returncode, (report['error'] or {}).get('message', ''))
+        return r
     except (ValueError, KeyError, TypeError):
-        # an engine fault (a heap verification failure exits 70) or a refused bytecode file ends the process
+        # no report, or not one of a single file with these fields: an engine fault (a heap verification failure exits
+        # 70) or a refused bytecode file ends the process
         lines = (out + err).strip().splitlines()
         named = [l for l in lines if 'artifact round trip' in l or 'Engine fault' in l]
         return {'status': 'crash', 'rc': p.returncode, 'msg': ((named or lines[-1:] or [''])[0])[:200]}
-    return {'status': 'done', 'passed': f.get('passed'), 'failed': f.get('failed'), 'skipped': f.get('skipped'),
-            'total': f.get('totalTests'), 'suiteErrors': f.get('suiteErrors'), 'error': f.get('errorMessage') or ''}
 
 
 def plain_failure(r):

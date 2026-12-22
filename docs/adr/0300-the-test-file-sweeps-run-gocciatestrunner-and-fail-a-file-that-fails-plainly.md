@@ -2,7 +2,9 @@
 
 **Date:** 2026-12-22
 **Area:** `testing`, `gc`, `bytecode`
-**Related:** [ADR 0241](0241-goccia-build-gcstress-follows-the-run-time-switches.md) (refined)
+**Refines:** [ADR 0241](0241-goccia-build-gcstress-follows-the-run-time-switches.md): `Goccia.Engine` reads
+`GOCCIA_GC_VERIFY` for every host, not the test262 host alone, and the stress sweep reports a file that fails plainly
+instead of comparing it. Its comparison (passed and skipped tests together) holds.
 
 ## Context
 
@@ -32,7 +34,7 @@ gave the same totals as the whole-suite run for every file.
 **A file whose plain run does not pass is `FAIL`, and the sweep fails.** A plain run passes when it reports no failed
 test, no suite error and no file error, and neither crashes nor times out. Two runs that fail alike say nothing about
 the collector or the bytecode files, so such a file is reported as not checked instead of agreeing. The other run is
-compared only with a passing plain run, as ADR 0241 compares it. A stressed run past its time limit stays `TIMEOUT`,
+compared only with a passing plain run. A stressed run past its time limit stays `TIMEOUT`,
 not a failure, since verifying the heap at every collection is slow; a round trip has no such reason and is `BAD`.
 
 The shared part lives in `scripts/engine/testfile_sweep.py`, and `scripts/engine/testfile-sweep-test.py` checks both

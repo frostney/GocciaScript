@@ -106,13 +106,16 @@ jobs:
             fi
           done
 
+      # Both run whatever the suite's steps above found, so a pull request sees every result at once.
+      - name: The GC-stress and round-trip sweeps report what they could not check
+        if: ${{ !cancelled() }}
+        run: python3 scripts/engine/testfile-sweep-test.py build/GocciaTestRunner
+
       - name: Bytecode files round-trip every test file
         # Each file through GocciaTestRunner under its goccia.json, plainly and with GOCCIA_ARTIFACT_ROUNDTRIP=1; a
         # file whose plain run does not pass fails the step, since two runs that fail alike would agree.
+        if: ${{ !cancelled() }}
         run: python3 scripts/engine/artifact-roundtrip-tests.py build/GocciaTestRunner 4 tests
-
-      - name: The GC-stress and round-trip sweeps report what they could not check
-        run: python3 scripts/engine/testfile-sweep-test.py build/GocciaTestRunner
 
       - name: Upload results
         if: always()

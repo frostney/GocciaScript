@@ -1,8 +1,8 @@
 name: GC stress
 
 # Runs GocciaScript's tests, the GC regression scripts and the GC-sensitive part
-# of test262 under GC stress (scripts/engine/gc-stress-ci.py): a 16 KB nursery and
-# --gc-verify, so the collector runs every few kilobytes and checks the heap
+# of test262 under GC stress (scripts/engine/gc-stress-ci.py): a small nursery and
+# heap verification, so the collector runs every few kilobytes and checks the heap
 # after each collection. A value that only a Pascal local holds across an
 # allocation is then moved or freed at once, so a missing root fails here
 # instead of in a production run that collects at the wrong moment.
@@ -123,7 +123,7 @@ jobs:
         if: steps.stress.outputs.result != 'pass'
         run: |
           if [ "${{ steps.stress.outputs.result }}" = "stress-only" ]; then
-            echo "::error::Tests pass plainly but fail under GC stress; see the job summary."
+            echo "::error::Tests pass plainly but fail under GC stress; see the job summary, which also lists anything that could not be checked."
           else
             echo "::error::The GC-stress comparison could not be completed; see the 'Run plainly and under stress, and compare' step."
           fi
