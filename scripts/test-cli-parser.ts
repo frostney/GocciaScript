@@ -2779,7 +2779,20 @@ console.log("Malformed type annotations...");
       }
       // Deeply nested method return-type predicates (including abstract
       // constructor types and `as`-named predicate types) must validate in
-      // linear time.
+      // linear time. The bound is on the report's own `compile_ns`, the time
+      // spent lexing, parsing and compiling, and not on the whole process's
+      // wall-clock time, which also counts start-up and the report write: a
+      // busy CI runner once took more than 3 s over a run whose parse had
+      // already finished (#3106). The compile profiler has no counter for the
+      // return-type scan, so no count can stand in for the time here, as
+      // verifyArrowProbeBound's does in test-cli-profiling.ts. On x86_64
+      // Linux each shape compiles in under 0.1 s; with `IsReturnTypeStart`
+      // scanning back to the matching '(' again, the quadratic parse fixed in
+      // #2774, each takes 23 s or more. The wall-clock timeout only guards
+      // against a hang, and on that machine it is long enough for such a
+      // quadratic parse to finish and report its compile time.
+      const NESTED_PREDICATE_COMPILE_LIMIT_MS = 2_000;
+      const NESTED_PREDICATE_HANG_TIMEOUT_MS = 60_000;
       const nestedDepth = 16_000;
       const nestedPredicateShapes = [
         {
@@ -2802,11 +2815,16 @@ console.log("Malformed type annotations...");
       for (const { name, source } of nestedPredicateShapes) {
         const nestedPredicatesPath = join(tmp, "nested-predicates.ts");
         writeFileSync(nestedPredicatesPath, source);
-        const nestedRes = runLoaderJson("", [nestedPredicatesPath], { timeout: 3_000 });
+        const nestedRes = runLoaderJson("", [nestedPredicatesPath], { timeout: NESTED_PREDICATE_HANG_TIMEOUT_MS });
         if (nestedRes.exitCode !== 0 || nestedRes.json.ok !== true)
-          throw new Error(`deeply nested return-type predicates (${name}) must parse quickly, got ${JSON.stringify(nestedRes.json.error)}`);
+          throw new Error(`deeply nested return-type predicates (${name}) must parse, got ${JSON.stringify(nestedRes.json.error)}`);
         if (normalizeLineEndings(nestedRes.json.output) !== "null\n")
           throw new Error(`deeply nested return-type predicates (${name}) output mismatch: ${JSON.stringify(nestedRes.json.output)}`);
+        const compileMs = Number(nestedRes.json.timing?.compile_ns) / 1e6;
+        if (!Number.isFinite(compileMs))
+          throw new Error(`deeply nested return-type predicates (${name}): the report has no timing.compile_ns, got ${JSON.stringify(nestedRes.json.timing)}`);
+        if (compileMs > NESTED_PREDICATE_COMPILE_LIMIT_MS)
+          throw new Error(`deeply nested return-type predicates (${name}) must parse in linear time: compile took ${compileMs.toFixed(0)} ms, over the ${NESTED_PREDICATE_COMPILE_LIMIT_MS} ms bound`);
       }
     } finally {
       clean(tmp);
@@ -2941,9 +2959,11 @@ console.log("A type alias whose '=' starts the next line under ASI...");
   // head: its name, or its name and a type parameter list whose angle
   // brackets pair up. TypeScript's alias takes the '=' there, so it is not a
   // token the grammar refuses and no semicolon is inserted before it (ES2026
-  // §12.10.1). An '=' that starts a line after a complete type, or after a
-  // head that is anything else, is the SyntaxError it was. More forms that
-  // run are in tests/language/asi/type-alias-leading-equals.ts.
+  // §12.10.1). An '=' that starts a line after a complete type is the
+  // SyntaxError it was. After a head that is anything else the alias ends at
+  // the line break with no '=' of its own, and it is reported where its head
+  // goes wrong (#3071). More forms that run are in
+  // tests/language/asi/type-alias-leading-equals.ts.
   const accepted = [
     {
       desc: "an alias whose = starts the next line",
@@ -2976,44 +2996,41 @@ console.log("A type alias whose '=' starts the next line under ASI...");
       line: 3,
     },
     {
-      desc: "an = on the line after a second word",
-      source: "type A B\n= 5\n",
-      line: 2,
-    },
-    {
       desc: "an = on the line after a name that follows type inside the alias",
       source: "type X = type Y\n= 5\n",
       line: 2,
     },
-    {
-      desc: "an = on the line after an extends clause",
-      source: "type T extends U\n= number\n",
-      line: 2,
-    },
-    {
-      desc: "an = on the line after unbalanced type parameters",
-      source: "type T<U>>\n= number\n",
-      line: 2,
-    },
-    {
-      desc: "an = on the line after type parameters that open more than they close",
-      source: "type T<<U>\n= number\n",
-      line: 2,
-    },
+  ];
+  // A head the '=' does not continue: the alias ends at the line break, and
+  // what its head lacks is reported on the head's own line, as it is with the
+  // '=' on the head's line (the next section). Under ASI a type parameter
+  // list that goes on after a line break with an '=' is refused, though
+  // TypeScript reads it: its '<' is reported as unclosed.
+  const noAssign = 'Expected "=" after type alias name';
+  const brokenHead = [
     {
       desc: "an = on the line after type parameters that close before they open",
       source: "type T><<U>\n= number\n",
-      line: 2,
-    },
-    {
-      desc: "an = on the line after type parameters closed three times too often",
-      source: "type T<U>>>>\n= number\n",
-      line: 2,
+      message: noAssign,
+      column: 7,
     },
     {
       desc: "an = that starts a line inside unfinished type parameters",
       source: "type T<U\n= string> = U\n",
-      line: 2,
+      message: 'Unclosed "<" in type syntax',
+      column: 7,
+    },
+    {
+      desc: "an = that starts a line inside an exported alias's unfinished type parameters",
+      source: "export type T<U\n= string> = U\n",
+      message: 'Unclosed "<" in type syntax',
+      column: 14,
+    },
+    {
+      desc: "an = that starts a line inside a declared alias's unfinished type parameters",
+      source: "declare type T<U\n= string> = U\n",
+      message: 'Unclosed "<" in type syntax',
+      column: 15,
     },
   ];
   // Before a line break `declare type` and `export type` have named no alias,
@@ -3041,11 +3058,219 @@ console.log("A type alias whose '=' starts the next line under ASI...");
         assertSyntaxError(stdin, `${desc} (${where})`, ["--compat-asi", ...args],
           { messageIncludes: "Expected expression", line, column: 1 });
 
+    for (const { desc, source, message, column } of brokenHead)
+      for (const { where, stdin, args } of sourceInputs(tmp, source))
+        assertSyntaxError(stdin, `${desc} (${where})`, ["--compat-asi", ...args],
+          { message, line: 1, column });
+
     for (const { desc, source } of unnamed)
       for (const { where, stdin, args } of sourceInputs(tmp, source))
         assertSyntaxError(stdin, `${desc} (${where})`, ["--compat-asi", ...args]);
   } finally {
     clean(tmp);
+  }
+}
+
+// -- A type alias with no '=' or no type (#3071) --------------------------------
+
+console.log("A type alias with no '=' or no type...");
+{
+  // A type alias is skipped to its end, and the skip follows brackets and
+  // line breaks only, so the alias is then asked for its shape: an '=' after
+  // its name or its type parameter list, and a type after the '='. Without
+  // either it is a SyntaxError at the token that stands where the '=' or the
+  // type belongs, which is where TypeScript reports "'=' expected" and "Type
+  // expected". It was erased in silence, with every statement up to the next
+  // ';'. The aliases that are still erased are in
+  // tests/language/types-as-comments/type-alias-shape.ts and
+  // tests/language/asi/type-alias-shape.ts.
+  const noAssign = 'Expected "=" after type alias name';
+  const noListAssign = 'Expected "=" after type alias name or its type parameters';
+  const noType = 'Expected a type after "="';
+  const unclosedList = 'Unclosed "<" in type syntax';
+  const rejected = [
+    // A name and nothing.
+    { desc: "a name, then ;", source: "type T;\n", message: noAssign, line: 1, column: 7 },
+    { desc: "an exported name, then ;", source: "export type T;\n", message: noAssign, line: 1, column: 14 },
+    { desc: "a name at the end of the source", source: "type T", message: noAssign, line: 1, column: 7 },
+    { desc: "a name before the last line break", source: "type T\n", message: noAssign, line: 2, column: 1 },
+    { desc: "an exported name before the last line break", source: "export type T\n", message: noAssign, line: 2, column: 1 },
+    {
+      desc: "a name, then a statement on the next line",
+      source: 'type T\nconsole.log("ran");\n',
+      message: noAssign,
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "an exported name, then a statement on the next line",
+      source: 'export type T\nconsole.log("ran");\n',
+      message: noAssign,
+      line: 2,
+      column: 1,
+    },
+    { desc: "a name, then a call on the next line", source: "type T\nfoo();\n", message: noAssign, line: 2, column: 1 },
+    // Type parameters and nothing.
+    { desc: "type parameters, then ;", source: "type T<U>;\n", message: noListAssign, line: 1, column: 10 },
+    { desc: "exported type parameters, then ;", source: "export type T<U>;\n", message: noListAssign, line: 1, column: 17 },
+    {
+      desc: "type parameters, then a statement on the next line",
+      source: 'type T<U>\nconsole.log("ran");\n',
+      message: noListAssign,
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "type parameters that end with the closing of two lists, then ;",
+      source: "type T<U extends Array<number>>;\n",
+      message: noListAssign,
+      line: 1,
+      column: 32,
+    },
+    // An = and nothing.
+    { desc: "an =, then ;", source: "type T = ;\n", message: noType, line: 1, column: 10 },
+    { desc: "an exported =, then ;", source: "export type T = ;\n", message: noType, line: 1, column: 17 },
+    { desc: "an = at the end of the source", source: "type T =", message: noType, line: 1, column: 9 },
+    { desc: "an = before the last line break", source: "type T =\n", message: noType, line: 2, column: 1 },
+    { desc: "an exported = before the last line break", source: "export type T =\n", message: noType, line: 2, column: 1 },
+    { desc: "an =, then ; on the next line", source: "type T =\n;\n", message: noType, line: 2, column: 1 },
+    { desc: "an = after type parameters, then ;", source: "type T<U> = ;\n", message: noType, line: 1, column: 13 },
+    { desc: "a >= that closes the type parameters, then ;", source: "type T<U>=;\n", message: noType, line: 1, column: 11 },
+    {
+      desc: "a >>= that closes the type parameters, then ;",
+      source: "type T<U extends Array<number>>=;\n",
+      message: noType,
+      line: 1,
+      column: 33,
+    },
+    {
+      desc: "a >>>= that closes the type parameters, then ;",
+      source: "type T<U extends Array<Array<number>>>=;\n",
+      message: noType,
+      line: 1,
+      column: 40,
+    },
+    { desc: "a >= that closes the type parameters before the last line break", source: "type T<U>=\n", message: noType, line: 2, column: 1 },
+    { desc: "a >= that closes the type parameters, then ; on the next line", source: "type T<U>=\n;\n", message: noType, line: 2, column: 1 },
+    { desc: "an = before the } of a block", source: "{ type T = }\n", message: noType, line: 1, column: 12 },
+    // Something other than = after the name or the type parameters.
+    { desc: "an object type after the name", source: "type T { a: 1 };\n", message: noAssign, line: 1, column: 8 },
+    { desc: "an object type after an exported name", source: "export type T { a: 1 };\n", message: noAssign, line: 1, column: 15 },
+    { desc: "a type after the name", source: "type T number;\n", message: noAssign, line: 1, column: 8 },
+    { desc: "a type after an exported name", source: "export type T number;\n", message: noAssign, line: 1, column: 15 },
+    { desc: "a : after the name", source: "type T: number;\n", message: noAssign, line: 1, column: 7 },
+    { desc: "an == after the name", source: "type T == number;\n", message: noAssign, line: 1, column: 8 },
+    { desc: "an => after the name", source: "type T => number;\n", message: noAssign, line: 1, column: 8 },
+    { desc: "a . after the name", source: "type T.U = number;\n", message: noAssign, line: 1, column: 7 },
+    { desc: "an extends clause after the name", source: "type T extends U = number;\n", message: noAssign, line: 1, column: 8 },
+    { desc: "a second word after the name", source: "type A B = number;\n", message: noAssign, line: 1, column: 8 },
+    { desc: "a << after the name", source: "type T<<U> = U;\n", message: noAssign, line: 1, column: 7 },
+    { desc: "an object type after the type parameters", source: "type T<U> { a: U };\n", message: noListAssign, line: 1, column: 11 },
+    { desc: "a type after the type parameters", source: "type T<U> number;\n", message: noListAssign, line: 1, column: 11 },
+    // `satisfies` after `type` on its line is the alias's name, as TypeScript
+    // reads it, so this line asserts nothing about a variable named `type`.
+    {
+      desc: "a variable named type before satisfies and a type",
+      source: "let type = 1;\ntype satisfies number;\n",
+      message: noAssign,
+      line: 2,
+      column: 16,
+    },
+    // After `declare`, alone and after `export`.
+    { desc: "a declared name, then ;", source: "declare type T;\n", message: noAssign, line: 1, column: 15 },
+    { desc: "an exported declared name, then ;", source: "export declare type T;\n", message: noAssign, line: 1, column: 22 },
+    {
+      desc: "a declared name, then a statement on the next line",
+      source: 'declare type T\nconsole.log("ran");\n',
+      message: noAssign,
+      line: 2,
+      column: 1,
+    },
+    { desc: "a declared =, then ;", source: "declare type T = ;\n", message: noType, line: 1, column: 18 },
+    { desc: "an object type after a declared name", source: "declare type T { a: 1 };\n", message: noAssign, line: 1, column: 16 },
+    {
+      desc: "declared type parameters that never close before a default",
+      source: "declare type T<U = number;\n",
+      message: unclosedList,
+      line: 1,
+      column: 15,
+    },
+    // The doubled keyword: an alias named `type`.
+    { desc: "type type and a block", source: "type type { A };\n", message: noAssign, line: 1, column: 11 },
+    { desc: "export type type and a block", source: "export type type { A };\n", message: noAssign, line: 1, column: 18 },
+    { desc: "type type, then ;", source: "type type;\n", message: noAssign, line: 1, column: 10 },
+    { desc: "export type type, then ;", source: "export type type;\n", message: noAssign, line: 1, column: 17 },
+    // Inside a function's body, and where the } of a block ends the alias.
+    { desc: "in an arrow function's body", source: "const f = () => { type T; };\n", message: noAssign, line: 1, column: 25 },
+    { desc: "before the } of a block", source: "if (true) { type T }\n", message: noAssign, line: 1, column: 20 },
+    // A type parameter list that does not pair up, reported as other type
+    // syntax reports it.
+    { desc: "type parameters that never close, then ;", source: "type T<U;\n", message: unclosedList, line: 1, column: 7 },
+    { desc: "type parameters that never close before a default", source: "type T<U = number;\n", message: unclosedList, line: 1, column: 7 },
+    { desc: "type parameters that never close at the end of the source", source: "type T<U\n", message: unclosedList, line: 1, column: 7 },
+    {
+      desc: "type parameters with a < left open inside an object type",
+      source: "type T<U extends { a: Array<number }> = U;\n",
+      message: unclosedList,
+      line: 1,
+      column: 7,
+    },
+    { desc: "type parameters closed twice", source: "type T<U>> = U;\n", message: 'Unexpected ">>" in type syntax', line: 1, column: 9 },
+    { desc: "type parameters closed twice by a >>=", source: "type T<U>>= U;\n", message: 'Unexpected ">>=" in type syntax', line: 1, column: 9 },
+    { desc: "type parameters closed four times", source: "type T<U>>>> = U;\n", message: 'Unexpected ">>>" in type syntax', line: 1, column: 9 },
+    { desc: "type parameters closed three times by a >>>=", source: "type T<U>>>= U;\n", message: 'Unexpected ">>>=" in type syntax', line: 1, column: 9 },
+    { desc: "a ) that closes nothing in the type parameters", source: "type T<U)> = U;\n", message: 'Unexpected ")" in type syntax', line: 1, column: 9 },
+    { desc: "a ] that closes nothing in the type parameters", source: "type T<U]> = U;\n", message: 'Unexpected "]" in type syntax', line: 1, column: 9 },
+  ];
+  // Without ASI a line break ends nothing, so the alias's name may be on the
+  // line after `type`, and a variable named `type` alone on its line names an
+  // alias with the word after it. Under ASI the line break ends the
+  // statement and the variable is read
+  // (tests/language/asi/type-before-line-break.ts).
+  const rejectedWithoutAsi = [
+    {
+      desc: "type on a line of its own before a statement",
+      source: "let type = 1;\ntype\nconsole.log(type);\n",
+      message: noAssign,
+      line: 3,
+      column: 8,
+    },
+    { desc: "type and a name on the next line, then ;", source: "type\nT;\n", message: noAssign, line: 2, column: 2 },
+  ];
+  // ASI changes only where a line break ends an alias, so a source is run
+  // under it as well only when a line break stands before its last token.
+  const asiModes = [[], ["--compat-asi"]];
+  const modesFor = (source: string) => (source.replace(/[;}]\n$/, "").includes("\n") ? asiModes : asiModes.slice(0, 1));
+
+  const tmp = mkdtemp("goccia-alias-shape-");
+  try {
+    for (const { desc, source, message, line, column } of rejected)
+      for (const asi of modesFor(source))
+        for (const { where, stdin, args } of sourceInputs(tmp, source))
+          assertSyntaxError(stdin, `${desc} (${where}${asi.length > 0 ? ", ASI" : ""})`, [...asi, ...args],
+            { message, line, column });
+
+    for (const { desc, source, message, line, column } of rejectedWithoutAsi)
+      for (const { where, stdin, args } of sourceInputs(tmp, source))
+        assertSyntaxError(stdin, `${desc} (${where})`, args, { message, line, column });
+
+  } finally {
+    clean(tmp);
+  }
+
+  // Each message carries the form an alias takes as its suggestion.
+  for (const [source, message] of [
+    ["type T;\n", noAssign],
+    ["type T<U>;\n", noListAssign],
+    ["type T = ;\n", noType],
+  ] as const) {
+    const res = runLoaderText(source);
+    if (res.exitCode !== 1)
+      throw new Error(`${JSON.stringify(source)}: should exit 1, got ${res.exitCode}`);
+    if (!containsLine(res.text, `SyntaxError: ${message}`))
+      throw new Error(`${JSON.stringify(source)}: expected the message ${JSON.stringify(message)}, got ${res.text}`);
+    if (!containsLine(res.text, "  Suggestion: A type alias gives a name to a type: type Name = Type"))
+      throw new Error(`${JSON.stringify(source)}: expected the type alias suggestion, got ${res.text}`);
   }
 }
 
@@ -3193,6 +3418,276 @@ console.log("interface or type before a line break under ASI...");
         if (normalizeLineEndings(res.json.output) !== output)
           throw new Error(`${label}: expected ${JSON.stringify(output)}, got ${JSON.stringify(res.json.output)}`);
       }
+  } finally {
+    clean(tmp);
+  }
+}
+
+// -- export default interface (#3072) -------------------------------------------
+
+console.log("export default interface...");
+{
+  // After `export default`, `interface` begins a declaration when a name
+  // follows it, on its line or a later one, with and without ASI, as in
+  // TypeScript. It is read as `export interface` is, so a head that does not
+  // reach its body is refused at the token where it stops (#3089), and it is
+  // erased as `export interface` is and gives the module no default export.
+  // With no name after `export default interface` the line is refused at
+  // `interface`, a reserved word in a module (ES2026 §12.7.2), so nothing
+  // after it is erased: not the statements up to the next brace, and not the
+  // block they end at.
+  // More declarations that run, and what an importing module sees, are in
+  // export-default-interface.ts under tests/language/types-as-comments and
+  // under tests/language/asi.
+  const reservedWord =
+    "Strict mode code must not use reserved word 'interface' as an identifier";
+  const defaultExportEnd = 'Expected ";" after default export';
+  const nested = "An export declaration may only appear at the top level of a module";
+  const after = 'console.log("after");\n';
+  const block = `{ console.log("in block"); }\n${after}`;
+
+  // Each is refused at its `interface`, in column 16 of the line given.
+  // `as`, `from`, `let` and `static` name the interface only where `<`,
+  // `extends` or the body follows them, as after `export interface`.
+  const noDeclaration: { desc: string; source: string; line: number; asi?: boolean }[] = [
+    // No name where one belongs.
+    { desc: "no name before a body", source: `export default interface {}\n${after}`, line: 1 },
+    { desc: "no name before a semicolon", source: `export default interface;\n${after}`, line: 1 },
+    { desc: "no name before an operator", source: `export default interface + 1;\n${after}`, line: 1 },
+    { desc: "no name before type parameters", source: `export default interface <T> {}\n${after}`, line: 1 },
+    {
+      desc: "no name before extends",
+      source: `interface A {}\nexport default interface extends A {}\n${after}`,
+      line: 2,
+    },
+    { desc: "no name before a block on the next line", source: `export default interface\n${block}`, line: 1, asi: true },
+    { desc: "no name as the last tokens of the file", source: "export default interface", line: 1 },
+    // A reserved word and a string name nothing.
+    { desc: "a reserved word where the name belongs", source: `export default interface class {}\n${after}`, line: 1 },
+    { desc: "enum where the name belongs", source: `export default interface enum {}\n${after}`, line: 1 },
+    { desc: "a string where the name belongs", source: `export default interface "D" {}\n${after}`, line: 1 },
+    { desc: "the name as before a type", source: `export default interface as number;\n${after}`, line: 1 },
+    // Written with an escape, `interface` is not the keyword.
+    { desc: "interface written with an escape", source: `export default \\u0069nterface D {}\n${after}`, line: 1 },
+  ];
+
+  // A head that does not reach its body, refused where and as the same head
+  // after `export interface` is, one row for each place the head can stop
+  // (the #3089 section below has the rest). A name on the next line, which
+  // `export interface` takes only without ASI, and a block after the head
+  // are not taken into it. The head reads no line break, so a row runs under
+  // ASI too only where a line break comes before the token it is refused at.
+  const noBody = 'Expected "{" before interface body';
+  const asAfterExportInterface = [
+    { desc: "a semicolon after the name", source: `export default interface D;\n${block}`, message: noBody, line: 1, column: 27 },
+    { desc: "a statement after the name", source: `export default interface D\n${after}`, message: noBody, line: 2, column: 1 },
+    { desc: "the name as the last token of the source", source: "export default interface D", message: noBody, line: 1, column: 27 },
+    {
+      desc: "a statement on the line after interface",
+      source: `export default interface\n${after}`,
+      message: noBody,
+      line: 2,
+      column: 8,
+    },
+    { desc: "a semicolon after the type parameters", source: `export default interface D<T>;\n${block}`, message: noBody, line: 1, column: 30 },
+    {
+      desc: "a statement after an entry",
+      source: `export default interface D extends A\n${after}${block}`,
+      message: 'Expected "," or "{" after extended interface',
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "the body after extends",
+      source: `export default interface D extends {}\n${after}`,
+      message: 'Expected interface name after "extends"',
+      line: 1,
+      column: 36,
+    },
+    {
+      desc: "the body after a comma",
+      source: `export default interface D extends A, {}\n${after}`,
+      message: 'Expected interface name after ","',
+      line: 1,
+      column: 39,
+    },
+    {
+      desc: "a private name after a dot",
+      source: `export default interface D extends A.#b {}\n${after}`,
+      message: 'Expected interface name after "."',
+      line: 1,
+      column: 38,
+    },
+    {
+      desc: "debugger as an entry",
+      source: `export default interface D extends debugger {}\n${after}`,
+      message: 'Unexpected reserved word "debugger"',
+      line: 1,
+      column: 36,
+    },
+    {
+      desc: "a reserved word written with an escape as an entry",
+      source: `export default interface D extends \\u0063lass {}\n${after}`,
+      message: "Keyword must not contain escaped characters",
+      line: 1,
+      column: 36,
+    },
+    {
+      desc: "a less-than sign that opens no list",
+      source: `export default interface D < 1;\n${block}`,
+      message: 'Unclosed "<" in type syntax',
+      line: 1,
+      column: 28,
+    },
+  ];
+  for (const { desc, source, message, line, column } of asAfterExportInterface) {
+    refused(`export default interface: ${desc}`, source, [], { message, line, column });
+    if (line > 1) refused(`export default interface: ${desc}`, source, ["--compat-asi"], { message, line, column });
+  }
+
+  // What is refused elsewhere: a modifier or a decorator before `interface`,
+  // which only a class takes after `export default`; the declaration inside a
+  // statement, refused at its `export` as `export interface` is; a body that
+  // does not close; and the other declarations TypeScript has no default
+  // export of, with `export default declare`.
+  const refusedElsewhere = [
+    {
+      desc: "abstract before interface",
+      source: `export default abstract interface D {}\n${after}`,
+      message: defaultExportEnd,
+      line: 1,
+      column: 25,
+    },
+    {
+      desc: "declare before interface",
+      source: `export default declare interface D {}\n${after}`,
+      message: defaultExportEnd,
+      line: 1,
+      column: 24,
+    },
+    {
+      desc: "async before interface",
+      source: `export default async interface D {}\n${after}`,
+      message: defaultExportEnd,
+      line: 1,
+      column: 22,
+    },
+    {
+      desc: "a decorator before export default interface",
+      source: `const dec = (value) => value;\n@dec export default interface D {}\n${after}`,
+      message: 'Decorators before "export default" can only be applied to a class declaration',
+      line: 2,
+      column: 21,
+    },
+    {
+      desc: "a decorator after export default",
+      source: `const dec = (value) => value;\nexport default @dec interface D {}\n${after}`,
+      message: "Decorators can only be applied to class expressions",
+      line: 2,
+      column: 21,
+    },
+    {
+      desc: "export default interface in a block",
+      source: `{\n  export default interface D {}\n}\n${after}`,
+      message: nested,
+      line: 2,
+      column: 3,
+    },
+    {
+      desc: "export default interface in a function body",
+      source: `const f = () => {\n  export default interface D {}\n};\n${after}`,
+      message: nested,
+      line: 2,
+      column: 3,
+    },
+    {
+      desc: "export default interface with a body that does not close",
+      source: `export default interface D {\n${after}`,
+      message: 'Unclosed "{" in type syntax',
+      line: 1,
+      column: 28,
+    },
+    {
+      desc: "export default enum",
+      source: `export default enum E { A = 1 }\n${after}`,
+      message: "Expected expression",
+      line: 1,
+      column: 16,
+    },
+    {
+      desc: "export default type alias",
+      source: `export default type T = 1;\n${after}`,
+      message: defaultExportEnd,
+      line: 1,
+      column: 21,
+    },
+    {
+      desc: "export default declare class",
+      source: `export default declare class C {}\n${after}`,
+      message: defaultExportEnd,
+      line: 1,
+      column: 24,
+    },
+  ] as const;
+
+  // The two forms of the report, the name on the line after `interface`, and
+  // the declaration as the last tokens of the source.
+  const erased = [
+    { desc: "an interface with an empty body", source: 'export default interface D {}\nconsole.log("ran");\n', asi: true },
+    { desc: "an interface with a member", source: 'export default interface D { a: number }\nconsole.log("ran");\n', asi: true },
+    { desc: "the name on the line after interface", source: 'export default interface\nD {}\nconsole.log("ran");\n', asi: true },
+    { desc: "an interface that ends the source", source: 'console.log("ran");\nexport default interface D {}', asi: false },
+  ] as const;
+
+  // How the source arrives does not change what is read, so each row runs
+  // from stdin, and the first accepted form also from a `.js` and a `.ts`
+  // file, which take it as they take `export interface`. A row runs under ASI
+  // too only where a line break comes inside the form, where the reading
+  // depends on it, and the two forms of the report run under both. The rows
+  // of a head that stops before its body repeat #3089's for the default form
+  // on purpose: ADR 0290 gives it every check `export interface` gets.
+  const tmp = mkdtemp("goccia-export-default-interface-");
+  try {
+    for (const { desc, source, line, asi } of noDeclaration)
+      for (const flags of asi ? [[], ["--compat-asi"]] : [[]])
+        refused(`export default interface: ${desc}`, source, flags, { message: reservedWord, line, column: 16 });
+
+    for (const { desc, source, message, line, column } of refusedElsewhere)
+      refused(desc, source, [], { message, line, column });
+
+    for (const [index, { desc, source, asi }] of erased.entries())
+      for (const flags of asi ? [[], ["--compat-asi"]] : [[]]) {
+        const inputs = index === 0 && flags.length === 0
+          ? sourceInputs(tmp, source)
+          : [{ where: "stdin", stdin: source, args: [] as string[] }];
+        for (const { where, stdin, args } of inputs) {
+          const label = `export default interface: ${desc} (${where}, ${mode(flags)})`;
+          const res = runLoaderJson(stdin, [...flags, ...args]);
+          if (res.exitCode !== 0 || res.json.ok !== true)
+            throw new Error(`${label}: should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error)}`);
+          if (normalizeLineEndings(res.json.output) !== "ran\n")
+            throw new Error(`${label}: expected "ran\\n", got ${JSON.stringify(res.json.output)}`);
+        }
+      }
+
+    // `--compat-non-strict-mode` changes nothing here: a module is strict
+    // code with it too, so `interface` is not read as a variable, and the
+    // declaration is erased as without it.
+    for (const source of [`export default interface;\n${after}`, `export default interface + 1;\n${after}`])
+      refused("export default interface with no name in non-strict mode", source, ["--compat-non-strict-mode"],
+        { message: reservedWord, line: 1, column: 16 });
+    const nonStrict = runLoaderJson(erased[0].source, ["--compat-non-strict-mode"]);
+    if (nonStrict.exitCode !== 0 || normalizeLineEndings(nonStrict.json.output) !== "ran\n")
+      throw new Error(`export default interface in non-strict mode: should run, got ${JSON.stringify(nonStrict.json)}`);
+
+    // Script code takes an export at the top level (ADR 0140), so the form is
+    // erased there as `export interface` is, while a default export of a
+    // value stays refused.
+    const inScript = runLoaderJson(erased[0].source, ["--source-type=script"]);
+    if (inScript.exitCode !== 0 || normalizeLineEndings(inScript.json.output) !== "ran\n")
+      throw new Error(`export default interface in script code: should run, got ${JSON.stringify(inScript.json)}`);
+    refused("export default of a value in script code", `export default 1;\n${after}`, ["--source-type=script"],
+      { message: "Cannot use import or export outside a module", line: 1, column: 1 });
   } finally {
     clean(tmp);
   }
@@ -6704,12 +7199,13 @@ console.log("A generic function type as the first type argument...");
       ["--compat-asi", ...typeScript(`let a: Array\n<${fn} = [];\n`)],
       { messageIncludes: "Expected expression", line: 2, column: 1 });
 
-    const expectOutput = (label: string, stdin: string, args: string[], output: string, timeout?: number): void => {
+    const expectOutput = (label: string, stdin: string, args: string[], output: string, timeout?: number): ReturnType<typeof runLoaderJson> => {
       const res = runLoaderJson(stdin, args, { timeout });
       if (res.exitCode !== 0 || res.json.ok !== true)
         throw new Error(`${label}: should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error)}`);
       if (normalizeLineEndings(res.json.output) !== output)
         throw new Error(`${label}: expected ${JSON.stringify(output)}, got ${JSON.stringify(res.json.output)}`);
+      return res;
     };
     for (const { desc, source, output } of shifts)
       for (const { where, stdin, args } of sourceInputs(tmp, source))
@@ -6756,16 +7252,30 @@ console.log("A generic function type as the first type argument...");
     // and decides each '<<' there once. Heads nested through their parameter
     // lists, each inside the parameters of the one before, put one '<<' in
     // every parameter group of the others: a read that scanned the group again
-    // for each of them took 10 s at this depth, and its time grew with the
-    // square of the size, so the timeout is what such a regression fails.
+    // for each of them grows with the square of the size. The parse runs in
+    // the script, so the bound is on the report's own `exec_ns`, not on the
+    // process's wall-clock time, which also counts start-up and the report
+    // write (#3106). At this depth, on x86_64 Linux, the run takes under
+    // 0.1 s; with ParametersEnd in Goccia.Parser.TypeRanges.pas scanning every
+    // group again, it takes about 12 s, so the bound sits about 11 times from
+    // each. The timeout only guards against a hang.
+    const AST_PARSE_LIMIT_MS = 1_000;
+    const AST_PARSE_HANG_TIMEOUT_MS = 60_000;
     const astPath = join(tmp, "nested-parameter-lists.js");
-    const parameterNest = `type F = ${"A<<T>(x: ".repeat(16000)}T${") => T>".repeat(16000)};\n`;
+    const parameterNest = `type F = ${"A<<T>(x: ".repeat(32000)}T${") => T>".repeat(32000)};\n`;
     writeFileSync(astPath,
       `import { parse } from "goccia:ast";\n` +
       `const tree = parse(${JSON.stringify(parameterNest)}, { fileName: "t.ts", expressions: true });\n` +
       `console.log("parsed", tree.root.children.length);\n`);
-    expectOutput("16,000 heads nested through their parameter lists, read by goccia:ast", "",
-      ["--experimental-ast", astPath], "parsed 1\n", 5000);
+    {
+      const label = "32,000 heads nested through their parameter lists, read by goccia:ast";
+      const res = expectOutput(label, "", ["--experimental-ast", astPath], "parsed 1\n", AST_PARSE_HANG_TIMEOUT_MS);
+      const execMs = Number(res.json.timing?.exec_ns) / 1e6;
+      if (!Number.isFinite(execMs))
+        throw new Error(`${label}: the report has no timing.exec_ns, got ${JSON.stringify(res.json.timing)}`);
+      if (execMs > AST_PARSE_LIMIT_MS)
+        throw new Error(`${label} must take time linear in its size: the run took ${execMs.toFixed(0)} ms, over the ${AST_PARSE_LIMIT_MS} ms bound`);
+    }
 
     // A function's signature skipped under --warning-unsupported-features
     // reads the same lists; the signatures that hold a head are in

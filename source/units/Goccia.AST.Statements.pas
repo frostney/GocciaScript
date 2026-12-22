@@ -698,7 +698,7 @@ type
     etkTypeAlias,        // type T = ...;
     etkInterface,        // interface I {}
     etkExportTypeAlias,  // export type T = ...;
-    etkExportInterface,  // export interface I {}
+    etkExportInterface,  // export interface I {}  export default interface I {}
     etkImport,           // import type ... from "...";
     etkExport,           // export type { A };
     etkReExport,         // export type { A } from "...";  export type * from "...";

@@ -185,12 +185,20 @@ type
     { ValidateFileConfigs for one input, such as STDIN_FILE_NAME or a
       session governed by the working directory's config. }
     procedure ValidateFileConfig(const AFileName: string);
+    { Validates APath against AConfigPath's directory (well-formed, spellable in
+      the locale's code page, not a symbolic link, inside the config directory)
+      and pins it with RegisterConfinedHostOutput. Raises TParseError naming
+      AKey and AConfigPath, and --AOptionLongName when the path is a symbolic
+      link or outside the config directory. }
+    procedure ConfineConfigOutputPath(const ARawValue, APath, AConfigPath,
+      AKey, AOptionLongName: string);
     { Each WritesHostFile option whose value came from the root config (not
       the command line): a relative path is resolved against the directory of
       the config file that declared it, and the result must stay inside that
       directory, canonically. Raises TParseError naming the key and config
-      otherwise. }
-    procedure ConfineConfigOutputPaths(const AEntries: TConfigEntryArray);
+      otherwise. Subclasses may override to confine paths derived from
+      config-set outputs. }
+    procedure ConfineConfigOutputPaths(const AEntries: TConfigEntryArray); virtual;
     { Sends an event the application itself decides through the capability
       audit log, when one is open. Main thread only. }
     procedure EmitApplicationAudit(const AKind: TGocciaCapabilityKind;
@@ -1190,6 +1198,30 @@ begin
     [AConfigPath, AKey, APath, AReason]);
 end;
 
+procedure TGocciaCLIApplication.ConfineConfigOutputPath(const ARawValue, APath,
+  AConfigPath, AKey, AOptionLongName: string);
+var
+  PathRefusal, Problem: string;
+begin
+  { Refuse embedded NULs, unpaired surrogates, and resolved paths whose
+    characters the locale's code page cannot spell before confinement or
+    registration can drop or replace them. }
+  PathRefusal := HostPathCodePageRefusal(ARawValue, APath);
+  if PathRefusal <> '' then
+    RaiseConfigPathRefused(APath, AConfigPath, AKey, PathRefusal);
+  Problem := ConfigOutputPathProblem(APath, AConfigPath);
+  if Problem <> '' then
+    raise TParseError.CreateFmt('%s: "%s" writes to %s, which %s; a ' +
+      'config may only write inside its own directory (pass --%s on the ' +
+      'command line to write elsewhere)',
+      [AConfigPath, AKey, APath, Problem, AOptionLongName]);
+  { The check above is the state now; the write may come at the end of the
+    run. Pin the route so the write cannot be carried elsewhere by a
+    directory swapped for a link in between (HostOutputFiles). }
+  RegisterConfinedHostOutput(APath, CanonicalCapabilityPath(APath),
+    CanonicalCapabilityPath(ExtractFileDir(AConfigPath)));
+end;
+
 procedure TGocciaCLIApplication.ConfineConfigOutputPaths(
   const AEntries: TConfigEntryArray);
 const
@@ -1199,7 +1231,7 @@ var
   I: Integer;
   Option: TOptionBase;
   Entry: TConfigEntry;
-  Key, Value, Path, PathRefusal, Problem: string;
+  Key, Value, Path: string;
 begin
   for I := 0 to High(FAllOptions) do
   begin
@@ -1225,23 +1257,8 @@ begin
     else
       Path := ExpandFileName(IncludeTrailingPathDelimiter(
         ExtractFileDir(Entry.SourcePath)) + Value);
-    { Refuse embedded NULs, unpaired surrogates, and resolved paths whose
-      characters the locale's code page cannot spell before confinement or
-      registration can drop or replace them. }
-    PathRefusal := HostPathCodePageRefusal(Value, Path);
-    if PathRefusal <> '' then
-      RaiseConfigPathRefused(Path, Entry.SourcePath, Key, PathRefusal);
-    Problem := ConfigOutputPathProblem(Path, Entry.SourcePath);
-    if Problem <> '' then
-      raise TParseError.CreateFmt('%s: "%s" writes to %s, which %s; a ' +
-        'config may only write inside its own directory (pass --%s on the ' +
-        'command line to write elsewhere)',
-        [Entry.SourcePath, Key, Path, Problem, Option.LongName]);
-    { The check above is the state now; the write may come at the end of the
-      run. Pin the route so the write cannot be carried elsewhere by a
-      directory swapped for a link in between (HostOutputFiles). }
-    RegisterConfinedHostOutput(Path, CanonicalCapabilityPath(Path),
-      CanonicalCapabilityPath(ExtractFileDir(Entry.SourcePath)));
+    ConfineConfigOutputPath(Value, Path, Entry.SourcePath, Key,
+      Option.LongName);
     TStringOption(Option).Apply(Path);
   end;
 end;

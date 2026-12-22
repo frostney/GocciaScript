@@ -121,6 +121,7 @@ const
   SSuggestComputedPropertyNeedsValue = 'Add '': value'' after the computed property (e.g., [key]: value)';
   SSuggestDefiniteAssignmentNeedsAnnotation = 'Add a type annotation after ''!'' (e.g., let x!: number)';
   SSuggestTypeExpected = 'Write the type here, or drop the '':'' to leave the binding unannotated';
+  SSuggestTypeAliasSyntax = 'A type alias gives a name to a type: type Name = Type';
   SSuggestQualifiedTypeNameIdentifier = 'Qualified type names must follow ''.'' with an identifier (e.g., ns.Interface)';
   SSuggestQualifiedNamespaceName = 'Follow ''.'' with the name of the inner namespace (e.g., declare namespace Outer.Inner { ... })';
   SSuggestQualifiedModuleName = 'Follow ''.'' with the name of the inner module (e.g., declare module Outer.Inner { ... })';
