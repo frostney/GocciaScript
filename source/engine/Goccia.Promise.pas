@@ -1814,7 +1814,7 @@ begin
 end;
 
 procedure InitPromise;
-var Q: PValueArray; I: Integer;
+var Q: PValueArray; I: Integer; F: TValue;
   { the function is made before the target is read: an argument list that read it first would keep its old cell
     when the allocation moves it (i386-win32 reads arguments in that order, #2662) }
   procedure Def(var Target: TValue; Key: PStr; Fn: TNativeFn; const Name: UnicodeString; Data: UInt32);
@@ -1877,7 +1877,9 @@ begin
   DefineNative(PromiseCtor, 'try', Promise_Try, 1);
   DefineNative(PromiseCtor, 'withResolvers', Promise_WithResolvers, 0);
   DefineNativeGetterKey(PromiseCtor, SymKey(SymSpecies), 'get [Symbol.species]', Promise_Species);
-  DefineNative(GlobalObj, 'queueMicrotask', QueueMicrotask, 1);
+  { HTML §8.2 WindowOrWorkerGlobalScope / Web IDL §3.7.7: global operation is enumerable }
+  F := NewNativeFunction(QueueMicrotask, 'queueMicrotask', 1);
+  DefineOwn(GlobalObj, AtomOf('queueMicrotask'), F, pfDefault);
 end;
 
 function NewPendingPromise: TValue;

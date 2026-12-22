@@ -7,6 +7,18 @@ test("queueMicrotask is a function", () => {
   expect(typeof queueMicrotask).toBe("function");
 });
 
+test("queueMicrotask is a writable, enumerable, configurable property of the global object, a function named queueMicrotask with length 1 and native source", () => {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "queueMicrotask");
+  expect(descriptor.value).toBe(queueMicrotask);
+  expect(descriptor.writable).toBe(true);
+  expect(descriptor.enumerable).toBe(true);
+  expect(descriptor.configurable).toBe(true);
+  expect(Object.keys(globalThis).includes("queueMicrotask")).toBe(true);
+  expect(queueMicrotask.name).toBe("queueMicrotask");
+  expect(queueMicrotask.length).toBe(1);
+  expect(Function.prototype.toString.call(queueMicrotask)).toBe("function queueMicrotask() { [native code] }");
+});
+
 test("queueMicrotask returns undefined", () => {
   const result = queueMicrotask(() => {});
   expect(result).toBe(undefined);
