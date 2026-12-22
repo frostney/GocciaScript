@@ -6,9 +6,10 @@ preludes: only build.pas builds them, one build.pas process for each
 application, in unit directories and a prelude snapshot of its own. build.pas
 is compiled once, and its `generate` target writes the sources they share,
 the version include among them, before any of them starts; with one build date
-for the step, none of them rewrites one while another's compiler reads it. The same pool of --jobs processes runs those builds, longest
-first, and compiles the Pascal tests and compliance runners, so the runner's
-cores stay busy until the last program is built (#3172).
+for the step, none of them rewrites one while another's compiler reads it. The
+same pool of --jobs processes runs those builds and compiles the Pascal tests
+and compliance runners: the applications, the longest programs, first, so the
+short ones fill the cores at the end (#3172).
 
 Each application is built twice, the second time as the variant Repro in unit
 directories of its own, and every object file the two compile for an
@@ -28,6 +29,7 @@ import os
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 import subprocess
@@ -51,6 +53,17 @@ def build_target(source):
     prefix, lower-cased (GocciaTestRunner: testrunner)."""
     name = source.stem.removeprefix("Goccia").lower()
     return {"scriptloaderbare": "loaderbare"}.get(name, name)
+
+
+@contextmanager
+def cancel_queued_on_error(pool):
+    """On an exception or Ctrl-C, starts none of the pool's queued programs:
+    leaving the pool waits for what runs, not for what is still queued."""
+    try:
+        yield
+    except BaseException:
+        pool.shutdown(cancel_futures=True)
+        raise
 
 
 def compare_compiles(targets, variant, count):
@@ -241,7 +254,7 @@ def main():
         print(f"Building {len(programs)} applications and compliance runners as the variant {args.variant} "
               f"with {args.jobs} processes at a time", flush=True)
         started = time.monotonic()
-        with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        with ThreadPoolExecutor(max_workers=args.jobs) as pool, cancel_queued_on_error(pool):
             results = list(pool.map(lambda source: build_application(source, args.variant), programs))
         failures = sum(result != 0 for result in results)
         print(f"Built {len(programs)} programs in {time.monotonic() - started:.1f}s; {failures} failed", flush=True)
@@ -253,7 +266,7 @@ def main():
     # the applications first, each with its second compile beside it: they are
     # the longest programs, so the short ones fill the cores at the end
     applications = [(source, variant) for source in entrypoints for variant in ("", REPRO_VARIANT)]
-    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+    with ThreadPoolExecutor(max_workers=args.jobs) as pool, cancel_queued_on_error(pool):
         built = [pool.submit(build_application, source, variant) for source, variant in applications]
         results = list(pool.map(compile_program, sources))
         application_results = [future.result() for future in built]

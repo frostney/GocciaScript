@@ -229,7 +229,7 @@ knows by itself, such as `node_modules/`, `build/` and `website/.next/`:
 | Path | Written again by |
 |---|---|
 | `source/units/Goccia.Version.Generated.inc` | `build.pas` |
-| `fixtures/ffi/libfixture.dylib`, `.so`, `.dll` | `fixtures/ffi/build.sh` |
+| `fixtures/ffi/libfixture.dylib`, `.so`, `.dll`, `fixtures/ffi/.link/` | `fixtures/ffi/build.sh` |
 | `website/.source/` | `fumadocs-mdx`, in the site's `postinstall` |
 | `website/src/generated/` | `ensure-generated-manifest.ts` in the site's `postinstall`, `fetch-binaries.ts` in its `prebuild` ([Playground engines](../../website/README.md#playground-engines)) |
 | `website/vendor/`, `website/public/engines/` | `fetch-binaries.ts` in the site's `prebuild` ([Playground engines](../../website/README.md#playground-engines)) |

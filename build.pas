@@ -110,6 +110,7 @@ function ComputeBuildDate: string;
 var
   I: Integer;
   Valid: Boolean;
+  Date: TDateTime;
 begin
   Result := GetEnvironmentVariable('GOCCIA_BUILD_DATE');
   if Result = '' then
@@ -120,6 +121,8 @@ begin
       Valid := Valid and (Result[I] = '-')
     else
       Valid := Valid and (Result[I] in ['0'..'9']);
+  Valid := Valid and TryEncodeDate(StrToInt(Copy(Result, 1, 4)), StrToInt(Copy(Result, 6, 2)),
+    StrToInt(Copy(Result, 9, 2)), Date);
   if not Valid then
   begin
     WriteLn(ErrOutput, 'GOCCIA_BUILD_DATE must be a date as yyyy-mm-dd, not ', Result);
@@ -842,7 +845,7 @@ end;
   Goccia.Test262.Corrections records GocciaTest262Runner applies to its suite, and TEST262_CORRECTION_COUNT. Each patch
   is base64-encoded, so its bytes reach git exactly as they are in the file, CR included. With no patch the array keeps
   one empty record, since a Pascal array cannot be empty, and the count is 0. Only the runner reads it, so only the
-  builds that compile it and the generate target write it. }
+  builds that compile it and the generate and listingscan targets write it. }
 procedure GenerateTest262Corrections;
 const
   PATCH_DIRECTORY = 'scripts/test262-patches';

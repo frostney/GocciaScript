@@ -18,6 +18,8 @@ script = [k for k, a in enumerate(sys.argv) if k and pathlib.Path(a).name == "bu
 if script:
     options = sys.argv[1:script[0]]
     pathlib.Path(os.environ["RECORDS"], "instantfpc.options").write_text(json.dumps(options))
+    pathlib.Path(os.environ["RECORDS"], "instantfpc.env").write_text(json.dumps(
+        {"INSTANTFPCOPTIONS": os.environ.get("INSTANTFPCOPTIONS")}))
     if os.environ.get("FAIL_TOOL"):
         print("deliberate build.pas compile failure")
         sys.exit(1)
@@ -211,6 +213,8 @@ class CompileProgramsTest(unittest.TestCase):
         self.env.pop("INSTANTFPCOPTIONS", None)
         result = self.run_build(cpu="aarch64", os_name="darwin")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        # instantfpc's compile of build.pas, and each run of it after
+        self.assertEqual(json.loads((self.records / "instantfpc.env").read_text()), {"INSTANTFPCOPTIONS": "-Xd"})
         for build in self.build_records().values():
             self.assertEqual(build["env"]["INSTANTFPCOPTIONS"], "-Xd")
             self.assertEqual(build["env"]["GOCCIA_FPC_FLAGS"], "-Xd")

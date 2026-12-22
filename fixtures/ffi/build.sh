@@ -2,8 +2,8 @@
 # Build the FFI test fixture library for the current platform.
 # Usage: ./fixtures/ffi/build.sh
 #
-# Each run links in a directory of its own, under the library's own name, and
-# renames the result into place: two builds of the test runner at once (CI's
+# Each run links in a directory of its own under .link, under the library's own
+# name, and renames the result into place: two builds of the test runner at once (CI's
 # compile-programs.py builds it twice) each build the library, and two linkers
 # writing the same file fail. The name it is linked under is the one the
 # library records (a DLL's export name), and on macOS the install name is
@@ -17,7 +17,8 @@ SRC="$SCRIPT_DIR/fixture.c"
 link() { # output, compiler and its options
   out="$1"
   shift
-  work="$(mktemp -d "$SCRIPT_DIR/.link.XXXXXX")"
+  mkdir -p "$SCRIPT_DIR/.link"
+  work="$(mktemp -d "$SCRIPT_DIR/.link/XXXXXX")"
   trap 'rm -rf "$work"' EXIT
   trap 'exit 1' HUP INT TERM
   "$@" -o "$work/${out##*/}" "$SRC"

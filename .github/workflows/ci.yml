@@ -327,6 +327,7 @@ jobs:
             JOBS="$(nproc)"
           fi
           if [ "$JOBS" -gt 4 ]; then JOBS=4; fi
+          # shellcheck disable=SC2086 # EXTRA_FLAGS holds several options
           python3 .github/scripts/compile-programs.py --jobs "$JOBS" "$CPU" "$OS" -- $EXTRA_FLAGS
 
       - name: Fetch ICU for Windows
