@@ -1940,6 +1940,12 @@ DeclMask := ClassMaskOf(DeclMaskCache, DeclMaskClasses, Node);
       else if Node is TGocciaExportClassDeclaration then
         MergeableNames.Add(
           TGocciaExportClassDeclaration(Node).Declaration.ClassDefinition.Name)
+      else if (Node is TGocciaExportDefaultDeclaration) and
+              TGocciaExportDefaultDeclaration(Node).IsDirectDeclaration and
+              (TGocciaExportDefaultDeclaration(Node).LocalName <>
+               GOCCIA_DEFAULT_EXPORT_BINDING) then
+        // export default function f() {} and export default class C {}
+        MergeableNames.Add(TGocciaExportDefaultDeclaration(Node).LocalName)
       else if Node is TGocciaEnumDeclaration then
       begin
         MergeableNames.Add(TGocciaEnumDeclaration(Node).Name);
@@ -8346,7 +8352,10 @@ var
       (AStatement is TGocciaExportFunctionDeclaration) or
       (AStatement is TGocciaExportEnumDeclaration) or
       (AStatement is TGocciaReExportDeclaration) or
-      (AStatement is TGocciaUsingDeclaration);
+      (AStatement is TGocciaUsingDeclaration) or
+      // a namespace that runs binds its name as let does
+      ((AStatement is TGocciaNamespaceDeclaration) and
+       TGocciaNamespaceDeclaration(AStatement).IsInstantiated);
   end;
 begin
   LabelToken := Advance;
@@ -20989,6 +20998,10 @@ var
   Nested: TGocciaNamespaceDeclaration;
   Span: TGocciaSourceSpan;
   HasDecorators: Boolean;
+  AmbientStart, I, Depth: Integer;
+  AmbientConst, AtName: Boolean;
+  Token: TGocciaToken;
+  Binding: TGocciaNamespaceExportBinding;
 begin
   HasDecorators := False;
   Decorators := nil;
@@ -21031,8 +21044,55 @@ begin
     ABody.Add(Nested);
     Exit;
   end;
+  // `export declare let x: T, y: U;`: the names, read back from the tokens
+  // the erased declaration covered
+  AmbientStart := -1;
+  AmbientConst := False;
+  if not HasDecorators and CheckUnescapedIdentifierKeyword(KEYWORD_DECLARE) and
+     (CheckNext(gttLet) or CheckNext(gttConst) or CheckNext(gttVar)) then
+  begin
+    AmbientStart := FCurrent + 2;
+    AmbientConst := CheckNext(gttConst);
+  end;
   S := ExportDeclaration(Decorators, DecoratorStart);
   AWritten.Add(S);
+  if (AmbientStart >= 0) and (S is TGocciaEmptyStatement) then
+  begin
+    ABody.Add(S);
+    // A name is the first word at bracket depth 0 and each word after a ','
+    // there; a type's brackets, generic arguments included, nest.
+    Depth := 0;
+    AtName := True;
+    for I := AmbientStart to FCurrent - 1 do
+    begin
+      Token := FTokens.At(I);
+      case Token.TokenType of
+        gttLeftParen, gttLeftBracket, gttLeftBrace, gttLess:
+          Inc(Depth);
+        gttRightParen, gttRightBracket, gttRightBrace, gttGreater:
+          Dec(Depth);
+        gttRightShift:
+          Dec(Depth, 2);
+        gttUnsignedRightShift:
+          Dec(Depth, 3);
+        gttComma:
+          if Depth = 0 then
+          begin
+            AtName := True;
+            Continue;
+          end;
+      end;
+      if AtName and (Depth = 0) and (Token.TokenType <> gttComma) then
+      begin
+        Binding := TGocciaNamespaceExportBinding.Create(Token.Lexeme, S.Span);
+        Binding.Ambient := True;
+        Binding.IsConst := AmbientConst;
+        ABody.Add(Binding);
+      end;
+      AtName := False;
+    end;
+    Exit;
+  end;
   if S is TGocciaExportVariableDeclaration then
     ABody.Add(TGocciaNamespaceExportVariables.Create(
       TGocciaExportVariableDeclaration(S).Declaration, S.Span))

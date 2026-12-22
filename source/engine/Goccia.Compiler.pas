@@ -5191,7 +5191,10 @@ begin
         Names.AddStrings(Found);
       end
       else if N is TGocciaNamespaceExportBinding then
-        Names.Add(TGocciaNamespaceExportBinding(N).Name)
+      begin
+        Names.Add(TGocciaNamespaceExportBinding(N).Name);
+        if TGocciaNamespaceExportBinding(N).IsConst then Consts.Add(TGocciaNamespaceExportBinding(N).Name);
+      end
       else if (N is TGocciaNamespaceDeclaration) and TGocciaNamespaceDeclaration(N).IsExported and
               TGocciaNamespaceDeclaration(N).IsInstantiated then
         Names.Add(TGocciaNamespaceDeclaration(N).Name);
@@ -5239,14 +5242,40 @@ end;
   an earlier, wider merge gave it, and their exported namespaces of one name are merged the same way, whichever of
   the group's bodies declares them, as TypeScript merges their symbols: two namespace A.B blocks are one A.B. }
 procedure MergeNamespaceGroup(Group: TList<TGocciaNamespaceDeclaration>);
-var I, J, K: Integer; Names, Consts, Done: TStringList; L: TObjectList<TGocciaASTNode>;
-  Nested: TList<TGocciaNamespaceDeclaration>; D: TGocciaNamespaceDeclaration;
+var I, J, K: Integer; Names, Consts, Done, Enums, Bound: TStringList; L: TObjectList<TGocciaASTNode>;
+  Nested: TList<TGocciaNamespaceDeclaration>; D: TGocciaNamespaceDeclaration; Nm: string;
 begin
   Names := NewNameSet;
   Consts := NewNameSet;
   Done := NewNameSet;
+  Enums := NewNameSet;
+  Bound := NewNameSet;
   Nested := TList<TGocciaNamespaceDeclaration>.Create;
   try
+    { tsc merges an exported enum, or an exported namespace after it, across the blocks of one namespace; an enum is
+      frozen when its declaration ends (ADR 0305), so a later block that would add to one is refused before any code
+      runs, as a namespace after an enum of its name is }
+    for I := 0 to Group.Count - 1 do
+    begin
+      L := TGocciaBlockStatement(Group[I].Body.Body).Nodes;
+      Bound.Clear;
+      for J := 0 to L.Count - 1 do
+        if (L[J] is TGocciaNamespaceExportBinding) and not TGocciaNamespaceExportBinding(L[J]).Ambient then
+          Bound.Add(TGocciaNamespaceExportBinding(L[J]).Name);
+      for J := 0 to L.Count - 1 do
+        if (L[J] is TGocciaEnumDeclaration) and (Bound.IndexOf(TGocciaEnumDeclaration(L[J]).Name) >= 0) then
+        begin
+          Nm := TGocciaEnumDeclaration(L[J]).Name;
+          if Enums.IndexOf(Nm) >= 0 then RaiseEarlyError(Format(SErrorNamespaceEnumTwice, [Nm]), L[J]);
+        end
+        else if (L[J] is TGocciaNamespaceDeclaration) and TGocciaNamespaceDeclaration(L[J]).IsExported and
+                TGocciaNamespaceDeclaration(L[J]).IsInstantiated and
+                (Enums.IndexOf(TGocciaNamespaceDeclaration(L[J]).Name) >= 0) then
+          RaiseEarlyError(Format(SErrorNamespaceMergesEnum, [TGocciaNamespaceDeclaration(L[J]).Name]), L[J]);
+      for J := 0 to L.Count - 1 do
+        if (L[J] is TGocciaEnumDeclaration) and (Bound.IndexOf(TGocciaEnumDeclaration(L[J]).Name) >= 0) then
+          Enums.Add(TGocciaEnumDeclaration(L[J]).Name);
+    end;
     for I := 0 to Group.Count - 1 do
     begin
       NamespaceExportsOf(Group[I], Names, Consts);
@@ -5275,6 +5304,8 @@ begin
     end;
   finally
     Nested.Free;
+    Bound.Free;
+    Enums.Free;
     Done.Free;
     Consts.Free;
     Names.Free;
@@ -5317,6 +5348,9 @@ begin
       else if N is TGocciaClassDeclaration then Mergeable.Add(TGocciaClassDeclaration(N).ClassDefinition.Name)
       else if N is TGocciaExportClassDeclaration then
         Mergeable.Add(TGocciaExportClassDeclaration(N).Declaration.ClassDefinition.Name)
+      else if (N is TGocciaExportDefaultDeclaration) and TGocciaExportDefaultDeclaration(N).IsDirectDeclaration and
+              (TGocciaExportDefaultDeclaration(N).LocalName <> GOCCIA_DEFAULT_EXPORT_BINDING) then
+        Mergeable.Add(TGocciaExportDefaultDeclaration(N).LocalName)
       else if N is TGocciaEnumDeclaration then Mergeable.Add(TGocciaEnumDeclaration(N).Name)
       else if N is TGocciaExportEnumDeclaration then Mergeable.Add(TGocciaExportEnumDeclaration(N).Declaration.Name);
     end;
@@ -6440,6 +6474,8 @@ begin
       CompileNamespace(TGocciaExportNamespaceDeclaration(S).Declaration)
     else if S is TGocciaNamespaceExportVariables then
       CompileNamespaceExportVariables(TGocciaNamespaceExportVariables(S))
+    else if (S is TGocciaNamespaceExportBinding) and TGocciaNamespaceExportBinding(S).Ambient then
+      { an exported declare variable: a name and no value }
     else if S is TGocciaNamespaceExportBinding then
     begin
       { an exported function, class or enum: the namespace's object gets its value where it is declared }
@@ -8955,6 +8991,15 @@ begin
     begin
       T := AllocRegs(2);
       LoadIdentInternal(WithNames[WithIdxScratch[I]], T);
+      if WithKinds[WithIdxScratch[I]] = 5 then
+      begin
+        { a namespace's export: tsc's delete N.x, whether or not the property is there }
+        Emit(Ins(opDelProp, Dest, T, AtomConst(N)));
+        SetLength(Ends, Length(Ends) + 1);
+        Ends[High(Ends)] := EmitJ(opJmp, 0, 0);
+        FreeTo(T);
+        Break;
+      end;
       Emit(Ins(opWithHas, T + 1, T, AtomConst(N)));
       J := EmitJ(opJF, T + 1, 0);
       Emit(Ins(opDelProp, Dest, T, AtomConst(N)));
@@ -9483,6 +9528,8 @@ begin
     end
     else if WithsFor(A.Name, WithIdxScratch) > 0 then
     begin
+      { a namespace's export is tsc's N.x = ..., a property assignment that names no function }
+      if WithKinds[WithIdxScratch[0]] = 5 then AName := '';
       { 13.15.2 step 1.a: the reference is resolved before the value is evaluated }
       K := AllocReg;
       ResolveWithEnv(A.Name, K, AssignTargetNode(A));
@@ -10206,7 +10253,10 @@ var Save, V, It, I, J, K, Tmp, Exc, H, RS: Integer; OP: TGocciaObjectDestructuri
     true (a parenthesized target is not an IdentifierRef) }
   procedure CompilePatternDefault(AD: TGocciaAssignmentDestructuringPattern; ValReg: Integer);
   begin
-    if (AD.Left is TGocciaIdentifierDestructuringPattern) and not AD.Left.Parenthesized then
+    if (AD.Left is TGocciaIdentifierDestructuringPattern) and not AD.Left.Parenthesized and
+       { a namespace's export is a property target in tsc's emit, which names no function }
+       not ((WithCount > 0) and (WithsFor(TGocciaIdentifierDestructuringPattern(AD.Left).Name, WithIdxScratch) > 0) and
+            (WithKinds[WithIdxScratch[0]] = 5)) then
       ExprToNamed(AD.Right, ValReg, TGocciaIdentifierDestructuringPattern(AD.Left).Name)
     else
       ExprTo(AD.Right, ValReg);
@@ -10928,10 +10978,13 @@ var I, J, K, DeclLine, DeclColumn: Integer;
     ExpNames.Add(Exp);
     ExpLocals.Add(Local);
   end;
+  { Exp is exported already as the declaration of its own name a namespace merges with (an exported namespace,
+    function, class or enum); an export list's or a default's export of it is a duplicate AddExport reports }
   function ExportedAlready(const Exp: UnicodeString): Boolean;
-  var P: Integer;
+  var P, Probes: Integer;
   begin
-    Result := ExpIndex.IndexOf(AnsiString(Exp), P) >= 0;
+    P := ExpIndex.IndexOf(AnsiString(Exp), Probes);
+    Result := (P >= 0) and (ExpLocals[P] = Exp);
   end;
   procedure AddIndirect(const Exp, Req, Imported: UnicodeString; Decl: TGocciaReExportDeclaration);
   var P: Integer; Found: Boolean;

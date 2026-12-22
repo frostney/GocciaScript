@@ -575,6 +575,7 @@ const
   SErrorBytecodeSubstitutionLimit = 'Too many substitutions in one tagged template: more than %d';
   SErrorBytecodeDirectEvalLimit = 'Too many direct eval calls in one function: more than %d';
   SErrorBytecodeWithLimit = 'Too many with statements around one name: more than %d';
+  SErrorNamespaceEnumTwice = 'Enum ''%s'' is already exported by another block of this namespace, and an enum is frozen when its declaration ends';
   SErrorBytecodePreambleLimit = 'Parameter initialization of one function is longer than %d instructions';
   SErrorBytecodeJumpLimit = 'A branch jumps over more than %d instructions';
 

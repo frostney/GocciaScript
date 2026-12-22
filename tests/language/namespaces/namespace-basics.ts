@@ -51,6 +51,7 @@ namespace Counter {
   export const typeOfCount = () => typeof count;
   export const shadowed = (count: number) => count * 2;
   export const readLater = () => later;
+  export const readBeforeSet = later;
   export let later = "set";
   export let unset: number;
 }
@@ -66,7 +67,11 @@ test("a parameter or local of the export's name shadows it", () => {
   expect(Counter.shadowed(4)).toBe(8);
 });
 
-test("a read before the declaration ran sees the property, which then holds its value", () => {
+test("a read before the declaration ran sees the missing property, as tsc's N.later does", () => {
+  expect(Counter.readBeforeSet).toBe(undefined);
+});
+
+test("a function declared before the export reads the property once the declaration set it", () => {
   expect(Counter.readLater()).toBe("set");
 });
 
@@ -171,4 +176,40 @@ test("an exported variable's function is not named by the export, as tsc's prope
   expect(Named.arrow.name).toBe("");
   expect(Named.declared.name).toBe("declared");
   expect(Named.Declared.name).toBe("Declared");
+});
+
+namespace Ambient {
+  export declare let host: number;
+  export declare const fixedHost: string, pairs: Map<string, number>;
+  export const readHost = () => host;
+  export const writeHost = () => {
+    host = 3;
+  };
+  export const writeFixedHost = () => {
+    fixedHost = "changed";
+  };
+}
+
+test("an exported declare variable is a name the body reads and writes through the namespace, with no value", () => {
+  expect("host" in Ambient).toBe(false);
+  (Ambient as any).host = 5;
+  expect(Ambient.readHost()).toBe(5);
+  Ambient.writeHost();
+  expect(Ambient.host).toBe(3);
+  expect("pairs" in Ambient).toBe(false);
+  expect(() => Ambient.writeFixedHost()).toThrow(TypeError);
+});
+
+namespace Naming {
+  export let assigned: () => number;
+  export const assign = () => {
+    assigned = () => 1;
+  };
+  export const { defaulted = () => 2 } = {} as { defaulted?: () => number };
+}
+
+test("a function assigned to an export is not named by it, as tsc's property assignment leaves it", () => {
+  Naming.assign();
+  expect(Naming.assigned.name).toBe("");
+  expect(Naming.defaulted.name).toBe("");
 });

@@ -13570,6 +13570,17 @@ console.log("Namespaces...");
     ["a var before a namespace of its name", "var N = 1;\nnamespace N { export const x = 1; }\n", declared, 3, 1,
       ["--compat-var"]],
     ["an enum after a namespace of its name", "namespace N { export const x = 1; }\nenum N { A }\n", declared, 3, 1, []],
+    ["an exported enum in a second block of a namespace",
+      "namespace N { export enum E { A } }\nnamespace N { export enum E { B = 1 } }\n",
+      "Enum 'E' is already exported by another block of this namespace, and an enum is frozen when its declaration ends",
+      3, 22, []],
+    ["an exported namespace after another block's exported enum",
+      "namespace N { export enum E { A } }\nnamespace N { export namespace E { export const x = 1; } }\n",
+      "Namespace 'E' cannot add to the enum of its name: an enum is frozen when its declaration ends", 3, 22, []],
+    ["a labelled namespace", "foo: namespace N { export const x = 1; }\n", "Invalid labeled declaration", 2, 1,
+      ["--compat-label"]],
+    ["an export list's name before an exported namespace", "const foo = 1;\nexport { foo as N };\nexport namespace N { export const x = 1; }\n",
+      "Duplicate export of 'N'", 4, 8, ["--source-type=module"]],
   ];
   for (const [desc, source, message, line, column, args] of cases) {
     assertSyntaxError(start + source, desc, args, { messageIncludes: message, line, column });
@@ -13597,6 +13608,29 @@ console.log("Namespaces...");
     const res = runLoaderJson(source, []);
     if (res.exitCode !== 0 || normalizeLineEndings(res.json.output) !== "0\n")
       throw new Error(`${desc} should run, got exit ${res.exitCode}: ${JSON.stringify(res.json)}`);
+  }
+  // What runs: a namespace after a default-exported class merges with it; delete of an exported name deletes the
+  // namespace's property and never a global; a top-level read before the declaration is a ReferenceError; and
+  // `namespace` stays a name where no declaration follows it on its line.
+  for (const [desc, source, args, expected] of [
+    ["a namespace after a default-exported class of its name",
+      "export default class C {}\nnamespace C { export const x = 1; }\nconsole.log(C.x);\n", ["--source-type=module"], "1\n"],
+    ["delete of an exported name",
+      "globalThis.x = 1;\nnamespace N { export let x = 2; export const drop = () => delete x; }\n" +
+        "console.log(N.drop(), \"x\" in N, globalThis.x, N.drop());\n",
+      ["--compat-non-strict-mode"], "true false 1 true\n"],
+    ["namespace as a name on a line of its own", "const namespace = 5;\nnamespace\nconsole.log(namespace + 1);\n",
+      ["--compat-asi"], "6\n"],
+    ["namespace as a name in an expression", "const namespace = { N: 1 };\nconsole.log(namespace.N);\n", [], "1\n"],
+  ] as [string, string, string[], string][]) {
+    const res = runLoaderJson(source, args);
+    if (res.exitCode !== 0 || normalizeLineEndings(res.json.output) !== expected)
+      throw new Error(`${desc} should print ${JSON.stringify(expected)}, got exit ${res.exitCode}: ${JSON.stringify(res.json)}`);
+  }
+  {
+    const res = runLoaderJson("console.log(typeof N);\nnamespace N { export const x = 1; }\n", []);
+    if (res.exitCode === 0 || res.json.error?.type !== "ReferenceError" || normalizeLineEndings(res.json.output) !== "")
+      throw new Error(`a top-level read before a namespace should be a ReferenceError, got: ${JSON.stringify(res.json)}`);
   }
   // Seventy nested namespaces that each export x: each body reads its own namespace's property.
   {

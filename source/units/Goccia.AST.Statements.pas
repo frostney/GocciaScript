@@ -613,13 +613,20 @@ type
 
   { After an exported function, class or enum in a namespace body: sets the
     namespace object's property of its name to the local binding. The parser
-    makes it; it has no source text of its own. }
+    makes it; it has no source text of its own. Ambient: a name an exported
+    `declare let`, `declare const` or `declare var` gives, which the namespace
+    exports with no value of its own (IsConst for `declare const`), so the
+    body reads and writes the property and nothing runs. }
   TGocciaNamespaceExportBinding = class(TGocciaStatement)
   private
     FName: string;
+    FAmbient: Boolean;
+    FIsConst: Boolean;
   public
     constructor Create(const AName: string; const ASpan: TGocciaSourceSpan);
     property Name: string read FName;
+    property Ambient: Boolean read FAmbient write FAmbient;
+    property IsConst: Boolean read FIsConst write FIsConst;
   end;
 
   // Modules
