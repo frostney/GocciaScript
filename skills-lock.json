@@ -71,7 +71,7 @@
       "source": "frostney/known-good-route",
       "sourceType": "github",
       "skillPath": "git-workflow/SKILL.md",
-      "computedHash": "f2926116364b5c9e3c844e0c7bdb697aaf8c2aa09ce86d827356b3a0ca9c4f45"
+      "computedHash": "b54a8e0b12a7c1e913473bef3782578d7a811385f6798a338f99e84bf82bb3d1"
     },
     "grill-with-docs": {
       "source": "mattpocock/skills",
