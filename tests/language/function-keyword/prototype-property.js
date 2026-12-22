@@ -1017,3 +1017,31 @@ test("strict global assignment resolves prototype when globalThis inherits from 
     Object.setPrototypeOf(globalThis, originalProto);
   }
 });
+
+test("an unread function's prototype decides an inheriting object's assignment before a class farther up", () => {
+  // ES2026 §10.1.9.2 OrdinarySetWithOwnDescriptor step 2: the first owner on the prototype chain decides.
+  // A function owns a writable prototype before it is read; a class's prototype is read-only.
+  class Base {}
+  const owners = [Object.setPrototypeOf(function () {}, Base), Object.setPrototypeOf(function* () {}, Base)];
+  for (const owner of owners) {
+    const child = Object.create(owner);
+    const replacement = {};
+    child.prototype = replacement;
+    expect(Object.hasOwn(child, "prototype")).toBe(true);
+    expect(child.prototype).toBe(replacement);
+    expect(Reflect.set(Object.create(owner), "prototype", replacement)).toBe(true);
+  }
+  const nonOwners = [
+    Object.setPrototypeOf(() => {}, Base),
+    Object.setPrototypeOf(async function () {}, Base),
+    Object.setPrototypeOf([], Base),
+  ];
+  for (const nonOwner of nonOwners) {
+    const child = Object.create(nonOwner);
+    expect(() => {
+      child.prototype = {};
+    }).toThrow(TypeError);
+    expect(Object.hasOwn(child, "prototype")).toBe(false);
+    expect(Reflect.set(child, "prototype", {})).toBe(false);
+  }
+});

@@ -5272,14 +5272,16 @@ begin
       if W^.OKind = okProxy then Exit(ProxySetHook(P, Key, V, Obj, Ok));
       { 10.4.6.9 a module namespace on the chain: its [[Set]] returns false for every key }
       if W^.OKind = okModuleNS then begin SetFailReason := sfReadOnly; Ok := False; Exit(True); end;
-      { 10.4.3 a String object on the chain: its length and characters are non-writable data properties (10.1.9.2
-        step 2.a) }
-      if (W^.OKind = okStringObj) and
-         ((Key = AtomLength) or (IndexFromString(Key, Idx) and (Idx < StrOf(W^.Aux1)^.Len))) then
-      begin SetFailReason := sfReadOnly; Ok := False; Exit(True); end;
-      { 10.4.2 an array on the chain whose length is read-only: a non-writable data property too }
-      if (W^.OKind = okArray) and (Key = AtomLength) and ((W^.OFlags and 128) <> 0) then
-      begin SetFailReason := sfReadOnly; Ok := False; Exit(True); end;
+      { an own property the object model computes instead of storing (HasVirtualProp) decides like any data property
+        (10.1.9.2 step 2): a String object's length and characters (10.4.3) and a read-only array length (10.4.2) are
+        non-writable and refuse; an array's or arguments object's writable length and a function's 'prototype' not
+        created yet end the walk, whatever lies farther up }
+      if HasVirtualProp(W, Key) then
+      begin
+        if (W^.OKind = okStringObj) or ((W^.OKind = okArray) and ((W^.OFlags and 128) <> 0)) then
+        begin SetFailReason := sfReadOnly; Ok := False; Exit(True); end;
+        Break;
+      end;
       { 10.4.5.5 a typed array on the chain answers a canonical numeric key: an invalid index sets nothing (true), a
         valid one is a writable data property, so the receiver gets its own }
       if W^.OKind = okTypedArray then
@@ -5295,6 +5297,9 @@ begin
           if TAOutOfBounds(W) or (Idx >= TALength(W)) then Exit(True);
           Break;
         end;
+      { an own element on the chain is a default data property: writable, so the walk ends here too }
+      if (W^.Elements <> nil) and IndexFromString(Key, Idx) and (Idx < W^.Elements^.Len) and
+         (W^.Elements^.Data[Idx] <> VHole) then Break;
       S := ShapeLookup(W^.Shape, Key);
       if S >= 0 then
       begin
