@@ -94,6 +94,7 @@ type
     FSuites: TObjectList<TTestSuite>;
     FResults: TList<TTestResult>;
     FStartTime: TDateTime;
+    FSilent: Boolean;
 
     procedure RunTest(const ASuite: TTestSuite; const ATest: TTestRegistration);
     procedure PrintResults;
@@ -107,6 +108,7 @@ type
     procedure Run;
 
     property Results: TList<TTestResult> read FResults;
+    property Silent: Boolean read FSilent write FSilent;
   end;
 
 // Standalone generic function for fluent assertions: Expect<string>('hello').ToBe('hello')
@@ -684,11 +686,25 @@ end;
 
 { TTestRunner }
 
+procedure RecordTestFailure(var AResult: TTestResult; const AError: TObject);
+begin
+  AResult.Status := tsFail;
+  if AError is Exception then
+    AResult.ErrorMessage := Exception(AError).Message
+  else
+    AResult.ErrorMessage := AError.ClassName;
+  if AError is EDetailedError then
+    AResult.ErrorDetail := EDetailedError(AError).Detail
+  else
+    AResult.ErrorDetail := '';
+end;
+
 constructor TTestRunner.Create;
 begin
   inherited Create;
   FSuites := TObjectList<TTestSuite>.Create;
   FResults := TList<TTestResult>.Create;
+  FSilent := False;
 end;
 
 destructor TTestRunner.Destroy;
@@ -719,7 +735,11 @@ procedure TTestRunner.RunTest(const ASuite: TTestSuite; const ATest: TTestRegist
 var
   StartTime: TDateTime;
   Result: TTestResult;
+  PreviousSuite: TTestSuite;
+  BeforeEachSucceeded: Boolean;
+  TestFailed: Boolean;
 begin
+  Result := Default(TTestResult);
   if ATest.Skip then
   begin
     Result.Name := ATest.Name;
@@ -733,35 +753,53 @@ begin
 
   ASuite.FCurrentTestName := ATest.Name;
   ASuite.FHasAssertions := False;
+  PreviousSuite := _ActiveTestSuite;
   _ActiveTestSuite := ASuite;
+  BeforeEachSucceeded := False;
+  TestFailed := False;
 
   StartTime := Now;
   try
-    ASuite.BeforeEach;
-    ATest.Method;
-    ASuite.AfterEach;
+    try
+      try
+        ASuite.BeforeEach;
+        BeforeEachSucceeded := True;
+        ATest.Method;
+      except
+        on E: Exception do
+        begin
+          TestFailed := True;
+          RecordTestFailure(Result, E);
+        end;
+      end;
+    finally
+      if BeforeEachSucceeded then
+      begin
+        try
+          ASuite.AfterEach;
+        except
+          on E: TObject do
+            if not TestFailed then
+            begin
+              TestFailed := True;
+              RecordTestFailure(Result, E);
+            end;
+        end;
+      end;
+    end;
 
-    if not ASuite.FHasAssertions then
-      raise ETestAssertionError.Create('Test has no assertions');
-
-    Result.Status := tsPass;
-  except
-    on E: ETestAssertionError do
+    if BeforeEachSucceeded and not TestFailed then
     begin
-      Result.Status := tsFail;
-      Result.ErrorMessage := E.Message;
+      if ASuite.FHasAssertions then
+        Result.Status := tsPass
+      else
+      begin
+        Result.Status := tsFail;
+        Result.ErrorMessage := 'Test has no assertions';
+      end;
     end;
-    on E: EDetailedError do
-    begin
-      Result.Status := tsFail;
-      Result.ErrorMessage := E.Message;
-      Result.ErrorDetail := E.Detail;
-    end;
-    on E: Exception do
-    begin
-      Result.Status := tsFail;
-      Result.ErrorMessage := E.Message;
-    end;
+  finally
+    _ActiveTestSuite := PreviousSuite;
   end;
 
   Result.Name := ATest.Name;
@@ -775,15 +813,19 @@ var
   Suite: TTestSuite;
   Test: TTestRegistration;
 begin
-  WriteLn;
-  WriteLn('Running tests...');
-  WriteLn;
+  if not FSilent then
+  begin
+    WriteLn;
+    WriteLn('Running tests...');
+    WriteLn;
+  end;
 
   FStartTime := Now;
 
   for Suite in FSuites do
   begin
-    WriteLn('  ', Suite.Name);
+    if not FSilent then
+      WriteLn('  ', Suite.Name);
 
     Suite.BeforeAll;
     try
@@ -800,8 +842,11 @@ begin
     end;
   end;
 
-  PrintResults;
-  PrintSummary;
+  if not FSilent then
+  begin
+    PrintResults;
+    PrintSummary;
+  end;
 end;
 
 procedure TTestRunner.PrintResults;
