@@ -275,6 +275,12 @@ describe("toStrictEqual with Dates, RegExps, boxed values, Temporal, URL and buf
     expect(new String("")).not.toStrictEqual({});
     expect(new SubString("a")).not.toStrictEqual(new String("a"));
     expect(Object.assign(new String("a"), { extra: 1 })).not.toStrictEqual(new String("a"));
+    // their valueOf is never called
+    const thrower = () => { throw new Error("called"); };
+    const guarded = () =>
+      Object.assign(Object.defineProperty(new String("a"), "valueOf", { value: thrower }), { x: 1 });
+    expect(guarded()).toStrictEqual(guarded());
+    expect(guarded()).not.toStrictEqual(new String("a"));
   });
 
   test("compares URLs strictly by href and constructor", () => {
@@ -290,6 +296,10 @@ describe("toStrictEqual with Dates, RegExps, boxed values, Temporal, URL and buf
     expect(Temporal.PlainDate.from("2025-01-01")).not.toStrictEqual(
       Temporal.PlainDate.from("2025-01-02"),
     );
+    const answering = (answer) =>
+      Object.defineProperty(Temporal.PlainDate.from("2025-01-01"), "equals", { value: () => answer });
+    expect(answering("")).not.toStrictEqual(Temporal.PlainDate.from("2025-01-01"));
+    expect(answering("yes")).toStrictEqual(Temporal.PlainDate.from("2025-01-02"));
   });
 
   test("compares ArrayBuffer and DataView bytes strictly", () => {

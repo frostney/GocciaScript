@@ -708,6 +708,83 @@ describe("values compared by what they hold", () => {
     expect(new String("ab")).toMatchObject(Object.setPrototypeOf(new String("a"), null));
   });
 
+  // Vitest compares two objects that both have an iterator through its iterableEquality, before any valueOf
+  test("String objects compare as iterables: no valueOf call, and a subclass never equals a String", () => {
+    const hide = (o, k, value) => Object.defineProperty(o, k, { value, configurable: true, writable: true });
+    const thrower = () => { throw new Error("called"); };
+    class SubString extends String {}
+    expect(hide(new String("a"), "valueOf", thrower)).toEqual(new String("a"));
+    expect(new String("a")).toEqual(hide(new String("a"), "valueOf", thrower));
+    expect(hide(new String("a"), "valueOf", thrower)).toStrictEqual(new String("a"));
+    expect(hide(new String("a"), "valueOf", thrower)).toMatchObject(new String("a"));
+    expect(hide(new String("a"), "valueOf", thrower)).not.toEqual(new String("b"));
+    expect(hide(new String("a"), "valueOf", () => "b")).toEqual(new String("a"));
+    expect(hide(new String("a"), "valueOf", () => "b")).toMatchObject(new String("a"));
+    expect(new SubString("a")).not.toEqual(new String("a"));
+    expect(new String("a")).not.toEqual(new SubString("a"));
+    expect([new SubString("a")]).not.toEqual([new String("a")]);
+    expect(new SubString("a")).toEqual(new SubString("a"));
+    expect(new SubString("a")).not.toMatchObject(new String("a"));
+    expect(new String("a")).not.toMatchObject(new SubString("a"));
+    expect({ s: new SubString("a") }).not.toMatchObject({ s: new String("a") });
+    expect(new SubString("a")).toMatchObject(new SubString("a"));
+  });
+
+  test("a String object with an iterator, toString, Symbol.toPrimitive or size of its own is read live", () => {
+    const hide = (o, k, value) => Object.defineProperty(o, k, { value, configurable: true, writable: true });
+    const thrower = () => { throw new Error("called"); };
+    const gen = (...values) => ({ *g() { yield* values; } }).g;
+    expect(hide(new String("a"), "toString", () => "b")).not.toEqual(new String("a"));
+    expect(hide(new String("a"), Symbol.toPrimitive, () => "b")).not.toEqual(new String("a"));
+    expect(() => expect(hide(new String("a"), "toString", thrower)).toEqual(new String("a")))
+      .toThrow("called");
+    expect(hide(new String("ab"), Symbol.iterator, gen("a", "b"))).toEqual(new String("ab"));
+    expect(hide(new String("ab"), Symbol.iterator, gen("a", "c"))).not.toEqual(new String("ab"));
+    expect(hide(new String("ab"), Symbol.iterator, gen("a"))).not.toEqual(new String("ab"));
+    expect(hide(new String("ab"), Symbol.iterator, gen("a", "b", "c"))).not.toEqual(new String("ab"));
+    expect(hide(new String("a"), "size", 1)).not.toEqual(new String("a"));
+    expect(hide(new String("a"), "size", 1)).toEqual(hide(new String("a"), "size", 1));
+    expect(hide(new String("a"), "toString", () => "b")).not.toMatchObject(new String("a"));
+    expect(hide(new String("ab"), Symbol.iterator, gen("a", "c"))).not.toMatchObject(new String("ab"));
+    expect(hide(new String("a"), "size", 1)).not.toMatchObject(new String("a"));
+    let made = 0;
+    class Counted extends String {
+      #n = made++;
+      toString() { return `v${this.#n}`; }
+    }
+    expect(new Counted("a")).not.toEqual(new Counted("a"));
+
+    // a comparison that stops early closes the iterator it was reading
+    let closed = 0;
+    const endless = () => ({ next: () => ({ done: false, value: "z" }), return() { closed++; return {}; } });
+    expect(hide(new String("ab"), Symbol.iterator, endless)).not.toEqual(new String("ab"));
+    expect(closed).toBe(1);
+
+    // a String object that yields itself is a cycle
+    const selfish = () => { const s = new String("a"); return hide(s, Symbol.iterator, ({ *g() { yield s; } }).g); };
+    expect(selfish()).toEqual(selfish());
+  });
+
+  test("a String-tagged object compares by valueOf alone without an iterator, by what it yields with one", () => {
+    const hide = (o, k, value) => Object.defineProperty(o, k, { value, configurable: true, writable: true });
+    const thrower = () => { throw new Error("called"); };
+    const gen = (...values) => ({ *g() { yield* values; } }).g;
+    const tagged = (text, extra) => ({ [Symbol.toStringTag]: "String", valueOf: () => text, ...extra });
+    expect(new String("a")).toEqual(tagged("a"));
+    expect(tagged("a", { x: 1 })).toEqual(tagged("a", { y: 2 }));
+    expect(tagged("a")).not.toEqual(tagged("b"));
+    expect(tagged("a")).not.toMatchObject(new String("a"));
+    expect(hide(new String("a"), Symbol.iterator, undefined)).toEqual(new String("a"));
+    expect(hide(new String("a"), Symbol.iterator, undefined)).not.toEqual(new String("b"));
+    expect(hide(new String("a"), Symbol.iterator, undefined)).toMatchObject(new String("a"));
+    const one = gen(1);
+    const iterable = (iterator) => ({ [Symbol.toStringTag]: "String", [Symbol.iterator]: iterator, valueOf: thrower });
+    expect(iterable(one)).toEqual(iterable(one));
+    expect(iterable(gen(1))).not.toEqual(iterable(gen(2)));
+    const taggedArray = () => hide(["a"], Symbol.toStringTag, "String");
+    expect(taggedArray()).not.toEqual(taggedArray());
+  });
+
   test("boxed Symbol and BigInt objects follow Vitest class-only equality", () => {
     const sym = Symbol("a");
     expect(Object(sym)).not.toEqual(sym);
@@ -763,6 +840,17 @@ describe("values compared by what they hold", () => {
     expect(duration("PT1H", 1)).toEqual(duration("PT1H", 2));
     expect(duration("PT1H", 1)).not.toEqual(duration("PT60M", 1));
     expect(new Set([duration("PT1H", 1)])).not.toEqual(new Set([duration("PT2H", 1)]));
+  });
+
+  test("a Temporal-tagged equals() decides by whether its answer is truthy, under not as well", () => {
+    const tagged = (answer) => ({ [Symbol.toStringTag]: "Temporal.PlainDate", equals: () => answer });
+    expect(tagged(1)).toEqual(tagged(1));
+    expect(tagged("yes")).toStrictEqual(tagged("yes"));
+    expect(tagged(0)).not.toEqual(tagged(0));
+    expect(tagged("")).not.toStrictEqual(tagged(""));
+    expect({ d: tagged(0) }).not.toEqual({ d: tagged(0) });
+    expect(() => expect(tagged(0)).toEqual(tagged(0))).toThrow();
+    expect(() => expect(tagged(1)).not.toEqual(tagged(1))).toThrow();
   });
 
   test("URLs compare by href", () => {

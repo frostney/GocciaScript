@@ -33,13 +33,9 @@
   const ObjectGetPrototypeOf = Object.getPrototypeOf;
   const ObjectPrototypeHasOwnProperty = uncurryThis(Object.prototype.hasOwnProperty);
   const lazy = n.lazy;
-  // a brand stamped on every URL instance so testing.js recognises a URL without forcing its deferred setup (ADR 0269)
-  class URLBase { constructor(o) { return o; } }
-  let hasURLBrand;
-  class URLBrand extends URLBase {
-    #brand;
-    static { hasURLBrand = (o) => #brand in o; }
-  }
+  // whether an object holds a URL record: set by URL's static block when the deferred set-up runs (ADR 0269). Until
+  // then no URL exists, so testing.js recognises a URL without forcing the set-up and no instance carries a brand
+  let hasURLRecord = null;
 
   // The rest builds URL and URLSearchParams on the first use of either (deferred set-up, ADR 0269): the global
   // properties are placeholders until then, and the build reads nothing a script can change, only what the lines
@@ -242,7 +238,6 @@
         } else r = n.urlParse(s);
         if (r === null || r === -1) throw new TypeError(`Invalid URL: ${s}`);
         this.#r = r;
-        new URLBrand(this);
       }
 
       static #check(o, what) {
@@ -388,6 +383,7 @@
       toJSON() { return URL.#href(URL.#check(this, 'prototype.toJSON')); }
 
       static {
+        hasURLRecord = (o) => #r in o;
         urlSetQueryFromParams = (u, s) => {
           if (s === '') { u.#r[9] = true; u.#r[8] = ''; } else { u.#r[9] = false; u.#r[8] = s; }
         };
@@ -414,7 +410,7 @@
   lazy.property(group, G, 'URL', 5);
   lazy.property(group, G, 'URLSearchParams', 5);
   shared.urlGroup = group;
-  shared.isURL = (v) => v !== null && typeof v === 'object' && hasURLBrand(v);
+  shared.isURL = (v) => hasURLRecord !== null && v !== null && typeof v === 'object' && hasURLRecord(v);
   shared.urlHref = (u) => {
     const url = lazy.force(group);
     return ObjectGetPrototypeOf(u) === url.URL.prototype && !ObjectPrototypeHasOwnProperty(u, 'href') ? url.href(u) : u.href;

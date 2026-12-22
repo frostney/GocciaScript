@@ -70,7 +70,7 @@
   const BooleanPrototype = Boolean.prototype;
   const NumberPrototype = Number.prototype;
   const StringPrototype = String.prototype;
-  const SymbolToPrimitive = Symbol.toPrimitive;
+  const SymbolToPrimitive = Symbol.toPrimitive, SymbolIterator = Symbol.iterator;
   // prototype-chain check without calling a script's Symbol.hasInstance
   const hasPrototype = (v, proto) => {
     if (!isObject(v)) return false;
@@ -672,10 +672,35 @@
         try { return patternFlags(v); } catch {}
       return v.flags;
     }
-    // two String objects' own enumerable entries, as Vitest's iterableEquality compares them after their characters:
-    // the same keys in the same order and count (one holding undefined included), each value by the matcher's compare
-    function stringEntriesEqual(a, b, pairs, compare) {
+    // an unmodified String object: String.prototype's constructor and iterator, no size, and index entries that are
+    // its characters in the order that iterator gives them, whatever a script did to String.prototype
+    const STRING_READS = [SymbolIterator, SymbolToPrimitive, 'toString', 'constructor', 'size'];
+    function isPlainString(v) {
+      if (ObjectGetPrototypeOf(v) !== StringPrototype || !isStringObj(v)) return false;
+      for (let i = 0; i < STRING_READS.length; i++) if (ObjectPrototypeHasOwnProperty(v, STRING_READS[i])) return false;
+      return true;
+    }
+    // Vitest's hasIterator, which decides whether two objects meet its iterableEquality
+    const hasIterator = (v) => isPlainString(v) || !!v[SymbolIterator];
+    // Vitest's iterableEquality for two String-tagged objects that both have an iterator: the same constructor and
+    // size, the same values from their iterators, then the same own enumerable entries (the same keys in the same
+    // order and count, one holding undefined included), each value by the matcher's compare. It asks neither for its
+    // value, so a valueOf of their own is never called. An unmodified pair is asked nothing: its entries decide. A
+    // subclass, an object with one of those members of its own, or a tagged object is read live, as Vitest reads it
+    function iterableStringsEqual(a, b, pairs, compare) {
+      const plain = isPlainString(a) && isPlainString(b);
+      if (!plain && a.constructor !== b.constructor) return false;
       if (seen(pairs, a, b)) return true;
+      if (!plain) {
+        const size = a.size;
+        if (size !== undefined && size !== b.size) return false;
+        const bIterator = b[SymbolIterator]();
+        for (const x of a) {
+          const next = bIterator.next();
+          if (next.done || !compare(x, next.value, pairs)) return false;
+        }
+        if (!bIterator.next().done) return false;
+      }
       const aKeys = keysOf(a), bKeys = keysOf(b);
       if (aKeys.length !== bKeys.length) return false;
       for (let i = 0; i < aKeys.length; i++)
@@ -765,9 +790,12 @@
             if (typeof a !== typeof b || typeof a !== 'object') return false;
             return ObjectIs(boxValue(a, className), boxValue(b, className));
           case '[object String]':
-            if (typeof a !== typeof b || typeof a !== 'object' || !ObjectIs(boxValue(a, className), boxValue(b, className)))
-              return false;
-            return stringEntriesEqual(a, b, pairs, (x, y, p) => deepEqual(x, y, strict, p));
+            if (typeof a !== typeof b || typeof a !== 'object') return false;
+            // two objects with an iterator meet Vitest's iterableEquality; a String-tagged object without one, and an
+            // array, compares by its valueOf alone
+            if (!aArray && hasIterator(a) && hasIterator(b))
+              return iterableStringsEqual(a, b, pairs, (x, y, p) => deepEqual(x, y, strict, p));
+            return ObjectIs(boxValue(a, className), boxValue(b, className));
           case '[object Date]': {
             const numA = dateNumber(a), numB = dateNumber(b);
             return numA === numB || (NumberIsNaN(numA) && NumberIsNaN(numB));
@@ -782,7 +810,7 @@
           case '[object Temporal.PlainTime]':
           case '[object Temporal.PlainYearMonth]':
           case '[object Temporal.PlainMonthDay]':
-            return a.equals(b);
+            return !!a.equals(b);
           case '[object Temporal.Duration]':
             return a.toString() === b.toString();
         }
@@ -851,11 +879,11 @@
       // arrays against typed arrays
       if (isAsym(a) || isAsym(b) || isError(b) || isSet(b) || isMap(b) || isDateProto(b) ||
           (typedKind(b) !== undefined && typedKind(a) !== undefined)) return deepEqual(a, b, false, newPairs(pairs));
-      // two String objects meet Vitest's iterableEquality, reached through String.prototype's iterator: the value, then
-      // the entries, each value as a subset (the prototype check first, so a plain object throws nothing)
-      if (isStringProto(b) && isStringObj(b) && isStringProto(a) && isStringObj(a))
-        return ObjectIs(boxValue(a, '[object String]'), boxValue(b, '[object String]')) &&
-          stringEntriesEqual(a, b, pairs, (x, y, p) => partialEqual(x, y, p, inherited));
+      // two String objects with an iterator meet Vitest's iterableEquality, which runs before its subset check: each
+      // entry's value is compared as a subset (the prototype check first, so a plain object throws nothing)
+      if (isStringProto(b) && isStringObj(b) && isStringProto(a) && isStringObj(a) &&
+          hasIterator(a) && hasIterator(b))
+        return iterableStringsEqual(a, b, pairs, (x, y, p) => partialEqual(x, y, p, inherited));
       if (isArray(a) && isArray(b)) {
         // arrays stay whole: every element is described, each one partially
         if (a.length !== b.length) return false;

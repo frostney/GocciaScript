@@ -500,6 +500,26 @@ describe("toMatchObject with Dates, String objects and tagged functions", () => 
     expect(new String("ab")).toMatchObject(Object.setPrototypeOf(new String("a"), null));
   });
 
+  test("matches two String objects as iterables: no valueOf call, the same constructor, live iteration", () => {
+    const hide = (o, k, value) => Object.defineProperty(o, k, { value, configurable: true, writable: true });
+    const thrower = () => { throw new Error("called"); };
+    const gen = (...values) => ({ *g() { yield* values; } }).g;
+    class SubString extends String {}
+    expect(hide(new String("a"), "valueOf", thrower)).toMatchObject(new String("a"));
+    expect(new String("a")).toMatchObject(hide(new String("a"), "valueOf", thrower));
+    expect(hide(new String("a"), "valueOf", () => "b")).toMatchObject(new String("a"));
+    expect(new SubString("a")).not.toMatchObject(new String("a"));
+    expect(new String("a")).not.toMatchObject(new SubString("a"));
+    expect({ s: new SubString("a") }).not.toMatchObject({ s: new String("a") });
+    expect(new SubString("a")).toMatchObject(new SubString("a"));
+    expect(hide(new String("a"), "toString", () => "b")).not.toMatchObject(new String("a"));
+    expect(hide(new String("ab"), Symbol.iterator, gen("a", "c"))).not.toMatchObject(new String("ab"));
+    expect(hide(new String("a"), "size", 1)).not.toMatchObject(new String("a"));
+    // without an iterator the expected String object is a shape of index keys
+    expect(hide(new String("a"), Symbol.iterator, undefined)).toMatchObject(new String("a"));
+    expect(new String("ab")).toMatchObject(hide(new String("a"), Symbol.iterator, undefined));
+  });
+
   test("treats expected RegExp, Number, Boolean, Temporal and URL objects as shapes", () => {
     expect(/a/).toMatchObject(/b/);
     expect({}).toMatchObject(/a/);
