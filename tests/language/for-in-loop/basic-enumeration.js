@@ -242,3 +242,37 @@ test("enumerates names that look like private storage keys", () => {
   }
   expect(keys).toEqual(["#slot:f", "#brand:g", "h"]);
 });
+
+test("an unread function's own prototype shadows an inherited enumerable prototype", () => {
+  for (const makeFn of [() => ({ *m() {} }).m, () => ({ async *m() {} }).m]) {
+    const directGrand = { a: 1, prototype: 2 };
+    const directFn = makeFn();
+    Object.setPrototypeOf(directFn, directGrand);
+    const directKeys = [];
+    for (const key in directFn) {
+      directKeys.push(key);
+    }
+    expect(directKeys).toEqual(["a"]);
+
+    const grand = { a: 1, prototype: 2 };
+    const fn = makeFn();
+    Object.setPrototypeOf(fn, grand);
+    const child = Object.create(fn);
+    const seen = [];
+    for (const key in child) {
+      seen.push(key);
+      if (key === "a") {
+        Object.setPrototypeOf(child, grand);
+      }
+    }
+    expect(seen).toEqual(["a"]);
+  }
+
+  const arrow = () => {};
+  Object.setPrototypeOf(arrow, { prototype: 1, other: 2 });
+  const arrowKeys = [];
+  for (const key in arrow) {
+    arrowKeys.push(key);
+  }
+  expect(arrowKeys).toEqual(["prototype", "other"]);
+});

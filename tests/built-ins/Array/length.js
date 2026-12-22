@@ -492,3 +492,130 @@ test("assigning length stops at a non-configurable element after both conversion
   expect(array.length).toBe(2);
   expect(array[2]).toBeUndefined();
 });
+
+test("an object that inherits a read-only length cannot assign it", () => {
+  const lengthLocked = [1, 2, 3];
+  Object.defineProperty(lengthLocked, "length", { writable: false });
+  const children = [
+    Object.create(Object.freeze([1, 2, 3])),
+    Object.create(lengthLocked),
+    Object.setPrototypeOf({}, Object.freeze([1, 2, 3])),
+  ];
+  for (const child of children) {
+    expect(() => {
+      child.length = 7;
+    }).toThrow(TypeError);
+    expect(Reflect.set(child, "length", 7)).toBe(false);
+    expect(Object.hasOwn(child, "length")).toBe(false);
+    expect(child.length).toBe(3);
+  }
+  expect(Reflect.set(Object.freeze([1, 2, 3]), "length", 7, {})).toBe(false);
+});
+
+test("an object that inherits a writable length takes a length of its own", () => {
+  const array = [1, 2, 3];
+  const child = Object.create(array);
+  child.length = 7;
+  expect(Object.hasOwn(child, "length")).toBe(true);
+  expect(child.length).toBe(7);
+  expect(array.length).toBe(3);
+});
+
+test("a length made read-only after children took their own refuses the next child", () => {
+  const assignLength = (target) => {
+    target.length = 7;
+  };
+  const cases = [
+    { array: [1, 2, 3], lock: (array) => Object.defineProperty(array, "length", { writable: false }) },
+    { array: [1, 2, 3], lock: (array) => Object.freeze(array) },
+    { array: [], lock: (array) => Object.freeze(array) },
+  ];
+  for (const { array, lock } of cases) {
+    const parents = [array, Object.create(array)];
+    for (const parent of parents) {
+      for (const child of [Object.create(parent), Object.create(parent), Object.create(parent)]) {
+        assignLength(child);
+        expect(Object.hasOwn(child, "length")).toBe(true);
+      }
+    }
+    lock(array);
+    for (const parent of parents) {
+      const late = Object.create(parent);
+      expect(() => assignLength(late)).toThrow(TypeError);
+      expect(Object.hasOwn(late, "length")).toBe(false);
+    }
+  }
+});
+
+test("an object that inherits from a frozen array keeps the array's elements and takes an index past them", () => {
+  const child = Object.create(Object.freeze([1, 2, 3]));
+  expect(() => {
+    child[0] = 9;
+  }).toThrow(TypeError);
+  expect(Object.hasOwn(child, "0")).toBe(false);
+  child[5] = 9;
+  expect(Object.hasOwn(child, "5")).toBe(true);
+  expect(child[5]).toBe(9);
+});
+
+test("the nearest owner of a length decides for an object that inherits it", () => {
+  // ES2026 §10.1.9.2 OrdinarySetWithOwnDescriptor step 2: the first object on the prototype chain that owns
+  // the key decides, so a writable length nearer than a read-only one lets the receiver take its own.
+  const lengthLocked = () => {
+    const array = [1, 2, 3];
+    Object.defineProperty(array, "length", { writable: false });
+    return array;
+  };
+  const writableNearer = [
+    Object.setPrototypeOf([], lengthLocked()),
+    Object.setPrototypeOf([10], Object.freeze([1, 2])),
+    Object.setPrototypeOf([], new String("ab")),
+    Object.setPrototypeOf({}, Object.setPrototypeOf([], lengthLocked())),
+  ];
+  for (const parent of writableNearer) {
+    const child = Object.create(parent);
+    child.length = 7;
+    expect(Object.hasOwn(child, "length")).toBe(true);
+    expect(child.length).toBe(7);
+    expect(Reflect.set(Object.create(parent), "length", 7)).toBe(true);
+  }
+  const lockedNearer = Object.create(Object.setPrototypeOf(lengthLocked(), []));
+  expect(() => {
+    lockedNearer.length = 7;
+  }).toThrow(TypeError);
+  expect(Object.hasOwn(lockedNearer, "length")).toBe(false);
+  expect(Reflect.set(lockedNearer, "length", 7)).toBe(false);
+});
+
+test("the nearest owner of an index decides for an object that inherits it", () => {
+  const elementNearer = [
+    Object.setPrototypeOf([10], Object.freeze([1, 2])),
+    Object.setPrototypeOf([10], new String("ab")),
+    Object.setPrototypeOf({}, Object.setPrototypeOf([10], new String("ab"))),
+  ];
+  for (const parent of elementNearer) {
+    const child = Object.create(parent);
+    child[0] = 7;
+    expect(Object.hasOwn(child, "0")).toBe(true);
+    expect(child[0]).toBe(7);
+    expect(parent[0]).toBe(10);
+    expect(Reflect.set(Object.create(parent), "0", 7)).toBe(true);
+  }
+  // a hole is not an own property, so the owner behind it decides
+  const holeNearer = [
+    Object.setPrototypeOf([, 10], Object.freeze([1, 2])),
+    Object.setPrototypeOf([, 10], new String("ab")),
+    Object.setPrototypeOf({}, Object.setPrototypeOf([], new String("ab"))),
+  ];
+  for (const parent of holeNearer) {
+    const child = Object.create(parent);
+    expect(() => {
+      child[0] = 7;
+    }).toThrow(TypeError);
+    expect(Object.hasOwn(child, "0")).toBe(false);
+    expect(Reflect.set(child, "0", 7)).toBe(false);
+  }
+  const receiver = Object.setPrototypeOf([10], Object.freeze([1, 2]));
+  receiver[0] = 7;
+  expect(receiver[0]).toBe(7);
+});
