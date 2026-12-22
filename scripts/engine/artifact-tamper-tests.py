@@ -34,7 +34,12 @@ The last case tampers with the operands that keep flags beside a register or an 
 B (a bit past the eight flags, or u and v together), opDefGetterC's and opAddPriv's C (a flag bit they do not
 have), opDefGetter's C (a name index past the constants, with its enumerable flag set, which must name that index
 and not one with the flag's bit in it), and opAddPriv's accessor pair (getter and setter in R[B] and R[B + 1], with
-B the last register). The verifier must refuse each, with its own message.
+B the last register). It also moves the operands that changed place: opRegExp's pattern index in C past the
+constants and onto a number, and the register in the low 16 bits of opDefGetterC's and opAddPriv's C past the
+function's registers. The verifier must refuse each, with its own message.
+
+Another case gives a closure 65,536 and then 65,537 upvalue descriptors: the verifier must accept the first, which
+a compiled function can have, and refuse the second (#3000).
 
 Prints "OK <case>" or "BAD <case>: <what>" per case and exits 1 when one is BAD.
 
@@ -410,7 +415,8 @@ def run_flag_bits_case(tmp):
         'const r = /needle/g;\n'
         'const p = { get y() { return 3; } };\n'
         'class D { static get #a() { return 4; } static set #a(v) {} static run() { return D.#a; } }\n'
-        'console.log(o.x, C.run(), r.source, p.y, D.run());\n'
+        'const rx = () => { const half = 1.5; return [half, /second/y]; };\n'
+        'console.log(o.x, C.run(), r.source, p.y, D.run(), rx()[1].source);\n'
     )
     p = subprocess.run([BUNDLER, js, '--output=' + gbc], capture_output=True, timeout=120)
     if p.returncode != 0:
@@ -419,7 +425,7 @@ def run_flag_bits_case(tmp):
 
     def find_single(op, pred):
         hits = []
-        for off in range(len(data) - 8):
+        for off in range(len(data) - 7):
             if data[off] != op:
                 continue
             (ins,) = struct.unpack_from('<Q', data, off)
@@ -431,6 +437,10 @@ def run_flag_bits_case(tmp):
     re_hits = find_single(OP_REGEXP, lambda a, b, c: a < 32 and b == 2 and c < 16)
     if len(re_hits) != 1:
         return 'found %d opRegExp instructions, expected 1' % len(re_hits)
+    # rx's literal (flag y, bit 128) follows the number 1.5 in rx's constants: its pattern is constant 1, 1.5 is 0
+    sticky_hits = find_single(OP_REGEXP, lambda a, b, c: a < 32 and b == 128 and c == 1)
+    if len(sticky_hits) != 1:
+        return 'found %d sticky opRegExp instructions with pattern constant 1, expected 1' % len(sticky_hits)
     get_hits = find_single(OP_DEFGETTERC, lambda a, b, c: a < 32 and b < 32 and (c & 0x10000) != 0 and (c & 0xFFFF) < 32)
     if len(get_hits) != 1:
         return 'found %d opDefGetterC instructions, expected 1' % len(get_hits)
@@ -449,6 +459,7 @@ def run_flag_bits_case(tmp):
     priv_off, priv_a, priv_b, priv_c = priv_hits[0]
     getter_off, getter_a, getter_b, _ = getter_hits[0]
     pair_off, pair_a, _, pair_c = pair_hits[0]
+    sticky_off, sticky_a, sticky_b, _ = sticky_hits[0]
 
     def refusal(off, ins):
         tampered = bytearray(data)
@@ -477,15 +488,47 @@ def run_flag_bits_case(tmp):
          'constant %d outside' % 0x7FFFF0),
         ('opAddPriv pair at the last register', pair_off, OP_ADDPRIV | (pair_a << 8) | (last << 24) | (pair_c << 40),
          'registers %d..%d outside 0..%d' % (last, last + 1, last)),
+        ('opRegExp pattern past the constants', re_off, OP_REGEXP | (re_a << 8) | (2 << 24) | (0xFFFFF0 << 40),
+         'constant %d outside' % 0xFFFFF0),
+        ('opRegExp pattern on a number', sticky_off, OP_REGEXP | (sticky_a << 8) | (sticky_b << 24) | (0 << 40),
+         'constant 0 is not a string'),
+        ('opDefGetterC key past the registers', get_off,
+         OP_DEFGETTERC | (get_a << 8) | (get_b << 24) | ((0x10000 | 0xFFFF) << 40), 'register 65535 outside'),
+        ('opAddPriv name past the registers', priv_off, OP_ADDPRIV | (priv_a << 8) | (priv_b << 24) | (0xFFFF << 40),
+         'register 65535 outside'),
     ]
     for what, off, ins, want in tampers:
-        tampered = bytearray(data)
-        struct.pack_into('<Q', tampered, off, ins)
-        open(gbc, 'wb').write(tampered)
+        rc, out = refusal(off, ins)
+        if rc == 0 or want not in out:
+            return '%s: rc %d, expected the verifier to refuse it (%r), got %r' % (what, rc, want, out[-300:])
+    return None
+
+
+def run_upval_count_case(tmp):
+    """a closure with 65,536 upvalue descriptors loads and runs; with 65,537 the verifier refuses the file"""
+    js = os.path.join(tmp, 'upvals.js')
+    gbc = os.path.join(tmp, 'upvals.gbc')
+    open(js, 'w').write('const cap = (zqupv) => () => zqupv;\nconsole.log(cap(5)());\n')
+    p = subprocess.run([BUNDLER, js, '--output=' + gbc], capture_output=True, timeout=120)
+    if p.returncode != 0:
+        return 'compile failed: ' + p.stdout.decode('utf-8', 'replace')[-200:]
+    data = open(gbc, 'rb').read()
+    # the inner closure's upvalues: the count, then each one's kind (1: a register of its parent), index and name
+    name = struct.pack('<I', len('zqupv')) + 'zqupv'.encode('utf-16-le')
+    found = [(idx, struct.pack('<IB', 1, 1) + struct.pack('<i', idx) + name) for idx in range(64)]
+    found = [(idx, entry) for idx, entry in found if data.count(entry) == 1]
+    if len(found) != 1:
+        return 'found the closure\'s upvalue table %d times, expected once (has the encoding changed?)' % len(found)
+    idx, entry = found[0]
+    descriptor = struct.pack('<B', 1) + struct.pack('<i', idx) + name
+    for count, want_ok in ((65536, True), (65537, False)):
+        open(gbc, 'wb').write(data.replace(entry, struct.pack('<I', count) + descriptor * count))
         p = subprocess.run([RUNNER, gbc], capture_output=True, timeout=120)
         out = p.stdout.decode('utf-8', 'replace') + p.stderr.decode('utf-8', 'replace')
-        if p.returncode == 0 or want not in out:
-            return '%s: rc %d, expected the verifier to refuse it (%r), got %r' % (what, p.returncode, want, out[-300:])
+        if want_ok and (p.returncode != 0 or '5' not in out.split()):
+            return '%d upvalues: rc %d, expected the file to run and print 5, got %r' % (count, p.returncode, out[-300:])
+        if not want_ok and (p.returncode == 0 or 'upvalue count 65537' not in out):
+            return '%d upvalues: rc %d, expected the verifier to refuse it, got %r' % (count, p.returncode, out[-300:])
     return None
 
 
@@ -552,7 +595,13 @@ with tempfile.TemporaryDirectory() as tmp:
     why = run_flag_bits_case(tmp)
     if why:
         bad += 1
-        print('BAD invalid flag bits on opRegExp, opDefGetterC and opAddPriv: %s' % why)
+        print('BAD invalid flag bits and operands on opRegExp, opDefGetter, opDefGetterC and opAddPriv: %s' % why)
     else:
-        print('OK invalid flag bits on opRegExp, opDefGetterC and opAddPriv')
+        print('OK invalid flag bits and operands on opRegExp, opDefGetter, opDefGetterC and opAddPriv')
+    why = run_upval_count_case(tmp)
+    if why:
+        bad += 1
+        print('BAD a closure with more upvalues than a compiled one can have: %s' % why)
+    else:
+        print('OK a closure with more upvalues than a compiled one can have')
 sys.exit(1 if bad else 0)

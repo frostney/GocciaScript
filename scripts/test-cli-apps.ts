@@ -22480,9 +22480,9 @@ await section("Runner and Bundler: RegExp literals past 65,536 constants, high-r
     }
 
     // 2. Exact constant-table boundary (65,535 and 65,536 constants ahead of the literal) in each tier that
-    // compiles opRegExp: the interpreter, and the baseline JIT (Linux x86-64 only), whose compile map
-    // (GOCCIA_JITMAP) must name f. The optimizing tier does not take opRegExp: it leaves its region there.
-    // Each program is also bundled to a .gbc file and run from it.
+    // compiles opRegExp: the interpreter and, on Linux x86-64 (the only platform with a JIT), the baseline JIT,
+    // whose compile map (GOCCIA_JITMAP) must show a "base" compile of f. The optimizing tier does not take
+    // opRegExp: it leaves its region there. Each program is also bundled to a .gbc file and run from it.
     const jitHere = process.platform === "linux" && process.arch === "x64";
     for (const n of [65535, 65536]) {
       const consts = Array.from({ length: n }, (_, i) => `"s${i}";`).join("\n");
@@ -22501,15 +22501,14 @@ await section("Runner and Bundler: RegExp literals past 65,536 constants, high-r
         "",
       ].join("\n");
       const want = "needle||dgimsuy|dgimsy|iv|true";
-      for (const [label, env] of [
-        ["interpreter", { GOCCIA_JIT: "0" }],
-        ["baseline-jit", { GOCCIA_JIT: "1", GOCCIA_JIT_HOT: "1", GOCCIA_JITMAP: "1" }],
-      ] as const) {
+      const tiers = [["interpreter", { GOCCIA_JIT: "0" }]] as [string, Record<string, string>][];
+      if (jitHere) tiers.push(["baseline-jit", { GOCCIA_JIT: "1", GOCCIA_JIT_HOT: "1", GOCCIA_JITMAP: "1" }]);
+      for (const [label, env] of tiers) {
         const res = await runScript(`re-tier-${label}-${n}.js`, src, env);
         if (res.exitCode !== 0 || res.output !== want) {
           throw new Error(`re-tier-${label}-${n}: expected ${JSON.stringify(want)}, got exit ${res.exitCode}: ${res.output}\n${res.stderr}`);
         }
-        if (label === "baseline-jit" && jitHere && !/^jitmap \S+ \d+ \S+ f len /m.test(res.stderr)) {
+        if (label === "baseline-jit" && !/^jitmap \S+ \d+ base f len /m.test(res.stderr)) {
           throw new Error(`re-tier-${label}-${n}: the baseline JIT did not compile f\n${res.stderr.slice(0, 2000)}`);
         }
       }
@@ -22527,7 +22526,9 @@ await section("Runner and Bundler: RegExp literals past 65,536 constants, high-r
       }
     }
 
-    // 3. Upvalue boundary: 65,536 upvalues runs cleanly in interpreter and JIT; 65,537 is refused with the limit
+    // 3. Upvalue boundary: 65,536 upvalues runs in the interpreter and, on Linux x86-64, with the JIT on (a
+    // function this long may stay interpreted past the JIT's code size cap, so no compile is asserted);
+    // 65,537 is refused with the limit
     {
       const makeUpvalSrc = (total: number) => {
         const n1 = 33000;
@@ -22540,10 +22541,9 @@ await section("Runner and Bundler: RegExp literals past 65,536 constants, high-r
         return `const outer = () => {\n${outerDecls}\nconst mid = () => {\n${midDecls}\nconst inner = () => {\n${innerRefs};\nreturn b${n2 - 1};\n};\nreturn inner();\n};\nreturn mid();\n};\nconsole.log(outer());\n`;
       };
       const passSrc = makeUpvalSrc(65536);
-      for (const [label, env] of [
-        ["interpreter", { GOCCIA_JIT: "0" }],
-        ["jit", { GOCCIA_JIT: "1", GOCCIA_JIT_HOT: "1" }],
-      ] as const) {
+      const upvalTiers = [["interpreter", { GOCCIA_JIT: "0" }]] as [string, Record<string, string>][];
+      if (jitHere) upvalTiers.push(["jit", { GOCCIA_JIT: "1", GOCCIA_JIT_HOT: "1" }]);
+      for (const [label, env] of upvalTiers) {
         const res = await runScript(`upval-65536-${label}.js`, passSrc, env);
         if (res.exitCode !== 0 || res.output !== "132535") {
           throw new Error(`upval-65536-${label}: expected 132535, got exit ${res.exitCode}: ${res.output}\n${res.stderr}`);

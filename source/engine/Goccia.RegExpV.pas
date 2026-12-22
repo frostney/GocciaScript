@@ -193,7 +193,8 @@ begin
   { a literal is compiled as its script is: the run's limits looked at as it goes (Goccia.NativeLimits) }
   if not TryCompile(Pattern, Canon, C, Result, @CheckCompileLimitsNow) then
   begin
-    { the message names the flags as the source wrote them }
+    { the message names the flags as the source wrote them (an error deferred to evaluation, below, names them in
+      the order dgimsuvy: opRegExp keeps only which flags are set) }
     Shown := 'Invalid regular expression: /' + Pattern + '/';
     if (Canon <> Flags) and (Copy(Result, 1, Length(Shown) + Length(Canon)) = Shown + Canon) then
       Result := Shown + Flags + Copy(Result, Length(Shown) + Length(Canon) + 1, MaxInt);
