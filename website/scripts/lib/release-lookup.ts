@@ -46,9 +46,10 @@ import { DigestMismatchError } from "./wasm-modules";
 /** How long the nightly's lookup and archive downloads keep asking a `404`
  *  (#3134). The nightly workflow replaces its release by deleting it and
  *  creating it again, and its "Update nightly release" step, which holds that
- *  gap, took 8 s at least, 10 s in the middle and 26 s at most over the 20
- *  runs before 22 Dec 2026 that replaced the release: 60 s covers the longest
- *  more than twice. A released version's `404` is final and asked once. */
+ *  gap, took 8 s at least, 9 s in the middle and 26 s at most in the 25 runs
+ *  that replaced the release among the 40 most recent on 22 Dec 2026: 60 s
+ *  covers the longest more than twice. A released version's `404` is final
+ *  and asked once. */
 export const NIGHTLY_NOT_FOUND_WAIT_MS = 60_000;
 
 /** The warning for one pause of a `404` wait. */
