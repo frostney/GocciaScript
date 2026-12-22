@@ -14,6 +14,9 @@ import * as reExported from "./helpers/lone-surrogate-keys-re-exporter.js";
 import * as both from "./helpers/lone-surrogate-keys-both.js";
 import * as namespaceExporter from "./helpers/lone-surrogate-keys-namespace-exporter.js";
 import defer * as deferred from "./helpers/lone-surrogate-keys.json";
+import * as manyNames from "./helpers/lone-surrogate-keys-many-names.js";
+import * as emptyTwice from "./helpers/lone-surrogate-keys-empty-twice.js";
+import { "\ud800\udc00" as pair } from "./helpers/lone-surrogate-keys.json";
 
 // ES2026 §10.4.6.12 ModuleNamespaceCreate step 6 sorts the exports "according to lexicographic code unit order": the
 // pair D800 DC00 (U+10000) comes before U+E000, where code point order would put it last.
@@ -68,6 +71,7 @@ describe("data module namespaces with lone-surrogate keys", () => {
     expectReadable(json, ORDER);
   });
 
+  // A guard: main already gave the default object every key; this pins that the namespace's fix leaves it so.
   test("a JSON module's default object keeps every key in the file's order", () => {
     expect(Object.keys(json.default)).toEqual(SOURCE_ORDER);
   });
@@ -96,6 +100,9 @@ describe("data module namespaces with lone-surrogate keys", () => {
 
   test("a YAML module reads the value of each lone-surrogate key", () => {
     expectValues(yaml);
+  });
+
+  test("in, Object.hasOwn and Object.getOwnPropertyDescriptor find each lone-surrogate key of a YAML module", () => {
     expectReadable(yaml, ORDER);
   });
 
@@ -106,14 +113,35 @@ describe("data module namespaces with lone-surrogate keys", () => {
     expect(reExported.own).toBe("own");
   });
 
-  test("export * from two data modules leaves out a key both have and keeps keys that differ in their lone surrogate", () => {
+  // A guard: main listed no lone-surrogate key at all; this pins that listing them keeps the ambiguity rule.
+  test("export * from two data modules leaves out a lone-surrogate key both have", () => {
     // "\ud800" and "x" are in both modules: ambiguous, so neither is listed (ES2026 §16.2.1.13 GetModuleNamespace).
-    // "\udc00" of the second is not the first's "\ufffd".
+    expect("\ud800" in both).toBe(false);
+    expect("x" in both).toBe(false);
+  });
+
+  test("export * from two data modules keeps keys that differ only in their lone surrogate", () => {
+    // "\udc00" of the second is not the first's "\ufffd"
     expect(Object.keys(both)).toEqual(["\ud801", "\udc00", "\ufffd"]);
     expect(both["\ud801"]).toBe(2);
     expect(both["\udc00"]).toBe(30);
     expect(both["\ufffd"]).toBe(3);
-    expect("\ud800" in both).toBe(false);
+  });
+
+  test("export * from a data module into a module of 16 names or more lists each lone-surrogate key and the empty key once", () => {
+    // the module's own "" wins over the data module's; its names are searched through a table from 16 names on
+    const own = Array.from({ length: 16 }, (_, i) => `n${i}`).sort();
+    expect(Object.keys(manyNames)).toEqual(["", ...own, "\ud800", "\ufffd"]);
+    expect(manyNames[""]).toBe("own");
+    expect(manyNames["\ud800"]).toBe(2);
+    expect(manyNames["\ufffd"]).toBe(3);
+  });
+
+  test("the empty key that two export * paths reach in a module of 16 names or more is listed once", () => {
+    // both paths resolve "" to the same binding of the data module, so it is not ambiguous
+    const own = Array.from({ length: 16 }, (_, i) => `n${i}`).sort();
+    expect(Object.keys(emptyTwice)).toEqual(["", ...own, "\ud800", "\ufffd"]);
+    expect(emptyTwice[""]).toBe(1);
   });
 
   test("export * as from a JSON module exports that module's namespace", () => {
@@ -132,7 +160,14 @@ describe("data module namespaces with lone-surrogate keys", () => {
     expectValues(deferred);
   });
 
+  // A guard: main already refused the key; this pins that TOML keeps refusing it.
   test("a TOML module cannot have a lone-surrogate key", async () => {
     await expect(import("./helpers/lone-surrogate-key.toml")).rejects.toThrow(SyntaxError);
+    await expect(import("./helpers/lone-surrogate-key.toml")).rejects.toThrow(/Unicode escape must be a Unicode scalar value/);
+  });
+
+  // A guard: main already imported such a key by name; this pins that only a lone surrogate is refused (§16.2.1.1).
+  test("a named import of a key that is a well-formed surrogate pair reads its value", () => {
+    expect(pair).toBe(5);
   });
 });

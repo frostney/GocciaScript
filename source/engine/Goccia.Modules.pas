@@ -1719,12 +1719,16 @@ end;
   which a byte string cannot hold (it would come back as U+FFFD). Names finds a name through its own table once it
   holds 16 (FindString). }
 procedure ExportedNames(M: TModRec; Seen: TList<TModRec>; Names: TUnicodeStringList);
-var I, J, Probes: Integer; S: TUnicodeStringList;
+var I, J, Probes: Integer; S: TUnicodeStringList; HasEmpty, Found: Boolean;
 begin
   if Seen.IndexOf(M) >= 0 then Exit;
   Seen.Add(M);
   for I := 0 to High(M.Info.LocalExports) do Names.Add(M.Info.LocalExports[I].ExportName);
   for I := 0 to High(M.Info.IndirectExports) do Names.Add(M.Info.IndirectExports[I].ExportName);
+  if Length(M.Info.StarExports) = 0 then Exit;
+  { Names' table never holds the empty name, which FindString walks the list for: from 16 names on HasEmpty answers
+    for it with one probe, as for any other name (ADR 0279) }
+  HasEmpty := Names.IndexOf('') >= 0;
   for I := 0 to High(M.Info.StarExports) do
   begin
     S := TUnicodeStringList.Create;
@@ -1733,7 +1737,18 @@ begin
       for J := 0 to S.Count - 1 do
       begin
         if S[J] = 'default' then Continue;
-        if not Names.FindString(S[J], Probes) then Names.Add(S[J]);
+        if (S[J] = '') and (Names.Count >= NAME_INDEX_MIN_COUNT) then
+        begin
+          Found := HasEmpty;
+          Probes := 1;
+        end
+        else
+          Found := Names.FindString(S[J], Probes);
+        if not Found then
+        begin
+          Names.Add(S[J]);
+          if S[J] = '' then HasEmpty := True;
+        end;
         CountModuleNameLookup(Probes);
       end;
     finally

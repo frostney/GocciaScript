@@ -950,6 +950,8 @@ console.log("A string module export name that is not well-formed Unicode...");
   // ES2026 §16.2.1.1: a ModuleExportName that is a StringLiteral whose SV is
   // not well-formed Unicode (a lone surrogate) is a Syntax Error. A data
   // module's namespace lists such a key (#3012); source text cannot name it.
+  // These rows are guards: main already gave this error at each place; they
+  // pin that a data module's namespace listing such keys leaves it so.
   const MESSAGE = "String-literal module export names must be well-formed Unicode";
   const MODULE = ["--source-type=module"];
   const rows: [string, string, number][] = [
