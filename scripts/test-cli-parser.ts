@@ -7453,15 +7453,18 @@ console.log("A generic function type as the first type argument...");
     // A template in a head's default is stepped by the scanner that asked for
     // the head, not by the look for it. A look that read the template too
     // would read the templates inside a head without '=>' twice, once in the
-    // look and once after it, and the work would double at each of these 24
-    // levels: that took 40 s, so the timeout is what such a regression fails.
+    // look and once after it, and the work would double at each level: on an
+    // arm64 Mac 20 levels took 2.5 s, 22 took 10 s and 24 took 44 s, so 28
+    // would take more than ten minutes, where the current read takes a few
+    // milliseconds, and the timeout only guards against a hang. A head with
+    // '=>' in each template is not read twice by such a look.
     const templateNest = (depth: number, afterTypeParameters: string): string => {
       let type = "string";
       for (let i = 0; i < depth; i++) type = `\`\${A<<T = ${type}${afterTypeParameters}}\``;
       return type;
     };
-    assertSyntaxError("", "'<<' without a head in each of 24 nested templates",
-      typeScript(`let a: ${templateNest(24, ">(x: T) oops>")} = null;\n`),
+    assertSyntaxError("", "'<<' without a head in each of 28 nested templates",
+      typeScript(`let a: ${templateNest(28, ">(x: T) oops>")} = null;\n`),
       { messageIncludes: notTypeSyntax, line: 1, column: 12, timeout: 20000 });
     expectOutput("a head in each of 24 nested templates", "",
       typeScript(`let a: ${templateNest(24, ">(x: T) => T>")} | null = null; console.log(a);\n`), "null\n", 20000);
