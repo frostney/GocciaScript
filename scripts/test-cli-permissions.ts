@@ -2960,7 +2960,8 @@ console.log("Module specifiers and config paths with embedded NUL characters are
     );
     writeFileSync(join(badPkg, "index.js"), 'export const b = "badpkg";\n');
 
-    // The issue's dynamic imports: each fails as a missing module would, and no file is read.
+    // The issue's dynamic imports: each fails as a missing module would, and no file is read. Under a deny-read on the
+    // file before the NUL the import is refused before any capability decision, so it is not PermissionDenied either.
     writeFileSync(
       join(proj, "dynamic.mjs"),
       [
@@ -2987,6 +2988,7 @@ console.log("Module specifiers and config paths with embedded NUL characters are
     for (const [label, flags] of [
       ["with read grant", ["--allow-read=./data"]],
       ["without read grant", []],
+      ["under a deny-read on the file before the NUL", ["--allow-read=./data", "--deny-read=./data/key.txt"]],
     ] as const) {
       const auditPath = join(proj, "audit-nul.jsonl");
       rmSync(auditPath, { force: true });
@@ -3143,6 +3145,12 @@ console.log("Module specifiers and config paths with embedded NUL characters are
         files: { "key.txt": "ok\n" },
         config: { permissions: { "allow-read": ["."], "deny-read": ["./key.txt\u0000zzz"] } },
         expected: [`invalid scope in "permissions.deny-read": "./key.txt\0zzz" ${MALFORMED_PATH}`],
+      },
+      {
+        label: "deny-read scope ending in a NUL",
+        files: { "key.txt": "ok\n" },
+        config: { permissions: { "allow-read": ["."], "deny-read": ["./key.txt\u0000"] } },
+        expected: [`invalid scope in "permissions.deny-read": "./key.txt\0" ${MALFORMED_PATH}`],
       },
       {
         label: "allow-read scope",

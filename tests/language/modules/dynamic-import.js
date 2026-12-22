@@ -274,8 +274,10 @@ describe("dynamic import()", () => {
       } catch (e) {
         caught = e;
       }
-      expect(caught instanceof Error).toBe(true);
-      expect(caught.message).toBe(`Module not found: "${specifier}"`);
+      // The specifier leads each line, so a failure names the case.
+      expect(`${JSON.stringify(specifier)}: ${caught instanceof Error ? caught.message : String(caught)}`).toBe(
+        `${JSON.stringify(specifier)}: Module not found: "${specifier}"`,
+      );
     }
   });
 

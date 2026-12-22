@@ -37,6 +37,9 @@ function WriteUTF8Chars(const AChars: PWideChar; const ACount: SizeInt;
   const ADest: PByte; const ARoom: SizeInt; out ARead: SizeInt): SizeInt; overload;
 function TryEncodeUTF8(const AText: string; out ABytes: TBytes;
   out AErrorOffset: Integer): Boolean;
+{ TryEncodeUTF8 with a NUL byte appended, for a host call that takes a C
+  string. Text holding a NUL is refused as well (AErrorOffset at the NUL),
+  since the host would read it only up to there. }
 function TryEncodeUTF8NullTerminated(const AText: string; out ABytes: TBytes;
   out AErrorOffset: Integer): Boolean;
 function TryEncodeASCIINullTerminated(const AText: string; out ABytes: TBytes;

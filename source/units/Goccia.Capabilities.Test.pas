@@ -559,8 +559,21 @@ begin
       on E: EGocciaCapabilityScopeUnresolved do
         Inc(Refusals);
     end;
+    { A scope of a NUL alone is not an unscoped grant or deny. }
+    try
+      TGocciaCapabilities.None.Allow(Capability, #0);
+    except
+      on E: EGocciaCapabilityScopeUnresolved do
+        Inc(Refusals);
+    end;
+    try
+      TGocciaCapabilities.None.Deny(Capability, ' ' + #0);
+    except
+      on E: EGocciaCapabilityScopeUnresolved do
+        Inc(Refusals);
+    end;
   end;
-  Expect<Integer>(Refusals).ToBe(4);
+  Expect<Integer>(Refusals).ToBe(8);
 end;
 
 procedure TCapabilitiesTests.TestAnUnknownRealPathIsNeverAllowed;

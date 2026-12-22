@@ -414,10 +414,6 @@ begin
     raise EGocciaCapabilityScopeError.CreateFmt(
       '%s scope must be an absolute path: %s',
       [CapabilityName(ACapability), AScope]);
-  { No host name holds a NUL, so such a scope would cover nothing, or what
-    the text before the NUL names; it is never taken. }
-  if HostPathHasNul(AScope) then
-    raise EGocciaCapabilityScopeUnresolved.Create(HOST_PATH_MALFORMED_REASON);
   Result := CanonicalCapabilityPath(AScope);
   { A deny scope that matched nothing would be silently void, and an allow
     scope spelled where the host follows a link elsewhere would grant the
@@ -1018,6 +1014,11 @@ var
   LayerIndex: Integer;
 begin
   Normalized := '';
+  { No host name holds a NUL, so such a scope would cover nothing, or what
+    the text before the NUL names; it is never taken. Checked before the
+    emptiness test, which Trim would pass for a scope of NULs alone. }
+  if (ACapability in [gcRead, gcFFI]) and HostPathHasNul(AScope) then
+    raise EGocciaCapabilityScopeUnresolved.Create(HOST_PATH_MALFORMED_REASON);
   if Trim(AScope) <> '' then
     case ACapability of
       gcRead, gcFFI:

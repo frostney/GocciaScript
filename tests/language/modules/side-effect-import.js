@@ -28,8 +28,10 @@ describe.runIf(typeof Goccia !== "undefined")("side-effect import", () => {
       } catch (e) {
         caught = e;
       }
-      expect(caught instanceof Error).toBe(true);
-      expect(caught.message).toBe(`Module not found: "${specifier}"`);
+      // The helper leads the line, so a failure names the case.
+      expect(`${helper}: ${caught instanceof Error ? caught.message : String(caught)}`).toBe(
+        `${helper}: Module not found: "${specifier}"`,
+      );
     }
   });
 });

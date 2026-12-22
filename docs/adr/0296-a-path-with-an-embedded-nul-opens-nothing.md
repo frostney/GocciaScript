@@ -46,14 +46,19 @@ file. A scope was resolved the same way: `"deny-read": ["./data/key.txt\0zzz"]` 
 2. **A module request with a NUL is a missing module.** A specifier with one, or an alias, `imports` entry or package
    target that gives one, fails with `Module not found: "<specifier>"` before any file is probed; a resolver trying
    candidates never tries one that holds a NUL. A static import fails the module graph the same way.
-3. **The capability judges the text before the NUL.** `CanonicalCapabilityPath` judges such a path as the file a
-   host call reading the name would reach. A deny scope covering that file covers the path, and a grant covering it
-   lets the call go on to the refusal of the first point. The decision and its audit record come first, as ADR 0262
-   orders them: a denied path is `PermissionDenied`, and `FFI.open` of a granted one still fails with `Failed to
-   load library: <path> (<reason>)`. `ResolveHostRealPath` itself answers that the host could not resolve the path,
-   so a caller that confines a write or a package by real path (ADR 0263, point 4) refuses it.
-4. **A scope with a NUL is an invalid value.** A `read` or `ffi` scope with an embedded NUL raises
-   `EGocciaCapabilityScopeUnresolved` with the reason, and a config reports it as an invalid scope, as ADR 0263
+3. **A capability judges the text before the NUL.** Where a path with a NUL reaches a capability check, as from
+   `FFI.open` or a config `globals` data file, `CanonicalCapabilityPath` judges it as the file a host call reading
+   the name would reach. A deny scope covering that file covers the path, and a grant covering it lets the call go on
+   to the refusal of the first point. The decision and its audit record come first, as ADR 0262 orders them: a
+   denied path is `PermissionDenied`, and `FFI.open` of a granted one still fails with `Failed to load library:
+   <path> (<reason>)`. An import never reaches a capability check: the second point refuses it first, so it is
+   `Module not found` under a deny scope as without one, and no read is decided or audited. `ResolveHostRealPath`
+   itself answers that the host could not resolve the path, so a caller that confines a write or a package by real
+   path (ADR 0263, point 4) refuses it. This refines ADR 0263, which judges a path the host reports missing by its
+   existing ancestor: a path with a NUL is not missing, since the file before the NUL may exist.
+4. **A scope with a NUL is an invalid value.** A `read` or `ffi` scope with an embedded NUL, a scope of NULs alone and
+   one ending in a NUL included, raises `EGocciaCapabilityScopeUnresolved` with the reason, and a config reports it
+   as an invalid scope, as ADR 0263
    refuses a scope whose real path is unknown: it names neither what was written nor anything a request could
    match. A command line cannot carry a NUL, so only a config or an embedder can give one.
 
@@ -62,8 +67,9 @@ file. A scope was resolved the same way: `"deny-read": ["./data/key.txt\0zzz"]` 
 - An import that named a file before a NUL fails as a missing module would; a config path does the same as a
   missing file: `Import map not found`, `Cannot read the module manifest`, `Module not found` for an `imports` entry,
   a `globals` module and a `host-environment` module, and `Unable to open file` for a `globals` data file.
-- A `deny-read` still covers a path whose text before the NUL names the denied file. A config scope with a NUL, which
-  used to deny or grant the text before it, now fails the run at start.
+- A `deny-read` still covers a path whose text before the NUL names the denied file wherever a capability judges it
+  (`FFI.open`, a `globals` data file); an import with a NUL is `Module not found` whatever the scopes. A config scope
+  with a NUL, which used to deny or grant the text before it, now fails the run at start.
 - `import.meta.resolve` of such a specifier still returns a URL with `%00` and opens nothing.
 - A specifier with U+0001 is a separate defect in the engine's module request key
   ([#3116](https://github.com/frostney/GocciaScript/issues/3116)).
