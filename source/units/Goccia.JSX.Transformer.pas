@@ -225,6 +225,7 @@ uses
 
   Goccia.Error.Messages,
   Goccia.FileExtensions,
+  Goccia.JSX.CharacterReferences,
   Goccia.NativeLimits,
   Goccia.NestingLimit;
 
@@ -251,6 +252,15 @@ const
   // escape the reader would type to reproduce the byte.
   JSX_BYTE_ESCAPE_PREFIX = '\x';
   JSX_BYTE_ESCAPE_DIGITS = 2;
+
+  // Non-ASCII line terminators and UTF-16 surrogate bounds for EscapeJSString.
+  JSX_LINE_SEPARATOR_CHAR = #$2028;
+  JSX_PARAGRAPH_SEPARATOR_CHAR = #$2029;
+  JSX_HIGH_SURROGATE_START = $D800;
+  JSX_HIGH_SURROGATE_END = $DBFF;
+  JSX_LOW_SURROGATE_START = $DC00;
+  JSX_LOW_SURROGATE_END = $DFFF;
+  JSX_UNICODE_ESCAPE_DIGITS = 4;
 
 procedure WarnIfJSXExtensionMismatch(const AFilePath: string);
 begin
@@ -1592,24 +1602,53 @@ end;
 function TGocciaJSXTransformer.EscapeJSString(const AText: string): string;
 var
   SB: TStringBuffer;
-  I, Steps: Integer;
+  I, Steps, TextLength: Integer;
   C: Char;
+  CodeUnit, NextCodeUnit: Word;
 begin
-  SB := TStringBuffer.Create(Length(AText));
+  TextLength := Length(AText);
+  SB := TStringBuffer.Create(TextLength);
   Steps := COMPILE_LIMIT_STEPS;
-  for I := 1 to Length(AText) do
+  I := 1;
+  while I <= TextLength do
   begin
     CountStep(Steps);
     C := AText[I];
     case C of
       '\': SB.Append('\\');
       '"': SB.Append('\"');
+      #0:  SB.Append('\u0000');
       #10: SB.Append('\n');
       #13: SB.Append('\r');
       #9:  SB.Append('\t');
+      JSX_LINE_SEPARATOR_CHAR: SB.Append('\u2028');
+      JSX_PARAGRAPH_SEPARATOR_CHAR: SB.Append('\u2029');
     else
-      SB.AppendChar(C);
+      CodeUnit := Ord(C);
+      if (CodeUnit >= JSX_HIGH_SURROGATE_START) and
+         (CodeUnit <= JSX_HIGH_SURROGATE_END) then
+      begin
+        if I < TextLength then
+          NextCodeUnit := Ord(AText[I + 1])
+        else
+          NextCodeUnit := 0;
+        if (NextCodeUnit >= JSX_LOW_SURROGATE_START) and
+           (NextCodeUnit <= JSX_LOW_SURROGATE_END) then
+        begin
+          SB.AppendChar(C);
+          SB.AppendChar(AText[I + 1]);
+          Inc(I, 2);
+          Continue;
+        end;
+        SB.Append('\u' + IntToHex(CodeUnit, JSX_UNICODE_ESCAPE_DIGITS));
+      end
+      else if (CodeUnit >= JSX_LOW_SURROGATE_START) and
+              (CodeUnit <= JSX_LOW_SURROGATE_END) then
+        SB.Append('\u' + IntToHex(CodeUnit, JSX_UNICODE_ESCAPE_DIGITS))
+      else
+        SB.AppendChar(C);
     end;
+    Inc(I);
   end;
   Result := SB.ToString;
 end;
@@ -2062,7 +2101,9 @@ begin
         ValueStart := FPos;
         while not IsAtEnd and (CurrentChar <> '"') do
           AdvanceInput;
-        CurrentObjAttrs.Append(' ' + FormatPropertyKey(AttrName) + ': "' + EscapeJSString(Copy(FSource, ValueStart, FPos - ValueStart)) + '"');
+        CurrentObjAttrs.Append(' ' + FormatPropertyKey(AttrName) + ': "' +
+          EscapeJSString(DecodeJSXCharacterReferences(
+            Copy(FSource, ValueStart, FPos - ValueStart))) + '"');
         if not IsAtEnd then
           AdvanceInput;
         NoteToken(jtkString, QuoteStart, FPos);
@@ -2073,7 +2114,9 @@ begin
         ValueStart := FPos;
         while not IsAtEnd and (CurrentChar <> '''') do
           AdvanceInput;
-        CurrentObjAttrs.Append(' ' + FormatPropertyKey(AttrName) + ': "' + EscapeJSString(Copy(FSource, ValueStart, FPos - ValueStart)) + '"');
+        CurrentObjAttrs.Append(' ' + FormatPropertyKey(AttrName) + ': "' +
+          EscapeJSString(DecodeJSXCharacterReferences(
+            Copy(FSource, ValueStart, FPos - ValueStart))) + '"');
         if not IsAtEnd then
           AdvanceInput;
         NoteToken(jtkString, QuoteStart, FPos);
@@ -2215,7 +2258,7 @@ begin
       if Text <> '' then
       begin
         Emit(', ');
-        Emit('"' + EscapeJSString(Text) + '"');
+        Emit('"' + EscapeJSString(DecodeJSXCharacterReferences(Text)) + '"');
       end;
     end;
   end;
