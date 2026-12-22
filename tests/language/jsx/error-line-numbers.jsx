@@ -27,4 +27,23 @@ describe("JSX error line numbers", () => {
     }
     expect(caught).toBe(true);
   });
+
+  // A stack frame's line of this file, read from an error made where it stands.
+  const lineOf = (error) => Number(/error-line-numbers\.jsx:(\d+):/.exec(error.stack)[1]);
+
+  test("a line or paragraph separator written in JSX ends a line, as anywhere in the file", () => {
+    const before = new Error();
+    const el = <a t="x y">p q</a>;
+    const after = new Error();
+    expect(el.props.t).toBe("x\u2028y");
+    expect(lineOf(after) - lineOf(before)).toBe(4);
+  });
+
+  test("a line or paragraph separator a reference decodes to ends no line", () => {
+    const before = new Error();
+    const el = <a t="x&#x2028;y">p&#x2029;q</a>;
+    const after = new Error();
+    expect(el.props.t).toBe("x\u2028y");
+    expect(lineOf(after) - lineOf(before)).toBe(2);
+  });
 });

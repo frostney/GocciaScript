@@ -200,7 +200,7 @@ type
       out AResult: TGocciaJSXTransformResult): Integer;
     procedure ExpectJSXClosingTag(const ATagName: string);
     function TrimJSXWhitespace(const AText: string): string;
-    function EscapeJSString(const AText: string): string;
+    function EscapeJSXString(const AText: string): string;
     function FormatPropertyKey(const AName: string): string;
 
     procedure SkipWhitespace;
@@ -221,6 +221,7 @@ type
 implementation
 
 uses
+  TextEncoding,
   TextSemantics,
 
   Goccia.Error.Messages,
@@ -253,13 +254,16 @@ const
   JSX_BYTE_ESCAPE_PREFIX = '\x';
   JSX_BYTE_ESCAPE_DIGITS = 2;
 
-  // Non-ASCII line terminators and UTF-16 surrogate bounds for EscapeJSString.
-  JSX_LINE_SEPARATOR_CHAR = #$2028;
-  JSX_PARAGRAPH_SEPARATOR_CHAR = #$2029;
-  JSX_HIGH_SURROGATE_START = $D800;
-  JSX_HIGH_SURROGATE_END = $DBFF;
-  JSX_LOW_SURROGATE_START = $DC00;
-  JSX_LOW_SURROGATE_END = $DFFF;
+  // The decoded characters EscapeJSXString writes as a \u escape: NUL, the
+  // two line terminators a string literal may hold raw, and a surrogate
+  // that a reference names on its own.
+  JSX_NUL_CODE_POINT = 0;
+  JSX_LINE_SEPARATOR_CODE_POINT = $2028;
+  JSX_PARAGRAPH_SEPARATOR_CODE_POINT = $2029;
+  JSX_SURROGATE_START = $D800;
+  JSX_SURROGATE_END = $DFFF;
+  JSX_BMP_MAX_CODE_POINT = $FFFF;
+  JSX_UNICODE_ESCAPE_PREFIX = '\u';
   JSX_UNICODE_ESCAPE_DIGITS = 4;
 
 procedure WarnIfJSXExtensionMismatch(const AFilePath: string);
@@ -1599,12 +1603,53 @@ begin
   end;
 end;
 
-function TGocciaJSXTransformer.EscapeJSString(const AText: string): string;
+// A character as the source wrote it, in a JavaScript string literal: the
+// escapes it always had. A raw U+2028 or U+2029 stays raw, so it ends a line
+// in the output as it does in the source, and the lines after it keep their
+// numbers.
+procedure AppendEscapedSourceChar(var ABuffer: TStringBuffer;
+  const AChar: Char);
+begin
+  case AChar of
+    '\': ABuffer.Append('\\');
+    '"': ABuffer.Append('\"');
+    #10: ABuffer.Append('\n');
+    #13: ABuffer.Append('\r');
+    #9:  ABuffer.Append('\t');
+  else
+    ABuffer.AppendChar(AChar);
+  end;
+end;
+
+// A character a reference decoded to, in a JavaScript string literal. The
+// source holds no line break there, so neither may the output: U+2028 and
+// U+2029 are escaped, as are NUL (so a digit after it is no octal escape) and
+// a surrogate named on its own.
+procedure AppendEscapedDecodedCodePoint(var ABuffer: TStringBuffer;
+  const ACodePoint: Cardinal);
+begin
+  if ACodePoint > JSX_BMP_MAX_CODE_POINT then
+    ABuffer.Append(CodePointToUTF16(ACodePoint))
+  else
+    case ACodePoint of
+      JSX_NUL_CODE_POINT, JSX_LINE_SEPARATOR_CODE_POINT,
+      JSX_PARAGRAPH_SEPARATOR_CODE_POINT,
+      JSX_SURROGATE_START..JSX_SURROGATE_END:
+        ABuffer.Append(JSX_UNICODE_ESCAPE_PREFIX +
+          IntToHex(ACodePoint, JSX_UNICODE_ESCAPE_DIGITS));
+    else
+      AppendEscapedSourceChar(ABuffer, Char(ACodePoint));
+    end;
+end;
+
+// The body of the JavaScript string literal that stands for a JSX attribute
+// string or a run of JSX text: each HTML character reference replaced by its
+// character (Goccia.JSX.CharacterReferences), the rest as written.
+function TGocciaJSXTransformer.EscapeJSXString(const AText: string): string;
 var
   SB: TStringBuffer;
-  I, Steps, TextLength: Integer;
-  C: Char;
-  CodeUnit, NextCodeUnit: Word;
+  I, NextIndex, Steps, TextLength: Integer;
+  CodePoint: Cardinal;
 begin
   TextLength := Length(AText);
   SB := TStringBuffer.Create(TextLength);
@@ -1613,42 +1658,17 @@ begin
   while I <= TextLength do
   begin
     CountStep(Steps);
-    C := AText[I];
-    case C of
-      '\': SB.Append('\\');
-      '"': SB.Append('\"');
-      #0:  SB.Append('\u0000');
-      #10: SB.Append('\n');
-      #13: SB.Append('\r');
-      #9:  SB.Append('\t');
-      JSX_LINE_SEPARATOR_CHAR: SB.Append('\u2028');
-      JSX_PARAGRAPH_SEPARATOR_CHAR: SB.Append('\u2029');
+    if (AText[I] = '&') and TryDecodeJSXCharacterReference(AText, I, Steps,
+         CodePoint, NextIndex) then
+    begin
+      AppendEscapedDecodedCodePoint(SB, CodePoint);
+      I := NextIndex;
+    end
     else
-      CodeUnit := Ord(C);
-      if (CodeUnit >= JSX_HIGH_SURROGATE_START) and
-         (CodeUnit <= JSX_HIGH_SURROGATE_END) then
-      begin
-        if I < TextLength then
-          NextCodeUnit := Ord(AText[I + 1])
-        else
-          NextCodeUnit := 0;
-        if (NextCodeUnit >= JSX_LOW_SURROGATE_START) and
-           (NextCodeUnit <= JSX_LOW_SURROGATE_END) then
-        begin
-          SB.AppendChar(C);
-          SB.AppendChar(AText[I + 1]);
-          Inc(I, 2);
-          Continue;
-        end;
-        SB.Append('\u' + IntToHex(CodeUnit, JSX_UNICODE_ESCAPE_DIGITS));
-      end
-      else if (CodeUnit >= JSX_LOW_SURROGATE_START) and
-              (CodeUnit <= JSX_LOW_SURROGATE_END) then
-        SB.Append('\u' + IntToHex(CodeUnit, JSX_UNICODE_ESCAPE_DIGITS))
-      else
-        SB.AppendChar(C);
+    begin
+      AppendEscapedSourceChar(SB, AText[I]);
+      Inc(I);
     end;
-    Inc(I);
   end;
   Result := SB.ToString;
 end;
@@ -2093,7 +2113,8 @@ begin
       // A JSX attribute string has no escapes (JSXDoubleStringCharacter and
       // JSXSingleStringCharacter in the JSX specification): a backslash is an
       // ordinary character, and the string ends at the first quote of its
-      // kind, so `title="C:\dir\"` is a whole value.
+      // kind, so `title="C:\dir\"` is a whole value. Its HTML character
+      // references are decoded (EscapeJSXString).
       QuoteStart := FPos;
       if not IsAtEnd and (CurrentChar = '"') then
       begin
@@ -2102,8 +2123,7 @@ begin
         while not IsAtEnd and (CurrentChar <> '"') do
           AdvanceInput;
         CurrentObjAttrs.Append(' ' + FormatPropertyKey(AttrName) + ': "' +
-          EscapeJSString(DecodeJSXCharacterReferences(
-            Copy(FSource, ValueStart, FPos - ValueStart))) + '"');
+          EscapeJSXString(Copy(FSource, ValueStart, FPos - ValueStart)) + '"');
         if not IsAtEnd then
           AdvanceInput;
         NoteToken(jtkString, QuoteStart, FPos);
@@ -2115,8 +2135,7 @@ begin
         while not IsAtEnd and (CurrentChar <> '''') do
           AdvanceInput;
         CurrentObjAttrs.Append(' ' + FormatPropertyKey(AttrName) + ': "' +
-          EscapeJSString(DecodeJSXCharacterReferences(
-            Copy(FSource, ValueStart, FPos - ValueStart))) + '"');
+          EscapeJSXString(Copy(FSource, ValueStart, FPos - ValueStart)) + '"');
         if not IsAtEnd then
           AdvanceInput;
         NoteToken(jtkString, QuoteStart, FPos);
@@ -2258,7 +2277,7 @@ begin
       if Text <> '' then
       begin
         Emit(', ');
-        Emit('"' + EscapeJSString(DecodeJSXCharacterReferences(Text)) + '"');
+        Emit('"' + EscapeJSXString(Text) + '"');
       end;
     end;
   end;

@@ -4,18 +4,23 @@ unit Goccia.JSX.CharacterReferences;
 
 interface
 
-{ Decodes HTML character references in a JSX attribute string or JSX text:
-  decimal (`&#65;`), lowercase-x hexadecimal (`&#x42;`), and the 253 named
-  character references (HTML 4.01's 252 entities plus XML's `apos`, matching
-  TypeScript and Babel). Any sequence that is not a valid reference — an
-  unknown name, a missing semicolon, malformed digits, uppercase `&#X`, or a
-  numeric code point above U+10FFFF — stays as written. }
-function DecodeJSXCharacterReferences(const AText: string): string;
+{ Reads the HTML character reference that starts at the `&` at AIndex of a
+  JSX attribute string or JSX text, as the JSX specification's
+  HTMLCharacterReference: decimal (`&#65;`), lowercase-x hexadecimal
+  (`&#x42;`), each with a value of at most U+10FFFF, or one of the 253 named
+  references (HTML 4.01's 252 entities plus XML's `apos`, as TypeScript and
+  Babel decode them). On success ACodePoint is its character and ANextIndex the
+  index after its `;`. Anything else, such as an unknown name, a missing `;`,
+  malformed digits, an uppercase `&#X` or a value past U+10FFFF, is no
+  reference and its characters stand for themselves. ASteps counts the digits
+  read towards the compile limits. }
+function TryDecodeJSXCharacterReference(const AText: string;
+  const AIndex: Integer; var ASteps: Integer; out ACodePoint: Cardinal;
+  out ANextIndex: Integer): Boolean;
 
 implementation
 
 uses
-  StringBuffer,
   TextSemantics,
 
   Goccia.NativeLimits;
@@ -33,12 +38,6 @@ const
   DECIMAL_BASE = 10;
   HEX_BASE = 16;
   HEX_ALPHA_OFFSET = 10;
-  BMP_MAX_CODE_POINT = $FFFF;
-  SUPPLEMENTARY_BASE = $10000;
-  HIGH_SURROGATE_BASE = $D800;
-  LOW_SURROGATE_BASE = $DC00;
-  SURROGATE_SHIFT = 10;
-  SURROGATE_LOW_MASK = $3FF;
 
   // Sorted by ASCII code-unit order for zero-allocation binary search.
   // 252 HTML 4.01 character entity references plus XML's apos (U+0027).
@@ -306,30 +305,6 @@ begin
     CheckCompileLimits(ASteps);
 end;
 
-procedure AppendCodePoint(var ABuffer: TStringBuffer;
-  const ACodePoint: Cardinal);
-var
-  Supplementary: Cardinal;
-begin
-  if ACodePoint <= BMP_MAX_CODE_POINT then
-    ABuffer.AppendChar(Char(ACodePoint))
-  else
-  begin
-    Supplementary := ACodePoint - SUPPLEMENTARY_BASE;
-    ABuffer.AppendChar(Char(HIGH_SURROGATE_BASE + (Supplementary shr SURROGATE_SHIFT)));
-    ABuffer.AppendChar(Char(LOW_SURROGATE_BASE + (Supplementary and SURROGATE_LOW_MASK)));
-  end;
-end;
-
-procedure AppendRange(var ABuffer: TStringBuffer; const AText: string;
-  const AStart, AEndExclusive: Integer);
-var
-  I: Integer;
-begin
-  for I := AStart to AEndExclusive - 1 do
-    ABuffer.AppendChar(AText[I]);
-end;
-
 function CompareNamedReference(const AText: string;
   const AStart, ALength: Integer; const AEntryName: string): Integer;
 var
@@ -379,19 +354,20 @@ begin
   end;
 end;
 
-function TryDecodeReferenceAt(const AText: string;
-  const AStart, ATextLength: Integer; var ASteps: Integer;
-  out ACodePoint: Cardinal; out ANextIndex: Integer): Boolean;
+function TryDecodeJSXCharacterReference(const AText: string;
+  const AIndex: Integer; var ASteps: Integer; out ACodePoint: Cardinal;
+  out ANextIndex: Integer): Boolean;
 var
-  Scan, DigitCount, NameStart, NameLimit: Integer;
+  Scan, DigitCount, NameStart, NameLimit, TextLength: Integer;
   Base, Digit, Value: Cardinal;
   IsHex, Overflowed: Boolean;
   C: Char;
 begin
   Result := False;
   ACodePoint := 0;
-  Scan := AStart + 1;
-  if Scan > ATextLength then
+  TextLength := Length(AText);
+  Scan := AIndex + 1;
+  if Scan > TextLength then
   begin
     ANextIndex := Scan;
     Exit;
@@ -400,7 +376,7 @@ begin
   if AText[Scan] = '#' then
   begin
     Inc(Scan);
-    if Scan > ATextLength then
+    if Scan > TextLength then
     begin
       ANextIndex := Scan;
       Exit;
@@ -421,7 +397,7 @@ begin
     DigitCount := 0;
     Value := 0;
     Overflowed := False;
-    while Scan <= ATextLength do
+    while Scan <= TextLength do
     begin
       CountStep(ASteps);
       C := AText[Scan];
@@ -445,7 +421,7 @@ begin
       Inc(Scan);
     end;
 
-    if (DigitCount > 0) and (not Overflowed) and (Scan <= ATextLength) and
+    if (DigitCount > 0) and (not Overflowed) and (Scan <= TextLength) and
        (AText[Scan] = ';') then
     begin
       ACodePoint := Value;
@@ -467,8 +443,8 @@ begin
 
   NameStart := Scan;
   NameLimit := NameStart + MAX_NAMED_REFERENCE_LENGTH;
-  if NameLimit > ATextLength + 1 then
-    NameLimit := ATextLength + 1;
+  if NameLimit > TextLength + 1 then
+    NameLimit := TextLength + 1;
 
   while Scan < NameLimit do
   begin
@@ -481,7 +457,7 @@ begin
       Break;
   end;
 
-  if (Scan <= ATextLength) and (AText[Scan] = ';') and
+  if (Scan <= TextLength) and (AText[Scan] = ';') and
      TryLookupNamedReference(AText, NameStart, Scan - NameStart, ACodePoint) then
   begin
     ANextIndex := Scan + 1;
@@ -489,62 +465,6 @@ begin
   end;
 
   ANextIndex := Scan;
-end;
-
-function DecodeJSXCharacterReferences(const AText: string): string;
-var
-  AmpIndex, ChunkStart, Index, NextIndex, Steps, TextLength: Integer;
-  CodePoint: Cardinal;
-  Buffer: TStringBuffer;
-  DecodedAny: Boolean;
-begin
-  TextLength := Length(AText);
-  AmpIndex := 0;
-  for Index := 1 to TextLength do
-    if AText[Index] = '&' then
-    begin
-      AmpIndex := Index;
-      Break;
-    end;
-  if AmpIndex = 0 then
-    Exit(AText);
-
-  Steps := COMPILE_LIMIT_STEPS;
-  DecodedAny := False;
-  ChunkStart := 1;
-  Index := AmpIndex;
-
-  while Index <= TextLength do
-  begin
-    CountStep(Steps);
-    if AText[Index] <> '&' then
-    begin
-      Inc(Index);
-      Continue;
-    end;
-
-    if TryDecodeReferenceAt(AText, Index, TextLength, Steps, CodePoint,
-         NextIndex) then
-    begin
-      if not DecodedAny then
-      begin
-        Buffer := TStringBuffer.Create(TextLength);
-        DecodedAny := True;
-      end;
-      AppendRange(Buffer, AText, ChunkStart, Index);
-      AppendCodePoint(Buffer, CodePoint);
-      Index := NextIndex;
-      ChunkStart := Index;
-    end
-    else
-      Index := NextIndex;
-  end;
-
-  if not DecodedAny then
-    Exit(AText);
-
-  AppendRange(Buffer, AText, ChunkStart, TextLength + 1);
-  Result := Buffer.ToString;
 end;
 
 end.

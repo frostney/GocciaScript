@@ -8,7 +8,6 @@ uses
   AllocationCounter,
   TestingPascalLibrary,
 
-  Goccia.JSX.CharacterReferences,
   Goccia.JSX.Transformer,
   Goccia.OriginMap;
 
@@ -17,10 +16,10 @@ type
   private
     procedure TestSourceWithoutJSXIsUnchanged;
     procedure TestScanAllocatesPerTokenNotPerCharacter;
-    procedure TestDecodeCharacterReferencesZeroAllocWhenUnchanged;
+    procedure TestAttributeStringAllocatesPerValueNotPerCharacter;
     procedure TestOriginMapAfterDecodedReferences;
     procedure TestEscapeDecodedSpecialCharactersInEmittedJS;
-    procedure TestEscapeRawLineSeparatorsInEmittedJS;
+    procedure TestKeepRawLineSeparatorsInEmittedJS;
   public
     procedure SetupTests; override;
   end;
@@ -28,6 +27,28 @@ type
 const
   REPEATED_ELEMENT = '1, x, "s", 2.5e3, ';
   REPEAT_COUNT = 2000;
+  REPEATED_VALUE_PART = 'a=1&b=2&amp x&#;';
+  VALUE_REPEAT_COUNT = 500;
+  MAX_VALUE_ALLOCATIONS = 50;
+
+{ The body of the first string literal after AMarker in AEmitted, escapes and
+  all, up to its closing quote. }
+function EmittedStringAfter(const AEmitted, AMarker: string): string;
+var
+  Start, I: Integer;
+begin
+  Start := Pos(AMarker, AEmitted);
+  if Start = 0 then
+    Exit('<' + AMarker + ' not emitted>');
+  Start := Start + Length(AMarker);
+  I := Start;
+  while (I <= Length(AEmitted)) and (AEmitted[I] <> '"') do
+    if AEmitted[I] = '\' then
+      Inc(I, 2)
+    else
+      Inc(I);
+  Result := Copy(AEmitted, Start, I - Start);
+end;
 
 function RepeatedSource: string;
 var
@@ -45,14 +66,14 @@ begin
     TestSourceWithoutJSXIsUnchanged);
   Test('scanning a source allocates per token, not per character',
     TestScanAllocatesPerTokenNotPerCharacter);
-  Test('decoding character references allocates nothing when nothing decodes',
-    TestDecodeCharacterReferencesZeroAllocWhenUnchanged);
+  Test('an attribute string allocates per value, not per character',
+    TestAttributeStringAllocatesPerValueNotPerCharacter);
   Test('origin map keeps original positions after decoded character references',
     TestOriginMapAfterDecodedReferences);
   Test('emitted JS escapes decoded NUL, line separators, and lone surrogates',
     TestEscapeDecodedSpecialCharactersInEmittedJS);
-  Test('emitted JS escapes a line or paragraph separator written in JSX',
-    TestEscapeRawLineSeparatorsInEmittedJS);
+  Test('emitted JS keeps a line or paragraph separator written in JSX',
+    TestKeepRawLineSeparatorsInEmittedJS);
 end;
 
 procedure TJSXTransformerTests.TestSourceWithoutJSXIsUnchanged;
@@ -87,25 +108,32 @@ begin
       [Allocations, Length(Source), 2 * REPEAT_COUNT]));
 end;
 
-procedure TJSXTransformerTests.TestDecodeCharacterReferencesZeroAllocWhenUnchanged;
+// Ampersands that start no reference, as in a URL's query, read on without
+// a string or a copy per character.
+procedure TJSXTransformerTests.TestAttributeStringAllocatesPerValueNotPerCharacter;
 var
-  Plain, UrlWithAmp, Decoded: string;
+  Value, Source: string;
+  TransformResult: TGocciaJSXTransformResult;
   Allocations: Int64;
+  I: Integer;
 begin
-  Plain := 'plain attribute text without references';
-  UrlWithAmp := 'https://example.com/?a=1&b=2&nope;&amp';
-
+  Value := '';
+  for I := 1 to VALUE_REPEAT_COUNT do
+    Value := Value + REPEATED_VALUE_PART;
+  Source := 'const el = <a t="' + Value + '" />;';
   StartCountingAllocations;
-  Decoded := DecodeJSXCharacterReferences(Plain);
+  TransformResult := TGocciaJSXTransformer.Transform(Source, 'input.jsx');
   Allocations := StopCountingAllocations;
-  Expect<string>(Decoded).ToBe(Plain);
-  Expect<Int64>(Allocations).ToBe(0);
-
-  StartCountingAllocations;
-  Decoded := DecodeJSXCharacterReferences(UrlWithAmp);
-  Allocations := StopCountingAllocations;
-  Expect<string>(Decoded).ToBe(UrlWithAmp);
-  Expect<Int64>(Allocations).ToBe(0);
+  try
+    Expect<string>(EmittedStringAfter(TransformResult.Source, 't: "'))
+      .ToBe(Value);
+    if Allocations > MAX_VALUE_ALLOCATIONS then
+      Fail(Format('%d allocations for a value of %d characters; expected at most %d',
+        [Allocations, Length(Value), MAX_VALUE_ALLOCATIONS]));
+  finally
+    TransformResult.SourceMap.Free;
+    TransformResult.OriginMap.Free;
+  end;
 end;
 
 procedure TJSXTransformerTests.TestOriginMapAfterDecodedReferences;
@@ -143,21 +171,24 @@ var
   Source: string;
   TransformResult: TGocciaJSXTransformResult;
 begin
-  Source := 'const el = <a v="&#0;5&#10;&#13;&#9;&#x2028;&#x2029;&#xD800;|&#xDC00;&quot;&#92;" />;';
+  Source := 'const el = <a v="&#0;5&#10;&#13;&#9;&#x2028;&#x2029;&#xD800;|' +
+    '&#xDC00;&quot;&#92;&#x1F600;">&#x2028;&#0;7</a>;';
   TransformResult := TGocciaJSXTransformer.Transform(Source, 'input.jsx');
   try
-    Expect<Boolean>(Pos('\u00005\n\r\t\u2028\u2029\uD800|\uDC00\"\\',
-      TransformResult.Source) > 0).ToBe(True);
+    Expect<string>(EmittedStringAfter(TransformResult.Source, 'v: "')).ToBe(
+      '\u00005\n\r\t\u2028\u2029\uD800|\uDC00\"\\' + #$D83D + #$DE00);
+    Expect<string>(EmittedStringAfter(TransformResult.Source, '}, "')).ToBe(
+      '\u2028\u00007');
   finally
     TransformResult.SourceMap.Free;
     TransformResult.OriginMap.Free;
   end;
 end;
 
-{ A raw U+2028 or U+2029 left in the emitted string would end a line for
-  the lexer, so every later position in the file would be counted a line too
-  far. }
-procedure TJSXTransformerTests.TestEscapeRawLineSeparatorsInEmittedJS;
+{ A U+2028 or U+2029 written in JSX ends a line, as it does anywhere in a
+  source file, so the emitted string keeps it raw and the lines after it keep
+  their numbers. }
+procedure TJSXTransformerTests.TestKeepRawLineSeparatorsInEmittedJS;
 var
   Source: string;
   TransformResult: TGocciaJSXTransformResult;
@@ -165,10 +196,10 @@ begin
   Source := 'const el = <a v="x' + #$2028 + 'y">p' + #$2029 + 'q</a>;';
   TransformResult := TGocciaJSXTransformer.Transform(Source, 'input.jsx');
   try
-    Expect<Integer>(Pos(#$2028, TransformResult.Source)).ToBe(0);
-    Expect<Integer>(Pos(#$2029, TransformResult.Source)).ToBe(0);
-    Expect<Boolean>(Pos('"x\u2028y"', TransformResult.Source) > 0).ToBe(True);
-    Expect<Boolean>(Pos('"p\u2029q"', TransformResult.Source) > 0).ToBe(True);
+    Expect<string>(EmittedStringAfter(TransformResult.Source, 'v: "'))
+      .ToBe('x' + #$2028 + 'y');
+    Expect<string>(EmittedStringAfter(TransformResult.Source, '}, "'))
+      .ToBe('p' + #$2029 + 'q');
   finally
     TransformResult.SourceMap.Free;
     TransformResult.OriginMap.Free;

@@ -686,6 +686,18 @@ describe("ast.parse with expressions", () => {
     expect(findAll(result.root, "ObjectExpression")).toEqual([]);
   });
 
+  test("with jsx on, an expression after a decoded character reference is measured in the file", () => {
+    const source =
+      "const view = <a t=\"&amp;&amp;&#x1F600;\" u={f(1)}>\n  &copy;&lt; {g(2)}\n</a>; h(3);\n";
+    const result = parseExpressions(source, { jsx: true, fileName: "view.tsx" });
+
+    expect(findAll(result.root, "CallExpression").map((call) => text(result, call))).toEqual([
+      "f(1)",
+      "g(2)",
+      "h(3)",
+    ]);
+  });
+
   test("a deeply nested expression does not exhaust the stack", () => {
     const depth = 400;
     const source = `x = ${"(".repeat(depth)}1${")".repeat(depth)};\n`;

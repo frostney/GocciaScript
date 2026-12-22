@@ -7,54 +7,67 @@ const createElement = (tag, props, ...children) => ({ tag, props, children });
 const Fragment = Symbol("Fragment");
 
 describe("JSX HTML character references", () => {
-  test("decodes named, decimal, and hexadecimal references in double-quoted attributes", () => {
+  test("decodes named references in double-quoted attributes", () => {
     const el = (
       <a
         amp="a &amp; b"
         xml="&quot;&lt;&gt;&apos;"
-        numeric="&#65;&#x42;&#x1F600;"
-        leadingZeros="&#000065;&#x000042;"
         latin="&nbsp;|&copy;|&AElig;|&zwnj;|&thetasym;"
         caseSensitive="&Agrave;&agrave;&Alpha;&alpha;&Dagger;&dagger;"
-        maxCodePoint="&#1114111;&#x10FFFF;"
       />
     );
     expect(el.props.amp).toBe("a & b");
     expect(el.props.xml).toBe("\"<>'");
-    expect(el.props.numeric).toBe("AB\u{1F600}");
-    expect(el.props.leadingZeros).toBe("AB");
-    expect(el.props.latin).toBe("\u00A0|\u00A9|\u00C6|\u200C|\u03D1");
-    expect(el.props.caseSensitive).toBe("\u00C0\u00E0\u0391\u03B1\u2021\u2020");
-    expect(el.props.maxCodePoint).toBe("\u{10FFFF}\u{10FFFF}");
+    expect(el.props.latin).toBe(" |©|Æ|‌|ϑ");
+    expect(el.props.caseSensitive).toBe("ÀàΑα‡†");
+  });
+
+  test("decodes decimal references in double-quoted attributes", () => {
+    const el = <a plain="&#65;&#66;" leadingZeros="&#000065;" astral="&#128512;" max="&#1114111;" />;
+    expect(el.props.plain).toBe("AB");
+    expect(el.props.leadingZeros).toBe("A");
+    expect(el.props.astral).toBe("\u{1F600}");
+    expect(el.props.max).toBe("\u{10FFFF}");
+  });
+
+  test("decodes lowercase-x hexadecimal references in double-quoted attributes", () => {
+    const el = <a plain="&#x42;&#x4a;" leadingZeros="&#x000042;" astral="&#x1F600;" max="&#x10FFFF;" />;
+    expect(el.props.plain).toBe("BJ");
+    expect(el.props.leadingZeros).toBe("B");
+    expect(el.props.astral).toBe("\u{1F600}");
+    expect(el.props.max).toBe("\u{10FFFF}");
   });
 
   test("decodes character references in single-quoted attributes", () => {
     const el = <a title='it&apos;s &quot;ok&quot; &#65;&#x42; &copy;' />;
-    expect(el.props.title).toBe("it's \"ok\" AB \u00A9");
+    expect(el.props.title).toBe("it's \"ok\" AB ©");
   });
 
   test("decodes character references in JSX text and fragments", () => {
     const el = <a>a &amp; b &lt;i&gt; &#65;&#x42;&#x1F600; &nope; &copy;</a>;
-    expect(el.children).toEqual(["a & b <i> AB\u{1F600} &nope; \u00A9"]);
+    expect(el.children).toEqual(["a & b <i> AB\u{1F600} &nope; ©"]);
 
     const frag = <>&copy; 2026 &mdash; &#x2603;</>;
     expect(frag.tag).toBe(Fragment);
-    expect(frag.children).toEqual(["\u00A9 2026 \u2014 \u2603"]);
+    expect(frag.children).toEqual(["© 2026 — ☃"]);
   });
 
-  test("decodes references inside nested elements in attribute expressions and templates", () => {
+  test("decodes references in elements inside attribute expressions and spread", () => {
     const el = (
       <div
         header={<span title="a &amp; b">&copy;</span>}
         {...{ footer: <em label='&apos;hi&apos;'>&#65;</em> }}
-      >
-        {`prefix ${<b>&lt;tag&gt;</b>}`}
-      </div>
+      />
     );
     expect(el.props.header.props.title).toBe("a & b");
-    expect(el.props.header.children).toEqual(["\u00A9"]);
+    expect(el.props.header.children).toEqual(["©"]);
     expect(el.props.footer.props.label).toBe("'hi'");
     expect(el.props.footer.children).toEqual(["A"]);
+  });
+
+  test("decodes references in an element inside a template substitution", () => {
+    const el = <div>{`prefix ${(<b>&lt;tag&gt;</b>).children[0]}`}</div>;
+    expect(el.children).toEqual(["prefix <tag>"]);
   });
 
   test("decodes JSX text references after whitespace trimming", () => {
@@ -73,7 +86,7 @@ describe("JSX HTML character references", () => {
         &nbsp;x&nbsp;
       </a>
     );
-    expect(multiLineNbsp.children).toEqual(["\u00A0x\u00A0"]);
+    expect(multiLineNbsp.children).toEqual([" x "]);
 
     const onlySpaceRef = (
       <a>
@@ -89,28 +102,41 @@ describe("JSX HTML character references", () => {
     expect(plainWhitespace.children).toEqual([]);
   });
 
-  test("leaves unknown names, HTML5-only names, missing semicolons, and malformed or out-of-range numeric references as written", () => {
+  test("leaves unknown names and HTML5-only names as written", () => {
+    const el = <a t="&nope; &AMP; &lbrace; &thetasymx;">&nope; &lbrace;</a>;
+    expect(el.props.t).toBe("&nope; &AMP; &lbrace; &thetasymx;");
+    expect(el.children).toEqual(["&nope; &lbrace;"]);
+  });
+
+  test("leaves a reference without its semicolon as written", () => {
+    const el = <a t="&amp x &#65 &#x42 &amp">&amp x &#65</a>;
+    expect(el.props.t).toBe("&amp x &#65 &#x42 &amp");
+    expect(el.children).toEqual(["&amp x &#65"]);
+  });
+
+  test("leaves malformed numeric references and an uppercase X as written", () => {
+    const el = <a t="&#; &#x; &#xZZ; &#1_0; &#X41;">&#; &#x; &#xZZ; &#X41;</a>;
+    expect(el.props.t).toBe("&#; &#x; &#xZZ; &#1_0; &#X41;");
+    expect(el.children).toEqual(["&#; &#x; &#xZZ; &#X41;"]);
+  });
+
+  test("leaves numeric references past U+10FFFF as written", () => {
     const el = (
-      <a
-        unknown="&nope; &AMP; &lbrace;"
-        noSemi="&amp x &amp"
-        malformed="&#; &#x; &#xZZ; &#X41;"
-        outOfRange="&#1114112; &#x110000; &#999999999999999999999999;"
-        adjacent="&&amp; &amp;; &#12&amp; &foo&amp; &thetasymx;"
-        url="https://example.com/?a=1&b=2&copy=3"
-      >
-        &nope; &lbrace; &amp &#; &#x; &#xZZ; &#X41; &#1114112; &#x110000; &&amp;
-      </a>
+      <a t="&#1114112; &#x110000; &#999999999999999999999999;">&#1114112; &#x110000;</a>
     );
-    expect(el.props.unknown).toBe("&nope; &AMP; &lbrace;");
-    expect(el.props.noSemi).toBe("&amp x &amp");
-    expect(el.props.malformed).toBe("&#; &#x; &#xZZ; &#X41;");
-    expect(el.props.outOfRange).toBe("&#1114112; &#x110000; &#999999999999999999999999;");
-    expect(el.props.adjacent).toBe("&& &; &#12& &foo& &thetasymx;");
-    expect(el.props.url).toBe("https://example.com/?a=1&b=2&copy=3");
-    expect(el.children).toEqual([
-      "&nope; &lbrace; &amp &#; &#x; &#xZZ; &#X41; &#1114112; &#x110000; &&",
-    ]);
+    expect(el.props.t).toBe("&#1114112; &#x110000; &#999999999999999999999999;");
+    expect(el.children).toEqual(["&#1114112; &#x110000;"]);
+  });
+
+  test("decodes a reference right after an ampersand that starts none", () => {
+    const el = <a t="&&amp; &amp;; &#12&amp; &foo&amp;">&&amp;</a>;
+    expect(el.props.t).toBe("&& &; &#12& &foo&");
+    expect(el.children).toEqual(["&&"]);
+  });
+
+  test("leaves a URL's query string as written", () => {
+    const el = <a href="https://example.com/?a=1&b=2&copy=3" />;
+    expect(el.props.href).toBe("https://example.com/?a=1&b=2&copy=3");
   });
 
   test("decodes each reference once, so a decoded ampersand does not start another reference", () => {
@@ -136,7 +162,7 @@ describe("JSX HTML character references", () => {
       </a>
     );
     expect(el.props.quoteAndSlash).toBe('"\\\'\\&');
-    expect(el.props.lineTerms).toBe("\n\r\t\u2028\u2029");
+    expect(el.props.lineTerms).toBe("\n\r\t  ");
     expect(el.props.nulBeforeDigit).toBe("\u00005\u00009");
     expect(el.props.surrogates.length).toBe(6);
     expect(el.props.surrogates.charCodeAt(0)).toBe(0xD800);
@@ -144,7 +170,7 @@ describe("JSX HTML character references", () => {
     expect(el.props.surrogates.charCodeAt(2)).toBe(0xDC00);
     expect(el.props.surrogates.charCodeAt(3)).toBe(0x7C);
     expect(el.props.surrogates.codePointAt(4)).toBe(0x10000);
-    expect(el.children[0]).toBe('"\\\n\r\t\u2028\u2029\u00007\uD800');
+    expect(el.children[0]).toBe('"\\\n\r\t  \u00007\uD800');
   });
 
   test("does not touch JavaScript strings or template literals in expression containers or outside JSX", () => {
@@ -163,9 +189,9 @@ describe("JSX HTML character references", () => {
     expect(el.children).toEqual(["&amp;", "&#65; &copy;"]);
   });
 
-  test("preserves backslash-terminated attributes alongside character references", () => {
+  test("decodes a reference before a backslash that ends an attribute string", () => {
     const el = <div title="a &amp; b\" next="&copy;" />;
     expect(el.props.title).toBe("a & b\\");
-    expect(el.props.next).toBe("\u00A9");
+    expect(el.props.next).toBe("©");
   });
 });
