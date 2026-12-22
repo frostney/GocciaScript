@@ -58,6 +58,16 @@ describe("data module load failures", () => {
     expect(error.columnNumber).toBeUndefined();
   });
 
+  test("JSONC parse failure counts CR line ends in its message without position properties", async () => {
+    const specifier = "../../../fixtures/modules/malformed-jsonc-cr.jsonc";
+    const error = await importFailure(specifier);
+    expect(error instanceof SyntaxError).toBe(true);
+    expectSpecifierOnly(error.message, "Failed to parse JSON5 module", specifier);
+    expect(error.message.endsWith("JSON5: invalid character '}' at 3:1")).toBe(true);
+    expect(error.lineNumber).toBeUndefined();
+    expect(error.columnNumber).toBeUndefined();
+  });
+
   test("CSV parse failure names the specifier, not the host path", async () => {
     const specifier = "../../../fixtures/modules/malformed-csv-module.csv";
     expectSpecifierOnly(await importFailureMessage(specifier),
