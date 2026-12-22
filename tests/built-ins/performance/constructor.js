@@ -4,7 +4,7 @@ features: [performance]
 ---*/
 
 describe("Performance", () => {
-  test("is exposed as a non-enumerable global interface object while performance is enumerable", () => {
+  test("is exposed as a non-enumerable global interface object", () => {
     const ctorDesc = Object.getOwnPropertyDescriptor(globalThis, "Performance");
     expect(typeof Performance).toBe("function");
     expect(globalThis.Performance).toBe(Performance);
@@ -13,7 +13,9 @@ describe("Performance", () => {
     expect(ctorDesc.enumerable).toBe(false);
     expect(ctorDesc.configurable).toBe(true);
     expect(Object.keys(globalThis).includes("Performance")).toBe(false);
+  });
 
+  test("global performance attribute is an enumerable, writable, configurable data property", () => {
     const perfDesc = Object.getOwnPropertyDescriptor(globalThis, "performance");
     expect(perfDesc.value).toBe(performance);
     expect(perfDesc.writable).toBe(true);

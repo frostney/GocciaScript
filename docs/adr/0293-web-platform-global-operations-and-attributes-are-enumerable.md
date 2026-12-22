@@ -29,8 +29,8 @@ Web IDL defines how a `[Global]` interface's members and references are installe
   (§3.7) and namespace objects (§3.13) are defined on the global object through
   `DefineMethodProperty(target, id, object, false)`, which makes them writable, configurable and **not** enumerable.
 
-The HTML Living Standard (`https://html.spec.whatwg.org/multipage/webappapis.html` §8.2 `WindowOrWorkerGlobalScope`,
-`GlobalEventHandlers`, `WindowEventHandlers`, and `https://html.spec.whatwg.org/multipage/workers.html`
+The HTML Living Standard (`https://html.spec.whatwg.org/multipage/webappapis.html` §8.2 `WindowOrWorkerGlobalScope`;
+§8.1.8.2 `GlobalEventHandlers`, `WindowEventHandlers`; and `https://html.spec.whatwg.org/multipage/workers.html`
 `WorkerGlobalScope`, read 2026-12-22), the Fetch Living Standard (`https://fetch.spec.whatwg.org/`, read 2026-12-22),
 and High Resolution Time (`https://w3c.github.io/hr-time/`, read 2026-12-22) place the following operations and
 attributes on the global scope:

@@ -894,6 +894,42 @@ await section("Bare Loader: no runtime globals...", async () => {
     throw new Error(`Bare runtime-global check mismatch, got: ${output}`);
 });
 
+await section("Bare Loader: only atob and btoa are enumerable on globalThis...", async () => {
+  const source = [
+    "print(Object.keys(globalThis).sort().join(','));",
+    "print(Object.getOwnPropertyDescriptor(globalThis, 'atob').enumerable, Object.getOwnPropertyDescriptor(globalThis, 'btoa').enumerable);",
+    "print(Object.getOwnPropertyDescriptor(globalThis, 'Object').enumerable, Object.getOwnPropertyDescriptor(globalThis, 'DOMException').enumerable);",
+    "",
+  ].join("\n");
+  for (const env of [{}, { GOCCIA_LAZY_SETUP: "0" }]) {
+    const proc = spawnSync([BARE], {
+      stdin: new TextEncoder().encode(source),
+      stdout: "pipe",
+      stderr: "pipe",
+      env: { ...process.env, ...env },
+    });
+    const out = normalizeLineEndings(proc.stdout.toString()).trim();
+    if (proc.exitCode !== 0 || out !== "atob,btoa\ntrue true\nfalse false")
+      throw new Error(`Bare loader global enumerability mismatch (${JSON.stringify(env)}):\nstdout=${out}\nstderr=${proc.stderr.toString()}`);
+  }
+});
+
+await section("Runner: only the 10 web platform global operations and attributes are enumerable on globalThis...", async () => {
+  const source = "console.log(Object.keys(globalThis).sort().join(','));\n";
+  const want = "atob,btoa,fetch,onerror,onrejectionhandled,onunhandledrejection,performance,queueMicrotask,reportError,structuredClone";
+  for (const env of [{}, { GOCCIA_LAZY_SETUP: "0" }]) {
+    const proc = spawnSync([RUNNER], {
+      stdin: new TextEncoder().encode(source),
+      stdout: "pipe",
+      stderr: "pipe",
+      env: { ...process.env, ...env },
+    });
+    const firstLine = normalizeLineEndings(proc.stdout.toString()).split("\n")[0]?.trim() ?? "";
+    if (proc.exitCode !== 0 || firstLine !== want)
+      throw new Error(`Runner global enumerability mismatch (${JSON.stringify(env)}):\nstdout=${proc.stdout.toString()}\nstderr=${proc.stderr.toString()}`);
+  }
+});
+
 await section("Bare Loader: module source type...", async () => {
   const proc = spawnSync([BARE, "--print", "--source-type=module"], {
     stdin: new TextEncoder().encode("this === undefined;\n"),
@@ -19610,29 +19646,6 @@ await section("Bare Loader: goccia:test is absent along with the rest of the run
       throw new Error(`Bare loader attaches no runtime, so goccia:test must not resolve:\n${out}`);
     if (!out.includes('Cannot resolve bare module specifier "goccia:test"'))
       throw new Error(`Bare loader should report goccia:test as unresolvable:\n${out}`);
-  } finally {
-    clean(tmp);
-  }
-});
-
-await section("Bare Loader: only atob and btoa are enumerable on globalThis...", async () => {
-  const tmp = makeTmp();
-  try {
-    const file = join(tmp, "bare-enum.js");
-    writeFileSync(
-      file,
-      [
-        "print(Object.keys(globalThis).sort().join(','));",
-        "print(Object.getOwnPropertyDescriptor(globalThis, 'atob').enumerable, Object.getOwnPropertyDescriptor(globalThis, 'btoa').enumerable);",
-        "print(Object.getOwnPropertyDescriptor(globalThis, 'Object').enumerable, Object.getOwnPropertyDescriptor(globalThis, 'DOMException').enumerable);",
-      ].join("\n"),
-    );
-    for (const env of [{}, { GOCCIA_LAZY_SETUP: "0" }]) {
-      const proc = spawnSync([BARE, file], { stdout: "pipe", stderr: "pipe", env: { ...process.env, ...env } });
-      const out = normalizeLineEndings(proc.stdout.toString()).trim();
-      if (proc.exitCode !== 0 || out !== "atob,btoa\ntrue true\nfalse false")
-        throw new Error(`Bare loader global enumerability mismatch (${JSON.stringify(env)}):\nstdout=${out}\nstderr=${proc.stderr.toString()}`);
-    }
   } finally {
     clean(tmp);
   }
