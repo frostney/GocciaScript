@@ -3,12 +3,14 @@ program Goccia.ModuleResolver.Test;
 {$I Goccia.inc}
 
 uses
+  Classes,
   SysUtils,
 
   FileUtils,
   TestingPascalLibrary,
 
   Goccia.ModuleResolver,
+  Goccia.Modules.ContentProvider,
   Goccia.TestSetup;
 
 type
@@ -21,8 +23,12 @@ type
   TModuleResolverTests = class(TTestSuite)
   private
     FProbeCalled: Boolean;
+    FNulProbed: Boolean;
     function CreateResolver: TTestModuleResolver;
     procedure RecordProbe(const ACandidatePath: string);
+    procedure RecordNulProbe(const ACandidatePath: string);
+    function GrantNodeModules(const ASpecifier, AImportingDirectory: string;
+      out ACeiling: string): Boolean;
 
     procedure TestHasAliasMatchesExactAlias;
     procedure TestHasAliasRejectsChildPathForExactAlias;
@@ -33,6 +39,8 @@ type
     procedure TestResolveFailureForRelativeSpecifierHidesHostPath;
     procedure TestResolveFailureForAliasHidesHostPath;
     procedure TestResolveRefusesSpecifierWithEmbeddedNulBeforeProbe;
+    procedure TestResolveRefusesPackageTargetWithEmbeddedNul;
+    procedure TestFileSystemContentRefusesPathWithEmbeddedNul;
   public
     procedure SetupTests; override;
   end;
@@ -61,11 +69,28 @@ begin
   Test('Resolve failure for alias hides the host path', TestResolveFailureForAliasHidesHostPath);
   Test('Resolve refuses a specifier or alias target with an embedded NUL before probing',
     TestResolveRefusesSpecifierWithEmbeddedNulBeforeProbe);
+  Test('Resolve refuses a package exports target with an embedded NUL without probing it',
+    TestResolveRefusesPackageTargetWithEmbeddedNul);
+  Test('File system module content refuses a path with an embedded NUL',
+    TestFileSystemContentRefusesPathWithEmbeddedNul);
 end;
 
 procedure TModuleResolverTests.RecordProbe(const ACandidatePath: string);
 begin
   FProbeCalled := True;
+end;
+
+procedure TModuleResolverTests.RecordNulProbe(const ACandidatePath: string);
+begin
+  if Pos(#0, ACandidatePath) > 0 then
+    FNulProbed := True;
+end;
+
+function TModuleResolverTests.GrantNodeModules(const ASpecifier,
+  AImportingDirectory: string; out ACeiling: string): Boolean;
+begin
+  ACeiling := '';
+  Result := True;
 end;
 
 function TModuleResolverTests.CreateResolver: TTestModuleResolver;
@@ -322,6 +347,106 @@ begin
       Resolver.Free;
     end;
   finally
+    RemoveTempTree(TempDir);
+  end;
+end;
+
+procedure TModuleResolverTests.TestResolveRefusesPackageTargetWithEmbeddedNul;
+var
+  EntryPath, FailureMessage, ModulesDirectory, TempDir: string;
+  Raised: Boolean;
+  Resolver: TTestModuleResolver;
+begin
+  TempDir := CreateUniqueTempDir('goccia_resolver_nul_package_');
+  try
+    ModulesDirectory := TempDir + PathDelim + 'node_modules' + PathDelim;
+    ForceDirectories(ModulesDirectory + 'goodpkg');
+    ForceDirectories(ModulesDirectory + 'badpkg');
+    WriteUTF8FileText(ModulesDirectory + 'goodpkg' + PathDelim + 'package.json',
+      '{"name":"goodpkg","type":"module","exports":{".":"./index.js"}}');
+    WriteUTF8FileText(ModulesDirectory + 'goodpkg' + PathDelim + 'index.js',
+      'export const g = 1;');
+    { The JSON escape names U+0000, so the target the manifest gives is
+      ./index.js, a NUL, then zzz. }
+    WriteUTF8FileText(ModulesDirectory + 'badpkg' + PathDelim + 'package.json',
+      '{"name":"badpkg","type":"module","exports":{".":"./index.js\u0000zzz"}}');
+    WriteUTF8FileText(ModulesDirectory + 'badpkg' + PathDelim + 'index.js',
+      'export const b = 1;');
+    EntryPath := TempDir + PathDelim + 'entry.js';
+    Resolver := TTestModuleResolver.Create(TempDir);
+    try
+      Resolver.NodeModulesGrant := GrantNodeModules;
+      Resolver.ProbeGuard := RecordNulProbe;
+
+      { The same setup resolves a package whose target has no NUL. }
+      Expect<Boolean>(Pos('goodpkg' + PathDelim + 'index.js',
+        Resolver.Resolve('goodpkg', EntryPath)) > 0).ToBe(True);
+
+      FNulProbed := False;
+      Raised := False;
+      FailureMessage := '';
+      try
+        Resolver.Resolve('badpkg', EntryPath);
+      except
+        on E: EModuleNotFound do
+        begin
+          Raised := True;
+          FailureMessage := E.Message;
+        end;
+      end;
+      Expect<Boolean>(Raised).ToBe(True);
+      Expect<Boolean>(FNulProbed).ToBe(False);
+      Expect<string>(FailureMessage).ToBe(
+        Format(MODULE_NOT_FOUND_MESSAGE_FORMAT, ['badpkg']));
+    finally
+      Resolver.Free;
+    end;
+  finally
+    RemoveTempTree(TempDir);
+  end;
+end;
+
+procedure TModuleResolverTests.TestFileSystemContentRefusesPathWithEmbeddedNul;
+var
+  Content: TGocciaModuleContent;
+  LastModified: TDateTime;
+  NulPath, PresentPath, TempDir: string;
+  Provider: TGocciaFileSystemModuleContentProvider;
+  Raised: Boolean;
+begin
+  TempDir := CreateUniqueTempDir('goccia_content_nul_');
+  Provider := TGocciaFileSystemModuleContentProvider.Create;
+  try
+    PresentPath := TempDir + PathDelim + 'present.js';
+    WriteUTF8FileText(PresentPath, 'export const x = 1;');
+    NulPath := PresentPath + #0 + 'zzz';
+
+    Expect<Boolean>(Provider.Exists(PresentPath)).ToBe(True);
+    Expect<Boolean>(Provider.Exists(NulPath)).ToBe(False);
+    Expect<Boolean>(Provider.TryGetLastModified(NulPath, LastModified))
+      .ToBe(False);
+
+    Raised := False;
+    Content := nil;
+    try
+      Content := Provider.LoadContent(NulPath);
+    except
+      on EFOpenError do
+        Raised := True;
+    end;
+    Content.Free;
+    Expect<Boolean>(Raised).ToBe(True);
+
+    Raised := False;
+    try
+      Provider.LoadContentBytesBounded(NulPath, 1024);
+    except
+      on EFOpenError do
+        Raised := True;
+    end;
+    Expect<Boolean>(Raised).ToBe(True);
+  finally
+    Provider.Free;
     RemoveTempTree(TempDir);
   end;
 end;
