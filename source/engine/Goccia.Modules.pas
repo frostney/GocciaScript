@@ -2928,15 +2928,14 @@ begin
   Result := ThrowTypeError('AbstractModuleSource is an abstract class and cannot be constructed');
 end;
 
-{ 28.1.3.1 get %AbstractModuleSource%.prototype [ @@toStringTag ]: the [[ModuleSourceClassName]] of a module
-  source, else undefined (the engine has no module source objects) }
+{ 28.1.3.2 get %AbstractModuleSource%.prototype [ @@toStringTag ]: the [[ModuleSourceClassName]] of a module
+  source, else undefined. A module source is told by its own mark (JSModSourceKey), never by one it inherits: an
+  object that only inherits from a source is not one, and a lookup along the prototype chain would hand the key to a
+  Proxy's get trap there, which could then add the mark to any object or delete it from a source }
 function AMS_ToStringTag(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
-var Mark: TValue;
 begin
-  Mark := VUndefined;
-  if IsObject(Args[0]) and (JSModSourceKey <> nil) and (ObjOf(Args[0])^.OKind <> okProxy) then
-    if not GetV(Args[0], JSModSourceKey, Mark) then Exit(False);
-  if (IsObject(HostModSource) and (Args[0] = HostModSource)) or (Mark = VTrue) then
+  if IsObject(Args[0]) and (JSModSourceKey <> nil) and (ObjOf(Args[0])^.OKind <> okProxy) and
+    (GetOwnSlot(ObjOf(Args[0]), JSModSourceKey) >= 0) then
     Res := StrFromUnicode('ModuleSource')
   else Res := VUndefined;
   Result := True;
@@ -2991,6 +2990,7 @@ begin
   GetV(RootAt(TempTop - 1), AtomPrototype, P);
   PushRoot(MkPtr(NewPlainObject(P, 4)));
   HostModSource := MkPtr(NewPlainObject(RootAt(TempTop - 1), 4));
+  DefineOwn(HostModSource, JSModSourceKey, VTrue, pfHidden);
   PopRoots(2);
   Result := HostModSource;
 end;
@@ -3232,7 +3232,7 @@ begin
   AddRoot(@AMSCtor); AddRoot(@HostModSource); AddRoot(@JSModSourceProto);
   RealmVals([@AMSCtor, @HostModSource, @JSModSourceProto]);
   { one per agent: a source object made before a ShadowRealm keeps its mark after the realm is made }
-  if not RealmInit then JSModSourceKey := NewKeyAtom('%moduleSource', kfInternal);
+  if not RealmInit then JSModSourceKey := NewKeyAtom('%moduleSource', kfInternal or kfBuiltinSlot);
   { the module map and the pending dynamic imports belong to the agent's first realm }
   if RealmInit then Exit;
   Mods := TList<TModRec>.Create;

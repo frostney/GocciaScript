@@ -486,9 +486,11 @@ function IntAtomIfExists(I: Int64): PStr;
   Text is only a description. Ordinary keys (atoms) have Extra 0. }
 const
   kfSymbol = 1; kfPrivate = 2; kfInternal = 4;
-  { with kfPrivate: a private name of a class that a prelude defining built-ins makes (Goccia.VM's XPrivateKeyAt,
-    Goccia.Instructions' pkBuiltins), which stands for a built-in's internal slot, so an object holding one is an
-    instance of that built-in (HasBuiltinSlot) }
+  { stands for a built-in's internal slot, so an object holding one is an instance of that built-in
+    (HasBuiltinSlot), which structuredClone refuses unless a branch for a cloneable type (DOMException, Blob, File)
+    takes it first. With kfPrivate: a private name of a class that a prelude defining built-ins makes (Goccia.VM's
+    XPrivateKeyAt, Goccia.Instructions' pkBuiltins). With kfInternal: the key that brands an object native code made
+    (ShadowRealm, the FFI's objects, module sources; ADR 0297), which the engine reads only on the object itself }
   kfBuiltinSlot = 16;
   { a flat ckString owned exclusively by cfSlice views that grow backward from the end (PrependChars);
     never exposed to JavaScript directly. Its Hash field holds UsedStart (0..Len): characters at indices
@@ -529,8 +531,8 @@ function NewDictShape(Proto: TValue): PShape;
   that recorded S (the global object, when a global lexical binding starts to shadow one of its properties) }
 function ShapeFork(S: PShape): PShape;
 function ShapeLookup(S: PShape; Key: PStr): Integer;
-{ O holds a private element marked kfBuiltinSlot: an instance of a built-in written in a prelude, whose internal
-  slots are those elements, whatever its prototype is now }
+{ O holds a key marked kfBuiltinSlot (a prelude built-in's private element, or the internal key that brands an object
+  native code made): an instance of a built-in, whatever its prototype is now }
 function HasBuiltinSlot(O: PObj): Boolean;
 function ShapeAdd(S: PShape; Key: PStr; Flags: Byte): PShape;
 procedure ScanShapesForGC;

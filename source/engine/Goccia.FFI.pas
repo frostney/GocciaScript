@@ -2035,11 +2035,11 @@ begin
     AddRoot(@TypeProto); AddRoot(@AggProto); AddRoot(@ABProto); AddRoot(@AccFns);
     AddRoot(@CbFns); AddRoot(@CallPending); AddRoot(@CbProto); AddRoot(@VAProto); AddRoot(@CbCloseFn);
   end;
-  KLib := NewKeyAtom('%ffiLibrary', kfInternal);
-  KPtr := NewKeyAtom('%ffiPointer', kfInternal);
+  KLib := NewKeyAtom('%ffiLibrary', kfInternal or kfBuiltinSlot);
+  KPtr := NewKeyAtom('%ffiPointer', kfInternal or kfBuiltinSlot);
   KPtrLib := NewKeyAtom('%ffiPointerLibrary', kfInternal);
-  KType := NewKeyAtom('%ffiType', kfInternal);
-  KAgg := NewKeyAtom('%ffiAggregate', kfInternal);
+  KType := NewKeyAtom('%ffiType', kfInternal or kfBuiltinSlot);
+  KAgg := NewKeyAtom('%ffiAggregate', kfInternal or kfBuiltinSlot);
   KBuf := NewKeyAtom('%ffiBuffer', kfInternal);
   KOff := NewKeyAtom('%ffiOffset', kfInternal);
   KRoot := NewKeyAtom('%ffiRoot', kfInternal);
@@ -2054,8 +2054,8 @@ begin
   DefineTag(TypeProto, 'FFIType');
   AggProto := MkPtr(NewPlainObject(ObjectProto, 2));
   DefineTag(AggProto, 'FFIAggregate');
-  KCb := NewKeyAtom('%ffiCallback', kfInternal);
-  KVA := NewKeyAtom('%ffiVarArgs', kfInternal);
+  KCb := NewKeyAtom('%ffiCallback', kfInternal or kfBuiltinSlot);
+  KVA := NewKeyAtom('%ffiVarArgs', kfInternal or kfBuiltinSlot);
   KVAVals := NewKeyAtom('%ffiVarArgsValues', kfInternal);
   CbFns := MkPtr(NewArray(0, 8));
   CallPending := MkPtr(NewArray(0, 8));
