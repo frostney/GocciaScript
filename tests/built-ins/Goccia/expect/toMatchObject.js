@@ -474,7 +474,7 @@ describe("toMatchObject with Dates, String objects and tagged functions", () => 
     expect(/a/i).not.toMatchObject(fakeRegExp);
   });
 
-  test("compares two String objects in full and one against a plain object as a subset", () => {
+  test("compares two String objects by value and own keys, and one against a plain object as a subset", () => {
     expect(new String("a")).toMatchObject(new String("a"));
     expect(new String("a")).not.toMatchObject(new String("b"));
     expect(new String("ab")).not.toMatchObject(new String("a"));

@@ -689,7 +689,7 @@ describe("toEqual with Dates, RegExps, boxed values, Temporal, URL and classes",
     expect(a).toEqual(b);
   });
 
-  test("reads a subclass's or an own valueOf, Symbol.toPrimitive, source and flags live", () => {
+  test("reads a subclass's or an own valueOf, Symbol.toPrimitive, source, flags and flag property live", () => {
     class TwoNumber extends Number {
       valueOf() { return 2; }
     }
@@ -697,6 +697,7 @@ describe("toEqual with Dates, RegExps, boxed values, Temporal, URL and classes",
     expect(Object.defineProperty(new Date(0), Symbol.toPrimitive, { value: () => 5 })).toEqual(new Date(5));
     expect(Object.defineProperty(/a/g, "source", { value: "b" })).toEqual(/b/g);
     expect(Object.defineProperty(/a/g, "flags", { value: "i" })).toEqual(/a/i);
+    expect(Object.defineProperty(/a/, "global", { value: true })).toEqual(/a/g);
     class MultilineRegExp extends RegExp {
       get flags() { return "m"; }
     }

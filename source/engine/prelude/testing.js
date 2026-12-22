@@ -143,7 +143,7 @@
   // a pattern's canonical flags from its internal slot, each flag's own getter (the flags getter looks each one up)
   const FLAG_GETTERS = [];
   for (const [f, k] of [['d', 'hasIndices'], ['g', 'global'], ['i', 'ignoreCase'], ['m', 'multiline'], ['s', 'dotAll'],
-    ['u', 'unicode'], ['v', 'unicodeSets'], ['y', 'sticky']]) append(FLAG_GETTERS, [f, uncurryThis(getOwnPropertyDescriptor(RegExp.prototype, k).get)]);
+    ['u', 'unicode'], ['v', 'unicodeSets'], ['y', 'sticky']]) append(FLAG_GETTERS, [f, uncurryThis(getOwnPropertyDescriptor(RegExp.prototype, k).get), k]);
   const dateToISOString = DatePrototype.toISOString;
   const dateGetTime = DatePrototype.getTime;
   const DatePrototypeGetTime = uncurryThis(dateGetTime);
@@ -663,8 +663,12 @@
         try { return patternSource(v); } catch {}
       return v.source;
     }
+    function hasOwnFlag(v) {
+      for (let i = 0; i < FLAG_GETTERS.length; i++) if (ObjectPrototypeHasOwnProperty(v, FLAG_GETTERS[i][2])) return true;
+      return false;
+    }
     function regExpFlagsOf(v) {
-      if (ObjectGetPrototypeOf(v) === RegExpPrototype && !ObjectPrototypeHasOwnProperty(v, 'flags'))
+      if (ObjectGetPrototypeOf(v) === RegExpPrototype && !ObjectPrototypeHasOwnProperty(v, 'flags') && !hasOwnFlag(v))
         try { return patternFlags(v); } catch {}
       return v.flags;
     }

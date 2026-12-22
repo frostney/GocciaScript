@@ -659,7 +659,7 @@ describe("values compared by what they hold", () => {
     expect(new Number(1)).toMatchObject(new Number(2));
   });
 
-  test("own valueOf, Symbol.toPrimitive, source and flags are read live", () => {
+  test("own valueOf, Symbol.toPrimitive, source, flags and flag properties are read live", () => {
     class N extends Number { valueOf() { return 2; } }
     expect(new N(1)).toEqual(new Number(2));
     const d = Object.defineProperty(new Date(0), Symbol.toPrimitive, { value: () => 5 });
@@ -667,6 +667,7 @@ describe("values compared by what they hold", () => {
     const r = /a/g;
     Object.defineProperty(r, "source", { value: "b" });
     expect(r).toEqual(/b/g);
+    expect(Object.defineProperty(/a/, "global", { value: true })).toEqual(/a/g);
     class R extends RegExp { get flags() { return "m"; } }
     expect(new R("a", "g")).toEqual(/a/m);
     const b = new Boolean(true);
