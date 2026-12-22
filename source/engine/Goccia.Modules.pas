@@ -1620,7 +1620,10 @@ begin
   try
     Completion := ModuleReturnLast;
     if Cacheable and Assigned(Lookup) and LoadCachedModule(M, Src, Completion, Lookup) then
-      Compiled := True
+    begin
+      Compiled := True;
+      ClearParsedEntryModule;
+    end
     else
     begin
       { a lookup may have compiled something of its own (CompileArtifact resets the flag) }
@@ -2447,7 +2450,11 @@ begin
   end
   else Entry := ResolvePath(Path, '');
   EntryEvalPromise := VUndefined;
-  if not LoadAndLink(Entry, M) then Exit(False);
+  try
+    if not LoadAndLink(Entry, M) then Exit(False);
+  finally
+    ClearParsedEntryModule;
+  end;
   Phase := 1;
   PushRoot(EvaluateModule(M));
   EntryEvalPromise := RootAt(TempTop - 1);

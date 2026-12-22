@@ -67,12 +67,6 @@
       "skillPath": "skills/engineering/domain-modeling/SKILL.md",
       "computedHash": "5eee729e76933b1d8c6d6fcab9a9fd5f9a78b7187c5e29adb7787a0ce38f03a4"
     },
-    "find-skills": {
-      "source": "vercel-labs/skills",
-      "sourceType": "github",
-      "skillPath": "skills/find-skills/SKILL.md",
-      "computedHash": "cf9e4b409bd965b2dedaae17ef38ab888699cc1d3b032e5bde9767735ce31ced"
-    },
     "git-workflow": {
       "source": "frostney/known-good-route",
       "sourceType": "github",

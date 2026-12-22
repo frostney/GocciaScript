@@ -29,6 +29,11 @@ type
   other form, names such as `Array<T>` included, returns sltUntyped. }
 function TypeAnnotationToLocalType(const AAnnotation: string): TGocciaLocalType;
 
+{ The same for the annotation of a function's return type, where a type
+  predicate can stand too: `x is T`, `asserts x` and `asserts x is T` describe
+  the call, not the value returned, so they return sltUntyped whatever T is. }
+function ReturnAnnotationToLocalType(const AAnnotation: string): TGocciaLocalType;
+
 { Infer a strict type from an initializer AST expression.  Returns
   sltUntyped for everything that is not a self-evident literal /
   reference constructor.  The bytecode compiler uses it to decide
@@ -330,6 +335,31 @@ var
   Tokens: TTypeAnnotationTokens;
 begin
   Tokens := TokenizeTypeAnnotation(AAnnotation);
+  Result := ClassifyTypeTokens(Tokens, PairTypeBrackets(Tokens), 0,
+    High(Tokens));
+end;
+
+{ Whether ATokens spells a type predicate, as TypeScript starts one: a name or
+  `this` followed by `is`, with or without `asserts` before it. `typeof` is
+  reserved, so `typeof is[]` is an array of the type of a variable `is`; the
+  other type operators are not, so `readonly is[]` is a predicate.
+  `asserts x` has no `is`, and reads as no type of its own. }
+function IsTypePredicateTokens(const ATokens: TTypeAnnotationTokens): Boolean;
+begin
+  if (High(ATokens) >= 2) and (ATokens[0] = KEYWORD_ASSERTS) and
+     (ATokens[2] = KEYWORD_IS) then
+    Exit(True);
+  Result := (High(ATokens) >= 1) and (ATokens[1] = KEYWORD_IS) and
+    (ATokens[0] <> KEYWORD_TYPEOF);
+end;
+
+function ReturnAnnotationToLocalType(const AAnnotation: string): TGocciaLocalType;
+var
+  Tokens: TTypeAnnotationTokens;
+begin
+  Tokens := TokenizeTypeAnnotation(AAnnotation);
+  if IsTypePredicateTokens(Tokens) then
+    Exit(sltUntyped);
   Result := ClassifyTypeTokens(Tokens, PairTypeBrackets(Tokens), 0,
     High(Tokens));
 end;
