@@ -21520,7 +21520,10 @@ const unlimitedMs = (bin: string, args: string[], cwd: string): number => median
 // of them and not the other: a compile slowed past its limit, or a stop the system delayed past its bound. So the case
 // takes up to three attempts, each of which measures anew and makes its limited run again, and passes at the first
 // attempt that meets every condition. `attempt` returns undefined when it does, else that attempt's own times and the
-// conditions it missed; the case fails with all three. A build that breaks the behaviour misses in every attempt.
+// conditions it missed; the case fails with all three. A build that breaks an exit code, an error or an output misses
+// in every attempt. One that breaks a time bound taken from the runs before can still pass an attempt whose limited
+// run happened to be that much faster than they were, and three attempts give it three such chances: a bound taken
+// from the limited run itself, as the loop case's is, gives it none.
 function expectInOneOfThreeAttempts(label: string, attempt: () => string | undefined): void {
   const failures: string[] = [];
   for (let n = 1; n <= 3; n++) {
@@ -21552,14 +21555,15 @@ const msList = (times: number[]): string => times.map((ms) => Math.round(ms)).jo
 // delayed gets two more attempts, each timed anew (expectInOneOfThreeAttempts).
 function expectEarlyStop(label: string, bin: string, args: string[], cwd: string, fraction: number, share = 1 / 2): void {
   expectInOneOfThreeAttempts(`${label}: a front end past its --timeout should stop near the limit`, () => {
-    const wholeMs = unlimitedMs(bin, args, cwd);
+    const times = unlimitedTimes(bin, args, cwd);
+    const wholeMs = medianOf(times);
     const limitMs = Math.max(50, Math.ceil(wholeMs * fraction));
     const boundMs = limitMs + (wholeMs - limitMs) * share;
     const stopped = timedRun(bin, [...args, `--timeout=${limitMs}ms`], cwd);
     if (stopped.exitCode === 1 && stopped.json.error?.type === "TimeoutError" && !String(stopped.json.stdout ?? "").includes("RAN") &&
         stopped.ms < boundMs)
       return undefined;
-    return `--timeout=${limitMs}ms should stop the run within ${Math.round(boundMs)} ms (the whole run takes ${Math.round(wholeMs)} ms), got ${Math.round(stopped.ms)} ms (exit ${stopped.exitCode}) ${JSON.stringify(stopped.json.error)}`;
+    return `--timeout=${limitMs}ms should stop the run within ${Math.round(boundMs)} ms (the whole run takes ${msList(times)} ms, median ${Math.round(wholeMs)} ms), got ${Math.round(stopped.ms)} ms (exit ${stopped.exitCode}) ${JSON.stringify(stopped.json.error)}`;
   });
 }
 
@@ -21685,13 +21689,14 @@ await section("Runner: a config file's timeout covers the compile as --timeout d
     expectInOneOfThreeAttempts("a config file's timeout should stop a compile early", () => {
       // the runs with no limit read no config file: the one the attempt before wrote would stop them
       rmSync(join(tmp, "goccia.json"), { force: true });
-      const wholeMs = unlimitedMs(RUNNER, ["big.js"], tmp);
+      const times = unlimitedTimes(RUNNER, ["big.js"], tmp);
+      const wholeMs = medianOf(times);
       const limitMs = Math.max(50, Math.ceil(wholeMs / 4));
       writeFileSync(join(tmp, "goccia.json"), JSON.stringify({ timeout: `${limitMs}ms` }));
       const stopped = timedRun(RUNNER, ["big.js"], tmp);
       if (stopped.exitCode === 1 && stopped.json.error?.type === "TimeoutError" && stopped.ms < limitMs + (wholeMs - limitMs) / 2)
         return undefined;
-      return `a config file's timeout of ${limitMs} ms should stop a compile of ${Math.round(wholeMs)} ms early, got ${Math.round(stopped.ms)} ms (exit ${stopped.exitCode}) ${JSON.stringify(stopped.json.error)}`;
+      return `a config file's timeout of ${limitMs} ms should stop a compile of ${msList(times)} ms (median ${Math.round(wholeMs)} ms) early, got ${Math.round(stopped.ms)} ms (exit ${stopped.exitCode}) ${JSON.stringify(stopped.json.error)}`;
     });
   } finally {
     clean(tmp);
@@ -21722,7 +21727,8 @@ await section("Runner: a file that compiles within --timeout and then loops ends
       const compileMs = reached ? Number(reached[1]) : Number.NaN;
       const boundMs = limitMs + compileMs / 2;
       const missed = conditionsMissed([
-        [reached !== null, `it did not reach its loop (no LOOPING, stdout ${JSON.stringify(loops.json.stdout)}): its compile did not fit the ${limitMs} ms limit`],
+        [reached !== null, `it did not reach its loop (no LOOPING, stdout ${JSON.stringify(loops.json.stdout)})` +
+          (loops.json.error?.type === "TimeoutError" ? `: its compile did not fit the ${limitMs} ms limit` : "")],
         [loops.exitCode === 1 && loops.json.error?.type === "TimeoutError", `it did not end with a TimeoutError and exit 1 (exit ${loops.exitCode}) ${JSON.stringify(loops.json.error)} stdout ${JSON.stringify(loops.json.stdout)}`],
         [reached === null || loops.ms < boundMs, `it reached its loop after ${Math.round(compileMs)} ms and ended after ${Math.round(loops.ms)} ms, not within ${Math.round(boundMs)} ms`],
       ]);
@@ -21756,14 +21762,15 @@ await section("Runner: a module compiled past --timeout ends the run early, even
     // compiles, well before the time the whole run takes
     for (const entry of ["static.js", "dynamic.js"]) {
       expectInOneOfThreeAttempts(`${entry}: a module whose compile passes --timeout should end the run early`, () => {
-        const wholeMs = unlimitedMs(RUNNER, [entry], tmp);
+        const times = unlimitedTimes(RUNNER, [entry], tmp);
+        const wholeMs = medianOf(times);
         const limitMs = Math.max(50, Math.ceil(wholeMs / 4));
         const stopped = timedRun(RUNNER, [entry, `--timeout=${limitMs}ms`], tmp);
         const out = String(stopped.json.stdout ?? "");
         if (stopped.exitCode === 1 && stopped.json.error?.type === "TimeoutError" && !/MODULE RAN|CAUGHT|FINALLY|RAN/.test(out) &&
             stopped.ms < limitMs + (wholeMs - limitMs) / 2)
           return undefined;
-        return `--timeout=${limitMs}ms (the whole run takes ${Math.round(wholeMs)} ms), got ${Math.round(stopped.ms)} ms (exit ${stopped.exitCode}) ${JSON.stringify(stopped.json.error)} stdout ${JSON.stringify(out)}`;
+        return `--timeout=${limitMs}ms (the whole run takes ${msList(times)} ms, median ${Math.round(wholeMs)} ms), got ${Math.round(stopped.ms)} ms (exit ${stopped.exitCode}) ${JSON.stringify(stopped.json.error)} stdout ${JSON.stringify(out)}`;
       });
     }
   } finally {
@@ -21852,7 +21859,7 @@ await section("TestRunner: a test file's vi.mock hoisting runs under --timeout, 
       const stopped = report("mocks.test.js", [`--timeout=${limitMs}ms`]);
       if (stopped.entry?.ok === false && stopped.entry?.error?.type === "TimeoutError" && stopped.ms < limitMs + (wholeMs - limitMs) / 2)
         return undefined;
-      return `--timeout=${limitMs}ms (the whole run takes ${Math.round(wholeMs)} ms), got ${Math.round(stopped.ms)} ms ${JSON.stringify(stopped.entry?.error)}`;
+      return `--timeout=${limitMs}ms (the whole run takes ${msList(times)} ms, median ${Math.round(wholeMs)} ms), got ${Math.round(stopped.ms)} ms ${JSON.stringify(stopped.entry?.error)}`;
     });
   } finally {
     clean(tmp);
