@@ -54,23 +54,21 @@ const { root } = parse("function greet(name: string) { var x = 1; return x; }\n"
 ```
 
 Each mode name is the corresponding `--compat-*` CLI flag and `goccia.json` key
-without its `compat-` prefix (see [Language — Compatibility Flags](language.md#compatibility-flags)):
+without its `compat-` prefix, as defined in
+[Language — Compatibility Flags](language.md#compatibility-flags): `"asi"`,
+`"var"`, `"function"`, `"traditional-for-loop"`, `"while-loops"`,
+`"loose-equality"`, `"non-strict-mode"`, `"arguments-object"`, `"label"`,
+`"for-in-loop"`, and `"annex-b"`.
 
-| Mode name | Enables for the parse |
-|-----------|-----------------------|
-| `"asi"` | Automatic semicolon insertion |
-| `"var"` | `var` declarations |
-| `"function"` | `function` declarations and expressions |
-| `"traditional-for-loop"` | Traditional `for (init; test; update)` loops |
-| `"while-loops"` | `while` and `do...while` loops |
-| `"loose-equality"` | `==` and `!=` |
-| `"non-strict-mode"` | Non-strict script syntax (`with`, legacy octals, sloppy bindings) when `module: false` |
-| `"arguments-object"` | Accepted for parity with `--compat-arguments-object` (parsing does not bind `arguments`) |
-| `"label"` | Labeled statements and labeled `break` / `continue` |
-| `"for-in-loop"` | `for...in` loops |
-| `"annex-b"` | HTML-like comments (`<!--` and `-->`) when `module: false` ([ADR 0222](adr/0222-html-like-comments-are-read-in-script-code-only-under-compat-annex-b.md)) |
+Three parse-specific notes apply:
 
-There is no `"all"` shorthand ([ADR 0046](adr/0046-remove-compat-all-flag.md)).
+- `"non-strict-mode"` and `"annex-b"` take effect only when `module: false`
+  (script source; modules are always strict and never read B.1.1 HTML-like
+  comments, [ADR 0222](adr/0222-html-like-comments-are-read-in-script-code-only-under-compat-annex-b.md)).
+- `"arguments-object"` is accepted for 1:1 parity with `--compat-arguments-object`;
+  it has no separate syntax gate because `parse` does not bind or execute code.
+- There is no `"all"` shorthand ([ADR 0046](adr/0046-remove-compat-all-flag.md)).
+
 Duplicate names are ignored. A non-array `compat` value (other than
 `undefined`) or a non-string element throws a `TypeError`; an unknown mode name
 throws a `RangeError`. Passing `compat` never changes what the calling script,

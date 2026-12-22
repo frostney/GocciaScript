@@ -25,7 +25,7 @@ Refines [ADR 0117](0117-javascript-visible-ast-module.md):
   - When `compat` is omitted or `undefined`, `parse()` keeps its existing behavior and uses the host's active compatibility modes.
   - When `compat` is given, it sets the exact compatibility mode set used for that single parse, replacing the host's modes for that call. It can widen the host's profile (for example, enabling `"function"` and `"var"` inside a recommended-profile run) or narrow it (for example, passing `compat: []` inside a host launched with `--compat-*` flags).
   - Duplicate entries in `compat` are idempotent.
-- **Canonical mode names.** Each mode name is the CLI flag / `goccia.json` key without its `--compat-` / `compat-` prefix, defined once in `COMPATIBILITY_MODE_NAMES` alongside `TGocciaCompatibility` in `Goccia.SourcePipeline`:
+- **Canonical mode names.** Each mode name is the CLI flag / `goccia.json` key without its `--compat-` / `compat-` prefix, defined as `COMPATIBILITY_MODE_*` constants and `COMPATIBILITY_MODE_NAMES` alongside `TGocciaCompatibility` in `Goccia.SourcePipeline` and reused by `Goccia.CLI.Options`:
   - `"asi"` (`--compat-asi`)
   - `"var"` (`--compat-var`)
   - `"function"` (`--compat-function`)

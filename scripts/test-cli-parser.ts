@@ -13511,6 +13511,49 @@ console.log("goccia:ast per-call compat isolation...");
     throw new Error(`goccia:ast compat isolation should succeed, got exit ${fnRes.exitCode}: ${JSON.stringify(fnRes.json.error)}`);
   if (normalizeLineEndings(fnRes.json.output) !== "FunctionDeclaration|SyntaxError|SyntaxError|SyntaxError|SyntaxError\n")
     throw new Error(`goccia:ast compat isolation unexpected output: ${JSON.stringify(fnRes.json.output)}`);
+
+  // Dynamic import after a widened parse still obeys the host's recommended profile.
+  const dynDir = mkdtemp("goccia-ast-compat-");
+  try {
+    const depPath = join(dynDir, "uses-fn.js");
+    const entryPath = join(dynDir, "entry.js");
+    writeFileSync(depPath, "export function f() { return 1; }\n");
+    writeFileSync(
+      entryPath,
+      'import { parse } from "goccia:ast";\n' +
+      'const tree = parse("function f() {}\\n", { compat: ["function"] });\n' +
+      'let importErr = "";\n' +
+      'try {\n' +
+      '  await import("./uses-fn.js");\n' +
+      '} catch (e) {\n' +
+      '  importErr = e.name;\n' +
+      '}\n' +
+      'console.log(tree.root.children[0].kind + "|" + importErr);\n',
+    );
+    const dynRes = runLoaderJson("", ["--experimental-ast", entryPath]);
+    if (dynRes.exitCode !== 0)
+      throw new Error(`goccia:ast dynamic import isolation should succeed, got exit ${dynRes.exitCode}: ${JSON.stringify(dynRes.json.error)}`);
+    if (normalizeLineEndings(dynRes.json.output) !== "FunctionDeclaration|SyntaxError\n")
+      throw new Error(`goccia:ast dynamic import isolation unexpected output: ${JSON.stringify(dynRes.json.output)}`);
+  } finally {
+    clean(dynDir);
+  }
+
+  // Script-only modes (non-strict-mode, annex-b) narrow to SyntaxError with compat: [] even when host enables them.
+  const narrowScriptSource =
+    'import { parse } from "goccia:ast";\n' +
+    'const withKind = parse("with (o) { x = 1; }\\n", { module: false }).root.children[0].kind;\n' +
+    'const annexKind = parse("<!-- hi\\nconst a = 1;\\n", { module: false }).root.children[0].kind;\n' +
+    'let withErr = "";\n' +
+    'try { parse("with (o) { x = 1; }\\n", { module: false, compat: [] }); } catch (e) { withErr = e.name; }\n' +
+    'let annexErr = "";\n' +
+    'try { parse("<!-- hi\\nconst a = 1;\\n", { module: false, compat: [] }); } catch (e) { annexErr = e.name; }\n' +
+    'console.log([withKind, annexKind, withErr, annexErr].join("|"));\n';
+  const narrowRes = runLoaderJson(narrowScriptSource, ["--experimental-ast", "--compat-non-strict-mode", "--compat-annex-b"]);
+  if (narrowRes.exitCode !== 0)
+    throw new Error(`goccia:ast script-only narrowing should succeed, got exit ${narrowRes.exitCode}: ${JSON.stringify(narrowRes.json.error)}`);
+  if (normalizeLineEndings(narrowRes.json.output) !== "WithStatement|VariableDeclaration|SyntaxError|SyntaxError\n")
+    throw new Error(`goccia:ast script-only narrowing unexpected output: ${JSON.stringify(narrowRes.json.output)}`);
 }
 
 console.log("\nAll test-cli-parser.ts tests passed.");

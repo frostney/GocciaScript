@@ -3437,8 +3437,9 @@ var Json: string; Opts: TGocciaSourcePipelineOptions; CompatArr: PObj; Elem: TVa
 begin
   if (Argc >= 7) and (Args[7] <> VUndefined) then
   begin
+    { defensive guard: host.js validates compat and copies it into a dense array of strings }
     if not IsObject(Args[7]) or (ObjOf(Args[7])^.OKind <> okArray) then
-      Exit(ThrowError('TypeError', 'parse compat option must be an array of mode names'));
+      Exit(ThrowTypeError('parse compat option must be an array of mode names'));
     Opts := TGocciaSourcePipeline.DefaultOptions;
     CompatArr := ObjOf(Args[7]);
     Count := ArrayLen(CompatArr);
@@ -3446,7 +3447,7 @@ begin
     begin
       Elem := CompatArr^.Elements^.Data[I];
       if not IsString(Elem) then
-        Exit(ThrowError('TypeError', 'parse compat mode names must be strings'));
+        Exit(ThrowTypeError('parse compat mode names must be strings'));
       Mode := StrToUnicode(StrOf(Elem));
       if not TryParseCompatibilityModeName(Mode, CompatFlag) then
         Exit(ThrowError('RangeError', 'Unknown compat mode: "' + Mode + '"'));
