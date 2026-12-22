@@ -178,6 +178,29 @@ type
         function InMemberType: Boolean; {$IFDEF FPC}inline;{$ENDIF}
         procedure SetMemberTypeOpen(const AOpen: Boolean); {$IFDEF FPC}inline;{$ENDIF}
       end;
+      // How far WalkTypeAliasAngles has walked a type alias's tokens from its
+      // name.
+      TTypeAliasAngleWalk = record
+        // The next token to step over.
+        NextIndex: Integer;
+        // The '<' still open outside every parenthesis and square bracket,
+        // where a '<' or '>' compares in an expression; and of those, the ones
+        // outside every brace too, opened at the alias's top level.
+        AngleDepth: Integer;
+        TopAngleDepth: Integer;
+        // The '(' and '[', and the '{', still open.
+        BracketDepth: Integer;
+        BraceDepth: Integer;
+        // The token after the name; whether it is a '<', so the alias has a
+        // type parameter list; and the token that closes that list, -1 until
+        // it closes.
+        ListStart: Integer;
+        HasList: Boolean;
+        ListEnd: Integer;
+        // The first token that closes more '<' than are open, or a ')' or ']'
+        // that closes nothing, where the walk stopped: -1 when none.
+        FaultIndex: Integer;
+      end;
       TTypeExpressionCheckMode = (
         tecmSkip,
         tecmValidate,
@@ -200,7 +223,10 @@ type
       );
       // What SkipUntilSemicolon is skipping, so ASI applies the type-continuation
       // rule only to real type positions inside skipped declarations and `var`.
+      // ssmTypeAlias is a type alias from its name (SkipTypeAliasDeclaration),
+      // ssmTypeDeclaration the rest of an `import type`.
       TSkipSemicolonMode = (
+        ssmTypeAlias,
         ssmTypeDeclaration,
         ssmAmbientDeclaration,
         ssmVarDeclaration,
@@ -875,6 +901,11 @@ type
     function IsTypeDeclaration(const ANextTokens, ALaterLineTokens,
       AAfterWordNameTokens: TTypeTokenSet): Boolean;
     function StartsTypeAliasStatement: Boolean;
+    procedure SkipTypeAliasDeclaration;
+    function StartTypeAliasAngleWalk(
+      const ANameIndex: Integer): TTypeAliasAngleWalk;
+    procedure WalkTypeAliasAngles(var AWalk: TTypeAliasAngleWalk;
+      const ALastIndex: Integer);
     function StartsInterfaceStatement: Boolean;
     function IsAmbientDeclarationStart: Boolean;
     procedure RequireAmbientDeclarationName(const ANameIndex: Integer;
@@ -7935,7 +7966,7 @@ begin
     Column := Peek.Column;
     TypeStart := FCurrent;
     Advance;
-    SkipUntilSemicolon;
+    SkipTypeAliasDeclaration;
     Result := TGocciaEmptyStatement.Create(SourceSpanAtPosition(Line, Column),
       etkTypeAlias);
     TGocciaEmptyStatement(Result).SetTypeRanges(
@@ -11441,7 +11472,7 @@ begin
   begin
     Advance;
     ErasedListStart := FCurrent;
-    SkipUntilSemicolon;
+    SkipTypeAliasDeclaration;
     Result := TGocciaEmptyStatement.Create(SourceSpanAtPosition(Line, Column),
       etkExportTypeAlias);
     TGocciaEmptyStatement(Result).SetTypeRanges(TypeRangesBetween(
@@ -19038,6 +19069,10 @@ var
   ClosedTypeArguments: Boolean;
   ScanState: TScanLexicalState;
   CurrentType: TGocciaTokenType;
+  // The angle brackets from the name after the skip's `type`, walked as far
+  // as a line break needs them (AssignContinuesAliasHead,
+  // IsAutomaticSemicolonPoint).
+  AliasWalk: TTypeAliasAngleWalk;
 
   // Enters a tracked top-level type position starting at the next token.
   procedure EnterTypePosition(const AKind: TSkipTypeKind;
@@ -19120,6 +19155,15 @@ var
       TokenContinuesBinaryExpression(Peek.TokenType);
   end;
 
+  function IsUnescapedTypeKeywordAt(const AIndex: Integer): Boolean;
+  var
+    Token: TGocciaToken;
+  begin
+    Token := FTokens[AIndex];
+    Result := (Token.TokenType = gttIdentifier) and
+      (Token.Lexeme = KEYWORD_TYPE) and not Token.ContainsEscape;
+  end;
+
   // Whether the '=' at Peek, the first token of its line, is the one the head
   // of a type alias is waiting for:
   //
@@ -19134,57 +19178,34 @@ var
   // semicolon at a line break only before one that is.
   // Where the answer is False and the type before the '=' is complete, the
   // skip ends before the '=' and the statement it would start is a
-  // SyntaxError: `type T = number` and then `= 5`. A type parameter's default
-  // on a line of its own ends the same way, though TypeScript accepts it:
-  // `type T<A` and then `= Z> = A` is refused at the '='.
+  // SyntaxError: `type T = number` and then `= 5`.
+  //
+  // So a type parameter list that goes on after a line break with an '=' is
+  // refused, though TypeScript reads it: `type T<A` and then `= Z> = A` ends
+  // the skip before the '=', and SkipTypeAliasDeclaration reports the list's
+  // '<' as unclosed, after `export` and `declare` as well.
+  //
+  // The head's `type` is the token before the skip. The skip of an alias
+  // starts after it (ssmTypeAlias), and so does the skip of an `import type`
+  // (ssmTypeDeclaration), whose name takes its '=' on the next line too:
+  // `import type Shapes` and then `= require("./shapes.js")`.
   function AssignContinuesAliasHead: Boolean;
-  var
-    HeadIndex, NameIndex, AngleDepth: Integer;
-
-    function IsUnescapedTypeKeywordAt(const AIndex: Integer): Boolean;
-    var
-      Token: TGocciaToken;
-    begin
-      Token := FTokens[AIndex];
-      Result := (Token.TokenType = gttIdentifier) and
-        (Token.Lexeme = KEYWORD_TYPE) and not Token.ContainsEscape;
-    end;
-
   begin
-    Result := False;
-    if (Peek.TokenType <> gttAssign) or (StartIndex < 1) then
-      Exit;
-    NameIndex := FCurrent - 1;
-    // Step back over the type parameter list. Inside one, angle brackets
-    // pair up, counted by TypeAngleCloseCount and TypeAngleOpenCount: `>>`
-    // and `>>>` close two and three lists, `>=` closes one before a default's
-    // `=`, and `<<` opens two, as it does where a type argument list starts
-    // with a generic function type (`X<<U>() => U>`).
-    if FTokens[NameIndex].TokenType in [gttGreater, gttRightShift,
-         gttUnsignedRightShift] then
-    begin
-      AngleDepth := 0;
-      repeat
-        Inc(AngleDepth, TypeAngleCloseCount(FTokens[NameIndex].TokenType) -
-          TypeAngleOpenCount(FTokens[NameIndex].TokenType));
-        Dec(NameIndex);
-      until (AngleDepth <= 0) or (NameIndex < StartIndex);
-      // Brackets that do not pair up are no type parameter list: the scan
-      // ran out of the skip's tokens, or a `<<` opened more than was closed.
-      if AngleDepth <> 0 then
-        Exit;
-    end;
-    // The head's `type` is the token before the skip. After `declare` it is
-    // the skip's first token instead. A skip with `type` in neither place is
-    // no alias's, whatever sent it here.
-    if IsUnescapedTypeKeywordAt(StartIndex - 1) then
-      HeadIndex := StartIndex - 1
-    else if IsUnescapedTypeKeywordAt(StartIndex) then
-      HeadIndex := StartIndex
-    else
-      Exit;
-    Result := (NameIndex = HeadIndex + 1) and
-      IsIdentifierNameToken(FTokens[NameIndex].TokenType);
+    if (Peek.TokenType <> gttAssign) or (StartIndex < 1) or
+       (FCurrent <= StartIndex) or
+       not IsUnescapedTypeKeywordAt(StartIndex - 1) or
+       not IsIdentifierNameToken(FTokens[StartIndex].TokenType) then
+      Exit(False);
+    if FCurrent - 1 = StartIndex then
+      Exit(True);
+    // The list closes at the token before the '=': a '>', '>>' or '>>>' that
+    // closes as many '<' as are open, counted from the name as
+    // SkipTypeAliasDeclaration counts them. A walk that stopped at a fault
+    // before it has no ListEnd there.
+    WalkTypeAliasAngles(AliasWalk, FCurrent - 1);
+    Result := (AliasWalk.ListEnd = FCurrent - 1) and
+      (FTokens[FCurrent - 1].TokenType in [gttGreater, gttRightShift,
+        gttUnsignedRightShift]);
   end;
 
   // A line break ends the skipped statement under ASI — except where a
@@ -19241,11 +19262,31 @@ var
        (Peek.TokenType in [gttGreater, gttRightShift,
          gttUnsignedRightShift]) then
       Exit(False);
-    if AMode = ssmTypeDeclaration then
+    if AMode in [ssmTypeAlias, ssmTypeDeclaration] then
+    begin
+      // A '>=', '>>=' or '>>>=' holds an '=' after the angle brackets it
+      // closes. A break after one leaves the alias waiting for a type, as a
+      // break after '=' does, where that '=' is the alias's own, after the
+      // type parameter list the token closes (`type Box<T>=` and then `T[]`),
+      // or a type parameter's default, inside a '<' opened at the alias's top
+      // level that is still open (`type F = <T extends Array<number>=` and then
+      // `number[]>() => T`). Anywhere else it leaves nothing waiting, and the
+      // rule below decides: `type T = Array<number>=` ends at its line break.
+      if (AMode = ssmTypeAlias) and
+         (PreviousToken.TokenType in [gttGreaterEqual, gttRightShiftAssign,
+           gttUnsignedRightShiftAssign]) then
+      begin
+        WalkTypeAliasAngles(AliasWalk, FCurrent - 1);
+        if (AliasWalk.FaultIndex < 0) and
+           ((AliasWalk.ListEnd = FCurrent - 1) or
+            (AliasWalk.TopAngleDepth > 0)) then
+          Exit(False);
+      end;
       Exit(not AssignContinuesAliasHead and
         ((FCurrent = StartIndex) or
          not TypeContinuesAcrossLineBreak(FCurrent - 1, TypeStartIndex,
            OpenerFollowsImport, DefaultLexicalGoal)));
+    end;
     if AMode = ssmAmbientDeclaration then
     begin
       if TypeKind <> stkNone then
@@ -19284,6 +19325,7 @@ var
 
 begin
   StartIndex := FCurrent;
+  AliasWalk := StartTypeAliasAngleWalk(StartIndex);
   TypeAngleDepth := 0;
   TypeStartIndex := FCurrent;
   TernaryDepth := 0;
@@ -20161,7 +20203,12 @@ begin
     if Check(gttLet) or Check(gttVar) or Check(gttFunction) then
       SkipUntilSemicolon(ssmAmbientDeclaration)
     else
-      SkipUntilSemicolon(ssmTypeDeclaration);
+    begin
+      // `declare type`: the alias is asked for its '=' and its type as a
+      // plain one is, from its name.
+      Advance;
+      SkipTypeAliasDeclaration;
+    end;
     Exit;
   end;
 
@@ -20316,6 +20363,171 @@ begin
   Result := CheckUnescapedIdentifierKeyword(KEYWORD_TYPE) and
     IsTypeDeclaration(DECLARED_NAME_TOKENS, [gttIdentifier],
       AFTER_ALIAS_NAME_TOKENS);
+end;
+
+// Skips a type alias from its name to its end, as SkipUntilSemicolon skips
+// it, and then asks the skipped tokens for what every alias has:
+//
+//   type Name<Parameters> = Type
+//
+// an '=' after the name, or after the type parameter list where there is one,
+// and a type after the '='. The skip follows brackets and line breaks only,
+// so without the question `type T;`, `type T = ;` and `type T { a: 1 };` are
+// erased as `type T = number;` is. Each is a SyntaxError at the token that
+// stands where the '=' or the type belongs: a token of the skip, or the one
+// the skip stopped at (a '}', the end of the source, or under ASI the first
+// token of the next line).
+//
+// The type parameter list is the angle brackets that pair up from the '<'
+// after the name (WalkTypeAliasAngles). A list that does not close or closes
+// more than is open, and a ')' or ']' in it that closes nothing, are reported
+// as other type syntax reports them. A '>=', '>>=' or '>>>=' that closes the
+// list is the list's end and the alias's '=' in one token:
+// `type Box<T>= T[]`.
+//
+// Only the presence of a type is asked for: its first token is the one after
+// the '=', and what the type holds from there to the end of the skip is not
+// read.
+procedure TGocciaParser.SkipTypeAliasDeclaration;
+var
+  NameIndex, EndIndex, Index: Integer;
+  Walk: TTypeAliasAngleWalk;
+  HasAssign: Boolean;
+
+  // The token at AIndex: a skipped one, or the token the skip stopped at.
+  function TokenAt(const AIndex: Integer): TGocciaToken;
+  begin
+    if AIndex < EndIndex then
+      Result := FTokens[AIndex]
+    else
+      Result := Peek;
+  end;
+
+  procedure RaiseAt(const AToken: TGocciaToken; const AMessage: string);
+  begin
+    raise TGocciaSyntaxError.Create(AMessage, AToken.StartLine, AToken.Column,
+      FFileName, FSourceLines, SSuggestTypeAliasSyntax);
+  end;
+
+begin
+  NameIndex := FCurrent;
+  SkipUntilSemicolon(ssmTypeAlias);
+  EndIndex := FCurrent;
+
+  Walk := StartTypeAliasAngleWalk(NameIndex);
+  WalkTypeAliasAngles(Walk, EndIndex - 1);
+  Index := NameIndex + 1;
+  HasAssign := False;
+  if Walk.HasList then
+  begin
+    // The walk stops at the first fault, so a list that closed has none.
+    if Walk.ListEnd < 0 then
+    begin
+      if Walk.FaultIndex >= 0 then
+        RaiseUnexpectedTypeBracket(FTokens[Walk.FaultIndex]);
+      RaiseUnclosedTypeBracket(FTokens[Walk.ListStart]);
+    end;
+    Index := Walk.ListEnd + 1;
+    HasAssign := FTokens[Walk.ListEnd].TokenType in [gttGreaterEqual,
+      gttRightShiftAssign, gttUnsignedRightShiftAssign];
+  end;
+
+  if not HasAssign then
+  begin
+    if TokenAt(Index).TokenType <> gttAssign then
+    begin
+      if Walk.HasList then
+        RaiseAt(TokenAt(Index),
+          'Expected "=" after type alias name or its type parameters');
+      RaiseAt(TokenAt(Index), 'Expected "=" after type alias name');
+    end;
+    Inc(Index);
+  end;
+  // A ';' directly after the '=' is the one that ended the skip.
+  if (Index >= EndIndex) or (FTokens[Index].TokenType = gttSemicolon) then
+    RaiseAt(TokenAt(Index), 'Expected a type after "="');
+end;
+
+// Starts a walk over the angle brackets of the type alias whose name is at
+// ANameIndex, at the token after the name.
+function TGocciaParser.StartTypeAliasAngleWalk(
+  const ANameIndex: Integer): TTypeAliasAngleWalk;
+begin
+  Result.NextIndex := ANameIndex + 1;
+  Result.AngleDepth := 0;
+  Result.TopAngleDepth := 0;
+  Result.BracketDepth := 0;
+  Result.BraceDepth := 0;
+  Result.ListStart := ANameIndex + 1;
+  Result.HasList := False;
+  Result.ListEnd := -1;
+  Result.FaultIndex := -1;
+end;
+
+// Walks a type alias's tokens on to ALastIndex, which have been lexed, from
+// where AWalk stands. The one walk over an alias's angle brackets: the type
+// parameter list SkipTypeAliasDeclaration asks for, the head an '=' on the
+// next line continues, and the '<' a '>=' at the end of a line leaves open
+// (SkipUntilSemicolon). The brackets pair up as TypeAngleOpenCount and
+// TypeAngleCloseCount count them: `>>` and `>>>` close two and three, a
+// '>=', '>>=' or '>>>=' closes as many before its '=', and `<<` opens two, as
+// it does where a type argument list starts with a generic function type
+// (`X<<U>() => U>`). Inside a parenthesis or a square bracket they are not
+// counted: a computed key and a function type's parameter default hold
+// expressions, where `a > b` compares. The walk stops at a ')' or ']' that
+// closes nothing and at a token that closes more '<' than are open.
+//
+// TopAngleDepth leaves out the angle brackets inside a brace as well. The
+// line break that asks for it stands outside every bracket, so only a '<'
+// opened there can still wait for its type; a '<' left open inside an object
+// type's braces, `{ a: Array< }`, ends with them, and a '>' outside them that
+// closes it takes TopAngleDepth below 0, where nothing waits.
+procedure TGocciaParser.WalkTypeAliasAngles(var AWalk: TTypeAliasAngleWalk;
+  const ALastIndex: Integer);
+var
+  TokenType: TGocciaTokenType;
+  OpeningAngles, ClosingAngles: Integer;
+begin
+  while (AWalk.FaultIndex < 0) and (AWalk.NextIndex <= ALastIndex) do
+  begin
+    TokenType := FTokens[AWalk.NextIndex].TokenType;
+    if (AWalk.NextIndex = AWalk.ListStart) and (TokenType = gttLess) then
+      AWalk.HasList := True;
+    case TokenType of
+      gttLeftParen, gttLeftBracket:
+        Inc(AWalk.BracketDepth);
+      gttRightParen, gttRightBracket:
+        if AWalk.BracketDepth = 0 then
+          AWalk.FaultIndex := AWalk.NextIndex
+        else
+          Dec(AWalk.BracketDepth);
+      gttLeftBrace:
+        Inc(AWalk.BraceDepth);
+      gttRightBrace:
+        if AWalk.BraceDepth > 0 then
+          Dec(AWalk.BraceDepth);
+    else
+      if AWalk.BracketDepth = 0 then
+      begin
+        OpeningAngles := TypeAngleOpenCount(TokenType);
+        ClosingAngles := TypeAngleCloseCount(TokenType);
+        Inc(AWalk.AngleDepth, OpeningAngles);
+        if ClosingAngles > AWalk.AngleDepth then
+          AWalk.FaultIndex := AWalk.NextIndex
+        else
+        begin
+          Dec(AWalk.AngleDepth, ClosingAngles);
+          if AWalk.HasList and (AWalk.ListEnd < 0) and
+             (ClosingAngles > 0) and (AWalk.AngleDepth = 0) then
+            AWalk.ListEnd := AWalk.NextIndex;
+          if AWalk.BraceDepth = 0 then
+            Inc(AWalk.TopAngleDepth, OpeningAngles - ClosingAngles);
+        end;
+      end;
+    end;
+    if AWalk.FaultIndex < 0 then
+      Inc(AWalk.NextIndex);
+  end;
 end;
 
 // At the start of a statement, or where one should have ended: whether an

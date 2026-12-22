@@ -2959,9 +2959,11 @@ console.log("A type alias whose '=' starts the next line under ASI...");
   // head: its name, or its name and a type parameter list whose angle
   // brackets pair up. TypeScript's alias takes the '=' there, so it is not a
   // token the grammar refuses and no semicolon is inserted before it (ES2026
-  // §12.10.1). An '=' that starts a line after a complete type, or after a
-  // head that is anything else, is the SyntaxError it was. More forms that
-  // run are in tests/language/asi/type-alias-leading-equals.ts.
+  // §12.10.1). An '=' that starts a line after a complete type is the
+  // SyntaxError it was. After a head that is anything else the alias ends at
+  // the line break with no '=' of its own, and it is reported where its head
+  // goes wrong (#3071). More forms that run are in
+  // tests/language/asi/type-alias-leading-equals.ts.
   const accepted = [
     {
       desc: "an alias whose = starts the next line",
@@ -2994,44 +2996,41 @@ console.log("A type alias whose '=' starts the next line under ASI...");
       line: 3,
     },
     {
-      desc: "an = on the line after a second word",
-      source: "type A B\n= 5\n",
-      line: 2,
-    },
-    {
       desc: "an = on the line after a name that follows type inside the alias",
       source: "type X = type Y\n= 5\n",
       line: 2,
     },
-    {
-      desc: "an = on the line after an extends clause",
-      source: "type T extends U\n= number\n",
-      line: 2,
-    },
-    {
-      desc: "an = on the line after unbalanced type parameters",
-      source: "type T<U>>\n= number\n",
-      line: 2,
-    },
-    {
-      desc: "an = on the line after type parameters that open more than they close",
-      source: "type T<<U>\n= number\n",
-      line: 2,
-    },
+  ];
+  // A head the '=' does not continue: the alias ends at the line break, and
+  // what its head lacks is reported on the head's own line, as it is with the
+  // '=' on the head's line (the next section). Under ASI a type parameter
+  // list that goes on after a line break with an '=' is refused, though
+  // TypeScript reads it: its '<' is reported as unclosed.
+  const noAssign = 'Expected "=" after type alias name';
+  const brokenHead = [
     {
       desc: "an = on the line after type parameters that close before they open",
       source: "type T><<U>\n= number\n",
-      line: 2,
-    },
-    {
-      desc: "an = on the line after type parameters closed three times too often",
-      source: "type T<U>>>>\n= number\n",
-      line: 2,
+      message: noAssign,
+      column: 7,
     },
     {
       desc: "an = that starts a line inside unfinished type parameters",
       source: "type T<U\n= string> = U\n",
-      line: 2,
+      message: 'Unclosed "<" in type syntax',
+      column: 7,
+    },
+    {
+      desc: "an = that starts a line inside an exported alias's unfinished type parameters",
+      source: "export type T<U\n= string> = U\n",
+      message: 'Unclosed "<" in type syntax',
+      column: 14,
+    },
+    {
+      desc: "an = that starts a line inside a declared alias's unfinished type parameters",
+      source: "declare type T<U\n= string> = U\n",
+      message: 'Unclosed "<" in type syntax',
+      column: 15,
     },
   ];
   // Before a line break `declare type` and `export type` have named no alias,
@@ -3059,11 +3058,219 @@ console.log("A type alias whose '=' starts the next line under ASI...");
         assertSyntaxError(stdin, `${desc} (${where})`, ["--compat-asi", ...args],
           { messageIncludes: "Expected expression", line, column: 1 });
 
+    for (const { desc, source, message, column } of brokenHead)
+      for (const { where, stdin, args } of sourceInputs(tmp, source))
+        assertSyntaxError(stdin, `${desc} (${where})`, ["--compat-asi", ...args],
+          { message, line: 1, column });
+
     for (const { desc, source } of unnamed)
       for (const { where, stdin, args } of sourceInputs(tmp, source))
         assertSyntaxError(stdin, `${desc} (${where})`, ["--compat-asi", ...args]);
   } finally {
     clean(tmp);
+  }
+}
+
+// -- A type alias with no '=' or no type (#3071) --------------------------------
+
+console.log("A type alias with no '=' or no type...");
+{
+  // A type alias is skipped to its end, and the skip follows brackets and
+  // line breaks only, so the alias is then asked for its shape: an '=' after
+  // its name or its type parameter list, and a type after the '='. Without
+  // either it is a SyntaxError at the token that stands where the '=' or the
+  // type belongs, which is where TypeScript reports "'=' expected" and "Type
+  // expected". It was erased in silence, with every statement up to the next
+  // ';'. The aliases that are still erased are in
+  // tests/language/types-as-comments/type-alias-shape.ts and
+  // tests/language/asi/type-alias-shape.ts.
+  const noAssign = 'Expected "=" after type alias name';
+  const noListAssign = 'Expected "=" after type alias name or its type parameters';
+  const noType = 'Expected a type after "="';
+  const unclosedList = 'Unclosed "<" in type syntax';
+  const rejected = [
+    // A name and nothing.
+    { desc: "a name, then ;", source: "type T;\n", message: noAssign, line: 1, column: 7 },
+    { desc: "an exported name, then ;", source: "export type T;\n", message: noAssign, line: 1, column: 14 },
+    { desc: "a name at the end of the source", source: "type T", message: noAssign, line: 1, column: 7 },
+    { desc: "a name before the last line break", source: "type T\n", message: noAssign, line: 2, column: 1 },
+    { desc: "an exported name before the last line break", source: "export type T\n", message: noAssign, line: 2, column: 1 },
+    {
+      desc: "a name, then a statement on the next line",
+      source: 'type T\nconsole.log("ran");\n',
+      message: noAssign,
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "an exported name, then a statement on the next line",
+      source: 'export type T\nconsole.log("ran");\n',
+      message: noAssign,
+      line: 2,
+      column: 1,
+    },
+    { desc: "a name, then a call on the next line", source: "type T\nfoo();\n", message: noAssign, line: 2, column: 1 },
+    // Type parameters and nothing.
+    { desc: "type parameters, then ;", source: "type T<U>;\n", message: noListAssign, line: 1, column: 10 },
+    { desc: "exported type parameters, then ;", source: "export type T<U>;\n", message: noListAssign, line: 1, column: 17 },
+    {
+      desc: "type parameters, then a statement on the next line",
+      source: 'type T<U>\nconsole.log("ran");\n',
+      message: noListAssign,
+      line: 2,
+      column: 1,
+    },
+    {
+      desc: "type parameters that end with the closing of two lists, then ;",
+      source: "type T<U extends Array<number>>;\n",
+      message: noListAssign,
+      line: 1,
+      column: 32,
+    },
+    // An = and nothing.
+    { desc: "an =, then ;", source: "type T = ;\n", message: noType, line: 1, column: 10 },
+    { desc: "an exported =, then ;", source: "export type T = ;\n", message: noType, line: 1, column: 17 },
+    { desc: "an = at the end of the source", source: "type T =", message: noType, line: 1, column: 9 },
+    { desc: "an = before the last line break", source: "type T =\n", message: noType, line: 2, column: 1 },
+    { desc: "an exported = before the last line break", source: "export type T =\n", message: noType, line: 2, column: 1 },
+    { desc: "an =, then ; on the next line", source: "type T =\n;\n", message: noType, line: 2, column: 1 },
+    { desc: "an = after type parameters, then ;", source: "type T<U> = ;\n", message: noType, line: 1, column: 13 },
+    { desc: "a >= that closes the type parameters, then ;", source: "type T<U>=;\n", message: noType, line: 1, column: 11 },
+    {
+      desc: "a >>= that closes the type parameters, then ;",
+      source: "type T<U extends Array<number>>=;\n",
+      message: noType,
+      line: 1,
+      column: 33,
+    },
+    {
+      desc: "a >>>= that closes the type parameters, then ;",
+      source: "type T<U extends Array<Array<number>>>=;\n",
+      message: noType,
+      line: 1,
+      column: 40,
+    },
+    { desc: "a >= that closes the type parameters before the last line break", source: "type T<U>=\n", message: noType, line: 2, column: 1 },
+    { desc: "a >= that closes the type parameters, then ; on the next line", source: "type T<U>=\n;\n", message: noType, line: 2, column: 1 },
+    { desc: "an = before the } of a block", source: "{ type T = }\n", message: noType, line: 1, column: 12 },
+    // Something other than = after the name or the type parameters.
+    { desc: "an object type after the name", source: "type T { a: 1 };\n", message: noAssign, line: 1, column: 8 },
+    { desc: "an object type after an exported name", source: "export type T { a: 1 };\n", message: noAssign, line: 1, column: 15 },
+    { desc: "a type after the name", source: "type T number;\n", message: noAssign, line: 1, column: 8 },
+    { desc: "a type after an exported name", source: "export type T number;\n", message: noAssign, line: 1, column: 15 },
+    { desc: "a : after the name", source: "type T: number;\n", message: noAssign, line: 1, column: 7 },
+    { desc: "an == after the name", source: "type T == number;\n", message: noAssign, line: 1, column: 8 },
+    { desc: "an => after the name", source: "type T => number;\n", message: noAssign, line: 1, column: 8 },
+    { desc: "a . after the name", source: "type T.U = number;\n", message: noAssign, line: 1, column: 7 },
+    { desc: "an extends clause after the name", source: "type T extends U = number;\n", message: noAssign, line: 1, column: 8 },
+    { desc: "a second word after the name", source: "type A B = number;\n", message: noAssign, line: 1, column: 8 },
+    { desc: "a << after the name", source: "type T<<U> = U;\n", message: noAssign, line: 1, column: 7 },
+    { desc: "an object type after the type parameters", source: "type T<U> { a: U };\n", message: noListAssign, line: 1, column: 11 },
+    { desc: "a type after the type parameters", source: "type T<U> number;\n", message: noListAssign, line: 1, column: 11 },
+    // `satisfies` after `type` on its line is the alias's name, as TypeScript
+    // reads it, so this line asserts nothing about a variable named `type`.
+    {
+      desc: "a variable named type before satisfies and a type",
+      source: "let type = 1;\ntype satisfies number;\n",
+      message: noAssign,
+      line: 2,
+      column: 16,
+    },
+    // After `declare`, alone and after `export`.
+    { desc: "a declared name, then ;", source: "declare type T;\n", message: noAssign, line: 1, column: 15 },
+    { desc: "an exported declared name, then ;", source: "export declare type T;\n", message: noAssign, line: 1, column: 22 },
+    {
+      desc: "a declared name, then a statement on the next line",
+      source: 'declare type T\nconsole.log("ran");\n',
+      message: noAssign,
+      line: 2,
+      column: 1,
+    },
+    { desc: "a declared =, then ;", source: "declare type T = ;\n", message: noType, line: 1, column: 18 },
+    { desc: "an object type after a declared name", source: "declare type T { a: 1 };\n", message: noAssign, line: 1, column: 16 },
+    {
+      desc: "declared type parameters that never close before a default",
+      source: "declare type T<U = number;\n",
+      message: unclosedList,
+      line: 1,
+      column: 15,
+    },
+    // The doubled keyword: an alias named `type`.
+    { desc: "type type and a block", source: "type type { A };\n", message: noAssign, line: 1, column: 11 },
+    { desc: "export type type and a block", source: "export type type { A };\n", message: noAssign, line: 1, column: 18 },
+    { desc: "type type, then ;", source: "type type;\n", message: noAssign, line: 1, column: 10 },
+    { desc: "export type type, then ;", source: "export type type;\n", message: noAssign, line: 1, column: 17 },
+    // Inside a function's body, and where the } of a block ends the alias.
+    { desc: "in an arrow function's body", source: "const f = () => { type T; };\n", message: noAssign, line: 1, column: 25 },
+    { desc: "before the } of a block", source: "if (true) { type T }\n", message: noAssign, line: 1, column: 20 },
+    // A type parameter list that does not pair up, reported as other type
+    // syntax reports it.
+    { desc: "type parameters that never close, then ;", source: "type T<U;\n", message: unclosedList, line: 1, column: 7 },
+    { desc: "type parameters that never close before a default", source: "type T<U = number;\n", message: unclosedList, line: 1, column: 7 },
+    { desc: "type parameters that never close at the end of the source", source: "type T<U\n", message: unclosedList, line: 1, column: 7 },
+    {
+      desc: "type parameters with a < left open inside an object type",
+      source: "type T<U extends { a: Array<number }> = U;\n",
+      message: unclosedList,
+      line: 1,
+      column: 7,
+    },
+    { desc: "type parameters closed twice", source: "type T<U>> = U;\n", message: 'Unexpected ">>" in type syntax', line: 1, column: 9 },
+    { desc: "type parameters closed twice by a >>=", source: "type T<U>>= U;\n", message: 'Unexpected ">>=" in type syntax', line: 1, column: 9 },
+    { desc: "type parameters closed four times", source: "type T<U>>>> = U;\n", message: 'Unexpected ">>>" in type syntax', line: 1, column: 9 },
+    { desc: "type parameters closed three times by a >>>=", source: "type T<U>>>= U;\n", message: 'Unexpected ">>>=" in type syntax', line: 1, column: 9 },
+    { desc: "a ) that closes nothing in the type parameters", source: "type T<U)> = U;\n", message: 'Unexpected ")" in type syntax', line: 1, column: 9 },
+    { desc: "a ] that closes nothing in the type parameters", source: "type T<U]> = U;\n", message: 'Unexpected "]" in type syntax', line: 1, column: 9 },
+  ];
+  // Without ASI a line break ends nothing, so the alias's name may be on the
+  // line after `type`, and a variable named `type` alone on its line names an
+  // alias with the word after it. Under ASI the line break ends the
+  // statement and the variable is read
+  // (tests/language/asi/type-before-line-break.ts).
+  const rejectedWithoutAsi = [
+    {
+      desc: "type on a line of its own before a statement",
+      source: "let type = 1;\ntype\nconsole.log(type);\n",
+      message: noAssign,
+      line: 3,
+      column: 8,
+    },
+    { desc: "type and a name on the next line, then ;", source: "type\nT;\n", message: noAssign, line: 2, column: 2 },
+  ];
+  // ASI changes only where a line break ends an alias, so a source is run
+  // under it as well only when a line break stands before its last token.
+  const asiModes = [[], ["--compat-asi"]];
+  const modesFor = (source: string) => (source.replace(/[;}]\n$/, "").includes("\n") ? asiModes : asiModes.slice(0, 1));
+
+  const tmp = mkdtemp("goccia-alias-shape-");
+  try {
+    for (const { desc, source, message, line, column } of rejected)
+      for (const asi of modesFor(source))
+        for (const { where, stdin, args } of sourceInputs(tmp, source))
+          assertSyntaxError(stdin, `${desc} (${where}${asi.length > 0 ? ", ASI" : ""})`, [...asi, ...args],
+            { message, line, column });
+
+    for (const { desc, source, message, line, column } of rejectedWithoutAsi)
+      for (const { where, stdin, args } of sourceInputs(tmp, source))
+        assertSyntaxError(stdin, `${desc} (${where})`, args, { message, line, column });
+
+  } finally {
+    clean(tmp);
+  }
+
+  // Each message carries the form an alias takes as its suggestion.
+  for (const [source, message] of [
+    ["type T;\n", noAssign],
+    ["type T<U>;\n", noListAssign],
+    ["type T = ;\n", noType],
+  ] as const) {
+    const res = runLoaderText(source);
+    if (res.exitCode !== 1)
+      throw new Error(`${JSON.stringify(source)}: should exit 1, got ${res.exitCode}`);
+    if (!containsLine(res.text, `SyntaxError: ${message}`))
+      throw new Error(`${JSON.stringify(source)}: expected the message ${JSON.stringify(message)}, got ${res.text}`);
+    if (!containsLine(res.text, "  Suggestion: A type alias gives a name to a type: type Name = Type"))
+      throw new Error(`${JSON.stringify(source)}: expected the type alias suggestion, got ${res.text}`);
   }
 }
 
