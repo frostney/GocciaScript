@@ -311,4 +311,15 @@ describe("toStrictEqual with Dates, RegExps, boxed values, Temporal, URL and buf
       new Map([["k", new Number(2)]]),
     );
   });
+
+  test("applies the constructor check to arrays, Sets and Maps as well", () => {
+    class SubArray extends Array {}
+    class SubSet extends Set {}
+    class SubMap extends Map {}
+    expect(SubArray.of(1)).not.toStrictEqual([1]);
+    expect(SubArray.of(1)).toStrictEqual(SubArray.of(1));
+    expect(SubArray.of(1)).toEqual([1]);
+    expect(new SubSet([1])).not.toStrictEqual(new Set([1]));
+    expect(new SubMap([[1, 1]])).not.toStrictEqual(new Map([[1, 1]]));
+  });
 });

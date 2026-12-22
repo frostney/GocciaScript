@@ -595,6 +595,16 @@ describe("values compared by what they hold", () => {
     expect(new SubDate(0)).not.toStrictEqual(new Date(0));
   });
 
+  test("toStrictEqual checks the constructor of arrays, Sets and Maps", () => {
+    class SubArray extends Array {}
+    class SubSet extends Set {}
+    class SubMap extends Map {}
+    expect(SubArray.of(1)).not.toStrictEqual([1]);
+    expect(SubArray.of(1)).toEqual([1]);
+    expect(new SubSet([1])).not.toStrictEqual(new Set([1]));
+    expect(new SubMap([[1, 1]])).not.toStrictEqual(new Map([[1, 1]]));
+  });
+
   test("functions tagged as Date or RegExp compare by string tag", () => {
     const fakeDate0 = () => {};
     fakeDate0[Symbol.toStringTag] = "Date";
@@ -684,47 +694,30 @@ describe("values compared by what they hold", () => {
     expect(new Map([[Object(1n), "a"]])).toEqual(new Map([[Object(2n), "a"]]));
   });
 
-  test("Temporal objects compare by value", () => {
-    expect(Temporal.Instant.from("2025-01-01T00:00:00Z")).toEqual(
-      Temporal.Instant.from("2025-01-01T00:00:00Z"),
-    );
-    expect(Temporal.Instant.from("2025-01-01T00:00:00Z")).not.toEqual(
-      Temporal.Instant.from("2025-01-02T00:00:00Z"),
-    );
-    expect(Temporal.ZonedDateTime.from("2025-01-01T00:00:00[UTC]")).toEqual(
-      Temporal.ZonedDateTime.from("2025-01-01T00:00:00[Etc/UTC]"),
-    );
-    expect(Temporal.ZonedDateTime.from("2025-01-01T00:00:00[UTC]")).not.toEqual(
-      Temporal.ZonedDateTime.from("2025-01-02T00:00:00[UTC]"),
-    );
-    expect(Temporal.PlainDateTime.from("2025-01-01T10:00:00")).not.toEqual(
-      Temporal.PlainDateTime.from("2025-01-01T11:00:00"),
-    );
-    expect(Temporal.PlainDate.from("2025-01-01")).toEqual(
-      Temporal.PlainDate.from("2025-01-01"),
-    );
-    expect(Temporal.PlainDate.from("2025-01-01")).not.toEqual(
-      Temporal.PlainDate.from("2025-01-02"),
-    );
-    expect(Temporal.PlainDate.from("2025-01-01")).not.toEqual({});
-    expect(Temporal.PlainTime.from("10:00:00")).not.toEqual(
-      Temporal.PlainTime.from("11:00:00"),
-    );
-    expect(Temporal.PlainYearMonth.from("2025-01")).not.toEqual(
-      Temporal.PlainYearMonth.from("2025-02"),
-    );
-    expect(Temporal.PlainMonthDay.from("01-01")).not.toEqual(
-      Temporal.PlainMonthDay.from("01-02"),
-    );
-    expect(Temporal.Duration.from({ hours: 1 })).toEqual(
-      Temporal.Duration.from({ hours: 1 }),
-    );
-    expect(Temporal.Duration.from({ hours: 1 })).not.toEqual(
-      Temporal.Duration.from({ minutes: 60 }),
-    );
-    expect(new Set([Temporal.PlainDate.from("2025-01-01")])).not.toEqual(
-      new Set([Temporal.PlainDate.from("2025-01-02")]),
-    );
+  // The oracle runs on a Node without a Temporal global, so these values carry Temporal's string tags: Vitest
+  // dispatches on Object.prototype.toString alone, calling equals() for the seven point-in-time and calendar types
+  // and comparing toString() for Duration, never the keys. Real Temporal values are in tests/built-ins.
+  test("Temporal-tagged objects compare by equals() and Duration by toString()", () => {
+    // equals() and toString() sit on the prototype and disagree with the one own key, so a verdict shows which decided
+    const point = (tag, id) => Object.assign(Object.create({
+      [Symbol.toStringTag]: tag,
+      equals(other) { return other.id !== this.id; },
+    }), { id });
+    for (const type of ["Instant", "ZonedDateTime", "PlainDateTime", "PlainDate", "PlainTime", "PlainYearMonth",
+      "PlainMonthDay"]) {
+      const tag = `Temporal.${type}`;
+      expect(point(tag, 1)).toEqual(point(tag, 2));
+      expect(point(tag, 1)).not.toEqual(point(tag, 1));
+      expect(point(tag, 1)).not.toEqual({ id: 2 });
+      expect(point(tag, 1)).not.toEqual(point("Temporal.Other", 2));
+    }
+    const duration = (text, id) => Object.assign(Object.create({
+      [Symbol.toStringTag]: "Temporal.Duration",
+      toString: () => text,
+    }), { id });
+    expect(duration("PT1H", 1)).toEqual(duration("PT1H", 2));
+    expect(duration("PT1H", 1)).not.toEqual(duration("PT60M", 1));
+    expect(new Set([duration("PT1H", 1)])).not.toEqual(new Set([duration("PT2H", 1)]));
   });
 
   test("URLs and ArrayBuffers/DataViews follow Vitest equality", () => {
