@@ -80,7 +80,7 @@ describe("ast.parse compat modes in the recommended profile", () => {
     }
   });
 
-  test("arguments-object is accepted as a compat mode name without enabling other modes", () => {
+  test("arguments-object is accepted as a valid mode name and enables no other syntax", () => {
     const result = parse("const f = () => arguments;\n", { compat: ["arguments-object"] });
     expect(kinds(result.root)).toEqual(["VariableDeclaration"]);
     expect(() => parse("function f() { return arguments; }\n", { compat: ["arguments-object"] })).toThrow(SyntaxError);

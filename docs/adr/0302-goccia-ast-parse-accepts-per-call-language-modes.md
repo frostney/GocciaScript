@@ -11,7 +11,7 @@
 
 [ADR 0117](0117-javascript-visible-ast-module.md) designed `goccia:ast`'s `parse(text, options)` so its options described the input text (`jsx`, `module`, `fileName`, `tokens`, `expressions`) while the language profile followed the host's active compatibility flags, matching `eval` and the `Function` constructor.
 
-That couples a tool's own runtime profile to the syntax of the files it inspects. A lint rule or codemod written in GocciaScript's recommended profile that reads ordinary JavaScript or TypeScript containing `function` declarations, `var`, `while`, `for (;;)`, `for...in`, `==`, labels, or ASI had to launch the whole run with nine `--compat-*` flags, loosening what the tool's own code was permitted to use ([#1526](https://github.com/frostney/GocciaScript/issues/1526)). Parsing never executes the parsed tree, so widening the parser's accepted syntax for a single `parse()` call grants no runtime capability.
+That couples a tool's own language profile to the syntax of the files it inspects. A lint rule or codemod written in GocciaScript's recommended profile that reads ordinary JavaScript or TypeScript containing `function` declarations, `var`, `while`, `for (;;)`, `for...in`, `==`, labels, or ASI had to launch the whole run with nine `--compat-*` flags, loosening what the tool's own code was permitted to use ([#1526](https://github.com/frostney/GocciaScript/issues/1526)). Parsing never executes the parsed tree, so widening the parser's accepted syntax for a single `parse()` call grants no runtime capability.
 
 On 22 December 2026, asked whether `parse()` should take language options per call (such as `parse(text, { compat: [...] })`) or keep inheriting the host's flags, Johannes answered:
 

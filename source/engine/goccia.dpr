@@ -4,7 +4,7 @@ program goccia;
 {$MINFPCONSTPREC 64}
 uses
   {$IFDEF UNIX}cthreads,{$ENDIF} Classes, SysUtils, Math,
-  Goccia.Lexer, Goccia.Parser, Goccia.AST.Node, Goccia.Token,
+  Goccia.Lexer, Goccia.Parser, Goccia.SourcePipeline, Goccia.AST.Node, Goccia.Token,
   Goccia.Core, Goccia.Instructions, Goccia.Compiler, Goccia.VM, Goccia.Scan, Goccia.PreParse, Goccia.Lazy, Goccia.Builtins, Goccia.Builtins2, Goccia.RegExpV, Goccia.Eval, Goccia.Builtins3, Goccia.Promise, Goccia.Builtins4, Goccia.Atomics, Goccia.Agent, Goccia.Engine, Goccia.ObjModel, Goccia.ArrayProto, Goccia.IterHelpers, Goccia.TypedArrays, Goccia.Disposal, Goccia.Modules, Goccia.Builtins5, Goccia.Temporal, Goccia.JSON, Goccia.Date, Goccia.Intl, Goccia.HostAPI, Goccia.Weak, Goccia.Embed, Goccia.Test262, CLI.ConfigFile, CLI.Options, CLI.Units,
   Goccia.Capabilities, Goccia.CLI.Permissions, Goccia.Coverage, Goccia.NativeLimits, TextSemantics, ProcessEncoding;
 
@@ -145,17 +145,17 @@ begin
       for Scope in Req.Deny[Cap].Scopes do Caps := Caps.Deny(Cap, Scope);
     end;
   end;
-  Prof.Asi := Flag('compat-asi');
-  Prof.VarDecl := Flag('compat-var');
-  Prof.FuncDecl := Flag('compat-function');
-  Prof.ForLoop := Flag('compat-traditional-for-loop');
-  Prof.WhileLoop := Flag('compat-while-loops');
-  Prof.LooseEq := Flag('compat-loose-equality');
-  Prof.NonStrict := Flag('compat-non-strict-mode');
-  Prof.ArgumentsObject := Flag('compat-arguments-object');
-  Prof.Labels := Flag('compat-label');
-  Prof.ForIn := Flag('compat-for-in-loop');
-  Prof.AnnexB := Flag('compat-annex-b');
+  Prof.Asi := Flag(COMPATIBILITY_MODE_PREFIX + COMPATIBILITY_MODE_ASI);
+  Prof.VarDecl := Flag(COMPATIBILITY_MODE_PREFIX + COMPATIBILITY_MODE_VAR);
+  Prof.FuncDecl := Flag(COMPATIBILITY_MODE_PREFIX + COMPATIBILITY_MODE_FUNCTION);
+  Prof.ForLoop := Flag(COMPATIBILITY_MODE_PREFIX + COMPATIBILITY_MODE_TRADITIONAL_FOR_LOOP);
+  Prof.WhileLoop := Flag(COMPATIBILITY_MODE_PREFIX + COMPATIBILITY_MODE_WHILE_LOOPS);
+  Prof.LooseEq := Flag(COMPATIBILITY_MODE_PREFIX + COMPATIBILITY_MODE_LOOSE_EQUALITY);
+  Prof.NonStrict := Flag(COMPATIBILITY_MODE_PREFIX + COMPATIBILITY_MODE_NON_STRICT_MODE);
+  Prof.ArgumentsObject := Flag(COMPATIBILITY_MODE_PREFIX + COMPATIBILITY_MODE_ARGUMENTS_OBJECT);
+  Prof.Labels := Flag(COMPATIBILITY_MODE_PREFIX + COMPATIBILITY_MODE_LABEL);
+  Prof.ForIn := Flag(COMPATIBILITY_MODE_PREFIX + COMPATIBILITY_MODE_FOR_IN_LOOP);
+  Prof.AnnexB := Flag(COMPATIBILITY_MODE_PREFIX + COMPATIBILITY_MODE_ANNEX_B);
   Prof.WarningUnsupported := Flag('warning-unsupported-features');
   Prof.FunctionCtor := Flag('unsafe-function-constructor');
   Prof.ShadowRealm := Flag('unsafe-shadowrealm');
