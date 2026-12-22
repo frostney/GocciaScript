@@ -22419,4 +22419,311 @@ await section("Runner and Test262 Runner: a jump over 8,388,608 instructions or 
   }
 });
 
+await section("Pipe script paths: process substitution, named pipes, /dev/stdin, imports, directory runs, and other CLI tools...", async () => {
+  if (process.platform === "win32") return;
+  const tmp = makeNativeTmp();
+  try {
+    const mkfifo = (path: string) => {
+      const made = spawnSync(["mkfifo", path], { stdout: "pipe", stderr: "pipe", timeout: 5_000 });
+      if (made.exitCode !== 0)
+        throw new Error(`mkfifo ${path} failed: ${made.stderr.toString()}`);
+    };
+
+    const runWithFifoPayload = async (
+      fifoPath: string,
+      payload: string | Uint8Array,
+      command: string[],
+      cwd: string,
+      timeoutMs = 10_000,
+    ): Promise<{ exitCode: number; stdout: string; stderr: string; timedOut: boolean }> => {
+      const payloadFile = join(tmp, `payload-${Math.random().toString(36).slice(2)}.bin`);
+      writeFileSync(payloadFile, payload);
+      const writerCmd = ["sh", "-c", 'cat "$2" > "$1"', "_", fifoPath, payloadFile];
+      const writer = Bun.spawn(writerCmd, { stdout: "pipe", stderr: "pipe" });
+      const proc = Bun.spawn(command, { cwd, stdout: "pipe", stderr: "pipe" });
+      let timedOut = false;
+      const timer = setTimeout(() => {
+        timedOut = true;
+        proc.kill();
+        writer.kill();
+      }, timeoutMs);
+      try {
+        const [exitCode, stdout, stderr] = await Promise.all([
+          proc.exited,
+          new Response(proc.stdout).text(),
+          new Response(proc.stderr).text(),
+        ]);
+        writer.kill();
+        const [writerOut, writerErr] = await Promise.all([
+          new Response(writer.stdout).text(),
+          new Response(writer.stderr).text(),
+        ]);
+        await writer.exited;
+        recordSpawned(writerCmd, writer, writerOut, writerErr);
+        recordSpawned(command, proc, stdout, stderr);
+        return { exitCode, stdout, stderr, timedOut };
+      } finally {
+        clearTimeout(timer);
+        proc.kill();
+        writer.kill();
+        await writer.exited.catch(() => {});
+        rmSync(payloadFile, { force: true });
+      }
+    };
+
+    // 1. Process substitution on GocciaRunner.
+    {
+      const proc = spawnSync(
+        ["bash", "-c", '"$1" <(printf "%s\\n" "console.log(1);")', "_", resolve(RUNNER)],
+        { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 10_000 },
+      );
+      const out = normalizeLineEndings(proc.stdout.toString());
+      const err = proc.stderr.toString();
+      if (proc.exitCode !== 0 || !containsLine(out, "1") || err.includes("Range check error"))
+        throw new Error(`Process substitution failed (exit ${proc.exitCode}): stdout=${out} stderr=${err}`);
+    }
+
+    // 2. Named pipe on GocciaRunner.
+    {
+      const fifo = join(tmp, "script.js");
+      mkfifo(fifo);
+      const res = await runWithFifoPayload(fifo, "console.log(1);\n", [resolve(RUNNER), fifo], tmp);
+      const out = normalizeLineEndings(res.stdout);
+      if (res.timedOut || res.exitCode !== 0 || !containsLine(out, "1"))
+        throw new Error(`Named pipe failed (exit ${res.exitCode}, timedOut=${res.timedOut}): stdout=${out} stderr=${res.stderr}`);
+    }
+
+    // 3. /dev/stdin fed from a pipe on GocciaRunner.
+    {
+      const proc = spawnSync(
+        ["sh", "-c", 'printf "%s\\n" "console.log(1);" | "$1" /dev/stdin', "_", resolve(RUNNER)],
+        { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 10_000 },
+      );
+      const out = normalizeLineEndings(proc.stdout.toString());
+      const err = proc.stderr.toString();
+      if (proc.exitCode !== 0 || !containsLine(out, "1") || err.includes("Range check error"))
+        throw new Error(`/dev/stdin failed (exit ${proc.exitCode}): stdout=${out} stderr=${err}`);
+    }
+
+    // 4. Imported named pipe (ESM export) + imported named pipe that throws (must not hang re-opening for code frame).
+    {
+      const impDir = join(tmp, "imp");
+      mkdirSync(impDir, { recursive: true });
+      const mainJs = join(impDir, "main.js");
+      const pipeJs = join(impDir, "pipe.js");
+      writeFileSync(mainJs, 'import { v } from "./pipe.js"; console.log(v);\n');
+      mkfifo(pipeJs);
+      const res = await runWithFifoPayload(pipeJs, "export const v = 7;\n", [resolve(RUNNER), mainJs], impDir);
+      const out = normalizeLineEndings(res.stdout);
+      if (res.timedOut || res.exitCode !== 0 || !containsLine(out, "7"))
+        throw new Error(`Imported named pipe failed (exit ${res.exitCode}, timedOut=${res.timedOut}): stdout=${out} stderr=${res.stderr}`);
+
+      const throwMain = join(impDir, "throw-main.js");
+      const throwPipe = join(impDir, "throw-pipe.js");
+      writeFileSync(throwMain, 'import { fail } from "./throw-pipe.js"; fail();\n');
+      mkfifo(throwPipe);
+      const throwRes = await runWithFifoPayload(
+        throwPipe,
+        'export const fail = () => { throw new Error("pipe-boom"); };\n',
+        [resolve(RUNNER), throwMain],
+        impDir,
+      );
+      const combined = throwRes.stdout + throwRes.stderr;
+      if (throwRes.timedOut || throwRes.exitCode !== 1 || !combined.includes("pipe-boom"))
+        throw new Error(`Throwing imported pipe failed (exit ${throwRes.exitCode}, timedOut=${throwRes.timedOut}): ${combined}`);
+    }
+
+    // 5. Directory run skips an unattended FIFO instead of hanging.
+    {
+      const dir = join(tmp, "dir-with-fifo");
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "a.js"), 'console.log("from-regular");\n');
+      mkfifo(join(dir, "unattended.js"));
+      const proc = spawnSync([resolve(RUNNER), dir], { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 10_000 });
+      const out = normalizeLineEndings(proc.stdout.toString());
+      if (proc.exitedDueToTimeout || proc.exitCode !== 0 || !containsLine(out, "from-regular"))
+        throw new Error(`Directory run with unattended FIFO failed (exit ${proc.exitCode}, timeout=${proc.exitedDueToTimeout}): stdout=${out} stderr=${proc.stderr.toString()}`);
+    }
+
+    // 6. --config, --import-map, --modules, --multifile, --coverage, and .gbc bytecode from named pipes.
+    {
+      const regularJs = join(tmp, "asi.js");
+      writeFileSync(regularJs, "const x = 41\nconsole.log(x + 1)\n");
+
+      const cfgPipe = join(tmp, "cfg.json");
+      mkfifo(cfgPipe);
+      const cfgRes = await runWithFifoPayload(
+        cfgPipe,
+        '{"compat-asi": true}\n',
+        [resolve(RUNNER), `--config=${cfgPipe}`, regularJs],
+        tmp,
+      );
+      if (cfgRes.timedOut || cfgRes.exitCode !== 0 || !containsLine(normalizeLineEndings(cfgRes.stdout), "42"))
+        throw new Error(`--config pipe failed (exit ${cfgRes.exitCode}, timedOut=${cfgRes.timedOut}): stdout=${cfgRes.stdout} stderr=${cfgRes.stderr}`);
+
+      const targetMod = join(tmp, "target-mod.js");
+      writeFileSync(targetMod, "export const n = 19;\n");
+      const useAlias = join(tmp, "use-alias.js");
+      writeFileSync(useAlias, 'import { n } from "mapped"; console.log(n);\n');
+      const imapPipe = join(tmp, "imap.json");
+      mkfifo(imapPipe);
+      const imapRes = await runWithFifoPayload(
+        imapPipe,
+        JSON.stringify({ imports: { mapped: "./target-mod.js" } }) + "\n",
+        [resolve(RUNNER), `--import-map=${imapPipe}`, useAlias],
+        tmp,
+      );
+      if (imapRes.timedOut || imapRes.exitCode !== 0 || !containsLine(normalizeLineEndings(imapRes.stdout), "19"))
+        throw new Error(`--import-map pipe failed (exit ${imapRes.exitCode}, timedOut=${imapRes.timedOut}): stdout=${imapRes.stdout} stderr=${imapRes.stderr}`);
+
+      const useVirt = join(tmp, "use-virt.js");
+      writeFileSync(useVirt, 'import { k } from "virt"; console.log(k);\n');
+      const modPipe = join(tmp, "modules.json");
+      mkfifo(modPipe);
+      const modRes = await runWithFifoPayload(
+        modPipe,
+        '{"virt": {"content": "export const k = 23;"}}\n',
+        [resolve(RUNNER), `--modules=${modPipe}`, useVirt],
+        tmp,
+      );
+      if (modRes.timedOut || modRes.exitCode !== 0 || !containsLine(normalizeLineEndings(modRes.stdout), "23"))
+        throw new Error(`--modules pipe failed (exit ${modRes.exitCode}, timedOut=${modRes.timedOut}): stdout=${modRes.stdout} stderr=${modRes.stderr}`);
+
+      const multiPipe = join(tmp, "multi.js");
+      mkfifo(multiPipe);
+      const multiRes = await runWithFifoPayload(
+        multiPipe,
+        "console.log(31);\n",
+        [resolve(RUNNER), "--multifile", multiPipe],
+        tmp,
+      );
+      if (multiRes.timedOut || multiRes.exitCode !== 0 || !containsLine(normalizeLineEndings(multiRes.stdout), "31"))
+        throw new Error(`--multifile pipe (no separator) failed (exit ${multiRes.exitCode}, timedOut=${multiRes.timedOut}): stdout=${multiRes.stdout} stderr=${multiRes.stderr}`);
+
+      const covPipe = join(tmp, "cov.js");
+      mkfifo(covPipe);
+      const covRes = await runWithFifoPayload(
+        covPipe,
+        "console.log(37);\n",
+        [resolve(RUNNER), "--coverage", covPipe],
+        tmp,
+      );
+      if (covRes.timedOut || covRes.exitCode !== 0 || !containsLine(normalizeLineEndings(covRes.stdout), "37"))
+        throw new Error(`--coverage pipe failed (exit ${covRes.exitCode}, timedOut=${covRes.timedOut}): stdout=${covRes.stdout} stderr=${covRes.stderr}`);
+
+      // Precompiled .gbc entry and imported .gbc module from named pipes.
+      const gbcSrc = join(tmp, "entry.js");
+      const gbcOut = join(tmp, "entry.gbc");
+      writeFileSync(gbcSrc, "console.log(55);\n");
+      const bundled = spawnSync([resolve(BUNDLER), gbcSrc, `--output=${gbcOut}`], { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 10_000 });
+      if (bundled.exitCode !== 0)
+        throw new Error(`Bundler failed for gbc pipe fixture: ${bundled.stderr.toString()}`);
+      const gbcPipe = join(tmp, "entry-pipe.gbc");
+      mkfifo(gbcPipe);
+      const gbcRes = await runWithFifoPayload(gbcPipe, readFileSync(gbcOut), [resolve(RUNNER), gbcPipe], tmp);
+      if (gbcRes.timedOut || gbcRes.exitCode !== 0 || !containsLine(normalizeLineEndings(gbcRes.stdout), "55"))
+        throw new Error(`.gbc entry pipe failed (exit ${gbcRes.exitCode}, timedOut=${gbcRes.timedOut}): stdout=${gbcRes.stdout} stderr=${gbcRes.stderr}`);
+
+      const gbcModSrc = join(tmp, "mod-gbc.js");
+      const gbcModOut = join(tmp, "mod-gbc.gbc");
+      writeFileSync(gbcModSrc, "export const ans = 61;\n");
+      const bundledMod = spawnSync([resolve(BUNDLER), gbcModSrc, "--source-type=module", `--output=${gbcModOut}`], { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 10_000 });
+      if (bundledMod.exitCode !== 0)
+        throw new Error(`Bundler failed for gbc module fixture: ${bundledMod.stderr.toString()}`);
+      const gbcModPipe = join(tmp, "mod-pipe.gbc");
+      mkfifo(gbcModPipe);
+      const importGbcMain = join(tmp, "import-gbc.js");
+      writeFileSync(importGbcMain, 'import { ans } from "./mod-pipe.gbc"; console.log(ans);\n');
+      const gbcModRes = await runWithFifoPayload(gbcModPipe, readFileSync(gbcModOut), [resolve(RUNNER), importGbcMain], tmp);
+      if (gbcModRes.timedOut || gbcModRes.exitCode !== 0 || !containsLine(normalizeLineEndings(gbcModRes.stdout), "61"))
+        throw new Error(`Imported .gbc pipe failed (exit ${gbcModRes.exitCode}, timedOut=${gbcModRes.timedOut}): stdout=${gbcModRes.stdout} stderr=${gbcModRes.stderr}`);
+    }
+
+    // 7. Other CLI tools reading pipe script paths: Bare, TestRunner, BenchmarkRunner, Bundler, FuzzHarness.
+    {
+      const bareProc = spawnSync(
+        ["sh", "-c", 'printf "%s\\n" "print(11);" | "$1" /dev/stdin', "_", resolve(BARE)],
+        { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 10_000 },
+      );
+      if (bareProc.exitCode !== 0 || !containsLine(normalizeLineEndings(bareProc.stdout.toString()), "11"))
+        throw new Error(`GocciaScriptLoaderBare /dev/stdin failed (exit ${bareProc.exitCode}): ${bareProc.stdout.toString()}${bareProc.stderr.toString()}`);
+
+      const testPipe = join(tmp, "pipe.test.js");
+      mkfifo(testPipe);
+      const testRes = await runWithFifoPayload(
+        testPipe,
+        'test("from pipe", () => { expect(2 + 2).toBe(4); });\n',
+        [resolve(TESTRUNNER), testPipe, "--no-progress"],
+        tmp,
+      );
+      if (testRes.timedOut || testRes.exitCode !== 0)
+        throw new Error(`GocciaTestRunner named pipe failed (exit ${testRes.exitCode}, timedOut=${testRes.timedOut}): ${testRes.stdout}${testRes.stderr}`);
+
+      const benchPipe = join(tmp, "pipe.bench.js");
+      mkfifo(benchPipe);
+      const benchRes = await runWithFifoPayload(
+        benchPipe,
+        'import { bench, group } from "goccia:microbench"; group("p", () => { bench("b", () => 1 + 1); });\n',
+        [resolve(BENCHRUNNER), benchPipe, "--source-type=module", "--no-progress"],
+        tmp,
+      );
+      if (benchRes.timedOut || benchRes.exitCode !== 0)
+        throw new Error(`GocciaBenchmarkRunner named pipe failed (exit ${benchRes.exitCode}, timedOut=${benchRes.timedOut}): ${benchRes.stdout}${benchRes.stderr}`);
+
+      const bundlePipe = join(tmp, "bundle.js");
+      const bundleOut = join(tmp, "bundle-from-pipe.gbc");
+      mkfifo(bundlePipe);
+      const bundleRes = await runWithFifoPayload(
+        bundlePipe,
+        "console.log(73);\n",
+        [resolve(BUNDLER), bundlePipe, `--output=${bundleOut}`],
+        tmp,
+      );
+      if (bundleRes.timedOut || bundleRes.exitCode !== 0 || !existsSync(bundleOut))
+        throw new Error(`GocciaBundler named pipe failed (exit ${bundleRes.exitCode}, timedOut=${bundleRes.timedOut}): ${bundleRes.stdout}${bundleRes.stderr}`);
+
+      const fuzzPipe = join(tmp, "fuzz.js");
+      mkfifo(fuzzPipe);
+      const fuzzRes = await runWithFifoPayload(
+        fuzzPipe,
+        "1 + 2;\n",
+        [resolve(FUZZHARNESS), "--verbose", fuzzPipe],
+        tmp,
+      );
+      if (fuzzRes.timedOut || fuzzRes.exitCode !== 0 || fuzzRes.stderr.includes("Range check error"))
+        throw new Error(`GocciaFuzzHarness named pipe failed (exit ${fuzzRes.exitCode}, timedOut=${fuzzRes.timedOut}): ${fuzzRes.stdout}${fuzzRes.stderr}`);
+
+      // Oversized pipe input into FuzzHarness stops at FUZZ_MAX_INPUT_BYTES (1 MiB).
+      const bigFuzzPipe = join(tmp, "fuzz-big.js");
+      mkfifo(bigFuzzPipe);
+      const bigPayload = "a".repeat(1024 * 1024 + 64);
+      const bigFuzzRes = await runWithFifoPayload(
+        bigFuzzPipe,
+        bigPayload,
+        [resolve(FUZZHARNESS), "--verbose", bigFuzzPipe],
+        tmp,
+      );
+      const bigOut = bigFuzzRes.stdout + bigFuzzRes.stderr;
+      if (bigFuzzRes.timedOut || bigFuzzRes.exitCode !== 0 || !bigOut.includes("input exceeds"))
+        throw new Error(`GocciaFuzzHarness oversized pipe should reject cleanly (exit ${bigFuzzRes.exitCode}, timedOut=${bigFuzzRes.timedOut}): ${bigOut}`);
+    }
+
+    // 8. Unreadable special file (Unix domain socket) names the path and reason, never Range check error.
+    {
+      const sockPath = join(tmp, "not-a-script.sock");
+      const server = Bun.listen({ unix: sockPath, socket: { data() {} } });
+      try {
+        const proc = spawnSync([resolve(RUNNER), sockPath], { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 10_000 });
+        const combined = proc.stdout.toString() + proc.stderr.toString();
+        if (proc.exitCode !== 1 || !combined.includes(sockPath) || combined.includes("Range check error"))
+          throw new Error(`Socket script path should name path and reason without Range check error (exit ${proc.exitCode}): ${combined}`);
+      } finally {
+        server.stop(true);
+      }
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
 process.exit(sections.finish("test-cli-apps.ts"));

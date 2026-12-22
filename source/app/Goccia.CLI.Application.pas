@@ -294,6 +294,7 @@ type
     function ConfigNamedEntries(const AOption: TOptionBase): TConfigEntryArray;
     property CoverageOptions: TGocciaCoverageOptions read FCoverageOptions;
     property ProfilerOptions: TGocciaProfilerOptions read FProfilerOptions;
+    property RootConfigEntries: TConfigEntryArray read FRootConfigEntries;
     property SandboxOptions: TGocciaSandboxOptions read FSandboxOptions;
     property LogFileOpen: Boolean read FLogFileOpen;
     { whether --audit-log is open: a host that makes its own engines installs HandleCapabilityAudit then }
@@ -868,6 +869,12 @@ end;
 function TGocciaCLIApplication.LoadFileConfig(
   const APath: string): TConfigEntryArray;
 begin
+  if (FRootConfigPath <> '') and (ExpandFileName(APath) = FRootConfigPath) then
+  begin
+    Result := FRootConfigEntries;
+    ValidateConfigEntries(Result, FAllOptions);
+    Exit;
+  end;
   Result := ParseConfigFile(APath);
   ValidateConfigEntries(Result, FAllOptions);
 end;
@@ -1754,6 +1761,12 @@ begin
         // incorrectly fall through to the pass-through branch.
         if not ContainsMultifileSeparator(FullSource) then
         begin
+          { Non-regular inputs such as pipes cannot be opened a second time. }
+          if not HostPathNamesRegularFile(FileName) then
+          begin
+            SourceRegistry.Register(FileName, FullSource);
+            FullSource := nil;
+          end;
           Result.Add(FileName);
           Continue;
         end;
@@ -1765,6 +1778,11 @@ begin
         // matches pre-fix behaviour for that edge case.
         if Sections.Count = 0 then
         begin
+          if not HostPathNamesRegularFile(FileName) then
+          begin
+            SourceRegistry.Register(FileName, FullSource);
+            FullSource := nil;
+          end;
           Result.Add(FileName);
           Continue;
         end;
@@ -1873,7 +1891,7 @@ begin
     begin
       Candidate := IncludeTrailingPathDelimiter(Expanded) +
         CONFIG_FILE_BASE_NAME + CONFIG_FILE_EXTENSIONS[E];
-      if FileExists(Candidate) then
+      if HostPathNamesRegularFile(Candidate) then
         Exit(Candidate);
     end;
     raise Exception.CreateFmt(

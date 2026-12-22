@@ -444,7 +444,9 @@ begin
   begin
     CandidatePath := IncludeTrailingPathDelimiter(CurrentDirectory) +
       PROJECT_CONFIG_FILE_NAME;
-    if HostFileExists(CandidatePath) then
+    { Only a regular file, or a link to one, is a config: reading a FIFO
+      that has the name would wait for a writer before the run starts. }
+    if HostPathNamesRegularFile(CandidatePath) then
       Exit(CandidatePath);
 
     ParentDirectory := ExtractFileDir(CurrentDirectory);

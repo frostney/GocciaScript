@@ -856,6 +856,8 @@ end;
   limit's error and an open error name it (--hide-paths) }
 function ReadBytecodeFile(const AFileName, AShownName: string): RawByteString;
 var
+  Bytes: TBytes;
+  ExceededLimit: Boolean;
   Stream: TFileStream;
 begin
   Result := '';
@@ -869,11 +871,21 @@ begin
     end;
   end;
   try
-    if Stream.Size > GOCCIA_GBC_MAX_FILE_BYTES then
-      raise Exception.CreateFmt('Bytecode file %s exceeds the %d byte limit', [AShownName, GOCCIA_GBC_MAX_FILE_BYTES]);
-    SetLength(Result, Stream.Size);
-    if Stream.Size > 0 then
-      Stream.ReadBuffer(Result[1], Stream.Size);
+    try
+      if not ReadStreamHandleBytes(Stream.Handle, AFileName,
+         GOCCIA_GBC_MAX_FILE_BYTES, Bytes, ExceededLimit) then
+        raise Exception.CreateFmt('Bytecode file %s exceeds the %d byte limit',
+          [AShownName, GOCCIA_GBC_MAX_FILE_BYTES]);
+    except
+      on E: EReadError do
+      begin
+        E.Message := MessageNamingFileAs(E.Message, AFileName, AShownName);
+        raise;
+      end;
+    end;
+    SetLength(Result, Length(Bytes));
+    if Length(Bytes) > 0 then
+      Move(Bytes[0], Result[1], Length(Bytes));
   finally
     Stream.Free;
   end;
@@ -1794,7 +1806,7 @@ begin
           if DirectoryExists(Candidate) then
           begin
             for J := 0 to High(CONFIG_FILE_EXTENSIONS) do
-              if FileExists(IncludeTrailingPathDelimiter(Candidate) +
+              if HostPathNamesRegularFile(IncludeTrailingPathDelimiter(Candidate) +
                  CONFIG_FILE_BASE_NAME + CONFIG_FILE_EXTENSIONS[J]) then
               begin
                 ConfigPath := IncludeTrailingPathDelimiter(Candidate) +
@@ -1820,10 +1832,15 @@ begin
         ConfigPath := DiscoverConfigFile(StartDirectory, [CONFIG_FILE_BASE_NAME], CONFIG_FILE_EXTENSIONS);
       end;
     end;
-    if (ConfigPath = '') or not FileExists(ConfigPath) then
-      Exit;
-    EnsureConfigParsersRegistered;
-    Entries := ParseConfigFile(ConfigPath);
+    if RootConfigPath <> '' then
+      Entries := RootConfigEntries
+    else
+    begin
+      if (ConfigPath = '') or not HostPathNamesRegularFile(ConfigPath) then
+        Exit;
+      EnsureConfigParsersRegistered;
+      Entries := ParseConfigFile(ConfigPath);
+    end;
     for I := 0 to High(Entries) do
       if (Entries[I].Key = SANDBOX_CONFIG_KEY) or
          (Copy(Entries[I].Key, 1, Length(SANDBOX_CONFIG_KEY) + 1) = SANDBOX_CONFIG_KEY + '.') then
@@ -2040,8 +2057,8 @@ begin
     if not IsJsonOutput then
     begin
       PrintCoverageSummary(FCoverageMain);
-      { the line listing reads the entry as source text: a bytecode file is not }
-      if (FCoveragePaths.Count = 1) and FileExists(FCoveragePaths[0]) and
+      { the line listing reads the entry as source text: a bytecode file or pipe is not }
+      if (FCoveragePaths.Count = 1) and HostPathNamesRegularFile(FCoveragePaths[0]) and
          not SameText(ExtractFileExt(FCoveragePaths[0]), EXT_GBC) then
         PrintCoverageDetail(FCoverageMain, FCoveragePaths[0]);
     end;

@@ -562,12 +562,14 @@ begin
   { a config's manifests are read as the script's, under its read capability }
   AEngine.BeginGuestLoads;
   try
-    if (ARootConfigPath <> '') and not AEngine.DefineConfigVirtualModules(ARootConfigPath, Err) then
+    if (ARootConfigPath <> '') and HostPathNamesRegularFile(ARootConfigPath) and
+       not AEngine.DefineConfigVirtualModules(ARootConfigPath, Err) then
     begin
       AError := ToWellFormedUTF16(Err);
       Exit;
     end;
-    if (AFileConfigPath <> '') and (ExpandFileName(AFileConfigPath) <> ExpandFileName(ARootConfigPath)) and
+    if (AFileConfigPath <> '') and HostPathNamesRegularFile(AFileConfigPath) and
+       (ExpandFileName(AFileConfigPath) <> ExpandFileName(ARootConfigPath)) and
        not AEngine.DefineConfigVirtualModules(AFileConfigPath, Err) then
     begin
       AError := ToWellFormedUTF16(Err);
@@ -877,10 +879,11 @@ begin
       if (FramePath <> '') and ((AWithheld = '') or (PathKey(ErrorPath, AFrameSource) <> AWithheld)) then
       begin
         try
-          { the file's text as UTF-8, as the module was read, not through the system code page }
+          { the file's text as UTF-8, as the module was read, not through the system code page;
+            skip non-regular host paths such as pipes so reporting an error never hangs waiting for a second writer }
           if Assigned(AFrameSource) then
             Loaded := CreateFileTextLines(AFrameSource.SnapshotReadAllText(FramePath))
-          else
+          else if HostPathNamesRegularFile(FramePath) then
             Loaded := CreateFileTextLines(ReadUTF8FileText(FramePath));
           Source := Loaded;
         except

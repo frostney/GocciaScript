@@ -71,6 +71,10 @@ type
     procedure TestListHostDirectoryMarksANameThatIsNotUTF8;
     procedure TestHostPathFromCodePageText;
     procedure TestHostCallsLookUpAPathByItsUTF8Bytes;
+    procedure TestFindAllFilesSkipsFifoAndDirectoryWithMatchingExtension;
+    procedure TestReadFileBytesReadsNamedPipe;
+    procedure TestReadStreamHandleBytesEnforcesLimitOnPipe;
+    procedure TestReadFileBytesRefusesDirectoryWithPathAndReason;
   public
     procedure SetupTests; override;
     procedure BeforeEach; override;
@@ -135,6 +139,31 @@ begin
     TestReadRegularHostFileBytesRefusesWhatIsNotOne);
   Test('ReadHostHandleBytes reads the whole file through its handle',
     TestReadHostHandleBytesReadsFromTheStart);
+  {$IFDEF UNIX}
+  Test('FindAllFiles skips a FIFO and a directory whose name matches the ' +
+    'extension while keeping symlinks to regular files',
+    TestFindAllFilesSkipsFifoAndDirectoryWithMatchingExtension);
+  Test('ReadFileBytes reads a multi-chunk named pipe to end of file',
+    TestReadFileBytesReadsNamedPipe);
+  Test('ReadStreamHandleBytes enforces its byte limit on a pipe',
+    TestReadStreamHandleBytesEnforcesLimitOnPipe);
+  Test('ReadFileBytes refuses a directory with its path and reason',
+    TestReadFileBytesRefusesDirectoryWithPathAndReason);
+  {$ELSE}
+  Skip('FindAllFiles skips a FIFO and a directory whose name matches the ' +
+    'extension while keeping symlinks to regular files',
+    TestFindAllFilesSkipsFifoAndDirectoryWithMatchingExtension,
+    'FIFOs are not available on this platform');
+  Skip('ReadFileBytes reads a multi-chunk named pipe to end of file',
+    TestReadFileBytesReadsNamedPipe,
+    'FIFOs are not available on this platform');
+  Skip('ReadStreamHandleBytes enforces its byte limit on a pipe',
+    TestReadStreamHandleBytesEnforcesLimitOnPipe,
+    'POSIX pipes are not available on this platform');
+  Skip('ReadFileBytes refuses a directory with its path and reason',
+    TestReadFileBytesRefusesDirectoryWithPathAndReason,
+    'POSIX directory open check applies only on UNIX');
+  {$ENDIF}
   Test('RemoveHostTreeBeneath removes a tree and refuses to climb',
     TestRemoveHostTreeBeneathRemovesATree);
   Test('RemoveHostTreeBeneath refuses a path ending in ..',
@@ -1706,6 +1735,187 @@ end;
 begin
 end;
 {$IFEND}
+
+procedure TFileUtilsTests.TestFindAllFilesSkipsFifoAndDirectoryWithMatchingExtension;
+{$IFDEF UNIX}
+var
+  Files: TStringList;
+  FifoPath, RegularPath, LinkPath: string;
+begin
+  CreateTempFile('ok.js');
+  CreateTempDir('subdir.js');
+  RegularPath := FTempDir + PathDelim + 'ok.js';
+  FifoPath := FTempDir + PathDelim + 'pipe.js';
+  LinkPath := FTempDir + PathDelim + 'link.js';
+  Expect<Integer>(FpMkfifo(PAnsiChar(AnsiString(FifoPath)), FIFO_MODE)).ToBe(0);
+  Expect<Integer>(fpSymlink(PAnsiChar(AnsiString(RegularPath)),
+    PAnsiChar(AnsiString(LinkPath)))).ToBe(0);
+  Files := FindAllFiles(FTempDir, '.js');
+  try
+    Expect<Integer>(Files.Count).ToBe(2);
+    Expect<string>(ExtractFileName(Files[0])).ToBe('link.js');
+    Expect<string>(ExtractFileName(Files[1])).ToBe('ok.js');
+  finally
+    Files.Free;
+  end;
+end;
+{$ELSE}
+begin
+end;
+{$ENDIF}
+
+procedure TFileUtilsTests.TestReadFileBytesReadsNamedPipe;
+{$IFDEF UNIX}
+const
+  PAYLOAD_SIZE = 150000;
+var
+  FifoPath: string;
+  Expected, Actual: TBytes;
+  I, Status, WriteFd: Integer;
+  Offset, Written: TSsize;
+  Pid: TPid;
+  Action, Previous: SigActionRec;
+begin
+  FifoPath := FTempDir + PathDelim + 'stream.js';
+  Expect<Integer>(FpMkfifo(PAnsiChar(AnsiString(FifoPath)), FIFO_MODE)).ToBe(0);
+  SetLength(Expected, PAYLOAD_SIZE);
+  for I := 0 to PAYLOAD_SIZE - 1 do
+    Expected[I] := Byte(Ord('a') + (I mod 26));
+
+  Pid := fpFork;
+  if Pid = 0 then
+  begin
+    FpAlarm(FIFO_DEADLINE_SECONDS);
+    WriteFd := fpOpen(PAnsiChar(AnsiString(FifoPath)), O_WRONLY);
+    if WriteFd < 0 then
+      fpExit(1);
+    Offset := 0;
+    while Offset < PAYLOAD_SIZE do
+    begin
+      Written := fpWrite(WriteFd, Expected[Offset], PAYLOAD_SIZE - Offset);
+      if (Written < 0) and (fpgeterrno = ESysEINTR) then
+        Continue;
+      if Written <= 0 then
+      begin
+        fpClose(WriteFd);
+        fpExit(2);
+      end;
+      Inc(Offset, Written);
+    end;
+    fpClose(WriteFd);
+    fpExit(0);
+  end;
+  Expect<Boolean>(Pid > 0).ToBe(True);
+
+  FillChar(Action, SizeOf(Action), 0);
+  Action.sa_handler := SigActionHandler(@InterruptOnAlarm);
+  Action.sa_flags := 0;
+  Expect<Integer>(FpSigAction(SIGALRM, @Action, @Previous)).ToBe(0);
+  AlarmFired := False;
+  FpAlarm(FIFO_DEADLINE_SECONDS);
+  try
+    Actual := ReadFileBytes(FifoPath);
+  finally
+    FpAlarm(0);
+    FpSigAction(SIGALRM, @Previous, nil);
+    if AlarmFired then
+      fpKill(Pid, SIGKILL);
+    fpWaitPid(Pid, @Status, 0);
+  end;
+  Expect<Boolean>(AlarmFired).ToBe(False);
+  Expect<Integer>(Length(Actual)).ToBe(PAYLOAD_SIZE);
+  Expect<Boolean>(CompareMem(@Actual[0], @Expected[0], PAYLOAD_SIZE)).ToBe(True);
+end;
+{$ELSE}
+begin
+end;
+{$ENDIF}
+
+procedure TFileUtilsTests.TestReadStreamHandleBytesEnforcesLimitOnPipe;
+{$IFDEF UNIX}
+const
+  LIMIT_BYTES = 16;
+var
+  PipeFds: TFilDes;
+  Payload, Bytes: TBytes;
+  ExceededLimit, ReadOk: Boolean;
+  I: Integer;
+begin
+  { Exactly at the limit succeeds. }
+  SetLength(Payload, LIMIT_BYTES);
+  for I := 0 to LIMIT_BYTES - 1 do
+    Payload[I] := Byte(Ord('0') + (I mod 10));
+  Expect<Integer>(fpPipe(PipeFds)).ToBe(0);
+  try
+    Expect<TSsize>(fpWrite(PipeFds[1], Payload[0], LIMIT_BYTES)).ToBe(LIMIT_BYTES);
+    fpClose(PipeFds[1]);
+    PipeFds[1] := -1;
+    ReadOk := ReadStreamHandleBytes(THandle(PipeFds[0]), '<pipe>', LIMIT_BYTES,
+      Bytes, ExceededLimit);
+    Expect<Boolean>(ReadOk).ToBe(True);
+    Expect<Boolean>(ExceededLimit).ToBe(False);
+    Expect<Integer>(Length(Bytes)).ToBe(LIMIT_BYTES);
+    Expect<Boolean>(CompareMem(@Bytes[0], @Payload[0], LIMIT_BYTES)).ToBe(True);
+  finally
+    if PipeFds[1] >= 0 then
+      fpClose(PipeFds[1]);
+    fpClose(PipeFds[0]);
+  end;
+
+  { One byte past the limit stops and reports ExceededLimit. }
+  SetLength(Payload, LIMIT_BYTES + 1);
+  for I := 0 to LIMIT_BYTES do
+    Payload[I] := Byte(Ord('A') + (I mod 26));
+  Expect<Integer>(fpPipe(PipeFds)).ToBe(0);
+  try
+    Expect<TSsize>(fpWrite(PipeFds[1], Payload[0], LIMIT_BYTES + 1)).ToBe(LIMIT_BYTES + 1);
+    fpClose(PipeFds[1]);
+    PipeFds[1] := -1;
+    ReadOk := ReadStreamHandleBytes(THandle(PipeFds[0]), '<pipe>', LIMIT_BYTES,
+      Bytes, ExceededLimit);
+    Expect<Boolean>(ReadOk).ToBe(False);
+    Expect<Boolean>(ExceededLimit).ToBe(True);
+    Expect<Integer>(Length(Bytes)).ToBe(0);
+  finally
+    if PipeFds[1] >= 0 then
+      fpClose(PipeFds[1]);
+    fpClose(PipeFds[0]);
+  end;
+end;
+{$ELSE}
+begin
+end;
+{$ENDIF}
+
+procedure TFileUtilsTests.TestReadFileBytesRefusesDirectoryWithPathAndReason;
+{$IFDEF UNIX}
+var
+  Raised, HasPath, HasRangeCheck: Boolean;
+  MessageText: string;
+begin
+  Raised := False;
+  HasPath := False;
+  HasRangeCheck := False;
+  MessageText := '';
+  try
+    ReadFileBytes(FTempDir);
+  except
+    on E: EReadError do
+    begin
+      Raised := True;
+      MessageText := E.Message;
+      HasPath := Pos(FTempDir, MessageText) > 0;
+      HasRangeCheck := Pos('Range check', MessageText) > 0;
+    end;
+  end;
+  Expect<Boolean>(Raised).ToBe(True);
+  Expect<Boolean>(HasPath).ToBe(True);
+  Expect<Boolean>(HasRangeCheck).ToBe(False);
+end;
+{$ELSE}
+begin
+end;
+{$ENDIF}
 
 begin
   TestRunnerProgram.AddSuite(TFileUtilsTests.Create('FileUtils'));

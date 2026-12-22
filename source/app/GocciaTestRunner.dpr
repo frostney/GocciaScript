@@ -1253,7 +1253,7 @@ begin
           Source.Free;
         end;
       end
-      else
+      else if HostPathNamesRegularFile(AFiles[0]) then
         PrintCoverageDetail(FCoverageMain, AFiles[0]);
     end;
   end;

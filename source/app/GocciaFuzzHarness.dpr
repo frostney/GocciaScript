@@ -68,6 +68,7 @@ uses
   Classes,
   SysUtils,
 
+  FileUtils,
   ProcessEncoding,
   TextEncoding,
   TextSemantics,
@@ -568,8 +569,8 @@ end;
 function ReadBoundedFile(const AFileName: string; out ABytes: TBytes;
   out ADetail: string): Boolean;
 var
+  ExceededLimit: Boolean;
   Input: TFileStream;
-  Size: Int64;
 begin
   ADetail := '';
   SetLength(ABytes, 0);
@@ -580,15 +581,12 @@ begin
   end;
   Input := TFileStream.Create(AFileName, fmOpenRead or fmShareDenyWrite);
   try
-    Size := Input.Size;
-    if Size > FUZZ_MAX_INPUT_BYTES then
+    if not ReadStreamHandleBytes(Input.Handle, AFileName, FUZZ_MAX_INPUT_BYTES,
+       ABytes, ExceededLimit) then
     begin
       ADetail := Format('input exceeds %d bytes', [FUZZ_MAX_INPUT_BYTES]);
       Exit(False);
     end;
-    SetLength(ABytes, Size);
-    if Size > 0 then
-      Input.ReadBuffer(ABytes[0], Size);
   finally
     Input.Free;
   end;

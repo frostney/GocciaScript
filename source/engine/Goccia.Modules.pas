@@ -521,11 +521,16 @@ begin
   PopRoots(1);
 end;
 
+function ReadFileBytesBounded(const Path: UnicodeString; MaxBytes: Int64; var B: RawByteString;
+  out Exceeded: Boolean): Boolean; forward;
+
 { a module file's bytes, through the host's content check }
-function ReadModuleBytes(const Path, FilePath: UnicodeString; var B: RawByteString): Boolean;
+function ReadModuleBytesBounded(const Path, FilePath: UnicodeString; MaxBytes: Int64;
+  var B: RawByteString; out Exceeded: Boolean): Boolean;
 begin
   ContentRefused := False;
-  Result := ReadFileBytes(FilePath, B);
+  Result := ReadFileBytesBounded(FilePath, MaxBytes, B, Exceeded);
+  if Exceeded then Exit(False);
   if Result and LoadingUnsupported then
   begin
     B := '';
@@ -548,6 +553,12 @@ begin
   end;
 end;
 
+function ReadModuleBytes(const Path, FilePath: UnicodeString; var B: RawByteString): Boolean;
+var Exceeded: Boolean;
+begin
+  Result := ReadModuleBytesBounded(Path, FilePath, -1, B, Exceeded);
+end;
+
 { a module file that did not load: its content check's error, else not found }
 function ModuleReadFailed(const Path: UnicodeString): Boolean;
 begin
@@ -560,18 +571,33 @@ begin
   Result := ThrowTypeError('Cannot find module ''' + StackSourceForDisplay(Path) + '''');
 end;
 
-function ReadFileBytes(const Path: UnicodeString; var B: RawByteString): Boolean;
-var F: TFileStream;
+function ReadFileBytesBounded(const Path: UnicodeString; MaxBytes: Int64; var B: RawByteString;
+  out Exceeded: Boolean): Boolean;
+var
+  F: TFileStream;
+  Bytes: TBytes;
 begin
   B := '';
-  if Assigned(FileRead) then Exit(CallFileRead(Path, B));
+  Exceeded := False;
+  if Assigned(FileRead) then
+  begin
+    Result := CallFileRead(Path, B);
+    if Result and (MaxBytes >= 0) and (Length(B) > MaxBytes) then
+    begin
+      B := '';
+      Exceeded := True;
+      Exit(False);
+    end;
+    Exit;
+  end;
   Result := False;
   if (Path = '') or not FileExists(string(Path)) then Exit;
   try
     F := TFileStream.Create(string(Path), fmOpenRead or fmShareDenyNone);
     try
-      SetLength(B, F.Size);
-      if F.Size > 0 then F.ReadBuffer(B[1], F.Size);
+      if not ReadStreamHandleBytes(F.Handle, string(Path), MaxBytes, Bytes, Exceeded) then Exit;
+      SetLength(B, Length(Bytes));
+      if Length(Bytes) > 0 then Move(Bytes[0], B[1], Length(Bytes));
     finally
       F.Free;
     end;
@@ -583,6 +609,12 @@ begin
     end;
   end;
   Result := True;
+end;
+
+function ReadFileBytes(const Path: UnicodeString; var B: RawByteString): Boolean;
+var Exceeded: Boolean;
+begin
+  Result := ReadFileBytesBounded(Path, -1, B, Exceeded);
 end;
 
 threadvar
@@ -1299,33 +1331,18 @@ end;
 
 { a request for a bytecode file (an explicit .gbc import, or the companion a resolver preferred): the record of its
   logical address, loaded from the file unless that record exists }
-{ the size of a host file (no file reader hook), -1 when it cannot be had }
-function HostFileSize(const Path: UnicodeString): Int64;
-var F: TFileStream;
-begin
-  Result := -1;
-  if Assigned(FileRead) or (Path = '') or not FileExists(string(Path)) then Exit;
-  try
-    F := TFileStream.Create(string(Path), fmOpenRead or fmShareDenyNone);
-    try
-      Result := F.Size;
-    finally
-      F.Free;
-    end;
-  except
-    on EStreamError do Result := -1;
-  end;
-end;
-
 function LoadArtifactModule(const Gbc: TModuleAddress; var M: TModRec): Boolean;
-var B: RawByteString; Src, Err: UnicodeString; Address: TModuleAddress;
+var B: RawByteString; Src, Err: UnicodeString; Address: TModuleAddress; Exceeded: Boolean;
 begin
   B := '';
-  { an oversized file is refused before it is read }
-  if HostFileSize(Gbc.FilePath) > GOCCIA_GBC_MAX_FILE_BYTES then
-    Exit(ThrowError('Error', 'Cannot load bytecode module ''' + StackSourceForDisplay(Gbc.Path) + ''': ' +
-      UnicodeString(Format('bytecode file exceeds the %d byte limit', [GOCCIA_GBC_MAX_FILE_BYTES]))));
-  if not ReadModuleBytes(Gbc.Path, Gbc.FilePath, B) then Exit(ModuleReadFailed(Gbc.Path));
+  { an oversized file is refused before buffering past the limit, in one open so a pipe works too }
+  if not ReadModuleBytesBounded(Gbc.Path, Gbc.FilePath, GOCCIA_GBC_MAX_FILE_BYTES, B, Exceeded) then
+  begin
+    if Exceeded then
+      Exit(ThrowError('Error', 'Cannot load bytecode module ''' + StackSourceForDisplay(Gbc.Path) + ''': ' +
+        UnicodeString(Format('bytecode file exceeds the %d byte limit', [GOCCIA_GBC_MAX_FILE_BYTES]))));
+    Exit(ModuleReadFailed(Gbc.Path));
+  end;
   Err := '';
   if not ArtifactSourcePath(PByte(B), Length(B), Src, Err) then
     Exit(ThrowError('Error', 'Cannot load bytecode module ''' + StackSourceForDisplay(Gbc.Path) + ''': ' + Err));
