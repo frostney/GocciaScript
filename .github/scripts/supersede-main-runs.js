@@ -12,9 +12,9 @@
 // when every run is overtaken before it ends (#3202). Once no main push run has
 // succeeded for PROTECT_AFTER_HOURS, counted from the oldest run created after
 // the newest successful one, one run is protected: no push cancels it and it
-// does not cancel itself. It is the in-flight run that started earliest among
-// those created after that success on main's current `.github/workflows`
-// files that has started (`in_progress`): a run still queued may never start.
+// does not cancel itself. It is the run in progress (a run still queued may
+// never start) whose current attempt began earliest, among those created after
+// that success on main's current `.github/workflows` files.
 // nightly.yml publishes only a commit with main's workflow files, so a run on
 // older ones is never protected: the push that changes the workflow files
 // cancels a protected run on the old ones, and the protection passes to the
@@ -49,16 +49,25 @@ async function workflowsTree(github, owner, repo, ref) {
 // in-flight run is on main's workflow files. Throws when an API call fails.
 async function findProtectedRun({ github, owner, repo, workflowId, own, inFlight, now, protectAfterHours, log }) {
   const since = new Date(now - LOOKBACK_HOURS * HOUR_MS).toISOString();
-  const { data } = await github.rest.actions.listWorkflowRuns({
-    owner, repo, workflow_id: workflowId, branch: 'main', event: 'push',
-    created: `>=${since}`, per_page: 100,
-  });
-  const recent = data.workflow_runs;
+  const recent = [];
+  for (let page = 1; ; page++) {
+    const { data } = await github.rest.actions.listWorkflowRuns({
+      owner, repo, workflow_id: workflowId, branch: 'main', event: 'push',
+      created: `>=${since}`, per_page: 100, page,
+    });
+    recent.push(...data.workflow_runs);
+    if (data.workflow_runs.length < 100) break;
+  }
   const successes = recent.filter(r => r.conclusion === 'success').map(r => Date.parse(r.created_at));
   const lastSuccess = successes.length ? Math.max(...successes) : -Infinity;
-  const unverified = recent.filter(r => Date.parse(r.created_at) > lastSuccess).map(r => Date.parse(r.created_at));
-  const oldestUnverified = Math.min(Date.parse(own.created_at), ...unverified);
-  const waited = now - oldestUnverified;
+  // A re-run keeps its run's created_at, so this run counts only when it was
+  // created after the newest success, like every other run.
+  const unverified = [...recent, own].map(r => Date.parse(r.created_at)).filter(t => t > lastSuccess);
+  if (unverified.length === 0) {
+    log('No main run created since the newest successful one: no run is protected.');
+    return null;
+  }
+  const waited = now - Math.min(...unverified);
   const waiting = lastSuccess === -Infinity
     ? `No main run created in the last ${LOOKBACK_HOURS} hours has succeeded, and the oldest of them`
     : `The newest successful main run was created at ${new Date(lastSuccess).toISOString()}, and the oldest run after it`;
@@ -73,16 +82,18 @@ async function findProtectedRun({ github, owner, repo, workflowId, own, inFlight
   // only one that has started can finish: a run stuck in the queue (one queued
   // since 7 Dec 2026, with no jobs, cannot be cancelled) must not hold the
   // protection. This run is in progress, since this step is running.
+  // run_started_at is when a run's current attempt was created, not when its
+  // first job started, so the status is what shows a run has started.
   const floor = Math.max(lastSuccess, Date.parse(since));
   const mainTree = await workflowsTree(github, owner, repo, 'main');
-  const started = inFlight.filter(r => r.status === 'in_progress' && Date.parse(r.created_at) > floor);
-  const candidates = [own, ...started]
+  const candidates = [own, ...inFlight]
+    .filter(r => r.status === 'in_progress' && Date.parse(r.created_at) > floor)
     .sort((a, b) => startedAt(a) - startedAt(b) || a.id - b.id);
   const trees = new Map();
   for (const run of candidates) {
     if (!trees.has(run.head_sha)) trees.set(run.head_sha, await workflowsTree(github, owner, repo, run.head_sha));
     if (trees.get(run.head_sha) === mainTree) {
-      log(`Run ${run.id} (${short(run.head_sha)}) is protected: it started earliest among the in-flight runs on main's workflow files.`);
+      log(`Run ${run.id} (${short(run.head_sha)}) is protected: its attempt began earliest among the started runs on main's workflow files.`);
       return run.id;
     }
     log(`Run ${run.id} (${short(run.head_sha)}) is not on main's workflow files, so nightly.yml could not publish it; not protecting it.`);

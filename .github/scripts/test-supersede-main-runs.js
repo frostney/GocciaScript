@@ -10,7 +10,7 @@ const at = hoursAgo => new Date(NOW - hoursAgo * HOUR).toISOString();
 // descendant of the one before; `d1` has diverged from them. `trees` maps a
 // commit (and `main`) to its `.github/workflows` tree SHA. `fail` names API
 // methods that throw.
-function fakeRepo({ runs, trees = {}, fail = [], ownId = 100 }) {
+function fakeRepo({ runs, trees = {}, fail = [], ownId = 100, listsOwn = true }) {
   const order = sha => (/^c(\d+)$/.exec(sha) || [])[1];
   const calls = { cancelled: [], warnings: [], info: [], sleeps: 0, listed: [] };
   const guard = (name, fn) => async args => {
@@ -30,9 +30,13 @@ function fakeRepo({ runs, trees = {}, fail = [], ownId = 100 }) {
         assert.equal(args.branch, 'main');
         assert.equal(args.event, 'push');
         calls.listed.push(args.status ?? args.created);
-        const selected = args.status
-          ? runs.filter(r => r.status === args.status)
-          : runs.filter(r => Date.parse(r.created_at) >= Date.parse(args.created.slice(2)));
+        if (args.status) return { data: { workflow_runs: runs.filter(r => r.status === args.status) } };
+        // Newest first, in pages, as the API answers.
+        const page = args.page ?? 1;
+        const selected = runs.filter(r => Date.parse(r.created_at) >= Date.parse(args.created.slice(2)))
+          .filter(r => listsOwn || r.id !== ownId)
+          .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
+          .slice((page - 1) * args.per_page, page * args.per_page);
         return { data: { workflow_runs: selected } };
       },
       cancelWorkflowRun: guard('cancelWorkflowRun', async ({ run_id }) => { calls.cancelled.push(run_id); }),
@@ -159,6 +163,63 @@ test('a run queued since before the newest success, or for over a day, is never 
     assert.deepEqual(calls.cancelled, [9]);
     assert.ok(calls.info.some(m => m.startsWith('Run 4 (c4) is protected')));
   }
+});
+
+test('a started run created before the newest success, or over a day ago, is never protected', async () => {
+  // "Re-run all jobs" on an older commit keeps its created_at but starts again.
+  for (const [old, success] of [
+    [run(9, 'c2', 7, { run_started_at: at(1.5) }), done(3, 'c3', 6, 'success')],
+    [run(9, 'c2', 30, { run_started_at: at(1.5) }), done(3, 'c3', 6, 'cancelled')],
+  ]) {
+    const { run: go, calls } = fakeRepo({ runs: [
+      done(1, 'c1', 40, 'success'), old, success,
+      done(4, 'c4', 5, 'cancelled'), run(5, 'c5', 1), run(100, 'c6', 0),
+    ] });
+    await go();
+    assert.deepEqual(calls.cancelled, [9]);
+    assert.ok(calls.info.some(m => m.startsWith('Run 5 (c5) is protected')));
+  }
+});
+
+test('a re-run of a run created before the newest success neither starts the clock nor protects itself', async () => {
+  const { run: go, calls } = fakeRepo({ runs: [
+    run(100, 'c1', 9, { run_started_at: at(0) }), done(2, 'c2', 1, 'success'),
+    run(3, 'c3', 0.5, { status: 'queued' }),
+  ] });
+  await go();
+  assert.deepEqual(calls.cancelled, [100]);
+  assert.ok(calls.info.some(m => m.includes('created at') && m.includes('under 3: no run is protected')));
+});
+
+test('this run starts the clock even when the listing of recent runs does not show it yet', async () => {
+  const { run: go, calls } = fakeRepo({ listsOwn: false, runs: [
+    done(1, 'c1', 30, 'success'), run(100, 'c2', 4), run(3, 'c3', 0.2),
+  ] });
+  await go();
+  assert.deepEqual(calls.cancelled, []);
+  assert.ok(calls.info.some(m => m.startsWith('Run 100 (c2) is protected')));
+});
+
+test('runs that started in the same second: the lower run id is protected, by every run', async () => {
+  for (const ownId of [100, 101]) {
+    const { run: go, calls } = fakeRepo({ ownId, runs: [
+      done(1, 'c1', 6, 'cancelled'),
+      run(100, 'c2', 1), run(101, 'c3', 1, { created_at: at(0.9) }), run(5, 'c4', 0.1),
+    ] });
+    await go();
+    assert.ok(calls.info.some(m => m.startsWith('Run 100 (c2) is protected')), `as run ${ownId}`);
+  }
+});
+
+test('the newest success is found past the first page of a busy day\'s runs', async () => {
+  // 150 runs after the success: the API's first page of 100 does not reach it.
+  const runs = [done(1, 'c1', 20, 'success')];
+  for (let i = 0; i < 150; i++) runs.push(done(1000 + i, `c${2 + i}`, 19 - i * 0.12, 'cancelled'));
+  runs.push(run(201, 'c200', 0.5), run(100, 'c201', 0));
+  const { run: go, calls } = fakeRepo({ runs });
+  await go();
+  assert.ok(calls.info.some(m => m.startsWith('The newest successful main run was created at 2026-12-21T23:00:00.000Z')));
+  assert.deepEqual(calls.cancelled, []);
 });
 
 test('a run still queued is never protected, however early it was created', async () => {
