@@ -5,7 +5,7 @@ features: [source-phase-imports, source-phase-imports-module-source, ShadowRealm
 
 import source beforeRealm from "./helpers/before-realm.js";
 
-const ModuleSource = Object.getPrototypeOf(beforeRealm).constructor;
+const ModuleSource = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(beforeRealm), "constructor")?.value;
 
 // Objects cannot leave a ShadowRealm, so the realm reports what it sees as text.
 // The specifier is written into the realm's code as a literal: a literal import
@@ -13,18 +13,19 @@ const ModuleSource = Object.getPrototypeOf(beforeRealm).constructor;
 const askInRealm = (realm, specifier) => {
   const ask = realm.evaluate(`(report) => void import.source(${JSON.stringify(specifier)}).then(
     (source) => {
-      const prototype = Object.getPrototypeOf(source);
-      const constructor = prototype.constructor;
-      report(JSON.stringify({
-        ownConstructor: Object.hasOwn(prototype, "constructor"),
-        name: constructor.name,
-        sharedPrototype: constructor.prototype === prototype,
-        // the class it extends is this realm's AbstractModuleSource, made with this realm's Function.prototype
-        realmFunction:
-          Object.getPrototypeOf(constructor).name === "AbstractModuleSource" &&
-          Object.getPrototypeOf(Object.getPrototypeOf(constructor)) === Function.prototype,
-        global: Object.hasOwn(globalThis, "ModuleSource"),
-      }));
+      try {
+        const prototype = Object.getPrototypeOf(source);
+        const constructor = Object.getOwnPropertyDescriptor(prototype, "constructor")?.value;
+        report(JSON.stringify({
+          ownConstructor: Object.hasOwn(prototype, "constructor"),
+          name: constructor?.name,
+          sharedPrototype: constructor?.prototype === prototype,
+          realmFunction: typeof constructor === "function" && Object.getPrototypeOf(constructor) === Function.prototype,
+          global: Object.hasOwn(globalThis, "ModuleSource"),
+        }));
+      } catch (error) {
+        report(JSON.stringify({ error: error.name + ": " + error.message }));
+      }
     },
     (error) => report(JSON.stringify({ error: error.name + ": " + error.message })),
   )`);

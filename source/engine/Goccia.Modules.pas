@@ -2984,11 +2984,12 @@ end;
 
 { the realm's %ModuleSource% and %ModuleSource.prototype%, which every source text module's source object in the
   realm inherits from (ESM Phase Imports, sec-module-source-object and
-  sec-properties-of-the-%modulesource%-prototype-object): the function is no global, and its length is 0, from
-  "ModuleSource ( )". The proposal's text gives neither the function's [[Prototype]] nor its prototype property; its
-  README calls ModuleSource a class "extending AbstractModuleSource", so it has a subclass constructor's: the
-  [[Prototype]] is %AbstractModuleSource%, as a NativeError's is %Error% (20.5.6.2) and WebAssembly.Module's is, and
-  the prototype property is fixed, as on %AbstractModuleSource% and every ECMA-262 constructor with one }
+  sec-properties-of-the-%modulesource%-prototype-object): the function is no global. The proposal's text gives it no
+  [[Prototype]] or length of its own, so it has ECMA-262's for a built-in (clause 18,
+  sec-ecmascript-standard-built-in-objects): %Function.prototype%, and 0 from "ModuleSource ( )". Its README calls
+  ModuleSource a class "extending AbstractModuleSource", which would make the [[Prototype]] %AbstractModuleSource%;
+  the text does not say so. Its prototype property is fixed, as on %AbstractModuleSource% and every ECMA-262
+  constructor with one }
 procedure MakeModuleSourceIntrinsic;
 var Base: Integer; P: TValue;
 begin
@@ -2998,7 +2999,6 @@ begin
   PushRoot(P);
   PushRoot(NewNativeFunction(MS_Ctor, 'ModuleSource', 0));
   ObjOf(RootAt(Base + 2))^.OFlags := ObjOf(RootAt(Base + 2))^.OFlags or 32;   { a constructor }
-  SetProto(ObjOf(RootAt(Base + 2)), RootAt(Base));
   PushRoot(MkPtr(NewPlainObject(RootAt(Base + 1), 4)));
   DefineOwn(RootAt(Base + 2), AtomPrototype, RootAt(Base + 3), 0);
   DefineOwn(RootAt(Base + 3), AtomConstructor, RootAt(Base + 2), pfHidden);

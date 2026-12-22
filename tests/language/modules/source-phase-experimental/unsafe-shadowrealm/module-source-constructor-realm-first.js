@@ -10,13 +10,17 @@ features: [source-phase-imports, source-phase-imports-module-source, ShadowRealm
 const askInRealm = (realm) => {
   const ask = realm.evaluate(`(report) => void import.source("./helpers/after-realm.js").then(
     (source) => {
-      const prototype = Object.getPrototypeOf(source);
-      const constructor = Object.getOwnPropertyDescriptor(prototype, "constructor")?.value;
-      report(JSON.stringify({
-        name: constructor?.name,
-        sharedPrototype: constructor?.prototype === prototype,
-        realmFunction: Object.getPrototypeOf(Object.getPrototypeOf(constructor)) === Function.prototype,
-      }));
+      try {
+        const prototype = Object.getPrototypeOf(source);
+        const constructor = Object.getOwnPropertyDescriptor(prototype, "constructor")?.value;
+        report(JSON.stringify({
+          name: constructor?.name,
+          sharedPrototype: constructor?.prototype === prototype,
+          realmFunction: typeof constructor === "function" && Object.getPrototypeOf(constructor) === Function.prototype,
+        }));
+      } catch (error) {
+        report(JSON.stringify({ error: error.name + ": " + error.message }));
+      }
     },
     (error) => report(JSON.stringify({ error: error.name + ": " + error.message })),
   )`);
@@ -27,7 +31,7 @@ const askInRealm = (realm) => {
 };
 
 describe("ModuleSource when a ShadowRealm makes a module source first", () => {
-  test("the outer realm's first module source has the outer realm's own ModuleSource", async () => {
+  test("a realm's first module source, then the outer realm's, each has its own realm's ModuleSource", async () => {
     const seen = await askInRealm(new ShadowRealm());
 
     expect(seen).toEqual({ name: "ModuleSource", sharedPrototype: true, realmFunction: true });
@@ -38,7 +42,7 @@ describe("ModuleSource when a ShadowRealm makes a module source first", () => {
 
     expect(ModuleSource.name).toBe("ModuleSource");
     expect(ModuleSource.prototype).toBe(prototype);
-    expect(Object.getPrototypeOf(Object.getPrototypeOf(ModuleSource))).toBe(Function.prototype);
+    expect(Object.getPrototypeOf(ModuleSource)).toBe(Function.prototype);
     expect(Object.prototype.toString.call(outer)).toBe("[object ModuleSource]");
   });
 });

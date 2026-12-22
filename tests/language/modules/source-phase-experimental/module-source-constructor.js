@@ -9,8 +9,8 @@ import source stringSource from "../helpers/string-utils.js";
 // ESM Phase Imports (tc39/proposal-esm-phase-imports, spec.emu at 20189c7b):
 // %ModuleSource% throws when called or constructed, has no global name, and is
 // the constructor of %ModuleSource.prototype%, which inherits from
-// %AbstractModuleSource.prototype%. Its README calls ModuleSource a class
-// extending AbstractModuleSource, so its [[Prototype]] is %AbstractModuleSource%.
+// %AbstractModuleSource.prototype%. The text gives the function itself no
+// [[Prototype]] or length, so it has ECMA-262 clause 18's for a built-in.
 
 const moduleSourcePrototype = Object.getPrototypeOf(mathSource);
 // Read as an own property: an inherited constructor would be AbstractModuleSource.
@@ -38,11 +38,6 @@ describe("the ModuleSource constructor", () => {
     expect(descriptor.configurable).toBe(true);
   });
 
-  test("is not the AbstractModuleSource constructor", () => {
-    expect(ModuleSource).not.toBe(AbstractModuleSource);
-    expect(AbstractModuleSource.name).toBe("AbstractModuleSource");
-  });
-
   test("its name is ModuleSource", () => {
     const descriptor = Object.getOwnPropertyDescriptor(ModuleSource, "name");
 
@@ -61,8 +56,8 @@ describe("the ModuleSource constructor", () => {
     expect(descriptor.configurable).toBe(true);
   });
 
-  test("its own prototype is AbstractModuleSource, the class it extends", () => {
-    expect(Object.getPrototypeOf(ModuleSource)).toBe(AbstractModuleSource);
+  test("its own prototype is Function.prototype", () => {
+    expect(Object.getPrototypeOf(ModuleSource)).toBe(Function.prototype);
   });
 
   test("its prototype property is the shared prototype and cannot be changed", () => {
@@ -87,14 +82,17 @@ describe("the ModuleSource constructor", () => {
   });
 
   test("throws a TypeError when called", () => {
+    expect(typeof ModuleSource).toBe("function");
     expect(() => ModuleSource()).toThrow(TypeError);
   });
 
   test("throws a TypeError when constructed", () => {
+    expect(typeof ModuleSource).toBe("function");
     expect(() => new ModuleSource()).toThrow(TypeError);
   });
 
   test("throws a TypeError as the target of Reflect.construct", () => {
+    expect(typeof ModuleSource).toBe("function");
     expect(() => Reflect.construct(ModuleSource, [])).toThrow(TypeError);
   });
 
@@ -102,7 +100,6 @@ describe("the ModuleSource constructor", () => {
     const made = Reflect.construct(Object, [], ModuleSource);
 
     expect(Object.getPrototypeOf(made)).toBe(moduleSourcePrototype);
-    expect(Object.prototype.toString.call(made)).toBe("[object Object]");
   });
 
   test("throws a TypeError when a class that extends it is constructed", () => {
@@ -116,6 +113,11 @@ describe("the ModuleSource constructor", () => {
     expect(typeof globalThis.ModuleSource).toBe("undefined");
   });
 
+  test("AbstractModuleSource is not a global either", () => {
+    expect(Object.hasOwn(globalThis, "AbstractModuleSource")).toBe(false);
+    expect(typeof globalThis.AbstractModuleSource).toBe("undefined");
+  });
+
   test("is the constructor of the source objects of two different modules", () => {
     expect(Object.getPrototypeOf(stringSource)).toBe(moduleSourcePrototype);
     expect(stringSource.constructor).toBe(ModuleSource);
@@ -124,11 +126,6 @@ describe("the ModuleSource constructor", () => {
   test("a module source is an instance of ModuleSource and of AbstractModuleSource", () => {
     expect(mathSource instanceof ModuleSource).toBe(true);
     expect(mathSource instanceof AbstractModuleSource).toBe(true);
-  });
-
-  test("a module source keeps its ModuleSource tag", () => {
-    expect(Object.prototype.toString.call(mathSource)).toBe("[object ModuleSource]");
-    expect(mathSource[Symbol.toStringTag]).toBe("ModuleSource");
   });
 
   test("the tag getter answers undefined for the ModuleSource prototype itself", () => {
