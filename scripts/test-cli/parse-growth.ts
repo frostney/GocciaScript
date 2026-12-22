@@ -17,7 +17,11 @@
  * short one, which can fit between two others: on that runner, with one read
  * of each size four times apart, the fastest larger read took up to 7.7 times
  * as long as the fastest smaller one during a whole run of the CLI checks,
- * where the usual ratio was about 4.
+ * where the usual ratio was about 4. With the stretches as long as each
+ * other, that runner's worst ratio for a linear read was 2.65 in about 1,000
+ * checks beside the CLI checks; the spread comes from neighbours that load
+ * memory rather than the CPU (on an arm64 Mac, 18 processes streaming memory
+ * spread it to 0.67 to 2.0, 18 busy loops only to 0.90 to 1.10).
  */
 
 import { writeFileSync } from "fs";
@@ -35,21 +39,24 @@ export interface NestedText {
   after: string;
 }
 
-/** The larger size is this many times the smaller one. */
-const PARSE_GROWTH_FACTOR = 4;
-/** The larger read against FACTOR reads of the smaller: about 1 for linear
- * work, or less when a fixed cost per read weighs in, and about FACTOR for
- * quadratic work. The bound sits halfway, as a ratio, between the two. */
-const PARSE_GROWTH_BOUND = 2;
+/** The larger size is this many times the smaller one. One read of the
+ * larger against FACTOR reads of the smaller comes to about 1 for linear
+ * work, less when a cost that does not grow with the size weighs in, and
+ * about FACTOR for quadratic work, less such a cost there too. */
+const PARSE_GROWTH_FACTOR = 8;
 /** Rounds of one stretch of each size, alternating which goes first. */
 const PARSE_GROWTH_ROUNDS = 9;
 
 /**
  * Asserts that one goccia:ast `parse(text, parseOptions)` of `shape` at
- * `smallDepth * PARSE_GROWTH_FACTOR` levels takes at most PARSE_GROWTH_BOUND
- * times as long as PARSE_GROWTH_FACTOR of them at `smallDepth` levels,
+ * `smallDepth * PARSE_GROWTH_FACTOR` levels takes at most
+ * `bound` times as long as PARSE_GROWTH_FACTOR of them at `smallDepth` levels,
  * comparing the fastest of PARSE_GROWTH_ROUNDS alternating rounds in one
- * process. Prints the times it measured when it passes. `timeout` only guards against a hang: it
+ * process. Prints the times it measured when it passes. `bound` sits between
+ * the largest ratio a linear read gave and the smallest the regression the
+ * check guards against gave, near the middle of the two as a ratio, both
+ * measured on the macOS Intel runner, where they were closer than on an arm64
+ * Mac. `timeout` only guards against a hang: it
  * should let a quadratic read finish its rounds, so that a regression fails
  * on its ratio. `bin` names another loader binary.
  */
@@ -59,7 +66,7 @@ export function expectParseGrowsLinearly(
   shape: NestedText,
   smallDepth: number,
   parseOptions: Record<string, unknown>,
-  opts: { timeout: number; bin?: string },
+  opts: { bound: number; timeout: number; bin?: string },
 ): void {
   const depths = [smallDepth, smallDepth * PARSE_GROWTH_FACTOR];
   const path = join(tmp, "parse-growth.js");
@@ -110,9 +117,9 @@ console.log(JSON.stringify(rounds));
   // A clock that did not move between the reads would give 0 or NaN and pass.
   if (!(small > 0 && large > 0))
     throw new Error(`${label}: the clock did not measure the reads; ${times}; ${each}`);
-  if (!(ratio <= PARSE_GROWTH_BOUND))
+  if (!(ratio <= opts.bound))
     throw new Error(`${label} must take time linear in its size: one read of ${depths[1]} levels took ` +
-      `${ratio.toFixed(2)} times as long as ${smaller}, over the bound of ${PARSE_GROWTH_BOUND}; ${times}; ${each}`);
+      `${ratio.toFixed(2)} times as long as ${smaller}, over the bound of ${opts.bound}; ${times}; ${each}`);
   console.log(`  ${label}: one read of ${depths[1]} levels took ${ratio.toFixed(2)} times as long as ${smaller} ` +
-    `(bound ${PARSE_GROWTH_BOUND}); ${times}`);
+    `(bound ${opts.bound}); ${times}`);
 }

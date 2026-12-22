@@ -2808,10 +2808,12 @@ console.log("Malformed type annotations...");
       // levels took 23 s or more to compile on x86_64 Linux. goccia:ast's
       // `parse` reads the same types with the same parser (the type syntax
       // check that calls IsReturnTypeStart), so the check times one read of
-      // 4,000 levels of each shape against four of 1,000 in one process
-      // (scripts/test-cli/parse-growth.ts): on an arm64 Mac a linear read
-      // takes about as long, that regression about 3.7 times as long. It
-      // fails on growth faster than linear, not on a parse that is
+      // 4,000 levels of each shape against eight of 500 in one process
+      // (scripts/test-cli/parse-growth.ts). On the macOS Intel runner a
+      // linear read took at most 2.65 times as long, beside the CLI checks,
+      // and that regression at least 6.7 times as long (5.75 on an arm64 Mac
+      // under load), so the bound is 4. It fails on growth faster than
+      // linear, not on a parse that is
       // slower in proportion to its size, and it times the parse, not the
       // compile after it. The compile profiler has no counter for the
       // return-type scan, so no count can stand in for the time here, as
@@ -2829,8 +2831,8 @@ console.log("Malformed type annotations...");
       ];
       for (const { name, open, close, depth } of nestedPredicateShapes) {
         const shape = { before: "let x: ", open, inner: "number", close, after: " = null as any;\nconsole.log(x);\n" };
-        expectParseGrowsLinearly(`deeply nested return-type predicates (${name})`, tmp, shape, 1000,
-          { fileName: "t.ts" }, { timeout: 180_000 });
+        expectParseGrowsLinearly(`deeply nested return-type predicates (${name})`, tmp, shape, 500,
+          { fileName: "t.ts" }, { bound: 4, timeout: 180_000 });
         const nestedPredicatesPath = join(tmp, "nested-predicates.ts");
         writeFileSync(nestedPredicatesPath,
           shape.before + open.repeat(depth) + shape.inner + close.repeat(depth) + shape.after);
@@ -7467,11 +7469,16 @@ console.log("A generic function type as the first type argument...");
     // lists, each inside the parameters of the one before, put one '<<' in
     // every parameter group of the others: a read that scanned the group again
     // for each of them grows with the square of the size. The check times one
-    // read of 8,000 levels against four of 2,000 in one process
-    // (scripts/test-cli/parse-growth.ts): on an arm64 Mac a linear read takes
-    // about half as long (a fixed cost per read weighs in), and with
-    // ParametersEnd in Goccia.Parser.TypeRanges.pas scanning every group again
-    // about 3.4 times as long.
+    // read of 12,000 levels against eight of 1,500 in one process
+    // (scripts/test-cli/parse-growth.ts). The expression tree goccia:ast
+    // reports stops at the parser's tree height (MAX_TREE_HEIGHT in
+    // Goccia.NestingLimit.pas), past about 600 levels of this shape, so every
+    // read here walks the same tree for a time that does not grow with the
+    // size: about 25 of the 33 ms a read of 1,500 levels takes on the macOS
+    // Intel runner. A linear read there took at most 0.44 times as long, and
+    // with ParametersEnd in Goccia.Parser.TypeRanges.pas scanning every group
+    // again at least 4.0 times as long (6.1 on an arm64 Mac), so the bound
+    // is 1.5.
     // It fails on growth faster than linear, not on a read that is slower in
     // proportion to its size. One run of 32,000 levels timed against a fixed
     // 1,000 ms failed on the macOS Intel runner, where that read's median was
@@ -7480,7 +7487,7 @@ console.log("A generic function type as the first type argument...");
       const label = "heads nested through their parameter lists, read by goccia:ast";
       expectParseGrowsLinearly(label, tmp,
         { before: "type F = ", open: "A<<T>(x: ", inner: "T", close: ") => T>", after: ";\n" },
-        2000, { fileName: "t.ts", expressions: true }, { timeout: 180_000 });
+        1500, { fileName: "t.ts", expressions: true }, { bound: 1.5, timeout: 180_000 });
     }
     // 32,000 of them still read, with the time the run took printed beside
     // the check; the timeout only guards against a hang.
