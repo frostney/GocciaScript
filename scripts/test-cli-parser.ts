@@ -12435,7 +12435,7 @@ console.log("Enum member names repeated...");
   // A repeated member that does not parse reports its own grammar error: the
   // name is compared once the member has parsed, as an import attribute's is.
   assertSyntaxError(enumOf("A = 1,\n  A"), "a repeated enum member without an initializer", [],
-    { messageIncludes: 'Expected "=" after enum member name', line: 5, column: 1 });
+    { messageIncludes: "Duplicate enum member 'A'", line: 4, column: 3 });
   assertSyntaxError(enumOf("A = 1,\n  A = )"), "a repeated enum member whose initializer does not parse", [],
     { messageIncludes: "Expected expression", line: 4, column: 7 });
 
@@ -12452,6 +12452,64 @@ console.log("Enum member names repeated...");
   if (normalizeLineEndings(res.json.output) !== "start\nSyntaxError|Duplicate enum member 'A'\n")
     throw new Error(`the Function constructor should throw the duplicate enum member error, got: ` +
       JSON.stringify(res.json.output));
+}
+
+// -- Enum members without an initializer (#1551) ------------------------------
+// A member without an initializer counts up from the previous member's value,
+// as in TypeScript: 0 when it is the first member, the previous value plus one
+// when that is a Number. After a member whose initializer is a literal of
+// another type (a string, a template, a BigInt, a boolean or null) there is no
+// number to count from, which the parser reports at the member, before any
+// code runs, as TypeScript reports "Enum member must have initializer". Any
+// other previous value is checked when the declaration runs
+// (tests/language/enums/enum-auto-initializers.js).
+
+console.log("Enum members without an initializer...");
+{
+  const message = (member: string, before: string) =>
+    `Enum member '${member}' has no initializer, and the member before it, '${before}', is not a number`;
+  const cases: [string, string, string, string, number, number, string[]][] = [
+    ["after a string", 'console.log("start");\nenum E {\n  A = "a",\n  B\n}\n', "B", "A", 4, 3, []],
+    ["after a single-quoted string", "console.log(\"start\");\nenum E { A = 'a', B }\n", "B", "A", 2, 19, []],
+    ["after a parenthesized string", 'console.log("start");\nenum E { A = ("a"), B }\n', "B", "A", 2, 21, []],
+    ["after a template", 'console.log("start");\nenum E { A = `a`, B }\n', "B", "A", 2, 19, []],
+    ["after a template with a substitution", 'console.log("start");\nenum E { A = `a${1}`, B }\n', "B", "A", 2, 23, []],
+    ["after a BigInt", 'console.log("start");\nenum E { A = 1n, B }\n', "B", "A", 2, 18, []],
+    ["after a boolean", 'console.log("start");\nenum E { A = true, B }\n', "B", "A", 2, 20, []],
+    ["after null", 'console.log("start");\nenum E { A = null, B }\n', "B", "A", 2, 20, []],
+    ["after numbered members and a string", 'console.log("start");\nenum E { A, B = "b", C, D }\n', "C", "B", 2, 22, []],
+    ["named by a string", 'console.log("start");\nenum E { A = "a", "b c" }\n', "b c", "A", 2, 19, []],
+    ["in a function that is never called", 'console.log("start");\nconst f = () => {\n  enum E { A = "a", B }\n};\n',
+      "B", "A", 3, 21, []],
+    ["in an exported enum", 'console.log("start");\nexport enum E { A = "a", B }\n', "B", "A", 2, 26,
+      ["--source-type=module"]],
+  ];
+  for (const [desc, source, member, before, line, column, args] of cases) {
+    assertSyntaxError(source, `an enum member without an initializer ${desc}`, args,
+      { messageIncludes: message(member, before), line, column });
+    const { json } = runLoaderJson(source, args);
+    if (normalizeLineEndings(json.output) !== "")
+      throw new Error(`an enum member without an initializer ${desc} should run no code, got output: ` +
+        JSON.stringify(json.output));
+  }
+  const text = spawnSync([RUNNER, "-"],
+    { stdin: new TextEncoder().encode('enum E { A = "a", B }\n'), stdout: "pipe", stderr: "pipe" });
+  const out = normalizeLineEndings(text.stdout.toString() + text.stderr.toString());
+  const hint = "Give the member a value of its own (MemberName = value): a member without one counts up from the " +
+    "number before it, or is 0 when it comes first";
+  if (!out.includes(`Suggestion: ${hint}`))
+    throw new Error(`an enum member without an initializer after a string should suggest "${hint}", got: ${out}`);
+  // A repeated name is the duplicate-member error, whatever the member before it is.
+  assertSyntaxError('console.log("start");\nenum E { A = "a", A }\n',
+    "a repeated enum member without an initializer after a string", [],
+    { messageIncludes: "Duplicate enum member 'A'", line: 2, column: 19 });
+  // The TypeError when the declaration runs is reported at the member without an initializer, not at the
+  // initializer before it.
+  const late = spawnSync([RUNNER, "-"],
+    { stdin: new TextEncoder().encode('const s = "a";\nenum E { A = s, B }\n'), stdout: "pipe", stderr: "pipe" });
+  const lateOut = normalizeLineEndings(late.stdout.toString() + late.stderr.toString());
+  if (!lateOut.includes(message("B", "A")) || !/:2:17\b/.test(lateOut))
+    throw new Error(`an enum member without an initializer after a string variable should throw at 2:17, got: ${lateOut}`);
 }
 
 // -- A "/" after an unparenthesized new expression divides -----------------------

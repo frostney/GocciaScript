@@ -537,6 +537,7 @@ const
   SErrorTypeNotAssignable = 'Type ''%s'' is not assignable to type ''%s''';
   SErrorModuleNotAvailableInVM = 'Module loading is not available in TGocciaVM';
   SErrorEnumMemberType = 'Enum member ''%s'' must be a number, string, symbol, or bigint';
+  SErrorEnumMemberAutoNotNumber = 'Enum member ''%s'' has no initializer, and the member before it, ''%s'', is not a number';
   SErrorClassDecoratorReturn = 'Class decorator must return a class or undefined';
   SErrorMethodDecoratorReturn = 'Method decorator must return a function or undefined';
   SErrorGetterDecoratorReturn = 'Getter decorator must return a function or undefined';

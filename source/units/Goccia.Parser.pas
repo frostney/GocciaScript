@@ -10875,6 +10875,21 @@ begin
   Result := TGocciaClassDeclaration.Create(ClassDef, SourceSpanFromToken(AStart));
 end;
 
+{ An enum member's initializer is a literal whose value is no Number: a
+  string, a template, a BigInt, a boolean or null (parenthesized or not: the
+  tree keeps no node for parentheses). A member after it cannot be
+  auto-initialized (EnumDeclaration). }
+function EnumInitializerIsNonNumberLiteral(
+  const AInitializer: TGocciaExpression): Boolean;
+begin
+  if AInitializer is TGocciaLiteralExpression then
+    Result := TGocciaLiteralExpression(AInitializer).Kind in
+      [lkString, lkBigInt, lkBoolean, lkNull]
+  else
+    Result := (AInitializer is TGocciaTemplateLiteralExpression) or
+      (AInitializer is TGocciaTemplateWithInterpolationExpression);
+end;
+
 // TC39 proposal-enum
 function TGocciaParser.EnumDeclaration: TGocciaStatement;
 var
@@ -10882,7 +10897,7 @@ var
   Members: TArray<TGocciaEnumMember>;
   MemberCount: Integer;
   Initializer: TGocciaExpression;
-  Line, Column, NameOffset, MemberLine, MemberColumn: Integer;
+  Line, Column, NameOffset, MemberLine, MemberColumn, MemberNameOffset: Integer;
   IsBinding: Boolean;
   MemberNames: TOrderedStringMap<Boolean>;
 begin
@@ -10919,12 +10934,33 @@ begin
         IsBinding := True;
       MemberLine := Peek.StartLine;
       MemberColumn := Peek.Column;
+      MemberNameOffset := Peek.Span.StartOffset;
       MemberName := ConsumeLiteralPropertyName('Expected enum member name',
         SSuggestEnumMemberName);
 
-      Consume(gttAssign, 'Expected "=" after enum member name (enum members require explicit initializers)',
-        SSuggestEnumExplicitValues);
-      Initializer := Assignment;
+      // A member without an initializer is auto-initialized, as in
+      // TypeScript (proposal-enum leaves auto-initializers to a future
+      // proposal): 0 when it is the first member, the previous member's value
+      // plus one when that is a Number. After a member whose initializer is a
+      // literal that is no Number (a string, a template, a BigInt, a boolean
+      // or null) the parser can tell it has no value to count from, so that
+      // is a SyntaxError here, at the member, as TypeScript's "Enum member
+      // must have initializer" is; any other previous value is checked when
+      // the declaration runs (TCompiler.CompileEnum). A repeated name is the
+      // duplicate-member error below instead.
+      if Match(gttAssign) then
+        Initializer := Assignment
+      else
+      begin
+        Initializer := nil;
+        if (MemberCount > 0) and not MemberNames.ContainsKey(MemberName) and
+           EnumInitializerIsNonNumberLiteral(Members[MemberCount - 1].Initializer) then
+          raise TGocciaSyntaxError.Create(
+            Format(SErrorEnumMemberAutoNotNumber,
+              [MemberName, Members[MemberCount - 1].Name]),
+            MemberLine, MemberColumn, FFileName, FSourceLines,
+            SSuggestEnumExplicitValues);
+      end;
 
       // TC39 proposal-enum, Enum Member Names: "An enum may not have duplicate
       // member names." A name is its string value, the lexeme with its escapes
@@ -10945,6 +10981,7 @@ begin
       Members[MemberCount - 1].Name := MemberName;
       Members[MemberCount - 1].IsBinding := IsBinding;
       Members[MemberCount - 1].Initializer := Initializer;
+      Members[MemberCount - 1].NameOffset := MemberNameOffset;
 
       if not Match(gttComma) then
         Break;

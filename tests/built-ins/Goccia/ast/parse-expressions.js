@@ -63,6 +63,17 @@ describe("ast.parse with expressions", () => {
     expect(kinds(result.root.children[0])).toEqual(["CallExpression"]);
   });
 
+  test("an enum member without an initializer reports no initializer, beside the initializers that are written", () => {
+    const source = "enum E { A, B = f(1), C }\n";
+    const result = parseExpressions(source);
+    const statement = result.root.children[0];
+
+    expect(statement.kind).toBe("EnumDeclaration");
+    expect(text(result, statement)).toBe("enum E { A, B = f(1), C }");
+    expect(shapeOf(result, statement)).toEqual(["CallExpression(f(1))"]);
+    expect(parse(source).root.children.map((node) => node.kind)).toEqual(["EnumDeclaration"]);
+  });
+
   test("a call reports its callee and arguments in source order", () => {
     const result = parseExpressions("f(a, 'b', ...c);\n");
     const call = firstExpression(result);
