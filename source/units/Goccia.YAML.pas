@@ -101,12 +101,26 @@ const
 
 function RemoveNumericSeparators(const AText: string): string;
 var
-  I: Integer;
+  I, OutLength, PollLeft: Integer;
 begin
-  Result := '';
+  SetLength(Result, Length(AText));
+  OutLength := 0;
+  PollLeft := DATA_WORK_POLL_CHARS;
   for I := 1 to Length(AText) do
+  begin
+    Dec(PollLeft);
+    if PollLeft = 0 then
+    begin
+      PollLeft := DATA_WORK_POLL_CHARS;
+      CheckDataWork;
+    end;
     if AText[I] <> '_' then
-      Result := Result + AText[I];
+    begin
+      Inc(OutLength);
+      Result[OutLength] := AText[I];
+    end;
+  end;
+  SetLength(Result, OutLength);
 end;
 
 function IsDigitForBase(const AChar: Char; const ABase: Integer): Boolean;
@@ -126,15 +140,22 @@ end;
 function IsValidDigitRun(const AText: string; const ABase: Integer;
   const AAllowEmpty: Boolean = False): Boolean;
 var
-  I: Integer;
+  I, PollLeft: Integer;
 begin
   if AText = '' then
     Exit(AAllowEmpty);
   if (AText[1] = '_') or (AText[Length(AText)] = '_') then
     Exit(False);
 
+  PollLeft := DATA_WORK_POLL_CHARS;
   for I := 1 to Length(AText) do
   begin
+    Dec(PollLeft);
+    if PollLeft = 0 then
+    begin
+      PollLeft := DATA_WORK_POLL_CHARS;
+      CheckDataWork;
+    end;
     if AText[I] = '_' then
     begin
       if (I = 1) or (I = Length(AText)) then
@@ -157,15 +178,22 @@ end;
 function ParseUnsignedIntegerBase(const ADigits: string; const ABase: Integer;
   out AValue: Int64): Boolean;
 var
-  DigitValue, I: Integer;
+  DigitValue, I, PollLeft: Integer;
   Value: Int64;
 begin
   Value := 0;
   if ADigits = '' then
     Exit(False);
 
+  PollLeft := DATA_WORK_POLL_CHARS;
   for I := 1 to Length(ADigits) do
   begin
+    Dec(PollLeft);
+    if PollLeft = 0 then
+    begin
+      PollLeft := DATA_WORK_POLL_CHARS;
+      CheckDataWork;
+    end;
     case ADigits[I] of
       '0'..'9':
         DigitValue := Ord(ADigits[I]) - Ord('0');
@@ -192,8 +220,7 @@ var
   Sign: Int64;
   IntegerValue: Int64;
 begin
-  Sanitized := RemoveNumericSeparators(AText);
-  if Sanitized = '' then
+  if AText = '' then
     Exit(False);
 
   Sign := 1;
@@ -247,6 +274,7 @@ begin
   if not IsValidDigitRun(Signless, 10) then
     Exit(False);
 
+  Sanitized := RemoveNumericSeparators(AText);
   if TryStrToInt64(Sanitized, IntegerValue) then
   begin
     AValue := IntegerValue;
@@ -260,27 +288,32 @@ function TryParseYAMLFloat(const AText: string; out AValue: Double): Boolean;
 var
   ExponentText, FractionalText, IntegerText, Lowered, MantissaText, Sanitized,
     Signless: string;
-  DotIndex, ExponentIndex, I: Integer;
+  DotIndex, ExponentIndex, I, PollLeft: Integer;
 begin
-  Sanitized := RemoveNumericSeparators(AText);
-  Lowered := LowerCase(Sanitized);
+  if (AText = '') or
+     not CharInSet(AText[1], ['0'..'9', '+', '-', '.']) then
+    Exit(False);
 
-  if (Lowered = '.inf') or (Lowered = '+.inf') then
+  if Length(AText) <= 5 then
   begin
-    AValue := Infinity;
-    Exit(True);
-  end;
+    Lowered := LowerCase(AText);
+    if (Lowered = '.inf') or (Lowered = '+.inf') then
+    begin
+      AValue := Infinity;
+      Exit(True);
+    end;
 
-  if Lowered = '-.inf' then
-  begin
-    AValue := -Infinity;
-    Exit(True);
-  end;
+    if Lowered = '-.inf' then
+    begin
+      AValue := -Infinity;
+      Exit(True);
+    end;
 
-  if (Lowered = '.nan') or (Lowered = '+.nan') or (Lowered = '-.nan') then
-  begin
-    AValue := NaN;
-    Exit(True);
+    if (Lowered = '.nan') or (Lowered = '+.nan') or (Lowered = '-.nan') then
+    begin
+      AValue := NaN;
+      Exit(True);
+    end;
   end;
 
   Signless := AText;
@@ -290,13 +323,22 @@ begin
     Exit(False);
 
   ExponentIndex := 0;
+  PollLeft := DATA_WORK_POLL_CHARS;
   for I := 1 to Length(Signless) do
-    if Signless[I] in ['e', 'E'] then
+  begin
+    Dec(PollLeft);
+    if PollLeft = 0 then
+    begin
+      PollLeft := DATA_WORK_POLL_CHARS;
+      CheckDataWork;
+    end;
+    if (Signless[I] = 'e') or (Signless[I] = 'E') then
     begin
       if ExponentIndex <> 0 then
         Exit(False);
       ExponentIndex := I;
     end;
+  end;
 
   if ExponentIndex > 0 then
   begin
@@ -340,10 +382,9 @@ begin
       if FractionalText[1] = '_' then
         Exit(False);
     end;
-    if (FractionalText = '') and (IntegerText = '') then
-      Exit(False);
   end;
 
+  Sanitized := RemoveNumericSeparators(AText);
   AValue := DecimalTextToNumber(Sanitized);
   Result := not IsNan(AValue);
 end;
@@ -360,22 +401,44 @@ function IsValidBase64Text(const AText: string): Boolean;
 var
   Bytes: TBytes;
   Compact: string;
-  I: Integer;
+  I, OutLength, PollLeft: Integer;
 begin
-  Compact := '';
+  SetLength(Compact, Length(AText));
+  OutLength := 0;
+  PollLeft := DATA_WORK_POLL_CHARS;
   for I := 1 to Length(AText) do
+  begin
+    Dec(PollLeft);
+    if PollLeft = 0 then
+    begin
+      PollLeft := DATA_WORK_POLL_CHARS;
+      CheckDataWork;
+    end;
     if not CharInSet(AText[I], [' ', #9, #10, #13]) then
-      Compact := Compact + AText[I];
+    begin
+      Inc(OutLength);
+      Compact[OutLength] := AText[I];
+    end;
+  end;
+  SetLength(Compact, OutLength);
   Result := (Compact <> '') and ((Length(Compact) mod BASE64_BLOCK_LENGTH) = 0) and
     TryDecodeBase64Standard(Compact, Bytes);
 end;
 
 function EscapeCompositeKeyString(const AText: string): string;
 var
-  I: Integer;
+  I, PollLeft: Integer;
 begin
   Result := '"';
+  PollLeft := DATA_WORK_POLL_CHARS;
   for I := 1 to Length(AText) do
+  begin
+    Dec(PollLeft);
+    if PollLeft = 0 then
+    begin
+      PollLeft := DATA_WORK_POLL_CHARS;
+      CheckDataWork;
+    end;
     case AText[I] of
       '\':
         Result := Result + '\\';
@@ -390,6 +453,7 @@ begin
     else
       Result := Result + AText[I];
     end;
+  end;
   Result := Result + '"';
 end;
 
@@ -397,7 +461,7 @@ end;
 function CanonicalizeKeyValue(const AValue: TGocciaDataNode;
   const AInComposite: Boolean = False): string;
 var
-  I: Integer;
+  I, PollLeft: Integer;
   KeyNames: TArray<string>;
 begin
   if AValue.Kind = dnkTagged then
@@ -411,8 +475,15 @@ begin
       if AValue.Kind = dnkArray then
       begin
         Result := '[';
+        PollLeft := DATA_WORK_POLL_NODES;
         for I := 0 to AValue.Count - 1 do
         begin
+          Dec(PollLeft);
+          if PollLeft = 0 then
+          begin
+            PollLeft := DATA_WORK_POLL_NODES;
+            CheckDataWork;
+          end;
           if I > 0 then
             Result := Result + ', ';
           Result := Result + CanonicalizeKeyValue(AValue.Items[I], True);
@@ -423,8 +494,15 @@ begin
       begin
         Result := '{';
         KeyNames := AValue.OwnKeys;
+        PollLeft := DATA_WORK_POLL_NODES;
         for I := 0 to Length(KeyNames) - 1 do
         begin
+          Dec(PollLeft);
+          if PollLeft = 0 then
+          begin
+            PollLeft := DATA_WORK_POLL_NODES;
+            CheckDataWork;
+          end;
           if I > 0 then
             Result := Result + ', ';
           Result := Result + EscapeCompositeKeyString(KeyNames[I]) + ': ' +
@@ -761,6 +839,7 @@ procedure TGocciaYAMLParser.MergeMappingValue(const ATarget, AValue: TGocciaData
   procedure MergeMapping(const AMapping: TGocciaDataNode);
   var
     Identity, Key: string;
+    PollLeft: Integer;
     Recorded: TOrderedStringMap<string>;
     Source: TGocciaDataNode;
   begin
@@ -771,7 +850,15 @@ procedure TGocciaYAMLParser.MergeMappingValue(const ATarget, AValue: TGocciaData
       RaiseError(AMark, 'Merge keys must reference a mapping or a sequence of mappings.');
     if not FKeyIdentities.TryGetValue(Source, Recorded) then
       Recorded := nil;
+    PollLeft := DATA_WORK_POLL_NODES;
     for Key in Source.OwnKeys do
+    begin
+      Dec(PollLeft);
+      if PollLeft = 0 then
+      begin
+        PollLeft := DATA_WORK_POLL_NODES;
+        CheckDataWork;
+      end;
       if not ATarget.HasProperty(Key) then
       begin
         ATarget.SetProperty(Key, Source.GetProperty(Key));
@@ -779,10 +866,11 @@ procedure TGocciaYAMLParser.MergeMappingValue(const ATarget, AValue: TGocciaData
         if Assigned(Recorded) and Recorded.TryGetValue(Key, Identity) then
           RecordKeyIdentity(ATarget, Key, Identity);
       end;
+    end;
   end;
 
 var
-  I: Integer;
+  I, PollLeft: Integer;
   Source: TGocciaDataNode;
 begin
   Source := AValue;
@@ -790,8 +878,17 @@ begin
     Source := Source.TaggedValue;
   if Source.Kind = dnkArray then
   begin
+    PollLeft := DATA_WORK_POLL_NODES;
     for I := 0 to Source.Count - 1 do
+    begin
+      Dec(PollLeft);
+      if PollLeft = 0 then
+      begin
+        PollLeft := DATA_WORK_POLL_NODES;
+        CheckDataWork;
+      end;
       MergeMapping(Source.Items[I]);
+    end;
     Exit;
   end;
   MergeMapping(Source);
@@ -814,7 +911,7 @@ function TGocciaYAMLParser.KeyIdentity(const AKey: TGocciaDataNode): string;
 var
   Entries, KeyNames: TArray<string>;
   EntryKey: string;
-  I: Integer;
+  I, PollLeft: Integer;
   Recorded: TOrderedStringMap<string>;
 begin
   case AKey.Kind of
@@ -830,11 +927,20 @@ begin
   // a key that contains itself has no identity: the depth guard stops it
   EnterDataDepth(DATA_DEPTH_OPERATION);
   try
+    PollLeft := DATA_WORK_POLL_NODES;
     if AKey.Kind = dnkArray then
     begin
       SetLength(Entries, AKey.Count);
       for I := 0 to AKey.Count - 1 do
+      begin
+        Dec(PollLeft);
+        if PollLeft = 0 then
+        begin
+          PollLeft := DATA_WORK_POLL_NODES;
+          CheckDataWork;
+        end;
         Entries[I] := KeyIdentity(AKey.Items[I]);
+      end;
       Result := '[' + string.Join(', ', Entries) + ']';
       Exit;
     end;
@@ -844,6 +950,12 @@ begin
     SetLength(Entries, Length(KeyNames));
     for I := 0 to Length(KeyNames) - 1 do
     begin
+      Dec(PollLeft);
+      if PollLeft = 0 then
+      begin
+        PollLeft := DATA_WORK_POLL_NODES;
+        CheckDataWork;
+      end;
       if not (Assigned(Recorded) and Recorded.TryGetValue(KeyNames[I], EntryKey)) then
         EntryKey := EscapeCompositeKeyString(KeyNames[I]);
       Entries[I] := EntryKey + ': ' + KeyIdentity(AKey.GetProperty(KeyNames[I]));

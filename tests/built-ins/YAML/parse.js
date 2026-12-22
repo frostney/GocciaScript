@@ -1099,4 +1099,20 @@ database:
     expect(caught instanceof SyntaxError).toBe(true);
     expect(caught.message).toContain('"\uFFFF\uFFFE"');
   });
+
+  test("parses long scalars and comments spanning multiple limit polls", () => {
+    const body = "x".repeat(10000);
+    const comment = "#" + "c".repeat(10000);
+    const parsed = YAML.parse(
+      `${comment}\nplain: ${body}\ndouble: "${body}"\nsingle: '${body}'\nblock: |\n  ${body}\n`,
+    );
+    expect(parsed.plain).toBe(body);
+    expect(parsed.double).toBe(body);
+    expect(parsed.single).toBe(body);
+    expect(parsed.block).toBe(body + "\n");
+  });
+
+  test("rejects a control character past multiple limit polls", () => {
+    expect(() => YAML.parse(" ".repeat(10000) + "\x01")).toThrow(SyntaxError);
+  });
 });

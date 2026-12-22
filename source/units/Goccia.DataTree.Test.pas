@@ -26,9 +26,27 @@ type
     procedure TestTOMLParsesIntoATree;
     procedure TestDepthLimitWithoutEngineGuards;
     procedure TestObjectHasNoText;
+    procedure TestDataTreeToJSONPollsLongStrings;
+    procedure TestDataTreeToJSONPollsLargeContainers;
+    procedure TestYAMLRejectControlCharactersPolls;
+    procedure TestYAMLParserPollsLongScalarAndMerge;
   public
     procedure SetupTests; override;
   end;
+
+type
+  EWorkLimitStop = class(Exception);
+
+var
+  GWorkPollCount: Integer;
+  GWorkStopAfter: Integer;
+
+procedure CountDataWork;
+begin
+  Inc(GWorkPollCount);
+  if (GWorkStopAfter > 0) and (GWorkPollCount >= GWorkStopAfter) then
+    raise EWorkLimitStop.Create('stopped by test work guard');
+end;
 
 procedure TDataTreeTests.SetupTests;
 begin
@@ -45,6 +63,14 @@ begin
   Test('nesting past the depth limit raises without engine guards',
     TestDepthLimitWithoutEngineGuards);
   Test('an object node has no string form', TestObjectHasNoText);
+  Test('DataTreeToJSON polls inside a long string',
+    TestDataTreeToJSONPollsLongStrings);
+  Test('DataTreeToJSON polls across large containers',
+    TestDataTreeToJSONPollsLargeContainers);
+  Test('YAML control-character scan polls before reporting a late error',
+    TestYAMLRejectControlCharactersPolls);
+  Test('YAML parser polls inside a long scalar and merge key',
+    TestYAMLParserPollsLongScalarAndMerge);
 end;
 
 procedure TDataTreeTests.TestJSONKeepsSharedNodesOneEntry;
@@ -262,6 +288,144 @@ begin
     Expect<Boolean>(Raised).ToBe(True);
   finally
     Tree.Free;
+  end;
+end;
+
+procedure TDataTreeTests.TestDataTreeToJSONPollsLongStrings;
+var
+  Previous: TGocciaDataProc;
+  Stopped: Boolean;
+  Tree: TGocciaDataTree;
+begin
+  Previous := DataTreeGuards.CheckWork;
+  Tree := TGocciaDataTree.Create;
+  try
+    DataTreeGuards.CheckWork := @CountDataWork;
+    GWorkPollCount := 0;
+    GWorkStopAfter := 0;
+    DataTreeToJSON(Tree.NewString(StringOfChar('a', DATA_WORK_POLL_CHARS * 3 + 5)));
+    Expect<Boolean>(GWorkPollCount >= 3).ToBe(True);
+
+    GWorkPollCount := 0;
+    GWorkStopAfter := 1;
+    Stopped := False;
+    try
+      DataTreeToJSON(Tree.NewString(StringOfChar('a', DATA_WORK_POLL_CHARS * 3 + 5)));
+    except
+      on EWorkLimitStop do
+        Stopped := True;
+    end;
+    Expect<Boolean>(Stopped).ToBe(True);
+  finally
+    DataTreeGuards.CheckWork := Previous;
+    Tree.Free;
+  end;
+end;
+
+procedure TDataTreeTests.TestDataTreeToJSONPollsLargeContainers;
+var
+  I: Integer;
+  Obj, Root, Shared: TGocciaDataNode;
+  Previous: TGocciaDataProc;
+  Stopped: Boolean;
+  Tree: TGocciaDataTree;
+begin
+  Previous := DataTreeGuards.CheckWork;
+  Tree := TGocciaDataTree.Create;
+  try
+    Root := Tree.NewArray;
+    Shared := Tree.NewNumber(1);
+    for I := 0 to DATA_WORK_POLL_NODES * 3 - 1 do
+      Root.Add(Shared);
+
+    DataTreeGuards.CheckWork := @CountDataWork;
+    GWorkPollCount := 0;
+    GWorkStopAfter := 0;
+    DataTreeToJSON(Root);
+    Expect<Boolean>(GWorkPollCount >= 3).ToBe(True);
+
+    Obj := Tree.NewObject;
+    for I := 0 to DATA_WORK_POLL_NODES * 3 - 1 do
+      Obj.SetProperty('k' + IntToStr(I), Shared);
+
+    GWorkPollCount := 0;
+    GWorkStopAfter := 1;
+    Stopped := False;
+    try
+      DataTreeToJSON(Obj);
+    except
+      on EWorkLimitStop do
+        Stopped := True;
+    end;
+    Expect<Boolean>(Stopped).ToBe(True);
+  finally
+    DataTreeGuards.CheckWork := Previous;
+    Tree.Free;
+  end;
+end;
+
+procedure TDataTreeTests.TestYAMLRejectControlCharactersPolls;
+var
+  Parser: TGocciaYAMLParser;
+  Previous: TGocciaDataProc;
+  Stopped: Boolean;
+begin
+  Previous := DataTreeGuards.CheckWork;
+  Parser := TGocciaYAMLParser.Create;
+  try
+    DataTreeGuards.CheckWork := @CountDataWork;
+    GWorkPollCount := 0;
+    GWorkStopAfter := 1;
+    Stopped := False;
+    try
+      Parser.Parse(StringOfChar(' ', DATA_WORK_POLL_CHARS * 3) + #1).Free;
+    except
+      on EWorkLimitStop do
+        Stopped := True;
+    end;
+    Expect<Boolean>(Stopped).ToBe(True);
+  finally
+    DataTreeGuards.CheckWork := Previous;
+    Parser.Free;
+  end;
+end;
+
+procedure TDataTreeTests.TestYAMLParserPollsLongScalarAndMerge;
+var
+  I: Integer;
+  MergeSource: string;
+  Parser: TGocciaYAMLParser;
+  Previous: TGocciaDataProc;
+  Stopped: Boolean;
+  Tree: TGocciaDataTree;
+begin
+  Previous := DataTreeGuards.CheckWork;
+  Parser := TGocciaYAMLParser.Create;
+  try
+    DataTreeGuards.CheckWork := @CountDataWork;
+    GWorkPollCount := 0;
+    GWorkStopAfter := 0;
+    Tree := Parser.Parse('a: ' + StringOfChar('x', DATA_WORK_POLL_CHARS * 3) + #10);
+    Tree.Free;
+    Expect<Boolean>(GWorkPollCount >= 6).ToBe(True);
+
+    MergeSource := 'base: &b' + #10;
+    for I := 0 to DATA_WORK_POLL_NODES * 2 do
+      MergeSource := MergeSource + '  k' + IntToStr(I) + ': 1' + #10;
+    MergeSource := MergeSource + 'copy:' + #10 + '  <<: *b' + #10;
+    GWorkPollCount := 0;
+    GWorkStopAfter := 1;
+    Stopped := False;
+    try
+      Parser.Parse(MergeSource).Free;
+    except
+      on EWorkLimitStop do
+        Stopped := True;
+    end;
+    Expect<Boolean>(Stopped).ToBe(True);
+  finally
+    DataTreeGuards.CheckWork := Previous;
+    Parser.Free;
   end;
 end;
 

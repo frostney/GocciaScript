@@ -7,6 +7,7 @@ uses
 
   TestingPascalLibrary,
 
+  Goccia.DataTree,
   Goccia.TestSetup,
   Goccia.YAML.Events,
   Goccia.YAML.Scanner;
@@ -25,9 +26,24 @@ type
     procedure TestDirectivesNeedADocumentStart;
     procedure TestErrorsNameTheirLine;
     procedure TestUnknownAliasIsAnError;
+    procedure TestScannerPollsLongSpans;
   public
     procedure SetupTests; override;
   end;
+
+type
+  EYAMLWorkLimitStop = class(Exception);
+
+var
+  GYAMLWorkPollCount: Integer;
+  GYAMLWorkStopAfter: Integer;
+
+procedure CountYAMLDataWork;
+begin
+  Inc(GYAMLWorkPollCount);
+  if (GYAMLWorkStopAfter > 0) and (GYAMLWorkPollCount >= GYAMLWorkStopAfter) then
+    raise EYAMLWorkLimitStop.Create('stopped by test work guard');
+end;
 
 procedure TYAMLEventParserTests.SetupTests;
 begin
@@ -45,6 +61,8 @@ begin
   Test('directives need a document start', TestDirectivesNeedADocumentStart);
   Test('errors name their line', TestErrorsNameTheirLine);
   Test('an unknown alias is an error', TestUnknownAliasIsAnError);
+  Test('scanner polls inside control-character scans, long scalars and comments',
+    TestScannerPollsLongSpans);
 end;
 
 { the stream's events in test.event notation, one per line }
@@ -141,6 +159,61 @@ begin
   Expect<Boolean>(ErrorMessage('a: *missing' + #10) <> '').ToBe(True);
   // anchors belong to their own document
   Expect<Boolean>(ErrorMessage('--- &a x' + #10 + '--- *a' + #10) <> '').ToBe(True);
+end;
+
+procedure TYAMLEventParserTests.TestScannerPollsLongSpans;
+var
+  Body: string;
+  Cases: array[0..5] of string;
+  I, PreparePolls: Integer;
+  Previous: TGocciaDataProc;
+  Stopped: Boolean;
+begin
+  Previous := DataTreeGuards.CheckWork;
+  Body := StringOfChar('x', DATA_WORK_POLL_CHARS * 3);
+  PreparePolls := Length(Body) div DATA_WORK_POLL_CHARS;
+  Cases[0] := 'a: ' + Body + #10;
+  Cases[1] := 'a: "' + Body + '"' + #10;
+  Cases[2] := 'a: ''' + Body + '''' + #10;
+  Cases[3] := 'a: |' + #10 + '  ' + Body + #10;
+  Cases[4] := 'a: >' + #10 + '  ' + Body + #10;
+  Cases[5] := '#' + Body + #10 + 'a: 1' + #10;
+  try
+    DataTreeGuards.CheckWork := @CountYAMLDataWork;
+    for I := Low(Cases) to High(Cases) do
+    begin
+      GYAMLWorkPollCount := 0;
+      GYAMLWorkStopAfter := 0;
+      EventLines(Cases[I]);
+      Expect<Boolean>(GYAMLWorkPollCount >= PreparePolls * 2).ToBe(True);
+
+      // Stop after RejectControlCharacters finishes, inside the token scan.
+      GYAMLWorkPollCount := 0;
+      GYAMLWorkStopAfter := PreparePolls + 2;
+      Stopped := False;
+      try
+        EventLines(Cases[I]);
+      except
+        on EYAMLWorkLimitStop do
+          Stopped := True;
+      end;
+      Expect<Boolean>(Stopped).ToBe(True);
+    end;
+
+    // Stop inside RejectControlCharacters before seeing a late control char.
+    GYAMLWorkPollCount := 0;
+    GYAMLWorkStopAfter := 1;
+    Stopped := False;
+    try
+      EventLines(StringOfChar(' ', DATA_WORK_POLL_CHARS * 3) + #1);
+    except
+      on EYAMLWorkLimitStop do
+        Stopped := True;
+    end;
+    Expect<Boolean>(Stopped).ToBe(True);
+  finally
+    DataTreeGuards.CheckWork := Previous;
+  end;
 end;
 
 begin

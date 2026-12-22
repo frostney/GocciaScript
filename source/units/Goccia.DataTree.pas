@@ -28,6 +28,10 @@ uses
 
 const
   DATA_TREE_MAX_DEPTH = 256;
+  { the code units a data-format scan reads between two CheckDataWork polls }
+  DATA_WORK_POLL_CHARS = 4096;
+  { the nodes or entries a data-tree walk visits between two CheckDataWork polls }
+  DATA_WORK_POLL_NODES = 1024;
 
 type
   EGocciaDataDepthError = class(Exception);
@@ -274,7 +278,7 @@ end;
 
 function TGocciaDataNode.OwnKeys: TArray<string>;
 var
-  Count, I, J: Integer;
+  Count, I, J, PollLeft: Integer;
   Index: Cardinal;
   Indices: TArray<Cardinal>;
   Others: TArray<string>;
@@ -287,7 +291,15 @@ begin
   SetLength(Others, FProperties.Count);
   Count := 0;
   J := 0;
+  PollLeft := DATA_WORK_POLL_NODES;
   for Pair in FProperties do
+  begin
+    Dec(PollLeft);
+    if PollLeft = 0 then
+    begin
+      PollLeft := DATA_WORK_POLL_NODES;
+      CheckDataWork;
+    end;
     if TryParseArrayIndex(Pair.Key, Index) then
     begin
       Indices[Count] := Index;
@@ -298,13 +310,30 @@ begin
       Others[J] := Pair.Key;
       Inc(J);
     end;
+  end;
   SetLength(Indices, Count);
   TArrayHelper<Cardinal>.Sort(Indices);
   SetLength(Result, Count + J);
   for I := 0 to Count - 1 do
+  begin
+    Dec(PollLeft);
+    if PollLeft = 0 then
+    begin
+      PollLeft := DATA_WORK_POLL_NODES;
+      CheckDataWork;
+    end;
     Result[I] := IntToStr(Indices[I]);
+  end;
   for I := 0 to J - 1 do
+  begin
+    Dec(PollLeft);
+    if PollLeft = 0 then
+    begin
+      PollLeft := DATA_WORK_POLL_NODES;
+      CheckDataWork;
+    end;
     Result[Count + I] := Others[I];
+  end;
 end;
 
 function TGocciaDataNode.IsContainer: Boolean;
@@ -314,7 +343,7 @@ end;
 
 function TGocciaDataNode.ToText: string;
 var
-  I: Integer;
+  I, PollLeft: Integer;
 begin
   case FKind of
     dnkNull:
@@ -333,8 +362,15 @@ begin
         // ES2026 §23.1.3.18 Array.prototype.join: null and undefined
         // elements join as the empty string
         Result := '';
+        PollLeft := DATA_WORK_POLL_NODES;
         for I := 0 to FItems.Count - 1 do
         begin
+          Dec(PollLeft);
+          if PollLeft = 0 then
+          begin
+            PollLeft := DATA_WORK_POLL_NODES;
+            CheckDataWork;
+          end;
           if I > 0 then
             Result := Result + ',';
           if FItems[I].Kind <> dnkNull then
@@ -437,41 +473,64 @@ end;
 
 { DataTreeToJSON }
 
-procedure AppendJSONString(var ABuffer: TStringBuffer; const AText: string);
+procedure AppendJSONString(var ABuffer: TStringBuffer; const AText: string;
+  var ACharPollLeft: Integer);
 const
   HEX_DIGITS: array[0..15] of Char = '0123456789abcdef';
 var
   C: Char;
-  I: Integer;
+  Chunk, I, Stop, TextLength: Integer;
 begin
   ABuffer.AppendChar('"');
-  for I := 1 to Length(AText) do
+  I := 1;
+  TextLength := Length(AText);
+  while I <= TextLength do
   begin
-    C := AText[I];
-    case C of
-      '"':
-        ABuffer.Append('\"');
-      '\':
-        ABuffer.Append('\\');
-      #10:
-        ABuffer.Append('\n');
-      #13:
-        ABuffer.Append('\r');
-      #9:
-        ABuffer.Append('\t');
+    Chunk := TextLength - I + 1;
+    if Chunk >= ACharPollLeft then
+    begin
+      Stop := I + ACharPollLeft - 1;
+      ACharPollLeft := 0;
+    end
     else
-      // control characters, and the surrogates JSON text cannot carry
-      // unpaired, as \u escapes
-      if (Ord(C) < 32) or ((Ord(C) >= $D800) and (Ord(C) <= $DFFF)) then
-      begin
-        ABuffer.Append('\u');
-        ABuffer.AppendChar(HEX_DIGITS[(Ord(C) shr 12) and 15]);
-        ABuffer.AppendChar(HEX_DIGITS[(Ord(C) shr 8) and 15]);
-        ABuffer.AppendChar(HEX_DIGITS[(Ord(C) shr 4) and 15]);
-        ABuffer.AppendChar(HEX_DIGITS[Ord(C) and 15]);
-      end
+    begin
+      Stop := TextLength;
+      Dec(ACharPollLeft, Chunk);
+    end;
+    while I <= Stop do
+    begin
+      C := AText[I];
+      case C of
+        '"':
+          ABuffer.Append('\"');
+        '\':
+          ABuffer.Append('\\');
+        #10:
+          ABuffer.Append('\n');
+        #13:
+          ABuffer.Append('\r');
+        #9:
+          ABuffer.Append('\t');
       else
-        ABuffer.AppendChar(C);
+        // control characters, and the surrogates JSON text cannot carry
+        // unpaired, as \u escapes
+        if (Ord(C) < 32) or ((Ord(C) >= $D800) and (Ord(C) <= $DFFF)) then
+        begin
+          ABuffer.Append('\u');
+          ABuffer.AppendChar(HEX_DIGITS[(Ord(C) shr 12) and 15]);
+          ABuffer.AppendChar(HEX_DIGITS[(Ord(C) shr 8) and 15]);
+          ABuffer.AppendChar(HEX_DIGITS[(Ord(C) shr 4) and 15]);
+          ABuffer.AppendChar(HEX_DIGITS[Ord(C) and 15]);
+        end
+        else
+          ABuffer.AppendChar(C);
+      end;
+      Inc(I);
+    end;
+    if ACharPollLeft = 0 then
+    begin
+      ACharPollLeft := DATA_WORK_POLL_CHARS;
+      CheckDataWork;
     end;
   end;
   ABuffer.AppendChar('"');
@@ -494,14 +553,16 @@ var
   end;
 
 var
+  CharPollLeft, I, Index, NodePollLeft: Integer;
   Child, Node: TGocciaDataNode;
-  I, Index: Integer;
   Pair: TGocciaDataNodeMap.TKeyValuePair;
 begin
   Buffer := TStringBuffer.Create;
   Ids := TDictionary<TGocciaDataNode, Integer>.Create;
   Order := TList<TGocciaDataNode>.Create;
   try
+    NodePollLeft := DATA_WORK_POLL_NODES;
+    CharPollLeft := DATA_WORK_POLL_CHARS;
     IdOf(ANode);
     Buffer.AppendChar('[');
     // a node is numbered when an entry first names it, so the entry list is
@@ -509,6 +570,12 @@ begin
     Index := 0;
     while Index < Order.Count do
     begin
+      Dec(NodePollLeft);
+      if NodePollLeft = 0 then
+      begin
+        NodePollLeft := DATA_WORK_POLL_NODES;
+        CheckDataWork;
+      end;
       Node := Order[Index];
       if Index > 0 then
         Buffer.AppendChar(',');
@@ -536,12 +603,18 @@ begin
           else
             Buffer.Append(NumberToString(Node.NumberValue));
         dnkString:
-          AppendJSONString(Buffer, Node.StringValue);
+          AppendJSONString(Buffer, Node.StringValue, CharPollLeft);
         dnkArray:
           begin
             Buffer.Append('[1');
             for I := 0 to Node.Count - 1 do
             begin
+              Dec(NodePollLeft);
+              if NodePollLeft = 0 then
+              begin
+                NodePollLeft := DATA_WORK_POLL_NODES;
+                CheckDataWork;
+              end;
               Buffer.AppendChar(',');
               Buffer.Append(IntToStr(IdOf(Node.Items[I])));
             end;
@@ -552,8 +625,14 @@ begin
             Buffer.Append('[2');
             for Pair in Node.Properties do
             begin
+              Dec(NodePollLeft);
+              if NodePollLeft = 0 then
+              begin
+                NodePollLeft := DATA_WORK_POLL_NODES;
+                CheckDataWork;
+              end;
               Buffer.AppendChar(',');
-              AppendJSONString(Buffer, Pair.Key);
+              AppendJSONString(Buffer, Pair.Key, CharPollLeft);
               Buffer.AppendChar(',');
               Buffer.Append(IntToStr(IdOf(Pair.Value)));
             end;
@@ -563,7 +642,7 @@ begin
           begin
             Child := Node.TaggedValue;
             Buffer.Append('[3,');
-            AppendJSONString(Buffer, Node.TagName);
+            AppendJSONString(Buffer, Node.TagName, CharPollLeft);
             Buffer.AppendChar(',');
             Buffer.Append(IntToStr(IdOf(Child)));
             Buffer.AppendChar(']');

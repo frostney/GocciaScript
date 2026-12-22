@@ -76,8 +76,11 @@ type
     FRoot: TGocciaTOMLNode;
     FText: string;
     FTree: TGocciaDataTree;
+    FWorkPollLeft: Integer;
 
-    procedure Advance(const ACount: Integer = 1);
+    procedure Advance(const ACount: Integer = 1); {$IFDEF FPC}inline;{$ENDIF}
+    procedure StepWork(const ACount: Integer = 1); {$IFDEF FPC}inline;{$ENDIF}
+    procedure PollWork;
     procedure AppendCodePoint(var ATarget: string;
       const ACodePoint: Cardinal);
     procedure AssignValue(const ATargetTable: TGocciaTOMLNode;
@@ -240,17 +243,26 @@ end;
 function StripUnderscores(const AText: string): string;
 var
   C: Char;
-  I: Integer;
+  I, PollLeft: Integer;
 begin
   Result := '';
   SetLength(Result, Length(AText));
   I := 0;
+  PollLeft := DATA_WORK_POLL_CHARS;
   for C in AText do
+  begin
+    Dec(PollLeft);
+    if PollLeft = 0 then
+    begin
+      PollLeft := DATA_WORK_POLL_CHARS;
+      CheckDataWork;
+    end;
     if C <> '_' then
     begin
       Inc(I);
       Result[I] := C;
     end;
+  end;
   SetLength(Result, I);
 end;
 
@@ -303,6 +315,7 @@ function CanonicalizeIntegerToken(const AToken: string): string;
 var
   C: Char;
   Digits: string;
+  PollLeft: Integer;
   Value64: UInt64;
 begin
   if (Copy(AToken, 1, 2) = '0x') or (Copy(AToken, 1, 2) = '0o') or
@@ -317,11 +330,20 @@ begin
     else
     begin
       Value64 := 0;
+      PollLeft := DATA_WORK_POLL_CHARS;
       for C in Digits do
+      begin
+        Dec(PollLeft);
+        if PollLeft = 0 then
+        begin
+          PollLeft := DATA_WORK_POLL_CHARS;
+          CheckDataWork;
+        end;
         if Copy(AToken, 1, 2) = '0o' then
           Value64 := (Value64 * 8) + Ord(C) - Ord('0')
         else
           Value64 := (Value64 * 2) + Ord(C) - Ord('0');
+      end;
     end;
     Exit(UIntToStr(Value64));
   end;
@@ -428,6 +450,7 @@ procedure TGocciaTOMLParser.Reset(const AText: string);
 begin
   FText := AText;
   FIndex := 1;
+  FWorkPollLeft := DATA_WORK_POLL_CHARS;
   FRoot.Free;
   FTree := TGocciaDataTree.Create;
   try
@@ -445,18 +468,29 @@ end;
 procedure TGocciaTOMLParser.PrepareInput;
 var
   CodeUnit: Word;
-  I: Integer;
+  I, Stop, TextLength: Integer;
 begin
-  if (Length(FText) > 0) and (FText[1] = #$FEFF) then
+  TextLength := Length(FText);
+  if (TextLength > 0) and (FText[1] = #$FEFF) then
     FIndex := 2;
 
-  for I := 1 to Length(FText) do
+  I := 1;
+  while I <= TextLength do
   begin
-    CodeUnit := Ord(FText[I]);
-    if ((CodeUnit < 32) and (CodeUnit <> 9) and (CodeUnit <> 10) and
-       (CodeUnit <> 13)) or (CodeUnit = 127) then
-      RaiseParseError('Input contains a forbidden control character (U+' +
-        IntToHex(CodeUnit, 4) + ').');
+    Stop := I + DATA_WORK_POLL_CHARS - 1;
+    if Stop > TextLength then
+      Stop := TextLength;
+    while I <= Stop do
+    begin
+      CodeUnit := Ord(FText[I]);
+      if ((CodeUnit < 32) and (CodeUnit <> 9) and (CodeUnit <> 10) and
+         (CodeUnit <> 13)) or (CodeUnit = 127) then
+        RaiseParseError('Input contains a forbidden control character (U+' +
+          IntToHex(CodeUnit, 4) + ').');
+      Inc(I);
+    end;
+    if I <= TextLength then
+      CheckDataWork;
   end;
 end;
 
@@ -534,9 +568,25 @@ begin
     Result := FText[Position];
 end;
 
+procedure TGocciaTOMLParser.PollWork;
+begin
+  FWorkPollLeft := DATA_WORK_POLL_CHARS;
+  CheckDataWork;
+end;
+
+procedure TGocciaTOMLParser.StepWork(const ACount: Integer);
+begin
+  Dec(FWorkPollLeft, ACount);
+  if FWorkPollLeft <= 0 then
+    PollWork;
+end;
+
 procedure TGocciaTOMLParser.Advance(const ACount: Integer);
 begin
   Inc(FIndex, ACount);
+  Dec(FWorkPollLeft, ACount);
+  if FWorkPollLeft <= 0 then
+    PollWork;
 end;
 
 function TGocciaTOMLParser.MatchText(const AText: string): Boolean;
@@ -682,7 +732,7 @@ begin
       if MatchText('"""') then
       begin
         QuoteRun := 0;
-        while PeekChar(QuoteRun) = '"' do
+        while (QuoteRun <= 5) and (PeekChar(QuoteRun) = '"') do
           Inc(QuoteRun);
         if QuoteRun > 5 then
           RaiseParseError('Multiline basic strings cannot contain three consecutive quotes.');
@@ -705,7 +755,10 @@ begin
       begin
         StartIndex := FIndex;
         while IsSpaceOrTab(PeekChar(StartIndex - FIndex)) do
+        begin
           Inc(StartIndex);
+          StepWork;
+        end;
         if (StartIndex <= Length(FText)) and IsNewlineChar(FText[StartIndex]) then
         begin
           FIndex := StartIndex;
@@ -781,6 +834,7 @@ begin
       if not AMultiline then
         RaiseParseError('Single-line basic strings cannot contain newlines.');
       Buffer := Buffer + NormalizeMultilineNewline(FText, FIndex);
+      StepWork;
       Continue;
     end;
 
@@ -820,7 +874,7 @@ begin
       if MatchText('''''''') then
       begin
         QuoteRun := 0;
-        while PeekChar(QuoteRun) = '''' do
+        while (QuoteRun <= 5) and (PeekChar(QuoteRun) = '''') do
           Inc(QuoteRun);
         if QuoteRun > 5 then
           RaiseParseError('Multiline literal strings cannot contain three consecutive quotes.');
@@ -841,6 +895,7 @@ begin
       if not AMultiline then
         RaiseParseError('Single-line literal strings cannot contain newlines.');
       Buffer := Buffer + NormalizeMultilineNewline(FText, FIndex);
+      StepWork;
       Continue;
     end;
 
@@ -985,7 +1040,11 @@ begin
 
     Context := ATargetTable;
     for I := 0 to Length(APath) - 2 do
+    begin
+      if ((I + 1) mod DATA_WORK_POLL_NODES) = 0 then
+        CheckDataWork;
       Context := EnsureDottedKeyTable(Context, APath[I], AAllowSealed);
+    end;
 
     if not AAllowSealed then
       RequireNotSealed(Context, APath[Length(APath) - 1]);
@@ -1021,6 +1080,8 @@ begin
   Context := FRoot;
   for I := 0 to Length(APath) - 1 do
   begin
+    if ((I + 1) mod DATA_WORK_POLL_NODES) = 0 then
+      CheckDataWork;
     if Context.Sealed then
       RaiseParseError(Format(
         'Inline table "%s" is fully defined and cannot be extended.',
@@ -1085,6 +1146,8 @@ begin
   Context := FRoot;
   for I := 0 to Length(APath) - 2 do
   begin
+    if ((I + 1) mod DATA_WORK_POLL_NODES) = 0 then
+      CheckDataWork;
     Existing := GetChild(Context, APath[I]);
     if not Assigned(Existing) then
     begin
@@ -1394,7 +1457,7 @@ end;
 function TGocciaTOMLParser.ValidateDigitsWithSeparators(const AText,
   AAllowedDigits: string; const AAllowEmpty: Boolean): Boolean;
 var
-  I: Integer;
+  I, PollLeft: Integer;
   C: Char;
 begin
   Result := AAllowEmpty and (AText = '');
@@ -1406,8 +1469,15 @@ begin
   if AText[Length(AText)] = '_' then
     Exit(False);
 
+  PollLeft := DATA_WORK_POLL_CHARS;
   for I := 1 to Length(AText) do
   begin
+    Dec(PollLeft);
+    if PollLeft = 0 then
+    begin
+      PollLeft := DATA_WORK_POLL_CHARS;
+      CheckDataWork;
+    end;
     C := AText[I];
     if C = '_' then
     begin
@@ -1480,17 +1550,27 @@ function TGocciaTOMLParser.TryParseOctalInteger(const AToken: string;
 var
   C: Char;
   Digits: string;
+  PollLeft: Integer;
   Value64: UInt64;
 begin
   Result := False;
   if Copy(AToken, 1, 2) <> '0o' then
     Exit(False);
-  Digits := StripUnderscores(Copy(AToken, 3, MaxInt));
   if not ValidateDigitsWithSeparators(Copy(AToken, 3, MaxInt), '01234567', False) then
     Exit(False);
+  Digits := StripUnderscores(Copy(AToken, 3, MaxInt));
   Value64 := 0;
+  PollLeft := DATA_WORK_POLL_CHARS;
   for C in Digits do
+  begin
+    Dec(PollLeft);
+    if PollLeft = 0 then
+    begin
+      PollLeft := DATA_WORK_POLL_CHARS;
+      CheckDataWork;
+    end;
     Value64 := (Value64 * 8) + Ord(C) - Ord('0');
+  end;
   if Value64 > UInt64(High(Int64)) then
     Exit(False);
   AValue := Int64(Value64);
@@ -1502,6 +1582,7 @@ function TGocciaTOMLParser.TryParseBinaryInteger(const AToken: string;
 var
   C: Char;
   Digits: string;
+  PollLeft: Integer;
   Value64: UInt64;
 begin
   Result := False;
@@ -1511,8 +1592,17 @@ begin
     Exit(False);
   Digits := StripUnderscores(Copy(AToken, 3, MaxInt));
   Value64 := 0;
+  PollLeft := DATA_WORK_POLL_CHARS;
   for C in Digits do
+  begin
+    Dec(PollLeft);
+    if PollLeft = 0 then
+    begin
+      PollLeft := DATA_WORK_POLL_CHARS;
+      CheckDataWork;
+    end;
     Value64 := (Value64 * 2) + Ord(C) - Ord('0');
+  end;
   if Value64 > UInt64(High(Int64)) then
     Exit(False);
   AValue := Int64(Value64);
@@ -1708,6 +1798,8 @@ begin
         if FractionDigits < 9 then
           FractionValue := FractionValue * 10 + (Ord(AText[Position]) - Ord('0'));
         Inc(FractionDigits);
+        if (FractionDigits mod DATA_WORK_POLL_CHARS) = 0 then
+          CheckDataWork;
         Inc(Position);
       end;
       if FractionDigits = 0 then

@@ -12008,6 +12008,10 @@ await section("Runner: JSON.parse charges --max-instructions one unit per value 
       ["plain string", ['const text = JSON.stringify("a".repeat(4096 * 1000));', "for (const _ of Array(10)) JSON.parse(text);"]],
       // 10 parses of a string of 4,096,000 escapes
       ["escaped string", ['const text = JSON.stringify("\\n".repeat(4096 * 1000));', "for (const _ of Array(10)) JSON.parse(text);"]],
+      // 10 parses of 4,096,000 whitespace code units (#2999)
+      ["whitespace", ['const text = " ".repeat(4096 * 1000) + "1";', "for (const _ of Array(10)) JSON.parse(text);"]],
+      // 10 parses of a 4,096,000-digit number (#2999)
+      ["number digits", ['const text = "1".repeat(4096 * 1000) + ".5";', "for (const _ of Array(10)) JSON.parse(text);"]],
     ];
     for (const [name, lines] of cases) {
       const script = join(tmp, `${name.replace(/ /g, "-")}.js`);
@@ -12022,6 +12026,156 @@ await section("Runner: JSON.parse charges --max-instructions one unit per value 
       if (roomy.exitCode !== 0 || !roomy.out.includes("finished"))
         throw new Error(`${name}: the parse should fit a budget of 1,000,000 (exit ${roomy.exitCode}):\n${roomy.out}`);
     }
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner: JSON.parse white space between tokens ends at --timeout (#2999)...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    expectParseEndsNearDeadline("JSON.parse white space", (scale) => {
+      const count = Math.min(480_000_000, 40_000_000 * scale);
+      const build = `const text = " ".repeat(${count});`;
+      const script = join(tmp, "ws.js");
+      const control = join(tmp, "ws-control.js");
+      // The unlimited run skips every space and throws SyntaxError at EOF; the
+      // timeout must stop inside the whitespace scan without letting catch run.
+      writeFileSync(script, [
+        build,
+        'console.log("parsing");',
+        'let err = "";',
+        'try { JSON.parse(text); } catch (e) { err = e.name; }',
+        'console.log("finished " + err);',
+        "",
+      ].join("\n"));
+      writeFileSync(control, [build, 'console.log("parsing");', 'console.log("built " + text.length);', ""].join("\n"));
+      return { script, control, args: [] };
+    });
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner: JSON.parse digits of one number end at --timeout (#2999)...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    expectParseEndsNearDeadline("JSON.parse number digits", (scale) => {
+      const count = Math.min(480_000_000, 40_000_000 * scale);
+      const build = `const text = "1".repeat(${count});`;
+      const script = join(tmp, "num.js");
+      const control = join(tmp, "num-control.js");
+      writeFileSync(script, [
+        build,
+        'console.log("parsing");',
+        'try { const value = JSON.parse(text); console.log("finished " + value); }',
+        'catch (e) { console.log("caught " + e); } finally { console.log("finally ran"); }',
+        "",
+      ].join("\n"));
+      writeFileSync(control, [build, 'console.log("parsing");', 'console.log("built " + text.length);', ""].join("\n"));
+      return { script, control, args: [] };
+    });
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner: one long YAML scalar ends at --timeout (#2999)...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    writeFileSync(join(tmp, "small.yaml"), "a: x\n");
+    expectParseEndsNearDeadline("A long YAML scalar", (scale) => {
+      writeFileSync(join(tmp, "big.yaml"), "a: " + "x".repeat(5_000_000 * scale) + "\n");
+      const script = writeImportCase(tmp, "yaml-scalar", 'import { a } from "./big.yaml";\nconsole.log("finished " + a.length);\n');
+      const control = writeImportCase(tmp, "yaml-scalar-control", 'import { a } from "./small.yaml";\nconsole.log("small " + a.length);\n');
+      return { script, control, args: [] };
+    });
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner: one long TOML string ends at --timeout (#2999)...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    writeFileSync(join(tmp, "small.toml"), 'a = "x"\n');
+    expectParseEndsNearDeadline("A long TOML string", (scale) => {
+      writeFileSync(join(tmp, "big.toml"), 'a = "' + "x".repeat(5_000_000 * scale) + '"\n');
+      const script = writeImportCase(tmp, "toml-string", 'import { a } from "./big.toml";\nconsole.log("finished " + a.length);\n');
+      const control = writeImportCase(tmp, "toml-string-control", 'import { a } from "./small.toml";\nconsole.log("small " + a.length);\n');
+      return { script, control, args: [] };
+    });
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner: a run of TOML comment lines ends at --timeout (#2999)...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    expectParseEndsNearDeadline("TOML comment lines", (scale) => {
+      const build = `import * as TOML from "goccia:toml";\nconst text = "# c\\n".repeat(${5_000_000 * scale}) + "a = 1\\n";`;
+      const script = join(tmp, "toml-comments.js");
+      const control = join(tmp, "toml-comments-control.js");
+      writeFileSync(script, [
+        build,
+        'console.log("parsing");',
+        'try { const value = TOML.parse(text); console.log("finished " + value.a); }',
+        'catch (e) { console.log("caught " + e); } finally { console.log("finally ran"); }',
+        "",
+      ].join("\n"));
+      writeFileSync(control, [build, 'console.log("parsing");', 'console.log("built " + text.length);', ""].join("\n"));
+      return { script, control, args: [] };
+    });
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner: TOML PrepareInput and YAML control-character scans end at --timeout (#2999)...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    for (const [label, mod, name] of [
+      ["TOML PrepareInput", "goccia:toml", "TOML"],
+      ["YAML control-character scan", "goccia:yaml", "YAML"],
+    ]) {
+      expectParseEndsNearDeadline(label, (scale) => {
+        const count = Math.min(480_000_000, 50_000_000 * scale);
+        const build = `import * as P from "${mod}";\nconst text = " ".repeat(${count}) + "\\x01";`;
+        const script = join(tmp, `${name.toLowerCase()}-prep.js`);
+        const control = join(tmp, `${name.toLowerCase()}-prep-control.js`);
+        // The parse ends with a SyntaxError at the final byte; the timeout must stop
+        // it inside the control-character scan without letting catch or finally run.
+        writeFileSync(script, [
+          build,
+          'console.log("parsing");',
+          'let err = "";',
+          'try { P.parse(text); } catch (e) { err = e.name; }',
+          'console.log("finished " + err);',
+          "",
+        ].join("\n"));
+        writeFileSync(control, [build, 'console.log("parsing");', 'console.log("built " + text.length);', ""].join("\n"));
+        return { script, control, args: [] };
+      });
+    }
+  } finally {
+    clean(tmp);
+  }
+});
+
+await section("Runner: DataTreeToJSON serialization of a large tree ends at --timeout (#2999)...", async () => {
+  const tmp = makeNativeTmp();
+  try {
+    writeFileSync(join(tmp, "small.yaml"), "copies: [1]\n");
+    expectParseEndsNearDeadline("DataTreeToJSON", (scale) => {
+      const baseKeys = Array.from({ length: 2000 }, (_, i) => `k${i}: ${i}`).join(", ");
+      const lines = [`base: &b { ${baseKeys} }`, "copies:"];
+      for (let i = 0; i < 250 * scale; i++) lines.push("  - <<: *b");
+      writeFileSync(join(tmp, "big-tree.yaml"), lines.join("\n") + "\n");
+      const script = writeImportCase(tmp, "datatree", 'import { copies } from "./big-tree.yaml";\nconsole.log("finished " + copies.length);\n');
+      const control = writeImportCase(tmp, "datatree-control", 'import { copies } from "./small.yaml";\nconsole.log("small " + copies.length);\n');
+      return { script, control, args: [] };
+    });
   } finally {
     clean(tmp);
   }

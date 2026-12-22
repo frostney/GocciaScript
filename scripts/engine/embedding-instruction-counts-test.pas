@@ -197,6 +197,26 @@ begin
   CheckParseUnits('an array of 9 numbers', '[' + Repeated('1,', 8) + '1]', 9);
   CheckParseUnits('an array of 1,023 numbers', '[' + Repeated('1,', 1022) + '1]', 1023);
   CheckParseUnits('an array of 2,500 numbers', '[' + Repeated('1,', 2499) + '1]', 2500);
+  { whitespace runs: one unit per 4,096 code units (#2999) }
+  CheckParseUnits('4,095 leading spaces', Repeated(' ', 4095) + '1', 0);
+  CheckParseUnits('4,096 leading spaces', Repeated(' ', 4096) + '1', 1);
+  CheckParseUnits('8,191 leading spaces', Repeated(' ', 8191) + '1', 1);
+  CheckParseUnits('8,192 leading spaces', Repeated(' ', 8192) + '1', 2);
+  CheckParseUnits('4,096 trailing spaces', '1' + Repeated(' ', 4096), 1);
+  CheckParseUnits('4,096 spaces inside an array', '[' + Repeated(' ', 4096) + '1]', 2);
+  { number digits: one unit per 4,096 digits across integer, fraction and exponent (#2999) }
+  CheckParseUnits('4,095 integer digits', Repeated('1', 4095), 0);
+  CheckParseUnits('4,096 integer digits', Repeated('1', 4096), 1);
+  CheckParseUnits('8,191 integer digits', Repeated('1', 8191), 1);
+  CheckParseUnits('8,192 integer digits', Repeated('1', 8192), 2);
+  CheckParseUnits('4,095 digits with a fraction', '0.' + Repeated('1', 4094), 0);
+  CheckParseUnits('4,096 digits with a fraction', '0.' + Repeated('1', 4095), 1);
+  CheckParseUnits('4,095 digits with an exponent', '1e' + Repeated('0', 4094), 0);
+  CheckParseUnits('4,096 digits with an exponent', '1e' + Repeated('0', 4095), 1);
+  CheckParseUnits('4,095 digits across integer, fraction and exponent',
+    Repeated('1', 2000) + '.' + Repeated('1', 2000) + 'e' + Repeated('0', 95), 0);
+  CheckParseUnits('4,096 digits across integer, fraction and exponent',
+    Repeated('1', 2000) + '.' + Repeated('1', 2000) + 'e' + Repeated('0', 96), 1);
 end;
 
 var
