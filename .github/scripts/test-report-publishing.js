@@ -207,9 +207,10 @@ test('github-script steps try a failed GitHub API request again', () => {
     const steps = githubScriptSteps(text);
     // Every line that names the action must be a step this test read, so a
     // step written in a shape the reader skips fails here instead of passing.
-    const mentions = text.split('\n').filter(line => line.includes('actions/github-script@')).length;
-    assert.equal(steps.length, mentions,
-      `${file} names actions/github-script@ on ${mentions} line(s), but this test read ${steps.length} step(s) that use it: write each as a block-style step with \`uses:\` and its value on one line`);
+    const mentions = text.split('\n')
+      .flatMap((line, index) => (line.includes('actions/github-script@') ? [index + 1] : []));
+    assert.equal(steps.length, mentions.length,
+      `${file} names actions/github-script@ on line(s) ${mentions.join(', ')}, but this test read ${steps.length} step(s) that use it: write each use as a block-style step with \`uses:\` and its value on one line, and name the action nowhere else in a workflow`);
     for (const step of steps) {
       assert.ok(step.retries >= 1,
         `${file} step "${step.name}" uses actions/github-script without a literal \`retries\` of 1 or more under \`with:\`; with none, one 5xx answer from GitHub's API fails its job`);
