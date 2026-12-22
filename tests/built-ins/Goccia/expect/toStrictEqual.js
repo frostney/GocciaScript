@@ -295,6 +295,12 @@ describe("toStrictEqual with Dates, RegExps, boxed values, Temporal, URL and buf
     expect(detached).toStrictEqual(new ArrayBuffer(1));
 
     expect(new SharedArrayBuffer(1)).toStrictEqual(new SharedArrayBuffer(2));
+
+    // as Vitest's instanceof checks decide, a buffer without its prototype is not compared byte by byte
+    const orphan = new Uint8Array([1]).buffer;
+    expect(Object.setPrototypeOf(orphan, null)).toStrictEqual(
+      Object.setPrototypeOf(new ArrayBuffer(1), null),
+    );
   });
 
   test("applies strict equality to boxed values and Dates inside Sets and Maps", () => {

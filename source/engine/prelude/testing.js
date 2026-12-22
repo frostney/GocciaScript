@@ -79,6 +79,7 @@
   };
   const isPromise = (v) => hasPrototype(v, PromisePrototype);
   const isDateProto = (v) => hasPrototype(v, DatePrototype);
+  const isStringProto = (v) => hasPrototype(v, StringPrototype);
   const StringCtor = String, NumberCtor = Number, BooleanCtor = Boolean, BigIntCtor = BigInt, SymbolCtor = Symbol;
   const FunctionCtor = Function, ObjectCtor = Object;
   // the primitive inside a string or number, boxed or not, or undefined
@@ -162,6 +163,7 @@
   const dataViewBuffer = getOwnPropertyDescriptor(global.DataView.prototype, 'buffer').get;
   const dataViewByteLength = getOwnPropertyDescriptor(global.DataView.prototype, 'byteLength').get;
   const dataViewByteOffset = getOwnPropertyDescriptor(global.DataView.prototype, 'byteOffset').get;
+  const DataViewPrototype = global.DataView.prototype, ArrayBufferPrototype = global.ArrayBuffer.prototype;
   const isArrayBuffer = brand(arrayBufferByteLength);
   const isSharedBuffer = (v) => sharedBufferByteLength !== undefined && brand(sharedBufferByteLength)(v);
   const isDataView = brand(dataViewBuffer);
@@ -666,16 +668,28 @@
         try { return patternFlags(v); } catch {}
       return v.flags;
     }
-    // Vitest's arrayBufferEquality (toStrictEqual only): compares ArrayBuffers and DataViews byte by byte.
+    // which of Vitest's instanceof DataView and instanceof ArrayBuffer checks v passes (1 and 2, else 0), read from
+    // the prototype chain without calling a script's Symbol.hasInstance; a plain object throws nothing here, where a
+    // brand check would throw for it on every pair a strict comparison visits
+    function bufferKind(v) {
+      for (let p = ObjectGetPrototypeOf(v); p !== null; p = ObjectGetPrototypeOf(p)) {
+        if (p === DataViewPrototype) return 1;
+        if (p === ArrayBufferPrototype) return 2;
+      }
+      return 0;
+    }
+    // Vitest's arrayBufferEquality (toStrictEqual only): compares two DataViews or two ArrayBuffers byte by byte.
     // A detached ArrayBuffer fails view construction and falls through, matching Vitest.
     function arrayBufferEqual(a, b) {
+      const kind = bufferKind(a);
+      if (kind === 0 || bufferKind(b) !== kind) return undefined;
       let viewA, viewB;
-      if (isDataView(a) && isDataView(b)) {
+      if (kind === 1 && isDataView(a) && isDataView(b)) {
         const lenA = apply(dataViewByteLength, a, []), lenB = apply(dataViewByteLength, b, []);
         if (lenA !== lenB) return false;
         viewA = new Uint8Array(apply(dataViewBuffer, a, []), apply(dataViewByteOffset, a, []), lenA);
         viewB = new Uint8Array(apply(dataViewBuffer, b, []), apply(dataViewByteOffset, b, []), lenB);
-      } else if (isArrayBuffer(a) && isArrayBuffer(b)) {
+      } else if (kind === 2 && isArrayBuffer(a) && isArrayBuffer(b)) {
         try {
           viewA = new Uint8Array(a);
           viewB = new Uint8Array(b);
@@ -816,10 +830,12 @@
     const snapshotPartialEqual = (a, b) => partialEqual(a, b, newPairs(), true);
     function partialEqual(a, b, pairs, inherited) {
       // what a shape cannot describe a subset of compares in full: matchers, errors, Sets, Maps, Dates, typed arrays
-      // against typed arrays, and String objects against String objects
+      // against typed arrays, and String objects against String objects (Vitest's iterableEquality, reached through
+      // String.prototype's iterator: the prototype check first, so a plain object throws nothing)
       if (isAsym(a) || isAsym(b) || isError(b) || isSet(b) || isMap(b) || isDateProto(b) ||
           (typedKind(b) !== undefined && typedKind(a) !== undefined) ||
-          (isStringObj(a) && isStringObj(b))) return deepEqual(a, b, false, newPairs(pairs));
+          (isStringProto(a) && isStringProto(b) && isStringObj(a) && isStringObj(b)))
+        return deepEqual(a, b, false, newPairs(pairs));
       if (isArray(a) && isArray(b)) {
         // arrays stay whole: every element is described, each one partially
         if (a.length !== b.length) return false;

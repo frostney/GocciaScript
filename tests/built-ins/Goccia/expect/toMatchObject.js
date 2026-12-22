@@ -478,6 +478,8 @@ describe("toMatchObject with Dates, String objects and tagged functions", () => 
     expect(new String("ab")).toMatchObject({ 0: "a" });
     expect({ 0: "a", 1: "b" }).toMatchObject(new String("a"));
     expect({}).toMatchObject(new String(""));
+    // without String.prototype it has no iterator for Vitest's iterableEquality, so it is a shape of index keys
+    expect(new String("ab")).toMatchObject(Object.setPrototypeOf(new String("a"), null));
   });
 
   test("treats expected RegExp, Number, Boolean, Temporal and URL objects as shapes", () => {

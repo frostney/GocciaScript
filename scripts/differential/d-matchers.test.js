@@ -650,6 +650,7 @@ describe("values compared by what they hold", () => {
     expect(new String("ab")).not.toMatchObject(new String("a"));
     expect(new String("ab")).toMatchObject({ 0: "a" });
     expect({ 0: "a", 1: "b" }).toMatchObject(new String("a"));
+    expect(new String("ab")).toMatchObject(Object.setPrototypeOf(new String("a"), null));
   });
 
   test("boxed Symbol and BigInt objects follow Vitest class-only equality", () => {
@@ -736,6 +737,9 @@ describe("values compared by what they hold", () => {
     expect(new Uint8Array([1]).buffer).not.toStrictEqual(new Uint8Array([2]).buffer);
     expect(new DataView(new Uint8Array([1]).buffer)).not.toStrictEqual(
       new DataView(new Uint8Array([2]).buffer),
+    );
+    expect(Object.setPrototypeOf(new Uint8Array([1]).buffer, null)).toStrictEqual(
+      Object.setPrototypeOf(new ArrayBuffer(1), null),
     );
   });
 
