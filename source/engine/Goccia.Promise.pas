@@ -28,9 +28,10 @@ function RunMicrotasks: Boolean;
 function TakeUnhandledRejection(var Reason: TValue): Boolean;
 { the test runner's attribution of host work to the describe body, hook or test that left it (GocciaTestRunner's
   per-unit accounting): RejectionMark counts the promises rejected without a handler so far, TakeRejections removes
-  those tracked since a mark and returns them (an array), FirstUnhandledOf finds the first of such a list that still
-  has no handler; with JobErrorsToHost a queued callback that throws is recorded (TakeJobErrors, an array or
-  undefined) instead of ending the run; DiscardJobs drops every queued job }
+  those tracked since a mark and returns them (an array), FirstUnhandledOf finds the reason of the first rejected
+  promise of a list that has no handler and whose report was not canceled, and skips every other entry; with
+  JobErrorsToHost a queued callback that throws is recorded (TakeJobErrors, an array or undefined) instead of ending
+  the run; DiscardJobs drops every queued job }
 function RejectionMark: Integer;
 function TakeRejections(From: Integer): TValue;
 function FirstUnhandledOf(List: TValue; var Reason: TValue): Boolean;

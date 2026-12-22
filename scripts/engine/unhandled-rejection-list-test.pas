@@ -18,29 +18,29 @@ uses
 const
   REJECTED = 'Promise.reject("the reason")';
 
-procedure Check(ACondition: Boolean; const AMessage: UnicodeString);
+procedure Check(Condition: Boolean; const Msg: UnicodeString);
 begin
-  if not ACondition then raise Exception.Create(AMessage);
+  if not Condition then raise Exception.Create(Msg);
 end;
 
 { firstUnhandled(list): the reason FirstUnhandledOf gives, or "none" }
-function FirstUnhandled(AArgs: PValue; AArgc: Integer; var AResult: TValue): Boolean;
+function FirstUnhandled(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
 var
   Reason: TValue;
 begin
   Reason := VUndefined;
-  if (AArgc >= 1) and FirstUnhandledOf(AArgs[1], Reason) then AResult := Reason
-  else AResult := StrFromUnicode('none');
+  if (Argc >= 1) and FirstUnhandledOf(Args[1], Reason) then Res := Reason
+  else Res := StrFromUnicode('none');
   Result := True;
 end;
 
-procedure CheckList(AEngine: TGocciaEngine; const AList, AExpected: UnicodeString);
+procedure CheckList(Engine: TGocciaEngine; const List, Expected: UnicodeString);
 var
   RunResult: TGocciaRunResult;
 begin
-  RunResult := AEngine.Run('/list.js', 'firstUnhandled(' + AList + ');');
-  Check(RunResult.Ok, AList + ' failed: ' + RunResult.ErrorMessage);
-  Check(RunResult.ResultText = AExpected, AList + ' gave "' + RunResult.ResultText + '", not "' + AExpected + '"');
+  RunResult := Engine.Run('/list.js', 'firstUnhandled(' + List + ');');
+  Check(RunResult.Ok, List + ' failed: ' + RunResult.ErrorMessage);
+  Check(RunResult.ResultText = Expected, List + ' gave "' + RunResult.ResultText + '", not "' + Expected + '"');
 end;
 
 procedure CheckLists;
