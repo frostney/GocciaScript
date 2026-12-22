@@ -15,6 +15,10 @@ N=$1; B=${2:-}
 OUT=${GOCCIA_GATE_OUT:-build/engine/gate}
 SRC_BIN=${GOCCIA_BIN:-build/engine/goccia}
 DIGESTS=${GOCCIA_DIGESTS:-scripts/engine/digests.txt}
+if [ -n "$B" ] && [ "$N" = "$B" ]; then
+  echo "gate: NAME and BASE must differ ($N)" >&2
+  exit 2
+fi
 if [ -n "$B" ] && [ ! -f "$OUT/$B.json" ]; then
   echo "gate: baseline report not found: $OUT/$B.json" >&2
   exit 1
@@ -29,17 +33,13 @@ check_report() {
   file=$2
   zero_reason=$3
   infra_reason=$4
-  counts=$(python3 -c 'import json, sys; s = json.load(open(sys.argv[1]))["summary"]; print(s["totalRun"], s["wrapperInfraFailures"])' "$file" 2>/dev/null) || {
+  counts=$(python3 -c 'import json, sys; s = json.load(open(sys.argv[1]))["summary"]; print(int(s["totalRun"]), int(s["wrapperInfraFailures"]))' "$file" 2>/dev/null) || {
     echo "gate: cannot read summary of $file" >&2
     exit 1
   }
   read -r total_run infra <<EOF
 $counts
 EOF
-  if [ -z "${total_run:-}" ] || [ -z "${infra:-}" ]; then
-    echo "gate: cannot read summary of $file" >&2
-    exit 1
-  fi
   if [ "$total_run" -eq 0 ]; then
     echo "gate: $label ran 0 tests; $zero_reason" >&2
     gate_rc=1

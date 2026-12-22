@@ -325,15 +325,18 @@ def main(argv=None):
     t0 = time.time()
     results = []
     unexpected_marks = []
-    if len(jobs) <= 1 or jobs_n <= 1:
-        init_worker(test_dir, harness_dir, engine, cap_bytes)
-        for i, job in enumerate(jobs):
-            r, bad_mark = run_one(job)
+
+    def collect(stream):
+        for i, (r, bad_mark) in enumerate(stream):
             results.append(r)
             if bad_mark is not None:
                 unexpected_marks.append(bad_mark)
             if i % 10000 == 0:
                 print(f'{i}/{len(jobs)} {time.time() - t0:.0f}s', file=sys.stderr, flush=True)
+
+    if len(jobs) <= 1 or jobs_n <= 1:
+        init_worker(test_dir, harness_dir, engine, cap_bytes)
+        collect(map(run_one, jobs))
     else:
         pool_n = min(jobs_n, len(jobs))
         with multiprocessing.Pool(
@@ -341,12 +344,7 @@ def main(argv=None):
             initializer=init_worker,
             initargs=(test_dir, harness_dir, engine, cap_bytes),
         ) as pool:
-            for i, (r, bad_mark) in enumerate(pool.imap_unordered(run_one, jobs, chunksize=8)):
-                results.append(r)
-                if bad_mark is not None:
-                    unexpected_marks.append(bad_mark)
-                if i % 10000 == 0:
-                    print(f'{i}/{len(jobs)} {time.time() - t0:.0f}s', file=sys.stderr, flush=True)
+            collect(pool.imap_unordered(run_one, jobs, chunksize=8))
 
     results.sort(key=lambda r: (r['id'], r['mode'] != 'non-strict'))
     sha = subprocess.run(['git', '-C', t262, 'rev-parse', 'HEAD'], capture_output=True, text=True).stdout.strip()

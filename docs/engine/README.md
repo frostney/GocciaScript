@@ -610,8 +610,7 @@ GOCCIA_QJS=/path/to/qjs GOCCIA_WT_DIR=... GOCCIA_JS_DIR=... scripts/engine/wallc
 run, any `WRAPPER_INFRA` result in `NEW` or `BASE`, a newly failing pair, or a Web Tooling digest mismatch (and noting
 on stderr when `GOCCIA_WT_DIR` is unset and digests are skipped); `run262.py` caps each host process's address space
 where `RLIMIT_AS` can be lowered and notes on stderr when a platform such as macOS refuses it and runs without that cap.
-`gcstress.sh` runs every bundle
-with a 256 KB nursery and `--gc-verify`, the scripts in `scripts/engine/regress` (a first line
+`gcstress.sh` runs every bundle with a 256 KB nursery and `--gc-verify`, the scripts in `scripts/engine/regress` (a first line
 `// goccia-flags: ...` adds flags), and `scripts/engine/gcstress-tests.py`. That script runs every file under `tests/`
 through `goccia --test` twice: plain, and with a 16 KB nursery (`GOCCIA_NURSERY_KB`) and `--gc-verify`. It reports
 a file whose totals differ, or whose stressed run crashes, as `BAD`. A stressed run past 600 s is reported as

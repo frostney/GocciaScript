@@ -86,22 +86,21 @@ def run_cmd(cmd, env=None):
 
 
 def status_map(report_path):
+    if not os.path.exists(report_path):
+        return {'summary': {}, 'results': [], 'run': {}}, {}
     with open(report_path, encoding='utf-8') as f:
         data = json.load(f)
     return data, {(r['id'], r['mode']): r for r in data['results']}
 
 
 # 0. Unit checks on find_outcome_line: CRLF stripping, line-start-only \x1e, last-line selection
-check(
-    'find-outcome-none',
-    run262.find_outcome_line('plain output\nno mark\n') == (None, None),
-    f'got={run262.find_outcome_line("plain output\nno mark\n")!r}',
-)
-check(
-    'find-outcome-midline-ignored',
-    run262.find_outcome_line(f'prefix{run262.MARK}{{}}\n') == (None, None),
-    f'got={run262.find_outcome_line(f"prefix{run262.MARK}{{}}\n")!r}',
-)
+plain_sample = 'plain output\nno mark\n'
+plain_got = run262.find_outcome_line(plain_sample)
+check('find-outcome-none', plain_got == (None, None), f'got={plain_got!r}')
+
+midline_sample = f'prefix{run262.MARK}{{}}\n'
+midline_got = run262.find_outcome_line(midline_sample)
+check('find-outcome-midline-ignored', midline_got == (None, None), f'got={midline_got!r}')
 crlf_sample = f'hello\r\n{run262.MARK}{{"kind":"ok"}}\r\n'
 crlf_idx, crlf_line = run262.find_outcome_line(crlf_sample)
 check(
@@ -184,10 +183,11 @@ with tempfile.TemporaryDirectory(prefix='goccia-run262-test-') as tmp:
         data1['summary']['wrapperInfraFailures'] == 0,
         f'summary={data1["summary"]}',
     )
+    last_out_line = (p.stdout.splitlines() or [''])[-1]
     check(
         'real-summary-shows-wrapper-infra',
-        'wrapper-infra 0' in p.stdout.splitlines()[-1],
-        f'last line={p.stdout.splitlines()[-1]!r}',
+        'wrapper-infra 0' in last_out_line,
+        f'last line={last_out_line!r}',
     )
 
     # 1b. Zero discovered tests (unmatched prefix) exits 0 without falsely triggering all-WRAPPER_INFRA
@@ -280,8 +280,22 @@ with tempfile.TemporaryDirectory(prefix='goccia-run262-test-') as tmp:
     data3, m3 = status_map(out3)
     check(
         'wrong-mark-partial-mixed-statuses',
-        data3['summary']['passed'] == 2 and data3['summary']['wrapperInfraFailures'] == 2,
+        data3['summary'].get('passed') == 2 and data3['summary'].get('wrapperInfraFailures') == 2,
         f'summary={data3["summary"]}',
+    )
+
+    # 3b. Serial path (jobs=1) also catches partial wrong mark and blames the runner
+    out3b = os.path.join(tmp, 'out-partial-mark-serial.json')
+    p = run_cmd([sys.executable, RUN262, suite2, partial_mark_host, out3b, '1'])
+    data3b, _ = status_map(out3b)
+    check(
+        'wrong-mark-partial-serial',
+        p.returncode != 0
+        and 'runner, not the engine' in p.stderr
+        and 'DriftedMark' in p.stderr
+        and data3b['summary'].get('passed') == 2
+        and data3b['summary'].get('wrapperInfraFailures') == 2,
+        f'rc={p.returncode} summary={data3b["summary"]} stderr={p.stderr!r}',
     )
 
     # 4. Every result WRAPPER_INFRA with NO record-separator line at all -> non-zero blaming runner
@@ -529,6 +543,14 @@ with tempfile.TemporaryDirectory(prefix='goccia-run262-test-') as tmp:
         p.returncode != 0
         and 'baseline report not found' in p.stderr
         and not os.path.exists(os.path.join(gate_out, 'missing-base-check.json')),
+        f'rc={p.returncode} out={p.stdout!r} err={p.stderr!r}',
+    )
+
+    # Same NAME and BASE must fail immediately rather than overwriting BASE and comparing it with itself
+    p = run_cmd(['sh', GATE, 'base', 'base'], env=gate_env)
+    check(
+        'gate-same-name-and-base-fails',
+        p.returncode != 0 and 'NAME and BASE must differ' in p.stderr,
         f'rc={p.returncode} out={p.stdout!r} err={p.stderr!r}',
     )
 
