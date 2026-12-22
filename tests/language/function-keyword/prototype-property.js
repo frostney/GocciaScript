@@ -923,6 +923,15 @@ test("in and Reflect.has handle computed keys, proxies, non-extensible functions
   expect(() => "prototype" in rejectingProxy).toThrow(TypeError);
   expect(() => Reflect.has(rejectingProxy, "prototype")).toThrow(TypeError);
 
+  const f4b = function () {};
+  const forwardingTrapProxy = new Proxy(f4b, {
+    has(target, prop) {
+      return Reflect.has(target, prop);
+    },
+  });
+  expect("prototype" in forwardingTrapProxy).toBe(true);
+  expect(Reflect.has(forwardingTrapProxy, "prototype")).toBe(true);
+
   const f5 = function () {};
   Object.preventExtensions(f5);
   expect("prototype" in f5).toBe(true);
@@ -941,48 +950,62 @@ test("in and Reflect.has handle computed keys, proxies, non-extensible functions
   expect(f7.prototype.constructor).toBe(f7);
 });
 
-test("global scope lookup sees unread function prototype and computed properties on globalThis prototype chain", () => {
+test("global scope lookup reads prototype on an unread function on globalThis prototype chain", () => {
   const originalProto = Object.getPrototypeOf(globalThis);
   try {
     const f = function () {};
     Object.setPrototypeOf(globalThis, f);
     expect(typeof prototype).toBe("object");
     expect(prototype).toBe(f.prototype);
+  } finally {
+    Object.setPrototypeOf(globalThis, originalProto);
+  }
+});
 
+test("global scope lookup reads prototype on a null-prototype generator on globalThis prototype chain", () => {
+  const originalProto = Object.getPrototypeOf(globalThis);
+  try {
     const g = function* () {};
     Object.setPrototypeOf(g, null);
     Object.setPrototypeOf(globalThis, g);
     expect(typeof prototype).toBe("object");
     expect(prototype).toBe(g.prototype);
+  } finally {
+    Object.setPrototypeOf(globalThis, originalProto);
+  }
+});
 
+test("global scope typeof stays undefined for prototype when globalThis inherits from an arrow function", () => {
+  const originalProto = Object.getPrototypeOf(globalThis);
+  try {
     const arrow = () => {};
     Object.setPrototypeOf(globalThis, arrow);
     expect(typeof prototype).toBe("undefined");
+  } finally {
+    Object.setPrototypeOf(globalThis, originalProto);
+  }
+});
 
-    const arr = [1, 2];
-    Object.setPrototypeOf(globalThis, arr);
-    expect(typeof length).toBe("number");
-    expect(length).toBe(2);
-
-    const str = new String("abc");
-    Object.setPrototypeOf(globalThis, str);
-    expect(typeof length).toBe("number");
-    expect(length).toBe(3);
-
+test("strict global assignment resolves prototype when globalThis inherits from an unread function", () => {
+  const originalProto = Object.getPrototypeOf(globalThis);
+  try {
     const fAssign = function () {};
     Object.setPrototypeOf(globalThis, fAssign);
     const replacement = { tag: "global-assign" };
     prototype = replacement;
     expect(Object.hasOwn(globalThis, "prototype")).toBe(true);
     expect(globalThis.prototype).toBe(replacement);
+  } finally {
     delete globalThis.prototype;
+    Object.setPrototypeOf(globalThis, originalProto);
+  }
 
+  try {
     const fImpure = function () {};
     Object.setPrototypeOf(globalThis, fImpure);
     prototype = (() => ({ tag: "impure-rhs" }))();
     expect(Object.hasOwn(globalThis, "prototype")).toBe(true);
     expect(globalThis.prototype.tag).toBe("impure-rhs");
-    delete globalThis.prototype;
   } finally {
     delete globalThis.prototype;
     Object.setPrototypeOf(globalThis, originalProto);

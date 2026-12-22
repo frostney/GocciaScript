@@ -58,3 +58,19 @@ test("with respects Symbol.unscopables for prototype and leaves arrow functions 
   }
   expect(arrowType).toBe("undefined");
 });
+
+test("with deletes and assigns prototype on an unread function", () => {
+  const f = function () {};
+  let deleted;
+  with (f) {
+    deleted = delete prototype;
+  }
+  expect(deleted).toBe(false);
+  expect("prototype" in f).toBe(true);
+
+  const g = function () {};
+  with (g) {
+    prototype = 7;
+  }
+  expect(g.prototype).toBe(7);
+});

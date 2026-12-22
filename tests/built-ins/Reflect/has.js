@@ -68,7 +68,7 @@ describe("Reflect.has", () => {
     expect(Reflect.has(Example.bind(null), "prototype")).toBe(false);
   });
 
-  test("sees computed properties on String objects", () => {
+  test("sees length and index properties of String objects", () => {
     const str = new String("hi");
     expect(Reflect.has(str, "length")).toBe(true);
     expect(Reflect.has(str, "0")).toBe(true);

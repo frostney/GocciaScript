@@ -4471,6 +4471,17 @@ begin
   DefineOwn(O, AtomOf(Name), F, pfHidden);
 end;
 
+{ ES2026 §10.2.5 MakeConstructor, §15.5.3-15.5.4, §15.6.3-15.6.4: whether an okFunction object owns a 'prototype'
+  property (ordinary functions, generator functions/methods, and async generator functions/methods; not arrows,
+  non-generator methods, or plain async functions) }
+function FunctionHasPrototype(O: PObj): Boolean; inline;
+var T: PFuncTemplate;
+begin
+  if (O^.OFlags and 4) <> 0 then Exit(False);
+  T := PFuncTemplate(O^.Native);
+  Result := T^.IsGenerator or not (T^.IsArrow or T^.IsMethod or T^.IsAsync);
+end;
+
 { a function's 'prototype' object, created on first use }
 { FunctionPrototypeOf's first use of a function's prototype property: made in the function's realm (MakeConstructor
   ran when it was created) }
@@ -4478,6 +4489,7 @@ function MakeFunctionPrototype(F: TValue): TValue; noinline;
 var O, P: PObj; T: PFuncTemplate;
 begin
   O := ObjOf(F);
+  if not FunctionHasPrototype(O) then Exit(VUndefined);
   T := PFuncTemplate(O^.Native);
   if T^.IsGenerator then
   begin
@@ -4493,7 +4505,6 @@ begin
     PopRoots(2);
     Exit;
   end;
-  if T^.IsArrow or T^.IsMethod or T^.IsAsync then Exit(VUndefined);
   PushRoot(F);
   P := NewPlainObject(MapIntrinsic(ObjectProto, CurRealm, FnRealm(O)), 4);
   PushRoot(MkPtr(P));
@@ -4512,17 +4523,6 @@ begin
   if S >= 0 then Exit(GetSlot(O, S));
   if O^.OKind <> okFunction then Exit(VUndefined);
   Result := MakeFunctionPrototype(F);
-end;
-
-{ ES2026 §10.2.5 MakeConstructor, §15.5.4, §15.6.4: whether an okFunction object owns a 'prototype' property
-  (ordinary functions, generator functions/methods, and async generator functions/methods; not arrows,
-  non-generator methods, or plain async functions) }
-function FunctionHasPrototype(O: PObj): Boolean; inline;
-var T: PFuncTemplate;
-begin
-  if (O^.OFlags and 4) <> 0 then Exit(False);
-  T := PFuncTemplate(O^.Native);
-  Result := T^.IsGenerator or not (T^.IsArrow or T^.IsMethod or T^.IsAsync);
 end;
 
 { 10.1.14 GetPrototypeFromConstructor's Get(constructor, "prototype"): a function's own data property (made on
