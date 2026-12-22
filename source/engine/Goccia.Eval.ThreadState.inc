@@ -17,3 +17,4 @@ ThreadStateAdd(ScriptImportSource, SizeOf(ScriptImportSource), 'Goccia.Eval.Scri
 ThreadStateAdd(LazyMode, SizeOf(LazyMode), 'Goccia.Eval.LazyMode');
 ThreadStateAdd(RoundTripMode, SizeOf(RoundTripMode), 'Goccia.Eval.RoundTripMode');
 ThreadStateAdd(ModuleParseWarnings, SizeOf(ModuleParseWarnings), 'Goccia.Eval.ModuleParseWarnings');
+ThreadStateAdd(ParsedEntry, SizeOf(ParsedEntry), 'Goccia.Eval.ParsedEntry');

@@ -34,7 +34,8 @@ procedure RaiseEarlyError(const Msg: UnicodeString; Node: TGocciaASTNode); overl
   (16.1.7 GlobalDeclarationInstantiation), 2 eval code run in the global environment (19.2.1.3; strict eval
   code is goal 0) }
 function CompileProgram(Prog: TGocciaProgram; const SourceName: UnicodeString; ReturnLast: Boolean = False;
-  Goal: Integer = 0; const DeclarationLocations: TModuleDeclarationLocations = nil): PFuncTemplate;
+  Goal: Integer = 0; const DeclarationLocations: TModuleDeclarationLocations = nil;
+  const ProfileSourceName: UnicodeString = ''): PFuncTemplate;
 
 threadvar
   { the eval code starts with a "use strict" directive the caller inserted to make it strict: not its value }
@@ -701,6 +702,7 @@ type
       compile does, and its time, at the line and column the parser recorded it at (ProfLine, ProfCol: the next
       CompileFunction's node, -1 none) }
     Prof: TGocciaCompileProfiler;
+    ProfName: UnicodeString;
     ProfLine, ProfCol: Integer;
     ProfPositions: TDictionary<PFuncTemplate, Int64>;
     { the statements and expressions left to compile before the next look at the run's deadline
@@ -2063,7 +2065,7 @@ var I: Integer; Pos: Int64; Name: UnicodeString;
 begin
   if (T = nil) or not ProfPositions.TryGetValue(T, Pos) then Exit;
   if T^.TopLevel then Name := '<module>' else Name := ProfTplName(T);
-  Prof.NameFunction(SourceName, Integer(Pos shr 32), Integer(Pos and $FFFFFFFF), Name, T^.CodeLen);
+  Prof.NameFunction(ProfName, Integer(Pos shr 32), Integer(Pos and $FFFFFFFF), Name, T^.CodeLen);
   for I := 0 to High(T^.Children) do ProfNameAll(T^.Children[I]);
 end;
 
@@ -3200,8 +3202,8 @@ begin
     else if ProfLine >= 0 then begin PLine := ProfLine; PCol := ProfCol; end
     else begin PLine := T^.DeclLine; PCol := T^.DeclCol; end;
     ProfPositions.AddOrSetValue(T, (Int64(PLine) shl 32) or Int64(Cardinal(PCol)));
-    if Outer <> nil then Prof.EnterTemplate(ProfTplName(Outer.Tpl), Outer.Tpl^.CodeLen, Name, SourceName, PLine, PCol)
-    else Prof.EnterTemplate('', -1, '<module>', SourceName, 0, 0);
+    if Outer <> nil then Prof.EnterTemplate(ProfTplName(Outer.Tpl), Outer.Tpl^.CodeLen, Name, ProfName, PLine, PCol)
+    else Prof.EnterTemplate('', -1, '<module>', ProfName, 0, 0);
   end;
   ProfLine := -1;
   if Length(PresetUpvals) > 0 then
@@ -3750,7 +3752,7 @@ begin
   finally
     { back to the function around it }
     if (Prof <> nil) and (Outer <> nil) and ProfPositions.TryGetValue(Outer.Tpl, PPos) then
-      Prof.EnterTemplate(ProfTplName(T), T^.CodeLen, '', SourceName, Integer(PPos shr 32),
+      Prof.EnterTemplate(ProfTplName(T), T^.CodeLen, '', ProfName, Integer(PPos shr 32),
         Integer(PPos and $FFFFFFFF));
     FS := Outer;
     { a compile error leaves the function's scopes and loops open (PopScope and EndLoop free each on the way out
@@ -10669,7 +10671,8 @@ const
     TGocciaExportFunctionDeclaration, TGocciaExportClassDeclaration, TGocciaExportEnumDeclaration);
 
 function CompileProgram(Prog: TGocciaProgram; const SourceName: UnicodeString; ReturnLast: Boolean;
-  Goal: Integer; const DeclarationLocations: TModuleDeclarationLocations): PFuncTemplate;
+  Goal: Integer; const DeclarationLocations: TModuleDeclarationLocations;
+  const ProfileSourceName: UnicodeString): PFuncTemplate;
 var C: TCompiler; Params: TGocciaParameterArray; I: Integer; Nodes: TList<TGocciaASTNode>; Strict: Boolean;
   MI: TModuleInfo; Outer: TFuncState; OT: PFuncTemplate; Desc, Entry: UnicodeString; Fields: TUnicodeStringArray;
   K, P1, D, Ser: Integer; Done: Boolean;
@@ -10677,12 +10680,13 @@ begin
   C := TCompiler.Create;
   C.CurProg := Prog;
   C.SourceName := SourceName;
+  if ProfileSourceName <> '' then C.ProfName := ProfileSourceName else C.ProfName := SourceName;
   C.DeclarationLocations := DeclarationLocations;
   C.FS := nil;
   C.ProfLine := -1;
   { the compile profile (--profile=compile), unless the source is the host's }
   C.Prof := TGocciaCompileProfiler.Instance;
-  if (C.Prof <> nil) and C.Prof.IsExcluded(SourceName) then C.Prof := nil;
+  if (C.Prof <> nil) and C.Prof.IsExcluded(C.ProfName) then C.Prof := nil;
   if C.Prof <> nil then
   begin
     C.ProfPositions := TDictionary<PFuncTemplate, Int64>.Create;
@@ -10724,7 +10728,7 @@ begin
       MI := TModuleInfo.Create;
       { collecting the declarations is the module's own compile work: the profile charges its time and its name
         lookups to the module's record, the one CompileFunction enters for the module's code }
-      if C.Prof <> nil then C.Prof.EnterTemplate('', -1, '<module>', C.SourceName, 0, 0);
+      if C.Prof <> nil then C.Prof.EnterTemplate('', -1, '<module>', C.ProfName, 0, 0);
       CollectModule(Prog, MI, Nodes, C);
       SetLength(Params, 1);
       FillChar(Params[0], SizeOf(Params[0]), 0);
