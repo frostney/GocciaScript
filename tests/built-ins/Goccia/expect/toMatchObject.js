@@ -520,6 +520,40 @@ describe("toMatchObject with Dates, String objects and tagged functions", () => 
     expect(new String("ab")).toMatchObject(hide(new String("a"), Symbol.iterator, undefined));
   });
 
+  test("reads an unmodified String object from the captured intrinsics beside a modified one", () => {
+    const hide = (o, k, value) => Object.defineProperty(o, k, { value, configurable: true, writable: true });
+    const gen = (...values) => ({ *g() { yield* values; } }).g;
+    // every member the comparison reads of the modified object is its own, so only the unmodified one could reach
+    // String.prototype
+    const modified = (text, ...values) => {
+      const s = hide(new String(text), Symbol.iterator, gen(...values));
+      return hide(hide(s, "constructor", String), "size", undefined);
+    };
+    const replacing = (keys, descriptor, run) => {
+      const saved = keys.map((k) => Object.getOwnPropertyDescriptor(String.prototype, k));
+      keys.forEach((k) => Object.defineProperty(String.prototype, k, { ...descriptor, configurable: true }));
+      try {
+        run();
+      } finally {
+        keys.forEach((k, i) => {
+          if (saved[i] === undefined) delete String.prototype[k];
+          else Object.defineProperty(String.prototype, k, saved[i]);
+        });
+      }
+    };
+    const throwing = { get() { throw new Error("String.prototype was read"); } };
+    replacing([Symbol.iterator, "constructor", "size", "toString", Symbol.toPrimitive], throwing, () => {
+      expect(modified("ab", "a", "b")).toMatchObject(new String("ab"));
+      expect(new String("ab")).toMatchObject(modified("ab", "a", "b"));
+      expect(modified("ab", "a", "c")).not.toMatchObject(new String("ab"));
+      expect({ s: new String("ab") }).toMatchObject({ s: modified("ab", "a", "b") });
+    });
+    replacing([Symbol.iterator], { value: gen("z", "z"), writable: true }, () => {
+      expect(modified("ab", "a", "b")).toMatchObject(new String("ab"));
+      expect(new String("ab")).not.toMatchObject(modified("ab", "z", "z"));
+    });
+  });
+
   test("treats expected RegExp, Number, Boolean, Temporal and URL objects as shapes", () => {
     expect(/a/).toMatchObject(/b/);
     expect({}).toMatchObject(/a/);

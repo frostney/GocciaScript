@@ -733,6 +733,47 @@ describe("toEqual with Dates, RegExps, boxed values, Temporal, URL and classes",
     expect(selfish()).toEqual(selfish());
   });
 
+  test("reads an unmodified String object from the captured intrinsics beside a modified one", () => {
+    const hide = (o, k, value) => Object.defineProperty(o, k, { value, configurable: true, writable: true });
+    const gen = (...values) => ({ *g() { yield* values; } }).g;
+    // every member the comparison reads of the modified object is its own, so only the unmodified one could reach
+    // String.prototype
+    const modified = (text, ...values) => {
+      const s = hide(new String(text), Symbol.iterator, gen(...values));
+      return hide(hide(s, "constructor", String), "size", undefined);
+    };
+    const replacing = (keys, descriptor, run) => {
+      const saved = keys.map((k) => Object.getOwnPropertyDescriptor(String.prototype, k));
+      keys.forEach((k) => Object.defineProperty(String.prototype, k, { ...descriptor, configurable: true }));
+      try {
+        run();
+      } finally {
+        keys.forEach((k, i) => {
+          if (saved[i] === undefined) delete String.prototype[k];
+          else Object.defineProperty(String.prototype, k, saved[i]);
+        });
+      }
+    };
+    const throwing = { get() { throw new Error("String.prototype was read"); } };
+    replacing([Symbol.iterator, "constructor", "size", "toString", Symbol.toPrimitive], throwing, () => {
+      expect(modified("ab", "a", "b")).toEqual(new String("ab"));
+      expect(new String("ab")).toEqual(modified("ab", "a", "b"));
+      expect(modified("ab", "a", "c")).not.toEqual(new String("ab"));
+      expect(new String("ab")).not.toEqual(modified("ab", "a"));
+      expect(new String("a\u{1F600}")).toEqual(modified("a\u{1F600}", "a", "\u{1F600}"));
+      expect([modified("ab", "a", "b")]).toEqual([new String("ab")]);
+    });
+    replacing([Symbol.iterator], { value: gen("z", "z"), writable: true }, () => {
+      expect(modified("ab", "a", "b")).toEqual(new String("ab"));
+      expect(new String("ab")).toEqual(modified("ab", "a", "b"));
+      expect(modified("ab", "z", "z")).not.toEqual(new String("ab"));
+      expect(new String("ab")).toStrictEqual(modified("ab", "a", "b"));
+    });
+    replacing([Symbol.iterator], throwing, () => {
+      expect(modified("ab", "a", "b")).toStrictEqual(new String("ab"));
+    });
+  });
+
   test("compares a String-tagged object by valueOf alone without an iterator, and by what it yields with one", () => {
     const hide = (o, k, value) => Object.defineProperty(o, k, { value, configurable: true, writable: true });
     const thrower = () => { throw new Error("called"); };

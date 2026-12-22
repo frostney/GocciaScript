@@ -154,6 +154,8 @@
   const NumberPrototypeValueOf = uncurryThis(NumberPrototype.valueOf);
   const StringPrototypeValueOf = uncurryThis(StringPrototype.valueOf);
   const isStringObj = brand(StringPrototype.valueOf);
+  const StringPrototypeIterator = uncurryThis(StringPrototype[SymbolIterator]);
+  const StringIteratorNext = uncurryThis(ObjectGetPrototypeOf(StringPrototypeIterator('')).next);
   const weakMapHas = global.WeakMap.prototype.has, weakSetHas = global.WeakSet.prototype.has;
   const isWeakMap = (v) => { try { apply(weakMapHas, v, [{}]); return true; } catch { return false; } };
   const isWeakSet = (v) => { try { apply(weakSetHas, v, [{}]); return true; } catch { return false; } };
@@ -682,20 +684,28 @@
     }
     // Vitest's hasIterator, which decides whether two objects meet its iterableEquality
     const hasIterator = (v) => isPlainString(v) || !!v[SymbolIterator];
+    // an unmodified String object's characters, from the iterator String.prototype had at load run on its primitive:
+    // an iterable that asks String.prototype nothing
+    const plainCharacters = (v) => ({ __proto__: null, [SymbolIterator]: () => {
+      const iterator = StringPrototypeIterator(StringPrototypeValueOf(v));
+      return { __proto__: null, next: () => StringIteratorNext(iterator) };
+    } });
     // Vitest's iterableEquality for two String-tagged objects that both have an iterator: the same constructor and
     // size, the same values from their iterators, then the same own enumerable entries (the same keys in the same
     // order and count, one holding undefined included), each value by the matcher's compare. It asks neither for its
     // value, so a valueOf of their own is never called. An unmodified pair is asked nothing: its entries decide. A
-    // subclass, an object with one of those members of its own, or a tagged object is read live, as Vitest reads it
+    // subclass, an object with one of those members of its own, or a tagged object is read live, as Vitest reads it,
+    // and an unmodified object beside one is still read from the captured intrinsics, each operand by its own state
     function iterableStringsEqual(a, b, pairs, compare) {
-      const plain = isPlainString(a) && isPlainString(b);
-      if (!plain && a.constructor !== b.constructor) return false;
+      const aPlain = isPlainString(a), bPlain = isPlainString(b);
+      if ((aPlain ? StringCtor : a.constructor) !== (bPlain ? StringCtor : b.constructor)) return false;
       if (seen(pairs, a, b)) return true;
-      if (!plain) {
-        const size = a.size;
-        if (size !== undefined && size !== b.size) return false;
-        const bIterator = b[SymbolIterator]();
-        for (const x of a) {
+      if (!aPlain || !bPlain) {
+        const size = aPlain ? undefined : a.size;
+        if (size !== undefined && size !== (bPlain ? undefined : b.size)) return false;
+        const aValues = aPlain ? plainCharacters(a) : a;
+        const bIterator = (bPlain ? plainCharacters(b) : b)[SymbolIterator]();
+        for (const x of aValues) {
           const next = bIterator.next();
           if (next.done || !compare(x, next.value, pairs)) return false;
         }
