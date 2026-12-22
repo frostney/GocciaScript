@@ -2459,18 +2459,25 @@ begin
     Exit(False);
 
   NextType := FTokens[FCurrent + 1].TokenType;
-  // The set is what Primary and Unary can start an operand with. `as`, `from`,
-  // `static` and `let` are IdentifierReferences that lex as tokens of their
-  // own, so an operand named with one of them (`await as(x)`) starts here too.
-  Result := NextType in [
-    gttIdentifier, gttAs, gttFrom, gttStatic, gttLet,
+  // What Primary and Unary can start an operand with. `as`, `from` and
+  // `static` are IdentifierReferences that lex as tokens of their own, so an
+  // operand named with one of them (`await as(x)`) starts here too, and `@`
+  // starts a decorated class expression (`await @dec class {}`). `let` is an
+  // IdentifierReference only where Primary takes it as a name, so it is
+  // gated as Primary gates it.
+  // The one start left out is `<`, a generic arrow function's type parameters
+  // (#3176): after `await` it is also the relational operator where `await` is
+  // an identifier, so counting it would make `await < x` ambiguous for
+  // Script-versus-Module detection.
+  Result := (NextType in [
+    gttIdentifier, gttAs, gttFrom, gttStatic,
     gttNumber, gttBigInt, gttString, gttTemplate,
     gttTemplateHead, gttRegex, gttTrue, gttFalse, gttNull, gttThis,
     gttSuper, gttNew, gttFunction, gttClass, gttImport, gttLeftParen,
     gttLeftBracket, gttLeftBrace, gttNot, gttMinus, gttPlus,
     gttIncrement, gttDecrement, gttTypeof, gttVoid, gttBitwiseNot,
-    gttDelete, gttHash
-  ];
+    gttDelete, gttHash, gttAt
+  ]) or ((NextType = gttLet) and EffectiveNonStrictModeEnabled);
 end;
 
 // A token taken other than through Advance counts as Advance's do: a list of
@@ -5257,9 +5264,12 @@ begin
         // may continue it are '.', '[', '<', a template tag and the argument
         // list's '('. A '/' there divides what `new` constructs
         // (`new Date/1e3`), and the default goal would scan it as the start of
-        // a regular expression literal that runs to the next '/' in the file.
-        while CheckWithLexicalGoal(gttDot, glgInputElementDiv) or
-              CheckWithLexicalGoal(gttLeftBracket, glgInputElementDiv) do
+        // a regular expression literal instead. ES2026 §12.9.5 keeps such a
+        // literal on one line, so it swallows the text up to the next '/' on
+        // that line, and reports its error there rather than at the division;
+        // with no second '/' the line ends as an unterminated literal.
+        while PeekWithLexicalGoal(glgInputElementDiv).TokenType in
+              [gttDot, gttLeftBracket] do
         begin
           Expr := ParseMemberAccessSegment(Expr, False);
           CountChainLink;
@@ -5269,8 +5279,8 @@ begin
           raise TGocciaSyntaxError.Create(
             'Optional chaining is not allowed in an unparenthesized new expression',
             Peek.StartLine, Peek.Column, FFileName, FSourceLines);
-        while CheckWithLexicalGoal(gttTemplate, glgInputElementDiv) or
-              CheckWithLexicalGoal(gttTemplateHead, glgInputElementDiv) do
+        while PeekWithLexicalGoal(glgInputElementDiv).TokenType in
+              [gttTemplate, gttTemplateHead] do
         begin
           Token := Advance;
           Expr := ParseTaggedTemplate(Expr, Token);

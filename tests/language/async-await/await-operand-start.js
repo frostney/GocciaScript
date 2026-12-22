@@ -1,9 +1,9 @@
 /*---
-description: await takes an operand named with a contextual keyword that lexes as its own token
-features: [async-await]
+description: await takes an operand that starts with a token of its own, such as a contextual keyword's name or a decorator
+features: [async-await, decorators]
 ---*/
 
-describe("await of an operand named with a contextual keyword", () => {
+describe("await of an operand that starts with a token of its own", () => {
   test("awaits a call of a function named as", async () => {
     const as = (value) => Promise.resolve(value * 2);
 
@@ -39,6 +39,16 @@ describe("await of an operand named with a contextual keyword", () => {
 
     expect(await run(false)).toBe(1);
     expect(order).toEqual(["as"]);
+  });
+
+  test("awaits a decorated class expression", async () => {
+    const keep = (value) => value;
+
+    const C = await @keep class {
+      static tag = "c";
+    };
+
+    expect(C.tag).toBe("c");
   });
 
   test("awaits a call named as inside a comma expression", async () => {
