@@ -23,15 +23,15 @@ const deepDuplicateNames = (n) =>
 // Pair the large and small patterns inside each round, alternating which runs
 // first, and take the median of the per-round ratios (#2979). Timing all rounds
 // of one size before the other lets load that shifts between the two stretches
-// skew the ratio past 30 even on linear code. Both sizes run matched work per
-// round: largeCompiles targets MIN_ROUND_MS from a single probe of the large
-// pattern, and smallCompiles scales it by large / small so that on linear code
-// both halves spend about the same CPU time and face symmetric scheduling even
-// when load clamps largeCompiles to 1. Every compile gets a source of its own
-// (one more alternative, made before the clock starts), so an engine that
-// caches compiled patterns by their source still compiles each one: a cache hit
-// for the small pattern against a compile of the large one would time the
-// cache, not the compiler.
+// skew the ratio past 30 even on linear code. One compile of the small pattern
+// warms the compiler before a single probe of the large pattern sets
+// largeCompiles to target MIN_ROUND_MS, and smallCompiles scales it by
+// large / small so that on linear code both halves spend about the same CPU
+// time and face symmetric scheduling even when load clamps largeCompiles to 1.
+// Every compile gets a source of its own (one more alternative, made before the
+// clock starts), so an engine that caches compiled patterns by their source
+// still compiles each one: a cache hit for the small pattern against a compile
+// of the large one would time the cache, not the compiler.
 const MIN_ROUND_MS = 20;
 const MAX_LARGE_COMPILES = 100;
 const ROUNDS = 11;
