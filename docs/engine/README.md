@@ -607,8 +607,11 @@ GOCCIA_WT_DIR=... GOCCIA_JS_DIR=/path/to/jetstream scripts/engine/gcstress.sh
 GOCCIA_QJS=/path/to/qjs GOCCIA_WT_DIR=... GOCCIA_JS_DIR=... scripts/engine/wallclock.sh build/engine/goccia [other-goccia]
 ```
 
-`gate.sh` writes `build/engine/gate/NEW.json` and compares it with `BASE.json`; `gcstress.sh` runs every bundle
-with a 256 KB nursery and `--gc-verify`, the scripts in `scripts/engine/regress` (a first line
+`gate.sh` writes `build/engine/gate/NEW.json` and compares it with `BASE.json`, failing on a runner error, a 0-test
+run, any `WRAPPER_INFRA` result in `NEW` or `BASE`, a newly failing pair, or a Web Tooling digest mismatch (and noting
+on stderr when `GOCCIA_WT_DIR` is unset and digests are skipped); `run262.py` caps each host process's address space
+where `RLIMIT_AS` can be lowered and notes on stderr when a platform such as macOS refuses it and runs without that cap.
+`gcstress.sh` runs every bundle with a 256 KB nursery and `--gc-verify`, the scripts in `scripts/engine/regress` (a first line
 `// goccia-flags: ...` adds flags), and `scripts/engine/gcstress-tests.py`. That script runs every file under `tests/`
 through GocciaTestRunner twice, under its `goccia.json` as the suite's CI runs it: plain, and with a 16 KB nursery
 (`GOCCIA_NURSERY_KB`) and `GOCCIA_GC_VERIFY=1`. It reports a file whose plain run passed and whose stressed run
@@ -622,7 +625,7 @@ holds the expected lines.
 `.github/workflows/engine.yml` runs part of this in CI on every pull request and on pushes to `main` and `feat/g2-**`,
 with the FPC build `toolchain.lock` pins, as the rest of CI. On Linux x86-64 three jobs build what they run: GocciaTestRunner over
 `tests/` with `--heap-snapshots` and again with the JIT (`--jobs=1 --timeout=0`, so each file's hot code can reach the
-compiled tiers) and the bytecode-file round trip over `tests/`, GocciaTest262Runner over the pinned test262 twice on two runners side by side (the JIT at its default threshold, and at `GOCCIA_JIT_HOT=1`, where every run compiles what it calls), and the limits test, the HTML-like comments test, the command-line options test, the
+compiled tiers) and the bytecode-file round trip over `tests/`, GocciaTest262Runner over the pinned test262 twice on two runners side by side (the JIT at its default threshold, and at `GOCCIA_JIT_HOT=1`, where every run compiles what it calls), and the limits test, the HTML-like comments test, the command-line options test, the `run262.py` gate test, the
 tampered bytecode-file test and a 1,000-case grammar fuzz campaign. `platform-build` builds GocciaTestRunner for
 macOS and Linux on aarch64, x86-64 macOS and the two Windows targets, and `platform-test` runs `tests/` on each target's own runner.
 For i386-win32 it also builds the engine and runs the `scripts/engine/regress/` scripts its step lists with a 16 KB

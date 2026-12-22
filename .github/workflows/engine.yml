@@ -264,6 +264,9 @@ jobs:
       - name: Engine binary command-line options
         run: bash scripts/engine/cli-options-test.sh build/engine/goccia
 
+      - name: Engine gate test262 runner grades real outcomes and rejects drift
+        run: python3 scripts/engine/run262-test.py build/engine/goccia
+
       - name: Goccia.build.gcStress follows --gc-stress and --gc-verify
         # The tests that build large heaps read the flag to shrink under the GC-stress sweep (ADR 0241); were it false
         # there, they would run past the sweep's timeout and go unchecked.
