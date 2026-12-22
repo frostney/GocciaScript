@@ -4,10 +4,9 @@
  *
  * Builds a throwaway git repository inside an enclosing repository, checks
  * which files findMarkdownFiles returns, then removes the inner .git and checks
- * the directory-walk fallback. Isolates git's ceiling and repository-override
- * variables so the result never depends on what lies above the OS temp
- * directory or on a caller's git environment. Needs git and Unix symbolic-link
- * support; CI runs it on ubuntu-latest.
+ * the directory-walk fallback. Isolates git repository discovery from what lies
+ * above the OS temp directory and clears caller git redirect variables. Needs
+ * git and Unix symbolic-link support; CI runs it on ubuntu-latest.
  *
  * Usage:
  *   npx tsx scripts/doc-checks/markdown-files.self-test.ts
@@ -38,11 +37,12 @@ const GIT_REDIRECT_VARS = [
  * under test and is canonicalized with realpathSync.
  */
 const withIsolatedGitEnv = <T>(ceiling: string, fn: () => T): T => {
+  const resolvedCeiling = realpathSync(ceiling);
   const keys = [...GIT_REDIRECT_VARS, "GIT_CEILING_DIRECTORIES"];
   const saved = new Map<string, string | undefined>();
   for (const key of keys) saved.set(key, process.env[key]);
   for (const key of GIT_REDIRECT_VARS) delete process.env[key];
-  process.env.GIT_CEILING_DIRECTORIES = realpathSync(ceiling);
+  process.env.GIT_CEILING_DIRECTORIES = resolvedCeiling;
   try {
     return fn();
   } finally {
@@ -176,7 +176,7 @@ try {
     process.env.GIT_INDEX_FILE = join(sandbox, ".git", "index");
     try {
       expectFiles(
-        "no git checkout: ignores caller git redirect variables",
+        "self-test isolation: withIsolatedGitEnv clears caller git redirect variables",
         withIsolatedGitEnv(sandbox, () => discover(root)),
         walked,
       );
