@@ -11882,8 +11882,7 @@ function expectParseEndsNearDeadline(
     scale *= 2;
     files = write(scale);
   }
-  const attempts: string[] = [];
-  for (let attempt = 1; attempt <= 3; attempt++) {
+  expectInOneOfThreeAttempts(`${label} should end near its --timeout, inside the parse, not when the parse is done`, () => {
     let full = fastest(files.script, files.args, true);
     let control = fastest(files.control, files.args, false);
     while (full.runMs - control.runMs < 200) {
@@ -11903,13 +11902,12 @@ function expectParseEndsNearDeadline(
     const stoppedInParse = limited.exitCode === 1 && limited.json.error?.type === "TimeoutError" &&
       String(limited.json.error?.message ?? "").includes(`timed out after ${limit}ms`) &&
       out.includes("parsing") && !/finished|caught|finally ran/.test(out);
-    if (stoppedInParse && limited.totalMs < boundMs) return;
-    attempts.push(`attempt ${attempt} (scale ${scale}): parse ${Math.round(parseMs)} ms after ${Math.round(control.runMs)} ms, ` +
+    if (stoppedInParse && limited.totalMs < boundMs) return undefined;
+    return `(scale ${scale}) parse ${Math.round(parseMs)} ms after ${Math.round(control.runMs)} ms, ` +
       `limit ${limit} ms, the script ends after ${Math.round(full.totalMs)} ms end to end, the limited run should end within ` +
       `${Math.round(boundMs)} ms and ended after ${Math.round(limited.totalMs)} ms ` +
-      `(exit ${limited.exitCode}): ${JSON.stringify(limited.json.error)} ${JSON.stringify(limited.json.stdout)}`);
-  }
-  throw new Error(`${label} should end near its --timeout, inside the parse, not when the parse is done:\n${attempts.join("\n")}`);
+      `(exit ${limited.exitCode}): ${JSON.stringify(limited.json.error)} ${JSON.stringify(limited.json.stdout)}`;
+  });
 }
 
 await section("Runner: a JSON.parse under way when --timeout passes ends at the limit, as JSON.stringify does (#2993)...", async () => {
@@ -21685,7 +21683,7 @@ await section("Runner: a config file's timeout covers the compile as --timeout d
   try {
     writeFileSync(join(tmp, "big.js"), compileHeavySource("", 'console.log("RAN " + total);'));
     expectInOneOfThreeAttempts("a config file's timeout should stop a compile early", () => {
-      // the runs with no limit read no config file
+      // the runs with no limit read no config file: the one the attempt before wrote would stop them
       rmSync(join(tmp, "goccia.json"), { force: true });
       const wholeMs = unlimitedMs(RUNNER, ["big.js"], tmp);
       const limitMs = Math.max(50, Math.ceil(wholeMs / 4));
@@ -21704,8 +21702,8 @@ await section("Runner: a file that compiles within --timeout and then loops ends
   const tmp = makeTmp();
   try {
     // the same compile-heavy source twice: one ends at once; one prints LOOPING with performance.now(), which counts
-    // from the engine's creation, just before the file is handed to it, so the number is the run's own time to its
-    // first statement, its compile; then it loops
+    // from the engine's creation, a few milliseconds of host set-up before the file is handed to it, so the number is
+    // the run's own time to its first statement, mostly its compile; then it loops
     writeFileSync(join(tmp, "ends.js"), compileHeavySource("", 'console.log("RAN");'));
     writeFileSync(join(tmp, "loops.js"), compileHeavySource("", 'console.log("LOOPING " + performance.now());\nwhile (true) {}'));
     expectInOneOfThreeAttempts("a file that compiles within --timeout and then loops should reach its loop and end near its limit", () => {
@@ -21724,8 +21722,8 @@ await section("Runner: a file that compiles within --timeout and then loops ends
       const compileMs = reached ? Number(reached[1]) : Number.NaN;
       const boundMs = limitMs + compileMs / 2;
       const missed = conditionsMissed([
-        [reached !== null, `it did not reach its loop (no LOOPING): its compile did not fit the ${limitMs} ms limit`],
-        [loops.exitCode === 1 && loops.json.error?.type === "TimeoutError", `it did not end with a TimeoutError and exit 1 (exit ${loops.exitCode}) ${JSON.stringify(loops.json.error)}`],
+        [reached !== null, `it did not reach its loop (no LOOPING, stdout ${JSON.stringify(loops.json.stdout)}): its compile did not fit the ${limitMs} ms limit`],
+        [loops.exitCode === 1 && loops.json.error?.type === "TimeoutError", `it did not end with a TimeoutError and exit 1 (exit ${loops.exitCode}) ${JSON.stringify(loops.json.error)} stdout ${JSON.stringify(loops.json.stdout)}`],
         [reached === null || loops.ms < boundMs, `it reached its loop after ${Math.round(compileMs)} ms and ended after ${Math.round(loops.ms)} ms, not within ${Math.round(boundMs)} ms`],
       ]);
       if (missed === undefined) return undefined;
