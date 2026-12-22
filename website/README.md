@@ -82,7 +82,12 @@ and starts no attempt or pause once 60 seconds have passed (#2972). An attempt
 waits at most 30 seconds for an answer and then for each next part of its body,
 so a slow download that keeps arriving is not cut. Client errors such as `401`,
 `403`, and `404` are not retried by this rule (token refusal still falls back
-without a token, and missing assets keep their existing behavior).
+without a token, and missing assets keep their existing behavior), except a
+`404` for the nightly: the nightly workflow deletes its release and creates it
+again, so the nightly's release lookup and archives are asked again every 5
+seconds for up to 60 seconds, and a nightly archive that no longer matches the
+record read earlier sends the nightly through again with a fresh record
+(#3134). A released version's `404` is asked once.
 
 The flags come from running each version's two binaries with `--help` and with
 no arguments, on every build, cached or not. A binary that does neither cleanly

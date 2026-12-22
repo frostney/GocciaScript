@@ -11,7 +11,9 @@
  *  next part of its body, so a body that keeps arriving is never cut, however
  *  slow; no attempt or pause starts once `DEFAULT_TOTAL_TIMEOUT_MS` has passed.
  *  Client errors such as `401`, `403`, and `404` are returned after one
- *  attempt without retrying. */
+ *  attempt without retrying, except a `404` the caller asks to wait out
+ *  (`notFoundWaitMs`, #3134): that one is asked again every
+ *  `DEFAULT_NOT_FOUND_PAUSE_MS` until the wait is over. */
 
 /** HTTP statuses that usually clear on a quick retry. */
 export const RETRYABLE_STATUSES: ReadonlySet<number> = new Set([
@@ -32,6 +34,9 @@ export const DEFAULT_ATTEMPT_TIMEOUT_MS = 30_000;
  *  request. */
 export const DEFAULT_TOTAL_TIMEOUT_MS = 60_000;
 
+/** Default pause between the requests of a `404` wait (`notFoundWaitMs`). */
+export const DEFAULT_NOT_FOUND_PAUSE_MS = 5_000;
+
 export type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
 
 export type RetryAttemptInfo = {
@@ -41,6 +46,15 @@ export type RetryAttemptInfo = {
   reason: string;
 };
 
+export type NotFoundWaitInfo = {
+  /** Time since the first request of the wait. */
+  waitedMs: number;
+  /** How long the caller asked to wait. */
+  waitMs: number;
+  /** The pause before the next request. */
+  delayMs: number;
+};
+
 export type RetryOptions = {
   maxAttempts?: number;
   initialDelayMs?: number;
@@ -48,6 +62,11 @@ export type RetryOptions = {
   totalTimeoutMs?: number;
   isRetryableStatus?: (status: number) => boolean;
   onRetry?: (info: RetryAttemptInfo) => void;
+  /** Keep asking a `404` for this long (default 0: a `404` is final). Each
+   *  request of the wait is a whole request under the rules above. */
+  notFoundWaitMs?: number;
+  notFoundPauseMs?: number;
+  onNotFound?: (info: NotFoundWaitInfo) => void;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
 };
@@ -73,6 +92,9 @@ export type RetryFetchFailure = {
   /** The server's `Retry-After` when it asked for a pause past the total
    *  time limit, which stopped the retries. */
   retryAfterMs?: number;
+  /** Set when a `404` was waited out (`notFoundWaitMs`) and never went away:
+   *  how long the requests went on and how many there were. */
+  notFound?: { waitedMs: number; requests: number };
 };
 
 export type RetryFetchResult<T> = RetryFetchSuccess<T> | RetryFetchFailure;
@@ -121,9 +143,12 @@ export function formatElapsed(ms: number): string {
 }
 
 /** What follows the status of an unsuccessful response: nothing when it was
- *  asked once, else ` (…)` with how many times it was asked and why it
- *  stopped early. */
+ *  asked once, else ` (…)` with how many times it was asked, why it stopped
+ *  early, or how long a `404` was waited out. */
 export function formatFailureDetail(result: RetryFetchFailure): string {
+  if (result.notFound) {
+    return ` (still missing after asking for ${formatElapsed(result.notFound.waitedMs)}, ${result.notFound.requests} requests)`;
+  }
   if (result.retryAfterMs !== undefined) {
     return ` (after ${formatAttempts(result.attempts)}; Retry-After ${formatElapsed(result.retryAfterMs)} is past the ${formatDuration(result.totalTimeoutMs)} limit)`;
   }
@@ -192,7 +217,8 @@ function throwIfAborted(signal: AbortSignal | undefined): void {
 
 /** Run `fetchFn(url, init)` and read an OK response's body with `readBody`,
  *  retrying transient HTTP errors, timeouts, and network errors within the
- *  configured attempt and total-time bounds.
+ *  configured attempt and total-time bounds, and asking a `404` again for
+ *  `notFoundWaitMs` when the caller set it.
  *
  *  `readBody` runs inside the same timeout and retry boundary as `fetchFn` so
  *  a connection that stalls or drops mid-body is bounded and retried too.
@@ -204,6 +230,49 @@ export async function retryFetch<T>(
   init: RequestInit,
   readBody: (response: Response) => Promise<T>,
   options: RetryOptions = {},
+): Promise<RetryFetchResult<T>> {
+  const notFoundWaitMs = resolveNumericOption(
+    "notFoundWaitMs",
+    options.notFoundWaitMs,
+    0,
+    0,
+  );
+  const notFoundPauseMs = resolveNumericOption(
+    "notFoundPauseMs",
+    options.notFoundPauseMs,
+    DEFAULT_NOT_FOUND_PAUSE_MS,
+    0,
+  );
+  const now = options.now ?? Date.now;
+  const sleep = options.sleep ?? defaultSleep;
+  const externalSignal = init.signal ?? undefined;
+  const started = now();
+  for (let requests = 1; ; requests++) {
+    const result = await retryTransient(fetchFn, url, init, readBody, options);
+    if (result.ok || result.response.status !== 404 || notFoundWaitMs === 0) {
+      return result;
+    }
+    const waitedMs = now() - started;
+    if (waitedMs >= notFoundWaitMs) {
+      return { ...result, notFound: { waitedMs, requests } };
+    }
+    // The last pause is shortened so the final request lands at the end of
+    // the wait, not a pause before it.
+    const delayMs = Math.min(notFoundPauseMs, notFoundWaitMs - waitedMs);
+    options.onNotFound?.({ waitedMs, waitMs: notFoundWaitMs, delayMs });
+    await sleep(delayMs);
+    throwIfAborted(externalSignal);
+  }
+}
+
+/** One logical request under the transient-error rules: the attempts, their
+ *  time limits and the pauses between them. */
+async function retryTransient<T>(
+  fetchFn: FetchLike,
+  url: string,
+  init: RequestInit,
+  readBody: (response: Response) => Promise<T>,
+  options: RetryOptions,
 ): Promise<RetryFetchResult<T>> {
   const maxAttempts = Math.floor(
     resolveNumericOption(

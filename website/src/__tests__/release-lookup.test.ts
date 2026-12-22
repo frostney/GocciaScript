@@ -7,12 +7,15 @@ import {
   GithubRefusalError,
   isGithubApiUrl,
   type LookupContext,
+  NIGHTLY_NOT_FOUND_WAIT_MS,
   planReleases,
+  withReplacedRelease,
 } from "../../scripts/lib/release-lookup";
 import {
   DEFAULT_MAX_ATTEMPTS,
   type RetryOptions,
 } from "../../scripts/lib/retry-fetch";
+import { DigestMismatchError } from "../../scripts/lib/wasm-modules";
 
 /** The release lookups of `scripts/fetch-binaries.ts` (#2877), against
  *  stand-ins for GitHub's API and for the live site: a `fetch` that answers
@@ -768,4 +771,168 @@ describe("scripts/fetch-binaries.ts with every lookup refused", () => {
       ),
     ]);
   }, 15_000);
+});
+
+describe("the nightly while its release is being replaced (#3134)", () => {
+  const withoutNightly = LIST.filter((r) => r.tag_name !== "nightly");
+  const NIGHTLY_URL = `${API}/releases/tags/nightly`;
+  const notFound = () =>
+    new Response("Not Found", { status: 404, statusText: "Not Found" });
+
+  test("nightly missing from the list is asked again after a 404 until it is back", async () => {
+    let lookups = 0;
+    const { ctx, calls, warnings } = standIn((url) => {
+      if (url === LIST_URL) return json(withoutNightly);
+      lookups++;
+      return lookups <= 2 ? notFound() : json(release("nightly", true));
+    });
+    const plan = await planReleases(OPTIONS, ctx);
+    expect(await plan.release("nightly")).toEqual(release("nightly", true));
+    expect(calls.map((c) => c.url)).toEqual([
+      LIST_URL,
+      NIGHTLY_URL,
+      NIGHTLY_URL,
+      NIGHTLY_URL,
+    ]);
+    expect(warnings).toHaveLength(2);
+    expect(warnings[0]).toMatch(
+      /^release nightly without a token: HTTP 404 Not Found; asking again in 5s \(a release being replaced answers 404 for a while; 0s of up to 60s\)$/,
+    );
+  });
+
+  test("a nightly 404 for the whole wait fails naming the time waited", async () => {
+    let time = 0;
+    const { ctx, calls } = standIn(
+      (url) => (url === LIST_URL ? json(withoutNightly) : notFound()),
+      {},
+      {
+        now: () => time,
+        sleep: async (ms) => {
+          time += ms;
+        },
+      },
+    );
+    const plan = await planReleases(OPTIONS, ctx);
+    await expect(plan.release("nightly")).rejects.toThrow(
+      new Error(
+        `release nightly HTTP 404 Not Found (still missing after asking for ${NIGHTLY_NOT_FOUND_WAIT_MS / 1_000}s, 13 requests)`,
+      ),
+    );
+    expect(calls.filter((c) => c.url === NIGHTLY_URL)).toHaveLength(13);
+  });
+
+  test("a released version's 404 is asked once", async () => {
+    const { ctx, calls } = standIn(() => notFound());
+    const plan = await planReleases(
+      { ...OPTIONS, explicitTags: ["0.17.0"] },
+      ctx,
+    );
+    await expect(plan.release("0.17.0")).rejects.toThrow(
+      new Error("release 0.17.0 HTTP 404 Not Found"),
+    );
+    expect(calls.map((c) => c.url)).toEqual([`${API}/releases/tags/0.17.0`]);
+  });
+
+  test("refresh asks for the record again even when the list held one", async () => {
+    const replaced = {
+      ...release("nightly", true),
+      published_at: "2026-12-22T05:14:27Z",
+    };
+    const { ctx, calls } = standIn((url) =>
+      url === LIST_URL ? json(LIST) : json(replaced),
+    );
+    const plan = await planReleases(OPTIONS, ctx);
+    expect(await plan.refresh("nightly")).toEqual(replaced);
+    expect(calls.map((c) => c.url)).toEqual([LIST_URL, NIGHTLY_URL]);
+  });
+});
+
+describe("withReplacedRelease (#3134)", () => {
+  const old = release("nightly", true);
+  const replaced: GhRelease = {
+    ...old,
+    assets: old.assets.map((a) => ({
+      ...a,
+      digest: `sha256:${"f".repeat(64)}`,
+    })),
+  };
+  const mismatch = () =>
+    new DigestMismatchError("digest mismatch: expected …, got …");
+
+  test("vendors from the new record when the release was replaced", async () => {
+    const seen: GhRelease[] = [];
+    const warnings: string[] = [];
+    const result = await withReplacedRelease(old, {
+      refresh: async () => replaced,
+      vendor: async (r) => {
+        seen.push(r);
+        if (r === old) throw mismatch();
+        return "vendored";
+      },
+      warn: (line) => warnings.push(line),
+    });
+    expect(result).toBe("vendored");
+    expect(seen).toEqual([old, replaced]);
+    expect(warnings).toEqual([
+      "nightly: digest mismatch: expected …, got …; the release was replaced since its record was read, so it is fetched again from the new record",
+    ]);
+  });
+
+  test("throws a mismatch the new record does not explain", async () => {
+    let vendors = 0;
+    await expect(
+      withReplacedRelease(old, {
+        refresh: async () => ({ ...old }),
+        vendor: async () => {
+          vendors++;
+          throw mismatch();
+        },
+        warn: () => {},
+      }),
+    ).rejects.toThrow(DigestMismatchError);
+    expect(vendors).toBe(1);
+  });
+
+  test("throws any other failure without reading the record again", async () => {
+    let refreshes = 0;
+    await expect(
+      withReplacedRelease(old, {
+        refresh: async () => {
+          refreshes++;
+          return replaced;
+        },
+        vendor: async () => {
+          throw new Error("download failed");
+        },
+        warn: () => {},
+      }),
+    ).rejects.toThrow("download failed");
+    expect(refreshes).toBe(0);
+  });
+
+  test("stops after maxRefreshes new records", async () => {
+    let n = 0;
+    let vendors = 0;
+    await expect(
+      withReplacedRelease(old, {
+        refresh: async () => {
+          if (n >= 5) throw new Error("refreshed without end");
+          return {
+            ...old,
+            assets: old.assets.map((a) => ({
+              ...a,
+              digest: `sha256:${String(++n).padStart(64, "0")}`,
+            })),
+          };
+        },
+        vendor: async () => {
+          vendors++;
+          throw mismatch();
+        },
+        warn: () => {},
+        maxRefreshes: 2,
+      }),
+    ).rejects.toThrow(DigestMismatchError);
+    expect(vendors).toBe(3);
+  });
 });

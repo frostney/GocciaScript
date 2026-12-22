@@ -20,6 +20,7 @@ import {
   brotliFileForUrl,
   checkAssetDigest,
   checkWasmImports,
+  DigestMismatchError,
   isWasmModule,
   pruneStagedEngines,
   publicFileForUrl,
@@ -81,6 +82,10 @@ describe("wasm module archives", () => {
     expect(checkAssetDigest(WASM, null)).toBe(sha256Hex(WASM));
     expect(() => checkAssetDigest(WASM, `sha256:${DIGEST}`)).toThrow(
       "digest mismatch",
+    );
+    // Its own class, so a replaced nightly release can be told apart (#3134).
+    expect(() => checkAssetDigest(WASM, `sha256:${DIGEST}`)).toThrow(
+      DigestMismatchError,
     );
   });
 

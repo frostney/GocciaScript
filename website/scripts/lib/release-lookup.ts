@@ -30,15 +30,31 @@ import { pickPrecedenceVersions } from "../../src/lib/github";
 import { type GithubToken, githubToken } from "./github-token";
 import {
   formatDuration,
+  formatElapsed,
   formatFailureDetail,
   formatHttpFailure,
   formatHttpStatus,
+  type NotFoundWaitInfo,
   RETRYABLE_STATUSES,
   RetryFetchError,
   type RetryFetchResult,
   type RetryOptions,
   retryFetch,
 } from "./retry-fetch";
+import { DigestMismatchError } from "./wasm-modules";
+
+/** How long the nightly's lookup and archive downloads keep asking a `404`
+ *  (#3134). The nightly workflow replaces its release by deleting it and
+ *  creating it again, and its "Update nightly release" step, which holds that
+ *  gap, took 8 s at least, 10 s in the middle and 26 s at most over the 20
+ *  runs before 22 Dec 2026 that replaced the release: 60 s covers the longest
+ *  more than twice. A released version's `404` is final and asked once. */
+export const NIGHTLY_NOT_FOUND_WAIT_MS = 60_000;
+
+/** The warning for one pause of a `404` wait. */
+export function notFoundWaitLine(subject: string, info: NotFoundWaitInfo) {
+  return `${subject}: HTTP 404 Not Found; asking again in ${formatElapsed(info.delayMs)} (a release being replaced answers 404 for a while; ${formatElapsed(info.waitedMs)} of up to ${formatDuration(info.waitMs)})`;
+}
 
 /** The one origin a GitHub token is sent to. */
 export const GITHUB_API_ORIGIN = "https://api.github.com";
@@ -125,6 +141,7 @@ export async function githubApiGet<T>(
   url: string,
   label: string,
   ctx: LookupContext,
+  retry: RetryOptions = {},
 ): Promise<T> {
   const attempts: string[] = [];
   const send = async (
@@ -139,6 +156,11 @@ export async function githubApiGet<T>(
     const credential = token ? `with ${token.variable}` : "without a token";
     const retryOptions: RetryOptions = {
       ...ctx.retry,
+      ...retry,
+      onNotFound: (info) => {
+        ctx.warn(notFoundWaitLine(`${label} ${credential}`, info));
+        ctx.retry?.onNotFound?.(info);
+      },
       // A refused token (401, 403 or 429) must not be sent again; fall back
       // to an unauthenticated lookup immediately instead of retrying with it.
       isRetryableStatus: token
@@ -268,6 +290,9 @@ export type ReleasePlan = {
   /** The release record a tag is downloaded from. Throws when it cannot be
    *  had; a stable tag is then skipped, as before. */
   release: (tag: string) => Promise<GhRelease>;
+  /** The tag's record asked for again, never the copy the releases list
+   *  gave: for a release replaced since the list was read. */
+  refresh: (tag: string) => Promise<GhRelease>;
 };
 
 /** The stable tags of a releases list, by `pickPrecedenceVersions`. */
@@ -308,6 +333,7 @@ export async function planReleases(
         `${repoUrl}/releases/tags/${encodeURIComponent(tag)}`,
         `release ${tag}`,
         ctx,
+        isNightly(tag) ? { notFoundWaitMs: NIGHTLY_NOT_FOUND_WAIT_MS } : {},
       );
     } catch (err) {
       if (!(err instanceof GithubRefusalError) || !isNightly(tag)) throw err;
@@ -321,6 +347,7 @@ export async function planReleases(
       stableTags: options.explicitTags,
       source: "explicit",
       release: lookUp,
+      refresh: lookUp,
     };
   }
 
@@ -356,6 +383,7 @@ export async function planReleases(
       stableTags,
       source: "site",
       release: async (tag) => fromDownloads(tag),
+      refresh: async (tag) => fromDownloads(tag),
     };
   }
 
@@ -368,5 +396,52 @@ export async function planReleases(
     stableTags: pickStableTags(releases, nightlyTag),
     source: "github",
     release: async (tag) => listed.get(tag) ?? lookUp(tag),
+    refresh: lookUp,
   };
+}
+
+/** Whether two records of a release name the same archives with the same
+ *  digests. */
+function sameAssets(a: GhRelease, b: GhRelease): boolean {
+  const digests = (r: GhRelease) =>
+    JSON.stringify(
+      r.assets
+        .map((asset) => [asset.name, asset.digest ?? null])
+        .sort(([x], [y]) => String(x).localeCompare(String(y))),
+    );
+  return digests(a) === digests(b);
+}
+
+/** Run `vendor` on a release record, and when an archive does not match the
+ *  record's digest because the release was replaced after the record was
+ *  read (the nightly workflow replaces `nightly` while builds run, #3134),
+ *  read the record again and run `vendor` on the new one. A mismatch the new
+ *  record does not explain (its digests are the ones already checked) is
+ *  thrown as it was, and so is one after `maxRefreshes` new records. */
+export async function withReplacedRelease<T>(
+  first: GhRelease,
+  options: {
+    refresh: () => Promise<GhRelease>;
+    vendor: (release: GhRelease) => Promise<T>;
+    warn: (line: string) => void;
+    maxRefreshes?: number;
+  },
+): Promise<T> {
+  const maxRefreshes = options.maxRefreshes ?? 2;
+  let release = first;
+  for (let refreshes = 0; ; refreshes++) {
+    try {
+      return await options.vendor(release);
+    } catch (err) {
+      if (!(err instanceof DigestMismatchError) || refreshes >= maxRefreshes) {
+        throw err;
+      }
+      const fresh = await options.refresh();
+      if (sameAssets(fresh, release)) throw err;
+      options.warn(
+        `${release.tag_name}: ${err.message}; the release was replaced since its record was read, so it is fetched again from the new record`,
+      );
+      release = fresh;
+    }
+  }
 }

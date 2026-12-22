@@ -94,12 +94,16 @@ import {
   type GhAsset,
   type GhRelease,
   type LookupContext,
+  NIGHTLY_NOT_FOUND_WAIT_MS,
+  notFoundWaitLine,
   planReleases,
   USER_AGENT,
+  withReplacedRelease,
 } from "./lib/release-lookup";
 import { downloadAssetBytes } from "./lib/retry-fetch";
 import {
   checkAssetDigest,
+  DigestMismatchError,
   pruneStagedEngines,
   stageWasmModules,
   WASM_STAGING_REVISION,
@@ -331,10 +335,17 @@ async function loadExistingManifest(): Promise<Manifest | null> {
   }
 }
 
+function isNightlyTag(tag: string): boolean {
+  return tag.toLowerCase() === NIGHTLY_TAG.toLowerCase();
+}
+
 /** Download a release asset into a new temporary directory, check it
  *  against GitHub's digest, and extract it there. The caller removes `work`.
- *  Returns the directory and the archive's SHA-256. */
+ *  Returns the directory and the archive's SHA-256. The nightly's archives
+ *  are asked again for a while after a `404`: the nightly workflow deletes
+ *  and recreates its release (#3134). */
 async function downloadArchive(
+  tag: string,
   ghAsset: GhAsset,
   ext: PlatformAsset["ext"],
   prefix: string,
@@ -348,6 +359,15 @@ async function downloadArchive(
       fetch: lookupContext.fetch,
       userAgent: USER_AGENT,
       warn: lookupContext.warn,
+      retry: isNightlyTag(tag)
+        ? {
+            notFoundWaitMs: NIGHTLY_NOT_FOUND_WAIT_MS,
+            onNotFound: (info) =>
+              lookupContext.warn(
+                notFoundWaitLine(`download ${ghAsset.name}`, info),
+              ),
+          }
+        : undefined,
     });
     const sha256 = checkAssetDigest(bytes, ghAsset.digest);
     const archive = path.join(work, ghAsset.name);
@@ -388,6 +408,7 @@ async function fetchOne(
   }
 
   const { work } = await downloadArchive(
+    tag,
     ghAsset,
     asset.ext,
     `goccia-vendor-${tag}-`,
@@ -414,7 +435,8 @@ async function fetchOne(
 /** The entry with its `wasm` fields set from this release: the modules of
  *  its `wasm32-wasip1` archive, staged under `public/engines/`, or none when
  *  the release has no such archive. A failure here is a warning; the native
- *  binaries still serve the version. */
+ *  binaries still serve the version. The nightly's digest mismatch is thrown
+ *  instead, so the caller can read its replaced release again. */
 async function withWasmModules(
   tag: string,
   release: GhRelease,
@@ -454,6 +476,7 @@ async function withWasmModules(
   let work: string | null = null;
   try {
     const download = await downloadArchive(
+      tag,
       ghAsset,
       "tar.gz",
       `goccia-vendor-wasm-${tag}-`,
@@ -472,6 +495,7 @@ async function withWasmModules(
       wasmStaging: WASM_STAGING_REVISION,
     };
   } catch (err) {
+    if (isNightlyTag(tag) && err instanceof DigestMismatchError) throw err;
     console.warn(
       `[fetch-binaries] WARN: ${tag}: WebAssembly modules skipped: ${(err as Error).message}`,
     );
@@ -551,16 +575,23 @@ async function main(): Promise<void> {
 
   // Nightly: hard-fail if it doesn't land *and* there's no cached binary,
   // matching the existing fail-loud behavior of fetch-nightly-binary.mjs.
+  // The nightly workflow can replace the release while this runs (#3134): an
+  // archive that no longer matches the record read earlier sends the nightly
+  // through again with a fresh record.
   let nightlyEntry: ManifestEntry | null = null;
   try {
-    const release = await plan.release(NIGHTLY_TAG);
     const cached = cachedByTag.get(NIGHTLY_TAG) ?? null;
-    nightlyEntry = await withWasmModules(
-      NIGHTLY_TAG,
-      release,
-      await fetchOne(NIGHTLY_TAG, release, asset, cached),
-      cached,
-    );
+    nightlyEntry = await withReplacedRelease(await plan.release(NIGHTLY_TAG), {
+      refresh: () => plan.refresh(NIGHTLY_TAG),
+      vendor: async (release) =>
+        withWasmModules(
+          NIGHTLY_TAG,
+          release,
+          await fetchOne(NIGHTLY_TAG, release, asset, cached),
+          cached,
+        ),
+      warn: lookupContext.warn,
+    });
   } catch (err) {
     const cached = cachedByTag.get(NIGHTLY_TAG);
     if (

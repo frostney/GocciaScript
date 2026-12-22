@@ -2,11 +2,15 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 
-import { USER_AGENT } from "../../scripts/lib/release-lookup";
+import {
+  NIGHTLY_NOT_FOUND_WAIT_MS,
+  USER_AGENT,
+} from "../../scripts/lib/release-lookup";
 import {
   DEFAULT_ATTEMPT_TIMEOUT_MS,
   DEFAULT_INITIAL_DELAY_MS,
   DEFAULT_MAX_ATTEMPTS,
+  DEFAULT_NOT_FOUND_PAUSE_MS,
   DEFAULT_TOTAL_TIMEOUT_MS,
   downloadAssetBytes,
   formatHttpFailure,
@@ -59,6 +63,10 @@ describe("retryFetch defaults and documentation", () => {
     expect(text).toContain(
       `An attempt waits at most ${DEFAULT_ATTEMPT_TIMEOUT_MS / 1_000} seconds for an answer and then for each next part of its body`,
     );
+    expect(text).toContain(
+      `asked again every ${DEFAULT_NOT_FOUND_PAUSE_MS / 1_000} seconds for up to ${NIGHTLY_NOT_FOUND_WAIT_MS / 1_000} seconds`,
+    );
+    expect(text).toContain("A released version's `404` is asked once.");
   });
 });
 
@@ -671,5 +679,116 @@ describe("a slow body and Retry-After", () => {
     expect(parseRetryAfter("Tue, 22 Dec 2026 05:14:00 GMT", now)).toBe(0);
     expect(parseRetryAfter("soon", now)).toBeUndefined();
     expect(parseRetryAfter(null, now)).toBeUndefined();
+  });
+});
+
+describe("a 404 the caller waits out (notFoundWaitMs, #3134)", () => {
+  const notFound = () =>
+    new Response("Not Found", { status: 404, statusText: "Not Found" });
+
+  test("404, 404, then 200 succeeds after a pause before each new request", async () => {
+    const clock = fakeClock();
+    const waits: number[] = [];
+    let calls = 0;
+    const result = await retryFetch(
+      async () => {
+        calls++;
+        return calls <= 2 ? notFound() : new Response("ok", { status: 200 });
+      },
+      "https://example.test/nightly",
+      {},
+      (res) => res.text(),
+      {
+        now: clock.now,
+        sleep: clock.sleep,
+        notFoundWaitMs: 60_000,
+        onNotFound: (info) => waits.push(info.waitedMs),
+      },
+    );
+
+    expect(result.ok).toBe(true);
+    expect(calls).toBe(3);
+    expect(clock.delays).toEqual([
+      DEFAULT_NOT_FOUND_PAUSE_MS,
+      DEFAULT_NOT_FOUND_PAUSE_MS,
+    ]);
+    expect(waits).toEqual([0, DEFAULT_NOT_FOUND_PAUSE_MS]);
+  });
+
+  test("a 404 for the whole wait fails and names the time waited", async () => {
+    const clock = fakeClock();
+    let calls = 0;
+    const result = await retryFetch(
+      async () => {
+        calls++;
+        clock.advance(10); // each request takes a little time
+        return notFound();
+      },
+      "https://example.test/nightly",
+      {},
+      (res) => res.text(),
+      { now: clock.now, sleep: clock.sleep, notFoundWaitMs: 60_000 },
+    );
+
+    // One request every 5 s, the last pause shortened so the last request
+    // is at 60 s.
+    expect(calls).toBe(13);
+    expect(clock.now()).toBe(60_010);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(formatHttpFailure(result)).toBe(
+        "HTTP 404 Not Found (still missing after asking for 60s, 13 requests)",
+      );
+    }
+  });
+
+  test("each request of the wait is a whole request: a 502 inside it is retried", async () => {
+    const clock = fakeClock();
+    const answers = [
+      () => notFound(),
+      () => new Response("Bad Gateway", { status: 502 }),
+      () => new Response("ok", { status: 200 }),
+    ];
+    const result = await retryFetch(
+      async () => (answers.shift() as () => Response)(),
+      "https://example.test/nightly",
+      {},
+      (res) => res.text(),
+      { now: clock.now, sleep: clock.sleep, notFoundWaitMs: 60_000 },
+    );
+
+    expect(result.ok).toBe(true);
+    expect(clock.delays).toEqual([DEFAULT_NOT_FOUND_PAUSE_MS, 1_000]);
+  });
+
+  test("downloadAssetBytes with the wait gets the archive once it is back, and says so while waiting", async () => {
+    const clock = fakeClock();
+    const warnings: string[] = [];
+    const expected = new Uint8Array([7, 8, 9]);
+    let calls = 0;
+    const bytes = await downloadAssetBytes(
+      {
+        name: "gocciascript-nightly-linux-x64.tar.gz",
+        browser_download_url: "https://example.test/nightly.tar.gz",
+      },
+      {
+        fetch: async () => {
+          calls++;
+          return calls <= 2 ? notFound() : new Response(expected);
+        },
+        userAgent: USER_AGENT,
+        warn: (line) => warnings.push(line),
+        retry: {
+          now: clock.now,
+          sleep: clock.sleep,
+          notFoundWaitMs: 60_000,
+          onNotFound: (info) => warnings.push(`waited ${info.waitedMs}`),
+        },
+      },
+    );
+
+    expect(bytes).toEqual(expected);
+    expect(calls).toBe(3);
+    expect(warnings).toEqual(["waited 0", "waited 5000"]);
   });
 });
