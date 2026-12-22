@@ -4,6 +4,7 @@
     "fixtures/ffi/libfixture.dylib",
     "fixtures/ffi/libfixture.so",
     "fixtures/ffi/libfixture.dll",
+    "fixtures/ffi/.link/",
     "website/.source/",
     "website/src/generated/",
     "website/vendor/",

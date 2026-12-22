@@ -26,13 +26,13 @@ type
   TBuildTarget = (btTests, btRunner, btLoaderBare, btFuzzHarness,
     btTestRunner, btTest262Runner, btTOMLComplianceRunner,
     btYAMLComplianceRunner,
-    btBenchmarkRunner, btBundler, btREPL, btEngine, btListingScan);
+    btBenchmarkRunner, btBundler, btREPL, btEngine, btListingScan, btGenerate);
 
 const
   BUILD_TARGET_NAMES: array[TBuildTarget] of string = (
     'tests', 'runner', 'loaderbare', 'fuzzharness', 'testrunner',
     'test262runner', 'tomlcompliancerunner', 'yamlcompliancerunner',
-    'benchmarkrunner', 'bundler', 'repl', 'engine', 'listingscan');
+    'benchmarkrunner', 'bundler', 'repl', 'engine', 'listingscan', 'generate');
 
   { The JS preludes compiled into the engine, as (source in source/engine/prelude, include, constant) }
   GOCCIA_PRELUDES: array[0..23, 0..2] of string = (
@@ -102,9 +102,32 @@ begin
     Result := 'unknown';
 end;
 
+{ The date baked into the programs: GOCCIA_BUILD_DATE (yyyy-mm-dd) when it is set, else today. CI's
+  compile-programs.py sets it once for a whole step, whose build.pas runs start minutes apart: a step that crosses
+  midnight would otherwise bake two dates, so an application's two compiles would differ (#3027) and a later run would
+  rewrite the version include while other compilers read it (#3028). }
 function ComputeBuildDate: string;
+var
+  I: Integer;
+  Valid: Boolean;
+  Date: TDateTime;
 begin
-  Result := FormatDateTime('yyyy-mm-dd', Now);
+  Result := GetEnvironmentVariable('GOCCIA_BUILD_DATE');
+  if Result = '' then
+    Exit(FormatDateTime('yyyy-mm-dd', Now));
+  Valid := Length(Result) = 10;
+  for I := 1 to Length(Result) do
+    if I in [5, 8] then
+      Valid := Valid and (Result[I] = '-')
+    else
+      Valid := Valid and (Result[I] in ['0'..'9']);
+  Valid := Valid and TryEncodeDate(StrToInt(Copy(Result, 1, 4)), StrToInt(Copy(Result, 6, 2)),
+    StrToInt(Copy(Result, 9, 2)), Date);
+  if not Valid then
+  begin
+    WriteLn(ErrOutput, 'GOCCIA_BUILD_DATE must be a date as yyyy-mm-dd, not ', Result);
+    Halt(1);
+  end;
 end;
 
 { Replaces APath with AText's bytes through a temporary file of this process's own (ReplaceHostFile): a build.pas
@@ -603,7 +626,7 @@ begin
 end;
 
 { Creates ADirectory and its missing parents, or stops the build naming it. Another build.pas run can be making the
-  same parents at that moment, as CI's two compiles of the applications in compile-programs.py do: SysUtils's
+  same parents at that moment, as CI's compile-programs.py's runs, several at a time, do: SysUtils's
   ForceDirectories gives up at a parent the other run created first, so ADirectory was never made and the first file
   written into it failed to open (#3035). ForceHostDirectories takes a parent that now exists as made. }
 procedure EnsureDirectory(const ADirectory: string);
@@ -788,9 +811,9 @@ begin
   Result := 'build' + DirectorySeparator + 'engine' + DirectorySeparator + 'gen';
 end;
 
-{ Writes AText to AFile unless it already holds it; True when it changed. It goes through ReplaceGeneratedFile: two
-  build.pas runs at once (CI's compile-programs.py builds the applications twice) write the same generated files while
-  the other's compiler reads them }
+{ Writes AText to AFile unless it already holds it; True when it changed. It goes through ReplaceGeneratedFile:
+  several build.pas runs at once (CI's compile-programs.py) can write the same generated file while another one's
+  compiler reads it }
 function WriteIfChanged(const AFile, AText: string): Boolean;
 var
   Old: TStringList;
@@ -822,7 +845,7 @@ end;
   Goccia.Test262.Corrections records GocciaTest262Runner applies to its suite, and TEST262_CORRECTION_COUNT. Each patch
   is base64-encoded, so its bytes reach git exactly as they are in the file, CR included. With no patch the array keeps
   one empty record, since a Pascal array cannot be empty, and the count is 0. Only the runner reads it, so only the
-  builds that compile it write it. }
+  builds that compile it and the generate and listingscan targets write it. }
 procedure GenerateTest262Corrections;
 const
   PATCH_DIRECTORY = 'scripts/test262-patches';
@@ -1168,7 +1191,8 @@ var
   Text: TStringBuilder;
   K: Integer;
 begin
-  Snap := 'build' + DirectorySeparator + 'engine' + DirectorySeparator + 'snap' + GocciaVariantSuffix + '.bin';
+  { each program's own file: CI's compile-programs.py builds several programs of one variant at once }
+  Snap := 'build' + DirectorySeparator + 'engine' + DirectorySeparator + 'snap-' + ATarget + GocciaVariantSuffix + '.bin';
   Empty := 'build' + DirectorySeparator + 'engine' + DirectorySeparator + 'snap-empty.js';
   WriteIfChanged(Empty, 'const x = 0;' + LineEnding);
   { the benchmark runner fails a file without benchmarks: its run measures one, as briefly as the settings allow }
@@ -1548,6 +1572,17 @@ procedure BuildScriptLoaderBare;
 begin
   CheckEngineCompiler;
   BuildEngineProgram('source/app/GocciaScriptLoaderBare.dpr', 'loaderbare', 'build' + DirectorySeparator + 'GocciaScriptLoaderBare');
+end;
+
+{ generate: writes the sources the engine programs generate (the version include, which every run writes, the JS
+  preludes and the test262 corrections) and builds nothing. CI's compile-programs.py runs it before it builds several
+  engine programs at once: each build then finds them unchanged and writes none of them while another one's compiler
+  reads them, so no build compiles a unit again because a file it read was replaced in the meantime. }
+procedure GenerateEngineSources;
+begin
+  GenerateEnginePreludes;
+  GenerateTest262Corrections;
+  WriteLn('Generated the engine programs'' sources in ', GocciaGeneratedDirectory);
 end;
 
 { listingscan: two FPC miscompiles that only the generated code shows, both fixed in fpc-toolchain's 3.3.1+10 and kept
@@ -2089,6 +2124,7 @@ begin
     btREPL: BuildREPL;
     btEngine: BuildEngine;
     btListingScan: ScanListings;
+    btGenerate: GenerateEngineSources;
   end;
 end;
 
@@ -2168,8 +2204,9 @@ begin
     so engine signature changes cannot leave the nightly harness broken. }
   if BuildTriggers.Count = 0 then
     for I := Ord(Low(TBuildTarget)) to Ord(High(TBuildTarget)) do
-      { listingscan checks the compiler's output and builds nothing: CI and ./build.pas listingscan run it }
-      if TBuildTarget(I) <> btListingScan then
+      { listingscan checks the compiler's output and generate writes sources each build writes anyway: neither
+        builds anything, and CI and ./build.pas listingscan or generate run them }
+      if not (TBuildTarget(I) in [btListingScan, btGenerate]) then
         BuildTriggers.Add(BUILD_TARGET_NAMES[TBuildTarget(I)]);
 
   { Resolve and validate the complete selection before removing any cache. }
