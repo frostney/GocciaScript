@@ -386,6 +386,24 @@ describe("ast.parse type-level declarations", () => {
     }
   }
 
+  // A declaration's head that names nothing or does not end where it should
+  // is a SyntaxError for both views: `debugger` or an escaped reserved word as
+  // an interface's or a type alias's name (#3121).
+  const headCases = [
+    ["an interface named if with an escape", "interface \\u0069f {}", "Keyword must not contain escaped characters (1:11)"],
+    ["a type alias named debugger", "type debugger = number;", 'Unexpected reserved word "debugger" (1:6)'],
+  ];
+
+  for (const [form, source, message] of headCases) {
+    for (const [view, options] of ambientWithoutBodyViews) {
+      test(`${form} is a SyntaxError (${view} view)`, () => {
+        const read = () => parse(source + "\nconst value = 1;\n", { fileName: "types.ts", ...options });
+        expect(read).toThrow(SyntaxError);
+        expect(read).toThrow(message);
+      });
+    }
+  }
+
   test("a type-level node has no children and withholds its names", () => {
     const [alias] = parse("type Point = { x: number, y: number };\n").root.children;
 

@@ -6038,6 +6038,78 @@ console.log("declare enum, class and function before their name...");
   }
 }
 
+// -- The name of an interface or a type alias (#3121) ----------------------------
+
+console.log("The name of an interface or a type alias...");
+{
+  // An interface's or a type alias's name binds nothing at run time, so it is
+  // checked as an ambient declaration's name is (#3064): `debugger` and a
+  // reserved word written with a Unicode escape are a SyntaxError at the name,
+  // worded as they are after `declare enum`, with and without ASI, so nothing
+  // after the declaration is erased. TypeScript reports each of them too
+  // (TS2427, TS2457, TS1359). An escape that spells no reserved word is a
+  // name, and so are the words only strict code reserves; those that run are in
+  // type-declaration-names.ts under tests/language/types-as-comments.
+  const reservedDebugger = 'Unexpected reserved word "debugger"';
+  const escapedKeyword = "Keyword must not contain escaped characters";
+  const after = 'console.log("after");\n';
+
+  const rows = [
+    { desc: "an interface named if with an escape", source: `interface \\u0069f {}\n${after}`, message: escapedKeyword, line: 1, column: 11 },
+    { desc: "an interface named class with an escape", source: `interface \\u0063lass {}\n${after}`, message: escapedKeyword, line: 1, column: 11 },
+    { desc: "an interface named class with an escape inside the word", source: `interface cl\\u0061ss {}\n${after}`, message: escapedKeyword, line: 1, column: 11 },
+    { desc: "an interface named enum with a braced escape", source: `interface \\u{65}num {}\n${after}`, message: escapedKeyword, line: 1, column: 11 },
+    { desc: "an interface named debugger", source: `interface debugger {}\n${after}`, message: reservedDebugger, line: 1, column: 11 },
+    { desc: "an interface named debugger with an escape", source: `interface \\u0064ebugger {}\n${after}`, message: reservedDebugger, line: 1, column: 11 },
+    { desc: "an exported interface named if with an escape", source: `export interface \\u0069f {}\n${after}`, message: escapedKeyword, line: 1, column: 18 },
+    { desc: "an ambient interface named if with an escape", source: `declare interface \\u0069f {}\n${after}`, message: escapedKeyword, line: 1, column: 19 },
+    { desc: "an exported ambient interface named debugger", source: `export declare interface debugger {}\n${after}`, message: reservedDebugger, line: 1, column: 26 },
+    { desc: "a default-exported interface named if with an escape", source: `export default interface \\u0069f {}\n${after}`, message: escapedKeyword, line: 1, column: 26 },
+    { desc: "a default-exported interface named debugger", source: `export default interface debugger {}\n${after}`, message: reservedDebugger, line: 1, column: 26 },
+    { desc: "an interface with type parameters named new with an escape", source: `interface \\u006eew<T> {}\n${after}`, message: escapedKeyword, line: 1, column: 11 },
+    { desc: "an interface with an extends list named void with an escape", source: `interface v\\u006fid extends A {}\n${after}`, message: escapedKeyword, line: 1, column: 11 },
+    { desc: "a type alias named if with an escape", source: `type \\u0069f = number;\n${after}`, message: escapedKeyword, line: 1, column: 6 },
+    { desc: "a type alias named typeof with an escape", source: `type \\u0074ypeof = number;\n${after}`, message: escapedKeyword, line: 1, column: 6 },
+    { desc: "a type alias named null with a braced escape", source: `type \\u{6e}ull = number;\n${after}`, message: escapedKeyword, line: 1, column: 6 },
+    { desc: "a type alias named debugger", source: `type debugger = number;\n${after}`, message: reservedDebugger, line: 1, column: 6 },
+    { desc: "an exported type alias named if with an escape", source: `export type \\u0069f = number;\n${after}`, message: escapedKeyword, line: 1, column: 13 },
+    { desc: "an ambient type alias named if with an escape", source: `declare type \\u0069f = number;\n${after}`, message: escapedKeyword, line: 1, column: 14 },
+    { desc: "an exported ambient type alias named typeof with an escape", source: `export declare type \\u0074ypeof = number;\n${after}`, message: escapedKeyword, line: 1, column: 21 },
+    { desc: "a type alias with type parameters named this with an escape", source: `type \\u0074his<T> = T;\n${after}`, message: escapedKeyword, line: 1, column: 6 },
+    // The name is checked before the rest of the declaration is read.
+    { desc: "a type alias named debugger with no =", source: `type debugger;\n${after}`, message: reservedDebugger, line: 1, column: 6 },
+    { desc: "an interface named debugger with no body", source: `interface debugger\n${after}`, message: reservedDebugger, line: 1, column: 11 },
+    // In a block and in a function body.
+    { desc: "an interface named debugger in a block", source: `{ interface debugger {} }\n${after}`, message: reservedDebugger, line: 1, column: 13 },
+    { desc: "a type alias named if with an escape in a function body", source: `const f = () => {\n  type \\u0069f = number;\n};\n${after}`, message: escapedKeyword, line: 2, column: 8 },
+  ];
+
+  // The name on the line after the keyword. Without ASI it names the
+  // declaration; under ASI only after `export default` and after `declare`
+  // (where the keyword cannot end a statement), and otherwise the keyword is
+  // an identifier that ends its statement, a SyntaxError of its own.
+  const laterLine = [
+    { desc: "an interface named if with an escape on the next line", source: `interface\n\\u0069f {}\n${after}`, message: escapedKeyword, line: 2, column: 1 },
+    { desc: "a type alias named debugger on the next line", source: `type\ndebugger = number;\n${after}`, message: reservedDebugger, line: 2, column: 1 },
+    { desc: "an ambient interface named debugger on the next line", source: `declare interface\ndebugger {}\n${after}`, message: reservedDebugger, line: 2, column: 1 },
+  ];
+  const laterLineEveryMode = [
+    { desc: "a default-exported interface named if with an escape on the next line", source: `export default interface\n\\u0069f {}\n${after}`, message: escapedKeyword, line: 2, column: 1 },
+    { desc: "a type alias named if with an escape on the next line", source: `type\n\\u0069f = number;\n${after}`, message: escapedKeyword, line: 2, column: 1 },
+  ];
+
+  const tmp = mkdtemp("goccia-type-declaration-name-");
+  try {
+    for (const flags of [[], ["--compat-asi"]]) {
+      for (const { desc, source, message, line, column } of [...rows, ...laterLineEveryMode])
+        refused(desc, source, flags, { message, line, column }, tmp);
+    }
+    for (const { desc, source, message, line, column } of laterLine) refused(desc, source, [], { message, line, column }, tmp);
+  } finally {
+    clean(tmp);
+  }
+}
+
 // -- Parenthesized ternary consequent in minified bundles -----------------------
 
 console.log("Parenthesized ternary consequent...");

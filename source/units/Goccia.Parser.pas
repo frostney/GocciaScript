@@ -7986,7 +7986,6 @@ begin
     Column := Peek.Column;
     TypeStart := FCurrent;
     Advance;
-    Advance;
     SkipInterfaceDeclaration;
     Result := TGocciaEmptyStatement.Create(SourceSpanAtPosition(Line, Column),
       etkInterface);
@@ -11348,7 +11347,6 @@ var
     InterfaceStart: Integer;
   begin
     InterfaceStart := FCurrent;
-    Advance;
     Advance;
     SkipInterfaceDeclaration;
     Result := TGocciaEmptyStatement.Create(SourceSpanAtPosition(Line, Column),
@@ -19590,8 +19588,12 @@ begin
     Result := tlsrGenericFunctionType;
 end;
 
-// Skips an interface from the token after its name: its type parameters, its
-// `extends` list and its body, each asked for where it belongs. After the name
+// Skips an interface from its name: the name, its type parameters, its
+// `extends` list and its body, each asked for where it belongs. The name binds
+// nothing at run time, so, as an ambient declaration's name
+// (RequireAmbientDeclarationName), it may be a word that only strict code
+// reserves, and `debugger` and a reserved word written with an escape are a
+// SyntaxError at it, before anything after it is read. After the name
 // and its type parameters comes `extends` or the '{' of the body. An entry of
 // the `extends` list is a name or a qualified name, whose parts after a '.'
 // may be reserved words (`extends A.class`), with or without type arguments,
@@ -19638,6 +19640,10 @@ var
   BracketStack: TTypeBracketStack;
   StartIndex: Integer;
 begin
+  // IsTypeDeclaration has found a name here. `debugger`, and a reserved word
+  // written with an escape, reach here as identifiers and name nothing.
+  ValidateReservedIdentifierName(Peek, False);
+  Advance;
   BracketStack.Initialize;
   StartIndex := FCurrent;
 
@@ -20211,7 +20217,6 @@ begin
   if CheckUnescapedIdentifierKeyword(KEYWORD_INTERFACE) then
   begin
     Advance;
-    Advance;
     SkipInterfaceDeclaration;
     Exit;
   end;
@@ -20497,6 +20502,10 @@ end;
 // Only the presence of a type is asked for: its first token is the one after
 // the '=', and what the type holds from there to the end of the skip is not
 // read.
+//
+// The name is one an ambient declaration's name may be, as an interface's is
+// (SkipInterfaceDeclaration): `debugger` and a reserved word written with an
+// escape are a SyntaxError at it, before anything after it is read.
 procedure TGocciaParser.SkipTypeAliasDeclaration;
 var
   NameIndex, EndIndex, Index: Integer;
@@ -20520,6 +20529,7 @@ var
 
 begin
   NameIndex := FCurrent;
+  ValidateReservedIdentifierName(Peek, False);
   SkipUntilSemicolon(ssmTypeAlias);
   EndIndex := FCurrent;
 
