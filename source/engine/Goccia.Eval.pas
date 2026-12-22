@@ -518,11 +518,14 @@ begin
   else Result := Source;
 end;
 
+procedure ReportModuleWarnings(const FileName: UnicodeString); forward;
+
 function HostCompileEntryIn(const Source, FileName: UnicodeString; SourceType: Integer; var T: PFuncTemplate;
   var Info: TModuleInfo; out IsModule: Boolean; var Err, ErrName: UnicodeString; ReturnLast, CompileModule: Boolean;
   const ModuleKey: UnicodeString): Boolean;
 var EntrySource: UnicodeString; Prog: TGocciaProgram; Goal: TGocciaSourceType; NoInfo: TModuleInfo;
   Locations: TModuleDeclarationLocations; ModuleDeclaration: TModuleDeclarationAt; Map: TGocciaSourceMap;
+  SavedReturnLast: Boolean;
 begin
   Result := False;
   IsModule := False;
@@ -550,6 +553,17 @@ begin
         IsModule := True;
         if CompileModule then
         begin
+          if not ActiveProfile.Restricted then
+          begin
+            { Keep the unrestricted raw-parser path (StandardIdentifiers, ModuleOptions, no JSX) for embedders }
+            SavedReturnLast := ModuleReturnLast;
+            ModuleReturnLast := ReturnLast;
+            try
+              Exit(ParseAndCompileModule(StripLeadingBOM(EntrySource), FileName, 0, T, Info, Err, ErrName, False));
+            finally
+              ModuleReturnLast := SavedReturnLast;
+            end;
+          end;
           { A detected module that began with a BOM was parsed with the BOM intact so a Script result keeps its
             original positions; re-parse without the BOM so artifact link locations match ReadSource (1:1). }
           if (EntrySource <> '') and (EntrySource[1] = #$FEFF) then
@@ -559,6 +573,7 @@ begin
             EntrySource := StripLeadingBOM(EntrySource);
             Prog := HostParse(EntrySource, FileName, stModule, Goal, @Locations, @ModuleDeclaration, @Map);
           end;
+          ReportModuleWarnings(FileName);
           ExcludeHostSource(FileName);
           CompilingModuleId := 0;
           try
@@ -570,7 +585,7 @@ begin
           end;
           Exit(True);
         end;
-        if (ModuleKey <> '') and ((EntrySource = '') or (EntrySource[1] <> #$FEFF)) then
+        if ActiveProfile.Restricted and (ModuleKey <> '') and ((EntrySource = '') or (EntrySource[1] <> #$FEFF)) then
         begin
           ParsedEntry.Key := ModuleKey;
           ParsedEntry.Source := EntrySource;
@@ -1011,7 +1026,8 @@ begin
   ProfileName := FileName;
   try
     try
-      if not ScriptCompanion and TakeParsedEntryModule(Source, FileName, Prog, Locations, Map, ProfileName, Warned) then
+      if not ScriptCompanion and ActiveProfile.Restricted and
+         TakeParsedEntryModule(Source, FileName, Prog, Locations, Map, ProfileName, Warned) then
       begin
         ExcludeHostSource(ProfileName);
         ModuleParseWarnings := Warned;

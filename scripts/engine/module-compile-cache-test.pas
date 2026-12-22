@@ -773,14 +773,15 @@ begin
 end;
 
 procedure TestEntryModuleParsedOnce;
-{ CompileArtifact and Run parse a module entry once (not twice), BOM entries keep line 1 col 1 and parse once,
-  and a filling cache run parses the entry once while a reused engine clears unconsumed entries (#3010) }
+{ CompileArtifact and Run parse restricted module entries once (not twice), explicit BOM modules strip the BOM
+  matching imported modules (1:1 link errors, hashbang after BOM accepted) while Script entries keep their BOM,
+  unrestricted embedders keep the raw module parser, and cache fills/hits/reused engines leave no stale state (#3010) }
 const
   SCRIPT_SRC = 'const a = 1;' + LineEnding + 'const b = a + 2;' + LineEnding + 'b;';
   MODULE_SRC = 'export const a = 1;' + LineEnding + 'const b = a + 2;' + LineEnding + 'b;';
 var
-  Engine: TGocciaEngine; R: TGocciaRunResult; Bytes: TBytes; Cache: TTestCache;
-  ScriptTokens, ModuleFlagTokens, MjsTokens, DetectTokens, BomTokens, CacheFillTokens: Int64;
+  Engine: TGocciaEngine; Profile: TLangProfile; R: TGocciaRunResult; Bytes: TBytes; Cache: TTestCache;
+  ScriptTokens, ModuleFlagTokens, MjsTokens, DetectTokens, BomTokens, CacheFillTokens, ReusedTokens: Int64;
 begin
   { CompileArtifact: script, --source-type=module, .mjs, detected .js, and BOM .mjs each scan once }
   TGocciaCompileProfiler.Initialize;
@@ -866,9 +867,23 @@ begin
   Check(BomTokens = MjsTokens,
     Format('BOM module Run scanned %d tokens, expected %d', [BomTokens, MjsTokens]));
 
-  { Script entries keep their leading BOM so hashbangs after a BOM stay rejected and error columns do not shift }
+  { Explicit BOM module entries match imported modules (leading BOM stripped: 1:1 link errors, 1:14 syntax error,
+    hashbang after BOM accepted); Script entries keep their leading BOM; BOM-detected .js modules still run and
+    compile with 1:1 link locations }
+  WriteFile('bom-dep.mjs', 'export const present = 1;');
   Engine := TGocciaEngine.Create;
   try
+    Engine.SourceKind := gskModule;
+    Engine.ResultForm := grfString;
+    R := Engine.Run(Dir + 'bom-link.mjs', #$FEFF + 'import { missing } from "./bom-dep.mjs";');
+    Check(not R.Ok and (R.ErrorName = 'SyntaxError') and (R.ErrorLine = 1) and (R.ErrorColumn = 1),
+      Format('BOM module link error: ok=%s %s at %d:%d', [BoolToStr(R.Ok, True), R.ErrorName, R.ErrorLine, R.ErrorColumn]));
+    R := Engine.Run(Dir + 'bom-err.mjs', #$FEFF + 'export const = 1;');
+    Check(not R.Ok and (R.ErrorName = 'SyntaxError') and (R.ErrorLine = 1) and (R.ErrorColumn = 14),
+      Format('BOM module syntax error: ok=%s %s at %d:%d', [BoolToStr(R.Ok, True), R.ErrorName, R.ErrorLine, R.ErrorColumn]));
+    R := Engine.Run(Dir + 'bom-hashbang.mjs', #$FEFF + '#!/usr/bin/env goccia' + LineEnding + MODULE_SRC);
+    Check(R.Ok and (R.ResultText = '3'), 'BOM module hashbang: ' + R.ErrorMessage + ' / ' + R.ResultText);
+
     Engine.SourceKind := gskDetect;
     R := Engine.Run(Dir + 'bom-hashbang.js', #$FEFF + '#!/usr/bin/env node' + LineEnding + 'const x = 1;');
     Check(not R.Ok and (R.ErrorName = 'SyntaxError') and (R.ErrorLine = 1) and (R.ErrorColumn = 2),
@@ -876,13 +891,43 @@ begin
     R := Engine.Run(Dir + 'bom-err.js', #$FEFF + 'const = 1;');
     Check(not R.Ok and (R.ErrorName = 'SyntaxError') and (R.ErrorLine = 1) and (R.ErrorColumn = 8),
       Format('BOM script syntax error: ok=%s %s at %d:%d', [BoolToStr(R.Ok, True), R.ErrorName, R.ErrorLine, R.ErrorColumn]));
+    R := Engine.Run(Dir + 'bom-detect.js', #$FEFF + MODULE_SRC);
+    Check(R.Ok and R.IsModule and (R.ResultText = '3'), 'BOM detect module Run: ' + R.ErrorMessage + ' / ' + R.ResultText);
+    Check(Engine.CompileArtifact(Dir + 'bom-detect-link.js', #$FEFF + 'import { missing } from "./bom-dep.mjs";', Bytes, R) and R.IsModule,
+      'BOM detect CompileArtifact: ' + R.ErrorMessage);
   finally
     Engine.Free;
   end;
 
-  { A filling module-cache run parses the entry once, stores it, and a reused engine cleans up unconsumed parses }
+  { Unrestricted embedders (Profile.Restricted = False) keep the raw module parser (no JSX) even under eager
+    compilation such as CompileArtifact or ModuleCacheStore }
   Cache := TTestCache.Create;
   try
+    Engine := TGocciaEngine.Create;
+    try
+      Profile := Engine.Profile;
+      Profile.Restricted := False;
+      Engine.Profile := Profile;
+      Engine.SourceKind := gskModule;
+      Engine.ModuleCacheStore := Cache.Store;
+      R := Engine.Run(Dir + 'unr-jsx.mjs', 'export const el = <div/>;');
+      Check(not R.Ok and (R.ErrorName = 'SyntaxError'),
+        'unrestricted Run must use raw parser (reject JSX): ' + R.ErrorName + ': ' + R.ErrorMessage);
+      Check(not Engine.CompileArtifact(Dir + 'unr-jsx.mjs', 'export const el = <div/>;', Bytes, R) and
+        (R.ErrorName = 'SyntaxError'),
+        'unrestricted CompileArtifact must use raw parser (reject JSX): ' + R.ErrorName + ': ' + R.ErrorMessage);
+    finally
+      Engine.Free;
+    end;
+  finally
+    Cache.Free;
+  end;
+
+  { A filling module-cache run parses the entry once, stores it, a reused engine hits FindModule cleanly, and a
+    cache-hit run on a fresh engine releases unconsumed ParsedEntry before linking imports }
+  Cache := TTestCache.Create;
+  try
+    WriteFile('cache-dep.mjs', 'export const dep = 2;');
     TGocciaCompileProfiler.Initialize;
     try
       Engine := TGocciaEngine.Create;
@@ -894,9 +939,10 @@ begin
         R := Engine.Run(Dir + 'cached-once.mjs', MODULE_SRC);
         Check(R.Ok and (R.ResultText = '3'), 'cache fill Run: ' + R.ErrorMessage);
         CacheFillTokens := TotalProfiledTokens;
-        { Running the same entry again on the same engine hits FindModule without re-compiling }
+        { Running the same entry again on the same engine parses once in HostCompileEntry then hits FindModule }
         R := Engine.Run(Dir + 'cached-once.mjs', MODULE_SRC);
         Check(R.Ok, 'reused engine same entry: ' + R.ErrorMessage);
+        ReusedTokens := TotalProfiledTokens;
       finally
         Engine.Free;
       end;
@@ -907,6 +953,32 @@ begin
       Format('cache fill: %d lookups, %d hits, %d stores', [Cache.Lookups, Cache.Hits, Cache.Stores]));
     Check(CacheFillTokens = MjsTokens,
       Format('cache fill module Run scanned %d tokens, expected %d', [CacheFillTokens, MjsTokens]));
+    Check(ReusedTokens = CacheFillTokens + MjsTokens,
+      Format('reused engine scanned %d total tokens, expected %d', [ReusedTokens, CacheFillTokens + MjsTokens]));
+
+    { Cache hit on a fresh engine with an import succeeds cleanly }
+    Engine := TGocciaEngine.Create;
+    try
+      Engine.SourceKind := gskModule;
+      Engine.ResultForm := grfString;
+      Engine.ModuleCacheLookup := Cache.Lookup;
+      Engine.ModuleCacheStore := Cache.Store;
+      R := Engine.Run(Dir + 'cached-with-dep.mjs', 'import { dep } from "./cache-dep.mjs";' + LineEnding + 'dep + 1;');
+      Check(R.Ok and (R.ResultText = '3'), 'cache fill with dep: ' + R.ErrorMessage);
+    finally
+      Engine.Free;
+    end;
+    Engine := TGocciaEngine.Create;
+    try
+      Engine.SourceKind := gskModule;
+      Engine.ResultForm := grfString;
+      Engine.ModuleCacheLookup := Cache.Lookup;
+      R := Engine.Run(Dir + 'cached-with-dep.mjs', 'import { dep } from "./cache-dep.mjs";' + LineEnding + 'dep + 1;');
+      Check(R.Ok and (R.ResultText = '3'), 'cache hit with dep: ' + R.ErrorMessage);
+    finally
+      Engine.Free;
+    end;
+    Check(Cache.Hits >= 1, Format('expected at least 1 cache hit, got %d', [Cache.Hits]));
   finally
     Cache.Free;
   end;

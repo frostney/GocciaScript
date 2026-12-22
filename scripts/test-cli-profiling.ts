@@ -4,7 +4,7 @@
  */
 import { mkdirSync, readFileSync, writeFileSync } from "fs";
 import { join, resolve } from "path";
-import { BENCHRUNNER, RUNNER } from "./test-cli/binaries";
+import { BENCHRUNNER, BUNDLER, RUNNER } from "./test-cli/binaries";
 import { clean, mkdtemp } from "./test-cli/tmpdir";
 import { spawnSync } from "./test-cli/spawn";
 
@@ -562,13 +562,15 @@ export function verifyArrowProbeBound(): void {
   }
 }
 
-/** A module entry is lexed and parsed once, as a script entry is (#3010).
- * Every way an entry becomes a module (--source-type=module, .mjs, a .js file
- * settled by detection, and stdin), whether named by a relative or absolute
- * path, produces one file record in `--profile=compile` with the single-parse
- * token count and both parse and compile times, and one record per function.
- * Syntax errors, compiler early errors, imports, circular imports back to the
- * entry, and runtime stack frames keep their existing behaviour. */
+/** A restricted-profile module entry is lexed and parsed once, as a script
+ * entry is (#3010). Every CLI way an entry becomes a module
+ * (--source-type=module, .mjs, a non-BOM .js file settled by detection, and
+ * stdin), whether named by a relative or absolute path, produces one file
+ * record in `--profile=compile` with the single-parse token count and both
+ * parse and compile times, and one record per function. Syntax errors,
+ * compiler early errors (including JSX source-map translation), imports,
+ * circular imports back to the entry, runtime stack frames, limits, and
+ * `GocciaBundler` keep their expected behaviour. */
 export function verifyModuleEntryParsedOnce(): void {
   const tmp = mkdtemp("goccia-module-entry-once-");
   try {
@@ -652,12 +654,54 @@ export function verifyModuleEntryParsedOnce(): void {
         !(runRecords[0].parseTimeNs > 0) || !(runRecords[0].compileTimeNs > 0) || !(runRecords[0].tokens > 0))
       throw new Error(`run in relative entry-rel.mjs must have one merged parse+compile record: ${JSON.stringify(runRecords)}`);
 
-    // Syntax error in a module entry is still reported once at its exact line/column.
+    // Syntax error in a module entry is reported once at its exact line/column.
     writeFileSync(join(tmp, "bad.mjs"), "export const x = 1;\nexport const = ;\n");
     const bad = spawnSync([resolve(RUNNER), "bad.mjs"], { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 120_000 });
     const badText = bad.stdout.toString() + bad.stderr.toString();
-    if (bad.exitCode !== 1 || !badText.includes("SyntaxError") || !badText.includes("bad.mjs:2:"))
-      throw new Error(`bad.mjs syntax error must report bad.mjs:2:*, got exit ${bad.exitCode}: ${badText}`);
+    const badSyntaxCount = (badText.match(/SyntaxError:/g) ?? []).length;
+    if (bad.exitCode !== 1 || badSyntaxCount !== 1 || !badText.includes("bad.mjs:2:14"))
+      throw new Error(`bad.mjs syntax error must report one SyntaxError at bad.mjs:2:14, got exit ${bad.exitCode} (count=${badSyntaxCount}): ${badText}`);
+
+    // Compiler early error in a module entry is reported once at its exact line/column.
+    writeFileSync(join(tmp, "dup.mjs"), "export const a = 1;\nexport { a };\n");
+    const dup = spawnSync([resolve(RUNNER), "dup.mjs"], { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 120_000 });
+    const dupText = dup.stdout.toString() + dup.stderr.toString();
+    const dupSyntaxCount = (dupText.match(/SyntaxError:/g) ?? []).length;
+    if (dup.exitCode !== 1 || dupSyntaxCount !== 1 || !dupText.includes("dup.mjs:2:10"))
+      throw new Error(`dup.mjs early error must report one SyntaxError at dup.mjs:2:10, got exit ${dup.exitCode} (count=${dupSyntaxCount}): ${dupText}`);
+
+    // JSX module entry compiler early error maps its position through the handed-over SourceMap.
+    writeFileSync(join(tmp, "jsx-early.jsx"), "const el = <div><span>hi</span></div>;\nexport { missing };\n");
+    const jsxErr = spawnSync([resolve(RUNNER), "jsx-early.jsx"], { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 120_000 });
+    const jsxErrText = jsxErr.stdout.toString() + jsxErr.stderr.toString();
+    if (jsxErr.exitCode !== 1 || !jsxErrText.includes("SyntaxError") || !jsxErrText.includes("jsx-early.jsx:2:10"))
+      throw new Error(`jsx-early.jsx early error must map to jsx-early.jsx:2:10, got exit ${jsxErr.exitCode}: ${jsxErrText}`);
+
+    // Runtime stack frames in a relative module entry keep the entry path.
+    writeFileSync(join(tmp, "throw.mjs"), "export const boom = () => { throw new Error('boom'); };\nboom();\n");
+    const thrown = spawnSync([resolve(RUNNER), "throw.mjs"], { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 120_000 });
+    const thrownText = thrown.stdout.toString() + thrown.stderr.toString();
+    if (thrown.exitCode !== 1 || !thrownText.includes("Error: boom") || !thrownText.includes("throw.mjs:1:"))
+      throw new Error(`throw.mjs must keep throw.mjs:1:* stack frame, got exit ${thrown.exitCode}: ${thrownText}`);
+
+    // Limits (--max-instructions, --timeout) work on module entries.
+    const instrOk = spawnSync([resolve(RUNNER), "tiny.mjs", "--max-instructions=50000"], { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 120_000 });
+    if (instrOk.exitCode !== 0 || instrOk.stdout.toString().split(/\r?\n/)[0] !== "1")
+      throw new Error(`tiny.mjs under --max-instructions=50000 must print 1, got exit ${instrOk.exitCode}: ${instrOk.stderr.toString()}`);
+    writeFileSync(join(tmp, "spin.mjs"), "export const x = 1;\nfor (;;) {}\n");
+    const timed = spawnSync([resolve(RUNNER), "spin.mjs", "--compat-traditional-for-loop", "--timeout=50ms"], { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 120_000 });
+    const timedText = timed.stdout.toString() + timed.stderr.toString();
+    if (timed.exitCode !== 1 || !timedText.includes("timed out"))
+      throw new Error(`spin.mjs under --timeout=50ms must time out, got exit ${timed.exitCode}: ${timedText}`);
+
+    // GocciaBundler CLI compiles a module entry once and the resulting .gbc runs cleanly.
+    const gbcOut = join(tmp, "tiny.gbc");
+    const bundled = spawnSync([resolve(BUNDLER), "tiny.mjs", `--output=${gbcOut}`], { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 120_000 });
+    if (bundled.exitCode !== 0)
+      throw new Error(`GocciaBundler tiny.mjs failed with exit ${bundled.exitCode}: ${bundled.stderr.toString()}`);
+    const ranGbc = spawnSync([resolve(RUNNER), gbcOut], { cwd: tmp, stdout: "pipe", stderr: "pipe", timeout: 120_000 });
+    if (ranGbc.exitCode !== 0 || ranGbc.stdout.toString().split(/\r?\n/)[0] !== "1")
+      throw new Error(`GocciaRunner tiny.gbc must print 1, got exit ${ranGbc.exitCode}: ${ranGbc.stderr.toString()}`);
   } finally {
     clean(tmp);
   }
