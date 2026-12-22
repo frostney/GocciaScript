@@ -5270,6 +5270,16 @@ begin
       W := ObjOf(P);
       { a proxy on the chain: its [[Set]] with this object as the receiver }
       if W^.OKind = okProxy then Exit(ProxySetHook(P, Key, V, Obj, Ok));
+      { 10.4.6.9 a module namespace on the chain: its [[Set]] returns false for every key }
+      if W^.OKind = okModuleNS then begin SetFailReason := sfReadOnly; Ok := False; Exit(True); end;
+      { 10.4.3 a String object on the chain: its length and characters are non-writable data properties (10.1.9.2
+        step 2.a) }
+      if (W^.OKind = okStringObj) and
+         ((Key = AtomLength) or (IndexFromString(Key, Idx) and (Idx < StrOf(W^.Aux1)^.Len))) then
+      begin SetFailReason := sfReadOnly; Ok := False; Exit(True); end;
+      { 10.4.2 an array on the chain whose length is read-only: a non-writable data property too }
+      if (W^.OKind = okArray) and (Key = AtomLength) and ((W^.OFlags and 128) <> 0) then
+      begin SetFailReason := sfReadOnly; Ok := False; Exit(True); end;
       { 10.4.5.5 a typed array on the chain answers a canonical numeric key: an invalid index sets nothing (true), a
         valid one is a writable data property, so the receiver gets its own }
       if W^.OKind = okTypedArray then
