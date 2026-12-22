@@ -2810,12 +2810,12 @@ console.log("Malformed type annotations...");
       // check that calls IsReturnTypeStart), so the check times one read of
       // 4,000 levels of each shape against eight of 500 in one process
       // (scripts/test-cli/parse-growth.ts). On the macOS Intel runner a
-      // linear read took at most 2.65 times as long, beside the CLI checks,
-      // and that regression at least 6.7 times as long (5.75 on an arm64 Mac
-      // under load), so the bound is 4. It fails on growth faster than
-      // linear, not on a parse that is
-      // slower in proportion to its size, and it times the parse, not the
-      // compile after it. The compile profiler has no counter for the
+      // linear read took at most 2.65 times as long in 700 checks of these
+      // shapes beside the CLI checks, and that regression at least 6.7 times
+      // as long (6.85 on an arm64 Mac), so the bound is 4. It fails on growth
+      // near the square of the size, not on a parse that is slower in
+      // proportion to its size or grows as n^1.6, and it times the parse, not
+      // the compile after it. The compile profiler has no counter for the
       // return-type scan, so no count can stand in for the time here, as
       // verifyArrowProbeBound's does in test-cli-profiling.ts. A fixed bound on
       // one run's `compile_ns` was not seen failing; #3168 asks for the same
@@ -2842,8 +2842,10 @@ console.log("Malformed type annotations...");
         if (normalizeLineEndings(nestedRes.json.output) !== "null\n")
           throw new Error(`deeply nested return-type predicates (${name}) output mismatch: ${JSON.stringify(nestedRes.json.output)}`);
         const compileMs = Number(nestedRes.json.timing?.compile_ns) / 1e6;
+        if (!Number.isFinite(compileMs))
+          throw new Error(`deeply nested return-type predicates (${name}): the report has no timing.compile_ns, got ${JSON.stringify(nestedRes.json.timing)}`);
         console.log(`  deeply nested return-type predicates (${name}), ${depth} levels as a file: ` +
-          (Number.isFinite(compileMs) ? `compile took ${compileMs.toFixed(0)} ms` : "no compile time in the report"));
+          `compile took ${compileMs.toFixed(0)} ms`);
       }
     } finally {
       clean(tmp);
@@ -7470,19 +7472,19 @@ console.log("A generic function type as the first type argument...");
     // every parameter group of the others: a read that scanned the group again
     // for each of them grows with the square of the size. The check times one
     // read of 12,000 levels against eight of 1,500 in one process
-    // (scripts/test-cli/parse-growth.ts). The expression tree goccia:ast
-    // reports stops at the parser's tree height (MAX_TREE_HEIGHT in
-    // Goccia.NestingLimit.pas), past about 600 levels of this shape, so every
-    // read here walks the same tree for a time that does not grow with the
-    // size: about 25 of the 33 ms a read of 1,500 levels takes on the macOS
-    // Intel runner. A linear read there took at most 0.44 times as long, and
-    // with ParametersEnd in Goccia.Parser.TypeRanges.pas scanning every group
-    // again at least 4.0 times as long (6.1 on an arm64 Mac), so the bound
-    // is 1.5.
-    // It fails on growth faster than linear, not on a read that is slower in
-    // proportion to its size. One run of 32,000 levels timed against a fixed
-    // 1,000 ms failed on the macOS Intel runner, where that read's median was
-    // about 300 ms and the same build took up to 2.8 s (#3168).
+    // (scripts/test-cli/parse-growth.ts). The type reader stops reading a
+    // type's structure past MAX_TYPE_DEPTH (Goccia.Parser.TypeRanges.pas),
+    // two type depths per level here, so the tree goccia:ast reports stops
+    // growing past 128 levels and every read walks the same tree for a time
+    // that does not grow with the size: by the two sizes' times, about 25 of
+    // the 33 ms a read of 1,500 levels takes on the macOS Intel runner. A
+    // linear read there took at most 0.44 times as long in 176 checks beside
+    // the CLI checks, and with ParametersEnd in Goccia.Parser.TypeRanges.pas
+    // scanning every group again at least 4.0 times as long (5.75 on an arm64
+    // Mac under load), so the bound is 1.5. It fails on growth near the
+    // square of the size, not on a read that is slower in proportion to its
+    // size. It replaces one run of 32,000 levels against a fixed 1,000 ms,
+    // which failed on that runner (#3168).
     {
       const label = "heads nested through their parameter lists, read by goccia:ast";
       expectParseGrowsLinearly(label, tmp,
@@ -7502,7 +7504,9 @@ console.log("A generic function type as the first type argument...");
       const label = "32,000 heads nested through their parameter lists, read by goccia:ast";
       const res = expectOutput(label, "", ["--experimental-ast", astPath], "parsed 1\n", AST_PARSE_HANG_TIMEOUT_MS);
       const execMs = Number(res.json.timing?.exec_ns) / 1e6;
-      console.log(`  ${label}: ${Number.isFinite(execMs) ? `the run took ${execMs.toFixed(0)} ms` : "no run time in the report"}`);
+      if (!Number.isFinite(execMs))
+        throw new Error(`${label}: the report has no timing.exec_ns, got ${JSON.stringify(res.json.timing)}`);
+      console.log(`  ${label}: the run took ${execMs.toFixed(0)} ms`);
     }
 
     // A function's signature skipped under --warning-unsupported-features

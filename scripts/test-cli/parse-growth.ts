@@ -2,26 +2,23 @@
  * Whether a parse grows linearly with its input, judged inside one process.
  *
  * A check that times one run against a fixed number of milliseconds fails
- * whenever the machine holds that run up. On the hosted macOS Intel runner
- * one goccia:ast read that usually takes about 300 ms took more than 1,000 ms
- * in 1 to 2.5 per cent of its runs, alone and beside the CLI checks it ran
- * with, while the process did the same work (#3168). So the check times two
- * sizes in one process instead, in rounds that alternate which goes first,
- * and compares the fastest of each: a busy machine only adds time, so the
- * fastest of several is the nearest to the work itself, while a read that
- * grows with the square of its size is slow in every round. Alternating keeps
- * both sizes under the same conditions: timing each size in a stretch of its
- * own is what #2979 failed on. The smaller size is read FACTOR times in a row
- * for each read of the larger, so that on linear work both take about as
- * long. A busy machine holds a long stretch of work up more surely than a
- * short one, which can fit between two others: on that runner, with one read
- * of each size four times apart, the fastest larger read took up to 7.7 times
- * as long as the fastest smaller one during a whole run of the CLI checks,
- * where the usual ratio was about 4. With the stretches as long as each
- * other, that runner's worst ratio for a linear read was 2.65 in about 1,000
- * checks beside the CLI checks; the spread comes from neighbours that load
- * memory rather than the CPU (on an arm64 Mac, 18 processes streaming memory
- * spread it to 0.67 to 2.0, 18 busy loops only to 0.90 to 1.10).
+ * whenever the machine holds that run up (#3168; docs/testing.md has the
+ * rule). So the check times two sizes in one process instead, in rounds that
+ * alternate which goes first, and compares the fastest of each: a busy
+ * machine only adds time, so the fastest of several is the nearest to the
+ * work itself, while a read that grows with the square of its size is slow in
+ * every round. Alternating keeps both sizes under the same conditions: timing
+ * each size in a stretch of its own is what #2979 failed on. The smaller size
+ * is read FACTOR times in a row for each read of the larger, so that on
+ * linear work both take about as long. A busy machine holds a long stretch of
+ * work up more surely than a short one, which can fit between two others: on
+ * the macOS Intel runner, with one read of each size four times apart, the
+ * fastest larger read took up to 7.7 times as long as the fastest smaller one
+ * during a whole run of the CLI checks, where the usual ratio was about 4.
+ *
+ * It catches growth with the square of the size, not every growth faster
+ * than linear: with sizes eight times apart and a bound of 4, a read that
+ * grows as n^1.6 still passes.
  */
 
 import { writeFileSync } from "fs";
@@ -98,13 +95,19 @@ console.log(JSON.stringify(rounds));
   try {
     const res = runLoaderJson("", ["--experimental-ast", path], { timeout: opts.timeout, bin: opts.bin });
     if (res.exitCode !== 0 || res.json.ok !== true)
-      throw new Error(`the timed reads should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error)}`);
-    rounds = JSON.parse(normalizeLineEndings(res.json.output));
+      throw new Error(`the timed reads should run, got exit ${res.exitCode} ${JSON.stringify(res.json.error)}; ` +
+        `stderr ${JSON.stringify(res.stderr)}`);
+    try {
+      rounds = JSON.parse(normalizeLineEndings(res.json.output));
+    } catch (error) {
+      throw new Error(`the timed reads should print their rounds as JSON, got ${JSON.stringify(res.json.output)}`,
+        { cause: error });
+    }
   } catch (error) {
     // A read that grows with the square of its size may not finish its
     // rounds before the timeout.
     throw new Error(`${label} (${depths[0]} and ${depths[1]} levels in ${PARSE_GROWTH_ROUNDS} rounds): ` +
-      `${error instanceof Error ? error.message : String(error)}`);
+      `${error instanceof Error ? error.message : String(error)}`, { cause: error });
   }
   const small = Math.min(...rounds.map((round) => round[0]));
   const large = Math.min(...rounds.map((round) => round[1]));
