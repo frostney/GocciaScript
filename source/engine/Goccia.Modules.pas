@@ -2952,6 +2952,34 @@ begin
   PopRoots(2);
 end;
 
+{ ESM Phase Imports (tc39/proposal-esm-phase-imports, spec.emu at 20189c7b), sec-modulesource: ModuleSource()
+  throws a TypeError, called or constructed }
+function MS_Ctor(Args: PValue; Argc: Integer; var Res: TValue): Boolean;
+begin
+  Result := ThrowTypeError('ModuleSource cannot be called or constructed: import source makes module sources');
+end;
+
+{ the realm's %ModuleSource% and %ModuleSource.prototype%, which every source text module's source object in the
+  realm inherits from (ESM Phase Imports, sec-module-source-object and
+  sec-properties-of-the-%modulesource%-prototype-object): the function is no global; the proposal gives it no
+  [[Prototype]] and no length of its own, so it has ECMA-262's defaults for a built-in (%Function.prototype%, 0),
+  and its prototype property is fixed as every built-in constructor's and %AbstractModuleSource%'s is }
+procedure MakeModuleSourceIntrinsic;
+var Base: Integer; P: TValue;
+begin
+  Base := TempTop;
+  PushRoot(AbstractModuleSourceIntrinsic);
+  GetV(RootAt(Base), AtomPrototype, P);
+  PushRoot(P);
+  PushRoot(NewNativeFunction(MS_Ctor, 'ModuleSource', 0));
+  ObjOf(RootAt(Base + 2))^.OFlags := ObjOf(RootAt(Base + 2))^.OFlags or 32;   { a constructor }
+  PushRoot(MkPtr(NewPlainObject(RootAt(Base + 1), 4)));
+  DefineOwn(RootAt(Base + 2), AtomPrototype, RootAt(Base + 3), 0);
+  DefineOwn(RootAt(Base + 3), AtomConstructor, RootAt(Base + 2), pfHidden);
+  JSModSourceProto := RootAt(Base + 3);
+  PopRoots(4);
+end;
+
 { the realm's source object of the host's source module: an object whose prototype inherits from
   %AbstractModuleSource%.prototype (a WebAssembly.Module, say, in a host that has those) }
 function ModuleSourceOf(M: TModRec): TValue;
@@ -2962,14 +2990,7 @@ begin
     { a source text module's own source object, made once }
     E := ObjOf(JSModSources)^.Elements;
     if (E <> nil) and (E^.Len > M.Id) and IsObject(E^.Data[M.Id]) then Exit(E^.Data[M.Id]);
-    if not IsObject(JSModSourceProto) then
-    begin
-      C := AbstractModuleSourceIntrinsic;
-      PushRoot(C);
-      GetV(RootAt(TempTop - 1), AtomPrototype, P);
-      JSModSourceProto := MkPtr(NewPlainObject(P, 4));
-      PopRoots(1);
-    end;
+    if not IsObject(JSModSourceProto) then MakeModuleSourceIntrinsic;
     PushRoot(MkPtr(NewPlainObject(JSModSourceProto, 2)));
     DefineOwn(RootAt(TempTop - 1), JSModSourceKey, VTrue, pfHidden);
     while (ObjOf(JSModSources)^.Elements = nil) or (ObjOf(JSModSources)^.Elements^.Len <= M.Id) do
