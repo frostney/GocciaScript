@@ -59,7 +59,9 @@ const write = (root: string, path: string, content = "# doc\n"): void => {
 };
 
 const git = (root: string, ...args: string[]): void => {
-  const result = spawnSync("git", args, { cwd: root, encoding: "utf8" });
+  // Pass process.env explicitly: Bun's spawnSync ignores in-process edits to
+  // process.env when env is omitted.
+  const result = spawnSync("git", args, { cwd: root, encoding: "utf8", env: { ...process.env } });
   if (result.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${result.stderr}`);
 };
 
