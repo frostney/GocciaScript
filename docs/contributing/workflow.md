@@ -212,3 +212,29 @@ website or the nightly carries is delivered once CI passes.
   cd gocciascript-nightly-<platform>
   ./GocciaTestRunner -P tests
   ```
+
+### Merged worktrees
+
+A worktree whose pull request is merged holds no work, only its checkout and
+what a build left in it. `git-workflow`'s clean-up removes such a worktree
+after a merge, and keeps one that holds an ignored file it cannot tell from
+local data, because removing a worktree deletes its ignored files too
+([what is safe to remove](https://github.com/frostney/known-good-route/blob/main/git-workflow/references/merged-worktrees.md#safe-to-remove)).
+
+`.github/merged-worktrees.json` names the ignored paths a build of this
+repository writes again, beyond the build output the clean-up knows by
+itself (`build/`, `node_modules/`, `website/.next/`):
+
+| Path | Written again by |
+|---|---|
+| `source/units/Goccia.Version.Generated.inc` | `build.pas` |
+| `fixtures/ffi/libfixture.dylib`, `.so`, `.dll` | `fixtures/ffi/build.sh` |
+| `website/.source/` | `fumadocs-mdx`, in the site's `postinstall` |
+| `website/src/generated/` | `ensure-generated-manifest.ts` in the site's `postinstall`, `fetch-binaries.ts` in its `prebuild` |
+| `website/vendor/`, `website/public/engines/` | `fetch-binaries.ts` in the site's `prebuild` |
+
+A change that adds an ignored path a build or a script writes adds it to that
+file. A path that can hold something a person asked for or put there stays
+out: `tmp/`, where commands write the results and probes they were asked for,
+and any `.env` file. The clean-up reads the file at the worktree's own `HEAD`,
+so a branch made before a path was listed is still kept for it.
