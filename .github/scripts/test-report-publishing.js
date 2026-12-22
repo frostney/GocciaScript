@@ -115,3 +115,49 @@ test('workflow jobs that run after a failed dependency skip a cancelled run', ()
       `pr.yml job ${job} must still run after a failed dependency in a run that was not cancelled`);
   }
 });
+
+// Steps that use actions/github-script, each with the `retries` input of its
+// `with:` block. A step starts at six spaces, its keys sit at eight and its
+// inputs at ten; the script is a block scalar on deeper lines, so a `retries:`
+// inside it does not count.
+function githubScriptSteps(workflowPath) {
+  const steps = [];
+  let step = null;
+  const close = () => {
+    if (step && step.usesScript) steps.push(step);
+    step = null;
+  };
+  for (const line of readFileSync(workflowPath, 'utf8').split('\n')) {
+    if (/^ {6}- /.test(line)) {
+      close();
+      step = { name: null, usesScript: false, retries: 0 };
+    } else if (/^ {0,6}\S/.test(line)) {
+      close();
+      continue;
+    }
+    if (!step) continue;
+    const key = /^ {6}(?:- | {2})(name|uses): *(.*)$/.exec(line);
+    if (key && key[1] === 'name') step.name = key[2];
+    if (key && key[1] === 'uses' && key[2].startsWith('actions/github-script@')) step.usesScript = true;
+    const retries = /^ {10}retries: *['"]?(\d+)['"]? *(?:#.*)?$/.exec(line);
+    if (retries) step.retries = Number(retries[1]);
+  }
+  close();
+  return steps;
+}
+
+test('github-script steps try a failed GitHub API request again', () => {
+  const workflows = resolve(__dirname, '../workflows');
+  for (const file of readdirSync(workflows).filter(name => /\.ya?ml$/.test(name))) {
+    const path = join(workflows, file);
+    const steps = githubScriptSteps(path);
+    const uses = readFileSync(path, 'utf8').split('\n')
+      .filter(line => /^\s*(?:- )?uses: *actions\/github-script@/.test(line)).length;
+    assert.equal(steps.length, uses,
+      `${file} names actions/github-script ${uses} times, but this test read ${steps.length} steps that use it`);
+    for (const step of steps) {
+      assert.ok(step.retries >= 1,
+        `${file} step "${step.name}" uses actions/github-script without \`retries\`, so one 5xx answer from GitHub's API fails its job`);
+    }
+  }
+});
