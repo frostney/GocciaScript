@@ -26,13 +26,13 @@ type
   TBuildTarget = (btTests, btRunner, btLoaderBare, btFuzzHarness,
     btTestRunner, btTest262Runner, btTOMLComplianceRunner,
     btYAMLComplianceRunner,
-    btBenchmarkRunner, btBundler, btREPL, btEngine, btListingScan);
+    btBenchmarkRunner, btBundler, btREPL, btEngine, btListingScan, btGenerate);
 
 const
   BUILD_TARGET_NAMES: array[TBuildTarget] of string = (
     'tests', 'runner', 'loaderbare', 'fuzzharness', 'testrunner',
     'test262runner', 'tomlcompliancerunner', 'yamlcompliancerunner',
-    'benchmarkrunner', 'bundler', 'repl', 'engine', 'listingscan');
+    'benchmarkrunner', 'bundler', 'repl', 'engine', 'listingscan', 'generate');
 
   { The JS preludes compiled into the engine, as (source in source/engine/prelude, include, constant) }
   GOCCIA_PRELUDES: array[0..23, 0..2] of string = (
@@ -1168,7 +1168,8 @@ var
   Text: TStringBuilder;
   K: Integer;
 begin
-  Snap := 'build' + DirectorySeparator + 'engine' + DirectorySeparator + 'snap' + GocciaVariantSuffix + '.bin';
+  { each program's own file: CI's compile-programs.py builds several programs of one variant at once }
+  Snap := 'build' + DirectorySeparator + 'engine' + DirectorySeparator + 'snap-' + ATarget + GocciaVariantSuffix + '.bin';
   Empty := 'build' + DirectorySeparator + 'engine' + DirectorySeparator + 'snap-empty.js';
   WriteIfChanged(Empty, 'const x = 0;' + LineEnding);
   { the benchmark runner fails a file without benchmarks: its run measures one, as briefly as the settings allow }
@@ -1548,6 +1549,17 @@ procedure BuildScriptLoaderBare;
 begin
   CheckEngineCompiler;
   BuildEngineProgram('source/app/GocciaScriptLoaderBare.dpr', 'loaderbare', 'build' + DirectorySeparator + 'GocciaScriptLoaderBare');
+end;
+
+{ generate: writes the sources the engine programs generate (the version include, which every run writes, the JS
+  preludes and the test262 corrections) and builds nothing. CI's compile-programs.py runs it before it builds several
+  engine programs at once: each build then finds them unchanged and writes none of them while another one's compiler
+  reads them, so no build compiles a unit again because a file it read was replaced in the meantime. }
+procedure GenerateEngineSources;
+begin
+  GenerateEnginePreludes;
+  GenerateTest262Corrections;
+  WriteLn('Generated the engine programs'' sources in ', GocciaGeneratedDirectory);
 end;
 
 { listingscan: two FPC miscompiles that only the generated code shows, both fixed in fpc-toolchain's 3.3.1+10 and kept
@@ -2089,6 +2101,7 @@ begin
     btREPL: BuildREPL;
     btEngine: BuildEngine;
     btListingScan: ScanListings;
+    btGenerate: GenerateEngineSources;
   end;
 end;
 
@@ -2168,8 +2181,9 @@ begin
     so engine signature changes cannot leave the nightly harness broken. }
   if BuildTriggers.Count = 0 then
     for I := Ord(Low(TBuildTarget)) to Ord(High(TBuildTarget)) do
-      { listingscan checks the compiler's output and builds nothing: CI and ./build.pas listingscan run it }
-      if TBuildTarget(I) <> btListingScan then
+      { listingscan checks the compiler's output and generate writes sources each build writes anyway: neither
+        builds anything, and CI and ./build.pas listingscan or generate run them }
+      if not (TBuildTarget(I) in [btListingScan, btGenerate]) then
         BuildTriggers.Add(BUILD_TARGET_NAMES[TBuildTarget(I)]);
 
   { Resolve and validate the complete selection before removing any cache. }
