@@ -4,6 +4,7 @@
 **Area:** `parser`, `types as comments`, `modules`, `goccia:ast`
 **Related:** [#3072](https://github.com/frostney/GocciaScript/issues/3072),
 [#3089](https://github.com/frostney/GocciaScript/issues/3089),
+[ADR 0140](0140-an-entry-with-module-syntax-runs-as-a-module.md),
 [ADR 0161](0161-goccia-ast-reports-type-level-declarations-by-kind.md),
 [ADR 0291](0291-an-interface-declaration-is-read-part-by-part.md),
 [Type annotations](../type-annotations.md), [goccia:ast](../built-ins-ast.md)

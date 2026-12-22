@@ -3454,6 +3454,15 @@ console.log("export default interface...");
     const nonStrict = runLoaderJson(erased[0].source, ["--compat-non-strict-mode"]);
     if (nonStrict.exitCode !== 0 || normalizeLineEndings(nonStrict.json.output) !== "ran\n")
       throw new Error(`export default interface in non-strict mode: should run, got ${JSON.stringify(nonStrict.json)}`);
+
+    // Script code takes an export at the top level (ADR 0140), so the form is
+    // erased there as `export interface` is, while a default export of a
+    // value stays refused.
+    const inScript = runLoaderJson(erased[0].source, ["--source-type=script"]);
+    if (inScript.exitCode !== 0 || normalizeLineEndings(inScript.json.output) !== "ran\n")
+      throw new Error(`export default interface in script code: should run, got ${JSON.stringify(inScript.json)}`);
+    refused("export default of a value in script code", `export default 1;\n${after}`, ["--source-type=script"],
+      { message: "Cannot use import or export outside a module", line: 1, column: 1 });
   } finally {
     clean(tmp);
   }

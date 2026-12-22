@@ -20254,7 +20254,8 @@ end;
 // (§13.1.1), and no other code has a default export. So a name on a later
 // line makes it a declaration under ASI too, as it does for TypeScript. What
 // follows the name is asked as after `export interface`, so
-// SkipInterfaceDeclaration refuses the same heads.
+// SkipInterfaceDeclaration refuses the same heads. A script that keeps its
+// exports (ADR 0140) is read the same way.
 function TGocciaParser.IsTypeDeclaration(const ANextTokens, ALaterLineTokens,
   AAfterWordNameTokens: TTypeTokenSet;
   const AAfterExportDefault: Boolean): Boolean;
