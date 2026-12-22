@@ -316,8 +316,9 @@ jobs:
 
           mkdir -p "build"
 
-          # compile-programs.py writes the baked version constants
-          # (Goccia.Version.Generated.inc) before its compilers start.
+          # compile-programs.py's build.pas generate run writes the baked
+          # version constants (Goccia.Version.Generated.inc), with one build
+          # date for the step, before its compilers start.
           # Use the runner's cores without sharing FPC unit/resource caches.
           # All programs still receive -B and the same production flags.
           if [ "$OS" = darwin ]; then
@@ -526,6 +527,7 @@ jobs:
             JOBS="$(nproc)"
           fi
           if [ "$JOBS" -gt 4 ]; then JOBS=4; fi
+          # shellcheck disable=SC2086 # EXTRA_FLAGS holds several options
           python3 .github/scripts/compile-programs.py --jobs "$JOBS" --variant FaultInjection \
             --variant-flags=-dGOCCIA_FAULT_INJECTION "${{ matrix.cpu }}" "${{ matrix.os }}" -- $EXTRA_FLAGS
 
