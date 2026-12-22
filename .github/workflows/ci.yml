@@ -194,6 +194,9 @@ jobs:
       - name: Check CI report publishing helpers
         run: node --test .github/scripts/test-report-publishing.js
 
+      - name: Check shared artifact upload action
+        run: node --test .github/scripts/test-upload-artifact-action.js
+
   build:
     needs: supersede
     # Only the Darwin targets need a macOS runner, the scarcest kind this
@@ -387,30 +390,12 @@ jobs:
         run: bash ./.github/scripts/check-glibc-floor.sh "${{ matrix.target }}" ci-artifacts
 
       - name: Upload build artifacts
-        id: upload-build
-        continue-on-error: true
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: gocciascript-${{ matrix.target }}
           retention-days: 1
           path: ci-artifacts/*
           if-no-files-found: error
-
-      - name: Wait before retrying build upload
-        if: steps.upload-build.outcome == 'failure'
-        run: sleep 10
-
-      - name: Retry build artifact upload
-        if: steps.upload-build.outcome == 'failure'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: gocciascript-${{ matrix.target }}
-          retention-days: 1
-          path: ci-artifacts/*
-          if-no-files-found: error
-          # This job is the only producer of this target's artifact. Replace
-          # an incomplete upload if the first attempt failed after creation.
-          overwrite: true
 
   # The applications built with Goccia.FaultInjection's hook, for every
   # target, for the cli job's engine-fault checks (scripts/test-engine-faults.ts):
@@ -525,7 +510,7 @@ jobs:
             ./build.pas --prod runner testrunner benchmarkrunner bundler repl loaderbare test262runner fuzzharness tomlcompliancerunner yamlcompliancerunner
 
       - name: Upload the fault-injection applications
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: fault-injection-${{ matrix.target }}
           path: build/Goccia*FaultInjection*
@@ -632,34 +617,13 @@ jobs:
 
       # The modules, ICU's data and its license, which the release and the
       # nightly publish as gocciascript-<label>-wasm32-wasip1.tar.gz
-      # (package-release-archive.sh), with the build job's one retry of a
-      # failed upload
+      # (package-release-archive.sh).
       - name: Upload the modules
         if: matrix.shard == 1
-        id: upload-wasm
-        continue-on-error: true
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: gocciascript-wasm32-wasip1
           retention-days: 1
-          path: |
-            build/GocciaRunner
-            build/GocciaTestRunner
-            build/wasm-icu/icudt*.dat
-            build/wasm-icu/ICU-LICENSE.txt
-          if-no-files-found: error
-
-      - name: Wait before retrying the module upload
-        if: matrix.shard == 1 && steps.upload-wasm.outcome == 'failure'
-        run: sleep 10
-
-      - name: Retry the module upload
-        if: matrix.shard == 1 && steps.upload-wasm.outcome == 'failure'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: gocciascript-wasm32-wasip1
-          retention-days: 1
-          overwrite: true
           path: |
             build/GocciaRunner
             build/GocciaTestRunner
@@ -746,7 +710,7 @@ jobs:
 
       - name: Upload Win32 exception measurements
         if: always() && matrix.target == 'i386-win32'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: win32-safeseh-measurements
           if-no-files-found: error
@@ -763,7 +727,7 @@ jobs:
 
       - name: Upload JavaScript test results
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: javascript-test-results-${{ matrix.target }}
           if-no-files-found: error
@@ -789,7 +753,7 @@ jobs:
 
       - name: Upload heap snapshot round-trip counts
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: heap-snapshot-roundtrip-${{ matrix.target }}
           if-no-files-found: ignore
@@ -888,10 +852,8 @@ jobs:
 
       # It is the library this job's own run of the suite opened above.
       - name: Upload FFI fixture library
-        id: upload-ffi-fixture
         if: ${{ !cancelled() }}
-        continue-on-error: true
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: gocciascript-ffi-fixture-${{ matrix.target }}
           retention-days: 1
@@ -900,25 +862,6 @@ jobs:
             fixtures/ffi/libfixture.so
             fixtures/ffi/libfixture.dylib
             fixtures/ffi/libfixture.dll
-
-      - name: Wait before retrying the FFI fixture library upload
-        if: ${{ !cancelled() && steps.upload-ffi-fixture.outcome == 'failure' }}
-        run: sleep 10
-
-      - name: Retry the FFI fixture library upload
-        if: ${{ !cancelled() && steps.upload-ffi-fixture.outcome == 'failure' }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: gocciascript-ffi-fixture-${{ matrix.target }}
-          retention-days: 1
-          if-no-files-found: error
-          path: |
-            fixtures/ffi/libfixture.so
-            fixtures/ffi/libfixture.dylib
-            fixtures/ffi/libfixture.dll
-          # This job is the only producer of this target's library. Replace
-          # an incomplete upload if the first attempt failed after creation.
-          overwrite: true
 
       # The TOML, YAML and JSON5 compliance suites take seconds, so they run
       # here instead of in jobs of their own, which would each wait for a
@@ -965,7 +908,7 @@ jobs:
 
       - name: Upload TOML compliance report
         if: ${{ !cancelled() && steps.toml.outcome != 'skipped' }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: toml-test-results-${{ matrix.target }}
           retention-days: 1
@@ -978,7 +921,7 @@ jobs:
 
       - name: Upload YAML compliance report
         if: ${{ !cancelled() && steps.yaml.outcome != 'skipped' }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: yaml-test-results-${{ matrix.target }}
           if-no-files-found: ignore
@@ -1025,7 +968,7 @@ jobs:
 
       - name: Upload JSON5 compliance report
         if: ${{ !cancelled() && steps.json5.outcome != 'skipped' }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: json5-test-results-${{ matrix.target }}
           retention-days: 1
@@ -1116,7 +1059,7 @@ jobs:
 
       - name: Upload test262 shard
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: test262-shard-${{ strategy.job-index }}
           retention-days: 30
@@ -1180,7 +1123,7 @@ jobs:
 
       - name: Upload test262 results
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: test262-results
           retention-days: 30
@@ -1188,7 +1131,7 @@ jobs:
 
       - name: Upload test262 profile
         if: github.ref == 'refs/heads/main' && hashFiles('test262-profile-aggregate.json') != '' && hashFiles('test262-profile-details/**') != ''
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: test262-profile
           retention-days: 30
@@ -1289,7 +1232,7 @@ jobs:
 
       - name: Upload AWFY report
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: awfy-report
           retention-days: 30
@@ -1393,7 +1336,7 @@ jobs:
 
       - name: Upload JetStream report
         if: always() && hashFiles('jetstream-report.json') != ''
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: jetstream-report
           retention-days: 30
@@ -1498,7 +1441,7 @@ jobs:
 
       - name: Upload Web Tooling workload report
         if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: web-tooling-report-${{ matrix.workload }}
           retention-days: 30
@@ -1539,7 +1482,7 @@ jobs:
             web-tooling-reports/*.json
 
       - name: Upload Web Tooling report
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: web-tooling-report
           retention-days: 30
@@ -1679,7 +1622,7 @@ jobs:
 
       - name: Upload benchmark profile
         if: github.ref == 'refs/heads/main' && matrix.target == 'x86_64-linux' && hashFiles('benchmark-profile-aggregate.json') != '' && hashFiles('profile-baseline/**') != ''
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: benchmark-profile
           retention-days: 30
@@ -1830,7 +1773,7 @@ jobs:
 
       - name: Upload es-toolkit validation report
         if: always() && matrix.target == 'x86_64-linux'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: es-toolkit-validation
           retention-days: 7
@@ -1877,7 +1820,7 @@ jobs:
         run: bash ./.github/scripts/stage-build-artifacts.sh build release-artifacts
 
       - name: Upload release artifact bundle
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: ./.github/actions/upload-artifact
         with:
           name: gocciascript-release-${{ matrix.target }}
           if-no-files-found: ignore

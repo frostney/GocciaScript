@@ -1,0 +1,406 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { readFileSync, readdirSync } = require('node:fs');
+const { join, resolve } = require('node:path');
+
+const REPO_ROOT = resolve(__dirname, '../..');
+const WORKFLOWS_DIR = join(REPO_ROOT, '.github/workflows');
+const ACTION_PATH = join(REPO_ROOT, '.github/actions/upload-artifact/action.yml');
+
+const V7_USES = 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a';
+const V4_USES = 'actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02';
+const SHARED_USES = './.github/actions/upload-artifact';
+
+function stripComment(value) {
+  let inSingle = false;
+  let inDouble = false;
+  for (let i = 0; i < value.length; i += 1) {
+    const ch = value[i];
+    if (ch === "'" && !inDouble) inSingle = !inSingle;
+    else if (ch === '"' && !inSingle) inDouble = !inDouble;
+    else if (ch === '#' && !inSingle && !inDouble && (i === 0 || /\s/.test(value[i - 1]))) {
+      return value.slice(0, i).trim();
+    }
+  }
+  return value.trim();
+}
+
+function unquote(value) {
+  const trimmed = stripComment(value);
+  if (
+    (trimmed.startsWith("'") && trimmed.endsWith("'")) ||
+    (trimmed.startsWith('"') && trimmed.endsWith('"'))
+  ) {
+    return trimmed.slice(1, -1);
+  }
+  return trimmed;
+}
+
+// Parse top-level `inputs:` or `outputs:` map entries from an action.yml file.
+function parseActionSection(text, sectionName) {
+  const lines = text.split('\n');
+  const entries = new Map();
+  let inSection = false;
+  let currentKey = null;
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (/^\S/.test(line)) {
+      inSection = line.trim() === `${sectionName}:`;
+      currentKey = null;
+      continue;
+    }
+    if (!inSection || /^\s*#/.test(line) || !line.trim()) continue;
+    const keyMatch = /^ {2}([\w-]+):\s*$/.exec(line);
+    if (keyMatch) {
+      currentKey = keyMatch[1];
+      entries.set(currentKey, {});
+      continue;
+    }
+    const propMatch = /^ {4}([\w-]+):(.*)$/.exec(line);
+    if (currentKey && propMatch) {
+      entries.get(currentKey)[propMatch[1]] = unquote(propMatch[2]);
+    }
+  }
+  return entries;
+}
+
+// Parse a `steps:` sequence at the given item indentation (2 for composite
+// action `runs.steps`, 6 for workflow `jobs.<id>.steps`).
+function parseSteps(lines, startIndex, endIndex, itemIndent) {
+  const steps = [];
+  const prefix = ' '.repeat(itemIndent);
+  const propPrefix = ' '.repeat(itemIndent + 2);
+  const withPrefix = ' '.repeat(itemIndent + 4);
+  const stepStartRe = new RegExp(`^${prefix}- (.*)$`);
+  const propRe = new RegExp(`^${propPrefix}([\\w-]+):(.*)$`);
+  const withRe = new RegExp(`^${withPrefix}([\\w-]+):(.*)$`);
+
+  let current = null;
+  let blockTarget = null;
+  let blockKey = null;
+  let blockIndent = 0;
+
+  for (let i = startIndex; i < endIndex; i += 1) {
+    const line = lines[i];
+    if (blockTarget) {
+      if (!line.trim()) {
+        blockTarget[blockKey] += '\n';
+        continue;
+      }
+      const indent = line.match(/^ */)[0].length;
+      if (indent >= blockIndent) {
+        blockTarget[blockKey] += (blockTarget[blockKey] ? '\n' : '') + line.slice(blockIndent);
+        continue;
+      }
+      blockTarget = null;
+      blockKey = null;
+    }
+
+    if (/^\s*#/.test(line) || !line.trim()) continue;
+
+    const startMatch = stepStartRe.exec(line);
+    if (startMatch) {
+      current = { with: {} };
+      steps.push(current);
+      const rest = startMatch[1];
+      const kv = /^([\w-]+):(.*)$/.exec(rest);
+      if (kv) {
+        current[kv[1]] = unquote(kv[2]);
+      }
+      continue;
+    }
+    if (!current) continue;
+
+    const propMatch = propRe.exec(line);
+    if (propMatch) {
+      const [, key, rawVal] = propMatch;
+      const trimmed = stripComment(rawVal);
+      if (key === 'with') {
+        current.with = {};
+      } else if (trimmed === '|' || trimmed === '>') {
+        current[key] = '';
+        blockTarget = current;
+        blockKey = key;
+        blockIndent = itemIndent + 4;
+      } else {
+        current[key] = unquote(rawVal);
+      }
+      continue;
+    }
+
+    const withMatch = withRe.exec(line);
+    if (withMatch) {
+      const [, key, rawVal] = withMatch;
+      const trimmed = stripComment(rawVal);
+      if (trimmed === '|' || trimmed === '>') {
+        current.with[key] = '';
+        blockTarget = current.with;
+        blockKey = key;
+        blockIndent = itemIndent + 6;
+      } else {
+        current.with[key] = unquote(rawVal);
+      }
+    }
+  }
+  return steps;
+}
+
+function parseActionSteps(text) {
+  const lines = text.split('\n');
+  let start = -1;
+  for (let i = 0; i < lines.length; i += 1) {
+    if (/^ {2}steps:\s*$/.test(lines[i])) {
+      start = i + 1;
+      break;
+    }
+  }
+  assert.notEqual(start, -1, 'action.yml must define runs.steps');
+  return parseSteps(lines, start, lines.length, 4);
+}
+
+function parseWorkflowJobs(text) {
+  const lines = text.split('\n');
+  const jobs = new Map();
+  let inJobs = false;
+  let currentJob = null;
+  let jobStart = -1;
+
+  const finishJob = end => {
+    if (!currentJob) return;
+    let stepsStart = -1;
+    for (let i = jobStart; i < end; i += 1) {
+      if (/^ {4}steps:\s*$/.test(lines[i])) {
+        stepsStart = i + 1;
+        break;
+      }
+    }
+    const steps = stepsStart === -1 ? [] : parseSteps(lines, stepsStart, end, 6);
+    jobs.set(currentJob, { steps });
+  };
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (/^\S/.test(line)) {
+      finishJob(i);
+      currentJob = null;
+      inJobs = line.trim() === 'jobs:';
+      continue;
+    }
+    if (!inJobs) continue;
+    const jobMatch = /^ {2}([\w-]+):\s*$/.exec(line);
+    if (jobMatch) {
+      finishJob(i);
+      currentJob = jobMatch[1];
+      jobStart = i + 1;
+    }
+  }
+  finishJob(lines.length);
+  return jobs;
+}
+
+function loadWorkflows() {
+  const result = new Map();
+  for (const file of readdirSync(WORKFLOWS_DIR).filter(name => /\.ya?ml$/.test(name)).sort()) {
+    const text = readFileSync(join(WORKFLOWS_DIR, file), 'utf8');
+    result.set(file, parseWorkflowJobs(text));
+  }
+  return result;
+}
+
+test('every workflow artifact upload uses the shared composite action with required inputs', () => {
+  const workflows = loadWorkflows();
+  let sharedCount = 0;
+  for (const [file, jobs] of workflows) {
+    for (const [jobId, { steps }] of jobs) {
+      for (const step of steps) {
+        const uses = step.uses || '';
+        assert.doesNotMatch(
+          uses,
+          /^actions\/upload-artifact@/,
+          `${file} job ${jobId} step "${step.name}" calls ${uses} directly; use ${SHARED_USES}`,
+        );
+        if (uses === SHARED_USES) {
+          sharedCount += 1;
+          assert.ok(step.with.name, `${file} job ${jobId} step "${step.name}" must set with.name`);
+          assert.ok(step.with.path, `${file} job ${jobId} step "${step.name}" must set with.path`);
+        }
+      }
+    }
+  }
+  assert.ok(sharedCount >= 47, `expected at least 47 shared upload steps, found ${sharedCount}`);
+});
+
+test('fuzz.yml pins action-version v4 and all other workflows default to v7', () => {
+  const workflows = loadWorkflows();
+  for (const [file, jobs] of workflows) {
+    for (const [jobId, { steps }] of jobs) {
+      for (const step of steps) {
+        if (step.uses !== SHARED_USES) continue;
+        if (file === 'fuzz.yml') {
+          assert.equal(
+            step.with['action-version'],
+            'v4',
+            `fuzz.yml job ${jobId} step "${step.name}" must keep action-version: v4`,
+          );
+        } else {
+          assert.notEqual(
+            step.with['action-version'],
+            'v4',
+            `${file} job ${jobId} step "${step.name}" must use the default v7 pin, not v4`,
+          );
+        }
+      }
+    }
+  }
+});
+
+test('composite action pins both upload-artifact SHAs, forwards inputs/outputs, and retries once fatally', () => {
+  const text = readFileSync(ACTION_PATH, 'utf8');
+  const inputs = parseActionSection(text, 'inputs');
+  const outputs = parseActionSection(text, 'outputs');
+  const steps = parseActionSteps(text);
+
+  const expectedDefaults = {
+    name: 'artifact',
+    'if-no-files-found': 'warn',
+    'retention-days': '',
+    'compression-level': '6',
+    overwrite: 'false',
+    'include-hidden-files': 'false',
+    archive: 'true',
+    'action-version': 'v7',
+  };
+  assert.equal(inputs.get('path')?.required, 'true', 'path input must be required');
+  for (const [key, def] of Object.entries(expectedDefaults)) {
+    assert.ok(inputs.has(key), `action.yml must declare input ${key}`);
+    assert.equal(inputs.get(key).default, def, `input ${key} default must be ${JSON.stringify(def)}`);
+  }
+
+  for (const out of ['artifact-id', 'artifact-url', 'artifact-digest']) {
+    assert.ok(outputs.has(out), `action.yml must declare output ${out}`);
+    assert.match(outputs.get(out).value, /retry-v7.*retry-v4.*first-v7.*first-v4/);
+  }
+
+  const byId = new Map(steps.filter(s => s.id).map(s => [s.id, s]));
+  const validateStep = steps.find(s => /Validate action version/.test(s.name || ''));
+  assert.ok(validateStep, 'action.yml must validate unsupported action-version values');
+  assert.match(validateStep.if || '', /always\(\)/);
+  assert.match(validateStep.run || '', /exit 1/);
+
+  const waitStep = steps.find(s => /sleep 10/.test(s.run || ''));
+  assert.ok(waitStep, 'action.yml must pause 10 seconds before retrying');
+  assert.equal(waitStep.shell, 'bash', 'pause step must use bash for Linux/macOS/Windows portability');
+  assert.match(waitStep.if || '', /!cancelled\(\)/);
+  assert.match(waitStep.if || '', /steps\.first-v7\.outcome == 'failure'/);
+  assert.match(waitStep.if || '', /steps\.first-v4\.outcome == 'failure'/);
+
+  const sharedInputs = [
+    'name', 'path', 'if-no-files-found', 'retention-days',
+    'compression-level', 'include-hidden-files',
+  ];
+
+  for (const [ver, uses, hasArchive] of [
+    ['v7', V7_USES, true],
+    ['v4', V4_USES, false],
+  ]) {
+    const first = byId.get(`first-${ver}`);
+    const retry = byId.get(`retry-${ver}`);
+    assert.ok(first, `missing first-${ver} step`);
+    assert.ok(retry, `missing retry-${ver} step`);
+
+    assert.equal(first.uses, uses);
+    assert.equal(first['continue-on-error'], 'true', `first-${ver} must set continue-on-error: true`);
+    assert.match(first.if || '', /always\(\)/, `first-${ver} must use always() so failure()/always() callers run`);
+    assert.equal(first.with.overwrite, '${{ inputs.overwrite }}');
+
+    assert.equal(retry.uses, uses);
+    assert.notEqual(retry['continue-on-error'], 'true', `retry-${ver} must fail the job when it fails`);
+    assert.match(retry.if || '', new RegExp(`!cancelled\\(\\).*steps\\.first-${ver}\\.outcome == 'failure'`));
+    assert.equal(retry.with.overwrite, 'true', `retry-${ver} must set overwrite: true`);
+
+    for (const step of [first, retry]) {
+      for (const key of sharedInputs) {
+        assert.equal(step.with[key], `\${{ inputs.${key} }}`, `${step.id} must forward ${key}`);
+      }
+      if (hasArchive) {
+        assert.equal(step.with.archive, '${{ inputs.archive }}', `${step.id} must forward archive`);
+      } else {
+        assert.equal(step.with.archive, undefined, `${step.id} must not pass v7-only archive input to v4`);
+      }
+    }
+  }
+});
+
+test('jobs checking out base.sha restore the PR upload action before uploading', () => {
+  const workflows = loadWorkflows();
+  let checkedBaseJobs = 0;
+  for (const [file, jobs] of workflows) {
+    for (const [jobId, { steps }] of jobs) {
+      const checksOutBase = steps.some(
+        s => (s.uses || '').startsWith('actions/checkout@') && /base\.sha/.test(s.with.ref || ''),
+      );
+      const uploadIdx = steps.findIndex(s => s.uses === SHARED_USES);
+      if (!checksOutBase || uploadIdx === -1) continue;
+      checkedBaseJobs += 1;
+      const restoreIdx = steps.findIndex(
+        s =>
+          s.run &&
+          s.run.includes('$GITHUB_SHA:.github/actions/upload-artifact/action.yml') &&
+          s.run.includes('.github/actions/upload-artifact/action.yml'),
+      );
+      assert.ok(
+        restoreIdx !== -1 && restoreIdx < uploadIdx,
+        `${file} job ${jobId} checks out base.sha and calls ${SHARED_USES} without first restoring action.yml from $GITHUB_SHA`,
+      );
+    }
+  }
+  assert.equal(checkedBaseJobs, 2, 'expected pr.yml build-main and benchmark-layouts to be checked');
+});
+
+function artifactPatternToRegex(pattern) {
+  const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*');
+  return new RegExp(`^${escaped}$`);
+}
+
+function uploadNameToRegex(name) {
+  // Replace GitHub Actions expressions like ${{ matrix.target }} with wildcards.
+  const replaced = name.replace(/\$\{\{[^}]+\}\}/g, '*');
+  return artifactPatternToRegex(replaced);
+}
+
+test('every download-artifact reader matches an upload artifact name', () => {
+  const workflows = loadWorkflows();
+  const uploadsByWorkflow = new Map();
+  for (const [file, jobs] of workflows) {
+    const names = [];
+    for (const { steps } of jobs.values()) {
+      for (const step of steps) {
+        if (step.uses === SHARED_USES && step.with.name) {
+          names.push(step.with.name);
+        }
+      }
+    }
+    uploadsByWorkflow.set(file, names);
+  }
+
+  for (const [file, jobs] of workflows) {
+    // nightly.yml downloads artifacts produced by ci.yml.
+    const producerFile = file === 'nightly.yml' ? 'ci.yml' : file;
+    const producerUploads = uploadsByWorkflow.get(producerFile) || [];
+    for (const [jobId, { steps }] of jobs) {
+      for (const step of steps) {
+        if (!(step.uses || '').startsWith('actions/download-artifact@')) continue;
+        const target = step.with.name || step.with.pattern;
+        if (!target) continue; // download-all (e.g. ci.yml release)
+        const targetRe = uploadNameToRegex(target);
+        const matches = producerUploads.some(
+          up => up === target || targetRe.test(up) || uploadNameToRegex(up).test(target.replace(/\$\{\{[^}]+\}\}/g, 'x')),
+        );
+        assert.ok(
+          matches,
+          `${file} job ${jobId} downloads "${target}", which matches no upload in ${producerFile}`,
+        );
+      }
+    }
+  }
+});

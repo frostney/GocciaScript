@@ -173,8 +173,9 @@ jobs:
 
       - name: Upload reproducers
         if: failure()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: ./.github/actions/upload-artifact
         with:
+          action-version: v4
           name: fuzz-reproducers
           path: |
             build/fuzz/reproducers/**
@@ -358,8 +359,9 @@ jobs:
 
       - name: Upload reproducers
         if: failure()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: ./.github/actions/upload-artifact
         with:
+          action-version: v4
           name: heap-snapshot-fuzz-reproducers
           path: |
             build/fuzz/heap-snapshot-reproducers/**
@@ -501,8 +503,9 @@ jobs:
 
       - name: Upload memory-safety logs
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: ./.github/actions/upload-artifact
         with:
+          action-version: v4
           name: memory-safety
           path: build/*.log
           if-no-files-found: ignore
