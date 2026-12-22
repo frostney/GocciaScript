@@ -19958,8 +19958,13 @@ begin
             Advance;
             SkipUnsupportedFunctionSignature;
           end;
-        gttEOF, gttSemicolon, gttRightParen, gttRightBracket, gttRightBrace:
+        // At the end of the source the head reports the missing body, as
+        // TypeScript does.
+        gttEOF:
           ;
+        gttSemicolon, gttRightParen, gttRightBracket, gttRightBrace:
+          RaiseSyntaxErrorAtCursor('Expected expression',
+            SSuggestExpressionExpected);
       else
         if IsAsyncFunctionStart then
         begin

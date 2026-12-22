@@ -3612,8 +3612,8 @@ console.log("An ambient class, enum, namespace or module needs its body...");
   // `implements` list is read as an interface's `extends` list is: an entry is
   // a name or a qualified name with or without type arguments, and after it
   // comes a `,` or the `{`. The `extends` expression ends where an
-  // expression would: a `.` or a `?.` needs a name after it, and an operator
-  // starts none. A module named by a string has a body or ends
+  // expression would: a `.` or a `?.` needs a name after it, and an operator,
+  // a `;` or a `}` starts none. A module named by a string has a body or ends
   // where a statement ends: at a `;`, a `}`, the end of the source, or under
   // ASI a line break. The skip used to go on to the next `{` or `;` instead,
   // so the statements it passed were erased and the next block was taken for
@@ -3779,7 +3779,7 @@ console.log("An ambient class, enum, namespace or module needs its body...");
   ];
 
   // An `extends` expression that has no end: a `.` or a `?.` with no name
-  // after it, or an operator where the expression starts. A block on the
+  // after it, or an operator, a `;` or a `}` where the expression starts. A block on the
   // next line was taken for the body and erased. The class that is not
   // ambient reports these with the same messages.
   const extendsWithoutEnd = [
@@ -3788,6 +3788,8 @@ console.log("An ambient class, enum, namespace or module needs its body...");
     { desc: "a block after new and a dot", source: `declare class C extends new.\n${block}${after}`, message: propertyAfterDot, line: 2, column: 1 },
     { desc: "a slash after a dot", source: `declare class C extends A. / 2 {}\n${after}`, message: propertyAfterDot, line: 1, column: 28 },
     { desc: "an operator where the expression starts", source: `declare class C extends +\n${block}${after}`, message: "Expected expression", line: 1, column: 25 },
+    { desc: "a semicolon where the expression starts", source: `declare class C extends ;\n${after}`, message: "Expected expression", line: 1, column: 25 },
+    { desc: "the closing brace of the enclosing block where the expression starts", source: `{ declare class C extends }\n${after}`, message: "Expected expression", line: 1, column: 27 },
   ];
 
   // After a module's string, a token that is neither its `{` nor the end of a

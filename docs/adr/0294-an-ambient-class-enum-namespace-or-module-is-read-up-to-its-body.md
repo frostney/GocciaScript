@@ -56,10 +56,10 @@ how a class that is not ambient reads its `implements` list, with the messages
 `Expected "," or "{" after implemented interface`.
 
 **An ambient class's `extends` expression ends where an expression would.** A `.` or a `?.` needs a name after it, and
-an operator starts no expression, so `declare class C extends A.` and `declare class C extends +` are refused at the
-token there, with the messages a class that is not ambient gives: `Expected property name after "."` and
-`Expected expression`. Read as before, such an expression had no end, and a block on the next line was taken for the
-body.
+an operator, a `;` or a closing bracket starts no expression, so `declare class C extends A.` and
+`declare class C extends +` are refused at the token there, with the messages a class that is not ambient gives:
+`Expected property name after "."` and `Expected expression`. Read as before, such an expression had no end, and a
+block on the next line was taken for the body.
 
 **What TypeScript's parser reads and its checker refuses is refused here too, as for a class that is not ambient.**
 TypeScript's parser reads an `extends` list and an `implements` entry as expressions, and its checker refuses a second
@@ -83,8 +83,9 @@ start of a regular expression, as it does for a class that is not ambient
   hold, which is the grammar above written a second way, and a line break ends no head.
 - **Reading the declarations inside a `declare namespace` or `declare module` body**, as ADR 0291 declines for an
   interface there. The body is skipped from its `{` to the `}` that closes it and erases nothing outside it.
-- **Checking a namespace's name further in the same change.** `declare namespace debugger {}`, a name written with a
-  Unicode escape and `declare namespace "m" {}` are still read as before; TypeScript's parser refuses all three
+- **Checking a namespace's name further in the same change.** `declare namespace debugger {}`, a reserved word written
+  with a Unicode escape (`\u0063lass`) and `declare namespace "m" {}` are still read as before; TypeScript's parser
+  refuses all three
   ([#3114](https://github.com/frostney/GocciaScript/issues/3114)).
 
 ## Consequences
