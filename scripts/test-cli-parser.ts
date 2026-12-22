@@ -3611,7 +3611,9 @@ console.log("An ambient class, enum, namespace or module needs its body...");
   // a SyntaxError at that token, with and without ASI, and nothing runs. The
   // `implements` list is read as an interface's `extends` list is: an entry is
   // a name or a qualified name with or without type arguments, and after it
-  // comes a `,` or the `{`. A module named by a string has a body or ends
+  // comes a `,` or the `{`. The `extends` expression ends where an
+  // expression would: a `.` or a `?.` needs a name after it, and an operator
+  // starts none. A module named by a string has a body or ends
   // where a statement ends: at a `;`, a `}`, the end of the source, or under
   // ASI a line break. The skip used to go on to the next `{` or `;` instead,
   // so the statements it passed were erased and the next block was taken for
@@ -3632,7 +3634,9 @@ console.log("An ambient class, enum, namespace or module needs its body...");
   const namespaceAfterDot = 'Expected namespace name after "."';
   const moduleAfterDot = 'Expected module name after "."';
   const stringModuleEnd = 'Expected "{" or ";" after module name';
+  const propertyAfterDot = 'Expected property name after "."';
   const after = 'console.log("after");\n';
+  const block = '{ console.log("block"); }\n';
 
   // After a class's head, a token that is not its `{`: a statement on the
   // next line, the end of the source, a `;`, the closing brace of the
@@ -3737,6 +3741,12 @@ console.log("An ambient class, enum, namespace or module needs its body...");
     { desc: "a dot after an enum's name", source: `declare enum E.F {}\n${after}`, line: 1, column: 15 },
     { desc: "an equals sign after an enum's name", source: `declare enum E = 1;\n${after}`, line: 1, column: 16 },
     { desc: "a slash after an enum's name", source: `declare enum E / 2 {}\n${after}`, line: 1, column: 16 },
+    {
+      desc: "a statement after an enum's name in a function body",
+      source: "const f = () => {\n  let x = 0;\n  declare enum E\n  x = 1;\n  return x;\n};\nconsole.log(f());\n",
+      line: 4,
+      column: 3,
+    },
   ];
 
   // After a namespace's name or a module's identifier, a token that is not
@@ -3759,6 +3769,25 @@ console.log("An ambient class, enum, namespace or module needs its body...");
     { desc: "a semicolon after a module's dotted name", source: `declare module A.B;\n${after}`, message: moduleBody, line: 1, column: 19 },
     { desc: "a statement after an exported module's name", source: `export declare module M\n${after}`, message: moduleBody, line: 2, column: 1 },
     { desc: "the body after a dot in a module's name", source: `declare module A. {}\n${after}`, message: moduleAfterDot, line: 1, column: 19 },
+    {
+      desc: "a statement after a namespace's name in a function body",
+      source: "const f = () => {\n  let x = 0;\n  declare namespace N\n  x = 1;\n  return x;\n};\nconsole.log(f());\n",
+      message: namespaceBody,
+      line: 4,
+      column: 3,
+    },
+  ];
+
+  // An `extends` expression that has no end: a `.` or a `?.` with no name
+  // after it, or an operator where the expression starts. A block on the
+  // next line was taken for the body and erased. The class that is not
+  // ambient reports these with the same messages.
+  const extendsWithoutEnd = [
+    { desc: "a block after a dot with no name", source: `declare class C extends A.\n${block}${after}`, message: propertyAfterDot, line: 2, column: 1 },
+    { desc: "a block after an optional chain with no name", source: `declare class C extends A?.\n${block}${after}`, message: propertyAfterDot, line: 2, column: 1 },
+    { desc: "a block after new and a dot", source: `declare class C extends new.\n${block}${after}`, message: propertyAfterDot, line: 2, column: 1 },
+    { desc: "a slash after a dot", source: `declare class C extends A. / 2 {}\n${after}`, message: propertyAfterDot, line: 1, column: 28 },
+    { desc: "an operator where the expression starts", source: `declare class C extends +\n${block}${after}`, message: "Expected expression", line: 1, column: 25 },
   ];
 
   // After a module's string, a token that is neither its `{` nor the end of a
@@ -3774,6 +3803,10 @@ console.log("An ambient class, enum, namespace or module needs its body...");
     { desc: "a regular expression after the string", source: `declare module "m" /x/;\n${after}`, line: 1, column: 20 },
     { desc: "a statement after an exported module's string", source: `export declare module "m" run();\n${after}`, line: 1, column: 27 },
   ];
+
+  // A '}' after the string ends the declaration, as it ends a statement, and
+  // at the top level that '}' closes nothing.
+  const stringModuleBeforeBrace = { desc: "a closing brace after the string at the top level", source: `declare module "m" }\n${after}`, message: "Expected expression", line: 1, column: 20 };
 
   // The same on the next line: refused without ASI, where the line break ends
   // no statement. Under ASI it ends the declaration, so the line runs.
@@ -3811,7 +3844,9 @@ console.log("An ambient class, enum, namespace or module needs its body...");
     ...withoutEntryName,
     ...withoutEnumBody.map((row) => ({ ...row, message: enumBody })),
     ...withoutNamespaceBody,
+    ...extendsWithoutEnd,
     ...stringModuleOneLine.map((row) => ({ ...row, message: stringModuleEnd })),
+    stringModuleBeforeBrace,
   ];
   for (const flags of [[], ["--compat-asi"]]) {
     for (const { desc, source, message, line, column } of rows) refused(desc, source, flags, { message, line, column });
@@ -3901,6 +3936,15 @@ console.log("An ambient class, enum, namespace or module needs its body...");
   shown("declare namespace A. {}\n", [
     `SyntaxError: ${namespaceAfterDot}\n`,
     "Suggestion: Follow '.' with the name of the inner namespace (e.g., declare namespace Outer.Inner { ... })\n",
+  ]);
+  // A module's suggestions name a module.
+  shown("declare module M;\n", [
+    `SyntaxError: ${moduleBody}\n`,
+    "Suggestion: Add '{' to start the body (e.g., declare module Shapes { ... })\n",
+  ]);
+  shown("declare module A. {}\n", [
+    `SyntaxError: ${moduleAfterDot}\n`,
+    "Suggestion: Follow '.' with the name of the inner module (e.g., declare module Outer.Inner { ... })\n",
   ]);
   shown('declare module "m" x;\n', [
     `SyntaxError: ${stringModuleEnd}\n`,

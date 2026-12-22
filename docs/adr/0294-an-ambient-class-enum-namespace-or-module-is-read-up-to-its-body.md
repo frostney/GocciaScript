@@ -4,6 +4,7 @@
 **Area:** `parser`, `types as comments`
 **Related:** [#3108](https://github.com/frostney/GocciaScript/issues/3108),
 [#3075](https://github.com/frostney/GocciaScript/issues/3075),
+[#3113](https://github.com/frostney/GocciaScript/issues/3113),
 [#3114](https://github.com/frostney/GocciaScript/issues/3114),
 [#2828](https://github.com/frostney/GocciaScript/issues/2828),
 [ADR 0289](0289-a-left-shift-after-a-type-name-opens-two-lists-when-a-generic-function-type-head-follows.md),
@@ -54,6 +55,12 @@ how a class that is not ambient reads its `implements` list, with the messages
 `Expected interface name after "implements"`, `Expected interface name after ","` or `after "."`, and
 `Expected "," or "{" after implemented interface`.
 
+**An ambient class's `extends` expression ends where an expression would.** A `.` or a `?.` needs a name after it, and
+an operator starts no expression, so `declare class C extends A.` and `declare class C extends +` are refused at the
+token there, with the messages a class that is not ambient gives: `Expected property name after "."` and
+`Expected expression`. Read as before, such an expression had no end, and a block on the next line was taken for the
+body.
+
 **What TypeScript's parser reads and its checker refuses is refused here too, as for a class that is not ambient.**
 TypeScript's parser reads an `extends` list and an `implements` entry as expressions, and its checker refuses a second
 `extends` type (TS1174), an entry that is no name (TS2500), `extends` after `implements` (TS1173), a second
@@ -62,10 +69,13 @@ refuses each, and nothing would use the expression an ambient head held, so each
 `declare class C extends A, B {}`, `implements A["b"]`, `implements (A)`, `implements A(B)`,
 `implements A extends B`, `implements A implements B`, `implements A, {}` and `implements {}`.
 
-**No expression starts where the head is read**, so a `/` there is a punctuator and the error is at it, not at a regular
-expression that does not end. The one exception is the token after a module's string under `--compat-asi`: a statement
-may start on the next line, so that token is read as a statement's first token is, as after `declare global`, and a
-regular expression on the next line stays one.
+**No expression starts where the head is read**, so a `/` that the head reads itself is a punctuator and the error is at
+it, not at a regular expression that does not end. The token after a module's string under `--compat-asi` is read
+otherwise on purpose: a statement may start on the next line, so that token is read as a statement's first token is, as
+after `declare global`, and a regular expression on the next line stays one. The token after type parameters or after
+the `extends` expression's type arguments is read by the reader of those lists, which still takes a `/` there for the
+start of a regular expression, as it does for a class that is not ambient
+([#3113](https://github.com/frostney/GocciaScript/issues/3113)).
 
 ### Rejected
 
@@ -86,15 +96,17 @@ regular expression on the next line stays one.
 - `declare module "m" x;` is now a `SyntaxError`, and `declare module "m"` followed by a statement on the next line is
   one without `--compat-asi`; with it the line break ends the declaration.
 - Source that ran before is now an error where an ambient class's head held one of the forms TypeScript's checker
-  refuses (above), or a token after the list such as `implements A B {}`.
+  refuses (above), a token after the list such as `implements A B {}`, or an `extends` expression with no end, such as
+  `extends A.` before a block on the next line, which was taken for the body.
 - Source that was an error before reports the token where the head stops: `{ declare module "m" }` now runs, as #3075
   asks, where it was `Unexpected "}" in type syntax` (TypeScript's parser reads it and its checker refuses a module
-  declared inside a block, TS1234), and `declare module "m" }` with no `{` before it is `Expected expression` at the `}`,
-  where it was `Unexpected "}" in type syntax`; `declare class implements / 2;` and `declare class C extends B / 2 {}` report the
-  `/`, where they reported a regular expression with no end; `declare class C = "abc` reports the `=`, where it reported
-  the string. A `<<` that opens no list in an ambient class's `implements` list or `extends` type arguments, or after a
-  namespace's name, was `Unexpected ">" in type syntax` at the `>` left without a partner and now reports the `<<`, as
-  TypeScript does. That refines what ADR 0291 says of `declare class C extends J<<T>(x: T) => T> {}`, which now reports
+  declared inside a block, TS1234), and `declare module "m" }` with no `{` before it is `Expected expression` at the
+  `}`, where it was `Unexpected "}" in type syntax`; `declare class implements / 2;`, `declare class C extends B / 2 {}`
+  and `declare class C extends A. / 2 {}` report the `/`, where they reported a regular expression with no end;
+  `declare class C = "abc` reports the `=`, where it reported the string. A `<<` that opens no list in an ambient
+  class's `implements` list or `extends` type arguments, or after a namespace's name, was
+  `Unexpected ">" in type syntax` at the `>` left without a partner and now reports the `<<`, as TypeScript does. That
+  refines what ADR 0291 says of `declare class C extends J<<T>(x: T) => T> {}`, which now reports
   `Expected "{" before class body` at the `<<`.
 - The contents of a type parameter list and a type argument list are still stepped over unchecked
   ([#2828](https://github.com/frostney/GocciaScript/issues/2828)).

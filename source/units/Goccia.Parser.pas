@@ -19908,6 +19908,21 @@ var
       not HasLineTerminatorBetween(Peek, NextToken);
   end;
 
+  // The name after a '.' or a '?.', or a private name. Without one the
+  // expression has no end: a '{' on the next line would be taken for the body
+  // and the block erased, so the error is at the token, as for a class that
+  // is not ambient.
+  procedure SkipPropertyName;
+  begin
+    if CheckWithLexicalGoal(gttHash, glgInputElementDiv) then
+      Advance;
+    if not IsIdentifierNameToken(
+       PeekWithLexicalGoal(glgInputElementDiv).TokenType) then
+      RaiseSyntaxErrorAtCursor('Expected property name after "."',
+        SSuggestPropertyNameIdentifier);
+    Advance;
+  end;
+
 begin
   EnterNesting;
   try
@@ -19918,8 +19933,7 @@ begin
       if Check(gttDot) then
       begin
         Advance;
-        if not IsAtEnd and not (Peek.TokenType in [gttLeftBrace, gttSemicolon]) then
-          Advance;
+        SkipPropertyName;
         HasPrimary := True;
         Break;
       end;
@@ -19953,15 +19967,23 @@ begin
           Advance;
           SkipUnsupportedFunctionSignature;
         end
+        else if IsIdentifierNameToken(CurrentType) or (CurrentType in
+          [gttNumber, gttBigInt, gttString, gttRegex]) then
+          Advance
         else
-          Advance;
+          // An operator starts no LeftHandSideExpression. Skipped as one, it
+          // would leave the next block to be taken for the body.
+          RaiseSyntaxErrorAtCursor('Expected expression',
+            SSuggestExpressionExpected);
       end;
     end;
 
     // The token after each part is read under the Div goal before anything
     // else reads it, so a '/' after the expression is a punctuator that the
-    // class head refuses at its position. The end of the source ends the loop
-    // as any token that goes on with no expression does.
+    // class head refuses at its position. The token after type arguments is
+    // the exception: CollectGenericParameters reads it under the RegExp goal
+    // (#3113). The end of the source ends the loop as any token that goes on
+    // with no expression does.
     while True do
     begin
       CurrentType := PeekWithLexicalGoal(glgInputElementDiv).TokenType;
@@ -19969,24 +19991,14 @@ begin
         gttDot:
           begin
             Advance;
-            if Check(gttHash) then
-              Advance;
-            if not IsAtEnd and
-               not (Peek.TokenType in [gttLeftBrace, gttSemicolon]) then
-              Advance;
+            SkipPropertyName;
           end;
         gttOptionalChaining:
           begin
             Advance;
-            if not IsAtEnd and not (Peek.TokenType in [gttLeftParen,
-                 gttLeftBracket, gttLess, gttLeftBrace, gttSemicolon]) then
-            begin
-              if Check(gttHash) then
-                Advance;
-              if not IsAtEnd and
-                 not (Peek.TokenType in [gttLeftBrace, gttSemicolon]) then
-                Advance;
-            end;
+            if not (PeekWithLexicalGoal(glgInputElementDiv).TokenType in
+               [gttLeftParen, gttLeftBracket, gttLess]) then
+              SkipPropertyName;
           end;
         gttLeftParen:
           SkipBracketedExpression(gttRightParen);
@@ -20028,9 +20040,11 @@ end;
 // though TypeScript's parser reads one there and leaves it to its checker
 // (TS1174).
 //
-// No expression starts where the head is read, so each token is read under
-// the Div goal: a '/' there is a punctuator and the error is at it, not a
-// regular expression the lexer refuses where it has no end.
+// No expression starts where the head is read, so the tokens the head reads
+// itself are read under the Div goal: a '/' there is a punctuator and the
+// error is at it, not a regular expression the lexer refuses where it has no
+// end. The token after type parameters is read by CollectGenericParameters
+// under the RegExp goal (#3113).
 procedure TGocciaParser.SkipAmbientClass(const AAllowAnonymous: Boolean);
 var
   BracketStack: TTypeBracketStack;
@@ -20129,7 +20143,7 @@ end;
 procedure TGocciaParser.SkipAmbientDeclaration;
 var
   NameIndex: Integer;
-  Keyword: string;
+  Keyword, QualifiedNameSuggestion, BodySuggestion: string;
   Goal: TGocciaLexicalGoal;
 begin
   Advance;
@@ -20196,18 +20210,29 @@ begin
           SSuggestAddBodyOrSemicolon);
       Exit;
     end;
+    // The suggestions' examples use the keyword the source wrote.
+    if Keyword = KEYWORD_MODULE then
+    begin
+      QualifiedNameSuggestion := SSuggestQualifiedModuleName;
+      BodySuggestion := SSuggestOpenBraceModuleBody;
+    end
+    else
+    begin
+      QualifiedNameSuggestion := SSuggestQualifiedNamespaceName;
+      BodySuggestion := SSuggestOpenBraceNamespaceBody;
+    end;
     Advance;
     while MatchWithLexicalGoal(gttDot, glgInputElementDiv) do
     begin
       if not IsIdentifierNameToken(
          PeekWithLexicalGoal(glgInputElementDiv).TokenType) then
         RaiseSyntaxErrorAtCursor('Expected ' + Keyword + ' name after "."',
-          SSuggestQualifiedNamespaceName);
+          QualifiedNameSuggestion);
       Advance;
     end;
     if not CheckWithLexicalGoal(gttLeftBrace, glgInputElementDiv) then
       RaiseSyntaxErrorAtCursor('Expected "{" after ' + Keyword + ' name',
-        SSuggestOpenBraceNamespaceBody);
+        BodySuggestion);
     SkipBracedBody;
     Exit;
   end;
