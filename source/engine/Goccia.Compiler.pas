@@ -165,7 +165,7 @@ implementation
 
 uses
   TypInfo, Goccia.SourceSpan, Goccia.Coverage, Goccia.Types.LocalType, Goccia.Profiler.Compile, Goccia.VM, Goccia.Lazy, Goccia.PreParse, Goccia.ThreadCleanupRegistry,
-  Goccia.NativeLimits, Goccia.ThreadState, ProcessEncoding;
+  Goccia.NativeLimits, Goccia.ThreadState, ProcessEncoding, Goccia.Error.Messages;
 
 type
   { code through which something other than a function's own instructions could write its locals: a closure (a
@@ -5036,7 +5036,11 @@ end;
   ("%this", "#a", "a b", "") binds nothing: the compiler's own locals (%this, %home, %newtarget, a class's #name
   keys) have such names, and a member must not shadow them }
 procedure TCompiler.CompileEnum(D: TGocciaEnumDeclaration);
-var Save, Obj, Reg, Names, I: Integer;
+var Save, Obj, Reg, PrevReg, Names, I, T, S, J: Integer;
+  { the previous member's value is a Number the compiler knows (a numeric literal, or an auto-initialized member
+    counted from one), and which }
+  PrevKnown: Boolean; PrevValue: Double;
+  Lit: TGocciaLiteralExpression;
 begin
   Save := FS.FreeReg;
   Obj := AllocReg;
@@ -5049,13 +5053,59 @@ begin
   Reg := DeclareLocal(D.Name, True, D);
   Emit(Ins(opMov, Reg, Obj, 0));
   MarkInitialized(D.Name);
+  PrevReg := -1;
+  PrevKnown := False;
+  PrevValue := 0;
   for I := 0 to High(D.Members) do
   begin
     if D.Members[I].IsBinding then Reg := DeclareLocalInternal(D.Members[I].Name, True)
     else Reg := AllocReg;
-    ExprTo(D.Members[I].Initializer, Reg);
+    if Assigned(D.Members[I].Initializer) then
+    begin
+      ExprTo(D.Members[I].Initializer, Reg);
+      PrevKnown := False;
+      if D.Members[I].Initializer is TGocciaLiteralExpression then
+      begin
+        Lit := TGocciaLiteralExpression(D.Members[I].Initializer);
+        if Lit.Kind = lkNumber then
+        begin
+          PrevKnown := True;
+          PrevValue := Lit.NumberValue;
+        end;
+      end;
+    end
+    else if I = 0 then
+    begin
+      { an auto-initialized first member is 0 }
+      LoadNumber(0, Reg);
+      PrevKnown := True;
+      PrevValue := 0;
+    end
+    else if PrevKnown then
+    begin
+      { the previous value plus one, counted here: the previous member's value is a Number the compiler knows }
+      PrevValue := PrevValue + 1;
+      LoadNumber(PrevValue, Reg);
+    end
+    else
+    begin
+      { the previous value plus one, once it is seen to be a Number when the declaration runs: any other value
+        (a String, Symbol or BigInt, or a value no member may have) leaves nothing to count from, a TypeError
+        (the parser refuses one it can see is a literal of another type) }
+      T := AllocReg;
+      S := AllocReg;
+      Emit(Ins(opTypeof, T, PrevReg, 0));
+      LoadString('number', S);
+      J := EmitJ(opJSEq, T, S);
+      Emit(Ins(opThrowConst, 0, 4, AtomConst(UnicodeString(Format(SErrorEnumMemberAutoNotNumber,
+        [D.Members[I].Name, D.Members[I - 1].Name])))));
+      PatchHere(J);
+      FreeTo(T);
+      Emit(Ins(opAddI, Reg, PrevReg, 1));
+    end;
     if D.Members[I].IsBinding then MarkInitialized(D.Members[I].Name);
     Emit(Ins(opDefEnumMember, Obj, Reg, NewIC(D.Members[I].Name)));
+    PrevReg := Reg;
   end;
   PopScope;
   Reg := AllocReg;   { Obj + 1: PopScope freed the scope's registers }
