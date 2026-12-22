@@ -42,6 +42,7 @@ type
       const ACompatibility: TGocciaCompatibilityFlags): string;
     procedure TestHTMLLikeCommentsDetection;
     procedure TestHTMLLikeCommentModuleFallback;
+    procedure TestCompatibilityModeNames;
   public
     procedure SetupTests; override;
   end;
@@ -103,6 +104,8 @@ begin
     TestModuleEarlyErrorNamesTheFirstImportInSourceOrder);
   Test('A module early error names the first conflicting var',
     TestModuleEarlyErrorNamesTheFirstVarInSourceOrder);
+  Test('Compatibility mode names map every compat flag and reject unknown names',
+    TestCompatibilityModeNames);
 end;
 
 function TSourcePipelineTests.ParseNanoseconds(const ASource: TStringList;
@@ -692,6 +695,32 @@ begin
     .ToBe('Identifier ''b'' has already been declared');
   Expect<Integer>(Line).ToBe(3);
   Expect<Integer>(Column).ToBe(1);
+end;
+
+procedure TSourcePipelineTests.TestCompatibilityModeNames;
+var
+  Flag, Parsed: TGocciaCompatibility;
+  Name: string;
+begin
+  for Flag := Low(TGocciaCompatibility) to High(TGocciaCompatibility) do
+  begin
+    Name := COMPATIBILITY_MODE_NAMES[Flag];
+    if Flag = cfExperimentalJSModuleSource then
+      Expect<string>(Name).ToBe('')
+    else
+    begin
+      Expect<Boolean>(Name <> '').ToBe(True);
+      Expect<Boolean>(TryParseCompatibilityModeName(Name, Parsed)).ToBe(True);
+      Expect<Integer>(Ord(Parsed)).ToBe(Ord(Flag));
+    end;
+  end;
+
+  Expect<Boolean>(TryParseCompatibilityModeName('', Parsed)).ToBe(False);
+  Expect<Boolean>(TryParseCompatibilityModeName('unknown', Parsed)).ToBe(False);
+  Expect<Boolean>(TryParseCompatibilityModeName('all', Parsed)).ToBe(False);
+  Expect<Boolean>(TryParseCompatibilityModeName('compat-function', Parsed)).ToBe(False);
+  Expect<Boolean>(TryParseCompatibilityModeName('Function', Parsed)).ToBe(False);
+  Expect<Boolean>(TryParseCompatibilityModeName('experimental-js-module-source', Parsed)).ToBe(False);
 end;
 
 begin
