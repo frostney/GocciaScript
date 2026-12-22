@@ -75,11 +75,19 @@ export function checkAssetDigest(
   const actual = sha256Hex(bytes);
   const [algorithm, expected] = digest?.split(":", 2) ?? [];
   if (algorithm === "sha256" && expected && actual !== expected.toLowerCase()) {
-    throw new Error(
+    throw new DigestMismatchError(
       `digest mismatch: expected ${digest}, got sha256:${actual}`,
     );
   }
   return actual;
+}
+
+/** Downloaded bytes that do not match their release record's digest. */
+export class DigestMismatchError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "DigestMismatchError";
+  }
 }
 
 /** Whether `bytes` start like a WebAssembly binary module, version 1. */
