@@ -12499,6 +12499,17 @@ console.log("Enum members without an initializer...");
     "number before it, or is 0 when it comes first";
   if (!out.includes(`Suggestion: ${hint}`))
     throw new Error(`an enum member without an initializer after a string should suggest "${hint}", got: ${out}`);
+  // A repeated name is the duplicate-member error, whatever the member before it is.
+  assertSyntaxError('console.log("start");\nenum E { A = "a", A }\n',
+    "a repeated enum member without an initializer after a string", [],
+    { messageIncludes: "Duplicate enum member 'A'", line: 2, column: 19 });
+  // The TypeError when the declaration runs is reported at the member without an initializer, not at the
+  // initializer before it.
+  const late = spawnSync([RUNNER, "-"],
+    { stdin: new TextEncoder().encode('const s = "a";\nenum E { A = s, B }\n'), stdout: "pipe", stderr: "pipe" });
+  const lateOut = normalizeLineEndings(late.stdout.toString() + late.stderr.toString());
+  if (!lateOut.includes(message("B", "A")) || !/:2:17\b/.test(lateOut))
+    throw new Error(`an enum member without an initializer after a string variable should throw at 2:17, got: ${lateOut}`);
 }
 
 // -- Compiler early SyntaxErrors carry source positions -------------------------

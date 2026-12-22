@@ -609,7 +609,7 @@ enum Flags {
 // Allowed value types: Number, String, Symbol, BigInt
 enum Color { Red = "red", Green = "green" }
 enum Tokens { Alpha = Symbol("alpha"), Wide = 2n ** 64n }
-
+enum Level { Low, Medium, High = 10, Highest } // 0, 1, 10, 11
 ```
 
 **Semantics:**

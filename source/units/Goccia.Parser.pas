@@ -10864,7 +10864,7 @@ var
   Members: TArray<TGocciaEnumMember>;
   MemberCount: Integer;
   Initializer: TGocciaExpression;
-  Line, Column, NameOffset, MemberLine, MemberColumn: Integer;
+  Line, Column, NameOffset, MemberLine, MemberColumn, MemberNameOffset: Integer;
   IsBinding: Boolean;
   MemberNames: TOrderedStringMap<Boolean>;
 begin
@@ -10901,6 +10901,7 @@ begin
         IsBinding := True;
       MemberLine := Peek.StartLine;
       MemberColumn := Peek.Column;
+      MemberNameOffset := Peek.Span.StartOffset;
       MemberName := ConsumeLiteralPropertyName('Expected enum member name',
         SSuggestEnumMemberName);
 
@@ -10912,13 +10913,14 @@ begin
       // or null) the parser can tell it has no value to count from, so that
       // is a SyntaxError here, at the member, as TypeScript's "Enum member
       // must have initializer" is; any other previous value is checked when
-      // the declaration runs (TCompiler.CompileEnum).
+      // the declaration runs (TCompiler.CompileEnum). A repeated name is the
+      // duplicate-member error below instead.
       if Match(gttAssign) then
         Initializer := Assignment
       else
       begin
         Initializer := nil;
-        if (MemberCount > 0) and
+        if (MemberCount > 0) and not MemberNames.ContainsKey(MemberName) and
            EnumInitializerIsNonNumberLiteral(Members[MemberCount - 1].Initializer) then
           raise TGocciaSyntaxError.Create(
             Format(SErrorEnumMemberAutoNotNumber,
@@ -10946,6 +10948,7 @@ begin
       Members[MemberCount - 1].Name := MemberName;
       Members[MemberCount - 1].IsBinding := IsBinding;
       Members[MemberCount - 1].Initializer := Initializer;
+      Members[MemberCount - 1].NameOffset := MemberNameOffset;
 
       if not Match(gttComma) then
         Break;

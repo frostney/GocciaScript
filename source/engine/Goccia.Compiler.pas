@@ -5092,6 +5092,7 @@ begin
       { the previous value plus one, once it is seen to be a Number when the declaration runs: any other value
         (a String, Symbol or BigInt, or a value no member may have) leaves nothing to count from, a TypeError
         (the parser refuses one it can see is a literal of another type) }
+      NoteOffset(D.Span, D.Members[I].NameOffset);   { the TypeError is at the member's name }
       T := AllocReg;
       S := AllocReg;
       Emit(Ins(opTypeof, T, PrevReg, 0));
