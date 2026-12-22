@@ -13584,4 +13584,89 @@ console.log("Compiler early SyntaxErrors carry source positions...");
   }
 }
 
+// -- goccia:ast per-call compat isolation (#1526) -------------------------------
+
+console.log("goccia:ast per-call compat isolation...");
+{
+  const toolSource =
+    'import { parse } from "goccia:ast";\n' +
+    'const tree = parse("function f() { var x = 1; }\\n", { compat: ["function", "var"] });\n' +
+    'console.log(tree.root.children[0].kind);\n';
+  const toolRes = runLoaderJson(toolSource, ["--experimental-ast"]);
+  if (toolRes.exitCode !== 0)
+    throw new Error(`goccia:ast compat widen should succeed, got exit ${toolRes.exitCode}: ${JSON.stringify(toolRes.json.error)}`);
+  if (normalizeLineEndings(toolRes.json.output) !== "FunctionDeclaration\n")
+    throw new Error(`goccia:ast compat widen unexpected output: ${JSON.stringify(toolRes.json.output)}`);
+
+  const toolWithOwnFunction =
+    'import { parse } from "goccia:ast";\n' +
+    'parse("function f() {}\\n", { compat: ["function"] });\n' +
+    'function own() { return 1; }\n';
+  assertSyntaxError(toolWithOwnFunction,
+    "calling script still refuses function declarations in the recommended profile",
+    ["--experimental-ast"],
+    { messageIncludes: "'function' declarations are not supported" });
+
+  const fnIsolationSource =
+    'import { parse } from "goccia:ast";\n' +
+    'const r = parse("function f() { var x = 1; while (false) {} return 1 == 1; }\\n", { compat: ["function", "var", "while-loops", "loose-equality"] });\n' +
+    'let varErr = "";\n' +
+    'try { new Function("var x = 1;"); } catch (e) { varErr = e.name; }\n' +
+    'let whileErr = "";\n' +
+    'try { new Function("while (false) {}"); } catch (e) { whileErr = e.name; }\n' +
+    'let eqErr = "";\n' +
+    'try { new Function("return 1 == 1;"); } catch (e) { eqErr = e.name; }\n' +
+    'let parseErr = "";\n' +
+    'try { parse("function f() {}\\n"); } catch (e) { parseErr = e.name; }\n' +
+    'console.log([r.root.children[0].kind, varErr, whileErr, eqErr, parseErr].join("|"));\n';
+  const fnRes = runLoaderJson(fnIsolationSource, ["--experimental-ast", "--unsafe-function-constructor"]);
+  if (fnRes.exitCode !== 0)
+    throw new Error(`goccia:ast compat isolation should succeed, got exit ${fnRes.exitCode}: ${JSON.stringify(fnRes.json.error)}`);
+  if (normalizeLineEndings(fnRes.json.output) !== "FunctionDeclaration|SyntaxError|SyntaxError|SyntaxError|SyntaxError\n")
+    throw new Error(`goccia:ast compat isolation unexpected output: ${JSON.stringify(fnRes.json.output)}`);
+
+  // Dynamic import after a widened parse still obeys the host's recommended profile.
+  const dynDir = mkdtemp("goccia-ast-compat-");
+  try {
+    const depPath = join(dynDir, "uses-fn.js");
+    const entryPath = join(dynDir, "entry.js");
+    writeFileSync(depPath, "export function f() { return 1; }\n");
+    writeFileSync(
+      entryPath,
+      'import { parse } from "goccia:ast";\n' +
+      'const tree = parse("function f() {}\\n", { compat: ["function"] });\n' +
+      'let importErr = "";\n' +
+      'try {\n' +
+      '  await import("./uses-fn.js");\n' +
+      '} catch (e) {\n' +
+      '  importErr = e.name;\n' +
+      '}\n' +
+      'console.log(tree.root.children[0].kind + "|" + importErr);\n',
+    );
+    const dynRes = runLoaderJson("", ["--experimental-ast", entryPath]);
+    if (dynRes.exitCode !== 0)
+      throw new Error(`goccia:ast dynamic import isolation should succeed, got exit ${dynRes.exitCode}: ${JSON.stringify(dynRes.json.error)}`);
+    if (normalizeLineEndings(dynRes.json.output) !== "FunctionDeclaration|SyntaxError\n")
+      throw new Error(`goccia:ast dynamic import isolation unexpected output: ${JSON.stringify(dynRes.json.output)}`);
+  } finally {
+    clean(dynDir);
+  }
+
+  // Script-only modes (non-strict-mode, annex-b) narrow to SyntaxError with compat: [] even when host enables them.
+  const narrowScriptSource =
+    'import { parse } from "goccia:ast";\n' +
+    'const withKind = parse("with (o) { x = 1; }\\n", { module: false }).root.children[0].kind;\n' +
+    'const annexKind = parse("<!-- hi\\nconst a = 1;\\n", { module: false }).root.children[0].kind;\n' +
+    'let withErr = "";\n' +
+    'try { parse("with (o) { x = 1; }\\n", { module: false, compat: [] }); } catch (e) { withErr = e.name; }\n' +
+    'let annexErr = "";\n' +
+    'try { parse("<!-- hi\\nconst a = 1;\\n", { module: false, compat: [] }); } catch (e) { annexErr = e.name; }\n' +
+    'console.log([withKind, annexKind, withErr, annexErr].join("|"));\n';
+  const narrowRes = runLoaderJson(narrowScriptSource, ["--experimental-ast", "--compat-non-strict-mode", "--compat-annex-b"]);
+  if (narrowRes.exitCode !== 0)
+    throw new Error(`goccia:ast script-only narrowing should succeed, got exit ${narrowRes.exitCode}: ${JSON.stringify(narrowRes.json.error)}`);
+  if (normalizeLineEndings(narrowRes.json.output) !== "WithStatement|VariableDeclaration|SyntaxError|SyntaxError\n")
+    throw new Error(`goccia:ast script-only narrowing unexpected output: ${JSON.stringify(narrowRes.json.output)}`);
+}
+
 console.log("\nAll test-cli-parser.ts tests passed.");
