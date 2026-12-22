@@ -352,7 +352,8 @@ other applications do not take them. `GOCCIA_NURSERY_KB` and `GOCCIA_GC_VERIFY` 
    its `goccia.json` as the suite's CI runs it: as is, and with a 16 KiB nursery and `GOCCIA_GC_VERIFY=1`. A file whose
    plain run passed and whose stressed run differs or crashes is `BAD`; the passed and skipped tests are compared
    together, since `GOCCIA_GC_VERIFY` makes `Goccia.build.gcStress` true and a file may skip a large case under it. A
-   file whose plain run did not pass is `FAIL`: two runs that fail alike agree, so it was not checked. A stressed run
+   file whose plain run did not pass is `FAIL`: two runs that fail alike agree, so it was not checked
+   ([ADR 0300](adr/0300-the-test-file-sweeps-run-gocciatestrunner-and-fail-a-file-that-fails-plainly.md)). A stressed run
    past 600 seconds is `TIMEOUT`, not a failure (verifying the heap at every collection is slow).
 
 To reproduce one finding:

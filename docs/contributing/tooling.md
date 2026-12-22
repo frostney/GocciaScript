@@ -730,17 +730,13 @@ GOCCIA_NURSERY_KB=16 GOCCIA_GC_VERIFY=1 build/GocciaTestRunner -P tests/built-in
   nurseries, `--gc-verify` and `GOCCIA_HOST=1`; a first line `// goccia-flags: ...`
   adds options such as `--gc-stress`, and each script prints `ok` last;
 - every test file under `tests/` through `scripts/engine/gcstress-tests.py`, which
-  runs it with GocciaTestRunner (`build/GocciaTestRunner`, or
-  `GOCCIA_TESTRUNNER_BIN`) twice, under its `goccia.json` as the suite's CI runs
-  it, as is and with a 16 KB nursery and `GOCCIA_GC_VERIFY=1`. It reports a file
-  whose plain run passed and whose stressed run differs or crashes as `BAD`, and
-  a file whose plain run did not pass as `FAIL`: two runs that fail alike agree,
-  so such a file was not checked ([ADR 0300](../adr/0300-the-test-file-sweeps-run-gocciatestrunner-and-fail-a-file-that-fails-plainly.md)).
+  runs it with `build/GocciaTestRunner` (or `GOCCIA_TESTRUNNER_BIN`) as is and with
+  a 16 KB nursery and `GOCCIA_GC_VERIFY=1`, and reports a stressed run that differs
+  as `BAD` and a plain run that does not pass as `FAIL` ([what each means](../garbage-collector.md#gc-stress-and-verification)).
 
 It prints the number of `OK` lines and every `BAD`, `FAIL` and `TIMEOUT` line. The
-sweep and `gcstress-tests.py` each run a copy of the binary they run, made in a
-temporary directory, so rebuilding `build/engine/goccia` or `build/GocciaTestRunner`
-while they run does not fail the rest of the run. A
+sweep and `gcstress-tests.py` each run a temporary copy of their binary, so
+rebuilding it meanwhile does not fail the rest of the run. A
 `TIMEOUT` is not a failure: verifying a large heap at every collection is slow,
 which is why the tests that build large heaps read `Goccia.build.gcStress` (below). Run it
 for any change near allocation or rooting, as part of the
@@ -773,8 +769,7 @@ stops with an error that names these run-time switches. The scheduled
 regression scripts at 16, 64 and 128 KB nurseries, and the GC-sensitive
 test262 directories through `GocciaTest262Runner` plainly and with
 `GOCCIA_NURSERY_KB=16 GOCCIA_GC_VERIFY=1`. A test that passes plainly and fails under
-stress is a finding. A `tests/` file whose plain run does not pass is listed as
-not checked, and the workflow fails as a comparison it could not complete, not as a finding.
+stress is a finding; a `tests/` file that fails plainly is listed as not checked and fails the workflow.
 
 ## Depth and Fuzz Probe
 

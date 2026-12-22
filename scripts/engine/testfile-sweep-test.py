@@ -3,7 +3,7 @@
 
 Against a stand-in runner, whose report for each file and run the file itself names, it checks what each script
 prints and returns: a file whose two runs fail alike is FAIL and the sweep fails, never "OK"; a plain run that crashes
-or times out is FAIL; a run that differs from a passing plain run, or crashes, is BAD; the cases each script accepts
+or times out is FAIL, and so is a path with no test file; a run that differs from a passing plain run, or crashes, is BAD; the cases each script accepts
 (a case skipped under stress, a reclamation test passing fewer after a round trip) stay OK; and a test mode set in the
 caller's environment does not reach the plain run.
 
@@ -68,6 +68,9 @@ CASES = {
     # a reclamation test may pass fewer of the same total after a round trip
     'frame-released.js': ({'plain': PASS3, 'stressed': {'passed': 2, 'failed': 1, 'total': 3},
                            'roundtrip': {'passed': 2, 'failed': 1, 'total': 3}}, 'BAD', 'OK'),
+    # but not with an error of its own
+    'error-released.js': ({'plain': PASS3, 'roundtrip': {'passed': 2, 'failed': 1, 'total': 3, 'suiteErrors': 1}},
+                          'OK', 'BAD'),
 }
 
 failures = []
@@ -123,6 +126,13 @@ def stand_in_cases(work):
         kinds, ok = reported(out)
         expect('%s whole directory' % tag, rc == 1 and ok is None and
                kinds == {n: c[column] for n, c in CASES.items() if c[column] != 'OK'}, 'exit %d, stdout %r' % (rc, out))
+        # a path with no test file (a mistyped one) fails the sweep, beside a file that passes too
+        missing = os.path.join(files, 'no-such-directory')
+        for paths in ([missing], [os.path.join(files, 'pass-alike.js'), missing]):
+            rc, out, _ = run_script(script, runner, paths)
+            kinds, ok = reported(out)
+            expect('%s missing path' % tag, rc == 1 and ok is None and kinds == {'no-such-directory': 'FAIL'},
+                   'exit %d, stdout %r' % (rc, out))
         # a test mode in the caller's environment does not reach the plain run
         rc, out, _ = run_script(script, runner, [os.path.join(files, 'other-differs.js')],
                                 {'GOCCIA_GC_VERIFY': '1', 'GOCCIA_NURSERY_KB': '16', 'GOCCIA_ARTIFACT_ROUNDTRIP': '1'})

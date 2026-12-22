@@ -12,7 +12,8 @@ A file is reported as
                        so the comparison says nothing about it: two runs that fail the same way agree;
   BAD <file>: ...      its plain run passed and the other run differs from it, or crashes;
   TIMEOUT <file>: ...  the other run outlasted the sweep's time limit (not a failure).
-"OK tests (<n> files)" follows when no file is FAIL or BAD, and the sweep exits 1 when one is."""
+"OK tests (<n> files)" follows when no file is FAIL or BAD, and the sweep exits 1 when one is. A path that names no
+test file (a mistyped one) is "FAIL <path>: no test files" too."""
 import json, os, re, subprocess
 from concurrent.futures import ThreadPoolExecutor
 
@@ -83,7 +84,9 @@ def plain_failure(r):
 def sweep(runner, paths, jobs, mode_name, mode_env, timeout_s, compare):
     """Runs every file under paths plainly and with mode_env; compare(path, plain, other) returns None when the runs
     agree or what differs. Prints the report and returns the exit status."""
-    files = [f for p in paths for f in discover(p)]
+    found = [(p, discover(p)) for p in paths]
+    files = [f for _, fs in found for f in fs]
+    empty = [(p, 'FAIL', 'no test files') for p, fs in found if not fs]
 
     def check(path):
         plain = run(runner, path, {}, timeout_s)
@@ -99,7 +102,7 @@ def sweep(runner, paths, jobs, mode_name, mode_env, timeout_s, compare):
         return path, ('BAD' if differs else None), differs
 
     with ThreadPoolExecutor(jobs) as ex:
-        results = list(ex.map(check, files))
+        results = empty + list(ex.map(check, files))
     for kind in ('TIMEOUT', 'FAIL', 'BAD'):
         for path, k, why in results:
             if k == kind:

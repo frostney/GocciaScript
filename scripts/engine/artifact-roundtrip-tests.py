@@ -31,7 +31,8 @@ FIELDS = ('passed', 'failed', 'skipped', 'total', 'suiteErrors', 'error')
 
 
 def compare(path, plain, tripped):
-    if RECLAIM.search(path) and plain['total'] == tripped['total'] and tripped['passed'] <= plain['passed']:
+    same = lambda *fields: all(plain[f] == tripped[f] for f in fields)
+    if RECLAIM.search(path) and same('total', 'suiteErrors', 'error') and tripped['passed'] <= plain['passed']:
         return None
     run_key = lambda r: tuple(r[f] for f in FIELDS)
     if run_key(plain) != run_key(tripped):
