@@ -1544,7 +1544,10 @@ begin
     { a record whose requests failed to load: loaded again, so the failure repeats (or a dependency now there
       loads) instead of the graph walk meeting the missing dependency }
     if (M.Status = msNew) and (M.Info <> nil) and (M.RequestsState = 0) and (Length(M.Info.Requests) > 0) then
+    begin
+      if (ProvidedPath <> '') and (Address.Path = ProvidedPath) then ClearParsedEntryModule;
       Exit(LinkRequests(M));
+    end;
     Exit(True);
   end;
   if Address.ModuleType <> '' then Exit(LoadTypedModule(Address, M));
@@ -1614,7 +1617,10 @@ begin
   try
     Completion := ModuleReturnLast;
     if Cacheable and Assigned(Lookup) and LoadCachedModule(M, Src, Completion, Lookup) then
-      Compiled := True
+    begin
+      Compiled := True;
+      ClearParsedEntryModule;
+    end
     else
     begin
       { a lookup may have compiled something of its own (CompileArtifact resets the flag) }

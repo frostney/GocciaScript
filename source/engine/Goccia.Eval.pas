@@ -534,19 +534,31 @@ begin
   Map := nil;
   try
     try
-      EntrySource := StripLeadingBOM(Source);
       case SourceType of
         1, 3: Goal := stScript;
         2: Goal := stModule;
       else
         Goal := stDetect;
       end;
+      { Only explicit module entries strip a leading UTF-8 BOM before parsing, matching Goccia.Modules.ReadSource
+        while keeping Script BOM behaviour unchanged (such as rejecting a hashbang after a BOM). }
+      if Goal = stModule then EntrySource := StripLeadingBOM(Source)
+      else EntrySource := Source;
       Prog := HostParse(EntrySource, FileName, Goal, Goal, @Locations, @ModuleDeclaration, @Map);
       if Goal = stModule then
       begin
         IsModule := True;
         if CompileModule then
         begin
+          { A detected module that began with a BOM was parsed with the BOM intact so a Script result keeps its
+            original positions; re-parse without the BOM so artifact link locations match ReadSource (1:1). }
+          if (EntrySource <> '') and (EntrySource[1] = #$FEFF) then
+          begin
+            FreeAndNil(Map);
+            FreeAndNil(Prog);
+            EntrySource := StripLeadingBOM(EntrySource);
+            Prog := HostParse(EntrySource, FileName, stModule, Goal, @Locations, @ModuleDeclaration, @Map);
+          end;
           ExcludeHostSource(FileName);
           CompilingModuleId := 0;
           try
@@ -558,7 +570,7 @@ begin
           end;
           Exit(True);
         end;
-        if ModuleKey <> '' then
+        if (ModuleKey <> '') and ((EntrySource = '') or (EntrySource[1] <> #$FEFF)) then
         begin
           ParsedEntry.Key := ModuleKey;
           ParsedEntry.Source := EntrySource;

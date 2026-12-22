@@ -866,6 +866,20 @@ begin
   Check(BomTokens = MjsTokens,
     Format('BOM module Run scanned %d tokens, expected %d', [BomTokens, MjsTokens]));
 
+  { Script entries keep their leading BOM so hashbangs after a BOM stay rejected and error columns do not shift }
+  Engine := TGocciaEngine.Create;
+  try
+    Engine.SourceKind := gskDetect;
+    R := Engine.Run(Dir + 'bom-hashbang.js', #$FEFF + '#!/usr/bin/env node' + LineEnding + 'const x = 1;');
+    Check(not R.Ok and (R.ErrorName = 'SyntaxError') and (R.ErrorLine = 1) and (R.ErrorColumn = 2),
+      Format('BOM script hashbang: ok=%s %s at %d:%d', [BoolToStr(R.Ok, True), R.ErrorName, R.ErrorLine, R.ErrorColumn]));
+    R := Engine.Run(Dir + 'bom-err.js', #$FEFF + 'const = 1;');
+    Check(not R.Ok and (R.ErrorName = 'SyntaxError') and (R.ErrorLine = 1) and (R.ErrorColumn = 8),
+      Format('BOM script syntax error: ok=%s %s at %d:%d', [BoolToStr(R.Ok, True), R.ErrorName, R.ErrorLine, R.ErrorColumn]));
+  finally
+    Engine.Free;
+  end;
+
   { A filling module-cache run parses the entry once, stores it, and a reused engine cleans up unconsumed parses }
   Cache := TTestCache.Create;
   try
