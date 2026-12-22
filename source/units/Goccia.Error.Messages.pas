@@ -537,6 +537,11 @@ const
   SErrorTypeNotAssignable = 'Type ''%s'' is not assignable to type ''%s''';
   SErrorModuleNotAvailableInVM = 'Module loading is not available in TGocciaVM';
   SErrorEnumMemberType = 'Enum member ''%s'' must be a number, string, symbol, or bigint';
+  SErrorNamespaceExportForm = 'Export declarations are not permitted in a namespace';
+  SErrorNamespaceMergesEnum = 'Namespace ''%s'' cannot add to the enum of its name: an enum is frozen when its declaration ends';
+  SErrorNamespaceThis = '''this'' cannot be referenced in a namespace body';
+  SErrorNamespaceArguments = '''arguments'' cannot be referenced in a namespace body';
+  SErrorNamespaceNewTarget = 'new.target cannot be used in a namespace body';
   SErrorEnumMemberAutoNotNumber = 'Enum member ''%s'' has no initializer, and the member before it, ''%s'', is not a number';
   SErrorClassDecoratorReturn = 'Class decorator must return a class or undefined';
   SErrorMethodDecoratorReturn = 'Method decorator must return a function or undefined';

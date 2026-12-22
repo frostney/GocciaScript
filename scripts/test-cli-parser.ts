@@ -13518,4 +13518,68 @@ console.log("Compiler early SyntaxErrors carry source positions...");
   }
 }
 
+// -- Namespaces (#1551) --------------------------------------------------------
+// A namespace body runs as the function tsc emits for it, so what TypeScript
+// refuses there (this, arguments, new.target, return, export forms other than
+// a declaration) is a SyntaxError before any code runs. A namespace merges with
+// an earlier function, class or namespace of its name, never with a let, const
+// or later class, and never adds to an enum, which is frozen once declared
+// (ADR 0305).
+
+console.log("Namespaces...");
+{
+  const start = 'console.log("start");\n';
+  const exportForm = "Export declarations are not permitted in a namespace";
+  const declared = "Identifier 'N' has already been declared";
+  const cases: [string, string, string, number, number, string[]][] = [
+    ["this in a namespace body", "namespace N {\n  const t = this;\n}\n", "'this' cannot be referenced in a namespace body", 3, 13, []],
+    ["this in an arrow function in a namespace body", "namespace N { const f = () => this; }\n",
+      "'this' cannot be referenced in a namespace body", 2, 31, []],
+    ["arguments in a namespace body", "namespace N { const a = arguments; }\n",
+      "'arguments' cannot be referenced in a namespace body", 2, 25, []],
+    ["new.target in a namespace body", "namespace N { const t = new.target; }\n",
+      "new.target cannot be used in a namespace body", 2, 25, []],
+    ["return in a namespace body", "namespace N { return; }\n", "Illegal return statement", 2, 15, []],
+    ["export default in a namespace", "namespace N { export default 1; }\n", exportForm, 2, 15, []],
+    ["an export list in a namespace", "namespace N { const x = 1; export { x }; }\n", exportForm, 2, 28, []],
+    ["a re-export in a namespace", 'namespace N { export * from "./m.ts"; }\n', exportForm, 2, 15, ["--source-type=module"]],
+    ["a let before a namespace of its name", "let N = 1;\nnamespace N { export const x = 1; }\n", declared, 3, 1, []],
+    ["a let after a namespace of its name", "namespace N { export const x = 1; }\nlet N = 1;\n", declared, 3, 1, []],
+    ["a class after a namespace of its name", "namespace N { export const x = 1; }\nclass N {}\n", declared, 3, 1, []],
+    ["a namespace after an enum of its name", "enum N { A }\nnamespace N { export const x = 1; }\n",
+      "Namespace 'N' cannot add to the enum of its name: an enum is frozen when its declaration ends", 3, 1, []],
+  ];
+  for (const [desc, source, message, line, column, args] of cases) {
+    assertSyntaxError(start + source, desc, args, { messageIncludes: message, line, column });
+    const { json } = runLoaderJson(start + source, args);
+    if (normalizeLineEndings(json.output) !== "")
+      throw new Error(`${desc} should run no code, got output: ${JSON.stringify(json.output)}`);
+  }
+  const suggestionOf = (source: string) => {
+    const res = spawnSync([RUNNER, "-"], { stdin: new TextEncoder().encode(source), stdout: "pipe", stderr: "pipe" });
+    return normalizeLineEndings(res.stdout.toString() + res.stderr.toString());
+  };
+  const enumHint = "Make the values members of the enum, or give the namespace a name of its own";
+  const enumOut = suggestionOf("enum N { A }\nnamespace N { export const x = 1; }\n");
+  if (!enumOut.includes(`Suggestion: ${enumHint}`))
+    throw new Error(`a namespace after an enum of its name should suggest "${enumHint}", got: ${enumOut}`);
+  const exportHint = "Export a declaration from a namespace";
+  const exportOut = suggestionOf("namespace N { export default 1; }\n");
+  if (!exportOut.includes(`Suggestion: ${exportHint}`))
+    throw new Error(`export default in a namespace should suggest "${exportHint}", got: ${exportOut}`);
+  // A namespace of types alone emits nothing, so it merges with whatever shares its name.
+  for (const [desc, source] of [
+    ["a namespace of types after an enum of its name", "enum N { A }\nnamespace N { export type T = 1; }\nconsole.log(N.A);\n"],
+    ["a namespace of types after a const of its name", "const N = 0;\nnamespace N { export type T = 1; }\nconsole.log(N);\n"],
+  ]) {
+    const res = runLoaderJson(source, []);
+    if (res.exitCode !== 0 || normalizeLineEndings(res.json.output) !== "0\n")
+      throw new Error(`${desc} should run, got exit ${res.exitCode}: ${JSON.stringify(res.json)}`);
+  }
+  // An exported const is read-only from code that runs after the declaration that set it, as tsc reports it.
+  const late = suggestionOf("namespace N { export const x = 1; }\nnamespace N { x = 2; }\n");
+  if (!late.includes("TypeError: Assignment to constant variable 'x'") || !/:2:19\b/.test(late))
+    throw new Error(`assigning a namespace's exported const should throw a TypeError at 2:19, as for any const, got: ${late}`);
+}
+
 console.log("\nAll test-cli-parser.ts tests passed.");

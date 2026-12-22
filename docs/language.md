@@ -538,11 +538,8 @@ Decorator metadata works as described in [Decorators](#decorators-stage-27) — 
 
 ### Type Annotations (Stage 1)
 
-Supported — the [TC39 Type Annotations](https://tc39.es/proposal-type-annotations/)
-proposal's types-as-comments semantics by default, with the optional
-`--strict-types` runtime extension adding runtime enforcement.
-See [Type Annotations](type-annotations.md) for the supported syntax, the
-extension-driven `<` disambiguation, and the unsupported forms.
+Supported — the [TC39 Type Annotations](https://tc39.es/proposal-type-annotations/) proposal's types-as-comments semantics by default, with the optional `--strict-types` runtime extension adding runtime enforcement.
+See [Type Annotations](type-annotations.md) for the supported syntax, the extension-driven `<` disambiguation, and the unsupported forms. TypeScript's `namespace` declarations are not types: they run as the code `tsc` emits for them ([Namespaces](type-annotations.md#namespaces)).
 
 ### Pattern Matching (Stage 1)
 

@@ -8,7 +8,8 @@
 - **Optional enforcement** — `--strict-types` checks supported annotations at runtime; it is a runtime contract, not a static structural checker such as `tsc`
 - **Extension decides `<`** — A leading `<` is read as JSX or as a type parameter list by file extension, modeled on TypeScript with GocciaScript-specific extension rules (JSX is also recognized in `.js` and `.mjs`, and never in `.ts` or `.mts`)
 - **Restricted `!` productions** — Definite assignment and non-null assertions must sit on the same line as their operand, so ASI code keeps its usual meaning
-- **Bounded surface** — Namespaces, parameter properties, angle-bracket assertions, and class-field definite assignment are deliberately unsupported
+- **Namespaces run as tsc emits them** — `namespace N { ... }` is not a type: it runs as the code TypeScript compiles it to, with a lexical binding ([Namespaces](#namespaces))
+- **Bounded surface** — Parameter properties, angle-bracket assertions, and class-field definite assignment are deliberately unsupported
 
 The annotation surface is part of GocciaScript's language profile; see
 [Language](language.md) for the ECMAScript baseline it sits on and
@@ -378,9 +379,35 @@ This only applies when ASI is enabled; see [Language](language.md#automatic-semi
 
 Both `!` forms are restricted productions: the `!` must appear on the same line as the binding name (definite assignment) or its operand (non-null assertion). A `!` at the start of the next line begins a new expression statement, so ASI code such as `let x` followed by `!fn()` keeps its usual meaning. `!=` and `!==` lex as single tokens and are never assertions. GocciaScript also accepts a non-null `!` on the same line after a postfix `++` or `--` (`n++! / 2`), where TypeScript rejects it.
 
+## Namespaces
+
+A `namespace` is not a type: TypeScript compiles it to code, and GocciaScript runs that code in every execution mode ([ADR 0305](adr/0305-typescript-namespaces-run-as-tsc-emits-them.md)). The namespace's name binds an object, and its body runs once, as a function called at once with `this` undefined. An exported declaration in the body (`export const`, `export let`, `export function`, `export class`, `export enum`, `export namespace`, a destructuring one too) sets the object's property when it runs; anything else stays local to the body. In the body, and in every function in it, a name the namespace exports reads and writes the property, so a change made through the object is seen inside and the other way round. A name with dots nests one namespace per part.
+
+```typescript
+namespace Shapes {
+  export let count = 0;
+  const unit = 1;                       // local to the body
+  export const add = () => { count += unit; return count; };
+  export namespace Square {
+    export const sides = 4;
+  }
+}
+
+Shapes.add();                           // 1
+Shapes.count = 10;
+Shapes.add();                           // 11: the body reads the property
+Shapes.Square.sides;                    // 4
+
+namespace Geometry.Units { export const cm = 0.01; }
+Geometry.Units.cm;                      // 0.01
+```
+
+The name is a lexical binding of the block the namespace is in, as `let`'s is, so it needs no `--compat-var`, and reading it before the declaration is a `ReferenceError`. A second `namespace` of the same name in the same statement list adds to the same object, and so does a namespace after a function or class of its name; every namespace of a name exports what all of them export, so a name exported by one block reads the property in another. A `let`, `const` or `var` of the name, or a class or function after the namespace, is `Identifier 'N' has already been declared`. A namespace cannot add to an enum, which is frozen when its declaration ends: after an enum of its name it is `Namespace 'E' cannot add to the enum of its name: an enum is frozen when its declaration ends`. A namespace that holds only types, interfaces and namespaces of types runs nothing and binds nothing, so it may share any name.
+
+`export namespace N {}` exports the namespace from a module. A namespace may stand wherever a type declaration may, including in a block or a function body, where TypeScript reports TS1235. What TypeScript refuses in a body is a `SyntaxError` before any code runs: `this`, `arguments`, `new.target` and `return` at the body's level, and an export list, `export default`, a re-export, `export =` or an `import`. An exported `const` is read-only from the code that runs after its declaration: assigning it throws a `TypeError`, where TypeScript reports TS2588 and still writes the property. `declare namespace` and `declare module` have no body to run and are erased ([ADR 0294](adr/0294-an-ambient-class-enum-namespace-or-module-is-read-up-to-its-body.md)).
+
 ## Not Supported
 
-- Namespaces (`namespace Foo { ... }`).
 - Parameter properties in constructors (`constructor(public x: number)`).
 - Angle-bracket type assertions (`<string>value`) — use `value as string` instead.
 - Definite assignment assertions on class fields (`class C { x!: number }`) — only variable declarations accept `!`.

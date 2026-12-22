@@ -439,6 +439,7 @@ begin
 end;
 
 procedure PatternNames(P: TGocciaDestructuringPattern; L: TStringList); forward;
+procedure MarkNamespaceBindings(L: TList<TGocciaASTNode>); forward;
 
 { the threadvar through a noinline accessor: FPC 3.3.1 b3 miscompiled its plain load in CompileFunction (an
   absolute relocation; t/threads/NOTES.md) }
@@ -657,7 +658,8 @@ type
       constructor checks it (opCheckThis: a ReferenceError before super()) }
     DerivedThis: Boolean;
     UsingCapReg: Integer;   { the innermost using block's dispose capability register, -1 none }
-    IsStaticBlock: Boolean;   { ClassStaticBlockStatementList: await is reserved in it }   { a field initializer or static block: arguments is a SyntaxError in it and its arrows }
+    IsStaticBlock: Boolean;   { ClassStaticBlockStatementList: await is reserved in it }
+    IsNamespaceBody: Boolean;   { a namespace's body (#1551): this, arguments and new.target are SyntaxErrors in it }   { a field initializer or static block: arguments is a SyntaxError in it and its arrows }
     HomeReg, NewTargetReg: Integer;   { reserved registers, -1 for arrows }
     HomeUsed, NewTargetUsed, ArgsUsed, CtorUsed: Boolean;
     CtorReg: Integer;   { a derived constructor's register for itself (super() in arrows), -1 otherwise }
@@ -745,6 +747,13 @@ type
       above WithDepths don't }
     WithKinds, WithDepths: array of Integer;
     WithCount, WithSerial: Integer;
+    { kind 5, a namespace body (#1551): the names the namespace exports, which read and write its object's
+      properties wherever the body (or a function in it) declares no binding of the name, and of those the ones a
+      const declares }
+    WithExports, WithConsts: array of TStringList;
+    PendingNsEntry: Integer;   { 1 + the with entry of the namespace whose body the next CompileFunction compiles }
+    CurNs: UnicodeString;      { the hidden local holding the object of the namespace whose body is being compiled }
+    NsInitializing: Boolean;   { an exported const's initialization is being compiled }
     NextSloppyEval: Boolean;        { the next CompileFunction compiles a function with a non-strict direct eval }
     { 13.3.9 an OptionalChain short-circuits as a whole: ChainLink is set while a chain node's object or callee is
       compiled (that node is a link of the same chain), and a link's ?. jumps join ChainJumps, which the chain's
@@ -856,6 +865,9 @@ type
     procedure CompileUsingList(L: TList<TGocciaASTNode>; Stmts: TObjectList<TGocciaStatement>; Body: Boolean = False);
     procedure CompileUsingDecl(D: TGocciaUsingDeclaration);
     procedure CompileEnum(D: TGocciaEnumDeclaration);
+    procedure CompileNamespace(D: TGocciaNamespaceDeclaration);
+    procedure CompileNamespaceExportVariables(D: TGocciaNamespaceExportVariables);
+    function InNamespaceBody: Boolean;
     procedure RaiseEvalAware(const Msg, What: UnicodeString; Node: TGocciaASTNode; F: TFuncState = nil);
     procedure NotePosition(N: TGocciaASTNode; Always: Boolean);
     { coverage: Istanbul's statement, branch and function sites (Goccia.Coverage) }
@@ -2255,6 +2267,7 @@ begin
     2: Result := '''arguments'' is not allowed in class field initializer or static initialization block';
     3: Result := 'Unexpected reserved word ''await''';
     4: Result := 'Unexpected reserved word ''yield''';
+    6: Result := SErrorNamespaceArguments;
   else
     Result := 'Unexpected strict mode reserved word ''' + N + '''';
   end;
@@ -2297,7 +2310,11 @@ begin
   begin
     F := FS;
     while (F <> nil) and F.IsArrow and not F.NoArguments do F := F.Parent;
-    if (F <> nil) and F.NoArguments then Exit(2);
+    if (F <> nil) and F.NoArguments then
+    begin
+      if F.IsNamespaceBody then Exit(6);
+      Exit(2);
+    end;
   end;
   if N = 'await' then
   begin
@@ -2536,6 +2553,8 @@ begin
   end;
   for I := WithCount - 1 downto 0 do
   begin
+    { a namespace body's entry is for the names the namespace exports }
+    if (WithKinds[I] = 5) and ((WithExports[I] = nil) or (WithExports[I].IndexOf(N) < 0)) then Continue;
     Inside := False;
     if Found then
     begin
@@ -2581,6 +2600,16 @@ begin
   begin
     T := AllocRegs(2);
     LoadIdentInternal(WithNames[Idx[I]], T);
+    if WithKinds[Idx[I]] = 5 then
+    begin
+      { a namespace's export: its object's property, as TypeScript's emit reads N.x (this the object for a call) }
+      Emit(Ins(opGetProp, Dest, T, NewIC(N)));
+      if ThisReg >= 0 then Emit(Ins(opMov, ThisReg, T, 0));
+      SetLength(Ends, Length(Ends) + 1);
+      Ends[High(Ends)] := EmitJ(opJmp, 0, 0);
+      FreeTo(T);
+      Break;
+    end;
     Emit(Ins(opWithHas, T + 1, T, AtomConst(N)));
     J := EmitJ(opJF, T + 1, 0);
     Emit(Ins(opWithGet, Dest, T, CheckedAtomConst(N, MAX_C_SIGNED_INDEX)) or (QWord(Ord(FS.Tpl^.IsStrict)) shl 63));
@@ -2611,8 +2640,18 @@ end;
 { PutValue to the reference LoadIdentThis resolved: Env the with object that held N, undefined for N's static
   binding (a compound assignment resolves its reference once, before its right-hand side runs) }
 procedure TCompiler.StoreIdentRef(const N: UnicodeString; Env, Src: Integer);
-var J, J2, T: Integer;
+var J, J2, T, C: Integer; Idx: array[0..63] of Integer;
 begin
+  C := WithsFor(N, Idx);
+  if (C > 0) and (WithKinds[Idx[0]] = 5) then
+  begin
+    { a namespace's export: Env is its object }
+    if not NsInitializing and (WithConsts[Idx[0]] <> nil) and (WithConsts[Idx[0]].IndexOf(N) >= 0) then
+      Emit(Ins(opThrowConst, 0, 0, AtomConst(N)))
+    else
+      Emit(Ins(opSetProp, Env, Src, NewIC(N)));
+    Exit;
+  end;
   J := EmitJ(opJUndef, Env, 0);
   { 9.1.1.2.5 SetMutableBinding of an object environment }
   Emit(Ins(opWithSet, Env, Src, CheckedAtomConst(N, MAX_WITH_SET_CONST)) or (QWord(2 + Ord(FS.Tpl^.IsStrict)) shl 62));
@@ -2634,6 +2673,14 @@ begin
   begin
     T := AllocRegs(2);
     LoadIdentInternal(WithNames[Idx[I]], T);
+    if WithKinds[Idx[I]] = 5 then
+    begin
+      Emit(Ins(opMov, Env, T, 0));
+      SetLength(Ends, Length(Ends) + 1);
+      Ends[High(Ends)] := EmitJ(opJmp, 0, 0);
+      FreeTo(T);
+      Break;
+    end;
     Emit(Ins(opWithHas, T + 1, T, AtomConst(N)));
     J := EmitJ(opJF, T + 1, 0);
     Emit(Ins(opMov, Env, T, 0));
@@ -2744,6 +2791,19 @@ begin
   begin
     T := AllocRegs(2);
     LoadIdentInternal(WithNames[Idx[I]], T);
+    if WithKinds[Idx[I]] = 5 then
+    begin
+      { a namespace's export: its object's property (an exported const only at its initialization) }
+      if not IsInit and not NsInitializing and (WithConsts[Idx[I]] <> nil) and
+         (WithConsts[Idx[I]].IndexOf(N) >= 0) then
+        Emit(Ins(opThrowConst, 0, 0, AtomConst(N)))
+      else
+        Emit(Ins(opSetProp, T, Src, NewIC(N)));
+      SetLength(Ends, Length(Ends) + 1);
+      Ends[High(Ends)] := EmitJ(opJmp, 0, 0);
+      FreeTo(T);
+      Break;
+    end;
     Emit(Ins(opWithHas, T + 1, T, AtomConst(N)));
     J := EmitJ(opJF, T + 1, 0);
     Emit(Ins(opWithSet, T, Src, CheckedAtomConst(N, MAX_WITH_SET_CONST)) or (QWord(2 + Ord(FS.Tpl^.IsStrict)) shl 62));
@@ -2762,7 +2822,9 @@ begin
   begin
     SetLength(WithNames, WithCount * 2 + 4); SetLength(WithFuncs, WithCount * 2 + 4); SetLength(WithScopes, WithCount * 2 + 4);
     SetLength(WithKinds, WithCount * 2 + 4); SetLength(WithDepths, WithCount * 2 + 4);
+    SetLength(WithExports, WithCount * 2 + 4); SetLength(WithConsts, WithCount * 2 + 4);
   end;
+  WithExports[WithCount] := nil; WithConsts[WithCount] := nil;
   WithNames[WithCount] := Nm; WithFuncs[WithCount] := F; WithScopes[WithCount] := Scope;
   WithKinds[WithCount] := Kind; WithDepths[WithCount] := Depth;
   Inc(WithCount);
@@ -3079,7 +3141,7 @@ function TCompiler.CompileFunction(const Name: UnicodeString; const Params: TGoc
   IsArrow, IsMethod, IsClassCtor, IsDerived, IsGenerator, IsAsync: Boolean; FieldInit: TGocciaClassDefinition;
   BodyNodes: TList<TGocciaASTNode>): PFuncTemplate;
 var Outer, F: TFuncState; T: PFuncTemplate; I, R, J, NP, HomeNop, NTNop, CtorNop: Integer; Names, TopLex: TStringList; ObjMeth, NoArgs, StaticBlk: Boolean;
-  Nodes: TList<TGocciaASTNode>; Skip: Integer; Ret: Integer;
+  Nodes: TList<TGocciaASTNode>; Skip: Integer; Ret: Integer; SavedNsInit: Boolean;
   Pair: TGocciaExpressionMap.TKeyValuePair; SavedGlobalTop, InitStatic, SavedParamInit: Boolean; PN: TStringList;
   K, SavedWith, Tmp: Integer; SloppyEval: Boolean; EnvName: UnicodeString; ParamNames, BodyEnvParams: TStringList;
   ParamsClose: Boolean; ArgKeep: array of Integer; B: Integer; PLine, PCol: Integer; PPos: Int64;
@@ -3138,6 +3200,8 @@ begin
   SloppyEval := NextSloppyEval;
   NextSloppyEval := False;
   SavedWith := WithCount;
+  SavedNsInit := NsInitializing;
+  NsInitializing := False;
   New(T);
   RegisterTemplate(T);
   FillChar(T^, SizeOf(TFuncTemplate), 0);
@@ -3184,6 +3248,13 @@ begin
   F.NoArguments := NoArgs;
   F.UsingCapReg := -1;
   F.IsStaticBlock := StaticBlk;
+  if PendingNsEntry > 0 then
+  begin
+    { a namespace's body: its entry applies inside this function }
+    WithFuncs[PendingNsEntry - 1] := F;
+    F.IsNamespaceBody := True;
+    PendingNsEntry := 0;
+  end;
   F.PrivState := -1;
   F.PrivBody := Body;
   F.PrivNodes := BodyNodes;
@@ -3771,6 +3842,7 @@ begin
     GlobalTop := SavedGlobalTop;
     InParamInit := SavedParamInit;
     WithCount := SavedWith;
+    NsInitializing := SavedNsInit;
   end;
 end;
 
@@ -3881,6 +3953,12 @@ begin
     Dec(Steps);
     if Steps <= 0 then CheckCompileLimits(Steps);
     N := L[I];
+    if (N is TGocciaNamespaceDeclaration) and TGocciaNamespaceDeclaration(N).IsInstantiated and
+       TGocciaNamespaceDeclaration(N).DeclaresBinding then
+    begin
+      Out_.Add(TGocciaNamespaceDeclaration(N).Name);
+      Continue;
+    end;
     if KindOf(LexNameKinds, LexNameClasses, N) = Length(LexNameClasses) then Continue;
     if (N is TGocciaVariableDeclaration) and not TGocciaVariableDeclaration(N).IsVar then
     begin
@@ -4586,9 +4664,10 @@ const
 
 procedure TCompiler.HoistBlock(L: TList<TGocciaASTNode>);
 var I: Integer; N: TGocciaASTNode; VD: TGocciaVariableDeclaration; K: Integer; FD: TGocciaFunctionDeclaration;
-  T: PFuncTemplate; R, Tmp, Steps: Integer; HoistMask: Cardinal;
+  T: PFuncTemplate; R, Tmp, Steps: Integer; HoistMask: Cardinal; NsD: TGocciaNamespaceDeclaration;
 begin
   Steps := COMPILE_LIMIT_STEPS;
+  MarkNamespaceBindings(L);
   for I := 0 to L.Count - 1 do
   begin
     ListStep(Steps);
@@ -4634,7 +4713,19 @@ begin
     end
     else if ((HoistMask and Cardinal(8)) <> 0) and not GlobalTop and
             ((EvalSkipLocal = nil) or (EvalSkipLocal.IndexOf(TGocciaFunctionDeclaration(N).Name) < 0)) then
-      DeclareLocal(TGocciaFunctionDeclaration(N).Name, False, N);
+      DeclareLocal(TGocciaFunctionDeclaration(N).Name, False, N)
+    else if (N is TGocciaNamespaceDeclaration) or (N is TGocciaExportNamespaceDeclaration) then
+    begin
+      { a namespace that does not merge: a lexical binding (let, as tsc's var N is assigned), uninitialized until
+        the declaration runs }
+      if N is TGocciaNamespaceDeclaration then NsD := TGocciaNamespaceDeclaration(N)
+      else NsD := TGocciaExportNamespaceDeclaration(N).Declaration;
+      if NsD.IsInstantiated and NsD.DeclaresBinding then
+      begin
+        DeclaringLexical := True;
+        DeclareLocal(NsD.Name, False, N);
+      end;
+    end;
   end;
   DeclaringLexical := False;
   for I := 0 to L.Count - 1 do
@@ -4735,6 +4826,7 @@ begin
     Funcs.Sorted := True;
     Funcs.Duplicates := dupIgnore;
     Funcs.CaseSensitive := True;
+    MarkNamespaceBindings(Nodes);
     for I := 0 to Nodes.Count - 1 do
     begin
       CountStep;
@@ -4763,7 +4855,10 @@ begin
         else if N is TGocciaClassDeclaration then
           AddLex(TGocciaClassDeclaration(N).ClassDefinition.Name, False)
         else if N is TGocciaEnumDeclaration then
-          AddLex(TGocciaEnumDeclaration(N).Name, False);
+          AddLex(TGocciaEnumDeclaration(N).Name, False)
+        else if (N is TGocciaNamespaceDeclaration) and TGocciaNamespaceDeclaration(N).IsInstantiated and
+                TGocciaNamespaceDeclaration(N).DeclaresBinding then
+          AddLex(TGocciaNamespaceDeclaration(N).Name, False);
       end;
     end;
     { strict-types: each typed var (one named like a function too) tags the global object's property with its
@@ -5035,6 +5130,316 @@ end;
   where it is one, as await is in an arrow function inside a static block, it reads the member. Any other string
   ("%this", "#a", "a b", "") binds nothing: the compiler's own locals (%this, %home, %newtarget, a class's #name
   keys) have such names, and a member must not shadow them }
+{ ---------------- namespaces (#1551) ---------------- }
+
+{ the nearest non-arrow function is a namespace's body }
+function TCompiler.InNamespaceBody: Boolean;
+var F: TFuncState;
+begin
+  F := FS;
+  while (F <> nil) and F.IsArrow do F := F.Parent;
+  Result := (F <> nil) and F.IsNamespaceBody;
+end;
+
+{ the names one namespace declaration exports (Consts: those a const declares) }
+procedure NamespaceExportsOf(D: TGocciaNamespaceDeclaration; Names, Consts: TStringList);
+var I, K: Integer; N: TGocciaASTNode; Decl: TGocciaStatement; VD: TGocciaVariableDeclaration;
+  Before: Integer; L: TObjectList<TGocciaASTNode>; Found: TStringList;
+begin
+  L := TGocciaBlockStatement(D.Body.Body).Nodes;
+  Found := TStringList.Create;
+  try
+    for I := 0 to L.Count - 1 do
+    begin
+      N := L[I];
+      Found.Clear;
+      if N is TGocciaNamespaceExportVariables then
+      begin
+        Decl := TGocciaNamespaceExportVariables(N).Declaration;
+        if Decl is TGocciaVariableDeclaration then
+        begin
+          VD := TGocciaVariableDeclaration(Decl);
+          for K := 0 to High(VD.Variables) do
+            if VD.Variables[K].IsPattern then PatternNames(VD.Variables[K].Pattern, Found)
+            else Found.Add(VD.Variables[K].Name);
+          if VD.IsConst then Consts.AddStrings(Found);
+        end
+        else if Decl is TGocciaDestructuringDeclaration then
+        begin
+          PatternNames(TGocciaDestructuringDeclaration(Decl).Pattern, Found);
+          if TGocciaDestructuringDeclaration(Decl).IsConst then Consts.AddStrings(Found);
+        end;
+        Names.AddStrings(Found);
+      end
+      else if N is TGocciaNamespaceExportBinding then
+        Names.Add(TGocciaNamespaceExportBinding(N).Name)
+      else if (N is TGocciaNamespaceDeclaration) and TGocciaNamespaceDeclaration(N).IsExported and
+              TGocciaNamespaceDeclaration(N).IsInstantiated then
+        Names.Add(TGocciaNamespaceDeclaration(N).Name);
+    end;
+  finally
+    Found.Free;
+  end;
+end;
+
+function NewNameSet: TStringList;
+begin
+  Result := TStringList.Create;
+  Result.UseLocale := False;
+  Result.Sorted := True;
+  Result.Duplicates := dupIgnore;
+  Result.CaseSensitive := True;
+end;
+
+function NameArrayOf(L: TStringList): TArray<string>;
+var I: Integer;
+begin
+  SetLength(Result, L.Count);
+  for I := 0 to L.Count - 1 do Result[I] := L[I];
+end;
+
+{ the instantiated namespaces named Name that L exports }
+procedure CollectExportedNamespaces(L: TObjectList<TGocciaASTNode>; const Name: string;
+  Into: TList<TGocciaNamespaceDeclaration>);
+var I: Integer;
+begin
+  for I := 0 to L.Count - 1 do
+    if (L[I] is TGocciaNamespaceDeclaration) and TGocciaNamespaceDeclaration(L[I]).IsExported and
+       TGocciaNamespaceDeclaration(L[I]).IsInstantiated and (TGocciaNamespaceDeclaration(L[I]).Name = Name) then
+      Into.Add(TGocciaNamespaceDeclaration(L[I]));
+end;
+
+function NamespaceOf(X: TGocciaASTNode): TGocciaNamespaceDeclaration;
+begin
+  if X is TGocciaNamespaceDeclaration then Result := TGocciaNamespaceDeclaration(X)
+  else if X is TGocciaExportNamespaceDeclaration then Result := TGocciaExportNamespaceDeclaration(X).Declaration
+  else Result := nil;
+end;
+
+{ Every declaration in Group is one namespace (one name, merged): each gets what all of them export, added to what
+  an earlier, wider merge gave it, and their exported namespaces of one name are merged the same way, whichever of
+  the group's bodies declares them, as TypeScript merges their symbols: two namespace A.B blocks are one A.B. }
+procedure MergeNamespaceGroup(Group: TList<TGocciaNamespaceDeclaration>);
+var I, J, K: Integer; Names, Consts, Done: TStringList; L: TObjectList<TGocciaASTNode>;
+  Nested: TList<TGocciaNamespaceDeclaration>; D: TGocciaNamespaceDeclaration;
+begin
+  Names := NewNameSet;
+  Consts := NewNameSet;
+  Done := NewNameSet;
+  Nested := TList<TGocciaNamespaceDeclaration>.Create;
+  try
+    for I := 0 to Group.Count - 1 do
+    begin
+      NamespaceExportsOf(Group[I], Names, Consts);
+      for K := 0 to High(Group[I].ExportNames) do Names.Add(Group[I].ExportNames[K]);
+      for K := 0 to High(Group[I].ConstExportNames) do Consts.Add(Group[I].ConstExportNames[K]);
+    end;
+    for I := 0 to Group.Count - 1 do
+    begin
+      Group[I].ExportNames := NameArrayOf(Names);
+      Group[I].ConstExportNames := NameArrayOf(Consts);
+    end;
+    for I := 0 to Group.Count - 1 do
+    begin
+      L := TGocciaBlockStatement(Group[I].Body.Body).Nodes;
+      for J := 0 to L.Count - 1 do
+      begin
+        if not (L[J] is TGocciaNamespaceDeclaration) then Continue;
+        D := TGocciaNamespaceDeclaration(L[J]);
+        if not D.IsExported or not D.IsInstantiated or (Done.IndexOf(D.Name) >= 0) then Continue;
+        Done.Add(D.Name);
+        Nested.Clear;
+        for K := I to Group.Count - 1 do
+          CollectExportedNamespaces(TGocciaBlockStatement(Group[K].Body.Body).Nodes, D.Name, Nested);
+        MergeNamespaceGroup(Nested);
+      end;
+    end;
+  finally
+    Nested.Free;
+    Done.Free;
+    Consts.Free;
+    Names.Free;
+  end;
+end;
+
+{ A statement list's namespaces: which of them declares its name's binding (the first instantiated one of a name
+  after no function, class or enum of it, as the parser's ValidateStatementListDeclarations merges them), and what
+  each exports, merged over every namespace of its name (MergeNamespaceGroup). }
+procedure MarkNamespaceBindings(L: TList<TGocciaASTNode>);
+var I, J: Integer; N: TGocciaASTNode; D: TGocciaNamespaceDeclaration; Mergeable, Done: TStringList;
+  Nss, Group: TList<TGocciaNamespaceDeclaration>;
+begin
+  Nss := nil;
+  for I := 0 to L.Count - 1 do
+    if NamespaceOf(L[I]) <> nil then
+    begin
+      Nss := TList<TGocciaNamespaceDeclaration>.Create;
+      Break;
+    end;
+  if Nss = nil then Exit;
+  Mergeable := NewNameSet;
+  Done := NewNameSet;
+  Group := TList<TGocciaNamespaceDeclaration>.Create;
+  try
+    for I := 0 to L.Count - 1 do
+    begin
+      N := L[I];
+      D := NamespaceOf(N);
+      if D <> nil then
+      begin
+        if not D.IsInstantiated then Continue;
+        D.DeclaresBinding := Mergeable.IndexOf(D.Name) < 0;
+        Mergeable.Add(D.Name);
+        Nss.Add(D);
+      end
+      else if N is TGocciaFunctionDeclaration then Mergeable.Add(TGocciaFunctionDeclaration(N).Name)
+      else if N is TGocciaExportFunctionDeclaration then
+        Mergeable.Add(TGocciaExportFunctionDeclaration(N).Declaration.Name)
+      else if N is TGocciaClassDeclaration then Mergeable.Add(TGocciaClassDeclaration(N).ClassDefinition.Name)
+      else if N is TGocciaExportClassDeclaration then
+        Mergeable.Add(TGocciaExportClassDeclaration(N).Declaration.ClassDefinition.Name)
+      else if N is TGocciaEnumDeclaration then Mergeable.Add(TGocciaEnumDeclaration(N).Name)
+      else if N is TGocciaExportEnumDeclaration then Mergeable.Add(TGocciaExportEnumDeclaration(N).Declaration.Name);
+    end;
+    for I := 0 to Nss.Count - 1 do
+    begin
+      if Done.IndexOf(Nss[I].Name) >= 0 then Continue;
+      Done.Add(Nss[I].Name);
+      Group.Clear;
+      for J := I to Nss.Count - 1 do
+        if Nss[J].Name = Nss[I].Name then Group.Add(Nss[J]);
+      MergeNamespaceGroup(Group);
+    end;
+  finally
+    Group.Free;
+    Done.Free;
+    Mergeable.Free;
+    Nss.Free;
+  end;
+end;
+
+{ TypeScript's emit for a namespace, run as written: N is a new object (merging, N or else a new object it is set
+  to; exported, the enclosing namespace's property N or else a new one, and the body's own binding N too), and the
+  body runs as a function called at once, with the object in a hidden local the body's functions capture.
+  In the body (and the functions in it) a name the namespace exports and the body declares no binding of reads and
+  writes the object's property, as tsc's rewrite to N.x does: a with entry of kind 5 resolves it statically. }
+procedure TCompiler.CompileNamespace(D: TGocciaNamespaceDeclaration);
+var Save, Obj, T, J, Entry, I: Integer; Nm, SavedNs: UnicodeString; Tpl: PFuncTemplate; ExportSet, Consts: TStringList;
+  SavedInit: Boolean;
+begin
+  if not D.IsInstantiated then Exit;
+  NotePosition(D, False);
+  Save := FS.FreeReg;
+  PushScope(False);
+  Nm := '%ns' + IntToStr(WithSerial);
+  Inc(WithSerial);
+  Obj := DeclareLocalInternal(Nm, True);
+  if D.IsExported then
+  begin
+    { exported from the namespace whose body this is: that object's property, made when missing }
+    T := AllocReg;
+    LoadIdentInternal(CurNs, T);
+    Emit(Ins(opGetProp, Obj, T, NewIC(D.Name)));
+    J := EmitJ(opJT, Obj, 0);
+    Emit(Ins(opNewObj, Obj, 0, 0));
+    Emit(Ins(opSetProp, T, Obj, NewIC(D.Name)));
+    PatchHere(J);
+    FreeTo(T);
+    StoreIdentStatic(D.Name, Obj, D.DeclaresBinding);
+    if D.DeclaresBinding then MarkInitialized(D.Name);
+  end
+  else if D.DeclaresBinding then
+  begin
+    Emit(Ins(opNewObj, Obj, 0, 0));
+    StoreIdentStatic(D.Name, Obj, True);
+    MarkInitialized(D.Name);
+  end
+  else
+  begin
+    { merging with the function, class, enum or namespace of its name before it }
+    LoadIdent(D.Name, Obj, D);
+    J := EmitJ(opJT, Obj, 0);
+    Emit(Ins(opNewObj, Obj, 0, 0));
+    StoreIdent(D.Name, Obj, False, D);
+    PatchHere(J);
+  end;
+  ExportSet := NewNameSet;
+  Consts := NewNameSet;
+  SavedNs := CurNs;
+  SavedInit := NsInitializing;
+  try
+    for I := 0 to High(D.ExportNames) do ExportSet.Add(D.ExportNames[I]);
+    for I := 0 to High(D.ConstExportNames) do Consts.Add(D.ConstExportNames[I]);
+    PushWithEntry(Nm, nil, 0, 5, 0);
+    Entry := WithCount - 1;
+    WithExports[Entry] := ExportSet;
+    WithConsts[Entry] := Consts;
+    PendingNsEntry := Entry + 1;
+    CurNs := Nm;
+    NsInitializing := False;
+    try
+      PendingNoArguments := True;
+      PendingStrict := Ord(D.Body.ParsedInStrictMode);
+      NextSloppyEval := deuSloppyDirectEval in D.Body.DirectEvalUsage;
+      Tpl := CompileFunction('', D.Body.Parameters, D.Body.Body, False, False, False, False, False, False);
+    finally
+      WithExports[Entry] := nil;
+      WithConsts[Entry] := nil;
+      Dec(WithCount);
+      PendingNsEntry := 0;
+      CurNs := SavedNs;
+      NsInitializing := SavedInit;
+    end;
+  finally
+    Consts.Free;
+    ExportSet.Free;
+  end;
+  T := AllocRegs(2);
+  EmitClosure(T, Tpl);
+  Emit(Ins(opLoadUndef, T + 1, 0, 0));
+  Emit(Ins(opCall, T, 0, 0));
+  FreeTo(T);
+  PopScope;
+  FreeTo(Save);
+end;
+
+{ an exported variable declaration in a namespace's body (export const x = 1;, a destructuring one too): each
+  initializer's value goes to the namespace's object, as tsc's N.x = 1 does; a declarator with no initializer writes
+  nothing }
+procedure TCompiler.CompileNamespaceExportVariables(D: TGocciaNamespaceExportVariables);
+var R, K: Integer; SavedInit: Boolean; VD: TGocciaVariableDeclaration; DD: TGocciaDestructuringDeclaration;
+begin
+  SavedInit := NsInitializing;
+  NsInitializing := True;
+  try
+    R := FS.FreeReg;
+    AllocReg;
+    if D.Declaration is TGocciaVariableDeclaration then
+    begin
+      VD := TGocciaVariableDeclaration(D.Declaration);
+      for K := 0 to High(VD.Variables) do
+      begin
+        if not VD.Variables[K].HasInitializer then Continue;
+        ExprTo(VD.Variables[K].Initializer, R);
+        if VD.Variables[K].IsPattern then BindPattern(VD.Variables[K].Pattern, R, False, False)
+        else StoreIdent(VD.Variables[K].Name, R, True, D);
+      end;
+    end
+    else if D.Declaration is TGocciaDestructuringDeclaration then
+    begin
+      DD := TGocciaDestructuringDeclaration(D.Declaration);
+      if Assigned(DD.Initializer) then
+      begin
+        ExprTo(DD.Initializer, R);
+        BindPattern(DD.Pattern, R, False, False);
+      end;
+    end;
+    FreeTo(R);
+  finally
+    NsInitializing := SavedInit;
+  end;
+end;
+
 procedure TCompiler.CompileEnum(D: TGocciaEnumDeclaration);
 var Save, Obj, Reg, PrevReg, Names, I, T, S, J: Integer;
   { the previous member's value is a Number the compiler knows (a numeric literal, or an auto-initialized member
@@ -6006,6 +6411,21 @@ begin
     18: ;
   else
     if S is TGocciaEnumDeclaration then CompileEnum(TGocciaEnumDeclaration(S))
+    else if S is TGocciaNamespaceDeclaration then CompileNamespace(TGocciaNamespaceDeclaration(S))
+    else if S is TGocciaExportNamespaceDeclaration then
+      CompileNamespace(TGocciaExportNamespaceDeclaration(S).Declaration)
+    else if S is TGocciaNamespaceExportVariables then
+      CompileNamespaceExportVariables(TGocciaNamespaceExportVariables(S))
+    else if S is TGocciaNamespaceExportBinding then
+    begin
+      { an exported function, class or enum: the namespace's object gets its value where it is declared }
+      R := FS.FreeReg;
+      AllocRegs(2);
+      LoadIdentStatic(TGocciaNamespaceExportBinding(S).Name, R, S);
+      LoadIdentInternal(CurNs, R + 1);
+      Emit(Ins(opSetProp, R + 1, R, NewIC(TGocciaNamespaceExportBinding(S).Name)));
+      FreeTo(R);
+    end
     else if S is TGocciaUsingDeclaration then CompileUsingDecl(TGocciaUsingDeclaration(S))
     else if S is TGocciaWithStatement then CompileWith(TGocciaWithStatement(S))
     else if S is TGocciaExportDefaultDeclaration then
@@ -7209,6 +7629,8 @@ end;
 
 procedure TCompiler.LoadThis(Dest: Integer);
 begin
+  { TypeScript's TS2331 }
+  if InNamespaceBody then RaiseEarlyError(SErrorNamespaceThis, FS.CurLine, FS.CurCol);
   if FS.IsArrow then LoadIdentInternal('%this', Dest)
   else if Dest <> 0 then Emit(Ins(opMov, Dest, 0, 0));
   if InDerivedCtor then Emit(Ins(opCheckThis, Dest, 0, 0));
@@ -9444,6 +9866,7 @@ begin
   else if E is TGocciaNewTargetExpression then
   begin
     if NewTargetOutside then RaiseEvalAware('new.target expression is not allowed here', 'new.target', E);
+    if InNamespaceBody then RaiseEarlyError(SErrorNamespaceNewTarget, E);
     if FS.IsArrow then
     begin
       { an arrow's new.target is its enclosing function's }
@@ -10366,7 +10789,8 @@ begin
   if (ANode is TGocciaImportDeclaration) or (ANode is TGocciaExportDeclaration) or
      (ANode is TGocciaExportDefaultDeclaration) or (ANode is TGocciaExportVariableDeclaration) or
      (ANode is TGocciaExportDestructuringDeclaration) or (ANode is TGocciaExportFunctionDeclaration) or
-     (ANode is TGocciaExportClassDeclaration) or (ANode is TGocciaExportEnumDeclaration) then
+     (ANode is TGocciaExportClassDeclaration) or (ANode is TGocciaExportEnumDeclaration) or
+     (ANode is TGocciaExportNamespaceDeclaration) then
   begin
     Found := True;
     FoundNode := ANode;
@@ -10450,6 +10874,11 @@ var I, J, K, DeclLine, DeclColumn: Integer;
     if Found then RaiseNameEarlyError('Duplicate export of ''' + Exp + '''', Exp, Node);
     ExpNames.Add(Exp);
     ExpLocals.Add(Local);
+  end;
+  function ExportedAlready(const Exp: UnicodeString): Boolean;
+  var P: Integer;
+  begin
+    Result := ExpIndex.IndexOf(AnsiString(Exp), P) >= 0;
   end;
   procedure AddIndirect(const Exp, Req, Imported: UnicodeString; Decl: TGocciaReExportDeclaration);
   var P: Integer; Found: Boolean;
@@ -10571,6 +11000,15 @@ begin
         Names.AddObject(TGocciaExportEnumDeclaration(N).Declaration.Name,
           TGocciaExportEnumDeclaration(N).Declaration);
         Nodes.Add(TGocciaExportEnumDeclaration(N).Declaration);
+      end
+      else if N is TGocciaExportNamespaceDeclaration then
+      begin
+        { exported once: a later namespace of the name, or one after the exported function, class or enum it
+          merges with, adds to the same binding }
+        with TGocciaExportNamespaceDeclaration(N) do
+          if Declaration.IsInstantiated and not ExportedAlready(Declaration.Name) then
+            Names.AddObject(Declaration.Name, Declaration);
+        Nodes.Add(TGocciaExportNamespaceDeclaration(N).Declaration);
       end
       else if N is TGocciaExportDefaultDeclaration then
       begin
@@ -10714,9 +11152,10 @@ threadvar
   ModuleDeclKinds: TKindCache;
 const
   { the import and export declarations, which only a module may contain }
-  ModuleDeclClasses: array[0..7] of TClass = (TGocciaImportDeclaration, TGocciaExportDeclaration,
+  ModuleDeclClasses: array[0..8] of TClass = (TGocciaImportDeclaration, TGocciaExportDeclaration,
     TGocciaExportDefaultDeclaration, TGocciaExportVariableDeclaration, TGocciaExportDestructuringDeclaration,
-    TGocciaExportFunctionDeclaration, TGocciaExportClassDeclaration, TGocciaExportEnumDeclaration);
+    TGocciaExportFunctionDeclaration, TGocciaExportClassDeclaration, TGocciaExportEnumDeclaration,
+    TGocciaExportNamespaceDeclaration);
 
 function CompileProgram(Prog: TGocciaProgram; const SourceName: UnicodeString; ReturnLast: Boolean;
   Goal: Integer; const DeclarationLocations: TModuleDeclarationLocations): PFuncTemplate;
