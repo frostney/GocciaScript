@@ -10614,8 +10614,13 @@ begin
 
   MethodGenericParams := CollectGenericParameters(MethodTypeRanges);
 
-  Consume(gttLeftParen, 'Expected "(" after a method name',
-    SSuggestOpenParenMethodParameterList);
+  // No expression starts after a method's type parameters, so the token there
+  // is read under the Div goal: a '/' is a punctuator refused at its position
+  // (#3113).
+  if not CheckWithLexicalGoal(gttLeftParen, glgInputElementDiv) then
+    RaiseSyntaxErrorAtCursor('Expected "(" after a method name',
+      SSuggestOpenParenMethodParameterList);
+  Advance;
 
   SavedInAsyncFunction := FInAsyncFunction;
   SavedInGeneratorFunction := FInGeneratorFunction;
@@ -12165,7 +12170,11 @@ begin
   FStrictModeActive := True;
   FStrictModeSourceActive := True;
   try
-    if Match(gttExtends) then
+    // No expression starts after the type parameters or after the type
+    // arguments of the `extends` clause, so the token there is read under the
+    // Div goal: a '/' is a punctuator that the head refuses at its position
+    // (#3113).
+    if MatchWithLexicalGoal(gttExtends, glgInputElementDiv) then
     begin
       // `class extends class extends ...` nests through the heritage.
       EnterNesting;
@@ -12188,7 +12197,8 @@ begin
       SuperClass := '';
 
     ClassImplementsClause := '';
-    if CheckUnescapedIdentifierKeyword(KEYWORD_IMPLEMENTS) then
+    if CheckUnescapedIdentifierKeywordWithLexicalGoal(KEYWORD_IMPLEMENTS,
+       glgInputElementDiv) then
     begin
       Advance;
       TypeStart := FCurrent;
@@ -17624,7 +17634,12 @@ begin
   Advance;
   StartIndex := FCurrent;
 
-  while not IsAtEnd and (BracketStack.Count > 0) do
+  // The list's own count is asked first, so the token after the '>' that
+  // closes it is not read here: the caller reads it under the goal its place
+  // takes. A head that no expression can go on from reads it under the Div
+  // goal, so a '/' there is a punctuator, not the start of a regular
+  // expression that may have no end (#3113).
+  while (BracketStack.Count > 0) and not IsAtEnd do
   begin
     // `type Pair<T>=[T, T]`, `<T extends Array<number>=Array<number>>`
     SplitGreaterInTypeSyntax(BracketStack.OpenAngleRun);
@@ -20051,12 +20066,10 @@ begin
       end;
     end;
 
-    // The token after each part is read under the Div goal before anything
-    // else reads it, so a '/' after the expression is a punctuator that the
-    // class head refuses at its position. The token after type arguments is
-    // the exception: CollectGenericParameters reads it under the RegExp goal
-    // (#3113). The end of the source ends the loop as any token that goes on
-    // with no expression does.
+    // The token after each part, type arguments included, is read under the
+    // Div goal before anything else reads it, so a '/' after the expression is
+    // a punctuator that the class head refuses at its position. The end of the
+    // source ends the loop as any token that goes on with no expression does.
     while True do
     begin
       CurrentType := PeekWithLexicalGoal(glgInputElementDiv).TokenType;
@@ -20125,10 +20138,9 @@ end;
 // (TS1174).
 //
 // No expression starts where the head is read, so the tokens the head reads
-// itself are read under the Div goal: a '/' there is a punctuator and the
-// error is at it, not a regular expression the lexer refuses where it has no
-// end. The token after type parameters is read by CollectGenericParameters
-// under the RegExp goal (#3113).
+// itself are read under the Div goal, the one after type parameters included:
+// a '/' there is a punctuator and the error is at it, not a regular expression
+// the lexer refuses where it has no end.
 procedure TGocciaParser.SkipAmbientClass(const AAllowAnonymous: Boolean);
 var
   BracketStack: TTypeBracketStack;

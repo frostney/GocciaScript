@@ -390,13 +390,15 @@ describe("ast.parse type-level declarations", () => {
   // is a SyntaxError for both views: `debugger` or an escaped reserved word as
   // an interface's, a type alias's, a namespace's or a module's name (#3121,
   // #3114), a string after `namespace`, and a member after the type arguments
-  // of an ambient class's `extends` expression (#3115).
+  // of an ambient class's `extends` expression (#3115), and a `/` after a
+  // class's type parameters (#3113).
   const headCases = [
     ["an interface named if with an escape", "interface \\u0069f {}", "Keyword must not contain escaped characters (1:11)"],
     ["a type alias named debugger", "type debugger = number;", 'Unexpected reserved word "debugger" (1:6)'],
     ["a namespace named debugger", "declare namespace debugger {}", 'Unexpected reserved word "debugger" (1:19)'],
     ["a namespace named by a string", 'declare namespace "m" {}', "Expected namespace name (1:19)"],
     ["an ambient class with a member after its extends type arguments", "declare class C extends A<B>.C {}", 'Expected "{" before class body (1:29)'],
+    ["a class with a slash after its type parameters", "class C<T> / 2 {}", 'Expected "{" before class body (1:12)'],
   ];
 
   for (const [form, source, message] of headCases) {

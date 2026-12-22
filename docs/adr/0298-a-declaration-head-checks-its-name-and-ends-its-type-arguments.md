@@ -5,6 +5,7 @@
 **Related:** [#3121](https://github.com/frostney/GocciaScript/issues/3121),
 [#3114](https://github.com/frostney/GocciaScript/issues/3114),
 [#3115](https://github.com/frostney/GocciaScript/issues/3115),
+[#3113](https://github.com/frostney/GocciaScript/issues/3113),
 [#2828](https://github.com/frostney/GocciaScript/issues/2828),
 [ADR 0291](0291-an-interface-declaration-is-read-part-by-part.md),
 [ADR 0294](0294-an-ambient-class-enum-namespace-or-module-is-read-up-to-its-body.md),
@@ -25,6 +26,12 @@ An ambient class's `extends` expression went on after its type arguments through
 second `<`: `declare class C extends A<B>.C {}` and `declare class C extends A<B>[0] {}` ran (#3115), where a class that
 is not ambient refuses the same heads with `Expected "{" before class body` at the token after the `>`. TypeScript's
 parser refuses them too (TS1477 and `',' expected`).
+
+After the `>` that closes a class's type parameters, a method's type parameters or the type arguments of a class's
+`extends` or `implements` clause, a `/` started a regular expression: `class C<T> / 2 {}` reported
+`Unterminated regular expression literal` at the end of the line (#3113). The reader of those lists looked at the token
+after the `>` before its caller asked for it, under the goal that reads a `/` as the start of a regular expression, so
+the head could not read it as the punctuator it reads elsewhere. ADR 0294 recorded the case as left open.
 
 ## Decision
 
@@ -48,9 +55,21 @@ before a name or a string, as `type` and `interface` do only before a name, and 
 is where a class that is not ambient reads them as part of the expression: there type arguments are a call's or a
 tagged template's, and anything else ends the expression. Any other token after the `>` is
 `Expected "{" before class body` at that token, with and without `--compat-asi`; `A<B>(1).C` and ``A<B>`t` `` go on as
-before. That refuses one head TypeScript's parser reads, an optional call (`declare class C extends A<B>?.() {}`): a
-class that is not ambient refuses it too, and the ambient head follows that class, as ADR 0294 has it follow it for a
-`,` after the expression.
+before. That refuses two heads TypeScript's parser reads: an optional call (`declare class C extends A<B>?.() {}`) and
+an element access on the line after the `>` (`declare class C extends A<B>` and then `[0] {}`), which it reads as an
+access of the instantiated expression. A class that is not ambient refuses both, and the ambient head follows that
+class, as ADR 0294 has it follow it for a `,` after the expression.
+
+**The token after a type parameter or type argument list is read by the head it ends, not by the list's reader.** No
+expression starts after a class's type parameters (a declaration, an expression or an ambient class), after a method's
+type parameters, or after the type arguments of a class's `extends` or `implements` clause, so the head reads that
+token under the goal that takes a `/` for a punctuator. A `/` or a `/=` there is the `SyntaxError` any other token
+there is, at that token: `Expected "{" before class body`, `Expected "," or "{" after implemented interface` or
+`Expected "(" after a method name`, as TypeScript reports `'{' expected`, `',' expected` or `'(' expected` there. Every
+other reader of such a list reads the token after it as it did, under its own goal. A function's type parameters are
+followed by its `(` read under the goal of a statement's or expression's start, and a `/` after a function's name, with
+or without type parameters, starts a regular expression there too, so that is a question of the function head, left
+out here.
 
 ## Consequences
 
@@ -59,6 +78,8 @@ class that is not ambient refuses it too, and the ambient head follows that clas
   each of them (TS2427, TS2457, TS2819, TS1359, TS1260, TS1003).
 - `declare class C extends A<B>.C {}`, `A<B>?.C`, `A<B>[0]`, `A<B>!`, `A<B><D>` and `A<B>?.()` after an ambient
   class's `extends` are now a `SyntaxError` at the token after the `>`, as they are for a class that is not ambient.
+- `class C<T> / 2 {}` and the other heads above report the `/` where they reported a regular expression with no end;
+  `class C<T> /x/ {}` reports the same token as before. Nothing that ran before stops running for this rule.
 - A declaration inside the body of a `declare namespace`, `declare module` or `declare global` is skipped with that body
   and is not checked, as ADRs 0291 and 0294 record.
 - What a type parameter list holds is still not checked, so `interface I<debugger> {}` is erased

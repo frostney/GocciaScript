@@ -180,6 +180,11 @@ const names = new Map<string, string>();
 // `const C = class implements Container {}` and
 // `export default class implements Container {}`. `class implements {}`
 // still treats `implements` as the class name and is a SyntaxError.
+// No expression starts after a class's or a method's type parameters, or
+// after the type arguments of its `extends` or `implements` clause, so a `/`
+// there is the SyntaxError any other token there is, at the `/`
+// (`class Box<T> / 2 {}` is `Expected "{" before class body`), not the start
+// of a regular expression (ADR 0298).
 class Box<T> implements Container {
   public value: T;
   private label?: string;

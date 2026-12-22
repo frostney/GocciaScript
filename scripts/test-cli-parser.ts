@@ -4498,6 +4498,59 @@ console.log("An ambient class's extends expression ends after its type arguments
   }
 }
 
+// -- A slash after a class's or a method's type parameters (#3113) ---------------
+
+console.log("A slash after a class's or a method's type parameters...");
+{
+  // No expression starts after the `>` that closes a class's type parameters
+  // (a declaration, an expression and an ambient class), a method's type
+  // parameters, or the type arguments of a class's `extends` or `implements`
+  // clause. The token there is read as a punctuator, so a `/` or a `/=` is
+  // refused at its position with the message any other token gets there, with
+  // and without ASI and on the next line too. It used to start a regular
+  // expression, reported where it had no end. TypeScript reports each of them
+  // at the same token. The heads that run are in class-type-parameter-heads.ts
+  // under tests/language/types-as-comments and tests/language/asi.
+  const classBody = 'Expected "{" before class body';
+  const afterImplemented = 'Expected "," or "{" after implemented interface';
+  const methodParen = 'Expected "(" after a method name';
+  const after = 'console.log("after");\n';
+
+  const rows = [
+    { desc: "a slash after a class's type parameters", source: `class C<T> / 2 {}\n${after}`, message: classBody, line: 1, column: 12 },
+    { desc: "a slash on the line after a class's type parameters", source: `class C<T>\n/ 2 {}\n${after}`, message: classBody, line: 2, column: 1 },
+    { desc: "a slash-assign after a class's type parameters", source: `class C<T> /= 2 {}\n${after}`, message: classBody, line: 1, column: 12 },
+    { desc: "a slash after type parameters closed by >>", source: `class C<T extends A<B>> / 2 {}\n${after}`, message: classBody, line: 1, column: 25 },
+    { desc: "a slash after a class expression's type parameters", source: `const D = class <T> / 2 {};\n${after}`, message: classBody, line: 1, column: 21 },
+    { desc: "a slash after the type parameters of a class expression in an argument", source: `f(class <T> / 2 {});\n${after}`, message: classBody, line: 1, column: 13 },
+    { desc: "a slash after the type parameters of a returned class expression", source: `const h = () => { return class <T> / 2 {}; };\n${after}`, message: classBody, line: 1, column: 36 },
+    { desc: "a slash after the type parameters of a class expression in an extends clause", source: `class E extends class <T> / 2 {} {}\n${after}`, message: classBody, line: 1, column: 27 },
+    { desc: "a slash after an ambient class's type parameters", source: `declare class C<T> / 2 {}\n${after}`, message: classBody, line: 1, column: 20 },
+    { desc: "a slash after the extends type arguments", source: `class C extends B<T> / 2 {}\n${after}`, message: classBody, line: 1, column: 22 },
+    { desc: "a slash on the line after the extends type arguments", source: `class C extends B<T>\n/ 2 {}\n${after}`, message: classBody, line: 2, column: 1 },
+    { desc: "a slash after extends type arguments closed by >>", source: `class C extends A<B<D>> / 2 {}\n${after}`, message: classBody, line: 1, column: 25 },
+    { desc: "a slash after an ambient class's extends type arguments", source: `declare class C extends B<T> / 2 {}\n${after}`, message: classBody, line: 1, column: 30 },
+    { desc: "a slash after the implements type arguments", source: `class C implements I<T> / 2 {}\n${after}`, message: afterImplemented, line: 1, column: 25 },
+    { desc: "a slash after the second implements entry's type arguments", source: `class C implements I<T>, J<U> / 2 {}\n${after}`, message: afterImplemented, line: 1, column: 31 },
+    { desc: "a slash after a method's type parameters", source: `class C { m<T> / 2 () {} }\n${after}`, message: methodParen, line: 1, column: 16 },
+    { desc: "a slash on the line after a method's type parameters", source: `class C {\n  m<T>\n  / 2 () {}\n}\n${after}`, message: methodParen, line: 3, column: 3 },
+    { desc: "a slash-assign after a method's type parameters", source: `class C { m<T> /= 2 () {} }\n${after}`, message: methodParen, line: 1, column: 16 },
+    { desc: "a slash after a static method's type parameters", source: `class C { static m<T> / 2 () {} }\n${after}`, message: methodParen, line: 1, column: 23 },
+    { desc: "a slash after a private method's type parameters", source: `class C { #m<T> / 2 () {} }\n${after}`, message: methodParen, line: 1, column: 17 },
+    { desc: "a slash after a constructor's type parameters", source: `class C { constructor<T> / 2 () {} }\n${after}`, message: methodParen, line: 1, column: 26 },
+    { desc: "a slash after an async method's type parameters", source: `class C { async m<T> / 2 () {} }\n${after}`, message: methodParen, line: 1, column: 22 },
+    { desc: "a slash after a generator method's type parameters", source: `class C { *m<T> / 2 () {} }\n${after}`, message: methodParen, line: 1, column: 17 },
+  ];
+
+  const tmp = mkdtemp("goccia-class-type-parameter-slash-");
+  try {
+    for (const flags of [[], ["--compat-asi"]])
+      for (const { desc, source, message, line, column } of rows) refused(desc, source, flags, { message, line, column }, tmp);
+  } finally {
+    clean(tmp);
+  }
+}
+
 // -- declare and export type before what they declare (#3050) -------------------
 
 console.log("declare and export type before what they declare...");
