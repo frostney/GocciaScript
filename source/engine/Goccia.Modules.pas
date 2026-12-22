@@ -231,7 +231,7 @@ uses
   Goccia.Weak, Goccia.Lazy,
   Goccia.Compiler, Goccia.Eval, Goccia.FileExtensions, Goccia.ModuleResolver, Goccia.Promise,
   Goccia.ThreadCleanupRegistry, TextEncoding, Goccia.EngineFault, Goccia.DiagnosticPaths, Goccia.Bytecode.Profile, SHA256,
-  Goccia.ThreadState;
+  Goccia.ThreadState, UnicodeStringList;
 
 
 const
@@ -1715,35 +1715,30 @@ begin
   Result := ResolveExport(M, Name, RS_);
 end;
 
-procedure ExportedNames(M: TModRec; Seen: TList<TModRec>; Names: TStringList);
-var I, J, Probes: Integer; S: TStringList; Index: TNameIndex;
+{ the names as their UTF-16 code units, as the module records hold them: a data module's key may be a lone surrogate,
+  which a byte string cannot hold (it would come back as U+FFFD). Names finds a name through its own table once it
+  holds 16 (FindString). }
+procedure ExportedNames(M: TModRec; Seen: TList<TModRec>; Names: TUnicodeStringList);
+var I, J, Probes: Integer; S: TUnicodeStringList;
 begin
   if Seen.IndexOf(M) >= 0 then Exit;
   Seen.Add(M);
   for I := 0 to High(M.Info.LocalExports) do Names.Add(M.Info.LocalExports[I].ExportName);
   for I := 0 to High(M.Info.IndirectExports) do Names.Add(M.Info.IndirectExports[I].ExportName);
-  if Length(M.Info.StarExports) = 0 then Exit;
-  { Names only grows at its end from here on: the names it holds, by name }
-  Index := TNameIndex.Create(Names);
-  try
-    for I := 0 to High(M.Info.StarExports) do
-    begin
-      S := TStringList.Create;
-      S.UseLocale := False; S.CaseSensitive := True;
-      try
-        ExportedNames(DepOf(M, M.Info.StarExports[I]), Seen, S);
-        for J := 0 to S.Count - 1 do
-        begin
-          if S[J] = 'default' then Continue;
-          if Index.IndexOf(S[J], Probes) < 0 then Names.Add(S[J]);
-          CountModuleNameLookup(Probes);
-        end;
-      finally
-        S.Free;
+  for I := 0 to High(M.Info.StarExports) do
+  begin
+    S := TUnicodeStringList.Create;
+    try
+      ExportedNames(DepOf(M, M.Info.StarExports[I]), Seen, S);
+      for J := 0 to S.Count - 1 do
+      begin
+        if S[J] = 'default' then Continue;
+        if not Names.FindString(S[J], Probes) then Names.Add(S[J]);
+        CountModuleNameLookup(Probes);
       end;
+    finally
+      S.Free;
     end;
-  finally
-    Index.Free;
   end;
 end;
 
@@ -1833,11 +1828,11 @@ end;
 
 { 16.2.1.10 GetModuleNamespace / 10.4.6.12 ModuleNamespaceCreate }
 function GetNamespace(M: TModRec): TValue;
-var Names: TStringList; Seen: TList<TModRec>; I: Integer; R: TResolution; O: PObj; Arr: PObj; Base: Integer;
+var Names: TUnicodeStringList; Seen: TList<TModRec>; I: Integer; R: TResolution; O: PObj; Arr: PObj; Base: Integer;
 begin
   Result := GetRoot(M, rNS);
   if IsObject(Result) then Exit;
-  Names := TStringList.Create; Names.UseLocale := False; Names.CaseSensitive := True;
+  Names := TUnicodeStringList.Create;
   Seen := TList<TModRec>.Create;
   Base := TempTop;
   try
