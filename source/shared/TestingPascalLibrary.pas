@@ -758,39 +758,41 @@ begin
   StartTime := Now;
   try
     try
-      ASuite.BeforeEach;
-      BeforeEachSucceeded := True;
-      ATest.Method;
-    except
-      on E: Exception do
+      try
+        ASuite.BeforeEach;
+        BeforeEachSucceeded := True;
+        ATest.Method;
+      except
+        on E: Exception do
+        begin
+          TestFailed := True;
+          RecordTestFailure(Result, E);
+        end;
+      end;
+    finally
+      if BeforeEachSucceeded then
       begin
-        TestFailed := True;
-        RecordTestFailure(Result, E);
+        try
+          ASuite.AfterEach;
+        except
+          on E: Exception do
+            if not TestFailed then
+            begin
+              TestFailed := True;
+              RecordTestFailure(Result, E);
+            end;
+        end;
       end;
     end;
 
-    if BeforeEachSucceeded then
+    if BeforeEachSucceeded and not TestFailed then
     begin
-      try
-        ASuite.AfterEach;
-      except
-        on E: Exception do
-          if not TestFailed then
-          begin
-            TestFailed := True;
-            RecordTestFailure(Result, E);
-          end;
-      end;
-
-      if not TestFailed then
+      if ASuite.FHasAssertions then
+        Result.Status := tsPass
+      else
       begin
-        if ASuite.FHasAssertions then
-          Result.Status := tsPass
-        else
-        begin
-          Result.Status := tsFail;
-          Result.ErrorMessage := 'Test has no assertions';
-        end;
+        Result.Status := tsFail;
+        Result.ErrorMessage := 'Test has no assertions';
       end;
     end;
   finally

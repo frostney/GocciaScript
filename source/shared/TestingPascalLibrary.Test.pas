@@ -42,6 +42,7 @@ type
     procedure TestFailingBeforeEachSkipsTestAndAfterEach;
     procedure TestSkippedAndAssertionlessTestsKeepLifecycleContract;
     procedure TestAfterEachRemovesTempDirAfterFailingTest;
+    procedure TestAfterEachRunsAfterNonExceptionObjectRaise;
   public
     procedure SetupTests; override;
   end;
@@ -94,6 +95,8 @@ begin
     TestSkippedAndAssertionlessTestsKeepLifecycleContract);
   Test('AfterEach removes a test''s temp directory after a failing test',
     TestAfterEachRemovesTempDirAfterFailingTest);
+  Test('AfterEach runs once when a test raises a non-Exception object',
+    TestAfterEachRunsAfterNonExceptionObjectRaise);
   if GetEnvironmentVariable(RUNNER_TEMP_VARIABLE) <> '' then
     Test('The temp folder a runner inspects is the one GetTempDir reads',
       TestRunnerTempFolderIsTheOneRead)
@@ -799,6 +802,23 @@ type
     property LastTempDir: string read FLastTempDir;
   end;
 
+  TNonExceptionRaisedObject = class(TObject)
+  end;
+
+  TNonExceptionRaiseSuite = class(TTestSuite)
+  private
+    FLog: string;
+    FAfterEachCount: Integer;
+    procedure RaisesObject;
+  protected
+    procedure BeforeEach; override;
+    procedure AfterEach; override;
+  public
+    procedure SetupTests; override;
+    property Log: string read FLog;
+    property AfterEachCount: Integer read FAfterEachCount;
+  end;
+
 procedure AppendLog(var ALog: string; const AEntry: string);
 begin
   if ALog <> '' then
@@ -1062,6 +1082,28 @@ begin
   Expect<Integer>(1).ToBe(2);
 end;
 
+procedure TNonExceptionRaiseSuite.SetupTests;
+begin
+  Test('raises non-Exception object', RaisesObject);
+end;
+
+procedure TNonExceptionRaiseSuite.BeforeEach;
+begin
+  AppendLog(FLog, 'before');
+end;
+
+procedure TNonExceptionRaiseSuite.AfterEach;
+begin
+  Inc(FAfterEachCount);
+  AppendLog(FLog, 'after');
+end;
+
+procedure TNonExceptionRaiseSuite.RaisesObject;
+begin
+  AppendLog(FLog, 'raise');
+  raise TNonExceptionRaisedObject.Create;
+end;
+
 procedure TTestingPascalLibraryTests.TestAfterEachRunsAfterFailedAssertion;
 var
   Runner: TTestRunner;
@@ -1240,6 +1282,9 @@ begin
     Runner.AddSuite(Suite);
     Runner.Run;
     CreatedDir := Suite.LastTempDir;
+    Expect<Integer>(Runner.Results.Count).ToBe(1);
+    Expect<Boolean>(Runner.Results[0].Status = tsFail).ToBe(True);
+    Expect<string>(Runner.Results[0].ErrorMessage).ToBe('Expected 1 to be 2');
   finally
     Runner.Free;
   end;
@@ -1250,6 +1295,33 @@ begin
   finally
     if CreatedDir <> '' then
       RemoveTempTree(CreatedDir);
+  end;
+end;
+
+procedure TTestingPascalLibraryTests.TestAfterEachRunsAfterNonExceptionObjectRaise;
+var
+  Runner: TTestRunner;
+  Suite: TNonExceptionRaiseSuite;
+  CaughtObject: Boolean;
+begin
+  CaughtObject := False;
+  Runner := TTestRunner.Create;
+  try
+    Runner.Silent := True;
+    Suite := TNonExceptionRaiseSuite.Create('non-exception-raise');
+    Runner.AddSuite(Suite);
+    try
+      Runner.Run;
+    except
+      on E: TNonExceptionRaisedObject do
+        CaughtObject := True;
+    end;
+
+    Expect<Boolean>(CaughtObject).ToBe(True);
+    Expect<Integer>(Suite.AfterEachCount).ToBe(1);
+    Expect<string>(Suite.Log).ToBe('before;raise;after');
+  finally
+    Runner.Free;
   end;
 end;
 
